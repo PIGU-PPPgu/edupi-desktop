@@ -84,14 +84,16 @@
 - **证据位置**：`mobile/app.json`、`mobile/package.json`、`mobile/package-lock.json`、`mobile/eslint.config.js`、`tsconfig.json`、`eslint.config.mjs`
 - **未验证条件**：真实设备签名构建、TestFlight 打包上传（M9）、重新生成官方 registry lockfile（按需）。
 
-### M2：设计系统与 4-Tab 信息架构
-- **代码版本**：`05702372`、`5cf33c70`
-- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，亮色与暗色外观）
-- **操作或命令**：从 `app/native-theme.css` 与 `app/edupi-*.css` 提取语义色板构建 `mobile/src/theme/`；实现 `mobile/src/ui/` 原生组件库与 Reanimated 大标题折叠、iOS 26 `NativeTabs` Liquid Glass 4-Tab 导航（今天、对话、班级、工作台）；通过 `xcrun simctl ui booted appearance light/dark` 校验两套主题渲染与零 LogBox 警告。
-- **预期结果**：4 个主 Tab 结构清晰、明暗外观一致、滚动收缩与分组卡片质感接近原生 iOS、无 Reanimated/RNScreens 运行时警告。
-- **实际结果**：修复 `SegmentedControl.tsx` `useAnimatedStyle` 依赖数组警告与 `_layout.tsx` `headerBlurEffect` 重叠警告后，Metro 日志与截图均无警告横幅；7 张截图完成亮/暗视觉校验。
-- **证据位置**：`mobile/src/theme/*`、`mobile/src/ui/*`、`mobile/src/app/(tabs)/_layout.tsx`、artifact 截图 `cp-a-*.png`
-- **未验证条件**：待用户在检查点 A 确认设计方向；「对话」为 M5 占位空状态；工作台未实现模块标为「即将推出」。
+### M2：设计系统与 4-Tab 信息架构（检查点 A v2：暖萌卡通 × 3D 触感高阶动效重构）
+- **代码版本**：`05702372`、`5cf33c70`、`31038226`
+- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，亮色暖奶白与暗色星空蓝紫两套外观；含 `react-native-svg`、`expo-linear-gradient`、`react-native-reanimated`、`react-native-gesture-handler`）
+- **操作或命令**：
+  - 响应用户反馈（「不够卡通可爱，动效交互要无敌牛逼和高级」），全面升级为「小派 (Pi-chan)」暖萌糖果触感设计系统：生成 1024×1024 3D 软胶萌系云朵 `π` 图标（`icon.png`/`splash-icon.png`）；构建 120fps 矢量活体吉祥物 `PiMascot.tsx`（自然眨眼、账号输入眼球追踪、密码捂眼/偷瞄互动、出错眩晕晃头、点击捏扁咯咯笑 + `SparkleBurst` 粒子礼花 + 双击触感）；8 种确定性 SVG 卡通小动物学生头像 `Avatar.tsx`（含点击眨眼捏弹）；3D 实体下压回弹按钮与糖果 Bento 卡片（`Button.tsx`/`Card.tsx`）、机械滚轮数字 `RollingNumber.tsx`、果冻弹性拉伸 `SegmentedControl.tsx`、右滑弹性手势行 `Row`、天空云朵/星光视差背景 `AmbientSkyBackdrop`、2 列彩色 Bento 工作台与光环呼吸 AI 对话舞台。
+  - 重新执行 `ENTERPRISE_REPOSITORY=https://maven.aliyun.com/repository/central npx expo prebuild -p ios --clean`、`pod install`、签名版模拟器编译安装（修复 Keychain entitlement，删除 `/tmp/edupi-sim-build` 临时构建目录）、`npx tsc --noEmit && npx expo lint` 与全页面亮/暗色实机截图校验。
+- **预期结果**：静态检查 0 错误 0 警告；模拟器 Keychain 正常持久化恢复会话；全套页面呈现高质感卡通萌系风格与流畅无警告渲染。
+- **实际结果**：`tsc --noEmit` 与 `expo lint` 均退出码 0；冷启动自动从 Keychain 恢复测试会话无授权报错；修复 3 个 KPI 卡片等宽布局与思考表情浅笑细节后，8 张 v2 实机截图（登录、今天亮/暗、班级、学生档案亮/暗、工作台、对话）全部渲染清晰无报错。
+- **证据位置**：`mobile/src/theme/tokens.ts`、`mobile/src/ui/*`（含 `PiMascot.tsx`、`RollingNumber.tsx`、`SparkleBurst.tsx`、`Avatar.tsx`）、`mobile/assets/images/icon.png`、artifact 截图 `cp-a-v2-login-light.png`、`cp-a-v2-today-light.png`、`cp-a-v2-today-dark.png`、`cp-a-v2-classes-light.png`、`cp-a-v2-student-light.png`、`cp-a-v2-student-dark.png`、`cp-a-v2-workbench-light.png`、`cp-a-v2-chat-light.png`
+- **未验证条件**：待用户在检查点 A v2 确认新的卡通视觉与动效方向；手势/捏弹/密码捂眼等实时动态交互待用户在模拟器或真机上手体验确认；「对话」为 M5 占位舞台；工作台写操作待 M4 接入。
 
 ### M3：Supabase Auth、SecureStore、契约校验与只读数据层
 - **代码版本**：`05702372`、`dfe6398d`、`5cf33c70`
