@@ -45,11 +45,11 @@
 
 | 编号 | 任务 | 当前状态 | 说明 / 阻塞 | 合并 / 发布 / 用户验收 |
 | --- | --- | --- | --- | --- |
-| M0 | 工作区与账本初始化 | 验收通过 | 独立工作树、账本与技能说明已就位 | 未合并 |
-| M1 | `mobile/` Expo 工程骨架与本地 iOS 构建 | 未实现 | — | — |
-| M2 | 设计系统与 4-Tab 信息架构（`src/theme/`、`src/ui/`） | 未实现 | — | — |
-| M3 | Supabase Auth、SecureStore、契约校验与只读数据层（今天 + 班级/档案） | 未实现 | — | — |
-| CP-A | 检查点 A 截图与设计方向确认 | 未实现 | 依赖 M1–M3 | 待用户确认 |
+| M0 | 工作区与账本初始化 | 验收通过 | 独立工作树、账本与技能说明已就位（`eae99405`） | 未合并 |
+| M1 | `mobile/` Expo 工程骨架与本地 iOS 构建 | 已实现待验收 | SDK 58 + Prebuild + CocoaPods 1.17.0 + `expo run:ios` 通过，待 CP-A 确认 | 未合并 |
+| M2 | 设计系统与 4-Tab 信息架构（`src/theme/`、`src/ui/`） | 已实现待验收 | 亮/暗主题、Liquid Glass `NativeTabs`、大标题与 UI 组件完成，待用户看图确认 | 未合并 |
+| M3 | Supabase Auth、SecureStore、契约校验与只读数据层（今天 + 班级/档案） | 已实现待验收 | 隔离账号登录、冷启动会话保持、契约校验与只读展示跑通；真实 `pigou` 待验 | 未合并 |
+| CP-A | 检查点 A 截图与设计方向确认 | 已实现待验收 | 已生成 7 张亮/暗模拟器截图待用户确认 | 待用户确认 |
 | M4 | 全模块业务功能对齐与云端 Edge Function 补齐 | 未实现 | 检查点 A 后细化 | — |
 | M5 | AI 对话转发（桌面 Runtime 队列 + Realtime 流） | 未实现 | 检查点 A 后细化 | — |
 | M6 | 云端 Headless Runtime | 未实现 | 需确认模型密钥与成本 | — |
@@ -70,5 +70,44 @@
 - **证据位置**：`docs/plans/2026-11-22-mobile-rebuild.md`
 - **未验证条件**：待后续提交后保持持续更新
 
-### M1–M9
-- 尚未开始，待对应阶段执行后按固定字段补充证据。
+### M1：`mobile/` Expo 工程骨架与本地 iOS 构建
+- **代码版本**：`05702372`、`dfe6398d`、`0c068b0e`、`5cf33c70`
+- **运行环境**：macOS / Xcode 27.2（Build `27B52`）/ iPhone 17 Pro 模拟器（iOS 26.5 simruntime）/ CocoaPods 1.17.0 / Expo SDK 58（RN 0.88.1）
+- **操作或命令**：
+  - `npx --yes create-expo-app@latest mobile --template default --no-install`，清理模板残留并配置 `mobile/app.json`（`com.abcwyc.edupi`、Team `BY3XZG2839`、`buildNumber: "4"`、`version: "1.0.0"`、`ITSAppUsesNonExemptEncryption: false`、中文权限且禁用 `faceIDPermission` 与 `microphonePermission`）。
+  - 根 `tsconfig.json` 排除 `mobile`，根 `eslint.config.mjs` 忽略 `mobile/**`，`mobile/.gitignore` 跟踪 `.env.example` 并忽略 `.env*.local` 与 `/ios`、`/android`。
+  - 原 `registry.npmjs.org` 安装超过 11 分钟无新 fetch 进展，按计划改用 `npm_config_registry=https://registry.npmmirror.com` 安装依赖并生成 `mobile/package-lock.json`（resolved 源为 npmmirror，TestFlight 前再决定是否回切官方源重新生成 lockfile）。
+  - 原 `repo.reactnative.dev` 预编译 Pod 下载速度约 16 KB/s，按 RN 官方覆盖项设置 `ENTERPRISE_REPOSITORY=https://maven.aliyun.com/repository/central` 执行 `npx expo prebuild -p ios --clean` 与 `npx expo run:ios --device "iPhone 17 Pro"`（后续构建及 TestFlight archive 沿用该镜像变量）。
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint`。
+- **预期结果**：`tsc` 与 `expo lint` 0 错误；原生工程生成无英文未本地化权限；模拟器成功编译安装启动。
+- **实际结果**：`npx tsc --noEmit` 退出码 0；`npx expo lint` 退出码 0；`prebuild` 生成 `mobile/ios/` 且 `Info.plist` 仅含中文相机/相册说明；`EduPi.app` 成功编译、安装并在 iPhone 17 Pro 模拟器运行。
+- **证据位置**：`mobile/app.json`、`mobile/package.json`、`mobile/package-lock.json`、`mobile/eslint.config.js`、`tsconfig.json`、`eslint.config.mjs`
+- **未验证条件**：真实设备签名构建、TestFlight 打包上传（M9）、重新生成官方 registry lockfile（按需）。
+
+### M2：设计系统与 4-Tab 信息架构
+- **代码版本**：`05702372`、`5cf33c70`
+- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，亮色与暗色外观）
+- **操作或命令**：从 `app/native-theme.css` 与 `app/edupi-*.css` 提取语义色板构建 `mobile/src/theme/`；实现 `mobile/src/ui/` 原生组件库与 Reanimated 大标题折叠、iOS 26 `NativeTabs` Liquid Glass 4-Tab 导航（今天、对话、班级、工作台）；通过 `xcrun simctl ui booted appearance light/dark` 校验两套主题渲染与零 LogBox 警告。
+- **预期结果**：4 个主 Tab 结构清晰、明暗外观一致、滚动收缩与分组卡片质感接近原生 iOS、无 Reanimated/RNScreens 运行时警告。
+- **实际结果**：修复 `SegmentedControl.tsx` `useAnimatedStyle` 依赖数组警告与 `_layout.tsx` `headerBlurEffect` 重叠警告后，Metro 日志与截图均无警告横幅；7 张截图完成亮/暗视觉校验。
+- **证据位置**：`mobile/src/theme/*`、`mobile/src/ui/*`、`mobile/src/app/(tabs)/_layout.tsx`、artifact 截图 `cp-a-*.png`
+- **未验证条件**：待用户在检查点 A 确认设计方向；「对话」为 M5 占位空状态；工作台未实现模块标为「即将推出」。
+
+### M3：Supabase Auth、SecureStore、契约校验与只读数据层
+- **代码版本**：`05702372`、`dfe6398d`、`5cf33c70`
+- **运行环境**：`https://edupi.intelliclass.online`（公网 Supabase + Edge Functions）与 iPhone 17 Pro 模拟器
+- **操作或命令**：
+  - 实现 `LargeSecureStore` 分块持久化 Supabase session（`< 1800` UTF-8 字节/键）及 per-user `workspaceId`；`assertMobileDashboardResponse` 强校验 `edupi-mobile-dashboard-v1@1.0` 与 `sha256:454a9b7b092faffd480b5e4c8380553279fe5d7102e9ca4b44cf9d599cd282d8`。
+  - 隔离测试账号：`edupi-mobile-dev-1795354747@example.invalid`（`user_id: 8087e75b-d68a-413d-a2cd-530fd5f4b42c`，不记录密码）。App 首次登录后自动创建隔离云端工作区 `f79d4aea-0024-4154-9cce-d19117043677`。
+  - 通过正式 broker `command` 写入 5 条课表（含周日 2 节）、3 条校历、3 条任务（涵盖 `review`/`progress`/`todo`），并在核对工作区 `owner_account_id` 后通过隔离 `psql` 向该工作区写入 8 名合成学生（`测试学生01`–`08`，`测试一班`/`测试二班`）与 6 条 `student_events`。
+  - 清理条件：检查点 A 确认后删除 `edupi-mobile-dev-1795354747@example.invalid` 账号及工作区 `f79d4aea-0024-4154-9cce-d19117043677`（级联删除）。
+  - 端到端核验：移除 `.env.local` 中的 `EXPO_PUBLIC_DEV_LOGIN_*` 后 `terminate` + 冷启动 `launch`，验证仍保持登录与工作区选择；打开 `EXPO_PUBLIC_DEV_INITIAL_ROUTE=/dev-signout` 验证退出登录回到登录页。
+- **预期结果**：自动建区、契约校验通过、空状态与样例数据均正常渲染、冷启动持久化有效、退出登录回到登录页、未向真实教师数据写入任何测试内容。
+- **实际结果**：全部按预期通过，7 张验证截图见 artifact 目录。
+- **证据位置**：
+  - 源码：`mobile/src/api/*`、`mobile/src/state/*`、`mobile/src/app/login.tsx`、`mobile/src/app/(tabs)/index.tsx`、`mobile/src/app/(tabs)/classes.tsx`、`mobile/src/app/student/[id].tsx`、`mobile/src/app/(tabs)/workbench.tsx`、`mobile/src/components/AccountSheet.tsx`
+  - Artifact 截图目录 `/Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/`：`cp-a-login-light.png`、`cp-a-today-light.png`、`cp-a-today-dark.png`、`cp-a-classes-light.png`、`cp-a-student-light.png`、`cp-a-student-dark.png`、`cp-a-workbench-light.png`
+- **未验证条件**：真实 `pigou` 账号数据（52 名学生、7 条任务、28 条校历、6 条课表）待检查点 A 交回后由用户登录验证；物理真机、TestFlight、全部写操作、AI 对话与推送通知均待后续阶段实现与验收。
+
+### M4–M9
+- 尚未开始，待检查点 A 确认后展开执行并补充证据。
