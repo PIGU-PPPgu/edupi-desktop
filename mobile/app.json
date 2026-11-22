@@ -32,12 +32,18 @@
           "imageWidth": 96
         }
       ],
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
       [
         "expo-image-picker",
         {
           "photosPermission": "EduPi 需要访问照片库以选择并上传教学材料与课堂照片。",
-          "cameraPermission": "EduPi 需要使用相机拍摄作业、课堂记录或教学材料。"
+          "cameraPermission": "EduPi 需要使用相机拍摄作业、课堂记录或教学材料。",
+          "microphonePermission": false
         }
       ]
     ],
