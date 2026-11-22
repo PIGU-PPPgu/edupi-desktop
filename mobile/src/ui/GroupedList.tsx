@@ -154,7 +154,6 @@ export function Row({
 }: RowProps) {
   const { colors, motion, radii, spacing, typography } = useTheme();
   const scale = useSharedValue(1);
-  const pressedBg = useSharedValue(0);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
@@ -239,13 +238,11 @@ export function Row({
       }}
       onPressIn={() => {
         if (!disabled) {
-          scale.value = withSpring(motion.rowPressScale, motion.springSnappy);
-          pressedBg.value = 1;
+          scale.set(withSpring(motion.rowPressScale, motion.springSnappy));
         }
       }}
       onPressOut={() => {
-        scale.value = withSpring(1, motion.springSnappy);
-        pressedBg.value = 0;
+        scale.set(withSpring(1, motion.springSnappy));
       }}
       style={[
         { opacity: disabled ? 0.45 : 1 },

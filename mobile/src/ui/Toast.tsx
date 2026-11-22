@@ -73,7 +73,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             <BlurView
               intensity={75}
               tint={isDark ? 'dark' : 'light'}
-              style={StyleSheet.absoluteFillObject}
+              style={StyleSheet.absoluteFill}
             />
             <SymbolIcon
               name={iconForTone[toast.tone].name}

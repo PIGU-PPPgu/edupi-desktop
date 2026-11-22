@@ -104,10 +104,10 @@ export function Card({
           onPress();
         }}
         onPressIn={() => {
-          scale.value = withSpring(motion.rowPressScale, motion.springSnappy);
+          scale.set(withSpring(motion.rowPressScale, motion.springSnappy));
         }}
         onPressOut={() => {
-          scale.value = withSpring(1, motion.springSnappy);
+          scale.set(withSpring(1, motion.springSnappy));
         }}
         style={[containerStyle, animatedStyle]}>
         {inner}

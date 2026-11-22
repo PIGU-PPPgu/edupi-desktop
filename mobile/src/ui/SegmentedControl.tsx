@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
-import Animated, { useAnimatedStyle, withSpring } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 
 import { useTheme } from '@/theme';
 
@@ -36,16 +36,20 @@ export function SegmentedControl<T extends string>({
   const innerWidth = Math.max(0, width - trackPadding * 2);
   const thumbWidth = options.length > 0 ? innerWidth / options.length : 0;
 
+  const translateX = useSharedValue(0);
+  const animatedThumbWidth = useSharedValue(0);
+
+  useEffect(() => {
+    animatedThumbWidth.set(thumbWidth);
+    translateX.set(withSpring(selectedIndex * thumbWidth, motion.springSnappy));
+  }, [animatedThumbWidth, motion.springSnappy, selectedIndex, thumbWidth, translateX]);
+
   const thumbStyle = useAnimatedStyle(() => {
     return {
-      width: thumbWidth,
-      transform: [
-        {
-          translateX: withSpring(selectedIndex * thumbWidth, motion.springSnappy),
-        },
-      ],
+      width: animatedThumbWidth.value,
+      transform: [{ translateX: translateX.value }],
     };
-  }, [selectedIndex, thumbWidth]);
+  });
 
   const handleLayout = (event: LayoutChangeEvent) => {
     setWidth(event.nativeEvent.layout.width);

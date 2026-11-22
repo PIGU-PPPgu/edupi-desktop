@@ -72,7 +72,7 @@ export function LargeTitleNavBar({ title, scrollY, left, right }: LargeTitleNavB
       <Animated.View
         pointerEvents="none"
         style={[
-          StyleSheet.absoluteFillObject,
+          StyleSheet.absoluteFill,
           {
             borderBottomWidth: StyleSheet.hairlineWidth,
             borderBottomColor: colors.separator,
@@ -82,11 +82,11 @@ export function LargeTitleNavBar({ title, scrollY, left, right }: LargeTitleNavB
         <BlurView
           intensity={75}
           tint={isDark ? 'dark' : 'light'}
-          style={StyleSheet.absoluteFillObject}
+          style={StyleSheet.absoluteFill}
         />
         <View
           style={[
-            StyleSheet.absoluteFillObject,
+            StyleSheet.absoluteFill,
             { backgroundColor: colors.glassTint },
           ]}
         />

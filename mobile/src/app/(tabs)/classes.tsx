@@ -149,7 +149,7 @@ export default function ClassesScreen() {
         data={query.isLoading ? [] : filteredStudents}
         keyExtractor={(item) => item.student_id}
         onScroll={(event) => {
-          scrollY.value = event.nativeEvent.contentOffset.y;
+          scrollY.set(event.nativeEvent.contentOffset.y);
         }}
         scrollEventThrottle={16}
         keyboardDismissMode="interactive"

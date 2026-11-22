@@ -98,11 +98,11 @@ export function Button({
       }}
       onPressIn={() => {
         if (!isDisabled) {
-          scale.value = withSpring(motion.pressScale, motion.springSnappy);
+          scale.set(withSpring(motion.pressScale, motion.springSnappy));
         }
       }}
       onPressOut={() => {
-        scale.value = withSpring(1, motion.springSnappy);
+        scale.set(withSpring(1, motion.springSnappy));
       }}
       style={[
         styles.button,
@@ -193,11 +193,11 @@ export function IconButton({
       }}
       onPressIn={() => {
         if (!disabled) {
-          scale.value = withSpring(0.92, motion.springSnappy);
+          scale.set(withSpring(0.92, motion.springSnappy));
         }
       }}
       onPressOut={() => {
-        scale.value = withSpring(1, motion.springSnappy);
+        scale.set(withSpring(1, motion.springSnappy));
       }}
       style={[
         styles.iconButton,
@@ -217,7 +217,7 @@ export function IconButton({
         <BlurView
           intensity={55}
           tint={isDark ? 'dark' : 'light'}
-          style={[StyleSheet.absoluteFillObject, { borderRadius: size / 2, overflow: 'hidden' }]}
+          style={[StyleSheet.absoluteFill, { borderRadius: size / 2, overflow: 'hidden' }]}
         />
       ) : null}
       <SymbolIcon name={icon} size={Math.round(size * 0.44)} color={fg} weight="semibold" />
