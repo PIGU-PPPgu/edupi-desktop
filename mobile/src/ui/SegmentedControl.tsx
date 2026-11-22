@@ -1,6 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type ViewStyle,
+} from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { useTheme } from '@/theme';
 
@@ -32,22 +45,39 @@ export function SegmentedControl<T extends string>({
     0,
     options.findIndex((option) => option.value === value),
   );
-  const trackPadding = 3;
+  const trackPadding = 4;
   const innerWidth = Math.max(0, width - trackPadding * 2);
   const thumbWidth = options.length > 0 ? innerWidth / options.length : 0;
 
   const translateX = useSharedValue(0);
   const animatedThumbWidth = useSharedValue(0);
+  const stretchX = useSharedValue(1);
 
   useEffect(() => {
     animatedThumbWidth.set(thumbWidth);
-    translateX.set(withSpring(selectedIndex * thumbWidth, motion.springSnappy));
-  }, [animatedThumbWidth, motion.springSnappy, selectedIndex, thumbWidth, translateX]);
+    translateX.set(withSpring(selectedIndex * thumbWidth, motion.springBouncy));
+    if (thumbWidth > 0) {
+      stretchX.set(
+        withSequence(
+          withTiming(1.09, { duration: 95 }),
+          withSpring(1, motion.springJelly),
+        ),
+      );
+    }
+  }, [
+    animatedThumbWidth,
+    motion.springBouncy,
+    motion.springJelly,
+    selectedIndex,
+    stretchX,
+    thumbWidth,
+    translateX,
+  ]);
 
   const thumbStyle = useAnimatedStyle(() => {
     return {
       width: animatedThumbWidth.value,
-      transform: [{ translateX: translateX.value }],
+      transform: [{ translateX: translateX.value }, { scaleX: stretchX.value }],
     };
   });
 
@@ -63,9 +93,9 @@ export function SegmentedControl<T extends string>({
         styles.track,
         {
           backgroundColor: colors.surfaceSoft,
-          borderRadius: radii.md,
+          borderRadius: radii.pill,
           padding: trackPadding,
-          borderColor: colors.separator,
+          borderColor: colors.border,
         },
         style,
       ]}>
@@ -75,12 +105,13 @@ export function SegmentedControl<T extends string>({
             styles.thumb,
             {
               backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
-              borderRadius: radii.md - 3,
+              borderRadius: radii.pill,
+              borderColor: isDark ? colors.borderStrong : colors.border,
+              borderBottomColor: isDark ? colors.cardLip : colors.cardLip,
               shadowColor: colors.shadowColor,
               shadowOpacity: isDark ? 0.35 : 0.08,
-              shadowRadius: 4,
-              shadowOffset: { width: 0, height: 1 },
-              borderColor: isDark ? colors.border : 'rgba(15, 23, 42, 0.05)',
+              shadowRadius: 6,
+              shadowOffset: { width: 0, height: 2 },
             },
             thumbStyle,
           ]}
@@ -106,7 +137,7 @@ export function SegmentedControl<T extends string>({
                 typography.footnote,
                 {
                   color: active ? colors.text : colors.textMuted,
-                  fontWeight: active ? '600' : '500',
+                  fontWeight: active ? '700' : '600',
                 },
               ]}>
               {option.label}
@@ -124,22 +155,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     position: 'relative',
-    minHeight: 38,
-    borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 42,
+    borderWidth: 1.5,
   },
   thumb: {
     position: 'absolute',
     top: 3,
     bottom: 3,
-    left: 3,
-    borderWidth: StyleSheet.hairlineWidth,
+    left: 4,
+    borderWidth: 1,
+    borderBottomWidth: 2.5,
   },
   segment: {
     flex: 1,
-    minHeight: 32,
+    minHeight: 34,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
     zIndex: 1,
   },
 });

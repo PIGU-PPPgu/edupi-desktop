@@ -1,7 +1,10 @@
+import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Path } from 'react-native-svg';
 
 import { useDashboardData, useStudentEventsQuery } from '@/state/queries';
 import { useTheme } from '@/theme';
@@ -10,6 +13,7 @@ import {
   Card,
   EmptyState,
   Pill,
+  type PillTone,
   SegmentedControl,
   SkeletonCard,
   SymbolIcon,
@@ -17,12 +21,13 @@ import {
 import { formatShortDate } from '@/utils/date';
 
 type DossierTab = 'events' | 'trajectory' | 'parent';
+const TRAIT_TONES: readonly PillTone[] = ['sky', 'mint', 'berry', 'peach', 'honey', 'sakura'];
 
 export default function StudentDossierScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const navigation = useNavigation();
   const studentId = typeof id === 'string' ? decodeURIComponent(id) : '';
-  const { colors, spacing, typography } = useTheme();
+  const { colors, isDark, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
 
   const { query: dashboardQuery, students } = useDashboardData();
@@ -91,14 +96,57 @@ export default function StudentDossierScreen() {
       }}>
       {student ? (
         <>
-          <Card padding="lg">
+          {/* Collectible Storybook Hero Card with Interactive Boopable Kawaii Avatar */}
+          <Animated.View
+            entering={FadeInDown.springify().damping(16).stiffness(210)}
+            style={[
+              styles.heroCard,
+              {
+                backgroundColor: colors.surface,
+                borderRadius: radii.xl,
+                borderColor: colors.candy.berry.border,
+                borderBottomColor: colors.candy.berry.lip,
+                shadowColor: colors.shadowColor,
+              },
+            ]}>
+            <LinearGradient
+              colors={
+                isDark
+                  ? ['#2B2654', '#211F3B']
+                  : ['#F2ECFF', '#FFF5E8']
+              }
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={StyleSheet.absoluteFill}
+            />
+            {/* Decorative floating sparkles */}
+            <View pointerEvents="none" style={styles.heroSparkles}>
+              <Svg width={90} height={60} viewBox="0 0 90 60">
+                <Path
+                  d="M68 10 L70.4 16.6 L77 19 L70.4 21.4 L68 28 L65.6 21.4 L59 19 L65.6 16.6 Z"
+                  fill={isDark ? '#FFE48F' : '#FFC845'}
+                  opacity={0.75}
+                />
+                <Path
+                  d="M42 32 L43.4 35.6 L47 37 L43.4 38.4 L42 42 L40.6 38.4 L37 37 L40.6 35.6 Z"
+                  fill={isDark ? '#FFA6C5' : '#FF7DA8'}
+                  opacity={0.65}
+                />
+              </Svg>
+            </View>
+
             <View style={styles.heroHeader}>
-              <Avatar name={student.name} seed={student.student_id} size={60} />
+              <Avatar
+                name={student.name}
+                seed={student.student_id}
+                size={72}
+                interactive
+              />
               <View style={styles.heroInfo}>
                 <Text style={[typography.title1, { color: colors.text }]}>{student.name}</Text>
                 <View style={styles.metaRow}>
-                  <Pill label={student.class_name?.trim() || '未分班'} tone="neutral" size="md" />
-                  <Pill label={`档案 v${student.revision}`} tone="accent" size="md" />
+                  <Pill label={student.class_name?.trim() || '未分班'} tone="sky" size="md" />
+                  <Pill label={`档案 v${student.revision}`} tone="berry" size="md" />
                 </View>
               </View>
             </View>
@@ -106,11 +154,16 @@ export default function StudentDossierScreen() {
             {traits.length > 0 ? (
               <View style={styles.traitsWrap}>
                 {traits.map((trait, index) => (
-                  <Pill key={`${trait}-${index}`} label={trait} tone="accent" size="md" />
+                  <Pill
+                    key={`${trait}-${index}`}
+                    label={trait}
+                    tone={TRAIT_TONES[index % TRAIT_TONES.length]}
+                    size="md"
+                  />
                 ))}
               </View>
             ) : null}
-          </Card>
+          </Animated.View>
 
           <SegmentedControl
             value={section}
@@ -130,7 +183,7 @@ export default function StudentDossierScreen() {
               </View>
             ) : eventsQuery.error ? (
               <EmptyState
-                icon="exclamationmark.triangle"
+                mood="dizzy"
                 title="无法读取观察记录"
                 message={
                   eventsQuery.error instanceof Error
@@ -144,16 +197,22 @@ export default function StudentDossierScreen() {
               />
             ) : events.length > 0 ? (
               <View style={{ gap: spacing.sm }}>
-                {events.map((ev) => {
+                {events.map((ev, index) => {
                   const kindLabel = ev.kind === 'interaction' ? '互动观察' : '学情记录';
-                  const kindTone = ev.kind === 'interaction' ? 'warning' : 'accent';
+                  const kindTone = ev.kind === 'interaction' ? 'peach' : 'sky';
                   const topic = ev.canonical_topic || ev.topic;
                   return (
-                    <Card key={ev.id} padding="md">
+                    <Card
+                      key={ev.id}
+                      padding="md"
+                      enteringDelay={index * 45}
+                      accentStripeColor={
+                        ev.kind === 'interaction' ? colors.coral : colors.accent
+                      }>
                       <View style={{ gap: spacing.xs }}>
                         <View style={styles.eventHeader}>
-                          <Pill label={kindLabel} tone={kindTone} />
-                          {topic ? <Pill label={topic} tone="neutral" /> : null}
+                          <Pill label={kindLabel} tone={kindTone} dot />
+                          {topic ? <Pill label={topic} tone="berry" /> : null}
                           <View style={{ flex: 1 }} />
                           <Text style={[typography.caption1, { color: colors.textDim }]}>
                             {ev.observed_on ? formatShortDate(ev.observed_on) : ''}
@@ -173,7 +232,7 @@ export default function StudentDossierScreen() {
                 })}
               </View>
             ) : (
-              <EmptyState icon="note.text" title="暂无观察记录" />
+              <EmptyState mood="sleepy" title="暂无观察记录" />
             )
           ) : null}
 
@@ -181,16 +240,20 @@ export default function StudentDossierScreen() {
             trajectory.length > 0 ? (
               <View style={{ gap: spacing.sm }}>
                 {trajectory.map((item, idx) => (
-                  <Card key={`${item.date || 't'}-${idx}`} padding="md">
+                  <Card
+                    key={`${item.date || 't'}-${idx}`}
+                    padding="md"
+                    enteringDelay={idx * 45}
+                    accentStripeColor={colors.mint}>
                     <View style={{ gap: 6 }}>
                       <View style={styles.eventHeader}>
-                        <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                        <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
                           {item.date ? formatShortDate(item.date) : '记录'}
                         </Text>
-                        {item.event ? <Pill label={item.event} tone="neutral" /> : null}
+                        {item.event ? <Pill label={item.event} tone="sky" /> : null}
                         <View style={{ flex: 1 }} />
                         {typeof item.score === 'number' ? (
-                          <Pill label={`${item.score} 分`} tone="success" />
+                          <Pill label={`${item.score} 分`} tone="mint" />
                         ) : null}
                       </View>
                       {item.note ? (
@@ -201,7 +264,7 @@ export default function StudentDossierScreen() {
                 ))}
               </View>
             ) : (
-              <EmptyState icon="chart.line.uptrend.xyaxis" title="暂无成长轨迹" />
+              <EmptyState mood="happy" title="暂无成长轨迹" />
             )
           ) : null}
 
@@ -209,7 +272,11 @@ export default function StudentDossierScreen() {
             parentNotes.length > 0 ? (
               <View style={{ gap: spacing.sm }}>
                 {parentNotes.map((item, idx) => (
-                  <Card key={`${item.date || 'p'}-${idx}`} padding="md">
+                  <Card
+                    key={`${item.date || 'p'}-${idx}`}
+                    padding="md"
+                    enteringDelay={idx * 45}
+                    accentStripeColor={colors.sakura}>
                     <View style={{ gap: 6 }}>
                       {item.date ? (
                         <Text style={[typography.caption1, { color: colors.textDim }]}>
@@ -224,20 +291,34 @@ export default function StudentDossierScreen() {
                 ))}
               </View>
             ) : (
-              <EmptyState icon="person.2.wave.2" title="暂无家校备注" />
+              <EmptyState mood="waving" title="暂无家校备注" />
             )
           ) : null}
         </>
       ) : dashboardQuery.isLoading ? (
         <SkeletonCard lines={4} />
       ) : (
-        <EmptyState icon="person.crop.circle.badge.questionmark" title="未找到该学生档案" />
+        <EmptyState mood="thinking" title="未找到该学生档案" />
       )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  heroCard: {
+    padding: 20,
+    borderWidth: 1.5,
+    borderBottomWidth: 4,
+    overflow: 'hidden',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.08,
+    shadowRadius: 18,
+  },
+  heroSparkles: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+  },
   heroHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -256,7 +337,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    marginTop: 14,
+    marginTop: 16,
   },
   eventHeader: {
     flexDirection: 'row',

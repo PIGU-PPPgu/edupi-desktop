@@ -9,11 +9,15 @@ import {
   View,
   type ViewStyle,
 } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 
 import { useTheme } from '@/theme';
 
-import { triggerLightHaptic } from './haptics';
+import { triggerLightHaptic, triggerMediumHaptic } from './haptics';
 import { SymbolIcon } from './SymbolIcon';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
@@ -21,7 +25,15 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 interface ButtonProps {
   title: string;
   onPress: () => void;
-  variant?: 'primary' | 'accent' | 'secondary' | 'plain' | 'destructive';
+  variant?:
+    | 'primary'
+    | 'accent'
+    | 'coral'
+    | 'mint'
+    | 'berry'
+    | 'secondary'
+    | 'plain'
+    | 'destructive';
   size?: 'sm' | 'md' | 'lg';
   icon?: SFSymbol;
   trailingIcon?: SFSymbol;
@@ -45,11 +57,17 @@ export function Button({
   style,
   accessibilityLabel,
 }: ButtonProps) {
-  const { colors, motion, radii, typography } = useTheme();
-  const scale = useSharedValue(1);
+  const { colors, isDark, motion, radii, typography } = useTheme();
+  const pressed = useSharedValue(0);
 
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
+  const isPlain = variant === 'plain';
+  const lipHeight = isPlain ? 0 : size === 'sm' ? 3 : 4;
+
+  const faceStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateY: pressed.value * lipHeight },
+      { scale: 1 - pressed.value * 0.018 },
+    ],
   }));
 
   const isDisabled = disabled || loading;
@@ -57,90 +75,165 @@ export function Button({
   const styleMap = {
     primary: {
       bg: colors.actionBg,
+      lip: colors.actionLip,
       fg: colors.actionContrast,
       border: 'transparent',
+      sheen: true,
     },
     accent: {
       bg: colors.accent,
+      lip: colors.accentLip,
       fg: colors.accentContrast,
       border: 'transparent',
+      sheen: true,
+    },
+    coral: {
+      bg: colors.candy.peach.bg,
+      lip: isDark ? '#A64632' : '#D95436',
+      fg: '#FFFFFF',
+      border: 'transparent',
+      sheen: true,
+    },
+    mint: {
+      bg: colors.candy.mint.bg,
+      lip: colors.successLip,
+      fg: '#FFFFFF',
+      border: 'transparent',
+      sheen: true,
+    },
+    berry: {
+      bg: colors.candy.berry.bg,
+      lip: isDark ? '#5C38BD' : '#6A3CE0',
+      fg: '#FFFFFF',
+      border: 'transparent',
+      sheen: true,
     },
     secondary: {
-      bg: colors.surfaceSoft,
+      bg: colors.surface,
+      lip: colors.cardLip,
       fg: colors.text,
       border: colors.border,
+      sheen: false,
     },
     plain: {
       bg: 'transparent',
+      lip: 'transparent',
       fg: colors.accent,
       border: 'transparent',
+      sheen: false,
     },
     destructive: {
       bg: colors.dangerSoft,
+      lip: isDark ? '#5E1B28' : '#FAC7D0',
       fg: colors.danger,
-      border: 'transparent',
+      border: isDark ? 'rgba(255, 112, 133, 0.28)' : '#FCD6DD',
+      sheen: false,
     },
   }[variant];
 
-  const minHeight = size === 'sm' ? 36 : size === 'lg' ? 52 : 44;
-  const paddingHorizontal = variant === 'plain' ? 8 : size === 'sm' ? 12 : 18;
+  const minHeight = size === 'sm' ? 38 : size === 'lg' ? 54 : 46;
+  const paddingHorizontal = isPlain ? 8 : size === 'sm' ? 14 : 20;
+  const borderRadius = size === 'sm' ? radii.sm : radii.md;
   const textStyle = size === 'sm' ? typography.footnote : typography.headline;
 
   return (
-    <AnimatedPressable
+    <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel || title}
       accessibilityState={{ disabled: isDisabled, busy: loading }}
       disabled={isDisabled}
       onPress={() => {
-        triggerLightHaptic();
+        if (size === 'lg' && !isPlain) {
+          triggerMediumHaptic();
+        } else {
+          triggerLightHaptic();
+        }
         onPress();
       }}
       onPressIn={() => {
         if (!isDisabled) {
-          scale.set(withSpring(motion.pressScale, motion.springSnappy));
+          pressed.set(withSpring(1, motion.springSnappy));
         }
       }}
       onPressOut={() => {
-        scale.set(withSpring(1, motion.springSnappy));
+        pressed.set(withSpring(0, motion.springBouncy));
       }}
       style={[
-        styles.button,
+        styles.outer,
         {
-          minHeight,
-          paddingHorizontal,
-          borderRadius: radii.md,
-          backgroundColor: styleMap.bg,
-          borderColor: styleMap.border,
-          borderWidth: styleMap.border === 'transparent' ? 0 : StyleSheet.hairlineWidth,
           alignSelf: fullWidth ? 'stretch' : 'flex-start',
-          opacity: isDisabled ? 0.45 : 1,
+          paddingBottom: lipHeight,
+          opacity: isDisabled ? 0.5 : 1,
         },
-        animatedStyle,
         style,
       ]}>
-      {loading ? (
-        <ActivityIndicator size="small" color={styleMap.fg} />
-      ) : (
-        <View style={styles.content}>
-          {icon ? <SymbolIcon name={icon} size={16} color={styleMap.fg} weight="semibold" /> : null}
-          <Text
-            numberOfLines={1}
+      {/* 3D physical bottom lip */}
+      {!isPlain ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.lipBase,
+            {
+              top: lipHeight,
+              borderRadius,
+              backgroundColor: styleMap.lip,
+            },
+          ]}
+        />
+      ) : null}
+
+      <Animated.View
+        style={[
+          styles.button,
+          {
+            minHeight,
+            paddingHorizontal,
+            borderRadius,
+            backgroundColor: styleMap.bg,
+            borderColor: styleMap.border,
+            borderWidth: styleMap.border === 'transparent' ? 0 : 1.5,
+          },
+          faceStyle,
+        ]}>
+        {/* Glossy candy top highlight */}
+        {styleMap.sheen ? (
+          <View
+            pointerEvents="none"
             style={[
-              textStyle,
+              styles.sheen,
               {
-                color: styleMap.fg,
-                fontWeight: '600',
+                borderTopLeftRadius: borderRadius,
+                borderTopRightRadius: borderRadius,
               },
-            ]}>
-            {title}
-          </Text>
-          {trailingIcon ? (
-            <SymbolIcon name={trailingIcon} size={14} color={styleMap.fg} weight="semibold" />
-          ) : null}
-        </View>
-      )}
-    </AnimatedPressable>
+            ]}
+          />
+        ) : null}
+
+        {loading ? (
+          <ActivityIndicator size="small" color={styleMap.fg} />
+        ) : (
+          <View style={styles.content}>
+            {icon ? (
+              <SymbolIcon name={icon} size={16} color={styleMap.fg} weight="bold" />
+            ) : null}
+            <Text
+              numberOfLines={1}
+              style={[
+                textStyle,
+                {
+                  color: styleMap.fg,
+                  fontWeight: '700',
+                },
+              ]}>
+              {title}
+            </Text>
+            {trailingIcon ? (
+              <SymbolIcon name={trailingIcon} size={14} color={styleMap.fg} weight="bold" />
+            ) : null}
+          </View>
+        )}
+      </Animated.View>
+    </Pressable>
   );
 }
 
@@ -149,7 +242,7 @@ interface IconButtonProps {
   onPress: () => void;
   accessibilityLabel: string;
   size?: number;
-  variant?: 'surface' | 'glass' | 'accent' | 'ghost';
+  variant?: 'surface' | 'glass' | 'accent' | 'coral' | 'ghost';
   badgeCount?: number;
   disabled?: boolean;
   style?: ViewStyle;
@@ -167,20 +260,36 @@ export function IconButton({
 }: IconButtonProps) {
   const { colors, isDark, motion } = useTheme();
   const scale = useSharedValue(1);
+  const translateY = useSharedValue(0);
 
   const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
+    transform: [{ translateY: translateY.value }, { scale: scale.value }],
   }));
 
-  const fg = variant === 'accent' ? colors.accentContrast : colors.text;
+  const fg =
+    variant === 'accent'
+      ? colors.accentContrast
+      : variant === 'coral'
+        ? '#FFFFFF'
+        : colors.text;
   const bg =
     variant === 'accent'
       ? colors.accent
-      : variant === 'ghost'
-        ? 'transparent'
-        : variant === 'glass'
+      : variant === 'coral'
+        ? colors.coral
+        : variant === 'ghost' || variant === 'glass'
           ? 'transparent'
           : colors.surface;
+  const borderColor =
+    variant === 'accent'
+      ? colors.accentLip
+      : variant === 'coral'
+        ? isDark
+          ? '#A64632'
+          : '#D95436'
+        : variant === 'ghost'
+          ? 'transparent'
+          : colors.border;
 
   return (
     <AnimatedPressable
@@ -193,21 +302,24 @@ export function IconButton({
       }}
       onPressIn={() => {
         if (!disabled) {
-          scale.set(withSpring(0.92, motion.springSnappy));
+          scale.set(withSpring(0.9, motion.springSnappy));
+          translateY.set(withSpring(2, motion.springSnappy));
         }
       }}
       onPressOut={() => {
-        scale.set(withSpring(1, motion.springSnappy));
+        scale.set(withSpring(1, motion.springBouncy));
+        translateY.set(withSpring(0, motion.springBouncy));
       }}
       style={[
         styles.iconButton,
         {
           width: size,
           height: size,
-          borderRadius: size / 2,
+          borderRadius: Math.round(size * 0.38),
           backgroundColor: bg,
-          borderColor: variant === 'ghost' || variant === 'accent' ? 'transparent' : colors.border,
-          borderWidth: variant === 'ghost' || variant === 'accent' ? 0 : StyleSheet.hairlineWidth,
+          borderColor,
+          borderWidth: variant === 'ghost' ? 0 : 1.5,
+          borderBottomWidth: variant === 'ghost' ? 0 : 3,
           opacity: disabled ? 0.45 : 1,
         },
         animatedStyle,
@@ -215,12 +327,15 @@ export function IconButton({
       ]}>
       {variant === 'glass' ? (
         <BlurView
-          intensity={55}
+          intensity={60}
           tint={isDark ? 'dark' : 'light'}
-          style={[StyleSheet.absoluteFill, { borderRadius: size / 2, overflow: 'hidden' }]}
+          style={[
+            StyleSheet.absoluteFill,
+            { borderRadius: Math.round(size * 0.36), overflow: 'hidden' },
+          ]}
         />
       ) : null}
-      <SymbolIcon name={icon} size={Math.round(size * 0.44)} color={fg} weight="semibold" />
+      <SymbolIcon name={icon} size={Math.round(size * 0.45)} color={fg} weight="bold" />
       {typeof badgeCount === 'number' && badgeCount > 0 ? (
         <View style={[styles.badge, { backgroundColor: colors.danger }]}>
           <Text allowFontScaling={false} style={styles.badgeText}>
@@ -233,9 +348,28 @@ export function IconButton({
 }
 
 const styles = StyleSheet.create({
+  outer: {
+    position: 'relative',
+  },
+  lipBase: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
   button: {
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  sheen: {
+    position: 'absolute',
+    top: 3,
+    left: 10,
+    right: 10,
+    height: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    borderRadius: 6,
   },
   content: {
     flexDirection: 'row',
@@ -250,11 +384,11 @@ const styles = StyleSheet.create({
   },
   badge: {
     position: 'absolute',
-    top: -2,
-    right: -2,
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
+    top: -4,
+    right: -4,
+    minWidth: 19,
+    height: 19,
+    borderRadius: 9.5,
     paddingHorizontal: 5,
     alignItems: 'center',
     justifyContent: 'center',
@@ -262,6 +396,6 @@ const styles = StyleSheet.create({
   badgeText: {
     color: '#FFFFFF',
     fontSize: 10,
-    fontWeight: '700',
+    fontWeight: '800',
   },
 });

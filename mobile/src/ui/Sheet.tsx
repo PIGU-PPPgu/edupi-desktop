@@ -62,7 +62,14 @@ export function Sheet({
                 triggerLightHaptic();
                 onClose();
               }}
-              style={[styles.closePill, { backgroundColor: colors.surfaceSoft }]}>
+              style={[
+                styles.closePill,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  borderBottomColor: colors.cardLip,
+                },
+              ]}>
               <SymbolIcon name="xmark" size={14} color={colors.textMuted} weight="bold" />
             </Pressable>
 
@@ -128,29 +135,31 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   header: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: 1,
   },
   grabberRow: {
     alignItems: 'center',
-    paddingTop: 8,
+    paddingTop: 10,
     paddingBottom: 2,
   },
   grabber: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
+    width: 42,
+    height: 5,
+    borderRadius: 2.5,
   },
   bar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    height: 48,
+    height: 50,
     gap: 12,
   },
   closePill: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 34,
+    height: 34,
+    borderRadius: 13,
+    borderWidth: 1.5,
+    borderBottomWidth: 2.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -159,7 +168,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   trailingSlot: {
-    minWidth: 32,
+    minWidth: 34,
     alignItems: 'flex-end',
   },
   body: {

@@ -1,4 +1,5 @@
 import { BlurView } from 'expo-blur';
+import { LinearGradient } from 'expo-linear-gradient';
 import React from 'react';
 import {
   Platform,
@@ -19,10 +20,11 @@ import Animated, {
   useSharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Circle, Path } from 'react-native-svg';
 
 import { useTheme } from '@/theme';
 
-export const COMPACT_NAV_HEIGHT = 44;
+export const COMPACT_NAV_HEIGHT = 48;
 
 export function useLargeTitleScroll() {
   const scrollY = useSharedValue(0);
@@ -32,6 +34,80 @@ export function useLargeTitleScroll() {
     },
   });
   return { scrollY, onScroll };
+}
+
+export function AmbientSkyBackdrop({ scrollY }: { scrollY: SharedValue<number> }) {
+  const { isDark } = useTheme();
+
+  const parallaxStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(scrollY.value, [0, 180], [1, 0.15], Extrapolation.CLAMP),
+    transform: [
+      {
+        translateY: interpolate(scrollY.value, [-100, 0, 220], [22, 0, -54], Extrapolation.CLAMP),
+      },
+      {
+        scale: interpolate(scrollY.value, [-100, 0], [1.08, 1], Extrapolation.CLAMP),
+      },
+    ],
+  }));
+
+  return (
+    <Animated.View pointerEvents="none" style={[styles.backdropHost, parallaxStyle]}>
+      <LinearGradient
+        colors={
+          isDark
+            ? ['rgba(75, 108, 224, 0.24)', 'rgba(140, 92, 255, 0.12)', 'rgba(21, 20, 40, 0)']
+            : ['rgba(181, 214, 255, 0.36)', 'rgba(255, 224, 184, 0.20)', 'rgba(255, 251, 244, 0)']
+        }
+        start={{ x: 0.15, y: 0 }}
+        end={{ x: 0.85, y: 1 }}
+        style={styles.backdropGradient}
+      />
+      <Svg
+        width="100%"
+        height={240}
+        viewBox="0 0 390 240"
+        preserveAspectRatio="xMidYMin slice"
+        style={styles.backdropSvg}>
+        {isDark ? (
+          <>
+            <Circle cx="52" cy="64" r="3" fill="#FFE699" opacity={0.55} />
+            <Circle cx="332" cy="78" r="2.5" fill="#A7C4FF" opacity={0.6} />
+            <Circle cx="282" cy="46" r="2" fill="#FFA8C8" opacity={0.5} />
+            <Path
+              d="M342 122 L344.2 127.8 L350 130 L344.2 132.2 L342 138 L339.8 132.2 L334 130 L339.8 127.8 Z"
+              fill="#FFE48F"
+              opacity={0.45}
+            />
+            <Path
+              d="M78 134 L79.6 138.4 L84 140 L79.6 141.6 L78 146 L76.4 141.6 L72 140 L76.4 138.4 Z"
+              fill="#A7C4FF"
+              opacity={0.35}
+            />
+          </>
+        ) : (
+          <>
+            {/* Soft floating cartoon clouds */}
+            <Path
+              d="M276 82 C279 70, 294 67, 304 72 C313 64, 331 67, 335 79 C346 80, 353 89, 352 99 C351 108, 343 114, 333 114 L278 114 C267 114, 260 107, 260 97 C260 89, 267 83, 276 82 Z"
+              fill="#FFFFFF"
+              opacity={0.58}
+            />
+            <Path
+              d="M24 128 C27 120, 37 118, 44 122 C50 117, 62 119, 65 127 C72 128, 77 134, 76 141 C75 147, 70 151, 63 151 L26 151 C18 151, 13 146, 13 139 C13 133, 18 129, 24 128 Z"
+              fill="#FFFFFF"
+              opacity={0.48}
+            />
+            <Path
+              d="M330 48 L332 53 L337 55 L332 57 L330 62 L328 57 L323 55 L328 53 Z"
+              fill="#FFC745"
+              opacity={0.65}
+            />
+          </>
+        )}
+      </Svg>
+    </Animated.View>
+  );
 }
 
 interface LargeTitleNavBarProps {
@@ -46,14 +122,17 @@ export function LargeTitleNavBar({ title, scrollY, left, right }: LargeTitleNavB
   const insets = useSafeAreaInsets();
 
   const barBackdropStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(scrollY.value, [20, 44], [0, 1], Extrapolation.CLAMP),
+    opacity: interpolate(scrollY.value, [20, 48], [0, 1], Extrapolation.CLAMP),
   }));
 
   const compactTitleStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(scrollY.value, [28, 52], [0, 1], Extrapolation.CLAMP),
+    opacity: interpolate(scrollY.value, [30, 56], [0, 1], Extrapolation.CLAMP),
     transform: [
       {
-        translateY: interpolate(scrollY.value, [28, 52], [6, 0], Extrapolation.CLAMP),
+        translateY: interpolate(scrollY.value, [30, 56], [8, 0], Extrapolation.CLAMP),
+      },
+      {
+        scale: interpolate(scrollY.value, [30, 56], [0.92, 1], Extrapolation.CLAMP),
       },
     ],
   }));
@@ -74,13 +153,13 @@ export function LargeTitleNavBar({ title, scrollY, left, right }: LargeTitleNavB
         style={[
           StyleSheet.absoluteFill,
           {
-            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomWidth: 1,
             borderBottomColor: colors.separator,
           },
           barBackdropStyle,
         ]}>
         <BlurView
-          intensity={75}
+          intensity={80}
           tint={isDark ? 'dark' : 'light'}
           style={StyleSheet.absoluteFill}
         />
@@ -128,13 +207,13 @@ export function LargeTitleHeader({
   const { colors, typography } = useTheme();
 
   const largeTitleStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(scrollY.value, [12, 44], [1, 0], Extrapolation.CLAMP),
+    opacity: interpolate(scrollY.value, [12, 46], [1, 0], Extrapolation.CLAMP),
     transform: [
       {
-        scale: interpolate(scrollY.value, [-80, 0], [1.04, 1], Extrapolation.CLAMP),
+        scale: interpolate(scrollY.value, [-90, 0], [1.06, 1], Extrapolation.CLAMP),
       },
       {
-        translateY: interpolate(scrollY.value, [0, 44], [0, -6], Extrapolation.CLAMP),
+        translateY: interpolate(scrollY.value, [0, 46], [0, -8], Extrapolation.CLAMP),
       },
     ],
   }));
@@ -148,7 +227,7 @@ export function LargeTitleHeader({
             typography.footnote,
             {
               color: colors.textMuted,
-              fontWeight: '600',
+              fontWeight: '700',
               letterSpacing: 0.2,
               marginBottom: 2,
             },
@@ -202,7 +281,7 @@ export function Screen({
   const { scrollY, onScroll } = useLargeTitleScroll();
 
   const bottomPadding =
-    footerSpace ?? insets.bottom + (Platform.OS === 'ios' ? 92 : 76);
+    footerSpace ?? insets.bottom + (Platform.OS === 'ios' ? 98 : 80);
 
   return (
     <View
@@ -212,6 +291,8 @@ export function Screen({
           backgroundColor: background === 'plain' ? colors.canvasPlain : colors.canvas,
         },
       ]}>
+      <AmbientSkyBackdrop scrollY={scrollY} />
+
       <Animated.ScrollView
         onScroll={onScroll}
         scrollEventThrottle={16}
@@ -230,7 +311,7 @@ export function Screen({
         }
         contentContainerStyle={[
           {
-            paddingTop: insets.top + COMPACT_NAV_HEIGHT + 6,
+            paddingTop: insets.top + COMPACT_NAV_HEIGHT + 8,
             paddingHorizontal: spacing.md,
             paddingBottom: bottomPadding,
             gap: spacing.lg,
@@ -259,6 +340,27 @@ export function Screen({
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  backdropHost: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 280,
+    overflow: 'hidden',
+  },
+  backdropGradient: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 280,
+  },
+  backdropSvg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
   },
   navBar: {
     position: 'absolute',

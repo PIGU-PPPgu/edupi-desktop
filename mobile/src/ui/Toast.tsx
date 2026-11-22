@@ -46,11 +46,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const iconForTone: Record<ToastTone, { name: SFSymbol; color: string }> = {
-    info: { name: 'info.circle.fill', color: colors.accent },
-    success: { name: 'checkmark.circle.fill', color: colors.success },
-    warning: { name: 'exclamationmark.triangle.fill', color: colors.warning },
-    error: { name: 'xmark.octagon.fill', color: colors.danger },
+  const iconForTone: Record<ToastTone, { name: SFSymbol; color: string; bg: string }> = {
+    info: { name: 'sparkles', color: colors.accent, bg: colors.candy.sky.soft },
+    success: { name: 'checkmark.circle.fill', color: colors.success, bg: colors.candy.mint.soft },
+    warning: { name: 'exclamationmark.triangle.fill', color: colors.warning, bg: colors.candy.honey.soft },
+    error: { name: 'xmark.octagon.fill', color: colors.danger, bg: colors.dangerSoft },
   };
 
   return (
@@ -60,27 +60,35 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         <View pointerEvents="none" style={[styles.host, { top: insets.top + 8 }]}>
           <Animated.View
             key={toast.id}
-            entering={FadeInUp.duration(220)}
+            entering={FadeInUp.springify().damping(15).stiffness(280)}
             exiting={FadeOutUp.duration(180)}
             style={[
               styles.pill,
               {
                 borderRadius: radii.pill,
                 borderColor: colors.border,
+                borderBottomColor: colors.cardLip,
+                backgroundColor: isDark ? 'rgba(33, 31, 59, 0.92)' : 'rgba(255, 255, 255, 0.94)',
                 shadowColor: colors.shadowColor,
               },
             ]}>
             <BlurView
-              intensity={75}
+              intensity={65}
               tint={isDark ? 'dark' : 'light'}
               style={StyleSheet.absoluteFill}
             />
-            <SymbolIcon
-              name={iconForTone[toast.tone].name}
-              size={17}
-              color={iconForTone[toast.tone].color}
-              weight="semibold"
-            />
+            <View
+              style={[
+                styles.iconDot,
+                { backgroundColor: iconForTone[toast.tone].bg },
+              ]}>
+              <SymbolIcon
+                name={iconForTone[toast.tone].name}
+                size={14}
+                color={iconForTone[toast.tone].color}
+                weight="bold"
+              />
+            </View>
             <Text numberOfLines={2} style={[typography.footnote, styles.text, { color: colors.text }]}>
               {toast.message}
             </Text>
@@ -107,17 +115,26 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingLeft: 8,
+    paddingRight: 16,
+    paddingVertical: 8,
     overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
-    shadowOffset: { width: 0, height: 6 },
+    borderWidth: 1.5,
+    borderBottomWidth: 3,
+    shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.14,
-    shadowRadius: 16,
+    shadowRadius: 18,
     maxWidth: 420,
   },
+  iconDot: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   text: {
-    fontWeight: '600',
+    fontWeight: '700',
     flexShrink: 1,
   },
 });

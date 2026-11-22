@@ -5,10 +5,11 @@ import { StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { useTheme } from '@/theme';
 
 import { Button } from './Button';
-import { SymbolIcon } from './SymbolIcon';
+import { PiMascot, type PiMood } from './PiMascot';
 
 interface EmptyStateProps {
-  icon: SFSymbol;
+  icon?: SFSymbol;
+  mood?: PiMood;
   title: string;
   message?: string;
   actionLabel?: string;
@@ -17,7 +18,7 @@ interface EmptyStateProps {
 }
 
 export function EmptyState({
-  icon,
+  mood = 'sleepy',
   title,
   message,
   actionLabel,
@@ -33,31 +34,33 @@ export function EmptyState({
         {
           backgroundColor: colors.surface,
           borderColor: colors.border,
+          borderBottomColor: colors.cardLip,
           borderRadius: radii.lg,
           paddingHorizontal: spacing.lg,
-          paddingVertical: spacing.xl,
+          paddingVertical: spacing.lg,
           gap: spacing.xs,
         },
         style,
       ]}>
       <View
         style={[
-          styles.medallion,
+          styles.halo,
           {
-            backgroundColor: colors.surfaceSoft,
-            borderRadius: radii.md,
+            backgroundColor: colors.candy.sky.soft,
+            borderRadius: radii.pill,
           },
         ]}>
-        <SymbolIcon name={icon} size={22} color={colors.textMuted} weight="medium" />
+        <PiMascot size={78} mood={mood} sparkles />
       </View>
-      <Text style={[typography.headline, { color: colors.text, textAlign: 'center', marginTop: 4 }]}>
+
+      <Text style={[typography.headline, { color: colors.text, textAlign: 'center', marginTop: 2 }]}>
         {title}
       </Text>
       {message ? (
         <Text
           style={[
-            typography.subheadline,
-            { color: colors.textMuted, textAlign: 'center', maxWidth: 280 },
+            typography.footnote,
+            { color: colors.textMuted, textAlign: 'center', maxWidth: 270 },
           ]}>
           {message}
         </Text>
@@ -66,7 +69,7 @@ export function EmptyState({
         <Button
           title={actionLabel}
           onPress={onAction}
-          variant="secondary"
+          variant="primary"
           size="sm"
           style={{ marginTop: spacing.xs }}
         />
@@ -79,11 +82,12 @@ const styles = StyleSheet.create({
   root: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1.5,
+    borderBottomWidth: 3.5,
   },
-  medallion: {
-    width: 48,
-    height: 48,
+  halo: {
+    width: 88,
+    height: 88,
     alignItems: 'center',
     justifyContent: 'center',
   },

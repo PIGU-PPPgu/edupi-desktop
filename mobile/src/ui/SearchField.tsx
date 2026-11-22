@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View, type ViewStyle } from 'react-native';
 
 import { useTheme } from '@/theme';
@@ -20,22 +20,31 @@ export function SearchField({
   style,
 }: SearchFieldProps) {
   const { colors, radii, typography } = useTheme();
+  const [focused, setFocused] = useState(false);
 
   return (
     <View
       style={[
         styles.root,
         {
-          backgroundColor: colors.surfaceSoft,
-          borderRadius: radii.md,
-          borderColor: colors.separator,
+          backgroundColor: colors.surface,
+          borderRadius: radii.pill,
+          borderColor: focused ? colors.accent : colors.border,
+          borderBottomColor: focused ? colors.accent : colors.cardLip,
         },
         style,
       ]}>
-      <SymbolIcon name="magnifyingglass" size={16} color={colors.textDim} weight="medium" />
+      <SymbolIcon
+        name="magnifyingglass"
+        size={16}
+        color={focused ? colors.accent : colors.textDim}
+        weight="bold"
+      />
       <TextInput
         value={value}
         onChangeText={onChangeText}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         placeholder={placeholder}
         placeholderTextColor={colors.textDim}
         returnKeyType="search"
@@ -58,7 +67,7 @@ export function SearchField({
             triggerLightHaptic();
             onChangeText('');
           }}>
-          <SymbolIcon name="xmark.circle.fill" size={17} color={colors.textDim} weight="regular" />
+          <SymbolIcon name="xmark.circle.fill" size={18} color={colors.textDim} weight="regular" />
         </Pressable>
       ) : null}
     </View>
@@ -70,12 +79,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    minHeight: 40,
-    paddingHorizontal: 12,
-    borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 46,
+    paddingHorizontal: 16,
+    borderWidth: 1.5,
+    borderBottomWidth: 3,
   },
   input: {
     flex: 1,
-    paddingVertical: 8,
+    paddingVertical: 10,
   },
 });

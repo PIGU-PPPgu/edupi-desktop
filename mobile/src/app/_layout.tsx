@@ -17,7 +17,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { SessionProvider, useSession } from '@/state/session';
 import { useTheme } from '@/theme';
-import { BrandMark, ToastProvider } from '@/ui';
+import { PiMascot, ToastProvider } from '@/ui';
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -115,8 +115,8 @@ function RootNavigator() {
             styles.restoringOverlay,
             { backgroundColor: colors.canvasPlain },
           ]}>
-          <BrandMark size={64} />
-          <ActivityIndicator size="small" color={colors.textMuted} style={{ marginTop: 20 }} />
+          <PiMascot size={108} mood="waving" interactive={false} sparkles />
+          <ActivityIndicator size="small" color={colors.accent} style={{ marginTop: 16 }} />
         </View>
       ) : null}
     </ThemeProvider>
