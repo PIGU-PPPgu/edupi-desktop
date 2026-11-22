@@ -1,0 +1,168 @@
+import React from 'react';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useTheme } from '@/theme';
+
+import { triggerLightHaptic } from './haptics';
+import { SymbolIcon } from './SymbolIcon';
+
+interface SheetProps {
+  visible: boolean;
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+  trailingLabel?: string;
+  onTrailingPress?: () => void;
+  trailingDisabled?: boolean;
+  scrollable?: boolean;
+}
+
+export function Sheet({
+  visible,
+  title,
+  onClose,
+  children,
+  trailingLabel,
+  onTrailingPress,
+  trailingDisabled = false,
+  scrollable = true,
+}: SheetProps) {
+  const { colors, spacing, typography } = useTheme();
+  const insets = useSafeAreaInsets();
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={[styles.root, { backgroundColor: colors.canvas }]}>
+        <View style={[styles.header, { borderBottomColor: colors.separator }]}>
+          <View style={styles.grabberRow}>
+            <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
+          </View>
+          <View style={[styles.bar, { paddingHorizontal: spacing.md }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭"
+              hitSlop={10}
+              onPress={() => {
+                triggerLightHaptic();
+                onClose();
+              }}
+              style={[styles.closePill, { backgroundColor: colors.surfaceSoft }]}>
+              <SymbolIcon name="xmark" size={14} color={colors.textMuted} weight="bold" />
+            </Pressable>
+
+            <Text numberOfLines={1} style={[typography.headline, styles.title, { color: colors.text }]}>
+              {title}
+            </Text>
+
+            <View style={styles.trailingSlot}>
+              {trailingLabel && onTrailingPress ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={trailingDisabled}
+                  hitSlop={10}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    onTrailingPress();
+                  }}>
+                  <Text
+                    style={[
+                      typography.headline,
+                      {
+                        color: trailingDisabled ? colors.textDim : colors.accent,
+                      },
+                    ]}>
+                    {trailingLabel}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        </View>
+
+        {scrollable ? (
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            contentContainerStyle={{
+              padding: spacing.lg,
+              paddingBottom: Math.max(insets.bottom, spacing.lg) + spacing.lg,
+              gap: spacing.lg,
+            }}>
+            {children}
+          </ScrollView>
+        ) : (
+          <View
+            style={[
+              styles.body,
+              {
+                padding: spacing.lg,
+                paddingBottom: Math.max(insets.bottom, spacing.lg),
+              },
+            ]}>
+            {children}
+          </View>
+        )}
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+  header: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  grabberRow: {
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingBottom: 2,
+  },
+  grabber: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+  },
+  bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: 48,
+    gap: 12,
+  },
+  closePill: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  title: {
+    flex: 1,
+    textAlign: 'center',
+  },
+  trailingSlot: {
+    minWidth: 32,
+    alignItems: 'flex-end',
+  },
+  body: {
+    flex: 1,
+  },
+});

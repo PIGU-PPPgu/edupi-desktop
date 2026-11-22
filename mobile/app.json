@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "EduPi",
+    "slug": "edupi",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "edupi",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.abcwyc.edupi",
+      "appleTeamId": "BY3XZG2839",
+      "buildNumber": "4",
+      "supportsTablet": true,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "CFBundleDevelopmentRegion": "zh_CN",
+        "NSCameraUsageDescription": "EduPi 需要使用相机拍摄作业、课堂记录或教学材料。",
+        "NSPhotoLibraryUsageDescription": "EduPi 需要访问照片库以选择并上传教学材料与照片。"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FCFCFD",
+          "dark": {
+            "backgroundColor": "#141821"
+          },
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 96
+        }
+      ],
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "EduPi 需要访问照片库以选择并上传教学材料与课堂照片。",
+          "cameraPermission": "EduPi 需要使用相机拍摄作业、课堂记录或教学材料。"
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    }
+  }
+}

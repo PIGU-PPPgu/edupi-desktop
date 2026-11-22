@@ -1,0 +1,137 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
+import { StatusBar } from 'expo-status-bar';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+
+import { SessionProvider, useSession } from '@/state/session';
+import { useTheme } from '@/theme';
+import { BrandMark, ToastProvider } from '@/ui';
+
+void SplashScreen.preventAutoHideAsync();
+
+function RootNavigator() {
+  const { phase } = useSession();
+  const { colors, isDark } = useTheme();
+  const segments = useSegments();
+  const router = useRouter();
+
+  const inLogin = segments[0] === 'login';
+
+  useEffect(() => {
+    if (phase === 'restoring') return;
+    if (phase === 'unauthenticated' && !inLogin) {
+      router.replace('/login');
+    } else if (phase === 'ready' && inLogin) {
+      router.replace('/(tabs)');
+    }
+  }, [inLogin, phase, router]);
+
+  useEffect(() => {
+    if (phase === 'restoring') return;
+    if ((phase === 'unauthenticated' && inLogin) || (phase === 'ready' && !inLogin)) {
+      void SplashScreen.hideAsync();
+    }
+  }, [inLogin, phase]);
+
+  const navTheme = isDark
+    ? {
+        ...DarkTheme,
+        colors: {
+          ...DarkTheme.colors,
+          primary: colors.accent,
+          background: colors.canvas,
+          card: colors.surface,
+          text: colors.text,
+          border: colors.separator,
+        },
+      }
+    : {
+        ...DefaultTheme,
+        colors: {
+          ...DefaultTheme.colors,
+          primary: colors.accent,
+          background: colors.canvas,
+          card: colors.surface,
+          text: colors.text,
+          border: colors.separator,
+        },
+      };
+
+  const showRestoringCover =
+    phase === 'restoring' ||
+    (phase === 'unauthenticated' && !inLogin) ||
+    (phase === 'ready' && inLogin);
+
+  return (
+    <ThemeProvider value={navTheme}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="login" options={{ headerShown: false, animation: 'fade' }} />
+        <Stack.Screen
+          name="student/[id]"
+          options={{
+            headerShown: true,
+            headerTransparent: true,
+            headerBlurEffect: isDark ? 'systemChromeMaterialDark' : 'systemChromeMaterialLight',
+            headerBackButtonDisplayMode: 'minimal',
+            headerTintColor: colors.accent,
+            headerTitle: '',
+          }}
+        />
+      </Stack>
+
+      {showRestoringCover ? (
+        <View
+          style={[
+            StyleSheet.absoluteFillObject,
+            styles.restoringOverlay,
+            { backgroundColor: colors.canvasPlain },
+          ]}>
+          <BrandMark size={64} />
+          <ActivityIndicator size="small" color={colors.textMuted} style={{ marginTop: 20 }} />
+        </View>
+      ) : null}
+    </ThemeProvider>
+  );
+}
+
+export default function RootLayout() {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retry: 1,
+            refetchOnWindowFocus: false,
+          },
+        },
+      }),
+  );
+
+  return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <QueryClientProvider client={queryClient}>
+          <SessionProvider>
+            <ToastProvider>
+              <RootNavigator />
+            </ToastProvider>
+          </SessionProvider>
+        </QueryClientProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
+  );
+}
+
+const styles = StyleSheet.create({
+  restoringOverlay: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 300,
+  },
+});

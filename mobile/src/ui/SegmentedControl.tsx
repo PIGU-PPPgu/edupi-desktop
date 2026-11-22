@@ -1,0 +1,141 @@
+import React, { useState } from 'react';
+import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import Animated, { useAnimatedStyle, withSpring } from 'react-native-reanimated';
+
+import { useTheme } from '@/theme';
+
+import { triggerSelectionHaptic } from './haptics';
+
+export interface SegmentOption<T extends string> {
+  value: T;
+  label: string;
+  badge?: number;
+}
+
+interface SegmentedControlProps<T extends string> {
+  options: readonly SegmentOption<T>[];
+  value: T;
+  onChange: (next: T) => void;
+  style?: ViewStyle;
+}
+
+export function SegmentedControl<T extends string>({
+  options,
+  value,
+  onChange,
+  style,
+}: SegmentedControlProps<T>) {
+  const { colors, isDark, motion, radii, typography } = useTheme();
+  const [width, setWidth] = useState(0);
+
+  const selectedIndex = Math.max(
+    0,
+    options.findIndex((option) => option.value === value),
+  );
+  const trackPadding = 3;
+  const innerWidth = Math.max(0, width - trackPadding * 2);
+  const thumbWidth = options.length > 0 ? innerWidth / options.length : 0;
+
+  const thumbStyle = useAnimatedStyle(() => {
+    return {
+      width: thumbWidth,
+      transform: [
+        {
+          translateX: withSpring(selectedIndex * thumbWidth, motion.springSnappy),
+        },
+      ],
+    };
+  }, [selectedIndex, thumbWidth]);
+
+  const handleLayout = (event: LayoutChangeEvent) => {
+    setWidth(event.nativeEvent.layout.width);
+  };
+
+  return (
+    <View
+      onLayout={handleLayout}
+      accessibilityRole="tablist"
+      style={[
+        styles.track,
+        {
+          backgroundColor: colors.surfaceSoft,
+          borderRadius: radii.md,
+          padding: trackPadding,
+          borderColor: colors.separator,
+        },
+        style,
+      ]}>
+      {thumbWidth > 0 ? (
+        <Animated.View
+          style={[
+            styles.thumb,
+            {
+              backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
+              borderRadius: radii.md - 3,
+              shadowColor: colors.shadowColor,
+              shadowOpacity: isDark ? 0.35 : 0.08,
+              shadowRadius: 4,
+              shadowOffset: { width: 0, height: 1 },
+              borderColor: isDark ? colors.border : 'rgba(15, 23, 42, 0.05)',
+            },
+            thumbStyle,
+          ]}
+        />
+      ) : null}
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <Pressable
+            key={option.value}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active }}
+            onPress={() => {
+              if (!active) {
+                triggerSelectionHaptic();
+                onChange(option.value);
+              }
+            }}
+            style={styles.segment}>
+            <Text
+              numberOfLines={1}
+              style={[
+                typography.footnote,
+                {
+                  color: active ? colors.text : colors.textMuted,
+                  fontWeight: active ? '600' : '500',
+                },
+              ]}>
+              {option.label}
+              {typeof option.badge === 'number' && option.badge > 0 ? ` (${option.badge})` : ''}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  track: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    position: 'relative',
+    minHeight: 38,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  thumb: {
+    position: 'absolute',
+    top: 3,
+    bottom: 3,
+    left: 3,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  segment: {
+    flex: 1,
+    minHeight: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    zIndex: 1,
+  },
+});
