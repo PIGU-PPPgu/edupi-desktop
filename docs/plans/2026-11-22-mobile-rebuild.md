@@ -218,3 +218,30 @@
   - TestFlight 上传：`xcodebuild archive`（Build `7`）→ **`ARCHIVE_B7_SUCCEEDED`** → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → **`** EXPORT SUCCEEDED **`**（`TESTFLIGHT_B7_UPLOAD_SUCCEEDED`，2026-11-24 00:59:53 +08:00）。
   - 构建产物清理：已删除 `/tmp/edupi-tf-archive-b7`（2.5 GiB）、`/tmp/edupi-sim-b7`（5.6 GiB）、`/tmp/edupi-b7-uitest`（59 MiB）与 gitignored `mobile/ios/`（673 MiB），合计释放约 **8.83 GiB**（根分区可用空间 668 GiB）。
 - **未验证条件**：待 Apple 处理完成（通常 5–15 分钟）后在真机 TestFlight 更新至 `1.0.0 (7)`，实测中文键盘防遮挡、照片/文件导入、排队/插队、思考深度切换、3 模式学生图谱、远程 HTTP MCP 工具调用以及与在线 Mac 桌面端切换协作。
+
+### M13–M15：`1.0.0 (8)` EduPi × 万事留痕（Headteacher-helper）双引擎旗舰 iOS 融合（已上传 TestFlight，待网关上线后真机联调）
+- **代码版本**：`24b1b28a`（M13 班务引擎通信底座/SecureStore 鉴权/Apple Sign In + M14 Top 6 原生 Editorial 班务工作流 + 5 Tab 渐进融合 + 统一学生档案/SSOT 名册 + M15 Cloud Harness 12 项班务工具与人工确认写入卡片）
+- **双引擎架构与四条红线落地**：
+  1. **引擎 A（万事留痕 CloudBase 班务底座，`mobile/src/api/wslh/*`、`mobile/src/state/wslhSession.tsx`）**：原生通道 `X-Wslh-Client: edupi-ios` + `Authorization: Bearer <sessionToken>` + `credentials: 'omit'`（零 Cookie/Origin 污染）；支持 `login-ticket` 一键跳转微信小程序确认并 2 秒轮询 + 二维码兜底、Sign in with Apple（`com.abcwyc.edupi`，自动处理 `409 APPLE_IDENTITY_LINK_REQUIRED`）、7 天静默续期、`profile.class.select` 切班自动轮换 `sessionToken` 与服务端吊销解绑；Token 仅存 `expo-secure-store`。
+  2. **Top 6 原生 Editorial 班务工作流（100% EduPi Editorial 浅/深双色体系与零崩溃动效）**：
+     - `#1 考勤点名`（`WslhAttendanceSheet.tsx`）：上午/下午时段切换、日期快捷切换、按学生点击轮换出勤/迟到/请假/缺勤、全员出勤、缺勤备注与一键提交。
+     - `#2 行为积分`（`WslhBehaviorSheet.tsx`）：快速记分（多选学生 + 内置/班级规则 + 自定义分值 + 客观事实）、近期流水与长按/点击撤销（`void`）、积分排行。
+     - `#3 随手留痕与原生录音`（`WslhQuickNoteSheet.tsx`）：图文留痕（多图上传）+ `expo-audio` 原生 m4a 录音、录音库上传、在线回放与触发语音转写。
+     - `#4 作业登记`（`WslhHomeworkSheet.tsx`）：作业列表/新建、逐生已交/未交/补交/优秀标记、以及同步行为积分前的预览确认。
+     - `#5 统一学生档案与名册 SSOT`（`mobile/src/state/unifiedStudents.ts`、`classes.tsx`、`student/[id].tsx`）：绑定后以万事留痕名册为主源自动融合 EduPi 观察/特征/3 模式 SVG 图谱（不分裂维护两份名单），新增「班务」分栏汇总积分/考勤/作业/风险，支持按需解密 `students.securePhone` 一键拨打家长电话。
+     - `#6 风险台账、待跟进与通知模板库`（`WslhRiskAndNoticeSheets.tsx`、`tasks.tsx`）：风险台账新建/详情时间轴/证据拍照上传/状态流转、通知与收集任务逐人/批量确认与催办、通知模板库增删改及一键发布、待跟进事项沟通记录与关闭；并在 `schedule.tsx` 增加「班务行事历」分栏，在 `workbench.tsx` 底部折叠收纳角色感知的 20+ 二级重交互页面（`WslhWebViewSheet.tsx` 承接，网关未部署免登桥接时给出清晰中文提示）。
+  3. **5-Tab 渐进式披露**：未绑定万事留痕时，5 大 Tab 保持与 `1.0.0 (7)` 完全一致的轻盈体验，仅在「积累 → 双引擎与运行空间」与「空间与账户」提供绑定入口；绑定后自动解锁完整班主任/学科教师/校级工作台。
+  4. **M15 Cloud Harness 班务工具与人工确认防线（`supabase/functions/edupi-mobile-chat/{wslh.ts,harness.ts,index.ts}`、`_shared/http.ts`、`WslhActionConfirmCard.tsx`、`HarnessSkillsMcpSheet.tsx`、`chat.tsx`）**：
+     - 移动端仅在单轮请求时通过 HTTPS 请求头 `x-wslh-session-token` 内存透传，服务端绝不落库、绝不打印日志。
+     - 新增 **7 项只读查询工具**（班情概况、考勤明细、行为积分汇总、学生班务档案、作业与通知进度、风险与待跟进、留痕与录音）+ **5 项人工确认写入提案工具**（记行为分、随手留痕、新建待跟进、追加风险跟进、发布通知/收集）。所有敏感写操作服务端绝不自动写 CloudBase，统一输出 `edupi-action` 卡片由老师在 iOS 端点击「确认写入万事留痕」后使用本地 SecureStore 凭证 + 幂等 `requestToken` 执行。
+- **原生工程与实测证据**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 保持零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(` 引用。
+  - 原生配置核验：`mobile/app.json`（`buildNumber: "8"`、`usesAppleSignIn: true`、`LSApplicationQueriesSchemes: ["weixin", "weixinULAPI"]`、`NSMicrophoneUsageDescription`），`expo prebuild -p ios --clean` 生成 `com.apple.developer.applesignin` 权限与 127 Pods。
+  - 隔离云端 E2E（WorkClaw `43.134.4.108`，测毕级联清理）：CORS 预检放行 `x-wslh-session-token`；`GET ?mode=harness` 返回全部 `wslh_tools=12 (read=7, propose_write=5)`；携带金丝雀 Token 发起对话后查库证实 `db_token_leak=0`（`WORKCLAW_WSLH_E2E_OK`）。
+  - 模拟器 Release 全流程实测（`iPhone 17 Pro` / iOS 26.5 / `pigou@edupi.local` 只读遍历）：`EduPiB8UITests.testBuild8DualEngineWalkthrough` → **`Executed 1 test, with 0 failures (0 unexpected)`（`** TEST SUCCEEDED **`）**；已目视核验截图 `cp-b8-home.png`、`cp-b8-workspace.png`、`cp-b8-classes.png`、`cp-b8-archive-bottom.png`、`cp-b8-wslh-connect.png`、`cp-b8-harness-wslh.png`、`cp-b8-chat-kb.png`（5 大 Tab 零回归、`万事留痕班务引擎` 绑定抽屉含小程序与 Apple 登录、Harness 完整展示 12 项班务只读/人工确认写入工具、中文拼音键盘零遮挡）。
+  - TestFlight 上传：`xcodebuild archive`（Release / `iphoneos` / Team `BY3XZG2839` / `1.0.0 (8)`）→ **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（2026-11-24 02:53:37 +08:00）。
+  - 构建产物清理：已核对 `.gitignore` 并删除 `/tmp/edupi-sim-b8`、`/tmp/edupi-b8-uitest`、`/tmp/edupi-sim-ent.plist`、`/tmp/edupi-tf-archive-b8`（2.6 GiB）与 gitignored `mobile/ios/`（674 MiB），累计释放约 **8+ GiB**（根分区可用空间 `667 GiB`）。
+- **外部依赖与待联调条件（Headteacher-helper 侧，不改本仓）**：
+  1. 待用户将 `Headteacher-helper` 本地已通过 125 项测试的 `desktopWeb` 与 `apiCore`（含 `X-Wslh-Client: edupi-ios`、`com.abcwyc.edupi` Apple 白名单、`/api/mobile/session/refresh` 等）部署至 `https://intellhelper.intelliclass.online` 后，在 TestFlight `1.0.0 (8)` 真机联调小程序一键绑定、Apple 登录、Top 6 原生班务读写与 AI 确认写入卡片。
+  2. 待 `Headteacher-helper` 补齐 `POST /api/mobile/webview-ticket` + `GET /api/mobile/webview-entry`（及 H5 `?route=&embed=edupi` 支持）后，二级 20+ 班务页面即可在内置 WebView 中免密直达（未上线前 App 已做优雅中文降级提示）。
+  3. 后续 Phase 3 推送合并时，`Headteacher-helper/cloud/apiCore/mobilePushApns.js` 需将硬编码 `APNS_TOPIC` 改为按设备 `bundleId` 动态路由 `com.abcwyc.edupi`。
