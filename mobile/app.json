@@ -24,12 +24,12 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#0D0F18",
+          "backgroundColor": "#FFFFFF",
           "dark": {
-            "backgroundColor": "#0D0F18"
+            "backgroundColor": "#191919"
           },
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 136
+          "imageWidth": 88
         }
       ],
       [

@@ -37,7 +37,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToast({ id, message, tone });
     timerRef.current = setTimeout(() => {
       setToast((current) => (current?.id === id ? null : current));
-    }, 2600);
+    }, 2400);
   }, []);
 
   useEffect(() => {
@@ -46,11 +46,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const iconForTone: Record<ToastTone, { name: SFSymbol; color: string; bg: string }> = {
-    info: { name: 'sparkles', color: colors.accent, bg: colors.candy.sky.soft },
-    success: { name: 'checkmark.circle.fill', color: colors.success, bg: colors.candy.mint.soft },
-    warning: { name: 'exclamationmark.triangle.fill', color: colors.warning, bg: colors.candy.honey.soft },
-    error: { name: 'xmark.octagon.fill', color: colors.danger, bg: colors.dangerSoft },
+  const iconForTone: Record<ToastTone, { name: SFSymbol; color: string }> = {
+    info: { name: 'info.circle.fill', color: colors.accent },
+    success: { name: 'checkmark.circle.fill', color: colors.success },
+    warning: { name: 'exclamationmark.triangle.fill', color: colors.warning },
+    error: { name: 'xmark.octagon.fill', color: colors.danger },
   };
 
   return (
@@ -60,15 +60,14 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         <View pointerEvents="none" style={[styles.host, { top: insets.top + 8 }]}>
           <Animated.View
             key={toast.id}
-            entering={FadeInUp.springify().damping(15).stiffness(280)}
-            exiting={FadeOutUp.duration(180)}
+            entering={FadeInUp.duration(200)}
+            exiting={FadeOutUp.duration(160)}
             style={[
               styles.pill,
               {
                 borderRadius: radii.pill,
                 borderColor: colors.border,
-                borderBottomColor: colors.cardLip,
-                backgroundColor: isDark ? 'rgba(33, 31, 59, 0.92)' : 'rgba(255, 255, 255, 0.94)',
+                backgroundColor: isDark ? 'rgba(32, 32, 32, 0.94)' : 'rgba(255, 255, 255, 0.94)',
                 shadowColor: colors.shadowColor,
               },
             ]}>
@@ -77,18 +76,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               tint={isDark ? 'dark' : 'light'}
               style={StyleSheet.absoluteFill}
             />
-            <View
-              style={[
-                styles.iconDot,
-                { backgroundColor: iconForTone[toast.tone].bg },
-              ]}>
-              <SymbolIcon
-                name={iconForTone[toast.tone].name}
-                size={14}
-                color={iconForTone[toast.tone].color}
-                weight="bold"
-              />
-            </View>
+            <SymbolIcon
+              name={iconForTone[toast.tone].name}
+              size={15}
+              color={iconForTone[toast.tone].color}
+              weight="semibold"
+            />
             <Text numberOfLines={2} style={[typography.footnote, styles.text, { color: colors.text }]}>
               {toast.message}
             </Text>
@@ -115,26 +108,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingLeft: 8,
-    paddingRight: 16,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     overflow: 'hidden',
-    borderWidth: 1.5,
-    borderBottomWidth: 3,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.14,
-    shadowRadius: 18,
-    maxWidth: 420,
-  },
-  iconDot: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    maxWidth: 400,
   },
   text: {
-    fontWeight: '700',
+    fontWeight: '500',
     flexShrink: 1,
   },
 });

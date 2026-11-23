@@ -7,13 +7,7 @@ import {
   type LayoutChangeEvent,
   type ViewStyle,
 } from 'react-native';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withSequence,
-  withSpring,
-  withTiming,
-} from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 
 import { useTheme } from '@/theme';
 
@@ -51,33 +45,16 @@ export function SegmentedControl<T extends string>({
 
   const translateX = useSharedValue(0);
   const animatedThumbWidth = useSharedValue(0);
-  const stretchX = useSharedValue(1);
 
   useEffect(() => {
     animatedThumbWidth.set(thumbWidth);
     translateX.set(withSpring(selectedIndex * thumbWidth, motion.springSnappy));
-    if (thumbWidth > 0) {
-      stretchX.set(
-        withSequence(
-          withTiming(1.06, { duration: 85 }),
-          withSpring(1, motion.springJelly),
-        ),
-      );
-    }
-  }, [
-    animatedThumbWidth,
-    motion.springJelly,
-    motion.springSnappy,
-    selectedIndex,
-    stretchX,
-    thumbWidth,
-    translateX,
-  ]);
+  }, [animatedThumbWidth, motion.springSnappy, selectedIndex, thumbWidth, translateX]);
 
   const thumbStyle = useAnimatedStyle(() => {
     return {
       width: animatedThumbWidth.value,
-      transform: [{ translateX: translateX.value }, { scaleX: stretchX.value }],
+      transform: [{ translateX: translateX.value }],
     };
   });
 
@@ -92,10 +69,10 @@ export function SegmentedControl<T extends string>({
       style={[
         styles.track,
         {
-          backgroundColor: isDark ? '#111420' : colors.surfaceSoft,
-          borderRadius: radii.pill,
+          backgroundColor: colors.surfaceSoft,
+          borderRadius: radii.sm + 2,
           padding: trackPadding,
-          borderColor: colors.border,
+          borderColor: colors.separator,
         },
         style,
       ]}>
@@ -104,9 +81,13 @@ export function SegmentedControl<T extends string>({
           style={[
             styles.thumb,
             {
-              backgroundColor: isDark ? 'rgba(242, 193, 78, 0.16)' : colors.surface,
-              borderRadius: radii.pill,
-              borderColor: isDark ? colors.borderStrong : colors.border,
+              backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
+              borderRadius: radii.sm,
+              borderColor: isDark ? colors.border : 'rgba(55, 53, 47, 0.06)',
+              shadowColor: colors.shadowColor,
+              shadowOpacity: isDark ? 0.28 : 0.06,
+              shadowRadius: 3,
+              shadowOffset: { width: 0, height: 1 },
             },
             thumbStyle,
           ]}
@@ -131,8 +112,8 @@ export function SegmentedControl<T extends string>({
               style={[
                 typography.footnote,
                 {
-                  color: active ? (isDark ? colors.accent : colors.text) : colors.textMuted,
-                  fontWeight: active ? '700' : '500',
+                  color: active ? colors.text : colors.textMuted,
+                  fontWeight: active ? '600' : '400',
                 },
               ]}>
               {option.label}
@@ -150,22 +131,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     position: 'relative',
-    minHeight: 38,
-    borderWidth: 1.2,
+    minHeight: 36,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   thumb: {
     position: 'absolute',
     top: 3,
     bottom: 3,
     left: 3,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   segment: {
     flex: 1,
     minHeight: 30,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     zIndex: 1,
   },
 });

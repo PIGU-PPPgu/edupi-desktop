@@ -3,7 +3,7 @@ import { Text, View } from 'react-native';
 
 import { SUPABASE_URL } from '@/api';
 import { useSession } from '@/state/session';
-import { type EduPiSkinPreference, useTheme } from '@/theme';
+import { type EduPiAppearancePreference, useTheme } from '@/theme';
 import {
   Avatar,
   Card,
@@ -23,7 +23,7 @@ interface AccountSheetProps {
 }
 
 export function AccountSheet({ visible, onClose }: AccountSheetProps) {
-  const { colors, skinPreference, setSkinPreference, spacing, typography } = useTheme();
+  const { colors, appearancePreference, setAppearancePreference, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const {
     accountLabel,
@@ -58,19 +58,13 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
     }
   };
 
-  const handleSkinChange = (next: EduPiSkinPreference) => {
-    setSkinPreference(next);
-    const label = next === 'obsidian' ? '曜石黑金' : next === 'parchment' ? '羊皮古纸' : '跟随系统';
-    showToast(`已切换皮肤：${label}`, 'info');
-  };
-
   const hostLabel = SUPABASE_URL.replace(/^https?:\/\//, '');
 
   return (
-    <Sheet visible={visible} title="账户与皮肤" onClose={onClose}>
-      <Card brackets>
+    <Sheet visible={visible} title="账户与设置" onClose={onClose}>
+      <Card>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-          <Avatar name={accountLabel || '老师'} seed={session?.user.id} size={48} />
+          <Avatar name={accountLabel || '老师'} seed={session?.user.id} size={44} />
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={[typography.headline, { color: colors.text }]}>
               {accountLabel || '已登录'}
@@ -79,32 +73,26 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
               {hostLabel}
             </Text>
           </View>
-          <Pill label="已连接" tone="success" dot pulse />
+          <Pill label="已连接" tone="success" dot />
         </View>
       </Card>
 
-      {/* Hermes Skin Engine Switcher */}
-      <View style={{ gap: spacing.sm }}>
-        <SectionHeader title="界面皮肤" />
-        <Card padding="md">
-          <View style={{ gap: spacing.sm }}>
-            <SegmentedControl<EduPiSkinPreference>
-              value={skinPreference}
-              onChange={handleSkinChange}
-              options={[
-                { value: 'obsidian', label: '曜石黑金' },
-                { value: 'parchment', label: '羊皮古纸' },
-                { value: 'system', label: '跟随系统' },
-              ]}
-            />
-            <Text style={[typography.caption1, { color: colors.textMuted }]}>
-              默认曜石黑金配色，随时一键切换羊皮纸浅色。
-            </Text>
-          </View>
+      <View style={{ gap: spacing.xs }}>
+        <SectionHeader title="外观" />
+        <Card padding="sm">
+          <SegmentedControl<EduPiAppearancePreference>
+            value={appearancePreference}
+            onChange={(next) => setAppearancePreference(next)}
+            options={[
+              { value: 'system', label: '跟随系统' },
+              { value: 'light', label: '浅色' },
+              { value: 'dark', label: '深色' },
+            ]}
+          />
         </Card>
       </View>
 
-      <View style={{ gap: spacing.sm }}>
+      <View style={{ gap: spacing.xs }}>
         <SectionHeader
           title="工作区"
           actionLabel={workspaceLoading ? '刷新中' : '刷新'}
@@ -113,7 +101,7 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
           }}
         />
         {workspaces.length > 0 ? (
-          <GroupedList footer="工作区切换后会自动刷新当前数据。">
+          <GroupedList footer="切换工作区后会自动同步对应数据。">
             {workspaces.map((ws) => {
               const selected = ws.id === workspaceId;
               const shortId = ws.id.slice(0, 8).toUpperCase();
@@ -129,7 +117,7 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
                   onPress={() => void handleSelectWorkspace(ws.id)}
                   trailing={
                     selected ? (
-                      <SymbolIcon name="checkmark.circle.fill" size={20} color={colors.accent} />
+                      <SymbolIcon name="checkmark" size={16} color={colors.accent} weight="semibold" />
                     ) : null
                   }
                 />

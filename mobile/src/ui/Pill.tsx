@@ -1,76 +1,20 @@
 import { type SFSymbol } from 'expo-symbols';
-import React, { useEffect } from 'react';
+import React from 'react';
 import { StyleSheet, Text, View, type ViewStyle } from 'react-native';
-import Animated, {
-  Easing,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from 'react-native-reanimated';
 
 import { useTheme } from '@/theme';
 
 import { SymbolIcon } from './SymbolIcon';
 
-export type PillTone =
-  | 'neutral'
-  | 'accent'
-  | 'success'
-  | 'warning'
-  | 'danger'
-  | 'sky'
-  | 'peach'
-  | 'honey'
-  | 'mint'
-  | 'berry'
-  | 'sakura';
+export type PillTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'purple';
 
 interface PillProps {
   label: string;
   tone?: PillTone;
   icon?: SFSymbol;
   dot?: boolean;
-  pulse?: boolean;
   size?: 'sm' | 'md';
   style?: ViewStyle;
-}
-
-function PulsingDot({ color, pulse }: { color: string; pulse: boolean }) {
-  const scale = useSharedValue(1);
-  const opacity = useSharedValue(1);
-
-  useEffect(() => {
-    if (!pulse) return;
-    scale.set(
-      withRepeat(
-        withSequence(
-          withTiming(1.35, { duration: 900, easing: Easing.inOut(Easing.sin) }),
-          withTiming(0.95, { duration: 900, easing: Easing.inOut(Easing.sin) }),
-        ),
-        -1,
-        true,
-      ),
-    );
-    opacity.set(
-      withRepeat(
-        withSequence(
-          withTiming(0.6, { duration: 900, easing: Easing.inOut(Easing.sin) }),
-          withTiming(1, { duration: 900, easing: Easing.inOut(Easing.sin) }),
-        ),
-        -1,
-        true,
-      ),
-    );
-  }, [opacity, pulse, scale]);
-
-  const animStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-    transform: [{ scale: scale.value }],
-  }));
-
-  return <Animated.View style={[styles.dot, { backgroundColor: color }, animStyle]} />;
 }
 
 export function Pill({
@@ -78,24 +22,18 @@ export function Pill({
   tone = 'neutral',
   icon,
   dot = false,
-  pulse = false,
   size = 'sm',
   style,
 }: PillProps) {
   const { colors, radii, typography } = useTheme();
 
   const palette = {
-    neutral: { bg: colors.surfaceSoft, fg: colors.textMuted, border: colors.border },
-    accent: { bg: colors.candy.sky.soft, fg: colors.candy.sky.fg, border: colors.candy.sky.border },
-    success: { bg: colors.candy.mint.soft, fg: colors.candy.mint.fg, border: colors.candy.mint.border },
-    warning: { bg: colors.candy.honey.soft, fg: colors.candy.honey.fg, border: colors.candy.honey.border },
-    danger: { bg: colors.dangerSoft, fg: colors.danger, border: colors.dangerSoft },
-    sky: { bg: colors.candy.sky.soft, fg: colors.candy.sky.fg, border: colors.candy.sky.border },
-    peach: { bg: colors.candy.peach.soft, fg: colors.candy.peach.fg, border: colors.candy.peach.border },
-    honey: { bg: colors.candy.honey.soft, fg: colors.candy.honey.fg, border: colors.candy.honey.border },
-    mint: { bg: colors.candy.mint.soft, fg: colors.candy.mint.fg, border: colors.candy.mint.border },
-    berry: { bg: colors.candy.berry.soft, fg: colors.candy.berry.fg, border: colors.candy.berry.border },
-    sakura: { bg: colors.candy.sakura.soft, fg: colors.candy.sakura.fg, border: colors.candy.sakura.border },
+    neutral: { bg: colors.surfaceSoft, fg: colors.textMuted },
+    accent: { bg: colors.accentSoft, fg: colors.accent },
+    success: { bg: colors.successSoft, fg: colors.success },
+    warning: { bg: colors.warningSoft, fg: colors.warning },
+    danger: { bg: colors.dangerSoft, fg: colors.danger },
+    purple: { bg: colors.purpleSoft, fg: colors.purple },
   }[tone];
 
   return (
@@ -104,20 +42,19 @@ export function Pill({
         styles.root,
         {
           backgroundColor: palette.bg,
-          borderColor: palette.border,
-          borderRadius: radii.pill,
-          paddingHorizontal: size === 'sm' ? 10 : 13,
-          paddingVertical: size === 'sm' ? 4 : 6,
+          borderRadius: radii.xs,
+          paddingHorizontal: size === 'sm' ? 8 : 10,
+          paddingVertical: size === 'sm' ? 3 : 5,
         },
         style,
       ]}>
-      {dot ? <PulsingDot color={palette.fg} pulse={pulse} /> : null}
+      {dot ? <View style={[styles.dot, { backgroundColor: palette.fg }]} /> : null}
       {icon ? (
         <SymbolIcon
           name={icon}
-          size={size === 'sm' ? 12 : 14}
+          size={size === 'sm' ? 11 : 13}
           color={palette.fg}
-          weight="bold"
+          weight="medium"
         />
       ) : null}
       <Text
@@ -126,7 +63,7 @@ export function Pill({
           size === 'sm' ? typography.caption1 : typography.footnote,
           {
             color: palette.fg,
-            fontWeight: '700',
+            fontWeight: '500',
           },
         ]}>
         {label}
@@ -141,11 +78,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     alignSelf: 'flex-start',
     gap: 5,
-    borderWidth: 1.25,
   },
   dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
 });

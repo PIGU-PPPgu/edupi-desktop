@@ -5,11 +5,10 @@ import { StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { useTheme } from '@/theme';
 
 import { Button } from './Button';
-import { PiMascot, type PiMood } from './PiMascot';
+import { SymbolIcon } from './SymbolIcon';
 
 interface EmptyStateProps {
   icon?: SFSymbol;
-  mood?: PiMood;
   title: string;
   message?: string;
   actionLabel?: string;
@@ -18,7 +17,7 @@ interface EmptyStateProps {
 }
 
 export function EmptyState({
-  mood = 'sleepy',
+  icon = 'tray',
   title,
   message,
   actionLabel,
@@ -36,24 +35,23 @@ export function EmptyState({
           borderColor: colors.border,
           borderRadius: radii.lg,
           paddingHorizontal: spacing.lg,
-          paddingVertical: spacing.lg,
+          paddingVertical: spacing.xl,
           gap: spacing.xs,
         },
         style,
       ]}>
       <View
         style={[
-          styles.halo,
+          styles.medallion,
           {
-            backgroundColor: colors.accentSoft,
-            borderColor: colors.border,
-            borderRadius: radii.pill,
+            backgroundColor: colors.surfaceSoft,
+            borderRadius: radii.md,
           },
         ]}>
-        <PiMascot size={78} mood={mood} sparkles />
+        <SymbolIcon name={icon} size={20} color={colors.textMuted} weight="medium" />
       </View>
 
-      <Text style={[typography.headline, { color: colors.text, textAlign: 'center', marginTop: 2 }]}>
+      <Text style={[typography.headline, { color: colors.text, textAlign: 'center', marginTop: 4 }]}>
         {title}
       </Text>
       {message ? (
@@ -69,7 +67,7 @@ export function EmptyState({
         <Button
           title={actionLabel}
           onPress={onAction}
-          variant="primary"
+          variant="secondary"
           size="sm"
           style={{ marginTop: spacing.xs }}
         />
@@ -82,12 +80,11 @@ const styles = StyleSheet.create({
   root: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1.2,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
   },
-  halo: {
-    width: 86,
-    height: 86,
-    borderWidth: 1,
+  medallion: {
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },

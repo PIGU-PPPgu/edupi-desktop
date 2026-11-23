@@ -62,15 +62,8 @@ export function Sheet({
                 triggerLightHaptic();
                 onClose();
               }}
-              style={[
-                styles.closePill,
-                {
-                  backgroundColor: colors.surface,
-                  borderColor: colors.border,
-                  borderBottomColor: colors.cardLip,
-                },
-              ]}>
-              <SymbolIcon name="xmark" size={14} color={colors.textMuted} weight="bold" />
+              style={[styles.closePill, { backgroundColor: colors.surfaceSoft }]}>
+              <SymbolIcon name="xmark" size={13} color={colors.textMuted} weight="semibold" />
             </Pressable>
 
             <Text numberOfLines={1} style={[typography.headline, styles.title, { color: colors.text }]}>
@@ -135,31 +128,29 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   header: {
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   grabberRow: {
     alignItems: 'center',
-    paddingTop: 10,
+    paddingTop: 8,
     paddingBottom: 2,
   },
   grabber: {
-    width: 42,
-    height: 5,
-    borderRadius: 2.5,
+    width: 36,
+    height: 4,
+    borderRadius: 2,
   },
   bar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    height: 50,
+    height: 46,
     gap: 12,
   },
   closePill: {
-    width: 34,
-    height: 34,
-    borderRadius: 13,
-    borderWidth: 1.5,
-    borderBottomWidth: 2.5,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -168,7 +159,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   trailingSlot: {
-    minWidth: 34,
+    minWidth: 30,
     alignItems: 'flex-end',
   },
   body: {

@@ -10,7 +10,6 @@ import {
   Text,
   View,
 } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type MobileStudent } from '@/api';
@@ -18,7 +17,6 @@ import { AccountSheet } from '@/components/AccountSheet';
 import { useDashboardData } from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
-  AmbientSkyBackdrop,
   Avatar,
   Card,
   COMPACT_NAV_HEIGHT,
@@ -27,7 +25,6 @@ import {
   LargeTitleHeader,
   LargeTitleNavBar,
   Pill,
-  type PillTone,
   SearchField,
   SkeletonCard,
   SymbolIcon,
@@ -35,63 +32,6 @@ import {
   triggerSelectionHaptic,
   useLargeTitleScroll,
 } from '@/ui';
-
-const TRAIT_TONES: readonly PillTone[] = ['honey', 'mint', 'peach', 'berry', 'sakura'];
-
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
-
-function BouncyFilterChip({
-  label,
-  active,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  onPress: () => void;
-}) {
-  const { colors, motion, radii, typography } = useTheme();
-  const scale = useSharedValue(1);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
-
-  return (
-    <AnimatedPressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={() => {
-        triggerSelectionHaptic();
-        onPress();
-      }}
-      onPressIn={() => {
-        scale.set(withSpring(0.94, motion.springSnappy));
-      }}
-      onPressOut={() => {
-        scale.set(withSpring(1, motion.springBouncy));
-      }}
-      style={[
-        styles.filterChip,
-        {
-          borderRadius: radii.pill,
-          backgroundColor: active ? colors.accentSoft : colors.surface,
-          borderColor: active ? colors.borderStrong : colors.border,
-        },
-        animatedStyle,
-      ]}>
-      <Text
-        style={[
-          typography.footnote,
-          {
-            color: active ? colors.accent : colors.textMuted,
-            fontWeight: active ? '700' : '500',
-          },
-        ]}>
-        {label}
-      </Text>
-    </AnimatedPressable>
-  );
-}
 
 function latestStudentSnippet(student: MobileStudent): string | null {
   const trajectory = student.profile?.trajectory ?? [];
@@ -104,7 +44,7 @@ function latestStudentSnippet(student: MobileStudent): string | null {
 }
 
 export default function ClassesScreen() {
-  const { colors, spacing, typography } = useTheme();
+  const { colors, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { scrollY } = useLargeTitleScroll();
@@ -143,11 +83,7 @@ export default function ClassesScreen() {
     <View style={{ gap: spacing.sm, marginBottom: spacing.md }}>
       <LargeTitleHeader
         title="班级"
-        eyebrow={
-          students.length > 0
-            ? `ROSTER · ${String(students.length).padStart(2, '0')} STUDENTS`
-            : 'STUDENT ROSTER'
-        }
+        eyebrow={students.length > 0 ? `共 ${students.length} 名学生` : '学生名册'}
         scrollY={scrollY}
       />
 
@@ -163,30 +99,52 @@ export default function ClassesScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.filterRow}>
           {[
-            { key: 'ALL', label: `全部 · ${students.length}` },
+            { key: 'ALL', label: `全部 (${students.length})` },
             ...classes.map((cls) => ({
               key: cls,
-              label: `${cls} · ${classCounts.get(cls) ?? 0}`,
+              label: `${cls} (${classCounts.get(cls) ?? 0})`,
             })),
-          ].map((chip) => (
-            <BouncyFilterChip
-              key={chip.key}
-              label={chip.label}
-              active={selectedClass === chip.key}
-              onPress={() => setSelectedClass(chip.key)}
-            />
-          ))}
+          ].map((chip) => {
+            const active = selectedClass === chip.key;
+            return (
+              <Pressable
+                key={chip.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setSelectedClass(chip.key);
+                }}
+                style={[
+                  styles.filterChip,
+                  {
+                    borderRadius: radii.sm,
+                    backgroundColor: active ? colors.actionBg : colors.surface,
+                    borderColor: active ? colors.actionBg : colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    typography.footnote,
+                    {
+                      color: active ? colors.actionContrast : colors.textMuted,
+                      fontWeight: active ? '600' : '400',
+                    },
+                  ]}>
+                  {chip.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </ScrollView>
       ) : null}
     </View>
   );
 
-  const bottomPad = insets.bottom + (Platform.OS === 'ios' ? 98 : 80);
+  const bottomPad = insets.bottom + (Platform.OS === 'ios' ? 92 : 76);
 
   return (
     <View style={[styles.root, { backgroundColor: colors.canvas }]}>
-      <AmbientSkyBackdrop scrollY={scrollY} />
-
       <FlashList
         data={query.isLoading ? [] : filteredStudents}
         keyExtractor={(item) => item.student_id}
@@ -203,7 +161,7 @@ export default function ClassesScreen() {
             onRefresh={() => {
               void query.refetch();
             }}
-            tintColor={colors.accent}
+            tintColor={colors.textMuted}
             progressViewOffset={insets.top + COMPACT_NAV_HEIGHT}
           />
         }
@@ -222,9 +180,9 @@ export default function ClassesScreen() {
             </View>
           ) : (
             <EmptyState
-              mood={search ? 'thinking' : 'sleepy'}
-              title={search ? '没有找到这位同学' : '工作区暂无学生档案'}
-              message={search ? '换个关键词或班级筛选看看。' : '在桌面端导入班级名单后，这里会自动同步。'}
+              icon="person.2"
+              title={search ? '没有匹配的学生' : '工作区暂无学生档案'}
+              message={search ? '试试更换关键词或班级筛选。' : '在桌面端导入班级名单后，这里会自动同步。'}
               actionLabel={search ? '清除搜索' : undefined}
               onAction={search ? () => setSearch('') : undefined}
             />
@@ -236,7 +194,7 @@ export default function ClassesScreen() {
           const classLabel = item.class_name?.trim() || '未分班';
 
           return (
-            <View style={{ marginBottom: 10 }}>
+            <View style={{ marginBottom: spacing.xs }}>
               <Card
                 padding="md"
                 onPress={() => {
@@ -244,7 +202,7 @@ export default function ClassesScreen() {
                   router.push(`/student/${encodeURIComponent(item.student_id)}`);
                 }}>
                 <View style={styles.studentRow}>
-                  <Avatar name={item.name} seed={item.student_id} size={48} />
+                  <Avatar name={item.name} seed={item.student_id} size={42} />
                   <View style={styles.studentMain}>
                     <View style={styles.studentTop}>
                       <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
@@ -262,11 +220,7 @@ export default function ClassesScreen() {
                     {traits.length > 0 ? (
                       <View style={styles.traitsRow}>
                         {traits.slice(0, 3).map((trait, index) => (
-                          <Pill
-                            key={`${trait}-${index}`}
-                            label={trait}
-                            tone={TRAIT_TONES[index % TRAIT_TONES.length]}
-                          />
+                          <Pill key={`${trait}-${index}`} label={trait} tone="neutral" />
                         ))}
                       </View>
                     ) : null}
@@ -275,7 +229,7 @@ export default function ClassesScreen() {
                     name="chevron.right"
                     size={12}
                     color={colors.textDim}
-                    weight="bold"
+                    weight="semibold"
                   />
                 </View>
               </Card>
@@ -290,7 +244,7 @@ export default function ClassesScreen() {
         right={
           <IconButton
             icon="person.crop.circle"
-            accessibilityLabel="账户与皮肤"
+            accessibilityLabel="账户与设置"
             variant="surface"
             size={36}
             onPress={() => setAccountOpen(true)}
@@ -312,18 +266,18 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   filterChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderWidth: 1.2,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
   },
   studentRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 13,
+    gap: 12,
   },
   studentMain: {
     flex: 1,
-    gap: 4,
+    gap: 3,
     minWidth: 0,
   },
   studentTop: {

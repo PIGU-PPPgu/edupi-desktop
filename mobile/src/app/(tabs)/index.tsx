@@ -1,8 +1,7 @@
-import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeInDown, LinearTransition } from 'react-native-reanimated';
+import Animated, { LinearTransition } from 'react-native-reanimated';
 
 import { type MobileCalendarItem, type MobileTask, type TaskStage } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
@@ -12,12 +11,9 @@ import { useTheme } from '@/theme';
 import {
   Card,
   EmptyState,
-  GildedShimmer,
   GroupedList,
   IconButton,
   Pill,
-  PiMascot,
-  type PiMood,
   RollingNumber,
   Row,
   Screen,
@@ -40,14 +36,14 @@ const STAGE_META: Record<
   TaskStage,
   {
     label: string;
-    tone: 'neutral' | 'sky' | 'peach' | 'mint';
-    icon: 'circle' | 'clock.fill' | 'exclamationmark.circle.fill' | 'checkmark.circle.fill';
+    tone: 'neutral' | 'accent' | 'warning' | 'success';
+    icon: 'circle' | 'clock' | 'exclamationmark.circle' | 'checkmark.circle';
   }
 > = {
   todo: { label: '待开始', tone: 'neutral', icon: 'circle' },
-  progress: { label: '进行中', tone: 'sky', icon: 'clock.fill' },
-  review: { label: '待确认', tone: 'peach', icon: 'exclamationmark.circle.fill' },
-  done: { label: '已完成', tone: 'mint', icon: 'checkmark.circle.fill' },
+  progress: { label: '进行中', tone: 'accent', icon: 'clock' },
+  review: { label: '待确认', tone: 'warning', icon: 'exclamationmark.circle' },
+  done: { label: '已完成', tone: 'success', icon: 'checkmark.circle' },
 };
 
 function stageMeta(stage: string) {
@@ -60,20 +56,12 @@ function parseMonthDay(isoDate: string | null | undefined): { month: string; day
   if (!match) return { month: '日期', day: '—' };
   return {
     month: `${Number.parseInt(match[1], 10)}月`,
-    day: String(Number.parseInt(match[2], 10)).padStart(2, '0'),
+    day: String(Number.parseInt(match[2], 10)),
   };
 }
 
-function formatHermesEyebrow(): string {
-  const now = new Date();
-  const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-  const days = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-  const { greeting } = formatTodayHeader();
-  return `${months[now.getMonth()]} ${String(now.getDate()).padStart(2, '0')} · ${days[now.getDay()]} · ${greeting}`;
-}
-
 export default function TodayScreen() {
-  const { colors, fonts, isDark, radii, setSkinPreference, spacing, typography } = useTheme();
+  const { colors, radii, spacing, typography } = useTheme();
   const router = useRouter();
   const { accountLabel, activeWorkspace, workspaceError, reloadWorkspaces } = useSession();
   const {
@@ -91,18 +79,15 @@ export default function TodayScreen() {
   const [quickRecordOpen, setQuickRecordOpen] = useState(false);
   const [selectedTask, setSelectedTask] = useState<MobileTask | null>(null);
   const [selectedCalendar, setSelectedCalendar] = useState<MobileCalendarItem | null>(null);
-  const [boopNote, setBoopNote] = useState(false);
 
+  const { greeting, dateLabel } = formatTodayHeader();
   const visibleTimetable = scheduleScope === 'today' ? todayTimetable : timetable.slice(0, 8);
   const workspaceShort = activeWorkspace ? activeWorkspace.id.slice(0, 6).toUpperCase() : '未选择';
-
-  const heroMood: PiMood =
-    reviewTasks.length > 0 ? 'waving' : pendingTasks.length === 0 ? 'excited' : 'happy';
 
   return (
     <Screen
       title="今天"
-      eyebrow={formatHermesEyebrow()}
+      eyebrow={`${dateLabel} · ${greeting}`}
       refreshing={query.isRefetching}
       onRefresh={() => {
         void query.refetch();
@@ -123,7 +108,7 @@ export default function TodayScreen() {
               borderRadius: radii.pill,
             },
           ]}>
-          <View style={[styles.workspaceDot, { backgroundColor: colors.teal }]} />
+          <View style={[styles.workspaceDot, { backgroundColor: colors.success }]} />
           <Text numberOfLines={1} style={[typography.caption1, { color: colors.text }]}>
             {accountLabel || '工作区'} · {workspaceShort}
           </Text>
@@ -132,22 +117,15 @@ export default function TodayScreen() {
       headerRight={
         <>
           <IconButton
-            icon={isDark ? 'sun.max' : 'moon.stars'}
-            accessibilityLabel="切换皮肤"
-            variant="surface"
-            size={36}
-            onPress={() => setSkinPreference(isDark ? 'parchment' : 'obsidian')}
-          />
-          <IconButton
             icon="plus"
             accessibilityLabel="快速记录"
-            variant="coral"
+            variant="surface"
             size={36}
             onPress={() => setQuickRecordOpen(true)}
           />
           <IconButton
             icon="person.crop.circle"
-            accessibilityLabel="账户与皮肤"
+            accessibilityLabel="账户与设置"
             variant="surface"
             size={36}
             onPress={() => setAccountOpen(true)}
@@ -155,13 +133,13 @@ export default function TodayScreen() {
         </>
       }>
       {workspaceError || query.error ? (
-        <Card tone="peach" enteringDelay={30}>
+        <Card variant="tinted">
           <View style={styles.errorRow}>
             <SymbolIcon
-              name="exclamationmark.triangle.fill"
-              size={18}
+              name="exclamationmark.triangle"
+              size={16}
               color={colors.warning}
-              weight="bold"
+              weight="semibold"
             />
             <Text style={[typography.footnote, { color: colors.text, flex: 1 }]}>
               {workspaceError ||
@@ -177,7 +155,7 @@ export default function TodayScreen() {
                   void query.refetch();
                 }
               }}>
-              <Text style={[typography.footnote, { color: colors.accent, fontWeight: '700' }]}>
+              <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
                 重试
               </Text>
             </Pressable>
@@ -193,154 +171,73 @@ export default function TodayScreen() {
         </View>
       ) : (
         <>
-          {/* Hermes Obsidian & Antique Gold Hero Companion Card */}
-          <Animated.View
-            entering={FadeInDown.delay(35).springify().damping(18).stiffness(220)}
-            style={[
-              styles.heroCard,
-              {
-                backgroundColor: colors.surface,
-                borderRadius: radii.lg,
-                borderColor: colors.borderStrong,
-              },
-            ]}>
-            <LinearGradient
-              colors={
-                isDark
-                  ? ['#192136', '#1A1A28', '#292018']
-                  : ['#FDFBF5', '#F8F0DE', '#EFE3C8']
-              }
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={StyleSheet.absoluteFill}
-            />
-            {/* 4-corner Hermes telemetry brackets */}
-            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-              <View style={[styles.corner, styles.cornerTL, { borderColor: colors.borderStrong }]} />
-              <View style={[styles.corner, styles.cornerTR, { borderColor: colors.borderStrong }]} />
-              <View style={[styles.corner, styles.cornerBL, { borderColor: colors.borderStrong }]} />
-              <View style={[styles.corner, styles.cornerBR, { borderColor: colors.borderStrong }]} />
-            </View>
-            <GildedShimmer intervalMs={4800} />
-
-            <View style={styles.heroLeft}>
-              <Text
-                style={[
-                  typography.caption2,
-                  {
-                    color: colors.teal,
-                    fontFamily: fonts.mono,
-                    letterSpacing: 1,
-                  },
-                ]}>
-                {boopNote ? 'EDUPI · BOOSTED ✨' : 'EDUPI · READY'}
-              </Text>
-              <Text numberOfLines={2} style={[typography.title3, { color: colors.text, marginTop: 4 }]}>
-                今日{' '}
-                <Text style={{ color: colors.accent, fontFamily: fonts.mono }}>
-                  {todayTimetable.length}
-                </Text>{' '}
-                节课 ·{' '}
-                <Text style={{ color: colors.teal, fontFamily: fonts.mono }}>
-                  {pendingTasks.length}
-                </Text>{' '}
-                项待办
-              </Text>
-              <Text style={[typography.caption1, { color: colors.textMuted, marginTop: 4 }]}>
-                轻点像素猫头鹰触发翼振
-              </Text>
-            </View>
-
-            <PiMascot
-              size={106}
-              mood={heroMood}
-              interactive
-              sparkles
-              onBoop={() => {
-                setBoopNote(true);
-                setTimeout(() => setBoopNote(false), 1600);
-              }}
-            />
-          </Animated.View>
-
-          {/* 3 Hermes Monospace Zero-Padded Metric Tiles */}
-          <View style={styles.summaryRow}>
-            <View style={styles.summaryCell}>
-              <Card padding="md" enteringDelay={80} style={styles.summaryTile}>
+          {/* Unified Notion-style 3-column summary bar */}
+          <Card padding="none">
+            <View style={styles.metricStrip}>
+              <View style={styles.metricCell}>
                 <RollingNumber
                   value={todayTimetable.length}
-                  padDigits={2}
-                  lineHeight={38}
-                  style={{
-                    fontFamily: fonts.mono,
-                    fontSize: 32,
-                    fontWeight: '700',
-                    color: colors.accent,
-                  }}
+                  lineHeight={30}
+                  style={{ ...typography.title1, color: colors.text }}
                 />
-                <Text style={[typography.caption1, { color: colors.textMuted, marginTop: 4 }]}>
-                  今日课程
-                </Text>
-              </Card>
-            </View>
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>今日课程</Text>
+              </View>
 
-            <View style={styles.summaryCell}>
-              <Card
-                padding="md"
-                enteringDelay={125}
-                onPress={() => router.push('/(tabs)/workbench')}
-                style={styles.summaryTile}>
+              <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  triggerLightHaptic();
+                  router.push('/(tabs)/workbench');
+                }}
+                style={({ pressed }) => [
+                  styles.metricCell,
+                  pressed ? { backgroundColor: colors.surfaceSoft } : null,
+                ]}>
                 <RollingNumber
                   value={pendingTasks.length}
-                  padDigits={2}
-                  lineHeight={38}
-                  style={{
-                    fontFamily: fonts.mono,
-                    fontSize: 32,
-                    fontWeight: '700',
-                    color: colors.teal,
-                  }}
+                  lineHeight={30}
+                  style={{ ...typography.title1, color: colors.text }}
                 />
-                <Text style={[typography.caption1, { color: colors.textMuted, marginTop: 4 }]}>
-                  待办任务
-                </Text>
-              </Card>
-            </View>
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>待办任务</Text>
+              </Pressable>
 
-            <View style={styles.summaryCell}>
-              <Card
-                padding="md"
-                enteringDelay={170}
-                onPress={() => router.push('/(tabs)/classes')}
-                style={styles.summaryTile}>
+              <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  triggerLightHaptic();
+                  router.push('/(tabs)/classes');
+                }}
+                style={({ pressed }) => [
+                  styles.metricCell,
+                  pressed ? { backgroundColor: colors.surfaceSoft } : null,
+                ]}>
                 <RollingNumber
                   value={reviewTasks.length > 0 ? reviewTasks.length : students.length}
-                  padDigits={2}
-                  lineHeight={38}
+                  lineHeight={30}
                   style={{
-                    fontFamily: fonts.mono,
-                    fontSize: 32,
-                    fontWeight: '700',
-                    color: reviewTasks.length > 0 ? colors.warning : colors.accent,
+                    ...typography.title1,
+                    color: reviewTasks.length > 0 ? colors.warning : colors.text,
                   }}
                 />
-                <Text style={[typography.caption1, { color: colors.textMuted, marginTop: 4 }]}>
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>
                   {reviewTasks.length > 0 ? '待确认' : '名学生'}
                 </Text>
-              </Card>
+              </Pressable>
             </View>
-          </View>
+          </Card>
 
-          {/* Timetable Card */}
           <Animated.View
-            entering={FadeInDown.delay(215).springify().damping(18)}
-            layout={LinearTransition.springify().damping(18).stiffness(240)}
-            style={{ gap: spacing.sm }}>
+            layout={LinearTransition.springify().damping(22).stiffness(260)}
+            style={{ gap: spacing.xs }}>
             <SectionHeader
               title="课表"
               trailing={
                 timetable.length > 0 ? (
-                  <View style={{ width: 136 }}>
+                  <View style={{ width: 124 }}>
                     <SegmentedControl
                       value={scheduleScope}
                       onChange={setScheduleScope}
@@ -356,7 +253,7 @@ export default function TodayScreen() {
 
             {visibleTimetable.length > 0 ? (
               <GroupedList>
-                {visibleTimetable.map((slot, index) => {
+                {visibleTimetable.map((slot) => {
                   const weekday = formatWeekdayLabel(slot.day_of_week);
                   const period = formatPeriodLabel(slot.period);
                   const detailParts = [
@@ -364,18 +261,15 @@ export default function TodayScreen() {
                     period,
                     slot.notes,
                   ].filter(Boolean);
-                  const isGold = index % 2 === 0;
                   return (
                     <Row
                       key={slot.id}
                       title={slot.subject || '课程'}
                       subtitle={detailParts.join(' · ') || undefined}
-                      icon="book.closed.fill"
-                      iconTone={isGold ? 'honey' : 'mint'}
+                      icon="book.closed"
+                      iconTone="neutral"
                       trailing={
-                        slot.class_name ? (
-                          <Pill label={slot.class_name} tone={isGold ? 'honey' : 'mint'} />
-                        ) : null
+                        slot.class_name ? <Pill label={slot.class_name} tone="neutral" /> : null
                       }
                     />
                   );
@@ -383,7 +277,7 @@ export default function TodayScreen() {
               </GroupedList>
             ) : (
               <EmptyState
-                mood="sleepy"
+                icon="calendar.badge.clock"
                 title={scheduleScope === 'today' ? '今日无排课' : '暂无课表'}
                 actionLabel={
                   scheduleScope === 'today' && timetable.length > 0
@@ -399,17 +293,14 @@ export default function TodayScreen() {
             )}
           </Animated.View>
 
-          {/* Tasks Card with Elastic Right-Swipe Gesture */}
-          <Animated.View
-            entering={FadeInDown.delay(270).springify().damping(18)}
-            style={{ gap: spacing.sm }}>
+          <View style={{ gap: spacing.xs }}>
             <SectionHeader
               title="近期任务"
               actionLabel={pendingTasks.length > 0 ? '全部' : undefined}
               onAction={() => router.push('/(tabs)/workbench')}
             />
             {pendingTasks.length > 0 ? (
-              <GroupedList footer="向右轻滑任务行可快速预览详情。">
+              <GroupedList>
                 {pendingTasks.slice(0, 4).map((task) => {
                   const meta = stageMeta(task.stage);
                   const subtitle = [
@@ -430,21 +321,17 @@ export default function TodayScreen() {
                       chevron
                       onPress={() => setSelectedTask(task)}
                       swipeActionLabel="详情"
-                      swipeActionIcon="sparkles"
                       onSwipeAction={() => setSelectedTask(task)}
                     />
                   );
                 })}
               </GroupedList>
             ) : (
-              <EmptyState mood="excited" title="待办全部清空" />
+              <EmptyState icon="checkmark.circle" title="暂无待办任务" />
             )}
-          </Animated.View>
+          </View>
 
-          {/* Calendar Card */}
-          <Animated.View
-            entering={FadeInDown.delay(320).springify().damping(18)}
-            style={{ gap: spacing.sm }}>
+          <View style={{ gap: spacing.xs }}>
             <SectionHeader title="校历安排" />
             {upcomingCalendar.length > 0 ? (
               <GroupedList>
@@ -466,31 +353,16 @@ export default function TodayScreen() {
                             styles.dateLeaf,
                             {
                               backgroundColor: colors.surfaceSoft,
-                              borderColor: colors.border,
                               borderRadius: radii.sm,
                             },
                           ]}>
-                          <View
-                            style={[
-                              styles.dateLeafTop,
-                              { backgroundColor: colors.accent },
-                            ]}>
-                            <Text
-                              allowFontScaling={false}
-                              style={[styles.dateLeafMonth, { color: colors.accentContrast }]}>
-                              {badge.month}
-                            </Text>
-                          </View>
+                          <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                            {badge.month}
+                          </Text>
                           <Text
-                            allowFontScaling={false}
                             style={[
                               typography.subheadline,
-                              {
-                                color: colors.text,
-                                fontFamily: fonts.mono,
-                                fontWeight: '700',
-                                lineHeight: 22,
-                              },
+                              { color: colors.text, fontWeight: '600', lineHeight: 18 },
                             ]}>
                             {badge.day}
                           </Text>
@@ -503,9 +375,9 @@ export default function TodayScreen() {
                 })}
               </GroupedList>
             ) : (
-              <EmptyState mood="happy" title="近期没有校历安排" />
+              <EmptyState icon="calendar" title="近期没有校历安排" />
             )}
-          </Animated.View>
+          </View>
         </>
       )}
 
@@ -516,7 +388,7 @@ export default function TodayScreen() {
         title="快速记录"
         onClose={() => setQuickRecordOpen(false)}>
         <EmptyState
-          mood="waving"
+          icon="square.and.pencil"
           title="课堂记录即将开放写入"
           message="当前可从「班级」打开学生档案查看已有观察记录，写入入口将在下一阶段接入。"
           actionLabel="前往班级名册"
@@ -535,7 +407,7 @@ export default function TodayScreen() {
           const selectedMeta = stageMeta(selectedTask.stage);
           return (
             <View style={{ gap: spacing.md }}>
-              <Card brackets>
+              <Card>
                 <View style={{ gap: spacing.xs }}>
                   <Pill label={selectedMeta.label} tone={selectedMeta.tone} dot />
                   <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
@@ -554,15 +426,9 @@ export default function TodayScreen() {
                   title="截止日期"
                   value={selectedTask.due_date ? formatShortDate(selectedTask.due_date) : '未设置'}
                   icon="calendar"
-                  iconTone="peach"
                 />
-                <Row
-                  title="当前状态"
-                  value={selectedMeta.label}
-                  icon="flag.fill"
-                  iconTone="honey"
-                />
-                <Row title="版本" value={`v${selectedTask.revision}`} icon="number" iconTone="mint" />
+                <Row title="当前状态" value={selectedMeta.label} icon="flag" />
+                <Row title="版本" value={`v${selectedTask.revision}`} icon="number" />
               </GroupedList>
             </View>
           );
@@ -574,13 +440,13 @@ export default function TodayScreen() {
         title="校历详情"
         onClose={() => setSelectedCalendar(null)}>
         {selectedCalendar ? (
-          <Card brackets>
+          <Card>
             <View style={{ gap: spacing.xs }}>
-              <Pill label={selectedCalendar.type || '校历安排'} tone="honey" />
+              <Pill label={selectedCalendar.type || '校历安排'} tone="neutral" />
               <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
                 {selectedCalendar.name}
               </Text>
-              <Text style={[typography.subheadline, { color: colors.accent, fontWeight: '700' }]}>
+              <Text style={[typography.subheadline, { color: colors.textMuted }]}>
                 {formatDateRange(selectedCalendar.date, selectedCalendar.end_date)}
               </Text>
               {selectedCalendar.notes ? (
@@ -601,94 +467,40 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderWidth: 1.2,
-    maxWidth: 162,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    maxWidth: 172,
   },
   workspaceDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   errorRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
-  heroCard: {
+  metricStrip: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingLeft: 18,
-    paddingRight: 8,
-    paddingVertical: 14,
-    borderWidth: 1.2,
-    overflow: 'hidden',
-    gap: 8,
+    alignItems: 'stretch',
   },
-  corner: {
-    position: 'absolute',
-    width: 11,
-    height: 11,
-  },
-  cornerTL: {
-    top: 8,
-    left: 8,
-    borderTopWidth: 1.5,
-    borderLeftWidth: 1.5,
-    borderTopLeftRadius: 3,
-  },
-  cornerTR: {
-    top: 8,
-    right: 8,
-    borderTopWidth: 1.5,
-    borderRightWidth: 1.5,
-    borderTopRightRadius: 3,
-  },
-  cornerBL: {
-    bottom: 8,
-    left: 8,
-    borderBottomWidth: 1.5,
-    borderLeftWidth: 1.5,
-    borderBottomLeftRadius: 3,
-  },
-  cornerBR: {
-    bottom: 8,
-    right: 8,
-    borderBottomWidth: 1.5,
-    borderRightWidth: 1.5,
-    borderBottomRightRadius: 3,
-  },
-  heroLeft: {
+  metricCell: {
     flex: 1,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+    alignItems: 'center',
     gap: 2,
   },
-  summaryRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  summaryCell: {
-    flex: 1,
-  },
-  summaryTile: {
-    alignItems: 'center',
-    paddingVertical: 14,
+  metricDivider: {
+    width: StyleSheet.hairlineWidth,
+    marginVertical: 12,
   },
   dateLeaf: {
-    width: 42,
-    height: 44,
+    width: 38,
+    height: 40,
     alignItems: 'center',
-    borderWidth: 1.2,
-    overflow: 'hidden',
-  },
-  dateLeafTop: {
-    width: '100%',
-    paddingVertical: 2,
-    alignItems: 'center',
-  },
-  dateLeafMonth: {
-    fontSize: 10,
-    fontWeight: '800',
+    justifyContent: 'center',
   },
 });
