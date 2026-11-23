@@ -2,12 +2,22 @@ import { type Href, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import {
+  useWslhDashboardQuery,
+  useWslhRisksQuery,
+  useWslhStudentsQuery,
+} from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
+import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
+import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
+import { WslhConnectSheet } from '@/components/WslhConnectSheet';
+import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
+import { WslhRiskDetailSheet } from '@/components/WslhRiskAndNoticeSheets';
 import {
   useChatSessionsQuery,
   useDashboardData,
@@ -16,6 +26,7 @@ import {
   useRemindersQuery,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   EmptyState,
@@ -43,6 +54,7 @@ export default function HomeScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const router = useRouter();
   const { workspaceError, reloadWorkspaces } = useSession();
+  const wslh = useWslhSession();
   const {
     query,
     tasks,
@@ -57,13 +69,24 @@ export default function HomeScreen() {
   const remindersQuery = useRemindersQuery(true);
   const factsQuery = useFactsQuery(true);
 
+  const wslhDashQuery = useWslhDashboardQuery(wslh.linked);
+  const wslhRisksQuery = useWslhRisksQuery(wslh.linked);
+  const wslhStudentsQuery = useWslhStudentsQuery(wslh.linked);
+
   const [accountOpen, setAccountOpen] = useState(false);
+  const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [taskCreateOpen, setTaskCreateOpen] = useState(false);
   const [obsCreateOpen, setObsCreateOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+
+  // Top 6 Wslh quick sheets
+  const [attendanceOpen, setAttendanceOpen] = useState(false);
+  const [behaviorOpen, setBehaviorOpen] = useState(false);
+  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [selectedRiskId, setSelectedRiskId] = useState<string | null>(null);
 
   const selectedTask = useMemo(
     () => (selectedTaskId ? tasks.find((t) => t.task_id === selectedTaskId) ?? null : null),
@@ -90,7 +113,24 @@ export default function HomeScreen() {
   const pendingFactsCount = (factsQuery.data ?? []).filter(
     (f) => f.status === 'candidate' || f.status === 'held',
   ).length;
-  const attentionCount = reviewTasks.length + pendingFactsCount + pendingRemindersCount;
+  const edupiAttentionCount = reviewTasks.length + pendingFactsCount + pendingRemindersCount;
+
+  const wslhDash = wslhDashQuery.data;
+  const activeRisks = useMemo(
+    () => (wslhRisksQuery.data ?? []).filter((r) => r.status !== 'closed'),
+    [wslhRisksQuery.data],
+  );
+  const urgentRisks = useMemo(
+    () => activeRisks.filter((r) => r.level === 'urgent' || r.level === 'important'),
+    [activeRisks],
+  );
+  const wslhStudentCount = (wslhStudentsQuery.data ?? []).length;
+  const absentToday = wslhDash?.absentToday ?? 0;
+  const followupAndRiskCount = (wslhDash?.openFollowups ?? 0) + activeRisks.length;
+  const wslhPendingConfirmCount =
+    edupiAttentionCount +
+    (wslhDash?.unconfirmedNotices ?? 0) +
+    (wslhDash?.unsubmittedCollections ?? 0);
 
   const recentSessions = (sessionsQuery.data?.sessions ?? []).slice(0, 4);
   const nextSlot = todayTimetable[0] ?? null;
@@ -100,52 +140,101 @@ export default function HomeScreen() {
     router.push({ pathname: '/chat', params } as unknown as Href);
   };
 
+  const displayStudentCount = wslh.linked && wslhStudentCount > 0 ? wslhStudentCount : students.length;
+  const eyebrowText = wslh.linked
+    ? `${dateLabel} · ${wslh.activeClassName || '已连班务'} · ${displayStudentCount} 名学生`
+    : `${dateLabel} · ${students.length} 名学生`;
+
   return (
     <View style={styles.root}>
       <Screen
         title="首页"
-        eyebrow={`${dateLabel} · ${students.length} 名学生`}
+        eyebrow={eyebrowText}
         background="plain"
-        refreshing={query.isRefetching || sessionsQuery.isRefetching || harnessQuery.isRefetching}
+        refreshing={
+          query.isRefetching ||
+          sessionsQuery.isRefetching ||
+          harnessQuery.isRefetching ||
+          wslhDashQuery.isRefetching ||
+          wslhRisksQuery.isRefetching
+        }
         onRefresh={() => {
           void query.refetch();
           void sessionsQuery.refetch();
           void harnessQuery.refetch();
           void remindersQuery.refetch();
           void factsQuery.refetch();
+          if (wslh.linked) {
+            void wslhDashQuery.refetch();
+            void wslhRisksQuery.refetch();
+            void wslhStudentsQuery.refetch();
+          }
         }}
         headerLeft={
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="切换云端空间或电脑端"
-            onPress={() => {
-              triggerLightHaptic();
-              setAccountOpen(true);
-            }}
-            style={[
-              styles.spaceChip,
-              {
-                backgroundColor: colors.surfaceSoft,
-                borderColor: colors.border,
-              },
-            ]}>
-            <SymbolIcon
-              name={
-                executionTarget === 'desktop' ||
-                (executionTarget === 'auto' && runtime?.desktop_online)
-                  ? 'desktopcomputer'
-                  : 'icloud'
-              }
-              size={12}
-              color={colors.accent}
-            />
-            <Text
-              numberOfLines={1}
-              style={[typography.caption1, { color: colors.text, fontWeight: '600', maxWidth: 132 }]}>
-              {spaceLabel}
-            </Text>
-            <SymbolIcon name="chevron.down" size={9} color={colors.textDim} weight="semibold" />
-          </Pressable>
+          <View style={styles.headerLeftRow}>
+            {wslh.linked ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="切换万事留痕当前班级"
+                onPress={() => {
+                  triggerLightHaptic();
+                  setWslhConnectOpen(true);
+                }}
+                style={[
+                  styles.spaceChip,
+                  {
+                    backgroundColor: colors.accentSoft,
+                    borderColor: colors.border,
+                  },
+                ]}>
+                <SymbolIcon name="person.3.sequence" size={11} color={colors.accent} />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    typography.caption1,
+                    { color: colors.accent, fontWeight: '600', maxWidth: 94 },
+                  ]}>
+                  {wslh.activeClassName || '当前班级'}
+                </Text>
+                <SymbolIcon name="chevron.down" size={9} color={colors.accent} weight="semibold" />
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="切换云端空间或电脑端"
+              onPress={() => {
+                triggerLightHaptic();
+                setAccountOpen(true);
+              }}
+              style={[
+                styles.spaceChip,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                },
+              ]}>
+              <SymbolIcon
+                name={
+                  executionTarget === 'desktop' ||
+                  (executionTarget === 'auto' && runtime?.desktop_online)
+                    ? 'desktopcomputer'
+                    : 'icloud'
+                }
+                size={12}
+                color={colors.accent}
+              />
+              <Text
+                numberOfLines={1}
+                style={[
+                  typography.caption1,
+                  { color: colors.text, fontWeight: '600', maxWidth: wslh.linked ? 88 : 132 },
+                ]}>
+                {spaceLabel}
+              </Text>
+              <SymbolIcon name="chevron.down" size={9} color={colors.textDim} weight="semibold" />
+            </Pressable>
+          </View>
         }
         headerRight={
           <>
@@ -204,169 +293,364 @@ export default function HomeScreen() {
           </View>
         ) : (
           <>
-            {/* Compact Status Bar (Links straight to dedicated Desktop-aligned tabs — zero duplicate lists!) */}
+            {/* Compact 3-Cell RollingNumber Status Strip */}
             <View
               style={[
                 styles.metricCallout,
                 { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
               ]}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
-                  router.push('/(tabs)/tasks' as Href);
-                }}
-                style={styles.metricCell}>
-                <RollingNumber
-                  value={pendingTasks.length}
-                  lineHeight={26}
-                  style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
-                />
-                <Text style={[typography.caption1, { color: colors.textMuted }]}>进行中任务</Text>
-              </Pressable>
+              {wslh.linked ? (
+                <>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setAttendanceOpen(true);
+                    }}
+                    style={styles.metricCell}>
+                    <RollingNumber
+                      value={absentToday}
+                      lineHeight={26}
+                      style={{
+                        ...typography.title2,
+                        color: absentToday > 0 ? colors.accent : colors.text,
+                        fontWeight: '700',
+                      }}
+                    />
+                    <Text style={[typography.caption1, { color: colors.textMuted }]}>今日缺勤</Text>
+                  </Pressable>
 
-              <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
 
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
-                  if (pendingRemindersCount > 0) setRemindersOpen(true);
-                  else router.push('/(tabs)/tasks' as Href);
-                }}
-                style={styles.metricCell}>
-                <RollingNumber
-                  value={attentionCount}
-                  lineHeight={26}
-                  style={{
-                    ...typography.title2,
-                    color: attentionCount > 0 ? colors.accent : colors.text,
-                    fontWeight: '700',
-                  }}
-                />
-                <Text style={[typography.caption1, { color: colors.textMuted }]}>待我确认</Text>
-              </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      router.push('/(tabs)/tasks' as Href);
+                    }}
+                    style={styles.metricCell}>
+                    <RollingNumber
+                      value={followupAndRiskCount}
+                      lineHeight={26}
+                      style={{
+                        ...typography.title2,
+                        color: followupAndRiskCount > 0 ? colors.accent : colors.text,
+                        fontWeight: '700',
+                      }}
+                    />
+                    <Text style={[typography.caption1, { color: colors.textMuted }]}>跟进与风险</Text>
+                  </Pressable>
 
-              <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
 
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
-                  router.push('/(tabs)/schedule' as Href);
-                }}
-                style={styles.metricCell}>
-                <RollingNumber
-                  value={todayTimetable.length}
-                  lineHeight={26}
-                  style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
-                />
-                <Text style={[typography.caption1, { color: colors.textMuted }]}>今日课节</Text>
-              </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      if (pendingRemindersCount > 0) setRemindersOpen(true);
+                      else router.push('/(tabs)/tasks' as Href);
+                    }}
+                    style={styles.metricCell}>
+                    <RollingNumber
+                      value={wslhPendingConfirmCount}
+                      lineHeight={26}
+                      style={{
+                        ...typography.title2,
+                        color: wslhPendingConfirmCount > 0 ? colors.accent : colors.text,
+                        fontWeight: '700',
+                      }}
+                    />
+                    <Text style={[typography.caption1, { color: colors.textMuted }]}>待我确认</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      router.push('/(tabs)/tasks' as Href);
+                    }}
+                    style={styles.metricCell}>
+                    <RollingNumber
+                      value={pendingTasks.length}
+                      lineHeight={26}
+                      style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
+                    />
+                    <Text style={[typography.caption1, { color: colors.textMuted }]}>进行中任务</Text>
+                  </Pressable>
+
+                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      if (pendingRemindersCount > 0) setRemindersOpen(true);
+                      else router.push('/(tabs)/tasks' as Href);
+                    }}
+                    style={styles.metricCell}>
+                    <RollingNumber
+                      value={edupiAttentionCount}
+                      lineHeight={26}
+                      style={{
+                        ...typography.title2,
+                        color: edupiAttentionCount > 0 ? colors.accent : colors.text,
+                        fontWeight: '700',
+                      }}
+                    />
+                    <Text style={[typography.caption1, { color: colors.textMuted }]}>待我确认</Text>
+                  </Pressable>
+
+                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      router.push('/(tabs)/schedule' as Href);
+                    }}
+                    style={styles.metricCell}>
+                    <RollingNumber
+                      value={todayTimetable.length}
+                      lineHeight={26}
+                      style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
+                    />
+                    <Text style={[typography.caption1, { color: colors.textMuted }]}>今日课节</Text>
+                  </Pressable>
+                </>
+              )}
             </View>
 
-            {/* Desktop Launchpad 2x2 Quick Actions */}
+            {/* 2x2 Editorial Launchpad (Adapts progressively when Wslh is linked) */}
             <View style={{ gap: spacing.xs }}>
-              <SectionHeader title="协作入口" />
-              <View style={styles.launchGrid}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    openChat();
-                  }}
-                  style={[
-                    styles.launchTile,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.separator,
-                      borderRadius: radii.md,
-                    },
-                  ]}>
-                  <SymbolIcon name="sparkles" size={18} color={colors.accent} />
-                  <Text style={[typography.headline, { color: colors.text }]}>AI 协作</Text>
-                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                    {spaceLabel}
-                  </Text>
-                </Pressable>
+              <SectionHeader title={wslh.linked ? '班务与协作入口' : '协作入口'} />
+              {wslh.linked ? (
+                <View style={styles.launchGrid}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setAttendanceOpen(true);
+                    }}
+                    style={[
+                      styles.launchTile,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.separator,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <SymbolIcon name="checkmark.circle" size={18} color={colors.accent} />
+                    <Text style={[typography.headline, { color: colors.text }]}>考勤点名</Text>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      {absentToday > 0 ? `今日缺勤 ${absentToday} 人` : '上午 / 下午一键点名'}
+                    </Text>
+                  </Pressable>
 
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    openChat({
-                      prompt:
-                        '请结合我的周课表、教学记忆与班级学情，帮我准备下一节课的 40 分钟教案与随堂小测（含参考答案）。',
-                    });
-                  }}
-                  style={[
-                    styles.launchTile,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.separator,
-                      borderRadius: radii.md,
-                    },
-                  ]}>
-                  <SymbolIcon name="book.closed" size={18} color={colors.text} />
-                  <Text style={[typography.headline, { color: colors.text }]}>课前准备</Text>
-                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                    教案与随堂测
-                  </Text>
-                </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setQuickNoteOpen(true);
+                    }}
+                    style={[
+                      styles.launchTile,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.separator,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <SymbolIcon name="mic.badge.plus" size={18} color={colors.text} />
+                    <Text style={[typography.headline, { color: colors.text }]}>随手留痕</Text>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      图文记录 · 原生录音
+                    </Text>
+                  </Pressable>
 
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setObsCreateOpen(true);
-                  }}
-                  style={[
-                    styles.launchTile,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.separator,
-                      borderRadius: radii.md,
-                    },
-                  ]}>
-                  <SymbolIcon name="note.text.badge.plus" size={18} color={colors.text} />
-                  <Text style={[typography.headline, { color: colors.text }]}>记录观察</Text>
-                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                    学情与同伴互动
-                  </Text>
-                </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setBehaviorOpen(true);
+                    }}
+                    style={[
+                      styles.launchTile,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.separator,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <SymbolIcon name="star.circle" size={18} color={colors.text} />
+                    <Text style={[typography.headline, { color: colors.text }]}>行为积分</Text>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      批量加减分 · 排行榜
+                    </Text>
+                  </Pressable>
 
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setGraphOpen(true);
-                  }}
-                  style={[
-                    styles.launchTile,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.separator,
-                      borderRadius: radii.md,
-                    },
-                  ]}>
-                  <SymbolIcon
-                    name="point.3.connected.trianglepath.dotted"
-                    size={18}
-                    color={colors.text}
-                  />
-                  <Text style={[typography.headline, { color: colors.text }]}>学生图谱</Text>
-                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                    学习 · 互动 · 家校
-                  </Text>
-                </Pressable>
-              </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      openChat();
+                    }}
+                    style={[
+                      styles.launchTile,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.separator,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <SymbolIcon name="sparkles" size={18} color={colors.accent} />
+                    <Text style={[typography.headline, { color: colors.text }]}>AI 协作</Text>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      {spaceLabel} · 已连班务
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={styles.launchGrid}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      openChat();
+                    }}
+                    style={[
+                      styles.launchTile,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.separator,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <SymbolIcon name="sparkles" size={18} color={colors.accent} />
+                    <Text style={[typography.headline, { color: colors.text }]}>AI 协作</Text>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      {spaceLabel}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      openChat({
+                        prompt:
+                          '请结合我的周课表、教学记忆与班级学情，帮我准备下一节课的 40 分钟教案与随堂小测（含参考答案）。',
+                      });
+                    }}
+                    style={[
+                      styles.launchTile,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.separator,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <SymbolIcon name="book.closed" size={18} color={colors.text} />
+                    <Text style={[typography.headline, { color: colors.text }]}>课前准备</Text>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      教案与随堂测
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setObsCreateOpen(true);
+                    }}
+                    style={[
+                      styles.launchTile,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.separator,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <SymbolIcon name="note.text.badge.plus" size={18} color={colors.text} />
+                    <Text style={[typography.headline, { color: colors.text }]}>记录观察</Text>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      学情与同伴互动
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setGraphOpen(true);
+                    }}
+                    style={[
+                      styles.launchTile,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.separator,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <SymbolIcon
+                      name="point.3.connected.trianglepath.dotted"
+                      size={18}
+                      color={colors.text}
+                    />
+                    <Text style={[typography.headline, { color: colors.text }]}>学生图谱</Text>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      学习 · 互动 · 家校
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
             </View>
 
-            {/* Next Up Single-Line Contextual Strip (No duplication with Schedule/Workspace) */}
-            {(nextSlot || nextCal || reviewTasks.length > 0) ? (
+            {/* Current Focus Strip (Next class + urgent Wslh risks/absences + review tasks) */}
+            {(nextSlot ||
+              nextCal ||
+              reviewTasks.length > 0 ||
+              (wslh.linked && (absentToday > 0 || urgentRisks.length > 0))) ? (
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title="当前焦点" />
                 <GroupedList variant="flat">
+                  {wslh.linked && absentToday > 0 ? (
+                    <Row
+                      title={`今日有 ${absentToday} 名学生缺勤`}
+                      subtitle="点击进入考勤点名核对请假或补登备注"
+                      icon="person.crop.circle.badge.exclamationmark"
+                      iconTone="accent"
+                      trailing={<Pill label="考勤异常" tone="accent" />}
+                      chevron
+                      onPress={() => setAttendanceOpen(true)}
+                    />
+                  ) : null}
+
+                  {wslh.linked
+                    ? urgentRisks.slice(0, 2).map((risk) => {
+                        const rid = risk.id || risk._id || '';
+                        return (
+                          <Row
+                            key={rid}
+                            title={`${risk.studentName} · ${risk.title}`}
+                            subtitle={risk.reason || '风险台账待跟进'}
+                            subtitleLines={1}
+                            icon="exclamationmark.shield"
+                            iconTone="accent"
+                            trailing={
+                              <Pill
+                                label={risk.level === 'urgent' ? '紧急风险' : '重点关注'}
+                                tone="accent"
+                              />
+                            }
+                            chevron
+                            onPress={() => setSelectedRiskId(rid)}
+                          />
+                        );
+                      })
+                    : null}
+
                   {nextSlot ? (
                     <Row
                       title={`${nextSlot.subject || '课程'}${nextSlot.class_name ? ` · ${nextSlot.class_name}` : ''}`}
@@ -397,7 +681,9 @@ export default function HomeScreen() {
                     <Row
                       key={task.task_id}
                       title={task.title}
-                      subtitle={task.note || (task.due_date ? `${formatShortDate(task.due_date)} 截止` : '待确认')}
+                      subtitle={
+                        task.note || (task.due_date ? `${formatShortDate(task.due_date)} 截止` : '待确认')
+                      }
                       icon="checkmark.shield"
                       iconTone="accent"
                       trailing={<Pill label="待确认" tone="accent" />}
@@ -409,7 +695,7 @@ export default function HomeScreen() {
               </View>
             ) : null}
 
-            {/* Recent AI Collaboration Sessions (Synced with Desktop!) */}
+            {/* Recent AI Collaboration Sessions */}
             <View style={{ gap: spacing.xs }}>
               <SectionHeader
                 title="近期 AI 协作"
@@ -452,6 +738,7 @@ export default function HomeScreen() {
       <FloatingAiBot onPress={() => openChat()} />
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
+      <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
       <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
 
@@ -460,11 +747,47 @@ export default function HomeScreen() {
         title="快速新建"
         onClose={() => setQuickCaptureOpen(false)}>
         <GroupedList variant="flat">
+          {wslh.linked ? (
+            <>
+              <Row
+                title="考勤点名"
+                subtitle="记录上午/下午出勤、迟到、请假与缺勤"
+                icon="checkmark.circle"
+                iconTone="accent"
+                chevron
+                onPress={() => {
+                  setQuickCaptureOpen(false);
+                  setAttendanceOpen(true);
+                }}
+              />
+              <Row
+                title="随手留痕 / 原生录音"
+                subtitle="发布班务图文留痕或录制谈话同步录音库"
+                icon="mic.badge.plus"
+                iconTone="accent"
+                chevron
+                onPress={() => {
+                  setQuickCaptureOpen(false);
+                  setQuickNoteOpen(true);
+                }}
+              />
+              <Row
+                title="记录行为积分"
+                subtitle="快速批量加减分并自动计入学生档案"
+                icon="star.circle"
+                chevron
+                onPress={() => {
+                  setQuickCaptureOpen(false);
+                  setBehaviorOpen(true);
+                }}
+              />
+            </>
+          ) : null}
           <Row
             title="记录学生观察"
             subtitle="写入学情表现或同伴互动，自动更新学生图谱"
             icon="note.text.badge.plus"
-            iconTone="accent"
+            iconTone={wslh.linked ? 'neutral' : 'accent'}
             chevron
             onPress={() => {
               setQuickCaptureOpen(false);
@@ -497,6 +820,15 @@ export default function HomeScreen() {
       <TaskFormSheet visible={taskCreateOpen} onClose={() => setTaskCreateOpen(false)} />
       <TaskDetailSheet task={selectedTask} onClose={() => setSelectedTaskId(null)} />
       <ObservationFormSheet visible={obsCreateOpen} onClose={() => setObsCreateOpen(false)} />
+
+      {wslh.linked ? (
+        <>
+          <WslhAttendanceSheet visible={attendanceOpen} onClose={() => setAttendanceOpen(false)} />
+          <WslhBehaviorSheet visible={behaviorOpen} onClose={() => setBehaviorOpen(false)} />
+          <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
+          <WslhRiskDetailSheet riskId={selectedRiskId} onClose={() => setSelectedRiskId(null)} />
+        </>
+      ) : null}
     </View>
   );
 }
@@ -505,12 +837,17 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
-  spaceChip: {
+  headerLeftRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  spaceChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingVertical: 6,
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
   },

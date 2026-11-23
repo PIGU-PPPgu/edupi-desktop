@@ -1,5 +1,8 @@
-// EduPi Cloud Agent Harness: Built-in Skills, 14 EduPi Workspace Tools, and Remote MCP Bridge
+// EduPi Cloud Agent Harness: Built-in Skills, 14 EduPi Workspace Tools, 12 Wslh Homeroom Tools, and Remote MCP Bridge
 import { callRemoteMcpTool, type McpToolSchema } from "./mcp.ts";
+import { buildWslhOpenAiTools, executeWslhHarnessTool, WSLH_TOOL_CATALOG } from "./wslh.ts";
+
+export { WSLH_TOOL_CATALOG };
 
 export interface BuiltinSkillSeed {
   skill_id: string;
@@ -161,6 +164,7 @@ export function buildCloudToolsForTurn(params: {
   toolPreset: "full" | "teaching_only" | "none";
   enabledSkills: WorkspaceSkillRow[];
   enabledMcpServers: WorkspaceMcpServerRow[];
+  hasWslhToken?: boolean;
 }): {
   openAiTools: Array<Record<string, unknown>>;
   mcpBindings: Map<string, BoundMcpTool>;
@@ -410,6 +414,11 @@ export function buildCloudToolsForTurn(params: {
     },
   ];
 
+  // Mount 12 万事留痕 (Headteacher-helper) homeroom tools whenever an ephemeral session token is supplied
+  if (params.hasWslhToken) {
+    openAiTools.push(...buildWslhOpenAiTools());
+  }
+
   // Dynamically bind discovered tools from enabled remote HTTP MCP servers when preset === "full"
   if (params.toolPreset === "full") {
     let addedMcpCount = 0;
@@ -449,10 +458,21 @@ export async function executeHarnessTool(params: {
   linkedTaskId: string | null;
   enabledSkills: WorkspaceSkillRow[];
   mcpBindings: Map<string, BoundMcpTool>;
+  wslhToken?: string | null;
   name: string;
   argsRaw: string;
 }): Promise<string> {
   const { adminDb, workspaceId, actorId, sessionId, linkedTaskId, enabledSkills, mcpBindings, name } = params;
+
+  // 0. Ephemeral 万事留痕 (Headteacher-helper) Homeroom Tools
+  if (name.startsWith("wslh_")) {
+    return executeWslhHarnessTool({
+      wslhToken: params.wslhToken ?? null,
+      name,
+      argsRaw: params.argsRaw,
+    });
+  }
+
   let args: Record<string, unknown> = {};
   try {
     args = JSON.parse(params.argsRaw || "{}") as Record<string, unknown>;

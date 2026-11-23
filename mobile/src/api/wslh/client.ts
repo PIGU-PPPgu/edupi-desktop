@@ -1,0 +1,726 @@
+import type {
+  WslhAttendanceEntry,
+  WslhAttendanceStatus,
+  WslhAuthContext,
+  WslhBehaviorRecord,
+  WslhBehaviorRule,
+  WslhBehaviorSummary,
+  WslhClassTask,
+  WslhClassTaskDetail,
+  WslhDashboardStats,
+  WslhFollowUp,
+  WslhFollowUpMethod,
+  WslhHomeworkBehaviorPreview,
+  WslhHomeworkDetail,
+  WslhHomeworkRecord,
+  WslhLoginTicket,
+  WslhMoment,
+  WslhNoticeTemplate,
+  WslhPublicSession,
+  WslhRecordingCapability,
+  WslhRecordingItem,
+  WslhRiskItem,
+  WslhRiskLevel,
+  WslhRiskStatus,
+  WslhScheduleItem,
+  WslhStudent,
+  WslhStudentProfileBundle,
+  WslhStudentTaskStatus,
+  WslhTaskType,
+} from './types';
+
+export const WSLH_BASE_URL = (
+  process.env.EXPO_PUBLIC_WSLH_BASE_URL?.trim() || 'https://intellhelper.intelliclass.online'
+).replace(/\/+$/u, '');
+
+export class WslhApiError extends Error {
+  code: string;
+  status: number;
+  data?: unknown;
+
+  constructor(code: string, message: string, status = 500, data?: unknown) {
+    super(message);
+    this.name = 'WslhApiError';
+    this.code = code;
+    this.status = status;
+    this.data = data;
+  }
+}
+
+interface WslhAuthBridge {
+  getToken: () => string | null;
+  onTokenRotated: (token: string, expiresAt: number, session?: WslhPublicSession) => Promise<void>;
+  onUnauthorized: () => void;
+}
+
+let authBridge: WslhAuthBridge = {
+  getToken: () => null,
+  onTokenRotated: async () => {},
+  onUnauthorized: () => {},
+};
+
+export function configureWslhAuthBridge(next: WslhAuthBridge): void {
+  authBridge = next;
+}
+
+export function makeWslhRequestToken(prefix = 'edupi'): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${rand}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+}
+
+interface RawEnvelope<T = unknown> {
+  ok?: boolean;
+  code?: string;
+  message?: string;
+  data?: T;
+  sessionToken?: string;
+  sessionExpiresAt?: number;
+}
+
+async function wslhRequest<T>(
+  pathname: string,
+  options: {
+    method?: 'GET' | 'POST';
+    body?: Record<string, unknown>;
+    tokenOverride?: string | null;
+    skipAuth?: boolean;
+    timeoutMs?: number;
+  } = {},
+): Promise<RawEnvelope<T>> {
+  const method = options.method || (options.body !== undefined ? 'POST' : 'GET');
+  const token = options.skipAuth ? null : (options.tokenOverride ?? authBridge.getToken());
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-Wslh-Client': 'edupi-ios',
+  };
+  if (method === 'POST') {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000);
+  let res: Response;
+  try {
+    res = await fetch(`${WSLH_BASE_URL}${pathname}`, {
+      method,
+      headers,
+      credentials: 'omit',
+      ...(method === 'POST' ? { body: JSON.stringify(options.body ?? {}) } : {}),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    clearTimeout(timeout);
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new WslhApiError('TIMEOUT', '万事留痕服务响应超时，请稍后重试。', 408);
+    }
+    throw new WslhApiError('NETWORK_ERROR', '无法连接万事留痕网关，请检查网络。', 503);
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  const text = await res.text();
+  let parsed: RawEnvelope<T> | null = null;
+  try {
+    parsed = text ? (JSON.parse(text) as RawEnvelope<T>) : null;
+  } catch {
+    parsed = null;
+  }
+
+  if (res.status === 401 && !options.skipAuth && token) {
+    authBridge.onUnauthorized();
+  }
+
+  if (!res.ok || parsed?.ok === false) {
+    const code = parsed?.code || `HTTP_${res.status}`;
+    const message =
+      parsed?.message ||
+      (res.status === 401
+        ? '万事留痕会话已过期，请重新连接。'
+        : res.status === 404
+          ? '该接口尚未在万事留痕网关上线。'
+          : '万事留痕请求失败，请稍后重试。');
+    throw new WslhApiError(code, message, res.status, parsed?.data);
+  }
+
+  return parsed ?? { ok: true };
+}
+
+export async function callWslhCloudFunction<T>(
+  name: 'authContext' | 'apiCore' | 'aiProxy',
+  data: Record<string, unknown> = {},
+  tokenOverride?: string | null,
+): Promise<T> {
+  const envelope = await wslhRequest<T>('/api/cloud-function', {
+    method: 'POST',
+    body: { name, data },
+    tokenOverride,
+  });
+
+  if (
+    typeof envelope.sessionToken === 'string' &&
+    envelope.sessionToken.trim() &&
+    typeof envelope.sessionExpiresAt === 'number'
+  ) {
+    await authBridge.onTokenRotated(envelope.sessionToken.trim(), envelope.sessionExpiresAt);
+  }
+
+  return envelope.data as T;
+}
+
+export async function callWslhCore<T>(
+  action: string,
+  params: Record<string, unknown> = {},
+  tokenOverride?: string | null,
+): Promise<T> {
+  return callWslhCloudFunction<T>('apiCore', { ...params, action }, tokenOverride);
+}
+
+export const wslhApi = {
+  // === Authentication & Session Lifecycle ===
+  async createLoginTicket(): Promise<WslhLoginTicket> {
+    const res = await wslhRequest<WslhLoginTicket>('/api/desktop/login-ticket', {
+      method: 'POST',
+      body: {},
+      skipAuth: true,
+    });
+    return res.data as WslhLoginTicket;
+  },
+
+  async pollLoginTicket(
+    ticketId: string,
+    secret: string,
+  ): Promise<{
+    status: string;
+    session?: WslhPublicSession;
+    sessionToken?: string;
+    sessionExpiresAt?: number;
+  }> {
+    const res = await wslhRequest<{
+      status: string;
+      session?: WslhPublicSession;
+      sessionToken?: string;
+      sessionExpiresAt?: number;
+    }>('/api/desktop/login-ticket/status', {
+      method: 'POST',
+      body: { ticketId, secret },
+      skipAuth: true,
+    });
+    return res.data || { status: 'pending' };
+  },
+
+  async requestAppleChallenge(): Promise<{ nonce: string; challengeToken: string }> {
+    const res = await wslhRequest<{ nonce: string; challengeToken: string }>(
+      '/api/mobile/apple/challenge',
+      {
+        method: 'POST',
+        body: {},
+        skipAuth: true,
+      },
+    );
+    return res.data as { nonce: string; challengeToken: string };
+  },
+
+  async loginWithApple(
+    identityToken: string,
+    challengeToken: string,
+  ): Promise<{
+    session: WslhPublicSession;
+    sessionToken: string;
+    sessionExpiresAt: number;
+  }> {
+    const res = await wslhRequest<{
+      session: WslhPublicSession;
+      sessionToken: string;
+      sessionExpiresAt: number;
+    }>('/api/mobile/apple/login', {
+      method: 'POST',
+      body: { identityToken, challengeToken },
+      skipAuth: true,
+    });
+    return res.data as {
+      session: WslhPublicSession;
+      sessionToken: string;
+      sessionExpiresAt: number;
+    };
+  },
+
+  async getSession(tokenOverride?: string | null): Promise<WslhPublicSession> {
+    const res = await wslhRequest<WslhPublicSession>('/api/desktop/session', {
+      method: 'GET',
+      tokenOverride,
+    });
+    return res.data || { authenticated: false, profile: null };
+  },
+
+  async refreshSession(tokenOverride?: string | null): Promise<{
+    session: WslhPublicSession;
+    sessionToken: string;
+    sessionExpiresAt: number;
+  }> {
+    const res = await wslhRequest<{
+      session: WslhPublicSession;
+      sessionToken: string;
+      sessionExpiresAt: number;
+    }>('/api/mobile/session/refresh', {
+      method: 'POST',
+      body: {},
+      tokenOverride,
+    });
+    return res.data as {
+      session: WslhPublicSession;
+      sessionToken: string;
+      sessionExpiresAt: number;
+    };
+  },
+
+  async logout(tokenOverride?: string | null): Promise<void> {
+    await wslhRequest('/api/desktop/logout', {
+      method: 'POST',
+      body: {},
+      tokenOverride,
+    });
+  },
+
+  async getAuthContext(tokenOverride?: string | null): Promise<WslhAuthContext> {
+    return callWslhCloudFunction<WslhAuthContext>('authContext', {}, tokenOverride);
+  },
+
+  async selectClass(targetClassId: string): Promise<{
+    selected: boolean;
+    classId: string;
+    className: string;
+    classCode?: string;
+  }> {
+    return callWslhCore('profile.class.select', { targetClassId });
+  },
+
+  /**
+   * Requests a 60s single-use WebView session handoff code (Gateway P0-2).
+   * Never puts the long-lived Bearer sessionToken in a URL.
+   */
+  async requestWebViewTicket(
+    targetRoute: string,
+    params?: Record<string, string>,
+  ): Promise<{ entryUrl: string; code?: string }> {
+    const res = await wslhRequest<{ code?: string; entryUrl?: string }>(
+      '/api/mobile/webview-ticket',
+      {
+        method: 'POST',
+        body: { route: targetRoute, ...(params ? { params } : {}) },
+      },
+    );
+    const data = res.data || {};
+    if (data.entryUrl && /^https:\/\//i.test(data.entryUrl)) {
+      return { entryUrl: data.entryUrl, code: data.code };
+    }
+    const qs = new URLSearchParams({
+      code: String(data.code || ''),
+      route: targetRoute,
+      embed: 'edupi',
+      ...(params || {}),
+    });
+    return {
+      entryUrl: `${WSLH_BASE_URL}/api/mobile/webview-entry?${qs.toString()}`,
+      code: data.code,
+    };
+  },
+
+  // === Dashboard & Roster ===
+  dashboard: {
+    get: (classId?: string, date?: string) =>
+      callWslhCore<WslhDashboardStats>('dashboard.get', {
+        ...(classId ? { classId } : {}),
+        ...(date ? { date } : {}),
+      }),
+  },
+
+  students: {
+    list: (classId?: string) =>
+      callWslhCore<WslhStudent[]>('students.list', classId ? { classId } : {}),
+    profile: (studentId: string, classId?: string) =>
+      callWslhCore<WslhStudentProfileBundle>('students.profile', {
+        studentId,
+        ...(classId ? { classId } : {}),
+      }),
+    securePhone: (studentId: string, classId?: string) =>
+      callWslhCore<{
+        parentPhone?: string;
+        parentPhone2?: string;
+        parentName?: string;
+        parentName2?: string;
+      }>('students.securePhone', { studentId, ...(classId ? { classId } : {}) }),
+  },
+
+  // === Top 6 #1: Attendance ===
+  attendance: {
+    get: (params: { classId?: string; date: string; slot: 'am' | 'pm' }) =>
+      callWslhCore<WslhAttendanceEntry[]>('attendance.get', params),
+    submit: (params: {
+      classId?: string;
+      date: string;
+      slot: 'am' | 'pm';
+      statusMap: Record<string, WslhAttendanceStatus>;
+      remarkMap?: Record<string, string>;
+    }) =>
+      callWslhCore<{ success: boolean; changed?: boolean }>('attendance.submit', params),
+    stats: (params: { classId?: string; startDate: string; endDate: string }) =>
+      callWslhCore<unknown[]>('attendance.stats', params),
+  },
+
+  // === Top 6 #2: Behavior Points ===
+  behavior: {
+    rules: (classId?: string) =>
+      callWslhCore<WslhBehaviorRule[]>('behavior.rules', classId ? { classId } : {}),
+    list: (params: {
+      classId?: string;
+      studentId?: string;
+      startDate?: string;
+      endDate?: string;
+      limit?: number;
+    } = {}) => callWslhCore<WslhBehaviorRecord[]>('behavior.list', params),
+    summary: (params: { classId?: string; startDate?: string; endDate?: string } = {}) =>
+      callWslhCore<WslhBehaviorSummary>('behavior.summary', params),
+    create: (params: {
+      classId?: string;
+      studentIds: string[];
+      behaviorKey: string;
+      behaviorLabel: string;
+      points: number;
+      fact?: string;
+      occurredAt: string;
+      includeInGrowthReport?: boolean;
+      requestToken?: string;
+    }) =>
+      callWslhCore<WslhBehaviorRecord>('behavior.create', {
+        ...params,
+        requestToken: params.requestToken || makeWslhRequestToken('beh'),
+      }),
+    void: (params: {
+      classId?: string;
+      recordId: string;
+      reason: string;
+      expectedVersion?: number;
+    }) => callWslhCore<WslhBehaviorRecord>('behavior.void', params),
+  },
+
+  // === Top 6 #3: Quick Notes / Moments & Native Recordings ===
+  moments: {
+    list: (classId?: string) =>
+      callWslhCore<WslhMoment[]>('moments.list', classId ? { classId } : {}),
+    add: (params: {
+      classId?: string;
+      content: string;
+      images?: string[];
+      tag?: string;
+      studentId?: string;
+      studentName?: string;
+      requestToken?: string;
+    }) =>
+      callWslhCore<{ success: boolean; momentId?: string }>('moments.add', {
+        ...params,
+        requestToken: params.requestToken || makeWslhRequestToken('mom'),
+      }),
+    addDiscipline: (params: {
+      classId?: string;
+      studentId?: string;
+      studentName?: string;
+      content: string;
+      images?: string[];
+    }) => callWslhCore<{ success: boolean }>('moments.addDiscipline', params),
+    addHygiene: (params: {
+      classId?: string;
+      rating: string;
+      remark?: string;
+      images?: string[];
+    }) => callWslhCore<{ success: boolean }>('moments.addHygiene', params),
+    delete: (momentId: string, classId?: string) =>
+      callWslhCore<{ deleted: boolean }>('moment.delete', {
+        momentId,
+        ...(classId ? { classId } : {}),
+      }),
+  },
+
+  uploads: {
+    uploadMomentsPhotos: async (
+      files: { name: string; type: string; dataBase64: string }[],
+    ): Promise<{ fileIDs: string[] }> => {
+      const res = await wslhRequest<{ fileIDs: string[] }>('/api/desktop/upload-moments', {
+        method: 'POST',
+        body: { files },
+        timeoutMs: 45_000,
+      });
+      return res.data || { fileIDs: [] };
+    },
+    uploadRiskEvidence: async (params: {
+      kind: 'risk' | 'court';
+      classId: string;
+      targetId: string;
+      files: { name: string; type: string; dataBase64: string }[];
+    }): Promise<{ fileIDs: string[] }> => {
+      const res = await wslhRequest<{ fileIDs: string[] }>('/api/mobile/evidence/upload', {
+        method: 'POST',
+        body: params,
+        timeoutMs: 45_000,
+      });
+      return res.data || { fileIDs: [] };
+    },
+    getFileUrls: async (
+      fileIDs: string[],
+    ): Promise<{ fileID: string; url: string }[]> => {
+      const res = await wslhRequest<{ urls: { fileID: string; url: string }[] }>(
+        '/api/desktop/file-urls',
+        {
+          method: 'POST',
+          body: { fileIDs },
+        },
+      );
+      return res.data?.urls || [];
+    },
+  },
+
+  recordings: {
+    list: async (): Promise<{
+      items: WslhRecordingItem[];
+      capability?: WslhRecordingCapability;
+    }> => {
+      const res = await wslhRequest<{
+        items: WslhRecordingItem[];
+        capability?: WslhRecordingCapability;
+      }>('/api/mobile/recordings/list', { method: 'POST', body: {} });
+      return res.data || { items: [] };
+    },
+    upload: async (params: {
+      title: string;
+      category?: string;
+      tags?: string[];
+      recordedAt: string;
+      participants?: string[];
+      studentIds?: string[];
+      durationMs: number;
+      file: { name: string; type: string; dataBase64: string };
+    }): Promise<{ item: WslhRecordingItem }> => {
+      const res = await wslhRequest<{ item: WslhRecordingItem }>(
+        '/api/mobile/recordings/upload',
+        {
+          method: 'POST',
+          body: params,
+          timeoutMs: 60_000,
+        },
+      );
+      return res.data as { item: WslhRecordingItem };
+    },
+    parse: async (id: string, consentProvider: string) => {
+      const res = await wslhRequest<{ item?: WslhRecordingItem }>(
+        '/api/mobile/recordings/parse',
+        { method: 'POST', body: { id, consentProvider }, timeoutMs: 45_000 },
+      );
+      return res.data;
+    },
+    delete: async (id: string, version: number) => {
+      const res = await wslhRequest<{ deleted?: boolean }>('/api/mobile/recordings/delete', {
+        method: 'POST',
+        body: { id, version },
+      });
+      return res.data;
+    },
+    audioUrl: async (id: string): Promise<{ url: string }> => {
+      const res = await wslhRequest<{ url: string }>('/api/mobile/recordings/url', {
+        method: 'POST',
+        body: { id },
+      });
+      return res.data || { url: '' };
+    },
+  },
+
+  // === Top 6 #4: Homework ===
+  homework: {
+    list: (classId?: string, limit = 30) =>
+      callWslhCore<WslhHomeworkRecord[]>('homework.list', {
+        ...(classId ? { classId } : {}),
+        limit,
+      }),
+    create: (params: {
+      classId?: string;
+      title: string;
+      subject?: string;
+      date: string;
+      deadline?: string;
+    }) => callWslhCore<{ recordId: string; record: WslhHomeworkRecord }>('homework.create', params),
+    detail: (recordId: string, classId?: string) =>
+      callWslhCore<WslhHomeworkDetail>('homework.detail', {
+        recordId,
+        ...(classId ? { classId } : {}),
+      }),
+    submit: (params: {
+      classId?: string;
+      recordId: string;
+      statusMap: Record<string, string>;
+      remarkMap?: Record<string, string>;
+      expectedVersion?: number;
+    }) =>
+      callWslhCore<{ success: boolean; version: number }>('homework.submit', params),
+    behaviorPreview: (params: { classId: string; recordId: string; includeDefault?: boolean }) =>
+      callWslhCore<WslhHomeworkBehaviorPreview>('homework.behavior.preview', params),
+    behaviorApply: (params: {
+      classId: string;
+      recordId: string;
+      expectedVersion: number;
+      expectedSignature?: string;
+      includeDefault?: boolean;
+    }) =>
+      callWslhCore<{ studentCount: number; applied: boolean; version: number }>(
+        'homework.behavior.apply',
+        params,
+      ),
+  },
+
+  // === Top 6 #6: Risk Ledger, Follow-Ups, Class Tasks & Notice Templates ===
+  risk: {
+    stats: (classId?: string) =>
+      callWslhCore<{ urgent: number; important: number; observation: number }>(
+        'risk.stats',
+        classId ? { classId } : {},
+      ),
+    list: (params: { classId?: string; filter?: string } = {}) =>
+      callWslhCore<WslhRiskItem[]>('risk.list', params),
+    detail: (riskId: string, classId?: string) =>
+      callWslhCore<WslhRiskItem>('risk.detail', { riskId, ...(classId ? { classId } : {}) }),
+    create: (params: {
+      classId?: string;
+      studentId: string;
+      studentName: string;
+      level: WslhRiskLevel;
+      type: string;
+      title: string;
+      reason: string;
+      requestToken?: string;
+    }) =>
+      callWslhCore<WslhRiskItem>('risk.create', {
+        ...params,
+        requestToken: params.requestToken || makeWslhRequestToken('risk'),
+      }),
+    addRecord: (params: {
+      classId?: string;
+      riskId: string;
+      recordAction: string;
+      content: string;
+      type?: 'manual' | 'system';
+      attachments?: { type: 'image' | 'audio'; url: string; name?: string }[];
+    }) => callWslhCore<{ saved: boolean }>('risk.addRecord', params),
+    updateStatus: (params: {
+      classId?: string;
+      riskId: string;
+      status: WslhRiskStatus;
+      note?: string;
+      forceClose?: boolean;
+    }) => callWslhCore<{ updated: boolean }>('risk.updateStatus', params),
+  },
+
+  followup: {
+    list: (params: { classId?: string; status?: 'open' | 'closed' } = {}) =>
+      callWslhCore<WslhFollowUp[]>('followup.list', params),
+    create: (params: {
+      classId?: string;
+      studentId?: string;
+      studentName: string;
+      reason: string;
+      priority?: 'low' | 'medium' | 'high';
+      nextFollowupAt?: string;
+    }) => callWslhCore<{ id: string; studentName: string }>('followup.create', params),
+    update: (params: {
+      classId?: string;
+      followupId: string;
+      note: string;
+      method: WslhFollowUpMethod;
+      close: boolean;
+      requestToken?: string;
+    }) =>
+      callWslhCore<{ success: boolean }>('followup.update', {
+        ...params,
+        requestToken: params.requestToken || makeWslhRequestToken('fup'),
+      }),
+  },
+
+  task: {
+    list: (params: { classId?: string; filter?: string } = {}) =>
+      callWslhCore<WslhClassTask[]>('task.list', params),
+    create: (params: {
+      classId?: string;
+      type: WslhTaskType;
+      title: string;
+      desc: string;
+      deadline?: string;
+    }) => callWslhCore<{ taskId: string }>('task.create', params),
+    detail: (taskId: string, classId?: string) =>
+      callWslhCore<WslhClassTaskDetail>('task.detail', {
+        taskId,
+        ...(classId ? { classId } : {}),
+      }),
+    updateStatus: (params: {
+      classId?: string;
+      taskId: string;
+      studentId: string;
+      status: WslhStudentTaskStatus;
+    }) => callWslhCore<{ success: boolean }>('task.updateStatus', params),
+    batchUpdate: (params: {
+      classId?: string;
+      taskId: string;
+      studentIds: string[];
+      status: WslhStudentTaskStatus;
+    }) => callWslhCore<{ success: boolean; count: number }>('task.batchUpdate', params),
+    urge: (taskId: string, reason?: string, classId?: string) =>
+      callWslhCore<{ urged: boolean }>('task.urge', {
+        taskId,
+        ...(reason ? { reason } : {}),
+        ...(classId ? { classId } : {}),
+      }),
+  },
+
+  notices: {
+    list: async (): Promise<WslhNoticeTemplate[]> => {
+      const res = await wslhRequest<{ items: WslhNoticeTemplate[] }>('/api/mobile/notices/list', {
+        method: 'POST',
+        body: {},
+      });
+      return res.data?.items || [];
+    },
+    save: async (params: {
+      id?: string;
+      version?: number;
+      title: string;
+      content: string;
+      category?: string;
+    }): Promise<WslhNoticeTemplate> => {
+      const res = await wslhRequest<{ item?: WslhNoticeTemplate } | WslhNoticeTemplate>(
+        '/api/mobile/notices/save',
+        { method: 'POST', body: params },
+      );
+      const d = res.data as { item?: WslhNoticeTemplate } & WslhNoticeTemplate;
+      return d?.item ?? d;
+    },
+    delete: async (id: string, version: number) => {
+      await wslhRequest('/api/mobile/notices/delete', {
+        method: 'POST',
+        body: { id, version },
+      });
+    },
+  },
+
+  schedule: {
+    list: (params: { classId?: string; month: number; year?: number }) =>
+      callWslhCore<WslhScheduleItem[]>('schedule.list', params),
+    addItem: (params: { classId?: string; item: Partial<WslhScheduleItem> }) =>
+      callWslhCore<WslhScheduleItem>('schedule.addItem', params),
+    deleteItem: (id: string, classId?: string) =>
+      callWslhCore<{ success: boolean }>('schedule.deleteItem', {
+        id,
+        ...(classId ? { classId } : {}),
+      }),
+  },
+};

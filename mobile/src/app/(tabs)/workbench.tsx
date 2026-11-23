@@ -1,6 +1,12 @@
-import React, { useState } from 'react';
+import { type SFSymbol } from 'expo-symbols';
+import React, { useMemo, useState } from 'react';
 import { View } from 'react-native';
 
+import {
+  getWslhSecondaryFeatureGroups,
+  type WslhSecondaryFeature,
+} from '@/api/wslh';
+import { useWslhNoticesQuery, useWslhRecordingsQuery } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
@@ -11,6 +17,10 @@ import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { SpaceInsightsSheet } from '@/components/SpaceInsightsSheet';
 import { SpaceMaterialsSheet } from '@/components/SpaceMaterialsSheet';
 import { SpaceMemoriesSheet } from '@/components/SpaceMemoriesSheet';
+import { WslhConnectSheet } from '@/components/WslhConnectSheet';
+import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
+import { WslhNoticeLibrarySheet } from '@/components/WslhRiskAndNoticeSheets';
+import { WslhWebViewSheet } from '@/components/WslhWebViewSheet';
 import {
   useAiModelConfigQuery,
   useDashboardData,
@@ -21,12 +31,14 @@ import {
   useRemindersQuery,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import { GroupedList, IconButton, Pill, Row, Screen, SectionHeader } from '@/ui';
 
 export default function ArchiveScreen() {
   const { spacing } = useTheme();
   const { accountLabel, activeWorkspace } = useSession();
+  const wslh = useWslhSession();
   const { query, reviewTasks, students } = useDashboardData();
   const materialsQuery = useMaterialsQuery(true);
   const memoriesQuery = useMemoriesQuery(true);
@@ -34,8 +46,11 @@ export default function ArchiveScreen() {
   const remindersQuery = useRemindersQuery(true);
   const aiConfigQuery = useAiModelConfigQuery(true);
   const harnessQuery = useHarnessQuery(true);
+  const wslhRecordingsQuery = useWslhRecordingsQuery(wslh.linked);
+  const wslhNoticesQuery = useWslhNoticesQuery(wslh.linked);
 
   const [accountOpen, setAccountOpen] = useState(false);
+  const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [memoriesOpen, setMemoriesOpen] = useState(false);
   const [factsOpen, setFactsOpen] = useState(false);
@@ -46,8 +61,25 @@ export default function ArchiveScreen() {
   const [harnessOpen, setHarnessOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
 
+  // Wslh recordings, notice templates & collapsible secondary WebView modules
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
+  const [noticeLibraryOpen, setNoticeLibraryOpen] = useState(false);
+  const [showMoreWslh, setShowMoreWslh] = useState(false);
+  const [webViewFeature, setWebViewFeature] = useState<WslhSecondaryFeature | null>(null);
+
+  const secondaryGroups = useMemo(
+    () => (wslh.linked ? getWslhSecondaryFeatureGroups(wslh.authContext) : []),
+    [wslh.authContext, wslh.linked],
+  );
+  const secondaryCount = useMemo(
+    () => secondaryGroups.reduce((sum, g) => sum + g.items.length, 0),
+    [secondaryGroups],
+  );
+
   const materialsCount = materialsQuery.data?.length ?? 0;
   const memoriesCount = memoriesQuery.data?.length ?? 0;
+  const recordingsCount = wslhRecordingsQuery.data?.items?.length ?? 0;
+  const noticesCount = wslhNoticesQuery.data?.length ?? 0;
   const pendingFactsCount = (factsQuery.data ?? []).filter(
     (f) => f.status === 'candidate' || f.status === 'held',
   ).length;
@@ -59,7 +91,7 @@ export default function ArchiveScreen() {
   const harness = harnessQuery.data;
   const enabledSkillsCount = (harness?.skills ?? []).filter((s) => s.enabled).length;
   const enabledMcpCount = (harness?.mcp_servers ?? []).filter((m) => m.enabled).length;
-  const toolsCount = harness?.builtin_tools?.length ?? 14;
+  const toolsCount = (harness?.builtin_tools?.length ?? 14) + (wslh.linked ? 12 : 0);
   const execTarget = harness?.execution_target || 'auto';
   const execLabel =
     execTarget === 'desktop'
@@ -75,7 +107,7 @@ export default function ArchiveScreen() {
   return (
     <Screen
       title="积累"
-      eyebrow="长期记忆、材料与 Agent 能力"
+      eyebrow="长期记忆、材料与双引擎能力"
       background="plain"
       refreshing={
         query.isRefetching ||
@@ -83,7 +115,8 @@ export default function ArchiveScreen() {
         memoriesQuery.isRefetching ||
         factsQuery.isRefetching ||
         remindersQuery.isRefetching ||
-        harnessQuery.isRefetching
+        harnessQuery.isRefetching ||
+        wslhRecordingsQuery.isRefetching
       }
       onRefresh={() => {
         void query.refetch();
@@ -93,6 +126,11 @@ export default function ArchiveScreen() {
         void remindersQuery.refetch();
         void aiConfigQuery.refetch();
         void harnessQuery.refetch();
+        if (wslh.linked) {
+          void wslh.refreshAuthContext();
+          void wslhRecordingsQuery.refetch();
+          void wslhNoticesQuery.refetch();
+        }
       }}
       headerRight={
         <IconButton
@@ -129,6 +167,27 @@ export default function ArchiveScreen() {
             chevron
             onPress={() => setGraphOpen(true)}
           />
+          {wslh.linked ? (
+            <>
+              <Row
+                title="谈话录音库"
+                subtitle="原生录音上传、在线回放与语音转写（万事留痕）"
+                icon="waveform"
+                iconTone="accent"
+                value={recordingsCount > 0 ? `${recordingsCount} 条` : undefined}
+                chevron
+                onPress={() => setRecordingsOpen(true)}
+              />
+              <Row
+                title="通知模板库"
+                subtitle="常用家长通知模板维护与一键发布班级任务"
+                icon="megaphone"
+                value={noticesCount > 0 ? `${noticesCount} 份` : undefined}
+                chevron
+                onPress={() => setNoticeLibraryOpen(true)}
+              />
+            </>
+          ) : null}
         </GroupedList>
       </View>
 
@@ -180,10 +239,25 @@ export default function ArchiveScreen() {
         </GroupedList>
       </View>
 
-      {/* Agent Harness, MCP, Skills & Cloud/Desktop Space */}
+      {/* Agent Harness, Wslh Homeroom Engine & Cloud/Desktop Space */}
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="Agent 能力与运行空间" />
+        <SectionHeader title="双引擎与运行空间" />
         <GroupedList variant="flat">
+          <Row
+            title="万事留痕班务引擎"
+            subtitle={
+              wslh.linked
+                ? `已连接 · ${wslh.activeClassName || '当前班级'} · 与微信小程序实时同步`
+                : '未连接 · 绑定解锁考勤、积分、作业、风险台账与学校组织'
+            }
+            icon="person.3.sequence"
+            iconTone={wslh.linked ? 'accent' : 'neutral'}
+            trailing={
+              <Pill label={wslh.linked ? '已连接' : '去绑定'} tone={wslh.linked ? 'accent' : 'neutral'} />
+            }
+            chevron
+            onPress={() => setWslhConnectOpen(true)}
+          />
           <Row
             title="运行空间切换"
             subtitle={`当前：${execLabel} · 可选云端空间或连接电脑`}
@@ -226,7 +300,48 @@ export default function ArchiveScreen() {
         </GroupedList>
       </View>
 
+      {/* Collapsible Secondary Wslh & School Modules (Role-Aware, WebView-Backed) */}
+      {wslh.linked && secondaryGroups.length > 0 ? (
+        <View style={{ gap: spacing.sm }}>
+          <SectionHeader
+            title={`更多班务与校级工作台（${secondaryCount}）`}
+            actionLabel={showMoreWslh ? '收起' : '展开'}
+            onAction={() => setShowMoreWslh((prev) => !prev)}
+          />
+          {showMoreWslh ? (
+            secondaryGroups.map((group) => (
+              <View key={group.title} style={{ gap: spacing.xs }}>
+                <SectionHeader title={group.title} />
+                <GroupedList variant="flat">
+                  {group.items.map((item) => (
+                    <Row
+                      key={item.id}
+                      title={item.label}
+                      subtitle={item.subtitle}
+                      icon={item.icon as SFSymbol}
+                      chevron
+                      onPress={() => setWebViewFeature(item)}
+                    />
+                  ))}
+                </GroupedList>
+              </View>
+            ))
+          ) : (
+            <GroupedList variant="flat">
+              <Row
+                title="智能排座、成绩分析、班级法庭、学校与心理工作台"
+                subtitle="按需展开并通过免登安全容器打开完整页面"
+                icon="square.stack.3d.up"
+                chevron
+                onPress={() => setShowMoreWslh(true)}
+              />
+            </GroupedList>
+          )}
+        </View>
+      ) : null}
+
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
+      <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
       <HarnessSkillsMcpSheet visible={harnessOpen} onClose={() => setHarnessOpen(false)} />
       <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
@@ -236,6 +351,22 @@ export default function ArchiveScreen() {
       <SpaceMemoriesSheet visible={memoriesOpen} onClose={() => setMemoriesOpen(false)} />
       <SpaceFactsSheet visible={factsOpen} onClose={() => setFactsOpen(false)} />
       <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
+
+      {wslh.linked ? (
+        <>
+          <WslhQuickNoteSheet
+            key="archive-recordings"
+            visible={recordingsOpen}
+            initialTab="recordings"
+            onClose={() => setRecordingsOpen(false)}
+          />
+          <WslhNoticeLibrarySheet
+            visible={noticeLibraryOpen}
+            onClose={() => setNoticeLibraryOpen(false)}
+          />
+          <WslhWebViewSheet feature={webViewFeature} onClose={() => setWebViewFeature(null)} />
+        </>
+      ) : null}
     </Screen>
   );
 }

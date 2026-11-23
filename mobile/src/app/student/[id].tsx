@@ -1,18 +1,34 @@
 import { BlurView } from 'expo-blur';
+import * as Linking from 'expo-linking';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { type StudentEventRecord } from '@/api';
+import { type MobileStudent, type StudentEventRecord } from '@/api';
+import { wslhApi } from '@/api/wslh';
+import { useWslhStudentProfileQuery } from '@/api/wslh/queries';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { StudentGraphView } from '@/components/StudentGraphView';
+import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
+import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import {
   useDashboardData,
   useDeleteStudentEventMutation,
   useStudentEventsQuery,
   useUpdateStudentProfileMutation,
 } from '@/state/queries';
+import { resolveStudentPair, useUnifiedStudents } from '@/state/unifiedStudents';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   Avatar,
@@ -20,8 +36,12 @@ import {
   Card,
   COMPACT_NAV_HEIGHT,
   EmptyState,
+  GroupedList,
   IconButton,
   Pill,
+  RollingNumber,
+  Row,
+  SectionHeader,
   SegmentedControl,
   Sheet,
   SkeletonCard,
@@ -33,22 +53,34 @@ import {
 } from '@/ui';
 import { formatShortDate, getTodayIso } from '@/utils/date';
 
-type DossierTab = 'events' | 'graph' | 'trajectory' | 'parent';
+type DossierTab = 'homeroom' | 'events' | 'graph' | 'trajectory' | 'parent';
 
 export default function StudentDossierScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const studentId = typeof id === 'string' ? decodeURIComponent(id) : '';
-  const { colors, isDark, spacing, typography } = useTheme();
+  const routeStudentId = typeof id === 'string' ? decodeURIComponent(id) : '';
+  const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const insets = useSafeAreaInsets();
 
+  const wslh = useWslhSession();
   const { query: dashboardQuery, students } = useDashboardData();
-  const eventsQuery = useStudentEventsQuery(studentId);
-  const deleteEventMutation = useDeleteStudentEventMutation(studentId);
+  const { wslhStudents, isLoading: unifiedLoading, refetch: refetchUnified } = useUnifiedStudents();
+
+  const { edupiStudent, wslhStudent } = useMemo(
+    () => resolveStudentPair(routeStudentId, students, wslhStudents, wslh.activeClassName),
+    [routeStudentId, students, wslh.activeClassName, wslhStudents],
+  );
+
+  const edupiStudentId = edupiStudent?.student_id ?? '';
+  const wslhStudentId = wslhStudent?._id || wslhStudent?.id || null;
+
+  const eventsQuery = useStudentEventsQuery(edupiStudentId);
+  const wslhProfileQuery = useWslhStudentProfileQuery(wslhStudentId, Boolean(wslhStudentId));
+  const deleteEventMutation = useDeleteStudentEventMutation(edupiStudentId);
   const updateProfileMutation = useUpdateStudentProfileMutation();
 
-  const [section, setSection] = useState<DossierTab>('events');
+  const [section, setSection] = useState<DossierTab | null>(null);
   const [scrolledHeader, setScrolledHeader] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<StudentEventRecord | null>(null);
@@ -59,36 +91,180 @@ export default function StudentDossierScreen() {
   const [editTraitsText, setEditTraitsText] = useState('');
   const [newParentNote, setNewParentNote] = useState('');
 
-  const student = useMemo(
-    () => students.find((item) => item.student_id === studentId) ?? null,
-    [studentId, students],
-  );
+  // Wslh quick action sheets pre-filled with this student
+  const [behaviorOpen, setBehaviorOpen] = useState(false);
+  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [callingParent, setCallingParent] = useState(false);
+
+  const hasWslh = Boolean(wslhStudent);
+  const defaultTab: DossierTab = hasWslh ? 'homeroom' : 'events';
+  const activeSection: DossierTab =
+    section && (hasWslh ? section !== 'trajectory' : section !== 'homeroom')
+      ? section
+      : defaultTab;
+
+  const displayName = wslhStudent?.name || edupiStudent?.name || '学生档案';
+  const displayClass =
+    (wslhStudent ? wslh.activeClassName : edupiStudent?.class_name)?.trim() || '未分班';
 
   const traits = useMemo(() => {
-    const raw = Array.isArray(student?.profile?.traits) ? student.profile.traits : [];
-    return raw.filter((trait): trait is string => typeof trait === 'string' && trait.trim().length > 0);
-  }, [student]);
+    const edupiTraits = Array.isArray(edupiStudent?.profile?.traits)
+      ? edupiStudent.profile.traits.filter(
+          (trait): trait is string => typeof trait === 'string' && trait.trim().length > 0,
+        )
+      : [];
+    const wslhTags = Array.isArray(wslhStudent?.tags)
+      ? wslhStudent.tags.filter(
+          (tag): tag is string => typeof tag === 'string' && tag.trim().length > 0,
+        )
+      : [];
+    return Array.from(new Set([...wslhTags, ...edupiTraits]));
+  }, [edupiStudent, wslhStudent]);
 
   const trajectory = useMemo(() => {
-    const items = Array.isArray(student?.profile?.trajectory)
-      ? [...student.profile.trajectory]
+    const items = Array.isArray(edupiStudent?.profile?.trajectory)
+      ? [...edupiStudent.profile.trajectory]
       : [];
     return items.sort((a, b) => (b?.date || '').localeCompare(a?.date || ''));
-  }, [student]);
+  }, [edupiStudent]);
 
   const parentNotes = useMemo(() => {
-    const items = Array.isArray(student?.profile?.parent_notes)
-      ? [...student.profile.parent_notes]
+    const items = Array.isArray(edupiStudent?.profile?.parent_notes)
+      ? [...edupiStudent.profile.parent_notes]
       : [];
     return items.sort((a, b) => (b?.date || '').localeCompare(a?.date || ''));
-  }, [student]);
+  }, [edupiStudent]);
 
-  const events = Array.isArray(eventsQuery.data?.records) ? eventsQuery.data.records : [];
-  const isRefreshing = dashboardQuery.isRefetching || eventsQuery.isRefetching;
+  const edupiEvents = useMemo(
+    () => (Array.isArray(eventsQuery.data?.records) ? eventsQuery.data.records : []),
+    [eventsQuery.data],
+  );
+  const wslhBundle = wslhProfileQuery.data ?? null;
+  const wslhMoments = useMemo(
+    () => (Array.isArray(wslhBundle?.moments) ? wslhBundle.moments : []),
+    [wslhBundle],
+  );
+  const wslhPraises = useMemo(
+    () => (Array.isArray(wslhBundle?.praises) ? wslhBundle.praises : []),
+    [wslhBundle],
+  );
+
+  // Merge Wslh behavior / praise / moment items as virtual events for the 3-mode SVG Graph
+  const graphStudent: MobileStudent | null = useMemo(() => {
+    if (edupiStudent) return edupiStudent;
+    if (!wslhStudent) return null;
+    return {
+      student_id: `wslh:${wslhStudent._id || wslhStudent.id || ''}`,
+      name: wslhStudent.name,
+      class_name: wslh.activeClassName || '当前班级',
+      revision: 1,
+      profile: {
+        traits,
+        parent_notes: [],
+        trajectory: [],
+      },
+    };
+  }, [edupiStudent, traits, wslh.activeClassName, wslhStudent]);
+
+  const graphEvents = useMemo<StudentEventRecord[]>(() => {
+    if (!graphStudent) return edupiEvents;
+    const extra: StudentEventRecord[] = [];
+    const behRecords = (wslhBundle?.behavior?.records ?? []).slice(0, 10);
+    behRecords.forEach((rec, idx) => {
+      const obsDate = (rec.occurredAt || '').slice(0, 10) || getTodayIso();
+      extra.push({
+        id: `wslh-beh-${rec._id || rec.id || idx}`,
+        kind: 'learning',
+        topic: rec.behaviorLabel || '行为表现',
+        canonical_topic: rec.behaviorLabel || '行为表现',
+        summary: `${rec.behaviorLabel}（${rec.points > 0 ? `+${rec.points}` : rec.points}分）${rec.fact ? `：${rec.fact}` : ''}`,
+        observed_on: obsDate,
+        class_name: graphStudent.class_name || '',
+        recorded_at: rec.createdAt || obsDate,
+        updated_at: rec.createdAt || obsDate,
+        student_ids: [graphStudent.student_id],
+        student_labels: [graphStudent.name],
+        revision: 1,
+        history_count: 0,
+        history: [],
+      });
+    });
+    const momentRecords = wslhMoments.slice(0, 6);
+    momentRecords.forEach((m, idx) => {
+      const obsDate = (m.createdAt || '').slice(0, 10) || getTodayIso();
+      extra.push({
+        id: `wslh-mom-${m._id || m.id || idx}`,
+        kind: 'interaction',
+        topic: m.tag || '班务留痕',
+        canonical_topic: m.tag || '班务留痕',
+        summary: m.content,
+        observed_on: obsDate,
+        class_name: graphStudent.class_name || '',
+        recorded_at: m.createdAt || obsDate,
+        updated_at: m.createdAt || obsDate,
+        student_ids: [graphStudent.student_id],
+        student_labels: [graphStudent.name],
+        revision: 1,
+        history_count: 0,
+        history: [],
+      });
+    });
+    return [...edupiEvents, ...extra];
+  }, [edupiEvents, graphStudent, wslhBundle?.behavior?.records, wslhMoments]);
+
+  const isRefreshing =
+    dashboardQuery.isRefetching || eventsQuery.isRefetching || wslhProfileQuery.isRefetching;
 
   const handleRefresh = () => {
-    void dashboardQuery.refetch();
-    void eventsQuery.refetch();
+    refetchUnified();
+    if (edupiStudentId) void eventsQuery.refetch();
+    if (wslhStudentId) void wslhProfileQuery.refetch();
+  };
+
+  const handleCallParent = async () => {
+    if (!wslhStudentId || callingParent) return;
+    setCallingParent(true);
+    try {
+      const res = await wslhApi.students.securePhone(wslhStudentId, wslh.activeClassId);
+      const phones: { label: string; phone: string }[] = [];
+      if (res.parentPhone) {
+        phones.push({ label: res.parentName || '第一监护人', phone: res.parentPhone });
+      }
+      if (res.parentPhone2) {
+        phones.push({ label: res.parentName2 || '第二监护人', phone: res.parentPhone2 });
+      }
+      if (phones.length === 0) {
+        showToast('万事留痕档案中暂未录入该生家长手机号', 'warning');
+        return;
+      }
+      if (phones.length === 1) {
+        const target = phones[0];
+        Alert.alert('拨打家长电话', `${target.label}（${target.phone}）`, [
+          { text: '取消', style: 'cancel' },
+          {
+            text: '拨打',
+            onPress: () => {
+              void Linking.openURL(`tel:${target.phone}`);
+            },
+          },
+        ]);
+      } else {
+        Alert.alert('选择联系监护人', '电话号码仅按需解密获取，不落本地缓存。', [
+          ...phones.map((p) => ({
+            text: `${p.label} · ${p.phone}`,
+            onPress: () => {
+              void Linking.openURL(`tel:${p.phone}`);
+            },
+          })),
+          { text: '取消', style: 'cancel' as const },
+        ]);
+      }
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '获取家长联系方式失败', 'error');
+    } finally {
+      setCallingParent(false);
+    }
   };
 
   const confirmDeleteEvent = (ev: StudentEventRecord) => {
@@ -118,16 +294,20 @@ export default function StudentDossierScreen() {
   };
 
   const openProfileEdit = () => {
-    if (!student) return;
-    setEditName(student.name || '');
-    setEditClass(student.class_name || '');
-    setEditTraitsText(traits.join('\n'));
+    if (!edupiStudent) return;
+    setEditName(edupiStudent.name || '');
+    setEditClass(edupiStudent.class_name || '');
+    setEditTraitsText(
+      (Array.isArray(edupiStudent.profile?.traits) ? edupiStudent.profile.traits : [])
+        .filter((t): t is string => typeof t === 'string')
+        .join('\n'),
+    );
     setNewParentNote('');
     setProfileEditOpen(true);
   };
 
   const handleSaveProfile = async () => {
-    if (!student) return;
+    if (!edupiStudent) return;
     if (!editName.trim()) {
       triggerErrorHaptic();
       showToast('学生姓名不能为空', 'warning');
@@ -137,16 +317,16 @@ export default function StudentDossierScreen() {
       .split(/[\n,，；;]+/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const existingNotes = Array.isArray(student.profile?.parent_notes)
-      ? [...student.profile.parent_notes]
+    const existingNotes = Array.isArray(edupiStudent.profile?.parent_notes)
+      ? [...edupiStudent.profile.parent_notes]
       : [];
     const nextParentNotes = newParentNote.trim()
       ? [...existingNotes, { date: getTodayIso(), note: newParentNote.trim() }]
       : existingNotes;
     try {
       await updateProfileMutation.mutateAsync({
-        studentId: student.student_id,
-        expectedRevision: student.revision,
+        studentId: edupiStudent.student_id,
+        expectedRevision: edupiStudent.revision,
         name: editName.trim(),
         className: editClass.trim(),
         traits: nextTraits,
@@ -162,6 +342,7 @@ export default function StudentDossierScreen() {
   };
 
   const navHeight = insets.top + COMPACT_NAV_HEIGHT;
+  const hasAnyStudent = Boolean(edupiStudent || wslhStudent);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvasPlain }}>
@@ -189,17 +370,26 @@ export default function StudentDossierScreen() {
           paddingBottom: insets.bottom + spacing.xl,
           gap: spacing.lg,
         }}>
-        {student ? (
+        {hasAnyStudent ? (
           <>
-            {/* Pure Notion Document Page Header */}
+            {/* Editorial Unified Student Hero */}
             <View style={[styles.pageHeader, { borderBottomColor: colors.separator }]}>
               <View style={styles.heroHeader}>
-                <Avatar name={student.name || '学生'} seed={student.student_id} size={52} />
+                <Avatar name={displayName} seed={routeStudentId} size={52} />
                 <View style={styles.heroInfo}>
-                  <Text style={[typography.title1, { color: colors.text }]}>{student.name}</Text>
+                  <Text style={[typography.title1, { color: colors.text }]}>{displayName}</Text>
                   <View style={styles.metaRow}>
-                    <Pill label={student.class_name?.trim() || '未分班'} tone="neutral" />
-                    <Pill label={`档案 v${student.revision ?? 1}`} tone="neutral" />
+                    <Pill label={displayClass} tone="neutral" />
+                    {typeof wslhStudent?.no === 'number' && wslhStudent.no > 0 ? (
+                      <Pill label={`学号 #${wslhStudent.no}`} tone="neutral" />
+                    ) : null}
+                    {wslhStudent && edupiStudent ? (
+                      <Pill label="双引擎档案" tone="accent" />
+                    ) : edupiStudent ? (
+                      <Pill label={`档案 v${edupiStudent.revision ?? 1}`} tone="neutral" />
+                    ) : (
+                      <Pill label="万事留痕档案" tone="accent" />
+                    )}
                   </View>
                 </View>
               </View>
@@ -211,112 +401,424 @@ export default function StudentDossierScreen() {
                   ))}
                 </View>
               ) : null}
+
+              {hasWslh ? (
+                <View style={styles.quickActionRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setBehaviorOpen(true);
+                    }}
+                    style={[
+                      styles.heroChip,
+                      { backgroundColor: colors.accentSoft, borderRadius: radii.pill },
+                    ]}>
+                    <SymbolIcon name="star.circle" size={13} color={colors.accent} />
+                    <Text
+                      style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                      记行为分
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setQuickNoteOpen(true);
+                    }}
+                    style={[
+                      styles.heroChip,
+                      { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                    ]}>
+                    <SymbolIcon name="mic.badge.plus" size={13} color={colors.text} />
+                    <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                      随手留痕
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={callingParent}
+                    onPress={() => void handleCallParent()}
+                    style={[
+                      styles.heroChip,
+                      { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                    ]}>
+                    <SymbolIcon name="phone.fill" size={12} color={colors.text} />
+                    <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                      {callingParent ? '获取中…' : '联系家长'}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
 
-            <SegmentedControl
-              value={section}
-              onChange={setSection}
-              options={[
-                { value: 'events', label: '观察', badge: events.length },
-                { value: 'graph', label: '图谱' },
-                { value: 'trajectory', label: '轨迹', badge: trajectory.length },
-                { value: 'parent', label: '家校', badge: parentNotes.length },
-              ]}
-            />
+            {hasWslh ? (
+              <SegmentedControl<DossierTab>
+                value={activeSection}
+                onChange={setSection}
+                options={[
+                  { value: 'homeroom', label: '班务' },
+                  {
+                    value: 'events',
+                    label: '观察',
+                    badge: edupiEvents.length + wslhMoments.length + wslhPraises.length,
+                  },
+                  { value: 'graph', label: '图谱' },
+                  { value: 'parent', label: '家校', badge: parentNotes.length + trajectory.length },
+                ]}
+              />
+            ) : (
+              <SegmentedControl<DossierTab>
+                value={activeSection}
+                onChange={setSection}
+                options={[
+                  { value: 'events', label: '观察', badge: edupiEvents.length },
+                  { value: 'graph', label: '图谱' },
+                  { value: 'trajectory', label: '轨迹', badge: trajectory.length },
+                  { value: 'parent', label: '家校', badge: parentNotes.length },
+                ]}
+              />
+            )}
 
-            {section === 'graph' ? (
+            {/* Homeroom Overview Tab (Wslh SSOT) */}
+            {activeSection === 'homeroom' && hasWslh ? (
+              wslhProfileQuery.isLoading ? (
+                <View style={{ gap: spacing.sm }}>
+                  <SkeletonCard lines={2} />
+                  <SkeletonCard lines={3} />
+                </View>
+              ) : (
+                <View style={{ gap: spacing.lg }}>
+                  {/* 3-Cell Compact Homeroom Metrics */}
+                  <View
+                    style={[
+                      styles.metricStrip,
+                      { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
+                    ]}>
+                    <View style={styles.metricCell}>
+                      <RollingNumber
+                        value={wslhBundle?.behavior?.totalPoints ?? 0}
+                        lineHeight={24}
+                        style={{
+                          ...typography.title2,
+                          color:
+                            (wslhBundle?.behavior?.totalPoints ?? 0) < 0
+                              ? colors.accent
+                              : colors.text,
+                          fontWeight: '700',
+                        }}
+                      />
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>行为积分</Text>
+                    </View>
+                    <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+                    <View style={styles.metricCell}>
+                      <RollingNumber
+                        value={
+                          (wslhBundle?.attendance?.absent ?? 0) +
+                          (wslhBundle?.attendance?.leave ?? 0) +
+                          (wslhBundle?.attendance?.late ?? 0)
+                        }
+                        lineHeight={24}
+                        style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
+                      />
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                        考勤异常
+                      </Text>
+                    </View>
+                    <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+                    <View style={styles.metricCell}>
+                      <RollingNumber
+                        value={wslhBundle?.homework?.missing ?? 0}
+                        lineHeight={24}
+                        style={{
+                          ...typography.title2,
+                          color:
+                            (wslhBundle?.homework?.missing ?? 0) > 0 ? colors.accent : colors.text,
+                          fontWeight: '700',
+                        }}
+                      />
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>作业缺交</Text>
+                    </View>
+                  </View>
+
+                  {/* Active Risks & Followups */}
+                  {(wslhBundle?.risks?.length ?? 0) > 0 ||
+                  (wslhBundle?.followups?.length ?? 0) > 0 ? (
+                    <View style={{ gap: spacing.xs }}>
+                      <SectionHeader title="风险与跟进" />
+                      <GroupedList variant="flat">
+                        {(wslhBundle?.risks ?? []).map((risk) => (
+                          <Row
+                            key={risk.id || risk._id}
+                            title={risk.title}
+                            subtitle={risk.reason}
+                            icon="exclamationmark.shield"
+                            iconTone="accent"
+                            trailing={
+                              <Pill
+                                label={risk.status === 'closed' ? '已结案' : '关注中'}
+                                tone={risk.status === 'closed' ? 'neutral' : 'accent'}
+                              />
+                            }
+                          />
+                        ))}
+                        {(wslhBundle?.followups ?? []).map((fu) => (
+                          <Row
+                            key={fu._id || fu.id}
+                            title="待跟进事项"
+                            subtitle={fu.reason}
+                            icon="phone.badge.checkmark"
+                            trailing={
+                              <Pill
+                                label={fu.status === 'open' ? '进行中' : '已关闭'}
+                                tone={fu.status === 'open' ? 'accent' : 'neutral'}
+                              />
+                            }
+                          />
+                        ))}
+                      </GroupedList>
+                    </View>
+                  ) : null}
+
+                  {/* Recent Behavior Records */}
+                  <View style={{ gap: spacing.xs }}>
+                    <SectionHeader
+                      title="近期行为积分"
+                      actionLabel="记一笔"
+                      onAction={() => setBehaviorOpen(true)}
+                    />
+                    {(wslhBundle?.behavior?.records ?? []).length > 0 ? (
+                      <GroupedList variant="flat">
+                        {(wslhBundle?.behavior?.records ?? []).slice(0, 8).map((rec) => (
+                          <Row
+                            key={rec._id || rec.id}
+                            title={rec.behaviorLabel}
+                            subtitle={[
+                              rec.occurredAt ? formatShortDate(rec.occurredAt) : null,
+                              rec.fact,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                            trailing={
+                              <Pill
+                                label={rec.points > 0 ? `+${rec.points}` : String(rec.points)}
+                                tone={rec.points >= 0 ? 'neutral' : 'accent'}
+                              />
+                            }
+                          />
+                        ))}
+                      </GroupedList>
+                    ) : (
+                      <EmptyState icon="star.circle" title="暂无行为积分记录" />
+                    )}
+                  </View>
+
+                  {/* Attendance & Homework */}
+                  {(wslhBundle?.attendance?.records ?? []).length > 0 ? (
+                    <View style={{ gap: spacing.xs }}>
+                      <SectionHeader title="近期考勤记录" />
+                      <GroupedList variant="flat">
+                        {(wslhBundle?.attendance?.records ?? []).slice(0, 6).map((a, idx) => (
+                          <Row
+                            key={`${a.date}-${idx}`}
+                            title={`${a.date} ${a.slot === 'pm' ? '下午' : '上午'}`}
+                            subtitle={a.remark || undefined}
+                            trailing={
+                              <Pill
+                                label={
+                                  a.status === 'absent'
+                                    ? '缺勤'
+                                    : a.status === 'late'
+                                      ? '迟到'
+                                      : a.status === 'leave'
+                                        ? '请假'
+                                        : '出勤'
+                                }
+                                tone={a.status === 'present' ? 'neutral' : 'accent'}
+                              />
+                            }
+                          />
+                        ))}
+                      </GroupedList>
+                    </View>
+                  ) : null}
+
+                  {(wslhBundle?.homework?.records ?? []).length > 0 ? (
+                    <View style={{ gap: spacing.xs }}>
+                      <SectionHeader title="近期作业情况" />
+                      <GroupedList variant="flat">
+                        {(wslhBundle?.homework?.records ?? []).slice(0, 6).map((hw, idx) => (
+                          <Row
+                            key={`${hw.title}-${idx}`}
+                            title={hw.title}
+                            subtitle={[hw.subject, hw.date].filter(Boolean).join(' · ')}
+                            trailing={
+                              <Pill
+                                label={
+                                  hw.status === 'missing'
+                                    ? '未交'
+                                    : hw.status === 'excellent'
+                                      ? '优秀'
+                                      : hw.status === 'late'
+                                        ? '补交'
+                                        : '已交'
+                                }
+                                tone={hw.status === 'missing' ? 'accent' : 'neutral'}
+                              />
+                            }
+                          />
+                        ))}
+                      </GroupedList>
+                    </View>
+                  ) : null}
+                </View>
+              )
+            ) : null}
+
+            {/* 3-Mode SVG Student Graph (Unified EduPi + Wslh Signals) */}
+            {activeSection === 'graph' && graphStudent ? (
               <StudentGraphView
-                events={events}
+                events={graphEvents}
                 students={students}
-                singleStudent={student}
-                loading={eventsQuery.isLoading}
-                onSelectEvent={(ev) => setInspectingEvent(ev)}
+                singleStudent={graphStudent}
+                loading={eventsQuery.isLoading || wslhProfileQuery.isLoading}
+                onSelectEvent={(ev) => {
+                  if (!ev.id.startsWith('wslh-')) {
+                    setInspectingEvent(ev);
+                  }
+                }}
                 onQuickAddObservation={() => {
-                  setEditingEvent(null);
-                  setComposeOpen(true);
+                  if (edupiStudent) {
+                    setEditingEvent(null);
+                    setComposeOpen(true);
+                  } else {
+                    setQuickNoteOpen(true);
+                  }
                 }}
               />
             ) : null}
 
-            {section === 'events' ? (
-              eventsQuery.isLoading ? (
-                <View style={{ gap: spacing.sm }}>
-                  <SkeletonCard lines={2} />
-                  <SkeletonCard lines={2} />
-                </View>
-              ) : eventsQuery.error ? (
-                <EmptyState
-                  icon="exclamationmark.triangle"
-                  title="无法读取观察记录"
-                  message={
-                    eventsQuery.error instanceof Error
-                      ? eventsQuery.error.message
-                      : '请稍后下拉重试。'
-                  }
-                  actionLabel="重试"
-                  onAction={() => {
-                    void eventsQuery.refetch();
-                  }}
-                />
-              ) : events.length > 0 ? (
-                <View>
-                  {events.map((ev) => {
-                    const kindLabel = ev.kind === 'interaction' ? '互动观察' : '学情记录';
-                    const kindTone = ev.kind === 'interaction' ? 'accent' : 'neutral';
-                    const topic = ev.canonical_topic || ev.topic;
-                    return (
-                      <Pressable
-                        key={ev.id}
-                        accessibilityRole="button"
-                        onPress={() => {
-                          triggerLightHaptic();
-                          setInspectingEvent(ev);
-                        }}
-                        style={({ pressed }) => [
-                          styles.entryBlock,
-                          {
-                            borderBottomColor: colors.separator,
-                            backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
-                          },
-                        ]}>
-                        <View style={styles.eventHeader}>
-                          <Pill label={kindLabel} tone={kindTone} />
-                          {topic ? <Pill label={topic} tone="neutral" /> : null}
-                          <View style={{ flex: 1 }} />
-                          <Text style={[typography.caption1, { color: colors.textDim }]}>
-                            {ev.observed_on ? formatShortDate(ev.observed_on) : ''}
-                          </Text>
+            {/* Unified Observations (EduPi Events + Wslh Moments/Praises) */}
+            {activeSection === 'events' ? (
+              <View style={{ gap: spacing.lg }}>
+                {edupiStudent ? (
+                  eventsQuery.isLoading ? (
+                    <View style={{ gap: spacing.sm }}>
+                      <SkeletonCard lines={2} />
+                      <SkeletonCard lines={2} />
+                    </View>
+                  ) : edupiEvents.length > 0 ? (
+                    <View>
+                      {hasWslh ? <SectionHeader title="EduPi 学情与互动观察" /> : null}
+                      {edupiEvents.map((ev) => {
+                        const kindLabel = ev.kind === 'interaction' ? '互动观察' : '学情记录';
+                        const kindTone = ev.kind === 'interaction' ? 'accent' : 'neutral';
+                        const topic = ev.canonical_topic || ev.topic;
+                        return (
+                          <Pressable
+                            key={ev.id}
+                            accessibilityRole="button"
+                            onPress={() => {
+                              triggerLightHaptic();
+                              setInspectingEvent(ev);
+                            }}
+                            style={({ pressed }) => [
+                              styles.entryBlock,
+                              {
+                                borderBottomColor: colors.separator,
+                                backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
+                              },
+                            ]}>
+                            <View style={styles.eventHeader}>
+                              <Pill label={kindLabel} tone={kindTone} />
+                              {topic ? <Pill label={topic} tone="neutral" /> : null}
+                              <View style={{ flex: 1 }} />
+                              <Text style={[typography.caption1, { color: colors.textDim }]}>
+                                {ev.observed_on ? formatShortDate(ev.observed_on) : ''}
+                              </Text>
+                            </View>
+                            <Text style={[typography.body, { color: colors.text }]}>
+                              {ev.summary}
+                            </Text>
+                            <View style={styles.eventFooter}>
+                              <SymbolIcon name="clock" size={11} color={colors.textDim} />
+                              <Text style={[typography.caption1, { color: colors.textDim }]}>
+                                修订 v{ev.revision}
+                                {ev.history_count > 0 ? ` · ${ev.history_count} 次历史` : ''}
+                              </Text>
+                              <View style={{ flex: 1 }} />
+                              <Text style={[typography.caption1, { color: colors.textDim }]}>
+                                点击编辑
+                              </Text>
+                            </View>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : !hasWslh ? (
+                    <EmptyState
+                      icon="note.text"
+                      title="暂无观察记录"
+                      actionLabel="新增第一条记录"
+                      onAction={() => {
+                        setEditingEvent(null);
+                        setComposeOpen(true);
+                      }}
+                    />
+                  ) : null
+                ) : null}
+
+                {hasWslh && (wslhMoments.length > 0 || wslhPraises.length > 0) ? (
+                  <View style={{ gap: spacing.xs }}>
+                    <SectionHeader
+                      title="万事留痕 · 随手记与表扬"
+                      actionLabel="新增留痕"
+                      onAction={() => setQuickNoteOpen(true)}
+                    />
+                    <View>
+                      {wslhMoments.map((m) => (
+                        <View
+                          key={`m-${m._id || m.id}`}
+                          style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
+                          <View style={styles.eventHeader}>
+                            <Pill label={m.tag || '班务留痕'} tone="neutral" />
+                            <View style={{ flex: 1 }} />
+                            <Text style={[typography.caption1, { color: colors.textDim }]}>
+                              {m.time || (m.createdAt ? formatShortDate(m.createdAt) : '')}
+                            </Text>
+                          </View>
+                          <Text style={[typography.body, { color: colors.text }]}>{m.content}</Text>
                         </View>
-                        <Text style={[typography.body, { color: colors.text }]}>{ev.summary}</Text>
-                        <View style={styles.eventFooter}>
-                          <SymbolIcon name="clock" size={11} color={colors.textDim} />
-                          <Text style={[typography.caption1, { color: colors.textDim }]}>
-                            修订 v{ev.revision}
-                            {ev.history_count > 0 ? ` · ${ev.history_count} 次历史` : ''}
-                          </Text>
-                          <View style={{ flex: 1 }} />
-                          <Text style={[typography.caption1, { color: colors.textDim }]}>
-                            点击编辑
-                          </Text>
+                      ))}
+                      {wslhPraises.map((p, idx) => (
+                        <View
+                          key={`p-${p._id || idx}`}
+                          style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
+                          <View style={styles.eventHeader}>
+                            <Pill label={p.category || '成长表扬'} tone="accent" />
+                            <View style={{ flex: 1 }} />
+                            <Text style={[typography.caption1, { color: colors.textDim }]}>
+                              {p.occurredAt ? formatShortDate(p.occurredAt) : ''}
+                            </Text>
+                          </View>
+                          <Text style={[typography.body, { color: colors.text }]}>{p.fact}</Text>
                         </View>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              ) : (
-                <EmptyState
-                  icon="note.text"
-                  title="暂无观察记录"
-                  actionLabel="新增第一条记录"
-                  onAction={() => {
-                    setEditingEvent(null);
-                    setComposeOpen(true);
-                  }}
-                />
-              )
+                      ))}
+                    </View>
+                  </View>
+                ) : hasWslh && edupiEvents.length === 0 ? (
+                  <EmptyState
+                    icon="note.text"
+                    title="暂无观察与留痕记录"
+                    actionLabel="随手留痕"
+                    onAction={() => setQuickNoteOpen(true)}
+                  />
+                ) : null}
+              </View>
             ) : null}
 
-            {section === 'trajectory' ? (
+            {/* Trajectory Tab (Unlinked EduPi mode) */}
+            {activeSection === 'trajectory' ? (
               trajectory.length > 0 ? (
                 <View>
                   {trajectory.map((item, idx) => (
@@ -348,30 +850,76 @@ export default function StudentDossierScreen() {
               )
             ) : null}
 
-            {section === 'parent' ? (
-              parentNotes.length > 0 ? (
-                <View>
-                  {parentNotes.map((item, idx) => (
-                    <View
-                      key={`${item?.date || 'p'}-${idx}`}
-                      style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
-                      {item?.date ? (
-                        <Text style={[typography.caption1, { color: colors.textDim }]}>
-                          {formatShortDate(item.date)}
+            {/* Parent Communication Tab (+ Trajectory when linked) */}
+            {activeSection === 'parent' ? (
+              <View style={{ gap: spacing.lg }}>
+                {hasWslh ? (
+                  <GroupedList variant="flat">
+                    <Row
+                      title="一键联系学生家长"
+                      subtitle="安全解密获取万事留痕监护人电话并调用系统拨号"
+                      icon="phone.fill"
+                      iconTone="accent"
+                      chevron
+                      onPress={() => void handleCallParent()}
+                    />
+                  </GroupedList>
+                ) : null}
+
+                {parentNotes.length > 0 ? (
+                  <View>
+                    {hasWslh ? <SectionHeader title="家校沟通备注" /> : null}
+                    {parentNotes.map((item, idx) => (
+                      <View
+                        key={`${item?.date || 'p'}-${idx}`}
+                        style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
+                        {item?.date ? (
+                          <Text style={[typography.caption1, { color: colors.textDim }]}>
+                            {formatShortDate(item.date)}
+                          </Text>
+                        ) : null}
+                        <Text style={[typography.body, { color: colors.text }]}>
+                          {item?.note || '—'}
                         </Text>
-                      ) : null}
-                      <Text style={[typography.body, { color: colors.text }]}>
-                        {item?.note || '—'}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ) : (
-                <EmptyState icon="person.2.wave.2" title="暂无家校备注" />
-              )
+                      </View>
+                    ))}
+                  </View>
+                ) : !hasWslh ? (
+                  <EmptyState icon="person.2.wave.2" title="暂无家校备注" />
+                ) : null}
+
+                {hasWslh && trajectory.length > 0 ? (
+                  <View>
+                    <SectionHeader title="成长轨迹" />
+                    {trajectory.map((item, idx) => (
+                      <View
+                        key={`${item?.date || 'tr'}-${idx}`}
+                        style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
+                        <View style={styles.eventHeader}>
+                          <Text
+                            style={[
+                              typography.caption1,
+                              { color: colors.textMuted, fontWeight: '600' },
+                            ]}>
+                            {item?.date ? formatShortDate(item.date) : '记录'}
+                          </Text>
+                          {item?.event ? <Pill label={item.event} tone="neutral" /> : null}
+                          <View style={{ flex: 1 }} />
+                          {typeof item?.score === 'number' ? (
+                            <Pill label={`${item.score} 分`} tone="neutral" />
+                          ) : null}
+                        </View>
+                        {item?.note ? (
+                          <Text style={[typography.body, { color: colors.text }]}>{item.note}</Text>
+                        ) : null}
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
             ) : null}
           </>
-        ) : dashboardQuery.isLoading ? (
+        ) : dashboardQuery.isLoading || unifiedLoading ? (
           <SkeletonCard lines={4} />
         ) : (
           <EmptyState icon="person.crop.circle.badge.questionmark" title="未找到该学生档案" />
@@ -434,30 +982,36 @@ export default function StudentDossierScreen() {
             styles.navTitle,
             {
               color: colors.text,
-              opacity: scrolledHeader && student ? 1 : 0,
+              opacity: scrolledHeader && hasAnyStudent ? 1 : 0,
             },
           ]}>
-          {student?.name || ''}
+          {displayName}
         </Text>
 
         <View style={styles.navRight}>
-          {student ? (
+          {hasAnyStudent ? (
             <View style={styles.navRightRow}>
-              <IconButton
-                icon="pencil"
-                accessibilityLabel="编辑学生档案"
-                variant="surface"
-                size={30}
-                onPress={openProfileEdit}
-              />
+              {edupiStudent ? (
+                <IconButton
+                  icon="pencil"
+                  accessibilityLabel="编辑学生档案"
+                  variant="surface"
+                  size={30}
+                  onPress={openProfileEdit}
+                />
+              ) : null}
               <IconButton
                 icon="plus"
-                accessibilityLabel="新增观察记录"
+                accessibilityLabel="新增记录"
                 variant="accent"
                 size={30}
                 onPress={() => {
-                  setEditingEvent(null);
-                  setComposeOpen(true);
+                  if (edupiStudent) {
+                    setEditingEvent(null);
+                    setComposeOpen(true);
+                  } else {
+                    setQuickNoteOpen(true);
+                  }
                 }}
               />
             </View>
@@ -465,15 +1019,34 @@ export default function StudentDossierScreen() {
         </View>
       </View>
 
-      <ObservationFormSheet
-        visible={composeOpen}
-        onClose={() => {
-          setComposeOpen(false);
-          setEditingEvent(null);
-        }}
-        fixedStudent={student}
-        editingEvent={editingEvent}
-      />
+      {edupiStudent ? (
+        <ObservationFormSheet
+          visible={composeOpen}
+          onClose={() => {
+            setComposeOpen(false);
+            setEditingEvent(null);
+          }}
+          fixedStudent={edupiStudent}
+          editingEvent={editingEvent}
+        />
+      ) : null}
+
+      {hasWslh ? (
+        <>
+          <WslhBehaviorSheet
+            key={`beh-${wslhStudentId || 'none'}`}
+            visible={behaviorOpen}
+            initialStudentId={wslhStudentId}
+            onClose={() => setBehaviorOpen(false)}
+          />
+          <WslhQuickNoteSheet
+            key={`note-${wslhStudentId || 'none'}`}
+            visible={quickNoteOpen}
+            initialStudentId={wslhStudentId}
+            onClose={() => setQuickNoteOpen(false)}
+          />
+        </>
+      ) : null}
 
       <Sheet
         visible={profileEditOpen}
@@ -741,6 +1314,34 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
     marginTop: 12,
+  },
+  quickActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  heroChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  metricStrip: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    paddingVertical: 12,
+  },
+  metricCell: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  metricDivider: {
+    width: StyleSheet.hairlineWidth,
+    marginVertical: 4,
   },
   entryBlock: {
     paddingVertical: 14,

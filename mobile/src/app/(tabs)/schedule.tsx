@@ -3,6 +3,12 @@ import React, { useMemo, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type MobileCalendarItem, type MobileTimetableItem } from '@/api';
+import {
+  useWslhAddScheduleItemMutation,
+  useWslhDeleteScheduleItemMutation,
+  useWslhScheduleQuery,
+} from '@/api/wslh/queries';
+import type { WslhScheduleItem } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
 import {
   useAddCalendarItemMutation,
@@ -11,6 +17,7 @@ import {
   useDeleteScheduleItemMutation,
   useUpdateScheduleItemMutation,
 } from '@/state/queries';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -60,12 +67,38 @@ export default function ScheduleScreen() {
   const { showToast } = useToast();
   const router = useRouter();
   const { query, timetable, calendar } = useDashboardData();
+  const wslh = useWslhSession();
   const addCalendarMutation = useAddCalendarItemMutation();
   const addTimetableMutation = useAddTimetableSlotMutation();
   const updateScheduleMutation = useUpdateScheduleItemMutation();
   const deleteScheduleMutation = useDeleteScheduleItemMutation();
 
-  const [mode, setMode] = useState<'timetable' | 'calendar'>('timetable');
+  const [mode, setMode] = useState<'timetable' | 'calendar' | 'wslh'>('timetable');
+  const [wslhYear, setWslhYear] = useState(() => new Date().getFullYear());
+  const [wslhMonth, setWslhMonth] = useState(() => new Date().getMonth() + 1);
+  const wslhScheduleQuery = useWslhScheduleQuery(wslhYear, wslhMonth, wslh.linked);
+  const addWslhScheduleMutation = useWslhAddScheduleItemMutation(wslhYear, wslhMonth);
+  const deleteWslhScheduleMutation = useWslhDeleteScheduleItemMutation(wslhYear, wslhMonth);
+  const [selectedWslhEvent, setSelectedWslhEvent] = useState<WslhScheduleItem | null>(null);
+  const [wslhFormOpen, setWslhFormOpen] = useState(false);
+  const [wslhTitle, setWslhTitle] = useState('');
+  const [wslhDate, setWslhDate] = useState(getTodayIso());
+  const [wslhCategory, setWslhCategory] = useState('班务安排');
+  const [wslhNotes, setWslhNotes] = useState('');
+
+  const activeMode: 'timetable' | 'calendar' | 'wslh' =
+    !wslh.linked && mode === 'wslh' ? 'timetable' : mode;
+  const wslhEvents = useMemo(
+    () => (Array.isArray(wslhScheduleQuery.data) ? wslhScheduleQuery.data : []),
+    [wslhScheduleQuery.data],
+  );
+
+  const shiftWslhMonth = (delta: number) => {
+    const d = new Date(wslhYear, wslhMonth - 1 + delta, 1);
+    setWslhYear(d.getFullYear());
+    setWslhMonth(d.getMonth() + 1);
+  };
+
   const [accountOpen, setAccountOpen] = useState(false);
   const [selectedCalendar, setSelectedCalendar] = useState<MobileCalendarItem | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<MobileTimetableItem | null>(null);
@@ -107,7 +140,15 @@ export default function ScheduleScreen() {
   }, [timetable]);
 
   const openAddSheet = () => {
-    setEditingKind(mode);
+    if (activeMode === 'wslh') {
+      setWslhTitle('');
+      setWslhDate(getTodayIso());
+      setWslhCategory('班务安排');
+      setWslhNotes('');
+      setWslhFormOpen(true);
+      return;
+    }
+    setEditingKind(activeMode === 'calendar' ? 'calendar' : 'timetable');
     setEditingId(null);
     setSlotDay(todayWeekday);
     setSlotPeriod('1');
@@ -244,6 +285,51 @@ export default function ScheduleScreen() {
     ]);
   };
 
+  const handleSaveWslhSchedule = async () => {
+    if (!wslhTitle.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(wslhDate.trim())) {
+      triggerErrorHaptic();
+      showToast('请填写事项标题与 YYYY-MM-DD 日期', 'warning');
+      return;
+    }
+    try {
+      await addWslhScheduleMutation.mutateAsync({
+        title: wslhTitle.trim(),
+        date: wslhDate.trim(),
+        category: wslhCategory.trim() || '班务安排',
+        notes: wslhNotes.trim() || undefined,
+      });
+      triggerSuccessHaptic();
+      showToast('已同步到万事留痕班务行事历', 'success');
+      setWslhFormOpen(false);
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '保存班务日程失败', 'error');
+    }
+  };
+
+  const confirmDeleteWslhEvent = (item: WslhScheduleItem) => {
+    Alert.alert('删除班务日程', `确认删除「${item.title}」？`, [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            try {
+              await deleteWslhScheduleMutation.mutateAsync(item.id || item._id || '');
+              triggerSuccessHaptic();
+              showToast('已删除班务日程', 'success');
+              setSelectedWslhEvent(null);
+            } catch (err) {
+              triggerErrorHaptic();
+              showToast(err instanceof Error ? err.message : '删除失败', 'error');
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
   const savingForm =
     addTimetableMutation.isPending ||
     addCalendarMutation.isPending ||
@@ -252,17 +338,28 @@ export default function ScheduleScreen() {
   return (
     <Screen
       title="日程"
-      eyebrow={`周课表 ${timetable.length} 节 · 校历 ${calendar.length} 项`}
+      eyebrow={
+        wslh.linked
+          ? `周课表 ${timetable.length} · 校历 ${calendar.length} · 班务 ${wslhEvents.length}`
+          : `周课表 ${timetable.length} 节 · 校历 ${calendar.length} 项`
+      }
       background="plain"
-      refreshing={query.isRefetching}
+      refreshing={query.isRefetching || wslhScheduleQuery.isRefetching}
       onRefresh={() => {
         void query.refetch();
+        if (wslh.linked) void wslhScheduleQuery.refetch();
       }}
       headerRight={
         <>
           <IconButton
             icon="plus"
-            accessibilityLabel={mode === 'timetable' ? '新增课节' : '新增校历'}
+            accessibilityLabel={
+              activeMode === 'timetable'
+                ? '新增课节'
+                : activeMode === 'wslh'
+                  ? '新增班务日程'
+                  : '新增校历'
+            }
             variant="accent"
             size={30}
             onPress={openAddSheet}
@@ -276,21 +373,33 @@ export default function ScheduleScreen() {
           />
         </>
       }>
-      <SegmentedControl
-        value={mode}
-        onChange={setMode}
-        options={[
-          { value: 'timetable', label: '周课表', badge: timetable.length },
-          { value: 'calendar', label: '校历安排', badge: calendar.length },
-        ]}
-      />
+      {wslh.linked ? (
+        <SegmentedControl<'timetable' | 'calendar' | 'wslh'>
+          value={activeMode}
+          onChange={setMode}
+          options={[
+            { value: 'timetable', label: '周课表', badge: timetable.length },
+            { value: 'calendar', label: '校历安排', badge: calendar.length },
+            { value: 'wslh', label: '班务行事历', badge: wslhEvents.length },
+          ]}
+        />
+      ) : (
+        <SegmentedControl<'timetable' | 'calendar'>
+          value={activeMode === 'calendar' ? 'calendar' : 'timetable'}
+          onChange={(v) => setMode(v)}
+          options={[
+            { value: 'timetable', label: '周课表', badge: timetable.length },
+            { value: 'calendar', label: '校历安排', badge: calendar.length },
+          ]}
+        />
+      )}
 
-      {query.isLoading ? (
+      {query.isLoading && activeMode !== 'wslh' ? (
         <View style={{ gap: spacing.sm }}>
           <SkeletonCard lines={2} />
           <SkeletonCard lines={3} />
         </View>
-      ) : mode === 'timetable' ? (
+      ) : activeMode === 'timetable' ? (
         groupedTimetable.length > 0 ? (
           <View style={{ gap: spacing.lg }}>
             {groupedTimetable.map((group) => (
@@ -328,32 +437,84 @@ export default function ScheduleScreen() {
             onAction={openAddSheet}
           />
         )
-      ) : calendar.length > 0 ? (
-        <GroupedList variant="flat">
-          {calendar.map((item) => (
-            <Row
-              key={item.id}
-              title={item.name}
-              subtitle={item.notes || formatDateRange(item.date, item.end_date) || undefined}
-              subtitleLines={1}
-              leading={
-                <Text style={[typography.caption1, styles.leftCol, { color: colors.textMuted }]}>
-                  {formatCompactMonthDay(item.date)}
-                </Text>
-              }
-              trailing={item.type ? <Pill label={item.type} tone="neutral" /> : null}
-              chevron
-              onPress={() => setSelectedCalendar(item)}
-            />
-          ))}
-        </GroupedList>
+      ) : activeMode === 'calendar' ? (
+        calendar.length > 0 ? (
+          <GroupedList variant="flat">
+            {calendar.map((item) => (
+              <Row
+                key={item.id}
+                title={item.name}
+                subtitle={item.notes || formatDateRange(item.date, item.end_date) || undefined}
+                subtitleLines={1}
+                leading={
+                  <Text style={[typography.caption1, styles.leftCol, { color: colors.textMuted }]}>
+                    {formatCompactMonthDay(item.date)}
+                  </Text>
+                }
+                trailing={item.type ? <Pill label={item.type} tone="neutral" /> : null}
+                chevron
+                onPress={() => setSelectedCalendar(item)}
+              />
+            ))}
+          </GroupedList>
+        ) : (
+          <EmptyState
+            icon="calendar"
+            title="暂无校历安排"
+            actionLabel="新增校历"
+            onAction={openAddSheet}
+          />
+        )
       ) : (
-        <EmptyState
-          icon="calendar"
-          title="暂无校历安排"
-          actionLabel="新增校历"
-          onAction={openAddSheet}
-        />
+        <View style={{ gap: spacing.md }}>
+          <View style={styles.monthBar}>
+            <Button
+              title="上月"
+              variant="secondary"
+              size="sm"
+              onPress={() => shiftWslhMonth(-1)}
+            />
+            <Text style={[typography.headline, { color: colors.text }]}>
+              {wslhYear} 年 {wslhMonth} 月
+            </Text>
+            <Button
+              title="下月"
+              variant="secondary"
+              size="sm"
+              onPress={() => shiftWslhMonth(1)}
+            />
+          </View>
+
+          {wslhScheduleQuery.isLoading ? (
+            <SkeletonCard lines={3} />
+          ) : wslhEvents.length > 0 ? (
+            <GroupedList variant="flat">
+              {wslhEvents.map((ev) => (
+                <Row
+                  key={ev.id || ev._id}
+                  title={ev.title}
+                  subtitle={ev.notes || ev.desc || undefined}
+                  subtitleLines={1}
+                  leading={
+                    <Text style={[typography.caption1, styles.leftCol, { color: colors.textMuted }]}>
+                      {formatCompactMonthDay(ev.date)}
+                    </Text>
+                  }
+                  trailing={ev.category ? <Pill label={ev.category} tone="neutral" /> : null}
+                  chevron
+                  onPress={() => setSelectedWslhEvent(ev)}
+                />
+              ))}
+            </GroupedList>
+          ) : (
+            <EmptyState
+              icon="calendar.badge.plus"
+              title="本月暂无班务行事历"
+              actionLabel="新增班务日程"
+              onAction={openAddSheet}
+            />
+          )}
+        </View>
       )}
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
@@ -753,11 +914,159 @@ export default function ScheduleScreen() {
           </View>
         ) : null}
       </Sheet>
+
+      {/* Add Wslh Homeroom Schedule Sheet */}
+      <Sheet visible={wslhFormOpen} title="新增班务行事历" onClose={() => setWslhFormOpen(false)}>
+        <View style={{ gap: spacing.lg }}>
+          <View style={{ gap: spacing.xs }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+              事项标题
+            </Text>
+            <TextInput
+              value={wslhTitle}
+              onChangeText={setWslhTitle}
+              placeholder="例如：班会课主题讨论 / 家长会筹备"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.input,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}
+            />
+          </View>
+
+          <View style={styles.twoCol}>
+            <View style={{ flex: 1, gap: spacing.xs }}>
+              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                日期
+              </Text>
+              <TextInput
+                value={wslhDate}
+                onChangeText={setWslhDate}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={colors.textDim}
+                keyboardType="numbers-and-punctuation"
+                style={[
+                  typography.body,
+                  styles.input,
+                  {
+                    color: colors.text,
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}
+              />
+            </View>
+            <View style={{ flex: 1, gap: spacing.xs }}>
+              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                分类
+              </Text>
+              <TextInput
+                value={wslhCategory}
+                onChangeText={setWslhCategory}
+                placeholder="班务安排 / 活动 / 家校"
+                placeholderTextColor={colors.textDim}
+                style={[
+                  typography.body,
+                  styles.input,
+                  {
+                    color: colors.text,
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}
+              />
+            </View>
+          </View>
+
+          <View style={{ gap: spacing.xs }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+              备注
+            </Text>
+            <TextInput
+              value={wslhNotes}
+              onChangeText={setWslhNotes}
+              placeholder="补充说明（可选）"
+              placeholderTextColor={colors.textDim}
+              multiline
+              textAlignVertical="top"
+              style={[
+                typography.body,
+                styles.textArea,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}
+            />
+          </View>
+
+          <Button
+            title={addWslhScheduleMutation.isPending ? '保存中…' : '同步到万事留痕行事历'}
+            loading={addWslhScheduleMutation.isPending}
+            disabled={!wslhTitle.trim() || addWslhScheduleMutation.isPending}
+            onPress={() => void handleSaveWslhSchedule()}
+            fullWidth
+            size="lg"
+          />
+        </View>
+      </Sheet>
+
+      {/* Wslh Event Detail Sheet */}
+      <Sheet
+        visible={Boolean(selectedWslhEvent)}
+        title="班务日程详情"
+        onClose={() => setSelectedWslhEvent(null)}>
+        {selectedWslhEvent ? (
+          <View style={{ gap: spacing.lg }}>
+            <Card>
+              <View style={{ gap: spacing.xs }}>
+                <Pill label={selectedWslhEvent.category || '万事留痕行事历'} tone="accent" />
+                <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
+                  {selectedWslhEvent.title}
+                </Text>
+                <Text style={[typography.subheadline, { color: colors.textMuted }]}>
+                  {formatDateRange(selectedWslhEvent.date, selectedWslhEvent.endDate)}
+                </Text>
+                {selectedWslhEvent.notes || selectedWslhEvent.desc ? (
+                  <Text style={[typography.body, { color: colors.textMuted, marginTop: 4 }]}>
+                    {selectedWslhEvent.notes || selectedWslhEvent.desc}
+                  </Text>
+                ) : null}
+              </View>
+            </Card>
+
+            <Button
+              title={deleteWslhScheduleMutation.isPending ? '删除中…' : '删除此班务日程'}
+              icon="trash"
+              variant="destructive"
+              loading={deleteWslhScheduleMutation.isPending}
+              onPress={() => confirmDeleteWslhEvent(selectedWslhEvent)}
+              fullWidth
+            />
+          </View>
+        ) : null}
+      </Sheet>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
+  monthBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
   leftCol: {
     width: 46,
     fontVariant: ['tabular-nums'],

@@ -1,7 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type ArtifactRecord, type MobileTask, type TaskStage } from '@/api';
+import {
+  useWslhFollowupsQuery,
+  useWslhHomeworkListQuery,
+  useWslhRisksQuery,
+  useWslhTasksQuery,
+  useWslhUpdateFollowupMutation,
+} from '@/api/wslh/queries';
+import type { WslhFollowUp, WslhFollowUpMethod } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
 import {
   nextStageActionLabel,
@@ -9,13 +17,22 @@ import {
   TaskDetailSheet,
 } from '@/components/TaskDetailSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
+import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
+import {
+  WslhCreateRiskSheet,
+  WslhNoticeLibrarySheet,
+  WslhRiskDetailSheet,
+  WslhTaskDetailSheet,
+} from '@/components/WslhRiskAndNoticeSheets';
 import {
   useArtifactsQuery,
   useDashboardData,
   useMoveTaskStageMutation,
 } from '@/state/queries';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
+  Button,
   Card,
   EmptyState,
   GroupedList,
@@ -24,6 +41,7 @@ import {
   Pill,
   Row,
   Screen,
+  SectionHeader,
   SegmentedControl,
   Sheet,
   SkeletonCard,
@@ -37,6 +55,7 @@ import {
 import { formatShortDate } from '@/utils/date';
 
 type FilterStage = 'all' | TaskStage;
+type WorkspaceSection = 'tasks' | 'homeroom' | 'artifacts';
 
 const STAGE_TABS: readonly { key: FilterStage; label: string }[] = [
   { key: 'all', label: '全部' },
@@ -53,6 +72,13 @@ const STAGE_META: Record<TaskStage, { label: string; tone: 'neutral' | 'accent' 
   done: { label: '已完成', tone: 'neutral' },
 };
 
+const FOLLOWUP_METHODS: readonly { key: WslhFollowUpMethod; label: string }[] = [
+  { key: 'phone', label: '电话' },
+  { key: 'wechat', label: '微信' },
+  { key: 'meet', label: '面谈' },
+  { key: 'dingtalk', label: '钉钉' },
+];
+
 function stageMeta(stage: string) {
   return STAGE_META[(stage as TaskStage) in STAGE_META ? (stage as TaskStage) : 'todo'];
 }
@@ -68,16 +94,40 @@ function artifactBody(item: ArtifactRecord): string {
 export default function WorkspaceBoardScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
+  const wslh = useWslhSession();
   const { query, tasks } = useDashboardData();
   const artifactsQuery = useArtifactsQuery(undefined, true);
   const moveMutation = useMoveTaskStageMutation();
 
-  const [section, setSection] = useState<'tasks' | 'artifacts'>('tasks');
+  // Wslh homeroom workspace queries (only active when linked)
+  const homeworkQuery = useWslhHomeworkListQuery(wslh.linked);
+  const wslhTasksQuery = useWslhTasksQuery(wslh.linked);
+  const wslhRisksQuery = useWslhRisksQuery(wslh.linked);
+  const wslhFollowupsQuery = useWslhFollowupsQuery('open', wslh.linked);
+  const updateFollowupMutation = useWslhUpdateFollowupMutation();
+
+  const [section, setSection] = useState<WorkspaceSection>('tasks');
   const [filter, setFilter] = useState<FilterStage>('all');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactRecord | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+
+  // Wslh Sheets
+  const [homeworkOpen, setHomeworkOpen] = useState(false);
+  const [homeworkRecordId, setHomeworkRecordId] = useState<string | null>(null);
+  const [selectedRiskId, setSelectedRiskId] = useState<string | null>(null);
+  const [createRiskOpen, setCreateRiskOpen] = useState(false);
+  const [selectedWslhTaskId, setSelectedWslhTaskId] = useState<string | null>(null);
+  const [noticeLibraryOpen, setNoticeLibraryOpen] = useState(false);
+
+  // Followup quick-log modal
+  const [selectedFollowup, setSelectedFollowup] = useState<WslhFollowUp | null>(null);
+  const [followupNote, setFollowupNote] = useState('');
+  const [followupMethod, setFollowupMethod] = useState<WslhFollowUpMethod>('phone');
+
+  const activeSection: WorkspaceSection =
+    !wslh.linked && section === 'homeroom' ? 'tasks' : section;
 
   const selectedTask = useMemo(
     () => (selectedTaskId ? tasks.find((t) => t.task_id === selectedTaskId) ?? null : null),
@@ -85,6 +135,28 @@ export default function WorkspaceBoardScreen() {
   );
 
   const artifacts = artifactsQuery.data ?? [];
+  const homeworks = useMemo(
+    () => (Array.isArray(homeworkQuery.data) ? homeworkQuery.data : []),
+    [homeworkQuery.data],
+  );
+  const wslhTasks = useMemo(
+    () => (Array.isArray(wslhTasksQuery.data) ? wslhTasksQuery.data : []),
+    [wslhTasksQuery.data],
+  );
+  const wslhRisks = useMemo(
+    () => (Array.isArray(wslhRisksQuery.data) ? wslhRisksQuery.data : []),
+    [wslhRisksQuery.data],
+  );
+  const openRisks = useMemo(
+    () => wslhRisks.filter((r) => r.status !== 'closed'),
+    [wslhRisks],
+  );
+  const wslhFollowups = useMemo(
+    () => (Array.isArray(wslhFollowupsQuery.data) ? wslhFollowupsQuery.data : []),
+    [wslhFollowupsQuery.data],
+  );
+
+  const homeroomBadge = openRisks.length + wslhFollowups.length;
 
   const stageCounts = useMemo(() => {
     const map: Record<FilterStage, number> = {
@@ -123,24 +195,70 @@ export default function WorkspaceBoardScreen() {
     }
   };
 
+  const handleSubmitFollowup = async (closeAfter: boolean) => {
+    if (!selectedFollowup) return;
+    if (!followupNote.trim()) {
+      triggerErrorHaptic();
+      showToast('请填写跟进沟通摘要', 'warning');
+      return;
+    }
+    try {
+      await updateFollowupMutation.mutateAsync({
+        followupId: selectedFollowup._id || selectedFollowup.id || '',
+        note: followupNote.trim(),
+        method: followupMethod,
+        close: closeAfter,
+      });
+      triggerSuccessHaptic();
+      showToast(closeAfter ? '已记录并关闭跟进' : '已追加跟进记录', 'success');
+      setFollowupNote('');
+      setSelectedFollowup(null);
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '更新跟进失败', 'error');
+    }
+  };
+
+  const eyebrow = wslh.linked
+    ? `任务 ${tasks.length} · 作业 ${homeworks.length} · 通知与风险 ${wslhTasks.length + openRisks.length}`
+    : `任务板 ${tasks.length} 项 · 产物 ${artifacts.length} 份`;
+
   return (
     <Screen
       title="工作区"
-      eyebrow={`任务板 ${tasks.length} 项 · 产物 ${artifacts.length} 份`}
+      eyebrow={eyebrow}
       background="plain"
-      refreshing={query.isRefetching || artifactsQuery.isRefetching}
+      refreshing={
+        query.isRefetching ||
+        artifactsQuery.isRefetching ||
+        homeworkQuery.isRefetching ||
+        wslhTasksQuery.isRefetching ||
+        wslhRisksQuery.isRefetching
+      }
       onRefresh={() => {
         void query.refetch();
         void artifactsQuery.refetch();
+        if (wslh.linked) {
+          void homeworkQuery.refetch();
+          void wslhTasksQuery.refetch();
+          void wslhRisksQuery.refetch();
+          void wslhFollowupsQuery.refetch();
+        }
       }}
       headerRight={
         <>
           <IconButton
             icon="plus"
-            accessibilityLabel="新建任务"
+            accessibilityLabel={activeSection === 'homeroom' ? '新增风险记录' : '新建任务'}
             variant="accent"
             size={30}
-            onPress={() => setCreateOpen(true)}
+            onPress={() => {
+              if (wslh.linked && activeSection === 'homeroom') {
+                setCreateRiskOpen(true);
+              } else {
+                setCreateOpen(true);
+              }
+            }}
           />
           <IconButton
             icon="ellipsis"
@@ -151,131 +269,345 @@ export default function WorkspaceBoardScreen() {
           />
         </>
       }>
-      <SegmentedControl<'tasks' | 'artifacts'>
-        value={section}
-        onChange={setSection}
-        options={[
-          { value: 'tasks', label: '任务板', badge: tasks.length },
-          { value: 'artifacts', label: '教学产物', badge: artifacts.length },
-        ]}
-      />
+      {wslh.linked ? (
+        <SegmentedControl<WorkspaceSection>
+          value={activeSection}
+          onChange={setSection}
+          options={[
+            { value: 'tasks', label: '任务与作业', badge: tasks.length + homeworks.length },
+            { value: 'homeroom', label: '通知与风险', badge: homeroomBadge },
+            { value: 'artifacts', label: '教学产物', badge: artifacts.length },
+          ]}
+        />
+      ) : (
+        <SegmentedControl<'tasks' | 'artifacts'>
+          value={activeSection === 'artifacts' ? 'artifacts' : 'tasks'}
+          onChange={(v) => setSection(v)}
+          options={[
+            { value: 'tasks', label: '任务板', badge: tasks.length },
+            { value: 'artifacts', label: '教学产物', badge: artifacts.length },
+          ]}
+        />
+      )}
 
-      {section === 'tasks' ? (
-        <>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterRow}>
-            {STAGE_TABS.map((tab) => {
-              const active = filter === tab.key;
-              const count = stageCounts[tab.key];
-              return (
-                <Pressable
-                  key={tab.key}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
-                  onPress={() => {
-                    triggerSelectionHaptic();
-                    setFilter(tab.key);
-                  }}
-                  style={[
-                    styles.filterTab,
-                    {
-                      borderRadius: radii.sm,
-                      backgroundColor: active ? colors.text : 'transparent',
-                    },
-                  ]}>
-                  <Text
+      {activeSection === 'tasks' ? (
+        <View style={{ gap: spacing.lg }}>
+          {/* Wslh Homework Registry Section (only when linked) */}
+          {wslh.linked ? (
+            <View style={{ gap: spacing.xs }}>
+              <SectionHeader
+                title="班级作业登记"
+                actionLabel="作业登记"
+                onAction={() => {
+                  setHomeworkRecordId(null);
+                  setHomeworkOpen(true);
+                }}
+              />
+              {homeworkQuery.isLoading ? (
+                <SkeletonCard lines={2} />
+              ) : homeworks.length > 0 ? (
+                <GroupedList variant="flat">
+                  {homeworks.slice(0, 5).map((hw) => {
+                    const summary = hw.summary || {};
+                    const missing = summary.missing ?? 0;
+                    const submitted =
+                      (summary.submitted ?? 0) + (summary.excellent ?? 0) + (summary.late ?? 0);
+                    return (
+                      <Row
+                        key={hw._id}
+                        title={hw.title}
+                        subtitle={`${hw.subject || '综合'} · ${hw.date} · 已交 ${submitted}/${hw.totalCount || 0}`}
+                        icon="doc.text.magnifyingglass"
+                        iconTone={missing > 0 ? 'accent' : 'neutral'}
+                        trailing={
+                          <Pill
+                            label={missing > 0 ? `缺交 ${missing}` : '已收齐'}
+                            tone={missing > 0 ? 'accent' : 'neutral'}
+                          />
+                        }
+                        chevron
+                        onPress={() => {
+                          setHomeworkRecordId(hw._id);
+                          setHomeworkOpen(true);
+                        }}
+                      />
+                    );
+                  })}
+                </GroupedList>
+              ) : (
+                <GroupedList variant="flat">
+                  <Row
+                    title="登记今日班级作业"
+                    subtitle="支持按学生快速标记已交/缺交并同步行为积分"
+                    icon="plus.circle"
+                    iconTone="accent"
+                    chevron
+                    onPress={() => {
+                      setHomeworkRecordId(null);
+                      setHomeworkOpen(true);
+                    }}
+                  />
+                </GroupedList>
+              )}
+            </View>
+          ) : null}
+
+          {/* EduPi Task Board */}
+          <View style={{ gap: spacing.xs }}>
+            {wslh.linked ? (
+              <SectionHeader
+                title="教学与备课任务"
+                actionLabel="新建"
+                onAction={() => setCreateOpen(true)}
+              />
+            ) : null}
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterRow}>
+              {STAGE_TABS.map((tab) => {
+                const active = filter === tab.key;
+                const count = stageCounts[tab.key];
+                return (
+                  <Pressable
+                    key={tab.key}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setFilter(tab.key);
+                    }}
                     style={[
-                      typography.footnote,
+                      styles.filterTab,
                       {
-                        color: active ? colors.canvas : colors.textMuted,
-                        fontWeight: active ? '600' : '400',
+                        borderRadius: radii.sm,
+                        backgroundColor: active ? colors.text : 'transparent',
                       },
                     ]}>
-                    {tab.label}
-                    {count > 0 ? ` ${count}` : ''}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-
-          {query.isLoading ? (
-            <View style={{ gap: spacing.sm }}>
-              <SkeletonCard lines={2} />
-              <SkeletonCard lines={2} />
-            </View>
-          ) : visibleTasks.length > 0 ? (
-            <GroupedList variant="flat">
-              {visibleTasks.map((task) => {
-                const meta = stageMeta(task.stage);
-                const isDone = task.stage === 'done';
-                const subtitle = [
-                  task.due_date ? `${formatShortDate(task.due_date)} 截止` : null,
-                  task.note,
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-
-                return (
-                  <Row
-                    key={task.task_id}
-                    title={task.title}
-                    subtitle={subtitle || undefined}
-                    subtitleLines={1}
-                    leading={
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`推进任务 ${task.title}`}
-                        hitSlop={10}
-                        onPress={() => void handleAdvanceTask(task)}
-                        style={[
-                          styles.checkbox,
-                          {
-                            borderColor: isDone
-                              ? colors.text
-                              : task.stage === 'review'
-                                ? colors.accent
-                                : task.stage === 'progress'
-                                  ? colors.text
-                                  : colors.borderStrong,
-                            backgroundColor: isDone ? colors.text : 'transparent',
-                          },
-                        ]}>
-                        {isDone ? (
-                          <SymbolIcon name="checkmark" size={10} color={colors.canvas} weight="bold" />
-                        ) : task.stage === 'review' || task.stage === 'progress' ? (
-                          <View
-                            style={[
-                              styles.checkboxDot,
-                              {
-                                backgroundColor:
-                                  task.stage === 'review' ? colors.accent : colors.text,
-                              },
-                            ]}
-                          />
-                        ) : null}
-                      </Pressable>
-                    }
-                    trailing={<Pill label={meta.label} tone={meta.tone} />}
-                    onPress={() => setSelectedTaskId(task.task_id)}
-                    swipeActionLabel={nextStageActionLabel(task.stage)}
-                    swipeActionIcon={task.stage === 'review' ? 'checkmark' : 'arrow.right'}
-                    onSwipeAction={() => void handleAdvanceTask(task)}
-                  />
+                    <Text
+                      style={[
+                        typography.footnote,
+                        {
+                          color: active ? colors.canvas : colors.textMuted,
+                          fontWeight: active ? '600' : '400',
+                        },
+                      ]}>
+                      {tab.label}
+                      {count > 0 ? ` ${count}` : ''}
+                    </Text>
+                  </Pressable>
                 );
               })}
-            </GroupedList>
-          ) : (
-            <EmptyState
-              icon="checkmark.square"
-              title="当前筛选下暂无任务"
-              actionLabel="新建任务"
-              onAction={() => setCreateOpen(true)}
+            </ScrollView>
+
+            {query.isLoading ? (
+              <View style={{ gap: spacing.sm }}>
+                <SkeletonCard lines={2} />
+                <SkeletonCard lines={2} />
+              </View>
+            ) : visibleTasks.length > 0 ? (
+              <GroupedList variant="flat">
+                {visibleTasks.map((task) => {
+                  const meta = stageMeta(task.stage);
+                  const isDone = task.stage === 'done';
+                  const subtitle = [
+                    task.due_date ? `${formatShortDate(task.due_date)} 截止` : null,
+                    task.note,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+
+                  return (
+                    <Row
+                      key={task.task_id}
+                      title={task.title}
+                      subtitle={subtitle || undefined}
+                      subtitleLines={1}
+                      leading={
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`推进任务 ${task.title}`}
+                          hitSlop={10}
+                          onPress={() => void handleAdvanceTask(task)}
+                          style={[
+                            styles.checkbox,
+                            {
+                              borderColor: isDone
+                                ? colors.text
+                                : task.stage === 'review'
+                                  ? colors.accent
+                                  : task.stage === 'progress'
+                                    ? colors.text
+                                    : colors.borderStrong,
+                              backgroundColor: isDone ? colors.text : 'transparent',
+                            },
+                          ]}>
+                          {isDone ? (
+                            <SymbolIcon
+                              name="checkmark"
+                              size={10}
+                              color={colors.canvas}
+                              weight="bold"
+                            />
+                          ) : task.stage === 'review' || task.stage === 'progress' ? (
+                            <View
+                              style={[
+                                styles.checkboxDot,
+                                {
+                                  backgroundColor:
+                                    task.stage === 'review' ? colors.accent : colors.text,
+                                },
+                              ]}
+                            />
+                          ) : null}
+                        </Pressable>
+                      }
+                      trailing={<Pill label={meta.label} tone={meta.tone} />}
+                      onPress={() => setSelectedTaskId(task.task_id)}
+                      swipeActionLabel={nextStageActionLabel(task.stage)}
+                      swipeActionIcon={task.stage === 'review' ? 'checkmark' : 'arrow.right'}
+                      onSwipeAction={() => void handleAdvanceTask(task)}
+                    />
+                  );
+                })}
+              </GroupedList>
+            ) : (
+              <EmptyState
+                icon="checkmark.square"
+                title="当前筛选下暂无任务"
+                actionLabel="新建任务"
+                onAction={() => setCreateOpen(true)}
+              />
+            )}
+          </View>
+        </View>
+      ) : activeSection === 'homeroom' && wslh.linked ? (
+        <View style={{ gap: spacing.lg }}>
+          {/* 1. Notices & Collections */}
+          <View style={{ gap: spacing.xs }}>
+            <SectionHeader
+              title="通知与收集"
+              actionLabel="通知模板库"
+              onAction={() => setNoticeLibraryOpen(true)}
             />
-          )}
-        </>
+            {wslhTasksQuery.isLoading ? (
+              <SkeletonCard lines={2} />
+            ) : wslhTasks.length > 0 ? (
+              <GroupedList variant="flat">
+                {wslhTasks.slice(0, 10).map((t) => {
+                  const pending = Math.max(0, (t.totalCount || 0) - (t.completedCount || 0));
+                  return (
+                    <Row
+                      key={t._id}
+                      title={t.title}
+                      subtitle={`${t.type === 'collection' ? '材料收集' : '通知确认'} · 已完成 ${t.completedCount}/${t.totalCount}`}
+                      icon={t.type === 'collection' ? 'tray.and.arrow.down' : 'megaphone'}
+                      iconTone={pending > 0 ? 'accent' : 'neutral'}
+                      trailing={
+                        <Pill
+                          label={pending > 0 ? `未完 ${pending}` : '已全完'}
+                          tone={pending > 0 ? 'accent' : 'neutral'}
+                        />
+                      }
+                      chevron
+                      onPress={() => setSelectedWslhTaskId(t._id)}
+                    />
+                  );
+                })}
+              </GroupedList>
+            ) : (
+              <EmptyState
+                icon="megaphone"
+                title="暂无通知或收集任务"
+                actionLabel="打开通知模板库发布"
+                onAction={() => setNoticeLibraryOpen(true)}
+              />
+            )}
+          </View>
+
+          {/* 2. Risk Ledger */}
+          <View style={{ gap: spacing.xs }}>
+            <SectionHeader
+              title="风险台账"
+              actionLabel="登记风险"
+              onAction={() => setCreateRiskOpen(true)}
+            />
+            {wslhRisksQuery.isLoading ? (
+              <SkeletonCard lines={2} />
+            ) : wslhRisks.length > 0 ? (
+              <GroupedList variant="flat">
+                {wslhRisks.slice(0, 12).map((risk) => {
+                  const rid = risk.id || risk._id || '';
+                  const isClosed = risk.status === 'closed';
+                  return (
+                    <Row
+                      key={rid}
+                      title={`${risk.studentName} · ${risk.title}`}
+                      subtitle={risk.reason || '点击查看处置时间轴与证据留存'}
+                      subtitleLines={1}
+                      icon="exclamationmark.shield"
+                      iconTone={!isClosed && risk.level !== 'observation' ? 'accent' : 'neutral'}
+                      trailing={
+                        <Pill
+                          label={
+                            isClosed
+                              ? '已结案'
+                              : risk.level === 'urgent'
+                                ? '紧急'
+                                : risk.level === 'important'
+                                  ? '重要'
+                                  : '观察'
+                          }
+                          tone={!isClosed && risk.level !== 'observation' ? 'accent' : 'neutral'}
+                        />
+                      }
+                      chevron
+                      onPress={() => setSelectedRiskId(rid)}
+                    />
+                  );
+                })}
+              </GroupedList>
+            ) : (
+              <EmptyState
+                icon="checkmark.shield"
+                title="当前班级暂无风险记录"
+                actionLabel="新增风险台账"
+                onAction={() => setCreateRiskOpen(true)}
+              />
+            )}
+          </View>
+
+          {/* 3. Open Followups */}
+          <View style={{ gap: spacing.xs }}>
+            <SectionHeader title="待跟进事项" />
+            {wslhFollowupsQuery.isLoading ? (
+              <SkeletonCard lines={2} />
+            ) : wslhFollowups.length > 0 ? (
+              <GroupedList variant="flat">
+                {wslhFollowups.map((item) => (
+                  <Row
+                    key={item._id || item.id}
+                    title={item.studentName}
+                    subtitle={item.reason}
+                    subtitleLines={2}
+                    icon="phone.badge.checkmark"
+                    iconTone={item.priority === 'high' ? 'accent' : 'neutral'}
+                    trailing={<Pill label="待跟进" tone="accent" />}
+                    chevron
+                    onPress={() => {
+                      setFollowupNote('');
+                      setFollowupMethod('phone');
+                      setSelectedFollowup(item);
+                    }}
+                  />
+                ))}
+              </GroupedList>
+            ) : (
+              <EmptyState icon="checkmark.circle" title="暂无待跟进事项" />
+            )}
+          </View>
+        </View>
       ) : artifactsQuery.isLoading ? (
         <View style={{ gap: spacing.sm }}>
           <SkeletonCard lines={2} />
@@ -308,6 +640,117 @@ export default function WorkspaceBoardScreen() {
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
       <TaskFormSheet visible={createOpen} onClose={() => setCreateOpen(false)} />
       <TaskDetailSheet task={selectedTask} onClose={() => setSelectedTaskId(null)} />
+
+      {wslh.linked ? (
+        <>
+          <WslhHomeworkSheet
+            key={homeworkRecordId || 'hw-list'}
+            visible={homeworkOpen}
+            initialRecordId={homeworkRecordId}
+            onClose={() => {
+              setHomeworkOpen(false);
+              setHomeworkRecordId(null);
+            }}
+          />
+          <WslhRiskDetailSheet riskId={selectedRiskId} onClose={() => setSelectedRiskId(null)} />
+          <WslhCreateRiskSheet visible={createRiskOpen} onClose={() => setCreateRiskOpen(false)} />
+          <WslhTaskDetailSheet
+            taskId={selectedWslhTaskId}
+            onClose={() => setSelectedWslhTaskId(null)}
+          />
+          <WslhNoticeLibrarySheet
+            visible={noticeLibraryOpen}
+            onClose={() => setNoticeLibraryOpen(false)}
+          />
+        </>
+      ) : null}
+
+      {/* Followup Quick Update Sheet */}
+      <Sheet
+        visible={Boolean(selectedFollowup)}
+        title={selectedFollowup ? `跟进 · ${selectedFollowup.studentName}` : '待跟进'}
+        onClose={() => setSelectedFollowup(null)}>
+        {selectedFollowup ? (
+          <View style={{ gap: spacing.md }}>
+            <Card>
+              <View style={{ gap: 6 }}>
+                <Text style={[typography.headline, { color: colors.text }]}>
+                  {selectedFollowup.studentName}
+                </Text>
+                <Text style={[typography.body, { color: colors.textMuted }]}>
+                  {selectedFollowup.reason}
+                </Text>
+              </View>
+            </Card>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {FOLLOWUP_METHODS.map((m) => {
+                const active = followupMethod === m.key;
+                return (
+                  <Pressable
+                    key={m.key}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setFollowupMethod(m.key);
+                    }}
+                    style={[
+                      styles.methodChip,
+                      {
+                        borderRadius: radii.sm,
+                        backgroundColor: active ? colors.text : colors.surfaceSoft,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption1,
+                        { color: active ? colors.canvas : colors.textMuted, fontWeight: '600' },
+                      ]}>
+                      {m.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <TextInput
+              value={followupNote}
+              onChangeText={setFollowupNote}
+              placeholder="记录本次沟通情况与后续约定…"
+              placeholderTextColor={colors.textDim}
+              multiline
+              textAlignVertical="top"
+              style={[
+                typography.body,
+                styles.followupInput,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}
+            />
+
+            <View style={{ gap: spacing.sm }}>
+              <Button
+                title={updateFollowupMutation.isPending ? '保存中…' : '记录沟通并继续跟踪'}
+                variant="secondary"
+                disabled={updateFollowupMutation.isPending}
+                onPress={() => void handleSubmitFollowup(false)}
+                fullWidth
+              />
+              <Button
+                title={updateFollowupMutation.isPending ? '保存中…' : '记录并关闭此跟进'}
+                loading={updateFollowupMutation.isPending}
+                onPress={() => void handleSubmitFollowup(true)}
+                fullWidth
+                size="lg"
+              />
+            </View>
+          </View>
+        ) : null}
+      </Sheet>
 
       <Sheet
         visible={Boolean(selectedArtifact)}
@@ -352,5 +795,15 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
+  },
+  methodChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  followupInput: {
+    minHeight: 88,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

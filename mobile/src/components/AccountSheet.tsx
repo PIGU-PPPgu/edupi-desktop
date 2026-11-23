@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import { Text, View } from 'react-native';
 
 import { SUPABASE_URL, type ExecutionTarget } from '@/api';
+import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { useHarnessQuery, useSetExecutionTargetMutation } from '@/state/queries';
 import { useSession } from '@/state/session';
+import { useWslhSession } from '@/state/wslhSession';
 import { type EduPiAppearancePreference, useTheme } from '@/theme';
 import {
   Avatar,
@@ -40,7 +42,9 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
   } = useSession();
   const harnessQuery = useHarnessQuery(visible);
   const setTargetMutation = useSetExecutionTargetMutation();
+  const wslh = useWslhSession();
   const [signingOut, setSigningOut] = useState(false);
+  const [wslhSheetOpen, setWslhSheetOpen] = useState(false);
 
   const executionTarget: ExecutionTarget = harnessQuery.data?.execution_target || 'auto';
   const runtime = harnessQuery.data?.runtime;
@@ -158,6 +162,27 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
       </View>
 
       <View style={{ gap: spacing.xs }}>
+        <SectionHeader title="班务引擎" />
+        <GroupedList footer="绑定万事留痕后，手机端将与微信小程序共享同一份真实班级名单、考勤、积分、作业与风险台账。">
+          <Row
+            title="万事留痕班务引擎"
+            subtitle={
+              wslh.linked
+                ? `${wslh.profile?.teacherName || '已连接'} · ${wslh.activeClassName || '当前班级'}`
+                : '未连接 · 点击一键跳转小程序或 Apple 登录绑定'
+            }
+            icon="person.3.sequence"
+            iconTone={wslh.linked ? 'accent' : 'neutral'}
+            trailing={
+              <Pill label={wslh.linked ? '已连接' : '未绑定'} tone={wslh.linked ? 'accent' : 'neutral'} />
+            }
+            chevron
+            onPress={() => setWslhSheetOpen(true)}
+          />
+        </GroupedList>
+      </View>
+
+      <View style={{ gap: spacing.xs }}>
         <SectionHeader title="外观" />
         <Card padding="sm">
           <SegmentedControl<EduPiAppearancePreference>
@@ -221,6 +246,8 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
           onPress={() => void handleSignOut()}
         />
       </GroupedList>
+
+      <WslhConnectSheet visible={wslhSheetOpen} onClose={() => setWslhSheetOpen(false)} />
     </Sheet>
   );
 }

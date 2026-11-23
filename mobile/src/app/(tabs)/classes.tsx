@@ -1,4 +1,5 @@
 import { useRouter } from 'expo-router';
+import { type SFSymbol } from 'expo-symbols';
 import React, { useMemo, useState } from 'react';
 import {
   Animated as RNAnimated,
@@ -12,11 +13,16 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { type MobileStudent } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
-import { useDashboardData } from '@/state/queries';
+import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
+import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
+import { WslhConnectSheet } from '@/components/WslhConnectSheet';
+import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
+import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
+import { useUnifiedStudents } from '@/state/unifiedStudents';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   Avatar,
@@ -34,81 +40,174 @@ import {
   useLargeTitleScroll,
 } from '@/ui';
 
-function latestStudentSnippet(student: MobileStudent): string | null {
-  const trajectory = Array.isArray(student.profile?.trajectory) ? student.profile.trajectory : [];
-  for (let i = trajectory.length - 1; i >= 0; i -= 1) {
-    const item = trajectory[i];
-    if (typeof item?.note === 'string' && item.note.trim()) return item.note.trim();
-    if (typeof item?.event === 'string' && item.event.trim()) return item.event.trim();
-  }
-  return null;
-}
-
 export default function ClassesScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { scrollY, onScroll } = useLargeTitleScroll();
 
-  const { query, students, classes } = useDashboardData();
+  const wslh = useWslhSession();
+  const {
+    rows: unifiedRows,
+    classes,
+    isWslhPrimary,
+    isLoading,
+    isRefetching,
+    refetch,
+  } = useUnifiedStudents();
+
   const [search, setSearch] = useState('');
   const [selectedClass, setSelectedClass] = useState<string>('ALL');
   const [accountOpen, setAccountOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [classroomOpen, setClassroomOpen] = useState(false);
+  const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
+
+  // Top 6 native homeroom action sheets
+  const [attendanceOpen, setAttendanceOpen] = useState(false);
+  const [behaviorOpen, setBehaviorOpen] = useState(false);
+  const [homeworkOpen, setHomeworkOpen] = useState(false);
+  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+
+  const effectiveSelectedClass =
+    selectedClass !== 'ALL' && !classes.includes(selectedClass) ? 'ALL' : selectedClass;
 
   const classCounts = useMemo(() => {
     const map = new Map<string, number>();
-    for (const student of students) {
-      const cls = student.class_name?.trim() || '未分班';
+    for (const row of unifiedRows) {
+      const cls = row.className || '未分班';
       map.set(cls, (map.get(cls) ?? 0) + 1);
     }
     return map;
-  }, [students]);
+  }, [unifiedRows]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return students
-      .filter((student) => {
-        const cls = student.class_name?.trim() || '未分班';
-        if (selectedClass !== 'ALL' && cls !== selectedClass) return false;
-        if (!q) return true;
-        const name = typeof student.name === 'string' ? student.name : '';
-        if (name.toLowerCase().includes(q)) return true;
-        if (cls.toLowerCase().includes(q)) return true;
-        const traits = Array.isArray(student.profile?.traits) ? student.profile.traits : [];
-        return traits.some((trait) => typeof trait === 'string' && trait.toLowerCase().includes(q));
-      })
-      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'zh-CN'));
-  }, [search, selectedClass, students]);
+    return unifiedRows.filter((row) => {
+      const cls = row.className || '未分班';
+      if (effectiveSelectedClass !== 'ALL' && cls !== effectiveSelectedClass) return false;
+      if (!q) return true;
+      if (row.name.toLowerCase().includes(q)) return true;
+      if (cls.toLowerCase().includes(q)) return true;
+      if (row.studentNo && row.studentNo.toLowerCase().includes(q)) return true;
+      if (typeof row.no === 'number' && String(row.no) === q) return true;
+      return row.tags.some((tag) => tag.toLowerCase().includes(q));
+    });
+  }, [effectiveSelectedClass, search, unifiedRows]);
+
+  const eyebrowText = isWslhPrimary
+    ? `${wslh.activeClassName || '当前班级'} · 共 ${unifiedRows.length} 名学生（万事留痕主名单）`
+    : unifiedRows.length > 0
+      ? `共 ${unifiedRows.length} 名学生`
+      : '学生名册';
 
   const listHeader = (
     <View style={{ gap: spacing.sm, marginBottom: spacing.sm }}>
-      <LargeTitleHeader
-        title="班级"
-        eyebrow={students.length > 0 ? `共 ${students.length} 名学生` : '学生名册'}
-        scrollY={scrollY}
-      />
+      <LargeTitleHeader title="班级" eyebrow={eyebrowText} scrollY={scrollY} />
 
       <SearchField
         value={search}
         onChangeText={setSearch}
-        placeholder="搜索姓名、班级或特征"
+        placeholder={isWslhPrimary ? '搜索姓名、学号或特征标签' : '搜索姓名、班级或特征'}
       />
 
-      {classes.length > 1 ? (
+      {wslh.linked ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.actionStrip}>
+          {(
+            [
+              {
+                key: 'attendance',
+                label: '考勤点名',
+                icon: 'checkmark.circle' as SFSymbol,
+                accent: true,
+                onPress: () => setAttendanceOpen(true),
+              },
+              {
+                key: 'behavior',
+                label: '行为积分',
+                icon: 'star.circle' as SFSymbol,
+                accent: false,
+                onPress: () => setBehaviorOpen(true),
+              },
+              {
+                key: 'homework',
+                label: '作业登记',
+                icon: 'doc.text.magnifyingglass' as SFSymbol,
+                accent: false,
+                onPress: () => setHomeworkOpen(true),
+              },
+              {
+                key: 'note',
+                label: '随手留痕',
+                icon: 'mic.badge.plus' as SFSymbol,
+                accent: false,
+                onPress: () => setQuickNoteOpen(true),
+              },
+              ...(wslh.classes.length > 1
+                ? [
+                    {
+                      key: 'switch-class',
+                      label: '切换班级',
+                      icon: 'arrow.left.arrow.right' as SFSymbol,
+                      accent: false,
+                      onPress: () => setWslhConnectOpen(true),
+                    },
+                  ]
+                : []),
+            ]
+          ).map((act) => (
+            <Pressable
+              key={act.key}
+              accessibilityRole="button"
+              onPress={() => {
+                triggerLightHaptic();
+                act.onPress();
+              }}
+              style={({ pressed }) => [
+                styles.actionPill,
+                {
+                  borderRadius: radii.pill,
+                  backgroundColor: act.accent ? colors.accentSoft : colors.surfaceSoft,
+                  borderColor: act.accent ? colors.accent : colors.border,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}>
+              <SymbolIcon
+                name={act.icon}
+                size={13}
+                color={act.accent ? colors.accent : colors.text}
+              />
+              <Text
+                style={[
+                  typography.footnote,
+                  {
+                    color: act.accent ? colors.accent : colors.text,
+                    fontWeight: '600',
+                  },
+                ]}>
+                {act.label}
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      ) : null}
+
+      {!isWslhPrimary && classes.length > 1 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.filterRow}>
           {[
-            { key: 'ALL', label: `全部 ${students.length}` },
+            { key: 'ALL', label: `全部 ${unifiedRows.length}` },
             ...classes.map((cls) => ({
               key: cls,
               label: `${cls} ${classCounts.get(cls) ?? 0}`,
             })),
           ].map((chip) => {
-            const active = selectedClass === chip.key;
+            const active = effectiveSelectedClass === chip.key;
             return (
               <Pressable
                 key={chip.key}
@@ -148,8 +247,8 @@ export default function ClassesScreen() {
   return (
     <View style={[styles.root, { backgroundColor: colors.canvasPlain }]}>
       <RNAnimated.FlatList
-        data={query.isLoading ? [] : filteredStudents}
-        keyExtractor={(item) => item.student_id}
+        data={isLoading ? [] : filteredStudents}
+        keyExtractor={(item) => item.routeId}
         onScroll={onScroll}
         scrollEventThrottle={16}
         keyboardDismissMode="interactive"
@@ -161,10 +260,8 @@ export default function ClassesScreen() {
         removeClippedSubviews={Platform.OS === 'android'}
         refreshControl={
           <RefreshControl
-            refreshing={query.isRefetching}
-            onRefresh={() => {
-              void query.refetch();
-            }}
+            refreshing={isRefetching}
+            onRefresh={refetch}
             tintColor={colors.textMuted}
             progressViewOffset={insets.top + COMPACT_NAV_HEIGHT}
           />
@@ -176,7 +273,7 @@ export default function ClassesScreen() {
         }}
         ListHeaderComponent={listHeader}
         ListEmptyComponent={
-          query.isLoading ? (
+          isLoading ? (
             <View style={{ gap: spacing.sm }}>
               <SkeletonCard lines={2} />
               <SkeletonCard lines={2} />
@@ -184,26 +281,31 @@ export default function ClassesScreen() {
           ) : (
             <EmptyState
               icon="person.2"
-              title={search ? '没有匹配的学生' : '工作区暂无学生档案'}
-              message={search ? '试试更换关键词或班级筛选。' : '在桌面端导入班级名单后，这里会自动同步。'}
+              title={search ? '没有匹配的学生' : '当前班级暂无学生名单'}
+              message={
+                search
+                  ? '试试更换关键词或清除筛选。'
+                  : isWslhPrimary
+                    ? '可在万事留痕小程序或导入中心录入名单后下拉刷新。'
+                    : '在桌面端导入班级名单，或在「积累」中绑定万事留痕后会自动同步。'
+              }
               actionLabel={search ? '清除搜索' : undefined}
               onAction={search ? () => setSearch('') : undefined}
             />
           )
         }
         renderItem={({ item }) => {
-          const rawTraits = Array.isArray(item.profile?.traits) ? item.profile.traits : [];
-          const traits = rawTraits.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
-          const snippet = latestStudentSnippet(item);
-          const classLabel = item.class_name?.trim() || '未分班';
-          const displayName = item.name?.trim() || '未命名学生';
+          const seatOrNo =
+            typeof item.no === 'number' && item.no > 0
+              ? `#${item.no}`
+              : item.className || '未分班';
 
           return (
             <Pressable
               accessibilityRole="button"
               onPress={() => {
                 triggerLightHaptic();
-                router.push(`/student/${encodeURIComponent(item.student_id)}`);
+                router.push(`/student/${encodeURIComponent(item.routeId)}`);
               }}
               style={({ pressed }) => [
                 styles.studentItem,
@@ -212,24 +314,27 @@ export default function ClassesScreen() {
                   backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
                 },
               ]}>
-              <Avatar name={displayName} seed={item.student_id} size={38} />
+              <Avatar name={item.name} seed={item.routeId} size={38} />
               <View style={styles.studentMain}>
                 <View style={styles.studentTop}>
-                  <Text numberOfLines={1} style={[typography.body, { color: colors.text, fontWeight: '500' }]}>
-                    {displayName}
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.body, { color: colors.text, fontWeight: '500' }]}>
+                    {item.name}
                   </Text>
-                  <Text style={[typography.caption1, { color: colors.textDim }]}>{classLabel}</Text>
+                  <Text style={[typography.caption1, { color: colors.textDim }]}>{seatOrNo}</Text>
+                  {item.source === 'unified' ? <Pill label="已关联学情" tone="accent" /> : null}
                 </View>
-                {snippet ? (
+                {item.snippet ? (
                   <Text
                     numberOfLines={1}
                     style={[typography.footnote, { color: colors.textMuted }]}>
-                    {snippet}
+                    {item.snippet}
                   </Text>
                 ) : null}
-                {traits.length > 0 ? (
+                {item.tags.length > 0 ? (
                   <View style={styles.traitsRow}>
-                    {traits.slice(0, 3).map((trait, index) => (
+                    {item.tags.slice(0, 3).map((trait, index) => (
                       <Pill key={`${trait}-${index}`} label={trait} tone="neutral" />
                     ))}
                   </View>
@@ -272,12 +377,22 @@ export default function ClassesScreen() {
       />
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
+      <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ClassGraphSheet
         visible={graphOpen}
         onClose={() => setGraphOpen(false)}
-        initialClass={selectedClass}
+        initialClass={effectiveSelectedClass}
       />
       <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
+
+      {wslh.linked ? (
+        <>
+          <WslhAttendanceSheet visible={attendanceOpen} onClose={() => setAttendanceOpen(false)} />
+          <WslhBehaviorSheet visible={behaviorOpen} onClose={() => setBehaviorOpen(false)} />
+          <WslhHomeworkSheet visible={homeworkOpen} onClose={() => setHomeworkOpen(false)} />
+          <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
+        </>
+      ) : null}
     </View>
   );
 }
@@ -285,6 +400,18 @@ export default function ClassesScreen() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  actionStrip: {
+    gap: 8,
+    paddingVertical: 2,
+  },
+  actionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   filterRow: {
     gap: 4,
@@ -309,7 +436,7 @@ const styles = StyleSheet.create({
   },
   studentTop: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     gap: 8,
   },
   traitsRow: {

@@ -14,6 +14,7 @@ import {
   ensureBuiltinSkills,
   executeHarnessTool,
   listWorkspaceMcpServers,
+  WSLH_TOOL_CATALOG,
   type WorkspaceMcpServerRow,
   type WorkspaceSkillRow,
 } from "./harness.ts";
@@ -289,6 +290,7 @@ async function buildWorkspaceSystemPrompt(
   enabledMcpServers: WorkspaceMcpServerRow[],
   toolPreset: "full" | "teaching_only" | "none",
   thinkingLevel: ThinkingLevel = "off",
+  hasWslhToken = false,
 ): Promise<string> {
   const [tasksRes, inputsRes, studentsRes, memoriesRes, eventsRes] = await Promise.all([
     adminDb
@@ -423,6 +425,16 @@ async function buildWorkspaceSystemPrompt(
     }
   }
 
+  if (toolPreset !== "none" && hasWslhToken) {
+    lines.push(
+      "",
+      "## 万事留痕班务引擎（已实时打通）",
+      "- 本轮对话已通过临时安全授权接入教师的万事留痕真实班级数据（与微信小程序同步）。",
+      "- 可直接调用 7 个只读工具：`wslh_class_brief`、`wslh_attendance_query`、`wslh_behavior_summary`、`wslh_student_dossier`、`wslh_homework_and_tasks`、`wslh_risks_and_followups`、`wslh_notes_and_recordings`，将真实考勤、行为积分、作业缺交、风险台账与 EduPi 教学记忆和学生图谱交叉分析。",
+      "- 当教师要求写入敏感班务操作（记行为分、发布随手留痕、新建待跟进、追加风险处置进展、发布班级通知/收集）时，必须调用对应的 `wslh_propose_*` 工具，并在最终回复末尾原样附上工具返回的 ` ```edupi-action ` JSON 代码块供老师在手机端点击「确认写入万事留痕」。严禁宣称已经自动写入。",
+    );
+  }
+
   if (thinkingLevel !== "off") {
     const depthGuide =
       thinkingLevel === "high"
@@ -463,8 +475,10 @@ async function runCloudTurn(params: {
   cfg: CloudLlmConfig;
   thinkingLevel?: ThinkingLevel;
   attachments?: ChatAttachmentInput[];
+  wslhToken?: string | null;
 }) {
   const { adminDb, workspaceId, actorId, sessionId, messageId, linkedTaskId, cfg } = params;
+  const wslhToken = params.wslhToken || null;
   const effectiveThinking = params.thinkingLevel || cfg.thinkingLevel || "off";
   const imageAttachments = (params.attachments || []).filter((a) => a.kind === "image" && a.data_url);
   const runnerId = `cloud-${cfg.provider}`;
@@ -532,6 +546,7 @@ async function runCloudTurn(params: {
         enabledMcpServers,
         cfg.toolPreset,
         effectiveThinking,
+        Boolean(wslhToken),
       ),
     ]);
 
@@ -539,6 +554,7 @@ async function runCloudTurn(params: {
       toolPreset: cfg.toolPreset,
       enabledSkills,
       enabledMcpServers,
+      hasWslhToken: Boolean(wslhToken),
     });
 
     const llmMessages: Array<Record<string, unknown>> = [
@@ -763,6 +779,7 @@ async function runCloudTurn(params: {
           linkedTaskId,
           enabledSkills,
           mcpBindings,
+          wslhToken,
           name: tool.name,
           argsRaw: tool.arguments,
         });
@@ -812,6 +829,7 @@ async function handleGet(request: Request): Promise<Response> {
         thinking_level: normalizeThinkingLevel(aiRow.data?.thinking_level),
         execution_target: normalizeExecutionTarget(aiRow.data?.execution_target),
         builtin_tools: CLOUD_TOOL_CATALOG,
+        wslh_tools: WSLH_TOOL_CATALOG,
         desktop_only_tools: DESKTOP_ONLY_TOOLS,
         skills,
         mcp_servers: mcpServers.map(sanitizeMcpServerForClient),
@@ -939,6 +957,7 @@ async function handlePost(request: Request): Promise<Response> {
   const reqId = requestId(request, body);
 
   if (action === "send_message") {
+    const ephemeralWslhToken = request.headers.get("x-wslh-session-token")?.trim() || null;
     const rawContent = longText(body.content, 16_000)?.trim() || "";
     const attachments = sanitizeAttachments(body.attachments);
     if (!rawContent && attachments.length === 0) {
@@ -1036,6 +1055,7 @@ async function handlePost(request: Request): Promise<Response> {
           cfg: cloudCfg,
           thinkingLevel: requestedThinking,
           attachments,
+          wslhToken: ephemeralWslhToken,
         }),
       );
     }
@@ -1358,6 +1378,7 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("workspace_id", context.workspaceId)
       .eq("message_id", messageId);
 
+    const retryWslhToken = request.headers.get("x-wslh-session-token")?.trim() || null;
     scheduleBackground(
       runCloudTurn({
         adminDb: context.adminDb,
@@ -1367,6 +1388,7 @@ async function handlePost(request: Request): Promise<Response> {
         messageId,
         linkedTaskId: sessionRow?.linked_task_id || null,
         cfg: cloudCfg,
+        wslhToken: retryWslhToken,
       }),
     );
     return json({ ok: true, retried: true, message_id: messageId, external_send: false });

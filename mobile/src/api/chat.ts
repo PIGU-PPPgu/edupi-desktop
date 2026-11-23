@@ -29,6 +29,15 @@ export interface ChatRuntimeSummary {
 export interface HarnessToolMeta {
   name: string;
   label: string;
+  category?: string;
+  scope?: string;
+  description?: string;
+}
+
+export interface WslhHarnessToolMeta {
+  name: string;
+  label: string;
+  mode: 'read' | 'propose_write';
   category: string;
   description: string;
 }
@@ -69,6 +78,7 @@ export interface HarnessState {
   thinking_level: ThinkingLevel;
   execution_target: ExecutionTarget;
   builtin_tools: HarnessToolMeta[];
+  wslh_tools?: WslhHarnessToolMeta[];
   desktop_only_tools: DesktopOnlyToolMeta[];
   skills: WorkspaceSkillRecord[];
   mcp_servers: WorkspaceMcpServerRecord[];
@@ -160,6 +170,7 @@ async function chatFetch<T>(
     method?: 'GET' | 'POST';
     query?: Record<string, string | undefined>;
     body?: Record<string, unknown>;
+    extraHeaders?: Record<string, string>;
   } = {},
 ): Promise<T> {
   const supabase = getSupabaseClient();
@@ -182,6 +193,7 @@ async function chatFetch<T>(
       Authorization: `Bearer ${token}`,
       'x-edupi-workspace-id': workspaceId,
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.extraHeaders || {}),
     },
     ...(options.body ? { body: JSON.stringify(options.body) } : {}),
   });
@@ -266,6 +278,7 @@ export async function sendMobileChatMessage(
     executionTarget?: ExecutionTarget;
     steerMessageId?: string | null;
     attachments?: ChatAttachmentPayload[];
+    wslhSessionToken?: string | null;
   },
 ): Promise<{
   session: MobileChatSession;
@@ -276,6 +289,9 @@ export async function sendMobileChatMessage(
   const reqId = makeReqId('chat-turn');
   return chatFetch(workspaceId, {
     method: 'POST',
+    extraHeaders: params.wslhSessionToken
+      ? { 'x-wslh-session-token': params.wslhSessionToken }
+      : undefined,
     body: {
       action: 'send_message',
       content: params.content.trim(),
@@ -423,9 +439,14 @@ export async function deleteWorkspaceMcpServer(workspaceId: string, serverId: st
   });
 }
 
-export async function retryMobileChatTurn(workspaceId: string, messageId: string) {
+export async function retryMobileChatTurn(
+  workspaceId: string,
+  messageId: string,
+  wslhSessionToken?: string | null,
+) {
   return chatFetch<{ ok: boolean; retried: boolean; message_id: string }>(workspaceId, {
     method: 'POST',
+    extraHeaders: wslhSessionToken ? { 'x-wslh-session-token': wslhSessionToken } : undefined,
     body: {
       action: 'retry_turn',
       message_id: messageId,

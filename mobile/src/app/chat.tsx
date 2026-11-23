@@ -37,8 +37,14 @@ import {
 } from '@/api';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
+import {
+  extractWslhActionsFromMarkdown,
+  WslhActionConfirmCard,
+} from '@/components/WslhActionConfirmCard';
+import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   BorderBeamCard,
@@ -69,6 +75,12 @@ const STARTER_PROMPTS = [
   '帮我新建一条明天截止的任务：整理期中错题讲义',
 ];
 
+const WSLH_STARTER_PROMPTS = [
+  '汇总今日考勤缺勤、近期作业缺交与活跃风险台账，给我一份放学前重点关注清单',
+  '结合万事留痕行为积分和 EduPi 学情观察，分析本周需要表扬与提醒的学生',
+  '帮我起草一份明天带齐实验器材的班级通知确认卡片',
+];
+
 const TOOL_LABELS: Record<string, string> = {
   read_skill: '加载教学 Skill',
   lookup_student: '查询学生档案',
@@ -84,6 +96,19 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_classroom: '读写班级方案',
   edupi_materials: '检索材料库',
   edupi_reminders: '安排主动提醒',
+  // 万事留痕班务引擎工具（7只读 + 5人工确认写入提案）
+  wslh_class_brief: '读取今日班情概况',
+  wslh_attendance_query: '查询班级考勤明细',
+  wslh_behavior_summary: '查询行为积分排行',
+  wslh_student_dossier: '查询万事留痕学生档案',
+  wslh_homework_and_tasks: '查询作业与通知进度',
+  wslh_risks_and_followups: '查询风险与待跟进',
+  wslh_notes_and_recordings: '查询留痕与录音库',
+  wslh_propose_behavior_points: '起草行为积分确认卡',
+  wslh_propose_quick_note: '起草随手留痕确认卡',
+  wslh_propose_followup: '起草待跟进确认卡',
+  wslh_propose_risk_record: '起草风险跟进确认卡',
+  wslh_propose_notice_task: '起草班级通知确认卡',
   // Legacy fallback names
   create_task: '新建教学任务',
   record_student_observation: '写入学情观察',
@@ -145,6 +170,7 @@ export default function ChatModalScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { workspaceId } = useSession();
+  const wslh = useWslhSession();
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -187,6 +213,7 @@ export default function ChatModalScreen() {
   const [syncingHistory, setSyncingHistory] = useState(false);
   const [modelConfigOpen, setModelConfigOpen] = useState(false);
   const [harnessOpen, setHarnessOpen] = useState(false);
+  const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [renamingSession, setRenamingSession] = useState<MobileChatSession | null>(null);
@@ -403,6 +430,7 @@ export default function ChatModalScreen() {
           executionTarget,
           steerMessageId: opts.steerMessageId || undefined,
           attachments: atts.map(({ id: _id, previewUri: _uri, ...rest }) => rest),
+          wslhSessionToken: wslh.getSessionToken(),
         });
         setActiveSessionId(res.session.session_id);
         setRuntime(res.runtime);
@@ -444,6 +472,7 @@ export default function ChatModalScreen() {
       showToast,
       thinkingLevel,
       workspaceId,
+      wslh,
     ],
   );
 
@@ -646,7 +675,7 @@ export default function ChatModalScreen() {
   const handleRetry = async (messageId: string) => {
     if (!workspaceId) return;
     try {
-      await retryMobileChatTurn(workspaceId, messageId);
+      await retryMobileChatTurn(workspaceId, messageId, wslh.getSessionToken());
       setMessages((prev) =>
         prev.map((m) =>
           m.message_id === messageId
@@ -853,6 +882,20 @@ export default function ChatModalScreen() {
             }}>
             <Pill label="Skills · MCP" icon="cpu" tone="neutral" />
           </Pressable>
+          {wslh.linked ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerLightHaptic();
+                setWslhConnectOpen(true);
+              }}>
+              <Pill
+                label={`班务 · ${wslh.activeClassName || '已连'}`}
+                icon="person.3.sequence"
+                tone="accent"
+              />
+            </Pressable>
+          ) : null}
           {linkedTaskTitle ? (
             <Pill label={`任务：${linkedTaskTitle}`} tone="neutral" icon="link" />
           ) : null}
@@ -881,7 +924,9 @@ export default function ChatModalScreen() {
                     typography.footnote,
                     { color: colors.textMuted, textAlign: 'center', maxWidth: 300 },
                   ]}>
-                  已接入 14 项云端教学工具、Skills 与远程 MCP；支持照片/文件导入、思考深度切换与排队插队。
+                  {wslh.linked
+                    ? '已打通教学工作区 + 万事留痕班务引擎（26 项云端工具）；敏感班务写操作需你手动确认。'
+                    : '已接入 14 项云端教学工具、Skills 与远程 MCP；支持照片/文件导入、思考深度切换与排队插队。'}
                 </Text>
               </View>
             </View>
@@ -889,15 +934,17 @@ export default function ChatModalScreen() {
             <View style={{ gap: spacing.xs }}>
               <SectionHeader title="常用指令" />
               <GroupedList variant="flat">
-                {STARTER_PROMPTS.map((prompt) => (
-                  <Row
-                    key={prompt}
-                    title={prompt}
-                    icon="sparkles"
-                    chevron
-                    onPress={() => void handlePrimarySend(prompt)}
-                  />
-                ))}
+                {(wslh.linked ? [...WSLH_STARTER_PROMPTS, ...STARTER_PROMPTS.slice(0, 1)] : STARTER_PROMPTS).map(
+                  (prompt) => (
+                    <Row
+                      key={prompt}
+                      title={prompt}
+                      icon="sparkles"
+                      chevron
+                      onPress={() => void handlePrimarySend(prompt)}
+                    />
+                  ),
+                )}
               </GroupedList>
             </View>
           </View>
@@ -976,7 +1023,19 @@ export default function ChatModalScreen() {
                     ) : null}
                   </View>
 
-                  {msg.content ? <MarkdownText content={msg.content} /> : null}
+                  {msg.content
+                    ? (() => {
+                        const { cleanMarkdown, actions } = extractWslhActionsFromMarkdown(msg.content);
+                        return (
+                          <View style={{ gap: spacing.xs }}>
+                            {cleanMarkdown ? <MarkdownText content={cleanMarkdown} /> : null}
+                            {actions.map((act) => (
+                              <WslhActionConfirmCard key={act.actionId} action={act} />
+                            ))}
+                          </View>
+                        );
+                      })()
+                    : null}
 
                   {msg.status === 'queued' ? (
                     <View style={styles.inlineStatus}>
@@ -1476,6 +1535,8 @@ export default function ChatModalScreen() {
           void refreshSessions();
         }}
       />
+
+      <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
     </View>
   );
 }

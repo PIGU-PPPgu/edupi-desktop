@@ -10,17 +10,30 @@
     "ios": {
       "bundleIdentifier": "com.abcwyc.edupi",
       "appleTeamId": "BY3XZG2839",
-      "buildNumber": "7",
+      "buildNumber": "8",
+      "usesAppleSignIn": true,
       "supportsTablet": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "CFBundleDevelopmentRegion": "zh_CN",
+        "LSApplicationQueriesSchemes": [
+          "weixin",
+          "weixinULAPI"
+        ],
         "NSCameraUsageDescription": "EduPi 需要使用相机拍摄作业、课堂记录或教学材料。",
-        "NSPhotoLibraryUsageDescription": "EduPi 需要访问照片库以选择并上传教学材料与照片。"
+        "NSPhotoLibraryUsageDescription": "EduPi 需要访问照片库以选择并上传教学材料与照片。",
+        "NSMicrophoneUsageDescription": "EduPi 需要使用麦克风进行随手留痕语音记录与课堂录音转写。"
       }
     },
     "plugins": [
       "expo-router",
+      "expo-apple-authentication",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "EduPi 需要使用麦克风进行随手留痕语音记录与课堂录音转写。"
+        }
+      ],
       [
         "expo-splash-screen",
         {

@@ -19,6 +19,7 @@ import {
   useUpsertMcpServerMutation,
   useUpsertSkillMutation,
 } from '@/state/queries';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -72,6 +73,7 @@ export function HarnessSkillsMcpSheet({
 }: HarnessSkillsMcpSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
+  const wslh = useWslhSession();
   const harnessQuery = useHarnessQuery(visible);
   const setPresetMutation = useSetToolPresetMutation();
   const setThinkingMutation = useSetThinkingLevelMutation();
@@ -100,6 +102,7 @@ export function HarnessSkillsMcpSheet({
   const skills = harness?.skills ?? [];
   const mcpServers = harness?.mcp_servers ?? [];
   const builtinTools = harness?.builtin_tools ?? [];
+  const wslhTools = harness?.wslh_tools ?? [];
   const desktopOnlyTools = harness?.desktop_only_tools ?? [];
 
   const handlePresetChange = async (next: ToolPreset) => {
@@ -255,7 +258,11 @@ export function HarnessSkillsMcpSheet({
             value={tab}
             onChange={setTab}
             options={[
-              { value: 'tools', label: '工具集', badge: builtinTools.length },
+              {
+                value: 'tools',
+                label: '工具集',
+                badge: builtinTools.length + (wslh.linked ? wslhTools.length : 0),
+              },
               { value: 'skills', label: 'Skills', badge: skills.filter((s) => s.enabled).length },
               { value: 'mcp', label: 'MCP', badge: mcpServers.filter((m) => m.enabled).length },
             ]}
@@ -302,12 +309,41 @@ export function HarnessSkillsMcpSheet({
                     <Row
                       key={tool.name}
                       title={tool.label}
-                      subtitle={tool.description}
-                      trailing={<Pill label={tool.category} tone="neutral" />}
+                      subtitle={tool.description || tool.name}
+                      trailing={<Pill label={tool.category || '云端'} tone="neutral" />}
                     />
                   ))}
                 </GroupedList>
               </View>
+
+              {wslhTools.length > 0 ? (
+                <View style={{ gap: spacing.xs }}>
+                  <SectionHeader
+                    title={`万事留痕班务工具（${wslhTools.length}） · ${wslh.linked ? `已接入 ${wslh.activeClassName || ''}` : '未绑定'}`}
+                  />
+                  <GroupedList
+                    variant="flat"
+                    footer={
+                      wslh.linked
+                        ? '只读工具按轮次临时透传安全凭证；所有写操作均由 AI 生成确认卡片，需老师手动点击「确认写入万事留痕」才执行。'
+                        : '在「积累 → 万事留痕班务引擎」绑定后，AI 对话将自动解锁这 12 项班务读写工具。'
+                    }>
+                    {wslhTools.map((tool) => (
+                      <Row
+                        key={tool.name}
+                        title={tool.label}
+                        subtitle={tool.description}
+                        trailing={
+                          <Pill
+                            label={tool.mode === 'read' ? '只读查询' : '人工确认写入'}
+                            tone={wslh.linked && tool.mode === 'propose_write' ? 'accent' : 'neutral'}
+                          />
+                        }
+                      />
+                    ))}
+                  </GroupedList>
+                </View>
+              ) : null}
 
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title={`电脑端专属能力（${desktopOnlyTools.length}）`} />

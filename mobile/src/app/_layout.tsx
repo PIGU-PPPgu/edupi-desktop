@@ -17,6 +17,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { SessionProvider, useSession } from '@/state/session';
+import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
 import { BrandMark, DissolveOrb, DotMatrixLoader, ToastProvider } from '@/ui';
 import { ensureNotificationSetup } from '@/utils/notifications';
@@ -197,11 +198,13 @@ export default function RootLayout() {
         <ThemeSkinProvider>
           <QueryClientProvider client={queryClient}>
             <SessionProvider>
-              <ToastProvider>
-                <AppErrorBoundary>
-                  <RootNavigator />
-                </AppErrorBoundary>
-              </ToastProvider>
+              <WslhSessionProvider>
+                <ToastProvider>
+                  <AppErrorBoundary>
+                    <RootNavigator />
+                  </AppErrorBoundary>
+                </ToastProvider>
+              </WslhSessionProvider>
             </SessionProvider>
           </QueryClientProvider>
         </ThemeSkinProvider>
