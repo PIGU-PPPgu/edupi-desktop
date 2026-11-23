@@ -84,17 +84,17 @@
 - **证据位置**：`mobile/app.json`、`mobile/package.json`、`mobile/package-lock.json`、`mobile/eslint.config.js`、`tsconfig.json`、`eslint.config.mjs`
 - **未验证条件**：真实设备签名构建、TestFlight 打包上传（M9）、重新生成官方 registry lockfile（按需）。
 
-### M2：设计系统与 4-Tab 信息架构（检查点 A v3：方案 A Hermes 曜石鎏金 × 羊皮古纸双皮肤定稿）
-- **代码版本**：`05702372`、`5cf33c70`、`31038226`、`79297e67`
-- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，曜石黑金 `obsidian` 与羊皮古纸 `parchment` 双皮肤实机验证）
+### M2：设计系统与 4-Tab 信息架构（检查点 A 终版：Notion 极简纸白 × 炭黑暗色）
+- **代码版本**：`05702372`、`5cf33c70`、`31038226`、`79297e67`、`348acc86`
+- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，Notion 浅色 `#F7F6F3/#FFFFFF` 与暗色 `#191919/#202020` 双模式，0 警告 0 报错）
 - **操作或命令**：
-  - 用户从 4 套风格概念册（`style-concepts.md`）中正式选定 **方案 A · Hermes 曜石鎏金 × 像素 `π` 猫头鹰** 及 **内置双皮肤引擎（默认曜石黑金，一键切换羊皮古纸 / 跟随系统）**。
-  - 实装 `ThemeSkinProvider`（`SecureStore` 持久化 + `Appearance.setColorScheme` 联动 iOS 原生 Liquid Glass Tab 栏与键盘明暗）；重绘 1024×1024 曜石鎏金像素猫头鹰应用图标（`icon.png`/`splash-icon.png`）；构建 20×19 逐像素矩阵活体 `PiMascot.tsx`（独立左右振翅、自然眨眼、账号眼球追踪、密码收翼捂眼/单翼偷瞄、出错 `X X` 抖动、点击翼振跳跃 + 金青像素礼花 `SparkleBurst`）；8 种复古像素 Petdex 学生徽章头像 `Avatar.tsx`；古铜四角战术括号卡片与周期性金属流光 `GildedShimmer.tsx`；等宽补零机械滚轮数字 `RollingNumber.tsx`（`01`/`03`/`01`）；顶栏与工作台/账户内置 `/skin` 皮肤切换入口。
-  - 重新执行 `ENTERPRISE_REPOSITORY=https://maven.aliyun.com/repository/central npx expo prebuild -p ios --clean`、`pod install`、签名版模拟器编译安装（已清理 `/tmp/edupi-sim-build`）、`npx tsc --noEmit && npx expo lint` 与 7 张双皮肤全页面实机截图校验。
-- **预期结果**：静态检查 0 错误 0 警告；曜石黑金与羊皮古纸双皮肤及 iOS 原生底部 Liquid Glass Tab 栏同步切换无异常；像素猫头鹰、等宽滚轮数字、金属括号卡片和像素徽章头像渲染锐利。
-- **实际结果**：`tsc --noEmit` 与 `expo lint` 均退出码 0；7 张实机截图（今天曜石黑金、今天羊皮古纸、班级像素徽章、学生档案、工作台 + `/skin`、对话指挥台、登录页）全部按预期清晰渲染，无运行时报错。
-- **证据位置**：`mobile/src/theme/{tokens.ts,useTheme.tsx}`、`mobile/src/ui/{PiMascot.tsx,Avatar.tsx,GildedShimmer.tsx,RollingNumber.tsx,SparkleBurst.tsx,Card.tsx,Button.tsx,SegmentedControl.tsx,GroupedList.tsx,Screen.tsx}`、`mobile/assets/images/icon.png`、artifact 截图 `cp-hermes-today-obsidian.png`、`cp-hermes-today-parchment.png`、`cp-hermes-classes-obsidian.png`、`cp-hermes-student-obsidian.png`、`cp-hermes-workbench-obsidian.png`、`cp-hermes-chat-obsidian.png`、`cp-hermes-login-obsidian.png`
-- **未验证条件**：待用户在检查点 A v3 最终确认这版 Hermes 实机效果；若确认通过则立刻进入 M4 全模块真实读写、M5–M6 AI 对话与 M7–M9 TestFlight 交付。
+  - 按用户明确确认（「老老实实走 Notion 风格 + 极致清爽去掉卡通吉祥物与像素装饰」），彻底清理 `PiMascot.tsx`/`GildedShimmer.tsx`/`SparkleBurst.tsx`，恢复桌面端同源极简 `π` 图标（`icon.png`/`splash-icon.png`）。
+  - 构建正统 Notion 语义色板（暖白纸底 `#F7F6F3`、暖炭黑 `#37352F`、暗色 `#191919`/`#202020`、低饱和属性标签色、极细分割线），保留外观切换（`跟随系统 / 浅色 / 深色`，持久化并同步驱动 iOS 26 原生 Liquid Glass Tab 栏）。
+  - 将首页 KPI 重构为 Notion 三列属性条，保留丝滑 Reanimated 大标题折叠、弹性分段控件、滚轮数字和任务行右滑手势；完成 `tsc --noEmit`、`expo lint`、模拟器重编安装（已清理 `/tmp/edupi-sim-build`）与 6 张实机截图校验。
+- **预期结果**：静态检查 0 错误 0 警告；全套界面克制清爽、与桌面端 EduPi 高度一致、亮/暗双模式均零 LogBox 警告。
+- **实际结果**：`tsc --noEmit` 与 `expo lint` 均退出码 0；6 张实机截图（今天亮/暗、班级、学生档案、工作台、登录）全部零警告清晰渲染。
+- **证据位置**：`mobile/src/theme/{tokens.ts,useTheme.tsx}`、`mobile/src/ui/*`、`mobile/src/app/*`、`mobile/assets/images/icon.png`、artifact 截图 `cp-notion-today-light.png`、`cp-notion-today-dark.png`、`cp-notion-classes-light.png`、`cp-notion-student-light.png`、`cp-notion-workbench-light.png`、`cp-notion-login-light.png`
+- **未验证条件**：待用户在检查点 A 最终确认 Notion 极简基线后，连续推进 M4 真实读写、M5–M6 AI 对话与 M7–M9 TestFlight 交付。
 
 ### M3：Supabase Auth、SecureStore、契约校验与只读数据层
 - **代码版本**：`05702372`、`dfe6398d`、`5cf33c70`
