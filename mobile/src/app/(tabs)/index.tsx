@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { type MobileCalendarItem, type MobileTask, type TaskStage } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import {
   nextStageActionLabel,
   nextTaskStage,
@@ -126,6 +127,7 @@ export default function TodayScreen() {
 
   const [scheduleScope, setScheduleScope] = useState<'today' | 'week'>('today');
   const [accountOpen, setAccountOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [taskCreateOpen, setTaskCreateOpen] = useState(false);
   const [obsCreateOpen, setObsCreateOpen] = useState(false);
@@ -191,6 +193,13 @@ export default function TodayScreen() {
         }
         headerRight={
           <>
+            <IconButton
+              icon="bell"
+              accessibilityLabel="提醒收件箱"
+              variant="ghost"
+              size={32}
+              onPress={() => setRemindersOpen(true)}
+            />
             <IconButton
               icon="plus"
               accessibilityLabel="快速记录"
@@ -466,6 +475,7 @@ export default function TodayScreen() {
       <FloatingAiBot onPress={() => router.push('/chat' as Href)} />
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
+      <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
 
       <Sheet
         visible={quickCaptureOpen}

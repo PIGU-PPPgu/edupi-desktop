@@ -1,7 +1,7 @@
 import { BlurView } from 'expo-blur';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type StudentEventRecord } from '@/api';
@@ -10,6 +10,7 @@ import {
   useDashboardData,
   useDeleteStudentEventMutation,
   useStudentEventsQuery,
+  useUpdateStudentProfileMutation,
 } from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
@@ -29,7 +30,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import { formatShortDate } from '@/utils/date';
+import { formatShortDate, getTodayIso } from '@/utils/date';
 
 type DossierTab = 'events' | 'trajectory' | 'parent';
 
@@ -44,12 +45,18 @@ export default function StudentDossierScreen() {
   const { query: dashboardQuery, students } = useDashboardData();
   const eventsQuery = useStudentEventsQuery(studentId);
   const deleteEventMutation = useDeleteStudentEventMutation(studentId);
+  const updateProfileMutation = useUpdateStudentProfileMutation();
 
   const [section, setSection] = useState<DossierTab>('events');
   const [scrolledHeader, setScrolledHeader] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<StudentEventRecord | null>(null);
   const [inspectingEvent, setInspectingEvent] = useState<StudentEventRecord | null>(null);
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editClass, setEditClass] = useState('');
+  const [editTraitsText, setEditTraitsText] = useState('');
+  const [newParentNote, setNewParentNote] = useState('');
 
   const student = useMemo(
     () => students.find((item) => item.student_id === studentId) ?? null,
@@ -107,6 +114,50 @@ export default function StudentDossierScreen() {
         },
       },
     ]);
+  };
+
+  const openProfileEdit = () => {
+    if (!student) return;
+    setEditName(student.name || '');
+    setEditClass(student.class_name || '');
+    setEditTraitsText(traits.join('\n'));
+    setNewParentNote('');
+    setProfileEditOpen(true);
+  };
+
+  const handleSaveProfile = async () => {
+    if (!student) return;
+    if (!editName.trim()) {
+      triggerErrorHaptic();
+      showToast('学生姓名不能为空', 'warning');
+      return;
+    }
+    const nextTraits = editTraitsText
+      .split(/[\n,，；;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const existingNotes = Array.isArray(student.profile?.parent_notes)
+      ? [...student.profile.parent_notes]
+      : [];
+    const nextParentNotes = newParentNote.trim()
+      ? [...existingNotes, { date: getTodayIso(), note: newParentNote.trim() }]
+      : existingNotes;
+    try {
+      await updateProfileMutation.mutateAsync({
+        studentId: student.student_id,
+        expectedRevision: student.revision,
+        name: editName.trim(),
+        className: editClass.trim(),
+        traits: nextTraits,
+        parentNotes: nextParentNotes,
+      });
+      triggerSuccessHaptic();
+      showToast('学生档案已更新并同步', 'success');
+      setProfileEditOpen(false);
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '保存档案失败', 'error');
+    }
   };
 
   const navHeight = insets.top + COMPACT_NAV_HEIGHT;
@@ -375,16 +426,25 @@ export default function StudentDossierScreen() {
 
         <View style={styles.navRight}>
           {student ? (
-            <IconButton
-              icon="plus"
-              accessibilityLabel="新增观察记录"
-              variant="accent"
-              size={30}
-              onPress={() => {
-                setEditingEvent(null);
-                setComposeOpen(true);
-              }}
-            />
+            <View style={styles.navRightRow}>
+              <IconButton
+                icon="pencil"
+                accessibilityLabel="编辑学生档案"
+                variant="surface"
+                size={30}
+                onPress={openProfileEdit}
+              />
+              <IconButton
+                icon="plus"
+                accessibilityLabel="新增观察记录"
+                variant="accent"
+                size={30}
+                onPress={() => {
+                  setEditingEvent(null);
+                  setComposeOpen(true);
+                }}
+              />
+            </View>
           ) : null}
         </View>
       </View>
@@ -398,6 +458,102 @@ export default function StudentDossierScreen() {
         fixedStudent={student}
         editingEvent={editingEvent}
       />
+
+      <Sheet
+        visible={profileEditOpen}
+        title="编辑学生档案"
+        onClose={() => setProfileEditOpen(false)}
+        trailingLabel={updateProfileMutation.isPending ? '保存中…' : '保存'}
+        trailingDisabled={updateProfileMutation.isPending}
+        onTrailingPress={() => void handleSaveProfile()}>
+        <View style={{ gap: spacing.md }}>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>学生姓名</Text>
+            <TextInput
+              value={editName}
+              onChangeText={setEditName}
+              placeholder="输入姓名"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.editInput,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                },
+              ]}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>班级</Text>
+            <TextInput
+              value={editClass}
+              onChangeText={setEditClass}
+              placeholder="例如：703班"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.editInput,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                },
+              ]}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>
+              特征标签（每行或逗号分隔一条）
+            </Text>
+            <TextInput
+              value={editTraitsText}
+              onChangeText={setEditTraitsText}
+              multiline
+              placeholder="例如：计算认真、需要多鼓励提问"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.editTextArea,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                },
+              ]}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>
+              追加一条家校沟通备注（可选）
+            </Text>
+            <TextInput
+              value={newParentNote}
+              onChangeText={setNewParentNote}
+              multiline
+              placeholder="记录今日与家长的沟通要点…"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.editTextArea,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                },
+              ]}
+            />
+          </View>
+          <Button
+            title={updateProfileMutation.isPending ? '正在保存…' : '保存档案修改'}
+            loading={updateProfileMutation.isPending}
+            onPress={() => void handleSaveProfile()}
+            fullWidth
+            size="lg"
+          />
+        </View>
+      </Sheet>
 
       <Sheet
         visible={Boolean(inspectingEvent)}
@@ -525,6 +681,26 @@ const styles = StyleSheet.create({
   navRight: {
     minWidth: 36,
     alignItems: 'flex-end',
+  },
+  navRightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  editInput: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
+  },
+  editTextArea: {
+    minHeight: 84,
+    textAlignVertical: 'top',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
   },
   pageHeader: {
     paddingBottom: 16,

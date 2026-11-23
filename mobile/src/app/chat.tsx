@@ -1,10 +1,13 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -14,14 +17,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   cancelMobileChatTurn,
+  deleteChatSession,
   fetchChatMessages,
   fetchChatSessions,
   getSupabaseClient,
+  renameChatSession,
+  retryMobileChatTurn,
   sendMobileChatMessage,
   type ChatRuntimeSummary,
   type MobileChatMessage,
   type MobileChatSession,
 } from '@/api';
+import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
+import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
@@ -32,6 +40,7 @@ import {
   EmptyState,
   GroupedList,
   IconButton,
+  MarkdownText,
   Pill,
   Row,
   SectionHeader,
@@ -46,15 +55,23 @@ import {
 import { getDraftSync, loadDraft, saveDraft } from '@/utils/chatDrafts';
 
 const STARTER_PROMPTS = [
-  '总结本周班级学情亮点与薄弱知识点',
-  '生成一次函数随堂小测（含参考答案）',
-  '整理明天家长会发言提纲与重点学生案例',
+  '总结本周班级学情亮点与需要重点关注的学生',
+  '结合我的周课表，准备下一节课的教案与随堂小测（含答案）',
+  '帮我新建一条明天截止的任务：整理期中错题讲义',
 ];
+
+const TOOL_LABELS: Record<string, string> = {
+  lookup_student: '查询学生档案',
+  create_task: '新建教学任务',
+  record_student_observation: '写入学情观察',
+  save_teaching_memory: '保存教学记忆',
+};
 
 export default function ChatModalScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -89,6 +106,10 @@ export default function ChatModalScreen() {
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [syncingHistory, setSyncingHistory] = useState(false);
+  const [modelConfigOpen, setModelConfigOpen] = useState(false);
+  const [renamingSession, setRenamingSession] = useState<MobileChatSession | null>(null);
+  const [renameText, setRenameText] = useState('');
 
   const draftScopeKey = useMemo(() => {
     if (linkedTaskId) return `task:${workspaceId || 'ws'}:${linkedTaskId}`;
@@ -98,6 +119,7 @@ export default function ChatModalScreen() {
 
   const [draft, setDraftState] = useState(() => initialPrompt || getDraftSync(draftScopeKey));
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const prevPendingRef = useRef(false);
 
   const setDraft = useCallback(
     (next: string) => {
@@ -107,7 +129,6 @@ export default function ChatModalScreen() {
     [draftScopeKey],
   );
 
-  // Restore saved draft when switching session / task scope
   useEffect(() => {
     if (initialPrompt && !getDraftSync(draftScopeKey)) {
       return;
@@ -125,12 +146,15 @@ export default function ChatModalScreen() {
 
   const refreshSessions = useCallback(async () => {
     if (!workspaceId) return;
+    setSyncingHistory(true);
     try {
       const res = await fetchChatSessions(workspaceId);
       setSessions(res.sessions);
       setRuntime(res.runtime);
     } catch {
       // ignore transient error
+    } finally {
+      setSyncingHistory(false);
     }
   }, [workspaceId]);
 
@@ -185,6 +209,15 @@ export default function ChatModalScreen() {
     [messages],
   );
 
+  // When a pending turn finishes, refresh dashboard/memories in case AI executed workspace tools
+  useEffect(() => {
+    if (prevPendingRef.current && !hasPendingTurn && workspaceId) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.memories(workspaceId) });
+    }
+    prevPendingRef.current = hasPendingTurn;
+  }, [hasPendingTurn, queryClient, workspaceId]);
+
   // Supabase Realtime subscription + resilient polling fallback while a turn is active
   useEffect(() => {
     if (!workspaceId || !activeSessionId) return;
@@ -229,7 +262,7 @@ export default function ChatModalScreen() {
           setRuntime(res.runtime);
         })
         .catch(() => {});
-    }, 1500);
+    }, 1200);
     return () => clearInterval(interval);
   }, [activeSessionId, hasPendingTurn, workspaceId]);
 
@@ -242,6 +275,11 @@ export default function ChatModalScreen() {
   const handleSend = async (overrideText?: string) => {
     const content = (overrideText ?? draft).trim();
     if (!content || !workspaceId || sending) return;
+    if (!runtime.desktop_online && !runtime.cloud_online) {
+      showToast('请先配置云端 AI 模型，或开启桌面端', 'warning');
+      setModelConfigOpen(true);
+      return;
+    }
     setSending(true);
     triggerLightHaptic();
     try {
@@ -270,6 +308,24 @@ export default function ChatModalScreen() {
     }
   };
 
+  const handleRetry = async (messageId: string) => {
+    if (!workspaceId) return;
+    try {
+      await retryMobileChatTurn(workspaceId, messageId);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.message_id === messageId
+            ? { ...m, status: 'streaming', content: '', error_message: null, runner_kind: 'cloud' }
+            : m,
+        ),
+      );
+      triggerLightHaptic();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '重试失败', 'error');
+    }
+  };
+
   const handleCancel = async (messageId: string) => {
     if (!workspaceId) return;
     try {
@@ -283,11 +339,55 @@ export default function ChatModalScreen() {
     }
   };
 
+  const handleDeleteSession = (session: MobileChatSession) => {
+    if (!workspaceId) return;
+    Alert.alert('删除对话', `确认删除「${session.title}」？删除后不可恢复。`, [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            try {
+              await deleteChatSession(workspaceId, session.session_id);
+              setSessions((prev) => prev.filter((s) => s.session_id !== session.session_id));
+              if (activeSessionId === session.session_id) {
+                setActiveSessionId(null);
+                setMessages([]);
+              }
+              triggerSuccessHaptic();
+              showToast('已删除对话', 'success');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : '删除失败', 'error');
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
+  const handleSaveRename = async () => {
+    if (!workspaceId || !renamingSession || !renameText.trim()) return;
+    try {
+      await renameChatSession(workspaceId, renamingSession.session_id, renameText.trim());
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.session_id === renamingSession.session_id ? { ...s, title: renameText.trim() } : s,
+        ),
+      );
+      setRenamingSession(null);
+      triggerSuccessHaptic();
+      showToast('已重命名对话', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '重命名失败', 'error');
+    }
+  };
+
   const runtimeLabel = runtime.desktop_online
-    ? `${runtime.active_runner_label || '桌面端'}在线 · 优先本机执行`
+    ? `${runtime.active_runner_label || '桌面端'}在线 · 优先本机`
     : runtime.cloud_online
-      ? '云端执行器待命'
-      : '桌面端离线 · 消息将排队自动执行';
+      ? `${runtime.active_runner_label || '云端 AI'}已就绪`
+      : '未配置云端模型 · 点此配置';
 
   const headerTitle = linkedTaskTitle ? `续聊 · ${linkedTaskTitle.slice(0, 12)}` : 'AI 对话';
 
@@ -296,7 +396,6 @@ export default function ChatModalScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 6 : 0}
       style={[styles.root, { backgroundColor: colors.canvasPlain }]}>
-      {/* Custom Crash-Free Modal Header Bar (Zero navigation.setOptions) */}
       <View
         style={[
           styles.modalHeader,
@@ -313,10 +412,19 @@ export default function ChatModalScreen() {
           size={30}
           onPress={() => router.back()}
         />
-        <Text numberOfLines={1} style={[typography.headline, styles.headerTitle, { color: colors.text }]}>
+        <Text
+          numberOfLines={1}
+          style={[typography.headline, styles.headerTitle, { color: colors.text }]}>
           {headerTitle}
         </Text>
         <View style={styles.headerActions}>
+          <IconButton
+            icon="slider.horizontal.3"
+            accessibilityLabel="云端模型配置"
+            variant="ghost"
+            size={32}
+            onPress={() => setModelConfigOpen(true)}
+          />
           <IconButton
             icon="clock.arrow.circlepath"
             accessibilityLabel="历史会话"
@@ -354,11 +462,18 @@ export default function ChatModalScreen() {
         }}>
         {/* Live Runtime Status & Task Binding Strip */}
         <View style={styles.statusRow}>
-          <Pill
-            label={runtimeLabel}
-            tone={runtime.desktop_online || runtime.cloud_online ? 'accent' : 'neutral'}
-            dot
-          />
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setModelConfigOpen(true);
+            }}>
+            <Pill
+              label={runtimeLabel}
+              tone={runtime.desktop_online || runtime.cloud_online ? 'accent' : 'neutral'}
+              dot
+            />
+          </Pressable>
           {linkedTaskTitle ? (
             <Pill label={`绑定任务：${linkedTaskTitle}`} tone="neutral" icon="link" />
           ) : null}
@@ -373,7 +488,7 @@ export default function ChatModalScreen() {
           <View style={{ gap: spacing.xl, marginTop: 4 }}>
             <View style={styles.heroCentered}>
               <DissolveOrb
-                state={runtime.desktop_online ? 'idle' : 'searching'}
+                state={runtime.desktop_online || runtime.cloud_online ? 'idle' : 'searching'}
                 size={128}
                 dots={84}
                 interactive
@@ -385,9 +500,13 @@ export default function ChatModalScreen() {
                 <Text
                   style={[
                     typography.footnote,
-                    { color: colors.textMuted, textAlign: 'center', maxWidth: 280 },
+                    { color: colors.textMuted, textAlign: 'center', maxWidth: 290 },
                   ]}>
-                  桌面端在线时直接调用本机工具与完整模型；离线时自动排队接管。
+                  {runtime.desktop_online
+                    ? '桌面端已在线，优先调用本机工具；所有记录自动云端同步。'
+                    : runtime.cloud_online
+                      ? '云端 AI 已直连，可实时查询学生档案、新建任务、记录学情并与桌面端同步历史。'
+                      : '点击上方状态条或右上角设置，配置 DeepSeek 等云端模型即可随时使用。'}
                 </Text>
               </View>
             </View>
@@ -422,13 +541,17 @@ export default function ChatModalScreen() {
                           borderRadius: radii.lg,
                         },
                       ]}>
-                      <Text style={[typography.body, { color: colors.canvas }]}>{msg.content}</Text>
+                      <Text selectable style={[typography.body, { color: colors.canvas }]}>
+                        {msg.content}
+                      </Text>
                     </View>
                   </View>
                 );
               }
 
               const isPending = msg.status === 'queued' || msg.status === 'streaming';
+              const toolLabel = msg.tool_name ? TOOL_LABELS[msg.tool_name] || msg.tool_name : null;
+
               return (
                 <View
                   key={msg.message_id}
@@ -451,10 +574,10 @@ export default function ChatModalScreen() {
                       {msg.runner_kind === 'desktop'
                         ? 'EduPi · 桌面端'
                         : msg.runner_kind === 'cloud'
-                          ? 'EduPi · 云端'
+                          ? 'EduPi · 云端 AI'
                           : 'EduPi AI'}
                     </Text>
-                    {msg.tool_name ? <Pill label={`调用 ${msg.tool_name}`} tone="accent" /> : null}
+                    {toolLabel ? <Pill label={toolLabel} tone="accent" /> : null}
                     <View style={{ flex: 1 }} />
                     {isPending ? (
                       <Pressable
@@ -465,27 +588,50 @@ export default function ChatModalScreen() {
                           停止
                         </Text>
                       </Pressable>
+                    ) : msg.content ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        hitSlop={8}
+                        onPress={() => {
+                          triggerLightHaptic();
+                          void Share.share({ message: msg.content });
+                        }}>
+                        <SymbolIcon name="square.and.arrow.up" size={14} color={colors.textDim} />
+                      </Pressable>
                     ) : null}
                   </View>
 
                   {msg.content ? (
-                    <Text selectable style={[typography.body, { color: colors.text }]}>
-                      {msg.content}
-                    </Text>
-                  ) : msg.status === 'queued' ? (
+                    <MarkdownText content={msg.content} />
+                  ) : null}
+
+                  {msg.status === 'queued' ? (
                     <View style={styles.inlineStatus}>
                       <DotMatrixLoader size={24} grid={5} />
                       <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
                         {runtime.desktop_online
                           ? '已送达桌面端，等待开始生成…'
-                          : '已入云端队列，桌面端上线后自动继续执行…'}
+                          : '正在排队等待执行…'}
                       </Text>
+                      {runtime.cloud_online ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void handleRetry(msg.message_id)}>
+                          <Text
+                            style={[
+                              typography.caption1,
+                              { color: colors.accent, fontWeight: '600' },
+                            ]}>
+                            立即云端执行
+                          </Text>
+                        </Pressable>
+                      ) : null}
                     </View>
-                  ) : msg.status === 'streaming' ? (
+                  ) : msg.status === 'streaming' && !msg.content ? (
                     <View style={styles.inlineStatus}>
                       <DotMatrixLoader size={24} grid={5} />
                       <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
-                        正在思考与整理教学上下文…
+                        {toolLabel ? `正在${toolLabel}…` : '正在思考并读取工作区上下文…'}
                       </Text>
                     </View>
                   ) : msg.status === 'cancelled' ? (
@@ -493,9 +639,31 @@ export default function ChatModalScreen() {
                       已取消本次生成。
                     </Text>
                   ) : msg.status === 'error' ? (
-                    <Text style={[typography.footnote, { color: colors.danger }]}>
-                      {msg.error_message || '执行遇到问题，请重试。'}
-                    </Text>
+                    <View style={{ gap: 8 }}>
+                      <Text style={[typography.footnote, { color: colors.danger }]}>
+                        {msg.error_message || '执行遇到问题，请重试。'}
+                      </Text>
+                      <View style={styles.errorActions}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void handleRetry(msg.message_id)}>
+                          <Text
+                            style={[
+                              typography.footnote,
+                              { color: colors.accent, fontWeight: '600' },
+                            ]}>
+                            重新生成
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => setModelConfigOpen(true)}>
+                          <Text style={[typography.footnote, { color: colors.textMuted }]}>
+                            检查模型配置
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
                   ) : null}
                 </View>
               );
@@ -528,7 +696,7 @@ export default function ChatModalScreen() {
               placeholder={
                 linkedTaskTitle
                   ? `围绕「${linkedTaskTitle}」继续提问…`
-                  : '问 EduPi 任何教学或班级问题…'
+                  : '问 EduPi 任何教学、学生或备课问题…'
               }
               placeholderTextColor={colors.textDim}
               multiline
@@ -546,7 +714,13 @@ export default function ChatModalScreen() {
         </BorderBeamCard>
       </View>
 
-      <Sheet visible={historyOpen} title="历史对话" onClose={() => setHistoryOpen(false)}>
+      <Sheet
+        visible={historyOpen}
+        title="对话历史（云端同步）"
+        onClose={() => setHistoryOpen(false)}
+        trailingLabel={syncingHistory ? '同步中…' : '刷新同步'}
+        trailingDisabled={syncingHistory}
+        onTrailingPress={() => void refreshSessions()}>
         <View style={{ gap: spacing.md }}>
           <Button
             title="开启新对话"
@@ -559,29 +733,104 @@ export default function ChatModalScreen() {
             fullWidth
           />
           {sessions.length > 0 ? (
-            <GroupedList variant="flat">
+            <View style={{ gap: 2 }}>
               {sessions.map((s) => (
-                <Row
+                <View
                   key={s.session_id}
-                  title={s.title}
-                  subtitle={s.last_message_preview || undefined}
-                  subtitleLines={1}
-                  icon={s.linked_task_id ? 'link' : 'bubble.left'}
-                  trailing={
-                    s.session_id === activeSessionId ? <Pill label="当前" tone="accent" /> : undefined
-                  }
-                  onPress={() => {
-                    setHistoryOpen(false);
-                    setActiveSessionId(s.session_id);
-                  }}
-                />
+                  style={[styles.historyRow, { borderBottomColor: colors.separator }]}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setHistoryOpen(false);
+                      setActiveSessionId(s.session_id);
+                    }}
+                    style={styles.historyMain}>
+                    <View style={styles.historyTitleRow}>
+                      <Text
+                        numberOfLines={1}
+                        style={[typography.body, { color: colors.text, fontWeight: '500', flex: 1 }]}>
+                        {s.title}
+                      </Text>
+                      {s.session_id === activeSessionId ? <Pill label="当前" tone="accent" /> : null}
+                      {s.source_kind === 'desktop' ? <Pill label="桌面端" tone="neutral" /> : null}
+                      {s.linked_task_id ? <Pill label="任务" tone="neutral" /> : null}
+                    </View>
+                    {s.last_message_preview ? (
+                      <Text
+                        numberOfLines={1}
+                        style={[typography.footnote, { color: colors.textMuted }]}>
+                        {s.last_message_preview}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                  <View style={styles.historyActions}>
+                    <IconButton
+                      icon="pencil"
+                      accessibilityLabel="重命名"
+                      variant="ghost"
+                      size={28}
+                      onPress={() => {
+                        setRenamingSession(s);
+                        setRenameText(s.title);
+                      }}
+                    />
+                    <IconButton
+                      icon="trash"
+                      accessibilityLabel="删除对话"
+                      variant="ghost"
+                      size={28}
+                      onPress={() => handleDeleteSession(s)}
+                    />
+                  </View>
+                </View>
               ))}
-            </GroupedList>
+            </View>
           ) : (
-            <EmptyState icon="bubble.left.and.bubble.right" title="暂无历史对话" />
+            <EmptyState
+              icon="bubble.left.and.bubble.right"
+              title="暂无历史对话"
+              message="手机端与桌面端云端模式下的对话会自动同步到这里。"
+            />
           )}
         </View>
       </Sheet>
+
+      <Sheet
+        visible={Boolean(renamingSession)}
+        title="重命名对话"
+        onClose={() => setRenamingSession(null)}
+        trailingLabel="保存"
+        onTrailingPress={() => void handleSaveRename()}>
+        <View style={{ gap: spacing.md }}>
+          <TextInput
+            value={renameText}
+            onChangeText={setRenameText}
+            placeholder="输入对话标题"
+            placeholderTextColor={colors.textDim}
+            style={[
+              typography.body,
+              {
+                color: colors.text,
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderWidth: StyleSheet.hairlineWidth * 1.5,
+                borderRadius: radii.md,
+                paddingHorizontal: 12,
+                paddingVertical: 11,
+              },
+            ]}
+          />
+          <Button title="确认修改" onPress={() => void handleSaveRename()} fullWidth />
+        </View>
+      </Sheet>
+
+      <AiModelConfigSheet
+        visible={modelConfigOpen}
+        onClose={() => setModelConfigOpen(false)}
+        onSaved={() => {
+          void refreshSessions();
+        }}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -600,15 +849,15 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     position: 'absolute',
-    left: 84,
-    right: 84,
+    left: 108,
+    right: 108,
     bottom: 13,
     textAlign: 'center',
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
+    gap: 0,
   },
   statusRow: {
     flexDirection: 'row',
@@ -654,6 +903,11 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 2,
   },
+  errorActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+  },
   composerWrap: {
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
@@ -671,5 +925,27 @@ const styles = StyleSheet.create({
     flex: 1,
     maxHeight: 100,
     paddingVertical: 4,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  historyMain: {
+    flex: 1,
+    gap: 3,
+    minWidth: 0,
+  },
+  historyTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  historyActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
   },
 });

@@ -9,6 +9,7 @@ export * from './EmptyState';
 export * from './FloatingAiBot';
 export * from './GroupedList';
 export * from './haptics';
+export * from './MarkdownText';
 export * from './Pill';
 export * from './RollingNumber';
 export * from './Screen';

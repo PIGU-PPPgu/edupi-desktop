@@ -10,7 +10,7 @@
     "ios": {
       "bundleIdentifier": "com.abcwyc.edupi",
       "appleTeamId": "BY3XZG2839",
-      "buildNumber": "5",
+      "buildNumber": "6",
       "supportsTablet": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,

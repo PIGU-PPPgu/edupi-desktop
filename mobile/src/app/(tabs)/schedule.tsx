@@ -1,5 +1,6 @@
+import { type Href, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type MobileCalendarItem, type MobileTimetableItem } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
@@ -7,6 +8,8 @@ import {
   useAddCalendarItemMutation,
   useAddTimetableSlotMutation,
   useDashboardData,
+  useDeleteScheduleItemMutation,
+  useUpdateScheduleItemMutation,
 } from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
@@ -55,23 +58,29 @@ function formatCompactMonthDay(isoDate: string | null | undefined): string {
 export default function ScheduleScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
+  const router = useRouter();
   const { query, timetable, calendar } = useDashboardData();
   const addCalendarMutation = useAddCalendarItemMutation();
   const addTimetableMutation = useAddTimetableSlotMutation();
+  const updateScheduleMutation = useUpdateScheduleItemMutation();
+  const deleteScheduleMutation = useDeleteScheduleItemMutation();
 
   const [mode, setMode] = useState<'timetable' | 'calendar'>('timetable');
   const [accountOpen, setAccountOpen] = useState(false);
   const [selectedCalendar, setSelectedCalendar] = useState<MobileCalendarItem | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
+  const [selectedSlot, setSelectedSlot] = useState<MobileTimetableItem | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingKind, setEditingKind] = useState<'timetable' | 'calendar'>('timetable');
+  const [editingId, setEditingId] = useState<string | null>(null);
 
-  // Add timetable form state
+  // Timetable form state
   const [slotDay, setSlotDay] = useState(1);
   const [slotPeriod, setSlotPeriod] = useState('1');
   const [slotSubject, setSlotSubject] = useState('');
   const [slotClass, setSlotClass] = useState('');
   const [slotNotes, setSlotNotes] = useState('');
 
-  // Add calendar form state
+  // Calendar form state
   const [calName, setCalName] = useState('');
   const [calDate, setCalDate] = useState(getTodayIso());
   const [calType, setCalType] = useState('教学安排');
@@ -98,6 +107,8 @@ export default function ScheduleScreen() {
   }, [timetable]);
 
   const openAddSheet = () => {
+    setEditingKind(mode);
+    setEditingId(null);
     setSlotDay(todayWeekday);
     setSlotPeriod('1');
     setSlotSubject('');
@@ -107,7 +118,30 @@ export default function ScheduleScreen() {
     setCalDate(getTodayIso());
     setCalType('教学安排');
     setCalNotes('');
-    setAddOpen(true);
+    setFormOpen(true);
+  };
+
+  const openEditSlot = (slot: MobileTimetableItem) => {
+    setSelectedSlot(null);
+    setEditingKind('timetable');
+    setEditingId(slot.id);
+    setSlotDay(normalizeWeekdayNumber(slot.day_of_week));
+    setSlotPeriod(String(slot.period ?? 1));
+    setSlotSubject(slot.subject || '');
+    setSlotClass(slot.class_name || '');
+    setSlotNotes(slot.notes || '');
+    setFormOpen(true);
+  };
+
+  const openEditCalendar = (item: MobileCalendarItem) => {
+    setSelectedCalendar(null);
+    setEditingKind('calendar');
+    setEditingId(item.id);
+    setCalName(item.name || '');
+    setCalDate(item.date || getTodayIso());
+    setCalType(item.type || '教学安排');
+    setCalNotes(item.notes || '');
+    setFormOpen(true);
   };
 
   const handleSaveTimetable = async () => {
@@ -118,16 +152,32 @@ export default function ScheduleScreen() {
       return;
     }
     try {
-      await addTimetableMutation.mutateAsync({
-        dayOfWeek: slotDay,
-        period: periodNum,
-        subject: slotSubject.trim(),
-        className: slotClass.trim() || null,
-        notes: slotNotes.trim() || null,
-      });
-      triggerSuccessHaptic();
-      showToast('已新增课表安排并同步', 'success');
-      setAddOpen(false);
+      if (editingId) {
+        await updateScheduleMutation.mutateAsync({
+          inputId: editingId,
+          inputKind: 'timetable',
+          payload: {
+            day_of_week: slotDay,
+            period: periodNum,
+            subject: slotSubject.trim(),
+            class_name: slotClass.trim() || null,
+            notes: slotNotes.trim() || null,
+          },
+        });
+        triggerSuccessHaptic();
+        showToast('课节修改已同步', 'success');
+      } else {
+        await addTimetableMutation.mutateAsync({
+          dayOfWeek: slotDay,
+          period: periodNum,
+          subject: slotSubject.trim(),
+          className: slotClass.trim() || null,
+          notes: slotNotes.trim() || null,
+        });
+        triggerSuccessHaptic();
+        showToast('已新增课表安排并同步', 'success');
+      }
+      setFormOpen(false);
     } catch (err) {
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '保存课表失败', 'error');
@@ -141,20 +191,63 @@ export default function ScheduleScreen() {
       return;
     }
     try {
-      await addCalendarMutation.mutateAsync({
-        name: calName.trim(),
-        date: calDate.trim(),
-        type: calType.trim() || '教学安排',
-        notes: calNotes.trim() || null,
-      });
-      triggerSuccessHaptic();
-      showToast('已新增校历安排并同步', 'success');
-      setAddOpen(false);
+      if (editingId) {
+        await updateScheduleMutation.mutateAsync({
+          inputId: editingId,
+          inputKind: 'calendar',
+          payload: {
+            name: calName.trim(),
+            date: calDate.trim(),
+            type: calType.trim() || '教学安排',
+            notes: calNotes.trim() || null,
+          },
+        });
+        triggerSuccessHaptic();
+        showToast('校历修改已同步', 'success');
+      } else {
+        await addCalendarMutation.mutateAsync({
+          name: calName.trim(),
+          date: calDate.trim(),
+          type: calType.trim() || '教学安排',
+          notes: calNotes.trim() || null,
+        });
+        triggerSuccessHaptic();
+        showToast('已新增校历安排并同步', 'success');
+      }
+      setFormOpen(false);
     } catch (err) {
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '保存校历失败', 'error');
     }
   };
+
+  const confirmDeleteInput = (inputId: string, label: string, onDone: () => void) => {
+    Alert.alert('删除日程项', `确认删除「${label}」？删除后将从手机端与桌面端移除。`, [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            try {
+              await deleteScheduleMutation.mutateAsync(inputId);
+              triggerSuccessHaptic();
+              showToast('已删除日程项', 'success');
+              onDone();
+            } catch (err) {
+              triggerErrorHaptic();
+              showToast(err instanceof Error ? err.message : '删除失败', 'error');
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
+  const savingForm =
+    addTimetableMutation.isPending ||
+    addCalendarMutation.isPending ||
+    updateScheduleMutation.isPending;
 
   return (
     <Screen
@@ -219,6 +312,8 @@ export default function ScheduleScreen() {
                       trailing={
                         slot.class_name ? <Pill label={slot.class_name} tone="neutral" /> : null
                       }
+                      chevron
+                      onPress={() => setSelectedSlot(slot)}
                     />
                   ))}
                 </GroupedList>
@@ -247,6 +342,7 @@ export default function ScheduleScreen() {
                 </Text>
               }
               trailing={item.type ? <Pill label={item.type} tone="neutral" /> : null}
+              chevron
               onPress={() => setSelectedCalendar(item)}
             />
           ))}
@@ -262,11 +358,20 @@ export default function ScheduleScreen() {
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
 
+      {/* Add / Edit Timetable or Calendar Sheet */}
       <Sheet
-        visible={addOpen}
-        title={mode === 'timetable' ? '新增课表课节' : '新增校历安排'}
-        onClose={() => setAddOpen(false)}>
-        {mode === 'timetable' ? (
+        visible={formOpen}
+        title={
+          editingKind === 'timetable'
+            ? editingId
+              ? '编辑课表课节'
+              : '新增课表课节'
+            : editingId
+              ? '编辑校历安排'
+              : '新增校历安排'
+        }
+        onClose={() => setFormOpen(false)}>
+        {editingKind === 'timetable' ? (
           <View style={{ gap: spacing.lg }}>
             <View style={{ gap: spacing.xs }}>
               <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
@@ -356,7 +461,7 @@ export default function ScheduleScreen() {
               <TextInput
                 value={slotClass}
                 onChangeText={setSlotClass}
-                placeholder="例如：初二（1）班"
+                placeholder="例如：703班"
                 placeholderTextColor={colors.textDim}
                 style={[
                   typography.body,
@@ -394,10 +499,10 @@ export default function ScheduleScreen() {
             </View>
 
             <Button
-              title={addTimetableMutation.isPending ? '正在保存…' : '保存课节'}
+              title={savingForm ? '正在保存…' : editingId ? '保存修改' : '保存课节'}
               onPress={() => void handleSaveTimetable()}
-              loading={addTimetableMutation.isPending}
-              disabled={!slotSubject.trim() || addTimetableMutation.isPending}
+              loading={savingForm}
+              disabled={!slotSubject.trim() || savingForm}
               fullWidth
               size="lg"
             />
@@ -413,7 +518,6 @@ export default function ScheduleScreen() {
                 onChangeText={setCalName}
                 placeholder="例如：期中数学教研复盘"
                 placeholderTextColor={colors.textDim}
-                autoFocus
                 style={[
                   typography.body,
                   styles.input,
@@ -498,10 +602,10 @@ export default function ScheduleScreen() {
             </View>
 
             <Button
-              title={addCalendarMutation.isPending ? '正在保存…' : '保存校历'}
+              title={savingForm ? '正在保存…' : editingId ? '保存修改' : '保存校历'}
               onPress={() => void handleSaveCalendar()}
-              loading={addCalendarMutation.isPending}
-              disabled={!calName.trim() || addCalendarMutation.isPending}
+              loading={savingForm}
+              disabled={!calName.trim() || savingForm}
               fullWidth
               size="lg"
             />
@@ -509,27 +613,144 @@ export default function ScheduleScreen() {
         )}
       </Sheet>
 
+      {/* Timetable Slot Detail Sheet */}
+      <Sheet
+        visible={Boolean(selectedSlot)}
+        title="课节详情"
+        onClose={() => setSelectedSlot(null)}
+        trailingLabel="编辑"
+        onTrailingPress={() => {
+          if (selectedSlot) openEditSlot(selectedSlot);
+        }}>
+        {selectedSlot ? (
+          <View style={{ gap: spacing.lg }}>
+            <Card>
+              <View style={{ gap: spacing.xs }}>
+                <View style={styles.pillRow}>
+                  <Pill label={formatWeekdayLabel(selectedSlot.day_of_week) || '课表'} tone="neutral" />
+                  <Pill label={formatPeriodLabel(selectedSlot.period) || '课节'} tone="neutral" />
+                  {selectedSlot.class_name ? (
+                    <Pill label={selectedSlot.class_name} tone="accent" />
+                  ) : null}
+                </View>
+                <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
+                  {selectedSlot.subject || '课程'}
+                </Text>
+                {selectedSlot.notes ? (
+                  <Text style={[typography.body, { color: colors.textMuted }]}>
+                    {selectedSlot.notes}
+                  </Text>
+                ) : null}
+              </View>
+            </Card>
+
+            <View style={{ gap: spacing.sm }}>
+              <Button
+                title="AI 生成本节课前准备方案"
+                icon="sparkles"
+                onPress={() => {
+                  const target = selectedSlot;
+                  setSelectedSlot(null);
+                  router.push({
+                    pathname: '/chat',
+                    params: {
+                      prompt: `请帮我为 ${formatWeekdayLabel(target.day_of_week)} ${formatPeriodLabel(target.period)} ${target.class_name || ''} ${target.subject || '本节课程'} 生成完整的 40 分钟课前教案与随堂小测（含参考答案）。${target.notes ? `备注：${target.notes}` : ''}`,
+                    },
+                  } as unknown as Href);
+                }}
+                fullWidth
+                size="lg"
+              />
+              <Button
+                title="编辑课节"
+                icon="pencil"
+                variant="secondary"
+                onPress={() => openEditSlot(selectedSlot)}
+                fullWidth
+              />
+              <Button
+                title={deleteScheduleMutation.isPending ? '正在删除…' : '删除课节'}
+                icon="trash"
+                variant="destructive"
+                loading={deleteScheduleMutation.isPending}
+                onPress={() =>
+                  confirmDeleteInput(selectedSlot.id, selectedSlot.subject || '该课节', () =>
+                    setSelectedSlot(null),
+                  )
+                }
+                fullWidth
+              />
+            </View>
+          </View>
+        ) : null}
+      </Sheet>
+
+      {/* Calendar Event Detail Sheet */}
       <Sheet
         visible={Boolean(selectedCalendar)}
         title="校历详情"
-        onClose={() => setSelectedCalendar(null)}>
+        onClose={() => setSelectedCalendar(null)}
+        trailingLabel="编辑"
+        onTrailingPress={() => {
+          if (selectedCalendar) openEditCalendar(selectedCalendar);
+        }}>
         {selectedCalendar ? (
-          <Card>
-            <View style={{ gap: spacing.xs }}>
-              <Pill label={selectedCalendar.type || '校历安排'} tone="neutral" />
-              <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
-                {selectedCalendar.name}
-              </Text>
-              <Text style={[typography.subheadline, { color: colors.textMuted }]}>
-                {formatDateRange(selectedCalendar.date, selectedCalendar.end_date)}
-              </Text>
-              {selectedCalendar.notes ? (
-                <Text style={[typography.body, { color: colors.textMuted, marginTop: 4 }]}>
-                  {selectedCalendar.notes}
+          <View style={{ gap: spacing.lg }}>
+            <Card>
+              <View style={{ gap: spacing.xs }}>
+                <Pill label={selectedCalendar.type || '校历安排'} tone="neutral" />
+                <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
+                  {selectedCalendar.name}
                 </Text>
-              ) : null}
+                <Text style={[typography.subheadline, { color: colors.textMuted }]}>
+                  {formatDateRange(selectedCalendar.date, selectedCalendar.end_date)}
+                </Text>
+                {selectedCalendar.notes ? (
+                  <Text style={[typography.body, { color: colors.textMuted, marginTop: 4 }]}>
+                    {selectedCalendar.notes}
+                  </Text>
+                ) : null}
+              </View>
+            </Card>
+
+            <View style={{ gap: spacing.sm }}>
+              <Button
+                title="AI 协助拆解准备清单"
+                icon="sparkles"
+                onPress={() => {
+                  const target = selectedCalendar;
+                  setSelectedCalendar(null);
+                  router.push({
+                    pathname: '/chat',
+                    params: {
+                      prompt: `针对校历安排「${target.name}」（日期：${target.date || '待定'}），请帮我拆解老师需要提前准备的事项清单，并询问是否需要帮我直接创建任务。`,
+                    },
+                  } as unknown as Href);
+                }}
+                fullWidth
+                size="lg"
+              />
+              <Button
+                title="编辑校历"
+                icon="pencil"
+                variant="secondary"
+                onPress={() => openEditCalendar(selectedCalendar)}
+                fullWidth
+              />
+              <Button
+                title={deleteScheduleMutation.isPending ? '正在删除…' : '删除校历'}
+                icon="trash"
+                variant="destructive"
+                loading={deleteScheduleMutation.isPending}
+                onPress={() =>
+                  confirmDeleteInput(selectedCalendar.id, selectedCalendar.name, () =>
+                    setSelectedCalendar(null),
+                  )
+                }
+                fullWidth
+              />
             </View>
-          </Card>
+          </View>
         ) : null}
       </Sheet>
     </Screen>
@@ -554,6 +775,11 @@ const styles = StyleSheet.create({
   twoCol: {
     flexDirection: 'row',
     gap: 10,
+  },
+  pillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
   },
   input: {
     minHeight: 42,

@@ -1,0 +1,200 @@
+import { type Href, useRouter } from 'expo-router';
+import React from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import {
+  useAckReminderMutation,
+  useDeleteReminderMutation,
+  useRemindersQuery,
+} from '@/state/queries';
+import { useTheme } from '@/theme';
+import {
+  EmptyState,
+  Pill,
+  Sheet,
+  SkeletonCard,
+  SymbolIcon,
+  triggerLightHaptic,
+  triggerSuccessHaptic,
+  useToast,
+} from '@/ui';
+import { formatShortDate } from '@/utils/date';
+
+interface ReminderInboxSheetProps {
+  visible: boolean;
+  onClose: () => void;
+}
+
+export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps) {
+  const { colors, spacing, typography } = useTheme();
+  const { showToast } = useToast();
+  const router = useRouter();
+  const remindersQuery = useRemindersQuery(visible);
+  const ackMutation = useAckReminderMutation();
+  const deleteMutation = useDeleteReminderMutation();
+
+  const reminders = remindersQuery.data ?? [];
+  const pending = reminders.filter((r) => !r.acknowledged_at);
+  const handled = reminders.filter((r) => Boolean(r.acknowledged_at));
+
+  const handleToggleAck = async (reminderId: string, nextAck: boolean) => {
+    try {
+      await ackMutation.mutateAsync({ reminderId, acknowledged: nextAck });
+      triggerSuccessHaptic();
+      showToast(nextAck ? '已标记处理' : '已恢复待处理', 'success');
+    } catch {
+      showToast('更新提醒状态失败', 'error');
+    }
+  };
+
+  const handleDelete = async (reminderId: string) => {
+    try {
+      await deleteMutation.mutateAsync(reminderId);
+      triggerLightHaptic();
+      showToast('已删除提醒', 'info');
+    } catch {
+      showToast('删除提醒失败', 'error');
+    }
+  };
+
+  return (
+    <Sheet
+      visible={visible}
+      title="提醒收件箱"
+      onClose={onClose}
+      trailingLabel="刷新"
+      onTrailingPress={() => void remindersQuery.refetch()}>
+      {remindersQuery.isLoading ? (
+        <View style={{ gap: spacing.sm }}>
+          <SkeletonCard lines={2} />
+          <SkeletonCard lines={2} />
+        </View>
+      ) : reminders.length === 0 ? (
+        <EmptyState
+          icon="bell"
+          title="暂无待办提醒"
+          message="在任意任务详情中点击「提醒我」，提醒会同步出现在这里并支持一键 AI 续聊。"
+        />
+      ) : (
+        <View style={{ gap: spacing.lg }}>
+          {pending.length > 0 ? (
+            <View style={{ gap: spacing.xs }}>
+              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                待处理（{pending.length}）
+              </Text>
+              {pending.map((item) => (
+                <View
+                  key={item.reminder_id}
+                  style={[styles.cardRow, { borderBottomColor: colors.separator }]}>
+                  <View style={styles.rowHeader}>
+                    <Pill label="待处理" tone="accent" dot />
+                    {item.due_at ? (
+                      <Text style={[typography.caption1, { color: colors.textDim }]}>
+                        {formatShortDate(item.due_at.slice(0, 10))}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text style={[typography.body, { color: colors.text, fontWeight: '600' }]}>
+                    {item.title}
+                  </Text>
+                  <Text style={[typography.footnote, { color: colors.textMuted }]}>{item.body}</Text>
+                  <View style={styles.actionsRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        onClose();
+                        router.push({
+                          pathname: '/chat',
+                          params: {
+                            ...(item.task_id ? { taskId: item.task_id } : {}),
+                            ...(item.session_id ? { sessionId: item.session_id } : {}),
+                            taskTitle: item.title.replace(/^待办提醒：/, ''),
+                          },
+                        } as unknown as Href);
+                      }}
+                      style={styles.actionBtn}>
+                      <SymbolIcon name="sparkles" size={13} color={colors.accent} />
+                      <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                        AI 续聊
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => void handleToggleAck(item.reminder_id, true)}
+                      style={styles.actionBtn}>
+                      <SymbolIcon name="checkmark.circle" size={13} color={colors.textMuted} />
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>标记已处理</Text>
+                    </Pressable>
+
+                    <View style={{ flex: 1 }} />
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={8}
+                      onPress={() => void handleDelete(item.reminder_id)}>
+                      <SymbolIcon name="trash" size={13} color={colors.textDim} />
+                    </Pressable>
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {handled.length > 0 ? (
+            <View style={{ gap: spacing.xs }}>
+              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                已处理（{handled.length}）
+              </Text>
+              {handled.map((item) => (
+                <View
+                  key={item.reminder_id}
+                  style={[styles.cardRow, { borderBottomColor: colors.separator, opacity: 0.72 }]}>
+                  <Text style={[typography.subheadline, { color: colors.text }]}>{item.title}</Text>
+                  <View style={styles.actionsRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => void handleToggleAck(item.reminder_id, false)}>
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>恢复待办</Text>
+                    </Pressable>
+                    <View style={{ flex: 1 }} />
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={8}
+                      onPress={() => void handleDelete(item.reminder_id)}>
+                      <SymbolIcon name="trash" size={13} color={colors.textDim} />
+                    </Pressable>
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      )}
+    </Sheet>
+  );
+}
+
+const styles = StyleSheet.create({
+  cardRow: {
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  rowHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    marginTop: 4,
+  },
+  actionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+});

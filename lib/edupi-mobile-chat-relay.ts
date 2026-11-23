@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import os from "node:os";
 import { createEduPiCloudClient } from "./edupi-cloud-client";
 import { startRpcSession } from "./rpc-manager";
+import { getSessionEntries, listAllSessions } from "./session-reader";
 
 interface ClaimedTurn {
   message_id: string;
@@ -18,9 +19,11 @@ interface MobileChatRelayState {
   running: boolean;
   runtimeId: string;
   heartbeatTimer: ReturnType<typeof setInterval> | null;
+  historySyncTimer: ReturnType<typeof setInterval> | null;
   pollTimer: ReturnType<typeof setTimeout> | null;
   busy: boolean;
   sessionMap: Map<string, string>;
+  syncedModifiedById: Map<string, string>;
 }
 
 const g = globalThis as unknown as {
@@ -33,9 +36,11 @@ function getState(): MobileChatRelayState {
       running: false,
       runtimeId: `desktop-${os.hostname()}-${randomUUID().slice(0, 8)}`,
       heartbeatTimer: null,
+      historySyncTimer: null,
       pollTimer: null,
       busy: false,
       sessionMap: new Map(),
+      syncedModifiedById: new Map(),
     };
   }
   return g.__edupiMobileChatRelay;
@@ -209,14 +214,97 @@ async function pollLoop(): Promise<void> {
   }
 }
 
+function extractMessageText(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (block && typeof block === "object" && (block as { type?: string }).type === "text") {
+      const text = (block as { text?: unknown }).text;
+      if (typeof text === "string" && text.trim()) parts.push(text.trim());
+    }
+  }
+  return parts.join("\n").trim();
+}
+
+export async function syncDesktopHistoryToCloud(limit = 15): Promise<{ synced: number }> {
+  const relay = getState();
+  let synced = 0;
+  try {
+    const sessions = await listAllSessions();
+    const recent = [...sessions]
+      .filter((s) => s.messageCount > 0)
+      .sort((a, b) => b.modified.localeCompare(a.modified))
+      .slice(0, limit);
+
+    for (const session of recent) {
+      if (relay.syncedModifiedById.get(session.id) === session.modified) {
+        continue;
+      }
+      const entries = getSessionEntries(session.path);
+      const messages: Array<{
+        message_id: string;
+        role: "user" | "assistant";
+        content: string;
+        created_at: string;
+        index: number;
+      }> = [];
+
+      let idx = 0;
+      for (const entry of entries) {
+        if (entry.type !== "message" || !entry.message) continue;
+        const role = entry.message.role;
+        if (role !== "user" && role !== "assistant") continue;
+        const text = extractMessageText((entry.message as { content?: unknown }).content);
+        if (!text) continue;
+        messages.push({
+          message_id: `desk-${session.id.slice(0, 12)}-${entry.id || idx}`,
+          role,
+          content: text.slice(0, 16_000),
+          created_at: entry.timestamp || session.modified,
+          index: idx,
+        });
+        idx += 1;
+      }
+
+      if (messages.length === 0) continue;
+
+      const title =
+        session.name?.trim() ||
+        (session.firstMessage && session.firstMessage !== "(no messages)"
+          ? session.firstMessage.slice(0, 32)
+          : "桌面端对话");
+
+      const res = await callMobileChatEdge({
+        action: "sync_desktop_session",
+        desktop_session_id: session.id,
+        title,
+        messages: messages.slice(-60),
+        updated_at: session.modified,
+      });
+      if (res?.ok) {
+        relay.syncedModifiedById.set(session.id, session.modified);
+        synced += 1;
+      }
+    }
+  } catch {
+    // Never interrupt desktop runtime on transient history sync errors.
+  }
+  return { synced };
+}
+
 export function startMobileChatRelay(): void {
   const relay = getState();
   if (relay.running) return;
   relay.running = true;
   void sendHeartbeat("online");
+  void syncDesktopHistoryToCloud();
   relay.heartbeatTimer = setInterval(() => {
     void sendHeartbeat(relay.busy ? "busy" : "online");
   }, 25_000);
+  relay.historySyncTimer = setInterval(() => {
+    void syncDesktopHistoryToCloud();
+  }, 60_000);
   void pollLoop();
 }
 
@@ -227,6 +315,10 @@ export function stopMobileChatRelay(): void {
   if (relay.heartbeatTimer) {
     clearInterval(relay.heartbeatTimer);
     relay.heartbeatTimer = null;
+  }
+  if (relay.historySyncTimer) {
+    clearInterval(relay.historySyncTimer);
+    relay.historySyncTimer = null;
   }
   if (relay.pollTimer) {
     clearTimeout(relay.pollTimer);

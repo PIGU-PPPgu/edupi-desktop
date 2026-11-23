@@ -3,7 +3,11 @@ import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-fo
 import { isDesktopApiRequestAllowed } from "@/lib/desktop-api-auth";
 import { EduPiCloudError, createEduPiCloudClient } from "@/lib/edupi-cloud-client";
 import type { EduPiCloudState } from "@/lib/edupi-cloud-store";
-import { startMobileChatRelay, stopMobileChatRelay } from "@/lib/edupi-mobile-chat-relay";
+import {
+  startMobileChatRelay,
+  stopMobileChatRelay,
+  syncDesktopHistoryToCloud,
+} from "@/lib/edupi-mobile-chat-relay";
 import { hasJsonContentType } from "@/lib/request-security";
 
 export const runtime = "nodejs";
@@ -169,7 +173,16 @@ export async function POST(request: Request) {
     }
     if (action === "sync") {
       const result = await client.flushOutbox();
-      return NextResponse.json({ ...publicState(client, await client.state()), flushed: result.flushed }, { headers });
+      const chatSync = await syncDesktopHistoryToCloud();
+      return NextResponse.json({
+        ...publicState(client, await client.state()),
+        flushed: result.flushed,
+        chatHistorySynced: chatSync.synced,
+      }, { headers });
+    }
+    if (action === "sync_chat_history") {
+      const chatSync = await syncDesktopHistoryToCloud(25);
+      return NextResponse.json({ ok: true, synced: chatSync.synced }, { headers });
     }
     if (action === "dashboard") {
       return NextResponse.json(await client.dashboard(), { headers });

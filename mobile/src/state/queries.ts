@@ -2,25 +2,36 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import {
+  ackReminder,
   addCalendarItem,
   addTimetableSlot,
   captureEducationFact,
   createStudentEvent,
   createTask,
+  deleteReminder,
+  deleteScheduleItem,
   deleteStudentEvent,
+  deleteTaskSoft,
+  fetchAiModelConfig,
+  fetchArtifactsList,
   fetchClassroomObjects,
   fetchDeletedEducationFacts,
   fetchEducationFacts,
   fetchMaterialsList,
   fetchMemoriesList,
   fetchMobileDashboard,
+  fetchRemindersList,
   fetchStudentEvents,
   fetchWorkspaceResources,
   moveTaskStage,
   mutateEducationFact,
   restoreMaterialMetadata,
+  saveAiModelConfig,
   updateMaterialMetadata,
+  updateScheduleItem,
   updateStudentEvent,
+  updateStudentProfile,
+  updateTaskFields,
   uploadAndIntakeMaterial,
   upsertMemory,
   type ClassroomDomain,
@@ -29,6 +40,7 @@ import {
   type MobileStudent,
   type MobileTask,
   type MobileTimetableItem,
+  type StudentParentNote,
   type TaskStage,
 } from '@/api';
 import { getIsoWeekday, getTodayIso } from '@/utils/date';
@@ -47,6 +59,10 @@ export const queryKeys = {
   deletedFacts: (workspaceId: string | null) => ['deleted-facts', workspaceId] as const,
   classroom: (workspaceId: string | null, domain: ClassroomDomain) =>
     ['classroom', workspaceId, domain] as const,
+  aiModelConfig: (workspaceId: string | null) => ['ai-model-config', workspaceId] as const,
+  reminders: (workspaceId: string | null) => ['reminders', workspaceId] as const,
+  artifacts: (workspaceId: string | null, taskId?: string) =>
+    ['artifacts', workspaceId, taskId || 'all'] as const,
 };
 
 export function useDashboardQuery() {
@@ -500,6 +516,164 @@ export function useAddTimetableSlotMutation() {
     mutationFn: (params: Parameters<typeof addTimetableSlot>[1]) => {
       if (!workspaceId) throw new Error('尚未选择工作区。');
       return addTimetableSlot(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
+  });
+}
+
+export function useAiModelConfigQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.aiModelConfig(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchAiModelConfig(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useSaveAiModelConfigMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof saveAiModelConfig>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return saveAiModelConfig(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.aiModelConfig(workspaceId) });
+    },
+  });
+}
+
+export function useRemindersQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.reminders(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchRemindersList(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 20_000,
+  });
+}
+
+export function useAckReminderMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { reminderId: string; acknowledged?: boolean }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return ackReminder(workspaceId, params.reminderId, params.acknowledged);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.reminders(workspaceId) });
+    },
+  });
+}
+
+export function useDeleteReminderMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (reminderId: string) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return deleteReminder(workspaceId, reminderId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.reminders(workspaceId) });
+    },
+  });
+}
+
+export function useArtifactsQuery(taskId?: string, enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.artifacts(workspaceId, taskId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchArtifactsList(workspaceId, taskId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useUpdateTaskMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof updateTaskFields>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return updateTaskFields(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
+  });
+}
+
+export function useDeleteTaskMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { taskId: string; expectedRevision?: number }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return deleteTaskSoft(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
+  });
+}
+
+export function useUpdateScheduleItemMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof updateScheduleItem>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return updateScheduleItem(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
+  });
+}
+
+export function useDeleteScheduleItemMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (inputId: string) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return deleteScheduleItem(workspaceId, inputId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
+  });
+}
+
+export function useUpdateStudentProfileMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      studentId: string;
+      expectedRevision?: number;
+      name?: string;
+      className?: string;
+      traits?: string[];
+      parentNotes?: StudentParentNote[];
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return updateStudentProfile(workspaceId, params);
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
