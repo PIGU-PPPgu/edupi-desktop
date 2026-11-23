@@ -1,6 +1,7 @@
 import { BlurView } from 'expo-blur';
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  Animated as RNAnimated,
   Platform,
   RefreshControl,
   StyleSheet,
@@ -10,14 +11,6 @@ import {
   type NativeSyntheticEvent,
   type ViewStyle,
 } from 'react-native';
-import Animated, {
-  Extrapolation,
-  interpolate,
-  type SharedValue,
-  useAnimatedScrollHandler,
-  useAnimatedStyle,
-  useSharedValue,
-} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/theme';
@@ -25,18 +18,17 @@ import { useTheme } from '@/theme';
 export const COMPACT_NAV_HEIGHT = 44;
 
 export function useLargeTitleScroll() {
-  const scrollY = useSharedValue(0);
-  const onScroll = useAnimatedScrollHandler({
-    onScroll: (event) => {
-      scrollY.value = event.contentOffset.y;
-    },
-  });
+  const [scrollY] = useState(() => new RNAnimated.Value(0));
+  const onScroll = RNAnimated.event(
+    [{ nativeEvent: { contentOffset: { y: scrollY } } }],
+    { useNativeDriver: true },
+  );
   return { scrollY, onScroll };
 }
 
 interface LargeTitleNavBarProps {
   title: string;
-  scrollY: SharedValue<number>;
+  scrollY: RNAnimated.Value;
   left?: React.ReactNode;
   right?: React.ReactNode;
 }
@@ -45,18 +37,23 @@ export function LargeTitleNavBar({ title, scrollY, left, right }: LargeTitleNavB
   const { colors, isDark, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
 
-  const barBackdropStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(scrollY.value, [20, 44], [0, 1], Extrapolation.CLAMP),
-  }));
+  const barBackdropOpacity = scrollY.interpolate({
+    inputRange: [20, 44],
+    outputRange: [0, 1],
+    extrapolate: 'clamp',
+  });
 
-  const compactTitleStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(scrollY.value, [28, 52], [0, 1], Extrapolation.CLAMP),
-    transform: [
-      {
-        translateY: interpolate(scrollY.value, [28, 52], [6, 0], Extrapolation.CLAMP),
-      },
-    ],
-  }));
+  const compactTitleOpacity = scrollY.interpolate({
+    inputRange: [28, 52],
+    outputRange: [0, 1],
+    extrapolate: 'clamp',
+  });
+
+  const compactTitleY = scrollY.interpolate({
+    inputRange: [28, 52],
+    outputRange: [6, 0],
+    extrapolate: 'clamp',
+  });
 
   return (
     <View
@@ -69,15 +66,15 @@ export function LargeTitleNavBar({ title, scrollY, left, right }: LargeTitleNavB
           paddingHorizontal: spacing.md,
         },
       ]}>
-      <Animated.View
+      <RNAnimated.View
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFill,
           {
             borderBottomWidth: StyleSheet.hairlineWidth,
             borderBottomColor: colors.separator,
+            opacity: barBackdropOpacity,
           },
-          barBackdropStyle,
         ]}>
         <BlurView
           intensity={75}
@@ -90,20 +87,23 @@ export function LargeTitleNavBar({ title, scrollY, left, right }: LargeTitleNavB
             { backgroundColor: colors.glassTint },
           ]}
         />
-      </Animated.View>
+      </RNAnimated.View>
 
       <View style={styles.navLeft}>{left}</View>
 
-      <Animated.Text
+      <RNAnimated.Text
         numberOfLines={1}
         style={[
           typography.headline,
           styles.compactTitle,
-          { color: colors.text },
-          compactTitleStyle,
+          {
+            color: colors.text,
+            opacity: compactTitleOpacity,
+            transform: [{ translateY: compactTitleY }],
+          },
         ]}>
         {title}
-      </Animated.Text>
+      </RNAnimated.Text>
 
       <View style={styles.navRight}>{right}</View>
     </View>
@@ -113,7 +113,7 @@ export function LargeTitleNavBar({ title, scrollY, left, right }: LargeTitleNavB
 interface LargeTitleHeaderProps {
   title: string;
   eyebrow?: string;
-  scrollY: SharedValue<number>;
+  scrollY: RNAnimated.Value;
   trailing?: React.ReactNode;
   style?: ViewStyle;
 }
@@ -127,17 +127,25 @@ export function LargeTitleHeader({
 }: LargeTitleHeaderProps) {
   const { colors, typography } = useTheme();
 
-  const largeTitleStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(scrollY.value, [12, 44], [1, 0], Extrapolation.CLAMP),
-    transform: [
-      {
-        translateY: interpolate(scrollY.value, [0, 44], [0, -6], Extrapolation.CLAMP),
-      },
-    ],
-  }));
+  const largeTitleOpacity = scrollY.interpolate({
+    inputRange: [12, 44],
+    outputRange: [1, 0],
+    extrapolate: 'clamp',
+  });
+
+  const largeTitleY = scrollY.interpolate({
+    inputRange: [0, 44],
+    outputRange: [0, -6],
+    extrapolate: 'clamp',
+  });
 
   return (
-    <Animated.View style={[styles.largeTitleBlock, largeTitleStyle, style]}>
+    <RNAnimated.View
+      style={[
+        styles.largeTitleBlock,
+        { opacity: largeTitleOpacity, transform: [{ translateY: largeTitleY }] },
+        style,
+      ]}>
       {eyebrow ? (
         <Text
           numberOfLines={1}
@@ -160,7 +168,7 @@ export function LargeTitleHeader({
         </Text>
         {trailing}
       </View>
-    </Animated.View>
+    </RNAnimated.View>
   );
 }
 
@@ -207,7 +215,7 @@ export function Screen({
           backgroundColor: background === 'plain' ? colors.canvasPlain : colors.canvas,
         },
       ]}>
-      <Animated.ScrollView
+      <RNAnimated.ScrollView
         onScroll={onScroll}
         scrollEventThrottle={16}
         keyboardDismissMode="interactive"
@@ -239,7 +247,7 @@ export function Screen({
           trailing={largeTitleTrailing}
         />
         {children}
-      </Animated.ScrollView>
+      </RNAnimated.ScrollView>
 
       <LargeTitleNavBar
         title={title}

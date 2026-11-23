@@ -1,11 +1,12 @@
-import React from 'react';
-import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, {
-  FadeInDown,
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-} from 'react-native-reanimated';
+import React, { useState } from 'react';
+import {
+  Animated as RNAnimated,
+  Pressable,
+  StyleSheet,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 
 import { useTheme } from '@/theme';
 
@@ -22,24 +23,17 @@ interface CardProps {
   style?: StyleProp<ViewStyle>;
 }
 
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
-
 export function Card({
   children,
   variant = 'surface',
   padding = 'md',
   accentStripeColor,
-  enteringDelay,
   onPress,
   accessibilityLabel,
   style,
 }: CardProps) {
   const { colors, isDark, motion, radii, spacing } = useTheme();
-  const scale = useSharedValue(1);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
+  const [scale] = useState(() => new RNAnimated.Value(1));
 
   const backgroundColor =
     variant === 'soft'
@@ -83,11 +77,6 @@ export function Card({
     style,
   ];
 
-  const entering =
-    typeof enteringDelay === 'number'
-      ? FadeInDown.delay(enteringDelay).duration(220)
-      : undefined;
-
   const inner = (
     <>
       {accentStripeColor ? (
@@ -107,35 +96,35 @@ export function Card({
   );
 
   if (onPress) {
-    const pressable = (
-      <AnimatedPressable
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        onPress={() => {
-          triggerLightHaptic();
-          onPress();
-        }}
-        onPressIn={() => {
-          scale.set(withSpring(motion.rowPressScale, motion.springSnappy));
-        }}
-        onPressOut={() => {
-          scale.set(withSpring(1, motion.springSnappy));
-        }}
-        style={[containerStyle, animatedStyle]}>
-        {inner}
-      </AnimatedPressable>
-    );
-    if (entering) {
-      return <Animated.View entering={entering}>{pressable}</Animated.View>;
-    }
-    return pressable;
-  }
-
-  if (entering) {
     return (
-      <Animated.View entering={entering} style={containerStyle}>
-        {inner}
-      </Animated.View>
+      <RNAnimated.View style={{ transform: [{ scale }] }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          onPress={() => {
+            triggerLightHaptic();
+            onPress();
+          }}
+          onPressIn={() => {
+            RNAnimated.spring(scale, {
+              toValue: motion.rowPressScale,
+              useNativeDriver: true,
+              speed: 36,
+              bounciness: 4,
+            }).start();
+          }}
+          onPressOut={() => {
+            RNAnimated.spring(scale, {
+              toValue: 1,
+              useNativeDriver: true,
+              speed: 32,
+              bounciness: 6,
+            }).start();
+          }}
+          style={containerStyle}>
+          {inner}
+        </Pressable>
+      </RNAnimated.View>
     );
   }
 

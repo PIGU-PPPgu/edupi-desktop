@@ -1,6 +1,5 @@
-import React, { useEffect } from 'react';
-import { StyleSheet, Text, View, type TextStyle } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withDelay, withSpring } from 'react-native-reanimated';
+import React, { useEffect, useState } from 'react';
+import { Animated as RNAnimated, StyleSheet, Text, View, type TextStyle } from 'react-native';
 
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -15,28 +14,25 @@ function RollingDigit({
   delay: number;
   textStyle: TextStyle;
 }) {
-  const offset = useSharedValue(digit === 0 ? 0 : -Math.max(0, digit - 1) * lineHeight);
+  const [offset] = useState(
+    () => new RNAnimated.Value(digit === 0 ? 0 : -Math.max(0, digit - 1) * lineHeight),
+  );
 
   useEffect(() => {
-    offset.set(
-      withDelay(
-        delay,
-        withSpring(-digit * lineHeight, {
-          damping: 17,
-          stiffness: 240,
-          mass: 0.8,
-        }),
-      ),
-    );
+    const timer = setTimeout(() => {
+      RNAnimated.spring(offset, {
+        toValue: -digit * lineHeight,
+        useNativeDriver: true,
+        tension: 120,
+        friction: 16,
+      }).start();
+    }, delay);
+    return () => clearTimeout(timer);
   }, [delay, digit, lineHeight, offset]);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: offset.value }],
-  }));
 
   return (
     <View style={{ height: lineHeight, overflow: 'hidden' }}>
-      <Animated.View style={animatedStyle}>
+      <RNAnimated.View style={{ transform: [{ translateY: offset }] }}>
         {DIGITS.map((d) => (
           <Text
             key={d}
@@ -53,14 +49,13 @@ function RollingDigit({
             {d}
           </Text>
         ))}
-      </Animated.View>
+      </RNAnimated.View>
     </View>
   );
 }
 
 interface RollingNumberProps {
   value: number;
-  /** Zero-pad digits (e.g., 2 renders 02, 03, 01 in Hermes terminal style). */
   padDigits?: number;
   style?: TextStyle;
   lineHeight?: number;
@@ -92,7 +87,7 @@ export function RollingNumber({
             key={`d-${chars.length - idx}`}
             digit={digit}
             lineHeight={lineHeight}
-            delay={idx * 55}
+            delay={idx * 45}
             textStyle={style ?? {}}
           />
         );

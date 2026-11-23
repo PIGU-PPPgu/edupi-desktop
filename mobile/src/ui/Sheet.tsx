@@ -49,75 +49,77 @@ export function Sheet({
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={[styles.root, { backgroundColor: colors.canvas }]}>
-        <View style={[styles.header, { borderBottomColor: colors.separator }]}>
-          <View style={styles.grabberRow}>
-            <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
-          </View>
-          <View style={[styles.bar, { paddingHorizontal: spacing.md }]}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="关闭"
-              hitSlop={10}
-              onPress={() => {
-                triggerLightHaptic();
-                onClose();
-              }}
-              style={[styles.closePill, { backgroundColor: colors.surfaceSoft }]}>
-              <SymbolIcon name="xmark" size={13} color={colors.textMuted} weight="semibold" />
-            </Pressable>
+          <View style={[styles.header, { borderBottomColor: colors.separator }]}>
+            <View style={styles.grabberRow}>
+              <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
+            </View>
+            <View style={[styles.bar, { paddingHorizontal: spacing.md }]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="关闭"
+                hitSlop={10}
+                onPress={() => {
+                  triggerLightHaptic();
+                  onClose();
+                }}
+                style={[styles.closePill, { backgroundColor: colors.surfaceSoft }]}>
+                <SymbolIcon name="xmark" size={13} color={colors.textMuted} weight="semibold" />
+              </Pressable>
 
-            <Text numberOfLines={1} style={[typography.headline, styles.title, { color: colors.text }]}>
-              {title}
-            </Text>
+              <Text
+                numberOfLines={1}
+                style={[typography.headline, styles.title, { color: colors.text }]}>
+                {title}
+              </Text>
 
-            <View style={styles.trailingSlot}>
-              {trailingLabel && onTrailingPress ? (
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={trailingDisabled}
-                  hitSlop={10}
-                  onPress={() => {
-                    triggerLightHaptic();
-                    onTrailingPress();
-                  }}>
-                  <Text
-                    style={[
-                      typography.headline,
-                      {
-                        color: trailingDisabled ? colors.textDim : colors.accent,
-                      },
-                    ]}>
-                    {trailingLabel}
-                  </Text>
-                </Pressable>
-              ) : null}
+              <View style={styles.trailingSlot}>
+                {trailingLabel && onTrailingPress ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={trailingDisabled}
+                    hitSlop={10}
+                    onPress={() => {
+                      triggerLightHaptic();
+                      onTrailingPress();
+                    }}>
+                    <Text
+                      style={[
+                        typography.headline,
+                        {
+                          color: trailingDisabled ? colors.textDim : colors.accent,
+                        },
+                      ]}>
+                      {trailingLabel}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
             </View>
           </View>
-        </View>
 
-        {scrollable ? (
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            contentContainerStyle={{
-              padding: spacing.lg,
-              paddingBottom: Math.max(insets.bottom, spacing.lg) + spacing.lg,
-              gap: spacing.lg,
-            }}>
-            {children}
-          </ScrollView>
-        ) : (
-          <View
-            style={[
-              styles.body,
-              {
+          {scrollable ? (
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="interactive"
+              contentContainerStyle={{
                 padding: spacing.lg,
-                paddingBottom: Math.max(insets.bottom, spacing.lg),
-              },
-            ]}>
-            {children}
-          </View>
-        )}
+                paddingBottom: Math.max(insets.bottom, spacing.lg) + spacing.lg,
+                gap: spacing.lg,
+              }}>
+              {children}
+            </ScrollView>
+          ) : (
+            <View
+              style={[
+                styles.body,
+                {
+                  padding: spacing.lg,
+                  paddingBottom: Math.max(insets.bottom, spacing.lg),
+                },
+              ]}>
+              {children}
+            </View>
+          )}
       </KeyboardAvoidingView>
     </Modal>
   );

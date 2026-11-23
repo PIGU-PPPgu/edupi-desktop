@@ -1,8 +1,7 @@
 import { BlurView } from 'expo-blur';
 import { type SFSymbol } from 'expo-symbols';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeInUp, FadeOutUp } from 'react-native-reanimated';
+import { Animated as RNAnimated, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/theme';
@@ -30,15 +29,29 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const insets = useSafeAreaInsets();
   const [toast, setToast] = useState<ToastState | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [opacity] = useState(() => new RNAnimated.Value(0));
+  const [translateY] = useState(() => new RNAnimated.Value(-10));
 
-  const showToast = useCallback((message: string, tone: ToastTone = 'info') => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    const id = Date.now();
-    setToast({ id, message, tone });
-    timerRef.current = setTimeout(() => {
-      setToast((current) => (current?.id === id ? null : current));
-    }, 2400);
-  }, []);
+  const showToast = useCallback(
+    (message: string, tone: ToastTone = 'info') => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      const id = Date.now();
+      setToast({ id, message, tone });
+      opacity.setValue(0);
+      translateY.setValue(-10);
+      RNAnimated.parallel([
+        RNAnimated.timing(opacity, { toValue: 1, duration: 180, useNativeDriver: true }),
+        RNAnimated.spring(translateY, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 4 }),
+      ]).start();
+
+      timerRef.current = setTimeout(() => {
+        RNAnimated.timing(opacity, { toValue: 0, duration: 160, useNativeDriver: true }).start(() => {
+          setToast((current) => (current?.id === id ? null : current));
+        });
+      }, 2400);
+    },
+    [opacity, translateY],
+  );
 
   useEffect(() => {
     return () => {
@@ -58,10 +71,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       {toast ? (
         <View pointerEvents="none" style={[styles.host, { top: insets.top + 8 }]}>
-          <Animated.View
-            key={toast.id}
-            entering={FadeInUp.duration(200)}
-            exiting={FadeOutUp.duration(160)}
+          <RNAnimated.View
             style={[
               styles.pill,
               {
@@ -69,6 +79,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 borderColor: colors.border,
                 backgroundColor: colors.glassTint,
                 shadowColor: colors.shadowColor,
+                opacity,
+                transform: [{ translateY }],
               },
             ]}>
             <BlurView
@@ -85,7 +97,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             <Text numberOfLines={2} style={[typography.footnote, styles.text, { color: colors.text }]}>
               {toast.message}
             </Text>
-          </Animated.View>
+          </RNAnimated.View>
         </View>
       ) : null}
     </ToastContext.Provider>

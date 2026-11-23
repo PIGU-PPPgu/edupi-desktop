@@ -7,22 +7,11 @@ import {
   View,
   type ViewStyle,
 } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, {
-  Extrapolation,
-  interpolate,
-  runOnJS,
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-} from 'react-native-reanimated';
 
 import { useTheme } from '@/theme';
 
-import { triggerLightHaptic, triggerMediumHaptic } from './haptics';
+import { triggerLightHaptic } from './haptics';
 import { SymbolIcon } from './SymbolIcon';
-
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 interface SectionHeaderProps {
   title: string;
@@ -175,29 +164,10 @@ export function Row({
   destructive = false,
   disabled = false,
   onPress,
-  swipeActionLabel,
-  swipeActionIcon = 'arrow.up.right',
-  onSwipeAction,
   accessibilityLabel,
   subtitleLines = 2,
 }: RowProps) {
-  const { colors, motion, typography } = useTheme();
-  const scale = useSharedValue(1);
-  const swipeX = useSharedValue(0);
-  const thresholdCrossed = useSharedValue(false);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: swipeX.value }, { scale: scale.value }],
-  }));
-
-  const swipeRevealStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(swipeX.value, [8, 46], [0, 1], Extrapolation.CLAMP),
-    transform: [
-      {
-        scale: interpolate(swipeX.value, [8, 56], [0.85, 1], Extrapolation.CLAMP),
-      },
-    ],
-  }));
+  const { colors, typography } = useTheme();
 
   const iconFg = {
     neutral: colors.textMuted,
@@ -257,10 +227,12 @@ export function Row({
     </View>
   );
 
-  const rowNode = !onPress ? (
-    inner
-  ) : (
-    <AnimatedPressable
+  if (!onPress) {
+    return inner;
+  }
+
+  return (
+    <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel || title}
       disabled={disabled}
@@ -268,65 +240,15 @@ export function Row({
         triggerLightHaptic();
         onPress();
       }}
-      onPressIn={() => {
-        if (!disabled) {
-          scale.set(withSpring(motion.rowPressScale, motion.springSnappy));
-        }
-      }}
-      onPressOut={() => {
-        scale.set(withSpring(1, motion.springSnappy));
-      }}
-      style={[
-        { opacity: disabled ? 0.42 : 1, backgroundColor: colors.canvas },
-        animatedStyle,
+      style={({ pressed }) => [
+        {
+          opacity: disabled ? 0.42 : 1,
+          backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
+          borderRadius: 6,
+        },
       ]}>
       {inner}
-    </AnimatedPressable>
-  );
-
-  if (!onSwipeAction || disabled) {
-    return rowNode;
-  }
-
-  const panGesture = Gesture.Pan()
-    .activeOffsetX([14, 999])
-    .failOffsetY([-12, 12])
-    .onUpdate((event) => {
-      const clamped = Math.max(0, Math.min(84, event.translationX * 0.68));
-      swipeX.set(clamped);
-      if (clamped >= 52 && !thresholdCrossed.value) {
-        thresholdCrossed.set(true);
-        runOnJS(triggerMediumHaptic)();
-      } else if (clamped < 52 && thresholdCrossed.value) {
-        thresholdCrossed.set(false);
-      }
-    })
-    .onEnd(() => {
-      const triggered = thresholdCrossed.value;
-      thresholdCrossed.set(false);
-      swipeX.set(withSpring(0, motion.springSnappy));
-      if (triggered) {
-        runOnJS(onSwipeAction)();
-      }
-    });
-
-  return (
-    <View style={styles.swipeContainer}>
-      <View
-        pointerEvents="none"
-        style={[
-          styles.swipeUnderlay,
-          { backgroundColor: colors.surfaceSoft },
-        ]}>
-        <Animated.View style={[styles.swipeBadge, swipeRevealStyle]}>
-          <SymbolIcon name={swipeActionIcon} size={13} color={colors.textMuted} weight="semibold" />
-          <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-            {swipeActionLabel || '查看'}
-          </Text>
-        </Animated.View>
-      </View>
-      <GestureDetector gesture={panGesture}>{rowNode}</GestureDetector>
-    </View>
+    </Pressable>
   );
 }
 
@@ -360,7 +282,7 @@ const styles = StyleSheet.create({
     gap: 12,
     minHeight: 48,
     paddingVertical: 11,
-    paddingHorizontal: 2,
+    paddingHorizontal: 4,
   },
   iconSlot: {
     width: 24,
@@ -378,23 +300,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     flexShrink: 0,
-  },
-  swipeContainer: {
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  swipeUnderlay: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    left: 0,
-    right: 0,
-    justifyContent: 'center',
-    paddingLeft: 14,
-  },
-  swipeBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
   },
 });

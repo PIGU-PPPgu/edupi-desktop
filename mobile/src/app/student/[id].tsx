@@ -1,5 +1,6 @@
-import { useLocalSearchParams, useNavigation } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import { BlurView } from 'expo-blur';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useMemo, useState } from 'react';
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -15,6 +16,7 @@ import {
   Avatar,
   Button,
   Card,
+  COMPACT_NAV_HEIGHT,
   EmptyState,
   IconButton,
   Pill,
@@ -33,9 +35,9 @@ type DossierTab = 'events' | 'trajectory' | 'parent';
 
 export default function StudentDossierScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const navigation = useNavigation();
+  const router = useRouter();
   const studentId = typeof id === 'string' ? decodeURIComponent(id) : '';
-  const { colors, spacing, typography } = useTheme();
+  const { colors, isDark, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const insets = useSafeAreaInsets();
 
@@ -54,42 +56,26 @@ export default function StudentDossierScreen() {
     [studentId, students],
   );
 
-  useEffect(() => {
-    navigation.setOptions({
-      headerTitle: scrolledHeader && student ? student.name : '',
-      headerRight: student
-        ? () => (
-            <IconButton
-              icon="plus"
-              accessibilityLabel="新增观察记录"
-              variant="accent"
-              size={30}
-              onPress={() => {
-                setEditingEvent(null);
-                setComposeOpen(true);
-              }}
-            />
-          )
-        : undefined,
-    });
-  }, [navigation, scrolledHeader, student]);
-
-  const traits = useMemo(
-    () => (student?.profile?.traits ?? []).filter((trait) => trait.trim().length > 0),
-    [student],
-  );
+  const traits = useMemo(() => {
+    const raw = Array.isArray(student?.profile?.traits) ? student.profile.traits : [];
+    return raw.filter((trait): trait is string => typeof trait === 'string' && trait.trim().length > 0);
+  }, [student]);
 
   const trajectory = useMemo(() => {
-    const items = [...(student?.profile?.trajectory ?? [])];
-    return items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const items = Array.isArray(student?.profile?.trajectory)
+      ? [...student.profile.trajectory]
+      : [];
+    return items.sort((a, b) => (b?.date || '').localeCompare(a?.date || ''));
   }, [student]);
 
   const parentNotes = useMemo(() => {
-    const items = [...(student?.profile?.parent_notes ?? [])];
-    return items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const items = Array.isArray(student?.profile?.parent_notes)
+      ? [...student.profile.parent_notes]
+      : [];
+    return items.sort((a, b) => (b?.date || '').localeCompare(a?.date || ''));
   }, [student]);
 
-  const events = eventsQuery.data?.records ?? [];
+  const events = Array.isArray(eventsQuery.data?.records) ? eventsQuery.data.records : [];
   const isRefreshing = dashboardQuery.isRefetching || eventsQuery.isRefetching;
 
   const handleRefresh = () => {
@@ -123,6 +109,8 @@ export default function StudentDossierScreen() {
     ]);
   };
 
+  const navHeight = insets.top + COMPACT_NAV_HEIGHT;
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvasPlain }}>
       <ScrollView
@@ -140,11 +128,11 @@ export default function StudentDossierScreen() {
             refreshing={isRefreshing}
             onRefresh={handleRefresh}
             tintColor={colors.textMuted}
-            progressViewOffset={insets.top + 48}
+            progressViewOffset={navHeight}
           />
         }
         contentContainerStyle={{
-          paddingTop: insets.top + 56,
+          paddingTop: navHeight + 12,
           paddingHorizontal: spacing.md,
           paddingBottom: insets.bottom + spacing.xl,
           gap: spacing.lg,
@@ -154,12 +142,12 @@ export default function StudentDossierScreen() {
             {/* Pure Notion Document Page Header */}
             <View style={[styles.pageHeader, { borderBottomColor: colors.separator }]}>
               <View style={styles.heroHeader}>
-                <Avatar name={student.name} seed={student.student_id} size={52} />
+                <Avatar name={student.name || '学生'} seed={student.student_id} size={52} />
                 <View style={styles.heroInfo}>
                   <Text style={[typography.title1, { color: colors.text }]}>{student.name}</Text>
                   <View style={styles.metaRow}>
                     <Pill label={student.class_name?.trim() || '未分班'} tone="neutral" />
-                    <Pill label={`档案 v${student.revision}`} tone="neutral" />
+                    <Pill label={`档案 v${student.revision ?? 1}`} tone="neutral" />
                   </View>
                 </View>
               </View>
@@ -266,7 +254,7 @@ export default function StudentDossierScreen() {
                 <View>
                   {trajectory.map((item, idx) => (
                     <View
-                      key={`${item.date || 't'}-${idx}`}
+                      key={`${item?.date || 't'}-${idx}`}
                       style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
                       <View style={styles.eventHeader}>
                         <Text
@@ -274,15 +262,15 @@ export default function StudentDossierScreen() {
                             typography.caption1,
                             { color: colors.textMuted, fontWeight: '600' },
                           ]}>
-                          {item.date ? formatShortDate(item.date) : '记录'}
+                          {item?.date ? formatShortDate(item.date) : '记录'}
                         </Text>
-                        {item.event ? <Pill label={item.event} tone="neutral" /> : null}
+                        {item?.event ? <Pill label={item.event} tone="neutral" /> : null}
                         <View style={{ flex: 1 }} />
-                        {typeof item.score === 'number' ? (
+                        {typeof item?.score === 'number' ? (
                           <Pill label={`${item.score} 分`} tone="neutral" />
                         ) : null}
                       </View>
-                      {item.note ? (
+                      {item?.note ? (
                         <Text style={[typography.body, { color: colors.text }]}>{item.note}</Text>
                       ) : null}
                     </View>
@@ -298,15 +286,15 @@ export default function StudentDossierScreen() {
                 <View>
                   {parentNotes.map((item, idx) => (
                     <View
-                      key={`${item.date || 'p'}-${idx}`}
+                      key={`${item?.date || 'p'}-${idx}`}
                       style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
-                      {item.date ? (
+                      {item?.date ? (
                         <Text style={[typography.caption1, { color: colors.textDim }]}>
                           {formatShortDate(item.date)}
                         </Text>
                       ) : null}
                       <Text style={[typography.body, { color: colors.text }]}>
-                        {item.note || '—'}
+                        {item?.note || '—'}
                       </Text>
                     </View>
                   ))}
@@ -322,6 +310,84 @@ export default function StudentDossierScreen() {
           <EmptyState icon="person.crop.circle.badge.questionmark" title="未找到该学生档案" />
         )}
       </ScrollView>
+
+      {/* Custom Crash-Free Floating Top Bar (Zero RNSScreenStackHeaderSubview) */}
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.customNavBar,
+          {
+            height: navHeight,
+            paddingTop: insets.top,
+            paddingHorizontal: spacing.md,
+          },
+        ]}>
+        {scrolledHeader ? (
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: colors.separator,
+              },
+            ]}>
+            <BlurView
+              intensity={75}
+              tint={isDark ? 'dark' : 'light'}
+              style={StyleSheet.absoluteFill}
+            />
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.glassTint }]} />
+          </View>
+        ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="返回"
+          hitSlop={10}
+          onPress={() => {
+            triggerLightHaptic();
+            router.back();
+          }}
+          style={({ pressed }) => [
+            styles.backButton,
+            {
+              backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+              borderColor: colors.border,
+            },
+          ]}>
+          <SymbolIcon name="chevron.left" size={14} color={colors.text} weight="semibold" />
+          <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>班级</Text>
+        </Pressable>
+
+        <Text
+          numberOfLines={1}
+          style={[
+            typography.headline,
+            styles.navTitle,
+            {
+              color: colors.text,
+              opacity: scrolledHeader && student ? 1 : 0,
+            },
+          ]}>
+          {student?.name || ''}
+        </Text>
+
+        <View style={styles.navRight}>
+          {student ? (
+            <IconButton
+              icon="plus"
+              accessibilityLabel="新增观察记录"
+              variant="accent"
+              size={30}
+              onPress={() => {
+                setEditingEvent(null);
+                setComposeOpen(true);
+              }}
+            />
+          ) : null}
+        </View>
+      </View>
 
       <ObservationFormSheet
         visible={composeOpen}
@@ -364,14 +430,15 @@ export default function StudentDossierScreen() {
                 </Text>
                 <Text style={[typography.caption1, { color: colors.textDim, marginTop: 4 }]}>
                   当前版本 v{inspectingEvent.revision}
-                  {inspectingEvent.student_labels.length > 1
+                  {Array.isArray(inspectingEvent.student_labels) &&
+                  inspectingEvent.student_labels.length > 1
                     ? ` · 涉及 ${inspectingEvent.student_labels.join('、')}`
                     : ''}
                 </Text>
               </View>
             </Card>
 
-            {inspectingEvent.history.length > 0 ? (
+            {Array.isArray(inspectingEvent.history) && inspectingEvent.history.length > 0 ? (
               <View style={{ gap: spacing.xs }}>
                 <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
                   历史修订（{inspectingEvent.history.length}）
@@ -429,6 +496,36 @@ export default function StudentDossierScreen() {
 }
 
 const styles = StyleSheet.create({
+  customNavBar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  backButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  navTitle: {
+    position: 'absolute',
+    left: 88,
+    right: 88,
+    bottom: 11,
+    textAlign: 'center',
+  },
+  navRight: {
+    minWidth: 36,
+    alignItems: 'flex-end',
+  },
   pageHeader: {
     paddingBottom: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,

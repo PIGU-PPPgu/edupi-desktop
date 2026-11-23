@@ -2,8 +2,14 @@ import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { type SFSymbol } from 'expo-symbols';
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import {
+  Animated as RNAnimated,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/theme';
@@ -40,7 +46,7 @@ const TAB_SPECS: readonly TabSpec[] = [
 ];
 
 function NotionTabBar({ state, navigation }: NotionTabBarProps) {
-  const { colors, isDark, motion } = useTheme();
+  const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const [barWidth, setBarWidth] = useState(0);
 
@@ -52,16 +58,17 @@ function NotionTabBar({ state, navigation }: NotionTabBarProps) {
   );
 
   const slotWidth = visibleRoutes.length > 0 ? barWidth / visibleRoutes.length : 0;
-  const indicatorX = useSharedValue(0);
+  const [indicatorX] = useState(() => new RNAnimated.Value(0));
 
   useEffect(() => {
     if (slotWidth <= 0) return;
-    indicatorX.set(withSpring(activeIdx * slotWidth, motion.springSnappy));
-  }, [activeIdx, indicatorX, motion.springSnappy, slotWidth]);
-
-  const indicatorStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: indicatorX.value }],
-  }));
+    RNAnimated.spring(indicatorX, {
+      toValue: activeIdx * slotWidth,
+      useNativeDriver: true,
+      tension: 180,
+      friction: 22,
+    }).start();
+  }, [activeIdx, indicatorX, slotWidth]);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     setBarWidth(event.nativeEvent.layout.width);
@@ -91,14 +98,12 @@ function NotionTabBar({ state, navigation }: NotionTabBarProps) {
         ]}
       />
 
-      {/* Razor-thin animated top active indicator in single accent pop color */}
       {slotWidth > 0 ? (
-        <Animated.View
+        <RNAnimated.View
           pointerEvents="none"
           style={[
             styles.indicatorTrack,
-            { width: slotWidth },
-            indicatorStyle,
+            { width: slotWidth, transform: [{ translateX: indicatorX }] },
           ]}>
           <View
             style={[
@@ -106,7 +111,7 @@ function NotionTabBar({ state, navigation }: NotionTabBarProps) {
               { backgroundColor: colors.accent },
             ]}
           />
-        </Animated.View>
+        </RNAnimated.View>
       ) : null}
 
       <View style={styles.row}>

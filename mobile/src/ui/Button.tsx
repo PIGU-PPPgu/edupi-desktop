@@ -1,22 +1,20 @@
 import { BlurView } from 'expo-blur';
 import { type SFSymbol } from 'expo-symbols';
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Animated as RNAnimated,
   Pressable,
   StyleSheet,
   Text,
   View,
   type ViewStyle,
 } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 
 import { useTheme } from '@/theme';
 
 import { triggerLightHaptic } from './haptics';
 import { SymbolIcon } from './SymbolIcon';
-
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 interface ButtonProps {
   title: string;
@@ -46,11 +44,7 @@ export function Button({
   accessibilityLabel,
 }: ButtonProps) {
   const { colors, motion, radii, typography } = useTheme();
-  const scale = useSharedValue(1);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
+  const [scale] = useState(() => new RNAnimated.Value(1));
 
   const isDisabled = disabled || loading;
 
@@ -87,60 +81,78 @@ export function Button({
   const textStyle = size === 'sm' ? typography.footnote : typography.headline;
 
   return (
-    <AnimatedPressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel || title}
-      accessibilityState={{ disabled: isDisabled, busy: loading }}
-      disabled={isDisabled}
-      onPress={() => {
-        triggerLightHaptic();
-        onPress();
-      }}
-      onPressIn={() => {
-        if (!isDisabled) {
-          scale.set(withSpring(motion.pressScale, motion.springSnappy));
-        }
-      }}
-      onPressOut={() => {
-        scale.set(withSpring(1, motion.springSnappy));
-      }}
+    <RNAnimated.View
       style={[
-        styles.button,
         {
-          minHeight,
-          paddingHorizontal,
-          borderRadius: radii.md,
-          backgroundColor: styleMap.bg,
-          borderColor: styleMap.border,
-          borderWidth: styleMap.border === 'transparent' ? 0 : StyleSheet.hairlineWidth * 1.5,
           alignSelf: fullWidth ? 'stretch' : 'flex-start',
-          opacity: isDisabled ? 0.42 : 1,
+          transform: [{ scale }],
         },
-        animatedStyle,
         style,
       ]}>
-      {loading ? (
-        <ActivityIndicator size="small" color={styleMap.fg} />
-      ) : (
-        <View style={styles.content}>
-          {icon ? <SymbolIcon name={icon} size={15} color={styleMap.fg} weight="semibold" /> : null}
-          <Text
-            numberOfLines={1}
-            style={[
-              textStyle,
-              {
-                color: styleMap.fg,
-                fontWeight: '600',
-              },
-            ]}>
-            {title}
-          </Text>
-          {trailingIcon ? (
-            <SymbolIcon name={trailingIcon} size={13} color={styleMap.fg} weight="semibold" />
-          ) : null}
-        </View>
-      )}
-    </AnimatedPressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel || title}
+        accessibilityState={{ disabled: isDisabled, busy: loading }}
+        disabled={isDisabled}
+        onPress={() => {
+          triggerLightHaptic();
+          onPress();
+        }}
+        onPressIn={() => {
+          if (!isDisabled) {
+            RNAnimated.spring(scale, {
+              toValue: motion.pressScale,
+              useNativeDriver: true,
+              speed: 36,
+              bounciness: 4,
+            }).start();
+          }
+        }}
+        onPressOut={() => {
+          RNAnimated.spring(scale, {
+            toValue: 1,
+            useNativeDriver: true,
+            speed: 32,
+            bounciness: 6,
+          }).start();
+        }}
+        style={[
+          styles.button,
+          {
+            minHeight,
+            paddingHorizontal,
+            borderRadius: radii.md,
+            backgroundColor: styleMap.bg,
+            borderColor: styleMap.border,
+            borderWidth: styleMap.border === 'transparent' ? 0 : StyleSheet.hairlineWidth * 1.5,
+            opacity: isDisabled ? 0.42 : 1,
+          },
+        ]}>
+        {loading ? (
+          <ActivityIndicator size="small" color={styleMap.fg} />
+        ) : (
+          <View style={styles.content}>
+            {icon ? (
+              <SymbolIcon name={icon} size={15} color={styleMap.fg} weight="semibold" />
+            ) : null}
+            <Text
+              numberOfLines={1}
+              style={[
+                textStyle,
+                {
+                  color: styleMap.fg,
+                  fontWeight: '600',
+                },
+              ]}>
+              {title}
+            </Text>
+            {trailingIcon ? (
+              <SymbolIcon name={trailingIcon} size={13} color={styleMap.fg} weight="semibold" />
+            ) : null}
+          </View>
+        )}
+      </Pressable>
+    </RNAnimated.View>
   );
 }
 
@@ -165,12 +177,8 @@ export function IconButton({
   disabled = false,
   style,
 }: IconButtonProps) {
-  const { colors, isDark, motion } = useTheme();
-  const scale = useSharedValue(1);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
+  const { colors, isDark } = useTheme();
+  const [scale] = useState(() => new RNAnimated.Value(1));
 
   const fg = variant === 'accent' ? colors.accentContrast : colors.text;
   const bg =
@@ -181,52 +189,64 @@ export function IconButton({
         : colors.surface;
 
   return (
-    <AnimatedPressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      disabled={disabled}
-      onPress={() => {
-        triggerLightHaptic();
-        onPress();
-      }}
-      onPressIn={() => {
-        if (!disabled) {
-          scale.set(withSpring(0.93, motion.springSnappy));
-        }
-      }}
-      onPressOut={() => {
-        scale.set(withSpring(1, motion.springSnappy));
-      }}
-      style={[
-        styles.iconButton,
-        {
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          backgroundColor: bg,
-          borderColor: variant === 'ghost' || variant === 'accent' ? 'transparent' : colors.border,
-          borderWidth: variant === 'ghost' || variant === 'accent' ? 0 : StyleSheet.hairlineWidth * 1.5,
-          opacity: disabled ? 0.42 : 1,
-        },
-        animatedStyle,
-        style,
-      ]}>
-      {variant === 'glass' ? (
-        <BlurView
-          intensity={55}
-          tint={isDark ? 'dark' : 'light'}
-          style={[StyleSheet.absoluteFill, { borderRadius: size / 2, overflow: 'hidden' }]}
-        />
-      ) : null}
-      <SymbolIcon name={icon} size={Math.round(size * 0.44)} color={fg} weight="medium" />
-      {typeof badgeCount === 'number' && badgeCount > 0 ? (
-        <View style={[styles.badge, { backgroundColor: colors.danger }]}>
-          <Text allowFontScaling={false} style={styles.badgeText}>
-            {badgeCount > 99 ? '99+' : badgeCount}
-          </Text>
-        </View>
-      ) : null}
-    </AnimatedPressable>
+    <RNAnimated.View style={[{ transform: [{ scale }] }, style]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        disabled={disabled}
+        onPress={() => {
+          triggerLightHaptic();
+          onPress();
+        }}
+        onPressIn={() => {
+          if (!disabled) {
+            RNAnimated.spring(scale, {
+              toValue: 0.92,
+              useNativeDriver: true,
+              speed: 40,
+              bounciness: 4,
+            }).start();
+          }
+        }}
+        onPressOut={() => {
+          RNAnimated.spring(scale, {
+            toValue: 1,
+            useNativeDriver: true,
+            speed: 32,
+            bounciness: 6,
+          }).start();
+        }}
+        style={[
+          styles.iconButton,
+          {
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            backgroundColor: bg,
+            borderColor:
+              variant === 'ghost' || variant === 'accent' ? 'transparent' : colors.border,
+            borderWidth:
+              variant === 'ghost' || variant === 'accent' ? 0 : StyleSheet.hairlineWidth * 1.5,
+            opacity: disabled ? 0.42 : 1,
+          },
+        ]}>
+        {variant === 'glass' ? (
+          <BlurView
+            intensity={55}
+            tint={isDark ? 'dark' : 'light'}
+            style={[StyleSheet.absoluteFill, { borderRadius: size / 2, overflow: 'hidden' }]}
+          />
+        ) : null}
+        <SymbolIcon name={icon} size={Math.round(size * 0.44)} color={fg} weight="medium" />
+        {typeof badgeCount === 'number' && badgeCount > 0 ? (
+          <View style={[styles.badge, { backgroundColor: colors.danger }]}>
+            <Text allowFontScaling={false} style={styles.badgeText}>
+              {badgeCount > 99 ? '99+' : badgeCount}
+            </Text>
+          </View>
+        ) : null}
+      </Pressable>
+    </RNAnimated.View>
   );
 }
 

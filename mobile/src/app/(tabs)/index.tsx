@@ -1,7 +1,6 @@
 import { type Href, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { LinearTransition } from 'react-native-reanimated';
 
 import { type MobileCalendarItem, type MobileTask, type TaskStage } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
@@ -309,9 +308,7 @@ export default function TodayScreen() {
             </View>
 
             {/* Flat Notion Timetable Database */}
-            <Animated.View
-              layout={LinearTransition.springify().damping(24).stiffness(280)}
-              style={{ gap: spacing.xs }}>
+            <View style={{ gap: spacing.xs }}>
               <SectionHeader
                 title="课表"
                 trailing={
@@ -378,7 +375,7 @@ export default function TodayScreen() {
                   }
                 />
               )}
-            </Animated.View>
+            </View>
 
             {/* Flat Notion Task Checklist */}
             <View style={{ gap: spacing.xs }}>

@@ -1,12 +1,12 @@
-import React, { useEffect } from 'react';
-import { StyleSheet, View, type DimensionValue, type ViewStyle } from 'react-native';
-import Animated, {
+import React, { useEffect, useState } from 'react';
+import {
+  Animated as RNAnimated,
   Easing,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
+  StyleSheet,
+  View,
+  type DimensionValue,
+  type ViewStyle,
+} from 'react-native';
 
 import { useTheme } from '@/theme';
 
@@ -19,32 +19,39 @@ interface SkeletonBoxProps {
 
 export function SkeletonBox({ width = '100%', height = 16, radius = 6, style }: SkeletonBoxProps) {
   const { colors } = useTheme();
-  const opacity = useSharedValue(0.45);
+  const [opacity] = useState(() => new RNAnimated.Value(0.45));
 
   useEffect(() => {
-    opacity.set(
-      withRepeat(
-        withTiming(0.85, { duration: 850, easing: Easing.inOut(Easing.sin) }),
-        -1,
-        true,
-      ),
+    const loop = RNAnimated.loop(
+      RNAnimated.sequence([
+        RNAnimated.timing(opacity, {
+          toValue: 0.85,
+          duration: 850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        RNAnimated.timing(opacity, {
+          toValue: 0.45,
+          duration: 850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ]),
     );
+    loop.start();
+    return () => loop.stop();
   }, [opacity]);
 
-  const animatedStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-  }));
-
   return (
-    <Animated.View
+    <RNAnimated.View
       style={[
         {
           width,
           height,
           borderRadius: radius,
           backgroundColor: colors.surfaceSoft,
+          opacity,
         },
-        animatedStyle,
         style,
       ]}
     />

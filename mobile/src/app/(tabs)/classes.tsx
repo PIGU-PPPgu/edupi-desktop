@@ -1,7 +1,7 @@
-import { FlashList } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import {
+  Animated as RNAnimated,
   Platform,
   Pressable,
   RefreshControl,
@@ -33,11 +33,11 @@ import {
 } from '@/ui';
 
 function latestStudentSnippet(student: MobileStudent): string | null {
-  const trajectory = student.profile?.trajectory ?? [];
+  const trajectory = Array.isArray(student.profile?.trajectory) ? student.profile.trajectory : [];
   for (let i = trajectory.length - 1; i >= 0; i -= 1) {
     const item = trajectory[i];
-    if (item?.note?.trim()) return item.note.trim();
-    if (item?.event?.trim()) return item.event.trim();
+    if (typeof item?.note === 'string' && item.note.trim()) return item.note.trim();
+    if (typeof item?.event === 'string' && item.event.trim()) return item.event.trim();
   }
   return null;
 }
@@ -46,7 +46,7 @@ export default function ClassesScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { scrollY } = useLargeTitleScroll();
+  const { scrollY, onScroll } = useLargeTitleScroll();
 
   const { query, students, classes } = useDashboardData();
   const [search, setSearch] = useState('');
@@ -69,13 +69,13 @@ export default function ClassesScreen() {
         const cls = student.class_name?.trim() || '未分班';
         if (selectedClass !== 'ALL' && cls !== selectedClass) return false;
         if (!q) return true;
-        if (student.name.toLowerCase().includes(q)) return true;
+        const name = typeof student.name === 'string' ? student.name : '';
+        if (name.toLowerCase().includes(q)) return true;
         if (cls.toLowerCase().includes(q)) return true;
-        return (student.profile?.traits ?? []).some((trait) =>
-          trait.toLowerCase().includes(q),
-        );
+        const traits = Array.isArray(student.profile?.traits) ? student.profile.traits : [];
+        return traits.some((trait) => typeof trait === 'string' && trait.toLowerCase().includes(q));
       })
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'zh-CN'));
   }, [search, selectedClass, students]);
 
   const listHeader = (
@@ -143,16 +143,18 @@ export default function ClassesScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.canvasPlain }]}>
-      <FlashList
+      <RNAnimated.FlatList
         data={query.isLoading ? [] : filteredStudents}
         keyExtractor={(item) => item.student_id}
-        onScroll={(event) => {
-          scrollY.set(event.nativeEvent.contentOffset.y);
-        }}
+        onScroll={onScroll}
         scrollEventThrottle={16}
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
+        initialNumToRender={16}
+        maxToRenderPerBatch={16}
+        windowSize={7}
+        removeClippedSubviews={Platform.OS === 'android'}
         refreshControl={
           <RefreshControl
             refreshing={query.isRefetching}
@@ -186,9 +188,11 @@ export default function ClassesScreen() {
           )
         }
         renderItem={({ item }) => {
-          const traits = (item.profile?.traits ?? []).filter((t) => t.trim().length > 0);
+          const rawTraits = Array.isArray(item.profile?.traits) ? item.profile.traits : [];
+          const traits = rawTraits.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
           const snippet = latestStudentSnippet(item);
           const classLabel = item.class_name?.trim() || '未分班';
+          const displayName = item.name?.trim() || '未命名学生';
 
           return (
             <Pressable
@@ -204,11 +208,11 @@ export default function ClassesScreen() {
                   backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
                 },
               ]}>
-              <Avatar name={item.name} seed={item.student_id} size={38} />
+              <Avatar name={displayName} seed={item.student_id} size={38} />
               <View style={styles.studentMain}>
                 <View style={styles.studentTop}>
                   <Text numberOfLines={1} style={[typography.body, { color: colors.text, fontWeight: '500' }]}>
-                    {item.name}
+                    {displayName}
                   </Text>
                   <Text style={[typography.caption1, { color: colors.textDim }]}>{classLabel}</Text>
                 </View>

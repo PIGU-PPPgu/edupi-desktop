@@ -12,13 +12,13 @@ import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { SessionProvider, useSession } from '@/state/session';
 import { ThemeSkinProvider, useTheme } from '@/theme';
-import { BrandMark, ToastProvider } from '@/ui';
+import { BrandMark, DissolveOrb, DotMatrixLoader, ToastProvider } from '@/ui';
 import { ensureNotificationSetup } from '@/utils/notifications';
 
 void SplashScreen.preventAutoHideAsync();
@@ -26,6 +26,41 @@ void SplashScreen.preventAutoHideAsync();
 export const unstable_settings = {
   anchor: '(tabs)',
 };
+
+interface ErrorBoundaryState {
+  error: Error | null;
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <View style={styles.boundaryRoot}>
+          <Text style={styles.boundaryTitle}>页面遇到了一点小问题</Text>
+          <Text style={styles.boundaryMessage} numberOfLines={4}>
+            {this.state.error.message || '请点击下方按钮重新加载。'}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => this.setState({ error: null })}
+            style={styles.boundaryBtn}>
+            <Text style={styles.boundaryBtnText}>重新加载</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function RootNavigator() {
   const { phase, workspaceId } = useSession();
@@ -115,22 +150,14 @@ function RootNavigator() {
         <Stack.Screen
           name="chat"
           options={{
-            headerShown: true,
-            headerTransparent: true,
-            headerBackButtonDisplayMode: 'minimal',
-            headerTintColor: colors.text,
-            headerTitle: 'AI 对话',
+            headerShown: false,
             presentation: 'modal',
           }}
         />
         <Stack.Screen
           name="student/[id]"
           options={{
-            headerShown: true,
-            headerTransparent: true,
-            headerBackButtonDisplayMode: 'minimal',
-            headerTintColor: colors.text,
-            headerTitle: '',
+            headerShown: false,
           }}
         />
       </Stack>
@@ -142,8 +169,9 @@ function RootNavigator() {
             styles.restoringOverlay,
             { backgroundColor: colors.canvasPlain },
           ]}>
-          <BrandMark size={56} />
-          <ActivityIndicator size="small" color={colors.textMuted} style={{ marginTop: 18 }} />
+          <DissolveOrb state="thinking" size={148} dots={96} />
+          <BrandMark size={38} withWordmark style={{ marginTop: 14 }} />
+          <DotMatrixLoader size={28} grid={5} style={{ marginTop: 18 }} />
         </View>
       ) : null}
     </ThemeProvider>
@@ -170,7 +198,9 @@ export default function RootLayout() {
           <QueryClientProvider client={queryClient}>
             <SessionProvider>
               <ToastProvider>
-                <RootNavigator />
+                <AppErrorBoundary>
+                  <RootNavigator />
+                </AppErrorBoundary>
               </ToastProvider>
             </SessionProvider>
           </QueryClientProvider>
@@ -185,5 +215,35 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 300,
+  },
+  boundaryRoot: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+    backgroundColor: '#F3EEE3',
+    gap: 12,
+  },
+  boundaryTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#111111',
+  },
+  boundaryMessage: {
+    fontSize: 14,
+    color: '#635F56',
+    textAlign: 'center',
+  },
+  boundaryBtn: {
+    marginTop: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+    borderRadius: 10,
+    backgroundColor: '#D9541E',
+  },
+  boundaryBtnText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#FFFFFF',
   },
 });

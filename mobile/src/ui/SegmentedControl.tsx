@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Animated as RNAnimated,
   Pressable,
   StyleSheet,
   Text,
@@ -7,7 +8,6 @@ import {
   type LayoutChangeEvent,
   type ViewStyle,
 } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 
 import { useTheme } from '@/theme';
 
@@ -32,7 +32,7 @@ export function SegmentedControl<T extends string>({
   onChange,
   style,
 }: SegmentedControlProps<T>) {
-  const { colors, isDark, motion, radii, typography } = useTheme();
+  const { colors, isDark, radii, typography } = useTheme();
   const [width, setWidth] = useState(0);
 
   const selectedIndex = Math.max(
@@ -43,20 +43,17 @@ export function SegmentedControl<T extends string>({
   const innerWidth = Math.max(0, width - trackPadding * 2);
   const thumbWidth = options.length > 0 ? innerWidth / options.length : 0;
 
-  const translateX = useSharedValue(0);
-  const animatedThumbWidth = useSharedValue(0);
+  const [translateX] = useState(() => new RNAnimated.Value(0));
 
   useEffect(() => {
-    animatedThumbWidth.set(thumbWidth);
-    translateX.set(withSpring(selectedIndex * thumbWidth, motion.springSnappy));
-  }, [animatedThumbWidth, motion.springSnappy, selectedIndex, thumbWidth, translateX]);
-
-  const thumbStyle = useAnimatedStyle(() => {
-    return {
-      width: animatedThumbWidth.value,
-      transform: [{ translateX: translateX.value }],
-    };
-  });
+    if (thumbWidth <= 0) return;
+    RNAnimated.spring(translateX, {
+      toValue: selectedIndex * thumbWidth,
+      useNativeDriver: true,
+      tension: 180,
+      friction: 22,
+    }).start();
+  }, [selectedIndex, thumbWidth, translateX]);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     setWidth(event.nativeEvent.layout.width);
@@ -77,10 +74,11 @@ export function SegmentedControl<T extends string>({
         style,
       ]}>
       {thumbWidth > 0 ? (
-        <Animated.View
+        <RNAnimated.View
           style={[
             styles.thumb,
             {
+              width: thumbWidth,
               backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
               borderRadius: radii.sm,
               borderColor: isDark ? colors.border : colors.separator,
@@ -88,8 +86,8 @@ export function SegmentedControl<T extends string>({
               shadowOpacity: isDark ? 0.28 : 0.06,
               shadowRadius: 3,
               shadowOffset: { width: 0, height: 1 },
+              transform: [{ translateX }],
             },
-            thumbStyle,
           ]}
         />
       ) : null}

@@ -1,5 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Animated as RNAnimated,
+  Easing,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -9,13 +11,20 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SUPABASE_URL } from '@/api';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
-import { BrandMark, Button, SymbolIcon, triggerErrorHaptic, triggerLightHaptic } from '@/ui';
+import {
+  BorderBeamCard,
+  BrandMark,
+  Button,
+  DissolveOrb,
+  SymbolIcon,
+  triggerErrorHaptic,
+  triggerLightHaptic,
+} from '@/ui';
 
 export default function LoginScreen() {
   const { colors, radii, spacing, typography } = useTheme();
@@ -28,6 +37,26 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const passwordInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+
+  const [entranceOpacity] = useState(() => new RNAnimated.Value(0));
+  const [entranceY] = useState(() => new RNAnimated.Value(12));
+
+  useEffect(() => {
+    RNAnimated.parallel([
+      RNAnimated.timing(entranceOpacity, {
+        toValue: 1,
+        duration: 380,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      RNAnimated.timing(entranceY, {
+        toValue: 0,
+        duration: 420,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [entranceOpacity, entranceY]);
 
   const canSubmit = account.trim().length > 0 && password.length > 0 && !loading;
   const hostLabel = SUPABASE_URL.replace(/^https?:\/\//, '');
@@ -57,92 +86,109 @@ export default function LoginScreen() {
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: insets.top + 48,
+            paddingTop: insets.top + 28,
             paddingBottom: insets.bottom + spacing.xl,
             paddingHorizontal: spacing.lg,
           },
         ]}>
-        <Animated.View entering={FadeInDown.duration(260)} style={styles.container}>
-          <View style={styles.hero}>
-            <BrandMark size={48} withWordmark subtitle="教学协作工作台" />
+        <RNAnimated.View
+          style={[
+            styles.container,
+            {
+              opacity: entranceOpacity,
+              transform: [{ translateY: entranceY }],
+            },
+          ]}>
+          {/* Interactive 3D Particle Sphere (LeiBox Dissolve ThinkingOrb) */}
+          <View style={styles.orbHero}>
+            <DissolveOrb
+              state={loading ? 'thinking' : error ? 'error' : 'idle'}
+              size={156}
+              dots={96}
+              interactive
+            />
+            <BrandMark size={38} withWordmark subtitle="教学协作工作台" />
           </View>
 
-          <View
-            style={[
-              styles.formCard,
-              {
-                backgroundColor: colors.surface,
-                borderColor: colors.border,
-                borderRadius: radii.lg,
-              },
-            ]}>
-            <View style={styles.fieldRow}>
-              <Text style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
-                账号
-              </Text>
-              <TextInput
-                value={account}
-                onChangeText={(next) => {
-                  setAccount(next);
-                  if (error) setError(null);
-                }}
-                placeholder="用户名或邮箱"
-                placeholderTextColor={colors.textDim}
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="username"
-                textContentType="username"
-                returnKeyType="next"
-                onSubmitEditing={() => passwordInputRef.current?.focus()}
-                style={[typography.body, styles.input, { color: colors.text }]}
-              />
-            </View>
-
+          <BorderBeamCard radius={radii.lg} active>
             <View
               style={[
-                styles.divider,
-                { backgroundColor: colors.separator, marginLeft: spacing.md },
-              ]}
-            />
-
-            <View style={styles.fieldRow}>
-              <Text style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
-                密码
-              </Text>
-              <TextInput
-                ref={passwordInputRef}
-                value={password}
-                onChangeText={(next) => {
-                  setPassword(next);
-                  if (error) setError(null);
-                }}
-                placeholder="输入密码"
-                placeholderTextColor={colors.textDim}
-                secureTextEntry={!showPassword}
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="password"
-                textContentType="password"
-                returnKeyType="go"
-                onSubmitEditing={() => void handleSubmit()}
-                style={[typography.body, styles.input, { color: colors.text }]}
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
-                hitSlop={10}
-                onPress={() => {
-                  triggerLightHaptic();
-                  setShowPassword((prev) => !prev);
-                }}>
-                <SymbolIcon
-                  name={showPassword ? 'eye.slash' : 'eye'}
-                  size={16}
-                  color={colors.textDim}
+                styles.formCard,
+                {
+                  backgroundColor: colors.surface,
+                  borderRadius: radii.lg,
+                },
+              ]}>
+              <View style={styles.fieldRow}>
+                <Text
+                  style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
+                  账号
+                </Text>
+                <TextInput
+                  value={account}
+                  onChangeText={(next) => {
+                    setAccount(next);
+                    if (error) setError(null);
+                  }}
+                  placeholder="用户名或邮箱"
+                  placeholderTextColor={colors.textDim}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="username"
+                  textContentType="username"
+                  returnKeyType="next"
+                  onSubmitEditing={() => passwordInputRef.current?.focus()}
+                  style={[typography.body, styles.input, { color: colors.text }]}
                 />
-              </Pressable>
+              </View>
+
+              <View
+                style={[
+                  styles.divider,
+                  { backgroundColor: colors.separator, marginLeft: spacing.md },
+                ]}
+              />
+
+              <View style={styles.fieldRow}>
+                <Text
+                  style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
+                  密码
+                </Text>
+                <TextInput
+                  ref={passwordInputRef}
+                  value={password}
+                  onChangeText={(next) => {
+                    setPassword(next);
+                    if (error) setError(null);
+                  }}
+                  placeholder="输入密码"
+                  placeholderTextColor={colors.textDim}
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="password"
+                  textContentType="password"
+                  returnKeyType="go"
+                  onSubmitEditing={() => void handleSubmit()}
+                  style={[typography.body, styles.input, { color: colors.text }]}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
+                  hitSlop={10}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setShowPassword((prev) => !prev);
+                  }}>
+                  <SymbolIcon
+                    name={showPassword ? 'eye.slash' : 'eye'}
+                    size={16}
+                    color={colors.textDim}
+                  />
+                </Pressable>
+              </View>
             </View>
-          </View>
+          </BorderBeamCard>
 
           {error ? (
             <View
@@ -176,7 +222,7 @@ export default function LoginScreen() {
             <SymbolIcon name="lock.shield" size={12} color={colors.textDim} />
             <Text style={[typography.caption1, { color: colors.textDim }]}>{hostLabel}</Text>
           </View>
-        </Animated.View>
+        </RNAnimated.View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -196,11 +242,12 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     gap: 18,
   },
-  hero: {
-    marginBottom: 8,
+  orbHero: {
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 6,
   },
   formCard: {
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
     overflow: 'hidden',
   },
   fieldRow: {

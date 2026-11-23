@@ -1,7 +1,6 @@
-import { useLocalSearchParams, useNavigation } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -26,8 +25,10 @@ import {
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
-  BrandMark,
+  BorderBeamCard,
   Button,
+  DissolveOrb,
+  DotMatrixLoader,
   EmptyState,
   GroupedList,
   IconButton,
@@ -55,7 +56,7 @@ export default function ChatModalScreen() {
   const { showToast } = useToast();
   const { workspaceId } = useSession();
   const insets = useSafeAreaInsets();
-  const navigation = useNavigation();
+  const router = useRouter();
   const params = useLocalSearchParams<{
     sessionId?: string;
     taskId?: string;
@@ -63,13 +64,18 @@ export default function ChatModalScreen() {
     prompt?: string;
   }>();
 
-  const linkedTaskId = typeof params.taskId === 'string' && params.taskId.trim() ? params.taskId.trim() : null;
+  const linkedTaskId =
+    typeof params.taskId === 'string' && params.taskId.trim() ? params.taskId.trim() : null;
   const linkedTaskTitle =
-    typeof params.taskTitle === 'string' && params.taskTitle.trim() ? params.taskTitle.trim() : null;
+    typeof params.taskTitle === 'string' && params.taskTitle.trim()
+      ? params.taskTitle.trim()
+      : null;
   const initialPrompt =
     typeof params.prompt === 'string' && params.prompt.trim() ? params.prompt.trim() : null;
   const initialSessionParam =
-    typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : null;
+    typeof params.sessionId === 'string' && params.sessionId.trim()
+      ? params.sessionId.trim()
+      : null;
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionParam);
   const [sessions, setSessions] = useState<MobileChatSession[]>([]);
@@ -171,40 +177,11 @@ export default function ChatModalScreen() {
     };
   }, [activeSessionId, linkedTaskId, showToast, workspaceId]);
 
-  // Set modal header controls (Session Switcher + New Chat)
-  useEffect(() => {
-    navigation.setOptions({
-      headerTitle: linkedTaskTitle ? `续聊 · ${linkedTaskTitle.slice(0, 12)}` : 'AI 对话',
-      headerRight: () => (
-        <View style={styles.headerActions}>
-          <IconButton
-            icon="clock.arrow.circlepath"
-            accessibilityLabel="历史会话"
-            variant="ghost"
-            size={32}
-            onPress={() => {
-              void refreshSessions();
-              setHistoryOpen(true);
-            }}
-          />
-          <IconButton
-            icon="square.and.pencil"
-            accessibilityLabel="新建对话"
-            variant="ghost"
-            size={32}
-            onPress={() => {
-              setActiveSessionId(null);
-              setMessages([]);
-              triggerSelectionHaptic();
-            }}
-          />
-        </View>
-      ),
-    });
-  }, [linkedTaskTitle, navigation, refreshSessions]);
-
   const hasPendingTurn = useMemo(
-    () => messages.some((m) => m.role === 'assistant' && (m.status === 'queued' || m.status === 'streaming')),
+    () =>
+      messages.some(
+        (m) => m.role === 'assistant' && (m.status === 'queued' || m.status === 'streaming'),
+      ),
     [messages],
   );
 
@@ -312,16 +289,64 @@ export default function ChatModalScreen() {
       ? '云端执行器待命'
       : '桌面端离线 · 消息将排队自动执行';
 
+  const headerTitle = linkedTaskTitle ? `续聊 · ${linkedTaskTitle.slice(0, 12)}` : 'AI 对话';
+
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 6 : 0}
       style={[styles.root, { backgroundColor: colors.canvasPlain }]}>
+      {/* Custom Crash-Free Modal Header Bar (Zero navigation.setOptions) */}
+      <View
+        style={[
+          styles.modalHeader,
+          {
+            paddingTop: Platform.OS === 'ios' ? Math.max(insets.top * 0.35, 14) : insets.top + 10,
+            borderBottomColor: colors.separator,
+            backgroundColor: colors.canvasPlain,
+          },
+        ]}>
+        <IconButton
+          icon="xmark"
+          accessibilityLabel="关闭对话"
+          variant="surface"
+          size={30}
+          onPress={() => router.back()}
+        />
+        <Text numberOfLines={1} style={[typography.headline, styles.headerTitle, { color: colors.text }]}>
+          {headerTitle}
+        </Text>
+        <View style={styles.headerActions}>
+          <IconButton
+            icon="clock.arrow.circlepath"
+            accessibilityLabel="历史会话"
+            variant="ghost"
+            size={32}
+            onPress={() => {
+              void refreshSessions();
+              setHistoryOpen(true);
+            }}
+          />
+          <IconButton
+            icon="square.and.pencil"
+            accessibilityLabel="新建对话"
+            variant="ghost"
+            size={32}
+            onPress={() => {
+              setActiveSessionId(null);
+              setMessages([]);
+              triggerSelectionHaptic();
+            }}
+          />
+        </View>
+      </View>
+
       <ScrollView
         ref={scrollRef}
         keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
         contentContainerStyle={{
-          paddingTop: insets.top + 60,
+          paddingTop: spacing.md,
           paddingHorizontal: spacing.md,
           paddingBottom: spacing.xl,
           gap: spacing.md,
@@ -341,16 +366,28 @@ export default function ChatModalScreen() {
 
         {loading ? (
           <View style={styles.centerBlock}>
-            <ActivityIndicator color={colors.textMuted} />
+            <DissolveOrb state="thinking" size={116} dots={80} />
+            <DotMatrixLoader size={28} grid={5} />
           </View>
         ) : messages.length === 0 ? (
-          <View style={{ gap: spacing.xl, marginTop: 8 }}>
-            <View style={styles.hero}>
-              <BrandMark size={44} />
-              <View style={styles.heroText}>
-                <Text style={[typography.title2, { color: colors.text }]}>EduPi AI 协作</Text>
-                <Text style={[typography.footnote, { color: colors.textMuted }]}>
-                  桌面端在线时直接调用你的本地工具与完整模型；离线时自动排队接管。
+          <View style={{ gap: spacing.xl, marginTop: 4 }}>
+            <View style={styles.heroCentered}>
+              <DissolveOrb
+                state={runtime.desktop_online ? 'idle' : 'searching'}
+                size={128}
+                dots={84}
+                interactive
+              />
+              <View style={styles.heroTextCentered}>
+                <Text style={[typography.title2, { color: colors.text, textAlign: 'center' }]}>
+                  EduPi AI 协作
+                </Text>
+                <Text
+                  style={[
+                    typography.footnote,
+                    { color: colors.textMuted, textAlign: 'center', maxWidth: 280 },
+                  ]}>
+                  桌面端在线时直接调用本机工具与完整模型；离线时自动排队接管。
                 </Text>
               </View>
             </View>
@@ -409,22 +446,22 @@ export default function ChatModalScreen() {
                       size={13}
                       color={isPending ? colors.accent : colors.textMuted}
                     />
-                    <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                    <Text
+                      style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
                       {msg.runner_kind === 'desktop'
                         ? 'EduPi · 桌面端'
                         : msg.runner_kind === 'cloud'
                           ? 'EduPi · 云端'
                           : 'EduPi AI'}
                     </Text>
-                    {msg.tool_name ? (
-                      <Pill label={`调用 ${msg.tool_name}`} tone="accent" />
-                    ) : null}
+                    {msg.tool_name ? <Pill label={`调用 ${msg.tool_name}`} tone="accent" /> : null}
                     <View style={{ flex: 1 }} />
                     {isPending ? (
                       <Pressable
                         accessibilityRole="button"
                         onPress={() => void handleCancel(msg.message_id)}>
-                        <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                        <Text
+                          style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
                           停止
                         </Text>
                       </Pressable>
@@ -437,8 +474,8 @@ export default function ChatModalScreen() {
                     </Text>
                   ) : msg.status === 'queued' ? (
                     <View style={styles.inlineStatus}>
-                      <ActivityIndicator size="small" color={colors.accent} />
-                      <Text style={[typography.footnote, { color: colors.textMuted }]}>
+                      <DotMatrixLoader size={24} grid={5} />
+                      <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
                         {runtime.desktop_online
                           ? '已送达桌面端，等待开始生成…'
                           : '已入云端队列，桌面端上线后自动继续执行…'}
@@ -446,13 +483,15 @@ export default function ChatModalScreen() {
                     </View>
                   ) : msg.status === 'streaming' ? (
                     <View style={styles.inlineStatus}>
-                      <ActivityIndicator size="small" color={colors.accent} />
-                      <Text style={[typography.footnote, { color: colors.textMuted }]}>
+                      <DotMatrixLoader size={24} grid={5} />
+                      <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
                         正在思考与整理教学上下文…
                       </Text>
                     </View>
                   ) : msg.status === 'cancelled' ? (
-                    <Text style={[typography.footnote, { color: colors.textDim }]}>已取消本次生成。</Text>
+                    <Text style={[typography.footnote, { color: colors.textDim }]}>
+                      已取消本次生成。
+                    </Text>
                   ) : msg.status === 'error' ? (
                     <Text style={[typography.footnote, { color: colors.danger }]}>
                       {msg.error_message || '执行遇到问题，请重试。'}
@@ -474,33 +513,37 @@ export default function ChatModalScreen() {
             paddingBottom: Math.max(insets.bottom, 12),
           },
         ]}>
-        <View
-          style={[
-            styles.composerBox,
-            {
-              backgroundColor: colors.surfaceSoft,
-              borderRadius: radii.md,
-            },
-          ]}>
-          <TextInput
-            value={draft}
-            onChangeText={setDraft}
-            placeholder={
-              linkedTaskTitle ? `围绕「${linkedTaskTitle}」继续提问…` : '问 EduPi 任何教学或班级问题…'
-            }
-            placeholderTextColor={colors.textDim}
-            multiline
-            style={[typography.body, styles.input, { color: colors.text }]}
-          />
-          <IconButton
-            icon="arrow.up"
-            accessibilityLabel="发送"
-            variant={draft.trim() ? 'accent' : 'ghost'}
-            size={32}
-            disabled={!draft.trim() || sending}
-            onPress={() => void handleSend()}
-          />
-        </View>
+        <BorderBeamCard radius={14} active={draft.trim().length > 0 || sending}>
+          <View
+            style={[
+              styles.composerBox,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderRadius: 14,
+              },
+            ]}>
+            <TextInput
+              value={draft}
+              onChangeText={setDraft}
+              placeholder={
+                linkedTaskTitle
+                  ? `围绕「${linkedTaskTitle}」继续提问…`
+                  : '问 EduPi 任何教学或班级问题…'
+              }
+              placeholderTextColor={colors.textDim}
+              multiline
+              style={[typography.body, styles.input, { color: colors.text }]}
+            />
+            <IconButton
+              icon="arrow.up"
+              accessibilityLabel="发送"
+              variant={draft.trim() ? 'accent' : 'ghost'}
+              size={32}
+              disabled={!draft.trim() || sending}
+              onPress={() => void handleSend()}
+            />
+          </View>
+        </BorderBeamCard>
       </View>
 
       <Sheet visible={historyOpen} title="历史对话" onClose={() => setHistoryOpen(false)}>
@@ -525,9 +568,7 @@ export default function ChatModalScreen() {
                   subtitleLines={1}
                   icon={s.linked_task_id ? 'link' : 'bubble.left'}
                   trailing={
-                    s.session_id === activeSessionId ? (
-                      <Pill label="当前" tone="accent" />
-                    ) : undefined
+                    s.session_id === activeSessionId ? <Pill label="当前" tone="accent" /> : undefined
                   }
                   onPress={() => {
                     setHistoryOpen(false);
@@ -549,6 +590,21 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  headerTitle: {
+    position: 'absolute',
+    left: 84,
+    right: 84,
+    bottom: 13,
+    textAlign: 'center',
+  },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -560,16 +616,17 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   centerBlock: {
-    paddingVertical: 48,
+    paddingVertical: 56,
     alignItems: 'center',
+    gap: 12,
   },
-  hero: {
-    flexDirection: 'row',
+  heroCentered: {
     alignItems: 'center',
-    gap: 14,
+    gap: 10,
+    paddingVertical: 6,
   },
-  heroText: {
-    flex: 1,
+  heroTextCentered: {
+    alignItems: 'center',
     gap: 4,
   },
   userRow: {
@@ -594,7 +651,7 @@ const styles = StyleSheet.create({
   inlineStatus: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     paddingVertical: 2,
   },
   composerWrap: {
