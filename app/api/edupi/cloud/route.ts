@@ -3,6 +3,7 @@ import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-fo
 import { isDesktopApiRequestAllowed } from "@/lib/desktop-api-auth";
 import { EduPiCloudError, createEduPiCloudClient } from "@/lib/edupi-cloud-client";
 import type { EduPiCloudState } from "@/lib/edupi-cloud-store";
+import { startMobileChatRelay, stopMobileChatRelay } from "@/lib/edupi-mobile-chat-relay";
 import { hasJsonContentType } from "@/lib/request-security";
 
 export const runtime = "nodejs";
@@ -107,6 +108,13 @@ export async function GET(request: Request) {
       catch (error) { failure = error; }
       state = await client.state();
       if (state.generation !== generation) workspaces = [];
+    }
+    if (process.env.EDUPI_DISABLE_MOBILE_CHAT_RELAY !== "1") {
+      if (state.mode === "cloud" && publicSession(state.session).state === "signed_in" && state.workspaceId) {
+        startMobileChatRelay();
+      } else {
+        stopMobileChatRelay();
+      }
     }
     return NextResponse.json({
       ...publicState(client, state, failure),
