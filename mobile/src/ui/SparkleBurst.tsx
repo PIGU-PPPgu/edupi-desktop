@@ -9,29 +9,28 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-interface ParticleSpec {
+interface PixelSparkSpec {
   angle: number;
   distance: number;
   size: number;
   color: string;
-  shape: 'dot' | 'pill' | 'diamond';
   delay: number;
 }
 
-const PARTICLES: readonly ParticleSpec[] = [
-  { angle: -155, distance: 56, size: 9, color: '#FFB020', shape: 'diamond', delay: 0 },
-  { angle: -120, distance: 66, size: 7, color: '#FF6B9E', shape: 'dot', delay: 20 },
-  { angle: -85, distance: 70, size: 10, color: '#4B7BFF', shape: 'pill', delay: 10 },
-  { angle: -48, distance: 64, size: 8, color: '#22C58B', shape: 'diamond', delay: 25 },
-  { angle: -18, distance: 56, size: 7, color: '#FF785A', shape: 'dot', delay: 15 },
-  { angle: 16, distance: 52, size: 9, color: '#8C5CFF', shape: 'pill', delay: 30 },
-  { angle: 150, distance: 54, size: 8, color: '#FFD24C', shape: 'dot', delay: 20 },
-  { angle: 192, distance: 60, size: 9, color: '#FF785A', shape: 'diamond', delay: 5 },
-  { angle: -140, distance: 42, size: 6, color: '#22C58B', shape: 'dot', delay: 35 },
-  { angle: -65, distance: 46, size: 7, color: '#FF6B9E', shape: 'diamond', delay: 40 },
+const PIXEL_SPARKS: readonly PixelSparkSpec[] = [
+  { angle: -158, distance: 56, size: 7, color: '#F2C14E', delay: 0 },
+  { angle: -124, distance: 66, size: 5, color: '#2DD4BF', delay: 20 },
+  { angle: -88, distance: 70, size: 8, color: '#FFD970', delay: 10 },
+  { angle: -50, distance: 64, size: 6, color: '#2DD4BF', delay: 25 },
+  { angle: -16, distance: 56, size: 6, color: '#F59E42', delay: 15 },
+  { angle: 18, distance: 52, size: 5, color: '#F2C14E', delay: 30 },
+  { angle: 155, distance: 54, size: 6, color: '#5EEAD4', delay: 20 },
+  { angle: 196, distance: 60, size: 7, color: '#F59E42', delay: 5 },
+  { angle: -138, distance: 42, size: 4, color: '#FFF3CF', delay: 35 },
+  { angle: -66, distance: 46, size: 5, color: '#F2C14E', delay: 40 },
 ];
 
-function BurstParticle({ spec, burstKey }: { spec: ParticleSpec; burstKey: number }) {
+function PixelSpark({ spec, burstKey }: { spec: PixelSparkSpec; burstKey: number }) {
   const progress = useSharedValue(0);
   const opacity = useSharedValue(0);
 
@@ -42,15 +41,15 @@ function BurstParticle({ spec, burstKey }: { spec: ParticleSpec; burstKey: numbe
     progress.set(
       withDelay(
         spec.delay,
-        withTiming(1, { duration: 640, easing: Easing.out(Easing.cubic) }),
+        withTiming(1, { duration: 600, easing: Easing.out(Easing.cubic) }),
       ),
     );
     opacity.set(
       withDelay(
         spec.delay,
         withSequence(
-          withTiming(1, { duration: 90 }),
-          withDelay(240, withTiming(0, { duration: 310 })),
+          withTiming(1, { duration: 80 }),
+          withDelay(230, withTiming(0, { duration: 290 })),
         ),
       ),
     );
@@ -62,33 +61,29 @@ function BurstParticle({ spec, burstKey }: { spec: ParticleSpec; burstKey: numbe
 
   const animatedStyle = useAnimatedStyle(() => {
     const t = progress.value;
-    const gravity = t * t * 24;
-    const scale = t < 0.35 ? 0.4 + (t / 0.35) * 0.85 : 1.25 - ((t - 0.35) / 0.65) * 0.75;
+    const gravity = t * t * 20;
+    const scale = t < 0.35 ? 0.5 + (t / 0.35) * 0.75 : 1.25 - ((t - 0.35) / 0.65) * 0.75;
     return {
       opacity: opacity.value,
       transform: [
         { translateX: dx * t },
         { translateY: dy * t + gravity },
-        { rotate: `${t * 140 + (spec.shape === 'diamond' ? 45 : 0)}deg` },
+        { rotate: `${t * 90}deg` },
         { scale },
       ],
     };
   });
 
-  const shapeStyle =
-    spec.shape === 'pill'
-      ? { width: spec.size * 1.45, height: spec.size * 0.65, borderRadius: spec.size }
-      : spec.shape === 'diamond'
-        ? { width: spec.size, height: spec.size, borderRadius: 2.5 }
-        : { width: spec.size, height: spec.size, borderRadius: spec.size / 2 };
-
   return (
     <Animated.View
       pointerEvents="none"
       style={[
-        styles.particle,
-        shapeStyle,
-        { backgroundColor: spec.color },
+        styles.pixel,
+        {
+          width: spec.size,
+          height: spec.size,
+          backgroundColor: spec.color,
+        },
         animatedStyle,
       ]}
     />
@@ -96,15 +91,15 @@ function BurstParticle({ spec, burstKey }: { spec: ParticleSpec; burstKey: numbe
 }
 
 interface SparkleBurstProps {
-  /** Increment this number to trigger a fresh celebration burst. */
+  /** Increment this number to trigger a gilded pixel sparkle burst. */
   burstKey: number;
 }
 
 export function SparkleBurst({ burstKey }: SparkleBurstProps) {
   return (
     <View pointerEvents="none" style={styles.host}>
-      {PARTICLES.map((spec, idx) => (
-        <BurstParticle key={idx} spec={spec} burstKey={burstKey} />
+      {PIXEL_SPARKS.map((spec, idx) => (
+        <PixelSpark key={idx} spec={spec} burstKey={burstKey} />
       ))}
     </View>
   );
@@ -121,7 +116,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'visible',
   },
-  particle: {
+  pixel: {
     position: 'absolute',
+    borderRadius: 1,
   },
 });

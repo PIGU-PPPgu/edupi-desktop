@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Path } from 'react-native-svg';
+import Svg, { Rect } from 'react-native-svg';
 
 import { useDashboardData, useStudentEventsQuery } from '@/state/queries';
 import { useTheme } from '@/theme';
@@ -12,6 +12,7 @@ import {
   Avatar,
   Card,
   EmptyState,
+  GildedShimmer,
   Pill,
   type PillTone,
   SegmentedControl,
@@ -21,13 +22,13 @@ import {
 import { formatShortDate } from '@/utils/date';
 
 type DossierTab = 'events' | 'trajectory' | 'parent';
-const TRAIT_TONES: readonly PillTone[] = ['sky', 'mint', 'berry', 'peach', 'honey', 'sakura'];
+const TRAIT_TONES: readonly PillTone[] = ['honey', 'mint', 'peach', 'berry', 'sakura'];
 
 export default function StudentDossierScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const navigation = useNavigation();
   const studentId = typeof id === 'string' ? decodeURIComponent(id) : '';
-  const { colors, isDark, radii, spacing, typography } = useTheme();
+  const { colors, fonts, isDark, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
 
   const { query: dashboardQuery, students } = useDashboardData();
@@ -96,42 +97,41 @@ export default function StudentDossierScreen() {
       }}>
       {student ? (
         <>
-          {/* Collectible Storybook Hero Card with Interactive Boopable Kawaii Avatar */}
+          {/* Hermes Gilded Dossier Hero Card */}
           <Animated.View
-            entering={FadeInDown.springify().damping(16).stiffness(210)}
+            entering={FadeInDown.springify().damping(18).stiffness(220)}
             style={[
               styles.heroCard,
               {
                 backgroundColor: colors.surface,
-                borderRadius: radii.xl,
-                borderColor: colors.candy.berry.border,
-                borderBottomColor: colors.candy.berry.lip,
-                shadowColor: colors.shadowColor,
+                borderRadius: radii.lg,
+                borderColor: colors.borderStrong,
               },
             ]}>
             <LinearGradient
               colors={
                 isDark
-                  ? ['#2B2654', '#211F3B']
-                  : ['#F2ECFF', '#FFF5E8']
+                  ? ['#192136', '#171928', '#251E16']
+                  : ['#FDFBF5', '#F8F0DF', '#EFE3C9']
               }
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 1 }}
               style={StyleSheet.absoluteFill}
             />
-            {/* Decorative floating sparkles */}
+            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+              <View style={[styles.corner, styles.cornerTL, { borderColor: colors.borderStrong }]} />
+              <View style={[styles.corner, styles.cornerTR, { borderColor: colors.borderStrong }]} />
+              <View style={[styles.corner, styles.cornerBL, { borderColor: colors.borderStrong }]} />
+              <View style={[styles.corner, styles.cornerBR, { borderColor: colors.borderStrong }]} />
+            </View>
+            <GildedShimmer intervalMs={5200} />
+
+            {/* Subtle pixel cross stars */}
             <View pointerEvents="none" style={styles.heroSparkles}>
-              <Svg width={90} height={60} viewBox="0 0 90 60">
-                <Path
-                  d="M68 10 L70.4 16.6 L77 19 L70.4 21.4 L68 28 L65.6 21.4 L59 19 L65.6 16.6 Z"
-                  fill={isDark ? '#FFE48F' : '#FFC845'}
-                  opacity={0.75}
-                />
-                <Path
-                  d="M42 32 L43.4 35.6 L47 37 L43.4 38.4 L42 42 L40.6 38.4 L37 37 L40.6 35.6 Z"
-                  fill={isDark ? '#FFA6C5' : '#FF7DA8'}
-                  opacity={0.65}
-                />
+              <Svg width={70} height={50} viewBox="0 0 70 50">
+                <Rect x="50" y="10" width="3" height="9" fill={colors.accent} opacity={0.7} />
+                <Rect x="47" y="13" width="9" height="3" fill={colors.accent} opacity={0.7} />
+                <Rect x="34" y="28" width="4" height="4" fill={colors.teal} opacity={0.75} />
               </Svg>
             </View>
 
@@ -139,14 +139,14 @@ export default function StudentDossierScreen() {
               <Avatar
                 name={student.name}
                 seed={student.student_id}
-                size={72}
+                size={68}
                 interactive
               />
               <View style={styles.heroInfo}>
                 <Text style={[typography.title1, { color: colors.text }]}>{student.name}</Text>
                 <View style={styles.metaRow}>
-                  <Pill label={student.class_name?.trim() || '未分班'} tone="sky" size="md" />
-                  <Pill label={`档案 v${student.revision}`} tone="berry" size="md" />
+                  <Pill label={student.class_name?.trim() || '未分班'} tone="honey" size="md" />
+                  <Pill label={`档案 v${student.revision}`} tone="mint" size="md" />
                 </View>
               </View>
             </View>
@@ -199,7 +199,7 @@ export default function StudentDossierScreen() {
               <View style={{ gap: spacing.sm }}>
                 {events.map((ev, index) => {
                   const kindLabel = ev.kind === 'interaction' ? '互动观察' : '学情记录';
-                  const kindTone = ev.kind === 'interaction' ? 'peach' : 'sky';
+                  const kindTone = ev.kind === 'interaction' ? 'peach' : 'mint';
                   const topic = ev.canonical_topic || ev.topic;
                   return (
                     <Card
@@ -207,23 +207,27 @@ export default function StudentDossierScreen() {
                       padding="md"
                       enteringDelay={index * 45}
                       accentStripeColor={
-                        ev.kind === 'interaction' ? colors.coral : colors.accent
+                        ev.kind === 'interaction' ? colors.warning : colors.teal
                       }>
                       <View style={{ gap: spacing.xs }}>
                         <View style={styles.eventHeader}>
                           <Pill label={kindLabel} tone={kindTone} dot />
-                          {topic ? <Pill label={topic} tone="berry" /> : null}
+                          {topic ? <Pill label={topic} tone="honey" /> : null}
                           <View style={{ flex: 1 }} />
-                          <Text style={[typography.caption1, { color: colors.textDim }]}>
+                          <Text
+                            style={[
+                              typography.caption1,
+                              { color: colors.textDim, fontFamily: fonts.mono },
+                            ]}>
                             {ev.observed_on ? formatShortDate(ev.observed_on) : ''}
                           </Text>
                         </View>
                         <Text style={[typography.body, { color: colors.text }]}>{ev.summary}</Text>
                         <View style={styles.eventFooter}>
                           <SymbolIcon name="clock" size={12} color={colors.textDim} />
-                          <Text style={[typography.caption1, { color: colors.textDim }]}>
-                            修订 v{ev.revision}
-                            {ev.history_count > 0 ? ` · ${ev.history_count} 次历史` : ''}
+                          <Text style={[typography.caption1, { color: colors.textDim, fontFamily: fonts.mono }]}>
+                            v{ev.revision}
+                            {ev.history_count > 0 ? ` · ${ev.history_count} 次修订` : ''}
                           </Text>
                         </View>
                       </View>
@@ -244,13 +248,17 @@ export default function StudentDossierScreen() {
                     key={`${item.date || 't'}-${idx}`}
                     padding="md"
                     enteringDelay={idx * 45}
-                    accentStripeColor={colors.mint}>
+                    accentStripeColor={colors.accent}>
                     <View style={{ gap: 6 }}>
                       <View style={styles.eventHeader}>
-                        <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+                        <Text
+                          style={[
+                            typography.caption1,
+                            { color: colors.accent, fontFamily: fonts.mono, fontWeight: '700' },
+                          ]}>
                           {item.date ? formatShortDate(item.date) : '记录'}
                         </Text>
-                        {item.event ? <Pill label={item.event} tone="sky" /> : null}
+                        {item.event ? <Pill label={item.event} tone="honey" /> : null}
                         <View style={{ flex: 1 }} />
                         {typeof item.score === 'number' ? (
                           <Pill label={`${item.score} 分`} tone="mint" />
@@ -276,10 +284,10 @@ export default function StudentDossierScreen() {
                     key={`${item.date || 'p'}-${idx}`}
                     padding="md"
                     enteringDelay={idx * 45}
-                    accentStripeColor={colors.sakura}>
+                    accentStripeColor={colors.berry}>
                     <View style={{ gap: 6 }}>
                       {item.date ? (
-                        <Text style={[typography.caption1, { color: colors.textDim }]}>
+                        <Text style={[typography.caption1, { color: colors.textDim, fontFamily: fonts.mono }]}>
                           {formatShortDate(item.date)}
                         </Text>
                       ) : null}
@@ -307,17 +315,46 @@ export default function StudentDossierScreen() {
 const styles = StyleSheet.create({
   heroCard: {
     padding: 20,
-    borderWidth: 1.5,
-    borderBottomWidth: 4,
+    borderWidth: 1.2,
     overflow: 'hidden',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.08,
-    shadowRadius: 18,
+  },
+  corner: {
+    position: 'absolute',
+    width: 11,
+    height: 11,
+  },
+  cornerTL: {
+    top: 8,
+    left: 8,
+    borderTopWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderTopLeftRadius: 3,
+  },
+  cornerTR: {
+    top: 8,
+    right: 8,
+    borderTopWidth: 1.5,
+    borderRightWidth: 1.5,
+    borderTopRightRadius: 3,
+  },
+  cornerBL: {
+    bottom: 8,
+    left: 8,
+    borderBottomWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderBottomLeftRadius: 3,
+  },
+  cornerBR: {
+    bottom: 8,
+    right: 8,
+    borderBottomWidth: 1.5,
+    borderRightWidth: 1.5,
+    borderBottomRightRadius: 3,
   },
   heroSparkles: {
     position: 'absolute',
-    top: 8,
-    right: 8,
+    top: 10,
+    right: 10,
   },
   heroHeader: {
     flexDirection: 'row',

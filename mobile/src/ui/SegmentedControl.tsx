@@ -45,7 +45,7 @@ export function SegmentedControl<T extends string>({
     0,
     options.findIndex((option) => option.value === value),
   );
-  const trackPadding = 4;
+  const trackPadding = 3;
   const innerWidth = Math.max(0, width - trackPadding * 2);
   const thumbWidth = options.length > 0 ? innerWidth / options.length : 0;
 
@@ -55,19 +55,19 @@ export function SegmentedControl<T extends string>({
 
   useEffect(() => {
     animatedThumbWidth.set(thumbWidth);
-    translateX.set(withSpring(selectedIndex * thumbWidth, motion.springBouncy));
+    translateX.set(withSpring(selectedIndex * thumbWidth, motion.springSnappy));
     if (thumbWidth > 0) {
       stretchX.set(
         withSequence(
-          withTiming(1.09, { duration: 95 }),
+          withTiming(1.06, { duration: 85 }),
           withSpring(1, motion.springJelly),
         ),
       );
     }
   }, [
     animatedThumbWidth,
-    motion.springBouncy,
     motion.springJelly,
+    motion.springSnappy,
     selectedIndex,
     stretchX,
     thumbWidth,
@@ -92,7 +92,7 @@ export function SegmentedControl<T extends string>({
       style={[
         styles.track,
         {
-          backgroundColor: colors.surfaceSoft,
+          backgroundColor: isDark ? '#111420' : colors.surfaceSoft,
           borderRadius: radii.pill,
           padding: trackPadding,
           borderColor: colors.border,
@@ -104,14 +104,9 @@ export function SegmentedControl<T extends string>({
           style={[
             styles.thumb,
             {
-              backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
+              backgroundColor: isDark ? 'rgba(242, 193, 78, 0.16)' : colors.surface,
               borderRadius: radii.pill,
               borderColor: isDark ? colors.borderStrong : colors.border,
-              borderBottomColor: isDark ? colors.cardLip : colors.cardLip,
-              shadowColor: colors.shadowColor,
-              shadowOpacity: isDark ? 0.35 : 0.08,
-              shadowRadius: 6,
-              shadowOffset: { width: 0, height: 2 },
             },
             thumbStyle,
           ]}
@@ -136,8 +131,8 @@ export function SegmentedControl<T extends string>({
               style={[
                 typography.footnote,
                 {
-                  color: active ? colors.text : colors.textMuted,
-                  fontWeight: active ? '700' : '600',
+                  color: active ? (isDark ? colors.accent : colors.text) : colors.textMuted,
+                  fontWeight: active ? '700' : '500',
                 },
               ]}>
               {option.label}
@@ -155,20 +150,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     position: 'relative',
-    minHeight: 42,
-    borderWidth: 1.5,
+    minHeight: 38,
+    borderWidth: 1.2,
   },
   thumb: {
     position: 'absolute',
     top: 3,
     bottom: 3,
-    left: 4,
+    left: 3,
     borderWidth: 1,
-    borderBottomWidth: 2.5,
   },
   segment: {
     flex: 1,
-    minHeight: 34,
+    minHeight: 30,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 10,

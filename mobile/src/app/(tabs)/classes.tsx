@@ -36,7 +36,7 @@ import {
   useLargeTitleScroll,
 } from '@/ui';
 
-const TRAIT_TONES: readonly PillTone[] = ['sky', 'mint', 'berry', 'peach', 'honey', 'sakura'];
+const TRAIT_TONES: readonly PillTone[] = ['honey', 'mint', 'peach', 'berry', 'sakura'];
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
@@ -65,7 +65,7 @@ function BouncyFilterChip({
         onPress();
       }}
       onPressIn={() => {
-        scale.set(withSpring(0.93, motion.springSnappy));
+        scale.set(withSpring(0.94, motion.springSnappy));
       }}
       onPressOut={() => {
         scale.set(withSpring(1, motion.springBouncy));
@@ -74,9 +74,8 @@ function BouncyFilterChip({
         styles.filterChip,
         {
           borderRadius: radii.pill,
-          backgroundColor: active ? colors.accent : colors.surface,
-          borderColor: active ? colors.accent : colors.border,
-          borderBottomColor: active ? colors.accentLip : colors.cardLip,
+          backgroundColor: active ? colors.accentSoft : colors.surface,
+          borderColor: active ? colors.borderStrong : colors.border,
         },
         animatedStyle,
       ]}>
@@ -84,8 +83,8 @@ function BouncyFilterChip({
         style={[
           typography.footnote,
           {
-            color: active ? colors.accentContrast : colors.textMuted,
-            fontWeight: '700',
+            color: active ? colors.accent : colors.textMuted,
+            fontWeight: active ? '700' : '500',
           },
         ]}>
         {label}
@@ -144,7 +143,11 @@ export default function ClassesScreen() {
     <View style={{ gap: spacing.sm, marginBottom: spacing.md }}>
       <LargeTitleHeader
         title="班级"
-        eyebrow={students.length > 0 ? `共 ${students.length} 位同学` : '学生名册'}
+        eyebrow={
+          students.length > 0
+            ? `ROSTER · ${String(students.length).padStart(2, '0')} STUDENTS`
+            : 'STUDENT ROSTER'
+        }
         scrollY={scrollY}
       />
 
@@ -221,7 +224,7 @@ export default function ClassesScreen() {
             <EmptyState
               mood={search ? 'thinking' : 'sleepy'}
               title={search ? '没有找到这位同学' : '工作区暂无学生档案'}
-              message={search ? '换个关键词或班级看看吧。' : '在桌面端导入班级名单后，这里会自动同步。'}
+              message={search ? '换个关键词或班级筛选看看。' : '在桌面端导入班级名单后，这里会自动同步。'}
               actionLabel={search ? '清除搜索' : undefined}
               onAction={search ? () => setSearch('') : undefined}
             />
@@ -241,7 +244,7 @@ export default function ClassesScreen() {
                   router.push(`/student/${encodeURIComponent(item.student_id)}`);
                 }}>
                 <View style={styles.studentRow}>
-                  <Avatar name={item.name} seed={item.student_id} size={50} />
+                  <Avatar name={item.name} seed={item.student_id} size={48} />
                   <View style={styles.studentMain}>
                     <View style={styles.studentTop}>
                       <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
@@ -268,18 +271,12 @@ export default function ClassesScreen() {
                       </View>
                     ) : null}
                   </View>
-                  <View
-                    style={[
-                      styles.chevronBadge,
-                      { backgroundColor: colors.surfaceSoft },
-                    ]}>
-                    <SymbolIcon
-                      name="chevron.right"
-                      size={12}
-                      color={colors.textDim}
-                      weight="bold"
-                    />
-                  </View>
+                  <SymbolIcon
+                    name="chevron.right"
+                    size={12}
+                    color={colors.textDim}
+                    weight="bold"
+                  />
                 </View>
               </Card>
             </View>
@@ -293,9 +290,9 @@ export default function ClassesScreen() {
         right={
           <IconButton
             icon="person.crop.circle"
-            accessibilityLabel="账户与工作区"
+            accessibilityLabel="账户与皮肤"
             variant="surface"
-            size={38}
+            size={36}
             onPress={() => setAccountOpen(true)}
           />
         }
@@ -312,13 +309,12 @@ const styles = StyleSheet.create({
   },
   filterRow: {
     gap: 8,
-    paddingVertical: 3,
+    paddingVertical: 2,
   },
   filterChip: {
-    paddingHorizontal: 15,
-    paddingVertical: 8,
-    borderWidth: 1.5,
-    borderBottomWidth: 3,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderWidth: 1.2,
   },
   studentRow: {
     flexDirection: 'row',
@@ -340,12 +336,5 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
     marginTop: 2,
-  },
-  chevronBadge: {
-    width: 26,
-    height: 26,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

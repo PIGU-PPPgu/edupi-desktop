@@ -44,7 +44,7 @@ export function SectionHeader({
   return (
     <View style={[styles.sectionHeader, style]}>
       <View style={styles.sectionTitleGroup}>
-        <View style={[styles.sectionDot, { backgroundColor: colors.coral }]} />
+        <View style={[styles.sectionDot, { backgroundColor: colors.accent }]} />
         <Text accessibilityRole="header" style={[typography.title3, { color: colors.text }]}>
           {title}
         </Text>
@@ -63,6 +63,7 @@ export function SectionHeader({
               styles.actionChip,
               {
                 backgroundColor: colors.accentSoft,
+                borderColor: colors.accentBorder,
                 borderRadius: radii.pill,
               },
             ]}>
@@ -96,13 +97,12 @@ export function GroupedList({ children, footer, style }: GroupedListProps) {
             backgroundColor: colors.surface,
             borderRadius: radii.lg,
             borderColor: colors.border,
-            borderBottomColor: colors.cardLip,
           },
           !isDark
             ? {
                 shadowColor: colors.shadowColor,
                 shadowOffset: { width: 0, height: 4 },
-                shadowOpacity: 0.05,
+                shadowOpacity: 0.045,
                 shadowRadius: 12,
               }
             : null,
@@ -115,7 +115,8 @@ export function GroupedList({ children, footer, style }: GroupedListProps) {
                   styles.divider,
                   {
                     backgroundColor: colors.separator,
-                    marginLeft: spacing.md + 50,
+                    marginLeft: spacing.md,
+                    marginRight: spacing.md,
                   },
                 ]}
               />
@@ -129,7 +130,7 @@ export function GroupedList({ children, footer, style }: GroupedListProps) {
           style={[
             typography.footnote,
             {
-              color: colors.textMuted,
+              color: colors.textDim,
               paddingHorizontal: spacing.md,
               paddingTop: spacing.xs,
             },
@@ -166,7 +167,6 @@ interface RowProps {
   destructive?: boolean;
   disabled?: boolean;
   onPress?: () => void;
-  /** Optional elastic right-swipe quick action (opens detail / quick action). */
   swipeActionLabel?: string;
   swipeActionIcon?: SFSymbol;
   onSwipeAction?: () => void;
@@ -205,23 +205,23 @@ export function Row({
     opacity: interpolate(swipeX.value, [8, 48], [0, 1], Extrapolation.CLAMP),
     transform: [
       {
-        scale: interpolate(swipeX.value, [8, 62], [0.75, 1.04], Extrapolation.CLAMP),
+        scale: interpolate(swipeX.value, [8, 62], [0.78, 1.04], Extrapolation.CLAMP),
       },
     ],
   }));
 
   const iconColors = {
-    neutral: { bg: colors.surfaceSoft, fg: colors.textMuted, lip: colors.border },
-    accent: { bg: colors.candy.sky.soft, fg: colors.candy.sky.fg, lip: colors.candy.sky.lip },
-    success: { bg: colors.candy.mint.soft, fg: colors.candy.mint.fg, lip: colors.candy.mint.lip },
-    warning: { bg: colors.candy.honey.soft, fg: colors.candy.honey.fg, lip: colors.candy.honey.lip },
-    danger: { bg: colors.dangerSoft, fg: colors.danger, lip: colors.dangerSoft },
-    sky: { bg: colors.candy.sky.soft, fg: colors.candy.sky.fg, lip: colors.candy.sky.lip },
-    peach: { bg: colors.candy.peach.soft, fg: colors.candy.peach.fg, lip: colors.candy.peach.lip },
-    honey: { bg: colors.candy.honey.soft, fg: colors.candy.honey.fg, lip: colors.candy.honey.lip },
-    mint: { bg: colors.candy.mint.soft, fg: colors.candy.mint.fg, lip: colors.candy.mint.lip },
-    berry: { bg: colors.candy.berry.soft, fg: colors.candy.berry.fg, lip: colors.candy.berry.lip },
-    sakura: { bg: colors.candy.sakura.soft, fg: colors.candy.sakura.fg, lip: colors.candy.sakura.lip },
+    neutral: { bg: colors.surfaceSoft, fg: colors.textMuted, border: colors.border },
+    accent: { bg: colors.accentSoft, fg: colors.accent, border: colors.accentBorder },
+    success: { bg: colors.candy.mint.soft, fg: colors.candy.mint.fg, border: colors.candy.mint.border },
+    warning: { bg: colors.candy.peach.soft, fg: colors.candy.peach.fg, border: colors.candy.peach.border },
+    danger: { bg: colors.dangerSoft, fg: colors.danger, border: colors.dangerSoft },
+    sky: { bg: colors.candy.sky.soft, fg: colors.candy.sky.fg, border: colors.candy.sky.border },
+    peach: { bg: colors.candy.peach.soft, fg: colors.candy.peach.fg, border: colors.candy.peach.border },
+    honey: { bg: colors.candy.honey.soft, fg: colors.candy.honey.fg, border: colors.candy.honey.border },
+    mint: { bg: colors.candy.mint.soft, fg: colors.candy.mint.fg, border: colors.candy.mint.border },
+    berry: { bg: colors.candy.berry.soft, fg: colors.candy.berry.fg, border: colors.candy.berry.border },
+    sakura: { bg: colors.candy.sakura.soft, fg: colors.candy.sakura.fg, border: colors.candy.sakura.border },
   }[iconTone];
 
   const inner = (
@@ -233,11 +233,11 @@ export function Row({
             styles.iconSquircle,
             {
               backgroundColor: iconColors.bg,
-              borderColor: iconColors.lip,
+              borderColor: iconColors.border,
               borderRadius: radii.sm,
             },
           ]}>
-          <SymbolIcon name={icon} size={18} color={iconColors.fg} weight="bold" />
+          <SymbolIcon name={icon} size={17} color={iconColors.fg} weight="semibold" />
         </View>
       ) : null}
 
@@ -275,7 +275,7 @@ export function Row({
         ) : null}
         {trailing}
         {chevron ? (
-          <SymbolIcon name="chevron.right" size={13} color={colors.textDim} weight="bold" />
+          <SymbolIcon name="chevron.right" size={12} color={colors.textDim} weight="bold" />
         ) : null}
       </View>
     </View>
@@ -340,11 +340,11 @@ export function Row({
         pointerEvents="none"
         style={[
           styles.swipeUnderlay,
-          { backgroundColor: colors.candy.sky.soft },
+          { backgroundColor: colors.candy.mint.soft },
         ]}>
         <Animated.View style={[styles.swipeBadge, swipeRevealStyle]}>
-          <SymbolIcon name={swipeActionIcon} size={15} color={colors.accent} weight="bold" />
-          <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+          <SymbolIcon name={swipeActionIcon} size={14} color={colors.teal} weight="bold" />
+          <Text style={[typography.caption1, { color: colors.teal, fontWeight: '700' }]}>
             {swipeActionLabel || '查看'}
           </Text>
         </Animated.View>
@@ -368,9 +368,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   sectionDot: {
-    width: 7,
-    height: 16,
-    borderRadius: 4,
+    width: 3.5,
+    height: 15,
+    borderRadius: 2,
   },
   sectionHeaderRight: {
     flexDirection: 'row',
@@ -382,11 +382,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 3,
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingVertical: 4,
+    borderWidth: 1,
   },
   group: {
-    borderWidth: 1.5,
-    borderBottomWidth: 3.5,
+    borderWidth: 1.2,
     overflow: 'hidden',
   },
   divider: {
@@ -396,15 +396,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    minHeight: 58,
+    minHeight: 56,
   },
   iconSquircle: {
-    width: 38,
-    height: 38,
+    width: 36,
+    height: 36,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderBottomWidth: 2.5,
     flexShrink: 0,
   },
   rowCenter: {

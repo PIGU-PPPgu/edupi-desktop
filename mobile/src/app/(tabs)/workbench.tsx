@@ -5,7 +5,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { AccountSheet } from '@/components/AccountSheet';
 import { useDashboardData, useResourcesQuery } from '@/state/queries';
 import { useSession } from '@/state/session';
-import { useTheme } from '@/theme';
+import { type EduPiSkinPreference, useTheme } from '@/theme';
 import {
   Avatar,
   Card,
@@ -18,6 +18,7 @@ import {
   Row,
   Screen,
   SectionHeader,
+  SegmentedControl,
   Sheet,
   SkeletonCard,
   SymbolIcon,
@@ -38,7 +39,7 @@ interface BentoTileSpec {
 }
 
 export default function WorkbenchScreen() {
-  const { colors, spacing, typography } = useTheme();
+  const { colors, fonts, skinPreference, setSkinPreference, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { accountLabel, activeWorkspace, session } = useSession();
   const { query, tasks, reviewTasks, calendar, timetable } = useDashboardData();
@@ -49,6 +50,12 @@ export default function WorkbenchScreen() {
 
   const notifyPlanned = (name: string) => {
     showToast(`${name}将在下一阶段接入`, 'info');
+  };
+
+  const handleSkinChange = (next: EduPiSkinPreference) => {
+    setSkinPreference(next);
+    const label = next === 'obsidian' ? '曜石黑金' : next === 'parchment' ? '羊皮古纸' : '跟随系统';
+    showToast(`皮肤已切换：${label}`, 'info');
   };
 
   const featuredTiles: BentoTileSpec[] = [
@@ -66,14 +73,14 @@ export default function WorkbenchScreen() {
       title: '校历课表',
       subtitle: '学期与周课表',
       icon: 'calendar',
-      tone: 'sky',
+      tone: 'honey',
       count: calendar.length + timetable.length,
       onPress: () => notifyPlanned('校历与课表管理'),
     },
     {
       id: 'memories',
       title: '教育记忆',
-      subtitle: '教学偏好沉淀',
+      subtitle: '长期教学上下文',
       icon: 'brain.head.profile',
       tone: 'mint',
       badge: '可浏览',
@@ -112,7 +119,7 @@ export default function WorkbenchScreen() {
   return (
     <Screen
       title="工作台"
-      eyebrow="教学百宝箱"
+      eyebrow="MODULES · WORKBENCH"
       refreshing={query.isRefetching}
       onRefresh={() => {
         void query.refetch();
@@ -120,15 +127,15 @@ export default function WorkbenchScreen() {
       headerRight={
         <IconButton
           icon="person.crop.circle"
-          accessibilityLabel="账户与工作区"
+          accessibilityLabel="账户与皮肤"
           variant="surface"
-          size={38}
+          size={36}
           onPress={() => setAccountOpen(true)}
         />
       }>
-      {/* Colorful 2-Column Tactile Bento Grid */}
+      {/* 2-Column Hermes Framed Bento Modules */}
       <View style={{ gap: spacing.sm }}>
-        <SectionHeader title="常用工具" />
+        <SectionHeader title="核心模块" />
         <View style={styles.bentoGrid}>
           {featuredTiles.map((tile, index) => {
             const palette = colors.candy[tile.tone];
@@ -137,28 +144,29 @@ export default function WorkbenchScreen() {
                 <Card
                   tone={tile.tone}
                   padding="md"
-                  enteringDelay={40 + index * 45}
+                  enteringDelay={35 + index * 40}
                   onPress={tile.onPress}
                   style={styles.bentoCard}>
                   <View style={styles.bentoTopRow}>
-                    <View style={[styles.bentoIcon, { backgroundColor: palette.bg }]}>
-                      <SymbolIcon name={tile.icon} size={19} color="#FFFFFF" weight="bold" />
+                    <View
+                      style={[
+                        styles.bentoIcon,
+                        { backgroundColor: palette.soft, borderColor: palette.border },
+                      ]}>
+                      <SymbolIcon name={tile.icon} size={18} color={palette.fg} weight="semibold" />
                     </View>
                     {typeof tile.count === 'number' ? (
-                      <View
-                        style={[
-                          styles.countBubble,
-                          {
-                            backgroundColor: colors.surface,
-                            borderColor: palette.border,
-                          },
-                        ]}>
-                        <RollingNumber
-                          value={tile.count}
-                          lineHeight={20}
-                          style={{ ...typography.footnote, color: palette.fg, fontWeight: '800' }}
-                        />
-                      </View>
+                      <RollingNumber
+                        value={tile.count}
+                        padDigits={2}
+                        lineHeight={26}
+                        style={{
+                          fontFamily: fonts.mono,
+                          fontSize: 22,
+                          fontWeight: '700',
+                          color: palette.fg,
+                        }}
+                      />
                     ) : tile.badge ? (
                       <Pill label={tile.badge} tone={tile.tone} />
                     ) : null}
@@ -166,7 +174,7 @@ export default function WorkbenchScreen() {
 
                   <View style={{ marginTop: 14, gap: 2 }}>
                     <Text style={[typography.headline, { color: colors.text }]}>{tile.title}</Text>
-                    <Text numberOfLines={1} style={[typography.caption1, { color: palette.fg }]}>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                       {tile.subtitle}
                     </Text>
                   </View>
@@ -177,6 +185,22 @@ export default function WorkbenchScreen() {
         </View>
       </View>
 
+      {/* Hermes Built-in Skin Switcher */}
+      <View style={{ gap: spacing.sm }}>
+        <SectionHeader title="皮肤引擎 · /skin" />
+        <Card padding="md">
+          <SegmentedControl<EduPiSkinPreference>
+            value={skinPreference}
+            onChange={handleSkinChange}
+            options={[
+              { value: 'obsidian', label: '曜石黑金' },
+              { value: 'parchment', label: '羊皮古纸' },
+              { value: 'system', label: '跟随系统' },
+            ]}
+          />
+        </Card>
+      </View>
+
       {/* Secondary Modules */}
       <View style={{ gap: spacing.sm }}>
         <SectionHeader title="成长与洞察" />
@@ -185,7 +209,7 @@ export default function WorkbenchScreen() {
             title="洞察分析"
             subtitle="班级共性趋势与学情"
             icon="chart.bar.xaxis"
-            iconTone="sky"
+            iconTone="mint"
             trailing={<Pill label="即将推出" tone="neutral" />}
             onPress={() => notifyPlanned('洞察分析')}
           />
@@ -193,7 +217,7 @@ export default function WorkbenchScreen() {
             title="成长档案"
             subtitle="学生阶段成长对比"
             icon="sparkles"
-            iconTone="sakura"
+            iconTone="honey"
             trailing={<Pill label="即将推出" tone="neutral" />}
             onPress={() => notifyPlanned('成长档案')}
           />
@@ -201,7 +225,7 @@ export default function WorkbenchScreen() {
             title="提醒中心"
             subtitle="事项到期与通知续聊"
             icon="bell.fill"
-            iconTone="honey"
+            iconTone="peach"
             trailing={<Pill label="即将推出" tone="neutral" />}
             onPress={() => notifyPlanned('提醒中心')}
           />
@@ -210,21 +234,23 @@ export default function WorkbenchScreen() {
 
       {/* Teacher Account Card */}
       <View style={{ gap: spacing.sm }}>
-        <SectionHeader title="我的空间" />
+        <SectionHeader title="账户与工作区" />
         <Card padding="md" onPress={() => setAccountOpen(true)}>
           <View style={styles.accountRow}>
-            <Avatar name={accountLabel || '老师'} seed={session?.user.id} size={48} />
+            <Avatar name={accountLabel || '老师'} seed={session?.user.id} size={46} />
             <View style={{ flex: 1, gap: 3 }}>
               <Text style={[typography.headline, { color: colors.text }]}>
                 {accountLabel || '账户设置'}
               </Text>
-              <Text numberOfLines={1} style={[typography.footnote, { color: colors.textMuted }]}>
+              <Text
+                numberOfLines={1}
+                style={[typography.footnote, { color: colors.textMuted, fontFamily: fonts.mono }]}>
                 {activeWorkspace
-                  ? `当前工作区 · ${activeWorkspace.id.slice(0, 8).toUpperCase()}`
+                  ? `WS · ${activeWorkspace.id.slice(0, 8).toUpperCase()}`
                   : '未选择工作区'}
               </Text>
             </View>
-            <Pill label="切换" tone="sky" />
+            <Pill label="管理" tone="honey" />
           </View>
         </Card>
       </View>
@@ -292,7 +318,7 @@ const styles = StyleSheet.create({
     padding: 5,
   },
   bentoCard: {
-    minHeight: 118,
+    minHeight: 112,
     justifyContent: 'space-between',
   },
   bentoTopRow: {
@@ -302,18 +328,10 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   bentoIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  countBubble: {
-    minWidth: 32,
-    height: 28,
-    borderRadius: 14,
-    paddingHorizontal: 9,
-    borderWidth: 1.5,
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },

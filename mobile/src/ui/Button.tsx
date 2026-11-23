@@ -17,6 +17,7 @@ import Animated, {
 
 import { useTheme } from '@/theme';
 
+import { GildedShimmer } from './GildedShimmer';
 import { triggerLightHaptic, triggerMediumHaptic } from './haptics';
 import { SymbolIcon } from './SymbolIcon';
 
@@ -61,12 +62,12 @@ export function Button({
   const pressed = useSharedValue(0);
 
   const isPlain = variant === 'plain';
-  const lipHeight = isPlain ? 0 : size === 'sm' ? 3 : 4;
+  const lipHeight = isPlain ? 0 : size === 'sm' ? 2.5 : 3.5;
 
   const faceStyle = useAnimatedStyle(() => ({
     transform: [
       { translateY: pressed.value * lipHeight },
-      { scale: 1 - pressed.value * 0.018 },
+      { scale: 1 - pressed.value * 0.015 },
     ],
   }));
 
@@ -77,57 +78,57 @@ export function Button({
       bg: colors.actionBg,
       lip: colors.actionLip,
       fg: colors.actionContrast,
-      border: 'transparent',
-      sheen: true,
+      border: isDark ? 'rgba(255, 232, 163, 0.35)' : 'rgba(184, 129, 30, 0.45)',
+      shimmer: true,
     },
     accent: {
       bg: colors.accent,
       lip: colors.accentLip,
       fg: colors.accentContrast,
-      border: 'transparent',
-      sheen: true,
+      border: 'rgba(255, 232, 163, 0.32)',
+      shimmer: true,
     },
     coral: {
-      bg: colors.candy.peach.bg,
-      lip: isDark ? '#A64632' : '#D95436',
-      fg: '#FFFFFF',
+      bg: colors.warning,
+      lip: colors.warningLip,
+      fg: '#15120A',
       border: 'transparent',
-      sheen: true,
+      shimmer: false,
     },
     mint: {
-      bg: colors.candy.mint.bg,
+      bg: colors.teal,
       lip: colors.successLip,
-      fg: '#FFFFFF',
+      fg: '#0B1716',
       border: 'transparent',
-      sheen: true,
+      shimmer: false,
     },
     berry: {
-      bg: colors.candy.berry.bg,
-      lip: isDark ? '#5C38BD' : '#6A3CE0',
+      bg: colors.berry,
+      lip: isDark ? '#5C44AD' : '#4E388F',
       fg: '#FFFFFF',
       border: 'transparent',
-      sheen: true,
+      shimmer: false,
     },
     secondary: {
       bg: colors.surface,
       lip: colors.cardLip,
       fg: colors.text,
       border: colors.border,
-      sheen: false,
+      shimmer: false,
     },
     plain: {
       bg: 'transparent',
       lip: 'transparent',
       fg: colors.accent,
       border: 'transparent',
-      sheen: false,
+      shimmer: false,
     },
     destructive: {
       bg: colors.dangerSoft,
-      lip: isDark ? '#5E1B28' : '#FAC7D0',
+      lip: isDark ? '#4F1818' : '#E8B8B8',
       fg: colors.danger,
-      border: isDark ? 'rgba(255, 112, 133, 0.28)' : '#FCD6DD',
-      sheen: false,
+      border: isDark ? 'rgba(240, 104, 104, 0.36)' : 'rgba(200, 62, 62, 0.28)',
+      shimmer: false,
     },
   }[variant];
 
@@ -163,11 +164,10 @@ export function Button({
         {
           alignSelf: fullWidth ? 'stretch' : 'flex-start',
           paddingBottom: lipHeight,
-          opacity: isDisabled ? 0.5 : 1,
+          opacity: isDisabled ? 0.48 : 1,
         },
         style,
       ]}>
-      {/* 3D physical bottom lip */}
       {!isPlain ? (
         <View
           pointerEvents="none"
@@ -191,23 +191,11 @@ export function Button({
             borderRadius,
             backgroundColor: styleMap.bg,
             borderColor: styleMap.border,
-            borderWidth: styleMap.border === 'transparent' ? 0 : 1.5,
+            borderWidth: styleMap.border === 'transparent' ? 0 : 1.2,
           },
           faceStyle,
         ]}>
-        {/* Glossy candy top highlight */}
-        {styleMap.sheen ? (
-          <View
-            pointerEvents="none"
-            style={[
-              styles.sheen,
-              {
-                borderTopLeftRadius: borderRadius,
-                borderTopRightRadius: borderRadius,
-              },
-            ]}
-          />
-        ) : null}
+        {styleMap.shimmer && !isDisabled ? <GildedShimmer intervalMs={4000} bandWidth={90} /> : null}
 
         {loading ? (
           <ActivityIndicator size="small" color={styleMap.fg} />
@@ -252,7 +240,7 @@ export function IconButton({
   icon,
   onPress,
   accessibilityLabel,
-  size = 40,
+  size = 38,
   variant = 'surface',
   badgeCount,
   disabled = false,
@@ -270,13 +258,13 @@ export function IconButton({
     variant === 'accent'
       ? colors.accentContrast
       : variant === 'coral'
-        ? '#FFFFFF'
+        ? colors.accent
         : colors.text;
   const bg =
     variant === 'accent'
       ? colors.accent
       : variant === 'coral'
-        ? colors.coral
+        ? colors.accentSoft
         : variant === 'ghost' || variant === 'glass'
           ? 'transparent'
           : colors.surface;
@@ -284,9 +272,7 @@ export function IconButton({
     variant === 'accent'
       ? colors.accentLip
       : variant === 'coral'
-        ? isDark
-          ? '#A64632'
-          : '#D95436'
+        ? colors.borderStrong
         : variant === 'ghost'
           ? 'transparent'
           : colors.border;
@@ -303,7 +289,7 @@ export function IconButton({
       onPressIn={() => {
         if (!disabled) {
           scale.set(withSpring(0.9, motion.springSnappy));
-          translateY.set(withSpring(2, motion.springSnappy));
+          translateY.set(withSpring(1.5, motion.springSnappy));
         }
       }}
       onPressOut={() => {
@@ -315,11 +301,10 @@ export function IconButton({
         {
           width: size,
           height: size,
-          borderRadius: Math.round(size * 0.38),
+          borderRadius: size / 2,
           backgroundColor: bg,
           borderColor,
-          borderWidth: variant === 'ghost' ? 0 : 1.5,
-          borderBottomWidth: variant === 'ghost' ? 0 : 3,
+          borderWidth: variant === 'ghost' ? 0 : 1.2,
           opacity: disabled ? 0.45 : 1,
         },
         animatedStyle,
@@ -331,11 +316,11 @@ export function IconButton({
           tint={isDark ? 'dark' : 'light'}
           style={[
             StyleSheet.absoluteFill,
-            { borderRadius: Math.round(size * 0.36), overflow: 'hidden' },
+            { borderRadius: size / 2, overflow: 'hidden' },
           ]}
         />
       ) : null}
-      <SymbolIcon name={icon} size={Math.round(size * 0.45)} color={fg} weight="bold" />
+      <SymbolIcon name={icon} size={Math.round(size * 0.44)} color={fg} weight="semibold" />
       {typeof badgeCount === 'number' && badgeCount > 0 ? (
         <View style={[styles.badge, { backgroundColor: colors.danger }]}>
           <Text allowFontScaling={false} style={styles.badgeText}>
@@ -361,15 +346,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-  },
-  sheen: {
-    position: 'absolute',
-    top: 3,
-    left: 10,
-    right: 10,
-    height: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.24)',
-    borderRadius: 6,
   },
   content: {
     flexDirection: 'row',

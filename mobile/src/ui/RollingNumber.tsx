@@ -22,9 +22,9 @@ function RollingDigit({
       withDelay(
         delay,
         withSpring(-digit * lineHeight, {
-          damping: 16,
-          stiffness: 220,
-          mass: 0.85,
+          damping: 17,
+          stiffness: 240,
+          mass: 0.8,
         }),
       ),
     );
@@ -60,16 +60,24 @@ function RollingDigit({
 
 interface RollingNumberProps {
   value: number;
+  /** Zero-pad digits (e.g., 2 renders 02, 03, 01 in Hermes terminal style). */
+  padDigits?: number;
   style?: TextStyle;
   lineHeight?: number;
 }
 
-export function RollingNumber({ value, style, lineHeight = 34 }: RollingNumberProps) {
+export function RollingNumber({
+  value,
+  padDigits = 0,
+  style,
+  lineHeight = 36,
+}: RollingNumberProps) {
   const safe = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
-  const chars = String(safe).split('');
+  const formatted = padDigits > 0 ? String(safe).padStart(padDigits, '0') : String(safe);
+  const chars = formatted.split('');
 
   return (
-    <View style={styles.row} accessibilityLabel={String(safe)}>
+    <View style={styles.row} accessibilityLabel={formatted}>
       {chars.map((char, idx) => {
         const digit = Number.parseInt(char, 10);
         if (Number.isNaN(digit)) {

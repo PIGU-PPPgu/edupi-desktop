@@ -9,6 +9,7 @@ import Animated, {
 
 import { useTheme } from '@/theme';
 
+import { GildedShimmer } from './GildedShimmer';
 import { triggerLightHaptic } from './haptics';
 
 export type CardTone =
@@ -26,6 +27,10 @@ interface CardProps {
   tone?: CardTone;
   padding?: 'none' | 'sm' | 'md' | 'lg';
   accentStripeColor?: string;
+  /** Render signature Hermes 4-corner antique-gold telemetry brackets. */
+  brackets?: boolean;
+  /** Enable periodic antique-gold metallic sheen sweep. */
+  shimmer?: boolean;
   /** Optional staggered spring entrance delay in ms. */
   enteringDelay?: number;
   onPress?: () => void;
@@ -35,12 +40,25 @@ interface CardProps {
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
+function CornerBrackets({ color }: { color: string }) {
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <View style={[styles.corner, styles.cornerTL, { borderColor: color }]} />
+      <View style={[styles.corner, styles.cornerTR, { borderColor: color }]} />
+      <View style={[styles.corner, styles.cornerBL, { borderColor: color }]} />
+      <View style={[styles.corner, styles.cornerBR, { borderColor: color }]} />
+    </View>
+  );
+}
+
 export function Card({
   children,
   variant = 'surface',
   tone = 'surface',
   padding = 'md',
   accentStripeColor,
+  brackets = false,
+  shimmer = false,
   enteringDelay,
   onPress,
   accessibilityLabel,
@@ -51,15 +69,17 @@ export function Card({
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [
-      { translateY: pressed.value * 2.5 },
-      { scale: 1 - pressed.value * 0.02 },
+      { translateY: pressed.value * 1.8 },
+      { scale: 1 - pressed.value * 0.018 },
     ],
   }));
 
   const candyTone = tone !== 'surface' ? colors.candy[tone] : null;
 
   const backgroundColor = candyTone
-    ? candyTone.soft
+    ? isDark
+      ? colors.surface
+      : candyTone.soft
     : variant === 'soft'
       ? colors.surfaceSoft
       : variant === 'elevated'
@@ -74,12 +94,6 @@ export function Card({
       ? colors.accentBorder
       : colors.border;
 
-  const lipColor = candyTone
-    ? candyTone.lip
-    : variant === 'tinted'
-      ? colors.accentBorder
-      : colors.cardLip;
-
   const padValue =
     padding === 'none'
       ? 0
@@ -89,22 +103,20 @@ export function Card({
           ? spacing.lg
           : spacing.md;
 
-  const shadowStyle: ViewStyle =
-    !isDark && variant !== 'soft'
-      ? {
-          shadowColor: colors.shadowColor,
-          shadowOffset: { width: 0, height: 5 },
-          shadowOpacity: variant === 'elevated' ? 0.08 : 0.05,
-          shadowRadius: variant === 'elevated' ? 16 : 12,
-        }
-      : {};
+  const shadowStyle: ViewStyle = !isDark
+    ? {
+        shadowColor: colors.shadowColor,
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: variant === 'elevated' ? 0.08 : 0.045,
+        shadowRadius: 12,
+      }
+    : {};
 
   const containerStyle: StyleProp<ViewStyle> = [
     styles.base,
     {
       backgroundColor,
       borderColor,
-      borderBottomColor: lipColor,
       borderRadius: radii.lg,
       padding: padValue,
     },
@@ -114,7 +126,7 @@ export function Card({
 
   const entering =
     typeof enteringDelay === 'number'
-      ? FadeInDown.delay(enteringDelay).springify().damping(16).stiffness(220)
+      ? FadeInDown.delay(enteringDelay).springify().damping(18).stiffness(240)
       : undefined;
 
   const inner = (
@@ -131,6 +143,8 @@ export function Card({
           ]}
         />
       ) : null}
+      {brackets ? <CornerBrackets color={colors.borderStrong} /> : null}
+      {shimmer ? <GildedShimmer /> : null}
       {children}
     </>
   );
@@ -173,8 +187,7 @@ export function Card({
 
 const styles = StyleSheet.create({
   base: {
-    borderWidth: 1.5,
-    borderBottomWidth: 3.5,
+    borderWidth: 1.2,
     overflow: 'hidden',
   },
   stripe: {
@@ -182,6 +195,39 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    height: 4,
+    height: 2.5,
+  },
+  corner: {
+    position: 'absolute',
+    width: 10,
+    height: 10,
+  },
+  cornerTL: {
+    top: 7,
+    left: 7,
+    borderTopWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderTopLeftRadius: 3,
+  },
+  cornerTR: {
+    top: 7,
+    right: 7,
+    borderTopWidth: 1.5,
+    borderRightWidth: 1.5,
+    borderTopRightRadius: 3,
+  },
+  cornerBL: {
+    bottom: 7,
+    left: 7,
+    borderBottomWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderBottomLeftRadius: 3,
+  },
+  cornerBR: {
+    bottom: 7,
+    right: 7,
+    borderBottomWidth: 1.5,
+    borderRightWidth: 1.5,
+    borderBottomRightRadius: 3,
   },
 });

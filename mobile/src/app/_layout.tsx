@@ -16,7 +16,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { SessionProvider, useSession } from '@/state/session';
-import { useTheme } from '@/theme';
+import { ThemeSkinProvider, useTheme } from '@/theme';
 import { PiMascot, ToastProvider } from '@/ui';
 
 void SplashScreen.preventAutoHideAsync();
@@ -139,13 +139,15 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
-        <QueryClientProvider client={queryClient}>
-          <SessionProvider>
-            <ToastProvider>
-              <RootNavigator />
-            </ToastProvider>
-          </SessionProvider>
-        </QueryClientProvider>
+        <ThemeSkinProvider>
+          <QueryClientProvider client={queryClient}>
+            <SessionProvider>
+              <ToastProvider>
+                <RootNavigator />
+              </ToastProvider>
+            </SessionProvider>
+          </QueryClientProvider>
+        </ThemeSkinProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

@@ -34,7 +34,6 @@ export function EmptyState({
         {
           backgroundColor: colors.surface,
           borderColor: colors.border,
-          borderBottomColor: colors.cardLip,
           borderRadius: radii.lg,
           paddingHorizontal: spacing.lg,
           paddingVertical: spacing.lg,
@@ -46,7 +45,8 @@ export function EmptyState({
         style={[
           styles.halo,
           {
-            backgroundColor: colors.candy.sky.soft,
+            backgroundColor: colors.accentSoft,
+            borderColor: colors.border,
             borderRadius: radii.pill,
           },
         ]}>
@@ -82,12 +82,12 @@ const styles = StyleSheet.create({
   root: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1.5,
-    borderBottomWidth: 3.5,
+    borderWidth: 1.2,
   },
   halo: {
-    width: 88,
-    height: 88,
+    width: 86,
+    height: 86,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },

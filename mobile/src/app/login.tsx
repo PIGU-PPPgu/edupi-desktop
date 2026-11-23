@@ -12,13 +12,14 @@ import {
 } from 'react-native';
 import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Circle, Path } from 'react-native-svg';
+import Svg, { Rect } from 'react-native-svg';
 
 import { SUPABASE_URL } from '@/api';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
   Button,
+  IconButton,
   PiMascot,
   type PiMood,
   SymbolIcon,
@@ -28,7 +29,7 @@ import {
 } from '@/ui';
 
 export default function LoginScreen() {
-  const { colors, isDark, radii, spacing, typography } = useTheme();
+  const { colors, fonts, isDark, radii, setSkinPreference, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const { signIn } = useSession();
 
@@ -65,7 +66,6 @@ export default function LoginScreen() {
   const canSubmit = account.trim().length > 0 && password.length > 0 && !loading;
   const hostLabel = SUPABASE_URL.replace(/^https?:\/\//, '');
 
-  // Live reactive mascot mood driven by form focus & auth state
   const mascotMood: PiMood = error
     ? 'dizzy'
     : loading
@@ -78,7 +78,6 @@ export default function LoginScreen() {
           ? 'happy'
           : 'waving';
 
-  // Eyes gently track left-to-right as the teacher types their account
   const lookX =
     focusedField === 'account'
       ? Math.max(-0.85, Math.min(0.85, (account.length - 10) / 14))
@@ -103,50 +102,41 @@ export default function LoginScreen() {
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={[styles.root, { backgroundColor: colors.canvas }]}>
-      {/* Dreamy pastel sky backdrop */}
+      {/* Hermes Obsidian Gold / Parchment Ambient Backdrop */}
       <View pointerEvents="none" style={styles.skyBackdrop}>
         <LinearGradient
           colors={
             isDark
-              ? ['#242857', '#1C1A3D', colors.canvas]
-              : ['#CFE4FF', '#E9F3FF', colors.canvas]
+              ? ['rgba(242, 193, 78, 0.16)', 'rgba(45, 212, 191, 0.06)', colors.canvas]
+              : ['rgba(184, 129, 30, 0.18)', 'rgba(15, 140, 122, 0.05)', colors.canvas]
           }
-          locations={[0, 0.56, 1]}
-          start={{ x: 0.2, y: 0 }}
-          end={{ x: 0.8, y: 1 }}
+          locations={[0, 0.54, 1]}
+          start={{ x: 0.5, y: 0 }}
+          end={{ x: 0.5, y: 1 }}
           style={StyleSheet.absoluteFill}
         />
         <Svg
           width="100%"
-          height={320}
-          viewBox="0 0 390 320"
+          height={340}
+          viewBox="0 0 390 340"
           preserveAspectRatio="xMidYMin slice">
-          {isDark ? (
-            <>
-              <Circle cx="58" cy="78" r="3" fill="#FFE699" opacity={0.65} />
-              <Circle cx="326" cy="92" r="2.8" fill="#A7C4FF" opacity={0.7} />
-              <Circle cx="86" cy="176" r="2.2" fill="#FFA8C8" opacity={0.55} />
-              <Path
-                d="M322 148 L324.4 154.6 L331 157 L324.4 159.4 L322 166 L319.6 159.4 L313 157 L319.6 154.6 Z"
-                fill="#FFE48F"
-                opacity={0.55}
-              />
-            </>
-          ) : (
-            <>
-              <Path
-                d="M270 90 C274 77, 290 73, 302 79 C311 70, 331 73, 336 87 C348 88, 356 98, 355 109 C354 119, 345 126, 334 126 L272 126 C260 126, 252 118, 252 107 C252 98, 260 91, 270 90 Z"
-                fill="#FFFFFF"
-                opacity={0.75}
-              />
-              <Path
-                d="M28 148 C31 139, 43 137, 51 141 C58 135, 72 137, 76 146 C84 147, 90 154, 89 162 C88 169, 82 174, 74 174 L30 174 C21 174, 15 168, 15 160 C15 154, 21 149, 28 148 Z"
-                fill="#FFFFFF"
-                opacity={0.65}
-              />
-            </>
-          )}
+          <Rect x="54" y="88" width="3" height="11" fill={colors.accent} opacity={0.55} />
+          <Rect x="50" y="92" width="11" height="3" fill={colors.accent} opacity={0.55} />
+          <Rect x="326" y="106" width="3" height="9" fill={colors.teal} opacity={0.65} />
+          <Rect x="323" y="109" width="9" height="3" fill={colors.teal} opacity={0.65} />
+          <Rect x="304" y="176" width="4" height="4" fill={colors.accent} opacity={0.45} />
+          <Rect x="78" y="192" width="4" height="4" fill={colors.teal} opacity={0.45} />
         </Svg>
+      </View>
+
+      {/* Quick Skin Toggle on top-right */}
+      <View style={[styles.skinToggle, { top: insets.top + 10, right: spacing.md }]}>
+        <IconButton
+          icon={isDark ? 'sun.max.fill' : 'moon.stars.fill'}
+          accessibilityLabel="切换皮肤"
+          size={38}
+          onPress={() => setSkinPreference(isDark ? 'parchment' : 'obsidian')}
+        />
       </View>
 
       <ScrollView
@@ -156,44 +146,52 @@ export default function LoginScreen() {
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: insets.top + 36,
+            paddingTop: insets.top + 48,
             paddingBottom: insets.bottom + spacing.xl,
             paddingHorizontal: spacing.lg,
           },
         ]}>
         <Animated.View
-          entering={FadeInUp.springify().damping(16).stiffness(200)}
+          entering={FadeInUp.springify().damping(18).stiffness(220)}
           style={styles.hero}>
           <View
             style={[
               styles.mascotHalo,
               {
                 backgroundColor: isDark
-                  ? 'rgba(111, 155, 255, 0.14)'
-                  : 'rgba(255, 255, 255, 0.72)',
-                borderColor: isDark
-                  ? 'rgba(150, 184, 255, 0.24)'
-                  : 'rgba(255, 255, 255, 0.95)',
+                  ? 'rgba(22, 25, 38, 0.85)'
+                  : 'rgba(253, 251, 245, 0.92)',
+                borderColor: colors.borderStrong,
               },
             ]}>
-            <PiMascot size={138} mood={mascotMood} lookX={lookX} interactive sparkles />
+            <PiMascot size={136} mood={mascotMood} lookX={lookX} interactive sparkles />
           </View>
 
           <View style={styles.titleRow}>
-            <Text style={[typography.largeTitle, { color: colors.text }]}>EduPi</Text>
-            <View style={[styles.coralDot, { backgroundColor: colors.coral }]} />
+            <Text style={[typography.largeTitle, { color: colors.text, fontFamily: fonts.serif }]}>
+              EduPi
+            </Text>
+            <View style={[styles.tealDot, { backgroundColor: colors.teal }]} />
           </View>
-          <Text style={[typography.subheadline, { color: colors.textMuted }]}>
+          <Text
+            style={[
+              typography.caption1,
+              {
+                color: colors.textMuted,
+                fontFamily: fonts.mono,
+                letterSpacing: 0.6,
+              },
+            ]}>
             {focusedField === 'password'
               ? showPassword
-                ? '偷偷瞄一眼密码…'
-                : '小派捂住眼睛啦'
-              : '你的随身教学小助手'}
+                ? 'PEEK MODE · 密码可见'
+                : 'SHIELD MODE · 已捂眼保护'
+              : 'TEACHER AI WORKSPACE'}
           </Text>
         </Animated.View>
 
         <Animated.View
-          entering={FadeInDown.delay(90).springify().damping(16).stiffness(210)}
+          entering={FadeInDown.delay(80).springify().damping(18).stiffness(220)}
           style={styles.container}>
           <View
             style={[
@@ -201,19 +199,9 @@ export default function LoginScreen() {
               {
                 backgroundColor: colors.surface,
                 borderColor:
-                  focusedField !== 'none' ? colors.accentBorder : colors.border,
-                borderBottomColor:
-                  focusedField !== 'none' ? colors.accentBorder : colors.cardLip,
+                  focusedField !== 'none' ? colors.borderStrong : colors.border,
                 borderRadius: radii.lg,
               },
-              !isDark
-                ? {
-                    shadowColor: colors.shadowColor,
-                    shadowOffset: { width: 0, height: 8 },
-                    shadowOpacity: 0.07,
-                    shadowRadius: 20,
-                  }
-                : null,
             ]}>
             <View style={styles.fieldRow}>
               <View
@@ -221,16 +209,16 @@ export default function LoginScreen() {
                   styles.fieldIcon,
                   {
                     backgroundColor:
-                      focusedField === 'account'
-                        ? colors.candy.sky.soft
-                        : colors.surfaceSoft,
+                      focusedField === 'account' ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor:
+                      focusedField === 'account' ? colors.accentBorder : 'transparent',
                   },
                 ]}>
                 <SymbolIcon
                   name="person.fill"
                   size={15}
                   color={focusedField === 'account' ? colors.accent : colors.textDim}
-                  weight="bold"
+                  weight="semibold"
                 />
               </View>
               <TextInput
@@ -256,7 +244,7 @@ export default function LoginScreen() {
             <View
               style={[
                 styles.divider,
-                { backgroundColor: colors.separator, marginLeft: 58 },
+                { backgroundColor: colors.separator, marginLeft: 56 },
               ]}
             />
 
@@ -266,16 +254,16 @@ export default function LoginScreen() {
                   styles.fieldIcon,
                   {
                     backgroundColor:
-                      focusedField === 'password'
-                        ? colors.candy.peach.soft
-                        : colors.surfaceSoft,
+                      focusedField === 'password' ? colors.candy.mint.soft : colors.surfaceSoft,
+                    borderColor:
+                      focusedField === 'password' ? colors.candy.mint.border : 'transparent',
                   },
                 ]}>
                 <SymbolIcon
                   name="lock.fill"
                   size={15}
-                  color={focusedField === 'password' ? colors.coral : colors.textDim}
-                  weight="bold"
+                  color={focusedField === 'password' ? colors.teal : colors.textDim}
+                  weight="semibold"
                 />
               </View>
               <TextInput
@@ -308,11 +296,11 @@ export default function LoginScreen() {
                 }}
                 style={[
                   styles.eyeBtn,
-                  { backgroundColor: colors.surfaceSoft },
+                  { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
                 ]}>
                 <SymbolIcon
                   name={showPassword ? 'eye.slash.fill' : 'eye.fill'}
-                  size={15}
+                  size={14}
                   color={colors.textMuted}
                 />
               </Pressable>
@@ -321,11 +309,12 @@ export default function LoginScreen() {
 
           {error ? (
             <Animated.View
-              entering={FadeInDown.springify().damping(15)}
+              entering={FadeInDown.springify().damping(16)}
               style={[
                 styles.errorBox,
                 {
                   backgroundColor: colors.dangerSoft,
+                  borderColor: colors.danger,
                   borderRadius: radii.md,
                 },
               ]}>
@@ -342,7 +331,7 @@ export default function LoginScreen() {
           ) : null}
 
           <Button
-            title={loading ? '正在进入…' : '开始今天的工作'}
+            title={loading ? '正在接入工作台…' : '进入工作台'}
             trailingIcon="arrow.right"
             onPress={() => void handleSubmit()}
             loading={loading}
@@ -352,8 +341,10 @@ export default function LoginScreen() {
           />
 
           <View style={styles.serverRow}>
-            <SymbolIcon name="lock.shield.fill" size={13} color={colors.textDim} />
-            <Text style={[typography.caption1, { color: colors.textDim }]}>{hostLabel}</Text>
+            <SymbolIcon name="lock.shield.fill" size={12} color={colors.textDim} />
+            <Text style={[typography.caption1, { color: colors.textDim, fontFamily: fonts.mono }]}>
+              {hostLabel}
+            </Text>
           </View>
         </Animated.View>
       </ScrollView>
@@ -370,7 +361,11 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    height: 490,
+    height: 460,
+  },
+  skinToggle: {
+    position: 'absolute',
+    zIndex: 20,
   },
   scrollContent: {
     flexGrow: 1,
@@ -378,27 +373,27 @@ const styles = StyleSheet.create({
   },
   hero: {
     alignItems: 'center',
-    marginBottom: 24,
-    gap: 6,
+    marginBottom: 26,
+    gap: 8,
   },
   mascotHalo: {
     width: 152,
     height: 152,
     borderRadius: 76,
-    borderWidth: 2,
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 6,
+    marginBottom: 4,
   },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    gap: 5,
+    gap: 6,
   },
-  coralDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 4.5,
+  tealDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
   container: {
     width: '100%',
@@ -407,21 +402,21 @@ const styles = StyleSheet.create({
     gap: 18,
   },
   formCard: {
-    borderWidth: 1.5,
-    borderBottomWidth: 4,
+    borderWidth: 1.2,
     overflow: 'hidden',
   },
   fieldRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 58,
+    minHeight: 56,
     paddingHorizontal: 14,
     gap: 12,
   },
   fieldIcon: {
     width: 32,
     height: 32,
-    borderRadius: 11,
+    borderRadius: 10,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -432,7 +427,8 @@ const styles = StyleSheet.create({
   eyeBtn: {
     width: 32,
     height: 32,
-    borderRadius: 11,
+    borderRadius: 10,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -445,6 +441,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 14,
     paddingVertical: 10,
+    borderWidth: 1,
   },
   serverRow: {
     flexDirection: 'row',

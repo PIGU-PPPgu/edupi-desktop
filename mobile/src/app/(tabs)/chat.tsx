@@ -14,6 +14,7 @@ import Animated, {
 import { useTheme } from '@/theme';
 import {
   Card,
+  GildedShimmer,
   Pill,
   PiMascot,
   Screen,
@@ -22,13 +23,13 @@ import {
 } from '@/ui';
 
 const STARTER_PROMPTS = [
-  { label: '总结本周班级学情亮点', tone: 'sky' as const, icon: 'sparkles' as const },
-  { label: '准备一次函数随堂小测', tone: 'peach' as const, icon: 'doc.text.fill' as const },
-  { label: '整理明天家长会重点', tone: 'mint' as const, icon: 'list.bullet.clipboard.fill' as const },
+  { label: '总结本周班级学情亮点', tone: 'honey' as const, icon: 'sparkles' as const },
+  { label: '生成一次函数随堂小测', tone: 'mint' as const, icon: 'doc.text.fill' as const },
+  { label: '整理明天家长会要点', tone: 'peach' as const, icon: 'list.bullet.clipboard.fill' as const },
 ];
 
 export default function ChatScreen() {
-  const { colors, isDark, radii, spacing, typography } = useTheme();
+  const { colors, fonts, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
 
   const ringScale = useSharedValue(1);
@@ -39,7 +40,7 @@ export default function ChatScreen() {
       withRepeat(
         withSequence(
           withTiming(1.16, { duration: 2200, easing: Easing.inOut(Easing.sin) }),
-          withTiming(0.98, { duration: 2200, easing: Easing.inOut(Easing.sin) }),
+          withTiming(0.96, { duration: 2200, easing: Easing.inOut(Easing.sin) }),
         ),
         -1,
         true,
@@ -48,8 +49,8 @@ export default function ChatScreen() {
     ringOpacity.set(
       withRepeat(
         withSequence(
-          withTiming(0.18, { duration: 2200, easing: Easing.inOut(Easing.sin) }),
-          withTiming(0.5, { duration: 2200, easing: Easing.inOut(Easing.sin) }),
+          withTiming(0.14, { duration: 2200, easing: Easing.inOut(Easing.sin) }),
+          withTiming(0.48, { duration: 2200, easing: Easing.inOut(Easing.sin) }),
         ),
         -1,
         true,
@@ -65,30 +66,35 @@ export default function ChatScreen() {
   return (
     <Screen
       title="对话"
-      eyebrow="小派 AI 协作"
+      eyebrow="AGENT · RUNTIME RELAY"
       largeTitleTrailing={<Pill label="桌面优先 · 云端待命" tone="mint" dot pulse />}>
       <Animated.View
-        entering={FadeInDown.delay(40).springify().damping(16)}
+        entering={FadeInDown.delay(40).springify().damping(18)}
         style={[
           styles.stageCard,
           {
             backgroundColor: colors.surface,
-            borderRadius: radii.xl,
-            borderColor: colors.candy.berry.border,
-            borderBottomColor: colors.candy.berry.lip,
-            shadowColor: colors.shadowColor,
+            borderRadius: radii.lg,
+            borderColor: colors.borderStrong,
           },
         ]}>
         <LinearGradient
           colors={
             isDark
-              ? ['#292659', '#1F1D3A']
-              : ['#ECE8FF', '#FFF5E8']
+              ? ['#182034', '#161926', '#241D15']
+              : ['#FDFBF5', '#F7EFDD', '#EEE1C4']
           }
           start={{ x: 0.1, y: 0 }}
           end={{ x: 0.9, y: 1 }}
           style={StyleSheet.absoluteFill}
         />
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <View style={[styles.corner, styles.cornerTL, { borderColor: colors.borderStrong }]} />
+          <View style={[styles.corner, styles.cornerTR, { borderColor: colors.borderStrong }]} />
+          <View style={[styles.corner, styles.cornerBL, { borderColor: colors.borderStrong }]} />
+          <View style={[styles.corner, styles.cornerBR, { borderColor: colors.borderStrong }]} />
+        </View>
+        <GildedShimmer intervalMs={4400} />
 
         <View style={styles.mascotStage}>
           <Animated.View
@@ -96,8 +102,8 @@ export default function ChatScreen() {
             style={[
               styles.auraRing,
               {
-                borderColor: colors.candy.berry.bg,
-                backgroundColor: colors.candy.berry.soft,
+                borderColor: colors.accent,
+                backgroundColor: colors.accentSoft,
               },
               pulseStyle,
             ]}
@@ -106,7 +112,7 @@ export default function ChatScreen() {
         </View>
 
         <Text style={[typography.title2, { color: colors.text, textAlign: 'center' }]}>
-          小派正在准备上线
+          小派 AI 协作者待命
         </Text>
         <Text
           style={[
@@ -118,8 +124,12 @@ export default function ChatScreen() {
       </Animated.View>
 
       <View style={{ gap: spacing.xs }}>
-        <Text style={[typography.caption1, { color: colors.textMuted, paddingHorizontal: 4 }]}>
-          常用协作灵感
+        <Text
+          style={[
+            typography.caption2,
+            { color: colors.textMuted, fontFamily: fonts.mono, paddingHorizontal: 4 },
+          ]}>
+          QUICK COMMANDS
         </Text>
         <View style={{ gap: 10 }}>
           {STARTER_PROMPTS.map((item, idx) => (
@@ -127,20 +137,28 @@ export default function ChatScreen() {
               key={item.label}
               tone={item.tone}
               padding="md"
-              enteringDelay={120 + idx * 55}
+              enteringDelay={110 + idx * 50}
               onPress={() => showToast('实时 AI 对话将在下一步接入', 'info')}>
               <View style={styles.promptRow}>
                 <View
                   style={[
                     styles.promptIcon,
-                    { backgroundColor: colors.candy[item.tone].bg },
+                    {
+                      backgroundColor: colors.candy[item.tone].soft,
+                      borderColor: colors.candy[item.tone].border,
+                    },
                   ]}>
-                  <SymbolIcon name={item.icon} size={15} color="#FFFFFF" weight="bold" />
+                  <SymbolIcon
+                    name={item.icon}
+                    size={15}
+                    color={colors.candy[item.tone].fg}
+                    weight="semibold"
+                  />
                 </View>
-                <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700', flex: 1 }]}>
+                <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600', flex: 1 }]}>
                   {item.label}
                 </Text>
-                <SymbolIcon name="arrow.up.right" size={14} color={colors.candy[item.tone].fg} weight="bold" />
+                <SymbolIcon name="arrow.up.right" size={13} color={colors.candy[item.tone].fg} weight="bold" />
               </View>
             </Card>
           ))}
@@ -153,15 +171,44 @@ export default function ChatScreen() {
 const styles = StyleSheet.create({
   stageCard: {
     alignItems: 'center',
-    paddingVertical: 28,
+    paddingVertical: 26,
     paddingHorizontal: 20,
     gap: 8,
-    borderWidth: 1.5,
-    borderBottomWidth: 4,
+    borderWidth: 1.2,
     overflow: 'hidden',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.08,
-    shadowRadius: 18,
+  },
+  corner: {
+    position: 'absolute',
+    width: 11,
+    height: 11,
+  },
+  cornerTL: {
+    top: 8,
+    left: 8,
+    borderTopWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderTopLeftRadius: 3,
+  },
+  cornerTR: {
+    top: 8,
+    right: 8,
+    borderTopWidth: 1.5,
+    borderRightWidth: 1.5,
+    borderTopRightRadius: 3,
+  },
+  cornerBL: {
+    bottom: 8,
+    left: 8,
+    borderBottomWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderBottomLeftRadius: 3,
+  },
+  cornerBR: {
+    bottom: 8,
+    right: 8,
+    borderBottomWidth: 1.5,
+    borderRightWidth: 1.5,
+    borderBottomRightRadius: 3,
   },
   mascotStage: {
     width: 152,
@@ -172,10 +219,10 @@ const styles = StyleSheet.create({
   },
   auraRing: {
     position: 'absolute',
-    width: 132,
-    height: 132,
-    borderRadius: 66,
-    borderWidth: 2,
+    width: 130,
+    height: 130,
+    borderRadius: 65,
+    borderWidth: 1.5,
   },
   promptRow: {
     flexDirection: 'row',
@@ -185,7 +232,8 @@ const styles = StyleSheet.create({
   promptIcon: {
     width: 32,
     height: 32,
-    borderRadius: 11,
+    borderRadius: 10,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },

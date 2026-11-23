@@ -28,17 +28,16 @@ export function SearchField({
         styles.root,
         {
           backgroundColor: colors.surface,
-          borderRadius: radii.pill,
-          borderColor: focused ? colors.accent : colors.border,
-          borderBottomColor: focused ? colors.accent : colors.cardLip,
+          borderRadius: radii.md,
+          borderColor: focused ? colors.borderStrong : colors.border,
         },
         style,
       ]}>
       <SymbolIcon
         name="magnifyingglass"
-        size={16}
+        size={15}
         color={focused ? colors.accent : colors.textDim}
-        weight="bold"
+        weight="semibold"
       />
       <TextInput
         value={value}
@@ -67,7 +66,7 @@ export function SearchField({
             triggerLightHaptic();
             onChangeText('');
           }}>
-          <SymbolIcon name="xmark.circle.fill" size={18} color={colors.textDim} weight="regular" />
+          <SymbolIcon name="xmark.circle.fill" size={17} color={colors.textDim} weight="regular" />
         </Pressable>
       ) : null}
     </View>
@@ -79,10 +78,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    minHeight: 46,
-    paddingHorizontal: 16,
-    borderWidth: 1.5,
-    borderBottomWidth: 3,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    borderWidth: 1.2,
   },
   input: {
     flex: 1,

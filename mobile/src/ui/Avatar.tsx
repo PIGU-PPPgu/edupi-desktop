@@ -8,7 +8,7 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import Svg, { Circle, Ellipse, Path } from 'react-native-svg';
+import Svg, { Rect } from 'react-native-svg';
 
 import { avatarTones, useTheme } from '@/theme';
 
@@ -43,117 +43,136 @@ function formatShortInitial(name: string): string {
   return trimmed.slice(0, 1).toUpperCase();
 }
 
-function KawaiiAnimalSvg({
-  animal,
-  body,
-  ear,
+// 8 crisp 10x10 retro-pixel Petdex companion sprites (P=primary, S=secondary, E=eye, W=highlight)
+const SPRITE_GRIDS: Record<(typeof avatarTones)[number]['sprite'], readonly string[]> = {
+  owl: [
+    '.P......P.',
+    '.PPPPPPPP.',
+    'PPWWPPWWPP',
+    'PPWEPPWEPP',
+    'PPPPSSPPPP',
+    'PPSSSSSSPP',
+    '.PSSSSSSP.',
+    '..PPPPPP..',
+    '..S....S..',
+  ],
+  fox: [
+    'P........P',
+    'PP......PP',
+    'PPP....PPP',
+    'PPPPPPPPPP',
+    'PPEPPPPEPP',
+    'PWWPPPPWWP',
+    '.WWWWWWWW.',
+    '..WWSSWW..',
+    '...WWWW...',
+  ],
+  cat: [
+    '.P......P.',
+    '.PP....PP.',
+    '.PPPPPPPP.',
+    'PPPPPPPPPP',
+    'PPEPPPPEPP',
+    'PPPPSPPPPP',
+    'PPWWWWWPPP',
+    '.PPPPPPPP.',
+    '..PP..PP..',
+  ],
+  dragon: [
+    '..S....S..',
+    '.PPPPPPPP.',
+    'PPPEPPPEPP',
+    'PPPPPPPPPP',
+    '.PPSSSSPP.',
+    'SPPPPPPPPS',
+    '.PPPPPPPP.',
+    '..PP..PP..',
+    '..S....S..',
+  ],
+  bot: [
+    '....SS....',
+    '....S.....',
+    '.PPPPPPPP.',
+    'PSSSSSSSSP',
+    'PSEWPPWESP',
+    'PSSSSSSSSP',
+    '.PPPPPPPP.',
+    '..P.SS.P..',
+    '..P....P..',
+  ],
+  star: [
+    '....PP....',
+    '....PP....',
+    '..PPPPPP..',
+    'PPPPPPPPPP',
+    '.PPEPPPEP.',
+    '..PPSSPP..',
+    '..PPPPPP..',
+    '.PP....PP.',
+    'P........P',
+  ],
+  crystal: [
+    '....PP....',
+    '...PWPP...',
+    '..PWWPPP..',
+    '.PWPPPPPP.',
+    'PPPEPPPEPP',
+    '.PPSSSSPP.',
+    '..PPPPPP..',
+    '...PPPP...',
+    '....PP....',
+  ],
+  crown: [
+    'P...PP...P',
+    'PP..PP..PP',
+    'PPPSPPPSPP',
+    'PPPPPPPPPP',
+    'PPPEPPPEPP',
+    'PPPPSSPPPP',
+    'SSSSSSSSSS',
+    '.PPPPPPPP.',
+    '..PP..PP..',
+  ],
+};
+
+function PixelCrestSvg({
+  sprite,
+  primary,
+  secondary,
   size,
   winking,
 }: {
-  animal: (typeof avatarTones)[number]['animal'];
-  body: string;
-  ear: string;
+  sprite: (typeof avatarTones)[number]['sprite'];
+  primary: string;
+  secondary: string;
   size: number;
   winking: boolean;
 }) {
+  const grid = SPRITE_GRIDS[sprite];
+  const cell = 4.6;
+  const offsetX = 9;
+  const offsetY = 11;
+
   return (
     <Svg width={size} height={size} viewBox="0 0 64 64">
-      {/* Ears per animal */}
-      {animal === 'cat' || animal === 'fox' || animal === 'shiba' ? (
-        <>
-          <Path d="M16 28 L19 12 L30 22 Z" fill={ear} />
-          <Path d="M48 28 L45 12 L34 22 Z" fill={ear} />
-          <Path d="M19 25 L21 16 L27 22 Z" fill="#FFD1DC" opacity={0.85} />
-          <Path d="M45 25 L43 16 L37 22 Z" fill="#FFD1DC" opacity={0.85} />
-        </>
-      ) : animal === 'bunny' ? (
-        <>
-          <Ellipse cx="23" cy="17" rx="5.5" ry="12" transform="rotate(-10 23 17)" fill={body} stroke={ear} strokeWidth="2.4" />
-          <Ellipse cx="41" cy="17" rx="5.5" ry="12" transform="rotate(10 41 17)" fill={body} stroke={ear} strokeWidth="2.4" />
-          <Ellipse cx="23" cy="18" rx="2.6" ry="7" transform="rotate(-10 23 18)" fill={ear} opacity={0.75} />
-          <Ellipse cx="41" cy="18" rx="2.6" ry="7" transform="rotate(10 41 18)" fill={ear} opacity={0.75} />
-        </>
-      ) : animal === 'chick' ? (
-        <>
-          <Path d="M29 18 C28 11, 34 10, 34 16 C37 11, 41 14, 37 19" fill={ear} />
-        </>
-      ) : (
-        <>
-          <Circle cx="19" cy="21" r="7.5" fill={ear} />
-          <Circle cx="45" cy="21" r="7.5" fill={ear} />
-          {animal === 'bear' ? (
-            <>
-              <Circle cx="19" cy="21" r="3.6" fill="#FFD6AD" />
-              <Circle cx="45" cy="21" r="3.6" fill="#FFD6AD" />
-            </>
-          ) : null}
-        </>
-      )}
-
-      {/* Plump head */}
-      <Ellipse cx="32" cy="37" rx="19.5" ry="17.5" fill={body} />
-
-      {/* Glossy forehead highlight */}
-      <Path
-        d="M21 27 C24 23, 29 22, 33 22"
-        stroke="rgba(255,255,255,0.55)"
-        strokeWidth="2.6"
-        strokeLinecap="round"
-        fill="none"
-      />
-
-      {/* Panda eye patches */}
-      {animal === 'panda' ? (
-        <>
-          <Ellipse cx="24" cy="36" rx="5.2" ry="4.4" transform="rotate(-15 24 36)" fill="#383E5E" />
-          <Ellipse cx="40" cy="36" rx="5.2" ry="4.4" transform="rotate(15 40 36)" fill="#383E5E" />
-        </>
-      ) : null}
-
-      {/* Frog belly/snout or Shiba/Fox cream cheeks */}
-      {animal === 'fox' || animal === 'shiba' ? (
-        <Path d="M14 40 Q23 36 32 42 Q41 36 50 40 C48 50, 40 54, 32 54 C24 54, 16 50, 14 40 Z" fill="#FFF7EB" />
-      ) : null}
-
-      {/* Eyes */}
-      {winking ? (
-        <>
-          <Path d="M21 36 Q24.5 32 28 36" stroke="#1F2442" strokeWidth="2.6" strokeLinecap="round" fill="none" />
-          <Path d="M36 36 Q39.5 32 43 36" stroke="#1F2442" strokeWidth="2.6" strokeLinecap="round" fill="none" />
-        </>
-      ) : (
-        <>
-          <Circle cx="24.5" cy="36" r="3" fill={animal === 'panda' ? '#FFFFFF' : '#1F2442'} />
-          <Circle cx="39.5" cy="36" r="3" fill={animal === 'panda' ? '#FFFFFF' : '#1F2442'} />
-          {animal !== 'panda' ? (
-            <>
-              <Circle cx="23.5" cy="34.9" r="1.1" fill="#FFFFFF" />
-              <Circle cx="38.5" cy="34.9" r="1.1" fill="#FFFFFF" />
-            </>
-          ) : (
-            <>
-              <Circle cx="24.5" cy="36" r="1.6" fill="#1F2442" />
-              <Circle cx="39.5" cy="36" r="1.6" fill="#1F2442" />
-            </>
-          )}
-        </>
-      )}
-
-      {/* Rosy blush cheeks */}
-      <Ellipse cx="19" cy="41.5" rx="3.8" ry="2.2" fill="#FF8AA4" opacity={0.62} />
-      <Ellipse cx="45" cy="41.5" rx="3.8" ry="2.2" fill="#FF8AA4" opacity={0.62} />
-
-      {/* Cute mouth / beak */}
-      {animal === 'chick' ? (
-        <Path d="M29 39.5 L35 39.5 L32 44 Z" fill="#FF8929" />
-      ) : (
-        <Path
-          d="M28.5 41.2 Q32 44.8 35.5 41.2"
-          stroke="#2A2442"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          fill="none"
-        />
+      {grid.map((line, row) =>
+        line.split('').map((ch, col) => {
+          if (ch === '.') return null;
+          let fill = primary;
+          if (ch === 'S') fill = secondary;
+          else if (ch === 'W') fill = '#FFF9E8';
+          else if (ch === 'E') fill = winking ? secondary : '#12131E';
+          return (
+            <Rect
+              key={`${row}-${col}`}
+              x={offsetX + col * cell}
+              y={offsetY + row * cell}
+              width={cell + 0.2}
+              height={cell + 0.2}
+              fill={fill}
+            />
+          );
+        }),
       )}
     </Svg>
   );
@@ -176,12 +195,10 @@ export function Avatar({
 
   const tone = avatarTones[hashSeed(seed || name) % avatarTones.length];
   const bg = isDark ? tone.bgDark : tone.bgLight;
-  const lip = isDark ? tone.lipDark : tone.lipLight;
-  const body = isDark ? tone.bodyDark : tone.bodyLight;
-  const ear = isDark ? tone.earDark : tone.earLight;
+  const border = isDark ? tone.borderDark : tone.borderLight;
   const fg = isDark ? tone.textDark : tone.textLight;
 
-  const borderRadius = shape === 'circle' ? size / 2 : Math.round(size * 0.34);
+  const borderRadius = shape === 'circle' ? size / 2 : Math.round(size * 0.28);
   const initial = formatShortInitial(name);
 
   const animatedStyle = useAnimatedStyle(() => ({
@@ -193,17 +210,17 @@ export function Avatar({
     triggerBoopHaptic();
     setWinking(true);
     setBurstKey((prev) => prev + 1);
-    setTimeout(() => setWinking(false), 700);
+    setTimeout(() => setWinking(false), 680);
     scaleX.set(
       withSequence(
-        withTiming(1.16, { duration: 80, easing: Easing.out(Easing.quad) }),
-        withSpring(1, { damping: 10, stiffness: 280 }),
+        withTiming(1.13, { duration: 75, easing: Easing.out(Easing.quad) }),
+        withSpring(1, { damping: 11, stiffness: 280 }),
       ),
     );
     scaleY.set(
       withSequence(
-        withTiming(0.84, { duration: 80, easing: Easing.out(Easing.quad) }),
-        withSpring(1, { damping: 10, stiffness: 280 }),
+        withTiming(0.87, { duration: 75, easing: Easing.out(Easing.quad) }),
+        withSpring(1, { damping: 11, stiffness: 280 }),
       ),
     );
   };
@@ -227,14 +244,14 @@ export function Avatar({
             height: size,
             borderRadius,
             backgroundColor: bg,
-            borderColor: lip,
+            borderColor: border,
           },
         ]}>
-        <KawaiiAnimalSvg
-          animal={tone.animal}
-          body={body}
-          ear={ear}
-          size={Math.round(size * 0.92)}
+        <PixelCrestSvg
+          sprite={tone.sprite}
+          primary={tone.primary}
+          secondary={tone.secondary}
+          size={Math.round(size * 0.88)}
           winking={winking}
         />
       </View>
@@ -246,9 +263,9 @@ export function Avatar({
             {
               width: badgeSize,
               height: badgeSize,
-              borderRadius: badgeSize / 2,
-              backgroundColor: isDark ? '#2B284E' : '#FFFFFF',
-              borderColor: lip,
+              borderRadius: Math.round(badgeSize * 0.34),
+              backgroundColor: isDark ? '#161926' : '#FDFBF5',
+              borderColor: border,
             },
           ]}>
           <Text
@@ -276,7 +293,7 @@ export function Avatar({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${name}头像`}
+      accessibilityLabel={`${name}像素徽章`}
       onPress={handleBoop}>
       {avatarNode}
     </Pressable>
@@ -292,8 +309,7 @@ const styles = StyleSheet.create({
   frame: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1.5,
-    borderBottomWidth: 3,
+    borderWidth: 1.25,
     overflow: 'hidden',
   },
   initialBadge: {
@@ -302,7 +318,7 @@ const styles = StyleSheet.create({
     bottom: -3,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1.5,
+    borderWidth: 1.25,
   },
   initialText: {
     fontWeight: '800',

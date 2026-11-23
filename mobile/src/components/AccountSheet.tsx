@@ -3,7 +3,7 @@ import { Text, View } from 'react-native';
 
 import { SUPABASE_URL } from '@/api';
 import { useSession } from '@/state/session';
-import { useTheme } from '@/theme';
+import { type EduPiSkinPreference, useTheme } from '@/theme';
 import {
   Avatar,
   Card,
@@ -11,6 +11,7 @@ import {
   Pill,
   Row,
   SectionHeader,
+  SegmentedControl,
   Sheet,
   SymbolIcon,
   useToast,
@@ -22,7 +23,7 @@ interface AccountSheetProps {
 }
 
 export function AccountSheet({ visible, onClose }: AccountSheetProps) {
-  const { colors, spacing, typography } = useTheme();
+  const { colors, skinPreference, setSkinPreference, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const {
     accountLabel,
@@ -57,11 +58,17 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
     }
   };
 
+  const handleSkinChange = (next: EduPiSkinPreference) => {
+    setSkinPreference(next);
+    const label = next === 'obsidian' ? '曜石黑金' : next === 'parchment' ? '羊皮古纸' : '跟随系统';
+    showToast(`已切换皮肤：${label}`, 'info');
+  };
+
   const hostLabel = SUPABASE_URL.replace(/^https?:\/\//, '');
 
   return (
-    <Sheet visible={visible} title="账户与工作区" onClose={onClose}>
-      <Card>
+    <Sheet visible={visible} title="账户与皮肤" onClose={onClose}>
+      <Card brackets>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
           <Avatar name={accountLabel || '老师'} seed={session?.user.id} size={48} />
           <View style={{ flex: 1, gap: 2 }}>
@@ -72,9 +79,30 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
               {hostLabel}
             </Text>
           </View>
-          <Pill label="已连接" tone="success" dot />
+          <Pill label="已连接" tone="success" dot pulse />
         </View>
       </Card>
+
+      {/* Hermes Skin Engine Switcher */}
+      <View style={{ gap: spacing.sm }}>
+        <SectionHeader title="界面皮肤" />
+        <Card padding="md">
+          <View style={{ gap: spacing.sm }}>
+            <SegmentedControl<EduPiSkinPreference>
+              value={skinPreference}
+              onChange={handleSkinChange}
+              options={[
+                { value: 'obsidian', label: '曜石黑金' },
+                { value: 'parchment', label: '羊皮古纸' },
+                { value: 'system', label: '跟随系统' },
+              ]}
+            />
+            <Text style={[typography.caption1, { color: colors.textMuted }]}>
+              默认曜石黑金配色，随时一键切换羊皮纸浅色。
+            </Text>
+          </View>
+        </Card>
+      </View>
 
       <View style={{ gap: spacing.sm }}>
         <SectionHeader
