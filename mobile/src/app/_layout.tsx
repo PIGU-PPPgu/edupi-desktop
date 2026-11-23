@@ -8,6 +8,7 @@ import {
   useRouter,
   useSegments,
 } from 'expo-router';
+import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useRef, useState } from 'react';
@@ -18,6 +19,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider, useSession } from '@/state/session';
 import { ThemeSkinProvider, useTheme } from '@/theme';
 import { BrandMark, ToastProvider } from '@/ui';
+import { ensureNotificationSetup } from '@/utils/notifications';
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -26,13 +28,39 @@ export const unstable_settings = {
 };
 
 function RootNavigator() {
-  const { phase } = useSession();
+  const { phase, workspaceId } = useSession();
   const { colors, isDark } = useTheme();
   const segments = useSegments();
   const router = useRouter();
   const didDevRouteRef = useRef(false);
 
   const inLogin = segments[0] === 'login';
+
+  // Register notification permissions / APNs token & route tapped reminders straight to task chat
+  useEffect(() => {
+    if (phase !== 'ready' || !workspaceId) return;
+    void ensureNotificationSetup(workspaceId);
+  }, [phase, workspaceId]);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as
+        | { taskId?: string; taskTitle?: string; sessionId?: string }
+        | undefined;
+      if (data?.taskId || data?.sessionId) {
+        router.push({
+          pathname: '/chat',
+          params: {
+            ...(data.taskId ? { taskId: String(data.taskId) } : {}),
+            ...(data.taskTitle ? { taskTitle: String(data.taskTitle) } : {}),
+            ...(data.sessionId ? { sessionId: String(data.sessionId) } : {}),
+          },
+        } as unknown as Href);
+      }
+    });
+    return () => sub.remove();
+  }, [phase, router]);
 
   useEffect(() => {
     if (phase === 'restoring') return;

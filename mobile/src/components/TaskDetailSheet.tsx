@@ -1,8 +1,10 @@
-import React from 'react';
+import { type Href, useRouter } from 'expo-router';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { type MobileTask, type TaskStage } from '@/api';
 import { useMoveTaskStageMutation } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -17,6 +19,7 @@ import {
   useToast,
 } from '@/ui';
 import { formatShortDate } from '@/utils/date';
+import { scheduleTaskReminder } from '@/utils/notifications';
 
 const STAGES: readonly { key: TaskStage; label: string }[] = [
   { key: 'todo', label: '待开始' },
@@ -59,7 +62,30 @@ interface TaskDetailSheetProps {
 export function TaskDetailSheet({ task, onClose }: TaskDetailSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
+  const { workspaceId } = useSession();
+  const router = useRouter();
   const moveMutation = useMoveTaskStageMutation();
+  const [reminding, setReminding] = useState(false);
+
+  const handleSetReminder = async () => {
+    if (!task || !workspaceId || reminding) return;
+    setReminding(true);
+    try {
+      const res = await scheduleTaskReminder({ workspaceId, task, delaySeconds: 8 });
+      if (res.deduplicated) {
+        showToast('该事项已设置提醒，不会重复通知', 'info');
+      } else if (res.deliveredLocally) {
+        triggerSuccessHaptic();
+        showToast('已设系统通知提醒（点击可直达续聊）', 'success');
+      } else {
+        showToast('已记录应用内提醒（系统通知权限未开启）', 'info');
+      }
+    } catch {
+      showToast('设置提醒失败', 'error');
+    } finally {
+      setReminding(false);
+    }
+  };
 
   const handleMove = async (toStage: TaskStage) => {
     if (!task || task.stage === toStage || moveMutation.isPending) return;
@@ -151,13 +177,42 @@ export function TaskDetailSheet({ task, onClose }: TaskDetailSheetProps) {
             <Row title="版本" value={`v${task.revision}`} icon="number" />
           </GroupedList>
 
-          <Button
-            title={moveMutation.isPending ? '正在同步…' : nextStageActionLabel(task.stage)}
-            onPress={() => void handleMove(nextTaskStage(task.stage))}
-            loading={moveMutation.isPending}
-            fullWidth
-            size="lg"
-          />
+          <View style={{ gap: spacing.sm }}>
+            <Button
+              title={moveMutation.isPending ? '正在同步…' : nextStageActionLabel(task.stage)}
+              onPress={() => void handleMove(nextTaskStage(task.stage))}
+              loading={moveMutation.isPending}
+              fullWidth
+              size="lg"
+            />
+            <View style={styles.secondaryRow}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title="AI 续聊"
+                  icon="sparkles"
+                  variant="secondary"
+                  onPress={() => {
+                    onClose();
+                    router.push({
+                      pathname: '/chat',
+                      params: { taskId: task.task_id, taskTitle: task.title },
+                    } as unknown as Href);
+                  }}
+                  fullWidth
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title={reminding ? '设置中…' : '提醒我'}
+                  icon="bell"
+                  variant="secondary"
+                  loading={reminding}
+                  onPress={() => void handleSetReminder()}
+                  fullWidth
+                />
+              </View>
+            </View>
+          </View>
         </View>
       ) : null}
     </Sheet>
@@ -174,5 +229,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 10,
+  },
+  secondaryRow: {
+    flexDirection: 'row',
+    gap: 10,
   },
 });

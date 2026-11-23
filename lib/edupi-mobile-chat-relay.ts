@@ -1,0 +1,236 @@
+import { randomUUID } from "node:crypto";
+import os from "node:os";
+import { createEduPiCloudClient } from "./edupi-cloud-client";
+import { startRpcSession } from "./rpc-manager";
+
+interface ClaimedTurn {
+  message_id: string;
+  session_id: string;
+  runner_id: string;
+}
+
+interface ClaimedHistoryMessage {
+  role: string;
+  content: string;
+}
+
+interface MobileChatRelayState {
+  running: boolean;
+  runtimeId: string;
+  heartbeatTimer: ReturnType<typeof setInterval> | null;
+  pollTimer: ReturnType<typeof setTimeout> | null;
+  busy: boolean;
+  sessionMap: Map<string, string>;
+}
+
+const g = globalThis as unknown as {
+  __edupiMobileChatRelay?: MobileChatRelayState;
+};
+
+function getState(): MobileChatRelayState {
+  if (!g.__edupiMobileChatRelay) {
+    g.__edupiMobileChatRelay = {
+      running: false,
+      runtimeId: `desktop-${os.hostname()}-${randomUUID().slice(0, 8)}`,
+      heartbeatTimer: null,
+      pollTimer: null,
+      busy: false,
+      sessionMap: new Map(),
+    };
+  }
+  return g.__edupiMobileChatRelay;
+}
+
+async function callMobileChatEdge(
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown> | null> {
+  const cloud = createEduPiCloudClient();
+  const st = await cloud.state();
+  if (st.mode !== "cloud" || !st.session?.accessToken || !st.workspaceId) {
+    return null;
+  }
+  const cfg = cloud.config();
+  const anonKey =
+    process.env.SUPABASE_ANON_KEY?.trim() ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+    "";
+  if (!cfg.configured || !anonKey) return null;
+
+  const response = await fetch(`${cfg.url}/functions/v1/edupi-mobile-chat`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      apikey: anonKey,
+      Authorization: `Bearer ${st.session.accessToken}`,
+      "x-edupi-workspace-id": st.workspaceId,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) return null;
+  return (await response.json()) as Record<string, unknown>;
+}
+
+async function sendHeartbeat(status: "online" | "busy" | "offline"): Promise<void> {
+  const relay = getState();
+  await callMobileChatEdge({
+    action: "runtime_heartbeat",
+    runtime_id: relay.runtimeId,
+    kind: "desktop",
+    label: `EduPi 桌面端 (${os.hostname()})`,
+    status,
+    capabilities: { local_tools: true, streaming: true },
+  }).catch(() => {});
+}
+
+async function executeClaimedTurn(
+  claimed: ClaimedTurn,
+  history: ClaimedHistoryMessage[],
+): Promise<void> {
+  const relay = getState();
+  const lastUserMsg = [...history].reverse().find((m) => m.role === "user");
+  const promptText = lastUserMsg?.content?.trim();
+  if (!promptText) {
+    await callMobileChatEdge({
+      action: "runtime_stream",
+      message_id: claimed.message_id,
+      runtime_id: relay.runtimeId,
+      status: "error",
+      content: "",
+      error_message: "未找到有效的用户消息。",
+    }).catch(() => {});
+    return;
+  }
+
+  let accumulated = "";
+  let activeTool: string | null = null;
+  let lastFlush = 0;
+
+  const flush = async (status: "streaming" | "completed" | "error", errorMessage?: string) => {
+    lastFlush = Date.now();
+    await callMobileChatEdge({
+      action: "runtime_stream",
+      message_id: claimed.message_id,
+      runtime_id: relay.runtimeId,
+      status,
+      content: accumulated,
+      tool_name: activeTool,
+      tool_status: activeTool ? "running" : null,
+      ...(errorMessage ? { error_message: errorMessage } : {}),
+    }).catch(() => {});
+  };
+
+  try {
+    const localSessionId = relay.sessionMap.get(claimed.session_id) || claimed.session_id;
+    const wrapper = await startRpcSession(localSessionId, process.cwd());
+    relay.sessionMap.set(claimed.session_id, wrapper.sessionId);
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const done = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        unsub();
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const unsub = wrapper.onEvent((event) => {
+        if (event.type === "message_update") {
+          const delta = event.assistantMessageEvent as
+            | { type?: string; delta?: string }
+            | undefined;
+          if (delta?.type === "text_delta" && typeof delta.delta === "string") {
+            accumulated += delta.delta;
+            if (Date.now() - lastFlush >= 250) {
+              void flush("streaming");
+            }
+          }
+        } else if (event.type === "tool_execution_start") {
+          activeTool = typeof event.toolName === "string" ? event.toolName : "tool";
+          void flush("streaming");
+        } else if (event.type === "tool_execution_end") {
+          activeTool = null;
+          void flush("streaming");
+        } else if (event.type === "prompt_done" || event.type === "agent_settled") {
+          done();
+        } else if (event.type === "error") {
+          done(new Error(typeof event.message === "string" ? event.message : "执行失败"));
+        }
+      });
+
+      wrapper.send({ type: "prompt", message: promptText }).catch((err) => {
+        done(err instanceof Error ? err : new Error(String(err)));
+      });
+    });
+
+    activeTool = null;
+    await flush("completed");
+  } catch (err) {
+    activeTool = null;
+    await flush("error", err instanceof Error ? err.message : "桌面端执行失败");
+  }
+}
+
+async function pollLoop(): Promise<void> {
+  const relay = getState();
+  if (!relay.running) return;
+  try {
+    if (!relay.busy) {
+      const res = await callMobileChatEdge({
+        action: "runtime_claim",
+        runtime_id: relay.runtimeId,
+        kind: "desktop",
+      });
+      const claimed = res?.claimed as ClaimedTurn | null | undefined;
+      if (claimed?.message_id) {
+        relay.busy = true;
+        await sendHeartbeat("busy");
+        try {
+          const history = Array.isArray(res?.history)
+            ? (res.history as ClaimedHistoryMessage[])
+            : [];
+          await executeClaimedTurn(claimed, history);
+        } finally {
+          relay.busy = false;
+          await sendHeartbeat("online");
+        }
+      }
+    }
+  } catch {
+    // Transient network issues must never crash the desktop host.
+  } finally {
+    if (relay.running) {
+      relay.pollTimer = setTimeout(() => {
+        void pollLoop();
+      }, 2_000);
+    }
+  }
+}
+
+export function startMobileChatRelay(): void {
+  const relay = getState();
+  if (relay.running) return;
+  relay.running = true;
+  void sendHeartbeat("online");
+  relay.heartbeatTimer = setInterval(() => {
+    void sendHeartbeat(relay.busy ? "busy" : "online");
+  }, 25_000);
+  void pollLoop();
+}
+
+export function stopMobileChatRelay(): void {
+  const relay = getState();
+  if (!relay.running) return;
+  relay.running = false;
+  if (relay.heartbeatTimer) {
+    clearInterval(relay.heartbeatTimer);
+    relay.heartbeatTimer = null;
+  }
+  if (relay.pollTimer) {
+    clearTimeout(relay.pollTimer);
+    relay.pollTimer = null;
+  }
+  void sendHeartbeat("offline");
+}
