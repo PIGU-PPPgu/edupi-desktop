@@ -11,7 +11,7 @@ import {
 import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -32,7 +32,6 @@ function RootNavigator() {
   const { colors, isDark } = useTheme();
   const segments = useSegments();
   const router = useRouter();
-  const didDevRouteRef = useRef(false);
 
   const inLogin = segments[0] === 'login';
 
@@ -69,21 +68,6 @@ function RootNavigator() {
     } else if (phase === 'ready' && inLogin) {
       router.replace('/(tabs)');
     }
-  }, [inLogin, phase, router]);
-
-  useEffect(() => {
-    if (!__DEV__ || didDevRouteRef.current) return;
-    const devRoute = process.env.EXPO_PUBLIC_DEV_INITIAL_ROUTE?.trim();
-    if (!devRoute || phase !== 'ready' || inLogin) return;
-    didDevRouteRef.current = true;
-    const timer = setTimeout(() => {
-      if (devRoute.startsWith('/student/') || devRoute === '/chat') {
-        router.push(devRoute as Href);
-      } else {
-        router.replace(devRoute as Href);
-      }
-    }, 120);
-    return () => clearTimeout(timer);
   }, [inLogin, phase, router]);
 
   useEffect(() => {

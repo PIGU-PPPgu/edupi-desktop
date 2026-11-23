@@ -39,20 +39,9 @@ const AppearanceContext = createContext<AppearanceContextValue>({
 });
 
 export function ThemeSkinProvider({ children }: { children: React.ReactNode }) {
-  const [appearancePreference, setPreferenceState] = useState<EduPiAppearancePreference>(() => {
-    if (__DEV__) {
-      const devMode = process.env.EXPO_PUBLIC_DEV_SKIN?.trim();
-      if (devMode === 'light' || devMode === 'dark' || devMode === 'system') {
-        return devMode;
-      }
-    }
-    return 'system';
-  });
+  const [appearancePreference, setPreferenceState] = useState<EduPiAppearancePreference>('system');
 
   useEffect(() => {
-    if (__DEV__ && process.env.EXPO_PUBLIC_DEV_SKIN?.trim()) {
-      return;
-    }
     let mounted = true;
     void SecureStore.getItemAsync(APPEARANCE_STORE_KEY)
       .then((stored) => {

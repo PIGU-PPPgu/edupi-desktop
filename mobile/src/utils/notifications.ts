@@ -17,16 +17,17 @@ export type NotificationPermissionState = 'granted' | 'denied' | 'undetermined';
 
 export async function ensureNotificationSetup(
   workspaceId: string | null,
+  options: { prompt?: boolean } = {},
 ): Promise<NotificationPermissionState> {
   try {
     const existing = await Notifications.getPermissionsAsync();
     let finalStatus = existing.status;
-    if (finalStatus !== 'granted') {
+    if (finalStatus !== 'granted' && options.prompt) {
       const requested = await Notifications.requestPermissionsAsync();
       finalStatus = requested.status;
     }
     if (finalStatus !== 'granted') {
-      return 'denied';
+      return finalStatus === 'denied' ? 'denied' : 'undetermined';
     }
 
     if (workspaceId) {
@@ -85,8 +86,8 @@ export async function scheduleTaskReminder(params: {
   }
 
   try {
-    const perms = await Notifications.getPermissionsAsync();
-    if (perms.status !== 'granted') {
+    const permission = await ensureNotificationSetup(workspaceId, { prompt: true });
+    if (permission !== 'granted') {
       return { deliveredLocally: false, deduplicated: false };
     }
     await Notifications.scheduleNotificationAsync({

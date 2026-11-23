@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -22,34 +22,12 @@ export default function LoginScreen() {
   const insets = useSafeAreaInsets();
   const { signIn } = useSession();
 
-  const [account, setAccount] = useState(() =>
-    __DEV__ ? process.env.EXPO_PUBLIC_DEV_LOGIN_EMAIL?.trim() || '' : '',
-  );
+  const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const passwordInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const didAttemptDevLogin = useRef(false);
-
-  useEffect(() => {
-    if (!__DEV__ || didAttemptDevLogin.current) return;
-    const devEmail = process.env.EXPO_PUBLIC_DEV_LOGIN_EMAIL?.trim();
-    const devPassword = process.env.EXPO_PUBLIC_DEV_LOGIN_PASSWORD;
-    if (!devEmail || !devPassword) return;
-    didAttemptDevLogin.current = true;
-    void (async () => {
-      await Promise.resolve();
-      setLoading(true);
-      try {
-        await signIn(devEmail, devPassword);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : '登录失败');
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [signIn]);
 
   const canSubmit = account.trim().length > 0 && password.length > 0 && !loading;
   const hostLabel = SUPABASE_URL.replace(/^https?:\/\//, '');
