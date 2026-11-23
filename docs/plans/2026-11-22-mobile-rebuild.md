@@ -46,16 +46,16 @@
 | 编号 | 任务 | 当前状态 | 说明 / 阻塞 | 合并 / 发布 / 用户验收 |
 | --- | --- | --- | --- | --- |
 | M0 | 工作区与账本初始化 | 验收通过 | 独立工作树、账本与技能说明已就位（`eae99405`） | 未合并 |
-| M1 | `mobile/` Expo 工程骨架与本地 iOS 构建 | 已实现待验收 | SDK 58 + Prebuild + CocoaPods 1.17.0 + `expo run:ios` 通过，待 CP-A 确认 | 未合并 |
-| M2 | 设计系统与 4-Tab 信息架构（`src/theme/`、`src/ui/`） | 已实现待验收 | 亮/暗主题、Liquid Glass `NativeTabs`、大标题与 UI 组件完成，待用户看图确认 | 未合并 |
-| M3 | Supabase Auth、SecureStore、契约校验与只读数据层（今天 + 班级/档案） | 已实现待验收 | 隔离账号登录、冷启动会话保持、契约校验与只读展示跑通；真实 `pigou` 待验 | 未合并 |
-| CP-A | 检查点 A 截图与设计方向确认 | 已实现待验收 | 已生成 7 张亮/暗模拟器截图待用户确认 | 待用户确认 |
-| M4 | 全模块业务功能对齐与云端 Edge Function 补齐 | 未实现 | 检查点 A 后细化 | — |
-| M5 | AI 对话转发（桌面 Runtime 队列 + Realtime 流） | 未实现 | 检查点 A 后细化 | — |
-| M6 | 云端 Headless Runtime | 未实现 | 需确认模型密钥与成本 | — |
-| M7 | 推送通知与提醒续聊 | 未实现 | — | — |
-| M8 | 删除旧 `ios/` 与更新文档 | 未实现 | 待新版对齐后执行 | — |
-| M9 | TestFlight 打包、上传与真机验收 | 未实现 | — | — |
+| M1 | `mobile/` Expo 工程骨架与本地 iOS 构建 | 验收通过 | SDK 58 + Prebuild + CocoaPods 1.17.0 + `expo run:ios` 与 Release 打包链路就绪 | 未合并 |
+| M2 | 设计系统与 5-Tab 信息架构（浅色 1️⃣ + 深色 3️⃣ + 首页可拖动 AI 机器人） | 验收通过 | 用户已确认「浅色 1️⃣（奶油白/墨黑/焦橙）+ 深色 3️⃣（炭灰/暖沙/电光蓝）」定稿（`f9ad775c`） | 用户已验收视觉 |
+| M3 | Supabase Auth、SecureStore、契约校验与只读数据层 | 验收通过 | 隔离账号登录、冷启动会话保持、契约校验与只读展示跑通；真实 `pigou` 待真机验 | 未合并 |
+| CP-A | 检查点 A 截图与设计方向确认 | 验收通过 | 用户明确回复「满意，开始吧」，已正式转入全模块交付 | 用户已确认 |
+| M4 | 全模块真实云端读写与 Edge Function 补齐 | 已实现待验收 | 任务/观察/材料上传与版本恢复/记忆/事实审核与回收站恢复/日程课表/班级方案全路径云端 E2E 实测通过（`c72a43d5`），待真机交互验 | 未合并 |
+| M5 | AI 对话转发（桌面优先 Runtime 队列 + Realtime 流） | 已实现待验收 | `edupi-mobile-chat` 迁移与 Edge Function 已上线 WorkClaw，`lib/edupi-mobile-chat-relay.ts` 已接入桌面端云模式生命周期；桌面优先认领与流式回读 E2E 通过（`e649b60e`、`d20afd40`），待真机联调 | 未合并 |
+| M6 | 云端 Headless Runtime | 外部阻塞 | 云端协议与 `kind='cloud'` 认领退让逻辑已上线并通过验证；需用户确认云端模型 API Key 与成本边界后再启用常驻云端执行器 | — |
+| M7 | 推送通知与提醒续聊 | 已实现待验收 | 延迟授权弹窗、任务关联会话绑定、按作用域持久化草稿、服务端去重提醒与通知点击跳转续聊已实现并过云端 E2E（`e649b60e`、`e7dbf9d2`），待真机系统通知实测 | 未合并 |
+| M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (4)`（`com.abcwyc.edupi`）已成功 Release 归档并上传 TestFlight（`EXPORT SUCCEEDED`），临时构建产物与隔离测试账号已清理；待用户真机 TestFlight 安装验收 | 已上传 TestFlight，待真机验收 |
 
 ---
 
@@ -114,5 +114,45 @@
   - Artifact 截图目录 `/Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/`：`cp-a-login-light.png`、`cp-a-today-light.png`、`cp-a-today-dark.png`、`cp-a-classes-light.png`、`cp-a-student-light.png`、`cp-a-student-dark.png`、`cp-a-workbench-light.png`
 - **未验证条件**：真实 `pigou` 账号数据（52 名学生、7 条任务、28 条校历、6 条课表）待检查点 A 交回后由用户登录验证；物理真机、TestFlight、全部写操作、AI 对话与推送通知均待后续阶段实现与验收。
 
-### M4–M9
-- 尚未开始，待检查点 A 确认后展开执行并补充证据。
+### M4：全模块真实云端读写与 Edge Function 补齐
+- **代码版本**：`c72a43d5`
+- **运行环境**：公网 Supabase (`https://edupi.intelliclass.online`) + 隔离测试工作区 `f79d4aea-0024-4154-9cce-d19117043677` + iPhone 17 Pro 模拟器
+- **操作或命令**：
+  - 新增迁移 `supabase/migrations/20261123093000_edupi_create_student_event.sql`（`SECURITY DEFINER` `edupi.create_student_event`，严格校验成员权限与目标工作区 `student_id` 归属，防止同名/跨班串档），并更新部署 `edupi-student-events`（保留线上 `read_event` 与 `idempotency_conflict` 逻辑，已备份至 `/srv/edupi-supabase/backups/`）。
+  - 移动端实现完整写入客户端与 React Query 乐观更新：任务新建/状态流转（`TaskFormSheet`、`TaskDetailSheet`、勾选与右滑推进）、学生观察新增/修订/历史查看/删除（`ObservationFormSheet`、`student/[id].tsx`）、材料文件/相册签名上传 + 元数据编辑 + 版本历史恢复（`SpaceMaterialsSheet`）、教育记忆新增与编辑（`SpaceMemoriesSheet`）、审核中心事实录入/采纳/驳回/删除/回收站恢复（`SpaceFactsSheet`）、日程周课表/校历新增（`schedule.tsx`）、班级方案读取（`SpaceClassroomSheet`，带 `request_id`）。
+  - 执行真实公网云端 E2E 脚本验证写入、幂等重放、非法学生 404 拒绝、历史修订与实际恢复回读，并通过 `tsc --noEmit` 与 `expo lint`（0 错误 0 警告）。
+- **预期结果**：全模块写入持久化成功、版本历史可真实恢复、越权/不存在学生被 404 拒绝。
+- **实际结果**：全部通过（`PASS_TASKS`、`PASS_STUDENT_EVENTS`、`PASS_MATERIALS` 含 `restore` 回读原标题、`PASS_MEMORIES`、`PASS_FACTS` 含 `delete` → `list_deleted` → `restore`、`CLASSROOM_STATUS 200`）。
+- **证据位置**：`mobile/src/api/{client.ts,types.ts}`、`mobile/src/state/queries.ts`、`mobile/src/components/{TaskFormSheet.tsx,TaskDetailSheet.tsx,ObservationFormSheet.tsx,SpaceMaterialsSheet.tsx,SpaceMemoriesSheet.tsx,SpaceFactsSheet.tsx,SpaceClassroomSheet.tsx}`、`supabase/migrations/20261123093000_edupi_create_student_event.sql`、`supabase/functions/edupi-student-events/index.ts`、模拟器截图 `cp-m4-space-light.png` / `cp-m4-student-light.png`。
+- **未验证条件**：待真机安装 TestFlight 后用真实教师账号实操核验跨端同步。
+
+### M5 & M7：桌面优先实时 AI 对话中继、提醒续聊与推送通知
+- **代码版本**：`e649b60e`、`d20afd40`、`e7dbf9d2`
+- **运行环境**：公网 Supabase (`edupi-mobile-chat` 已注册于 `config.toml` 并部署至 WorkClaw) + 隔离测试工作区 + iPhone 17 Pro 模拟器
+- **操作或命令**：
+  - 新增迁移 `supabase/migrations/20261123101500_edupi_mobile_chat_and_push.sql`（`chat_runtimes`、`chat_sessions`、`chat_messages` 加入 `supabase_realtime`、`mobile_push_tokens`、`reminder_notifications`，以及原子入队 `enqueue_mobile_chat_turn` 与桌面优先认领 `claim_mobile_chat_turn`）。
+  - 部署 `supabase/functions/edupi-mobile-chat/index.ts`，实现桌面端后台中继 `lib/edupi-mobile-chat-relay.ts` 并接入 `app/api/edupi/cloud/route.ts` 生命周期。
+  - 移动端升级 `mobile/src/app/chat.tsx`（实时流式渲染 + Realtime 订阅 + 轮询兜底 + 历史会话切换 + 任务绑定续聊 + 分作用域草稿持久化 `chatDrafts.ts`）、`mobile/src/utils/notifications.ts`（延迟请求通知权限、APNs 令牌注册、服务端与本地双重去重提醒）与 `_layout.tsx` 通知点击直达对应任务续聊。
+  - 执行公网云端 E2E 验证：`desktop` 心跳在线时 `cloud` 认领返回 `deferred_to_desktop: true`，`desktop` 认领并流式回写工具与最终答复，按 `task_id` 回读命中同一绑定会话；重复触发同 `dedupe_key` 提醒返回 `deduplicated: true`。
+- **预期结果**：桌面优先认领生效、流式消息落库回读一致、任务续聊绑定不串任务、重复提醒不重复下发、冷启动不强弹通知权限框。
+- **实际结果**：云端 E2E 返回 `ALL_M5_M7_CHAT_AND_PUSH_E2E_PASSED`，`tsc --noEmit` 与 `expo lint` 退出码 0；冷启动弹窗问题已在 `e7dbf9d2` 改为按需授权。
+- **证据位置**：`supabase/migrations/20261123101500_edupi_mobile_chat_and_push.sql`、`supabase/functions/edupi-mobile-chat/index.ts`、`lib/edupi-mobile-chat-relay.ts`、`app/api/edupi/cloud/route.ts`、`mobile/src/api/chat.ts`、`mobile/src/app/chat.tsx`、`mobile/src/utils/{chatDrafts.ts,notifications.ts}`、截图 `cp-m5-chat-dark.png`。
+- **未验证条件**：待真机 TestFlight 安装后实测后台系统通知点击跳转与桌面端在线实时对话；M6 云端常驻无头执行器需待用户确认模型 API Key 与成本边界后启用。
+
+### M8：清理旧 SwiftUI `ios/` 目录
+- **代码版本**：`d20afd40`
+- **操作或命令**：核对 `package.json` / `.github/` / `scripts/` 无 `ios/` 引用后执行 `git rm -r ios/`。
+- **实际结果**：移除 19 个旧 SwiftUI 文件（`-3493` 行），仓库内手机端 100% 为跨平台 Expo React Native (`mobile/`)。
+
+### M9：TestFlight 打包与发布验收
+- **代码版本**：`e7dbf9d2`（Release 归档源码，已移除全部 `__DEV__` 自动登录与路由测试钩子）
+- **运行环境**：macOS / Xcode 27.2（Team `BY3XZG2839`）/ CocoaPods 1.17.0 / Expo SDK 58
+- **操作或命令**：
+  - `ENTERPRISE_REPOSITORY=https://maven.aliyun.com/repository/central npx expo prebuild -p ios --clean`
+  - `xcodebuild -workspace ios/EduPi.xcworkspace -scheme EduPi -configuration Release -destination 'generic/platform=iOS' -archivePath /tmp/edupi-tf-archive/EduPi.xcarchive DEVELOPMENT_TEAM=BY3XZG2839 -allowProvisioningUpdates archive`
+  - `xcodebuild -exportArchive -archivePath /tmp/edupi-tf-archive/EduPi.xcarchive -exportOptionsPlist /tmp/edupi-tf-archive/ExportOptions.plist -exportPath /tmp/edupi-tf-archive/export -allowProvisioningUpdates`（`method=app-store-connect`, `destination=upload`）
+- **预期结果**：Release 归档与自动签名通过，并成功上传 `com.abcwyc.edupi` `1.0.0 (4)` 至 App Store Connect / TestFlight；随后清理临时构建产物与隔离测试账号。
+- **实际结果**：
+  - `ARCHIVE_SUCCEEDED` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-11-23 18:06:24 +08:00）。
+  - 产物与测试数据清理完成：删除 `/tmp/edupi-tf-archive`（220 MiB）、gitignored `mobile/ios/`（673 MiB）与 `/tmp/edupi-mobile-dev-creds.env`，合计释放约 893 MiB（根分区可用空间 668 GiB）；隔离测试工作区 `f79d4aea-0024-4154-9cce-d19117043677` 与账号 `edupi-mobile-dev-1795354747@example.invalid` 已级联删除（`DELETE 1` / `DELETE 1`）。
+- **未验证条件**：待 Apple 处理完成（通常 5–15 分钟）后在真机 TestFlight 安装 `1.0.0 (4)`，用真实教师账号端到端核验登录、业务读写、桌面在线实时 AI 对话与系统通知提醒续聊。
