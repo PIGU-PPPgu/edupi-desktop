@@ -1,17 +1,31 @@
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useDashboardData, useStudentEventsQuery } from '@/state/queries';
+import { type StudentEventRecord } from '@/api';
+import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import {
+  useDashboardData,
+  useDeleteStudentEventMutation,
+  useStudentEventsQuery,
+} from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
   Avatar,
+  Button,
+  Card,
   EmptyState,
+  IconButton,
   Pill,
   SegmentedControl,
+  Sheet,
   SkeletonCard,
   SymbolIcon,
+  triggerErrorHaptic,
+  triggerLightHaptic,
+  triggerSuccessHaptic,
+  useToast,
 } from '@/ui';
 import { formatShortDate } from '@/utils/date';
 
@@ -22,12 +36,18 @@ export default function StudentDossierScreen() {
   const navigation = useNavigation();
   const studentId = typeof id === 'string' ? decodeURIComponent(id) : '';
   const { colors, spacing, typography } = useTheme();
+  const { showToast } = useToast();
   const insets = useSafeAreaInsets();
 
   const { query: dashboardQuery, students } = useDashboardData();
   const eventsQuery = useStudentEventsQuery(studentId);
+  const deleteEventMutation = useDeleteStudentEventMutation(studentId);
+
   const [section, setSection] = useState<DossierTab>('events');
   const [scrolledHeader, setScrolledHeader] = useState(false);
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [editingEvent, setEditingEvent] = useState<StudentEventRecord | null>(null);
+  const [inspectingEvent, setInspectingEvent] = useState<StudentEventRecord | null>(null);
 
   const student = useMemo(
     () => students.find((item) => item.student_id === studentId) ?? null,
@@ -37,6 +57,20 @@ export default function StudentDossierScreen() {
   useEffect(() => {
     navigation.setOptions({
       headerTitle: scrolledHeader && student ? student.name : '',
+      headerRight: student
+        ? () => (
+            <IconButton
+              icon="plus"
+              accessibilityLabel="新增观察记录"
+              variant="accent"
+              size={30}
+              onPress={() => {
+                setEditingEvent(null);
+                setComposeOpen(true);
+              }}
+            />
+          )
+        : undefined,
     });
   }, [navigation, scrolledHeader, student]);
 
@@ -63,177 +97,334 @@ export default function StudentDossierScreen() {
     void eventsQuery.refetch();
   };
 
+  const confirmDeleteEvent = (ev: StudentEventRecord) => {
+    Alert.alert('删除观察记录', '删除后该记录将从学生档案中移除，且不可撤销。确认删除？', [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            try {
+              await deleteEventMutation.mutateAsync({
+                eventId: ev.id,
+                expectedRevision: ev.revision,
+              });
+              triggerSuccessHaptic();
+              setInspectingEvent(null);
+              showToast('已删除观察记录', 'success');
+            } catch (err) {
+              triggerErrorHaptic();
+              showToast(err instanceof Error ? err.message : '删除失败', 'error');
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: colors.canvasPlain }}
-      showsVerticalScrollIndicator={false}
-      scrollEventThrottle={32}
-      onScroll={(event) => {
-        const passed = event.nativeEvent.contentOffset.y > 76;
-        if (passed !== scrolledHeader) {
-          setScrolledHeader(passed);
+    <View style={{ flex: 1, backgroundColor: colors.canvasPlain }}>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: colors.canvasPlain }}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={32}
+        onScroll={(event) => {
+          const passed = event.nativeEvent.contentOffset.y > 76;
+          if (passed !== scrolledHeader) {
+            setScrolledHeader(passed);
+          }
+        }}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            tintColor={colors.textMuted}
+            progressViewOffset={insets.top + 48}
+          />
         }
-      }}
-      refreshControl={
-        <RefreshControl
-          refreshing={isRefreshing}
-          onRefresh={handleRefresh}
-          tintColor={colors.textMuted}
-          progressViewOffset={insets.top + 48}
-        />
-      }
-      contentContainerStyle={{
-        paddingTop: insets.top + 56,
-        paddingHorizontal: spacing.md,
-        paddingBottom: insets.bottom + spacing.xl,
-        gap: spacing.lg,
-      }}>
-      {student ? (
-        <>
-          {/* Pure Notion Document Page Header */}
-          <View style={[styles.pageHeader, { borderBottomColor: colors.separator }]}>
-            <View style={styles.heroHeader}>
-              <Avatar name={student.name} seed={student.student_id} size={52} />
-              <View style={styles.heroInfo}>
-                <Text style={[typography.title1, { color: colors.text }]}>{student.name}</Text>
-                <View style={styles.metaRow}>
-                  <Pill label={student.class_name?.trim() || '未分班'} tone="neutral" />
-                  <Pill label={`档案 v${student.revision}`} tone="neutral" />
+        contentContainerStyle={{
+          paddingTop: insets.top + 56,
+          paddingHorizontal: spacing.md,
+          paddingBottom: insets.bottom + spacing.xl,
+          gap: spacing.lg,
+        }}>
+        {student ? (
+          <>
+            {/* Pure Notion Document Page Header */}
+            <View style={[styles.pageHeader, { borderBottomColor: colors.separator }]}>
+              <View style={styles.heroHeader}>
+                <Avatar name={student.name} seed={student.student_id} size={52} />
+                <View style={styles.heroInfo}>
+                  <Text style={[typography.title1, { color: colors.text }]}>{student.name}</Text>
+                  <View style={styles.metaRow}>
+                    <Pill label={student.class_name?.trim() || '未分班'} tone="neutral" />
+                    <Pill label={`档案 v${student.revision}`} tone="neutral" />
+                  </View>
                 </View>
               </View>
+
+              {traits.length > 0 ? (
+                <View style={styles.traitsWrap}>
+                  {traits.map((trait, index) => (
+                    <Pill key={`${trait}-${index}`} label={trait} tone="neutral" />
+                  ))}
+                </View>
+              ) : null}
             </View>
 
-            {traits.length > 0 ? (
-              <View style={styles.traitsWrap}>
-                {traits.map((trait, index) => (
-                  <Pill key={`${trait}-${index}`} label={trait} tone="neutral" />
-                ))}
-              </View>
+            <SegmentedControl
+              value={section}
+              onChange={setSection}
+              options={[
+                { value: 'events', label: '观察记录', badge: events.length },
+                { value: 'trajectory', label: '成长轨迹', badge: trajectory.length },
+                { value: 'parent', label: '家校备注', badge: parentNotes.length },
+              ]}
+            />
+
+            {section === 'events' ? (
+              eventsQuery.isLoading ? (
+                <View style={{ gap: spacing.sm }}>
+                  <SkeletonCard lines={2} />
+                  <SkeletonCard lines={2} />
+                </View>
+              ) : eventsQuery.error ? (
+                <EmptyState
+                  icon="exclamationmark.triangle"
+                  title="无法读取观察记录"
+                  message={
+                    eventsQuery.error instanceof Error
+                      ? eventsQuery.error.message
+                      : '请稍后下拉重试。'
+                  }
+                  actionLabel="重试"
+                  onAction={() => {
+                    void eventsQuery.refetch();
+                  }}
+                />
+              ) : events.length > 0 ? (
+                <View>
+                  {events.map((ev) => {
+                    const kindLabel = ev.kind === 'interaction' ? '互动观察' : '学情记录';
+                    const kindTone = ev.kind === 'interaction' ? 'accent' : 'neutral';
+                    const topic = ev.canonical_topic || ev.topic;
+                    return (
+                      <Pressable
+                        key={ev.id}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setInspectingEvent(ev);
+                        }}
+                        style={({ pressed }) => [
+                          styles.entryBlock,
+                          {
+                            borderBottomColor: colors.separator,
+                            backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
+                          },
+                        ]}>
+                        <View style={styles.eventHeader}>
+                          <Pill label={kindLabel} tone={kindTone} />
+                          {topic ? <Pill label={topic} tone="neutral" /> : null}
+                          <View style={{ flex: 1 }} />
+                          <Text style={[typography.caption1, { color: colors.textDim }]}>
+                            {ev.observed_on ? formatShortDate(ev.observed_on) : ''}
+                          </Text>
+                        </View>
+                        <Text style={[typography.body, { color: colors.text }]}>{ev.summary}</Text>
+                        <View style={styles.eventFooter}>
+                          <SymbolIcon name="clock" size={11} color={colors.textDim} />
+                          <Text style={[typography.caption1, { color: colors.textDim }]}>
+                            修订 v{ev.revision}
+                            {ev.history_count > 0 ? ` · ${ev.history_count} 次历史` : ''}
+                          </Text>
+                          <View style={{ flex: 1 }} />
+                          <Text style={[typography.caption1, { color: colors.textDim }]}>
+                            点击编辑
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : (
+                <EmptyState
+                  icon="note.text"
+                  title="暂无观察记录"
+                  actionLabel="新增第一条记录"
+                  onAction={() => {
+                    setEditingEvent(null);
+                    setComposeOpen(true);
+                  }}
+                />
+              )
             ) : null}
-          </View>
 
-          <SegmentedControl
-            value={section}
-            onChange={setSection}
-            options={[
-              { value: 'events', label: '观察记录', badge: events.length },
-              { value: 'trajectory', label: '成长轨迹', badge: trajectory.length },
-              { value: 'parent', label: '家校备注', badge: parentNotes.length },
-            ]}
-          />
-
-          {section === 'events' ? (
-            eventsQuery.isLoading ? (
-              <View style={{ gap: spacing.sm }}>
-                <SkeletonCard lines={2} />
-                <SkeletonCard lines={2} />
-              </View>
-            ) : eventsQuery.error ? (
-              <EmptyState
-                icon="exclamationmark.triangle"
-                title="无法读取观察记录"
-                message={
-                  eventsQuery.error instanceof Error
-                    ? eventsQuery.error.message
-                    : '请稍后下拉重试。'
-                }
-                actionLabel="重试"
-                onAction={() => {
-                  void eventsQuery.refetch();
-                }}
-              />
-            ) : events.length > 0 ? (
-              <View>
-                {events.map((ev) => {
-                  const kindLabel = ev.kind === 'interaction' ? '互动观察' : '学情记录';
-                  const kindTone = ev.kind === 'interaction' ? 'accent' : 'neutral';
-                  const topic = ev.canonical_topic || ev.topic;
-                  return (
+            {section === 'trajectory' ? (
+              trajectory.length > 0 ? (
+                <View>
+                  {trajectory.map((item, idx) => (
                     <View
-                      key={ev.id}
+                      key={`${item.date || 't'}-${idx}`}
                       style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
                       <View style={styles.eventHeader}>
-                        <Pill label={kindLabel} tone={kindTone} />
-                        {topic ? <Pill label={topic} tone="neutral" /> : null}
+                        <Text
+                          style={[
+                            typography.caption1,
+                            { color: colors.textMuted, fontWeight: '600' },
+                          ]}>
+                          {item.date ? formatShortDate(item.date) : '记录'}
+                        </Text>
+                        {item.event ? <Pill label={item.event} tone="neutral" /> : null}
                         <View style={{ flex: 1 }} />
-                        <Text style={[typography.caption1, { color: colors.textDim }]}>
-                          {ev.observed_on ? formatShortDate(ev.observed_on) : ''}
-                        </Text>
+                        {typeof item.score === 'number' ? (
+                          <Pill label={`${item.score} 分`} tone="neutral" />
+                        ) : null}
                       </View>
-                      <Text style={[typography.body, { color: colors.text }]}>{ev.summary}</Text>
-                      <View style={styles.eventFooter}>
-                        <SymbolIcon name="clock" size={11} color={colors.textDim} />
-                        <Text style={[typography.caption1, { color: colors.textDim }]}>
-                          修订 v{ev.revision}
-                          {ev.history_count > 0 ? ` · ${ev.history_count} 次历史` : ''}
-                        </Text>
-                      </View>
-                    </View>
-                  );
-                })}
-              </View>
-            ) : (
-              <EmptyState icon="note.text" title="暂无观察记录" />
-            )
-          ) : null}
-
-          {section === 'trajectory' ? (
-            trajectory.length > 0 ? (
-              <View>
-                {trajectory.map((item, idx) => (
-                  <View
-                    key={`${item.date || 't'}-${idx}`}
-                    style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
-                    <View style={styles.eventHeader}>
-                      <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                        {item.date ? formatShortDate(item.date) : '记录'}
-                      </Text>
-                      {item.event ? <Pill label={item.event} tone="neutral" /> : null}
-                      <View style={{ flex: 1 }} />
-                      {typeof item.score === 'number' ? (
-                        <Pill label={`${item.score} 分`} tone="neutral" />
+                      {item.note ? (
+                        <Text style={[typography.body, { color: colors.text }]}>{item.note}</Text>
                       ) : null}
                     </View>
-                    {item.note ? (
-                      <Text style={[typography.body, { color: colors.text }]}>{item.note}</Text>
-                    ) : null}
-                  </View>
-                ))}
-              </View>
-            ) : (
-              <EmptyState icon="chart.line.uptrend.xyaxis" title="暂无成长轨迹" />
-            )
-          ) : null}
+                  ))}
+                </View>
+              ) : (
+                <EmptyState icon="chart.line.uptrend.xyaxis" title="暂无成长轨迹" />
+              )
+            ) : null}
 
-          {section === 'parent' ? (
-            parentNotes.length > 0 ? (
-              <View>
-                {parentNotes.map((item, idx) => (
-                  <View
-                    key={`${item.date || 'p'}-${idx}`}
-                    style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
-                    {item.date ? (
-                      <Text style={[typography.caption1, { color: colors.textDim }]}>
-                        {formatShortDate(item.date)}
+            {section === 'parent' ? (
+              parentNotes.length > 0 ? (
+                <View>
+                  {parentNotes.map((item, idx) => (
+                    <View
+                      key={`${item.date || 'p'}-${idx}`}
+                      style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
+                      {item.date ? (
+                        <Text style={[typography.caption1, { color: colors.textDim }]}>
+                          {formatShortDate(item.date)}
+                        </Text>
+                      ) : null}
+                      <Text style={[typography.body, { color: colors.text }]}>
+                        {item.note || '—'}
                       </Text>
-                    ) : null}
-                    <Text style={[typography.body, { color: colors.text }]}>
-                      {item.note || '—'}
-                    </Text>
-                  </View>
-                ))}
+                    </View>
+                  ))}
+                </View>
+              ) : (
+                <EmptyState icon="person.2.wave.2" title="暂无家校备注" />
+              )
+            ) : null}
+          </>
+        ) : dashboardQuery.isLoading ? (
+          <SkeletonCard lines={4} />
+        ) : (
+          <EmptyState icon="person.crop.circle.badge.questionmark" title="未找到该学生档案" />
+        )}
+      </ScrollView>
+
+      <ObservationFormSheet
+        visible={composeOpen}
+        onClose={() => {
+          setComposeOpen(false);
+          setEditingEvent(null);
+        }}
+        fixedStudent={student}
+        editingEvent={editingEvent}
+      />
+
+      <Sheet
+        visible={Boolean(inspectingEvent)}
+        title="观察记录详情"
+        onClose={() => setInspectingEvent(null)}>
+        {inspectingEvent ? (
+          <View style={{ gap: spacing.lg }}>
+            <Card>
+              <View style={{ gap: spacing.xs }}>
+                <View style={styles.eventHeader}>
+                  <Pill
+                    label={inspectingEvent.kind === 'interaction' ? '互动观察' : '学情记录'}
+                    tone={inspectingEvent.kind === 'interaction' ? 'accent' : 'neutral'}
+                  />
+                  {inspectingEvent.canonical_topic || inspectingEvent.topic ? (
+                    <Pill
+                      label={inspectingEvent.canonical_topic || inspectingEvent.topic || ''}
+                      tone="neutral"
+                    />
+                  ) : null}
+                  <View style={{ flex: 1 }} />
+                  <Text style={[typography.caption1, { color: colors.textDim }]}>
+                    {inspectingEvent.observed_on
+                      ? formatShortDate(inspectingEvent.observed_on)
+                      : ''}
+                  </Text>
+                </View>
+                <Text style={[typography.body, { color: colors.text, marginTop: 4 }]}>
+                  {inspectingEvent.summary}
+                </Text>
+                <Text style={[typography.caption1, { color: colors.textDim, marginTop: 4 }]}>
+                  当前版本 v{inspectingEvent.revision}
+                  {inspectingEvent.student_labels.length > 1
+                    ? ` · 涉及 ${inspectingEvent.student_labels.join('、')}`
+                    : ''}
+                </Text>
               </View>
-            ) : (
-              <EmptyState icon="person.2.wave.2" title="暂无家校备注" />
-            )
-          ) : null}
-        </>
-      ) : dashboardQuery.isLoading ? (
-        <SkeletonCard lines={4} />
-      ) : (
-        <EmptyState icon="person.crop.circle.badge.questionmark" title="未找到该学生档案" />
-      )}
-    </ScrollView>
+            </Card>
+
+            {inspectingEvent.history.length > 0 ? (
+              <View style={{ gap: spacing.xs }}>
+                <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                  历史修订（{inspectingEvent.history.length}）
+                </Text>
+                {inspectingEvent.history
+                  .slice()
+                  .reverse()
+                  .map((h, idx) => (
+                    <View
+                      key={`${h.revision ?? idx}-${idx}`}
+                      style={[
+                        styles.historyItem,
+                        { borderColor: colors.separator, backgroundColor: colors.surfaceSoft },
+                      ]}>
+                      <Text style={[typography.caption1, { color: colors.textDim }]}>
+                        v{h.revision ?? idx}
+                        {h.observed_on ? ` · ${formatShortDate(h.observed_on)}` : ''}
+                      </Text>
+                      <Text style={[typography.footnote, { color: colors.textMuted }]}>
+                        {h.summary || '—'}
+                      </Text>
+                    </View>
+                  ))}
+              </View>
+            ) : null}
+
+            <View style={{ gap: spacing.sm }}>
+              <Button
+                title="编辑修订"
+                icon="pencil"
+                onPress={() => {
+                  const target = inspectingEvent;
+                  setInspectingEvent(null);
+                  setEditingEvent(target);
+                  setComposeOpen(true);
+                }}
+                fullWidth
+                size="lg"
+              />
+              <Button
+                title={deleteEventMutation.isPending ? '正在删除…' : '删除记录'}
+                variant="destructive"
+                icon="trash"
+                loading={deleteEventMutation.isPending}
+                onPress={() => confirmDeleteEvent(inspectingEvent)}
+                fullWidth
+                size="md"
+              />
+            </View>
+          </View>
+        ) : null}
+      </Sheet>
+    </View>
   );
 }
 
@@ -264,6 +455,7 @@ const styles = StyleSheet.create({
   },
   entryBlock: {
     paddingVertical: 14,
+    paddingHorizontal: 2,
     gap: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
@@ -278,5 +470,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     marginTop: 1,
+  },
+  historyItem: {
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 3,
   },
 });

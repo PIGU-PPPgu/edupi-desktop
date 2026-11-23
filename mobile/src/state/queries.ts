@@ -1,14 +1,35 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import {
+  addCalendarItem,
+  addTimetableSlot,
+  captureEducationFact,
+  createStudentEvent,
+  createTask,
+  deleteStudentEvent,
+  fetchClassroomObjects,
+  fetchDeletedEducationFacts,
+  fetchEducationFacts,
+  fetchMaterialsList,
+  fetchMemoriesList,
   fetchMobileDashboard,
   fetchStudentEvents,
   fetchWorkspaceResources,
+  moveTaskStage,
+  mutateEducationFact,
+  restoreMaterialMetadata,
+  updateMaterialMetadata,
+  updateStudentEvent,
+  uploadAndIntakeMaterial,
+  upsertMemory,
+  type ClassroomDomain,
   type MobileCalendarItem,
+  type MobileDashboardPayload,
   type MobileStudent,
   type MobileTask,
   type MobileTimetableItem,
+  type TaskStage,
 } from '@/api';
 import { getIsoWeekday, getTodayIso } from '@/utils/date';
 
@@ -20,6 +41,12 @@ export const queryKeys = {
     ['student-events', workspaceId, studentId] as const,
   resources: (workspaceId: string | null, shelf: 'materials' | 'memories') =>
     ['resources', workspaceId, shelf] as const,
+  materials: (workspaceId: string | null) => ['materials', workspaceId] as const,
+  memories: (workspaceId: string | null) => ['memories', workspaceId] as const,
+  facts: (workspaceId: string | null) => ['facts', workspaceId] as const,
+  deletedFacts: (workspaceId: string | null) => ['deleted-facts', workspaceId] as const,
+  classroom: (workspaceId: string | null, domain: ClassroomDomain) =>
+    ['classroom', workspaceId, domain] as const,
 };
 
 export function useDashboardQuery() {
@@ -130,5 +157,352 @@ export function useResourcesQuery(shelf: 'materials' | 'memories', enabled = tru
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
     staleTime: 60_000,
+  });
+}
+
+export function useMaterialsQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.materials(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchMaterialsList(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useMemoriesQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.memories(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchMemoriesList(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useFactsQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.facts(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchEducationFacts(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useDeletedFactsQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.deletedFacts(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchDeletedEducationFacts(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useClassroomObjectsQuery(domain: ClassroomDomain, enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.classroom(workspaceId, domain),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchClassroomObjects(workspaceId, domain);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+// =============================================================================
+// Mutations (Real Cloud Persistence + Optimistic UI + Cache Invalidation)
+// =============================================================================
+
+export function useCreateTaskMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: { title: string; dueDate?: string | null; note?: string | null }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return createTask(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
+  });
+}
+
+export function useMoveTaskStageMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: {
+      taskId: string;
+      toStage: TaskStage;
+      expectedRevision: number;
+      note?: string | null;
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return moveTaskStage(workspaceId, params);
+    },
+    onMutate: async (variables) => {
+      const key = queryKeys.dashboard(workspaceId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MobileDashboardPayload>(key);
+      if (previous) {
+        queryClient.setQueryData<MobileDashboardPayload>(key, {
+          ...previous,
+          tasks: previous.tasks.map((task) =>
+            task.task_id === variables.taskId
+              ? {
+                  ...task,
+                  stage: variables.toStage,
+                  revision: task.revision + 1,
+                }
+              : task,
+          ),
+        });
+      }
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(queryKeys.dashboard(workspaceId), context.previous);
+      }
+    },
+    onSettled: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
+  });
+}
+
+export function useCreateStudentEventMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: {
+      studentIds: string[];
+      kind: 'learning' | 'interaction';
+      summary: string;
+      topic?: string | null;
+      observedOn?: string | null;
+      className?: string | null;
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return createStudentEvent(workspaceId, params);
+    },
+    onSuccess: async (_data, variables) => {
+      await Promise.all([
+        ...variables.studentIds.map((sid) =>
+          queryClient.invalidateQueries({ queryKey: queryKeys.studentEvents(workspaceId, sid) }),
+        ),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) }),
+      ]);
+    },
+  });
+}
+
+export function useUpdateStudentEventMutation(studentId: string) {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: {
+      eventId: string;
+      expectedRevision: number;
+      summary?: string;
+      topic?: string | null;
+      observedOn?: string | null;
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return updateStudentEvent(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.studentEvents(workspaceId, studentId),
+      });
+    },
+  });
+}
+
+export function useDeleteStudentEventMutation(studentId: string) {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: { eventId: string; expectedRevision: number }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return deleteStudentEvent(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.studentEvents(workspaceId, studentId),
+      });
+    },
+  });
+}
+
+export function useUpsertMemoryMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: { memoryId?: string; category: string; content: string }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return upsertMemory(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.memories(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.resources(workspaceId, 'memories') }),
+      ]);
+    },
+  });
+}
+
+export function useUploadMaterialMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: {
+      title: string;
+      fileName: string;
+      contentType: string;
+      fileUri: string;
+      kind?: string;
+      subject?: string | null;
+      classId?: string | null;
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return uploadAndIntakeMaterial(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.materials(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.resources(workspaceId, 'materials') }),
+      ]);
+    },
+  });
+}
+
+export function useUpdateMaterialMetadataMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: {
+      materialId: string;
+      expectedRevision: number;
+      patch: {
+        title?: string;
+        kind?: string;
+        subject?: string | null;
+        class_id?: string | null;
+      };
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return updateMaterialMetadata(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.materials(workspaceId) });
+    },
+  });
+}
+
+export function useRestoreMaterialMetadataMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: {
+      materialId: string;
+      expectedRevision: number;
+      versionId: string;
+      versionSide?: 'before' | 'after';
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return restoreMaterialMetadata(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.materials(workspaceId) });
+    },
+  });
+}
+
+export function useMutateFactMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: Parameters<typeof mutateEducationFact>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return mutateEducationFact(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.facts(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.deletedFacts(workspaceId) }),
+      ]);
+    },
+  });
+}
+
+export function useCaptureFactMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: Parameters<typeof captureEducationFact>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return captureEducationFact(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.facts(workspaceId) });
+    },
+  });
+}
+
+export function useAddCalendarItemMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: Parameters<typeof addCalendarItem>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return addCalendarItem(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
+  });
+}
+
+export function useAddTimetableSlotMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: Parameters<typeof addTimetableSlot>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return addTimetableSlot(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
   });
 }

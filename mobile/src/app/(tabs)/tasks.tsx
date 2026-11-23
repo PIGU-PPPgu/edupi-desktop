@@ -3,20 +3,26 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { type MobileTask, type TaskStage } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
-import { useDashboardData } from '@/state/queries';
+import {
+  nextStageActionLabel,
+  nextTaskStage,
+  TaskDetailSheet,
+} from '@/components/TaskDetailSheet';
+import { TaskFormSheet } from '@/components/TaskFormSheet';
+import { useDashboardData, useMoveTaskStageMutation } from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
-  Card,
   EmptyState,
   GroupedList,
   IconButton,
   Pill,
   Row,
   Screen,
-  Sheet,
   SkeletonCard,
   SymbolIcon,
+  triggerErrorHaptic,
   triggerSelectionHaptic,
+  triggerSuccessHaptic,
   useToast,
 } from '@/ui';
 import { formatShortDate } from '@/utils/date';
@@ -31,10 +37,7 @@ const STAGE_TABS: readonly { key: FilterStage; label: string }[] = [
   { key: 'done', label: '已完成' },
 ];
 
-const STAGE_META: Record<
-  TaskStage,
-  { label: string; tone: 'neutral' | 'accent' }
-> = {
+const STAGE_META: Record<TaskStage, { label: string; tone: 'neutral' | 'accent' }> = {
   todo: { label: '待开始', tone: 'neutral' },
   progress: { label: '进行中', tone: 'neutral' },
   review: { label: '待确认', tone: 'accent' },
@@ -49,10 +52,17 @@ export default function TasksScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { query, tasks } = useDashboardData();
+  const moveMutation = useMoveTaskStageMutation();
 
   const [filter, setFilter] = useState<FilterStage>('all');
-  const [selectedTask, setSelectedTask] = useState<MobileTask | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+
+  const selectedTask = useMemo(
+    () => (selectedTaskId ? tasks.find((t) => t.task_id === selectedTaskId) ?? null : null),
+    [selectedTaskId, tasks],
+  );
 
   const stageCounts = useMemo(() => {
     const map: Record<FilterStage, number> = {
@@ -74,6 +84,23 @@ export default function TasksScreen() {
     return tasks.filter((task) => task.stage === filter);
   }, [filter, tasks]);
 
+  const handleAdvanceTask = async (task: MobileTask) => {
+    if (moveMutation.isPending) return;
+    const target = nextTaskStage(task.stage);
+    try {
+      await moveMutation.mutateAsync({
+        taskId: task.task_id,
+        toStage: target,
+        expectedRevision: task.revision,
+      });
+      triggerSuccessHaptic();
+      showToast(`已切换为「${stageMeta(target).label}」`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '更新任务状态失败', 'error');
+    }
+  };
+
   return (
     <Screen
       title="任务"
@@ -90,7 +117,7 @@ export default function TasksScreen() {
             accessibilityLabel="新建任务"
             variant="accent"
             size={30}
-            onPress={() => showToast('任务新建与状态流转将在下一步接入', 'info')}
+            onPress={() => setCreateOpen(true)}
           />
           <IconButton
             icon="ellipsis"
@@ -164,7 +191,11 @@ export default function TasksScreen() {
                 subtitle={subtitle || undefined}
                 subtitleLines={1}
                 leading={
-                  <View
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`推进任务 ${task.title}`}
+                    hitSlop={10}
+                    onPress={() => void handleAdvanceTask(task)}
                     style={[
                       styles.checkbox,
                       {
@@ -191,56 +222,29 @@ export default function TasksScreen() {
                         ]}
                       />
                     ) : null}
-                  </View>
+                  </Pressable>
                 }
                 trailing={<Pill label={meta.label} tone={meta.tone} />}
-                onPress={() => setSelectedTask(task)}
-                swipeActionLabel="详情"
-                onSwipeAction={() => setSelectedTask(task)}
+                onPress={() => setSelectedTaskId(task.task_id)}
+                swipeActionLabel={nextStageActionLabel(task.stage)}
+                swipeActionIcon={task.stage === 'review' ? 'checkmark' : 'arrow.right'}
+                onSwipeAction={() => void handleAdvanceTask(task)}
               />
             );
           })}
         </GroupedList>
       ) : (
-        <EmptyState icon="checkmark.square" title="当前筛选下暂无任务" />
+        <EmptyState
+          icon="checkmark.square"
+          title="当前筛选下暂无任务"
+          actionLabel="新建任务"
+          onAction={() => setCreateOpen(true)}
+        />
       )}
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
-
-      <Sheet
-        visible={Boolean(selectedTask)}
-        title="任务详情"
-        onClose={() => setSelectedTask(null)}>
-        {selectedTask ? (() => {
-          const meta = stageMeta(selectedTask.stage);
-          return (
-            <View style={{ gap: spacing.md }}>
-              <Card>
-                <View style={{ gap: spacing.xs }}>
-                  <Pill label={meta.label} tone={meta.tone} dot />
-                  <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
-                    {selectedTask.title}
-                  </Text>
-                  {selectedTask.note ? (
-                    <Text style={[typography.body, { color: colors.textMuted }]}>
-                      {selectedTask.note}
-                    </Text>
-                  ) : null}
-                </View>
-              </Card>
-              <GroupedList variant="flat">
-                <Row
-                  title="截止日期"
-                  value={selectedTask.due_date ? formatShortDate(selectedTask.due_date) : '未设置'}
-                  icon="calendar"
-                />
-                <Row title="状态" value={meta.label} icon="flag" />
-                <Row title="版本" value={`v${selectedTask.revision}`} icon="number" />
-              </GroupedList>
-            </View>
-          );
-        })() : null}
-      </Sheet>
+      <TaskFormSheet visible={createOpen} onClose={() => setCreateOpen(false)} />
+      <TaskDetailSheet task={selectedTask} onClose={() => setSelectedTaskId(null)} />
     </Screen>
   );
 }

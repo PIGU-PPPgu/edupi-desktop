@@ -1,47 +1,64 @@
+import { type Href, useRouter } from 'expo-router';
 import React, { useState } from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
 
 import { AccountSheet } from '@/components/AccountSheet';
-import { useDashboardData, useResourcesQuery } from '@/state/queries';
+import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
+import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
+import { SpaceMaterialsSheet } from '@/components/SpaceMaterialsSheet';
+import { SpaceMemoriesSheet } from '@/components/SpaceMemoriesSheet';
+import {
+  useDashboardData,
+  useFactsQuery,
+  useMaterialsQuery,
+  useMemoriesQuery,
+} from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
-import {
-  EmptyState,
-  GroupedList,
-  IconButton,
-  Pill,
-  Row,
-  Screen,
-  SectionHeader,
-  Sheet,
-  SkeletonCard,
-  useToast,
-} from '@/ui';
-
-type ResourceShelfKind = 'materials' | 'memories';
+import { GroupedList, IconButton, Pill, Row, Screen, SectionHeader } from '@/ui';
 
 export default function WorkbenchScreen() {
-  const { colors, spacing, typography } = useTheme();
-  const { showToast } = useToast();
+  const { spacing } = useTheme();
+  const router = useRouter();
   const { accountLabel, activeWorkspace } = useSession();
-  const { query, reviewTasks } = useDashboardData();
+  const { query, reviewTasks, students } = useDashboardData();
+  const materialsQuery = useMaterialsQuery(true);
+  const memoriesQuery = useMemoriesQuery(true);
+  const factsQuery = useFactsQuery(true);
 
   const [accountOpen, setAccountOpen] = useState(false);
-  const [resourceShelf, setResourceShelf] = useState<ResourceShelfKind | null>(null);
-  const resourcesQuery = useResourcesQuery(resourceShelf ?? 'materials', resourceShelf !== null);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [memoriesOpen, setMemoriesOpen] = useState(false);
+  const [factsOpen, setFactsOpen] = useState(false);
+  const [classroomOpen, setClassroomOpen] = useState(false);
 
-  const notifyPlanned = (name: string) => {
-    showToast(`${name}将在下一阶段接入`, 'info');
+  const materialsCount = materialsQuery.data?.length ?? 0;
+  const memoriesCount = memoriesQuery.data?.length ?? 0;
+  const pendingFactsCount = (factsQuery.data ?? []).filter(
+    (f) => f.status === 'candidate' || f.status === 'held',
+  ).length;
+  const totalReviewBadge = pendingFactsCount + reviewTasks.length;
+
+  const openChatWithPrompt = (prompt: string) => {
+    router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
   };
 
   return (
     <Screen
       title="空间"
-      eyebrow="资料与长期积累"
+      eyebrow="资料、审核与班级工具"
       background="plain"
-      refreshing={query.isRefetching}
+      refreshing={
+        query.isRefetching ||
+        materialsQuery.isRefetching ||
+        memoriesQuery.isRefetching ||
+        factsQuery.isRefetching
+      }
       onRefresh={() => {
         void query.refetch();
+        void materialsQuery.refetch();
+        void memoriesQuery.refetch();
+        void factsQuery.refetch();
       }}
       headerRight={
         <IconButton
@@ -57,65 +74,63 @@ export default function WorkbenchScreen() {
         <GroupedList variant="flat">
           <Row
             title="教育记忆"
-            subtitle="教学偏好与长期上下文"
+            subtitle="教学偏好与长期上下文，支持新增与修订"
             icon="brain.head.profile"
+            value={memoriesCount > 0 ? `${memoriesCount} 条` : undefined}
             chevron
-            onPress={() => setResourceShelf('memories')}
+            onPress={() => setMemoriesOpen(true)}
           />
           <Row
             title="材料库"
-            subtitle="讲义、试卷与参考材料"
+            subtitle="讲义、试卷与照片上传及版本恢复"
             icon="folder"
+            value={materialsCount > 0 ? `${materialsCount} 份` : undefined}
             chevron
-            onPress={() => setResourceShelf('materials')}
+            onPress={() => setMaterialsOpen(true)}
           />
           <Row
-            title="教学与课前准备"
-            subtitle="备课方案与课堂练习"
-            icon="book.closed"
-            trailing={<Pill label="即将推出" tone="neutral" />}
-            onPress={() => notifyPlanned('课前准备')}
+            title="班级方案"
+            subtitle="成绩分析、座位表与值日安排"
+            icon="square.grid.2x2"
+            chevron
+            onPress={() => setClassroomOpen(true)}
           />
         </GroupedList>
       </View>
 
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="洞察与审核" />
+        <SectionHeader title="审核与 AI 协作" />
         <GroupedList variant="flat">
           <Row
-            title="待审核"
-            subtitle="AI 提取事实与待确认事项"
+            title="审核中心"
+            subtitle="教学事实采纳、驳回与回收站恢复"
             icon="checkmark.shield"
-            iconTone={reviewTasks.length > 0 ? 'accent' : 'neutral'}
+            iconTone={totalReviewBadge > 0 ? 'accent' : 'neutral'}
             trailing={
-              reviewTasks.length > 0 ? (
-                <Pill label={`${reviewTasks.length}`} tone="accent" />
-              ) : (
-                <Pill label="即将推出" tone="neutral" />
-              )
+              totalReviewBadge > 0 ? (
+                <Pill label={`${totalReviewBadge}`} tone="accent" />
+              ) : undefined
             }
-            onPress={() => notifyPlanned('审核中心')}
+            chevron
+            onPress={() => setFactsOpen(true)}
           />
           <Row
-            title="洞察分析"
-            subtitle="班级共性趋势与学情"
+            title="课前准备"
+            subtitle="结合今日课表与学情生成教案与随堂练习"
+            icon="book.closed"
+            chevron
+            onPress={() =>
+              openChatWithPrompt('请结合我最近的课表、教学记忆与班级学情，帮我准备下一节课的课前准备方案和随堂小测。')
+            }
+          />
+          <Row
+            title="洞察与成长对比"
+            subtitle={`基于当前 ${students.length} 名学生档案总结趋势`}
             icon="chart.bar.xaxis"
-            trailing={<Pill label="即将推出" tone="neutral" />}
-            onPress={() => notifyPlanned('洞察分析')}
-          />
-          <Row
-            title="成长档案"
-            subtitle="学生阶段成长对比"
-            icon="sparkles"
-            trailing={<Pill label="即将推出" tone="neutral" />}
-            onPress={() => notifyPlanned('成长档案')}
-          />
-          <Row
-            title="提醒中心"
-            subtitle="事项到期与通知续聊"
-            icon="bell"
-            trailing={<Pill label="即将推出" tone="neutral" />}
-            onPress={() => notifyPlanned('提醒中心')}
+            chevron
+            onPress={() =>
+              openChatWithPrompt('请根据工作区里的学生观察记录与成长轨迹，总结本周班级共性亮点与需要重点关注的薄弱知识点。')
+            }
           />
         </GroupedList>
       </View>
@@ -138,53 +153,10 @@ export default function WorkbenchScreen() {
       </View>
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
-
-      <Sheet
-        visible={resourceShelf !== null}
-        title={resourceShelf === 'memories' ? '教育记忆' : '材料库'}
-        onClose={() => setResourceShelf(null)}>
-        {resourcesQuery.isLoading ? (
-          <View style={{ gap: spacing.sm }}>
-            <SkeletonCard lines={2} />
-            <SkeletonCard lines={2} />
-          </View>
-        ) : resourcesQuery.error ? (
-          <EmptyState
-            icon="exclamationmark.triangle"
-            title="读取失败"
-            message={
-              resourcesQuery.error instanceof Error
-                ? resourcesQuery.error.message
-                : '请稍后重试。'
-            }
-            actionLabel="重试"
-            onAction={() => {
-              void resourcesQuery.refetch();
-            }}
-          />
-        ) : (resourcesQuery.data?.length ?? 0) > 0 ? (
-          <GroupedList variant="flat">
-            {resourcesQuery.data!.map((item) => (
-              <Row
-                key={item.id}
-                title={item.title}
-                subtitle={item.detail || undefined}
-                subtitleLines={2}
-                icon={resourceShelf === 'memories' ? 'brain.head.profile' : 'doc.text'}
-                iconTone="neutral"
-              />
-            ))}
-          </GroupedList>
-        ) : (
-          <EmptyState
-            icon={resourceShelf === 'memories' ? 'brain.head.profile' : 'folder'}
-            title={resourceShelf === 'memories' ? '暂无教育记忆' : '暂无已接收材料'}
-          />
-        )}
-        <Text style={[typography.caption1, { color: colors.textDim, textAlign: 'center' }]}>
-          只读列表
-        </Text>
-      </Sheet>
+      <SpaceMaterialsSheet visible={materialsOpen} onClose={() => setMaterialsOpen(false)} />
+      <SpaceMemoriesSheet visible={memoriesOpen} onClose={() => setMemoriesOpen(false)} />
+      <SpaceFactsSheet visible={factsOpen} onClose={() => setFactsOpen(false)} />
+      <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
     </Screen>
   );
 }

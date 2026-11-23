@@ -1,11 +1,18 @@
 import { type Href, useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 
 import { type MobileCalendarItem, type MobileTask, type TaskStage } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
-import { useDashboardData } from '@/state/queries';
+import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import {
+  nextStageActionLabel,
+  nextTaskStage,
+  TaskDetailSheet,
+} from '@/components/TaskDetailSheet';
+import { TaskFormSheet } from '@/components/TaskFormSheet';
+import { useDashboardData, useMoveTaskStageMutation } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
@@ -23,7 +30,10 @@ import {
   Sheet,
   SkeletonCard,
   SymbolIcon,
+  triggerErrorHaptic,
   triggerLightHaptic,
+  triggerSuccessHaptic,
+  useToast,
 } from '@/ui';
 import {
   formatDateRange,
@@ -57,7 +67,7 @@ function formatCompactMonthDay(isoDate: string | null | undefined): string {
   return `${Number.parseInt(match[1], 10)}/${Number.parseInt(match[2], 10)}`;
 }
 
-function NotionCheckbox({ stage }: { stage: string }) {
+function NotionCheckbox({ stage, onPress }: { stage: string; onPress: () => void }) {
   const { colors } = useTheme();
   const isDone = stage === 'done';
   const isReview = stage === 'review';
@@ -72,7 +82,11 @@ function NotionCheckbox({ stage }: { stage: string }) {
         : colors.borderStrong;
 
   return (
-    <View
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="推进任务状态"
+      hitSlop={10}
+      onPress={onPress}
       style={[
         styles.checkbox,
         {
@@ -90,16 +104,18 @@ function NotionCheckbox({ stage }: { stage: string }) {
           ]}
         />
       ) : null}
-    </View>
+    </Pressable>
   );
 }
 
 export default function TodayScreen() {
   const { colors, radii, spacing, typography } = useTheme();
+  const { showToast } = useToast();
   const router = useRouter();
   const { accountLabel, activeWorkspace, workspaceError, reloadWorkspaces } = useSession();
   const {
     query,
+    tasks,
     pendingTasks,
     reviewTasks,
     todayTimetable,
@@ -107,16 +123,41 @@ export default function TodayScreen() {
     upcomingCalendar,
     students,
   } = useDashboardData();
+  const moveTaskMutation = useMoveTaskStageMutation();
 
   const [scheduleScope, setScheduleScope] = useState<'today' | 'week'>('today');
   const [accountOpen, setAccountOpen] = useState(false);
-  const [quickRecordOpen, setQuickRecordOpen] = useState(false);
-  const [selectedTask, setSelectedTask] = useState<MobileTask | null>(null);
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [taskCreateOpen, setTaskCreateOpen] = useState(false);
+  const [obsCreateOpen, setObsCreateOpen] = useState(false);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedCalendar, setSelectedCalendar] = useState<MobileCalendarItem | null>(null);
+
+  const selectedTask = useMemo(
+    () => (selectedTaskId ? tasks.find((t) => t.task_id === selectedTaskId) ?? null : null),
+    [selectedTaskId, tasks],
+  );
 
   const { greeting, dateLabel } = formatTodayHeader();
   const visibleTimetable = scheduleScope === 'today' ? todayTimetable : timetable.slice(0, 6);
   const workspaceShort = activeWorkspace ? activeWorkspace.id.slice(0, 6).toUpperCase() : '未选择';
+
+  const handleAdvanceTask = async (task: MobileTask) => {
+    if (moveTaskMutation.isPending) return;
+    const target = nextTaskStage(task.stage);
+    try {
+      await moveTaskMutation.mutateAsync({
+        taskId: task.task_id,
+        toStage: target,
+        expectedRevision: task.revision,
+      });
+      triggerSuccessHaptic();
+      showToast(`已切换为「${stageMeta(target).label}」`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '更新任务状态失败', 'error');
+    }
+  };
 
   return (
     <View style={styles.root}>
@@ -140,7 +181,10 @@ export default function TodayScreen() {
             <View style={[styles.workspaceDot, { backgroundColor: colors.accent }]} />
             <Text
               numberOfLines={1}
-              style={[typography.footnote, { color: colors.text, fontWeight: '600', maxWidth: 148 }]}>
+              style={[
+                typography.footnote,
+                { color: colors.text, fontWeight: '600', maxWidth: 148 },
+              ]}>
               {accountLabel || '工作区'} · {workspaceShort}
             </Text>
             <SymbolIcon name="chevron.down" size={10} color={colors.textDim} weight="semibold" />
@@ -153,7 +197,7 @@ export default function TodayScreen() {
               accessibilityLabel="快速记录"
               variant="accent"
               size={30}
-              onPress={() => setQuickRecordOpen(true)}
+              onPress={() => setQuickCaptureOpen(true)}
             />
             <IconButton
               icon="ellipsis"
@@ -244,7 +288,9 @@ export default function TodayScreen() {
                 accessibilityRole="button"
                 onPress={() => {
                   triggerLightHaptic();
-                  router.push('/(tabs)/classes');
+                  router.push(
+                    (reviewTasks.length > 0 ? '/(tabs)/tasks' : '/(tabs)/classes') as Href,
+                  );
                 }}
                 style={styles.metricCell}>
                 <RollingNumber
@@ -357,17 +403,28 @@ export default function TodayScreen() {
                         title={task.title}
                         subtitle={subtitle || undefined}
                         subtitleLines={1}
-                        leading={<NotionCheckbox stage={task.stage} />}
+                        leading={
+                          <NotionCheckbox
+                            stage={task.stage}
+                            onPress={() => void handleAdvanceTask(task)}
+                          />
+                        }
                         trailing={<Pill label={meta.label} tone={meta.tone} />}
-                        onPress={() => setSelectedTask(task)}
-                        swipeActionLabel="详情"
-                        onSwipeAction={() => setSelectedTask(task)}
+                        onPress={() => setSelectedTaskId(task.task_id)}
+                        swipeActionLabel={nextStageActionLabel(task.stage)}
+                        swipeActionIcon={task.stage === 'review' ? 'checkmark' : 'arrow.right'}
+                        onSwipeAction={() => void handleAdvanceTask(task)}
                       />
                     );
                   })}
                 </GroupedList>
               ) : (
-                <EmptyState icon="checkmark.square" title="暂无待办任务" />
+                <EmptyState
+                  icon="checkmark.square"
+                  title="暂无待办任务"
+                  actionLabel="新建任务"
+                  onAction={() => setTaskCreateOpen(true)}
+                />
               )}
             </View>
 
@@ -414,56 +471,47 @@ export default function TodayScreen() {
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
 
       <Sheet
-        visible={quickRecordOpen}
+        visible={quickCaptureOpen}
         title="快速记录"
-        onClose={() => setQuickRecordOpen(false)}>
-        <EmptyState
-          icon="square.and.pencil"
-          title="课堂记录即将开放写入"
-          message="当前可从「班级」打开学生档案查看已有观察记录，写入入口将在下一阶段接入。"
-          actionLabel="前往班级名册"
-          onAction={() => {
-            setQuickRecordOpen(false);
-            router.push('/(tabs)/classes');
-          }}
-        />
+        onClose={() => setQuickCaptureOpen(false)}>
+        <GroupedList variant="flat">
+          <Row
+            title="记录学生观察"
+            subtitle="写入学情表现或同伴互动，自动归档到对应学生"
+            icon="note.text.badge.plus"
+            iconTone="accent"
+            chevron
+            onPress={() => {
+              setQuickCaptureOpen(false);
+              setObsCreateOpen(true);
+            }}
+          />
+          <Row
+            title="新建教学任务"
+            subtitle="设置截止日期与备注，同步至桌面端看板"
+            icon="checkmark.square"
+            chevron
+            onPress={() => {
+              setQuickCaptureOpen(false);
+              setTaskCreateOpen(true);
+            }}
+          />
+          <Row
+            title="上传教学材料"
+            subtitle="拍照或选取讲义试卷存入云端材料库"
+            icon="folder.badge.plus"
+            chevron
+            onPress={() => {
+              setQuickCaptureOpen(false);
+              router.push('/(tabs)/workbench' as Href);
+            }}
+          />
+        </GroupedList>
       </Sheet>
 
-      <Sheet
-        visible={Boolean(selectedTask)}
-        title="任务详情"
-        onClose={() => setSelectedTask(null)}>
-        {selectedTask ? (() => {
-          const selectedMeta = stageMeta(selectedTask.stage);
-          return (
-            <View style={{ gap: spacing.md }}>
-              <Card>
-                <View style={{ gap: spacing.xs }}>
-                  <Pill label={selectedMeta.label} tone={selectedMeta.tone} dot />
-                  <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
-                    {selectedTask.title}
-                  </Text>
-                  {selectedTask.note ? (
-                    <Text style={[typography.body, { color: colors.textMuted }]}>
-                      {selectedTask.note}
-                    </Text>
-                  ) : null}
-                </View>
-              </Card>
-
-              <GroupedList variant="flat">
-                <Row
-                  title="截止日期"
-                  value={selectedTask.due_date ? formatShortDate(selectedTask.due_date) : '未设置'}
-                  icon="calendar"
-                />
-                <Row title="当前状态" value={selectedMeta.label} icon="flag" />
-                <Row title="版本" value={`v${selectedTask.revision}`} icon="number" />
-              </GroupedList>
-            </View>
-          );
-        })() : null}
-      </Sheet>
+      <TaskFormSheet visible={taskCreateOpen} onClose={() => setTaskCreateOpen(false)} />
+      <TaskDetailSheet task={selectedTask} onClose={() => setSelectedTaskId(null)} />
+      <ObservationFormSheet visible={obsCreateOpen} onClose={() => setObsCreateOpen(false)} />
 
       <Sheet
         visible={Boolean(selectedCalendar)}

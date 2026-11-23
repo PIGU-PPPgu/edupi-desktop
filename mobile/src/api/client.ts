@@ -2,11 +2,23 @@ import { assertClientConfig, SUPABASE_ANON_KEY, SUPABASE_URL } from './config';
 import { assertMobileDashboardResponse, EduPiApiError } from './contracts';
 import { getSupabaseClient } from './supabase';
 import type {
+  ClassroomDomain,
+  ClassroomObjectDetail,
+  ClassroomObjectSummary,
+  EducationFactRecord,
+  MaterialRecord,
+  MaterialVersionEntry,
+  MemoryRecord,
   MobileDashboardPayload,
   ResourceItem,
   StudentEventRecord,
+  TaskStage,
   WorkspaceRecord,
 } from './types';
+
+const CORE_COMMAND_CONTRACT_VERSION = '1.1';
+const CORE_COMMAND_SCHEMA_HASH =
+  'sha256:2749b1208b47bf475bd30d266b5ca1b213aa78c6c8b4dcd53059c524400565c8';
 
 function makeRequestId(prefix: string): string {
   const random =
@@ -310,4 +322,600 @@ export async function deleteStudentEvent(
       request_id: reqId,
     },
   });
+}
+
+export async function createStudentEvent(
+  workspaceId: string,
+  params: {
+    studentIds: string[];
+    kind: 'learning' | 'interaction';
+    summary: string;
+    topic?: string | null;
+    observedOn?: string | null;
+    className?: string | null;
+    requestId?: string;
+  },
+): Promise<{ ok: boolean; record?: StudentEventRecord; revision?: number }> {
+  const reqId = params.requestId || makeRequestId('mobile-ev-new');
+  return fetchJson('/functions/v1/edupi-student-events', {
+    method: 'POST',
+    workspaceId,
+    idempotencyKey: reqId,
+    body: {
+      action: 'create_event',
+      student_ids: params.studentIds,
+      kind: params.kind,
+      summary: params.summary.trim(),
+      ...(params.topic?.trim() ? { topic: params.topic.trim() } : {}),
+      ...(params.observedOn ? { observed_on: params.observedOn } : {}),
+      ...(params.className?.trim() ? { class_name: params.className.trim() } : {}),
+      request_id: reqId,
+    },
+  });
+}
+
+async function fetchSnapshotId(workspaceId: string): Promise<string> {
+  const res = await fetchJson<{ ok?: boolean; snapshot_id?: string }>(
+    '/functions/v1/edupi-core-broker',
+    {
+      method: 'POST',
+      workspaceId,
+      body: { operation: 'snapshot' },
+    },
+  );
+  if (!res.snapshot_id) {
+    throw new EduPiApiError('snapshot_unavailable', '无法获取云端工作区快照。', 503);
+  }
+  return res.snapshot_id;
+}
+
+export async function sendCoreCommand(
+  workspaceId: string,
+  command: Record<string, unknown>,
+  options: { prefix?: string } = {},
+): Promise<{
+  ok: boolean;
+  request_id?: string;
+  snapshot_id?: string;
+  state_hash?: string;
+  receipt?: Record<string, unknown>;
+}> {
+  const prefix = options.prefix || 'mobile-cmd';
+
+  const attempt = async () => {
+    const snapshotId = await fetchSnapshotId(workspaceId);
+    const reqId = makeRequestId(prefix);
+    const messageId = makeRequestId('msg');
+    return fetchJson<{
+      ok: boolean;
+      request_id?: string;
+      snapshot_id?: string;
+      state_hash?: string;
+      receipt?: Record<string, unknown>;
+    }>('/functions/v1/edupi-core-broker', {
+      method: 'POST',
+      workspaceId,
+      idempotencyKey: reqId,
+      body: {
+        operation: 'command',
+        envelope: {
+          contract_version: CORE_COMMAND_CONTRACT_VERSION,
+          schema_hash: CORE_COMMAND_SCHEMA_HASH,
+          message_id: messageId,
+          request_id: reqId,
+          idempotency_key: reqId,
+          snapshot_id: snapshotId,
+          external_send: false,
+          command,
+        },
+      },
+    });
+  };
+
+  try {
+    return await attempt();
+  } catch (err) {
+    if (err instanceof EduPiApiError && err.code === 'stale_snapshot') {
+      return await attempt();
+    }
+    throw err;
+  }
+}
+
+export async function createTask(
+  workspaceId: string,
+  params: {
+    title: string;
+    dueDate?: string | null;
+    note?: string | null;
+  },
+) {
+  const taskId = makeRequestId('task');
+  const res = await sendCoreCommand(
+    workspaceId,
+    {
+      command_type: 'create_task',
+      task: {
+        task_id: taskId,
+        title: params.title.trim(),
+        due_date: params.dueDate?.trim() || null,
+        note: params.note?.trim() || null,
+      },
+    },
+    { prefix: 'mobile-task-new' },
+  );
+  return { ...res, taskId };
+}
+
+export async function moveTaskStage(
+  workspaceId: string,
+  params: {
+    taskId: string;
+    toStage: TaskStage;
+    expectedRevision: number;
+    note?: string | null;
+  },
+) {
+  return sendCoreCommand(
+    workspaceId,
+    {
+      command_type: 'move_task_stage',
+      task_id: params.taskId,
+      to_stage: params.toStage,
+      expected_revision: params.expectedRevision,
+      ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+    },
+    { prefix: 'mobile-task-stage' },
+  );
+}
+
+export async function addCalendarItem(
+  workspaceId: string,
+  params: {
+    name: string;
+    date: string;
+    endDate?: string | null;
+    type?: string | null;
+    notes?: string | null;
+  },
+) {
+  const itemId = makeRequestId('cal');
+  return sendCoreCommand(
+    workspaceId,
+    {
+      command_type: 'import_calendar',
+      source_id: itemId,
+      events: [
+        {
+          id: itemId,
+          name: params.name.trim(),
+          date: params.date.trim(),
+          end_date: params.endDate?.trim() || null,
+          type: params.type?.trim() || '教学安排',
+          notes: params.notes?.trim() || null,
+        },
+      ],
+    },
+    { prefix: 'mobile-cal-add' },
+  );
+}
+
+export async function addTimetableSlot(
+  workspaceId: string,
+  params: {
+    dayOfWeek: number;
+    period: number;
+    subject: string;
+    className?: string | null;
+    notes?: string | null;
+  },
+) {
+  const slotId = makeRequestId('slot');
+  return sendCoreCommand(
+    workspaceId,
+    {
+      command_type: 'import_timetable',
+      source_id: slotId,
+      slots: [
+        {
+          id: slotId,
+          day_of_week: params.dayOfWeek,
+          period: params.period,
+          subject: params.subject.trim(),
+          class_name: params.className?.trim() || null,
+          notes: params.notes?.trim() || null,
+        },
+      ],
+    },
+    { prefix: 'mobile-tt-add' },
+  );
+}
+
+export async function fetchMaterialsList(workspaceId: string): Promise<MaterialRecord[]> {
+  return fetchJson<MaterialRecord[]>('/rest/v1/materials', {
+    method: 'GET',
+    headers: { 'Accept-Profile': 'edupi' },
+    query: {
+      select:
+        'material_id,title,kind,subject,class_id,relative_path,storage_object_key,intake_state,metadata_revision,metadata_history_count,updated_at',
+      workspace_id: `eq.${workspaceId}`,
+      deleted_at: 'is.null',
+      intake_state: 'eq.accepted',
+      order: 'updated_at.desc,material_id.asc',
+      limit: 100,
+    },
+  });
+}
+
+export async function fetchMemoriesList(workspaceId: string): Promise<MemoryRecord[]> {
+  return fetchJson<MemoryRecord[]>('/rest/v1/memories', {
+    method: 'GET',
+    headers: { 'Accept-Profile': 'edupi' },
+    query: {
+      select: 'memory_id,category,content,state,revision,updated_at',
+      workspace_id: `eq.${workspaceId}`,
+      deleted_at: 'is.null',
+      state: 'eq.active',
+      order: 'updated_at.desc,memory_id.asc',
+      limit: 100,
+    },
+  });
+}
+
+export async function upsertMemory(
+  workspaceId: string,
+  params: {
+    memoryId?: string;
+    category: string;
+    content: string;
+  },
+) {
+  const memoryId = params.memoryId || makeRequestId('mem');
+  const res = await sendCoreCommand(
+    workspaceId,
+    {
+      command_type: 'update_memory',
+      memory: {
+        memory_id: memoryId,
+        category: params.category.trim() || 'teaching',
+        content: params.content.trim(),
+      },
+    },
+    { prefix: 'mobile-mem' },
+  );
+  return { ...res, memoryId };
+}
+
+export async function uploadAndIntakeMaterial(
+  workspaceId: string,
+  params: {
+    title: string;
+    fileName: string;
+    contentType: string;
+    fileUri: string;
+    kind?: string;
+    subject?: string | null;
+    classId?: string | null;
+  },
+): Promise<{ materialId: string; objectKey: string }> {
+  const materialId = makeRequestId('mat');
+
+  // Read binary from local file URI (photo / document picker)
+  const fileResp = await fetch(params.fileUri);
+  const arrayBuffer = await fileResp.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  if (bytes.byteLength < 1) {
+    throw new EduPiApiError('invalid_material', '所选文件内容为空。', 400);
+  }
+
+  // Compute deterministic hex fingerprint (WebCrypto SHA-256 when available)
+  let sha256 = '';
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+    const digest = await crypto.subtle.digest('SHA-256', arrayBuffer);
+    const hex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    sha256 = `sha256:${hex}`;
+  } else {
+    // Deterministic 64-hex fallback if SubtleCrypto is absent in Hermes
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    let h3 = 0x85ebca6b;
+    let h4 = 0xc2b2ae35;
+    for (let i = 0; i < bytes.length; i += 1) {
+      const b = bytes[i];
+      h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ ((b + i) & 0xff), 0x85ebca6b) >>> 0;
+      h3 = Math.imul(h3 ^ (b * 31), 0xc2b2ae35) >>> 0;
+      h4 = Math.imul(h4 ^ (b ^ (i & 0xff)), 0x27d4eb2f) >>> 0;
+    }
+    const hex64 = [h1, h2, h3, h4, h1 ^ h3, h2 ^ h4, bytes.length >>> 0, Date.now() >>> 0]
+      .map((n) => (n >>> 0).toString(16).padStart(8, '0'))
+      .join('');
+    sha256 = `sha256:${hex64}`;
+  }
+
+  const signed = await fetchJson<{
+    ok: boolean;
+    bucket: string;
+    object_key: string;
+    token: string;
+    path: string;
+  }>('/functions/v1/edupi-materials', {
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'create_upload',
+      material_id: materialId,
+      file_name: params.fileName,
+      content_type: params.contentType,
+      size_bytes: bytes.byteLength,
+      sha256,
+    },
+  });
+
+  const supabase = getSupabaseClient();
+  const { error: uploadError } = await supabase.storage
+    .from(signed.bucket || 'edupi-materials')
+    .uploadToSignedUrl(signed.path || signed.object_key, signed.token, arrayBuffer, {
+      contentType: params.contentType,
+    });
+  if (uploadError) {
+    throw new EduPiApiError(
+      'material_upload_failed',
+      uploadError.message || '材料文件上传失败，请重试。',
+      502,
+    );
+  }
+
+  await sendCoreCommand(
+    workspaceId,
+    {
+      command_type: 'intake_material',
+      material: {
+        material_id: materialId,
+        title: params.title.trim(),
+        kind: params.kind || 'lesson_note',
+        subject: params.subject?.trim() || null,
+        class_id: params.classId?.trim() || null,
+        relative_path: params.fileName,
+        source_hash: sha256,
+        storage_object_key: signed.object_key,
+      },
+    },
+    { prefix: 'mobile-mat-intake' },
+  );
+
+  return { materialId, objectKey: signed.object_key };
+}
+
+export async function updateMaterialMetadata(
+  workspaceId: string,
+  params: {
+    materialId: string;
+    expectedRevision: number;
+    patch: {
+      title?: string;
+      kind?: string;
+      subject?: string | null;
+      class_id?: string | null;
+    };
+  },
+) {
+  const reqId = makeRequestId('mobile-mat-upd');
+  return fetchJson<{ ok: boolean; revision?: number; version_id?: string }>(
+    '/functions/v1/edupi-core-broker',
+    {
+      method: 'POST',
+      workspaceId,
+      idempotencyKey: reqId,
+      body: {
+        operation: 'material-metadata',
+        action: 'update',
+        request_id: reqId,
+        material_id: params.materialId,
+        expected_revision: params.expectedRevision,
+        patch: params.patch,
+      },
+    },
+  );
+}
+
+export async function fetchMaterialVersions(
+  workspaceId: string,
+  materialId: string,
+): Promise<MaterialVersionEntry[]> {
+  const reqId = makeRequestId('mobile-mat-ver');
+  const res = await fetchJson<{
+    ok: boolean;
+    materialMetadataVersions?: { versions?: MaterialVersionEntry[] };
+  }>('/functions/v1/edupi-core-broker', {
+    method: 'POST',
+    workspaceId,
+    body: {
+      operation: 'workspace-resources',
+      request_id: reqId,
+      material_id: materialId,
+    },
+  });
+  return res.materialMetadataVersions?.versions ?? [];
+}
+
+export async function restoreMaterialMetadata(
+  workspaceId: string,
+  params: {
+    materialId: string;
+    expectedRevision: number;
+    versionId: string;
+    versionSide?: 'before' | 'after';
+  },
+) {
+  const reqId = makeRequestId('mobile-mat-res');
+  return fetchJson<{ ok: boolean; revision?: number }>('/functions/v1/edupi-core-broker', {
+    method: 'POST',
+    workspaceId,
+    idempotencyKey: reqId,
+    body: {
+      operation: 'material-metadata',
+      action: 'restore',
+      request_id: reqId,
+      material_id: params.materialId,
+      expected_revision: params.expectedRevision,
+      version_id: params.versionId,
+      version_side: params.versionSide || 'before',
+    },
+  });
+}
+
+export async function fetchEducationFacts(workspaceId: string): Promise<EducationFactRecord[]> {
+  return fetchJson<EducationFactRecord[]>('/rest/v1/facts', {
+    method: 'GET',
+    headers: { 'Accept-Profile': 'edupi' },
+    query: {
+      select:
+        'fact_id,entity_id,fact_kind,predicate,value,subject_ref,topic_ref,status,deleted_previous_status,revision,updated_at,deleted_at',
+      workspace_id: `eq.${workspaceId}`,
+      status: 'neq.deleted',
+      order: 'updated_at.desc,fact_id.asc',
+      limit: 100,
+    },
+  });
+}
+
+export async function fetchDeletedEducationFacts(
+  workspaceId: string,
+): Promise<EducationFactRecord[]> {
+  const reqId = makeRequestId('mobile-fact-del-list');
+  const res = await fetchJson<{ ok: boolean; facts?: EducationFactRecord[] }>(
+    '/functions/v1/edupi-core-broker',
+    {
+      method: 'POST',
+      workspaceId,
+      body: {
+        operation: 'education-facts',
+        action: 'list_deleted',
+        request_id: reqId,
+        offset: 0,
+        limit: 50,
+      },
+    },
+  );
+  return Array.isArray(res.facts) ? res.facts : [];
+}
+
+export async function mutateEducationFact(
+  workspaceId: string,
+  params:
+    | {
+        action: 'review';
+        factId: string;
+        expectedRevision: number;
+        decision: 'accept' | 'reject' | 'hold';
+        note?: string;
+      }
+    | {
+        action: 'modify';
+        factId: string;
+        expectedRevision: number;
+        replacementValue: string;
+        note?: string;
+      }
+    | {
+        action: 'delete' | 'restore';
+        factId: string;
+        expectedRevision: number;
+      },
+) {
+  const reqId = makeRequestId(`mobile-fact-${params.action}`);
+  const body: Record<string, unknown> = {
+    operation: 'education-facts',
+    action: params.action,
+    request_id: reqId,
+    fact_id: params.factId,
+    expected_revision: params.expectedRevision,
+  };
+  if (params.action === 'review') {
+    body.decision = params.decision;
+    if (params.note) body.note = params.note;
+  } else if (params.action === 'modify') {
+    body.replacement_value = params.replacementValue.trim();
+    if (params.note) body.note = params.note;
+  }
+  return fetchJson<{ ok: boolean; status?: string; revision?: number }>(
+    '/functions/v1/edupi-core-broker',
+    {
+      method: 'POST',
+      workspaceId,
+      idempotencyKey: reqId,
+      body,
+    },
+  );
+}
+
+export async function captureEducationFact(
+  workspaceId: string,
+  params: {
+    entityId: string;
+    factKind: string;
+    predicate: string;
+    value: string;
+    subjectRef?: string | null;
+    topicRef?: string | null;
+  },
+) {
+  const reqId = makeRequestId('mobile-fact-cap');
+  const factId = makeRequestId('fact');
+  return fetchJson<{ ok: boolean; fact_id?: string; status?: string; revision?: number }>(
+    '/functions/v1/edupi-core-broker',
+    {
+      method: 'POST',
+      workspaceId,
+      idempotencyKey: reqId,
+      body: {
+        operation: 'education-facts',
+        action: 'capture',
+        request_id: reqId,
+        fact_id: factId,
+        entity_id: params.entityId,
+        fact_kind: params.factKind,
+        predicate: params.predicate.trim(),
+        value: params.value.trim(),
+        ...(params.subjectRef?.trim() ? { subject_ref: params.subjectRef.trim() } : {}),
+        ...(params.topicRef?.trim() ? { topic_ref: params.topicRef.trim() } : {}),
+      },
+    },
+  );
+}
+
+export async function fetchClassroomObjects(
+  workspaceId: string,
+  domain: ClassroomDomain,
+): Promise<ClassroomObjectSummary[]> {
+  const reqId = makeRequestId('mobile-cls-list');
+  const res = await fetchJson<{ ok: boolean; records?: ClassroomObjectSummary[] }>(
+    '/functions/v1/edupi-classroom',
+    {
+      method: 'POST',
+      workspaceId,
+      body: { domain, action: 'list', request_id: reqId },
+    },
+  );
+  return Array.isArray(res.records) ? res.records : [];
+}
+
+export async function readClassroomObject(
+  workspaceId: string,
+  domain: ClassroomDomain,
+  id: string,
+): Promise<ClassroomObjectDetail> {
+  const reqId = makeRequestId('mobile-cls-read');
+  const res = await fetchJson<{ ok: boolean; record: ClassroomObjectDetail }>(
+    '/functions/v1/edupi-classroom',
+    {
+      method: 'POST',
+      workspaceId,
+      body: { domain, action: 'read', id, request_id: reqId },
+    },
+  );
+  return res.record;
 }

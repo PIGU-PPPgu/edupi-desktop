@@ -104,3 +104,82 @@ export interface ResourceItem {
   title: string;
   detail: string | null;
 }
+
+export interface MaterialRecord {
+  material_id: string;
+  title: string;
+  kind: string | null;
+  subject: string | null;
+  class_id: string | null;
+  relative_path: string | null;
+  storage_object_key: string | null;
+  intake_state: string;
+  metadata_revision: number;
+  metadata_history_count: number;
+  updated_at: string;
+}
+
+export interface MaterialVersionEntry {
+  version_id: string;
+  material_id: string;
+  revision: number;
+  before_values: Record<string, unknown>;
+  after_values: Record<string, unknown>;
+  changed_fields: string[];
+  changed_at: string;
+  source_kind: string;
+}
+
+export interface MemoryRecord {
+  memory_id: string;
+  category: string;
+  content: string;
+  state: string;
+  revision: number;
+  updated_at: string;
+}
+
+export type FactStatus = 'candidate' | 'accepted' | 'rejected' | 'held' | 'superseded' | 'deleted';
+
+export interface EducationFactRecord {
+  fact_id: string;
+  entity_id: string;
+  fact_kind: string;
+  predicate: string;
+  value: string;
+  subject_ref: string | null;
+  topic_ref: string | null;
+  status: FactStatus | string;
+  deleted_previous_status?: string | null;
+  revision: number;
+  updated_at?: string;
+  deleted_at?: string | null;
+}
+
+export type ClassroomDomain = 'grades' | 'seating' | 'duty';
+
+export interface ClassroomObjectSummary {
+  id: string;
+  domain: ClassroomDomain;
+  title: string;
+  class_name: string;
+  revision: number;
+  updated_at: string;
+  date: string | null;
+  mode: string | null;
+  task_id: string | null;
+}
+
+export interface ClassroomObjectDetail {
+  id: string;
+  domain: ClassroomDomain;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  input: Record<string, unknown>;
+  result: Record<string, unknown>;
+  issues: unknown[];
+  versions: unknown[];
+  task_id: string | null;
+  publication: Record<string, unknown> | null;
+}
