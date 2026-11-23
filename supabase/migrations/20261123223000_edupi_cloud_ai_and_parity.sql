@@ -449,3 +449,6 @@ grant execute on function edupi.update_student_profile_fields(uuid, uuid, text, 
 
 revoke all on function edupi.sync_desktop_chat_session(uuid, uuid, text, text, jsonb, timestamptz) from public, anon, authenticated;
 grant execute on function edupi.sync_desktop_chat_session(uuid, uuid, text, text, jsonb, timestamptz) to service_role;
+
+-- Ensure service_role Edge Functions can read/write workspace context and artifacts
+grant select, insert, update, delete on edupi.artifacts, edupi.tasks, edupi.education_inputs, edupi.student_profiles, edupi.memories, edupi.student_events to service_role;
