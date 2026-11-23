@@ -1,9 +1,10 @@
-import { type Href, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { View } from 'react-native';
 
 import { AccountSheet } from '@/components/AccountSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
+import { ClassGraphSheet } from '@/components/ClassGraphSheet';
+import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
@@ -14,6 +15,7 @@ import {
   useAiModelConfigQuery,
   useDashboardData,
   useFactsQuery,
+  useHarnessQuery,
   useMaterialsQuery,
   useMemoriesQuery,
   useRemindersQuery,
@@ -22,9 +24,8 @@ import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import { GroupedList, IconButton, Pill, Row, Screen, SectionHeader } from '@/ui';
 
-export default function WorkbenchScreen() {
+export default function ArchiveScreen() {
   const { spacing } = useTheme();
-  const router = useRouter();
   const { accountLabel, activeWorkspace } = useSession();
   const { query, reviewTasks, students } = useDashboardData();
   const materialsQuery = useMaterialsQuery(true);
@@ -32,6 +33,7 @@ export default function WorkbenchScreen() {
   const factsQuery = useFactsQuery(true);
   const remindersQuery = useRemindersQuery(true);
   const aiConfigQuery = useAiModelConfigQuery(true);
+  const harnessQuery = useHarnessQuery(true);
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [materialsOpen, setMaterialsOpen] = useState(false);
@@ -41,6 +43,8 @@ export default function WorkbenchScreen() {
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [aiConfigOpen, setAiConfigOpen] = useState(false);
+  const [harnessOpen, setHarnessOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
 
   const materialsCount = materialsQuery.data?.length ?? 0;
   const memoriesCount = memoriesQuery.data?.length ?? 0;
@@ -52,21 +56,34 @@ export default function WorkbenchScreen() {
   ).length;
   const totalReviewBadge = pendingFactsCount + reviewTasks.length;
 
-  const openChatWithPrompt = (prompt: string) => {
-    router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
-  };
+  const harness = harnessQuery.data;
+  const enabledSkillsCount = (harness?.skills ?? []).filter((s) => s.enabled).length;
+  const enabledMcpCount = (harness?.mcp_servers ?? []).filter((m) => m.enabled).length;
+  const toolsCount = harness?.builtin_tools?.length ?? 14;
+  const execTarget = harness?.execution_target || 'auto';
+  const execLabel =
+    execTarget === 'desktop'
+      ? harness?.runtime?.desktop_online
+        ? '电脑桌面端（在线）'
+        : '电脑桌面端（离线）'
+      : execTarget === 'cloud'
+        ? '云端空间'
+        : harness?.runtime?.desktop_online
+          ? '自动 · 电脑优先'
+          : '自动 · 云端空间';
 
   return (
     <Screen
-      title="空间"
-      eyebrow="资料、洞察与云端协作"
+      title="积累"
+      eyebrow="长期记忆、材料与 Agent 能力"
       background="plain"
       refreshing={
         query.isRefetching ||
         materialsQuery.isRefetching ||
         memoriesQuery.isRefetching ||
         factsQuery.isRefetching ||
-        remindersQuery.isRefetching
+        remindersQuery.isRefetching ||
+        harnessQuery.isRefetching
       }
       onRefresh={() => {
         void query.refetch();
@@ -75,18 +92,20 @@ export default function WorkbenchScreen() {
         void factsQuery.refetch();
         void remindersQuery.refetch();
         void aiConfigQuery.refetch();
+        void harnessQuery.refetch();
       }}
       headerRight={
         <IconButton
           icon="ellipsis"
-          accessibilityLabel="账户与设置"
+          accessibilityLabel="空间与账户"
           variant="ghost"
           size={34}
           onPress={() => setAccountOpen(true)}
         />
       }>
+      {/* Desktop Group: 长期积累 */}
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="资料库" />
+        <SectionHeader title="长期积累" />
         <GroupedList variant="flat">
           <Row
             title="教育记忆"
@@ -97,6 +116,27 @@ export default function WorkbenchScreen() {
             onPress={() => setMemoriesOpen(true)}
           />
           <Row
+            title="观察与成长洞察"
+            subtitle={`基于当前 ${students.length} 名学生档案的掌握度分布与重点跟进`}
+            icon="chart.bar.xaxis"
+            chevron
+            onPress={() => setInsightsOpen(true)}
+          />
+          <Row
+            title="学生关系图谱"
+            subtitle="学习图谱、同伴互动图谱与家校人物图"
+            icon="point.3.connected.trianglepath.dotted"
+            chevron
+            onPress={() => setGraphOpen(true)}
+          />
+        </GroupedList>
+      </View>
+
+      {/* Desktop Group: 控制与材料 */}
+      <View style={{ gap: spacing.xs }}>
+        <SectionHeader title="材料与审核" />
+        <GroupedList variant="flat">
+          <Row
             title="材料库"
             subtitle="讲义、试卷与照片上传及版本恢复"
             icon="folder"
@@ -105,40 +145,7 @@ export default function WorkbenchScreen() {
             onPress={() => setMaterialsOpen(true)}
           />
           <Row
-            title="班级方案"
-            subtitle="成绩分析、座位表与值日安排"
-            icon="square.grid.2x2"
-            chevron
-            onPress={() => setClassroomOpen(true)}
-          />
-        </GroupedList>
-      </View>
-
-      <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="洞察、提醒与审核" />
-        <GroupedList variant="flat">
-          <Row
-            title="洞察与成长对比"
-            subtitle={`基于当前 ${students.length} 名学生档案的掌握度分布与重点跟进`}
-            icon="chart.bar.xaxis"
-            chevron
-            onPress={() => setInsightsOpen(true)}
-          />
-          <Row
-            title="提醒收件箱"
-            subtitle="查看已安排的待办提醒并一键进入 AI 续聊"
-            icon="bell"
-            iconTone={pendingRemindersCount > 0 ? 'accent' : 'neutral'}
-            trailing={
-              pendingRemindersCount > 0 ? (
-                <Pill label={`${pendingRemindersCount}`} tone="accent" />
-              ) : undefined
-            }
-            chevron
-            onPress={() => setRemindersOpen(true)}
-          />
-          <Row
-            title="审核中心"
+            title="待我确认"
             subtitle="教学事实采纳、驳回与回收站恢复"
             icon="checkmark.shield"
             iconTone={totalReviewBadge > 0 ? 'accent' : 'neutral'}
@@ -151,22 +158,48 @@ export default function WorkbenchScreen() {
             onPress={() => setFactsOpen(true)}
           />
           <Row
-            title="课前准备"
-            subtitle="结合今日课表与学情生成教案与随堂练习"
-            icon="book.closed"
-            chevron
-            onPress={() =>
-              openChatWithPrompt(
-                '请结合我最近的课表、教学记忆与班级学情，帮我准备下一节课的课前准备方案和随堂小测（含参考答案）。',
-              )
+            title="提醒收件箱"
+            subtitle="查看已安排提醒并一键进入 AI 续聊"
+            icon="bell"
+            iconTone={pendingRemindersCount > 0 ? 'accent' : 'neutral'}
+            trailing={
+              pendingRemindersCount > 0 ? (
+                <Pill label={`${pendingRemindersCount}`} tone="accent" />
+              ) : undefined
             }
+            chevron
+            onPress={() => setRemindersOpen(true)}
+          />
+          <Row
+            title="班级方案"
+            subtitle="成绩分析、座位表与值日安排"
+            icon="square.grid.2x2"
+            chevron
+            onPress={() => setClassroomOpen(true)}
           />
         </GroupedList>
       </View>
 
+      {/* Agent Harness, MCP, Skills & Cloud/Desktop Space */}
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="云端 AI 与工作区" />
+        <SectionHeader title="Agent 能力与运行空间" />
         <GroupedList variant="flat">
+          <Row
+            title="运行空间切换"
+            subtitle={`当前：${execLabel} · 可选云端空间或连接电脑`}
+            icon={execTarget === 'desktop' ? 'desktopcomputer' : 'icloud'}
+            iconTone="accent"
+            chevron
+            onPress={() => setAccountOpen(true)}
+          />
+          <Row
+            title="Agent Harness · Skills 与 MCP"
+            subtitle={`${toolsCount} 云端工具 · ${enabledSkillsCount} Skills · ${enabledMcpCount} MCP`}
+            icon="cpu"
+            iconTone="accent"
+            chevron
+            onPress={() => setHarnessOpen(true)}
+          />
           <Row
             title="云端 AI 模型"
             subtitle={
@@ -183,7 +216,7 @@ export default function WorkbenchScreen() {
             title={accountLabel || '账户设置'}
             subtitle={
               activeWorkspace
-                ? `当前工作区 · ${activeWorkspace.id.slice(0, 8).toUpperCase()}`
+                ? `数据工作区 · ${activeWorkspace.id.slice(0, 8).toUpperCase()}`
                 : '未选择工作区'
             }
             icon="person.crop.circle"
@@ -195,6 +228,8 @@ export default function WorkbenchScreen() {
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
       <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
+      <HarnessSkillsMcpSheet visible={harnessOpen} onClose={() => setHarnessOpen(false)} />
+      <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
       <SpaceInsightsSheet visible={insightsOpen} onClose={() => setInsightsOpen(false)} />
       <SpaceMaterialsSheet visible={materialsOpen} onClose={() => setMaterialsOpen(false)} />

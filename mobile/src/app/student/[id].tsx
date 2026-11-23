@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type StudentEventRecord } from '@/api';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import { StudentGraphView } from '@/components/StudentGraphView';
 import {
   useDashboardData,
   useDeleteStudentEventMutation,
@@ -32,7 +33,7 @@ import {
 } from '@/ui';
 import { formatShortDate, getTodayIso } from '@/utils/date';
 
-type DossierTab = 'events' | 'trajectory' | 'parent';
+type DossierTab = 'events' | 'graph' | 'trajectory' | 'parent';
 
 export default function StudentDossierScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -216,11 +217,26 @@ export default function StudentDossierScreen() {
               value={section}
               onChange={setSection}
               options={[
-                { value: 'events', label: '观察记录', badge: events.length },
-                { value: 'trajectory', label: '成长轨迹', badge: trajectory.length },
-                { value: 'parent', label: '家校备注', badge: parentNotes.length },
+                { value: 'events', label: '观察', badge: events.length },
+                { value: 'graph', label: '图谱' },
+                { value: 'trajectory', label: '轨迹', badge: trajectory.length },
+                { value: 'parent', label: '家校', badge: parentNotes.length },
               ]}
             />
+
+            {section === 'graph' ? (
+              <StudentGraphView
+                events={events}
+                students={students}
+                singleStudent={student}
+                loading={eventsQuery.isLoading}
+                onSelectEvent={(ev) => setInspectingEvent(ev)}
+                onQuickAddObservation={() => {
+                  setEditingEvent(null);
+                  setComposeOpen(true);
+                }}
+              />
+            ) : null}
 
             {section === 'events' ? (
               eventsQuery.isLoading ? (

@@ -1,8 +1,6 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,6 +13,7 @@ import { useTheme } from '@/theme';
 
 import { triggerLightHaptic } from './haptics';
 import { SymbolIcon } from './SymbolIcon';
+import { useKeyboardOverlap } from './useKeyboardOverlap';
 
 interface SheetProps {
   visible: boolean;
@@ -39,6 +38,8 @@ export function Sheet({
 }: SheetProps) {
   const { colors, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
+  const rootRef = useRef<React.ComponentRef<typeof View>>(null);
+  const keyboardOverlap = useKeyboardOverlap(rootRef);
 
   return (
     <Modal
@@ -46,9 +47,13 @@ export function Sheet({
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={[styles.root, { backgroundColor: colors.canvas }]}>
+      <View
+        ref={rootRef}
+        collapsable={false}
+        style={[
+          styles.root,
+          { backgroundColor: colors.canvas, paddingBottom: keyboardOverlap },
+        ]}>
           <View style={[styles.header, { borderBottomColor: colors.separator }]}>
             <View style={styles.grabberRow}>
               <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
@@ -120,7 +125,7 @@ export function Sheet({
               {children}
             </View>
           )}
-      </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }

@@ -3,11 +3,76 @@ import { EduPiApiError } from './contracts';
 import { getSupabaseClient } from './supabase';
 import type { StudentParentNote, TaskStage } from './types';
 
+export type ToolPreset = 'full' | 'teaching_only' | 'none';
+export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high';
+export type ExecutionTarget = 'auto' | 'cloud' | 'desktop';
+
+export interface ChatAttachmentPayload {
+  kind: 'image' | 'file';
+  name: string;
+  mime_type: string;
+  data_url?: string;
+  text_content?: string;
+  size_bytes?: number;
+}
+
 export interface ChatRuntimeSummary {
   desktop_online: boolean;
+  desktop_label?: string | null;
   cloud_online: boolean;
+  execution_target?: ExecutionTarget;
+  thinking_level?: ThinkingLevel;
   active_runner_kind: 'desktop' | 'cloud' | null;
   active_runner_label: string | null;
+}
+
+export interface HarnessToolMeta {
+  name: string;
+  label: string;
+  category: string;
+  description: string;
+}
+
+export interface DesktopOnlyToolMeta {
+  name: string;
+  label: string;
+  reason: string;
+}
+
+export interface WorkspaceSkillRecord {
+  skill_id: string;
+  name: string;
+  description: string;
+  content: string;
+  source: 'builtin' | 'custom' | 'desktop_sync' | string;
+  enabled: boolean;
+  updated_at?: string;
+}
+
+export interface WorkspaceMcpServerRecord {
+  server_id: string;
+  name: string;
+  transport: 'http' | 'stdio_desktop_only' | string;
+  url: string | null;
+  enabled: boolean;
+  header_keys: string[];
+  has_headers: boolean;
+  cached_tools: { name: string; description?: string }[];
+  tool_count: number;
+  last_error: string | null;
+  last_synced_at: string | null;
+  source: 'preset' | 'custom' | 'desktop_sync' | string;
+}
+
+export interface HarnessState {
+  tool_preset: ToolPreset;
+  thinking_level: ThinkingLevel;
+  execution_target: ExecutionTarget;
+  builtin_tools: HarnessToolMeta[];
+  desktop_only_tools: DesktopOnlyToolMeta[];
+  skills: WorkspaceSkillRecord[];
+  mcp_servers: WorkspaceMcpServerRecord[];
+  runtime: ChatRuntimeSummary;
 }
 
 export interface MobileChatSession {
@@ -42,6 +107,9 @@ export interface AiModelConfig {
   provider: string;
   base_url: string;
   model_id: string;
+  tool_preset?: ToolPreset;
+  thinking_level?: ThinkingLevel;
+  execution_target?: ExecutionTarget;
   has_custom_key: boolean;
   key_masked: string | null;
   system_prompt_extra: string;
@@ -194,6 +262,10 @@ export async function sendMobileChatMessage(
     sessionId?: string | null;
     linkedTaskId?: string | null;
     title?: string | null;
+    thinkingLevel?: ThinkingLevel;
+    executionTarget?: ExecutionTarget;
+    steerMessageId?: string | null;
+    attachments?: ChatAttachmentPayload[];
   },
 ): Promise<{
   session: MobileChatSession;
@@ -210,8 +282,144 @@ export async function sendMobileChatMessage(
       ...(params.sessionId ? { session_id: params.sessionId } : {}),
       ...(params.linkedTaskId ? { linked_task_id: params.linkedTaskId } : {}),
       ...(params.title ? { title: params.title } : {}),
+      ...(params.thinkingLevel ? { thinking_level: params.thinkingLevel } : {}),
+      ...(params.executionTarget ? { execution_target: params.executionTarget } : {}),
+      ...(params.steerMessageId ? { steer_message_id: params.steerMessageId } : {}),
+      ...(params.attachments && params.attachments.length > 0
+        ? { attachments: params.attachments }
+        : {}),
       request_id: reqId,
     },
+  });
+}
+
+export async function fetchHarnessState(workspaceId: string): Promise<HarnessState> {
+  const res = await chatFetch<{ ok: boolean; harness: HarnessState }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'harness' },
+  });
+  return res.harness;
+}
+
+export async function setToolPreset(workspaceId: string, toolPreset: ToolPreset) {
+  return chatFetch<{ ok: boolean; tool_preset: ToolPreset }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'set_tool_preset', tool_preset: toolPreset },
+  });
+}
+
+export async function setThinkingLevel(workspaceId: string, thinkingLevel: ThinkingLevel) {
+  return chatFetch<{ ok: boolean; thinking_level: ThinkingLevel }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'set_thinking_level', thinking_level: thinkingLevel },
+  });
+}
+
+export async function setExecutionTarget(workspaceId: string, executionTarget: ExecutionTarget) {
+  return chatFetch<{ ok: boolean; execution_target: ExecutionTarget; runtime: ChatRuntimeSummary }>(
+    workspaceId,
+    {
+      method: 'POST',
+      body: { action: 'set_execution_target', execution_target: executionTarget },
+    },
+  );
+}
+
+export async function upsertWorkspaceSkill(
+  workspaceId: string,
+  params: {
+    skillId?: string;
+    name: string;
+    description: string;
+    content: string;
+    enabled?: boolean;
+  },
+) {
+  return chatFetch<{ ok: boolean; skill: WorkspaceSkillRecord }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'upsert_skill',
+      ...(params.skillId ? { skill_id: params.skillId } : {}),
+      name: params.name.trim(),
+      description: params.description.trim(),
+      content: params.content.trim(),
+      enabled: params.enabled !== false,
+    },
+  });
+}
+
+export async function toggleWorkspaceSkill(
+  workspaceId: string,
+  skillId: string,
+  enabled: boolean,
+) {
+  return chatFetch<{ ok: boolean; skill_id: string; enabled: boolean }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'toggle_skill', skill_id: skillId, enabled },
+  });
+}
+
+export async function deleteWorkspaceSkill(workspaceId: string, skillId: string) {
+  return chatFetch<{ ok: boolean; skill_id: string; deleted: boolean }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'delete_skill', skill_id: skillId },
+  });
+}
+
+export async function upsertWorkspaceMcpServer(
+  workspaceId: string,
+  params: {
+    serverId?: string;
+    name: string;
+    url: string;
+    bearerToken?: string;
+    clearHeaders?: boolean;
+    source?: 'preset' | 'custom';
+    discover?: boolean;
+  },
+) {
+  return chatFetch<{ ok: boolean; server: WorkspaceMcpServerRecord }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'upsert_mcp_server',
+      ...(params.serverId ? { server_id: params.serverId } : {}),
+      name: params.name.trim(),
+      transport: 'http',
+      url: params.url.trim(),
+      ...(params.bearerToken ? { bearer_token: params.bearerToken.trim() } : {}),
+      ...(params.clearHeaders ? { clear_headers: true } : {}),
+      source: params.source || 'custom',
+      discover: params.discover !== false,
+    },
+  });
+}
+
+export async function discoverWorkspaceMcpTools(workspaceId: string, serverId: string) {
+  return chatFetch<{
+    ok: boolean;
+    tool_count: number;
+    server: WorkspaceMcpServerRecord | null;
+  }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'discover_mcp_tools', server_id: serverId },
+  });
+}
+
+export async function toggleWorkspaceMcpServer(
+  workspaceId: string,
+  serverId: string,
+  enabled: boolean,
+) {
+  return chatFetch<{ ok: boolean; server_id: string; enabled: boolean }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'toggle_mcp_server', server_id: serverId, enabled },
+  });
+}
+
+export async function deleteWorkspaceMcpServer(workspaceId: string, serverId: string) {
+  return chatFetch<{ ok: boolean; server_id: string; deleted: boolean }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'delete_mcp_server', server_id: serverId },
   });
 }
 

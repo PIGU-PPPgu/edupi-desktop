@@ -14,6 +14,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type MobileStudent } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
+import { ClassGraphSheet } from '@/components/ClassGraphSheet';
+import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { useDashboardData } from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
@@ -52,6 +54,8 @@ export default function ClassesScreen() {
   const [search, setSearch] = useState('');
   const [selectedClass, setSelectedClass] = useState<string>('ALL');
   const [accountOpen, setAccountOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
+  const [classroomOpen, setClassroomOpen] = useState(false);
 
   const classCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -241,17 +245,39 @@ export default function ClassesScreen() {
         title="班级"
         scrollY={scrollY}
         right={
-          <IconButton
-            icon="ellipsis"
-            accessibilityLabel="账户与设置"
-            variant="ghost"
-            size={34}
-            onPress={() => setAccountOpen(true)}
-          />
+          <>
+            <IconButton
+              icon="point.3.connected.trianglepath.dotted"
+              accessibilityLabel="班级关系图谱"
+              variant="surface"
+              size={30}
+              onPress={() => setGraphOpen(true)}
+            />
+            <IconButton
+              icon="square.grid.2x2"
+              accessibilityLabel="班级方案"
+              variant="ghost"
+              size={32}
+              onPress={() => setClassroomOpen(true)}
+            />
+            <IconButton
+              icon="ellipsis"
+              accessibilityLabel="空间与账户"
+              variant="ghost"
+              size={34}
+              onPress={() => setAccountOpen(true)}
+            />
+          </>
         }
       />
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
+      <ClassGraphSheet
+        visible={graphOpen}
+        onClose={() => setGraphOpen(false)}
+        initialClass={selectedClass}
+      />
+      <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
     </View>
   );
 }

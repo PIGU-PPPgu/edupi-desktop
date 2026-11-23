@@ -7,8 +7,31 @@ import {
   requireWorkspaceAdmin,
   respondError,
 } from "../_shared/http.ts";
+import {
+  buildCloudToolsForTurn,
+  CLOUD_TOOL_CATALOG,
+  DESKTOP_ONLY_TOOLS,
+  ensureBuiltinSkills,
+  executeHarnessTool,
+  listWorkspaceMcpServers,
+  type WorkspaceMcpServerRow,
+  type WorkspaceSkillRow,
+} from "./harness.ts";
+import { discoverRemoteMcpTools, validateRemoteMcpUrl } from "./mcp.ts";
 
 type AdminDb = Awaited<ReturnType<typeof requireWorkspaceAdmin>>["adminDb"];
+
+type ThinkingLevel = "off" | "low" | "medium" | "high";
+type ExecutionTarget = "auto" | "cloud" | "desktop";
+
+interface ChatAttachmentInput {
+  kind: "image" | "file";
+  name: string;
+  mime_type: string;
+  data_url?: string;
+  text_content?: string;
+  size_bytes?: number;
+}
 
 interface CloudLlmConfig {
   provider: string;
@@ -16,7 +39,53 @@ interface CloudLlmConfig {
   modelId: string;
   apiKey: string;
   systemPromptExtra: string | null;
+  toolPreset: "full" | "teaching_only" | "none";
+  thinkingLevel: ThinkingLevel;
+  executionTarget: ExecutionTarget;
   source: "workspace" | "server_default";
+}
+
+function normalizeThinkingLevel(value: unknown): ThinkingLevel {
+  return value === "low" || value === "medium" || value === "high" ? value : "off";
+}
+
+function normalizeExecutionTarget(value: unknown): ExecutionTarget {
+  return value === "cloud" || value === "desktop" ? value : "auto";
+}
+
+function sanitizeAttachments(raw: unknown): ChatAttachmentInput[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChatAttachmentInput[] = [];
+  for (const item of raw.slice(0, 6)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const kind = obj.kind === "image" ? "image" : "file";
+    const name = text(obj.name, 140) || (kind === "image" ? "照片.jpg" : "附件");
+    const mimeType = text(obj.mime_type, 100) || (kind === "image" ? "image/jpeg" : "text/plain");
+    const sizeBytes = typeof obj.size_bytes === "number" && Number.isFinite(obj.size_bytes)
+      ? Math.max(0, Math.round(obj.size_bytes))
+      : undefined;
+    const dataUrl =
+      kind === "image" &&
+      typeof obj.data_url === "string" &&
+      /^data:image\/[a-zA-Z0-9.+-]+;base64,/u.test(obj.data_url) &&
+      obj.data_url.length <= 2_500_000
+        ? obj.data_url
+        : undefined;
+    const textContent =
+      typeof obj.text_content === "string" && obj.text_content.trim()
+        ? obj.text_content.slice(0, 12_000)
+        : undefined;
+    out.push({
+      kind,
+      name,
+      mime_type: mimeType,
+      ...(dataUrl ? { data_url: dataUrl } : {}),
+      ...(textContent ? { text_content: textContent } : {}),
+      ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
+    });
+  }
+  return out;
 }
 
 function text(value: unknown, max = 240): string | null {
@@ -41,6 +110,26 @@ function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/u, "");
 }
 
+function sanitizeMcpServerForClient(row: WorkspaceMcpServerRow) {
+  const headerKeys = row.headers_json && typeof row.headers_json === "object"
+    ? Object.keys(row.headers_json)
+    : [];
+  return {
+    server_id: row.server_id,
+    name: row.name,
+    transport: row.transport,
+    url: row.url,
+    enabled: row.enabled,
+    header_keys: headerKeys,
+    has_headers: headerKeys.length > 0,
+    cached_tools: Array.isArray(row.cached_tools) ? row.cached_tools : [],
+    tool_count: Array.isArray(row.cached_tools) ? row.cached_tools.length : 0,
+    last_error: row.last_error,
+    last_synced_at: row.last_synced_at,
+    source: row.source,
+  };
+}
+
 function getServerDefaultLlm(): CloudLlmConfig | null {
   const apiKey = Deno.env.get("EDUPI_CLOUD_LLM_API_KEY")?.trim() || "";
   if (!apiKey) return null;
@@ -55,6 +144,9 @@ function getServerDefaultLlm(): CloudLlmConfig | null {
     modelId,
     apiKey,
     systemPromptExtra: null,
+    toolPreset: "full",
+    thinkingLevel: "off",
+    executionTarget: "auto",
     source: "server_default",
   };
 }
@@ -66,9 +158,14 @@ async function resolveCloudLlmConfig(
   const serverDefault = getServerDefaultLlm();
   const { data } = await adminDb
     .from("workspace_ai_settings")
-    .select("provider,base_url,model_id,api_key,system_prompt_extra")
+    .select("provider,base_url,model_id,api_key,system_prompt_extra,tool_preset,thinking_level,execution_target")
     .eq("workspace_id", workspaceId)
     .maybeSingle();
+
+  const preset: "full" | "teaching_only" | "none" =
+    data?.tool_preset === "teaching_only" || data?.tool_preset === "none" ? data.tool_preset : "full";
+  const thinkingLevel = normalizeThinkingLevel(data?.thinking_level);
+  const executionTarget = normalizeExecutionTarget(data?.execution_target);
 
   if (data) {
     const customKey = typeof data.api_key === "string" ? data.api_key.trim() : "";
@@ -94,6 +191,9 @@ async function resolveCloudLlmConfig(
         modelId,
         apiKey: customKey,
         systemPromptExtra: extra,
+        toolPreset: preset,
+        thinkingLevel,
+        executionTarget,
         source: "workspace",
       };
     }
@@ -102,15 +202,18 @@ async function resolveCloudLlmConfig(
         ...serverDefault,
         modelId,
         systemPromptExtra: extra,
+        toolPreset: preset,
+        thinkingLevel,
+        executionTarget,
       };
     }
   }
-  return serverDefault;
+  return serverDefault ? { ...serverDefault, toolPreset: preset, thinkingLevel, executionTarget } : null;
 }
 
 async function getRuntimeSummary(adminDb: AdminDb, workspaceId: string) {
   const cutoff = new Date(Date.now() - 90_000).toISOString();
-  const [{ data }, cloudCfg] = await Promise.all([
+  const [{ data }, cloudCfg, settingsRes] = await Promise.all([
     adminDb
       .from("chat_runtimes")
       .select("runtime_id,kind,label,status,last_heartbeat_at")
@@ -119,6 +222,11 @@ async function getRuntimeSummary(adminDb: AdminDb, workspaceId: string) {
       .gte("last_heartbeat_at", cutoff)
       .order("last_heartbeat_at", { ascending: false }),
     resolveCloudLlmConfig(adminDb, workspaceId),
+    adminDb
+      .from("workspace_ai_settings")
+      .select("thinking_level,execution_target")
+      .eq("workspace_id", workspaceId)
+      .maybeSingle(),
   ]);
 
   const runtimes = Array.isArray(data) ? data : [];
@@ -126,16 +234,37 @@ async function getRuntimeSummary(adminDb: AdminDb, workspaceId: string) {
   const cloudRuntime = runtimes.find((r) => r.kind === "cloud") || null;
   const cloudReady = Boolean(cloudRuntime || cloudCfg);
   const cloudLabel = cloudCfg
-    ? `云端 AI (${cloudCfg.modelId})`
+    ? `云端空间 (${cloudCfg.modelId})`
     : cloudRuntime
       ? String(cloudRuntime.label || "云端待命")
       : null;
+  const executionTarget: ExecutionTarget = normalizeExecutionTarget(
+    settingsRes.data?.execution_target ?? cloudCfg?.executionTarget,
+  );
+  const thinkingLevel: ThinkingLevel = normalizeThinkingLevel(
+    settingsRes.data?.thinking_level ?? cloudCfg?.thinkingLevel,
+  );
+  const desktopLabel = desktop ? String(desktop.label || "EduPi 电脑端") : null;
+
+  const effectiveKind =
+    executionTarget === "cloud"
+      ? (cloudReady ? "cloud" : null)
+      : executionTarget === "desktop"
+        ? (desktop ? "desktop" : null)
+        : desktop
+          ? "desktop"
+          : cloudReady
+            ? "cloud"
+            : null;
 
   return {
     desktop_online: Boolean(desktop),
+    desktop_label: desktopLabel,
     cloud_online: cloudReady,
-    active_runner_kind: desktop ? "desktop" : cloudReady ? "cloud" : null,
-    active_runner_label: desktop ? String(desktop.label || "EduPi 桌面端") : cloudLabel,
+    execution_target: executionTarget,
+    thinking_level: thinkingLevel,
+    active_runner_kind: effectiveKind,
+    active_runner_label: effectiveKind === "desktop" ? desktopLabel : effectiveKind === "cloud" ? cloudLabel : null,
     runtimes,
   };
 }
@@ -156,6 +285,10 @@ async function buildWorkspaceSystemPrompt(
   workspaceId: string,
   linkedTaskId: string | null,
   extraPrompt: string | null,
+  enabledSkills: WorkspaceSkillRow[],
+  enabledMcpServers: WorkspaceMcpServerRow[],
+  toolPreset: "full" | "teaching_only" | "none",
+  thinkingLevel: ThinkingLevel = "off",
 ): Promise<string> {
   const [tasksRes, inputsRes, studentsRes, memoriesRes, eventsRes] = await Promise.all([
     adminDb
@@ -181,7 +314,7 @@ async function buildWorkspaceSystemPrompt(
       .limit(120),
     adminDb
       .from("memories")
-      .select("category,content")
+      .select("memory_id,category,content")
       .eq("workspace_id", workspaceId)
       .eq("state", "active")
       .is("deleted_at", null)
@@ -231,18 +364,19 @@ async function buildWorkspaceSystemPrompt(
   const linkedTask = linkedTaskId ? tasks.find((t) => t.task_id === linkedTaskId) : null;
 
   const lines: string[] = [
-    "你是 EduPi 教师智能教学协作助手（云端模式）。请使用简洁、专业、可直接落地的中文 Markdown 回答教师问题。",
+    "你是 EduPi 教师智能教学协作 Agent（云端 Harness 模式）。请使用清晰、专业、可直接落地的中文 Markdown 回复。",
     `当前日期（北京时间）：${todayIso}`,
-    "你可以调用工具实时查询具体学生档案、新建教学任务、记录学生观察、保存教学记忆。若教师要求记录/新建事项，请主动调用对应工具并在回复中确认已写入工作区。",
-    "绝不虚构未出现在工作区数据中的学生成绩或观察记录；若需要某位学生的详细学情，先调用 lookup_student。",
+    toolPreset === "none"
+      ? "当前处于纯对话模式（已禁用工具），仅基于以下工作区上下文提供建议。"
+      : "你已接入完整 EduPi 云端工具集（学生档案/图谱记录读写、任务增改删、课表校历管理、记忆读写、教育事实捕获、教学产物持久化、班级方案、材料库、提醒、技能加载与远程 HTTP MCP）。请先查真实现场数据再作答，绝不虚构学生成绩或事件。",
     "",
-    `## 工作区实时上下文`,
+    "## 工作区实时上下文",
     `- 班级与人数：共 ${students.length} 名学生（${Array.from(classMap.entries()).map(([k, v]) => `${k} ${v}人`).join("、") || "暂无"}）`,
   ];
 
   if (linkedTask) {
     lines.push(
-      `- 当前绑定任务：【${linkedTask.title}】状态=${linkedTask.stage} 截止=${linkedTask.due_date || "无"} 备注=${linkedTask.note || "无"}`,
+      `- 当前绑定任务：【${linkedTask.title}】(ID=${linkedTask.task_id}) 状态=${linkedTask.stage} 截止=${linkedTask.due_date || "无"} 备注=${linkedTask.note || "无"}`,
     );
   }
   if (timetableLines.length > 0) {
@@ -250,7 +384,7 @@ async function buildWorkspaceSystemPrompt(
   }
   if (tasks.length > 0) {
     lines.push(
-      `- 近期任务（${tasks.length}项）：${tasks.slice(0, 8).map((t) => `[${t.stage}]${t.title}${t.due_date ? `(${t.due_date})` : ""}`).join("；")}`,
+      `- 近期任务（${tasks.length}项）：${tasks.slice(0, 8).map((t) => `[${t.stage}]${t.title}(id:${t.task_id})${t.due_date ? ` 截止${t.due_date}` : ""}`).join("；")}`,
     );
   }
   if (calendarLines.length > 0) {
@@ -261,215 +395,48 @@ async function buildWorkspaceSystemPrompt(
   }
   if (events.length > 0) {
     lines.push(
-      `- 最近观察记录：${events.slice(0, 6).map((e) => `${e.observed_on || ""} ${Array.isArray(e.student_labels) ? e.student_labels.join("、") : ""}: ${e.summary}`).join("；")}`,
+      `- 最近学习与互动记录：${events.slice(0, 6).map((e) => `${e.observed_on || ""} ${Array.isArray(e.student_labels) ? e.student_labels.join("、") : ""}: ${e.summary}`).join("；")}`,
     );
   }
   if (attentionStudents.length > 0) {
     lines.push(`- 部分带特征标签学生：${attentionStudents.join(" | ")}`);
   }
+
+  if (toolPreset !== "none" && enabledSkills.length > 0) {
+    lines.push(
+      "",
+      "## 可用教学技能 (Skills — 匹配任务时请先调用 read_skill 读取完整规范)",
+      ...enabledSkills.slice(0, 16).map((s) => `- \`${s.skill_id}\` **${s.name}**: ${s.description}`),
+    );
+  }
+
+  if (toolPreset === "full") {
+    const activeHttpMcps = enabledMcpServers.filter(
+      (m) => m.transport === "http" && m.enabled && Array.isArray(m.cached_tools) && m.cached_tools.length > 0,
+    );
+    if (activeHttpMcps.length > 0) {
+      lines.push(
+        "",
+        "## 已挂载远程 MCP 服务",
+        ...activeHttpMcps.map((m) => `- **${m.name}** (${m.cached_tools.length} 个工具已挂载，按需直接调用)`),
+      );
+    }
+  }
+
+  if (thinkingLevel !== "off") {
+    const depthGuide =
+      thinkingLevel === "high"
+        ? "当前思考深度：高（深度推理）。请对所有数学/逻辑推理、题目答案、学情归因与备课方案进行严密的多步验算与边界检查，确保零计算失误后再输出精炼结构化结论。"
+        : thinkingLevel === "medium"
+          ? "当前思考深度：中（标准推理）。请先梳理学情证据与关键步骤，核对结论与数据一致性后再给出可执行建议。"
+          : "当前思考深度：低（轻量校核）。请快速检查核心事实与计算后再简洁作答。";
+    lines.push("", "## 推理深度要求", depthGuide);
+  }
+
   if (extraPrompt) {
     lines.push("", "## 教师附加指令", extraPrompt);
   }
   return lines.join("\n");
-}
-
-const CLOUD_TOOLS = [
-  {
-    type: "function",
-    function: {
-      name: "lookup_student",
-      description: "按姓名或班级查询学生的完整档案、特征标签、成长轨迹、家校备注与近期观察记录。",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "学生姓名关键词或班级名称" },
-        },
-        required: ["query"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "create_task",
-      description: "在工作区中新建一条教学任务，自动同步至手机端与桌面端。",
-      parameters: {
-        type: "object",
-        properties: {
-          title: { type: "string", description: "任务标题" },
-          due_date: { type: "string", description: "可选截止日期 YYYY-MM-DD" },
-          note: { type: "string", description: "可选备注说明" },
-        },
-        required: ["title"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "record_student_observation",
-      description: "为指定学生记录一条真实的课堂学情观察或同伴互动记录。",
-      parameters: {
-        type: "object",
-        properties: {
-          student_name: { type: "string", description: "学生姓名" },
-          kind: { type: "string", enum: ["learning", "interaction"], description: "学情或互动" },
-          summary: { type: "string", description: "观察内容摘要" },
-          topic: { type: "string", description: "可选主题关键词" },
-        },
-        required: ["student_name", "summary"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "save_teaching_memory",
-      description: "保存一条长期教学记忆或班级偏好，供后续备课与对话参考。",
-      parameters: {
-        type: "object",
-        properties: {
-          category: { type: "string", description: "分类，如 teaching、class、preference" },
-          content: { type: "string", description: "记忆内容" },
-        },
-        required: ["content"],
-      },
-    },
-  },
-];
-
-async function executeCloudTool(
-  adminDb: AdminDb,
-  workspaceId: string,
-  actorId: string,
-  name: string,
-  argsRaw: string,
-): Promise<string> {
-  let args: Record<string, unknown> = {};
-  try {
-    args = JSON.parse(argsRaw || "{}") as Record<string, unknown>;
-  } catch {
-    return JSON.stringify({ ok: false, error: "参数 JSON 解析失败" });
-  }
-
-  if (name === "lookup_student") {
-    const q = String(args.query || "").trim();
-    if (!q) return JSON.stringify({ ok: false, error: "缺少查询关键词" });
-    const { data } = await adminDb
-      .from("student_profiles")
-      .select("student_id,name,class_name,profile,revision")
-      .eq("workspace_id", workspaceId)
-      .is("deleted_at", null)
-      .or(`name.ilike.%${q}%,class_name.ilike.%${q}%`)
-      .limit(8);
-    const list = Array.isArray(data) ? data : [];
-    const results = [];
-    for (const s of list) {
-      const { data: evs } = await adminDb
-        .from("student_events")
-        .select("kind,summary,topic,observed_on")
-        .eq("workspace_id", workspaceId)
-        .is("deleted_at", null)
-        .contains("student_ids", [s.student_id])
-        .order("observed_on", { ascending: false })
-        .limit(5);
-      results.push({
-        student_id: s.student_id,
-        name: s.name,
-        class_name: s.class_name,
-        profile: s.profile,
-        recent_events: evs || [],
-      });
-    }
-    return JSON.stringify({ ok: true, count: results.length, students: results });
-  }
-
-  if (name === "create_task") {
-    const title = text(args.title, 200);
-    if (!title) return JSON.stringify({ ok: false, error: "缺少任务标题" });
-    const dueDate = typeof args.due_date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(args.due_date.trim())
-      ? args.due_date.trim()
-      : null;
-    const note = text(args.note, 2000);
-    const taskId = `task-ai-${crypto.randomUUID().slice(0, 12)}`;
-    const { error } = await adminDb.from("tasks").insert({
-      workspace_id: workspaceId,
-      task_id: taskId,
-      title,
-      due_date: dueDate,
-      note,
-      stage: "todo",
-      status: "planned",
-      revision: 1,
-      task: { task_id: taskId, title, due_date: dueDate, note, stage: "todo", source: "cloud_ai" },
-      external_send: false,
-    });
-    if (error) return JSON.stringify({ ok: false, error: error.message });
-    return JSON.stringify({ ok: true, task_id: taskId, title, due_date: dueDate });
-  }
-
-  if (name === "record_student_observation") {
-    const studentName = text(args.student_name, 80);
-    const summary = text(args.summary, 2000);
-    const kind = args.kind === "interaction" ? "interaction" : "learning";
-    const topic = text(args.topic, 120);
-    if (!studentName || !summary) {
-      return JSON.stringify({ ok: false, error: "缺少学生姓名或观察内容" });
-    }
-    const { data: matches } = await adminDb
-      .from("student_profiles")
-      .select("student_id,name,class_name")
-      .eq("workspace_id", workspaceId)
-      .is("deleted_at", null)
-      .ilike("name", `%${studentName}%`)
-      .limit(3);
-    if (!matches || matches.length === 0) {
-      return JSON.stringify({ ok: false, error: `未找到名为「${studentName}」的学生档案` });
-    }
-    if (matches.length > 1) {
-      return JSON.stringify({
-        ok: false,
-        error: `匹配到多名学生（${matches.map((m) => `${m.name}(${m.class_name || ""})`).join("、")}），请指明具体姓名与班级`,
-      });
-    }
-    const target = matches[0];
-    const reqId = `cloud-ai-ev-${crypto.randomUUID().slice(0, 12)}`;
-    const { data, error } = await adminDb.rpc("create_student_event", {
-      target_workspace: workspaceId,
-      actor_id: actorId,
-      event_request: {
-        action: "create_event",
-        request_id: reqId,
-        student_ids: [target.student_id],
-        kind,
-        summary,
-        ...(topic ? { topic } : {}),
-        ...(target.class_name ? { class_name: target.class_name } : {}),
-      },
-    });
-    if (error) return JSON.stringify({ ok: false, error: error.message });
-    return JSON.stringify({ ok: true, student: target.name, record: data });
-  }
-
-  if (name === "save_teaching_memory") {
-    const content = text(args.content, 2000);
-    const category = text(args.category, 60) || "teaching";
-    if (!content) return JSON.stringify({ ok: false, error: "缺少记忆内容" });
-    const memoryId = `mem-ai-${crypto.randomUUID().slice(0, 12)}`;
-    const { error } = await adminDb.from("memories").insert({
-      workspace_id: workspaceId,
-      memory_id: memoryId,
-      category,
-      content,
-      state: "active",
-      revision: 1,
-      external_send: false,
-    });
-    if (error) return JSON.stringify({ ok: false, error: error.message });
-    return JSON.stringify({ ok: true, memory_id: memoryId, category, content });
-  }
-
-  return JSON.stringify({ ok: false, error: `未知工具: ${name}` });
 }
 
 async function isMessageCancelled(
@@ -494,8 +461,12 @@ async function runCloudTurn(params: {
   messageId: string;
   linkedTaskId: string | null;
   cfg: CloudLlmConfig;
+  thinkingLevel?: ThinkingLevel;
+  attachments?: ChatAttachmentInput[];
 }) {
   const { adminDb, workspaceId, actorId, sessionId, messageId, linkedTaskId, cfg } = params;
+  const effectiveThinking = params.thinkingLevel || cfg.thinkingLevel || "off";
+  const imageAttachments = (params.attachments || []).filter((a) => a.kind === "image" && a.data_url);
   const runnerId = `cloud-${cfg.provider}`;
 
   const flush = async (
@@ -536,6 +507,13 @@ async function runCloudTurn(params: {
   try {
     await flush("streaming", "");
 
+    const [allSkills, allMcpServers] = await Promise.all([
+      ensureBuiltinSkills(adminDb, workspaceId),
+      listWorkspaceMcpServers(adminDb, workspaceId),
+    ]);
+    const enabledSkills = allSkills.filter((s) => s.enabled);
+    const enabledMcpServers = allMcpServers.filter((m) => m.enabled);
+
     const [{ data: histRows }, systemPrompt] = await Promise.all([
       adminDb
         .from("chat_messages")
@@ -545,8 +523,23 @@ async function runCloudTurn(params: {
         .neq("message_id", messageId)
         .order("seq", { ascending: true })
         .limit(24),
-      buildWorkspaceSystemPrompt(adminDb, workspaceId, linkedTaskId, cfg.systemPromptExtra),
+      buildWorkspaceSystemPrompt(
+        adminDb,
+        workspaceId,
+        linkedTaskId,
+        cfg.systemPromptExtra,
+        enabledSkills,
+        enabledMcpServers,
+        cfg.toolPreset,
+        effectiveThinking,
+      ),
     ]);
+
+    const { openAiTools, mcpBindings } = buildCloudToolsForTurn({
+      toolPreset: cfg.toolPreset,
+      enabledSkills,
+      enabledMcpServers,
+    });
 
     const llmMessages: Array<Record<string, unknown>> = [
       { role: "system", content: systemPrompt },
@@ -557,29 +550,97 @@ async function runCloudTurn(params: {
       }
     }
 
+    // Attach multimodal images onto the latest user message when images were uploaded
+    let lastUserIdx = -1;
+    for (let i = llmMessages.length - 1; i >= 0; i -= 1) {
+      if (llmMessages[i].role === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    let multimodalActive = false;
+    const originalLastUserText = lastUserIdx >= 0 ? String(llmMessages[lastUserIdx].content || "") : "";
+    if (lastUserIdx >= 0 && imageAttachments.length > 0) {
+      multimodalActive = true;
+      llmMessages[lastUserIdx] = {
+        role: "user",
+        content: [
+          { type: "text", text: originalLastUserText },
+          ...imageAttachments.map((img) => ({
+            type: "image_url",
+            image_url: { url: img.data_url },
+          })),
+        ],
+      };
+    }
+
     const endpoint = `${cfg.baseUrl}/chat/completions`;
     let accumulated = "";
+    let reasoningParamEnabled = effectiveThinking !== "off";
 
-    // Up to 2 tool-calling rounds + final streamed answer
-    for (let round = 0; round < 3; round += 1) {
+    const buildThinkingBodyExtras = (): Record<string, unknown> => {
+      if (!reasoningParamEnabled || effectiveThinking === "off") return {};
+      const modelLower = cfg.modelId.toLowerCase();
+      const baseLower = cfg.baseUrl.toLowerCase();
+      if (cfg.provider === "deepseek" || baseLower.includes("deepseek.com")) {
+        if (modelLower.includes("reasoner")) return {};
+        if (effectiveThinking === "medium" || effectiveThinking === "high") {
+          return { thinking: { type: "enabled" } };
+        }
+        return {};
+      }
+      if (modelLower.startsWith("o1") || modelLower.startsWith("o3") || modelLower.startsWith("o4") || modelLower.includes("gpt-5") || baseLower.includes("openai.com")) {
+        return { reasoning_effort: effectiveThinking };
+      }
+      if (modelLower.includes("qwen") || baseLower.includes("dashscope")) {
+        return { enable_thinking: true };
+      }
+      if (modelLower.includes("glm") || baseLower.includes("bigmodel")) {
+        return { thinking: { type: "enabled" } };
+      }
+      return {};
+    };
+
+    // Full 6-round agentic tool loop (matches Desktop multi-step teaching workflow!)
+    for (let round = 0; round < 6; round += 1) {
       if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
 
-      const allowTools = round < 2;
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${cfg.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: cfg.modelId,
-          messages: llmMessages,
-          stream: true,
-          temperature: 0.4,
-          ...(allowTools ? { tools: CLOUD_TOOLS, tool_choice: "auto" } : {}),
-        }),
-        signal: AbortSignal.timeout(90_000),
-      });
+      const allowTools = round < 5 && openAiTools.length > 0;
+      const sendCompletion = async (withExtras: boolean) =>
+        fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: cfg.modelId,
+            messages: llmMessages,
+            stream: true,
+            temperature: effectiveThinking === "off" ? 0.4 : 0.6,
+            ...(withExtras ? buildThinkingBodyExtras() : {}),
+            ...(allowTools ? { tools: openAiTools, tool_choice: "auto" } : {}),
+          }),
+          signal: AbortSignal.timeout(95_000),
+        });
+
+      let response = await sendCompletion(true);
+      if (!response.ok && (response.status === 400 || response.status === 422)) {
+        // Automatic graceful fallback: strip reasoning extras or vision blocks if upstream model rejects them
+        if (reasoningParamEnabled && Object.keys(buildThinkingBodyExtras()).length > 0) {
+          reasoningParamEnabled = false;
+          response = await sendCompletion(false);
+        }
+        if (!response.ok && (response.status === 400 || response.status === 422) && multimodalActive && lastUserIdx >= 0) {
+          multimodalActive = false;
+          const imgNames = imageAttachments.map((a) => a.name).join("、");
+          llmMessages[lastUserIdx] = {
+            role: "user",
+            content: `${originalLastUserText}\n\n[系统提示：用户附带了图片（${imgNames}），但当前云端模型 ${cfg.modelId} 暂不支持原生图像输入。请礼貌告知老师，并建议在模型配置中切换支持识图的模型（如 GPT-4o / Gemini / GLM-4V / Qwen-VL）或切换到电脑桌面端处理。]`,
+          };
+          response = await sendCompletion(false);
+        }
+      }
 
       if (!response.ok || !response.body) {
         const errText = await response.text().catch(() => "");
@@ -590,8 +651,18 @@ async function runCloudTurn(params: {
       const decoder = new TextDecoder();
       let buffer = "";
       let roundContent = "";
+      let roundReasoning = "";
       let lastFlushAt = Date.now();
       const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+
+      const composeLiveOutput = () => {
+        if (!roundReasoning.trim()) return accumulated;
+        const compactThought = roundReasoning.trim().slice(0, 1800).replace(/\n/g, "\n> ");
+        if (!accumulated.trim()) {
+          return `> **深度思考中…**\n> ${compactThought}`;
+        }
+        return `> **思考摘要**\n> ${compactThought}\n\n${accumulated}`;
+      };
 
       while (true) {
         const { done, value } = await reader.read();
@@ -610,6 +681,7 @@ async function runCloudTurn(params: {
               choices?: Array<{
                 delta?: {
                   content?: string | null;
+                  reasoning_content?: string | null;
                   tool_calls?: Array<{
                     index?: number;
                     id?: string;
@@ -620,6 +692,17 @@ async function runCloudTurn(params: {
             };
             const delta = parsed.choices?.[0]?.delta;
             if (!delta) continue;
+            if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+              roundReasoning += delta.reasoning_content;
+              if (Date.now() - lastFlushAt >= 320) {
+                lastFlushAt = Date.now();
+                if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
+                  await reader.cancel().catch(() => {});
+                  return;
+                }
+                await flush("streaming", composeLiveOutput());
+              }
+            }
             if (typeof delta.content === "string" && delta.content.length > 0) {
               roundContent += delta.content;
               accumulated += delta.content;
@@ -629,7 +712,7 @@ async function runCloudTurn(params: {
                   await reader.cancel().catch(() => {});
                   return;
                 }
-                await flush("streaming", accumulated);
+                await flush("streaming", composeLiveOutput());
               }
             }
             if (Array.isArray(delta.tool_calls)) {
@@ -654,10 +737,12 @@ async function runCloudTurn(params: {
 
       const requestedTools = Array.from(toolCallsByIndex.values()).filter((t) => t.name);
       if (requestedTools.length === 0) {
+        if (roundReasoning.trim() && accumulated.trim()) {
+          accumulated = composeLiveOutput();
+        }
         break;
       }
 
-      // Append assistant tool_calls turn and execute each tool against EduPi Postgres
       llmMessages.push({
         role: "assistant",
         content: roundContent || null,
@@ -670,13 +755,17 @@ async function runCloudTurn(params: {
 
       for (const tool of requestedTools) {
         await flush("streaming", accumulated, { toolName: tool.name, toolStatus: "running" });
-        const resultStr = await executeCloudTool(
+        const resultStr = await executeHarnessTool({
           adminDb,
           workspaceId,
           actorId,
-          tool.name,
-          tool.arguments,
-        );
+          sessionId,
+          linkedTaskId,
+          enabledSkills,
+          mcpBindings,
+          name: tool.name,
+          argsRaw: tool.arguments,
+        });
         llmMessages.push({
           role: "tool",
           tool_call_id: tool.id,
@@ -701,11 +790,42 @@ async function handleGet(request: Request): Promise<Response> {
   const sessionId = text(params.get("session_id"), 160);
   const taskId = text(params.get("task_id"), 160);
 
+  if (mode === "harness") {
+    const [skills, mcpServers, runtime, aiRow] = await Promise.all([
+      ensureBuiltinSkills(context.adminDb, context.workspaceId),
+      listWorkspaceMcpServers(context.adminDb, context.workspaceId),
+      getRuntimeSummary(context.adminDb, context.workspaceId),
+      context.adminDb
+        .from("workspace_ai_settings")
+        .select("tool_preset,thinking_level,execution_target")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+    ]);
+    const toolPreset =
+      aiRow.data?.tool_preset === "teaching_only" || aiRow.data?.tool_preset === "none"
+        ? aiRow.data.tool_preset
+        : "full";
+    return json({
+      ok: true,
+      harness: {
+        tool_preset: toolPreset,
+        thinking_level: normalizeThinkingLevel(aiRow.data?.thinking_level),
+        execution_target: normalizeExecutionTarget(aiRow.data?.execution_target),
+        builtin_tools: CLOUD_TOOL_CATALOG,
+        desktop_only_tools: DESKTOP_ONLY_TOOLS,
+        skills,
+        mcp_servers: mcpServers.map(sanitizeMcpServerForClient),
+        runtime,
+      },
+      external_send: false,
+    });
+  }
+
   if (mode === "ai_config") {
     const serverDefault = getServerDefaultLlm();
     const { data } = await context.adminDb
       .from("workspace_ai_settings")
-      .select("provider,base_url,model_id,api_key,system_prompt_extra,updated_at")
+      .select("provider,base_url,model_id,api_key,system_prompt_extra,tool_preset,thinking_level,execution_target,updated_at")
       .eq("workspace_id", context.workspaceId)
       .maybeSingle();
     const active = await resolveCloudLlmConfig(context.adminDb, context.workspaceId);
@@ -715,6 +835,9 @@ async function handleGet(request: Request): Promise<Response> {
         provider: data?.provider || serverDefault?.provider || "deepseek",
         base_url: data?.base_url || serverDefault?.baseUrl || "https://api.deepseek.com",
         model_id: data?.model_id || serverDefault?.modelId || "deepseek-flash",
+        tool_preset: data?.tool_preset || "full",
+        thinking_level: normalizeThinkingLevel(data?.thinking_level),
+        execution_target: normalizeExecutionTarget(data?.execution_target),
         has_custom_key: Boolean(data?.api_key && String(data.api_key).trim()),
         key_masked: maskKey(data?.api_key ? String(data.api_key) : null),
         system_prompt_extra: data?.system_prompt_extra || "",
@@ -735,11 +858,7 @@ async function handleGet(request: Request): Promise<Response> {
       .order("created_at", { ascending: false })
       .limit(50);
     if (error) throw new ApiError(503, "reminder_unavailable", "提醒列表读取失败");
-    return json({
-      ok: true,
-      reminders: data || [],
-      external_send: false,
-    });
+    return json({ ok: true, reminders: data || [], external_send: false });
   }
 
   if (mode === "artifacts") {
@@ -755,11 +874,7 @@ async function handleGet(request: Request): Promise<Response> {
     }
     const { data, error } = await query;
     if (error) throw new ApiError(503, "artifacts_unavailable", "教学产物读取失败");
-    return json({
-      ok: true,
-      artifacts: data || [],
-      external_send: false,
-    });
+    return json({ ok: true, artifacts: data || [], external_send: false });
   }
 
   const runtime = await getRuntimeSummary(context.adminDb, context.workspaceId);
@@ -781,13 +896,7 @@ async function handleGet(request: Request): Promise<Response> {
       .order("seq", { ascending: true })
       .limit(200);
     if (mErr) throw new ApiError(503, "chat_unavailable", "消息读取失败");
-    return json({
-      ok: true,
-      session: session || null,
-      messages: messages || [],
-      runtime,
-      external_send: false,
-    });
+    return json({ ok: true, session: session || null, messages: messages || [], runtime, external_send: false });
   }
 
   if (taskId) {
@@ -809,13 +918,7 @@ async function handleGet(request: Request): Promise<Response> {
         .limit(200);
       messages = msgs || [];
     }
-    return json({
-      ok: true,
-      session: session || null,
-      messages,
-      runtime,
-      external_send: false,
-    });
+    return json({ ok: true, session: session || null, messages, runtime, external_send: false });
   }
 
   const { data: sessions, error } = await context.adminDb
@@ -826,88 +929,407 @@ async function handleGet(request: Request): Promise<Response> {
     .order("updated_at", { ascending: false })
     .limit(60);
   if (error) throw new ApiError(503, "chat_unavailable", "对话列表读取失败");
-  return json({
-    ok: true,
-    sessions: sessions || [],
-    runtime,
-    external_send: false,
-  });
+  return json({ ok: true, sessions: sessions || [], runtime, external_send: false });
 }
 
 async function handlePost(request: Request): Promise<Response> {
-  const body = await readJson(request, 512 * 1024);
+  const body = await readJson(request, 6 * 1024 * 1024);
   const context = await requireWorkspaceAdmin(request);
   const action = text(body.action, 48);
   const reqId = requestId(request, body);
 
   if (action === "send_message") {
-    const content = text(body.content, 16_000);
-    if (!content) throw new ApiError(400, "invalid_request", "消息内容不能为空");
+    const rawContent = longText(body.content, 16_000)?.trim() || "";
+    const attachments = sanitizeAttachments(body.attachments);
+    if (!rawContent && attachments.length === 0) {
+      throw new ApiError(400, "invalid_request", "消息内容或附件不能为空");
+    }
     const sessionId = body.session_id ? text(body.session_id, 160) : null;
     const linkedTaskId = body.linked_task_id ? text(body.linked_task_id, 160) : null;
     const title = body.title ? text(body.title, 120) : null;
+    const steerMessageId = body.steer_message_id ? text(body.steer_message_id, 160) : null;
+
+    // If steering/interrupting an in-flight turn, cancel it atomically first
+    if (steerMessageId) {
+      await context.adminDb
+        .from("chat_messages")
+        .update({ status: "cancelled", updated_at: new Date().toISOString() })
+        .eq("workspace_id", context.workspaceId)
+        .eq("message_id", steerMessageId)
+        .in("status", ["queued", "streaming"]);
+    }
+
+    // Build persisted user content including attachment summary & extracted text snippets
+    const contentParts: string[] = [];
+    if (rawContent) {
+      contentParts.push(rawContent);
+    } else {
+      contentParts.push(`请查看并分析我上传的 ${attachments.length} 份附件。`);
+    }
+    if (attachments.length > 0) {
+      const badges = attachments.map((a) =>
+        `${a.kind === "image" ? "🖼" : "📄"} ${a.name}`,
+      );
+      contentParts.push(`\n📎 附件：${badges.join(" · ")}`);
+      for (const att of attachments) {
+        if (att.text_content) {
+          contentParts.push(`\n--- 附件内容：${att.name} ---\n${att.text_content.slice(0, 8_000)}`);
+        }
+      }
+    }
+    const persistedContent = contentParts.join("\n").slice(0, 15_800);
 
     const { data, error } = await context.adminDb.rpc("enqueue_mobile_chat_turn", {
       target_workspace: context.workspaceId,
       actor_id: context.user.id,
       p_session_id: sessionId,
-      p_content: content,
+      p_content: persistedContent,
       p_request_id: reqId,
       p_linked_task_id: linkedTaskId,
       p_title: title,
     });
-    if (error) {
-      throw new ApiError(503, "chat_unavailable", "发送消息失败，请稍后重试");
-    }
+    if (error) throw new ApiError(503, "chat_unavailable", "发送消息失败，请稍后重试");
 
     const payload = (data && typeof data === "object" ? data : { ok: true }) as Record<string, unknown>;
-    const runtime = await getRuntimeSummary(context.adminDb, context.workspaceId);
+    const [runtime, cloudCfg] = await Promise.all([
+      getRuntimeSummary(context.adminDb, context.workspaceId),
+      resolveCloudLlmConfig(context.adminDb, context.workspaceId),
+    ]);
 
-    // Desktop-Online Priority: if Desktop is offline, execute immediately in Cloud AI!
+    const requestedTarget = body.execution_target ? normalizeExecutionTarget(body.execution_target) : (cloudCfg?.executionTarget || "auto");
+    const requestedThinking = body.thinking_level ? normalizeThinkingLevel(body.thinking_level) : (cloudCfg?.thinkingLevel || "off");
+
+    const shouldRunInCloud =
+      requestedTarget === "cloud" ||
+      (requestedTarget === "auto" && !runtime.desktop_online);
+
     const assistantMsg = payload.assistant_message as { message_id?: string; session_id?: string; status?: string } | undefined;
     const sessionObj = payload.session as { session_id?: string; linked_task_id?: string | null } | undefined;
-    if (!runtime.desktop_online && assistantMsg?.message_id && assistantMsg.status === "queued") {
-      const cloudCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId);
-      if (cloudCfg) {
-        const targetSessionId = assistantMsg.session_id || sessionObj?.session_id || sessionId || "";
-        // Mark streaming immediately before returning so client sees live cloud runner state
-        await context.adminDb
-          .from("chat_messages")
-          .update({
-            status: "streaming",
-            runner_kind: "cloud",
-            runner_id: `cloud-${cloudCfg.provider}`,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("workspace_id", context.workspaceId)
-          .eq("message_id", assistantMsg.message_id)
-          .eq("status", "queued");
-
-        payload.assistant_message = {
-          ...assistantMsg,
+    if (shouldRunInCloud && cloudCfg && assistantMsg?.message_id && assistantMsg.status === "queued") {
+      const targetSessionId = assistantMsg.session_id || sessionObj?.session_id || sessionId || "";
+      await context.adminDb
+        .from("chat_messages")
+        .update({
           status: "streaming",
           runner_kind: "cloud",
-        };
+          runner_id: `cloud-${cloudCfg.provider}`,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("message_id", assistantMsg.message_id)
+        .eq("status", "queued");
 
-        scheduleBackground(
-          runCloudTurn({
-            adminDb: context.adminDb,
-            workspaceId: context.workspaceId,
-            actorId: context.user.id,
-            sessionId: targetSessionId,
-            messageId: assistantMsg.message_id,
-            linkedTaskId: sessionObj?.linked_task_id ?? linkedTaskId,
-            cfg: cloudCfg,
-          }),
-        );
+      payload.assistant_message = {
+        ...assistantMsg,
+        status: "streaming",
+        runner_kind: "cloud",
+      };
+
+      scheduleBackground(
+        runCloudTurn({
+          adminDb: context.adminDb,
+          workspaceId: context.workspaceId,
+          actorId: context.user.id,
+          sessionId: targetSessionId,
+          messageId: assistantMsg.message_id,
+          linkedTaskId: sessionObj?.linked_task_id ?? linkedTaskId,
+          cfg: cloudCfg,
+          thinkingLevel: requestedThinking,
+          attachments,
+        }),
+      );
+    }
+
+    return json({ ...payload, runtime, external_send: false });
+  }
+
+  if (action === "set_thinking_level") {
+    const level =
+      body.thinking_level === "off" ||
+      body.thinking_level === "low" ||
+      body.thinking_level === "medium" ||
+      body.thinking_level === "high"
+        ? body.thinking_level
+        : null;
+    if (!level) throw new ApiError(400, "invalid_request", "thinking_level 参数无效");
+    const { error } = await context.adminDb.from("workspace_ai_settings").upsert(
+      {
+        workspace_id: context.workspaceId,
+        thinking_level: level,
+        updated_by: context.user.id,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "workspace_id" },
+    );
+    if (error) throw new ApiError(503, "harness_unavailable", "思考深度保存失败");
+    return json({ ok: true, thinking_level: level, external_send: false });
+  }
+
+  if (action === "set_execution_target") {
+    const target =
+      body.execution_target === "auto" ||
+      body.execution_target === "cloud" ||
+      body.execution_target === "desktop"
+        ? body.execution_target
+        : null;
+    if (!target) throw new ApiError(400, "invalid_request", "execution_target 参数无效");
+    const { error } = await context.adminDb.from("workspace_ai_settings").upsert(
+      {
+        workspace_id: context.workspaceId,
+        execution_target: target,
+        updated_by: context.user.id,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "workspace_id" },
+    );
+    if (error) throw new ApiError(503, "harness_unavailable", "运行空间保存失败");
+    const runtime = await getRuntimeSummary(context.adminDb, context.workspaceId);
+    return json({ ok: true, execution_target: target, runtime, external_send: false });
+  }
+
+  if (action === "set_tool_preset") {
+    const preset =
+      body.tool_preset === "full" || body.tool_preset === "teaching_only" || body.tool_preset === "none"
+        ? body.tool_preset
+        : null;
+    if (!preset) throw new ApiError(400, "invalid_request", "tool_preset 参数无效");
+    const { error } = await context.adminDb.from("workspace_ai_settings").upsert(
+      {
+        workspace_id: context.workspaceId,
+        tool_preset: preset,
+        updated_by: context.user.id,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "workspace_id" },
+    );
+    if (error) throw new ApiError(503, "harness_unavailable", "工具预设保存失败");
+    return json({ ok: true, tool_preset: preset, external_send: false });
+  }
+
+  if (action === "upsert_skill") {
+    const name = text(body.name, 100);
+    const description = text(body.description, 400) || "";
+    const content = longText(body.content, 24_000)?.trim() || "";
+    if (!name || !content) throw new ApiError(400, "invalid_request", "技能名称与规范正文不能为空");
+    const skillId = text(body.skill_id, 120) || `skill-${crypto.randomUUID().slice(0, 12)}`;
+    const source = body.source === "desktop_sync" || body.source === "builtin" ? body.source : "custom";
+    const enabled = body.enabled !== false;
+    const { data, error } = await context.adminDb
+      .from("workspace_skills")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          skill_id: skillId,
+          name,
+          description,
+          content,
+          source,
+          enabled,
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,skill_id" },
+      )
+      .select("skill_id,name,description,content,source,enabled,updated_at")
+      .maybeSingle();
+    if (error) throw new ApiError(503, "skill_unavailable", "技能保存失败");
+    return json({ ok: true, skill: data, external_send: false });
+  }
+
+  if (action === "toggle_skill") {
+    const skillId = text(body.skill_id, 120);
+    if (!skillId) throw new ApiError(400, "invalid_request", "缺少 skill_id");
+    const enabled = body.enabled === true;
+    const { error } = await context.adminDb
+      .from("workspace_skills")
+      .update({ enabled, updated_at: new Date().toISOString() })
+      .eq("workspace_id", context.workspaceId)
+      .eq("skill_id", skillId);
+    if (error) throw new ApiError(503, "skill_unavailable", "切换技能状态失败");
+    return json({ ok: true, skill_id: skillId, enabled, external_send: false });
+  }
+
+  if (action === "delete_skill") {
+    const skillId = text(body.skill_id, 120);
+    if (!skillId) throw new ApiError(400, "invalid_request", "缺少 skill_id");
+    const { error } = await context.adminDb
+      .from("workspace_skills")
+      .delete()
+      .eq("workspace_id", context.workspaceId)
+      .eq("skill_id", skillId);
+    if (error) throw new ApiError(503, "skill_unavailable", "删除技能失败");
+    return json({ ok: true, skill_id: skillId, deleted: true, external_send: false });
+  }
+
+  if (action === "sync_desktop_skills") {
+    const skills = Array.isArray(body.skills) ? body.skills.slice(0, 40) : [];
+    let synced = 0;
+    for (const item of skills) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const skillId = text(obj.skill_id, 120);
+      const name = text(obj.name, 100);
+      const description = text(obj.description, 400) || "";
+      const content = longText(obj.content, 24_000)?.trim() || "";
+      if (!skillId || !name || !content) continue;
+      const { error } = await context.adminDb.from("workspace_skills").upsert(
+        {
+          workspace_id: context.workspaceId,
+          skill_id: skillId,
+          name,
+          description,
+          content,
+          source: "desktop_sync",
+          enabled: true,
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,skill_id" },
+      );
+      if (!error) synced += 1;
+    }
+    return json({ ok: true, synced, external_send: false });
+  }
+
+  if (action === "upsert_mcp_server") {
+    const name = text(body.name, 80);
+    const transport = body.transport === "stdio_desktop_only" ? "stdio_desktop_only" : "http";
+    const rawUrl = typeof body.url === "string" && body.url.trim() ? body.url.trim() : null;
+    if (!name) throw new ApiError(400, "invalid_request", "MCP 服务名称不能为空");
+    let validatedUrl: string | null = null;
+    if (transport === "http") {
+      if (!rawUrl) throw new ApiError(400, "invalid_request", "远程 HTTP MCP 必须提供 HTTPS URL");
+      try {
+        validatedUrl = validateRemoteMcpUrl(rawUrl);
+      } catch (err) {
+        throw new ApiError(400, "invalid_mcp_url", err instanceof Error ? err.message : "URL 无效");
+      }
+    }
+    const serverId = text(body.server_id, 120) || `mcp-${crypto.randomUUID().slice(0, 12)}`;
+    const source = body.source === "preset" || body.source === "desktop_sync" ? body.source : "custom";
+
+    const { data: existing } = await context.adminDb
+      .from("workspace_mcp_servers")
+      .select("headers_json,cached_tools")
+      .eq("workspace_id", context.workspaceId)
+      .eq("server_id", serverId)
+      .maybeSingle();
+
+    let headersJson: Record<string, string> =
+      existing?.headers_json && typeof existing.headers_json === "object"
+        ? (existing.headers_json as Record<string, string>)
+        : {};
+    if (body.bearer_token && typeof body.bearer_token === "string" && body.bearer_token.trim()) {
+      headersJson = { ...headersJson, Authorization: `Bearer ${body.bearer_token.trim()}` };
+    } else if (body.clear_headers === true) {
+      headersJson = {};
+    }
+
+    let discoveredTools = Array.isArray(existing?.cached_tools) ? existing.cached_tools : [];
+    let lastError: string | null = null;
+    let lastSyncedAt: string | null = null;
+
+    if (transport === "http" && validatedUrl && body.discover !== false) {
+      try {
+        discoveredTools = await discoverRemoteMcpTools(validatedUrl, headersJson);
+        lastSyncedAt = new Date().toISOString();
+      } catch (err) {
+        lastError = err instanceof Error ? err.message.slice(0, 300) : "MCP 工具探测失败";
       }
     }
 
+    const { data, error } = await context.adminDb
+      .from("workspace_mcp_servers")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          server_id: serverId,
+          name,
+          transport,
+          url: validatedUrl,
+          headers_json: headersJson,
+          enabled: body.enabled !== false,
+          cached_tools: discoveredTools,
+          last_error: lastError,
+          last_synced_at: lastSyncedAt,
+          source,
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,server_id" },
+      )
+      .select("server_id,name,transport,url,headers_json,enabled,cached_tools,last_error,last_synced_at,source")
+      .maybeSingle();
+    if (error || !data) throw new ApiError(503, "mcp_unavailable", "保存 MCP 服务失败");
     return json({
-      ...payload,
-      runtime,
+      ok: true,
+      server: sanitizeMcpServerForClient(data as WorkspaceMcpServerRow),
       external_send: false,
     });
+  }
+
+  if (action === "discover_mcp_tools") {
+    const serverId = text(body.server_id, 120);
+    if (!serverId) throw new ApiError(400, "invalid_request", "缺少 server_id");
+    const { data: srv } = await context.adminDb
+      .from("workspace_mcp_servers")
+      .select("server_id,name,transport,url,headers_json,enabled,cached_tools,last_error,last_synced_at,source")
+      .eq("workspace_id", context.workspaceId)
+      .eq("server_id", serverId)
+      .maybeSingle();
+    if (!srv || srv.transport !== "http" || !srv.url) {
+      throw new ApiError(400, "invalid_request", "该服务不支持云端远程探测（仅 HTTP MCP 支持）");
+    }
+    try {
+      const tools = await discoverRemoteMcpTools(srv.url, srv.headers_json || {});
+      const nowIso = new Date().toISOString();
+      const { data: updated } = await context.adminDb
+        .from("workspace_mcp_servers")
+        .update({ cached_tools: tools, last_error: null, last_synced_at: nowIso, updated_at: nowIso })
+        .eq("workspace_id", context.workspaceId)
+        .eq("server_id", serverId)
+        .select("server_id,name,transport,url,headers_json,enabled,cached_tools,last_error,last_synced_at,source")
+        .maybeSingle();
+      return json({
+        ok: true,
+        tool_count: tools.length,
+        server: updated ? sanitizeMcpServerForClient(updated as WorkspaceMcpServerRow) : null,
+        external_send: false,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.slice(0, 300) : "探测失败";
+      await context.adminDb
+        .from("workspace_mcp_servers")
+        .update({ last_error: msg, updated_at: new Date().toISOString() })
+        .eq("workspace_id", context.workspaceId)
+        .eq("server_id", serverId);
+      throw new ApiError(502, "mcp_discover_failed", msg);
+    }
+  }
+
+  if (action === "toggle_mcp_server") {
+    const serverId = text(body.server_id, 120);
+    if (!serverId) throw new ApiError(400, "invalid_request", "缺少 server_id");
+    const enabled = body.enabled === true;
+    const { error } = await context.adminDb
+      .from("workspace_mcp_servers")
+      .update({ enabled, updated_at: new Date().toISOString() })
+      .eq("workspace_id", context.workspaceId)
+      .eq("server_id", serverId);
+    if (error) throw new ApiError(503, "mcp_unavailable", "切换 MCP 状态失败");
+    return json({ ok: true, server_id: serverId, enabled, external_send: false });
+  }
+
+  if (action === "delete_mcp_server") {
+    const serverId = text(body.server_id, 120);
+    if (!serverId) throw new ApiError(400, "invalid_request", "缺少 server_id");
+    const { error } = await context.adminDb
+      .from("workspace_mcp_servers")
+      .delete()
+      .eq("workspace_id", context.workspaceId)
+      .eq("server_id", serverId);
+    if (error) throw new ApiError(503, "mcp_unavailable", "删除 MCP 服务失败");
+    return json({ ok: true, server_id: serverId, deleted: true, external_send: false });
   }
 
   if (action === "retry_turn") {
@@ -966,7 +1388,7 @@ async function handlePost(request: Request): Promise<Response> {
 
     const { data: existing } = await context.adminDb
       .from("workspace_ai_settings")
-      .select("api_key")
+      .select("api_key,tool_preset,thinking_level,execution_target")
       .eq("workspace_id", context.workspaceId)
       .maybeSingle();
 
@@ -981,6 +1403,9 @@ async function handlePost(request: Request): Promise<Response> {
           model_id: modelId,
           api_key: finalKey,
           system_prompt_extra: systemPromptExtra,
+          tool_preset: existing?.tool_preset || "full",
+          thinking_level: normalizeThinkingLevel(existing?.thinking_level),
+          execution_target: normalizeExecutionTarget(existing?.execution_target),
           updated_by: context.user.id,
           updated_at: new Date().toISOString(),
         },
@@ -1151,9 +1576,7 @@ async function handlePost(request: Request): Promise<Response> {
     const payload = body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
       ? body.payload
       : null;
-    if (!inputId || !inputKind || !payload) {
-      throw new ApiError(400, "invalid_request", "日程修改参数无效");
-    }
+    if (!inputId || !inputKind || !payload) throw new ApiError(400, "invalid_request", "日程修改参数无效");
     const { data, error } = await context.adminDb.rpc("update_education_input_item", {
       target_workspace: context.workspaceId,
       actor_id: context.user.id,
@@ -1259,15 +1682,24 @@ async function handlePost(request: Request): Promise<Response> {
     const kind = body.kind === "desktop" || body.kind === "cloud" ? body.kind : null;
     if (!runtimeId || !kind) throw new ApiError(400, "invalid_request", "runtime 参数无效");
 
-    const { data, error } = await context.adminDb.rpc("claim_mobile_chat_turn", {
-      target_workspace: context.workspaceId,
-      actor_id: context.user.id,
-      p_runtime_id: runtimeId,
-      p_runner_kind: kind,
-    });
+    const [{ data, error }, settingsRow] = await Promise.all([
+      context.adminDb.rpc("claim_mobile_chat_turn", {
+        target_workspace: context.workspaceId,
+        actor_id: context.user.id,
+        p_runtime_id: runtimeId,
+        p_runner_kind: kind,
+      }),
+      context.adminDb
+        .from("workspace_ai_settings")
+        .select("thinking_level,tool_preset")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+    ]);
     if (error) throw new ApiError(503, "chat_unavailable", "任务认领失败");
     return json({
       ...(data && typeof data === "object" ? data as Record<string, unknown> : { ok: true }),
+      thinking_level: normalizeThinkingLevel(settingsRow.data?.thinking_level),
+      tool_preset: settingsRow.data?.tool_preset || "full",
       external_send: false,
     });
   }
@@ -1369,12 +1801,7 @@ async function handlePost(request: Request): Promise<Response> {
       .select("*")
       .maybeSingle();
     if (error) throw new ApiError(503, "reminder_unavailable", "提醒创建失败");
-    return json({
-      ok: true,
-      deduplicated: !data,
-      reminder: data || null,
-      external_send: false,
-    });
+    return json({ ok: true, deduplicated: !data, reminder: data || null, external_send: false });
   }
 
   throw new ApiError(400, "invalid_request", "不支持的对话操作");

@@ -1,9 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
+import * as DocumentPicker from 'expo-document-picker';
+import { Image } from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -24,11 +26,17 @@ import {
   renameChatSession,
   retryMobileChatTurn,
   sendMobileChatMessage,
+  setExecutionTarget,
+  setThinkingLevel,
+  type ChatAttachmentPayload,
   type ChatRuntimeSummary,
+  type ExecutionTarget,
   type MobileChatMessage,
   type MobileChatSession,
+  type ThinkingLevel,
 } from '@/api';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
+import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
@@ -50,6 +58,7 @@ import {
   triggerLightHaptic,
   triggerSelectionHaptic,
   triggerSuccessHaptic,
+  useKeyboardOverlap,
   useToast,
 } from '@/ui';
 import { getDraftSync, loadDraft, saveDraft } from '@/utils/chatDrafts';
@@ -61,11 +70,76 @@ const STARTER_PROMPTS = [
 ];
 
 const TOOL_LABELS: Record<string, string> = {
+  read_skill: '加载教学 Skill',
   lookup_student: '查询学生档案',
+  edupi_student_records: '读写学生图谱记录',
+  edupi_update_student_profile: '更新学生档案',
+  edupi_create_task: '新建教学任务',
+  edupi_update_task: '更新任务状态',
+  edupi_calendar: '管理课表与校历',
+  edupi_memory_write: '写入教学记忆',
+  edupi_memory_forget: '归档教学记忆',
+  edupi_facts: '捕获教学事实',
+  edupi_preparation_artifact: '保存教学产物',
+  edupi_classroom: '读写班级方案',
+  edupi_materials: '检索材料库',
+  edupi_reminders: '安排主动提醒',
+  // Legacy fallback names
   create_task: '新建教学任务',
   record_student_observation: '写入学情观察',
   save_teaching_memory: '保存教学记忆',
 };
+
+const THINKING_CYCLE: readonly ThinkingLevel[] = ['off', 'low', 'medium', 'high'];
+const THINKING_LABEL: Record<ThinkingLevel, string> = {
+  off: '思考: 关',
+  low: '思考: 低',
+  medium: '思考: 中',
+  high: '思考: 高',
+};
+
+const TARGET_LABEL: Record<ExecutionTarget, string> = {
+  auto: '自动',
+  cloud: '云端空间',
+  desktop: '电脑端',
+};
+
+interface LocalAttachment extends ChatAttachmentPayload {
+  id: string;
+  previewUri?: string;
+}
+
+interface QueuedTurn {
+  id: string;
+  content: string;
+  attachments: LocalAttachment[];
+}
+
+function formatToolLabel(rawName: string | null): string | null {
+  if (!rawName) return null;
+  if (TOOL_LABELS[rawName]) return TOOL_LABELS[rawName];
+  if (rawName.startsWith('mcp__')) {
+    const parts = rawName.slice(5).split('__');
+    return `MCP · ${parts.join('/')}`;
+  }
+  return rawName;
+}
+
+let localIdCounter = 0;
+function nextLocalId(prefix: string): string {
+  localIdCounter += 1;
+  return `${prefix}-${Date.now()}-${localIdCounter}`;
+}
+
+function isReadableTextFile(name: string, mime?: string | null): boolean {
+  const m = (mime || '').toLowerCase();
+  if (m.startsWith('text/') || m.includes('json') || m.includes('xml') || m.includes('csv')) {
+    return true;
+  }
+  return /\.(txt|md|markdown|csv|tsv|json|yaml|yml|xml|html|htm|css|js|ts|tsx|jsx|py|tex|sql|log)$/iu.test(
+    name,
+  );
+}
 
 export default function ChatModalScreen() {
   const { colors, radii, spacing, typography } = useTheme();
@@ -100,16 +174,25 @@ export default function ChatModalScreen() {
   const [runtime, setRuntime] = useState<ChatRuntimeSummary>({
     desktop_online: false,
     cloud_online: false,
+    execution_target: 'auto',
+    thinking_level: 'off',
     active_runner_kind: null,
     active_runner_label: null,
   });
+  const [thinkingLevel, setThinkingLevelState] = useState<ThinkingLevel>('off');
+  const [executionTarget, setExecutionTargetState] = useState<ExecutionTarget>('auto');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [syncingHistory, setSyncingHistory] = useState(false);
   const [modelConfigOpen, setModelConfigOpen] = useState(false);
+  const [harnessOpen, setHarnessOpen] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [renamingSession, setRenamingSession] = useState<MobileChatSession | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
+  const [queuedTurns, setQueuedTurns] = useState<QueuedTurn[]>([]);
 
   const draftScopeKey = useMemo(() => {
     if (linkedTaskId) return `task:${workspaceId || 'ws'}:${linkedTaskId}`;
@@ -118,8 +201,21 @@ export default function ChatModalScreen() {
   }, [activeSessionId, linkedTaskId, workspaceId]);
 
   const [draft, setDraftState] = useState(() => initialPrompt || getDraftSync(draftScopeKey));
+  const rootRef = useRef<React.ComponentRef<typeof View>>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const prevPendingRef = useRef(false);
+  const drainingQueueRef = useRef(false);
+  const keyboardOverlap = useKeyboardOverlap(rootRef);
+
+  const syncRuntimeControls = useCallback((nextRuntime: ChatRuntimeSummary) => {
+    setRuntime(nextRuntime);
+    if (nextRuntime.thinking_level) {
+      setThinkingLevelState(nextRuntime.thinking_level);
+    }
+    if (nextRuntime.execution_target) {
+      setExecutionTargetState(nextRuntime.execution_target);
+    }
+  }, []);
 
   const setDraft = useCallback(
     (next: string) => {
@@ -144,19 +240,27 @@ export default function ChatModalScreen() {
     };
   }, [draftScopeKey, initialPrompt]);
 
+  // Smoothly scroll conversation into view whenever the software keyboard rises
+  useEffect(() => {
+    if (keyboardOverlap > 0 && messages.length > 0) {
+      const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 90);
+      return () => clearTimeout(timer);
+    }
+  }, [keyboardOverlap, messages.length]);
+
   const refreshSessions = useCallback(async () => {
     if (!workspaceId) return;
     setSyncingHistory(true);
     try {
       const res = await fetchChatSessions(workspaceId);
       setSessions(res.sessions);
-      setRuntime(res.runtime);
+      syncRuntimeControls(res.runtime);
     } catch {
       // ignore transient error
     } finally {
       setSyncingHistory(false);
     }
-  }, [workspaceId]);
+  }, [syncRuntimeControls, workspaceId]);
 
   useEffect(() => {
     let active = true;
@@ -169,7 +273,7 @@ export default function ChatModalScreen() {
         if (linkedTaskId) {
           const res = await fetchChatMessages(workspaceId, { taskId: linkedTaskId });
           if (!active) return;
-          setRuntime(res.runtime);
+          syncRuntimeControls(res.runtime);
           if (res.session) {
             setActiveSessionId(res.session.session_id);
             setMessages(res.messages);
@@ -179,13 +283,13 @@ export default function ChatModalScreen() {
         } else if (activeSessionId) {
           const res = await fetchChatMessages(workspaceId, { sessionId: activeSessionId });
           if (!active) return;
-          setRuntime(res.runtime);
+          syncRuntimeControls(res.runtime);
           setMessages(res.messages);
         } else {
           const res = await fetchChatSessions(workspaceId);
           if (!active) return;
           setSessions(res.sessions);
-          setRuntime(res.runtime);
+          syncRuntimeControls(res.runtime);
           setMessages([]);
         }
       } catch (err) {
@@ -199,24 +303,17 @@ export default function ChatModalScreen() {
     return () => {
       active = false;
     };
-  }, [activeSessionId, linkedTaskId, showToast, workspaceId]);
+  }, [activeSessionId, linkedTaskId, showToast, syncRuntimeControls, workspaceId]);
 
-  const hasPendingTurn = useMemo(
+  const activePendingMessage = useMemo(
     () =>
-      messages.some(
-        (m) => m.role === 'assistant' && (m.status === 'queued' || m.status === 'streaming'),
-      ),
+      [...messages]
+        .reverse()
+        .find((m) => m.role === 'assistant' && (m.status === 'queued' || m.status === 'streaming')) ??
+      null,
     [messages],
   );
-
-  // When a pending turn finishes, refresh dashboard/memories in case AI executed workspace tools
-  useEffect(() => {
-    if (prevPendingRef.current && !hasPendingTurn && workspaceId) {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.memories(workspaceId) });
-    }
-    prevPendingRef.current = hasPendingTurn;
-  }, [hasPendingTurn, queryClient, workspaceId]);
+  const hasPendingTurn = Boolean(activePendingMessage);
 
   // Supabase Realtime subscription + resilient polling fallback while a turn is active
   useEffect(() => {
@@ -272,39 +369,277 @@ export default function ChatModalScreen() {
     }
   }, [messages.length]);
 
-  const handleSend = async (overrideText?: string) => {
+  const dispatchTurn = useCallback(
+    async (opts: {
+      content: string;
+      attachments?: LocalAttachment[];
+      steerMessageId?: string | null;
+      clearComposer?: boolean;
+    }) => {
+      const content = opts.content.trim();
+      const atts = opts.attachments ?? [];
+      if ((!content && atts.length === 0) || !workspaceId) return;
+
+      if (executionTarget === 'cloud' && !runtime.cloud_online) {
+        showToast('云端空间尚未配置模型 API，请先配置', 'warning');
+        setModelConfigOpen(true);
+        return;
+      }
+      if (executionTarget === 'auto' && !runtime.desktop_online && !runtime.cloud_online) {
+        showToast('请先配置云端 AI 模型，或开启桌面端', 'warning');
+        setModelConfigOpen(true);
+        return;
+      }
+
+      setSending(true);
+      triggerLightHaptic();
+      try {
+        const res = await sendMobileChatMessage(workspaceId, {
+          content,
+          sessionId: activeSessionId,
+          linkedTaskId,
+          title: linkedTaskTitle || undefined,
+          thinkingLevel,
+          executionTarget,
+          steerMessageId: opts.steerMessageId || undefined,
+          attachments: atts.map(({ id: _id, previewUri: _uri, ...rest }) => rest),
+        });
+        setActiveSessionId(res.session.session_id);
+        setRuntime(res.runtime);
+        setMessages((prev) => {
+          const updatedPrev = opts.steerMessageId
+            ? prev.map((m) =>
+                m.message_id === opts.steerMessageId ? { ...m, status: 'cancelled' as const } : m,
+              )
+            : prev;
+          const ids = new Set(updatedPrev.map((m) => m.message_id));
+          const next = [...updatedPrev];
+          if (!ids.has(res.user_message.message_id)) next.push(res.user_message);
+          if (!ids.has(res.assistant_message.message_id)) next.push(res.assistant_message);
+          return next;
+        });
+        if (opts.clearComposer) {
+          setDraft('');
+          setAttachments([]);
+        }
+        triggerSuccessHaptic();
+        if (executionTarget === 'desktop' && !res.runtime.desktop_online) {
+          showToast('已排队等待电脑端上线，也可点击消息中的「立即云端执行」', 'info');
+        }
+      } catch (err) {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '发送失败，草稿已保留', 'error');
+      } finally {
+        setSending(false);
+      }
+    },
+    [
+      activeSessionId,
+      executionTarget,
+      linkedTaskId,
+      linkedTaskTitle,
+      runtime.cloud_online,
+      runtime.desktop_online,
+      setDraft,
+      showToast,
+      thinkingLevel,
+      workspaceId,
+    ],
+  );
+
+  // When a pending turn finishes: refresh workspace data + auto-drain next queued follow-up message!
+  useEffect(() => {
+    const justFinished = prevPendingRef.current && !hasPendingTurn;
+    prevPendingRef.current = hasPendingTurn;
+
+    if (justFinished && workspaceId) {
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.memories(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.artifacts(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.facts(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.reminders(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.workspaceStudentEvents(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.chatSessions(workspaceId) }),
+      ]);
+    }
+
+    if (justFinished && queuedTurns.length > 0 && !drainingQueueRef.current && !sending) {
+      drainingQueueRef.current = true;
+      const [nextItem, ...rest] = queuedTurns;
+      setQueuedTurns(rest);
+      void dispatchTurn({
+        content: nextItem.content,
+        attachments: nextItem.attachments,
+      }).finally(() => {
+        drainingQueueRef.current = false;
+      });
+    }
+  }, [dispatchTurn, hasPendingTurn, queryClient, queuedTurns, sending, workspaceId]);
+
+  const handlePrimarySend = async (overrideText?: string) => {
     const content = (overrideText ?? draft).trim();
-    if (!content || !workspaceId || sending) return;
-    if (!runtime.desktop_online && !runtime.cloud_online) {
-      showToast('请先配置云端 AI 模型，或开启桌面端', 'warning');
-      setModelConfigOpen(true);
+    if (!content && attachments.length === 0) return;
+    if (sending) return;
+
+    // If a turn is already streaming/queued and user taps primary send, queue as follow-up!
+    if (hasPendingTurn && !overrideText) {
+      const nextItem: QueuedTurn = {
+        id: nextLocalId('q'),
+        content,
+        attachments: [...attachments],
+      };
+      setQueuedTurns((prev) => [...prev, nextItem]);
+      setDraft('');
+      setAttachments([]);
+      triggerSelectionHaptic();
+      showToast('已加入发送队列，本轮结束后自动发送', 'info');
       return;
     }
-    setSending(true);
-    triggerLightHaptic();
+
+    await dispatchTurn({
+      content,
+      attachments: overrideText ? [] : attachments,
+      clearComposer: !overrideText,
+    });
+  };
+
+  const handleSteerNow = async () => {
+    const content = draft.trim();
+    if ((!content && attachments.length === 0) || sending) return;
+    await dispatchTurn({
+      content,
+      attachments,
+      steerMessageId: activePendingMessage?.message_id ?? null,
+      clearComposer: true,
+    });
+  };
+
+  const handleSteerQueuedItem = async (item: QueuedTurn) => {
+    if (sending) return;
+    setQueuedTurns((prev) => prev.filter((q) => q.id !== item.id));
+    await dispatchTurn({
+      content: item.content,
+      attachments: item.attachments,
+      steerMessageId: activePendingMessage?.message_id ?? null,
+    });
+  };
+
+  const handleCycleThinking = async () => {
+    if (!workspaceId) return;
+    const idx = THINKING_CYCLE.indexOf(thinkingLevel);
+    const next = THINKING_CYCLE[(idx + 1) % THINKING_CYCLE.length];
+    setThinkingLevelState(next);
+    triggerSelectionHaptic();
     try {
-      const res = await sendMobileChatMessage(workspaceId, {
-        content,
-        sessionId: activeSessionId,
-        linkedTaskId,
-        title: linkedTaskTitle || undefined,
-      });
-      setActiveSessionId(res.session.session_id);
-      setRuntime(res.runtime);
-      setMessages((prev) => {
-        const ids = new Set(prev.map((m) => m.message_id));
-        const next = [...prev];
-        if (!ids.has(res.user_message.message_id)) next.push(res.user_message);
-        if (!ids.has(res.assistant_message.message_id)) next.push(res.assistant_message);
-        return next;
-      });
-      setDraft('');
+      await setThinkingLevel(workspaceId, next);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+      showToast(`已切换${THINKING_LABEL[next]}`, 'info');
+    } catch {
+      showToast('思考深度将在本轮生效', 'info');
+    }
+  };
+
+  const handleSelectExecutionTarget = async (next: ExecutionTarget) => {
+    if (!workspaceId) return;
+    setExecutionTargetState(next);
+    setSpaceMenuOpen(false);
+    triggerSelectionHaptic();
+    try {
+      const res = await setExecutionTarget(workspaceId, next);
+      if (res.runtime) setRuntime(res.runtime);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+      showToast(`运行空间已切换为：${TARGET_LABEL[next]}`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '切换失败', 'error');
+    }
+  };
+
+  const handlePickPhotos = async (fromCamera: boolean) => {
+    setAttachMenuOpen(false);
+    try {
+      const perm = fromCamera
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        showToast(fromCamera ? '请在系统设置中允许访问相机' : '请在系统设置中允许访问相册', 'warning');
+        return;
+      }
+      const res = fromCamera
+        ? await ImagePicker.launchCameraAsync({
+            mediaTypes: ['images'],
+            quality: 0.65,
+            base64: true,
+          })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            quality: 0.65,
+            base64: true,
+            allowsMultipleSelection: true,
+            selectionLimit: Math.max(1, 4 - attachments.length),
+          });
+      if (res.canceled || !res.assets?.length) return;
+      const added: LocalAttachment[] = [];
+      for (const asset of res.assets) {
+        const mime = asset.mimeType || 'image/jpeg';
+        const name = asset.fileName || `照片_${Date.now().toString().slice(-4)}.jpg`;
+        const dataUrl = asset.base64 ? `data:${mime};base64,${asset.base64}` : undefined;
+        added.push({
+          id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'image',
+          name,
+          mime_type: mime,
+          data_url: dataUrl,
+          previewUri: asset.uri,
+          size_bytes: asset.fileSize,
+        });
+      }
+      setAttachments((prev) => [...prev, ...added].slice(0, 6));
       triggerSuccessHaptic();
     } catch (err) {
       triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '发送失败，草稿已保留', 'error');
-    } finally {
-      setSending(false);
+      showToast(err instanceof Error ? err.message : '选取照片失败', 'error');
+    }
+  };
+
+  const handlePickDocument = async () => {
+    setAttachMenuOpen(false);
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        copyToCacheDirectory: true,
+        multiple: true,
+      });
+      if (res.canceled || !res.assets?.length) return;
+      const added: LocalAttachment[] = [];
+      for (const asset of res.assets.slice(0, 4)) {
+        const name = asset.name || '未命名文件';
+        const mime = asset.mimeType || 'application/octet-stream';
+        let textContent: string | undefined;
+        if (isReadableTextFile(name, mime)) {
+          try {
+            const resp = await fetch(asset.uri);
+            const rawText = await resp.text();
+            if (rawText.trim()) textContent = rawText.slice(0, 12_000);
+          } catch {
+            // fallback to metadata-only attachment
+          }
+        } else {
+          textContent = `[二进制文件：${name} (${mime}${asset.size ? `, ${Math.round(asset.size / 1024)}KB` : ''})。如需深度解析 PDF/Word/Excel，可在「积累 → 材料库」中上传解析。]`;
+        }
+        added.push({
+          id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'file',
+          name,
+          mime_type: mime,
+          text_content: textContent,
+          size_bytes: asset.size,
+        });
+      }
+      setAttachments((prev) => [...prev, ...added].slice(0, 6));
+      triggerSuccessHaptic();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '导入文件失败', 'error');
     }
   };
 
@@ -383,19 +718,35 @@ export default function ChatModalScreen() {
     }
   };
 
-  const runtimeLabel = runtime.desktop_online
-    ? `${runtime.active_runner_label || '桌面端'}在线 · 优先本机`
-    : runtime.cloud_online
-      ? `${runtime.active_runner_label || '云端 AI'}已就绪`
-      : '未配置云端模型 · 点此配置';
+  const runtimePillLabel =
+    executionTarget === 'desktop'
+      ? runtime.desktop_online
+        ? `${runtime.desktop_label || '电脑端'} · 在线`
+        : '电脑端 · 等待上线'
+      : executionTarget === 'cloud'
+        ? runtime.cloud_online
+          ? runtime.active_runner_label || '云端空间 · 就绪'
+          : '云端空间 · 未配置'
+        : runtime.desktop_online
+          ? `${runtime.desktop_label || '电脑端'}在线 · 优先本机`
+          : runtime.cloud_online
+            ? runtime.active_runner_label || '云端空间 · 就绪'
+            : '未配置云端模型 · 点此配置';
 
-  const headerTitle = linkedTaskTitle ? `续聊 · ${linkedTaskTitle.slice(0, 12)}` : 'AI 对话';
+  const headerTitle = linkedTaskTitle ? `续聊 · ${linkedTaskTitle.slice(0, 12)}` : 'AI 协作';
+  const hasComposerContent = draft.trim().length > 0 || attachments.length > 0;
 
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 6 : 0}
-      style={[styles.root, { backgroundColor: colors.canvasPlain }]}>
+    <View
+      ref={rootRef}
+      collapsable={false}
+      style={[
+        styles.root,
+        {
+          backgroundColor: colors.canvasPlain,
+          paddingBottom: keyboardOverlap,
+        },
+      ]}>
       <View
         style={[
           styles.modalHeader,
@@ -419,17 +770,24 @@ export default function ChatModalScreen() {
         </Text>
         <View style={styles.headerActions}>
           <IconButton
+            icon="cpu"
+            accessibilityLabel="Harness Skills 与 MCP"
+            variant="ghost"
+            size={30}
+            onPress={() => setHarnessOpen(true)}
+          />
+          <IconButton
             icon="slider.horizontal.3"
             accessibilityLabel="云端模型配置"
             variant="ghost"
-            size={32}
+            size={30}
             onPress={() => setModelConfigOpen(true)}
           />
           <IconButton
             icon="clock.arrow.circlepath"
             accessibilityLabel="历史会话"
             variant="ghost"
-            size={32}
+            size={30}
             onPress={() => {
               void refreshSessions();
               setHistoryOpen(true);
@@ -439,10 +797,11 @@ export default function ChatModalScreen() {
             icon="square.and.pencil"
             accessibilityLabel="新建对话"
             variant="ghost"
-            size={32}
+            size={30}
             onPress={() => {
               setActiveSessionId(null);
               setMessages([]);
+              setQueuedTurns([]);
               triggerSelectionHaptic();
             }}
           />
@@ -452,6 +811,7 @@ export default function ChatModalScreen() {
       <ScrollView
         ref={scrollRef}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
           paddingTop: spacing.md,
@@ -460,22 +820,41 @@ export default function ChatModalScreen() {
           gap: spacing.md,
           flexGrow: 1,
         }}>
-        {/* Live Runtime Status & Task Binding Strip */}
+        {/* Live Runtime Target & Harness Status Strip */}
         <View style={styles.statusRow}>
           <Pressable
             accessibilityRole="button"
             onPress={() => {
               triggerLightHaptic();
-              setModelConfigOpen(true);
+              setSpaceMenuOpen(true);
             }}>
             <Pill
-              label={runtimeLabel}
-              tone={runtime.desktop_online || runtime.cloud_online ? 'accent' : 'neutral'}
+              label={runtimePillLabel}
+              icon={
+                executionTarget === 'desktop' ||
+                (executionTarget === 'auto' && runtime.desktop_online)
+                  ? 'desktopcomputer'
+                  : 'icloud'
+              }
+              tone={
+                (executionTarget === 'desktop' && runtime.desktop_online) ||
+                (executionTarget !== 'desktop' && (runtime.cloud_online || runtime.desktop_online))
+                  ? 'accent'
+                  : 'neutral'
+              }
               dot
             />
           </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setHarnessOpen(true);
+            }}>
+            <Pill label="Skills · MCP" icon="cpu" tone="neutral" />
+          </Pressable>
           {linkedTaskTitle ? (
-            <Pill label={`绑定任务：${linkedTaskTitle}`} tone="neutral" icon="link" />
+            <Pill label={`任务：${linkedTaskTitle}`} tone="neutral" icon="link" />
           ) : null}
         </View>
 
@@ -489,7 +868,7 @@ export default function ChatModalScreen() {
             <View style={styles.heroCentered}>
               <DissolveOrb
                 state={runtime.desktop_online || runtime.cloud_online ? 'idle' : 'searching'}
-                size={128}
+                size={120}
                 dots={84}
                 interactive
               />
@@ -500,13 +879,9 @@ export default function ChatModalScreen() {
                 <Text
                   style={[
                     typography.footnote,
-                    { color: colors.textMuted, textAlign: 'center', maxWidth: 290 },
+                    { color: colors.textMuted, textAlign: 'center', maxWidth: 300 },
                   ]}>
-                  {runtime.desktop_online
-                    ? '桌面端已在线，优先调用本机工具；所有记录自动云端同步。'
-                    : runtime.cloud_online
-                      ? '云端 AI 已直连，可实时查询学生档案、新建任务、记录学情并与桌面端同步历史。'
-                      : '点击上方状态条或右上角设置，配置 DeepSeek 等云端模型即可随时使用。'}
+                  已接入 14 项云端教学工具、Skills 与远程 MCP；支持照片/文件导入、思考深度切换与排队插队。
                 </Text>
               </View>
             </View>
@@ -520,7 +895,7 @@ export default function ChatModalScreen() {
                     title={prompt}
                     icon="sparkles"
                     chevron
-                    onPress={() => void handleSend(prompt)}
+                    onPress={() => void handlePrimarySend(prompt)}
                   />
                 ))}
               </GroupedList>
@@ -550,7 +925,7 @@ export default function ChatModalScreen() {
               }
 
               const isPending = msg.status === 'queued' || msg.status === 'streaming';
-              const toolLabel = msg.tool_name ? TOOL_LABELS[msg.tool_name] || msg.tool_name : null;
+              const toolLabel = formatToolLabel(msg.tool_name);
 
               return (
                 <View
@@ -572,9 +947,9 @@ export default function ChatModalScreen() {
                     <Text
                       style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
                       {msg.runner_kind === 'desktop'
-                        ? 'EduPi · 桌面端'
+                        ? 'EduPi · 电脑端'
                         : msg.runner_kind === 'cloud'
-                          ? 'EduPi · 云端 AI'
+                          ? 'EduPi · 云端空间'
                           : 'EduPi AI'}
                     </Text>
                     {toolLabel ? <Pill label={toolLabel} tone="accent" /> : null}
@@ -601,17 +976,17 @@ export default function ChatModalScreen() {
                     ) : null}
                   </View>
 
-                  {msg.content ? (
-                    <MarkdownText content={msg.content} />
-                  ) : null}
+                  {msg.content ? <MarkdownText content={msg.content} /> : null}
 
                   {msg.status === 'queued' ? (
                     <View style={styles.inlineStatus}>
                       <DotMatrixLoader size={24} grid={5} />
                       <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
                         {runtime.desktop_online
-                          ? '已送达桌面端，等待开始生成…'
-                          : '正在排队等待执行…'}
+                          ? '已送达电脑端，等待开始生成…'
+                          : executionTarget === 'desktop'
+                            ? '当前选择了「电脑端」，等待电脑上线…'
+                            : '正在排队等待执行…'}
                       </Text>
                       {runtime.cloud_online ? (
                         <Pressable
@@ -636,7 +1011,7 @@ export default function ChatModalScreen() {
                     </View>
                   ) : msg.status === 'cancelled' ? (
                     <Text style={[typography.footnote, { color: colors.textDim }]}>
-                      已取消本次生成。
+                      已中断本次生成。
                     </Text>
                   ) : msg.status === 'error' ? (
                     <View style={{ gap: 8 }}>
@@ -672,16 +1047,148 @@ export default function ChatModalScreen() {
         )}
       </ScrollView>
 
+      {/* Queued Follow-Up Messages Tray (排队与插队控制) */}
+      {queuedTurns.length > 0 ? (
+        <View
+          style={[
+            styles.queueTray,
+            { backgroundColor: colors.surfaceSoft, borderTopColor: colors.separator },
+          ]}>
+          <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+            待发送队列（{queuedTurns.length}）
+          </Text>
+          {queuedTurns.map((q, idx) => (
+            <View
+              key={q.id}
+              style={[
+                styles.queueRow,
+                { backgroundColor: colors.surface, borderColor: colors.separator },
+              ]}>
+              <Text
+                numberOfLines={1}
+                style={[typography.caption1, { color: colors.text, flex: 1 }]}>
+                #{idx + 1} {q.content || `${q.attachments.length} 份附件`}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void handleSteerQueuedItem(q)}>
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                  立即插队
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={6}
+                onPress={() => setQueuedTurns((prev) => prev.filter((x) => x.id !== q.id))}>
+                <SymbolIcon name="xmark" size={11} color={colors.textDim} />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      {/* Composer Dock — Mathematically Positioned Above Keyboard via useKeyboardOverlap */}
       <View
         style={[
           styles.composerWrap,
           {
             borderTopColor: colors.separator,
             backgroundColor: colors.canvasPlain,
-            paddingBottom: Math.max(insets.bottom, 12),
+            paddingBottom: keyboardOverlap > 0 ? 8 : Math.max(insets.bottom, 12),
           },
         ]}>
-        <BorderBeamCard radius={14} active={draft.trim().length > 0 || sending}>
+        {/* Pending Attachments Preview Strip */}
+        {attachments.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.attachStrip}>
+            {attachments.map((att) => (
+              <View
+                key={att.id}
+                style={[
+                  styles.attachChip,
+                  { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
+                ]}>
+                {att.kind === 'image' && att.previewUri ? (
+                  <Image source={{ uri: att.previewUri }} style={styles.attachThumb} contentFit="cover" />
+                ) : (
+                  <SymbolIcon name="doc.text" size={14} color={colors.accent} />
+                )}
+                <Text
+                  numberOfLines={1}
+                  style={[typography.caption1, { color: colors.text, maxWidth: 110 }]}>
+                  {att.name}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  hitSlop={6}
+                  onPress={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}>
+                  <SymbolIcon name="xmark" size={10} color={colors.textDim} />
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        ) : null}
+
+        {/* Composer Utility Row: Thinking Depth + Execution Space + Attach Hint */}
+        <View style={styles.composerMetaRow}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void handleCycleThinking()}
+            style={[
+              styles.metaChip,
+              {
+                backgroundColor: thinkingLevel === 'off' ? colors.surfaceSoft : colors.accentSoft,
+                borderColor: thinkingLevel === 'off' ? colors.border : colors.accent,
+              },
+            ]}>
+            <SymbolIcon
+              name="brain.head.profile"
+              size={11}
+              color={thinkingLevel === 'off' ? colors.textMuted : colors.accent}
+            />
+            <Text
+              style={[
+                typography.caption1,
+                {
+                  color: thinkingLevel === 'off' ? colors.textMuted : colors.accent,
+                  fontWeight: '600',
+                },
+              ]}>
+              {THINKING_LABEL[thinkingLevel]}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setSpaceMenuOpen(true);
+            }}
+            style={[
+              styles.metaChip,
+              { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
+            ]}>
+            <SymbolIcon
+              name={executionTarget === 'desktop' ? 'desktopcomputer' : 'icloud'}
+              size={11}
+              color={colors.textMuted}
+            />
+            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
+              {TARGET_LABEL[executionTarget]}
+            </Text>
+          </Pressable>
+
+          <View style={{ flex: 1 }} />
+          {hasPendingTurn ? (
+            <Text style={[typography.caption1, { color: colors.textDim }]}>
+              生成中可排队或插队
+            </Text>
+          ) : null}
+        </View>
+
+        <BorderBeamCard radius={14} active={hasComposerContent || sending}>
           <View
             style={[
               styles.composerBox,
@@ -690,29 +1197,160 @@ export default function ChatModalScreen() {
                 borderRadius: 14,
               },
             ]}>
+            <IconButton
+              icon="plus"
+              accessibilityLabel="导入照片或文件"
+              variant="ghost"
+              size={30}
+              onPress={() => setAttachMenuOpen(true)}
+            />
             <TextInput
               value={draft}
               onChangeText={setDraft}
               placeholder={
-                linkedTaskTitle
-                  ? `围绕「${linkedTaskTitle}」继续提问…`
-                  : '问 EduPi 任何教学、学生或备课问题…'
+                hasPendingTurn
+                  ? '输入补充指令，可排队或插队…'
+                  : linkedTaskTitle
+                    ? `围绕「${linkedTaskTitle}」继续提问…`
+                    : '问 EduPi 任何教学、学生或备课问题…'
               }
               placeholderTextColor={colors.textDim}
               multiline
               style={[typography.body, styles.input, { color: colors.text }]}
             />
-            <IconButton
-              icon="arrow.up"
-              accessibilityLabel="发送"
-              variant={draft.trim() ? 'accent' : 'ghost'}
-              size={32}
-              disabled={!draft.trim() || sending}
-              onPress={() => void handleSend()}
-            />
+            {hasPendingTurn && hasComposerContent ? (
+              <View style={styles.dualSendRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={sending}
+                  onPress={() => void handlePrimarySend()}
+                  style={[
+                    styles.sendPill,
+                    { backgroundColor: colors.surface, borderColor: colors.borderStrong },
+                  ]}>
+                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                    排队
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={sending}
+                  onPress={() => void handleSteerNow()}
+                  style={[
+                    styles.sendPill,
+                    { backgroundColor: colors.accent, borderColor: colors.accent },
+                  ]}>
+                  <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '600' }]}>
+                    插队
+                  </Text>
+                </Pressable>
+              </View>
+            ) : (
+              <IconButton
+                icon="arrow.up"
+                accessibilityLabel="发送"
+                variant={hasComposerContent ? 'accent' : 'ghost'}
+                size={32}
+                disabled={!hasComposerContent || sending}
+                onPress={() => void handlePrimarySend()}
+              />
+            )}
           </View>
         </BorderBeamCard>
       </View>
+
+      {/* Attach Photo / File Sheet */}
+      <Sheet
+        visible={attachMenuOpen}
+        title="导入照片或文件"
+        onClose={() => setAttachMenuOpen(false)}>
+        <GroupedList
+          variant="flat"
+          footer="图片支持视觉模型直接识别；Markdown / TXT / CSV / JSON / 代码文件会自动提取正文随对话发送。">
+          <Row
+            title="拍摄照片"
+            subtitle="拍摄试卷、作业、黑板或手写教案"
+            icon="camera"
+            iconTone="accent"
+            chevron
+            onPress={() => void handlePickPhotos(true)}
+          />
+          <Row
+            title="从相册选择图片"
+            subtitle="最多同时附带 4 张图片"
+            icon="photo.on.rectangle"
+            chevron
+            onPress={() => void handlePickPhotos(false)}
+          />
+          <Row
+            title="导入本地文件"
+            subtitle="选取讲义、教案、成绩表或文本资料"
+            icon="doc.badge.plus"
+            chevron
+            onPress={() => void handlePickDocument()}
+          />
+        </GroupedList>
+      </Sheet>
+
+      {/* Execution Space Switcher Sheet (云端空间 vs 电脑桌面端) */}
+      <Sheet
+        visible={spaceMenuOpen}
+        title="选择运行空间"
+        onClose={() => setSpaceMenuOpen(false)}>
+        <GroupedList
+          variant="flat"
+          footer="可在「云端空间」和「电脑桌面端」之间随时切换；历史会话与工作区数据始终保持同步。">
+          <Row
+            title="云端空间"
+            subtitle={
+              runtime.cloud_online
+                ? '直连云端 Harness（14 项教学工具 + Skills + HTTP MCP）'
+                : '需先配置云端模型 API'
+            }
+            icon="icloud"
+            iconTone={executionTarget === 'cloud' ? 'accent' : 'neutral'}
+            onPress={() => void handleSelectExecutionTarget('cloud')}
+            trailing={
+              executionTarget === 'cloud' ? (
+                <SymbolIcon name="checkmark" size={16} color={colors.accent} weight="semibold" />
+              ) : null
+            }
+          />
+          <Row
+            title="电脑桌面端"
+            subtitle={
+              runtime.desktop_online
+                ? `${runtime.desktop_label || 'EduPi Mac'} 在线 · 解锁本机文件、终端与 PPT 生成`
+                : '当前电脑离线，打开桌面端云模式后自动接管'
+            }
+            icon="desktopcomputer"
+            iconTone={executionTarget === 'desktop' ? 'accent' : 'neutral'}
+            onPress={() => void handleSelectExecutionTarget('desktop')}
+            trailing={
+              executionTarget === 'desktop' ? (
+                <SymbolIcon name="checkmark" size={16} color={colors.accent} weight="semibold" />
+              ) : (
+                <Pill
+                  label={runtime.desktop_online ? '在线' : '离线'}
+                  tone={runtime.desktop_online ? 'accent' : 'neutral'}
+                />
+              )
+            }
+          />
+          <Row
+            title="自动选择（电脑优先）"
+            subtitle="电脑在线优先本机，离线无缝切换云端空间"
+            icon="arrow.triangle.2.circlepath"
+            iconTone={executionTarget === 'auto' ? 'accent' : 'neutral'}
+            onPress={() => void handleSelectExecutionTarget('auto')}
+            trailing={
+              executionTarget === 'auto' ? (
+                <SymbolIcon name="checkmark" size={16} color={colors.accent} weight="semibold" />
+              ) : null
+            }
+          />
+        </GroupedList>
+      </Sheet>
 
       <Sheet
         visible={historyOpen}
@@ -729,6 +1367,7 @@ export default function ChatModalScreen() {
               setHistoryOpen(false);
               setActiveSessionId(null);
               setMessages([]);
+              setQueuedTurns([]);
             }}
             fullWidth
           />
@@ -752,7 +1391,7 @@ export default function ChatModalScreen() {
                         {s.title}
                       </Text>
                       {s.session_id === activeSessionId ? <Pill label="当前" tone="accent" /> : null}
-                      {s.source_kind === 'desktop' ? <Pill label="桌面端" tone="neutral" /> : null}
+                      {s.source_kind === 'desktop' ? <Pill label="电脑端" tone="neutral" /> : null}
                       {s.linked_task_id ? <Pill label="任务" tone="neutral" /> : null}
                     </View>
                     {s.last_message_preview ? (
@@ -789,7 +1428,7 @@ export default function ChatModalScreen() {
             <EmptyState
               icon="bubble.left.and.bubble.right"
               title="暂无历史对话"
-              message="手机端与桌面端云端模式下的对话会自动同步到这里。"
+              message="手机端与电脑端云模式下的对话会自动同步到这里。"
             />
           )}
         </View>
@@ -805,33 +1444,39 @@ export default function ChatModalScreen() {
           <TextInput
             value={renameText}
             onChangeText={setRenameText}
-            placeholder="输入对话标题"
+            placeholder="输入新的对话标题"
             placeholderTextColor={colors.textDim}
+            autoFocus
             style={[
               typography.body,
+              styles.renameInput,
               {
                 color: colors.text,
                 backgroundColor: colors.surface,
                 borderColor: colors.border,
-                borderWidth: StyleSheet.hairlineWidth * 1.5,
-                borderRadius: radii.md,
-                paddingHorizontal: 12,
-                paddingVertical: 11,
               },
             ]}
           />
-          <Button title="确认修改" onPress={() => void handleSaveRename()} fullWidth />
+          <Button title="保存标题" onPress={() => void handleSaveRename()} fullWidth size="lg" />
         </View>
       </Sheet>
 
       <AiModelConfigSheet
         visible={modelConfigOpen}
-        onClose={() => setModelConfigOpen(false)}
-        onSaved={() => {
+        onClose={() => {
+          setModelConfigOpen(false);
           void refreshSessions();
         }}
       />
-    </KeyboardAvoidingView>
+
+      <HarnessSkillsMcpSheet
+        visible={harnessOpen}
+        onClose={() => {
+          setHarnessOpen(false);
+          void refreshSessions();
+        }}
+      />
+    </View>
   );
 }
 
@@ -848,83 +1493,143 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerTitle: {
-    position: 'absolute',
-    left: 108,
-    right: 108,
-    bottom: 13,
+    flex: 1,
     textAlign: 'center',
+    marginHorizontal: 8,
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 0,
+    gap: 2,
   },
   statusRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
+    alignItems: 'center',
   },
   centerBlock: {
-    paddingVertical: 56,
+    flex: 1,
     alignItems: 'center',
-    gap: 12,
+    justifyContent: 'center',
+    gap: 16,
+    paddingVertical: 48,
   },
   heroCentered: {
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 6,
+    gap: 14,
+    paddingTop: 10,
   },
   heroTextCentered: {
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
   },
   userRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
+    alignItems: 'flex-end',
   },
   userBubble: {
-    maxWidth: '84%',
+    maxWidth: '86%',
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
   assistantBlock: {
     padding: 14,
-    borderWidth: StyleSheet.hairlineWidth,
     gap: 8,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   assistantHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexWrap: 'wrap',
   },
   inlineStatus: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingVertical: 2,
   },
   errorActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    gap: 18,
+  },
+  queueTray: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  queueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   composerWrap: {
+    paddingHorizontal: 14,
+    paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 16,
-    paddingTop: 10,
+    gap: 6,
+  },
+  attachStrip: {
+    gap: 8,
+    paddingBottom: 2,
+  },
+  attachChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  attachThumb: {
+    width: 22,
+    height: 22,
+    borderRadius: 4,
+  },
+  composerMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  metaChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   composerBox: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    paddingLeft: 14,
+    paddingLeft: 6,
     paddingRight: 8,
-    paddingVertical: 8,
-    gap: 8,
+    paddingVertical: 6,
+    gap: 6,
   },
   input: {
     flex: 1,
-    maxHeight: 100,
-    paddingVertical: 4,
+    maxHeight: 112,
+    paddingVertical: 6,
+  },
+  dualSendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingBottom: 2,
+  },
+  sendPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   historyRow: {
     flexDirection: 'row',
@@ -936,7 +1641,6 @@ const styles = StyleSheet.create({
   historyMain: {
     flex: 1,
     gap: 3,
-    minWidth: 0,
   },
   historyTitleRow: {
     flexDirection: 'row',
@@ -947,5 +1651,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
+  },
+  renameInput: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
   },
 });

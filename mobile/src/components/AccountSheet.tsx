@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Text, View } from 'react-native';
 
-import { SUPABASE_URL } from '@/api';
+import { SUPABASE_URL, type ExecutionTarget } from '@/api';
+import { useHarnessQuery, useSetExecutionTargetMutation } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { type EduPiAppearancePreference, useTheme } from '@/theme';
 import {
@@ -14,6 +15,8 @@ import {
   SegmentedControl,
   Sheet,
   SymbolIcon,
+  triggerErrorHaptic,
+  triggerSuccessHaptic,
   useToast,
 } from '@/ui';
 
@@ -35,13 +38,32 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
     workspaceLoading,
     signOut,
   } = useSession();
+  const harnessQuery = useHarnessQuery(visible);
+  const setTargetMutation = useSetExecutionTargetMutation();
   const [signingOut, setSigningOut] = useState(false);
+
+  const executionTarget: ExecutionTarget = harnessQuery.data?.execution_target || 'auto';
+  const runtime = harnessQuery.data?.runtime;
+
+  const handleSelectTarget = async (next: ExecutionTarget) => {
+    if (next === executionTarget || setTargetMutation.isPending) return;
+    try {
+      await setTargetMutation.mutateAsync(next);
+      triggerSuccessHaptic();
+      const label =
+        next === 'cloud' ? '云端空间' : next === 'desktop' ? '电脑桌面端' : '智能自动切换';
+      showToast(`已切换运行空间：${label}`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '切换运行空间失败', 'error');
+    }
+  };
 
   const handleSelectWorkspace = async (id: string) => {
     if (id === workspaceId) return;
     try {
       await selectWorkspace(id);
-      showToast('已切换工作区', 'success');
+      showToast('已切换数据工作区', 'success');
       onClose();
     } catch {
       showToast('切换工作区失败', 'error');
@@ -61,7 +83,7 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
   const hostLabel = SUPABASE_URL.replace(/^https?:\/\//, '');
 
   return (
-    <Sheet visible={visible} title="账户与设置" onClose={onClose}>
+    <Sheet visible={visible} title="空间与账户" onClose={onClose}>
       <Card>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
           <Avatar name={accountLabel || '老师'} seed={session?.user.id} size={44} />
@@ -76,6 +98,64 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
           <Pill label="已连接" tone="accent" dot />
         </View>
       </Card>
+
+      {/* Cloud Space vs Connected Computer Selector */}
+      <View style={{ gap: spacing.xs }}>
+        <SectionHeader title="AI 运行空间" />
+        <GroupedList footer="选择「云端空间」可脱离电脑随时使用；选择「电脑端」可将对话与本地工具（终端、PPT/文档、stdio MCP）路由到在线电脑执行。">
+          <Row
+            title="云端空间"
+            subtitle={
+              runtime?.cloud_online
+                ? '直连云端 Harness（14 教学工具 + Skills + HTTP MCP）'
+                : '需先配置云端模型 API Key'
+            }
+            icon="icloud"
+            iconTone={executionTarget === 'cloud' ? 'accent' : 'neutral'}
+            onPress={() => void handleSelectTarget('cloud')}
+            trailing={
+              executionTarget === 'cloud' ? (
+                <SymbolIcon name="checkmark" size={16} color={colors.accent} weight="semibold" />
+              ) : (
+                <Pill label={runtime?.cloud_online ? '就绪' : '未配置'} tone="neutral" />
+              )
+            }
+          />
+          <Row
+            title="电脑桌面端"
+            subtitle={
+              runtime?.desktop_online
+                ? `${runtime.desktop_label || 'EduPi Mac'} 在线 · 支持全部本机工具`
+                : '当前电脑离线，打开桌面端云模式后自动连入'
+            }
+            icon="desktopcomputer"
+            iconTone={executionTarget === 'desktop' ? 'accent' : 'neutral'}
+            onPress={() => void handleSelectTarget('desktop')}
+            trailing={
+              executionTarget === 'desktop' ? (
+                <SymbolIcon name="checkmark" size={16} color={colors.accent} weight="semibold" />
+              ) : (
+                <Pill
+                  label={runtime?.desktop_online ? '在线' : '离线'}
+                  tone={runtime?.desktop_online ? 'accent' : 'neutral'}
+                />
+              )
+            }
+          />
+          <Row
+            title="自动选择（电脑优先）"
+            subtitle="电脑在线走本机，休眠或外出时无缝切云端"
+            icon="arrow.triangle.2.circlepath"
+            iconTone={executionTarget === 'auto' ? 'accent' : 'neutral'}
+            onPress={() => void handleSelectTarget('auto')}
+            trailing={
+              executionTarget === 'auto' ? (
+                <SymbolIcon name="checkmark" size={16} color={colors.accent} weight="semibold" />
+              ) : null
+            }
+          />
+        </GroupedList>
+      </View>
 
       <View style={{ gap: spacing.xs }}>
         <SectionHeader title="外观" />
@@ -94,14 +174,14 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
 
       <View style={{ gap: spacing.xs }}>
         <SectionHeader
-          title="工作区"
+          title="数据工作区"
           actionLabel={workspaceLoading ? '刷新中' : '刷新'}
           onAction={() => {
             void reloadWorkspaces();
           }}
         />
         {workspaces.length > 0 ? (
-          <GroupedList footer="切换工作区后会自动同步对应数据。">
+          <GroupedList footer="切换数据工作区后会自动同步对应班级、任务与日程。">
             {workspaces.map((ws) => {
               const selected = ws.id === workspaceId;
               const shortId = ws.id.slice(0, 8).toUpperCase();

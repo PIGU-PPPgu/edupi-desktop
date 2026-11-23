@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { createEduPiCloudClient } from "./edupi-cloud-client";
 import { startRpcSession } from "./rpc-manager";
 import { getSessionEntries, listAllSessions } from "./session-reader";
@@ -92,6 +94,7 @@ async function sendHeartbeat(status: "online" | "busy" | "offline"): Promise<voi
 async function executeClaimedTurn(
   claimed: ClaimedTurn,
   history: ClaimedHistoryMessage[],
+  thinkingLevel?: string,
 ): Promise<void> {
   const relay = getState();
   const lastUserMsg = [...history].reverse().find((m) => m.role === "user");
@@ -165,6 +168,9 @@ async function executeClaimedTurn(
         }
       });
 
+      if (thinkingLevel && ["off", "low", "medium", "high"].includes(thinkingLevel)) {
+        void wrapper.send({ type: "set_thinking_level", level: thinkingLevel }).catch(() => {});
+      }
       wrapper.send({ type: "prompt", message: promptText }).catch((err) => {
         done(err instanceof Error ? err : new Error(String(err)));
       });
@@ -196,7 +202,8 @@ async function pollLoop(): Promise<void> {
           const history = Array.isArray(res?.history)
             ? (res.history as ClaimedHistoryMessage[])
             : [];
-          await executeClaimedTurn(claimed, history);
+          const thinkingLevel = typeof res?.thinking_level === "string" ? res.thinking_level : undefined;
+          await executeClaimedTurn(claimed, history, thinkingLevel);
         } finally {
           relay.busy = false;
           await sendHeartbeat("online");
@@ -293,12 +300,94 @@ export async function syncDesktopHistoryToCloud(limit = 15): Promise<{ synced: n
   return { synced };
 }
 
+function parseSkillMarkdown(raw: string, fallbackName: string): { name: string; description: string; content: string } {
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/u.exec(raw.trim());
+  let name = fallbackName;
+  let description = "";
+  let body = raw.trim();
+  if (fmMatch) {
+    const frontmatter = fmMatch[1];
+    body = fmMatch[2].trim() || raw.trim();
+    const nameLine = /^name:\s*(.+)$/mu.exec(frontmatter);
+    const descLine = /^description:\s*(.+)$/mu.exec(frontmatter);
+    if (nameLine?.[1]) name = nameLine[1].trim().replace(/^["']|["']$/gu, "").slice(0, 100);
+    if (descLine?.[1]) description = descLine[1].trim().replace(/^["']|["']$/gu, "").slice(0, 360);
+  }
+  return { name, description, content: body.slice(0, 22_000) };
+}
+
+export async function syncDesktopHarnessToCloud(): Promise<{ skills: number; mcpServers: number }> {
+  let syncedSkills = 0;
+  let syncedMcp = 0;
+  try {
+    const piDir = path.join(os.homedir(), ".pi", "agent");
+    // 1. Scan desktop skills (~/.pi/agent/skills/*/SKILL.md)
+    const skillsDir = path.join(piDir, "skills");
+    if (fs.existsSync(skillsDir)) {
+      const entries = fs.readdirSync(skillsDir, { withFileTypes: true });
+      const payloadSkills: Array<{ skill_id: string; name: string; description: string; content: string }> = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const skillFile = path.join(skillsDir, entry.name, "SKILL.md");
+        if (!fs.existsSync(skillFile)) continue;
+        try {
+          const raw = fs.readFileSync(skillFile, "utf8");
+          if (!raw.trim()) continue;
+          const parsed = parseSkillMarkdown(raw, entry.name);
+          payloadSkills.push({
+            skill_id: `desk-${entry.name.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 64)}`,
+            name: parsed.name,
+            description: parsed.description || `来自桌面端 ~/.pi/agent/skills/${entry.name}`,
+            content: parsed.content,
+          });
+        } catch {
+          // ignore unreadable skill file
+        }
+      }
+      if (payloadSkills.length > 0) {
+        const res = await callMobileChatEdge({
+          action: "sync_desktop_skills",
+          skills: payloadSkills.slice(0, 30),
+        });
+        if (typeof res?.synced === "number") syncedSkills = res.synced;
+      }
+    }
+
+    // 2. Scan desktop MCP server catalog (~/.pi/agent/mcp.json) — PUBLIC metadata ONLY (never headers/secrets!)
+    const mcpPath = path.join(piDir, "mcp.json");
+    if (fs.existsSync(mcpPath)) {
+      const parsed = JSON.parse(fs.readFileSync(mcpPath, "utf8")) as {
+        mcpServers?: Record<string, { url?: string; command?: string }>;
+      };
+      const servers = parsed?.mcpServers && typeof parsed.mcpServers === "object" ? parsed.mcpServers : {};
+      for (const [serverKey, cfg] of Object.entries(servers).slice(0, 20)) {
+        if (!cfg || typeof cfg !== "object") continue;
+        const isHttp = typeof cfg.url === "string" && /^https:\/\//iu.test(cfg.url.trim());
+        const res = await callMobileChatEdge({
+          action: "upsert_mcp_server",
+          server_id: `desk-${serverKey.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 64)}`,
+          name: serverKey.slice(0, 80),
+          transport: isHttp ? "http" : "stdio_desktop_only",
+          url: isHttp ? cfg.url!.trim() : null,
+          source: "desktop_sync",
+          discover: false,
+        });
+        if (res?.ok) syncedMcp += 1;
+      }
+    }
+  } catch {
+    // Non-fatal metadata sync
+  }
+  return { skills: syncedSkills, mcpServers: syncedMcp };
+}
+
 export function startMobileChatRelay(): void {
   const relay = getState();
   if (relay.running) return;
   relay.running = true;
   void sendHeartbeat("online");
   void syncDesktopHistoryToCloud();
+  void syncDesktopHarnessToCloud();
   relay.heartbeatTimer = setInterval(() => {
     void sendHeartbeat(relay.busy ? "busy" : "online");
   }, 25_000);

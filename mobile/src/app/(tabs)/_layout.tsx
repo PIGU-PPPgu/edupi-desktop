@@ -25,11 +25,21 @@ interface TabSpec {
 }
 
 const TAB_SPECS: readonly TabSpec[] = [
-  { name: 'index', label: '今天', icon: 'sun.max', activeIcon: 'sun.max.fill' },
-  { name: 'tasks', label: '任务', icon: 'checkmark.square', activeIcon: 'checkmark.square.fill' },
+  { name: 'index', label: '首页', icon: 'house', activeIcon: 'house.fill' },
+  {
+    name: 'tasks',
+    label: '工作区',
+    icon: 'rectangle.split.3x1',
+    activeIcon: 'rectangle.split.3x1.fill',
+  },
   { name: 'schedule', label: '日程', icon: 'calendar', activeIcon: 'calendar' },
   { name: 'classes', label: '班级', icon: 'person.2', activeIcon: 'person.2.fill' },
-  { name: 'workbench', label: '空间', icon: 'square.stack', activeIcon: 'square.stack.fill' },
+  {
+    name: 'workbench',
+    label: '积累',
+    icon: 'books.vertical',
+    activeIcon: 'books.vertical.fill',
+  },
 ];
 
 function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
@@ -158,11 +168,11 @@ export default function TabsLayout() {
       screenOptions={{
         headerShown: false,
       }}>
-      <Tabs.Screen name="index" options={{ title: '今天' }} />
-      <Tabs.Screen name="tasks" options={{ title: '任务' }} />
+      <Tabs.Screen name="index" options={{ title: '首页' }} />
+      <Tabs.Screen name="tasks" options={{ title: '工作区' }} />
       <Tabs.Screen name="schedule" options={{ title: '日程' }} />
       <Tabs.Screen name="classes" options={{ title: '班级' }} />
-      <Tabs.Screen name="workbench" options={{ title: '空间' }} />
+      <Tabs.Screen name="workbench" options={{ title: '积累' }} />
     </Tabs>
   );
 }

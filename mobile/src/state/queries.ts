@@ -12,11 +12,16 @@ import {
   deleteScheduleItem,
   deleteStudentEvent,
   deleteTaskSoft,
+  deleteWorkspaceMcpServer,
+  deleteWorkspaceSkill,
+  discoverWorkspaceMcpTools,
   fetchAiModelConfig,
   fetchArtifactsList,
+  fetchChatSessions,
   fetchClassroomObjects,
   fetchDeletedEducationFacts,
   fetchEducationFacts,
+  fetchHarnessState,
   fetchMaterialsList,
   fetchMemoriesList,
   fetchMobileDashboard,
@@ -27,6 +32,11 @@ import {
   mutateEducationFact,
   restoreMaterialMetadata,
   saveAiModelConfig,
+  setExecutionTarget,
+  setThinkingLevel,
+  setToolPreset,
+  toggleWorkspaceMcpServer,
+  toggleWorkspaceSkill,
   updateMaterialMetadata,
   updateScheduleItem,
   updateStudentEvent,
@@ -34,7 +44,10 @@ import {
   updateTaskFields,
   uploadAndIntakeMaterial,
   upsertMemory,
+  upsertWorkspaceMcpServer,
+  upsertWorkspaceSkill,
   type ClassroomDomain,
+  type ExecutionTarget,
   type MobileCalendarItem,
   type MobileDashboardPayload,
   type MobileStudent,
@@ -42,6 +55,8 @@ import {
   type MobileTimetableItem,
   type StudentParentNote,
   type TaskStage,
+  type ThinkingLevel,
+  type ToolPreset,
 } from '@/api';
 import { getIsoWeekday, getTodayIso } from '@/utils/date';
 
@@ -60,6 +75,10 @@ export const queryKeys = {
   classroom: (workspaceId: string | null, domain: ClassroomDomain) =>
     ['classroom', workspaceId, domain] as const,
   aiModelConfig: (workspaceId: string | null) => ['ai-model-config', workspaceId] as const,
+  harness: (workspaceId: string | null) => ['harness', workspaceId] as const,
+  chatSessions: (workspaceId: string | null) => ['chat-sessions', workspaceId] as const,
+  workspaceStudentEvents: (workspaceId: string | null) =>
+    ['workspace-student-events', workspaceId] as const,
   reminders: (workspaceId: string | null) => ['reminders', workspaceId] as const,
   artifacts: (workspaceId: string | null, taskId?: string) =>
     ['artifacts', workspaceId, taskId || 'all'] as const,
@@ -677,6 +696,192 @@ export function useUpdateStudentProfileMutation() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+    },
+  });
+}
+
+export function useWorkspaceStudentEventsQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.workspaceStudentEvents(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchStudentEvents(workspaceId, { limit: 60 });
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useChatSessionsQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.chatSessions(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchChatSessions(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 15_000,
+  });
+}
+
+export function useHarnessQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.harness(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchHarnessState(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 20_000,
+  });
+}
+
+export function useSetToolPresetMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (preset: ToolPreset) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return setToolPreset(workspaceId, preset);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+    },
+  });
+}
+
+export function useSetThinkingLevelMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (level: ThinkingLevel) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return setThinkingLevel(workspaceId, level);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.chatSessions(workspaceId) }),
+      ]);
+    },
+  });
+}
+
+export function useSetExecutionTargetMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (target: ExecutionTarget) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return setExecutionTarget(workspaceId, target);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.chatSessions(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.aiModelConfig(workspaceId) }),
+      ]);
+    },
+  });
+}
+
+export function useUpsertSkillMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof upsertWorkspaceSkill>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return upsertWorkspaceSkill(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+    },
+  });
+}
+
+export function useToggleSkillMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { skillId: string; enabled: boolean }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return toggleWorkspaceSkill(workspaceId, params.skillId, params.enabled);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+    },
+  });
+}
+
+export function useDeleteSkillMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (skillId: string) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return deleteWorkspaceSkill(workspaceId, skillId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+    },
+  });
+}
+
+export function useUpsertMcpServerMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof upsertWorkspaceMcpServer>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return upsertWorkspaceMcpServer(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+    },
+  });
+}
+
+export function useDiscoverMcpToolsMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (serverId: string) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return discoverWorkspaceMcpTools(workspaceId, serverId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+    },
+  });
+}
+
+export function useToggleMcpServerMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { serverId: string; enabled: boolean }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return toggleWorkspaceMcpServer(workspaceId, params.serverId, params.enabled);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+    },
+  });
+}
+
+export function useDeleteMcpServerMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (serverId: string) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return deleteWorkspaceMcpServer(workspaceId, serverId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
     },
   });
 }

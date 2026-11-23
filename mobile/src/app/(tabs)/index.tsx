@@ -2,21 +2,22 @@ import { type Href, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { type MobileCalendarItem, type MobileTask, type TaskStage } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
+import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
-import {
-  nextStageActionLabel,
-  nextTaskStage,
-  TaskDetailSheet,
-} from '@/components/TaskDetailSheet';
+import { TaskDetailSheet } from '@/components/TaskDetailSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
-import { useDashboardData, useMoveTaskStageMutation } from '@/state/queries';
+import {
+  useChatSessionsQuery,
+  useDashboardData,
+  useFactsQuery,
+  useHarnessQuery,
+  useRemindersQuery,
+} from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
-  Card,
   EmptyState,
   FloatingAiBot,
   GroupedList,
@@ -26,169 +27,119 @@ import {
   Row,
   Screen,
   SectionHeader,
-  SegmentedControl,
   Sheet,
   SkeletonCard,
   SymbolIcon,
-  triggerErrorHaptic,
   triggerLightHaptic,
-  triggerSuccessHaptic,
-  useToast,
 } from '@/ui';
-import {
-  formatDateRange,
-  formatPeriodLabel,
-  formatShortDate,
-  formatTodayHeader,
-  formatWeekdayLabel,
-} from '@/utils/date';
+import { formatPeriodLabel, formatShortDate, formatTodayHeader } from '@/utils/date';
 
-const STAGE_META: Record<
-  TaskStage,
-  {
-    label: string;
-    tone: 'neutral' | 'accent';
-  }
-> = {
-  todo: { label: '待开始', tone: 'neutral' },
-  progress: { label: '进行中', tone: 'neutral' },
-  review: { label: '待确认', tone: 'accent' },
-  done: { label: '已完成', tone: 'neutral' },
-};
-
-function stageMeta(stage: string) {
-  return STAGE_META[(stage as TaskStage) in STAGE_META ? (stage as TaskStage) : 'todo'];
-}
-
-function formatCompactMonthDay(isoDate: string | null | undefined): string {
-  if (!isoDate) return '待定';
-  const match = /^\d{4}-(\d{2})-(\d{2})/.exec(isoDate.trim());
-  if (!match) return '—';
-  return `${Number.parseInt(match[1], 10)}/${Number.parseInt(match[2], 10)}`;
-}
-
-function NotionCheckbox({ stage, onPress }: { stage: string; onPress: () => void }) {
-  const { colors } = useTheme();
-  const isDone = stage === 'done';
-  const isReview = stage === 'review';
-  const isProgress = stage === 'progress';
-
-  const borderColor = isDone
-    ? colors.text
-    : isReview
-      ? colors.accent
-      : isProgress
-        ? colors.text
-        : colors.borderStrong;
-
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="推进任务状态"
-      hitSlop={10}
-      onPress={onPress}
-      style={[
-        styles.checkbox,
-        {
-          borderColor,
-          backgroundColor: isDone ? colors.text : 'transparent',
-        },
-      ]}>
-      {isDone ? (
-        <SymbolIcon name="checkmark" size={10} color={colors.canvas} weight="bold" />
-      ) : isProgress || isReview ? (
-        <View
-          style={[
-            styles.checkboxDot,
-            { backgroundColor: isReview ? colors.accent : colors.text },
-          ]}
-        />
-      ) : null}
-    </Pressable>
-  );
-}
-
-export default function TodayScreen() {
+export default function HomeScreen() {
   const { colors, radii, spacing, typography } = useTheme();
-  const { showToast } = useToast();
   const router = useRouter();
-  const { accountLabel, activeWorkspace, workspaceError, reloadWorkspaces } = useSession();
+  const { workspaceError, reloadWorkspaces } = useSession();
   const {
     query,
     tasks,
     pendingTasks,
     reviewTasks,
     todayTimetable,
-    timetable,
     upcomingCalendar,
     students,
   } = useDashboardData();
-  const moveTaskMutation = useMoveTaskStageMutation();
+  const harnessQuery = useHarnessQuery(true);
+  const sessionsQuery = useChatSessionsQuery(true);
+  const remindersQuery = useRemindersQuery(true);
+  const factsQuery = useFactsQuery(true);
 
-  const [scheduleScope, setScheduleScope] = useState<'today' | 'week'>('today');
   const [accountOpen, setAccountOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [taskCreateOpen, setTaskCreateOpen] = useState(false);
   const [obsCreateOpen, setObsCreateOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [selectedCalendar, setSelectedCalendar] = useState<MobileCalendarItem | null>(null);
 
   const selectedTask = useMemo(
     () => (selectedTaskId ? tasks.find((t) => t.task_id === selectedTaskId) ?? null : null),
     [selectedTaskId, tasks],
   );
 
-  const { greeting, dateLabel } = formatTodayHeader();
-  const visibleTimetable = scheduleScope === 'today' ? todayTimetable : timetable.slice(0, 6);
-  const workspaceShort = activeWorkspace ? activeWorkspace.id.slice(0, 6).toUpperCase() : '未选择';
+  const { dateLabel } = formatTodayHeader();
+  const runtime = harnessQuery.data?.runtime;
+  const executionTarget = harnessQuery.data?.execution_target || 'auto';
+  const spaceLabel =
+    executionTarget === 'desktop'
+      ? runtime?.desktop_online
+        ? '电脑端 · 在线'
+        : '电脑端 · 离线'
+      : executionTarget === 'cloud'
+        ? '云端空间'
+        : runtime?.desktop_online
+          ? '电脑端优先'
+          : '云端空间';
 
-  const handleAdvanceTask = async (task: MobileTask) => {
-    if (moveTaskMutation.isPending) return;
-    const target = nextTaskStage(task.stage);
-    try {
-      await moveTaskMutation.mutateAsync({
-        taskId: task.task_id,
-        toStage: target,
-        expectedRevision: task.revision,
-      });
-      triggerSuccessHaptic();
-      showToast(`已切换为「${stageMeta(target).label}」`, 'success');
-    } catch (err) {
-      triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '更新任务状态失败', 'error');
-    }
+  const pendingRemindersCount = (remindersQuery.data ?? []).filter(
+    (r) => !r.acknowledged_at,
+  ).length;
+  const pendingFactsCount = (factsQuery.data ?? []).filter(
+    (f) => f.status === 'candidate' || f.status === 'held',
+  ).length;
+  const attentionCount = reviewTasks.length + pendingFactsCount + pendingRemindersCount;
+
+  const recentSessions = (sessionsQuery.data?.sessions ?? []).slice(0, 4);
+  const nextSlot = todayTimetable[0] ?? null;
+  const nextCal = upcomingCalendar[0] ?? null;
+
+  const openChat = (params?: { sessionId?: string; prompt?: string }) => {
+    router.push({ pathname: '/chat', params } as unknown as Href);
   };
 
   return (
     <View style={styles.root}>
       <Screen
-        title="今天"
-        eyebrow={`${dateLabel} · ${greeting}`}
+        title="首页"
+        eyebrow={`${dateLabel} · ${students.length} 名学生`}
         background="plain"
-        refreshing={query.isRefetching}
+        refreshing={query.isRefetching || sessionsQuery.isRefetching || harnessQuery.isRefetching}
         onRefresh={() => {
           void query.refetch();
+          void sessionsQuery.refetch();
+          void harnessQuery.refetch();
+          void remindersQuery.refetch();
+          void factsQuery.refetch();
         }}
         headerLeft={
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="切换工作区"
+            accessibilityLabel="切换云端空间或电脑端"
             onPress={() => {
               triggerLightHaptic();
               setAccountOpen(true);
             }}
-            style={styles.workspaceTrigger}>
-            <View style={[styles.workspaceDot, { backgroundColor: colors.accent }]} />
+            style={[
+              styles.spaceChip,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderColor: colors.border,
+              },
+            ]}>
+            <SymbolIcon
+              name={
+                executionTarget === 'desktop' ||
+                (executionTarget === 'auto' && runtime?.desktop_online)
+                  ? 'desktopcomputer'
+                  : 'icloud'
+              }
+              size={12}
+              color={colors.accent}
+            />
             <Text
               numberOfLines={1}
-              style={[
-                typography.footnote,
-                { color: colors.text, fontWeight: '600', maxWidth: 148 },
-              ]}>
-              {accountLabel || '工作区'} · {workspaceShort}
+              style={[typography.caption1, { color: colors.text, fontWeight: '600', maxWidth: 132 }]}>
+              {spaceLabel}
             </Text>
-            <SymbolIcon name="chevron.down" size={10} color={colors.textDim} weight="semibold" />
+            <SymbolIcon name="chevron.down" size={9} color={colors.textDim} weight="semibold" />
           </Pressable>
         }
         headerRight={
@@ -196,20 +147,20 @@ export default function TodayScreen() {
             <IconButton
               icon="bell"
               accessibilityLabel="提醒收件箱"
-              variant="ghost"
-              size={32}
+              variant={pendingRemindersCount > 0 ? 'accent' : 'ghost'}
+              size={30}
               onPress={() => setRemindersOpen(true)}
             />
             <IconButton
               icon="plus"
               accessibilityLabel="快速记录"
-              variant="accent"
+              variant="surface"
               size={30}
               onPress={() => setQuickCaptureOpen(true)}
             />
             <IconButton
               icon="ellipsis"
-              accessibilityLabel="账户与设置"
+              accessibilityLabel="空间与账户"
               variant="ghost"
               size={34}
               onPress={() => setAccountOpen(true)}
@@ -225,17 +176,14 @@ export default function TodayScreen() {
             <SymbolIcon name="exclamationmark.triangle" size={15} color={colors.warning} />
             <Text style={[typography.footnote, { color: colors.text, flex: 1 }]}>
               {workspaceError ||
-                (query.error instanceof Error ? query.error.message : '工作台暂时无法读取')}
+                (query.error instanceof Error ? query.error.message : '数据暂时无法读取')}
             </Text>
             <Pressable
               accessibilityRole="button"
               onPress={() => {
                 triggerLightHaptic();
-                if (workspaceError) {
-                  void reloadWorkspaces();
-                } else {
-                  void query.refetch();
-                }
+                if (workspaceError) void reloadWorkspaces();
+                else void query.refetch();
               }}>
               <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
                 重试
@@ -248,11 +196,10 @@ export default function TodayScreen() {
           <View style={{ gap: spacing.md }}>
             <SkeletonCard lines={2} />
             <SkeletonCard lines={3} />
-            <SkeletonCard lines={3} />
           </View>
         ) : (
           <>
-            {/* Borderless Notion Callout Property Bar */}
+            {/* Compact Status Bar (Links straight to dedicated Desktop-aligned tabs — zero duplicate lists!) */}
             <View
               style={[
                 styles.metricCallout,
@@ -262,32 +209,15 @@ export default function TodayScreen() {
                 accessibilityRole="button"
                 onPress={() => {
                   triggerLightHaptic();
-                  router.push('/(tabs)/schedule' as Href);
-                }}
-                style={styles.metricCell}>
-                <RollingNumber
-                  value={todayTimetable.length}
-                  lineHeight={28}
-                  style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
-                />
-                <Text style={[typography.caption1, { color: colors.textMuted }]}>今日课程</Text>
-              </Pressable>
-
-              <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
-
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
                   router.push('/(tabs)/tasks' as Href);
                 }}
                 style={styles.metricCell}>
                 <RollingNumber
                   value={pendingTasks.length}
-                  lineHeight={28}
+                  lineHeight={26}
                   style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
                 />
-                <Text style={[typography.caption1, { color: colors.textMuted }]}>待办任务</Text>
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>进行中任务</Text>
               </Pressable>
 
               <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
@@ -296,195 +226,238 @@ export default function TodayScreen() {
                 accessibilityRole="button"
                 onPress={() => {
                   triggerLightHaptic();
-                  router.push(
-                    (reviewTasks.length > 0 ? '/(tabs)/tasks' : '/(tabs)/classes') as Href,
-                  );
+                  if (pendingRemindersCount > 0) setRemindersOpen(true);
+                  else router.push('/(tabs)/tasks' as Href);
                 }}
                 style={styles.metricCell}>
                 <RollingNumber
-                  value={reviewTasks.length > 0 ? reviewTasks.length : students.length}
-                  lineHeight={28}
+                  value={attentionCount}
+                  lineHeight={26}
                   style={{
                     ...typography.title2,
-                    color: reviewTasks.length > 0 ? colors.accent : colors.text,
+                    color: attentionCount > 0 ? colors.accent : colors.text,
                     fontWeight: '700',
                   }}
                 />
-                <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                  {reviewTasks.length > 0 ? '待确认' : '名学生'}
-                </Text>
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>待我确认</Text>
+              </Pressable>
+
+              <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  triggerLightHaptic();
+                  router.push('/(tabs)/schedule' as Href);
+                }}
+                style={styles.metricCell}>
+                <RollingNumber
+                  value={todayTimetable.length}
+                  lineHeight={26}
+                  style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
+                />
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>今日课节</Text>
               </Pressable>
             </View>
 
-            {/* Flat Notion Timetable Database */}
+            {/* Desktop Launchpad 2x2 Quick Actions */}
             <View style={{ gap: spacing.xs }}>
-              <SectionHeader
-                title="课表"
-                trailing={
-                  timetable.length > 0 ? (
-                    <View style={{ width: 116 }}>
-                      <SegmentedControl
-                        value={scheduleScope}
-                        onChange={setScheduleScope}
-                        options={[
-                          { value: 'today', label: '今日' },
-                          { value: 'week', label: '本周' },
-                        ]}
-                      />
-                    </View>
-                  ) : null
-                }
-              />
+              <SectionHeader title="协作入口" />
+              <View style={styles.launchGrid}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    openChat();
+                  }}
+                  style={[
+                    styles.launchTile,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.separator,
+                      borderRadius: radii.md,
+                    },
+                  ]}>
+                  <SymbolIcon name="sparkles" size={18} color={colors.accent} />
+                  <Text style={[typography.headline, { color: colors.text }]}>AI 协作</Text>
+                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                    {spaceLabel}
+                  </Text>
+                </Pressable>
 
-              {visibleTimetable.length > 0 ? (
-                <GroupedList variant="flat">
-                  {visibleTimetable.map((slot) => {
-                    const weekday = formatWeekdayLabel(slot.day_of_week);
-                    const period = formatPeriodLabel(slot.period);
-                    const detailParts = [
-                      scheduleScope === 'week' ? weekday : null,
-                      slot.notes,
-                    ].filter(Boolean);
-                    return (
-                      <Row
-                        key={slot.id}
-                        title={slot.subject || '课程'}
-                        subtitle={detailParts.join(' · ') || undefined}
-                        leading={
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              typography.caption1,
-                              styles.periodTag,
-                              { color: colors.textDim },
-                            ]}>
-                            {period || '课节'}
-                          </Text>
-                        }
-                        trailing={
-                          slot.class_name ? <Pill label={slot.class_name} tone="neutral" /> : null
-                        }
-                      />
-                    );
-                  })}
-                </GroupedList>
-              ) : (
-                <EmptyState
-                  icon="calendar.badge.clock"
-                  title={scheduleScope === 'today' ? '今日无排课' : '暂无课表'}
-                  actionLabel={
-                    scheduleScope === 'today' && timetable.length > 0
-                      ? `查看本周 (${timetable.length})`
-                      : undefined
-                  }
-                  onAction={
-                    scheduleScope === 'today' && timetable.length > 0
-                      ? () => setScheduleScope('week')
-                      : undefined
-                  }
-                />
-              )}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    openChat({
+                      prompt:
+                        '请结合我的周课表、教学记忆与班级学情，帮我准备下一节课的 40 分钟教案与随堂小测（含参考答案）。',
+                    });
+                  }}
+                  style={[
+                    styles.launchTile,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.separator,
+                      borderRadius: radii.md,
+                    },
+                  ]}>
+                  <SymbolIcon name="book.closed" size={18} color={colors.text} />
+                  <Text style={[typography.headline, { color: colors.text }]}>课前准备</Text>
+                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                    教案与随堂测
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setObsCreateOpen(true);
+                  }}
+                  style={[
+                    styles.launchTile,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.separator,
+                      borderRadius: radii.md,
+                    },
+                  ]}>
+                  <SymbolIcon name="note.text.badge.plus" size={18} color={colors.text} />
+                  <Text style={[typography.headline, { color: colors.text }]}>记录观察</Text>
+                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                    学情与同伴互动
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setGraphOpen(true);
+                  }}
+                  style={[
+                    styles.launchTile,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.separator,
+                      borderRadius: radii.md,
+                    },
+                  ]}>
+                  <SymbolIcon
+                    name="point.3.connected.trianglepath.dotted"
+                    size={18}
+                    color={colors.text}
+                  />
+                  <Text style={[typography.headline, { color: colors.text }]}>学生图谱</Text>
+                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                    学习 · 互动 · 家校
+                  </Text>
+                </Pressable>
+              </View>
             </View>
 
-            {/* Flat Notion Task Checklist */}
-            <View style={{ gap: spacing.xs }}>
-              <SectionHeader
-                title="近期任务"
-                actionLabel={pendingTasks.length > 0 ? '全部' : undefined}
-                onAction={() => router.push('/(tabs)/tasks' as Href)}
-              />
-              {pendingTasks.length > 0 ? (
+            {/* Next Up Single-Line Contextual Strip (No duplication with Schedule/Workspace) */}
+            {(nextSlot || nextCal || reviewTasks.length > 0) ? (
+              <View style={{ gap: spacing.xs }}>
+                <SectionHeader title="当前焦点" />
                 <GroupedList variant="flat">
-                  {pendingTasks.slice(0, 4).map((task) => {
-                    const meta = stageMeta(task.stage);
-                    const subtitle = [
-                      task.due_date ? `${formatShortDate(task.due_date)} 截止` : null,
-                      task.note,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ');
-                    return (
-                      <Row
-                        key={task.task_id}
-                        title={task.title}
-                        subtitle={subtitle || undefined}
-                        subtitleLines={1}
-                        leading={
-                          <NotionCheckbox
-                            stage={task.stage}
-                            onPress={() => void handleAdvanceTask(task)}
-                          />
-                        }
-                        trailing={<Pill label={meta.label} tone={meta.tone} />}
-                        onPress={() => setSelectedTaskId(task.task_id)}
-                        swipeActionLabel={nextStageActionLabel(task.stage)}
-                        swipeActionIcon={task.stage === 'review' ? 'checkmark' : 'arrow.right'}
-                        onSwipeAction={() => void handleAdvanceTask(task)}
-                      />
-                    );
-                  })}
-                </GroupedList>
-              ) : (
-                <EmptyState
-                  icon="checkmark.square"
-                  title="暂无待办任务"
-                  actionLabel="新建任务"
-                  onAction={() => setTaskCreateOpen(true)}
-                />
-              )}
-            </View>
-
-            {/* Flat Notion School Calendar */}
-            <View style={{ gap: spacing.xs }}>
-              <SectionHeader
-                title="校历安排"
-                actionLabel={upcomingCalendar.length > 0 ? '全部' : undefined}
-                onAction={() => router.push('/(tabs)/schedule' as Href)}
-              />
-              {upcomingCalendar.length > 0 ? (
-                <GroupedList variant="flat">
-                  {upcomingCalendar.slice(0, 4).map((item) => (
+                  {nextSlot ? (
                     <Row
-                      key={item.id}
-                      title={item.name}
-                      subtitle={item.notes || formatDateRange(item.date, item.end_date) || undefined}
-                      subtitleLines={1}
-                      leading={
-                        <Text
-                          style={[
-                            typography.caption1,
-                            styles.dateCol,
-                            { color: colors.textMuted },
-                          ]}>
-                          {formatCompactMonthDay(item.date)}
-                        </Text>
+                      title={`${nextSlot.subject || '课程'}${nextSlot.class_name ? ` · ${nextSlot.class_name}` : ''}`}
+                      subtitle={nextSlot.notes || '点击前往日程查看本周完整课表'}
+                      icon="calendar.badge.clock"
+                      trailing={
+                        <Pill label={formatPeriodLabel(nextSlot.period) || '今日'} tone="neutral" />
                       }
-                      onPress={() => setSelectedCalendar(item)}
+                      chevron
+                      onPress={() => router.push('/(tabs)/schedule' as Href)}
+                    />
+                  ) : nextCal ? (
+                    <Row
+                      title={nextCal.name}
+                      subtitle={nextCal.notes || '即将到来的校历节点'}
+                      icon="calendar"
+                      trailing={
+                        nextCal.date ? (
+                          <Pill label={formatShortDate(nextCal.date)} tone="neutral" />
+                        ) : null
+                      }
+                      chevron
+                      onPress={() => router.push('/(tabs)/schedule' as Href)}
+                    />
+                  ) : null}
+
+                  {reviewTasks.slice(0, 2).map((task) => (
+                    <Row
+                      key={task.task_id}
+                      title={task.title}
+                      subtitle={task.note || (task.due_date ? `${formatShortDate(task.due_date)} 截止` : '待确认')}
+                      icon="checkmark.shield"
+                      iconTone="accent"
+                      trailing={<Pill label="待确认" tone="accent" />}
+                      chevron
+                      onPress={() => setSelectedTaskId(task.task_id)}
+                    />
+                  ))}
+                </GroupedList>
+              </View>
+            ) : null}
+
+            {/* Recent AI Collaboration Sessions (Synced with Desktop!) */}
+            <View style={{ gap: spacing.xs }}>
+              <SectionHeader
+                title="近期 AI 协作"
+                actionLabel="新建对话"
+                onAction={() => openChat()}
+              />
+              {recentSessions.length > 0 ? (
+                <GroupedList variant="flat">
+                  {recentSessions.map((s) => (
+                    <Row
+                      key={s.session_id}
+                      title={s.title}
+                      subtitle={s.last_message_preview || '点击继续对话'}
+                      subtitleLines={1}
+                      icon="bubble.left.and.bubble.right"
+                      trailing={
+                        s.source_kind === 'desktop' ? (
+                          <Pill label="电脑端" tone="neutral" />
+                        ) : undefined
+                      }
+                      chevron
+                      onPress={() => openChat({ sessionId: s.session_id })}
                     />
                   ))}
                 </GroupedList>
               ) : (
-                <EmptyState icon="calendar" title="近期没有校历安排" />
+                <EmptyState
+                  icon="sparkles"
+                  title="开始第一轮教学协作"
+                  message="支持云端直连或连接电脑，手机端与桌面端历史自动同步。"
+                  actionLabel="打开 AI 协作"
+                  onAction={() => openChat()}
+                />
               )}
             </View>
           </>
         )}
       </Screen>
 
-      {/* Draggable Minimalist Animated AI Robot on Home */}
-      <FloatingAiBot onPress={() => router.push('/chat' as Href)} />
+      <FloatingAiBot onPress={() => openChat()} />
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
+      <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
 
       <Sheet
         visible={quickCaptureOpen}
-        title="快速记录"
+        title="快速新建"
         onClose={() => setQuickCaptureOpen(false)}>
         <GroupedList variant="flat">
           <Row
             title="记录学生观察"
-            subtitle="写入学情表现或同伴互动，自动归档到对应学生"
+            subtitle="写入学情表现或同伴互动，自动更新学生图谱"
             icon="note.text.badge.plus"
             iconTone="accent"
             chevron
@@ -495,7 +468,7 @@ export default function TodayScreen() {
           />
           <Row
             title="新建教学任务"
-            subtitle="设置截止日期与备注，同步至桌面端看板"
+            subtitle="进入工作区看板并同步至桌面端"
             icon="checkmark.square"
             chevron
             onPress={() => {
@@ -505,7 +478,7 @@ export default function TodayScreen() {
           />
           <Row
             title="上传教学材料"
-            subtitle="拍照或选取讲义试卷存入云端材料库"
+            subtitle="拍照或选取讲义试卷存入积累材料库"
             icon="folder.badge.plus"
             chevron
             onPress={() => {
@@ -519,30 +492,6 @@ export default function TodayScreen() {
       <TaskFormSheet visible={taskCreateOpen} onClose={() => setTaskCreateOpen(false)} />
       <TaskDetailSheet task={selectedTask} onClose={() => setSelectedTaskId(null)} />
       <ObservationFormSheet visible={obsCreateOpen} onClose={() => setObsCreateOpen(false)} />
-
-      <Sheet
-        visible={Boolean(selectedCalendar)}
-        title="校历详情"
-        onClose={() => setSelectedCalendar(null)}>
-        {selectedCalendar ? (
-          <Card>
-            <View style={{ gap: spacing.xs }}>
-              <Pill label={selectedCalendar.type || '校历安排'} tone="neutral" />
-              <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
-                {selectedCalendar.name}
-              </Text>
-              <Text style={[typography.subheadline, { color: colors.textMuted }]}>
-                {formatDateRange(selectedCalendar.date, selectedCalendar.end_date)}
-              </Text>
-              {selectedCalendar.notes ? (
-                <Text style={[typography.body, { color: colors.textMuted, marginTop: 4 }]}>
-                  {selectedCalendar.notes}
-                </Text>
-              ) : null}
-            </View>
-          </Card>
-        ) : null}
-      </Sheet>
     </View>
   );
 }
@@ -551,17 +500,14 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
-  workspaceTrigger: {
+  spaceChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     paddingVertical: 6,
-    paddingHorizontal: 2,
-  },
-  workspaceDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   calloutError: {
     flexDirection: 'row',
@@ -584,25 +530,15 @@ const styles = StyleSheet.create({
     width: StyleSheet.hairlineWidth,
     marginVertical: 4,
   },
-  periodTag: {
-    width: 46,
-    fontVariant: ['tabular-nums'],
+  launchGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
   },
-  dateCol: {
-    width: 44,
-    fontVariant: ['tabular-nums'],
-  },
-  checkbox: {
-    width: 18,
-    height: 18,
-    borderRadius: 4.5,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkboxDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+  launchTile: {
+    width: '48.2%',
+    padding: 14,
+    gap: 6,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });
