@@ -34,6 +34,11 @@ import {
 } from '@/ui';
 import { formatPeriodLabel, formatShortDate, formatTodayHeader } from '@/utils/date';
 
+function plainPreview(text: string | null | undefined): string {
+  if (!text) return '点击继续对话';
+  return text.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim() || '点击继续对话';
+}
+
 export default function HomeScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const router = useRouter();
@@ -417,7 +422,7 @@ export default function HomeScreen() {
                     <Row
                       key={s.session_id}
                       title={s.title}
-                      subtitle={s.last_message_preview || '点击继续对话'}
+                      subtitle={plainPreview(s.last_message_preview)}
                       subtitleLines={1}
                       icon="bubble.left.and.bubble.right"
                       trailing={

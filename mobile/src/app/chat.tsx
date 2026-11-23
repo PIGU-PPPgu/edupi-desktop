@@ -1094,7 +1094,7 @@ export default function ChatModalScreen() {
           {
             borderTopColor: colors.separator,
             backgroundColor: colors.canvasPlain,
-            paddingBottom: keyboardOverlap > 0 ? 8 : Math.max(insets.bottom, 12),
+            paddingBottom: keyboardOverlap > 0 ? 12 : Math.max(insets.bottom, 12),
           },
         ]}>
         {/* Pending Attachments Preview Strip */}
