@@ -84,17 +84,19 @@
 - **证据位置**：`mobile/app.json`、`mobile/package.json`、`mobile/package-lock.json`、`mobile/eslint.config.js`、`tsconfig.json`、`eslint.config.mjs`
 - **未验证条件**：真实设备签名构建、TestFlight 打包上传（M9）、重新生成官方 registry lockfile（按需）。
 
-### M2：设计系统与 4-Tab 信息架构（检查点 A 终版：Notion 极简纸白 × 炭黑暗色）
-- **代码版本**：`05702372`、`5cf33c70`、`31038226`、`79297e67`、`348acc86`
-- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，Notion 浅色 `#F7F6F3/#FFFFFF` 与暗色 `#191919/#202020` 双模式，0 警告 0 报错）
+### M2：设计系统与 5-Tab 信息架构（检查点 A 终版：纯纸面 Notion 5-Tab + 首页可拖动 AI 机器人）
+- **代码版本**：`05702372`、`5cf33c70`、`348acc86`、`afb5c628`
+- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，Notion 浅色纯白 `#FFFFFF` 与暗色纯炭 `#191919` 通栏纸面，0 报错）
 - **操作或命令**：
-  - 按用户明确确认（「老老实实走 Notion 风格 + 极致清爽去掉卡通吉祥物与像素装饰」），彻底清理 `PiMascot.tsx`/`GildedShimmer.tsx`/`SparkleBurst.tsx`，恢复桌面端同源极简 `π` 图标（`icon.png`/`splash-icon.png`）。
-  - 构建正统 Notion 语义色板（暖白纸底 `#F7F6F3`、暖炭黑 `#37352F`、暗色 `#191919`/`#202020`、低饱和属性标签色、极细分割线），保留外观切换（`跟随系统 / 浅色 / 深色`，持久化并同步驱动 iOS 26 原生 Liquid Glass Tab 栏）。
-  - 将首页 KPI 重构为 Notion 三列属性条，保留丝滑 Reanimated 大标题折叠、弹性分段控件、滚轮数字和任务行右滑手势；完成 `tsc --noEmit`、`expo lint`、模拟器重编安装（已清理 `/tmp/edupi-sim-build`）与 6 张实机截图校验。
-- **预期结果**：静态检查 0 错误 0 警告；全套界面克制清爽、与桌面端 EduPi 高度一致、亮/暗双模式均零 LogBox 警告。
-- **实际结果**：`tsc --noEmit` 与 `expo lint` 均退出码 0；6 张实机截图（今天亮/暗、班级、学生档案、工作台、登录）全部零警告清晰渲染。
-- **证据位置**：`mobile/src/theme/{tokens.ts,useTheme.tsx}`、`mobile/src/ui/*`、`mobile/src/app/*`、`mobile/assets/images/icon.png`、artifact 截图 `cp-notion-today-light.png`、`cp-notion-today-dark.png`、`cp-notion-classes-light.png`、`cp-notion-student-light.png`、`cp-notion-workbench-light.png`、`cp-notion-login-light.png`
-- **未验证条件**：待用户在检查点 A 最终确认 Notion 极简基线后，连续推进 M4 真实读写、M5–M6 AI 对话与 M7–M9 TestFlight 交付。
+  - 响应用户反馈（「导航栏少了一个 tab、对话做到首页变成可动的机器人、摆脱 SwiftUI/系统设置卡片感」）：
+    1. 放弃原生 `NativeTabs` 与灰底白框的 iOS 设置风，改用定制 5-Tab Reanimated 底栏（`今天` · `任务` · `日程` · `班级` · `空间`）配顶部极细滑动指示条；
+    2. 全站升级为纯白/纯炭通栏纸面 + 极细水平分割线 + Notion 方形复选框与无框列表；
+    3. 移除独立「对话」Tab，新增首页右下角可自由拖动、松手磁吸左右边缘、自然眨眼并跟随拖动方向转眼的极简微交互 AI 机器人 `FloatingAiBot.tsx`，点击弹出独立 `/chat` 模态页。
+  - 完成 `tsc --noEmit`、`expo lint` 及 7 张 5-Tab 实机截图校验。
+- **预期结果**：5 个 Tab 结构完整均衡、完全脱离系统设置卡片味、悬浮机器人可渲染且 0 阴影提示。
+- **实际结果**：`tsc --noEmit` 与 `expo lint` 均退出码 0；7 张实机截图全部清晰呈现纯纸面 Notion 排版与定制 5-Tab 底栏。
+- **证据位置**：`mobile/src/app/(tabs)/{_layout.tsx,index.tsx,tasks.tsx,schedule.tsx,classes.tsx,workbench.tsx}`、`mobile/src/app/chat.tsx`、`mobile/src/ui/FloatingAiBot.tsx`、artifact 截图 `cp-notion5-*.png` 与预览册 `notion-preview.md`
+- **未验证条件**：待用户在检查点 A 最终确认这版 5-Tab 纯纸面 Notion 架构与可拖动机器人，确认后即刻连续推进 M4 真实读写、M5–M6 实时 AI 对话与 M7–M9 TestFlight 交付。
 
 ### M3：Supabase Auth、SecureStore、契约校验与只读数据层
 - **代码版本**：`05702372`、`dfe6398d`、`5cf33c70`
