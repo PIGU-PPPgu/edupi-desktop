@@ -156,3 +156,24 @@
   - `ARCHIVE_SUCCEEDED` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-11-23 18:06:24 +08:00）。
   - 产物与测试数据清理完成：删除 `/tmp/edupi-tf-archive`（220 MiB）、gitignored `mobile/ios/`（673 MiB）与 `/tmp/edupi-mobile-dev-creds.env`，合计释放约 893 MiB（根分区可用空间 668 GiB）；隔离测试工作区 `f79d4aea-0024-4154-9cce-d19117043677` 与账号 `edupi-mobile-dev-1795354747@example.invalid` 已级联删除（`DELETE 1` / `DELETE 1`）。
 - **未验证条件**：待 Apple 处理完成（通常 5–15 分钟）后在真机 TestFlight 安装 `1.0.0 (4)`，用真实教师账号端到端核验登录、业务读写、桌面在线实时 AI 对话与系统通知提醒续聊。
+
+### M10：`1.0.0 (5)` 崩溃根因彻底修复、新图标与 LeiBox 粒子动效（已归档待上传，外部阻塞：Xcode Apple Account 凭据刷新）
+- **代码版本**：`e77b1c8a`（去除全部 Reanimated Worklet / FlashList / 原生 Header 注入 + 新增 LeiBox 粒子组件与新图标）+ `c27e2e05`（修复 Expo Router 58 自定义 `tabBar` 切换崩溃）
+- **崩溃根因定位**：
+  1. **最致命根因（所有底部 Tab 点击闪退）**：Expo Router 58 (`BottomTabView.js`) 向自定义 `tabBar` 传入 `{ state, descriptors, emitter, navigateToTab, insets }` 而非旧版 `navigation`。旧代码通过 `as unknown as` 绕过类型检查并调用 `navigation.emit(...)`，导致每次点击「任务」「日程」「班级」「空间」均抛出 `Unhandled JS Exception: TypeError: Cannot read property 'emit' of undefined` 并触发 `RCTFatalException` 闪退。已改为使用 `Tabs` 真实类型与 `emitter.emit(...)` / `navigateToTab(route.key)`。
+  2. **RN 0.88.1 Fabric + Reanimated 4.7.1 Worklet 闪退隐患**：`SharedValue.set()` 非 worklet，原 `FloatingAiBot` / `GroupedList` 在 `Gesture.Pan/Tap` 回调内调用 `.set()`，且 `classes.tsx` 使用 `FlashList`、`student/[id].tsx` 与 `chat.tsx` 使用 `navigation.setOptions({ headerRight })`。已全面替换为 React Native 原生 `Animated`（`useNativeDriver: true`）、`RNAnimated.FlatList`、自定义浮动顶栏与全局 `AppErrorBoundary`，且 `mobile/src/` 内 `react-native-reanimated` 引用归零。
+- **新图标与 LeiBox 组件**：
+  - 全新深黑磨砂 + 奶油白建筑感 `π` 立体造型 + 单颗高亮焦糖橙/电光蓝精度球图标（`mobile/assets/images/icon.png`、`splash-icon.png` 与 `BrandMark.tsx` 1:1 匹配）。
+  - 安装 `npx skills add https://leibox.pantoria.cn --skill leibox` 并原生 React Native SVG 移植 3 款精选组件（保留 MIT 版权声明）：
+    - `DissolveOrb.tsx`（LeiBox `thinking-orb` / `dissolve-ui@0.0.6`）：96 颗 3D 斐波那契粒子球，支持触摸排斥与 `idle` / `thinking` 轨道环 / `searching` 黄金角雷达扫描 / `error` 状态无缝形变（已接入登录页、启动加载遮罩与 AI 对话空状态）。
+    - `DotMatrixLoader.tsx`（LeiBox `ai-generating`）：双焦点呼吸点阵加载器（已接入启动加载遮罩与 AI 生成/排队状态）。
+    - `BorderBeamCard.tsx`（LeiBox `border-beam`）：卡片外缘流光束（已接入登录表单卡片与 AI 对话输入框）。
+- **端到端验证证据**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → 0 errors, 0 warnings。
+  - 真点击 Release 压测：构建 `Release-iphonesimulator` 安装至全新重置的 `iPhone 17 Pro (iOS 26.5)`，编写独立 XCUITest 以真实账号 `pigou@edupi.local` 只读遍历登录、首页「今天」、点击悬浮 AI 机器人进入 `/chat`、点击全部 5 个底部 Tab（`今天`/`任务`/`日程`/`班级`/`空间`）、任务筛选与详情抽屉、日程周课表与校历切换、52 名学生列表进入 `/student/[id]` 及 3 个分段 Tab、空间 4 个子抽屉（教育记忆/材料库/班级方案/审核中心）→ **`Executed 1 test, with 0 failures (0 unexpected)`（`** TEST SUCCEEDED **`）**，全程 0 崩溃。
+  - 视觉证据：已核验 `cp-v5-homescreen-icon.png`、`cp-v5-login-light.png`、`cp-v5-login-dark.png`、`cp-v5-today-real.png`、`cp-v5-chat-orb.png`、`cp-v5-tasks-real.png`、`cp-v5-schedule-real.png`、`cp-v5-classes-real.png`、`cp-v5-student-real.png`、`cp-v5-space-real.png`、`cp-v5-space-materials.png`。
+- **Release 归档与外部阻塞**：
+  - `xcodebuild archive`（Release / `iphoneos` / Team `BY3XZG2839` / Build `5`）→ **`** ARCHIVE SUCCEEDED **`**。
+  - `xcodebuild -exportArchive` 阶段因本机 Xcode Keychain 中的 Apple Account 会话失效触发外部阻塞：`DVTDeveloperAccountManager: Invalid credentials in keychain for 2D574520-898A-42E2-A553-A3DF69D1E0F6, missing Xcode-Username` → `App Store Connect access for "BY3XZG2839" is required`。
+  - **已保留待上传归档产物**：`/Users/iguppp/Library/Developer/Xcode/Archives/2026-11-23/EduPi-1.0.0-b5.xcarchive`（212 MiB，用途：Xcode Organizer 一键 Distribute 上传或重新登录后免编译秒传 TestFlight `1.0.0 (5)`；**清理条件**：`1.0.0 (5)` 成功上传 TestFlight 后删除）。
+  - **已完成清理**：删除 `/tmp/edupi-tf-archive/dd`（2.3 GiB）、gitignored `mobile/ios/`（673 MiB）、`/tmp/edupi-sim-build`、`/tmp/edupi-smoke-uitest*`、`/tmp/leibox-ref`（388 KiB），合计释放约 3.0+ GiB（根分区可用空间 669 GiB）。
