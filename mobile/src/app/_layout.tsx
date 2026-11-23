@@ -21,6 +21,10 @@ import { BrandMark, ToastProvider } from '@/ui';
 
 void SplashScreen.preventAutoHideAsync();
 
+export const unstable_settings = {
+  anchor: '(tabs)',
+};
+
 function RootNavigator() {
   const { phase } = useSession();
   const { colors, isDark } = useTheme();
@@ -97,12 +101,23 @@ function RootNavigator() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="login" options={{ headerShown: false, animation: 'fade' }} />
         <Stack.Screen
+          name="chat"
+          options={{
+            headerShown: true,
+            headerTransparent: true,
+            headerBackButtonDisplayMode: 'minimal',
+            headerTintColor: colors.text,
+            headerTitle: 'AI 对话',
+            presentation: 'modal',
+          }}
+        />
+        <Stack.Screen
           name="student/[id]"
           options={{
             headerShown: true,
             headerTransparent: true,
             headerBackButtonDisplayMode: 'minimal',
-            headerTintColor: colors.accent,
+            headerTintColor: colors.text,
             headerTitle: '',
           }}
         />

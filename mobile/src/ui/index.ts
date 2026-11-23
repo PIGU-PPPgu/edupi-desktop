@@ -3,6 +3,7 @@ export * from './BrandMark';
 export * from './Button';
 export * from './Card';
 export * from './EmptyState';
+export * from './FloatingAiBot';
 export * from './GroupedList';
 export * from './haptics';
 export * from './Pill';

@@ -46,11 +46,11 @@ export function SectionHeader({
       <Text
         accessibilityRole="header"
         style={[
-          typography.footnote,
+          typography.caption1,
           {
-            color: colors.textMuted,
+            color: colors.textDim,
             fontWeight: '600',
-            letterSpacing: 0.2,
+            letterSpacing: 0.4,
           },
         ]}>
         {title}
@@ -65,7 +65,7 @@ export function SectionHeader({
               triggerLightHaptic();
               onAction();
             }}>
-            <Text style={[typography.footnote, { color: colors.textMuted, fontWeight: '500' }]}>
+            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
               {actionLabel}
             </Text>
           </Pressable>
@@ -78,10 +78,12 @@ export function SectionHeader({
 interface GroupedListProps {
   children: React.ReactNode;
   footer?: string;
+  /** 'flat' renders Notion edge-to-edge hairline rows; 'card' renders subtle bordered block. */
+  variant?: 'flat' | 'card';
   style?: ViewStyle;
 }
 
-export function GroupedList({ children, footer, style }: GroupedListProps) {
+export function GroupedList({ children, footer, variant = 'flat', style }: GroupedListProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const items = React.Children.toArray(children).filter(Boolean);
 
@@ -89,12 +91,22 @@ export function GroupedList({ children, footer, style }: GroupedListProps) {
     <View style={style}>
       <View
         style={[
-          styles.group,
-          {
-            backgroundColor: colors.surface,
-            borderRadius: radii.lg,
-            borderColor: colors.border,
-          },
+          variant === 'card'
+            ? [
+                styles.groupCard,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderRadius: radii.md,
+                  borderColor: colors.separator,
+                },
+              ]
+            : [
+                styles.groupFlat,
+                {
+                  borderTopColor: colors.separator,
+                  borderBottomColor: colors.separator,
+                },
+              ],
         ]}>
         {items.map((child, idx) => (
           <React.Fragment key={idx}>
@@ -104,7 +116,7 @@ export function GroupedList({ children, footer, style }: GroupedListProps) {
                   styles.divider,
                   {
                     backgroundColor: colors.separator,
-                    marginLeft: spacing.md,
+                    marginLeft: variant === 'card' ? spacing.md : 0,
                   },
                 ]}
               />
@@ -119,7 +131,7 @@ export function GroupedList({ children, footer, style }: GroupedListProps) {
             typography.caption1,
             {
               color: colors.textDim,
-              paddingHorizontal: spacing.xs,
+              paddingHorizontal: 2,
               paddingTop: spacing.xs,
             },
           ]}>
@@ -169,7 +181,7 @@ export function Row({
   accessibilityLabel,
   subtitleLines = 2,
 }: RowProps) {
-  const { colors, motion, radii, spacing, typography } = useTheme();
+  const { colors, motion, typography } = useTheme();
   const scale = useSharedValue(1);
   const swipeX = useSharedValue(0);
   const thresholdCrossed = useSharedValue(false);
@@ -187,28 +199,21 @@ export function Row({
     ],
   }));
 
-  const iconColors = {
-    neutral: { bg: colors.surfaceSoft, fg: colors.textMuted },
-    accent: { bg: colors.accentSoft, fg: colors.accent },
-    success: { bg: colors.successSoft, fg: colors.success },
-    warning: { bg: colors.warningSoft, fg: colors.warning },
-    danger: { bg: colors.dangerSoft, fg: colors.danger },
-    purple: { bg: colors.purpleSoft, fg: colors.purple },
+  const iconFg = {
+    neutral: colors.textMuted,
+    accent: colors.accent,
+    success: colors.success,
+    warning: colors.warning,
+    danger: colors.danger,
+    purple: colors.purple,
   }[iconTone];
 
   const inner = (
-    <View style={[styles.row, { paddingHorizontal: spacing.md, paddingVertical: 12 }]}>
+    <View style={styles.row}>
       {leading}
       {!leading && icon ? (
-        <View
-          style={[
-            styles.iconTile,
-            {
-              backgroundColor: iconColors.bg,
-              borderRadius: radii.sm,
-            },
-          ]}>
-          <SymbolIcon name={icon} size={15} color={iconColors.fg} weight="medium" />
+        <View style={styles.iconSlot}>
+          <SymbolIcon name={icon} size={17} color={iconFg} weight="regular" />
         </View>
       ) : null}
 
@@ -219,7 +224,7 @@ export function Row({
             typography.body,
             {
               color: destructive ? colors.danger : colors.text,
-              fontWeight: '500',
+              fontWeight: '400',
             },
           ]}>
           {title}
@@ -240,13 +245,13 @@ export function Row({
 
       <View style={styles.rowRight}>
         {value ? (
-          <Text numberOfLines={1} style={[typography.subheadline, { color: colors.textDim }]}>
+          <Text numberOfLines={1} style={[typography.footnote, { color: colors.textDim }]}>
             {value}
           </Text>
         ) : null}
         {trailing}
         {chevron ? (
-          <SymbolIcon name="chevron.right" size={12} color={colors.textDim} weight="semibold" />
+          <SymbolIcon name="chevron.right" size={11} color={colors.textDim} weight="medium" />
         ) : null}
       </View>
     </View>
@@ -272,7 +277,7 @@ export function Row({
         scale.set(withSpring(1, motion.springSnappy));
       }}
       style={[
-        { opacity: disabled ? 0.42 : 1, backgroundColor: colors.surface },
+        { opacity: disabled ? 0.42 : 1, backgroundColor: colors.canvas },
         animatedStyle,
       ]}>
       {inner}
@@ -331,15 +336,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    paddingHorizontal: 4,
+    paddingVertical: 2,
   },
   sectionHeaderRight: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
-  group: {
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+  groupFlat: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  groupCard: {
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   divider: {
@@ -349,11 +358,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    minHeight: 50,
+    minHeight: 48,
+    paddingVertical: 11,
+    paddingHorizontal: 2,
   },
-  iconTile: {
-    width: 30,
-    height: 30,
+  iconSlot: {
+    width: 24,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
@@ -366,7 +376,7 @@ const styles = StyleSheet.create({
   rowRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     flexShrink: 0,
   },
   swipeContainer: {
@@ -380,7 +390,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     justifyContent: 'center',
-    paddingLeft: 16,
+    paddingLeft: 14,
   },
   swipeBadge: {
     flexDirection: 'row',

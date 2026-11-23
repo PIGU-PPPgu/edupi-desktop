@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { type Href, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { LinearTransition } from 'react-native-reanimated';
@@ -11,6 +11,7 @@ import { useTheme } from '@/theme';
 import {
   Card,
   EmptyState,
+  FloatingAiBot,
   GroupedList,
   IconButton,
   Pill,
@@ -37,27 +38,60 @@ const STAGE_META: Record<
   {
     label: string;
     tone: 'neutral' | 'accent' | 'warning' | 'success';
-    icon: 'circle' | 'clock' | 'exclamationmark.circle' | 'checkmark.circle';
   }
 > = {
-  todo: { label: '待开始', tone: 'neutral', icon: 'circle' },
-  progress: { label: '进行中', tone: 'accent', icon: 'clock' },
-  review: { label: '待确认', tone: 'warning', icon: 'exclamationmark.circle' },
-  done: { label: '已完成', tone: 'success', icon: 'checkmark.circle' },
+  todo: { label: '待开始', tone: 'neutral' },
+  progress: { label: '进行中', tone: 'accent' },
+  review: { label: '待确认', tone: 'warning' },
+  done: { label: '已完成', tone: 'success' },
 };
 
 function stageMeta(stage: string) {
   return STAGE_META[(stage as TaskStage) in STAGE_META ? (stage as TaskStage) : 'todo'];
 }
 
-function parseMonthDay(isoDate: string | null | undefined): { month: string; day: string } {
-  if (!isoDate) return { month: '待定', day: '—' };
+function formatCompactMonthDay(isoDate: string | null | undefined): string {
+  if (!isoDate) return '待定';
   const match = /^\d{4}-(\d{2})-(\d{2})/.exec(isoDate.trim());
-  if (!match) return { month: '日期', day: '—' };
-  return {
-    month: `${Number.parseInt(match[1], 10)}月`,
-    day: String(Number.parseInt(match[2], 10)),
-  };
+  if (!match) return '—';
+  return `${Number.parseInt(match[1], 10)}/${Number.parseInt(match[2], 10)}`;
+}
+
+function NotionCheckbox({ stage }: { stage: string }) {
+  const { colors } = useTheme();
+  const isDone = stage === 'done';
+  const isReview = stage === 'review';
+  const isProgress = stage === 'progress';
+
+  const borderColor = isDone
+    ? colors.success
+    : isReview
+      ? colors.warning
+      : isProgress
+        ? colors.accent
+        : colors.borderStrong;
+
+  return (
+    <View
+      style={[
+        styles.checkbox,
+        {
+          borderColor,
+          backgroundColor: isDone ? colors.success : 'transparent',
+        },
+      ]}>
+      {isDone ? (
+        <SymbolIcon name="checkmark" size={10} color="#FFFFFF" weight="bold" />
+      ) : isProgress || isReview ? (
+        <View
+          style={[
+            styles.checkboxDot,
+            { backgroundColor: isReview ? colors.warning : colors.accent },
+          ]}
+        />
+      ) : null}
+    </View>
+  );
 }
 
 export default function TodayScreen() {
@@ -81,66 +115,62 @@ export default function TodayScreen() {
   const [selectedCalendar, setSelectedCalendar] = useState<MobileCalendarItem | null>(null);
 
   const { greeting, dateLabel } = formatTodayHeader();
-  const visibleTimetable = scheduleScope === 'today' ? todayTimetable : timetable.slice(0, 8);
+  const visibleTimetable = scheduleScope === 'today' ? todayTimetable : timetable.slice(0, 6);
   const workspaceShort = activeWorkspace ? activeWorkspace.id.slice(0, 6).toUpperCase() : '未选择';
 
   return (
-    <Screen
-      title="今天"
-      eyebrow={`${dateLabel} · ${greeting}`}
-      refreshing={query.isRefetching}
-      onRefresh={() => {
-        void query.refetch();
-      }}
-      headerLeft={
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="切换工作区"
-          onPress={() => {
-            triggerLightHaptic();
-            setAccountOpen(true);
-          }}
-          style={[
-            styles.workspaceChip,
-            {
-              backgroundColor: colors.surface,
-              borderColor: colors.border,
-              borderRadius: radii.pill,
-            },
-          ]}>
-          <View style={[styles.workspaceDot, { backgroundColor: colors.success }]} />
-          <Text numberOfLines={1} style={[typography.caption1, { color: colors.text }]}>
-            {accountLabel || '工作区'} · {workspaceShort}
-          </Text>
-        </Pressable>
-      }
-      headerRight={
-        <>
-          <IconButton
-            icon="plus"
-            accessibilityLabel="快速记录"
-            variant="surface"
-            size={36}
-            onPress={() => setQuickRecordOpen(true)}
-          />
-          <IconButton
-            icon="person.crop.circle"
-            accessibilityLabel="账户与设置"
-            variant="surface"
-            size={36}
-            onPress={() => setAccountOpen(true)}
-          />
-        </>
-      }>
-      {workspaceError || query.error ? (
-        <Card variant="tinted">
-          <View style={styles.errorRow}>
-            <SymbolIcon
-              name="exclamationmark.triangle"
-              size={16}
-              color={colors.warning}
-              weight="semibold"
+    <View style={styles.root}>
+      <Screen
+        title="今天"
+        eyebrow={`${dateLabel} · ${greeting}`}
+        background="plain"
+        refreshing={query.isRefetching}
+        onRefresh={() => {
+          void query.refetch();
+        }}
+        headerLeft={
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="切换工作区"
+            onPress={() => {
+              triggerLightHaptic();
+              setAccountOpen(true);
+            }}
+            style={styles.workspaceTrigger}>
+            <View style={[styles.workspaceDot, { backgroundColor: colors.success }]} />
+            <Text
+              numberOfLines={1}
+              style={[typography.footnote, { color: colors.text, fontWeight: '600', maxWidth: 148 }]}>
+              {accountLabel || '工作区'} · {workspaceShort}
+            </Text>
+            <SymbolIcon name="chevron.down" size={10} color={colors.textDim} weight="semibold" />
+          </Pressable>
+        }
+        headerRight={
+          <>
+            <IconButton
+              icon="plus"
+              accessibilityLabel="快速记录"
+              variant="ghost"
+              size={34}
+              onPress={() => setQuickRecordOpen(true)}
             />
+            <IconButton
+              icon="ellipsis"
+              accessibilityLabel="账户与设置"
+              variant="ghost"
+              size={34}
+              onPress={() => setAccountOpen(true)}
+            />
+          </>
+        }>
+        {workspaceError || query.error ? (
+          <View
+            style={[
+              styles.calloutError,
+              { backgroundColor: colors.warningSoft, borderRadius: radii.md },
+            ]}>
+            <SymbolIcon name="exclamationmark.triangle" size={15} color={colors.warning} />
             <Text style={[typography.footnote, { color: colors.text, flex: 1 }]}>
               {workspaceError ||
                 (query.error instanceof Error ? query.error.message : '工作台暂时无法读取')}
@@ -160,28 +190,36 @@ export default function TodayScreen() {
               </Text>
             </Pressable>
           </View>
-        </Card>
-      ) : null}
+        ) : null}
 
-      {query.isLoading ? (
-        <View style={{ gap: spacing.md }}>
-          <SkeletonCard lines={2} />
-          <SkeletonCard lines={3} />
-          <SkeletonCard lines={3} />
-        </View>
-      ) : (
-        <>
-          {/* Unified Notion-style 3-column summary bar */}
-          <Card padding="none">
-            <View style={styles.metricStrip}>
-              <View style={styles.metricCell}>
+        {query.isLoading ? (
+          <View style={{ gap: spacing.md }}>
+            <SkeletonCard lines={2} />
+            <SkeletonCard lines={3} />
+            <SkeletonCard lines={3} />
+          </View>
+        ) : (
+          <>
+            {/* Borderless Notion Callout Property Bar */}
+            <View
+              style={[
+                styles.metricCallout,
+                { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
+              ]}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  triggerLightHaptic();
+                  router.push('/(tabs)/schedule' as Href);
+                }}
+                style={styles.metricCell}>
                 <RollingNumber
                   value={todayTimetable.length}
-                  lineHeight={30}
-                  style={{ ...typography.title1, color: colors.text }}
+                  lineHeight={28}
+                  style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
                 />
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>今日课程</Text>
-              </View>
+              </Pressable>
 
               <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
 
@@ -189,16 +227,13 @@ export default function TodayScreen() {
                 accessibilityRole="button"
                 onPress={() => {
                   triggerLightHaptic();
-                  router.push('/(tabs)/workbench');
+                  router.push('/(tabs)/tasks' as Href);
                 }}
-                style={({ pressed }) => [
-                  styles.metricCell,
-                  pressed ? { backgroundColor: colors.surfaceSoft } : null,
-                ]}>
+                style={styles.metricCell}>
                 <RollingNumber
                   value={pendingTasks.length}
-                  lineHeight={30}
-                  style={{ ...typography.title1, color: colors.text }}
+                  lineHeight={28}
+                  style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
                 />
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>待办任务</Text>
               </Pressable>
@@ -211,16 +246,14 @@ export default function TodayScreen() {
                   triggerLightHaptic();
                   router.push('/(tabs)/classes');
                 }}
-                style={({ pressed }) => [
-                  styles.metricCell,
-                  pressed ? { backgroundColor: colors.surfaceSoft } : null,
-                ]}>
+                style={styles.metricCell}>
                 <RollingNumber
                   value={reviewTasks.length > 0 ? reviewTasks.length : students.length}
-                  lineHeight={30}
+                  lineHeight={28}
                   style={{
-                    ...typography.title1,
+                    ...typography.title2,
                     color: reviewTasks.length > 0 ? colors.warning : colors.text,
+                    fontWeight: '700',
                   }}
                 />
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>
@@ -228,158 +261,155 @@ export default function TodayScreen() {
                 </Text>
               </Pressable>
             </View>
-          </Card>
 
-          <Animated.View
-            layout={LinearTransition.springify().damping(22).stiffness(260)}
-            style={{ gap: spacing.xs }}>
-            <SectionHeader
-              title="课表"
-              trailing={
-                timetable.length > 0 ? (
-                  <View style={{ width: 124 }}>
-                    <SegmentedControl
-                      value={scheduleScope}
-                      onChange={setScheduleScope}
-                      options={[
-                        { value: 'today', label: '今日' },
-                        { value: 'week', label: '本周' },
-                      ]}
-                    />
-                  </View>
-                ) : null
-              }
-            />
-
-            {visibleTimetable.length > 0 ? (
-              <GroupedList>
-                {visibleTimetable.map((slot) => {
-                  const weekday = formatWeekdayLabel(slot.day_of_week);
-                  const period = formatPeriodLabel(slot.period);
-                  const detailParts = [
-                    scheduleScope === 'week' ? weekday : null,
-                    period,
-                    slot.notes,
-                  ].filter(Boolean);
-                  return (
-                    <Row
-                      key={slot.id}
-                      title={slot.subject || '课程'}
-                      subtitle={detailParts.join(' · ') || undefined}
-                      icon="book.closed"
-                      iconTone="neutral"
-                      trailing={
-                        slot.class_name ? <Pill label={slot.class_name} tone="neutral" /> : null
-                      }
-                    />
-                  );
-                })}
-              </GroupedList>
-            ) : (
-              <EmptyState
-                icon="calendar.badge.clock"
-                title={scheduleScope === 'today' ? '今日无排课' : '暂无课表'}
-                actionLabel={
-                  scheduleScope === 'today' && timetable.length > 0
-                    ? `查看本周 (${timetable.length})`
-                    : undefined
-                }
-                onAction={
-                  scheduleScope === 'today' && timetable.length > 0
-                    ? () => setScheduleScope('week')
-                    : undefined
+            {/* Flat Notion Timetable Database */}
+            <Animated.View
+              layout={LinearTransition.springify().damping(24).stiffness(280)}
+              style={{ gap: spacing.xs }}>
+              <SectionHeader
+                title="课表"
+                trailing={
+                  timetable.length > 0 ? (
+                    <View style={{ width: 116 }}>
+                      <SegmentedControl
+                        value={scheduleScope}
+                        onChange={setScheduleScope}
+                        options={[
+                          { value: 'today', label: '今日' },
+                          { value: 'week', label: '本周' },
+                        ]}
+                      />
+                    </View>
+                  ) : null
                 }
               />
-            )}
-          </Animated.View>
 
-          <View style={{ gap: spacing.xs }}>
-            <SectionHeader
-              title="近期任务"
-              actionLabel={pendingTasks.length > 0 ? '全部' : undefined}
-              onAction={() => router.push('/(tabs)/workbench')}
-            />
-            {pendingTasks.length > 0 ? (
-              <GroupedList>
-                {pendingTasks.slice(0, 4).map((task) => {
-                  const meta = stageMeta(task.stage);
-                  const subtitle = [
-                    task.due_date ? `${formatShortDate(task.due_date)} 截止` : null,
-                    task.note,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ');
-                  return (
-                    <Row
-                      key={task.task_id}
-                      title={task.title}
-                      subtitle={subtitle || undefined}
-                      subtitleLines={1}
-                      icon={meta.icon}
-                      iconTone={meta.tone}
-                      trailing={<Pill label={meta.label} tone={meta.tone} />}
-                      chevron
-                      onPress={() => setSelectedTask(task)}
-                      swipeActionLabel="详情"
-                      onSwipeAction={() => setSelectedTask(task)}
-                    />
-                  );
-                })}
-              </GroupedList>
-            ) : (
-              <EmptyState icon="checkmark.circle" title="暂无待办任务" />
-            )}
-          </View>
+              {visibleTimetable.length > 0 ? (
+                <GroupedList variant="flat">
+                  {visibleTimetable.map((slot) => {
+                    const weekday = formatWeekdayLabel(slot.day_of_week);
+                    const period = formatPeriodLabel(slot.period);
+                    const detailParts = [
+                      scheduleScope === 'week' ? weekday : null,
+                      slot.notes,
+                    ].filter(Boolean);
+                    return (
+                      <Row
+                        key={slot.id}
+                        title={slot.subject || '课程'}
+                        subtitle={detailParts.join(' · ') || undefined}
+                        leading={
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              typography.caption1,
+                              styles.periodTag,
+                              { color: colors.textDim },
+                            ]}>
+                            {period || '课节'}
+                          </Text>
+                        }
+                        trailing={
+                          slot.class_name ? <Pill label={slot.class_name} tone="neutral" /> : null
+                        }
+                      />
+                    );
+                  })}
+                </GroupedList>
+              ) : (
+                <EmptyState
+                  icon="calendar.badge.clock"
+                  title={scheduleScope === 'today' ? '今日无排课' : '暂无课表'}
+                  actionLabel={
+                    scheduleScope === 'today' && timetable.length > 0
+                      ? `查看本周 (${timetable.length})`
+                      : undefined
+                  }
+                  onAction={
+                    scheduleScope === 'today' && timetable.length > 0
+                      ? () => setScheduleScope('week')
+                      : undefined
+                  }
+                />
+              )}
+            </Animated.View>
 
-          <View style={{ gap: spacing.xs }}>
-            <SectionHeader title="校历安排" />
-            {upcomingCalendar.length > 0 ? (
-              <GroupedList>
-                {upcomingCalendar.slice(0, 4).map((item) => {
-                  const badge = parseMonthDay(item.date);
-                  return (
+            {/* Flat Notion Task Checklist */}
+            <View style={{ gap: spacing.xs }}>
+              <SectionHeader
+                title="近期任务"
+                actionLabel={pendingTasks.length > 0 ? '全部' : undefined}
+                onAction={() => router.push('/(tabs)/tasks' as Href)}
+              />
+              {pendingTasks.length > 0 ? (
+                <GroupedList variant="flat">
+                  {pendingTasks.slice(0, 4).map((task) => {
+                    const meta = stageMeta(task.stage);
+                    const subtitle = [
+                      task.due_date ? `${formatShortDate(task.due_date)} 截止` : null,
+                      task.note,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    return (
+                      <Row
+                        key={task.task_id}
+                        title={task.title}
+                        subtitle={subtitle || undefined}
+                        subtitleLines={1}
+                        leading={<NotionCheckbox stage={task.stage} />}
+                        trailing={<Pill label={meta.label} tone={meta.tone} />}
+                        onPress={() => setSelectedTask(task)}
+                        swipeActionLabel="详情"
+                        onSwipeAction={() => setSelectedTask(task)}
+                      />
+                    );
+                  })}
+                </GroupedList>
+              ) : (
+                <EmptyState icon="checkmark.square" title="暂无待办任务" />
+              )}
+            </View>
+
+            {/* Flat Notion School Calendar */}
+            <View style={{ gap: spacing.xs }}>
+              <SectionHeader
+                title="校历安排"
+                actionLabel={upcomingCalendar.length > 0 ? '全部' : undefined}
+                onAction={() => router.push('/(tabs)/schedule' as Href)}
+              />
+              {upcomingCalendar.length > 0 ? (
+                <GroupedList variant="flat">
+                  {upcomingCalendar.slice(0, 4).map((item) => (
                     <Row
                       key={item.id}
                       title={item.name}
-                      subtitle={
-                        [formatDateRange(item.date, item.end_date), item.notes]
-                          .filter(Boolean)
-                          .join(' · ') || undefined
-                      }
+                      subtitle={item.notes || formatDateRange(item.date, item.end_date) || undefined}
                       subtitleLines={1}
                       leading={
-                        <View
+                        <Text
                           style={[
-                            styles.dateLeaf,
-                            {
-                              backgroundColor: colors.surfaceSoft,
-                              borderRadius: radii.sm,
-                            },
+                            typography.caption1,
+                            styles.dateCol,
+                            { color: colors.textMuted },
                           ]}>
-                          <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                            {badge.month}
-                          </Text>
-                          <Text
-                            style={[
-                              typography.subheadline,
-                              { color: colors.text, fontWeight: '600', lineHeight: 18 },
-                            ]}>
-                            {badge.day}
-                          </Text>
-                        </View>
+                          {formatCompactMonthDay(item.date)}
+                        </Text>
                       }
-                      chevron
                       onPress={() => setSelectedCalendar(item)}
                     />
-                  );
-                })}
-              </GroupedList>
-            ) : (
-              <EmptyState icon="calendar" title="近期没有校历安排" />
-            )}
-          </View>
-        </>
-      )}
+                  ))}
+                </GroupedList>
+              ) : (
+                <EmptyState icon="calendar" title="近期没有校历安排" />
+              )}
+            </View>
+          </>
+        )}
+      </Screen>
+
+      {/* Draggable Minimalist Animated AI Robot on Home */}
+      <FloatingAiBot onPress={() => router.push('/chat' as Href)} />
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
 
@@ -421,7 +451,7 @@ export default function TodayScreen() {
                 </View>
               </Card>
 
-              <GroupedList>
+              <GroupedList variant="flat">
                 <Row
                   title="截止日期"
                   value={selectedTask.due_date ? formatShortDate(selectedTask.due_date) : '未设置'}
@@ -458,49 +488,66 @@ export default function TodayScreen() {
           </Card>
         ) : null}
       </Sheet>
-    </Screen>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  workspaceChip: {
+  root: {
+    flex: 1,
+  },
+  workspaceTrigger: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 10,
     paddingVertical: 6,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
-    maxWidth: 172,
+    paddingHorizontal: 2,
   },
   workspaceDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
-  errorRow: {
+  calloutError: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    padding: 12,
   },
-  metricStrip: {
+  metricCallout: {
     flexDirection: 'row',
     alignItems: 'stretch',
+    paddingVertical: 12,
   },
   metricCell: {
     flex: 1,
-    paddingVertical: 14,
-    paddingHorizontal: 12,
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 2,
   },
   metricDivider: {
     width: StyleSheet.hairlineWidth,
-    marginVertical: 12,
+    marginVertical: 4,
   },
-  dateLeaf: {
-    width: 38,
-    height: 40,
+  periodTag: {
+    width: 46,
+    fontVariant: ['tabular-nums'],
+  },
+  dateCol: {
+    width: 44,
+    fontVariant: ['tabular-nums'],
+  },
+  checkbox: {
+    width: 18,
+    height: 18,
+    borderRadius: 4.5,
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  checkboxDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
 });

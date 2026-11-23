@@ -24,7 +24,7 @@ export default function WorkbenchScreen() {
   const { colors, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { accountLabel, activeWorkspace } = useSession();
-  const { query, tasks, reviewTasks, calendar, timetable } = useDashboardData();
+  const { query, reviewTasks } = useDashboardData();
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [resourceShelf, setResourceShelf] = useState<ResourceShelfKind | null>(null);
@@ -36,56 +36,25 @@ export default function WorkbenchScreen() {
 
   return (
     <Screen
-      title="工作台"
-      eyebrow="全模块视图"
+      title="空间"
+      eyebrow="资料与长期积累"
+      background="plain"
       refreshing={query.isRefetching}
       onRefresh={() => {
         void query.refetch();
       }}
       headerRight={
         <IconButton
-          icon="person.crop.circle"
+          icon="ellipsis"
           accessibilityLabel="账户与设置"
-          variant="surface"
-          size={36}
+          variant="ghost"
+          size={34}
           onPress={() => setAccountOpen(true)}
         />
       }>
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="教师工作" />
-        <GroupedList>
-          <Row
-            title="任务看板"
-            subtitle="待办、推进与截止日期"
-            icon="checklist"
-            iconTone="accent"
-            value={`${tasks.length}`}
-            chevron
-            onPress={() => notifyPlanned('任务编辑与流转')}
-          />
-          <Row
-            title="校历与课表"
-            subtitle="学期安排与周课表"
-            icon="calendar"
-            iconTone="neutral"
-            value={`${calendar.length + timetable.length}`}
-            chevron
-            onPress={() => notifyPlanned('校历与课表管理')}
-          />
-          <Row
-            title="教学与课前准备"
-            subtitle="备课方案与课堂练习"
-            icon="book.closed"
-            iconTone="neutral"
-            trailing={<Pill label="即将推出" tone="neutral" />}
-            onPress={() => notifyPlanned('课前准备')}
-          />
-        </GroupedList>
-      </View>
-
-      <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="长期积累" />
-        <GroupedList>
+        <SectionHeader title="资料库" />
+        <GroupedList variant="flat">
           <Row
             title="教育记忆"
             subtitle="教学偏好与长期上下文"
@@ -95,28 +64,6 @@ export default function WorkbenchScreen() {
             onPress={() => setResourceShelf('memories')}
           />
           <Row
-            title="洞察分析"
-            subtitle="班级共性趋势与学情"
-            icon="chart.bar.xaxis"
-            iconTone="neutral"
-            trailing={<Pill label="即将推出" tone="neutral" />}
-            onPress={() => notifyPlanned('洞察分析')}
-          />
-          <Row
-            title="成长档案"
-            subtitle="学生阶段成长对比"
-            icon="sparkles"
-            iconTone="neutral"
-            trailing={<Pill label="即将推出" tone="neutral" />}
-            onPress={() => notifyPlanned('成长档案')}
-          />
-        </GroupedList>
-      </View>
-
-      <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="控制与资源" />
-        <GroupedList>
-          <Row
             title="材料库"
             subtitle="讲义、试卷与参考材料"
             icon="folder"
@@ -124,6 +71,19 @@ export default function WorkbenchScreen() {
             chevron
             onPress={() => setResourceShelf('materials')}
           />
+          <Row
+            title="教学与课前准备"
+            subtitle="备课方案与课堂练习"
+            icon="book.closed"
+            trailing={<Pill label="即将推出" tone="neutral" />}
+            onPress={() => notifyPlanned('课前准备')}
+          />
+        </GroupedList>
+      </View>
+
+      <View style={{ gap: spacing.xs }}>
+        <SectionHeader title="洞察与审核" />
+        <GroupedList variant="flat">
           <Row
             title="待审核"
             subtitle="AI 提取事实与待确认事项"
@@ -139,10 +99,23 @@ export default function WorkbenchScreen() {
             onPress={() => notifyPlanned('审核中心')}
           />
           <Row
+            title="洞察分析"
+            subtitle="班级共性趋势与学情"
+            icon="chart.bar.xaxis"
+            trailing={<Pill label="即将推出" tone="neutral" />}
+            onPress={() => notifyPlanned('洞察分析')}
+          />
+          <Row
+            title="成长档案"
+            subtitle="学生阶段成长对比"
+            icon="sparkles"
+            trailing={<Pill label="即将推出" tone="neutral" />}
+            onPress={() => notifyPlanned('成长档案')}
+          />
+          <Row
             title="提醒中心"
             subtitle="事项到期与通知续聊"
             icon="bell"
-            iconTone="neutral"
             trailing={<Pill label="即将推出" tone="neutral" />}
             onPress={() => notifyPlanned('提醒中心')}
           />
@@ -150,8 +123,8 @@ export default function WorkbenchScreen() {
       </View>
 
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="账户" />
-        <GroupedList>
+        <SectionHeader title="工作区与外观" />
+        <GroupedList variant="flat">
           <Row
             title={accountLabel || '账户设置'}
             subtitle={
@@ -160,7 +133,6 @@ export default function WorkbenchScreen() {
                 : '未选择工作区'
             }
             icon="person.crop.circle"
-            iconTone="neutral"
             chevron
             onPress={() => setAccountOpen(true)}
           />
@@ -193,7 +165,7 @@ export default function WorkbenchScreen() {
             }}
           />
         ) : (resourcesQuery.data?.length ?? 0) > 0 ? (
-          <GroupedList>
+          <GroupedList variant="flat">
             {resourcesQuery.data!.map((item) => (
               <Row
                 key={item.id}

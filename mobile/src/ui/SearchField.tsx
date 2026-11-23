@@ -27,9 +27,9 @@ export function SearchField({
       style={[
         styles.root,
         {
-          backgroundColor: colors.surface,
-          borderRadius: radii.md,
-          borderColor: focused ? colors.borderStrong : colors.border,
+          backgroundColor: colors.surfaceSoft,
+          borderRadius: radii.sm + 2,
+          borderColor: focused ? colors.borderStrong : 'transparent',
         },
         style,
       ]}>

@@ -31,11 +31,10 @@ export function EmptyState({
       style={[
         styles.root,
         {
-          backgroundColor: colors.surface,
-          borderColor: colors.border,
-          borderRadius: radii.lg,
+          backgroundColor: colors.surfaceSoft,
+          borderRadius: radii.md,
           paddingHorizontal: spacing.lg,
-          paddingVertical: spacing.xl,
+          paddingVertical: spacing.lg,
           gap: spacing.xs,
         },
         style,
@@ -80,7 +79,6 @@ const styles = StyleSheet.create({
   root: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
   },
   medallion: {
     width: 44,

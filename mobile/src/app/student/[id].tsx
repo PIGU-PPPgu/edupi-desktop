@@ -7,7 +7,6 @@ import { useDashboardData, useStudentEventsQuery } from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
   Avatar,
-  Card,
   EmptyState,
   Pill,
   SegmentedControl,
@@ -66,7 +65,7 @@ export default function StudentDossierScreen() {
 
   return (
     <ScrollView
-      style={{ flex: 1, backgroundColor: colors.canvas }}
+      style={{ flex: 1, backgroundColor: colors.canvasPlain }}
       showsVerticalScrollIndicator={false}
       scrollEventThrottle={32}
       onScroll={(event) => {
@@ -91,14 +90,15 @@ export default function StudentDossierScreen() {
       }}>
       {student ? (
         <>
-          <Card padding="lg">
+          {/* Pure Notion Document Page Header */}
+          <View style={[styles.pageHeader, { borderBottomColor: colors.separator }]}>
             <View style={styles.heroHeader}>
-              <Avatar name={student.name} seed={student.student_id} size={56} />
+              <Avatar name={student.name} seed={student.student_id} size={52} />
               <View style={styles.heroInfo}>
                 <Text style={[typography.title1, { color: colors.text }]}>{student.name}</Text>
                 <View style={styles.metaRow}>
-                  <Pill label={student.class_name?.trim() || '未分班'} tone="neutral" size="md" />
-                  <Pill label={`档案 v${student.revision}`} tone="neutral" size="md" />
+                  <Pill label={student.class_name?.trim() || '未分班'} tone="neutral" />
+                  <Pill label={`档案 v${student.revision}`} tone="neutral" />
                 </View>
               </View>
             </View>
@@ -106,11 +106,11 @@ export default function StudentDossierScreen() {
             {traits.length > 0 ? (
               <View style={styles.traitsWrap}>
                 {traits.map((trait, index) => (
-                  <Pill key={`${trait}-${index}`} label={trait} tone="accent" size="md" />
+                  <Pill key={`${trait}-${index}`} label={trait} tone="accent" />
                 ))}
               </View>
             ) : null}
-          </Card>
+          </View>
 
           <SegmentedControl
             value={section}
@@ -143,32 +143,32 @@ export default function StudentDossierScreen() {
                 }}
               />
             ) : events.length > 0 ? (
-              <View style={{ gap: spacing.sm }}>
+              <View>
                 {events.map((ev) => {
                   const kindLabel = ev.kind === 'interaction' ? '互动观察' : '学情记录';
                   const kindTone = ev.kind === 'interaction' ? 'warning' : 'accent';
                   const topic = ev.canonical_topic || ev.topic;
                   return (
-                    <Card key={ev.id} padding="md">
-                      <View style={{ gap: spacing.xs }}>
-                        <View style={styles.eventHeader}>
-                          <Pill label={kindLabel} tone={kindTone} />
-                          {topic ? <Pill label={topic} tone="neutral" /> : null}
-                          <View style={{ flex: 1 }} />
-                          <Text style={[typography.caption1, { color: colors.textDim }]}>
-                            {ev.observed_on ? formatShortDate(ev.observed_on) : ''}
-                          </Text>
-                        </View>
-                        <Text style={[typography.body, { color: colors.text }]}>{ev.summary}</Text>
-                        <View style={styles.eventFooter}>
-                          <SymbolIcon name="clock" size={11} color={colors.textDim} />
-                          <Text style={[typography.caption1, { color: colors.textDim }]}>
-                            修订 v{ev.revision}
-                            {ev.history_count > 0 ? ` · ${ev.history_count} 次历史` : ''}
-                          </Text>
-                        </View>
+                    <View
+                      key={ev.id}
+                      style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
+                      <View style={styles.eventHeader}>
+                        <Pill label={kindLabel} tone={kindTone} />
+                        {topic ? <Pill label={topic} tone="neutral" /> : null}
+                        <View style={{ flex: 1 }} />
+                        <Text style={[typography.caption1, { color: colors.textDim }]}>
+                          {ev.observed_on ? formatShortDate(ev.observed_on) : ''}
+                        </Text>
                       </View>
-                    </Card>
+                      <Text style={[typography.body, { color: colors.text }]}>{ev.summary}</Text>
+                      <View style={styles.eventFooter}>
+                        <SymbolIcon name="clock" size={11} color={colors.textDim} />
+                        <Text style={[typography.caption1, { color: colors.textDim }]}>
+                          修订 v{ev.revision}
+                          {ev.history_count > 0 ? ` · ${ev.history_count} 次历史` : ''}
+                        </Text>
+                      </View>
+                    </View>
                   );
                 })}
               </View>
@@ -179,25 +179,25 @@ export default function StudentDossierScreen() {
 
           {section === 'trajectory' ? (
             trajectory.length > 0 ? (
-              <View style={{ gap: spacing.sm }}>
+              <View>
                 {trajectory.map((item, idx) => (
-                  <Card key={`${item.date || 't'}-${idx}`} padding="md">
-                    <View style={{ gap: 6 }}>
-                      <View style={styles.eventHeader}>
-                        <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                          {item.date ? formatShortDate(item.date) : '记录'}
-                        </Text>
-                        {item.event ? <Pill label={item.event} tone="neutral" /> : null}
-                        <View style={{ flex: 1 }} />
-                        {typeof item.score === 'number' ? (
-                          <Pill label={`${item.score} 分`} tone="success" />
-                        ) : null}
-                      </View>
-                      {item.note ? (
-                        <Text style={[typography.body, { color: colors.text }]}>{item.note}</Text>
+                  <View
+                    key={`${item.date || 't'}-${idx}`}
+                    style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
+                    <View style={styles.eventHeader}>
+                      <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                        {item.date ? formatShortDate(item.date) : '记录'}
+                      </Text>
+                      {item.event ? <Pill label={item.event} tone="neutral" /> : null}
+                      <View style={{ flex: 1 }} />
+                      {typeof item.score === 'number' ? (
+                        <Pill label={`${item.score} 分`} tone="success" />
                       ) : null}
                     </View>
-                  </Card>
+                    {item.note ? (
+                      <Text style={[typography.body, { color: colors.text }]}>{item.note}</Text>
+                    ) : null}
+                  </View>
                 ))}
               </View>
             ) : (
@@ -207,20 +207,20 @@ export default function StudentDossierScreen() {
 
           {section === 'parent' ? (
             parentNotes.length > 0 ? (
-              <View style={{ gap: spacing.sm }}>
+              <View>
                 {parentNotes.map((item, idx) => (
-                  <Card key={`${item.date || 'p'}-${idx}`} padding="md">
-                    <View style={{ gap: 6 }}>
-                      {item.date ? (
-                        <Text style={[typography.caption1, { color: colors.textDim }]}>
-                          {formatShortDate(item.date)}
-                        </Text>
-                      ) : null}
-                      <Text style={[typography.body, { color: colors.text }]}>
-                        {item.note || '—'}
+                  <View
+                    key={`${item.date || 'p'}-${idx}`}
+                    style={[styles.entryBlock, { borderBottomColor: colors.separator }]}>
+                    {item.date ? (
+                      <Text style={[typography.caption1, { color: colors.textDim }]}>
+                        {formatShortDate(item.date)}
                       </Text>
-                    </View>
-                  </Card>
+                    ) : null}
+                    <Text style={[typography.body, { color: colors.text }]}>
+                      {item.note || '—'}
+                    </Text>
+                  </View>
                 ))}
               </View>
             ) : (
@@ -238,6 +238,10 @@ export default function StudentDossierScreen() {
 }
 
 const styles = StyleSheet.create({
+  pageHeader: {
+    paddingBottom: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   heroHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -256,7 +260,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
-    marginTop: 14,
+    marginTop: 12,
+  },
+  entryBlock: {
+    paddingVertical: 14,
+    gap: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   eventHeader: {
     flexDirection: 'row',
@@ -268,6 +277,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    marginTop: 2,
+    marginTop: 1,
   },
 });

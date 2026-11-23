@@ -45,10 +45,10 @@ export interface EduPiPalette {
  * Notion-inspired warm neutral light palette.
  */
 export const lightPalette: EduPiPalette = {
-  canvas: '#F7F6F3',
+  canvas: '#FFFFFF',
   canvasPlain: '#FFFFFF',
   surface: '#FFFFFF',
-  surfaceSoft: '#F1F0EC',
+  surfaceSoft: '#F7F6F3',
   surfaceElevated: '#FFFFFF',
   text: '#37352F',
   textMuted: '#6B6A66',
@@ -73,7 +73,7 @@ export const lightPalette: EduPiPalette = {
   dangerSoft: '#FDEBEC',
   purple: '#6940A5',
   purpleSoft: '#F4F0F7',
-  glassTint: 'rgba(247, 246, 243, 0.86)',
+  glassTint: 'rgba(255, 255, 255, 0.90)',
   shadowColor: '#2F2E2B',
 };
 
