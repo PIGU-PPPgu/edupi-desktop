@@ -15,20 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/theme';
 import { SymbolIcon, triggerSelectionHaptic } from '@/ui';
 
-interface NotionTabBarProps {
-  state: {
-    index: number;
-    routes: readonly { key: string; name: string }[];
-  };
-  navigation: {
-    emit: (event: {
-      type: 'tabPress';
-      target: string;
-      canPreventDefault: boolean;
-    }) => { defaultPrevented?: boolean };
-    navigate: (name: string) => void;
-  };
-}
+type ExpoTabBarProps = Parameters<NonNullable<React.ComponentProps<typeof Tabs>['tabBar']>>[0];
 
 interface TabSpec {
   name: string;
@@ -45,7 +32,7 @@ const TAB_SPECS: readonly TabSpec[] = [
   { name: 'workbench', label: '空间', icon: 'square.stack', activeIcon: 'square.stack.fill' },
 ];
 
-function NotionTabBar({ state, navigation }: NotionTabBarProps) {
+function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const [barWidth, setBarWidth] = useState(0);
@@ -120,14 +107,14 @@ function NotionTabBar({ state, navigation }: NotionTabBarProps) {
           const isFocused = route.name === activeRouteName;
 
           const onPress = () => {
-            const event = navigation.emit({
+            const event = emitter.emit({
               type: 'tabPress',
               target: route.key,
               canPreventDefault: true,
             });
             if (!isFocused && !event.defaultPrevented) {
               triggerSelectionHaptic();
-              navigation.navigate(route.name);
+              navigateToTab(route.key);
             }
           };
 
@@ -167,7 +154,7 @@ function NotionTabBar({ state, navigation }: NotionTabBarProps) {
 export default function TabsLayout() {
   return (
     <Tabs
-      tabBar={(props) => <NotionTabBar {...(props as unknown as NotionTabBarProps)} />}
+      tabBar={(props) => <NotionTabBar {...props} />}
       screenOptions={{
         headerShown: false,
       }}>
