@@ -55,7 +55,8 @@
 | M6 | 云端 Headless Runtime | 外部阻塞 | 云端协议与 `kind='cloud'` 认领退让逻辑已上线并通过验证；需用户确认云端模型 API Key 与成本边界后再启用常驻云端执行器 | — |
 | M7 | 推送通知与提醒续聊 | 已实现待验收 | 延迟授权弹窗、任务关联会话绑定、按作用域持久化草稿、服务端去重提醒与通知点击跳转续聊已实现并过云端 E2E（`e649b60e`、`e7dbf9d2`），待真机系统通知实测 | 未合并 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (4)`（`com.abcwyc.edupi`）已成功 Release 归档并上传 TestFlight（`EXPORT SUCCEEDED`），临时构建产物与隔离测试账号已清理；待用户真机 TestFlight 安装验收 | 已上传 TestFlight，待真机验收 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (7)`（`com.abcwyc.edupi`）已成功 Release 归档并上传 TestFlight（`EXPORT SUCCEEDED`），全量构建产物已清理；待用户真机安装 `1.0.0 (7)` 验收 | 已上传 TestFlight `1.0.0 (7)`，待真机验收 |
+| M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 已实现待验收 | 后端 2 项迁移与 `edupi-mobile-chat`（含 `harness.ts`/`mcp.ts`）上线 WorkClaw 并通过隔离 E2E；模拟器 Release 全屏实测 0 失败并已上传 TestFlight `1.0.0 (7)`，待真机实测 | 已上传 TestFlight `1.0.0 (7)` |
 
 ---
 
@@ -195,4 +196,25 @@
   - 隔离实测 E2E（WorkClaw 临时测试账号与工作区，测毕级联清理）：`ai_config` 读取、`save_ai_config`、`sync_desktop_session` + `rename_session` + `delete_session`、`schedule_reminder` + `reminders` + `ack_reminder` + `delete_reminder`、`artifacts`、`update_task` + `delete_task`、`update_schedule_item` + `delete_schedule_item`、`update_student_profile` 共 8 项全部通过（`ALL_8_LIVE_E2E_CHECKS_PASSED` + `CLEANUP_DONE`）。
   - TestFlight 上传：`xcodebuild archive`（Build `6`）→ `ARCHIVE_SUCCEEDED` → `TESTFLIGHT_B6_UPLOAD_SUCCEEDED` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-11-23 22:51:39 +08:00）。
   - 构建产物清理：已删除 `/tmp/edupi-tf-archive-b6`（2.5 GiB）与 gitignored `mobile/ios/`（673 MiB），合计释放 **3.17 GiB**（根分区可用空间 670 GiB）。
-- **未验证条件**：待用户在手机端「空间 → 云端 AI 模型」（或通过 WorkClaw 服务器环境变量）填入 DeepSeek API Key 后，在真机 TestFlight `1.0.0 (6)` 上端到端实测云端 AI 流式对话、工具调用写入与桌面端同步历史。
+- **未验证条件**：待用户在手机端「空间 → 云端 AI 模型」（或通过 WorkClaw 服务器环境变量）填入 DeepSeek API Key 后，在真机 TestFlight `1.0.0 (6)` 上端到端实测云端 AI 流式对话、工具调用写入与桌面端同步历史（用户已于 `1.0.0 (6)` 真机确认云端 AI 正常返回 703 班实时学情分析与 Markdown 渲染，并提出 `1.0.0 (7)` 的键盘、Harness/MCP/Skills、学生图谱、附件/排队插队/思考深度与桌面端分类对齐需求）。
+
+### M12：`1.0.0 (7)` 桌面端全量对齐（键盘防遮挡 · 5-Tab 桌面分类 · 云端/电脑空间切换 · 14 工具/Skills/HTTP MCP · 3 模式学生图谱 · 照片文件/排队插队/思考深度）
+- **代码版本**：`05934de7`（Cloud Harness/Skills/MCP + 3 模式 SVG 学生图谱 + 桌面端 5-Tab 重构 + 对话附件/排队插队/思考深度/云端电脑切换）+ `ea6f8482`（修正 iPhone `pageSheet` 模态框下 `screenHeight - screenY` 精确键盘避让与会话预览 Markdown 清洗）
+- **后端与云端部署（WorkClaw `43.134.4.108`）**：
+  - 部署并应用迁移 `supabase/migrations/20261123235000_edupi_harness_skills_mcp.sql`（新建 `edupi.workspace_skills`、`edupi.workspace_mcp_servers`，新增 `workspace_ai_settings.tool_preset`，补全 `service_role` 表权限）与 `supabase/migrations/20261124001000_edupi_chat_controls.sql`（新增 `thinking_level` 与 `execution_target`）。
+  - 部署 `supabase/functions/edupi-mobile-chat/{index.ts,harness.ts,mcp.ts}`：6 轮 Agentic 工具循环、14 项云端 EduPi 教学工具、4 项内置教学 Skill + 自定义与桌面同步 Skill（渐进加载 `read_skill`）、真实 Streamable-HTTP / SSE JSON-RPC 2.0 远程 MCP 客户端（含 SSRF 校验、工具探测与动态工具绑定 `mcp__<server>__<tool>`）、思考深度控制（兼容 DeepSeek / OpenAI / Qwen / GLM 推理参数与自动回退 + `reasoning_content` 思考摘要流式展示）、图片/文件附件（视觉模型原生 `image_url` + 纯文本模型自动降级提示）、原子插队取消（`steer_message_id`）及 `auto` / `cloud` / `desktop` 运行空间路由。
+  - 升级桌面端中继 `lib/edupi-mobile-chat-relay.ts`：启动云模式时增量同步本地 `~/.pi/agent/skills/*/SKILL.md` 及 `~/.pi/agent/mcp.json` 公开元数据（不传输任何密钥/请求头），并在认领移动端对话时透传 `thinking_level`。
+- **移动端重构与新增能力**：
+  - **键盘防遮挡根治**（`mobile/src/ui/useKeyboardOverlap.ts`、`Sheet.tsx`、`chat.tsx`）：针对 iOS `pageSheet` 模态框内 RN Fabric `measureInWindow` 相对坐标少算约 62pt 导致中文拼音候选栏遮挡输入框的根因，在 iPhone 上改用 `Dimensions.get('screen').height - endCoordinates.screenY` 精确避让并监听全部 Show/ChangeFrame/Hide 事件。
+  - **桌面端信息架构 5-Tab 对齐**（`_layout.tsx`、`index.tsx`、`tasks.tsx`、`schedule.tsx`、`classes.tsx`、`workbench.tsx`）：移除「今天」并消除与任务/日程的重复列表，按桌面端重构为 **`首页`**（协作入口 2×2 + 顶栏云端/电脑运行空间切换 + 单行当前焦点 + 近期 AI 协作）、**`工作区`**（任务板 + 教学产物）、**`日程`**（周课表 + 校历）、**`班级`**（名册 + 班级关系图谱 + 班级方案）、**`积累`**（长期积累：记忆/洞察/图谱；材料与审核：材料库/待我确认/提醒/班级方案；Agent 能力：运行空间/Harness·Skills·MCP/模型）。
+  - **原生交互式 3 模式学生图谱**（`StudentGraphView.tsx`、`ClassGraphSheet.tsx`、`classes.tsx`、`student/[id].tsx`）：以 `react-native-svg` 原生移植桌面端 3 列贝塞尔图谱，支持 `学习图谱` / `互动图谱` / `家校图谱` 切换、缩放（`− / + / 适应`）、双向平移、节点聚焦关联线高亮与记录详情查看。
+  - **AI 协作对话框全量能力**（`chat.tsx`、`HarnessSkillsMcpSheet.tsx`、`AccountSheet.tsx`）：支持相机拍照 / 相册多图 / 本地文本文件导入与预览条、生成中 **排队（自动顺延发送）** 与 **插队（中断当前轮立即改向）**、模型思考深度切换（`关 / 低 / 中 / 高`）、运行空间切换（`云端空间 / 电脑桌面端 / 自动`）及 Harness/Skills/MCP 管理抽屉（含 5 项桌面端专属能力透明标注）。
+- **实测证据**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → 0 errors, 0 warnings；`mobile/src/` 保持零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(` 引用。
+  - 隔离云端 E2E（WorkClaw 临时测试账号与工作区，测毕级联清理）：
+    1. Harness + Skills + 实时远程 HTTPS MCP（DeepWiki 实时探测 3 工具）：`HARNESS_OK tools=14 skills=4`、`TOGGLE_SKILL_OK`、`DEL_SKILL_OK`、`PRESET_OK`、`MCP_OK name=DeepWiki tool_count=3`、`ALL_HARNESS_E2E_PASSED`、`CLEANUP_DONE`。
+    2. 对话控制 E2E：`CHAT_CONTROLS_E2E_PASSED thinking=high target=cloud/desktop attach=ok steer=cancelled`、`CLEANUP_DONE`。
+  - 模拟器 Release 全屏实测（`iPhone 17 Pro` / iOS 26.5 / `pigou@edupi.local` 只读实测）：`testFastVisualVerification` → **`Executed 1 test, with 0 failures (0 unexpected)`**；视觉核验截图 `cp-b7-home-dark.png`、`cp-b7-space-switcher.png`、`cp-b7-v2-chat-kb.png`（中文拼音候选栏上方留白清晰，完整露出 `+`、3 行文本与蓝色 `↑` 按钮）、`cp-b7-v2-workspace.png`、`cp-b7-v2-class-graph.png`（703 班 `学习图谱 (48)` 与 `家校图谱 (6)` 贝塞尔连线正常渲染）、`cp-b7-v2-archive.png`、`cp-b7-v2-archive-bottom.png`（`14 云端工具 · 4 Skills · 0 MCP`）。
+  - TestFlight 上传：`xcodebuild archive`（Build `7`）→ **`ARCHIVE_B7_SUCCEEDED`** → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → **`** EXPORT SUCCEEDED **`**（`TESTFLIGHT_B7_UPLOAD_SUCCEEDED`，2026-11-24 00:59:53 +08:00）。
+  - 构建产物清理：已删除 `/tmp/edupi-tf-archive-b7`（2.5 GiB）、`/tmp/edupi-sim-b7`（5.6 GiB）、`/tmp/edupi-b7-uitest`（59 MiB）与 gitignored `mobile/ios/`（673 MiB），合计释放约 **8.83 GiB**（根分区可用空间 668 GiB）。
+- **未验证条件**：待 Apple 处理完成（通常 5–15 分钟）后在真机 TestFlight 更新至 `1.0.0 (7)`，实测中文键盘防遮挡、照片/文件导入、排队/插队、思考深度切换、3 模式学生图谱、远程 HTTP MCP 工具调用以及与在线 Mac 桌面端切换协作。
