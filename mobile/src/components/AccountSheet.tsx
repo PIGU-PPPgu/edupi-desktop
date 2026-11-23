@@ -73,7 +73,7 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
               {hostLabel}
             </Text>
           </View>
-          <Pill label="已连接" tone="success" dot />
+          <Pill label="已连接" tone="accent" dot />
         </View>
       </Card>
 

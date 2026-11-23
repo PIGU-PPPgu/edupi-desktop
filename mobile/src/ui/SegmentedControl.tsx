@@ -83,7 +83,7 @@ export function SegmentedControl<T extends string>({
             {
               backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
               borderRadius: radii.sm,
-              borderColor: isDark ? colors.border : 'rgba(55, 53, 47, 0.06)',
+              borderColor: isDark ? colors.border : colors.separator,
               shadowColor: colors.shadowColor,
               shadowOpacity: isDark ? 0.28 : 0.06,
               shadowRadius: 3,

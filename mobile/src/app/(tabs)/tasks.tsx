@@ -33,12 +33,12 @@ const STAGE_TABS: readonly { key: FilterStage; label: string }[] = [
 
 const STAGE_META: Record<
   TaskStage,
-  { label: string; tone: 'neutral' | 'accent' | 'warning' | 'success' }
+  { label: string; tone: 'neutral' | 'accent' }
 > = {
   todo: { label: '待开始', tone: 'neutral' },
-  progress: { label: '进行中', tone: 'accent' },
-  review: { label: '待确认', tone: 'warning' },
-  done: { label: '已完成', tone: 'success' },
+  progress: { label: '进行中', tone: 'neutral' },
+  review: { label: '待确认', tone: 'accent' },
+  done: { label: '已完成', tone: 'neutral' },
 };
 
 function stageMeta(stage: string) {
@@ -88,8 +88,8 @@ export default function TasksScreen() {
           <IconButton
             icon="plus"
             accessibilityLabel="新建任务"
-            variant="ghost"
-            size={34}
+            variant="accent"
+            size={30}
             onPress={() => showToast('任务新建与状态流转将在下一步接入', 'info')}
           />
           <IconButton
@@ -121,14 +121,14 @@ export default function TasksScreen() {
                 styles.filterTab,
                 {
                   borderRadius: radii.sm,
-                  backgroundColor: active ? colors.surfaceSoft : 'transparent',
+                  backgroundColor: active ? colors.text : 'transparent',
                 },
               ]}>
               <Text
                 style={[
                   typography.footnote,
                   {
-                    color: active ? colors.text : colors.textMuted,
+                    color: active ? colors.canvas : colors.textMuted,
                     fontWeight: active ? '600' : '400',
                   },
                 ]}>
@@ -169,17 +169,27 @@ export default function TasksScreen() {
                       styles.checkbox,
                       {
                         borderColor: isDone
-                          ? colors.success
+                          ? colors.text
                           : task.stage === 'review'
-                            ? colors.warning
+                            ? colors.accent
                             : task.stage === 'progress'
-                              ? colors.accent
+                              ? colors.text
                               : colors.borderStrong,
-                        backgroundColor: isDone ? colors.success : 'transparent',
+                        backgroundColor: isDone ? colors.text : 'transparent',
                       },
                     ]}>
                     {isDone ? (
-                      <SymbolIcon name="checkmark" size={10} color="#FFFFFF" weight="bold" />
+                      <SymbolIcon name="checkmark" size={10} color={colors.canvas} weight="bold" />
+                    ) : task.stage === 'review' || task.stage === 'progress' ? (
+                      <View
+                        style={[
+                          styles.checkboxDot,
+                          {
+                            backgroundColor:
+                              task.stage === 'review' ? colors.accent : colors.text,
+                          },
+                        ]}
+                      />
                     ) : null}
                   </View>
                 }
@@ -250,5 +260,10 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  checkboxDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
 });

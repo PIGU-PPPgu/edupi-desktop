@@ -67,7 +67,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               {
                 borderRadius: radii.pill,
                 borderColor: colors.border,
-                backgroundColor: isDark ? 'rgba(32, 32, 32, 0.94)' : 'rgba(255, 255, 255, 0.94)',
+                backgroundColor: colors.glassTint,
                 shadowColor: colors.shadowColor,
               },
             ]}>

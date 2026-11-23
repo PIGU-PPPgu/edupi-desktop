@@ -37,13 +37,13 @@ const STAGE_META: Record<
   TaskStage,
   {
     label: string;
-    tone: 'neutral' | 'accent' | 'warning' | 'success';
+    tone: 'neutral' | 'accent';
   }
 > = {
   todo: { label: '待开始', tone: 'neutral' },
-  progress: { label: '进行中', tone: 'accent' },
-  review: { label: '待确认', tone: 'warning' },
-  done: { label: '已完成', tone: 'success' },
+  progress: { label: '进行中', tone: 'neutral' },
+  review: { label: '待确认', tone: 'accent' },
+  done: { label: '已完成', tone: 'neutral' },
 };
 
 function stageMeta(stage: string) {
@@ -64,11 +64,11 @@ function NotionCheckbox({ stage }: { stage: string }) {
   const isProgress = stage === 'progress';
 
   const borderColor = isDone
-    ? colors.success
+    ? colors.text
     : isReview
-      ? colors.warning
+      ? colors.accent
       : isProgress
-        ? colors.accent
+        ? colors.text
         : colors.borderStrong;
 
   return (
@@ -77,16 +77,16 @@ function NotionCheckbox({ stage }: { stage: string }) {
         styles.checkbox,
         {
           borderColor,
-          backgroundColor: isDone ? colors.success : 'transparent',
+          backgroundColor: isDone ? colors.text : 'transparent',
         },
       ]}>
       {isDone ? (
-        <SymbolIcon name="checkmark" size={10} color="#FFFFFF" weight="bold" />
+        <SymbolIcon name="checkmark" size={10} color={colors.canvas} weight="bold" />
       ) : isProgress || isReview ? (
         <View
           style={[
             styles.checkboxDot,
-            { backgroundColor: isReview ? colors.warning : colors.accent },
+            { backgroundColor: isReview ? colors.accent : colors.text },
           ]}
         />
       ) : null}
@@ -137,7 +137,7 @@ export default function TodayScreen() {
               setAccountOpen(true);
             }}
             style={styles.workspaceTrigger}>
-            <View style={[styles.workspaceDot, { backgroundColor: colors.success }]} />
+            <View style={[styles.workspaceDot, { backgroundColor: colors.accent }]} />
             <Text
               numberOfLines={1}
               style={[typography.footnote, { color: colors.text, fontWeight: '600', maxWidth: 148 }]}>
@@ -151,8 +151,8 @@ export default function TodayScreen() {
             <IconButton
               icon="plus"
               accessibilityLabel="快速记录"
-              variant="ghost"
-              size={34}
+              variant="accent"
+              size={30}
               onPress={() => setQuickRecordOpen(true)}
             />
             <IconButton
@@ -252,7 +252,7 @@ export default function TodayScreen() {
                   lineHeight={28}
                   style={{
                     ...typography.title2,
-                    color: reviewTasks.length > 0 ? colors.warning : colors.text,
+                    color: reviewTasks.length > 0 ? colors.accent : colors.text,
                     fontWeight: '700',
                   }}
                 />

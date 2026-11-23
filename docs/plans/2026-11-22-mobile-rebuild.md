@@ -84,19 +84,19 @@
 - **证据位置**：`mobile/app.json`、`mobile/package.json`、`mobile/package-lock.json`、`mobile/eslint.config.js`、`tsconfig.json`、`eslint.config.mjs`
 - **未验证条件**：真实设备签名构建、TestFlight 打包上传（M9）、重新生成官方 registry lockfile（按需）。
 
-### M2：设计系统与 5-Tab 信息架构（检查点 A 终版：纯纸面 Notion 5-Tab + 首页可拖动 AI 机器人）
-- **代码版本**：`05702372`、`5cf33c70`、`348acc86`、`afb5c628`
-- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，Notion 浅色纯白 `#FFFFFF` 与暗色纯炭 `#191919` 通栏纸面，0 报错）
+### M2：设计系统与 5-Tab 信息架构（检查点 A 视觉定稿：「浅色 1️⃣ + 深色 3️⃣」双中性色配单跳色 + 定制 5-Tab + 首页可拖动 AI 机器人）
+- **代码版本**：`05702372`、`5cf33c70`、`348acc86`、`afb5c628`、本次提交（见 git log）
+- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，Expo React Native，零 SwiftUI；0 报错 0 警告）
 - **操作或命令**：
-  - 响应用户反馈（「导航栏少了一个 tab、对话做到首页变成可动的机器人、摆脱 SwiftUI/系统设置卡片感」）：
-    1. 放弃原生 `NativeTabs` 与灰底白框的 iOS 设置风，改用定制 5-Tab Reanimated 底栏（`今天` · `任务` · `日程` · `班级` · `空间`）配顶部极细滑动指示条；
-    2. 全站升级为纯白/纯炭通栏纸面 + 极细水平分割线 + Notion 方形复选框与无框列表；
-    3. 移除独立「对话」Tab，新增首页右下角可自由拖动、松手磁吸左右边缘、自然眨眼并跟随拖动方向转眼的极简微交互 AI 机器人 `FloatingAiBot.tsx`，点击弹出独立 `/chat` 模态页。
-  - 完成 `tsc --noEmit`、`expo lint` 及 7 张 5-Tab 实机截图校验。
-- **预期结果**：5 个 Tab 结构完整均衡、完全脱离系统设置卡片味、悬浮机器人可渲染且 0 阴影提示。
-- **实际结果**：`tsc --noEmit` 与 `expo lint` 均退出码 0；7 张实机截图全部清晰呈现纯纸面 Notion 排版与定制 5-Tab 底栏。
-- **证据位置**：`mobile/src/app/(tabs)/{_layout.tsx,index.tsx,tasks.tsx,schedule.tsx,classes.tsx,workbench.tsx}`、`mobile/src/app/chat.tsx`、`mobile/src/ui/FloatingAiBot.tsx`、artifact 截图 `cp-notion5-*.png` 与预览册 `notion-preview.md`
-- **未验证条件**：待用户在检查点 A 最终确认这版 5-Tab 纯纸面 Notion 架构与可拖动机器人，确认后即刻连续推进 M4 真实读写、M5–M6 实时 AI 对话与 M7–M9 TestFlight 交付。
+  - 严格执行用户拍板的「浅色 1️⃣ + 深色 3️⃣」双中性色 + 单跳色视觉系统，保持全站 Expo React Native 跨平台实现（便于后续迁移 Android）：
+    1. **浅色 1️⃣**：奶油白 `#F3EEE3` 通栏纸面 + 墨黑 `#111111` 主字与克制暖石层次 `#EAE3D5` + 唯一跳色 **焦橙 `#D9541E`**（仅用于主 CTA / `+` 按钮、底部 2px 滑动指示条、首页可拖动机器人脉冲灯与 `待确认` 关键焦点）；
+    2. **深色 3️⃣**：炭灰 `#1E1E1C` 通栏纸面 + 暖沙 `#D8CBB3` 主字 + 唯一跳色 **电光蓝 `#2F6BFF`**（仅用于主 CTA / `+` 按钮、底部 2px 滑动指示条、暖沙外壳机器人电光蓝脉冲灯与 `待确认` 关键焦点）；
+    3. 清除多色彩虹标签与粉彩头像，全站头像统一为暖石/炭灰单色层次；`BrandMark` 同步适配浅深色高对比印章；`app.json` 启动屏同步改为 `#F3EEE3` / `#1E1E1C`。
+  - 完成 `cd mobile && npx tsc --noEmit && npx expo lint` 与 7 张浅/深色真实模拟器截图核验（`今天` 浅/深、`任务` 浅/深、`班级` 浅、`空间` 浅、`AI 对话` 深）。
+- **预期结果**：`tsc` 与 `expo lint` 0 报错 0 警告；浅深色实机画面严格呈现双中性色 + 单跳色高级质感且零运行警告。
+- **实际结果**：`tsc --noEmit` 与 `expo lint` 退出码 0；Metro 日志无 RN 运行时 WARN/ERROR；7 张实机截图均清晰呈现「浅色 1️⃣ + 深色 3️⃣」效果。
+- **证据位置**：`mobile/src/theme/tokens.ts`、`mobile/src/ui/{BrandMark.tsx,FloatingAiBot.tsx,SegmentedControl.tsx,Toast.tsx}`、`mobile/src/app/{_layout.tsx,(tabs)/_layout.tsx,(tabs)/index.tsx,(tabs)/tasks.tsx,(tabs)/classes.tsx,(tabs)/workbench.tsx,student/[id].tsx}`、`mobile/src/components/AccountSheet.tsx`、`mobile/app.json`、artifact 截图 `cp-editorial-*.png` 与预览册 `notion-preview.md`
+- **未验证条件**：待用户确认这套定稿实机效果后，立即进入 M4 全模块真实云端写入、M5–M6 实时 AI 对话、M7 推送通知、M8 移除旧 `ios/` SwiftUI 目录与 M9 TestFlight 打包。
 
 ### M3：Supabase Auth、SecureStore、契约校验与只读数据层
 - **代码版本**：`05702372`、`dfe6398d`、`5cf33c70`

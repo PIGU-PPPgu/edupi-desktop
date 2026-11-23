@@ -185,10 +185,13 @@ export function FloatingAiBot({
     opacity: pulseOpacity.value,
   }));
 
-  const shellBg = isDark ? '#F1F0EC' : '#232220';
-  const visorBg = isDark ? '#1B1B19' : '#141413';
-  const eyeColor = isDark ? '#F7F6F3' : '#FFFFFF';
-  const accentColor = isDark ? '#3ECF8E' : '#2EA043';
+  // Editorial two-tone + single-accent capsule:
+  // Light: Ink #111111 shell + Burnt Orange #D9541E signal
+  // Dark: Warm Sand #D8CBB3 shell + Electric Blue #2F6BFF signal
+  const shellBg = isDark ? '#D8CBB3' : '#111111';
+  const visorBg = isDark ? '#181816' : '#090908';
+  const eyeColor = isDark ? '#F3EEE3' : '#F3EEE3';
+  const accentColor = colors.accent;
 
   return (
     <GestureDetector gesture={gesture}>
@@ -210,7 +213,7 @@ export function FloatingAiBot({
             styles.capsule,
             {
               backgroundColor: shellBg,
-              borderColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.12)',
+              borderColor: isDark ? 'rgba(216, 203, 179, 0.45)' : 'rgba(243, 238, 227, 0.14)',
             },
           ]}>
           {/* Subtle top antenna pulse dot */}

@@ -49,7 +49,7 @@ function RootNavigator() {
     if (!devRoute || phase !== 'ready' || inLogin) return;
     didDevRouteRef.current = true;
     const timer = setTimeout(() => {
-      if (devRoute.startsWith('/student/')) {
+      if (devRoute.startsWith('/student/') || devRoute === '/chat') {
         router.push(devRoute as Href);
       } else {
         router.replace(devRoute as Href);

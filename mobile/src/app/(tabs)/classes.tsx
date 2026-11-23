@@ -118,14 +118,14 @@ export default function ClassesScreen() {
                   styles.filterChip,
                   {
                     borderRadius: radii.sm,
-                    backgroundColor: active ? colors.surfaceSoft : 'transparent',
+                    backgroundColor: active ? colors.text : 'transparent',
                   },
                 ]}>
                 <Text
                   style={[
                     typography.footnote,
                     {
-                      color: active ? colors.text : colors.textMuted,
+                      color: active ? colors.canvas : colors.textMuted,
                       fontWeight: active ? '600' : '400',
                     },
                   ]}>

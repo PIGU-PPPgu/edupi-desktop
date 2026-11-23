@@ -36,6 +36,7 @@ export function BrandMark({
           style={[
             styles.glyph,
             {
+              color: colors.brandContrast,
               fontFamily: fonts.serif,
               fontSize: Math.round(size * 0.6),
             },
@@ -76,7 +77,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   glyph: {
-    color: '#FFFFFF',
     fontWeight: '700',
     includeFontPadding: false,
     marginTop: -2,

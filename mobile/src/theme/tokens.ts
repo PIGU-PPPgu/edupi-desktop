@@ -29,6 +29,7 @@ export interface EduPiPalette {
   actionBg: string;
   actionContrast: string;
   brand: string;
+  brandContrast: string;
   success: string;
   successSoft: string;
   warning: string;
@@ -42,74 +43,80 @@ export interface EduPiPalette {
 }
 
 /**
- * Notion-inspired warm neutral light palette.
+ * Editorial Light Palette:
+ * Two calm neutrals (Cream #F3EEE3 + Ink #111111) + one deliberate accent (Burnt Orange #D9541E)
+ * reserved strictly for primary actions, active focus bar, and urgent attention markers.
  */
 export const lightPalette: EduPiPalette = {
-  canvas: '#FFFFFF',
-  canvasPlain: '#FFFFFF',
-  surface: '#FFFFFF',
-  surfaceSoft: '#F7F6F3',
-  surfaceElevated: '#FFFFFF',
-  text: '#37352F',
-  textMuted: '#6B6A66',
-  textDim: '#9B9A97',
-  textMeta: '#787774',
-  separator: 'rgba(55, 53, 47, 0.08)',
-  border: 'rgba(55, 53, 47, 0.11)',
-  borderStrong: 'rgba(55, 53, 47, 0.19)',
-  accent: '#2383E2',
-  accentHover: '#1B6EC2',
+  canvas: '#F3EEE3',
+  canvasPlain: '#F3EEE3',
+  surface: '#FAF7F0',
+  surfaceSoft: '#EAE3D5',
+  surfaceElevated: '#FCF9F4',
+  text: '#111111',
+  textMuted: '#5A564E',
+  textDim: '#8C867A',
+  textMeta: '#6E6960',
+  separator: 'rgba(17, 17, 17, 0.09)',
+  border: 'rgba(17, 17, 17, 0.13)',
+  borderStrong: 'rgba(17, 17, 17, 0.25)',
+  accent: '#D9541E',
+  accentHover: '#BF4616',
   accentContrast: '#FFFFFF',
-  accentSoft: 'rgba(35, 131, 226, 0.09)',
-  accentBorder: 'rgba(35, 131, 226, 0.22)',
-  actionBg: '#2F2E2B',
+  accentSoft: 'rgba(217, 84, 30, 0.11)',
+  accentBorder: 'rgba(217, 84, 30, 0.28)',
+  actionBg: '#D9541E',
   actionContrast: '#FFFFFF',
-  brand: '#263B3F',
-  success: '#2D6A4F',
-  successSoft: '#EDF3EC',
-  warning: '#9A6700',
-  warningSoft: '#FBF3DB',
-  danger: '#C43B3B',
-  dangerSoft: '#FDEBEC',
-  purple: '#6940A5',
-  purpleSoft: '#F4F0F7',
-  glassTint: 'rgba(255, 255, 255, 0.90)',
-  shadowColor: '#2F2E2B',
+  brand: '#111111',
+  brandContrast: '#F3EEE3',
+  success: '#2E5240',
+  successSoft: '#E5E2D6',
+  warning: '#D9541E',
+  warningSoft: 'rgba(217, 84, 30, 0.11)',
+  danger: '#B42318',
+  dangerSoft: 'rgba(180, 35, 24, 0.10)',
+  purple: '#5A564E',
+  purpleSoft: '#EAE3D5',
+  glassTint: 'rgba(243, 238, 227, 0.90)',
+  shadowColor: '#111111',
 };
 
 /**
- * Notion-inspired warm charcoal dark palette.
+ * Editorial Dark Palette:
+ * Two calm neutrals (Charcoal #1E1E1C + Warm Sand #D8CBB3) + one deliberate accent (Electric Blue #2F6BFF)
+ * reserved strictly for primary actions, active focus bar, and urgent attention markers.
  */
 export const darkPalette: EduPiPalette = {
-  canvas: '#191919',
-  canvasPlain: '#191919',
-  surface: '#202020',
-  surfaceSoft: '#262626',
-  surfaceElevated: '#2B2B2B',
-  text: '#E6E6E3',
-  textMuted: '#9B9B98',
-  textDim: '#6B6B68',
-  textMeta: '#858582',
-  separator: 'rgba(255, 255, 255, 0.07)',
-  border: 'rgba(255, 255, 255, 0.09)',
-  borderStrong: 'rgba(255, 255, 255, 0.16)',
-  accent: '#529CCA',
-  accentHover: '#6EB2DC',
-  accentContrast: '#14191F',
-  accentSoft: 'rgba(82, 156, 202, 0.15)',
-  accentBorder: 'rgba(82, 156, 202, 0.30)',
-  actionBg: '#EFEFED',
-  actionContrast: '#191919',
-  brand: '#2E474C',
-  success: '#6EC4B4',
-  successSoft: 'rgba(77, 171, 154, 0.15)',
-  warning: '#E5A95E',
-  warningSoft: 'rgba(255, 163, 68, 0.15)',
-  danger: '#EB7D75',
-  dangerSoft: 'rgba(255, 115, 105, 0.15)',
-  purple: '#B592E8',
-  purpleSoft: 'rgba(154, 109, 215, 0.15)',
-  glassTint: 'rgba(25, 25, 25, 0.86)',
+  canvas: '#1E1E1C',
+  canvasPlain: '#1E1E1C',
+  surface: '#262623',
+  surfaceSoft: '#292926',
+  surfaceElevated: '#30302C',
+  text: '#D8CBB3',
+  textMuted: '#9E9482',
+  textDim: '#6F685B',
+  textMeta: '#877F70',
+  separator: 'rgba(216, 203, 179, 0.10)',
+  border: 'rgba(216, 203, 179, 0.15)',
+  borderStrong: 'rgba(216, 203, 179, 0.28)',
+  accent: '#2F6BFF',
+  accentHover: '#4A80FF',
+  accentContrast: '#FFFFFF',
+  accentSoft: 'rgba(47, 107, 255, 0.16)',
+  accentBorder: 'rgba(47, 107, 255, 0.36)',
+  actionBg: '#2F6BFF',
+  actionContrast: '#FFFFFF',
+  brand: '#D8CBB3',
+  brandContrast: '#1E1E1C',
+  success: '#84B89B',
+  successSoft: 'rgba(132, 184, 155, 0.14)',
+  warning: '#2F6BFF',
+  warningSoft: 'rgba(47, 107, 255, 0.16)',
+  danger: '#F0756E',
+  dangerSoft: 'rgba(240, 117, 110, 0.15)',
+  purple: '#9E9482',
+  purpleSoft: '#292926',
+  glassTint: 'rgba(30, 30, 28, 0.90)',
   shadowColor: '#000000',
 };
 
@@ -220,13 +227,11 @@ export const motion = {
 } as const;
 
 /**
- * Restrained Notion-style soft pastel washes for minimalist student avatars.
+ * Monochrome editorial warm stone / charcoal tones for avatars (zero rainbow clutter).
  */
 export const avatarTones = [
-  { bgLight: '#ECEAE4', textLight: '#5A5852', bgDark: '#2C2C2A', textDark: '#C4C3BE' },
-  { bgLight: '#E7F0F7', textLight: '#285F8F', bgDark: '#202E3B', textDark: '#82B9E0' },
-  { bgLight: '#E9F2EC', textLight: '#2B6249', bgDark: '#1F3029', textDark: '#78C2A4' },
-  { bgLight: '#F6F0DF', textLight: '#855E12', bgDark: '#332C1D', textDark: '#DFB262' },
-  { bgLight: '#F3ECF6', textLight: '#654096', bgDark: '#2D2436', textDark: '#BA98E6' },
-  { bgLight: '#F8ECEC', textLight: '#9C3D3D', bgDark: '#362323', textDark: '#E38A8A' },
+  { bgLight: '#E7E0D2', textLight: '#111111', bgDark: '#2C2B28', textDark: '#D8CBB3' },
+  { bgLight: '#E1D9C9', textLight: '#292622', bgDark: '#32302B', textDark: '#E2D6C0' },
+  { bgLight: '#EAE3D5', textLight: '#3D3932', bgDark: '#282825', textDark: '#C9BC9F' },
+  { bgLight: '#DCD3C2', textLight: '#111111', bgDark: '#36332D', textDark: '#D8CBB3' },
 ] as const;

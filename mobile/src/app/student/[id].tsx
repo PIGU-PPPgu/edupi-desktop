@@ -106,7 +106,7 @@ export default function StudentDossierScreen() {
             {traits.length > 0 ? (
               <View style={styles.traitsWrap}>
                 {traits.map((trait, index) => (
-                  <Pill key={`${trait}-${index}`} label={trait} tone="accent" />
+                  <Pill key={`${trait}-${index}`} label={trait} tone="neutral" />
                 ))}
               </View>
             ) : null}
@@ -146,7 +146,7 @@ export default function StudentDossierScreen() {
               <View>
                 {events.map((ev) => {
                   const kindLabel = ev.kind === 'interaction' ? '互动观察' : '学情记录';
-                  const kindTone = ev.kind === 'interaction' ? 'warning' : 'accent';
+                  const kindTone = ev.kind === 'interaction' ? 'accent' : 'neutral';
                   const topic = ev.canonical_topic || ev.topic;
                   return (
                     <View
@@ -191,7 +191,7 @@ export default function StudentDossierScreen() {
                       {item.event ? <Pill label={item.event} tone="neutral" /> : null}
                       <View style={{ flex: 1 }} />
                       {typeof item.score === 'number' ? (
-                        <Pill label={`${item.score} 分`} tone="success" />
+                        <Pill label={`${item.score} 分`} tone="neutral" />
                       ) : null}
                     </View>
                     {item.note ? (

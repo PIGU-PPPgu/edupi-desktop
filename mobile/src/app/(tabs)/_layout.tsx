@@ -86,12 +86,12 @@ function NotionTabBar({ state, navigation }: NotionTabBarProps) {
         style={[
           StyleSheet.absoluteFill,
           {
-            backgroundColor: isDark ? 'rgba(25, 25, 25, 0.88)' : 'rgba(255, 255, 255, 0.90)',
+            backgroundColor: colors.glassTint,
           },
         ]}
       />
 
-      {/* Razor-thin animated top active indicator */}
+      {/* Razor-thin animated top active indicator in single accent pop color */}
       {slotWidth > 0 ? (
         <Animated.View
           pointerEvents="none"
@@ -103,7 +103,7 @@ function NotionTabBar({ state, navigation }: NotionTabBarProps) {
           <View
             style={[
               styles.indicatorBar,
-              { backgroundColor: colors.text },
+              { backgroundColor: colors.accent },
             ]}
           />
         </Animated.View>

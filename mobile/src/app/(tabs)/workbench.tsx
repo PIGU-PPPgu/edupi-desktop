@@ -59,7 +59,6 @@ export default function WorkbenchScreen() {
             title="教育记忆"
             subtitle="教学偏好与长期上下文"
             icon="brain.head.profile"
-            iconTone="success"
             chevron
             onPress={() => setResourceShelf('memories')}
           />
@@ -67,7 +66,6 @@ export default function WorkbenchScreen() {
             title="材料库"
             subtitle="讲义、试卷与参考材料"
             icon="folder"
-            iconTone="accent"
             chevron
             onPress={() => setResourceShelf('materials')}
           />
@@ -88,10 +86,10 @@ export default function WorkbenchScreen() {
             title="待审核"
             subtitle="AI 提取事实与待确认事项"
             icon="checkmark.shield"
-            iconTone={reviewTasks.length > 0 ? 'warning' : 'neutral'}
+            iconTone={reviewTasks.length > 0 ? 'accent' : 'neutral'}
             trailing={
               reviewTasks.length > 0 ? (
-                <Pill label={`${reviewTasks.length}`} tone="warning" />
+                <Pill label={`${reviewTasks.length}`} tone="accent" />
               ) : (
                 <Pill label="即将推出" tone="neutral" />
               )
@@ -173,7 +171,7 @@ export default function WorkbenchScreen() {
                 subtitle={item.detail || undefined}
                 subtitleLines={2}
                 icon={resourceShelf === 'memories' ? 'brain.head.profile' : 'doc.text'}
-                iconTone={resourceShelf === 'memories' ? 'success' : 'accent'}
+                iconTone="neutral"
               />
             ))}
           </GroupedList>
