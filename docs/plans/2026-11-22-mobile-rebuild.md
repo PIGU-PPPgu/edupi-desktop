@@ -177,3 +177,22 @@
   - 用户在 Xcode 重新登录后执行 `xcodebuild -exportArchive`（`method=app-store-connect`, `destination=upload`）→ **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（2026-11-23 22:05:15 +08:00）。
   - **已完成全部产物清理**：除早前清理的 `/tmp/edupi-tf-archive/dd`（2.3 GiB）、gitignored `mobile/ios/`（673 MiB）、`/tmp/edupi-sim-build`、`/tmp/edupi-smoke-uitest*`、`/tmp/leibox-ref`（388 KiB）外，上传成功后已删除保留归档 `~/Library/Developer/Xcode/Archives/2026-11-23/EduPi-1.0.0-b5.xcarchive`（212 MiB）与 `/tmp/edupi-tf-upload`，累计释放约 **3.2+ GiB**（根分区可用空间 668 GiB）。
 - **未验证条件**：待 Apple 处理完成（通常 5–15 分钟）后在真机 TestFlight 更新至 `1.0.0 (5)`，实测新桌面图标、登录/加载粒子球交互与全页面切换零崩溃。
+
+### M11：`1.0.0 (6)` 云端 AI 直连与工具调用、桌面历史同步与 4 项桌面端功能对齐（已上传 TestFlight，待真机实测）
+- **代码版本**：`74aefa7a`（云端 AI + 历史同步 + 桌面端对齐 CRUD/洞察/提醒收件箱）+ `7e183f2f`（补齐 `service_role` 权限）
+- **后端与云端部署（WorkClaw `43.134.4.108`）**：
+  - 部署并应用迁移 `supabase/migrations/20261123223000_edupi_cloud_ai_and_parity.sql`（新建 `edupi.workspace_ai_settings`，扩展 `edupi.chat_sessions.source_kind`，新增 `update_task_fields`、`delete_task_soft`、`update_education_input_item`、`delete_education_input_item`、`update_student_profile_fields`、`sync_desktop_chat_session` 六个 `SECURITY DEFINER` RPC 并向 `service_role` 授权 `edupi` 上下文与产物表）。
+  - 升级并热重载 `supabase/functions/edupi-mobile-chat/index.ts`：桌面端离线时自动走云端流式推理，注入工作区实时上下文（课表/任务/52名学生概要/记忆/观察/校历）与 4 个真实工作区工具（`lookup_student`、`create_task`、`record_student_observation`、`save_teaching_memory`）；并新增模型配置保存/连通测试、会话重命名/删除/桌面端同步、提醒收件箱与教学产物读取、任务/日程/学生档案编辑与删除接口。
+- **桌面端同步**：升级 `lib/edupi-mobile-chat-relay.ts` 与 `app/api/edupi/cloud/route.ts`，桌面端登录云端模式后自动增量同步最近桌面端 `.jsonl` 对话历史至云端 `edupi.chat_sessions` / `edupi.chat_messages`。
+- **移动端新增能力**：
+  - `chat.tsx` + `MarkdownText.tsx` + `AiModelConfigSheet.tsx`：Markdown 排版渲染、消息分享、失败/排队一键重试、云端模型预设配置（DeepSeek / 智谱 GLM / Intellicode / 自定义）与连通测试、云端历史同步与重命名/删除（带「桌面端」「任务」来源标签）。
+  - `TaskDetailSheet.tsx`：任务编辑/软删除、关联教学产物（Artifacts）列表与 Markdown 预览/分享。
+  - `schedule.tsx`：周课表与校历项点击进入详情、编辑、删除及一键 AI 生成课前准备方案。
+  - `SpaceInsightsSheet.tsx` + `student/[id].tsx`：原生班级掌握度分布直方图、平均掌握度/作业提交率/重点关注指标卡片、重点关注/掌握领先学生排行（直达档案页），以及学生姓名/班级/特征标签/家校沟通备注编辑。
+  - `ReminderInboxSheet.tsx` + `index.tsx` + `workbench.tsx`：首页顶栏与空间 Tab 均接入提醒收件箱，支持待处理/已处理管理与一键进入任务 AI 续聊。
+- **实测证据**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → 0 errors, 0 warnings。
+  - 隔离实测 E2E（WorkClaw 临时测试账号与工作区，测毕级联清理）：`ai_config` 读取、`save_ai_config`、`sync_desktop_session` + `rename_session` + `delete_session`、`schedule_reminder` + `reminders` + `ack_reminder` + `delete_reminder`、`artifacts`、`update_task` + `delete_task`、`update_schedule_item` + `delete_schedule_item`、`update_student_profile` 共 8 项全部通过（`ALL_8_LIVE_E2E_CHECKS_PASSED` + `CLEANUP_DONE`）。
+  - TestFlight 上传：`xcodebuild archive`（Build `6`）→ `ARCHIVE_SUCCEEDED` → `TESTFLIGHT_B6_UPLOAD_SUCCEEDED` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-11-23 22:51:39 +08:00）。
+  - 构建产物清理：已删除 `/tmp/edupi-tf-archive-b6`（2.5 GiB）与 gitignored `mobile/ios/`（673 MiB），合计释放 **3.17 GiB**（根分区可用空间 670 GiB）。
+- **未验证条件**：待用户在手机端「空间 → 云端 AI 模型」（或通过 WorkClaw 服务器环境变量）填入 DeepSeek API Key 后，在真机 TestFlight `1.0.0 (6)` 上端到端实测云端 AI 流式对话、工具调用写入与桌面端同步历史。
