@@ -440,3 +440,35 @@
   - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b15`、`/tmp/edupi-tf-archive-b15`（`2.6 GiB`）与 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，根分区可用空间 **`648 GiB`**，所有临时构建目录均已确认移除。
 - **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (15)` 实测）**：
   - 真机实测：在「万事留痕连接 / 切班」及「班务」页顶栏切换 4 类班级身份（验证 `仅科任` 隐藏早读/放学切换为课堂 3 步闭环、`纯班主任` 隐藏学科作业与备课）；在早读卡片点击「全员到齐」验证考勤真实落库至小程序且未打卡提示立刻消退；进入考勤点名与作业登记体验 4 列小卡片网格快点与 0.4s 自动保存同步小程序。
+
+### M23：`1.0.0 (16)` 全屏知识与关系图谱画布 + GFM Markdown 表格增强 + 尾段零闪烁思考链 + 12 个中国生态连接器（云端已部署、Release 归档成功，TestFlight 上传受外部账号阻塞）
+- **代码版本**：`9a2aa0b1`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "16"`）
+- **四大核心交付**：
+  1. **全屏交互式知识图谱与学生关系图谱画布（`components/ClassGraphSheet.tsx`, `components/StudentGraphView.tsx`, `app/(tabs)/workbench.tsx`, `app/(tabs)/index.tsx`）**：
+     - `ClassGraphSheet` 由受限半屏 `Sheet` 重构为原生 `Modal presentationStyle="fullScreen"` 全屏画布工作室，顶部单行轻头部 + 可选班级筛选条，画布占据约 85% 屏高；
+     - `StudentGraphView` 重构为 SVG 点阵画布背景 + 宽敞分列节点几何（全屏三列宽 `168 / 256 / 184`、行距 `86`、默认 `100%` 缩放、节点关联计数角标与贝塞尔端点圆点），将模式清晰命名为「知识图谱 / 关系图谱 / 家校图谱」；右下角悬浮缩放条 + 底部浮动可关闭详情抽屉不挤压画布；单生档案嵌入画布增高至 `470pt` 并提供「全屏」一键展开按钮。
+  2. **AI Markdown 表格与排版升级 + 彻底消除流式尾段闪烁与思考链冲突（`utils/markdownParser.ts`, `ui/MarkdownText.tsx`, `utils/chatStreamMerge.ts`, `ui/ThinkingMorphCard.tsx`, `app/chat.tsx`, `supabase/functions/edupi-mobile-chat/index.ts`）**：
+     - 全新纯 TS 解析器与原生表格渲染器：完整支持 GFM 管道表格（左/中/右对齐、转义竖线 `\|`、行内代码内含竖线、流式半成品容错、CJK 自适应列宽、宽表横向滚动与底部提示条）、`#`–`######` 六级标题、`- [x]` / `- [ ]` 任务清单、可点击链接、`~~删除线~~`、可一键复制的语言代码块，以及温和数学符号美化（保留 `$100` 货币不误伤）；
+     - 根治对话尾段闪烁与思考链冲突：在 `chat.tsx` 接入单调状态合并器 `mergeMonotonicMessages` / `mergeRealtimeMessage`（严禁过期 HTTP 轮询把 `completed` 回退为 `streaming` 或用更短正文覆盖实时流，相同快照保持数组引用零重绘；Realtime 刚推送 1s 内跳过冗余轮询）；在 `ThinkingMorphCard` 新增 `React.memo` 自定义比较 + `answerStarted` / `activeToolRunning` 稳定落锁（正文开始流式后思考链一次平稳收起，不再随每个正文 token 重绘或与粒子动画争抢）；在云端 `index.ts` 保证 `elapsedMs` 严格单调递增并在多轮工具调用前移除过早的「整理最终回复」步骤。
+  3. **桌面端中国生态连接器（Connectors）集成至云端与 iOS（`supabase/functions/edupi-mobile-chat/connectors.ts`, `harness.ts`, `index.ts`, `api/chat.ts`, `state/queries.ts`, `components/ChinaConnectorsSheet.tsx`, `components/ConnectorActionCard.tsx`, `app/(tabs)/workbench.tsx`, `app/chat.tsx`）**：
+     - 在 WorkClaw 新建严格 RLS 隔离表 `edupi.workspace_connectors`（`REVOKE ALL FROM anon, authenticated`），对接桌面端 `@oomol-lab/open-connector` 同源规范，上线 **12 个中国主流云端可执行连接器**：飞书群机器人（含 HMAC-SHA256 签名）、飞书开放平台应用、钉钉群机器人（含 `SEC` 加签）、企业微信群机器人、flomo 浮墨笔记、语雀知识库、高德地图（天气与出行 POI）、金山文档/WPS MCP、钉钉 MCP 广场、企业微信 MCP、腾讯 ima 知识库、Notion 知识库，另如实展示桌面端扩展连接器（智学网、QQ/163 邮箱、百度网盘/腾讯文档）在线状态；
+     - 云端 Harness 新增 `edupi_connectors_list` / `edupi_connector_read` / `edupi_connector_propose_send` 3 项工具（只读直接执行，所有外发通知/写笔记严格生成 `edupi-connector-action` 人工确认卡片，仅在老师点击确认后才真实外发），在「积累 → 中国生态连接器」及对话顶栏均可一键配置、验活与发送。
+  4. **全局视觉与微交互打磨（`ui/GroupedList.tsx`, `ui/Pill.tsx`, `app/chat.tsx`）**：
+     - 升级全局列表行 `Row` 为 `32×32` 柔和圆角图标胶囊、增强标题字重与按压微缩放反馈（`scale: 0.992`）；升级 `Pill` 强调描边与等宽数字排版；同步优化聊天页顶栏与消息操作视觉层级。
+- **实测与部署证据（2026-11-25）**：
+  - **WorkClaw 数据库与云端 Edge Runtime 部署**：创建 `edupi.workspace_connectors` 表并验证 RLS；本地与远端 `connectors.ts`（`0d7c084c...`）、`harness.ts`（`34ab74ae...`）、`index.ts`（`4a3accdc...`）SHA-256 100% 一致；重启 `supabase_edge_runtime_edupi-desktop` 零报错，`OPTIONS` 返回 `200`，未认证 `GET ?mode=connectors` 返回 `401 {"error":"需要登录","code":"unauthorized"}` 证实 Deno 编译与路由正常。
+  - **静态门禁与全套自动化测试**：
+    - `cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；
+    - `mobile/src/` 红线扫描（`react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`）→ **0 命中**；
+    - `node mobile/scripts/wslh-contract-test.mjs` → **`ALL 19 STRICT CONTRACT PARITY TESTS PASSED (140 HTTP calls verified)`**；
+    - `node mobile/scripts/l4-core-test.mjs` → **`ALL 11 L4 CORE & PROXIMITY SORTING TESTS PASSED`**；
+    - `node mobile/scripts/b16-quality-test.mjs` → **`ALL 6 BUILD 16 QUALITY TESTS PASSED`**（覆盖 GFM 表格对齐/转义竖线/流式残表、任务清单与数学美化、单调流合并防回退防重绘、12 连接器与密钥脱敏）。
+  - **Release 模拟器验证（`iPhone 17 Pro` / `1.0.0 (16)`）**：`** BUILD SUCCEEDED **`；`Info.plist` 校验 `1.0.0` / `16`；冷启动与重启运行零崩溃（`PID 95379` / `PID 96395`），截屏证据 [cp-b16-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b16-home.png) 与 [cp-b16-relaunch.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b16-relaunch.png)（模拟器未处于已登录态，登录页渲染清晰无异常）。
+  - **Release 真机归档与 TestFlight 上传状态（外部阻塞）**：
+    - `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (16)`）→ **`** ARCHIVE SUCCEEDED **`**，`Info.plist` 校验 **`1.0.0` / `16`**；
+    - `xcodebuild -exportArchive` 报错 **`App Store Connect access for “BY3XZG2839” is required`（`missing Xcode-Username`）**，需用户在 Xcode → Settings → Accounts 重新登录 Apple 账户后执行上传。
+- **构建产物清理与临时保留登记**：
+  - 已删除 `/tmp/edupi-sim-b16`、`/tmp/edupi-tf-archive-b16/DerivedData`（`2.4 GiB`）及 gitignored `mobile/ios/`（`674 MiB`，跟踪文件数 `0`），累计释放约 **3.1 GiB+**，根分区剩余 **`647 GiB`**；
+  - **临时保留待上传产物**：`/tmp/edupi-tf-archive-b16/EduPi.xcarchive`（`219 MiB`）与 `/tmp/edupi-tf-archive-b16/ExportOptions.plist`（用途：用户重新登录 Xcode 账户后 30 秒内直接执行 `-exportArchive` 上传 TestFlight `1.0.0 (16)`，无需重新编译；清理条件：TestFlight 上传完成或用户取消后立即删除整个 `/tmp/edupi-tf-archive-b16`）。
+- **未验证条件**：
+  - 待用户重新登录 Xcode Apple 账户并完成 TestFlight `1.0.0 (16)` 上传后，在真机登录后端到端核验：全屏知识/关系图谱缩放与节点详情抽屉、AI 对话输出多列 GFM 表格与流式结束零闪烁/思考链不冲突、以及配置 1–2 个中国生态连接器（如 flomo / 飞书机器人 / 高德天气）完成真实验活与确认发送闭环。
