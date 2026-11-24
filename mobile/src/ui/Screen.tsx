@@ -27,7 +27,7 @@ export function useLargeTitleScroll() {
 }
 
 interface LargeTitleNavBarProps {
-  title: string;
+  title?: string;
   scrollY: RNAnimated.Value;
   left?: React.ReactNode;
   right?: React.ReactNode;
@@ -91,19 +91,23 @@ export function LargeTitleNavBar({ title, scrollY, left, right }: LargeTitleNavB
 
       <View style={styles.navLeft}>{left}</View>
 
-      <RNAnimated.Text
-        numberOfLines={1}
-        style={[
-          typography.headline,
-          styles.compactTitle,
-          {
-            color: colors.text,
-            opacity: compactTitleOpacity,
-            transform: [{ translateY: compactTitleY }],
-          },
-        ]}>
-        {title}
-      </RNAnimated.Text>
+      {title ? (
+        <RNAnimated.Text
+          numberOfLines={1}
+          style={[
+            typography.headline,
+            styles.compactTitle,
+            {
+              color: colors.text,
+              opacity: compactTitleOpacity,
+              transform: [{ translateY: compactTitleY }],
+            },
+          ]}>
+          {title}
+        </RNAnimated.Text>
+      ) : (
+        <View style={styles.compactTitle} />
+      )}
 
       <View style={styles.navRight}>{right}</View>
     </View>
@@ -173,7 +177,9 @@ export function LargeTitleHeader({
 }
 
 interface ScreenProps {
-  title: string;
+  title?: string;
+  /** Hide redundant large/compact page title (ideal for bottom-tab root screens). */
+  hideTitle?: boolean;
   eyebrow?: string;
   headerLeft?: React.ReactNode;
   headerRight?: React.ReactNode;
@@ -188,7 +194,8 @@ interface ScreenProps {
 }
 
 export function Screen({
-  title,
+  title = '',
+  hideTitle = false,
   eyebrow,
   headerLeft,
   headerRight,
@@ -200,7 +207,7 @@ export function Screen({
   background = 'grouped',
   contentStyle,
 }: ScreenProps) {
-  const { colors, spacing } = useTheme();
+  const { colors, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const { scrollY, onScroll } = useLargeTitleScroll();
 
@@ -233,24 +240,39 @@ export function Screen({
         }
         contentContainerStyle={[
           {
-            paddingTop: insets.top + COMPACT_NAV_HEIGHT + 8,
+            paddingTop: insets.top + COMPACT_NAV_HEIGHT + (hideTitle ? 4 : 8),
             paddingHorizontal: spacing.md,
             paddingBottom: bottomPadding,
             gap: spacing.lg,
           },
           contentStyle,
         ]}>
-        <LargeTitleHeader
-          title={title}
-          eyebrow={eyebrow}
-          scrollY={scrollY}
-          trailing={largeTitleTrailing}
-        />
+        {hideTitle ? (
+          eyebrow || largeTitleTrailing ? (
+            <View style={styles.compactContextRow}>
+              {eyebrow ? (
+                <Text
+                  numberOfLines={1}
+                  style={[typography.footnote, { color: colors.textMuted, flexShrink: 1 }]}>
+                  {eyebrow}
+                </Text>
+              ) : null}
+              {largeTitleTrailing}
+            </View>
+          ) : null
+        ) : (
+          <LargeTitleHeader
+            title={title}
+            eyebrow={eyebrow}
+            scrollY={scrollY}
+            trailing={largeTitleTrailing}
+          />
+        )}
         {children}
       </RNAnimated.ScrollView>
 
       <LargeTitleNavBar
-        title={title}
+        title={hideTitle ? undefined : title}
         scrollY={scrollY}
         left={headerLeft}
         right={headerRight}
@@ -299,6 +321,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 12,
+  },
+  compactContextRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+    marginBottom: -6,
     gap: 12,
   },
 });

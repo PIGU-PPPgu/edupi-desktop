@@ -1,5 +1,13 @@
-import React from 'react';
-import { Animated as RNAnimated, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  Animated as RNAnimated,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
 
 import type { L4CockpitPayload, L4PolicyConfig, L4SubconsciousInsight } from '@/api';
 import {
@@ -9,6 +17,7 @@ import {
 } from '@/state/proactivePulse';
 import { useTheme } from '@/theme';
 import {
+  BorderBeamCard,
   Button,
   Card,
   GroupedList,
@@ -51,7 +60,408 @@ function nearestTemperatureKey(threshold: number): string {
   return best.value;
 }
 
-function PulseCard({
+/*!
+ * LeiBox-inspired Interactive CardSwap Deck + StackedMetadata Tags + BorderBeam perimeter
+ * (adapted natively to React Native Animated + PanResponder — zero colored top stripes).
+ */
+function StackedMetaTags({ item }: { item: ProactivePulseItem }) {
+  const { colors, isDark, typography } = useTheme();
+  const [spread, setSpread] = useState(false);
+
+  const tags = useMemo(() => {
+    const out: { key: string; label: string; highlight?: boolean }[] = [];
+    out.push({
+      key: 'source',
+      label: item.l4DraftReady ? '已备草稿' : SOURCE_LABEL[item.source],
+      highlight: item.l4DraftReady || item.urgency === 'high',
+    });
+    if (typeof item.evidenceCount === 'number' && item.evidenceCount > 0) {
+      out.push({ key: 'ev', label: `依据 ${item.evidenceCount}` });
+    }
+    if (typeof item.score === 'number') {
+      out.push({ key: 'score', label: `${item.score}分` });
+    }
+    return out;
+  }, [item.evidenceCount, item.l4DraftReady, item.score, item.source, item.urgency]);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="展开或叠放标签"
+      hitSlop={6}
+      onPress={() => {
+        triggerSelectionHaptic();
+        setSpread((prev) => !prev);
+      }}
+      style={styles.stackedTagsWrap}>
+      {tags.map((tag, idx) => (
+        <View
+          key={tag.key}
+          style={[
+            styles.metaTag,
+            {
+              marginLeft: idx === 0 ? 0 : spread ? 5 : -8,
+              zIndex: tags.length - idx,
+              backgroundColor: tag.highlight
+                ? colors.accentSoft
+                : isDark
+                  ? colors.surfaceElevated
+                  : colors.surfaceSoft,
+              borderColor: tag.highlight ? colors.accentBorder : colors.border,
+            },
+          ]}>
+          {tag.highlight ? (
+            <View style={[styles.metaDot, { backgroundColor: colors.accent }]} />
+          ) : null}
+          <Text
+            numberOfLines={1}
+            style={[
+              typography.caption2,
+              {
+                color: tag.highlight ? colors.accent : colors.textMuted,
+                fontWeight: '600',
+                fontVariant: ['tabular-nums'],
+              },
+            ]}>
+            {tag.label}
+          </Text>
+        </View>
+      ))}
+    </Pressable>
+  );
+}
+
+function PulseCardSurface({
+  item,
+  stackIndex,
+  totalCount,
+  onCycleNext,
+  onAction,
+  onSnooze,
+  onDismiss,
+}: {
+  item: ProactivePulseItem;
+  stackIndex?: number;
+  totalCount?: number;
+  onCycleNext?: () => void;
+  onAction: (item: ProactivePulseItem) => void;
+  onSnooze?: (item: ProactivePulseItem) => void;
+  onDismiss: (item: ProactivePulseItem) => void;
+}) {
+  const { colors, isDark, radii, typography } = useTheme();
+  const isHighlight = item.urgency === 'high' || Boolean(item.l4DraftReady);
+  const isCloudL4 = item.source === 'edupi_l4_cloud' && Boolean(item.workCaseId);
+  const showDeckCounter = typeof stackIndex === 'number' && typeof totalCount === 'number' && totalCount > 1;
+
+  const content = (
+    <View style={styles.pulseInner}>
+      {/* Top Meta Row: crisp icon badge + LeiBox StackedMetadata overlapping pills + subtle dismiss */}
+      <View style={styles.cardHeader}>
+        <View
+          style={[
+            styles.pulseIconCapsule,
+            {
+              backgroundColor: isHighlight ? colors.accentSoft : colors.surfaceSoft,
+              borderColor: isHighlight ? colors.accentBorder : colors.separator,
+            },
+          ]}>
+          <SymbolIcon
+            name={item.icon}
+            size={14}
+            color={isHighlight ? colors.accent : colors.textMuted}
+            weight="semibold"
+          />
+        </View>
+
+        <StackedMetaTags item={item} />
+
+        <View style={{ flex: 1 }} />
+
+        {showDeckCounter && onCycleNext ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="切换下一条主动建议"
+            hitSlop={8}
+            onPress={() => {
+              triggerSelectionHaptic();
+              onCycleNext();
+            }}
+            style={({ pressed }) => [
+              styles.deckCounterPill,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderColor: colors.separator,
+                opacity: pressed ? 0.72 : 1,
+              },
+            ]}>
+            <Text
+              style={[
+                typography.caption2,
+                { color: colors.textMuted, fontWeight: '600', fontVariant: ['tabular-nums'] },
+              ]}>
+              {stackIndex + 1}/{totalCount}
+            </Text>
+            <SymbolIcon name="chevron.right" size={9} color={colors.textDim} weight="bold" />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {/* Clean Editorial Title & Actionable Context (Zero wasted padding) */}
+      <View style={styles.pulseBody}>
+        <Text numberOfLines={2} style={[typography.headline, { color: colors.text }]}>
+          {item.title}
+        </Text>
+        <Text
+          numberOfLines={3}
+          style={[typography.footnote, { color: colors.textMuted, lineHeight: 19 }]}>
+          {item.detail}
+        </Text>
+      </View>
+
+      {/* Integrated Hairline Footer Strip: primary pill CTA + inline secondary controls */}
+      <View style={[styles.pulseFooter, { borderTopColor: colors.separator }]}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            triggerLightHaptic();
+            onAction(item);
+          }}
+          style={({ pressed }) => [
+            styles.primaryActionPill,
+            {
+              backgroundColor: isHighlight ? colors.text : colors.surfaceSoft,
+              borderColor: isHighlight ? colors.text : colors.borderStrong,
+              borderRadius: radii.pill,
+              opacity: pressed ? 0.8 : 1,
+              transform: [{ scale: pressed ? 0.97 : 1 }],
+            },
+          ]}>
+          <Text
+            style={[
+              typography.caption1,
+              {
+                color: isHighlight ? colors.canvas : colors.text,
+                fontWeight: '700',
+              },
+            ]}>
+            {item.actionLabel}
+          </Text>
+          <SymbolIcon
+            name="arrow.right"
+            size={10}
+            color={isHighlight ? colors.canvas : colors.textMuted}
+            weight="bold"
+          />
+        </Pressable>
+
+        <View style={{ flex: 1 }} />
+
+        {isCloudL4 && onSnooze ? (
+          <Pressable
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={() => {
+              triggerLightHaptic();
+              onSnooze(item);
+            }}
+            style={({ pressed }) => [styles.ghostAction, { opacity: pressed ? 0.6 : 1 }]}>
+            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
+              延后 3h
+            </Text>
+          </Pressable>
+        ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="忽略此建议"
+          hitSlop={8}
+          onPress={() => {
+            triggerLightHaptic();
+            onDismiss(item);
+          }}
+          style={({ pressed }) => [styles.ghostAction, { opacity: pressed ? 0.6 : 1 }]}>
+          <Text style={[typography.caption1, { color: colors.textDim }]}>忽略</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+
+  // Use LeiBox BorderBeamCard perimeter glow for urgent/draft-ready items (NO chunky top stripe!)
+  if (isHighlight) {
+    return (
+      <BorderBeamCard
+        active
+        radius={16}
+        style={{
+          backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
+        }}>
+        {content}
+      </BorderBeamCard>
+    );
+  }
+
+  return (
+    <View
+      style={[
+        styles.plainDeckCard,
+        {
+          backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
+          borderColor: colors.border,
+          borderRadius: 16,
+        },
+      ]}>
+      {content}
+    </View>
+  );
+}
+
+/**
+ * Interactive LeiBox CardSwap / Pigou CardDeck layered stack.
+ * Swipe left/right with rubber-band physics (160 * tanh(dx/160)) or tap counter to cycle cards.
+ */
+function ProactivePulseDeck({
+  items,
+  onAction,
+  onSnooze,
+  onDismiss,
+}: {
+  items: ProactivePulseItem[];
+  onAction: (item: ProactivePulseItem) => void;
+  onSnooze?: (item: ProactivePulseItem) => void;
+  onDismiss: (item: ProactivePulseItem) => void;
+}) {
+  const { colors, isDark } = useTheme();
+  const [cursor, setCursor] = useState(0);
+  const [dragX] = useState(() => new RNAnimated.Value(0));
+  const [deckAnim] = useState(() => new RNAnimated.Value(1));
+  const itemCount = items.length;
+  const safeIndex = itemCount > 0 ? cursor % itemCount : 0;
+
+  const cycleToNext = useCallback(
+    (direction: -1 | 1 = -1) => {
+      if (itemCount <= 1) return;
+      RNAnimated.timing(dragX, {
+        toValue: direction * 260,
+        duration: 165,
+        useNativeDriver: true,
+      }).start(() => {
+        setCursor((prev) => (prev + 1) % Math.max(1, itemCount));
+        dragX.setValue(0);
+        deckAnim.setValue(0.95);
+        RNAnimated.spring(deckAnim, {
+          toValue: 1,
+          useNativeDriver: true,
+          tension: 210,
+          friction: 22,
+        }).start();
+      });
+    },
+    [deckAnim, dragX, itemCount],
+  );
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_evt, gs) =>
+          itemCount > 1 && Math.abs(gs.dx) > 10 && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.25,
+        onPanResponderMove: (_evt, gs) => {
+          // LeiBox card-swap rubber-band curve: 160 * tanh(delta / 160)
+          const damped = 160 * Math.tanh(gs.dx / 160);
+          dragX.setValue(damped);
+        },
+        onPanResponderRelease: (_evt, gs) => {
+          if (itemCount > 1 && (Math.abs(gs.dx) > 58 || Math.abs(gs.vx) > 0.48)) {
+            triggerSelectionHaptic();
+            cycleToNext(gs.dx >= 0 ? 1 : -1);
+          } else {
+            RNAnimated.spring(dragX, {
+              toValue: 0,
+              useNativeDriver: true,
+              tension: 220,
+              friction: 22,
+            }).start();
+          }
+        },
+        onPanResponderTerminate: () => {
+          RNAnimated.spring(dragX, {
+            toValue: 0,
+            useNativeDriver: true,
+            tension: 220,
+            friction: 22,
+          }).start();
+        },
+      }),
+    [cycleToNext, dragX, itemCount],
+  );
+
+  const rotate = dragX.interpolate({
+    inputRange: [-180, 0, 180],
+    outputRange: ['-4.5deg', '0deg', '4.5deg'],
+    extrapolate: 'clamp',
+  });
+
+  const frontItem = items[safeIndex];
+  const backCount = Math.min(2, Math.max(0, items.length - 1));
+
+  if (!frontItem) return null;
+
+  return (
+    <View style={{ paddingBottom: backCount * 8 }}>
+      {/* Layered depth cards peeking cleanly below (LeiBox CardSwap visual stack) */}
+      {backCount >= 2 ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.stackLayer,
+            {
+              bottom: 0,
+              left: 16,
+              right: 16,
+              backgroundColor: isDark ? colors.surface : colors.surfaceSoft,
+              borderColor: colors.separator,
+              opacity: 0.45,
+            },
+          ]}
+        />
+      ) : null}
+      {backCount >= 1 ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.stackLayer,
+            {
+              bottom: backCount === 2 ? 8 : 0,
+              left: 8,
+              right: 8,
+              backgroundColor: isDark ? colors.surface : colors.surfaceSoft,
+              borderColor: colors.border,
+              opacity: 0.78,
+            },
+          ]}
+        />
+      ) : null}
+
+      {/* Front Interactive Swipable Card */}
+      <RNAnimated.View
+        {...panResponder.panHandlers}
+        style={{
+          transform: [{ translateX: dragX }, { rotate }, { scale: deckAnim }],
+        }}>
+        <PulseCardSurface
+          item={frontItem}
+          stackIndex={safeIndex}
+          totalCount={items.length}
+          onCycleNext={() => cycleToNext(-1)}
+          onAction={onAction}
+          onSnooze={onSnooze}
+          onDismiss={onDismiss}
+        />
+      </RNAnimated.View>
+    </View>
+  );
+}
+
+function ExpandedPulseCard({
   item,
   index,
   onAction,
@@ -64,79 +474,15 @@ function PulseCard({
   onSnooze?: (item: ProactivePulseItem) => void;
   onDismiss: (item: ProactivePulseItem) => void;
 }) {
-  const { colors, spacing, typography } = useTheme();
-  const entryStyle = useAstryxEntry({ preset: 'slideUp', delay: index * 45, distance: 8 });
-  const isUrgent = item.urgency === 'high';
-  const isCloudL4 = item.source === 'edupi_l4_cloud' && Boolean(item.workCaseId);
-
+  const entryStyle = useAstryxEntry({ preset: 'slideUp', delay: index * 40, distance: 8 });
   return (
     <RNAnimated.View style={entryStyle}>
-      <Card
-        variant={isUrgent ? 'tinted' : 'surface'}
-        accentStripeColor={isUrgent ? colors.accent : undefined}
-        padding="md">
-        <View style={{ gap: spacing.xs }}>
-          <View style={styles.cardHeader}>
-            <SymbolIcon
-              name={item.icon}
-              size={14}
-              color={isUrgent || item.l4DraftReady ? colors.accent : colors.textMuted}
-              weight="semibold"
-            />
-            <Pill
-              label={item.l4DraftReady ? '已备草稿' : SOURCE_LABEL[item.source]}
-              tone={isUrgent || item.l4DraftReady ? 'accent' : 'neutral'}
-              dot={isUrgent || item.l4DraftReady}
-            />
-            {typeof item.evidenceCount === 'number' && item.evidenceCount > 0 ? (
-              <Text style={[typography.caption2, { color: colors.textDim }]}>
-                证据 {item.evidenceCount}
-              </Text>
-            ) : null}
-            {typeof item.score === 'number' ? (
-              <Text style={[typography.caption2, { color: colors.textDim }]}>
-                分值 {item.score}
-              </Text>
-            ) : null}
-            <View style={{ flex: 1 }} />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="暂不处理"
-              hitSlop={8}
-              onPress={() => {
-                triggerLightHaptic();
-                onDismiss(item);
-              }}>
-              <Text style={[typography.caption1, { color: colors.textDim }]}>忽略</Text>
-            </Pressable>
-          </View>
-
-          <Text style={[typography.headline, { color: colors.text }]}>{item.title}</Text>
-          <Text numberOfLines={3} style={[typography.footnote, { color: colors.textMuted }]}>
-            {item.detail}
-          </Text>
-
-          <View style={styles.cardFooter}>
-            <Button
-              title={item.actionLabel}
-              size="sm"
-              variant={isUrgent || item.l4DraftReady ? 'accent' : 'secondary'}
-              onPress={() => onAction(item)}
-            />
-            {isCloudL4 && onSnooze ? (
-              <Button
-                title="延后 3h"
-                size="sm"
-                variant="plain"
-                onPress={() => {
-                  triggerLightHaptic();
-                  onSnooze(item);
-                }}
-              />
-            ) : null}
-          </View>
-        </View>
-      </Card>
+      <PulseCardSurface
+        item={item}
+        onAction={onAction}
+        onSnooze={onSnooze}
+        onDismiss={onDismiss}
+      />
     </RNAnimated.View>
   );
 }
@@ -167,127 +513,183 @@ export function ProactivePulseSection({
   onDismiss: (item: ProactivePulseItem) => void;
   onInsightFeedback?: (memoryId: string, feedback: 'accept' | 'dismiss') => void;
 }) {
-  const { colors, spacing, typography } = useTheme();
+  const { colors, radii, spacing, typography } = useTheme();
+  const [expandedAll, setExpandedAll] = useState(false);
   const insights = surfacedInsights ?? [];
 
   const titleSuffix =
     items.length > 0
-      ? ` · ${items.length} 条建议`
+      ? ` · ${items.length}`
       : budgetSummary
-        ? ` · 预算 ${budgetSummary.used}/${budgetSummary.max}`
+        ? ` · ${budgetSummary.used}/${budgetSummary.max}`
         : '';
 
   return (
     <View style={{ gap: spacing.xs }}>
       <SectionHeader
         title={`L4 主动副驾${titleSuffix}`}
-        actionLabel="自治边界"
+        actionLabel="边界"
         onAction={onOpenSettings}
         trailing={
-          <Pressable
-            accessibilityRole="button"
-            disabled={refreshing}
-            hitSlop={8}
-            onPress={() => {
-              triggerSelectionHaptic();
-              onRefreshPulse();
-            }}>
-            <Text
-              style={[
-                typography.caption1,
-                { color: refreshing ? colors.textDim : colors.accent, fontWeight: '600' },
-              ]}>
-              {refreshing ? '巡检中…' : '立即巡检'}
-            </Text>
-          </Pressable>
+          <View style={styles.sectionHeaderActions}>
+            {items.length > 1 ? (
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setExpandedAll((prev) => !prev);
+                }}>
+                <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
+                  {expandedAll ? '叠放' : '展开全部'}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              disabled={refreshing}
+              hitSlop={8}
+              onPress={() => {
+                triggerSelectionHaptic();
+                onRefreshPulse();
+              }}>
+              <Text
+                style={[
+                  typography.caption1,
+                  { color: refreshing ? colors.textDim : colors.accent, fontWeight: '600' },
+                ]}>
+                {refreshing ? '巡检中…' : '巡检'}
+              </Text>
+            </Pressable>
+          </View>
         }
       />
 
       {!enabled ? (
-        <Card variant="soft" padding="sm">
-          <View style={styles.pausedRow}>
-            <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
-              主动巡检提醒已暂停，可随时在「自治边界」恢复。
+        <View
+          style={[
+            styles.compactStatusPill,
+            {
+              backgroundColor: colors.surfaceSoft,
+              borderColor: colors.separator,
+              borderRadius: radii.md,
+            },
+          ]}>
+          <SymbolIcon name="moon.zzz" size={14} color={colors.textDim} />
+          <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
+            主动巡检已暂停
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={() => {
+              triggerLightHaptic();
+              onOpenSettings();
+            }}>
+            <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+              恢复
             </Text>
-            <Button title="开启" size="sm" variant="secondary" onPress={onOpenSettings} />
-          </View>
-        </Card>
-      ) : items.length > 0 ? (
-        <View style={{ gap: spacing.xs }}>
-          {items.map((item, idx) => (
-            <PulseCard
-              key={item.id}
-              item={item}
-              index={idx}
-              onAction={onAction}
-              onSnooze={onSnooze}
-              onDismiss={onDismiss}
-            />
-          ))}
+          </Pressable>
         </View>
-      ) : (
-        <Card variant="soft" padding="sm">
-          <View style={styles.pausedRow}>
-            <SymbolIcon name="checkmark.seal" size={15} color={colors.textMuted} />
-            <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
-              今日课前、学情与班务暂无紧急缺口，小派持续每小时静默值守中。
-            </Text>
+      ) : items.length > 0 ? (
+        expandedAll || items.length === 1 ? (
+          <View style={{ gap: spacing.sm }}>
+            {items.map((item, idx) => (
+              <ExpandedPulseCard
+                key={item.id}
+                item={item}
+                index={idx}
+                onAction={onAction}
+                onSnooze={onSnooze}
+                onDismiss={onDismiss}
+              />
+            ))}
           </View>
-        </Card>
+        ) : (
+          <ProactivePulseDeck
+            items={items}
+            onAction={onAction}
+            onSnooze={onSnooze}
+            onDismiss={onDismiss}
+          />
+        )
+      ) : (
+        <View
+          style={[
+            styles.compactStatusPill,
+            {
+              backgroundColor: colors.surfaceSoft,
+              borderColor: colors.separator,
+              borderRadius: radii.md,
+            },
+          ]}>
+          <View style={[styles.liveGreenDot, { backgroundColor: colors.success }]} />
+          <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
+            今日暂无紧急缺口 · 小派静默值守中
+          </Text>
+        </View>
       )}
 
       {enabled && insights.length > 0 ? (
-        <Card variant="soft" padding="md">
-          <View style={{ gap: spacing.xs }}>
-            <View style={styles.cardHeader}>
-              <SymbolIcon name="brain.head.profile" size={14} color={colors.accent} />
-              <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                潜意识洞察 · {insights.length} 条有证据趋势
-              </Text>
-            </View>
-            {insights.slice(0, 2).map((ins) => (
-              <View
-                key={ins.memory_id}
-                style={[styles.insightItem, { borderTopColor: colors.separator }]}>
-                <Text style={[typography.footnote, { color: colors.text }]}>{ins.content}</Text>
-                <View style={styles.insightFooter}>
-                  <Text style={[typography.caption2, { color: colors.textDim }]}>
-                    依据 {ins.evidence_ids.length} 条记录 · 置信 {Math.round(ins.confidence * 100)}%
-                  </Text>
-                  <View style={{ flex: 1 }} />
-                  {onInsightFeedback ? (
-                    <>
-                      <Pressable
-                        accessibilityRole="button"
-                        hitSlop={8}
-                        onPress={() => {
-                          triggerLightHaptic();
-                          onInsightFeedback(ins.memory_id, 'accept');
-                        }}>
-                        <Text
-                          style={[
-                            typography.caption1,
-                            { color: colors.accent, fontWeight: '600' },
-                          ]}>
-                          采纳
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        hitSlop={8}
-                        onPress={() => {
-                          triggerLightHaptic();
-                          onInsightFeedback(ins.memory_id, 'dismiss');
-                        }}>
-                        <Text style={[typography.caption1, { color: colors.textDim }]}>忽略</Text>
-                      </Pressable>
-                    </>
-                  ) : null}
-                </View>
-              </View>
-            ))}
+        <View
+          style={[
+            styles.insightPanel,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.separator,
+              borderRadius: radii.lg,
+            },
+          ]}>
+          <View style={styles.cardHeader}>
+            <SymbolIcon name="brain.head.profile" size={13} color={colors.accent} />
+            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+              潜意识趋势 · {insights.length} 条
+            </Text>
           </View>
-        </Card>
+          {insights.slice(0, 2).map((ins) => (
+            <View
+              key={ins.memory_id}
+              style={[styles.insightItem, { borderTopColor: colors.separator }]}>
+              <Text style={[typography.footnote, { color: colors.text, lineHeight: 19 }]}>
+                {ins.content}
+              </Text>
+              <View style={styles.insightFooter}>
+                <Text style={[typography.caption2, { color: colors.textDim }]}>
+                  依据 {ins.evidence_ids.length} 条 · 置信 {Math.round(ins.confidence * 100)}%
+                </Text>
+                <View style={{ flex: 1 }} />
+                {onInsightFeedback ? (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={8}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        onInsightFeedback(ins.memory_id, 'accept');
+                      }}>
+                      <Text
+                        style={[
+                          typography.caption1,
+                          { color: colors.accent, fontWeight: '600' },
+                        ]}>
+                        采纳
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={8}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        onInsightFeedback(ins.memory_id, 'dismiss');
+                      }}>
+                      <Text style={[typography.caption1, { color: colors.textDim }]}>忽略</Text>
+                    </Pressable>
+                  </>
+                ) : null}
+              </View>
+            </View>
+          ))}
+        </View>
       ) : null}
     </View>
   );
@@ -614,21 +1016,107 @@ export function ProactiveAutonomySheet({
 }
 
 const styles = StyleSheet.create({
-  cardHeader: {
+  sectionHeaderActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 12,
   },
-  cardFooter: {
+  plainDeckCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  pulseInner: {
+    paddingHorizontal: 15,
+    paddingTop: 14,
+    paddingBottom: 12,
+    gap: 10,
+  },
+  pulseIconCapsule: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stackedTagsWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 4,
   },
-  pausedRow: {
+  metaTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  metaDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+  },
+  deckCounterPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  pulseBody: {
+    gap: 4,
+  },
+  pulseFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  primaryActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  ghostAction: {
+    paddingHorizontal: 4,
+    paddingVertical: 4,
+  },
+  stackLayer: {
+    position: 'absolute',
+    height: 28,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  compactStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  liveGreenDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  insightPanel: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   insightItem: {
     borderTopWidth: StyleSheet.hairlineWidth,

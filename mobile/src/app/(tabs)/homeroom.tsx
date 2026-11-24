@@ -151,7 +151,7 @@ export default function HomeroomScreen() {
   return (
     <View style={styles.root}>
       <Screen
-        title={canManageHomeroom ? '班务' : canTeachSubject ? '课堂' : '值守'}
+        hideTitle
         eyebrow={
           wslh.linked
             ? `${wslh.activeClassName || '当前班级'} · ${classRole.badgeLabel}`

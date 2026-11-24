@@ -220,17 +220,17 @@ export function buildCloudToolsForTurn(params: {
       type: "function",
       function: {
         name: "edupi_student_records",
-        description: "读取、记录、修订或删除学生学习表现与同伴互动事件（支持按学生查列表、新增学习/互动观察、按 event_id 修订或删除）。若学生尚未建档，请先调用 edupi_update_student_profile(action=\"create\") 建档后再记录。",
+        description: "读取、记录、修订或删除学生学习表现与同伴互动事件。重要规则：kind=\"learning\"（学习表现/知识掌握）应按学生逐人独立记录，每次 student_names 只传 1 人（若老师一次提到 A、B、C 三人学情，请拆成 3 条独立记录，防止个人学习图谱互串）；只有 kind=\"interaction\"（同伴协作/冲突互动）才在 student_names 填多名学生。若学生尚未建档，先调用 edupi_update_student_profile(action=\"create\")。",
         parameters: {
           type: "object",
           properties: {
             action: { type: "string", enum: ["list", "record", "update", "delete"] },
             student_query: { type: "string", description: "list 时可选按学生姓名筛选" },
-            kind: { type: "string", enum: ["learning", "interaction"], description: "record 时指定学习或互动" },
+            kind: { type: "string", enum: ["learning", "interaction"], description: "record 时指定学习(逐人独立)或互动(支持多人)" },
             student_names: {
               type: "array",
               items: { type: "string" },
-              description: "record 时涉及的学生姓名列表（支持跨人互动）",
+              description: "record 时涉及的学生姓名列表（learning 建议仅传 1 人；interaction 可传多名互动同伴）",
             },
             summary: { type: "string", description: "record/update 时的客观观察摘要" },
             topic: { type: "string", description: "可选知识点或互动主题" },

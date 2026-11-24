@@ -93,7 +93,6 @@ export function ClassRoleSheet({
                   }}>
                   <Card
                     variant={selected ? 'tinted' : 'surface'}
-                    accentStripeColor={selected ? colors.accent : undefined}
                     padding="md">
                     <View style={styles.optionRow}>
                       <View style={{ flex: 1, gap: 3 }}>

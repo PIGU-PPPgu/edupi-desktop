@@ -516,7 +516,7 @@ export default function HomeScreen() {
   return (
     <View style={styles.root}>
       <Screen
-        title="首页"
+        hideTitle
         eyebrow={eyebrowText}
         background="plain"
         refreshing={

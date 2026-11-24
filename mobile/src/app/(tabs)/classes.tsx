@@ -34,7 +34,6 @@ import {
   COMPACT_NAV_HEIGHT,
   EmptyState,
   IconButton,
-  LargeTitleHeader,
   LargeTitleNavBar,
   Pill,
   SearchField,
@@ -119,7 +118,11 @@ export default function ClassesScreen() {
 
   const listHeader = (
     <View style={{ gap: spacing.sm, marginBottom: spacing.sm }}>
-      <LargeTitleHeader title="班级" eyebrow={eyebrowText} scrollY={scrollY} />
+      <Text
+        numberOfLines={1}
+        style={[typography.footnote, { color: colors.textMuted, paddingHorizontal: 4 }]}>
+        {eyebrowText}
+      </Text>
 
       <SearchField
         value={search}
@@ -384,7 +387,6 @@ export default function ClassesScreen() {
       />
 
       <LargeTitleNavBar
-        title="班级"
         scrollY={scrollY}
         right={
           <>

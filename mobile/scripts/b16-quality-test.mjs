@@ -32,6 +32,7 @@ function loadTsModule(relPath) {
 
 const md = loadTsModule('mobile/src/utils/markdownParser.ts');
 const streamMerge = loadTsModule('mobile/src/utils/chatStreamMerge.ts');
+const graphBuilder = loadTsModule('mobile/src/utils/studentGraphBuilder.ts');
 
 let passed = 0;
 function test(name, fn) {
@@ -171,6 +172,67 @@ test('China connectors catalog defines 12 flagship China connectors with strict 
   }
   assert.ok(connSrc.includes('maskSecret('), 'secret masking present');
   assert.ok(connSrc.includes('hmacSha256Base64'), 'HMAC-SHA256 bot signing present');
+});
+
+test('Single-student learning graph strictly isolates A from multi-student ABC observations', () => {
+  const students = [
+    { student_id: 'stu-a', name: '学生A', class_name: '703班', revision: 1, profile: {} },
+    { student_id: 'stu-b', name: '学生B', class_name: '703班', revision: 1, profile: {} },
+    { student_id: 'stu-c', name: '学生C', class_name: '703班', revision: 1, profile: {} },
+  ];
+  const events = [
+    {
+      id: 'ev-abc',
+      kind: 'learning',
+      topic: '一元一次方程',
+      summary: '学生A：移项漏变号；学生B：去分母计算失误；学生C：思路清晰全对',
+      observed_on: '2026-11-24',
+      student_ids: ['stu-a', 'stu-b', 'stu-c'],
+      student_labels: ['学生A', '学生B', '学生C'],
+    },
+    {
+      id: 'ev-bc-only',
+      kind: 'learning',
+      topic: '几何证明',
+      summary: '学生B与学生C辅助线构造熟练',
+      observed_on: '2026-11-24',
+      student_ids: ['stu-b', 'stu-c'],
+      student_labels: ['学生B', '学生C'],
+    },
+    {
+      id: 'ev-peer',
+      kind: 'interaction',
+      topic: '小组讨论',
+      summary: '学生A与学生B合作讲解方程应用题，配合默契',
+      observed_on: '2026-11-24',
+      student_ids: ['stu-a', 'stu-b'],
+      student_labels: ['学生A', '学生B'],
+    },
+  ];
+
+  // 1. Personal learning graph for Student A must ONLY contain Student A in student column & isolate A's clause!
+  const personalLearning = graphBuilder.buildGraphModel('learning', events, students, students[0]);
+  const studentNodes = personalLearning.nodes.filter((n) => n.kind === 'student');
+  assert.equal(studentNodes.length, 1, 'personal learning graph must only show focal student');
+  assert.equal(studentNodes[0].label, '学生A');
+  assert.equal(personalLearning.records.length, 1, 'unrelated BC-only event must be excluded');
+  assert.equal(personalLearning.records[0].summary, '学生A：移项漏变号');
+  assert.deepEqual(personalLearning.records[0].coStudents, ['学生B', '学生C']);
+
+  // 2. Personal interaction graph for Student A still displays peer Student B cleanly
+  const personalInteraction = graphBuilder.buildGraphModel('interaction', events, students, students[0]);
+  const peerLabels = personalInteraction.nodes
+    .filter((n) => n.kind === 'student')
+    .map((n) => n.label);
+  assert.deepEqual(peerLabels, ['学生A', '学生B']);
+
+  // 3. Class-wide learning graph (singleStudent=null) shows all 3 students
+  const classLearning = graphBuilder.buildGraphModel('learning', events, students, null);
+  assert.equal(
+    classLearning.nodes.filter((n) => n.kind === 'student').length,
+    3,
+    'class-wide graph preserves all 3 students',
+  );
 });
 
 console.log(`\nALL ${passed} BUILD 16 QUALITY TESTS PASSED!`);

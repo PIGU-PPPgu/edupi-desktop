@@ -23,219 +23,18 @@ import {
   triggerSelectionHaptic,
 } from '@/ui';
 import { formatShortDate } from '@/utils/date';
+import {
+  buildGraphModel,
+  type GraphEdge,
+  type GraphKind,
+  type GraphRecordItem,
+} from '@/utils/studentGraphBuilder';
 
-export type GraphKind = 'learning' | 'interaction' | 'family';
-
-interface GraphNode {
-  id: string;
-  kind: 'student' | 'record' | 'topic';
-  label: string;
-  studentId?: string;
-  recordIds: string[];
-}
-
-interface GraphEdge {
-  from: string;
-  to: string;
-  recordId: string;
-  tone?: 'supportive' | 'tense' | 'neutral';
-}
-
-export interface GraphRecordItem {
-  id: string;
-  summary: string;
-  date?: string | null;
-  topic?: string | null;
-  students: string[];
-  kind: GraphKind;
-  source: 'event' | 'trajectory' | 'parent_note';
-  rawEvent?: StudentEventRecord;
-}
-
-interface GraphModel {
-  nodes: GraphNode[];
-  edges: GraphEdge[];
-  records: GraphRecordItem[];
-}
+export type { GraphKind, GraphRecordItem };
 
 const COLUMNS = ['student', 'record', 'topic'] as const;
-const MAX_RECORDS = 56;
 const MIN_ZOOM = 0.55;
 const MAX_ZOOM = 1.85;
-
-function inferFamilyContact(note: string): string {
-  if (/母亲|妈妈|母/.test(note)) return '母亲';
-  if (/父亲|爸爸|父/.test(note)) return '父亲';
-  if (/爷爷|奶奶|祖父|祖母/.test(note)) return '祖辈';
-  if (/外公|外婆|姥姥|姥爷/.test(note)) return '外祖辈';
-  if (/家访|面谈/.test(note)) return '家访沟通';
-  if (/微信|群/.test(note)) return '微信沟通';
-  if (/电话|致电/.test(note)) return '电话沟通';
-  return '家长联系';
-}
-
-function inferInteractionTone(summary: string): 'supportive' | 'tense' | 'neutral' {
-  if (/合作|互助|帮助|分享|默契|鼓励|带动|积极|配合|友好/.test(summary)) return 'supportive';
-  if (/冲突|争吵|分歧|打闹|矛盾|摩擦|紧张|抵触|排斥|受伤/.test(summary)) return 'tense';
-  return 'neutral';
-}
-
-function resolveEventNames(
-  ev: StudentEventRecord,
-  students: MobileStudent[],
-  singleStudent?: MobileStudent | null,
-): string[] {
-  if (Array.isArray(ev.student_labels) && ev.student_labels.length > 0) {
-    return ev.student_labels.filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
-  }
-  if (Array.isArray(ev.student_ids) && ev.student_ids.length > 0) {
-    const byId = new Map(students.map((s) => [s.student_id, s.name]));
-    return ev.student_ids.map((id) => byId.get(id) || id);
-  }
-  return singleStudent?.name ? [singleStudent.name] : ['学生'];
-}
-
-function buildGraphModel(
-  kind: GraphKind,
-  events: StudentEventRecord[],
-  students: MobileStudent[],
-  singleStudent?: MobileStudent | null,
-): GraphModel {
-  const records: GraphRecordItem[] = [];
-  const targetStudents = singleStudent ? [singleStudent] : students;
-
-  if (kind === 'learning') {
-    const learningEvents = events.filter((e) => e.kind !== 'interaction');
-    for (const ev of learningEvents) {
-      const names = resolveEventNames(ev, students, singleStudent);
-      records.push({
-        id: `ev:${ev.id}`,
-        summary: ev.summary,
-        date: ev.observed_on,
-        topic: ev.canonical_topic || ev.topic || '课堂观察',
-        students: names,
-        kind: 'learning',
-        source: 'event',
-        rawEvent: ev,
-      });
-    }
-    for (const st of targetStudents) {
-      const traj = Array.isArray(st.profile?.trajectory) ? st.profile.trajectory : [];
-      for (let i = traj.length - 1; i >= 0 && records.length < MAX_RECORDS; i -= 1) {
-        const item = traj[i];
-        const summary = [
-          item?.event,
-          typeof item?.score === 'number' ? `${item.score}分` : null,
-          item?.note,
-        ]
-          .filter(Boolean)
-          .join(' · ')
-          .trim();
-        if (!summary) continue;
-        records.push({
-          id: `traj:${st.student_id}:${i}`,
-          summary,
-          date: item?.date || null,
-          topic: item?.event?.trim() || '学业轨迹',
-          students: [st.name || '学生'],
-          kind: 'learning',
-          source: 'trajectory',
-        });
-      }
-    }
-  } else if (kind === 'interaction') {
-    const interactionEvents = events.filter((e) => e.kind === 'interaction');
-    for (const ev of interactionEvents) {
-      const names = resolveEventNames(ev, students, singleStudent);
-      records.push({
-        id: `ev:${ev.id}`,
-        summary: ev.summary,
-        date: ev.observed_on,
-        topic: ev.canonical_topic || ev.topic || '同伴互动',
-        students: names,
-        kind: 'interaction',
-        source: 'event',
-        rawEvent: ev,
-      });
-    }
-  } else {
-    for (const st of targetStudents) {
-      const notes = Array.isArray(st.profile?.parent_notes) ? st.profile.parent_notes : [];
-      for (let i = notes.length - 1; i >= 0 && records.length < MAX_RECORDS; i -= 1) {
-        const item = notes[i];
-        const text = item?.note?.trim();
-        if (!text) continue;
-        records.push({
-          id: `fam:${st.student_id}:${i}`,
-          summary: text,
-          date: item?.date || null,
-          topic: inferFamilyContact(text),
-          students: [st.name || '学生'],
-          kind: 'family',
-          source: 'parent_note',
-        });
-      }
-    }
-  }
-
-  const selected = records.slice(0, MAX_RECORDS);
-  const studentIdByName = new Map<string, string>();
-  for (const st of targetStudents) {
-    if (st.name) studentIdByName.set(st.name.trim(), st.student_id);
-  }
-
-  const nodeMap = new Map<string, GraphNode>();
-  const edges: GraphEdge[] = [];
-  const edgeSet = new Set<string>();
-
-  const addNode = (
-    id: string,
-    nodeKind: GraphNode['kind'],
-    label: string,
-    recordId: string,
-    studentId?: string,
-  ) => {
-    const existing = nodeMap.get(id);
-    if (existing) {
-      if (!existing.recordIds.includes(recordId)) existing.recordIds.push(recordId);
-      return;
-    }
-    nodeMap.set(id, { id, kind: nodeKind, label, recordIds: [recordId], studentId });
-  };
-
-  const addEdge = (edge: GraphEdge) => {
-    const key = `${edge.from}\u0000${edge.to}\u0000${edge.recordId}`;
-    if (edgeSet.has(key)) return;
-    edgeSet.add(key);
-    edges.push(edge);
-  };
-
-  for (const rec of selected) {
-    const recNodeId = `record:${rec.id}`;
-    addNode(recNodeId, 'record', rec.summary, rec.id);
-    const tone = kind === 'interaction' ? inferInteractionTone(rec.summary) : 'neutral';
-
-    for (const rawName of rec.students) {
-      const cleanName = rawName.trim() || '学生';
-      const sid = studentIdByName.get(cleanName);
-      const stNodeId = `student:${sid || cleanName}`;
-      addNode(stNodeId, 'student', cleanName, rec.id, sid);
-      addEdge({ from: stNodeId, to: recNodeId, recordId: rec.id, tone });
-    }
-
-    if (rec.topic) {
-      const topicId = `topic:${rec.topic}`;
-      addNode(topicId, 'topic', rec.topic, rec.id);
-      addEdge({ from: recNodeId, to: topicId, recordId: rec.id, tone });
-    }
-  }
-
-  return {
-    nodes: Array.from(nodeMap.values()),
-    edges,
-    records: selected,
-  };
-}
 
 function legendFor(kind: GraphKind): [string, string, string] {
   if (kind === 'family') return ['学生', '家校沟通记录', '联系人 / 方式'];
@@ -534,10 +333,18 @@ export function StudentGraphView({
         </Pressable>
       </View>
       <Text style={[typography.body, { color: colors.text }]}>{selectedRecord.summary}</Text>
+      {selectedRecord.fullSummary ? (
+        <Text style={[typography.caption1, { color: colors.textDim, lineHeight: 18 }]}>
+          原始合记：{selectedRecord.fullSummary}
+        </Text>
+      ) : null}
       <View style={styles.detailFooter}>
         <SymbolIcon name="person.2" size={12} color={colors.textDim} />
         <Text style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
           涉及：{selectedRecord.students.join('、')}
+          {selectedRecord.coStudents && selectedRecord.coStudents.length > 0
+            ? `（同场另记：${selectedRecord.coStudents.join('、')}）`
+            : ''}
         </Text>
         {selectedRecord.rawEvent && onSelectEvent ? (
           <Pressable

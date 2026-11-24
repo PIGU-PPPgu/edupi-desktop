@@ -112,8 +112,7 @@ export default function ArchiveScreen() {
 
   return (
     <Screen
-      title="积累"
-      eyebrow="长期记忆、材料与双引擎能力"
+      hideTitle
       background="plain"
       refreshing={
         query.isRefetching ||

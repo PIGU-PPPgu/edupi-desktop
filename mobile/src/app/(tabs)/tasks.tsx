@@ -237,7 +237,7 @@ export default function WorkspaceBoardScreen() {
 
   return (
     <Screen
-      title="工作区"
+      hideTitle
       eyebrow={eyebrow}
       background="plain"
       refreshing={
