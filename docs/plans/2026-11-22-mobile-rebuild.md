@@ -414,3 +414,29 @@
   - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b14`、`/tmp/edupi-tf-archive-b14`（含 `2.4 GiB` DerivedData、`219 MiB` `.xcarchive` 与导出产物）及 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，所有临时构建目录均已确认移除。
 - **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (14)` 实测）**：
   - 真机验证 L4 驾驶舱「立即巡检」生成真实云端机会卡与后台草稿、「审阅草稿」弹窗、4 档温度切换持久化、「延后 3h / 忽略」反打扰闭环、「立即整理潜意识（Dream）」与同步的 11 条弱信号列表、动态 `next_wakeup_at` 本地通知、以及工作区任务与校历「由近到远、过期下沉」顺序。
+
+### M22：`1.0.0 (15)` 班级身份标签动态分流 + 考勤/班务写入根因修复 + 考勤/作业/体考/行为小程序同款 4 列紧凑卡片网格与 0.4s 自动保存（已上传 TestFlight，待真机实测）
+- **代码版本**：`117210a6`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "15"`）
+- **三大核心升级与根因修复**：
+  1. **按班级动态教师身份系统（`utils/classRoleRules.ts`, `state/classRole.ts`, `components/ClassRoleSheet.tsx`, `components/WslhConnectSheet.tsx`, `components/HomeroomQuickCloseCard.tsx`, `app/(tabs)/homeroom.tsx`, `app/(tabs)/index.tsx`, `state/proactivePulse.ts`, `utils/notifications.ts`）**：
+     - 支持 4 类身份标签（`班主任兼科任` / `纯班主任（非科任）` / `仅科任老师` / `仅看班/自习`）与可选任教学科（如 `数学`），零配置结合万事留痕班级权限与 EduPi 周课表自动推断，同时可在导入/切班弹窗与「班务」页顶栏一键手动覆盖并跨页即时同步；
+     - **节奏卡与模块按角色分流**：`仅科任`彻底隐藏「早读/放学」与考勤/值日强入口，切换为「课堂 3 步闭环（课前备课 → 课中速记 → 课后作业与 30 秒反思）」；`纯班主任`自动隐藏单科作业与教案备课；`仅看班`仅保留轻量的行为记分与突发留痕；并在「自治边界」提供可关闭早读/放学或课堂节奏卡的开关；
+     - **L4 主动脉搏与本地通知联动角色**：非班主任角色不再弹出考勤未打卡、值日待验收脉冲与 08:10 早读考勤本地通知；非科任角色不再弹出课前教案准备建议。
+  2. **根治「点全员出勤/全员到齐前端有反应、后端未存档、卡片不消失」缺陷（`api/wslh/client.ts`, `api/wslh/queries.ts`, `components/HomeroomQuickCloseCard.tsx`, `components/WslhAttendanceSheet.tsx`, `components/WslhHomeworkSheet.tsx`）**：
+     - 定位并兼容 `Headteacher-helper` 服务端 `upsertDailyAttendanceRecord` 在当日尚无考勤记录时因默认全员 `present` 基线比对导致 `changed: false` 且未插入记录的问题：`wslhApi.attendance.submit` 检测到 `changed === false && !recordId` 时自动带良性 `全员到齐` 签到备注重试一次，确保 CloudBase 真实落库并返回 `recordId` 与 `submitted: true`；
+     - 修复 `HomeroomQuickCloseCard` 固定写死 `slot: 'am'` 导致下午点全勤无法消退下午考勤卡片的问题，统一按实际时段提交；
+     - 为考勤、值日与作业提交 Mutation 增加 0ms 缓存即时更新 + 同步失效 `dashboard / heartbeat / mobileReminders`；将 `全员出勤`、`全员已交` 与体育考勤 `全员出勤` 改为立即写库同步。
+  3. **小程序同款 4 列紧凑学生小卡片网格 + 0.4 秒防抖自动保存（`WslhAttendanceSheet.tsx`, `WslhHomeworkSheet.tsx`, `WslhDutyAndPeSheets.tsx`, `WslhBehaviorSheet.tsx`）**：
+     - 考勤点名、作业登记、体育考勤与行为选人全部重构为 4 列紧凑小卡片网格（52 名学生 13 行排满，免长列表滚动），按状态色彩描边与浅底高亮，支持顶部快捷画笔（循环点选或直接标缺勤/迟到/请假/未交/优秀）；
+     - 考勤、作业与体育考勤接入 **400ms 防抖自动保存 + 串行在途队列**（作业自动链式传递最新 `version` 防止连续快点触发 `VERSION_CONFLICT`），顶栏实时显示 `同步中… / 已自动同步 ✓`，关闭抽屉前自动刷盘确保零丢单。
+- **实测与发布证据（2026-11-25）**：
+  - **自动化测试**：
+    - `node mobile/scripts/wslh-contract-test.mjs` → **`ALL 19 STRICT CONTRACT PARITY TESTS PASSED (140 HTTP calls verified)`**（新增模拟真实 `apiCore` 当日首次全勤基线无差异返回 `changed:false, recordId:''` 并验证自动重试落库拿到真实 `recordId`）；
+    - `node mobile/scripts/l4-core-test.mjs` → **`ALL 11 L4 CORE & PROXIMITY SORTING TESTS PASSED`**（新增 4 类班级身份推断与胶囊文案校验）。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / `1.0.0 (15)` 生产 Hermes）**：`** BUILD SUCCEEDED **`；冷启动零崩溃、零异常、零 Crash 报告（`PID 6516`）；目视核验 [cp-b15-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b15-home.png)（首页已实时呈现云端 L4 引擎生成的「学生持续跟进 · 程天乐」建议卡）。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (15)`）→ `** ARCHIVE SUCCEEDED **`（`Info.plist` 校验 `com.abcwyc.edupi` / `1.0.0 (15)`）→ `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-25 01:29:19 +08:00`）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b15`、`/tmp/edupi-tf-archive-b15`（`2.6 GiB`）与 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，根分区可用空间 **`648 GiB`**，所有临时构建目录均已确认移除。
+- **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (15)` 实测）**：
+  - 真机实测：在「万事留痕连接 / 切班」及「班务」页顶栏切换 4 类班级身份（验证 `仅科任` 隐藏早读/放学切换为课堂 3 步闭环、`纯班主任` 隐藏学科作业与备课）；在早读卡片点击「全员到齐」验证考勤真实落库至小程序且未打卡提示立刻消退；进入考勤点名与作业登记体验 4 列小卡片网格快点与 0.4s 自动保存同步小程序。
