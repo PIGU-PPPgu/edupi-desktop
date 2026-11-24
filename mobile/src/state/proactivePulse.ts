@@ -29,6 +29,7 @@ export interface ProactiveAutonomyPrefs {
   domains: Record<ProactiveDomain, boolean>;
   localAlertsEnabled: boolean;
   quietHoursEnabled: boolean; // 21:30 - 07:00
+  showQuickCloseCard: boolean;
 }
 
 export const DEFAULT_PROACTIVE_PREFS: ProactiveAutonomyPrefs = {
@@ -41,6 +42,7 @@ export const DEFAULT_PROACTIVE_PREFS: ProactiveAutonomyPrefs = {
   },
   localAlertsEnabled: true,
   quietHoursEnabled: true,
+  showQuickCloseCard: true,
 };
 
 export type ProactiveActionKind =
@@ -88,6 +90,8 @@ export async function readProactivePrefs(): Promise<ProactiveAutonomyPrefs> {
         typeof parsed.localAlertsEnabled === 'boolean' ? parsed.localAlertsEnabled : true,
       quietHoursEnabled:
         typeof parsed.quietHoursEnabled === 'boolean' ? parsed.quietHoursEnabled : true,
+      showQuickCloseCard:
+        typeof parsed.showQuickCloseCard === 'boolean' ? parsed.showQuickCloseCard : true,
       domains: {
         lesson_prep: parsed.domains?.lesson_prep ?? true,
         attendance_duty: parsed.domains?.attendance_duty ?? true,
@@ -162,6 +166,8 @@ export function buildProactivePulse(params: {
   pendingFactsCount: number;
   unackedReminders: ReminderRecord[];
   l4Cockpit?: L4CockpitPayload | null;
+  canManageHomeroom?: boolean;
+  canTeachSubject?: boolean;
   wslhLinked: boolean;
   wslhClassName?: string;
   wslhDash?: WslhDashboardStats | null;
@@ -186,12 +192,18 @@ export function buildProactivePulse(params: {
     items.push(item);
   };
 
+  const canManageHomeroom = params.canManageHomeroom !== false;
+  const canTeachSubject = params.canTeachSubject !== false;
+
   // 0. Real Cloud Core L4 Opportunities (6-dim priority + 5-action decision machine + background drafts)
   let cloudHasPrep = false;
   const cloudTaskIds = new Set<string>();
   if (params.l4Cockpit && Array.isArray(params.l4Cockpit.opportunities)) {
     for (const opp of params.l4Cockpit.opportunities.slice(0, 6)) {
       const isSafety = opp.domain === 'safety';
+      if (!canTeachSubject && (opp.domain === 'g1_prep' || opp.domain === 'g4_reflection')) {
+        continue;
+      }
       const draftReady = opp.state === 'act_draft_ready' && Boolean(opp.artifact_id);
       if (opp.domain === 'g1_prep') cloudHasPrep = true;
       if (opp.task_id) cloudTaskIds.add(opp.task_id);
@@ -237,6 +249,7 @@ export function buildProactivePulse(params: {
       if (hb.status && hb.status !== 'active') continue;
       const isRisk = /risk|followup|urgent/i.test(hb.type || '');
       const isAttendance = /attend|duty|pe/i.test(hb.type || '');
+      if (isAttendance && !canManageHomeroom) continue;
       push({
         id: `wslh-hb:${hb._id}`,
         domain: isRisk ? 'risk_followup' : isAttendance ? 'attendance_duty' : 'risk_followup',
@@ -274,8 +287,13 @@ export function buildProactivePulse(params: {
     }
   }
 
-  // 3. Today's Wslh attendance gap (active slot not yet submitted)
-  if (params.wslhLinked && Array.isArray(params.wslhAttendance) && params.wslhAttendance.length > 0) {
+  // 3. Today's Wslh attendance gap (active slot not yet submitted — homeroom role ONLY)
+  if (
+    canManageHomeroom &&
+    params.wslhLinked &&
+    Array.isArray(params.wslhAttendance) &&
+    params.wslhAttendance.length > 0
+  ) {
     const submitted = params.wslhAttendance.some((r) => r.submitted === true);
     const slotLabel = new Date().getHours() < 12 ? '上午' : '下午';
     if (!submitted) {
@@ -314,8 +332,9 @@ export function buildProactivePulse(params: {
     }
   }
 
-  // 5. Today's Duty not yet marked complete
+  // 5. Today's Duty not yet marked complete (homeroom role ONLY)
   if (
+    canManageHomeroom &&
     params.wslhLinked &&
     params.wslhDutyToday?.configured &&
     !params.wslhDutyToday.todayLog
@@ -334,9 +353,9 @@ export function buildProactivePulse(params: {
     });
   }
 
-  // 6. EduPi Next Lesson Proactive Prep (skip if Cloud L4 already surfaced a G1 prep opportunity)
+  // 6. EduPi Next Lesson Proactive Prep (only when teaching a subject & not already covered by Cloud L4)
   const nextSlot = params.todayTimetable[0];
-  if (nextSlot && !cloudHasPrep) {
+  if (canTeachSubject && nextSlot && !cloudHasPrep) {
     push({
       id: `edupi-prep:${todayIso}:${nextSlot.id}`,
       domain: 'lesson_prep',

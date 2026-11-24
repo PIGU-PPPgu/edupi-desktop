@@ -498,11 +498,14 @@ const styles = StyleSheet.create({
   studentGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 7,
   },
   studentPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    width: '23.2%',
+    paddingHorizontal: 6,
+    paddingVertical: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth,
   },
 });

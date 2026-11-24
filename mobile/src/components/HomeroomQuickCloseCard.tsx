@@ -12,6 +12,11 @@ import {
   useWslhSubmitAttendanceMutation,
 } from '@/api/wslh/queries';
 import type { WslhAttendanceStatus } from '@/api/wslh/types';
+import {
+  type ClassRoleCapabilities,
+  type ClassRoleConfig,
+  formatClassRoleBadge,
+} from '@/state/classRole';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -21,7 +26,6 @@ import {
   SymbolIcon,
   TransferGlowOverlay,
   triggerErrorHaptic,
-  triggerLightHaptic,
   triggerSelectionHaptic,
   triggerSuccessHaptic,
   useToast,
@@ -32,17 +36,29 @@ import { getTodayIso } from '@/utils/date';
 type CloseMode = 'morning' | 'dismissal';
 
 interface HomeroomQuickCloseCardProps {
+  roleConfig: ClassRoleConfig;
+  capabilities: ClassRoleCapabilities;
+  onOpenRolePicker: () => void;
   onOpenAttendance: () => void;
   onOpenHomework: () => void;
   onOpenDuty: () => void;
+  onOpenBehavior: () => void;
+  onOpenQuickNote: () => void;
+  onOpenTeachingNotes: () => void;
   onOpenWorkspaceHomeroom: () => void;
   onOpenAiPrompt: (prompt: string) => void;
 }
 
 export function HomeroomQuickCloseCard({
+  roleConfig,
+  capabilities,
+  onOpenRolePicker,
   onOpenAttendance,
   onOpenHomework,
   onOpenDuty,
+  onOpenBehavior,
+  onOpenQuickNote,
+  onOpenTeachingNotes,
   onOpenWorkspaceHomeroom,
   onOpenAiPrompt,
 }: HomeroomQuickCloseCardProps) {
@@ -51,17 +67,28 @@ export function HomeroomQuickCloseCard({
   const wslh = useWslhSession();
 
   const todayIso = getTodayIso();
+  const currentSlot: 'am' | 'pm' = new Date().getHours() < 12 ? 'am' : 'pm';
   const [mode, setMode] = useState<CloseMode>(() =>
     new Date().getHours() < 13 ? 'morning' : 'dismissal',
   );
   const [glow, setGlow] = useState(false);
 
-  const dashQuery = useWslhDashboardQuery(wslh.linked);
-  const studentsQuery = useWslhStudentsQuery(wslh.linked);
-  const amAttQuery = useWslhAttendanceQuery(todayIso, 'am', wslh.linked);
-  const dutyQuery = useWslhDutyTodayQuery(wslh.linked);
-  const homeworkQuery = useWslhHomeworkListQuery(wslh.linked);
-  const risksQuery = useWslhRisksQuery(wslh.linked);
+  const canManageHomeroom = capabilities.canManageHomeroom;
+  const canTeachSubject = capabilities.canTeachSubject;
+  const subjectLabel = roleConfig.subjectLabel?.trim() || '本学科';
+  const roleBadge = formatClassRoleBadge(roleConfig);
+
+  const dashQuery = useWslhDashboardQuery(wslh.linked && canManageHomeroom);
+  const studentsQuery = useWslhStudentsQuery(wslh.linked && canManageHomeroom);
+  const attSlot: 'am' | 'pm' = mode === 'morning' ? 'am' : currentSlot;
+  const slotAttQuery = useWslhAttendanceQuery(
+    todayIso,
+    attSlot,
+    wslh.linked && canManageHomeroom,
+  );
+  const dutyQuery = useWslhDutyTodayQuery(wslh.linked && canManageHomeroom);
+  const homeworkQuery = useWslhHomeworkListQuery(wslh.linked && canTeachSubject);
+  const risksQuery = useWslhRisksQuery(wslh.linked && canManageHomeroom);
 
   const submitAttMutation = useWslhSubmitAttendanceMutation();
   const markDutyMutation = useWslhMarkDutyCompleteMutation();
@@ -70,9 +97,9 @@ export function HomeroomQuickCloseCard({
     () => (Array.isArray(studentsQuery.data) ? studentsQuery.data : []),
     [studentsQuery.data],
   );
-  const amSubmitted = useMemo(
-    () => (Array.isArray(amAttQuery.data) ? amAttQuery.data : []).some((r) => r.submitted === true),
-    [amAttQuery.data],
+  const attSubmitted = useMemo(
+    () => (Array.isArray(slotAttQuery.data) ? slotAttQuery.data : []).some((r) => r.submitted === true),
+    [slotAttQuery.data],
   );
   const dutyDone = dutyQuery.data?.todayLog?.result === 'qualified';
   const dutyConfigured = dutyQuery.data?.configured !== false;
@@ -113,27 +140,33 @@ export function HomeroomQuickCloseCard({
   };
 
   const handleQuickAllPresent = async () => {
-    if (submitAttMutation.isPending || students.length === 0) {
+    if (submitAttMutation.isPending) return;
+    let roster = students;
+    if (roster.length === 0) {
+      const refetched = await studentsQuery.refetch();
+      roster = Array.isArray(refetched.data) ? refetched.data : [];
+    }
+    if (roster.length === 0) {
       onOpenAttendance();
       return;
     }
     const statusMap: Record<string, WslhAttendanceStatus> = {};
-    for (const st of students) {
+    for (const st of roster) {
       const sid = st._id || st.id || '';
       if (sid) statusMap[sid] = 'present';
     }
     try {
       await submitAttMutation.mutateAsync({
         date: todayIso,
-        slot: 'am',
+        slot: attSlot,
         statusMap,
       });
       triggerFlash();
       triggerSuccessHaptic();
-      showToast('上午全员出勤已一键同步至小程序', 'success');
+      showToast(`${attSlot === 'am' ? '上午' : '下午'}全员出勤已归档并同步小程序`, 'success');
     } catch (err) {
       triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '一键点名失败', 'error');
+      showToast(err instanceof Error ? err.message : '一键全勤失败，请重试', 'error');
     }
   };
 
@@ -147,7 +180,7 @@ export function HomeroomQuickCloseCard({
       });
       triggerFlash();
       triggerSuccessHaptic();
-      showToast('今日值日已一键验收合格', 'success');
+      showToast('今日值日已验收合格并同步小程序', 'success');
     } catch (err) {
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '值日验收失败', 'error');
@@ -173,14 +206,137 @@ export function HomeroomQuickCloseCard({
     }
   };
 
+  // === Mode A: Supervision / Study Hall Only (neither homeroom nor subject teacher) ===
+  if (!canManageHomeroom && !canTeachSubject) {
+    return (
+      <Card variant="soft" padding="md">
+        <View style={{ gap: spacing.sm }}>
+          <View style={styles.headerRow}>
+            <View style={styles.titleRow}>
+              <SymbolIcon name="eye.fill" size={14} color={colors.accent} />
+              <Text style={[typography.headline, { color: colors.text }]}>看班与自习值守</Text>
+            </View>
+            <Pressable hitSlop={8} onPress={onOpenRolePicker}>
+              <Pill label={`${roleBadge} · 切换`} tone="neutral" />
+            </Pressable>
+          </View>
+          <Text style={[typography.caption1, { color: colors.textMuted }]}>
+            已跳过早读/放学考勤与教案备课，仅保留课堂纪律加减分与突发留痕。
+          </Text>
+          <View style={styles.btnPair}>
+            <Button title="记行为分" size="sm" variant="accent" onPress={onOpenBehavior} style={{ flex: 1 }} />
+            <Button title="随手留痕" size="sm" variant="secondary" onPress={onOpenQuickNote} style={{ flex: 1 }} />
+          </View>
+        </View>
+      </Card>
+    );
+  }
+
+  // === Mode B: Subject Teacher Only (NO morning/dismissal homeroom card!) ===
+  if (!canManageHomeroom && canTeachSubject) {
+    return (
+      <Card variant="tinted" padding="md" style={{ position: 'relative' }}>
+        <View style={{ gap: spacing.sm }}>
+          <View style={styles.headerRow}>
+            <View style={styles.titleRow}>
+              <SymbolIcon name="book.closed.fill" size={15} color={colors.accent} />
+              <Text style={[typography.headline, { color: colors.text }]}>
+                {subjectLabel}课堂 3 步闭环
+              </Text>
+            </View>
+            <Pressable hitSlop={8} onPress={onOpenRolePicker}>
+              <Pill label={roleBadge} tone="accent" />
+            </Pressable>
+          </View>
+          <Text style={[typography.caption1, { color: colors.textMuted }]}>
+            非班主任身份，已自动隐藏早读点名与值日验收，聚焦课前备课、课堂速记与作业反馈。
+          </Text>
+
+          <View style={{ gap: spacing.xs }}>
+            <View
+              style={[
+                styles.stepRow,
+                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
+              ]}>
+              <SymbolIcon name="sparkles" size={15} color={colors.accent} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                  1. 课前备课与错题切入
+                </Text>
+                <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                  结合{wslh.activeClassName || '本班'}学情生成 40 分钟教案与分层小测
+                </Text>
+              </View>
+              <Button
+                title="AI 备课"
+                size="sm"
+                variant="accent"
+                onPress={() =>
+                  onOpenAiPrompt(
+                    `我是${wslh.activeClassName || '当前班级'}的${subjectLabel}科任老师，请结合本班近期作业错因与学情观察，帮我准备下一节${subjectLabel}课的 40 分钟教案与 3 道随堂检测题（含答案）。`,
+                  )
+                }
+              />
+            </View>
+
+            <View
+              style={[
+                styles.stepRow,
+                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
+              ]}>
+              <SymbolIcon name="star.circle" size={15} color={colors.textMuted} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                  2. 课中速记与课堂积分
+                </Text>
+                <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                  网格选人秒级加减分，或拍照/语音留痕
+                </Text>
+              </View>
+              <View style={styles.btnPair}>
+                <Button title="记分" size="sm" variant="secondary" onPress={onOpenBehavior} />
+                <Button title="留痕" size="sm" variant="secondary" onPress={onOpenQuickNote} />
+              </View>
+            </View>
+
+            <View
+              style={[
+                styles.stepRow,
+                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
+              ]}>
+              <SymbolIcon name="doc.text.magnifyingglass" size={15} color={colors.textMuted} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text numberOfLines={1} style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                  3. 课后作业与 30 秒反思
+                </Text>
+                <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                  {latestHomework
+                    ? `最近：${latestHomework.title}（${latestMissingNames.length > 0 ? `${latestMissingNames.length}人未交` : '已收齐'}）`
+                    : '卡片网格一键登记作业，自动保存'}
+                </Text>
+              </View>
+              <View style={styles.btnPair}>
+                <Button title="记作业" size="sm" variant="secondary" onPress={onOpenHomework} />
+                <Button title="反思" size="sm" variant="secondary" onPress={onOpenTeachingNotes} />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Card>
+    );
+  }
+
+  // === Mode C: Homeroom Teacher (Homeroom + Subject OR Homeroom Only) ===
+  const totalSteps =
+    mode === 'morning' ? (canTeachSubject ? 3 : 2) : canTeachSubject ? 3 : 2;
   const completedSteps =
     mode === 'morning'
-      ? (amSubmitted ? 1 : 0) +
-        (latestHomework && latestMissingNames.length === 0 ? 1 : 0) +
+      ? (attSubmitted ? 1 : 0) +
+        (canTeachSubject && latestHomework && latestMissingNames.length === 0 ? 1 : 0) +
         (activeRisksCount === 0 && openFollowups === 0 ? 1 : 0)
       : (dutyDone || !dutyConfigured ? 1 : 0) +
         (pendingNoticeAndColl === 0 ? 1 : 0) +
-        (activeRisksCount === 0 && openFollowups === 0 ? 1 : 0);
+        (canTeachSubject && activeRisksCount === 0 && openFollowups === 0 ? 1 : 0);
 
   return (
     <Card variant="tinted" padding="md" style={{ position: 'relative' }}>
@@ -234,39 +390,49 @@ export function HomeroomQuickCloseCard({
 
         <View style={styles.progressRow}>
           <Pill
-            label={completedSteps === 3 ? '本时段已全部收口' : `进度 ${completedSteps} / 3`}
-            tone={completedSteps === 3 ? 'neutral' : 'accent'}
-            dot={completedSteps < 3}
+            label={
+              completedSteps >= totalSteps
+                ? '本时段已全部收口'
+                : `进度 ${completedSteps} / ${totalSteps}`
+            }
+            tone={completedSteps >= totalSteps ? 'neutral' : 'accent'}
+            dot={completedSteps < totalSteps}
           />
           <Text style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
-            {mode === 'morning'
-              ? '免切抽屉，原地搞定考勤、作业与今日重点'
-              : '离校前核对值日、通知与明日课前准备'}
+            {canTeachSubject
+              ? mode === 'morning'
+                ? '原地完成考勤、作业与今日重点'
+                : '离校前核对值日、通知与明日备课'
+              : mode === 'morning'
+                ? '纯班主任模式 · 聚焦考勤与重点跟进'
+                : '纯班主任模式 · 聚焦值日与家校通知'}
           </Text>
         </View>
 
         {mode === 'morning' ? (
           <View style={{ gap: spacing.xs }}>
-            {/* Step 1: Morning Attendance */}
+            {/* Step 1: Attendance (respects exact slot!) */}
             <View
               style={[
                 styles.stepRow,
                 { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
               ]}>
               <SymbolIcon
-                name={amSubmitted ? 'checkmark.circle.fill' : 'circle'}
+                name={attSubmitted ? 'checkmark.circle.fill' : 'circle'}
                 size={16}
-                color={amSubmitted ? colors.accent : colors.textDim}
+                color={attSubmitted ? colors.accent : colors.textDim}
               />
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                  1. 上午考勤点名
+                  1. {attSlot === 'am' ? '上午' : '下午'}考勤点名
                 </Text>
                 <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                  {amSubmitted ? '今日上午考勤已同步小程序' : `共 ${students.length} 人待打卡`}
+                  {attSubmitted
+                    ? `今日${attSlot === 'am' ? '上午' : '下午'}考勤已归档同步`
+                    : `共 ${students.length} 人待打卡`}
                 </Text>
               </View>
-              {amSubmitted ? (
+              {attSubmitted ? (
                 <Button title="核对" size="sm" variant="secondary" onPress={onOpenAttendance} />
               ) : (
                 <View style={styles.btnPair}>
@@ -282,80 +448,86 @@ export function HomeroomQuickCloseCard({
               )}
             </View>
 
-            {/* Step 2: Latest Homework */}
+            {/* Step 2: Latest Homework (ONLY when also teaching a subject in this class!) */}
+            {canTeachSubject ? (
+              <View
+                style={[
+                  styles.stepRow,
+                  { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
+                ]}>
+                <SymbolIcon
+                  name={
+                    latestHomework && latestMissingNames.length === 0
+                      ? 'checkmark.circle.fill'
+                      : 'book.closed'
+                  }
+                  size={16}
+                  color={latestMissingNames.length > 0 ? colors.accent : colors.textDim}
+                />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text numberOfLines={1} style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                    2. {subjectLabel}作业{latestHomework ? ` · ${latestHomework.title}` : ''}
+                  </Text>
+                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                    {!latestHomework
+                      ? '暂无近期登记记录'
+                      : latestMissingNames.length > 0
+                        ? `${latestMissingNames.length} 人未交：${latestMissingNames.slice(0, 3).join('、')}`
+                        : '最近一次作业已全员收齐'}
+                  </Text>
+                </View>
+                <View style={styles.btnPair}>
+                  {latestHomework && latestMissingNames.length > 0 ? (
+                    <Button
+                      title="复制催交"
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => void handleCopyMissingHomework()}
+                    />
+                  ) : null}
+                  <Button title="登记" size="sm" variant="secondary" onPress={onOpenHomework} />
+                </View>
+              </View>
+            ) : null}
+
+            {/* Final Morning Step: Risks & Morning AI Brief */}
             <View
               style={[
                 styles.stepRow,
                 { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
               ]}>
               <SymbolIcon
-                name={
-                  latestHomework && latestMissingNames.length === 0
-                    ? 'checkmark.circle.fill'
-                    : 'book.closed'
-                }
+                name={activeRisksCount + openFollowups > 0 ? 'exclamationmark.shield' : 'sparkles'}
                 size={16}
-                color={
-                  latestMissingNames.length > 0 ? colors.accent : colors.textDim
-                }
+                color={activeRisksCount + openFollowups > 0 ? colors.accent : colors.textDim}
               />
               <View style={{ flex: 1, gap: 2 }}>
-                <Text numberOfLines={1} style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                  2. 作业收交{latestHomework ? ` · ${latestHomework.title}` : ''}
-                </Text>
-                <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                  {!latestHomework
-                    ? '暂无近期登记记录'
-                    : latestMissingNames.length > 0
-                      ? `${latestMissingNames.length} 人未交：${latestMissingNames.slice(0, 3).join('、')}`
-                      : '最新一次作业已全员收齐'}
-                </Text>
-              </View>
-              {latestHomework && latestMissingNames.length > 0 ? (
-                <Button
-                  title="复制未交"
-                  size="sm"
-                  variant="secondary"
-                  onPress={() => void handleCopyMissingHomework()}
-                />
-              ) : (
-                <Button title="登记" size="sm" variant="secondary" onPress={onOpenHomework} />
-              )}
-            </View>
-
-            {/* Step 3: Morning AI Briefing */}
-            <View
-              style={[
-                styles.stepRow,
-                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-              ]}>
-              <SymbolIcon name="sparkles" size={16} color={colors.accent} />
-              <View style={{ flex: 1, gap: 2 }}>
                 <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                  3. 一句话整理今日重点
+                  {canTeachSubject ? '3.' : '2.'} 今日重点关注
                 </Text>
                 <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                   {activeRisksCount + openFollowups > 0
                     ? `活跃风险 ${activeRisksCount} · 待跟进 ${openFollowups}`
-                    : 'AI 汇总今日课表、班务脉搏与需关注学生'}
+                    : '暂无高风险异常，可一键生成早读摘要'}
                 </Text>
               </View>
               <Button
-                title="AI 晨报"
+                title="早读简报"
                 size="sm"
                 variant="secondary"
-                onPress={() => {
-                  triggerLightHaptic();
+                onPress={() =>
                   onOpenAiPrompt(
-                    '请结合今日考勤、近期作业缺交、活跃风险台账、班务脉搏和我的今日课表，给我一份 1 分钟能看完的「早读重点关注清单」。',
-                  );
-                }}
+                    canTeachSubject
+                      ? '请结合今日考勤、近期作业缺交、活跃风险台账、班务脉搏和我的今日课表，给我一份 1 分钟能看完的「早读重点关注清单」。'
+                      : '我是纯班主任（不任教本班学科），请仅结合今日考勤、活跃风险台账、待跟进学生与通知收集情况，给我一份 1 分钟能看完的「早读班务重点清单」。',
+                  )
+                }
               />
             </View>
           </View>
         ) : (
           <View style={{ gap: spacing.xs }}>
-            {/* Step 1: Duty Verification */}
+            {/* Step 1: Duty Check */}
             <View
               style={[
                 styles.stepRow,
@@ -371,14 +543,14 @@ export function HomeroomQuickCloseCard({
                   1. 今日值日验收
                 </Text>
                 <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                  {dutyDone
-                    ? '今日值日已验收合格'
-                    : dutyQuery.data?.todayGroup?.name
-                      ? `今日值日：${dutyQuery.data.todayGroup.name}`
-                      : '点击核对今日值日生并完成验收'}
+                  {!dutyConfigured
+                    ? '尚未配置值日轮值表'
+                    : dutyDone
+                      ? '今日值日已验收合格'
+                      : `${dutyQuery.data?.todayGroup?.name || dutyQuery.data?.todayDuty?.groupName || '今日值日组'}待验收`}
                 </Text>
               </View>
-              {dutyDone ? (
+              {!dutyConfigured || dutyDone ? (
                 <Button title="查看" size="sm" variant="secondary" onPress={onOpenDuty} />
               ) : (
                 <View style={styles.btnPair}>
@@ -394,57 +566,63 @@ export function HomeroomQuickCloseCard({
               )}
             </View>
 
-            {/* Step 2: Notices & Risks */}
+            {/* Step 2: Notices & Collections */}
             <View
               style={[
                 styles.stepRow,
                 { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
               ]}>
               <SymbolIcon
-                name={pendingNoticeAndColl === 0 && openFollowups === 0 ? 'checkmark.circle.fill' : 'megaphone'}
+                name={pendingNoticeAndColl === 0 ? 'checkmark.circle.fill' : 'megaphone'}
                 size={16}
-                color={pendingNoticeAndColl + openFollowups > 0 ? colors.accent : colors.textDim}
+                color={pendingNoticeAndColl > 0 ? colors.accent : colors.textDim}
               />
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                  2. 通知收集与待跟进收口
+                  2. 通知确认与材料收集
                 </Text>
                 <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                  {pendingNoticeAndColl + openFollowups > 0
-                    ? `未确认/未交 ${pendingNoticeAndColl} · 待跟进 ${openFollowups}`
-                    : '今日通知收集与跟进均无积压'}
-                </Text>
-              </View>
-              <Button title="去处理" size="sm" variant="secondary" onPress={onOpenWorkspaceHomeroom} />
-            </View>
-
-            {/* Step 3: Tomorrow Lesson Prep */}
-            <View
-              style={[
-                styles.stepRow,
-                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-              ]}>
-              <SymbolIcon name="sparkles" size={16} color={colors.accent} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                  3. 明日课前准备 & 班务批量记
-                </Text>
-                <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                  一句话批量记积分/表扬/留痕，或备好明日首节课
+                  {pendingNoticeAndColl > 0
+                    ? `尚有 ${pendingNoticeAndColl} 项待家长确认或提交`
+                    : '今日家长通知与材料已收齐'}
                 </Text>
               </View>
               <Button
-                title="AI 收口"
+                title="查看"
                 size="sm"
                 variant="secondary"
-                onPress={() => {
-                  triggerLightHaptic();
-                  onOpenAiPrompt(
-                    '请结合今日考勤、值日、作业、体考与学生积分情况，帮我做一份放学前 1 分钟班情复盘，并顺便给明天第一节课准备好简明教案与 3 道随堂测（含答案）。',
-                  );
-                }}
+                onPress={onOpenWorkspaceHomeroom}
               />
             </View>
+
+            {/* Step 3: Wrap-up & Next-Day Prep (only mentions lesson prep if teaching a subject!) */}
+            {canTeachSubject ? (
+              <View
+                style={[
+                  styles.stepRow,
+                  { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
+                ]}>
+                <SymbolIcon name="sparkles" size={16} color={colors.accent} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                    3. 放学复盘与明日{subjectLabel}备课
+                  </Text>
+                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                    汇总今日班情并顺手准备明日首节教案草稿
+                  </Text>
+                </View>
+                <Button
+                  title="一键收口"
+                  size="sm"
+                  variant="secondary"
+                  onPress={() =>
+                    onOpenAiPrompt(
+                      `请结合今日考勤、值日、作业、体考与学生积分情况，帮我做一份放学前 1 分钟班情复盘，并顺便给明天第一节${subjectLabel}课准备好简明教案与 3 道随堂测（含答案）。`,
+                    )
+                  }
+                />
+              </View>
+            ) : null}
           </View>
         )}
       </View>
@@ -482,8 +660,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
     borderWidth: StyleSheet.hairlineWidth,
   },
   btnPair: {

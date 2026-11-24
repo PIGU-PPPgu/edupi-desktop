@@ -10,6 +10,7 @@ import {
   useWslhShopOverviewQuery,
 } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
+import { ClassRoleSheet } from '@/components/ClassRoleSheet';
 import { HomeroomQuickCloseCard } from '@/components/HomeroomQuickCloseCard';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
@@ -33,7 +34,10 @@ import {
   WslhGradeAnalysisSheet,
   WslhSeatingSheet,
 } from '@/components/WslhSeatingAndGradesSheets';
+import { useResolvedClassRole } from '@/state/classRole';
 import { useOfflineHomeroomQueue } from '@/state/offlineQueue';
+import { useProactivePrefs } from '@/state/proactivePulse';
+import { useDashboardData } from '@/state/queries';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -61,19 +65,32 @@ export default function HomeroomScreen() {
   const { showToast } = useToast();
   const router = useRouter();
   const wslh = useWslhSession();
+  const { timetable } = useDashboardData();
+  const { prefs: proactivePrefs } = useProactivePrefs();
+  const classRole = useResolvedClassRole({
+    linked: wslh.linked,
+    classId: wslh.activeClassId,
+    className: wslh.activeClassName,
+    isSubjectTeacher: wslh.isSubjectTeacher,
+    timetable,
+  });
+  const canManageHomeroom = classRole.capabilities.canManageHomeroom;
+  const canTeachSubject = classRole.capabilities.canTeachSubject;
   const offlineQueue = useOfflineHomeroomQueue(wslh.linked);
 
   const todayIso = getTodayIso();
   const currentSlot: 'am' | 'pm' = new Date().getHours() < 12 ? 'am' : 'pm';
 
   const dashQuery = useWslhDashboardQuery(wslh.linked);
-  const attQuery = useWslhAttendanceQuery(todayIso, currentSlot, wslh.linked);
-  const dutyQuery = useWslhDutyTodayQuery(wslh.linked);
+  const attQuery = useWslhAttendanceQuery(todayIso, currentSlot, wslh.linked && canManageHomeroom);
+  const dutyQuery = useWslhDutyTodayQuery(wslh.linked && canManageHomeroom);
   const risksQuery = useWslhRisksQuery(wslh.linked);
   const shopQuery = useWslhShopOverviewQuery(wslh.linked);
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [roleSheetOpen, setRoleSheetOpen] = useState(false);
+  const [showExtraHomeroomTools, setShowExtraHomeroomTools] = useState(false);
   const [tabFocused, setTabFocused] = useState(true);
 
   useFocusEffect(
@@ -134,11 +151,11 @@ export default function HomeroomScreen() {
   return (
     <View style={styles.root}>
       <Screen
-        title="班务"
+        title={canManageHomeroom ? '班务' : canTeachSubject ? '课堂' : '值守'}
         eyebrow={
           wslh.linked
-            ? `${wslh.activeClassName || '当前班级'} · 14 项原生班务实时同步小程序`
-            : '课堂速记与班主任高频台'
+            ? `${wslh.activeClassName || '当前班级'} · ${classRole.badgeLabel}`
+            : `${classRole.badgeLabel} · 课堂速记与教学高频台`
         }
         background="plain"
         refreshing={
@@ -194,6 +211,28 @@ export default function HomeroomScreen() {
 
                 <Pressable
                   accessibilityRole="button"
+                  accessibilityLabel="设置本班教师身份标签"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setRoleSheetOpen(true);
+                  }}
+                  style={[
+                    styles.classPill,
+                    {
+                      backgroundColor: colors.accentSoft,
+                      borderColor: colors.border,
+                      borderRadius: radii.pill,
+                    },
+                  ]}>
+                  <SymbolIcon name="person.text.rectangle" size={11} color={colors.accent} />
+                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                    {classRole.badgeLabel}
+                  </Text>
+                  <SymbolIcon name="chevron.down" size={9} color={colors.accent} />
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
                   onPress={() => router.push('/schedule' as Href)}
                   style={[
                     styles.classPill,
@@ -210,17 +249,31 @@ export default function HomeroomScreen() {
                 </Pressable>
               </View>
 
-              {/* LeiBox Metaball Droplet Quick Menu */}
+              {/* LeiBox Metaball Droplet Quick Menu (Adapts to Per-Class Teacher Role!) */}
               <MetaballQuickMenu
                 triggerLabel="课堂速记"
                 actions={[
-                  {
-                    id: 'att',
-                    label: '考勤点名',
-                    icon: 'checkmark.circle',
-                    accent: !attendanceSubmitted,
-                    onPress: () => setAttendanceOpen(true),
-                  },
+                  ...(canManageHomeroom
+                    ? [
+                        {
+                          id: 'att',
+                          label: '考勤点名',
+                          icon: 'checkmark.circle' as const,
+                          accent: !attendanceSubmitted,
+                          onPress: () => setAttendanceOpen(true),
+                        },
+                      ]
+                    : canTeachSubject
+                      ? [
+                          {
+                            id: 'hw',
+                            label: '记作业',
+                            icon: 'book.closed' as const,
+                            accent: true,
+                            onPress: () => setHomeworkOpen(true),
+                          },
+                        ]
+                      : []),
                   {
                     id: 'beh',
                     label: '记行为分',
@@ -251,14 +304,14 @@ export default function HomeroomScreen() {
                         pathname: '/chat',
                         params: {
                           prompt:
-                            '我要一次性记录多条班务（如加减分、表扬、留痕、待跟进或调座），请先等我输入或语音口述，再把每件事拆成独立的确认卡片给我一键批量写入：',
+                            '我要一次性记录多条课堂或班务（如加减分、表扬、留痕、待跟进），请先等我输入或语音口述，再把每件事拆成独立的确认卡片给我一键批量写入：',
                         },
                       } as unknown as Href),
                   },
                 ]}
               />
 
-              {/* Morning 30s / Dismissal 60s Quick-Close Card */}
+              {/* Offline Queue Auto-Sync Banner */}
               {offlineQueue.count > 0 ? (
                 <Card variant="tinted">
                   <View style={styles.offlineBanner}>
@@ -289,15 +342,23 @@ export default function HomeroomScreen() {
                 </Card>
               ) : null}
 
-              <HomeroomQuickCloseCard
-                onOpenAttendance={() => setAttendanceOpen(true)}
-                onOpenHomework={() => setHomeworkOpen(true)}
-                onOpenDuty={() => setDutyOpen(true)}
-                onOpenWorkspaceHomeroom={() => router.push('/(tabs)/tasks' as Href)}
-                onOpenAiPrompt={(prompt) =>
-                  router.push({ pathname: '/chat', params: { prompt } } as unknown as Href)
-                }
-              />
+              {proactivePrefs.showQuickCloseCard !== false ? (
+                <HomeroomQuickCloseCard
+                  roleConfig={classRole.config}
+                  capabilities={classRole.capabilities}
+                  onOpenRolePicker={() => setRoleSheetOpen(true)}
+                  onOpenAttendance={() => setAttendanceOpen(true)}
+                  onOpenHomework={() => setHomeworkOpen(true)}
+                  onOpenDuty={() => setDutyOpen(true)}
+                  onOpenBehavior={() => setBehaviorOpen(true)}
+                  onOpenQuickNote={() => setQuickNoteOpen(true)}
+                  onOpenTeachingNotes={() => setTeachingNotesOpen(true)}
+                  onOpenWorkspaceHomeroom={() => router.push('/(tabs)/tasks' as Href)}
+                  onOpenAiPrompt={(prompt) =>
+                    router.push({ pathname: '/chat', params: { prompt } } as unknown as Href)
+                  }
+                />
+              ) : null}
 
               {/* Compact Live Status Strip */}
               <View
@@ -305,22 +366,26 @@ export default function HomeroomScreen() {
                   styles.metricRow,
                   { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
                 ]}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setAttendanceOpen(true)}
-                  style={styles.metricCell}>
-                  <RollingNumber
-                    value={dashQuery.data?.absentToday ?? 0}
-                    lineHeight={24}
-                    style={{
-                      ...typography.title2,
-                      color: (dashQuery.data?.absentToday ?? 0) > 0 ? colors.accent : colors.text,
-                      fontWeight: '700',
-                    }}
-                  />
-                  <Text style={[typography.caption1, { color: colors.textMuted }]}>今日缺勤</Text>
-                </Pressable>
-                <View style={[styles.divider, { backgroundColor: colors.separator }]} />
+                {canManageHomeroom ? (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setAttendanceOpen(true)}
+                      style={styles.metricCell}>
+                      <RollingNumber
+                        value={dashQuery.data?.absentToday ?? 0}
+                        lineHeight={24}
+                        style={{
+                          ...typography.title2,
+                          color: (dashQuery.data?.absentToday ?? 0) > 0 ? colors.accent : colors.text,
+                          fontWeight: '700',
+                        }}
+                      />
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>今日缺勤</Text>
+                    </Pressable>
+                    <View style={[styles.divider, { backgroundColor: colors.separator }]} />
+                  </>
+                ) : null}
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => router.push('/(tabs)/tasks' as Href)}
@@ -358,28 +423,40 @@ export default function HomeroomScreen() {
               </View>
             </View>
 
-            {/* Group 1: Daily Core */}
+            {/* Group 1: Daily Core (Role-Adaptive) */}
             <View style={{ gap: spacing.xs }}>
-              <SectionHeader title="每日高频" />
+              <SectionHeader title={canManageHomeroom ? '每日高频' : '课堂高频'} />
               <GroupedList variant="flat">
-                <Row
-                  title="考勤点名"
-                  subtitle={`${currentSlot === 'am' ? '上午' : '下午'}时段快速标记出勤、迟到、请假与缺勤`}
-                  icon="checkmark.circle"
-                  iconTone={attendanceSubmitted ? 'neutral' : 'accent'}
-                  trailing={
-                    <Pill
-                      label={attendanceSubmitted ? '已打卡' : '待打卡'}
-                      tone={attendanceSubmitted ? 'neutral' : 'accent'}
-                      dot={!attendanceSubmitted}
-                    />
-                  }
-                  chevron
-                  onPress={() => setAttendanceOpen(true)}
-                />
+                {canManageHomeroom ? (
+                  <Row
+                    title="考勤点名"
+                    subtitle={`${currentSlot === 'am' ? '上午' : '下午'}网格速点出勤/迟到/请假/缺勤，0.4s 自动保存`}
+                    icon="checkmark.circle"
+                    iconTone={attendanceSubmitted ? 'neutral' : 'accent'}
+                    trailing={
+                      <Pill
+                        label={attendanceSubmitted ? '已打卡' : '待打卡'}
+                        tone={attendanceSubmitted ? 'neutral' : 'accent'}
+                        dot={!attendanceSubmitted}
+                      />
+                    }
+                    chevron
+                    onPress={() => setAttendanceOpen(true)}
+                  />
+                ) : null}
+                {canTeachSubject ? (
+                  <Row
+                    title="作业登记"
+                    subtitle="4 列小卡片秒点已交/未交/补交/优秀，自动同步小程序"
+                    icon="book.closed"
+                    iconTone={!canManageHomeroom ? 'accent' : 'neutral'}
+                    chevron
+                    onPress={() => setHomeworkOpen(true)}
+                  />
+                ) : null}
                 <Row
                   title="行为积分"
-                  subtitle="多选学生快速加扣分、撤销流水与班级积分排行"
+                  subtitle="网格多选学生快速加扣分、撤销流水与班级积分排行"
                   icon="star.circle"
                   iconTone="accent"
                   chevron
@@ -392,129 +469,202 @@ export default function HomeroomScreen() {
                   chevron
                   onPress={() => setQuickNoteOpen(true)}
                 />
-                <Row
-                  title="作业登记"
-                  subtitle="按学生登记已交/未交/补交/优秀，并一键同步行为分"
-                  icon="book.closed"
-                  chevron
-                  onPress={() => setHomeworkOpen(true)}
-                />
-              </GroupedList>
-            </View>
-
-            {/* Group 2: Class Operations & Growth (Newly Native Tier 1!) */}
-            <View style={{ gap: spacing.xs }}>
-              <SectionHeader title="班级运转与激励" />
-              <GroupedList variant="flat">
-                <Row
-                  title="值日轮值表"
-                  subtitle="查看今日值日生、验收合格或返工及两周排班"
-                  icon="checklist"
-                  trailing={
-                    <Pill
-                      label={dutyStatusLabel}
-                      tone={dutyStatusLabel === '待验收' ? 'accent' : 'neutral'}
+                {!canManageHomeroom ? (
+                  <>
+                    <Row
+                      title="成绩分析看板"
+                      subtitle="历次考试班级均分、分数段分布与学科排名"
+                      icon="chart.bar.xaxis"
+                      chevron
+                      onPress={() => setGradesOpen(true)}
                     />
-                  }
-                  chevron
-                  onPress={() => setDutyOpen(true)}
-                />
-                <Row
-                  title="体育考勤"
-                  subtitle="体育课出勤/见习/请假登记与学期达标预警"
-                  icon="figure.run"
-                  chevron
-                  onPress={() => setPeOpen(true)}
-                />
-                <Row
-                  title="成长表扬"
-                  subtitle="记录 7 大维度闪光事迹，自动归入学期成长档案"
-                  icon="rosette"
-                  chevron
-                  onPress={() => setPraiseOpen(true)}
-                />
-                <Row
-                  title="积分商城与码记分"
-                  subtitle="核销学生兑换订单、上架奖品与积分码秒级加扣分"
-                  icon="gift"
-                  trailing={
-                    (shopQuery.data?.pendingOrders ?? 0) > 0 ? (
-                      <Pill label={`${shopQuery.data?.pendingOrders} 待核销`} tone="accent" dot />
-                    ) : null
-                  }
-                  chevron
-                  onPress={() => {
-                    setShopInitialTab('orders');
-                    setShopOpen(true);
-                  }}
-                />
-                <Row
-                  title="智能座位表"
-                  subtitle="教室网格俯瞰，轻点两名同学实时互换座位"
-                  icon="rectangle.grid.3x2"
-                  chevron
-                  onPress={() => setSeatingOpen(true)}
-                />
-                <Row
-                  title="成绩分析看板"
-                  subtitle="历次考试班级均分、分数段分布与学科排名"
-                  icon="chart.bar.xaxis"
-                  chevron
-                  onPress={() => setGradesOpen(true)}
-                />
-                <Row
-                  title="学期成长档案"
-                  subtitle="原生逐生审阅评语、修订亮点建议、批量确认与发布"
-                  icon="doc.richtext"
-                  iconTone="accent"
-                  chevron
-                  onPress={() => setGrowthReportOpen(true)}
-                />
-                <Row
-                  title="班级发展报告"
-                  subtitle="查阅班级阶段诊断报告，一键复制或转发家长会材料"
-                  icon="doc.text.magnifyingglass"
-                  chevron
-                  onPress={() => setClassReportOpen(true)}
-                />
+                    <Row
+                      title="本周教学重点与课后 30 秒反思"
+                      subtitle="下课随手复盘进度与掌握度，自动喂给下节 L4 备课"
+                      icon="flag.fill"
+                      chevron
+                      onPress={() => setTeachingNotesOpen(true)}
+                    />
+                    <Row
+                      title="扫码记分与积分商城"
+                      subtitle="相机连扫积分码秒级加扣分"
+                      icon="qrcode.viewfinder"
+                      chevron
+                      onPress={() => {
+                        setShopInitialTab('scan');
+                        setShopOpen(true);
+                      }}
+                    />
+                  </>
+                ) : null}
               </GroupedList>
             </View>
 
-            {/* Group 3: Home-School & Schedule */}
-            <View style={{ gap: spacing.xs }}>
-              <SectionHeader title="家校与应急" />
-              <GroupedList variant="flat">
-                <Row
-                  title="通知模板库"
-                  subtitle="编辑常用家长通知模板，一键发布通知确认或材料收集"
-                  icon="bell"
-                  chevron
-                  onPress={() => setNoticeLibOpen(true)}
+            {/* Group 2: Class Operations & Growth (Full for Homeroom; Collapsible secondary for Subject/Supervision) */}
+            {canManageHomeroom ? (
+              <>
+                <View style={{ gap: spacing.xs }}>
+                  <SectionHeader title="班级运转与激励" />
+                  <GroupedList variant="flat">
+                    <Row
+                      title="值日轮值表"
+                      subtitle="查看今日值日生、验收合格或返工及两周排班"
+                      icon="checklist"
+                      trailing={
+                        <Pill
+                          label={dutyStatusLabel}
+                          tone={dutyStatusLabel === '待验收' ? 'accent' : 'neutral'}
+                        />
+                      }
+                      chevron
+                      onPress={() => setDutyOpen(true)}
+                    />
+                    <Row
+                      title="体育考勤"
+                      subtitle="体育课出勤/见习/请假网格登记与学期达标预警"
+                      icon="figure.run"
+                      chevron
+                      onPress={() => setPeOpen(true)}
+                    />
+                    <Row
+                      title="成长表扬"
+                      subtitle="记录 7 大维度闪光事迹，自动归入学期成长档案"
+                      icon="rosette"
+                      chevron
+                      onPress={() => setPraiseOpen(true)}
+                    />
+                    <Row
+                      title="积分商城与码记分"
+                      subtitle="核销学生兑换订单、上架奖品与积分码秒级加扣分"
+                      icon="gift"
+                      trailing={
+                        (shopQuery.data?.pendingOrders ?? 0) > 0 ? (
+                          <Pill label={`${shopQuery.data?.pendingOrders} 待核销`} tone="accent" dot />
+                        ) : null
+                      }
+                      chevron
+                      onPress={() => {
+                        setShopInitialTab('orders');
+                        setShopOpen(true);
+                      }}
+                    />
+                    <Row
+                      title="智能座位表"
+                      subtitle="教室网格俯瞰，轻点两名同学实时互换座位"
+                      icon="rectangle.grid.3x2"
+                      chevron
+                      onPress={() => setSeatingOpen(true)}
+                    />
+                    <Row
+                      title="成绩分析看板"
+                      subtitle="历次考试班级均分、分数段分布与学科排名"
+                      icon="chart.bar.xaxis"
+                      chevron
+                      onPress={() => setGradesOpen(true)}
+                    />
+                    <Row
+                      title="学期成长档案"
+                      subtitle="原生逐生审阅评语、修订亮点建议、批量确认与发布"
+                      icon="doc.richtext"
+                      iconTone="accent"
+                      chevron
+                      onPress={() => setGrowthReportOpen(true)}
+                    />
+                    <Row
+                      title="班级发展报告"
+                      subtitle="查阅班级阶段诊断报告，一键复制或转发家长会材料"
+                      icon="doc.text.magnifyingglass"
+                      chevron
+                      onPress={() => setClassReportOpen(true)}
+                    />
+                  </GroupedList>
+                </View>
+
+                <View style={{ gap: spacing.xs }}>
+                  <SectionHeader title="家校与应急" />
+                  <GroupedList variant="flat">
+                    <Row
+                      title="通知模板库"
+                      subtitle="编辑常用家长通知模板，一键发布通知确认或材料收集"
+                      icon="bell"
+                      chevron
+                      onPress={() => setNoticeLibOpen(true)}
+                    />
+                    <Row
+                      title="登记风险台账"
+                      subtitle="记录学生情绪、安全或家校异常并持续跟进留痕"
+                      icon="exclamationmark.shield"
+                      iconTone="accent"
+                      chevron
+                      onPress={() => setCreateRiskOpen(true)}
+                    />
+                    {canTeachSubject ? (
+                      <Row
+                        title="本周教学重点与课后 30 秒反思"
+                        subtitle="下课随手复盘进度与掌握度，自动同步给下节 L4 备课"
+                        icon="flag.fill"
+                        chevron
+                        onPress={() => setTeachingNotesOpen(true)}
+                      />
+                    ) : null}
+                    <Row
+                      title="周课表、校历与班务行事历"
+                      subtitle="合并管理教学周课表、校历安排与班级行事历"
+                      icon="calendar"
+                      chevron
+                      onPress={() => router.push('/schedule' as Href)}
+                    />
+                  </GroupedList>
+                </View>
+              </>
+            ) : (
+              <View style={{ gap: spacing.xs }}>
+                <SectionHeader
+                  title="更多班务协同（按需展开）"
+                  actionLabel={showExtraHomeroomTools ? '收起' : '展开'}
+                  onAction={() => setShowExtraHomeroomTools((prev) => !prev)}
                 />
-                <Row
-                  title="登记风险台账"
-                  subtitle="记录学生情绪、安全或家校异常并持续跟进留痕"
-                  icon="exclamationmark.shield"
-                  iconTone="accent"
-                  chevron
-                  onPress={() => setCreateRiskOpen(true)}
-                />
-                <Row
-                  title="本周教学重点与课后 30 秒反思"
-                  subtitle="下课随手复盘进度与掌握度，自动同步给下节 L4 备课"
-                  icon="flag.fill"
-                  chevron
-                  onPress={() => setTeachingNotesOpen(true)}
-                />
-                <Row
-                  title="周课表、校历与班务行事历"
-                  subtitle="合并管理教学周课表、校历安排与班级行事历"
-                  icon="calendar"
-                  chevron
-                  onPress={() => router.push('/schedule' as Href)}
-                />
-              </GroupedList>
-            </View>
+                {showExtraHomeroomTools ? (
+                  <GroupedList variant="flat">
+                    <Row
+                      title="智能座位表"
+                      subtitle="查看本班教室座位分布"
+                      icon="rectangle.grid.3x2"
+                      chevron
+                      onPress={() => setSeatingOpen(true)}
+                    />
+                    <Row
+                      title="成长表扬"
+                      subtitle="记录学科或课堂闪光表现"
+                      icon="rosette"
+                      chevron
+                      onPress={() => setPraiseOpen(true)}
+                    />
+                    <Row
+                      title="考勤点名"
+                      subtitle="临时协助点名（非班主任默认不提醒）"
+                      icon="checkmark.circle"
+                      chevron
+                      onPress={() => setAttendanceOpen(true)}
+                    />
+                    <Row
+                      title="登记风险台账"
+                      subtitle="发现学生异常时同步上报班主任"
+                      icon="exclamationmark.shield"
+                      chevron
+                      onPress={() => setCreateRiskOpen(true)}
+                    />
+                    <Row
+                      title="周课表、校历与班务行事历"
+                      subtitle="查看课表与重要日期"
+                      icon="calendar"
+                      chevron
+                      onPress={() => router.push('/schedule' as Href)}
+                    />
+                  </GroupedList>
+                ) : null}
+              </View>
+            )}
           </View>
         ) : (
           <View style={{ gap: spacing.lg }}>
@@ -572,6 +722,16 @@ export default function HomeroomScreen() {
 
         <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
         <WslhConnectSheet visible={connectOpen} onClose={() => setConnectOpen(false)} />
+        <ClassRoleSheet
+          key={`hr-role-${classRole.classKey}-${roleSheetOpen ? 'open' : 'closed'}`}
+          visible={roleSheetOpen}
+          className={wslh.activeClassName || '当前班级'}
+          currentConfig={classRole.config}
+          isManualOverride={classRole.isManualOverride}
+          onSave={classRole.setRole}
+          onResetAuto={classRole.resetToAuto}
+          onClose={() => setRoleSheetOpen(false)}
+        />
 
         <WslhAttendanceSheet visible={attendanceOpen} onClose={() => setAttendanceOpen(false)} />
         <WslhBehaviorSheet visible={behaviorOpen} onClose={() => setBehaviorOpen(false)} />

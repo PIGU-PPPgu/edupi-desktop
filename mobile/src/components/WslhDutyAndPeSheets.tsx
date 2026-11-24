@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
   useWslhDutyScheduleQuery,
@@ -278,6 +278,13 @@ const PE_META: Record<WslhPeStatus, { label: string; tone: 'neutral' | 'accent' 
   absent: { label: '缺勤', tone: 'accent' },
 };
 
+const PE_COLORS: Record<WslhPeStatus, { color: string; bgLight: string; bgDark: string }> = {
+  present: { color: '#16A34A', bgLight: 'rgba(22, 163, 74, 0.08)', bgDark: 'rgba(34, 197, 94, 0.14)' },
+  menstrual: { color: '#D97706', bgLight: 'rgba(217, 119, 6, 0.12)', bgDark: 'rgba(245, 158, 11, 0.18)' },
+  leave: { color: '#2563EB', bgLight: 'rgba(37, 99, 235, 0.12)', bgDark: 'rgba(96, 165, 250, 0.18)' },
+  absent: { color: '#DC2626', bgLight: 'rgba(220, 38, 38, 0.12)', bgDark: 'rgba(248, 113, 113, 0.2)' },
+};
+
 export function WslhPeAttendanceSheet({
   visible,
   onClose,
@@ -285,7 +292,7 @@ export function WslhPeAttendanceSheet({
   visible: boolean;
   onClose: () => void;
 }) {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { activeClassName } = useWslhSession();
 
@@ -293,6 +300,7 @@ export function WslhPeAttendanceSheet({
   const [date] = useState(() => getTodayIso());
   const [search, setSearch] = useState('');
   const [overrides, setOverrides] = useState<Record<string, WslhPeStatus>>({});
+  const [saveState, setSaveState] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'error'>('idle');
 
   const studentsQuery = useWslhStudentsQuery(visible);
   const peDayQuery = useWslhPeListQuery(date, visible && tab === 'mark');
@@ -343,35 +351,105 @@ export function WslhPeAttendanceSheet({
     return students.filter((st) => !q || st.name.toLowerCase().includes(q));
   }, [search, students]);
 
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightRef = useRef(false);
+  const pendingMapRef = useRef<{ map: Record<string, WslhPeStatus>; toastText?: string } | null>(null);
+
+  const flushPeSave = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+      while (pendingMapRef.current) {
+        const pending = pendingMapRef.current;
+        pendingMapRef.current = null;
+        if (Object.keys(pending.map).length === 0) continue;
+        setSaveState('saving');
+        try {
+          const res = await submitMutation.mutateAsync({
+            date,
+            sessionLabel: '体育课',
+            statusMap: pending.map,
+          });
+          if (pending.toastText) {
+            triggerSuccessHaptic();
+            const warnCount = res.warnings?.length ?? 0;
+            showToast(
+              warnCount > 0 ? `${pending.toastText}（${warnCount} 人达标率预警）` : pending.toastText,
+              'success',
+            );
+          }
+          setSaveState(pendingMapRef.current ? 'pending' : 'saved');
+        } catch (err) {
+          setSaveState('error');
+          triggerErrorHaptic();
+          showToast(err instanceof Error ? err.message : '自动同步体育考勤失败', 'error');
+        }
+      }
+    } finally {
+      inFlightRef.current = false;
+    }
+  };
+
+  const schedulePeSave = (
+    nextMap: Record<string, WslhPeStatus>,
+    options: { immediate?: boolean; toastText?: string } = {},
+  ) => {
+    if (Object.keys(nextMap).length === 0) return;
+    pendingMapRef.current = { map: nextMap, toastText: options.toastText };
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (options.immediate) {
+      void flushPeSave();
+      return;
+    }
+    setSaveState('pending');
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      void flushPeSave();
+    }, 400);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleClosePe = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (pendingMapRef.current) {
+      void flushPeSave();
+    }
+    onClose();
+  };
+
   const handleCycle = (sid: string) => {
     triggerSelectionHaptic();
     const cur = effectiveMap[sid] ?? 'present';
     const next = PE_CYCLE[(PE_CYCLE.indexOf(cur) + 1) % PE_CYCLE.length];
+    const nextMap = { ...effectiveMap, [sid]: next };
     setOverrides((prev) => ({ ...prev, [sid]: next }));
+    schedulePeSave(nextMap);
   };
 
-  const handleSubmit = async () => {
-    if (students.length === 0 || submitMutation.isPending) return;
-    try {
-      const res = await submitMutation.mutateAsync({
-        date,
-        sessionLabel: '体育课',
-        statusMap: effectiveMap,
-      });
-      setOverrides({});
-      triggerSuccessHaptic();
-      const warnCount = res.warnings?.length ?? 0;
-      showToast(
-        warnCount > 0
-          ? `体育考勤已同步（${warnCount} 人达标率预警）`
-          : '体育考勤已同步至小程序',
-        'success',
-      );
-      onClose();
-    } catch (err) {
-      triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '提交体育考勤失败', 'error');
-    }
+  const handleAllPresentPe = () => {
+    if (students.length === 0) return;
+    triggerLightHaptic();
+    const next: Record<string, WslhPeStatus> = {};
+    students.forEach((s) => {
+      const sid = s._id || s.id || '';
+      if (sid) next[sid] = 'present';
+    });
+    setOverrides(next);
+    schedulePeSave(next, { immediate: true, toastText: '体育课全员出勤已同步小程序' });
   };
 
   const stat = peStatQuery.data;
@@ -380,21 +458,10 @@ export function WslhPeAttendanceSheet({
     <Sheet
       visible={visible}
       title={`体育考勤${activeClassName ? ` · ${activeClassName}` : ''}`}
-      onClose={onClose}
+      onClose={handleClosePe}
       trailingLabel={tab === 'mark' ? '全员出勤' : undefined}
-      onTrailingPress={
-        tab === 'mark'
-          ? () => {
-              triggerLightHaptic();
-              const next: Record<string, WslhPeStatus> = {};
-              students.forEach((s) => {
-                const sid = s._id || s.id || '';
-                if (sid) next[sid] = 'present';
-              });
-              setOverrides(next);
-            }
-          : undefined
-      }>
+      trailingDisabled={students.length === 0 || saveState === 'saving'}
+      onTrailingPress={tab === 'mark' ? handleAllPresentPe : undefined}>
       <View style={{ gap: spacing.md }}>
         <SegmentedControl<'mark' | 'stat'>
           value={tab}
@@ -407,6 +474,27 @@ export function WslhPeAttendanceSheet({
 
         {tab === 'mark' ? (
           <View style={{ gap: spacing.md }}>
+            <View style={styles.rowBetween}>
+              <Text style={[typography.caption2, { color: colors.textDim }]}>
+                点学生卡轮换：出勤 → 见习 → 请假 → 缺勤（0.4s 自动保存）
+              </Text>
+              <Pill
+                label={
+                  saveState === 'saving'
+                    ? '同步中…'
+                    : saveState === 'pending'
+                      ? '即将保存…'
+                      : saveState === 'error'
+                        ? '同步失败'
+                        : saveState === 'saved'
+                          ? '已同步 ✓'
+                          : '自动保存'
+                }
+                tone={saveState === 'error' ? 'accent' : 'neutral'}
+                dot={saveState === 'saving' || saveState === 'pending'}
+              />
+            </View>
+
             <View
               style={[
                 styles.metricRow,
@@ -416,7 +504,7 @@ export function WslhPeAttendanceSheet({
                 <RollingNumber
                   value={counts.present}
                   lineHeight={24}
-                  style={{ ...typography.title3, color: colors.text, fontWeight: '700' }}
+                  style={{ ...typography.title3, color: PE_COLORS.present.color, fontWeight: '700' }}
                 />
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>出勤</Text>
               </View>
@@ -425,7 +513,7 @@ export function WslhPeAttendanceSheet({
                 <RollingNumber
                   value={counts.menstrual}
                   lineHeight={24}
-                  style={{ ...typography.title3, color: colors.text, fontWeight: '700' }}
+                  style={{ ...typography.title3, color: counts.menstrual > 0 ? PE_COLORS.menstrual.color : colors.text, fontWeight: '700' }}
                 />
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>见习</Text>
               </View>
@@ -434,7 +522,7 @@ export function WslhPeAttendanceSheet({
                 <RollingNumber
                   value={counts.leave}
                   lineHeight={24}
-                  style={{ ...typography.title3, color: colors.accent, fontWeight: '700' }}
+                  style={{ ...typography.title3, color: counts.leave > 0 ? PE_COLORS.leave.color : colors.text, fontWeight: '700' }}
                 />
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>请假</Text>
               </View>
@@ -443,7 +531,7 @@ export function WslhPeAttendanceSheet({
                 <RollingNumber
                   value={counts.absent}
                   lineHeight={24}
-                  style={{ ...typography.title3, color: colors.accent, fontWeight: '700' }}
+                  style={{ ...typography.title3, color: counts.absent > 0 ? PE_COLORS.absent.color : colors.text, fontWeight: '700' }}
                 />
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>缺勤</Text>
               </View>
@@ -454,38 +542,61 @@ export function WslhPeAttendanceSheet({
             {studentsQuery.isLoading ? (
               <SkeletonCard lines={3} />
             ) : filtered.length > 0 ? (
-              <GroupedList variant="flat" footer="点击行轮换：出勤 → 见习 → 请假 → 缺勤。">
+              <View style={styles.peGrid}>
                 {filtered.map((st) => {
                   const sid = st._id || st.id || '';
                   const status = effectiveMap[sid] ?? 'present';
                   const meta = PE_META[status];
+                  const pal = PE_COLORS[status];
+                  const abnormal = status !== 'present';
                   return (
-                    <Row
+                    <Pressable
                       key={sid}
-                      title={st.name}
-                      subtitle={st.no ? `学号 #${st.no}` : undefined}
+                      accessibilityRole="button"
                       onPress={() => handleCycle(sid)}
-                      trailing={
-                        <Pill
-                          label={meta.label}
-                          tone={meta.tone}
-                          dot={status === 'absent' || status === 'leave'}
-                        />
-                      }
-                    />
+                      style={[
+                        styles.peGridCard,
+                        {
+                          borderRadius: radii.md,
+                          backgroundColor: abnormal
+                            ? isDark
+                              ? pal.bgDark
+                              : pal.bgLight
+                            : colors.surfaceSoft,
+                          borderColor: abnormal ? pal.color : colors.separator,
+                          borderWidth: abnormal ? 1.5 : StyleSheet.hairlineWidth,
+                        },
+                      ]}>
+                      {st.no ? (
+                        <Text style={[typography.caption2, { color: colors.textDim, fontSize: 10 }]}>
+                          #{st.no}
+                        </Text>
+                      ) : null}
+                      <Text
+                        numberOfLines={1}
+                        style={[typography.footnote, { color: colors.text, fontWeight: abnormal ? '700' : '600' }]}>
+                        {st.name}
+                      </Text>
+                      <Text
+                        style={[typography.caption2, { color: pal.color, fontWeight: '700', marginTop: 2 }]}>
+                        {meta.label}
+                      </Text>
+                    </Pressable>
                   );
                 })}
-              </GroupedList>
+              </View>
             ) : (
               <EmptyState icon="figure.run" title="暂无学生名单" />
             )}
 
             <TactilePushButton
-              title={submitMutation.isPending ? '正在同步…' : '提交体育考勤'}
+              title={saveState === 'saving' ? '正在同步…' : '立即同步体育考勤'}
               icon="checkmark"
-              loading={submitMutation.isPending}
+              loading={saveState === 'saving'}
               disabled={students.length === 0}
-              onPress={() => void handleSubmit()}
+              onPress={() =>
+                schedulePeSave(effectiveMap, { immediate: true, toastText: '体育考勤已同步至小程序' })
+              }
             />
           </View>
         ) : peStatQuery.isLoading ? (
@@ -581,5 +692,18 @@ const styles = StyleSheet.create({
   divider: {
     width: StyleSheet.hairlineWidth,
     marginVertical: 4,
+  },
+  peGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  peGridCard: {
+    width: '23.2%',
+    minHeight: 72,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

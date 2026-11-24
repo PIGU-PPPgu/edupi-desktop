@@ -28,6 +28,9 @@ const engineMod = await import(
 const dateMod = await import(
   pathToFileURL(path.join(repoRoot, 'mobile/src/utils/date.ts')).href
 );
+const roleMod = await import(
+  pathToFileURL(path.join(repoRoot, 'mobile/src/utils/classRoleRules.ts')).href
+);
 
 let passed = 0;
 async function test(name, fn) {
@@ -298,6 +301,56 @@ async function main() {
       past.map((e) => e.id),
       ['nov-past', 'oct-sport', 'sep-open'],
     );
+  });
+
+  await test('Per-Class Role Inference: distinguishes homeroom_subject, homeroom_only, subject_only, and supervision_only', () => {
+    const timetable = [
+      { class_name: '703班', subject: '数学', notes: '一元一次方程' },
+      { class_name: '704班', subject: '数学', notes: '习题课' },
+      { class_name: '705班', subject: '数学自习', notes: '看班' },
+      { class_name: '706班', subject: '自习', notes: '班主任值班' },
+    ];
+
+    const r703 = roleMod.inferClassRole({
+      linked: true,
+      isSubjectTeacher: false,
+      className: '703班',
+      timetable,
+    });
+    assert.equal(r703.role, 'homeroom_subject');
+    assert.equal(r703.subjectLabel, '数学');
+    assert.equal(roleMod.formatClassRoleBadge(r703), '班主任 · 数学');
+
+    const r704 = roleMod.inferClassRole({
+      linked: true,
+      isSubjectTeacher: true,
+      className: '704班',
+      timetable,
+    });
+    assert.equal(r704.role, 'subject_only');
+    assert.equal(roleMod.getClassRoleCapabilities(r704.role).canManageHomeroom, false);
+    assert.equal(roleMod.getClassRoleCapabilities(r704.role).canTeachSubject, true);
+    assert.equal(roleMod.formatClassRoleBadge(r704), '仅科任 · 数学');
+
+    const r705 = roleMod.inferClassRole({
+      linked: true,
+      isSubjectTeacher: true,
+      className: '705班',
+      timetable,
+    });
+    assert.equal(r705.role, 'supervision_only');
+    assert.equal(roleMod.getClassRoleCapabilities(r705.role).canManageHomeroom, false);
+    assert.equal(roleMod.getClassRoleCapabilities(r705.role).canTeachSubject, false);
+
+    const r706 = roleMod.inferClassRole({
+      linked: true,
+      isSubjectTeacher: false,
+      className: '706班',
+      timetable,
+    });
+    assert.equal(r706.role, 'homeroom_only');
+    assert.equal(roleMod.getClassRoleCapabilities(r706.role).canManageHomeroom, true);
+    assert.equal(roleMod.getClassRoleCapabilities(r706.role).canTeachSubject, false);
   });
 
   console.log(`\nALL ${passed} L4 CORE & PROXIMITY SORTING TESTS PASSED\n`);

@@ -206,6 +206,7 @@ export async function syncProactiveLocalNotifications(params: {
   attendanceDutyEnabled: boolean;
   riskFollowupEnabled: boolean;
   wslhLinked: boolean;
+  canManageHomeroom?: boolean;
   className?: string;
 }): Promise<void> {
   try {
@@ -218,8 +219,9 @@ export async function syncProactiveLocalNotifications(params: {
     if (!params.enabled || !params.localAlertsEnabled) return;
 
     const label = params.className ? `（${params.className}）` : '';
+    const isHomeroom = params.canManageHomeroom !== false;
 
-    if (params.wslhLinked && params.attendanceDutyEnabled) {
+    if (params.wslhLinked && params.attendanceDutyEnabled && isHomeroom) {
       await Notifications.scheduleNotificationAsync({
         identifier: L4_MORNING_ATTENDANCE_ID,
         content: {
@@ -243,8 +245,10 @@ export async function syncProactiveLocalNotifications(params: {
       await Notifications.scheduleNotificationAsync({
         identifier: L4_AFTERNOON_WRAPUP_ID,
         content: {
-          title: `放学前班务与学情收口${label}`,
-          body: '小派已整理今日待跟进事项、未确认通知与明日课前准备建议。',
+          title: isHomeroom ? `放学前班务与学情收口${label}` : `今日教学与学情收口${label}`,
+          body: isHomeroom
+            ? '小派已整理今日待跟进事项、未确认通知与明日课前准备建议。'
+            : '小派已整理今日学情观察、作业跟进与下节课备课草案。',
           data: {
             kind: 'l4_wrapup',
             route: '/(tabs)',

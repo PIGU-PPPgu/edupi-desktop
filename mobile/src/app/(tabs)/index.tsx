@@ -31,8 +31,10 @@ import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhDutySheet } from '@/components/WslhDutyAndPeSheets';
+import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import { WslhRiskDetailSheet } from '@/components/WslhRiskAndNoticeSheets';
+import { useResolvedClassRole } from '@/state/classRole';
 import { useOfflineHomeroomQueue } from '@/state/offlineQueue';
 import {
   type ProactivePulseItem,
@@ -107,10 +109,20 @@ export default function HomeScreen() {
     tasks,
     pendingTasks,
     reviewTasks,
+    timetable,
     todayTimetable,
     upcomingCalendar,
     students,
   } = useDashboardData();
+  const classRole = useResolvedClassRole({
+    linked: wslh.linked,
+    classId: wslh.activeClassId,
+    className: wslh.activeClassName,
+    isSubjectTeacher: wslh.isSubjectTeacher,
+    timetable,
+  });
+  const canManageHomeroom = classRole.capabilities.canManageHomeroom;
+  const canTeachSubject = classRole.capabilities.canTeachSubject;
   const harnessQuery = useHarnessQuery(true);
   const sessionsQuery = useChatSessionsQuery(true);
   const remindersQuery = useRemindersQuery(true);
@@ -128,8 +140,12 @@ export default function HomeScreen() {
   const wslhDashQuery = useWslhDashboardQuery(wslh.linked);
   const wslhRisksQuery = useWslhRisksQuery(wslh.linked);
   const wslhStudentsQuery = useWslhStudentsQuery(wslh.linked);
-  const wslhAttendanceQuery = useWslhAttendanceQuery(todayIso, currentSlot, wslh.linked);
-  const wslhDutyTodayQuery = useWslhDutyTodayQuery(wslh.linked);
+  const wslhAttendanceQuery = useWslhAttendanceQuery(
+    todayIso,
+    currentSlot,
+    wslh.linked && canManageHomeroom,
+  );
+  const wslhDutyTodayQuery = useWslhDutyTodayQuery(wslh.linked && canManageHomeroom);
   const wslhHeartbeatQuery = useWslhHeartbeatQuery(wslh.linked);
   const wslhMobileRemindersQuery = useWslhMobileRemindersQuery(wslh.linked);
   const generateHeartbeatMutation = useWslhGenerateHeartbeatMutation();
@@ -155,6 +171,7 @@ export default function HomeScreen() {
 
   // Top Wslh quick sheets
   const [attendanceOpen, setAttendanceOpen] = useState(false);
+  const [homeworkOpen, setHomeworkOpen] = useState(false);
   const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [dutyOpen, setDutyOpen] = useState(false);
@@ -214,6 +231,8 @@ export default function HomeScreen() {
       pendingFactsCount,
       unackedReminders,
       l4Cockpit: l4CockpitQuery.data ?? null,
+      canManageHomeroom,
+      canTeachSubject,
       wslhLinked: wslh.linked,
       wslhClassName: wslh.activeClassName,
       wslhDash,
@@ -224,6 +243,8 @@ export default function HomeScreen() {
       wslhMobileReminders: wslhMobileRemindersQuery.data,
     }),
     [
+      canManageHomeroom,
+      canTeachSubject,
       l4CockpitQuery.data,
       pendingFactsCount,
       pendingTasks,
@@ -263,9 +284,11 @@ export default function HomeScreen() {
       attendanceDutyEnabled: proactivePrefs.domains.attendance_duty,
       riskFollowupEnabled: proactivePrefs.domains.risk_followup,
       wslhLinked: wslh.linked,
+      canManageHomeroom,
       className: wslh.activeClassName,
     });
   }, [
+    canManageHomeroom,
     l4EffectiveEnabled,
     proactivePrefs.domains.attendance_duty,
     proactivePrefs.domains.risk_followup,
@@ -471,6 +494,7 @@ export default function HomeScreen() {
       attendanceDutyEnabled: proactivePrefs.domains.attendance_duty,
       riskFollowupEnabled: proactivePrefs.domains.risk_followup,
       wslhLinked: wslh.linked,
+      canManageHomeroom,
       className: wslh.activeClassName,
     });
     await syncDynamicL4WakeupNotifications({
@@ -832,31 +856,62 @@ export default function HomeScreen() {
               onInsightFeedback={handleInsightFeedback}
             />
 
-            {/* 2x2 Editorial Launchpad (Adapts progressively when Wslh is linked) */}
+            {/* 2x2 Editorial Launchpad (Adapts progressively when Wslh is linked & by Class Role) */}
             <View style={{ gap: spacing.xs }}>
-              <SectionHeader title={wslh.linked ? '班务与协作入口' : '协作入口'} />
+              <SectionHeader
+                title={
+                  wslh.linked
+                    ? canManageHomeroom
+                      ? '班务与协作入口'
+                      : '课堂与协作入口'
+                    : '协作入口'
+                }
+              />
               {wslh.linked ? (
                 <View style={styles.launchGrid}>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      setAttendanceOpen(true);
-                    }}
-                    style={[
-                      styles.launchTile,
-                      {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.separator,
-                        borderRadius: radii.md,
-                      },
-                    ]}>
-                    <SymbolIcon name="checkmark.circle" size={18} color={colors.accent} />
-                    <Text style={[typography.headline, { color: colors.text }]}>考勤点名</Text>
-                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                      {absentToday > 0 ? `今日缺勤 ${absentToday} 人` : '上午 / 下午一键点名'}
-                    </Text>
-                  </Pressable>
+                  {canManageHomeroom ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setAttendanceOpen(true);
+                      }}
+                      style={[
+                        styles.launchTile,
+                        {
+                          backgroundColor: colors.surface,
+                          borderColor: colors.separator,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      <SymbolIcon name="checkmark.circle" size={18} color={colors.accent} />
+                      <Text style={[typography.headline, { color: colors.text }]}>考勤点名</Text>
+                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                        {absentToday > 0 ? `今日缺勤 ${absentToday} 人` : '网格速点 · 自动保存'}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setHomeworkOpen(true);
+                      }}
+                      style={[
+                        styles.launchTile,
+                        {
+                          backgroundColor: colors.surface,
+                          borderColor: colors.separator,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      <SymbolIcon name="book.closed" size={18} color={colors.accent} />
+                      <Text style={[typography.headline, { color: colors.text }]}>作业登记</Text>
+                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                        4 列小卡 · 自动同步
+                      </Text>
+                    </Pressable>
+                  )}
 
                   <Pressable
                     accessibilityRole="button"
@@ -1345,6 +1400,7 @@ export default function HomeScreen() {
       {wslh.linked ? (
         <>
           <WslhAttendanceSheet visible={attendanceOpen} onClose={() => setAttendanceOpen(false)} />
+          <WslhHomeworkSheet visible={homeworkOpen} onClose={() => setHomeworkOpen(false)} />
           <WslhBehaviorSheet visible={behaviorOpen} onClose={() => setBehaviorOpen(false)} />
           <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
           <WslhDutySheet visible={dutyOpen} onClose={() => setDutyOpen(false)} />

@@ -275,9 +275,24 @@ function handleApiCore(action, data, res) {
         ],
       });
 
-    case 'attendance.submit':
+    case 'attendance.submit': {
       assert.ok(data.statusMap && typeof data.statusMap === 'object');
-      return sendJson(res, 200, { ok: true, data: { success: true, changed: true } });
+      const allPresent = Object.values(data.statusMap).every((s) => s === 'present');
+      const hasAnyRemark =
+        data.remarkMap &&
+        Object.values(data.remarkMap).some((v) => typeof v === 'string' && v.trim().length > 0);
+      // Simulate real Headteacher-helper upsertDailyAttendanceRecord quirk on fresh day 2026-11-25
+      if (data.date === '2026-11-25' && allPresent && !hasAnyRemark) {
+        return sendJson(res, 200, {
+          ok: true,
+          data: { success: true, changed: false, createdNew: false, recordId: '' },
+        });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        data: { success: true, changed: true, createdNew: true, recordId: 'att_real_1' },
+      });
+    }
 
     case 'behavior.rules':
       return sendJson(res, 200, {
@@ -1752,6 +1767,18 @@ async function main() {
 
       const repDetail = await wslhApi.classReport.get('crep_1', CLASS_B);
       assert.ok(repDetail.reportText.includes('总体表现'));
+    });
+
+    await test('Build 15 Attendance first-time all-present retry persists real recordId despite apiCore baseline diff quirk', async () => {
+      const res = await wslhApi.attendance.submit({
+        classId: CLASS_B,
+        date: '2026-11-25',
+        slot: 'am',
+        statusMap: { stu_1: 'present', stu_2: 'present' },
+      });
+      assert.equal(res.success, true);
+      assert.equal(res.changed, true);
+      assert.equal(res.recordId, 'att_real_1');
     });
 
     console.log(`\nALL ${passed} STRICT CONTRACT PARITY TESTS PASSED (${state.requestsSeen.length} HTTP calls verified)\n`);

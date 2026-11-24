@@ -5,6 +5,15 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { WslhApiError, wslhApi, type WslhLoginTicket } from '@/api/wslh';
+import { ClassRoleSheet } from '@/components/ClassRoleSheet';
+import {
+  formatClassRoleBadge,
+  inferClassRole,
+  saveClassRoleOverride,
+  useClassRoleOverrides,
+  useResolvedClassRole,
+} from '@/state/classRole';
+import { useDashboardData } from '@/state/queries';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -46,6 +55,16 @@ export function WslhConnectSheet({ visible, onClose }: WslhConnectSheetProps) {
     disconnect,
   } = useWslhSession();
 
+  const { timetable } = useDashboardData();
+  const roleOverrides = useClassRoleOverrides();
+  const activeRole = useResolvedClassRole({
+    linked,
+    classId: activeClassId,
+    className: activeClassName,
+    isSubjectTeacher,
+    timetable,
+  });
+
   const [ticket, setTicket] = useState<WslhLoginTicket | null>(null);
   const [ticketHint, setTicketHint] = useState<string>('');
   const [creatingTicket, setCreatingTicket] = useState(false);
@@ -53,6 +72,11 @@ export function WslhConnectSheet({ visible, onClose }: WslhConnectSheetProps) {
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [switchingClassId, setSwitchingClassId] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [roleEditingTarget, setRoleEditingTarget] = useState<{
+    classId: string;
+    className: string;
+    isSubject: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (Platform.OS !== 'ios') return;
@@ -252,9 +276,28 @@ export function WslhConnectSheet({ visible, onClose }: WslhConnectSheetProps) {
                   {authContext?.schoolName ? ` · ${authContext.schoolName}` : ''}
                 </Text>
               </View>
-              <Pill label={isSubjectTeacher ? '学科教师' : '班主任'} tone="accent" dot />
+              <Pill label={activeRole.badgeLabel} tone="accent" dot />
             </View>
           </Card>
+
+          <GroupedList
+            variant="flat"
+            footer="为每个班级标注「班主任兼科任 / 纯班主任 / 仅科任 / 仅看班」及学科后，早读放学卡与 L4 提醒会自动按身份适配。">
+            <Row
+              title="当前班级身份标签"
+              subtitle={`${activeClassName || '当前班级'} · ${activeRole.badgeLabel}${activeRole.isManualOverride ? '（已手动标注）' : '（自动识别）'}`}
+              icon="person.text.rectangle"
+              iconTone="accent"
+              chevron
+              onPress={() =>
+                setRoleEditingTarget({
+                  classId: activeClassId || 'default',
+                  className: activeClassName || '当前班级',
+                  isSubject: isSubjectTeacher,
+                })
+              }
+            />
+          </GroupedList>
 
           {classes.length > 0 ? (
             <View style={{ gap: spacing.xs }}>
@@ -265,16 +308,21 @@ export function WslhConnectSheet({ visible, onClose }: WslhConnectSheetProps) {
                 {classes.map((cls) => {
                   const isCurrent = cls.classId === activeClassId;
                   const busy = switchingClassId === cls.classId;
+                  const clsRole =
+                    roleOverrides[cls.classId] ??
+                    inferClassRole({
+                      linked: true,
+                      isSubjectTeacher: Boolean(cls.isSubjectTeacher),
+                      className: cls.className || cls.classId,
+                      timetable,
+                    });
+                  const roleTag = formatClassRoleBadge(clsRole);
                   return (
                     <Row
                       key={cls.classId}
                       title={cls.className || cls.classId}
                       subtitle={
-                        cls.classCode
-                          ? `班级码 ${cls.classCode}${cls.isSubjectTeacher ? ' · 学科任课' : ''}`
-                          : cls.isSubjectTeacher
-                            ? '学科任课'
-                            : '班主任班级'
+                        cls.classCode ? `班级码 ${cls.classCode} · ${roleTag}` : roleTag
                       }
                       icon="person.2"
                       iconTone={isCurrent ? 'accent' : 'neutral'}
@@ -412,6 +460,33 @@ export function WslhConnectSheet({ visible, onClose }: WslhConnectSheetProps) {
           </Text>
         </View>
       )}
+      <ClassRoleSheet
+        key={`connect-role-${roleEditingTarget?.classId || 'none'}-${roleEditingTarget ? 'open' : 'closed'}`}
+        visible={Boolean(roleEditingTarget)}
+        className={roleEditingTarget?.className}
+        currentConfig={
+          roleEditingTarget
+            ? roleOverrides[roleEditingTarget.classId] ??
+              inferClassRole({
+                linked: true,
+                isSubjectTeacher: roleEditingTarget.isSubject,
+                className: roleEditingTarget.className,
+                timetable,
+              })
+            : activeRole.config
+        }
+        isManualOverride={Boolean(
+          roleEditingTarget && roleOverrides[roleEditingTarget.classId],
+        )}
+        onSave={async (next) => {
+          if (!roleEditingTarget) return;
+          await saveClassRoleOverride(roleEditingTarget.classId, next);
+        }}
+        onResetAuto={
+          roleEditingTarget?.classId === activeClassId ? activeRole.resetToAuto : undefined
+        }
+        onClose={() => setRoleEditingTarget(null)}
+      />
     </Sheet>
   );
 }

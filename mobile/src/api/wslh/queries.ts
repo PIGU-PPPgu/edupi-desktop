@@ -116,10 +116,36 @@ export function useWslhSubmitAttendanceMutation() {
       statusMap: Record<string, WslhAttendanceStatus>;
       remarkMap?: Record<string, string>;
     }) => wslhApi.attendance.submit({ classId: activeClassId, ...params }),
-    onSuccess: async (_d, vars) => {
+    onSuccess: async (res, vars) => {
+      const attKey = wslhKeys.attendance(activeClassId, vars.date, vars.slot);
+      // Immediately patch local attendance cache to submitted:true so UI badges & cards resolve in 0ms
+      qc.setQueryData<
+        { _id?: string; studentId?: string; status?: WslhAttendanceStatus; remark?: string; submitted?: boolean }[]
+      >(attKey, (prev) => {
+        if (!Array.isArray(prev) || prev.length === 0) {
+          return Object.entries(vars.statusMap).map(([sid, status]) => ({
+            _id: sid,
+            studentId: sid,
+            status,
+            remark: vars.remarkMap?.[sid] || '',
+            submitted: true,
+          }));
+        }
+        return prev.map((row) => {
+          const sid = row.studentId || row._id || '';
+          return {
+            ...row,
+            status: (sid && vars.statusMap[sid]) || row.status || 'present',
+            remark: sid && vars.remarkMap?.[sid] !== undefined ? vars.remarkMap[sid] : row.remark,
+            submitted: Boolean(res?.recordId) || res?.changed !== false || row.submitted || true,
+          };
+        });
+      });
       await Promise.all([
-        qc.invalidateQueries({ queryKey: wslhKeys.attendance(activeClassId, vars.date, vars.slot) }),
+        qc.invalidateQueries({ queryKey: attKey }),
         qc.invalidateQueries({ queryKey: wslhKeys.dashboard(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.heartbeat(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.mobileReminders(activeClassId) }),
       ]);
     },
   });
@@ -276,10 +302,36 @@ export function useWslhSubmitHomeworkMutation() {
       remarkMap?: Record<string, string>;
       expectedVersion?: number;
     }) => wslhApi.homework.submit({ classId: activeClassId, ...params }),
-    onSuccess: async (_d, vars) => {
+    onSuccess: async (res, vars) => {
+      // Patch detail cache version & statusMap in-place so rapid auto-saves never flicker or lose taps
+      const detailKey = wslhKeys.homeworkDetail(activeClassId, vars.recordId);
+      qc.setQueryData<{
+        record?: { version?: number; statusMap?: Record<string, string>; summary?: Record<string, number> };
+        details?: { _id: string; status?: string; remark?: string }[];
+      }>(detailKey, (prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          record: prev.record
+            ? {
+                ...prev.record,
+                statusMap: vars.statusMap,
+                ...(res?.summary ? { summary: res.summary } : {}),
+                ...(typeof res?.version === 'number' ? { version: res.version } : {}),
+              }
+            : prev.record,
+          details: Array.isArray(prev.details)
+            ? prev.details.map((row) => ({
+                ...row,
+                status: vars.statusMap[row._id] ?? row.status,
+                remark: vars.remarkMap?.[row._id] ?? row.remark,
+              }))
+            : prev.details,
+        };
+      });
       await Promise.all([
         qc.invalidateQueries({ queryKey: wslhKeys.homeworkList(activeClassId) }),
-        qc.invalidateQueries({ queryKey: wslhKeys.homeworkDetail(activeClassId, vars.recordId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.dashboard(activeClassId) }),
       ]);
     },
   });
@@ -622,10 +674,28 @@ export function useWslhMarkDutyCompleteMutation() {
       note?: string;
       result?: 'qualified' | 'rework';
     }) => wslhApi.duty.markComplete({ classId: activeClassId, ...params }),
-    onSuccess: async () => {
+    onSuccess: async (_d, vars) => {
+      qc.setQueryData<Record<string, unknown> | undefined>(
+        wslhKeys.dutyToday(activeClassId),
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                todayLog: {
+                  ...((prev.todayLog as Record<string, unknown>) || {}),
+                  result: vars.result || 'qualified',
+                  note: vars.note || '',
+                  completedAt: new Date().toISOString(),
+                },
+              }
+            : prev,
+      );
       await Promise.all([
         qc.invalidateQueries({ queryKey: wslhKeys.dutyToday(activeClassId) }),
         qc.invalidateQueries({ queryKey: wslhKeys.dutySchedule(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.dashboard(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.heartbeat(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.mobileReminders(activeClassId) }),
       ]);
     },
   });

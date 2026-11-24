@@ -405,6 +405,20 @@ export function ProactiveAutonomySheet({
               />
             }
           />
+          <Row
+            title="显示早读/放学或课堂节奏卡"
+            subtitle="按本班教师身份自动切换；学校刷卡考勤时可随时关闭"
+            trailing={
+              <Switch
+                value={prefs.showQuickCloseCard !== false}
+                trackColor={{ true: colors.accent }}
+                onValueChange={(val) => {
+                  triggerSelectionHaptic();
+                  onUpdatePrefs((prev) => ({ ...prev, showQuickCloseCard: val }));
+                }}
+              />
+            }
+          />
         </GroupedList>
 
         {/* 2. Temperature Gate & Daily Model Budget */}

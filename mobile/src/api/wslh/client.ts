@@ -438,14 +438,40 @@ export const wslhApi = {
   attendance: {
     get: (params: { classId?: string; date: string; slot: 'am' | 'pm' }) =>
       callWslhCore<WslhAttendanceEntry[]>('attendance.get', params),
-    submit: (params: {
+    submit: async (params: {
       classId?: string;
       date: string;
       slot: 'am' | 'pm';
       statusMap: Record<string, WslhAttendanceStatus>;
       remarkMap?: Record<string, string>;
-    }) =>
-      callWslhCore<{ success: boolean; changed?: boolean }>('attendance.submit', params),
+    }) => {
+      const first = await callWslhCore<{
+        success: boolean;
+        changed?: boolean;
+        createdNew?: boolean;
+        recordId?: string;
+      }>('attendance.submit', params);
+      // Headteacher-helper apiCore.upsertDailyAttendanceRecord diffs against a default
+      // all-'present' baseline even when no attendance_records doc exists yet, so an
+      // initial all-present submission with empty remarkMap returns changed:false without
+      // inserting a record. Retry once with a benign check-in remark on the first student
+      // (remarks are hidden on present students) so CloudBase persists the real document.
+      if (first?.success !== false && first?.changed === false && !first?.recordId) {
+        const firstStudentId = Object.keys(params.statusMap || {})[0];
+        if (firstStudentId && !(params.remarkMap && params.remarkMap[firstStudentId])) {
+          return callWslhCore<{
+            success: boolean;
+            changed?: boolean;
+            createdNew?: boolean;
+            recordId?: string;
+          }>('attendance.submit', {
+            ...params,
+            remarkMap: { ...(params.remarkMap || {}), [firstStudentId]: '全员到齐' },
+          });
+        }
+      }
+      return first;
+    },
     stats: (params: { classId?: string; startDate: string; endDate: string }) =>
       callWslhCore<unknown[]>('attendance.stats', params),
   },
@@ -736,7 +762,10 @@ export const wslhApi = {
       remarkMap?: Record<string, string>;
       expectedVersion?: number;
     }) =>
-      callWslhCore<{ success: boolean; version: number }>('homework.submit', params),
+      callWslhCore<{ success: boolean; version: number; summary?: Record<string, number> }>(
+        'homework.submit',
+        params,
+      ),
     behaviorPreview: (params: { classId: string; recordId: string; includeDefault?: boolean }) =>
       callWslhCore<WslhHomeworkBehaviorPreview>('homework.behavior.preview', params),
     behaviorApply: (params: {

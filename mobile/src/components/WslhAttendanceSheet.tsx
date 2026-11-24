@@ -1,6 +1,6 @@
 import { type Href, useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
   useWslhAttendanceQuery,
@@ -17,15 +17,13 @@ import { useTheme } from '@/theme';
 import {
   Button,
   EmptyState,
-  GroupedList,
   Pill,
   RollingNumber,
-  Row,
   SearchField,
   SegmentedControl,
   Sheet,
   SkeletonCard,
-  TactilePushButton,
+  SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSelectionHaptic,
@@ -41,12 +39,38 @@ import { getTodayIso } from '@/utils/date';
 
 const STATUS_CYCLE: readonly WslhAttendanceStatus[] = ['present', 'late', 'leave', 'absent'];
 
-const STATUS_META: Record<WslhAttendanceStatus, { label: string; tone: 'neutral' | 'accent' }> = {
-  present: { label: '出勤', tone: 'neutral' },
-  late: { label: '迟到', tone: 'accent' },
-  leave: { label: '请假', tone: 'neutral' },
-  absent: { label: '缺勤', tone: 'accent' },
+const STATUS_META: Record<
+  WslhAttendanceStatus,
+  { label: string; color: string; bgLight: string; bgDark: string }
+> = {
+  present: {
+    label: '出勤',
+    color: '#16A34A',
+    bgLight: 'rgba(22, 163, 74, 0.08)',
+    bgDark: 'rgba(34, 197, 94, 0.14)',
+  },
+  late: {
+    label: '迟到',
+    color: '#D97706',
+    bgLight: 'rgba(217, 119, 6, 0.12)',
+    bgDark: 'rgba(245, 158, 11, 0.18)',
+  },
+  leave: {
+    label: '请假',
+    color: '#2563EB',
+    bgLight: 'rgba(37, 99, 235, 0.12)',
+    bgDark: 'rgba(96, 165, 250, 0.18)',
+  },
+  absent: {
+    label: '缺勤',
+    color: '#DC2626',
+    bgLight: 'rgba(220, 38, 38, 0.12)',
+    bgDark: 'rgba(248, 113, 113, 0.2)',
+  },
 };
+
+type BrushMode = 'cycle' | WslhAttendanceStatus;
+type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
 function offsetIsoDate(daysOffset: number): string {
   const d = new Date(Date.now() + daysOffset * 86_400_000);
@@ -62,16 +86,19 @@ interface WslhAttendanceSheetProps {
 }
 
 export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetProps) {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
   const { activeClassId, activeClassName } = useWslhSession();
 
   const [date, setDate] = useState(() => getTodayIso());
   const [slot, setSlot] = useState<'am' | 'pm'>(() => (new Date().getHours() < 12 ? 'am' : 'pm'));
+  const [brush, setBrush] = useState<BrushMode>('cycle');
   const [search, setSearch] = useState('');
   const [overrides, setOverrides] = useState<Record<string, WslhAttendanceStatus>>({});
   const [remarkOverrides, setRemarkOverrides] = useState<Record<string, string>>({});
+  const [saveState, setSaveState] = useState<SaveState>('idle');
+  const [remarkTarget, setRemarkTarget] = useState<{ id: string; name: string } | null>(null);
 
   const studentsQuery = useWslhStudentsQuery(visible);
   const attendanceQuery = useWslhAttendanceQuery(date, slot, visible);
@@ -118,8 +145,7 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
   }, [overrides, serverStatusMap, students]);
 
   const effectiveRemarks = useMemo(() => {
-    const map: Record<string, string> = { ...serverRemarkMap, ...remarkOverrides };
-    return map;
+    return { ...serverRemarkMap, ...remarkOverrides };
   }, [remarkOverrides, serverRemarkMap]);
 
   const counts = useMemo(() => {
@@ -148,14 +174,133 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
     });
   }, [search, students]);
 
-  const handleCycleStatus = (sid: string) => {
-    triggerSelectionHaptic();
-    const cur = effectiveStatus[sid] ?? 'present';
-    const next = STATUS_CYCLE[(STATUS_CYCLE.indexOf(cur) + 1) % STATUS_CYCLE.length];
-    setOverrides((prev) => ({ ...prev, [sid]: next }));
+  // Serialized auto-save queue (400ms debounce) — never loses a tap or races requests
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightRef = useRef(false);
+  const pendingPayloadRef = useRef<{
+    date: string;
+    slot: 'am' | 'pm';
+    statusMap: Record<string, WslhAttendanceStatus>;
+    remarkMap: Record<string, string>;
+    toastText?: string;
+  } | null>(null);
+
+  const flushPersist = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+      while (pendingPayloadRef.current) {
+        const payload = pendingPayloadRef.current;
+        pendingPayloadRef.current = null;
+        if (Object.keys(payload.statusMap).length === 0) continue;
+        setSaveState('saving');
+        try {
+          await submitMutation.mutateAsync({
+            date: payload.date,
+            slot: payload.slot,
+            statusMap: payload.statusMap,
+            remarkMap: payload.remarkMap,
+          });
+          if (payload.toastText) {
+            triggerSuccessHaptic();
+            showToast(payload.toastText, 'success');
+          }
+          setSaveState(pendingPayloadRef.current ? 'pending' : 'saved');
+        } catch (err) {
+          if (isLikelyNetworkError(err) && activeClassId) {
+            await enqueueOfflineHomeroomAction({
+              id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              kind: 'attendance_submit',
+              label: `考勤点名 · ${payload.date} ${payload.slot === 'am' ? '上午' : '下午'}`,
+              createdAt: Date.now(),
+              payload: {
+                classId: activeClassId,
+                date: payload.date,
+                slot: payload.slot,
+                statusMap: payload.statusMap,
+                remarkMap: payload.remarkMap,
+              },
+            });
+            setSaveState('saved');
+            showToast('弱网已暂存离线队列，联网后自动同步', 'info');
+          } else {
+            setSaveState('error');
+            triggerErrorHaptic();
+            showToast(err instanceof Error ? err.message : '自动保存失败，可点击重试', 'error');
+          }
+        }
+      }
+    } finally {
+      inFlightRef.current = false;
+    }
   };
 
-  const handleSetAllPresent = () => {
+  const scheduleAutoSave = (
+    nextStatusMap: Record<string, WslhAttendanceStatus>,
+    nextRemarkMap: Record<string, string>,
+    options: { immediate?: boolean; toastText?: string } = {},
+  ) => {
+    if (Object.keys(nextStatusMap).length === 0) return;
+    pendingPayloadRef.current = {
+      date,
+      slot,
+      statusMap: nextStatusMap,
+      remarkMap: nextRemarkMap,
+      toastText: options.toastText,
+    };
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (options.immediate) {
+      void flushPersist();
+      return;
+    }
+    setSaveState('pending');
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      void flushPersist();
+    }, 400);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleClose = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (pendingPayloadRef.current) {
+      void flushPersist();
+    }
+    setRemarkTarget(null);
+    onClose();
+  };
+
+  const handleTapStudent = (sid: string) => {
+    triggerSelectionHaptic();
+    const cur = effectiveStatus[sid] ?? 'present';
+    const next: WslhAttendanceStatus =
+      brush === 'cycle'
+        ? STATUS_CYCLE[(STATUS_CYCLE.indexOf(cur) + 1) % STATUS_CYCLE.length]
+        : cur === brush
+          ? 'present'
+          : brush;
+    const nextOverrides = { ...overrides, [sid]: next };
+    const nextStatusMap = { ...effectiveStatus, [sid]: next };
+    setOverrides(nextOverrides);
+    scheduleAutoSave(nextStatusMap, effectiveRemarks);
+  };
+
+  const handleSetAllPresentAndSave = () => {
+    if (students.length === 0) return;
     triggerLightHaptic();
     const all: Record<string, WslhAttendanceStatus> = {};
     for (const st of students) {
@@ -163,59 +308,32 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
       if (sid) all[sid] = 'present';
     }
     setOverrides(all);
+    scheduleAutoSave(all, effectiveRemarks, {
+      immediate: true,
+      toastText: `${slot === 'am' ? '上午' : '下午'}全员出勤已归档并同步小程序`,
+    });
+  };
+
+  const handleRemarkChange = (sid: string, text: string) => {
+    const nextRemarks = { ...remarkOverrides, [sid]: text };
+    setRemarkOverrides(nextRemarks);
+    scheduleAutoSave(effectiveStatus, { ...serverRemarkMap, ...nextRemarks });
   };
 
   const handleChangeScope = (nextDate: string, nextSlot: 'am' | 'pm') => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (pendingPayloadRef.current) {
+      void flushPersist();
+    }
     setDate(nextDate);
     setSlot(nextSlot);
     setOverrides({});
     setRemarkOverrides({});
-  };
-
-  const handleSubmit = async () => {
-    if (submitMutation.isPending || students.length === 0) return;
-    try {
-      await submitMutation.mutateAsync({
-        date,
-        slot,
-        statusMap: effectiveStatus,
-        remarkMap: effectiveRemarks,
-      });
-      setOverrides({});
-      setRemarkOverrides({});
-      triggerSuccessHaptic();
-      showToast(
-        counts.abnormal > 0
-          ? `考勤已提交并同步至小程序（${counts.abnormal} 人异常）`
-          : '全员出勤已提交并同步至小程序',
-        'success',
-      );
-      onClose();
-    } catch (err) {
-      if (isLikelyNetworkError(err) && activeClassId) {
-        await enqueueOfflineHomeroomAction({
-          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          kind: 'attendance_submit',
-          label: `考勤点名 · ${date} ${slot === 'am' ? '上午' : '下午'}`,
-          createdAt: Date.now(),
-          payload: {
-            classId: activeClassId,
-            date,
-            slot,
-            statusMap: effectiveStatus,
-            remarkMap: effectiveRemarks,
-          },
-        });
-        setOverrides({});
-        setRemarkOverrides({});
-        triggerSuccessHaptic();
-        showToast('当前弱网，考勤已存入离线待传队列，联网后自动补传', 'info');
-        onClose();
-        return;
-      }
-      triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '提交考勤失败', 'error');
-    }
+    setSaveState('idle');
+    setRemarkTarget(null);
   };
 
   const handleCopyGroupSummary = async () => {
@@ -247,15 +365,27 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
   const todayIso = getTodayIso();
   const yesterdayIso = offsetIsoDate(-1);
 
+  const statusPillLabel =
+    saveState === 'saving'
+      ? '同步中…'
+      : saveState === 'pending'
+        ? '即将自动保存…'
+        : saveState === 'error'
+          ? '同步失败 · 点保存重试'
+          : saveState === 'saved' || hasSubmitted
+            ? '已自动同步 ✓'
+            : '待提交打卡';
+
   return (
     <Sheet
       visible={visible}
       title={`考勤点名${activeClassName ? ` · ${activeClassName}` : ''}`}
-      onClose={onClose}
+      onClose={handleClose}
       trailingLabel="全员出勤"
-      onTrailingPress={handleSetAllPresent}>
+      trailingDisabled={students.length === 0 || saveState === 'saving'}
+      onTrailingPress={handleSetAllPresentAndSave}>
       <View style={{ gap: spacing.md }}>
-        {/* Date & Slot Controls */}
+        {/* Date, Slot & Live Auto-Save Status */}
         <View style={styles.controlsRow}>
           <View style={styles.dateChips}>
             {[
@@ -288,180 +418,311 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
                 </Pressable>
               );
             })}
-            <Text style={[typography.caption1, { color: colors.textDim, marginLeft: 4 }]}>
-              {date}
-            </Text>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>{date.slice(5)}</Text>
             {!attendanceQuery.isLoading ? (
               <Pill
-                label={hasSubmitted ? '已打卡同步' : '待提交打卡'}
-                tone={hasSubmitted ? 'neutral' : 'accent'}
-                dot={!hasSubmitted}
+                label={statusPillLabel}
+                tone={saveState === 'error' || (!hasSubmitted && saveState === 'idle') ? 'accent' : 'neutral'}
+                dot={saveState === 'saving' || saveState === 'pending' || (!hasSubmitted && saveState === 'idle')}
               />
             ) : null}
           </View>
-          <View style={{ width: 124 }}>
-            <SegmentedControl<'am' | 'pm'>
-              value={slot}
-              onChange={(next) => handleChangeScope(date, next)}
-              options={[
-                { value: 'am', label: '上午' },
-                { value: 'pm', label: '下午' },
+        </View>
+
+        <SegmentedControl<'am' | 'pm'>
+          value={slot}
+          onChange={(next) => handleChangeScope(date, next)}
+          options={[
+            { value: 'am', label: '上午出勤' },
+            { value: 'pm', label: '下午出勤' },
+          ]}
+        />
+
+        {/* Compact 4-Column Live Counters */}
+        <View
+          style={[
+            styles.summaryBar,
+            { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
+          ]}>
+          <View style={styles.summaryCell}>
+            <RollingNumber
+              value={counts.present}
+              lineHeight={22}
+              style={{ ...typography.headline, color: STATUS_META.present.color, fontWeight: '700' }}
+            />
+            <Text style={[typography.caption2, { color: colors.textMuted }]}>出勤</Text>
+          </View>
+          <View style={[styles.summaryDivider, { backgroundColor: colors.separator }]} />
+          <View style={styles.summaryCell}>
+            <RollingNumber
+              value={counts.late}
+              lineHeight={22}
+              style={{ ...typography.headline, color: counts.late > 0 ? STATUS_META.late.color : colors.text, fontWeight: '700' }}
+            />
+            <Text style={[typography.caption2, { color: colors.textMuted }]}>迟到</Text>
+          </View>
+          <View style={[styles.summaryDivider, { backgroundColor: colors.separator }]} />
+          <View style={styles.summaryCell}>
+            <RollingNumber
+              value={counts.leave}
+              lineHeight={22}
+              style={{ ...typography.headline, color: counts.leave > 0 ? STATUS_META.leave.color : colors.text, fontWeight: '700' }}
+            />
+            <Text style={[typography.caption2, { color: colors.textMuted }]}>请假</Text>
+          </View>
+          <View style={[styles.summaryDivider, { backgroundColor: colors.separator }]} />
+          <View style={styles.summaryCell}>
+            <RollingNumber
+              value={counts.absent}
+              lineHeight={22}
+              style={{ ...typography.headline, color: counts.absent > 0 ? STATUS_META.absent.color : colors.text, fontWeight: '700' }}
+            />
+            <Text style={[typography.caption2, { color: colors.textMuted }]}>缺勤</Text>
+          </View>
+        </View>
+
+        {/* Quick-Paint Brush Bar + Search */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.brushRow}>
+          {(
+            [
+              { key: 'cycle', label: '循环点选' },
+              { key: 'absent', label: '标缺勤' },
+              { key: 'late', label: '标迟到' },
+              { key: 'leave', label: '标请假' },
+              { key: 'present', label: '标出勤' },
+            ] as const
+          ).map((b) => {
+            const active = brush === b.key;
+            const tint = b.key !== 'cycle' ? STATUS_META[b.key].color : colors.text;
+            return (
+              <Pressable
+                key={b.key}
+                accessibilityRole="button"
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setBrush(b.key);
+                }}
+                style={[
+                  styles.brushChip,
+                  {
+                    borderRadius: radii.pill,
+                    backgroundColor: active ? tint : colors.surfaceSoft,
+                    borderColor: active ? tint : colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    typography.caption1,
+                    {
+                      color: active ? '#FFFFFF' : colors.textMuted,
+                      fontWeight: active ? '600' : '500',
+                    },
+                  ]}>
+                  {b.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        <SearchField value={search} onChangeText={setSearch} placeholder="按姓名或学号快搜" />
+
+        {/* Mini-Program Style 4-Column Compact Student Card Grid */}
+        {studentsQuery.isLoading || attendanceQuery.isLoading ? (
+          <View style={{ gap: spacing.xs }}>
+            <SkeletonCard lines={3} />
+            <SkeletonCard lines={3} />
+          </View>
+        ) : filteredStudents.length > 0 ? (
+          <View style={{ gap: spacing.xs }}>
+            <Text style={[typography.caption2, { color: colors.textDim }]}>
+              轻点学生卡片即刻切换并 0.4 秒自动同步小程序；异常学生可点底部「备注」。
+            </Text>
+            <View style={styles.studentGrid}>
+              {filteredStudents.map((st) => {
+                const sid = st._id || st.id || '';
+                const status = effectiveStatus[sid] ?? 'present';
+                const meta = STATUS_META[status];
+                const isAbnormal = status !== 'present';
+                const remark = effectiveRemarks[sid] || '';
+                return (
+                  <View
+                    key={sid}
+                    style={[
+                      styles.gridCard,
+                      {
+                        borderRadius: radii.md,
+                        backgroundColor: isAbnormal
+                          ? isDark
+                            ? meta.bgDark
+                            : meta.bgLight
+                          : colors.surfaceSoft,
+                        borderColor: isAbnormal ? meta.color : colors.separator,
+                        borderWidth: isAbnormal ? 1.5 : StyleSheet.hairlineWidth,
+                      },
+                    ]}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${st.name}，${meta.label}`}
+                      onPress={() => handleTapStudent(sid)}
+                      style={styles.gridTapArea}>
+                      {st.no ? (
+                        <Text style={[typography.caption2, { color: colors.textDim, fontSize: 10 }]}>
+                          #{st.no}
+                        </Text>
+                      ) : null}
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          typography.footnote,
+                          {
+                            color: colors.text,
+                            fontWeight: isAbnormal ? '700' : '600',
+                          },
+                        ]}>
+                        {st.name}
+                      </Text>
+                      <Text
+                        style={[
+                          typography.caption2,
+                          { color: meta.color, fontWeight: '700', marginTop: 2 },
+                        ]}>
+                        {meta.label}
+                      </Text>
+                    </Pressable>
+                    {isAbnormal ? (
+                      <Pressable
+                        hitSlop={4}
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setRemarkTarget({ id: sid, name: st.name });
+                        }}
+                        style={[
+                          styles.remarkChip,
+                          {
+                            borderRadius: radii.xs,
+                            backgroundColor: remark ? colors.accentSoft : colors.surface,
+                          },
+                        ]}>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            typography.caption2,
+                            {
+                              color: remark ? colors.accent : colors.textMuted,
+                              fontSize: 10,
+                              fontWeight: '600',
+                            },
+                          ]}>
+                          {remark ? '已备注' : '+备注'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ) : (
+          <EmptyState icon="person.2" title="未找到学生" />
+        )}
+
+        {/* Inline Remark Editor for Tapped Abnormal Student */}
+        {remarkTarget ? (
+          <View
+            style={[
+              styles.remarkBox,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderColor: colors.border,
+                borderRadius: radii.md,
+              },
+            ]}>
+            <View style={styles.remarkBoxHead}>
+              <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                {remarkTarget.name} · 考勤备注（自动保存）
+              </Text>
+              <Pressable hitSlop={8} onPress={() => setRemarkTarget(null)}>
+                <SymbolIcon name="xmark.circle.fill" size={16} color={colors.textDim} />
+              </Pressable>
+            </View>
+            <TextInput
+              value={effectiveRemarks[remarkTarget.id] || ''}
+              onChangeText={(txt) => handleRemarkChange(remarkTarget.id, txt)}
+              placeholder="例如：病假已联系家长、公交晚点"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.footnote,
+                styles.remarkInput,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  borderRadius: radii.sm,
+                },
               ]}
             />
           </View>
-        </View>
+        ) : null}
 
-        {/* Live Summary Metric Bar */}
-        <View
-          style={[
-            styles.metricRow,
-            { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
-          ]}>
-          <View style={styles.metricCell}>
-            <RollingNumber
-              value={counts.present}
-              lineHeight={24}
-              style={{ ...typography.title3, color: colors.text, fontWeight: '700' }}
-            />
-            <Text style={[typography.caption1, { color: colors.textMuted }]}>出勤</Text>
-          </View>
-          <View style={[styles.divider, { backgroundColor: colors.separator }]} />
-          <View style={styles.metricCell}>
-            <RollingNumber
-              value={counts.late}
-              lineHeight={24}
-              style={{
-                ...typography.title3,
-                color: counts.late > 0 ? colors.accent : colors.text,
-                fontWeight: '700',
-              }}
-            />
-            <Text style={[typography.caption1, { color: colors.textMuted }]}>迟到</Text>
-          </View>
-          <View style={[styles.divider, { backgroundColor: colors.separator }]} />
-          <View style={styles.metricCell}>
-            <RollingNumber
-              value={counts.leave}
-              lineHeight={24}
-              style={{ ...typography.title3, color: colors.text, fontWeight: '700' }}
-            />
-            <Text style={[typography.caption1, { color: colors.textMuted }]}>请假</Text>
-          </View>
-          <View style={[styles.divider, { backgroundColor: colors.separator }]} />
-          <View style={styles.metricCell}>
-            <RollingNumber
-              value={counts.absent}
-              lineHeight={24}
-              style={{
-                ...typography.title3,
-                color: counts.absent > 0 ? colors.accent : colors.text,
-                fontWeight: '700',
-              }}
-            />
-            <Text style={[typography.caption1, { color: colors.textMuted }]}>缺勤</Text>
-          </View>
-        </View>
-
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <View style={{ flex: 1 }}>
-            <SearchField value={search} onChangeText={setSearch} placeholder="按姓名或学号筛选学生" />
-          </View>
+        {/* Bottom Utility Actions */}
+        <View style={styles.actionRow}>
           <Button
-            title="复制汇总"
+            title={saveState === 'saving' ? '正在同步…' : hasSubmitted || saveState === 'saved' ? '立即重新同步' : '立即归档考勤'}
+            icon="checkmark"
+            variant={saveState === 'error' || (!hasSubmitted && saveState === 'idle') ? 'accent' : 'secondary'}
+            size="sm"
+            loading={saveState === 'saving'}
+            disabled={students.length === 0}
+            onPress={() =>
+              scheduleAutoSave(effectiveStatus, effectiveRemarks, {
+                immediate: true,
+                toastText:
+                  counts.abnormal > 0
+                    ? `考勤已同步小程序（${counts.abnormal} 人异常）`
+                    : '全员出勤已归档并同步小程序',
+              })
+            }
+            style={{ flex: 1 }}
+          />
+          <Button
+            title="复制发群"
             icon="doc.on.doc"
             variant="secondary"
             size="sm"
             onPress={() => void handleCopyGroupSummary()}
           />
+          {counts.abnormal > 0 ? (
+            <Button
+              title="家校话术"
+              icon="sparkles"
+              variant="secondary"
+              size="sm"
+              onPress={() => {
+                const abnormals = students
+                  .filter((st) => (effectiveStatus[st._id || st.id || ''] ?? 'present') !== 'present')
+                  .map(
+                    (st) =>
+                      `${st.name}（${STATUS_META[effectiveStatus[st._id || st.id || ''] ?? 'present'].label}）`,
+                  );
+                handleClose();
+                router.push({
+                  pathname: '/chat',
+                  params: {
+                    prompt: buildParentDraftPrompt({
+                      studentName: abnormals.join('、'),
+                      className: activeClassName,
+                      scenario: `${date} ${slot === 'am' ? '上午' : '下午'}考勤异常核实`,
+                    }),
+                  },
+                } as unknown as Href);
+              }}
+            />
+          ) : null}
         </View>
-
-        {studentsQuery.isLoading || attendanceQuery.isLoading ? (
-          <View style={{ gap: spacing.sm }}>
-            <SkeletonCard lines={2} />
-            <SkeletonCard lines={2} />
-          </View>
-        ) : filteredStudents.length > 0 ? (
-          <GroupedList variant="flat" footer="点击任意学生行循环切换：出勤 → 迟到 → 请假 → 缺勤。">
-            {filteredStudents.map((st) => {
-              const sid = st._id || st.id || '';
-              const status = effectiveStatus[sid] ?? 'present';
-              const meta = STATUS_META[status];
-              const isAbnormal = status !== 'present';
-              return (
-                <View key={sid}>
-                  <Row
-                    title={st.name}
-                    subtitle={
-                      st.no ? `学号 #${st.no}${st.seatNo ? ` · 座号 ${st.seatNo}` : ''}` : undefined
-                    }
-                    onPress={() => handleCycleStatus(sid)}
-                    trailing={<Pill label={meta.label} tone={meta.tone} dot={isAbnormal} />}
-                  />
-                  {isAbnormal ? (
-                    <View style={[styles.remarkWrap, { gap: 6 }]}>
-                      <TextInput
-                        value={effectiveRemarks[sid] || ''}
-                        onChangeText={(val) =>
-                          setRemarkOverrides((prev) => ({ ...prev, [sid]: val }))
-                        }
-                        placeholder={`为 ${st.name} 添加${meta.label}备注（可选）…`}
-                        placeholderTextColor={colors.textDim}
-                        style={[
-                          typography.footnote,
-                          styles.remarkInput,
-                          {
-                            color: colors.text,
-                            backgroundColor: colors.surfaceSoft,
-                            borderColor: colors.border,
-                            borderRadius: radii.sm,
-                          },
-                        ]}
-                      />
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          triggerLightHaptic();
-                          onClose();
-                          router.push({
-                            pathname: '/chat',
-                            params: {
-                              prompt: buildParentDraftPrompt({
-                                studentName: st.name,
-                                className: activeClassName,
-                                scenario: `${date} ${slot === 'am' ? '上午' : '下午'}考勤${meta.label}沟通`,
-                                facts: effectiveRemarks[sid] || `${st.name}今日${slot === 'am' ? '上午' : '下午'}${meta.label}`,
-                              }),
-                            },
-                          } as unknown as Href);
-                        }}
-                        style={{ alignSelf: 'flex-start', paddingVertical: 2 }}>
-                        <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                          ✦ AI 一键起草给 {st.name} 家长的微信话术
-                        </Text>
-                      </Pressable>
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })}
-          </GroupedList>
-        ) : (
-          <EmptyState icon="person.2" title="暂无学生名单" />
-        )}
-
-        <TactilePushButton
-          title={
-            submitMutation.isPending
-              ? '正在同步考勤…'
-              : counts.abnormal > 0
-                ? `提交考勤（${counts.abnormal} 人异常）`
-                : '提交全员出勤'
-          }
-          icon="checkmark"
-          loading={submitMutation.isPending}
-          disabled={submitMutation.isPending || students.length === 0}
-          onPress={() => void handleSubmit()}
-        />
       </View>
     </Sheet>
   );
@@ -472,38 +733,83 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
   },
   dateChips: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexWrap: 'wrap',
   },
   dateChip: {
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 5,
   },
-  metricRow: {
+  summaryBar: {
     flexDirection: 'row',
     alignItems: 'stretch',
-    paddingVertical: 10,
+    paddingVertical: 8,
   },
-  metricCell: {
+  summaryCell: {
     flex: 1,
     alignItems: 'center',
-    gap: 2,
+    gap: 1,
   },
-  divider: {
+  summaryDivider: {
     width: StyleSheet.hairlineWidth,
-    marginVertical: 4,
+    marginVertical: 3,
   },
-  remarkWrap: {
-    paddingBottom: 10,
+  brushRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  brushChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  studentGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  gridCard: {
+    width: '23.2%',
+    minHeight: 74,
+    paddingVertical: 7,
     paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  gridTapArea: {
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 2,
+  },
+  remarkChip: {
+    marginTop: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  remarkBox: {
+    padding: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  remarkBoxHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   remarkInput: {
-    paddingHorizontal: 10,
-    paddingVertical: 7,
     borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
 });
