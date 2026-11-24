@@ -327,3 +327,33 @@
   - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b11`、`/tmp/edupi-b11-uitest`、`/tmp/edupi-tf-archive-b11` 与 gitignored `mobile/ios/`，所有临时目录已确认移除。
 - **未验证条件（待真机 TestFlight 实测）**：
   - 待 Apple 处理完成后在已绑定万事留痕真实账号的真机更新 TestFlight `1.0.0 (11)`，实测：C 位「班务」顶部「早读/放学极速收口条」原地全员到齐与一键值日合格、各模块「一键复制发群」剪贴板粘贴至微信、AI 单句拆出多张 `edupi-action` 卡片后点击「一键全部确认写入」、以及新接入的成绩/座位/值日/体考/表扬 20 项万事留痕工具联动。
+
+### M19：`1.0.0 (12)` 全面对齐终极包——相机连扫加分 + 云图灯箱 + 班务名册直管 + 成长/班情报告原生化（14 项原生班务）+ WorkClaw 真后台 L4 定时巡检 + 对话压缩/分叉/语音直录 + 教学重点/反思 + 弱网离线队列（已上传 TestFlight，待真机实测）
+- **代码版本**：`96b92cff`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "12"`，新增原生模块 `expo-camera`）
+- **三大落地包**：
+  1. **Package 1 — 体验收口包**：
+     - **真相机二维码连扫加分（`WslhPraiseAndShopSheets.tsx` + `expo-camera`）**：在「积分商城与码记分 · 积分码速记」Tab 接入 `<CameraView>` 连续扫码，支持锁定分值（`+1/+2/+3/-1`）、2.2 秒同码防抖防重刷、`TransferGlowOverlay` 扫光、本轮连扫记录流与 URL/纯码解析，并保留手工输码与点选兜底。
+     - **云端照片缩略图与全屏灯箱（`WslhCloudPhotoStrip.tsx`）**：通过 `wslhApi.uploads.getFileUrls` 懒解析云存储图片，已接入「随手留痕 · 班级动态」（`WslhQuickNoteSheet.tsx`）与「风险台账处置留痕附件」（`WslhRiskAndNoticeSheets.tsx`）。
+     - **手机端班务名册直增/改/删（`WslhStudentManageSheet.tsx`、`classes.tsx`、`student/[id].tsx`）**：原生对接 `students.add / update / delete`，支持自动建议下一学号、监护人信息、特征标签与学籍约束报错透传。
+     - **EduPi 班级方案结构化视图（`SpaceClassroomSheet.tsx`）**：彻底移除原始 `JSON.stringify` 展示，重写成绩（`RollingNumber` 指标 + 学生行 + 隐私脱敏复制）、座位（讲台 + 分排/分组 + 复制）与值日（轮值行 + 复制）的 Editorial 视图。
+  2. **Package 2 — 成长档案与班情报告原生化（12 → 14 项全原生班务，绕过历史 WebView 404）**：
+     - **`WslhGrowthReportSheet`（`WslhGrowthAndReportSheets.tsx`）**：完整原生对接 `growthReport.list / reviews / review.update / review.confirm / review.batchConfirm / publish`，支持逐生在线修订总评/亮点/建议、单条确认、一键复制家长反馈、`TactilePushButton` 批量确认（准确提示 `aiRequiresIndividualReview` 需逐条核对数量）与全员确认后发布。
+     - **`WslhClassReportSheet`（`WslhGrowthAndReportSheets.tsx`）**：原生对接 `classReport.list / get`，支持 Markdown 正文阅读、一键复制全文与系统分享；并从 `catalog.ts` 次级 WebView 目录中移除这两项。
+  3. **Package 3 — WorkClaw 真后台 L4 + 对话高阶能力 + 教学重点/反思 + 弱网离线队列**：
+     - **WorkClaw 服务端 L4 主动巡检与定时 Cron（`supabase/functions/edupi-mobile-chat/{index.ts,harness.ts}`）**：新增 `action: "run_l4_proactive_scan"`（前端首页「立即巡检」已解绑万事留痕前置限制，无论是否绑定均可触发）与 `action: "cron_l4_proactive_scan"`（严格校验 `SUPABASE_SERVICE_ROLE_KEY`，非授权返回 `401`），自动扫描课表/到期任务/待审事实/本周教学重点，按 `dedupe_key` 幂等写入 `reminder_notifications`，并在具备云端模型时预生成「AI 主动备课草案」至 `edupi.artifacts`（`origin: 'preparation'`）。已在 WorkClaw `ubuntu@43.134.4.108` 安装 `/usr/local/bin/edupi-l4-proactive-cron.sh`（`chmod 700`，运行时从容器环境读取密钥、不落盘）与 `/etc/cron.d/edupi-l4-proactive`（工作日 CST `07:30` 与 `16:40` 自动巡检）。
+     - **对话上下文压缩、消息分叉与框内语音直录（`chat.tsx`、`api/chat.ts`、`edupi-mobile-chat/index.ts`）**：顶栏新增「压缩」（≥6 条消息时合并早期轮次为结构化摘要并保留近 4 条）、每条 AI 回复新增「分叉」（克隆前序消息创建独立分支会话）、输入框新增 `mic.fill` 语音直录按钮 + `VoiceGlowBar` 声波极光（已绑万事留痕时上传录音库并轮询 ASR 转写填入草稿）。
+     - **本周教学重点与课后 30 秒反思（`TeachingPrioritiesAndReflectionSheet.tsx`，接入 `index.tsx`/`homeroom.tsx`/`workbench.tsx`）**：零迁移复用 `edupi.memories`（`category='teaching'` + `memory` JSONB，修复 `harness.ts` 删除态遵循 `superseded` 约束），自动注入 `buildWorkspaceSystemPrompt()` 与服务端 L4 备课巡检。
+     - **弱网离线班务补传队列（`state/offlineQueue.ts`）**：基于 `expo-secure-store` 持久化弱网失败的考勤、行为积分、成长表扬与纯文留痕（携带幂等 `requestToken`），回到前台自动补传并在 `homeroom.tsx` 与 `index.tsx` 展示手动「立即补传」横幅。
+- **实测与发布证据（2026-11-24）**：
+  - **WorkClaw 线上部署与真后台 L4 Cron 实测**：`index.ts`（`6ee098ab8841...`）与 `harness.ts`（`430589952579...`）远端 SHA-256 逐字节一致，Edge Runtime 日志无报错；零写入哑工作区 UUID 实测 `/usr/local/bin/edupi-l4-proactive-cron.sh` 返回 **`status=200 {"ok":true,"scanned_workspaces":1,"total_created_reminders":0,"total_prep_drafts":0,...}`**，非法 Bearer 实测返回 **`HTTP 401 {"error":"定时巡检鉴权无效","code":"unauthorized"}`**。
+  - **严格线协议回归测试（`node mobile/scripts/wslh-contract-test.mjs`）**：**`ALL 18 STRICT CONTRACT PARITY TESTS PASSED (138 HTTP calls verified)`**（新增覆盖 `students.{add,update,delete}`、`growthReport.*` 全 7 接口、`classReport.{list,get}`）。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / `1.0.0 (12)` 生产 Hermes + `ExpoCamera`）**：`** BUILD SUCCEEDED **`；验证 `Info.plist` 版本 `1.0.0 (12)` 与相机扫码权限文案；冷启动零崩溃（`PID 44790`），目视核验 [cp-b12-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b12-home.png)。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (12)`）→ `** ARCHIVE SUCCEEDED **` → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（2026-11-24 20:45:25 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b12`、`/tmp/edupi-tf-archive-b12`（2.6 GiB）与 gitignored `mobile/ios/`（674 MiB），释放磁盘空间约 **3.3 GiB+**（不含提前删除的模拟器目录），根分区可用空间回升至 **`656 GiB`**，所有临时构建目录均已确认移除。
+- **未验证条件与外部跨仓阻塞（明确区分）**：
+  - **待真机 TestFlight `1.0.0 (12)` 实测**：真机相机扫码连刷积分码防抖入账、随手留痕/风险台账云端配图缩略图与全屏灯箱、名册直增/改/删同步小程序、原生「学期成长档案」修订/批量确认/发布与「班级发展报告」阅读转发、对话长会话「压缩」/「分叉」/框内语音直录转写、以及飞行模式触发弱网离线队列回网自动补传。
+  - **外部跨仓待办（属只读的 `Headteacher-helper` 仓库，本对话按红线未修改）**：
+    1. 低频次级页免登容器 `POST /api/mobile/webview-ticket` 仍待 `Headteacher-helper` 侧补齐（本次已将高频成长档案与班情报告 100% 原生化，彻底绕过历史 WebView 404）。
+    2. 万事留痕原生 APNs 推送服务 `mobilePushApns.js` 动态 `APNS_TOPIC`（支持 `com.abcwyc.edupi`）待 `Headteacher-helper` 侧配置上线。
