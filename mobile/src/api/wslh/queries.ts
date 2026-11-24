@@ -510,8 +510,21 @@ export function useWslhAddScheduleItemMutation(year: number, month: number) {
   const { activeClassId } = useWslhSession();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (item: { title: string; date: string; category?: string; notes?: string }) =>
-      wslhApi.schedule.addItem({ classId: activeClassId, item }),
+    mutationFn: (item: {
+      title: string;
+      date: string;
+      month?: number;
+      type?: string;
+      description?: string;
+      location?: string;
+    }) =>
+      wslhApi.schedule.addItem({
+        classId: activeClassId,
+        item: {
+          ...item,
+          month: item.month ?? month,
+        },
+      }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: wslhKeys.schedule(activeClassId, year, month) });
     },

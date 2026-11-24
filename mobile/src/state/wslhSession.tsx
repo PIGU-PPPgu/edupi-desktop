@@ -1,4 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
+import * as Device from 'expo-device';
+import * as Notifications from 'expo-notifications';
 import React, {
   createContext,
   useCallback,
@@ -8,6 +10,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { Platform } from 'react-native';
 
 import {
   clearWslhCredentials,
@@ -22,6 +25,7 @@ import {
 } from '@/api/wslh';
 
 const REFRESH_THRESHOLD_MS = 48 * 60 * 60 * 1000;
+const APNS_HEX_TOKEN_RE = /^(?:[a-f0-9]{2}){32,100}$/i;
 
 interface WslhSessionContextValue {
   linked: boolean;
@@ -49,14 +53,31 @@ const WslhSessionContext = createContext<WslhSessionContextValue | null>(null);
 export function WslhSessionProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const tokenRef = useRef<string | null>(null);
+  const registeredPushTokenRef = useRef<string | null>(null);
   const [linked, setLinked] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [profile, setProfile] = useState<WslhSessionProfile | null>(null);
   const [authContext, setAuthContext] = useState<WslhAuthContext | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const syncPushToken = useCallback(async (classId: string, sessionToken: string) => {
+    if (Platform.OS !== 'ios' || !Device.isDevice || !classId) return;
+    try {
+      const perm = await Notifications.getPermissionsAsync();
+      if (perm.status !== 'granted') return;
+      const devicePush = await Notifications.getDevicePushTokenAsync();
+      const rawToken = typeof devicePush?.data === 'string' ? devicePush.data.trim() : '';
+      if (!APNS_HEX_TOKEN_RE.test(rawToken)) return;
+      await wslhApi.push.register(rawToken, classId, sessionToken);
+      registeredPushTokenRef.current = rawToken;
+    } catch {
+      // Best-effort APNs pre-wiring; never block session hydration
+    }
+  }, []);
+
   const clearLocal = useCallback(async () => {
     tokenRef.current = null;
+    registeredPushTokenRef.current = null;
     setLinked(false);
     setProfile(null);
     setAuthContext(null);
@@ -65,25 +86,31 @@ export function WslhSessionProvider({ children }: { children: React.ReactNode })
     queryClient.removeQueries({ queryKey: ['wslh'] });
   }, [queryClient]);
 
-  const hydrateAuthContext = useCallback(async (token: string) => {
-    try {
-      const ctx = await wslhApi.getAuthContext(token);
-      setAuthContext(ctx);
-      if (ctx) {
-        const nextProfile: WslhSessionProfile = {
-          teacherName: ctx.teacherName || '班主任',
-          className: ctx.className || '',
-          classId: ctx.classId || '',
-          classIds: Array.isArray(ctx.classIds) ? ctx.classIds : [],
-          role: ctx.role || 'head_teacher',
-        };
-        setProfile(nextProfile);
+  const hydrateAuthContext = useCallback(
+    async (token: string) => {
+      try {
+        const ctx = await wslhApi.getAuthContext(token);
+        setAuthContext(ctx);
+        if (ctx) {
+          const nextProfile: WslhSessionProfile = {
+            teacherName: ctx.teacherName || '班主任',
+            className: ctx.className || '',
+            classId: ctx.classId || '',
+            classIds: Array.isArray(ctx.classIds) ? ctx.classIds : [],
+            role: ctx.role || 'head_teacher',
+          };
+          setProfile(nextProfile);
+          if (ctx.classId) {
+            void syncPushToken(ctx.classId, token);
+          }
+        }
+        setError(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '班务上下文加载失败');
       }
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '班务上下文加载失败');
-    }
-  }, []);
+    },
+    [syncPushToken],
+  );
 
   useEffect(() => {
     configureWslhAuthBridge({
@@ -209,7 +236,9 @@ export function WslhSessionProvider({ children }: { children: React.ReactNode })
 
   const disconnect = useCallback(async () => {
     const token = tokenRef.current;
+    const pushToken = registeredPushTokenRef.current;
     if (token) {
+      await wslhApi.push.unregister(pushToken || undefined, token).catch(() => {});
       await wslhApi.logout(token).catch(() => {});
     }
     await clearLocal();

@@ -74,7 +74,7 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
     const map: Record<string, WslhAttendanceStatus> = {};
     const list = Array.isArray(attendanceQuery.data) ? attendanceQuery.data : [];
     for (const row of list) {
-      const sid = row.studentId || (row as unknown as { _id?: string })._id;
+      const sid = row.studentId || row._id;
       if (sid && row.status) map[sid] = row.status;
     }
     return map;
@@ -84,10 +84,15 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
     const map: Record<string, string> = {};
     const list = Array.isArray(attendanceQuery.data) ? attendanceQuery.data : [];
     for (const row of list) {
-      const sid = row.studentId || (row as unknown as { _id?: string })._id;
+      const sid = row.studentId || row._id;
       if (sid && row.remark) map[sid] = row.remark;
     }
     return map;
+  }, [attendanceQuery.data]);
+
+  const hasSubmitted = useMemo(() => {
+    const list = Array.isArray(attendanceQuery.data) ? attendanceQuery.data : [];
+    return list.some((row) => row.submitted === true);
   }, [attendanceQuery.data]);
 
   const effectiveStatus = useMemo(() => {
@@ -227,6 +232,13 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
             <Text style={[typography.caption1, { color: colors.textDim, marginLeft: 4 }]}>
               {date}
             </Text>
+            {!attendanceQuery.isLoading ? (
+              <Pill
+                label={hasSubmitted ? '已打卡同步' : '待提交打卡'}
+                tone={hasSubmitted ? 'neutral' : 'accent'}
+                dot={!hasSubmitted}
+              />
+            ) : null}
           </View>
           <View style={{ width: 124 }}>
             <SegmentedControl<'am' | 'pm'>

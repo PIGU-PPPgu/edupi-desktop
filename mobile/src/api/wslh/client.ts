@@ -71,6 +71,33 @@ export function makeWslhRequestToken(prefix = 'edupi'): string {
   return `${prefix}_${rand}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
 }
 
+export function stripBase64(input: string): string {
+  return String(input || '')
+    .replace(/^data:[^,]+,/u, '')
+    .replace(/\s+/gu, '');
+}
+
+function normalizeImageUploadFile(
+  file: { name: string; type: string; dataBase64: string },
+  fallbackPrefix: string,
+  idx: number,
+): { name: string; type: string; dataBase64: string } {
+  const rawType = String(file.type || '').trim().toLowerCase();
+  const isPng = rawType === 'image/png' || /\.png$/iu.test(file.name || '');
+  const isWebp = rawType === 'image/webp' || /\.webp$/iu.test(file.name || '');
+  const mime = isPng ? 'image/png' : isWebp ? 'image/webp' : 'image/jpeg';
+  const ext = isPng ? 'png' : isWebp ? 'webp' : 'jpg';
+  const baseName = String(file.name || `${fallbackPrefix}_${Date.now()}_${idx}`)
+    .replace(/\.[^.]+$/u, '')
+    .replace(/[^A-Za-z0-9_\u4e00-\u9fa5-]/gu, '_')
+    .slice(0, 48) || `${fallbackPrefix}_${idx}`;
+  return {
+    name: `${baseName}.${ext}`,
+    type: mime,
+    dataBase64: stripBase64(file.dataBase64),
+  };
+}
+
 interface RawEnvelope<T = unknown> {
   ok?: boolean;
   code?: string;
@@ -450,9 +477,10 @@ export const wslhApi = {
     uploadMomentsPhotos: async (
       files: { name: string; type: string; dataBase64: string }[],
     ): Promise<{ fileIDs: string[] }> => {
+      const normalized = files.map((f, idx) => normalizeImageUploadFile(f, 'moment', idx));
       const res = await wslhRequest<{ fileIDs: string[] }>('/api/desktop/upload-moments', {
         method: 'POST',
-        body: { files },
+        body: { files: normalized },
         timeoutMs: 45_000,
       });
       return res.data || { fileIDs: [] };
@@ -463,9 +491,15 @@ export const wslhApi = {
       targetId: string;
       files: { name: string; type: string; dataBase64: string }[];
     }): Promise<{ fileIDs: string[] }> => {
+      const normalized = params.files.map((f, idx) => normalizeImageUploadFile(f, 'evidence', idx));
       const res = await wslhRequest<{ fileIDs: string[] }>('/api/mobile/evidence/upload', {
         method: 'POST',
-        body: params,
+        body: {
+          kind: params.kind,
+          classId: params.classId,
+          targetId: params.targetId,
+          files: normalized,
+        },
         timeoutMs: 45_000,
       });
       return res.data || { fileIDs: [] };
@@ -485,42 +519,102 @@ export const wslhApi = {
   },
 
   recordings: {
-    list: async (): Promise<{
+    list: async (params?: {
+      search?: string;
+      category?: string;
+      studentId?: string;
+      cursor?: string;
+    }): Promise<{
       items: WslhRecordingItem[];
+      nextCursor?: string | null;
       capability?: WslhRecordingCapability;
     }> => {
+      // mobileRecordingStore.js strictly validates top-level keys on /list
+      const body: Record<string, unknown> = {};
+      if (params?.search) body.search = params.search;
+      if (params?.category) body.category = params.category;
+      if (params?.studentId) body.studentId = params.studentId;
+      if (params?.cursor) body.cursor = params.cursor;
       const res = await wslhRequest<{
-        items: WslhRecordingItem[];
+        items?: WslhRecordingItem[];
+        nextCursor?: string | null;
+        canParse?: boolean;
+        serviceAvailable?: boolean;
+        parseProvider?: { id: string; name?: string; label?: string; model?: string } | null;
+        membershipStatus?: string;
         capability?: WslhRecordingCapability;
-      }>('/api/mobile/recordings/list', { method: 'POST', body: {} });
-      return res.data || { items: [] };
+      }>('/api/mobile/recordings/list', { method: 'POST', body });
+      const raw = res.data || {};
+      const capability: WslhRecordingCapability = raw.capability ?? {
+        canParse: Boolean(raw.canParse),
+        serviceAvailable: Boolean(raw.serviceAvailable),
+        parseProvider: raw.parseProvider ?? null,
+        membershipStatus: String(raw.membershipStatus || ''),
+      };
+      return {
+        items: Array.isArray(raw.items) ? raw.items : [],
+        nextCursor: raw.nextCursor ?? null,
+        capability,
+      };
     },
     upload: async (params: {
+      requestId?: string;
       title: string;
       category?: string;
       tags?: string[];
       recordedAt: string;
       participants?: string[];
       studentIds?: string[];
-      durationMs: number;
       file: { name: string; type: string; dataBase64: string };
     }): Promise<{ item: WslhRecordingItem }> => {
+      // mobileRecordingStore.js enforces strict key allowlist:
+      // ['requestId','title','category','tags','recordedAt','participants','studentIds','file']
+      // Never include durationMs — server parses m4a/mp3/wav container headers directly.
+      const cleanTags = Array.from(
+        new Set((params.tags || []).map((t) => t.trim()).filter(Boolean)),
+      ).slice(0, 8);
+      const cleanParticipants = Array.from(
+        new Set((params.participants || []).map((p) => p.trim()).filter(Boolean)),
+      ).slice(0, 20);
+      const cleanStudentIds = Array.from(
+        new Set((params.studentIds || []).map((s) => s.trim()).filter(Boolean)),
+      ).slice(0, 20);
       const res = await wslhRequest<{ item: WslhRecordingItem }>(
         '/api/mobile/recordings/upload',
         {
           method: 'POST',
-          body: params,
+          body: {
+            requestId: params.requestId || makeWslhRequestToken('rec'),
+            title: params.title.trim().slice(0, 60),
+            category: (params.category || '').trim().slice(0, 24),
+            tags: cleanTags,
+            recordedAt: params.recordedAt,
+            participants: cleanParticipants,
+            studentIds: cleanStudentIds,
+            file: {
+              name: params.file.name,
+              type: params.file.type,
+              dataBase64: stripBase64(params.file.dataBase64),
+            },
+          },
           timeoutMs: 60_000,
         },
       );
       return res.data as { item: WslhRecordingItem };
     },
-    parse: async (id: string, consentProvider: string) => {
+    parse: async (id: string, version: number, consentProvider: string) => {
       const res = await wslhRequest<{ item?: WslhRecordingItem }>(
         '/api/mobile/recordings/parse',
-        { method: 'POST', body: { id, consentProvider }, timeoutMs: 45_000 },
+        { method: 'POST', body: { id, version, consentProvider }, timeoutMs: 45_000 },
       );
       return res.data;
+    },
+    status: async (id: string): Promise<{ item?: WslhRecordingItem }> => {
+      const res = await wslhRequest<{ item?: WslhRecordingItem }>(
+        '/api/mobile/recordings/status',
+        { method: 'POST', body: { id } },
+      );
+      return res.data || {};
     },
     delete: async (id: string, version: number) => {
       const res = await wslhRequest<{ deleted?: boolean }>('/api/mobile/recordings/delete', {
@@ -535,6 +629,34 @@ export const wslhApi = {
         body: { id },
       });
       return res.data || { url: '' };
+    },
+  },
+
+  push: {
+    register: async (
+      token: string,
+      classId?: string,
+      tokenOverride?: string | null,
+    ): Promise<{ registered?: boolean }> => {
+      const res = await wslhRequest<{ registered?: boolean }>('/api/mobile/push/register', {
+        method: 'POST',
+        body: { token, ...(classId ? { classId } : {}) },
+        tokenOverride,
+      });
+      return res.data || {};
+    },
+    unregister: async (token?: string, tokenOverride?: string | null): Promise<void> => {
+      await wslhRequest('/api/mobile/push/unregister', {
+        method: 'POST',
+        body: token ? { token } : {},
+        tokenOverride,
+      });
+    },
+    preference: async (): Promise<Record<string, unknown>> => {
+      const res = await wslhRequest<Record<string, unknown>>('/api/mobile/push/preference', {
+        method: 'GET',
+      });
+      return res.data || {};
     },
   },
 
@@ -699,7 +821,16 @@ export const wslhApi = {
     }): Promise<WslhNoticeTemplate> => {
       const res = await wslhRequest<{ item?: WslhNoticeTemplate } | WslhNoticeTemplate>(
         '/api/mobile/notices/save',
-        { method: 'POST', body: params },
+        {
+          method: 'POST',
+          body: {
+            ...(params.id ? { id: params.id } : {}),
+            ...(typeof params.version === 'number' ? { version: params.version } : {}),
+            title: params.title.trim().slice(0, 60),
+            content: params.content,
+            category: (params.category || '').trim().slice(0, 24),
+          },
+        },
       );
       const d = res.data as { item?: WslhNoticeTemplate } & WslhNoticeTemplate;
       return d?.item ?? d;

@@ -109,16 +109,19 @@ export interface WslhStudent {
 }
 
 export interface WslhAttendanceEntry {
-  studentId: string;
+  _id?: string;
+  studentId?: string;
   name?: string;
   no?: number;
   status: WslhAttendanceStatus;
   remark?: string;
+  submitted?: boolean;
+  attendanceRecordId?: string;
 }
 
 export interface WslhBehaviorRule {
-  ruleKey: string;
-  key?: string;
+  key: string;
+  ruleKey?: string;
   label: string;
   category?: string;
   direction: WslhBehaviorDirection;
@@ -126,13 +129,21 @@ export interface WslhBehaviorRule {
   isBuiltin?: boolean;
 }
 
+export interface WslhBehaviorStudentSnapshot {
+  studentId: string;
+  name: string;
+  no?: number | null;
+}
+
 export interface WslhBehaviorRecord {
   _id: string;
   id?: string;
+  recordId?: string;
   studentId?: string;
   studentIds?: string[];
   studentName?: string;
   studentNames?: string[];
+  studentSnapshots?: WslhBehaviorStudentSnapshot[];
   behaviorKey: string;
   behaviorLabel: string;
   points: number;
@@ -143,24 +154,28 @@ export interface WslhBehaviorRecord {
   version?: number;
 }
 
+export interface WslhBehaviorStudentStat {
+  studentId: string;
+  studentName: string;
+  studentNo?: number | null;
+  points: number;
+  positivePoints?: number;
+  negativePoints?: number;
+  recordCount?: number;
+  count?: number;
+}
+
 export interface WslhBehaviorSummary {
+  totalPoints?: number;
+  positivePoints?: number;
+  negativePoints?: number;
+  recordCount?: number;
   totalRecords?: number;
   totalPositive?: number;
   totalNegative?: number;
-  studentTotals?: {
-    studentId: string;
-    studentName: string;
-    points: number;
-    positivePoints?: number;
-    negativePoints?: number;
-    count?: number;
-  }[];
-  students?: {
-    studentId: string;
-    studentName: string;
-    points: number;
-    count?: number;
-  }[];
+  studentStats?: WslhBehaviorStudentStat[];
+  studentTotals?: WslhBehaviorStudentStat[];
+  students?: WslhBehaviorStudentStat[];
 }
 
 export interface WslhMoment {
@@ -202,7 +217,7 @@ export interface WslhRecordingItem {
 export interface WslhRecordingCapability {
   canParse: boolean;
   serviceAvailable: boolean;
-  parseProvider: { id: string; label?: string } | null;
+  parseProvider: { id: string; name?: string; label?: string; model?: string } | null;
   membershipStatus: string;
 }
 
@@ -338,16 +353,62 @@ export interface WslhNoticeTemplate {
 export interface WslhScheduleItem {
   id: string;
   _id?: string;
+  month?: number;
+  type?: string;
   title: string;
   date: string;
   endDate?: string;
+  location?: string;
+  description?: string;
+  done?: boolean;
   category?: string;
   notes?: string;
   desc?: string;
 }
 
+export interface WslhStudentProfileSummary {
+  riskCount?: number;
+  activeRisks?: number;
+  followupCount?: number;
+  openFollowups?: number;
+  careCount?: number;
+  openCareCount?: number;
+  taskTotal?: number;
+  taskPending?: number;
+  attendanceIssues?: number;
+  momentCount?: number;
+  behaviorPoints?: number;
+  behaviorRecordCount?: number;
+  positiveBehaviorCount?: number;
+  negativeBehaviorCount?: number;
+}
+
+export interface WslhPeAttendanceSummary {
+  totalSessions?: number;
+  validCount?: number;
+  rate?: number;
+  present?: number;
+  menstrual?: number;
+  leave?: number;
+  absent?: number;
+}
+
 export interface WslhStudentProfileBundle {
   student?: WslhStudent;
+  organizationArchive?: unknown;
+  // Exact flat fields returned by Headteacher-helper apiCore students.profile
+  summary?: WslhStudentProfileSummary;
+  behaviorRecords?: WslhBehaviorRecord[];
+  attendanceRecords?: { date: string; slot?: string; status: string; remark?: string }[];
+  peAttendanceRecords?: { date: string; slot?: string; status: string; remark?: string }[];
+  peAttendanceSummary?: WslhPeAttendanceSummary;
+  taskRecords?: { taskId: string; studentId: string; status: string }[];
+  careRecords?: unknown[];
+  risks?: WslhRiskItem[];
+  followups?: WslhFollowUp[];
+  moments?: WslhMoment[];
+  praises?: { _id?: string; fact: string; category?: string; occurredAt?: string }[];
+  // Optional nested compatibility fields (if future aggregator returns them)
   attendance?: {
     total?: number;
     present?: number;
@@ -368,10 +429,6 @@ export interface WslhStudentProfileBundle {
     missing?: number;
     records?: { title: string; subject?: string; date?: string; status: string }[];
   };
-  risks?: WslhRiskItem[];
-  followups?: WslhFollowUp[];
-  moments?: WslhMoment[];
-  praises?: { _id?: string; fact: string; category?: string; occurredAt?: string }[];
 }
 
 export interface WslhSecondaryFeature {

@@ -5,6 +5,11 @@
 // - Read-only tools query CloudBase gateway directly using native channel `X-Wslh-Client: edupi-ios`.
 // - Sensitive write tools NEVER mutate CloudBase server-side; they validate entities read-only
 //   and return a structured `edupi-action` proposal card for explicit human confirmation on iOS.
+//
+// Wire contract verified against Headteacher-helper/cloud/desktopWeb/app.js:
+// - POST /api/cloud-function body: { name: "apiCore" | "authContext", data: { action, ...flatParams } }
+// - Response envelope: { ok: true, data: T } (or { ok: false, code, message })
+// - POST /api/mobile/recordings/list body: {} -> { ok: true, data: { items, ... } }
 
 const WSLH_GATEWAY_BASE = "https://intellhelper.intelliclass.online";
 const WSLH_CLIENT_ID = "edupi-ios";
@@ -117,71 +122,76 @@ interface WslhStudentBrief {
   tags?: string[];
 }
 
-async function callWslhGateway(
+interface GatewayEnvelope<T = unknown> {
+  ok?: boolean;
+  code?: string;
+  message?: string;
+  error?: string;
+  data?: T;
+}
+
+async function callWslhGateway<T = unknown>(
   token: string,
   path: string,
   opts: { method?: "GET" | "POST"; body?: Record<string, unknown> } = {},
-): Promise<unknown> {
+): Promise<T> {
+  const method = opts.method || (opts.body !== undefined ? "POST" : "GET");
   const res = await fetch(`${WSLH_GATEWAY_BASE}${path}`, {
-    method: opts.method || (opts.body ? "POST" : "GET"),
+    method,
     headers: {
       Accept: "application/json",
       "X-Wslh-Client": WSLH_CLIENT_ID,
       Authorization: `Bearer ${token}`,
-      ...(opts.body ? { "Content-Type": "application/json" } : {}),
+      ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
     },
-    ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
+    ...(method === "POST" ? { body: JSON.stringify(opts.body ?? {}) } : {}),
     signal: AbortSignal.timeout(18_000),
   });
   const text = await res.text();
-  let parsed: Record<string, unknown> | null = null;
+  let parsed: GatewayEnvelope<T> | null = null;
   try {
-    parsed = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+    parsed = text ? (JSON.parse(text) as GatewayEnvelope<T>) : null;
   } catch {
     parsed = null;
   }
-  if (!res.ok) {
+  if (!res.ok || parsed?.ok === false) {
     const errMsg =
-      (typeof parsed?.error === "string" && parsed.error) ||
       (typeof parsed?.message === "string" && parsed.message) ||
-      `万事留痕网关请求失败 (HTTP ${res.status})`;
-    throw new Error(errMsg);
+      (typeof parsed?.error === "string" && parsed.error) ||
+      (res.status === 401
+        ? "万事留痕登录会话已过期，请在「积累 → 万事留痕班务引擎」重新连接"
+        : `万事留痕网关请求失败 (HTTP ${res.status})`);
+    const err = new Error(errMsg) as Error & { code?: string; status?: number };
+    err.code = parsed?.code || `HTTP_${res.status}`;
+    err.status = res.status;
+    throw err;
   }
-  return parsed ?? {};
+  return (parsed?.data ?? {}) as T;
 }
 
-async function callApiCore<T = Record<string, unknown>>(
+async function callApiCore<T = unknown>(
   token: string,
   action: string,
   params: Record<string, unknown> = {},
 ): Promise<T> {
-  const raw = (await callWslhGateway(token, "/api/cloud-function", {
+  // Headteacher-helper/cloud/desktopWeb/app.js expects flat { ...params, action } inside body.data
+  return callWslhGateway<T>(token, "/api/cloud-function", {
     method: "POST",
     body: {
       name: "apiCore",
-      data: { action, params },
+      data: { ...params, action },
     },
-  })) as { ok?: boolean; result?: { code?: number; data?: T; msg?: string; message?: string }; error?: string };
-
-  const result = raw?.result;
-  if (!result || typeof result !== "object") {
-    throw new Error(raw?.error || "万事留痕服务未返回有效数据");
-  }
-  if (typeof result.code === "number" && result.code !== 0) {
-    throw new Error(result.msg || result.message || `班务请求失败 (${result.code})`);
-  }
-  return (result.data ?? {}) as T;
+  });
 }
 
 async function resolveWslhContext(token: string): Promise<WslhContextSummary> {
-  const raw = (await callWslhGateway(token, "/api/cloud-function", {
+  const ctx = await callWslhGateway<Record<string, unknown>>(token, "/api/cloud-function", {
     method: "POST",
     body: { name: "authContext", data: {} },
-  })) as { result?: { data?: Record<string, unknown> } & Record<string, unknown> };
-  const ctx = (raw?.result?.data || raw?.result || {}) as Record<string, unknown>;
-  const classId = String(ctx.classId || "").trim();
-  const className = String(ctx.className || "").trim() || "当前班级";
-  const teacherName = String(ctx.teacherName || "").trim() || "班主任";
+  });
+  const classId = String(ctx?.classId || "").trim();
+  const className = String(ctx?.className || "").trim() || "当前班级";
+  const teacherName = String(ctx?.teacherName || "").trim() || "班主任";
   if (!classId) {
     throw new Error("万事留痕账号当前未选定活动班级，请先在手机端万事留痕设置中选择班级");
   }
@@ -189,12 +199,12 @@ async function resolveWslhContext(token: string): Promise<WslhContextSummary> {
 }
 
 async function listWslhStudents(token: string, classId: string): Promise<WslhStudentBrief[]> {
-  const res = await callApiCore<{ list?: Array<Record<string, unknown>>; students?: Array<Record<string, unknown>> }>(
+  const res = await callApiCore<Array<Record<string, unknown>> | { list?: Array<Record<string, unknown>>; students?: Array<Record<string, unknown>> }>(
     token,
     "students.list",
     { classId },
   );
-  const rawList = Array.isArray(res) ? res : (res.list || res.students || []);
+  const rawList = Array.isArray(res) ? res : (res?.list || res?.students || []);
   return rawList.map((s) => ({
     id: String(s._id || s.id || ""),
     name: String(s.name || "").trim(),
@@ -232,6 +242,22 @@ function matchStudentsByNames(all: WslhStudentBrief[], names: string[]): {
 
 function todayBeijingIso(): string {
   return new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+}
+
+function inferBehaviorKey(label: string, points: number): string {
+  const l = label.trim();
+  if (/发言|参与|提问/.test(l)) return "class_participation";
+  if (/进步|成绩|提升/.test(l)) return "learning_progress";
+  if (/作业.*完成|作业.*优秀|按时/.test(l)) return "homework_complete";
+  if (/作业.*未|缺交|忘交/.test(l)) return "homework_missing";
+  if (/帮助|互助|同学/.test(l)) return "peer_help";
+  if (/值日|扫地/.test(l)) return "duty";
+  if (/纪律|讲话|走神/.test(l)) return "class_discipline";
+  if (/迟到|早退/.test(l)) return "late_leave";
+  if (/缺勤|旷课/.test(l)) return "absence";
+  if (/手机/.test(l)) return "phone_violation";
+  if (/文明|礼仪/.test(l)) return "civility";
+  return points > 0 ? "other" : "class_discipline";
 }
 
 function wrapProposal(proposal: {
@@ -300,7 +326,7 @@ export function buildWslhOpenAiTools(): Array<Record<string, unknown>> {
       type: "function",
       function: {
         name: "wslh_student_dossier",
-        description: "【万事留痕只读】按学生姓名查询该生在万事留痕的综合班务档案（行为总分、考勤异常、作业缺交、风险台账、随手留痕与表扬）。",
+        description: "【万事留痕只读】按学生姓名查询该生在万事留痕的综合班务档案（行为总分、考勤异常、待办任务、风险台账、随手留痕）。",
         parameters: {
           type: "object",
           properties: {
@@ -347,8 +373,8 @@ export function buildWslhOpenAiTools(): Array<Record<string, unknown>> {
               items: { type: "string" },
               description: "涉及的学生姓名列表",
             },
-            behavior_label: { type: "string", description: "行为项名称，如：课堂积极发言 / 作业未交" },
-            points: { type: "number", description: "正数加分，负数扣分，如 2 或 -1" },
+            behavior_label: { type: "string", description: "行为项名称，如：课堂积极参与 / 作业未完成" },
+            points: { type: "number", description: "正数加分，负数扣分（-20 到 20 且非 0），如 2 或 -1" },
             fact: { type: "string", description: "客观事实说明" },
             occurred_at: { type: "string", description: "可选 YYYY-MM-DD，默认今天" },
           },
@@ -449,15 +475,32 @@ export async function executeWslhHarnessTool(params: {
     const ctx = await resolveWslhContext(token);
 
     if (params.name === "wslh_class_brief") {
-      const [dashboard, students, risks] = await Promise.all([
+      // Opportunistically try the P1 single-call aggregator if deployed; fall back seamlessly to parallel calls
+      try {
+        const brief = await callApiCore<Record<string, unknown>>(token, "edupi.context.brief", {
+          classId: ctx.classId,
+        });
+        if (brief && typeof brief === "object" && Object.keys(brief).length > 0) {
+          return JSON.stringify({
+            ok: true,
+            source: "edupi.context.brief",
+            classId: ctx.classId,
+            className: ctx.className,
+            teacherName: ctx.teacherName,
+            brief,
+          });
+        }
+      } catch {
+        // Not yet deployed — fall through cleanly to standard apiCore actions
+      }
+
+      const [dashboard, students, riskStats] = await Promise.all([
         callApiCore<Record<string, unknown>>(token, "dashboard.get", { classId: ctx.classId }),
         listWslhStudents(token, ctx.classId),
-        callApiCore<{ list?: Array<Record<string, unknown>> }>(token, "risk.list", {
+        callApiCore<Record<string, unknown>>(token, "risk.stats", {
           classId: ctx.classId,
-        }).catch(() => ({ list: [] })),
+        }).catch(() => ({ urgent: 0, important: 0, observation: 0 })),
       ]);
-      const riskList = Array.isArray(risks) ? risks : (risks.list || []);
-      const openRisks = riskList.filter((r) => r.status !== "closed");
       return JSON.stringify({
         ok: true,
         classId: ctx.classId,
@@ -465,7 +508,7 @@ export async function executeWslhHarnessTool(params: {
         teacherName: ctx.teacherName,
         studentCount: students.length,
         dashboard,
-        activeRiskCount: openRisks.length,
+        riskStats,
       });
     }
 
@@ -475,12 +518,27 @@ export async function executeWslhHarnessTool(params: {
         : todayBeijingIso();
       const bjHour = (new Date().getUTCHours() + 8) % 24;
       const slot = args.slot === "am" || args.slot === "pm" ? args.slot : bjHour < 12 ? "am" : "pm";
-      const data = await callApiCore<Record<string, unknown>>(token, "attendance.get", {
+      const rows = await callApiCore<Array<Record<string, unknown>>>(token, "attendance.get", {
         classId: ctx.classId,
         date,
         slot,
       });
-      return JSON.stringify({ ok: true, className: ctx.className, date, slot, attendance: data });
+      const list = Array.isArray(rows) ? rows : [];
+      const submitted = list.some((r) => r.submitted === true);
+      const abnormal = list
+        .filter((r) => r.status && r.status !== "present")
+        .map((r) => ({ name: r.name, no: r.no, status: r.status, remark: r.remark || "" }));
+      return JSON.stringify({
+        ok: true,
+        className: ctx.className,
+        date,
+        slot,
+        submitted,
+        totalStudents: list.length,
+        presentCount: list.length - abnormal.length,
+        abnormalCount: abnormal.length,
+        abnormalStudents: abnormal,
+      });
     }
 
     if (params.name === "wslh_behavior_summary") {
@@ -494,17 +552,28 @@ export async function executeWslhHarnessTool(params: {
       }
       const [summary, list] = await Promise.all([
         callApiCore<Record<string, unknown>>(token, "behavior.summary", { classId: ctx.classId }),
-        callApiCore<Record<string, unknown>>(token, "behavior.list", {
+        callApiCore<Array<Record<string, unknown>>>(token, "behavior.list", {
           classId: ctx.classId,
           ...(studentId ? { studentId } : {}),
           limit,
         }),
       ]);
+      const recentRecords = (Array.isArray(list) ? list : []).slice(0, limit).map((r) => ({
+        id: r.recordId || r._id,
+        students: Array.isArray(r.studentSnapshots)
+          ? (r.studentSnapshots as Array<{ name?: string }>).map((s) => s.name).filter(Boolean)
+          : [],
+        behaviorLabel: r.behaviorLabel,
+        points: r.points,
+        fact: r.fact,
+        occurredAt: r.occurredAt,
+        status: r.status,
+      }));
       return JSON.stringify({
         ok: true,
         className: ctx.className,
         summary,
-        recentRecords: Array.isArray(list) ? list.slice(0, limit) : ((list.list || list.records || []) as unknown[]).slice(0, limit),
+        recentRecords,
       });
     }
 
@@ -528,52 +597,105 @@ export async function executeWslhHarnessTool(params: {
         ok: true,
         className: ctx.className,
         student: target,
-        dossier: profile,
+        summary: profile?.summary ?? null,
+        recentBehavior: Array.isArray(profile?.behaviorRecords) ? (profile.behaviorRecords as unknown[]).slice(0, 10) : [],
+        recentAttendanceIssues: Array.isArray(profile?.attendanceRecords) ? (profile.attendanceRecords as unknown[]).slice(0, 10) : [],
+        risks: Array.isArray(profile?.risks) ? (profile.risks as unknown[]).slice(0, 8) : [],
+        followups: Array.isArray(profile?.followups) ? (profile.followups as unknown[]).slice(0, 8) : [],
+        moments: Array.isArray(profile?.moments) ? (profile.moments as unknown[]).slice(0, 8) : [],
       });
     }
 
     if (params.name === "wslh_homework_and_tasks") {
       const [homeworks, tasks] = await Promise.all([
-        callApiCore<Record<string, unknown>>(token, "homework.list", { classId: ctx.classId }),
-        callApiCore<Record<string, unknown>>(token, "task.list", { classId: ctx.classId, filter: "all" }),
+        callApiCore<Array<Record<string, unknown>>>(token, "homework.list", { classId: ctx.classId, limit: 15 }),
+        callApiCore<Array<Record<string, unknown>>>(token, "task.list", { classId: ctx.classId, filter: "all" }),
       ]);
-      const hwArr = Array.isArray(homeworks) ? homeworks : ((homeworks.list || homeworks.records || []) as unknown[]);
-      const taskArr = Array.isArray(tasks) ? tasks : ((tasks.list || tasks.tasks || []) as unknown[]);
+      const hwArr = Array.isArray(homeworks) ? homeworks : [];
+      const taskArr = Array.isArray(tasks) ? tasks : [];
       return JSON.stringify({
         ok: true,
         className: ctx.className,
-        homeworks: hwArr.slice(0, 12),
-        classTasks: taskArr.slice(0, 12),
+        homeworks: hwArr.slice(0, 12).map((h) => ({
+          id: h._id,
+          title: h.title,
+          subject: h.subject,
+          date: h.date,
+          summary: h.summary,
+          totalCount: h.totalCount,
+        })),
+        classTasks: taskArr.slice(0, 12).map((t) => ({
+          id: t._id,
+          type: t.type,
+          title: t.title,
+          completedCount: t.completedCount,
+          totalCount: t.totalCount,
+          status: t.status,
+        })),
       });
     }
 
     if (params.name === "wslh_risks_and_followups") {
       const [risks, followups] = await Promise.all([
-        callApiCore<Record<string, unknown>>(token, "risk.list", { classId: ctx.classId }),
-        callApiCore<Record<string, unknown>>(token, "followup.list", { classId: ctx.classId, status: "open" }),
+        callApiCore<Array<Record<string, unknown>>>(token, "risk.list", { classId: ctx.classId }),
+        callApiCore<Array<Record<string, unknown>>>(token, "followup.list", { classId: ctx.classId, status: "open" }),
       ]);
-      const riskArr = Array.isArray(risks) ? risks : ((risks.list || []) as unknown[]);
-      const fuArr = Array.isArray(followups) ? followups : ((followups.list || []) as unknown[]);
+      const riskArr = Array.isArray(risks) ? risks : [];
+      const fuArr = Array.isArray(followups) ? followups : [];
       return JSON.stringify({
         ok: true,
         className: ctx.className,
-        risks: riskArr.slice(0, 15),
-        openFollowups: fuArr.slice(0, 15),
+        risks: riskArr.slice(0, 15).map((r) => ({
+          id: r.id || r._id,
+          studentName: r.studentName,
+          level: r.level,
+          status: r.status,
+          title: r.title,
+          reason: r.reason,
+          lastAction: r.lastAction,
+          lastUpdate: r.lastUpdate,
+        })),
+        openFollowups: fuArr.slice(0, 15).map((f) => ({
+          id: f._id || f.id,
+          studentName: f.studentName,
+          reason: f.reason,
+          priority: f.priority,
+          stage: f.stage,
+          status: f.status,
+        })),
       });
     }
 
     if (params.name === "wslh_notes_and_recordings") {
-      const [moments, recordings] = await Promise.all([
-        callApiCore<Record<string, unknown>>(token, "moments.list", { classId: ctx.classId }),
-        callWslhGateway(token, "/api/mobile/recordings", { method: "GET" }).catch(() => ({ items: [] })),
+      const [moments, recRes] = await Promise.all([
+        callApiCore<Array<Record<string, unknown>>>(token, "moments.list", { classId: ctx.classId }),
+        callWslhGateway<{ items?: Array<Record<string, unknown>> }>(
+          token,
+          "/api/mobile/recordings/list",
+          { method: "POST", body: {} },
+        ).catch(() => ({ items: [] })),
       ]);
-      const momArr = Array.isArray(moments) ? moments : ((moments.list || []) as unknown[]);
-      const recObj = recordings as { items?: unknown[] };
+      const momArr = Array.isArray(moments) ? moments : [];
+      const recItems = Array.isArray(recRes?.items) ? recRes.items : [];
       return JSON.stringify({
         ok: true,
         className: ctx.className,
-        moments: momArr.slice(0, 12),
-        recordings: Array.isArray(recObj?.items) ? recObj.items.slice(0, 8) : [],
+        moments: momArr.slice(0, 12).map((m) => ({
+          id: m._id || m.id,
+          tag: m.tag,
+          studentName: m.studentName,
+          content: m.content,
+          time: m.time || m.createdAt,
+        })),
+        recordings: recItems.slice(0, 8).map((r) => ({
+          id: r.id,
+          title: r.title,
+          category: r.category,
+          recordedAt: r.recordedAt,
+          durationMs: r.durationMs,
+          students: r.students,
+          parse: r.parse,
+        })),
       });
     }
 
@@ -583,16 +705,17 @@ export async function executeWslhHarnessTool(params: {
       const rawNames = Array.isArray(args.student_names)
         ? args.student_names.map((n) => String(n).trim()).filter(Boolean)
         : [];
-      const behaviorLabel = String(args.behavior_label || "").trim();
-      const points = Number(args.points);
-      const fact = typeof args.fact === "string" ? args.fact.trim() : "";
+      const behaviorLabel = String(args.behavior_label || "").trim().slice(0, 40);
+      const rawPoints = Math.round(Number(args.points));
+      const points = Number.isFinite(rawPoints) ? Math.max(-20, Math.min(20, rawPoints)) : 0;
+      const fact = typeof args.fact === "string" ? args.fact.trim().slice(0, 500) : "";
       const occurredAt =
         typeof args.occurred_at === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(args.occurred_at.trim())
           ? args.occurred_at.trim()
           : todayBeijingIso();
 
-      if (rawNames.length === 0 || !behaviorLabel || !Number.isFinite(points) || points === 0) {
-        return JSON.stringify({ ok: false, error: "需要学生姓名列表、行为项与非零分值" });
+      if (rawNames.length === 0 || !behaviorLabel || points === 0) {
+        return JSON.stringify({ ok: false, error: "需要学生姓名列表、行为项与非零分值（-20 到 20）" });
       }
       const all = await listWslhStudents(token, ctx.classId);
       const { matched, unmatched, ambiguous } = matchStudentsByNames(all, rawNames);
@@ -612,7 +735,7 @@ export async function executeWslhHarnessTool(params: {
         payload: {
           studentIds: matched.map((m) => m.id),
           studentNames: matched.map((m) => m.name),
-          behaviorKey: points > 0 ? "ai_positive" : "ai_negative",
+          behaviorKey: inferBehaviorKey(behaviorLabel, points),
           behaviorLabel,
           points,
           fact,
@@ -680,10 +803,10 @@ export async function executeWslhHarnessTool(params: {
       const studentName = typeof args.student_name === "string" ? args.student_name.trim() : "";
       if (!content) return JSON.stringify({ ok: false, error: "处置内容不能为空" });
 
-      const riskRes = await callApiCore<{ list?: Array<Record<string, unknown>> }>(token, "risk.list", {
+      const riskRes = await callApiCore<Array<Record<string, unknown>>>(token, "risk.list", {
         classId: ctx.classId,
       });
-      const riskArr = Array.isArray(riskRes) ? riskRes : (riskRes.list || []);
+      const riskArr = Array.isArray(riskRes) ? riskRes : [];
       let targetRisk: Record<string, unknown> | undefined;
       if (riskId) {
         targetRisk = riskArr.find((r) => String(r.id || r._id) === riskId);

@@ -41,6 +41,20 @@ import { formatDateRange, formatPeriodLabel, formatWeekdayLabel, getTodayIso } f
 
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 7];
 
+const WSLH_SCHEDULE_TYPES = [
+  { value: 'todo', label: '待办' },
+  { value: 'meeting', label: '班会' },
+  { value: 'exam', label: '考试' },
+  { value: 'activity', label: '活动' },
+  { value: 'home_school', label: '家校' },
+] as const;
+
+function formatWslhScheduleType(raw?: string): string {
+  if (!raw) return '待办';
+  const hit = WSLH_SCHEDULE_TYPES.find((t) => t.value === raw);
+  return hit ? hit.label : raw;
+}
+
 function normalizeWeekdayNumber(day: string | number | null | undefined): number {
   if (typeof day === 'number') return day >= 1 && day <= 7 ? day : 1;
   const raw = String(day ?? '').trim().toLowerCase();
@@ -83,7 +97,7 @@ export default function ScheduleScreen() {
   const [wslhFormOpen, setWslhFormOpen] = useState(false);
   const [wslhTitle, setWslhTitle] = useState('');
   const [wslhDate, setWslhDate] = useState(getTodayIso());
-  const [wslhCategory, setWslhCategory] = useState('班务安排');
+  const [wslhType, setWslhType] = useState<string>('todo');
   const [wslhNotes, setWslhNotes] = useState('');
 
   const activeMode: 'timetable' | 'calendar' | 'wslh' =
@@ -143,7 +157,7 @@ export default function ScheduleScreen() {
     if (activeMode === 'wslh') {
       setWslhTitle('');
       setWslhDate(getTodayIso());
-      setWslhCategory('班务安排');
+      setWslhType('todo');
       setWslhNotes('');
       setWslhFormOpen(true);
       return;
@@ -286,17 +300,20 @@ export default function ScheduleScreen() {
   };
 
   const handleSaveWslhSchedule = async () => {
-    if (!wslhTitle.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(wslhDate.trim())) {
+    const trimmedDate = wslhDate.trim();
+    if (!wslhTitle.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
       triggerErrorHaptic();
       showToast('请填写事项标题与 YYYY-MM-DD 日期', 'warning');
       return;
     }
+    const parsedMonth = Number.parseInt(trimmedDate.slice(5, 7), 10) || wslhMonth;
     try {
       await addWslhScheduleMutation.mutateAsync({
         title: wslhTitle.trim(),
-        date: wslhDate.trim(),
-        category: wslhCategory.trim() || '班务安排',
-        notes: wslhNotes.trim() || undefined,
+        date: trimmedDate,
+        month: parsedMonth,
+        type: wslhType || 'todo',
+        description: wslhNotes.trim() || undefined,
       });
       triggerSuccessHaptic();
       showToast('已同步到万事留痕班务行事历', 'success');
@@ -493,14 +510,18 @@ export default function ScheduleScreen() {
                 <Row
                   key={ev.id || ev._id}
                   title={ev.title}
-                  subtitle={ev.notes || ev.desc || undefined}
+                  subtitle={ev.description || ev.notes || ev.desc || undefined}
                   subtitleLines={1}
                   leading={
                     <Text style={[typography.caption1, styles.leftCol, { color: colors.textMuted }]}>
                       {formatCompactMonthDay(ev.date)}
                     </Text>
                   }
-                  trailing={ev.category ? <Pill label={ev.category} tone="neutral" /> : null}
+                  trailing={
+                    ev.type || ev.category ? (
+                      <Pill label={formatWslhScheduleType(ev.type || ev.category)} tone="neutral" />
+                    ) : null
+                  }
                   chevron
                   onPress={() => setSelectedWslhEvent(ev)}
                 />
@@ -940,49 +961,61 @@ export default function ScheduleScreen() {
             />
           </View>
 
-          <View style={styles.twoCol}>
-            <View style={{ flex: 1, gap: spacing.xs }}>
-              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-                日期
-              </Text>
-              <TextInput
-                value={wslhDate}
-                onChangeText={setWslhDate}
-                placeholder="YYYY-MM-DD"
-                placeholderTextColor={colors.textDim}
-                keyboardType="numbers-and-punctuation"
-                style={[
-                  typography.body,
-                  styles.input,
-                  {
-                    color: colors.text,
-                    backgroundColor: colors.surfaceSoft,
-                    borderColor: colors.border,
-                    borderRadius: radii.md,
-                  },
-                ]}
-              />
-            </View>
-            <View style={{ flex: 1, gap: spacing.xs }}>
-              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-                分类
-              </Text>
-              <TextInput
-                value={wslhCategory}
-                onChangeText={setWslhCategory}
-                placeholder="班务安排 / 活动 / 家校"
-                placeholderTextColor={colors.textDim}
-                style={[
-                  typography.body,
-                  styles.input,
-                  {
-                    color: colors.text,
-                    backgroundColor: colors.surfaceSoft,
-                    borderColor: colors.border,
-                    borderRadius: radii.md,
-                  },
-                ]}
-              />
+          <View style={{ gap: spacing.xs }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+              日期
+            </Text>
+            <TextInput
+              value={wslhDate}
+              onChangeText={setWslhDate}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={colors.textDim}
+              keyboardType="numbers-and-punctuation"
+              style={[
+                typography.body,
+                styles.input,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}
+            />
+          </View>
+
+          <View style={{ gap: spacing.xs }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+              类型
+            </Text>
+            <View style={styles.weekdayRow}>
+              {WSLH_SCHEDULE_TYPES.map((opt) => {
+                const active = wslhType === opt.value;
+                return (
+                  <Pressable
+                    key={opt.value}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setWslhType(opt.value);
+                    }}
+                    style={[
+                      styles.dayChip,
+                      {
+                        borderRadius: radii.sm,
+                        backgroundColor: active ? colors.text : colors.surfaceSoft,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption1,
+                        { color: active ? colors.canvas : colors.textMuted, fontWeight: '600' },
+                      ]}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
           </View>
 
@@ -1030,16 +1063,19 @@ export default function ScheduleScreen() {
           <View style={{ gap: spacing.lg }}>
             <Card>
               <View style={{ gap: spacing.xs }}>
-                <Pill label={selectedWslhEvent.category || '万事留痕行事历'} tone="accent" />
+                <Pill
+                  label={formatWslhScheduleType(selectedWslhEvent.type || selectedWslhEvent.category)}
+                  tone="accent"
+                />
                 <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
                   {selectedWslhEvent.title}
                 </Text>
                 <Text style={[typography.subheadline, { color: colors.textMuted }]}>
                   {formatDateRange(selectedWslhEvent.date, selectedWslhEvent.endDate)}
                 </Text>
-                {selectedWslhEvent.notes || selectedWslhEvent.desc ? (
+                {selectedWslhEvent.description || selectedWslhEvent.notes || selectedWslhEvent.desc ? (
                   <Text style={[typography.body, { color: colors.textMuted, marginTop: 4 }]}>
-                    {selectedWslhEvent.notes || selectedWslhEvent.desc}
+                    {selectedWslhEvent.description || selectedWslhEvent.notes || selectedWslhEvent.desc}
                   </Text>
                 ) : null}
               </View>

@@ -32,11 +32,12 @@ import {
 import { getTodayIso } from '@/utils/date';
 
 const FALLBACK_RULES: WslhBehaviorRule[] = [
-  { ruleKey: 'active_class', label: '课堂积极发言', direction: 'positive', defaultPoints: 2 },
-  { ruleKey: 'homework_excellent', label: '作业优秀', direction: 'positive', defaultPoints: 2 },
-  { ruleKey: 'help_peer', label: '热心助人', direction: 'positive', defaultPoints: 1 },
-  { ruleKey: 'discipline_remind', label: '课堂纪律提醒', direction: 'negative', defaultPoints: -1 },
-  { ruleKey: 'homework_missing', label: '作业未交', direction: 'negative', defaultPoints: -2 },
+  { key: 'class_participation', ruleKey: 'class_participation', label: '课堂参与', direction: 'positive', defaultPoints: 1 },
+  { key: 'learning_progress', ruleKey: 'learning_progress', label: '学习进步', direction: 'positive', defaultPoints: 2 },
+  { key: 'homework_complete', ruleKey: 'homework_complete', label: '作业完成', direction: 'positive', defaultPoints: 1 },
+  { key: 'peer_help', ruleKey: 'peer_help', label: '互助表现', direction: 'positive', defaultPoints: 2 },
+  { key: 'class_discipline', ruleKey: 'class_discipline', label: '课堂纪律', direction: 'negative', defaultPoints: -1 },
+  { key: 'homework_missing', ruleKey: 'homework_missing', label: '作业未交', direction: 'negative', defaultPoints: -1 },
 ];
 
 interface WslhBehaviorSheetProps {
@@ -59,7 +60,7 @@ export function WslhBehaviorSheet({
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     initialStudentId ? [initialStudentId] : [],
   );
-  const [selectedRuleKey, setSelectedRuleKey] = useState<string>('active_class');
+  const [selectedRuleKey, setSelectedRuleKey] = useState<string>('class_participation');
   const [customPoints, setCustomPoints] = useState<number | null>(null);
   const [fact, setFact] = useState('');
 
@@ -79,14 +80,18 @@ export function WslhBehaviorSheet({
     const raw = Array.isArray(rulesQuery.data) && rulesQuery.data.length > 0
       ? rulesQuery.data
       : FALLBACK_RULES;
-    return raw.map((r) => ({
-      ...r,
-      ruleKey: r.ruleKey || r.key || r.label,
-    }));
+    return raw.map((r) => {
+      const normalizedKey = r.key || r.ruleKey || r.label;
+      return {
+        ...r,
+        key: normalizedKey,
+        ruleKey: normalizedKey,
+      };
+    });
   }, [rulesQuery.data]);
 
   const activeRule = useMemo(
-    () => rules.find((r) => r.ruleKey === selectedRuleKey) ?? rules[0],
+    () => rules.find((r) => r.key === selectedRuleKey) ?? rules[0],
     [rules, selectedRuleKey],
   );
 
@@ -113,10 +118,15 @@ export function WslhBehaviorSheet({
       showToast('请先选择至少 1 名学生', 'warning');
       return;
     }
+    if (effectivePoints === 0) {
+      triggerErrorHaptic();
+      showToast('积分分值不能为 0', 'warning');
+      return;
+    }
     try {
       await createMutation.mutateAsync({
         studentIds: selectedIds,
-        behaviorKey: activeRule.ruleKey,
+        behaviorKey: activeRule.key,
         behaviorLabel: activeRule.label,
         points: effectivePoints,
         fact: fact.trim() || undefined,
@@ -137,7 +147,7 @@ export function WslhBehaviorSheet({
   };
 
   const confirmVoid = (rec: WslhBehaviorRecord) => {
-    const recId = rec._id || rec.id || '';
+    const recId = rec.recordId || rec._id || rec.id || '';
     if (!recId) return;
     Alert.alert('撤销此条积分', `确认作废「${rec.behaviorLabel}（${rec.points > 0 ? `+${rec.points}` : rec.points} 分）」？`, [
       { text: '取消', style: 'cancel' },
@@ -166,7 +176,10 @@ export function WslhBehaviorSheet({
 
   const rankingRows = useMemo(() => {
     const list =
-      summaryQuery.data?.studentTotals || summaryQuery.data?.students || [];
+      summaryQuery.data?.studentStats ||
+      summaryQuery.data?.studentTotals ||
+      summaryQuery.data?.students ||
+      [];
     return [...list].sort((a, b) => (b.points ?? 0) - (a.points ?? 0));
   }, [summaryQuery.data]);
 
@@ -244,7 +257,9 @@ export function WslhBehaviorSheet({
                 accessibilityRole="button"
                 onPress={() => {
                   triggerSelectionHaptic();
-                  setCustomPoints(Math.max(-10, effectivePoints - 1));
+                  // apiCore behavior.create rejects points === 0 (INVALID_POINTS), jump 1 -> -1 directly
+                  const next = effectivePoints === 1 ? -1 : Math.max(-20, effectivePoints - 1);
+                  setCustomPoints(next);
                 }}
                 style={[styles.stepBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <Text style={[typography.headline, { color: colors.text }]}>−</Text>
@@ -261,7 +276,8 @@ export function WslhBehaviorSheet({
                 accessibilityRole="button"
                 onPress={() => {
                   triggerSelectionHaptic();
-                  setCustomPoints(Math.min(10, effectivePoints + 1));
+                  const next = effectivePoints === -1 ? 1 : Math.min(20, effectivePoints + 1);
+                  setCustomPoints(next);
                 }}
                 style={[styles.stepBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <Text style={[typography.headline, { color: colors.text }]}>+</Text>
@@ -348,9 +364,12 @@ export function WslhBehaviorSheet({
           ) : (historyQuery.data ?? []).length > 0 ? (
             <GroupedList variant="flat" footer="点击任意有效记录可撤销作废，小程序实时同步。">
               {(historyQuery.data ?? []).map((rec) => {
-                const sid = rec._id || rec.id || '';
+                const sid = rec.recordId || rec._id || rec.id || '';
                 const names =
-                  rec.studentNames?.join('、') || rec.studentName || '学生';
+                  rec.studentSnapshots?.map((s) => s.name).filter(Boolean).join('、') ||
+                  rec.studentNames?.join('、') ||
+                  rec.studentName ||
+                  '学生';
                 const voided = rec.status === 'voided';
                 return (
                   <Row
@@ -386,19 +405,22 @@ export function WslhBehaviorSheet({
           <SkeletonCard lines={3} />
         ) : rankingRows.length > 0 ? (
           <GroupedList variant="flat">
-            {rankingRows.map((row, idx) => (
-              <Row
-                key={row.studentId || `${row.studentName}-${idx}`}
-                title={`${idx + 1}. ${row.studentName}`}
-                subtitle={row.count ? `共 ${row.count} 条记录` : undefined}
-                trailing={
-                  <Pill
-                    label={`${row.points > 0 ? `+${row.points}` : row.points} 分`}
-                    tone={row.points > 0 ? 'accent' : 'neutral'}
-                  />
-                }
-              />
-            ))}
+            {rankingRows.map((row, idx) => {
+              const recCount = row.recordCount ?? row.count;
+              return (
+                <Row
+                  key={row.studentId || `${row.studentName}-${idx}`}
+                  title={`${idx + 1}. ${row.studentName}`}
+                  subtitle={recCount ? `共 ${recCount} 条记录` : undefined}
+                  trailing={
+                    <Pill
+                      label={`${row.points > 0 ? `+${row.points}` : row.points} 分`}
+                      tone={row.points > 0 ? 'accent' : 'neutral'}
+                    />
+                  }
+                />
+              );
+            })}
           </GroupedList>
         ) : (
           <EmptyState icon="chart.bar.xaxis" title="暂无积分排行数据" />

@@ -605,8 +605,8 @@ export function WslhNoticeLibrarySheet({
     try {
       await saveMutation.mutateAsync({
         ...(editing ? { id: editing.id, version: editing.version } : {}),
-        title: title.trim(),
-        category: category.trim(),
+        title: title.trim().slice(0, 60),
+        category: category.trim().slice(0, 24),
         content,
       });
       setFormOpen(false);
@@ -765,6 +765,7 @@ export function WslhNoticeLibrarySheet({
           <TextInput
             value={category}
             onChangeText={setCategory}
+            maxLength={24}
             placeholder="分类（如：安全提醒 / 家长会）"
             placeholderTextColor={colors.textDim}
             style={[

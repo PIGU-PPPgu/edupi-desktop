@@ -103,6 +103,7 @@ export function WslhQuickNoteSheet({
   const [audioTitle, setAudioTitle] = useState('');
   const [playingRecId, setPlayingRecId] = useState<string | null>(null);
   const [parsingRecId, setParsingRecId] = useState<string | null>(null);
+  const [checkingRecId, setCheckingRecId] = useState<string | null>(null);
   const player = useAudioPlayer(null);
 
   const studentsQuery = useWslhStudentsQuery(visible);
@@ -201,7 +202,6 @@ export function WslhQuickNoteSheet({
         recordedAt: new Date().toISOString(),
         participants: selectedStudent ? [selectedStudent.name] : [],
         studentIds: selectedStudent ? [selectedStudent._id || selectedStudent.id || ''] : [],
-        durationMs: Math.max(1000, recordedDurationMs),
         file: {
           name: `recording_${Date.now()}.m4a`,
           type: 'audio/mp4',
@@ -288,7 +288,7 @@ export function WslhQuickNoteSheet({
     }
     setParsingRecId(item.id);
     try {
-      await wslhApi.recordings.parse(item.id, providerId);
+      await wslhApi.recordings.parse(item.id, item.version, providerId);
       await recordingsQuery.refetch();
       triggerSuccessHaptic();
       showToast('已提交语音转写', 'success');
@@ -297,6 +297,31 @@ export function WslhQuickNoteSheet({
       showToast(err instanceof Error ? err.message : '转写失败', 'error');
     } finally {
       setParsingRecId(null);
+    }
+  };
+
+  const handleRefreshRecordingStatus = async (item: WslhRecordingItem) => {
+    if (checkingRecId === item.id) return;
+    setCheckingRecId(item.id);
+    try {
+      const res = await wslhApi.recordings.status(item.id);
+      await recordingsQuery.refetch();
+      const nextStatus = res.item?.parse?.status;
+      if (nextStatus === 'succeeded') {
+        triggerSuccessHaptic();
+        showToast('语音转写已完成', 'success');
+      } else if (nextStatus === 'failed') {
+        triggerErrorHaptic();
+        showToast(res.item?.parse?.error || '转写失败，请重试', 'error');
+      } else {
+        triggerLightHaptic();
+        showToast('云端仍在转写中，请稍后刷新', 'info');
+      }
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '查询转写进度失败', 'error');
+    } finally {
+      setCheckingRecId(null);
     }
   };
 
@@ -604,6 +629,10 @@ export function WslhQuickNoteSheet({
                     <Text style={[typography.footnote, { color: colors.textMuted }]}>
                       {rec.parse.transcript}
                     </Text>
+                  ) : rec.parse?.status === 'failed' && rec.parse?.error ? (
+                    <Text style={[typography.caption1, { color: colors.danger }]}>
+                      转写失败：{rec.parse.error}
+                    </Text>
                   ) : null}
                   <View style={styles.recActions}>
                     <Button
@@ -613,7 +642,16 @@ export function WslhQuickNoteSheet({
                       variant="secondary"
                       onPress={() => void handlePlayRecording(rec)}
                     />
-                    {recordingsQuery.data?.capability?.canParse && !rec.parse?.transcript ? (
+                    {rec.parse?.status === 'processing' || rec.parse?.status === 'pending' ? (
+                      <Button
+                        title={checkingRecId === rec.id ? '查询中…' : '刷新转写进度'}
+                        icon="arrow.clockwise"
+                        size="sm"
+                        variant="secondary"
+                        loading={checkingRecId === rec.id}
+                        onPress={() => void handleRefreshRecordingStatus(rec)}
+                      />
+                    ) : recordingsQuery.data?.capability?.canParse && !rec.parse?.transcript ? (
                       <Button
                         title={parsingRecId === rec.id ? '转写中…' : '语音转写'}
                         icon="text.bubble"

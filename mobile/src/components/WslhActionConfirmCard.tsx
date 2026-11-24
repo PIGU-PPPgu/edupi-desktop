@@ -122,12 +122,14 @@ export function WslhActionConfirmCard({ action }: WslhActionConfirmCardProps) {
         const studentIds = Array.isArray(p.studentIds)
           ? p.studentIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
           : [];
+        const rawPts = Math.round(Number(p.points));
+        const safePoints = Number.isFinite(rawPts) && rawPts !== 0 ? Math.max(-20, Math.min(20, rawPts)) : 1;
         await wslhApi.behavior.create({
           classId: targetClassId,
           studentIds,
-          behaviorKey: typeof p.behaviorKey === 'string' ? p.behaviorKey : 'ai_custom',
+          behaviorKey: typeof p.behaviorKey === 'string' && p.behaviorKey.trim() ? p.behaviorKey.trim() : 'other',
           behaviorLabel: typeof p.behaviorLabel === 'string' ? p.behaviorLabel : action.title,
-          points: Number(p.points) || 1,
+          points: safePoints,
           fact: typeof p.fact === 'string' ? p.fact : '',
           occurredAt: typeof p.occurredAt === 'string' ? p.occurredAt : getTodayIso(),
           requestToken: action.actionId,

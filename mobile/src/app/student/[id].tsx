@@ -148,6 +148,45 @@ export default function StudentDossierScreen() {
     () => (Array.isArray(wslhBundle?.praises) ? wslhBundle.praises : []),
     [wslhBundle],
   );
+  const wslhBehaviorRecords = useMemo(
+    () =>
+      Array.isArray(wslhBundle?.behaviorRecords)
+        ? wslhBundle.behaviorRecords
+        : Array.isArray(wslhBundle?.behavior?.records)
+          ? wslhBundle.behavior.records
+          : [],
+    [wslhBundle],
+  );
+  const wslhAttendanceRecords = useMemo(
+    () =>
+      Array.isArray(wslhBundle?.attendanceRecords)
+        ? wslhBundle.attendanceRecords
+        : Array.isArray(wslhBundle?.attendance?.records)
+          ? wslhBundle.attendance.records
+          : [],
+    [wslhBundle],
+  );
+  const wslhHomeworkRecords = useMemo(
+    () => (Array.isArray(wslhBundle?.homework?.records) ? wslhBundle.homework.records : []),
+    [wslhBundle],
+  );
+  const wslhTaskRecords = useMemo(
+    () => (Array.isArray(wslhBundle?.taskRecords) ? wslhBundle.taskRecords : []),
+    [wslhBundle],
+  );
+  const wslhBehaviorPoints =
+    wslhBundle?.summary?.behaviorPoints ?? wslhBundle?.behavior?.totalPoints ?? 0;
+  const wslhAttendanceIssues =
+    wslhBundle?.summary?.attendanceIssues ??
+    (wslhBundle?.attendance?.absent ?? 0) +
+      (wslhBundle?.attendance?.leave ?? 0) +
+      (wslhBundle?.attendance?.late ?? 0);
+  const hasHomeworkSummary = typeof wslhBundle?.homework?.missing === 'number';
+  const wslhThirdMetricValue = hasHomeworkSummary
+    ? (wslhBundle?.homework?.missing ?? 0)
+    : (wslhBundle?.summary?.taskPending ??
+      wslhTaskRecords.filter((t) => t.status === 'pending').length);
+  const wslhThirdMetricLabel = hasHomeworkSummary ? '作业缺交' : '待办任务';
 
   // Merge Wslh behavior / praise / moment items as virtual events for the 3-mode SVG Graph
   const graphStudent: MobileStudent | null = useMemo(() => {
@@ -169,11 +208,11 @@ export default function StudentDossierScreen() {
   const graphEvents = useMemo<StudentEventRecord[]>(() => {
     if (!graphStudent) return edupiEvents;
     const extra: StudentEventRecord[] = [];
-    const behRecords = (wslhBundle?.behavior?.records ?? []).slice(0, 10);
+    const behRecords = wslhBehaviorRecords.slice(0, 10);
     behRecords.forEach((rec, idx) => {
       const obsDate = (rec.occurredAt || '').slice(0, 10) || getTodayIso();
       extra.push({
-        id: `wslh-beh-${rec._id || rec.id || idx}`,
+        id: `wslh-beh-${rec.recordId || rec._id || rec.id || idx}`,
         kind: 'learning',
         topic: rec.behaviorLabel || '行为表现',
         canonical_topic: rec.behaviorLabel || '行为表现',
@@ -210,7 +249,7 @@ export default function StudentDossierScreen() {
       });
     });
     return [...edupiEvents, ...extra];
-  }, [edupiEvents, graphStudent, wslhBundle?.behavior?.records, wslhMoments]);
+  }, [edupiEvents, graphStudent, wslhBehaviorRecords, wslhMoments]);
 
   const isRefreshing =
     dashboardQuery.isRefetching || eventsQuery.isRefetching || wslhProfileQuery.isRefetching;
@@ -497,14 +536,11 @@ export default function StudentDossierScreen() {
                     ]}>
                     <View style={styles.metricCell}>
                       <RollingNumber
-                        value={wslhBundle?.behavior?.totalPoints ?? 0}
+                        value={wslhBehaviorPoints}
                         lineHeight={24}
                         style={{
                           ...typography.title2,
-                          color:
-                            (wslhBundle?.behavior?.totalPoints ?? 0) < 0
-                              ? colors.accent
-                              : colors.text,
+                          color: wslhBehaviorPoints < 0 ? colors.accent : colors.text,
                           fontWeight: '700',
                         }}
                       />
@@ -513,13 +549,13 @@ export default function StudentDossierScreen() {
                     <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
                     <View style={styles.metricCell}>
                       <RollingNumber
-                        value={
-                          (wslhBundle?.attendance?.absent ?? 0) +
-                          (wslhBundle?.attendance?.leave ?? 0) +
-                          (wslhBundle?.attendance?.late ?? 0)
-                        }
+                        value={wslhAttendanceIssues}
                         lineHeight={24}
-                        style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
+                        style={{
+                          ...typography.title2,
+                          color: wslhAttendanceIssues > 0 ? colors.accent : colors.text,
+                          fontWeight: '700',
+                        }}
                       />
                       <Text style={[typography.caption1, { color: colors.textMuted }]}>
                         考勤异常
@@ -528,16 +564,17 @@ export default function StudentDossierScreen() {
                     <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
                     <View style={styles.metricCell}>
                       <RollingNumber
-                        value={wslhBundle?.homework?.missing ?? 0}
+                        value={wslhThirdMetricValue}
                         lineHeight={24}
                         style={{
                           ...typography.title2,
-                          color:
-                            (wslhBundle?.homework?.missing ?? 0) > 0 ? colors.accent : colors.text,
+                          color: wslhThirdMetricValue > 0 ? colors.accent : colors.text,
                           fontWeight: '700',
                         }}
                       />
-                      <Text style={[typography.caption1, { color: colors.textMuted }]}>作业缺交</Text>
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                        {wslhThirdMetricLabel}
+                      </Text>
                     </View>
                   </View>
 
@@ -587,11 +624,11 @@ export default function StudentDossierScreen() {
                       actionLabel="记一笔"
                       onAction={() => setBehaviorOpen(true)}
                     />
-                    {(wslhBundle?.behavior?.records ?? []).length > 0 ? (
+                    {wslhBehaviorRecords.length > 0 ? (
                       <GroupedList variant="flat">
-                        {(wslhBundle?.behavior?.records ?? []).slice(0, 8).map((rec) => (
+                        {wslhBehaviorRecords.slice(0, 8).map((rec) => (
                           <Row
-                            key={rec._id || rec.id}
+                            key={rec.recordId || rec._id || rec.id}
                             title={rec.behaviorLabel}
                             subtitle={[
                               rec.occurredAt ? formatShortDate(rec.occurredAt) : null,
@@ -614,11 +651,18 @@ export default function StudentDossierScreen() {
                   </View>
 
                   {/* Attendance & Homework */}
-                  {(wslhBundle?.attendance?.records ?? []).length > 0 ? (
+                  {wslhAttendanceRecords.length > 0 ||
+                  (wslhBundle?.peAttendanceSummary?.totalSessions ?? 0) > 0 ? (
                     <View style={{ gap: spacing.xs }}>
                       <SectionHeader title="近期考勤记录" />
-                      <GroupedList variant="flat">
-                        {(wslhBundle?.attendance?.records ?? []).slice(0, 6).map((a, idx) => (
+                      <GroupedList
+                        variant="flat"
+                        footer={
+                          (wslhBundle?.peAttendanceSummary?.totalSessions ?? 0) > 0
+                            ? `体育课出勤率 ${Math.round((wslhBundle?.peAttendanceSummary?.rate ?? 0) * (wslhBundle?.peAttendanceSummary?.rate && wslhBundle.peAttendanceSummary.rate <= 1 ? 100 : 1))}% · 共 ${wslhBundle?.peAttendanceSummary?.totalSessions} 次`
+                            : undefined
+                        }>
+                        {wslhAttendanceRecords.slice(0, 6).map((a, idx) => (
                           <Row
                             key={`${a.date}-${idx}`}
                             title={`${a.date} ${a.slot === 'pm' ? '下午' : '上午'}`}
@@ -643,11 +687,11 @@ export default function StudentDossierScreen() {
                     </View>
                   ) : null}
 
-                  {(wslhBundle?.homework?.records ?? []).length > 0 ? (
+                  {wslhHomeworkRecords.length > 0 ? (
                     <View style={{ gap: spacing.xs }}>
                       <SectionHeader title="近期作业情况" />
                       <GroupedList variant="flat">
-                        {(wslhBundle?.homework?.records ?? []).slice(0, 6).map((hw, idx) => (
+                        {wslhHomeworkRecords.slice(0, 6).map((hw, idx) => (
                           <Row
                             key={`${hw.title}-${idx}`}
                             title={hw.title}
