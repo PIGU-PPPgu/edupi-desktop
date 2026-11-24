@@ -379,3 +379,41 @@
   - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b13`、`/tmp/edupi-tf-archive-b13`（`2.6 GiB`）与 gitignored `mobile/ios/`（`674 MiB`），释放磁盘约 **3.3 GiB+**（不含提前删除的模拟器目录），根分区可用空间 **`654 GiB`**，所有临时构建目录均已确认移除。
 - **未验证条件（待真机 TestFlight `1.0.0 (13)` 实测）**：
   - 待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (13)`，实测：在对话页直接让 AI 为新学生（如洪睿希）建档并写入课堂观察/谈心记录（验证学生档案页与图谱同步可见）、切换输入栏「显示思考 / 隐藏思考」观察实时 3D 粒子形变动画与自动折叠、以及点击已思考消息的「重播」按钮与拖拽旋转 3D 粒子。
+
+### M21：`1.0.0 (14)` 桌面端真实数据全量同步云端 + 云端/移动端 L4 核心算法双驱动对齐（无意识感知 / 6 维优先级 / 5 态决策 / 后台草稿 / 夜间潜意识 Dream）+ 日程与任务全链路「由近到远、过期下沉」排序（后端与数据同步已上线，Release 归档已就绪；仅 TestFlight 上传受本机 Xcode Apple ID 凭据过期外部阻塞）
+- **代码版本**：`41bf15c6`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "14"`，审批方案：[edupi-l4-core-alignment-plan.md](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/edupi-l4-core-alignment-plan.md)）
+- **四大核心交付**：
+  1. **桌面端真实教学数据一次性原子同步入 WorkClaw 云端库（工作区 `03993cf6-eb11-4039-a161-09060a5a2d85`，已上线生效）**：
+     - 同步脚本：[sync_desktop_to_cloud.py](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/scratch/sync_desktop_to_cloud.py)（源目录 `/Users/iguppp/.openclaw/workspace/edupi/.edupi/` 与 `教学产物/703班数学/`），单事务 `BEGIN; ... COMMIT;` 写入并刷新 `edupi.refresh_workspace_snapshot`：
+       - `student_profiles`: **52 名真实学生**（合并 2026-10/11 智学网成绩轨迹与 3 份详尽家校记录，保留移动端原有编辑）；
+       - `student_events`: `1 → 4`（补齐桌面端 3 条真实学生观察事件）；
+       - `memories (active)`: `1 → 63`（导入 51 条教学/学期/班级/偏好记忆 + 11 条真实潜意识弱信号）；
+       - `artifacts`: `0 → 13`（导入 703 班数学教案、复盘与教学产物 Markdown）；
+       - `classroom_objects`: `0 → 1`（`desktop-zhixue-grades-2026-11`，703 班真实智学网成绩与作业率结构化对象）；
+       - `tasks`: 保持 9 项（7 项 9 月已完成 + 2 项 `2026-11-27` 活跃任务）。
+  2. **云端 L4 核心引擎对齐桌面端 Core `fc89b3bc`（`supabase/functions/edupi-mobile-chat/{l4-perception.ts,l4-engine.ts,harness.ts,index.ts}`，已部署 WorkClaw）**：
+     - **7 规则同轮无意识感知与安全硬门禁（`l4-perception.ts`）**：同步识别安全健康预警、连续错因（≥3 次同轮主动提示）、学生进步、家校沟通、考试节点、行政截止与课堂行为信号，精确匹配花名册，并将弱信号持久化至 `edupi.memories`；硬性拦截医学诊断/污名标签（全局清洗）与 `external_send: true`。
+     - **6 维优先级向量 + 5 态决策状态机 + 温度阈值 + 后台草稿 + 反打扰记忆账本（`l4-engine.ts`）**：完整实现 `computeL4Priority`（`urgency / impact / evidenceQuality / risk / interruptionCost / computeCost → score`）与 `decideL4Action`（`act / escalate / ask / defer / abstain`）、705 班自习看班过滤、默认温度 `0.5`（4 档 `0.25 / 0.5 / 0.7 / 0.85`）、每日模型调用预算 `8 次/天`、静默时段 `21:30–07:00 CST`（安全风险永远绕过）、教师「忽略」反馈自适应提高 `interruptionCost`、`edupi.work_cases` 持久化反重复账本、后台静默起草写入 `edupi.artifacts`（`act_draft_ready`）及夜间 22:30 潜意识 Dream 整理（仅浮现 `evidence_ids >= 1 && confidence >= 0.7`）。
+     - **工具与接口扩展（`harness.ts`, `index.ts`）**：新增 `edupi_subconscious_note` / `edupi_subconscious_review`（云端 EduPi 工具升至 16 项）；新增 `GET ?mode=l4_cockpit` 及 `POST` 动作 `save_l4_policy` / `l4_opportunity_feedback` / `l4_insight_feedback` / `run_l4_dream`；补齐可选原生 APNs ES256 JWT 推送通路（配置 `APNS_KEY_P8` + `APNS_KEY_ID` 即自动启用）；升级 WorkClaw 定时任务 `/usr/local/bin/edupi-l4-proactive-cron.sh` 与 `/etc/cron.d/edupi-l4-proactive` 为 **工作日 07:00–21:00 CST 每小时巡检（含漏跑 Dream 补跑）+ 每日 22:30 CST 潜意识 Dream 整理**。
+  3. **日程与任务全链路「由近到远、过期下沉」时间排序（`utils/date.ts`, `state/queries.ts`, `app/(tabs)/tasks.tsx`, `app/schedule.tsx`, `components/ReminderInboxSheet.tsx`）**：
+     - 任务统一按 `今日到期 → 未来由近到远 → 近 7 天逾期（昨天在前）→ 无截止日期 → 超过 7 天久远逾期下沉 → 已完成下沉` 排列，同时对万事留痕班级作业、通知收集与提醒收件箱接入同等就近排序；
+     - 校历与万事留痕班务行事历统一拆分为「即将到来（由近到远）」置顶与「已过日程（最近在前）」下沉分组，彻底杜绝已过期很久的旧事项占首位，并显示「今天 / 明天 / N天后 / 已过期」相对日期提示。
+  4. **移动端 L4 驾驶舱、后台草稿审阅与动态节点通知（`api/chat.ts`, `state/queries.ts`, `state/proactivePulse.ts`, `components/ProactivePulseSection.tsx`, `utils/notifications.ts`, `app/(tabs)/index.tsx`, `app/chat.tsx`）**：
+     - 首页接入真实云端 `l4_cockpit` 机会卡（分值/证据数/`已备草稿` 标签、一键「审阅草稿」Markdown 弹窗与分享/采纳/标记处理、持久化「延后 3h」与「忽略」反打扰闭环）与「潜意识洞察」采纳/忽略条；
+     - 「自治边界」面板升级 4 档温度调节、今日自主思考预算进度条、5 域云端开关 + 班务考勤开关、潜意识弱信号列表与「立即整理潜意识（Dream）」按钮；
+     - 新增 `syncDynamicL4WakeupNotifications`，按机会卡 `next_wakeup_at` 动态调度未来 24 小时内最多 6 条精确时间 iOS 本地通知（严格遵守 21:30–07:00 静默，安全类除外）。
+- **实测与发布证据（2026-11-24 – 2026-11-25）**：
+  - **WorkClaw 云端部署与定时巡检实测**：本地与远端 `/srv/edupi-supabase/supabase/functions/edupi-mobile-chat/{l4-perception.ts,l4-engine.ts,harness.ts,index.ts}` 全部 4 文件 SHA-256 逐字节一致（`2f149aa3...`、`570d4de5...`、`eb3c9554...`、`5a69f089...`）；`supabase_edge_runtime_edupi-desktop` 重启无报错、`OPTIONS` 返回 `200`；哑工作区 UUID `00000000-0000-4000-8000-000000000099` 零写入实测 `hourly` 与 `dream` 均返回 **`status=200 {"ok":true,"scanned_workspaces":0,...,"external_send":false}`**。
+  - **单元测试与契约回归**：
+    - `node mobile/scripts/l4-core-test.mjs` → **`ALL 10 L4 CORE & PROXIMITY SORTING TESTS PASSED`**（并在测试中捕获并修复了 `extractDateHint` 周次/截止正则与 `sanitizeSensitiveLabeling` 非全局替换 3 处真实缺陷）；
+    - `node mobile/scripts/wslh-contract-test.mjs` → **`ALL 18 STRICT CONTRACT PARITY TESTS PASSED (138 HTTP calls verified)`**。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / `1.0.0 (14)` 生产 Hermes）**：`** BUILD SUCCEEDED **`；冷启动零崩溃、零 JS 异常、零 Crash 报告（`PID 67601`）；目视核验 [cp-b14-home-loaded.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b14-home-loaded.png) 已实时展示桌面端同步后的 **52 名学生**、2 项活跃任务、2 项待确认、1 节今日课表及新版 L4 主动副驾。
+  - **Release 真机归档**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (14)`）→ **`** ARCHIVE SUCCEEDED **`**，`Info.plist` 校验 `com.abcwyc.edupi` / `1.0.0 (14)`。
+- **外部阻塞（仅剩最后一步 TestFlight 上传）**：
+  - `xcodebuild -exportArchive` 返回 `DVTDeveloperAccountManager: Invalid credentials in keychain for 4F7E28A3-8A85-4D5E-A02E-087BD98624FD, missing Xcode-Username` → `error: exportArchive Failed to Use Accounts (App Store Connect access for “BY3XZG2839” is required)`；检查本机 `com.apple.dt.Xcode.plist` 证实 `DVTDeveloperAccountManagerAppleIDLists.IDE.Identifiers.Prod` 已为空（Xcode Apple Account 登录态在 23:59 失效）。需用户在 Xcode → Settings → Accounts 重新登录 `BY3XZG2839`（LinZhang Wu）账户后再执行上传。
+- **构建产物清理与保留说明**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后已删除 `/tmp/edupi-sim-b14`、`/tmp/edupi-tf-archive-b14/dd`（`2.4 GiB`）、`/tmp/edupi-tf-archive-b14/export` 与 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.1 GiB+**，根分区可用空间 **`652 GiB`**；
+  - **临时保留待上传产物**：`/tmp/edupi-tf-archive-b14/EduPi.xcarchive`（`219 MiB`）与 `/tmp/edupi-tf-archive-b14/ExportOptions.plist` — 用途：用户重新登录 Xcode Apple ID 后免重编直接秒传 TestFlight `1.0.0 (14)`；清理条件：TestFlight `1.0.0 (14)` 上传返回 `** EXPORT SUCCEEDED **` 后立即删除 `/tmp/edupi-tf-archive-b14`。
+- **未验证条件（待 TestFlight `1.0.0 (14)` 上传并安装真机后实测）**：
+  - 真机验证 L4 驾驶舱「立即巡检」生成真实云端机会卡与后台草稿、「审阅草稿」弹窗、4 档温度切换持久化、「延后 3h / 忽略」反打扰闭环、「立即整理潜意识（Dream）」与同步的 11 条弱信号列表、动态 `next_wakeup_at` 本地通知、以及工作区任务与校历「由近到远、过期下沉」顺序。
