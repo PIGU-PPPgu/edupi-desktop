@@ -1,0 +1,340 @@
+import * as SecureStore from 'expo-secure-store';
+import { type SFSymbol } from 'expo-symbols';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+
+import type { MobileTask, MobileTimetableItem, ReminderRecord } from '@/api';
+import type {
+  WslhAttendanceEntry,
+  WslhDashboardStats,
+  WslhDutyToday,
+  WslhHeartbeatItem,
+  WslhMobileReminderItem,
+  WslhRiskItem,
+} from '@/api/wslh/types';
+import { formatPeriodLabel, getTodayIso } from '@/utils/date';
+
+const PREFS_STORAGE_KEY = 'edupi_l4_proactive_prefs_v1';
+
+export type ProactiveDomain = 'lesson_prep' | 'attendance_duty' | 'risk_followup' | 'fact_review';
+
+export interface ProactiveAutonomyPrefs {
+  enabled: boolean;
+  domains: Record<ProactiveDomain, boolean>;
+  localAlertsEnabled: boolean;
+  quietHoursEnabled: boolean; // 21:30 - 07:00
+}
+
+export const DEFAULT_PROACTIVE_PREFS: ProactiveAutonomyPrefs = {
+  enabled: true,
+  domains: {
+    lesson_prep: true,
+    attendance_duty: true,
+    risk_followup: true,
+    fact_review: true,
+  },
+  localAlertsEnabled: true,
+  quietHoursEnabled: true,
+};
+
+export type ProactiveActionKind =
+  | 'open_attendance'
+  | 'open_duty'
+  | 'open_risk'
+  | 'open_tasks'
+  | 'open_review'
+  | 'open_reminders'
+  | 'open_chat_prompt';
+
+export interface ProactivePulseItem {
+  id: string;
+  domain: ProactiveDomain;
+  source: 'edupi' | 'wslh_heartbeat' | 'wslh_reminder' | 'wslh_live';
+  urgency: 'high' | 'medium' | 'calm';
+  icon: SFSymbol;
+  title: string;
+  detail: string;
+  actionLabel: string;
+  actionKind: ProactiveActionKind;
+  targetId?: string;
+  chatPrompt?: string;
+  wslhHeartbeatId?: string;
+  wslhReminderId?: string;
+}
+
+export async function readProactivePrefs(): Promise<ProactiveAutonomyPrefs> {
+  try {
+    const raw = await SecureStore.getItemAsync(PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PROACTIVE_PREFS;
+    const parsed = JSON.parse(raw) as Partial<ProactiveAutonomyPrefs>;
+    return {
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+      localAlertsEnabled:
+        typeof parsed.localAlertsEnabled === 'boolean' ? parsed.localAlertsEnabled : true,
+      quietHoursEnabled:
+        typeof parsed.quietHoursEnabled === 'boolean' ? parsed.quietHoursEnabled : true,
+      domains: {
+        lesson_prep: parsed.domains?.lesson_prep ?? true,
+        attendance_duty: parsed.domains?.attendance_duty ?? true,
+        risk_followup: parsed.domains?.risk_followup ?? true,
+        fact_review: parsed.domains?.fact_review ?? true,
+      },
+    };
+  } catch {
+    return DEFAULT_PROACTIVE_PREFS;
+  }
+}
+
+export async function saveProactivePrefs(next: ProactiveAutonomyPrefs): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(PREFS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Non-fatal in restricted environments
+  }
+}
+
+export function useProactivePrefs() {
+  const [prefs, setPrefs] = useState<ProactiveAutonomyPrefs>(DEFAULT_PROACTIVE_PREFS);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void readProactivePrefs().then((stored) => {
+      if (active) setPrefs(stored);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const updatePrefs = useCallback((updater: (prev: ProactiveAutonomyPrefs) => ProactiveAutonomyPrefs) => {
+    setPrefs((prev) => {
+      const next = updater(prev);
+      void saveProactivePrefs(next);
+      return next;
+    });
+  }, []);
+
+  const dismissLocal = useCallback((id: string) => {
+    setDismissedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  }, []);
+
+  return { prefs, updatePrefs, dismissedIds, dismissLocal };
+}
+
+export function buildProactivePulse(params: {
+  prefs: ProactiveAutonomyPrefs;
+  dismissedIds: string[];
+  todayTimetable: MobileTimetableItem[];
+  pendingTasks: MobileTask[];
+  reviewTasks: MobileTask[];
+  pendingFactsCount: number;
+  unackedReminders: ReminderRecord[];
+  wslhLinked: boolean;
+  wslhClassName?: string;
+  wslhDash?: WslhDashboardStats | null;
+  wslhAttendance?: WslhAttendanceEntry[];
+  wslhDutyToday?: WslhDutyToday | null;
+  wslhRisks?: WslhRiskItem[];
+  wslhHeartbeats?: WslhHeartbeatItem[];
+  wslhMobileReminders?: WslhMobileReminderItem[];
+}): ProactivePulseItem[] {
+  const { prefs, dismissedIds } = params;
+  if (!prefs.enabled) return [];
+
+  const todayIso = getTodayIso();
+  const items: ProactivePulseItem[] = [];
+  const seenKeys = new Set<string>();
+  const push = (item: ProactivePulseItem) => {
+    if (dismissedIds.includes(item.id)) return;
+    if (!prefs.domains[item.domain]) return;
+    if (seenKeys.has(item.id)) return;
+    seenKeys.add(item.id);
+    items.push(item);
+  };
+
+  // 1. Live Wslh Heartbeat items (real server-side proactive signals!)
+  if (params.wslhLinked && Array.isArray(params.wslhHeartbeats)) {
+    for (const hb of params.wslhHeartbeats.slice(0, 3)) {
+      if (hb.status && hb.status !== 'active') continue;
+      const isRisk = /risk|followup|urgent/i.test(hb.type || '');
+      const isAttendance = /attend|duty|pe/i.test(hb.type || '');
+      push({
+        id: `wslh-hb:${hb._id}`,
+        domain: isRisk ? 'risk_followup' : isAttendance ? 'attendance_duty' : 'risk_followup',
+        source: 'wslh_heartbeat',
+        urgency: hb.tone === 'high' || hb.severity === 'high' ? 'high' : 'medium',
+        icon: isRisk ? 'exclamationmark.shield' : isAttendance ? 'checkmark.circle' : 'bolt.fill',
+        title: hb.title,
+        detail: hb.desc || '来自万事留痕今日班务脉搏巡检',
+        actionLabel: isAttendance ? '立即处理' : '交给 AI 协助',
+        actionKind: isAttendance ? 'open_attendance' : 'open_chat_prompt',
+        chatPrompt: `万事留痕主动脉搏提示「${hb.title}」：${hb.desc}。请帮我分析原因并给出下一步处理建议（如涉及写入请出确认卡片）。`,
+        wslhHeartbeatId: hb._id,
+      });
+    }
+  }
+
+  // 2. Live Wslh Mobile Reminders
+  if (params.wslhLinked && Array.isArray(params.wslhMobileReminders)) {
+    for (const rem of params.wslhMobileReminders.slice(0, 2)) {
+      const rid = rem._id || rem.id || '';
+      if (!rid) continue;
+      push({
+        id: `wslh-mrem:${rid}`,
+        domain: 'risk_followup',
+        source: 'wslh_reminder',
+        urgency: rem.severity === 'high' ? 'high' : 'medium',
+        icon: 'bell.badge',
+        title: rem.title,
+        detail: rem.desc || rem.body || '万事留痕待办提醒',
+        actionLabel: '处理提醒',
+        actionKind: 'open_chat_prompt',
+        chatPrompt: `请帮我处理万事留痕提醒「${rem.title}」：${rem.desc || rem.body || ''}`,
+        wslhReminderId: rid,
+      });
+    }
+  }
+
+  // 3. Today's Wslh attendance gap (active slot not yet submitted)
+  if (params.wslhLinked && Array.isArray(params.wslhAttendance) && params.wslhAttendance.length > 0) {
+    const submitted = params.wslhAttendance.some((r) => r.submitted === true);
+    const slotLabel = new Date().getHours() < 12 ? '上午' : '下午';
+    if (!submitted) {
+      push({
+        id: `wslh-att-gap:${todayIso}:${slotLabel}`,
+        domain: 'attendance_duty',
+        source: 'wslh_live',
+        urgency: 'high',
+        icon: 'checkmark.circle',
+        title: `${params.wslhClassName || '当前班级'}${slotLabel}考勤尚未打卡`,
+        detail: '一键完成全员出勤或标记迟到/请假，小程序实时同步。',
+        actionLabel: '立即点名',
+        actionKind: 'open_attendance',
+      });
+    }
+  }
+
+  // 4. Urgent / Important active risks
+  if (params.wslhLinked) {
+    const urgentRisk = (params.wslhRisks ?? []).find(
+      (r) => r.status !== 'closed' && (r.level === 'urgent' || r.level === 'important'),
+    );
+    if (urgentRisk) {
+      push({
+        id: `wslh-risk:${urgentRisk.id || urgentRisk._id}`,
+        domain: 'risk_followup',
+        source: 'wslh_live',
+        urgency: urgentRisk.level === 'urgent' ? 'high' : 'medium',
+        icon: 'exclamationmark.shield',
+        title: `${urgentRisk.level === 'urgent' ? '紧急风险' : '重点关注'} · ${urgentRisk.studentName || urgentRisk.title}`,
+        detail: urgentRisk.reason || urgentRisk.title,
+        actionLabel: '查看台账',
+        actionKind: 'open_risk',
+        targetId: urgentRisk.id || urgentRisk._id,
+      });
+    }
+  }
+
+  // 5. Today's Duty not yet marked complete
+  if (
+    params.wslhLinked &&
+    params.wslhDutyToday?.configured &&
+    !params.wslhDutyToday.todayLog
+  ) {
+    const grp = params.wslhDutyToday.todayGroup?.name || params.wslhDutyToday.todayDuty?.groupName;
+    push({
+      id: `wslh-duty:${todayIso}`,
+      domain: 'attendance_duty',
+      source: 'wslh_live',
+      urgency: 'calm',
+      icon: 'checklist',
+      title: `今日值日待验收${grp ? ` · ${grp}` : ''}`,
+      detail: '放学前核对值日卫生并一键标记合格或返工。',
+      actionLabel: '去验收',
+      actionKind: 'open_duty',
+    });
+  }
+
+  // 6. EduPi Next Lesson Proactive Prep
+  const nextSlot = params.todayTimetable[0];
+  if (nextSlot) {
+    push({
+      id: `edupi-prep:${todayIso}:${nextSlot.id}`,
+      domain: 'lesson_prep',
+      source: 'edupi',
+      urgency: 'medium',
+      icon: 'sparkles',
+      title: `课前主动准备 · ${nextSlot.subject || '今日课程'}（${formatPeriodLabel(nextSlot.period) || '下一节'}）`,
+      detail: `${nextSlot.class_name || '本班'}结合近期薄弱知识点与学情观察，可一键生成 40 分钟教案与随堂测。`,
+      actionLabel: '一键备课',
+      actionKind: 'open_chat_prompt',
+      chatPrompt: `请根据${nextSlot.class_name || '当前班级'}近期学生观察记录与薄弱点，帮我为今天${formatPeriodLabel(nextSlot.period) || ''}「${nextSlot.subject || '本节课'}」准备一份精炼的 40 分钟教案框架和 3 道分层随堂检测题（附答案）。`,
+    });
+  }
+
+  // 7. EduPi Pending Fact Spine / Task Review / Unacked Reminders
+  const totalReview = params.reviewTasks.length + params.pendingFactsCount;
+  if (totalReview > 0) {
+    push({
+      id: `edupi-review:${todayIso}`,
+      domain: 'fact_review',
+      source: 'edupi',
+      urgency: 'medium',
+      icon: 'checkmark.seal',
+      title: `${totalReview} 项教学事实与任务待确认`,
+      detail: `含 ${params.pendingFactsCount} 条候选学生观察与 ${params.reviewTasks.length} 项待审核任务。`,
+      actionLabel: '去确认',
+      actionKind: 'open_review',
+    });
+  }
+
+  if (params.unackedReminders.length > 0) {
+    const first = params.unackedReminders[0];
+    push({
+      id: `edupi-rem:${first.reminder_id}`,
+      domain: 'fact_review',
+      source: 'edupi',
+      urgency: 'high',
+      icon: 'bell.badge',
+      title: first.title || `${params.unackedReminders.length} 条待处理提醒`,
+      detail: first.body || '点击打开提醒收件箱并继续任务对话。',
+      actionLabel: '打开收件箱',
+      actionKind: 'open_reminders',
+    });
+  }
+
+  // 8. Overdue / Due-today EduPi task
+  const dueTask = params.pendingTasks.find((t) => t.due_date && t.due_date <= todayIso);
+  if (dueTask) {
+    push({
+      id: `edupi-due:${dueTask.task_id}`,
+      domain: 'lesson_prep',
+      source: 'edupi',
+      urgency: 'high',
+      icon: 'clock.badge.exclamationmark',
+      title: `今日截止 · ${dueTask.title}`,
+      detail: dueTask.note || '可在工作区查看进度或让小派直接起草交付内容。',
+      actionLabel: '去工作区',
+      actionKind: 'open_tasks',
+    });
+  }
+
+  const weight = { high: 0, medium: 1, calm: 2 };
+  return items.sort((a, b) => weight[a.urgency] - weight[b.urgency]).slice(0, 6);
+}
+
+export function useSynthesizedProactivePulse(
+  input: Omit<Parameters<typeof buildProactivePulse>[0], 'prefs' | 'dismissedIds'>,
+) {
+  const { prefs, updatePrefs, dismissedIds, dismissLocal } = useProactivePrefs();
+  const pulseItems = useMemo(
+    () =>
+      buildProactivePulse({
+        ...input,
+        prefs,
+        dismissedIds,
+      }),
+    [dismissedIds, input, prefs],
+  );
+  return { prefs, updatePrefs, pulseItems, dismissLocal };
+}

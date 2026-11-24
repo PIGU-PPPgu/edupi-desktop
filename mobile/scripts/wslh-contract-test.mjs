@@ -486,6 +486,207 @@ function handleApiCore(action, data, res) {
     case 'schedule.deleteItem':
       return sendJson(res, 200, { ok: true, data: { success: true } });
 
+    // === Build 10 Tier 1 Native Modules + L4 Proactive ===
+    case 'seating.context':
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          students: [
+            { _id: 'stu_1', name: '张明', no: 1, seatNo: 1 },
+            { _id: 'stu_2', name: '李华', no: 2, seatNo: 2 },
+          ],
+          plans: [{ _id: 'plan_1', title: '11月座位方案', layout: { rows: 6, cols: 6 }, status: 'applied' }],
+        },
+      });
+
+    case 'students.seating':
+      return sendJson(res, 200, {
+        ok: true,
+        data: [
+          { _id: 'stu_1', name: '张明', no: 1, seatNo: 1 },
+          { _id: 'stu_2', name: '李华', no: 2, seatNo: 2 },
+        ],
+      });
+
+    case 'students.swapSeat':
+      assert.equal(typeof data.studentIdA, 'string');
+      assert.equal(typeof data.studentIdB, 'string');
+      assert.notEqual(data.studentIdA, data.studentIdB);
+      return sendJson(res, 200, {
+        ok: true,
+        data: { success: true, seatA: 2, seatB: 1, nameA: '张明', nameB: '李华' },
+      });
+
+    case 'duty.getToday':
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          configured: true,
+          date: '2026-11-24',
+          dutyMode: 'group',
+          todayGroup: { id: 'grp_1', name: '第一组', leaderName: '张明', members: [{ studentId: 'stu_1', name: '张明', no: 1 }] },
+          todayLog: null,
+        },
+      });
+
+    case 'duty.schedule':
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          configured: true,
+          weeks: data.weeks || 2,
+          schedule: [{ date: '2026-11-24', weekday: '周二', groupName: '第一组', completed: false }],
+        },
+      });
+
+    case 'duty.markComplete':
+      assert.ok(data.result === undefined || data.result === 'qualified' || data.result === 'rework');
+      return sendJson(res, 200, { ok: true, data: { success: true, result: data.result || 'qualified', reworkCount: 0 } });
+
+    case 'duty.adjust':
+      assert.equal(typeof data.originalStudentId, 'string');
+      assert.equal(typeof data.substituteStudentId, 'string');
+      return sendJson(res, 200, { ok: true, data: { success: true } });
+
+    case 'duty.history':
+      return sendJson(res, 200, { ok: true, data: [{ date: '2026-11-23', result: 'qualified' }] });
+
+    case 'pe.list':
+      return sendJson(res, 200, {
+        ok: true,
+        data: data.date
+          ? [{ _id: 'stu_1', studentId: 'stu_1', status: 'present' }]
+          : { students: 2, sessions: [{ date: '2026-11-24', sessionLabel: '上午体育课', total: 2, count: 2, presentCount: 2 }] },
+      });
+
+    case 'pe.submit':
+      assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(data.date));
+      assert.ok(data.statusMap && typeof data.statusMap === 'object');
+      return sendJson(res, 200, { ok: true, data: { success: true, submitted: Object.keys(data.statusMap).length, warnings: [] } });
+
+    case 'pe.semesterStat':
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          threshold: 0.75,
+          totalSessions: 12,
+          classRate: 0.94,
+          warningCount: 0,
+          students: [{ studentId: 'stu_1', studentName: '张明', validCount: 12, totalSessions: 12, rate: 1 }],
+        },
+      });
+
+    case 'praise.list':
+      return sendJson(res, 200, {
+        ok: true,
+        data: [{ _id: 'prs_1', recordId: 'prs_1', studentIds: ['stu_1'], studentNames: ['张明'], category: 'learning_progress', fact: '数学小测满分', occurredAt: '2026-11-24', status: 'active', version: 1 }],
+      });
+
+    case 'praise.create':
+      assert.ok(Array.isArray(data.studentIds) && data.studentIds.length > 0);
+      assert.ok(['learning_progress', 'responsibility', 'peer_help', 'labor', 'sports', 'arts', 'class_contribution'].includes(data.category));
+      assert.equal(typeof data.requestToken, 'string');
+      return sendJson(res, 200, {
+        ok: true,
+        data: { _id: 'prs_2', recordId: 'prs_2', studentIds: data.studentIds, category: data.category, fact: data.fact, occurredAt: data.occurredAt, status: 'active', version: 1 },
+      });
+
+    case 'praise.stats':
+      return sendJson(res, 200, { ok: true, data: { totalCount: 5, studentCount: 2, topStudents: [{ studentId: 'stu_1', studentName: '张明', count: 3 }] } });
+
+    case 'praise.void':
+      assert.equal(typeof data.recordId, 'string');
+      return sendJson(res, 200, { ok: true, data: { _id: data.recordId, status: 'voided', version: 2 } });
+
+    case 'gradeAnalysis.listImports':
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          items: [
+            {
+              _id: 'grd_1',
+              title: '期中统考',
+              examDate: '2026-11-18',
+              subjects: ['语文', '数学'],
+              studentCount: 2,
+              averageTotal: 182.5,
+              maxTotal: 194,
+              rows: [
+                { studentId: 'stu_1', studentName: '张明', total: 194, rank: 1, scores: { 语文: 95, 数学: 99 } },
+                { studentId: 'stu_2', studentName: '李华', total: 171, rank: 2, scores: { 语文: 86, 数学: 85 } },
+              ],
+            },
+          ],
+          nextCursor: null,
+        },
+      });
+
+    case 'behavior.shop.teacher.overview':
+      assert.equal(typeof data.classId, 'string');
+      return sendJson(res, 200, { ok: true, data: { activeProducts: 3, pendingOrders: 1, deliveredOrders: 4, totalPointsSpent: 60 } });
+
+    case 'behavior.shop.teacher.products':
+      return sendJson(res, 200, { ok: true, data: { items: [{ productId: 'prd_1', name: '免作业券', points: 10, stock: 5, active: true }] } });
+
+    case 'behavior.shop.teacher.orders':
+      return sendJson(res, 200, { ok: true, data: { items: [{ orderId: 'ord_1', studentName: '张明', productName: '免作业券', points: 10, status: 'pending' }] } });
+
+    case 'behavior.shop.teacher.updateOrder':
+      assert.ok(data.operation === 'deliver' || data.operation === 'cancel');
+      return sendJson(res, 200, { ok: true, data: { orderId: data.orderId, status: data.operation === 'deliver' ? 'delivered' : 'cancelled', points: 10 } });
+
+    case 'behavior.shop.teacher.saveProduct':
+      assert.equal(typeof data.name, 'string');
+      assert.ok(Number.isFinite(data.points) && data.points > 0);
+      return sendJson(res, 200, { ok: true, data: { productId: data.productId || 'prd_2', name: data.name, points: data.points, stock: data.stock, active: true } });
+
+    case 'behavior.scan.studentCode':
+      return sendJson(res, 200, { ok: true, data: { code: '703-01-ABC' } });
+
+    case 'behavior.scan.studentResolve':
+      assert.equal(typeof data.studentCode, 'string');
+      return sendJson(res, 200, { ok: true, data: { studentId: 'stu_1', name: '张明', no: 1, points: 5, studentCode: data.studentCode } });
+
+    case 'behavior.scan.adjust':
+      assert.equal(typeof data.studentCode, 'string');
+      assert.equal(typeof data.requestId, 'string');
+      assert.ok(Number.isInteger(data.points) && data.points !== 0);
+      return sendJson(res, 200, { ok: true, data: { recordId: 'scan_rec_1', behaviorLabel: '码上速记', points: data.points, duplicate: false } });
+
+    case 'class.timetable.get':
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          _id: 'tt_1',
+          title: '704班秋季课表',
+          entries: [{ dayOfWeek: 2, lessonNo: 1, subject: '数学', teacherName: '吴老师', room: '教学楼204' }],
+        },
+      });
+
+    case 'heartbeat.list':
+      return sendJson(res, 200, {
+        ok: true,
+        data: [{ _id: 'hb_1', type: 'followup', tone: 'high', title: '张明待跟进已超 48 小时', desc: '建议今天联系家长确认作业状态', status: 'active' }],
+      });
+
+    case 'heartbeat.generate':
+      return sendJson(res, 200, { ok: true, data: { generated: 1 } });
+
+    case 'heartbeat.resolve':
+      assert.equal(typeof data.itemId, 'string');
+      return sendJson(res, 200, { ok: true, data: { success: true, status: data.status || 'resolved' } });
+
+    case 'mobile.reminders.list':
+      return sendJson(res, 200, {
+        ok: true,
+        data: { items: [{ _id: 'mrem_1', title: '秋游回执 1 人未确认', desc: '李华尚未确认', severity: 'medium' }] },
+      });
+
+    case 'mobile.reminders.open':
+    case 'mobile.reminders.dismiss':
+      assert.equal(typeof data.itemId, 'string');
+      return sendJson(res, 200, { ok: true, data: { success: true } });
+
     default:
       return sendJson(res, 400, { ok: false, code: 'UNKNOWN_ACTION', message: `Unhandled action: ${action}` });
   }
@@ -1042,6 +1243,79 @@ async function main() {
       const wv = await wslhApi.requestWebViewTicket('/seating');
       assert.ok(!wv.entryUrl.includes(currentToken), 'WebView entryUrl MUST NEVER contain sessionToken');
       assert.ok(wv.entryUrl.includes('wv_otc_60s_code'));
+    });
+
+    await test('Build 10 Tier 1 Native Modules: Seating, Duty, PE, Praise, Grades, Shop, Scan, Timetable', async () => {
+      const seatCtx = await wslhApi.seating.context(CLASS_B);
+      assert.equal(seatCtx.students.length, 2);
+      const swapped = await wslhApi.seating.swap({ classId: CLASS_B, studentIdA: 'stu_1', studentIdB: 'stu_2' });
+      assert.equal(swapped.success, true);
+
+      const dutyToday = await wslhApi.duty.getToday(CLASS_B);
+      assert.equal(dutyToday.configured, true);
+      const dutySch = await wslhApi.duty.schedule({ classId: CLASS_B, weeks: 2 });
+      assert.equal(dutySch.schedule.length, 1);
+      const dutyDone = await wslhApi.duty.markComplete({ classId: CLASS_B, result: 'qualified', note: '地面整洁' });
+      assert.equal(dutyDone.result, 'qualified');
+
+      const peList = await wslhApi.pe.list({ classId: CLASS_B });
+      assert.ok(!Array.isArray(peList) && peList.sessions?.length === 1);
+      const peSub = await wslhApi.pe.submit({ classId: CLASS_B, date: '2026-11-24', sessionLabel: '上午体育课', statusMap: { stu_1: 'present', stu_2: 'leave' } });
+      assert.equal(peSub.submitted, 2);
+      const peStat = await wslhApi.pe.semesterStat({ classId: CLASS_B });
+      assert.equal(peStat.classRate, 0.94);
+
+      const praiseList = await wslhApi.praise.list({ classId: CLASS_B });
+      assert.equal(praiseList.length, 1);
+      const praiseCreated = await wslhApi.praise.create({
+        classId: CLASS_B,
+        studentIds: ['stu_1'],
+        category: 'peer_help',
+        fact: '课间热心辅导同学订正错题',
+        occurredAt: '2026-11-24',
+      });
+      assert.equal(praiseCreated.recordId, 'prs_2');
+      const praiseStats = await wslhApi.praise.stats(CLASS_B);
+      assert.equal(praiseStats.totalCount, 5);
+      await wslhApi.praise.void({ classId: CLASS_B, recordId: 'prs_1', reason: '重复记录' });
+
+      const gradeImports = await wslhApi.grades.listImports(CLASS_B);
+      assert.equal(gradeImports.length, 1);
+      assert.equal(gradeImports[0].averageTotal, 182.5);
+
+      const shopOv = await wslhApi.shop.overview(CLASS_B);
+      assert.equal(shopOv.pendingOrders, 1);
+      const prods = await wslhApi.shop.products(CLASS_B);
+      assert.equal(prods[0].name, '免作业券');
+      const savedProd = await wslhApi.shop.saveProduct({ classId: CLASS_B, name: '表扬信', points: 5, stock: 20 });
+      assert.equal(savedProd.name, '表扬信');
+      const orders = await wslhApi.shop.orders(CLASS_B, 'pending');
+      assert.equal(orders[0].orderId, 'ord_1');
+      const delivered = await wslhApi.shop.updateOrder(CLASS_B, 'ord_1', 'deliver');
+      assert.equal(delivered.status, 'delivered');
+
+      const codeRes = await wslhApi.scan.studentCode(CLASS_B, 'stu_1');
+      assert.equal(codeRes.code, '703-01-ABC');
+      const resolvedStu = await wslhApi.scan.studentResolve(CLASS_B, codeRes.code);
+      assert.equal(resolvedStu.name, '张明');
+      const scanAdj = await wslhApi.scan.adjust({ classId: CLASS_B, studentCode: codeRes.code, points: 2 });
+      assert.equal(scanAdj.points, 2);
+
+      const tt = await wslhApi.timetable.get(CLASS_B);
+      assert.equal(tt?.entries?.[0]?.subject, '数学');
+    });
+
+    await test('Build 10 L4 Proactive Heartbeat & Mobile Reminders contracts', async () => {
+      const hbs = await wslhApi.heartbeat.list({ classId: CLASS_B, status: 'active' });
+      assert.equal(hbs.length, 1);
+      await wslhApi.heartbeat.generate({ classId: CLASS_B });
+      const resHb = await wslhApi.heartbeat.resolve({ classId: CLASS_B, itemId: 'hb_1', status: 'dismissed' });
+      assert.equal(resHb.status, 'dismissed');
+
+      const rems = await wslhApi.mobileReminders.list(CLASS_B);
+      assert.ok(!Array.isArray(rems) && rems.items?.length === 1);
+      await wslhApi.mobileReminders.open('mrem_1', CLASS_B);
+      await wslhApi.mobileReminders.dismiss('mrem_1', CLASS_B);
     });
 
     console.log('\n[2/2] Testing all 12 Cloud Harness tools in supabase/functions/edupi-mobile-chat/wslh.ts');

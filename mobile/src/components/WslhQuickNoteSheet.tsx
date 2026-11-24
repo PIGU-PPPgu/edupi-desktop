@@ -32,6 +32,8 @@ import {
   Sheet,
   SkeletonCard,
   SymbolIcon,
+  TactilePushButton,
+  VoiceGlowBar,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSelectionHaptic,
@@ -512,18 +514,17 @@ export function WslhQuickNoteSheet({
               </ScrollView>
             ) : null}
 
-            <Button
+            <TactilePushButton
               title={saving ? '正在保存留痕…' : '保存图文留痕'}
               icon="checkmark"
               loading={saving}
               disabled={saving || (!content.trim() && photos.length === 0)}
               onPress={() => void handleSaveMoment()}
-              fullWidth
-              size="lg"
             />
 
             {/* Native Voice Recording Box */}
-            <Card>
+            <Card style={{ position: 'relative' }}>
+              <VoiceGlowBar active={recorderState.isRecording} />
               <View style={{ gap: spacing.sm }}>
                 <SectionHeader title="原生语音留痕（m4a 上传录音库）" />
                 <View style={styles.recRow}>

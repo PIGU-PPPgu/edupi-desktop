@@ -5,6 +5,7 @@ import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-nativ
 import { type MobileCalendarItem, type MobileTimetableItem } from '@/api';
 import {
   useWslhAddScheduleItemMutation,
+  useWslhClassTimetableQuery,
   useWslhDeleteScheduleItemMutation,
   useWslhScheduleQuery,
 } from '@/api/wslh/queries';
@@ -91,6 +92,7 @@ export default function ScheduleScreen() {
   const [wslhYear, setWslhYear] = useState(() => new Date().getFullYear());
   const [wslhMonth, setWslhMonth] = useState(() => new Date().getMonth() + 1);
   const wslhScheduleQuery = useWslhScheduleQuery(wslhYear, wslhMonth, wslh.linked);
+  const wslhTimetableQuery = useWslhClassTimetableQuery(wslh.linked);
   const addWslhScheduleMutation = useWslhAddScheduleItemMutation(wslhYear, wslhMonth);
   const deleteWslhScheduleMutation = useWslhDeleteScheduleItemMutation(wslhYear, wslhMonth);
   const [selectedWslhEvent, setSelectedWslhEvent] = useState<WslhScheduleItem | null>(null);
@@ -152,6 +154,23 @@ export default function ScheduleScreen() {
       slots: groups.get(day)!,
     }));
   }, [timetable]);
+
+  const groupedWslhTimetable = useMemo(() => {
+    const entries = wslhTimetableQuery.data?.entries;
+    if (!Array.isArray(entries) || entries.length === 0) return [];
+    const groups = new Map<number, typeof entries>();
+    for (const entry of entries) {
+      const dayNum = normalizeWeekdayNumber(entry.dayOfWeek);
+      const list = groups.get(dayNum) ?? [];
+      list.push(entry);
+      groups.set(dayNum, list);
+    }
+    return WEEKDAY_ORDER.filter((day) => (groups.get(day)?.length ?? 0) > 0).map((day) => ({
+      day,
+      label: formatWeekdayLabel(day) || `周${day}`,
+      entries: groups.get(day)!.slice().sort((a, b) => a.lessonNo - b.lessonNo),
+    }));
+  }, [wslhTimetableQuery.data]);
 
   const openAddSheet = () => {
     if (activeMode === 'wslh') {
@@ -364,8 +383,20 @@ export default function ScheduleScreen() {
       refreshing={query.isRefetching || wslhScheduleQuery.isRefetching}
       onRefresh={() => {
         void query.refetch();
-        if (wslh.linked) void wslhScheduleQuery.refetch();
+        if (wslh.linked) {
+          void wslhScheduleQuery.refetch();
+          void wslhTimetableQuery.refetch();
+        }
       }}
+      headerLeft={
+        <IconButton
+          icon="chevron.left"
+          accessibilityLabel="返回"
+          variant="surface"
+          size={32}
+          onPress={() => router.back()}
+        />
+      }
       headerRight={
         <>
           <IconButton
@@ -417,7 +448,7 @@ export default function ScheduleScreen() {
           <SkeletonCard lines={3} />
         </View>
       ) : activeMode === 'timetable' ? (
-        groupedTimetable.length > 0 ? (
+        groupedTimetable.length > 0 || (wslh.linked && groupedWslhTimetable.length > 0) ? (
           <View style={{ gap: spacing.lg }}>
             {groupedTimetable.map((group) => (
               <View key={group.day} style={{ gap: spacing.xs }}>
@@ -445,6 +476,47 @@ export default function ScheduleScreen() {
                 </GroupedList>
               </View>
             ))}
+
+            {wslh.linked && groupedWslhTimetable.length > 0 ? (
+              <View style={{ gap: spacing.md }}>
+                <SectionHeader
+                  title={`万事留痕班级课表${wslh.activeClassName ? ` · ${wslh.activeClassName}` : ''}`}
+                />
+                {groupedWslhTimetable.map((group) => (
+                  <View key={`wslh-day-${group.day}`} style={{ gap: spacing.xs }}>
+                    <Text
+                      style={[
+                        typography.caption1,
+                        { color: colors.textMuted, fontWeight: '600', paddingHorizontal: 2 },
+                      ]}>
+                      {group.day === todayWeekday ? `${group.label} · 今天` : group.label}
+                    </Text>
+                    <GroupedList variant="flat">
+                      {group.entries.map((entry) => (
+                        <Row
+                          key={`wslh-${group.day}-${entry.lessonNo}-${entry.subject}`}
+                          title={entry.subject || '课程'}
+                          subtitle={
+                            [entry.teacherName, entry.room].filter(Boolean).join(' · ') || undefined
+                          }
+                          leading={
+                            <Text
+                              style={[
+                                typography.caption1,
+                                styles.leftCol,
+                                { color: colors.textDim },
+                              ]}>
+                              {formatPeriodLabel(entry.lessonNo) || `第${entry.lessonNo}节`}
+                            </Text>
+                          }
+                          trailing={<Pill label="班务同步" tone="neutral" />}
+                        />
+                      ))}
+                    </GroupedList>
+                  </View>
+                ))}
+              </View>
+            ) : null}
           </View>
         ) : (
           <EmptyState

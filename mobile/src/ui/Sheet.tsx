@@ -1,6 +1,8 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  Animated as RNAnimated,
   Modal,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -40,6 +42,43 @@ export function Sheet({
   const insets = useSafeAreaInsets();
   const rootRef = useRef<React.ComponentRef<typeof View>>(null);
   const keyboardOverlap = useKeyboardOverlap(rootRef);
+  const [dragY] = useState(() => new RNAnimated.Value(0));
+
+  // Astryx-aligned rubber-band grabber pan to dismiss
+  const headerPan = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_evt, gs) => gs.dy > 8 && Math.abs(gs.dy) > Math.abs(gs.dx),
+        onPanResponderMove: (_evt, gs) => {
+          if (gs.dy > 0) {
+            dragY.setValue(gs.dy * 0.72);
+          }
+        },
+        onPanResponderRelease: (_evt, gs) => {
+          if (gs.dy > 96 || gs.vy > 0.9) {
+            triggerLightHaptic();
+            dragY.setValue(0);
+            onClose();
+          } else {
+            RNAnimated.spring(dragY, {
+              toValue: 0,
+              useNativeDriver: true,
+              tension: 210,
+              friction: 22,
+            }).start();
+          }
+        },
+        onPanResponderTerminate: () => {
+          RNAnimated.spring(dragY, {
+            toValue: 0,
+            useNativeDriver: true,
+            tension: 210,
+            friction: 22,
+          }).start();
+        },
+      }),
+    [dragY, onClose],
+  );
 
   return (
     <Modal
@@ -47,14 +86,20 @@ export function Sheet({
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={onClose}>
-      <View
+      <RNAnimated.View
         ref={rootRef}
         collapsable={false}
         style={[
           styles.root,
-          { backgroundColor: colors.canvas, paddingBottom: keyboardOverlap },
+          {
+            backgroundColor: colors.canvas,
+            paddingBottom: keyboardOverlap,
+            transform: [{ translateY: dragY }],
+          },
         ]}>
-          <View style={[styles.header, { borderBottomColor: colors.separator }]}>
+          <View
+            {...headerPan.panHandlers}
+            style={[styles.header, { borderBottomColor: colors.separator }]}>
             <View style={styles.grabberRow}>
               <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
             </View>
@@ -125,7 +170,7 @@ export function Sheet({
               {children}
             </View>
           )}
-      </View>
+      </RNAnimated.View>
     </Modal>
   );
 }

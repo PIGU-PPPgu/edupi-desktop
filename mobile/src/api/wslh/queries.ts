@@ -6,6 +6,8 @@ import { wslhApi } from './client';
 import type {
   WslhAttendanceStatus,
   WslhFollowUpMethod,
+  WslhPeStatus,
+  WslhPraiseCategory,
   WslhRiskLevel,
   WslhRiskStatus,
   WslhStudentTaskStatus,
@@ -41,6 +43,21 @@ export const wslhKeys = {
   notices: ['wslh', 'notices'] as const,
   schedule: (classId: string, year: number, month: number) =>
     ['wslh', 'schedule', classId, year, month] as const,
+  seating: (classId: string) => ['wslh', 'seating', classId] as const,
+  dutyToday: (classId: string) => ['wslh', 'duty-today', classId] as const,
+  dutySchedule: (classId: string) => ['wslh', 'duty-schedule', classId] as const,
+  peList: (classId: string, date?: string) => ['wslh', 'pe-list', classId, date || 'all'] as const,
+  peSemesterStat: (classId: string) => ['wslh', 'pe-stat', classId] as const,
+  praiseList: (classId: string) => ['wslh', 'praise-list', classId] as const,
+  praiseStats: (classId: string) => ['wslh', 'praise-stats', classId] as const,
+  grades: (classId: string) => ['wslh', 'grades', classId] as const,
+  shopOverview: (classId: string) => ['wslh', 'shop-overview', classId] as const,
+  shopProducts: (classId: string) => ['wslh', 'shop-products', classId] as const,
+  shopOrders: (classId: string, status?: string) =>
+    ['wslh', 'shop-orders', classId, status || 'all'] as const,
+  classTimetable: (classId: string) => ['wslh', 'class-timetable', classId] as const,
+  heartbeat: (classId: string) => ['wslh', 'heartbeat', classId] as const,
+  mobileReminders: (classId: string) => ['wslh', 'mobile-reminders', classId] as const,
 };
 
 export function useWslhDashboardQuery(enabled = true) {
@@ -538,6 +555,328 @@ export function useWslhDeleteScheduleItemMutation(year: number, month: number) {
     mutationFn: (id: string) => wslhApi.schedule.deleteItem(id, activeClassId),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: wslhKeys.schedule(activeClassId, year, month) });
+    },
+  });
+}
+
+// === Tier 1 Native Homeroom Module Queries (Build 10) ===
+
+export function useWslhSeatingQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.seating(activeClassId),
+    queryFn: () => wslhApi.seating.context(activeClassId),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useWslhSwapSeatMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { studentIdA: string; studentIdB: string }) =>
+      wslhApi.seating.swap({ classId: activeClassId, ...params }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.seating(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.students(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhDutyTodayQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.dutyToday(activeClassId),
+    queryFn: () => wslhApi.duty.getToday(activeClassId),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useWslhDutyScheduleQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.dutySchedule(activeClassId),
+    queryFn: () => wslhApi.duty.schedule({ classId: activeClassId, weeks: 2 }),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useWslhMarkDutyCompleteMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      date?: string;
+      groupId?: string;
+      note?: string;
+      result?: 'qualified' | 'rework';
+    }) => wslhApi.duty.markComplete({ classId: activeClassId, ...params }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.dutyToday(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.dutySchedule(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhAdjustDutyMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      date: string;
+      originalStudentId: string;
+      substituteStudentId: string;
+      reason?: string;
+    }) => wslhApi.duty.adjust({ classId: activeClassId, ...params }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.dutyToday(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.dutySchedule(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhPeListQuery(date?: string, enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.peList(activeClassId, date),
+    queryFn: () => wslhApi.pe.list({ classId: activeClassId, ...(date ? { date } : {}) }),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 20_000,
+  });
+}
+
+export function useWslhPeSemesterStatQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.peSemesterStat(activeClassId),
+    queryFn: () => wslhApi.pe.semesterStat({ classId: activeClassId }),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useWslhSubmitPeMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      date: string;
+      sessionLabel?: string;
+      statusMap: Record<string, WslhPeStatus>;
+      remarkMap?: Record<string, string>;
+    }) => wslhApi.pe.submit({ classId: activeClassId, ...params }),
+    onSuccess: async (_d, vars) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.peList(activeClassId, vars.date) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.peList(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.peSemesterStat(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhPraiseListQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.praiseList(activeClassId),
+    queryFn: () => wslhApi.praise.list({ classId: activeClassId, limit: 40 }),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 25_000,
+  });
+}
+
+export function useWslhPraiseStatsQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.praiseStats(activeClassId),
+    queryFn: () => wslhApi.praise.stats(activeClassId),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useWslhCreatePraiseMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      studentIds: string[];
+      category: WslhPraiseCategory;
+      fact: string;
+      occurredAt: string;
+      includeInGrowthReport?: boolean;
+    }) => wslhApi.praise.create({ classId: activeClassId, ...params }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.praiseList(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.praiseStats(activeClassId) }),
+        qc.invalidateQueries({ queryKey: ['wslh', 'student-profile', activeClassId] }),
+      ]);
+    },
+  });
+}
+
+export function useWslhGradesQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.grades(activeClassId),
+    queryFn: () => wslhApi.grades.listImports(activeClassId),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useWslhShopOverviewQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.shopOverview(activeClassId),
+    queryFn: () => wslhApi.shop.overview(activeClassId),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 25_000,
+  });
+}
+
+export function useWslhShopProductsQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.shopProducts(activeClassId),
+    queryFn: () => wslhApi.shop.products(activeClassId),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useWslhShopOrdersQuery(
+  status?: 'pending' | 'delivered' | 'cancelled',
+  enabled = true,
+) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.shopOrders(activeClassId, status),
+    queryFn: () => wslhApi.shop.orders(activeClassId, status),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 20_000,
+  });
+}
+
+export function useWslhUpdateShopOrderMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { orderId: string; operation: 'deliver' | 'cancel' }) =>
+      wslhApi.shop.updateOrder(activeClassId, params.orderId, params.operation),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.shopOverview(activeClassId) }),
+        qc.invalidateQueries({ queryKey: ['wslh', 'shop-orders', activeClassId] }),
+        qc.invalidateQueries({ queryKey: wslhKeys.shopProducts(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhSaveShopProductMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      productId?: string;
+      name: string;
+      points: number;
+      stock: number;
+      description?: string;
+      active?: boolean;
+      expectedVersion?: number;
+    }) => wslhApi.shop.saveProduct({ classId: activeClassId, ...params }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.shopOverview(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.shopProducts(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhClassTimetableQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.classTimetable(activeClassId),
+    queryFn: () => wslhApi.timetable.get(activeClassId),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 120_000,
+  });
+}
+
+// === L4 Proactive Heartbeat & Mobile Reminders ===
+
+export function useWslhHeartbeatQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.heartbeat(activeClassId),
+    queryFn: () => wslhApi.heartbeat.list({ classId: activeClassId, status: 'active' }),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 45_000,
+  });
+}
+
+export function useWslhGenerateHeartbeatMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => wslhApi.heartbeat.generate({ classId: activeClassId }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.heartbeat(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.mobileReminders(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhResolveHeartbeatMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { itemId: string; status: 'resolved' | 'dismissed'; reason?: string }) =>
+      wslhApi.heartbeat.resolve({ classId: activeClassId, ...params }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.heartbeat(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.mobileReminders(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhMobileRemindersQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.mobileReminders(activeClassId),
+    queryFn: async () => {
+      const res = await wslhApi.mobileReminders.list(activeClassId);
+      return Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+    },
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 45_000,
+  });
+}
+
+export function useWslhDismissMobileReminderMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (itemId: string) => wslhApi.mobileReminders.dismiss(itemId, activeClassId),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: wslhKeys.mobileReminders(activeClassId) });
     },
   });
 }

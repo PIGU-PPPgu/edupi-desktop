@@ -209,9 +209,24 @@ export const typography = {
   },
 } as const;
 
+/**
+ * Astryx-aligned three-band Motion Tokens + tactile spring physics.
+ * Durations obey Reduce Motion (clamped <= 200ms in motionHooks.ts).
+ */
 export const motion = {
-  pressScale: 0.98,
+  pressScale: 0.975,
   rowPressScale: 0.988,
+  durationFastMin: 130,
+  durationFast: 175,
+  durationFastMax: 230,
+  durationMediumMin: 310,
+  durationMedium: 410,
+  durationMediumMax: 550,
+  durationSlowMin: 730,
+  durationSlow: 975,
+  durationSlowMax: 1300,
+  durationExit: 175,
+  reduceMotionCap: 200,
   springSnappy: {
     damping: 24,
     stiffness: 360,
@@ -222,7 +237,7 @@ export const motion = {
     stiffness: 240,
     mass: 0.95,
   },
-  fast: 150,
+  fast: 175,
   surface: 220,
 } as const;
 

@@ -459,3 +459,266 @@ export interface WslhPendingAction {
   classId?: string;
   payload: Record<string, unknown>;
 }
+
+// === Tier 1 Native Homeroom Modules (Build 10) ===
+
+export interface WslhSeatingPlanRecord {
+  _id?: string;
+  id?: string;
+  title?: string;
+  layout?: { rows?: number; cols?: number; aisleAfterCols?: number[] };
+  assignments?: { studentId: string; seatNo: number }[];
+  status?: 'draft' | 'applied';
+  updatedAt?: string;
+}
+
+export interface WslhSeatingContext {
+  students: WslhStudent[];
+  plans?: WslhSeatingPlanRecord[];
+  latestGrade?: { title?: string; averageScore?: number } | null;
+}
+
+export interface WslhDutyMember {
+  studentId?: string;
+  _id?: string;
+  name: string;
+  no?: number;
+  task?: string;
+  role?: string;
+}
+
+export interface WslhDutyToday {
+  configured: boolean;
+  date?: string;
+  dutyMode?: 'individual' | 'group' | 'smart' | string;
+  todayGroup?: {
+    id?: string;
+    name?: string;
+    leaderName?: string;
+    members?: WslhDutyMember[];
+  } | null;
+  todayDuty?: {
+    date?: string;
+    groupName?: string;
+    groupId?: string;
+    assignments?: { task?: string; studentId?: string; studentName?: string; name?: string }[];
+    members?: WslhDutyMember[];
+    students?: WslhDutyMember[];
+    tasks?: string[];
+  } | null;
+  todayLog?: {
+    _id?: string;
+    date?: string;
+    result?: 'qualified' | 'rework' | string;
+    note?: string;
+    completedAt?: string;
+  } | null;
+}
+
+export interface WslhDutyScheduleItem {
+  date: string;
+  weekday?: string;
+  groupName?: string;
+  groupId?: string;
+  members?: WslhDutyMember[];
+  assignments?: { task?: string; studentId?: string; studentName?: string; name?: string }[];
+  completed?: boolean;
+  result?: string;
+}
+
+export interface WslhDutyScheduleResult {
+  configured: boolean;
+  weeks?: number;
+  startDate?: string;
+  endDate?: string;
+  schedule: WslhDutyScheduleItem[];
+}
+
+export type WslhPeStatus = 'present' | 'menstrual' | 'leave' | 'absent';
+
+export interface WslhPeSessionSummary {
+  date: string;
+  sessionLabel?: string;
+  total: number;
+  count: number;
+  presentCount: number;
+  statusCounts?: Record<string, number>;
+}
+
+export interface WslhPeSemesterStat {
+  threshold?: number;
+  totalSessions?: number;
+  classRate?: number;
+  warningCount?: number;
+  students?: {
+    studentId: string;
+    studentName: string;
+    no?: number;
+    validCount: number;
+    totalSessions: number;
+    rate: number;
+    absent?: number;
+    leave?: number;
+    menstrual?: number;
+    warning?: boolean;
+  }[];
+}
+
+export type WslhPraiseCategory =
+  | 'learning_progress'
+  | 'responsibility'
+  | 'peer_help'
+  | 'labor'
+  | 'sports'
+  | 'arts'
+  | 'class_contribution';
+
+export interface WslhPraiseRecord {
+  _id: string;
+  recordId?: string;
+  studentIds?: string[];
+  studentSnapshots?: WslhBehaviorStudentSnapshot[];
+  studentNames?: string[];
+  category: WslhPraiseCategory | string;
+  fact: string;
+  occurredAt: string;
+  createdAt?: string;
+  status?: 'active' | 'voided';
+  version?: number;
+}
+
+export interface WslhPraiseStats {
+  totalCount?: number;
+  studentCount?: number;
+  categoryCounts?: Record<string, number>;
+  topStudents?: { studentId: string; studentName: string; count: number }[];
+}
+
+export interface WslhGradeStudentRow {
+  studentId?: string;
+  studentName?: string;
+  name?: string;
+  no?: number;
+  total?: number;
+  totalScore?: number;
+  rank?: number;
+  classRank?: number;
+  scores?: Record<string, number>;
+}
+
+export interface WslhGradeImport {
+  _id?: string;
+  id?: string;
+  importId?: string;
+  title?: string;
+  examName?: string;
+  examDate?: string;
+  date?: string;
+  createdAt?: string;
+  subjects?: string[];
+  fullMarks?: Record<string, number>;
+  studentCount?: number;
+  averageTotal?: number;
+  maxTotal?: number;
+  minTotal?: number;
+  passRate?: number;
+  excellentRate?: number;
+  rows?: WslhGradeStudentRow[];
+  students?: WslhGradeStudentRow[];
+  records?: WslhGradeStudentRow[];
+}
+
+export interface WslhShopOverview {
+  activeProducts?: number;
+  soldOutProducts?: number;
+  lowStockProducts?: number;
+  stockUnits?: number;
+  pendingOrders?: number;
+  deliveredOrders?: number;
+  cancelledOrders?: number;
+  totalPointsSpent?: number;
+}
+
+export interface WslhShopProduct {
+  productId?: string;
+  _id?: string;
+  id?: string;
+  name: string;
+  description?: string;
+  points: number;
+  stock: number;
+  active?: boolean;
+  deliveredCount?: number;
+}
+
+export interface WslhShopOrder {
+  orderId?: string;
+  _id?: string;
+  id?: string;
+  studentId?: string;
+  studentName?: string;
+  productId?: string;
+  productName?: string;
+  points: number;
+  status: 'pending' | 'delivered' | 'cancelled' | string;
+  createdAt?: number | string;
+  updatedAt?: number | string;
+}
+
+export interface WslhScanStudent {
+  studentId: string;
+  name: string;
+  no?: number;
+  points?: number;
+  studentCode?: string;
+}
+
+export interface WslhClassTimetableEntry {
+  dayOfWeek: number;
+  lessonNo: number;
+  subject: string;
+  teacherName?: string;
+  room?: string;
+}
+
+export interface WslhClassTimetable {
+  _id?: string;
+  title?: string;
+  lessonCount?: number;
+  entries?: WslhClassTimetableEntry[];
+  periodTimes?: { lessonNo: number; startTime?: string; endTime?: string }[];
+  updatedAt?: string;
+}
+
+// === L4 Proactive Heartbeat & Mobile Reminders ===
+
+export interface WslhHeartbeatItem {
+  _id: string;
+  classId?: string;
+  date?: string;
+  type: string;
+  severity?: 'high' | 'medium' | 'low' | string;
+  tone?: 'high' | 'medium' | 'calm' | string;
+  title: string;
+  desc: string;
+  count?: number;
+  targetType?: string;
+  targetId?: string;
+  studentId?: string;
+  studentName?: string;
+  status?: 'active' | 'resolved' | 'dismissed' | string;
+}
+
+export interface WslhMobileReminderItem {
+  _id: string;
+  id?: string;
+  type?: string;
+  severity?: string;
+  title: string;
+  desc?: string;
+  body?: string;
+  studentId?: string;
+  studentName?: string;
+  status?: string;
+  createdAt?: string | number;
+}

@@ -56,6 +56,7 @@ import {
   IconButton,
   MarkdownText,
   Pill,
+  ReasoningEffortSlider,
   Row,
   SectionHeader,
   Sheet,
@@ -115,7 +116,6 @@ const TOOL_LABELS: Record<string, string> = {
   save_teaching_memory: '保存教学记忆',
 };
 
-const THINKING_CYCLE: readonly ThinkingLevel[] = ['off', 'low', 'medium', 'high'];
 const THINKING_LABEL: Record<ThinkingLevel, string> = {
   off: '思考: 关',
   low: '思考: 低',
@@ -216,6 +216,7 @@ export default function ChatModalScreen() {
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
+  const [thinkingSliderOpen, setThinkingSliderOpen] = useState(false);
   const [renamingSession, setRenamingSession] = useState<MobileChatSession | null>(null);
   const [renameText, setRenameText] = useState('');
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
@@ -554,12 +555,9 @@ export default function ChatModalScreen() {
     });
   };
 
-  const handleCycleThinking = async () => {
-    if (!workspaceId) return;
-    const idx = THINKING_CYCLE.indexOf(thinkingLevel);
-    const next = THINKING_CYCLE[(idx + 1) % THINKING_CYCLE.length];
+  const handleSelectThinking = async (next: ThinkingLevel) => {
     setThinkingLevelState(next);
-    triggerSelectionHaptic();
+    if (!workspaceId) return;
     try {
       await setThinkingLevel(workspaceId, next);
       void queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
@@ -1190,33 +1188,70 @@ export default function ChatModalScreen() {
           </ScrollView>
         ) : null}
 
+        {/* Collapsible LeiBox Reasoning Effort Slider */}
+        {thinkingSliderOpen ? (
+          <View
+            style={[
+              styles.thinkingTray,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.separator,
+                borderRadius: radii.md,
+              },
+            ]}>
+            <ReasoningEffortSlider
+              value={thinkingLevel}
+              onChange={(next) => void handleSelectThinking(next)}
+            />
+          </View>
+        ) : null}
+
         {/* Composer Utility Row: Thinking Depth + Execution Space + Attach Hint */}
         <View style={styles.composerMetaRow}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => void handleCycleThinking()}
+            accessibilityLabel="调节模型思考强度"
+            onPress={() => {
+              triggerLightHaptic();
+              setThinkingSliderOpen((prev) => !prev);
+            }}
             style={[
               styles.metaChip,
               {
-                backgroundColor: thinkingLevel === 'off' ? colors.surfaceSoft : colors.accentSoft,
-                borderColor: thinkingLevel === 'off' ? colors.border : colors.accent,
+                backgroundColor:
+                  thinkingSliderOpen || thinkingLevel !== 'off'
+                    ? colors.accentSoft
+                    : colors.surfaceSoft,
+                borderColor:
+                  thinkingSliderOpen || thinkingLevel !== 'off' ? colors.accent : colors.border,
               },
             ]}>
             <SymbolIcon
               name="brain.head.profile"
               size={11}
-              color={thinkingLevel === 'off' ? colors.textMuted : colors.accent}
+              color={
+                thinkingSliderOpen || thinkingLevel !== 'off' ? colors.accent : colors.textMuted
+              }
             />
             <Text
               style={[
                 typography.caption1,
                 {
-                  color: thinkingLevel === 'off' ? colors.textMuted : colors.accent,
+                  color:
+                    thinkingSliderOpen || thinkingLevel !== 'off' ? colors.accent : colors.textMuted,
                   fontWeight: '600',
                 },
               ]}>
               {THINKING_LABEL[thinkingLevel]}
             </Text>
+            <SymbolIcon
+              name={thinkingSliderOpen ? 'chevron.down' : 'chevron.up'}
+              size={9}
+              color={
+                thinkingSliderOpen || thinkingLevel !== 'off' ? colors.accent : colors.textDim
+              }
+              weight="semibold"
+            />
           </Pressable>
 
           <Pressable
@@ -1409,6 +1444,13 @@ export default function ChatModalScreen() {
             }
           />
         </GroupedList>
+
+        <View style={{ marginTop: spacing.lg }}>
+          <ReasoningEffortSlider
+            value={thinkingLevel}
+            onChange={(next) => void handleSelectThinking(next)}
+          />
+        </View>
       </Sheet>
 
       <Sheet
@@ -1657,6 +1699,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  thinkingTray: {
+    padding: 10,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   metaChip: {
     flexDirection: 'row',

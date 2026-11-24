@@ -110,3 +110,74 @@ export async function scheduleTaskReminder(params: {
     return { deliveredLocally: false, deduplicated: false };
   }
 }
+
+const L4_MORNING_ATTENDANCE_ID = 'edupi-l4-am-attendance';
+const L4_AFTERNOON_WRAPUP_ID = 'edupi-l4-pm-wrapup';
+
+/**
+ * Schedules deterministic, deduplicated L4 proactive daily reminders on-device
+ * (08:10 morning attendance check + 17:20 end-of-day duty/risk wrap-up).
+ * Never prompts unsolicited permission dialogs; runs only when notification
+ * permission is already granted and respects user domain toggles.
+ */
+export async function syncProactiveLocalNotifications(params: {
+  enabled: boolean;
+  localAlertsEnabled: boolean;
+  attendanceDutyEnabled: boolean;
+  riskFollowupEnabled: boolean;
+  wslhLinked: boolean;
+  className?: string;
+}): Promise<void> {
+  try {
+    const existing = await Notifications.getPermissionsAsync();
+    if (existing.status !== 'granted') return;
+
+    await Notifications.cancelScheduledNotificationAsync(L4_MORNING_ATTENDANCE_ID).catch(() => {});
+    await Notifications.cancelScheduledNotificationAsync(L4_AFTERNOON_WRAPUP_ID).catch(() => {});
+
+    if (!params.enabled || !params.localAlertsEnabled) return;
+
+    const label = params.className ? `（${params.className}）` : '';
+
+    if (params.wslhLinked && params.attendanceDutyEnabled) {
+      await Notifications.scheduleNotificationAsync({
+        identifier: L4_MORNING_ATTENDANCE_ID,
+        content: {
+          title: `早读考勤提醒${label}`,
+          body: '点此 10 秒完成今日上午考勤点名，并核对值日生安排。',
+          data: {
+            kind: 'l4_homeroom',
+            route: '/(tabs)/homeroom',
+            action: 'attendance',
+          },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DAILY,
+          hour: 8,
+          minute: 10,
+        },
+      });
+    }
+
+    if (params.riskFollowupEnabled) {
+      await Notifications.scheduleNotificationAsync({
+        identifier: L4_AFTERNOON_WRAPUP_ID,
+        content: {
+          title: `放学前班务与学情收口${label}`,
+          body: '小派已整理今日待跟进事项、未确认通知与明日课前准备建议。',
+          data: {
+            kind: 'l4_wrapup',
+            route: '/(tabs)',
+          },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DAILY,
+          hour: 17,
+          minute: 20,
+        },
+      });
+    }
+  } catch {
+    // Non-fatal in simulators or restricted environments
+  }
+}

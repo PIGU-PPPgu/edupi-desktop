@@ -10,7 +10,6 @@ import type { WslhAttendanceStatus } from '@/api/wslh/types';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
-  Button,
   EmptyState,
   GroupedList,
   Pill,
@@ -20,6 +19,7 @@ import {
   SegmentedControl,
   Sheet,
   SkeletonCard,
+  TactilePushButton,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSelectionHaptic,
@@ -357,7 +357,7 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
           <EmptyState icon="person.2" title="暂无学生名单" />
         )}
 
-        <Button
+        <TactilePushButton
           title={
             submitMutation.isPending
               ? '正在同步考勤…'
@@ -369,8 +369,6 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
           loading={submitMutation.isPending}
           disabled={submitMutation.isPending || students.length === 0}
           onPress={() => void handleSubmit()}
-          fullWidth
-          size="lg"
         />
       </View>
     </Sheet>

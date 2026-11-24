@@ -21,6 +21,10 @@ import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
+import {
+  WslhGradeAnalysisSheet,
+  WslhSeatingSheet,
+} from '@/components/WslhSeatingAndGradesSheets';
 import { useUnifiedStudents } from '@/state/unifiedStudents';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
@@ -63,11 +67,13 @@ export default function ClassesScreen() {
   const [classroomOpen, setClassroomOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
 
-  // Top 6 native homeroom action sheets
+  // Top 6 + Tier 1 native homeroom action sheets
   const [attendanceOpen, setAttendanceOpen] = useState(false);
   const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [homeworkOpen, setHomeworkOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [seatingOpen, setSeatingOpen] = useState(false);
+  const [gradesOpen, setGradesOpen] = useState(false);
 
   const effectiveSelectedClass =
     selectedClass !== 'ALL' && !classes.includes(selectedClass) ? 'ALL' : selectedClass;
@@ -138,6 +144,20 @@ export default function ClassesScreen() {
                 icon: 'doc.text.magnifyingglass' as SFSymbol,
                 accent: false,
                 onPress: () => setHomeworkOpen(true),
+              },
+              {
+                key: 'seating',
+                label: '座位表',
+                icon: 'rectangle.grid.3x2' as SFSymbol,
+                accent: false,
+                onPress: () => setSeatingOpen(true),
+              },
+              {
+                key: 'grades',
+                label: '成绩分析',
+                icon: 'chart.bar.xaxis' as SFSymbol,
+                accent: false,
+                onPress: () => setGradesOpen(true),
               },
               {
                 key: 'note',
@@ -391,6 +411,8 @@ export default function ClassesScreen() {
           <WslhBehaviorSheet visible={behaviorOpen} onClose={() => setBehaviorOpen(false)} />
           <WslhHomeworkSheet visible={homeworkOpen} onClose={() => setHomeworkOpen(false)} />
           <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
+          <WslhSeatingSheet visible={seatingOpen} onClose={() => setSeatingOpen(false)} />
+          <WslhGradeAnalysisSheet visible={gradesOpen} onClose={() => setGradesOpen(false)} />
         </>
       ) : null}
     </View>

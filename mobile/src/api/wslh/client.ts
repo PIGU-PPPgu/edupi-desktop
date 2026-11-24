@@ -7,22 +7,39 @@ import type {
   WslhBehaviorSummary,
   WslhClassTask,
   WslhClassTaskDetail,
+  WslhClassTimetable,
   WslhDashboardStats,
+  WslhDutyScheduleResult,
+  WslhDutyToday,
   WslhFollowUp,
   WslhFollowUpMethod,
+  WslhGradeImport,
+  WslhHeartbeatItem,
   WslhHomeworkBehaviorPreview,
   WslhHomeworkDetail,
   WslhHomeworkRecord,
   WslhLoginTicket,
+  WslhMobileReminderItem,
   WslhMoment,
   WslhNoticeTemplate,
+  WslhPeSemesterStat,
+  WslhPeSessionSummary,
+  WslhPeStatus,
+  WslhPraiseCategory,
+  WslhPraiseRecord,
+  WslhPraiseStats,
   WslhPublicSession,
   WslhRecordingCapability,
   WslhRecordingItem,
   WslhRiskItem,
   WslhRiskLevel,
   WslhRiskStatus,
+  WslhScanStudent,
   WslhScheduleItem,
+  WslhSeatingContext,
+  WslhShopOrder,
+  WslhShopOverview,
+  WslhShopProduct,
   WslhStudent,
   WslhStudentProfileBundle,
   WslhStudentTaskStatus,
@@ -851,6 +868,214 @@ export const wslhApi = {
     deleteItem: (id: string, classId?: string) =>
       callWslhCore<{ success: boolean }>('schedule.deleteItem', {
         id,
+        ...(classId ? { classId } : {}),
+      }),
+  },
+
+  // === Tier 1 Native Homeroom Modules (Build 10) ===
+  seating: {
+    context: (classId?: string) =>
+      callWslhCore<WslhSeatingContext>('seating.context', classId ? { classId } : {}),
+    list: (classId?: string) =>
+      callWslhCore<WslhStudent[]>('students.seating', classId ? { classId } : {}),
+    swap: (params: { classId?: string; studentIdA: string; studentIdB: string }) =>
+      callWslhCore<{
+        success: boolean;
+        seatA: number;
+        seatB: number;
+        nameA: string;
+        nameB: string;
+      }>('students.swapSeat', params),
+  },
+
+  duty: {
+    getToday: (classId?: string) =>
+      callWslhCore<WslhDutyToday>('duty.getToday', classId ? { classId } : {}),
+    schedule: (params: { classId?: string; weeks?: 2 | 4; startDate?: string } = {}) =>
+      callWslhCore<WslhDutyScheduleResult>('duty.schedule', params),
+    markComplete: (params: {
+      classId?: string;
+      date?: string;
+      groupId?: string;
+      note?: string;
+      result?: 'qualified' | 'rework';
+    } = {}) =>
+      callWslhCore<{ success: boolean; result: 'qualified' | 'rework'; reworkCount: number }>(
+        'duty.markComplete',
+        params,
+      ),
+    adjust: (params: {
+      classId?: string;
+      date: string;
+      originalStudentId: string;
+      substituteStudentId: string;
+      reason?: string;
+    }) => callWslhCore<{ success: boolean }>('duty.adjust', params),
+    history: (classId?: string, limit = 15) =>
+      callWslhCore<Record<string, unknown>[]>('duty.history', {
+        ...(classId ? { classId } : {}),
+        limit,
+      }),
+  },
+
+  pe: {
+    list: (params: { classId?: string; date?: string; sessionLabel?: string } = {}) =>
+      callWslhCore<
+        | { students?: number; sessions?: WslhPeSessionSummary[] }
+        | { _id?: string; studentId?: string; status: WslhPeStatus; remark?: string }[]
+      >('pe.list', params),
+    submit: (params: {
+      classId?: string;
+      date: string;
+      sessionLabel?: string;
+      statusMap: Record<string, WslhPeStatus>;
+      remarkMap?: Record<string, string>;
+    }) =>
+      callWslhCore<{
+        success: boolean;
+        submitted: number;
+        warnings?: {
+          studentId: string;
+          studentName: string;
+          validCount: number;
+          totalSessions: number;
+          rate: number;
+        }[];
+      }>('pe.submit', params),
+    semesterStat: (params: { classId?: string; threshold?: number } = {}) =>
+      callWslhCore<WslhPeSemesterStat>('pe.semesterStat', params),
+  },
+
+  praise: {
+    list: (params: { classId?: string; studentId?: string; limit?: number } = {}) =>
+      callWslhCore<WslhPraiseRecord[]>('praise.list', params),
+    create: (params: {
+      classId?: string;
+      studentIds: string[];
+      category: WslhPraiseCategory;
+      fact: string;
+      occurredAt: string;
+      includeInGrowthReport?: boolean;
+      requestToken?: string;
+    }) =>
+      callWslhCore<WslhPraiseRecord>('praise.create', {
+        ...params,
+        requestToken: params.requestToken || makeWslhRequestToken('prs'),
+      }),
+    stats: (classId?: string) =>
+      callWslhCore<WslhPraiseStats>('praise.stats', classId ? { classId } : {}),
+    void: (params: {
+      classId?: string;
+      recordId: string;
+      reason: string;
+      expectedVersion?: number;
+    }) => callWslhCore<WslhPraiseRecord>('praise.void', params),
+  },
+
+  grades: {
+    listImports: async (classId?: string): Promise<WslhGradeImport[]> => {
+      const res = await callWslhCore<
+        WslhGradeImport[] | { items?: WslhGradeImport[]; nextCursor?: string }
+      >('gradeAnalysis.listImports', {
+        ...(classId ? { classId } : {}),
+        paginated: true,
+        pageSize: 50,
+      });
+      if (Array.isArray(res)) return res;
+      return Array.isArray(res?.items) ? res.items : [];
+    },
+  },
+
+  shop: {
+    overview: (classId: string) =>
+      callWslhCore<WslhShopOverview>('behavior.shop.teacher.overview', { classId }),
+    products: async (classId: string): Promise<WslhShopProduct[]> => {
+      const res = await callWslhCore<WslhShopProduct[] | { items?: WslhShopProduct[] }>(
+        'behavior.shop.teacher.products',
+        { classId },
+      );
+      return Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+    },
+    orders: async (classId: string, status?: 'pending' | 'delivered' | 'cancelled'): Promise<WslhShopOrder[]> => {
+      const res = await callWslhCore<WslhShopOrder[] | { items?: WslhShopOrder[] }>(
+        'behavior.shop.teacher.orders',
+        { classId, ...(status ? { status } : {}) },
+      );
+      return Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+    },
+    updateOrder: (classId: string, orderId: string, operation: 'deliver' | 'cancel') =>
+      callWslhCore<WslhShopOrder>('behavior.shop.teacher.updateOrder', {
+        classId,
+        orderId,
+        operation,
+      }),
+    saveProduct: (params: {
+      classId: string;
+      productId?: string;
+      name: string;
+      points: number;
+      stock: number;
+      description?: string;
+      active?: boolean;
+      expectedVersion?: number;
+    }) => callWslhCore<WslhShopProduct>('behavior.shop.teacher.saveProduct', params),
+  },
+
+  scan: {
+    studentCode: (classId: string, studentId: string) =>
+      callWslhCore<{ code: string }>('behavior.scan.studentCode', { classId, studentId }),
+    studentResolve: (classId: string, studentCode: string) =>
+      callWslhCore<WslhScanStudent>('behavior.scan.studentResolve', { classId, studentCode }),
+    adjust: (params: {
+      classId: string;
+      studentCode: string;
+      points: number;
+      requestId?: string;
+    }) =>
+      callWslhCore<{
+        recordId: string;
+        behaviorLabel: string;
+        points: number;
+        duplicate?: boolean;
+      }>('behavior.scan.adjust', {
+        ...params,
+        requestId: params.requestId || makeWslhRequestToken('scan'),
+      }),
+  },
+
+  timetable: {
+    get: (classId?: string) =>
+      callWslhCore<WslhClassTimetable | null>('class.timetable.get', classId ? { classId } : {}),
+  },
+
+  // === L4 Proactive Heartbeat & Mobile Reminders ===
+  heartbeat: {
+    list: (params: { classId?: string; date?: string; status?: 'active' | 'all' } = {}) =>
+      callWslhCore<WslhHeartbeatItem[]>('heartbeat.list', params),
+    generate: (params: { classId?: string; date?: string } = {}) =>
+      callWslhCore<Record<string, unknown>>('heartbeat.generate', params),
+    resolve: (params: {
+      classId?: string;
+      itemId: string;
+      status?: 'resolved' | 'dismissed';
+      reason?: string;
+    }) => callWslhCore<{ success: boolean; status: string }>('heartbeat.resolve', params),
+  },
+
+  mobileReminders: {
+    list: (classId?: string) =>
+      callWslhCore<WslhMobileReminderItem[] | { items?: WslhMobileReminderItem[] }>(
+        'mobile.reminders.list',
+        classId ? { classId } : {},
+      ),
+    open: (itemId: string, classId?: string) =>
+      callWslhCore<{ success?: boolean }>('mobile.reminders.open', {
+        itemId,
+        ...(classId ? { classId } : {}),
+      }),
+    dismiss: (itemId: string, classId?: string) =>
+      callWslhCore<{ success?: boolean }>('mobile.reminders.dismiss', {
+        itemId,
         ...(classId ? { classId } : {}),
       }),
   },

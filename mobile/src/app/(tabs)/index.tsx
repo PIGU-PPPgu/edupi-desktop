@@ -1,23 +1,40 @@
 import { type Href, useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
+  useWslhAttendanceQuery,
   useWslhDashboardQuery,
+  useWslhDismissMobileReminderMutation,
+  useWslhDutyTodayQuery,
+  useWslhGenerateHeartbeatMutation,
+  useWslhHeartbeatQuery,
+  useWslhMobileRemindersQuery,
+  useWslhResolveHeartbeatMutation,
   useWslhRisksQuery,
   useWslhStudentsQuery,
 } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import {
+  ProactiveAutonomySheet,
+  ProactivePulseSection,
+} from '@/components/ProactivePulseSection';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
+import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
+import { WslhDutySheet } from '@/components/WslhDutyAndPeSheets';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import { WslhRiskDetailSheet } from '@/components/WslhRiskAndNoticeSheets';
+import {
+  type ProactivePulseItem,
+  useSynthesizedProactivePulse,
+} from '@/state/proactivePulse';
 import {
   useChatSessionsQuery,
   useDashboardData,
@@ -42,8 +59,14 @@ import {
   SkeletonCard,
   SymbolIcon,
   triggerLightHaptic,
+  triggerSuccessHaptic,
+  useToast,
 } from '@/ui';
-import { formatPeriodLabel, formatShortDate, formatTodayHeader } from '@/utils/date';
+import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
+import {
+  ensureNotificationSetup,
+  syncProactiveLocalNotifications,
+} from '@/utils/notifications';
 
 function plainPreview(text: string | null | undefined): string {
   if (!text) return '点击继续对话';
@@ -52,8 +75,9 @@ function plainPreview(text: string | null | undefined): string {
 
 export default function HomeScreen() {
   const { colors, radii, spacing, typography } = useTheme();
+  const { showToast } = useToast();
   const router = useRouter();
-  const { workspaceError, reloadWorkspaces } = useSession();
+  const { workspaceId, workspaceError, reloadWorkspaces } = useSession();
   const wslh = useWslhSession();
   const {
     query,
@@ -69,9 +93,19 @@ export default function HomeScreen() {
   const remindersQuery = useRemindersQuery(true);
   const factsQuery = useFactsQuery(true);
 
+  const todayIso = getTodayIso();
+  const currentSlot: 'am' | 'pm' = new Date().getHours() < 12 ? 'am' : 'pm';
+
   const wslhDashQuery = useWslhDashboardQuery(wslh.linked);
   const wslhRisksQuery = useWslhRisksQuery(wslh.linked);
   const wslhStudentsQuery = useWslhStudentsQuery(wslh.linked);
+  const wslhAttendanceQuery = useWslhAttendanceQuery(todayIso, currentSlot, wslh.linked);
+  const wslhDutyTodayQuery = useWslhDutyTodayQuery(wslh.linked);
+  const wslhHeartbeatQuery = useWslhHeartbeatQuery(wslh.linked);
+  const wslhMobileRemindersQuery = useWslhMobileRemindersQuery(wslh.linked);
+  const generateHeartbeatMutation = useWslhGenerateHeartbeatMutation();
+  const resolveHeartbeatMutation = useWslhResolveHeartbeatMutation();
+  const dismissMobileReminderMutation = useWslhDismissMobileReminderMutation();
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
@@ -80,12 +114,15 @@ export default function HomeScreen() {
   const [taskCreateOpen, setTaskCreateOpen] = useState(false);
   const [obsCreateOpen, setObsCreateOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [factsOpen, setFactsOpen] = useState(false);
+  const [proactiveSettingsOpen, setProactiveSettingsOpen] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 
-  // Top 6 Wslh quick sheets
+  // Top Wslh quick sheets
   const [attendanceOpen, setAttendanceOpen] = useState(false);
   const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [dutyOpen, setDutyOpen] = useState(false);
   const [selectedRiskId, setSelectedRiskId] = useState<string | null>(null);
 
   const selectedTask = useMemo(
@@ -107,9 +144,11 @@ export default function HomeScreen() {
           ? '电脑端优先'
           : '云端空间';
 
-  const pendingRemindersCount = (remindersQuery.data ?? []).filter(
-    (r) => !r.acknowledged_at,
-  ).length;
+  const unackedReminders = useMemo(
+    () => (remindersQuery.data ?? []).filter((r) => !r.acknowledged_at),
+    [remindersQuery.data],
+  );
+  const pendingRemindersCount = unackedReminders.length;
   const pendingFactsCount = (factsQuery.data ?? []).filter(
     (f) => f.status === 'candidate' || f.status === 'held',
   ).length;
@@ -132,12 +171,147 @@ export default function HomeScreen() {
     (wslhDash?.unconfirmedNotices ?? 0) +
     (wslhDash?.unsubmittedCollections ?? 0);
 
+  const pulseInput = useMemo(
+    () => ({
+      todayTimetable,
+      pendingTasks,
+      reviewTasks,
+      pendingFactsCount,
+      unackedReminders,
+      wslhLinked: wslh.linked,
+      wslhClassName: wslh.activeClassName,
+      wslhDash,
+      wslhAttendance: wslhAttendanceQuery.data,
+      wslhDutyToday: wslhDutyTodayQuery.data,
+      wslhRisks: wslhRisksQuery.data,
+      wslhHeartbeats: wslhHeartbeatQuery.data,
+      wslhMobileReminders: wslhMobileRemindersQuery.data,
+    }),
+    [
+      pendingFactsCount,
+      pendingTasks,
+      reviewTasks,
+      todayTimetable,
+      unackedReminders,
+      wslh.activeClassName,
+      wslh.linked,
+      wslhAttendanceQuery.data,
+      wslhDash,
+      wslhDutyTodayQuery.data,
+      wslhHeartbeatQuery.data,
+      wslhMobileRemindersQuery.data,
+      wslhRisksQuery.data,
+    ],
+  );
+
+  const {
+    prefs: proactivePrefs,
+    updatePrefs: updateProactivePrefs,
+    pulseItems,
+    dismissLocal: dismissPulseLocal,
+  } = useSynthesizedProactivePulse(pulseInput);
+
+  useEffect(() => {
+    void syncProactiveLocalNotifications({
+      enabled: proactivePrefs.enabled,
+      localAlertsEnabled: proactivePrefs.localAlertsEnabled,
+      attendanceDutyEnabled: proactivePrefs.domains.attendance_duty,
+      riskFollowupEnabled: proactivePrefs.domains.risk_followup,
+      wslhLinked: wslh.linked,
+      className: wslh.activeClassName,
+    });
+  }, [
+    proactivePrefs.domains.attendance_duty,
+    proactivePrefs.domains.risk_followup,
+    proactivePrefs.enabled,
+    proactivePrefs.localAlertsEnabled,
+    wslh.activeClassName,
+    wslh.linked,
+  ]);
+
   const recentSessions = (sessionsQuery.data?.sessions ?? []).slice(0, 4);
   const nextSlot = todayTimetable[0] ?? null;
   const nextCal = upcomingCalendar[0] ?? null;
 
   const openChat = (params?: { sessionId?: string; prompt?: string }) => {
     router.push({ pathname: '/chat', params } as unknown as Href);
+  };
+
+  const handlePulseAction = (item: ProactivePulseItem) => {
+    if (item.actionKind === 'open_attendance') {
+      setAttendanceOpen(true);
+      return;
+    }
+    if (item.actionKind === 'open_duty') {
+      setDutyOpen(true);
+      return;
+    }
+    if (item.actionKind === 'open_risk' && item.targetId) {
+      setSelectedRiskId(item.targetId);
+      return;
+    }
+    if (item.actionKind === 'open_tasks') {
+      router.push('/(tabs)/tasks' as Href);
+      return;
+    }
+    if (item.actionKind === 'open_review') {
+      setFactsOpen(true);
+      return;
+    }
+    if (item.actionKind === 'open_reminders') {
+      setRemindersOpen(true);
+      return;
+    }
+    if (item.actionKind === 'open_chat_prompt') {
+      openChat({ prompt: item.chatPrompt || item.title });
+    }
+  };
+
+  const handlePulseDismiss = (item: ProactivePulseItem) => {
+    dismissPulseLocal(item.id);
+    if (item.wslhHeartbeatId) {
+      void resolveHeartbeatMutation
+        .mutateAsync({ itemId: item.wslhHeartbeatId, status: 'dismissed' })
+        .catch(() => {});
+    } else if (item.wslhReminderId) {
+      void dismissMobileReminderMutation.mutateAsync(item.wslhReminderId).catch(() => {});
+    }
+  };
+
+  const handleRefreshPulse = async () => {
+    if (!wslh.linked) return;
+    try {
+      await generateHeartbeatMutation.mutateAsync();
+      await Promise.all([
+        wslhHeartbeatQuery.refetch(),
+        wslhMobileRemindersQuery.refetch(),
+        wslhAttendanceQuery.refetch(),
+        wslhDutyTodayQuery.refetch(),
+      ]);
+      triggerSuccessHaptic();
+      showToast('已完成今日班务与学情巡检', 'success');
+    } catch {
+      showToast('巡检刷新完成', 'info');
+    }
+  };
+
+  const handleEnableSystemAlerts = async () => {
+    const status = await ensureNotificationSetup(workspaceId, { prompt: true });
+    if (status !== 'granted') {
+      showToast('请在 iOS 系统设置中允许 EduPi 发送通知', 'warning');
+      return;
+    }
+    await syncProactiveLocalNotifications({
+      enabled: proactivePrefs.enabled,
+      localAlertsEnabled: true,
+      attendanceDutyEnabled: proactivePrefs.domains.attendance_duty,
+      riskFollowupEnabled: proactivePrefs.domains.risk_followup,
+      wslhLinked: wslh.linked,
+      className: wslh.activeClassName,
+    });
+    updateProactivePrefs((prev) => ({ ...prev, enabled: true, localAlertsEnabled: true }));
+    triggerSuccessHaptic();
+    showToast('已同步 08:10 早读考勤与 17:20 放学前收口提醒', 'success');
   };
 
   const displayStudentCount = wslh.linked && wslhStudentCount > 0 ? wslhStudentCount : students.length;
@@ -168,6 +342,10 @@ export default function HomeScreen() {
             void wslhDashQuery.refetch();
             void wslhRisksQuery.refetch();
             void wslhStudentsQuery.refetch();
+            void wslhAttendanceQuery.refetch();
+            void wslhDutyTodayQuery.refetch();
+            void wslhHeartbeatQuery.refetch();
+            void wslhMobileRemindersQuery.refetch();
           }
         }}
         headerLeft={
@@ -238,6 +416,13 @@ export default function HomeScreen() {
         }
         headerRight={
           <>
+            <IconButton
+              icon="calendar"
+              accessibilityLabel="日程与课表"
+              variant="ghost"
+              size={30}
+              onPress={() => router.push('/schedule' as Href)}
+            />
             <IconButton
               icon="bell"
               accessibilityLabel="提醒收件箱"
@@ -408,7 +593,7 @@ export default function HomeScreen() {
                     accessibilityRole="button"
                     onPress={() => {
                       triggerLightHaptic();
-                      router.push('/(tabs)/schedule' as Href);
+                      router.push('/schedule' as Href);
                     }}
                     style={styles.metricCell}>
                     <RollingNumber
@@ -421,6 +606,22 @@ export default function HomeScreen() {
                 </>
               )}
             </View>
+
+            {/* L4 Proactive Copilot Pulse */}
+            <ProactivePulseSection
+              items={pulseItems}
+              enabled={proactivePrefs.enabled}
+              refreshing={
+                generateHeartbeatMutation.isPending ||
+                wslhHeartbeatQuery.isRefetching ||
+                wslhMobileRemindersQuery.isRefetching
+              }
+              wslhLinked={wslh.linked}
+              onRefreshPulse={() => void handleRefreshPulse()}
+              onOpenSettings={() => setProactiveSettingsOpen(true)}
+              onAction={handlePulseAction}
+              onDismiss={handlePulseDismiss}
+            />
 
             {/* 2x2 Editorial Launchpad (Adapts progressively when Wslh is linked) */}
             <View style={{ gap: spacing.xs }}>
@@ -660,7 +861,7 @@ export default function HomeScreen() {
                         <Pill label={formatPeriodLabel(nextSlot.period) || '今日'} tone="neutral" />
                       }
                       chevron
-                      onPress={() => router.push('/(tabs)/schedule' as Href)}
+                      onPress={() => router.push('/schedule' as Href)}
                     />
                   ) : nextCal ? (
                     <Row
@@ -673,7 +874,7 @@ export default function HomeScreen() {
                         ) : null
                       }
                       chevron
-                      onPress={() => router.push('/(tabs)/schedule' as Href)}
+                      onPress={() => router.push('/schedule' as Href)}
                     />
                   ) : null}
 
@@ -820,12 +1021,21 @@ export default function HomeScreen() {
       <TaskFormSheet visible={taskCreateOpen} onClose={() => setTaskCreateOpen(false)} />
       <TaskDetailSheet task={selectedTask} onClose={() => setSelectedTaskId(null)} />
       <ObservationFormSheet visible={obsCreateOpen} onClose={() => setObsCreateOpen(false)} />
+      <SpaceFactsSheet visible={factsOpen} onClose={() => setFactsOpen(false)} />
+      <ProactiveAutonomySheet
+        visible={proactiveSettingsOpen}
+        prefs={proactivePrefs}
+        onUpdatePrefs={updateProactivePrefs}
+        onEnableSystemAlerts={() => void handleEnableSystemAlerts()}
+        onClose={() => setProactiveSettingsOpen(false)}
+      />
 
       {wslh.linked ? (
         <>
           <WslhAttendanceSheet visible={attendanceOpen} onClose={() => setAttendanceOpen(false)} />
           <WslhBehaviorSheet visible={behaviorOpen} onClose={() => setBehaviorOpen(false)} />
           <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
+          <WslhDutySheet visible={dutyOpen} onClose={() => setDutyOpen(false)} />
           <WslhRiskDetailSheet riskId={selectedRiskId} onClose={() => setSelectedRiskId(null)} />
         </>
       ) : null}

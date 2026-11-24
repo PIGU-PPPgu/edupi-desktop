@@ -15,37 +15,25 @@ function feat(
 }
 
 /**
- * Secondary / heavy-interaction Headteacher-helper modules served via authenticated WebView.
- * Top 6 high-frequency workflows (考勤、行为积分、随手留痕/录音、作业登记、统一学生档案、风险与通知)
- * are built natively in EduPi Editorial UI and intentionally omitted here.
+ * Remaining specialized / desktop-heavy Headteacher-helper modules served via WebView.
+ * All 12 core native workflows (考勤、行为积分、随手留痕/录音、作业、统一学生档案、风险与通知、
+ * 智能座位表、成绩分析、值日轮值、体育考勤、成长表扬、积分商城/扫码加分) are built 100% natively.
  */
 const HEAD_TEACHER_GROUPS: WslhSecondaryFeatureGroup[] = [
   {
-    title: '班级与排班',
+    title: '成长报告与协同',
     items: [
-      feat('Seating', '智能座位安排', '3D 排座方案与学生特征配置', 'rectangle.grid.3x2'),
-      feat('DutyRoster', '值日轮值表', '分组值日排班、调班与检查记录', 'checklist'),
-      feat('PEAttendance', '体育考勤', '体育课出勤与达标预警统计', 'figure.run'),
+      feat('GrowthReports', '学期成长档案', '一键生成并审阅全班成长报告', 'doc.richtext'),
+      feat('ClassDevelopmentReport', '班级发展报告', '阶段性班情总结报告导出', 'chart.pie'),
       feat('SubjectTeacherCollaboration', '学科教师协作', '多学科任课评价与班级协同', 'person.3'),
     ],
   },
   {
-    title: '成绩与成长报告',
-    items: [
-      feat('GradeAnalysis', '成绩分析看板', '考试分布、进退步与学科对比', 'chart.bar.xaxis'),
-      feat('GradeImport', '导入成绩表', 'Excel / CSV 成绩批量导入映射', 'square.and.arrow.down'),
-      feat('Trends', '成长趋势图', '多期成绩与考勤变化趋势', 'chart.line.uptrend.xyaxis'),
-      feat('GrowthReports', '学期成长档案', '一键生成并审阅全班成长报告', 'doc.richtext'),
-      feat('PraiseRecords', '成长表扬与奖状', '批量生成成长表扬与荣誉证书', 'rosette'),
-      feat('ClassDevelopmentReport', '班级发展报告', '阶段性班情总结报告导出', 'chart.pie'),
-    ],
-  },
-  {
-    title: '调解、扫描与工具',
+    title: '调解、导入与进阶工具',
     items: [
       feat('ClassCourt', '班级调解（班级法庭）', '多方陈述、录音证据与调解归档', 'scale.3d'),
+      feat('GradeImport', '批量导入成绩表', 'Excel / CSV 成绩批量导入映射', 'square.and.arrow.down'),
       feat('SmartScan', '智能拍照扫描', '拍照识别名单、回执与手写材料', 'doc.viewfinder'),
-      feat('Scan', '扫一扫加分码', '扫描学生码与积分卡快捷记分', 'qrcode.viewfinder'),
       feat('ImportCenter', '导入中心', '学生名单与班级资料批量导入', 'tray.and.arrow.down'),
       feat('Toolbox', '班主任工具箱', '更多实用班务辅助小工具', 'wrench.and.screwdriver'),
     ],

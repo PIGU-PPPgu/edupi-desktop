@@ -12,6 +12,7 @@ import {
   Card,
   Pill,
   SymbolIcon,
+  TransferGlowOverlay,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSuccessHaptic,
@@ -208,7 +209,8 @@ export function WslhActionConfirmCard({ action }: WslhActionConfirmCardProps) {
   };
 
   return (
-    <Card padding="md" style={{ marginTop: spacing.xs }}>
+    <Card padding="md" style={{ marginTop: spacing.xs, position: 'relative' }}>
+      <TransferGlowOverlay active={status === 'confirmed'} />
       <View style={{ gap: spacing.sm }}>
         <View style={styles.headerRow}>
           <SymbolIcon

@@ -32,7 +32,12 @@ const TAB_SPECS: readonly TabSpec[] = [
     icon: 'rectangle.split.3x1',
     activeIcon: 'rectangle.split.3x1.fill',
   },
-  { name: 'schedule', label: '日程', icon: 'calendar', activeIcon: 'calendar' },
+  {
+    name: 'homeroom',
+    label: '班务',
+    icon: 'square.grid.2x2',
+    activeIcon: 'square.grid.2x2.fill',
+  },
   { name: 'classes', label: '班级', icon: 'person.2', activeIcon: 'person.2.fill' },
   {
     name: 'workbench',
@@ -170,7 +175,7 @@ export default function TabsLayout() {
       }}>
       <Tabs.Screen name="index" options={{ title: '首页' }} />
       <Tabs.Screen name="tasks" options={{ title: '工作区' }} />
-      <Tabs.Screen name="schedule" options={{ title: '日程' }} />
+      <Tabs.Screen name="homeroom" options={{ title: '班务' }} />
       <Tabs.Screen name="classes" options={{ title: '班级' }} />
       <Tabs.Screen name="workbench" options={{ title: '积累' }} />
     </Tabs>

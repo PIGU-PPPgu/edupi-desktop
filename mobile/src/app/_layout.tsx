@@ -81,7 +81,7 @@ function RootNavigator() {
     if (phase !== 'ready') return;
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
       const data = response.notification.request.content.data as
-        | { taskId?: string; taskTitle?: string; sessionId?: string }
+        | { taskId?: string; taskTitle?: string; sessionId?: string; route?: string }
         | undefined;
       if (data?.taskId || data?.sessionId) {
         router.push({
@@ -92,6 +92,8 @@ function RootNavigator() {
             ...(data.sessionId ? { sessionId: String(data.sessionId) } : {}),
           },
         } as unknown as Href);
+      } else if (data?.route) {
+        router.push(data.route as Href);
       }
     });
     return () => sub.remove();
@@ -157,6 +159,12 @@ function RootNavigator() {
         />
         <Stack.Screen
           name="student/[id]"
+          options={{
+            headerShown: false,
+          }}
+        />
+        <Stack.Screen
+          name="schedule"
           options={{
             headerShown: false,
           }}
