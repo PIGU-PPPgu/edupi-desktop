@@ -169,21 +169,21 @@ export function Row({
 }: RowProps) {
   const { colors, typography } = useTheme();
 
-  const iconFg = {
-    neutral: colors.textMuted,
-    accent: colors.accent,
-    success: colors.success,
-    warning: colors.warning,
-    danger: colors.danger,
-    purple: colors.purple,
+  const iconPalette = {
+    neutral: { fg: colors.textMuted, bg: colors.surfaceSoft },
+    accent: { fg: colors.accent, bg: colors.accentSoft },
+    success: { fg: colors.success, bg: colors.successSoft },
+    warning: { fg: colors.warning, bg: colors.warningSoft },
+    danger: { fg: colors.danger, bg: colors.dangerSoft },
+    purple: { fg: colors.purple, bg: colors.purpleSoft },
   }[iconTone];
 
   const inner = (
     <View style={styles.row}>
       {leading}
       {!leading && icon ? (
-        <View style={styles.iconSlot}>
-          <SymbolIcon name={icon} size={17} color={iconFg} weight="regular" />
+        <View style={[styles.iconSlot, { backgroundColor: iconPalette.bg }]}>
+          <SymbolIcon name={icon} size={15} color={iconPalette.fg} weight="medium" />
         </View>
       ) : null}
 
@@ -194,7 +194,7 @@ export function Row({
             typography.body,
             {
               color: destructive ? colors.danger : colors.text,
-              fontWeight: '400',
+              fontWeight: '500',
             },
           ]}>
           {title}
@@ -206,6 +206,7 @@ export function Row({
               typography.footnote,
               {
                 color: colors.textMuted,
+                lineHeight: 18,
               },
             ]}>
             {subtitle}
@@ -215,13 +216,18 @@ export function Row({
 
       <View style={styles.rowRight}>
         {value ? (
-          <Text numberOfLines={1} style={[typography.footnote, { color: colors.textDim }]}>
+          <Text
+            numberOfLines={1}
+            style={[
+              typography.footnote,
+              { color: colors.textDim, fontVariant: ['tabular-nums'] },
+            ]}>
             {value}
           </Text>
         ) : null}
         {trailing}
         {chevron ? (
-          <SymbolIcon name="chevron.right" size={11} color={colors.textDim} weight="medium" />
+          <SymbolIcon name="chevron.right" size={11} color={colors.textDim} weight="semibold" />
         ) : null}
       </View>
     </View>
@@ -242,9 +248,10 @@ export function Row({
       }}
       style={({ pressed }) => [
         {
-          opacity: disabled ? 0.42 : 1,
+          opacity: disabled ? 0.42 : pressed ? 0.88 : 1,
           backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
-          borderRadius: 6,
+          borderRadius: 10,
+          transform: [{ scale: pressed ? 0.992 : 1 }],
         },
       ]}>
       {inner}
@@ -258,7 +265,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    paddingVertical: 2,
+    paddingVertical: 3,
   },
   sectionHeaderRight: {
     flexDirection: 'row',
@@ -280,12 +287,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    minHeight: 48,
-    paddingVertical: 11,
-    paddingHorizontal: 4,
+    minHeight: 52,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
   },
   iconSlot: {
-    width: 24,
+    width: 32,
+    height: 32,
+    borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,

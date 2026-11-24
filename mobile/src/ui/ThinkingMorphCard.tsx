@@ -690,20 +690,65 @@ export interface ThinkingMorphCardProps {
   thinking: ParsedThinkingBlock;
   /** Live turn still streaming from server */
   isStreaming: boolean;
+  /** True once clean answer prose has begun streaming (prevents fighting between thinking & answer) */
+  answerStarted?: boolean;
+  /** True while a backend tool call is actively executing */
+  activeToolRunning?: boolean;
   /** User global preference: 'show' expands while thinking, 'hide' keeps minimal 1-line bar */
   displayMode: ThinkingDisplayMode;
   /** Increment externally (e.g. from answer action bar) to trigger particle replay */
   replayNonce?: number;
 }
 
-export function ThinkingMorphCard({
+function areThinkingPropsEqual(
+  prev: ThinkingMorphCardProps,
+  next: ThinkingMorphCardProps,
+): boolean {
+  if (
+    prev.isStreaming !== next.isStreaming ||
+    Boolean(prev.answerStarted) !== Boolean(next.answerStarted) ||
+    Boolean(prev.activeToolRunning) !== Boolean(next.activeToolRunning) ||
+    prev.displayMode !== next.displayMode ||
+    (prev.replayNonce ?? 0) !== (next.replayNonce ?? 0)
+  ) {
+    return false;
+  }
+  const pt = prev.thinking;
+  const nt = next.thinking;
+  if (
+    pt.state !== nt.state ||
+    pt.steps.length !== nt.steps.length ||
+    pt.reasoning.length !== nt.reasoning.length
+  ) {
+    return false;
+  }
+  // Ignore tiny elapsedMs jitter once settled so answer token streaming never re-renders the card
+  const settled = (!next.isStreaming || (Boolean(next.answerStarted) && !next.activeToolRunning)) && nt.state === 'complete';
+  if (!settled && Math.abs(pt.elapsedMs - nt.elapsedMs) >= 250) {
+    return false;
+  }
+  const pLast = pt.steps[pt.steps.length - 1];
+  const nLast = nt.steps[nt.steps.length - 1];
+  if (pLast?.label !== nLast?.label || pLast?.status !== nLast?.status || pLast?.shape !== nLast?.shape) {
+    return false;
+  }
+  return true;
+}
+
+export const ThinkingMorphCard = React.memo(function ThinkingMorphCard({
   thinking,
   isStreaming,
+  answerStarted = false,
+  activeToolRunning = false,
   displayMode,
   replayNonce = 0,
 }: ThinkingMorphCardProps) {
   const { colors, radii, typography } = useTheme();
-  const isActivelyThinking = isStreaming && thinking.state === 'thinking';
+  // Once answer prose has begun streaming and no tool is actively running, settle thinking cleanly
+  // so the thinking card never flickers or fights the streamed answer underneath.
+  const isActivelyThinking =
+    isStreaming &&
+    (activeToolRunning || (thinking.state === 'thinking' && !answerStarted));
   const currentPhase: 'thinking' | 'complete' = isActivelyThinking ? 'thinking' : 'complete';
 
   // Phase-scoped manual override: automatically resets to collapsed when thinking completes!
@@ -718,9 +763,10 @@ export function ThinkingMorphCard({
   const [replayStepIdx, setReplayStepIdx] = useState(0);
   const [replayClockMs, setReplayClockMs] = useState(0);
 
-  // Live ticking clock while actively thinking
+  // Live ticking clock while actively thinking (monotonic, never resets across synthetic->parsed)
   const liveOriginRef = useRef<number | null>(null);
-  const [liveClockMs, setLiveClockMs] = useState<number>(thinking.elapsedMs);
+  const maxClockRef = useRef<number>(Math.max(100, thinking.elapsedMs));
+  const [liveClockMs, setLiveClockMs] = useState<number>(Math.max(100, thinking.elapsedMs));
 
   useEffect(() => {
     if (!isActivelyThinking) {
@@ -729,16 +775,19 @@ export function ThinkingMorphCard({
     }
     const now = Date.now();
     if (liveOriginRef.current === null) {
-      liveOriginRef.current = now - thinking.elapsedMs;
+      const seed = Math.max(thinking.elapsedMs, maxClockRef.current);
+      liveOriginRef.current = now - seed;
     } else if (thinking.elapsedMs > 0) {
       const candidateOrigin = now - thinking.elapsedMs;
-      if (Math.abs(candidateOrigin - liveOriginRef.current) > 1200) {
-        liveOriginRef.current = candidateOrigin;
+      if (Math.abs(candidateOrigin - liveOriginRef.current) > 1500) {
+        liveOriginRef.current = Math.min(liveOriginRef.current, candidateOrigin);
       }
     }
     const timer = setInterval(() => {
       const origin = liveOriginRef.current ?? Date.now();
-      setLiveClockMs(Math.max(100, Date.now() - origin));
+      const nextMs = Math.max(maxClockRef.current, Date.now() - origin, 100);
+      maxClockRef.current = nextMs;
+      setLiveClockMs(nextMs);
     }, 100);
     return () => clearInterval(timer);
   }, [isActivelyThinking, thinking.elapsedMs]);
@@ -820,7 +869,11 @@ export function ThinkingMorphCard({
     return thinking.steps[thinking.steps.length - 1]?.shape ?? 'gift';
   }, [replaying, replayStepIdx, replaySteps, thinking.steps]);
 
-  const displayMs = replaying ? replayClockMs : isActivelyThinking ? liveClockMs : thinking.elapsedMs;
+  const displayMs = replaying
+    ? replayClockMs
+    : isActivelyThinking
+      ? liveClockMs
+      : Math.max(thinking.elapsedMs, liveClockMs);
   const formattedSec = `${(Math.max(100, displayMs) / 1000).toFixed(1)}s`;
   const currentStepLabel = visibleSteps[visibleSteps.length - 1]?.label || '深度思考中';
 
@@ -1049,7 +1102,7 @@ export function ThinkingMorphCard({
       ) : null}
     </View>
   );
-}
+}, areThinkingPropsEqual);
 
 const styles = StyleSheet.create({
   collapsedRow: {

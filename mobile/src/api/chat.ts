@@ -1104,3 +1104,169 @@ export async function recordServerReminder(
     },
   });
 }
+
+// ============================================================================
+// China Ecosystem Connectors (Feishu / DingTalk / WeCom / flomo / Yuque / AMap / WPS / IMA / Notion)
+// ============================================================================
+export type ChinaConnectorCategory = 'collab' | 'notes' | 'docs' | 'campus';
+
+export interface ChinaConnectorFieldSpec {
+  key: string;
+  label: string;
+  placeholder: string;
+  required: boolean;
+  secret: boolean;
+  helper?: string;
+}
+
+export interface ChinaConnectorRecord {
+  connector_id: string;
+  name: string;
+  subtitle: string;
+  category: ChinaConnectorCategory;
+  category_label: string;
+  icon: string;
+  auth_mode: 'webhook' | 'api_key' | 'app_credentials' | 'mcp_bridge';
+  mcp_bridge?: boolean;
+  supports_read: boolean;
+  supports_send: boolean;
+  capabilities: string[];
+  setup_hint: string;
+  doc_url: string;
+  fields: ChinaConnectorFieldSpec[];
+  configured: boolean;
+  enabled: boolean;
+  masked_fields: Record<string, string>;
+  has_fields: Record<string, boolean>;
+  last_status: string | null;
+  last_error: string | null;
+  last_tested_at: string | null;
+  meta: Record<string, unknown>;
+}
+
+export interface DesktopExtendedConnector {
+  id: string;
+  name: string;
+  desc: string;
+  status_hint: string;
+}
+
+export interface WorkspaceConnectorsPayload {
+  connectors: ChinaConnectorRecord[];
+  connected_count: number;
+  desktop_extended: DesktopExtendedConnector[];
+  desktop_online: boolean;
+}
+
+export async function fetchWorkspaceConnectors(
+  workspaceId: string,
+): Promise<WorkspaceConnectorsPayload> {
+  const res = await chatFetch<{
+    ok: boolean;
+    connectors?: ChinaConnectorRecord[];
+    connected_count?: number;
+    desktop_extended?: DesktopExtendedConnector[];
+    desktop_online?: boolean;
+  }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'connectors' },
+  });
+  return {
+    connectors: Array.isArray(res.connectors) ? res.connectors : [],
+    connected_count: typeof res.connected_count === 'number' ? res.connected_count : 0,
+    desktop_extended: Array.isArray(res.desktop_extended) ? res.desktop_extended : [],
+    desktop_online: Boolean(res.desktop_online),
+  };
+}
+
+export async function upsertWorkspaceConnector(
+  workspaceId: string,
+  params: {
+    connectorId: string;
+    credentials: Record<string, string>;
+    enabled?: boolean;
+    test?: boolean;
+    sendTestMessage?: boolean;
+  },
+) {
+  return chatFetch<{
+    ok: boolean;
+    connector: ChinaConnectorRecord;
+    test_summary: string | null;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'upsert_connector',
+      connector_id: params.connectorId,
+      credentials: params.credentials,
+      enabled: params.enabled !== false,
+      test: params.test !== false,
+      send_test_message: params.sendTestMessage === true,
+    },
+  });
+}
+
+export async function testWorkspaceConnector(
+  workspaceId: string,
+  connectorId: string,
+  opts?: { sendTestMessage?: boolean },
+) {
+  return chatFetch<{ ok: boolean; summary: string }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'test_connector',
+      connector_id: connectorId,
+      send_test_message: opts?.sendTestMessage === true,
+    },
+  });
+}
+
+export async function toggleWorkspaceConnector(
+  workspaceId: string,
+  connectorId: string,
+  enabled: boolean,
+) {
+  return chatFetch<{ ok: boolean; connector_id: string; enabled: boolean }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'toggle_connector',
+      connector_id: connectorId,
+      enabled,
+    },
+  });
+}
+
+export async function deleteWorkspaceConnector(workspaceId: string, connectorId: string) {
+  return chatFetch<{ ok: boolean; connector_id: string; deleted: boolean }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'delete_connector',
+      connector_id: connectorId,
+    },
+  });
+}
+
+export async function executeWorkspaceConnectorAction(
+  workspaceId: string,
+  params: {
+    connectorId: string;
+    title?: string;
+    content: string;
+    repo?: string;
+  },
+) {
+  return chatFetch<{
+    ok: boolean;
+    summary: string;
+    receipt?: Record<string, unknown>;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'execute_connector_action',
+      connector_id: params.connectorId,
+      ...(params.title ? { title: params.title } : {}),
+      content: params.content,
+      ...(params.repo ? { repo: params.repo } : {}),
+    },
+  });
+}

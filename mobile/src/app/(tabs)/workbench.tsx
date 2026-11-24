@@ -9,6 +9,7 @@ import {
 import { useWslhNoticesQuery, useWslhRecordingsQuery } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
+import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
@@ -30,6 +31,7 @@ import {
   useMaterialsQuery,
   useMemoriesQuery,
   useRemindersQuery,
+  useWorkspaceConnectorsQuery,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
@@ -47,11 +49,13 @@ export default function ArchiveScreen() {
   const remindersQuery = useRemindersQuery(true);
   const aiConfigQuery = useAiModelConfigQuery(true);
   const harnessQuery = useHarnessQuery(true);
+  const connectorsQuery = useWorkspaceConnectorsQuery(true);
   const wslhRecordingsQuery = useWslhRecordingsQuery(wslh.linked);
   const wslhNoticesQuery = useWslhNoticesQuery(wslh.linked);
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
+  const [connectorsOpen, setConnectorsOpen] = useState(false);
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [memoriesOpen, setMemoriesOpen] = useState(false);
   const [factsOpen, setFactsOpen] = useState(false);
@@ -128,6 +132,7 @@ export default function ArchiveScreen() {
         void remindersQuery.refetch();
         void aiConfigQuery.refetch();
         void harnessQuery.refetch();
+        void connectorsQuery.refetch();
         if (wslh.linked) {
           void wslh.refreshAuthContext();
           void wslhRecordingsQuery.refetch();
@@ -171,9 +176,10 @@ export default function ArchiveScreen() {
             onPress={() => setInsightsOpen(true)}
           />
           <Row
-            title="学生关系图谱"
-            subtitle="学习图谱、同伴互动图谱与家校人物图"
+            title="知识与关系图谱"
+            subtitle="全屏交互画布 · 知识图谱、同伴关系与家校人物图"
             icon="point.3.connected.trianglepath.dotted"
+            iconTone="accent"
             chevron
             onPress={() => setGraphOpen(true)}
           />
@@ -277,6 +283,24 @@ export default function ArchiveScreen() {
             onPress={() => setAccountOpen(true)}
           />
           <Row
+            title="中国生态连接器"
+            subtitle="飞书、钉钉、企业微信、flomo、语雀、高德天气、WPS 与腾讯 ima"
+            icon="link"
+            iconTone={(connectorsQuery.data?.connected_count ?? 0) > 0 ? 'accent' : 'neutral'}
+            trailing={
+              <Pill
+                label={
+                  (connectorsQuery.data?.connected_count ?? 0) > 0
+                    ? `已接入 ${connectorsQuery.data?.connected_count}`
+                    : '12 生态'
+                }
+                tone={(connectorsQuery.data?.connected_count ?? 0) > 0 ? 'accent' : 'neutral'}
+              />
+            }
+            chevron
+            onPress={() => setConnectorsOpen(true)}
+          />
+          <Row
             title="Agent Harness · Skills 与 MCP"
             subtitle={`${toolsCount} 云端工具 · ${enabledSkillsCount} Skills · ${enabledMcpCount} MCP`}
             icon="cpu"
@@ -352,6 +376,7 @@ export default function ArchiveScreen() {
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
+      <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
       <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
       <HarnessSkillsMcpSheet visible={harnessOpen} onClose={() => setHarnessOpen(false)} />
       <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />

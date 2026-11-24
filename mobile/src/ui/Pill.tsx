@@ -42,7 +42,9 @@ export function Pill({
         styles.root,
         {
           backgroundColor: palette.bg,
-          borderRadius: radii.xs,
+          borderColor: tone === 'accent' ? colors.accentBorder : 'transparent',
+          borderWidth: tone === 'accent' ? StyleSheet.hairlineWidth : 0,
+          borderRadius: radii.sm,
           paddingHorizontal: size === 'sm' ? 8 : 10,
           paddingVertical: size === 'sm' ? 3 : 5,
         },
@@ -63,7 +65,8 @@ export function Pill({
           size === 'sm' ? typography.caption1 : typography.footnote,
           {
             color: palette.fg,
-            fontWeight: '500',
+            fontWeight: '600',
+            fontVariant: ['tabular-nums'],
           },
         ]}>
         {label}

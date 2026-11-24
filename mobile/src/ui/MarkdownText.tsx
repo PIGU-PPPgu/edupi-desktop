@@ -1,171 +1,45 @@
-import React, { useMemo } from 'react';
-import { StyleSheet, Text, View, type TextStyle } from 'react-native';
+import React, { memo, useMemo } from 'react';
+import {
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type TextStyle,
+} from 'react-native';
 
-import { useTheme } from '@/theme';
+import { fontFamilies, useTheme } from '@/theme';
+import { copyTextToClipboard } from '@/utils/copyTemplates';
+import {
+  computeTableColumnWidths,
+  parseInlineTokens,
+  parseMarkdownBlocks,
+  type TableAlign,
+} from '@/utils/markdownParser';
 
-interface MarkdownTextProps {
-  content: string;
-}
-
-type Block =
-  | { type: 'heading'; level: 1 | 2 | 3; text: string }
-  | { type: 'bullet'; text: string }
-  | { type: 'numbered'; index: string; text: string }
-  | { type: 'quote'; text: string }
-  | { type: 'code'; code: string; lang?: string }
-  | { type: 'hr' }
-  | { type: 'paragraph'; text: string };
-
-function parseBlocks(raw: string): Block[] {
-  const lines = raw.replace(/\r\n/g, '\n').split('\n');
-  const blocks: Block[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      i += 1;
-      continue;
-    }
-
-    if (trimmed.startsWith('```')) {
-      const lang = trimmed.slice(3).trim() || undefined;
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
-        codeLines.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) i += 1;
-      blocks.push({ type: 'code', code: codeLines.join('\n'), lang });
-      continue;
-    }
-
-    if (/^[-*_]{3,}$/.test(trimmed)) {
-      blocks.push({ type: 'hr' });
-      i += 1;
-      continue;
-    }
-
-    const headingMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
-    if (headingMatch) {
-      blocks.push({
-        type: 'heading',
-        level: Math.min(3, headingMatch[1].length) as 1 | 2 | 3,
-        text: headingMatch[2].trim(),
-      });
-      i += 1;
-      continue;
-    }
-
-    if (trimmed.startsWith('> ')) {
-      const quoteLines: string[] = [trimmed.slice(2)];
-      i += 1;
-      while (i < lines.length && lines[i].trim().startsWith('> ')) {
-        quoteLines.push(lines[i].trim().slice(2));
-        i += 1;
-      }
-      blocks.push({ type: 'quote', text: quoteLines.join('\n') });
-      continue;
-    }
-
-    const bulletMatch = /^[-*•]\s+(.+)$/.exec(trimmed);
-    if (bulletMatch) {
-      blocks.push({ type: 'bullet', text: bulletMatch[1] });
-      i += 1;
-      continue;
-    }
-
-    const numMatch = /^(\d+)[.)]\s+(.+)$/.exec(trimmed);
-    if (numMatch) {
-      blocks.push({ type: 'numbered', index: numMatch[1], text: numMatch[2] });
-      i += 1;
-      continue;
-    }
-
-    const paraLines: string[] = [trimmed];
-    i += 1;
-    while (i < lines.length) {
-      const next = lines[i].trim();
-      if (
-        !next ||
-        next.startsWith('```') ||
-        next.startsWith('#') ||
-        next.startsWith('> ') ||
-        /^[-*•]\s+/.test(next) ||
-        /^\d+[.)]\s+/.test(next) ||
-        /^[-*_]{3,}$/.test(next)
-      ) {
-        break;
-      }
-      paraLines.push(next);
-      i += 1;
-    }
-    blocks.push({ type: 'paragraph', text: paraLines.join('\n') });
-  }
-
-  return blocks;
-}
+import { triggerLightHaptic } from './haptics';
+import { SymbolIcon } from './SymbolIcon';
 
 function InlineSpans({
   text,
   baseStyle,
   codeBg,
   codeColor,
+  linkColor,
 }: {
   text: string;
   baseStyle: TextStyle;
   codeBg: string;
   codeColor: string;
+  linkColor: string;
 }) {
-  const parts = useMemo(() => {
-    const regex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
-    const out: { kind: 'text' | 'bold' | 'italic' | 'code'; value: string }[] = [];
-    let last = 0;
-    let match: RegExpExecArray | null = regex.exec(text);
-    while (match) {
-      if (match.index > last) {
-        out.push({ kind: 'text', value: text.slice(last, match.index) });
-      }
-      const token = match[0];
-      if (token.startsWith('**') && token.endsWith('**')) {
-        out.push({ kind: 'bold', value: token.slice(2, -2) });
-      } else if (token.startsWith('`') && token.endsWith('`')) {
-        out.push({ kind: 'code', value: token.slice(1, -1) });
-      } else if (token.startsWith('*') && token.endsWith('*')) {
-        out.push({ kind: 'italic', value: token.slice(1, -1) });
-      } else {
-        out.push({ kind: 'text', value: token });
-      }
-      last = match.index + token.length;
-      match = regex.exec(text);
-    }
-    if (last < text.length) {
-      out.push({ kind: 'text', value: text.slice(last) });
-    }
-    return out;
-  }, [text]);
+  const tokens = useMemo(() => parseInlineTokens(text), [text]);
 
   return (
     <Text selectable style={baseStyle}>
-      {parts.map((part, idx) => {
-        if (part.kind === 'bold') {
-          return (
-            <Text key={idx} style={styles.bold}>
-              {part.value}
-            </Text>
-          );
-        }
-        if (part.kind === 'italic') {
-          return (
-            <Text key={idx} style={styles.italic}>
-              {part.value}
-            </Text>
-          );
-        }
-        if (part.kind === 'code') {
+      {tokens.map((tok, idx) => {
+        if (tok.kind === 'code') {
           return (
             <Text
               key={idx}
@@ -174,21 +48,208 @@ function InlineSpans({
                 {
                   backgroundColor: codeBg,
                   color: codeColor,
+                  fontFamily: fontFamilies.mono,
                 },
               ]}>
-              {` ${part.value} `}
+              {` ${tok.text} `}
             </Text>
           );
         }
-        return <React.Fragment key={idx}>{part.value}</React.Fragment>;
+        if (tok.kind === 'link') {
+          return (
+            <Text
+              key={idx}
+              onPress={() => {
+                triggerLightHaptic();
+                void Linking.openURL(tok.url).catch(() => {});
+              }}
+              style={[styles.linkText, { color: linkColor }]}>
+              {tok.label}
+            </Text>
+          );
+        }
+        if (tok.kind === 'bold_italic') {
+          return (
+            <Text key={idx} style={[styles.bold, styles.italic]}>
+              {tok.text}
+            </Text>
+          );
+        }
+        if (tok.kind === 'bold') {
+          return (
+            <Text key={idx} style={styles.bold}>
+              {tok.text}
+            </Text>
+          );
+        }
+        if (tok.kind === 'strike') {
+          return (
+            <Text key={idx} style={styles.strike}>
+              {tok.text}
+            </Text>
+          );
+        }
+        if (tok.kind === 'italic') {
+          return (
+            <Text key={idx} style={styles.italic}>
+              {tok.text}
+            </Text>
+          );
+        }
+        return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
       })}
     </Text>
   );
 }
 
-export function MarkdownText({ content }: MarkdownTextProps) {
-  const { colors, fonts, radii, typography } = useTheme();
-  const blocks = useMemo(() => parseBlocks(content), [content]);
+function alignToTextAlign(align: TableAlign): 'left' | 'center' | 'right' {
+  return align;
+}
+
+const MarkdownTable = memo(function MarkdownTable({
+  headers,
+  alignments,
+  rows,
+}: {
+  headers: string[];
+  alignments: TableAlign[];
+  rows: string[][];
+}) {
+  const { colors, isDark, radii, typography } = useTheme();
+  const colWidths = useMemo(() => computeTableColumnWidths(headers, rows), [headers, rows]);
+  const totalWidth = useMemo(() => colWidths.reduce((sum, w) => sum + w, 0), [colWidths]);
+  const isWide = totalWidth > 320;
+
+  return (
+    <View
+      style={[
+        styles.tableFrame,
+        {
+          borderColor: colors.border,
+          backgroundColor: colors.surface,
+          borderRadius: radii.md,
+        },
+      ]}>
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator={isWide}
+        contentContainerStyle={{ minWidth: '100%' }}>
+        <View style={{ minWidth: totalWidth, flex: 1 }}>
+          {/* Header Row */}
+          <View
+            style={[
+              styles.tableRow,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderBottomColor: colors.borderStrong,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+              },
+            ]}>
+            {headers.map((head, cIdx) => {
+              const align = alignments[cIdx] ?? 'left';
+              return (
+                <View
+                  key={`h-${cIdx}`}
+                  style={[
+                    styles.tableCell,
+                    {
+                      width: colWidths[cIdx],
+                      flexGrow: isWide ? 0 : 1,
+                      borderRightColor: colors.separator,
+                      borderRightWidth: cIdx < headers.length - 1 ? StyleSheet.hairlineWidth : 0,
+                    },
+                  ]}>
+                  <InlineSpans
+                    text={head}
+                    baseStyle={{
+                      ...typography.footnote,
+                      color: colors.text,
+                      fontWeight: '700',
+                      textAlign: alignToTextAlign(align),
+                    }}
+                    codeBg={colors.surface}
+                    codeColor={colors.accent}
+                    linkColor={colors.accent}
+                  />
+                </View>
+              );
+            })}
+          </View>
+
+          {/* Data Rows */}
+          {rows.map((row, rIdx) => {
+            const isZebra = rIdx % 2 === 1;
+            const rowBg = isZebra
+              ? isDark
+                ? 'rgba(255,255,255,0.025)'
+                : 'rgba(17,17,17,0.024)'
+              : 'transparent';
+            return (
+              <View
+                key={`r-${rIdx}`}
+                style={[
+                  styles.tableRow,
+                  {
+                    backgroundColor: rowBg,
+                    borderBottomColor: colors.separator,
+                    borderBottomWidth: rIdx < rows.length - 1 ? StyleSheet.hairlineWidth : 0,
+                  },
+                ]}>
+                {headers.map((_, cIdx) => {
+                  const align = alignments[cIdx] ?? 'left';
+                  return (
+                    <View
+                      key={`c-${rIdx}-${cIdx}`}
+                      style={[
+                        styles.tableCell,
+                        {
+                          width: colWidths[cIdx],
+                          flexGrow: isWide ? 0 : 1,
+                          borderRightColor: colors.separator,
+                          borderRightWidth:
+                            cIdx < headers.length - 1 ? StyleSheet.hairlineWidth : 0,
+                        },
+                      ]}>
+                      <InlineSpans
+                        text={row[cIdx] ?? ''}
+                        baseStyle={{
+                          ...typography.footnote,
+                          color: colors.text,
+                          lineHeight: 20,
+                          textAlign: alignToTextAlign(align),
+                        }}
+                        codeBg={colors.surfaceSoft}
+                        codeColor={colors.accent}
+                        linkColor={colors.accent}
+                      />
+                    </View>
+                  );
+                })}
+              </View>
+            );
+          })}
+        </View>
+      </ScrollView>
+      {isWide ? (
+        <View
+          style={[
+            styles.tableScrollHint,
+            { borderTopColor: colors.separator, backgroundColor: colors.surfaceSoft },
+          ]}>
+          <SymbolIcon name="arrow.left.and.right" size={10} color={colors.textDim} />
+          <Text style={[typography.caption2, { color: colors.textDim }]}>
+            表格共 {headers.length} 列 · 可左右滑动查看
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+});
+
+export const MarkdownText = memo(function MarkdownText({ content }: { content: string }) {
+  const { colors, radii, typography } = useTheme();
+  const blocks = useMemo(() => parseMarkdownBlocks(content || ''), [content]);
 
   return (
     <View style={styles.container}>
@@ -197,34 +258,60 @@ export function MarkdownText({ content }: MarkdownTextProps) {
           return <View key={idx} style={[styles.hr, { backgroundColor: colors.separator }]} />;
         }
 
+        if (block.type === 'table') {
+          return (
+            <MarkdownTable
+              key={idx}
+              headers={block.headers}
+              alignments={block.alignments}
+              rows={block.rows}
+            />
+          );
+        }
+
         if (block.type === 'code') {
           return (
             <View
               key={idx}
               style={[
-                styles.codeBox,
+                styles.codeWrap,
                 {
                   backgroundColor: colors.surfaceSoft,
-                  borderColor: colors.separator,
+                  borderColor: colors.border,
                   borderRadius: radii.md,
                 },
               ]}>
-              {block.lang ? (
-                <Text style={[typography.caption2, { color: colors.textDim, marginBottom: 4 }]}>
-                  {block.lang}
+              <View style={[styles.codeHead, { borderBottomColor: colors.separator }]}>
+                <Text
+                  style={[
+                    typography.caption2,
+                    { color: colors.textDim, fontFamily: fontFamilies.mono, fontWeight: '600' },
+                  ]}>
+                  {block.lang || 'code'}
                 </Text>
-              ) : null}
-              <Text
-                selectable
-                style={[
-                  styles.codeText,
-                  {
-                    color: colors.text,
-                    fontFamily: fonts.mono,
-                  },
-                ]}>
-                {block.code}
-              </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="复制代码"
+                  hitSlop={8}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    void copyTextToClipboard(block.text);
+                  }}
+                  style={styles.codeCopyBtn}>
+                  <SymbolIcon name="doc.on.doc" size={11} color={colors.textMuted} />
+                  <Text style={[typography.caption2, { color: colors.textMuted }]}>复制</Text>
+                </Pressable>
+              </View>
+              <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>
+                <Text
+                  selectable
+                  style={[
+                    styles.codeText,
+                    { color: colors.text, fontFamily: fontFamilies.mono },
+                  ]}>
+                  {block.text}
+                </Text>
+              </ScrollView>
             </View>
           );
         }
@@ -232,10 +319,22 @@ export function MarkdownText({ content }: MarkdownTextProps) {
         if (block.type === 'heading') {
           const style: TextStyle =
             block.level === 1
-              ? { ...typography.title3, color: colors.text, fontWeight: '700', marginTop: 4 }
+              ? { ...typography.title3, color: colors.text, fontWeight: '700', marginTop: 6 }
               : block.level === 2
-                ? { ...typography.headline, color: colors.text, fontWeight: '700', marginTop: 3 }
-                : { ...typography.subheadline, color: colors.text, fontWeight: '600', marginTop: 2 };
+                ? { ...typography.headline, color: colors.text, fontWeight: '700', marginTop: 5 }
+                : block.level === 3
+                  ? {
+                      ...typography.subheadline,
+                      color: colors.text,
+                      fontWeight: '700',
+                      marginTop: 3,
+                    }
+                  : {
+                      ...typography.footnote,
+                      color: colors.textMuted,
+                      fontWeight: '700',
+                      marginTop: 2,
+                    };
           return (
             <InlineSpans
               key={idx}
@@ -243,6 +342,7 @@ export function MarkdownText({ content }: MarkdownTextProps) {
               baseStyle={style}
               codeBg={colors.surfaceSoft}
               codeColor={colors.accent}
+              linkColor={colors.accent}
             />
           );
         }
@@ -261,24 +361,60 @@ export function MarkdownText({ content }: MarkdownTextProps) {
               ]}>
               <InlineSpans
                 text={block.text}
-                baseStyle={{ ...typography.footnote, color: colors.textMuted }}
+                baseStyle={{ ...typography.footnote, color: colors.textMuted, lineHeight: 20 }}
                 codeBg={colors.surface}
                 codeColor={colors.accent}
+                linkColor={colors.accent}
               />
+            </View>
+          );
+        }
+
+        if (block.type === 'task') {
+          return (
+            <View key={idx} style={[styles.listRow, { paddingLeft: 2 + block.indent * 14 }]}>
+              <View
+                style={[
+                  styles.taskBox,
+                  {
+                    borderColor: block.checked ? colors.accent : colors.borderStrong,
+                    backgroundColor: block.checked ? colors.accent : 'transparent',
+                  },
+                ]}>
+                {block.checked ? (
+                  <SymbolIcon name="checkmark" size={9} color="#FFFFFF" weight="bold" />
+                ) : null}
+              </View>
+              <View style={styles.listContent}>
+                <InlineSpans
+                  text={block.text}
+                  baseStyle={{
+                    ...typography.body,
+                    color: block.checked ? colors.textMuted : colors.text,
+                    textDecorationLine: block.checked ? 'line-through' : 'none',
+                  }}
+                  codeBg={colors.surfaceSoft}
+                  codeColor={colors.accent}
+                  linkColor={colors.accent}
+                />
+              </View>
             </View>
           );
         }
 
         if (block.type === 'bullet') {
           return (
-            <View key={idx} style={styles.listRow}>
-              <Text style={[typography.body, styles.bulletMark, { color: colors.accent }]}>•</Text>
+            <View key={idx} style={[styles.listRow, { paddingLeft: 2 + block.indent * 14 }]}>
+              <Text style={[typography.body, styles.bulletMark, { color: colors.accent }]}>
+                {block.indent > 0 ? '◦' : '•'}
+              </Text>
               <View style={styles.listContent}>
                 <InlineSpans
                   text={block.text}
                   baseStyle={{ ...typography.body, color: colors.text }}
                   codeBg={colors.surfaceSoft}
                   codeColor={colors.accent}
+                  linkColor={colors.accent}
                 />
               </View>
             </View>
@@ -287,7 +423,7 @@ export function MarkdownText({ content }: MarkdownTextProps) {
 
         if (block.type === 'numbered') {
           return (
-            <View key={idx} style={styles.listRow}>
+            <View key={idx} style={[styles.listRow, { paddingLeft: 2 + block.indent * 14 }]}>
               <Text style={[typography.footnote, styles.numMark, { color: colors.textMuted }]}>
                 {block.index}.
               </Text>
@@ -297,6 +433,7 @@ export function MarkdownText({ content }: MarkdownTextProps) {
                   baseStyle={{ ...typography.body, color: colors.text }}
                   codeBg={colors.surfaceSoft}
                   codeColor={colors.accent}
+                  linkColor={colors.accent}
                 />
               </View>
             </View>
@@ -310,12 +447,13 @@ export function MarkdownText({ content }: MarkdownTextProps) {
             baseStyle={{ ...typography.body, color: colors.text }}
             codeBg={colors.surfaceSoft}
             codeColor={colors.accent}
+            linkColor={colors.accent}
           />
         );
       })}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
@@ -327,28 +465,80 @@ const styles = StyleSheet.create({
   italic: {
     fontStyle: 'italic',
   },
+  strike: {
+    textDecorationLine: 'line-through',
+    opacity: 0.72,
+  },
+  linkText: {
+    textDecorationLine: 'underline',
+    fontWeight: '500',
+  },
   inlineCode: {
     fontSize: 13.5,
     fontWeight: '500',
   },
-  codeBox: {
-    padding: 11,
+  codeWrap: {
     borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  codeHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  codeCopyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   codeText: {
     fontSize: 12.5,
-    lineHeight: 18,
+    lineHeight: 18.5,
+    padding: 11,
   },
   quoteBox: {
     borderLeftWidth: 2.5,
     paddingHorizontal: 10,
-    paddingVertical: 7,
+    paddingVertical: 8,
+  },
+  tableFrame: {
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    marginVertical: 2,
+  },
+  tableRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+  },
+  tableCell: {
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    justifyContent: 'center',
+  },
+  tableScrollHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 5,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   listRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
-    paddingLeft: 2,
+  },
+  taskBox: {
+    width: 15,
+    height: 15,
+    borderRadius: 4,
+    borderWidth: 1.4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
   },
   bulletMark: {
     fontWeight: '700',

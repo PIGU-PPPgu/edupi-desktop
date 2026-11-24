@@ -9,6 +9,15 @@ import {
   respondError,
 } from "../_shared/http.ts";
 import {
+  CHINA_CONNECTOR_CATALOG,
+  DESKTOP_EXTENDED_CONNECTORS,
+  getConnectorSpec,
+  listWorkspaceConnectors,
+  sanitizeConnectorForClient,
+  sendConnectorMessage,
+  testChinaConnector,
+} from "./connectors.ts";
+import {
   buildCloudToolsForTurn,
   CLOUD_TOOL_CATALOG,
   DESKTOP_ONLY_TOOLS,
@@ -577,6 +586,15 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       return { label: "记录潜意识弱信号", shape: "cube" };
     case "edupi_subconscious_review":
       return { label: "检索潜意识洞察与弱信号", shape: "magnifier" };
+    case "edupi_connectors_list":
+      return { label: "查看已接入中国生态连接器", shape: "magnifier" };
+    case "edupi_connector_read":
+      return {
+        label: `检索连接器${str("connector_id") ? ` · ${str("connector_id")}` : ""}`,
+        shape: "magnifier",
+      };
+    case "edupi_connector_propose_send":
+      return { label: "起草连接器确认发送卡片", shape: "arm" };
     case "wslh_class_brief":
       return { label: "读取今日班情概况", shape: "magnifier" };
     case "wslh_attendance_query":
@@ -773,6 +791,7 @@ async function runCloudTurn(params: {
     const endpoint = `${cfg.baseUrl}/chat/completions`;
     const turnStartedAt = Date.now();
     let thinkingFinishedAt: number | null = null;
+    let lastElapsedMs = 100;
     const thinkingSteps: ThinkingStepEntry[] = [];
     const reasoningParts: string[] = [];
     let finalAnswer = "";
@@ -783,6 +802,12 @@ async function runCloudTurn(params: {
       if (!cleanLabel) return;
       if (shape !== "gift") {
         thinkingFinishedAt = null;
+        // Strip any premature "整理最终回复" gift step if a subsequent tool round starts
+        for (let idx = thinkingSteps.length - 1; idx >= 0; idx -= 1) {
+          if (thinkingSteps[idx].shape === "gift") {
+            thinkingSteps.splice(idx, 1);
+          }
+        }
       }
       for (const s of thinkingSteps) {
         s.status = "done";
@@ -834,9 +859,11 @@ async function runCloudTurn(params: {
       }
 
       const endMs = opts.state === "complete" && thinkingFinishedAt !== null ? thinkingFinishedAt : Date.now();
+      const monotonicElapsed = Math.max(lastElapsedMs, 100, endMs - turnStartedAt);
+      lastElapsedMs = monotonicElapsed;
       const payload: Record<string, unknown> = {
         state: opts.state,
-        elapsedMs: Math.max(100, endMs - turnStartedAt),
+        elapsedMs: monotonicElapsed,
         steps: stepsOut,
       };
       if (mergedReasoning) {
@@ -981,20 +1008,26 @@ async function runCloudTurn(params: {
             if (typeof delta.content === "string" && delta.content.length > 0) {
               roundContent += delta.content;
               if (toolCallsByIndex.size === 0) {
-                if (!answerStepMarked && (thinkingSteps.length > 0 || roundReasoning.length > 0)) {
+                const trimmedLen = roundContent.trim().length;
+                if (
+                  !answerStepMarked &&
+                  trimmedLen >= 16 &&
+                  (thinkingSteps.length > 0 || roundReasoning.length > 0)
+                ) {
                   answerStepMarked = true;
                   pushThinkingStep("整理最终回复", "gift");
                 }
-                if (Date.now() - lastFlushAt >= 240) {
+                if (trimmedLen >= 8 && Date.now() - lastFlushAt >= 260) {
                   lastFlushAt = Date.now();
                   if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
                     await reader.cancel().catch(() => {});
                     return;
                   }
+                  const hasThinking = thinkingSteps.length > 0 || roundReasoning.length > 0;
                   await flush(
                     "streaming",
                     composeMessageContent({
-                      state: thinkingSteps.length > 0 || roundReasoning.length > 0 ? "complete" : "thinking",
+                      state: hasThinking && trimmedLen >= 16 ? "complete" : "thinking",
                       answerText: roundContent,
                       liveReasoning: roundReasoning,
                     }),
@@ -1102,6 +1135,26 @@ async function handleGet(request: Request): Promise<Response> {
   const mode = text(params.get("mode"), 40);
   const sessionId = text(params.get("session_id"), 160);
   const taskId = text(params.get("task_id"), 160);
+
+  if (mode === "connectors") {
+    const [rows, runtime] = await Promise.all([
+      listWorkspaceConnectors(context.adminDb, context.workspaceId),
+      getRuntimeSummary(context.adminDb, context.workspaceId),
+    ]);
+    const byId = new Map(rows.map((r) => [r.connector_id, r]));
+    const connectors = CHINA_CONNECTOR_CATALOG.map((spec) =>
+      sanitizeConnectorForClient(spec, byId.get(spec.connector_id)),
+    );
+    const connectedCount = connectors.filter((c) => c.configured && c.enabled).length;
+    return json({
+      ok: true,
+      connectors,
+      connected_count: connectedCount,
+      desktop_extended: DESKTOP_EXTENDED_CONNECTORS,
+      desktop_online: runtime.desktop_online,
+      external_send: false,
+    });
+  }
 
   if (mode === "harness") {
     const [skills, mcpServers, runtime, aiRow] = await Promise.all([
@@ -1936,6 +1989,297 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("server_id", serverId);
     if (error) throw new ApiError(503, "mcp_unavailable", "删除 MCP 服务失败");
     return json({ ok: true, server_id: serverId, deleted: true, external_send: false });
+  }
+
+  if (action === "upsert_connector") {
+    const connectorId = text(body.connector_id, 80);
+    const spec = connectorId ? getConnectorSpec(connectorId) : undefined;
+    if (!connectorId || !spec) {
+      throw new ApiError(400, "invalid_request", "不支持的连接器类型");
+    }
+    const incomingCreds =
+      body.credentials && typeof body.credentials === "object"
+        ? (body.credentials as Record<string, unknown>)
+        : {};
+
+    const { data: existing } = await context.adminDb
+      .from("workspace_connectors")
+      .select("credentials_json,meta_json,last_status,last_error,last_tested_at")
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", connectorId)
+      .maybeSingle();
+
+    const prevCreds: Record<string, string> =
+      existing?.credentials_json && typeof existing.credentials_json === "object"
+        ? (existing.credentials_json as Record<string, string>)
+        : {};
+    const mergedCreds: Record<string, string> = { ...prevCreds };
+
+    for (const field of spec.fields) {
+      const val = incomingCreds[field.key];
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (trimmed.length > 0) {
+          mergedCreds[field.key] = trimmed;
+        } else if (!field.secret) {
+          delete mergedCreds[field.key];
+        }
+      }
+    }
+
+    for (const field of spec.fields) {
+      if (field.required && !mergedCreds[field.key]) {
+        throw new ApiError(400, "invalid_request", `请填写必填项：${field.label}`);
+      }
+    }
+
+    let lastStatus = "saved";
+    let lastError: string | null = null;
+    let lastTestedAt: string | null = existing?.last_tested_at ?? null;
+    let metaJson: Record<string, unknown> =
+      existing?.meta_json && typeof existing.meta_json === "object"
+        ? (existing.meta_json as Record<string, unknown>)
+        : {};
+
+    // Mirror MCP-bridge connectors (WPS / DingTalk MCP / WeCom MCP) directly into workspace_mcp_servers!
+    if (spec.mcp_bridge) {
+      const rawUrl = (mergedCreds.mcpUrl || "").trim();
+      let validatedUrl: string;
+      try {
+        validatedUrl = validateRemoteMcpUrl(rawUrl);
+      } catch (err) {
+        throw new ApiError(400, "invalid_mcp_url", err instanceof Error ? err.message : "MCP URL 无效");
+      }
+      const headersJson: Record<string, string> = {};
+      if (mergedCreds.token) {
+        headersJson.Authorization = `Bearer ${mergedCreds.token}`;
+      }
+      let discoveredTools: Array<Record<string, unknown>> = [];
+      try {
+        discoveredTools = (await discoverRemoteMcpTools(validatedUrl, headersJson)) as unknown as Array<
+          Record<string, unknown>
+        >;
+        lastStatus = "ok";
+        lastTestedAt = new Date().toISOString();
+        metaJson = { ...metaJson, tool_count: discoveredTools.length };
+      } catch (err) {
+        lastStatus = "error";
+        lastError = err instanceof Error ? err.message.slice(0, 260) : "MCP 工具探测失败";
+        lastTestedAt = new Date().toISOString();
+      }
+      await context.adminDb.from("workspace_mcp_servers").upsert(
+        {
+          workspace_id: context.workspaceId,
+          server_id: `connector-${connectorId}`,
+          name: spec.name,
+          transport: "http",
+          url: validatedUrl,
+          headers_json: headersJson,
+          enabled: body.enabled !== false,
+          cached_tools: discoveredTools,
+          last_error: lastError,
+          last_synced_at: lastTestedAt,
+          source: "preset",
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,server_id" },
+      );
+    } else if (body.test !== false) {
+      try {
+        const testRes = await testChinaConnector(connectorId, mergedCreds, {
+          sendTestMessage: body.send_test_message === true,
+        });
+        lastStatus = "ok";
+        lastError = null;
+        lastTestedAt = new Date().toISOString();
+        metaJson = { ...metaJson, ...(testRes.meta || {}), summary: testRes.summary };
+      } catch (err) {
+        lastStatus = "error";
+        lastError = err instanceof Error ? err.message.slice(0, 260) : "连接校验失败";
+        lastTestedAt = new Date().toISOString();
+      }
+    }
+
+    const { data: savedRow, error } = await context.adminDb
+      .from("workspace_connectors")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          connector_id: connectorId,
+          display_name: spec.name,
+          category: spec.category,
+          enabled: body.enabled !== false,
+          credentials_json: mergedCreds,
+          meta_json: metaJson,
+          last_status: lastStatus,
+          last_error: lastError,
+          last_tested_at: lastTestedAt,
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,connector_id" },
+      )
+      .select(
+        "connector_id,display_name,category,enabled,credentials_json,meta_json,last_status,last_error,last_tested_at,updated_at",
+      )
+      .maybeSingle();
+
+    if (error || !savedRow) {
+      throw new ApiError(503, "connector_unavailable", "保存连接器配置失败");
+    }
+    return json({
+      ok: true,
+      connector: sanitizeConnectorForClient(spec, savedRow),
+      test_summary: typeof metaJson.summary === "string" ? metaJson.summary : null,
+      external_send: body.send_test_message === true,
+    });
+  }
+
+  if (action === "test_connector") {
+    const connectorId = text(body.connector_id, 80);
+    const spec = connectorId ? getConnectorSpec(connectorId) : undefined;
+    if (!connectorId || !spec) throw new ApiError(400, "invalid_request", "不支持的连接器");
+    const { data: row } = await context.adminDb
+      .from("workspace_connectors")
+      .select(
+        "connector_id,display_name,category,enabled,credentials_json,meta_json,last_status,last_error,last_tested_at,updated_at",
+      )
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", connectorId)
+      .maybeSingle();
+    if (!row) throw new ApiError(404, "not_found", "请先保存该连接器的凭证配置");
+
+    const creds = (row.credentials_json || {}) as Record<string, string>;
+    try {
+      let summary = "连接测试成功";
+      let nextMeta = (row.meta_json || {}) as Record<string, unknown>;
+      if (spec.mcp_bridge) {
+        const validatedUrl = validateRemoteMcpUrl(creds.mcpUrl || "");
+        const headersJson: Record<string, string> = creds.token
+          ? { Authorization: `Bearer ${creds.token}` }
+          : {};
+        const tools = await discoverRemoteMcpTools(validatedUrl, headersJson);
+        summary = `MCP 连接正常，发现 ${tools.length} 个云端工具`;
+        nextMeta = { ...nextMeta, tool_count: tools.length, summary };
+        await context.adminDb
+          .from("workspace_mcp_servers")
+          .update({
+            cached_tools: tools,
+            last_error: null,
+            last_synced_at: new Date().toISOString(),
+          })
+          .eq("workspace_id", context.workspaceId)
+          .eq("server_id", `connector-${connectorId}`);
+      } else {
+        const res = await testChinaConnector(connectorId, creds, {
+          sendTestMessage: body.send_test_message === true,
+        });
+        summary = res.summary;
+        nextMeta = { ...nextMeta, ...(res.meta || {}), summary };
+      }
+      await context.adminDb
+        .from("workspace_connectors")
+        .update({
+          last_status: "ok",
+          last_error: null,
+          last_tested_at: new Date().toISOString(),
+          meta_json: nextMeta,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("connector_id", connectorId);
+      return json({
+        ok: true,
+        summary,
+        external_send: body.send_test_message === true,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.slice(0, 260) : "连接测试失败";
+      await context.adminDb
+        .from("workspace_connectors")
+        .update({
+          last_status: "error",
+          last_error: msg,
+          last_tested_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("connector_id", connectorId);
+      throw new ApiError(502, "connector_test_failed", msg);
+    }
+  }
+
+  if (action === "toggle_connector") {
+    const connectorId = text(body.connector_id, 80);
+    const spec = connectorId ? getConnectorSpec(connectorId) : undefined;
+    if (!connectorId || !spec) throw new ApiError(400, "invalid_request", "缺少 connector_id");
+    const enabled = body.enabled === true;
+    const { error } = await context.adminDb
+      .from("workspace_connectors")
+      .update({ enabled, updated_at: new Date().toISOString() })
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", connectorId);
+    if (error) throw new ApiError(503, "connector_unavailable", "切换连接器状态失败");
+    if (spec.mcp_bridge) {
+      await context.adminDb
+        .from("workspace_mcp_servers")
+        .update({ enabled, updated_at: new Date().toISOString() })
+        .eq("workspace_id", context.workspaceId)
+        .eq("server_id", `connector-${connectorId}`);
+    }
+    return json({ ok: true, connector_id: connectorId, enabled, external_send: false });
+  }
+
+  if (action === "delete_connector") {
+    const connectorId = text(body.connector_id, 80);
+    const spec = connectorId ? getConnectorSpec(connectorId) : undefined;
+    if (!connectorId) throw new ApiError(400, "invalid_request", "缺少 connector_id");
+    await context.adminDb
+      .from("workspace_connectors")
+      .delete()
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", connectorId);
+    if (spec?.mcp_bridge) {
+      await context.adminDb
+        .from("workspace_mcp_servers")
+        .delete()
+        .eq("workspace_id", context.workspaceId)
+        .eq("server_id", `connector-${connectorId}`);
+    }
+    return json({ ok: true, connector_id: connectorId, deleted: true, external_send: false });
+  }
+
+  if (action === "execute_connector_action") {
+    const connectorId = text(body.connector_id, 80);
+    const spec = connectorId ? getConnectorSpec(connectorId) : undefined;
+    if (!connectorId || !spec) throw new ApiError(400, "invalid_request", "不支持的连接器");
+    const { data: row } = await context.adminDb
+      .from("workspace_connectors")
+      .select("credentials_json,enabled")
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", connectorId)
+      .maybeSingle();
+    if (!row || !row.enabled) {
+      throw new ApiError(400, "connector_unconfigured", `请先在「中国生态连接器」中配置并启用「${spec.name}」`);
+    }
+    const title = text(body.title, 120) || undefined;
+    const content = longText(body.content, 4000) || "";
+    const repo = text(body.repo, 160) || undefined;
+    try {
+      const result = await sendConnectorMessage(connectorId, (row.credentials_json || {}) as Record<string, string>, {
+        title,
+        content,
+        repo,
+      });
+      return json({ ok: true, ...result, external_send: true });
+    } catch (err) {
+      throw new ApiError(
+        502,
+        "connector_send_failed",
+        err instanceof Error ? err.message.slice(0, 260) : "发送失败",
+      );
+    }
   }
 
   if (action === "retry_turn") {

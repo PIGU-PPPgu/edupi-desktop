@@ -1063,7 +1063,7 @@ export default function HomeScreen() {
                       size={18}
                       color={colors.text}
                     />
-                    <Text style={[typography.headline, { color: colors.text }]}>学生图谱</Text>
+                    <Text style={[typography.headline, { color: colors.text }]}>知识与关系图谱</Text>
                     <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                       学习 · 互动 · 家校
                     </Text>

@@ -46,6 +46,11 @@ import {
 } from '@/api';
 import { wslhApi } from '@/api/wslh';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
+import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
+import {
+  ConnectorActionBatchGroup,
+  extractConnectorActionsFromMarkdown,
+} from '@/components/ConnectorActionCard';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import {
   extractWslhActionsFromMarkdown,
@@ -87,6 +92,7 @@ import {
   type ThinkingDisplayMode,
 } from '@/ui';
 import { getDraftSync, loadDraft, saveDraft } from '@/utils/chatDrafts';
+import { mergeMonotonicMessages, mergeRealtimeMessage } from '@/utils/chatStreamMerge';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
 
 const STARTER_PROMPTS = [
@@ -118,6 +124,9 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_reminders: '安排主动提醒',
   edupi_subconscious_note: '记录潜意识弱信号',
   edupi_subconscious_review: '查看潜意识洞察',
+  edupi_connectors_list: '查看中国生态连接器',
+  edupi_connector_read: '检索外部生态连接器',
+  edupi_connector_propose_send: '起草连接器确认卡',
   // 万事留痕班务引擎工具（12只读 + 8人工确认写入提案）
   wslh_class_brief: '读取今日班情概况',
   wslh_attendance_query: '查询班级考勤明细',
@@ -243,6 +252,7 @@ export default function ChatModalScreen() {
   const [modelConfigOpen, setModelConfigOpen] = useState(false);
   const [harnessOpen, setHarnessOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
+  const [connectorsOpen, setConnectorsOpen] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [thinkingSliderOpen, setThinkingSliderOpen] = useState(false);
@@ -297,6 +307,8 @@ export default function ChatModalScreen() {
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const prevPendingRef = useRef(false);
   const drainingQueueRef = useRef(false);
+  const lastRealtimeAtRef = useRef(0);
+  const pollGenRef = useRef(0);
   const keyboardOverlap = useKeyboardOverlap(rootRef);
 
   const syncRuntimeControls = useCallback((nextRuntime: ChatRuntimeSummary) => {
@@ -407,9 +419,11 @@ export default function ChatModalScreen() {
   );
   const hasPendingTurn = Boolean(activePendingMessage);
 
-  // Supabase Realtime subscription + resilient polling fallback while a turn is active
+  // Supabase Realtime subscription + monotonic resilient polling fallback (zero end-of-stream flicker!)
   useEffect(() => {
     if (!workspaceId || !activeSessionId) return;
+    pollGenRef.current += 1;
+    lastRealtimeAtRef.current = 0;
     const supabase = getSupabaseClient();
     const channel = supabase
       .channel(`mobile-chat:${workspaceId}:${activeSessionId}`)
@@ -424,15 +438,8 @@ export default function ChatModalScreen() {
         (payload) => {
           const row = payload.new as MobileChatMessage | undefined;
           if (!row?.message_id) return;
-          setMessages((prev) => {
-            const idx = prev.findIndex((m) => m.message_id === row.message_id);
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = row;
-              return next;
-            }
-            return [...prev, row];
-          });
+          lastRealtimeAtRef.current = Date.now();
+          setMessages((prev) => mergeRealtimeMessage(prev, row));
         },
       )
       .subscribe();
@@ -444,14 +451,25 @@ export default function ChatModalScreen() {
 
   useEffect(() => {
     if (!workspaceId || !activeSessionId || !hasPendingTurn) return;
+    const sessionSnap = activeSessionId;
     const interval = setInterval(() => {
-      void fetchChatMessages(workspaceId, { sessionId: activeSessionId })
+      // Skip redundant HTTP poll right after a fresh Realtime push to prevent dual-source race
+      if (Date.now() - lastRealtimeAtRef.current < 1000) return;
+      const gen = pollGenRef.current;
+      void fetchChatMessages(workspaceId, { sessionId: sessionSnap })
         .then((res) => {
-          setMessages(res.messages);
-          setRuntime(res.runtime);
+          if (gen !== pollGenRef.current) return;
+          setMessages((prev) => mergeMonotonicMessages(prev, res.messages));
+          setRuntime((prev) =>
+            prev.cloud_online === res.runtime.cloud_online &&
+            prev.desktop_online === res.runtime.desktop_online &&
+            prev.active_runner_label === res.runtime.active_runner_label
+              ? prev
+              : res.runtime,
+          );
         })
         .catch(() => {});
-    }, 1200);
+    }, 1500);
     return () => clearInterval(interval);
   }, [activeSessionId, hasPendingTurn, workspaceId]);
 
@@ -737,11 +755,20 @@ export default function ChatModalScreen() {
   const handleRetry = async (messageId: string) => {
     if (!workspaceId) return;
     try {
+      pollGenRef.current += 1;
+      lastRealtimeAtRef.current = 0;
       await retryMobileChatTurn(workspaceId, messageId, wslh.getSessionToken());
       setMessages((prev) =>
         prev.map((m) =>
           m.message_id === messageId
-            ? { ...m, status: 'streaming', content: '', error_message: null, runner_kind: 'cloud' }
+            ? {
+                ...m,
+                status: 'streaming',
+                content: '',
+                error_message: null,
+                runner_kind: 'cloud',
+                updated_at: new Date().toISOString(),
+              }
             : m,
         ),
       );
@@ -1014,6 +1041,13 @@ export default function ChatModalScreen() {
             />
           ) : null}
           <IconButton
+            icon="link"
+            accessibilityLabel="中国生态连接器"
+            variant="ghost"
+            size={30}
+            onPress={() => setConnectorsOpen(true)}
+          />
+          <IconButton
             icon="cpu"
             accessibilityLabel="Harness Skills 与 MCP"
             variant="ghost"
@@ -1189,9 +1223,14 @@ export default function ChatModalScreen() {
               const isPending = msg.status === 'queued' || msg.status === 'streaming';
               const toolLabel = formatToolLabel(msg.tool_name);
               const parsedThinking = extractThinkingFromMarkdown(msg.content || '');
-              const parsedActions = extractWslhActionsFromMarkdown(parsedThinking.cleanMarkdown);
-              const cleanAnswerMarkdown = parsedActions.cleanMarkdown;
-              const actions = parsedActions.actions;
+              const parsedWslhActions = extractWslhActionsFromMarkdown(parsedThinking.cleanMarkdown);
+              const parsedConnectorActions = extractConnectorActionsFromMarkdown(
+                parsedWslhActions.cleanMarkdown,
+              );
+              const cleanAnswerMarkdown = parsedConnectorActions.cleanMarkdown;
+              const actions = parsedWslhActions.actions;
+              const connectorActions = parsedConnectorActions.actions;
+              const activeToolRunning = Boolean(msg.tool_name && msg.tool_status === 'running');
 
               // Synthesize a live particle morph stage while streaming before the first token arrives
               const effectiveThinking: ParsedThinkingBlock | null =
@@ -1316,15 +1355,23 @@ export default function ChatModalScreen() {
                     <ThinkingMorphCard
                       thinking={effectiveThinking}
                       isStreaming={isPending}
+                      answerStarted={cleanAnswerMarkdown.length > 0}
+                      activeToolRunning={activeToolRunning}
                       displayMode={thinkingDisplayMode}
                       replayNonce={replayNonces[msg.message_id] ?? 0}
                     />
                   ) : null}
 
-                  {cleanAnswerMarkdown || actions.length > 0 ? (
+                  {cleanAnswerMarkdown || actions.length > 0 || connectorActions.length > 0 ? (
                     <View style={{ gap: spacing.xs }}>
                       {cleanAnswerMarkdown ? <MarkdownText content={cleanAnswerMarkdown} /> : null}
                       {actions.length > 0 ? <WslhActionBatchGroup actions={actions} /> : null}
+                      {connectorActions.length > 0 ? (
+                        <ConnectorActionBatchGroup
+                          actions={connectorActions}
+                          onOpenConnectors={() => setConnectorsOpen(true)}
+                        />
+                      ) : null}
                     </View>
                   ) : null}
 
@@ -1922,6 +1969,7 @@ export default function ChatModalScreen() {
       />
 
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
+      <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
     </View>
   );
 }

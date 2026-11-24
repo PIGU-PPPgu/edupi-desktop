@@ -1,4 +1,9 @@
-// EduPi Cloud Agent Harness: Built-in Skills, 16 EduPi Workspace Tools (incl. L4 Subconscious), 20 Wslh Homeroom Tools, and Remote MCP Bridge
+// EduPi Cloud Agent Harness: Built-in Skills, 19 EduPi Workspace & China Connector Tools (incl. L4 Subconscious), 20 Wslh Homeroom Tools, and Remote MCP Bridge
+import {
+  getConnectorSpec,
+  listWorkspaceConnectors,
+  readChinaConnector,
+} from "./connectors.ts";
 import { loadSubconsciousState, recordSubconsciousSignal } from "./l4-perception.ts";
 import { callRemoteMcpTool, type McpToolSchema } from "./mcp.ts";
 import { buildWslhOpenAiTools, executeWslhHarnessTool, WSLH_TOOL_CATALOG } from "./wslh.ts";
@@ -70,6 +75,9 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_reminders", label: "管理待办提醒", scope: "cloud" },
   { name: "edupi_subconscious_note", label: "记录 L4 潜意识弱信号", scope: "cloud" },
   { name: "edupi_subconscious_review", label: "审阅 L4 潜意识洞察", scope: "cloud" },
+  { name: "edupi_connectors_list", label: "查看已接入中国生态连接器", scope: "cloud" },
+  { name: "edupi_connector_read", label: "检索飞书/语雀/高德/Notion/ima", scope: "cloud" },
+  { name: "edupi_connector_propose_send", label: "起草飞书/钉钉/企微/flomo确认卡", scope: "cloud" },
 ] as const;
 
 export const DESKTOP_ONLY_TOOLS = [
@@ -444,6 +452,57 @@ export function buildCloudToolsForTurn(params: {
         name: "edupi_subconscious_review",
         description: "查看当前工作区潜意识层累积中的弱信号与已浮出/酝酿中的教学洞察。",
         parameters: { type: "object", properties: {} },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "edupi_connectors_list",
+        description: "查看当前工作区已配置并启用的中国生态连接器（飞书、钉钉、企业微信、flomo、语雀、高德天气出行、WPS/钉钉/企微 MCP、腾讯 ima、Notion）。",
+        parameters: { type: "object", properties: {} },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "edupi_connector_read",
+        description: "调用已启用的只读中国生态连接器：高德天气/地点检索 (amap)、语雀知识库/搜索 (yuque)、飞书知识库空间 (feishu_app_bot)、Notion 检索 (notion)、腾讯 ima 知识库 (ima)。",
+        parameters: {
+          type: "object",
+          properties: {
+            connector_id: {
+              type: "string",
+              enum: ["amap", "yuque", "feishu_app_bot", "notion", "ima"],
+            },
+            operation: {
+              type: "string",
+              description: "如 amap 支持 weather / poi_search；yuque 支持 list_repos / search_docs",
+            },
+            query: { type: "string", description: "检索关键词或城市名" },
+            city: { type: "string", description: "可选城市名（高德查询使用）" },
+          },
+          required: ["connector_id"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "edupi_connector_propose_send",
+        description: "为飞书群机器人、钉钉群机器人、企业微信群机器人、flomo 浮墨笔记或语雀文档生成人工确认发送卡片。绝不自动发送，返回确认卡片代码块后必须原样输出给老师点击确认。",
+        parameters: {
+          type: "object",
+          properties: {
+            connector_id: {
+              type: "string",
+              enum: ["feishu_custom_bot", "dingtalk_bot", "wecom_bot", "flomo", "yuque"],
+            },
+            title: { type: "string", description: "通知或文档标题" },
+            content: { type: "string", description: "发送正文或 Markdown 内容" },
+            repo: { type: "string", description: "仅语雀可选，指定知识库 namespace" },
+          },
+          required: ["connector_id", "content"],
+        },
       },
     },
   ];
@@ -1174,6 +1233,83 @@ export async function executeHarnessTool(params: {
       signals: state.signals.slice(0, 12),
       surfaced_insights: state.insights.filter((i) => i.status === "surfaced").slice(0, 8),
       brewing_insights: state.insights.filter((i) => i.status === "brewing").slice(0, 6),
+    });
+  }
+
+  // 16. China Ecosystem Connectors (Read + Teacher-Confirmed External Send Proposals)
+  if (name === "edupi_connectors_list") {
+    const rows = await listWorkspaceConnectors(adminDb, workspaceId);
+    const active = rows
+      .filter((r) => r.enabled)
+      .map((r) => {
+        const spec = getConnectorSpec(r.connector_id);
+        return {
+          connector_id: r.connector_id,
+          name: spec?.name || r.display_name,
+          category: spec?.category_label || r.category,
+          supports_read: spec?.supports_read ?? false,
+          supports_send: spec?.supports_send ?? false,
+          last_status: r.last_status,
+        };
+      });
+    return JSON.stringify({ ok: true, count: active.length, connected: active });
+  }
+
+  if (name === "edupi_connector_read") {
+    const connectorId = String(args.connector_id || "").trim();
+    const rows = await listWorkspaceConnectors(adminDb, workspaceId);
+    const row = rows.find((r) => r.connector_id === connectorId && r.enabled);
+    if (!row) {
+      return JSON.stringify({
+        ok: false,
+        error: `连接器「${connectorId}」尚未在工作区配置或已关闭，请引导老师在「积累 → 中国生态连接器」中配置。`,
+      });
+    }
+    try {
+      const result = await readChinaConnector(connectorId, row.credentials_json || {}, {
+        operation: typeof args.operation === "string" ? args.operation : undefined,
+        query: typeof args.query === "string" ? args.query : undefined,
+        city: typeof args.city === "string" ? args.city : undefined,
+      });
+      return JSON.stringify(result);
+    } catch (err) {
+      return JSON.stringify({
+        ok: false,
+        error: err instanceof Error ? err.message : "连接器查询失败",
+      });
+    }
+  }
+
+  if (name === "edupi_connector_propose_send") {
+    const connectorId = String(args.connector_id || "").trim();
+    const spec = getConnectorSpec(connectorId);
+    if (!spec || !spec.supports_send) {
+      return JSON.stringify({ ok: false, error: `不支持的发送连接器：${connectorId}` });
+    }
+    const rows = await listWorkspaceConnectors(adminDb, workspaceId);
+    const row = rows.find((r) => r.connector_id === connectorId && r.enabled);
+    const title = String(args.title || `${spec.name}同步`).trim().slice(0, 120);
+    const content = String(args.content || "").trim().slice(0, 3500);
+    if (!content) {
+      return JSON.stringify({ ok: false, error: "发送正文不能为空" });
+    }
+    const proposal = {
+      id: `conn-${crypto.randomUUID().slice(0, 8)}`,
+      connector_id: connectorId,
+      connector_name: spec.name,
+      configured: Boolean(row),
+      title,
+      content,
+      repo: typeof args.repo === "string" ? args.repo.trim() : undefined,
+    };
+    const fence = `\`\`\`edupi-connector-action\n${JSON.stringify(proposal)}\n\`\`\``;
+    return JSON.stringify({
+      ok: true,
+      requires_teacher_confirmation: true,
+      configured: Boolean(row),
+      instruction:
+        "严禁声称已自动发送！请在回复中保留以下确认卡片代码块，让老师审核正文并点击确认发送。",
+      markdown_card: fence,
     });
   }
 
