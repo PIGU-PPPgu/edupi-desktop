@@ -55,9 +55,9 @@
 | M6 | 云端 Headless Runtime | 外部阻塞 | 云端协议与 `kind='cloud'` 认领退让逻辑已上线并通过验证；需用户确认云端模型 API Key 与成本边界后再启用常驻云端执行器 | — |
 | M7 | 推送通知与提醒续聊 | 已实现待验收 | 延迟授权弹窗、任务关联会话绑定、按作用域持久化草稿、服务端去重提醒与通知点击跳转续聊已实现并过云端 E2E（`e649b60e`、`e7dbf9d2`），待真机系统通知实测 | 未合并 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `1.0.0 (8)` 已上传 TestFlight；`1.0.0 (9)` Release 真机归档已生成（`~/Library/Developer/Xcode/Archives/2026-11-24/EduPi-1.0.0-b9.xcarchive`），当前仅受 Xcode 钥匙串 Apple 账号重新登录阻塞待上传 | `1.0.0 (8)` 已上传；`1.0.0 (9)` 归档就绪待上传 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (9)`（`com.abcwyc.edupi`）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-24 15:39:11 +08:00），全量临时归档与中间产物已清理；待用户真机安装 `1.0.0 (9)` 联调验收 | 已上传 TestFlight `1.0.0 (9)`，待真机验收 |
 | M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
-| M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9） | 已实现待验收 | WorkClaw `edupi-mobile-chat/wslh.ts` 已热更上线并通过 Deno Edge 直连线上 `intellhelper` 实测；14 项严格线协议回归测试（76 次 HTTP）与 Release 模拟器直连线上签发微信票据/二维码 XCUITest 0 失败；`1.0.0 (9)` 已归档，待 Xcode 重新登录后上传 TestFlight 进行真机联调 | `1.0.0 (8)` 已上传；`1.0.0 (9)` 归档就绪待上传（Xcode 账号会话过期） |
+| M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9） | 已实现待验收 | WorkClaw `edupi-mobile-chat/wslh.ts` 已热更上线并通过 Deno Edge 直连线上 `intellhelper` 实测；14 项严格线协议回归测试（76 次 HTTP）与 Release 模拟器直连线上签发微信票据/二维码 XCUITest 0 失败；`1.0.0 (9)` 已上传 TestFlight，待真机端到端验收 | 已上传 TestFlight `1.0.0 (9)`，待真机联调 |
 | M16（预接线） | 万事留痕 APNs 推送令牌生命周期预接线（登录/恢复/切班注册、解绑注销） | 部分实现（外部依赖） | iOS 客户端已按 `/api/mobile/push/{register,unregister,preference}` 与 APNs hex 校验预接线；待 `Headteacher-helper/cloud/apiCore/mobilePushApns.js` 支持按 `bundleId` 动态路由 `com.abcwyc.edupi` 后实机联调推送 | 未发布 |
 
 ---
@@ -244,7 +244,7 @@
   - TestFlight 上传：`xcodebuild archive`（Release / `iphoneos` / Team `BY3XZG2839` / `1.0.0 (8)`）→ **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（2026-11-24 02:53:37 +08:00）。
   - 构建产物清理：已核对 `.gitignore` 并删除 `/tmp/edupi-sim-b8`、`/tmp/edupi-b8-uitest`、`/tmp/edupi-sim-ent.plist`、`/tmp/edupi-tf-archive-b8`（2.6 GiB）与 gitignored `mobile/ios/`（674 MiB），累计释放约 **8+ GiB**（根分区可用空间 `667 GiB`）。
 
-### M13–M16 线上联调前全量线协议审计修复与 Build 9 实测归档（`1.0.0 (9)`，归档就绪待 Xcode 重新登录后上传 TestFlight）
+### M13–M16 线上联调前全量线协议审计修复与 Build 9 实测上传（`1.0.0 (9)`，已上传 TestFlight，待真机联调）
 - **代码版本**：`dab59697`（逐行核对 `Headteacher-helper` `51e9b7aa` 真实 `desktopWeb` / `apiCore` 后端源码后修复全部 9 处线协议差异 + 预接线 APNs 推送生命周期 + 新增 14 项严格 HTTP 契约回归测试 + 升至 `buildNumber: "9"`）
 - **核心修复清单（逐项消除首次真机联调 400 / 空数据隐患）**：
   1. **WorkClaw Cloud Harness（`supabase/functions/edupi-mobile-chat/wslh.ts`，已热更部署上线 WorkClaw）**：将 `/api/cloud-function` 由错误嵌套 `{ action, params }` 改为 `desktopWeb` 真实平铺 `{ name: "apiCore", data: { ...params, action } }`，解包根级 `parsed.data`；录音查询改为 `POST /api/mobile/recordings/list`；按真实 `students.profile`（`summary`/`behaviorRecords`/`attendanceRecords`）与 `behavior.list`（`studentSnapshots`）读取；行为积分提案自动映射 `DEFAULT_BEHAVIOR_RULES` 合法键名并钳位 `[-20, 20]` 非零；`wslh_class_brief` 优先兼容未来 `edupi.context.brief` 聚合接口并无缝降级至并行查询。
@@ -258,15 +258,11 @@
   - **严格线协议回归测试（`node mobile/scripts/wslh-contract-test.mjs`）**：本地严格校验服务器按 `desktopWeb`/`apiCore` 真实规则校验 `client.ts` 与全部 12 项 `wslh.ts` 工具 → **`ALL 14 STRICT CONTRACT PARITY TESTS PASSED (76 HTTP calls verified)`**（5 项提案工具服务端写调用为 0、零 Token 泄漏）。
   - **静态与红线检查**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 保持零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(` 引用。
   - **Release 模拟器真机握手实测（`iPhone 17 Pro` / iOS 26.5）**：编译 `1.0.0 (9)` Release 模拟器包并运行 `EduPiB9UITests.testBuild9LiveIntellhelperHandshake` → **`Executed 1 test, with 0 failures (0 unexpected)`（`** TEST SUCCEEDED **`）**；已目视核验 [cp-b9-wslh-live-ticket.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b9-wslh-live-ticket.png)（真实编译后的 iOS `NSURLSession` 原生请求线上 `https://intellhelper.intelliclass.online/api/desktop/login-ticket` 成功签发微信跳转链接与二维码，并持续轮询票据状态零报错）。
-  - **Release 真机归档与当前外部阻塞**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (9)`）→ **`** ARCHIVE SUCCEEDED **`（`ARCHIVE_B9_SUCCEEDED`）**；执行 `xcodebuild -exportArchive` 上传 TestFlight 时因本机 Xcode 钥匙串中 Apple 账号会话失效（`Invalid credentials in keychain for 78821F31-2C15-49F5-9400-0D92D83B42B6, missing Xcode-Username`）返回 `** EXPORT FAILED **`（退出码 70）。
-- **构建产物清理与临时保留登记**：
-  - 已清理：`/tmp/edupi-sim-b9`（5.7 GiB）、`/tmp/edupi-b9-uitest`（80 MiB）、`/tmp/edupi-tf-archive-b9/dd`（2.5 GiB）与 gitignored `mobile/ios/`（674 MiB），合计释放约 **8.95 GiB**（根分区可用空间 `667 GiB`）。
-  - 临时保留待上传产物（上传 TestFlight 成功后立即删除）：
-    - `~/Library/Developer/Xcode/Archives/2026-11-24/EduPi-1.0.0-b9.xcarchive`（217 MiB，用途：`1.0.0 (9)` 已签名 Release 归档，用于免重编译直接上传 TestFlight 或在 Xcode Organizer 分发；清理条件：`1.0.0 (9)` 上传 TestFlight 成功后立即删除）。
-    - `/tmp/edupi-tf-archive-b9/ExportOptions.plist`（4 KiB，用途：TestFlight 自动上传配置；清理条件：随归档一并删除）。
-- **外部依赖与待联调条件（Headteacher-helper 侧 + 真机验收）**：
-  1. **阻塞项（本机 Xcode 登录）**：请在 Xcode → Settings → Accounts 重新登录 Apple 开发者账号（Team `BY3XZG2839`），告知“已重新登录”后即可在 ~15 秒内直接执行 `-exportArchive` 上传 `1.0.0 (9)` 至 TestFlight（或在 Xcode Organizer 直接点击刚归档的 `EduPi 1.0.0 (9)` → Distribute App）。
-  2. **真机全流程验收（待 `1.0.0 (9)` 安装后）**：在真机使用真实教师账号验证微信小程序一键确认绑定、Sign in with Apple 首次关联与静默续期、切班 Token 轮换、Top 6 原生班务读写（考勤/积分/随手留痕与 m4a 录音转写/作业/学生统一档案/风险与通知）以及 AI 对话 12 项万事留痕工具与人工确认写入卡片。
-  3. **Headteacher-helper 后续增强项（不阻塞 Build 9 主流程）**：
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (9)`）→ **`** ARCHIVE SUCCEEDED **`（`ARCHIVE_B9_SUCCEEDED`）**；用户重新登录 Xcode Apple 账号后执行 `xcodebuild -exportArchive`（`method=app-store-connect`, `destination=upload`）→ **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`TESTFLIGHT_B9_UPLOAD_SUCCEEDED`，2026-11-24 15:39:11 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 已先后清理 `/tmp/edupi-sim-b9`（5.7 GiB）、`/tmp/edupi-b9-uitest`（80 MiB）、`/tmp/edupi-tf-archive-b9`（含 `dd` 2.5 GiB、导出目录与 `ExportOptions.plist`）、gitignored `mobile/ios/`（674 MiB）以及 `~/Library/Developer/Xcode/Archives/2026-11-24/EduPi-1.0.0-b9.xcarchive`（217 MiB），累计释放约 **9.17 GiB**，无遗留临时归档。
+- **未验证条件与外部后续项（待真机实测）**：
+  1. **真机全流程验收（待 Apple 处理完成后安装 TestFlight `1.0.0 (9)`）**：在真机使用真实教师账号端到端验证微信小程序一键确认绑定、Sign in with Apple 首次关联与静默续期、切班 Token 轮换、Top 6 原生班务读写（考勤/积分/随手留痕与 m4a 录音转写/作业/学生统一档案/风险与通知）以及 AI 对话 12 项万事留痕工具与人工确认写入卡片。
+  2. **Headteacher-helper 后续增强项（不阻塞 Build 9 主流程）**：
      - P0-2：`POST /api/mobile/webview-ticket` + `GET /api/mobile/webview-entry`（当前线上返回 `404`，上线后 20+ 二级重交互页面在内置 WebView 自动免密直达）。
      - M16 推送路由：`Headteacher-helper/cloud/apiCore/mobilePushApns.js` 将硬编码 `APNS_TOPIC` 改为按设备 `bundleId` 动态路由 `com.abcwyc.edupi`（EduPi 客户端令牌注册/注销已就位）。
