@@ -98,7 +98,6 @@ export function ProactivePulseSection({
   items,
   enabled,
   refreshing,
-  wslhLinked,
   onRefreshPulse,
   onOpenSettings,
   onAction,
@@ -107,7 +106,7 @@ export function ProactivePulseSection({
   items: ProactivePulseItem[];
   enabled: boolean;
   refreshing: boolean;
-  wslhLinked: boolean;
+  wslhLinked?: boolean;
   onRefreshPulse: () => void;
   onOpenSettings: () => void;
   onAction: (item: ProactivePulseItem) => void;
@@ -122,24 +121,22 @@ export function ProactivePulseSection({
         actionLabel="自治边界"
         onAction={onOpenSettings}
         trailing={
-          wslhLinked ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={refreshing}
-              hitSlop={8}
-              onPress={() => {
-                triggerSelectionHaptic();
-                onRefreshPulse();
-              }}>
-              <Text
-                style={[
-                  typography.caption1,
-                  { color: refreshing ? colors.textDim : colors.accent, fontWeight: '600' },
-                ]}>
-                {refreshing ? '巡检中…' : '立即巡检'}
-              </Text>
-            </Pressable>
-          ) : null
+          <Pressable
+            accessibilityRole="button"
+            disabled={refreshing}
+            hitSlop={8}
+            onPress={() => {
+              triggerSelectionHaptic();
+              onRefreshPulse();
+            }}>
+            <Text
+              style={[
+                typography.caption1,
+                { color: refreshing ? colors.textDim : colors.accent, fontWeight: '600' },
+              ]}>
+              {refreshing ? '巡检中…' : '立即巡检'}
+            </Text>
+          </Pressable>
         }
       />
 
@@ -221,8 +218,8 @@ export function ProactiveAutonomySheet({
             }
           />
           <Row
-            title="定时系统通知提醒"
-            subtitle="工作日 08:10 早读考勤提醒 · 17:20 放学前收口提醒"
+            title="定时主动巡检与系统提醒"
+            subtitle="云端工作日 07:30 / 16:40 自动巡检备课 · 本地 08:10 / 17:20 提醒"
             trailing={
               <Switch
                 value={prefs.localAlertsEnabled}

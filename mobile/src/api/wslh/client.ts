@@ -5,6 +5,7 @@ import type {
   WslhBehaviorRecord,
   WslhBehaviorRule,
   WslhBehaviorSummary,
+  WslhClassReportItem,
   WslhClassTask,
   WslhClassTaskDetail,
   WslhClassTimetable,
@@ -14,6 +15,9 @@ import type {
   WslhFollowUp,
   WslhFollowUpMethod,
   WslhGradeImport,
+  WslhGrowthReportJob,
+  WslhGrowthReviewContent,
+  WslhGrowthReviewItem,
   WslhHeartbeatItem,
   WslhHomeworkBehaviorPreview,
   WslhHomeworkDetail,
@@ -399,6 +403,35 @@ export const wslhApi = {
         parentName?: string;
         parentName2?: string;
       }>('students.securePhone', { studentId, ...(classId ? { classId } : {}) }),
+    add: (params: {
+      classId?: string;
+      name: string;
+      no: number;
+      seatNo?: number;
+      studentNo?: string;
+      gender?: string;
+      parentName?: string;
+      parentPhone?: string;
+      tags?: string[];
+    }) =>
+      callWslhCore<{ success: boolean; id: string; student: WslhStudent }>('students.add', params),
+    update: (params: {
+      classId?: string;
+      studentId: string;
+      name?: string;
+      no?: number;
+      seatNo?: number;
+      studentNo?: string;
+      gender?: string;
+      parentName?: string;
+      parentPhone?: string;
+      tags?: string[];
+    }) => callWslhCore<{ success: boolean }>('students.update', params),
+    delete: (studentId: string, classId?: string) =>
+      callWslhCore<{ success: boolean }>('students.delete', {
+        studentId,
+        ...(classId ? { classId } : {}),
+      }),
   },
 
   // === Top 6 #1: Attendance ===
@@ -1076,6 +1109,72 @@ export const wslhApi = {
     dismiss: (itemId: string, classId?: string) =>
       callWslhCore<{ success?: boolean }>('mobile.reminders.dismiss', {
         itemId,
+        ...(classId ? { classId } : {}),
+      }),
+  },
+
+  // === Build 12: Native Growth Reports & Class Development Reports ===
+  growthReport: {
+    list: async (classId?: string): Promise<WslhGrowthReportJob[]> => {
+      const res = await callWslhCore<
+        WslhGrowthReportJob[] | { items?: WslhGrowthReportJob[]; nextCursor?: string }
+      >('growthReport.list', {
+        ...(classId ? { classId } : {}),
+        paginated: true,
+        pageSize: 30,
+      });
+      return Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+    },
+    get: (jobId: string, classId?: string) =>
+      callWslhCore<WslhGrowthReportJob>('growthReport.get', {
+        jobId,
+        ...(classId ? { classId } : {}),
+      }),
+    reviews: (jobId: string, classId?: string) =>
+      callWslhCore<WslhGrowthReviewItem[]>('growthReport.reviews', {
+        jobId,
+        ...(classId ? { classId } : {}),
+      }),
+    updateReview: (params: {
+      classId?: string;
+      jobId: string;
+      studentId: string;
+      revision: number;
+      content: WslhGrowthReviewContent;
+    }) => callWslhCore<WslhGrowthReviewItem>('growthReport.review.update', params),
+    confirmReview: (params: {
+      classId?: string;
+      jobId: string;
+      studentId: string;
+      revision: number;
+    }) => callWslhCore<WslhGrowthReviewItem>('growthReport.review.confirm', params),
+    batchConfirm: (params: { classId?: string; jobId: string; studentIds?: string[] }) =>
+      callWslhCore<{
+        confirmedNow: number;
+        aiRequiresIndividualReview?: number;
+        confirmedCount?: number;
+      }>('growthReport.review.batchConfirm', params),
+    publish: (jobId: string, classId?: string) =>
+      callWslhCore<WslhGrowthReportJob>('growthReport.publish', {
+        jobId,
+        ...(classId ? { classId } : {}),
+      }),
+  },
+
+  classReport: {
+    list: async (classId?: string): Promise<WslhClassReportItem[]> => {
+      const res = await callWslhCore<
+        WslhClassReportItem[] | { items?: WslhClassReportItem[]; nextCursor?: string }
+      >('classReport.list', {
+        ...(classId ? { classId } : {}),
+        paginated: true,
+        pageSize: 30,
+      });
+      return Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+    },
+    get: (reportId: string, classId?: string) =>
+      callWslhCore<WslhClassReportItem>('classReport.get', {
+        reportId,
         ...(classId ? { classId } : {}),
       }),
   },

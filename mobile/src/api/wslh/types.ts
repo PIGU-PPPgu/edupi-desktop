@@ -725,3 +725,65 @@ export interface WslhMobileReminderItem {
   status?: string;
   createdAt?: string | number;
 }
+
+// === Build 12: Native Growth Reports & Class Development Reports ===
+
+export interface WslhGrowthReviewContent {
+  summary: string;
+  strengths: string[];
+  nextSteps: string[];
+}
+
+export interface WslhGrowthReviewItem {
+  studentId: string;
+  studentName: string;
+  studentNo?: number | null;
+  pageIndex?: number;
+  status: 'generated' | 'edited' | 'confirmed';
+  revision: number;
+  wasEdited: boolean;
+  content: WslhGrowthReviewContent;
+  originalEvaluation?: {
+    summary?: string;
+    strengths?: string[];
+    nextSteps?: string[];
+    dataBasis?: string[];
+    source?: 'ai' | 'rules';
+  };
+  facts?: {
+    completeness?: number;
+    attendanceIssueCount?: number;
+    dutyCount?: number;
+  };
+}
+
+export interface WslhGrowthReportJob {
+  jobId: string;
+  classId?: string;
+  className?: string;
+  title: string;
+  termId?: string;
+  status: 'queued' | 'snapshotting' | 'reviewing' | 'rendering' | 'ready' | 'failed' | string;
+  studentCount?: number;
+  reviewedCount?: number;
+  modifiedCount?: number;
+  confirmedCount?: number;
+  sentCount?: number;
+  progress?: number;
+  error?: string;
+  createdAt?: number | string;
+  updatedAt?: number | string;
+}
+
+export interface WslhClassReportItem {
+  reportId: string;
+  classId?: string;
+  title: string;
+  examTitle?: string;
+  reportType?: 'single' | 'compare' | string;
+  status: 'pending' | 'processing' | 'ready' | 'failed' | string;
+  reportText?: string;
+  error?: string;
+  createdAt?: number | string;
+  updatedAt?: number | string;
+}

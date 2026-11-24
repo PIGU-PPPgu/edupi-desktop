@@ -10,7 +10,7 @@
     "ios": {
       "bundleIdentifier": "com.abcwyc.edupi",
       "appleTeamId": "BY3XZG2839",
-      "buildNumber": "11",
+      "buildNumber": "12",
       "usesAppleSignIn": true,
       "supportsTablet": true,
       "infoPlist": {
@@ -49,6 +49,12 @@
         "expo-secure-store",
         {
           "faceIDPermission": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "EduPi 需要使用相机扫描学生积分二维码及拍摄课堂记录。"
         }
       ],
       [

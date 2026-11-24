@@ -21,6 +21,7 @@ import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { StudentGraphView } from '@/components/StudentGraphView';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
+import { WslhStudentManageSheet } from '@/components/WslhStudentManageSheet';
 import {
   useDashboardData,
   useDeleteStudentEventMutation,
@@ -95,6 +96,7 @@ export default function StudentDossierScreen() {
   // Wslh quick action sheets pre-filled with this student
   const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [wslhManageOpen, setWslhManageOpen] = useState(false);
   const [callingParent, setCallingParent] = useState(false);
 
   const hasWslh = Boolean(wslhStudent);
@@ -487,6 +489,21 @@ export default function StudentDossierScreen() {
                       <SymbolIcon name="phone.fill" size={12} color={colors.text} />
                       <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
                         {callingParent ? '获取中…' : '联系家长'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setWslhManageOpen(true);
+                      }}
+                      style={[
+                        styles.heroChip,
+                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                      ]}>
+                      <SymbolIcon name="pencil" size={12} color={colors.text} />
+                      <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                        管理名册
                       </Text>
                     </Pressable>
                   </>
@@ -1115,6 +1132,12 @@ export default function StudentDossierScreen() {
             visible={quickNoteOpen}
             initialStudentId={wslhStudentId}
             onClose={() => setQuickNoteOpen(false)}
+          />
+          <WslhStudentManageSheet
+            visible={wslhManageOpen}
+            editingStudent={wslhStudent}
+            onClose={() => setWslhManageOpen(false)}
+            onDeleted={() => router.back()}
           />
         </>
       ) : null}

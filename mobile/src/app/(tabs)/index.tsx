@@ -2,6 +2,7 @@ import { type Href, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { runServerL4ProactiveScan } from '@/api';
 import {
   useWslhAttendanceQuery,
   useWslhDashboardQuery,
@@ -25,12 +26,14 @@ import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
+import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhDutySheet } from '@/components/WslhDutyAndPeSheets';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import { WslhRiskDetailSheet } from '@/components/WslhRiskAndNoticeSheets';
+import { useOfflineHomeroomQueue } from '@/state/offlineQueue';
 import {
   type ProactivePulseItem,
   useSynthesizedProactivePulse,
@@ -46,6 +49,8 @@ import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
+  Button,
+  Card,
   EmptyState,
   FloatingAiBot,
   GroupedList,
@@ -79,6 +84,7 @@ export default function HomeScreen() {
   const router = useRouter();
   const { workspaceId, workspaceError, reloadWorkspaces } = useSession();
   const wslh = useWslhSession();
+  const offlineQueue = useOfflineHomeroomQueue(wslh.linked);
   const {
     query,
     tasks,
@@ -116,6 +122,11 @@ export default function HomeScreen() {
   const [graphOpen, setGraphOpen] = useState(false);
   const [factsOpen, setFactsOpen] = useState(false);
   const [proactiveSettingsOpen, setProactiveSettingsOpen] = useState(false);
+  const [teachingNotesOpen, setTeachingNotesOpen] = useState(false);
+  const [teachingNotesInitialTab, setTeachingNotesInitialTab] = useState<
+    'priorities' | 'reflections'
+  >('priorities');
+  const [serverScanning, setServerScanning] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 
   // Top Wslh quick sheets
@@ -279,19 +290,44 @@ export default function HomeScreen() {
   };
 
   const handleRefreshPulse = async () => {
-    if (!wslh.linked) return;
+    if (serverScanning) return;
+    setServerScanning(true);
     try {
-      await generateHeartbeatMutation.mutateAsync();
-      await Promise.all([
-        wslhHeartbeatQuery.refetch(),
-        wslhMobileRemindersQuery.refetch(),
-        wslhAttendanceQuery.refetch(),
-        wslhDutyTodayQuery.refetch(),
-      ]);
+      let prepDraftCreated = false;
+      let serverCreated = 0;
+      if (workspaceId) {
+        try {
+          const srv = await runServerL4ProactiveScan(workspaceId, { generatePrepDraft: true });
+          prepDraftCreated = srv.prep_draft_created === true;
+          serverCreated = srv.created_reminders ?? 0;
+          await remindersQuery.refetch();
+        } catch {
+          // continue to Wslh refresh even if server scan skipped
+        }
+      }
+      if (wslh.linked) {
+        try {
+          await generateHeartbeatMutation.mutateAsync();
+          await Promise.all([
+            wslhHeartbeatQuery.refetch(),
+            wslhMobileRemindersQuery.refetch(),
+            wslhAttendanceQuery.refetch(),
+            wslhDutyTodayQuery.refetch(),
+          ]);
+        } catch {
+          // ignore transient wslh error
+        }
+      }
       triggerSuccessHaptic();
-      showToast('已完成今日班务与学情巡检', 'success');
-    } catch {
-      showToast('巡检刷新完成', 'info');
+      if (prepDraftCreated) {
+        showToast('巡检完成，已为你生成备课草案并存入工作区产物', 'success');
+      } else if (serverCreated > 0) {
+        showToast(`云端与班务巡检完成，新增 ${serverCreated} 条主动提醒`, 'success');
+      } else {
+        showToast('已完成今日云端与班务主动巡检', 'success');
+      }
+    } finally {
+      setServerScanning(false);
     }
   };
 
@@ -607,11 +643,43 @@ export default function HomeScreen() {
               )}
             </View>
 
+            {/* Offline Homeroom Queue Auto-Sync Banner */}
+            {wslh.linked && offlineQueue.count > 0 ? (
+              <Card variant="tinted">
+                <View style={styles.offlineBanner}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                      有 {offlineQueue.count} 条弱网班务待补传
+                    </Text>
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      {offlineQueue.items[0]?.label || '联网后将自动幂等同步'}
+                    </Text>
+                  </View>
+                  <Button
+                    title={offlineQueue.syncing ? '同步中…' : '立即补传'}
+                    size="sm"
+                    loading={offlineQueue.syncing}
+                    onPress={() => {
+                      void offlineQueue.flushNow().then((res) => {
+                        if (res.synced > 0) {
+                          triggerSuccessHaptic();
+                          showToast(`已成功补传 ${res.synced} 条离线班务`, 'success');
+                        } else {
+                          showToast('当前网络仍不稳定，稍后会自动重试', 'warning');
+                        }
+                      });
+                    }}
+                  />
+                </View>
+              </Card>
+            ) : null}
+
             {/* L4 Proactive Copilot Pulse */}
             <ProactivePulseSection
               items={pulseItems}
               enabled={proactivePrefs.enabled}
               refreshing={
+                serverScanning ||
                 generateHeartbeatMutation.isPending ||
                 wslhHeartbeatQuery.isRefetching ||
                 wslhMobileRemindersQuery.isRefetching
@@ -996,6 +1064,18 @@ export default function HomeScreen() {
             }}
           />
           <Row
+            title="本周教学重点 / 课后 30 秒反思"
+            subtitle="沉淀单元目标与课后卡点，自动喂给 L4 主动备课"
+            icon="flag.fill"
+            iconTone="accent"
+            chevron
+            onPress={() => {
+              setQuickCaptureOpen(false);
+              setTeachingNotesInitialTab('reflections');
+              setTeachingNotesOpen(true);
+            }}
+          />
+          <Row
             title="新建教学任务"
             subtitle="进入工作区看板并同步至桌面端"
             icon="checkmark.square"
@@ -1022,6 +1102,12 @@ export default function HomeScreen() {
       <TaskDetailSheet task={selectedTask} onClose={() => setSelectedTaskId(null)} />
       <ObservationFormSheet visible={obsCreateOpen} onClose={() => setObsCreateOpen(false)} />
       <SpaceFactsSheet visible={factsOpen} onClose={() => setFactsOpen(false)} />
+      <TeachingPrioritiesAndReflectionSheet
+        key={`home-tn-${teachingNotesInitialTab}`}
+        visible={teachingNotesOpen}
+        initialTab={teachingNotesInitialTab}
+        onClose={() => setTeachingNotesOpen(false)}
+      />
       <ProactiveAutonomySheet
         visible={proactiveSettingsOpen}
         prefs={proactivePrefs}
@@ -1092,5 +1178,10 @@ const styles = StyleSheet.create({
     padding: 14,
     gap: 6,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
 });

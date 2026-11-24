@@ -25,6 +25,7 @@ import type {
   WslhStudentTaskStatus,
   WslhTaskType,
 } from '@/api/wslh/types';
+import { WslhCloudPhotoStrip } from '@/components/WslhCloudPhotoStrip';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -299,6 +300,14 @@ export function WslhRiskDetailSheet({
                         <Text style={[typography.footnote, { color: colors.textMuted }]}>
                           {rec.content}
                         </Text>
+                      ) : null}
+                      {Array.isArray(rec.attachments) && rec.attachments.length > 0 ? (
+                        <WslhCloudPhotoStrip
+                          fileIds={rec.attachments
+                            .filter((a) => !a.type || a.type === 'image')
+                            .map((a) => a.url)
+                            .filter(Boolean)}
+                        />
                       ) : null}
                     </View>
                   </Card>

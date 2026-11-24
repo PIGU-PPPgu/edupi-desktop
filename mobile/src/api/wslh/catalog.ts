@@ -16,22 +16,21 @@ function feat(
 
 /**
  * Remaining specialized / desktop-heavy Headteacher-helper modules served via WebView.
- * All 12 core native workflows (考勤、行为积分、随手留痕/录音、作业、统一学生档案、风险与通知、
- * 智能座位表、成绩分析、值日轮值、体育考勤、成长表扬、积分商城/扫码加分) are built 100% natively.
+ * All 14 core native workflows (考勤、行为积分、随手留痕/录音、作业、统一学生档案与名册增删改、
+ * 风险与通知、智能座位表、成绩分析、值日轮值、体育考勤、成长表扬、积分商城/相机扫码加分、
+ * 学期成长档案审阅发布、班级发展报告) are built 100% natively.
  */
 const HEAD_TEACHER_GROUPS: WslhSecondaryFeatureGroup[] = [
   {
-    title: '成长报告与协同',
+    title: '学科协同与调解',
     items: [
-      feat('GrowthReports', '学期成长档案', '一键生成并审阅全班成长报告', 'doc.richtext'),
-      feat('ClassDevelopmentReport', '班级发展报告', '阶段性班情总结报告导出', 'chart.pie'),
       feat('SubjectTeacherCollaboration', '学科教师协作', '多学科任课评价与班级协同', 'person.3'),
+      feat('ClassCourt', '班级调解（班级法庭）', '多方陈述、录音证据与调解归档', 'scale.3d'),
     ],
   },
   {
-    title: '调解、导入与进阶工具',
+    title: '批量导入与工具箱',
     items: [
-      feat('ClassCourt', '班级调解（班级法庭）', '多方陈述、录音证据与调解归档', 'scale.3d'),
       feat('GradeImport', '批量导入成绩表', 'Excel / CSV 成绩批量导入映射', 'square.and.arrow.down'),
       feat('SmartScan', '智能拍照扫描', '拍照识别名单、回执与手写材料', 'doc.viewfinder'),
       feat('ImportCenter', '导入中心', '学生名单与班级资料批量导入', 'tray.and.arrow.down'),

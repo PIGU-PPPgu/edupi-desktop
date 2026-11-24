@@ -10,6 +10,10 @@ import {
   useWslhVoidBehaviorMutation,
 } from '@/api/wslh/queries';
 import type { WslhBehaviorRecord, WslhBehaviorRule } from '@/api/wslh/types';
+import {
+  enqueueOfflineHomeroomAction,
+  isLikelyNetworkError,
+} from '@/state/offlineQueue';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -53,7 +57,7 @@ export function WslhBehaviorSheet({
 }: WslhBehaviorSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
-  const { activeClassName } = useWslhSession();
+  const { activeClassId, activeClassName } = useWslhSession();
 
   const [tab, setTab] = useState<'record' | 'history' | 'ranking'>('record');
   const [search, setSearch] = useState('');
@@ -141,6 +145,31 @@ export function WslhBehaviorSheet({
       setFact('');
       setCustomPoints(null);
     } catch (err) {
+      if (isLikelyNetworkError(err) && activeClassId && activeRule) {
+        const tok = `beh-off-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        await enqueueOfflineHomeroomAction({
+          id: tok,
+          kind: 'behavior_create',
+          label: `行为积分 · ${activeRule.label}（${selectedIds.length}人）`,
+          createdAt: Date.now(),
+          payload: {
+            classId: activeClassId,
+            studentIds: selectedIds,
+            behaviorKey: activeRule.key,
+            behaviorLabel: activeRule.label,
+            points: effectivePoints,
+            fact: fact.trim() || undefined,
+            occurredAt: getTodayIso(),
+            requestToken: tok,
+          },
+        });
+        setSelectedIds([]);
+        setFact('');
+        setCustomPoints(null);
+        triggerSuccessHaptic();
+        showToast('当前弱网，积分记录已存入离线待传队列，联网后自动补传', 'info');
+        return;
+      }
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '记分失败', 'error');
     }

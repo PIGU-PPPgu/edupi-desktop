@@ -17,6 +17,7 @@ import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { SpaceInsightsSheet } from '@/components/SpaceInsightsSheet';
 import { SpaceMaterialsSheet } from '@/components/SpaceMaterialsSheet';
 import { SpaceMemoriesSheet } from '@/components/SpaceMemoriesSheet';
+import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import { WslhNoticeLibrarySheet } from '@/components/WslhRiskAndNoticeSheets';
@@ -60,6 +61,7 @@ export default function ArchiveScreen() {
   const [aiConfigOpen, setAiConfigOpen] = useState(false);
   const [harnessOpen, setHarnessOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [teachingNotesOpen, setTeachingNotesOpen] = useState(false);
 
   // Wslh recordings, notice templates & collapsible secondary WebView modules
   const [recordingsOpen, setRecordingsOpen] = useState(false);
@@ -145,6 +147,14 @@ export default function ArchiveScreen() {
       <View style={{ gap: spacing.xs }}>
         <SectionHeader title="长期积累" />
         <GroupedList variant="flat">
+          <Row
+            title="本周教学重点与课后反思"
+            subtitle="管理周教学重点与课后 30 秒复盘，直连 L4 主动备课"
+            icon="flag.fill"
+            iconTone="accent"
+            chevron
+            onPress={() => setTeachingNotesOpen(true)}
+          />
           <Row
             title="教育记忆"
             subtitle="教学偏好与长期上下文，支持新增与修订"
@@ -329,8 +339,8 @@ export default function ArchiveScreen() {
           ) : (
             <GroupedList variant="flat">
               <Row
-                title="智能排座、成绩分析、班级法庭、学校与心理工作台"
-                subtitle="按需展开并通过免登安全容器打开完整页面"
+                title="班级法庭、荣誉管理、学校组织与心理工作台"
+                subtitle="按需展开并通过免登安全容器打开低频扩展页面"
                 icon="square.stack.3d.up"
                 chevron
                 onPress={() => setShowMoreWslh(true)}
@@ -351,6 +361,11 @@ export default function ArchiveScreen() {
       <SpaceMemoriesSheet visible={memoriesOpen} onClose={() => setMemoriesOpen(false)} />
       <SpaceFactsSheet visible={factsOpen} onClose={() => setFactsOpen(false)} />
       <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
+      <TeachingPrioritiesAndReflectionSheet
+        visible={teachingNotesOpen}
+        initialTab="priorities"
+        onClose={() => setTeachingNotesOpen(false)}
+      />
 
       {wslh.linked ? (
         <>

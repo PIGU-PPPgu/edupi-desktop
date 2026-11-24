@@ -19,6 +19,11 @@ import {
   useWslhStudentsQuery,
 } from '@/api/wslh/queries';
 import type { WslhRecordingItem } from '@/api/wslh/types';
+import { WslhCloudPhotoStrip } from '@/components/WslhCloudPhotoStrip';
+import {
+  enqueueOfflineHomeroomAction,
+  isLikelyNetworkError,
+} from '@/state/offlineQueue';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -87,7 +92,7 @@ export function WslhQuickNoteSheet({
 }: WslhQuickNoteSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
-  const { activeClassName } = useWslhSession();
+  const { activeClassId, activeClassName } = useWslhSession();
 
   const [tab, setTab] = useState<'compose' | 'moments' | 'recordings'>(initialTab);
   const [tag, setTag] = useState<string>('工作记录');
@@ -253,6 +258,28 @@ export function WslhQuickNoteSheet({
       showToast('随手留痕已同步至万事留痕', 'success');
       setTab('moments');
     } catch (err) {
+      if (isLikelyNetworkError(err) && photos.length === 0 && activeClassId) {
+        const tok = `mom-off-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        await enqueueOfflineHomeroomAction({
+          id: tok,
+          kind: 'moment_add',
+          label: `随手留痕 · ${selectedStudent?.name || tag}`,
+          createdAt: Date.now(),
+          payload: {
+            classId: activeClassId,
+            content: content.trim(),
+            tag,
+            studentId: selectedStudent ? selectedStudent._id || selectedStudent.id : undefined,
+            studentName: selectedStudent?.name,
+            requestToken: tok,
+          },
+        });
+        setContent('');
+        triggerSuccessHaptic();
+        showToast('当前弱网，留痕已存入离线待传队列，联网后自动补传', 'info');
+        onClose();
+        return;
+      }
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '保存留痕失败', 'error');
     } finally {
@@ -601,11 +628,7 @@ export function WslhQuickNoteSheet({
                       </Text>
                     </View>
                     <Text style={[typography.body, { color: colors.text }]}>{m.content}</Text>
-                    {m.images?.length > 0 ? (
-                      <Text style={[typography.caption1, { color: colors.textDim }]}>
-                        含 {m.images.length} 张云端配图
-                      </Text>
-                    ) : null}
+                    {m.images?.length > 0 ? <WslhCloudPhotoStrip fileIds={m.images} /> : null}
                   </View>
                 </Card>
               ))}

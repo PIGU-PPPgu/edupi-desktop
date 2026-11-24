@@ -825,7 +825,7 @@ export async function executeHarnessTool(params: {
     if (!memoryId) return JSON.stringify({ ok: false, error: "缺少 memory_id" });
     const { error } = await adminDb
       .from("memories")
-      .update({ state: "archived", deleted_at: new Date().toISOString() })
+      .update({ state: "superseded", deleted_at: new Date().toISOString() })
       .eq("workspace_id", workspaceId)
       .eq("memory_id", memoryId);
     if (error) return JSON.stringify({ ok: false, error: error.message });

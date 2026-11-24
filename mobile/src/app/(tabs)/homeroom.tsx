@@ -13,10 +13,15 @@ import { AccountSheet } from '@/components/AccountSheet';
 import { HomeroomQuickCloseCard } from '@/components/HomeroomQuickCloseCard';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
+import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhDutySheet, WslhPeAttendanceSheet } from '@/components/WslhDutyAndPeSheets';
+import {
+  WslhClassReportSheet,
+  WslhGrowthReportSheet,
+} from '@/components/WslhGrowthAndReportSheets';
 import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
 import { WslhPraiseSheet, WslhShopAndScanSheet } from '@/components/WslhPraiseAndShopSheets';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
@@ -28,6 +33,7 @@ import {
   WslhGradeAnalysisSheet,
   WslhSeatingSheet,
 } from '@/components/WslhSeatingAndGradesSheets';
+import { useOfflineHomeroomQueue } from '@/state/offlineQueue';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -45,13 +51,17 @@ import {
   SectionHeader,
   SymbolIcon,
   triggerLightHaptic,
+  triggerSuccessHaptic,
+  useToast,
 } from '@/ui';
 import { getTodayIso } from '@/utils/date';
 
 export default function HomeroomScreen() {
   const { colors, radii, spacing, typography } = useTheme();
+  const { showToast } = useToast();
   const router = useRouter();
   const wslh = useWslhSession();
+  const offlineQueue = useOfflineHomeroomQueue(wslh.linked);
 
   const todayIso = getTodayIso();
   const currentSlot: 'am' | 'pm' = new Date().getHours() < 12 ? 'am' : 'pm';
@@ -87,10 +97,13 @@ export default function HomeroomScreen() {
   const [shopInitialTab, setShopInitialTab] = useState<'orders' | 'products' | 'scan'>('orders');
   const [noticeLibOpen, setNoticeLibOpen] = useState(false);
   const [createRiskOpen, setCreateRiskOpen] = useState(false);
+  const [growthReportOpen, setGrowthReportOpen] = useState(false);
+  const [classReportOpen, setClassReportOpen] = useState(false);
 
   // Pure EduPi quick capture sheets (when unlinked)
   const [obsOpen, setObsOpen] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
+  const [teachingNotesOpen, setTeachingNotesOpen] = useState(false);
 
   const attendanceSubmitted = useMemo(
     () => (Array.isArray(attQuery.data) ? attQuery.data : []).some((r) => r.submitted === true),
@@ -124,7 +137,7 @@ export default function HomeroomScreen() {
         title="班务"
         eyebrow={
           wslh.linked
-            ? `${wslh.activeClassName || '当前班级'} · 12 项原生班务实时同步小程序`
+            ? `${wslh.activeClassName || '当前班级'} · 14 项原生班务实时同步小程序`
             : '课堂速记与班主任高频台'
         }
         background="plain"
@@ -246,6 +259,36 @@ export default function HomeroomScreen() {
               />
 
               {/* Morning 30s / Dismissal 60s Quick-Close Card */}
+              {offlineQueue.count > 0 ? (
+                <Card variant="tinted">
+                  <View style={styles.offlineBanner}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                        有 {offlineQueue.count} 条弱网班务待补传
+                      </Text>
+                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                        {offlineQueue.items[0]?.label || '联网后将自动幂等同步至万事留痕'}
+                      </Text>
+                    </View>
+                    <Button
+                      title={offlineQueue.syncing ? '同步中…' : '立即补传'}
+                      size="sm"
+                      loading={offlineQueue.syncing}
+                      onPress={() => {
+                        void offlineQueue.flushNow().then((res) => {
+                          if (res.synced > 0) {
+                            triggerSuccessHaptic();
+                            showToast(`已成功补传 ${res.synced} 条离线班务`, 'success');
+                          } else {
+                            showToast('网络仍不稳定，稍后会自动重试', 'warning');
+                          }
+                        });
+                      }}
+                    />
+                  </View>
+                </Card>
+              ) : null}
+
               <HomeroomQuickCloseCard
                 onOpenAttendance={() => setAttendanceOpen(true)}
                 onOpenHomework={() => setHomeworkOpen(true)}
@@ -419,6 +462,21 @@ export default function HomeroomScreen() {
                   chevron
                   onPress={() => setGradesOpen(true)}
                 />
+                <Row
+                  title="学期成长档案"
+                  subtitle="原生逐生审阅评语、修订亮点建议、批量确认与发布"
+                  icon="doc.richtext"
+                  iconTone="accent"
+                  chevron
+                  onPress={() => setGrowthReportOpen(true)}
+                />
+                <Row
+                  title="班级发展报告"
+                  subtitle="查阅班级阶段诊断报告，一键复制或转发家长会材料"
+                  icon="doc.text.magnifyingglass"
+                  chevron
+                  onPress={() => setClassReportOpen(true)}
+                />
               </GroupedList>
             </View>
 
@@ -440,6 +498,13 @@ export default function HomeroomScreen() {
                   iconTone="accent"
                   chevron
                   onPress={() => setCreateRiskOpen(true)}
+                />
+                <Row
+                  title="本周教学重点与课后 30 秒反思"
+                  subtitle="下课随手复盘进度与掌握度，自动同步给下节 L4 备课"
+                  icon="flag.fill"
+                  chevron
+                  onPress={() => setTeachingNotesOpen(true)}
                 />
                 <Row
                   title="周课表、校历与班务行事历"
@@ -524,9 +589,22 @@ export default function HomeroomScreen() {
         />
         <WslhNoticeLibrarySheet visible={noticeLibOpen} onClose={() => setNoticeLibOpen(false)} />
         <WslhCreateRiskSheet visible={createRiskOpen} onClose={() => setCreateRiskOpen(false)} />
+        <WslhGrowthReportSheet
+          visible={growthReportOpen}
+          onClose={() => setGrowthReportOpen(false)}
+        />
+        <WslhClassReportSheet
+          visible={classReportOpen}
+          onClose={() => setClassReportOpen(false)}
+        />
 
         <ObservationFormSheet visible={obsOpen} onClose={() => setObsOpen(false)} />
         <TaskFormSheet visible={taskOpen} onClose={() => setTaskOpen(false)} />
+        <TeachingPrioritiesAndReflectionSheet
+          visible={teachingNotesOpen}
+          initialTab="reflections"
+          onClose={() => setTeachingNotesOpen(false)}
+        />
       </Screen>
 
       <FloatingAiBot onPress={() => router.push('/chat' as Href)} />
@@ -575,5 +653,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     paddingVertical: 8,
+  },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
 });

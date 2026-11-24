@@ -696,6 +696,159 @@ function handleApiCore(action, data, res) {
       assert.equal(typeof data.itemId, 'string');
       return sendJson(res, 200, { ok: true, data: { success: true } });
 
+    // === Build 12: Direct Roster CRUD + Native Growth Reports + Class Reports ===
+    case 'students.add':
+      assert.equal(typeof data.name, 'string');
+      assert.ok(Number.isInteger(data.no) && data.no > 0, 'students.add requires positive integer no');
+      return sendJson(res, 200, {
+        ok: true,
+        data: { _id: 'stu_3', name: data.name, no: data.no, seatNo: data.seatNo || null, tags: data.tags || [] },
+      });
+
+    case 'students.update':
+      assert.equal(typeof data.studentId, 'string');
+      return sendJson(res, 200, {
+        ok: true,
+        data: { _id: data.studentId, name: data.name || '张明', no: data.no || 1, tags: data.tags || [] },
+      });
+
+    case 'students.delete':
+      assert.equal(typeof data.studentId, 'string');
+      return sendJson(res, 200, { ok: true, data: { deleted: true, studentId: data.studentId } });
+
+    case 'growthReport.list':
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          items: [
+            {
+              jobId: 'job_1',
+              title: '2026秋期中成长档案',
+              status: 'reviewing',
+              studentCount: 2,
+              confirmedCount: 1,
+              createdAt: '2026-11-24T08:00:00.000Z',
+            },
+          ],
+          nextCursor: null,
+        },
+      });
+
+    case 'growthReport.get':
+      assert.equal(typeof data.jobId, 'string');
+      return sendJson(res, 200, {
+        ok: true,
+        data: { jobId: data.jobId, title: '2026秋期中成长档案', status: 'reviewing', studentCount: 2, confirmedCount: 1 },
+      });
+
+    case 'growthReport.reviews':
+      assert.equal(typeof data.jobId, 'string');
+      // Exact flat item contract from growthReport.js
+      return sendJson(res, 200, {
+        ok: true,
+        data: [
+          {
+            studentId: 'stu_1',
+            studentName: '张明',
+            studentNo: 1,
+            status: 'generated',
+            revision: 1,
+            wasEdited: false,
+            content: {
+              summary: '数学逻辑思维敏捷，课堂参与积极。',
+              strengths: ['主动举手发言', '乐于帮助同学'],
+              nextSteps: ['保持错题整理习惯'],
+            },
+            originalEvaluation: { source: 'rules', summary: '数学逻辑思维敏捷' },
+            facts: { completeness: 100, attendanceIssueCount: 0, dutyCount: 3 },
+          },
+          {
+            studentId: 'stu_2',
+            studentName: '李华',
+            studentNo: 2,
+            status: 'generated',
+            revision: 1,
+            wasEdited: false,
+            content: {
+              summary: '本阶段进步明显。',
+              strengths: ['书写工整'],
+              nextSteps: ['加强阅读积累'],
+            },
+            originalEvaluation: { source: 'ai', summary: '本阶段进步明显。' },
+            facts: { completeness: 90, attendanceIssueCount: 1, dutyCount: 2 },
+          },
+        ],
+      });
+
+    case 'growthReport.review.update':
+      assert.equal(typeof data.jobId, 'string');
+      assert.equal(typeof data.studentId, 'string');
+      assert.equal(typeof data.revision, 'number');
+      assert.equal(typeof data.content?.summary, 'string');
+      assert.ok(Array.isArray(data.content?.strengths) && data.content.strengths.length > 0);
+      assert.ok(Array.isArray(data.content?.nextSteps) && data.content.nextSteps.length > 0);
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          studentId: data.studentId,
+          studentName: '张明',
+          status: 'edited',
+          revision: data.revision + 1,
+          wasEdited: true,
+          content: data.content,
+        },
+      });
+
+    case 'growthReport.review.confirm':
+      assert.equal(typeof data.jobId, 'string');
+      assert.equal(typeof data.studentId, 'string');
+      assert.equal(typeof data.revision, 'number');
+      return sendJson(res, 200, {
+        ok: true,
+        data: { studentId: data.studentId, studentName: '张明', status: 'confirmed', revision: data.revision + 1 },
+      });
+
+    case 'growthReport.review.batchConfirm':
+      assert.equal(typeof data.jobId, 'string');
+      return sendJson(res, 200, {
+        ok: true,
+        data: { confirmedNow: 1, aiRequiresIndividualReview: 1, confirmedCount: 1 },
+      });
+
+    case 'growthReport.publish':
+      assert.equal(typeof data.jobId, 'string');
+      return sendJson(res, 200, { ok: true, data: { published: true, jobId: data.jobId } });
+
+    case 'classReport.list':
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          items: [
+            {
+              reportId: 'crep_1',
+              title: '704班期中班情发展报告',
+              examTitle: '期中统考',
+              reportType: '综合诊断',
+              status: 'ready',
+              reportText: '## 总体表现\n班级整体稳中有升。',
+              createdAt: '2026-11-24T09:00:00.000Z',
+            },
+          ],
+          nextCursor: null,
+        },
+      });
+
+    case 'classReport.get':
+      assert.equal(typeof data.reportId, 'string');
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          reportId: data.reportId,
+          title: '704班期中班情发展报告',
+          reportText: '## 总体表现\n班级整体稳中有升。',
+        },
+      });
+
     default:
       return sendJson(res, 400, { ok: false, code: 'UNKNOWN_ACTION', message: `Unhandled action: ${action}` });
   }
@@ -1523,6 +1676,82 @@ async function main() {
 
       state.trackingProposalWrites = false;
       assert.equal(state.mutationCallsDuringProposal, 0, 'Proposal tools MUST NOT execute any server-side write!');
+    });
+
+    await test('Build 12 Direct Roster CRUD (students.add / update / delete) matches apiCore contract', async () => {
+      const added = await wslhApi.students.add({
+        classId: CLASS_B,
+        name: '王芳',
+        no: 3,
+        seatNo: 3,
+        gender: '女',
+        tags: ['课代表'],
+      });
+      assert.equal(added._id, 'stu_3');
+      assert.equal(added.name, '王芳');
+      const updated = await wslhApi.students.update({
+        classId: CLASS_B,
+        studentId: 'stu_3',
+        name: '王芳芳',
+        no: 3,
+        tags: ['班长'],
+      });
+      assert.equal(updated.name, '王芳芳');
+      const del = await wslhApi.students.delete('stu_3', CLASS_B);
+      assert.equal(del.deleted, true);
+    });
+
+    await test('Build 12 Native GrowthReport (list/reviews/update/confirm/batchConfirm/publish) & ClassReport match apiCore', async () => {
+      const jobs = await wslhApi.growthReport.list(CLASS_B);
+      assert.equal(jobs.length, 1);
+      assert.equal(jobs[0].jobId, 'job_1');
+
+      const job = await wslhApi.growthReport.get('job_1', CLASS_B);
+      assert.equal(job.title, '2026秋期中成长档案');
+
+      const reviews = await wslhApi.growthReport.reviews('job_1', CLASS_B);
+      assert.equal(reviews.length, 2);
+      assert.equal(reviews[0].content.summary, '数学逻辑思维敏捷，课堂参与积极。');
+      assert.equal(reviews[1].originalEvaluation?.source, 'ai');
+
+      const edited = await wslhApi.growthReport.updateReview({
+        classId: CLASS_B,
+        jobId: 'job_1',
+        studentId: 'stu_1',
+        revision: 1,
+        content: {
+          summary: '数学逻辑敏捷且积极帮助同伴。',
+          strengths: ['主动讲解难题'],
+          nextSteps: ['坚持每日错题复盘'],
+        },
+      });
+      assert.equal(edited.revision, 2);
+      assert.equal(edited.status, 'edited');
+
+      const confirmed = await wslhApi.growthReport.confirmReview({
+        classId: CLASS_B,
+        jobId: 'job_1',
+        studentId: 'stu_1',
+        revision: 2,
+      });
+      assert.equal(confirmed.status, 'confirmed');
+
+      const batch = await wslhApi.growthReport.batchConfirm({
+        classId: CLASS_B,
+        jobId: 'job_1',
+      });
+      assert.equal(batch.confirmedNow, 1);
+      assert.equal(batch.aiRequiresIndividualReview, 1);
+
+      const pub = await wslhApi.growthReport.publish('job_1', CLASS_B);
+      assert.equal(pub.published, true);
+
+      const reports = await wslhApi.classReport.list(CLASS_B);
+      assert.equal(reports.length, 1);
+      assert.equal(reports[0].reportId, 'crep_1');
+
+      const repDetail = await wslhApi.classReport.get('crep_1', CLASS_B);
+      assert.ok(repDetail.reportText.includes('总体表现'));
     });
 
     console.log(`\nALL ${passed} STRICT CONTRACT PARITY TESTS PASSED (${state.requestsSeen.length} HTTP calls verified)\n`);

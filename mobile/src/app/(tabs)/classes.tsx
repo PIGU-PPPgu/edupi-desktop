@@ -25,6 +25,7 @@ import {
   WslhGradeAnalysisSheet,
   WslhSeatingSheet,
 } from '@/components/WslhSeatingAndGradesSheets';
+import { WslhStudentManageSheet } from '@/components/WslhStudentManageSheet';
 import { useUnifiedStudents } from '@/state/unifiedStudents';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
@@ -74,6 +75,15 @@ export default function ClassesScreen() {
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [seatingOpen, setSeatingOpen] = useState(false);
   const [gradesOpen, setGradesOpen] = useState(false);
+  const [addStudentOpen, setAddStudentOpen] = useState(false);
+
+  const nextSuggestedNo = useMemo(() => {
+    let maxNo = 0;
+    for (const row of unifiedRows) {
+      if (typeof row.no === 'number' && row.no > maxNo) maxNo = row.no;
+    }
+    return maxNo + 1;
+  }, [unifiedRows]);
 
   const effectiveSelectedClass =
     selectedClass !== 'ALL' && !classes.includes(selectedClass) ? 'ALL' : selectedClass;
@@ -165,6 +175,13 @@ export default function ClassesScreen() {
                 icon: 'mic.badge.plus' as SFSymbol,
                 accent: false,
                 onPress: () => setQuickNoteOpen(true),
+              },
+              {
+                key: 'add-student',
+                label: '新增学生',
+                icon: 'person.badge.plus' as SFSymbol,
+                accent: false,
+                onPress: () => setAddStudentOpen(true),
               },
               ...(wslh.classes.length > 1
                 ? [
@@ -371,6 +388,15 @@ export default function ClassesScreen() {
         scrollY={scrollY}
         right={
           <>
+            {wslh.linked ? (
+              <IconButton
+                icon="person.badge.plus"
+                accessibilityLabel="新增班务学生"
+                variant="accent"
+                size={30}
+                onPress={() => setAddStudentOpen(true)}
+              />
+            ) : null}
             <IconButton
               icon="point.3.connected.trianglepath.dotted"
               accessibilityLabel="班级关系图谱"
@@ -413,6 +439,11 @@ export default function ClassesScreen() {
           <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
           <WslhSeatingSheet visible={seatingOpen} onClose={() => setSeatingOpen(false)} />
           <WslhGradeAnalysisSheet visible={gradesOpen} onClose={() => setGradesOpen(false)} />
+          <WslhStudentManageSheet
+            visible={addStudentOpen}
+            suggestedNextNo={nextSuggestedNo}
+            onClose={() => setAddStudentOpen(false)}
+          />
         </>
       ) : null}
     </View>

@@ -1,4 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
@@ -19,9 +26,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   cancelMobileChatTurn,
+  compactChatSession,
   deleteChatSession,
   fetchChatMessages,
   fetchChatSessions,
+  forkChatSession,
   getSupabaseClient,
   renameChatSession,
   retryMobileChatTurn,
@@ -35,6 +44,7 @@ import {
   type MobileChatSession,
   type ThinkingLevel,
 } from '@/api';
+import { wslhApi } from '@/api/wslh';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import {
@@ -61,6 +71,7 @@ import {
   SectionHeader,
   Sheet,
   SymbolIcon,
+  VoiceGlowBar,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSelectionHaptic,
@@ -230,6 +241,12 @@ export default function ChatModalScreen() {
   const [renameText, setRenameText] = useState('');
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
   const [queuedTurns, setQueuedTurns] = useState<QueuedTurn[]>([]);
+  const [compacting, setCompacting] = useState(false);
+  const [forkingMsgId, setForkingMsgId] = useState<string | null>(null);
+  const [voiceProcessing, setVoiceProcessing] = useState(false);
+
+  const voiceRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const voiceRecorderState = useAudioRecorderState(voiceRecorder, 250);
 
   const draftScopeKey = useMemo(() => {
     if (linkedTaskId) return `task:${workspaceId || 'ws'}:${linkedTaskId}`;
@@ -754,6 +771,149 @@ export default function ChatModalScreen() {
     }
   };
 
+  const handleCompactSession = () => {
+    if (!workspaceId || !activeSessionId || compacting || messages.length < 6) return;
+    Alert.alert(
+      '压缩早期上下文',
+      `将把本对话前 ${messages.length - 4} 条消息压缩为结构化摘要，保留最近 4 条完整记录，提升长对话速度与精度。`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '开始压缩',
+          onPress: () => {
+            void (async () => {
+              setCompacting(true);
+              try {
+                const res = await compactChatSession(workspaceId, activeSessionId);
+                const refreshed = await fetchChatMessages(workspaceId, {
+                  sessionId: activeSessionId,
+                });
+                setMessages(refreshed.messages);
+                triggerSuccessHaptic();
+                showToast(
+                  res.compacted
+                    ? `已压缩 ${res.compressed_count ?? 0} 条早期消息`
+                    : res.reason || '暂无需压缩',
+                  'success',
+                );
+              } catch (err) {
+                triggerErrorHaptic();
+                showToast(err instanceof Error ? err.message : '压缩上下文失败', 'error');
+              } finally {
+                setCompacting(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
+  const handleForkFromMessage = async (msgId: string) => {
+    if (!workspaceId || !activeSessionId || forkingMsgId) return;
+    setForkingMsgId(msgId);
+    try {
+      const res = await forkChatSession(workspaceId, activeSessionId, msgId);
+      setActiveSessionId(res.session.session_id);
+      const loaded = await fetchChatMessages(workspaceId, { sessionId: res.session.session_id });
+      setMessages(loaded.messages);
+      setQueuedTurns([]);
+      void refreshSessions();
+      triggerSuccessHaptic();
+      showToast(`已从此处创建分支会话（保留 ${res.copied_count} 条记录）`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '创建分支失败', 'error');
+    } finally {
+      setForkingMsgId(null);
+    }
+  };
+
+  const handleToggleComposerVoice = async () => {
+    if (voiceProcessing) return;
+    try {
+      if (voiceRecorderState.isRecording) {
+        await voiceRecorder.stop();
+        const uri = voiceRecorder.uri;
+        if (!uri) return;
+        if (!wslh.linked) {
+          triggerLightHaptic();
+          showToast('已录音完成；连接万事留痕可自动云端转写，或直接使用系统键盘听写', 'info');
+          return;
+        }
+        setVoiceProcessing(true);
+        try {
+          const blob = await (await fetch(uri)).blob();
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = () => reject(new Error('读取语音失败'));
+            reader.onloadend = () => {
+              const str = typeof reader.result === 'string' ? reader.result : '';
+              const idx = str.indexOf(',');
+              resolve(idx >= 0 ? str.slice(idx + 1) : str);
+            };
+            reader.readAsDataURL(blob);
+          });
+          const title = `AI 对话口述 ${new Date().toTimeString().slice(0, 5)}`;
+          const up = await wslhApi.recordings.upload({
+            title,
+            category: 'AI口述',
+            tags: ['AI口述'],
+            recordedAt: new Date().toISOString(),
+            file: { name: `chat_voice_${Date.now()}.m4a`, type: 'audio/mp4', dataBase64: base64 },
+          });
+          const recId = up.item?.id;
+          let transcript = '';
+          if (recId) {
+            const listRes = await wslhApi.recordings.list();
+            const providerId = listRes.capability?.parseProvider?.id;
+            if (listRes.capability?.canParse && providerId) {
+              await wslhApi.recordings.parse(recId, up.item.version, providerId);
+              for (let attempt = 0; attempt < 6; attempt += 1) {
+                await new Promise((r) => setTimeout(r, 1800));
+                const st = await wslhApi.recordings.status(recId);
+                if (st.item?.parse?.transcript) {
+                  transcript = st.item.parse.transcript.trim();
+                  break;
+                }
+                if (st.item?.parse?.status === 'failed') break;
+              }
+            }
+          }
+          if (transcript) {
+            setDraft(draft ? `${draft}\n${transcript}` : transcript);
+            triggerSuccessHaptic();
+            showToast('语音已转写并填入输入框', 'success');
+          } else {
+            const fallback = `[已上传语音口述「${title}」至万事留痕录音库，请结合录音库内容帮我整理要点]`;
+            setDraft(draft ? `${draft}\n${fallback}` : fallback);
+            triggerSuccessHaptic();
+            showToast('录音已上传录音库（云端转写处理中）', 'info');
+          }
+        } catch (err) {
+          triggerErrorHaptic();
+          showToast(err instanceof Error ? err.message : '语音上传转写失败', 'error');
+        } finally {
+          setVoiceProcessing(false);
+        }
+        return;
+      }
+
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        showToast('请在系统设置中允许 EduPi 使用麦克风', 'warning');
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await voiceRecorder.prepareToRecordAsync();
+      voiceRecorder.record();
+      triggerLightHaptic();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '语音录制失败', 'error');
+    }
+  };
+
   const runtimePillLabel =
     executionTarget === 'desktop'
       ? runtime.desktop_online
@@ -805,6 +965,16 @@ export default function ChatModalScreen() {
           {headerTitle}
         </Text>
         <View style={styles.headerActions}>
+          {activeSessionId && messages.length >= 6 && !hasPendingTurn ? (
+            <IconButton
+              icon="arrow.down.right.and.arrow.up.left"
+              accessibilityLabel="压缩对话上下文"
+              variant="ghost"
+              size={30}
+              disabled={compacting}
+              onPress={handleCompactSession}
+            />
+          ) : null}
           <IconButton
             icon="cpu"
             accessibilityLabel="Harness Skills 与 MCP"
@@ -1019,6 +1189,22 @@ export default function ChatModalScreen() {
                       </Pressable>
                     ) : msg.content ? (
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                        {activeSessionId ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="从此处分叉新会话"
+                            disabled={forkingMsgId === msg.message_id}
+                            hitSlop={8}
+                            onPress={() => void handleForkFromMessage(msg.message_id)}>
+                            <SymbolIcon
+                              name="arrow.branch"
+                              size={13}
+                              color={
+                                forkingMsgId === msg.message_id ? colors.accent : colors.textDim
+                              }
+                            />
+                          </Pressable>
+                        ) : null}
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel="复制回复正文"
@@ -1233,6 +1419,25 @@ export default function ChatModalScreen() {
         ) : null}
 
         {/* Composer Utility Row: Thinking Depth + Execution Space + Attach Hint */}
+        {voiceRecorderState.isRecording || voiceProcessing ? (
+          <View
+            style={[
+              styles.voiceBarWrap,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.accent,
+                borderRadius: radii.md,
+              },
+            ]}>
+            <VoiceGlowBar active={voiceRecorderState.isRecording} />
+            <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+              {voiceProcessing
+                ? '正在上传并转写语音…'
+                : `正在聆听口述 ${Math.max(0, Math.round((voiceRecorderState.durationMillis || 0) / 1000))}s · 再点麦克风结束`}
+            </Text>
+          </View>
+        ) : null}
+
         <View style={styles.composerMetaRow}>
           <Pressable
             accessibilityRole="button"
@@ -1323,6 +1528,14 @@ export default function ChatModalScreen() {
               variant="ghost"
               size={30}
               onPress={() => setAttachMenuOpen(true)}
+            />
+            <IconButton
+              icon={voiceRecorderState.isRecording ? 'stop.fill' : 'mic.fill'}
+              accessibilityLabel={voiceRecorderState.isRecording ? '停止语音输入' : '语音直录'}
+              variant={voiceRecorderState.isRecording ? 'accent' : 'ghost'}
+              size={30}
+              disabled={voiceProcessing}
+              onPress={() => void handleToggleComposerVoice()}
             />
             <TextInput
               value={draft}
@@ -1725,6 +1938,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  voiceBarWrap: {
+    position: 'relative',
+    overflow: 'hidden',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   thinkingTray: {
     padding: 10,

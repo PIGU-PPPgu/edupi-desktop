@@ -485,6 +485,170 @@ export async function deleteChatSession(workspaceId: string, sessionId: string) 
   });
 }
 
+export async function compactChatSession(workspaceId: string, sessionId: string) {
+  return chatFetch<{
+    ok: boolean;
+    compacted: boolean;
+    compressed_count?: number;
+    kept_count?: number;
+    reason?: string;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'compact_session',
+      session_id: sessionId,
+    },
+  });
+}
+
+export async function forkChatSession(
+  workspaceId: string,
+  sessionId: string,
+  upToMessageId?: string | null,
+) {
+  return chatFetch<{
+    ok: boolean;
+    session: MobileChatSession;
+    copied_count: number;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'fork_session',
+      session_id: sessionId,
+      ...(upToMessageId ? { up_to_message_id: upToMessageId } : {}),
+    },
+  });
+}
+
+export interface TeachingPriorityItem {
+  memory_id: string;
+  content: string;
+  subject: string;
+  class_name: string;
+  topic: string;
+  note: string;
+  week_label: string;
+  done: boolean;
+  updated_at: string;
+}
+
+export interface LessonReflectionItem {
+  memory_id: string;
+  content: string;
+  subject: string;
+  class_name: string;
+  topic: string;
+  pace: string;
+  mastery: string;
+  note: string;
+  reflected_on: string;
+  updated_at: string;
+}
+
+export async function fetchTeachingNotes(workspaceId: string): Promise<{
+  priorities: TeachingPriorityItem[];
+  reflections: LessonReflectionItem[];
+}> {
+  const res = await chatFetch<{
+    ok: boolean;
+    priorities?: TeachingPriorityItem[];
+    reflections?: LessonReflectionItem[];
+  }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'teaching_notes' },
+  });
+  return {
+    priorities: Array.isArray(res.priorities) ? res.priorities : [],
+    reflections: Array.isArray(res.reflections) ? res.reflections : [],
+  };
+}
+
+export async function saveTeachingPriority(
+  workspaceId: string,
+  params: { subject?: string; className?: string; topic: string; note?: string },
+) {
+  return chatFetch<{ ok: boolean; memory_id: string }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'save_teaching_note',
+      kind: 'teaching_priority',
+      subject: params.subject?.trim() || '教学',
+      class_name: params.className?.trim() || '',
+      topic: params.topic.trim(),
+      note: params.note?.trim() || '',
+    },
+  });
+}
+
+export async function saveLessonReflection(
+  workspaceId: string,
+  params: {
+    subject?: string;
+    className?: string;
+    topic?: string;
+    pace: string;
+    mastery: string;
+    note?: string;
+  },
+) {
+  return chatFetch<{ ok: boolean; memory_id: string }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'save_teaching_note',
+      kind: 'lesson_reflection',
+      subject: params.subject?.trim() || '教学',
+      class_name: params.className?.trim() || '',
+      topic: params.topic?.trim() || '',
+      pace: params.pace,
+      mastery: params.mastery,
+      note: params.note?.trim() || '',
+    },
+  });
+}
+
+export async function toggleTeachingPriority(
+  workspaceId: string,
+  memoryId: string,
+  done?: boolean,
+) {
+  return chatFetch<{ ok: boolean; memory_id: string; done: boolean }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'toggle_teaching_priority',
+      memory_id: memoryId,
+      ...(typeof done === 'boolean' ? { done } : {}),
+    },
+  });
+}
+
+export async function deleteTeachingNote(workspaceId: string, memoryId: string) {
+  return chatFetch<{ ok: boolean; memory_id: string; deleted: boolean }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'delete_teaching_note',
+      memory_id: memoryId,
+    },
+  });
+}
+
+export async function runServerL4ProactiveScan(
+  workspaceId: string,
+  opts: { generatePrepDraft?: boolean } = {},
+) {
+  return chatFetch<{
+    ok: boolean;
+    evaluated: number;
+    created_reminders: number;
+    prep_draft_created: boolean;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'run_l4_proactive_scan',
+      generate_prep_draft: opts.generatePrepDraft === true,
+    },
+  });
+}
+
 export async function fetchAiModelConfig(workspaceId: string): Promise<AiModelConfig> {
   const res = await chatFetch<{ ok: boolean; config: AiModelConfig }>(workspaceId, {
     method: 'GET',

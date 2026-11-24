@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
+import React, { useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { wslhApi } from '@/api/wslh';
@@ -14,6 +15,10 @@ import {
   useWslhUpdateShopOrderMutation,
 } from '@/api/wslh/queries';
 import type { WslhPraiseCategory, WslhScanStudent } from '@/api/wslh/types';
+import {
+  enqueueOfflineHomeroomAction,
+  isLikelyNetworkError,
+} from '@/state/offlineQueue';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -64,7 +69,7 @@ export function WslhPraiseSheet({
 }) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
-  const { activeClassName } = useWslhSession();
+  const { activeClassId, activeClassName } = useWslhSession();
 
   const [tab, setTab] = useState<'create' | 'list' | 'board'>('create');
   const [category, setCategory] = useState<WslhPraiseCategory>('learning_progress');
@@ -106,6 +111,28 @@ export function WslhPraiseSheet({
       showToast('成长表扬已写入并同步至学期档案', 'success');
       setTab('list');
     } catch (err) {
+      if (isLikelyNetworkError(err) && activeClassId) {
+        const tok = `prs-off-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        await enqueueOfflineHomeroomAction({
+          id: tok,
+          kind: 'praise_create',
+          label: `成长表扬 · ${selectedIds.length} 人`,
+          createdAt: Date.now(),
+          payload: {
+            classId: activeClassId,
+            studentIds: selectedIds,
+            category,
+            fact: fact.trim(),
+            occurredAt: getTodayIso(),
+            requestToken: tok,
+          },
+        });
+        setSelectedIds([]);
+        setFact('');
+        triggerSuccessHaptic();
+        showToast('当前弱网，成长表扬已存入离线待传队列，联网后自动补传', 'info');
+        return;
+      }
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '表扬记录保存失败', 'error');
     }
@@ -292,12 +319,97 @@ export function WslhShopAndScanSheet({
   const [newProdPoints, setNewProdPoints] = useState('10');
   const [newProdStock, setNewProdStock] = useState('10');
 
-  // Quick code scan / adjust state
+  // Quick code scan / adjust state + real camera QR burst scanner
   const [codeInput, setCodeInput] = useState('');
   const [resolvedStudent, setResolvedStudent] = useState<WslhScanStudent | null>(null);
   const [resolving, setResolving] = useState(false);
   const [adjusting, setAdjusting] = useState(false);
   const [scanGlow, setScanGlow] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [burstPoints, setBurstPoints] = useState<number>(1);
+  const [burstFeed, setBurstFeed] = useState<
+    { id: string; name: string; points: number; time: string }[]
+  >([]);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const lastScannedRef = useRef<Map<string, number>>(new Map());
+  const scanBusyRef = useRef(false);
+
+  const extractStudentCodeFromBarcode = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    try {
+      if (trimmed.includes('://') || trimmed.includes('code=')) {
+        const parsed = new URL(trimmed.includes('://') ? trimmed : `https://local/?${trimmed}`);
+        const fromParam =
+          parsed.searchParams.get('code') ||
+          parsed.searchParams.get('studentCode') ||
+          parsed.searchParams.get('sc');
+        if (fromParam) return fromParam.trim();
+      }
+    } catch {
+      // treat as raw code
+    }
+    return trimmed;
+  };
+
+  const handleToggleCameraScan = async () => {
+    if (cameraActive) {
+      setCameraActive(false);
+      return;
+    }
+    if (!cameraPermission?.granted) {
+      const next = await requestCameraPermission();
+      if (!next.granted) {
+        triggerErrorHaptic();
+        showToast('请在系统设置中允许 EduPi 使用相机扫码', 'warning');
+        return;
+      }
+    }
+    triggerLightHaptic();
+    setCameraActive(true);
+  };
+
+  const handleBarcodeScanned = async (result: BarcodeScanningResult) => {
+    if (!cameraActive || !activeClassId || scanBusyRef.current) return;
+    const code = extractStudentCodeFromBarcode(result.data || '');
+    if (!code) return;
+    const now = Date.now();
+    const lastAt = lastScannedRef.current.get(code) ?? 0;
+    if (now - lastAt < 2200) return;
+
+    lastScannedRef.current.set(code, now);
+    scanBusyRef.current = true;
+    try {
+      const stu = await wslhApi.scan.studentResolve(activeClassId, code);
+      await wslhApi.scan.adjust({
+        classId: activeClassId,
+        studentCode: code,
+        points: burstPoints,
+      });
+      const updatedPoints = (stu.points ?? 0) + burstPoints;
+      setCodeInput(code);
+      setResolvedStudent({ ...stu, studentCode: code, points: updatedPoints });
+      setScanGlow(true);
+      setTimeout(() => setScanGlow(false), 750);
+      const hhmm = new Date().toTimeString().slice(0, 5);
+      setBurstFeed((prev) =>
+        [
+          { id: `${code}-${now}`, name: stu.name, points: burstPoints, time: hhmm },
+          ...prev,
+        ].slice(0, 8),
+      );
+      triggerSuccessHaptic();
+      showToast(
+        `连扫入账：${stu.name} ${burstPoints > 0 ? `+${burstPoints}` : burstPoints} 分`,
+        'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '未识别该学生积分码', 'warning');
+    } finally {
+      scanBusyRef.current = false;
+    }
+  };
 
   const overviewQuery = useWslhShopOverviewQuery(visible);
   const ordersQuery = useWslhShopOrdersQuery(undefined, visible && tab === 'orders');
@@ -611,6 +723,108 @@ export function WslhShopAndScanSheet({
           </View>
         ) : (
           <View style={{ gap: spacing.md }}>
+            {/* Real Camera QR Continuous Burst Scoring */}
+            <Card variant="soft">
+              <View style={{ gap: spacing.sm }}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[typography.headline, { color: colors.text }]}>
+                      相机连扫加分
+                    </Text>
+                    <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                      锁定分值后连续对准学生积分码，自动防重复入账
+                    </Text>
+                  </View>
+                  <Button
+                    title={cameraActive ? '关闭相机' : '开启连扫'}
+                    icon={cameraActive ? 'xmark' : 'qrcode.viewfinder'}
+                    size="sm"
+                    variant={cameraActive ? 'secondary' : 'primary'}
+                    onPress={() => void handleToggleCameraScan()}
+                  />
+                </View>
+
+                <View style={styles.inlineBtns}>
+                  <Text style={[typography.caption1, { color: colors.textDim }]}>连扫分值</Text>
+                  {([1, 2, 3, -1] as const).map((pts) => {
+                    const active = burstPoints === pts;
+                    return (
+                      <Pressable
+                        key={pts}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          triggerSelectionHaptic();
+                          setBurstPoints(pts);
+                        }}
+                        style={[
+                          styles.burstChip,
+                          {
+                            borderRadius: radii.sm,
+                            backgroundColor: active ? colors.accent : colors.surface,
+                            borderColor: active ? colors.accent : colors.border,
+                          },
+                        ]}>
+                        <Text
+                          style={[
+                            typography.caption1,
+                            {
+                              color: active ? colors.accentContrast : colors.text,
+                              fontWeight: '700',
+                            },
+                          ]}>
+                          {pts > 0 ? `+${pts}` : pts}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {cameraActive && visible && tab === 'scan' ? (
+                  <View
+                    style={[
+                      styles.cameraWrap,
+                      { borderColor: colors.accent, borderRadius: radii.md },
+                    ]}>
+                    <CameraView
+                      style={styles.cameraView}
+                      facing="back"
+                      barcodeScannerSettings={{
+                        barcodeTypes: ['qr', 'code128', 'code39'],
+                      }}
+                      onBarcodeScanned={(res) => void handleBarcodeScanned(res)}
+                    />
+                    <TransferGlowOverlay active={scanGlow} />
+                    <View pointerEvents="none" style={styles.cameraOverlay}>
+                      <View style={[styles.scanReticle, { borderColor: colors.accent }]} />
+                      <Text style={styles.cameraHint}>
+                        对准学生积分码自动 {burstPoints > 0 ? `+${burstPoints}` : burstPoints} 分
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+
+                {burstFeed.length > 0 ? (
+                  <View style={{ gap: 4 }}>
+                    <Text style={[typography.caption1, { color: colors.textDim }]}>
+                      本轮连扫记录（{burstFeed.length}）
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.chipRow}>
+                      {burstFeed.map((item) => (
+                        <Pill
+                          key={item.id}
+                          label={`${item.name} ${item.points > 0 ? `+${item.points}` : item.points}`}
+                          tone={item.points > 0 ? 'accent' : 'neutral'}
+                        />
+                      ))}
+                    </ScrollView>
+                  </View>
+                ) : null}
+              </View>
+            </Card>
+
             <View style={styles.inlineBtns}>
               <TextInput
                 value={codeInput}
@@ -774,5 +988,42 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     alignItems: 'center',
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  burstChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  cameraWrap: {
+    height: 224,
+    overflow: 'hidden',
+    position: 'relative',
+    borderWidth: 1.5,
+  },
+  cameraView: {
+    flex: 1,
+  },
+  cameraOverlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  scanReticle: {
+    width: 144,
+    height: 144,
+    borderRadius: 16,
+    borderWidth: 2,
+    backgroundColor: 'rgba(0,0,0,0.08)',
+  },
+  cameraHint: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '600',
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    overflow: 'hidden',
   },
 });

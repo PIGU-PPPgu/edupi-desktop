@@ -1,3 +1,4 @@
+import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 import {
   ApiError,
   handleOptions,
@@ -896,6 +897,52 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, artifacts: data || [], external_send: false });
   }
 
+  if (mode === "teaching_notes") {
+    const { data, error } = await context.adminDb
+      .from("memories")
+      .select("memory_id,category,content,memory,revision,created_at,updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .eq("category", "teaching")
+      .eq("state", "active")
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false })
+      .limit(80);
+    if (error) throw new ApiError(503, "teaching_notes_unavailable", "教学重点与反思读取失败");
+    const rows = Array.isArray(data) ? data : [];
+    const priorities: Record<string, unknown>[] = [];
+    const reflections: Record<string, unknown>[] = [];
+    for (const row of rows) {
+      const mem = row.memory && typeof row.memory === "object" ? (row.memory as Record<string, unknown>) : {};
+      if (mem.kind === "teaching_priority") {
+        priorities.push({
+          memory_id: row.memory_id,
+          content: row.content,
+          subject: String(mem.subject || ""),
+          class_name: String(mem.class_name || ""),
+          topic: String(mem.topic || row.content),
+          note: String(mem.note || ""),
+          week_label: String(mem.week_label || ""),
+          done: mem.done === true,
+          updated_at: row.updated_at,
+        });
+      } else if (mem.kind === "lesson_reflection") {
+        reflections.push({
+          memory_id: row.memory_id,
+          content: row.content,
+          subject: String(mem.subject || ""),
+          class_name: String(mem.class_name || ""),
+          topic: String(mem.topic || ""),
+          pace: String(mem.pace || "正好"),
+          mastery: String(mem.mastery || "掌握扎实"),
+          note: String(mem.note || ""),
+          reflected_on: String(mem.reflected_on || String(row.created_at || "").slice(0, 10)),
+          updated_at: row.updated_at,
+        });
+      }
+    }
+    return json({ ok: true, priorities, reflections, external_send: false });
+  }
+
   const runtime = await getRuntimeSummary(context.adminDb, context.workspaceId);
 
   if (sessionId) {
@@ -951,10 +998,361 @@ async function handleGet(request: Request): Promise<Response> {
   return json({ ok: true, sessions: sessions || [], runtime, external_send: false });
 }
 
+function getBeijingDateInfo(offsetDays = 0) {
+  const bjMs = Date.now() + 8 * 3600_000 + offsetDays * 86_400_000;
+  const d = new Date(bjMs);
+  const iso = d.toISOString().slice(0, 10);
+  const jsDay = d.getUTCDay(); // 0=Sun..6=Sat
+  const weekday = jsDay === 0 ? 7 : jsDay;
+  return { iso, weekday, hour: d.getUTCHours() };
+}
+
+async function sendExpoPushBestEffort(
+  adminDb: AdminDb,
+  workspaceId: string,
+  title: string,
+  bodyText: string,
+) {
+  try {
+    const { data } = await adminDb
+      .from("mobile_push_tokens")
+      .select("device_token,token_type")
+      .eq("workspace_id", workspaceId)
+      .eq("enabled", true)
+      .limit(12);
+    const tokens = (Array.isArray(data) ? data : [])
+      .filter((t) => typeof t.device_token === "string" && t.device_token.startsWith("ExponentPushToken["))
+      .map((t) => t.device_token as string);
+    if (tokens.length === 0) return 0;
+    const messages = tokens.map((to) => ({
+      to,
+      sound: "default",
+      title,
+      body: bodyText.slice(0, 180),
+      data: { source: "edupi_l4_proactive" },
+    }));
+    await fetch("https://exp.host/--/api/v2/push/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(messages),
+      signal: AbortSignal.timeout(6_000),
+    });
+    return tokens.length;
+  } catch {
+    return 0;
+  }
+}
+
+async function runL4ProactiveScanForWorkspace(
+  adminDb: AdminDb,
+  workspaceId: string,
+  opts: { generatePrepDraft?: boolean; sendPush?: boolean } = {},
+) {
+  const today = getBeijingDateInfo(0);
+  const tomorrow = getBeijingDateInfo(1);
+
+  const [inputsRes, tasksRes, factsRes, memoriesRes] = await Promise.all([
+    adminDb
+      .from("education_inputs")
+      .select("input_id,input_kind,payload")
+      .eq("workspace_id", workspaceId)
+      .in("input_kind", ["timetable", "calendar"])
+      .is("deleted_at", null)
+      .limit(60),
+    adminDb
+      .from("tasks")
+      .select("task_id,title,stage,due_date")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .neq("stage", "done")
+      .limit(40),
+    adminDb
+      .from("facts")
+      .select("fact_id,status")
+      .eq("workspace_id", workspaceId)
+      .in("status", ["candidate", "held"])
+      .limit(40),
+    adminDb
+      .from("memories")
+      .select("memory_id,content,memory,updated_at")
+      .eq("workspace_id", workspaceId)
+      .eq("category", "teaching")
+      .eq("state", "active")
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false })
+      .limit(30),
+  ]);
+
+  const inputs = Array.isArray(inputsRes.data) ? inputsRes.data : [];
+  const tasks = Array.isArray(tasksRes.data) ? tasksRes.data : [];
+  const pendingFacts = Array.isArray(factsRes.data) ? factsRes.data : [];
+  const memories = Array.isArray(memoriesRes.data) ? memoriesRes.data : [];
+
+  const activePriorities = memories.filter((m) => {
+    const mem = m.memory && typeof m.memory === "object" ? (m.memory as Record<string, unknown>) : {};
+    return mem.kind === "teaching_priority" && mem.done !== true;
+  });
+  const recentReflections = memories.filter((m) => {
+    const mem = m.memory && typeof m.memory === "object" ? (m.memory as Record<string, unknown>) : {};
+    return mem.kind === "lesson_reflection";
+  });
+
+  const targetDay = today.hour >= 15 ? tomorrow : today;
+  const targetSlots = inputs
+    .filter((i) => i.input_kind === "timetable")
+    .map((i) => (i.payload || {}) as Record<string, unknown>)
+    .filter((p) => Number(p.day_of_week) === targetDay.weekday)
+    .sort((a, b) => Number(a.period || 0) - Number(b.period || 0));
+
+  const dueTasks = tasks.filter(
+    (t) => typeof t.due_date === "string" && t.due_date.slice(0, 10) <= today.iso,
+  );
+  const reviewTasks = tasks.filter((t) => t.stage === "review");
+
+  const candidates: Array<{ dedupeKey: string; title: string; body: string; taskId?: string | null }> = [];
+
+  if (dueTasks.length > 0) {
+    const topTitles = dueTasks.slice(0, 3).map((t) => t.title).join("、");
+    candidates.push({
+      dedupeKey: `l4-srv:${today.iso}:due-tasks`,
+      title: `今日到期任务提醒（${dueTasks.length} 项）`,
+      body: `待优先推进：${topTitles}${dueTasks.length > 3 ? " 等" : ""}`,
+      taskId: dueTasks[0]?.task_id || null,
+    });
+  }
+
+  if (reviewTasks.length + pendingFacts.length > 0) {
+    candidates.push({
+      dedupeKey: `l4-srv:${today.iso}:review-queue`,
+      title: `有 ${reviewTasks.length + pendingFacts.length} 项教学任务或事实待审核`,
+      body: `包含 ${reviewTasks.length} 项待确认任务与 ${pendingFacts.length} 条待确认学情事实，建议课间集中确认。`,
+    });
+  }
+
+  let prepDraftCreated = false;
+  if (targetSlots.length > 0 || activePriorities.length > 0) {
+    const firstSlot = targetSlots[0];
+    const slotDesc = firstSlot
+      ? `${today.hour >= 15 ? "明日" : "今日"}第 ${String(firstSlot.period || "?")} 节 ${String(firstSlot.subject || "课程")} ${String(firstSlot.class_name || "")}`.trim()
+      : "本周教学重点";
+    const prioritySummary = activePriorities
+      .slice(0, 2)
+      .map((p) => {
+        const mem = (p.memory || {}) as Record<string, unknown>;
+        return String(mem.topic || p.content).slice(0, 36);
+      })
+      .join("；");
+
+    if (opts.generatePrepDraft === true) {
+      const artifactId = `prep-l4-${targetDay.iso}`;
+      const { data: existingArt } = await adminDb
+        .from("artifacts")
+        .select("artifact_id")
+        .eq("workspace_id", workspaceId)
+        .eq("artifact_id", artifactId)
+        .is("deleted_at", null)
+        .maybeSingle();
+
+      if (!existingArt) {
+        const cloudCfg = await resolveCloudLlmConfig(adminDb, workspaceId);
+        if (cloudCfg) {
+          try {
+            const reflHints = recentReflections
+              .slice(0, 2)
+              .map((r) => String(r.content || "").slice(0, 120))
+              .join("\n");
+            const promptText = [
+              `请为教师主动生成一份简洁可直接上课使用的 40 分钟备课草案（Markdown）：`,
+              `- 目标课节：${slotDesc}`,
+              prioritySummary ? `- 本周教学重点：${prioritySummary}` : null,
+              reflHints ? `- 近期课后反思参考：\n${reflHints}` : null,
+              `请包含：1) 教学目标与重难点；2) 5 分钟复习导入；3) 核心讲练环节；4) 2 道随堂检测题（附标准答案与易错点提示）。控制在 600 字以内。`,
+            ]
+              .filter(Boolean)
+              .join("\n");
+
+            const res = await fetch(`${cloudCfg.baseUrl}/chat/completions`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${cloudCfg.apiKey}`,
+              },
+              body: JSON.stringify({
+                model: cloudCfg.modelId,
+                messages: [
+                  { role: "system", content: "你是 EduPi 资深教研备课副驾，输出精炼可靠的中文教案草案。" },
+                  { role: "user", content: promptText },
+                ],
+                max_tokens: 900,
+              }),
+              signal: AbortSignal.timeout(20_000),
+            });
+            if (res.ok) {
+              const parsed = (await res.json()) as {
+                choices?: Array<{ message?: { content?: string } }>;
+              };
+              const draftMd = (parsed.choices?.[0]?.message?.content || "").trim();
+              if (draftMd) {
+                const title = `AI 主动备课草案 · ${slotDesc}`.slice(0, 120);
+                const nowIso = new Date().toISOString();
+                await adminDb.from("artifacts").upsert(
+                  {
+                    workspace_id: workspaceId,
+                    artifact_id: artifactId,
+                    title,
+                    origin: "preparation",
+                    access: "editable",
+                    size_bytes: new TextEncoder().encode(draftMd).byteLength,
+                    revision: 1,
+                    artifact: {
+                      content: draftMd,
+                      summary: `L4 主动巡检于 ${targetDay.iso} 预备`,
+                      source: "l4_proactive_scan",
+                    },
+                    external_send: false,
+                    updated_at: nowIso,
+                  },
+                  { onConflict: "workspace_id,artifact_id" },
+                );
+                prepDraftCreated = true;
+                candidates.push({
+                  dedupeKey: `l4-srv:${targetDay.iso}:prep-draft`,
+                  title: `已为你预备「${slotDesc}」备课草案`,
+                  body: `结合本周重点${prioritySummary ? `（${prioritySummary}）` : ""}生成了教案与随堂测，可在「工作区 · 教学产物」直接审阅。`,
+                });
+              }
+            }
+          } catch {
+            // fallback to plain reminder below
+          }
+        }
+      }
+    }
+
+    if (!prepDraftCreated) {
+      candidates.push({
+        dedupeKey: `l4-srv:${targetDay.iso}:lesson-prep-hint`,
+        title: `课前提醒 · ${slotDesc}`,
+        body: prioritySummary
+          ? `本周教学重点：${prioritySummary}。建议提前核对随堂检测与学情分层。`
+          : `即将进入${slotDesc}，可一键让 EduPi 结合班级学情准备 40 分钟教案与随堂测。`,
+      });
+    }
+  }
+
+  let createdCount = 0;
+  let firstCreated: { title: string; body: string } | null = null;
+  for (const item of candidates) {
+    const reminderId = `rem-l4-${crypto.randomUUID().slice(0, 12)}`;
+    const { data } = await adminDb
+      .from("reminder_notifications")
+      .upsert(
+        {
+          workspace_id: workspaceId,
+          reminder_id: reminderId,
+          task_id: item.taskId || null,
+          title: item.title,
+          body: item.body,
+          dedupe_key: item.dedupeKey,
+        },
+        { onConflict: "workspace_id,dedupe_key", ignoreDuplicates: true },
+      )
+      .select("reminder_id,title,body")
+      .maybeSingle();
+    if (data?.reminder_id) {
+      createdCount += 1;
+      if (!firstCreated) firstCreated = { title: item.title, body: item.body };
+    }
+  }
+
+  let pushedDevices = 0;
+  if (opts.sendPush === true && createdCount > 0 && firstCreated) {
+    pushedDevices = await sendExpoPushBestEffort(
+      adminDb,
+      workspaceId,
+      firstCreated.title,
+      firstCreated.body,
+    );
+  }
+
+  return {
+    workspace_id: workspaceId,
+    evaluated: candidates.length,
+    created_reminders: createdCount,
+    prep_draft_created: prepDraftCreated,
+    pushed_devices: pushedDevices,
+  };
+}
+
+async function handleServiceCronL4Scan(
+  request: Request,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
+  const authHeader = request.headers.get("authorization") || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!serviceRoleKey || !supabaseUrl || !token || token !== serviceRoleKey) {
+    throw new ApiError(401, "unauthorized", "定时巡检鉴权无效");
+  }
+  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
+  });
+  const adminDb = adminClient.schema("edupi");
+
+  const targetWs = typeof body.workspace_id === "string" && body.workspace_id.trim()
+    ? [body.workspace_id.trim()]
+    : null;
+
+  let workspaceIds: string[] = [];
+  if (targetWs) {
+    workspaceIds = targetWs;
+  } else {
+    const { data: wsRows } = await adminDb
+      .from("workspaces")
+      .select("id")
+      .order("updated_at", { ascending: false })
+      .limit(30);
+    workspaceIds = (Array.isArray(wsRows) ? wsRows : [])
+      .map((r) => String(r.id || ""))
+      .filter(Boolean);
+  }
+
+  const generatePrepDraft = body.generate_prep_draft === true;
+  const sendPush = body.send_push !== false;
+  const results = [];
+  let totalCreated = 0;
+  let totalPrepDrafts = 0;
+
+  for (const wsId of workspaceIds) {
+    const res = await runL4ProactiveScanForWorkspace(adminDb, wsId, {
+      generatePrepDraft,
+      sendPush,
+    });
+    results.push(res);
+    totalCreated += res.created_reminders;
+    if (res.prep_draft_created) totalPrepDrafts += 1;
+  }
+
+  return json({
+    ok: true,
+    scanned_workspaces: workspaceIds.length,
+    total_created_reminders: totalCreated,
+    total_prep_drafts: totalPrepDrafts,
+    ran_at: new Date().toISOString(),
+    results,
+    external_send: false,
+  });
+}
+
 async function handlePost(request: Request): Promise<Response> {
   const body = await readJson(request, 6 * 1024 * 1024);
+  const preAction = text(body.action, 48);
+  if (preAction === "cron_l4_proactive_scan") {
+    return await handleServiceCronL4Scan(request, body);
+  }
   const context = await requireWorkspaceAdmin(request);
-  const action = text(body.action, 48);
+  const action = preAction;
   const reqId = requestId(request, body);
 
   if (action === "send_message") {
@@ -1506,6 +1904,293 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("session_id", sessionId);
     if (error) throw new ApiError(503, "chat_unavailable", "删除对话失败");
     return json({ ok: true, session_id: sessionId, deleted: true, external_send: false });
+  }
+
+  if (action === "compact_session") {
+    const sessionId = text(body.session_id, 160);
+    if (!sessionId) throw new ApiError(400, "invalid_request", "缺少 session_id");
+    const { data: rows, error } = await context.adminDb
+      .from("chat_messages")
+      .select("message_id,role,content,status,seq")
+      .eq("workspace_id", context.workspaceId)
+      .eq("session_id", sessionId)
+      .order("seq", { ascending: true })
+      .limit(200);
+    if (error) throw new ApiError(503, "chat_unavailable", "读取会话消息失败");
+    const list = Array.isArray(rows) ? rows : [];
+    if (list.length < 6) {
+      return json({
+        ok: true,
+        compacted: false,
+        reason: "当前消息轮次较少，暂无需压缩",
+        external_send: false,
+      });
+    }
+    const keepCount = 4;
+    const older = list.slice(0, list.length - keepCount);
+    const transcript = older
+      .map((m) => `${m.role === "user" ? "教师" : "EduPi"}: ${String(m.content || "").slice(0, 420)}`)
+      .join("\n")
+      .slice(0, 9_000);
+
+    let summary = "";
+    const cloudCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId);
+    if (cloudCfg) {
+      try {
+        const res = await fetch(`${cloudCfg.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cloudCfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: cloudCfg.modelId,
+            messages: [
+              {
+                role: "system",
+                content:
+                  "请将以下教师与 EduPi 的早期对话压缩为精炼中文要点摘要（保留学生姓名、已确认结论、待办与核心数据，300 字以内，不要虚构内容）。",
+              },
+              { role: "user", content: transcript },
+            ],
+            max_tokens: 550,
+          }),
+          signal: AbortSignal.timeout(18_000),
+        });
+        if (res.ok) {
+          const parsed = (await res.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          summary = (parsed.choices?.[0]?.message?.content || "").trim();
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    if (!summary) {
+      summary = older
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .slice(-6)
+        .map((m) => `- **${m.role === "user" ? "教师提问" : "阶段结论"}**：${String(m.content || "").replace(/\s+/g, " ").slice(0, 120)}`)
+        .join("\n");
+    }
+
+    const anchor = older[0];
+    const removeIds = older.slice(1).map((m) => m.message_id);
+    const nowIso = new Date().toISOString();
+    const { error: updErr } = await context.adminDb
+      .from("chat_messages")
+      .update({
+        role: "assistant",
+        content: `📦 **已压缩早期上下文（合并 ${older.length} 条消息）**\n\n${summary}`,
+        status: "completed",
+        runner_kind: "cloud",
+        tool_name: null,
+        tool_status: null,
+        error_message: null,
+        updated_at: nowIso,
+      })
+      .eq("workspace_id", context.workspaceId)
+      .eq("message_id", anchor.message_id);
+    if (updErr) throw new ApiError(503, "chat_unavailable", "写入压缩摘要失败");
+
+    if (removeIds.length > 0) {
+      await context.adminDb
+        .from("chat_messages")
+        .delete()
+        .eq("workspace_id", context.workspaceId)
+        .in("message_id", removeIds);
+    }
+
+    return json({
+      ok: true,
+      compacted: true,
+      compressed_count: older.length,
+      kept_count: keepCount,
+      external_send: false,
+    });
+  }
+
+  if (action === "fork_session") {
+    const sessionId = text(body.session_id, 160);
+    const upToMessageId = body.up_to_message_id ? text(body.up_to_message_id, 160) : null;
+    if (!sessionId) throw new ApiError(400, "invalid_request", "缺少 session_id");
+
+    const [{ data: srcSession }, { data: srcMsgs }] = await Promise.all([
+      context.adminDb
+        .from("chat_sessions")
+        .select("title")
+        .eq("workspace_id", context.workspaceId)
+        .eq("session_id", sessionId)
+        .is("deleted_at", null)
+        .maybeSingle(),
+      context.adminDb
+        .from("chat_messages")
+        .select("message_id,role,content,status,runner_kind,seq")
+        .eq("workspace_id", context.workspaceId)
+        .eq("session_id", sessionId)
+        .order("seq", { ascending: true })
+        .limit(200),
+    ]);
+    if (!srcSession) throw new ApiError(404, "not_found", "源会话不存在");
+
+    const allMsgs = Array.isArray(srcMsgs) ? srcMsgs : [];
+    let sliceEnd = allMsgs.length;
+    if (upToMessageId) {
+      const idx = allMsgs.findIndex((m) => m.message_id === upToMessageId);
+      if (idx >= 0) sliceEnd = idx + 1;
+    }
+    const picked = allMsgs.slice(0, sliceEnd);
+    const newSessionId = `sess-fork-${crypto.randomUUID().slice(0, 12)}`;
+    const newTitle = `分支 · ${String(srcSession.title || "新对话")}`.slice(0, 110);
+    const nowIso = new Date().toISOString();
+    const lastPreview = picked.length > 0
+      ? String(picked[picked.length - 1].content || "").trim().slice(0, 120)
+      : null;
+
+    const { data: createdSession, error: sErr } = await context.adminDb
+      .from("chat_sessions")
+      .insert({
+        workspace_id: context.workspaceId,
+        session_id: newSessionId,
+        title: newTitle,
+        status: "idle",
+        source_kind: "mobile",
+        last_message_preview: lastPreview,
+        created_by: context.user.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+      })
+      .select("*")
+      .maybeSingle();
+    if (sErr || !createdSession) throw new ApiError(503, "chat_unavailable", "创建分支会话失败");
+
+    if (picked.length > 0) {
+      const cloned = picked.map((m) => ({
+        workspace_id: context.workspaceId,
+        message_id: `msg-fork-${crypto.randomUUID().slice(0, 12)}`,
+        session_id: newSessionId,
+        role: m.role,
+        content: m.content,
+        status: m.status === "queued" || m.status === "streaming" ? "completed" : m.status,
+        runner_kind: m.runner_kind || null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }));
+      await context.adminDb.from("chat_messages").insert(cloned);
+    }
+
+    return json({
+      ok: true,
+      session: createdSession,
+      copied_count: picked.length,
+      external_send: false,
+    });
+  }
+
+  if (action === "save_teaching_note") {
+    const kind = body.kind === "lesson_reflection" ? "lesson_reflection" : "teaching_priority";
+    const subject = text(body.subject, 40) || "教学";
+    const className = text(body.class_name, 40) || "";
+    const topic = text(body.topic, 120) || "";
+    const note = longText(body.note, 1000)?.trim() || "";
+    const memoryId = `mem-teach-${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    const todayIso = getBeijingDateInfo(0).iso;
+
+    let content = "";
+    let memoryPayload: Record<string, unknown> = {};
+    if (kind === "teaching_priority") {
+      if (!topic) throw new ApiError(400, "invalid_request", "请填写本周教学重点内容");
+      const weekLabel = text(body.week_label, 32) || `${todayIso.slice(0, 7)} 本周`;
+      content = `[本周重点] ${[className, subject].filter(Boolean).join(" ")}：${topic}${note ? `（${note}）` : ""}`;
+      memoryPayload = {
+        kind: "teaching_priority",
+        subject,
+        class_name: className,
+        topic,
+        note,
+        week_label: weekLabel,
+        done: false,
+      };
+    } else {
+      const pace = text(body.pace, 24) || "进度正好";
+      const mastery = text(body.mastery, 24) || "掌握扎实";
+      if (!topic && !note) throw new ApiError(400, "invalid_request", "请填写课程主题或反思要点");
+      content = `[课后反思 ${todayIso}] ${[className, subject, topic].filter(Boolean).join(" · ")}（${pace} / ${mastery}）${note ? `：${note}` : ""}`;
+      memoryPayload = {
+        kind: "lesson_reflection",
+        subject,
+        class_name: className,
+        topic,
+        pace,
+        mastery,
+        note,
+        reflected_on: todayIso,
+      };
+    }
+
+    const { error } = await context.adminDb.from("memories").insert({
+      workspace_id: context.workspaceId,
+      memory_id: memoryId,
+      category: "teaching",
+      content,
+      state: "active",
+      memory: memoryPayload,
+      revision: 1,
+      external_send: false,
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    if (error) throw new ApiError(503, "teaching_notes_unavailable", "保存教学记录失败");
+    return json({ ok: true, memory_id: memoryId, content, memory: memoryPayload, external_send: false });
+  }
+
+  if (action === "toggle_teaching_priority") {
+    const memoryId = text(body.memory_id, 120);
+    if (!memoryId) throw new ApiError(400, "invalid_request", "缺少 memory_id");
+    const { data: row } = await context.adminDb
+      .from("memories")
+      .select("memory,revision")
+      .eq("workspace_id", context.workspaceId)
+      .eq("memory_id", memoryId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (!row) throw new ApiError(404, "not_found", "教学重点不存在");
+    const mem = row.memory && typeof row.memory === "object" ? { ...(row.memory as Record<string, unknown>) } : {};
+    const nextDone = typeof body.done === "boolean" ? body.done : mem.done !== true;
+    mem.done = nextDone;
+    const { error } = await context.adminDb
+      .from("memories")
+      .update({
+        memory: mem,
+        revision: Number(row.revision || 0) + 1,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", context.workspaceId)
+      .eq("memory_id", memoryId);
+    if (error) throw new ApiError(503, "teaching_notes_unavailable", "更新状态失败");
+    return json({ ok: true, memory_id: memoryId, done: nextDone, external_send: false });
+  }
+
+  if (action === "delete_teaching_note") {
+    const memoryId = text(body.memory_id, 120);
+    if (!memoryId) throw new ApiError(400, "invalid_request", "缺少 memory_id");
+    const { error } = await context.adminDb
+      .from("memories")
+      .update({ state: "superseded", deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq("workspace_id", context.workspaceId)
+      .eq("memory_id", memoryId);
+    if (error) throw new ApiError(503, "teaching_notes_unavailable", "删除记录失败");
+    return json({ ok: true, memory_id: memoryId, deleted: true, external_send: false });
+  }
+
+  if (action === "run_l4_proactive_scan") {
+    const result = await runL4ProactiveScanForWorkspace(context.adminDb, context.workspaceId, {
+      generatePrepDraft: body.generate_prep_draft === true,
+      sendPush: false,
+    });
+    return json({ ok: true, ...result, external_send: false });
   }
 
   if (action === "sync_desktop_session") {

@@ -8,6 +8,10 @@ import {
   useWslhSubmitAttendanceMutation,
 } from '@/api/wslh/queries';
 import type { WslhAttendanceStatus } from '@/api/wslh/types';
+import {
+  enqueueOfflineHomeroomAction,
+  isLikelyNetworkError,
+} from '@/state/offlineQueue';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -61,7 +65,7 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
-  const { activeClassName } = useWslhSession();
+  const { activeClassId, activeClassName } = useWslhSession();
 
   const [date, setDate] = useState(() => getTodayIso());
   const [slot, setSlot] = useState<'am' | 'pm'>(() => (new Date().getHours() < 12 ? 'am' : 'pm'));
@@ -188,6 +192,27 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
       );
       onClose();
     } catch (err) {
+      if (isLikelyNetworkError(err) && activeClassId) {
+        await enqueueOfflineHomeroomAction({
+          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          kind: 'attendance_submit',
+          label: `考勤点名 · ${date} ${slot === 'am' ? '上午' : '下午'}`,
+          createdAt: Date.now(),
+          payload: {
+            classId: activeClassId,
+            date,
+            slot,
+            statusMap: effectiveStatus,
+            remarkMap: effectiveRemarks,
+          },
+        });
+        setOverrides({});
+        setRemarkOverrides({});
+        triggerSuccessHaptic();
+        showToast('当前弱网，考勤已存入离线待传队列，联网后自动补传', 'info');
+        onClose();
+        return;
+      }
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '提交考勤失败', 'error');
     }

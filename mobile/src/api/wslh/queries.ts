@@ -6,6 +6,7 @@ import { wslhApi } from './client';
 import type {
   WslhAttendanceStatus,
   WslhFollowUpMethod,
+  WslhGrowthReviewContent,
   WslhPeStatus,
   WslhPraiseCategory,
   WslhRiskLevel,
@@ -58,6 +59,11 @@ export const wslhKeys = {
   classTimetable: (classId: string) => ['wslh', 'class-timetable', classId] as const,
   heartbeat: (classId: string) => ['wslh', 'heartbeat', classId] as const,
   mobileReminders: (classId: string) => ['wslh', 'mobile-reminders', classId] as const,
+  fileUrls: (key: string) => ['wslh', 'file-urls', key] as const,
+  growthReports: (classId: string) => ['wslh', 'growth-reports', classId] as const,
+  growthReviews: (classId: string, jobId: string) =>
+    ['wslh', 'growth-reviews', classId, jobId] as const,
+  classReports: (classId: string) => ['wslh', 'class-reports', classId] as const,
 };
 
 export function useWslhDashboardQuery(enabled = true) {
@@ -878,5 +884,176 @@ export function useWslhDismissMobileReminderMutation() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: wslhKeys.mobileReminders(activeClassId) });
     },
+  });
+}
+
+// === Build 12: File URLs, Roster CRUD, Growth Reports & Class Reports ===
+
+export function useWslhFileUrlsQuery(fileIds: string[], enabled = true) {
+  const { linked } = useWslhSession();
+  const key = fileIds.join('|');
+  return useQuery({
+    queryKey: wslhKeys.fileUrls(key),
+    queryFn: async () => {
+      const list = await wslhApi.uploads.getFileUrls(fileIds);
+      const map: Record<string, string> = {};
+      for (const item of list) {
+        if (item.fileID && item.url) map[item.fileID] = item.url;
+      }
+      return map;
+    },
+    enabled: linked && fileIds.length > 0 && enabled,
+    staleTime: 20 * 60_000,
+  });
+}
+
+export function useWslhAddStudentMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      name: string;
+      no: number;
+      seatNo?: number;
+      studentNo?: string;
+      gender?: string;
+      parentName?: string;
+      parentPhone?: string;
+      tags?: string[];
+    }) => wslhApi.students.add({ classId: activeClassId, ...params }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.students(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.seating(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhUpdateStudentMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      studentId: string;
+      name?: string;
+      no?: number;
+      seatNo?: number;
+      studentNo?: string;
+      gender?: string;
+      parentName?: string;
+      parentPhone?: string;
+      tags?: string[];
+    }) => wslhApi.students.update({ classId: activeClassId, ...params }),
+    onSuccess: async (_d, vars) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.students(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.studentProfile(activeClassId, vars.studentId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.seating(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhDeleteStudentMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (studentId: string) => wslhApi.students.delete(studentId, activeClassId),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.students(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.seating(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhGrowthReportsQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.growthReports(activeClassId),
+    queryFn: () => wslhApi.growthReport.list(activeClassId),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useWslhGrowthReviewsQuery(jobId: string | null, enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.growthReviews(activeClassId, jobId || ''),
+    queryFn: () => wslhApi.growthReport.reviews(jobId!, activeClassId),
+    enabled: linked && Boolean(activeClassId) && Boolean(jobId) && enabled,
+    staleTime: 15_000,
+  });
+}
+
+export function useWslhUpdateGrowthReviewMutation(jobId: string) {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      studentId: string;
+      revision: number;
+      content: WslhGrowthReviewContent;
+    }) => wslhApi.growthReport.updateReview({ classId: activeClassId, jobId, ...params }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.growthReviews(activeClassId, jobId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.growthReports(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhConfirmGrowthReviewMutation(jobId: string) {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { studentId: string; revision: number }) =>
+      wslhApi.growthReport.confirmReview({ classId: activeClassId, jobId, ...params }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.growthReviews(activeClassId, jobId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.growthReports(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhBatchConfirmGrowthReviewsMutation(jobId: string) {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (studentIds?: string[]) =>
+      wslhApi.growthReport.batchConfirm({ classId: activeClassId, jobId, studentIds }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.growthReviews(activeClassId, jobId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.growthReports(activeClassId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhPublishGrowthReportMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (jobId: string) => wslhApi.growthReport.publish(jobId, activeClassId),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: wslhKeys.growthReports(activeClassId) });
+    },
+  });
+}
+
+export function useWslhClassReportsQuery(enabled = true) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.classReports(activeClassId),
+    queryFn: () => wslhApi.classReport.list(activeClassId),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 30_000,
   });
 }
