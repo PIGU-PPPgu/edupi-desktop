@@ -301,3 +301,29 @@
   - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b10`（5.8 GiB）、`/tmp/edupi-b10-uitest`、`/tmp/edupi-tf-archive-b10`（2.6 GiB）与 gitignored `mobile/ios/`（674 MiB），累计释放约 **9.1 GiB**（根分区可用空间 `661 GiB`），所有临时目录均已确认移除。
 - **未验证条件（待真机 TestFlight 实测）**：
   - 待 Apple 处理完成后在已绑定万事留痕真实账号的真机安装 TestFlight `1.0.0 (10)`，实测：C 位「班务」已绑定态下 12 项原生模块读写（座位互换、值日验收、体考提交、成长表扬、成绩看板、积分商城核销/积分码速记）、首页 `L4 主动副驾` 实时万事留痕脉搏巡检与 08:10/17:20 系统定时提醒通知点击跳转、以及 AI 对话 `ReasoningEffortSlider` 拖拽滑动与录音 `VoiceGlowBar` 声波极光表现。
+
+### M18：`1.0.0 (11)` 省时效率包——20 项万事留痕 AI 工具 + 多卡片一键全确认 + 一键复制发群/家长话术 + 早读/放学极速收口条（已上传 TestFlight，待真机实测）
+- **代码版本**：`3534bcdb`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "11"`，新增原生模块 `expo-clipboard`）
+- **四大省时升级**：
+  1. **Cloud Harness 补齐全部 Build 10 新模块至 20 项万事留痕工具（`supabase/functions/edupi-mobile-chat/{wslh.ts,index.ts}`，已热更上线 WorkClaw）**：
+     - 新增 **5 项只读工具**（共 12 项只读）：`wslh_grades_overview`（成绩分析与考试榜单）、`wslh_seating_and_timetable`（智能座位表与班级课表）、`wslh_duty_and_pe`（今日值日与学期体考预警）、`wslh_praises_and_shop`（成长表扬与积分商城订单）、`wslh_heartbeat_and_reminders`（主动脉搏与提醒）。
+     - 新增 **3 项人工确认写入提案工具**（共 8 项提案，服务端零自动写）：`wslh_propose_praise`（成长表扬）、`wslh_propose_duty_verify`（值日验收合格/返工）、`wslh_propose_seat_swap`（两名学生互换座位）。
+     - 系统提示词升级支持单句多指令拆解，同时保持 `x-wslh-session-token` 内存透传与零落库零日志泄漏。
+  2. **多提案卡片「一键全部确认写入」（`WslhActionConfirmCard.tsx` `WslhActionBatchGroup`、`chat.tsx`）**：
+     - 同步支持全部 8 类提案卡片；当 AI 回复拆出 ≥2 张待确认卡片时自动展示 `TactilePushButton` 批处理条「一键全部确认写入（N 项）」，逐项通过本地 SecureStore 凭证 + 幂等 `requestToken` 同步并实时驱动各卡片 `TransferGlowOverlay` 扫光；对话页每条 AI 回复新增 1 键复制正文按钮（自动剥离 `edupi-action` 围栏）。
+  3. **全场景「一键复制发群文案（隐私脱敏）+ AI 起草家长微信话术」（`mobile/src/utils/copyTemplates.ts` + 6 个高频页面）**：
+     - 接入 `expo-clipboard` 实现 1 秒复制：考勤汇总（`WslhAttendanceSheet.tsx`）、作业未交提醒（`WslhHomeworkSheet.tsx`）、通知/收集未完成提醒（`WslhTaskDetailSheet`）、今日值日名单（`WslhDutySheet`）、成绩班级概况发群文案（`WslhGradeAnalysisSheet`，严格隐藏个人分数与排名）。
+     - 在学生档案（`student/[id].tsx`）、考勤异常学生行（`WslhAttendanceSheet.tsx`）与风险台账详情（`WslhRiskDetailSheet`）新增「AI 起草家长话术」，一键跳转 `chat.tsx` 预填结合双引擎档案的微信沟通草稿提示词（附收件人核对提醒）。
+  4. **「早读 30 秒快刷 / 放学 60 秒收口」极速收口条（`HomeroomQuickCloseCard.tsx`、`homeroom.tsx`）+ `DissolveOrb` 离屏省电暂停**：
+     - 位于 C 位「班务」顶部，按时间自动切换「早读 / 放学」模式：早读模式支持原地**一键全员出勤**、一键复制最新作业未交名单与 AI 晨报；放学模式支持原地**一键值日合格**、跳转催办通知跟进与明日首节课一键备课；同时 `MetaballQuickMenu` 增加「一句话批量记」直达入口。
+     - `DissolveOrb.tsx` 增加 `paused` 离屏与后台 `AppState` 暂停机制（`homeroom.tsx` 接入 `useFocusEffect`），降低非活跃 Tab 电量消耗。
+- **实测与发布证据（2026-11-24）**：
+  - **WorkClaw 线上部署与校验**：远端 `/srv/edupi-supabase/supabase/functions/edupi-mobile-chat/{wslh.ts,index.ts}` 与本地 SHA-256 逐字节一致（`6ad3c932...`、`119130b8...`），`supabase_edge_runtime_edupi-desktop` 重启无报错，线上 `GET https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat?mode=harness` 返回合法 JSON `401`（证实 Deno 2.1.4 编译加载通过）。
+  - **严格线协议回归测试（`node mobile/scripts/wslh-contract-test.mjs`）**：**`ALL 16 STRICT CONTRACT PARITY TESTS PASSED (126 HTTP calls verified)`**（验证全部 20 项万事留痕工具，8 项提案工具服务端写调用为 0、零 Token 泄漏）。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / 生产 Hermes + `ExpoClipboard` 链接）**：编译安装启动通过（`SIM_B11_LAUNCH_OK`），目视核验 [cp-b11-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b11-home.png)、[cp-b11-cur.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b11-cur.png)、[cp-b11-latest.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b11-latest.png)。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (11)`）→ `ARCHIVE_B11_OK` → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`UPLOAD_B11_OK`，2026-11-24 19:50:13 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b11`、`/tmp/edupi-b11-uitest`、`/tmp/edupi-tf-archive-b11` 与 gitignored `mobile/ios/`，所有临时目录已确认移除。
+- **未验证条件（待真机 TestFlight 实测）**：
+  - 待 Apple 处理完成后在已绑定万事留痕真实账号的真机更新 TestFlight `1.0.0 (11)`，实测：C 位「班务」顶部「早读/放学极速收口条」原地全员到齐与一键值日合格、各模块「一键复制发群」剪贴板粘贴至微信、AI 单句拆出多张 `edupi-action` 卡片后点击「一键全部确认写入」、以及新接入的成绩/座位/值日/体考/表扬 20 项万事留痕工具联动。
