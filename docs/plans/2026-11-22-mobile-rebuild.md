@@ -357,3 +357,25 @@
   - **外部跨仓待办（属只读的 `Headteacher-helper` 仓库，本对话按红线未修改）**：
     1. 低频次级页免登容器 `POST /api/mobile/webview-ticket` 仍待 `Headteacher-helper` 侧补齐（本次已将高频成长档案与班情报告 100% 原生化，彻底绕过历史 WebView 404）。
     2. 万事留痕原生 APNs 推送服务 `mobilePushApns.js` 动态 `APNS_TOPIC`（支持 `com.abcwyc.edupi`）待 `Headteacher-helper` 侧配置上线。
+
+### M20：`1.0.0 (13)` 修复 EduPi 学生档案/事件写入接口故障 + AI 思考粒子形变动画与可隐藏/折叠流式体验（后端已热更上线，iOS 已上传 TestFlight，待真机实测）
+- **代码版本**：`5710d06b`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "13"`）
+- **两项核心修复与升级**：
+  1. **修复 EduPi 学生档案写入接口故障与 2 项线上连带缺陷（`supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}`，已热更上线 WorkClaw）**：
+     - **修复学生事件写入 PostgREST 404**：将 `edupi_student_records(action="record"|"update"|"delete")` 由错误参数（`actor_id` / `event_request`）及无 `auth.uid()` 的 `adminDb` 改为透传用户 JWT 上下文 `userDb`（`context.db`）调用真实 RPC 签名 `edupi.create_student_event(target_workspace, p_event_id, p_kind, p_student_ids, p_summary, p_topic, p_observed_on, p_class_name, p_source, p_request_id)` 与 `edupi.mutate_student_event(target_workspace, p_event_id, p_expected_revision, p_action: "update_event"|"delete_event", ...)`，并支持精确姓名优先匹配与修订时自动保留未修改字段/版本号。
+     - **补齐学生新建建档能力**：升级 `edupi_update_student_profile` 支持 `action: "upsert" | "create" | "update"`、`class_name` 与 `append_traits`，缺失学生（如新转入或待建档学生）可直接创建 `student_profiles` 档案并刷新工作区快照，同时在 `edupi-mobile-chat` HTTP API 补充 `action: "create_student_profile"`。
+     - **连带修复**：修正 `edupi_classroom` 查询不存在的 `title`/`class_name` 列引起的 Kong HTTP 400（改为 `object_id,domain,revision,input,result,updated_at`）；为 `delete_task_soft` 显式传入 `p_expected_revision: null`；清洗 DeepSeek 偶发输出的 `<｜DSML｜...>` 原始伪工具调用标签。
+  2. **AI 思考流式可视化重构与显示/隐藏控制（`supabase/functions/edupi-mobile-chat/index.ts` + `mobile/src/ui/ThinkingMorphCard.tsx` + `mobile/src/app/chat.tsx`）**：
+     - **后端结构化思考信封**：移除旧版直接拼接到正文的 `> **深度思考中…**` / `> **思考摘要**` 引用块，改为结构化 ` ```edupi-thinking` JSON 围栏（记录 `state`、精准定格的 `elapsedMs`、映射至 5 态粒子造型的中文 `steps` 与折叠 `reasoning`）；中间工具轮次旁白自动收纳至思考轨迹，不再污染最终回答正文，同时会话列表预览与多轮上下文回传自动剥离思考围栏与 `DSML` 杂讯。
+     - **移动端 `ThinkingMorphCard`（100% 纯 RN `Animated` + `react-native-svg` + 原生触控旋转，零 Reanimated）**：参考 *Thinking Step Particle Morph*，实现 68 粒子 3D 雕塑形变引擎（`magnifier` 放大镜 / `cube` 魔方 / `bricks` 积木 / `arm` 机械臂 / `gift` 礼盒，支持手指拖拽 3D 旋转与惯性阻尼）、3×3 脉动点阵（`ThinkingDotGrid`）、等宽实时计时器（`0.0s`）、渐进步骤高亮列表与可折叠「查看推理原文」。
+     - **自动折叠 + 全局显示/隐藏切换 + 历史兼容 + 重播**：思考完成后自动收起为单行 `▾ 已思考 Xs · N 步`，纯净展示 Markdown 正文；输入栏新增持久化 **`显示思考 / 隐藏思考`** 切换胶囊（`expo-secure-store`，隐藏态连流式生成中都仅占单行状态条，随时可点按展开）；支持点击 **`重播`** 按顺序回放粒子形变动画；同时向下兼容解析历史会话中遗留的 `> **思考摘要**` / `> **深度思考中…**` 消息，且复制/分享正文时彻底剥离思考过程。
+- **实测与发布证据（2026-11-24）**：
+  - **WorkClaw 线上部署与零污染事务回归**：本地与远端 `/srv/edupi-supabase/supabase/functions/edupi-mobile-chat/{index.ts,harness.ts}` SHA-256 逐字节一致（`9ce6f6ca5206...`、`cddc7fc23b7d...`），`supabase_edge_runtime_edupi-desktop` 重启无报错、`OPTIONS` 返回 `200`；在 WorkClaw Postgres 中以 `BEGIN; ... ROLLBACK;` 模拟真实成员 `authenticated` JWT 执行 `classroom_objects` 查询 + `student_profiles` 新建 + `update_student_profile_fields` + `create_student_event` + `mutate_student_event(update_event)` + `mutate_student_event(delete_event)` → 全部返回 `ok = true`，回滚后 `residual_smoke_rows = 0`（对教师真实工作区零写入污染）。
+  - **严格线协议与思考解析器单测**：`node mobile/scripts/wslh-contract-test.mjs` → **`ALL 18 STRICT CONTRACT PARITY TESTS PASSED (138 HTTP calls verified)`**；`ThinkingMorphCard.tsx` 思考解析器与 DSML 清洗单测 → **`THINKING PARSER TESTS: 6/6 PASS`**（覆盖完整结构化围栏、流式未闭合围栏、历史 `思考摘要` / `深度思考中…` 向下兼容、以及闭合与截断态 `DSML` 标签剥离）。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / `1.0.0 (13)` 生产 Hermes）**：`** BUILD SUCCEEDED **`；安装并冷启动真实工作区零崩溃（`PID 1117` / `3907`），目视核验 [cp-b13-chat.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b13-chat.png)（真实 52 名学生首页与 L4 建议渲染正常）。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (13)`）→ `Info.plist` 校验 `com.abcwyc.edupi` / `1.0.0 (13)` → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（2026-11-24 22:42:00 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b13`、`/tmp/edupi-tf-archive-b13`（`2.6 GiB`）与 gitignored `mobile/ios/`（`674 MiB`），释放磁盘约 **3.3 GiB+**（不含提前删除的模拟器目录），根分区可用空间 **`654 GiB`**，所有临时构建目录均已确认移除。
+- **未验证条件（待真机 TestFlight `1.0.0 (13)` 实测）**：
+  - 待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (13)`，实测：在对话页直接让 AI 为新学生（如洪睿希）建档并写入课堂观察/谈心记录（验证学生档案页与图谱同步可见）、切换输入栏「显示思考 / 隐藏思考」观察实时 3D 粒子形变动画与自动折叠、以及点击已思考消息的「重播」按钮与拖拽旋转 3D 粒子。
