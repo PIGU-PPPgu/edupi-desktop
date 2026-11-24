@@ -1,3 +1,4 @@
+import { type Href, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -10,6 +11,7 @@ import type { WslhAttendanceStatus } from '@/api/wslh/types';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
+  Button,
   EmptyState,
   GroupedList,
   Pill,
@@ -26,6 +28,11 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import {
+  buildParentDraftPrompt,
+  copyTextToClipboard,
+  formatAttendanceGroupNotice,
+} from '@/utils/copyTemplates';
 import { getTodayIso } from '@/utils/date';
 
 const STATUS_CYCLE: readonly WslhAttendanceStatus[] = ['present', 'late', 'leave', 'absent'];
@@ -53,6 +60,7 @@ interface WslhAttendanceSheetProps {
 export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
+  const router = useRouter();
   const { activeClassName } = useWslhSession();
 
   const [date, setDate] = useState(() => getTodayIso());
@@ -185,6 +193,32 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
     }
   };
 
+  const handleCopyGroupSummary = async () => {
+    const lateNames: string[] = [];
+    const leaveNames: string[] = [];
+    const absentNames: string[] = [];
+    for (const st of students) {
+      const sid = st._id || st.id || '';
+      const status = effectiveStatus[sid] ?? 'present';
+      if (status === 'late') lateNames.push(st.name);
+      else if (status === 'leave') leaveNames.push(st.name);
+      else if (status === 'absent') absentNames.push(st.name);
+    }
+    const text = formatAttendanceGroupNotice({
+      className: activeClassName,
+      date,
+      slot,
+      lateNames,
+      leaveNames,
+      absentNames,
+    });
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      triggerSuccessHaptic();
+      showToast('考勤汇总文案已复制，可直接粘贴发群', 'success');
+    }
+  };
+
   const todayIso = getTodayIso();
   const yesterdayIso = offsetIsoDate(-1);
 
@@ -303,7 +337,18 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
           </View>
         </View>
 
-        <SearchField value={search} onChangeText={setSearch} placeholder="按姓名或学号筛选学生" />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <SearchField value={search} onChangeText={setSearch} placeholder="按姓名或学号筛选学生" />
+          </View>
+          <Button
+            title="复制汇总"
+            icon="doc.on.doc"
+            variant="secondary"
+            size="sm"
+            onPress={() => void handleCopyGroupSummary()}
+          />
+        </View>
 
         {studentsQuery.isLoading || attendanceQuery.isLoading ? (
           <View style={{ gap: spacing.sm }}>
@@ -328,7 +373,7 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
                     trailing={<Pill label={meta.label} tone={meta.tone} dot={isAbnormal} />}
                   />
                   {isAbnormal ? (
-                    <View style={styles.remarkWrap}>
+                    <View style={[styles.remarkWrap, { gap: 6 }]}>
                       <TextInput
                         value={effectiveRemarks[sid] || ''}
                         onChangeText={(val) =>
@@ -347,6 +392,28 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
                           },
                         ]}
                       />
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          triggerLightHaptic();
+                          onClose();
+                          router.push({
+                            pathname: '/chat',
+                            params: {
+                              prompt: buildParentDraftPrompt({
+                                studentName: st.name,
+                                className: activeClassName,
+                                scenario: `${date} ${slot === 'am' ? '上午' : '下午'}考勤${meta.label}沟通`,
+                                facts: effectiveRemarks[sid] || `${st.name}今日${slot === 'am' ? '上午' : '下午'}${meta.label}`,
+                              }),
+                            },
+                          } as unknown as Href);
+                        }}
+                        style={{ alignSelf: 'flex-start', paddingVertical: 2 }}>
+                        <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                          ✦ AI 一键起草给 {st.name} 家长的微信话术
+                        </Text>
+                      </Pressable>
                     </View>
                   ) : null}
                 </View>

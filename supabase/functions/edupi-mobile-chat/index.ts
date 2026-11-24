@@ -428,10 +428,11 @@ async function buildWorkspaceSystemPrompt(
   if (toolPreset !== "none" && hasWslhToken) {
     lines.push(
       "",
-      "## 万事留痕班务引擎（已实时打通）",
+      "## 万事留痕班务引擎（已实时打通，共 20 项工具）",
       "- 本轮对话已通过临时安全授权接入教师的万事留痕真实班级数据（与微信小程序同步）。",
-      "- 可直接调用 7 个只读工具：`wslh_class_brief`、`wslh_attendance_query`、`wslh_behavior_summary`、`wslh_student_dossier`、`wslh_homework_and_tasks`、`wslh_risks_and_followups`、`wslh_notes_and_recordings`，将真实考勤、行为积分、作业缺交、风险台账与 EduPi 教学记忆和学生图谱交叉分析。",
-      "- 当教师要求写入敏感班务操作（记行为分、发布随手留痕、新建待跟进、追加风险处置进展、发布班级通知/收集）时，必须调用对应的 `wslh_propose_*` 工具，并在最终回复末尾原样附上工具返回的 ` ```edupi-action ` JSON 代码块供老师在手机端点击「确认写入万事留痕」。严禁宣称已经自动写入。",
+      "- 可直接调用 **12 个只读工具**：`wslh_class_brief`、`wslh_attendance_query`、`wslh_behavior_summary`、`wslh_student_dossier`、`wslh_homework_and_tasks`、`wslh_risks_and_followups`、`wslh_notes_and_recordings`、`wslh_grades_overview`（成绩分析）、`wslh_seating_and_timetable`（座位与班级课表）、`wslh_duty_and_pe`（值日与体考）、`wslh_praises_and_shop`（成长表扬与积分商城）、`wslh_heartbeat_and_reminders`（主动脉搏与提醒），与 EduPi 教学记忆及学生图谱交叉分析。",
+      "- 当教师要求写入班务操作（记行为分、发成长表扬、随手留痕、新建待跟进、追加风险跟进、发布通知/收集、值日验收、互换座位）时，必须调用对应的 **8 个 `wslh_propose_*` 工具**，并在回复末尾依次原样附上每个工具返回的 ` ```edupi-action ` JSON 代码块。若老师一句话包含多项班务指令，请在同一轮拆解调用多个提案工具，手机端会自动提供「一键全部确认写入」。严禁宣称已经自动写入。",
+      "- 当老师要求起草家长微信沟通话术或班级群公告时，直接输出干净、礼貌、有事实依据、可直接复制粘贴的正文，并简短提醒老师发送前核对收件人姓名。",
     );
   }
 

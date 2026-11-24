@@ -39,7 +39,7 @@ import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import {
   extractWslhActionsFromMarkdown,
-  WslhActionConfirmCard,
+  WslhActionBatchGroup,
 } from '@/components/WslhActionConfirmCard';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { queryKeys } from '@/state/queries';
@@ -69,6 +69,7 @@ import {
   useToast,
 } from '@/ui';
 import { getDraftSync, loadDraft, saveDraft } from '@/utils/chatDrafts';
+import { copyTextToClipboard } from '@/utils/copyTemplates';
 
 const STARTER_PROMPTS = [
   '总结本周班级学情亮点与需要重点关注的学生',
@@ -77,9 +78,9 @@ const STARTER_PROMPTS = [
 ];
 
 const WSLH_STARTER_PROMPTS = [
-  '汇总今日考勤缺勤、近期作业缺交与活跃风险台账，给我一份放学前重点关注清单',
-  '结合万事留痕行为积分和 EduPi 学情观察，分析本周需要表扬与提醒的学生',
-  '帮我起草一份明天带齐实验器材的班级通知确认卡片',
+  '汇总今日考勤、作业缺交、值日验收、体考预警与活跃风险台账，给我一份放学前重点关注清单',
+  '结合近期成绩分析、行为积分与 EduPi 学生图谱，推荐 3 位表扬对象和 1 组可优化的座位调整方案',
+  '一句话批量记班务：帮我把「表扬进步学生 + 记行为分 + 新建家长跟进」一次拆成多张确认卡片',
 ];
 
 const TOOL_LABELS: Record<string, string> = {
@@ -97,7 +98,7 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_classroom: '读写班级方案',
   edupi_materials: '检索材料库',
   edupi_reminders: '安排主动提醒',
-  // 万事留痕班务引擎工具（7只读 + 5人工确认写入提案）
+  // 万事留痕班务引擎工具（12只读 + 8人工确认写入提案）
   wslh_class_brief: '读取今日班情概况',
   wslh_attendance_query: '查询班级考勤明细',
   wslh_behavior_summary: '查询行为积分排行',
@@ -105,11 +106,19 @@ const TOOL_LABELS: Record<string, string> = {
   wslh_homework_and_tasks: '查询作业与通知进度',
   wslh_risks_and_followups: '查询风险与待跟进',
   wslh_notes_and_recordings: '查询留痕与录音库',
+  wslh_grades_overview: '查询成绩分析榜单',
+  wslh_seating_and_timetable: '查询座位表与班级课表',
+  wslh_duty_and_pe: '查询值日与体育考勤',
+  wslh_praises_and_shop: '查询成长表扬与积分商城',
+  wslh_heartbeat_and_reminders: '查询班务主动脉搏',
   wslh_propose_behavior_points: '起草行为积分确认卡',
+  wslh_propose_praise: '起草成长表扬确认卡',
   wslh_propose_quick_note: '起草随手留痕确认卡',
   wslh_propose_followup: '起草待跟进确认卡',
   wslh_propose_risk_record: '起草风险跟进确认卡',
   wslh_propose_notice_task: '起草班级通知确认卡',
+  wslh_propose_duty_verify: '起草值日验收确认卡',
+  wslh_propose_seat_swap: '起草座位互换确认卡',
   // Legacy fallback names
   create_task: '新建教学任务',
   record_student_observation: '写入学情观察',
@@ -1009,15 +1018,34 @@ export default function ChatModalScreen() {
                         </Text>
                       </Pressable>
                     ) : msg.content ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        hitSlop={8}
-                        onPress={() => {
-                          triggerLightHaptic();
-                          void Share.share({ message: msg.content });
-                        }}>
-                        <SymbolIcon name="square.and.arrow.up" size={14} color={colors.textDim} />
-                      </Pressable>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="复制回复正文"
+                          hitSlop={8}
+                          onPress={() => {
+                            const { cleanMarkdown } = extractWslhActionsFromMarkdown(msg.content);
+                            void copyTextToClipboard(cleanMarkdown || msg.content).then((ok) => {
+                              if (ok) {
+                                triggerSuccessHaptic();
+                                showToast('已复制正文，可直接粘贴至微信', 'success');
+                              }
+                            });
+                          }}>
+                          <SymbolIcon name="doc.on.doc" size={13} color={colors.textDim} />
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="分享回复"
+                          hitSlop={8}
+                          onPress={() => {
+                            triggerLightHaptic();
+                            const { cleanMarkdown } = extractWslhActionsFromMarkdown(msg.content);
+                            void Share.share({ message: cleanMarkdown || msg.content });
+                          }}>
+                          <SymbolIcon name="square.and.arrow.up" size={14} color={colors.textDim} />
+                        </Pressable>
+                      </View>
                     ) : null}
                   </View>
 
@@ -1027,9 +1055,7 @@ export default function ChatModalScreen() {
                         return (
                           <View style={{ gap: spacing.xs }}>
                             {cleanMarkdown ? <MarkdownText content={cleanMarkdown} /> : null}
-                            {actions.map((act) => (
-                              <WslhActionConfirmCard key={act.actionId} action={act} />
-                            ))}
+                            {actions.length > 0 ? <WslhActionBatchGroup actions={actions} /> : null}
                           </View>
                         );
                       })()

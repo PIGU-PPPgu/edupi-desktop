@@ -26,6 +26,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { copyTextToClipboard, formatHomeworkMissingGroupNotice } from '@/utils/copyTemplates';
 import { getTodayIso } from '@/utils/date';
 
 const DEFAULT_OPTIONS = [
@@ -246,6 +247,30 @@ export function WslhHomeworkSheet({
                   loading={syncingBehavior}
                   onPress={() => void handleSyncToBehavior()}
                 />
+                <Button
+                  title="复制未交名单"
+                  icon="doc.on.doc"
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => {
+                    const missingNames = details
+                      .filter((r) => /missing|unsubmitted|未交/i.test(effectiveStatusMap[r._id] || ''))
+                      .map((r) => r.name);
+                    const text = formatHomeworkMissingGroupNotice({
+                      className: activeClassName,
+                      title: activeRecord?.title || '作业登记',
+                      subject: activeRecord?.subject,
+                      date: activeRecord?.date,
+                      missingNames,
+                    });
+                    void copyTextToClipboard(text).then((ok) => {
+                      if (ok) {
+                        triggerSuccessHaptic();
+                        showToast('未交提醒已复制，可直接粘贴微信群', 'success');
+                      }
+                    });
+                  }}
+                />
               </View>
 
               <SearchField value={search} onChangeText={setSearch} placeholder="按姓名筛选学生" />
@@ -385,6 +410,7 @@ const styles = StyleSheet.create({
   detailActions: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 8,
   },
   input: {

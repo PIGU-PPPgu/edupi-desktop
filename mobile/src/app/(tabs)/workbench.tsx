@@ -91,7 +91,7 @@ export default function ArchiveScreen() {
   const harness = harnessQuery.data;
   const enabledSkillsCount = (harness?.skills ?? []).filter((s) => s.enabled).length;
   const enabledMcpCount = (harness?.mcp_servers ?? []).filter((m) => m.enabled).length;
-  const toolsCount = (harness?.builtin_tools?.length ?? 14) + (wslh.linked ? 12 : 0);
+  const toolsCount = (harness?.builtin_tools?.length ?? 14) + (wslh.linked ? 20 : 0);
   const execTarget = harness?.execution_target || 'auto';
   const execLabel =
     execTarget === 'desktop'

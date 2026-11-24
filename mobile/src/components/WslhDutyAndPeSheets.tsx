@@ -33,6 +33,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { copyTextToClipboard, formatDutyTodayGroupNotice } from '@/utils/copyTemplates';
 import { getTodayIso } from '@/utils/date';
 
 // === Native Module #3: Duty Roster (值日轮值表) ===
@@ -203,6 +204,28 @@ export function WslhDutySheet({
                   variant="secondary"
                   disabled={markMutation.isPending}
                   onPress={() => void handleMark('rework')}
+                  fullWidth
+                />
+                <Button
+                  title="复制今日值日名单发群"
+                  icon="doc.on.doc"
+                  variant="secondary"
+                  onPress={() => {
+                    const text = formatDutyTodayGroupNotice({
+                      className: activeClassName,
+                      date: todayData.date || getTodayIso(),
+                      groupName: todayData.todayGroup?.name || todayData.todayDuty?.groupName,
+                      leaderName: todayData.todayGroup?.leaderName,
+                      members: todayMembers.map((m) => (m.task ? `${m.name}(${m.task})` : m.name)),
+                      result: todayData.todayLog?.result,
+                    });
+                    void copyTextToClipboard(text).then((ok) => {
+                      if (ok) {
+                        triggerSuccessHaptic();
+                        showToast('值日名单已复制，可直接粘贴班级群', 'success');
+                      }
+                    });
+                  }}
                   fullWidth
                 />
               </View>

@@ -1,6 +1,6 @@
 import { BlurView } from 'expo-blur';
 import * as Linking from 'expo-linking';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
@@ -51,6 +51,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { buildParentDraftPrompt } from '@/utils/copyTemplates';
 import { formatShortDate, getTodayIso } from '@/utils/date';
 
 type DossierTab = 'homeroom' | 'events' | 'graph' | 'trajectory' | 'parent';
@@ -441,54 +442,80 @@ export default function StudentDossierScreen() {
                 </View>
               ) : null}
 
-              {hasWslh ? (
-                <View style={styles.quickActionRow}>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      setBehaviorOpen(true);
-                    }}
-                    style={[
-                      styles.heroChip,
-                      { backgroundColor: colors.accentSoft, borderRadius: radii.pill },
-                    ]}>
-                    <SymbolIcon name="star.circle" size={13} color={colors.accent} />
-                    <Text
-                      style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                      记行为分
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      setQuickNoteOpen(true);
-                    }}
-                    style={[
-                      styles.heroChip,
-                      { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
-                    ]}>
-                    <SymbolIcon name="mic.badge.plus" size={13} color={colors.text} />
-                    <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                      随手留痕
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={callingParent}
-                    onPress={() => void handleCallParent()}
-                    style={[
-                      styles.heroChip,
-                      { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
-                    ]}>
-                    <SymbolIcon name="phone.fill" size={12} color={colors.text} />
-                    <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                      {callingParent ? '获取中…' : '联系家长'}
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
+              <View style={styles.quickActionRow}>
+                {hasWslh ? (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setBehaviorOpen(true);
+                      }}
+                      style={[
+                        styles.heroChip,
+                        { backgroundColor: colors.accentSoft, borderRadius: radii.pill },
+                      ]}>
+                      <SymbolIcon name="star.circle" size={13} color={colors.accent} />
+                      <Text
+                        style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                        记行为分
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setQuickNoteOpen(true);
+                      }}
+                      style={[
+                        styles.heroChip,
+                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                      ]}>
+                      <SymbolIcon name="mic.badge.plus" size={13} color={colors.text} />
+                      <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                        随手留痕
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={callingParent}
+                      onPress={() => void handleCallParent()}
+                      style={[
+                        styles.heroChip,
+                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                      ]}>
+                      <SymbolIcon name="phone.fill" size={12} color={colors.text} />
+                      <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                        {callingParent ? '获取中…' : '联系家长'}
+                      </Text>
+                    </Pressable>
+                  </>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    router.push({
+                      pathname: '/chat',
+                      params: {
+                        prompt: buildParentDraftPrompt({
+                          studentName: displayName,
+                          className: displayClass,
+                          scenario: '近期学习状态与在校表现家校反馈',
+                        }),
+                      },
+                    } as unknown as Href);
+                  }}
+                  style={[
+                    styles.heroChip,
+                    { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                  ]}>
+                  <SymbolIcon name="sparkles" size={12} color={colors.accent} />
+                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                    起草家长话术
+                  </Text>
+                </Pressable>
+              </View>
             </View>
 
             {hasWslh ? (

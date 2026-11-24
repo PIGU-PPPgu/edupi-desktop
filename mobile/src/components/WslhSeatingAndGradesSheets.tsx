@@ -12,6 +12,7 @@ import type { WslhGradeStudentRow, WslhStudent } from '@/api/wslh/types';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
+  Button,
   Card,
   EmptyState,
   GroupedList,
@@ -31,6 +32,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { copyTextToClipboard, formatGradeSummaryGroupNotice } from '@/utils/copyTemplates';
 
 // === Native Module #1: Smart Seating Chart (智能座位表) ===
 
@@ -315,6 +317,7 @@ export function WslhGradeAnalysisSheet({
   onClose: () => void;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
+  const { showToast } = useToast();
   const { activeClassName } = useWslhSession();
   const router = useRouter();
 
@@ -537,6 +540,34 @@ export function WslhGradeAnalysisSheet({
           </View>
 
           {/* Editorial Monochrome + Accent Distribution Bars */}
+          {activeExam ? (
+            <Button
+              title="复制班级概况发群（隐藏个人分数）"
+              icon="doc.on.doc"
+              variant="secondary"
+              size="sm"
+              fullWidth
+              onPress={() => {
+                const text = formatGradeSummaryGroupNotice({
+                  className: activeClassName,
+                  examTitle: `${activeExam.title || activeExam.examName || '阶段测验'}${effectiveSubject ? ` · ${effectiveSubject}` : ''}`,
+                  date: activeExam.examDate || activeExam.date,
+                  studentCount: analyzed.rows.length || activeExam.studentCount || 0,
+                  averageTotal: Number.isFinite(Number(analyzed.avg)) ? Number(analyzed.avg) : activeExam.averageTotal,
+                  maxTotal: Number.isFinite(Number(analyzed.max)) ? Number(analyzed.max) : activeExam.maxTotal,
+                  passRate: activeExam.passRate,
+                  excellentRate: activeExam.excellentRate,
+                });
+                void copyTextToClipboard(text).then((ok) => {
+                  if (ok) {
+                    triggerSuccessHaptic();
+                    showToast('已复制脱敏班级成绩概况，可直接粘贴发群', 'success');
+                  }
+                });
+              }}
+            />
+          ) : null}
+
           {analyzed.rows.length > 0 ? (
             <Card>
               <View style={{ gap: spacing.sm }}>

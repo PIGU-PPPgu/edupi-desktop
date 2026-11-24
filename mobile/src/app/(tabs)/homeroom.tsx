@@ -1,5 +1,5 @@
-import { type Href, useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import { type Href, useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
@@ -10,6 +10,7 @@ import {
   useWslhShopOverviewQuery,
 } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
+import { HomeroomQuickCloseCard } from '@/components/HomeroomQuickCloseCard';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
@@ -63,6 +64,14 @@ export default function HomeroomScreen() {
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [tabFocused, setTabFocused] = useState(true);
+
+  useFocusEffect(
+    useCallback(() => {
+      setTabFocused(true);
+      return () => setTabFocused(false);
+    }, []),
+  );
 
   // Top 6 + Tier 1 Native Wslh Sheets
   const [attendanceOpen, setAttendanceOpen] = useState(false);
@@ -220,7 +229,31 @@ export default function HomeroomScreen() {
                       setShopOpen(true);
                     },
                   },
+                  {
+                    id: 'batch-ai',
+                    label: '一句话批量记',
+                    icon: 'sparkles',
+                    onPress: () =>
+                      router.push({
+                        pathname: '/chat',
+                        params: {
+                          prompt:
+                            '我要一次性记录多条班务（如加减分、表扬、留痕、待跟进或调座），请先等我输入或语音口述，再把每件事拆成独立的确认卡片给我一键批量写入：',
+                        },
+                      } as unknown as Href),
+                  },
                 ]}
+              />
+
+              {/* Morning 30s / Dismissal 60s Quick-Close Card */}
+              <HomeroomQuickCloseCard
+                onOpenAttendance={() => setAttendanceOpen(true)}
+                onOpenHomework={() => setHomeworkOpen(true)}
+                onOpenDuty={() => setDutyOpen(true)}
+                onOpenWorkspaceHomeroom={() => router.push('/(tabs)/tasks' as Href)}
+                onOpenAiPrompt={(prompt) =>
+                  router.push({ pathname: '/chat', params: { prompt } } as unknown as Href)
+                }
               />
 
               {/* Compact Live Status Strip */}
@@ -422,7 +455,7 @@ export default function HomeroomScreen() {
           <View style={{ gap: spacing.lg }}>
             <Card variant="tinted">
               <View style={styles.unlinkedCard}>
-                <DissolveOrb state="idle" size={88} dots={64} interactive />
+                <DissolveOrb state="idle" size={88} dots={64} interactive paused={!tabFocused} />
                 <Text style={[typography.title3, { color: colors.text, textAlign: 'center' }]}>
                   连接万事留痕，解锁全套原生班务台
                 </Text>

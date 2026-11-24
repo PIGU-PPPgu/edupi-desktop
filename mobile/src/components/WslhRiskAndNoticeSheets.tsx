@@ -1,4 +1,5 @@
 import * as ImagePicker from 'expo-image-picker';
+import { type Href, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -44,6 +45,11 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import {
+  buildParentDraftPrompt,
+  copyTextToClipboard,
+  formatTaskPendingGroupNotice,
+} from '@/utils/copyTemplates';
 
 const RISK_LEVEL_LABEL: Record<WslhRiskLevel, string> = {
   urgent: '紧急',
@@ -66,7 +72,8 @@ export function WslhRiskDetailSheet({
 }) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
-  const { activeClassId } = useWslhSession();
+  const router = useRouter();
+  const { activeClassId, activeClassName } = useWslhSession();
 
   const detailQuery = useWslhRiskDetailQuery(riskId, Boolean(riskId));
   const addRecordMutation = useWslhAddRiskRecordMutation();
@@ -174,6 +181,29 @@ export function WslhRiskDetailSheet({
               </View>
               <Text style={[typography.title2, { color: colors.text }]}>{risk.title}</Text>
               <Text style={[typography.body, { color: colors.textMuted }]}>{risk.reason}</Text>
+              <View style={{ marginTop: 4 }}>
+                <Button
+                  title={`AI 起草给 ${risk.studentName || '家长'} 的沟通话术`}
+                  icon="sparkles"
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    onClose();
+                    router.push({
+                      pathname: '/chat',
+                      params: {
+                        prompt: buildParentDraftPrompt({
+                          studentName: risk.studentName || '该生',
+                          className: activeClassName,
+                          scenario: `风险台账沟通：${risk.title}`,
+                          facts: risk.reason,
+                        }),
+                      },
+                    } as unknown as Href);
+                  }}
+                />
+              </View>
             </View>
           </Card>
 
@@ -433,7 +463,7 @@ export function WslhTaskDetailSheet({
 }) {
   const { colors, spacing, typography } = useTheme();
   const { showToast } = useToast();
-  const { activeClassId } = useWslhSession();
+  const { activeClassId, activeClassName } = useWslhSession();
 
   const detailQuery = useWslhTaskDetailQuery(taskId, Boolean(taskId));
   const updateStudentMutation = useWslhUpdateTaskStudentMutation();
@@ -526,6 +556,31 @@ export function WslhTaskDetailSheet({
                 size="sm"
                 loading={urging}
                 onPress={() => void handleUrge()}
+              />
+              <Button
+                title="复制未完成名单"
+                icon="doc.on.doc"
+                variant="secondary"
+                size="sm"
+                onPress={() => {
+                  const pendingNames = details
+                    .filter((d) => d.status === 'pending')
+                    .map((d) => d.name);
+                  const text = formatTaskPendingGroupNotice({
+                    className: activeClassName,
+                    title: task.title,
+                    type: task.type === 'collection' ? 'collection' : 'notice',
+                    pendingNames,
+                    completedCount: task.completedCount,
+                    totalCount: task.totalCount,
+                  });
+                  void copyTextToClipboard(text).then((ok) => {
+                    if (ok) {
+                      triggerSuccessHaptic();
+                      showToast('提醒名单已复制，可直接粘贴微信群', 'success');
+                    }
+                  });
+                }}
               />
             </View>
           ) : null}

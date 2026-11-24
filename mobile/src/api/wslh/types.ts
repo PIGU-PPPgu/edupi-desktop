@@ -452,7 +452,10 @@ export interface WslhPendingAction {
     | 'quick_note'
     | 'followup'
     | 'risk_record'
-    | 'notice_task';
+    | 'notice_task'
+    | 'praise'
+    | 'duty_verify'
+    | 'seat_swap';
   title: string;
   summary: string;
   className?: string;

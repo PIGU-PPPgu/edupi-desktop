@@ -3,7 +3,7 @@
  * Original algorithm: MIT License, Copyright (c) 2026 Rayan Selmi (curated via LeiBox).
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, View, type ViewStyle } from 'react-native';
+import { AppState, StyleSheet, View, type ViewStyle } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
 import { useTheme } from '@/theme';
@@ -15,6 +15,7 @@ interface DissolveOrbProps {
   size?: number;
   dots?: number;
   interactive?: boolean;
+  paused?: boolean;
   style?: ViewStyle;
 }
 
@@ -50,9 +51,20 @@ export function DissolveOrb({
   size = 132,
   dots = 96,
   interactive = false,
+  paused = false,
   style,
 }: DissolveOrbProps) {
   const { colors } = useTheme();
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      setAppActive(next === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
+  const isRunning = !paused && appActive;
   const radius = size * 0.4;
   const baseDot = Math.max(1.4, size * 0.0155);
 
@@ -270,9 +282,17 @@ export function DissolveOrb({
       setRendered(nextDots);
     };
 
+    if (!isRunning) {
+      // Compute one crisp static frame and stop looping while unfocused/backgrounded
+      frameSkip = 1;
+      tick();
+      cancelAnimationFrame(rafId);
+      return;
+    }
+
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [baseDot, interactive, precomputed, radius, size]);
+  }, [baseDot, interactive, isRunning, precomputed, radius, size]);
 
   const accentFill = state === 'error' ? colors.danger : colors.accent;
 

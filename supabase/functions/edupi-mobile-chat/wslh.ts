@@ -73,11 +73,53 @@ export const WSLH_TOOL_CATALOG: readonly WslhToolMeta[] = [
     description: "读取近期班级图文留痕以及谈话录音列表与转写摘要",
   },
   {
+    name: "wslh_grades_overview",
+    label: "查询成绩分析与考试榜单",
+    mode: "read",
+    category: "班务只读",
+    description: "读取近期考试均分、最高分、及格率、优秀率及各科/学生成绩明细",
+  },
+  {
+    name: "wslh_seating_and_timetable",
+    label: "查询智能座位表与班级课表",
+    mode: "read",
+    category: "班务只读",
+    description: "读取当前班级排座方案、学生座号分布与万事留痕班级周课表",
+  },
+  {
+    name: "wslh_duty_and_pe",
+    label: "查询今日值日排班与体育考勤",
+    mode: "read",
+    category: "班务只读",
+    description: "读取今日值日组与验收状态、近两周排班及学期体育考勤达标与预警名单",
+  },
+  {
+    name: "wslh_praises_and_shop",
+    label: "查询成长表扬与积分商城订单",
+    mode: "read",
+    category: "班务只读",
+    description: "读取近期成长表扬流水、表扬排行与积分商城待核销兑换订单",
+  },
+  {
+    name: "wslh_heartbeat_and_reminders",
+    label: "查询班务主动脉搏与提醒",
+    mode: "read",
+    category: "班务只读",
+    description: "读取万事留痕今日主动脉搏巡检信号与未处理班务提醒",
+  },
+  {
     name: "wslh_propose_behavior_points",
     label: "起草行为积分变更提案",
     mode: "propose_write",
     category: "确认后写入",
     description: "核对学生与分值后生成确认卡片，需老师在手机端点击确认才写入万事留痕",
+  },
+  {
+    name: "wslh_propose_praise",
+    label: "起草成长表扬提案",
+    mode: "propose_write",
+    category: "确认后写入",
+    description: "核对学生与 7 类表扬维度后生成成长表扬确认卡片，需老师点击确认后写入",
   },
   {
     name: "wslh_propose_quick_note",
@@ -106,6 +148,20 @@ export const WSLH_TOOL_CATALOG: readonly WslhToolMeta[] = [
     mode: "propose_write",
     category: "确认后写入",
     description: "起草班级通知确认或材料收集任务，需老师在手机端点击确认后发布",
+  },
+  {
+    name: "wslh_propose_duty_verify",
+    label: "起草值日验收提案",
+    mode: "propose_write",
+    category: "确认后写入",
+    description: "起草今日值日卫生验收合格或返工确认卡片，需老师点击确认后提交",
+  },
+  {
+    name: "wslh_propose_seat_swap",
+    label: "起草座位互换提案",
+    mode: "propose_write",
+    category: "确认后写入",
+    description: "核对两名学生后起草互换座号确认卡片，需老师点击确认后执行换座",
   },
 ] as const;
 
@@ -260,8 +316,38 @@ function inferBehaviorKey(label: string, points: number): string {
   return points > 0 ? "other" : "class_discipline";
 }
 
+const VALID_PRAISE_CATEGORIES = new Set([
+  "learning_progress",
+  "responsibility",
+  "peer_help",
+  "labor",
+  "sports",
+  "arts",
+  "class_contribution",
+]);
+
+function inferPraiseCategory(raw: string): string {
+  const s = raw.trim();
+  if (VALID_PRAISE_CATEGORIES.has(s)) return s;
+  if (/学习|进步|成绩|作业|提问/.test(s)) return "learning_progress";
+  if (/责任|担当|班干|管理/.test(s)) return "responsibility";
+  if (/互助|帮助|友善|同学/.test(s)) return "peer_help";
+  if (/劳动|值日|卫生/.test(s)) return "labor";
+  if (/体育|运动|锻炼/.test(s)) return "sports";
+  if (/艺术|音乐|美术|文体/.test(s)) return "arts";
+  return "class_contribution";
+}
+
 function wrapProposal(proposal: {
-  kind: "behavior_points" | "quick_note" | "followup" | "risk_record" | "notice_task";
+  kind:
+    | "behavior_points"
+    | "quick_note"
+    | "followup"
+    | "risk_record"
+    | "notice_task"
+    | "praise"
+    | "duty_verify"
+    | "seat_swap";
   title: string;
   summary: string;
   classId: string;
@@ -363,6 +449,52 @@ export function buildWslhOpenAiTools(): Array<Record<string, unknown>> {
     {
       type: "function",
       function: {
+        name: "wslh_grades_overview",
+        description: "【万事留痕只读】查询近期考试成绩导入记录、班级均分/最高分/及格率/优秀率与单科/学生成绩明细。",
+        parameters: {
+          type: "object",
+          properties: {
+            student_name: { type: "string", description: "可选，按学生姓名筛选成绩明细" },
+            exam_keyword: { type: "string", description: "可选，按考试名称关键词筛选" },
+          },
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "wslh_seating_and_timetable",
+        description: "【万事留痕只读】查询当前班级座位表排布（含学生座号）以及万事留痕班级周课表。",
+        parameters: { type: "object", properties: {} },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "wslh_duty_and_pe",
+        description: "【万事留痕只读】查询今日值日组与验收状态、近两周值日排班，以及学期体育考勤达标率和预警名单。",
+        parameters: { type: "object", properties: {} },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "wslh_praises_and_shop",
+        description: "【万事留痕只读】查询近期成长表扬记录与排行榜，以及积分商城待核销兑换订单。",
+        parameters: { type: "object", properties: {} },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "wslh_heartbeat_and_reminders",
+        description: "【万事留痕只读】查询万事留痕今日主动脉搏巡检信号与未处理的班务提醒。",
+        parameters: { type: "object", properties: {} },
+      },
+    },
+    {
+      type: "function",
+      function: {
         name: "wslh_propose_behavior_points",
         description: "【万事留痕人工确认提案】起草给指定学生加分或扣分的行为积分提案卡片。不会直接写入，需老师在手机端点击确认。",
         parameters: {
@@ -445,6 +577,71 @@ export function buildWslhOpenAiTools(): Array<Record<string, unknown>> {
             deadline: { type: "string", description: "可选截止日期 YYYY-MM-DD" },
           },
           required: ["type", "title", "desc"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "wslh_propose_praise",
+        description: "【万事留痕人工确认提案】起草一份成长表扬记录卡片（支持多选学生）。不会直接写入，需老师点击确认。",
+        parameters: {
+          type: "object",
+          properties: {
+            student_names: {
+              type: "array",
+              items: { type: "string" },
+              description: "受表扬的学生姓名列表",
+            },
+            category: {
+              type: "string",
+              enum: [
+                "learning_progress",
+                "responsibility",
+                "peer_help",
+                "labor",
+                "sports",
+                "arts",
+                "class_contribution",
+              ],
+              description: "表扬维度（学习进步/责任担当/同伴互助/热爱劳动/体育风采/艺术特长/班级贡献）",
+            },
+            fact: { type: "string", description: "具体表扬事迹" },
+            occurred_at: { type: "string", description: "可选 YYYY-MM-DD，默认今天" },
+          },
+          required: ["student_names", "fact"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "wslh_propose_duty_verify",
+        description: "【万事留痕人工确认提案】起草今日值日卫生验收卡片（合格或返工）。不会直接提交，需老师点击确认。",
+        parameters: {
+          type: "object",
+          properties: {
+            result: { type: "string", enum: ["qualified", "rework"], description: "qualified 合格 / rework 返工" },
+            note: { type: "string", description: "可选验收备注或返工要求" },
+            date: { type: "string", description: "可选 YYYY-MM-DD，默认今天" },
+          },
+          required: ["result"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "wslh_propose_seat_swap",
+        description: "【万事留痕人工确认提案】起草两名学生互换座位的确认卡片。不会直接改座位表，需老师点击确认。",
+        parameters: {
+          type: "object",
+          properties: {
+            student_name_a: { type: "string", description: "第一位学生姓名" },
+            student_name_b: { type: "string", description: "第二位学生姓名" },
+            reason: { type: "string", description: "可选换座原因说明" },
+          },
+          required: ["student_name_a", "student_name_b"],
         },
       },
     },
@@ -699,7 +896,178 @@ export async function executeWslhHarnessTool(params: {
       });
     }
 
-    // === 5 Human-in-the-Loop Proposal Tools (STRICTLY NO SERVER-SIDE WRITE) ===
+    if (params.name === "wslh_grades_overview") {
+      const res = await callApiCore<
+        Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }
+      >(token, "gradeAnalysis.listImports", {
+        classId: ctx.classId,
+        paginated: true,
+        pageSize: 15,
+      });
+      const exams = Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+      const kw = typeof args.exam_keyword === "string" ? args.exam_keyword.trim().toLowerCase() : "";
+      const studentQ = typeof args.student_name === "string" ? args.student_name.trim() : "";
+      const filteredExams = kw
+        ? exams.filter((e) => String(e.title || e.examName || "").toLowerCase().includes(kw))
+        : exams;
+      return JSON.stringify({
+        ok: true,
+        className: ctx.className,
+        examCount: filteredExams.length,
+        exams: filteredExams.slice(0, 5).map((e) => {
+          const rows = Array.isArray(e.rows)
+            ? (e.rows as Array<Record<string, unknown>>)
+            : Array.isArray(e.students)
+              ? (e.students as Array<Record<string, unknown>>)
+              : [];
+          const pickedRows = studentQ
+            ? rows.filter((r) => String(r.studentName || r.name || "").includes(studentQ))
+            : rows.slice(0, 12);
+          return {
+            title: e.title || e.examName,
+            date: e.examDate || e.date,
+            subjects: e.subjects,
+            studentCount: e.studentCount ?? rows.length,
+            averageTotal: e.averageTotal,
+            maxTotal: e.maxTotal,
+            minTotal: e.minTotal,
+            passRate: e.passRate,
+            excellentRate: e.excellentRate,
+            sampleRows: pickedRows.slice(0, 12).map((r) => ({
+              name: r.studentName || r.name,
+              total: r.total ?? r.totalScore,
+              rank: r.rank ?? r.classRank,
+              scores: r.scores,
+            })),
+          };
+        }),
+      });
+    }
+
+    if (params.name === "wslh_seating_and_timetable") {
+      const [seatCtx, timetable] = await Promise.all([
+        callApiCore<Record<string, unknown>>(token, "seating.context", { classId: ctx.classId }).catch(() => ({})),
+        callApiCore<Record<string, unknown> | null>(token, "class.timetable.get", { classId: ctx.classId }).catch(() => null),
+      ]);
+      const studentsRaw = Array.isArray(seatCtx?.students)
+        ? (seatCtx.students as Array<Record<string, unknown>>)
+        : [];
+      const plansRaw = Array.isArray(seatCtx?.plans)
+        ? (seatCtx.plans as Array<Record<string, unknown>>)
+        : [];
+      const entries = Array.isArray(timetable?.entries)
+        ? (timetable.entries as Array<Record<string, unknown>>)
+        : [];
+      return JSON.stringify({
+        ok: true,
+        className: ctx.className,
+        seatingPlans: plansRaw.slice(0, 3).map((p) => ({
+          id: p._id || p.id,
+          title: p.title,
+          layout: p.layout,
+          status: p.status,
+        })),
+        seatedStudents: studentsRaw.slice(0, 60).map((s) => ({
+          id: s._id || s.id,
+          name: s.name,
+          no: s.no,
+          seatNo: s.seatNo,
+        })),
+        classTimetable: {
+          title: timetable?.title || null,
+          entryCount: entries.length,
+          entries: entries.slice(0, 45),
+        },
+      });
+    }
+
+    if (params.name === "wslh_duty_and_pe") {
+      const [dutyToday, dutySchedule, peStat] = await Promise.all([
+        callApiCore<Record<string, unknown>>(token, "duty.getToday", { classId: ctx.classId }).catch(() => ({})),
+        callApiCore<Record<string, unknown>>(token, "duty.schedule", { classId: ctx.classId, weeks: 2 }).catch(() => ({})),
+        callApiCore<Record<string, unknown>>(token, "pe.semesterStat", { classId: ctx.classId }).catch(() => ({})),
+      ]);
+      const peStudents = Array.isArray(peStat?.students)
+        ? (peStat.students as Array<Record<string, unknown>>)
+        : [];
+      const peWarnings = peStudents.filter((s) => s.warning === true || (typeof s.rate === "number" && s.rate < 0.75));
+      return JSON.stringify({
+        ok: true,
+        className: ctx.className,
+        dutyToday,
+        upcomingDuty: Array.isArray(dutySchedule?.schedule)
+          ? (dutySchedule.schedule as Array<Record<string, unknown>>).slice(0, 7)
+          : [],
+        peSummary: {
+          totalSessions: peStat?.totalSessions ?? 0,
+          classRate: peStat?.classRate ?? null,
+          warningCount: peStat?.warningCount ?? peWarnings.length,
+          warningStudents: peWarnings.slice(0, 12),
+        },
+      });
+    }
+
+    if (params.name === "wslh_praises_and_shop") {
+      const [praises, praiseStats, shopOverview, pendingOrders] = await Promise.all([
+        callApiCore<Array<Record<string, unknown>>>(token, "praise.list", { classId: ctx.classId, limit: 15 }).catch(() => []),
+        callApiCore<Record<string, unknown>>(token, "praise.stats", { classId: ctx.classId }).catch(() => ({})),
+        callApiCore<Record<string, unknown>>(token, "behavior.shop.teacher.overview", { classId: ctx.classId }).catch(() => ({})),
+        callApiCore<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
+          token,
+          "behavior.shop.teacher.orders",
+          { classId: ctx.classId, status: "pending" },
+        ).catch(() => []),
+      ]);
+      const orderArr = Array.isArray(pendingOrders)
+        ? pendingOrders
+        : Array.isArray(pendingOrders?.items)
+          ? pendingOrders.items
+          : [];
+      return JSON.stringify({
+        ok: true,
+        className: ctx.className,
+        praiseStats,
+        recentPraises: (Array.isArray(praises) ? praises : []).slice(0, 12).map((p) => ({
+          id: p.recordId || p._id,
+          students: p.studentNames || (Array.isArray(p.studentSnapshots) ? (p.studentSnapshots as Array<Record<string, unknown>>).map((s) => s.name) : []),
+          category: p.category,
+          fact: p.fact,
+          occurredAt: p.occurredAt,
+        })),
+        shopOverview,
+        pendingShopOrders: orderArr.slice(0, 15).map((o) => ({
+          orderId: o.orderId || o._id || o.id,
+          studentName: o.studentName,
+          productName: o.productName,
+          points: o.points,
+          status: o.status,
+        })),
+      });
+    }
+
+    if (params.name === "wslh_heartbeat_and_reminders") {
+      const [heartbeats, reminders] = await Promise.all([
+        callApiCore<Array<Record<string, unknown>>>(token, "heartbeat.list", { classId: ctx.classId, status: "active" }).catch(() => []),
+        callApiCore<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
+          token,
+          "mobile.reminders.list",
+          { classId: ctx.classId },
+        ).catch(() => []),
+      ]);
+      const remArr = Array.isArray(reminders)
+        ? reminders
+        : Array.isArray(reminders?.items)
+          ? reminders.items
+          : [];
+      return JSON.stringify({
+        ok: true,
+        className: ctx.className,
+        activeHeartbeats: (Array.isArray(heartbeats) ? heartbeats : []).slice(0, 10),
+        mobileReminders: remArr.slice(0, 10),
+      });
+    }
+
+    // === 8 Human-in-the-Loop Proposal Tools (STRICTLY NO SERVER-SIDE WRITE) ===
 
     if (params.name === "wslh_propose_behavior_points") {
       const rawNames = Array.isArray(args.student_names)
@@ -857,6 +1225,102 @@ export async function executeWslhHarnessTool(params: {
           title,
           desc,
           ...(deadline ? { deadline } : {}),
+        },
+      });
+    }
+
+    if (params.name === "wslh_propose_praise") {
+      const rawNames = Array.isArray(args.student_names)
+        ? args.student_names.map((n) => String(n).trim()).filter(Boolean)
+        : [];
+      const fact = String(args.fact || "").trim().slice(0, 500);
+      const category = inferPraiseCategory(String(args.category || "learning_progress"));
+      const occurredAt =
+        typeof args.occurred_at === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(args.occurred_at.trim())
+          ? args.occurred_at.trim()
+          : todayBeijingIso();
+      if (rawNames.length === 0 || !fact) {
+        return JSON.stringify({ ok: false, error: "需要受表扬的学生姓名列表与具体事迹" });
+      }
+      const all = await listWslhStudents(token, ctx.classId);
+      const { matched, unmatched, ambiguous } = matchStudentsByNames(all, rawNames);
+      if (ambiguous.length > 0 || unmatched.length > 0 || matched.length === 0) {
+        return JSON.stringify({
+          ok: false,
+          error: `学生姓名核对未完全匹配${unmatched.length ? `（未找到: ${unmatched.join("、")}）` : ""}${ambiguous.length ? `（重名: ${ambiguous.join("、")}）` : ""}`,
+        });
+      }
+      return wrapProposal({
+        kind: "praise",
+        title: `成长表扬 · ${matched.map((m) => m.name).join("、")}`,
+        summary: fact.slice(0, 120),
+        classId: ctx.classId,
+        className: ctx.className,
+        payload: {
+          studentIds: matched.map((m) => m.id),
+          studentNames: matched.map((m) => m.name),
+          category,
+          fact,
+          occurredAt,
+          includeInGrowthReport: true,
+        },
+      });
+    }
+
+    if (params.name === "wslh_propose_duty_verify") {
+      const result = args.result === "rework" ? "rework" : "qualified";
+      const note = typeof args.note === "string" ? args.note.trim().slice(0, 200) : "";
+      const date =
+        typeof args.date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(args.date.trim())
+          ? args.date.trim()
+          : todayBeijingIso();
+      return wrapProposal({
+        kind: "duty_verify",
+        title: `今日值日验收 · ${result === "qualified" ? "合格通过" : "标记返工"}`,
+        summary: note || `${date} ${ctx.className} 值日卫生${result === "qualified" ? "验收合格" : "需返工整改"}`,
+        classId: ctx.classId,
+        className: ctx.className,
+        payload: {
+          date,
+          result,
+          ...(note ? { note } : {}),
+        },
+      });
+    }
+
+    if (params.name === "wslh_propose_seat_swap") {
+      const nameA = String(args.student_name_a || "").trim();
+      const nameB = String(args.student_name_b || "").trim();
+      const reason = typeof args.reason === "string" ? args.reason.trim().slice(0, 140) : "";
+      if (!nameA || !nameB || nameA === nameB) {
+        return JSON.stringify({ ok: false, error: "需要两位不同的学生姓名" });
+      }
+      const all = await listWslhStudents(token, ctx.classId);
+      const resA = matchStudentsByNames(all, [nameA]);
+      const resB = matchStudentsByNames(all, [nameB]);
+      if (resA.matched.length !== 1 || resB.matched.length !== 1) {
+        return JSON.stringify({
+          ok: false,
+          error: `换座学生核对未唯一匹配（${nameA} / ${nameB}），请核对全名后再试`,
+        });
+      }
+      const stuA = resA.matched[0];
+      const stuB = resB.matched[0];
+      if (stuA.id === stuB.id) {
+        return JSON.stringify({ ok: false, error: "不能与同一名学生互换座位" });
+      }
+      return wrapProposal({
+        kind: "seat_swap",
+        title: `互换座位 · ${stuA.name} ⇄ ${stuB.name}`,
+        summary: reason || `互换 ${stuA.name} 与 ${stuB.name} 在 ${ctx.className} 的当前座号`,
+        classId: ctx.classId,
+        className: ctx.className,
+        payload: {
+          studentIdA: stuA.id,
+          studentIdB: stuB.id,
+          nameA: stuA.name,
+          nameB: stuB.name,
+          ...(reason ? { reason } : {}),
         },
       });
     }

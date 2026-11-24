@@ -126,6 +126,15 @@ const WRITE_ACTIONS = new Set([
   'task.urge',
   'schedule.addItem',
   'schedule.deleteItem',
+  'praise.create',
+  'praise.void',
+  'duty.markComplete',
+  'duty.adjust',
+  'students.swapSeat',
+  'pe.submit',
+  'behavior.shop.teacher.updateOrder',
+  'behavior.shop.teacher.saveProduct',
+  'behavior.scan.adjust',
 ]);
 
 function handleApiCore(action, data, res) {
@@ -1318,14 +1327,14 @@ async function main() {
       await wslhApi.mobileReminders.dismiss('mrem_1', CLASS_B);
     });
 
-    console.log('\n[2/2] Testing all 12 Cloud Harness tools in supabase/functions/edupi-mobile-chat/wslh.ts');
+    console.log('\n[2/2] Testing all 20 Cloud Harness tools in supabase/functions/edupi-mobile-chat/wslh.ts');
 
-    await test('Catalog has 12 tools (7 read + 5 propose_write) matching OpenAI schema list', async () => {
+    await test('Catalog has 20 tools (12 read + 8 propose_write) matching OpenAI schema list', async () => {
       const openAiTools = buildWslhOpenAiTools();
-      assert.equal(WSLH_TOOL_CATALOG.length, 12);
-      assert.equal(openAiTools.length, 12);
-      assert.equal(WSLH_TOOL_CATALOG.filter((t) => t.mode === 'read').length, 7);
-      assert.equal(WSLH_TOOL_CATALOG.filter((t) => t.mode === 'propose_write').length, 5);
+      assert.equal(WSLH_TOOL_CATALOG.length, 20);
+      assert.equal(openAiTools.length, 20);
+      assert.equal(WSLH_TOOL_CATALOG.filter((t) => t.mode === 'read').length, 12);
+      assert.equal(WSLH_TOOL_CATALOG.filter((t) => t.mode === 'propose_write').length, 8);
     });
 
     await test('Unlinked call returns graceful guidance without hitting network', async () => {
@@ -1335,7 +1344,7 @@ async function main() {
       assert.ok(res.error.includes('未连接万事留痕'));
     });
 
-    await test('All 7 read tools succeed over flat apiCore & POST recordings/list (both brief fallback & aggregator)', async () => {
+    await test('All 12 read tools succeed over flat apiCore & POST recordings/list (both brief fallback & aggregator)', async () => {
       // 1a. wslh_class_brief fallback
       state.enableContextBriefAggregator = false;
       const briefFallback = JSON.parse(await executeWslhHarnessTool({ wslhToken: currentToken, name: 'wslh_class_brief', argsRaw: '{}' }));
@@ -1388,9 +1397,39 @@ async function main() {
       assert.equal(nr.ok, true);
       assert.equal(nr.moments.length, 1);
       assert.equal(nr.recordings.length, 1);
+
+      // 8. wslh_grades_overview
+      const gr = JSON.parse(await executeWslhHarnessTool({ wslhToken: currentToken, name: 'wslh_grades_overview', argsRaw: JSON.stringify({ student_name: '张明' }) }));
+      assert.equal(gr.ok, true);
+      assert.equal(gr.examCount, 1);
+      assert.equal(gr.exams[0].sampleRows[0].name, '张明');
+
+      // 9. wslh_seating_and_timetable
+      const st = JSON.parse(await executeWslhHarnessTool({ wslhToken: currentToken, name: 'wslh_seating_and_timetable', argsRaw: '{}' }));
+      assert.equal(st.ok, true);
+      assert.equal(st.seatedStudents.length, 2);
+      assert.equal(st.classTimetable.entryCount, 1);
+
+      // 10. wslh_duty_and_pe
+      const dp = JSON.parse(await executeWslhHarnessTool({ wslhToken: currentToken, name: 'wslh_duty_and_pe', argsRaw: '{}' }));
+      assert.equal(dp.ok, true);
+      assert.equal(dp.dutyToday.configured, true);
+      assert.equal(dp.peSummary.totalSessions, 12);
+
+      // 11. wslh_praises_and_shop
+      const ps = JSON.parse(await executeWslhHarnessTool({ wslhToken: currentToken, name: 'wslh_praises_and_shop', argsRaw: '{}' }));
+      assert.equal(ps.ok, true);
+      assert.equal(ps.recentPraises.length, 1);
+      assert.equal(ps.pendingShopOrders.length, 1);
+
+      // 12. wslh_heartbeat_and_reminders
+      const hr = JSON.parse(await executeWslhHarnessTool({ wslhToken: currentToken, name: 'wslh_heartbeat_and_reminders', argsRaw: '{}' }));
+      assert.equal(hr.ok, true);
+      assert.equal(hr.activeHeartbeats.length, 1);
+      assert.equal(hr.mobileReminders.length, 1);
     });
 
-    await test('All 5 propose_write tools emit valid edupi-action cards with ZERO server-side writes and ZERO token leaks', async () => {
+    await test('All 8 propose_write tools emit valid edupi-action cards with ZERO server-side writes and ZERO token leaks', async () => {
       state.trackingProposalWrites = true;
       state.mutationCallsDuringProposal = 0;
 
@@ -1437,6 +1476,32 @@ async function main() {
             assert.equal(p.kind, 'notice_task');
             assert.equal(p.payload.type, 'collection');
             assert.equal(p.payload.deadline, '2026-11-26');
+          },
+        },
+        {
+          name: 'wslh_propose_praise',
+          args: { student_names: ['张明'], category: 'learning_progress', fact: '单元检测进步 15 分' },
+          check: (p) => {
+            assert.equal(p.kind, 'praise');
+            assert.deepEqual(p.payload.studentIds, ['stu_1']);
+            assert.equal(p.payload.category, 'learning_progress');
+          },
+        },
+        {
+          name: 'wslh_propose_duty_verify',
+          args: { result: 'qualified', note: '教室地面和黑板都很整洁' },
+          check: (p) => {
+            assert.equal(p.kind, 'duty_verify');
+            assert.equal(p.payload.result, 'qualified');
+          },
+        },
+        {
+          name: 'wslh_propose_seat_swap',
+          args: { student_name_a: '张明', student_name_b: '李华', reason: '便于数学结对帮扶' },
+          check: (p) => {
+            assert.equal(p.kind, 'seat_swap');
+            assert.equal(p.payload.studentIdA, 'stu_1');
+            assert.equal(p.payload.studentIdB, 'stu_2');
           },
         },
       ];
