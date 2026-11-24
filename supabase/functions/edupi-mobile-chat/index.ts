@@ -371,7 +371,7 @@ async function buildWorkspaceSystemPrompt(
     `当前日期（北京时间）：${todayIso}`,
     toolPreset === "none"
       ? "当前处于纯对话模式（已禁用工具），仅基于以下工作区上下文提供建议。"
-      : "你已接入完整 EduPi 云端工具集（学生档案/图谱记录读写、任务增改删、课表校历管理、记忆读写、教育事实捕获、教学产物持久化、班级方案、材料库、提醒、技能加载与远程 HTTP MCP）。请先查真实现场数据再作答，绝不虚构学生成绩或事件。",
+      : "你已接入完整 EduPi 云端工具集（学生建档/更新档案/图谱记录读写、任务增改删、课表校历管理、记忆读写、教育事实捕获、教学产物持久化、班级方案、材料库、提醒、技能加载与远程 HTTP MCP）。请先查真实现场数据再作答，绝不虚构学生成绩或事件；当老师要求为新学生建档时，调用 `edupi_update_student_profile(action=\"create\")` 建档后再用 `edupi_student_records(action=\"record\")` 写入学习或互动记录。",
     "",
     "## 工作区实时上下文",
     `- 班级与人数：共 ${students.length} 名学生（${Array.from(classMap.entries()).map(([k, v]) => `${k} ${v}人`).join("、") || "暂无"}）`,
@@ -467,8 +467,142 @@ async function isMessageCancelled(
   return data?.status === "cancelled";
 }
 
+type ThinkingShape = "magnifier" | "cube" | "bricks" | "arm" | "gift";
+
+interface ThinkingStepEntry {
+  label: string;
+  shape: ThinkingShape;
+  status: "active" | "done";
+}
+
+function stripDsmlArtifacts(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/<[|｜]{1,2}DSML[|｜]{1,2}function_calls>[\s\S]*?<\/[|｜]{1,2}DSML[|｜]{1,2}function_calls>/gu, "")
+    .replace(/<\/?[|｜]{1,2}DSML[|｜]{1,2}[^>]*>/gu, "")
+    .replace(/<[|｜]{1,2}DSML[|｜]{1,2}[\s\S]*$/gu, "")
+    .trimEnd();
+}
+
+function stripThinkingEnvelope(raw: string, stripActions = false): string {
+  let out = stripDsmlArtifacts(raw);
+  out = out.replace(/^```edupi-thinking\s*\n[\s\S]*?(?:\n```(?:\s*\n|$)|$)/u, "");
+  out = out.replace(/^> \*\*(?:思考摘要|深度思考中…)\*\*\n(?:>.*\n?)*/u, "");
+  if (stripActions) {
+    out = out.replace(/```edupi-action[\s\S]*?```/gu, "");
+  }
+  return out.trim();
+}
+
+function describeToolThinkingStep(toolName: string, argsRaw: string): { label: string; shape: ThinkingShape } {
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = JSON.parse(argsRaw || "{}") as Record<string, unknown>;
+  } catch {
+    // ignore invalid JSON args
+  }
+  const str = (key: string) => (typeof parsed[key] === "string" ? parsed[key].trim().slice(0, 18) : "");
+  switch (toolName) {
+    case "read_skill":
+      return {
+        label: `加载教学技能${str("skill_id_or_name") ? ` · ${str("skill_id_or_name")}` : ""}`,
+        shape: "magnifier",
+      };
+    case "lookup_student":
+      return {
+        label: `查询学生档案${str("query") ? ` · ${str("query")}` : ""}`,
+        shape: "magnifier",
+      };
+    case "edupi_student_records": {
+      const act = str("action") || "list";
+      if (act === "record") {
+        const names = Array.isArray(parsed.student_names)
+          ? parsed.student_names.map((v) => String(v).trim()).filter(Boolean).slice(0, 2).join("、")
+          : "";
+        return { label: `写入学生档案记录${names ? ` · ${names}` : ""}`, shape: "bricks" };
+      }
+      if (act === "update") return { label: "修订学生图谱记录", shape: "bricks" };
+      if (act === "delete") return { label: "归档学生图谱记录", shape: "bricks" };
+      return {
+        label: `检索学生图谱记录${str("student_query") ? ` · ${str("student_query")}` : ""}`,
+        shape: "magnifier",
+      };
+    }
+    case "edupi_update_student_profile": {
+      const nm = str("student_name");
+      const act = str("action");
+      return {
+        label: `${act === "create" ? "新建学生档案" : "更新学生档案"}${nm ? ` · ${nm}` : ""}`,
+        shape: "bricks",
+      };
+    }
+    case "edupi_create_task":
+      return { label: `新建教学任务${str("title") ? ` · ${str("title")}` : ""}`, shape: "bricks" };
+    case "edupi_update_task":
+      return { label: "更新任务进度与状态", shape: "bricks" };
+    case "edupi_calendar": {
+      const isList = (str("action") || "list") === "list";
+      return { label: isList ? "读取周课表与校历" : "更新周课表与校历", shape: isList ? "magnifier" : "bricks" };
+    }
+    case "edupi_memory_write":
+      return { label: "写入长期教学记忆", shape: "bricks" };
+    case "edupi_memory_forget":
+      return { label: "整理过期教学记忆", shape: "bricks" };
+    case "edupi_facts":
+      return { label: str("action") === "capture" ? "记录教育事实候选" : "核对工作区教育事实", shape: "cube" };
+    case "edupi_preparation_artifact": {
+      const isWrite = str("action") === "create_or_revise";
+      return { label: isWrite ? "生成持久化教学产物" : "读取教学产物", shape: isWrite ? "arm" : "magnifier" };
+    }
+    case "edupi_classroom":
+      return { label: "读取班级成绩与方案", shape: "cube" };
+    case "edupi_materials":
+      return { label: "检索工作区材料库", shape: "magnifier" };
+    case "edupi_reminders": {
+      const isSchedule = str("action") === "schedule";
+      return { label: isSchedule ? "安排主动待办提醒" : "核对待办提醒列表", shape: isSchedule ? "arm" : "magnifier" };
+    }
+    case "wslh_class_brief":
+      return { label: "读取今日班情概况", shape: "magnifier" };
+    case "wslh_attendance_query":
+      return { label: "核对班级考勤明细", shape: "magnifier" };
+    case "wslh_behavior_summary":
+      return { label: "分析班级行为积分", shape: "cube" };
+    case "wslh_student_dossier":
+      return {
+        label: `查询万事留痕档案${str("student_name") ? ` · ${str("student_name")}` : ""}`,
+        shape: "magnifier",
+      };
+    case "wslh_homework_and_tasks":
+      return { label: "核对作业与通知进度", shape: "magnifier" };
+    case "wslh_risks_and_followups":
+      return { label: "排查班级风险与待跟进", shape: "cube" };
+    case "wslh_notes_and_recordings":
+      return { label: "检索随手留痕与录音库", shape: "magnifier" };
+    case "wslh_grades_overview":
+      return { label: "分析班级成绩数据", shape: "cube" };
+    case "wslh_seating_and_timetable":
+      return { label: "读取座位表与班级课表", shape: "magnifier" };
+    case "wslh_duty_and_pe":
+      return { label: "核对值日与体育考勤", shape: "cube" };
+    case "wslh_praises_and_shop":
+      return { label: "查询表扬记录与积分商城", shape: "magnifier" };
+    case "wslh_heartbeat_and_reminders":
+      return { label: "扫描班务主动提醒脉搏", shape: "cube" };
+    default:
+      if (toolName.startsWith("wslh_propose_")) {
+        return { label: "起草班务确认执行卡片", shape: "arm" };
+      }
+      if (toolName.startsWith("mcp__")) {
+        return { label: `调用远程服务 · ${toolName.slice(5).replace(/__/gu, "/")}`, shape: "arm" };
+      }
+      return { label: `执行工具 · ${toolName}`, shape: "arm" };
+  }
+}
+
 async function runCloudTurn(params: {
   adminDb: AdminDb;
+  userDb?: AdminDb;
   workspaceId: string;
   actorId: string;
   sessionId: string;
@@ -479,7 +613,7 @@ async function runCloudTurn(params: {
   attachments?: ChatAttachmentInput[];
   wslhToken?: string | null;
 }) {
-  const { adminDb, workspaceId, actorId, sessionId, messageId, linkedTaskId, cfg } = params;
+  const { adminDb, userDb, workspaceId, actorId, sessionId, messageId, linkedTaskId, cfg } = params;
   const wslhToken = params.wslhToken || null;
   const effectiveThinking = params.thinkingLevel || cfg.thinkingLevel || "off";
   const imageAttachments = (params.attachments || []).filter((a) => a.kind === "image" && a.data_url);
@@ -508,11 +642,12 @@ async function runCloudTurn(params: {
       .neq("status", "cancelled");
 
     if (status === "completed" || status === "error") {
+      const cleanPreview = stripThinkingEnvelope(content, true).slice(0, 120);
       await adminDb
         .from("chat_sessions")
         .update({
           status: "idle",
-          ...(content.trim() ? { last_message_preview: content.trim().slice(0, 120) } : {}),
+          ...(cleanPreview ? { last_message_preview: cleanPreview } : {}),
           updated_at: nowIso,
         })
         .eq("workspace_id", workspaceId)
@@ -564,7 +699,12 @@ async function runCloudTurn(params: {
     ];
     for (const row of Array.isArray(histRows) ? histRows : []) {
       if ((row.role === "user" || row.role === "assistant") && typeof row.content === "string" && row.content.trim()) {
-        llmMessages.push({ role: row.role, content: row.content.trim() });
+        const cleanedHist = row.role === "assistant"
+          ? stripThinkingEnvelope(row.content, false)
+          : row.content.trim();
+        if (cleanedHist) {
+          llmMessages.push({ role: row.role, content: cleanedHist });
+        }
       }
     }
 
@@ -593,8 +733,80 @@ async function runCloudTurn(params: {
     }
 
     const endpoint = `${cfg.baseUrl}/chat/completions`;
-    let accumulated = "";
+    const turnStartedAt = Date.now();
+    let thinkingFinishedAt: number | null = null;
+    const thinkingSteps: ThinkingStepEntry[] = [];
+    const reasoningParts: string[] = [];
+    let finalAnswer = "";
     let reasoningParamEnabled = effectiveThinking !== "off";
+
+    const pushThinkingStep = (label: string, shape: ThinkingShape) => {
+      const cleanLabel = label.trim().slice(0, 64);
+      if (!cleanLabel) return;
+      if (shape !== "gift") {
+        thinkingFinishedAt = null;
+      }
+      for (const s of thinkingSteps) {
+        s.status = "done";
+      }
+      const prev = thinkingSteps[thinkingSteps.length - 1];
+      if (prev && prev.label === cleanLabel) {
+        prev.status = "active";
+        prev.shape = shape;
+        return;
+      }
+      thinkingSteps.push({ label: cleanLabel, shape, status: "active" });
+      if (thinkingSteps.length > 10) {
+        thinkingSteps.splice(0, thinkingSteps.length - 10);
+      }
+    };
+
+    const composeMessageContent = (opts: {
+      state: "thinking" | "complete";
+      answerText: string;
+      liveReasoning?: string;
+    }) => {
+      const cleanedAnswer = stripDsmlArtifacts(opts.answerText).trim();
+      const mergedReasoning = [...reasoningParts, opts.liveReasoning || ""]
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join("\n\n")
+        .slice(0, 2600);
+
+      const stepsOut: ThinkingStepEntry[] = thinkingSteps.map((s) => ({
+        label: s.label,
+        shape: s.shape,
+        status: opts.state === "complete" ? "done" : s.status,
+      }));
+      if (opts.state === "complete" && (stepsOut.length > 0 || mergedReasoning.length > 0)) {
+        if (thinkingFinishedAt === null) {
+          thinkingFinishedAt = Date.now();
+        }
+        if (stepsOut.length === 0) {
+          stepsOut.push({ label: "深度推理与核对结论", shape: "cube", status: "done" });
+        }
+        const lastStep = stepsOut[stepsOut.length - 1];
+        if (!lastStep || lastStep.shape !== "gift") {
+          stepsOut.push({ label: "整理最终回复", shape: "gift", status: "done" });
+        }
+      }
+
+      if (stepsOut.length === 0 && !mergedReasoning) {
+        return cleanedAnswer;
+      }
+
+      const endMs = opts.state === "complete" && thinkingFinishedAt !== null ? thinkingFinishedAt : Date.now();
+      const payload: Record<string, unknown> = {
+        state: opts.state,
+        elapsedMs: Math.max(100, endMs - turnStartedAt),
+        steps: stepsOut,
+      };
+      if (mergedReasoning) {
+        payload.reasoning = mergedReasoning;
+      }
+      const header = `\`\`\`edupi-thinking\n${JSON.stringify(payload)}\n\`\`\``;
+      return cleanedAnswer ? `${header}\n\n${cleanedAnswer}` : header;
+    };
 
     const buildThinkingBodyExtras = (): Record<string, unknown> => {
       if (!reasoningParamEnabled || effectiveThinking === "off") return {};
@@ -670,17 +882,10 @@ async function runCloudTurn(params: {
       let buffer = "";
       let roundContent = "";
       let roundReasoning = "";
+      let reasoningStepMarked = false;
+      let answerStepMarked = false;
       let lastFlushAt = Date.now();
       const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
-
-      const composeLiveOutput = () => {
-        if (!roundReasoning.trim()) return accumulated;
-        const compactThought = roundReasoning.trim().slice(0, 1800).replace(/\n/g, "\n> ");
-        if (!accumulated.trim()) {
-          return `> **深度思考中…**\n> ${compactThought}`;
-        }
-        return `> **思考摘要**\n> ${compactThought}\n\n${accumulated}`;
-      };
 
       while (true) {
         const { done, value } = await reader.read();
@@ -712,25 +917,51 @@ async function runCloudTurn(params: {
             if (!delta) continue;
             if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
               roundReasoning += delta.reasoning_content;
+              if (!reasoningStepMarked) {
+                reasoningStepMarked = true;
+                if (thinkingSteps.length === 0) {
+                  pushThinkingStep("理解问题与读取上下文", "magnifier");
+                }
+                pushThinkingStep(round === 0 ? "梳理思路与核对依据" : "综合工具结果进行推演", "cube");
+              }
               if (Date.now() - lastFlushAt >= 320) {
                 lastFlushAt = Date.now();
                 if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
                   await reader.cancel().catch(() => {});
                   return;
                 }
-                await flush("streaming", composeLiveOutput());
+                await flush(
+                  "streaming",
+                  composeMessageContent({
+                    state: "thinking",
+                    answerText: toolCallsByIndex.size === 0 ? roundContent : "",
+                    liveReasoning: roundReasoning,
+                  }),
+                );
               }
             }
             if (typeof delta.content === "string" && delta.content.length > 0) {
               roundContent += delta.content;
-              accumulated += delta.content;
-              if (Date.now() - lastFlushAt >= 240) {
-                lastFlushAt = Date.now();
-                if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
-                  await reader.cancel().catch(() => {});
-                  return;
+              if (toolCallsByIndex.size === 0) {
+                if (!answerStepMarked && (thinkingSteps.length > 0 || roundReasoning.length > 0)) {
+                  answerStepMarked = true;
+                  pushThinkingStep("整理最终回复", "gift");
                 }
-                await flush("streaming", composeLiveOutput());
+                if (Date.now() - lastFlushAt >= 240) {
+                  lastFlushAt = Date.now();
+                  if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
+                    await reader.cancel().catch(() => {});
+                    return;
+                  }
+                  await flush(
+                    "streaming",
+                    composeMessageContent({
+                      state: thinkingSteps.length > 0 || roundReasoning.length > 0 ? "complete" : "thinking",
+                      answerText: roundContent,
+                      liveReasoning: roundReasoning,
+                    }),
+                  );
+                }
               }
             }
             if (Array.isArray(delta.tool_calls)) {
@@ -753,12 +984,20 @@ async function runCloudTurn(params: {
         }
       }
 
+      if (roundReasoning.trim()) {
+        reasoningParts.push(roundReasoning.trim());
+      }
+
       const requestedTools = Array.from(toolCallsByIndex.values()).filter((t) => t.name);
       if (requestedTools.length === 0) {
-        if (roundReasoning.trim() && accumulated.trim()) {
-          accumulated = composeLiveOutput();
-        }
+        finalAnswer = stripDsmlArtifacts(roundContent).trim();
         break;
+      }
+
+      // Route intermediate pre-tool narration into collapsible reasoning instead of polluting the final answer
+      const intermediateNote = stripDsmlArtifacts(roundContent).trim();
+      if (intermediateNote) {
+        reasoningParts.push(intermediateNote);
       }
 
       llmMessages.push({
@@ -772,9 +1011,16 @@ async function runCloudTurn(params: {
       });
 
       for (const tool of requestedTools) {
-        await flush("streaming", accumulated, { toolName: tool.name, toolStatus: "running" });
+        const stepInfo = describeToolThinkingStep(tool.name, tool.arguments);
+        pushThinkingStep(stepInfo.label, stepInfo.shape);
+        await flush(
+          "streaming",
+          composeMessageContent({ state: "thinking", answerText: "" }),
+          { toolName: tool.name, toolStatus: "running" },
+        );
         const resultStr = await executeHarnessTool({
           adminDb,
+          userDb,
           workspaceId,
           actorId,
           sessionId,
@@ -791,11 +1037,21 @@ async function runCloudTurn(params: {
           content: resultStr,
         });
       }
-      await flush("streaming", accumulated, { toolName: null, toolStatus: null });
+      await flush(
+        "streaming",
+        composeMessageContent({ state: "thinking", answerText: "" }),
+        { toolName: null, toolStatus: null },
+      );
     }
 
     if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
-    await flush("completed", accumulated.trim() || "已完成处理，暂无额外补充内容。");
+    await flush(
+      "completed",
+      composeMessageContent({
+        state: "complete",
+        answerText: finalAnswer || "已完成处理，暂无额外补充内容。",
+      }),
+    );
   } catch (err) {
     const msg = err instanceof Error ? err.message : "云端 AI 生成失败，请稍后重试。";
     await flush("error", "", { errorMessage: msg.slice(0, 900) });
@@ -1446,6 +1702,7 @@ async function handlePost(request: Request): Promise<Response> {
       scheduleBackground(
         runCloudTurn({
           adminDb: context.adminDb,
+          userDb: context.db,
           workspaceId: context.workspaceId,
           actorId: context.user.id,
           sessionId: targetSessionId,
@@ -1781,6 +2038,7 @@ async function handlePost(request: Request): Promise<Response> {
     scheduleBackground(
       runCloudTurn({
         adminDb: context.adminDb,
+        userDb: context.db,
         workspaceId: context.workspaceId,
         actorId: context.user.id,
         sessionId: msg.session_id,
@@ -2312,6 +2570,50 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(503, "schedule_unavailable", "删除日程失败");
     }
     return json({ ...(data as Record<string, unknown>), external_send: false });
+  }
+
+  if (action === "create_student_profile") {
+    const name = text(body.name, 120);
+    if (!name) throw new ApiError(400, "invalid_request", "学生姓名不能为空");
+    const className = typeof body.class_name === "string" && body.class_name.trim()
+      ? body.class_name.trim().slice(0, 120)
+      : null;
+    const traits = Array.isArray(body.traits)
+      ? body.traits.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+    const parentNotes = Array.isArray(body.parent_notes) ? body.parent_notes : [];
+    const studentId = `student-mobile-${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    const { data, error } = await context.adminDb
+      .from("student_profiles")
+      .insert({
+        workspace_id: context.workspaceId,
+        student_id: studentId,
+        name,
+        class_name: className,
+        profile: {
+          traits,
+          parent_notes: parentNotes,
+          error_patterns: [],
+          trajectory: [],
+        },
+        revision: 1,
+        profile_revision: 1,
+        created_at: nowIso,
+        updated_at: nowIso,
+      })
+      .select("student_id,name,class_name,profile,revision,profile_revision,created_at,updated_at")
+      .maybeSingle();
+    if (error || !data) throw new ApiError(503, "student_unavailable", "新建学生档案失败");
+    try {
+      await context.adminDb.rpc("refresh_workspace_snapshot", {
+        target_workspace: context.workspaceId,
+        snapshot_reason: "students_mobile_create",
+      });
+    } catch {
+      // best effort
+    }
+    return json({ ok: true, student: data, external_send: false });
   }
 
   if (action === "update_student_profile") {

@@ -56,7 +56,7 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "read_skill", label: "加载教学技能 (Skill)", scope: "cloud" },
   { name: "lookup_student", label: "查询学生完整档案", scope: "cloud" },
   { name: "edupi_student_records", label: "读写学生学习与互动记录", scope: "cloud" },
-  { name: "edupi_update_student_profile", label: "修订学生标签与家校备注", scope: "cloud" },
+  { name: "edupi_update_student_profile", label: "新建/修订学生档案与家校备注", scope: "cloud" },
   { name: "edupi_create_task", label: "新建教学任务", scope: "cloud" },
   { name: "edupi_update_task", label: "流转/编辑/删除任务", scope: "cloud" },
   { name: "edupi_calendar", label: "管理周课表与校历", scope: "cloud" },
@@ -209,11 +209,11 @@ export function buildCloudToolsForTurn(params: {
       type: "function",
       function: {
         name: "edupi_student_records",
-        description: "读取、批量记录或修订学生学习表现与同伴互动事件（支持按学生查列表、新增学习/互动观察、按 event_id 修订）。",
+        description: "读取、记录、修订或删除学生学习表现与同伴互动事件（支持按学生查列表、新增学习/互动观察、按 event_id 修订或删除）。若学生尚未建档，请先调用 edupi_update_student_profile(action=\"create\") 建档后再记录。",
         parameters: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["list", "record", "update"] },
+            action: { type: "string", enum: ["list", "record", "update", "delete"] },
             student_query: { type: "string", description: "list 时可选按学生姓名筛选" },
             kind: { type: "string", enum: ["learning", "interaction"], description: "record 时指定学习或互动" },
             student_names: {
@@ -224,8 +224,8 @@ export function buildCloudToolsForTurn(params: {
             summary: { type: "string", description: "record/update 时的客观观察摘要" },
             topic: { type: "string", description: "可选知识点或互动主题" },
             observed_on: { type: "string", description: "可选 YYYY-MM-DD 日期" },
-            event_id: { type: "string", description: "update 时必填事件 ID" },
-            expected_revision: { type: "integer", description: "update 时必填版本号" },
+            event_id: { type: "string", description: "update/delete 时必填事件 ID" },
+            expected_revision: { type: "integer", description: "update/delete 时可选版本号（留空将自动读取当前版本）" },
           },
           required: ["action"],
         },
@@ -235,13 +235,20 @@ export function buildCloudToolsForTurn(params: {
       type: "function",
       function: {
         name: "edupi_update_student_profile",
-        description: "更新学生的特征标签或追加一条家校沟通备注（自动保留原有成长轨迹）。",
+        description: "新建学生档案（建档）或更新已有学生的班级、特征标签与家校沟通备注（自动保留原有成长轨迹与历史备注）。当学生尚未在工作区建档且教师要求建档/记录档案时，直接调用本工具即可创建。",
         parameters: {
           type: "object",
           properties: {
-            student_name: { type: "string" },
+            action: {
+              type: "string",
+              enum: ["upsert", "create", "update"],
+              description: "默认 upsert（不存在则自动建档，存在则更新）；显式 create 用于新建学生档案，update 仅更新已有档案。",
+            },
+            student_name: { type: "string", description: "学生全名" },
+            class_name: { type: "string", description: "可选班级名称，如 703班" },
             traits: { type: "array", items: { type: "string" }, description: "可选完整替换特征标签数组" },
-            append_parent_note: { type: "string", description: "可选追加一条今日家校沟通备注" },
+            append_traits: { type: "array", items: { type: "string" }, description: "可选在保留原标签基础上追加的新特征标签" },
+            append_parent_note: { type: "string", description: "可选追加一条今日家校沟通或观察备注" },
           },
           required: ["student_name"],
         },
@@ -452,6 +459,7 @@ export function buildCloudToolsForTurn(params: {
 
 export async function executeHarnessTool(params: {
   adminDb: AdminDb;
+  userDb?: AdminDb;
   workspaceId: string;
   actorId: string;
   sessionId: string;
@@ -462,7 +470,7 @@ export async function executeHarnessTool(params: {
   name: string;
   argsRaw: string;
 }): Promise<string> {
-  const { adminDb, workspaceId, actorId, sessionId, linkedTaskId, enabledSkills, mcpBindings, name } = params;
+  const { adminDb, userDb, workspaceId, actorId, sessionId, linkedTaskId, enabledSkills, mcpBindings, name } = params;
 
   // 0. Ephemeral 万事留痕 (Headteacher-helper) Homeroom Tools
   if (name.startsWith("wslh_")) {
@@ -587,15 +595,29 @@ export async function executeHarnessTool(params: {
       const studentIds: string[] = [];
       let resolvedClass: string | null = null;
       for (const nm of rawNames) {
-        const { data: matches } = await adminDb
+        // Exact name match first so shorter names do not collide with longer namesakes
+        let { data: matches } = await adminDb
           .from("student_profiles")
           .select("student_id,name,class_name")
           .eq("workspace_id", workspaceId)
           .is("deleted_at", null)
-          .ilike("name", `%${nm}%`)
+          .eq("name", nm)
           .limit(3);
         if (!matches || matches.length === 0) {
-          return JSON.stringify({ ok: false, error: `未找到学生「${nm}」` });
+          const fuzzy = await adminDb
+            .from("student_profiles")
+            .select("student_id,name,class_name")
+            .eq("workspace_id", workspaceId)
+            .is("deleted_at", null)
+            .ilike("name", `%${nm}%`)
+            .limit(3);
+          matches = fuzzy.data;
+        }
+        if (!matches || matches.length === 0) {
+          return JSON.stringify({
+            ok: false,
+            error: `未找到学生「${nm}」，可先调用 edupi_update_student_profile(action="create", student_name="${nm}", class_name="...") 为该生建档后再写入观察记录`,
+          });
         }
         if (matches.length > 1) {
           return JSON.stringify({
@@ -606,67 +628,167 @@ export async function executeHarnessTool(params: {
         studentIds.push(matches[0].student_id);
         if (!resolvedClass && matches[0].class_name) resolvedClass = matches[0].class_name;
       }
+      const eventDb = userDb || adminDb;
+      const eventId = `evt-ai-${crypto.randomUUID().slice(0, 12)}`;
       const reqId = `cloud-rec-${crypto.randomUUID().slice(0, 12)}`;
-      const { data, error } = await adminDb.rpc("create_student_event", {
+      const { data, error } = await eventDb.rpc("create_student_event", {
         target_workspace: workspaceId,
-        actor_id: actorId,
-        event_request: {
-          action: "create_event",
-          request_id: reqId,
-          student_ids: studentIds,
-          kind,
-          summary,
-          ...(topic ? { topic } : {}),
-          ...(observedOn ? { observed_on: observedOn } : {}),
-          ...(resolvedClass ? { class_name: resolvedClass } : {}),
-        },
+        p_event_id: eventId,
+        p_kind: kind,
+        p_student_ids: studentIds,
+        p_summary: summary,
+        p_topic: topic,
+        p_observed_on: observedOn,
+        p_class_name: resolvedClass,
+        p_source: { channel: "cloud_ai", session_id: sessionId },
+        p_request_id: reqId,
       });
       if (error) return JSON.stringify({ ok: false, error: error.message });
       return JSON.stringify({ ok: true, recorded: data });
     }
 
-    if (action === "update") {
+    if (action === "update" || action === "delete") {
       const eventId = String(args.event_id || "").trim();
-      const rev = typeof args.expected_revision === "number" ? args.expected_revision : null;
-      if (!eventId || rev === null) return JSON.stringify({ ok: false, error: "缺少 event_id 或 expected_revision" });
-      const { data, error } = await adminDb.rpc("mutate_student_event", {
+      if (!eventId) return JSON.stringify({ ok: false, error: "缺少 event_id" });
+      const { data: currentEvent } = await adminDb
+        .from("student_events")
+        .select("event_id,revision,summary,topic,observed_on")
+        .eq("workspace_id", workspaceId)
+        .eq("event_id", eventId)
+        .is("deleted_at", null)
+        .maybeSingle();
+      if (!currentEvent) {
+        return JSON.stringify({ ok: false, error: `未找到对应记录（event_id=${eventId}）` });
+      }
+      const rev = typeof args.expected_revision === "number" ? args.expected_revision : Number(currentEvent.revision ?? 0);
+      const nextSummary = typeof args.summary === "string" && args.summary.trim()
+        ? args.summary.trim()
+        : currentEvent.summary;
+      const nextTopic = typeof args.topic === "string"
+        ? (args.topic.trim() || null)
+        : (currentEvent.topic ?? null);
+      const nextObservedOn = typeof args.observed_on === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(args.observed_on.trim())
+        ? args.observed_on.trim()
+        : (currentEvent.observed_on ?? null);
+      const eventDb = userDb || adminDb;
+      const { data, error } = await eventDb.rpc("mutate_student_event", {
         target_workspace: workspaceId,
-        actor_id: actorId,
-        event_request: {
-          action: "update_event",
-          request_id: `cloud-upd-${crypto.randomUUID().slice(0, 10)}`,
-          event_id: eventId,
-          expected_revision: rev,
-          ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
-          ...(typeof args.topic === "string" ? { topic: args.topic } : {}),
-          ...(typeof args.observed_on === "string" ? { observed_on: args.observed_on } : {}),
-        },
+        p_event_id: eventId,
+        p_expected_revision: rev,
+        p_action: action === "delete" ? "delete_event" : "update_event",
+        p_summary: action === "delete" ? null : nextSummary,
+        p_topic: action === "delete" ? null : nextTopic,
+        p_observed_on: action === "delete" ? null : nextObservedOn,
+        p_request_id: `cloud-mut-${crypto.randomUUID().slice(0, 10)}`,
       });
       if (error) return JSON.stringify({ ok: false, error: error.message });
-      return JSON.stringify({ ok: true, updated: data });
+      return JSON.stringify({ ok: true, [action === "delete" ? "deleted" : "updated"]: data });
     }
   }
 
-  // 5. Update Student Profile (traits / parent notes)
+  // 5. Create or Update Student Profile (建档 / 班级 / 特征标签 / 家校备注)
   if (name === "edupi_update_student_profile") {
+    const mode = args.action === "create" || args.action === "update" ? args.action : "upsert";
     const nm = String(args.student_name || "").trim();
+    const className = typeof args.class_name === "string" && args.class_name.trim()
+      ? args.class_name.trim().slice(0, 120)
+      : null;
     if (!nm) return JSON.stringify({ ok: false, error: "缺少学生姓名" });
-    const { data: matches } = await adminDb
+
+    let { data: matches } = await adminDb
       .from("student_profiles")
       .select("student_id,name,class_name,profile,revision")
       .eq("workspace_id", workspaceId)
       .is("deleted_at", null)
-      .ilike("name", `%${nm}%`)
-      .limit(2);
-    if (!matches || matches.length !== 1) {
-      return JSON.stringify({ ok: false, error: `未能唯一匹配学生「${nm}」` });
+      .eq("name", nm)
+      .limit(5);
+    if (Array.isArray(matches) && matches.length > 1 && className) {
+      const byClass = matches.filter((m: { class_name?: string | null }) => m.class_name === className);
+      if (byClass.length > 0) matches = byClass;
     }
-    const target = matches[0];
-    const existingNotes = Array.isArray(target.profile?.parent_notes) ? target.profile.parent_notes : [];
+    if ((!matches || matches.length === 0) && mode === "update") {
+      const fuzzy = await adminDb
+        .from("student_profiles")
+        .select("student_id,name,class_name,profile,revision")
+        .eq("workspace_id", workspaceId)
+        .is("deleted_at", null)
+        .ilike("name", `%${nm}%`)
+        .limit(3);
+      matches = fuzzy.data;
+    }
+
+    const todayIso = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
     const appendNote = typeof args.append_parent_note === "string" && args.append_parent_note.trim()
       ? args.append_parent_note.trim()
       : null;
-    const todayIso = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    const replaceTraits = Array.isArray(args.traits)
+      ? args.traits.map((t) => String(t).trim()).filter(Boolean)
+      : null;
+    const appendTraits = Array.isArray(args.append_traits)
+      ? args.append_traits.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+
+    // Create a brand-new student profile when missing and action !== "update"
+    if (!matches || matches.length === 0) {
+      if (mode === "update") {
+        return JSON.stringify({
+          ok: false,
+          error: `未找到学生「${nm}」，如需新建档案请传入 action="create" 或 action="upsert"`,
+        });
+      }
+      const newStudentId = `student-ai-${crypto.randomUUID().slice(0, 12)}`;
+      const nowIso = new Date().toISOString();
+      const initialTraits = Array.from(new Set([...(replaceTraits || []), ...appendTraits]));
+      const initialNotes = appendNote ? [{ date: todayIso, note: appendNote }] : [];
+      const { data: created, error } = await adminDb
+        .from("student_profiles")
+        .insert({
+          workspace_id: workspaceId,
+          student_id: newStudentId,
+          name: nm,
+          class_name: className,
+          profile: {
+            traits: initialTraits,
+            parent_notes: initialNotes,
+            error_patterns: [],
+            trajectory: [],
+          },
+          revision: 1,
+          profile_revision: 1,
+          created_at: nowIso,
+          updated_at: nowIso,
+        })
+        .select("student_id,name,class_name,profile,revision,profile_revision")
+        .maybeSingle();
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      try {
+        await adminDb.rpc("refresh_workspace_snapshot", {
+          target_workspace: workspaceId,
+          snapshot_reason: "students_ai_create",
+        });
+      } catch {
+        // best effort snapshot refresh
+      }
+      return JSON.stringify({ ok: true, created: true, student: nm, result: created });
+    }
+
+    if (matches.length > 1) {
+      return JSON.stringify({
+        ok: false,
+        error: `「${nm}」匹配到多名学生(${matches.map((m: { name: string; class_name?: string | null }) => `${m.name}${m.class_name ? `(${m.class_name})` : ""}`).join("、")})，请补充 class_name 指明班级`,
+      });
+    }
+
+    const target = matches[0];
+    const existingTraits = Array.isArray(target.profile?.traits)
+      ? target.profile.traits.filter((t: unknown): t is string => typeof t === "string")
+      : [];
+    const nextTraits = replaceTraits !== null
+      ? Array.from(new Set([...replaceTraits, ...appendTraits]))
+      : appendTraits.length > 0
+        ? Array.from(new Set([...existingTraits, ...appendTraits]))
+        : null;
+    const existingNotes = Array.isArray(target.profile?.parent_notes) ? target.profile.parent_notes : [];
     const nextNotes = appendNote ? [...existingNotes, { date: todayIso, note: appendNote }] : null;
 
     const { data, error } = await adminDb.rpc("update_student_profile_fields", {
@@ -674,11 +796,13 @@ export async function executeHarnessTool(params: {
       actor_id: actorId,
       p_student_id: target.student_id,
       p_expected_revision: target.revision,
-      p_traits: Array.isArray(args.traits) ? args.traits : null,
+      p_name: null,
+      p_class_name: className,
+      p_traits: nextTraits,
       p_parent_notes: nextNotes,
     });
     if (error) return JSON.stringify({ ok: false, error: error.message });
-    return JSON.stringify({ ok: true, student: target.name, result: data });
+    return JSON.stringify({ ok: true, created: false, student: target.name, result: data });
   }
 
   // 6. Create Task
@@ -715,6 +839,7 @@ export async function executeHarnessTool(params: {
         target_workspace: workspaceId,
         actor_id: actorId,
         p_task_id: taskId,
+        p_expected_revision: null,
       });
       if (error) return JSON.stringify({ ok: false, error: error.message });
       return JSON.stringify({ ok: true, deleted: data });
@@ -937,7 +1062,7 @@ export async function executeHarnessTool(params: {
   if (name === "edupi_classroom") {
     let q = adminDb
       .from("classroom_objects")
-      .select("object_id,domain,title,class_name,revision,result,updated_at")
+      .select("object_id,domain,revision,input,result,updated_at")
       .eq("workspace_id", workspaceId)
       .is("deleted_at", null)
       .order("updated_at", { ascending: false })
@@ -945,7 +1070,8 @@ export async function executeHarnessTool(params: {
     if (typeof args.domain === "string" && ["grades", "seating", "duty"].includes(args.domain)) {
       q = q.eq("domain", args.domain);
     }
-    const { data } = await q;
+    const { data, error } = await q;
+    if (error) return JSON.stringify({ ok: false, error: error.message });
     return JSON.stringify({ ok: true, classroom_objects: data || [] });
   }
 

@@ -71,13 +71,20 @@ import {
   SectionHeader,
   Sheet,
   SymbolIcon,
+  ThinkingMorphCard,
   VoiceGlowBar,
+  extractThinkingFromMarkdown,
+  getThinkingDisplayModeSync,
+  loadThinkingDisplayMode,
+  saveThinkingDisplayMode,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSelectionHaptic,
   triggerSuccessHaptic,
   useKeyboardOverlap,
   useToast,
+  type ParsedThinkingBlock,
+  type ThinkingDisplayMode,
 } from '@/ui';
 import { getDraftSync, loadDraft, saveDraft } from '@/utils/chatDrafts';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
@@ -98,7 +105,7 @@ const TOOL_LABELS: Record<string, string> = {
   read_skill: '加载教学 Skill',
   lookup_student: '查询学生档案',
   edupi_student_records: '读写学生图谱记录',
-  edupi_update_student_profile: '更新学生档案',
+  edupi_update_student_profile: '新建/更新学生档案',
   edupi_create_task: '新建教学任务',
   edupi_update_task: '更新任务状态',
   edupi_calendar: '管理课表与校历',
@@ -244,6 +251,35 @@ export default function ChatModalScreen() {
   const [compacting, setCompacting] = useState(false);
   const [forkingMsgId, setForkingMsgId] = useState<string | null>(null);
   const [voiceProcessing, setVoiceProcessing] = useState(false);
+  const [thinkingDisplayMode, setThinkingDisplayMode] = useState<ThinkingDisplayMode>(() =>
+    getThinkingDisplayModeSync(),
+  );
+  const [replayNonces, setReplayNonces] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    let active = true;
+    void loadThinkingDisplayMode().then((saved) => {
+      if (active) setThinkingDisplayMode(saved);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleToggleThinkingDisplay = useCallback(() => {
+    triggerSelectionHaptic();
+    setThinkingDisplayMode((prev) => {
+      const next: ThinkingDisplayMode = prev === 'show' ? 'hide' : 'show';
+      saveThinkingDisplayMode(next);
+      showToast(
+        next === 'show'
+          ? '已开启思考过程粒子动画（完成后自动折叠）'
+          : '已默认隐藏思考过程（随时可点按展开）',
+        'info',
+      );
+      return next;
+    });
+  }, [showToast]);
 
   const voiceRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const voiceRecorderState = useAudioRecorderState(voiceRecorder, 250);
@@ -1150,6 +1186,28 @@ export default function ChatModalScreen() {
 
               const isPending = msg.status === 'queued' || msg.status === 'streaming';
               const toolLabel = formatToolLabel(msg.tool_name);
+              const parsedThinking = extractThinkingFromMarkdown(msg.content || '');
+              const parsedActions = extractWslhActionsFromMarkdown(parsedThinking.cleanMarkdown);
+              const cleanAnswerMarkdown = parsedActions.cleanMarkdown;
+              const actions = parsedActions.actions;
+
+              // Synthesize a live particle morph stage while streaming before the first token arrives
+              const effectiveThinking: ParsedThinkingBlock | null =
+                parsedThinking.thinking ??
+                (msg.status === 'streaming' && !cleanAnswerMarkdown
+                  ? {
+                      state: 'thinking',
+                      elapsedMs: 0,
+                      steps: [
+                        {
+                          label: toolLabel ? `正在${toolLabel}` : '理解问题与读取工作区上下文',
+                          shape: toolLabel ? 'bricks' : 'magnifier',
+                          status: 'active',
+                        },
+                      ],
+                      reasoning: '',
+                    }
+                  : null);
 
               return (
                 <View
@@ -1176,7 +1234,7 @@ export default function ChatModalScreen() {
                           ? 'EduPi · 云端空间'
                           : 'EduPi AI'}
                     </Text>
-                    {toolLabel ? <Pill label={toolLabel} tone="accent" /> : null}
+                    {toolLabel && !effectiveThinking ? <Pill label={toolLabel} tone="accent" /> : null}
                     <View style={{ flex: 1 }} />
                     {isPending ? (
                       <Pressable
@@ -1187,8 +1245,27 @@ export default function ChatModalScreen() {
                           停止
                         </Text>
                       </Pressable>
-                    ) : msg.content ? (
+                    ) : cleanAnswerMarkdown || msg.content ? (
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                        {effectiveThinking ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="重播思考动画"
+                            hitSlop={8}
+                            onPress={() => {
+                              triggerLightHaptic();
+                              setReplayNonces((prev) => ({
+                                ...prev,
+                                [msg.message_id]: (prev[msg.message_id] ?? 0) + 1,
+                              }));
+                            }}>
+                            <SymbolIcon
+                              name="arrow.counterclockwise"
+                              size={13}
+                              color={colors.textDim}
+                            />
+                          </Pressable>
+                        ) : null}
                         {activeSessionId ? (
                           <Pressable
                             accessibilityRole="button"
@@ -1210,11 +1287,10 @@ export default function ChatModalScreen() {
                           accessibilityLabel="复制回复正文"
                           hitSlop={8}
                           onPress={() => {
-                            const { cleanMarkdown } = extractWslhActionsFromMarkdown(msg.content);
-                            void copyTextToClipboard(cleanMarkdown || msg.content).then((ok) => {
+                            void copyTextToClipboard(cleanAnswerMarkdown || msg.content).then((ok) => {
                               if (ok) {
                                 triggerSuccessHaptic();
-                                showToast('已复制正文，可直接粘贴至微信', 'success');
+                                showToast('已复制纯净正文，可直接粘贴至微信', 'success');
                               }
                             });
                           }}>
@@ -1226,8 +1302,7 @@ export default function ChatModalScreen() {
                           hitSlop={8}
                           onPress={() => {
                             triggerLightHaptic();
-                            const { cleanMarkdown } = extractWslhActionsFromMarkdown(msg.content);
-                            void Share.share({ message: cleanMarkdown || msg.content });
+                            void Share.share({ message: cleanAnswerMarkdown || msg.content });
                           }}>
                           <SymbolIcon name="square.and.arrow.up" size={14} color={colors.textDim} />
                         </Pressable>
@@ -1235,17 +1310,21 @@ export default function ChatModalScreen() {
                     ) : null}
                   </View>
 
-                  {msg.content
-                    ? (() => {
-                        const { cleanMarkdown, actions } = extractWslhActionsFromMarkdown(msg.content);
-                        return (
-                          <View style={{ gap: spacing.xs }}>
-                            {cleanMarkdown ? <MarkdownText content={cleanMarkdown} /> : null}
-                            {actions.length > 0 ? <WslhActionBatchGroup actions={actions} /> : null}
-                          </View>
-                        );
-                      })()
-                    : null}
+                  {effectiveThinking ? (
+                    <ThinkingMorphCard
+                      thinking={effectiveThinking}
+                      isStreaming={isPending}
+                      displayMode={thinkingDisplayMode}
+                      replayNonce={replayNonces[msg.message_id] ?? 0}
+                    />
+                  ) : null}
+
+                  {cleanAnswerMarkdown || actions.length > 0 ? (
+                    <View style={{ gap: spacing.xs }}>
+                      {cleanAnswerMarkdown ? <MarkdownText content={cleanAnswerMarkdown} /> : null}
+                      {actions.length > 0 ? <WslhActionBatchGroup actions={actions} /> : null}
+                    </View>
+                  ) : null}
 
                   {msg.status === 'queued' ? (
                     <View style={styles.inlineStatus}>
@@ -1270,13 +1349,6 @@ export default function ChatModalScreen() {
                           </Text>
                         </Pressable>
                       ) : null}
-                    </View>
-                  ) : msg.status === 'streaming' && !msg.content ? (
-                    <View style={styles.inlineStatus}>
-                      <DotMatrixLoader size={24} grid={5} />
-                      <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
-                        {toolLabel ? `正在${toolLabel}…` : '正在思考并读取工作区上下文…'}
-                      </Text>
                     </View>
                   ) : msg.status === 'cancelled' ? (
                     <Text style={[typography.footnote, { color: colors.textDim }]}>
@@ -1483,6 +1555,36 @@ export default function ChatModalScreen() {
               }
               weight="semibold"
             />
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="切换思考过程显示或隐藏"
+            onPress={handleToggleThinkingDisplay}
+            style={[
+              styles.metaChip,
+              {
+                backgroundColor:
+                  thinkingDisplayMode === 'hide' ? colors.surfaceSoft : colors.surface,
+                borderColor:
+                  thinkingDisplayMode === 'hide' ? colors.border : colors.borderStrong,
+              },
+            ]}>
+            <SymbolIcon
+              name={thinkingDisplayMode === 'show' ? 'eye' : 'eye.slash'}
+              size={11}
+              color={thinkingDisplayMode === 'show' ? colors.text : colors.textDim}
+            />
+            <Text
+              style={[
+                typography.caption1,
+                {
+                  color: thinkingDisplayMode === 'show' ? colors.text : colors.textDim,
+                  fontWeight: '500',
+                },
+              ]}>
+              {thinkingDisplayMode === 'show' ? '显示思考' : '隐藏思考'}
+            </Text>
           </Pressable>
 
           <Pressable

@@ -22,6 +22,7 @@ export * from './Sheet';
 export * from './Skeleton';
 export * from './SymbolIcon';
 export * from './TactilePushButton';
+export * from './ThinkingMorphCard';
 export * from './Toast';
 export * from './TransferGlowCard';
 export * from './useKeyboardOverlap';
