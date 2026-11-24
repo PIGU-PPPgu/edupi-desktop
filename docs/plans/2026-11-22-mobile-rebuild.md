@@ -266,3 +266,38 @@
   2. **Headteacher-helper 后续增强项（不阻塞 Build 9 主流程）**：
      - P0-2：`POST /api/mobile/webview-ticket` + `GET /api/mobile/webview-entry`（当前线上返回 `404`，上线后 20+ 二级重交互页面在内置 WebView 自动免密直达）。
      - M16 推送路由：`Headteacher-helper/cloud/apiCore/mobilePushApns.js` 将硬编码 `APNS_TOPIC` 改为按设备 `bundleId` 动态路由 `com.abcwyc.edupi`（EduPi 客户端令牌注册/注销已就位）。
+
+### M17：`1.0.0 (10)` 全套原生班务扩展 + L4 主动副驾 + C 位「班务」重构 + LeiBox/Astryx 动效升级（已上传 TestFlight，待真机实测）
+- **代码版本**：`9abe7406`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "10"`）
+- **四大核心交付**：
+  1. **第二批 6 项万事留痕高频能力 100% 原生 Editorial 重写（直连线上 `apiCore` `51e9b7aa`，不再依赖 WebView）**：
+     - **智能座位表**（`WslhSeatingAndGradesSheets.tsx`：`seating.context` / `students.swapSeat`）：讲台视角可视化座位网格 + 点选两名学生即刻一键互换并带 `TransferGlowOverlay` 确认扫光。
+     - **成绩分析看板**（`WslhSeatingAndGradesSheets.tsx`：`gradeAnalysis.listImports`）：多场考试切换、均分/最高分/及格率/优秀率 `RollingNumber` 指标条与按总分排名/单科成绩列表。
+     - **值日轮值表**（`WslhDutyAndPeSheets.tsx`：`duty.getToday` / `duty.schedule` / `duty.markComplete` / `duty.adjust`）：今日值日组与分工清单、一键验收合格/标记返工与两周排班预览。
+     - **体育考勤**（`WslhDutyAndPeSheets.tsx`：`pe.list` / `pe.submit` / `pe.semesterStat`）：逐生切换正常/生理期/请假/缺勤一键提交 + 学期达标率与预警学生榜单。
+     - **成长表扬**（`WslhPraiseAndShopSheets.tsx`：`praise.create` / `praise.list` / `praise.stats` / `praise.void`）：7 类官方表扬维度多选学生速记 + 表扬排行榜与历史撤销。
+     - **积分商城与积分码速记**（`WslhPraiseAndShopSheets.tsx`：`behavior.shop.teacher.*` / `behavior.scan.*`）：待核销订单一键发奖/取消、商品上下架编辑与学生码查询/速记加减分；同时在 `schedule.tsx` 的「周课表」分栏接入万事留痕班级课表（`class.timetable.get`），并从 `catalog.ts` 二级 WebView 目录移除已原生化模块。
+  2. **移动端 L4 主动副驾与智能系统提醒（`state/proactivePulse.ts`、`ProactivePulseSection.tsx`、`utils/notifications.ts`、`index.tsx`）**：
+     - 首页新增 `L4 主动副驾` 实时脉冲卡片区：统一聚合 EduPi 云端信号（今日课前主动备课、到期任务、待确认事实/任务审核、未读提醒）与万事留痕线上信号（`heartbeat.list`/`generate`/`resolve`、`mobile.reminders.list`/`dismiss`、未打卡考勤时段、紧急风险台账、今日未验收值日）。
+     - 支持 `自治边界` 抽屉（持久化至 `expo-secure-store`）：总开关、分域开关（课前备课/考勤值日/风险跟进/学情确认）、夜间静默时段（21:30–07:00）及去重 iOS 本地定时通知（08:10 早读考勤提醒 + 17:20 放学前收口提醒，点击直达对应路由）；严守高风险写操作人工确认红线。
+  3. **新 5-Tab 信息架构（方案 A：`首页` · `工作区` · `班务` · `班级` · `积累`）**：
+     - 将重复的「日程」移出底部中央 C 位，改设为全屏堆栈子页 `mobile/src/app/schedule.tsx`（首页右上角日历按钮、今日课节卡片与班务页均可一键进入并返回）。
+     - 中央 C 位替换为专属高频 **`班务`** 工作台（`mobile/src/app/(tabs)/homeroom.tsx`）：集成 `MetaballQuickMenu` 快捷液滴菜单、实时 3 指标 `RollingNumber` 条与 12 项全原生班务入口；未绑定万事留痕时渐进展示 `DissolveOrb` 引导卡与 EduPi 快捷记录。
+  4. **LeiBox & Astryx 高质感原生交互（100% 纯 RN `Animated` + `react-native-svg` + `expo-haptics`，零 Reanimated worklet）**：
+     - Astryx 3 段动效时长令牌（`175ms / 410ms / 975ms`）与 Reduce Motion 自适应 Hook（`motionHooks.ts`）、以及 `Sheet.tsx` 顶部 grabber 阻尼下拉关闭（保留 `pageSheet` 键盘避让）。
+     - LeiBox 原生组件移植：`ReasoningEffortSlider`（`chat.tsx` 可展开星海粒子果冻思考强度滑块）、`VoiceGlowBar`（`WslhQuickNoteSheet.tsx` 录音底部声波极光）、`MetaballQuickMenu`（`homeroom.tsx` 液滴速记菜单）、`TransferGlowOverlay`（`WslhActionConfirmCard.tsx` 与座位/值日/扫码确认扫光）、`TactilePushButton`（考勤/留痕/值日/体考/表扬物理按压键帽主按钮）。
+- **实测与发布证据（2026-11-24）**：
+  - **严格线协议回归测试（`node mobile/scripts/wslh-contract-test.mjs`）**：覆盖全部 6 个新增原生模块、班级课表及 L4 心跳/提醒接口 → **`ALL 16 STRICT CONTRACT PARITY TESTS PASSED (104 HTTP calls verified)`**。
+  - **静态与红线检查**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`rg` 核验 `mobile/src/` 保持零 `/(tabs)/schedule`、零 `react-native-reanimated`、零 `@shopify/flash-list`、零 `navigation.setOptions(`。
+  - **Release 模拟器视觉验收（`iPhone 17 Pro` / iOS 26.5 / 生产 Hermes 包）**：实机模拟器安装运行并目视核验以下截图：
+    - [cp-b10-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-home.png)（新 5 Tab 底栏、日历入口、`L4 主动副驾` 实时课前建议卡片）
+    - [cp-b10-l4-settings.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-l4-settings.png)（L4 自治边界与定时通知开关抽屉）
+    - [cp-b10-schedule.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-schedule.png)（日程独立堆栈子页及返回导航）
+    - [cp-b10-homeroom.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-homeroom.png)（C 位「班务」Tab 渐进展示与 `DissolveOrb`）
+    - [cp-b10-classes.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-classes.png)（班级页 52 名学生与顶部入口）
+    - [cp-b10-chat-live.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-chat-live.png)（AI 协作页思考深度滑块入口与 `BorderBeamCard`）
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (10)`）→ `ARCHIVE_OK` → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`UPLOAD_OK`，2026-11-24 18:17:03 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b10`（5.8 GiB）、`/tmp/edupi-b10-uitest`、`/tmp/edupi-tf-archive-b10`（2.6 GiB）与 gitignored `mobile/ios/`（674 MiB），累计释放约 **9.1 GiB**（根分区可用空间 `661 GiB`），所有临时目录均已确认移除。
+- **未验证条件（待真机 TestFlight 实测）**：
+  - 待 Apple 处理完成后在已绑定万事留痕真实账号的真机安装 TestFlight `1.0.0 (10)`，实测：C 位「班务」已绑定态下 12 项原生模块读写（座位互换、值日验收、体考提交、成长表扬、成绩看板、积分商城核销/积分码速记）、首页 `L4 主动副驾` 实时万事留痕脉搏巡检与 08:10/17:20 系统定时提醒通知点击跳转、以及 AI 对话 `ReasoningEffortSlider` 拖拽滑动与录音 `VoiceGlowBar` 声波极光表现。
