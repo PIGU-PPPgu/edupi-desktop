@@ -1,7 +1,12 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { recordServerReminder, registerMobilePushToken } from '@/api/chat';
+import {
+  type L4OpportunityRecord,
+  type L4PolicyConfig,
+  recordServerReminder,
+  registerMobilePushToken,
+} from '@/api/chat';
 import { type MobileTask } from '@/api/types';
 
 Notifications.setNotificationHandler({
@@ -113,6 +118,81 @@ export async function scheduleTaskReminder(params: {
 
 const L4_MORNING_ATTENDANCE_ID = 'edupi-l4-am-attendance';
 const L4_AFTERNOON_WRAPUP_ID = 'edupi-l4-pm-wrapup';
+const L4_DYNAMIC_PREFIX = 'edupi-l4-dyn-';
+
+function isLocalQuietTime(date: Date): boolean {
+  const h = date.getHours();
+  const m = date.getMinutes();
+  return h > 21 || (h === 21 && m >= 30) || h < 7;
+}
+
+/**
+ * Dynamically schedules up to 6 upcoming L4 nextWakeupAt local notifications
+ * within the next 24 hours, cancelling stale dynamic entries cleanly.
+ * Respects quiet hours (21:30–07:00) except for `safety` domain alerts.
+ */
+export async function syncDynamicL4WakeupNotifications(params: {
+  enabled: boolean;
+  localAlertsEnabled: boolean;
+  opportunities: L4OpportunityRecord[];
+  policy?: L4PolicyConfig | null;
+}): Promise<void> {
+  try {
+    const existingPerm = await Notifications.getPermissionsAsync();
+    if (existingPerm.status !== 'granted') return;
+
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    await Promise.all(
+      scheduled
+        .filter((item) => item.identifier.startsWith(L4_DYNAMIC_PREFIX))
+        .map((item) => Notifications.cancelScheduledNotificationAsync(item.identifier).catch(() => {})),
+    );
+
+    const effectiveEnabled = params.enabled && (params.policy ? params.policy.enabled : true);
+    if (!effectiveEnabled || !params.localAlertsEnabled) return;
+
+    const quietEnabled = params.policy ? params.policy.quietHoursEnabled : true;
+    const nowMs = Date.now();
+    const minMs = nowMs + 60_000;
+    const maxMs = nowMs + 24 * 3_600_000;
+
+    const candidates = params.opportunities
+      .filter((opp) => {
+        if (!opp.next_wakeup_at) return false;
+        const ts = Date.parse(opp.next_wakeup_at);
+        if (!Number.isFinite(ts) || ts < minMs || ts > maxMs) return false;
+        if (quietEnabled && opp.domain !== 'safety' && isLocalQuietTime(new Date(ts))) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => Date.parse(a.next_wakeup_at!) - Date.parse(b.next_wakeup_at!))
+      .slice(0, 6);
+
+    for (const opp of candidates) {
+      const fireDate = new Date(Date.parse(opp.next_wakeup_at!));
+      await Notifications.scheduleNotificationAsync({
+        identifier: `${L4_DYNAMIC_PREFIX}${opp.work_case_id}`,
+        content: {
+          title: opp.state === 'act_draft_ready' ? `已备草稿 · ${opp.title}` : opp.title,
+          body: opp.partner_summary || opp.summary,
+          data: {
+            kind: 'l4_opportunity',
+            workCaseId: opp.work_case_id,
+            artifactId: opp.artifact_id || undefined,
+            route: '/(tabs)',
+          },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: fireDate,
+        },
+      });
+    }
+  } catch {
+    // Non-fatal in simulators or restricted environments
+  }
+}
 
 /**
  * Schedules deterministic, deduplicated L4 proactive daily reminders on-device

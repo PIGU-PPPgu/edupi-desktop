@@ -2,7 +2,14 @@ import * as SecureStore from 'expo-secure-store';
 import { type SFSymbol } from 'expo-symbols';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import type { MobileTask, MobileTimetableItem, ReminderRecord } from '@/api';
+import type {
+  L4Action,
+  L4CockpitPayload,
+  L4Domain,
+  MobileTask,
+  MobileTimetableItem,
+  ReminderRecord,
+} from '@/api';
 import type {
   WslhAttendanceEntry,
   WslhDashboardStats,
@@ -43,12 +50,13 @@ export type ProactiveActionKind =
   | 'open_tasks'
   | 'open_review'
   | 'open_reminders'
+  | 'open_artifact_draft'
   | 'open_chat_prompt';
 
 export interface ProactivePulseItem {
   id: string;
   domain: ProactiveDomain;
-  source: 'edupi' | 'wslh_heartbeat' | 'wslh_reminder' | 'wslh_live';
+  source: 'edupi_l4_cloud' | 'edupi' | 'wslh_heartbeat' | 'wslh_reminder' | 'wslh_live';
   urgency: 'high' | 'medium' | 'calm';
   icon: SFSymbol;
   title: string;
@@ -59,6 +67,14 @@ export interface ProactivePulseItem {
   chatPrompt?: string;
   wslhHeartbeatId?: string;
   wslhReminderId?: string;
+  workCaseId?: string;
+  artifactId?: string | null;
+  l4Domain?: L4Domain;
+  l4Action?: L4Action;
+  l4DraftReady?: boolean;
+  score?: number;
+  evidenceCount?: number;
+  nextWakeupAt?: string | null;
 }
 
 export async function readProactivePrefs(): Promise<ProactiveAutonomyPrefs> {
@@ -121,6 +137,22 @@ export function useProactivePrefs() {
   return { prefs, updatePrefs, dismissedIds, dismissLocal };
 }
 
+function mapL4DomainToLocal(domain: L4Domain): ProactiveDomain {
+  if (domain === 'g1_prep' || domain === 'g4_reflection') return 'lesson_prep';
+  if (domain === 'g3_admin') return 'fact_review';
+  return 'risk_followup';
+}
+
+function l4DomainIcon(domain: L4Domain, draftReady: boolean): SFSymbol {
+  if (domain === 'safety') return 'exclamationmark.shield';
+  if (draftReady) return 'doc.text.fill';
+  if (domain === 'g1_prep') return 'sparkles';
+  if (domain === 'g2_followup') return 'person.crop.circle.badge.exclamationmark';
+  if (domain === 'g3_admin') return 'calendar.badge.clock';
+  if (domain === 'g4_reflection') return 'note.text';
+  return 'bubble.left.and.bubble.right';
+}
+
 export function buildProactivePulse(params: {
   prefs: ProactiveAutonomyPrefs;
   dismissedIds: string[];
@@ -129,6 +161,7 @@ export function buildProactivePulse(params: {
   reviewTasks: MobileTask[];
   pendingFactsCount: number;
   unackedReminders: ReminderRecord[];
+  l4Cockpit?: L4CockpitPayload | null;
   wslhLinked: boolean;
   wslhClassName?: string;
   wslhDash?: WslhDashboardStats | null;
@@ -139,18 +172,64 @@ export function buildProactivePulse(params: {
   wslhMobileReminders?: WslhMobileReminderItem[];
 }): ProactivePulseItem[] {
   const { prefs, dismissedIds } = params;
-  if (!prefs.enabled) return [];
+  const cloudEnabled = params.l4Cockpit?.policy ? params.l4Cockpit.policy.enabled : true;
+  if (!prefs.enabled || !cloudEnabled) return [];
 
   const todayIso = getTodayIso();
   const items: ProactivePulseItem[] = [];
   const seenKeys = new Set<string>();
-  const push = (item: ProactivePulseItem) => {
+  const push = (item: ProactivePulseItem, bypassDomainGate = false) => {
     if (dismissedIds.includes(item.id)) return;
-    if (!prefs.domains[item.domain]) return;
+    if (!bypassDomainGate && !prefs.domains[item.domain]) return;
     if (seenKeys.has(item.id)) return;
     seenKeys.add(item.id);
     items.push(item);
   };
+
+  // 0. Real Cloud Core L4 Opportunities (6-dim priority + 5-action decision machine + background drafts)
+  let cloudHasPrep = false;
+  const cloudTaskIds = new Set<string>();
+  if (params.l4Cockpit && Array.isArray(params.l4Cockpit.opportunities)) {
+    for (const opp of params.l4Cockpit.opportunities.slice(0, 6)) {
+      const isSafety = opp.domain === 'safety';
+      const draftReady = opp.state === 'act_draft_ready' && Boolean(opp.artifact_id);
+      if (opp.domain === 'g1_prep') cloudHasPrep = true;
+      if (opp.task_id) cloudTaskIds.add(opp.task_id);
+
+      const urgency: ProactivePulseItem['urgency'] =
+        isSafety || opp.action === 'escalate' || (opp.priority?.score ?? 0) >= 78
+          ? 'high'
+          : draftReady || (opp.priority?.score ?? 0) >= 56
+            ? 'medium'
+            : 'calm';
+
+      push(
+        {
+          id: `l4-opp:${opp.work_case_id}`,
+          domain: mapL4DomainToLocal(opp.domain),
+          source: 'edupi_l4_cloud',
+          urgency,
+          icon: l4DomainIcon(opp.domain, draftReady),
+          title: opp.title,
+          detail: opp.partner_summary || opp.summary,
+          actionLabel: draftReady ? '审阅草稿' : isSafety ? '立即核查' : '与小派处理',
+          actionKind: draftReady ? 'open_artifact_draft' : 'open_chat_prompt',
+          chatPrompt:
+            opp.question ||
+            `请结合我的真实学情与工作区资料，继续处理 L4 主动机会「${opp.title}」：${opp.partner_summary || opp.summary}`,
+          workCaseId: opp.work_case_id,
+          artifactId: opp.artifact_id,
+          l4Domain: opp.domain,
+          l4Action: opp.action,
+          l4DraftReady: draftReady,
+          score: opp.priority?.score ?? undefined,
+          evidenceCount: Array.isArray(opp.evidence_ids) ? opp.evidence_ids.length : 0,
+          nextWakeupAt: opp.next_wakeup_at,
+        },
+        isSafety,
+      );
+    }
+  }
 
   // 1. Live Wslh Heartbeat items (real server-side proactive signals!)
   if (params.wslhLinked && Array.isArray(params.wslhHeartbeats)) {
@@ -255,9 +334,9 @@ export function buildProactivePulse(params: {
     });
   }
 
-  // 6. EduPi Next Lesson Proactive Prep
+  // 6. EduPi Next Lesson Proactive Prep (skip if Cloud L4 already surfaced a G1 prep opportunity)
   const nextSlot = params.todayTimetable[0];
-  if (nextSlot) {
+  if (nextSlot && !cloudHasPrep) {
     push({
       id: `edupi-prep:${todayIso}:${nextSlot.id}`,
       domain: 'lesson_prep',
@@ -303,8 +382,11 @@ export function buildProactivePulse(params: {
     });
   }
 
-  // 8. Overdue / Due-today EduPi task
-  const dueTask = params.pendingTasks.find((t) => t.due_date && t.due_date <= todayIso);
+  // 8. Near-term / Due-today EduPi task (skip ancient overdue > 7 days and tasks already covered by Cloud L4)
+  const dueTask = params.pendingTasks.find((t) => {
+    if (!t.due_date || cloudTaskIds.has(t.task_id)) return false;
+    return t.due_date === todayIso;
+  });
   if (dueTask) {
     push({
       id: `edupi-due:${dueTask.task_id}`,
@@ -320,7 +402,15 @@ export function buildProactivePulse(params: {
   }
 
   const weight = { high: 0, medium: 1, calm: 2 };
-  return items.sort((a, b) => weight[a.urgency] - weight[b.urgency]).slice(0, 6);
+  return items
+    .sort((a, b) => {
+      if (weight[a.urgency] !== weight[b.urgency]) return weight[a.urgency] - weight[b.urgency];
+      const aCloud = a.source === 'edupi_l4_cloud' ? 0 : 1;
+      const bCloud = b.source === 'edupi_l4_cloud' ? 0 : 1;
+      if (aCloud !== bCloud) return aCloud - bCloud;
+      return (b.score ?? 0) - (a.score ?? 0);
+    })
+    .slice(0, 6);
 }
 
 export function useSynthesizedProactivePulse(

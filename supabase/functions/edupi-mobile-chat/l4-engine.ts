@@ -1,0 +1,1561 @@
+// EduPi Cloud L4 Core Algorithm + Model Dual-Driven Engine
+// Aligned with Desktop Core `ambient_planning_engine.mjs`, `ambient_preparation_projection.mjs`,
+// `proactive_engine.mjs` v2, `proactive_ledger.mjs`, `ambient_safety_policy.mjs`, and `subconscious.ts`.
+
+import {
+  evaluateL4SafetyGate,
+  loadSubconsciousState,
+  sanitizeSensitiveLabeling,
+  type AdminDb,
+  type L4SubconsciousInsight,
+  type L4SubconsciousSignal,
+} from "./l4-perception.ts";
+
+export type L4Domain =
+  | "safety"
+  | "g1_prep"
+  | "g2_followup"
+  | "g3_admin"
+  | "g4_reflection"
+  | "g5_parent";
+
+export type L4Action = "act" | "escalate" | "ask" | "defer" | "abstain";
+
+export type L4OpportunityState =
+  | "act_draft_ready"
+  | "escalated"
+  | "ask"
+  | "deferred"
+  | "abstained"
+  | "accepted"
+  | "snoozed"
+  | "dismissed"
+  | "resolved";
+
+export interface L4PriorityVector {
+  urgency: number;          // 0-100: countdown to class/deadline or severity
+  impact: number;           // 0-100: scope of students/class affected
+  evidenceQuality: number;  // 0-100: richness of backed evidence ids
+  risk: number;             // 0-100: consequence of missing/ignoring
+  interruptionCost: number; // 0-100: quiet hours / recent dismissals / fatigue
+  computeCost: number;      // 0-100: model call cost relative to budget
+  score: number;            // 0-100: composite deterministic score
+}
+
+export interface L4PolicyConfig {
+  enabled: boolean;
+  temperatureThreshold: number; // 0.25 (宽松) | 0.5 (平衡) | 0.7 (严谨) | 0.85 (极简)
+  dailyModelBudget: number;     // default 8 calls/day
+  quietHoursEnabled: boolean;   // 21:30 - 07:00 CST (safety always bypasses)
+  domains: {
+    g1_prep: boolean;
+    g2_followup: boolean;
+    g3_admin: boolean;
+    g4_reflection: boolean;
+    g5_parent: boolean;
+  };
+  usageDate: string;            // YYYY-MM-DD CST
+  usedModelCallsToday: number;
+  lastScanAt: string | null;
+  lastDreamAt: string | null;
+  recentDismissalsByDomain: Record<string, number>;
+}
+
+export interface L4OpportunityRecord {
+  work_case_id: string;
+  case_key: string;
+  domain: L4Domain;
+  title: string;
+  summary: string;
+  partner_summary: string;
+  question: string;
+  action: L4Action;
+  state: L4OpportunityState;
+  priority: L4PriorityVector;
+  llm_urgency: number | null;
+  llm_reason: string | null;
+  evidence_ids: string[];
+  student_names: string[];
+  artifact_id: string | null;
+  task_id: string | null;
+  next_wakeup_at: string | null;
+  snooze_until: string | null;
+  fingerprint: string;
+  requires_teacher_review: true;
+  external_send: false;
+  updated_at: string;
+}
+
+export interface CloudLlmConfigLike {
+  provider: string;
+  baseUrl: string;
+  modelId: string;
+  apiKey: string;
+}
+
+export const L4_POLICY_MEMORY_ID = "l4-policy-config";
+
+export function getBeijingNowParts(nowMs = Date.now()) {
+  const bj = new Date(nowMs + 8 * 3_600_000);
+  const isoDate = bj.toISOString().slice(0, 10);
+  const jsDay = bj.getUTCDay();
+  const weekday = jsDay === 0 ? 7 : jsDay;
+  const hour = bj.getUTCHours();
+  const minute = bj.getUTCMinutes();
+  const isQuietHours = hour > 21 || (hour === 21 && minute >= 30) || hour < 7;
+  return { isoDate, weekday, hour, minute, isQuietHours, nowIso: new Date(nowMs).toISOString(), nowMs };
+}
+
+export function defaultL4Policy(todayIso = getBeijingNowParts().isoDate): L4PolicyConfig {
+  return {
+    enabled: true,
+    temperatureThreshold: 0.5,
+    dailyModelBudget: 8,
+    quietHoursEnabled: true,
+    domains: {
+      g1_prep: true,
+      g2_followup: true,
+      g3_admin: true,
+      g4_reflection: true,
+      g5_parent: true,
+    },
+    usageDate: todayIso,
+    usedModelCallsToday: 0,
+    lastScanAt: null,
+    lastDreamAt: null,
+    recentDismissalsByDomain: {},
+  };
+}
+
+export function normalizeL4Policy(raw: unknown, todayIso = getBeijingNowParts().isoDate): L4PolicyConfig {
+  const base = defaultL4Policy(todayIso);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base;
+  const obj = raw as Record<string, unknown>;
+  const dom = (obj.domains && typeof obj.domains === "object" ? obj.domains : {}) as Record<string, unknown>;
+  const temp = typeof obj.temperatureThreshold === "number" && Number.isFinite(obj.temperatureThreshold)
+    ? Math.max(0.1, Math.min(0.95, obj.temperatureThreshold))
+    : base.temperatureThreshold;
+  const budget = typeof obj.dailyModelBudget === "number" && Number.isFinite(obj.dailyModelBudget)
+    ? Math.max(0, Math.min(30, Math.round(obj.dailyModelBudget)))
+    : base.dailyModelBudget;
+  const sameDay = obj.usageDate === todayIso;
+  const used = sameDay && typeof obj.usedModelCallsToday === "number" && Number.isFinite(obj.usedModelCallsToday)
+    ? Math.max(0, Math.round(obj.usedModelCallsToday))
+    : 0;
+  const dismissalsRaw = obj.recentDismissalsByDomain && typeof obj.recentDismissalsByDomain === "object"
+    ? (obj.recentDismissalsByDomain as Record<string, unknown>)
+    : {};
+  const recentDismissalsByDomain: Record<string, number> = {};
+  for (const [k, v] of Object.entries(dismissalsRaw)) {
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+      recentDismissalsByDomain[k] = Math.min(10, Math.round(v));
+    }
+  }
+  return {
+    enabled: typeof obj.enabled === "boolean" ? obj.enabled : true,
+    temperatureThreshold: temp,
+    dailyModelBudget: budget,
+    quietHoursEnabled: typeof obj.quietHoursEnabled === "boolean" ? obj.quietHoursEnabled : true,
+    domains: {
+      g1_prep: typeof dom.g1_prep === "boolean" ? dom.g1_prep : true,
+      g2_followup: typeof dom.g2_followup === "boolean" ? dom.g2_followup : true,
+      g3_admin: typeof dom.g3_admin === "boolean" ? dom.g3_admin : true,
+      g4_reflection: typeof dom.g4_reflection === "boolean" ? dom.g4_reflection : true,
+      g5_parent: typeof dom.g5_parent === "boolean" ? dom.g5_parent : true,
+    },
+    usageDate: todayIso,
+    usedModelCallsToday: used,
+    lastScanAt: typeof obj.lastScanAt === "string" ? obj.lastScanAt : null,
+    lastDreamAt: typeof obj.lastDreamAt === "string" ? obj.lastDreamAt : null,
+    recentDismissalsByDomain,
+  };
+}
+
+export async function readL4Policy(adminDb: AdminDb, workspaceId: string, nowMs = Date.now()): Promise<L4PolicyConfig> {
+  const { isoDate } = getBeijingNowParts(nowMs);
+  const { data } = await adminDb
+    .from("memories")
+    .select("memory")
+    .eq("workspace_id", workspaceId)
+    .eq("memory_id", L4_POLICY_MEMORY_ID)
+    .is("deleted_at", null)
+    .maybeSingle();
+  return normalizeL4Policy(data?.memory?.policy ?? data?.memory, isoDate);
+}
+
+export async function saveL4Policy(
+  adminDb: AdminDb,
+  workspaceId: string,
+  policy: L4PolicyConfig,
+): Promise<L4PolicyConfig> {
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeL4Policy(policy, getBeijingNowParts().isoDate);
+  await adminDb.from("memories").upsert(
+    {
+      workspace_id: workspaceId,
+      memory_id: L4_POLICY_MEMORY_ID,
+      category: "preferences",
+      content: `[L4自治策略] 温度=${normalized.temperatureThreshold} 日预算=${normalized.dailyModelBudget} 静默=${normalized.quietHoursEnabled ? "开" : "关"}`,
+      state: "active",
+      memory: { kind: "l4_policy", policy: normalized },
+      revision: 1,
+      external_send: false,
+      updated_at: nowIso,
+    },
+    { onConflict: "workspace_id,memory_id" },
+  );
+  return normalized;
+}
+
+// ============================================================================
+// Pure Deterministic 6-Dimension Priority Scorer & 5-Action Decision Machine
+// (Aligned with Desktop Core `ambient_preparation_projection.mjs` + `ambient_planning_engine.mjs`)
+// ============================================================================
+
+export function computeL4Priority(input: {
+  domain: L4Domain;
+  hoursUntilDue: number | null;
+  evidenceCount: number;
+  studentCount?: number;
+  severityBoost?: number;
+  isQuietHours: boolean;
+  domainDismissals: number;
+  requiresModelCall: boolean;
+  remainingBudget: number;
+  dailyBudget: number;
+}): L4PriorityVector {
+  // 1. Urgency (0-100)
+  let urgency = 45;
+  if (input.domain === "safety") {
+    urgency = 100;
+  } else if (input.hoursUntilDue !== null) {
+    if (input.hoursUntilDue <= 0) urgency = 96;
+    else if (input.hoursUntilDue <= 2) urgency = 100;
+    else if (input.hoursUntilDue <= 24) urgency = 88;
+    else if (input.hoursUntilDue <= 48) urgency = 72;
+    else if (input.hoursUntilDue <= 72) urgency = 58;
+    else if (input.hoursUntilDue <= 168) urgency = 36;
+    else urgency = 15;
+  } else if (input.domain === "g2_followup") {
+    urgency = Math.min(92, 56 + (input.severityBoost || 0));
+  } else if (input.domain === "g4_reflection") {
+    urgency = 54;
+  } else if (input.domain === "g5_parent") {
+    urgency = Math.min(86, 62 + (input.severityBoost || 0));
+  }
+
+  // 2. Impact (0-100)
+  const impact =
+    input.domain === "safety"
+      ? 100
+      : input.domain === "g1_prep"
+        ? 85
+        : input.domain === "g3_admin"
+          ? 74
+          : input.domain === "g2_followup"
+            ? Math.min(92, 65 + (input.studentCount || 1) * 10)
+            : input.domain === "g5_parent"
+              ? 70
+              : 52;
+
+  // 3. Evidence Quality (0-100)
+  const evidenceQuality = Math.min(100, Math.max(20, input.evidenceCount * 22));
+
+  // 4. Risk of omission (0-100)
+  const risk =
+    input.domain === "safety"
+      ? 100
+      : input.domain === "g1_prep"
+        ? (input.hoursUntilDue !== null && input.hoursUntilDue <= 24 ? 80 : 40)
+        : input.domain === "g2_followup"
+          ? Math.min(90, 55 + (input.severityBoost || 0))
+          : input.domain === "g3_admin"
+            ? (input.hoursUntilDue !== null && input.hoursUntilDue <= 24 ? 82 : 52)
+            : input.domain === "g5_parent"
+              ? 68
+              : 30;
+
+  // 5. Interruption Cost (0-100) — adapts from quiet hours & teacher dismissals!
+  let interruptionCost = 10;
+  if (input.domain === "safety") {
+    interruptionCost = 0;
+  } else {
+    if (input.isQuietHours) interruptionCost += 42;
+    interruptionCost += Math.min(35, Math.max(0, input.domainDismissals) * 14);
+    if (input.domain === "g4_reflection") interruptionCost += 12;
+  }
+  interruptionCost = Math.min(100, interruptionCost);
+
+  // 6. Compute Cost (0-100)
+  const budgetRatio = input.dailyBudget > 0 ? input.remainingBudget / input.dailyBudget : 0;
+  const computeCost = !input.requiresModelCall
+    ? 5
+    : budgetRatio <= 0
+      ? 100
+      : budgetRatio <= 0.25
+        ? 65
+        : 20;
+
+  const rawScore =
+    urgency * 0.34 +
+    impact * 0.24 +
+    evidenceQuality * 0.14 +
+    risk * 0.28 -
+    interruptionCost * 0.26 -
+    computeCost * 0.08;
+
+  const score = Math.max(0, Math.min(100, Math.round(rawScore)));
+  return { urgency, impact, evidenceQuality, risk, interruptionCost, computeCost, score };
+}
+
+export function decideL4Action(params: {
+  domain: L4Domain;
+  priority: L4PriorityVector;
+  temperatureThreshold: number;
+  alreadyReady?: boolean;
+  hoursUntilDue: number | null;
+  hasArtifactDraft?: boolean;
+  canAutoDraft: boolean;
+}): L4Action {
+  if (params.domain === "safety") return "escalate";
+  if (params.alreadyReady) return "abstain";
+
+  const gateScore = Math.round(params.temperatureThreshold * 100);
+  if (params.hoursUntilDue !== null && params.hoursUntilDue > 36 && params.domain === "g1_prep") {
+    return "defer";
+  }
+  if (params.priority.score < Math.max(22, gateScore - 15)) {
+    return "abstain";
+  }
+  if (params.hoursUntilDue !== null && params.hoursUntilDue <= 4 && !params.hasArtifactDraft) {
+    return "escalate";
+  }
+  if (params.canAutoDraft && !params.hasArtifactDraft && params.priority.score >= gateScore) {
+    return "act";
+  }
+  if (params.priority.score >= Math.max(76, gateScore + 15)) {
+    return "escalate";
+  }
+  if (params.priority.score >= gateScore) {
+    return "ask";
+  }
+  return "defer";
+}
+
+function stableHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch ^ ((i * 31) & 0xff);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+export function opportunityWorkCaseId(caseKey: string): string {
+  return `l4-opp-${stableHash(caseKey)}`;
+}
+
+// Compute exact Beijing timestamp for the next occurrence of a weekly timetable slot
+function nextTimetableOccurrenceMs(dayOfWeek: number, period: number, nowMs: number): number {
+  const bj = getBeijingNowParts(nowMs);
+  // Typical Chinese middle school period start hours (CST)
+  const periodStartHour = period <= 1 ? 8 : period === 2 ? 9 : period === 3 ? 10 : period === 4 ? 11 : period === 5 ? 14 : period === 6 ? 15 : period === 7 ? 16 : 17;
+  let deltaDays = (dayOfWeek - bj.weekday + 7) % 7;
+  if (deltaDays === 0 && bj.hour >= periodStartHour) {
+    deltaDays = 7;
+  }
+  // Base midnight UTC of target Beijing date, then subtract 8h to get true UTC epoch
+  const targetBjMidnight = Date.UTC(
+    Number(bj.isoDate.slice(0, 4)),
+    Number(bj.isoDate.slice(5, 7)) - 1,
+    Number(bj.isoDate.slice(8, 10)) + deltaDays,
+    periodStartHour,
+    0,
+    0,
+  );
+  return targetBjMidnight - 8 * 3_600_000;
+}
+
+interface CandidateDraft {
+  caseKey: string;
+  domain: L4Domain;
+  title: string;
+  summary: string;
+  question: string;
+  hoursUntilDue: number | null;
+  nextWakeupAt: string | null;
+  evidenceIds: string[];
+  studentNames: string[];
+  taskId: string | null;
+  existingArtifactId: string | null;
+  canAutoDraft: boolean;
+  severityBoost?: number;
+  draftPromptContext?: string;
+}
+
+export function isNonTeachingSupervisionSlot(slot: Record<string, unknown>, memoriesText: string): boolean {
+  const subject = String(slot.subject || "");
+  const notes = String(slot.notes || "");
+  const className = String(slot.class_name || "");
+  if (/看班|自习|值班|眼保健操/u.test(`${subject} ${notes}`)) return true;
+  if (className && memoriesText.includes(className) && /不需要为.{0,12}准备教案|看一节自习/u.test(memoriesText)) {
+    const idx = memoriesText.indexOf(className);
+    const windowTxt = memoriesText.slice(Math.max(0, idx - 20), idx + 80);
+    if (/不需要|看班|自习/u.test(windowTxt)) return true;
+  }
+  return false;
+}
+
+// ============================================================================
+// Main Hourly / On-Demand Algorithm + Model L4 Scan Engine
+// ============================================================================
+export async function runCoreL4ScanForWorkspace(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  cloudCfg: CloudLlmConfigLike | null;
+  generateDrafts?: boolean;
+  forceEvaluate?: boolean;
+  sendPushFn?: (title: string, body: string, data?: Record<string, unknown>) => Promise<number>;
+  nowMs?: number;
+}) {
+  const { adminDb, workspaceId, cloudCfg } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const bj = getBeijingNowParts(nowMs);
+  const policy = await readL4Policy(adminDb, workspaceId, nowMs);
+
+  if (!policy.enabled && !params.forceEvaluate) {
+    return {
+      workspace_id: workspaceId,
+      skipped: true,
+      reason: "l4_disabled",
+      evaluated: 0,
+      surfaced: 0,
+      created_reminders: 0,
+      prep_draft_created: false,
+      pushed_devices: 0,
+      used_model_calls: policy.usedModelCallsToday,
+      daily_budget: policy.dailyModelBudget,
+    };
+  }
+
+  // 1. Collect all 7 live workspace signal sources in parallel
+  const [
+    inputsRes,
+    tasksRes,
+    studentsRes,
+    eventsRes,
+    factsRes,
+    memoriesRes,
+    artifactsRes,
+    workCasesRes,
+    subState,
+  ] = await Promise.all([
+    adminDb
+      .from("education_inputs")
+      .select("input_id,input_kind,payload")
+      .eq("workspace_id", workspaceId)
+      .in("input_kind", ["timetable", "calendar"])
+      .is("deleted_at", null)
+      .limit(80),
+    adminDb
+      .from("tasks")
+      .select("task_id,title,stage,due_date,note")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .neq("stage", "done")
+      .limit(50),
+    adminDb
+      .from("student_profiles")
+      .select("student_id,name,class_name,profile")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .limit(120),
+    adminDb
+      .from("student_events")
+      .select("event_id,kind,student_ids,student_labels,topic,summary,observed_on")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .order("observed_on", { ascending: false })
+      .limit(40),
+    adminDb
+      .from("facts")
+      .select("fact_id,entity_id,predicate,value,status")
+      .eq("workspace_id", workspaceId)
+      .in("status", ["candidate", "held"])
+      .limit(30),
+    adminDb
+      .from("memories")
+      .select("memory_id,category,content,memory,updated_at")
+      .eq("workspace_id", workspaceId)
+      .eq("state", "active")
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false })
+      .limit(80),
+    adminDb
+      .from("artifacts")
+      .select("artifact_id,title,task_id,origin,updated_at")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false })
+      .limit(40),
+    adminDb
+      .from("work_cases")
+      .select("work_case_id,current_state,work_case,updated_at")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .like("work_case_id", "l4-opp-%")
+      .limit(120),
+    loadSubconsciousState(adminDb, workspaceId),
+  ]);
+
+  const inputs = Array.isArray(inputsRes.data) ? inputsRes.data : [];
+  const tasks = Array.isArray(tasksRes.data) ? tasksRes.data : [];
+  const students = Array.isArray(studentsRes.data) ? studentsRes.data : [];
+  const events = Array.isArray(eventsRes.data) ? eventsRes.data : [];
+  const pendingFacts = Array.isArray(factsRes.data) ? factsRes.data : [];
+  const memories = Array.isArray(memoriesRes.data) ? memoriesRes.data : [];
+  const artifacts = Array.isArray(artifactsRes.data) ? artifactsRes.data : [];
+  const existingCases = new Map<string, { current_state: string; work_case: Record<string, unknown>; updated_at: string }>();
+  for (const wc of Array.isArray(workCasesRes.data) ? workCasesRes.data : []) {
+    existingCases.set(String(wc.work_case_id), {
+      current_state: String(wc.current_state || ""),
+      work_case: (wc.work_case && typeof wc.work_case === "object" ? wc.work_case : {}) as Record<string, unknown>,
+      updated_at: String(wc.updated_at || ""),
+    });
+  }
+
+  const allMemoriesText = memories.map((m: { content?: string }) => String(m.content || "")).join("\n");
+  const activePriorities = memories.filter((m: { memory?: Record<string, unknown> }) => m.memory?.kind === "teaching_priority" && m.memory?.done !== true);
+  const recentReflections = memories.filter((m: { memory?: Record<string, unknown> }) => m.memory?.kind === "lesson_reflection");
+  const todayReflectionExists = recentReflections.some(
+    (r: { memory?: Record<string, unknown>; updated_at?: string }) =>
+      String(r.memory?.reflected_on || r.updated_at || "").slice(0, 10) === bj.isoDate,
+  );
+
+  // 2. Build Deterministic Candidate Opportunities across all 6 domains
+  const candidates: CandidateDraft[] = [];
+
+  // (A) Safety signals from subconscious perception (last 6h, never suppressed by quiet hours!)
+  for (const sig of subState.signals) {
+    if (sig.signal_type !== "safety_alert") continue;
+    const ageHours = (nowMs - Date.parse(sig.last_seen_at || bj.nowIso)) / 3_600_000;
+    if (!Number.isFinite(ageHours) || ageHours > 12) continue;
+    candidates.push({
+      caseKey: `safety:${sig.memory_id}`,
+      domain: "safety",
+      title: `高优安全确认${sig.student_names.length > 0 ? ` · ${sig.student_names.join("、")}` : ""}`,
+      summary: sig.content,
+      question: "请确认当前安全处置进展，是否需要我协助整理记录或家长沟通要点？",
+      hoursUntilDue: 0,
+      nextWakeupAt: bj.nowIso,
+      evidenceIds: [sig.memory_id, ...sig.evidence_ids],
+      studentNames: sig.student_names,
+      taskId: null,
+      existingArtifactId: null,
+      canAutoDraft: false,
+    });
+  }
+
+  // (B) G1: Proactive Lesson Preparation (next upcoming real teaching slot within 48h!)
+  if (policy.domains.g1_prep) {
+    const timetableSlots = inputs
+      .filter((i: { input_kind?: string }) => i.input_kind === "timetable")
+      .map((i: { input_id: string; payload?: Record<string, unknown> }) => ({
+        inputId: String(i.input_id),
+        payload: (i.payload || {}) as Record<string, unknown>,
+      }))
+      .filter((s) => !isNonTeachingSupervisionSlot(s.payload, allMemoriesText));
+
+    const upcomingLessons = timetableSlots
+      .map((s) => {
+        const day = Number(s.payload.day_of_week) || 1;
+        const period = Number(s.payload.period) || 1;
+        const startMs = nextTimetableOccurrenceMs(day, period, nowMs);
+        return {
+          ...s,
+          startMs,
+          startDateIso: new Date(startMs + 8 * 3_600_000).toISOString().slice(0, 10),
+          hoursUntil: (startMs - nowMs) / 3_600_000,
+          subject: String(s.payload.subject || "数学"),
+          className: String(s.payload.class_name || ""),
+          period,
+        };
+      })
+      .filter((s) => s.hoursUntil > 0 && s.hoursUntil <= 48)
+      .sort((a, b) => a.startMs - b.startMs);
+
+    const nextLesson = upcomingLessons[0];
+    if (nextLesson) {
+      const expectedArtId = `prep-l4-${nextLesson.startDateIso}-p${nextLesson.period}`;
+      const existingArt = artifacts.find(
+        (a: { artifact_id?: string }) => a.artifact_id === expectedArtId || a.artifact_id === `prep-l4-${nextLesson.startDateIso}`,
+      );
+      const priorityText = activePriorities
+        .slice(0, 2)
+        .map((p: { content?: string; memory?: Record<string, unknown> }) => String(p.memory?.topic || p.content || "").slice(0, 42))
+        .join("；");
+      const evidenceIds = [
+        nextLesson.inputId,
+        ...activePriorities.slice(0, 2).map((p: { memory_id: string }) => String(p.memory_id)),
+        ...recentReflections.slice(0, 2).map((r: { memory_id: string }) => String(r.memory_id)),
+      ];
+      const dayTag = nextLesson.startDateIso === bj.isoDate ? "今日" : "明日";
+      const slotLabel = `${dayTag}第 ${nextLesson.period} 节 ${nextLesson.className} ${nextLesson.subject}`.trim();
+      candidates.push({
+        caseKey: `g1_prep:${nextLesson.startDateIso}:${nextLesson.inputId}`,
+        domain: "g1_prep",
+        title: `课前主动准备 · ${slotLabel}`,
+        summary: priorityText
+          ? `距离上课约 ${Math.max(1, Math.round(nextLesson.hoursUntil))} 小时，结合本周重点「${priorityText}」可提前备好 40 分钟教案与随堂测。`
+          : `距离上课约 ${Math.max(1, Math.round(nextLesson.hoursUntil))} 小时，建议结合近期班级学情准备 40 分钟教案与分层随堂测。`,
+        question: "这份课前准备草案需要我先为你按 703 班易错点微调吗？",
+        hoursUntilDue: nextLesson.hoursUntil,
+        nextWakeupAt: new Date(Math.max(nowMs + 15 * 60_000, nextLesson.startMs - 2 * 3_600_000)).toISOString(),
+        evidenceIds,
+        studentNames: [],
+        taskId: null,
+        existingArtifactId: existingArt ? String(existingArt.artifact_id) : null,
+        canAutoDraft: true,
+        draftPromptContext: JSON.stringify({
+          artifactId: expectedArtId,
+          slotLabel,
+          priorityText,
+          recentReflections: recentReflections.slice(0, 2).map((r: { content?: string }) => String(r.content || "").slice(0, 120)),
+        }),
+      });
+    }
+  }
+
+  // (C) G2: Student Follow-up (chronic error signals / recurring behavior signals / recent mastery drops)
+  if (policy.domains.g2_followup) {
+    const studentSignalMap = new Map<string, { scoreBoost: number; snippets: string[]; evIds: string[] }>();
+    for (const sig of subState.signals) {
+      if (!["chronic_error", "behavior_signal"].includes(sig.signal_type) && sig.strength < 2) continue;
+      for (const nm of sig.student_names) {
+        const cur = studentSignalMap.get(nm) || { scoreBoost: 0, snippets: [], evIds: [] };
+        cur.scoreBoost += sig.strength * 10;
+        cur.snippets.push(sig.content.slice(0, 64));
+        cur.evIds.push(sig.memory_id, ...sig.evidence_ids);
+        studentSignalMap.set(nm, cur);
+      }
+    }
+    // Also detect students with >= 2 recent learning/interaction events mentioning weakness/missing homework
+    const recentEventCounts = new Map<string, { count: number; evIds: string[]; lastSummary: string }>();
+    for (const ev of events) {
+      const labels = Array.isArray(ev.student_labels) ? ev.student_labels.map(String) : [];
+      const txt = String(ev.summary || "");
+      if (!/(错|弱|缺交|讲话|分心|波动|关注|未交|下滑)/u.test(txt)) continue;
+      for (const nm of labels) {
+        const cur = recentEventCounts.get(nm) || { count: 0, evIds: [], lastSummary: txt.slice(0, 60) };
+        cur.count += 1;
+        cur.evIds.push(String(ev.event_id));
+        recentEventCounts.set(nm, cur);
+      }
+    }
+    for (const [nm, info] of recentEventCounts.entries()) {
+      if (info.count >= 2) {
+        const cur = studentSignalMap.get(nm) || { scoreBoost: 0, snippets: [], evIds: [] };
+        cur.scoreBoost += info.count * 12;
+        cur.snippets.push(info.lastSummary);
+        cur.evIds.push(...info.evIds);
+        studentSignalMap.set(nm, cur);
+      }
+    }
+
+    const topFollowups = Array.from(studentSignalMap.entries())
+      .sort((a, b) => b[1].scoreBoost - a[1].scoreBoost)
+      .slice(0, 2);
+
+    for (const [nm, info] of topFollowups) {
+      const weekKey = bj.isoDate.slice(0, 7);
+      const artId = `followup-l4-${weekKey}-${stableHash(nm).slice(0, 8)}`;
+      const existingArt = artifacts.find((a: { artifact_id?: string }) => a.artifact_id === artId);
+      candidates.push({
+        caseKey: `g2_followup:${nm}:${weekKey}`,
+        domain: "g2_followup",
+        title: `学生持续跟进 · ${nm}`,
+        summary: sanitizeSensitiveLabeling(`近期多次捕捉到 ${nm} 的关注信号：${info.snippets.slice(0, 2).join("；")}`),
+        question: `是否需要为 ${nm} 生成一份 10 分钟课后跟进与家校沟通提纲？`,
+        hoursUntilDue: 24,
+        nextWakeupAt: new Date(nowMs + 4 * 3_600_000).toISOString(),
+        evidenceIds: Array.from(new Set(info.evIds)).slice(0, 10),
+        studentNames: [nm],
+        taskId: null,
+        existingArtifactId: existingArt ? String(existingArt.artifact_id) : null,
+        canAutoDraft: info.scoreBoost >= 24,
+        severityBoost: Math.min(30, info.scoreBoost),
+        draftPromptContext: JSON.stringify({ artifactId: artId, studentName: nm, snippets: info.snippets.slice(0, 3) }),
+      });
+    }
+  }
+
+  // (D) G3: Tasks & Upcoming Calendar Deadlines (ONLY today / within 72h / recent overdue <= 7d — NEVER ancient overdue!)
+  if (policy.domains.g3_admin) {
+    for (const t of tasks) {
+      if (!t.due_date || !/^\d{4}-\d{2}-\d{2}$/u.test(String(t.due_date))) continue;
+      const dueMs = Date.parse(`${t.due_date}T18:00:00+08:00`);
+      const hoursUntil = (dueMs - nowMs) / 3_600_000;
+      if (hoursUntil < -168 || hoursUntil > 72) continue; // Ignore ancient >7d overdue or >3d future
+      candidates.push({
+        caseKey: `g3_admin:task:${t.task_id}`,
+        domain: "g3_admin",
+        title: hoursUntil <= 0 ? `近期到期任务 · ${t.title}` : `即将截止 · ${t.title}`,
+        summary: String(t.note || `截止日期 ${t.due_date}，当前阶段「${t.stage}」，建议尽快推进收口。`).slice(0, 120),
+        question: "需要我现在帮你推进或起草这项任务的交付内容吗？",
+        hoursUntilDue: hoursUntil,
+        nextWakeupAt: hoursUntil > 6 ? new Date(dueMs - 4 * 3_600_000).toISOString() : new Date(nowMs + 2 * 3_600_000).toISOString(),
+        evidenceIds: [String(t.task_id)],
+        studentNames: [],
+        taskId: String(t.task_id),
+        existingArtifactId: null,
+        canAutoDraft: false,
+      });
+    }
+
+    const calEvents = inputs
+      .filter((i: { input_kind?: string }) => i.input_kind === "calendar")
+      .map((i: { input_id: string; payload?: Record<string, unknown> }) => ({
+        inputId: String(i.input_id),
+        payload: (i.payload || {}) as Record<string, unknown>,
+      }));
+    for (const cal of calEvents) {
+      const dateStr = String(cal.payload.date || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/u.test(dateStr)) continue;
+      const evMs = Date.parse(`${dateStr}T09:00:00+08:00`);
+      const hoursUntil = (evMs - nowMs) / 3_600_000;
+      if (hoursUntil < 0 || hoursUntil > 72) continue;
+      const name = String(cal.payload.name || "校历事项");
+      candidates.push({
+        caseKey: `g3_admin:cal:${cal.inputId}:${dateStr}`,
+        domain: "g3_admin",
+        title: `临近校历节点 · ${name}`,
+        summary: `${dateStr}（约 ${Math.max(1, Math.round(hoursUntil))} 小时后）${cal.payload.notes ? ` · ${String(cal.payload.notes).slice(0, 72)}` : ""}`,
+        question: "需要提前准备相关通知、材料或复习安排吗？",
+        hoursUntilDue: hoursUntil,
+        nextWakeupAt: new Date(Math.max(nowMs + 3_600_000, evMs - 12 * 3_600_000)).toISOString(),
+        evidenceIds: [cal.inputId],
+        studentNames: [],
+        taskId: null,
+        existingArtifactId: null,
+        canAutoDraft: false,
+      });
+    }
+  }
+
+  // (E) G4: End-of-day Lesson Reflection nudge (16:00–20:30 CST when today had classes & no reflection yet)
+  if (policy.domains.g4_reflection && bj.hour >= 16 && bj.hour <= 20 && !todayReflectionExists) {
+    const todayClasses = inputs
+      .filter((i: { input_kind?: string; payload?: Record<string, unknown> }) =>
+        i.input_kind === "timetable" && Number(i.payload?.day_of_week) === bj.weekday && !isNonTeachingSupervisionSlot(i.payload || {}, allMemoriesText),
+      );
+    if (todayClasses.length > 0) {
+      candidates.push({
+        caseKey: `g4_reflection:${bj.isoDate}`,
+        domain: "g4_reflection",
+        title: `今日课后 30 秒复盘（${todayClasses.length} 节课）`,
+        summary: "趁课堂印象还在，花 30 秒记录今日节奏与薄弱点，明天备课将自动衔接。",
+        question: "今天课堂整体节奏和学生掌握度如何？",
+        hoursUntilDue: 3,
+        nextWakeupAt: new Date(nowMs + 2 * 3_600_000).toISOString(),
+        evidenceIds: todayClasses.map((c: { input_id: string }) => String(c.input_id)),
+        studentNames: [],
+        taskId: null,
+        existingArtifactId: null,
+        canAutoDraft: false,
+      });
+    }
+  }
+
+  // (F) G5: Parent Communication backlog (pending notes or parent signals, NEVER external_send!)
+  if (policy.domains.g5_parent) {
+    for (const s of students) {
+      const notes = Array.isArray(s.profile?.parent_notes) ? s.profile.parent_notes : [];
+      const pendingNote = notes.find((n: unknown) => {
+        const txt = typeof n === "string" ? n : String((n as { note?: string })?.note || "");
+        return /待补|待反馈|跟进不足|未及时回应|需要主动联系/u.test(txt);
+      });
+      if (pendingNote) {
+        const noteText = typeof pendingNote === "string" ? pendingNote : String((pendingNote as { note?: string })?.note || "");
+        const artId = `parent-l4-${bj.isoDate.slice(0, 7)}-${stableHash(String(s.student_id)).slice(0, 8)}`;
+        const existingArt = artifacts.find((a: { artifact_id?: string }) => a.artifact_id === artId);
+        candidates.push({
+          caseKey: `g5_parent:${s.student_id}:${bj.isoDate.slice(0, 7)}`,
+          domain: "g5_parent",
+          title: `家校沟通待补反馈 · ${s.name}`,
+          summary: `${s.name}（${s.class_name || "本班"}）档案备注提示需主动反馈：${noteText.slice(0, 68)}`,
+          question: `需要我先为 ${s.name} 家长起草一段温和、有事实依据的微信沟通话术供你审阅吗？（绝不自动外发）`,
+          hoursUntilDue: 36,
+          nextWakeupAt: new Date(nowMs + 6 * 3_600_000).toISOString(),
+          evidenceIds: [String(s.student_id)],
+          studentNames: [String(s.name)],
+          taskId: null,
+          existingArtifactId: existingArt ? String(existingArt.artifact_id) : null,
+          canAutoDraft: true,
+          severityBoost: 12,
+          draftPromptContext: JSON.stringify({ artifactId: artId, studentName: s.name, className: s.class_name, noteText: noteText.slice(0, 180) }),
+        });
+        break; // At most 1 parent backlog candidate per scan to keep focus calm
+      }
+    }
+  }
+
+  // Also include pending fact reviews as a compact G3/review item if >= 2
+  if (pendingFacts.length >= 2) {
+    candidates.push({
+      caseKey: `g3_admin:facts:${bj.isoDate}`,
+      domain: "g3_admin",
+      title: `${pendingFacts.length} 条学情事实候选待确认`,
+      summary: "课间可集中确认或驳回候选学生观察，确认后将正式进入长期档案。",
+      question: "要现在快速过一遍待确认事实吗？",
+      hoursUntilDue: 24,
+      nextWakeupAt: new Date(nowMs + 4 * 3_600_000).toISOString(),
+      evidenceIds: pendingFacts.slice(0, 5).map((f: { fact_id: string }) => String(f.fact_id)),
+      studentNames: [],
+      taskId: null,
+      existingArtifactId: null,
+      canAutoDraft: false,
+    });
+  }
+
+  // 3. Filter through Persistent Ledger (`work_cases`) + Safety Gate + 6-Dim Priority Scoring
+  const remainingBudget = () => Math.max(0, policy.dailyModelBudget - policy.usedModelCallsToday);
+  const scoredList: Array<{
+    candidate: CandidateDraft;
+    workCaseId: string;
+    fingerprint: string;
+    priority: L4PriorityVector;
+    action: L4Action;
+    priorState: string | null;
+    priorArtifactId: string | null;
+  }> = [];
+
+  for (const cand of candidates) {
+    const wcId = opportunityWorkCaseId(cand.caseKey);
+    const prior = existingCases.get(wcId);
+    const priorState = prior?.current_state || null;
+    const priorArtifactId = typeof prior?.work_case?.artifact_id === "string"
+      ? String(prior.work_case.artifact_id)
+      : cand.existingArtifactId;
+
+    // Anti-repeat iron law: never re-nag accepted, resolved, dismissed, or active-snooze items!
+    if (priorState && ["accepted", "resolved", "dismissed"].includes(priorState)) {
+      continue;
+    }
+    if (priorState === "snoozed") {
+      const snoozeUntil = typeof prior?.work_case?.snooze_until === "string" ? Date.parse(prior.work_case.snooze_until) : 0;
+      if (Number.isFinite(snoozeUntil) && snoozeUntil > nowMs) {
+        continue;
+      }
+    }
+
+    // Safety policy hard gate (forbids diagnostic labels & external_send)
+    const safety = evaluateL4SafetyGate({
+      text: `${cand.title} ${cand.summary}`,
+      audience: cand.domain === "g5_parent" ? "parent" : "teacher_internal",
+      externalSend: false,
+      teacherConfirmed: false,
+    });
+    if (safety.decision === "veto") {
+      continue;
+    }
+
+    const domainDismissals = policy.recentDismissalsByDomain[cand.domain] || 0;
+    const priority = computeL4Priority({
+      domain: cand.domain,
+      hoursUntilDue: cand.hoursUntilDue,
+      evidenceCount: cand.evidenceIds.length,
+      studentCount: Math.max(1, cand.studentNames.length),
+      severityBoost: cand.severityBoost,
+      isQuietHours: policy.quietHoursEnabled && bj.isQuietHours,
+      domainDismissals,
+      requiresModelCall: cand.canAutoDraft && !priorArtifactId,
+      remainingBudget: remainingBudget(),
+      dailyBudget: policy.dailyModelBudget,
+    });
+
+    const action = decideL4Action({
+      domain: cand.domain,
+      priority,
+      temperatureThreshold: policy.temperatureThreshold,
+      alreadyReady: Boolean(priorArtifactId && priorState === "act_draft_ready" && (cand.hoursUntilDue === null || cand.hoursUntilDue > 4)),
+      hoursUntilDue: cand.hoursUntilDue,
+      hasArtifactDraft: Boolean(priorArtifactId),
+      canAutoDraft: cand.canAutoDraft && remainingBudget() > 0 && Boolean(cloudCfg),
+    });
+
+    const fingerprint = `sha256:${stableHash(`${cand.caseKey}:${cand.summary}:${priorArtifactId || ""}`)}`;
+    scoredList.push({
+      candidate: cand,
+      workCaseId: wcId,
+      fingerprint,
+      priority,
+      action,
+      priorState,
+      priorArtifactId,
+    });
+  }
+
+  scoredList.sort((a, b) => b.priority.score - a.priority.score);
+
+  // 4. Model-Driven Holistic Evaluation + Temperature Gate (Proactive Engine v2!)
+  const llmEvaluations = new Map<string, { urgency: number; should_surface: boolean; partner_summary: string; question: string; reason: string }>();
+  const topForModel = scoredList.filter((x) => x.priority.score >= 28 || x.candidate.domain === "safety").slice(0, 6);
+  const canInvokeLlm =
+    Boolean(cloudCfg) &&
+    topForModel.length > 0 &&
+    remainingBudget() > 0 &&
+    (!(policy.quietHoursEnabled && bj.isQuietHours) || topForModel.some((x) => x.candidate.domain === "safety") || params.forceEvaluate === true);
+
+  let modelReason = "";
+  if (canInvokeLlm && cloudCfg) {
+    try {
+      const promptItems = topForModel.map((x) => ({
+        case_key: x.candidate.caseKey,
+        domain: x.candidate.domain,
+        title: x.candidate.title,
+        summary: x.candidate.summary,
+        algo_score: x.priority.score,
+        urgency: x.priority.urgency,
+        evidence_count: x.candidate.evidenceIds.length,
+        has_draft: Boolean(x.priorArtifactId),
+      }));
+      const evalPrompt = [
+        `你是 EduPi 教师智能副驾的 L4 决策中枢。当前北京时间：${bj.isoDate} 周${bj.weekday} ${String(bj.hour).padStart(2, "0")}:${String(bj.minute).padStart(2, "0")}。`,
+        `教师当前主动提醒温度阈值：${policy.temperatureThreshold}（满分为 1.0，阈值越高代表越克制、只报真正重要的事）。`,
+        `请综合评估以下候选机会，判断哪些值得主动浮出提醒、哪些应保持安静，并用简洁温暖的搭档口吻写一句 30-55 字提示（严禁贴负面标签或诊断词，严禁宣称已对外发送）：`,
+        JSON.stringify(promptItems, null, 2),
+        `必须严格输出 JSON：{"should_report":true/false,"reason":"一句话总判断","evaluations":[{"case_key":"...","urgency":0-100,"should_surface":true/false,"partner_summary":"...","question":"..."}]}`,
+      ].join("\n\n");
+
+      const resp = await fetch(`${cloudCfg.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cloudCfg.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: cloudCfg.modelId,
+          messages: [
+            { role: "system", content: "你是严谨克制的 EduPi L4 主动决策器，只输出合法 JSON。" },
+            { role: "user", content: evalPrompt },
+          ],
+          temperature: 0.25,
+          max_tokens: 750,
+        }),
+        signal: AbortSignal.timeout(22_000),
+      });
+      policy.usedModelCallsToday += 1;
+      if (resp.ok) {
+        const parsed = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const rawText = parsed.choices?.[0]?.message?.content?.trim() || "";
+        const match = rawText.match(/\{[\s\S]*\}/u);
+        if (match) {
+          const obj = JSON.parse(match[0]) as {
+            reason?: string;
+            evaluations?: Array<{
+              case_key?: string;
+              urgency?: number;
+              should_surface?: boolean;
+              partner_summary?: string;
+              question?: string;
+            }>;
+          };
+          modelReason = typeof obj.reason === "string" ? obj.reason.slice(0, 140) : "";
+          for (const ev of Array.isArray(obj.evaluations) ? obj.evaluations : []) {
+            if (!ev.case_key) continue;
+            const urgencyNum = typeof ev.urgency === "number" && Number.isFinite(ev.urgency)
+              ? Math.max(0, Math.min(100, Math.round(ev.urgency)))
+              : 50;
+            llmEvaluations.set(ev.case_key, {
+              urgency: urgencyNum,
+              should_surface: ev.should_surface === true,
+              partner_summary: sanitizeSensitiveLabeling(String(ev.partner_summary || "")).slice(0, 140),
+              question: sanitizeSensitiveLabeling(String(ev.question || "")).slice(0, 90),
+              reason: modelReason,
+            });
+          }
+        }
+      }
+    } catch {
+      // Deterministic 6-dim fallback remains active
+    }
+  }
+
+  // 5. Persist Opportunities to `edupi.work_cases`, Silent Auto-Draft top `act` item, & Deliver Reminders
+  const thresholdScore = Math.round(policy.temperatureThreshold * 100);
+  let surfacedCount = 0;
+  let createdReminders = 0;
+  let prepDraftCreated = false;
+  let firstPushPayload: { title: string; body: string; data: Record<string, unknown> } | null = null;
+  const newlyPersisted: L4OpportunityRecord[] = [];
+
+  for (const item of scoredList) {
+    const llm = llmEvaluations.get(item.candidate.caseKey);
+    const effectiveUrgency = item.candidate.domain === "safety"
+      ? 100
+      : llm
+        ? Math.round(item.priority.score * 0.45 + llm.urgency * 0.55)
+        : item.priority.score;
+
+    const passesTemperature =
+      item.candidate.domain === "safety" ||
+      (effectiveUrgency >= thresholdScore && (llm ? llm.should_surface || effectiveUrgency >= thresholdScore + 10 : true));
+
+    let finalState: L4OpportunityState = item.priorArtifactId && item.priorState === "act_draft_ready"
+      ? "act_draft_ready"
+      : !passesTemperature
+        ? item.action === "defer" ? "deferred" : "abstained"
+        : item.action === "escalate"
+          ? "escalated"
+          : item.action === "act"
+            ? "act_draft_ready"
+            : "ask";
+
+    let artifactId = item.priorArtifactId;
+
+    // Silent background draft generation for top 1 high-value `act` item (G1 prep / G2 followup / G5 parent)
+    if (
+      params.generateDrafts !== false &&
+      passesTemperature &&
+      item.action === "act" &&
+      !artifactId &&
+      !prepDraftCreated &&
+      cloudCfg &&
+      remainingBudget() > 0 &&
+      item.candidate.draftPromptContext
+    ) {
+      try {
+        const ctxObj = JSON.parse(item.candidate.draftPromptContext) as Record<string, unknown>;
+        const targetArtId = String(ctxObj.artifactId || `l4-draft-${stableHash(item.candidate.caseKey).slice(0, 10)}`);
+        let draftSystem = "你是 EduPi 资深教研副驾，输出精炼可靠的中文内部审阅草稿（Markdown），严禁贴负面标签或医学诊断词。";
+        let draftUser = "";
+        let draftTitle = `AI 主动草案 · ${item.candidate.title}`.slice(0, 120);
+
+        if (item.candidate.domain === "g1_prep") {
+          draftTitle = `AI 主动备课草案 · ${String(ctxObj.slotLabel || item.candidate.title)}`.slice(0, 120);
+          draftUser = [
+            `请为教师后台静默预备一份可直接上课使用的 40 分钟教案草案（Markdown）：`,
+            `- 课节：${String(ctxObj.slotLabel || "")}`,
+            ctxObj.priorityText ? `- 本周教学重点：${String(ctxObj.priorityText)}` : null,
+            Array.isArray(ctxObj.recentReflections) && ctxObj.recentReflections.length > 0
+              ? `- 近期课后反思：${ctxObj.recentReflections.join("；")}`
+              : null,
+            `包含：1) 教学目标与重难点；2) 5 分钟导入；3) 核心讲练环节；4) 2 道分层随堂测（附逐步核对后的标准答案）。控制在 650 字以内。`,
+          ].filter(Boolean).join("\n");
+        } else if (item.candidate.domain === "g2_followup") {
+          draftTitle = `学生跟进草案 · ${String(ctxObj.studentName || "")}`.slice(0, 120);
+          draftUser = [
+            `请为教师起草一份针对学生「${String(ctxObj.studentName || "")}」的 10 分钟课后跟进与观察提纲（仅供教师内部审阅）：`,
+            `- 近期观察依据：${Array.isArray(ctxObj.snippets) ? ctxObj.snippets.join("；") : item.candidate.summary}`,
+            `包含：1) 客观现象复核要点（不下定性标签）；2) 1 个具体课后微练习/提问动作；3) 下次课复查标准。控制在 400 字以内。`,
+          ].join("\n");
+        } else if (item.candidate.domain === "g5_parent") {
+          draftSystem = "你是 EduPi 家校沟通助手，输出温和、客观、有具体事实支撑、可直接复制微调的微信沟通草稿（绝不自动外发）。";
+          draftTitle = `家校沟通草稿 · ${String(ctxObj.studentName || "")}`.slice(0, 120);
+          draftUser = [
+            `请为「${String(ctxObj.studentName || "")}（${String(ctxObj.className || "本班")}）」起草一段发给家长的微信沟通草稿（先肯定亮点 → 客观说明需配合的小动作 → 表达共同支持，结尾提醒教师发送前核对称呼）：`,
+            `- 档案背景：${String(ctxObj.noteText || item.candidate.summary)}`,
+          ].join("\n");
+        }
+
+        if (draftUser) {
+          const dResp = await fetch(`${cloudCfg.baseUrl}/chat/completions`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${cloudCfg.apiKey}`,
+            },
+            body: JSON.stringify({
+              model: cloudCfg.modelId,
+              messages: [
+                { role: "system", content: draftSystem },
+                { role: "user", content: draftUser },
+              ],
+              max_tokens: 900,
+              temperature: 0.4,
+            }),
+            signal: AbortSignal.timeout(22_000),
+          });
+          policy.usedModelCallsToday += 1;
+          if (dResp.ok) {
+            const dp = (await dResp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+            const rawMd = sanitizeSensitiveLabeling((dp.choices?.[0]?.message?.content || "").trim());
+            if (rawMd.length >= 40) {
+              await adminDb.from("artifacts").upsert(
+                {
+                  workspace_id: workspaceId,
+                  artifact_id: targetArtId,
+                  title: draftTitle,
+                  relative_path: `artifacts/${targetArtId}.md`,
+                  origin: "preparation",
+                  access: "editable",
+                  size_bytes: new TextEncoder().encode(rawMd).byteLength,
+                  revision: 1,
+                  artifact: {
+                    content: rawMd,
+                    format: "markdown",
+                    source: "l4_core_engine",
+                    domain: item.candidate.domain,
+                    evidence_ids: item.candidate.evidenceIds,
+                  },
+                  external_send: false,
+                  updated_at: bj.nowIso,
+                },
+                { onConflict: "workspace_id,artifact_id" },
+              );
+              artifactId = targetArtId;
+              prepDraftCreated = true;
+              finalState = "act_draft_ready";
+            }
+          }
+        }
+      } catch {
+        if (finalState === "act_draft_ready" && !artifactId) {
+          finalState = "ask";
+        }
+      }
+    } else if (finalState === "act_draft_ready" && !artifactId) {
+      finalState = "ask";
+    }
+
+    const record: L4OpportunityRecord = {
+      work_case_id: item.workCaseId,
+      case_key: item.candidate.caseKey,
+      domain: item.candidate.domain,
+      title: item.candidate.title,
+      summary: item.candidate.summary,
+      partner_summary: llm?.partner_summary || item.candidate.summary,
+      question: llm?.question || item.candidate.question,
+      action: item.action,
+      state: finalState,
+      priority: { ...item.priority, score: effectiveUrgency },
+      llm_urgency: llm?.urgency ?? null,
+      llm_reason: llm?.reason || modelReason || null,
+      evidence_ids: item.candidate.evidenceIds,
+      student_names: item.candidate.studentNames,
+      artifact_id: artifactId,
+      task_id: item.candidate.taskId,
+      next_wakeup_at: item.candidate.nextWakeupAt,
+      snooze_until: null,
+      fingerprint: item.fingerprint,
+      requires_teacher_review: true,
+      external_send: false,
+      updated_at: bj.nowIso,
+    };
+
+    await adminDb.from("work_cases").upsert(
+      {
+        workspace_id: workspaceId,
+        work_case_id: record.work_case_id,
+        task_id: record.task_id,
+        current_state: record.state,
+        revision: 1,
+        work_case: record,
+        external_send: false,
+        deleted_at: null,
+        updated_at: bj.nowIso,
+      },
+      { onConflict: "workspace_id,work_case_id" },
+    );
+    newlyPersisted.push(record);
+
+    if (["act_draft_ready", "escalated", "ask"].includes(record.state)) {
+      surfacedCount += 1;
+      // Write deduplicated reminder notification for high-priority surfaced opportunities
+      if (record.state === "escalated" || record.state === "act_draft_ready") {
+        const dedupeKey = `l4-v2:${record.work_case_id}:${bj.isoDate}`;
+        const reminderId = `rem-l4-${stableHash(`${dedupeKey}:${nowMs}`).slice(0, 12)}`;
+        const remTitle = record.artifact_id ? `已为你备好：${record.title}` : record.title;
+        const { data: insRem } = await adminDb
+          .from("reminder_notifications")
+          .upsert(
+            {
+              workspace_id: workspaceId,
+              reminder_id: reminderId,
+              task_id: record.task_id,
+              title: remTitle.slice(0, 180),
+              body: record.partner_summary.slice(0, 380),
+              due_at: record.next_wakeup_at,
+              dedupe_key: dedupeKey,
+            },
+            { onConflict: "workspace_id,dedupe_key", ignoreDuplicates: true },
+          )
+          .select("reminder_id")
+          .maybeSingle();
+        if (insRem?.reminder_id) {
+          createdReminders += 1;
+          if (!firstPushPayload) {
+            firstPushPayload = {
+              title: remTitle,
+              body: record.partner_summary,
+              data: {
+                source: "edupi_l4_core",
+                work_case_id: record.work_case_id,
+                artifact_id: record.artifact_id || undefined,
+              },
+            };
+          }
+        }
+      }
+    }
+  }
+
+  policy.lastScanAt = bj.nowIso;
+  await saveL4Policy(adminDb, workspaceId, policy);
+
+  let pushedDevices = 0;
+  if (params.sendPushFn && firstPushPayload) {
+    pushedDevices = await params.sendPushFn(
+      firstPushPayload.title,
+      firstPushPayload.body,
+      firstPushPayload.data,
+    );
+  }
+
+  return {
+    workspace_id: workspaceId,
+    evaluated: scoredList.length,
+    surfaced: surfacedCount,
+    created_reminders: createdReminders,
+    prep_draft_created: prepDraftCreated,
+    pushed_devices: pushedDevices,
+    used_model_calls: policy.usedModelCallsToday,
+    daily_budget: policy.dailyModelBudget,
+    temperature_threshold: policy.temperatureThreshold,
+    model_reason: modelReason || null,
+    opportunities: newlyPersisted.filter((x) => ["act_draft_ready", "escalated", "ask"].includes(x.state)),
+  };
+}
+
+// ============================================================================
+// Nightly / On-Demand Subconscious Dream Consolidation (`subconscious_dream`)
+// Iron law: every surfaced insight MUST carry >=1 real evidence_ids & confidence >= 0.7
+// ============================================================================
+export async function runSubconsciousDreamForWorkspace(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  cloudCfg: CloudLlmConfigLike | null;
+  nowMs?: number;
+}) {
+  const { adminDb, workspaceId, cloudCfg } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const bj = getBeijingNowParts(nowMs);
+  const policy = await readL4Policy(adminDb, workspaceId, nowMs);
+
+  const [subState, eventsRes, memoriesRes] = await Promise.all([
+    loadSubconsciousState(adminDb, workspaceId),
+    adminDb
+      .from("student_events")
+      .select("event_id,kind,student_labels,topic,summary,observed_on")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .order("observed_on", { ascending: false })
+      .limit(30),
+    adminDb
+      .from("memories")
+      .select("memory_id,category,content,memory,updated_at")
+      .eq("workspace_id", workspaceId)
+      .eq("state", "active")
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false })
+      .limit(40),
+  ]);
+
+  const events = Array.isArray(eventsRes.data) ? eventsRes.data : [];
+  const memories = Array.isArray(memoriesRes.data) ? memoriesRes.data : [];
+  const validEvidencePool = new Set<string>([
+    ...subState.signals.map((s) => s.memory_id),
+    ...events.map((e: { event_id: string }) => String(e.event_id)),
+    ...memories.map((m: { memory_id: string }) => String(m.memory_id)),
+  ]);
+
+  const candidateInsights: Array<{ content: string; evidence_ids: string[]; confidence: number; related: string[] }> = [];
+
+  // Model-assisted dream consolidation when budget allows and signals/events exist
+  if (
+    cloudCfg &&
+    policy.usedModelCallsToday < policy.dailyModelBudget &&
+    (subState.signals.length > 0 || events.length >= 2)
+  ) {
+    try {
+      const prompt = [
+        `你是 EduPi 潜意识整理引擎（subconscious_dream）。请回顾以下真实弱信号、近期学生观察与教学记忆，提炼 0–3 条真正有价值的跨天教学洞察。`,
+        `铁律：1) 没发现明显模式就返回空数组，绝不硬凑；2) 每条洞察必须引用下面提供的真实 id 作为 evidence_ids；3) 严禁使用医学诊断词或负面贴标签词。`,
+        `【弱信号】\n${subState.signals.slice(0, 12).map((s) => `- (${s.memory_id}, 强度${s.strength}) ${s.content}`).join("\n") || "无"}`,
+        `【近期学生观察】\n${events.slice(0, 12).map((e: { event_id: string; student_labels?: string[]; summary?: string }) => `- (${e.event_id}) ${(e.student_labels || []).join("、")}: ${String(e.summary || "").slice(0, 80)}`).join("\n") || "无"}`,
+        `【近期记忆与智学洞察】\n${memories.filter((m: { memory?: Record<string, unknown> }) => m.memory?.kind !== "l4_policy" && m.memory?.kind !== "subconscious_signal").slice(0, 10).map((m: { memory_id: string; content?: string }) => `- (${m.memory_id}) ${String(m.content || "").slice(0, 90)}`).join("\n") || "无"}`,
+        `输出严格 JSON：{"insights":[{"content":"一句话洞察（30-70字）","evidence_ids":["真实id"],"confidence":0.75,"related":["关键词"]}]}`,
+      ].join("\n\n");
+
+      const resp = await fetch(`${cloudCfg.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cloudCfg.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: cloudCfg.modelId,
+          messages: [
+            { role: "system", content: "你是严谨的 EduPi 潜意识洞察整理器，只输出合法 JSON。" },
+            { role: "user", content: prompt },
+          ],
+          temperature: 0.2,
+          max_tokens: 600,
+        }),
+        signal: AbortSignal.timeout(22_000),
+      });
+      policy.usedModelCallsToday += 1;
+      if (resp.ok) {
+        const parsed = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const rawText = parsed.choices?.[0]?.message?.content?.trim() || "";
+        const m = rawText.match(/\{[\s\S]*\}/u);
+        if (m) {
+          const obj = JSON.parse(m[0]) as {
+            insights?: Array<{ content?: string; evidence_ids?: string[]; confidence?: number; related?: string[] }>;
+          };
+          for (const ins of Array.isArray(obj.insights) ? obj.insights.slice(0, 3) : []) {
+            const clean = sanitizeSensitiveLabeling(String(ins.content || "").trim());
+            const verifiedEvs = (Array.isArray(ins.evidence_ids) ? ins.evidence_ids : [])
+              .map(String)
+              .filter((id) => validEvidencePool.has(id));
+            const conf = typeof ins.confidence === "number" && Number.isFinite(ins.confidence)
+              ? Math.max(0, Math.min(1, ins.confidence))
+              : 0;
+            const safety = evaluateL4SafetyGate({ text: clean, audience: "teacher_internal", externalSend: false });
+            if (clean.length >= 10 && verifiedEvs.length >= 1 && safety.decision !== "veto") {
+              candidateInsights.push({
+                content: clean.slice(0, 220),
+                evidence_ids: verifiedEvs.slice(0, 8),
+                confidence: conf,
+                related: Array.isArray(ins.related) ? ins.related.map(String).slice(0, 6) : [],
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through to deterministic promotion below
+    }
+  }
+
+  // Deterministic promotion for strong recurring signals (strength >= 3)
+  for (const sig of subState.signals) {
+    if (sig.strength < 3) continue;
+    const safety = evaluateL4SafetyGate({ text: sig.content, audience: "teacher_internal", externalSend: false });
+    if (safety.decision === "veto") continue;
+    const evs = Array.from(new Set([sig.memory_id, ...sig.evidence_ids])).filter((id) => validEvidencePool.has(id));
+    if (evs.length === 0) continue;
+    candidateInsights.push({
+      content: `连续 ${sig.strength} 次观察到同类信号：${sig.content}`,
+      evidence_ids: evs.slice(0, 6),
+      confidence: Math.min(0.92, 0.68 + sig.strength * 0.05),
+      related: sig.related,
+    });
+  }
+
+  let created = 0;
+  let surfaced = 0;
+  for (const ins of candidateInsights) {
+    const insId = `l4-ins-${stableHash(ins.content).slice(0, 12)}`;
+    const status = ins.confidence >= 0.7 && ins.evidence_ids.length >= 1 ? "surfaced" : "brewing";
+    const { data: existing } = await adminDb
+      .from("memories")
+      .select("memory_id,memory")
+      .eq("workspace_id", workspaceId)
+      .eq("memory_id", insId)
+      .maybeSingle();
+    if (existing?.memory?.status === "dismissed" || existing?.memory?.status === "accepted") {
+      continue; // Respect prior teacher feedback!
+    }
+    await adminDb.from("memories").upsert(
+      {
+        workspace_id: workspaceId,
+        memory_id: insId,
+        category: "class",
+        content: ins.content,
+        state: "active",
+        memory: {
+          kind: "subconscious_insight",
+          confidence: ins.confidence,
+          evidence_ids: ins.evidence_ids,
+          status,
+          related: ins.related,
+          created_at: bj.nowIso,
+          surfaced_at: status === "surfaced" ? bj.nowIso : null,
+          dream_run_at: bj.nowIso,
+        },
+        revision: 1,
+        external_send: false,
+        updated_at: bj.nowIso,
+      },
+      { onConflict: "workspace_id,memory_id" },
+    );
+    created += 1;
+    if (status === "surfaced") surfaced += 1;
+  }
+
+  policy.lastDreamAt = bj.nowIso;
+  await saveL4Policy(adminDb, workspaceId, policy);
+
+  return {
+    workspace_id: workspaceId,
+    new_insights: created,
+    surfaced_insights: surfaced,
+    used_model_calls: policy.usedModelCallsToday,
+    daily_budget: policy.dailyModelBudget,
+    ran_at: bj.nowIso,
+  };
+}
+
+// ============================================================================
+// Mobile L4 Cockpit Reader & Persistent Teacher Feedback Handlers
+// ============================================================================
+export async function readL4Cockpit(adminDb: AdminDb, workspaceId: string) {
+  const [policy, subState, casesRes] = await Promise.all([
+    readL4Policy(adminDb, workspaceId),
+    loadSubconsciousState(adminDb, workspaceId),
+    adminDb
+      .from("work_cases")
+      .select("work_case_id,current_state,work_case,updated_at")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .like("work_case_id", "l4-opp-%")
+      .order("updated_at", { ascending: false })
+      .limit(40),
+  ]);
+
+  const nowMs = Date.now();
+  const opportunities: L4OpportunityRecord[] = [];
+  for (const row of Array.isArray(casesRes.data) ? casesRes.data : []) {
+    const wc = (row.work_case && typeof row.work_case === "object" ? row.work_case : null) as L4OpportunityRecord | null;
+    if (!wc || !wc.work_case_id) continue;
+    const state = String(row.current_state || wc.state) as L4OpportunityState;
+    if (["accepted", "resolved", "dismissed", "abstained"].includes(state)) continue;
+    if (state === "snoozed" && wc.snooze_until && Date.parse(wc.snooze_until) > nowMs) continue;
+    opportunities.push({ ...wc, state });
+  }
+  opportunities.sort((a, b) => (b.priority?.score ?? 0) - (a.priority?.score ?? 0));
+
+  const surfacedInsights: L4SubconsciousInsight[] = subState.insights.filter(
+    (i) => i.status === "surfaced" && i.evidence_ids.length > 0 && i.confidence >= 0.7,
+  );
+  const brewingInsights: L4SubconsciousInsight[] = subState.insights.filter((i) => i.status === "brewing");
+
+  return {
+    policy,
+    budget_summary: {
+      used: policy.usedModelCallsToday,
+      max: policy.dailyModelBudget,
+      remaining: Math.max(0, policy.dailyModelBudget - policy.usedModelCallsToday),
+      usage_date: policy.usageDate,
+    },
+    opportunities: opportunities.slice(0, 12),
+    surfaced_insights: surfacedInsights.slice(0, 8),
+    brewing_insights: brewingInsights.slice(0, 6),
+    signals: subState.signals.slice(0, 15),
+  };
+}
+
+export async function applyL4OpportunityFeedback(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  workCaseId: string;
+  feedback: "accept" | "snooze" | "dismiss" | "resolve";
+  snoozeHours?: number;
+}) {
+  const { adminDb, workspaceId, workCaseId, feedback } = params;
+  const { data: row } = await adminDb
+    .from("work_cases")
+    .select("work_case_id,current_state,revision,work_case")
+    .eq("workspace_id", workspaceId)
+    .eq("work_case_id", workCaseId)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (!row) return { ok: false, error: "主动机会不存在" };
+
+  const nowIso = new Date().toISOString();
+  const nextState: L4OpportunityState =
+    feedback === "accept"
+      ? "accepted"
+      : feedback === "resolve"
+        ? "resolved"
+        : feedback === "snooze"
+          ? "snoozed"
+          : "dismissed";
+
+  const snoozeHours = Math.max(1, Math.min(72, Number(params.snoozeHours || 3)));
+  const snoozeUntil = feedback === "snooze" ? new Date(Date.now() + snoozeHours * 3_600_000).toISOString() : null;
+  const prevWc = (row.work_case && typeof row.work_case === "object" ? row.work_case : {}) as Record<string, unknown>;
+  const nextWc = {
+    ...prevWc,
+    state: nextState,
+    snooze_until: snoozeUntil,
+    ...(snoozeUntil ? { next_wakeup_at: snoozeUntil } : {}),
+    last_feedback: { feedback, at: nowIso },
+    updated_at: nowIso,
+  };
+
+  await adminDb
+    .from("work_cases")
+    .update({
+      current_state: nextState,
+      revision: Number(row.revision || 0) + 1,
+      work_case: nextWc,
+      updated_at: nowIso,
+    })
+    .eq("workspace_id", workspaceId)
+    .eq("work_case_id", workCaseId);
+
+  // Feedback-driven next-cycle adaptation: dismissals raise domain interruptionCost, accepts lower it!
+  const domain = typeof prevWc.domain === "string" ? prevWc.domain : null;
+  if (domain && domain !== "safety") {
+    const policy = await readL4Policy(adminDb, workspaceId);
+    const cur = policy.recentDismissalsByDomain[domain] || 0;
+    if (feedback === "dismiss") {
+      policy.recentDismissalsByDomain[domain] = Math.min(5, cur + 1);
+    } else if (feedback === "accept" || feedback === "resolve") {
+      policy.recentDismissalsByDomain[domain] = Math.max(0, cur - 1);
+    }
+    await saveL4Policy(adminDb, workspaceId, policy);
+  }
+
+  return { ok: true, work_case_id: workCaseId, state: nextState, snooze_until: snoozeUntil };
+}
+
+export async function applyL4InsightFeedback(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  memoryId: string;
+  feedback: "accept" | "dismiss";
+}) {
+  const { adminDb, workspaceId, memoryId, feedback } = params;
+  const { data: row } = await adminDb
+    .from("memories")
+    .select("memory_id,content,memory,revision")
+    .eq("workspace_id", workspaceId)
+    .eq("memory_id", memoryId)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (!row) return { ok: false, error: "潜意识洞察不存在" };
+
+  const nowIso = new Date().toISOString();
+  const prevMem = (row.memory && typeof row.memory === "object" ? row.memory : {}) as Record<string, unknown>;
+  const nextStatus = feedback === "accept" ? "accepted" : "dismissed";
+
+  await adminDb
+    .from("memories")
+    .update({
+      state: feedback === "dismiss" ? "superseded" : "active",
+      memory: { ...prevMem, status: nextStatus, reviewed_at: nowIso },
+      revision: Number(row.revision || 0) + 1,
+      updated_at: nowIso,
+    })
+    .eq("workspace_id", workspaceId)
+    .eq("memory_id", memoryId);
+
+  return { ok: true, memory_id: memoryId, status: nextStatus };
+}

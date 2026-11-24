@@ -52,7 +52,12 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import { formatShortDate } from '@/utils/date';
+import {
+  formatRelativeDayBadge,
+  formatShortDate,
+  getTodayIso,
+  sortDatedItemsByProximity,
+} from '@/utils/date';
 
 type FilterStage = 'all' | TaskStage;
 type WorkspaceSection = 'tasks' | 'homeroom' | 'artifacts';
@@ -134,15 +139,22 @@ export default function WorkspaceBoardScreen() {
     [selectedTaskId, tasks],
   );
 
+  const todayIso = getTodayIso();
   const artifacts = artifactsQuery.data ?? [];
-  const homeworks = useMemo(
-    () => (Array.isArray(homeworkQuery.data) ? homeworkQuery.data : []),
-    [homeworkQuery.data],
-  );
-  const wslhTasks = useMemo(
-    () => (Array.isArray(wslhTasksQuery.data) ? wslhTasksQuery.data : []),
-    [wslhTasksQuery.data],
-  );
+  const homeworks = useMemo(() => {
+    const raw = Array.isArray(homeworkQuery.data) ? homeworkQuery.data : [];
+    return sortDatedItemsByProximity(raw, (hw) => hw.deadline || hw.date, {
+      getTitle: (hw) => hw.title,
+      todayIso,
+    });
+  }, [homeworkQuery.data, todayIso]);
+  const wslhTasks = useMemo(() => {
+    const raw = Array.isArray(wslhTasksQuery.data) ? wslhTasksQuery.data : [];
+    return sortDatedItemsByProximity(raw, (t) => t.deadline || t.createdAt, {
+      getTitle: (t) => t.title,
+      todayIso,
+    });
+  }, [todayIso, wslhTasksQuery.data]);
   const wslhRisks = useMemo(
     () => (Array.isArray(wslhRisksQuery.data) ? wslhRisksQuery.data : []),
     [wslhRisksQuery.data],
@@ -411,8 +423,11 @@ export default function WorkspaceBoardScreen() {
                 {visibleTasks.map((task) => {
                   const meta = stageMeta(task.stage);
                   const isDone = task.stage === 'done';
+                  const relDay = !isDone ? formatRelativeDayBadge(task.due_date, todayIso) : null;
                   const subtitle = [
-                    task.due_date ? `${formatShortDate(task.due_date)} 截止` : null,
+                    task.due_date
+                      ? `${formatShortDate(task.due_date)} 截止${relDay ? `（${relDay}）` : ''}`
+                      : null,
                     task.note,
                   ]
                     .filter(Boolean)

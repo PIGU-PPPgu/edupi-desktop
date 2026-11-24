@@ -38,7 +38,14 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import { formatDateRange, formatPeriodLabel, formatWeekdayLabel, getTodayIso } from '@/utils/date';
+import {
+  formatDateRange,
+  formatPeriodLabel,
+  formatRelativeDayBadge,
+  formatWeekdayLabel,
+  getTodayIso,
+  splitDatedItemsUpcomingAndPast,
+} from '@/utils/date';
 
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 7];
 
@@ -81,7 +88,8 @@ export default function ScheduleScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
-  const { query, timetable, calendar } = useDashboardData();
+  const { query, timetable, calendar, upcomingCalendar, pastCalendar } = useDashboardData();
+  const todayIso = getTodayIso();
   const wslh = useWslhSession();
   const addCalendarMutation = useAddCalendarItemMutation();
   const addTimetableMutation = useAddTimetableSlotMutation();
@@ -107,6 +115,15 @@ export default function ScheduleScreen() {
   const wslhEvents = useMemo(
     () => (Array.isArray(wslhScheduleQuery.data) ? wslhScheduleQuery.data : []),
     [wslhScheduleQuery.data],
+  );
+  const { upcoming: upcomingWslhEvents, past: pastWslhEvents } = useMemo(
+    () =>
+      splitDatedItemsUpcomingAndPast(wslhEvents, (ev) => ev.date, {
+        getEnd: (ev) => ev.endDate,
+        getTitle: (ev) => ev.title,
+        todayIso,
+      }),
+    [todayIso, wslhEvents],
   );
 
   const shiftWslhMonth = (delta: number) => {
@@ -528,24 +545,67 @@ export default function ScheduleScreen() {
         )
       ) : activeMode === 'calendar' ? (
         calendar.length > 0 ? (
-          <GroupedList variant="flat">
-            {calendar.map((item) => (
-              <Row
-                key={item.id}
-                title={item.name}
-                subtitle={item.notes || formatDateRange(item.date, item.end_date) || undefined}
-                subtitleLines={1}
-                leading={
-                  <Text style={[typography.caption1, styles.leftCol, { color: colors.textMuted }]}>
-                    {formatCompactMonthDay(item.date)}
-                  </Text>
-                }
-                trailing={item.type ? <Pill label={item.type} tone="neutral" /> : null}
-                chevron
-                onPress={() => setSelectedCalendar(item)}
-              />
-            ))}
-          </GroupedList>
+          <View style={{ gap: spacing.lg }}>
+            {upcomingCalendar.length > 0 ? (
+              <View style={{ gap: spacing.xs }}>
+                <SectionHeader title={`即将到来 · ${upcomingCalendar.length} 项（由近到远）`} />
+                <GroupedList variant="flat">
+                  {upcomingCalendar.map((item) => {
+                    const rel = formatRelativeDayBadge(item.date, todayIso, item.end_date);
+                    return (
+                      <Row
+                        key={item.id}
+                        title={item.name}
+                        subtitle={
+                          [rel, item.notes || formatDateRange(item.date, item.end_date)]
+                            .filter(Boolean)
+                            .join(' · ') || undefined
+                        }
+                        subtitleLines={1}
+                        leading={
+                          <Text
+                            style={[
+                              typography.caption1,
+                              styles.leftCol,
+                              { color: rel === '今天' || rel === '明天' ? colors.accent : colors.textMuted },
+                            ]}>
+                            {formatCompactMonthDay(item.date)}
+                          </Text>
+                        }
+                        trailing={item.type ? <Pill label={item.type} tone="neutral" /> : null}
+                        chevron
+                        onPress={() => setSelectedCalendar(item)}
+                      />
+                    );
+                  })}
+                </GroupedList>
+              </View>
+            ) : null}
+
+            {pastCalendar.length > 0 ? (
+              <View style={{ gap: spacing.xs }}>
+                <SectionHeader title={`已过日程 · ${pastCalendar.length} 项（最近在前）`} />
+                <GroupedList variant="flat">
+                  {pastCalendar.map((item) => (
+                    <Row
+                      key={item.id}
+                      title={item.name}
+                      subtitle={item.notes || formatDateRange(item.date, item.end_date) || undefined}
+                      subtitleLines={1}
+                      leading={
+                        <Text style={[typography.caption1, styles.leftCol, { color: colors.textDim }]}>
+                          {formatCompactMonthDay(item.date)}
+                        </Text>
+                      }
+                      trailing={item.type ? <Pill label={item.type} tone="neutral" /> : null}
+                      chevron
+                      onPress={() => setSelectedCalendar(item)}
+                    />
+                  ))}
+                </GroupedList>
+              </View>
+            ) : null}
+          </View>
         ) : (
           <EmptyState
             icon="calendar"
@@ -577,28 +637,81 @@ export default function ScheduleScreen() {
           {wslhScheduleQuery.isLoading ? (
             <SkeletonCard lines={3} />
           ) : wslhEvents.length > 0 ? (
-            <GroupedList variant="flat">
-              {wslhEvents.map((ev) => (
-                <Row
-                  key={ev.id || ev._id}
-                  title={ev.title}
-                  subtitle={ev.description || ev.notes || ev.desc || undefined}
-                  subtitleLines={1}
-                  leading={
-                    <Text style={[typography.caption1, styles.leftCol, { color: colors.textMuted }]}>
-                      {formatCompactMonthDay(ev.date)}
-                    </Text>
-                  }
-                  trailing={
-                    ev.type || ev.category ? (
-                      <Pill label={formatWslhScheduleType(ev.type || ev.category)} tone="neutral" />
-                    ) : null
-                  }
-                  chevron
-                  onPress={() => setSelectedWslhEvent(ev)}
-                />
-              ))}
-            </GroupedList>
+            <View style={{ gap: spacing.lg }}>
+              {upcomingWslhEvents.length > 0 ? (
+                <View style={{ gap: spacing.xs }}>
+                  <SectionHeader title={`即将到来 · ${upcomingWslhEvents.length} 项`} />
+                  <GroupedList variant="flat">
+                    {upcomingWslhEvents.map((ev) => {
+                      const rel = formatRelativeDayBadge(ev.date, todayIso, ev.endDate);
+                      return (
+                        <Row
+                          key={ev.id || ev._id}
+                          title={ev.title}
+                          subtitle={
+                            [rel, ev.description || ev.notes || ev.desc]
+                              .filter(Boolean)
+                              .join(' · ') || undefined
+                          }
+                          subtitleLines={1}
+                          leading={
+                            <Text
+                              style={[
+                                typography.caption1,
+                                styles.leftCol,
+                                { color: rel === '今天' || rel === '明天' ? colors.accent : colors.textMuted },
+                              ]}>
+                              {formatCompactMonthDay(ev.date)}
+                            </Text>
+                          }
+                          trailing={
+                            ev.type || ev.category ? (
+                              <Pill
+                                label={formatWslhScheduleType(ev.type || ev.category)}
+                                tone="neutral"
+                              />
+                            ) : null
+                          }
+                          chevron
+                          onPress={() => setSelectedWslhEvent(ev)}
+                        />
+                      );
+                    })}
+                  </GroupedList>
+                </View>
+              ) : null}
+
+              {pastWslhEvents.length > 0 ? (
+                <View style={{ gap: spacing.xs }}>
+                  <SectionHeader title={`已过安排 · ${pastWslhEvents.length} 项`} />
+                  <GroupedList variant="flat">
+                    {pastWslhEvents.map((ev) => (
+                      <Row
+                        key={ev.id || ev._id}
+                        title={ev.title}
+                        subtitle={ev.description || ev.notes || ev.desc || undefined}
+                        subtitleLines={1}
+                        leading={
+                          <Text style={[typography.caption1, styles.leftCol, { color: colors.textDim }]}>
+                            {formatCompactMonthDay(ev.date)}
+                          </Text>
+                        }
+                        trailing={
+                          ev.type || ev.category ? (
+                            <Pill
+                              label={formatWslhScheduleType(ev.type || ev.category)}
+                              tone="neutral"
+                            />
+                          ) : null
+                        }
+                        chevron
+                        onPress={() => setSelectedWslhEvent(ev)}
+                      />
+                    ))}
+                  </GroupedList>
+                </View>
+              ) : null}
+            </View>
           ) : (
             <EmptyState
               icon="calendar.badge.plus"

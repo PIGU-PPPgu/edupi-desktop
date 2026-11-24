@@ -19,6 +19,17 @@ import {
   type WorkspaceMcpServerRow,
   type WorkspaceSkillRow,
 } from "./harness.ts";
+import {
+  applyL4InsightFeedback,
+  applyL4OpportunityFeedback,
+  getBeijingNowParts,
+  readL4Cockpit,
+  readL4Policy,
+  runCoreL4ScanForWorkspace,
+  runSubconsciousDreamForWorkspace,
+  saveL4Policy,
+} from "./l4-engine.ts";
+import { runSameTurnPerceptionAndContext } from "./l4-perception.ts";
 import { discoverRemoteMcpTools, validateRemoteMcpUrl } from "./mcp.ts";
 
 type AdminDb = Awaited<ReturnType<typeof requireWorkspaceAdmin>>["adminDb"];
@@ -562,6 +573,10 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       const isSchedule = str("action") === "schedule";
       return { label: isSchedule ? "安排主动待办提醒" : "核对待办提醒列表", shape: isSchedule ? "arm" : "magnifier" };
     }
+    case "edupi_subconscious_note":
+      return { label: "记录潜意识弱信号", shape: "cube" };
+    case "edupi_subconscious_review":
+      return { label: "检索潜意识洞察与弱信号", shape: "magnifier" };
     case "wslh_class_brief":
       return { label: "读取今日班情概况", shape: "magnifier" };
     case "wslh_attendance_query":
@@ -665,7 +680,7 @@ async function runCloudTurn(params: {
     const enabledSkills = allSkills.filter((s) => s.enabled);
     const enabledMcpServers = allMcpServers.filter((m) => m.enabled);
 
-    const [{ data: histRows }, systemPrompt] = await Promise.all([
+    const [{ data: histRows }, baseSystemPrompt, { data: rosterRows }] = await Promise.all([
       adminDb
         .from("chat_messages")
         .select("role,content,status")
@@ -685,7 +700,30 @@ async function runCloudTurn(params: {
         effectiveThinking,
         Boolean(wslhToken),
       ),
+      adminDb
+        .from("student_profiles")
+        .select("name")
+        .eq("workspace_id", workspaceId)
+        .is("deleted_at", null)
+        .limit(120),
     ]);
+
+    const latestUserRow = [...(Array.isArray(histRows) ? histRows : [])]
+      .reverse()
+      .find((r) => r.role === "user" && typeof r.content === "string" && r.content.trim());
+    const rosterNames = (Array.isArray(rosterRows) ? rosterRows : [])
+      .map((r: { name?: unknown }) => String(r.name || "").trim())
+      .filter(Boolean);
+    const perception = await runSameTurnPerceptionAndContext({
+      adminDb,
+      workspaceId,
+      userText: latestUserRow ? String(latestUserRow.content) : "",
+      rosterNames,
+      messageId,
+    });
+    const systemPrompt = perception.contextBlock
+      ? `${baseSystemPrompt}\n\n${perception.contextBlock}`
+      : baseSystemPrompt;
 
     const { openAiTools, mcpBindings } = buildCloudToolsForTurn({
       toolPreset: cfg.toolPreset,
@@ -1153,6 +1191,11 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, artifacts: data || [], external_send: false });
   }
 
+  if (mode === "l4_cockpit") {
+    const cockpit = await readL4Cockpit(context.adminDb, context.workspaceId);
+    return json({ ok: true, ...cockpit, external_send: false });
+  }
+
   if (mode === "teaching_notes") {
     const { data, error } = await context.adminDb
       .from("memories")
@@ -1263,11 +1306,81 @@ function getBeijingDateInfo(offsetDays = 0) {
   return { iso, weekday, hour: d.getUTCHours() };
 }
 
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function sendApnsJwtPushBestEffort(
+  apnsTokens: string[],
+  title: string,
+  bodyText: string,
+  data?: Record<string, unknown>,
+): Promise<number> {
+  const keyP8 = Deno.env.get("APNS_KEY_P8")?.trim();
+  const keyId = Deno.env.get("APNS_KEY_ID")?.trim();
+  const teamId = Deno.env.get("APNS_TEAM_ID")?.trim() || "BY3XZG2839";
+  const bundleId = Deno.env.get("APNS_BUNDLE_ID")?.trim() || "com.abcwyc.edupi";
+  if (!keyP8 || !keyId || apnsTokens.length === 0) return 0;
+
+  try {
+    const pemBody = keyP8
+      .replace(/-----BEGIN PRIVATE KEY-----/g, "")
+      .replace(/-----END PRIVATE KEY-----/g, "")
+      .replace(/\s+/g, "");
+    const rawDer = Uint8Array.from(atob(pemBody), (c) => c.charCodeAt(0));
+    const cryptoKey = await crypto.subtle.importKey(
+      "pkcs8",
+      rawDer.buffer,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["sign"],
+    );
+    const enc = new TextEncoder();
+    const header = toBase64Url(enc.encode(JSON.stringify({ alg: "ES256", kid: keyId })));
+    const claims = toBase64Url(enc.encode(JSON.stringify({ iss: teamId, iat: Math.floor(Date.now() / 1000) })));
+    const sigBuf = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      cryptoKey,
+      enc.encode(`${header}.${claims}`),
+    );
+    const jwt = `${header}.${claims}.${toBase64Url(new Uint8Array(sigBuf))}`;
+    const apnsHost = Deno.env.get("APNS_SANDBOX") === "1"
+      ? "https://api.sandbox.push.apple.com"
+      : "https://api.push.apple.com";
+
+    let sent = 0;
+    for (const hexToken of apnsTokens.slice(0, 8)) {
+      const resp = await fetch(`${apnsHost}/3/device/${hexToken}`, {
+        method: "POST",
+        headers: {
+          authorization: `bearer ${jwt}`,
+          "apns-topic": bundleId,
+          "apns-push-type": "alert",
+          "apns-priority": "10",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          aps: { alert: { title: title.slice(0, 120), body: bodyText.slice(0, 200) }, sound: "default" },
+          ...(data || {}),
+        }),
+        signal: AbortSignal.timeout(6_000),
+      });
+      if (resp.ok) sent += 1;
+    }
+    return sent;
+  } catch {
+    return 0;
+  }
+}
+
 async function sendExpoPushBestEffort(
   adminDb: AdminDb,
   workspaceId: string,
   title: string,
   bodyText: string,
+  extraData?: Record<string, unknown>,
 ) {
   try {
     const { data } = await adminDb
@@ -1276,24 +1389,35 @@ async function sendExpoPushBestEffort(
       .eq("workspace_id", workspaceId)
       .eq("enabled", true)
       .limit(12);
-    const tokens = (Array.isArray(data) ? data : [])
+    const rows = Array.isArray(data) ? data : [];
+    const expoTokens = rows
       .filter((t) => typeof t.device_token === "string" && t.device_token.startsWith("ExponentPushToken["))
       .map((t) => t.device_token as string);
-    if (tokens.length === 0) return 0;
-    const messages = tokens.map((to) => ({
-      to,
-      sound: "default",
-      title,
-      body: bodyText.slice(0, 180),
-      data: { source: "edupi_l4_proactive" },
-    }));
-    await fetch("https://exp.host/--/api/v2/push/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(messages),
-      signal: AbortSignal.timeout(6_000),
-    });
-    return tokens.length;
+    const apnsTokens = rows
+      .filter((t) => t.token_type === "apns" && typeof t.device_token === "string" && /^[a-f0-9]{64,200}$/iu.test(t.device_token))
+      .map((t) => t.device_token as string);
+
+    let sent = 0;
+    if (expoTokens.length > 0) {
+      const messages = expoTokens.map((to) => ({
+        to,
+        sound: "default",
+        title,
+        body: bodyText.slice(0, 180),
+        data: { source: "edupi_l4_proactive", ...(extraData || {}) },
+      }));
+      await fetch("https://exp.host/--/api/v2/push/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(messages),
+        signal: AbortSignal.timeout(6_000),
+      });
+      sent += expoTokens.length;
+    }
+    if (apnsTokens.length > 0) {
+      sent += await sendApnsJwtPushBestEffort(apnsTokens, title, bodyText, extraData);
+    }
+    return sent;
   } catch {
     return 0;
   }
@@ -1302,242 +1426,19 @@ async function sendExpoPushBestEffort(
 async function runL4ProactiveScanForWorkspace(
   adminDb: AdminDb,
   workspaceId: string,
-  opts: { generatePrepDraft?: boolean; sendPush?: boolean } = {},
+  opts: { generatePrepDraft?: boolean; sendPush?: boolean; forceEvaluate?: boolean } = {},
 ) {
-  const today = getBeijingDateInfo(0);
-  const tomorrow = getBeijingDateInfo(1);
-
-  const [inputsRes, tasksRes, factsRes, memoriesRes] = await Promise.all([
-    adminDb
-      .from("education_inputs")
-      .select("input_id,input_kind,payload")
-      .eq("workspace_id", workspaceId)
-      .in("input_kind", ["timetable", "calendar"])
-      .is("deleted_at", null)
-      .limit(60),
-    adminDb
-      .from("tasks")
-      .select("task_id,title,stage,due_date")
-      .eq("workspace_id", workspaceId)
-      .is("deleted_at", null)
-      .neq("stage", "done")
-      .limit(40),
-    adminDb
-      .from("facts")
-      .select("fact_id,status")
-      .eq("workspace_id", workspaceId)
-      .in("status", ["candidate", "held"])
-      .limit(40),
-    adminDb
-      .from("memories")
-      .select("memory_id,content,memory,updated_at")
-      .eq("workspace_id", workspaceId)
-      .eq("category", "teaching")
-      .eq("state", "active")
-      .is("deleted_at", null)
-      .order("updated_at", { ascending: false })
-      .limit(30),
-  ]);
-
-  const inputs = Array.isArray(inputsRes.data) ? inputsRes.data : [];
-  const tasks = Array.isArray(tasksRes.data) ? tasksRes.data : [];
-  const pendingFacts = Array.isArray(factsRes.data) ? factsRes.data : [];
-  const memories = Array.isArray(memoriesRes.data) ? memoriesRes.data : [];
-
-  const activePriorities = memories.filter((m) => {
-    const mem = m.memory && typeof m.memory === "object" ? (m.memory as Record<string, unknown>) : {};
-    return mem.kind === "teaching_priority" && mem.done !== true;
+  const cloudCfg = await resolveCloudLlmConfig(adminDb, workspaceId);
+  return await runCoreL4ScanForWorkspace({
+    adminDb,
+    workspaceId,
+    cloudCfg,
+    generateDrafts: opts.generatePrepDraft !== false,
+    forceEvaluate: opts.forceEvaluate === true,
+    sendPushFn: opts.sendPush === true
+      ? (title, body, data) => sendExpoPushBestEffort(adminDb, workspaceId, title, body, data)
+      : undefined,
   });
-  const recentReflections = memories.filter((m) => {
-    const mem = m.memory && typeof m.memory === "object" ? (m.memory as Record<string, unknown>) : {};
-    return mem.kind === "lesson_reflection";
-  });
-
-  const targetDay = today.hour >= 15 ? tomorrow : today;
-  const targetSlots = inputs
-    .filter((i) => i.input_kind === "timetable")
-    .map((i) => (i.payload || {}) as Record<string, unknown>)
-    .filter((p) => Number(p.day_of_week) === targetDay.weekday)
-    .sort((a, b) => Number(a.period || 0) - Number(b.period || 0));
-
-  const dueTasks = tasks.filter(
-    (t) => typeof t.due_date === "string" && t.due_date.slice(0, 10) <= today.iso,
-  );
-  const reviewTasks = tasks.filter((t) => t.stage === "review");
-
-  const candidates: Array<{ dedupeKey: string; title: string; body: string; taskId?: string | null }> = [];
-
-  if (dueTasks.length > 0) {
-    const topTitles = dueTasks.slice(0, 3).map((t) => t.title).join("、");
-    candidates.push({
-      dedupeKey: `l4-srv:${today.iso}:due-tasks`,
-      title: `今日到期任务提醒（${dueTasks.length} 项）`,
-      body: `待优先推进：${topTitles}${dueTasks.length > 3 ? " 等" : ""}`,
-      taskId: dueTasks[0]?.task_id || null,
-    });
-  }
-
-  if (reviewTasks.length + pendingFacts.length > 0) {
-    candidates.push({
-      dedupeKey: `l4-srv:${today.iso}:review-queue`,
-      title: `有 ${reviewTasks.length + pendingFacts.length} 项教学任务或事实待审核`,
-      body: `包含 ${reviewTasks.length} 项待确认任务与 ${pendingFacts.length} 条待确认学情事实，建议课间集中确认。`,
-    });
-  }
-
-  let prepDraftCreated = false;
-  if (targetSlots.length > 0 || activePriorities.length > 0) {
-    const firstSlot = targetSlots[0];
-    const slotDesc = firstSlot
-      ? `${today.hour >= 15 ? "明日" : "今日"}第 ${String(firstSlot.period || "?")} 节 ${String(firstSlot.subject || "课程")} ${String(firstSlot.class_name || "")}`.trim()
-      : "本周教学重点";
-    const prioritySummary = activePriorities
-      .slice(0, 2)
-      .map((p) => {
-        const mem = (p.memory || {}) as Record<string, unknown>;
-        return String(mem.topic || p.content).slice(0, 36);
-      })
-      .join("；");
-
-    if (opts.generatePrepDraft === true) {
-      const artifactId = `prep-l4-${targetDay.iso}`;
-      const { data: existingArt } = await adminDb
-        .from("artifacts")
-        .select("artifact_id")
-        .eq("workspace_id", workspaceId)
-        .eq("artifact_id", artifactId)
-        .is("deleted_at", null)
-        .maybeSingle();
-
-      if (!existingArt) {
-        const cloudCfg = await resolveCloudLlmConfig(adminDb, workspaceId);
-        if (cloudCfg) {
-          try {
-            const reflHints = recentReflections
-              .slice(0, 2)
-              .map((r) => String(r.content || "").slice(0, 120))
-              .join("\n");
-            const promptText = [
-              `请为教师主动生成一份简洁可直接上课使用的 40 分钟备课草案（Markdown）：`,
-              `- 目标课节：${slotDesc}`,
-              prioritySummary ? `- 本周教学重点：${prioritySummary}` : null,
-              reflHints ? `- 近期课后反思参考：\n${reflHints}` : null,
-              `请包含：1) 教学目标与重难点；2) 5 分钟复习导入；3) 核心讲练环节；4) 2 道随堂检测题（附标准答案与易错点提示）。控制在 600 字以内。`,
-            ]
-              .filter(Boolean)
-              .join("\n");
-
-            const res = await fetch(`${cloudCfg.baseUrl}/chat/completions`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${cloudCfg.apiKey}`,
-              },
-              body: JSON.stringify({
-                model: cloudCfg.modelId,
-                messages: [
-                  { role: "system", content: "你是 EduPi 资深教研备课副驾，输出精炼可靠的中文教案草案。" },
-                  { role: "user", content: promptText },
-                ],
-                max_tokens: 900,
-              }),
-              signal: AbortSignal.timeout(20_000),
-            });
-            if (res.ok) {
-              const parsed = (await res.json()) as {
-                choices?: Array<{ message?: { content?: string } }>;
-              };
-              const draftMd = (parsed.choices?.[0]?.message?.content || "").trim();
-              if (draftMd) {
-                const title = `AI 主动备课草案 · ${slotDesc}`.slice(0, 120);
-                const nowIso = new Date().toISOString();
-                await adminDb.from("artifacts").upsert(
-                  {
-                    workspace_id: workspaceId,
-                    artifact_id: artifactId,
-                    title,
-                    origin: "preparation",
-                    access: "editable",
-                    size_bytes: new TextEncoder().encode(draftMd).byteLength,
-                    revision: 1,
-                    artifact: {
-                      content: draftMd,
-                      summary: `L4 主动巡检于 ${targetDay.iso} 预备`,
-                      source: "l4_proactive_scan",
-                    },
-                    external_send: false,
-                    updated_at: nowIso,
-                  },
-                  { onConflict: "workspace_id,artifact_id" },
-                );
-                prepDraftCreated = true;
-                candidates.push({
-                  dedupeKey: `l4-srv:${targetDay.iso}:prep-draft`,
-                  title: `已为你预备「${slotDesc}」备课草案`,
-                  body: `结合本周重点${prioritySummary ? `（${prioritySummary}）` : ""}生成了教案与随堂测，可在「工作区 · 教学产物」直接审阅。`,
-                });
-              }
-            }
-          } catch {
-            // fallback to plain reminder below
-          }
-        }
-      }
-    }
-
-    if (!prepDraftCreated) {
-      candidates.push({
-        dedupeKey: `l4-srv:${targetDay.iso}:lesson-prep-hint`,
-        title: `课前提醒 · ${slotDesc}`,
-        body: prioritySummary
-          ? `本周教学重点：${prioritySummary}。建议提前核对随堂检测与学情分层。`
-          : `即将进入${slotDesc}，可一键让 EduPi 结合班级学情准备 40 分钟教案与随堂测。`,
-      });
-    }
-  }
-
-  let createdCount = 0;
-  let firstCreated: { title: string; body: string } | null = null;
-  for (const item of candidates) {
-    const reminderId = `rem-l4-${crypto.randomUUID().slice(0, 12)}`;
-    const { data } = await adminDb
-      .from("reminder_notifications")
-      .upsert(
-        {
-          workspace_id: workspaceId,
-          reminder_id: reminderId,
-          task_id: item.taskId || null,
-          title: item.title,
-          body: item.body,
-          dedupe_key: item.dedupeKey,
-        },
-        { onConflict: "workspace_id,dedupe_key", ignoreDuplicates: true },
-      )
-      .select("reminder_id,title,body")
-      .maybeSingle();
-    if (data?.reminder_id) {
-      createdCount += 1;
-      if (!firstCreated) firstCreated = { title: item.title, body: item.body };
-    }
-  }
-
-  let pushedDevices = 0;
-  if (opts.sendPush === true && createdCount > 0 && firstCreated) {
-    pushedDevices = await sendExpoPushBestEffort(
-      adminDb,
-      workspaceId,
-      firstCreated.title,
-      firstCreated.body,
-    );
-  }
-
-  return {
-    workspace_id: workspaceId,
-    evaluated: candidates.length,
-    created_reminders: createdCount,
-    prep_draft_created: prepDraftCreated,
-    pushed_devices: pushedDevices,
-  };
 }
 
 async function handleServiceCronL4Scan(
@@ -1562,7 +1463,13 @@ async function handleServiceCronL4Scan(
 
   let workspaceIds: string[] = [];
   if (targetWs) {
-    workspaceIds = targetWs;
+    const { data: wsRows } = await adminDb
+      .from("workspaces")
+      .select("id")
+      .in("id", targetWs);
+    workspaceIds = (Array.isArray(wsRows) ? wsRows : [])
+      .map((r) => String(r.id || ""))
+      .filter(Boolean);
   } else {
     const { data: wsRows } = await adminDb
       .from("workspaces")
@@ -1574,27 +1481,50 @@ async function handleServiceCronL4Scan(
       .filter(Boolean);
   }
 
-  const generatePrepDraft = body.generate_prep_draft === true;
+  const cronMode = body.mode === "dream" ? "dream" : "hourly";
+  const generatePrepDraft = body.generate_prep_draft !== false;
   const sendPush = body.send_push !== false;
   const results = [];
   let totalCreated = 0;
   let totalPrepDrafts = 0;
+  let totalInsights = 0;
+  const bjNow = getBeijingNowParts();
 
   for (const wsId of workspaceIds) {
+    if (cronMode === "dream") {
+      const cloudCfg = await resolveCloudLlmConfig(adminDb, wsId);
+      const dreamRes = await runSubconsciousDreamForWorkspace({ adminDb, workspaceId: wsId, cloudCfg });
+      results.push({ mode: "dream", ...dreamRes });
+      totalInsights += dreamRes.new_insights;
+      continue;
+    }
+
     const res = await runL4ProactiveScanForWorkspace(adminDb, wsId, {
       generatePrepDraft,
       sendPush,
     });
-    results.push(res);
+    results.push({ mode: "hourly", ...res });
     totalCreated += res.created_reminders;
     if (res.prep_draft_created) totalPrepDrafts += 1;
+
+    // Missed-window Dream catch-up: if lastDreamAt > 22h ago and hour is 07-08 or 22-23 CST
+    const policy = await readL4Policy(adminDb, wsId);
+    const lastDreamMs = policy.lastDreamAt ? Date.parse(policy.lastDreamAt) : 0;
+    const dreamOverdue = !lastDreamMs || Date.now() - lastDreamMs > 22 * 3_600_000;
+    if (policy.enabled && dreamOverdue && (bjNow.hour === 7 || bjNow.hour === 8 || bjNow.hour >= 22)) {
+      const cloudCfg = await resolveCloudLlmConfig(adminDb, wsId);
+      const dreamRes = await runSubconsciousDreamForWorkspace({ adminDb, workspaceId: wsId, cloudCfg });
+      totalInsights += dreamRes.new_insights;
+    }
   }
 
   return json({
     ok: true,
+    mode: cronMode,
     scanned_workspaces: workspaceIds.length,
     total_created_reminders: totalCreated,
     total_prep_drafts: totalPrepDrafts,
+    total_new_insights: totalInsights,
     ran_at: new Date().toISOString(),
     results,
     external_send: false,
@@ -2445,10 +2375,80 @@ async function handlePost(request: Request): Promise<Response> {
 
   if (action === "run_l4_proactive_scan") {
     const result = await runL4ProactiveScanForWorkspace(context.adminDb, context.workspaceId, {
-      generatePrepDraft: body.generate_prep_draft === true,
+      generatePrepDraft: body.generate_prep_draft !== false,
       sendPush: false,
+      forceEvaluate: true,
     });
     return json({ ok: true, ...result, external_send: false });
+  }
+
+  if (action === "save_l4_policy") {
+    const current = await readL4Policy(context.adminDb, context.workspaceId);
+    const domIn = body.domains && typeof body.domains === "object" ? (body.domains as Record<string, unknown>) : {};
+    const saved = await saveL4Policy(context.adminDb, context.workspaceId, {
+      ...current,
+      enabled: typeof body.enabled === "boolean" ? body.enabled : current.enabled,
+      temperatureThreshold: typeof body.temperature_threshold === "number"
+        ? body.temperature_threshold
+        : current.temperatureThreshold,
+      dailyModelBudget: typeof body.daily_model_budget === "number"
+        ? body.daily_model_budget
+        : current.dailyModelBudget,
+      quietHoursEnabled: typeof body.quiet_hours_enabled === "boolean"
+        ? body.quiet_hours_enabled
+        : current.quietHoursEnabled,
+      domains: {
+        g1_prep: typeof domIn.g1_prep === "boolean" ? domIn.g1_prep : current.domains.g1_prep,
+        g2_followup: typeof domIn.g2_followup === "boolean" ? domIn.g2_followup : current.domains.g2_followup,
+        g3_admin: typeof domIn.g3_admin === "boolean" ? domIn.g3_admin : current.domains.g3_admin,
+        g4_reflection: typeof domIn.g4_reflection === "boolean" ? domIn.g4_reflection : current.domains.g4_reflection,
+        g5_parent: typeof domIn.g5_parent === "boolean" ? domIn.g5_parent : current.domains.g5_parent,
+      },
+    });
+    return json({ ok: true, policy: saved, external_send: false });
+  }
+
+  if (action === "l4_opportunity_feedback") {
+    const workCaseId = text(body.work_case_id, 160);
+    const fb = body.feedback;
+    if (!workCaseId || (fb !== "accept" && fb !== "snooze" && fb !== "dismiss" && fb !== "resolve")) {
+      throw new ApiError(400, "invalid_request", "主动机会反馈参数无效");
+    }
+    const res = await applyL4OpportunityFeedback({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      workCaseId,
+      feedback: fb,
+      snoozeHours: typeof body.snooze_hours === "number" ? body.snooze_hours : 3,
+    });
+    if (!res.ok) throw new ApiError(404, "not_found", res.error || "主动机会不存在");
+    return json({ ...res, external_send: false });
+  }
+
+  if (action === "l4_insight_feedback") {
+    const memoryId = text(body.memory_id, 160);
+    const fb = body.feedback;
+    if (!memoryId || (fb !== "accept" && fb !== "dismiss")) {
+      throw new ApiError(400, "invalid_request", "洞察反馈参数无效");
+    }
+    const res = await applyL4InsightFeedback({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      memoryId,
+      feedback: fb,
+    });
+    if (!res.ok) throw new ApiError(404, "not_found", res.error || "洞察不存在");
+    return json({ ...res, external_send: false });
+  }
+
+  if (action === "run_l4_dream") {
+    const cloudCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId);
+    const res = await runSubconsciousDreamForWorkspace({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      cloudCfg,
+    });
+    return json({ ok: true, ...res, external_send: false });
   }
 
   if (action === "sync_desktop_session") {

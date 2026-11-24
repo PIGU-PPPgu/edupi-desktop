@@ -156,6 +156,118 @@ export interface ArtifactRecord {
   updated_at: string;
 }
 
+export type L4Domain =
+  | 'safety'
+  | 'g1_prep'
+  | 'g2_followup'
+  | 'g3_admin'
+  | 'g4_reflection'
+  | 'g5_parent';
+
+export type L4Action = 'act' | 'escalate' | 'ask' | 'defer' | 'abstain';
+
+export type L4OpportunityState =
+  | 'act_draft_ready'
+  | 'escalated'
+  | 'ask'
+  | 'deferred'
+  | 'abstained'
+  | 'accepted'
+  | 'snoozed'
+  | 'dismissed'
+  | 'resolved';
+
+export interface L4PriorityVector {
+  urgency: number;
+  impact: number;
+  evidenceQuality: number;
+  risk: number;
+  interruptionCost: number;
+  computeCost: number;
+  score: number;
+}
+
+export interface L4PolicyConfig {
+  enabled: boolean;
+  temperatureThreshold: number;
+  dailyModelBudget: number;
+  quietHoursEnabled: boolean;
+  domains: {
+    g1_prep: boolean;
+    g2_followup: boolean;
+    g3_admin: boolean;
+    g4_reflection: boolean;
+    g5_parent: boolean;
+  };
+  usageDate: string;
+  usedModelCallsToday: number;
+  lastScanAt: string | null;
+  lastDreamAt: string | null;
+  recentDismissalsByDomain: Record<string, number>;
+}
+
+export interface L4OpportunityRecord {
+  work_case_id: string;
+  case_key: string;
+  domain: L4Domain;
+  title: string;
+  summary: string;
+  partner_summary: string;
+  question: string;
+  action: L4Action;
+  state: L4OpportunityState;
+  priority: L4PriorityVector;
+  llm_urgency: number | null;
+  llm_reason: string | null;
+  evidence_ids: string[];
+  student_names: string[];
+  artifact_id: string | null;
+  task_id: string | null;
+  next_wakeup_at: string | null;
+  snooze_until: string | null;
+  fingerprint: string;
+  requires_teacher_review: true;
+  external_send: false;
+  updated_at: string;
+}
+
+export interface L4SubconsciousSignal {
+  memory_id: string;
+  content: string;
+  signal_type: string;
+  related: string[];
+  student_names: string[];
+  strength: number;
+  evidence_ids: string[];
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface L4SubconsciousInsight {
+  memory_id: string;
+  content: string;
+  evidence_ids: string[];
+  confidence: number;
+  status: 'brewing' | 'surfaced' | 'accepted' | 'dismissed';
+  related: string[];
+  created_at: string;
+  surfaced_at?: string | null;
+}
+
+export interface L4CockpitPayload {
+  policy: L4PolicyConfig;
+  budget_summary: {
+    used: number;
+    max: number;
+    remaining: number;
+    usage_date: string;
+  };
+  opportunities: L4OpportunityRecord[];
+  surfaced_insights: L4SubconsciousInsight[];
+  brewing_insights: L4SubconsciousInsight[];
+  signals: L4SubconsciousSignal[];
+}
+
 function makeReqId(prefix: string): string {
   const r =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -638,13 +750,110 @@ export async function runServerL4ProactiveScan(
   return chatFetch<{
     ok: boolean;
     evaluated: number;
+    surfaced?: number;
     created_reminders: number;
     prep_draft_created: boolean;
+    used_model_calls?: number;
+    daily_budget?: number;
   }>(workspaceId, {
     method: 'POST',
     body: {
       action: 'run_l4_proactive_scan',
       generate_prep_draft: opts.generatePrepDraft === true,
+    },
+  });
+}
+
+export async function fetchL4Cockpit(workspaceId: string): Promise<L4CockpitPayload> {
+  return chatFetch<L4CockpitPayload & { ok: boolean }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'l4_cockpit' },
+  });
+}
+
+export async function saveL4Policy(
+  workspaceId: string,
+  params: {
+    enabled?: boolean;
+    temperatureThreshold?: number;
+    dailyModelBudget?: number;
+    quietHoursEnabled?: boolean;
+    domains?: Partial<L4PolicyConfig['domains']>;
+  },
+) {
+  const res = await chatFetch<{ ok: boolean; policy: L4PolicyConfig }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'save_l4_policy',
+      ...(typeof params.enabled === 'boolean' ? { enabled: params.enabled } : {}),
+      ...(typeof params.temperatureThreshold === 'number'
+        ? { temperature_threshold: params.temperatureThreshold }
+        : {}),
+      ...(typeof params.dailyModelBudget === 'number'
+        ? { daily_model_budget: params.dailyModelBudget }
+        : {}),
+      ...(typeof params.quietHoursEnabled === 'boolean'
+        ? { quiet_hours_enabled: params.quietHoursEnabled }
+        : {}),
+      ...(params.domains ? { domains: params.domains } : {}),
+    },
+  });
+  return res.policy;
+}
+
+export async function submitL4OpportunityFeedback(
+  workspaceId: string,
+  params: {
+    workCaseId: string;
+    feedback: 'accept' | 'snooze' | 'dismiss' | 'resolve';
+    snoozeHours?: number;
+  },
+) {
+  return chatFetch<{
+    ok: boolean;
+    work_case_id: string;
+    state: L4OpportunityState;
+    snooze_until: string | null;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'l4_opportunity_feedback',
+      work_case_id: params.workCaseId,
+      feedback: params.feedback,
+      ...(typeof params.snoozeHours === 'number' ? { snooze_hours: params.snoozeHours } : {}),
+    },
+  });
+}
+
+export async function submitL4InsightFeedback(
+  workspaceId: string,
+  params: {
+    memoryId: string;
+    feedback: 'accept' | 'dismiss';
+  },
+) {
+  return chatFetch<{ ok: boolean; memory_id: string; status: string }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'l4_insight_feedback',
+      memory_id: params.memoryId,
+      feedback: params.feedback,
+    },
+  });
+}
+
+export async function runL4Dream(workspaceId: string) {
+  return chatFetch<{
+    ok: boolean;
+    new_insights: number;
+    surfaced_insights: number;
+    used_model_calls: number;
+    daily_budget: number;
+    ran_at: string;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'run_l4_dream',
     },
   });
 }

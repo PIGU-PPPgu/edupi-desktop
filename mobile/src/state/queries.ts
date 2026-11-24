@@ -22,6 +22,7 @@ import {
   fetchDeletedEducationFacts,
   fetchEducationFacts,
   fetchHarnessState,
+  fetchL4Cockpit,
   fetchMaterialsList,
   fetchMemoriesList,
   fetchMobileDashboard,
@@ -31,10 +32,14 @@ import {
   moveTaskStage,
   mutateEducationFact,
   restoreMaterialMetadata,
+  runL4Dream,
   saveAiModelConfig,
+  saveL4Policy,
   setExecutionTarget,
   setThinkingLevel,
   setToolPreset,
+  submitL4InsightFeedback,
+  submitL4OpportunityFeedback,
   toggleWorkspaceMcpServer,
   toggleWorkspaceSkill,
   updateMaterialMetadata,
@@ -58,7 +63,13 @@ import {
   type ThinkingLevel,
   type ToolPreset,
 } from '@/api';
-import { getIsoWeekday, getTodayIso } from '@/utils/date';
+import {
+  getIsoWeekday,
+  getTodayIso,
+  sortDatedItemsByProximity,
+  sortTasksByProximity,
+  splitDatedItemsUpcomingAndPast,
+} from '@/utils/date';
 
 import { useSession } from './session';
 
@@ -82,6 +93,7 @@ export const queryKeys = {
   reminders: (workspaceId: string | null) => ['reminders', workspaceId] as const,
   artifacts: (workspaceId: string | null, taskId?: string) =>
     ['artifacts', workspaceId, taskId || 'all'] as const,
+  l4Cockpit: (workspaceId: string | null) => ['l4-cockpit', workspaceId] as const,
 };
 
 export function useDashboardQuery() {
@@ -105,19 +117,12 @@ export function useDashboardData() {
 
   const derived = useMemo(() => {
     const students: MobileStudent[] = query.data?.students ?? [];
-    const tasks: MobileTask[] = query.data?.tasks ?? [];
-    const calendar: MobileCalendarItem[] = query.data?.calendar ?? [];
+    const rawTasks: MobileTask[] = query.data?.tasks ?? [];
+    const rawCalendar: MobileCalendarItem[] = query.data?.calendar ?? [];
     const timetable: MobileTimetableItem[] = query.data?.timetable ?? [];
 
-    const pendingTasks = tasks
-      .filter((task) => task.stage !== 'done')
-      .sort((a, b) => {
-        const dueA = a.due_date || '9999-12-31';
-        const dueB = b.due_date || '9999-12-31';
-        if (dueA !== dueB) return dueA.localeCompare(dueB);
-        return a.title.localeCompare(b.title, 'zh-CN');
-      });
-
+    const tasks = sortTasksByProximity(rawTasks, todayIso);
+    const pendingTasks = tasks.filter((task) => task.stage !== 'done');
     const reviewTasks = pendingTasks.filter((task) => task.stage === 'review');
 
     const todayTimetable = timetable
@@ -130,17 +135,20 @@ export function useDashboardData() {
       return (a.period ?? 99) - (b.period ?? 99);
     });
 
-    const upcomingCalendar = calendar
-      .filter((item) => {
-        const end = item.end_date || item.date;
-        return Boolean(end && end >= todayIso);
-      })
-      .sort((a, b) => {
-        const dateA = a.date || '9999-12-31';
-        const dateB = b.date || '9999-12-31';
-        if (dateA !== dateB) return dateA.localeCompare(dateB);
-        return a.name.localeCompare(b.name, 'zh-CN');
-      });
+    const calendar = sortDatedItemsByProximity(rawCalendar, (item) => item.date, {
+      getEnd: (item) => item.end_date,
+      getTitle: (item) => item.name,
+      todayIso,
+    });
+    const { upcoming: upcomingCalendar, past: pastCalendar } = splitDatedItemsUpcomingAndPast(
+      rawCalendar,
+      (item) => item.date,
+      {
+        getEnd: (item) => item.end_date,
+        getTitle: (item) => item.name,
+        todayIso,
+      },
+    );
 
     const classSet = new Set<string>();
     for (const student of students) {
@@ -155,6 +163,7 @@ export function useDashboardData() {
       reviewTasks,
       calendar,
       upcomingCalendar,
+      pastCalendar,
       timetable: sortedTimetable,
       todayTimetable,
       classes,
@@ -882,6 +891,75 @@ export function useDeleteMcpServerMutation() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+    },
+  });
+}
+
+export function useL4CockpitQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.l4Cockpit(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchL4Cockpit(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useSaveL4PolicyMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof saveL4Policy>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return saveL4Policy(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.l4Cockpit(workspaceId) });
+    },
+  });
+}
+
+export function useL4OpportunityFeedbackMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof submitL4OpportunityFeedback>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return submitL4OpportunityFeedback(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.l4Cockpit(workspaceId) });
+    },
+  });
+}
+
+export function useL4InsightFeedbackMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof submitL4InsightFeedback>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return submitL4InsightFeedback(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.l4Cockpit(workspaceId) });
+    },
+  });
+}
+
+export function useRunL4DreamMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return runL4Dream(workspaceId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.l4Cockpit(workspaceId) });
     },
   });
 }

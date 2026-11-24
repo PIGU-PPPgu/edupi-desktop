@@ -116,6 +116,8 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_classroom: '读写班级方案',
   edupi_materials: '检索材料库',
   edupi_reminders: '安排主动提醒',
+  edupi_subconscious_note: '记录潜意识弱信号',
+  edupi_subconscious_review: '查看潜意识洞察',
   // 万事留痕班务引擎工具（12只读 + 8人工确认写入提案）
   wslh_class_brief: '读取今日班情概况',
   wslh_attendance_query: '查询班级考勤明细',

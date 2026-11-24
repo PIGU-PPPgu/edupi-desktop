@@ -1,4 +1,5 @@
-// EduPi Cloud Agent Harness: Built-in Skills, 14 EduPi Workspace Tools, 12 Wslh Homeroom Tools, and Remote MCP Bridge
+// EduPi Cloud Agent Harness: Built-in Skills, 16 EduPi Workspace Tools (incl. L4 Subconscious), 20 Wslh Homeroom Tools, and Remote MCP Bridge
+import { loadSubconsciousState, recordSubconsciousSignal } from "./l4-perception.ts";
 import { callRemoteMcpTool, type McpToolSchema } from "./mcp.ts";
 import { buildWslhOpenAiTools, executeWslhHarnessTool, WSLH_TOOL_CATALOG } from "./wslh.ts";
 
@@ -67,6 +68,8 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_classroom", label: "读取成绩/座位/值日方案", scope: "cloud" },
   { name: "edupi_materials", label: "检索已上传材料库", scope: "cloud" },
   { name: "edupi_reminders", label: "管理待办提醒", scope: "cloud" },
+  { name: "edupi_subconscious_note", label: "记录 L4 潜意识弱信号", scope: "cloud" },
+  { name: "edupi_subconscious_review", label: "审阅 L4 潜意识洞察", scope: "cloud" },
 ] as const;
 
 export const DESKTOP_ONLY_TOOLS = [
@@ -417,6 +420,30 @@ export function buildCloudToolsForTurn(params: {
           },
           required: ["action"],
         },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "edupi_subconscious_note",
+        description: "记录一条模糊但值得留意的教学弱信号到潜意识层（如“感觉某生最近下午容易走神”）。同类弱信号会自动叠加强度，夜间整理形成有证据的洞察；明确事实请使用 edupi_student_records 或 edupi_memory_write。",
+        parameters: {
+          type: "object",
+          properties: {
+            content: { type: "string", description: "弱信号描述" },
+            student_names: { type: "array", items: { type: "string" }, description: "可选相关学生姓名" },
+            related: { type: "array", items: { type: "string" }, description: "可选主题标签" },
+          },
+          required: ["content"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "edupi_subconscious_review",
+        description: "查看当前工作区潜意识层累积中的弱信号与已浮出/酝酿中的教学洞察。",
+        parameters: { type: "object", properties: {} },
       },
     },
   ];
@@ -1116,6 +1143,38 @@ export async function executeHarnessTool(params: {
       if (error) return JSON.stringify({ ok: false, error: error.message });
       return JSON.stringify({ ok: true, reminder_id: reminderId, title });
     }
+  }
+
+  // 15. L4 Subconscious Weak Signal & Insight Review
+  if (name === "edupi_subconscious_note") {
+    const content = String(args.content || "").trim();
+    if (!content) return JSON.stringify({ ok: false, error: "缺少弱信号内容" });
+    const studentNames = Array.isArray(args.student_names)
+      ? args.student_names.map((v) => String(v).trim()).filter(Boolean)
+      : [];
+    const related = Array.isArray(args.related)
+      ? args.related.map((v) => String(v).trim()).filter(Boolean)
+      : [];
+    const res = await recordSubconsciousSignal({
+      adminDb,
+      workspaceId,
+      content,
+      signalType: "manual_note",
+      studentNames,
+      related,
+      evidenceIds: [sessionId],
+    });
+    return JSON.stringify({ ok: true, ...res });
+  }
+
+  if (name === "edupi_subconscious_review") {
+    const state = await loadSubconsciousState(adminDb, workspaceId);
+    return JSON.stringify({
+      ok: true,
+      signals: state.signals.slice(0, 12),
+      surfaced_insights: state.insights.filter((i) => i.status === "surfaced").slice(0, 8),
+      brewing_insights: state.insights.filter((i) => i.status === "brewing").slice(0, 6),
+    });
   }
 
   return JSON.stringify({ ok: false, error: `未知工具: ${name}` });

@@ -18,7 +18,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import { formatShortDate } from '@/utils/date';
+import { formatShortDate, sortDatedItemsByProximity } from '@/utils/date';
 
 interface ReminderInboxSheetProps {
   visible: boolean;
@@ -34,8 +34,16 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
   const deleteMutation = useDeleteReminderMutation();
 
   const reminders = remindersQuery.data ?? [];
-  const pending = reminders.filter((r) => !r.acknowledged_at);
-  const handled = reminders.filter((r) => Boolean(r.acknowledged_at));
+  const pending = sortDatedItemsByProximity(
+    reminders.filter((r) => !r.acknowledged_at),
+    (r) => r.due_at || r.created_at,
+    { getTitle: (r) => r.title },
+  );
+  const handled = sortDatedItemsByProximity(
+    reminders.filter((r) => Boolean(r.acknowledged_at)),
+    (r) => r.due_at || r.created_at,
+    { getTitle: (r) => r.title },
+  );
 
   const handleToggleAck = async (reminderId: string, nextAck: boolean) => {
     try {

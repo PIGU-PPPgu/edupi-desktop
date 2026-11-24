@@ -1,8 +1,8 @@
 import { type Href, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
-import { runServerL4ProactiveScan } from '@/api';
+import { type ArtifactRecord, type L4PolicyConfig, runServerL4ProactiveScan } from '@/api';
 import {
   useWslhAttendanceQuery,
   useWslhDashboardQuery,
@@ -39,11 +39,17 @@ import {
   useSynthesizedProactivePulse,
 } from '@/state/proactivePulse';
 import {
+  useArtifactsQuery,
   useChatSessionsQuery,
   useDashboardData,
   useFactsQuery,
   useHarnessQuery,
+  useL4CockpitQuery,
+  useL4InsightFeedbackMutation,
+  useL4OpportunityFeedbackMutation,
   useRemindersQuery,
+  useRunL4DreamMutation,
+  useSaveL4PolicyMutation,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
@@ -55,6 +61,7 @@ import {
   FloatingAiBot,
   GroupedList,
   IconButton,
+  MarkdownText,
   Pill,
   RollingNumber,
   Row,
@@ -70,12 +77,22 @@ import {
 import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
 import {
   ensureNotificationSetup,
+  syncDynamicL4WakeupNotifications,
   syncProactiveLocalNotifications,
 } from '@/utils/notifications';
 
 function plainPreview(text: string | null | undefined): string {
   if (!text) return '点击继续对话';
   return text.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim() || '点击继续对话';
+}
+
+function extractArtifactMarkdown(item: ArtifactRecord | null | undefined): string {
+  if (!item) return '';
+  const obj = item.artifact || {};
+  if (typeof obj.content === 'string' && obj.content.trim()) return obj.content.trim();
+  if (typeof obj.markdown === 'string' && obj.markdown.trim()) return obj.markdown.trim();
+  if (typeof obj.summary === 'string' && obj.summary.trim()) return obj.summary.trim();
+  return '';
 }
 
 export default function HomeScreen() {
@@ -98,6 +115,12 @@ export default function HomeScreen() {
   const sessionsQuery = useChatSessionsQuery(true);
   const remindersQuery = useRemindersQuery(true);
   const factsQuery = useFactsQuery(true);
+  const l4CockpitQuery = useL4CockpitQuery(true);
+  const artifactsQuery = useArtifactsQuery(undefined, true);
+  const saveL4PolicyMutation = useSaveL4PolicyMutation();
+  const l4OpportunityFeedbackMutation = useL4OpportunityFeedbackMutation();
+  const l4InsightFeedbackMutation = useL4InsightFeedbackMutation();
+  const runL4DreamMutation = useRunL4DreamMutation();
 
   const todayIso = getTodayIso();
   const currentSlot: 'am' | 'pm' = new Date().getHours() < 12 ? 'am' : 'pm';
@@ -128,6 +151,7 @@ export default function HomeScreen() {
   >('priorities');
   const [serverScanning, setServerScanning] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedDraftPulse, setSelectedDraftPulse] = useState<ProactivePulseItem | null>(null);
 
   // Top Wslh quick sheets
   const [attendanceOpen, setAttendanceOpen] = useState(false);
@@ -189,6 +213,7 @@ export default function HomeScreen() {
       reviewTasks,
       pendingFactsCount,
       unackedReminders,
+      l4Cockpit: l4CockpitQuery.data ?? null,
       wslhLinked: wslh.linked,
       wslhClassName: wslh.activeClassName,
       wslhDash,
@@ -199,6 +224,7 @@ export default function HomeScreen() {
       wslhMobileReminders: wslhMobileRemindersQuery.data,
     }),
     [
+      l4CockpitQuery.data,
       pendingFactsCount,
       pendingTasks,
       reviewTasks,
@@ -222,9 +248,17 @@ export default function HomeScreen() {
     dismissLocal: dismissPulseLocal,
   } = useSynthesizedProactivePulse(pulseInput);
 
+  const l4EffectiveEnabled =
+    proactivePrefs.enabled && (l4CockpitQuery.data?.policy ? l4CockpitQuery.data.policy.enabled : true);
+
+  const selectedDraftArtifact = useMemo(() => {
+    if (!selectedDraftPulse?.artifactId) return null;
+    return (artifactsQuery.data ?? []).find((a) => a.artifact_id === selectedDraftPulse.artifactId) ?? null;
+  }, [artifactsQuery.data, selectedDraftPulse]);
+
   useEffect(() => {
     void syncProactiveLocalNotifications({
-      enabled: proactivePrefs.enabled,
+      enabled: l4EffectiveEnabled,
       localAlertsEnabled: proactivePrefs.localAlertsEnabled,
       attendanceDutyEnabled: proactivePrefs.domains.attendance_duty,
       riskFollowupEnabled: proactivePrefs.domains.risk_followup,
@@ -232,12 +266,27 @@ export default function HomeScreen() {
       className: wslh.activeClassName,
     });
   }, [
+    l4EffectiveEnabled,
     proactivePrefs.domains.attendance_duty,
     proactivePrefs.domains.risk_followup,
-    proactivePrefs.enabled,
     proactivePrefs.localAlertsEnabled,
     wslh.activeClassName,
     wslh.linked,
+  ]);
+
+  useEffect(() => {
+    const opps = l4CockpitQuery.data?.opportunities ?? [];
+    void syncDynamicL4WakeupNotifications({
+      enabled: proactivePrefs.enabled,
+      localAlertsEnabled: proactivePrefs.localAlertsEnabled,
+      opportunities: opps,
+      policy: l4CockpitQuery.data?.policy ?? null,
+    });
+  }, [
+    l4CockpitQuery.data?.opportunities,
+    l4CockpitQuery.data?.policy,
+    proactivePrefs.enabled,
+    proactivePrefs.localAlertsEnabled,
   ]);
 
   const recentSessions = (sessionsQuery.data?.sessions ?? []).slice(0, 4);
@@ -273,14 +322,40 @@ export default function HomeScreen() {
       setRemindersOpen(true);
       return;
     }
+    if (item.actionKind === 'open_artifact_draft') {
+      setSelectedDraftPulse(item);
+      if (item.artifactId && !(artifactsQuery.data ?? []).some((a) => a.artifact_id === item.artifactId)) {
+        void artifactsQuery.refetch();
+      }
+      return;
+    }
     if (item.actionKind === 'open_chat_prompt') {
+      if (item.workCaseId) {
+        void l4OpportunityFeedbackMutation
+          .mutateAsync({ workCaseId: item.workCaseId, feedback: 'accept' })
+          .catch(() => {});
+      }
       openChat({ prompt: item.chatPrompt || item.title });
+    }
+  };
+
+  const handlePulseSnooze = (item: ProactivePulseItem) => {
+    dismissPulseLocal(item.id);
+    if (item.workCaseId) {
+      void l4OpportunityFeedbackMutation
+        .mutateAsync({ workCaseId: item.workCaseId, feedback: 'snooze', snoozeHours: 3 })
+        .then(() => showToast('已延后 3 小时再次提醒', 'info'))
+        .catch(() => {});
     }
   };
 
   const handlePulseDismiss = (item: ProactivePulseItem) => {
     dismissPulseLocal(item.id);
-    if (item.wslhHeartbeatId) {
+    if (item.workCaseId) {
+      void l4OpportunityFeedbackMutation
+        .mutateAsync({ workCaseId: item.workCaseId, feedback: 'dismiss' })
+        .catch(() => {});
+    } else if (item.wslhHeartbeatId) {
       void resolveHeartbeatMutation
         .mutateAsync({ itemId: item.wslhHeartbeatId, status: 'dismissed' })
         .catch(() => {});
@@ -289,18 +364,71 @@ export default function HomeScreen() {
     }
   };
 
+  const handleSaveCloudPolicy = (patch: {
+    enabled?: boolean;
+    temperatureThreshold?: number;
+    quietHoursEnabled?: boolean;
+    domains?: Partial<L4PolicyConfig['domains']>;
+  }) => {
+    void saveL4PolicyMutation
+      .mutateAsync(patch)
+      .then(() => {
+        triggerSuccessHaptic();
+        showToast('已同步 L4 自治策略至云端', 'success');
+      })
+      .catch(() => {
+        showToast('同步策略失败，请稍后重试', 'error');
+      });
+  };
+
+  const handleInsightFeedback = (memoryId: string, feedback: 'accept' | 'dismiss') => {
+    void l4InsightFeedbackMutation
+      .mutateAsync({ memoryId, feedback })
+      .then(() => {
+        triggerSuccessHaptic();
+        showToast(feedback === 'accept' ? '已采纳该潜意识洞察' : '已忽略该洞察', 'info');
+      })
+      .catch(() => {
+        showToast('更新洞察状态失败', 'error');
+      });
+  };
+
+  const handleRunL4Dream = () => {
+    void runL4DreamMutation
+      .mutateAsync()
+      .then((res) => {
+        triggerSuccessHaptic();
+        if (res.surfaced_insights > 0) {
+          showToast(`潜意识整理完成，浮现 ${res.surfaced_insights} 条有证据洞察`, 'success');
+        } else if (res.new_insights > 0) {
+          showToast(`已沉淀 ${res.new_insights} 条酝酿中洞察，证据充分后浮现`, 'info');
+        } else {
+          showToast('已完成潜意识整理，暂无新增高置信洞察', 'info');
+        }
+      })
+      .catch(() => {
+        showToast('潜意识整理失败，请稍后重试', 'error');
+      });
+  };
+
   const handleRefreshPulse = async () => {
     if (serverScanning) return;
     setServerScanning(true);
     try {
       let prepDraftCreated = false;
       let serverCreated = 0;
+      let serverSurfaced = 0;
       if (workspaceId) {
         try {
           const srv = await runServerL4ProactiveScan(workspaceId, { generatePrepDraft: true });
           prepDraftCreated = srv.prep_draft_created === true;
           serverCreated = srv.created_reminders ?? 0;
-          await remindersQuery.refetch();
+          serverSurfaced = srv.surfaced ?? 0;
+          await Promise.all([
+            remindersQuery.refetch(),
+            l4CockpitQuery.refetch(),
+            artifactsQuery.refetch(),
+          ]);
         } catch {
           // continue to Wslh refresh even if server scan skipped
         }
@@ -320,11 +448,11 @@ export default function HomeScreen() {
       }
       triggerSuccessHaptic();
       if (prepDraftCreated) {
-        showToast('巡检完成，已为你生成备课草案并存入工作区产物', 'success');
-      } else if (serverCreated > 0) {
-        showToast(`云端与班务巡检完成，新增 ${serverCreated} 条主动提醒`, 'success');
+        showToast('L4 巡检完成，已在后台备好草案并存入教学产物', 'success');
+      } else if (serverSurfaced > 0 || serverCreated > 0) {
+        showToast(`L4 核心巡检完成，浮现 ${Math.max(serverSurfaced, serverCreated)} 条主动建议`, 'success');
       } else {
-        showToast('已完成今日云端与班务主动巡检', 'success');
+        showToast('已完成今日 L4 核心与班务主动巡检', 'success');
       }
     } finally {
       setServerScanning(false);
@@ -345,9 +473,15 @@ export default function HomeScreen() {
       wslhLinked: wslh.linked,
       className: wslh.activeClassName,
     });
+    await syncDynamicL4WakeupNotifications({
+      enabled: true,
+      localAlertsEnabled: true,
+      opportunities: l4CockpitQuery.data?.opportunities ?? [],
+      policy: l4CockpitQuery.data?.policy ?? null,
+    });
     updateProactivePrefs((prev) => ({ ...prev, enabled: true, localAlertsEnabled: true }));
     triggerSuccessHaptic();
-    showToast('已同步 08:10 早读考勤与 17:20 放学前收口提醒', 'success');
+    showToast('已同步动态节点提醒与 08:10 / 17:20 每日收口', 'success');
   };
 
   const displayStudentCount = wslh.linked && wslhStudentCount > 0 ? wslhStudentCount : students.length;
@@ -374,6 +508,8 @@ export default function HomeScreen() {
           void harnessQuery.refetch();
           void remindersQuery.refetch();
           void factsQuery.refetch();
+          void l4CockpitQuery.refetch();
+          void artifactsQuery.refetch();
           if (wslh.linked) {
             void wslhDashQuery.refetch();
             void wslhRisksQuery.refetch();
@@ -677,9 +813,12 @@ export default function HomeScreen() {
             {/* L4 Proactive Copilot Pulse */}
             <ProactivePulseSection
               items={pulseItems}
-              enabled={proactivePrefs.enabled}
+              surfacedInsights={l4CockpitQuery.data?.surfaced_insights ?? []}
+              budgetSummary={l4CockpitQuery.data?.budget_summary ?? null}
+              enabled={l4EffectiveEnabled}
               refreshing={
                 serverScanning ||
+                l4CockpitQuery.isRefetching ||
                 generateHeartbeatMutation.isPending ||
                 wslhHeartbeatQuery.isRefetching ||
                 wslhMobileRemindersQuery.isRefetching
@@ -688,7 +827,9 @@ export default function HomeScreen() {
               onRefreshPulse={() => void handleRefreshPulse()}
               onOpenSettings={() => setProactiveSettingsOpen(true)}
               onAction={handlePulseAction}
+              onSnooze={handlePulseSnooze}
               onDismiss={handlePulseDismiss}
+              onInsightFeedback={handleInsightFeedback}
             />
 
             {/* 2x2 Editorial Launchpad (Adapts progressively when Wslh is linked) */}
@@ -1111,10 +1252,95 @@ export default function HomeScreen() {
       <ProactiveAutonomySheet
         visible={proactiveSettingsOpen}
         prefs={proactivePrefs}
+        l4Cockpit={l4CockpitQuery.data ?? null}
+        savingPolicy={saveL4PolicyMutation.isPending}
+        runningDream={runL4DreamMutation.isPending}
         onUpdatePrefs={updateProactivePrefs}
+        onSaveCloudPolicy={handleSaveCloudPolicy}
+        onRunDream={handleRunL4Dream}
+        onInsightFeedback={handleInsightFeedback}
         onEnableSystemAlerts={() => void handleEnableSystemAlerts()}
         onClose={() => setProactiveSettingsOpen(false)}
       />
+
+      {/* L4 Background Auto-Draft Review Sheet */}
+      <Sheet
+        visible={Boolean(selectedDraftPulse)}
+        title={selectedDraftArtifact?.title || selectedDraftPulse?.title || '后台草稿审阅'}
+        onClose={() => setSelectedDraftPulse(null)}>
+        {selectedDraftPulse ? (
+          <View style={{ gap: spacing.md }}>
+            <Card variant="soft" padding="sm">
+              <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                由 L4 核心在后台静默起草 · 仅保存在工作区产物库，绝不自动外发给家长或学生。
+              </Text>
+            </Card>
+            {extractArtifactMarkdown(selectedDraftArtifact) ? (
+              <MarkdownText content={extractArtifactMarkdown(selectedDraftArtifact)} />
+            ) : (
+              <Text style={[typography.body, { color: colors.textMuted }]}>
+                {selectedDraftPulse.detail}
+              </Text>
+            )}
+            <View style={{ gap: spacing.xs }}>
+              <Button
+                title="采纳并在 AI 协作中继续细化"
+                icon="sparkles"
+                variant="accent"
+                fullWidth
+                onPress={() => {
+                  const target = selectedDraftPulse;
+                  setSelectedDraftPulse(null);
+                  if (target.workCaseId) {
+                    void l4OpportunityFeedbackMutation
+                      .mutateAsync({ workCaseId: target.workCaseId, feedback: 'accept' })
+                      .catch(() => {});
+                  }
+                  openChat({
+                    prompt: `我已查看后台草稿「${selectedDraftArtifact?.title || target.title}」，请在此基础上帮我进一步润色并补充细节。`,
+                  });
+                }}
+              />
+              <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+                <Button
+                  title="分享 / 复制"
+                  icon="square.and.arrow.up"
+                  variant="secondary"
+                  style={{ flex: 1 }}
+                  onPress={() => {
+                    const textBody =
+                      extractArtifactMarkdown(selectedDraftArtifact) || selectedDraftPulse.detail;
+                    void Share.share({
+                      title: selectedDraftArtifact?.title || selectedDraftPulse.title,
+                      message: textBody,
+                    });
+                  }}
+                />
+                <Button
+                  title="标记已处理"
+                  icon="checkmark"
+                  variant="secondary"
+                  style={{ flex: 1 }}
+                  onPress={() => {
+                    const target = selectedDraftPulse;
+                    setSelectedDraftPulse(null);
+                    dismissPulseLocal(target.id);
+                    if (target.workCaseId) {
+                      void l4OpportunityFeedbackMutation
+                        .mutateAsync({ workCaseId: target.workCaseId, feedback: 'resolve' })
+                        .then(() => {
+                          triggerSuccessHaptic();
+                          showToast('已标记该草稿处理完成', 'success');
+                        })
+                        .catch(() => {});
+                    }
+                  }}
+                />
+              </View>
+            </View>
+          </View>
+        ) : null}
+      </Sheet>
 
       {wslh.linked ? (
         <>
