@@ -380,7 +380,7 @@
 - **未验证条件（待真机 TestFlight `1.0.0 (13)` 实测）**：
   - 待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (13)`，实测：在对话页直接让 AI 为新学生（如洪睿希）建档并写入课堂观察/谈心记录（验证学生档案页与图谱同步可见）、切换输入栏「显示思考 / 隐藏思考」观察实时 3D 粒子形变动画与自动折叠、以及点击已思考消息的「重播」按钮与拖拽旋转 3D 粒子。
 
-### M21：`1.0.0 (14)` 桌面端真实数据全量同步云端 + 云端/移动端 L4 核心算法双驱动对齐（无意识感知 / 6 维优先级 / 5 态决策 / 后台草稿 / 夜间潜意识 Dream）+ 日程与任务全链路「由近到远、过期下沉」排序（后端与数据同步已上线，Release 归档已就绪；仅 TestFlight 上传受本机 Xcode Apple ID 凭据过期外部阻塞）
+### M21：`1.0.0 (14)` 桌面端真实数据全量同步云端 + 云端/移动端 L4 核心算法双驱动对齐（无意识感知 / 6 维优先级 / 5 态决策 / 后台草稿 / 夜间潜意识 Dream）+ 日程与任务全链路「由近到远、过期下沉」排序（后端与数据同步已上线，iOS 已上传 TestFlight，待真机实测）
 - **代码版本**：`41bf15c6`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "14"`，审批方案：[edupi-l4-core-alignment-plan.md](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/edupi-l4-core-alignment-plan.md)）
 - **四大核心交付**：
   1. **桌面端真实教学数据一次性原子同步入 WorkClaw 云端库（工作区 `03993cf6-eb11-4039-a161-09060a5a2d85`，已上线生效）**：
@@ -409,11 +409,8 @@
     - `node mobile/scripts/wslh-contract-test.mjs` → **`ALL 18 STRICT CONTRACT PARITY TESTS PASSED (138 HTTP calls verified)`**。
   - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
   - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / `1.0.0 (14)` 生产 Hermes）**：`** BUILD SUCCEEDED **`；冷启动零崩溃、零 JS 异常、零 Crash 报告（`PID 67601`）；目视核验 [cp-b14-home-loaded.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b14-home-loaded.png) 已实时展示桌面端同步后的 **52 名学生**、2 项活跃任务、2 项待确认、1 节今日课表及新版 L4 主动副驾。
-  - **Release 真机归档**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (14)`）→ **`** ARCHIVE SUCCEEDED **`**，`Info.plist` 校验 `com.abcwyc.edupi` / `1.0.0 (14)`。
-- **外部阻塞（仅剩最后一步 TestFlight 上传）**：
-  - `xcodebuild -exportArchive` 返回 `DVTDeveloperAccountManager: Invalid credentials in keychain for 4F7E28A3-8A85-4D5E-A02E-087BD98624FD, missing Xcode-Username` → `error: exportArchive Failed to Use Accounts (App Store Connect access for “BY3XZG2839” is required)`；检查本机 `com.apple.dt.Xcode.plist` 证实 `DVTDeveloperAccountManagerAppleIDLists.IDE.Identifiers.Prod` 已为空（Xcode Apple Account 登录态在 23:59 失效）。需用户在 Xcode → Settings → Accounts 重新登录 `BY3XZG2839`（LinZhang Wu）账户后再执行上传。
-- **构建产物清理与保留说明**：
-  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后已删除 `/tmp/edupi-sim-b14`、`/tmp/edupi-tf-archive-b14/dd`（`2.4 GiB`）、`/tmp/edupi-tf-archive-b14/export` 与 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.1 GiB+**，根分区可用空间 **`652 GiB`**；
-  - **临时保留待上传产物**：`/tmp/edupi-tf-archive-b14/EduPi.xcarchive`（`219 MiB`）与 `/tmp/edupi-tf-archive-b14/ExportOptions.plist` — 用途：用户重新登录 Xcode Apple ID 后免重编直接秒传 TestFlight `1.0.0 (14)`；清理条件：TestFlight `1.0.0 (14)` 上传返回 `** EXPORT SUCCEEDED **` 后立即删除 `/tmp/edupi-tf-archive-b14`。
-- **未验证条件（待 TestFlight `1.0.0 (14)` 上传并安装真机后实测）**：
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (14)`）→ `** ARCHIVE SUCCEEDED **`（`Info.plist` 校验 `com.abcwyc.edupi` / `1.0.0 (14)`）→ 用户重新登录 Xcode Apple 账户后执行 `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-25 00:43:33 +08:00`）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b14`、`/tmp/edupi-tf-archive-b14`（含 `2.4 GiB` DerivedData、`219 MiB` `.xcarchive` 与导出产物）及 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，所有临时构建目录均已确认移除。
+- **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (14)` 实测）**：
   - 真机验证 L4 驾驶舱「立即巡检」生成真实云端机会卡与后台草稿、「审阅草稿」弹窗、4 档温度切换持久化、「延后 3h / 忽略」反打扰闭环、「立即整理潜意识（Dream）」与同步的 11 条弱信号列表、动态 `next_wakeup_at` 本地通知、以及工作区任务与校历「由近到远、过期下沉」顺序。
