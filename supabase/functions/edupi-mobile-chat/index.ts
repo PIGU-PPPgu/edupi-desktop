@@ -9,6 +9,12 @@ import {
   respondError,
 } from "../_shared/http.ts";
 import {
+  diffMergeCalendarEvents,
+  extractCalendarEventsWithAi,
+  extractTextFromOfficeBase64,
+  type ParsedCalendarCandidate,
+} from "./calendar-pipeline.ts";
+import {
   CHINA_CONNECTOR_CATALOG,
   DESKTOP_EXTENDED_CONNECTORS,
   getConnectorSpec,
@@ -40,6 +46,12 @@ import {
 } from "./l4-engine.ts";
 import { runSameTurnPerceptionAndContext } from "./l4-perception.ts";
 import { discoverRemoteMcpTools, validateRemoteMcpUrl } from "./mcp.ts";
+import {
+  QWEN_VOICES,
+  resolveQwenVoiceConfig,
+  runQwenRealtimeAudio,
+  synthesizeQwenTtsMp3,
+} from "./voice.ts";
 
 type AdminDb = Awaited<ReturnType<typeof requireWorkspaceAdmin>>["adminDb"];
 
@@ -59,6 +71,7 @@ interface CloudLlmConfig {
   provider: string;
   baseUrl: string;
   modelId: string;
+  fallbackModelId?: string | null;
   apiKey: string;
   systemPromptExtra: string | null;
   toolPreset: "full" | "teaching_only" | "none";
@@ -155,15 +168,18 @@ function sanitizeMcpServerForClient(row: WorkspaceMcpServerRow) {
 function getServerDefaultLlm(): CloudLlmConfig | null {
   const apiKey = Deno.env.get("EDUPI_CLOUD_LLM_API_KEY")?.trim() || "";
   if (!apiKey) return null;
-  const provider = Deno.env.get("EDUPI_CLOUD_LLM_PROVIDER")?.trim() || "deepseek";
+  const provider = Deno.env.get("EDUPI_CLOUD_LLM_PROVIDER")?.trim() || "magpie";
   const baseUrl = normalizeBaseUrl(
-    Deno.env.get("EDUPI_CLOUD_LLM_BASE_URL")?.trim() || "https://api.deepseek.com",
+    Deno.env.get("EDUPI_CLOUD_LLM_BASE_URL")?.trim() || "https://api-magpie.intelliedu.cc/v1",
   );
-  const modelId = Deno.env.get("EDUPI_CLOUD_LLM_MODEL")?.trim() || "deepseek-flash";
+  const modelId = Deno.env.get("EDUPI_CLOUD_LLM_MODEL")?.trim() || "group/coding-free";
+  const fallbackModelId = Deno.env.get("EDUPI_CLOUD_LLM_FALLBACK_MODEL")?.trim() ||
+    (modelId === "group/coding-free" ? "group/coding-l1" : null);
   return {
     provider,
     baseUrl,
     modelId,
+    fallbackModelId,
     apiKey,
     systemPromptExtra: null,
     toolPreset: "full",
@@ -207,10 +223,17 @@ async function resolveCloudLlmConfig(
       : null;
 
     if (customKey) {
+      const inferredFallback =
+        modelId === "group/coding-free"
+          ? "group/coding-l1"
+          : serverDefault?.fallbackModelId && baseUrl === serverDefault.baseUrl
+            ? serverDefault.fallbackModelId
+            : null;
       return {
         provider,
         baseUrl,
         modelId,
+        fallbackModelId: inferredFallback,
         apiKey: customKey,
         systemPromptExtra: extra,
         toolPreset: preset,
@@ -255,10 +278,10 @@ async function getRuntimeSummary(adminDb: AdminDb, workspaceId: string) {
   const desktop = runtimes.find((r) => r.kind === "desktop") || null;
   const cloudRuntime = runtimes.find((r) => r.kind === "cloud") || null;
   const cloudReady = Boolean(cloudRuntime || cloudCfg);
-  const cloudLabel = cloudCfg
-    ? `云端空间 (${cloudCfg.modelId})`
-    : cloudRuntime
-      ? String(cloudRuntime.label || "云端待命")
+  const cloudLabel = cloudRuntime
+    ? String(cloudRuntime.label || `云端 Headless Pi (${cloudCfg?.modelId || "Magpie"})`)
+    : cloudCfg
+      ? `云端空间 (${cloudCfg.modelId})`
       : null;
   const executionTarget: ExecutionTarget = normalizeExecutionTarget(
     settingsRes.data?.execution_target ?? cloudCfg?.executionTarget,
@@ -901,15 +924,17 @@ async function runCloudTurn(params: {
       if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
 
       const allowTools = round < 5 && openAiTools.length > 0;
-      const sendCompletion = async (withExtras: boolean) =>
+      let activeModelId = cfg.modelId;
+      const sendCompletion = async (withExtras: boolean, modelOverride?: string) =>
         fetch(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            "User-Agent": "EduPi-Cloud-Runtime/2.0",
             Authorization: `Bearer ${cfg.apiKey}`,
           },
           body: JSON.stringify({
-            model: cfg.modelId,
+            model: modelOverride || activeModelId,
             messages: llmMessages,
             stream: true,
             temperature: effectiveThinking === "off" ? 0.4 : 0.6,
@@ -920,20 +945,24 @@ async function runCloudTurn(params: {
         });
 
       let response = await sendCompletion(true);
+      if (!response.ok && cfg.fallbackModelId && cfg.fallbackModelId !== activeModelId) {
+        activeModelId = cfg.fallbackModelId;
+        response = await sendCompletion(true, activeModelId);
+      }
       if (!response.ok && (response.status === 400 || response.status === 422)) {
         // Automatic graceful fallback: strip reasoning extras or vision blocks if upstream model rejects them
         if (reasoningParamEnabled && Object.keys(buildThinkingBodyExtras()).length > 0) {
           reasoningParamEnabled = false;
-          response = await sendCompletion(false);
+          response = await sendCompletion(false, activeModelId);
         }
         if (!response.ok && (response.status === 400 || response.status === 422) && multimodalActive && lastUserIdx >= 0) {
           multimodalActive = false;
           const imgNames = imageAttachments.map((a) => a.name).join("、");
           llmMessages[lastUserIdx] = {
             role: "user",
-            content: `${originalLastUserText}\n\n[系统提示：用户附带了图片（${imgNames}），但当前云端模型 ${cfg.modelId} 暂不支持原生图像输入。请礼貌告知老师，并建议在模型配置中切换支持识图的模型（如 GPT-4o / Gemini / GLM-4V / Qwen-VL）或切换到电脑桌面端处理。]`,
+            content: `${originalLastUserText}\n\n[系统提示：用户附带了图片（${imgNames}），但当前云端模型 ${activeModelId} 暂不支持原生图像输入。请礼貌告知老师，并建议在模型配置中切换支持识图的模型（如 GPT-4o / Gemini / GLM-4V / Qwen-VL）或切换到电脑桌面端处理。]`,
           };
-          response = await sendCompletion(false);
+          response = await sendCompletion(false, activeModelId);
         }
       }
 
@@ -1381,6 +1410,7 @@ async function sendApnsJwtPushBestEffort(
     const pemBody = keyP8
       .replace(/-----BEGIN PRIVATE KEY-----/g, "")
       .replace(/-----END PRIVATE KEY-----/g, "")
+      .replace(/\\n/g, "")
       .replace(/\s+/g, "");
     const rawDer = Uint8Array.from(atob(pemBody), (c) => c.charCodeAt(0));
     const cryptoKey = await crypto.subtle.importKey(
@@ -1399,13 +1429,24 @@ async function sendApnsJwtPushBestEffort(
       enc.encode(`${header}.${claims}`),
     );
     const jwt = `${header}.${claims}.${toBase64Url(new Uint8Array(sigBuf))}`;
-    const apnsHost = Deno.env.get("APNS_SANDBOX") === "1"
+    const primaryHost = Deno.env.get("APNS_SANDBOX") === "1"
       ? "https://api.sandbox.push.apple.com"
       : "https://api.push.apple.com";
+    const fallbackHost = primaryHost.includes("sandbox")
+      ? "https://api.push.apple.com"
+      : "https://api.sandbox.push.apple.com";
+    const payloadJson = JSON.stringify({
+      aps: {
+        alert: { title: title.slice(0, 120), body: bodyText.slice(0, 200) },
+        sound: "edupi-chime.wav",
+        badge: 1,
+        "interruption-level": data?.domain === "safety" ? "time-sensitive" : "active",
+      },
+      ...(data || {}),
+    });
 
-    let sent = 0;
-    for (const hexToken of apnsTokens.slice(0, 8)) {
-      const resp = await fetch(`${apnsHost}/3/device/${hexToken}`, {
+    const postToHost = (host: string, hexToken: string) =>
+      fetch(`${host}/3/device/${hexToken}`, {
         method: "POST",
         headers: {
           authorization: `bearer ${jwt}`,
@@ -1414,17 +1455,20 @@ async function sendApnsJwtPushBestEffort(
           "apns-priority": "10",
           "content-type": "application/json",
         },
-        body: JSON.stringify({
-          aps: {
-            alert: { title: title.slice(0, 120), body: bodyText.slice(0, 200) },
-            sound: "edupi-chime.wav",
-            badge: 1,
-            "interruption-level": data?.domain === "safety" ? "time-sensitive" : "active",
-          },
-          ...(data || {}),
-        }),
+        body: payloadJson,
         signal: AbortSignal.timeout(6_000),
       });
+
+    let sent = 0;
+    for (const hexToken of apnsTokens.slice(0, 8)) {
+      let resp = await postToHost(primaryHost, hexToken);
+      if (resp.status === 400) {
+        const errBody = await resp.text().catch(() => "");
+        if (errBody.includes("BadDeviceToken")) {
+          // Support Sandbox & Production universal key seamlessly across Xcode Debug and TestFlight builds
+          resp = await postToHost(fallbackHost, hexToken);
+        }
+      }
       if (resp.ok) sent += 1;
     }
     return sent;
@@ -1590,11 +1634,162 @@ async function handleServiceCronL4Scan(
   });
 }
 
+async function handleServiceHeadlessPi(
+  request: Request,
+  body: Record<string, unknown>,
+  action: "headless_pi_heartbeat" | "headless_pi_poll_and_run",
+): Promise<Response> {
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
+  const authHeader = request.headers.get("authorization") || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!serviceRoleKey || !supabaseUrl || !token || token !== serviceRoleKey) {
+    throw new ApiError(401, "unauthorized", "Headless Pi 鉴权无效");
+  }
+  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
+  });
+  const adminDb = adminClient.schema("edupi");
+  const runtimeId = text(body.runtime_id, 120) || "cloud-headless-pi-workclaw";
+  const label = text(body.label, 120) || "云端常驻 Headless Pi (Magpie)";
+  const nowIso = new Date().toISOString();
+
+  const { data: wsRows } = await adminDb
+    .from("workspaces")
+    .select("id")
+    .order("updated_at", { ascending: false })
+    .limit(40);
+  const workspaceIds = (Array.isArray(wsRows) ? wsRows : [])
+    .map((r) => String(r.id || ""))
+    .filter(Boolean);
+
+  if (action === "headless_pi_heartbeat") {
+    let beatCount = 0;
+    for (const wsId of workspaceIds) {
+      const { error } = await adminDb
+        .from("chat_runtimes")
+        .upsert(
+          {
+            workspace_id: wsId,
+            runtime_id: runtimeId,
+            kind: "cloud",
+            label,
+            status: "online",
+            capabilities: {
+              cloud_headless_pi: true,
+              no_budget_cap: true,
+              models: [
+                Deno.env.get("EDUPI_CLOUD_LLM_MODEL")?.trim() || "group/coding-free",
+                Deno.env.get("EDUPI_CLOUD_LLM_FALLBACK_MODEL")?.trim() || "group/coding-l1",
+              ],
+              tools_count: 39,
+              voice_qwen: Boolean(resolveQwenVoiceConfig()),
+            },
+            last_heartbeat_at: nowIso,
+            updated_at: nowIso,
+          },
+          { onConflict: "workspace_id,runtime_id" },
+        );
+      if (!error) beatCount += 1;
+    }
+    return json({ ok: true, runtime_id: runtimeId, workspaces: beatCount, heartbeat_at: nowIso });
+  }
+
+  // headless_pi_poll_and_run: claim any queued turn not taken by desktop (strict desktop-first yield!)
+  const staleDesktopCutoff = new Date(Date.now() - 90_000).toISOString();
+  const minAgeCutoff = new Date(Date.now() - 5_000).toISOString();
+  const { data: queuedRows } = await adminDb
+    .from("chat_messages")
+    .select("workspace_id,message_id,session_id,created_at")
+    .eq("role", "assistant")
+    .eq("status", "queued")
+    .lte("created_at", minAgeCutoff)
+    .order("created_at", { ascending: true })
+    .limit(6);
+
+  const claimedIds: string[] = [];
+  for (const row of Array.isArray(queuedRows) ? queuedRows : []) {
+    const wsId = String(row.workspace_id || "");
+    const messageId = String(row.message_id || "");
+    const sessionId = String(row.session_id || "");
+    if (!wsId || !messageId || !sessionId) continue;
+
+    // Check whether desktop is online and preferred
+    const [{ data: desktopRows }, settingsRes, sessionRes] = await Promise.all([
+      adminDb
+        .from("chat_runtimes")
+        .select("runtime_id")
+        .eq("workspace_id", wsId)
+        .eq("kind", "desktop")
+        .in("status", ["online", "busy"])
+        .gte("last_heartbeat_at", staleDesktopCutoff)
+        .limit(1),
+      adminDb
+        .from("workspace_ai_settings")
+        .select("execution_target,thinking_level")
+        .eq("workspace_id", wsId)
+        .maybeSingle(),
+      adminDb
+        .from("chat_sessions")
+        .select("linked_task_id")
+        .eq("workspace_id", wsId)
+        .eq("session_id", sessionId)
+        .maybeSingle(),
+    ]);
+
+    const execTarget = normalizeExecutionTarget(settingsRes.data?.execution_target);
+    const desktopOnline = Array.isArray(desktopRows) && desktopRows.length > 0;
+    if (execTarget === "desktop" || (execTarget === "auto" && desktopOnline)) {
+      continue; // Respect desktop-first rule!
+    }
+
+    const cloudCfg = await resolveCloudLlmConfig(adminDb, wsId);
+    if (!cloudCfg) continue;
+
+    const { data: claimed } = await adminDb
+      .from("chat_messages")
+      .update({
+        status: "streaming",
+        runner_kind: "cloud",
+        runner_id: runtimeId,
+        updated_at: nowIso,
+      })
+      .eq("workspace_id", wsId)
+      .eq("message_id", messageId)
+      .eq("status", "queued")
+      .select("message_id")
+      .maybeSingle();
+    if (!claimed) continue;
+
+    claimedIds.push(messageId);
+    scheduleBackground(
+      runCloudTurn({
+        adminDb,
+        userDb: adminDb,
+        workspaceId: wsId,
+        actorId: "system:headless-pi",
+        sessionId,
+        messageId,
+        linkedTaskId: typeof sessionRes.data?.linked_task_id === "string" ? sessionRes.data.linked_task_id : null,
+        cfg: cloudCfg,
+        thinkingLevel: normalizeThinkingLevel(settingsRes.data?.thinking_level ?? cloudCfg.thinkingLevel),
+        attachments: [],
+        wslhToken: null,
+      }),
+    );
+  }
+
+  return json({ ok: true, runtime_id: runtimeId, claimed_count: claimedIds.length, claimed_ids: claimedIds, checked_at: nowIso });
+}
+
 async function handlePost(request: Request): Promise<Response> {
-  const body = await readJson(request, 6 * 1024 * 1024);
+  const body = await readJson(request, 12 * 1024 * 1024);
   const preAction = text(body.action, 48);
   if (preAction === "cron_l4_proactive_scan") {
     return await handleServiceCronL4Scan(request, body);
+  }
+  if (preAction === "headless_pi_heartbeat" || preAction === "headless_pi_poll_and_run") {
+    return await handleServiceHeadlessPi(request, body, preAction);
   }
   const context = await requireWorkspaceAdmin(request);
   const action = preAction;
@@ -3162,6 +3357,405 @@ async function handlePost(request: Request): Promise<Response> {
       .maybeSingle();
     if (error) throw new ApiError(503, "reminder_unavailable", "提醒创建失败");
     return json({ ok: true, deduplicated: !data, reminder: data || null, external_send: false });
+  }
+
+  // ============================================================================
+  // Smart Calendar Import, AI Deep Interpretation & 3-Layer Cross-Time Dedup/Merge
+  // ============================================================================
+  if (action === "parse_calendar_import") {
+    const rawTextInput = typeof body.raw_text === "string" ? body.raw_text.trim().slice(0, 32_000) : "";
+    const imageDataUrl = typeof body.image_data_url === "string" && body.image_data_url.startsWith("data:image/")
+      ? body.image_data_url
+      : null;
+    const fileBase64 = typeof body.file_base64 === "string" ? body.file_base64 : "";
+    const fileName = typeof body.file_name === "string" ? body.file_name.trim().slice(0, 160) : "";
+    const sourceTag = text(body.source_tag, 60) || (fileName ? fileName.replace(/\.[^.]+$/, "").slice(0, 32) : "行事历导入");
+    const semesterStartDate = typeof body.semester_start_date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(body.semester_start_date.trim())
+      ? body.semester_start_date.trim()
+      : null;
+    const teacherRoleHint = typeof body.teacher_role_hint === "string" && body.teacher_role_hint.trim()
+      ? body.teacher_role_hint.trim().slice(0, 300)
+      : "中学/小学任课教师与班主任";
+
+    let extractedFileText = "";
+    if (fileBase64 && fileName) {
+      extractedFileText = await extractTextFromOfficeBase64(fileBase64, fileName);
+    }
+    const combinedText = [rawTextInput, extractedFileText].filter(Boolean).join("\n\n").trim();
+    if (!combinedText && !imageDataUrl) {
+      throw new ApiError(400, "invalid_request", "请粘贴行事历文本、上传照片截图，或选择 Word/Excel/ICS/TXT 文件（扫描版 PDF 请截图后用拍照/选图导入）");
+    }
+
+    const [cloudCfg, existingRes] = await Promise.all([
+      resolveCloudLlmConfig(context.adminDb, context.workspaceId),
+      context.adminDb
+        .from("education_inputs")
+        .select("input_id,payload")
+        .eq("workspace_id", context.workspaceId)
+        .eq("input_kind", "calendar")
+        .is("deleted_at", null)
+        .limit(400),
+    ]);
+    if (!cloudCfg) {
+      throw new ApiError(503, "llm_not_configured", "尚未配置云端解析模型，请先配置模型");
+    }
+
+    const qwenApiKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
+    const qwenBaseUrl = Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() || "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1";
+    const bj = getBeijingNowParts();
+
+    const parsed = await extractCalendarEventsWithAi({
+      rawText: combinedText || null,
+      imageDataUrl,
+      semesterStartDate,
+      sourceTag,
+      teacherRoleHint,
+      todayIso: bj.isoDate,
+      llmConfig: {
+        baseUrl: cloudCfg.baseUrl,
+        apiKey: cloudCfg.apiKey,
+        modelId: cloudCfg.modelId,
+        fallbackModelId: cloudCfg.fallbackModelId,
+      },
+      qwenVisionConfig: qwenApiKey
+        ? { baseUrl: qwenBaseUrl, apiKey: qwenApiKey, modelId: "qwen3.8-max" }
+        : null,
+    });
+
+    const existingRecords = (Array.isArray(existingRes.data) ? existingRes.data : []).map((r) => ({
+      input_id: String(r.input_id),
+      payload: (r.payload && typeof r.payload === "object" ? r.payload : {}) as Record<string, unknown>,
+    }));
+    const diff = diffMergeCalendarEvents(parsed.events, existingRecords);
+
+    return json({
+      ok: true,
+      source_tag: sourceTag,
+      detected_semester_start: parsed.detected_semester_start,
+      ai_summary: parsed.ai_summary,
+      model_used: parsed.model_used,
+      diff,
+      external_send: false,
+    });
+  }
+
+  if (action === "commit_calendar_import") {
+    const rawItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
+    const autoCreateDeliverableTasks = body.auto_create_tasks !== false;
+    const triggerPreDelivery = body.trigger_pre_delivery !== false;
+    if (rawItems.length === 0) {
+      throw new ApiError(400, "invalid_request", "没有可写入的行事历事项");
+    }
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    let createdTasks = 0;
+    const nowIso = new Date().toISOString();
+    const touchedIds: string[] = [];
+
+    for (const raw of rawItems.slice(0, 120)) {
+      const act = String(raw.action || "");
+      if (raw.selected === false || act === "skip_duplicate") {
+        skipped += 1;
+        continue;
+      }
+      const merged = raw.merged_payload && typeof raw.merged_payload === "object"
+        ? (raw.merged_payload as Record<string, unknown>)
+        : null;
+      if (!merged || !merged.name || !merged.date) {
+        skipped += 1;
+        continue;
+      }
+
+      if (act === "update_existing" && typeof raw.matched_input_id === "string" && raw.matched_input_id.trim()) {
+        const inputId = raw.matched_input_id.trim();
+        const { error } = await context.adminDb
+          .from("education_inputs")
+          .update({
+            payload: { ...merged, id: inputId },
+            updated_at: nowIso,
+          })
+          .eq("workspace_id", context.workspaceId)
+          .eq("input_id", inputId);
+        if (!error) {
+          updated += 1;
+          touchedIds.push(inputId);
+        }
+      } else {
+        const inputId = `cal-imp-${crypto.randomUUID().slice(0, 10)}`;
+        const { error } = await context.adminDb.from("education_inputs").insert({
+          workspace_id: context.workspaceId,
+          input_id: inputId,
+          input_kind: "calendar",
+          revision: 1,
+          payload: { ...merged, id: inputId },
+          request_id: `req-${inputId}`,
+          external_send: false,
+        });
+        if (!error) {
+          created += 1;
+          touchedIds.push(inputId);
+        }
+      }
+
+      // Auto-create linked advance-delivery task for deliverable deadlines (deduped by title + due_date)
+      if (autoCreateDeliverableTasks && merged.is_deliverable === true) {
+        const taskTitle = `【提前交付】${String(merged.name).slice(0, 80)}`;
+        const dueDate = String(merged.date).slice(0, 10);
+        const { data: existingTask } = await context.adminDb
+          .from("tasks")
+          .select("task_id")
+          .eq("workspace_id", context.workspaceId)
+          .eq("due_date", dueDate)
+          .eq("title", taskTitle)
+          .is("deleted_at", null)
+          .maybeSingle();
+
+        if (!existingTask) {
+          const leadDays = Number(merged.lead_time_days || 3);
+          const hint = typeof merged.deliverable_artifact_hint === "string" ? merged.deliverable_artifact_hint : "";
+          const taskId = `task-cal-${crypto.randomUUID().slice(0, 10)}`;
+          const noteLines = [
+            `来源：${String(merged.source_tag || "行事历导入")} · 建议提前 ${leadDays} 天交付`,
+            hint ? `L4 自动预产初稿：${hint}` : "",
+            typeof merged.notes === "string" && merged.notes ? `要求：${merged.notes}` : "",
+          ].filter(Boolean);
+          const { error: tErr } = await context.adminDb.from("tasks").insert({
+            workspace_id: context.workspaceId,
+            task_id: taskId,
+            title: taskTitle,
+            stage: "todo",
+            due_date: dueDate,
+            note: noteLines.join("\n").slice(0, 800),
+            revision: 1,
+            external_send: false,
+            updated_at: nowIso,
+          });
+          if (!tErr) createdTasks += 1;
+        }
+      }
+    }
+
+    try {
+      await context.adminDb.rpc("refresh_workspace_snapshot", {
+        target_workspace: context.workspaceId,
+      });
+    } catch {
+      // non-fatal
+    }
+
+    if (triggerPreDelivery && (created > 0 || updated > 0)) {
+      scheduleBackground(
+        runL4ProactiveScanForWorkspace(context.adminDb, context.workspaceId, {
+          generatePrepDraft: true,
+          sendPush: false,
+          forceEvaluate: true,
+        }).then(() => undefined).catch(() => undefined),
+      );
+    }
+
+    return json({
+      ok: true,
+      created,
+      updated,
+      skipped,
+      created_tasks: createdTasks,
+      touched_ids: touchedIds,
+      pre_delivery_triggered: triggerPreDelivery && (created > 0 || updated > 0),
+      external_send: false,
+    });
+  }
+
+  // ============================================================================
+  // OpenMausBot-Style Voice Call & Alibaba Cloud Qwen Audio (TTS + ASR + Realtime)
+  // ============================================================================
+  if (action === "voice_config") {
+    const qcfg = resolveQwenVoiceConfig();
+    return json({
+      ok: true,
+      configured: Boolean(qcfg),
+      tts_model: qcfg?.ttsModel || null,
+      realtime_model: qcfg?.realtimeModel || null,
+      default_voice: qcfg?.ttsVoice || "longanqian",
+      voices: QWEN_VOICES,
+      external_send: false,
+    });
+  }
+
+  if (action === "voice_tts") {
+    const qcfg = resolveQwenVoiceConfig();
+    if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置阿里云语音服务");
+    const rawText = longText(body.text, 4_000)?.trim() || "";
+    if (!rawText) throw new ApiError(400, "invalid_request", "缺少朗读文本");
+    const voice = typeof body.voice === "string" ? body.voice.trim() : undefined;
+    const rate = typeof body.rate === "number" ? body.rate : undefined;
+    const result = await synthesizeQwenTtsMp3(qcfg, rawText, {
+      voice,
+      rate,
+      skipRewrite: body.skip_rewrite === true,
+    });
+    return json({ ok: true, ...result, external_send: false });
+  }
+
+  if (action === "voice_asr") {
+    const qcfg = resolveQwenVoiceConfig();
+    if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置阿里云语音识别服务");
+    const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64 : "";
+    if (!audioBase64 || audioBase64.length < 100) {
+      throw new ApiError(400, "invalid_request", "录音内容为空");
+    }
+    const result = await runQwenRealtimeAudio(qcfg, {
+      mode: "asr_only",
+      audioBase64,
+    });
+    return json({
+      ok: true,
+      transcript: result.user_transcript,
+      model: result.model,
+      external_send: false,
+    });
+  }
+
+  if (action === "voice_realtime_turn") {
+    const qcfg = resolveQwenVoiceConfig();
+    if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置阿里云实时语音模型");
+    const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64 : null;
+    const textInput = typeof body.text === "string" ? body.text.trim().slice(0, 1000) : null;
+    const voice = typeof body.voice === "string" ? body.voice.trim() : undefined;
+    const sessionId = typeof body.session_id === "string" && body.session_id.trim() ? body.session_id.trim() : null;
+    const history = Array.isArray(body.history)
+      ? (body.history as Array<{ role?: string; text?: string }>)
+          .filter((h) => h && typeof h.text === "string" && h.text.trim())
+          .map((h) => ({
+            role: (h.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
+            text: String(h.text).trim(),
+          }))
+      : [];
+
+    // Pull compact live teacher briefing so Realtime mode knows today's real context
+    const bj = getBeijingNowParts();
+    const [tasksRes, inputsRes] = await Promise.all([
+      context.adminDb
+        .from("tasks")
+        .select("title,due_date,stage")
+        .eq("workspace_id", context.workspaceId)
+        .is("deleted_at", null)
+        .neq("stage", "done")
+        .order("due_date", { ascending: true })
+        .limit(5),
+      context.adminDb
+        .from("education_inputs")
+        .select("input_kind,payload")
+        .eq("workspace_id", context.workspaceId)
+        .in("input_kind", ["timetable", "calendar"])
+        .is("deleted_at", null)
+        .limit(40),
+    ]);
+    const todaySlots = (Array.isArray(inputsRes.data) ? inputsRes.data : [])
+      .filter((i) => i.input_kind === "timetable" && Number((i.payload as Record<string, unknown>)?.day_of_week) === bj.weekday)
+      .map((i) => {
+        const p = (i.payload || {}) as Record<string, unknown>;
+        return `第${p.period}节 ${p.subject || ""}${p.class_name ? `(${p.class_name})` : ""}`;
+      });
+    const upcomingCals = (Array.isArray(inputsRes.data) ? inputsRes.data : [])
+      .filter((i) => i.input_kind === "calendar" && String((i.payload as Record<string, unknown>)?.date || "") >= bj.isoDate)
+      .sort((a, b) => String((a.payload as Record<string, unknown>)?.date || "").localeCompare(String((b.payload as Record<string, unknown>)?.date || "")))
+      .slice(0, 4)
+      .map((i) => {
+        const p = (i.payload || {}) as Record<string, unknown>;
+        return `${String(p.date || "").slice(5)} ${String(p.name || "")}`;
+      });
+    const openTasks = (Array.isArray(tasksRes.data) ? tasksRes.data : []).map(
+      (t) => `${String(t.title || "")}${t.due_date ? `(截止${String(t.due_date).slice(5)})` : ""}`,
+    );
+
+    const instructions = [
+      `你是 EduPi 教师随身语音搭档「小派」。当前北京时间 ${bj.isoDate} 周${bj.weekday} ${String(bj.hour).padStart(2, "0")}:${String(bj.minute).padStart(2, "0")}。`,
+      `【今日课表】${todaySlots.join("、") || "今日暂无登记课节"}`,
+      `【近期校历】${upcomingCals.join("；") || "暂无"}`,
+      `【进行中任务】${openTasks.join("；") || "暂无"}`,
+      `语音通话原则：自然温暖、像靠谱教研搭档打电话一样极简口语回答（控制在 18-50 字，1-2 句说清），不念 Markdown 符号；若老师要求执行复杂建档/写考勤/发通知，可提醒切换或转入「深度通话（39 工具）」执行并确认。`,
+    ].join("\n");
+
+    const result = await runQwenRealtimeAudio(qcfg, {
+      mode: "speech_to_speech",
+      audioBase64,
+      textInput,
+      voice,
+      instructions,
+      history,
+    });
+
+    // Persist voice conversation turn into active chat session if provided
+    if (sessionId && (result.user_transcript || result.assistant_text)) {
+      const nowIso = new Date().toISOString();
+      const rows = [];
+      if (result.user_transcript) {
+        rows.push({
+          workspace_id: context.workspaceId,
+          session_id: sessionId,
+          message_id: `voice-u-${crypto.randomUUID().slice(0, 12)}`,
+          role: "user",
+          content: `📞 ${result.user_transcript}`,
+          status: "completed",
+          runner_kind: "cloud",
+          runner_id: "qwen-realtime",
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+      }
+      if (result.assistant_text) {
+        rows.push({
+          workspace_id: context.workspaceId,
+          session_id: sessionId,
+          message_id: `voice-a-${crypto.randomUUID().slice(0, 12)}`,
+          role: "assistant",
+          content: result.assistant_text,
+          status: "completed",
+          runner_kind: "cloud",
+          runner_id: "qwen-realtime",
+          created_at: new Date(Date.now() + 5).toISOString(),
+          updated_at: new Date(Date.now() + 5).toISOString(),
+        });
+      }
+      if (rows.length > 0) {
+        await context.adminDb.from("chat_messages").insert(rows);
+        await context.adminDb
+          .from("chat_sessions")
+          .update({
+            last_message_preview: (result.assistant_text || result.user_transcript).slice(0, 120),
+            updated_at: nowIso,
+          })
+          .eq("workspace_id", context.workspaceId)
+          .eq("session_id", sessionId);
+      }
+    }
+
+    return json({ ok: true, ...result, external_send: false });
+  }
+
+  if (action === "test_apns_config") {
+    const keyId = Deno.env.get("APNS_KEY_ID")?.trim() || null;
+    const hasP8 = Boolean(Deno.env.get("APNS_KEY_P8")?.includes("PRIVATE KEY"));
+    const teamId = Deno.env.get("APNS_TEAM_ID")?.trim() || "BY3XZG2839";
+    const bundleId = Deno.env.get("APNS_BUNDLE_ID")?.trim() || "com.abcwyc.edupi";
+    const { data: tokRows } = await context.adminDb
+      .from("mobile_push_tokens")
+      .select("token_type,platform,enabled,updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .eq("enabled", true);
+    const tokens = Array.isArray(tokRows) ? tokRows : [];
+    return json({
+      ok: true,
+      configured: Boolean(keyId && hasP8),
+      key_id: keyId,
+      team_id: teamId,
+      bundle_id: bundleId,
+      registered_tokens: tokens.length,
+      apns_tokens: tokens.filter((t) => t.token_type === "apns").length,
+      external_send: false,
+    });
   }
 
   throw new ApiError(400, "invalid_request", "不支持的对话操作");

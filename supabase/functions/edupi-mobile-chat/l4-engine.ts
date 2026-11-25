@@ -2,6 +2,7 @@
 // Aligned with Desktop Core `ambient_planning_engine.mjs`, `ambient_preparation_projection.mjs`,
 // `proactive_engine.mjs` v2, `proactive_ledger.mjs`, `ambient_safety_policy.mjs`, and `subconscious.ts`.
 
+import { classifyDeliverableLeadTime } from "./calendar-pipeline.ts";
 import {
   evaluateL4SafetyGate,
   loadSubconsciousState,
@@ -90,7 +91,50 @@ export interface CloudLlmConfigLike {
   provider: string;
   baseUrl: string;
   modelId: string;
+  fallbackModelId?: string | null;
   apiKey: string;
+}
+
+async function callL4LlmWithFallback(
+  cloudCfg: CloudLlmConfigLike,
+  payload: {
+    messages: Array<{ role: string; content: string }>;
+    temperature?: number;
+    max_tokens?: number;
+  },
+  timeoutMs = 24_000,
+): Promise<Response> {
+  const models = [cloudCfg.modelId];
+  if (cloudCfg.fallbackModelId && cloudCfg.fallbackModelId !== cloudCfg.modelId) {
+    models.push(cloudCfg.fallbackModelId);
+  }
+  let lastResp: Response | null = null;
+  let lastErr: unknown = null;
+  for (const model of models) {
+    try {
+      const resp = await fetch(`${cloudCfg.baseUrl.replace(/\/+$/g, "")}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "EduPi-L4-Engine/2.0",
+          Authorization: `Bearer ${cloudCfg.apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: payload.messages,
+          temperature: payload.temperature ?? 0.3,
+          max_tokens: payload.max_tokens ?? 900,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (resp.ok) return resp;
+      lastResp = resp;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (lastResp) return lastResp;
+  throw lastErr instanceof Error ? lastErr : new Error("L4 LLM request failed");
 }
 
 export const L4_POLICY_MEMORY_ID = "l4-policy-config";
@@ -110,7 +154,7 @@ export function defaultL4Policy(todayIso = getBeijingNowParts().isoDate): L4Poli
   return {
     enabled: true,
     temperatureThreshold: 0.5,
-    dailyModelBudget: 8,
+    dailyModelBudget: 9999,
     quietHoursEnabled: true,
     domains: {
       g1_prep: true,
@@ -136,7 +180,7 @@ export function normalizeL4Policy(raw: unknown, todayIso = getBeijingNowParts().
     ? Math.max(0.1, Math.min(0.95, obj.temperatureThreshold))
     : base.temperatureThreshold;
   const budget = typeof obj.dailyModelBudget === "number" && Number.isFinite(obj.dailyModelBudget)
-    ? Math.max(0, Math.min(30, Math.round(obj.dailyModelBudget)))
+    ? Math.max(0, Math.min(9999, Math.round(obj.dailyModelBudget)))
     : base.dailyModelBudget;
   const sameDay = obj.usageDate === todayIso;
   const used = sameDay && typeof obj.usedModelCallsToday === "number" && Number.isFinite(obj.usedModelCallsToday)
@@ -537,6 +581,13 @@ export async function runCoreL4ScanForWorkspace(params: {
   );
 
   // 2. Build Deterministic Candidate Opportunities across all 6 domains
+  const priorityText = activePriorities
+    .slice(0, 2)
+    .map((p: { content?: string; memory?: Record<string, unknown> }) => String(p.memory?.topic || p.content || "").slice(0, 42))
+    .join("；");
+  const recentReflectionTexts = recentReflections
+    .slice(0, 2)
+    .map((r: { content?: string }) => String(r.content || "").slice(0, 120));
   const candidates: CandidateDraft[] = [];
 
   // (A) Safety signals from subconscious perception (last 6h, never suppressed by quiet hours!)
@@ -594,10 +645,6 @@ export async function runCoreL4ScanForWorkspace(params: {
       const existingArt = artifacts.find(
         (a: { artifact_id?: string }) => a.artifact_id === expectedArtId || a.artifact_id === `prep-l4-${nextLesson.startDateIso}`,
       );
-      const priorityText = activePriorities
-        .slice(0, 2)
-        .map((p: { content?: string; memory?: Record<string, unknown> }) => String(p.memory?.topic || p.content || "").slice(0, 42))
-        .join("；");
       const evidenceIds = [
         nextLesson.inputId,
         ...activePriorities.slice(0, 2).map((p: { memory_id: string }) => String(p.memory_id)),
@@ -693,26 +740,61 @@ export async function runCoreL4ScanForWorkspace(params: {
     }
   }
 
-  // (D) G3: Tasks & Upcoming Calendar Deadlines (ONLY today / within 72h / recent overdue <= 7d — NEVER ancient overdue!)
+  // (D) G3: Tasks & Upcoming Calendar Deliverables with L4 Lead-Time Advance Pre-Delivery
+  // Stipulated deliverables enter pre-delivery window 2–14 days before deadline and auto-draft 80% ready outputs!
   if (policy.domains.g3_admin) {
     for (const t of tasks) {
       if (!t.due_date || !/^\d{4}-\d{2}-\d{2}$/u.test(String(t.due_date))) continue;
       const dueMs = Date.parse(`${t.due_date}T18:00:00+08:00`);
       const hoursUntil = (dueMs - nowMs) / 3_600_000;
-      if (hoursUntil < -168 || hoursUntil > 72) continue; // Ignore ancient >7d overdue or >3d future
+      const lead = classifyDeliverableLeadTime(String(t.title || ""), String(t.note || ""), "deadline");
+      const horizonHours = lead.is_deliverable ? Math.max(72, Math.min(336, lead.lead_time_days * 24)) : 72;
+      if (hoursUntil < -168 || hoursUntil > horizonHours) continue; // Ignore ancient >7d overdue or beyond lead window
+      const daysLeft = Math.max(0, Math.ceil(hoursUntil / 24));
+      const artId = `g3-task-l4-${stableHash(`${t.task_id}:${t.due_date}`).slice(0, 10)}`;
+      const existingArt = artifacts.find((a: { artifact_id?: string }) => a.artifact_id === artId);
+      const isAdvanceDelivery = lead.is_deliverable && hoursUntil > 0;
       candidates.push({
         caseKey: `g3_admin:task:${t.task_id}`,
         domain: "g3_admin",
-        title: hoursUntil <= 0 ? `近期到期任务 · ${t.title}` : `即将截止 · ${t.title}`,
-        summary: String(t.note || `截止日期 ${t.due_date}，当前阶段「${t.stage}」，建议尽快推进收口。`).slice(0, 120),
-        question: "需要我现在帮你推进或起草这项任务的交付内容吗？",
+        title: existingArt
+          ? `提前备好初稿 · ${t.title}`
+          : hoursUntil <= 0
+            ? `近期到期任务 · ${t.title}`
+            : isAdvanceDelivery
+              ? `提前交付准备 · ${t.title}（距截止 ${daysLeft} 天）`
+              : `即将截止 · ${t.title}`,
+        summary: existingArt
+          ? `已结合近期班级学情提前生成「${lead.deliverable_artifact_hint || t.title}」80% 初稿，点开微调即可交付。`
+          : isAdvanceDelivery
+            ? `截止 ${t.due_date}（建议提前 ${lead.lead_time_days} 天启动）· 可在后台提前起草「${lead.deliverable_artifact_hint || t.title}」。`
+            : String(t.note || `截止日期 ${t.due_date}，当前阶段「${t.stage}」，建议尽快推进收口。`).slice(0, 120),
+        question: existingArt
+          ? "初稿已备好，现在打开审阅微调或导出提交吗？"
+          : "需要我现在结合近期学情提前起草 80% 可交付初稿吗？",
         hoursUntilDue: hoursUntil,
-        nextWakeupAt: hoursUntil > 6 ? new Date(dueMs - 4 * 3_600_000).toISOString() : new Date(nowMs + 2 * 3_600_000).toISOString(),
+        nextWakeupAt: hoursUntil > 12 ? new Date(Math.max(nowMs + 4 * 3_600_000, dueMs - 24 * 3_600_000)).toISOString() : new Date(nowMs + 2 * 3_600_000).toISOString(),
         evidenceIds: [String(t.task_id)],
         studentNames: [],
         taskId: String(t.task_id),
-        existingArtifactId: null,
-        canAutoDraft: false,
+        existingArtifactId: existingArt ? String(existingArt.artifact_id) : null,
+        canAutoDraft: lead.is_deliverable,
+        severityBoost: lead.deliverable_tier === "heavy" ? 18 : lead.deliverable_tier === "medium" ? 12 : 6,
+        draftPromptContext: lead.is_deliverable
+          ? JSON.stringify({
+              artifactId: artId,
+              deliverableName: String(t.title || ""),
+              deadlineDate: String(t.due_date),
+              daysLeft,
+              deliverableTier: lead.deliverable_tier,
+              artifactHint: lead.deliverable_artifact_hint,
+              prepChecklist: lead.prep_checklist,
+              notes: String(t.note || "").slice(0, 260),
+              priorityText: priorityText.slice(0, 200),
+              recentReflections: recentReflectionTexts,
+              sourceKind: "task",
+            })
+          : undefined,
       });
     }
 
@@ -727,21 +809,74 @@ export async function runCoreL4ScanForWorkspace(params: {
       if (!/^\d{4}-\d{2}-\d{2}$/u.test(dateStr)) continue;
       const evMs = Date.parse(`${dateStr}T09:00:00+08:00`);
       const hoursUntil = (evMs - nowMs) / 3_600_000;
-      if (hoursUntil < 0 || hoursUntil > 72) continue;
       const name = String(cal.payload.name || "校历事项");
+      const notes = String(cal.payload.notes || "");
+      const classified = classifyDeliverableLeadTime(name, notes, String(cal.payload.type || ""));
+      const isDeliverable = typeof cal.payload.is_deliverable === "boolean"
+        ? cal.payload.is_deliverable
+        : classified.is_deliverable;
+      const leadDays = typeof cal.payload.lead_time_days === "number" && cal.payload.lead_time_days > 0
+        ? Math.min(14, Math.round(cal.payload.lead_time_days))
+        : classified.lead_time_days;
+      const tier = typeof cal.payload.deliverable_tier === "string" && cal.payload.deliverable_tier !== "none"
+        ? cal.payload.deliverable_tier
+        : classified.deliverable_tier;
+      const artifactHint = typeof cal.payload.deliverable_artifact_hint === "string" && cal.payload.deliverable_artifact_hint.trim()
+        ? cal.payload.deliverable_artifact_hint.trim()
+        : classified.deliverable_artifact_hint;
+      const prepChecklist = Array.isArray(cal.payload.prep_checklist) && cal.payload.prep_checklist.length > 0
+        ? cal.payload.prep_checklist.map((x) => String(x)).slice(0, 4)
+        : classified.prep_checklist;
+
+      const horizonHours = isDeliverable ? Math.max(72, Math.min(336, leadDays * 24)) : 72;
+      if (hoursUntil < 0 || hoursUntil > horizonHours) continue;
+
+      const daysLeft = Math.max(0, Math.ceil(hoursUntil / 24));
+      const artId = `g3-cal-l4-${stableHash(`${cal.inputId}:${dateStr}`).slice(0, 10)}`;
+      const existingArt = artifacts.find((a: { artifact_id?: string }) => a.artifact_id === artId);
+
       candidates.push({
         caseKey: `g3_admin:cal:${cal.inputId}:${dateStr}`,
         domain: "g3_admin",
-        title: `临近校历节点 · ${name}`,
-        summary: `${dateStr}（约 ${Math.max(1, Math.round(hoursUntil))} 小时后）${cal.payload.notes ? ` · ${String(cal.payload.notes).slice(0, 72)}` : ""}`,
-        question: "需要提前准备相关通知、材料或复习安排吗？",
+        title: existingArt
+          ? `提前备好初稿 · ${name}`
+          : isDeliverable
+            ? `提前交付准备 · ${name}（距截止 ${daysLeft} 天）`
+            : `临近校历节点 · ${name}`,
+        summary: existingArt
+          ? `${dateStr} 到期 · 已结合本周教学与学情提前写好「${artifactHint || name}」80% 初稿，点开即可微调交付。`
+          : isDeliverable
+            ? `${dateStr}（提前 ${leadDays} 天交付窗口）· ${artifactHint || "建议提前备好交付初稿"}${notes ? ` · ${notes.slice(0, 56)}` : ""}`
+            : `${dateStr}（约 ${Math.max(1, Math.round(hoursUntil))} 小时后）${notes ? ` · ${notes.slice(0, 72)}` : ""}`,
+        question: existingArt
+          ? "初稿已放进产物箱，要现在审阅定稿吗？"
+          : isDeliverable
+            ? "需要我现在先按近期班级情况起草一份 80% 初稿吗？"
+            : "需要提前准备相关通知、材料或复习安排吗？",
         hoursUntilDue: hoursUntil,
-        nextWakeupAt: new Date(Math.max(nowMs + 3_600_000, evMs - 12 * 3_600_000)).toISOString(),
+        nextWakeupAt: new Date(Math.max(nowMs + 3_600_000, evMs - Math.max(12, Math.min(48, leadDays * 8)) * 3_600_000)).toISOString(),
         evidenceIds: [cal.inputId],
         studentNames: [],
         taskId: null,
-        existingArtifactId: null,
-        canAutoDraft: false,
+        existingArtifactId: existingArt ? String(existingArt.artifact_id) : null,
+        canAutoDraft: isDeliverable,
+        severityBoost: tier === "heavy" ? 18 : tier === "medium" ? 13 : isDeliverable ? 8 : 0,
+        draftPromptContext: isDeliverable
+          ? JSON.stringify({
+              artifactId: artId,
+              deliverableName: name,
+              deadlineDate: dateStr,
+              daysLeft,
+              deliverableTier: tier,
+              artifactHint,
+              prepChecklist,
+              notes: notes.slice(0, 260),
+              priorityText: priorityText.slice(0, 200),
+              recentReflections: recentReflectionTexts,
+              sourceKind: "calendar",
+              calendarInputId: cal.inputId,
+            })
+          : undefined,
       });
     }
   }
@@ -931,23 +1066,18 @@ export async function runCoreL4ScanForWorkspace(params: {
         `必须严格输出 JSON：{"should_report":true/false,"reason":"一句话总判断","evaluations":[{"case_key":"...","urgency":0-100,"should_surface":true/false,"partner_summary":"...","question":"..."}]}`,
       ].join("\n\n");
 
-      const resp = await fetch(`${cloudCfg.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${cloudCfg.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: cloudCfg.modelId,
+      const resp = await callL4LlmWithFallback(
+        cloudCfg,
+        {
           messages: [
             { role: "system", content: "你是严谨克制的 EduPi L4 主动决策器，只输出合法 JSON。" },
             { role: "user", content: evalPrompt },
           ],
           temperature: 0.25,
           max_tokens: 750,
-        }),
-        signal: AbortSignal.timeout(22_000),
-      });
+        },
+        22_000,
+      );
       policy.usedModelCallsToday += 1;
       if (resp.ok) {
         const parsed = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
@@ -990,6 +1120,7 @@ export async function runCoreL4ScanForWorkspace(params: {
   let surfacedCount = 0;
   let createdReminders = 0;
   let prepDraftCreated = false;
+  let draftsCreatedCount = 0;
   let firstPushPayload: { title: string; body: string; data: Record<string, unknown> } | null = null;
   const newlyPersisted: L4OpportunityRecord[] = [];
 
@@ -1016,14 +1147,16 @@ export async function runCoreL4ScanForWorkspace(params: {
             : "ask";
 
     let artifactId = item.priorArtifactId;
+    let displayTitle = item.candidate.title;
+    let displaySummary = llm?.partner_summary || item.candidate.summary;
 
-    // Silent background draft generation for top 1 high-value `act` item (G1 prep / G2 followup / G5 parent)
+    // Silent background draft generation for up to 2 high-value `act` items (G1 prep / G2 followup / G3 pre-delivery / G5 parent)
     if (
       params.generateDrafts !== false &&
       passesTemperature &&
-      item.action === "act" &&
+      (item.action === "act" || (item.candidate.domain === "g3_admin" && item.candidate.canAutoDraft)) &&
       !artifactId &&
-      !prepDraftCreated &&
+      draftsCreatedCount < 2 &&
       cloudCfg &&
       remainingBudget() > 0 &&
       item.candidate.draftPromptContext
@@ -1053,6 +1186,24 @@ export async function runCoreL4ScanForWorkspace(params: {
             `- 近期观察依据：${Array.isArray(ctxObj.snippets) ? ctxObj.snippets.join("；") : item.candidate.summary}`,
             `包含：1) 客观现象复核要点（不下定性标签）；2) 1 个具体课后微练习/提问动作；3) 下次课复查标准。控制在 400 字以内。`,
           ].join("\n");
+        } else if (item.candidate.domain === "g3_admin") {
+          const delivName = String(ctxObj.deliverableName || item.candidate.title);
+          const deadlineDate = String(ctxObj.deadlineDate || "");
+          draftSystem = "你是 EduPi 教师智能交付副驾。你正在截止日期前为老师静默提前准备 80% 可直接修改提交的高质量中文交付初稿（Markdown），严禁虚构不存在的学生姓名或虚假数据，需填处用【待老师核对：...】标明。";
+          draftTitle = `提前交付初稿 · ${delivName}`.slice(0, 120);
+          draftUser = [
+            `请围绕即将到期的规定交付事项「${delivName}」（截止日期：${deadlineDate}，距离截止约 ${String(ctxObj.daysLeft ?? "")} 天）生成一份 80% 可交付初稿（Markdown）：`,
+            ctxObj.artifactHint ? `- 目标产出物：${String(ctxObj.artifactHint)}` : null,
+            ctxObj.notes ? `- 原始要求/备注：${String(ctxObj.notes)}` : null,
+            ctxObj.priorityText ? `- 本周教学重点：${String(ctxObj.priorityText)}` : null,
+            Array.isArray(ctxObj.recentReflections) && ctxObj.recentReflections.length > 0
+              ? `- 近期课后反思：${ctxObj.recentReflections.join("；")}`
+              : null,
+            Array.isArray(ctxObj.prepChecklist) && ctxObj.prepChecklist.length > 0
+              ? `- 交付自检要点：${ctxObj.prepChecklist.join("；")}`
+              : null,
+            `输出结构：1) 核心交付正文（可直接编辑使用，专业克制）；2) 提交前 3 项快速人工复核清单。控制在 850 字以内。`,
+          ].filter(Boolean).join("\n");
         } else if (item.candidate.domain === "g5_parent") {
           draftSystem = "你是 EduPi 家校沟通助手，输出温和、客观、有具体事实支撑、可直接复制微调的微信沟通草稿（绝不自动外发）。";
           draftTitle = `家校沟通草稿 · ${String(ctxObj.studentName || "")}`.slice(0, 120);
@@ -1063,23 +1214,18 @@ export async function runCoreL4ScanForWorkspace(params: {
         }
 
         if (draftUser) {
-          const dResp = await fetch(`${cloudCfg.baseUrl}/chat/completions`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${cloudCfg.apiKey}`,
-            },
-            body: JSON.stringify({
-              model: cloudCfg.modelId,
+          const dResp = await callL4LlmWithFallback(
+            cloudCfg,
+            {
               messages: [
                 { role: "system", content: draftSystem },
                 { role: "user", content: draftUser },
               ],
-              max_tokens: 900,
-              temperature: 0.4,
-            }),
-            signal: AbortSignal.timeout(22_000),
-          });
+              max_tokens: 1100,
+              temperature: 0.35,
+            },
+            24_000,
+          );
           policy.usedModelCallsToday += 1;
           if (dResp.ok) {
             const dp = (await dResp.json()) as { choices?: Array<{ message?: { content?: string } }> };
@@ -1098,9 +1244,17 @@ export async function runCoreL4ScanForWorkspace(params: {
                   artifact: {
                     content: rawMd,
                     format: "markdown",
-                    source: "l4_core_engine",
+                    source: item.candidate.domain === "g3_admin" ? "l4_pre_delivery" : "l4_core_engine",
                     domain: item.candidate.domain,
                     evidence_ids: item.candidate.evidenceIds,
+                    ...(item.candidate.domain === "g3_admin"
+                      ? {
+                          pre_delivery: true,
+                          deadline_date: ctxObj.deadlineDate || null,
+                          lead_days_remaining: ctxObj.daysLeft ?? null,
+                          deliverable_tier: ctxObj.deliverableTier || null,
+                        }
+                      : {}),
                   },
                   external_send: false,
                   updated_at: bj.nowIso,
@@ -1109,7 +1263,13 @@ export async function runCoreL4ScanForWorkspace(params: {
               );
               artifactId = targetArtId;
               prepDraftCreated = true;
+              draftsCreatedCount += 1;
               finalState = "act_draft_ready";
+              if (item.candidate.domain === "g3_admin") {
+                const delivName = String(ctxObj.deliverableName || item.candidate.title);
+                displayTitle = `提前备好初稿 · ${delivName}`;
+                displaySummary = `距截止还有 ${String(ctxObj.daysLeft ?? "")} 天，已结合近期学情提前写好 80% 可交付初稿，点开微调即可提交。`;
+              }
             }
           }
         }
@@ -1126,9 +1286,9 @@ export async function runCoreL4ScanForWorkspace(params: {
       work_case_id: item.workCaseId,
       case_key: item.candidate.caseKey,
       domain: item.candidate.domain,
-      title: item.candidate.title,
+      title: displayTitle,
       summary: item.candidate.summary,
-      partner_summary: llm?.partner_summary || item.candidate.summary,
+      partner_summary: displaySummary,
       question: llm?.question || item.candidate.question,
       action: item.action,
       state: finalState,
@@ -1291,23 +1451,18 @@ export async function runSubconsciousDreamForWorkspace(params: {
         `输出严格 JSON：{"insights":[{"content":"一句话洞察（30-70字）","evidence_ids":["真实id"],"confidence":0.75,"related":["关键词"]}]}`,
       ].join("\n\n");
 
-      const resp = await fetch(`${cloudCfg.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${cloudCfg.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: cloudCfg.modelId,
+      const resp = await callL4LlmWithFallback(
+        cloudCfg,
+        {
           messages: [
             { role: "system", content: "你是严谨的 EduPi 潜意识洞察整理器，只输出合法 JSON。" },
             { role: "user", content: prompt },
           ],
           temperature: 0.2,
           max_tokens: 600,
-        }),
-        signal: AbortSignal.timeout(22_000),
-      });
+        },
+        22_000,
+      );
       policy.usedModelCallsToday += 1;
       if (resp.ok) {
         const parsed = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };

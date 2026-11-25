@@ -1,5 +1,11 @@
 // EduPi Cloud Agent Harness: Built-in Skills, 19 EduPi Workspace & China Connector Tools (incl. L4 Subconscious), 20 Wslh Homeroom Tools, and Remote MCP Bridge
 import {
+  classifyDeliverableLeadTime,
+  diffMergeCalendarEvents,
+  normalizeCalendarType,
+  type ParsedCalendarCandidate,
+} from "./calendar-pipeline.ts";
+import {
   getConnectorSpec,
   listWorkspaceConnectors,
   readChinaConnector,
@@ -304,13 +310,13 @@ export function buildCloudToolsForTurn(params: {
       type: "function",
       function: {
         name: "edupi_calendar",
-        description: "读取、新增、编辑或删除周课表课节与校历安排。",
+        description: "读取、智能去重新增/批量合并校历与周课表，或删除日程。add_calendar 与 import_calendar_batch 会自动执行三层跨时间去重与改期合并，并识别规定时间提前交付事项。",
         parameters: {
           type: "object",
           properties: {
             action: {
               type: "string",
-              enum: ["list", "add_timetable", "add_calendar", "delete_item"],
+              enum: ["list", "add_timetable", "add_calendar", "import_calendar_batch", "delete_item"],
             },
             day_of_week: { type: "integer", description: "1-7" },
             period: { type: "integer", description: "1-12" },
@@ -318,8 +324,27 @@ export function buildCloudToolsForTurn(params: {
             class_name: { type: "string" },
             name: { type: "string", description: "校历名称" },
             date: { type: "string", description: "YYYY-MM-DD" },
+            end_date: { type: "string", description: "可选结束日期 YYYY-MM-DD" },
+            location: { type: "string", description: "可选地点" },
             type: { type: "string" },
             notes: { type: "string" },
+            source_tag: { type: "string", description: "来源标签，如 校级行事历 / 教务处修订" },
+            events: {
+              type: "array",
+              description: "import_calendar_batch 时的事项数组",
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  date: { type: "string" },
+                  end_date: { type: "string" },
+                  type: { type: "string" },
+                  location: { type: "string" },
+                  notes: { type: "string" },
+                },
+                required: ["name", "date"],
+              },
+            },
             input_id: { type: "string", description: "delete_item 时使用" },
           },
           required: ["action"],
@@ -979,26 +1004,129 @@ export async function executeHarnessTool(params: {
       if (error) return JSON.stringify({ ok: false, error: error.message });
       return JSON.stringify({ ok: true, input_id: id, payload });
     }
-    if (action === "add_calendar") {
-      const id = `cal-ai-${crypto.randomUUID().slice(0, 10)}`;
-      const payload = {
-        id,
-        name: String(args.name || "校历事项").trim(),
-        date: String(args.date || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)).trim(),
-        type: typeof args.type === "string" ? args.type.trim() : "教学安排",
-        notes: typeof args.notes === "string" ? args.notes.trim() : null,
-      };
-      const { error } = await adminDb.from("education_inputs").insert({
-        workspace_id: workspaceId,
-        input_id: id,
-        input_kind: "calendar",
-        revision: 1,
-        payload,
-        request_id: `req-${id}`,
-        external_send: false,
+    if (action === "add_calendar" || action === "import_calendar_batch") {
+      const sourceTag = typeof args.source_tag === "string" && args.source_tag.trim()
+        ? args.source_tag.trim().slice(0, 60)
+        : "对话导入";
+      const rawBatch = action === "import_calendar_batch" && Array.isArray(args.events)
+        ? (args.events as Array<Record<string, unknown>>)
+        : [{
+            name: args.name,
+            date: args.date || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10),
+            end_date: args.end_date,
+            type: args.type,
+            location: args.location,
+            notes: args.notes,
+          }];
+
+      const candidates: ParsedCalendarCandidate[] = rawBatch
+        .filter((e) => e && typeof e.name === "string" && String(e.name).trim())
+        .slice(0, 80)
+        .map((e) => {
+          const nm = String(e.name || "校历事项").trim();
+          const dt = String(e.date || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)).trim().slice(0, 10);
+          const tp = normalizeCalendarType(e.type || nm);
+          const nt = typeof e.notes === "string" && e.notes.trim() ? e.notes.trim() : null;
+          const lead = classifyDeliverableLeadTime(nm, nt, tp);
+          return {
+            name: nm,
+            date: dt,
+            end_date: typeof e.end_date === "string" && e.end_date.trim() ? e.end_date.trim().slice(0, 10) : null,
+            week_number: null,
+            type: tp,
+            location: typeof e.location === "string" && e.location.trim() ? e.location.trim() : null,
+            notes: nt,
+            relevance: "normal",
+            relevance_reason: null,
+            ...lead,
+            source_tag: sourceTag,
+          };
+        });
+
+      const { data: existingRows } = await adminDb
+        .from("education_inputs")
+        .select("input_id,payload")
+        .eq("workspace_id", workspaceId)
+        .eq("input_kind", "calendar")
+        .is("deleted_at", null)
+        .limit(300);
+
+      const diff = diffMergeCalendarEvents(
+        candidates,
+        (Array.isArray(existingRows) ? existingRows : []).map((r) => ({
+          input_id: String(r.input_id),
+          payload: (r.payload && typeof r.payload === "object" ? r.payload : {}) as Record<string, unknown>,
+        })),
+      );
+
+      let created = 0;
+      let updated = 0;
+      let skipped = 0;
+      const details: Array<Record<string, unknown>> = [];
+
+      for (const item of diff.items) {
+        if (item.action === "skip_duplicate") {
+          skipped += 1;
+          details.push({ action: "skipped", name: item.candidate.name, date: item.candidate.date, reason: item.reason });
+          continue;
+        }
+        if (item.action === "update_existing" && item.matched_input_id) {
+          const { error } = await adminDb
+            .from("education_inputs")
+            .update({
+              payload: item.merged_payload,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("workspace_id", workspaceId)
+            .eq("input_id", item.matched_input_id);
+          if (!error) {
+            updated += 1;
+            details.push({
+              action: "updated",
+              input_id: item.matched_input_id,
+              name: item.candidate.name,
+              date: item.candidate.date,
+              previous_date: item.previous_date,
+              reason: item.reason,
+              is_deliverable: item.candidate.is_deliverable,
+              lead_time_days: item.candidate.lead_time_days,
+            });
+          }
+          continue;
+        }
+        const id = `cal-ai-${crypto.randomUUID().slice(0, 10)}`;
+        const payload = { ...item.merged_payload, id };
+        const { error } = await adminDb.from("education_inputs").insert({
+          workspace_id: workspaceId,
+          input_id: id,
+          input_kind: "calendar",
+          revision: 1,
+          payload,
+          request_id: `req-${id}`,
+          external_send: false,
+        });
+        if (!error) {
+          created += 1;
+          details.push({
+            action: "created",
+            input_id: id,
+            name: item.candidate.name,
+            date: item.candidate.date,
+            is_deliverable: item.candidate.is_deliverable,
+            lead_time_days: item.candidate.lead_time_days,
+          });
+        }
+      }
+
+      return JSON.stringify({
+        ok: true,
+        deduplicated: true,
+        created,
+        updated,
+        skipped,
+        deliverable_count: diff.deliverable_count,
+        details,
       });
-      if (error) return JSON.stringify({ ok: false, error: error.message });
-      return JSON.stringify({ ok: true, input_id: id, payload });
     }
     if (action === "delete_item") {
       const inputId = String(args.input_id || "").trim();

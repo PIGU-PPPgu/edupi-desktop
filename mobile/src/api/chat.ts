@@ -1270,3 +1270,214 @@ export async function executeWorkspaceConnectorAction(
     },
   });
 }
+
+// ============================================================================
+// Smart Calendar Import & 3-Layer Cross-Time Dedup/Merge Pipeline
+// ============================================================================
+export interface CalendarImportCandidate {
+  name: string;
+  date: string;
+  end_date: string | null;
+  week_number: number | null;
+  type: string;
+  location: string | null;
+  notes: string | null;
+  relevance: 'high' | 'normal' | 'low';
+  relevance_reason: string | null;
+  is_deliverable: boolean;
+  deliverable_tier: 'heavy' | 'medium' | 'light' | 'none';
+  lead_time_days: number;
+  deliverable_artifact_hint: string | null;
+  prep_checklist: string[];
+  source_tag: string;
+}
+
+export interface CalendarImportDiffItem {
+  temp_id: string;
+  action: 'create_new' | 'update_existing' | 'skip_duplicate';
+  change_kind: 'new' | 'rescheduled' | 'enriched' | 'duplicate';
+  selected: boolean;
+  candidate: CalendarImportCandidate;
+  dedupe_key: string;
+  matched_input_id: string | null;
+  matched_existing_name: string | null;
+  previous_date: string | null;
+  similarity: number;
+  reason: string;
+  merged_payload: Record<string, unknown>;
+}
+
+export interface CalendarImportParseResponse {
+  ok: boolean;
+  source_tag: string;
+  detected_semester_start: string | null;
+  ai_summary: string;
+  model_used: string;
+  diff: {
+    total: number;
+    create_count: number;
+    update_count: number;
+    skip_count: number;
+    deliverable_count: number;
+    items: CalendarImportDiffItem[];
+  };
+}
+
+export async function parseCalendarImport(
+  workspaceId: string,
+  params: {
+    rawText?: string;
+    imageDataUrl?: string;
+    fileBase64?: string;
+    fileName?: string;
+    sourceTag?: string;
+    semesterStartDate?: string;
+    teacherRoleHint?: string;
+  },
+): Promise<CalendarImportParseResponse> {
+  return chatFetch<CalendarImportParseResponse>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'parse_calendar_import',
+      raw_text: params.rawText || undefined,
+      image_data_url: params.imageDataUrl || undefined,
+      file_base64: params.fileBase64 || undefined,
+      file_name: params.fileName || undefined,
+      source_tag: params.sourceTag || undefined,
+      semester_start_date: params.semesterStartDate || undefined,
+      teacher_role_hint: params.teacherRoleHint || undefined,
+    },
+  });
+}
+
+export async function commitCalendarImport(
+  workspaceId: string,
+  params: {
+    items: CalendarImportDiffItem[];
+    autoCreateTasks?: boolean;
+    triggerPreDelivery?: boolean;
+  },
+) {
+  return chatFetch<{
+    ok: boolean;
+    created: number;
+    updated: number;
+    skipped: number;
+    created_tasks: number;
+    touched_ids: string[];
+    pre_delivery_triggered: boolean;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'commit_calendar_import',
+      items: params.items,
+      auto_create_tasks: params.autoCreateTasks !== false,
+      trigger_pre_delivery: params.triggerPreDelivery !== false,
+    },
+  });
+}
+
+// ============================================================================
+// OpenMausBot-Style Voice Call & Alibaba Cloud Qwen Audio (TTS + ASR + Realtime)
+// ============================================================================
+export interface QwenVoiceOption {
+  id: string;
+  label: string;
+  desc: string;
+}
+
+export interface VoiceConfigResponse {
+  ok: boolean;
+  configured: boolean;
+  tts_model: string | null;
+  realtime_model: string | null;
+  default_voice: string;
+  voices: QwenVoiceOption[];
+}
+
+export async function fetchVoiceConfig(workspaceId: string): Promise<VoiceConfigResponse> {
+  return chatFetch<VoiceConfigResponse>(workspaceId, {
+    method: 'POST',
+    body: { action: 'voice_config' },
+  });
+}
+
+export async function synthesizeVoiceTts(
+  workspaceId: string,
+  params: { text: string; voice?: string; rate?: number; skipRewrite?: boolean },
+) {
+  return chatFetch<{
+    ok: boolean;
+    audio_base64: string;
+    mime: string;
+    spoken_text: string;
+    model: string;
+    voice: string;
+    bytes: number;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'voice_tts',
+      text: params.text,
+      voice: params.voice,
+      rate: params.rate,
+      skip_rewrite: params.skipRewrite === true,
+    },
+  });
+}
+
+export async function transcribeVoiceAsr(workspaceId: string, audioBase64: string) {
+  return chatFetch<{ ok: boolean; transcript: string; model: string }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'voice_asr',
+      audio_base64: audioBase64,
+    },
+  });
+}
+
+export async function runVoiceRealtimeTurn(
+  workspaceId: string,
+  params: {
+    audioBase64?: string | null;
+    text?: string | null;
+    voice?: string;
+    sessionId?: string | null;
+    history?: { role: 'user' | 'assistant'; text: string }[];
+  },
+) {
+  return chatFetch<{
+    ok: boolean;
+    user_transcript: string;
+    assistant_text: string;
+    audio_base64: string | null;
+    mime: string | null;
+    model: string;
+    voice: string;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'voice_realtime_turn',
+      audio_base64: params.audioBase64 || undefined,
+      text: params.text || undefined,
+      voice: params.voice,
+      session_id: params.sessionId || undefined,
+      history: params.history,
+    },
+  });
+}
+
+export async function fetchApnsDiagnostics(workspaceId: string) {
+  return chatFetch<{
+    ok: boolean;
+    configured: boolean;
+    key_id: string | null;
+    team_id: string;
+    bundle_id: string;
+    registered_tokens: number;
+    apns_tokens: number;
+  }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'test_apns_config' },
+  });
+}

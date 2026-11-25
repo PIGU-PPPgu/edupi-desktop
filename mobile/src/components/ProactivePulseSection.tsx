@@ -819,9 +819,13 @@ export function ProactiveAutonomySheet({
 
               {notificationDiag?.apnsRegistered ? (
                 <Text style={[typography.caption2, { color: colors.textDim }]}>
-                  APNs 推送通道已登记（{notificationDiag.apnsTokenPreview}）
+                  APNs 远程推送通道已登记（Key QLMBSX2664 · {notificationDiag.apnsTokenPreview}）
                 </Text>
-              ) : null}
+              ) : (
+                <Text style={[typography.caption2, { color: colors.textDim }]}>
+                  云端 APNs 密钥已就绪（QLMBSX2664），授权后自动登记本机离线推送通道
+                </Text>
+              )}
 
               <View style={{ gap: 6 }}>
                 <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
@@ -971,30 +975,32 @@ export function ProactiveAutonomySheet({
             <View style={{ gap: 6 }}>
               <View style={styles.budgetHeader}>
                 <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                  今日自主思考与后台草稿预算
+                  今日自主思考与提前交付草稿
                 </Text>
                 <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                  {budget.used} / {budget.max} 次
+                  {budget.max >= 999 ? `已执行 ${budget.used} 次 · 不设上限` : `${budget.used} / ${budget.max} 次`}
                 </Text>
               </View>
-              <View
-                style={[
-                  styles.budgetTrack,
-                  { backgroundColor: colors.separator, borderRadius: radii.pill },
-                ]}>
+              {budget.max < 999 ? (
                 <View
                   style={[
-                    styles.budgetFill,
-                    {
-                      width: `${Math.round(budgetRatio * 100)}%`,
-                      backgroundColor: budgetRatio >= 0.9 ? colors.danger : colors.accent,
-                      borderRadius: radii.pill,
-                    },
-                  ]}
-                />
-              </View>
+                    styles.budgetTrack,
+                    { backgroundColor: colors.separator, borderRadius: radii.pill },
+                  ]}>
+                  <View
+                    style={[
+                      styles.budgetFill,
+                      {
+                        width: `${Math.round(budgetRatio * 100)}%`,
+                        backgroundColor: budgetRatio >= 0.9 ? colors.danger : colors.accent,
+                        borderRadius: radii.pill,
+                      },
+                    ]}
+                  />
+                </View>
+              ) : null}
               <Text style={[typography.caption2, { color: colors.textDim }]}>
-                算法层零 Token 每小时运行，模型调用严格控量防打扰
+                云端常驻 Headless Pi（Magpie coding-free → coding-l1）持续守护，交付事项自动提前备好 80% 初稿
               </Text>
             </View>
           </Card>

@@ -11,6 +11,7 @@ import {
 } from '@/api/wslh/queries';
 import type { WslhScheduleItem } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
+import { CalendarImportSheet } from '@/components/CalendarImportSheet';
 import {
   useAddCalendarItemMutation,
   useAddTimetableSlotMutation,
@@ -18,7 +19,9 @@ import {
   useDeleteScheduleItemMutation,
   useUpdateScheduleItemMutation,
 } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
+import { formatDeliverableBadge } from '@/utils/calendarMerge';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -89,6 +92,7 @@ export default function ScheduleScreen() {
   const { showToast } = useToast();
   const router = useRouter();
   const { query, timetable, calendar, upcomingCalendar, pastCalendar } = useDashboardData();
+  const { workspaceId } = useSession();
   const todayIso = getTodayIso();
   const wslh = useWslhSession();
   const addCalendarMutation = useAddCalendarItemMutation();
@@ -97,6 +101,7 @@ export default function ScheduleScreen() {
   const deleteScheduleMutation = useDeleteScheduleItemMutation();
 
   const [mode, setMode] = useState<'timetable' | 'calendar' | 'wslh'>('timetable');
+  const [importSheetOpen, setImportSheetOpen] = useState(false);
   const [wslhYear, setWslhYear] = useState(() => new Date().getFullYear());
   const [wslhMonth, setWslhMonth] = useState(() => new Date().getMonth() + 1);
   const wslhScheduleQuery = useWslhScheduleQuery(wslhYear, wslhMonth, wslh.linked);
@@ -417,6 +422,16 @@ export default function ScheduleScreen() {
       headerRight={
         <>
           <IconButton
+            icon="doc.badge.plus"
+            accessibilityLabel="智能导入行事历"
+            variant="surface"
+            size={30}
+            onPress={() => {
+              triggerSelectionHaptic();
+              setImportSheetOpen(true);
+            }}
+          />
+          <IconButton
             icon="plus"
             accessibilityLabel={
               activeMode === 'timetable'
@@ -544,31 +559,78 @@ export default function ScheduleScreen() {
           />
         )
       ) : activeMode === 'calendar' ? (
-        calendar.length > 0 ? (
-          <View style={{ gap: spacing.lg }}>
-            {upcomingCalendar.length > 0 ? (
-              <View style={{ gap: spacing.xs }}>
-                <SectionHeader title={`即将到来 · ${upcomingCalendar.length} 项（由近到远）`} />
-                <GroupedList variant="flat">
-                  {upcomingCalendar.map((item) => {
-                    const rel = formatRelativeDayBadge(item.date, todayIso, item.end_date);
-                    return (
+        <View style={{ gap: spacing.md }}>
+          <Button
+            title="智能导入行事历（AI 解读 · 自动去重合并 · 提前交付）"
+            icon="sparkles"
+            variant="secondary"
+            fullWidth
+            onPress={() => {
+              triggerSelectionHaptic();
+              setImportSheetOpen(true);
+            }}
+          />
+          {calendar.length > 0 ? (
+            <View style={{ gap: spacing.lg }}>
+              {upcomingCalendar.length > 0 ? (
+                <View style={{ gap: spacing.xs }}>
+                  <SectionHeader title={`即将到来 · ${upcomingCalendar.length} 项（由近到远）`} />
+                  <GroupedList variant="flat">
+                    {upcomingCalendar.map((item) => {
+                      const rel = formatRelativeDayBadge(item.date, todayIso, item.end_date);
+                      const deliv = formatDeliverableBadge(item as unknown as Record<string, unknown>);
+                      return (
+                        <Row
+                          key={item.id}
+                          title={item.name}
+                          subtitle={
+                            [
+                              rel,
+                              deliv.isDeliverable ? deliv.label : null,
+                              item.notes || formatDateRange(item.date, item.end_date),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || undefined
+                          }
+                          subtitleLines={1}
+                          leading={
+                            <Text
+                              style={[
+                                typography.caption1,
+                                styles.leftCol,
+                                { color: rel === '今天' || rel === '明天' ? colors.accent : colors.textMuted },
+                              ]}>
+                              {formatCompactMonthDay(item.date)}
+                            </Text>
+                          }
+                          trailing={
+                            deliv.isDeliverable ? (
+                              <Pill label={deliv.label} tone="success" />
+                            ) : item.type ? (
+                              <Pill label={item.type} tone="neutral" />
+                            ) : null
+                          }
+                          chevron
+                          onPress={() => setSelectedCalendar(item)}
+                        />
+                      );
+                    })}
+                  </GroupedList>
+                </View>
+              ) : null}
+
+              {pastCalendar.length > 0 ? (
+                <View style={{ gap: spacing.xs }}>
+                  <SectionHeader title={`已过日程 · ${pastCalendar.length} 项（最近在前）`} />
+                  <GroupedList variant="flat">
+                    {pastCalendar.map((item) => (
                       <Row
                         key={item.id}
                         title={item.name}
-                        subtitle={
-                          [rel, item.notes || formatDateRange(item.date, item.end_date)]
-                            .filter(Boolean)
-                            .join(' · ') || undefined
-                        }
+                        subtitle={item.notes || formatDateRange(item.date, item.end_date) || undefined}
                         subtitleLines={1}
                         leading={
-                          <Text
-                            style={[
-                              typography.caption1,
-                              styles.leftCol,
-                              { color: rel === '今天' || rel === '明天' ? colors.accent : colors.textMuted },
-                            ]}>
+                          <Text style={[typography.caption1, styles.leftCol, { color: colors.textDim }]}>
                             {formatCompactMonthDay(item.date)}
                           </Text>
                         }
@@ -576,44 +638,20 @@ export default function ScheduleScreen() {
                         chevron
                         onPress={() => setSelectedCalendar(item)}
                       />
-                    );
-                  })}
-                </GroupedList>
-              </View>
-            ) : null}
-
-            {pastCalendar.length > 0 ? (
-              <View style={{ gap: spacing.xs }}>
-                <SectionHeader title={`已过日程 · ${pastCalendar.length} 项（最近在前）`} />
-                <GroupedList variant="flat">
-                  {pastCalendar.map((item) => (
-                    <Row
-                      key={item.id}
-                      title={item.name}
-                      subtitle={item.notes || formatDateRange(item.date, item.end_date) || undefined}
-                      subtitleLines={1}
-                      leading={
-                        <Text style={[typography.caption1, styles.leftCol, { color: colors.textDim }]}>
-                          {formatCompactMonthDay(item.date)}
-                        </Text>
-                      }
-                      trailing={item.type ? <Pill label={item.type} tone="neutral" /> : null}
-                      chevron
-                      onPress={() => setSelectedCalendar(item)}
-                    />
-                  ))}
-                </GroupedList>
-              </View>
-            ) : null}
-          </View>
-        ) : (
-          <EmptyState
-            icon="calendar"
-            title="暂无校历安排"
-            actionLabel="新增校历"
-            onAction={openAddSheet}
-          />
-        )
+                    ))}
+                  </GroupedList>
+                </View>
+              ) : null}
+            </View>
+          ) : (
+            <EmptyState
+              icon="calendar"
+              title="暂无校历安排"
+              actionLabel="智能导入行事历"
+              onAction={() => setImportSheetOpen(true)}
+            />
+          )}
+        </View>
       ) : (
         <View style={{ gap: spacing.md }}>
           <View style={styles.monthBar}>
@@ -1277,6 +1315,15 @@ export default function ScheduleScreen() {
           </View>
         ) : null}
       </Sheet>
+
+      <CalendarImportSheet
+        visible={importSheetOpen}
+        workspaceId={workspaceId}
+        onClose={() => setImportSheetOpen(false)}
+        onCommitted={() => {
+          void query.refetch();
+        }}
+      />
     </Screen>
   );
 }

@@ -1,10 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  RecordingPresets,
+  AudioQuality,
+  IOSOutputFormat,
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
   useAudioRecorder,
   useAudioRecorderState,
+  type RecordingOptions,
 } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import { Image } from 'expo-image';
@@ -37,6 +39,8 @@ import {
   sendMobileChatMessage,
   setExecutionTarget,
   setThinkingLevel,
+  synthesizeVoiceTts,
+  transcribeVoiceAsr,
   type ChatAttachmentPayload,
   type ChatRuntimeSummary,
   type ExecutionTarget,
@@ -52,11 +56,13 @@ import {
   extractConnectorActionsFromMarkdown,
 } from '@/components/ConnectorActionCard';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
+import { VoiceCallModal } from '@/components/VoiceCallModal';
 import {
   extractWslhActionsFromMarkdown,
   WslhActionBatchGroup,
 } from '@/components/WslhActionConfirmCard';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
+import { playBase64Audio, readRecordingUriAsBase64, stopActiveAudioPlayback } from '@/utils/audioPlayback';
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
@@ -253,6 +259,8 @@ export default function ChatModalScreen() {
   const [harnessOpen, setHarnessOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
+  const [voiceCallOpen, setVoiceCallOpen] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [thinkingSliderOpen, setThinkingSliderOpen] = useState(false);
@@ -293,8 +301,58 @@ export default function ChatModalScreen() {
     });
   }, [showToast]);
 
-  const voiceRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const composerVoiceOptions = useMemo<RecordingOptions>(
+    () => ({
+      extension: '.wav',
+      sampleRate: 16000,
+      numberOfChannels: 1,
+      bitRate: 256000,
+      isMeteringEnabled: true,
+      android: { outputFormat: 'default', audioEncoder: 'default' },
+      ios: {
+        outputFormat: IOSOutputFormat.LINEARPCM,
+        audioQuality: AudioQuality.HIGH,
+        linearPCMBitDepth: 16,
+        linearPCMIsBigEndian: false,
+        linearPCMIsFloat: false,
+      },
+      web: { mimeType: 'audio/wav' },
+    }),
+    [],
+  );
+  const voiceRecorder = useAudioRecorder(composerVoiceOptions);
   const voiceRecorderState = useAudioRecorderState(voiceRecorder, 250);
+
+  useEffect(() => {
+    return () => {
+      stopActiveAudioPlayback();
+    };
+  }, []);
+
+  const handleSpeakAssistantMessage = useCallback(
+    async (msgId: string, content: string) => {
+      if (!workspaceId) return;
+      if (speakingMsgId === msgId) {
+        stopActiveAudioPlayback();
+        setSpeakingMsgId(null);
+        triggerLightHaptic();
+        return;
+      }
+      stopActiveAudioPlayback();
+      setSpeakingMsgId(msgId);
+      triggerLightHaptic();
+      try {
+        const res = await synthesizeVoiceTts(workspaceId, { text: content });
+        await playBase64Audio(res.audio_base64, res.mime);
+      } catch (err) {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '语音朗读失败', 'error');
+      } finally {
+        setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+      }
+    },
+    [showToast, speakingMsgId, workspaceId],
+  );
 
   const draftScopeKey = useMemo(() => {
     if (linkedTaskId) return `task:${workspaceId || 'ws'}:${linkedTaskId}`;
@@ -901,31 +959,36 @@ export default function ChatModalScreen() {
         await voiceRecorder.stop();
         const uri = voiceRecorder.uri;
         if (!uri) return;
-        if (!wslh.linked) {
-          triggerLightHaptic();
-          showToast('已录音完成；连接万事留痕可自动云端转写，或直接使用系统键盘听写', 'info');
-          return;
-        }
         setVoiceProcessing(true);
         try {
-          const blob = await (await fetch(uri)).blob();
-          const base64 = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onerror = () => reject(new Error('读取语音失败'));
-            reader.onloadend = () => {
-              const str = typeof reader.result === 'string' ? reader.result : '';
-              const idx = str.indexOf(',');
-              resolve(idx >= 0 ? str.slice(idx + 1) : str);
-            };
-            reader.readAsDataURL(blob);
-          });
+          const base64 = await readRecordingUriAsBase64(uri);
+          // Primary fast path: Alibaba Cloud Qwen Fun-ASR (works for ALL teachers, no Wslh required!)
+          if (workspaceId) {
+            try {
+              const asr = await transcribeVoiceAsr(workspaceId, base64);
+              const transcript = (asr.transcript || '').trim();
+              if (transcript) {
+                setDraft(draft ? `${draft}\n${transcript}` : transcript);
+                triggerSuccessHaptic();
+                showToast('Qwen 语音已转写并填入输入框', 'success');
+                return;
+              }
+            } catch {
+              // Fallback to Wslh recording pipeline if linked
+            }
+          }
+          if (!wslh.linked) {
+            triggerLightHaptic();
+            showToast('未识别到清晰语音，请贴近麦克风重试或点右上角电话图标开启实时通话', 'info');
+            return;
+          }
           const title = `AI 对话口述 ${new Date().toTimeString().slice(0, 5)}`;
           const up = await wslhApi.recordings.upload({
             title,
             category: 'AI口述',
             tags: ['AI口述'],
             recordedAt: new Date().toISOString(),
-            file: { name: `chat_voice_${Date.now()}.m4a`, type: 'audio/mp4', dataBase64: base64 },
+            file: { name: `chat_voice_${Date.now()}.wav`, type: 'audio/wav', dataBase64: base64 },
           });
           const recId = up.item?.id;
           let transcript = '';
@@ -957,7 +1020,7 @@ export default function ChatModalScreen() {
           }
         } catch (err) {
           triggerErrorHaptic();
-          showToast(err instanceof Error ? err.message : '语音上传转写失败', 'error');
+          showToast(err instanceof Error ? err.message : '语音识别失败', 'error');
         } finally {
           setVoiceProcessing(false);
         }
@@ -1040,6 +1103,17 @@ export default function ChatModalScreen() {
               onPress={handleCompactSession}
             />
           ) : null}
+          <IconButton
+            icon="phone.fill"
+            accessibilityLabel="与小派语音通话"
+            variant="accent"
+            size={30}
+            onPress={() => {
+              triggerLightHaptic();
+              stopActiveAudioPlayback();
+              setVoiceCallOpen(true);
+            }}
+          />
           <IconButton
             icon="link"
             accessibilityLabel="中国生态连接器"
@@ -1323,6 +1397,22 @@ export default function ChatModalScreen() {
                             />
                           </Pressable>
                         ) : null}
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={speakingMsgId === msg.message_id ? '停止朗读' : '朗读回复'}
+                          hitSlop={8}
+                          onPress={() =>
+                            void handleSpeakAssistantMessage(
+                              msg.message_id,
+                              cleanAnswerMarkdown || msg.content,
+                            )
+                          }>
+                          <SymbolIcon
+                            name={speakingMsgId === msg.message_id ? 'stop.circle.fill' : 'speaker.wave.2'}
+                            size={14}
+                            color={speakingMsgId === msg.message_id ? colors.accent : colors.textDim}
+                          />
+                        </Pressable>
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel="复制回复正文"
@@ -1970,6 +2060,25 @@ export default function ChatModalScreen() {
 
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
+      <VoiceCallModal
+        visible={voiceCallOpen}
+        workspaceId={workspaceId}
+        sessionId={activeSessionId}
+        wslhSessionToken={wslh.getSessionToken()}
+        onSessionChanged={(nextId) => {
+          setActiveSessionId(nextId);
+          void refreshSessions();
+        }}
+        onMessagesUpdated={() => {
+          if (workspaceId && activeSessionId) {
+            void fetchChatMessages(workspaceId, { sessionId: activeSessionId }).then((loaded) => {
+              setMessages((prev) => mergeMonotonicMessages(prev, loaded.messages));
+            });
+          }
+          void refreshSessions();
+        }}
+        onClose={() => setVoiceCallOpen(false)}
+      />
     </View>
   );
 }
