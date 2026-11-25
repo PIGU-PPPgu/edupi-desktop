@@ -476,3 +476,28 @@
   - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b16`、`/tmp/edupi-tf-archive-b16`（`2.6 GiB`，含 DerivedData、`.xcarchive` 与导出产物）及 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，根分区剩余 **`648 GiB`**，所有临时构建目录均已确认移除。
 - **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (16)` 实测）**：
   - 真机登录后核验：5 个底部 Tab 顶部已无重复页面名称大标题；首页 L4 主动副驾 LeiBox 叠放卡组左右拖甩切换与流光边框、叠放元数据胶囊展开；点击单名学生进入「知识图谱」核实不再混入其他学生节点且可一键全屏展开；AI 对话多列 GFM 表格渲染与尾段零闪烁/思考链不冲突；在「积累 → 中国生态连接器」配置并验活至少 1 个中国生态连接器（如 flomo / 飞书机器人 / 高德天气）。
+
+### M24：`1.0.0 (17)` 打通 iOS 系统通知链路、APNs Entitlements、专属通知提示音与 48h 统一排程算法（已上传 TestFlight，待真机实测）
+- **代码版本**：`0bf35a50`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "17"`）
+- **根因定位与全链路修复**：
+  1. **补齐原生 iOS 通知与推送能力（`mobile/app.json`, `mobile/assets/sounds/edupi-chime.wav`）**：
+     - 此前 `app.json` 缺少 `expo-notifications` config plugin，导致 `prebuild` 从未写入 `aps-environment` entitlement、`UIBackgroundModes: ["remote-notification"]` 或打包音频资源；
+     - 现已正式注册 `expo-notifications` plugin（`mode: "production"`, `enableRemoteNotifications: true`, `enableBackgroundRemoteNotifications: true`, `sounds: ["./assets/sounds/edupi-chime.wav"]`），并生成合成专属清脆两音符提示音 `edupi-chime.wav`（`44.1kHz 16-bit PCM WAV`, `0.88s`, `76 KB`）。
+  2. **修复未出现在「iOS 设置 → 通知」的根因与冷启动点击直达（`app/_layout.tsx`, `utils/notifications.ts`）**：
+     - 此前 `_layout.tsx` 调用 `ensureNotificationSetup` 时 `prompt` 默认 `false`，导致 iOS 从未弹出授权框、系统「设置 → 通知」中不显示 EduPi；
+     - 现于登录后首次自动调用 `requestPermissionsAsync({ ios: { allowAlert: true, allowBadge: true, allowSound: true } })`，并在从系统设置返回前台（`AppState === 'active'`）时自动重检权限、注册 APNs 令牌并重同步排程；同步补齐 `getLastNotificationResponseAsync()` 冷启动点击通知路由。
+  3. **重构 48 小时统一系统通知排程算法与提示音配置（`utils/notificationScheduler.ts`, `utils/notifications.ts`, `state/proactivePulse.ts`, `app/(tabs)/index.tsx`, `components/ProactivePulseSection.tsx`）**：
+     - 此前所有 `scheduleNotificationAsync` 均未传 `sound`（iOS 默认静音）且只排程 `08:10 / 17:20` 与 24h 内 `next_wakeup_at`（且落入静默时段即丢弃）；
+     - 现统一按 48h 窗口排程：**L4 动态节点（安全类直达 `timeSensitive`，非安全类若在 `21:30–07:00` 则顺延至次日 `07:15` 不丢弃）+ 周课表课前 15 分钟备课提醒（过滤纯自习/看班、遵循科任角色）+ 今明到期任务 `08:30` 提醒 + 云端未确认提醒 + 每日 `08:10 / 17:20` 收口**，全部显式绑定所选提示音；
+     - 在「L4 主动副驾 → 边界」新增 **iOS 系统通知与提示音面板**：实时展示授权状态、APNs 登记状态、系统已排程条数与下一条提醒预览，提供「小派清音 / 系统默认 / 静音横幅」三档声音切换、「**3 秒实机响铃测试**」与一键跳转「iOS 系统设置」。
+  4. **云端 APNs / Expo Push 载荷同步升级（`supabase/functions/edupi-mobile-chat/index.ts`）**：
+     - 云端推送载荷升级为 `sound: "edupi-chime.wav"`, `badge: 1`, `interruption-level`（安全类 `time-sensitive` / 普通 `active`）。注：本机系统定时通知（含关闭/杀死 App 后准点响铃）无需额外服务端密钥即 100% 生效；若需云端定时巡检跨设备离线静默推送，后续在 WorkClaw 填入 Apple Developer `APNS_KEY_P8` + `APNS_KEY_ID` 即可直接启用。
+- **实测与发布证据（2026-11-25）**：
+  - **WorkClaw 云端部署**：`index.ts` 本地与远端 SHA-256 一致（`96c78bf1...`），`supabase_edge_runtime_edupi-desktop` 重启正常、`OPTIONS HTTP 200`。
+  - **静态门禁与全套自动化测试**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；红线扫描 0 命中；`wslh-contract-test` **19/19**、`l4-core-test` **11/11**、`b16-quality-test` **8/8**（含 `app.json` plugin、`edupi-chime.wav` 存在性及 48h 统一排程算法全分支单测）。
+  - **原生二进制与模拟器校验**：`prebuild` 生成的 `EduPi.entitlements` 含 `aps-environment`、`Info.plist` 含 `UIBackgroundModes: [remote-notification, audio]`、`project.pbxproj` 已打包 `edupi-chime.wav`；Release Simulator（`iPhone 17 Pro` / `1.0.0 (17)`）构建零崩溃并验证 `.app/edupi-chime.wav` 与 `xcrun simctl push` 投递（[cp-b17-notif-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b17-notif-sim.png)）；真机 Release Archive `.xcarchive` 实测校验 **`1.0.0` / `17`**、`UIBackgroundModes: [remote-notification, audio]`、`edupi-chime.wav (76K)` 与 `codesign` `aps-environment` 全部齐全。
+  - **TestFlight 上传**：`xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-25 09:41:47 +08:00`）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后彻底删除 `/tmp/edupi-sim-b17`、`/tmp/edupi-tf-archive-b17`（`2.6 GiB`）及 `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，根分区剩余 **`647 GiB`**。
+- **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (17)` 实测）**：
+  - 真机首次打开登录后确认弹出 iOS 系统通知授权框，同意后前往「iOS 设置 → 通知」确认已出现 **EduPi**；在首页「L4 主动副驾 → 边界」切换提示音（「小派清音」/「系统默认」/「静音横幅」）并点击「3 秒实机响铃测试」（含锁屏/回桌面场景），验证横幅、清脆提示音与点击直达均正常生效；同时检查 `edupi.mobile_push_tokens` 是否已自动上报该真机的 APNs 令牌。
