@@ -33,6 +33,7 @@ function loadTsModule(relPath) {
 const md = loadTsModule('mobile/src/utils/markdownParser.ts');
 const streamMerge = loadTsModule('mobile/src/utils/chatStreamMerge.ts');
 const graphBuilder = loadTsModule('mobile/src/utils/studentGraphBuilder.ts');
+const notifPlanner = loadTsModule('mobile/src/utils/notificationScheduler.ts');
 
 let passed = 0;
 function test(name, fn) {
@@ -233,6 +234,83 @@ test('Single-student learning graph strictly isolates A from multi-student ABC o
     3,
     'class-wide graph preserves all 3 students',
   );
+});
+
+test('iOS notification plugin, custom edupi-chime.wav sound, and unified 48h scheduler algorithm work cleanly', () => {
+  const appJson = JSON.parse(fs.readFileSync(path.join(root, 'mobile/app.json'), 'utf8'));
+  const notifPlugin = appJson.expo.plugins.find(
+    (p) => Array.isArray(p) && p[0] === 'expo-notifications',
+  );
+  assert.ok(notifPlugin, 'expo-notifications config plugin must be registered in app.json');
+  assert.equal(notifPlugin[1].mode, 'production');
+  assert.equal(notifPlugin[1].enableRemoteNotifications, true);
+  assert.equal(notifPlugin[1].enableBackgroundRemoteNotifications, true);
+  assert.ok(notifPlugin[1].sounds.includes('./assets/sounds/edupi-chime.wav'));
+
+  const wavPath = path.join(root, 'mobile/assets/sounds/edupi-chime.wav');
+  assert.ok(fs.existsSync(wavPath) && fs.statSync(wavPath).size > 20_000, 'edupi-chime.wav exists');
+  assert.equal(notifPlanner.resolveNotificationSoundValue('edupi'), 'edupi-chime.wav');
+  assert.equal(notifPlanner.resolveNotificationSoundValue('default'), 'default');
+  assert.equal(notifPlanner.resolveNotificationSoundValue('silent'), false);
+
+  // Plan notifications at Wed 2026-11-25 07:30 local time
+  const now = new Date(2026, 10, 25, 7, 30, 0, 0);
+  const nowMs = now.getTime();
+  const planned = notifPlanner.planUpcomingSystemNotifications({
+    nowMs,
+    enabled: true,
+    localAlertsEnabled: true,
+    quietHoursEnabled: true,
+    canTeachSubject: true,
+    opportunities: [
+      {
+        work_case_id: 'wc-safety',
+        domain: 'safety',
+        state: 'escalated',
+        title: '高优安全确认',
+        summary: '需立即核实',
+        next_wakeup_at: new Date(2026, 10, 25, 22, 30, 0, 0).toISOString(),
+      },
+      {
+        work_case_id: 'wc-quiet',
+        domain: 'g2_followup',
+        state: 'act_draft_ready',
+        title: '学生持续跟进 · 程天乐',
+        summary: '已备跟进提纲',
+        next_wakeup_at: new Date(2026, 10, 25, 23, 15, 0, 0).toISOString(),
+      },
+    ],
+    timetable: [
+      { id: 'slot-1', day_of_week: 3, period: 2, subject: '数学', class_name: '703班', notes: null },
+      { id: 'slot-2', day_of_week: 3, period: 8, subject: '自习课', class_name: '705班', notes: null },
+    ],
+    tasks: [
+      { task_id: 't1', title: '整理期中错题讲义', stage: 'doing', due_date: '2026-11-25' },
+    ],
+    reminders: [
+      { reminder_id: 'r1', title: '家长电话回访', body: '联系家长', due_at: new Date(2026, 10, 25, 11, 0, 0, 0).toISOString(), acknowledged_at: null },
+    ],
+  });
+
+  // 1) Task due today at 08:30
+  assert.ok(planned.some((p) => p.identifier === 'edupi-l4-task-t1'), 'schedules due-today task');
+  // 2) Math class at 08:50 -> fires at 08:35 (15m prior); self-study slot skipped!
+  const clsAlert = planned.find((p) => p.identifier.startsWith('edupi-l4-cls-'));
+  assert.ok(clsAlert && clsAlert.title.includes('数学'), 'schedules subject class 15m prior');
+  assert.equal(new Date(clsAlert.fireAtMs).getHours(), 8);
+  assert.equal(new Date(clsAlert.fireAtMs).getMinutes(), 35);
+  assert.ok(!planned.some((p) => p.title.includes('自习')), 'skips pure supervision self-study slot');
+  // 3) Safety bypasses quiet hours at 22:30 with timeSensitive interruptionLevel
+  const safetyAlert = planned.find((p) => p.identifier === 'edupi-l4-dyn-wc-safety');
+  assert.ok(safetyAlert && safetyAlert.interruptionLevel === 'timeSensitive');
+  assert.equal(new Date(safetyAlert.fireAtMs).getHours(), 22);
+  // 4) Non-safety 23:15 alert shifts to 07:15 next morning instead of dropping!
+  const quietShifted = planned.find((p) => p.identifier === 'edupi-l4-dyn-wc-quiet');
+  assert.ok(quietShifted, 'non-safety quiet-hour alert is shifted rather than dropped');
+  assert.equal(new Date(quietShifted.fireAtMs).getHours(), 7);
+  assert.equal(new Date(quietShifted.fireAtMs).getMinutes(), 15);
+  // 5) Server reminder at 11:00 included
+  assert.ok(planned.some((p) => p.identifier === 'edupi-l4-rem-r1'), 'schedules unacked server reminder');
 });
 
 console.log(`\nALL ${passed} BUILD 16 QUALITY TESTS PASSED!`);

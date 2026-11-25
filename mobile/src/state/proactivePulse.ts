@@ -19,6 +19,7 @@ import type {
   WslhRiskItem,
 } from '@/api/wslh/types';
 import { formatPeriodLabel, getTodayIso } from '@/utils/date';
+import type { NotificationSoundMode } from '@/utils/notificationScheduler';
 
 const PREFS_STORAGE_KEY = 'edupi_l4_proactive_prefs_v1';
 
@@ -30,6 +31,7 @@ export interface ProactiveAutonomyPrefs {
   localAlertsEnabled: boolean;
   quietHoursEnabled: boolean; // 21:30 - 07:00
   showQuickCloseCard: boolean;
+  soundMode: NotificationSoundMode;
 }
 
 export const DEFAULT_PROACTIVE_PREFS: ProactiveAutonomyPrefs = {
@@ -43,6 +45,7 @@ export const DEFAULT_PROACTIVE_PREFS: ProactiveAutonomyPrefs = {
   localAlertsEnabled: true,
   quietHoursEnabled: true,
   showQuickCloseCard: true,
+  soundMode: 'edupi',
 };
 
 export type ProactiveActionKind =
@@ -92,6 +95,10 @@ export async function readProactivePrefs(): Promise<ProactiveAutonomyPrefs> {
         typeof parsed.quietHoursEnabled === 'boolean' ? parsed.quietHoursEnabled : true,
       showQuickCloseCard:
         typeof parsed.showQuickCloseCard === 'boolean' ? parsed.showQuickCloseCard : true,
+      soundMode:
+        parsed.soundMode === 'default' || parsed.soundMode === 'silent' || parsed.soundMode === 'edupi'
+          ? parsed.soundMode
+          : 'edupi',
       domains: {
         lesson_prep: parsed.domains?.lesson_prep ?? true,
         attendance_duty: parsed.domains?.attendance_duty ?? true,

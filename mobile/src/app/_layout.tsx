@@ -11,8 +11,8 @@ import {
 import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -71,15 +71,15 @@ function RootNavigator() {
 
   const inLogin = segments[0] === 'login';
 
-  // Register notification permissions / APNs token & route tapped reminders straight to task chat
-  useEffect(() => {
-    if (phase !== 'ready' || !workspaceId) return;
-    void ensureNotificationSetup(workspaceId);
-  }, [phase, workspaceId]);
+  const handledNotifIdRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (phase !== 'ready') return;
-    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+  const routeFromNotification = useCallback(
+    (response: Notifications.NotificationResponse | null | undefined) => {
+      if (!response) return;
+      const reqId = response.notification.request.identifier;
+      if (reqId && handledNotifIdRef.current === reqId) return;
+      handledNotifIdRef.current = reqId;
+
       const data = response.notification.request.content.data as
         | { taskId?: string; taskTitle?: string; sessionId?: string; route?: string }
         | undefined;
@@ -95,9 +95,34 @@ function RootNavigator() {
       } else if (data?.route) {
         router.push(data.route as Href);
       }
+    },
+    [router],
+  );
+
+  // Register iOS notification authorization on first login (so EduPi appears in iOS Settings -> Notifications)
+  // and refresh APNs token whenever returning from iOS Settings.
+  useEffect(() => {
+    if (phase !== 'ready' || !workspaceId) return;
+    void ensureNotificationSetup(workspaceId, { autoPromptOnce: true });
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void ensureNotificationSetup(workspaceId);
+      }
+    });
+    return () => appStateSub.remove();
+  }, [phase, workspaceId]);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    // Handle cold-start launch triggered by tapping an iOS notification
+    void Notifications.getLastNotificationResponseAsync()
+      .then((last) => routeFromNotification(last))
+      .catch(() => {});
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      routeFromNotification(response);
     });
     return () => sub.remove();
-  }, [phase, router]);
+  }, [phase, routeFromNotification]);
 
   useEffect(() => {
     if (phase === 'restoring') return;

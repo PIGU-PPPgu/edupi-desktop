@@ -1415,7 +1415,12 @@ async function sendApnsJwtPushBestEffort(
           "content-type": "application/json",
         },
         body: JSON.stringify({
-          aps: { alert: { title: title.slice(0, 120), body: bodyText.slice(0, 200) }, sound: "default" },
+          aps: {
+            alert: { title: title.slice(0, 120), body: bodyText.slice(0, 200) },
+            sound: "edupi-chime.wav",
+            badge: 1,
+            "interruption-level": data?.domain === "safety" ? "time-sensitive" : "active",
+          },
           ...(data || {}),
         }),
         signal: AbortSignal.timeout(6_000),
@@ -1454,9 +1459,10 @@ async function sendExpoPushBestEffort(
     if (expoTokens.length > 0) {
       const messages = expoTokens.map((to) => ({
         to,
-        sound: "default",
+        sound: "edupi-chime.wav",
         title,
         body: bodyText.slice(0, 180),
+        badge: 1,
         data: { source: "edupi_l4_proactive", ...(extraData || {}) },
       }));
       await fetch("https://exp.host/--/api/v2/push/send", {

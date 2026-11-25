@@ -1,6 +1,6 @@
 import { type Href, useRouter } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AppState, Linking, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
 import { type ArtifactRecord, type L4PolicyConfig, runServerL4ProactiveScan } from '@/api';
 import {
@@ -79,9 +79,13 @@ import {
 import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
 import {
   ensureNotificationSetup,
-  syncDynamicL4WakeupNotifications,
-  syncProactiveLocalNotifications,
+  getNotificationDiagnostics,
+  sendTestSystemNotification,
+  setActiveNotificationSoundMode,
+  syncAllSystemNotifications,
+  type NotificationDiagnostics,
 } from '@/utils/notifications';
+import type { NotificationSoundMode } from '@/utils/notificationScheduler';
 
 function plainPreview(text: string | null | undefined): string {
   if (!text) return '点击继续对话';
@@ -166,6 +170,8 @@ export default function HomeScreen() {
     'priorities' | 'reflections'
   >('priorities');
   const [serverScanning, setServerScanning] = useState(false);
+  const [notifDiag, setNotifDiag] = useState<NotificationDiagnostics | null>(null);
+  const [testingNotif, setTestingNotif] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedDraftPulse, setSelectedDraftPulse] = useState<ProactivePulseItem | null>(null);
 
@@ -277,40 +283,71 @@ export default function HomeScreen() {
     return (artifactsQuery.data ?? []).find((a) => a.artifact_id === selectedDraftPulse.artifactId) ?? null;
   }, [artifactsQuery.data, selectedDraftPulse]);
 
-  useEffect(() => {
-    void syncProactiveLocalNotifications({
-      enabled: l4EffectiveEnabled,
-      localAlertsEnabled: proactivePrefs.localAlertsEnabled,
-      attendanceDutyEnabled: proactivePrefs.domains.attendance_duty,
-      riskFollowupEnabled: proactivePrefs.domains.risk_followup,
-      wslhLinked: wslh.linked,
+  const runUnifiedNotifSync = useCallback(
+    async (overrides?: { localAlertsEnabled?: boolean; soundMode?: NotificationSoundMode }) => {
+      const effectiveSound = overrides?.soundMode ?? proactivePrefs.soundMode ?? 'edupi';
+      setActiveNotificationSoundMode(effectiveSound);
+      return syncAllSystemNotifications({
+        enabled: l4EffectiveEnabled,
+        localAlertsEnabled: overrides?.localAlertsEnabled ?? proactivePrefs.localAlertsEnabled,
+        quietHoursEnabled: proactivePrefs.quietHoursEnabled,
+        soundMode: effectiveSound,
+        attendanceDutyEnabled: proactivePrefs.domains.attendance_duty,
+        riskFollowupEnabled: proactivePrefs.domains.risk_followup,
+        wslhLinked: wslh.linked,
+        canManageHomeroom,
+        canTeachSubject,
+        className: wslh.activeClassName,
+        opportunities: l4CockpitQuery.data?.opportunities ?? [],
+        policy: l4CockpitQuery.data?.policy ?? null,
+        timetable,
+        tasks,
+        reminders: unackedReminders,
+      });
+    },
+    [
       canManageHomeroom,
-      className: wslh.activeClassName,
-    });
-  }, [
-    canManageHomeroom,
-    l4EffectiveEnabled,
-    proactivePrefs.domains.attendance_duty,
-    proactivePrefs.domains.risk_followup,
-    proactivePrefs.localAlertsEnabled,
-    wslh.activeClassName,
-    wslh.linked,
-  ]);
+      canTeachSubject,
+      l4CockpitQuery.data?.opportunities,
+      l4CockpitQuery.data?.policy,
+      l4EffectiveEnabled,
+      proactivePrefs.domains.attendance_duty,
+      proactivePrefs.domains.risk_followup,
+      proactivePrefs.localAlertsEnabled,
+      proactivePrefs.quietHoursEnabled,
+      proactivePrefs.soundMode,
+      tasks,
+      timetable,
+      unackedReminders,
+      wslh.activeClassName,
+      wslh.linked,
+    ],
+  );
 
   useEffect(() => {
-    const opps = l4CockpitQuery.data?.opportunities ?? [];
-    void syncDynamicL4WakeupNotifications({
-      enabled: proactivePrefs.enabled,
-      localAlertsEnabled: proactivePrefs.localAlertsEnabled,
-      opportunities: opps,
-      policy: l4CockpitQuery.data?.policy ?? null,
+    let active = true;
+    void runUnifiedNotifSync().then((diag) => {
+      if (active) setNotifDiag(diag);
     });
-  }, [
-    l4CockpitQuery.data?.opportunities,
-    l4CockpitQuery.data?.policy,
-    proactivePrefs.enabled,
-    proactivePrefs.localAlertsEnabled,
-  ]);
+    return () => {
+      active = false;
+    };
+  }, [runUnifiedNotifSync]);
+
+  // Re-sync live diagnostics and OS schedule whenever teacher returns from iOS Settings or opens sheet
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void runUnifiedNotifSync().then(setNotifDiag);
+      }
+    });
+    return () => sub.remove();
+  }, [runUnifiedNotifSync]);
+
+  useEffect(() => {
+    if (!proactiveSettingsOpen) return;
+    void getNotificationDiagnostics(proactivePrefs.soundMode).then(setNotifDiag);
+  }, [proactivePrefs.soundMode, proactiveSettingsOpen]);
 
   const recentSessions = (sessionsQuery.data?.sessions ?? []).slice(0, 4);
   const nextSlot = todayTimetable[0] ?? null;
@@ -485,27 +522,44 @@ export default function HomeScreen() {
   const handleEnableSystemAlerts = async () => {
     const status = await ensureNotificationSetup(workspaceId, { prompt: true });
     if (status !== 'granted') {
-      showToast('请在 iOS 系统设置中允许 EduPi 发送通知', 'warning');
+      const fresh = await getNotificationDiagnostics(proactivePrefs.soundMode);
+      setNotifDiag(fresh);
+      if (status === 'denied') {
+        showToast('系统通知已关闭，正在打开 iOS 设置 → 通知', 'warning');
+        void Linking.openSettings().catch(() => {});
+      } else {
+        showToast('请允许 EduPi 发送系统通知与提示音', 'warning');
+      }
       return;
     }
-    await syncProactiveLocalNotifications({
-      enabled: proactivePrefs.enabled,
-      localAlertsEnabled: true,
-      attendanceDutyEnabled: proactivePrefs.domains.attendance_duty,
-      riskFollowupEnabled: proactivePrefs.domains.risk_followup,
-      wslhLinked: wslh.linked,
-      canManageHomeroom,
-      className: wslh.activeClassName,
-    });
-    await syncDynamicL4WakeupNotifications({
-      enabled: true,
-      localAlertsEnabled: true,
-      opportunities: l4CockpitQuery.data?.opportunities ?? [],
-      policy: l4CockpitQuery.data?.policy ?? null,
-    });
     updateProactivePrefs((prev) => ({ ...prev, enabled: true, localAlertsEnabled: true }));
+    const diag = await runUnifiedNotifSync({ localAlertsEnabled: true });
+    setNotifDiag(diag);
     triggerSuccessHaptic();
-    showToast('已同步动态节点提醒与 08:10 / 17:20 每日收口', 'success');
+    showToast(`系统通知已打通，已排程 ${diag.scheduledCount} 条提醒`, 'success');
+  };
+
+  const handleTestSystemNotification = async () => {
+    if (testingNotif) return;
+    setTestingNotif(true);
+    try {
+      const res = await sendTestSystemNotification(workspaceId, proactivePrefs.soundMode);
+      const fresh = await getNotificationDiagnostics(proactivePrefs.soundMode);
+      setNotifDiag(fresh);
+      if (!res.ok) {
+        if (res.permissionStatus === 'denied') {
+          showToast('请先在 iOS 系统设置中允许 EduPi 通知与声音', 'warning');
+          void Linking.openSettings().catch(() => {});
+        } else {
+          showToast(res.error || '系统通知授权未完成', 'warning');
+        }
+        return;
+      }
+      triggerSuccessHaptic();
+      showToast('已发送测试通知：3 秒后响铃弹出（锁屏/回桌面也可收到）', 'success');
+    } finally {
+      setTestingNotif(false);
+    }
   };
 
   const displayStudentCount = wslh.linked && wslhStudentCount > 0 ? wslhStudentCount : students.length;
@@ -1314,7 +1368,11 @@ export default function HomeScreen() {
         onSaveCloudPolicy={handleSaveCloudPolicy}
         onRunDream={handleRunL4Dream}
         onInsightFeedback={handleInsightFeedback}
+        notificationDiag={notifDiag}
+        testingNotification={testingNotif}
         onEnableSystemAlerts={() => void handleEnableSystemAlerts()}
+        onTestSystemNotification={() => void handleTestSystemNotification()}
+        onOpenSystemSettings={() => void Linking.openSettings().catch(() => {})}
         onClose={() => setProactiveSettingsOpen(false)}
       />
 

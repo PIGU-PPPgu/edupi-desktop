@@ -16,6 +16,8 @@ import {
   type ProactivePulseItem,
 } from '@/state/proactivePulse';
 import { useTheme } from '@/theme';
+import type { NotificationDiagnostics } from '@/utils/notifications';
+import type { NotificationSoundMode } from '@/utils/notificationScheduler';
 import {
   BorderBeamCard,
   Button,
@@ -721,7 +723,11 @@ export function ProactiveAutonomySheet({
   onSaveCloudPolicy,
   onRunDream,
   onInsightFeedback,
+  notificationDiag,
+  testingNotification,
   onEnableSystemAlerts,
+  onTestSystemNotification,
+  onOpenSystemSettings,
   onClose,
 }: {
   visible: boolean;
@@ -738,7 +744,11 @@ export function ProactiveAutonomySheet({
   }) => void;
   onRunDream?: () => void;
   onInsightFeedback?: (memoryId: string, feedback: 'accept' | 'dismiss') => void;
+  notificationDiag?: NotificationDiagnostics | null;
+  testingNotification?: boolean;
   onEnableSystemAlerts: () => void;
+  onTestSystemNotification?: () => void;
+  onOpenSystemSettings?: () => void;
   onClose: () => void;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
@@ -757,6 +767,115 @@ export function ProactiveAutonomySheet({
   return (
     <Sheet visible={visible} title="L4 主动副驾与自治边界" onClose={onClose}>
       <View style={{ gap: spacing.lg }}>
+        {/* 0. iOS System Notification Link, Sound & Live Diagnostics */}
+        <View style={{ gap: spacing.xs }}>
+          <SectionHeader
+            title="iOS 系统通知与提示音"
+            actionLabel={notificationDiag?.permissionStatus === 'denied' ? '系统设置' : undefined}
+            onAction={notificationDiag?.permissionStatus === 'denied' ? onOpenSystemSettings : undefined}
+          />
+          <Card variant="elevated" padding="sm">
+            <View style={{ gap: 10 }}>
+              <View style={styles.cardHeader}>
+                <SymbolIcon
+                  name={
+                    notificationDiag?.permissionStatus === 'granted'
+                      ? 'bell.badge.fill'
+                      : 'bell.slash'
+                  }
+                  size={15}
+                  color={
+                    notificationDiag?.permissionStatus === 'granted'
+                      ? colors.success
+                      : colors.accent
+                  }
+                />
+                <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700', flex: 1 }]}>
+                  {notificationDiag?.permissionStatus === 'granted'
+                    ? 'iOS 系统通知链路已打通'
+                    : notificationDiag?.permissionStatus === 'denied'
+                      ? '系统通知已被关闭'
+                      : '尚未完成 iOS 系统通知授权'}
+                </Text>
+                <Pill
+                  label={
+                    notificationDiag?.permissionStatus === 'granted'
+                      ? `已排程 ${notificationDiag.scheduledCount} 条`
+                      : notificationDiag?.permissionStatus === 'denied'
+                        ? '去开启'
+                        : '待授权'
+                  }
+                  tone={notificationDiag?.permissionStatus === 'granted' ? 'success' : 'accent'}
+                />
+              </View>
+
+              <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+                {notificationDiag?.permissionStatus === 'granted'
+                  ? notificationDiag.nextFireTitle
+                    ? `下一条：${notificationDiag.nextFireAtLabel ? `${notificationDiag.nextFireAtLabel} · ` : ''}${notificationDiag.nextFireTitle}`
+                    : '已就绪：将自动按课前 15 分钟、到期任务、L4 动态节点与每日收口响铃提醒。'
+                  : '完成授权后，EduPi 将出现在「iOS 设置 → 通知」中，并支持锁屏横幅、角标与专属提示音。'}
+              </Text>
+
+              {notificationDiag?.apnsRegistered ? (
+                <Text style={[typography.caption2, { color: colors.textDim }]}>
+                  APNs 推送通道已登记（{notificationDiag.apnsTokenPreview}）
+                </Text>
+              ) : null}
+
+              <View style={{ gap: 6 }}>
+                <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                  通知提示音
+                </Text>
+                <SegmentedControl<NotificationSoundMode>
+                  value={prefs.soundMode ?? 'edupi'}
+                  onChange={(mode) => {
+                    triggerSelectionHaptic();
+                    onUpdatePrefs((prev) => ({ ...prev, soundMode: mode }));
+                  }}
+                  options={[
+                    { value: 'edupi', label: '小派清音' },
+                    { value: 'default', label: '系统默认' },
+                    { value: 'silent', label: '静音横幅' },
+                  ]}
+                />
+              </View>
+
+              <View style={styles.inlineBtns}>
+                {onTestSystemNotification ? (
+                  <Button
+                    title={testingNotification ? '排程中…' : '3 秒实机响铃测试'}
+                    icon="speaker.wave.2.fill"
+                    size="sm"
+                    variant="primary"
+                    loading={testingNotification}
+                    onPress={onTestSystemNotification}
+                    style={{ flex: 1 }}
+                  />
+                ) : null}
+                <Button
+                  title={
+                    notificationDiag?.permissionStatus === 'denied'
+                      ? '前往系统设置'
+                      : '授权并同步排程'
+                  }
+                  icon={
+                    notificationDiag?.permissionStatus === 'denied' ? 'gearshape' : 'arrow.clockwise'
+                  }
+                  size="sm"
+                  variant="secondary"
+                  onPress={
+                    notificationDiag?.permissionStatus === 'denied' && onOpenSystemSettings
+                      ? onOpenSystemSettings
+                      : onEnableSystemAlerts
+                  }
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </View>
+          </Card>
+        </View>
+
         {/* 1. Core Switches */}
         <GroupedList
           variant="flat"
@@ -1002,14 +1121,6 @@ export function ProactiveAutonomySheet({
             />
           ) : null}
         </View>
-
-        <Button
-          title="授权并立即同步系统定时通知"
-          icon="bell.badge"
-          variant="secondary"
-          onPress={onEnableSystemAlerts}
-          fullWidth
-        />
       </View>
     </Sheet>
   );
