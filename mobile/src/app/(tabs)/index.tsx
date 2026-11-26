@@ -667,6 +667,16 @@ export default function HomeScreen() {
         headerRight={
           <>
             <IconButton
+              icon="phone.fill"
+              accessibilityLabel="与小派实时通话"
+              variant="accent"
+              size={30}
+              onPress={() => {
+                triggerLightHaptic();
+                router.push({ pathname: '/chat', params: { call: 'realtime' } } as unknown as Href);
+              }}
+            />
+            <IconButton
               icon="calendar"
               accessibilityLabel="日程与课表"
               variant="ghost"

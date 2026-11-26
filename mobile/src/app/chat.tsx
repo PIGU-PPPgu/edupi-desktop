@@ -268,6 +268,15 @@ export default function ChatModalScreen() {
   const [callMode, setCallMode] = useState<'closed' | 'realtime' | 'deep'>(() =>
     params.call === 'realtime' ? 'realtime' : params.call === 'deep' ? 'deep' : 'closed',
   );
+  const [prevCallParam, setPrevCallParam] = useState(params.call);
+  if (params.call !== prevCallParam) {
+    setPrevCallParam(params.call);
+    if (params.call === 'realtime') {
+      setCallMode('realtime');
+    } else if (params.call === 'deep') {
+      setCallMode('deep');
+    }
+  }
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);

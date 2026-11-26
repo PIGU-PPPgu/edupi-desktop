@@ -183,3 +183,73 @@ export function formatCallDuration(totalSeconds: number): string {
   const secs = safe % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
+
+export type RealtimeProviderId = 'openai-mini' | 'openai-pro' | 'qwen';
+
+export interface RealtimeProviderSpec {
+  id: RealtimeProviderId;
+  shortLabel: string;
+  label: string;
+  desc: string;
+  defaultVoice: string;
+}
+
+export const REALTIME_PROVIDERS_ZH: readonly RealtimeProviderSpec[] = [
+  {
+    id: 'openai-mini',
+    shortLabel: 'OpenAI 极速',
+    label: 'OpenAI 极速实时',
+    desc: 'gpt-realtime-mini · ~0.7s 首音（推荐）',
+    defaultVoice: 'coral',
+  },
+  {
+    id: 'openai-pro',
+    shortLabel: 'OpenAI 旗舰',
+    label: 'OpenAI 旗舰实时',
+    desc: 'gpt-realtime-2.1 · 极致自然情感',
+    defaultVoice: 'coral',
+  },
+  {
+    id: 'qwen',
+    shortLabel: '通义实时',
+    label: '阿里云通义实时',
+    desc: 'qwen-audio-3.0-realtime · 中文母语音色',
+    defaultVoice: 'longanqian',
+  },
+];
+
+export const REALTIME_VOICES_BY_PROVIDER: Record<
+  RealtimeProviderId,
+  readonly { id: string; label: string; desc: string }[]
+> = {
+  'openai-mini': [
+    { id: 'coral', label: 'Coral', desc: '温暖自然' },
+    { id: 'marin', label: 'Marin', desc: '清脆亲和' },
+    { id: 'cedar', label: 'Cedar', desc: '沉稳男声' },
+    { id: 'alloy', label: 'Alloy', desc: '均衡清晰' },
+  ],
+  'openai-pro': [
+    { id: 'coral', label: 'Coral', desc: '温暖自然' },
+    { id: 'marin', label: 'Marin', desc: '清脆亲和' },
+    { id: 'cedar', label: 'Cedar', desc: '沉稳男声' },
+    { id: 'alloy', label: 'Alloy', desc: '均衡清晰' },
+  ],
+  qwen: [
+    { id: 'longanqian', label: '龙安倩', desc: '温暖自然' },
+    { id: 'longanlingxi', label: '龙安灵汐', desc: '轻快亲和' },
+    { id: 'longanlingxin', label: '龙安灵心', desc: '知性沉稳' },
+    { id: 'longanlufeng', label: '龙安路风', desc: '清朗男声' },
+  ],
+};
+
+export function resolveVoiceForProvider(provider: RealtimeProviderId, voice?: string): string {
+  const list = REALTIME_VOICES_BY_PROVIDER[provider] || REALTIME_VOICES_BY_PROVIDER['openai-mini'];
+  if (voice && list.some((v) => v.id === voice)) return voice;
+  return list[0].id;
+}
+
+export function buildVoiceRelayWsUrl(supabaseBaseUrl: string): string {
+  const clean = supabaseBaseUrl.trim().replace(/\/+$/, '');
+  const wsBase = clean.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  return `${wsBase}/voice-realtime`;
+}

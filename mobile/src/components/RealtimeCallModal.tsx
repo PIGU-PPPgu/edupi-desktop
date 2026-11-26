@@ -1,18 +1,19 @@
-// Pure Human-Like Realtime Voice Call Screen for EduPi
-// Centered on a living Canvas 2D Bot Avatar (bot-avatars@0.2.2 · MIT License · https://libraries.dev/bots)
-// Distinct from Deep Tool Call: minimal FaceTime-style call UI with natural living states:
-// 接通中 (connecting) · 等待中 (waiting) · 倾听中 (listening) · 思考中 (thinking) · 说话中 (speaking) · 已静音 (sleeping)
+// Flagship True Full-Duplex Streaming Realtime Voice Call Screen for EduPi
+// Architecture:
+//   - Persistent WebSocket -> WorkClaw `edupi-voice-relay` -> OpenAI GA Realtime (`gpt-realtime-mini` / `gpt-realtime-2.1`)
+//     OR Alibaba Cloud Qwen Audio Realtime (`qwen-audio-3.0-realtime-plus`), selectable live by the teacher.
+//   - Speaks an instant greeting ("老师好，小派在呢，您请说！") the millisecond the call connects.
+//   - Live 100ms 16kHz PCM16 microphone capture via Expo SDK 58 `useAudioStream` + server_vad (0.42s pause).
+//   - Gapless streaming playback via `StreamingWavQueuePlayer` (`AVQueuePlayer`) starting on the very first ~375ms chunk!
+//   - Pure living Bot Avatar UI (`bot-avatars@0.2.2` · MIT License · https://libraries.dev/bots) with zero deep-tool clutter.
 
 import {
-  AudioQuality,
-  IOSOutputFormat,
   requestRecordingPermissionsAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-  type RecordingOptions,
+  useAudioStream,
+  type AudioStreamBuffer,
 } from 'expo-audio';
 import * as SecureStore from 'expo-secure-store';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -26,11 +27,8 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import {
-  fetchVoiceConfig,
-  runVoiceRealtimeTurn,
-  type QwenVoiceOption,
-} from '@/api';
+import { getSupabaseClient } from '@/api';
+import { SUPABASE_URL } from '@/api/config';
 import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
 import { useTheme } from '@/theme';
 import {
@@ -43,56 +41,28 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import {
-  playBase64Audio,
-  prepareCallAudioSession,
-  readRecordingUriAsBase64,
-  releaseCallAudioSession,
-  stopActiveAudioPlayback,
-} from '@/utils/audioPlayback';
+import { releaseCallAudioSession } from '@/utils/audioPlayback';
 import {
   BOT_AVATAR_MATERIALS_ZH,
   BOT_AVATAR_SHAPES_ZH,
+  buildVoiceRelayWsUrl,
   DEFAULT_BOT_APPEARANCE,
   formatCallDuration,
-  isSpeechActiveDb,
   mapCallStateToBotVisual,
-  normalizeMicLevelDb,
+  REALTIME_PROVIDERS_ZH,
+  REALTIME_VOICES_BY_PROVIDER,
+  resolveVoiceForProvider,
   type BotAvatarAppearance,
   type BotCallState,
+  type RealtimeProviderId,
 } from '@/utils/botCallState';
+import {
+  arrayBufferToBase64,
+  computeInt16Energy,
+  StreamingWavQueuePlayer,
+} from '@/utils/streamingAudioPlayer';
 
-const BOT_PREF_KEY = 'edupi_bot_avatar_pref_v1';
-
-const VOICE_OPTIONS: QwenVoiceOption[] = [
-  { id: 'longanqian', label: '龙安倩', desc: '温暖自然' },
-  { id: 'longanlingxi', label: '龙安灵汐', desc: '轻快亲和' },
-  { id: 'longanlingxin', label: '龙安灵心', desc: '知性沉稳' },
-  { id: 'longanlufeng', label: '龙安路风', desc: '清朗男声' },
-];
-
-// 16kHz mono 16-bit Linear PCM WAV — also resampled server-side if iOS overrides hardware sample rate
-const PCM16_RECORDING_OPTIONS: RecordingOptions = {
-  extension: '.wav',
-  sampleRate: 16000,
-  numberOfChannels: 1,
-  bitRate: 256000,
-  isMeteringEnabled: true,
-  android: {
-    outputFormat: 'default',
-    audioEncoder: 'default',
-  },
-  ios: {
-    outputFormat: IOSOutputFormat.LINEARPCM,
-    audioQuality: AudioQuality.HIGH,
-    linearPCMBitDepth: 16,
-    linearPCMIsBigEndian: false,
-    linearPCMIsFloat: false,
-  },
-  web: {
-    mimeType: 'audio/wav',
-  },
-};
+const BOT_PREF_KEY = 'edupi_bot_avatar_pref_v2';
 
 export interface RealtimeCallModalProps {
   visible: boolean;
@@ -101,6 +71,25 @@ export interface RealtimeCallModalProps {
   onMessagesUpdated?: () => void;
   onSwitchToDeepCall?: () => void;
   onClose: () => void;
+}
+
+interface RelayServerMessage {
+  type?: string;
+  provider?: string;
+  model?: string;
+  voice?: string;
+  greeting_text?: string;
+  greeting_audio_b64?: string | null;
+  greeting_streamed?: boolean;
+  turn_id?: number;
+  seq?: number;
+  final?: boolean;
+  wav_b64?: string;
+  delta?: string;
+  text?: string;
+  user_transcript?: string;
+  assistant_text?: string;
+  message?: string;
 }
 
 export function RealtimeCallModal({
@@ -117,57 +106,73 @@ export function RealtimeCallModal({
 
   const [callState, setCallState] = useState<BotCallState>('connecting');
   const [appearance, setAppearance] = useState<BotAvatarAppearance>(DEFAULT_BOT_APPEARANCE);
-  const [voice, setVoice] = useState<string>('longanqian');
+  const [provider, setProvider] = useState<RealtimeProviderId>('openai-mini');
+  const [voice, setVoice] = useState<string>('coral');
   const [muted, setMuted] = useState(false);
   const [showCaptions, setShowCaptions] = useState(true);
-  const [captionText, setCaptionText] = useState<string>('');
+  const [userCaption, setUserCaption] = useState('');
+  const [assistantCaption, setAssistantCaption] = useState('');
   const [errorNote, setErrorNote] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
   const [pokeToken, setPokeToken] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [textDraft, setTextDraft] = useState('');
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const mountedRef = useRef(true);
   const visibleRef = useRef(visible);
-  const callStateRef = useRef<BotCallState>('connecting');
-  const voiceRef = useRef(voice);
+  const sessionIdRef = useRef(sessionId);
   const mutedRef = useRef(muted);
-  const turnSeqRef = useRef(0);
-  const historyRef = useRef<{ role: 'user' | 'assistant'; text: string }[]>([]);
-  const processingStopRef = useRef(false);
+  const providerRef = useRef<RealtimeProviderId>(provider);
+  const voiceRef = useRef<string>(voice);
+  const callStateRef = useRef<BotCallState>('connecting');
+  const wsRef = useRef<WebSocket | null>(null);
+  const playerRef = useRef<StreamingWavQueuePlayer | null>(null);
+  const micActiveRef = useRef(false);
+  const activeTurnIdRef = useRef(0);
+  const connGenRef = useRef(0);
+  const lastUiMeterAtRef = useRef(0);
+  const prefsReadyRef = useRef<Promise<void>>(Promise.resolve());
+  const onMessagesUpdatedRef = useRef(onMessagesUpdated);
 
-  // Adaptive VAD refs
-  const noiseFloorRef = useRef(-52);
-  const hasSpokenRef = useRef(false);
-  const silenceSinceRef = useRef<number | null>(null);
-  const recordStartedAtRef = useRef(0);
-
-  const recorder = useAudioRecorder(PCM16_RECORDING_OPTIONS);
-  const recorderState = useAudioRecorderState(recorder, 120);
+  useEffect(() => {
+    onMessagesUpdatedRef.current = onMessagesUpdated;
+  }, [onMessagesUpdated]);
 
   useEffect(() => {
     visibleRef.current = visible;
   }, [visible]);
 
   useEffect(() => {
-    callStateRef.current = callState;
-  }, [callState]);
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
+  useEffect(() => {
+    providerRef.current = provider;
+  }, [provider]);
 
   useEffect(() => {
     voiceRef.current = voice;
   }, [voice]);
 
   useEffect(() => {
-    mutedRef.current = muted;
-  }, [muted]);
+    callStateRef.current = callState;
+  }, [callState]);
 
-  // Restore saved Bot Avatar & voice preference
+  // Restore persisted Bot appearance + preferred Realtime provider/voice before first dial
   useEffect(() => {
-    void SecureStore.getItemAsync(BOT_PREF_KEY)
+    prefsReadyRef.current = SecureStore.getItemAsync(BOT_PREF_KEY)
       .then((raw) => {
         if (!raw) return;
-        const parsed = JSON.parse(raw) as Partial<BotAvatarAppearance & { voice?: string }>;
+        const parsed = JSON.parse(raw) as Partial<
+          BotAvatarAppearance & { provider?: RealtimeProviderId; voice?: string }
+        >;
         setAppearance((prev) => ({
           ...prev,
           ...(parsed.shape ? { shape: parsed.shape } : {}),
@@ -177,29 +182,141 @@ export function RealtimeCallModal({
           ...(parsed.glasses ? { glasses: parsed.glasses } : {}),
           ...(typeof parsed.bowTie === 'boolean' ? { bowTie: parsed.bowTie } : {}),
         }));
-        if (typeof parsed.voice === 'string' && parsed.voice) {
-          setVoice(parsed.voice);
-        }
+        const nextProv: RealtimeProviderId =
+          parsed.provider === 'openai-mini' ||
+          parsed.provider === 'openai-pro' ||
+          parsed.provider === 'qwen'
+            ? parsed.provider
+            : 'openai-mini';
+        const nextVoice = resolveVoiceForProvider(nextProv, parsed.voice);
+        providerRef.current = nextProv;
+        voiceRef.current = nextVoice;
+        setProvider(nextProv);
+        setVoice(nextVoice);
       })
       .catch(() => {});
   }, []);
 
-  const persistPrefs = useCallback((nextApp: BotAvatarAppearance, nextVoice: string) => {
-    void SecureStore.setItemAsync(
-      BOT_PREF_KEY,
-      JSON.stringify({ ...nextApp, voice: nextVoice }),
-    ).catch(() => {});
+  const persistPrefs = useCallback(
+    (nextApp: BotAvatarAppearance, nextProv: RealtimeProviderId, nextVoice: string) => {
+      void SecureStore.setItemAsync(
+        BOT_PREF_KEY,
+        JSON.stringify({ ...nextApp, provider: nextProv, voice: nextVoice }),
+      ).catch(() => {});
+    },
+    [],
+  );
+
+  // Live 100ms 16kHz Int16 PCM microphone streaming callback
+  const handleMicBuffer = useCallback((buffer: AudioStreamBuffer) => {
+    if (!micActiveRef.current || mutedRef.current) return;
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+    const energy = computeInt16Energy(buffer.data);
+    const now = Date.now();
+    if (now - lastUiMeterAtRef.current >= 70) {
+      lastUiMeterAtRef.current = now;
+      setMicLevel(energy);
+    }
+
+    try {
+      const pcm16_b64 = arrayBufferToBase64(buffer.data);
+      ws.send(JSON.stringify({ type: 'audio', pcm16_b64 }));
+    } catch {
+      // ignore transient socket close
+    }
   }, []);
 
+  const { stream: micStream } = useAudioStream({
+    sampleRate: 16000,
+    channels: 1,
+    encoding: 'int16',
+    onBuffer: handleMicBuffer,
+  });
+
+  const stopLiveMic = useCallback(() => {
+    micActiveRef.current = false;
+    setMicLevel(0);
+    playerRef.current?.resetSpeakerFlag();
+    try {
+      if (micStream.isStreaming) {
+        micStream.stop();
+      }
+    } catch {
+      // ignore
+    }
+  }, [micStream]);
+
+  const startLiveMic = useCallback(async () => {
+    if (!visibleRef.current || !mountedRef.current || mutedRef.current) return;
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setCallState('waiting');
+      return;
+    }
+    try {
+      const perm = await requestRecordingPermissionsAsync();
+      if (!mountedRef.current || !visibleRef.current) return;
+      if (!perm.granted) {
+        setCallState('waiting');
+        setErrorNote('未开启麦克风权限，请在系统设置中允许 EduPi 使用麦克风');
+        return;
+      }
+      // Reset player speaker flag so next playback cleanly re-activates `.playback` loudspeaker mode
+      playerRef.current?.resetSpeakerFlag();
+      if (!micStream.isStreaming) {
+        await micStream.start();
+      }
+      if (!mountedRef.current || !visibleRef.current || mutedRef.current) {
+        stopLiveMic();
+        return;
+      }
+      micActiveRef.current = true;
+      setErrorNote(null);
+      setCallState('listening');
+    } catch (err) {
+      if (!mountedRef.current) return;
+      micActiveRef.current = false;
+      setCallState('waiting');
+      setErrorNote(err instanceof Error ? err.message : '麦克风启动失败，可点底部打字说');
+    }
+  }, [micStream, stopLiveMic]);
+
+  // Manage gapless StreamingWavQueuePlayer lifecycle
   useEffect(() => {
     mountedRef.current = true;
+    const player = new StreamingWavQueuePlayer({
+      onPlaybackStart: () => {
+        if (!mountedRef.current || !visibleRef.current) return;
+        setCallState('speaking');
+      },
+      onAllFinished: () => {
+        if (!mountedRef.current || !visibleRef.current) return;
+        if (mutedRef.current) {
+          setCallState('sleeping');
+        } else {
+          void startLiveMic();
+        }
+      },
+      onError: (err) => {
+        if (!mountedRef.current || !visibleRef.current) return;
+        setErrorNote(err.message);
+        if (!mutedRef.current) {
+          void startLiveMic();
+        }
+      },
+    });
+    playerRef.current = player;
+
     return () => {
       mountedRef.current = false;
-      stopActiveAudioPlayback();
+      player.destroy();
+      playerRef.current = null;
     };
-  }, []);
+  }, [startLiveMic]);
 
-  // Call duration timer (starts once connected)
+  // Call duration timer (ticks once connected)
   useEffect(() => {
     if (!visible || callState === 'connecting') return;
     const id = setInterval(() => {
@@ -208,286 +325,369 @@ export function RealtimeCallModal({
     return () => clearInterval(id);
   }, [visible, callState]);
 
-  const startListening = useCallback(async () => {
-    if (!visibleRef.current || !mountedRef.current || mutedRef.current) return;
-    stopActiveAudioPlayback();
-    processingStopRef.current = false;
-    try {
-      const perm = await requestRecordingPermissionsAsync();
-      if (!mountedRef.current || !visibleRef.current) return;
-      if (!perm.granted) {
-        setCallState('waiting');
-        setErrorNote('未开启麦克风权限，可点击左下设置或在系统设置开启');
-        return;
-      }
-      await prepareCallAudioSession();
-      if (recorder.isRecording) {
-        await recorder.stop().catch(() => {});
-      }
-      await recorder.prepareToRecordAsync();
-      noiseFloorRef.current = -52;
-      hasSpokenRef.current = false;
-      silenceSinceRef.current = null;
-      recordStartedAtRef.current = Date.now();
-      recorder.record();
-      setErrorNote(null);
-      setCallState('listening');
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setCallState('waiting');
-      setErrorNote(err instanceof Error ? err.message : '麦克风启动失败，可点击下方键盘打字通话');
-    }
-  }, [recorder]);
-
-  // Auto-connect flow when modal becomes visible (feels like a real phone call!)
+  // Persistent Full-Duplex WebSocket Session Lifecycle
   useEffect(() => {
-    if (!visible) return;
-    const seq = ++turnSeqRef.current;
-    historyRef.current = [];
+    if (!visible || !workspaceId) return;
+    const myGen = ++connGenRef.current;
+
+    const cleanupSocket = () => {
+      stopLiveMic();
+      playerRef.current?.stopNow();
+      const prev = wsRef.current;
+      wsRef.current = null;
+      if (prev) {
+        try {
+          prev.onopen = null;
+          prev.onmessage = null;
+          prev.onerror = null;
+          prev.onclose = null;
+          prev.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
 
     void (async () => {
       await Promise.resolve();
-      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
+      if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
+
+      cleanupSocket();
       setCallState('connecting');
       setMuted(false);
-      setCaptionText('');
+      setUserCaption('');
+      setAssistantCaption('');
       setErrorNote(null);
       setElapsedSec(0);
+
       try {
-        if (workspaceId) {
-          const cfg = await fetchVoiceConfig(workspaceId);
-          if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
-          if (!cfg.configured) {
-            setCallState('waiting');
-            setErrorNote('云端语音服务暂未就绪，请稍后再试');
+        // Ensure persisted Realtime provider/voice preferences are loaded before dialing
+        await prefsReadyRef.current;
+        if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
+
+        // Pre-request microphone permission right at dial time so iOS asks once up front!
+        const perm = await requestRecordingPermissionsAsync();
+        if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
+        if (!perm.granted) {
+          setErrorNote('未授予麦克风权限，你仍可听小派说话或使用底部打字');
+        }
+
+        const supabase = getSupabaseClient();
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
+        if (!token) {
+          setCallState('waiting');
+          setErrorNote('登录态已失效，请重新登录');
+          return;
+        }
+
+        // Pre-warm speaker mode so the instant greeting plays loud & clear with 0ms audio-mode lag
+        await playerRef.current?.prepareSpeakerPlayback(true);
+        if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
+
+        const wsUrl = buildVoiceRelayWsUrl(SUPABASE_URL);
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          if (connGenRef.current !== myGen) {
+            ws.close();
             return;
           }
-        }
-        await prepareCallAudioSession();
-        if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
-        setPokeToken((t) => t + 1);
-        triggerSuccessHaptic();
-        await startListening();
+          ws.send(
+            JSON.stringify({
+              type: 'auth',
+              token,
+              workspace_id: workspaceId,
+              session_id: sessionIdRef.current || '',
+              provider: providerRef.current,
+              voice: voiceRef.current,
+            }),
+          );
+        };
+
+        ws.onmessage = (event) => {
+          if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
+          let msg: RelayServerMessage;
+          try {
+            msg = JSON.parse(String(event.data || '{}')) as RelayServerMessage;
+          } catch {
+            return;
+          }
+
+          switch (msg.type) {
+            case 'ready': {
+              setPokeToken((p) => p + 1);
+              triggerSuccessHaptic();
+              if (msg.provider === 'openai-mini' || msg.provider === 'openai-pro' || msg.provider === 'qwen') {
+                setProvider(msg.provider);
+              }
+              if (msg.voice) {
+                setVoice(msg.voice);
+              }
+              // Speak instant greeting immediately so the teacher hears the phone pick up!
+              if (msg.greeting_streamed) {
+                activeTurnIdRef.current = 0;
+                setAssistantCaption(msg.greeting_text || '老师好，小派在呢，您请说！');
+                setUserCaption('');
+                setCallState('speaking');
+                playerRef.current?.beginTurn();
+              } else if (msg.greeting_audio_b64) {
+                activeTurnIdRef.current = 0;
+                setAssistantCaption(msg.greeting_text || '老师好，小派在呢，您请说！');
+                setUserCaption('');
+                setCallState('speaking');
+                playerRef.current?.beginTurn();
+                playerRef.current?.enqueueWavBase64(msg.greeting_audio_b64, { isFinal: true });
+              } else {
+                setAssistantCaption(msg.greeting_text || '小派已接通，您请说！');
+                void startLiveMic();
+              }
+              break;
+            }
+
+            case 'vad_start': {
+              setErrorNote(null);
+              setCallState('listening');
+              break;
+            }
+
+            case 'vad_stop': {
+              // Teacher paused speaking -> stop mic immediately (zero echo!) & pre-warm speaker while AI thinks!
+              stopLiveMic();
+              setCallState('thinking');
+              void playerRef.current?.prepareSpeakerPlayback();
+              break;
+            }
+
+            case 'user_transcript': {
+              if (msg.text) {
+                setUserCaption(msg.text);
+              }
+              break;
+            }
+
+            case 'response_start': {
+              const tid = typeof msg.turn_id === 'number' ? msg.turn_id : activeTurnIdRef.current + 1;
+              activeTurnIdRef.current = tid;
+              stopLiveMic();
+              setAssistantCaption('');
+              setCallState('thinking');
+              playerRef.current?.beginTurn();
+              void playerRef.current?.prepareSpeakerPlayback();
+              break;
+            }
+
+            case 'assistant_text_delta': {
+              if (msg.turn_id && msg.turn_id !== activeTurnIdRef.current) break;
+              if (msg.delta) {
+                setAssistantCaption((prev) => prev + msg.delta);
+              }
+              break;
+            }
+
+            case 'audio_chunk': {
+              if (typeof msg.turn_id === 'number' && msg.turn_id !== activeTurnIdRef.current) break;
+              if (msg.wav_b64) {
+                setCallState('speaking');
+                playerRef.current?.enqueueWavBase64(msg.wav_b64, { isFinal: msg.final === true });
+              } else if (msg.final) {
+                playerRef.current?.markStreamEnded();
+              }
+              break;
+            }
+
+            case 'turn_done': {
+              if (msg.turn_id && msg.turn_id !== activeTurnIdRef.current) break;
+              if (msg.assistant_text) {
+                setAssistantCaption(msg.assistant_text);
+              }
+              playerRef.current?.markStreamEnded();
+              onMessagesUpdatedRef.current?.();
+              break;
+            }
+
+            case 'error': {
+              const errMsg = msg.message || '实时语音通道异常';
+              setErrorNote(errMsg);
+              triggerErrorHaptic();
+              showToast(errMsg, 'error');
+              if (callStateRef.current === 'connecting') {
+                setCallState('waiting');
+              } else if (!mutedRef.current) {
+                void startLiveMic();
+              }
+              break;
+            }
+          }
+        };
+
+        ws.onerror = () => {
+          if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
+          setErrorNote('实时语音连接受阻，轻点小派重连');
+          setCallState('waiting');
+        };
+
+        ws.onclose = () => {
+          if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
+          stopLiveMic();
+          if (callStateRef.current !== 'waiting') {
+            setCallState('waiting');
+            setErrorNote('通话连接已断开，轻点小派一键重连');
+          }
+        };
       } catch (err) {
-        if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
+        if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
         setCallState('waiting');
-        setErrorNote(err instanceof Error ? err.message : '语音通道接通失败，请轻点小派重试');
+        setErrorNote(err instanceof Error ? err.message : '无法接通实时语音');
       }
     })();
 
     return () => {
-      turnSeqRef.current += 1;
-      stopActiveAudioPlayback();
-      if (recorder.isRecording) {
-        void recorder.stop().catch(() => {});
-      }
+      connGenRef.current += 1;
+      cleanupSocket();
     };
-  }, [visible, workspaceId, startListening, recorder]);
-
-  const executeRealtimeTurn = useCallback(
-    async (payload: { audioBase64?: string; text?: string }, seq: number) => {
-      if (!workspaceId) {
-        setCallState('waiting');
-        setErrorNote('未选择当前工作区');
-        return;
-      }
-      setCallState('thinking');
-      setErrorNote(null);
-
-      try {
-        const res = await runVoiceRealtimeTurn(workspaceId, {
-          audioBase64: payload.audioBase64 || null,
-          text: payload.text || null,
-          voice: voiceRef.current,
-          sessionId,
-          history: historyRef.current.slice(-6),
-        });
-        if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
-
-        const userText = (res.user_transcript || payload.text || '').trim();
-        const assistantText = (res.assistant_text || '').trim();
-
-        if (!userText && !assistantText && !res.audio_base64) {
-          setCaptionText('');
-          setErrorNote('没听清刚才的话，请再说一次');
-          setCallState('waiting');
-          if (!mutedRef.current) {
-            setTimeout(() => {
-              if (mountedRef.current && visibleRef.current && turnSeqRef.current === seq) {
-                void startListening();
-              }
-            }, 450);
-          }
-          return;
-        }
-
-        if (userText) {
-          historyRef.current = [...historyRef.current.slice(-7), { role: 'user', text: userText }];
-        }
-        if (assistantText) {
-          historyRef.current = [
-            ...historyRef.current.slice(-7),
-            { role: 'assistant', text: assistantText },
-          ];
-          setCaptionText(assistantText);
-        }
-        onMessagesUpdated?.();
-
-        if (res.audio_base64 && res.mime) {
-          setCallState('speaking');
-          await playBase64Audio(res.audio_base64, res.mime, { keepCallSession: true });
-        }
-
-        if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
-        if (mutedRef.current) {
-          setCallState('sleeping');
-        } else {
-          setCallState('waiting');
-          await startListening();
-        }
-      } catch (err) {
-        if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
-        triggerErrorHaptic();
-        const msg = err instanceof Error ? err.message : '实时语音响应失败';
-        setErrorNote(msg);
-        setCallState(mutedRef.current ? 'sleeping' : 'waiting');
-        showToast(msg, 'error');
-      }
-    },
-    [onMessagesUpdated, sessionId, showToast, startListening, workspaceId],
-  );
-
-  const stopRecordingAndSend = useCallback(async () => {
-    if (processingStopRef.current) return;
-    if (!recorder.isRecording && !recorderState.isRecording) return;
-    processingStopRef.current = true;
-    const seq = ++turnSeqRef.current;
-
-    try {
-      await recorder.stop();
-      const uri = recorder.uri;
-      if (!uri) {
-        processingStopRef.current = false;
-        setCallState('waiting');
-        return;
-      }
-      setCallState('thinking');
-      const b64 = await readRecordingUriAsBase64(uri);
-      processingStopRef.current = false;
-      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
-      await executeRealtimeTurn({ audioBase64: b64 }, seq);
-    } catch (err) {
-      processingStopRef.current = false;
-      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
-      triggerErrorHaptic();
-      const msg = err instanceof Error ? err.message : '录音读取失败';
-      setErrorNote(msg);
-      setCallState('waiting');
-      showToast(msg, 'error');
-    }
-  }, [executeRealtimeTurn, recorder, recorderState.isRecording, showToast]);
-
-  // Adaptive hands-free pause endpointing while listening
-  useEffect(() => {
-    if (!visible || callState !== 'listening' || !recorderState.isRecording) return;
-    const db = typeof recorderState.metering === 'number' ? recorderState.metering : -60;
-    const now = Date.now();
-    const elapsed = now - recordStartedAtRef.current;
-
-    // Calibrate quiet background noise floor during first 500ms before speech starts
-    if (!hasSpokenRef.current && elapsed < 700 && db < -30) {
-      noiseFloorRef.current = noiseFloorRef.current * 0.7 + db * 0.3;
-    }
-
-    if (isSpeechActiveDb(db, noiseFloorRef.current)) {
-      hasSpokenRef.current = true;
-      silenceSinceRef.current = null;
-    } else if (hasSpokenRef.current && elapsed > 900) {
-      if (silenceSinceRef.current === null) {
-        silenceSinceRef.current = now;
-      } else if (now - silenceSinceRef.current >= 1400) {
-        silenceSinceRef.current = null;
-        hasSpokenRef.current = false;
-        void stopRecordingAndSend();
-      }
-    } else if (elapsed > 25_000) {
-      void stopRecordingAndSend();
-    }
-  }, [visible, callState, recorderState.isRecording, recorderState.metering, stopRecordingAndSend]);
+  }, [visible, workspaceId, reconnectNonce, startLiveMic, stopLiveMic, showToast]);
 
   const handlePrimaryTap = async () => {
     triggerLightHaptic();
+    const ws = wsRef.current;
+
+    // If disconnected, one tap reconnects immediately!
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setReconnectNonce((n) => n + 1);
+      return;
+    }
+
     if (callState === 'speaking' || callState === 'thinking') {
-      // Instant barge-in interrupt!
-      turnSeqRef.current += 1;
-      stopActiveAudioPlayback();
+      // Instant full-duplex barge-in!
+      activeTurnIdRef.current += 1;
+      playerRef.current?.stopNow();
       setMuted(false);
       setErrorNote(null);
-      setPokeToken((t) => t + 1);
-      await startListening();
+      setPokeToken((p) => p + 1);
+      try {
+        ws.send(JSON.stringify({ type: 'interrupt' }));
+      } catch {
+        // ignore
+      }
+      await startLiveMic();
       return;
     }
-    if (callState === 'listening' && (recorder.isRecording || recorderState.isRecording)) {
-      await stopRecordingAndSend();
+
+    if (callState === 'listening') {
+      // Force-commit immediately (great in noisy rooms if teacher doesn't want to wait 0.42s!)
+      stopLiveMic();
+      setCallState('thinking');
+      void playerRef.current?.prepareSpeakerPlayback();
+      try {
+        ws.send(JSON.stringify({ type: 'commit' }));
+      } catch {
+        // ignore
+      }
       return;
     }
+
+    // Waiting or sleeping -> wake up & listen
     setMuted(false);
-    setPokeToken((t) => t + 1);
-    await startListening();
+    setPokeToken((p) => p + 1);
+    await startLiveMic();
   };
 
   const handleToggleMute = async () => {
     triggerSelectionHaptic();
     const nextMuted = !muted;
+    mutedRef.current = nextMuted;
     setMuted(nextMuted);
     if (nextMuted) {
-      turnSeqRef.current += 1;
-      stopActiveAudioPlayback();
-      if (recorder.isRecording || recorderState.isRecording) {
-        await recorder.stop().catch(() => {});
-      }
+      stopLiveMic();
+      playerRef.current?.stopNow();
       setCallState('sleeping');
     } else {
-      await startListening();
+      await startLiveMic();
     }
   };
 
   const handleSendTextFallback = async () => {
     const clean = textDraft.trim();
-    if (!clean) return;
+    const ws = wsRef.current;
+    if (!clean || !ws || ws.readyState !== WebSocket.OPEN) return;
     setTextDraft('');
     setTextInputOpen(false);
-    const seq = ++turnSeqRef.current;
-    stopActiveAudioPlayback();
-    if (recorder.isRecording || recorderState.isRecording) {
-      await recorder.stop().catch(() => {});
+    stopLiveMic();
+    playerRef.current?.stopNow();
+    setUserCaption(clean);
+    setAssistantCaption('');
+    setCallState('thinking');
+    await playerRef.current?.prepareSpeakerPlayback(true);
+    ws.send(JSON.stringify({ type: 'text', text: clean }));
+  };
+
+  const handleSelectProvider = (nextProv: RealtimeProviderId) => {
+    triggerSelectionHaptic();
+    const nextVoice = resolveVoiceForProvider(nextProv, voice);
+    providerRef.current = nextProv;
+    voiceRef.current = nextVoice;
+    setProvider(nextProv);
+    setVoice(nextVoice);
+    persistPrefs(appearance, nextProv, nextVoice);
+    setSettingsOpen(false);
+    // Reconnect live call cleanly on the newly selected model!
+    setReconnectNonce((n) => n + 1);
+  };
+
+  const handleSelectVoice = (nextVoice: string) => {
+    triggerSelectionHaptic();
+    voiceRef.current = nextVoice;
+    setVoice(nextVoice);
+    persistPrefs(appearance, provider, nextVoice);
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'set_voice', voice: nextVoice }));
+      } catch {
+        // ignore
+      }
     }
-    await executeRealtimeTurn({ text: clean }, seq);
   };
 
   const handleHangUp = async () => {
-    turnSeqRef.current += 1;
-    if (recorder.isRecording || recorderState.isRecording) {
-      await recorder.stop().catch(() => {});
+    connGenRef.current += 1;
+    stopLiveMic();
+    playerRef.current?.stopNow();
+    try {
+      wsRef.current?.close();
+    } catch {
+      // ignore
     }
+    wsRef.current = null;
     await releaseCallAudioSession();
     onClose();
   };
 
-  const handleSwitchDeep = async () => {
-    turnSeqRef.current += 1;
-    stopActiveAudioPlayback();
-    if (recorder.isRecording || recorderState.isRecording) {
-      await recorder.stop().catch(() => {});
+  const handleEnterDeepTools = async () => {
+    setSettingsOpen(false);
+    connGenRef.current += 1;
+    stopLiveMic();
+    playerRef.current?.stopNow();
+    try {
+      wsRef.current?.close();
+    } catch {
+      // ignore
     }
+    wsRef.current = null;
     onClose();
     setTimeout(() => {
       onSwitchToDeepCall?.();
-    }, 180);
+    }, 200);
   };
 
   const visual = mapCallStateToBotVisual(callState);
-  const micLevel = callState === 'listening' ? normalizeMicLevelDb(recorderState.metering) : 0;
+  const currentProviderSpec = useMemo(
+    () => REALTIME_PROVIDERS_ZH.find((p) => p.id === provider) || REALTIME_PROVIDERS_ZH[0],
+    [provider],
+  );
+  const currentVoices = REALTIME_VOICES_BY_PROVIDER[provider] || REALTIME_VOICES_BY_PROVIDER['openai-mini'];
 
   const dotColor =
     callState === 'listening'
@@ -500,7 +700,7 @@ export function RealtimeCallModal({
     callState === 'speaking' || callState === 'thinking'
       ? 'hand.raised.fill'
       : callState === 'listening'
-        ? 'arrow.up'
+        ? 'waveform'
         : 'mic.fill';
 
   const centerLabel =
@@ -509,8 +709,11 @@ export function RealtimeCallModal({
       : callState === 'thinking'
         ? '打断'
         : callState === 'listening'
-          ? '说完发送'
-          : '说话';
+          ? '说完即回'
+          : '连接说话';
+
+  // 5-bar real-time mic activity heights driven directly by live 100ms PCM16 energy
+  const micBarWeights = [0.45, 0.85, 1.0, 0.78, 0.5];
 
   return (
     <Modal
@@ -523,12 +726,12 @@ export function RealtimeCallModal({
         style={[
           styles.root,
           {
-            backgroundColor: isDark ? '#121214' : '#F8F6F1',
+            backgroundColor: isDark ? '#111113' : '#F8F6F1',
             paddingTop: Math.max(insets.top + 10, 24),
-            paddingBottom: Math.max(insets.bottom + 20, 30),
+            paddingBottom: Math.max(insets.bottom + 18, 28),
           },
         ]}>
-        {/* Minimalist Top Call Bar */}
+        {/* Pure Minimalist Top Call Bar — Zero Deep-Tools Clutter */}
         <View style={styles.topBar}>
           <View
             style={[
@@ -541,46 +744,35 @@ export function RealtimeCallModal({
                 typography.caption1,
                 { color: colors.text, fontWeight: '600', fontVariant: ['tabular-nums'] },
               ]}>
-              {callState === 'connecting' ? '正在接通' : formatCallDuration(elapsedSec)}
+              {callState === 'connecting' ? '接通中' : formatCallDuration(elapsedSec)}
             </Text>
           </View>
 
-          <View style={styles.topActions}>
-            {onSwitchToDeepCall ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="切换到深度工具通话"
-                onPress={() => void handleSwitchDeep()}
-                style={[
-                  styles.topChip,
-                  { backgroundColor: colors.surfaceSoft, borderColor: colors.separator },
-                ]}>
-                <SymbolIcon name="wrench.and.screwdriver" size={13} color={colors.textMuted} />
-                <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                  深度工具
-                </Text>
-              </Pressable>
-            ) : null}
-            <IconButton
-              icon="slider.horizontal.3"
-              accessibilityLabel="外观与音色设置"
-              variant="surface"
-              size={34}
-              onPress={() => {
-                triggerLightHaptic();
-                setSettingsOpen(true);
-              }}
-            />
-          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="切换实时语音模型或小派形象"
+            onPress={() => {
+              triggerLightHaptic();
+              setSettingsOpen(true);
+            }}
+            style={[
+              styles.modelPill,
+              { backgroundColor: colors.surfaceSoft, borderColor: colors.separator },
+            ]}>
+            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+              {currentProviderSpec.shortLabel}
+            </Text>
+            <SymbolIcon name="slider.horizontal.3" size={13} color={colors.textMuted} />
+          </Pressable>
         </View>
 
-        {/* Center Living Bot Stage */}
+        {/* Center Living Bot Character Stage */}
         <View style={styles.stage}>
           <BotAvatarCanvas
             callState={callState}
             appearance={appearance}
-            micLevel={micLevel}
-            size={268}
+            micLevel={callState === 'listening' ? micLevel : 0}
+            size={274}
             pokeToken={pokeToken}
             onPress={() => void handlePrimaryTap()}
           />
@@ -603,24 +795,42 @@ export function RealtimeCallModal({
               <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
                 {visual.labelZh}
               </Text>
+              {/* Live 5-bar mic activity proof while listening! */}
+              {callState === 'listening' ? (
+                <View style={styles.micBars}>
+                  {micBarWeights.map((w, idx) => {
+                    const h = 4 + Math.round(micLevel * w * 14);
+                    return (
+                      <View
+                        key={idx}
+                        style={[
+                          styles.micBar,
+                          {
+                            height: h,
+                            backgroundColor: micLevel > 0.08 ? colors.success : colors.textDim,
+                          },
+                        ]}
+                      />
+                    );
+                  })}
+                </View>
+              ) : null}
             </View>
 
-            <Text
-              style={[
-                typography.footnote,
-                {
-                  color: errorNote ? colors.danger : colors.textMuted,
-                  textAlign: 'center',
-                  paddingHorizontal: spacing.xl,
-                },
-              ]}>
-              {errorNote || visual.hintZh}
-            </Text>
+            {errorNote ? (
+              <Text
+                style={[
+                  typography.footnote,
+                  { color: colors.danger, textAlign: 'center', paddingHorizontal: spacing.xl },
+                ]}>
+                {errorNote}
+              </Text>
+            ) : null}
           </View>
 
-          {/* Subtle 2-line fading live caption (never a chat-bubble log) */}
+          {/* Minimal Fading Live Caption (NOT a chat scroll log) */}
           <View style={styles.captionWrap}>
-            {showCaptions && captionText ? (
+            {showCaptions && assistantCaption ? (
               <Text
                 numberOfLines={3}
                 style={[
@@ -629,16 +839,32 @@ export function RealtimeCallModal({
                     color: colors.text,
                     textAlign: 'center',
                     lineHeight: 24,
-                    opacity: callState === 'speaking' ? 0.96 : 0.62,
+                    opacity: callState === 'speaking' ? 0.96 : 0.65,
                   },
                 ]}>
-                {captionText}
+                {assistantCaption}
               </Text>
-            ) : null}
+            ) : showCaptions && userCaption ? (
+              <Text
+                numberOfLines={2}
+                style={[
+                  typography.footnote,
+                  { color: colors.textMuted, textAlign: 'center', lineHeight: 20 },
+                ]}>
+                “{userCaption}”
+              </Text>
+            ) : (
+              <Text
+                style={[
+                  typography.footnote,
+                  { color: colors.textDim, textAlign: 'center' },
+                ]}>
+                {visual.hintZh}
+              </Text>
+            )}
           </View>
         </View>
 
-        {/* Optional quiet-room text input bar */}
         {textInputOpen ? (
           <View
             style={[
@@ -652,7 +878,7 @@ export function RealtimeCallModal({
             <TextInput
               value={textDraft}
               onChangeText={setTextDraft}
-              placeholder="安静场合不便说话？直接打一句听小派语音回复…"
+              placeholder="安静场合不便说话？直接打一句听小派秒回…"
               placeholderTextColor={colors.textDim}
               returnKeyType="send"
               autoFocus
@@ -730,7 +956,6 @@ export function RealtimeCallModal({
           </View>
         </View>
 
-        {/* Discreet keyboard shortcut below dock */}
         <View style={styles.footerRow}>
           <Pressable
             accessibilityRole="button"
@@ -746,28 +971,63 @@ export function RealtimeCallModal({
           </Pressable>
         </View>
 
-        {/* Secondary Appearance & Voice Settings Sheet */}
+        {/* Settings Sheet: Realtime Model Selector + Voices + 18 Bot Shapes + Quiet Deep-Tool Option */}
         <Sheet
           visible={settingsOpen}
-          title="小派形象与音色"
+          title="实时通话设置"
           onClose={() => setSettingsOpen(false)}>
-          <ScrollView contentContainerStyle={{ gap: 18, paddingBottom: 16 }}>
-            {/* Voice selector */}
+          <ScrollView contentContainerStyle={{ gap: 18, paddingBottom: 18 }}>
+            {/* Model Provider Switcher (OpenAI Realtime vs Alibaba Cloud Qwen Realtime) */}
             <View style={{ gap: 8 }}>
               <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                阿里云 Qwen 实时音色
+                实时语音模型（实时流式直连）
+              </Text>
+              <View style={{ gap: 8 }}>
+                {REALTIME_PROVIDERS_ZH.map((p) => {
+                  const active = provider === p.id;
+                  return (
+                    <Pressable
+                      key={p.id}
+                      onPress={() => handleSelectProvider(p.id)}
+                      style={[
+                        styles.providerCard,
+                        {
+                          backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                          borderColor: active ? colors.accent : colors.separator,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text
+                          style={[
+                            typography.subheadline,
+                            { color: active ? colors.accent : colors.text, fontWeight: '700' },
+                          ]}>
+                          {p.label}
+                        </Text>
+                        <Text style={[typography.caption1, { color: colors.textMuted }]}>{p.desc}</Text>
+                      </View>
+                      {active ? (
+                        <SymbolIcon name="checkmark.circle.fill" size={20} color={colors.accent} />
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* Voice selector for active provider */}
+            <View style={{ gap: 8 }}>
+              <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                通话音色（{currentProviderSpec.shortLabel}）
               </Text>
               <View style={styles.chipWrap}>
-                {VOICE_OPTIONS.map((v) => {
+                {currentVoices.map((v) => {
                   const active = voice === v.id;
                   return (
                     <Pressable
                       key={v.id}
-                      onPress={() => {
-                        triggerSelectionHaptic();
-                        setVoice(v.id);
-                        persistPrefs(appearance, v.id);
-                      }}
+                      onPress={() => handleSelectVoice(v.id)}
                       style={[
                         styles.optionChip,
                         {
@@ -804,7 +1064,7 @@ export function RealtimeCallModal({
                         triggerSelectionHaptic();
                         const next = { ...appearance, shape: item.id };
                         setAppearance(next);
-                        persistPrefs(next, voice);
+                        persistPrefs(next, provider, voice);
                       }}
                       style={[
                         styles.shapeChip,
@@ -843,7 +1103,7 @@ export function RealtimeCallModal({
                         triggerSelectionHaptic();
                         const next = { ...appearance, shading: m.id };
                         setAppearance(next);
-                        persistPrefs(next, voice);
+                        persistPrefs(next, provider, voice);
                       }}
                       style={[
                         styles.optionChip,
@@ -877,7 +1137,7 @@ export function RealtimeCallModal({
                     triggerSelectionHaptic();
                     const next = { ...appearance, headphones: !appearance.headphones };
                     setAppearance(next);
-                    persistPrefs(next, voice);
+                    persistPrefs(next, provider, voice);
                   }}
                   style={[
                     styles.optionChip,
@@ -904,7 +1164,7 @@ export function RealtimeCallModal({
                       glasses: appearance.glasses === 'round' ? ('none' as const) : ('round' as const),
                     };
                     setAppearance(next);
-                    persistPrefs(next, voice);
+                    persistPrefs(next, provider, voice);
                   }}
                   style={[
                     styles.optionChip,
@@ -928,7 +1188,7 @@ export function RealtimeCallModal({
                     triggerSelectionHaptic();
                     const next = { ...appearance, bowTie: !appearance.bowTie };
                     setAppearance(next);
-                    persistPrefs(next, voice);
+                    persistPrefs(next, provider, voice);
                   }}
                   style={[
                     styles.optionChip,
@@ -970,6 +1230,32 @@ export function RealtimeCallModal({
                 </Pressable>
               </View>
             </View>
+
+            {/* Discreet secondary entry to Deep Tool Voice Mode (39 tools) */}
+            {onSwitchToDeepCall ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void handleEnterDeepTools()}
+                style={[
+                  styles.deepLinkRow,
+                  {
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.separator,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <SymbolIcon name="wrench.and.screwdriver" size={16} color={colors.textMuted} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                    进入深度工具语音模式（39 项工具）
+                  </Text>
+                  <Text style={[typography.caption1, { color: colors.textDim }]}>
+                    需要语音写入考勤/成绩/万事留痕或外发确认卡时使用
+                  </Text>
+                </View>
+                <SymbolIcon name="chevron.right" size={13} color={colors.textDim} />
+              </Pressable>
+            ) : null}
           </ScrollView>
         </Sheet>
       </KeyboardAvoidingView>
@@ -1002,16 +1288,11 @@ const styles = StyleSheet.create({
     height: 8,
     borderRadius: 4,
   },
-  topActions: {
+  modelPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  topChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
+    gap: 6,
+    paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1030,9 +1311,9 @@ const styles = StyleSheet.create({
   stateBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
+    gap: 8,
+    paddingHorizontal: 15,
+    paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
   },
@@ -1041,10 +1322,21 @@ const styles = StyleSheet.create({
     height: 7,
     borderRadius: 3.5,
   },
+  micBars: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    height: 18,
+    marginLeft: 2,
+  },
+  micBar: {
+    width: 3,
+    borderRadius: 1.5,
+  },
   captionWrap: {
     minHeight: 72,
     justifyContent: 'center',
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
   },
   textBar: {
     flexDirection: 'row',
@@ -1092,6 +1384,14 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 12,
   },
+  providerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderWidth: 1,
+  },
   chipWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1114,5 +1414,13 @@ const styles = StyleSheet.create({
     width: 10,
     height: 10,
     borderRadius: 5,
+  },
+  deepLinkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });
