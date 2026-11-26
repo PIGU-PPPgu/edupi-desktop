@@ -53,14 +53,14 @@
 | M4 | 全模块真实云端读写与 Edge Function 补齐 | 已实现待验收 | 任务/观察/材料上传与版本恢复/记忆/事实审核与回收站恢复/日程课表/班级方案全路径云端 E2E 实测通过（`c72a43d5`），待真机交互验 | 未合并 |
 | M5 | AI 对话转发（桌面优先 Runtime 队列 + Realtime 流） | 已实现待验收 | `edupi-mobile-chat` 迁移与 Edge Function 已上线 WorkClaw，`lib/edupi-mobile-chat-relay.ts` 已接入桌面端云模式生命周期；桌面优先认领与流式回读 E2E 通过（`e649b60e`、`d20afd40`），待真机联调 | 未合并 |
 | M6 | 云端 Headless Runtime | 验收通过（已常驻上线） | 已于 WorkClaw 部署 `edupi-headless-pi.service`（`active` 常驻守护进程），接入用户授权的 Magpie（优先 `group/coding-free`，自动回退 `group/coding-l1`，不设预算上限），每 25s 上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（严格桌面优先退让） | 已上线运行 |
-| M7 | 推送通知与提醒续聊 | 已实现待验收 | Apple Developer APNs 密钥 `QLMBSX2664`（`Sandbox & Production`、`Team Scoped`）已上云 WorkClaw 并实测通过苹果生产/沙盒 APNs ES256 鉴权；客户端 48h 排程 + `edupi-chime.wav` 已就位，待真机安装 `1.0.0 (18)` 验收 | 待上传 `1.0.0 (18)` 真机验 |
+| M7 | 推送通知与提醒续聊 | 已实现待验收 | Apple Developer APNs 密钥 `QLMBSX2664`（`Sandbox & Production`、`Team Scoped`）已上云 WorkClaw 并实测通过苹果生产/沙盒 APNs ES256 鉴权；客户端 48h 排程 + `edupi-chime.wav` 已就位，待真机安装 `1.0.0 (18)` 验收 | 已上传 TestFlight `1.0.0 (18)`，待真机验 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 外部阻塞（Xcode 账户重新登录） | `EduPi 1.0.0 (18)` Release 真机归档 `** ARCHIVE SUCCEEDED **`；`exportArchive` 等待用户在 Xcode 设置中重新登录 Apple ID 后 15 秒直传（上一版本 `1.0.0 (17)` 已在 TestFlight） | `1.0.0 (18)` 待 Xcode 登录后上传 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (18)`（`com.abcwyc.edupi`）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-26 09:29:36 +08:00），全量临时归档与中间产物已清理；待用户真机安装 `1.0.0 (18)` 联调验收 | 已上传 TestFlight `1.0.0 (18)`，待真机验收 |
 | M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
-| M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | `1.0.0 (17)` 已上传，待真机联调 |
+| M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | 已上传 `1.0.0 (18)`，待真机联调 |
 | M16 | 万事留痕 APNs 动态 `bundleId` 推送路由（跨仓授权完成） | 已实现待验收 | 已按用户明确授权改造 `Headteacher-helper`（`mobilePushApns.js` / `mobilePushDispatch.js` / `index.js` / `mobilePushStore.js` / `app.js`），支持 `com.abcwyc.edupi` + `edupi-chime.wav` 路由并拒绝伪造 topic；73/73 单测全过（待该仓下次云函数发布后真机联调） | 本地 73/73 测试通过 |
-| M23–M24 | `1.0.0 (16)–(17)` 全屏图谱/ABC单生隔离/LeiBox主动卡组/全Tab去重标题/GFM表格零闪烁/12中国连接器/iOS通知链路与专属清音 | 已实现待验收 | `1.0.0 (17)` 已上传 TestFlight，待真机实测 | 已上传 `1.0.0 (17)` |
-| M25 | `1.0.0 (18)` APNs 云端打通 + 常驻 Headless Pi + 智能行事历导入去重改期与 L4 倒排提前交付 + OpenMausBot 风格 Qwen 语音通话 | 已实现待上传（Xcode 登录阻塞） | 全套后端已上线 WorkClaw、9/9 B18 实测（含真实 APNs 配置、Qwen MP3 TTS、Qwen Realtime WAV、行事历三层去重与改期合并）与 11+8+19 回归全绿；Release 模拟器与 `.xcarchive` 通过，待 Xcode 登录后上传 TestFlight `1.0.0 (18)` | 归档已就绪，待 Xcode 登录后上传 |
+| M23–M24 | `1.0.0 (16)–(17)` 全屏图谱/ABC单生隔离/LeiBox主动卡组/全Tab去重标题/GFM表格零闪烁/12中国连接器/iOS通知链路与专属清音 | 已实现待验收 | 已合并包含于 `1.0.0 (18)` 上传 TestFlight，待真机实测 | 已上传 `1.0.0 (18)` |
+| M25 | `1.0.0 (18)` APNs 云端打通 + 常驻 Headless Pi + 智能行事历导入去重改期与 L4 倒排提前交付 + OpenMausBot 风格 Qwen 语音通话 | 已实现待验收 | 全套后端已上线 WorkClaw、9/9 B18 实测（含真实 APNs 配置、Qwen MP3 TTS、Qwen Realtime WAV、行事历三层去重与改期合并）与 11+8+19 回归全绿；`EduPi 1.0.0 (18)` 已上传 TestFlight（2026-11-26 09:29:36 +08:00），全量临时产物已清理，待真机验收 | 已上传 TestFlight `1.0.0 (18)`，待真机实测 |
 
 ---
 
@@ -504,7 +504,7 @@
 - **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (17)` 实测）**：
   - 真机首次打开登录后确认弹出 iOS 系统通知授权框，同意后前往「iOS 设置 → 通知」确认已出现 **EduPi**；在首页「L4 主动副驾 → 边界」切换提示音（「小派清音」/「系统默认」/「静音横幅」）并点击「3 秒实机响铃测试」（含锁屏/回桌面场景），验证横幅、清脆提示音与点击直达均正常生效；同时检查 `edupi.mobile_push_tokens` 是否已自动上报该真机的 APNs 令牌。
 
-### M25：`1.0.0 (18)` Apple APNs 上云 + 万事留痕动态路由 + WorkClaw 常驻 Headless Pi + 智能行事历三层去重改期与 L4 倒排提前交付 + OpenMausBot 风格 Qwen 语音通话（归档就绪，等待 Xcode 重新登录后直传 TestFlight）
+### M25：`1.0.0 (18)` Apple APNs 上云 + 万事留痕动态路由 + WorkClaw 常驻 Headless Pi + 智能行事历三层去重改期与 L4 倒排提前交付 + OpenMausBot 风格 Qwen 语音通话（已上传 TestFlight，待真机实测）
 - **代码版本**：`2fbda627`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "18"`）；跨仓授权改动 `/Users/iguppp/Library/Mobile Documents/com~apple~CloudDocs/代码备份/Headteacher-helper`（5 个推送路由文件，未提交无关 WIP 变更）
 - **五大核心交付**：
   1. **Apple Developer APNs 密钥上云与双环境验签**：通过 `ego-browser` 在 Apple Developer（Team `BY3XZG2839`）创建 `EduPi APNs Push`（Key ID `QLMBSX2664`，`Sandbox & Production` + `Team Scoped (All Topics)`），实测 `api.push.apple.com` 与 `api.sandbox.push.apple.com` HTTP/2 ES256 鉴权双双通过（返回 `400 BadDeviceToken` 证实签名与 `apns-topic: com.abcwyc.edupi` 被苹果接受）；密钥以 `0600` 写入 WorkClaw `/srv/edupi-supabase/supabase/.env` 并经 `[edge_runtime.secrets]` 注入 `supabase_edge_runtime_edupi-desktop`（本机仅留 `~/.config/edupi/AuthKey_QLMBSX2664.p8` `0600` 备份，`/tmp/edupi-apns-key.p8` 已删除）；`index.ts` `sendApnsJwtPushBestEffort` 支持 `\\n` PEM 解析与生产→沙盒自动兜底，新增 `test_apns_config` 诊断接口。
@@ -526,9 +526,8 @@
   - **Release 模拟器与真机归档验证**：
     - Release Simulator（`iPhone 17 Pro` / `1.0.0 (18)`）→ `** BUILD SUCCEEDED **`、`edupi-chime.wav (76K)` 完整打包、冷启动零崩溃（[cp-b18-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b18-sim.png)）；
     - 真机 Release Archive → `** ARCHIVE SUCCEEDED **`，实测校验 `CFBundleShortVersionString = 1.0.0`、`CFBundleVersion = 18`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav (76K)`、`aps-environment` 齐全。
-- **当前唯一外部阻塞与保留归档登记**：
-  - `xcodebuild -exportArchive` 报错 `App Store Connect access for "BY3XZG2839" is required`（本机 Xcode 账户登录态已过期）。
-  - **已清理产物**：已核对 `.gitignore` 并删除 `/tmp/edupi-sim-b18`、`/tmp/edupi-tf-archive-b18/dd`（DerivedData）、gitignored `mobile/ios/` 与 `/tmp/ego-browser-skill.md`。
-  - **临时保留待上传产物**：`/tmp/edupi-tf-archive-b18/EduPi.xcarchive`（及 `ExportOptions.plist`）— 用途：用户在 Xcode 重新登录 Apple 账号后 15 秒内直接 `exportArchive` 上传 TestFlight `1.0.0 (18)`，无需重编；**清理条件**：`1.0.0 (18)` TestFlight 上传成功后立即 `rm -rf /tmp/edupi-tf-archive-b18`。
+- **TestFlight 上传与构建产物清理（全部完成）**：
+  - `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-26 09:29:36 +08:00`）。
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后已彻底删除 `/tmp/edupi-sim-b18`（`5.8 GiB`）、`/tmp/edupi-tf-archive-b18`（含 DerivedData `2.4 GiB` 与 `.xcarchive` / `export` `~280 MiB`）、gitignored `mobile/ios/`（`674 MiB`）及 `/tmp/ego-browser-skill.md`，累计释放约 **9.1 GiB+**，零残留临时构建目录。
 - **未验证条件**：
   - TestFlight `1.0.0 (18)` 上传与真机安装后实测：iOS 远程离线 APNs 推送、智能行事历拍照/文件/重复改期导入与 L4 提前初稿、深度通话（39 工具口播与语音确认）及全双工 Qwen Realtime 语音通话；以及 `Headteacher-helper` 云函数下次部署上线后的跨应用万事留痕 APNs 推送。
