@@ -24,6 +24,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
 import { formatShortDate } from '@/utils/date';
 import { scheduleTaskReminder } from '@/utils/notifications';
 
@@ -90,6 +91,7 @@ export function TaskDetailSheet({ task, onClose }: TaskDetailSheetProps) {
   const [dueInput, setDueInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
   const [viewingArtifact, setViewingArtifact] = useState<ArtifactRecord | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const editing = Boolean(task && editingTaskId === task.task_id);
 
@@ -438,7 +440,7 @@ export function TaskDetailSheet({ task, onClose }: TaskDetailSheetProps) {
         visible={Boolean(viewingArtifact)}
         title={viewingArtifact?.title || '教学产物'}
         onClose={() => setViewingArtifact(null)}
-        trailingLabel="分享"
+        trailingLabel="纯文本"
         onTrailingPress={() => {
           if (viewingArtifact) {
             void Share.share({ message: artifactPreviewText(viewingArtifact) });
@@ -446,6 +448,42 @@ export function TaskDetailSheet({ task, onClose }: TaskDetailSheetProps) {
         }}>
         {viewingArtifact ? (
           <View style={{ gap: spacing.md }}>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}
+                  icon="square.and.arrow.up"
+                  loading={exportingPdf}
+                  onPress={() => {
+                    if (exportingPdf) return;
+                    setExportingPdf(true);
+                    void exportArtifactPdfAndShare({
+                      title: viewingArtifact.title,
+                      markdown: artifactPreviewText(viewingArtifact),
+                    })
+                      .then(() => triggerSuccessHaptic())
+                      .catch((err) =>
+                        showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
+                      )
+                      .finally(() => setExportingPdf(false));
+                  }}
+                  fullWidth
+                />
+              </View>
+              <Button
+                title="打印"
+                icon="printer"
+                variant="secondary"
+                onPress={() => {
+                  void printArtifactDocument({
+                    title: viewingArtifact.title,
+                    markdown: artifactPreviewText(viewingArtifact),
+                  }).catch((err) =>
+                    showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
+                  );
+                }}
+              />
+            </View>
             <Card>
               <MarkdownText content={artifactPreviewText(viewingArtifact)} />
             </Card>

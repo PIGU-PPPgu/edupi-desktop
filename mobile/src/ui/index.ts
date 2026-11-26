@@ -20,6 +20,7 @@ export * from './SearchField';
 export * from './SegmentedControl';
 export * from './Sheet';
 export * from './Skeleton';
+export * from './SwipeableRow';
 export * from './SymbolIcon';
 export * from './TactilePushButton';
 export * from './ThinkingMorphCard';

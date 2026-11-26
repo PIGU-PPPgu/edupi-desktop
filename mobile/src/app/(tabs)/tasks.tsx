@@ -28,6 +28,7 @@ import {
   useArtifactsQuery,
   useDashboardData,
   useMoveTaskStageMutation,
+  useUpdateTaskMutation,
 } from '@/state/queries';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
@@ -52,6 +53,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
 import {
   formatRelativeDayBadge,
   formatShortDate,
@@ -103,6 +105,8 @@ export default function WorkspaceBoardScreen() {
   const { query, tasks } = useDashboardData();
   const artifactsQuery = useArtifactsQuery(undefined, true);
   const moveMutation = useMoveTaskStageMutation();
+  const updateTaskMutation = useUpdateTaskMutation();
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // Wslh homeroom workspace queries (only active when linked)
   const homeworkQuery = useWslhHomeworkListQuery(wslh.linked);
@@ -204,6 +208,27 @@ export default function WorkspaceBoardScreen() {
     } catch (err) {
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '更新任务状态失败', 'error');
+    }
+  };
+
+  const handleSnoozeTaskOneDay = async (task: MobileTask) => {
+    if (updateTaskMutation.isPending) return;
+    const baseStr =
+      task.due_date && /^\d{4}-\d{2}-\d{2}$/.test(task.due_date) ? task.due_date : todayIso;
+    const baseDate = new Date(`${baseStr}T12:00:00+08:00`);
+    baseDate.setDate(baseDate.getDate() + 1);
+    const nextDue = `${baseDate.getFullYear()}-${String(baseDate.getMonth() + 1).padStart(2, '0')}-${String(baseDate.getDate()).padStart(2, '0')}`;
+    try {
+      await updateTaskMutation.mutateAsync({
+        taskId: task.task_id,
+        expectedRevision: task.revision,
+        dueDate: nextDue,
+      });
+      triggerSuccessHaptic();
+      showToast(`已顺延至 ${formatShortDate(nextDue)}`, 'info');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '顺延任务失败', 'error');
     }
   };
 
@@ -482,7 +507,14 @@ export default function WorkspaceBoardScreen() {
                       onPress={() => setSelectedTaskId(task.task_id)}
                       swipeActionLabel={nextStageActionLabel(task.stage)}
                       swipeActionIcon={task.stage === 'review' ? 'checkmark' : 'arrow.right'}
+                      swipeActionTone="success"
                       onSwipeAction={() => void handleAdvanceTask(task)}
+                      rightSwipeActionLabel="顺延1天"
+                      rightSwipeActionIcon="clock.arrow.circlepath"
+                      rightSwipeActionTone="warning"
+                      onRightSwipeAction={
+                        isDone ? undefined : () => void handleSnoozeTaskOneDay(task)
+                      }
                     />
                   );
                 })}
@@ -771,7 +803,7 @@ export default function WorkspaceBoardScreen() {
         visible={Boolean(selectedArtifact)}
         title={selectedArtifact?.title || '教学产物'}
         onClose={() => setSelectedArtifact(null)}
-        trailingLabel="分享"
+        trailingLabel="纯文本"
         onTrailingPress={() => {
           if (selectedArtifact) {
             void Share.share({
@@ -781,9 +813,47 @@ export default function WorkspaceBoardScreen() {
           }
         }}>
         {selectedArtifact ? (
-          <Card>
-            <MarkdownText content={artifactBody(selectedArtifact)} />
-          </Card>
+          <View style={{ gap: spacing.md }}>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}
+                  icon="square.and.arrow.up"
+                  loading={exportingPdf}
+                  onPress={() => {
+                    if (exportingPdf) return;
+                    setExportingPdf(true);
+                    void exportArtifactPdfAndShare({
+                      title: selectedArtifact.title,
+                      markdown: artifactBody(selectedArtifact),
+                    })
+                      .then(() => triggerSuccessHaptic())
+                      .catch((err) =>
+                        showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
+                      )
+                      .finally(() => setExportingPdf(false));
+                  }}
+                  fullWidth
+                />
+              </View>
+              <Button
+                title="打印"
+                icon="printer"
+                variant="secondary"
+                onPress={() => {
+                  void printArtifactDocument({
+                    title: selectedArtifact.title,
+                    markdown: artifactBody(selectedArtifact),
+                  }).catch((err) =>
+                    showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
+                  );
+                }}
+              />
+            </View>
+            <Card>
+              <MarkdownText content={artifactBody(selectedArtifact)} />
+            </Card>
+          </View>
         ) : null}
       </Sheet>
     </Screen>

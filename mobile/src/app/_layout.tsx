@@ -16,11 +16,16 @@ import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { consumeEduPiSharedInbox } from 'edupi-duplex-audio';
 import { SessionProvider, useSession } from '@/state/session';
 import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
 import { BrandMark, DissolveOrb, DotMatrixLoader, ToastProvider } from '@/ui';
 import { ensureNotificationSetup } from '@/utils/notifications';
+import {
+  attachQueryCachePersistence,
+  hydrateQueryCacheSync,
+} from '@/utils/queryCachePersist';
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -124,6 +129,43 @@ function RootNavigator() {
     return () => sub.remove();
   }, [phase, routeFromNotification]);
 
+  // Check iOS Share Extension App Group inbox on launch & foreground so WeChat/Files shares land right inside EduPi
+  useEffect(() => {
+    if (phase !== 'ready' || !workspaceId) return;
+    const processSharedInbox = () => {
+      const items = consumeEduPiSharedInbox();
+      if (!items.length) return;
+      const first = items[0];
+      const textPayload = (first.text || first.url || '').trim();
+      const lowerName = (first.fileName || '').toLowerCase();
+      if (lowerName.endsWith('.ics') || lowerName.endsWith('.xlsx') || lowerName.endsWith('.csv')) {
+        router.push({
+          pathname: '/schedule',
+          params: { sharedFileUri: first.localUri || '', sharedFileName: first.fileName || '' },
+        } as unknown as Href);
+        return;
+      }
+      const prompt = textPayload
+        ? `这是我刚从外部应用分享进来的教学/班务内容，请帮我提取重点、待办或日程：\n\n${textPayload}`
+        : `这是我刚分享进来的文件「${first.fileName || '附件'}」，请帮我整理成教学待办或日程。`;
+      router.push({
+        pathname: '/chat',
+        params: {
+          prompt,
+          ...(first.localUri ? { sharedUri: first.localUri, sharedName: first.fileName || 'shared', sharedMime: first.mimeType || '' } : {}),
+        },
+      } as unknown as Href);
+    };
+
+    processSharedInbox();
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        processSharedInbox();
+      }
+    });
+    return () => sub.remove();
+  }, [phase, router, workspaceId]);
+
   useEffect(() => {
     if (phase === 'restoring') return;
     if (phase === 'unauthenticated' && !inLogin) {
@@ -213,17 +255,23 @@ function RootNavigator() {
 }
 
 export default function RootLayout() {
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            retry: 1,
-            refetchOnWindowFocus: false,
-          },
+  const [queryClient] = useState(() => {
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: 1,
+          refetchOnWindowFocus: false,
+          staleTime: 30_000,
+          gcTime: 24 * 60 * 60 * 1000,
         },
-      }),
-  );
+      },
+    });
+    // Synchronous 0ms cold-start hydration from persisted workspace cache
+    hydrateQueryCacheSync(client);
+    return client;
+  });
+
+  useEffect(() => attachQueryCachePersistence(queryClient), [queryClient]);
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

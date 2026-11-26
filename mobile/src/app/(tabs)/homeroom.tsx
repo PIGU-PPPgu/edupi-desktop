@@ -44,7 +44,6 @@ import {
   Button,
   Card,
   DissolveOrb,
-  FloatingAiBot,
   GroupedList,
   IconButton,
   MetaballQuickMenu,
@@ -766,8 +765,6 @@ export default function HomeroomScreen() {
           onClose={() => setTeachingNotesOpen(false)}
         />
       </Screen>
-
-      <FloatingAiBot onPress={() => router.push('/chat' as Href)} />
     </View>
   );
 }

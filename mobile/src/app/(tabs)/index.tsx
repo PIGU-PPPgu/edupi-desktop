@@ -60,7 +60,6 @@ import {
   Button,
   Card,
   EmptyState,
-  FloatingAiBot,
   GroupedList,
   IconButton,
   MarkdownText,
@@ -76,6 +75,8 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
+import { computeDayRhythm } from '@/utils/dayRhythm';
 import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
 import {
   ensureNotificationSetup,
@@ -86,6 +87,7 @@ import {
   type NotificationDiagnostics,
 } from '@/utils/notifications';
 import type { NotificationSoundMode } from '@/utils/notificationScheduler';
+import { syncEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
 
 function plainPreview(text: string | null | undefined): string {
   if (!text) return '点击继续对话';
@@ -174,6 +176,15 @@ export default function HomeScreen() {
   const [testingNotif, setTestingNotif] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedDraftPulse, setSelectedDraftPulse] = useState<ProactivePulseItem | null>(null);
+  const [rhythmArtifact, setRhythmArtifact] = useState<ArtifactRecord | null>(null);
+  const [rhythmTick, setRhythmTick] = useState(0);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  // Refresh time-aware Home rhythm & next-class countdown every 60s
+  useEffect(() => {
+    const id = setInterval(() => setRhythmTick((n) => n + 1), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
   // Top Wslh quick sheets
   const [attendanceOpen, setAttendanceOpen] = useState(false);
@@ -352,6 +363,59 @@ export default function HomeScreen() {
   const recentSessions = (sessionsQuery.data?.sessions ?? []).slice(0, 4);
   const nextSlot = todayTimetable[0] ?? null;
   const nextCal = upcomingCalendar[0] ?? null;
+
+  const dayRhythm = useMemo(
+    () => {
+      void rhythmTick;
+      return computeDayRhythm({
+        todayTimetable,
+        pendingTasks,
+        reviewTasks,
+        artifacts: artifactsQuery.data ?? [],
+        absentToday: wslh.linked ? absentToday : 0,
+        openFollowups: wslh.linked ? (wslhDash?.openFollowups ?? 0) : 0,
+        urgentRisksCount: wslh.linked ? urgentRisks.length : 0,
+        className: wslh.linked ? wslh.activeClassName : undefined,
+      });
+    },
+    [
+      absentToday,
+      artifactsQuery.data,
+      pendingTasks,
+      reviewTasks,
+      rhythmTick,
+      todayTimetable,
+      urgentRisks.length,
+      wslh.activeClassName,
+      wslh.linked,
+      wslhDash?.openFollowups,
+    ],
+  );
+
+  // Keep iOS Home/Lock-Screen WidgetKit snapshot continuously synchronized via App Group
+  useEffect(() => {
+    syncEduPiWidgetSnapshot({
+      updatedAt: new Date().toISOString(),
+      phaseLabel: dayRhythm.phaseBadge,
+      className: wslh.linked && wslh.activeClassName ? wslh.activeClassName : 'EduPi 教学空间',
+      nextClassTitle: dayRhythm.nextClassTitle,
+      nextClassSub: dayRhythm.nextClassSub,
+      topTaskTitle: pendingTasks[0]?.title || '暂无待办任务',
+      pendingTaskCount: pendingTasks.length,
+      absentToday: wslh.linked ? absentToday : 0,
+      attentionCount: wslh.linked ? wslhPendingConfirmCount : edupiAttentionCount,
+    });
+  }, [
+    absentToday,
+    dayRhythm.nextClassSub,
+    dayRhythm.nextClassTitle,
+    dayRhythm.phaseBadge,
+    edupiAttentionCount,
+    pendingTasks,
+    wslh.activeClassName,
+    wslh.linked,
+    wslhPendingConfirmCount,
+  ]);
 
   const openChat = (params?: { sessionId?: string; prompt?: string }) => {
     router.push({ pathname: '/chat', params } as unknown as Href);
@@ -731,13 +795,72 @@ export default function HomeScreen() {
           </View>
         ) : null}
 
-        {query.isLoading ? (
+        {query.isLoading && tasks.length === 0 && students.length === 0 ? (
           <View style={{ gap: spacing.md }}>
             <SkeletonCard lines={2} />
             <SkeletonCard lines={3} />
           </View>
         ) : (
           <>
+            {/* Living Time-Aware Today Rhythm Card (Morning Brief / Recess Countdown / Evening Closeout) */}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${dayRhythm.phaseBadge}：${dayRhythm.headline}`}
+              onPress={() => {
+                triggerLightHaptic();
+                if (dayRhythm.primaryCtaAction === 'open_artifact' && dayRhythm.matchedArtifactId) {
+                  const found = (artifactsQuery.data ?? []).find(
+                    (a) => a.artifact_id === dayRhythm.matchedArtifactId,
+                  );
+                  if (found) {
+                    setRhythmArtifact(found);
+                    return;
+                  }
+                }
+                if (dayRhythm.primaryCtaAction === 'open_tasks') {
+                  router.push('/(tabs)/tasks' as Href);
+                  return;
+                }
+                if (dayRhythm.primaryCtaAction === 'open_schedule') {
+                  router.push('/schedule' as Href);
+                  return;
+                }
+                openChat({ prompt: dayRhythm.primaryCtaPrompt });
+              }}
+              style={({ pressed }) => [
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  borderWidth: StyleSheet.hairlineWidth * 1.5,
+                  borderRadius: radii.md,
+                  paddingHorizontal: 14,
+                  paddingVertical: 13,
+                  gap: 8,
+                  opacity: pressed ? 0.92 : 1,
+                },
+              ]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Pill label={dayRhythm.phaseBadge} tone="accent" dot />
+                  {dayRhythm.countdownBadge ? (
+                    <Pill label={dayRhythm.countdownBadge} tone="neutral" />
+                  ) : null}
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                    {dayRhythm.primaryCtaLabel}
+                  </Text>
+                  <SymbolIcon name="chevron.right" size={11} color={colors.accent} weight="semibold" />
+                </View>
+              </View>
+              <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
+                {dayRhythm.headline}
+              </Text>
+              <Text numberOfLines={1} style={[typography.footnote, { color: colors.textMuted }]}>
+                {dayRhythm.subline}
+              </Text>
+            </Pressable>
+
             {/* Compact 3-Cell RollingNumber Status Strip */}
             <View
               style={[
@@ -1264,8 +1387,6 @@ export default function HomeScreen() {
         )}
       </Screen>
 
-      <FloatingAiBot onPress={() => openChat()} />
-
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
@@ -1426,24 +1547,46 @@ export default function HomeScreen() {
               />
               <View style={{ flexDirection: 'row', gap: spacing.xs }}>
                 <Button
-                  title="分享 / 复制"
+                  title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}
                   icon="square.and.arrow.up"
                   variant="secondary"
+                  loading={exportingPdf}
                   style={{ flex: 1 }}
                   onPress={() => {
+                    if (exportingPdf) return;
                     const textBody =
                       extractArtifactMarkdown(selectedDraftArtifact) || selectedDraftPulse.detail;
-                    void Share.share({
+                    setExportingPdf(true);
+                    void exportArtifactPdfAndShare({
                       title: selectedDraftArtifact?.title || selectedDraftPulse.title,
-                      message: textBody,
-                    });
+                      markdown: textBody,
+                    })
+                      .then(() => triggerSuccessHaptic())
+                      .catch((err) =>
+                        showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
+                      )
+                      .finally(() => setExportingPdf(false));
                   }}
                 />
                 <Button
-                  title="标记已处理"
+                  title="打印"
+                  icon="printer"
+                  variant="secondary"
+                  onPress={() => {
+                    const textBody =
+                      extractArtifactMarkdown(selectedDraftArtifact) || selectedDraftPulse.detail;
+                    void printArtifactDocument({
+                      title: selectedDraftArtifact?.title || selectedDraftPulse.title,
+                      markdown: textBody,
+                    }).catch((err) =>
+                      showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
+                    );
+                  }}
+                />
+                <Button
+                  title="已处理"
                   icon="checkmark"
                   variant="secondary"
-                  style={{ flex: 1 }}
                   onPress={() => {
                     const target = selectedDraftPulse;
                     setSelectedDraftPulse(null);
@@ -1461,6 +1604,65 @@ export default function HomeScreen() {
                 />
               </View>
             </View>
+          </View>
+        ) : null}
+      </Sheet>
+
+      {/* Matched Next-Class Prep Artifact Preview Sheet (with PDF / WeChat Share / AirPrint) */}
+      <Sheet
+        visible={Boolean(rhythmArtifact)}
+        title={rhythmArtifact?.title || '备课产物'}
+        onClose={() => setRhythmArtifact(null)}
+        trailingLabel="纯文本"
+        onTrailingPress={() => {
+          if (rhythmArtifact) {
+            void Share.share({
+              title: rhythmArtifact.title,
+              message: `${rhythmArtifact.title}\n\n${extractArtifactMarkdown(rhythmArtifact)}`,
+            });
+          }
+        }}>
+        {rhythmArtifact ? (
+          <View style={{ gap: spacing.md }}>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}
+                  icon="square.and.arrow.up"
+                  loading={exportingPdf}
+                  onPress={() => {
+                    if (exportingPdf) return;
+                    setExportingPdf(true);
+                    void exportArtifactPdfAndShare({
+                      title: rhythmArtifact.title,
+                      markdown: extractArtifactMarkdown(rhythmArtifact),
+                    })
+                      .then(() => triggerSuccessHaptic())
+                      .catch((err) =>
+                        showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
+                      )
+                      .finally(() => setExportingPdf(false));
+                  }}
+                  fullWidth
+                />
+              </View>
+              <Button
+                title="打印"
+                icon="printer"
+                variant="secondary"
+                onPress={() => {
+                  void printArtifactDocument({
+                    title: rhythmArtifact.title,
+                    markdown: extractArtifactMarkdown(rhythmArtifact),
+                  }).catch((err) =>
+                    showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
+                  );
+                }}
+              />
+            </View>
+            <Card>
+              <MarkdownText content={extractArtifactMarkdown(rhythmArtifact) || '暂无正文内容'} />
+            </Card>
           </View>
         ) : null}
       </Sheet>

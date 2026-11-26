@@ -11,6 +11,7 @@ import {
 import { useTheme } from '@/theme';
 
 import { triggerLightHaptic } from './haptics';
+import { SwipeableRow } from './SwipeableRow';
 import { SymbolIcon } from './SymbolIcon';
 
 interface SectionHeaderProps {
@@ -147,7 +148,12 @@ interface RowProps {
   onPress?: () => void;
   swipeActionLabel?: string;
   swipeActionIcon?: SFSymbol;
+  swipeActionTone?: 'success' | 'warning' | 'accent' | 'danger';
   onSwipeAction?: () => void;
+  rightSwipeActionLabel?: string;
+  rightSwipeActionIcon?: SFSymbol;
+  rightSwipeActionTone?: 'success' | 'warning' | 'accent' | 'danger';
+  onRightSwipeAction?: () => void;
   accessibilityLabel?: string;
   subtitleLines?: number;
 }
@@ -164,6 +170,14 @@ export function Row({
   destructive = false,
   disabled = false,
   onPress,
+  swipeActionLabel,
+  swipeActionIcon,
+  swipeActionTone = 'success',
+  onSwipeAction,
+  rightSwipeActionLabel,
+  rightSwipeActionIcon,
+  rightSwipeActionTone = 'warning',
+  onRightSwipeAction,
   accessibilityLabel,
   subtitleLines = 2,
 }: RowProps) {
@@ -233,11 +247,9 @@ export function Row({
     </View>
   );
 
-  if (!onPress) {
-    return inner;
-  }
-
-  return (
+  const content = !onPress ? (
+    inner
+  ) : (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel || title}
@@ -256,6 +268,37 @@ export function Row({
       ]}>
       {inner}
     </Pressable>
+  );
+
+  if (!onSwipeAction && !onRightSwipeAction) {
+    return content;
+  }
+
+  return (
+    <SwipeableRow
+      disabled={disabled}
+      leftSwipeAction={
+        onSwipeAction
+          ? {
+              label: swipeActionLabel || '完成',
+              icon: swipeActionIcon || 'checkmark',
+              tone: swipeActionTone,
+              onTrigger: onSwipeAction,
+            }
+          : undefined
+      }
+      rightSwipeAction={
+        onRightSwipeAction
+          ? {
+              label: rightSwipeActionLabel || '顺延',
+              icon: rightSwipeActionIcon || 'clock.arrow.circlepath',
+              tone: rightSwipeActionTone,
+              onTrigger: onRightSwipeAction,
+            }
+          : undefined
+      }>
+      {content}
+    </SwipeableRow>
   );
 }
 

@@ -9,6 +9,14 @@ import { triggerLightHaptic, triggerMediumHaptic } from './haptics';
 interface FloatingAiBotProps {
   /** Called when the user taps the floating bot to open AI Chat. */
   onPress: () => void;
+  /** Called when the user holds the floating bot (~300ms) to activate recess walkie-talkie. */
+  onLongPressStart?: () => void;
+  /** Called continuously while holding so slide-up-to-cancel can provide live visual feedback. */
+  onLongPressMove?: (deltaY: number) => void;
+  /** Called when the user releases a walkie-talkie hold; `cancelled` is true if swiped up. */
+  onLongPressEnd?: (cancelled: boolean) => void;
+  /** Visual highlight when walkie-talkie is actively recording. */
+  isListening?: boolean;
   /** Bottom clearance above the custom tab bar. */
   bottomOffset?: number;
   /** Top clearance below the nav bar. */
@@ -17,16 +25,21 @@ interface FloatingAiBotProps {
 
 const BOT_SIZE = 54;
 const EDGE_MARGIN = 18;
+const LONG_PRESS_MS = 300;
+const CANCEL_SWIPE_UP_PX = -64;
 
 /**
  * Minimalist draggable AI assistant capsule (zero UI-thread worklets for 100% Fabric stability).
- * - Gently breathes & blinks autonomously
- * - Eyes subtly track drag direction in real time
- * - Magnetically snaps to left or right edge on release with spring physics
- * - Tap squishes with happy eyes and launches AI Chat
+ * - Tap: opens AI Chat
+ * - Long-press (~300ms): instant recess walkie-talkie (hold to speak, slide up to cancel, release to execute)
+ * - Drag: magnetically snaps to left or right edge on release with spring physics
  */
 export function FloatingAiBot({
   onPress,
+  onLongPressStart,
+  onLongPressMove,
+  onLongPressEnd,
+  isListening = false,
   bottomOffset = 104,
   topOffset = 110,
 }: FloatingAiBotProps) {
@@ -51,6 +64,20 @@ export function FloatingAiBot({
   const curPos = useRef({ x: maxX, y: maxY });
   const dragOrigin = useRef({ x: maxX, y: maxY, touchX: 0, touchY: 0, lastX: 0, lastY: 0 });
   const isDragging = useRef(false);
+  const isLongPressing = useRef(false);
+  const lastDeltaY = useRef(0);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearLongPressTimer();
+  }, []);
 
   // Subtle idle breathing & status dot pulse
   useEffect(() => {
@@ -96,10 +123,10 @@ export function FloatingAiBot({
     };
   }, [blinkScale]);
 
-  const shellBg = isDark ? '#D8CBB3' : '#111111';
+  const shellBg = isListening ? colors.success : isDark ? '#D8CBB3' : '#111111';
   const visorBg = isDark ? '#181816' : '#090908';
   const eyeColor = '#F3EEE3';
-  const accentColor = colors.accent;
+  const accentColor = isListening ? '#34D399' : colors.accent;
 
   return (
     <RNAnimated.View
@@ -107,6 +134,10 @@ export function FloatingAiBot({
       onMoveShouldSetResponder={() => true}
       onResponderGrant={(evt) => {
         isDragging.current = false;
+        isLongPressing.current = false;
+        lastDeltaY.current = 0;
+        clearLongPressTimer();
+
         const { pageX, pageY } = evt.nativeEvent;
         dragOrigin.current = {
           x: curPos.current.x,
@@ -122,6 +153,22 @@ export function FloatingAiBot({
           bounciness: 6,
           speed: 24,
         }).start();
+
+        if (onLongPressStart) {
+          longPressTimerRef.current = setTimeout(() => {
+            if (!isDragging.current) {
+              isLongPressing.current = true;
+              triggerMediumHaptic();
+              RNAnimated.spring(pressScale, {
+                toValue: 1.14,
+                useNativeDriver: true,
+                bounciness: 8,
+                speed: 20,
+              }).start();
+              onLongPressStart();
+            }
+          }, LONG_PRESS_MS);
+        }
       }}
       onResponderMove={(evt) => {
         const { pageX, pageY } = evt.nativeEvent;
@@ -132,7 +179,14 @@ export function FloatingAiBot({
         dragOrigin.current.lastX = pageX;
         dragOrigin.current.lastY = pageY;
 
-        if (!isDragging.current && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+        if (isLongPressing.current) {
+          lastDeltaY.current = dy;
+          onLongPressMove?.(dy);
+          return;
+        }
+
+        if (!isDragging.current && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+          clearLongPressTimer();
           isDragging.current = true;
           RNAnimated.spring(pressScale, {
             toValue: 1.06,
@@ -152,6 +206,7 @@ export function FloatingAiBot({
         }
       }}
       onResponderRelease={() => {
+        clearLongPressTimer();
         RNAnimated.spring(pressScale, {
           toValue: 1,
           useNativeDriver: true,
@@ -160,6 +215,13 @@ export function FloatingAiBot({
         }).start();
         RNAnimated.spring(eyeX, { toValue: 0, useNativeDriver: true }).start();
         RNAnimated.spring(eyeY, { toValue: 0, useNativeDriver: true }).start();
+
+        if (isLongPressing.current) {
+          isLongPressing.current = false;
+          const cancelled = lastDeltaY.current < CANCEL_SWIPE_UP_PX;
+          onLongPressEnd?.(cancelled);
+          return;
+        }
 
         if (!isDragging.current) {
           triggerMediumHaptic();
@@ -191,13 +253,18 @@ export function FloatingAiBot({
         triggerLightHaptic();
       }}
       onResponderTerminate={() => {
+        clearLongPressTimer();
+        if (isLongPressing.current) {
+          isLongPressing.current = false;
+          onLongPressEnd?.(true);
+        }
         RNAnimated.spring(pressScale, { toValue: 1, useNativeDriver: true }).start();
         RNAnimated.spring(eyeX, { toValue: 0, useNativeDriver: true }).start();
         RNAnimated.spring(eyeY, { toValue: 0, useNativeDriver: true }).start();
       }}
       accessible
       accessibilityRole="button"
-      accessibilityLabel="打开小派 AI 对话（可拖动）"
+      accessibilityLabel="轻点打开小派对话，长按开启课间语音对讲机"
       style={[
         styles.host,
         {

@@ -229,6 +229,9 @@ export default function ChatModalScreen() {
     taskTitle?: string;
     prompt?: string;
     call?: string;
+    sharedUri?: string;
+    sharedName?: string;
+    sharedMime?: string;
   }>();
 
   const linkedTaskId =
@@ -2081,6 +2084,11 @@ export default function ChatModalScreen() {
         visible={callMode === 'realtime'}
         workspaceId={workspaceId}
         sessionId={activeSessionId}
+        screenContext={
+          linkedTaskTitle
+            ? `对话页 · 当前关联任务：${linkedTaskTitle}`
+            : 'AI 协作对话页'
+        }
         onMessagesUpdated={() => {
           if (workspaceId && activeSessionId) {
             void fetchChatMessages(workspaceId, { sessionId: activeSessionId }).then((loaded) => {

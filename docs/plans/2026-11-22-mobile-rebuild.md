@@ -626,4 +626,47 @@
   - **模拟器与 TestFlight `1.0.0 (21)` 上传**：Release Simulator `1.0.0 (21)` 编译启动零崩溃（[cp-b21-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b21-sim.png)）；签名真机 Archive 校验 `1.0.0 / 21`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav (76K)`、`aps-environment` 后成功上传 TestFlight（`** EXPORT SUCCEEDED **`，`2026-11-26 14:06:06 +08:00`）。
   - **临时产物清理**：核对 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b21`、`/tmp/edupi-tf-archive-b21` 与 `mobile/ios/`。
 - **未验证条件**：
-  - 待用户在物理 iPhone 上更新 TestFlight `EduPi 1.0.0 (21)` 实测：直接用实时语音说「帮我建个任务 / 设个提醒 / 查某个学生 / 写份教案」，并在「云端 AI 模型配置」中验证多供应商反复切换保留各自 API Key 与顶部真实模型显示。
+  - 待用户在物理 iPhone 上更新 TestFlight `EduPi 1.0.0 (21)` 实测：已由 `M29`（`1.0.0 (22)`）全面升级硬件全双工 AEC、全局长按对讲机、5 秒撤销、万事留痕直写、0ms 离线缓存、活态首页节奏、PDF/打印转发与 iOS 小组件/微信分享扩展。
+
+### M29：`1.0.0 (22)` EduPi 2.0 每日高频习惯闭环（硬件 AEC 真全双工 + 全局对讲机 5 秒撤销 + 0ms 缓存/活态首页/滑动手势 + PDF/打印/小组件/分享扩展 + M5/M16 云端收口）
+- **状态**：已实现并通过云端真库 E2E / 模拟器验证，已上传 TestFlight `EduPi 1.0.0 (22)`（待物理真机实测验收）
+- **代码版本**：分支 `codex/mobile-rebuild-20261122`（基于 `5509b8c9`，详见本次提交）
+- **运行环境**：WorkClaw `edupi.intelliclass.online`（`edupi-voice-relay.service` + `edupi-supabase.service` + `edupi-headless-pi.service`）+ 腾讯云 CloudBase `intellhelper.intelliclass.online`（`apiCore` / `desktopWeb`）+ Xcode 27.2 Release iOS Simulator (`iPhone 17 Pro`) + App Store Connect TestFlight
+- **核心改动**：
+  1. **原生 iOS 硬件回声消除全双工音频引擎 + App Group 桥接（`mobile/modules/edupi-duplex-audio/`）**：
+     - 自建本地 Expo Swift 原生模块 `EduPiDuplexAudioModule`（`AVAudioEngine` + `AVAudioSession(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])` + `inputNode.setVoiceProcessingEnabled(true)` 硬件 AEC + `AVAudioPlayerNode` 零落盘 `<5ms` 流式播放与瞬时打断 `flushPlayback()` + `playConnectChime()` 160ms 轻提示音）；
+     - 同步暴露 `writeWidgetSnapshot`（写入 `group.com.abcwyc.edupi/widget-snapshot.json` 并调用 `WidgetCenter.shared.reloadAllTimelines()`）与 `consumeSharedInbox`（接收 iOS Share Extension 分享内容）；
+     - `RealtimeCallModal` 接入硬件 AEC 全双工（播音时麦克风保持开启，说话触发 `vad_start` 5ms 内瞬时清空播放实现真正免点击插话；默认轻提示音秒开麦，设置抽屉保留「接通问候：语音/轻音秒开」切换与硬件 AEC 状态显示；`toolBadge` 内置互动「撤销」按钮）。
+  2. **全局长按对讲机 + 5 秒撤销 + 万事留痕语音直连 + Qwen 整句防卡顿（`scripts/edupi-voice-relay.py`, `mobile/src/ui/FloatingAiBot.tsx`, `mobile/src/components/GlobalWalkieTalkieHost.tsx`, `mobile/src/utils/voiceCommandApi.ts`, `mobile/src/app/(tabs)/_layout.tsx`）**：
+     - `FloatingAiBot` 提升至 5-Tab 根布局，保留轻点进对话与边缘磁吸拖动，新增长按 300ms 唤起浮层对讲机（上滑取消、松手 1–2 秒直出结果卡片 + 5 秒「撤销」按钮，零整屏跳转）；
+     - `edupi-voice-relay.py` 新增 `POST /voice-realtime/command`（`gpt-4o-mini-transcribe` + `gpt-4.1-mini` 单轮路由 + 本地 4ms 写库）、`POST /voice-realtime/undo`（带 JWT + 工作区归属校验的真实数据库/万事留痕回滚）、6 项万事留痕直连工具（只读班情/行为汇总 + 可撤销直写行为分 `behavior.create/void`、成长表扬 `praise.create/void`、随手留痕 `moments.add/moment.delete`、待跟进 `followup.create/update`，严格禁止自动外发家长群/微信通知），以及修复 `dispatch_heavy_task` `action: "send_message"`；
+     - Qwen 实时模式改为整句缓冲后连续 16kHz WAV 分片下发，彻底消除 `0.4s 播音 → 3s 卡顿` 断音，并在设置中标注为「阿里云通义实时 · 整句备选」。
+  3. **0ms 本地持久化缓存 + 活态首页节奏 + 原生双向滑动手势（`mobile/src/utils/{queryCachePersist.ts,dayRhythm.ts}`, `mobile/src/ui/SwipeableRow.tsx`, `mobile/src/ui/GroupedList.tsx`, `mobile/src/app/{_layout.tsx,(tabs)/index.tsx,(tabs)/tasks.tsx}`, `mobile/src/components/ReminderInboxSheet.tsx`）**：
+     - `RootLayout` 启动时同步水合 `edupi-query-cache-v1.json`（24h 保留 + 后台防抖落盘），消除冷启动灰框与 `0 名学生` 闪烁；
+     - 首页顶部新增按北京时间动态切换的「今日节奏」卡片（早间晨报 / 课间推进 + 下一节倒计时 + 关联教案直达 / 放学收口一键梳理），并同步写入 WidgetKit 快照；
+     - 纯 RN Core `Animated` 实现双向 `SwipeableRow`（零 `react-native-reanimated`），任务行左滑推进完成 / 右滑顺延 1 天，提醒行左滑已处理 / 右滑 1 小时后再提醒。
+  4. **教学产物 PDF 导出/微信转发/AirPrint + iOS WidgetKit 小组件 + 微信/系统 Share Extension（`mobile/src/utils/artifactExport.ts`, `mobile/plugins/withEduPiExtensions.js`, `mobile/plugins/ios-extensions/{EduPiWidget,EduPiShare}`）**：
+     - 所有产物预览弹窗（任务详情、工作区产物库、首页草稿与备课产物）均支持一键「导出 PDF / 发微信」（Print-grade 中文 A4 HTML → `expo-print` → `expo-sharing`）与「打印」（原生 AirPrint）；
+     - 新增 Expo Config Plugin 自动生成并签名 `EduPiWidget`（`com.abcwyc.edupi.widget`，支持桌面小号/中号与锁屏矩形组件，一键深链 `edupi://chat?call=realtime`）与 `EduPiShare`（`com.abcwyc.edupi.share`，支持从微信/文件/Safari 分享文字、链接、图片、PDF/ICS 直达 EduPi 聊天或日程导入）。
+  5. **M16 万事留痕 APNs 与 M5 电脑端中继联调核验**：
+     - 核验腾讯云 CloudBase 生产环境：`Headteacher-helper` 提交 `a20779fe` 已部署生效，`apiCore`（`Active`，`2026-11-26 16:11:28`）已具备 `APNS_AUTH_KEY_B64 / APNS_KEY_ID / APNS_TEAM_ID / MOBILE_PUSH_ENABLED` 与 5 分钟定时触发器 `mobile-push-maintenance`，且按 `X-Wslh-Client: edupi-ios` 自动写入 `bundleId: com.abcwyc.edupi` 并以 `edupi-chime.wav` 推送；`desktopWeb`（`Active`，`2026-11-26 16:11:52`）`/api/mobile/push/register` 在线可用；
+     - 在隔离 QA 工作区完成 M5 电脑端-手机端对话中继完整协议 E2E（`runtime_heartbeat → send_message(desktop) → runtime_claim → runtime_stream(streaming→completed) → GET messages` 校验 `runner_kind='desktop'`）。
+- **实测与发布证据（2026-11-26）**：
+  - **WorkClaw 语音中继线上状态**：`edupi-voice-relay.service` `active`，`GET /voice-realtime` 返回全部 5 项新特性 `["aec_skip_greeting","qwen_sentence_buffer","wslh_voice_tools","walkie_talkie","undo_5s"]`。
+  - **Live E2E 专项测试（`LIVE_WORKCLAW=1 node scripts/b22-edupi2-e2e-test.mjs`，隔离临时账号，测后自动清理）**：**10 / 10 全部通过**：
+    - 对讲机 `POST /voice-realtime/command` 建任务 **`910ms`**（LLM `840ms` + 本地 Postgres **`4ms`**）→ `POST /voice-realtime/undo` 真实软删除回滚核验通过；
+    - 对讲机设提醒 → `/undo` 真实 Postgres 硬删除核验通过；
+    - Realtime WS `skip_greeting=true` 轻提示音秒开路径 & Qwen `qwen_buffered=true` 整句防卡顿标志核验通过；
+    - M5 Desktop-Mobile Chat Relay 全链路协议 E2E 通过。
+  - **静态门禁与全量回归（67 / 67 通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线扫描 0 命中；`b22` **10/10** + `b16` **8/8** + `l4-core` **11/11** + `wslh-contract` **19/19** + `b18` **5/5** + `b19` **7/7** + `b20` **4/4** + `b21` **3/3**。
+  - **Release 模拟器与 TestFlight `1.0.0 (22)` 上传**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (22)`）首次构建 `** BUILD SUCCEEDED **`，`EduPiDuplexAudio`、`EduPiWidget.appex`、`EduPiShare.appex` 全部编译嵌入并零崩溃启动（[cp-b22-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b22-sim.png)）；
+    - 签名真机 Archive 校验 `1.0.0 / 22`、`edupi-chime.wav`、`PlugIns/{EduPiWidget.appex,EduPiShare.appex}`（版本均匹配 `22`）、`group.com.abcwyc.edupi` Entitlements 后上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-26 17:36:49 +08:00`）。
+  - **临时产物清理与密钥检查**：核对 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b22`、`/tmp/edupi-tf-archive-b22`（`2.7G`）、`mobile/ios/`（`701M`），释放磁盘至 `623 GiB` 可用；密钥扫描 0 泄露。
+- **未验证条件**：
+  - 待用户在物理 iPhone 上更新 TestFlight `EduPi 1.0.0 (22)` 实测：
+    1. 首页顶栏蓝电话图标：接通轻提示音秒开麦，在 AI 说话中途直接开口插话测试硬件 AEC 全双工；
+    2. 任意 Tab 长按右下角小派图标说话 → 松手 1–2 秒完成建任务/记行为分/表扬 → 点击浮层「撤销」验证 5 秒回滚；
+    3. 切换任务/提醒左右滑动手势、体验二次冷启动 0ms 缓存加载与首页「今日节奏」卡片；
+    4. 打开任意教学产物测试「导出 PDF / 发微信」与 AirPrint 打印；
+    5. 在 iOS 桌面/锁屏添加「EduPi 小组件」，以及在微信内转发图文/文件选择「发给 EduPi」。

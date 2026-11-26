@@ -47,6 +47,9 @@ ENV_FILE = os.environ.get("EDUPI_ENV_FILE", "/srv/edupi-supabase/supabase/.env")
 
 WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 GREETING_TEXT = "老师好，小派在呢，您请说！"
+WSLH_BASE_URL = os.environ.get("WSLH_BASE_URL", "https://intellhelper.intelliclass.online").rstrip("/")
+UNDO_TTL_SECONDS = 180.0
+UNDO_STORE: dict[str, dict] = {}  # undo_token -> { user_id, workspace_id, kind, label, payload, wslh_token, expires_at }
 
 QWEN_VOICES = {
     "longanqian": "longanqian",
@@ -542,7 +545,14 @@ def _http_json(url: str, headers: dict, body: dict | None = None, method: str | 
         return json.loads(raw) if raw else None
 
 
-def verify_user_and_load_briefing_sync(cfg: dict, token: str, workspace_id: str) -> tuple[str, str]:
+def verify_user_and_load_briefing_sync(
+    cfg: dict,
+    token: str,
+    workspace_id: str,
+    screen_context: str = "",
+    wslh_linked: bool = False,
+    wslh_class_name: str = "",
+) -> tuple[str, str]:
     anon = cfg.get("SUPABASE_ANON_KEY", "")
     svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
     if not token or not workspace_id or not svc:
@@ -628,19 +638,29 @@ def verify_user_and_load_briefing_sync(cfg: dict, token: str, workspace_id: str)
         pass
 
     wd_zh = ["一", "二", "三", "四", "五", "六", "日"][weekday - 1]
+    ctx_line = f"【当前页面上下文】{screen_context.strip()[:160]}。" if screen_context and screen_context.strip() else ""
+    wslh_line = (
+        f"【万事留痕班务】已直连（当前班级：{wslh_class_name or '默认班级'}），可直接语音查班情/积分，以及直接写入行为加减分、表扬、随手留痕、待跟进（每次写入手机端自动弹出 5 秒撤销按钮）。"
+        if wslh_linked
+        else "【万事留痕班务】当前未绑定会话。"
+    )
     instructions = "\n".join(
-        [
+        line
+        for line in [
             f"你是 EduPi 教师随身语音搭档「小派」。现在是北京时间 {iso_date} 星期{wd_zh} {hhmm}。",
             f"【当前工作区】登记学生 {student_count} 名。",
             f"【今日课表】{'、'.join(today_slots) if today_slots else '今日暂无登记课节'}。",
             f"【近期校历】{'；'.join(upcoming_cals) if upcoming_cals else '暂无'}。",
             f"【进行中任务】{'；'.join(open_tasks) if open_tasks else '暂无'}。",
-            "实时电话沟通规则：",
-            "1. 始终用自然、温暖、极简的中文普通话口语回答（15-45 字，1-2 句话），不念 Markdown 符号或长列表。",
-            "2. 你已直接接入工作区实时工具！老师口述建任务、改/完成任务、设提醒、查学生/记观察、查/加日程、记教学记忆时，立即直接调用对应工具执行（不要推给深度模式），执行完毕用一句自然口语汇报结果。",
-            "3. 若老师要求写完整教案、随堂小测、长周报等需要深度起草的重任务，立即调用 dispatch_heavy_task 派给后台小派异步处理，并马上口头回复「已派后台起草，做好会推送通知提醒您」，不要让老师干等！",
-            "4. 若涉及发送外部微信/飞书/钉钉群通知或万事留痕考勤成绩写入，提醒老师在右上角设置进入「深度工具语音模式」确认执行。",
+            wslh_line,
+            ctx_line,
+            "实时语音沟通规则：",
+            "1. 始终用自然、温暖、极简的中文普通话口语回答（15-40 字，1-2 句话），不念 Markdown 符号或长列表。",
+            "2. 老师口述建任务、改/完成任务、设提醒、查学生/记观察、查/加日程、记教学记忆，以及（已连班务时）查班情/行为积分、给学生加减行为分、发成长表扬、记随手留痕、建待跟进时，立即直接调用对应工具执行，执行完用一句自然口语汇报。",
+            "3. 若老师要求写完整教案、随堂小测、长周报等需要深度起草的重任务，立即调用 dispatch_heavy_task 派给后台小派异步处理，并口头回复「已派后台起草，做好会推送通知」。",
+            "4. 绝对禁止自动对外发送家长微信/群通知/飞书/钉钉消息：如老师要求发群通知或联系家长，告知「对外通知涉及家长群发，已转入对话确认卡片请您核对后发送」或调用 dispatch_heavy_task 起草确认卡。",
         ]
+        if line
     )
     return user_id, instructions
 
@@ -757,7 +777,7 @@ REALTIME_OPENAI_TOOLS = [
     {
         "type": "function",
         "name": "dispatch_heavy_task",
-        "description": "当老师要求深度起草长文（如整节教案、随堂小测含答案、全班多维度学情周报、分层讲义）时，立即派发给云端后台小派异步执行并完成后推送提醒，切勿让老师在通话里干等。",
+        "description": "当老师要求深度起草长文（如整节教案、随堂小测含答案、全班多维度学情周报、分层讲义）或起草对外家长群通知确认卡时，立即派发给云端后台小派异步执行并完成后推送提醒，切勿让老师在通话里干等。",
         "parameters": {
             "type": "object",
             "properties": {
@@ -768,6 +788,308 @@ REALTIME_OPENAI_TOOLS = [
     },
 ]
 
+WSLH_VOICE_TOOLS = [
+    {
+        "type": "function",
+        "name": "wslh_class_brief",
+        "description": "读取万事留痕今日班情概况：今日缺勤人数、待跟进、活跃风险、未收齐作业与今日值日小组。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "wslh_behavior_summary",
+        "description": "读取万事留痕班级行为积分排行与近期加减分概况。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "wslh_record_behavior",
+        "description": "直接在万事留痕为指定学生记录一条行为积分（加分或扣分，写入后手机端自动弹出 5 秒撤销按钮）。严格校验姓名防止串档。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "student_name": {"type": "string", "description": "学生全名"},
+                "points": {"type": "number", "description": "分值，加分为正数如 2，扣分为负数如 -1"},
+                "label": {"type": "string", "description": "行为项目名称，如 积极发言 / 帮助同学 / 作业未交 / 课堂违纪"},
+                "fact": {"type": "string", "description": "具体事实简述"},
+            },
+            "required": ["student_name", "points", "label"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "wslh_create_praise",
+        "description": "直接在万事留痕为指定学生记录一条成长表扬（写入后手机端自动弹出 5 秒撤销按钮）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "student_name": {"type": "string", "description": "学生全名"},
+                "fact": {"type": "string", "description": "具体表扬事迹"},
+                "category": {
+                    "type": "string",
+                    "enum": ["study", "discipline", "help", "labor", "specialty", "progress"],
+                    "description": "表扬类别：study 学习 / discipline 纪律 / help 互助 / labor 劳动 / specialty 特长 / progress 进步",
+                },
+            },
+            "required": ["student_name", "fact"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "wslh_create_quick_note",
+        "description": "直接在万事留痕记录一条随手留痕/班级动态（可选关联具体学生，写入后手机端自动弹出 5 秒撤销按钮）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string", "description": "留痕记录正文"},
+                "student_name": {"type": "string", "description": "可选关联学生姓名"},
+                "tag": {"type": "string", "description": "可选标签，如 课堂 / 谈话 / 卫生 / 表扬"},
+            },
+            "required": ["content"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "wslh_create_followup",
+        "description": "直接在万事留痕为指定学生新建一条班主任待跟进事项（内部待办，不对外发消息，写入后手机端自动弹出 5 秒撤销按钮）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "student_name": {"type": "string", "description": "学生全名"},
+                "reason": {"type": "string", "description": "需要跟进的事由与计划"},
+                "priority": {"type": "string", "enum": ["low", "medium", "high"]},
+            },
+            "required": ["student_name", "reason"],
+        },
+    },
+]
+
+TOOL_ZH_LABELS = {
+    "list_tasks": "查询任务列表",
+    "create_task": "新建任务",
+    "update_task": "更新任务状态",
+    "schedule_reminder": "安排提醒",
+    "lookup_student": "查询学生档案",
+    "record_student_observation": "记录学情观察",
+    "list_or_add_schedule": "读写日程课表",
+    "save_teaching_memory": "写入教学记忆",
+    "dispatch_heavy_task": "后台派单起草",
+    "wslh_class_brief": "读取今日班情",
+    "wslh_behavior_summary": "查询行为积分",
+    "wslh_record_behavior": "记录行为积分",
+    "wslh_create_praise": "记录成长表扬",
+    "wslh_create_quick_note": "记录随手留痕",
+    "wslh_create_followup": "新建待跟进",
+}
+
+
+def register_undo(
+    user_id: str,
+    workspace_id: str,
+    kind: str,
+    label: str,
+    payload: dict,
+    wslh_token: str = "",
+) -> str:
+    now = time.time()
+    # Prune expired entries opportunistically
+    expired = [k for k, v in UNDO_STORE.items() if v.get("expires_at", 0) < now]
+    for k in expired:
+        UNDO_STORE.pop(k, None)
+    token = f"undo_{uuid.uuid4().hex[:16]}"
+    UNDO_STORE[token] = {
+        "user_id": user_id,
+        "workspace_id": workspace_id,
+        "kind": kind,
+        "label": label,
+        "payload": payload,
+        "wslh_token": wslh_token,
+        "expires_at": now + UNDO_TTL_SECONDS,
+    }
+    return token
+
+
+def wslh_call_core_sync(wslh_token: str, action: str, params: dict | None = None, timeout: float = 8.0):
+    if not wslh_token:
+        raise PermissionError("当前未绑定万事留痕会话")
+    res = _http_json(
+        f"{WSLH_BASE_URL}/api/cloud-function",
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {wslh_token}",
+            "X-Wslh-Client": "edupi-ios",
+        },
+        body={"name": "apiCore", "data": {**(params or {}), "action": action}},
+        method="POST",
+        timeout=timeout,
+    )
+    if not isinstance(res, dict) or res.get("ok") is False:
+        raise RuntimeError((res or {}).get("message") or f"万事留痕接口 {action} 返回失败")
+    return res.get("data")
+
+
+def resolve_wslh_student_sync(wslh_token: str, student_name: str, class_id: str = "") -> tuple[dict | None, str | None]:
+    clean = (student_name or "").strip()
+    if not clean:
+        return None, "缺少学生姓名"
+    students = wslh_call_core_sync(
+        wslh_token,
+        "students.list",
+        {"classId": class_id} if class_id else {},
+        timeout=7.0,
+    ) or []
+    if not isinstance(students, list):
+        return None, "无法读取班级学生名单"
+    exact = [s for s in students if isinstance(s, dict) and str(s.get("name") or "").strip() == clean]
+    if len(exact) == 1:
+        return exact[0], None
+    if len(exact) > 1:
+        return None, f"班里有 {len(exact)} 位同名学生「{clean}」，请说明学号或具体区分"
+    fuzzy = [s for s in students if isinstance(s, dict) and clean in str(s.get("name") or "")]
+    if len(fuzzy) == 1:
+        return fuzzy[0], None
+    if len(fuzzy) > 1:
+        names = "、".join(str(s.get("name") or "") for s in fuzzy[:4])
+        return None, f"匹配到多位学生（{names}），请告知全名"
+    return None, f"万事留痕当前班级未找到「{clean}」，请核对姓名或切换班级"
+
+
+def execute_undo_sync(cfg: dict, token: str, workspace_id: str, undo_token: str) -> dict:
+    user_id, _ = verify_user_and_load_briefing_sync(cfg, token, workspace_id)
+    entry = UNDO_STORE.get(undo_token)
+    if not entry:
+        return {"ok": False, "error": "该操作已超过撤销时限或已撤销"}
+    if entry.get("user_id") != user_id or entry.get("workspace_id") != workspace_id:
+        return {"ok": False, "error": "无权撤销该记录"}
+    if entry.get("expires_at", 0) < time.time():
+        UNDO_STORE.pop(undo_token, None)
+        return {"ok": False, "error": "已超过可撤销时间"}
+
+    svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    admin_hdr = {
+        "apikey": svc,
+        "Authorization": f"Bearer {svc}",
+        "Accept-Profile": "edupi",
+        "Content-Profile": "edupi",
+        "Content-Type": "application/json",
+        "Prefer": "return=minimal",
+    }
+    q_ws = urllib.parse.quote(workspace_id)
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    kind = entry.get("kind")
+    p = entry.get("payload") or {}
+    wslh_tok = entry.get("wslh_token") or ""
+
+    if kind == "edupi_create_task":
+        tid = urllib.parse.quote(str(p.get("task_id") or ""))
+        _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/tasks?workspace_id=eq.{q_ws}&task_id=eq.{tid}",
+            headers=admin_hdr,
+            body={"deleted_at": now_iso, "updated_at": now_iso},
+            method="PATCH",
+            timeout=5.0,
+        )
+    elif kind == "edupi_update_task":
+        _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/rpc/update_task_fields",
+            headers=admin_hdr,
+            body={
+                "target_workspace": workspace_id,
+                "actor_id": user_id,
+                "p_task_id": p.get("task_id"),
+                "p_expected_revision": None,
+                "p_title": None,
+                "p_due_date": p.get("prev_due_date"),
+                "p_note": p.get("prev_note"),
+                "p_stage": p.get("prev_stage"),
+            },
+            method="POST",
+            timeout=5.0,
+        )
+    elif kind == "edupi_schedule_reminder":
+        rid = urllib.parse.quote(str(p.get("reminder_id") or ""))
+        _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/reminder_notifications?workspace_id=eq.{q_ws}&reminder_id=eq.{rid}",
+            headers=admin_hdr,
+            method="DELETE",
+            timeout=5.0,
+        )
+    elif kind == "edupi_student_event":
+        eid = urllib.parse.quote(str(p.get("event_id") or ""))
+        _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/student_events?workspace_id=eq.{q_ws}&event_id=eq.{eid}",
+            headers=admin_hdr,
+            body={"deleted_at": now_iso, "updated_at": now_iso},
+            method="PATCH",
+            timeout=5.0,
+        )
+    elif kind == "edupi_calendar_input":
+        iid = urllib.parse.quote(str(p.get("input_id") or ""))
+        _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/education_inputs?workspace_id=eq.{q_ws}&input_id=eq.{iid}",
+            headers=admin_hdr,
+            body={"deleted_at": now_iso, "updated_at": now_iso},
+            method="PATCH",
+            timeout=5.0,
+        )
+    elif kind == "edupi_memory":
+        mid = urllib.parse.quote(str(p.get("memory_id") or ""))
+        _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/memories?workspace_id=eq.{q_ws}&memory_id=eq.{mid}",
+            headers=admin_hdr,
+            body={"state": "archived", "deleted_at": now_iso, "updated_at": now_iso},
+            method="PATCH",
+            timeout=5.0,
+        )
+    elif kind == "wslh_behavior":
+        wslh_call_core_sync(
+            wslh_tok,
+            "behavior.void",
+            {
+                **({"classId": p["class_id"]} if p.get("class_id") else {}),
+                "recordId": p.get("record_id"),
+                "reason": "语音操作撤销",
+            },
+        )
+    elif kind == "wslh_praise":
+        wslh_call_core_sync(
+            wslh_tok,
+            "praise.void",
+            {
+                **({"classId": p["class_id"]} if p.get("class_id") else {}),
+                "recordId": p.get("record_id"),
+                "reason": "语音操作撤销",
+            },
+        )
+    elif kind == "wslh_moment":
+        wslh_call_core_sync(
+            wslh_tok,
+            "moment.delete",
+            {
+                **({"classId": p["class_id"]} if p.get("class_id") else {}),
+                "momentId": p.get("moment_id"),
+            },
+        )
+    elif kind == "wslh_followup":
+        wslh_call_core_sync(
+            wslh_tok,
+            "followup.update",
+            {
+                **({"classId": p["class_id"]} if p.get("class_id") else {}),
+                "followupId": p.get("followup_id"),
+                "note": "语音操作撤销",
+                "method": "phone",
+                "close": True,
+                "requestToken": f"undo_{uuid.uuid4().hex[:12]}",
+            },
+        )
+    else:
+        return {"ok": False, "error": "该操作不支持撤销"}
+
+    UNDO_STORE.pop(undo_token, None)
+    return {"ok": True, "undone_label": entry.get("label") or "最近操作"}
+
 
 def execute_voice_tool_sync(
     cfg: dict,
@@ -777,6 +1099,8 @@ def execute_voice_tool_sync(
     session_id: str,
     fn_name: str,
     raw_args: str,
+    wslh_token: str = "",
+    wslh_class_id: str = "",
 ) -> dict:
     t0 = time.time()
     svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -840,14 +1164,25 @@ def execute_voice_tool_sync(
                 method="POST",
                 timeout=4.0,
             )
-            return {"ok": True, "task_id": task_id, "title": title, "due_date": due_date, "ms": int((time.time() - t0) * 1000)}
+            undo_tok = register_undo(
+                user_id, workspace_id, "edupi_create_task", f"新建任务「{title[:18]}」", {"task_id": task_id}
+            )
+            return {
+                "ok": True,
+                "task_id": task_id,
+                "title": title,
+                "due_date": due_date,
+                "undo_token": undo_tok,
+                "undo_label": f"已建任务 · {title[:18]}",
+                "ms": int((time.time() - t0) * 1000),
+            }
 
         if fn_name == "update_task":
             needle = str(args.get("task_id_or_title") or "").strip()
             if not needle:
                 return {"ok": False, "error": "缺少要修改的任务标题或 ID"}
             tasks = _http_json(
-                f"{SUPABASE_LOCAL}/rest/v1/tasks?select=task_id,title,stage,due_date&workspace_id=eq.{q_ws}&deleted_at=is.null&order=updated_at.desc&limit=30",
+                f"{SUPABASE_LOCAL}/rest/v1/tasks?select=task_id,title,stage,due_date,note&workspace_id=eq.{q_ws}&deleted_at=is.null&order=updated_at.desc&limit=30",
                 headers=admin_hdr,
                 timeout=4.0,
             ) or []
@@ -876,7 +1211,27 @@ def execute_voice_tool_sync(
                 method="POST",
                 timeout=4.0,
             )
-            return {"ok": True, "title": matched.get("title"), "stage": stage or matched.get("stage"), "result": res, "ms": int((time.time() - t0) * 1000)}
+            undo_tok = register_undo(
+                user_id,
+                workspace_id,
+                "edupi_update_task",
+                f"更新任务「{str(matched.get('title') or '')[:16]}」",
+                {
+                    "task_id": matched["task_id"],
+                    "prev_stage": matched.get("stage"),
+                    "prev_due_date": matched.get("due_date"),
+                    "prev_note": matched.get("note"),
+                },
+            )
+            return {
+                "ok": True,
+                "title": matched.get("title"),
+                "stage": stage or matched.get("stage"),
+                "undo_token": undo_tok,
+                "undo_label": f"已更新任务 · {str(matched.get('title') or '')[:16]}",
+                "result": res,
+                "ms": int((time.time() - t0) * 1000),
+            }
 
         if fn_name == "schedule_reminder":
             title = str(args.get("title") or "教学提醒").strip()[:180]
@@ -899,7 +1254,18 @@ def execute_voice_tool_sync(
                 method="POST",
                 timeout=4.0,
             )
-            return {"ok": True, "reminder_id": rem_id, "title": title, "due_at": due_at, "ms": int((time.time() - t0) * 1000)}
+            undo_tok = register_undo(
+                user_id, workspace_id, "edupi_schedule_reminder", f"提醒「{title[:18]}」", {"reminder_id": rem_id}
+            )
+            return {
+                "ok": True,
+                "reminder_id": rem_id,
+                "title": title,
+                "due_at": due_at,
+                "undo_token": undo_tok,
+                "undo_label": f"已设提醒 · {title[:18]}",
+                "ms": int((time.time() - t0) * 1000),
+            }
 
         if fn_name == "lookup_student":
             q = str(args.get("query") or "").strip()
@@ -984,7 +1350,22 @@ def execute_voice_tool_sync(
                     method="POST",
                     timeout=4.0,
                 )
-            return {"ok": True, "student": target["name"], "class_name": target.get("class_name"), "event_id": evt_id, "ms": int((time.time() - t0) * 1000)}
+            undo_tok = register_undo(
+                user_id,
+                workspace_id,
+                "edupi_student_event",
+                f"学情观察 · {target['name']}",
+                {"event_id": evt_id},
+            )
+            return {
+                "ok": True,
+                "student": target["name"],
+                "class_name": target.get("class_name"),
+                "event_id": evt_id,
+                "undo_token": undo_tok,
+                "undo_label": f"已记观察 · {target['name']}",
+                "ms": int((time.time() - t0) * 1000),
+            }
 
         if fn_name == "list_or_add_schedule":
             act = str(args.get("action") or "list")
@@ -1017,7 +1398,18 @@ def execute_voice_tool_sync(
                     method="POST",
                     timeout=4.0,
                 )
-                return {"ok": True, "input_id": inp_id, "name": ev_name, "date": ev_date, "ms": int((time.time() - t0) * 1000)}
+                undo_tok = register_undo(
+                    user_id, workspace_id, "edupi_calendar_input", f"日程「{ev_name[:16]}」", {"input_id": inp_id}
+                )
+                return {
+                    "ok": True,
+                    "input_id": inp_id,
+                    "name": ev_name,
+                    "date": ev_date,
+                    "undo_token": undo_tok,
+                    "undo_label": f"已加日程 · {ev_name[:16]}",
+                    "ms": int((time.time() - t0) * 1000),
+                }
             rows = _http_json(
                 f"{SUPABASE_LOCAL}/rest/v1/education_inputs?select=input_kind,payload&workspace_id=eq.{q_ws}&input_kind=in.(timetable,calendar)&deleted_at=is.null&limit=50",
                 headers=admin_hdr,
@@ -1046,7 +1438,17 @@ def execute_voice_tool_sync(
                 method="POST",
                 timeout=4.0,
             )
-            return {"ok": True, "memory_id": mem_id, "category": category, "ms": int((time.time() - t0) * 1000)}
+            undo_tok = register_undo(
+                user_id, workspace_id, "edupi_memory", f"教学记忆「{content[:14]}」", {"memory_id": mem_id}
+            )
+            return {
+                "ok": True,
+                "memory_id": mem_id,
+                "category": category,
+                "undo_token": undo_tok,
+                "undo_label": f"已记入记忆 · {content[:14]}",
+                "ms": int((time.time() - t0) * 1000),
+            }
 
         if fn_name == "dispatch_heavy_task":
             instruction = str(args.get("instruction") or "").strip()[:1200]
@@ -1061,7 +1463,7 @@ def execute_voice_tool_sync(
                     "Content-Type": "application/json",
                 },
                 body={
-                    "action": "send",
+                    "action": "send_message",
                     "content": f"[语音后台派单] {instruction}",
                     **({"session_id": session_id} if session_id else {}),
                     "execution_target": "auto",
@@ -1073,7 +1475,249 @@ def execute_voice_tool_sync(
             return {
                 "ok": True,
                 "dispatched": True,
+                "title": instruction[:18],
                 "session_id": ((res or {}).get("session") or {}).get("session_id"),
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        # === Direct Wslh (万事留痕) Voice Tools ===
+        if fn_name == "wslh_class_brief":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号，请在首页左上角绑定"}
+            c_param = {"classId": wslh_class_id} if wslh_class_id else {}
+            dash = wslh_call_core_sync(wslh_token, "dashboard.get", {**c_param, "date": bj_today}) or {}
+            risks = []
+            try:
+                all_r = wslh_call_core_sync(wslh_token, "risk.list", c_param, timeout=5.0) or []
+                risks = [
+                    {"student": r.get("studentName"), "title": r.get("title"), "level": r.get("level")}
+                    for r in all_r
+                    if isinstance(r, dict) and r.get("status") != "closed"
+                ][:5]
+            except Exception:
+                pass
+            duty_info = None
+            try:
+                duty_info = wslh_call_core_sync(wslh_token, "duty.getToday", c_param, timeout=4.0)
+            except Exception:
+                pass
+            return {
+                "ok": True,
+                "dashboard": {
+                    "absentToday": dash.get("absentToday", 0),
+                    "openFollowups": dash.get("openFollowups", 0),
+                    "unconfirmedNotices": dash.get("unconfirmedNotices", 0),
+                    "unsubmittedCollections": dash.get("unsubmittedCollections", 0),
+                },
+                "active_risks": risks,
+                "duty_today": duty_info,
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "wslh_behavior_summary":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            c_param = {"classId": wslh_class_id} if wslh_class_id else {}
+            summary = wslh_call_core_sync(wslh_token, "behavior.summary", c_param, timeout=6.0)
+            return {"ok": True, "summary": summary, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "wslh_record_behavior":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            st, err = resolve_wslh_student_sync(wslh_token, str(args.get("student_name") or ""), wslh_class_id)
+            if err or not st:
+                return {"ok": False, "error": err or "未找到学生"}
+            sid = str(st.get("_id") or st.get("id") or "")
+            sname = str(st.get("name") or "")
+            pts = int(round(float(args.get("points") or 0)))
+            if pts == 0:
+                pts = 1
+            label = str(args.get("label") or ("表扬加分" if pts > 0 else "行为提醒")).strip()[:40]
+            fact = str(args.get("fact") or label).strip()[:300]
+            occurred_at = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).isoformat()
+            req_tok = f"voice_beh_{uuid.uuid4().hex[:12]}"
+            rec = wslh_call_core_sync(
+                wslh_token,
+                "behavior.create",
+                {
+                    **({"classId": wslh_class_id} if wslh_class_id else {}),
+                    "studentIds": [sid],
+                    "behaviorKey": f"voice_{'plus' if pts > 0 else 'minus'}",
+                    "behaviorLabel": label,
+                    "points": pts,
+                    "fact": fact,
+                    "occurredAt": occurred_at,
+                    "includeInGrowthReport": True,
+                    "requestToken": req_tok,
+                },
+            ) or {}
+            rec_id = str(rec.get("_id") or rec.get("recordId") or rec.get("id") or "")
+            sign = f"+{pts}" if pts > 0 else str(pts)
+            desc = f"{sname} {sign}分（{label[:10]}）"
+            undo_tok = (
+                register_undo(
+                    user_id,
+                    workspace_id,
+                    "wslh_behavior",
+                    desc,
+                    {"record_id": rec_id, "class_id": wslh_class_id},
+                    wslh_token=wslh_token,
+                )
+                if rec_id
+                else None
+            )
+            return {
+                "ok": True,
+                "student": sname,
+                "points": pts,
+                "label": label,
+                "record_id": rec_id,
+                "undo_token": undo_tok,
+                "undo_label": f"已记积分 · {desc}",
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "wslh_create_praise":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            st, err = resolve_wslh_student_sync(wslh_token, str(args.get("student_name") or ""), wslh_class_id)
+            if err or not st:
+                return {"ok": False, "error": err or "未找到学生"}
+            sid = str(st.get("_id") or st.get("id") or "")
+            sname = str(st.get("name") or "")
+            fact = str(args.get("fact") or "").strip()[:300]
+            if not fact:
+                return {"ok": False, "error": "缺少表扬具体内容"}
+            cat = str(args.get("category") or "progress")
+            if cat not in ("study", "discipline", "help", "labor", "specialty", "progress"):
+                cat = "progress"
+            occurred_at = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).isoformat()
+            rec = wslh_call_core_sync(
+                wslh_token,
+                "praise.create",
+                {
+                    **({"classId": wslh_class_id} if wslh_class_id else {}),
+                    "studentIds": [sid],
+                    "category": cat,
+                    "fact": fact,
+                    "occurredAt": occurred_at,
+                    "includeInGrowthReport": True,
+                    "requestToken": f"voice_prs_{uuid.uuid4().hex[:12]}",
+                },
+            ) or {}
+            rec_id = str(rec.get("_id") or rec.get("recordId") or rec.get("id") or "")
+            undo_tok = (
+                register_undo(
+                    user_id,
+                    workspace_id,
+                    "wslh_praise",
+                    f"表扬 {sname}",
+                    {"record_id": rec_id, "class_id": wslh_class_id},
+                    wslh_token=wslh_token,
+                )
+                if rec_id
+                else None
+            )
+            return {
+                "ok": True,
+                "student": sname,
+                "fact": fact,
+                "record_id": rec_id,
+                "undo_token": undo_tok,
+                "undo_label": f"已表扬 · {sname}",
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "wslh_create_quick_note":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            content = str(args.get("content") or "").strip()[:600]
+            if not content:
+                return {"ok": False, "error": "缺少留痕内容"}
+            tag = str(args.get("tag") or "语音留痕").strip()[:20]
+            sname_in = str(args.get("student_name") or "").strip()
+            sid = None
+            sname = None
+            if sname_in:
+                st, _ = resolve_wslh_student_sync(wslh_token, sname_in, wslh_class_id)
+                if st:
+                    sid = str(st.get("_id") or st.get("id") or "")
+                    sname = str(st.get("name") or "")
+            res = wslh_call_core_sync(
+                wslh_token,
+                "moments.add",
+                {
+                    **({"classId": wslh_class_id} if wslh_class_id else {}),
+                    "content": content,
+                    "tag": tag,
+                    **({"studentId": sid, "studentName": sname} if sid and sname else {}),
+                    "requestToken": f"voice_mom_{uuid.uuid4().hex[:12]}",
+                },
+            ) or {}
+            mid = str(res.get("momentId") or res.get("_id") or res.get("id") or "")
+            undo_tok = (
+                register_undo(
+                    user_id,
+                    workspace_id,
+                    "wslh_moment",
+                    f"随手留痕 · {content[:14]}",
+                    {"moment_id": mid, "class_id": wslh_class_id},
+                    wslh_token=wslh_token,
+                )
+                if mid
+                else None
+            )
+            return {
+                "ok": True,
+                "moment_id": mid,
+                "title": content[:18],
+                "undo_token": undo_tok,
+                "undo_label": f"已留痕 · {content[:16]}",
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "wslh_create_followup":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            st, err = resolve_wslh_student_sync(wslh_token, str(args.get("student_name") or ""), wslh_class_id)
+            if err or not st:
+                return {"ok": False, "error": err or "未找到学生"}
+            sid = str(st.get("_id") or st.get("id") or "")
+            sname = str(st.get("name") or "")
+            reason = str(args.get("reason") or "").strip()[:300]
+            if not reason:
+                return {"ok": False, "error": "缺少跟进事由"}
+            prio = args.get("priority") if args.get("priority") in ("low", "medium", "high") else "medium"
+            res = wslh_call_core_sync(
+                wslh_token,
+                "followup.create",
+                {
+                    **({"classId": wslh_class_id} if wslh_class_id else {}),
+                    "studentId": sid,
+                    "studentName": sname,
+                    "reason": reason,
+                    "priority": prio,
+                },
+            ) or {}
+            fid = str(res.get("id") or res.get("_id") or "")
+            undo_tok = (
+                register_undo(
+                    user_id,
+                    workspace_id,
+                    "wslh_followup",
+                    f"待跟进 · {sname}",
+                    {"followup_id": fid, "class_id": wslh_class_id},
+                    wslh_token=wslh_token,
+                )
+                if fid
+                else None
+            )
+            return {
+                "ok": True,
+                "followup_id": fid,
+                "student": sname,
+                "undo_token": undo_tok,
+                "undo_label": f"已建跟进 · {sname}",
                 "ms": int((time.time() - t0) * 1000),
             }
 
@@ -1147,6 +1791,247 @@ def persist_voice_turn_sync(cfg: dict, workspace_id: str, session_id: str, provi
 
 
 # ============================================================================
+# Ultra-Fast Walkie-Talkie HTTP Command Engine (~1.5s ASR + Tool Router + DB!)
+# ============================================================================
+
+def transcribe_audio_openai_sync(cfg: dict, audio_b64: str, audio_format: str = "m4a") -> str:
+    api_key = cfg.get("OPENAI_REALTIME_API_KEY", "")
+    if not api_key:
+        raise RuntimeError("云端未配置快速语音转写密钥")
+    raw = base64.b64decode(audio_b64)
+    fmt = (audio_format or "m4a").lower().strip()
+    if fmt == "pcm16":
+        raw = wrap_pcm16_as_wav(raw, sample_rate=16000, channels=1)
+        filename = "walkie.wav"
+        ctype = "audio/wav"
+    elif fmt == "wav":
+        filename = "walkie.wav"
+        ctype = "audio/wav"
+    else:
+        filename = "walkie.m4a"
+        ctype = "audio/mp4"
+
+    boundary = f"----EduPiBoundary{uuid.uuid4().hex}"
+    parts = [
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-4o-mini-transcribe\r\n".encode("utf-8"),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nzh\r\n".encode("utf-8"),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {ctype}\r\n\r\n".encode("utf-8")
+        + raw
+        + b"\r\n",
+        f"--{boundary}--\r\n".encode("utf-8"),
+    ]
+    body_bytes = b"".join(parts)
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/audio/transcriptions",
+        data=body_bytes,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15.0) as resp:
+        parsed = json.loads(resp.read().decode("utf-8"))
+        return str(parsed.get("text") or "").strip()
+
+
+def _format_chat_tools(raw_tools: list[dict]) -> list[dict]:
+    out = []
+    for t in raw_tools:
+        out.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": t["parameters"],
+                },
+            }
+        )
+    return out
+
+
+def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
+    t_all = time.time()
+    token = str(req_body.get("token") or "")
+    workspace_id = str(req_body.get("workspace_id") or "")
+    session_id = str(req_body.get("session_id") or "")
+    wslh_token = str(req_body.get("wslh_session_token") or "").strip()
+    wslh_class_id = str(req_body.get("wslh_class_id") or "").strip()
+    wslh_class_name = str(req_body.get("wslh_class_name") or "").strip()
+    screen_context = str(req_body.get("screen_context") or "").strip()
+    audio_b64 = str(req_body.get("audio_b64") or "").strip()
+    audio_format = str(req_body.get("audio_format") or "m4a").strip()
+    direct_text = str(req_body.get("text") or "").strip()
+
+    user_id, briefing = verify_user_and_load_briefing_sync(
+        cfg,
+        token,
+        workspace_id,
+        screen_context=screen_context,
+        wslh_linked=bool(wslh_token),
+        wslh_class_name=wslh_class_name,
+    )
+
+    ms_asr = 0
+    if direct_text:
+        transcript = direct_text[:600]
+    elif audio_b64:
+        t_asr = time.time()
+        transcript = transcribe_audio_openai_sync(cfg, audio_b64, audio_format=audio_format)
+        ms_asr = int((time.time() - t_asr) * 1000)
+    else:
+        return {"ok": False, "error": "未收到语音或指令内容"}
+
+    if not transcript:
+        return {"ok": False, "error": "没听清楚，请按住重新说一句"}
+
+    api_key = cfg.get("OPENAI_REALTIME_API_KEY", "")
+    if not api_key:
+        return {"ok": False, "error": "云端未配置指令路由模型密钥"}
+
+    active_tools = list(REALTIME_OPENAI_TOOLS) + (list(WSLH_VOICE_TOOLS) if wslh_token else [])
+    chat_tools = _format_chat_tools(active_tools)
+
+    t_llm = time.time()
+    llm_res = _http_json(
+        "https://api.openai.com/v1/chat/completions",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        body={
+            "model": "gpt-4.1-mini",
+            "temperature": 0.1,
+            "max_tokens": 220,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": briefing
+                    + "\n你当前处于「对讲机极速执行模式」：如果老师的这句话需要建任务、改任务、设提醒、查学生/记观察、查/加日程、记教学记忆、查班情、记行为分/表扬/留痕/跟进、或派后台起草，请直接调用对应工具（支持一次调多个）；如果只是简单问答，直接用 1 句 35 字以内中文回答。绝不自动发家长群/微信通知。",
+                },
+                {"role": "user", "content": transcript},
+            ],
+            "tools": chat_tools,
+            "tool_choice": "auto",
+        },
+        method="POST",
+        timeout=12.0,
+    ) or {}
+    ms_llm = int((time.time() - t_llm) * 1000)
+
+    choice_msg = (((llm_res.get("choices") or [{}])[0]).get("message") or {})
+    tool_calls = choice_msg.get("tool_calls") or []
+    direct_reply = str(choice_msg.get("content") or "").strip()
+
+    t_tools = time.time()
+    actions = []
+    read_summaries = []
+    for tc in tool_calls[:4]:
+        fn = (tc.get("function") or {})
+        fn_name = str(fn.get("name") or "")
+        raw_args = str(fn.get("arguments") or "{}")
+        if not fn_name:
+            continue
+        res = execute_voice_tool_sync(
+            cfg,
+            token,
+            user_id,
+            workspace_id,
+            session_id,
+            fn_name,
+            raw_args,
+            wslh_token=wslh_token,
+            wslh_class_id=wslh_class_id,
+        )
+        ok = bool(res.get("ok"))
+        label = (
+            str(res.get("undo_label") or "")
+            or (
+                f"已{TOOL_ZH_LABELS.get(fn_name, fn_name)}"
+                + (f" · {str(res.get('title') or res.get('student') or res.get('name') or '')[:16]}" if (res.get("title") or res.get("student") or res.get("name")) else "")
+            )
+            if ok
+            else f"{TOOL_ZH_LABELS.get(fn_name, fn_name)}失败：{str(res.get('error') or '')[:32]}"
+        )
+        actions.append(
+            {
+                "tool": fn_name,
+                "label": label,
+                "ok": ok,
+                "undo_token": res.get("undo_token"),
+                "ms": res.get("ms", 0),
+                "error": None if ok else res.get("error"),
+            }
+        )
+        if ok and fn_name == "wslh_class_brief":
+            d = res.get("dashboard") or {}
+            read_summaries.append(
+                f"今日缺勤 {d.get('absentToday', 0)} 人，待跟进 {d.get('openFollowups', 0)} 项，活跃风险 {len(res.get('active_risks') or [])} 条"
+            )
+        elif ok and fn_name == "list_tasks":
+            ts = res.get("tasks") or []
+            if ts:
+                read_summaries.append("待办：" + "、".join(str(x.get("title") or "")[:14] for x in ts[:3]))
+            else:
+                read_summaries.append("当前没有未完成任务")
+        elif ok and fn_name == "lookup_student":
+            st_list = res.get("students") or []
+            if st_list:
+                s0 = st_list[0]
+                read_summaries.append(f"{s0.get('name')}（{s0.get('class_name') or '在册'}）近 {len(s0.get('recent_events') or [])} 条观察记录")
+            else:
+                read_summaries.append("未找到匹配学生档案")
+
+    ms_tools = int((time.time() - t_tools) * 1000)
+
+    if actions:
+        ok_labels = [a["label"] for a in actions if a["ok"]]
+        err_labels = [a["label"] for a in actions if not a["ok"]]
+        if read_summaries:
+            spoken_summary = "；".join(read_summaries)
+        elif ok_labels:
+            spoken_summary = "，".join(ok_labels)
+        else:
+            spoken_summary = "；".join(err_labels) or "未能完成指令"
+    else:
+        spoken_summary = direct_reply or "收到，已处理。"
+
+    if session_id:
+        try:
+            persist_voice_turn_sync(cfg, workspace_id, session_id, "walkie-talkie", transcript, spoken_summary)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "transcript": transcript,
+        "spoken_summary": spoken_summary,
+        "actions": actions,
+        "ms_asr": ms_asr,
+        "ms_llm": ms_llm,
+        "ms_tools": ms_tools,
+        "ms_total": int((time.time() - t_all) * 1000),
+    }
+
+
+async def _send_http_json(writer: asyncio.StreamWriter, status_code: int, obj: dict):
+    reason = {200: "OK", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error"}.get(status_code, "OK")
+    body = json.dumps(obj, ensure_ascii=False).encode("utf-8") if status_code != 204 else b""
+    resp = (
+        f"HTTP/1.1 {status_code} {reason}\r\n"
+        "Content-Type: application/json; charset=utf-8\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+        "Access-Control-Allow-Headers: Authorization, Content-Type\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("utf-8") + body
+    writer.write(resp)
+    await writer.drain()
+
+
+# ============================================================================
 # Per-Call Bidirectional Relay Handler (OpenAI GA Realtime + Qwen Realtime)
 # ============================================================================
 
@@ -1167,6 +2052,9 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         except Exception:
             return
         lines = req_raw.decode("utf-8", "replace").split("\r\n")
+        req_parts = (lines[0] if lines else "GET / HTTP/1.1").split(" ")
+        http_method = req_parts[0].upper() if len(req_parts) >= 1 else "GET"
+        http_path = (req_parts[1] if len(req_parts) >= 2 else "/").split("?", 1)[0]
         headers = {}
         for ln in lines[1:]:
             if ":" in ln:
@@ -1174,27 +2062,81 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 headers[k.strip().lower()] = v.strip()
 
         if headers.get("upgrade", "").lower() != "websocket":
+            if http_method == "OPTIONS":
+                await _send_http_json(c_writer, 204, {})
+                return
+
+            if http_method == "POST" and http_path.endswith("/command"):
+                try:
+                    content_len = int(headers.get("content-length") or "0")
+                except ValueError:
+                    content_len = 0
+                if content_len <= 0 or content_len > 8 * 1024 * 1024:
+                    await _send_http_json(c_writer, 400, {"ok": False, "error": "请求体大小无效"})
+                    return
+                body_bytes = await asyncio.wait_for(c_reader.readexactly(content_len), timeout=15.0)
+                req_body = json.loads(body_bytes.decode("utf-8"))
+                loop = asyncio.get_running_loop()
+                try:
+                    result = await loop.run_in_executor(None, run_walkie_talkie_command_sync, cfg, req_body)
+                    await _send_http_json(c_writer, 200, result)
+                except PermissionError as pe:
+                    await _send_http_json(c_writer, 401, {"ok": False, "error": str(pe)})
+                except Exception as exc:
+                    log.warning("Walkie-talkie command failed: %s", exc)
+                    await _send_http_json(c_writer, 500, {"ok": False, "error": str(exc)[:180]})
+                return
+
+            if http_method == "POST" and http_path.endswith("/undo"):
+                try:
+                    content_len = int(headers.get("content-length") or "0")
+                except ValueError:
+                    content_len = 0
+                if content_len <= 0 or content_len > 1024 * 1024:
+                    await _send_http_json(c_writer, 400, {"ok": False, "error": "撤销请求体无效"})
+                    return
+                body_bytes = await asyncio.wait_for(c_reader.readexactly(content_len), timeout=10.0)
+                req_body = json.loads(body_bytes.decode("utf-8"))
+                loop = asyncio.get_running_loop()
+                try:
+                    result = await loop.run_in_executor(
+                        None,
+                        execute_undo_sync,
+                        cfg,
+                        str(req_body.get("token") or ""),
+                        str(req_body.get("workspace_id") or ""),
+                        str(req_body.get("undo_token") or ""),
+                    )
+                    await _send_http_json(c_writer, 200, result)
+                except PermissionError as pe:
+                    await _send_http_json(c_writer, 401, {"ok": False, "error": str(pe)})
+                except Exception as exc:
+                    log.warning("Undo failed: %s", exc)
+                    await _send_http_json(c_writer, 500, {"ok": False, "error": str(exc)[:180]})
+                return
+
             avail = []
             if cfg.get("OPENAI_REALTIME_API_KEY"):
                 avail.extend(["openai-mini", "openai-pro"])
             if cfg.get("QWEN_AUDIO_API_KEY"):
                 avail.append("qwen")
-            body = json.dumps(
+            await _send_http_json(
+                c_writer,
+                200,
                 {
                     "ok": True,
                     "service": "edupi-voice-relay",
                     "providers": avail,
                     "cached_greetings": sorted(GREETING_CACHE.keys()),
-                }
-            ).encode("utf-8")
-            resp = (
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: application/json\r\n"
-                f"Content-Length: {len(body)}\r\n"
-                "Connection: close\r\n\r\n"
-            ).encode("utf-8") + body
-            c_writer.write(resp)
-            await c_writer.drain()
+                    "features": [
+                        "aec_skip_greeting",
+                        "qwen_sentence_buffer",
+                        "wslh_voice_tools",
+                        "walkie_talkie",
+                        "undo_5s",
+                    ],
+                },
+            )
             return
 
         ws_key = headers.get("sec-websocket-key", "")
@@ -1225,6 +2167,11 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         token = str(auth_req.get("token") or "")
         workspace_id = str(auth_req.get("workspace_id") or "")
         session_id = str(auth_req.get("session_id") or "")
+        skip_greeting = bool(auth_req.get("skip_greeting", False))
+        wslh_token = str(auth_req.get("wslh_session_token") or "").strip()
+        wslh_class_id = str(auth_req.get("wslh_class_id") or "").strip()
+        wslh_class_name = str(auth_req.get("wslh_class_name") or "").strip()
+        screen_context = str(auth_req.get("screen_context") or "").strip()
         provider_id, kind, voice = resolve_provider_and_voice(
             cfg, auth_req.get("provider"), auth_req.get("voice")
         )
@@ -1244,7 +2191,16 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         loop = asyncio.get_running_loop()
         try:
             (user_id, instructions), (u_reader, u_writer) = await asyncio.gather(
-                loop.run_in_executor(None, verify_user_and_load_briefing_sync, cfg, token, workspace_id),
+                loop.run_in_executor(
+                    None,
+                    verify_user_and_load_briefing_sync,
+                    cfg,
+                    token,
+                    workspace_id,
+                    screen_context,
+                    bool(wslh_token),
+                    wslh_class_name,
+                ),
                 open_upstream_ws(upstream_url, upstream_key, timeout=10.0),
             )
         except PermissionError as pe:
@@ -1261,7 +2217,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             await ws_send_json(c_writer, {"type": "error", "message": "语音会话初始化失败"}, lock=c_lock)
             return
 
-        # Send provider-specific session.update with fast server_vad + native Realtime Tools (OpenAI)!
+        # Send provider-specific session.update with fast server_vad + native EduPi & Wslh Realtime Tools!
+        active_realtime_tools = list(REALTIME_OPENAI_TOOLS) + (list(WSLH_VOICE_TOOLS) if wslh_token else [])
         if kind == "openai":
             session_payload = {
                 "type": "session.update",
@@ -1269,7 +2226,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     "type": "realtime",
                     "instructions": instructions,
                     "output_modalities": ["audio"],
-                    "tools": REALTIME_OPENAI_TOOLS,
+                    "tools": active_realtime_tools,
                     "tool_choice": "auto",
                     "audio": {
                         "input": {
@@ -1277,9 +2234,9 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                             "transcription": {"model": "gpt-4o-mini-transcribe", "language": "zh"},
                             "turn_detection": {
                                 "type": "server_vad",
-                                "threshold": 0.5,
-                                "prefix_padding_ms": 280,
-                                "silence_duration_ms": 520,
+                                "threshold": 0.52,
+                                "prefix_padding_ms": 260,
+                                "silence_duration_ms": 480,
                                 "create_response": True,
                                 "interrupt_response": True,
                             },
@@ -1327,11 +2284,15 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     await ws_send_json(c_writer, {"type": "error", "message": err_m})
                     return
 
-        # Deliver compact ready (~200B) + chunked instant greeting WAVs (every frame <45KB!)
+        # Deliver compact ready (~200B); skip forced 2.5s greeting when client uses instant AEC chime!
         greeting_chunks = (
-            GREETING_CACHE.get(f"{kind}:{voice}")
-            or GREETING_CACHE.get(f"{kind}:{PROVIDERS[provider_id]['default_voice']}")
-            or next(iter(GREETING_CACHE.values()), [])
+            []
+            if skip_greeting
+            else (
+                GREETING_CACHE.get(f"{kind}:{voice}")
+                or GREETING_CACHE.get(f"{kind}:{PROVIDERS[provider_id]['default_voice']}")
+                or next(iter(GREETING_CACHE.values()), [])
+            )
         )
         await ws_send_json(
             c_writer,
@@ -1340,7 +2301,9 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 "provider": provider_id,
                 "model": model_id,
                 "voice": voice,
-                "greeting_text": GREETING_TEXT,
+                "wslh_linked": bool(wslh_token),
+                "qwen_buffered": kind == "qwen",
+                "greeting_text": "小派已接通，您请说！" if skip_greeting else GREETING_TEXT,
                 "greeting_streamed": bool(greeting_chunks),
                 "greeting_chunks": len(greeting_chunks),
             },
@@ -1362,12 +2325,13 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             if idx + 1 < len(greeting_chunks):
                 await asyncio.sleep(0.05)
         log.info(
-            "Call ready provider=%s model=%s voice=%s ws=%s greeting_chunks=%d",
+            "Call ready provider=%s model=%s voice=%s ws=%s wslh=%s skip_greeting=%s",
             provider_id,
             model_id,
             voice,
             workspace_id[:8],
-            len(greeting_chunks),
+            bool(wslh_token),
+            skip_greeting,
         )
 
         stop_event = asyncio.Event()
@@ -1381,18 +2345,42 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             "pending_tool_calls": 0,
         }
 
-        # Ultra-fast first chunk (~375ms = 18,000B @ 24kHz -> 12,000B @ 16kHz = 16KB b64!).
-        # For Qwen (slow 19,200B deltas), flush every single delta immediately instead of waiting for 2!
+        # OpenAI streams ultra-fast (~375ms first chunk).
+        # Qwen token-plan generates slower than 1x realtime (RTF 4x-10x), so buffer the entire sentence
+        # and flush continuously in smooth 16kHz WAV chunks on response.done (ZERO mid-sentence stutter!).
         FIRST_CHUNK_BYTES = 18_000
-        NEXT_CHUNK_BYTES = 18_000 if kind == "qwen" else 33_600
+        NEXT_CHUNK_BYTES = 33_600
 
         async def flush_audio_chunk(final: bool = False):
             buf = turn_state["pcm_buf"]
             if not buf:
                 return
-            pcm16 = downsample_pcm16_24k_to_16k(bytes(buf))
-            wav_bytes = wrap_pcm16_as_wav(pcm16, sample_rate=16000, channels=1)
+            raw_pcm = bytes(buf)
             buf.clear()
+            if final and len(raw_pcm) > 48_000:
+                # Split smoothly into <=36KB 16kHz WAV chunks (ideal for Qwen sentence-buffered flush!)
+                chunks = split_pcm16_to_wav_b64_chunks(raw_pcm, sample_rate=24000)
+                for idx, chunk_b64 in enumerate(chunks):
+                    seq = turn_state["chunk_seq"]
+                    turn_state["chunk_seq"] = seq + 1
+                    await ws_send_json(
+                        c_writer,
+                        {
+                            "type": "audio_chunk",
+                            "turn_id": turn_state["turn_id"],
+                            "seq": seq,
+                            "final": idx == len(chunks) - 1,
+                            "mime": "audio/wav",
+                            "wav_b64": chunk_b64,
+                        },
+                        lock=c_lock,
+                    )
+                    if idx + 1 < len(chunks):
+                        await asyncio.sleep(0.02)
+                return
+
+            pcm16 = downsample_pcm16_24k_to_16k(raw_pcm)
+            wav_bytes = wrap_pcm16_as_wav(pcm16, sample_rate=16000, channels=1)
             seq = turn_state["chunk_seq"]
             turn_state["chunk_seq"] = seq + 1
             await ws_send_json(
@@ -1540,17 +2528,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     raw_args = str(ev.get("arguments") or "{}")
                     if call_id and fn_name:
                         turn_state["pending_tool_calls"] += 1
-                        tool_zh = {
-                            "list_tasks": "查询任务列表",
-                            "create_task": "新建任务",
-                            "update_task": "更新任务状态",
-                            "schedule_reminder": "安排提醒",
-                            "lookup_student": "查询学生档案",
-                            "record_student_observation": "记录学情观察",
-                            "list_or_add_schedule": "读写日程课表",
-                            "save_teaching_memory": "写入教学记忆",
-                            "dispatch_heavy_task": "后台派单起草",
-                        }.get(fn_name, fn_name)
+                        tool_zh = TOOL_ZH_LABELS.get(fn_name, fn_name)
                         await ws_send_json(
                             c_writer,
                             {"type": "tool_event", "status": "running", "tool": fn_name, "label": f"正在{tool_zh}…"},
@@ -1567,6 +2545,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                             session_id,
                             fn_name,
                             raw_args,
+                            wslh_token,
+                            wslh_class_id,
                         )
                         log.info(
                             "Voice tool done ws=%s fn=%s ok=%s ms=%s",
@@ -1582,7 +2562,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                             or ""
                         ).strip()
                         done_label = (
-                            f"已{tool_zh}{f' · {detail[:18]}' if detail else ''}"
+                            str(tool_res.get("undo_label") or "")
+                            or f"已{tool_zh}{f' · {detail[:18]}' if detail else ''}"
                             if tool_res.get("ok")
                             else f"{tool_zh}未完成"
                         )
@@ -1594,6 +2575,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                                 "tool": fn_name,
                                 "ok": bool(tool_res.get("ok")),
                                 "label": done_label,
+                                "undo_token": tool_res.get("undo_token"),
                                 "ms": tool_res.get("ms"),
                             },
                             lock=c_lock,
@@ -1613,9 +2595,10 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         )
                 elif t in ("response.output_audio.delta", "response.audio.delta") and isinstance(ev.get("delta"), str):
                     turn_state["pcm_buf"].extend(base64.b64decode(ev["delta"]))
-                    threshold = FIRST_CHUNK_BYTES if turn_state["chunk_seq"] == 0 else NEXT_CHUNK_BYTES
-                    if len(turn_state["pcm_buf"]) >= threshold:
-                        await flush_audio_chunk(final=False)
+                    if kind != "qwen":
+                        threshold = FIRST_CHUNK_BYTES if turn_state["chunk_seq"] == 0 else NEXT_CHUNK_BYTES
+                        if len(turn_state["pcm_buf"]) >= threshold:
+                            await flush_audio_chunk(final=False)
                 elif t in (
                     "response.output_audio_transcript.delta",
                     "response.audio_transcript.delta",

@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { GlobalWalkieTalkieHost } from '@/components/GlobalWalkieTalkieHost';
 import { useTheme } from '@/theme';
 import { SymbolIcon, triggerSelectionHaptic } from '@/ui';
 
@@ -168,17 +169,20 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
 
 export default function TabsLayout() {
   return (
-    <Tabs
-      tabBar={(props) => <NotionTabBar {...props} />}
-      screenOptions={{
-        headerShown: false,
-      }}>
-      <Tabs.Screen name="index" options={{ title: '首页' }} />
-      <Tabs.Screen name="tasks" options={{ title: '工作区' }} />
-      <Tabs.Screen name="homeroom" options={{ title: '班务' }} />
-      <Tabs.Screen name="classes" options={{ title: '班级' }} />
-      <Tabs.Screen name="workbench" options={{ title: '积累' }} />
-    </Tabs>
+    <View style={{ flex: 1 }}>
+      <Tabs
+        tabBar={(props) => <NotionTabBar {...props} />}
+        screenOptions={{
+          headerShown: false,
+        }}>
+        <Tabs.Screen name="index" options={{ title: '首页' }} />
+        <Tabs.Screen name="tasks" options={{ title: '工作区' }} />
+        <Tabs.Screen name="homeroom" options={{ title: '班务' }} />
+        <Tabs.Screen name="classes" options={{ title: '班级' }} />
+        <Tabs.Screen name="workbench" options={{ title: '积累' }} />
+      </Tabs>
+      <GlobalWalkieTalkieHost />
+    </View>
   );
 }
 

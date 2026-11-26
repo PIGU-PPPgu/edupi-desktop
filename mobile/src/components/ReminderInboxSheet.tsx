@@ -1,3 +1,4 @@
+import * as Notifications from 'expo-notifications';
 import { type Href, useRouter } from 'expo-router';
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -13,6 +14,7 @@ import {
   Pill,
   Sheet,
   SkeletonCard,
+  SwipeableRow,
   SymbolIcon,
   triggerLightHaptic,
   triggerSuccessHaptic,
@@ -65,6 +67,31 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
     }
   };
 
+  const handleSnoozeOneHour = async (item: (typeof reminders)[number]) => {
+    try {
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: item.title,
+          body: item.body || '点击返回 EduPi 处理该事项',
+          sound: 'edupi-chime.wav',
+          data: {
+            ...(item.task_id ? { taskId: item.task_id } : {}),
+            ...(item.session_id ? { sessionId: item.session_id } : {}),
+            taskTitle: item.title.replace(/^待办提醒：/, ''),
+          },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+          seconds: 3600,
+        },
+      });
+      triggerSuccessHaptic();
+      showToast('已延后 1 小时再响铃提醒', 'info');
+    } catch {
+      showToast('延后提醒失败，请检查通知权限', 'warning');
+    }
+  };
+
   return (
     <Sheet
       visible={visible}
@@ -91,8 +118,21 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                 待处理（{pending.length}）
               </Text>
               {pending.map((item) => (
-                <View
+                <SwipeableRow
                   key={item.reminder_id}
+                  leftSwipeAction={{
+                    label: '已处理',
+                    icon: 'checkmark.circle',
+                    tone: 'success',
+                    onTrigger: () => void handleToggleAck(item.reminder_id, true),
+                  }}
+                  rightSwipeAction={{
+                    label: '1小时后',
+                    icon: 'clock',
+                    tone: 'warning',
+                    onTrigger: () => void handleSnoozeOneHour(item),
+                  }}>
+                <View
                   style={[styles.cardRow, { borderBottomColor: colors.separator }]}>
                   <View style={styles.rowHeader}>
                     <Pill label="待处理" tone="accent" dot />
@@ -145,6 +185,7 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                     </Pressable>
                   </View>
                 </View>
+                </SwipeableRow>
               ))}
             </View>
           ) : null}

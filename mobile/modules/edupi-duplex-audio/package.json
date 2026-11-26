@@ -1,0 +1,8 @@
+{
+  "name": "edupi-duplex-audio",
+  "version": "1.0.0",
+  "description": "EduPi native iOS hardware AEC full-duplex voice engine and App Group bridge for WidgetKit & Share Extension",
+  "main": "index.ts",
+  "license": "MIT",
+  "author": "EduPi"
+}

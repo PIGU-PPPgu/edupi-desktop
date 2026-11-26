@@ -1,12 +1,27 @@
 // Flagship True Full-Duplex Streaming Realtime Voice Call Screen for EduPi
 // Architecture:
 //   - Persistent WebSocket -> WorkClaw `edupi-voice-relay` -> OpenAI GA Realtime (`gpt-realtime-mini` / `gpt-realtime-2.1`)
-//     OR Alibaba Cloud Qwen Audio Realtime (`qwen-audio-3.0-realtime-plus`), selectable live by the teacher.
-//   - Speaks an instant greeting ("老师好，小派在呢，您请说！") the millisecond the call connects.
-//   - Live 100ms 16kHz PCM16 microphone capture via Expo SDK 58 `useAudioStream` + server_vad (0.42s pause).
-//   - Gapless streaming playback via `StreamingWavQueuePlayer` (`AVQueuePlayer`) starting on the very first ~375ms chunk!
-//   - Pure living Bot Avatar UI (`bot-avatars@0.2.2` · MIT License · https://libraries.dev/bots) with zero deep-tool clutter.
+//     OR Alibaba Cloud Qwen Audio Realtime (`qwen-audio-3.0-realtime-plus`, sentence-buffered smooth fallback).
+//   - Native iOS `EduPiDuplexAudio` (`AVAudioEngine` + `.voiceChat` hardware AEC + `AVAudioPlayerNode`) keeps mic
+//     continuously live while speaking for genuine voice barge-in (<5ms flush) + instant soft connect chime!
+//   - Automatic fallback to `useAudioStream` + `StreamingWavQueuePlayer` when native module is unavailable.
+//   - Direct EduPi + Wslh (万事留痕) voice tools with interactive 5-second Undo pill right inside the call!
+//   - Pure living Bot Avatar UI (`bot-avatars@0.2.2` · MIT License · https://libraries.dev/bots).
 
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  beginNativeDuplexTurn,
+  enqueueNativeDuplexAudio,
+  flushNativeDuplexPlayback,
+  isNativeDuplexAudioAvailable,
+  markNativeDuplexStreamEnded,
+  playNativeConnectChime,
+  setNativeDuplexMicMuted,
+  startNativeDuplexAudio,
+  stopNativeDuplexAudio,
+  subscribeNativeMicChunk,
+  subscribeNativePlaybackFinished,
+} from 'edupi-duplex-audio';
 import {
   requestRecordingPermissionsAsync,
   useAudioStream,
@@ -30,6 +45,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getSupabaseClient } from '@/api';
 import { SUPABASE_URL } from '@/api/config';
 import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   IconButton,
@@ -61,6 +77,7 @@ import {
   computeInt16Energy,
   StreamingWavQueuePlayer,
 } from '@/utils/streamingAudioPlayer';
+import { undoVoiceAction } from '@/utils/voiceCommandApi';
 
 const BOT_PREF_KEY = 'edupi_bot_avatar_pref_v2';
 
@@ -68,6 +85,7 @@ export interface RealtimeCallModalProps {
   visible: boolean;
   workspaceId: string | null;
   sessionId: string | null;
+  screenContext?: string;
   onMessagesUpdated?: () => void;
   onSwitchToDeepCall?: () => void;
   onClose: () => void;
@@ -78,6 +96,8 @@ interface RelayServerMessage {
   provider?: string;
   model?: string;
   voice?: string;
+  wslh_linked?: boolean;
+  qwen_buffered?: boolean;
   greeting_text?: string;
   greeting_audio_b64?: string | null;
   greeting_streamed?: boolean;
@@ -93,6 +113,7 @@ interface RelayServerMessage {
   status?: string;
   tool?: string;
   label?: string;
+  undo_token?: string | null;
   ok?: boolean;
   ms?: number;
 }
@@ -101,6 +122,7 @@ export function RealtimeCallModal({
   visible,
   workspaceId,
   sessionId,
+  screenContext,
   onMessagesUpdated,
   onSwitchToDeepCall,
   onClose,
@@ -108,16 +130,26 @@ export function RealtimeCallModal({
   const { colors, isDark, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const queryClient = useQueryClient();
+  const wslh = useWslhSession();
 
   const [callState, setCallState] = useState<BotCallState>('connecting');
   const [appearance, setAppearance] = useState<BotAvatarAppearance>(DEFAULT_BOT_APPEARANCE);
   const [provider, setProvider] = useState<RealtimeProviderId>('openai-mini');
   const [voice, setVoice] = useState<string>('coral');
+  const [autoGreeting, setAutoGreeting] = useState(false);
+  const [hardwareAecActive, setHardwareAecActive] = useState(false);
   const [muted, setMuted] = useState(false);
   const [showCaptions, setShowCaptions] = useState(true);
   const [userCaption, setUserCaption] = useState('');
   const [assistantCaption, setAssistantCaption] = useState('');
-  const [toolBadge, setToolBadge] = useState<{ label: string; ok: boolean; running: boolean } | null>(null);
+  const [toolBadge, setToolBadge] = useState<{
+    label: string;
+    ok: boolean;
+    running: boolean;
+    undoToken?: string | null;
+    undoing?: boolean;
+  } | null>(null);
   const [errorNote, setErrorNote] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
@@ -130,22 +162,35 @@ export function RealtimeCallModal({
   const mountedRef = useRef(true);
   const visibleRef = useRef(visible);
   const sessionIdRef = useRef(sessionId);
+  const screenContextRef = useRef(screenContext);
   const mutedRef = useRef(muted);
   const providerRef = useRef<RealtimeProviderId>(provider);
   const voiceRef = useRef<string>(voice);
+  const autoGreetingRef = useRef(autoGreeting);
   const callStateRef = useRef<BotCallState>('connecting');
   const wsRef = useRef<WebSocket | null>(null);
   const playerRef = useRef<StreamingWavQueuePlayer | null>(null);
+  const usingNativeDuplexRef = useRef(false);
+  const nativeAecEnabledRef = useRef(false);
   const micActiveRef = useRef(false);
   const activeTurnIdRef = useRef(0);
   const connGenRef = useRef(0);
   const lastUiMeterAtRef = useRef(0);
   const prefsReadyRef = useRef<Promise<void>>(Promise.resolve());
   const onMessagesUpdatedRef = useRef(onMessagesUpdated);
+  const wslhRef = useRef(wslh);
 
   useEffect(() => {
     onMessagesUpdatedRef.current = onMessagesUpdated;
   }, [onMessagesUpdated]);
+
+  useEffect(() => {
+    wslhRef.current = wslh;
+  }, [wslh]);
+
+  useEffect(() => {
+    screenContextRef.current = screenContext;
+  }, [screenContext]);
 
   useEffect(() => {
     visibleRef.current = visible;
@@ -168,16 +213,24 @@ export function RealtimeCallModal({
   }, [voice]);
 
   useEffect(() => {
+    autoGreetingRef.current = autoGreeting;
+  }, [autoGreeting]);
+
+  useEffect(() => {
     callStateRef.current = callState;
   }, [callState]);
 
-  // Restore persisted Bot appearance + preferred Realtime provider/voice before first dial
+  // Restore persisted Bot appearance + preferred Realtime provider/voice/greeting before first dial
   useEffect(() => {
     prefsReadyRef.current = SecureStore.getItemAsync(BOT_PREF_KEY)
       .then((raw) => {
         if (!raw) return;
         const parsed = JSON.parse(raw) as Partial<
-          BotAvatarAppearance & { provider?: RealtimeProviderId; voice?: string }
+          BotAvatarAppearance & {
+            provider?: RealtimeProviderId;
+            voice?: string;
+            autoGreeting?: boolean;
+          }
         >;
         setAppearance((prev) => ({
           ...prev,
@@ -199,22 +252,37 @@ export function RealtimeCallModal({
         voiceRef.current = nextVoice;
         setProvider(nextProv);
         setVoice(nextVoice);
+        if (typeof parsed.autoGreeting === 'boolean') {
+          autoGreetingRef.current = parsed.autoGreeting;
+          setAutoGreeting(parsed.autoGreeting);
+        }
       })
       .catch(() => {});
   }, []);
 
   const persistPrefs = useCallback(
-    (nextApp: BotAvatarAppearance, nextProv: RealtimeProviderId, nextVoice: string) => {
+    (
+      nextApp: BotAvatarAppearance,
+      nextProv: RealtimeProviderId,
+      nextVoice: string,
+      nextAutoGreeting = autoGreetingRef.current,
+    ) => {
       void SecureStore.setItemAsync(
         BOT_PREF_KEY,
-        JSON.stringify({ ...nextApp, provider: nextProv, voice: nextVoice }),
+        JSON.stringify({
+          ...nextApp,
+          provider: nextProv,
+          voice: nextVoice,
+          autoGreeting: nextAutoGreeting,
+        }),
       ).catch(() => {});
     },
     [],
   );
 
-  // Live 100ms 16kHz Int16 PCM microphone streaming callback
+  // Live 100ms 16kHz Int16 PCM microphone streaming callback (fallback Expo audio stream)
   const handleMicBuffer = useCallback((buffer: AudioStreamBuffer) => {
+    if (usingNativeDuplexRef.current) return;
     if (!micActiveRef.current || mutedRef.current) return;
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -244,6 +312,10 @@ export function RealtimeCallModal({
   const stopLiveMic = useCallback(() => {
     micActiveRef.current = false;
     setMicLevel(0);
+    if (usingNativeDuplexRef.current) {
+      setNativeDuplexMicMuted(true);
+      return;
+    }
     playerRef.current?.resetSpeakerFlag();
     try {
       if (micStream.isStreaming) {
@@ -261,6 +333,13 @@ export function RealtimeCallModal({
       setCallState('waiting');
       return;
     }
+    if (usingNativeDuplexRef.current) {
+      setNativeDuplexMicMuted(false);
+      micActiveRef.current = true;
+      setErrorNote(null);
+      setCallState('listening');
+      return;
+    }
     try {
       const perm = await requestRecordingPermissionsAsync();
       if (!mountedRef.current || !visibleRef.current) return;
@@ -269,7 +348,6 @@ export function RealtimeCallModal({
         setErrorNote('未开启麦克风权限，请在系统设置中允许 EduPi 使用麦克风');
         return;
       }
-      // Reset player speaker flag so next playback cleanly re-activates `.playback` loudspeaker mode
       playerRef.current?.resetSpeakerFlag();
       if (!micStream.isStreaming) {
         await micStream.start();
@@ -289,16 +367,50 @@ export function RealtimeCallModal({
     }
   }, [micStream, stopLiveMic]);
 
-  // Manage gapless StreamingWavQueuePlayer lifecycle
+  // Subscribe to native hardware-AEC duplex mic & playback events
+  useEffect(() => {
+    const micSub = subscribeNativeMicChunk((ev) => {
+      if (!usingNativeDuplexRef.current || !micActiveRef.current || mutedRef.current) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+      const now = Date.now();
+      if (now - lastUiMeterAtRef.current >= 70) {
+        lastUiMeterAtRef.current = now;
+        setMicLevel(typeof ev.energy === 'number' ? ev.energy : 0);
+      }
+      try {
+        ws.send(JSON.stringify({ type: 'audio', pcm16_b64: ev.pcm16_b64 }));
+      } catch {
+        // ignore
+      }
+    });
+
+    const finishSub = subscribeNativePlaybackFinished(() => {
+      if (!usingNativeDuplexRef.current || !mountedRef.current || !visibleRef.current) return;
+      if (mutedRef.current) {
+        setCallState('sleeping');
+      } else {
+        void startLiveMic();
+      }
+    });
+
+    return () => {
+      micSub.remove();
+      finishSub.remove();
+    };
+  }, [startLiveMic]);
+
+  // Manage fallback StreamingWavQueuePlayer lifecycle
   useEffect(() => {
     mountedRef.current = true;
     const player = new StreamingWavQueuePlayer({
       onPlaybackStart: () => {
-        if (!mountedRef.current || !visibleRef.current) return;
+        if (usingNativeDuplexRef.current || !mountedRef.current || !visibleRef.current) return;
         setCallState('speaking');
       },
       onAllFinished: () => {
-        if (!mountedRef.current || !visibleRef.current) return;
+        if (usingNativeDuplexRef.current || !mountedRef.current || !visibleRef.current) return;
         if (mutedRef.current) {
           setCallState('sleeping');
         } else {
@@ -306,7 +418,7 @@ export function RealtimeCallModal({
         }
       },
       onError: (err) => {
-        if (!mountedRef.current || !visibleRef.current) return;
+        if (usingNativeDuplexRef.current || !mountedRef.current || !visibleRef.current) return;
         setErrorNote(err.message);
         if (!mutedRef.current) {
           void startLiveMic();
@@ -338,6 +450,12 @@ export function RealtimeCallModal({
 
     const cleanupSocket = () => {
       stopLiveMic();
+      if (usingNativeDuplexRef.current) {
+        usingNativeDuplexRef.current = false;
+        nativeAecEnabledRef.current = false;
+        setHardwareAecActive(false);
+        void stopNativeDuplexAudio();
+      }
       playerRef.current?.stopNow();
       const prev = wsRef.current;
       wsRef.current = null;
@@ -368,11 +486,9 @@ export function RealtimeCallModal({
       setElapsedSec(0);
 
       try {
-        // Ensure persisted Realtime provider/voice preferences are loaded before dialing
         await prefsReadyRef.current;
         if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
 
-        // Pre-request microphone permission right at dial time so iOS asks once up front!
         const perm = await requestRecordingPermissionsAsync();
         if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
         if (!perm.granted) {
@@ -388,9 +504,30 @@ export function RealtimeCallModal({
           return;
         }
 
-        // Pre-warm speaker mode so the instant greeting plays loud & clear with 0ms audio-mode lag
-        await playerRef.current?.prepareSpeakerPlayback(true);
-        if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
+        // Start native iOS hardware-AEC full-duplex engine if available (FaceTime-class voice processing!)
+        let nativeStarted = false;
+        if (perm.granted && isNativeDuplexAudioAvailable()) {
+          try {
+            const res = await startNativeDuplexAudio(true);
+            if (res.started) {
+              nativeStarted = true;
+              usingNativeDuplexRef.current = true;
+              nativeAecEnabledRef.current = Boolean(res.aecEnabled);
+              setHardwareAecActive(Boolean(res.aecEnabled));
+              setNativeDuplexMicMuted(true); // unmute right on 'ready'
+            }
+          } catch {
+            nativeStarted = false;
+          }
+        }
+        if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) {
+          if (nativeStarted) void stopNativeDuplexAudio();
+          return;
+        }
+        if (!nativeStarted) {
+          await playerRef.current?.prepareSpeakerPlayback(true);
+          if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
+        }
 
         const wsUrl = buildVoiceRelayWsUrl(SUPABASE_URL);
         const ws = new WebSocket(wsUrl);
@@ -401,6 +538,7 @@ export function RealtimeCallModal({
             ws.close();
             return;
           }
+          const w = wslhRef.current;
           ws.send(
             JSON.stringify({
               type: 'auth',
@@ -409,6 +547,15 @@ export function RealtimeCallModal({
               session_id: sessionIdRef.current || '',
               provider: providerRef.current,
               voice: voiceRef.current,
+              skip_greeting: !autoGreetingRef.current,
+              ...(w.linked && w.getSessionToken()
+                ? {
+                    wslh_session_token: w.getSessionToken(),
+                    wslh_class_id: w.activeClassId || '',
+                    wslh_class_name: w.activeClassName || '',
+                  }
+                : {}),
+              ...(screenContextRef.current ? { screen_context: screenContextRef.current } : {}),
             }),
           );
         };
@@ -432,30 +579,55 @@ export function RealtimeCallModal({
               if (msg.voice) {
                 setVoice(msg.voice);
               }
-              // Speak instant greeting immediately so the teacher hears the phone pick up!
               if (msg.greeting_streamed) {
                 activeTurnIdRef.current = 0;
                 setAssistantCaption(msg.greeting_text || '老师好，小派在呢，您请说！');
                 setUserCaption('');
                 setCallState('speaking');
-                playerRef.current?.beginTurn();
+                if (usingNativeDuplexRef.current) {
+                  beginNativeDuplexTurn();
+                  if (nativeAecEnabledRef.current && !mutedRef.current) {
+                    setNativeDuplexMicMuted(false);
+                    micActiveRef.current = true;
+                  }
+                } else {
+                  playerRef.current?.beginTurn();
+                }
               } else if (msg.greeting_audio_b64) {
                 activeTurnIdRef.current = 0;
                 setAssistantCaption(msg.greeting_text || '老师好，小派在呢，您请说！');
                 setUserCaption('');
                 setCallState('speaking');
-                playerRef.current?.beginTurn();
-                playerRef.current?.enqueueWavBase64(msg.greeting_audio_b64, { isFinal: true });
+                if (usingNativeDuplexRef.current) {
+                  beginNativeDuplexTurn();
+                  enqueueNativeDuplexAudio(msg.greeting_audio_b64, 16000);
+                  markNativeDuplexStreamEnded();
+                } else {
+                  playerRef.current?.beginTurn();
+                  playerRef.current?.enqueueWavBase64(msg.greeting_audio_b64, { isFinal: true });
+                }
               } else {
-                setAssistantCaption(msg.greeting_text || '小派已接通，您请说！');
+                // Instant soft chime + immediate live mic (<0.5s ready, zero 2.5s blocking wait!)
+                if (usingNativeDuplexRef.current) {
+                  playNativeConnectChime();
+                }
+                setAssistantCaption('');
                 void startLiveMic();
               }
               break;
             }
 
             case 'vad_start': {
+              // True full-duplex barge-in: teacher spoke while Bot was speaking -> flush output in <5ms!
+              if (callStateRef.current === 'speaking') {
+                activeTurnIdRef.current += 1;
+                if (usingNativeDuplexRef.current) {
+                  flushNativeDuplexPlayback();
+                } else {
+                  playerRef.current?.stopNow();
+                }
+              }
               setErrorNote(null);
-              setToolBadge(null);
               setCallState('listening');
               break;
             }
@@ -466,19 +638,28 @@ export function RealtimeCallModal({
                   label: msg.label,
                   ok: msg.ok !== false,
                   running: msg.status === 'running',
+                  undoToken: msg.undo_token ?? null,
+                  undoing: false,
                 });
                 if (msg.status === 'done' && msg.ok !== false) {
                   triggerSuccessHaptic();
+                  void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+                  void queryClient.invalidateQueries({ queryKey: ['reminders'] });
+                  if (wslhRef.current.linked) {
+                    void queryClient.invalidateQueries({ queryKey: ['wslh'] });
+                  }
                 }
               }
               break;
             }
 
             case 'vad_stop': {
-              // Teacher paused speaking -> stop mic immediately (zero echo!) & pre-warm speaker while AI thinks!
-              stopLiveMic();
+              // Keep mic continuously live when hardware AEC is active (true full-duplex!).
+              if (!usingNativeDuplexRef.current || !nativeAecEnabledRef.current) {
+                stopLiveMic();
+                void playerRef.current?.prepareSpeakerPlayback();
+              }
               setCallState('thinking');
-              void playerRef.current?.prepareSpeakerPlayback();
               break;
             }
 
@@ -492,11 +673,17 @@ export function RealtimeCallModal({
             case 'response_start': {
               const tid = typeof msg.turn_id === 'number' ? msg.turn_id : activeTurnIdRef.current + 1;
               activeTurnIdRef.current = tid;
-              stopLiveMic();
+              if (!usingNativeDuplexRef.current || !nativeAecEnabledRef.current) {
+                stopLiveMic();
+              }
               setAssistantCaption('');
               setCallState('thinking');
-              playerRef.current?.beginTurn();
-              void playerRef.current?.prepareSpeakerPlayback();
+              if (usingNativeDuplexRef.current) {
+                beginNativeDuplexTurn();
+              } else {
+                playerRef.current?.beginTurn();
+                void playerRef.current?.prepareSpeakerPlayback();
+              }
               break;
             }
 
@@ -512,9 +699,20 @@ export function RealtimeCallModal({
               if (typeof msg.turn_id === 'number' && msg.turn_id !== activeTurnIdRef.current) break;
               if (msg.wav_b64) {
                 setCallState('speaking');
-                playerRef.current?.enqueueWavBase64(msg.wav_b64, { isFinal: msg.final === true });
+                if (usingNativeDuplexRef.current) {
+                  enqueueNativeDuplexAudio(msg.wav_b64, 16000);
+                  if (msg.final === true) {
+                    markNativeDuplexStreamEnded();
+                  }
+                } else {
+                  playerRef.current?.enqueueWavBase64(msg.wav_b64, { isFinal: msg.final === true });
+                }
               } else if (msg.final) {
-                playerRef.current?.markStreamEnded();
+                if (usingNativeDuplexRef.current) {
+                  markNativeDuplexStreamEnded();
+                } else {
+                  playerRef.current?.markStreamEnded();
+                }
               }
               break;
             }
@@ -524,7 +722,11 @@ export function RealtimeCallModal({
               if (msg.assistant_text) {
                 setAssistantCaption(msg.assistant_text);
               }
-              playerRef.current?.markStreamEnded();
+              if (usingNativeDuplexRef.current) {
+                markNativeDuplexStreamEnded();
+              } else {
+                playerRef.current?.markStreamEnded();
+              }
               onMessagesUpdatedRef.current?.();
               break;
             }
@@ -569,22 +771,24 @@ export function RealtimeCallModal({
       connGenRef.current += 1;
       cleanupSocket();
     };
-  }, [visible, workspaceId, reconnectNonce, startLiveMic, stopLiveMic, showToast]);
+  }, [visible, workspaceId, reconnectNonce, startLiveMic, stopLiveMic, showToast, queryClient]);
 
   const handlePrimaryTap = async () => {
     triggerLightHaptic();
     const ws = wsRef.current;
 
-    // If disconnected, one tap reconnects immediately!
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       setReconnectNonce((n) => n + 1);
       return;
     }
 
     if (callState === 'speaking' || callState === 'thinking') {
-      // Instant full-duplex barge-in!
       activeTurnIdRef.current += 1;
-      playerRef.current?.stopNow();
+      if (usingNativeDuplexRef.current) {
+        flushNativeDuplexPlayback();
+      } else {
+        playerRef.current?.stopNow();
+      }
       setMuted(false);
       setErrorNote(null);
       setPokeToken((p) => p + 1);
@@ -598,10 +802,11 @@ export function RealtimeCallModal({
     }
 
     if (callState === 'listening') {
-      // Force-commit immediately (great in noisy rooms if teacher doesn't want to wait 0.42s!)
-      stopLiveMic();
+      if (!usingNativeDuplexRef.current || !nativeAecEnabledRef.current) {
+        stopLiveMic();
+        void playerRef.current?.prepareSpeakerPlayback();
+      }
       setCallState('thinking');
-      void playerRef.current?.prepareSpeakerPlayback();
       try {
         ws.send(JSON.stringify({ type: 'commit' }));
       } catch {
@@ -610,7 +815,6 @@ export function RealtimeCallModal({
       return;
     }
 
-    // Waiting or sleeping -> wake up & listen
     setMuted(false);
     setPokeToken((p) => p + 1);
     await startLiveMic();
@@ -623,10 +827,46 @@ export function RealtimeCallModal({
     setMuted(nextMuted);
     if (nextMuted) {
       stopLiveMic();
-      playerRef.current?.stopNow();
+      if (usingNativeDuplexRef.current) {
+        flushNativeDuplexPlayback();
+      } else {
+        playerRef.current?.stopNow();
+      }
       setCallState('sleeping');
     } else {
       await startLiveMic();
+    }
+  };
+
+  const handleUndoToolAction = async () => {
+    if (!toolBadge?.undoToken || !workspaceId || toolBadge.undoing) return;
+    setToolBadge((prev) => (prev ? { ...prev, undoing: true } : prev));
+    try {
+      const supabase = getSupabaseClient();
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) throw new Error('登录态已失效');
+      const res = await undoVoiceAction({
+        token,
+        workspaceId,
+        undoToken: toolBadge.undoToken,
+      });
+      if (!res.ok) {
+        triggerErrorHaptic();
+        showToast(res.error || '撤销失败', 'error');
+        setToolBadge((prev) => (prev ? { ...prev, undoing: false } : prev));
+        return;
+      }
+      triggerSuccessHaptic();
+      showToast(`已撤销：${res.undone_label || '最近操作'}`, 'info');
+      setToolBadge(null);
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['reminders'] });
+      if (wslh.linked) void queryClient.invalidateQueries({ queryKey: ['wslh'] });
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '撤销失败', 'error');
+      setToolBadge((prev) => (prev ? { ...prev, undoing: false } : prev));
     }
   };
 
@@ -636,12 +876,15 @@ export function RealtimeCallModal({
     if (!clean || !ws || ws.readyState !== WebSocket.OPEN) return;
     setTextDraft('');
     setTextInputOpen(false);
-    stopLiveMic();
-    playerRef.current?.stopNow();
+    if (!usingNativeDuplexRef.current || !nativeAecEnabledRef.current) {
+      stopLiveMic();
+      await playerRef.current?.prepareSpeakerPlayback(true);
+    } else {
+      flushNativeDuplexPlayback();
+    }
     setUserCaption(clean);
     setAssistantCaption('');
     setCallState('thinking');
-    await playerRef.current?.prepareSpeakerPlayback(true);
     ws.send(JSON.stringify({ type: 'text', text: clean }));
   };
 
@@ -654,7 +897,6 @@ export function RealtimeCallModal({
     setVoice(nextVoice);
     persistPrefs(appearance, nextProv, nextVoice);
     setSettingsOpen(false);
-    // Reconnect live call cleanly on the newly selected model!
     setReconnectNonce((n) => n + 1);
   };
 
@@ -676,6 +918,12 @@ export function RealtimeCallModal({
   const handleHangUp = async () => {
     connGenRef.current += 1;
     stopLiveMic();
+    if (usingNativeDuplexRef.current) {
+      usingNativeDuplexRef.current = false;
+      nativeAecEnabledRef.current = false;
+      setHardwareAecActive(false);
+      await stopNativeDuplexAudio();
+    }
     playerRef.current?.stopNow();
     try {
       wsRef.current?.close();
@@ -691,6 +939,12 @@ export function RealtimeCallModal({
     setSettingsOpen(false);
     connGenRef.current += 1;
     stopLiveMic();
+    if (usingNativeDuplexRef.current) {
+      usingNativeDuplexRef.current = false;
+      nativeAecEnabledRef.current = false;
+      setHardwareAecActive(false);
+      await stopNativeDuplexAudio();
+    }
     playerRef.current?.stopNow();
     try {
       wsRef.current?.close();
@@ -868,10 +1122,33 @@ export function RealtimeCallModal({
                     {
                       color: toolBadge.running ? colors.accent : toolBadge.ok ? colors.text : colors.danger,
                       fontWeight: '600',
+                      maxWidth: 196,
                     },
                   ]}>
                   {toolBadge.label}
                 </Text>
+                {!toolBadge.running && toolBadge.ok && toolBadge.undoToken ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="撤销本次语音操作"
+                    disabled={toolBadge.undoing}
+                    onPress={() => void handleUndoToolAction()}
+                    style={{
+                      marginLeft: 4,
+                      paddingHorizontal: 8,
+                      paddingVertical: 2,
+                      borderRadius: 999,
+                      backgroundColor: colors.accentSoft,
+                    }}>
+                    <Text
+                      style={[
+                        typography.caption1,
+                        { color: colors.accent, fontWeight: '700' },
+                      ]}>
+                      {toolBadge.undoing ? '撤销中' : '撤销'}
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             ) : null}
 
@@ -1286,7 +1563,37 @@ export function RealtimeCallModal({
                     {showCaptions ? '字幕已开' : '字幕已关'}
                   </Text>
                 </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    const next = !autoGreeting;
+                    autoGreetingRef.current = next;
+                    setAutoGreeting(next);
+                    persistPrefs(appearance, provider, voice, next);
+                  }}
+                  style={[
+                    styles.optionChip,
+                    {
+                      backgroundColor: autoGreeting ? colors.accentSoft : colors.surfaceSoft,
+                      borderColor: autoGreeting ? colors.accent : colors.separator,
+                      borderRadius: radii.pill,
+                    },
+                  ]}>
+                  <Text
+                    style={[
+                      typography.footnote,
+                      { color: autoGreeting ? colors.accent : colors.text },
+                    ]}>
+                    {autoGreeting ? '接通问候：语音' : '接通提示：轻音秒开'}
+                  </Text>
+                </Pressable>
               </View>
+              {hardwareAecActive ? (
+                <Text style={[typography.caption1, { color: colors.success }]}>
+                  已启用 iOS 硬件回声消除（全双工随时开口插话）
+                </Text>
+              ) : null}
             </View>
 
             {/* Discreet secondary entry to Deep Tool Voice Mode (39 tools) */}

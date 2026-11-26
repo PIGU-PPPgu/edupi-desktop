@@ -1,0 +1,161 @@
+import type { QueryClient } from '@tanstack/react-query';
+import { writeEduPiWidgetSnapshot } from 'edupi-duplex-audio';
+import { File, Paths } from 'expo-file-system';
+
+const CACHE_FILE_NAME = 'edupi-query-cache-v1.json';
+const MAX_CACHE_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_ENTRY_JSON_BYTES = 280_000;
+
+const PERSISTABLE_ROOT_KEYS = new Set([
+  'dashboard',
+  'sessions',
+  'reminders',
+  'facts',
+  'l4Cockpit',
+  'artifacts',
+  'harness',
+  'wslh',
+]);
+
+interface PersistedQueryEntry {
+  queryKey: readonly unknown[];
+  data: unknown;
+  dataUpdatedAt: number;
+}
+
+interface PersistedCachePayload {
+  version: 1;
+  savedAt: number;
+  entries: PersistedQueryEntry[];
+}
+
+function getCacheFile(): File | null {
+  try {
+    return new File(Paths.document, CACHE_FILE_NAME);
+  } catch {
+    return null;
+  }
+}
+
+export function isPersistableQueryKey(queryKey: readonly unknown[]): boolean {
+  if (!Array.isArray(queryKey) || queryKey.length === 0) return false;
+  const root = String(queryKey[0] ?? '');
+  return PERSISTABLE_ROOT_KEYS.has(root);
+}
+
+/**
+ * Synchronously hydrates persisted workspace & Wslh queries on app cold start
+ * so Home renders live teacher data in 0ms without gray skeleton flashes.
+ */
+export function hydrateQueryCacheSync(queryClient: QueryClient): number {
+  const file = getCacheFile();
+  if (!file || !file.exists) return 0;
+  try {
+    const raw = file.textSync();
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as Partial<PersistedCachePayload>;
+    if (parsed.version !== 1 || !Array.isArray(parsed.entries)) return 0;
+    const now = Date.now();
+    let restored = 0;
+    for (const entry of parsed.entries) {
+      if (!entry || !Array.isArray(entry.queryKey) || !isPersistableQueryKey(entry.queryKey)) {
+        continue;
+      }
+      if (typeof entry.dataUpdatedAt !== 'number' || now - entry.dataUpdatedAt > MAX_CACHE_AGE_MS) {
+        continue;
+      }
+      if (entry.data === undefined) continue;
+      queryClient.setQueryData(entry.queryKey, entry.data, {
+        updatedAt: entry.dataUpdatedAt,
+      });
+      restored += 1;
+    }
+    return restored;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Subscribes to React Query cache updates and debounces compact snapshots to disk.
+ */
+export function attachQueryCachePersistence(queryClient: QueryClient): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const flushNow = () => {
+    const file = getCacheFile();
+    if (!file) return;
+    try {
+      const now = Date.now();
+      const entries: PersistedQueryEntry[] = [];
+      for (const q of queryClient.getQueryCache().getAll()) {
+        if (q.state.status !== 'success' || q.state.data === undefined) continue;
+        if (!isPersistableQueryKey(q.queryKey)) continue;
+        if (now - q.state.dataUpdatedAt > MAX_CACHE_AGE_MS) continue;
+        try {
+          const serialized = JSON.stringify(q.state.data);
+          if (serialized.length > MAX_ENTRY_JSON_BYTES) continue;
+        } catch {
+          continue;
+        }
+        entries.push({
+          queryKey: q.queryKey,
+          data: q.state.data,
+          dataUpdatedAt: q.state.dataUpdatedAt,
+        });
+      }
+      const payload: PersistedCachePayload = {
+        version: 1,
+        savedAt: now,
+        entries: entries.slice(0, 48),
+      };
+      file.write(JSON.stringify(payload));
+    } catch {
+      // Never block UI on background cache write
+    }
+  };
+
+  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== 'updated') return;
+    if (event.query.state.status !== 'success') return;
+    if (!isPersistableQueryKey(event.query.queryKey)) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flushNow, 900);
+  });
+
+  return () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    unsubscribe();
+    flushNow();
+  };
+}
+
+export function clearPersistedQueryCache(): void {
+  try {
+    const file = getCacheFile();
+    if (file && file.exists) {
+      file.delete();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export interface EduPiWidgetSnapshot {
+  updatedAt: string;
+  phaseLabel: string;
+  className: string;
+  nextClassTitle: string;
+  nextClassSub: string;
+  topTaskTitle: string;
+  pendingTaskCount: number;
+  absentToday: number;
+  attentionCount: number;
+}
+
+export function syncEduPiWidgetSnapshot(snapshot: EduPiWidgetSnapshot): boolean {
+  return writeEduPiWidgetSnapshot(snapshot as unknown as Record<string, unknown>);
+}
