@@ -52,6 +52,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import { buildParentDraftPrompt } from '@/utils/copyTemplates';
 import { formatShortDate, getTodayIso } from '@/utils/date';
 
@@ -98,6 +99,7 @@ export default function StudentDossierScreen() {
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [wslhManageOpen, setWslhManageOpen] = useState(false);
   const [callingParent, setCallingParent] = useState(false);
+  const [exportingDossierPdf, setExportingDossierPdf] = useState(false);
 
   const hasWslh = Boolean(wslhStudent);
   const defaultTab: DossierTab = hasWslh ? 'homeroom' : 'events';
@@ -508,6 +510,70 @@ export default function StudentDossierScreen() {
                     </Pressable>
                   </>
                 ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={exportingDossierPdf}
+                  onPress={() => {
+                    if (exportingDossierPdf) return;
+                    triggerLightHaptic();
+                    setExportingDossierPdf(true);
+                    const evList = eventsQuery.data?.records ?? [];
+                    const wp = wslhProfileQuery.data;
+                    const lines: string[] = [
+                      `## 学生基本信息`,
+                      `- **姓名**：${displayName}`,
+                      `- **班级**：${displayClass}`,
+                      ...(typeof wslhStudent?.no === 'number' && wslhStudent.no > 0
+                        ? [`- **学号**：#${wslhStudent.no}`]
+                        : []),
+                      ...(traits.length > 0 ? [`- **性格与学情标签**：${traits.join('、')}`] : []),
+                    ];
+                    if (wp?.summary) {
+                      lines.push(
+                        '',
+                        '## 班务综合概况（万事留痕）',
+                        `- **行为总积分**：${wp.summary.behaviorPoints ?? 0} 分（正向 ${wp.summary.positiveBehaviorCount ?? 0} 次 · 提醒 ${wp.summary.negativeBehaviorCount ?? 0} 次）`,
+                        `- **考勤异常**：${wp.summary.attendanceIssues ?? 0} 次`,
+                        `- **待办与风险**：未完成任务 ${wp.summary.taskPending ?? 0}/${wp.summary.taskTotal ?? 0} · 活跃风险 ${wp.summary.activeRisks ?? 0} · 待跟进 ${wp.summary.openFollowups ?? 0}`,
+                      );
+                    }
+                    if (evList.length > 0) {
+                      lines.push('', '## 近期学情与课堂观察');
+                      for (const ev of evList.slice(0, 12)) {
+                        const dt = ev.observed_on || '';
+                        const topicStr = ev.topic ? `【${ev.topic}】` : '';
+                        lines.push(`- **${dt}** ${topicStr}${ev.summary}`);
+                      }
+                    }
+                    const parentNotes = Array.isArray(edupiStudent?.profile?.parent_notes)
+                      ? edupiStudent.profile.parent_notes
+                      : [];
+                    if (parentNotes.length > 0) {
+                      lines.push('', '## 家校沟通记录');
+                      for (const note of parentNotes.slice(0, 8)) {
+                        lines.push(`- ${typeof note === 'string' ? note : JSON.stringify(note)}`);
+                      }
+                    }
+                    void exportArtifactPdfAndShare({
+                      title: `${displayName} · 学生成长与学情档案`,
+                      subtitle: `${displayClass} · 导出日期 ${getTodayIso()}`,
+                      markdown: lines.join('\n'),
+                    })
+                      .then(() => triggerSuccessHaptic())
+                      .catch((err) =>
+                        showToast(err instanceof Error ? err.message : '导出学生档案 PDF 失败', 'error'),
+                      )
+                      .finally(() => setExportingDossierPdf(false));
+                  }}
+                  style={[
+                    styles.heroChip,
+                    { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                  ]}>
+                  <SymbolIcon name="doc.richtext" size={12} color={colors.text} />
+                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                    {exportingDossierPdf ? '生成中…' : '导出档案 PDF'}
+                  </Text>
+                </Pressable>
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {

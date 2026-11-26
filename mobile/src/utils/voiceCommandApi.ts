@@ -11,6 +11,7 @@ export interface VoiceCommandAction {
 
 export interface WalkieTalkieCommandResponse {
   ok: boolean;
+  session_id?: string | null;
   transcript?: string;
   spoken_summary?: string;
   actions?: VoiceCommandAction[];

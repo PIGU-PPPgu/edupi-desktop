@@ -1,5 +1,5 @@
-import { type Href, useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type MobileCalendarItem, type MobileTimetableItem } from '@/api';
@@ -91,6 +91,7 @@ export default function ScheduleScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
+  const params = useLocalSearchParams<{ sharedFileUri?: string; sharedFileName?: string }>();
   const { query, timetable, calendar, upcomingCalendar, pastCalendar } = useDashboardData();
   const { workspaceId } = useSession();
   const todayIso = getTodayIso();
@@ -102,6 +103,23 @@ export default function ScheduleScreen() {
 
   const [mode, setMode] = useState<'timetable' | 'calendar' | 'wslh'>('timetable');
   const [importSheetOpen, setImportSheetOpen] = useState(false);
+  const [sharedImportFile, setSharedImportFile] = useState<{ uri: string; name: string } | null>(
+    null,
+  );
+  const handledSharedUriRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const uri = typeof params.sharedFileUri === 'string' ? params.sharedFileUri.trim() : '';
+    if (!uri || handledSharedUriRef.current === uri) return;
+    handledSharedUriRef.current = uri;
+    const name =
+      typeof params.sharedFileName === 'string' && params.sharedFileName.trim()
+        ? params.sharedFileName.trim()
+        : 'shared-calendar.ics';
+    setMode('calendar');
+    setSharedImportFile({ uri, name });
+    setImportSheetOpen(true);
+  }, [params.sharedFileName, params.sharedFileUri]);
   const [wslhYear, setWslhYear] = useState(() => new Date().getFullYear());
   const [wslhMonth, setWslhMonth] = useState(() => new Date().getMonth() + 1);
   const wslhScheduleQuery = useWslhScheduleQuery(wslhYear, wslhMonth, wslh.linked);
@@ -1319,7 +1337,11 @@ export default function ScheduleScreen() {
       <CalendarImportSheet
         visible={importSheetOpen}
         workspaceId={workspaceId}
-        onClose={() => setImportSheetOpen(false)}
+        initialSharedFile={sharedImportFile}
+        onClose={() => {
+          setImportSheetOpen(false);
+          setSharedImportFile(null);
+        }}
         onCommitted={() => {
           void query.refetch();
         }}

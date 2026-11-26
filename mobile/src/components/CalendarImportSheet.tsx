@@ -1,6 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -35,6 +35,7 @@ interface CalendarImportSheetProps {
   visible: boolean;
   workspaceId: string | null;
   teacherRoleHint?: string;
+  initialSharedFile?: { uri: string; name: string } | null;
   onClose: () => void;
   onCommitted: () => void;
 }
@@ -61,6 +62,7 @@ export function CalendarImportSheet({
   visible,
   workspaceId,
   teacherRoleHint,
+  initialSharedFile,
   onClose,
   onCommitted,
 }: CalendarImportSheetProps) {
@@ -75,6 +77,31 @@ export function CalendarImportSheet({
   const [pickedImageDataUrl, setPickedImageDataUrl] = useState<string | null>(null);
   const [pickedImageName, setPickedImageName] = useState<string | null>(null);
   const [pickedFile, setPickedFile] = useState<{ name: string; base64: string } | null>(null);
+  const loadedSharedUriRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!visible || !initialSharedFile?.uri) return;
+    if (loadedSharedUriRef.current === initialSharedFile.uri) return;
+    loadedSharedUriRef.current = initialSharedFile.uri;
+    const fname = initialSharedFile.name || 'shared-calendar.ics';
+    const isImg = /\.(jpg|jpeg|png|heic|webp)$/i.test(fname);
+    void uriToBase64(initialSharedFile.uri)
+      .then((b64) => {
+        if (isImg) {
+          setInputMode('image');
+          setPickedImageDataUrl(`data:image/jpeg;base64,${b64}`);
+          setPickedImageName(fname);
+        } else {
+          setInputMode('file');
+          setPickedFile({ name: fname, base64: b64 });
+        }
+        setSourceTag(fname.replace(/\.[^.]+$/, '').slice(0, 24) || '微信分享导入');
+        showToast(`已自动载入分享文件「${fname}」，点击解析即可导入`, 'info');
+      })
+      .catch(() => {
+        showToast('读取分享文件失败，请手动选取文件', 'warning');
+      });
+  }, [initialSharedFile, showToast, visible]);
 
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);

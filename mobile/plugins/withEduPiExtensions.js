@@ -233,13 +233,36 @@ function withEduPiExtensions(config) {
         buildEntitlementsPlist(),
       );
 
+      // Copy Siri / Action Button AppIntents Swift source directly into main app folder
+      const mainAppName = mod.modRequest.projectName || 'EduPi';
+      const mainAppDir = path.join(iosRoot, mainAppName);
+      if (fs.existsSync(mainAppDir)) {
+        fs.copyFileSync(
+          path.join(srcRoot, 'EduPiAppIntents', 'EduPiAppIntents.swift'),
+          path.join(mainAppDir, 'EduPiAppIntents.swift'),
+        );
+      }
+
       return mod;
     },
   ]);
 
-  // 3. Wire both extension targets into the generated Xcode project
+  // 3. Wire AppIntents into main target + both extension targets into the generated Xcode project
   config = withXcodeProject(config, (mod) => {
     const project = mod.modResults;
+    const mainAppName = mod.modRequest.projectName || 'EduPi';
+    const mainTarget = project.getFirstTarget();
+    const mainGroup = project.pbxGroupByName(mainAppName);
+    if (mainTarget && mainGroup) {
+      const groupKey = project.findPBXGroupKey({ name: mainAppName });
+      if (groupKey) {
+        project.addSourceFile(
+          `${mainAppName}/EduPiAppIntents.swift`,
+          { target: mainTarget.uuid },
+          groupKey,
+        );
+      }
+    }
     addExtensionTarget(project, {
       name: 'EduPiWidget',
       bundleId: `${mainBundleId}.widget`,

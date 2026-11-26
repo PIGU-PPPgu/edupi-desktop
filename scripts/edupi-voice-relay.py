@@ -1727,12 +1727,81 @@ def execute_voice_tool_sync(
         return {"ok": False, "error": str(exc)[:180]}
 
 
-def persist_voice_turn_sync(cfg: dict, workspace_id: str, session_id: str, provider_id: str, user_text: str, assistant_text: str):
-    if not session_id or (not user_text and not assistant_text):
-        return
+def ensure_voice_session_sync(
+    cfg: dict,
+    workspace_id: str,
+    user_id: str,
+    session_id: str,
+    title_hint: str = "",
+    prefix: str = "📞",
+) -> str:
+    clean_sid = (session_id or "").strip()
+    if clean_sid:
+        return clean_sid
+    svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    if not svc or not workspace_id:
+        return ""
+    bj_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+    clean_hint = (title_hint or "").strip().replace("\n", " ")[:22]
+    title = f"{prefix} {clean_hint}" if clean_hint else f"{prefix} 实时通话 · {bj_now.strftime('%m/%d %H:%M')}"
+    new_sid = f"voice-{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    rest_headers = {
+        "apikey": svc,
+        "Authorization": f"Bearer {svc}",
+        "Accept-Profile": "edupi",
+        "Content-Profile": "edupi",
+        "Content-Type": "application/json",
+        "Prefer": "return=minimal",
+    }
+    try:
+        _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/chat_sessions",
+            headers=rest_headers,
+            body={
+                "workspace_id": workspace_id,
+                "session_id": new_sid,
+                "title": title,
+                "status": "idle",
+                "source_kind": "mobile",
+                "created_by": user_id or None,
+                "created_at": now_iso,
+                "updated_at": now_iso,
+            },
+            method="POST",
+            timeout=5.0,
+        )
+        return new_sid
+    except Exception as exc:
+        log.warning("ensure_voice_session_sync failed: %s", exc)
+        return ""
+
+
+def persist_voice_turn_sync(
+    cfg: dict,
+    workspace_id: str,
+    session_id: str,
+    provider_id: str,
+    user_text: str,
+    assistant_text: str,
+    user_id: str = "",
+    prefix: str = "📞",
+) -> str:
+    if not user_text and not assistant_text:
+        return session_id or ""
     svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
     if not svc:
-        return
+        return session_id or ""
+    effective_sid = ensure_voice_session_sync(
+        cfg,
+        workspace_id,
+        user_id,
+        session_id,
+        title_hint=user_text or assistant_text,
+        prefix=prefix,
+    )
+    if not effective_sid:
+        return ""
     rest_headers = {
         "apikey": svc,
         "Authorization": f"Bearer {svc}",
@@ -1748,10 +1817,10 @@ def persist_voice_turn_sync(cfg: dict, workspace_id: str, session_id: str, provi
         rows.append(
             {
                 "workspace_id": workspace_id,
-                "session_id": session_id,
+                "session_id": effective_sid,
                 "message_id": f"voice-u-{uuid.uuid4().hex[:12]}",
                 "role": "user",
-                "content": f"📞 {user_text}",
+                "content": f"{prefix} {user_text}",
                 "status": "completed",
                 "runner_kind": "cloud",
                 "runner_id": runner_id,
@@ -1764,7 +1833,7 @@ def persist_voice_turn_sync(cfg: dict, workspace_id: str, session_id: str, provi
         rows.append(
             {
                 "workspace_id": workspace_id,
-                "session_id": session_id,
+                "session_id": effective_sid,
                 "message_id": f"voice-a-{uuid.uuid4().hex[:12]}",
                 "role": "assistant",
                 "content": assistant_text,
@@ -1780,7 +1849,7 @@ def persist_voice_turn_sync(cfg: dict, workspace_id: str, session_id: str, provi
             _http_json(f"{SUPABASE_LOCAL}/rest/v1/chat_messages", headers=rest_headers, body=rows, method="POST", timeout=5.0)
             preview = (assistant_text or user_text)[:120]
             _http_json(
-                f"{SUPABASE_LOCAL}/rest/v1/chat_sessions?workspace_id=eq.{urllib.parse.quote(workspace_id)}&session_id=eq.{urllib.parse.quote(session_id)}",
+                f"{SUPABASE_LOCAL}/rest/v1/chat_sessions?workspace_id=eq.{urllib.parse.quote(workspace_id)}&session_id=eq.{urllib.parse.quote(effective_sid)}",
                 headers=rest_headers,
                 body={"last_message_preview": preview, "updated_at": now_iso},
                 method="PATCH",
@@ -1788,6 +1857,7 @@ def persist_voice_turn_sync(cfg: dict, workspace_id: str, session_id: str, provi
             )
         except Exception as exc:
             log.warning("persist_voice_turn failed: %s", exc)
+    return effective_sid
 
 
 # ============================================================================
@@ -1997,14 +2067,24 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
     else:
         spoken_summary = direct_reply or "收到，已处理。"
 
-    if session_id:
-        try:
-            persist_voice_turn_sync(cfg, workspace_id, session_id, "walkie-talkie", transcript, spoken_summary)
-        except Exception:
-            pass
+    effective_sid = session_id
+    try:
+        effective_sid = persist_voice_turn_sync(
+            cfg,
+            workspace_id,
+            session_id,
+            "walkie-talkie",
+            transcript,
+            spoken_summary,
+            user_id=user_id,
+            prefix="🎙️",
+        )
+    except Exception:
+        pass
 
     return {
         "ok": True,
+        "session_id": effective_sid or None,
         "transcript": transcript,
         "spoken_summary": spoken_summary,
         "actions": actions,
@@ -2337,6 +2417,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         stop_event = asyncio.Event()
         turn_state = {
             "turn_id": 0,
+            "session_id": session_id,
             "pcm_buf": bytearray(),
             "chunk_seq": 0,
             "user_transcript": "",
@@ -2633,27 +2714,35 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     await flush_audio_chunk(final=True)
                     u_txt = turn_state["user_transcript"]
                     a_txt = "".join(turn_state["assistant_text"]).strip()
+                    if u_txt or a_txt:
+                        try:
+                            eff_sid = await loop.run_in_executor(
+                                None,
+                                persist_voice_turn_sync,
+                                cfg,
+                                workspace_id,
+                                turn_state["session_id"],
+                                provider_id,
+                                u_txt,
+                                a_txt,
+                                user_id,
+                                "📞",
+                            )
+                            if eff_sid:
+                                turn_state["session_id"] = eff_sid
+                        except Exception as exc:
+                            log.warning("turn_done persist failed: %s", exc)
                     await ws_send_json(
                         c_writer,
                         {
                             "type": "turn_done",
                             "turn_id": turn_state["turn_id"],
+                            "session_id": turn_state["session_id"] or None,
                             "user_transcript": u_txt,
                             "assistant_text": a_txt,
                         },
                         lock=c_lock,
                     )
-                    if session_id and (u_txt or a_txt):
-                        loop.run_in_executor(
-                            None,
-                            persist_voice_turn_sync,
-                            cfg,
-                            workspace_id,
-                            session_id,
-                            provider_id,
-                            u_txt,
-                            a_txt,
-                        )
                     turn_state["user_transcript"] = ""
                     turn_state["assistant_text"].clear()
                 elif t == "error":

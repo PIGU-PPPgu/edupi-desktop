@@ -86,6 +86,7 @@ export interface RealtimeCallModalProps {
   workspaceId: string | null;
   sessionId: string | null;
   screenContext?: string;
+  onSessionCreated?: (sessionId: string) => void;
   onMessagesUpdated?: () => void;
   onSwitchToDeepCall?: () => void;
   onClose: () => void;
@@ -96,6 +97,7 @@ interface RelayServerMessage {
   provider?: string;
   model?: string;
   voice?: string;
+  session_id?: string | null;
   wslh_linked?: boolean;
   qwen_buffered?: boolean;
   greeting_text?: string;
@@ -123,6 +125,7 @@ export function RealtimeCallModal({
   workspaceId,
   sessionId,
   screenContext,
+  onSessionCreated,
   onMessagesUpdated,
   onSwitchToDeepCall,
   onClose,
@@ -178,11 +181,16 @@ export function RealtimeCallModal({
   const lastUiMeterAtRef = useRef(0);
   const prefsReadyRef = useRef<Promise<void>>(Promise.resolve());
   const onMessagesUpdatedRef = useRef(onMessagesUpdated);
+  const onSessionCreatedRef = useRef(onSessionCreated);
   const wslhRef = useRef(wslh);
 
   useEffect(() => {
     onMessagesUpdatedRef.current = onMessagesUpdated;
   }, [onMessagesUpdated]);
+
+  useEffect(() => {
+    onSessionCreatedRef.current = onSessionCreated;
+  }, [onSessionCreated]);
 
   useEffect(() => {
     wslhRef.current = wslh;
@@ -719,6 +727,10 @@ export function RealtimeCallModal({
 
             case 'turn_done': {
               if (msg.turn_id && msg.turn_id !== activeTurnIdRef.current) break;
+              if (msg.session_id && msg.session_id !== sessionIdRef.current) {
+                sessionIdRef.current = msg.session_id;
+                onSessionCreatedRef.current?.(msg.session_id);
+              }
               if (msg.assistant_text) {
                 setAssistantCaption(msg.assistant_text);
               }

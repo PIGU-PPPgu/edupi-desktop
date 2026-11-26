@@ -8,6 +8,7 @@ import {
   type RecordingOptions,
 } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
+import { File as ExpoFile } from 'expo-file-system';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -421,6 +422,75 @@ export default function ChatModalScreen() {
       mounted = false;
     };
   }, [draftScopeKey, initialPrompt]);
+
+  const handledSharedUriRef = useRef<string | null>(null);
+
+  // Auto-attach incoming image/file shared from WeChat/Files via iOS Share Extension
+  useEffect(() => {
+    const uri = typeof params.sharedUri === 'string' ? params.sharedUri.trim() : '';
+    if (!uri || handledSharedUriRef.current === uri) return;
+    handledSharedUriRef.current = uri;
+    const fileName =
+      typeof params.sharedName === 'string' && params.sharedName.trim()
+        ? params.sharedName.trim()
+        : 'shared-attachment';
+    const mime =
+      typeof params.sharedMime === 'string' && params.sharedMime.trim()
+        ? params.sharedMime.trim()
+        : 'application/octet-stream';
+
+    void (async () => {
+      try {
+        const f = new ExpoFile(uri);
+        const isImg = mime.startsWith('image/') || /\.(jpg|jpeg|png|heic|webp)$/i.test(fileName);
+        if (isImg) {
+          const b64 = await f.base64();
+          const finalMime = mime.startsWith('image/') ? mime : 'image/jpeg';
+          setAttachments((prev) => [
+            ...prev.slice(0, 3),
+            {
+              id: nextLocalId('share-img'),
+              kind: 'image',
+              name: fileName,
+              mime_type: finalMime,
+              data_url: `data:${finalMime};base64,${b64}`,
+              previewUri: uri,
+            },
+          ]);
+          showToast(`已载入分享图片「${fileName}」`, 'info');
+          return;
+        }
+        if (isReadableTextFile(fileName, mime)) {
+          const textContent = (await f.text()).slice(0, 14_000);
+          setAttachments((prev) => [
+            ...prev.slice(0, 3),
+            {
+              id: nextLocalId('share-txt'),
+              kind: 'file',
+              name: fileName,
+              mime_type: mime,
+              text_content: textContent,
+            },
+          ]);
+          showToast(`已载入分享文档「${fileName}」`, 'info');
+          return;
+        }
+        setAttachments((prev) => [
+          ...prev.slice(0, 3),
+          {
+            id: nextLocalId('share-doc'),
+            kind: 'file',
+            name: fileName,
+            mime_type: mime,
+            text_content: `[外部应用分享的附件：${fileName} (${mime})]`,
+          },
+        ]);
+        showToast(`已附加「${fileName}」`, 'info');
+      } catch {
+        showToast('已接收分享提示，但附件读取受限', 'warning');
+      }
+    })();
+  }, [params.sharedMime, params.sharedName, params.sharedUri, showToast]);
 
   // Smoothly scroll conversation into view whenever the software keyboard rises
   useEffect(() => {
@@ -2089,6 +2159,10 @@ export default function ChatModalScreen() {
             ? `对话页 · 当前关联任务：${linkedTaskTitle}`
             : 'AI 协作对话页'
         }
+        onSessionCreated={(sid) => {
+          setActiveSessionId(sid);
+          void refreshSessions();
+        }}
         onMessagesUpdated={() => {
           if (workspaceId && activeSessionId) {
             void fetchChatMessages(workspaceId, { sessionId: activeSessionId }).then((loaded) => {

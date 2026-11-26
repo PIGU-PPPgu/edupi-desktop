@@ -63,6 +63,7 @@ const WALKIE_RECORDING_OPTIONS: RecordingOptions = {
 type WalkiePhase = 'idle' | 'recording' | 'processing' | 'result';
 
 interface ResultState {
+  sessionId: string | null;
   transcript: string;
   summary: string;
   actions: VoiceCommandAction[];
@@ -255,6 +256,7 @@ export function GlobalWalkieTalkieHost() {
         }
         triggerSuccessHaptic();
         setResult({
+          sessionId: res.session_id ?? null,
           transcript: res.transcript || '',
           summary: res.spoken_summary || '已处理',
           actions,
@@ -426,6 +428,33 @@ export function GlobalWalkieTalkieHost() {
                 </Text>
               ) : null}
             </View>
+            {result.sessionId ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="在对话中继续"
+                onPress={() => {
+                  const sid = result.sessionId;
+                  clearDismissTimer();
+                  setResult(null);
+                  setPhase('idle');
+                  triggerLightHaptic();
+                  if (sid) {
+                    router.push({ pathname: '/chat', params: { sessionId: sid } } as unknown as Href);
+                  }
+                }}
+                style={[
+                  styles.undoBtn,
+                  {
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderRadius: radii.pill,
+                  },
+                ]}>
+                <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                  续聊
+                </Text>
+              </Pressable>
+            ) : null}
             {result.undoToken ? (
               <Pressable
                 accessibilityRole="button"

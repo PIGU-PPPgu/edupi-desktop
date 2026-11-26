@@ -1715,6 +1715,99 @@ async function handleServiceCronL4Scan(
   });
 }
 
+async function handleServiceCronDispatchDueReminders(
+  request: Request,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
+  const authHeader = request.headers.get("authorization") || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!serviceRoleKey || !supabaseUrl || !token || token !== serviceRoleKey) {
+    throw new ApiError(401, "unauthorized", "到期提醒推送鉴权无效");
+  }
+  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
+  });
+  const adminDb = adminClient.schema("edupi");
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const earliestIso = new Date(now.getTime() - 24 * 3_600_000).toISOString();
+  const targetWs = typeof body.workspace_id === "string" && body.workspace_id.trim()
+    ? body.workspace_id.trim()
+    : null;
+  const dryRun = body.dry_run === true;
+
+  let query = adminDb
+    .from("reminder_notifications")
+    .select("workspace_id,reminder_id,task_id,session_id,title,body,due_at")
+    .is("delivered_at", null)
+    .is("acknowledged_at", null)
+    .not("due_at", "is", null)
+    .lte("due_at", nowIso)
+    .gte("due_at", earliestIso)
+    .order("due_at", { ascending: true })
+    .limit(40);
+  if (targetWs) {
+    query = query.eq("workspace_id", targetWs);
+  }
+  const { data: dueRows, error } = await query;
+  if (error) {
+    throw new ApiError(500, "db_error", error.message);
+  }
+
+  const rows = Array.isArray(dueRows) ? dueRows : [];
+  let claimed = 0;
+  let pushed = 0;
+  const dispatchedIds: string[] = [];
+
+  for (const row of rows) {
+    const wsId = String(row.workspace_id || "");
+    const remId = String(row.reminder_id || "");
+    if (!wsId || !remId) continue;
+
+    // Atomic single-delivery claim (prevents duplicate APNs pushes on overlapping cron ticks)
+    const { data: claimedRows, error: claimErr } = await adminDb
+      .from("reminder_notifications")
+      .update({ delivered_at: nowIso })
+      .eq("workspace_id", wsId)
+      .eq("reminder_id", remId)
+      .is("delivered_at", null)
+      .select("reminder_id");
+    if (claimErr || !Array.isArray(claimedRows) || claimedRows.length === 0) {
+      continue;
+    }
+    claimed += 1;
+    dispatchedIds.push(remId);
+
+    if (!dryRun) {
+      const extraData: Record<string, unknown> = { reminderId: remId };
+      if (row.task_id) extraData.taskId = String(row.task_id);
+      if (row.session_id) extraData.sessionId = String(row.session_id);
+      if (row.title) extraData.taskTitle = String(row.title).replace(/^待办提醒：/u, "");
+      const deliveredCount = await sendExpoPushBestEffort(
+        adminDb,
+        wsId,
+        String(row.title || "EduPi 定时提醒"),
+        String(row.body || "点击返回 EduPi 处理该事项"),
+        extraData,
+      );
+      pushed += deliveredCount;
+    }
+  }
+
+  return json({
+    ok: true,
+    checked: rows.length,
+    claimed,
+    pushed,
+    dispatched_ids: dispatchedIds,
+    ran_at: nowIso,
+    external_send: false,
+  });
+}
+
 async function handleServiceHeadlessPi(
   request: Request,
   body: Record<string, unknown>,
@@ -1868,6 +1961,9 @@ async function handlePost(request: Request): Promise<Response> {
   const preAction = text(body.action, 48);
   if (preAction === "cron_l4_proactive_scan") {
     return await handleServiceCronL4Scan(request, body);
+  }
+  if (preAction === "cron_dispatch_due_reminders") {
+    return await handleServiceCronDispatchDueReminders(request, body);
   }
   if (preAction === "headless_pi_heartbeat" || preAction === "headless_pi_poll_and_run") {
     return await handleServiceHeadlessPi(request, body, preAction);
