@@ -37,6 +37,112 @@ export function resolveVoicePair(requested?: string, fallbackId = "longanqian"):
   return { id: def.id, realtimeId: def.realtimeId, ttsId: def.ttsId };
 }
 
+export function resolveOpenAiVoiceKey(): string | null {
+  const k = Deno.env.get("OPENAI_REALTIME_API_KEY")?.trim() || "";
+  return k || null;
+}
+
+/**
+ * Fast OpenAI transcription (`gpt-4o-mini-transcribe` ~1.5s vs Qwen 5-8s) for Deep Tool Voice Mode.
+ * Normalizes any iOS WAV/PCM16 input to clean 16kHz mono WAV and short-circuits dead silence in <30ms.
+ */
+export async function transcribeWithOpenAiFast(audioBase64: string): Promise<{
+  transcript: string;
+  model: string;
+  audio_stats: { source_sample_rate: number; source_channels: number; duration_ms: number; rms: number };
+} | null> {
+  const apiKey = resolveOpenAiVoiceKey();
+  if (!apiKey) return null;
+  const rawBytes = base64ToBytes(audioBase64);
+  const norm = normalizeWavOrPcmTo16kMono(rawBytes);
+  const stats = {
+    source_sample_rate: norm.sourceSampleRate,
+    source_channels: norm.sourceChannels,
+    duration_ms: norm.durationMs,
+    rms: Number(norm.rms.toFixed(4)),
+  };
+  if (norm.durationMs < 150 || norm.rms < 0.0025) {
+    return { transcript: "", model: "gpt-4o-mini-transcribe", audio_stats: stats };
+  }
+  const wavBytes = wrapPcm16AsWav(norm.pcm16, 16000, 1);
+  const form = new FormData();
+  form.append("model", "gpt-4o-mini-transcribe");
+  form.append("language", "zh");
+  form.append("file", new Blob([wavBytes], { type: "audio/wav" }), "speech.wav");
+  const resp = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!resp.ok) {
+    throw new Error(`OpenAI ASR HTTP ${resp.status}`);
+  }
+  const data = (await resp.json()) as { text?: string };
+  return {
+    transcript: String(data.text || "").trim(),
+    model: "gpt-4o-mini-transcribe",
+    audio_stats: stats,
+  };
+}
+
+/**
+ * Fast OpenAI MP3 speech synthesis (`tts-1` ~2.0s vs Qwen token-plan ~10.9s) for Deep Tool Voice Mode.
+ */
+export async function synthesizeWithOpenAiFast(
+  rawText: string,
+  opts?: { voice?: string; skipRewrite?: boolean },
+): Promise<{
+  audio_base64: string;
+  mime: string;
+  spoken_text: string;
+  model: string;
+  voice: string;
+  bytes: number;
+} | null> {
+  const apiKey = resolveOpenAiVoiceKey();
+  if (!apiKey) return null;
+  const spokenText = opts?.skipRewrite ? rawText.trim().slice(0, 900) : rewriteMarkdownForSpeech(rawText, 900);
+  if (!spokenText) throw new Error("朗读文本为空");
+  const vIn = (opts?.voice || "").trim();
+  const oaiVoice =
+    vIn === "longanlufeng" || vIn === "cedar"
+      ? "onyx"
+      : vIn === "longanlingxin" || vIn === "alloy"
+        ? "alloy"
+        : vIn === "marin"
+          ? "nova"
+          : "coral";
+  const resp = await fetch("https://api.openai.com/v1/audio/speech", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "tts-1",
+      voice: oaiVoice,
+      input: spokenText,
+      response_format: "mp3",
+      speed: 1.08,
+    }),
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!resp.ok) {
+    throw new Error(`OpenAI TTS HTTP ${resp.status}`);
+  }
+  const buf = new Uint8Array(await resp.arrayBuffer());
+  if (buf.byteLength === 0) throw new Error("OpenAI TTS 返回空音频");
+  return {
+    audio_base64: bytesToBase64(buf),
+    mime: "audio/mpeg",
+    spoken_text: spokenText,
+    model: "tts-1",
+    voice: oaiVoice,
+    bytes: buf.byteLength,
+  };
+}
+
 export function resolveQwenVoiceConfig(): QwenVoiceConfig | null {
   const apiKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
   if (!apiKey) return null;

@@ -113,6 +113,14 @@ export interface MobileChatMessage {
   updated_at: string;
 }
 
+export interface SavedAiProviderProfile {
+  base_url: string | null;
+  model_id: string | null;
+  has_key: boolean;
+  key_masked: string | null;
+  updated_at: string | null;
+}
+
 export interface AiModelConfig {
   provider: string;
   base_url: string;
@@ -122,6 +130,7 @@ export interface AiModelConfig {
   execution_target?: ExecutionTarget;
   has_custom_key: boolean;
   key_masked: string | null;
+  saved_profiles?: Record<string, SavedAiProviderProfile>;
   system_prompt_extra: string;
   updated_at: string | null;
   server_default_available: boolean;
@@ -921,7 +930,7 @@ export async function saveAiModelConfig(
 
 export async function testAiModelConfig(
   workspaceId: string,
-  params: { baseUrl?: string; modelId?: string; apiKey?: string } = {},
+  params: { provider?: string; baseUrl?: string; modelId?: string; apiKey?: string } = {},
 ) {
   return chatFetch<{
     ok: boolean;
@@ -932,6 +941,7 @@ export async function testAiModelConfig(
     method: 'POST',
     body: {
       action: 'test_ai_config',
+      ...(params.provider ? { provider: params.provider } : {}),
       ...(params.baseUrl ? { base_url: params.baseUrl.trim() } : {}),
       ...(params.modelId ? { model_id: params.modelId.trim() } : {}),
       ...(params.apiKey ? { api_key: params.apiKey.trim() } : {}),

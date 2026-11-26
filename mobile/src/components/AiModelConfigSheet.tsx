@@ -25,6 +25,13 @@ interface AiModelConfigSheetProps {
 
 const PRESETS = [
   {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    modelId: 'gpt-4.1-mini',
+    hint: 'gpt-4.1-mini / gpt-4o-mini',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com',
@@ -46,10 +53,17 @@ const PRESETS = [
     hint: 'gpt-5.6-terra / gpt-5.6-sol',
   },
   {
+    id: 'magpie',
+    label: 'Magpie 云端默认',
+    baseUrl: 'https://api-magpie.intelliedu.cc/v1',
+    modelId: 'group/coding-l1',
+    hint: 'group/coding-l1（推荐快）/ group/coding-free',
+  },
+  {
     id: 'custom',
     label: '自定义',
     baseUrl: 'https://api.openai.com/v1',
-    modelId: 'gpt-4o-mini',
+    modelId: 'gpt-4.1-mini',
     hint: '任意 OpenAI 兼容接口',
   },
 ] as const;
@@ -70,9 +84,19 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
   const [testResult, setTestResult] = useState<string | null>(null);
 
   const cfg = configQuery.data;
+  const savedProfiles = cfg?.saved_profiles || {};
   const provider = draftProvider ?? cfg?.provider ?? 'deepseek';
-  const baseUrl = draftBaseUrl ?? cfg?.base_url ?? 'https://api.deepseek.com';
-  const modelId = draftModelId ?? cfg?.model_id ?? 'deepseek-flash';
+  const savedForSelected = savedProfiles[provider];
+  const selectedHasKey = Boolean(
+    savedForSelected?.has_key || (cfg?.provider === provider && cfg?.has_custom_key),
+  );
+  const selectedKeyMasked =
+    savedForSelected?.key_masked || (cfg?.provider === provider ? cfg?.key_masked : null) || null;
+  const selectedIsServerDefault = Boolean(cfg?.server_default_available && provider === 'magpie');
+  const baseUrl =
+    draftBaseUrl ?? savedForSelected?.base_url ?? (cfg?.provider === provider ? cfg?.base_url : undefined) ?? 'https://api.deepseek.com';
+  const modelId =
+    draftModelId ?? savedForSelected?.model_id ?? (cfg?.provider === provider ? cfg?.model_id : undefined) ?? 'deepseek-flash';
   const extraPrompt = draftExtraPrompt ?? cfg?.system_prompt_extra ?? '';
 
   const handleClose = () => {
@@ -87,9 +111,11 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
 
   const handleSelectPreset = (preset: (typeof PRESETS)[number]) => {
     triggerSelectionHaptic();
+    const saved = savedProfiles[preset.id];
     setDraftProvider(preset.id);
-    setDraftBaseUrl(preset.baseUrl);
-    setDraftModelId(preset.modelId);
+    setDraftBaseUrl(saved?.base_url || preset.baseUrl);
+    setDraftModelId(saved?.model_id || preset.modelId);
+    setApiKey('');
     setTestResult(null);
   };
 
@@ -99,6 +125,7 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
     setTestResult(null);
     try {
       const res = await testAiModelConfig(workspaceId, {
+        provider,
         baseUrl,
         modelId,
         apiKey: apiKey.trim() || undefined,
@@ -122,6 +149,11 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
       showToast('请填写 Base URL 和模型 ID', 'warning');
       return;
     }
+    if (!apiKey.trim() && !selectedHasKey && !selectedIsServerDefault) {
+      triggerErrorHaptic();
+      showToast('请先填写当前供应商的 API Key', 'warning');
+      return;
+    }
     try {
       await saveMutation.mutateAsync({
         provider,
@@ -131,7 +163,7 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
         systemPromptExtra: extraPrompt.trim(),
       });
       triggerSuccessHaptic();
-      showToast('云端 AI 模型配置已保存', 'success');
+      showToast(`已切换并保存：${modelId.trim()}（其他已存密钥均已保留）`, 'success');
       onSaved?.();
       handleClose();
     } catch (err) {
@@ -158,9 +190,9 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
                 <Pill
                   label={
                     cfg?.active_source === 'workspace'
-                      ? '已启用工作区自定义 Key'
+                      ? `当前生效：${cfg.provider} · ${cfg.model_id}`
                       : cfg?.active_source === 'server_default'
-                        ? `默认通道：${cfg.server_default_label || 'DeepSeek'}`
+                        ? `当前默认：${cfg.model_id || cfg.server_default_label || 'Magpie'}`
                         : '待配置 API Key'
                   }
                   tone={cfg?.active_source ? 'accent' : 'neutral'}
@@ -168,18 +200,23 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
                 />
               </View>
               <Text style={[typography.footnote, { color: colors.textMuted }]}>
-                桌面端在线时优先本机执行；桌面端离线时自动走此云端通道，支持实时读取课表、学生档案与写入任务。
+                每个供应商的 API Key 与模型 ID 均独立保存，自由切换不会丢失已存密钥；实时语音模型请在通话页右上角切换。
               </Text>
             </View>
           </Card>
 
           <View style={{ gap: spacing.xs }}>
             <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-              快速预设
+              模型供应商（绿点表示已存密钥，可直接切换）
             </Text>
             <View style={styles.presetRow}>
               {PRESETS.map((preset) => {
                 const active = provider === preset.id;
+                const hasSaved = Boolean(
+                  savedProfiles[preset.id]?.has_key ||
+                    (cfg?.provider === preset.id && cfg?.has_custom_key) ||
+                    (preset.id === 'magpie' && cfg?.server_default_available),
+                );
                 return (
                   <Pressable
                     key={preset.id}
@@ -193,6 +230,9 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
                         backgroundColor: active ? colors.accentSoft : colors.surface,
                       },
                     ]}>
+                    {hasSaved ? (
+                      <View style={[styles.savedDot, { backgroundColor: colors.success }]} />
+                    ) : null}
                     <Text
                       style={[
                         typography.footnote,
@@ -256,7 +296,12 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
 
             <View style={{ gap: 6 }}>
               <Text style={[typography.caption1, { color: colors.textDim }]}>
-                API Key{cfg?.key_masked ? `（已保存：${cfg.key_masked}，留空保持不变）` : ''}
+                API Key
+                {selectedKeyMasked
+                  ? `（该供应商已保存：${selectedKeyMasked}，留空沿用）`
+                  : selectedIsServerDefault
+                    ? '（已内置云端默认密钥，留空即可直接用）'
+                    : '（未保存，请输入该供应商密钥）'}
               </Text>
               <TextInput
                 value={apiKey}
@@ -264,7 +309,11 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
                 autoCapitalize="none"
                 autoCorrect={false}
                 secureTextEntry
-                placeholder={cfg?.has_custom_key ? '留空沿用已保存的密钥' : 'sk-...'}
+                placeholder={
+                  selectedHasKey || selectedIsServerDefault
+                    ? '留空沿用该供应商已保存的密钥'
+                    : 'sk-...'
+                }
                 placeholderTextColor={colors.textDim}
                 style={[
                   typography.body,
@@ -343,9 +392,17 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   presetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderWidth: StyleSheet.hairlineWidth * 1.5,
+  },
+  savedDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   input: {
     paddingHorizontal: 12,

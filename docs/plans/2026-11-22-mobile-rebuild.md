@@ -55,14 +55,15 @@
 | M6 | 云端 Headless Runtime | 验收通过（已常驻上线） | 已于 WorkClaw 部署 `edupi-headless-pi.service`（`active` 常驻守护进程），接入用户授权的 Magpie（优先 `group/coding-free`，自动回退 `group/coding-l1`，不设预算上限），每 25s 上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（严格桌面优先退让） | 已上线运行 |
 | M7 | 推送通知与提醒续聊 | 验收通过（APNs 注册已实机核验） | Apple Developer APNs 密钥 `QLMBSX2664` 已上云 WorkClaw；用户真机安装 `1.0.0 (19)` 后 `edupi.mobile_push_tokens` 已实测收到真实 APNs 设备令牌（`2026-11-26 03:22:52 UTC`），客户端 48h 排程 + `edupi-chime.wav` 持续包含于 `1.0.0 (20)` | 真机 APNs 令牌已注册 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (20)`（`com.abcwyc.edupi`）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-26 12:21:46 +08:00），全量临时归档与中间产物已清理（释放 9.1 GiB）；待用户真机安装 `1.0.0 (20)` 验收亚秒级实时语音 | 已上传 TestFlight `1.0.0 (20)`，待真机验收 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (21)`（`com.abcwyc.edupi`）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-26 14:06:06 +08:00），全量临时归档与中间产物已清理（释放 9.1 GiB）；待用户真机安装 `1.0.0 (21)` 验收 1.5 秒原生语音办事与多供应商密钥切换 | 已上传 TestFlight `1.0.0 (21)`，待真机验收 |
 | M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
 | M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | 已包含于 `1.0.0 (20)` |
 | M16 | 万事留痕 APNs 动态 `bundleId` 推送路由（跨仓授权完成） | 已实现待验收 | 已按用户明确授权改造 `Headteacher-helper`（`mobilePushApns.js` / `mobilePushDispatch.js` / `index.js` / `mobilePushStore.js` / `app.js`），支持 `com.abcwyc.edupi` + `edupi-chime.wav` 路由并拒绝伪造 topic；73/73 单测全过（待该仓下次云函数发布后真机联调） | 本地 73/73 测试通过 |
 | M23–M24 | `1.0.0 (16)–(17)` 全屏图谱/ABC单生隔离/LeiBox主动卡组/全Tab去重标题/GFM表格零闪烁/12中国连接器/iOS通知链路与专属清音 | 已实现待验收 | 已包含于后续版本上传 TestFlight | 已被 `1.0.0 (20)` 取代 |
 | M25 | `1.0.0 (18)` APNs 云端打通 + 常驻 Headless Pi + 智能行事历导入去重改期与 L4 倒排提前交付 + OpenMausBot 风格 Qwen 语音通话 | 已实现待验收 | 全套后端已上线 WorkClaw、9/9 B18 实测与 11+8+19 回归全绿 | 已被 `1.0.0 (20)` 取代 |
 | M26 | `1.0.0 (19)` 根治真机语音通话 5 项链路故障 + 独立实时通话页（`bot-avatars@0.2.2` 动态 Bot 形态） | 已实现待验收 | 用户真机安装后 APNs 令牌已注册成功；用户反馈 HTTP 轮次仍偏慢且接通无主动迎宾，已于 `M27` 全面升级为长连接全双工流式架构 | 已被 `1.0.0 (20)` 取代 |
-| M27 | `1.0.0 (20)` 真正亚秒级长连接全双工实时语音（OpenAI GA Realtime + 阿里云通义实时多模型自由切换）+ 接通主动迎宾 + 首页一键主通话入口 + WorkClaw BBR/16kHz 跨境流控优化 | 已实现待验收 | WorkClaw 常驻 `edupi-voice-relay.service`（`wss://edupi.intelliclass.online/voice-realtime`）+ TCP BBR 上线；接入已验额度的 OpenAI GA Realtime（默认 `gpt-realtime-mini` 服务端首音 ~0.87s / 可选 `gpt-realtime-2.1` ~1.02s / 可选阿里云 `qwen-audio-3.0-realtime-plus`）；接通瞬间播报缓存迎宾语「老师好，小派在呢，您请说！」；客户端升级 `useAudioStream` 100ms 实时推流 + `StreamingWavQueuePlayer` 边下边播 + 5 柱实时麦克风能量条 + 首页顶栏主电话按钮直达纯净 Bot 通话页；公网 WSS 实测 9/9 + 全回归 50/50 全绿并上传 TestFlight `1.0.0 (20)`（2026-11-26 12:21:46 +08:00），已清理 9.1 GiB 临时产物 | 已上传 TestFlight `1.0.0 (20)`，待真机实测 |
+| M27 | `1.0.0 (20)` 真正亚秒级长连接全双工实时语音（OpenAI GA Realtime + 阿里云通义实时多模型自由切换）+ 接通主动迎宾 + 首页一键主通话入口 + WorkClaw BBR/16kHz 跨境流控优化 | 已实现待验收 | WorkClaw 常驻 `edupi-voice-relay.service` + TCP BBR 上线；公网 WSS 实测 9/9 通过并上传 TestFlight `1.0.0 (20)`；已由 `M28`（`1.0.0 (21)`）升级接棒 | 已被 `1.0.0 (21)` 取代 |
+| M28 | `1.0.0 (21)` 实时语音 1.5 秒原生 9 工具直连执行 + 深度语音 5 倍提速与防 60s 强杀 + 多供应商独立 API Key 密钥库（修复切换丢 Key 与 Magpie 锁定假象） | 已实现待验收 | 实测定位 Qwen 慢（`token-plan` 声码器限速每 0.4s 音频耗时 1.8–5.2s，TTS 10.92s）与语音办事慢（深度模式串联 Qwen ASR+`coding-free` 13.3s/轮触发 3 次 Deno 强杀+Qwen TTS）两大根因；为实时语音中继直接挂载 9 项原生工具（实测 `create_task` 1.32s/7ms 写库、`schedule_reminder` 1.44s/9ms、`update_task` 1.20s、`dispatch_heavy_task` 异步后台派单）并加前端实时动作徽章；深度语音切 OpenAI `gpt-4o-mini-transcribe`（1.87s）+ `tts-1`（2.39s）与 `coding-free` 12s 粘性回退 `coding-l1`；新增 `workspace_ai_settings.saved_profiles` JSONB 按供应商独立保留 API Key、移除 Headless Pi 硬编码 Magpie 标签；6/6 Build 21 真库实测 + 54/54 回归全绿，已上传 TestFlight `1.0.0 (21)`（2026-11-26 14:06:06 +08:00），清理 ~9.1 GiB 临时产物 | 已上传 TestFlight `1.0.0 (21)`，待真机实测 |
 
 ---
 
@@ -602,4 +603,27 @@
     - 签名真机 Archive → `** ARCHIVE SUCCEEDED **`（校验 `1.0.0 / 20`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav 76K`、`aps-environment`）→ `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-26 12:21:46 +08:00`）。
   - **临时产物清理（已核验释放 ~9.1 GiB）**：核对 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b20`（`5.8G`）、`/tmp/edupi-tf-archive-b20`（`2.6G`）与 `mobile/ios/`（`674M`），磁盘可用空间保持 `633 GiB`。
 - **未验证条件**：
-  - 待用户在物理 iPhone 上更新 TestFlight `EduPi 1.0.0 (20)` 实测：从首页或对话顶栏蓝色电话一键接通后是否立刻听到迎宾语音「老师好，小派在呢，您请说！」，实测 5 柱麦克风实时收音与亚秒级回答速度，并可在右上角设置内自由切换「OpenAI 极速 / OpenAI 旗舰 / 通义实时」三款模型与音色。
+  - 待用户在物理 iPhone 上更新 TestFlight `EduPi 1.0.0 (20)` 实测：已于 `M28`（`1.0.0 (21)`）升级包含实时语音原生工具与多供应商密钥库。
+
+### M28：`1.0.0 (21)` 实时语音 1.5 秒原生 9 工具执行 + 深度语音 5 倍提速 + 多供应商独立 API Key 密钥库（修复切换丢 Key 与 Magpie 锁定）
+- **代码版本**：分支 `codex/mobile-rebuild-20261122`（基于 `0947af20`，详见本次提交）
+- **运行环境**：WorkClaw `edupi.intelliclass.online`（`edupi-voice-relay.service` + `edupi-supabase.service` + `edupi-headless-pi.service` + OpenAI GA Realtime/TTS/ASR）+ Xcode Release iOS Simulator (`iPhone 17 Pro`) + App Store Connect TestFlight
+- **精准根因定位（2026-11-26 实测数据）**：
+  1. **Qwen 为何慢**：`token-plan` 密钥仅允许访问 `token-plan.maas.qianwenaiapi.com`（`cn-beijing` 返回 `401`），其 `qwen-audio-3.0-realtime-plus` 虽然首字 0.98s，但服务端音频声码器严重限速——每片 `19,200B`（仅 `0.40s` 语音）耗时 `1.8s–5.2s`（比实时慢 4.5–13 倍），一句回复长达 `10.4s–25.3s`；纯 TTS `qwen-audio-3.0-tts-plus` 亦需 `10.92s`。
+  2. **语音做事为何超级慢**：原实时通话未接工具，且深度工具模式串联 `Qwen ASR (4–8s)` + `Magpie group/coding-free (实测单轮 13.32s、常超时 32s，引发 3 次 Deno Edge Runtime 60s early termination 强杀)` + `Qwen TTS (10.92s)`。
+  3. **切换模型丢 Key 且锁定 Magpie**：`workspace_ai_settings` 仅存单一 `api_key` 列，切供应商保存会覆盖原密钥；且 `edupi-headless-pi-daemon.py` 心跳硬编码 `label = "云端常驻 Headless Pi (coding-free → coding-l1)"`，覆盖了界面真实模型显示，空密钥切换还会静默回退到服务端默认 Magpie。
+- **核心改动**：
+  1. **实时语音原生 9 工具直连（`scripts/edupi-voice-relay.py` + `mobile/src/components/RealtimeCallModal.tsx`）**：为 OpenAI GA Realtime 注册 `list_tasks` / `create_task` / `update_task` / `schedule_reminder` / `lookup_student` / `record_student_observation` / `list_or_add_schedule` / `save_teaching_memory` / `dispatch_heavy_task`（重任务异步派单不阻塞通话），直连本地 `127.0.0.1:55321`（7–40ms 写库），实时推送 `tool_event` 在 Bot 下方展示执行徽章，同时优化 Qwen 分片阈值为单片即刷（`18,000B`）。
+  2. **深度语音 5 倍提速与防强杀（`supabase/functions/edupi-mobile-chat/{voice.ts,index.ts}` + WorkClaw `config.toml`）**：向 `supabase_edge_runtime_edupi-desktop` 注入 `OPENAI_REALTIME_API_KEY`，`voice_asr` 优先走 OpenAI `gpt-4o-mini-transcribe`（`1.87s`，Qwen 兜底），`voice_tts` 优先走 OpenAI `tts-1`（`2.39s`，Qwen 兜底）；`group/coding-free` 单轮超时收紧至 12s 并粘性回退 `group/coding-l1`（`2.20s`），彻底消除 60s 强杀。
+  3. **多供应商独立密钥库与真实运行标签（`supabase/migrations/20261126040000_ai_provider_profiles.sql`, `index.ts`, `mobile/src/api/chat.ts`, `mobile/src/components/AiModelConfigSheet.tsx`, WorkClaw `edupi-headless-pi-daemon.py`）**：新增 `saved_profiles` JSONB 列按供应商独立保存 `api_key / base_url / model_id`（脱敏回显、零明文下发）；`AiModelConfigSheet` 新增 OpenAI 与 Magpie 预设及已存密钥绿点指示，切换供应商自动回填该供应商自有地址/模型与脱敏密钥；`getRuntimeSummary` 始终展示工作区实际生效的模型 ID，移除 Headless Pi 硬编码 Magpie 标签。
+- **实测与发布证据（2026-11-26）**：
+  - **WorkClaw 迁移与部署**：`20261126040000_ai_provider_profiles.sql` 执行成功（`ALTER TABLE`），`edupi-voice-relay.service`、`edupi-headless-pi.service` 与 `supabase_edge_runtime_edupi-desktop` 均运行正常（`OPENAI_REALTIME_API_KEY=<SET>`，8/8 迎宾语缓存就绪）。
+  - **真库端到端实测（`LIVE_WORKCLAW=1 node scripts/b21-voice-tools-and-models-test.mjs`，隔离测试账号测后自动删除）**：**6 / 6 全部通过**：
+    - 多供应商密钥库：`DeepSeek → OpenAI → 切回 DeepSeek（不重填 Key）→ Magpie` 全程零丢失密钥，运行标签精确跟随 `云端空间 · deepseek-flash → gpt-4.1-mini → deepseek-flash → group/coding-l1`；
+    - 实时语音 1.5 秒原生办事：`create_task` 首音 **`1.32s`（写库 `7ms`）**、`schedule_reminder` 首音 **`1.44s`（写库 `9ms`）**、`update_task(done)` 首音 **`1.20s`**，回查 Postgres 确认任务状态已置 `done` 且提醒已落库；
+    - 深度语音极速 ASR/TTS：`voice_tts` (`tts-1`) **`2.39s`**、`voice_asr` (`gpt-4o-mini-transcribe`) **`1.87s`**。
+  - **静态门禁与全量回归**：`tsc --noEmit` 0 错误、`expo lint` 0 错误 0 警告、红线扫描 0 命中；`l4-core-test` **11/11**、`b16-quality-test` **8/8**、`wslh-contract-test` **19/19**、`b18-pipeline-test` **5/5**、`b19-voice-call-test` **7/7**、`b20-realtime-ws-test` **4/4** 全部通过。
+  - **模拟器与 TestFlight `1.0.0 (21)` 上传**：Release Simulator `1.0.0 (21)` 编译启动零崩溃（[cp-b21-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b21-sim.png)）；签名真机 Archive 校验 `1.0.0 / 21`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav (76K)`、`aps-environment` 后成功上传 TestFlight（`** EXPORT SUCCEEDED **`，`2026-11-26 14:06:06 +08:00`）。
+  - **临时产物清理**：核对 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b21`、`/tmp/edupi-tf-archive-b21` 与 `mobile/ios/`。
+- **未验证条件**：
+  - 待用户在物理 iPhone 上更新 TestFlight `EduPi 1.0.0 (21)` 实测：直接用实时语音说「帮我建个任务 / 设个提醒 / 查某个学生 / 写份教案」，并在「云端 AI 模型配置」中验证多供应商反复切换保留各自 API Key 与顶部真实模型显示。

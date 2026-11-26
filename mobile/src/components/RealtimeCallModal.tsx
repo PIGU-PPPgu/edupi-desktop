@@ -90,6 +90,11 @@ interface RelayServerMessage {
   user_transcript?: string;
   assistant_text?: string;
   message?: string;
+  status?: string;
+  tool?: string;
+  label?: string;
+  ok?: boolean;
+  ms?: number;
 }
 
 export function RealtimeCallModal({
@@ -112,6 +117,7 @@ export function RealtimeCallModal({
   const [showCaptions, setShowCaptions] = useState(true);
   const [userCaption, setUserCaption] = useState('');
   const [assistantCaption, setAssistantCaption] = useState('');
+  const [toolBadge, setToolBadge] = useState<{ label: string; ok: boolean; running: boolean } | null>(null);
   const [errorNote, setErrorNote] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
@@ -357,6 +363,7 @@ export function RealtimeCallModal({
       setMuted(false);
       setUserCaption('');
       setAssistantCaption('');
+      setToolBadge(null);
       setErrorNote(null);
       setElapsedSec(0);
 
@@ -448,7 +455,22 @@ export function RealtimeCallModal({
 
             case 'vad_start': {
               setErrorNote(null);
+              setToolBadge(null);
               setCallState('listening');
+              break;
+            }
+
+            case 'tool_event': {
+              if (msg.label) {
+                setToolBadge({
+                  label: msg.label,
+                  ok: msg.ok !== false,
+                  running: msg.status === 'running',
+                });
+                if (msg.status === 'done' && msg.ok !== false) {
+                  triggerSuccessHaptic();
+                }
+              }
               break;
             }
 
@@ -816,6 +838,42 @@ export function RealtimeCallModal({
                 </View>
               ) : null}
             </View>
+
+            {toolBadge ? (
+              <View
+                style={[
+                  styles.toolBadge,
+                  {
+                    backgroundColor: toolBadge.running
+                      ? colors.accentSoft
+                      : toolBadge.ok
+                        ? colors.surface
+                        : colors.surfaceSoft,
+                    borderColor: toolBadge.running
+                      ? colors.accent
+                      : toolBadge.ok
+                        ? colors.success
+                        : colors.danger,
+                  },
+                ]}>
+                <SymbolIcon
+                  name={toolBadge.running ? 'bolt.fill' : toolBadge.ok ? 'checkmark.circle.fill' : 'exclamationmark.circle'}
+                  size={13}
+                  color={toolBadge.running ? colors.accent : toolBadge.ok ? colors.success : colors.danger}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    typography.caption1,
+                    {
+                      color: toolBadge.running ? colors.accent : toolBadge.ok ? colors.text : colors.danger,
+                      fontWeight: '600',
+                    },
+                  ]}>
+                  {toolBadge.label}
+                </Text>
+              </View>
+            ) : null}
 
             {errorNote ? (
               <Text
@@ -1332,6 +1390,15 @@ const styles = StyleSheet.create({
   micBar: {
     width: 3,
     borderRadius: 1.5,
+  },
+  toolBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   captionWrap: {
     minHeight: 72,

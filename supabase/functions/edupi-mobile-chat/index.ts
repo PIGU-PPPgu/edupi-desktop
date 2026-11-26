@@ -51,6 +51,8 @@ import {
   resolveQwenVoiceConfig,
   runQwenRealtimeAudio,
   synthesizeQwenTtsMp3,
+  synthesizeWithOpenAiFast,
+  transcribeWithOpenAiFast,
 } from "./voice.ts";
 
 type AdminDb = Awaited<ReturnType<typeof requireWorkspaceAdmin>>["adminDb"];
@@ -189,6 +191,47 @@ function getServerDefaultLlm(): CloudLlmConfig | null {
   };
 }
 
+interface SavedProviderProfileRaw {
+  base_url?: string;
+  model_id?: string;
+  api_key?: string | null;
+  updated_at?: string | null;
+}
+
+function parseSavedProfiles(raw: unknown): Record<string, SavedProviderProfileRaw> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, SavedProviderProfileRaw> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim();
+    if (!key || !v || typeof v !== "object" || Array.isArray(v)) continue;
+    const obj = v as Record<string, unknown>;
+    out[key] = {
+      base_url: typeof obj.base_url === "string" && obj.base_url.trim() ? normalizeBaseUrl(obj.base_url) : undefined,
+      model_id: typeof obj.model_id === "string" && obj.model_id.trim() ? obj.model_id.trim() : undefined,
+      api_key: typeof obj.api_key === "string" && obj.api_key.trim() ? obj.api_key.trim() : null,
+      updated_at: typeof obj.updated_at === "string" ? obj.updated_at : null,
+    };
+  }
+  return out;
+}
+
+function sanitizeSavedProfilesForClient(
+  profiles: Record<string, SavedProviderProfileRaw>,
+): Record<string, { base_url: string | null; model_id: string | null; has_key: boolean; key_masked: string | null; updated_at: string | null }> {
+  const out: Record<string, { base_url: string | null; model_id: string | null; has_key: boolean; key_masked: string | null; updated_at: string | null }> = {};
+  for (const [k, p] of Object.entries(profiles)) {
+    const cleanKey = typeof p.api_key === "string" && p.api_key.trim() ? p.api_key.trim() : null;
+    out[k] = {
+      base_url: p.base_url || null,
+      model_id: p.model_id || null,
+      has_key: Boolean(cleanKey),
+      key_masked: maskKey(cleanKey),
+      updated_at: p.updated_at || null,
+    };
+  }
+  return out;
+}
+
 async function resolveCloudLlmConfig(
   adminDb: AdminDb,
   workspaceId: string,
@@ -196,7 +239,7 @@ async function resolveCloudLlmConfig(
   const serverDefault = getServerDefaultLlm();
   const { data } = await adminDb
     .from("workspace_ai_settings")
-    .select("provider,base_url,model_id,api_key,system_prompt_extra,tool_preset,thinking_level,execution_target")
+    .select("provider,base_url,model_id,api_key,saved_profiles,system_prompt_extra,tool_preset,thinking_level,execution_target")
     .eq("workspace_id", workspaceId)
     .maybeSingle();
 
@@ -206,18 +249,22 @@ async function resolveCloudLlmConfig(
   const executionTarget = normalizeExecutionTarget(data?.execution_target);
 
   if (data) {
-    const customKey = typeof data.api_key === "string" ? data.api_key.trim() : "";
+    const profiles = parseSavedProfiles(data.saved_profiles);
     const provider = typeof data.provider === "string" && data.provider.trim()
       ? data.provider.trim()
       : serverDefault?.provider || "deepseek";
+    const profileForProvider = profiles[provider];
+    const customKey =
+      (typeof data.api_key === "string" && data.api_key.trim() ? data.api_key.trim() : "") ||
+      (profileForProvider?.api_key ? profileForProvider.api_key.trim() : "");
     const baseUrl = normalizeBaseUrl(
       typeof data.base_url === "string" && data.base_url.trim()
         ? data.base_url
-        : serverDefault?.baseUrl || "https://api.deepseek.com",
+        : profileForProvider?.base_url || serverDefault?.baseUrl || "https://api.deepseek.com",
     );
     const modelId = typeof data.model_id === "string" && data.model_id.trim()
       ? data.model_id.trim()
-      : serverDefault?.modelId || "deepseek-flash";
+      : profileForProvider?.model_id || serverDefault?.modelId || "deepseek-flash";
     const extra = typeof data.system_prompt_extra === "string" && data.system_prompt_extra.trim()
       ? data.system_prompt_extra.trim()
       : null;
@@ -243,9 +290,12 @@ async function resolveCloudLlmConfig(
       };
     }
     if (serverDefault && provider === serverDefault.provider) {
+      const inferredFallback =
+        modelId === "group/coding-free" ? "group/coding-l1" : serverDefault.fallbackModelId;
       return {
         ...serverDefault,
         modelId,
+        fallbackModelId: inferredFallback,
         systemPromptExtra: extra,
         toolPreset: preset,
         thinkingLevel,
@@ -278,10 +328,11 @@ async function getRuntimeSummary(adminDb: AdminDb, workspaceId: string) {
   const desktop = runtimes.find((r) => r.kind === "desktop") || null;
   const cloudRuntime = runtimes.find((r) => r.kind === "cloud") || null;
   const cloudReady = Boolean(cloudRuntime || cloudCfg);
-  const cloudLabel = cloudRuntime
-    ? String(cloudRuntime.label || `云端 Headless Pi (${cloudCfg?.modelId || "Magpie"})`)
-    : cloudCfg
-      ? `云端空间 (${cloudCfg.modelId})`
+  // Always display the workspace's ACTUAL active LLM model rather than a hardcoded daemon heartbeat string!
+  const cloudLabel = cloudCfg
+    ? `${cloudRuntime ? "云端常驻" : "云端空间"} · ${cloudCfg.modelId}`
+    : cloudRuntime
+      ? String(cloudRuntime.label || "云端常驻 Headless Pi")
       : null;
   const executionTarget: ExecutionTarget = normalizeExecutionTarget(
     settingsRes.data?.execution_target ?? cloudCfg?.executionTarget,
@@ -920,13 +971,14 @@ async function runCloudTurn(params: {
     };
 
     // Full 6-round agentic tool loop (matches Desktop multi-step teaching workflow!)
+    let stickyFallbackModel: string | null = null;
     for (let round = 0; round < 6; round += 1) {
       if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
 
       const allowTools = round < 5 && openAiTools.length > 0;
-      let activeModelId = cfg.modelId;
+      let activeModelId = stickyFallbackModel || cfg.modelId;
       const hasFallbackModel = Boolean(cfg.fallbackModelId && cfg.fallbackModelId !== activeModelId);
-      const sendCompletion = async (withExtras: boolean, modelOverride?: string, timeoutMs = 75_000) =>
+      const sendCompletion = async (withExtras: boolean, modelOverride?: string, timeoutMs = 45_000) =>
         fetch(endpoint, {
           method: "POST",
           headers: {
@@ -947,18 +999,21 @@ async function runCloudTurn(params: {
 
       let response: Response;
       try {
-        response = await sendCompletion(true, activeModelId, hasFallbackModel ? 32_000 : 85_000);
+        // Keep primary free-tier timeout tight (12s) when fast fallback (coding-l1 ~2.2s) is available so Deno never hits 60s wall-clock kill
+        response = await sendCompletion(true, activeModelId, hasFallbackModel ? 12_000 : 50_000);
       } catch (primaryErr) {
         if (hasFallbackModel && cfg.fallbackModelId) {
           activeModelId = cfg.fallbackModelId;
-          response = await sendCompletion(true, activeModelId, 75_000);
+          stickyFallbackModel = cfg.fallbackModelId;
+          response = await sendCompletion(true, activeModelId, 45_000);
         } else {
           throw primaryErr;
         }
       }
       if (!response.ok && hasFallbackModel && cfg.fallbackModelId && cfg.fallbackModelId !== activeModelId) {
         activeModelId = cfg.fallbackModelId;
-        response = await sendCompletion(true, activeModelId, 75_000);
+        stickyFallbackModel = cfg.fallbackModelId;
+        response = await sendCompletion(true, activeModelId, 45_000);
       }
       if (!response.ok && (response.status === 400 || response.status === 422)) {
         // Automatic graceful fallback: strip reasoning extras or vision blocks if upstream model rejects them
@@ -1232,21 +1287,36 @@ async function handleGet(request: Request): Promise<Response> {
     const serverDefault = getServerDefaultLlm();
     const { data } = await context.adminDb
       .from("workspace_ai_settings")
-      .select("provider,base_url,model_id,api_key,system_prompt_extra,tool_preset,thinking_level,execution_target,updated_at")
+      .select("provider,base_url,model_id,api_key,saved_profiles,system_prompt_extra,tool_preset,thinking_level,execution_target,updated_at")
       .eq("workspace_id", context.workspaceId)
       .maybeSingle();
     const active = await resolveCloudLlmConfig(context.adminDb, context.workspaceId);
+    const profiles = parseSavedProfiles(data?.saved_profiles);
+    const activeProvider = data?.provider || serverDefault?.provider || "deepseek";
+    if (data?.provider && data?.api_key && String(data.api_key).trim() && !profiles[data.provider]?.api_key) {
+      profiles[data.provider] = {
+        base_url: data.base_url || undefined,
+        model_id: data.model_id || undefined,
+        api_key: String(data.api_key).trim(),
+        updated_at: data.updated_at || null,
+      };
+    }
+    const activeKey =
+      (data?.api_key && String(data.api_key).trim()) ||
+      profiles[activeProvider]?.api_key ||
+      null;
     return json({
       ok: true,
       config: {
-        provider: data?.provider || serverDefault?.provider || "deepseek",
+        provider: activeProvider,
         base_url: data?.base_url || serverDefault?.baseUrl || "https://api.deepseek.com",
         model_id: data?.model_id || serverDefault?.modelId || "deepseek-flash",
         tool_preset: data?.tool_preset || "full",
         thinking_level: normalizeThinkingLevel(data?.thinking_level),
         execution_target: normalizeExecutionTarget(data?.execution_target),
-        has_custom_key: Boolean(data?.api_key && String(data.api_key).trim()),
-        key_masked: maskKey(data?.api_key ? String(data.api_key) : null),
+        has_custom_key: Boolean(activeKey),
+        key_masked: maskKey(activeKey),
+        saved_profiles: sanitizeSavedProfilesForClient(profiles),
         system_prompt_extra: data?.system_prompt_extra || "",
         updated_at: data?.updated_at || null,
         server_default_available: Boolean(serverDefault),
@@ -2553,11 +2623,43 @@ async function handlePost(request: Request): Promise<Response> {
 
     const { data: existing } = await context.adminDb
       .from("workspace_ai_settings")
-      .select("api_key,tool_preset,thinking_level,execution_target")
+      .select("provider,base_url,model_id,api_key,saved_profiles,tool_preset,thinking_level,execution_target,updated_at")
       .eq("workspace_id", context.workspaceId)
       .maybeSingle();
 
-    const finalKey = clearKey ? null : (newKey ?? existing?.api_key ?? null);
+    const nowIso = new Date().toISOString();
+    const profiles = parseSavedProfiles(existing?.saved_profiles);
+    // Always preserve the previously active provider's saved key before switching!
+    if (
+      existing?.provider &&
+      existing.provider !== provider &&
+      typeof existing.api_key === "string" &&
+      existing.api_key.trim() &&
+      !profiles[existing.provider]?.api_key
+    ) {
+      profiles[existing.provider] = {
+        base_url: existing.base_url || undefined,
+        model_id: existing.model_id || undefined,
+        api_key: existing.api_key.trim(),
+        updated_at: existing.updated_at || nowIso,
+      };
+    }
+
+    // Resolve target provider's key strictly from its own saved profile (NEVER cross-contaminate or erase other providers!)
+    const prevTargetKey =
+      profiles[provider]?.api_key ||
+      (existing?.provider === provider && typeof existing.api_key === "string" && existing.api_key.trim()
+        ? existing.api_key.trim()
+        : null);
+    const finalKey = clearKey ? null : (newKey ?? prevTargetKey ?? null);
+
+    profiles[provider] = {
+      base_url: baseUrl,
+      model_id: modelId,
+      api_key: finalKey,
+      updated_at: nowIso,
+    };
+
     const { error } = await context.adminDb
       .from("workspace_ai_settings")
       .upsert(
@@ -2567,12 +2669,13 @@ async function handlePost(request: Request): Promise<Response> {
           base_url: baseUrl,
           model_id: modelId,
           api_key: finalKey,
+          saved_profiles: profiles,
           system_prompt_extra: systemPromptExtra,
           tool_preset: existing?.tool_preset || "full",
           thinking_level: normalizeThinkingLevel(existing?.thinking_level),
           execution_target: normalizeExecutionTarget(existing?.execution_target),
           updated_by: context.user.id,
-          updated_at: new Date().toISOString(),
+          updated_at: nowIso,
         },
         { onConflict: "workspace_id" },
       );
@@ -2584,22 +2687,41 @@ async function handlePost(request: Request): Promise<Response> {
       model_id: modelId,
       has_custom_key: Boolean(finalKey),
       key_masked: maskKey(finalKey),
+      saved_profiles: sanitizeSavedProfilesForClient(profiles),
       external_send: false,
     });
   }
 
   if (action === "test_ai_config") {
-    const cfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId);
-    const baseUrl = normalizeBaseUrl(text(body.base_url, 320) || cfg?.baseUrl || "https://api.deepseek.com");
-    const modelId = text(body.model_id, 120) || cfg?.modelId || "deepseek-flash";
-    const apiKey = (typeof body.api_key === "string" && body.api_key.trim()) || cfg?.apiKey || "";
-    if (!apiKey) throw new ApiError(400, "missing_api_key", "尚未配置 API Key");
+    const serverDefault = getServerDefaultLlm();
+    const { data: settingsRow } = await context.adminDb
+      .from("workspace_ai_settings")
+      .select("provider,base_url,model_id,api_key,saved_profiles")
+      .eq("workspace_id", context.workspaceId)
+      .maybeSingle();
+    const profiles = parseSavedProfiles(settingsRow?.saved_profiles);
+    const reqProvider = text(body.provider, 48) || settingsRow?.provider || serverDefault?.provider || "deepseek";
+    const profileKey =
+      profiles[reqProvider]?.api_key ||
+      (settingsRow?.provider === reqProvider && typeof settingsRow.api_key === "string" && settingsRow.api_key.trim()
+        ? settingsRow.api_key.trim()
+        : "") ||
+      (serverDefault && reqProvider === serverDefault.provider ? serverDefault.apiKey : "");
+
+    const baseUrl = normalizeBaseUrl(
+      text(body.base_url, 320) || profiles[reqProvider]?.base_url || settingsRow?.base_url || serverDefault?.baseUrl || "https://api.deepseek.com",
+    );
+    const modelId =
+      text(body.model_id, 120) || profiles[reqProvider]?.model_id || settingsRow?.model_id || serverDefault?.modelId || "deepseek-flash";
+    const apiKey = (typeof body.api_key === "string" && body.api_key.trim()) || profileKey;
+    if (!apiKey) throw new ApiError(400, "missing_api_key", `尚未填写「${reqProvider}」的 API Key`);
 
     const started = Date.now();
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "User-Agent": "EduPi-Cloud-Runtime/2.0",
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
@@ -3596,31 +3718,58 @@ async function handlePost(request: Request): Promise<Response> {
 
   if (action === "voice_tts") {
     const qcfg = resolveQwenVoiceConfig();
-    if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置阿里云语音服务");
     const rawText = longText(body.text, 4_000)?.trim() || "";
     if (!rawText) throw new ApiError(400, "invalid_request", "缺少朗读文本");
     const voice = typeof body.voice === "string" ? body.voice.trim() : undefined;
     const rate = typeof body.rate === "number" ? body.rate : undefined;
+    const skipRewrite = body.skip_rewrite === true;
+    const preferQwen = body.provider === "qwen";
     try {
+      if (!preferQwen) {
+        try {
+          const fast = await synthesizeWithOpenAiFast(rawText, { voice, skipRewrite });
+          if (fast) {
+            return json({ ok: true, ...fast, external_send: false });
+          }
+        } catch {
+          // Fall back cleanly to Alibaba Cloud Qwen TTS
+        }
+      }
+      if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置云端语音合成服务");
       const result = await synthesizeQwenTtsMp3(qcfg, rawText, {
         voice,
         rate,
-        skipRewrite: body.skip_rewrite === true,
+        skipRewrite,
       });
       return json({ ok: true, ...result, external_send: false });
     } catch (err) {
+      if (err instanceof ApiError) throw err;
       throw new ApiError(502, "voice_tts_failed", err instanceof Error ? err.message : "语音合成失败");
     }
   }
 
   if (action === "voice_asr") {
     const qcfg = resolveQwenVoiceConfig();
-    if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置阿里云语音识别服务");
     const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64 : "";
     if (!audioBase64 || audioBase64.length < 100) {
       throw new ApiError(400, "invalid_request", "录音内容为空");
     }
     try {
+      try {
+        const fast = await transcribeWithOpenAiFast(audioBase64);
+        if (fast) {
+          return json({
+            ok: true,
+            transcript: fast.transcript,
+            model: fast.model,
+            audio_stats: fast.audio_stats,
+            external_send: false,
+          });
+        }
+      } catch {
+        // Fall back cleanly to Alibaba Cloud Qwen Fun-ASR
+      }
+      if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置云端语音识别服务");
       const result = await runQwenRealtimeAudio(qcfg, {
         mode: "asr_only",
         audioBase64,
@@ -3633,6 +3782,7 @@ async function handlePost(request: Request): Promise<Response> {
         external_send: false,
       });
     } catch (err) {
+      if (err instanceof ApiError) throw err;
       throw new ApiError(502, "voice_asr_failed", err instanceof Error ? err.message : "语音识别失败");
     }
   }

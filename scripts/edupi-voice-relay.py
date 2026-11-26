@@ -635,10 +635,452 @@ def verify_user_and_load_briefing_sync(cfg: dict, token: str, workspace_id: str)
             f"【今日课表】{'、'.join(today_slots) if today_slots else '今日暂无登记课节'}。",
             f"【近期校历】{'；'.join(upcoming_cals) if upcoming_cals else '暂无'}。",
             f"【进行中任务】{'；'.join(open_tasks) if open_tasks else '暂无'}。",
-            "实时电话沟通规则：请始终用自然、温暖、极简的中文普通话口语回答，像真人教研搭档通电话一样流畅！每次控制在 15-45 字（1-2 句话说清），不要念 Markdown 符号或长列表；如果老师问“在吗/喂/能听到吗”，立刻干脆温暖回应。若老师要求写入考勤/成绩或发外部通知，可提醒在右上角设置里切换「深度工具模式」执行。",
+            "实时电话沟通规则：",
+            "1. 始终用自然、温暖、极简的中文普通话口语回答（15-45 字，1-2 句话），不念 Markdown 符号或长列表。",
+            "2. 你已直接接入工作区实时工具！老师口述建任务、改/完成任务、设提醒、查学生/记观察、查/加日程、记教学记忆时，立即直接调用对应工具执行（不要推给深度模式），执行完毕用一句自然口语汇报结果。",
+            "3. 若老师要求写完整教案、随堂小测、长周报等需要深度起草的重任务，立即调用 dispatch_heavy_task 派给后台小派异步处理，并马上口头回复「已派后台起草，做好会推送通知提醒您」，不要让老师干等！",
+            "4. 若涉及发送外部微信/飞书/钉钉群通知或万事留痕考勤成绩写入，提醒老师在右上角设置进入「深度工具语音模式」确认执行。",
         ]
     )
     return user_id, instructions
+
+
+# ============================================================================
+# Native Sub-Second Realtime Voice Tools (Local Supabase REST ~30ms!)
+# ============================================================================
+
+REALTIME_OPENAI_TOOLS = [
+    {
+        "type": "function",
+        "name": "list_tasks",
+        "description": "查看老师当前未完成的教学与班务任务列表（含 task_id、标题、阶段、截止日期）。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "create_task",
+        "description": "为老师立即新建一条教学或班务任务，同步到手机与电脑端。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "简洁明确的任务标题"},
+                "due_date": {"type": "string", "description": "可选截止日期 YYYY-MM-DD（结合当前北京时间推算今天/明天/周五等）"},
+                "note": {"type": "string", "description": "可选补充备注"},
+            },
+            "required": ["title"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "update_task",
+        "description": "更新已有任务状态（如标为已完成 done / 进行中 progress / 待复核 review）或修改截止日期、备注。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task_id_or_title": {"type": "string", "description": "任务 ID 或标题关键词"},
+                "stage": {"type": "string", "enum": ["todo", "progress", "review", "done"]},
+                "due_date": {"type": "string", "description": "可选新截止日期 YYYY-MM-DD"},
+                "note": {"type": "string", "description": "可选更新备注"},
+            },
+            "required": ["task_id_or_title"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "schedule_reminder",
+        "description": "为老师安排一条准点系统通知提醒（写入提醒收件箱并触发手机响铃/推送）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "提醒标题"},
+                "due_at": {"type": "string", "description": "可选触发时间 ISO8601（北京时间带 +08:00，如 2026-11-27T10:00:00+08:00）"},
+                "body": {"type": "string", "description": "可选提醒详情"},
+            },
+            "required": ["title"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "lookup_student",
+        "description": "按学生姓名或班级查询学生档案与最近 5 条学情/互动观察记录。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "学生姓名或班级关键词"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "record_student_observation",
+        "description": "为已建档的真实学生记录一条学情观察或同伴互动记录（严格校验姓名，避免同名串档）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "student_name": {"type": "string", "description": "学生全名"},
+                "summary": {"type": "string", "description": "具体观察内容"},
+                "kind": {"type": "string", "enum": ["learning", "interaction"], "description": "learning 学情 / interaction 互动"},
+                "topic": {"type": "string", "description": "可选主题标签，如 数学 / 课堂表现"},
+            },
+            "required": ["student_name", "summary"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_or_add_schedule",
+        "description": "查询老师周课表与近期校历，或向校历新增一条重要日程/考试/活动。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "add_calendar"]},
+                "name": {"type": "string", "description": "add_calendar 时的事项名称"},
+                "date": {"type": "string", "description": "add_calendar 时的日期 YYYY-MM-DD"},
+                "notes": {"type": "string", "description": "可选备注或地点"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "save_teaching_memory",
+        "description": "保存一条长期教学记忆、班级规律或老师个人偏好。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string", "description": "要记住的教学或班务内容"},
+                "category": {"type": "string", "enum": ["teaching", "class", "preference"]},
+            },
+            "required": ["content"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "dispatch_heavy_task",
+        "description": "当老师要求深度起草长文（如整节教案、随堂小测含答案、全班多维度学情周报、分层讲义）时，立即派发给云端后台小派异步执行并完成后推送提醒，切勿让老师在通话里干等。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "instruction": {"type": "string", "description": "清晰完整的后台执行指令"},
+            },
+            "required": ["instruction"],
+        },
+    },
+]
+
+
+def execute_voice_tool_sync(
+    cfg: dict,
+    token: str,
+    user_id: str,
+    workspace_id: str,
+    session_id: str,
+    fn_name: str,
+    raw_args: str,
+) -> dict:
+    t0 = time.time()
+    svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    anon = cfg.get("SUPABASE_ANON_KEY", "") or svc
+    if not svc:
+        return {"ok": False, "error": "云端服务密钥未配置"}
+    try:
+        args = json.loads(raw_args or "{}") if isinstance(raw_args, str) else (raw_args or {})
+    except Exception:
+        args = {}
+
+    admin_hdr = {
+        "apikey": svc,
+        "Authorization": f"Bearer {svc}",
+        "Accept-Profile": "edupi",
+        "Content-Profile": "edupi",
+        "Content-Type": "application/json",
+    }
+    user_hdr = {
+        "apikey": anon,
+        "Authorization": f"Bearer {token}",
+        "Accept-Profile": "edupi",
+        "Content-Profile": "edupi",
+        "Content-Type": "application/json",
+    }
+    q_ws = urllib.parse.quote(workspace_id)
+    bj_today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d")
+
+    try:
+        if fn_name == "list_tasks":
+            rows = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/tasks?select=task_id,title,stage,due_date,note&workspace_id=eq.{q_ws}&deleted_at=is.null&stage=neq.done&order=due_date.asc.nullslast&limit=12",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            return {"ok": True, "count": len(rows), "tasks": rows, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "create_task":
+            title = str(args.get("title") or "").strip()[:200]
+            if not title:
+                return {"ok": False, "error": "缺少任务标题"}
+            due_raw = str(args.get("due_date") or "").strip()
+            due_date = due_raw[:10] if len(due_raw) >= 10 and due_raw[4] == "-" and due_raw[7] == "-" else None
+            note = str(args.get("note") or "").strip()[:1500] or None
+            task_id = f"task-voice-{uuid.uuid4().hex[:12]}"
+            _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/tasks",
+                headers={**admin_hdr, "Prefer": "return=minimal"},
+                body={
+                    "workspace_id": workspace_id,
+                    "task_id": task_id,
+                    "title": title,
+                    "due_date": due_date,
+                    "note": note,
+                    "stage": "todo",
+                    "status": "planned",
+                    "revision": 1,
+                    "task": {"task_id": task_id, "title": title, "due_date": due_date, "note": note, "stage": "todo", "source": "voice_realtime"},
+                    "external_send": False,
+                },
+                method="POST",
+                timeout=4.0,
+            )
+            return {"ok": True, "task_id": task_id, "title": title, "due_date": due_date, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "update_task":
+            needle = str(args.get("task_id_or_title") or "").strip()
+            if not needle:
+                return {"ok": False, "error": "缺少要修改的任务标题或 ID"}
+            tasks = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/tasks?select=task_id,title,stage,due_date&workspace_id=eq.{q_ws}&deleted_at=is.null&order=updated_at.desc&limit=30",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            matched = next((t for t in tasks if t.get("task_id") == needle), None)
+            if not matched:
+                matched = next((t for t in tasks if needle.lower() in str(t.get("title") or "").lower()), None)
+            if not matched:
+                return {"ok": False, "error": f"未找到包含「{needle}」的任务"}
+            stage = args.get("stage") if args.get("stage") in ("todo", "progress", "review", "done") else None
+            due_raw = str(args.get("due_date") or "").strip()
+            due_date = due_raw[:10] if len(due_raw) >= 10 and due_raw[4] == "-" else None
+            note = str(args.get("note") or "").strip() or None
+            res = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/rpc/update_task_fields",
+                headers=admin_hdr,
+                body={
+                    "target_workspace": workspace_id,
+                    "actor_id": user_id,
+                    "p_task_id": matched["task_id"],
+                    "p_expected_revision": None,
+                    "p_title": None,
+                    "p_due_date": due_date,
+                    "p_note": note,
+                    "p_stage": stage,
+                },
+                method="POST",
+                timeout=4.0,
+            )
+            return {"ok": True, "title": matched.get("title"), "stage": stage or matched.get("stage"), "result": res, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "schedule_reminder":
+            title = str(args.get("title") or "教学提醒").strip()[:180]
+            body_text = str(args.get("body") or "点击返回 EduPi 处理该事项").strip()[:400]
+            due_at = str(args.get("due_at") or "").strip() or None
+            rem_id = f"rem-voice-{uuid.uuid4().hex[:10]}"
+            _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/reminder_notifications",
+                headers={**admin_hdr, "Prefer": "return=minimal"},
+                body={
+                    "workspace_id": workspace_id,
+                    "reminder_id": rem_id,
+                    "task_id": None,
+                    "session_id": session_id or None,
+                    "title": title,
+                    "body": body_text,
+                    "due_at": due_at,
+                    "dedupe_key": f"voice-rem-{rem_id}",
+                },
+                method="POST",
+                timeout=4.0,
+            )
+            return {"ok": True, "reminder_id": rem_id, "title": title, "due_at": due_at, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "lookup_student":
+            q = str(args.get("query") or "").strip()
+            if not q:
+                return {"ok": False, "error": "缺少查询关键词"}
+            enc_q = urllib.parse.quote(f"*{q}*")
+            rows = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/student_profiles?select=student_id,name,class_name,profile&workspace_id=eq.{q_ws}&deleted_at=is.null&or=(name.ilike.{enc_q},class_name.ilike.{enc_q})&limit=5",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            out_students = []
+            for s in rows:
+                sid = s["student_id"]
+                evs = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/student_events?select=kind,summary,topic,observed_on&workspace_id=eq.{q_ws}&deleted_at=is.null&student_ids=cs.{urllib.parse.quote('{' + sid + '}')}&order=observed_on.desc&limit=5",
+                    headers=admin_hdr,
+                    timeout=4.0,
+                ) or []
+                prof = s.get("profile") or {}
+                out_students.append(
+                    {
+                        "name": s.get("name"),
+                        "class_name": s.get("class_name"),
+                        "traits": (prof.get("traits") or [])[:6],
+                        "recent_events": evs,
+                    }
+                )
+            return {"ok": True, "count": len(out_students), "students": out_students, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "record_student_observation":
+            nm = str(args.get("student_name") or "").strip()
+            summary = str(args.get("summary") or "").strip()[:1000]
+            if not nm or not summary:
+                return {"ok": False, "error": "缺少学生姓名或观察内容"}
+            kind_obs = "interaction" if args.get("kind") == "interaction" else "learning"
+            topic = str(args.get("topic") or "").strip() or None
+            matches = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/student_profiles?select=student_id,name,class_name&workspace_id=eq.{q_ws}&deleted_at=is.null&name=eq.{urllib.parse.quote(nm)}&limit=3",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            if not matches:
+                enc_nm = urllib.parse.quote(f"*{nm}*")
+                matches = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/student_profiles?select=student_id,name,class_name&workspace_id=eq.{q_ws}&deleted_at=is.null&name.ilike.{enc_nm}&limit=3",
+                    headers=admin_hdr,
+                    timeout=4.0,
+                ) or []
+            if not matches:
+                return {"ok": False, "error": f"班级名单中未找到「{nm}」，请核对姓名后再记录"}
+            if len(matches) > 1:
+                names_str = "、".join(f"{m['name']}({m.get('class_name') or '未分班'})" for m in matches)
+                return {"ok": False, "error": f"匹配到多名学生：{names_str}，请明确告知全名或班级"}
+            target = matches[0]
+            evt_id = f"evt-voice-{uuid.uuid4().hex[:12]}"
+            rpc_body = {
+                "target_workspace": workspace_id,
+                "p_event_id": evt_id,
+                "p_kind": kind_obs,
+                "p_student_ids": [target["student_id"]],
+                "p_summary": summary,
+                "p_topic": topic,
+                "p_observed_on": bj_today,
+                "p_class_name": target.get("class_name"),
+                "p_source": {"channel": "voice_realtime", "session_id": session_id or None},
+                "p_request_id": f"voice-rec-{uuid.uuid4().hex[:12]}",
+            }
+            try:
+                _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/rpc/create_student_event",
+                    headers=user_hdr,
+                    body=rpc_body,
+                    method="POST",
+                    timeout=4.0,
+                )
+            except Exception:
+                _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/rpc/create_student_event",
+                    headers=admin_hdr,
+                    body=rpc_body,
+                    method="POST",
+                    timeout=4.0,
+                )
+            return {"ok": True, "student": target["name"], "class_name": target.get("class_name"), "event_id": evt_id, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "list_or_add_schedule":
+            act = str(args.get("action") or "list")
+            if act == "add_calendar":
+                ev_name = str(args.get("name") or "").strip()[:160]
+                ev_date = str(args.get("date") or bj_today).strip()[:10]
+                if not ev_name:
+                    return {"ok": False, "error": "缺少日程名称"}
+                inp_id = f"cal-voice-{uuid.uuid4().hex[:10]}"
+                payload = {
+                    "id": inp_id,
+                    "name": ev_name,
+                    "date": ev_date,
+                    "type": "activity",
+                    "notes": str(args.get("notes") or "").strip() or None,
+                    "source_tag": "实时语音",
+                }
+                _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/education_inputs",
+                    headers={**admin_hdr, "Prefer": "return=minimal"},
+                    body={
+                        "workspace_id": workspace_id,
+                        "input_id": inp_id,
+                        "input_kind": "calendar",
+                        "revision": 1,
+                        "payload": payload,
+                        "request_id": f"req-{inp_id}",
+                        "external_send": False,
+                    },
+                    method="POST",
+                    timeout=4.0,
+                )
+                return {"ok": True, "input_id": inp_id, "name": ev_name, "date": ev_date, "ms": int((time.time() - t0) * 1000)}
+            rows = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/education_inputs?select=input_kind,payload&workspace_id=eq.{q_ws}&input_kind=in.(timetable,calendar)&deleted_at=is.null&limit=50",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            return {"ok": True, "count": len(rows), "items": rows[:25], "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "save_teaching_memory":
+            content = str(args.get("content") or "").strip()[:1000]
+            if not content:
+                return {"ok": False, "error": "缺少记忆内容"}
+            category = args.get("category") if args.get("category") in ("teaching", "class", "preference") else "teaching"
+            mem_id = f"mem-voice-{uuid.uuid4().hex[:10]}"
+            _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/memories",
+                headers={**admin_hdr, "Prefer": "return=minimal"},
+                body={
+                    "workspace_id": workspace_id,
+                    "memory_id": mem_id,
+                    "category": category,
+                    "content": content,
+                    "state": "active",
+                    "revision": 1,
+                    "external_send": False,
+                },
+                method="POST",
+                timeout=4.0,
+            )
+            return {"ok": True, "memory_id": mem_id, "category": category, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "dispatch_heavy_task":
+            instruction = str(args.get("instruction") or "").strip()[:1200]
+            if not instruction:
+                return {"ok": False, "error": "缺少后台任务指令"}
+            res = _http_json(
+                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                headers={
+                    "apikey": anon,
+                    "Authorization": f"Bearer {token}",
+                    "x-edupi-workspace-id": workspace_id,
+                    "Content-Type": "application/json",
+                },
+                body={
+                    "action": "send",
+                    "content": f"[语音后台派单] {instruction}",
+                    **({"session_id": session_id} if session_id else {}),
+                    "execution_target": "auto",
+                    "thinking_level": "off",
+                },
+                method="POST",
+                timeout=8.0,
+            )
+            return {
+                "ok": True,
+                "dispatched": True,
+                "session_id": ((res or {}).get("session") or {}).get("session_id"),
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        return {"ok": False, "error": f"未知工具：{fn_name}"}
+    except Exception as exc:
+        log.warning("Voice tool %s failed: %s", fn_name, exc)
+        return {"ok": False, "error": str(exc)[:180]}
 
 
 def persist_voice_turn_sync(cfg: dict, workspace_id: str, session_id: str, provider_id: str, user_text: str, assistant_text: str):
@@ -801,25 +1243,25 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
 
         loop = asyncio.get_running_loop()
         try:
-            (_, instructions), (u_reader, u_writer) = await asyncio.gather(
+            (user_id, instructions), (u_reader, u_writer) = await asyncio.gather(
                 loop.run_in_executor(None, verify_user_and_load_briefing_sync, cfg, token, workspace_id),
                 open_upstream_ws(upstream_url, upstream_key, timeout=10.0),
             )
         except PermissionError as pe:
-            await ws_send_json(c_writer, {"type": "error", "message": str(pe)})
+            await ws_send_json(c_writer, {"type": "error", "message": str(pe)}, lock=c_lock)
             return
         except Exception as exc:
             log.error("Upstream connect error (%s %s): %s", provider_id, peer, exc)
-            await ws_send_json(c_writer, {"type": "error", "message": f"实时语音通道连接失败：{exc}"})
+            await ws_send_json(c_writer, {"type": "error", "message": f"实时语音通道连接失败：{exc}"}, lock=c_lock)
             return
 
         # Wait for session.created
-        created_msg = await asyncio.wait_for(ws_recv_message(u_reader, u_writer, is_client_side=True), timeout=8.0)
+        created_msg = await asyncio.wait_for(ws_recv_message(u_reader, u_writer, is_client_side=True, write_lock=u_lock), timeout=8.0)
         if not created_msg or created_msg[0] != 1:
-            await ws_send_json(c_writer, {"type": "error", "message": "语音会话初始化失败"})
+            await ws_send_json(c_writer, {"type": "error", "message": "语音会话初始化失败"}, lock=c_lock)
             return
 
-        # Send provider-specific session.update with fast server_vad!
+        # Send provider-specific session.update with fast server_vad + native Realtime Tools (OpenAI)!
         if kind == "openai":
             session_payload = {
                 "type": "session.update",
@@ -827,6 +1269,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     "type": "realtime",
                     "instructions": instructions,
                     "output_modalities": ["audio"],
+                    "tools": REALTIME_OPENAI_TOOLS,
+                    "tool_choice": "auto",
                     "audio": {
                         "input": {
                             "format": {"type": "audio/pcm", "rate": 24000},
@@ -934,11 +1378,13 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             "user_transcript": "",
             "assistant_text": [],
             "response_active": False,
+            "pending_tool_calls": 0,
         }
 
-        # Ultra-fast first chunk (~375ms = 18,000B @ 24kHz -> 12,000B @ 16kHz = 16KB b64!), subsequent ~700ms (33,600B -> 22,400B = 30KB b64!)
+        # Ultra-fast first chunk (~375ms = 18,000B @ 24kHz -> 12,000B @ 16kHz = 16KB b64!).
+        # For Qwen (slow 19,200B deltas), flush every single delta immediately instead of waiting for 2!
         FIRST_CHUNK_BYTES = 18_000
-        NEXT_CHUNK_BYTES = 33_600
+        NEXT_CHUNK_BYTES = 18_000 if kind == "qwen" else 33_600
 
         async def flush_audio_chunk(final: bool = False):
             buf = turn_state["pcm_buf"]
@@ -1086,7 +1532,85 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     turn_state["pcm_buf"].clear()
                     turn_state["assistant_text"].clear()
                     turn_state["response_active"] = True
+                    turn_state["pending_tool_calls"] = 0
                     await ws_send_json(c_writer, {"type": "response_start", "turn_id": turn_state["turn_id"]}, lock=c_lock)
+                elif t == "response.function_call_arguments.done":
+                    call_id = str(ev.get("call_id") or "")
+                    fn_name = str(ev.get("name") or "")
+                    raw_args = str(ev.get("arguments") or "{}")
+                    if call_id and fn_name:
+                        turn_state["pending_tool_calls"] += 1
+                        tool_zh = {
+                            "list_tasks": "查询任务列表",
+                            "create_task": "新建任务",
+                            "update_task": "更新任务状态",
+                            "schedule_reminder": "安排提醒",
+                            "lookup_student": "查询学生档案",
+                            "record_student_observation": "记录学情观察",
+                            "list_or_add_schedule": "读写日程课表",
+                            "save_teaching_memory": "写入教学记忆",
+                            "dispatch_heavy_task": "后台派单起草",
+                        }.get(fn_name, fn_name)
+                        await ws_send_json(
+                            c_writer,
+                            {"type": "tool_event", "status": "running", "tool": fn_name, "label": f"正在{tool_zh}…"},
+                            lock=c_lock,
+                        )
+                        log.info("Voice tool call ws=%s fn=%s args=%s", workspace_id[:8], fn_name, raw_args[:120])
+                        tool_res = await loop.run_in_executor(
+                            None,
+                            execute_voice_tool_sync,
+                            cfg,
+                            token,
+                            user_id,
+                            workspace_id,
+                            session_id,
+                            fn_name,
+                            raw_args,
+                        )
+                        log.info(
+                            "Voice tool done ws=%s fn=%s ok=%s ms=%s",
+                            workspace_id[:8],
+                            fn_name,
+                            tool_res.get("ok"),
+                            tool_res.get("ms"),
+                        )
+                        detail = str(
+                            tool_res.get("title")
+                            or tool_res.get("student")
+                            or tool_res.get("name")
+                            or ""
+                        ).strip()
+                        done_label = (
+                            f"已{tool_zh}{f' · {detail[:18]}' if detail else ''}"
+                            if tool_res.get("ok")
+                            else f"{tool_zh}未完成"
+                        )
+                        await ws_send_json(
+                            c_writer,
+                            {
+                                "type": "tool_event",
+                                "status": "done",
+                                "tool": fn_name,
+                                "ok": bool(tool_res.get("ok")),
+                                "label": done_label,
+                                "ms": tool_res.get("ms"),
+                            },
+                            lock=c_lock,
+                        )
+                        await ws_send_json(
+                            u_writer,
+                            {
+                                "type": "conversation.item.create",
+                                "item": {
+                                    "type": "function_call_output",
+                                    "call_id": call_id,
+                                    "output": json.dumps(tool_res, ensure_ascii=False),
+                                },
+                            },
+                            mask_client=True,
+                            lock=u_lock,
+                        )
                 elif t in ("response.output_audio.delta", "response.audio.delta") and isinstance(ev.get("delta"), str):
                     turn_state["pcm_buf"].extend(base64.b64decode(ev["delta"]))
                     threshold = FIRST_CHUNK_BYTES if turn_state["chunk_seq"] == 0 else NEXT_CHUNK_BYTES
@@ -1112,8 +1636,17 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     if resp_status == "cancelled":
                         turn_state["pcm_buf"].clear()
                         turn_state["assistant_text"].clear()
+                        turn_state["pending_tool_calls"] = 0
                         log.info("Turn %d cancelled upstream (barge-in)", turn_state["turn_id"])
                         continue
+                    outputs = resp_obj.get("output") or []
+                    has_fn_call = any(isinstance(o, dict) and o.get("type") == "function_call" for o in outputs)
+                    if turn_state["pending_tool_calls"] > 0 or (has_fn_call and turn_state["chunk_seq"] == 0 and not turn_state["pcm_buf"]):
+                        # All tool calls for this response are done; now request the spoken confirmation cleanly!
+                        turn_state["pending_tool_calls"] = 0
+                        await ws_send_json(u_writer, {"type": "response.create"}, mask_client=True, lock=u_lock)
+                        continue
+                    turn_state["pending_tool_calls"] = 0
                     await flush_audio_chunk(final=True)
                     u_txt = turn_state["user_transcript"]
                     a_txt = "".join(turn_state["assistant_text"]).strip()
