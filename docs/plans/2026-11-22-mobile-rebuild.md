@@ -55,7 +55,7 @@
 | M6 | 云端 Headless Runtime | 验收通过（已常驻上线） | 已于 WorkClaw 部署 `edupi-headless-pi.service`（`active` 常驻守护进程），接入用户授权的 Magpie（优先 `group/coding-free`，自动回退 `group/coding-l1`，不设预算上限），每 25s 上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（严格桌面优先退让） | 已上线运行 |
 | M7 | 推送通知与提醒续聊 | 验收通过（APNs 注册已实机核验） | Apple Developer APNs 密钥 `QLMBSX2664` 已上云 WorkClaw；用户真机安装 `1.0.0 (19)` 后 `edupi.mobile_push_tokens` 已实测收到真实 APNs 设备令牌（`2026-11-26 03:22:52 UTC`），客户端 48h 排程 + `edupi-chime.wav` 持续包含于 `1.0.0 (20)` | 真机 APNs 令牌已注册 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 外部阻塞（Build 25 待 Xcode 重登上传） | `EduPi 1.0.0 (24)` 已上线 TestFlight；`EduPi 1.0.0 (25)` 真机签名 Archive 已构建并核验通过（保留 `/tmp/edupi-tf-archive-b25/EduPi.xcarchive` 232MB，上传后立删），因本机 Xcode Keychain 账户 `BY3XZG2839` 登录态失效（`Failed to Use Accounts`）待用户在 Xcode `Settings → Accounts` 重新登录后一键上传 | `1.0.0 (24)` 已上传；`1.0.0 (25)` 归档就绪待上传 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (25)`（`com.abcwyc.edupi` + `EduPiWidget (25)` + `EduPiShare (25)` + `EduPiAppIntents` + `EduPiDuplexAudio` + `edupi-chime.wav`）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-27 02:01:10 +08:00），`/tmp/edupi-tf-archive-b25` 等全量临时归档与中间产物已彻底清理；待用户真机安装 `1.0.0 (25)` 验收 | 已上传 TestFlight `1.0.0 (25)`，待真机验收 |
 | M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
 | M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | 已包含于 `1.0.0 (24)` |
 | M16 | 万事留痕 APNs 动态 `bundleId` 推送路由（跨仓授权完成） | 验收通过（云端已上线生效） | 已核验腾讯云 CloudBase 生产环境：`Headteacher-helper` 提交 `a20779fe` 已部署生效，`apiCore`（`Active`，2026-11-26 16:11:28）具备全量 APNs 环境变量与 5 分钟 `mobile-push-maintenance` 定时器，`desktopWeb`（`Active`，2026-11-26 16:11:52）按 `X-Wslh-Client: edupi-ios` 写入 `com.abcwyc.edupi` + `edupi-chime.wav` | 已上线运行 |
@@ -67,7 +67,7 @@
 | M29 | `1.0.0 (22)` EduPi 2.0 每日高频习惯闭环（硬件 AEC 全双工 + 全局对讲机 5 秒撤销 + 0ms 缓存/活态首页/滑动手势 + PDF/打印/小组件/分享扩展 + M5/M16 云端核验） | 已实现待验收 | 10/10 Live E2E + 57/57 回归全绿；已由 `M30–M31` 持续升级 | 已被 `1.0.0 (24)` 取代 |
 | M30 | `1.0.0 (23)` 全量闭环收口（1 分钟到期提醒 APNs 实时派发 + 语音自动建会话/续聊 + Share Extension 图文/课表真实接管 + 原生 iOS Siri/Action Button AppIntents + 学生成长档案一键 PDF 导出） | 已实现待验收 | 6/6 Live B23 + 57/57 回归全绿；已由 `M31`（`1.0.0 (24)`）升级语音轻音/挂断/后台派单与云端文档多模态工坊 | 已被 `1.0.0 (24)` 取代 |
 | M31 | `1.0.0 (24)` 轻柔接通/挂断双音 + 语音说「再见」自动挂断 + 语音后台派单同会话无缝续接与完成 APNs 推送 + WorkClaw 云端文档与多模态工坊（Word / PPT / Excel 公式 / LaTeX PDF / AI 绘图与函数图表 / 联网检索 + 9 项内置 Agent Skills + 对话框原生文件/图片预览与发微信卡片） | 已实现待验收 | WorkClaw 上线常驻 `edupi-doc-studio.service`；`b24` 6/6 + 71/71 回归全绿；`EduPi 1.0.0 (24)` 已上传 TestFlight（2026-11-27 01:01:37 +08:00）；已由 `M32`（`1.0.0 (25)`）补全 App 4 入口原生 QuickLook 预览/微信转发 + 6 项新增必备 Agent 技能 | 已上传 TestFlight `1.0.0 (24)` |
-| M32 | `1.0.0 (25)` 手机端全链路真实文件投递/原生 QuickLook 预览（对话/产物/任务详情/材料库四入口闭环 + `.mp3` 内嵌试听 + 聊天/微信分享直解析二进制文档）+ 6 项新增必备云端 Agent 技能（全格式文档解析 / Python+SymPy 安全沙箱验算 / SSRF 防护网页正文抓取 / 中文零乱码思维导图·流程图·时间轴·座位图 / 多角色教学音频 `.mp3` / ZIP 备课包与 PDF+PNG 合并打印版） | 外部阻塞（代码/云端/E2E/真机归档全通，仅 TestFlight 上传待 Xcode 重登） | WorkClaw 全部 6 项新能力与 `edupi-materials` 20 种 MIME 白名单迁移已上线；`LIVE_WORKCLAW=1` `b25` **9/9** 实测 + 全量 **76/76** 回归全绿；Release 模拟器 `cp-b25-sim.png` 零崩溃；签名真机 `EduPi 1.0.0 (25)` Archive（含 `EduPiShare (25)`、`EduPiWidget (25)`、`edupi-chime.wav`）已通过校验，仅 `xcodebuild -exportArchive` 因本机 Xcode Apple Account `BY3XZG2839` 登录态失效阻塞 | 云端已上线；真机归档已就绪，待重登 Xcode 上传 TestFlight |
+| M32 | `1.0.0 (25)` 手机端全链路真实文件投递/原生 QuickLook 预览（对话/产物/任务详情/材料库四入口闭环 + `.mp3` 内嵌试听 + 聊天/微信分享直解析二进制文档）+ 6 项新增必备云端 Agent 技能（全格式文档解析 / Python+SymPy 安全沙箱验算 / SSRF 防护网页正文抓取 / 中文零乱码思维导图·流程图·时间轴·座位图 / 多角色教学音频 `.mp3` / ZIP 备课包与 PDF+PNG 合并打印版） | 已实现待验收 | WorkClaw 全部 6 项新能力与 `edupi-materials` 20 种 MIME 白名单迁移已上线；`LIVE_WORKCLAW=1` `b25` **9/9** 实测 + 全量 **76/76** 回归全绿；Release 模拟器 `cp-b25-sim.png` 零崩溃；`EduPi 1.0.0 (25)` 已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-27 02:01:10 +08:00），全量临时产物已彻底清理 | 已上传 TestFlight `1.0.0 (25)`，待真机实测 |
 
 ---
 
@@ -741,7 +741,7 @@
   1. 物理 iPhone 更新 TestFlight `EduPi 1.0.0 (24)` 实机听感与交互验收（并将在 `1.0.0 (25)` 覆盖）。
 
 ### M32：`1.0.0 (25)` 手机端四入口原生 QuickLook 文件投递闭环 + 6 项新增必备云端 Agent 技能（15 Skills / 51 Tools）
-- **状态**：外部阻塞（全部云端与手机代码已实现部署、Live E2E 9/9 + 全量回归 76/76 + Release 模拟器 + 真机签名 `.xcarchive` 全部通过；仅最后一步 `xcodebuild -exportArchive` 上传 TestFlight 被本机 Xcode Keychain 登录态过期阻塞）
+- **状态**：已实现待验收（云端与手机全量代码已部署上线、Live E2E 9/9 + 全量回归 76/76 + Release 模拟器 + `EduPi 1.0.0 (25)` TestFlight 上传全部通过，临时构建与归档产物已彻底清理；待物理真机实测验收）
 - **运行环境**：WorkClaw `ubuntu@43.134.4.108`（`edupi-doc-studio`、`edupi-voice-relay`、`edupi-headless-pi`、`edupi-supabase` 全部 `active`，主机剩余可用内存 `789 MiB`）+ macOS arm64 / Xcode 27.2（Team `BY3XZG2839`）/ iPhone 17 Pro 模拟器
 - **已落地范围**：
   1. **前提：手机端全链路真实文件推送、原生预览与微信转发（四入口零死角）**：
@@ -766,10 +766,11 @@
     - `/bundle/files`：真实 `.zip`（`192,423B`, `PK\x03\x04` 含 `.docx` + `.png`）与合并打印版 `.pdf`（`181,408B`, `%PDF-`, 反解核验 `2 pages`）；
     - Edge Harness 返回 **15 Built-in Skills / 31 Cloud Tools**，端到端云端 AI 对话（`17.6s`）自主调用 `edupi_python_compute` 验算 $3x-12=9 \to x=7$ 并调用 `edupi_generate_diagram` 生成 `一元一次方程解题四步法.png`（`115,119B`）嵌入 `edupi-file` 卡片。
   - **静态门禁与全量回归（76 / 76 全部通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线扫描 0 命中；`b25` **9/9** + `b24` **2/2** + `b23` **3/3** + `b22` **5/5** + `b21` **3/3** + `b20` **4/4** + `b19` **7/7** + `b18` **5/5** + `b16` **8/8** + `l4-core` **11/11** + `wslh-contract` **19/19**。
-  - **Release 模拟器与真机签名 Archive 验收**：
+  - **Release 模拟器与 TestFlight `1.0.0 (25)` 上传验收**：
     - Release Simulator（`iPhone 17 Pro` / `1.0.0 (25)`）→ `** BUILD SUCCEEDED **`，冷启动零崩溃（[cp-b25-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b25-sim.png)）；
-    - 真机签名 Archive → `** ARCHIVE SUCCEEDED **`，核验 `CFBundleShortVersionString = 1.0.0`、`CFBundleVersion = 25`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav (76K)`、`EduPiShare.appex (25)`、`EduPiWidget.appex (25)`、`aps-environment` 与 `group.com.abcwyc.edupi` 全部到位。
-  - **临时产物清理与保留登记**：已核验 `git ls-files mobile/ios = 0`，删除 `/tmp/edupi-sim-b25`（6.0G）、`/tmp/edupi-tf-archive-b25/DerivedData`（2.5G）、`mobile/ios/`（701M）与 `scripts/__pycache__/`，释放 **9.2 GiB**（磁盘剩余 `625 GiB`）；**唯一临时保留待上传产物**：`/tmp/edupi-tf-archive-b25/EduPi.xcarchive`（232M）与 `/tmp/edupi-tf-archive-b25/ExportOptions.plist`（4K），用途：用户重登 Xcode 后 1 分钟直传 TestFlight `1.0.0 (25)`，**清理条件**：TestFlight 上传成功反馈 `** EXPORT SUCCEEDED **` 后立即删除整个 `/tmp/edupi-tf-archive-b25/`。密钥扫描 0 泄露。
-- **当前唯一外部阻塞与待验收项**：
-  1. **外部阻塞（TestFlight 上传）**：`xcodebuild -exportArchive` 报错 `Failed to Use Accounts: App Store Connect access for "BY3XZG2839" is required`（`DVTDeveloperAccountManager: Invalid credentials in keychain`）。需用户在 Mac 上打开 Xcode → `Settings → Accounts` 重新登录 Apple ID 后告知，随后立即直接上传已验证的 `/tmp/edupi-tf-archive-b25/EduPi.xcarchive` 并删除该临时归档目录；
-  2. 待 `1.0.0 (25)` 上传并安装到物理 iPhone 后，验收四入口 QuickLook 预览 / 发微信、`.mp3` 气泡内试听、聊天直传 Word/PDF 解析及 6 项新增技能实机体验。
+    - 真机签名 Archive → `** ARCHIVE SUCCEEDED **`，核验 `CFBundleShortVersionString = 1.0.0`、`CFBundleVersion = 25`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav (76K)`、`EduPiShare.appex (25)`、`EduPiWidget.appex (25)`、`aps-environment` 与 `group.com.abcwyc.edupi` 全部到位；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 02:01:10 +08:00`）。
+  - **临时产物彻底清理**：已核验 `git ls-files mobile/ios = 0`，累计删除 `/tmp/edupi-sim-b25`（6.0G）、`/tmp/edupi-tf-archive-b25/` 含 `DerivedData` 与 `EduPi.xcarchive`（2.7G+）、`mobile/ios/`（701M）与 `scripts/__pycache__/`，零构建缓存残留；密钥扫描 0 泄露。
+- **未验证条件（需物理设备体验验收）**：
+  1. 物理 iPhone 安装 TestFlight `EduPi 1.0.0 (25)` 后实测：对话 / 教学产物 / 任务详情 / 材料库四入口原生 QuickLook 预览与一键发微信、`.mp3` 气泡内试听、聊天直选或微信转发 Word/Excel/PDF 自动解析，以及 6 项新增技能实机表现；
+  2. 待用户确认真机满意后，决定是否将 `codex/mobile-rebuild-20261122` 合并回 `main`。
