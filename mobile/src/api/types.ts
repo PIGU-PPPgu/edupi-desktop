@@ -113,6 +113,7 @@ export interface MaterialRecord {
   class_id: string | null;
   relative_path: string | null;
   storage_object_key: string | null;
+  material?: Record<string, unknown> | null;
   intake_state: string;
   metadata_revision: number;
   metadata_history_count: number;

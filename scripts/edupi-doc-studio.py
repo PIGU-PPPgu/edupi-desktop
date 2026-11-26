@@ -28,20 +28,24 @@ import gc
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import math
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -50,8 +54,11 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.font_manager as fm
+import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
+from matplotlib.path import Path as MplPath
 import numpy as np
+from bs4 import BeautifulSoup
 from docx import Document as DocxDocument
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -60,7 +67,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches as DocxInches
 from docx.shared import Pt as DocxPt
 from docx.shared import RGBColor as DocxRGB
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment as XlAlignment
 from openpyxl.styles import Border as XlBorder
 from openpyxl.styles import Font as XlFont
@@ -74,6 +81,7 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Inches as PptxInches
 from pptx.util import Pt as PptxPt
+from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors as rl_colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
@@ -1548,6 +1556,875 @@ def build_ai_image_png_bytes(cfg: dict[str, str], body: dict[str, Any]) -> tuple
 
 
 # ============================================================================
+# 6. Full-Format Document Parser (Word / Excel / PPT / PDF / Text)
+# ============================================================================
+
+def _download_storage_object(cfg: dict[str, str], workspace_id: str, storage_path: str) -> bytes:
+    svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    if not svc:
+        raise RuntimeError("Missing SUPABASE_SERVICE_ROLE_KEY")
+    clean = (storage_path or "").strip().lstrip("/")
+    if not workspace_id or not clean.startswith(f"{workspace_id}/") or ".." in clean:
+        raise ValueError("非法的存储路径或跨工作区访问被拒绝")
+    url = f"{SUPABASE_LOCAL}/storage/v1/object/{STORAGE_BUCKET}/{urllib.parse.quote(clean, safe='/')}"
+    return _http_req(
+        url,
+        headers={"apikey": svc, "Authorization": f"Bearer {svc}"},
+        method="GET",
+        timeout=20.0,
+    )
+
+
+def _lookup_material_storage(cfg: dict[str, str], workspace_id: str, material_id: str) -> tuple[str, str]:
+    svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    q_ws = urllib.parse.quote(workspace_id)
+    q_mid = urllib.parse.quote(material_id)
+    raw = _http_req(
+        f"{SUPABASE_LOCAL}/rest/v1/materials?select=storage_object_key,title,relative_path,material&workspace_id=eq.{q_ws}&material_id=eq.{q_mid}&limit=1",
+        headers={
+            "apikey": svc,
+            "Authorization": f"Bearer {svc}",
+            "Accept-Profile": "edupi",
+        },
+        method="GET",
+        timeout=8.0,
+    )
+    rows = json.loads(raw.decode("utf-8"))
+    if not rows:
+        raise ValueError(f"未找到材料记录：{material_id}")
+    row = rows[0]
+    key = str(row.get("storage_object_key") or "").strip()
+    if not key:
+        raise ValueError("该材料未关联可下载的存储文件")
+    meta = row.get("material") if isinstance(row.get("material"), dict) else {}
+    fname = str(meta.get("file_name") or os.path.basename(str(row.get("relative_path") or "")) or row.get("title") or "document")
+    return key, fname
+
+
+def _decode_text_smart(raw_bytes: bytes) -> str:
+    for enc in ("utf-8", "utf-8-sig", "gb18030", "gbk", "latin-1"):
+        try:
+            return raw_bytes.decode(enc)
+        except Exception:
+            continue
+    return raw_bytes.decode("utf-8", "replace")
+
+
+def parse_document_bytes(file_name: str, raw_bytes: bytes) -> dict[str, Any]:
+    lower = (file_name or "").lower()
+    ext = os.path.splitext(lower)[1].lstrip(".")
+    # Sniff magic bytes when filename lacks extension
+    if not ext:
+        if raw_bytes.startswith(b"%PDF-"):
+            ext = "pdf"
+        elif raw_bytes.startswith(b"PK\x03\x04"):
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                names = set(zf.namelist())
+                if any(n.startswith("word/") for n in names):
+                    ext = "docx"
+                elif any(n.startswith("ppt/") for n in names):
+                    ext = "pptx"
+                elif any(n.startswith("xl/") for n in names):
+                    ext = "xlsx"
+
+    parts: list[str] = []
+    units_count = 1
+    fmt = ext or "text"
+
+    if ext == "docx":
+        doc = DocxDocument(io.BytesIO(raw_bytes))
+        for p in doc.paragraphs:
+            t = p.text.strip()
+            if t:
+                style_name = (p.style.name or "").lower() if p.style else ""
+                if "heading 1" in style_name:
+                    parts.append(f"# {t}")
+                elif "heading 2" in style_name:
+                    parts.append(f"## {t}")
+                elif "heading" in style_name:
+                    parts.append(f"### {t}")
+                else:
+                    parts.append(t)
+        for t_idx, tbl in enumerate(doc.tables, start=1):
+            rows_md = []
+            for r_i, row in enumerate(tbl.rows):
+                cells = [c.text.strip().replace("\n", " ") for c in row.cells]
+                rows_md.append("| " + " | ".join(cells) + " |")
+                if r_i == 0:
+                    rows_md.append("| " + " | ".join(["---"] * len(cells)) + " |")
+            if rows_md:
+                parts.append(f"\n[表格 {t_idx}]\n" + "\n".join(rows_md))
+        units_count = max(1, len(doc.paragraphs))
+    elif ext == "xlsx":
+        wb_val = load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=True)
+        wb_frm = load_workbook(io.BytesIO(raw_bytes), data_only=False, read_only=True)
+        units_count = len(wb_val.sheetnames)
+        for sname in wb_val.sheetnames[:10]:
+            ws_v = wb_val[sname]
+            ws_f = wb_frm[sname]
+            parts.append(f"## 工作表：{sname}")
+            row_lines = []
+            for r_i, (rv, rf) in enumerate(zip(ws_v.iter_rows(values_only=True), ws_f.iter_rows(values_only=True))):
+                if r_i >= 180:
+                    row_lines.append("...（已截断后续行）")
+                    break
+                cells = []
+                non_empty = False
+                for cv, cf in zip(rv[:20], rf[:20]):
+                    val = cv if cv is not None else cf
+                    s = "" if val is None else str(val).strip().replace("\n", " ")
+                    if s:
+                        non_empty = True
+                    cells.append(s)
+                if non_empty:
+                    row_lines.append("| " + " | ".join(cells) + " |")
+                    if len(row_lines) == 1:
+                        row_lines.append("| " + " | ".join(["---"] * len(cells)) + " |")
+            parts.append("\n".join(row_lines))
+        wb_val.close()
+        wb_frm.close()
+    elif ext == "pptx":
+        prs = Presentation(io.BytesIO(raw_bytes))
+        units_count = len(prs.slides)
+        for idx, slide in enumerate(prs.slides, start=1):
+            slide_lines = [f"## 第 {idx} 页"]
+            for shape in slide.shapes:
+                if getattr(shape, "has_text_frame", False):
+                    txt = "\n".join(p.text.strip() for p in shape.text_frame.paragraphs if p.text.strip())
+                    if txt:
+                        slide_lines.append(txt)
+                if getattr(shape, "has_table", False):
+                    tbl = shape.table
+                    for r_i, row in enumerate(tbl.rows):
+                        cells = [c.text.strip().replace("\n", " ") for c in row.cells]
+                        slide_lines.append("| " + " | ".join(cells) + " |")
+                        if r_i == 0:
+                            slide_lines.append("| " + " | ".join(["---"] * len(cells)) + " |")
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                nt = slide.notes_slide.notes_text_frame.text.strip()
+                if nt:
+                    slide_lines.append(f"> 演讲备注：{nt}")
+            parts.append("\n".join(slide_lines))
+    elif ext == "pdf":
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        units_count = len(reader.pages)
+        for idx, page in enumerate(reader.pages[:40], start=1):
+            txt = (page.extract_text() or "").strip()
+            if txt:
+                parts.append(f"--- 第 {idx} 页 ---\n{txt}")
+    elif ext in ("html", "htm"):
+        soup = BeautifulSoup(_decode_text_smart(raw_bytes), "html.parser")
+        for tag in soup(["script", "style", "noscript", "svg"]):
+            tag.decompose()
+        parts.append(soup.get_text("\n", strip=True))
+    else:
+        parts.append(_decode_text_smart(raw_bytes))
+
+    full_text = "\n\n".join(p for p in parts if p).strip()
+    max_chars = 24_000
+    truncated = len(full_text) > max_chars
+    return {
+        "ok": True,
+        "file_name": file_name,
+        "format": fmt,
+        "units_count": units_count,
+        "char_count": len(full_text),
+        "truncated": truncated,
+        "extracted_text": full_text[:max_chars] if full_text else "（未能从该文件提取到可读文本，可能是纯扫描图片 PDF）",
+    }
+
+
+# ============================================================================
+# 7. Sandboxed Python / SymPy / NumPy Verification & Data Compute Engine
+# ============================================================================
+
+ALLOWED_PY_MODULES = {
+    "math",
+    "statistics",
+    "fractions",
+    "decimal",
+    "itertools",
+    "collections",
+    "datetime",
+    "json",
+    "re",
+    "numpy",
+    "sympy",
+    "random",
+}
+
+FORBIDDEN_PY_NAMES = {
+    "open",
+    "exec",
+    "eval",
+    "compile",
+    "__import__",
+    "getattr",
+    "setattr",
+    "delattr",
+    "globals",
+    "locals",
+    "vars",
+    "input",
+    "breakpoint",
+    "memoryview",
+    "os",
+    "sys",
+    "subprocess",
+    "socket",
+    "urllib",
+    "http",
+    "pathlib",
+    "shutil",
+    "ctypes",
+    "importlib",
+    "builtins",
+    "__builtins__",
+    "__subclasses__",
+    "__bases__",
+    "__mro__",
+    "__class__",
+    "__code__",
+    "__globals__",
+    "__loader__",
+    "__spec__",
+}
+
+
+def _validate_sandbox_ast(code: str):
+    if len(code) > 12_000:
+        raise ValueError("代码长度超过限制（最大 12,000 字符）")
+    tree = ast.parse(code, mode="exec")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".")[0]
+                if root_mod not in ALLOWED_PY_MODULES:
+                    raise ValueError(f"安全沙箱禁止导入模块：{root_mod}")
+        elif isinstance(node, ast.ImportFrom):
+            root_mod = (node.module or "").split(".")[0]
+            if root_mod not in ALLOWED_PY_MODULES:
+                raise ValueError(f"安全沙箱禁止导入模块：{root_mod}")
+        elif isinstance(node, ast.Name) and node.id in FORBIDDEN_PY_NAMES:
+            raise ValueError(f"安全沙箱禁止使用标识符：{node.id}")
+        elif isinstance(node, ast.Attribute) and (node.attr.startswith("__") or node.attr in FORBIDDEN_PY_NAMES):
+            raise ValueError(f"安全沙箱禁止访问属性：{node.attr}")
+
+
+SANDBOX_RUNNER_SCRIPT = r"""
+import collections, datetime, decimal, fractions, io, itertools, json, math, random, re, resource, statistics, sys
+import numpy as np
+import sympy as sp
+
+try:
+    resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+except Exception:
+    pass
+
+payload = json.loads(sys.stdin.read())
+code = payload.get("code", "")
+
+SAFE_BUILTINS = {
+    "abs": abs, "all": all, "any": any, "bin": bin, "bool": bool, "chr": chr,
+    "complex": complex, "dict": dict, "divmod": divmod, "enumerate": enumerate,
+    "filter": filter, "float": float, "format": format, "frozenset": frozenset,
+    "hex": hex, "int": int, "isinstance": isinstance, "len": len, "list": list,
+    "map": map, "max": max, "min": min, "oct": oct, "ord": ord, "pow": pow,
+    "print": print, "range": range, "repr": repr, "reversed": reversed,
+    "round": round, "set": set, "slice": slice, "sorted": sorted, "str": str,
+    "sum": sum, "tuple": tuple, "zip": zip, "True": True, "False": False, "None": None,
+}
+ALLOWED_MODS = {
+    "math": math, "statistics": statistics, "fractions": fractions, "decimal": decimal,
+    "itertools": itertools, "collections": collections, "datetime": datetime, "json": json,
+    "re": re, "random": random, "numpy": np, "sympy": sp,
+}
+def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    root = name.split(".")[0]
+    if root not in ALLOWED_MODS:
+        raise ImportError(f"Module not allowed: {root}")
+    return ALLOWED_MODS[root]
+SAFE_BUILTINS["__import__"] = _safe_import
+
+env = {
+    "__builtins__": SAFE_BUILTINS,
+    "math": math, "statistics": statistics, "fractions": fractions,
+    "Fraction": fractions.Fraction, "Decimal": decimal.Decimal,
+    "itertools": itertools, "collections": collections, "datetime": datetime,
+    "json": json, "re": re, "random": random,
+    "np": np, "numpy": np, "sp": sp, "sympy": sp,
+}
+
+buf = io.StringIO()
+orig_stdout = sys.stdout
+sys.stdout = buf
+err_msg = None
+try:
+    exec(compile(code, "<edupi-sandbox>", "exec"), env, env)
+except Exception as exc:
+    err_msg = f"{type(exc).__name__}: {exc}"
+finally:
+    sys.stdout = orig_stdout
+
+res_val = env.get("result")
+res_str = None
+if res_val is not None:
+    try:
+        res_str = json.dumps(res_val, ensure_ascii=False, default=str)[:4000]
+    except Exception:
+        res_str = str(res_val)[:4000]
+
+print(json.dumps({
+    "ok": err_msg is None,
+    "stdout": buf.getvalue()[:8000],
+    "result": res_str,
+    "error": err_msg,
+}, ensure_ascii=False))
+"""
+
+
+def run_sandboxed_python(code: str) -> dict[str, Any]:
+    clean = (code or "").strip()
+    if not clean:
+        return {"ok": False, "error": "缺少待执行 Python 计算代码"}
+    _validate_sandbox_ast(clean)
+    t0 = time.time()
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", SANDBOX_RUNNER_SCRIPT],
+        input=json.dumps({"code": clean}, ensure_ascii=False),
+        capture_output=True,
+        text=True,
+        timeout=6.0,
+        cwd=tempfile.gettempdir(),
+        env={"PATH": "/usr/bin:/bin", "PYTHONNOUSERSITE": "1"},
+    )
+    elapsed_ms = int((time.time() - t0) * 1000)
+    raw_out = (proc.stdout or "").strip()
+    if not raw_out:
+        return {
+            "ok": False,
+            "error": (proc.stderr or "沙箱无输出").strip()[:400],
+            "elapsed_ms": elapsed_ms,
+        }
+    parsed = json.loads(raw_out.splitlines()[-1])
+    parsed["elapsed_ms"] = elapsed_ms
+    return parsed
+
+
+# ============================================================================
+# 8. SSRF-Safe Webpage & Article Full-Text Reader
+# ============================================================================
+
+def _assert_public_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("仅支持有效的 http/https 公开网页链接")
+    host = parsed.hostname.lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local") or host.endswith(".internal"):
+        raise ValueError("禁止访问本地或内网地址")
+    infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    if not infos:
+        raise ValueError("无法解析目标域名")
+    for info in infos:
+        ip_str = info[4][0]
+        ip_obj = ipaddress.ip_address(ip_str)
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            raise ValueError(f"安全限制：目标解析到内网或保留地址 ({ip_str})")
+    return url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _assert_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_webpage_content(raw_url: str) -> dict[str, Any]:
+    url = _assert_public_url(raw_url)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        },
+    )
+    with opener.open(req, timeout=12.0) as resp:
+        final_url = resp.geturl()
+        _assert_public_url(final_url)
+        ctype = resp.headers.get("Content-Type") or ""
+        raw_bytes = resp.read(2 * 1024 * 1024)
+
+    if "text/plain" in ctype or "application/json" in ctype:
+        text = _decode_text_smart(raw_bytes).strip()
+        return {
+            "ok": True,
+            "url": final_url,
+            "title": final_url,
+            "description": "",
+            "char_count": len(text),
+            "content": text[:16_000],
+        }
+
+    html = _decode_text_smart(raw_bytes)
+    soup = BeautifulSoup(html, "html.parser")
+    title = (soup.title.string or "").strip() if soup.title and soup.title.string else ""
+    meta_desc = ""
+    desc_tag = soup.find("meta", attrs={"name": "description"}) or soup.find("meta", attrs={"property": "og:description"})
+    if desc_tag and desc_tag.get("content"):
+        meta_desc = str(desc_tag.get("content")).strip()
+
+    for noise in soup(["script", "style", "noscript", "svg", "iframe", "nav", "footer", "aside", "form"]):
+        noise.decompose()
+
+    # Prefer main article container (WeChat mp.weixin.qq.com uses #js_content)
+    container = (
+        soup.find(id="js_content")
+        or soup.find("article")
+        or soup.find("main")
+        or soup.body
+        or soup
+    )
+    lines: list[str] = []
+    seen = set()
+    for el in container.find_all(["h1", "h2", "h3", "p", "li", "blockquote", "tr"]):
+        txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+        if len(txt) < 2 or txt in seen:
+            continue
+        seen.add(txt)
+        if el.name == "h1":
+            lines.append(f"# {txt}")
+        elif el.name == "h2":
+            lines.append(f"## {txt}")
+        elif el.name == "h3":
+            lines.append(f"### {txt}")
+        elif el.name == "li":
+            lines.append(f"- {txt}")
+        else:
+            lines.append(txt)
+
+    content = "\n".join(lines).strip()
+    if len(content) < 60:
+        content = re.sub(r"\n{3,}", "\n\n", container.get_text("\n", strip=True)).strip()
+
+    return {
+        "ok": True,
+        "url": final_url,
+        "title": title[:180] or final_url,
+        "description": meta_desc[:300],
+        "char_count": len(content),
+        "content": content[:16_000],
+    }
+
+
+# ============================================================================
+# 9. Zero-Garbled Chinese Vector-Clean Diagram Generator (Mindmap / Flowchart / Timeline / Seating)
+# ============================================================================
+
+def _wrap_cjk(text: str, max_units: int = 16) -> str:
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    lines = []
+    cur = []
+    units = 0.0
+    for ch in s:
+        if ch == "\n":
+            lines.append("".join(cur))
+            cur, units = [], 0.0
+            continue
+        u = 1.0 if ord(ch) > 127 else 0.55
+        if units + u > max_units and cur:
+            lines.append("".join(cur))
+            cur, units = [ch], u
+        else:
+            cur.append(ch)
+            units += u
+    if cur:
+        lines.append("".join(cur))
+    return "\n".join(lines[:4])
+
+
+def build_diagram_png_bytes(body: dict[str, Any]) -> tuple[bytes, str]:
+    title = str(body.get("title") or "教学结构图").strip()
+    dtype = str(body.get("diagram_type") or "mindmap").strip().lower()
+    spec = body.get("spec") if isinstance(body.get("spec"), dict) else body
+    palette = ["#C25938", "#1E3A5F", "#2F7A5E", "#B47B2B", "#6B5CA5", "#2B7A9B"]
+    soft_palette = ["#FDF1EC", "#EEF3FA", "#ECF7F2", "#FDF6E7", "#F3F0FA", "#ECF6FA"]
+
+    with MPL_LOCK:
+        fig = None
+        try:
+            if dtype == "mindmap":
+                root_label = str(spec.get("root") or title).strip()
+                branches = spec.get("branches") if isinstance(spec.get("branches"), list) else []
+                if not branches:
+                    branches = [{"label": "核心概念", "children": ["要点一", "要点二"]}]
+                branches = branches[:8]
+                total_leaves = sum(max(1, len(b.get("children") or [])) for b in branches if isinstance(b, dict))
+                fig_h = max(5.4, min(12.0, total_leaves * 0.72 + 1.8))
+                fig, ax = plt.subplots(figsize=(11.5, fig_h), dpi=200)
+                fig.patch.set_facecolor("#FBF9F5")
+                ax.set_facecolor("#FBF9F5")
+                ax.set_xlim(0, 100)
+                ax.set_ylim(0, max(10, total_leaves * 10 + 14))
+                ax.axis("off")
+
+                top_y = max(10, total_leaves * 10 + 14)
+                ax.text(50, top_y - 4.5, title, ha="center", va="center", fontsize=15, color="#1C2430", fontweight="bold")
+
+                # Root node on left center
+                root_y = (top_y - 10) / 2.0 + 2
+                root_box = mpatches.FancyBboxPatch((3, root_y - 4.2), 20, 8.4, boxstyle="round,pad=0.6,rounding_size=1.8", facecolor="#1E3A5F", edgecolor="none")
+                ax.add_patch(root_box)
+                ax.text(13, root_y, _wrap_cjk(root_label, 9), ha="center", va="center", fontsize=12, color="#FFFFFF", fontweight="bold")
+
+                cursor_y = top_y - 12.0
+                for b_idx, br in enumerate(branches):
+                    if not isinstance(br, dict):
+                        continue
+                    b_label = str(br.get("label") or f"分支{b_idx + 1}")
+                    children = [str(c) for c in (br.get("children") or []) if str(c).strip()][:6]
+                    span = max(1, len(children))
+                    slot_h = span * 10.0
+                    b_y = cursor_y - slot_h / 2.0 + 4.5
+                    col = palette[b_idx % len(palette)]
+                    soft = soft_palette[b_idx % len(soft_palette)]
+
+                    # Smooth Bezier from root -> branch
+                    path_rb = MplPath(
+                        [(23.5, root_y), (29.5, root_y), (29.5, b_y), (35.5, b_y)],
+                        [MplPath.MOVETO, MplPath.CURVE4, MplPath.CURVE4, MplPath.CURVE4],
+                    )
+                    ax.add_patch(mpatches.PathPatch(path_rb, facecolor="none", edgecolor=col, linewidth=2.2, alpha=0.85))
+
+                    b_box = mpatches.FancyBboxPatch((35.5, b_y - 3.2), 22, 6.4, boxstyle="round,pad=0.5,rounding_size=1.4", facecolor=soft, edgecolor=col, linewidth=1.6)
+                    ax.add_patch(b_box)
+                    ax.text(46.5, b_y, _wrap_cjk(b_label, 10), ha="center", va="center", fontsize=11, color="#1C2430", fontweight="bold")
+
+                    for c_i, ch_txt in enumerate(children):
+                        c_y = cursor_y - c_i * 10.0 - 0.5
+                        path_bc = MplPath(
+                            [(58.0, b_y), (62.5, b_y), (62.5, c_y), (67.0, c_y)],
+                            [MplPath.MOVETO, MplPath.CURVE4, MplPath.CURVE4, MplPath.CURVE4],
+                        )
+                        ax.add_patch(mpatches.PathPatch(path_bc, facecolor="none", edgecolor=col, linewidth=1.4, alpha=0.65))
+                        c_box = mpatches.FancyBboxPatch((67.0, c_y - 3.0), 30, 6.0, boxstyle="round,pad=0.45,rounding_size=1.2", facecolor="#FFFFFF", edgecolor="#D8DCE3", linewidth=1.1)
+                        ax.add_patch(c_box)
+                        ax.text(82.0, c_y, _wrap_cjk(ch_txt, 15), ha="center", va="center", fontsize=9.8, color="#222831")
+
+                    cursor_y -= slot_h
+                summary = f"中文思维导图 · {len(branches)} 主分支"
+
+            elif dtype == "flowchart":
+                steps = spec.get("steps") or spec.get("nodes") or []
+                if not isinstance(steps, list) or not steps:
+                    steps = [{"label": "开始", "kind": "start"}, {"label": "核心步骤", "kind": "process"}, {"label": "总结", "kind": "end"}]
+                steps = steps[:10]
+                n = len(steps)
+                fig_h = max(5.2, min(12.5, n * 1.18 + 1.5))
+                fig, ax = plt.subplots(figsize=(8.6, fig_h), dpi=200)
+                fig.patch.set_facecolor("#FBF9F5")
+                ax.set_facecolor("#FBF9F5")
+                top_y = n * 14 + 12
+                ax.set_xlim(0, 100)
+                ax.set_ylim(0, top_y)
+                ax.axis("off")
+                ax.text(50, top_y - 4.5, title, ha="center", va="center", fontsize=15, color="#1C2430", fontweight="bold")
+
+                for idx, st in enumerate(steps):
+                    st_obj = st if isinstance(st, dict) else {"label": str(st)}
+                    lbl = str(st_obj.get("label") or f"步骤 {idx + 1}")
+                    detail = str(st_obj.get("detail") or "").strip()
+                    kind = str(st_obj.get("kind") or ("start" if idx == 0 else "end" if idx == n - 1 else "process")).lower()
+                    cy = top_y - 13 - idx * 14
+                    if kind in ("start", "end"):
+                        fc, ec, tc = "#1E3A5F", "#1E3A5F", "#FFFFFF"
+                        box = mpatches.FancyBboxPatch((22, cy - 3.6), 56, 7.2, boxstyle="round,pad=0.5,rounding_size=3.2", facecolor=fc, edgecolor=ec, linewidth=1.4)
+                    elif kind == "decision":
+                        fc, ec, tc = "#FDF1EC", "#C25938", "#1C2430"
+                        box = mpatches.FancyBboxPatch((16, cy - 4.0), 68, 8.0, boxstyle="round,pad=0.5,rounding_size=1.2", facecolor=fc, edgecolor=ec, linewidth=1.8)
+                    else:
+                        fc, ec, tc = "#FFFFFF", "#CBD3DF", "#1C2430"
+                        box = mpatches.FancyBboxPatch((16, cy - 4.0), 68, 8.0, boxstyle="round,pad=0.5,rounding_size=1.4", facecolor=fc, edgecolor=ec, linewidth=1.4)
+                    ax.add_patch(box)
+                    text_body = f"{lbl}\n{detail}" if detail else lbl
+                    ax.text(50, cy, _wrap_cjk(text_body, 26), ha="center", va="center", fontsize=10.5, color=tc, fontweight="bold" if kind != "process" else "normal")
+                    if idx < n - 1:
+                        ax.annotate("", xy=(50, cy - 9.4), xytext=(50, cy - 4.3), arrowprops={"arrowstyle": "-|>", "color": "#C25938", "lw": 2.0})
+                        edge_lbl = str(st_obj.get("next_label") or "").strip()
+                        if edge_lbl:
+                            ax.text(53, cy - 6.8, edge_lbl[:16], ha="left", va="center", fontsize=8.8, color="#C25938")
+                summary = f"中文流程图 · {n} 个节点"
+
+            elif dtype == "timeline":
+                events = spec.get("events") or spec.get("items") or []
+                if not isinstance(events, list) or not events:
+                    events = [{"date": "阶段一", "title": "导入阶段", "detail": "梳理背景"}]
+                events = events[:10]
+                n = len(events)
+                fig_h = max(5.2, min(12.5, n * 1.12 + 1.5))
+                fig, ax = plt.subplots(figsize=(9.2, fig_h), dpi=200)
+                fig.patch.set_facecolor("#FBF9F5")
+                ax.set_facecolor("#FBF9F5")
+                top_y = n * 13 + 12
+                ax.set_xlim(0, 100)
+                ax.set_ylim(0, top_y)
+                ax.axis("off")
+                ax.text(50, top_y - 4.5, title, ha="center", va="center", fontsize=15, color="#1C2430", fontweight="bold")
+
+                # Vertical spine
+                ax.plot([24, 24], [8, top_y - 11], color="#D6CEC2", linewidth=2.6, zorder=1)
+                for idx, ev in enumerate(events):
+                    ev_obj = ev if isinstance(ev, dict) else {"date": f"第{idx+1}步", "title": str(ev)}
+                    dt = str(ev_obj.get("date") or f"节点 {idx + 1}")
+                    et = str(ev_obj.get("title") or "")
+                    det = str(ev_obj.get("detail") or "").strip()
+                    cy = top_y - 13 - idx * 13
+                    col = palette[idx % len(palette)]
+                    ax.scatter([24], [cy], s=140, color=col, edgecolors="#FBF9F5", linewidths=2.0, zorder=3)
+                    ax.text(20, cy, _wrap_cjk(dt, 9), ha="right", va="center", fontsize=10, color=col, fontweight="bold")
+                    card = mpatches.FancyBboxPatch((29, cy - 4.2), 66, 8.4, boxstyle="round,pad=0.5,rounding_size=1.4", facecolor="#FFFFFF", edgecolor="#DCE1E8", linewidth=1.2)
+                    ax.add_patch(card)
+                    ax.text(32, cy + (1.3 if det else 0), _wrap_cjk(et, 28), ha="left", va="center", fontsize=11, color="#1C2430", fontweight="bold")
+                    if det:
+                        ax.text(32, cy - 2.0, _wrap_cjk(det, 34), ha="left", va="center", fontsize=9.2, color="#5C6674")
+                summary = f"时间轴图示 · {n} 个节点"
+
+            else:
+                # Classroom seating chart
+                seats = spec.get("seats") or []
+                rows_n = int(spec.get("rows") or (len(seats) if isinstance(seats, list) and seats else 5))
+                cols_n = int(spec.get("cols") or (max((len(r) for r in seats if isinstance(r, list)), default=6) if isinstance(seats, list) else 6))
+                rows_n = max(1, min(10, rows_n))
+                cols_n = max(1, min(10, cols_n))
+                podium = str(spec.get("podium_label") or "讲台 / 黑板").strip()
+                fig, ax = plt.subplots(figsize=(max(8.5, cols_n * 1.45), max(5.6, rows_n * 0.95 + 2.0)), dpi=200)
+                fig.patch.set_facecolor("#FBF9F5")
+                ax.set_facecolor("#FBF9F5")
+                ax.set_xlim(0, cols_n * 14 + 6)
+                ax.set_ylim(0, rows_n * 10 + 18)
+                ax.axis("off")
+                w_tot = cols_n * 14 + 6
+                h_tot = rows_n * 10 + 18
+                ax.text(w_tot / 2, h_tot - 3.5, title, ha="center", va="center", fontsize=15, color="#1C2430", fontweight="bold")
+                pod = mpatches.FancyBboxPatch((w_tot * 0.28, h_tot - 11.5), w_tot * 0.44, 5.2, boxstyle="round,pad=0.3,rounding_size=1.2", facecolor="#1E3A5F", edgecolor="none")
+                ax.add_patch(pod)
+                ax.text(w_tot / 2, h_tot - 8.9, podium, ha="center", va="center", fontsize=11, color="#FFFFFF", fontweight="bold")
+
+                for r in range(rows_n):
+                    row_data = seats[r] if (isinstance(seats, list) and r < len(seats) and isinstance(seats[r], list)) else []
+                    for c in range(cols_n):
+                        cell = row_data[c] if c < len(row_data) else ""
+                        nm = str(cell.get("name") if isinstance(cell, dict) else cell).strip()
+                        tag = str(cell.get("tag") if isinstance(cell, dict) else "").strip()
+                        x0 = 4 + c * 14
+                        y0 = h_tot - 21 - r * 10
+                        fc = "#FDF1EC" if tag else ("#FFFFFF" if nm else "#F2EFE9")
+                        ec = "#C25938" if tag else "#D4DAE3"
+                        desk = mpatches.FancyBboxPatch((x0, y0), 11.6, 7.2, boxstyle="round,pad=0.25,rounding_size=1.0", facecolor=fc, edgecolor=ec, linewidth=1.2)
+                        ax.add_patch(desk)
+                        ax.text(x0 + 5.8, y0 + (4.4 if tag else 3.6), nm or "空座", ha="center", va="center", fontsize=10.2, color="#1C2430" if nm else "#9AA3B0", fontweight="bold" if nm else "normal")
+                        if tag:
+                            ax.text(x0 + 5.8, y0 + 1.6, tag[:8], ha="center", va="center", fontsize=7.8, color="#C25938")
+                summary = f"班级座位图 · {rows_n}行×{cols_n}列"
+
+            fig.tight_layout(pad=0.4)
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=200, facecolor=fig.get_facecolor())
+            return buf.getvalue(), summary
+        finally:
+            if fig is not None:
+                plt.close(fig)
+
+
+# ============================================================================
+# 10. Teaching Audio (.mp3) Studio (English Listening / Chinese Reading / Dictation)
+# ============================================================================
+
+VALID_TTS_VOICES = {"alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"}
+
+
+def _strip_id3v2(mp3_bytes: bytes) -> bytes:
+    if len(mp3_bytes) > 10 and mp3_bytes[:3] == b"ID3":
+        size = (
+            ((mp3_bytes[6] & 0x7F) << 21)
+            | ((mp3_bytes[7] & 0x7F) << 14)
+            | ((mp3_bytes[8] & 0x7F) << 7)
+            | (mp3_bytes[9] & 0x7F)
+        )
+        return mp3_bytes[10 + size :]
+    return mp3_bytes
+
+
+def build_audio_mp3_bytes(cfg: dict[str, str], body: dict[str, Any]) -> tuple[bytes, str]:
+    api_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("云端尚未配置音频合成密钥 (OPENAI_REALTIME_API_KEY)")
+
+    default_voice = str(body.get("voice") or "coral").strip().lower()
+    if default_voice not in VALID_TTS_VOICES:
+        default_voice = "coral"
+    default_speed = float(body.get("speed") or 1.0)
+    default_speed = max(0.7, min(1.3, default_speed))
+    instructions = str(body.get("style_instructions") or "").strip()[:300]
+
+    raw_segments = body.get("segments") if isinstance(body.get("segments"), list) and body.get("segments") else None
+    if raw_segments:
+        segments = []
+        for seg in raw_segments[:12]:
+            if isinstance(seg, dict) and str(seg.get("text") or "").strip():
+                v = str(seg.get("voice") or default_voice).strip().lower()
+                if v not in VALID_TTS_VOICES:
+                    v = default_voice
+                sp_val = max(0.7, min(1.3, float(seg.get("speed") or default_speed)))
+                segments.append({"text": str(seg["text"]).strip()[:2000], "voice": v, "speed": sp_val})
+    else:
+        txt = str(body.get("text") or body.get("script") or "").strip()
+        if not txt:
+            raise ValueError("缺少音频朗读脚本 text 或 segments")
+        segments = [{"text": txt[:4000], "voice": default_voice, "speed": default_speed}]
+
+    if not segments:
+        raise ValueError("音频分段内容为空")
+
+    chunks: list[bytes] = []
+    used_model = "tts-1"
+    for idx, seg in enumerate(segments):
+        last_err = None
+        seg_bytes = None
+        for model_id in ("gpt-4o-mini-tts", "tts-1"):
+            try:
+                payload: dict[str, Any] = {
+                    "model": model_id,
+                    "input": seg["text"],
+                    "voice": seg["voice"],
+                    "response_format": "mp3",
+                    "speed": seg["speed"],
+                }
+                if model_id == "gpt-4o-mini-tts" and instructions:
+                    payload["instructions"] = instructions
+                seg_bytes = _http_req(
+                    "https://api.openai.com/v1/audio/speech",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    method="POST",
+                    timeout=45.0,
+                )
+                used_model = model_id
+                break
+            except Exception as exc:
+                last_err = exc
+                log.warning("TTS model %s failed: %s", model_id, exc)
+        if not seg_bytes:
+            raise RuntimeError(f"语音合成失败：{last_err}")
+        chunks.append(seg_bytes if idx == 0 else _strip_id3v2(seg_bytes))
+
+    final_mp3 = b"".join(chunks)
+    summary = f"教学音频 MP3 · {len(segments)} 段（{used_model}，语速 {default_speed:.2f}x）"
+    return final_mp3, summary
+
+
+# ============================================================================
+# 11. Multi-File Bundler (.zip Lesson Pack & Merged Printable .pdf)
+# ============================================================================
+
+def _resolve_friendly_names(cfg: dict[str, str], workspace_id: str, storage_paths: list[str]) -> dict[str, str]:
+    svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    mapping: dict[str, str] = {}
+    if not svc:
+        return mapping
+    try:
+        q_ws = urllib.parse.quote(workspace_id)
+        raw = _http_req(
+            f"{SUPABASE_LOCAL}/rest/v1/artifacts?select=storage_object_key,title,artifact&workspace_id=eq.{q_ws}&order=updated_at.desc&limit=80",
+            headers={"apikey": svc, "Authorization": f"Bearer {svc}", "Accept-Profile": "edupi"},
+            method="GET",
+            timeout=8.0,
+        )
+        for row in json.loads(raw.decode("utf-8")):
+            k = str(row.get("storage_object_key") or "").strip()
+            meta = row.get("artifact") if isinstance(row.get("artifact"), dict) else {}
+            fn = str(meta.get("file_name") or "").strip()
+            if k and fn:
+                mapping[k] = fn
+    except Exception:
+        pass
+    return mapping
+
+
+def build_bundle_bytes(cfg: dict[str, str], workspace_id: str, body: dict[str, Any]) -> tuple[bytes, str, str, str, str]:
+    mode = str(body.get("mode") or "zip").strip().lower()
+    raw_paths = body.get("storage_paths") if isinstance(body.get("storage_paths"), list) else []
+    paths = [str(p).strip() for p in raw_paths if str(p).strip()][:16]
+    if not paths:
+        raise ValueError("缺少待打包的文件列表 storage_paths")
+
+    name_map = _resolve_friendly_names(cfg, workspace_id, paths)
+    downloaded: list[tuple[str, bytes]] = []
+    used_names: set[str] = set()
+    for idx, spath in enumerate(paths, start=1):
+        data = _download_storage_object(cfg, workspace_id, spath)
+        base_name = name_map.get(spath) or os.path.basename(spath)
+        # Ensure unique entry names inside zip
+        final_name = base_name
+        if final_name in used_names:
+            stem, ext = os.path.splitext(base_name)
+            final_name = f"{stem}_{idx}{ext}"
+        used_names.add(final_name)
+        downloaded.append((final_name, data))
+
+    if mode == "merge_pdf":
+        writer = PdfWriter()
+        merged_count = 0
+        for fname, data in downloaded:
+            if data.startswith(b"%PDF-"):
+                rdr = PdfReader(io.BytesIO(data))
+                for p in rdr.pages:
+                    writer.add_page(p)
+                merged_count += 1
+            elif data.startswith(b"\x89PNG") or data.startswith(b"\xff\xd8\xff"):
+                # Convert PNG/JPG image into crisp A4 PDF page
+                img_buf = io.BytesIO()
+                with PilImage.open(io.BytesIO(data)) as im:
+                    pw, ph = im.size
+                max_w, max_h = 170 * mm, 240 * mm
+                scale = min(max_w / max(pw, 1), max_h / max(ph, 1))
+                doc = SimpleDocTemplate(img_buf, pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=20 * mm, bottomMargin=20 * mm)
+                rl_img = RLImage(io.BytesIO(data), width=pw * scale, height=ph * scale)
+                rl_img.hAlign = "CENTER"
+                doc.build([rl_img])
+                rdr = PdfReader(io.BytesIO(img_buf.getvalue()))
+                for p in rdr.pages:
+                    writer.add_page(p)
+                merged_count += 1
+        if merged_count == 0:
+            raise ValueError("合并 PDF 需要至少 1 份 PDF 或 PNG/JPG 图片文件（Word/PPT 请使用 mode='zip' 打包）")
+        out_buf = io.BytesIO()
+        writer.write(out_buf)
+        return out_buf.getvalue(), f"合并打印版 PDF · 共 {merged_count} 份材料", "pdf", "application/pdf", "pdf"
+
+    # Default: ZIP Lesson Pack
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fname, data in downloaded:
+            zf.writestr(fname, data)
+    return zip_buf.getvalue(), f"备课材料压缩包 · 共 {len(downloaded)} 份文件", "zip", "application/zip", "archive"
+
+
+# ============================================================================
 # HTTP Server
 # ============================================================================
 
@@ -1582,7 +2459,20 @@ def make_handler(cfg: dict[str, str]):
                         "service": "edupi-doc-studio",
                         "cjk_font": os.path.exists(WQY_FONT_PATH),
                         "ai_image_ready": bool(cfg.get("OPENAI_REALTIME_API_KEY")),
-                        "capabilities": ["docx", "pptx", "xlsx", "pdf_latex", "chart_png", "ai_image_png"],
+                        "capabilities": [
+                            "docx",
+                            "pptx",
+                            "xlsx",
+                            "pdf_latex",
+                            "chart_png",
+                            "ai_image_png",
+                            "parse_document",
+                            "python_compute",
+                            "fetch_webpage",
+                            "diagram_png",
+                            "audio_mp3",
+                            "bundle_zip_pdf",
+                        ],
                     },
                 )
                 return
@@ -1594,7 +2484,7 @@ def make_handler(cfg: dict[str, str]):
             path = self.path.split("?")[0]
             try:
                 clen = int(self.headers.get("Content-Length") or "0")
-                if clen <= 0 or clen > 4 * 1024 * 1024:
+                if clen <= 0 or clen > 18 * 1024 * 1024:
                     self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
                     return
                 body = json.loads(self.rfile.read(clen).decode("utf-8"))
@@ -1611,6 +2501,41 @@ def make_handler(cfg: dict[str, str]):
             class_name = str(body.get("class_name") or "").strip() or None
 
             try:
+                # --- Non-asset utility endpoints ---
+                if path == "/parse/document":
+                    b64 = str(body.get("content_base64") or "").strip()
+                    fname = str(body.get("file_name") or "document").strip()
+                    if b64:
+                        raw_doc = base64.b64decode(b64)
+                    elif body.get("storage_path"):
+                        spath = str(body["storage_path"]).strip()
+                        raw_doc = _download_storage_object(cfg, ws_id, spath)
+                        if fname == "document":
+                            fname = os.path.basename(spath)
+                    elif body.get("material_id"):
+                        spath, resolved_name = _lookup_material_storage(cfg, ws_id, str(body["material_id"]).strip())
+                        raw_doc = _download_storage_object(cfg, ws_id, spath)
+                        fname = resolved_name
+                    else:
+                        self._send_json(400, {"ok": False, "error": "需提供 content_base64、storage_path 或 material_id"})
+                        return
+                    parsed = parse_document_bytes(fname, raw_doc)
+                    parsed["ms"] = int((time.time() - t0) * 1000)
+                    self._send_json(200, parsed)
+                    return
+
+                if path == "/compute/python":
+                    res_py = run_sandboxed_python(str(body.get("code") or ""))
+                    self._send_json(200, res_py)
+                    return
+
+                if path == "/fetch/webpage":
+                    res_web = fetch_webpage_content(str(body.get("url") or ""))
+                    res_web["ms"] = int((time.time() - t0) * 1000)
+                    self._send_json(200, res_web)
+                    return
+
+                # --- Asset generation endpoints (upload to Storage + DB + signed URL) ---
                 if path == "/generate/docx":
                     raw_bytes, summary = build_docx_bytes(body)
                     ext = "docx"
@@ -1645,6 +2570,21 @@ def make_handler(cfg: dict[str, str]):
                     mime = "image/png"
                     fkind = "image"
                     mkind = "worksheet"
+                elif path == "/generate/diagram":
+                    raw_bytes, summary = build_diagram_png_bytes(body)
+                    ext = "png"
+                    mime = "image/png"
+                    fkind = "image"
+                    mkind = "worksheet"
+                elif path == "/generate/audio":
+                    raw_bytes, summary = build_audio_mp3_bytes(cfg, body)
+                    ext = "mp3"
+                    mime = "audio/mpeg"
+                    fkind = "audio"
+                    mkind = "lesson_note"
+                elif path == "/bundle/files":
+                    raw_bytes, summary, ext, mime, fkind = build_bundle_bytes(cfg, ws_id, body)
+                    mkind = "lesson_note"
                 else:
                     self._send_json(404, {"ok": False, "error": f"Unknown endpoint: {path}"})
                     return
@@ -1669,8 +2609,10 @@ def make_handler(cfg: dict[str, str]):
                 res["ms"] = int((time.time() - t0) * 1000)
                 log.info("Generated %s (%s, %d bytes, %dms) ws=%s", fkind, fname, len(raw_bytes), res["ms"], ws_id[:8])
                 self._send_json(200, res)
+            except ValueError as ve:
+                self._send_json(400, {"ok": False, "error": str(ve)[:300]})
             except Exception as exc:
-                log.exception("Generation failed at %s", path)
+                log.exception("Studio request failed at %s", path)
                 self._send_json(500, {"ok": False, "error": str(exc)[:300]})
             finally:
                 gc.collect()

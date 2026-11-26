@@ -465,7 +465,7 @@ async function buildWorkspaceSystemPrompt(
     `当前日期（北京时间）：${todayIso}`,
     toolPreset === "none"
       ? "当前处于纯对话模式（已禁用工具），仅基于以下工作区上下文提供建议。"
-      : "你已接入完整 EduPi 云端工具集（含真实文档与多模态生产工坊：Word .docx、PPT .pptx、Excel 公式表 .xlsx、LaTeX 高清公式 A4 PDF .pdf、AI 教学配图与数学函数/学情图表 .png、联网检索，以及学生建档/档案/图谱读写、任务、课表校历、记忆、教育事实、教学产物、材料库、提醒、技能加载与远程 HTTP MCP）。请先查真实现场数据再作答，绝不虚构学生成绩或事件；当老师要求制作 Word、PPT、Excel、PDF/LaTeX 试卷、配图或数学/统计图表时，请直接调用对应的 `edupi_generate_*` 工具生成真实可下载文件（无需先额外调 `read_skill` 拖慢速度），并在回复中完整保留工具返回的 ` ```edupi-file ` JSON 卡片代码块（不要推脱给电脑端）。当老师要求为新学生建档时，调用 `edupi_update_student_profile(action=\"create\")` 建档后再用 `edupi_student_records(action=\"record\")` 写入记录。",
+      : "你已接入完整 EduPi 云端全栈工具集（共 31 项云端工具，含文档与多模态工坊：Word .docx、PPT .pptx、Excel 公式表 .xlsx、LaTeX 高清公式 A4 PDF .pdf、AI 教学配图与数学函数/学情图表 .png、中文零乱码思维导图/流程图/时间轴/座位图、英语听力/范读音频 .mp3、多文件打包 ZIP / 合并 PDF、Word/Excel/PDF/PPT 全文解析读取、安全 Python/SymPy 精确数学验算与成绩统计、联网检索与网页全文抓取，以及学生档案/图谱/任务/课表/记忆/事实/材料库/提醒/技能与远程 HTTP MCP）。请先查真实现场数据再作答，绝不虚构学生成绩或事件；出数学/理科试卷与统计数据时先用 `edupi_python_compute` 精确验算；当老师要求制作任意文件、图示、音频或备课包时，直接调用对应的 `edupi_generate_*` / `edupi_bundle_files` 工具（无需额外多花一轮 `read_skill`），并在回复中完整保留工具返回的 ` ```edupi-file ` 卡片代码块（不要推脱给电脑端）。",
     "",
     "## 工作区实时上下文",
     `- 班级与人数：共 ${students.length} 名学生（${Array.from(classMap.entries()).map(([k, v]) => `${k} ${v}人`).join("、") || "暂无"}）`,
@@ -621,6 +621,18 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       };
     case "edupi_web_search":
       return { label: `联网检索资料${str("query") ? ` · ${str("query")}` : ""}`, shape: "magnifier" };
+    case "edupi_fetch_webpage":
+      return { label: "抓取网页全文正文", shape: "magnifier" };
+    case "edupi_parse_document":
+      return { label: "解析读取文档正文与表格", shape: "magnifier" };
+    case "edupi_python_compute":
+      return { label: "Python/SymPy 精确验算", shape: "cube" };
+    case "edupi_generate_diagram":
+      return { label: `绘制中文结构图${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+    case "edupi_generate_audio":
+      return { label: `合成教学音频 MP3${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+    case "edupi_bundle_files":
+      return { label: `打包材料${str("title") ? ` · ${str("title")}` : ""}`, shape: "gift" };
     case "lookup_student":
       return {
         label: `查询学生档案${str("query") ? ` · ${str("query")}` : ""}`,
@@ -995,7 +1007,7 @@ async function runCloudTurn(params: {
     const wantsFastStudioModel =
       Boolean(cfg.fallbackModelId) &&
       (originalLastUserText.includes("[语音后台派单]") ||
-        /(PPT|ppt|课件|Word|docx|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|edupi_generate_)/u.test(
+        /(PPT|ppt|课件|Word|docx|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
           originalLastUserText,
         ));
     let stickyFallbackModel: string | null = wantsFastStudioModel ? cfg.fallbackModelId : null;
@@ -1260,7 +1272,7 @@ async function runCloudTurn(params: {
           name: tool.name,
           argsRaw: tool.arguments,
         });
-        if (tool.name.startsWith("edupi_generate_")) {
+        if (tool.name.startsWith("edupi_generate_") || tool.name === "edupi_bundle_files") {
           try {
             const parsedRes = JSON.parse(resultStr) as {
               ok?: boolean;
@@ -1450,7 +1462,7 @@ async function handleGet(request: Request): Promise<Response> {
   if (mode === "artifacts") {
     let query = context.adminDb
       .from("artifacts")
-      .select("artifact_id,title,relative_path,task_id,session_id,origin,access,size_bytes,revision,artifact,updated_at")
+      .select("artifact_id,title,relative_path,storage_object_key,task_id,session_id,origin,access,size_bytes,revision,artifact,updated_at")
       .eq("workspace_id", context.workspaceId)
       .is("deleted_at", null)
       .order("updated_at", { ascending: false })
@@ -1965,7 +1977,7 @@ async function handleServiceHeadlessPi(
                 Deno.env.get("EDUPI_CLOUD_LLM_MODEL")?.trim() || "group/coding-free",
                 Deno.env.get("EDUPI_CLOUD_LLM_FALLBACK_MODEL")?.trim() || "group/coding-l1",
               ],
-              tools_count: 45,
+              tools_count: 51,
               voice_qwen: Boolean(resolveQwenVoiceConfig()),
             },
             last_heartbeat_at: nowIso,
@@ -4117,6 +4129,34 @@ async function handlePost(request: Request): Promise<Response> {
     }
 
     return json({ ok: true, ...result, external_send: false });
+  }
+
+  if (action === "parse_attachment") {
+    const fileName = text(body.file_name, 180) || "document";
+    const contentBase64 = typeof body.content_base64 === "string" ? body.content_base64.trim() : "";
+    if (!contentBase64 || contentBase64.length > 16 * 1024 * 1024) {
+      throw new ApiError(400, "invalid_request", "附件内容为空或超过 12MB 限制");
+    }
+    const studioBase = (Deno.env.get("EDUPI_DOC_STUDIO_URL")?.trim() || "http://172.18.0.1:18766").replace(/\/+$/u, "");
+    const svcKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+    const resp = await fetch(`${studioBase}/parse/document`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-EduPi-Service-Key": svcKey,
+      },
+      body: JSON.stringify({
+        workspace_id: context.workspaceId,
+        file_name: fileName,
+        content_base64: contentBase64,
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+    const parsed = await resp.json().catch(() => ({ ok: false, error: "文档解析服务响应异常" }));
+    if (!resp.ok || parsed.ok === false) {
+      throw new ApiError(502, "parse_failed", String(parsed.error || "文档解析失败"));
+    }
+    return json({ ...parsed, external_send: false });
   }
 
   if (action === "sign_material_file") {

@@ -34,6 +34,7 @@ import {
   fetchChatSessions,
   forkChatSession,
   getSupabaseClient,
+  parseUploadedAttachment,
   renameChatSession,
   retryMobileChatTurn,
   sendMobileChatMessage,
@@ -128,6 +129,12 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_generate_excel: '生成 Excel 公式表 (.xlsx)',
   edupi_generate_pdf_latex: 'LaTeX 排版 PDF',
   edupi_generate_image: '生成教学配图/图表',
+  edupi_parse_document: '深度解析文档',
+  edupi_python_compute: 'Python 精确验算',
+  edupi_fetch_webpage: '提取网页正文',
+  edupi_generate_diagram: '绘制教学图表',
+  edupi_generate_audio: '生成教学音频 (.mp3)',
+  edupi_bundle_files: '打包/合并备课文件',
   edupi_web_search: '联网检索资料',
   lookup_student: '查询学生档案',
   edupi_student_records: '读写学生图谱记录',
@@ -219,9 +226,22 @@ function isReadableTextFile(name: string, mime?: string | null): boolean {
   if (m.startsWith('text/') || m.includes('json') || m.includes('xml') || m.includes('csv')) {
     return true;
   }
-  return /\.(txt|md|markdown|csv|tsv|json|yaml|yml|xml|html|htm|css|js|ts|tsx|jsx|py|tex|sql|log)$/iu.test(
+  return /\.(txt|md|markdown|csv|tsv|json|yaml|yml|xml|html|htm|css|js|ts|tsx|jsx|py|tex|sql|log|ics)$/iu.test(
     name,
   );
+}
+
+function isParsableBinaryDocument(name: string, mime?: string | null): boolean {
+  const m = (mime || '').toLowerCase();
+  if (
+    m.includes('wordprocessingml') ||
+    m.includes('spreadsheetml') ||
+    m.includes('presentationml') ||
+    m.includes('application/pdf')
+  ) {
+    return true;
+  }
+  return /\.(docx|xlsx|pptx|pdf)$/iu.test(name);
 }
 
 export default function ChatModalScreen() {
@@ -441,7 +461,7 @@ export default function ChatModalScreen() {
   // Auto-attach incoming image/file shared from WeChat/Files via iOS Share Extension
   useEffect(() => {
     const uri = typeof params.sharedUri === 'string' ? params.sharedUri.trim() : '';
-    if (!uri || handledSharedUriRef.current === uri) return;
+    if (!uri || !workspaceId || handledSharedUriRef.current === uri) return;
     handledSharedUriRef.current = uri;
     const fileName =
       typeof params.sharedName === 'string' && params.sharedName.trim()
@@ -488,6 +508,45 @@ export default function ChatModalScreen() {
           showToast(`已载入分享文档「${fileName}」`, 'info');
           return;
         }
+        if (isParsableBinaryDocument(fileName, mime)) {
+          const fileSize = typeof f.size === 'number' ? f.size : 0;
+          if (fileSize <= 10 * 1024 * 1024) {
+            showToast(`正在深度解析「${fileName}」…`, 'info');
+            try {
+              const b64 = await f.base64();
+              const parsed = await parseUploadedAttachment(workspaceId, fileName, b64);
+              const extracted = (parsed.extracted_text || '').trim().slice(0, 14_000);
+              setAttachments((prev) => [
+                ...prev.slice(0, 3),
+                {
+                  id: nextLocalId('share-bin'),
+                  kind: 'file',
+                  name: fileName,
+                  mime_type: mime,
+                  text_content:
+                    extracted || `[已解析文档 ${fileName}，正文为空或为纯图片扫描件]`,
+                  size_bytes: fileSize || undefined,
+                },
+              ]);
+              showToast(`已解析「${fileName}」（${parsed.char_count} 字）`, 'success');
+              return;
+            } catch (parseErr) {
+              const msg = parseErr instanceof Error ? parseErr.message : '解析失败';
+              setAttachments((prev) => [
+                ...prev.slice(0, 3),
+                {
+                  id: nextLocalId('share-bin-fallback'),
+                  kind: 'file',
+                  name: fileName,
+                  mime_type: mime,
+                  text_content: `[外部应用分享的文档：${fileName} (${mime})；云端直解析失败：${msg}]`,
+                },
+              ]);
+              showToast(`已附加「${fileName}」（未能直提取正文）`, 'warning');
+              return;
+            }
+          }
+        }
         setAttachments((prev) => [
           ...prev.slice(0, 3),
           {
@@ -503,7 +562,7 @@ export default function ChatModalScreen() {
         showToast('已接收分享提示，但附件读取受限', 'warning');
       }
     })();
-  }, [params.sharedMime, params.sharedName, params.sharedUri, showToast]);
+  }, [params.sharedMime, params.sharedName, params.sharedUri, showToast, workspaceId]);
 
   // Smoothly scroll conversation into view whenever the software keyboard rises
   useEffect(() => {
@@ -889,12 +948,32 @@ export default function ChatModalScreen() {
           try {
             const resp = await fetch(asset.uri);
             const rawText = await resp.text();
-            if (rawText.trim()) textContent = rawText.slice(0, 12_000);
+            if (rawText.trim()) textContent = rawText.slice(0, 14_000);
           } catch {
             // fallback to metadata-only attachment
           }
+        } else if (isParsableBinaryDocument(name, mime) && workspaceId) {
+          const sizeBytes = asset.size ?? 0;
+          if (sizeBytes > 10 * 1024 * 1024) {
+            textContent = `[文件「${name}」超过 10MB 聊天直传上限，建议在「积累 → 材料库」上传后让小派深度解析。]`;
+            showToast(`「${name}」超过 10MB，建议传至材料库`, 'warning');
+          } else {
+            showToast(`正在解析「${name}」…`, 'info');
+            try {
+              const b64 = await new ExpoFile(asset.uri).base64();
+              const parsed = await parseUploadedAttachment(workspaceId, name, b64);
+              textContent =
+                (parsed.extracted_text || '').trim().slice(0, 14_000) ||
+                `[已解析「${name}」，但未检测到可选中文本（可能是纯图片扫描件）]`;
+              showToast(`已解析「${name}」（${parsed.char_count} 字）`, 'success');
+            } catch (parseErr) {
+              const errMsg = parseErr instanceof Error ? parseErr.message : '解析失败';
+              textContent = `[文档：${name} (${mime}${sizeBytes ? `, ${Math.round(sizeBytes / 1024)}KB` : ''})；直解析失败：${errMsg}]`;
+              showToast(`「${name}」解析未完成，已附加文件信息`, 'warning');
+            }
+          }
         } else {
-          textContent = `[二进制文件：${name} (${mime}${asset.size ? `, ${Math.round(asset.size / 1024)}KB` : ''})。如需深度解析 PDF/Word/Excel，可在「积累 → 材料库」中上传解析。]`;
+          textContent = `[附件：${name} (${mime}${asset.size ? `, ${Math.round(asset.size / 1024)}KB` : ''})]`;
         }
         added.push({
           id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

@@ -1,8 +1,9 @@
-// Native File & Image Preview / Download / WeChat Share Card for EduPi Cloud Document & Multimodal Studio
+// Native File, Image & Audio Preview (iOS QLPreviewController) + Download / WeChat Share Card
+import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { File as ExpoFile, Paths } from 'expo-file-system';
 import { Image } from 'expo-image';
 import * as Sharing from 'expo-sharing';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -41,32 +42,25 @@ function sanitizeCacheName(id: string, fileName: string): string {
   return `${stem || cleanId}_${cleanId}${ext}`;
 }
 
-async function downloadToCacheWithRefresh(
+export async function downloadFileToCacheWithRefresh(
   file: GeneratedFileCardItem,
   workspaceId: string | null,
-): Promise<{ localUri: string; refreshedUrl?: string }> {
+): Promise<{ localFile: ExpoFile; localUri: string; refreshedUrl?: string }> {
   const targetName = sanitizeCacheName(file.id, file.file_name);
   const dest = new ExpoFile(Paths.cache, targetName);
 
-  const tryDownload = async (url: string): Promise<string> => {
-    if (dest.exists) {
-      try {
-        dest.delete();
-      } catch {
-        // ignore stale file delete failure
-      }
-    }
-    const downloaded = await ExpoFile.downloadFileAsync(url, dest);
+  const tryDownload = async (url: string): Promise<ExpoFile> => {
+    const downloaded = await ExpoFile.downloadFileAsync(url, dest, { idempotent: true });
     if (!downloaded.exists || downloaded.size <= 0) {
       throw new Error('下载内容为空');
     }
-    return downloaded.uri;
+    return downloaded;
   };
 
   if (file.signed_url) {
     try {
-      const localUri = await tryDownload(file.signed_url);
-      return { localUri };
+      const localFile = await tryDownload(file.signed_url);
+      return { localFile, localUri: localFile.uri };
     } catch {
       // Signed URL may have expired; refresh cleanly below
     }
@@ -75,8 +69,8 @@ async function downloadToCacheWithRefresh(
   if (workspaceId && file.storage_path) {
     const signed = await signMaterialFile(workspaceId, file.storage_path);
     if (signed?.signed_url) {
-      const localUri = await tryDownload(signed.signed_url);
-      return { localUri, refreshedUrl: signed.signed_url };
+      const localFile = await tryDownload(signed.signed_url);
+      return { localFile, localUri: localFile.uri, refreshedUrl: signed.signed_url };
     }
   }
   throw new Error('文件下载链接不可用，请稍后重试');
@@ -92,20 +86,49 @@ function ChatFileCardItemView({
   const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const insets = useSafeAreaInsets();
-  const [busy, setBusy] = useState(false);
+  const [busyMode, setBusyMode] = useState<'preview' | 'share' | 'audio' | null>(null);
   const [previewUrl, setPreviewUrl] = useState(file.signed_url);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [playingAudio, setPlayingAudio] = useState(false);
+  const audioPlayerRef = useRef<AudioPlayer | null>(null);
 
   const visual = getFileKindVisual(file.file_kind);
   const sizeLabel = formatFileBytes(file.size_bytes);
   const isImage = file.file_kind === 'image';
+  const isAudio = file.file_kind === 'audio';
 
-  const handleShareOrOpen = async () => {
-    if (busy) return;
+  // Auto-resolve signed URL when opened from Materials/Artifacts where signed_url wasn't pre-populated
+  useEffect(() => {
+    if (!isImage || previewUrl || !workspaceId || !file.storage_path) return;
+    let active = true;
+    void signMaterialFile(workspaceId, file.storage_path)
+      .then((res) => {
+        if (active && res?.signed_url) setPreviewUrl(res.signed_url);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [file.storage_path, isImage, previewUrl, workspaceId]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        audioPlayerRef.current?.pause();
+        audioPlayerRef.current?.remove();
+      } catch {
+        // ignore cleanup errors
+      }
+      audioPlayerRef.current = null;
+    };
+  }, []);
+
+  const handleShareFile = async () => {
+    if (busyMode) return;
     triggerLightHaptic();
-    setBusy(true);
+    setBusyMode('share');
     try {
-      const { localUri, refreshedUrl } = await downloadToCacheWithRefresh(file, workspaceId);
+      const { localUri, refreshedUrl } = await downloadFileToCacheWithRefresh(file, workspaceId);
       if (refreshedUrl) setPreviewUrl(refreshedUrl);
       const canShare = await Sharing.isAvailableAsync();
       if (!canShare) {
@@ -120,9 +143,96 @@ function ChatFileCardItemView({
       });
     } catch (err) {
       triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '打开文件失败', 'error');
+      showToast(err instanceof Error ? err.message : '转发文件失败', 'error');
     } finally {
-      setBusy(false);
+      setBusyMode(null);
+    }
+  };
+
+  const handleNativeQuickLookPreview = async () => {
+    if (busyMode) return;
+    triggerLightHaptic();
+    setBusyMode('preview');
+    try {
+      const { localFile, localUri, refreshedUrl } = await downloadFileToCacheWithRefresh(
+        file,
+        workspaceId,
+      );
+      if (refreshedUrl) setPreviewUrl(refreshedUrl);
+
+      // Native iOS QLPreviewController renders Word / PPT / Excel / PDF / PNG natively inside the app
+      const canPreview = await ExpoFile.canPreview(localFile).catch(() => false);
+      if (canPreview) {
+        triggerSuccessHaptic();
+        await ExpoFile.preview(localFile, { title: file.file_name });
+        return;
+      }
+      // Graceful fallback to iOS Share/QuickLook sheet if QuickLook cannot preview this UTI
+      const canShare = await Sharing.isAvailableAsync();
+      if (canShare) {
+        triggerSuccessHaptic();
+        await Sharing.shareAsync(localUri, {
+          mimeType: file.mime_type,
+          UTI: visual.uti,
+          dialogTitle: file.file_name,
+        });
+        return;
+      }
+      showToast('已下载到本地缓存', 'info');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '预览文件失败', 'error');
+    } finally {
+      setBusyMode(null);
+    }
+  };
+
+  const handleToggleAudioPlay = async () => {
+    if (busyMode) return;
+    triggerLightHaptic();
+    if (playingAudio && audioPlayerRef.current) {
+      try {
+        audioPlayerRef.current.pause();
+      } catch {
+        // ignore
+      }
+      setPlayingAudio(false);
+      return;
+    }
+    setBusyMode('audio');
+    try {
+      const { localUri, refreshedUrl } = await downloadFileToCacheWithRefresh(file, workspaceId);
+      if (refreshedUrl) setPreviewUrl(refreshedUrl);
+      await setAudioModeAsync({
+        allowsRecording: false,
+        playsInSilentMode: true,
+        shouldRouteThroughEarpiece: false,
+        interruptionMode: 'doNotMix',
+      });
+      if (audioPlayerRef.current) {
+        try {
+          audioPlayerRef.current.pause();
+          audioPlayerRef.current.remove();
+        } catch {
+          // ignore
+        }
+      }
+      const player = createAudioPlayer({ uri: localUri });
+      audioPlayerRef.current = player;
+      player.addListener('playbackStatusUpdate', (st) => {
+        if (st.didJustFinish) {
+          setPlayingAudio(false);
+        }
+      });
+      player.play();
+      setPlayingAudio(true);
+      triggerSuccessHaptic();
+    } catch (err) {
+      triggerErrorHaptic();
+      setPlayingAudio(false);
+      showToast(err instanceof Error ? err.message : '音频播放失败', 'error');
+    } finally {
+      setBusyMode(null);
     }
   };
 
@@ -158,13 +268,19 @@ function ChatFileCardItemView({
                   borderRadius: radii.md,
                 },
               ]}>
-              <Image
-                source={{ uri: previewUrl }}
-                style={styles.inlineImage}
-                contentFit="contain"
-                transition={180}
-                onError={() => void handleImageLoadError()}
-              />
+              {previewUrl ? (
+                <Image
+                  source={{ uri: previewUrl }}
+                  style={styles.inlineImage}
+                  contentFit="contain"
+                  transition={180}
+                  onError={() => void handleImageLoadError()}
+                />
+              ) : (
+                <View style={styles.imageLoading}>
+                  <ActivityIndicator size="small" color={colors.accent} />
+                </View>
+              )}
             </Pressable>
 
             <View style={styles.metaRow}>
@@ -181,8 +297,8 @@ function ChatFileCardItemView({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="保存或转发图片"
-                disabled={busy}
-                onPress={() => void handleShareOrOpen()}
+                disabled={Boolean(busyMode)}
+                onPress={() => void handleShareFile()}
                 style={[
                   styles.actionBtn,
                   {
@@ -190,13 +306,13 @@ function ChatFileCardItemView({
                     borderRadius: radii.pill,
                   },
                 ]}>
-                {busy ? (
+                {busyMode === 'share' ? (
                   <ActivityIndicator size="small" color={colors.accent} />
                 ) : (
                   <SymbolIcon name="square.and.arrow.up" size={13} color={colors.accent} />
                 )}
                 <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
-                  {busy ? '准备中' : '保存 / 发微信'}
+                  {busyMode === 'share' ? '准备中' : '发微信 / 保存'}
                 </Text>
               </Pressable>
             </View>
@@ -208,7 +324,11 @@ function ChatFileCardItemView({
           animationType="fade"
           transparent
           onRequestClose={() => setLightboxOpen(false)}>
-          <View style={[styles.lightboxBackdrop, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 20 }]}>
+          <View
+            style={[
+              styles.lightboxBackdrop,
+              { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 20 },
+            ]}>
             <View style={styles.lightboxHeader}>
               <Text
                 numberOfLines={1}
@@ -220,7 +340,7 @@ function ChatFileCardItemView({
                 accessibilityLabel="保存或转发"
                 variant="surface"
                 size={34}
-                onPress={() => void handleShareOrOpen()}
+                onPress={() => void handleShareFile()}
               />
               <IconButton
                 icon="xmark"
@@ -231,11 +351,13 @@ function ChatFileCardItemView({
               />
             </View>
             <Pressable style={styles.lightboxBody} onPress={() => setLightboxOpen(false)}>
-              <Image
-                source={{ uri: previewUrl }}
-                style={styles.lightboxImage}
-                contentFit="contain"
-              />
+              {previewUrl ? (
+                <Image
+                  source={{ uri: previewUrl }}
+                  style={styles.lightboxImage}
+                  contentFit="contain"
+                />
+              ) : null}
             </Pressable>
           </View>
         </Modal>
@@ -244,63 +366,105 @@ function ChatFileCardItemView({
   }
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`打开或转发 ${file.file_name}`}
-      disabled={busy}
-      onPress={() => void handleShareOrOpen()}
+    <View
       style={[
-        styles.docCard,
+        styles.docCardWrap,
         {
           backgroundColor: colors.surfaceSoft,
           borderColor: colors.border,
           borderRadius: radii.md,
         },
       ]}>
-      <View
-        style={[
-          styles.docBadgeBox,
-          {
-            backgroundColor: isDark ? visual.bgDark : visual.bgLight,
-            borderRadius: radii.sm,
-          },
-        ]}>
-        <SymbolIcon name={visual.icon as never} size={18} color={visual.color} />
-        <Text style={[styles.docBadgeText, { color: visual.color }]}>{visual.badge}</Text>
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={isAudio ? `试听 ${file.file_name}` : `直接预览 ${file.file_name}`}
+        disabled={Boolean(busyMode)}
+        onPress={() =>
+          void (isAudio ? handleToggleAudioPlay() : handleNativeQuickLookPreview())
+        }
+        style={styles.docMainRow}>
+        <View
+          style={[
+            styles.docBadgeBox,
+            {
+              backgroundColor: isDark ? visual.bgDark : visual.bgLight,
+              borderRadius: radii.sm,
+            },
+          ]}>
+          <SymbolIcon
+            name={(isAudio && playingAudio ? 'stop.fill' : visual.icon) as never}
+            size={18}
+            color={visual.color}
+          />
+          <Text style={[styles.docBadgeText, { color: visual.color }]}>{visual.badge}</Text>
+        </View>
 
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text
-          numberOfLines={1}
-          style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
-          {file.file_name}
-        </Text>
-        <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-          {[file.summary || visual.label, sizeLabel, '已同步至材料库'].filter(Boolean).join(' · ')}
-        </Text>
-      </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text
+            numberOfLines={1}
+            style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+            {file.file_name}
+          </Text>
+          <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+            {[file.summary || visual.label, sizeLabel].filter(Boolean).join(' · ')}
+          </Text>
+        </View>
+      </Pressable>
 
-      <View
-        style={[
-          styles.docActionPill,
-          {
-            backgroundColor: colors.surface,
-            borderColor: colors.separator,
-            borderRadius: radii.pill,
-          },
-        ]}>
-        {busy ? (
-          <ActivityIndicator size="small" color={colors.accent} />
-        ) : (
-          <>
+      <View style={[styles.docFooterBar, { borderTopColor: colors.separator }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={isAudio ? '试听音频' : '原生预览文件'}
+          disabled={Boolean(busyMode)}
+          onPress={() =>
+            void (isAudio ? handleToggleAudioPlay() : handleNativeQuickLookPreview())
+          }
+          style={[
+            styles.docFooterBtn,
+            { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.sm },
+          ]}>
+          {busyMode === 'preview' || busyMode === 'audio' ? (
+            <ActivityIndicator size="small" color={colors.accent} />
+          ) : (
+            <SymbolIcon
+              name={(isAudio ? (playingAudio ? 'pause.fill' : 'play.fill') : 'eye.fill') as never}
+              size={13}
+              color={colors.text}
+            />
+          )}
+          <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+            {busyMode === 'preview'
+              ? '加载预览…'
+              : busyMode === 'audio'
+                ? '缓冲中…'
+                : isAudio
+                  ? playingAudio
+                    ? '暂停试听'
+                    : '直接试听'
+                  : '原生预览'}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="发微信或存文件"
+          disabled={Boolean(busyMode)}
+          onPress={() => void handleShareFile()}
+          style={[
+            styles.docFooterBtn,
+            { backgroundColor: colors.accentSoft, borderColor: 'transparent', borderRadius: radii.sm },
+          ]}>
+          {busyMode === 'share' ? (
+            <ActivityIndicator size="small" color={colors.accent} />
+          ) : (
             <SymbolIcon name="square.and.arrow.up" size={13} color={colors.accent} />
-            <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
-              打开 / 转发
-            </Text>
-          </>
-        )}
+          )}
+          <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+            {busyMode === 'share' ? '准备中…' : '发微信 / 存文件'}
+          </Text>
+        </Pressable>
       </View>
-    </Pressable>
+    </View>
   );
 }
 
@@ -332,6 +496,11 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
   },
+  imageLoading: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   inlineImage: {
     width: '100%',
     height: '100%',
@@ -348,16 +517,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     paddingVertical: 6,
   },
-  docCard: {
+  docCardWrap: {
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  docMainRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     padding: 10,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   docBadgeBox: {
-    width: 46,
-    height: 46,
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
@@ -367,12 +539,20 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.4,
   },
-  docActionPill: {
+  docFooterBar: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  docFooterBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 7,
     borderWidth: StyleSheet.hairlineWidth,
   },
   lightboxBackdrop: {

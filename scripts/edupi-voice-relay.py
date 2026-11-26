@@ -672,7 +672,7 @@ GOODBYE_INTENT_RE = re.compile(
 )
 
 HEAVY_TASK_INTENT_RE = re.compile(
-    r"(做|生成|写|出|画|排|制作|准备|起草|导出|搞|弄).{0,24}(PPT|ppt|课件|Word|word|docx|文档|Excel|excel|表格|PDF|pdf|LaTeX|latex|试卷|小测|教案|讲义|图片|配图|海报|函数图|统计图|柱状图|折线图|周报|文件)"
+    r"(做|生成|写|出|画|排|制作|准备|起草|导出|搞|弄|合成|打包|合并|录).{0,28}(PPT|ppt|课件|Word|word|docx|文档|Excel|excel|表格|PDF|pdf|LaTeX|latex|试卷|小测|教案|讲义|图片|配图|海报|函数图|统计图|柱状图|折线图|思维导图|脑图|流程图|时间轴|座位图|音频|听力|范读|听写|MP3|mp3|压缩包|ZIP|zip|备课包|周报|文件)"
 )
 
 PROMISED_DISPATCH_RE = re.compile(
@@ -792,7 +792,7 @@ REALTIME_OPENAI_TOOLS = [
     {
         "type": "function",
         "name": "dispatch_heavy_task",
-        "description": "当老师要求制作 Word (.docx)、PPT 课件 (.pptx)、Excel 表格 (.xlsx)、LaTeX/PDF 试卷、AI 教学配图或函数/数据图表，或深度起草完整教案/随堂测/长周报/家长群通知确认卡时，立即派发给云端后台小派在同一对话里异步执行并完成后推送通知，切勿让老师在通话里干等。",
+        "description": "当老师要求制作 Word (.docx)、PPT 课件 (.pptx)、Excel 表格 (.xlsx)、LaTeX/PDF 试卷、AI 配图/函数图表、中文思维导图/流程图/时间轴/座位图、英语听力或范读音频 (.mp3)、多文件备课打包 (.zip/合并PDF)，或深度起草完整教案/随堂测/长周报/家长群通知确认卡时，立即派发给云端后台小派在同一对话里异步执行并完成后推送通知，切勿让老师在通话里干等。",
         "parameters": {
             "type": "object",
             "properties": {

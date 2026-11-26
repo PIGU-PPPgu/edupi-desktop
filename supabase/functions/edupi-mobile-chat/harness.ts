@@ -159,6 +159,54 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
 2. **教学插画/概念图/故事板/班级活动海报**：使用 \`edupi_generate_image(mode="ai")\`，编写清晰、构图干净、适合中小学课堂的详细绘图提示词（中英文皆可，尽量避免在 AI 图里塞大段密集小字）。
 3. 工具返回后，务必原样保留 \`edupi-file\` 卡片代码块，让老师在对话框中直接预览大图并一键保存/发微信。`,
   },
+  {
+    skill_id: "builtin-document-reading",
+    name: "Word/Excel/PDF/PPT 全文精读与二次加工",
+    description: "使用 edupi_parse_document 读取材料库或上传的 Word/Excel/PDF/PPT 原文与表格，进行要点提炼、改写、出变式卷或重排成新文件。",
+    content: `# 全格式文档读取与二次加工规范
+1. 当老师提到材料库中的某份 Word/Excel/PDF/PPT 文件时，先调用 \`edupi_materials\` 找到对应的 \`material_id\` 或 \`storage_object_key\`，再调用 \`edupi_parse_document\` 提取全文与表格。
+2. 严禁凭文件名猜测正文内容；读完原文后再按老师要求总结、校对、改写或输出为新的 Word/PPT/Excel/PDF 文件。`,
+  },
+  {
+    skill_id: "builtin-math-python-verify",
+    name: "Python/SymPy 数学精确验算与成绩统计",
+    description: "使用 edupi_python_compute 运行受限安全 Python（含 SymPy/NumPy）精准验算方程、微积分、物理计算与全班成绩分档排名，杜绝口算错误。",
+    content: `# Python 精确验算与学情统计规范
+1. 凡涉及数学/物理/化学出题、试卷参考答案核对、多步方程求解、或全班成绩均分/标准差/分档率/排名统计，务必先调用 \`edupi_python_compute\` 用 \`sympy\` / \`numpy\` / \`statistics\` 实际跑出结果后再写进回复或试卷文件！
+2. 代码中可将核心结果赋值给 \`result\` 变量或直接 \`print(...)\`，沙箱无网且限 5 秒执行。`,
+  },
+  {
+    skill_id: "builtin-web-research-fetch",
+    name: "联网检索与网页/文章全文抓取提炼",
+    description: "结合 edupi_web_search 检索与 edupi_fetch_webpage 全文抓取，把外部政策、教研文章或微信分享链接提炼为教学素材。",
+    content: `# 网页全文抓取与教研资料整理规范
+1. 当老师发来一个网页/公众号/教研链接，或搜索结果中需要查看详细全文时，直接调用 \`edupi_fetch_webpage\` 提取干净正文。
+2. 提炼出核心观点、适用年级与课堂落地建议，并注明来源链接，不臆造未出现的数据。`,
+  },
+  {
+    skill_id: "builtin-diagram-visual-thinking",
+    name: "中文零错字思维导图/流程图/时间轴/座位图",
+    description: "使用 edupi_generate_diagram 绘制清晰无乱码的中文思维导图、解题步骤流程图、历史时间轴与班级座位表高清 PNG。",
+    content: `# 结构化中文图示制作规范
+1. 需要单元知识脑图（\`mindmap\`）、解题或班务流程图（\`flowchart\`）、历史/语文/学期时间轴（\`timeline\`）、或班级座位表图（\`seating\`）时，务必调用 \`edupi_generate_diagram\`（不要用 AI 绘画去画中文文字图，避免汉字乱码）。
+2. 每条分支或节点文案保持简短精炼（≤16 字），确保导出后可直接打印或插入 PPT 课件。`,
+  },
+  {
+    skill_id: "builtin-teaching-audio-studio",
+    name: "英语听力/语文范读/听写教学音频 MP3",
+    description: "使用 edupi_generate_audio 合成清晰自然的多角色英语听力对话、单词听写或课文范读 .mp3 音频文件并推至手机。",
+    content: `# 教学音频 (.mp3) 制作规范
+1. 当老师需要英语听力材料、单词听写录音、多角色对话（如男声/女声分饰）或语文课文/晨读范读音频时，调用 \`edupi_generate_audio\` 生成真实 \`.mp3\` 文件。
+2. 听写或低年级英语听力可将 \`speed\` 设为 \`0.85\`；多角色对话使用 \`segments\` 数组分别指定不同 \`voice\`（如 \`coral\` 女声 + \`onyx\` / \`echo\` 男声）。`,
+  },
+  {
+    skill_id: "builtin-lesson-pack-bundling",
+    name: "整套备课包多文件协同产出与 ZIP/PDF 打包",
+    description: "先按需生成教案/课件/试卷/思维导图/音频，再调用 edupi_bundle_files 一键打包为 .zip 或合并打印版 .pdf 发到手机。",
+    content: `# 整套备课包协同与打包规范
+1. 当老师要求「一整套公开课/单元复习资料打包发我」时，依次调用对应生成工具产出文件，记录每次返回的 \`storage_path\`。
+2. 最后调用 \`edupi_bundle_files(mode="zip", storage_paths=[...])\` 打包成完整 \`.zip\`（或对 PDF + 图表调用 \`mode="merge_pdf"\` 合并成一份打印版 PDF），保留最终 \`edupi-file\` 卡片。`,
+  },
 ];
 
 export const CLOUD_TOOL_CATALOG = [
@@ -168,7 +216,13 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_generate_excel", label: "制作 Excel 公式表 (.xlsx)", scope: "cloud" },
   { name: "edupi_generate_pdf_latex", label: "LaTeX 公式与 PDF 排版 (.pdf)", scope: "cloud" },
   { name: "edupi_generate_image", label: "AI 绘图与数学/数据图表 (.png)", scope: "cloud" },
+  { name: "edupi_generate_diagram", label: "中文思维导图/流程图/时间轴/座位图", scope: "cloud" },
+  { name: "edupi_generate_audio", label: "生成英语听力/范读音频 (.mp3)", scope: "cloud" },
+  { name: "edupi_bundle_files", label: "多文件打包 ZIP / 合并 PDF", scope: "cloud" },
+  { name: "edupi_parse_document", label: "解析读取 Word/Excel/PDF/PPT", scope: "cloud" },
+  { name: "edupi_python_compute", label: "Python/SymPy 数学验算与数据统计", scope: "cloud" },
   { name: "edupi_web_search", label: "联网检索教研与实时资料", scope: "cloud" },
+  { name: "edupi_fetch_webpage", label: "抓取网页/公众号全文正文", scope: "cloud" },
   { name: "lookup_student", label: "查询学生完整档案", scope: "cloud" },
   { name: "edupi_student_records", label: "读写学生学习与互动记录", scope: "cloud" },
   { name: "edupi_update_student_profile", label: "新建/修订学生档案与家校备注", scope: "cloud" },
@@ -789,6 +843,122 @@ export function buildCloudToolsForTurn(params: {
               query: { type: "string", description: "清晰的中文或英文搜索词" },
             },
             required: ["query"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_fetch_webpage",
+          description: "抓取公开网页、教研文章或微信公众号链接的完整正文，用于总结提炼、改编教案或提取要点。",
+          parameters: {
+            type: "object",
+            properties: {
+              url: { type: "string", description: "以 http:// 或 https:// 开头的公开网址" },
+            },
+            required: ["url"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_parse_document",
+          description: "读取并解析材料库中已上传的 Word (.docx)、Excel (.xlsx)、PPT (.pptx)、PDF (.pdf) 或文本文件的完整正文与表格内容。",
+          parameters: {
+            type: "object",
+            properties: {
+              material_id: { type: "string", description: "材料 ID（可通过 edupi_materials 查询获得）" },
+              storage_path: { type: "string", description: "可选，已知存储路径 storage_object_key" },
+            },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_python_compute",
+          description: "在安全受限 Python 沙箱中运行精确计算（预装 math/statistics/numpy as np/sympy as sp），用于数学/物理题目答案验算、方程求解、成绩统计分析与排名核算。请 print 结果或赋值给 result 变量。",
+          parameters: {
+            type: "object",
+            properties: {
+              code: { type: "string", description: "纯计算 Python 代码（禁网络与文件操作，限 5 秒）" },
+            },
+            required: ["code"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_generate_diagram",
+          description: "使用矢量中文引擎生成零乱码的高清教学结构图 (.png)：mindmap（思维导图）、flowchart（流程图）、timeline（历史/教学时间轴）、seating（班级座位图），自动上传材料库并返回 edupi-file 卡片。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "图示标题" },
+              diagram_type: { type: "string", enum: ["mindmap", "flowchart", "timeline", "seating"] },
+              spec: {
+                type: "object",
+                description: "结构规格：mindmap 用 {root, branches:[{label, children:[...]}]}；flowchart 用 {steps:[{label, detail?, kind?:'start'|'process'|'decision'|'end', next_label?}]}；timeline 用 {events:[{date, title, detail?}]}；seating 用 {podium_label?, rows, cols, seats:[[{name, tag?} | string]]}",
+              },
+              subject: { type: "string" },
+              class_name: { type: "string" },
+            },
+            required: ["title", "diagram_type", "spec"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_generate_audio",
+          description: "生成清晰自然的教学音频 (.mp3)，支持英语听力对话、单词听写（可调慢语速如 0.85）、语文范读与多角色分段合成，上传材料库并返回可试听与转发微信的 edupi-file 卡片。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "音频标题" },
+              text: { type: "string", description: "单角色朗读脚本（与 segments 二选一）" },
+              voice: { type: "string", enum: ["coral", "alloy", "nova", "onyx", "echo", "sage", "shimmer"], description: "默认音色" },
+              speed: { type: "number", description: "语速 0.75-1.25，英语听力/听写推荐 0.85-0.95" },
+              style_instructions: { type: "string", description: "可选播音风格说明，如 Clear slow classroom listening narration" },
+              segments: {
+                type: "array",
+                description: "可选多角色分段数组（如英语听力男女对话）",
+                items: {
+                  type: "object",
+                  properties: {
+                    text: { type: "string" },
+                    voice: { type: "string" },
+                    speed: { type: "number" },
+                  },
+                  required: ["text"],
+                },
+              },
+              subject: { type: "string" },
+              class_name: { type: "string" },
+            },
+            required: ["title"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_bundle_files",
+          description: "将当前工作区多份已生成或已上传的文件打包为一个 .zip 备课包，或将多份 PDF/图片合并为一份打印版 .pdf，返回 edupi-file 卡片直达手机。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "压缩包或合并 PDF 标题" },
+              mode: { type: "string", enum: ["zip", "merge_pdf"], description: "zip=多格式备课包；merge_pdf=合并 PDF 与图片为打印版 PDF" },
+              storage_paths: {
+                type: "array",
+                items: { type: "string" },
+                description: "待打包的文件 storage_path 数组（来自前述文件生成工具返回值）",
+              },
+            },
+            required: ["title", "mode", "storage_paths"],
           },
         },
       },
@@ -1703,13 +1873,16 @@ export async function executeHarnessTool(params: {
     });
   }
 
-  // 17. Cloud Document & Multimodal Studio (Word / PPT / Excel / LaTeX PDF / Image & Charts)
+  // 17. Cloud Document & Multimodal Studio (Word / PPT / Excel / LaTeX PDF / Image & Charts / Diagrams / Audio / Bundle)
   if (
     name === "edupi_generate_word" ||
     name === "edupi_generate_ppt" ||
     name === "edupi_generate_excel" ||
     name === "edupi_generate_pdf_latex" ||
-    name === "edupi_generate_image"
+    name === "edupi_generate_image" ||
+    name === "edupi_generate_diagram" ||
+    name === "edupi_generate_audio" ||
+    name === "edupi_bundle_files"
   ) {
     const endpointMap: Record<string, string> = {
       edupi_generate_word: "/generate/docx",
@@ -1717,6 +1890,9 @@ export async function executeHarnessTool(params: {
       edupi_generate_excel: "/generate/xlsx",
       edupi_generate_pdf_latex: "/generate/pdf",
       edupi_generate_image: "/generate/image",
+      edupi_generate_diagram: "/generate/diagram",
+      edupi_generate_audio: "/generate/audio",
+      edupi_bundle_files: "/bundle/files",
     };
     const res = await callDocStudio(
       endpointMap[name],
@@ -1726,8 +1902,48 @@ export async function executeHarnessTool(params: {
         session_id: sessionId,
         task_id: linkedTaskId,
       },
-      name === "edupi_generate_image" && args.mode === "ai" ? 70_000 : 45_000,
+      name === "edupi_generate_image" && args.mode === "ai"
+        ? 70_000
+        : name === "edupi_generate_audio"
+          ? 60_000
+          : 45_000,
     );
+    return JSON.stringify(res);
+  }
+
+  // 17b. Full-Format Document Parser, Sandboxed Python Compute & Webpage Full-Text Reader
+  if (name === "edupi_parse_document") {
+    const res = await callDocStudio(
+      "/parse/document",
+      {
+        workspace_id: workspaceId,
+        material_id: typeof args.material_id === "string" ? args.material_id.trim() : undefined,
+        storage_path: typeof args.storage_path === "string" ? args.storage_path.trim() : undefined,
+      },
+      25_000,
+    );
+    // Strip file-generation instruction since this is a read tool
+    delete res.instruction;
+    return JSON.stringify(res);
+  }
+
+  if (name === "edupi_python_compute") {
+    const res = await callDocStudio(
+      "/compute/python",
+      { code: String(args.code || "") },
+      12_000,
+    );
+    delete res.instruction;
+    return JSON.stringify(res);
+  }
+
+  if (name === "edupi_fetch_webpage") {
+    const res = await callDocStudio(
+      "/fetch/webpage",
+      { url: String(args.url || "").trim() },
+      18_000,
+    );
+    delete res.instruction;
     return JSON.stringify(res);
   }
 

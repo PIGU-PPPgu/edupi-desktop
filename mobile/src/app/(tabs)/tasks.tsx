@@ -11,6 +11,7 @@ import {
 } from '@/api/wslh/queries';
 import type { WslhFollowUp, WslhFollowUpMethod } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
+import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import {
   nextStageActionLabel,
   nextTaskStage,
@@ -30,6 +31,7 @@ import {
   useMoveTaskStageMutation,
   useUpdateTaskMutation,
 } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -54,6 +56,7 @@ import {
   useToast,
 } from '@/ui';
 import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
+import { artifactToGeneratedFile, getFileKindVisual } from '@/utils/chatFileBlocks';
 import {
   formatRelativeDayBadge,
   formatShortDate,
@@ -90,17 +93,24 @@ function stageMeta(stage: string) {
   return STAGE_META[(stage as TaskStage) in STAGE_META ? (stage as TaskStage) : 'todo'];
 }
 
-function artifactBody(item: ArtifactRecord): string {
+function artifactReadableNotes(item: ArtifactRecord): string {
   const obj = item.artifact || {};
   if (typeof obj.content === 'string' && obj.content.trim()) return obj.content.trim();
   if (typeof obj.markdown === 'string' && obj.markdown.trim()) return obj.markdown.trim();
   if (typeof obj.summary === 'string' && obj.summary.trim()) return obj.summary.trim();
-  return JSON.stringify(obj, null, 2);
+  return '';
+}
+
+function artifactBody(item: ArtifactRecord): string {
+  const text = artifactReadableNotes(item);
+  if (text) return text;
+  return JSON.stringify(item.artifact || {}, null, 2);
 }
 
 export default function WorkspaceBoardScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
+  const { workspaceId } = useSession();
   const wslh = useWslhSession();
   const { query, tasks } = useDashboardData();
   const artifactsQuery = useArtifactsQuery(undefined, true);
@@ -141,6 +151,10 @@ export default function WorkspaceBoardScreen() {
   const selectedTask = useMemo(
     () => (selectedTaskId ? tasks.find((t) => t.task_id === selectedTaskId) ?? null : null),
     [selectedTaskId, tasks],
+  );
+  const selectedArtifactFile = useMemo(
+    () => (selectedArtifact ? artifactToGeneratedFile(selectedArtifact) : null),
+    [selectedArtifact],
   );
 
   const todayIso = getTodayIso();
@@ -662,19 +676,24 @@ export default function WorkspaceBoardScreen() {
         </View>
       ) : artifacts.length > 0 ? (
         <GroupedList variant="flat">
-          {artifacts.map((art) => (
-            <Row
-              key={art.artifact_id}
-              title={art.title}
-              subtitle={art.relative_path || `v${art.revision} · ${art.origin}`}
-              icon="doc.richtext"
-              chevron
-              onPress={() => {
-                triggerLightHaptic();
-                setSelectedArtifact(art);
-              }}
-            />
-          ))}
+          {artifacts.map((art) => {
+            const binFile = artifactToGeneratedFile(art);
+            const visual = binFile ? getFileKindVisual(binFile.file_kind) : null;
+            return (
+              <Row
+                key={art.artifact_id}
+                title={art.title}
+                subtitle={art.relative_path || `v${art.revision} · ${art.origin}`}
+                icon={(visual?.icon || 'doc.richtext') as never}
+                trailing={visual ? <Pill label={visual.badge} tone="accent" /> : undefined}
+                chevron
+                onPress={() => {
+                  triggerLightHaptic();
+                  setSelectedArtifact(art);
+                }}
+              />
+            );
+          })}
         </GroupedList>
       ) : (
         <EmptyState
@@ -803,57 +822,72 @@ export default function WorkspaceBoardScreen() {
         visible={Boolean(selectedArtifact)}
         title={selectedArtifact?.title || '教学产物'}
         onClose={() => setSelectedArtifact(null)}
-        trailingLabel="纯文本"
-        onTrailingPress={() => {
-          if (selectedArtifact) {
-            void Share.share({
-              title: selectedArtifact.title,
-              message: `${selectedArtifact.title}\n\n${artifactBody(selectedArtifact)}`,
-            });
-          }
-        }}>
+        trailingLabel={selectedArtifactFile ? undefined : '纯文本'}
+        onTrailingPress={
+          selectedArtifactFile
+            ? undefined
+            : () => {
+                if (selectedArtifact) {
+                  void Share.share({
+                    title: selectedArtifact.title,
+                    message: `${selectedArtifact.title}\n\n${artifactBody(selectedArtifact)}`,
+                  });
+                }
+              }
+        }>
         {selectedArtifact ? (
-          <View style={{ gap: spacing.md }}>
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <View style={{ flex: 1 }}>
+          selectedArtifactFile ? (
+            <View style={{ gap: spacing.md }}>
+              <ChatFileCardGroup files={[selectedArtifactFile]} workspaceId={workspaceId} />
+              {artifactReadableNotes(selectedArtifact) ? (
+                <Card>
+                  <MarkdownText content={artifactReadableNotes(selectedArtifact)} />
+                </Card>
+              ) : null}
+            </View>
+          ) : (
+            <View style={{ gap: spacing.md }}>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}
+                    icon="square.and.arrow.up"
+                    loading={exportingPdf}
+                    onPress={() => {
+                      if (exportingPdf) return;
+                      setExportingPdf(true);
+                      void exportArtifactPdfAndShare({
+                        title: selectedArtifact.title,
+                        markdown: artifactBody(selectedArtifact),
+                      })
+                        .then(() => triggerSuccessHaptic())
+                        .catch((err) =>
+                          showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
+                        )
+                        .finally(() => setExportingPdf(false));
+                    }}
+                    fullWidth
+                  />
+                </View>
                 <Button
-                  title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}
-                  icon="square.and.arrow.up"
-                  loading={exportingPdf}
+                  title="打印"
+                  icon="printer"
+                  variant="secondary"
                   onPress={() => {
-                    if (exportingPdf) return;
-                    setExportingPdf(true);
-                    void exportArtifactPdfAndShare({
+                    void printArtifactDocument({
                       title: selectedArtifact.title,
                       markdown: artifactBody(selectedArtifact),
-                    })
-                      .then(() => triggerSuccessHaptic())
-                      .catch((err) =>
-                        showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
-                      )
-                      .finally(() => setExportingPdf(false));
+                    }).catch((err) =>
+                      showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
+                    );
                   }}
-                  fullWidth
                 />
               </View>
-              <Button
-                title="打印"
-                icon="printer"
-                variant="secondary"
-                onPress={() => {
-                  void printArtifactDocument({
-                    title: selectedArtifact.title,
-                    markdown: artifactBody(selectedArtifact),
-                  }).catch((err) =>
-                    showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
-                  );
-                }}
-              />
+              <Card>
+                <MarkdownText content={artifactBody(selectedArtifact)} />
+              </Card>
             </View>
-            <Card>
-              <MarkdownText content={artifactBody(selectedArtifact)} />
-            </Card>
-          </View>
+          )
         ) : null}
       </Sheet>
     </Screen>

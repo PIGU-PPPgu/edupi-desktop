@@ -8,6 +8,7 @@ import {
   type MaterialRecord,
   type MaterialVersionEntry,
 } from '@/api';
+import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import {
   useMaterialsQuery,
   useRestoreMaterialMetadataMutation,
@@ -29,6 +30,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { getFileKindVisual, materialToGeneratedFile } from '@/utils/chatFileBlocks';
 
 interface SpaceMaterialsSheetProps {
   visible: boolean;
@@ -159,11 +161,12 @@ export function SpaceMaterialsSheet({ visible, onClose }: SpaceMaterialsSheetPro
   };
 
   const materials = materialsQuery.data ?? [];
+  const editingFileCard = editing ? materialToGeneratedFile(editing) : null;
 
   return (
     <Sheet
       visible={visible}
-      title={editing ? '编辑材料信息' : '材料库'}
+      title={editing ? (editingFileCard ? '预览与编辑材料' : '编辑材料信息') : '材料库'}
       onClose={() => {
         if (editing) {
           setEditing(null);
@@ -173,6 +176,14 @@ export function SpaceMaterialsSheet({ visible, onClose }: SpaceMaterialsSheetPro
       }}>
       {editing ? (
         <View style={{ gap: spacing.lg }}>
+          {editingFileCard ? (
+            <View style={{ gap: spacing.xs }}>
+              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                文件预览与转发
+              </Text>
+              <ChatFileCardGroup files={[editingFileCard]} workspaceId={workspaceId} />
+            </View>
+          ) : null}
           <View style={{ gap: spacing.xs }}>
             <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
               标题
@@ -311,23 +322,31 @@ export function SpaceMaterialsSheet({ visible, onClose }: SpaceMaterialsSheetPro
             </View>
           ) : materials.length > 0 ? (
             <GroupedList variant="flat">
-              {materials.map((mat) => (
-                <Row
-                  key={mat.material_id}
-                  title={mat.title}
-                  subtitle={
-                    [mat.subject, mat.class_id, `v${mat.metadata_revision}`]
-                      .filter(Boolean)
-                      .join(' · ') || undefined
-                  }
-                  icon="doc.text"
-                  trailing={
-                    mat.kind ? <Pill label={mat.kind} tone="neutral" /> : undefined
-                  }
-                  chevron
-                  onPress={() => openEditor(mat)}
-                />
-              ))}
+              {materials.map((mat) => {
+                const fileCard = materialToGeneratedFile(mat);
+                const visual = fileCard ? getFileKindVisual(fileCard.file_kind) : null;
+                return (
+                  <Row
+                    key={mat.material_id}
+                    title={mat.title}
+                    subtitle={
+                      [mat.subject, mat.class_id, `v${mat.metadata_revision}`]
+                        .filter(Boolean)
+                        .join(' · ') || undefined
+                    }
+                    icon={(visual?.icon || 'doc.text') as never}
+                    trailing={
+                      visual ? (
+                        <Pill label={visual.badge} tone="accent" />
+                      ) : mat.kind ? (
+                        <Pill label={mat.kind} tone="neutral" />
+                      ) : undefined
+                    }
+                    chevron
+                    onPress={() => openEditor(mat)}
+                  />
+                );
+              })}
             </GroupedList>
           ) : (
             <EmptyState

@@ -155,6 +155,7 @@ export interface ArtifactRecord {
   artifact_id: string;
   title: string;
   relative_path: string | null;
+  storage_object_key?: string | null;
   task_id: string | null;
   session_id: string | null;
   origin: string;
@@ -1522,5 +1523,29 @@ export async function signMaterialFile(workspaceId: string, storagePath: string)
   }>(workspaceId, {
     method: 'POST',
     body: { action: 'sign_material_file', storage_path: storagePath },
+  });
+}
+
+export async function parseUploadedAttachment(
+  workspaceId: string,
+  fileName: string,
+  contentBase64: string,
+) {
+  return chatFetch<{
+    ok: boolean;
+    file_name: string;
+    format: string;
+    units_count: number;
+    char_count: number;
+    truncated: boolean;
+    extracted_text: string;
+  }>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 30_000,
+    body: {
+      action: 'parse_attachment',
+      file_name: fileName,
+      content_base64: contentBase64,
+    },
   });
 }

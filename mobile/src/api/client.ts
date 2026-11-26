@@ -537,7 +537,7 @@ export async function fetchMaterialsList(workspaceId: string): Promise<MaterialR
     headers: { 'Accept-Profile': 'edupi' },
     query: {
       select:
-        'material_id,title,kind,subject,class_id,relative_path,storage_object_key,intake_state,metadata_revision,metadata_history_count,updated_at',
+        'material_id,title,kind,subject,class_id,relative_path,storage_object_key,material,intake_state,metadata_revision,metadata_history_count,updated_at',
       workspace_id: `eq.${workspaceId}`,
       deleted_at: 'is.null',
       intake_state: 'eq.accepted',
