@@ -283,6 +283,7 @@ async function chatFetch<T>(
     query?: Record<string, string | undefined>;
     body?: Record<string, unknown>;
     extraHeaders?: Record<string, string>;
+    timeoutMs?: number;
   } = {},
 ): Promise<T> {
   const supabase = getSupabaseClient();
@@ -297,18 +298,36 @@ async function chatFetch<T>(
     }
   }
 
-  const res = await fetch(url.toString(), {
-    method: options.method || (options.body ? 'POST' : 'GET'),
-    headers: {
-      Accept: 'application/json',
-      apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${token}`,
-      'x-edupi-workspace-id': workspaceId,
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(options.extraHeaders || {}),
-    },
-    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-  });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutMs = options.timeoutMs ?? 40_000;
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : null;
+
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
+      method: options.method || (options.body ? 'POST' : 'GET'),
+      headers: {
+        Accept: 'application/json',
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${token}`,
+        'x-edupi-workspace-id': workspaceId,
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.extraHeaders || {}),
+      },
+      ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new EduPiApiError('timeout', '请求超时，请检查网络或重试。', 408);
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -1416,6 +1435,7 @@ export async function synthesizeVoiceTts(
     bytes: number;
   }>(workspaceId, {
     method: 'POST',
+    timeoutMs: 32_000,
     body: {
       action: 'voice_tts',
       text: params.text,
@@ -1429,6 +1449,7 @@ export async function synthesizeVoiceTts(
 export async function transcribeVoiceAsr(workspaceId: string, audioBase64: string) {
   return chatFetch<{ ok: boolean; transcript: string; model: string }>(workspaceId, {
     method: 'POST',
+    timeoutMs: 32_000,
     body: {
       action: 'voice_asr',
       audio_base64: audioBase64,
@@ -1456,6 +1477,7 @@ export async function runVoiceRealtimeTurn(
     voice: string;
   }>(workspaceId, {
     method: 'POST',
+    timeoutMs: 35_000,
     body: {
       action: 'voice_realtime_turn',
       audio_base64: params.audioBase64 || undefined,

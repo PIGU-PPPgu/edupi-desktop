@@ -925,7 +925,8 @@ async function runCloudTurn(params: {
 
       const allowTools = round < 5 && openAiTools.length > 0;
       let activeModelId = cfg.modelId;
-      const sendCompletion = async (withExtras: boolean, modelOverride?: string) =>
+      const hasFallbackModel = Boolean(cfg.fallbackModelId && cfg.fallbackModelId !== activeModelId);
+      const sendCompletion = async (withExtras: boolean, modelOverride?: string, timeoutMs = 75_000) =>
         fetch(endpoint, {
           method: "POST",
           headers: {
@@ -941,13 +942,23 @@ async function runCloudTurn(params: {
             ...(withExtras ? buildThinkingBodyExtras() : {}),
             ...(allowTools ? { tools: openAiTools, tool_choice: "auto" } : {}),
           }),
-          signal: AbortSignal.timeout(95_000),
+          signal: AbortSignal.timeout(timeoutMs),
         });
 
-      let response = await sendCompletion(true);
-      if (!response.ok && cfg.fallbackModelId && cfg.fallbackModelId !== activeModelId) {
+      let response: Response;
+      try {
+        response = await sendCompletion(true, activeModelId, hasFallbackModel ? 32_000 : 85_000);
+      } catch (primaryErr) {
+        if (hasFallbackModel && cfg.fallbackModelId) {
+          activeModelId = cfg.fallbackModelId;
+          response = await sendCompletion(true, activeModelId, 75_000);
+        } else {
+          throw primaryErr;
+        }
+      }
+      if (!response.ok && hasFallbackModel && cfg.fallbackModelId && cfg.fallbackModelId !== activeModelId) {
         activeModelId = cfg.fallbackModelId;
-        response = await sendCompletion(true, activeModelId);
+        response = await sendCompletion(true, activeModelId, 75_000);
       }
       if (!response.ok && (response.status === 400 || response.status === 422)) {
         // Automatic graceful fallback: strip reasoning extras or vision blocks if upstream model rejects them
@@ -3578,7 +3589,7 @@ async function handlePost(request: Request): Promise<Response> {
       tts_model: qcfg?.ttsModel || null,
       realtime_model: qcfg?.realtimeModel || null,
       default_voice: qcfg?.ttsVoice || "longanqian",
-      voices: QWEN_VOICES,
+      voices: QWEN_VOICES.map((v) => ({ id: v.id, label: v.label, desc: v.desc })),
       external_send: false,
     });
   }
@@ -3590,12 +3601,16 @@ async function handlePost(request: Request): Promise<Response> {
     if (!rawText) throw new ApiError(400, "invalid_request", "缺少朗读文本");
     const voice = typeof body.voice === "string" ? body.voice.trim() : undefined;
     const rate = typeof body.rate === "number" ? body.rate : undefined;
-    const result = await synthesizeQwenTtsMp3(qcfg, rawText, {
-      voice,
-      rate,
-      skipRewrite: body.skip_rewrite === true,
-    });
-    return json({ ok: true, ...result, external_send: false });
+    try {
+      const result = await synthesizeQwenTtsMp3(qcfg, rawText, {
+        voice,
+        rate,
+        skipRewrite: body.skip_rewrite === true,
+      });
+      return json({ ok: true, ...result, external_send: false });
+    } catch (err) {
+      throw new ApiError(502, "voice_tts_failed", err instanceof Error ? err.message : "语音合成失败");
+    }
   }
 
   if (action === "voice_asr") {
@@ -3605,16 +3620,21 @@ async function handlePost(request: Request): Promise<Response> {
     if (!audioBase64 || audioBase64.length < 100) {
       throw new ApiError(400, "invalid_request", "录音内容为空");
     }
-    const result = await runQwenRealtimeAudio(qcfg, {
-      mode: "asr_only",
-      audioBase64,
-    });
-    return json({
-      ok: true,
-      transcript: result.user_transcript,
-      model: result.model,
-      external_send: false,
-    });
+    try {
+      const result = await runQwenRealtimeAudio(qcfg, {
+        mode: "asr_only",
+        audioBase64,
+      });
+      return json({
+        ok: true,
+        transcript: result.user_transcript,
+        model: result.model,
+        ...(result.audio_stats ? { audio_stats: result.audio_stats } : {}),
+        external_send: false,
+      });
+    } catch (err) {
+      throw new ApiError(502, "voice_asr_failed", err instanceof Error ? err.message : "语音识别失败");
+    }
   }
 
   if (action === "voice_realtime_turn") {
@@ -3678,14 +3698,23 @@ async function handlePost(request: Request): Promise<Response> {
       `语音通话原则：自然温暖、像靠谱教研搭档打电话一样极简口语回答（控制在 18-50 字，1-2 句说清），不念 Markdown 符号；若老师要求执行复杂建档/写考勤/发通知，可提醒切换或转入「深度通话（39 工具）」执行并确认。`,
     ].join("\n");
 
-    const result = await runQwenRealtimeAudio(qcfg, {
-      mode: "speech_to_speech",
-      audioBase64,
-      textInput,
-      voice,
-      instructions,
-      history,
-    });
+    let result;
+    try {
+      result = await runQwenRealtimeAudio(qcfg, {
+        mode: "speech_to_speech",
+        audioBase64,
+        textInput,
+        voice,
+        instructions,
+        history,
+      });
+    } catch (err) {
+      throw new ApiError(
+        502,
+        "voice_realtime_failed",
+        err instanceof Error ? err.message : "实时语音响应失败",
+      );
+    }
 
     // Persist voice conversation turn into active chat session if provided
     if (sessionId && (result.user_transcript || result.assistant_text)) {

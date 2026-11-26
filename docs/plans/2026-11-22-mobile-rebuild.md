@@ -55,12 +55,13 @@
 | M6 | 云端 Headless Runtime | 验收通过（已常驻上线） | 已于 WorkClaw 部署 `edupi-headless-pi.service`（`active` 常驻守护进程），接入用户授权的 Magpie（优先 `group/coding-free`，自动回退 `group/coding-l1`，不设预算上限），每 25s 上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（严格桌面优先退让） | 已上线运行 |
 | M7 | 推送通知与提醒续聊 | 已实现待验收 | Apple Developer APNs 密钥 `QLMBSX2664`（`Sandbox & Production`、`Team Scoped`）已上云 WorkClaw 并实测通过苹果生产/沙盒 APNs ES256 鉴权；客户端 48h 排程 + `edupi-chime.wav` 已就位，待真机安装 `1.0.0 (18)` 验收 | 已上传 TestFlight `1.0.0 (18)`，待真机验 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (18)`（`com.abcwyc.edupi`）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-26 09:29:36 +08:00），全量临时归档与中间产物已清理；待用户真机安装 `1.0.0 (18)` 联调验收 | 已上传 TestFlight `1.0.0 (18)`，待真机验收 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (19)`（`com.abcwyc.edupi`）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-26 10:49:27 +08:00），全量临时归档与中间产物已清理（释放 9.1 GiB）；待用户真机安装 `1.0.0 (19)` 联调验收 | 已上传 TestFlight `1.0.0 (19)`，待真机验收 |
 | M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
 | M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | 已上传 `1.0.0 (18)`，待真机联调 |
 | M16 | 万事留痕 APNs 动态 `bundleId` 推送路由（跨仓授权完成） | 已实现待验收 | 已按用户明确授权改造 `Headteacher-helper`（`mobilePushApns.js` / `mobilePushDispatch.js` / `index.js` / `mobilePushStore.js` / `app.js`），支持 `com.abcwyc.edupi` + `edupi-chime.wav` 路由并拒绝伪造 topic；73/73 单测全过（待该仓下次云函数发布后真机联调） | 本地 73/73 测试通过 |
 | M23–M24 | `1.0.0 (16)–(17)` 全屏图谱/ABC单生隔离/LeiBox主动卡组/全Tab去重标题/GFM表格零闪烁/12中国连接器/iOS通知链路与专属清音 | 已实现待验收 | 已合并包含于 `1.0.0 (18)` 上传 TestFlight，待真机实测 | 已上传 `1.0.0 (18)` |
-| M25 | `1.0.0 (18)` APNs 云端打通 + 常驻 Headless Pi + 智能行事历导入去重改期与 L4 倒排提前交付 + OpenMausBot 风格 Qwen 语音通话 | 已实现待验收 | 全套后端已上线 WorkClaw、9/9 B18 实测（含真实 APNs 配置、Qwen MP3 TTS、Qwen Realtime WAV、行事历三层去重与改期合并）与 11+8+19 回归全绿；`EduPi 1.0.0 (18)` 已上传 TestFlight（2026-11-26 09:29:36 +08:00），全量临时产物已清理，待真机验收 | 已上传 TestFlight `1.0.0 (18)`，待真机实测 |
+| M25 | `1.0.0 (18)` APNs 云端打通 + 常驻 Headless Pi + 智能行事历导入去重改期与 L4 倒排提前交付 + OpenMausBot 风格 Qwen 语音通话 | 已实现待验收 | 全套后端已上线 WorkClaw、9/9 B18 实测与 11+8+19 回归全绿；已包含于后续 `1.0.0 (19)` 一并升级交付 | 已被 `1.0.0 (19)` 取代 |
+| M26 | `1.0.0 (19)` 根治真机语音通话（全双工 + 深度工具）5 项链路故障 + 独立实时通话页（`bot-avatars@0.2.2` 动态毛绒 Bot 形态） | 已实现待验收 | 根因排查并全链路修复 `voice.ts`（协议握手等待/单帧超时/48kHz立体声→16kHz单声道重采样/静音50ms短路/4双通音色与CosyVoice411修复/`asr_only`防丢转写）、`index.ts`（主模型超时立即回退 `group/coding-l1` 与透出真实报错）、`audioPlayback.ts`（Expo SDK 58 原生 base64 写盘/`playbackStatusUpdate` 结束监听/通话期保持 `.playAndRecord`+扬声器不重配）；将实时通话（`RealtimeCallModal` + 离线 60fps `BotAvatarCanvas` 18形态×5材质×6生命态）与深度工具通话（`VoiceCallModal`）彻底拆分；12/12 线上 E2E 全绿并上传 TestFlight `1.0.0 (19)`（2026-11-26 10:49:27 +08:00），清理 9.1 GiB 临时产物 | 已上传 TestFlight `1.0.0 (19)`，待真机实测 |
 
 ---
 
@@ -531,3 +532,44 @@
   - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后已彻底删除 `/tmp/edupi-sim-b18`（`5.8 GiB`）、`/tmp/edupi-tf-archive-b18`（含 DerivedData `2.4 GiB` 与 `.xcarchive` / `export` `~280 MiB`）、gitignored `mobile/ios/`（`674 MiB`）及 `/tmp/ego-browser-skill.md`，累计释放约 **9.1 GiB+**，零残留临时构建目录。
 - **未验证条件**：
   - TestFlight `1.0.0 (18)` 上传与真机安装后实测：iOS 远程离线 APNs 推送、智能行事历拍照/文件/重复改期导入与 L4 提前初稿、深度通话（39 工具口播与语音确认）及全双工 Qwen Realtime 语音通话；以及 `Headteacher-helper` 云函数下次部署上线后的跨应用万事留痕 APNs 推送。
+
+### M26：`1.0.0 (19)` 真机语音通话 5 项根因全链路修复 + 独立实时通话（`bot-avatars@0.2.2` 动态 Bot 形态）
+- **代码版本**：分支 `codex/mobile-rebuild-20261122`（基于 `9421e557`，详见本次提交）
+- **运行环境**：WorkClaw `edupi.intelliclass.online`（Deno Edge Runtime + Qwen Audio Realtime/TTS + Magpie）+ Xcode Release iOS Simulator (`iPhone 17 Pro`) + App Store Connect TestFlight
+- **根因排查结论（对照 Build 18 真机日志与源码定位 5 项实锤故障）**：
+  1. **深度通话无法识别语音**：`voice.ts` 的 `asr_only` 模式在 `response.done` 先于异步 `fun-asr` 返回时直接跳出循环，导致恒返回空转写 `""`；同时 `index.ts` 主模型 `group/coding-free` 发生 `Signal timed out.`（95s）时未 `try/catch` 回退到 `group/coding-l1`。
+  2. **全双工 Realtime 挂起 29s 被杀 isolate**：`voice.ts` 未等待 `session.updated` / `input_audio_buffer.committed` 即连发音频并缺少单帧读超时；且 `longanhuan` / `longanhuan_v3.1` 在阿里云 `qwen-audio-3.0-realtime-plus` / `qwen-audio-3.0-tts-plus` 触发 CosyVoice `411` 失败导致零音频与挂起。
+  3. **iOS 录音采样率与静音未适配**：不同 iPhone 硬件可能输出 44.1kHz/48kHz 或立体声 WAV，而 `voice.ts` 直接剥头当 16kHz 发送；静音片段也会白等 20s+。
+  4. **iOS 播放“没声音”且吞掉错误**：`audioPlayback.ts` 原用 `globalThis.atob` + `Uint8Array` 调 `file.writeSync`，且轮询在 iOS 原生恒为 `false` 的 `currentStatus.didJustFinish`，每轮又反复切 `allowsRecording: false/true` 触发 CoreAudio 重配；且 `VoiceCallModal` 的 `speakShortText` 静默吞掉了所有异常。
+  5. **UI 形态混淆**：实时语音对话与深度工具通话共用一套带分段器与聊天日志框的界面，缺少类似真人的动态 Bot 生命状态体验。
+- **核心改动**：
+  1. **云端语音引擎与大模型容错升级（`supabase/functions/edupi-mobile-chat/{voice.ts,index.ts}`）**：
+     - 全链路 `withTimeout` 单帧超时 + 严格等待 `session.updated` 与 `input_audio_buffer.committed`；
+     - 新增 `normalizeWavOrPcmTo16kMono` 自动解析 RIFF `fmt ` 头并将任意 8k–48kHz 单/双声道 PCM/Float32 重采样为标准 16kHz 单声道 PCM16，对 `<150ms` 或 `rms < 0.0025` 死静音 **50ms 快速短路**；
+     - `asr_only` 双保险收集 `fun-asr` + 模型逐字转写；`speech_to_speech` 若偶发无音频自动走 TTS 兜底；
+     - 实测筛选 4 档双通音色（`longanqian` 龙安倩、`longanlingxi` 龙安灵汐、`longanlingxin` 龙安灵心、`longanlufeng` 龙安路风），兼容旧偏好 `longanhuan` 自动映射 `longanlingxi`；
+     - `index.ts` 将语音错误透出为精确 `502` 中文提示，并为 `sendCompletion` 主模型增加 32s 超时 `try/catch` 自动回退 `group/coding-l1`。
+  2. **iOS 原生音频引擎与通知补齐（`mobile/src/utils/audioPlayback.ts`, `mobile/src/api/chat.ts`, `mobile/src/utils/notifications.ts`）**：
+     - 改用 Expo SDK 58 Swift 原生 `file.write(base64, { encoding: 'base64' })` 与 `new File(uri).base64()`；
+     - 订阅 `player.addListener('playbackStatusUpdate')` 监听真实 `didJustFinish` 与 `error`；通话全周期保持 `.playAndRecord` + `shouldRouteThroughEarpiece: false`（外放/蓝牙 HFP 零切换断音）与 `setIsAudioActiveAsync(true)`；
+     - `chatFetch` 增加可配置 `AbortController` 超时（语音接口 32–35s）；`notifications.ts` 升级 `AUTO_PROMPT_STORAGE_KEY` 为 `v2` 确保升级装机后系统通知授权弹窗与 APNs 令牌正常触发。
+  3. **独立实时通话页 + `bot-avatars@0.2.2` 动态 Bot 引擎（`mobile/src/utils/{botAvatarsEngineSource.ts,botCallState.ts}`, `mobile/src/components/{BotAvatarCanvas.tsx,RealtimeCallModal.tsx,VoiceCallModal.tsx}`, `mobile/src/app/chat.tsx`）**：
+     - 完整保留 `bot-avatars@0.2.2`（`MIT License · Copyright (c) 2026 Jakub Antalik · https://libraries.dev/bots`）零依赖 Canvas 2D 物理与 3D 毛绒/光泽渲染引擎，封装为离线 60fps `BotAvatarCanvas`；
+     - 新增独立 **`RealtimeCallModal`**：无聊天列表与模式切换杂讯，打开即自动 `接通中` → 跃动进 `倾听中` / `等待中` / `思考中` / `说话中`（口型随音频节律动画）/ `已静音`（闭眼休眠），支持轻点小派随时插话打断、底部 3 键 FaceTime 通话栏、设置抽屉自由切换 18 款形态 × 5 种材质 × 耳机/眼镜/领结 × 4 档音色，以及顶部一键切入深度工具通话；
+     - 重构 **`VoiceCallModal`** 为纯粹的「深度工具通话（39 工具）」工作台，保留实时工具口播、口头审批卡与记录面板，内置紧凑 `BotAvatarCanvas` 与一键切回实时通话。
+- **实测与发布证据（2026-11-26）**：
+  - **WorkClaw 部署**：`voice.ts`（SHA-256 `94c8d00b...`）与 `index.ts`（SHA-256 `ea047f87...`）本地与远端 100% 一致，重启 `supabase_edge_runtime_edupi-desktop` 正常。
+  - **静态检查与全量回归**：
+    - `cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；红线扫描 **0 命中**；
+    - `mobile/scripts/l4-core-test.mjs` → **11 / 11 通过**；
+    - `mobile/scripts/b16-quality-test.mjs` → **8 / 8 通过**；
+    - `mobile/scripts/wslh-contract-test.mjs` → **19 / 19 通过（140 次 HTTP）**；
+    - `scripts/b18-pipeline-test.mjs` → **5 / 5 本地通过**；
+    - `LIVE_WORKCLAW=1 node scripts/b19-voice-call-test.mjs`（使用隔离测试账号 `voice-qa-b19@edupi.test`，测完已级联删除，零触碰真实教师库）→ **12 / 12 全部通过**：含 48kHz 立体声 WAV 自动重采样转写实测（真实中文原话完整还原）、`voice_tts` MP3 实测（58,605B）、`voice_realtime_turn` 真人语音→中文口语回复 + 422,444B 有效 RIFF WAV 实测、静音 WAV 50ms 短路零挂起实测。
+  - **视觉渲染、Simulator 与 TestFlight `1.0.0 (19)` 上传**：
+    - `BotAvatarCanvas` 实渲校验通过（[cp-b19-bot-canvas-render.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b19-bot-canvas-render.png)，3D 毛绒四叶草 + 耳机居中零报错）；
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (19)`）→ `** BUILD SUCCEEDED **`，冷启动零崩溃且自动弹出中文系统通知权限授权框（[cp-b19-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b19-home.png)）；
+    - 签名真机 Archive → `** ARCHIVE SUCCEEDED **`（校验 `1.0.0 / 19`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav 76K`、`aps-environment`）→ `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-26 10:49:27 +08:00`）。
+  - **临时产物清理（已核验释放约 9.1 GiB）**：核对 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b19`（`5.8G`）、`/tmp/edupi-tf-archive-b19`（`2.6G`）、`/tmp/bot-avatars-inspect`（`524K`）与 `mobile/ios/`（`674M`），磁盘可用空间从 `627Gi` 恢复至 `636Gi`。
+- **未验证条件**：
+  - 待用户在物理 iPhone 上安装 TestFlight `EduPi 1.0.0 (19)` 实测：实时通话（`RealtimeCallModal` 动态 Bot + 扬声器/耳机双向语音 + 插话打断）、深度工具通话（39 工具口播 + 语音确认）以及首次弹出的系统通知授权与 APNs 远程推送。

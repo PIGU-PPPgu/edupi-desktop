@@ -17,7 +17,7 @@ import {
   resolveNotificationSoundValue,
 } from './notificationScheduler';
 
-const AUTO_PROMPT_STORAGE_KEY = 'edupi_ios_notif_prompted_v1';
+const AUTO_PROMPT_STORAGE_KEY = 'edupi_ios_notif_prompted_v2';
 const L4_MORNING_ATTENDANCE_ID = 'edupi-l4-am-attendance';
 const L4_AFTERNOON_WRAPUP_ID = 'edupi-l4-pm-wrapup';
 const L4_MANAGED_PREFIXES = [

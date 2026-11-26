@@ -1,22 +1,17 @@
-// OpenMausBot-Style Full-Screen Voice Call Studio for EduPi
-// Supports:
-//   Mode 1 (Default): 深度通话 (39 EduPi/Wslh/Connector tools + live tool narration + spoken approval + Qwen TTS)
-//   Mode 2 (Optional): 极速全双工 (Alibaba Cloud Qwen Audio Realtime speech-to-speech + instant barge-in)
-// Uses React Native core Animated API only.
+// Dedicated Deep Tool Voice Call Workspace (39 EduPi/Wslh/Connector Tools + Spoken Approval + Qwen TTS/ASR)
+// Kept cleanly separate from RealtimeCallModal (pure human-like living Bot call).
+// Uses React Native core Animated API & BotAvatarCanvas only.
 
 import {
   AudioQuality,
   IOSOutputFormat,
   requestRecordingPermissionsAsync,
-  setAudioModeAsync,
   useAudioRecorder,
   useAudioRecorderState,
   type RecordingOptions,
 } from 'expo-audio';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Animated,
-  Easing,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -32,19 +27,18 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   executeWorkspaceConnectorAction,
   fetchChatMessages,
-  runVoiceRealtimeTurn,
   sendMobileChatMessage,
   synthesizeVoiceTts,
   transcribeVoiceAsr,
   type QwenVoiceOption,
 } from '@/api';
+import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
 import { extractConnectorActionsFromMarkdown } from '@/components/ConnectorActionCard';
 import { extractWslhActionsFromMarkdown } from '@/components/WslhActionConfirmCard';
 import { useTheme } from '@/theme';
 import {
   IconButton,
   Pill,
-  SegmentedControl,
   SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
@@ -54,17 +48,23 @@ import {
 } from '@/ui';
 import {
   playBase64Audio,
+  prepareCallAudioSession,
   readRecordingUriAsBase64,
+  releaseCallAudioSession,
   stopActiveAudioPlayback,
 } from '@/utils/audioPlayback';
+import {
+  isSpeechActiveDb,
+  normalizeMicLevelDb,
+  type BotCallState,
+} from '@/utils/botCallState';
 import {
   detectSpokenConsent,
   narrateToolCall,
   rewriteMarkdownForSpeech,
 } from '@/utils/speechText';
 
-type CallMode = 'deep_tools' | 'realtime_duplex';
-type CallPhase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'awaiting_approval';
+type DeepCallPhase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'awaiting_approval';
 
 interface CallLogEntry {
   id: string;
@@ -88,16 +88,17 @@ interface VoiceCallModalProps {
   wslhSessionToken?: string | null;
   onSessionChanged?: (sessionId: string) => void;
   onMessagesUpdated?: () => void;
+  onSwitchToRealtimeCall?: () => void;
   onClose: () => void;
 }
 
 const VOICE_OPTIONS: QwenVoiceOption[] = [
   { id: 'longanqian', label: '龙安倩', desc: '温暖自然' },
-  { id: 'longanhuan', label: '龙安欢', desc: '轻快亲和' },
+  { id: 'longanlingxi', label: '龙安灵汐', desc: '轻快亲和' },
   { id: 'longanlingxin', label: '龙安灵心', desc: '知性沉稳' },
+  { id: 'longanlufeng', label: '龙安路风', desc: '清朗男声' },
 ];
 
-// 16kHz mono 16-bit Linear PCM WAV — accepted directly by Qwen Realtime & Fun-ASR with zero transcoding!
 const PCM16_RECORDING_OPTIONS: RecordingOptions = {
   extension: '.wav',
   sampleRate: 16000,
@@ -127,18 +128,18 @@ export function VoiceCallModal({
   wslhSessionToken,
   onSessionChanged,
   onMessagesUpdated,
+  onSwitchToRealtimeCall,
   onClose,
 }: VoiceCallModalProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
 
-  const [mode, setMode] = useState<CallMode>('deep_tools');
   const [voice, setVoice] = useState<string>('longanqian');
-  const [phase, setPhase] = useState<CallPhase>('idle');
+  const [phase, setPhase] = useState<DeepCallPhase>('idle');
   const [autoLoop, setAutoLoop] = useState(true);
   const [muted, setMuted] = useState(false);
-  const [liveStatus, setLiveStatus] = useState('点击下方开始通话，停顿 1.5 秒自动发送');
+  const [liveStatus, setLiveStatus] = useState('深度工具通话就绪，直接开口或点击说话');
   const [liveToolChip, setLiveToolChip] = useState<string | null>(null);
   const [callLog, setCallLog] = useState<CallLogEntry[]>([]);
   const [pendingApproval, setPendingApproval] = useState<PendingApprovalAction | null>(null);
@@ -147,26 +148,26 @@ export function VoiceCallModal({
 
   const activeSessionRef = useRef<string | null>(sessionId);
   const mountedRef = useRef(true);
-  const phaseRef = useRef<CallPhase>('idle');
-  const modeRef = useRef<CallMode>(mode);
+  const visibleRef = useRef(visible);
+  const phaseRef = useRef<DeepCallPhase>('idle');
   const voiceRef = useRef<string>(voice);
   const autoLoopRef = useRef<boolean>(autoLoop);
   const mutedRef = useRef<boolean>(muted);
   const pendingApprovalRef = useRef<PendingApprovalAction | null>(null);
-  const callHistoryRef = useRef<{ role: 'user' | 'assistant'; text: string }[]>([]);
   const turnSeqRef = useRef(0);
+  const processingStopRef = useRef(false);
 
-  // Silence endpointing refs (OpenMausBot 1.6s natural pause detection)
+  const noiseFloorRef = useRef(-52);
   const hasSpokenRef = useRef(false);
   const silenceSinceRef = useRef<number | null>(null);
   const recordStartedAtRef = useRef<number>(0);
 
-  // Core Animated pulse orb (useState initializer avoids react-hooks/refs render warning)
-  const [orbScale] = useState(() => new Animated.Value(1));
-  const [ringOpacity] = useState(() => new Animated.Value(0.35));
-
   const recorder = useAudioRecorder(PCM16_RECORDING_OPTIONS);
-  const recorderState = useAudioRecorderState(recorder, 140);
+  const recorderState = useAudioRecorderState(recorder, 120);
+
+  useEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
 
   useEffect(() => {
     activeSessionRef.current = sessionId;
@@ -175,10 +176,6 @@ export function VoiceCallModal({
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
-
-  useEffect(() => {
-    modeRef.current = mode;
-  }, [mode]);
 
   useEffect(() => {
     voiceRef.current = voice;
@@ -204,58 +201,6 @@ export function VoiceCallModal({
     };
   }, []);
 
-  // Animate orb based on active call phase & mic level
-  useEffect(() => {
-    if (!visible) return;
-    if (phase === 'speaking' || phase === 'thinking') {
-      const loop = Animated.loop(
-        Animated.sequence([
-          Animated.parallel([
-            Animated.timing(orbScale, {
-              toValue: phase === 'speaking' ? 1.14 : 1.06,
-              duration: phase === 'speaking' ? 520 : 900,
-              easing: Easing.inOut(Easing.ease),
-              useNativeDriver: true,
-            }),
-            Animated.timing(ringOpacity, {
-              toValue: 0.72,
-              duration: phase === 'speaking' ? 520 : 900,
-              useNativeDriver: true,
-            }),
-          ]),
-          Animated.parallel([
-            Animated.timing(orbScale, {
-              toValue: 0.96,
-              duration: phase === 'speaking' ? 520 : 900,
-              easing: Easing.inOut(Easing.ease),
-              useNativeDriver: true,
-            }),
-            Animated.timing(ringOpacity, {
-              toValue: 0.25,
-              duration: phase === 'speaking' ? 520 : 900,
-              useNativeDriver: true,
-            }),
-          ]),
-        ]),
-      );
-      loop.start();
-      return () => loop.stop();
-    }
-    if (phase === 'listening') {
-      const db = typeof recorderState.metering === 'number' ? recorderState.metering : -50;
-      const norm = Math.max(0, Math.min(1, (db + 52) / 42));
-      Animated.timing(orbScale, {
-        toValue: 1 + norm * 0.22,
-        duration: 120,
-        useNativeDriver: true,
-      }).start();
-      ringOpacity.setValue(0.3 + norm * 0.55);
-      return;
-    }
-    Animated.timing(orbScale, { toValue: 1, duration: 220, useNativeDriver: true }).start();
-    ringOpacity.setValue(0.22);
-  }, [visible, phase, recorderState.metering, orbScale, ringOpacity]);
-
   const appendLog = useCallback((role: CallLogEntry['role'], text: string) => {
     const clean = text.trim();
     if (!clean) return;
@@ -263,43 +208,58 @@ export function VoiceCallModal({
       ...prev.slice(-14),
       { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role, text: clean },
     ]);
-    if (role === 'user' || role === 'assistant') {
-      callHistoryRef.current = [...callHistoryRef.current.slice(-8), { role, text: clean }];
-    }
   }, []);
 
   const speakShortText = useCallback(
-    async (text: string, seqGuard: number, skipRewrite = false): Promise<boolean> => {
-      if (!workspaceId || !mountedRef.current || turnSeqRef.current !== seqGuard) return false;
+    async (
+      text: string,
+      seqGuard: number,
+      opts?: { skipRewrite?: boolean; reportError?: boolean },
+    ): Promise<boolean> => {
+      if (!workspaceId || !mountedRef.current || !visibleRef.current || turnSeqRef.current !== seqGuard) {
+        return false;
+      }
       try {
         const tts = await synthesizeVoiceTts(workspaceId, {
           text,
           voice: voiceRef.current,
-          skipRewrite,
+          skipRewrite: opts?.skipRewrite === true,
         });
-        if (!mountedRef.current || turnSeqRef.current !== seqGuard) return false;
+        if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seqGuard) return false;
         setPhase('speaking');
-        setLiveStatus('小派正在说（点击下方可随时插话打断）');
-        await playBase64Audio(tts.audio_base64, tts.mime);
-        return mountedRef.current && turnSeqRef.current === seqGuard;
-      } catch {
+        setLiveStatus('小派正在播报（轻点下方可随时插话打断）');
+        await playBase64Audio(tts.audio_base64, tts.mime, { keepCallSession: true });
+        return mountedRef.current && visibleRef.current && turnSeqRef.current === seqGuard;
+      } catch (err) {
+        if (opts?.reportError && mountedRef.current && turnSeqRef.current === seqGuard) {
+          const msg = err instanceof Error ? err.message : '语音播报失败';
+          setLiveStatus(msg);
+          showToast(msg, 'error');
+        }
         return false;
       }
     },
-    [workspaceId],
+    [showToast, workspaceId],
   );
 
   const startListening = useCallback(async () => {
-    if (!visible || !mountedRef.current || mutedRef.current) return;
+    if (!visibleRef.current || !mountedRef.current || mutedRef.current) return;
     stopActiveAudioPlayback();
+    processingStopRef.current = false;
     try {
       const perm = await requestRecordingPermissionsAsync();
+      if (!mountedRef.current || !visibleRef.current) return;
       if (!perm.granted) {
-        setLiveStatus('请在系统设置中开启麦克风权限，或点底部键盘打字通话');
+        setPhase('idle');
+        setLiveStatus('请在系统设置中开启麦克风权限，或点底部「打字说」');
         return;
       }
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await prepareCallAudioSession();
+      if (recorder.isRecording) {
+        await recorder.stop().catch(() => {});
+      }
       await recorder.prepareToRecordAsync();
+      noiseFloorRef.current = -52;
       hasSpokenRef.current = false;
       silenceSinceRef.current = null;
       recordStartedAtRef.current = Date.now();
@@ -308,14 +268,37 @@ export function VoiceCallModal({
       setLiveStatus(
         pendingApprovalRef.current
           ? '请口头说「确认执行」或「取消」'
-          : '正在聆听… 说完停顿 1.5 秒自动发送',
+          : '正在聆听… 说完停顿片刻自动调用工具',
       );
       triggerLightHaptic();
-    } catch {
+    } catch (err) {
+      if (!mountedRef.current) return;
       setPhase('idle');
-      setLiveStatus('麦克风暂不可用，可点击底部「打字插一句」体验语音回复');
+      setLiveStatus(err instanceof Error ? err.message : '麦克风启动失败，可点底部「打字说」');
     }
-  }, [recorder, visible]);
+  }, [recorder]);
+
+  // Auto-arm microphone when opening Deep Tool Call
+  useEffect(() => {
+    if (!visible) return;
+    const seq = ++turnSeqRef.current;
+    void (async () => {
+      await Promise.resolve();
+      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
+      setMuted(false);
+      setLiveToolChip(null);
+      setPendingApproval(null);
+      await startListening();
+    })();
+
+    return () => {
+      turnSeqRef.current += 1;
+      stopActiveAudioPlayback();
+      if (recorder.isRecording) {
+        void recorder.stop().catch(() => {});
+      }
+    };
+  }, [visible, startListening, recorder]);
 
   const handleApprovalSpokenTurn = useCallback(
     async (transcript: string, seq: number) => {
@@ -335,23 +318,23 @@ export function VoiceCallModal({
           });
           const doneMsg = res.summary || '已经按你的确认完成发送。';
           appendLog('assistant', doneMsg);
-          await speakShortText(doneMsg, seq, true);
+          await speakShortText(doneMsg, seq, { skipRewrite: true, reportError: true });
           triggerSuccessHaptic();
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : '发送失败，请稍后重试。';
           appendLog('system', errMsg);
-          await speakShortText(errMsg, seq, true);
+          await speakShortText(errMsg, seq, { skipRewrite: true });
         }
       } else if (decision === 'reject') {
         setPendingApproval(null);
         const cancelMsg = '好的，已经取消发送，不会对外发出任何内容。';
         appendLog('assistant', cancelMsg);
-        await speakShortText(cancelMsg, seq, true);
+        await speakShortText(cancelMsg, seq, { skipRewrite: true, reportError: true });
       } else {
         const retryMsg = '为确保安全，我没有把刚才的话当作授权。请明确说“确认执行”或“取消”。';
         appendLog('assistant', retryMsg);
-        await speakShortText(retryMsg, seq, true);
-        if (mountedRef.current && turnSeqRef.current === seq) {
+        await speakShortText(retryMsg, seq, { skipRewrite: true, reportError: true });
+        if (mountedRef.current && visibleRef.current && turnSeqRef.current === seq) {
           setPhase('awaiting_approval');
           if (autoLoopRef.current && !mutedRef.current) {
             void startListening();
@@ -360,7 +343,7 @@ export function VoiceCallModal({
         return;
       }
 
-      if (mountedRef.current && turnSeqRef.current === seq) {
+      if (mountedRef.current && visibleRef.current && turnSeqRef.current === seq) {
         setPhase('idle');
         if (autoLoopRef.current && !mutedRef.current) {
           void startListening();
@@ -382,7 +365,7 @@ export function VoiceCallModal({
         content: spokenText,
         wslhSessionToken: wslhSessionToken || null,
       });
-      if (!mountedRef.current || turnSeqRef.current !== seq) return;
+      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
 
       const sid = sent.session.session_id;
       if (sid && sid !== activeSessionRef.current) {
@@ -391,27 +374,26 @@ export function VoiceCallModal({
       }
       const targetMsgId = sent.assistant_message.message_id;
       let lastNarratedTool = '';
+      let narratedOnce = false;
       let finalContent = '';
 
-      // Poll live assistant message for tool narration + completion
-      for (let attempt = 0; attempt < 90; attempt += 1) {
-        if (!mountedRef.current || turnSeqRef.current !== seq) return;
-        await new Promise((r) => setTimeout(r, 900));
-        if (!mountedRef.current || turnSeqRef.current !== seq) return;
+      for (let attempt = 0; attempt < 95; attempt += 1) {
+        if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
+        await new Promise((r) => setTimeout(r, 750));
+        if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
 
         const loaded = await fetchChatMessages(workspaceId, { sessionId: sid });
         const msg = loaded.messages.find((m) => m.message_id === targetMsgId);
         if (!msg) continue;
 
-        // OpenMausBot-style live tool narration so the teacher never hears dead silence
         if (msg.status === 'streaming' && msg.tool_name && msg.tool_name !== lastNarratedTool) {
           lastNarratedTool = msg.tool_name;
           const narration = narrateToolCall(msg.tool_name);
           setLiveToolChip(narration);
           setLiveStatus(narration);
-          // Speak short narration asynchronously only for first tool to avoid blocking completion
-          if (attempt <= 4) {
-            void speakShortText(narration, seq, true);
+          if (!narratedOnce) {
+            narratedOnce = true;
+            void speakShortText(narration, seq, { skipRewrite: true, reportError: false });
           }
         }
 
@@ -420,15 +402,18 @@ export function VoiceCallModal({
           break;
         }
         if (msg.status === 'error' || msg.status === 'cancelled') {
-          throw new Error(msg.error_message || '云端执行中断');
+          throw new Error(msg.error_message || '云端模型执行中断，请重试');
         }
       }
 
-      if (!mountedRef.current || turnSeqRef.current !== seq) return;
+      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
+      if (!finalContent) {
+        throw new Error('等待回复超时，请重试或切换到极速实时通话');
+      }
+
       onMessagesUpdated?.();
       setLiveToolChip(null);
 
-      // Check for connector / wslh confirmation proposals (OpenMausBot spoken approval!)
       const connectorActions = extractConnectorActionsFromMarkdown(finalContent).actions;
       const wslhActions = extractWslhActionsFromMarkdown(finalContent).actions;
       const spokenAnswer = rewriteMarkdownForSpeech(finalContent);
@@ -450,15 +435,15 @@ export function VoiceCallModal({
         toSpeak = `${spokenAnswer} 班务写入确认卡已经放在对话里，挂断后点一下即可写入万事留痕。`;
       }
 
-      await speakShortText(toSpeak, seq, true);
-      if (!mountedRef.current || turnSeqRef.current !== seq) return;
+      await speakShortText(toSpeak, seq, { skipRewrite: true, reportError: true });
+      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
 
       if (connectorActions.length > 0) {
         setPhase('awaiting_approval');
         setLiveStatus('等待口头确认：请说「确认执行」或「取消」');
       } else {
         setPhase('idle');
-        setLiveStatus('点击麦克风继续说');
+        setLiveStatus('点击麦克风或直接开口继续');
       }
 
       if (autoLoopRef.current && !mutedRef.current) {
@@ -476,78 +461,37 @@ export function VoiceCallModal({
     ],
   );
 
-  const runRealtimeDuplexTurn = useCallback(
-    async (opts: { audioBase64?: string; text?: string }, seq: number) => {
-      if (!workspaceId) return;
-      setPhase('thinking');
-      setLiveToolChip('Qwen 实时语音直连中');
-      setLiveStatus('正在实时对话响应…');
-
-      const res = await runVoiceRealtimeTurn(workspaceId, {
-        audioBase64: opts.audioBase64 || null,
-        text: opts.text || null,
-        voice: voiceRef.current,
-        sessionId: activeSessionRef.current,
-        history: callHistoryRef.current.slice(-6),
-      });
-      if (!mountedRef.current || turnSeqRef.current !== seq) return;
-      setLiveToolChip(null);
-
-      if (res.user_transcript && !opts.text) {
-        appendLog('user', res.user_transcript);
-      }
-      if (res.assistant_text) {
-        appendLog('assistant', res.assistant_text);
-      }
-      onMessagesUpdated?.();
-
-      if (res.audio_base64 && res.mime) {
-        setPhase('speaking');
-        setLiveStatus('小派正在回复（随时点击下方可插话打断）');
-        await playBase64Audio(res.audio_base64, res.mime);
-      }
-
-      if (!mountedRef.current || turnSeqRef.current !== seq) return;
-      setPhase('idle');
-      setLiveStatus('随时说话，继续对话');
-      if (autoLoopRef.current && !mutedRef.current) {
-        void startListening();
-      }
-    },
-    [appendLog, onMessagesUpdated, startListening, workspaceId],
-  );
-
   const stopRecordingAndProcess = useCallback(async () => {
-    if (!workspaceId || !recorderState.isRecording) return;
+    if (processingStopRef.current) return;
+    if (!workspaceId || (!recorder.isRecording && !recorderState.isRecording)) return;
+    processingStopRef.current = true;
     const seq = ++turnSeqRef.current;
+
     try {
       await recorder.stop();
       const uri = recorder.uri;
       if (!uri) {
+        processingStopRef.current = false;
         setPhase('idle');
         return;
       }
       setPhase('transcribing');
-      setLiveStatus(modeRef.current === 'realtime_duplex' ? '实时语音发送中…' : 'Qwen 语音识别中…');
+      setLiveStatus('正在识别语音…');
       const b64 = await readRecordingUriAsBase64(uri);
-      if (!mountedRef.current || turnSeqRef.current !== seq) return;
+      processingStopRef.current = false;
+      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
 
-      // In Realtime Duplex mode (when not awaiting a spoken tool approval), send raw WAV straight to Qwen Realtime!
-      if (modeRef.current === 'realtime_duplex' && !pendingApprovalRef.current) {
-        await runRealtimeDuplexTurn({ audioBase64: b64 }, seq);
-        return;
-      }
-
-      // Scheme 1 (Deep Tools Mode): transcribe via Qwen Fun-ASR -> route through full 39-tool EduPi brain!
       const asr = await transcribeVoiceAsr(workspaceId, b64);
-      if (!mountedRef.current || turnSeqRef.current !== seq) return;
+      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
       const transcript = (asr.transcript || '').trim();
       if (!transcript) {
         setPhase('idle');
-        setLiveStatus('没听清刚才的话，请再说一次');
+        setLiveStatus('没听清刚才的话，请贴近麦克风再说一次');
         if (autoLoopRef.current && !mutedRef.current) {
           setTimeout(() => {
-            if (mountedRef.current && phaseRef.current === 'idle') void startListening();
+            if (mountedRef.current && visibleRef.current && phaseRef.current === 'idle') {
+              void startListening();
+            }
           }, 500);
         }
         return;
@@ -560,9 +504,10 @@ export function VoiceCallModal({
         await runDeepToolsTurn(transcript, seq);
       }
     } catch (err) {
-      if (!mountedRef.current || turnSeqRef.current !== seq) return;
+      processingStopRef.current = false;
+      if (!mountedRef.current || !visibleRef.current || turnSeqRef.current !== seq) return;
       triggerErrorHaptic();
-      const msg = err instanceof Error ? err.message : '语音对话处理失败';
+      const msg = err instanceof Error ? err.message : '深度语音通话处理失败';
       setPhase('idle');
       setLiveToolChip(null);
       setLiveStatus(msg);
@@ -574,41 +519,41 @@ export function VoiceCallModal({
     recorder,
     recorderState.isRecording,
     runDeepToolsTurn,
-    runRealtimeDuplexTurn,
     showToast,
     startListening,
     workspaceId,
   ]);
 
-  // Automatic 1.6s silence endpointing while listening (OpenMausBot-style hands-free turn taking)
+  // Adaptive silence endpointing while listening
   useEffect(() => {
     if (!visible || phase !== 'listening' || !recorderState.isRecording) return;
     const db = typeof recorderState.metering === 'number' ? recorderState.metering : -60;
     const now = Date.now();
     const elapsed = now - recordStartedAtRef.current;
 
-    if (db > -34) {
+    if (!hasSpokenRef.current && elapsed < 700 && db < -30) {
+      noiseFloorRef.current = noiseFloorRef.current * 0.7 + db * 0.3;
+    }
+
+    if (isSpeechActiveDb(db, noiseFloorRef.current)) {
       hasSpokenRef.current = true;
       silenceSinceRef.current = null;
-    } else if (hasSpokenRef.current && elapsed > 1200) {
+    } else if (hasSpokenRef.current && elapsed > 900) {
       if (silenceSinceRef.current === null) {
         silenceSinceRef.current = now;
-      } else if (now - silenceSinceRef.current >= 1550) {
+      } else if (now - silenceSinceRef.current >= 1450) {
         silenceSinceRef.current = null;
         hasSpokenRef.current = false;
         void stopRecordingAndProcess();
       }
-    } else if (elapsed > 28_000) {
-      // Safety ceiling per utterance
+    } else if (elapsed > 26_000) {
       void stopRecordingAndProcess();
     }
   }, [visible, phase, recorderState.isRecording, recorderState.metering, stopRecordingAndProcess]);
 
-  // Interrupt / Barge-In handler (works immediately during AI speaking or thinking!)
   const handleCenterButtonPress = async () => {
     triggerLightHaptic();
-    if (phase === 'speaking' || phase === 'thinking') {
-      // Barge-in interrupt!
+    if (phase === 'speaking' || phase === 'thinking' || phase === 'transcribing') {
       turnSeqRef.current += 1;
       stopActiveAudioPlayback();
       setLiveToolChip(null);
@@ -616,7 +561,7 @@ export function VoiceCallModal({
       await startListening();
       return;
     }
-    if (phase === 'listening' && recorderState.isRecording) {
+    if (phase === 'listening' && (recorder.isRecording || recorderState.isRecording)) {
       await stopRecordingAndProcess();
       return;
     }
@@ -629,39 +574,60 @@ export function VoiceCallModal({
     if (!clean || !workspaceId) return;
     setTextDraft('');
     setTextFallbackOpen(false);
-    turnSeqRef.current += 1;
-    const seq = turnSeqRef.current;
+    const seq = ++turnSeqRef.current;
     stopActiveAudioPlayback();
-    if (recorderState.isRecording) {
+    if (recorder.isRecording || recorderState.isRecording) {
       await recorder.stop().catch(() => {});
     }
     appendLog('user', clean);
     try {
       if (pendingApprovalRef.current) {
         await handleApprovalSpokenTurn(clean, seq);
-      } else if (modeRef.current === 'realtime_duplex') {
-        await runRealtimeDuplexTurn({ text: clean }, seq);
       } else {
         await runDeepToolsTurn(clean, seq);
       }
     } catch (err) {
       triggerErrorHaptic();
       setPhase('idle');
-      showToast(err instanceof Error ? err.message : '通话请求失败', 'error');
+      const msg = err instanceof Error ? err.message : '深度通话请求失败';
+      setLiveStatus(msg);
+      showToast(msg, 'error');
     }
   };
 
   const handleHangUp = async () => {
     turnSeqRef.current += 1;
-    stopActiveAudioPlayback();
-    if (recorderState.isRecording) {
+    if (recorder.isRecording || recorderState.isRecording) {
       await recorder.stop().catch(() => {});
     }
+    await releaseCallAudioSession();
     setPhase('idle');
     setLiveToolChip(null);
     setPendingApproval(null);
     onClose();
   };
+
+  const handleSwitchRealtime = async () => {
+    turnSeqRef.current += 1;
+    stopActiveAudioPlayback();
+    if (recorder.isRecording || recorderState.isRecording) {
+      await recorder.stop().catch(() => {});
+    }
+    onClose();
+    setTimeout(() => {
+      onSwitchToRealtimeCall?.();
+    }, 180);
+  };
+
+  const botState: BotCallState = muted
+    ? 'sleeping'
+    : phase === 'listening'
+      ? 'listening'
+      : phase === 'thinking' || phase === 'transcribing'
+        ? 'thinking'
+        : phase === 'speaking'
+          ? 'speaking'
+          : 'waiting';
 
   const centerActionLabel =
     phase === 'speaking'
@@ -673,7 +639,7 @@ export function VoiceCallModal({
           : '开始说话';
 
   const centerIconName =
-    phase === 'speaking' || phase === 'thinking'
+    phase === 'speaking' || phase === 'thinking' || phase === 'transcribing'
       ? 'hand.raised.fill'
       : phase === 'listening'
         ? 'arrow.up.circle.fill'
@@ -699,14 +665,24 @@ export function VoiceCallModal({
         <View style={styles.topBar}>
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ color: colors.text, fontSize: typography.headline.fontSize, fontWeight: '700' }}>
-              与小派语音通话
+              深度工具通话
             </Text>
             <Text style={{ color: colors.textMuted, fontSize: typography.caption1.fontSize }}>
-              {mode === 'deep_tools'
-                ? '方案 1 · 调用全部 39 个教务/班务工具 + Qwen 语音'
-                : '全双工备选 · 阿里云 Qwen Realtime 实时对话'}
+              39 项教务/班务/连接器工具 · 口播进度 · 语音确认
             </Text>
           </View>
+          {onSwitchToRealtimeCall ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void handleSwitchRealtime()}
+              style={[
+                styles.switchPill,
+                { backgroundColor: colors.accentSoft, borderColor: colors.accent, borderRadius: radii.pill },
+              ]}>
+              <SymbolIcon name="waveform" size={12} color={colors.accent} />
+              <Text style={{ color: colors.accent, fontSize: 12, fontWeight: '600' }}>实时通话</Text>
+            </Pressable>
+          ) : null}
           <IconButton
             icon="xmark"
             accessibilityLabel="结束通话"
@@ -716,98 +692,49 @@ export function VoiceCallModal({
           />
         </View>
 
-        {/* Mode Switch + Voice Picker */}
-        <View style={{ gap: spacing.sm, paddingHorizontal: spacing.md }}>
-          <SegmentedControl<CallMode>
-            value={mode}
-            onChange={(v) => {
-              triggerSelectionHaptic();
-              setMode(v);
-              setLiveStatus(
-                v === 'deep_tools'
-                  ? '深度通话：可查学生档案、记班务、口播工具进度并语音确认'
-                  : '极速全双工：Qwen Realtime 实时对话，随时点按插话打断',
-              );
-            }}
-            options={[
-              { value: 'deep_tools', label: '深度通话 · 39工具' },
-              { value: 'realtime_duplex', label: '极速全双工 · Qwen' },
-            ]}
-          />
-
-          <View style={styles.voiceRow}>
-            {VOICE_OPTIONS.map((v) => {
-              const active = voice === v.id;
-              return (
-                <Pressable
-                  key={v.id}
-                  onPress={() => {
-                    triggerSelectionHaptic();
-                    setVoice(v.id);
-                  }}
-                  style={[
-                    styles.voiceChip,
-                    {
-                      backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
-                      borderColor: active ? colors.accent : colors.separator,
-                      borderRadius: radii.pill,
-                    },
-                  ]}>
-                  <Text
-                    style={{
-                      color: active ? colors.accent : colors.textMuted,
-                      fontSize: typography.caption1.fontSize,
-                      fontWeight: active ? '700' : '500',
-                    }}>
-                    {v.label} · {v.desc}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+        {/* Compact Voice Picker */}
+        <View style={styles.voiceRowWrap}>
+          {VOICE_OPTIONS.map((v) => {
+            const active = voice === v.id;
+            return (
+              <Pressable
+                key={v.id}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setVoice(v.id);
+                }}
+                style={[
+                  styles.voiceChip,
+                  {
+                    backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor: active ? colors.accent : colors.separator,
+                    borderRadius: radii.pill,
+                  },
+                ]}>
+                <Text
+                  style={{
+                    color: active ? colors.accent : colors.textMuted,
+                    fontSize: typography.caption1.fontSize,
+                    fontWeight: active ? '700' : '500',
+                  }}>
+                  {v.label} · {v.desc}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
 
-        {/* Center Voice Orb & Live Tool Narration */}
+        {/* Compact Living Bot Indicator & Live Tool Narration */}
         <View style={styles.orbSection}>
-          <View style={styles.orbWrapper}>
-            <Animated.View
-              style={[
-                styles.orbHalo,
-                {
-                  backgroundColor: colors.accent,
-                  opacity: ringOpacity,
-                  transform: [{ scale: orbScale }],
-                },
-              ]}
-            />
-            <Animated.View
-              style={[
-                styles.orbCore,
-                {
-                  backgroundColor: phase === 'listening' ? colors.accent : colors.surface,
-                  borderColor: colors.accent,
-                  transform: [{ scale: orbScale }],
-                },
-              ]}>
-              <SymbolIcon
-                name={
-                  phase === 'speaking'
-                    ? 'waveform'
-                    : phase === 'thinking'
-                      ? 'sparkles'
-                      : phase === 'listening'
-                        ? 'mic.fill'
-                        : 'phone.fill'
-                }
-                size={38}
-                color={phase === 'listening' ? '#FFFFFF' : colors.accent}
-              />
-            </Animated.View>
-          </View>
+          <BotAvatarCanvas
+            callState={botState}
+            appearance={{ shape: 'droid', shading: 'fabric', headphones: true }}
+            micLevel={phase === 'listening' ? normalizeMicLevelDb(recorderState.metering) : 0}
+            size={116}
+            onPress={() => void handleCenterButtonPress()}
+          />
 
-          {liveToolChip ? (
-            <Pill label={liveToolChip} tone="accent" />
-          ) : null}
+          {liveToolChip ? <Pill label={liveToolChip} tone="accent" /> : null}
 
           <Text
             style={{
@@ -840,13 +767,13 @@ export function VoiceCallModal({
           ) : null}
         </View>
 
-        {/* Live Transcript Feed */}
+        {/* Tool-Grounded Live Transcript Log */}
         <ScrollView
           style={[styles.feed, { borderColor: colors.separator, backgroundColor: colors.surface }]}
           contentContainerStyle={{ padding: spacing.md, gap: 10 }}>
           {callLog.length === 0 ? (
             <Text style={{ color: colors.textDim, fontSize: typography.footnote.fontSize, textAlign: 'center' }}>
-              通话字幕会实时显示在这里，挂断后自动沉淀进当前对话记录。
+              适合边走边查学生档案、记考勤/积分、调起工具与口头确认；记录会自动同步进当前对话。
             </Text>
           ) : (
             callLog.map((entry) => (
@@ -855,12 +782,7 @@ export function VoiceCallModal({
                 style={{
                   alignSelf: entry.role === 'user' ? 'flex-end' : 'flex-start',
                   maxWidth: '88%',
-                  backgroundColor:
-                    entry.role === 'user'
-                      ? colors.accent
-                      : entry.role === 'system'
-                        ? colors.surfaceSoft
-                        : colors.surfaceSoft,
+                  backgroundColor: entry.role === 'user' ? colors.accent : colors.surfaceSoft,
                   borderRadius: radii.md,
                   paddingHorizontal: 12,
                   paddingVertical: 8,
@@ -878,13 +800,12 @@ export function VoiceCallModal({
           )}
         </ScrollView>
 
-        {/* Optional Quick Text Input inside Call (for silent environments / Simulator) */}
         {textFallbackOpen ? (
           <View style={[styles.textBar, { borderColor: colors.separator, backgroundColor: colors.surface }]}>
             <TextInput
               value={textDraft}
               onChangeText={setTextDraft}
-              placeholder="静音环境或演示时，直接打一句听小派语音回复…"
+              placeholder="安静环境时直接打字触发工具并听语音播报…"
               placeholderTextColor={colors.textDim}
               returnKeyType="send"
               onSubmitEditing={() => void handleSendTextInCall()}
@@ -892,7 +813,7 @@ export function VoiceCallModal({
             />
             <IconButton
               icon="arrow.up"
-              accessibilityLabel="发送语音消息"
+              accessibilityLabel="发送"
               variant="accent"
               size={32}
               disabled={!textDraft.trim()}
@@ -901,14 +822,14 @@ export function VoiceCallModal({
           </View>
         ) : null}
 
-        {/* Bottom Call Deck */}
+        {/* Bottom Deck */}
         <View style={styles.deck}>
           <Pressable
             onPress={() => {
               triggerSelectionHaptic();
               const next = !autoLoop;
               setAutoLoop(next);
-              showToast(next ? '已开启自动连麦（回复完自动继续听）' : '已切为手动点按说话', 'info');
+              showToast(next ? '已开启自动连麦' : '已切为手动点按说话', 'info');
             }}
             style={[
               styles.deckSideBtn,
@@ -936,7 +857,7 @@ export function VoiceCallModal({
                 borderRadius: radii.pill,
               },
             ]}>
-            <SymbolIcon name={centerIconName} size={24} color="#FFFFFF" />
+            <SymbolIcon name={centerIconName} size={22} color="#FFFFFF" />
             <Text style={{ color: '#FFFFFF', fontSize: typography.footnote.fontSize, fontWeight: '700' }}>
               {centerActionLabel}
             </Text>
@@ -976,10 +897,12 @@ export function VoiceCallModal({
               triggerSelectionHaptic();
               const nextMuted = !muted;
               setMuted(nextMuted);
-              if (nextMuted && recorderState.isRecording) {
-                void recorder.stop();
+              if (nextMuted && (recorder.isRecording || recorderState.isRecording)) {
+                void recorder.stop().catch(() => {});
                 setPhase('idle');
                 setLiveStatus('已静音');
+              } else if (!nextMuted) {
+                void startListening();
               }
             }}
             style={[styles.pillAction, { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill }]}>
@@ -1010,17 +933,26 @@ export function VoiceCallModal({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    gap: 14,
+    gap: 12,
   },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 18,
-    gap: 12,
+    gap: 10,
   },
-  voiceRow: {
+  switchPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  voiceRowWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    paddingHorizontal: 18,
     gap: 6,
   },
   voiceChip: {
@@ -1031,28 +963,8 @@ const styles = StyleSheet.create({
   orbSection: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
-    gap: 12,
-  },
-  orbWrapper: {
-    width: 132,
-    height: 132,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  orbHalo: {
-    position: 'absolute',
-    width: 126,
-    height: 126,
-    borderRadius: 63,
-  },
-  orbCore: {
-    width: 92,
-    height: 92,
-    borderRadius: 46,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
+    paddingVertical: 4,
+    gap: 10,
   },
   approvalCard: {
     marginHorizontal: 18,
@@ -1087,14 +999,14 @@ const styles = StyleSheet.create({
   },
   deckSideBtn: {
     width: 68,
-    height: 54,
+    height: 52,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 3,
   },
   deckMainBtn: {
     flex: 1,
-    height: 54,
+    height: 52,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

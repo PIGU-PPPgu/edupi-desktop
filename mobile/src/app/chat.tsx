@@ -3,7 +3,6 @@ import {
   AudioQuality,
   IOSOutputFormat,
   requestRecordingPermissionsAsync,
-  setAudioModeAsync,
   useAudioRecorder,
   useAudioRecorderState,
   type RecordingOptions,
@@ -56,13 +55,19 @@ import {
   extractConnectorActionsFromMarkdown,
 } from '@/components/ConnectorActionCard';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
+import { RealtimeCallModal } from '@/components/RealtimeCallModal';
 import { VoiceCallModal } from '@/components/VoiceCallModal';
 import {
   extractWslhActionsFromMarkdown,
   WslhActionBatchGroup,
 } from '@/components/WslhActionConfirmCard';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
-import { playBase64Audio, readRecordingUriAsBase64, stopActiveAudioPlayback } from '@/utils/audioPlayback';
+import {
+  playBase64Audio,
+  prepareCallAudioSession,
+  readRecordingUriAsBase64,
+  stopActiveAudioPlayback,
+} from '@/utils/audioPlayback';
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
@@ -223,6 +228,7 @@ export default function ChatModalScreen() {
     taskId?: string;
     taskTitle?: string;
     prompt?: string;
+    call?: string;
   }>();
 
   const linkedTaskId =
@@ -259,7 +265,9 @@ export default function ChatModalScreen() {
   const [harnessOpen, setHarnessOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
-  const [voiceCallOpen, setVoiceCallOpen] = useState(false);
+  const [callMode, setCallMode] = useState<'closed' | 'realtime' | 'deep'>(() =>
+    params.call === 'realtime' ? 'realtime' : params.call === 'deep' ? 'deep' : 'closed',
+  );
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
@@ -343,7 +351,7 @@ export default function ChatModalScreen() {
       triggerLightHaptic();
       try {
         const res = await synthesizeVoiceTts(workspaceId, { text: content });
-        await playBase64Audio(res.audio_base64, res.mime);
+        await playBase64Audio(res.audio_base64, res.mime, { keepCallSession: false });
       } catch (err) {
         triggerErrorHaptic();
         showToast(err instanceof Error ? err.message : '语音朗读失败', 'error');
@@ -955,7 +963,7 @@ export default function ChatModalScreen() {
   const handleToggleComposerVoice = async () => {
     if (voiceProcessing) return;
     try {
-      if (voiceRecorderState.isRecording) {
+      if (voiceRecorder.isRecording || voiceRecorderState.isRecording) {
         await voiceRecorder.stop();
         const uri = voiceRecorder.uri;
         if (!uri) return;
@@ -1032,7 +1040,7 @@ export default function ChatModalScreen() {
         showToast('请在系统设置中允许 EduPi 使用麦克风', 'warning');
         return;
       }
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await prepareCallAudioSession();
       await voiceRecorder.prepareToRecordAsync();
       voiceRecorder.record();
       triggerLightHaptic();
@@ -1105,13 +1113,13 @@ export default function ChatModalScreen() {
           ) : null}
           <IconButton
             icon="phone.fill"
-            accessibilityLabel="与小派语音通话"
+            accessibilityLabel="与小派实时通话"
             variant="accent"
             size={30}
             onPress={() => {
               triggerLightHaptic();
               stopActiveAudioPlayback();
-              setVoiceCallOpen(true);
+              setCallMode('realtime');
             }}
           />
           <IconButton
@@ -2060,8 +2068,23 @@ export default function ChatModalScreen() {
 
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
+      <RealtimeCallModal
+        visible={callMode === 'realtime'}
+        workspaceId={workspaceId}
+        sessionId={activeSessionId}
+        onMessagesUpdated={() => {
+          if (workspaceId && activeSessionId) {
+            void fetchChatMessages(workspaceId, { sessionId: activeSessionId }).then((loaded) => {
+              setMessages((prev) => mergeMonotonicMessages(prev, loaded.messages));
+            });
+          }
+          void refreshSessions();
+        }}
+        onSwitchToDeepCall={() => setCallMode('deep')}
+        onClose={() => setCallMode('closed')}
+      />
       <VoiceCallModal
-        visible={voiceCallOpen}
+        visible={callMode === 'deep'}
         workspaceId={workspaceId}
         sessionId={activeSessionId}
         wslhSessionToken={wslh.getSessionToken()}
@@ -2077,7 +2100,8 @@ export default function ChatModalScreen() {
           }
           void refreshSessions();
         }}
-        onClose={() => setVoiceCallOpen(false)}
+        onSwitchToRealtimeCall={() => setCallMode('realtime')}
+        onClose={() => setCallMode('closed')}
       />
     </View>
   );
