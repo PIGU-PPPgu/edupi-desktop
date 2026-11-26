@@ -1,4 +1,4 @@
-// EduPi Cloud Agent Harness: Built-in Skills, 19 EduPi Workspace & China Connector Tools (incl. L4 Subconscious), 20 Wslh Homeroom Tools, and Remote MCP Bridge
+// EduPi Cloud Agent Harness: Built-in Skills (9), 25 EduPi Workspace, Document/Multimodal Studio & China Connector Tools, 20 Wslh Homeroom Tools, and Remote MCP Bridge
 import {
   classifyDeliverableLeadTime,
   diffMergeCalendarEvents,
@@ -16,6 +16,54 @@ import { buildWslhOpenAiTools, executeWslhHarnessTool, WSLH_TOOL_CATALOG } from 
 
 export { WSLH_TOOL_CATALOG };
 
+const DEFAULT_DOC_STUDIO_URL = "http://172.18.0.1:18766";
+
+async function callDocStudio(
+  endpointPath: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 55_000,
+): Promise<Record<string, unknown>> {
+  const baseUrl = (Deno.env.get("EDUPI_DOC_STUDIO_URL")?.trim() || DEFAULT_DOC_STUDIO_URL).replace(/\/+$/u, "");
+  const svcKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+  if (!svcKey) {
+    return { ok: false, error: "云端文档工坊鉴权密钥未配置" };
+  }
+  try {
+    const resp = await fetch(`${baseUrl}${endpointPath}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-EduPi-Service-Key": svcKey,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await resp.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = { ok: false, error: text.slice(0, 240) };
+    }
+    if (!resp.ok || parsed.ok === false) {
+      return {
+        ok: false,
+        error: String(parsed.error || `文档生成服务返回 HTTP ${resp.status}`),
+      };
+    }
+    return {
+      ...parsed,
+      instruction:
+        "文件已生成并上传至云端材料库！你必须在回复正文原样保留下面 markdown_card 中的 ```edupi-file ... ``` 代码块（不可删改），手机端会自动渲染可预览、下载和一键发微信的文件/图片卡片。",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? `文档工坊连接失败：${err.message}` : "文档工坊连接失败",
+    };
+  }
+}
+
 export interface BuiltinSkillSeed {
   skill_id: string;
   name: string;
@@ -32,7 +80,7 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
 1. 先检查当前工作区的周课表、教学记忆与相关班级学情，明确本节核心概念与常见易错点。
 2. 输出结构包含：教学目标（1-3 条）、40 分钟时间轴（导入 5m / 新授 18m / 变式演练 10m / 总结检测 7m）、板书提纲、3-5 道分层随堂小测（基础 + 变式 + 拓展）。
 3. 每道题必须逐步演算并二次核对最终答案与步骤，严禁给出错误推导。
-4. 若教师明确要求生成教案/讲义/小测，调用 \`edupi_preparation_artifact\` 的 \`create_or_revise\` 将完整 Markdown 保存为正式教学产物，方便在任务和桌面端直接打开。`,
+4. 若教师要求可打印/可转发文件，直接调用 \`edupi_generate_word\` 或 \`edupi_generate_pdf_latex\` 生成真实文件；同时可调用 \`edupi_preparation_artifact\` 留存可编辑 Markdown。`,
   },
   {
     skill_id: "builtin-student-diagnosis",
@@ -62,10 +110,65 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
 2. 针对经常互相讲话或易分心组合，提出建设性座位/分组调整建议；针对互补型学生提出学习互助搭档建议。
 3. 教师确认新观察时，用 \`edupi_student_records(action="record")\` 记录具体时间、参与人与客观行为。`,
   },
+  {
+    skill_id: "builtin-word-exam-design",
+    name: "Word 教案/试卷/正式通知排版",
+    description: "使用 edupi_generate_word 生成 A4 规范排版的真实 .docx 文件，支持标题栏、分值标注、表格、独立分页参考答案与解析。",
+    content: `# Word (.docx) 专业文档制作规范
+1. 当老师要求「做成 Word / 导出 docx / 出卷子 / 写正式教案文档 / 发家长通知文档」时，务必调用 \`edupi_generate_word\` 生成真实 .docx 文件。
+2. 试卷/随堂测务必设置 \`include_exam_header: true\`（自动加入班级/姓名/学号/得分栏），题干标清分值，并把完整核对过的答案与解析放入 \`answer_key\` 字段（自动另起一页）。
+3. 教案类善用 \`sections\` 与 Markdown 表格组织「教学环节 | 时间 | 教师活动 | 学生活动」。
+4. 工具返回后，务必在回复中原样保留 \`edupi-file\` 卡片代码块。`,
+  },
+  {
+    skill_id: "builtin-ppt-courseware",
+    name: "PPT 教学课件视觉设计",
+    description: "使用 edupi_generate_ppt 生成 16:9 宽屏高审美 .pptx 教学课件，含封面、章节过渡页、双栏对比、表格、课堂互动题与演讲者讲稿。",
+    content: `# PPT (.pptx) 教学课件制作规范
+1. 当老师要求做 PPT、课件、家长会演示文稿或公开课幻灯片时，直接调用 \`edupi_generate_ppt\` 生成真实 16:9 \`.pptx\` 文件。
+2. 严格遵守课堂视觉克制：每页正文控制在 3-5 条精炼要点（每条 ≤28 字），善用 \`section\` 章节页、\`two_column\` 对比页、\`table\` 总结页和 \`quiz\` 随堂练，把详细口述讲解写入 \`notes\` 讲稿备注。
+3. 风格选择：人文/班会/日常备课优先 \`warm_editorial\`，理科学术/家长会汇报用 \`academy_navy\`，自然/生物/阅读用 \`forest_chalk\`。
+4. 工具返回后，务必在回复中原样保留 \`edupi-file\` 卡片代码块。`,
+  },
+  {
+    skill_id: "builtin-excel-analytics",
+    name: "Excel 成绩/考勤/班务公式表",
+    description: "使用 edupi_generate_excel 生成多工作表、冻结表头且带真实 Excel 公式（SUM/AVERAGE/RANK/COUNTIF）的 .xlsx 文件。",
+    content: `# Excel (.xlsx) 数据表与公式制作规范
+1. 当老师要求制作成绩统计表、考勤汇总、值日轮班表、班费台账或学生分层名单表格时，调用 \`edupi_generate_excel\` 生成真实 \`.xlsx\`。
+2. 严禁把可计算的总分、平均分、排名写死为纯文本——直接写入真实 Excel 公式（如 \`=SUM(B3:D3)\`、\`=AVERAGE(B3:D3)\`、\`=RANK(E3,$E$3:$E$12)\`），行号从第 3 行开始（第 1 行为标题，第 2 行为表头）。
+3. 对数值型统计表开启 \`include_summary_row: true\` 自动追加均值汇总行。
+4. 工具返回后，务必原样保留 \`edupi-file\` 卡片代码块。`,
+  },
+  {
+    skill_id: "builtin-latex-pdf-typesetting",
+    name: "LaTeX 数学公式与 A4 专业 PDF 排版",
+    description: "使用 edupi_generate_pdf_latex 生成含中文高清排版与 300-DPI LaTeX 数学/物理公式渲染的 A4 印刷级 .pdf 文件。",
+    content: `# LaTeX 公式与 A4 PDF 专业排版规范
+1. 当老师需要数理化试卷、公式推导讲义、可直接打印的 A4 PDF 或明确提到「LaTeX / PDF 排版」时，调用 \`edupi_generate_pdf_latex\`。
+2. 复杂分式、根号、方程组、微积分等公式使用独立块级 \`$$ ... $$\`（例如 \`$$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$\`），行内变量使用 \`$x^2 + 2x - 3 = 0$\`。
+3. 严禁出现未经核对的数学推导或算术错误；解答与解析放入 \`answer_key\` 自动分页。
+4. 工具返回后，务必原样保留 \`edupi-file\` 卡片代码块。`,
+  },
+  {
+    skill_id: "builtin-visual-illustration",
+    name: "教学配图、班级海报与函数图表可视化",
+    description: "使用 edupi_generate_image 生成 AI 教学插画/海报（mode='ai'）或精确数学函数图像/学情柱状折线饼图（mode='chart'）。",
+    content: `# 视觉配图与教学图表制作规范
+1. **精确数据与数学函数**（如二次函数图像 $y=x^2-2x-3$、成绩对比柱状图、进步折线图、时间占比饼图）：必须使用 \`edupi_generate_image(mode="chart")\`，保证坐标、数值、标注 100% 精确！
+2. **教学插画/概念图/故事板/班级活动海报**：使用 \`edupi_generate_image(mode="ai")\`，编写清晰、构图干净、适合中小学课堂的详细绘图提示词（中英文皆可，尽量避免在 AI 图里塞大段密集小字）。
+3. 工具返回后，务必原样保留 \`edupi-file\` 卡片代码块，让老师在对话框中直接预览大图并一键保存/发微信。`,
+  },
 ];
 
 export const CLOUD_TOOL_CATALOG = [
   { name: "read_skill", label: "加载教学技能 (Skill)", scope: "cloud" },
+  { name: "edupi_generate_word", label: "生成 Word 文档 (.docx)", scope: "cloud" },
+  { name: "edupi_generate_ppt", label: "制作 PPT 课件 (.pptx)", scope: "cloud" },
+  { name: "edupi_generate_excel", label: "制作 Excel 公式表 (.xlsx)", scope: "cloud" },
+  { name: "edupi_generate_pdf_latex", label: "LaTeX 公式与 PDF 排版 (.pdf)", scope: "cloud" },
+  { name: "edupi_generate_image", label: "AI 绘图与数学/数据图表 (.png)", scope: "cloud" },
+  { name: "edupi_web_search", label: "联网检索教研与实时资料", scope: "cloud" },
   { name: "lookup_student", label: "查询学生完整档案", scope: "cloud" },
   { name: "edupi_student_records", label: "读写学生学习与互动记录", scope: "cloud" },
   { name: "edupi_update_student_profile", label: "新建/修订学生档案与家校备注", scope: "cloud" },
@@ -89,8 +192,6 @@ export const CLOUD_TOOL_CATALOG = [
 export const DESKTOP_ONLY_TOOLS = [
   { name: "bash", label: "本机终端命令", reason: "需访问电脑本地文件系统" },
   { name: "edupi_computer_use", label: "桌面操作自动化", reason: "需控制电脑屏幕" },
-  { name: "edupi_make_ppt", label: "本地 PPTX 生成", reason: "依赖桌面端本地渲染管线" },
-  { name: "edupi_make_document", label: "本地 DOCX/PDF 导出", reason: "依赖桌面端本地文档工具" },
   { name: "stdio_mcp", label: "本地 Stdio MCP (Playwright等)", reason: "依赖本机进程，桌面端在线时自动接管" },
 ] as const;
 
@@ -526,11 +627,172 @@ export function buildCloudToolsForTurn(params: {
             content: { type: "string", description: "发送正文或 Markdown 内容" },
             repo: { type: "string", description: "仅语雀可选，指定知识库 namespace" },
           },
-          required: ["connector_id", "content"],
+            required: ["connector_id", "content"],
+          },
         },
       },
-    },
-  ];
+      {
+        type: "function",
+        function: {
+          name: "edupi_generate_word",
+          description: "在云端直接生成精排 A4 Word (.docx) 文件（教案、试卷、练习单、家长通知书等）并上传材料库，返回可下载与一键发微信的 edupi-file 卡片。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "文档主标题" },
+              subtitle: { type: "string", description: "可选副标题（如年级/学科/课时）" },
+              meta_line: { type: "string", description: "可选元信息栏" },
+              include_exam_header: { type: "boolean", description: "试卷/随堂测设为 true，自动加入班级姓名得分栏" },
+              content_markdown: { type: "string", description: "完整 Markdown 正文（支持标题、列表、表格、加粗）" },
+              answer_key: { type: "string", description: "可选参考答案与解析（自动另起一页排版）" },
+              subject: { type: "string", description: "可选学科" },
+              class_name: { type: "string", description: "可选班级" },
+            },
+            required: ["title", "content_markdown"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_generate_ppt",
+          description: "在云端直接生成 16:9 宽屏高审美 PowerPoint (.pptx) 教学课件（含封面、章节页、要点/双栏/表格/课堂测页与演讲者备注），上传材料库并返回 edupi-file 卡片。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "课件主标题" },
+              subtitle: { type: "string", description: "副标题（年级/单元/课时）" },
+              author: { type: "string", description: "可选授课教师或日期栏" },
+              theme: { type: "string", enum: ["warm_editorial", "academy_navy", "forest_chalk"], description: "视觉配色主题" },
+              slides: {
+                type: "array",
+                description: "幻灯片页面数组（除封面外建议 5-12 页）",
+                items: {
+                  type: "object",
+                  properties: {
+                    layout: { type: "string", enum: ["bullets", "section", "two_column", "table", "quiz"] },
+                    title: { type: "string" },
+                    subtitle: { type: "string" },
+                    bullets: { type: "array", items: { type: "string" } },
+                    callout: { type: "string" },
+                    left_title: { type: "string" },
+                    left_items: { type: "array", items: { type: "string" } },
+                    right_title: { type: "string" },
+                    right_items: { type: "array", items: { type: "string" } },
+                    table: {
+                      type: "object",
+                      properties: {
+                        headers: { type: "array", items: { type: "string" } },
+                        rows: { type: "array", items: { type: "array", items: { type: "string" } } },
+                      },
+                    },
+                    notes: { type: "string", description: "教师演讲者备注/课堂口述脚本" },
+                  },
+                  required: ["title"],
+                },
+              },
+              subject: { type: "string" },
+              class_name: { type: "string" },
+            },
+            required: ["title", "slides"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_generate_excel",
+          description: "在云端直接生成多工作表 Excel (.xlsx) 文件（成绩分析表、考勤统计、值日轮班、班务台账），支持真实 Excel 公式（如 =SUM(B3:D3)、=AVERAGE(B3:B20)、=RANK(...)）与自动汇总行。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "工作簿主标题" },
+              sheets: {
+                type: "array",
+                description: "工作表数组（至少 1 个）",
+                items: {
+                  type: "object",
+                  properties: {
+                    name: { type: "string", description: "工作表标签名" },
+                    title: { type: "string", description: "表首主标题" },
+                    headers: { type: "array", items: { type: "string" } },
+                    rows: {
+                      type: "array",
+                      items: { type: "array", items: { type: "string" } },
+                      description: "二维数组，数值写数字字符串，公式以 = 开头（数据从第3行起）",
+                    },
+                    include_summary_row: { type: "boolean", description: "是否在底部自动追加均值公式汇总行" },
+                  },
+                  required: ["name", "headers", "rows"],
+                },
+              },
+              subject: { type: "string" },
+              class_name: { type: "string" },
+            },
+            required: ["title", "sheets"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_generate_pdf_latex",
+          description: "在云端生成高清中文 A4 PDF (.pdf) 文件，原生支持 300-DPI LaTeX 数学/物理公式排版（$$...$$ 与 $...$）、表格、试卷页眉与分页参考答案。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "PDF 主标题" },
+              subtitle: { type: "string", description: "可选副标题" },
+              meta_line: { type: "string", description: "可选时间/满分/命题说明" },
+              include_exam_header: { type: "boolean", description: "试卷设为 true 加入班级姓名得分栏" },
+              content_markdown: { type: "string", description: "含 LaTeX 公式（$$...$$ / $...$）的完整 Markdown 正文" },
+              answer_key: { type: "string", description: "可选参考答案与详细推导（自动另起一页）" },
+              subject: { type: "string" },
+              class_name: { type: "string" },
+            },
+            required: ["title", "content_markdown"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_generate_image",
+          description: "在云端生成高清图片 (.png)：mode='chart' 绘制精确数学函数图像（如二次函数/三角函数）或学情柱状/折线/饼图；mode='ai' 使用多模态 AI 生成教学插画、概念示意图或班级活动海报。",
+          parameters: {
+            type: "object",
+            properties: {
+              mode: { type: "string", enum: ["chart", "ai"], description: "chart=精确数学/数据图表（快且零误差）；ai=AI 创意教学配图/海报" },
+              title: { type: "string", description: "图片或图表标题" },
+              prompt: { type: "string", description: "mode='ai' 时的详细绘图提示词" },
+              size: { type: "string", enum: ["1024x1024", "1536x1024", "1024x1536"], description: "mode='ai' 时的画幅尺寸" },
+              chart_type: { type: "string", enum: ["bar", "line", "pie", "math_function"], description: "mode='chart' 时的图表类型" },
+              chart_spec: {
+                type: "object",
+                description: "mode='chart' 的数据规格：bar/pie 用 labels+values；line 用 labels+series:[{name,values}]；math_function 用 expressions:['x**2-2*x-3'], x_range:[-5,5], y_range:[-6,10], points:[{x,y,label}]",
+              },
+              subject: { type: "string" },
+              class_name: { type: "string" },
+            },
+            required: ["mode", "title"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_web_search",
+          description: "联网检索最新课标政策、学科教学案例、中高考真题背景或实时百科参考信息，避免凭记忆编造过时资料。",
+          parameters: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "清晰的中文或英文搜索词" },
+            },
+            required: ["query"],
+          },
+        },
+      },
+    ];
 
   // Mount 12 万事留痕 (Headteacher-helper) homeroom tools whenever an ephemeral session token is supplied
   if (params.hasWslhToken) {
@@ -1439,6 +1701,85 @@ export async function executeHarnessTool(params: {
         "严禁声称已自动发送！请在回复中保留以下确认卡片代码块，让老师审核正文并点击确认发送。",
       markdown_card: fence,
     });
+  }
+
+  // 17. Cloud Document & Multimodal Studio (Word / PPT / Excel / LaTeX PDF / Image & Charts)
+  if (
+    name === "edupi_generate_word" ||
+    name === "edupi_generate_ppt" ||
+    name === "edupi_generate_excel" ||
+    name === "edupi_generate_pdf_latex" ||
+    name === "edupi_generate_image"
+  ) {
+    const endpointMap: Record<string, string> = {
+      edupi_generate_word: "/generate/docx",
+      edupi_generate_ppt: "/generate/pptx",
+      edupi_generate_excel: "/generate/xlsx",
+      edupi_generate_pdf_latex: "/generate/pdf",
+      edupi_generate_image: "/generate/image",
+    };
+    const res = await callDocStudio(
+      endpointMap[name],
+      {
+        ...args,
+        workspace_id: workspaceId,
+        session_id: sessionId,
+        task_id: linkedTaskId,
+      },
+      name === "edupi_generate_image" && args.mode === "ai" ? 70_000 : 45_000,
+    );
+    return JSON.stringify(res);
+  }
+
+  // 18. Real-Time Web Search (OpenAI Responses API web_search_preview)
+  if (name === "edupi_web_search") {
+    const query = String(args.query || "").trim().slice(0, 300);
+    if (!query) return JSON.stringify({ ok: false, error: "缺少搜索关键词" });
+    const openaiKey = Deno.env.get("OPENAI_REALTIME_API_KEY")?.trim() || "";
+    if (!openaiKey) {
+      return JSON.stringify({ ok: false, error: "云端尚未配置联网检索密钥" });
+    }
+    try {
+      const resp = await fetch("https://api.openai.com/v1/responses", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openaiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "gpt-4.1-mini",
+          tools: [{ type: "web_search_preview", search_context_size: "medium" }],
+          input: `请用中文简洁汇总以下检索主题的权威要点并附上来源链接：${query}`,
+        }),
+        signal: AbortSignal.timeout(25_000),
+      });
+      const rawText = await resp.text();
+      if (!resp.ok) {
+        return JSON.stringify({ ok: false, error: `联网检索失败 (HTTP ${resp.status}): ${rawText.slice(0, 180)}` });
+      }
+      const parsed = JSON.parse(rawText) as {
+        output_text?: string;
+        output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+      };
+      let summary = (parsed.output_text || "").trim();
+      if (!summary && Array.isArray(parsed.output)) {
+        const chunks: string[] = [];
+        for (const item of parsed.output) {
+          if (Array.isArray(item.content)) {
+            for (const c of item.content) {
+              if (typeof c.text === "string" && c.text.trim()) chunks.push(c.text.trim());
+            }
+          }
+        }
+        summary = chunks.join("\n\n");
+      }
+      return JSON.stringify({ ok: true, query, summary: summary.slice(0, 3200) || "未检索到直接结果" });
+    } catch (err) {
+      return JSON.stringify({
+        ok: false,
+        error: err instanceof Error ? err.message : "联网检索超时",
+      });
+    }
   }
 
   return JSON.stringify({ ok: false, error: `未知工具: ${name}` });

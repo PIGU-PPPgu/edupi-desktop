@@ -72,7 +72,7 @@ await test("1. Native iOS AppIntents / Siri Shortcuts Swift source & Xcode confi
   const pluginSrc = fs.readFileSync(path.join(MOBILE, "plugins/withEduPiExtensions.js"), "utf8");
   const appJson = JSON.parse(fs.readFileSync(path.join(MOBILE, "app.json"), "utf8"));
 
-  assert.equal(appJson.expo.ios.buildNumber, "23");
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 23, `Expected buildNumber >= 23, got ${appJson.expo.ios.buildNumber}`);
   assert.match(intentSwift, /import AppIntents/);
   assert.match(intentSwift, /struct StartEduPiVoiceCallIntent: AppIntent/);
   assert.match(intentSwift, /struct OpenEduPiChatIntent: AppIntent/);

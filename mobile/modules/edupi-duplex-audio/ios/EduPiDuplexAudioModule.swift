@@ -97,7 +97,13 @@ public class EduPiDuplexAudioModule: Module {
 
     Function("playConnectChime") { () -> Bool in
       return self.audioQueue.sync {
-        self.playConnectChimeLocked()
+        self.playToneChimeLocked(ascending: true)
+      }
+    }
+
+    Function("playDisconnectChime") { () -> Bool in
+      return self.audioQueue.sync {
+        self.playToneChimeLocked(ascending: false)
       }
     }
 
@@ -536,16 +542,17 @@ public class EduPiDuplexAudioModule: Module {
     return true
   }
 
-  private func playConnectChimeLocked() -> Bool {
+  private func playToneChimeLocked(ascending: Bool) -> Bool {
     guard isRunning,
           let eng = engine,
           let player = playerNode,
           let playFmt = playbackFormat else {
       return false
     }
-    // Crisp, gentle 150ms two-note chime (C5 -> G5, soft Hann envelope) — zero external files!
+    // Warm, velvety two-note harmonic bell chime (Connect: C5 -> E5 300ms; Hangup: E5 -> C5 240ms)
     let sr = targetSampleRate
-    let totalSamples = Int(sr * 0.16)
+    let duration = ascending ? 0.30 : 0.24
+    let totalSamples = Int(sr * duration)
     guard let buf = AVAudioPCMBuffer(
       pcmFormat: playFmt,
       frameCapacity: AVAudioFrameCount(totalSamples)
@@ -553,14 +560,34 @@ public class EduPiDuplexAudioModule: Module {
       return false
     }
     buf.frameLength = AVAudioFrameCount(totalSamples)
-    let split = totalSamples / 2
+    let f1: Double = ascending ? 523.25 : 659.25 // C5 / E5
+    let f2: Double = ascending ? 659.25 : 523.25 // E5 / C5
+    let note2Start = Int(sr * (ascending ? 0.105 : 0.085))
+
     for i in 0..<totalSamples {
       let t = Double(i) / sr
-      let freq = i < split ? 523.25 : 783.99
-      let localIdx = i < split ? i : (i - split)
-      let localLen = i < split ? split : (totalSamples - split)
-      let env = sin(.pi * Double(localIdx) / Double(max(1, localLen)))
-      ch[i] = Float(sin(2.0 * .pi * freq * t) * env * 0.16)
+      var sample: Double = 0.0
+
+      // Note 1 soft bell with smooth 12ms attack and gentle exponential decay
+      let a1 = min(1.0, t / 0.012)
+      let d1 = exp(-t * (ascending ? 11.0 : 13.0))
+      let env1 = a1 * d1
+      sample += (sin(2.0 * .pi * f1 * t) * 0.82 + sin(2.0 * .pi * f1 * 2.0 * t) * 0.18) * env1
+
+      // Overlapping Note 2 warm interval
+      if i >= note2Start {
+        let t2 = Double(i - note2Start) / sr
+        let a2 = min(1.0, t2 / 0.014)
+        let d2 = exp(-t2 * (ascending ? 10.5 : 13.5))
+        let env2 = a2 * d2
+        sample += (sin(2.0 * .pi * f2 * t2) * 0.84 + sin(2.0 * .pi * f2 * 2.0 * t2) * 0.16) * env2
+      }
+
+      // Gentle tail taper in final 18ms for zero click
+      let remain = totalSamples - 1 - i
+      let tailLen = Int(sr * 0.018)
+      let tail = remain < tailLen ? Double(remain) / Double(max(1, tailLen)) : 1.0
+      ch[i] = Float(sample * tail * (ascending ? 0.23 : 0.19))
     }
     if !eng.isRunning { try? eng.start() }
     if !player.isPlaying { player.play() }

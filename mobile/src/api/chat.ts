@@ -1513,3 +1513,14 @@ export async function fetchApnsDiagnostics(workspaceId: string) {
     body: { action: 'test_apns_config' },
   });
 }
+
+export async function signMaterialFile(workspaceId: string, storagePath: string) {
+  return chatFetch<{
+    ok: boolean;
+    signed_url: string;
+    storage_path: string;
+  }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'sign_material_file', storage_path: storagePath },
+  });
+}

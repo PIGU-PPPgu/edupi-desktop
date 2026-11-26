@@ -48,6 +48,55 @@ export function computeInt16Energy(buffer: ArrayBuffer): number {
   return Math.max(0, Math.min(1, Math.pow(rms * 4.5, 0.72)));
 }
 
+/** Generates a warm, gentle two-note bell chime WAV (base64) for fallback playback when native AEC is inactive. */
+export function buildGentleChimeWavBase64(kind: 'connect' | 'disconnect' = 'connect'): string {
+  const sr = 16000;
+  const ascending = kind === 'connect';
+  const duration = ascending ? 0.3 : 0.24;
+  const totalSamples = Math.floor(sr * duration);
+  const dataBytes = totalSamples * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const dv = new DataView(buf);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i += 1) dv.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  dv.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true);
+  dv.setUint16(22, 1, true);
+  dv.setUint32(24, sr, true);
+  dv.setUint32(28, sr * 2, true);
+  dv.setUint16(32, 2, true);
+  dv.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  dv.setUint32(40, dataBytes, true);
+
+  const f1 = ascending ? 523.25 : 659.25;
+  const f2 = ascending ? 659.25 : 523.25;
+  const note2Start = Math.floor(sr * (ascending ? 0.105 : 0.085));
+  const tailLen = Math.floor(sr * 0.018);
+
+  for (let i = 0; i < totalSamples; i += 1) {
+    const t = i / sr;
+    let s = 0;
+    const env1 = Math.min(1, t / 0.012) * Math.exp(-t * (ascending ? 11.0 : 13.0));
+    s += (Math.sin(2 * Math.PI * f1 * t) * 0.82 + Math.sin(4 * Math.PI * f1 * t) * 0.18) * env1;
+    if (i >= note2Start) {
+      const t2 = (i - note2Start) / sr;
+      const env2 = Math.min(1, t2 / 0.014) * Math.exp(-t2 * (ascending ? 10.5 : 13.5));
+      s += (Math.sin(2 * Math.PI * f2 * t2) * 0.84 + Math.sin(4 * Math.PI * f2 * t2) * 0.16) * env2;
+    }
+    const remain = totalSamples - 1 - i;
+    const tail = remain < tailLen ? remain / Math.max(1, tailLen) : 1;
+    const val = Math.max(-1, Math.min(1, s * tail * (ascending ? 0.25 : 0.2)));
+    dv.setInt16(44 + i * 2, Math.round(val * 32767), true);
+  }
+  return arrayBufferToBase64(buf);
+}
+
 export interface StreamingWavPlayerCallbacks {
   onPlaybackStart?: () => void;
   onAllFinished?: () => void;

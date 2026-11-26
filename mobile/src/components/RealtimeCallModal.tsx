@@ -16,6 +16,7 @@ import {
   isNativeDuplexAudioAvailable,
   markNativeDuplexStreamEnded,
   playNativeConnectChime,
+  playNativeDisconnectChime,
   setNativeDuplexMicMuted,
   startNativeDuplexAudio,
   stopNativeDuplexAudio,
@@ -74,6 +75,7 @@ import {
 } from '@/utils/botCallState';
 import {
   arrayBufferToBase64,
+  buildGentleChimeWavBase64,
   computeInt16Energy,
   StreamingWavQueuePlayer,
 } from '@/utils/streamingAudioPlayer';
@@ -87,7 +89,7 @@ export interface RealtimeCallModalProps {
   sessionId: string | null;
   screenContext?: string;
   onSessionCreated?: (sessionId: string) => void;
-  onMessagesUpdated?: () => void;
+  onMessagesUpdated?: (sessionId?: string | null) => void;
   onSwitchToDeepCall?: () => void;
   onClose: () => void;
 }
@@ -118,6 +120,10 @@ interface RelayServerMessage {
   undo_token?: string | null;
   ok?: boolean;
   ms?: number;
+  end_call?: boolean;
+  background_running?: boolean;
+  title?: string;
+  reason?: string;
 }
 
 export function RealtimeCallModal({
@@ -183,6 +189,10 @@ export function RealtimeCallModal({
   const onMessagesUpdatedRef = useRef(onMessagesUpdated);
   const onSessionCreatedRef = useRef(onSessionCreated);
   const wslhRef = useRef(wslh);
+  const pendingAutoHangupRef = useRef(false);
+  const autoHangupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hangingUpRef = useRef(false);
+  const handleHangUpRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     onMessagesUpdatedRef.current = onMessagesUpdated;
@@ -238,6 +248,7 @@ export function RealtimeCallModal({
             provider?: RealtimeProviderId;
             voice?: string;
             autoGreeting?: boolean;
+            chimeDefaultV2?: boolean;
           }
         >;
         setAppearance((prev) => ({
@@ -260,9 +271,13 @@ export function RealtimeCallModal({
         voiceRef.current = nextVoice;
         setProvider(nextProv);
         setVoice(nextVoice);
-        if (typeof parsed.autoGreeting === 'boolean') {
+        // Only honor spoken autoGreeting if explicitly opted-in after the gentle-chime default upgrade
+        if (parsed.chimeDefaultV2 && typeof parsed.autoGreeting === 'boolean') {
           autoGreetingRef.current = parsed.autoGreeting;
           setAutoGreeting(parsed.autoGreeting);
+        } else {
+          autoGreetingRef.current = false;
+          setAutoGreeting(false);
         }
       })
       .catch(() => {});
@@ -282,6 +297,7 @@ export function RealtimeCallModal({
           provider: nextProv,
           voice: nextVoice,
           autoGreeting: nextAutoGreeting,
+          chimeDefaultV2: true,
         }),
       ).catch(() => {});
     },
@@ -396,6 +412,15 @@ export function RealtimeCallModal({
 
     const finishSub = subscribeNativePlaybackFinished(() => {
       if (!usingNativeDuplexRef.current || !mountedRef.current || !visibleRef.current) return;
+      if (pendingAutoHangupRef.current) {
+        pendingAutoHangupRef.current = false;
+        if (autoHangupTimerRef.current) {
+          clearTimeout(autoHangupTimerRef.current);
+          autoHangupTimerRef.current = null;
+        }
+        void handleHangUpRef.current();
+        return;
+      }
       if (mutedRef.current) {
         setCallState('sleeping');
       } else {
@@ -419,6 +444,15 @@ export function RealtimeCallModal({
       },
       onAllFinished: () => {
         if (usingNativeDuplexRef.current || !mountedRef.current || !visibleRef.current) return;
+        if (pendingAutoHangupRef.current) {
+          pendingAutoHangupRef.current = false;
+          if (autoHangupTimerRef.current) {
+            clearTimeout(autoHangupTimerRef.current);
+            autoHangupTimerRef.current = null;
+          }
+          void handleHangUpRef.current();
+          return;
+        }
         if (mutedRef.current) {
           setCallState('sleeping');
         } else {
@@ -457,6 +491,12 @@ export function RealtimeCallModal({
     const myGen = ++connGenRef.current;
 
     const cleanupSocket = () => {
+      pendingAutoHangupRef.current = false;
+      hangingUpRef.current = false;
+      if (autoHangupTimerRef.current) {
+        clearTimeout(autoHangupTimerRef.current);
+        autoHangupTimerRef.current = null;
+      }
       stopLiveMic();
       if (usingNativeDuplexRef.current) {
         usingNativeDuplexRef.current = false;
@@ -615,13 +655,55 @@ export function RealtimeCallModal({
                   playerRef.current?.enqueueWavBase64(msg.greeting_audio_b64, { isFinal: true });
                 }
               } else {
-                // Instant soft chime + immediate live mic (<0.5s ready, zero 2.5s blocking wait!)
+                // Gentle, soothing warm bell chime + immediate live mic (NO intrusive spoken intro!)
                 if (usingNativeDuplexRef.current) {
                   playNativeConnectChime();
+                  setAssistantCaption('');
+                  void startLiveMic();
+                } else {
+                  setAssistantCaption('');
+                  const chimeB64 = buildGentleChimeWavBase64('connect');
+                  playerRef.current?.beginTurn();
+                  playerRef.current?.enqueueWavBase64(chimeB64, { isFinal: true });
                 }
-                setAssistantCaption('');
-                void startLiveMic();
               }
+              break;
+            }
+
+            case 'session_bound': {
+              if (msg.session_id) {
+                sessionIdRef.current = msg.session_id;
+                onSessionCreatedRef.current?.(msg.session_id);
+                onMessagesUpdatedRef.current?.(msg.session_id);
+              }
+              if (msg.background_running) {
+                triggerSuccessHaptic();
+                setToolBadge({
+                  label: `已挂载后台生成${msg.title ? ` · ${msg.title.slice(0, 14)}` : ''}`,
+                  ok: true,
+                  running: false,
+                  undoToken: null,
+                });
+                showToast('已挂载后台执行，挂断后在对话中即可查看进度与下载', 'info');
+              }
+              break;
+            }
+
+            case 'call_end_requested': {
+              pendingAutoHangupRef.current = true;
+              setToolBadge({
+                label: '好的老师，马上挂断…',
+                ok: true,
+                running: false,
+                undoToken: null,
+              });
+              if (autoHangupTimerRef.current) clearTimeout(autoHangupTimerRef.current);
+              autoHangupTimerRef.current = setTimeout(() => {
+                if (pendingAutoHangupRef.current && visibleRef.current) {
+                  pendingAutoHangupRef.current = false;
+                  void handleHangUpRef.current();
+                }
+              }, 5500);
               break;
             }
 
@@ -734,12 +816,22 @@ export function RealtimeCallModal({
               if (msg.assistant_text) {
                 setAssistantCaption(msg.assistant_text);
               }
+              if (msg.end_call === true) {
+                pendingAutoHangupRef.current = true;
+                if (autoHangupTimerRef.current) clearTimeout(autoHangupTimerRef.current);
+                autoHangupTimerRef.current = setTimeout(() => {
+                  if (pendingAutoHangupRef.current && visibleRef.current) {
+                    pendingAutoHangupRef.current = false;
+                    void handleHangUpRef.current();
+                  }
+                }, 4200);
+              }
               if (usingNativeDuplexRef.current) {
                 markNativeDuplexStreamEnded();
               } else {
                 playerRef.current?.markStreamEnded();
               }
-              onMessagesUpdatedRef.current?.();
+              onMessagesUpdatedRef.current?.(msg.session_id || sessionIdRef.current);
               break;
             }
 
@@ -927,10 +1019,23 @@ export function RealtimeCallModal({
     }
   };
 
-  const handleHangUp = async () => {
+  const handleHangUp = useCallback(async () => {
+    if (hangingUpRef.current) return;
+    hangingUpRef.current = true;
+    pendingAutoHangupRef.current = false;
+    if (autoHangupTimerRef.current) {
+      clearTimeout(autoHangupTimerRef.current);
+      autoHangupTimerRef.current = null;
+    }
     connGenRef.current += 1;
     stopLiveMic();
+    // Play a gentle descending chime before closing the audio engine
     if (usingNativeDuplexRef.current) {
+      flushNativeDuplexPlayback();
+      const played = playNativeDisconnectChime();
+      if (played) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
       usingNativeDuplexRef.current = false;
       nativeAecEnabledRef.current = false;
       setHardwareAecActive(false);
@@ -944,8 +1049,14 @@ export function RealtimeCallModal({
     }
     wsRef.current = null;
     await releaseCallAudioSession();
+    onMessagesUpdatedRef.current?.(sessionIdRef.current);
+    hangingUpRef.current = false;
     onClose();
-  };
+  }, [onClose, stopLiveMic]);
+
+  useEffect(() => {
+    handleHangUpRef.current = handleHangUp;
+  }, [handleHangUp]);
 
   const handleEnterDeepTools = async () => {
     setSettingsOpen(false);

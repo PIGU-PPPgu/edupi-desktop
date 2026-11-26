@@ -34,6 +34,7 @@ interface NativeEduPiDuplexAudio {
   markStreamEnded(): void;
   flushPlayback(): void;
   playConnectChime(): boolean;
+  playDisconnectChime(): boolean;
   writeWidgetSnapshot(jsonString: string): boolean;
   consumeSharedInbox(): SharedInboxItem[];
   addListener(
@@ -123,6 +124,14 @@ export function flushNativeDuplexPlayback(): void {
 export function playNativeConnectChime(): boolean {
   try {
     return Boolean(nativeModule?.playConnectChime());
+  } catch {
+    return false;
+  }
+}
+
+export function playNativeDisconnectChime(): boolean {
+  try {
+    return Boolean(nativeModule?.playDisconnectChime());
   } catch {
     return false;
   }

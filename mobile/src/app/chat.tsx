@@ -50,6 +50,7 @@ import {
 } from '@/api';
 import { wslhApi } from '@/api/wslh';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
+import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
 import {
   ConnectorActionBatchGroup,
@@ -104,6 +105,7 @@ import {
   type ThinkingDisplayMode,
 } from '@/ui';
 import { getDraftSync, loadDraft, saveDraft } from '@/utils/chatDrafts';
+import { extractFilesFromMarkdown } from '@/utils/chatFileBlocks';
 import { mergeMonotonicMessages, mergeRealtimeMessage } from '@/utils/chatStreamMerge';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
 
@@ -121,6 +123,12 @@ const WSLH_STARTER_PROMPTS = [
 
 const TOOL_LABELS: Record<string, string> = {
   read_skill: '加载教学 Skill',
+  edupi_generate_word: '生成 Word (.docx)',
+  edupi_generate_ppt: '制作 PPT 课件 (.pptx)',
+  edupi_generate_excel: '生成 Excel 公式表 (.xlsx)',
+  edupi_generate_pdf_latex: 'LaTeX 排版 PDF',
+  edupi_generate_image: '生成教学配图/图表',
+  edupi_web_search: '联网检索资料',
   lookup_student: '查询学生档案',
   edupi_student_records: '读写学生图谱记录',
   edupi_update_student_profile: '新建/更新学生档案',
@@ -388,7 +396,12 @@ export default function ChatModalScreen() {
   const drainingQueueRef = useRef(false);
   const lastRealtimeAtRef = useRef(0);
   const pollGenRef = useRef(0);
+  const latestVoiceSessionIdRef = useRef<string | null>(initialSessionParam);
   const keyboardOverlap = useKeyboardOverlap(rootRef);
+
+  useEffect(() => {
+    latestVoiceSessionIdRef.current = activeSessionId;
+  }, [activeSessionId]);
 
   const syncRuntimeControls = useCallback((nextRuntime: ChatRuntimeSummary) => {
     setRuntime(nextRuntime);
@@ -1338,8 +1351,8 @@ export default function ChatModalScreen() {
                     { color: colors.textMuted, textAlign: 'center', maxWidth: 300 },
                   ]}>
                   {wslh.linked
-                    ? '已打通教学工作区 + 万事留痕班务引擎（26 项云端工具）；敏感班务写操作需你手动确认。'
-                    : '已接入 14 项云端教学工具、Skills 与远程 MCP；支持照片/文件导入、思考深度切换与排队插队。'}
+                    ? '已打通教学工作区 + 万事留痕班务 + 云端文档工坊（支持 Word / PPT / Excel / LaTeX PDF / AI 绘图与图表）。'
+                    : '已接入云端文档工坊（Word / PPT / Excel / LaTeX PDF / AI 绘图与图表）、教学技能与联网检索。'}
                 </Text>
               </View>
             </View>
@@ -1391,9 +1404,11 @@ export default function ChatModalScreen() {
               const parsedConnectorActions = extractConnectorActionsFromMarkdown(
                 parsedWslhActions.cleanMarkdown,
               );
-              const cleanAnswerMarkdown = parsedConnectorActions.cleanMarkdown;
+              const parsedFiles = extractFilesFromMarkdown(parsedConnectorActions.cleanMarkdown);
+              const cleanAnswerMarkdown = parsedFiles.cleanMarkdown;
               const actions = parsedWslhActions.actions;
               const connectorActions = parsedConnectorActions.actions;
+              const generatedFiles = parsedFiles.files;
               const activeToolRunning = Boolean(msg.tool_name && msg.tool_status === 'running');
 
               // Synthesize a live particle morph stage while streaming before the first token arrives
@@ -1542,9 +1557,15 @@ export default function ChatModalScreen() {
                     />
                   ) : null}
 
-                  {cleanAnswerMarkdown || actions.length > 0 || connectorActions.length > 0 ? (
+                  {cleanAnswerMarkdown ||
+                  actions.length > 0 ||
+                  connectorActions.length > 0 ||
+                  generatedFiles.length > 0 ? (
                     <View style={{ gap: spacing.xs }}>
                       {cleanAnswerMarkdown ? <MarkdownText content={cleanAnswerMarkdown} /> : null}
+                      {generatedFiles.length > 0 ? (
+                        <ChatFileCardGroup files={generatedFiles} workspaceId={workspaceId} />
+                      ) : null}
                       {actions.length > 0 ? <WslhActionBatchGroup actions={actions} /> : null}
                       {connectorActions.length > 0 ? (
                         <ConnectorActionBatchGroup
@@ -2160,19 +2181,37 @@ export default function ChatModalScreen() {
             : 'AI 协作对话页'
         }
         onSessionCreated={(sid) => {
+          latestVoiceSessionIdRef.current = sid;
           setActiveSessionId(sid);
           void refreshSessions();
         }}
-        onMessagesUpdated={() => {
-          if (workspaceId && activeSessionId) {
-            void fetchChatMessages(workspaceId, { sessionId: activeSessionId }).then((loaded) => {
+        onMessagesUpdated={(sid) => {
+          const targetSid = sid || latestVoiceSessionIdRef.current || activeSessionId;
+          if (workspaceId && targetSid) {
+            if (targetSid !== activeSessionId) {
+              latestVoiceSessionIdRef.current = targetSid;
+              setActiveSessionId(targetSid);
+            }
+            void fetchChatMessages(workspaceId, { sessionId: targetSid }).then((loaded) => {
               setMessages((prev) => mergeMonotonicMessages(prev, loaded.messages));
             });
           }
           void refreshSessions();
         }}
         onSwitchToDeepCall={() => setCallMode('deep')}
-        onClose={() => setCallMode('closed')}
+        onClose={() => {
+          setCallMode('closed');
+          const targetSid = latestVoiceSessionIdRef.current || activeSessionId;
+          if (workspaceId && targetSid) {
+            if (targetSid !== activeSessionId) {
+              setActiveSessionId(targetSid);
+            }
+            void fetchChatMessages(workspaceId, { sessionId: targetSid }).then((loaded) => {
+              setMessages((prev) => mergeMonotonicMessages(prev, loaded.messages));
+            });
+          }
+          void refreshSessions();
+        }}
       />
       <VoiceCallModal
         visible={callMode === 'deep'}

@@ -90,7 +90,7 @@ await test("2. iOS WidgetKit + Share Extension config plugin & Swift targets val
   );
   const appJson = JSON.parse(fs.readFileSync(path.join(MOBILE, "app.json"), "utf8"));
 
-  assert.equal(appJson.expo.ios.buildNumber, "22");
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 22, `Expected buildNumber >= 22, got ${appJson.expo.ios.buildNumber}`);
   assert.ok(appJson.expo.plugins.includes("./plugins/withEduPiExtensions"));
   assert.match(pluginSrc, /group\.com\.abcwyc\.edupi/);
   assert.match(pluginSrc, /EduPiWidget/);

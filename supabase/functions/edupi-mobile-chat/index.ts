@@ -465,7 +465,7 @@ async function buildWorkspaceSystemPrompt(
     `当前日期（北京时间）：${todayIso}`,
     toolPreset === "none"
       ? "当前处于纯对话模式（已禁用工具），仅基于以下工作区上下文提供建议。"
-      : "你已接入完整 EduPi 云端工具集（学生建档/更新档案/图谱记录读写、任务增改删、课表校历管理、记忆读写、教育事实捕获、教学产物持久化、班级方案、材料库、提醒、技能加载与远程 HTTP MCP）。请先查真实现场数据再作答，绝不虚构学生成绩或事件；当老师要求为新学生建档时，调用 `edupi_update_student_profile(action=\"create\")` 建档后再用 `edupi_student_records(action=\"record\")` 写入学习或互动记录。",
+      : "你已接入完整 EduPi 云端工具集（含真实文档与多模态生产工坊：Word .docx、PPT .pptx、Excel 公式表 .xlsx、LaTeX 高清公式 A4 PDF .pdf、AI 教学配图与数学函数/学情图表 .png、联网检索，以及学生建档/档案/图谱读写、任务、课表校历、记忆、教育事实、教学产物、材料库、提醒、技能加载与远程 HTTP MCP）。请先查真实现场数据再作答，绝不虚构学生成绩或事件；当老师要求制作 Word、PPT、Excel、PDF/LaTeX 试卷、配图或数学/统计图表时，请直接调用对应的 `edupi_generate_*` 工具生成真实可下载文件（无需先额外调 `read_skill` 拖慢速度），并在回复中完整保留工具返回的 ` ```edupi-file ` JSON 卡片代码块（不要推脱给电脑端）。当老师要求为新学生建档时，调用 `edupi_update_student_profile(action=\"create\")` 建档后再用 `edupi_student_records(action=\"record\")` 写入记录。",
     "",
     "## 工作区实时上下文",
     `- 班级与人数：共 ${students.length} 名学生（${Array.from(classMap.entries()).map(([k, v]) => `${k} ${v}人`).join("、") || "暂无"}）`,
@@ -584,6 +584,8 @@ function stripThinkingEnvelope(raw: string, stripActions = false): string {
   out = out.replace(/^> \*\*(?:思考摘要|深度思考中…)\*\*\n(?:>.*\n?)*/u, "");
   if (stripActions) {
     out = out.replace(/```edupi-action[\s\S]*?```/gu, "");
+    out = out.replace(/```edupi-file[\s\S]*?```/gu, "");
+    out = out.replace(/```edupi-connector-action[\s\S]*?```/gu, "");
   }
   return out.trim();
 }
@@ -602,6 +604,23 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
         label: `加载教学技能${str("skill_id_or_name") ? ` · ${str("skill_id_or_name")}` : ""}`,
         shape: "magnifier",
       };
+    case "edupi_generate_word":
+      return { label: `排版 Word 文档${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+    case "edupi_generate_ppt":
+      return { label: `制作 16:9 PPT 课件${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+    case "edupi_generate_excel":
+      return { label: `生成 Excel 公式表${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+    case "edupi_generate_pdf_latex":
+      return { label: `LaTeX 排版 A4 PDF${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+    case "edupi_generate_image":
+      return {
+        label: str("mode") === "ai"
+          ? `AI 绘制教学配图${str("title") ? ` · ${str("title")}` : ""}`
+          : `绘制高清数学/数据图表${str("title") ? ` · ${str("title")}` : ""}`,
+        shape: "arm",
+      };
+    case "edupi_web_search":
+      return { label: `联网检索资料${str("query") ? ` · ${str("query")}` : ""}`, shape: "magnifier" };
     case "lookup_student":
       return {
         label: `查询学生档案${str("query") ? ` · ${str("query")}` : ""}`,
@@ -868,6 +887,7 @@ async function runCloudTurn(params: {
     let lastElapsedMs = 100;
     const thinkingSteps: ThinkingStepEntry[] = [];
     const reasoningParts: string[] = [];
+    const generatedFileCards: Array<{ id: string; title: string; fileName: string; markdownCard: string }> = [];
     let finalAnswer = "";
     let reasoningParamEnabled = effectiveThinking !== "off";
 
@@ -971,68 +991,103 @@ async function runCloudTurn(params: {
     };
 
     // Full 6-round agentic tool loop (matches Desktop multi-step teaching workflow!)
-    let stickyFallbackModel: string | null = null;
+    // Use fast fallback model right away for background voice dispatches or multi-tool file studio turns when available
+    const wantsFastStudioModel =
+      Boolean(cfg.fallbackModelId) &&
+      (originalLastUserText.includes("[语音后台派单]") ||
+        /(PPT|ppt|课件|Word|docx|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|edupi_generate_)/u.test(
+          originalLastUserText,
+        ));
+    let stickyFallbackModel: string | null = wantsFastStudioModel ? cfg.fallbackModelId : null;
     for (let round = 0; round < 6; round += 1) {
       if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
+      const roundStartMs = Date.now();
 
       const allowTools = round < 5 && openAiTools.length > 0;
       let activeModelId = stickyFallbackModel || cfg.modelId;
       const hasFallbackModel = Boolean(cfg.fallbackModelId && cfg.fallbackModelId !== activeModelId);
-      const sendCompletion = async (withExtras: boolean, modelOverride?: string, timeoutMs = 45_000) =>
-        fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "User-Agent": "EduPi-Cloud-Runtime/2.0",
-            Authorization: `Bearer ${cfg.apiKey}`,
-          },
-          body: JSON.stringify({
-            model: modelOverride || activeModelId,
-            messages: llmMessages,
-            stream: true,
-            temperature: effectiveThinking === "off" ? 0.4 : 0.6,
-            ...(withExtras ? buildThinkingBodyExtras() : {}),
-            ...(allowTools ? { tools: openAiTools, tool_choice: "auto" } : {}),
-          }),
-          signal: AbortSignal.timeout(timeoutMs),
-        });
+      const sendCompletion = async (withExtras: boolean, modelOverride?: string, headerTimeoutMs = 45_000) => {
+        const controller = new AbortController();
+        const headerTimer = setTimeout(() => controller.abort("header_timeout"), headerTimeoutMs);
+        try {
+          const resp = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "User-Agent": "EduPi-Cloud-Runtime/2.0",
+              Authorization: `Bearer ${cfg.apiKey}`,
+            },
+            body: JSON.stringify({
+              model: modelOverride || activeModelId,
+              messages: llmMessages,
+              stream: true,
+              temperature: effectiveThinking === "off" ? 0.4 : 0.6,
+              ...(withExtras ? buildThinkingBodyExtras() : {}),
+              ...(allowTools ? { tools: openAiTools, tool_choice: "auto" } : {}),
+            }),
+            signal: controller.signal,
+          });
+          clearTimeout(headerTimer);
+          // Once headers arrive, give SSE streaming a generous 75s ceiling for large Word/PPT/PDF tool payloads
+          const streamTimer = setTimeout(() => controller.abort("stream_timeout"), 75_000);
+          return { response: resp, clearStreamTimer: () => clearTimeout(streamTimer) };
+        } catch (err) {
+          clearTimeout(headerTimer);
+          throw err;
+        }
+      };
 
       let response: Response;
+      let clearStreamTimer: () => void = () => {};
       try {
-        // Keep primary free-tier timeout tight (12s) when fast fallback (coding-l1 ~2.2s) is available so Deno never hits 60s wall-clock kill
-        response = await sendCompletion(true, activeModelId, hasFallbackModel ? 12_000 : 50_000);
+        // Keep primary free-tier header timeout tight (14s) when fast fallback (coding-l1 ~2.2s) is available
+        const firstTry = await sendCompletion(true, activeModelId, hasFallbackModel ? 14_000 : 50_000);
+        response = firstTry.response;
+        clearStreamTimer = firstTry.clearStreamTimer;
       } catch (primaryErr) {
         if (hasFallbackModel && cfg.fallbackModelId) {
           activeModelId = cfg.fallbackModelId;
           stickyFallbackModel = cfg.fallbackModelId;
-          response = await sendCompletion(true, activeModelId, 45_000);
+          const fbTry = await sendCompletion(true, activeModelId, 45_000);
+          response = fbTry.response;
+          clearStreamTimer = fbTry.clearStreamTimer;
         } else {
           throw primaryErr;
         }
       }
       if (!response.ok && hasFallbackModel && cfg.fallbackModelId && cfg.fallbackModelId !== activeModelId) {
+        clearStreamTimer();
         activeModelId = cfg.fallbackModelId;
         stickyFallbackModel = cfg.fallbackModelId;
-        response = await sendCompletion(true, activeModelId, 45_000);
+        const fbTry = await sendCompletion(true, activeModelId, 45_000);
+        response = fbTry.response;
+        clearStreamTimer = fbTry.clearStreamTimer;
       }
       if (!response.ok && (response.status === 400 || response.status === 422)) {
         // Automatic graceful fallback: strip reasoning extras or vision blocks if upstream model rejects them
         if (reasoningParamEnabled && Object.keys(buildThinkingBodyExtras()).length > 0) {
+          clearStreamTimer();
           reasoningParamEnabled = false;
-          response = await sendCompletion(false, activeModelId);
+          const retry1 = await sendCompletion(false, activeModelId);
+          response = retry1.response;
+          clearStreamTimer = retry1.clearStreamTimer;
         }
         if (!response.ok && (response.status === 400 || response.status === 422) && multimodalActive && lastUserIdx >= 0) {
+          clearStreamTimer();
           multimodalActive = false;
           const imgNames = imageAttachments.map((a) => a.name).join("、");
           llmMessages[lastUserIdx] = {
             role: "user",
             content: `${originalLastUserText}\n\n[系统提示：用户附带了图片（${imgNames}），但当前云端模型 ${activeModelId} 暂不支持原生图像输入。请礼貌告知老师，并建议在模型配置中切换支持识图的模型（如 GPT-4o / Gemini / GLM-4V / Qwen-VL）或切换到电脑桌面端处理。]`,
           };
-          response = await sendCompletion(false, activeModelId);
+          const retry2 = await sendCompletion(false, activeModelId);
+          response = retry2.response;
+          clearStreamTimer = retry2.clearStreamTimer;
         }
       }
 
       if (!response.ok || !response.body) {
+        clearStreamTimer();
         const errText = await response.text().catch(() => "");
         throw new Error(`云端模型请求失败 (HTTP ${response.status})${errText ? `: ${errText.slice(0, 180)}` : ""}`);
       }
@@ -1047,111 +1102,119 @@ async function runCloudTurn(params: {
       let lastFlushAt = Date.now();
       const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
 
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith("data:")) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === "[DONE]") continue;
-          try {
-            const parsed = JSON.parse(payload) as {
-              choices?: Array<{
-                delta?: {
-                  content?: string | null;
-                  reasoning_content?: string | null;
-                  tool_calls?: Array<{
-                    index?: number;
-                    id?: string;
-                    function?: { name?: string; arguments?: string };
-                  }>;
-                };
-              }>;
-            };
-            const delta = parsed.choices?.[0]?.delta;
-            if (!delta) continue;
-            if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
-              roundReasoning += delta.reasoning_content;
-              if (!reasoningStepMarked) {
-                reasoningStepMarked = true;
-                if (thinkingSteps.length === 0) {
-                  pushThinkingStep("理解问题与读取上下文", "magnifier");
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") continue;
+            try {
+              const parsed = JSON.parse(payload) as {
+                choices?: Array<{
+                  delta?: {
+                    content?: string | null;
+                    reasoning_content?: string | null;
+                    tool_calls?: Array<{
+                      index?: number;
+                      id?: string;
+                      function?: { name?: string; arguments?: string };
+                    }>;
+                  };
+                }>;
+              };
+              const delta = parsed.choices?.[0]?.delta;
+              if (!delta) continue;
+              if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+                roundReasoning += delta.reasoning_content;
+                if (!reasoningStepMarked) {
+                  reasoningStepMarked = true;
+                  if (thinkingSteps.length === 0) {
+                    pushThinkingStep("理解问题与读取上下文", "magnifier");
+                  }
+                  pushThinkingStep(round === 0 ? "梳理思路与核对依据" : "综合工具结果进行推演", "cube");
                 }
-                pushThinkingStep(round === 0 ? "梳理思路与核对依据" : "综合工具结果进行推演", "cube");
-              }
-              if (Date.now() - lastFlushAt >= 320) {
-                lastFlushAt = Date.now();
-                if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
-                  await reader.cancel().catch(() => {});
-                  return;
-                }
-                await flush(
-                  "streaming",
-                  composeMessageContent({
-                    state: "thinking",
-                    answerText: toolCallsByIndex.size === 0 ? roundContent : "",
-                    liveReasoning: roundReasoning,
-                  }),
-                );
-              }
-            }
-            if (typeof delta.content === "string" && delta.content.length > 0) {
-              roundContent += delta.content;
-              if (toolCallsByIndex.size === 0) {
-                const trimmedLen = roundContent.trim().length;
-                if (
-                  !answerStepMarked &&
-                  trimmedLen >= 16 &&
-                  (thinkingSteps.length > 0 || roundReasoning.length > 0)
-                ) {
-                  answerStepMarked = true;
-                  pushThinkingStep("整理最终回复", "gift");
-                }
-                if (trimmedLen >= 8 && Date.now() - lastFlushAt >= 260) {
+                if (Date.now() - lastFlushAt >= 320) {
                   lastFlushAt = Date.now();
                   if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
                     await reader.cancel().catch(() => {});
                     return;
                   }
-                  const hasThinking = thinkingSteps.length > 0 || roundReasoning.length > 0;
                   await flush(
                     "streaming",
                     composeMessageContent({
-                      state: hasThinking && trimmedLen >= 16 ? "complete" : "thinking",
-                      answerText: roundContent,
+                      state: "thinking",
+                      answerText: toolCallsByIndex.size === 0 ? roundContent : "",
                       liveReasoning: roundReasoning,
                     }),
                   );
                 }
               }
-            }
-            if (Array.isArray(delta.tool_calls)) {
-              for (const tc of delta.tool_calls) {
-                const idx = typeof tc.index === "number" ? tc.index : 0;
-                const existing = toolCallsByIndex.get(idx) || {
-                  id: tc.id || `call_${idx}_${Date.now()}`,
-                  name: "",
-                  arguments: "",
-                };
-                if (tc.id) existing.id = tc.id;
-                if (tc.function?.name) existing.name += tc.function.name;
-                if (tc.function?.arguments) existing.arguments += tc.function.arguments;
-                toolCallsByIndex.set(idx, existing);
+              if (typeof delta.content === "string" && delta.content.length > 0) {
+                roundContent += delta.content;
+                if (toolCallsByIndex.size === 0) {
+                  const trimmedLen = roundContent.trim().length;
+                  if (
+                    !answerStepMarked &&
+                    trimmedLen >= 16 &&
+                    (thinkingSteps.length > 0 || roundReasoning.length > 0)
+                  ) {
+                    answerStepMarked = true;
+                    pushThinkingStep("整理最终回复", "gift");
+                  }
+                  if (trimmedLen >= 8 && Date.now() - lastFlushAt >= 260) {
+                    lastFlushAt = Date.now();
+                    if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
+                      await reader.cancel().catch(() => {});
+                      return;
+                    }
+                    const hasThinking = thinkingSteps.length > 0 || roundReasoning.length > 0;
+                    await flush(
+                      "streaming",
+                      composeMessageContent({
+                        state: hasThinking && trimmedLen >= 16 ? "complete" : "thinking",
+                        answerText: roundContent,
+                        liveReasoning: roundReasoning,
+                      }),
+                    );
+                  }
+                }
               }
+              if (Array.isArray(delta.tool_calls)) {
+                for (const tc of delta.tool_calls) {
+                  const idx = typeof tc.index === "number" ? tc.index : 0;
+                  const existing = toolCallsByIndex.get(idx) || {
+                    id: tc.id || `call_${idx}_${Date.now()}`,
+                    name: "",
+                    arguments: "",
+                  };
+                  if (tc.id) existing.id = tc.id;
+                  if (tc.function?.name) existing.name += tc.function.name;
+                  if (tc.function?.arguments) existing.arguments += tc.function.arguments;
+                  toolCallsByIndex.set(idx, existing);
+                }
+              }
+            } catch {
+              // ignore malformed SSE chunk
             }
-          } catch {
-            // ignore malformed SSE chunk
           }
         }
+      } finally {
+        clearStreamTimer();
       }
 
       if (roundReasoning.trim()) {
         reasoningParts.push(roundReasoning.trim());
+      }
+      // If primary free model took >8s on this round, automatically promote to fast fallback for subsequent rounds
+      if (!stickyFallbackModel && cfg.fallbackModelId && Date.now() - roundStartMs > 8_000) {
+        stickyFallbackModel = cfg.fallbackModelId;
       }
 
       const requestedTools = Array.from(toolCallsByIndex.values()).filter((t) => t.name);
@@ -1197,6 +1260,27 @@ async function runCloudTurn(params: {
           name: tool.name,
           argsRaw: tool.arguments,
         });
+        if (tool.name.startsWith("edupi_generate_")) {
+          try {
+            const parsedRes = JSON.parse(resultStr) as {
+              ok?: boolean;
+              artifact_id?: string;
+              title?: string;
+              file_name?: string;
+              markdown_card?: string;
+            };
+            if (parsedRes.ok && parsedRes.markdown_card) {
+              generatedFileCards.push({
+                id: String(parsedRes.artifact_id || ""),
+                title: String(parsedRes.title || "教学文件"),
+                fileName: String(parsedRes.file_name || "文件"),
+                markdownCard: parsedRes.markdown_card,
+              });
+            }
+          } catch {
+            // ignore non-JSON tool result
+          }
+        }
         llmMessages.push({
           role: "tool",
           tool_call_id: tool.id,
@@ -1211,13 +1295,38 @@ async function runCloudTurn(params: {
     }
 
     if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
+
+    // Guarantee every generated file/image card is embedded in the persisted message even if the LLM omitted it
+    let mergedFinalAnswer = finalAnswer || (generatedFileCards.length > 0 ? "已为您生成以下文件，点击即可预览、下载或转发给同事/家长：" : "已完成处理，暂无额外补充内容。");
+    for (const card of generatedFileCards) {
+      if (card.id && !mergedFinalAnswer.includes(card.id)) {
+        mergedFinalAnswer = `${mergedFinalAnswer}\n\n${card.markdownCard}`;
+      }
+    }
+
     await flush(
       "completed",
       composeMessageContent({
         state: "complete",
-        answerText: finalAnswer || "已完成处理，暂无额外补充内容。",
+        answerText: mergedFinalAnswer,
       }),
     );
+
+    // Fire background APNs completion notification for voice-dispatched tasks or newly generated files!
+    const isVoiceBackgroundDispatch = originalLastUserText.includes("[语音后台派单]");
+    if (isVoiceBackgroundDispatch || generatedFileCards.length > 0) {
+      const pushTitle = generatedFileCards.length > 0
+        ? `文件已做好：${generatedFileCards[0].title.slice(0, 26)}`
+        : "后台任务已完成";
+      const pushBody = generatedFileCards.length > 0
+        ? `「${generatedFileCards[0].fileName}」已保存在对话与材料库，点击立即查看或转发。`
+        : stripThinkingEnvelope(mergedFinalAnswer, true).slice(0, 90) || "小派已完成后台处理，点击返回对话查看。";
+      void sendExpoPushBestEffort(adminDb, workspaceId, pushTitle, pushBody, {
+        sessionId,
+        route: "/chat",
+        source: isVoiceBackgroundDispatch ? "voice_background_done" : "file_generated",
+      });
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : "云端 AI 生成失败，请稍后重试。";
     await flush("error", "", { errorMessage: msg.slice(0, 900) });
@@ -1856,7 +1965,7 @@ async function handleServiceHeadlessPi(
                 Deno.env.get("EDUPI_CLOUD_LLM_MODEL")?.trim() || "group/coding-free",
                 Deno.env.get("EDUPI_CLOUD_LLM_FALLBACK_MODEL")?.trim() || "group/coding-l1",
               ],
-              tools_count: 39,
+              tools_count: 45,
               voice_qwen: Boolean(resolveQwenVoiceConfig()),
             },
             last_heartbeat_at: nowIso,
@@ -4008,6 +4117,28 @@ async function handlePost(request: Request): Promise<Response> {
     }
 
     return json({ ok: true, ...result, external_send: false });
+  }
+
+  if (action === "sign_material_file") {
+    const storagePath = text(body.storage_path, 400);
+    if (!storagePath || !storagePath.startsWith(`${context.workspaceId}/`) || storagePath.includes("..")) {
+      throw new ApiError(400, "invalid_request", "无效的文件存储路径");
+    }
+    const { data, error } = await context.adminClient.storage
+      .from("edupi-materials")
+      .createSignedUrl(storagePath, 60 * 60 * 24);
+    if (error || !data?.signedUrl) {
+      throw new ApiError(503, "storage_unavailable", "文件下载链接签发失败");
+    }
+    const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+    let signedUrl = data.signedUrl;
+    try {
+      const parsed = new URL(signedUrl);
+      signedUrl = `${publicBase}${parsed.pathname}${parsed.search}`;
+    } catch {
+      // keep raw URL
+    }
+    return json({ ok: true, signed_url: signedUrl, storage_path: storagePath, external_send: false });
   }
 
   if (action === "test_apns_config") {

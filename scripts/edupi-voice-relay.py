@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import ssl
@@ -657,12 +658,26 @@ def verify_user_and_load_briefing_sync(
             "实时语音沟通规则：",
             "1. 始终用自然、温暖、极简的中文普通话口语回答（15-40 字，1-2 句话），不念 Markdown 符号或长列表。",
             "2. 老师口述建任务、改/完成任务、设提醒、查学生/记观察、查/加日程、记教学记忆，以及（已连班务时）查班情/行为积分、给学生加减行为分、发成长表扬、记随手留痕、建待跟进时，立即直接调用对应工具执行，执行完用一句自然口语汇报。",
-            "3. 若老师要求写完整教案、随堂小测、长周报等需要深度起草的重任务，立即调用 dispatch_heavy_task 派给后台小派异步处理，并口头回复「已派后台起草，做好会推送通知」。",
+            "3. 【严禁空口承诺】只要老师要求制作任何文件或深度材料——包括 Word (.docx)、PPT 课件 (.pptx)、Excel 表格 (.xlsx)、LaTeX/PDF 试卷、AI 配图/函数图/统计图、完整教案、随堂小测、长周报——你必须先真正调用 dispatch_heavy_task 工具挂载到后台（绝不能不调用工具就口头说已挂载！），调用成功后再用一句口语回复「好的，已挂载到后台制作，挂断后在对话里就能直接查看下载」。",
             "4. 绝对禁止自动对外发送家长微信/群通知/飞书/钉钉消息：如老师要求发群通知或联系家长，告知「对外通知涉及家长群发，已转入对话确认卡片请您核对后发送」或调用 dispatch_heavy_task 起草确认卡。",
+            "5. 当老师明确说再见、拜拜、先挂了、挂电话、挂断、结束通话或示意本次通话结束时，立即调用 end_call 工具（如同一句话里同时交代了做文件任务，请先调 dispatch_heavy_task 再调 end_call！），然后说一句简短温暖的告别。",
         ]
         if line
     )
     return user_id, instructions
+
+
+GOODBYE_INTENT_RE = re.compile(
+    r"(再见|拜拜|拜拜啦|挂电话|挂了吧|挂断|先挂了|先挂啦|结束通话|没事了再见|就这样吧再见|先这样吧再见|挂了啊|先挂电话)"
+)
+
+HEAVY_TASK_INTENT_RE = re.compile(
+    r"(做|生成|写|出|画|排|制作|准备|起草|导出|搞|弄).{0,24}(PPT|ppt|课件|Word|word|docx|文档|Excel|excel|表格|PDF|pdf|LaTeX|latex|试卷|小测|教案|讲义|图片|配图|海报|函数图|统计图|柱状图|折线图|周报|文件)"
+)
+
+PROMISED_DISPATCH_RE = re.compile(
+    r"(已挂载|挂载到后台|后台为您制作|后台制作|后台起草|后台执行|后台生成|派给后台|派发到后台)"
+)
 
 
 # ============================================================================
@@ -777,13 +792,24 @@ REALTIME_OPENAI_TOOLS = [
     {
         "type": "function",
         "name": "dispatch_heavy_task",
-        "description": "当老师要求深度起草长文（如整节教案、随堂小测含答案、全班多维度学情周报、分层讲义）或起草对外家长群通知确认卡时，立即派发给云端后台小派异步执行并完成后推送提醒，切勿让老师在通话里干等。",
+        "description": "当老师要求制作 Word (.docx)、PPT 课件 (.pptx)、Excel 表格 (.xlsx)、LaTeX/PDF 试卷、AI 教学配图或函数/数据图表，或深度起草完整教案/随堂测/长周报/家长群通知确认卡时，立即派发给云端后台小派在同一对话里异步执行并完成后推送通知，切勿让老师在通话里干等。",
         "parameters": {
             "type": "object",
             "properties": {
-                "instruction": {"type": "string", "description": "清晰完整的后台执行指令"},
+                "instruction": {"type": "string", "description": "清晰完整的后台执行指令（包含要求的格式如 Word/PPT/Excel/PDF/图片 及主题细节）"},
             },
             "required": ["instruction"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "end_call",
+        "description": "当老师说再见、拜拜、挂电话、先挂了、挂断或结束通话时，立即调用此工具结束当前语音通话，随后说一句简短温暖的道别即可自动挂断。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reason": {"type": "string", "description": "结束通话原因，如 老师道别"},
+            },
         },
     },
 ]
@@ -873,7 +899,8 @@ TOOL_ZH_LABELS = {
     "record_student_observation": "记录学情观察",
     "list_or_add_schedule": "读写日程课表",
     "save_teaching_memory": "写入教学记忆",
-    "dispatch_heavy_task": "后台派单起草",
+    "dispatch_heavy_task": "后台挂载执行",
+    "end_call": "挂断通话",
     "wslh_class_brief": "读取今日班情",
     "wslh_behavior_summary": "查询行为积分",
     "wslh_record_behavior": "记录行为积分",
@@ -1450,33 +1477,60 @@ def execute_voice_tool_sync(
                 "ms": int((time.time() - t0) * 1000),
             }
 
+        if fn_name == "end_call":
+            reason = str(args.get("reason") or "老师结束通话").strip()[:80]
+            return {
+                "ok": True,
+                "end_call": True,
+                "reason": reason,
+                "title": "即将挂断",
+                "ms": int((time.time() - t0) * 1000),
+            }
+
         if fn_name == "dispatch_heavy_task":
             instruction = str(args.get("instruction") or "").strip()[:1200]
             if not instruction:
                 return {"ok": False, "error": "缺少后台任务指令"}
+            # Ensure a unified voice session exists BEFORE dispatching so call transcript & background task share ONE session_id!
+            effective_sid = ensure_voice_session_sync(
+                cfg,
+                workspace_id,
+                user_id,
+                session_id,
+                title_hint=instruction[:22],
+                prefix="📞",
+            )
+            dispatch_headers = {
+                "apikey": anon,
+                "Authorization": f"Bearer {token}",
+                "x-edupi-workspace-id": workspace_id,
+                "Content-Type": "application/json",
+            }
+            if wslh_token:
+                dispatch_headers["x-wslh-session-token"] = wslh_token
             res = _http_json(
                 f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
-                headers={
-                    "apikey": anon,
-                    "Authorization": f"Bearer {token}",
-                    "x-edupi-workspace-id": workspace_id,
-                    "Content-Type": "application/json",
-                },
+                headers=dispatch_headers,
                 body={
                     "action": "send_message",
                     "content": f"[语音后台派单] {instruction}",
-                    **({"session_id": session_id} if session_id else {}),
+                    **({"session_id": effective_sid} if effective_sid else {}),
                     "execution_target": "auto",
                     "thinking_level": "off",
                 },
                 method="POST",
-                timeout=8.0,
+                timeout=10.0,
             )
+            resolved_sid = ((res or {}).get("session") or {}).get("session_id") or effective_sid
+            assistant_msg = (res or {}).get("assistant_message") or {}
             return {
                 "ok": True,
                 "dispatched": True,
-                "title": instruction[:18],
-                "session_id": ((res or {}).get("session") or {}).get("session_id"),
+                "background_running": True,
+                "title": instruction[:20],
+                "session_id": resolved_sid,
+                "assistant_message_id": assistant_msg.get("message_id"),
+                "assistant_status": assistant_msg.get("status"),
                 "ms": int((time.time() - t0) * 1000),
             }
 
@@ -1997,23 +2051,26 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
     t_tools = time.time()
     actions = []
     read_summaries = []
+    dispatched_sid = None
     for tc in tool_calls[:4]:
         fn = (tc.get("function") or {})
         fn_name = str(fn.get("name") or "")
         raw_args = str(fn.get("arguments") or "{}")
-        if not fn_name:
+        if not fn_name or fn_name == "end_call":
             continue
         res = execute_voice_tool_sync(
             cfg,
             token,
             user_id,
             workspace_id,
-            session_id,
+            dispatched_sid or session_id,
             fn_name,
             raw_args,
             wslh_token=wslh_token,
             wslh_class_id=wslh_class_id,
         )
+        if res.get("ok") and res.get("session_id"):
+            dispatched_sid = str(res["session_id"])
         ok = bool(res.get("ok"))
         label = (
             str(res.get("undo_label") or "")
@@ -2067,20 +2124,21 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
     else:
         spoken_summary = direct_reply or "收到，已处理。"
 
-    effective_sid = session_id
-    try:
-        effective_sid = persist_voice_turn_sync(
-            cfg,
-            workspace_id,
-            session_id,
-            "walkie-talkie",
-            transcript,
-            spoken_summary,
-            user_id=user_id,
-            prefix="🎙️",
-        )
-    except Exception:
-        pass
+    effective_sid = dispatched_sid or session_id
+    if not dispatched_sid:
+        try:
+            effective_sid = persist_voice_turn_sync(
+                cfg,
+                workspace_id,
+                effective_sid,
+                "walkie-talkie",
+                transcript,
+                spoken_summary,
+                user_id=user_id,
+                prefix="🎙️",
+            )
+        except Exception:
+            pass
 
     return {
         "ok": True,
@@ -2210,6 +2268,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     "cached_greetings": sorted(GREETING_CACHE.keys()),
                     "features": [
                         "aec_skip_greeting",
+                        "voice_end_call",
+                        "unified_session_background_dispatch",
                         "qwen_sentence_buffer",
                         "wslh_voice_tools",
                         "walkie_talkie",
@@ -2247,7 +2307,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         token = str(auth_req.get("token") or "")
         workspace_id = str(auth_req.get("workspace_id") or "")
         session_id = str(auth_req.get("session_id") or "")
-        skip_greeting = bool(auth_req.get("skip_greeting", False))
+        skip_greeting = bool(auth_req.get("skip_greeting", True))
         wslh_token = str(auth_req.get("wslh_session_token") or "").strip()
         wslh_class_id = str(auth_req.get("wslh_class_id") or "").strip()
         wslh_class_name = str(auth_req.get("wslh_class_name") or "").strip()
@@ -2424,6 +2484,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             "assistant_text": [],
             "response_active": False,
             "pending_tool_calls": 0,
+            "end_call_requested": False,
+            "dispatched_in_turn": False,
         }
 
         # OpenAI streams ultra-fast (~375ms first chunk).
@@ -2623,19 +2685,42 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                             token,
                             user_id,
                             workspace_id,
-                            session_id,
+                            turn_state["session_id"],
                             fn_name,
                             raw_args,
                             wslh_token,
                             wslh_class_id,
                         )
                         log.info(
-                            "Voice tool done ws=%s fn=%s ok=%s ms=%s",
+                            "Voice tool done ws=%s fn=%s ok=%s ms=%s sid=%s",
                             workspace_id[:8],
                             fn_name,
                             tool_res.get("ok"),
                             tool_res.get("ms"),
+                            str(tool_res.get("session_id") or turn_state["session_id"])[:16],
                         )
+                        if tool_res.get("ok") and tool_res.get("session_id"):
+                            bound_sid = str(tool_res["session_id"])
+                            turn_state["session_id"] = bound_sid
+                            if fn_name == "dispatch_heavy_task":
+                                turn_state["dispatched_in_turn"] = True
+                            await ws_send_json(
+                                c_writer,
+                                {
+                                    "type": "session_bound",
+                                    "session_id": bound_sid,
+                                    "background_running": fn_name == "dispatch_heavy_task",
+                                    "title": tool_res.get("title"),
+                                },
+                                lock=c_lock,
+                            )
+                        if fn_name == "end_call" or tool_res.get("end_call"):
+                            turn_state["end_call_requested"] = True
+                            await ws_send_json(
+                                c_writer,
+                                {"type": "call_end_requested", "reason": tool_res.get("reason") or "老师道别"},
+                                lock=c_lock,
+                            )
                         detail = str(
                             tool_res.get("title")
                             or tool_res.get("student")
@@ -2714,7 +2799,66 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     await flush_audio_chunk(final=True)
                     u_txt = turn_state["user_transcript"]
                     a_txt = "".join(turn_state["assistant_text"]).strip()
-                    if u_txt or a_txt:
+                    dispatched_in_turn = bool(turn_state.get("dispatched_in_turn"))
+                    end_call_flag = bool(turn_state.get("end_call_requested"))
+                    if not end_call_flag and u_txt and GOODBYE_INTENT_RE.search(u_txt):
+                        end_call_flag = True
+                        await ws_send_json(
+                            c_writer,
+                            {"type": "call_end_requested", "reason": "语音道别挂断"},
+                            lock=c_lock,
+                        )
+                    # Deterministic Server Safety Net (protects BOTH OpenAI Realtime & Qwen Realtime!):
+                    # If the teacher asked for a file/document/image OR the voice model promised background dispatch
+                    # without invoking dispatch_heavy_task, dispatch it immediately into the SAME session!
+                    if not dispatched_in_turn and u_txt and (
+                        HEAVY_TASK_INTENT_RE.search(u_txt)
+                        or (a_txt and PROMISED_DISPATCH_RE.search(a_txt))
+                    ):
+                        clean_instr = GOODBYE_INTENT_RE.sub("", u_txt).strip(" ，。！？,!?")
+                        if clean_instr:
+                            log.info("Safety-net background dispatch ws=%s instr=%s", workspace_id[:8], clean_instr[:80])
+                            auto_res = await loop.run_in_executor(
+                                None,
+                                execute_voice_tool_sync,
+                                cfg,
+                                token,
+                                user_id,
+                                workspace_id,
+                                turn_state["session_id"],
+                                "dispatch_heavy_task",
+                                json.dumps({"instruction": clean_instr}, ensure_ascii=False),
+                                wslh_token,
+                                wslh_class_id,
+                            )
+                            if auto_res.get("ok") and auto_res.get("session_id"):
+                                bound_sid = str(auto_res["session_id"])
+                                turn_state["session_id"] = bound_sid
+                                dispatched_in_turn = True
+                                await ws_send_json(
+                                    c_writer,
+                                    {
+                                        "type": "tool_event",
+                                        "status": "done",
+                                        "tool": "dispatch_heavy_task",
+                                        "ok": True,
+                                        "label": f"已后台挂载执行 · {clean_instr[:16]}",
+                                        "ms": auto_res.get("ms"),
+                                    },
+                                    lock=c_lock,
+                                )
+                                await ws_send_json(
+                                    c_writer,
+                                    {
+                                        "type": "session_bound",
+                                        "session_id": bound_sid,
+                                        "background_running": True,
+                                        "title": auto_res.get("title") or clean_instr[:20],
+                                    },
+                                    lock=c_lock,
+                                )
+                    # Only append voice transcript turn if dispatch_heavy_task did NOT already enqueue the live turn in this session
+                    if (u_txt or a_txt) and not dispatched_in_turn:
                         try:
                             eff_sid = await loop.run_in_executor(
                                 None,
@@ -2740,11 +2884,15 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                             "session_id": turn_state["session_id"] or None,
                             "user_transcript": u_txt,
                             "assistant_text": a_txt,
+                            "end_call": end_call_flag,
+                            "background_running": dispatched_in_turn,
                         },
                         lock=c_lock,
                     )
                     turn_state["user_transcript"] = ""
                     turn_state["assistant_text"].clear()
+                    turn_state["end_call_requested"] = False
+                    turn_state["dispatched_in_turn"] = False
                 elif t == "error":
                     err_obj = ev.get("error") or {}
                     code = str(err_obj.get("code") or "")
