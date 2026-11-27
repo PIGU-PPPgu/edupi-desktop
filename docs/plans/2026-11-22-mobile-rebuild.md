@@ -55,7 +55,7 @@
 | M6 | 云端 Headless Runtime | 验收通过（已常驻上线） | 已于 WorkClaw 部署 `edupi-headless-pi.service`（`active` 常驻守护进程），接入用户授权的 Magpie（优先 `group/coding-free`，自动回退 `group/coding-l1`，不设预算上限），每 25s 上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（严格桌面优先退让） | 已上线运行 |
 | M7 | 推送通知与提醒续聊 | 验收通过（APNs 注册已实机核验） | Apple Developer APNs 密钥 `QLMBSX2664` 已上云 WorkClaw；用户真机安装 `1.0.0 (19)` 后 `edupi.mobile_push_tokens` 已实测收到真实 APNs 设备令牌（`2026-11-26 03:22:52 UTC`），客户端 48h 排程 + `edupi-chime.wav` 持续包含于 `1.0.0 (20)` | 真机 APNs 令牌已注册 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (31)`（`com.abcwyc.edupi` + 原生 Swift `ZhixueNativeQrClient` 零 WKWebView ITP 扫码直连 + 无 `<Modal>` 碰撞/30fps 丝滑来电接通 + 「积累」Tab 苹果/Notion 指挥中枢重构 + `time-sensitive` 签名权限 + `changyan.com/zhixue.com` ATS 豁免 + `EduPiWidget (31)` + `EduPiShare (31)` + `edupi-ringtone.wav`）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-27 21:41:42 +08:00），`/tmp/edupi-sim-b31`、`/tmp/edupi-tf-archive-b31`、`mobile/ios/` 与 `scripts/__pycache__/` 共 9.5 GiB 临时产物已彻底清理；待用户真机安装 `1.0.0 (31)` 验收 | 已上传 TestFlight `1.0.0 (31)`，待真机验收 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (32)`（`com.abcwyc.edupi` + 全站原生 `BreathingDot` 呼吸灯与「正在上课」动态倒计时 + 首页方案 A 左侧竖轨/零滚线静谧卡片 + 全站去 30fps 重绘 + 首页顶栏/焦点去重与 2×2 磁贴手感 + 「班务」页 2×2 瘦身 + 「工作区」完成态划线 + Build 31 全部原生智学网扫码与零卡顿来电）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-27 22:30:01 +08:00），`/tmp/edupi-sim-b32`、`/tmp/edupi-tf-archive-b32`、`mobile/ios/` 与 `scripts/__pycache__/` 共 9.4 GiB 临时产物已彻底清理；待用户真机安装 `1.0.0 (32)` 验收 | 已上传 TestFlight `1.0.0 (32)`，待真机验收 |
 | M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
 | M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | 已包含于 `1.0.0 (24)` |
 | M16 | 万事留痕 APNs 动态 `bundleId` 推送路由（跨仓授权完成） | 验收通过（云端已上线生效） | 已核验腾讯云 CloudBase 生产环境：`Headteacher-helper` 提交 `a20779fe` 已部署生效，`apiCore`（`Active`，2026-11-26 16:11:28）具备全量 APNs 环境变量与 5 分钟 `mobile-push-maintenance` 定时器，`desktopWeb`（`Active`，2026-11-26 16:11:52）按 `X-Wslh-Client: edupi-ios` 写入 `com.abcwyc.edupi` + `edupi-chime.wav` | 已上线运行 |
@@ -73,7 +73,8 @@
 | M35 | `1.0.0 (28)` 智学网「忘密码也能登」手机居中美化与一键存二维码到相册 + 对话 0ms 乐观发送与一键转 Word/PPT/PDF + 首页最近生成文档直达 + 图片一键存相册 + 灵动岛防裁剪加固与小组件细节升级 | 已实现待验收 | 已上传 TestFlight `1.0.0 (28)`（2026-11-27 13:55:29 +08:00），已由 `M36`（`1.0.0 (29)`）继续新增「小派紧急主动来电（方案 2 · 仿微信语音呼入 + 接听直接语音汇报对话）」 | 已上传 TestFlight `1.0.0 (28)` |
 | M36 | `1.0.0 (29)` EduPi 账号密码重置（`pigou@edupi.local`）+ **小派紧急主动来电（方案 2 · Time-Sensitive APNs 专属铃声 + 仿微信全屏来电 + 接听 1 秒主动语音汇报并全双工直聊）**（16 Skills / 55 Tools） | 已实现待验收 | 已上传 TestFlight `1.0.0 (29)`（2026-11-27 14:36:54 +08:00）；真机实测暴露的智学网扫码后 ATS `-1022`、来电通话卡顿与锁屏缺少 `time-sensitive` 权限均已于 `M37`（`1.0.0 (30)`）根治 | 已上传 TestFlight `1.0.0 (29)` |
 | M37 | `1.0.0 (30)` 根治真机反馈 3 项故障：智学网扫码后 `open.changyan.com` ATS `-1022` 与 SSO 误校验 + 紧急来电通话 5 路去卡顿 + 补签 `time-sensitive` 权限与锁屏紧急来电实时活动大卡 | 已实现待验收 | 已上传 TestFlight `1.0.0 (30)`（2026-11-27 15:35:18 +08:00）；真机复测暴露的 `WKWebView` ITP 跨站丢 Cookie 回跳登录页与 `<Modal>` 叠层/动画重启导致的来电卡顿已于 `M38`（`1.0.0 (31)`）彻底根治 | 已上传 TestFlight `1.0.0 (30)` |
-| M38 | `1.0.0 (31)` 100% 原生 Swift 智学网扫码登录引擎（零 WKWebView ITP）+ 根治紧急来电接听卡顿/提速 2 倍 + 「积累」页面 Apple/Notion 指挥中枢重构 | 已实现待验收 | 原生 Swift `ZhixueNativeQrClient`（RFC-6265 Path-aware 多域 Cookie Jar + `CIQRCodeGenerator`）+ 纯 `<View>` 响铃层零 `<Modal>` 碰撞 + `BotAvatarCanvas` 解耦循环/30fps + 并行语音建连 + 重构「积累」Tab；84/84 全量回归 + 实测智学网线上接口 + Release 模拟器 + 真机 arm64 符号/权限核验 + `EduPi 1.0.0 (31)` TestFlight 上传全部通过（`** EXPORT SUCCEEDED **`，2026-11-27 21:41:42 +08:00），9.5 GiB 临时产物已清理 | 已上传 TestFlight `1.0.0 (31)`，待真机复测 |
+| M38 | `1.0.0 (31)` 100% 原生 Swift 智学网扫码登录引擎（零 WKWebView ITP）+ 根治紧急来电接听卡顿/提速 2 倍 + 「积累」页面 Apple/Notion 指挥中枢重构 | 已实现待验收 | 已上传 TestFlight `1.0.0 (31)`（2026-11-27 21:41:42 +08:00），已由 `M39`（`1.0.0 (32)`）叠加「正在上课」原生呼吸灯、方案 A 首页提示卡及全站 5 屏质感打磨 | 已上传 TestFlight `1.0.0 (31)` |
+| M39 | `1.0.0 (32)` 「正在上课」原生呼吸灯 + 首页提示卡方案 A（去滚线/零 30fps 重绘）+ 首页/班务/工作区/登录/聊天全站视觉减负与质感统一 | 已实现待验收 | 全套 15 组回归测试（含新增「正在上课：数学（705班）· 剩 22 分」单测与 M39 契约校验）+ Release 模拟器截图 + 真机 arm64 签名 Archive 核验 + `EduPi 1.0.0 (32)` TestFlight 上传全部通过（`** EXPORT SUCCEEDED **`，2026-11-27 22:30:01 +08:00），9.4 GiB 临时产物已清理 | 已上传 TestFlight `1.0.0 (32)`，待真机验收 |
 
 ---
 
@@ -952,5 +953,28 @@
     - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 21:41:42 +08:00`）。
   - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b31`（`6.1G`）、`/tmp/edupi-tf-archive-b31`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.5 GiB**（根分区可用 `613 GiB`）。
 - **未验证条件（需物理设备体验验收）**：
-  1. 物理 iPhone 更新 TestFlight **`EduPi 1.0.0 (31)`** 后实测：智学网原生二维码保存/扫码直连与自动抓数、紧急来电接听流畅度与通话稳定度，以及新版「积累」页面视觉与交互；
-  2. 若确认仅用于 TestFlight / 非中国大陆区上架并希望锁屏原生全屏来电盖屏，后续可按需加装 CallKit + PushKit VoIP。
+  1. 已由 `M39`（`1.0.0 (32)`）完整承接，并叠加用户选定的「正在上课」原生呼吸灯、方案 A 首页提示卡与全站 5 屏细节打磨。
+
+### M39：`1.0.0 (32)` 「正在上课」原生呼吸灯 + 首页提示卡方案 A（彻底去滚线/零 30fps 重绘）+ 全站 5 屏视觉减负与交互质感统一
+- **状态**：已实现待验收（静态门禁、全量 15 组回归测试、Release 模拟器截图、真机 arm64 签名 Archive 符号/权限核验与 `EduPi 1.0.0 (32)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理真机实测验收）
+- **核心落地内容（全部按用户选定的「方案 A + 全套打包打磨」落地）**：
+  1. **原生 `BreathingDot` 呼吸灯 + 「正在上课」动态状态与语病修复（[`Pill.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/Pill.tsx), [`dayRhythm.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/dayRhythm.ts), [`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx)）**：
+     - 在 `Pill.tsx` 实现 100% 原生驱动（`useNativeDriver: true`，自动遵循系统减弱动态效果）的 `BreathingDot`（核心实心圆点 + 缓慢扩散淡出的柔光环）及 `Pill.pulseDot` 属性；
+     - `dayRhythm.ts` 新增 `isClassInProgress` 与 `classRemainingMinutes`，修正原 `距数学（705班）正在上课` 语病为 **`正在上课：数学（705班）`** 与 **`正在上课 · 剩 XX 分`**；
+     - 首页今日节奏卡在上课中自动切出焦橙/电光蓝呼吸灯胶囊 + 左侧 3px 实况竖轨；首页「近期 AI 协作」的 **`进行中`** 与 L4 **`静默值守中`** 绿点同步接入呼吸灯。
+  2. **首页 L4 提示卡方案 A + 全站 `BorderBeamCard` 去滚线与消除 30fps JS 重绘（[`ProactivePulseSection.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ProactivePulseSection.tsx), [`BorderBeamCard.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/BorderBeamCard.tsx), [`login.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/login.tsx)）**：
+     - 彻底移除 `BorderBeamCard` 中的 SVG `strokeDashoffset` 绕圈线条与 `requestAnimationFrame` + `setPhase` 30fps React 重渲染循环，改为纯原生 `Animated` 聚焦柔和边线高光（登录页在空态时完全静默、输入/登录时才轻柔亮起；聊天输入框聚焦或 AI 工作中柔和亮边）；
+     - 首页 L4 主动副驾重点/已备草稿卡改用 **方案 A**（Apple Notes / Linear 风格）：左侧 3px 精致圆角主题竖轨 + 轻柔浮影 + 顶部状态角标慢速呼吸灯，安静高级零视觉干扰。
+  3. **首页、班务与工作区全站细节统一（[`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx), [`homeroom.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/homeroom.tsx), [`tasks.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/tasks.tsx), [`GroupedList.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/GroupedList.tsx)）**：
+     - **首页**：移除顶栏右侧与左侧空间胶囊重复的 `…` 图标（5 键减为 4 键）；2×2 快捷入口统一升级为圆角图标徽章 + `0.97` 弹性按压手感；早/课间顶部节奏卡已展示当前/下节课时，「当前焦点」自动去重不再重复展示同一节课；
+     - **班务页**：去掉顶部重复的「课表与行事历」胶囊，将高频 4 项重塑为与首页/积累一致的 **2×2 磁贴网格**（待打卡考勤自带呼吸灯），并将体育考勤/成绩分析/发展报告/通知模板/风险台账/教学反思收纳至可折叠「更多班务与家校工具」抽屉，首屏清爽约 35%；
+     - **工作区**：`Row` 新增 `strikethrough` 与 `muted` 属性，已完成任务柔和划线降权，`待确认` 筛选签有待审事项时显示强调微圆点。
+- **实测与发布证据（2026-11-27）**：
+  - **静态门禁与全量回归（15 组全绿）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；`b22` 新增 `inClass` 单测通过（`isClassInProgress: true`, `classRemainingMinutes: 22`, `headline: "正在上课：数学（705班）"`, `countdownBadge: "正在上课 · 剩 22 分"`），`b29` 新增 M39 全部契约校验通过，`b29`–`b16` + `l4-core` + `wslh-contract`（140 次 HTTP）全绿。
+  - **Release 模拟器与真机 arm64 Archive / TestFlight `EduPi 1.0.0 (32)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (32)`）编译启动零崩溃，肉眼核对登录卡滚线彻底消除（[cp-b32-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b32-sim.png)）；
+    - 真机签名 Archive 核验：`1.0.0 / 32`、`changyan.com` & `zhixue.com` ATS `true`、`NSSupportsLiveActivities = true`、`com.apple.developer.usernotifications.time-sensitive = true`、`edupi-ringtone.wav` + `edupi-chime.wav`、`EduPiWidget (32)`、`EduPiShare (32)` 与全部 5 项 Swift 原生符号齐全；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 22:30:01 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b32`（`6.0G`）、`/tmp/edupi-tf-archive-b32`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.4 GiB**（根分区可用 `612 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 物理 iPhone 更新 TestFlight **`EduPi 1.0.0 (32)`** 后实机体验：智学网原生扫码直连、无卡顿紧急来电、首页「正在上课」呼吸灯与方案 A 提示卡，以及新版「班务」「工作区」「积累」三屏视觉与交互手感。

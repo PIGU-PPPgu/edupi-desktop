@@ -1,10 +1,10 @@
-/*!
- * Native React Native SVG port of LeiBox's BorderBeam (border-beam, MIT License).
- * Glides a razor-thin luminous accent beam smoothly around a hairline card border.
+/**
+ * Serene Editorial Focus Card (M39 · Zero rotating border lines, zero 30fps JS re-renders).
+ * Keeps a crisp Apple/Linear hairline border and smoothly illuminates its edge tint on focus/active state
+ * using 100% native-driver Animated opacity.
  */
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
-import Svg, { Rect } from 'react-native-svg';
+import { Animated, Easing, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { useTheme } from '@/theme';
 
@@ -21,74 +21,47 @@ export function BorderBeamCard({
   active = true,
   style,
 }: BorderBeamCardProps) {
-  const { colors } = useTheme();
-  const [box, setBox] = useState({ width: 0, height: 0 });
-  const [phase, setPhase] = useState(0);
+  const { colors, isDark } = useTheme();
+  const [highlightOpacity] = useState(() => new Animated.Value(active ? 1 : 0));
 
   useEffect(() => {
-    if (!active || box.width <= 0 || box.height <= 0) return;
-    let rafId = 0;
-    let skip = 0;
-    const start = Date.now();
-    const loop = () => {
-      rafId = requestAnimationFrame(loop);
-      skip = (skip + 1) % 2;
-      if (skip === 0) {
-        setPhase(((Date.now() - start) % 5200) / 5200);
-      }
-    };
-    rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
-  }, [active, box.height, box.width]);
-
-  const handleLayout = (event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    if (Math.abs(width - box.width) > 1 || Math.abs(height - box.height) > 1) {
-      setBox({ width, height });
-    }
-  };
-
-  const perimeter =
-    box.width > 0 && box.height > 0
-      ? 2 * (box.width + box.height - 4 * radius) + 2 * Math.PI * radius
-      : 0;
-  const beamLen = Math.max(48, perimeter * 0.18);
-  const dashOffset = -phase * perimeter;
+    Animated.timing(highlightOpacity, {
+      toValue: active ? 1 : 0,
+      duration: 240,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [active, highlightOpacity]);
 
   return (
     <View
-      onLayout={handleLayout}
       style={[
         styles.root,
         {
           borderRadius: radius,
           backgroundColor: colors.surface,
           borderColor: colors.border,
+          shadowColor: colors.shadowColor,
+          shadowOpacity: active ? (isDark ? 0.22 : 0.06) : 0,
+          shadowRadius: active ? 10 : 0,
+          shadowOffset: { width: 0, height: 3 },
         },
         style,
       ]}>
       {children}
-      {active && perimeter > 0 ? (
-        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          <Svg width={box.width} height={box.height}>
-            <Rect
-              x={1}
-              y={1}
-              width={Math.max(0, box.width - 2)}
-              height={Math.max(0, box.height - 2)}
-              rx={Math.max(0, radius - 1)}
-              ry={Math.max(0, radius - 1)}
-              fill="none"
-              stroke={colors.accent}
-              strokeWidth={1.6}
-              strokeOpacity={0.78}
-              strokeLinecap="round"
-              strokeDasharray={`${beamLen} ${Math.max(1, perimeter - beamLen)}`}
-              strokeDashoffset={dashOffset}
-            />
-          </Svg>
-        </View>
-      ) : null}
+      {/* Crisp static focus perimeter — fades smoothly with native driver (zero running dash line) */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          styles.focusOverlay,
+          {
+            borderRadius: radius,
+            borderColor: colors.accentBorder,
+            opacity: highlightOpacity,
+          },
+        ]}
+      />
     </View>
   );
 }
@@ -98,5 +71,8 @@ const styles = StyleSheet.create({
     position: 'relative',
     borderWidth: StyleSheet.hairlineWidth * 1.5,
     overflow: 'hidden',
+  },
+  focusOverlay: {
+    borderWidth: 1.25,
   },
 });

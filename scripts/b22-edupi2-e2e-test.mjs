@@ -134,6 +134,19 @@ await test("3. Living DayRhythm logic (morning / recess countdown + matched arti
   assert.equal(recess.countdownBadge, "还有 22 分钟");
   assert.equal(recess.matchedArtifactId, "art-1");
   assert.equal(recess.primaryCtaAction, "open_artifact");
+  assert.equal(recess.isClassInProgress, false);
+
+  const inClass = mod.computeDayRhythm({
+    nowMinutes: 14 * 60 + 18,
+    todayTimetable: slots,
+    pendingTasks: [{ task_id: "t1", title: "批改试卷", stage: "todo" }],
+    reviewTasks: [],
+    artifacts: arts,
+  });
+  assert.equal(inClass.isClassInProgress, true);
+  assert.equal(inClass.classRemainingMinutes, 22);
+  assert.equal(inClass.headline, "正在上课：数学（705班）");
+  assert.equal(inClass.countdownBadge, "正在上课 · 剩 22 分");
 
   const evening = mod.computeDayRhythm({
     nowMinutes: 17 * 60 + 20,

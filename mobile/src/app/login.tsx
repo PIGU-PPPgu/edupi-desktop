@@ -110,7 +110,7 @@ export default function LoginScreen() {
             <BrandMark size={38} withWordmark subtitle="教学协作工作台" />
           </View>
 
-          <BorderBeamCard radius={radii.lg} active>
+          <BorderBeamCard radius={radii.lg} active={loading || account.length > 0 || password.length > 0}>
             <View
               style={[
                 styles.formCard,

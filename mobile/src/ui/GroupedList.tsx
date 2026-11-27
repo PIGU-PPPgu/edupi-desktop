@@ -145,6 +145,8 @@ interface RowProps {
   chevron?: boolean;
   destructive?: boolean;
   disabled?: boolean;
+  strikethrough?: boolean;
+  muted?: boolean;
   onPress?: () => void;
   swipeActionLabel?: string;
   swipeActionIcon?: SFSymbol;
@@ -169,6 +171,8 @@ export function Row({
   chevron = false,
   destructive = false,
   disabled = false,
+  strikethrough = false,
+  muted = false,
   onPress,
   swipeActionLabel,
   swipeActionIcon,
@@ -207,8 +211,9 @@ export function Row({
           style={[
             typography.body,
             {
-              color: destructive ? colors.danger : colors.text,
-              fontWeight: '500',
+              color: destructive ? colors.danger : muted ? colors.textDim : colors.text,
+              fontWeight: muted ? '400' : '500',
+              textDecorationLine: strikethrough ? 'line-through' : 'none',
             },
           ]}>
           {title}

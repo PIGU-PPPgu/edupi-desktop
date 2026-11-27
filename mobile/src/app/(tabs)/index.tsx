@@ -845,13 +845,6 @@ export default function HomeScreen() {
               size={30}
               onPress={() => setQuickCaptureOpen(true)}
             />
-            <IconButton
-              icon="ellipsis"
-              accessibilityLabel="空间与账户"
-              variant="ghost"
-              size={34}
-              onPress={() => setAccountOpen(true)}
-            />
           </>
         }>
         {workspaceError || query.error ? (
@@ -913,22 +906,44 @@ export default function HomeScreen() {
               }}
               style={({ pressed }) => [
                 {
+                  position: 'relative',
                   backgroundColor: colors.surface,
-                  borderColor: colors.border,
+                  borderColor: dayRhythm.isClassInProgress ? colors.accentBorder : colors.border,
                   borderWidth: StyleSheet.hairlineWidth * 1.5,
-                  borderRadius: radii.md,
-                  paddingHorizontal: 14,
+                  borderRadius: radii.lg,
+                  paddingLeft: dayRhythm.isClassInProgress ? 17 : 15,
+                  paddingRight: 15,
                   paddingVertical: 13,
                   gap: 8,
                   opacity: pressed ? 0.92 : 1,
+                  transform: [{ scale: pressed ? 0.985 : 1 }],
                 },
               ]}>
+              {dayRhythm.isClassInProgress ? (
+                <View
+                  pointerEvents="none"
+                  style={[styles.rhythmLiveRail, { backgroundColor: colors.accent }]}
+                />
+              ) : null}
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Pill label={dayRhythm.phaseBadge} tone="accent" dot />
-                  {dayRhythm.countdownBadge ? (
-                    <Pill label={dayRhythm.countdownBadge} tone="neutral" />
-                  ) : null}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+                  {dayRhythm.isClassInProgress ? (
+                    <>
+                      <Pill
+                        label={dayRhythm.countdownBadge || '正在上课'}
+                        tone="accent"
+                        pulseDot
+                      />
+                      <Pill label={dayRhythm.phaseBadge} tone="neutral" />
+                    </>
+                  ) : (
+                    <>
+                      <Pill label={dayRhythm.phaseBadge} tone="accent" dot />
+                      {dayRhythm.countdownBadge ? (
+                        <Pill label={dayRhythm.countdownBadge} tone="neutral" />
+                      ) : null}
+                    </>
+                  )}
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                   <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
@@ -1147,16 +1162,21 @@ export default function HomeScreen() {
                         triggerLightHaptic();
                         setAttendanceOpen(true);
                       }}
-                      style={[
+                      style={({ pressed }) => [
                         styles.launchTile,
                         {
-                          backgroundColor: colors.surface,
-                          borderColor: colors.separator,
-                          borderRadius: radii.md,
+                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                          borderColor: absentToday > 0 ? colors.accentBorder : colors.border,
+                          borderRadius: radii.lg,
+                          transform: [{ scale: pressed ? 0.97 : 1 }],
                         },
                       ]}>
-                      <SymbolIcon name="checkmark.circle" size={18} color={colors.accent} />
-                      <Text style={[typography.headline, { color: colors.text }]}>考勤点名</Text>
+                      <View style={[styles.launchIconBadge, { backgroundColor: colors.accentSoft }]}>
+                        <SymbolIcon name="checkmark.circle" size={17} color={colors.accent} weight="semibold" />
+                      </View>
+                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                        考勤点名
+                      </Text>
                       <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                         {absentToday > 0 ? `今日缺勤 ${absentToday} 人` : '网格速点 · 自动保存'}
                       </Text>
@@ -1168,16 +1188,21 @@ export default function HomeScreen() {
                         triggerLightHaptic();
                         setHomeworkOpen(true);
                       }}
-                      style={[
+                      style={({ pressed }) => [
                         styles.launchTile,
                         {
-                          backgroundColor: colors.surface,
-                          borderColor: colors.separator,
-                          borderRadius: radii.md,
+                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                          borderColor: colors.border,
+                          borderRadius: radii.lg,
+                          transform: [{ scale: pressed ? 0.97 : 1 }],
                         },
                       ]}>
-                      <SymbolIcon name="book.closed" size={18} color={colors.accent} />
-                      <Text style={[typography.headline, { color: colors.text }]}>作业登记</Text>
+                      <View style={[styles.launchIconBadge, { backgroundColor: colors.accentSoft }]}>
+                        <SymbolIcon name="book.closed" size={17} color={colors.accent} weight="semibold" />
+                      </View>
+                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                        作业登记
+                      </Text>
                       <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                         4 列小卡 · 自动同步
                       </Text>
@@ -1190,16 +1215,21 @@ export default function HomeScreen() {
                       triggerLightHaptic();
                       setQuickNoteOpen(true);
                     }}
-                    style={[
+                    style={({ pressed }) => [
                       styles.launchTile,
                       {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.separator,
-                        borderRadius: radii.md,
+                        backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                        borderColor: colors.border,
+                        borderRadius: radii.lg,
+                        transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}>
-                    <SymbolIcon name="mic.badge.plus" size={18} color={colors.text} />
-                    <Text style={[typography.headline, { color: colors.text }]}>随手留痕</Text>
+                    <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
+                      <SymbolIcon name="mic.badge.plus" size={17} color={colors.text} weight="medium" />
+                    </View>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                      随手留痕
+                    </Text>
                     <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                       图文记录 · 原生录音
                     </Text>
@@ -1211,16 +1241,21 @@ export default function HomeScreen() {
                       triggerLightHaptic();
                       setBehaviorOpen(true);
                     }}
-                    style={[
+                    style={({ pressed }) => [
                       styles.launchTile,
                       {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.separator,
-                        borderRadius: radii.md,
+                        backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                        borderColor: colors.border,
+                        borderRadius: radii.lg,
+                        transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}>
-                    <SymbolIcon name="star.circle" size={18} color={colors.text} />
-                    <Text style={[typography.headline, { color: colors.text }]}>行为积分</Text>
+                    <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
+                      <SymbolIcon name="star.circle" size={17} color={colors.text} weight="medium" />
+                    </View>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                      行为积分
+                    </Text>
                     <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                       批量加减分 · 排行榜
                     </Text>
@@ -1232,16 +1267,21 @@ export default function HomeScreen() {
                       triggerLightHaptic();
                       openChat();
                     }}
-                    style={[
+                    style={({ pressed }) => [
                       styles.launchTile,
                       {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.separator,
-                        borderRadius: radii.md,
+                        backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                        borderColor: colors.accentBorder,
+                        borderRadius: radii.lg,
+                        transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}>
-                    <SymbolIcon name="sparkles" size={18} color={colors.accent} />
-                    <Text style={[typography.headline, { color: colors.text }]}>AI 协作</Text>
+                    <View style={[styles.launchIconBadge, { backgroundColor: colors.accentSoft }]}>
+                      <SymbolIcon name="sparkles" size={17} color={colors.accent} weight="semibold" />
+                    </View>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                      AI 协作
+                    </Text>
                     <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                       {spaceLabel} · 已连班务
                     </Text>
@@ -1255,16 +1295,21 @@ export default function HomeScreen() {
                       triggerLightHaptic();
                       openChat();
                     }}
-                    style={[
+                    style={({ pressed }) => [
                       styles.launchTile,
                       {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.separator,
-                        borderRadius: radii.md,
+                        backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                        borderColor: colors.accentBorder,
+                        borderRadius: radii.lg,
+                        transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}>
-                    <SymbolIcon name="sparkles" size={18} color={colors.accent} />
-                    <Text style={[typography.headline, { color: colors.text }]}>AI 协作</Text>
+                    <View style={[styles.launchIconBadge, { backgroundColor: colors.accentSoft }]}>
+                      <SymbolIcon name="sparkles" size={17} color={colors.accent} weight="semibold" />
+                    </View>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                      AI 协作
+                    </Text>
                     <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                       {spaceLabel}
                     </Text>
@@ -1279,16 +1324,21 @@ export default function HomeScreen() {
                           '请结合我的周课表、教学记忆与班级学情，帮我准备下一节课的 40 分钟教案与随堂小测（含参考答案）。',
                       });
                     }}
-                    style={[
+                    style={({ pressed }) => [
                       styles.launchTile,
                       {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.separator,
-                        borderRadius: radii.md,
+                        backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                        borderColor: colors.border,
+                        borderRadius: radii.lg,
+                        transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}>
-                    <SymbolIcon name="book.closed" size={18} color={colors.text} />
-                    <Text style={[typography.headline, { color: colors.text }]}>课前准备</Text>
+                    <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
+                      <SymbolIcon name="book.closed" size={17} color={colors.text} weight="medium" />
+                    </View>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                      课前准备
+                    </Text>
                     <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                       教案与随堂测
                     </Text>
@@ -1300,16 +1350,21 @@ export default function HomeScreen() {
                       triggerLightHaptic();
                       setObsCreateOpen(true);
                     }}
-                    style={[
+                    style={({ pressed }) => [
                       styles.launchTile,
                       {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.separator,
-                        borderRadius: radii.md,
+                        backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                        borderColor: colors.border,
+                        borderRadius: radii.lg,
+                        transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}>
-                    <SymbolIcon name="note.text.badge.plus" size={18} color={colors.text} />
-                    <Text style={[typography.headline, { color: colors.text }]}>记录观察</Text>
+                    <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
+                      <SymbolIcon name="note.text.badge.plus" size={17} color={colors.text} weight="medium" />
+                    </View>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                      记录观察
+                    </Text>
                     <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                       学情与同伴互动
                     </Text>
@@ -1321,20 +1376,26 @@ export default function HomeScreen() {
                       triggerLightHaptic();
                       setGraphOpen(true);
                     }}
-                    style={[
+                    style={({ pressed }) => [
                       styles.launchTile,
                       {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.separator,
-                        borderRadius: radii.md,
+                        backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                        borderColor: colors.border,
+                        borderRadius: radii.lg,
+                        transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}>
-                    <SymbolIcon
-                      name="point.3.connected.trianglepath.dotted"
-                      size={18}
-                      color={colors.text}
-                    />
-                    <Text style={[typography.headline, { color: colors.text }]}>知识与关系图谱</Text>
+                    <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
+                      <SymbolIcon
+                        name="point.3.connected.trianglepath.dotted"
+                        size={17}
+                        color={colors.text}
+                        weight="medium"
+                      />
+                    </View>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                      知识与关系图谱
+                    </Text>
                     <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                       学习 · 互动 · 家校
                     </Text>
@@ -1343,8 +1404,8 @@ export default function HomeScreen() {
               )}
             </View>
 
-            {/* Current Focus Strip (Next class + urgent Wslh risks/absences + review tasks) */}
-            {(nextSlot ||
+            {/* Current Focus Strip (Deduplicated: skips nextSlot when top Rhythm Card already displays it) */}
+            {((nextSlot && dayRhythm.phase === 'evening') ||
               nextCal ||
               reviewTasks.length > 0 ||
               (wslh.linked && (absentToday > 0 || urgentRisks.length > 0))) ? (
@@ -1387,7 +1448,7 @@ export default function HomeScreen() {
                       })
                     : null}
 
-                  {nextSlot ? (
+                  {nextSlot && dayRhythm.phase === 'evening' ? (
                     <Row
                       title={`${nextSlot.subject || '课程'}${nextSlot.class_name ? ` · ${nextSlot.class_name}` : ''}`}
                       subtitle={nextSlot.notes || '点击前往日程查看本周完整课表'}
@@ -1461,7 +1522,7 @@ export default function HomeScreen() {
                       icon="bubble.left.and.bubble.right"
                       trailing={
                         s.is_running || s.status === 'running' ? (
-                          <Pill label="进行中" tone="accent" dot />
+                          <Pill label="进行中" tone="accent" pulseDot />
                         ) : s.source_kind === 'desktop' ? (
                           <Pill label="电脑端" tone="neutral" />
                         ) : undefined
@@ -1818,6 +1879,15 @@ const styles = StyleSheet.create({
     width: StyleSheet.hairlineWidth,
     marginVertical: 4,
   },
+  rhythmLiveRail: {
+    position: 'absolute',
+    left: 0,
+    top: 14,
+    bottom: 14,
+    width: 3,
+    borderTopRightRadius: 3,
+    borderBottomRightRadius: 3,
+  },
   launchGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1825,9 +1895,17 @@ const styles = StyleSheet.create({
   },
   launchTile: {
     width: '48.2%',
-    padding: 14,
+    padding: 13,
     gap: 6,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
+  },
+  launchIconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
   },
   offlineBanner: {
     flexDirection: 'row',

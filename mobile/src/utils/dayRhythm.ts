@@ -27,6 +27,8 @@ export interface DayRhythmSummary {
   headline: string;
   subline: string;
   countdownBadge: string | null;
+  isClassInProgress: boolean;
+  classRemainingMinutes: number | null;
   matchedArtifactId: string | null;
   matchedArtifactTitle: string | null;
   primaryCtaLabel: string;
@@ -69,7 +71,10 @@ function formatHHMM(minutes: number): string {
 }
 
 function formatCountdown(diffMin: number): string {
-  if (diffMin <= 0) return '正在上课';
+  if (diffMin <= 0) {
+    const remaining = 40 + diffMin;
+    return remaining > 0 && remaining < 40 ? `正在上课 · 剩 ${remaining} 分` : '正在上课';
+  }
   if (diffMin < 60) return `还有 ${diffMin} 分钟`;
   const h = Math.floor(diffMin / 60);
   const m = diffMin % 60;
@@ -128,6 +133,8 @@ export function computeDayRhythm(params: {
 
   const diffMin =
     nextEntry && nextEntry.startMin !== null ? nextEntry.startMin - nowMin : null;
+  const isClassInProgress = diffMin !== null && diffMin <= 0 && diffMin >= -40;
+  const classRemainingMinutes = isClassInProgress ? Math.max(0, 40 + diffMin) : null;
   const countdownBadge =
     diffMin !== null && diffMin >= -40 && diffMin <= 240 ? formatCountdown(diffMin) : null;
   const nextSub = nextEntry?.startMin != null
@@ -152,9 +159,15 @@ export function computeDayRhythm(params: {
     return {
       phase,
       phaseBadge: '早间晨报',
-      headline: nextSlot ? `下一节：${nextTitle}` : '早安，今日节奏已就绪',
+      headline: isClassInProgress
+        ? `正在上课：${nextTitle}`
+        : nextSlot
+          ? `下一节：${nextTitle}`
+          : '早安，今日节奏已就绪',
       subline: parts.join(' · '),
       countdownBadge,
+      isClassInProgress,
+      classRemainingMinutes,
       matchedArtifactId: matchedArtifact?.artifact_id ?? null,
       matchedArtifactTitle: matchedArtifact?.title ?? null,
       primaryCtaLabel: matchedArtifact ? '打开备课产物' : nextSlot ? '一键课前准备' : '查看任务板',
@@ -168,8 +181,9 @@ export function computeDayRhythm(params: {
   }
 
   if (phase === 'recess') {
-    const headline =
-      nextSlot && countdownBadge
+    const headline = isClassInProgress
+      ? `正在上课：${nextTitle}`
+      : nextSlot && countdownBadge
         ? `距${nextTitle}${countdownBadge}`
         : nextSlot
           ? `下一节：${nextTitle}`
@@ -191,6 +205,8 @@ export function computeDayRhythm(params: {
       headline,
       subline,
       countdownBadge,
+      isClassInProgress,
+      classRemainingMinutes,
       matchedArtifactId: matchedArtifact?.artifact_id ?? null,
       matchedArtifactTitle: matchedArtifact?.title ?? null,
       primaryCtaLabel: matchedArtifact ? '打开教案/讲义' : nextSlot ? '速备下节课' : '推进任务',
@@ -218,6 +234,8 @@ export function computeDayRhythm(params: {
         ? `${closeoutPieces.join(' · ')} · 一键梳理明日提醒`
         : '辛苦了！可一键生成明日晨检与备课清单',
     countdownBadge: null,
+    isClassInProgress: false,
+    classRemainingMinutes: null,
     matchedArtifactId: null,
     matchedArtifactTitle: null,
     primaryCtaLabel: '一键今日收口',

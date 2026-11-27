@@ -19,7 +19,7 @@ import { useTheme } from '@/theme';
 import type { NotificationDiagnostics } from '@/utils/notifications';
 import type { NotificationSoundMode } from '@/utils/notificationScheduler';
 import {
-  BorderBeamCard,
+  BreathingDot,
   Button,
   Card,
   GroupedList,
@@ -113,7 +113,7 @@ function StackedMetaTags({ item }: { item: ProactivePulseItem }) {
             },
           ]}>
           {tag.highlight ? (
-            <View style={[styles.metaDot, { backgroundColor: colors.accent }]} />
+            <BreathingDot color={colors.accent} size={5} periodMs={2600} />
           ) : null}
           <Text
             numberOfLines={1}
@@ -288,17 +288,27 @@ function PulseCardSurface({
     </View>
   );
 
-  // Use LeiBox BorderBeamCard perimeter glow for urgent/draft-ready items (NO chunky top stripe!)
+  // Scheme A (M39): Editorial Apple Notes / Linear inset left accent rail + soft elevation + breathing dot
+  // (replaces distracting rotating BorderBeam SVG lines and eliminates 30fps JS re-renders!)
   if (isHighlight) {
     return (
-      <BorderBeamCard
-        active
-        radius={16}
-        style={{
-          backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
-        }}>
+      <View
+        style={[
+          styles.editorialHighlightCard,
+          {
+            backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
+            borderColor: colors.accentBorder,
+            borderRadius: 16,
+            shadowColor: colors.shadowColor,
+            shadowOpacity: isDark ? 0.26 : 0.08,
+          },
+        ]}>
+        <View
+          pointerEvents="none"
+          style={[styles.editorialRail, { backgroundColor: colors.accent }]}
+        />
         {content}
-      </BorderBeamCard>
+      </View>
     );
   }
 
@@ -625,7 +635,7 @@ export function ProactivePulseSection({
               borderRadius: radii.md,
             },
           ]}>
-          <View style={[styles.liveGreenDot, { backgroundColor: colors.success }]} />
+          <BreathingDot color={colors.success} size={6} periodMs={2800} />
           <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
             今日暂无紧急缺口 · 小派静默值守中
           </Text>
@@ -1138,12 +1148,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
+  editorialHighlightCard: {
+    position: 'relative',
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
+  },
+  editorialRail: {
+    position: 'absolute',
+    left: 0,
+    top: 14,
+    bottom: 14,
+    width: 3,
+    borderTopRightRadius: 3,
+    borderBottomRightRadius: 3,
+  },
   plainDeckCard: {
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   pulseInner: {
-    paddingHorizontal: 15,
+    paddingLeft: 17,
+    paddingRight: 15,
     paddingTop: 14,
     paddingBottom: 12,
     gap: 10,

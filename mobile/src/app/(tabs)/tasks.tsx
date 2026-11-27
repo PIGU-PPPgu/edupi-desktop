@@ -434,8 +434,21 @@ export default function WorkspaceBoardScreen() {
                       {
                         borderRadius: radii.sm,
                         backgroundColor: active ? colors.text : 'transparent',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
                       },
                     ]}>
+                    {tab.key === 'review' && count > 0 && !active ? (
+                      <View
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: 3,
+                          backgroundColor: colors.accent,
+                        }}
+                      />
+                    ) : null}
                     <Text
                       style={[
                         typography.footnote,
@@ -478,6 +491,8 @@ export default function WorkspaceBoardScreen() {
                       title={task.title}
                       subtitle={subtitle || undefined}
                       subtitleLines={1}
+                      strikethrough={isDone}
+                      muted={isDone}
                       leading={
                         <Pressable
                           accessibilityRole="button"

@@ -193,6 +193,34 @@ await test("2. Mobile app.json, iOS notification category, UrgentIncomingCallHos
   assert.match(wbSrc, /styles\.metricRow/);
   assert.match(wbSrc, /styles\.tileGrid/);
   assert.match(wbSrc, /zhixueQuery/);
+
+  // Build 32 (M39) BreathingDot live class indicator, Scheme A editorial proactive card (zero rotating SVG beam),
+  // Home dedupe/tactile polish, Homeroom 2x2 slim-down & Workspace completed task strikethrough
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 32, `Expected buildNumber >= 32, got ${appJson.expo.ios.buildNumber}`);
+  const pillSrc = fs.readFileSync(path.join(MOBILE, "src/ui/Pill.tsx"), "utf8");
+  assert.match(pillSrc, /export function BreathingDot/);
+  assert.match(pillSrc, /pulseDot\?: boolean/);
+
+  const beamSrc = fs.readFileSync(path.join(MOBILE, "src/ui/BorderBeamCard.tsx"), "utf8");
+  assert.ok(!beamSrc.includes("strokeDashoffset"), "BorderBeamCard must NOT render rotating SVG strokeDashoffset line");
+  assert.ok(!beamSrc.includes("requestAnimationFrame"), "BorderBeamCard must NOT run 30fps JS requestAnimationFrame loop");
+
+  const pulseSrc = fs.readFileSync(path.join(MOBILE, "src/components/ProactivePulseSection.tsx"), "utf8");
+  assert.match(pulseSrc, /editorialRail/);
+  assert.match(pulseSrc, /BreathingDot/);
+  assert.ok(!pulseSrc.includes("BorderBeamCard"), "ProactivePulseSection must use Scheme A editorial rail instead of BorderBeamCard");
+
+  const homeSrc = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/index.tsx"), "utf8");
+  assert.match(homeSrc, /dayRhythm\.isClassInProgress/);
+  assert.match(homeSrc, /rhythmLiveRail/);
+  assert.match(homeSrc, /pulseDot/);
+  assert.match(homeSrc, /launchIconBadge/);
+
+  const hrSrc = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/homeroom.tsx"), "utf8");
+  assert.match(hrSrc, /homeroomTileGrid/);
+
+  const tasksSrc = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/tasks.tsx"), "utf8");
+  assert.match(tasksSrc, /strikethrough=\{isDone\}/);
 });
 
 if (LIVE) {
