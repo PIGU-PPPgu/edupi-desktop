@@ -88,6 +88,9 @@ export interface RealtimeCallModalProps {
   workspaceId: string | null;
   sessionId: string | null;
   screenContext?: string;
+  /** When answering an urgent proactive call from 小派, relay speaks this briefing FIRST immediately on connect. */
+  openingBriefing?: string | null;
+  urgentTitle?: string | null;
   onSessionCreated?: (sessionId: string) => void;
   onMessagesUpdated?: (sessionId?: string | null) => void;
   onSwitchToDeepCall?: () => void;
@@ -102,6 +105,7 @@ interface RelayServerMessage {
   session_id?: string | null;
   wslh_linked?: boolean;
   qwen_buffered?: boolean;
+  opening_briefing_active?: boolean;
   greeting_text?: string;
   greeting_audio_b64?: string | null;
   greeting_streamed?: boolean;
@@ -131,6 +135,8 @@ export function RealtimeCallModal({
   workspaceId,
   sessionId,
   screenContext,
+  openingBriefing,
+  urgentTitle,
   onSessionCreated,
   onMessagesUpdated,
   onSwitchToDeepCall,
@@ -176,6 +182,8 @@ export function RealtimeCallModal({
   const visibleRef = useRef(visible);
   const sessionIdRef = useRef(sessionId);
   const screenContextRef = useRef(screenContext);
+  const openingBriefingRef = useRef(openingBriefing ?? null);
+  const urgentTitleRef = useRef(urgentTitle ?? null);
   const mutedRef = useRef(muted);
   const providerRef = useRef<RealtimeProviderId>(provider);
   const voiceRef = useRef<string>(voice);
@@ -213,6 +221,14 @@ export function RealtimeCallModal({
   useEffect(() => {
     screenContextRef.current = screenContext;
   }, [screenContext]);
+
+  useEffect(() => {
+    openingBriefingRef.current = openingBriefing ?? null;
+  }, [openingBriefing]);
+
+  useEffect(() => {
+    urgentTitleRef.current = urgentTitle ?? null;
+  }, [urgentTitle]);
 
   useEffect(() => {
     visibleRef.current = visible;
@@ -609,6 +625,12 @@ export function RealtimeCallModal({
                   }
                 : {}),
               ...(screenContextRef.current ? { screen_context: screenContextRef.current } : {}),
+              ...(openingBriefingRef.current
+                ? {
+                    opening_briefing: openingBriefingRef.current,
+                    urgent_title: urgentTitleRef.current || '',
+                  }
+                : {}),
             }),
           );
         };
@@ -658,6 +680,19 @@ export function RealtimeCallModal({
                 } else {
                   playerRef.current?.beginTurn();
                   playerRef.current?.enqueueWavBase64(msg.greeting_audio_b64, { isFinal: true });
+                }
+              } else if (msg.opening_briefing_active || openingBriefingRef.current) {
+                // Answered proactive urgent call: 小派 speaks the urgent briefing FIRST immediately (~1s)
+                setCallState('thinking');
+                setAssistantCaption(
+                  urgentTitleRef.current
+                    ? `小派正在汇报：${urgentTitleRef.current}…`
+                    : '小派正在汇报紧急事项…',
+                );
+                setUserCaption('');
+                if (usingNativeDuplexRef.current && nativeAecEnabledRef.current && !mutedRef.current) {
+                  setNativeDuplexMicMuted(false);
+                  micActiveRef.current = true;
                 }
               } else {
                 // Gentle, soothing warm bell chime + immediate live mic (NO intrusive spoken intro!)

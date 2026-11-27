@@ -17,6 +17,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { consumeEduPiSharedInbox } from 'edupi-duplex-audio';
+import { UrgentIncomingCallHost } from '@/components/UrgentIncomingCallHost';
 import { SessionProvider, useSession } from '@/state/session';
 import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
@@ -86,8 +87,10 @@ function RootNavigator() {
       handledNotifIdRef.current = reqId;
 
       const data = response.notification.request.content.data as
-        | { taskId?: string; taskTitle?: string; sessionId?: string; route?: string }
+        | { type?: string; taskId?: string; taskTitle?: string; sessionId?: string; route?: string }
         | undefined;
+      // Urgent incoming calls are handled directly by UrgentIncomingCallHost (full-screen ring / auto-answer)
+      if (data?.type === 'urgent_call') return;
       if (data?.taskId || data?.sessionId) {
         router.push({
           pathname: '/chat',
@@ -301,6 +304,8 @@ function RootNavigator() {
           }}
         />
       </Stack>
+
+      {phase === 'ready' ? <UrgentIncomingCallHost /> : null}
 
       {showRestoringCover ? (
         <View

@@ -25,6 +25,7 @@ import { SpaceInsightsSheet } from '@/components/SpaceInsightsSheet';
 import { SpaceMaterialsSheet } from '@/components/SpaceMaterialsSheet';
 import { SpaceMemoriesSheet } from '@/components/SpaceMemoriesSheet';
 import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
+import { UrgentCallSettingsSheet } from '@/components/UrgentCallSettingsSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import { WslhNoticeLibrarySheet } from '@/components/WslhRiskAndNoticeSheets';
@@ -84,6 +85,7 @@ export default function ArchiveScreen() {
   const [harnessOpen, setHarnessOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [teachingNotesOpen, setTeachingNotesOpen] = useState(false);
+  const [urgentCallOpen, setUrgentCallOpen] = useState(false);
 
   // Wslh recordings, notice templates & collapsible secondary WebView modules
   const [recordingsOpen, setRecordingsOpen] = useState(false);
@@ -115,7 +117,7 @@ export default function ArchiveScreen() {
   const harness = harnessQuery.data;
   const enabledSkillsCount = (harness?.skills ?? []).filter((s) => s.enabled).length;
   const enabledMcpCount = (harness?.mcp_servers ?? []).filter((m) => m.enabled).length;
-  const toolsCount = (harness?.builtin_tools?.length ?? 14) + (wslh.linked ? 20 : 0);
+  const toolsCount = (harness?.builtin_tools?.length ?? 35) + (wslh.linked ? 20 : 0);
   const execTarget = harness?.execution_target || 'auto';
   const execLabel =
     execTarget === 'desktop'
@@ -248,6 +250,18 @@ export default function ArchiveScreen() {
             }
             chevron
             onPress={() => setFactsOpen(true)}
+          />
+          <Row
+            title="小派紧急来电（仿微信语音呼入）"
+            subtitle="紧急事项响铃呼入手机 · 接听直接与小派语音对话（可立即或锁屏测试）"
+            icon="phone.badge.waveform.fill"
+            iconTone="accent"
+            trailing={<Pill label="测试来电" tone="accent" />}
+            chevron
+            onPress={() => {
+              triggerLightHaptic();
+              setUrgentCallOpen(true);
+            }}
           />
           <Row
             title="提醒收件箱"
@@ -451,6 +465,7 @@ export default function ArchiveScreen() {
       <HarnessSkillsMcpSheet visible={harnessOpen} onClose={() => setHarnessOpen(false)} />
       <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
+      <UrgentCallSettingsSheet visible={urgentCallOpen} onClose={() => setUrgentCallOpen(false)} />
       <SpaceInsightsSheet visible={insightsOpen} onClose={() => setInsightsOpen(false)} />
       <SpaceMaterialsSheet visible={materialsOpen} onClose={() => setMaterialsOpen(false)} />
       <SpaceMemoriesSheet visible={memoriesOpen} onClose={() => setMemoriesOpen(false)} />

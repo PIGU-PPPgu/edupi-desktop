@@ -1,4 +1,4 @@
-// EduPi Cloud Agent Harness: Built-in Skills (16), 34 EduPi Workspace, Document/Multimodal Studio, Zhixue & China Connector Tools, 20 Wslh Homeroom Tools, and Remote MCP Bridge
+// EduPi Cloud Agent Harness: Built-in Skills (16), 35 EduPi Workspace, Document/Multimodal Studio, Urgent Call, Zhixue & China Connector Tools, 20 Wslh Homeroom Tools, and Remote MCP Bridge
 import {
   classifyDeliverableLeadTime,
   diffMergeCalendarEvents,
@@ -256,6 +256,7 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_classroom", label: "读取成绩/座位/值日方案", scope: "cloud" },
   { name: "edupi_materials", label: "检索已上传材料库", scope: "cloud" },
   { name: "edupi_reminders", label: "管理待办提醒", scope: "cloud" },
+  { name: "edupi_schedule_urgent_call", label: "发起/预约紧急来电（仿微信语音呼入）", scope: "cloud" },
   { name: "edupi_subconscious_note", label: "记录 L4 潜意识弱信号", scope: "cloud" },
   { name: "edupi_subconscious_review", label: "审阅 L4 潜意识洞察", scope: "cloud" },
   { name: "edupi_connectors_list", label: "查看已接入中国生态连接器", scope: "cloud" },
@@ -1027,6 +1028,37 @@ export function buildCloudToolsForTurn(params: {
           },
         },
       },
+      {
+        type: "function",
+        function: {
+          name: "edupi_schedule_urgent_call",
+          description:
+            "向老师手机发起一通高优先级「仿微信语音来电」（锁屏时通过 Time-Sensitive 专属铃声响铃，点开或接听后小派立刻语音汇报紧急事项并直接进入实时通话）。适用于老师要求「几分钟后/几点打电话叫我」、临近上课强提醒、紧急截止或安全异常。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "来电标题（≤36字，例如「还有10分钟上三(2)班数学课」）" },
+              briefing: { type: "string", description: "接听后小派先开口语音汇报的紧急内容（40-260字，自然口语化）" },
+              urgency: { type: "string", enum: ["critical", "urgent", "high"], description: "紧急级别，默认 urgent" },
+              category: {
+                type: "string",
+                enum: ["safety", "class_soon", "deadline", "zhixue_alert", "artifact_ready", "manual"],
+                description: "来电场景分类，默认 manual",
+              },
+              delay_seconds: {
+                type: "number",
+                description: "多少秒后呼入（0=立刻呼入，300=5分钟后）。如同时提供 scheduled_for 则以 scheduled_for 为准。",
+              },
+              scheduled_for: {
+                type: "string",
+                description: "可选 ISO-8601 绝对呼入时间（带时区，如 2026-11-27T15:00:00+08:00）",
+              },
+              caller_name: { type: "string", description: "可选来电显示名称，默认「小派 · 紧急来电」" },
+            },
+            required: ["title", "briefing"],
+          },
+        },
+      },
     ];
 
   // Mount 12 万事留痕 (Headteacher-helper) homeroom tools whenever an ephemeral session token is supplied
@@ -1075,6 +1107,17 @@ export async function executeHarnessTool(params: {
   enabledSkills: WorkspaceSkillRow[];
   mcpBindings: Map<string, BoundMcpTool>;
   wslhToken?: string | null;
+  onUrgentCallPush?: (call: {
+    call_id: string;
+    caller_name: string;
+    title: string;
+    briefing: string;
+    urgency: string;
+    category: string;
+    session_id: string | null;
+    task_id: string | null;
+  }) => Promise<number>;
+  onScheduleUrgentCallTimer?: (callId: string, delayMs: number) => void;
   name: string;
   argsRaw: string;
 }): Promise<string> {
@@ -2166,6 +2209,89 @@ export async function executeHarnessTool(params: {
       });
     }
     return JSON.stringify({ ok: true, ...buildZhixueStudentTrend(snaps, stuName) });
+  }
+
+  if (name === "edupi_schedule_urgent_call") {
+    const title = String(args.title || "").trim().slice(0, 80);
+    const briefing = String(args.briefing || "").trim().slice(0, 800);
+    if (!title || !briefing) {
+      return JSON.stringify({ ok: false, error: "请提供来电标题（title）与语音汇报内容（briefing）" });
+    }
+    const urgency =
+      args.urgency === "critical" || args.urgency === "high" || args.urgency === "urgent"
+        ? args.urgency
+        : "urgent";
+    const validCats = new Set(["safety", "class_soon", "deadline", "zhixue_alert", "artifact_ready", "manual"]);
+    const category = typeof args.category === "string" && validCats.has(args.category) ? args.category : "manual";
+    const callerName =
+      typeof args.caller_name === "string" && args.caller_name.trim()
+        ? args.caller_name.trim().slice(0, 48)
+        : "小派 · 紧急来电";
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let scheduledMs = nowMs;
+    if (typeof args.scheduled_for === "string" && args.scheduled_for.trim()) {
+      const parsed = Date.parse(args.scheduled_for.trim());
+      if (Number.isFinite(parsed)) scheduledMs = parsed;
+    } else if (typeof args.delay_seconds === "number" && Number.isFinite(args.delay_seconds)) {
+      const clampedSec = Math.max(0, Math.min(86400 * 14, Math.round(args.delay_seconds)));
+      scheduledMs = nowMs + clampedSec * 1000;
+    }
+    const delayMs = Math.max(0, scheduledMs - nowMs);
+    const isImmediate = delayMs <= 1_500;
+    const callId = `call-${crypto.randomUUID().slice(0, 12)}`;
+    const scheduledForIso = new Date(scheduledMs).toISOString();
+
+    const row = {
+      call_id: callId,
+      workspace_id: workspaceId,
+      created_by: actorId,
+      urgency,
+      category,
+      caller_name: callerName,
+      title,
+      briefing,
+      session_id: sessionId || null,
+      task_id: linkedTaskId || null,
+      dedupe_key: null,
+      status: isImmediate ? "ringing" : "scheduled",
+      scheduled_for: scheduledForIso,
+      ring_started_at: isImmediate ? nowIso : null,
+      pushed_at: isImmediate ? nowIso : null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    const { error } = await adminDb.from("urgent_calls").insert(row);
+    if (error) {
+      return JSON.stringify({ ok: false, error: `创建紧急来电失败：${error.message}` });
+    }
+    let pushedDevices = 0;
+    if (isImmediate && params.onUrgentCallPush) {
+      pushedDevices = await params.onUrgentCallPush({
+        call_id: callId,
+        caller_name: callerName,
+        title,
+        briefing,
+        urgency,
+        category,
+        session_id: sessionId || null,
+        task_id: linkedTaskId || null,
+      });
+    } else if (!isImmediate && delayMs <= 25_000 && params.onScheduleUrgentCallTimer) {
+      params.onScheduleUrgentCallTimer(callId, delayMs);
+    }
+    return JSON.stringify({
+      ok: true,
+      call_id: callId,
+      status: row.status,
+      scheduled_for: scheduledForIso,
+      pushed_devices: pushedDevices,
+      message: isImmediate
+        ? `已立即向老师手机发起紧急来电「${title}」，接听后可直接进入语音汇报。`
+        : `已预约紧急来电「${title}」，将于 ${scheduledForIso} 准时呼入老师手机。`,
+    });
   }
 
   return JSON.stringify({ ok: false, error: `未知工具: ${name}` });

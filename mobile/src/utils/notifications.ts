@@ -72,6 +72,33 @@ function resolveContentSound(mode: NotificationSoundMode): string | boolean {
   return val === false ? false : val;
 }
 
+export const URGENT_CALL_CATEGORY_ID = 'EDUPI_INCOMING_CALL';
+export const URGENT_CALL_ACTION_ANSWER = 'ANSWER_CALL';
+export const URGENT_CALL_ACTION_SNOOZE = 'SNOOZE_10M';
+
+let urgentCallCategoryRegistered = false;
+
+async function ensureUrgentCallCategory(): Promise<void> {
+  if (urgentCallCategoryRegistered) return;
+  try {
+    await Notifications.setNotificationCategoryAsync(URGENT_CALL_CATEGORY_ID, [
+      {
+        identifier: URGENT_CALL_ACTION_ANSWER,
+        buttonTitle: '接听小派',
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: URGENT_CALL_ACTION_SNOOZE,
+        buttonTitle: '10分钟后再呼',
+        options: { opensAppToForeground: false },
+      },
+    ]);
+    urgentCallCategoryRegistered = true;
+  } catch {
+    // Non-fatal in simulators or restricted environments
+  }
+}
+
 async function ensureAndroidChannel(soundMode: NotificationSoundMode): Promise<void> {
   if (Platform.OS !== 'android') return;
   try {
@@ -80,6 +107,12 @@ async function ensureAndroidChannel(soundMode: NotificationSoundMode): Promise<v
       importance: 4, // AndroidImportance.HIGH
       sound: soundMode === 'silent' ? null : soundMode === 'edupi' ? 'edupi-chime.wav' : 'default',
       enableVibrate: soundMode !== 'silent',
+    });
+    await Notifications.setNotificationChannelAsync('edupi-urgent-call', {
+      name: '小派紧急语音来电',
+      importance: 5, // AndroidImportance.MAX
+      sound: 'edupi-ringtone.wav',
+      enableVibrate: true,
     });
   } catch {
     // Non-fatal
@@ -124,7 +157,10 @@ export async function ensureNotificationSetup(
       return status;
     }
 
-    await ensureAndroidChannel(activeSoundMode);
+    await Promise.all([
+      ensureAndroidChannel(activeSoundMode),
+      ensureUrgentCallCategory(),
+    ]);
 
     if (workspaceId) {
       // Register native APNs device push token on physical devices (requires aps-environment entitlement)

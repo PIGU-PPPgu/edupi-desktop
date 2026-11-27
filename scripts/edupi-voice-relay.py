@@ -2312,6 +2312,10 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         wslh_class_id = str(auth_req.get("wslh_class_id") or "").strip()
         wslh_class_name = str(auth_req.get("wslh_class_name") or "").strip()
         screen_context = str(auth_req.get("screen_context") or "").strip()
+        opening_briefing = str(auth_req.get("opening_briefing") or "").strip()[:1200]
+        urgent_title = str(auth_req.get("urgent_title") or "").strip()[:120]
+        if opening_briefing:
+            skip_greeting = True
         provider_id, kind, voice = resolve_provider_and_voice(
             cfg, auth_req.get("provider"), auth_req.get("voice")
         )
@@ -2356,6 +2360,19 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         if not created_msg or created_msg[0] != 1:
             await ws_send_json(c_writer, {"type": "error", "message": "语音会话初始化失败"}, lock=c_lock)
             return
+
+        if opening_briefing:
+            instructions = (
+                instructions
+                + "\n\n【紧急主动来电模式】\n"
+                + "这是你（小派）主动拨打给老师的紧急语音来电，老师刚刚按下「接听」。\n"
+                + f"来电主题：{urgent_title or '紧急教学提醒'}\n"
+                + f"紧急汇报内容：{opening_briefing}\n"
+                + "要求：\n"
+                + "1. 你必须第一时间主动开口，用温暖沉稳、干脆利落的中文口语（2-3 句，约 35-75 字）直接汇报核心紧急事项；不要再说「你好我是小派」，不要念 Markdown 或符号。\n"
+                + "2. 汇报末尾自然询问老师希望现在怎么处理（例如帮您建任务、调整课表、起草通知或再提醒）。\n"
+                + "3. 老师回应后，正常进入实时双工对话协助处理。"
+            )
 
         # Send provider-specific session.update with fast server_vad + native EduPi & Wslh Realtime Tools!
         active_realtime_tools = list(REALTIME_OPENAI_TOOLS) + (list(WSLH_VOICE_TOOLS) if wslh_token else [])
@@ -2443,7 +2460,12 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 "voice": voice,
                 "wslh_linked": bool(wslh_token),
                 "qwen_buffered": kind == "qwen",
-                "greeting_text": "小派已接通，您请说！" if skip_greeting else GREETING_TEXT,
+                "opening_briefing_active": bool(opening_briefing),
+                "greeting_text": (
+                    f"紧急来电已接通：{urgent_title or '正在汇报…'}"
+                    if opening_briefing
+                    else ("小派已接通，您请说！" if skip_greeting else GREETING_TEXT)
+                ),
                 "greeting_streamed": bool(greeting_chunks),
                 "greeting_chunks": len(greeting_chunks),
             },
@@ -2480,13 +2502,47 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             "session_id": session_id,
             "pcm_buf": bytearray(),
             "chunk_seq": 0,
-            "user_transcript": "",
+            "user_transcript": (
+                f"[接听紧急来电] {urgent_title or opening_briefing[:48]}"
+                if opening_briefing
+                else ""
+            ),
             "assistant_text": [],
             "response_active": False,
             "pending_tool_calls": 0,
             "end_call_requested": False,
             "dispatched_in_turn": False,
+            "is_opening_briefing_turn": bool(opening_briefing),
         }
+
+        if opening_briefing:
+            cue = (
+                f"[系统指令：老师刚接听你的紧急来电「{urgent_title or '紧急事项'}」，"
+                f"请立刻直接用自然口语向老师汇报以下内容，并询问如何处理]\n{opening_briefing}"
+            )
+            await ws_send_json(
+                u_writer,
+                {
+                    "type": "conversation.item.create",
+                    "item": {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": cue}],
+                    },
+                },
+                mask_client=True,
+                lock=u_lock,
+            )
+            if kind == "openai":
+                await ws_send_json(u_writer, {"type": "response.create"}, mask_client=True, lock=u_lock)
+            else:
+                await ws_send_json(
+                    u_writer,
+                    {"type": "response.create", "response": {"modalities": ["text", "audio"]}},
+                    mask_client=True,
+                    lock=u_lock,
+                )
+            log.info("Triggered urgent call opening briefing ws=%s title=%s", workspace_id[:8], (urgent_title or "")[:36])
 
         # OpenAI streams ultra-fast (~375ms first chunk).
         # Qwen token-plan generates slower than 1x realtime (RTF 4x-10x), so buffer the entire sentence
@@ -2801,7 +2857,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     a_txt = "".join(turn_state["assistant_text"]).strip()
                     dispatched_in_turn = bool(turn_state.get("dispatched_in_turn"))
                     end_call_flag = bool(turn_state.get("end_call_requested"))
-                    if not end_call_flag and u_txt and GOODBYE_INTENT_RE.search(u_txt):
+                    is_opening_turn = bool(turn_state.get("is_opening_briefing_turn"))
+                    if not is_opening_turn and not end_call_flag and u_txt and GOODBYE_INTENT_RE.search(u_txt):
                         end_call_flag = True
                         await ws_send_json(
                             c_writer,
@@ -2811,7 +2868,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     # Deterministic Server Safety Net (protects BOTH OpenAI Realtime & Qwen Realtime!):
                     # If the teacher asked for a file/document/image OR the voice model promised background dispatch
                     # without invoking dispatch_heavy_task, dispatch it immediately into the SAME session!
-                    if not dispatched_in_turn and u_txt and (
+                    if not is_opening_turn and not dispatched_in_turn and u_txt and (
                         HEAVY_TASK_INTENT_RE.search(u_txt)
                         or (a_txt and PROMISED_DISPATCH_RE.search(a_txt))
                     ):
@@ -2893,6 +2950,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     turn_state["assistant_text"].clear()
                     turn_state["end_call_requested"] = False
                     turn_state["dispatched_in_turn"] = False
+                    turn_state["is_opening_briefing_turn"] = False
                 elif t == "error":
                     err_obj = ev.get("error") or {}
                     code = str(err_obj.get("code") or "")

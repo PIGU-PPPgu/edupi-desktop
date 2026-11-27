@@ -10,7 +10,7 @@
     "ios": {
       "bundleIdentifier": "com.abcwyc.edupi",
       "appleTeamId": "BY3XZG2839",
-      "buildNumber": "28",
+      "buildNumber": "29",
       "usesAppleSignIn": true,
       "supportsTablet": true,
       "infoPlist": {
@@ -75,7 +75,8 @@
           "enableRemoteNotifications": true,
           "enableBackgroundRemoteNotifications": true,
           "sounds": [
-            "./assets/sounds/edupi-chime.wav"
+            "./assets/sounds/edupi-chime.wav",
+            "./assets/sounds/edupi-ringtone.wav"
           ]
         }
       ],

@@ -1768,3 +1768,127 @@ export async function disconnectZhixue(workspaceId: string, clearSnapshots = fal
     },
   });
 }
+
+// ============================================================================
+// Urgent Incoming Calls (M36 · WeChat/FaceTime-style AI Proactive Voice Call)
+// ============================================================================
+
+export type UrgentCallUrgency = 'critical' | 'urgent' | 'high';
+export type UrgentCallCategory =
+  | 'safety'
+  | 'class_soon'
+  | 'deadline'
+  | 'zhixue_alert'
+  | 'artifact_ready'
+  | 'manual';
+export type UrgentCallStatus =
+  | 'scheduled'
+  | 'ringing'
+  | 'answered'
+  | 'declined'
+  | 'snoozed'
+  | 'missed'
+  | 'cancelled';
+
+export interface UrgentCallRecord {
+  call_id: string;
+  workspace_id: string;
+  created_by: string | null;
+  urgency: UrgentCallUrgency;
+  category: UrgentCallCategory;
+  caller_name: string;
+  title: string;
+  briefing: string;
+  session_id: string | null;
+  task_id: string | null;
+  dedupe_key: string | null;
+  status: UrgentCallStatus;
+  scheduled_for: string;
+  ring_started_at: string | null;
+  answered_at: string | null;
+  ended_at: string | null;
+  snoozed_until: string | null;
+  pushed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UrgentCallsPayload {
+  active_ringing: UrgentCallRecord[];
+  upcoming: UrgentCallRecord[];
+  recent: UrgentCallRecord[];
+}
+
+export async function fetchUrgentCalls(workspaceId: string): Promise<UrgentCallsPayload> {
+  const res = await chatFetch<{
+    ok: boolean;
+    active_ringing?: UrgentCallRecord[];
+    upcoming?: UrgentCallRecord[];
+    recent?: UrgentCallRecord[];
+  }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'urgent_calls' },
+  });
+  return {
+    active_ringing: Array.isArray(res.active_ringing) ? res.active_ringing : [],
+    upcoming: Array.isArray(res.upcoming) ? res.upcoming : [],
+    recent: Array.isArray(res.recent) ? res.recent : [],
+  };
+}
+
+export async function triggerUrgentCall(
+  workspaceId: string,
+  params: {
+    title: string;
+    briefing: string;
+    callerName?: string;
+    urgency?: UrgentCallUrgency;
+    category?: UrgentCallCategory;
+    delaySeconds?: number;
+    scheduledFor?: string;
+    sessionId?: string | null;
+    taskId?: string | null;
+    dedupeKey?: string;
+  },
+) {
+  return chatFetch<{
+    ok: boolean;
+    deduplicated: boolean;
+    call: UrgentCallRecord;
+    pushed_devices: number;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'trigger_urgent_call',
+      title: params.title,
+      briefing: params.briefing,
+      ...(params.callerName ? { caller_name: params.callerName } : {}),
+      ...(params.urgency ? { urgency: params.urgency } : {}),
+      ...(params.category ? { category: params.category } : {}),
+      ...(params.delaySeconds !== undefined ? { delay_seconds: params.delaySeconds } : {}),
+      ...(params.scheduledFor ? { scheduled_for: params.scheduledFor } : {}),
+      ...(params.sessionId ? { session_id: params.sessionId } : {}),
+      ...(params.taskId ? { task_id: params.taskId } : {}),
+      ...(params.dedupeKey ? { dedupe_key: params.dedupeKey } : {}),
+    },
+  });
+}
+
+export async function respondUrgentCall(
+  workspaceId: string,
+  params: {
+    callId: string;
+    decision: 'answer' | 'decline' | 'snooze' | 'cancel' | 'miss';
+    snoozeMinutes?: number;
+  },
+) {
+  return chatFetch<{ ok: boolean; call: UrgentCallRecord }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'respond_urgent_call',
+      call_id: params.callId,
+      decision: params.decision,
+      ...(params.snoozeMinutes !== undefined ? { snooze_minutes: params.snoozeMinutes } : {}),
+    },
+  });
+}

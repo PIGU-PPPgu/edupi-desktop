@@ -751,6 +751,11 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       return { label: "查询表扬记录与积分商城", shape: "magnifier" };
     case "wslh_heartbeat_and_reminders":
       return { label: "扫描班务主动提醒脉搏", shape: "cube" };
+    case "edupi_schedule_urgent_call":
+      return {
+        label: `发起/预约紧急来电${str("title") ? ` · ${str("title").slice(0, 14)}` : ""}`,
+        shape: "arm",
+      };
     default:
       if (toolName.startsWith("wslh_propose_")) {
         return { label: "起草班务确认执行卡片", shape: "arm" };
@@ -1293,6 +1298,15 @@ async function runCloudTurn(params: {
           enabledSkills,
           mcpBindings,
           wslhToken,
+          onUrgentCallPush: (call) => dispatchUrgentCallPush(adminDb, workspaceId, call),
+          onScheduleUrgentCallTimer: (callId, delayMs) => {
+            scheduleBackground(
+              (async () => {
+                await new Promise((resolve) => setTimeout(resolve, delayMs));
+                await ringScheduledUrgentCallById(adminDb, workspaceId, callId);
+              })(),
+            );
+          },
           name: tool.name,
           argsRaw: tool.arguments,
         });
@@ -1603,6 +1617,41 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, reminders: data || [], external_send: false });
   }
 
+  if (mode === "urgent_calls") {
+    const nowIso = new Date().toISOString();
+    const staleRingCutoff = new Date(Date.now() - 10 * 60_000).toISOString();
+    // Auto-expire unanswered ringing calls older than 10 minutes
+    await context.adminDb
+      .from("urgent_calls")
+      .update({ status: "missed", ended_at: nowIso, updated_at: nowIso })
+      .eq("workspace_id", context.workspaceId)
+      .eq("status", "ringing")
+      .lt("ring_started_at", staleRingCutoff);
+
+    const { data, error } = await context.adminDb
+      .from("urgent_calls")
+      .select("*")
+      .eq("workspace_id", context.workspaceId)
+      .order("created_at", { ascending: false })
+      .limit(30);
+    if (error) throw new ApiError(503, "urgent_calls_unavailable", "紧急来电记录读取失败");
+    const rows = Array.isArray(data) ? data : [];
+    const activeRinging = rows.filter((r) => r.status === "ringing");
+    const upcoming = rows
+      .filter((r) => r.status === "scheduled" || r.status === "snoozed")
+      .sort((a, b) => String(a.scheduled_for || "").localeCompare(String(b.scheduled_for || "")));
+    const recent = rows
+      .filter((r) => r.status !== "ringing" && r.status !== "scheduled" && r.status !== "snoozed")
+      .slice(0, 15);
+    return json({
+      ok: true,
+      active_ringing: activeRinging,
+      upcoming,
+      recent,
+      external_send: false,
+    });
+  }
+
   if (mode === "artifacts") {
     let query = context.adminDb
       .from("artifacts")
@@ -1811,12 +1860,34 @@ async function sendApnsJwtPushBestEffort(
     const fallbackHost = primaryHost.includes("sandbox")
       ? "https://api.push.apple.com"
       : "https://api.sandbox.push.apple.com";
+    const customSound =
+      typeof data?.sound === "string" && data.sound.trim()
+        ? data.sound.trim()
+        : "edupi-chime.wav";
+    const interruptionLevel =
+      typeof data?.interruption_level === "string" && data.interruption_level.trim()
+        ? data.interruption_level.trim()
+        : data?.domain === "safety"
+          ? "time-sensitive"
+          : "active";
+    const apnsCategory =
+      typeof data?.category === "string" && data.category.trim()
+        ? data.category.trim()
+        : undefined;
+    const relevanceScore =
+      typeof data?.relevance_score === "number" && Number.isFinite(data.relevance_score)
+        ? data.relevance_score
+        : interruptionLevel === "time-sensitive"
+          ? 1.0
+          : undefined;
     const payloadJson = JSON.stringify({
       aps: {
         alert: { title: title.slice(0, 120), body: bodyText.slice(0, 200) },
-        sound: "edupi-chime.wav",
+        sound: customSound,
         badge: 1,
-        "interruption-level": data?.domain === "safety" ? "time-sensitive" : "active",
+        "interruption-level": interruptionLevel,
+        ...(apnsCategory ? { category: apnsCategory } : {}),
+        ...(relevanceScore !== undefined ? { "relevance-score": relevanceScore } : {}),
       },
       ...(data || {}),
     });
@@ -1876,13 +1947,22 @@ async function sendExpoPushBestEffort(
       .map((t) => t.device_token as string);
 
     let sent = 0;
+    const customSound =
+      typeof extraData?.sound === "string" && extraData.sound.trim()
+        ? extraData.sound.trim()
+        : "edupi-chime.wav";
+    const categoryId =
+      typeof extraData?.category === "string" && extraData.category.trim()
+        ? extraData.category.trim()
+        : undefined;
     if (expoTokens.length > 0) {
       const messages = expoTokens.map((to) => ({
         to,
-        sound: "edupi-chime.wav",
+        sound: customSound,
         title,
         body: bodyText.slice(0, 180),
         badge: 1,
+        ...(categoryId ? { categoryId } : {}),
         data: { source: "edupi_l4_proactive", ...(extraData || {}) },
       }));
       await fetch("https://exp.host/--/api/v2/push/send", {
@@ -1900,6 +1980,76 @@ async function sendExpoPushBestEffort(
   } catch {
     return 0;
   }
+}
+
+async function dispatchUrgentCallPush(
+  adminDb: AdminDb,
+  workspaceId: string,
+  call: {
+    call_id: string;
+    caller_name: string;
+    title: string;
+    briefing: string;
+    urgency: string;
+    category: string;
+    session_id: string | null;
+    task_id: string | null;
+  },
+): Promise<number> {
+  const alertTitle = call.caller_name || "小派 · 紧急来电";
+  const alertBody = `${call.title} · ${call.briefing}`.slice(0, 180);
+  return await sendExpoPushBestEffort(adminDb, workspaceId, alertTitle, alertBody, {
+    type: "urgent_call",
+    callId: call.call_id,
+    callerName: alertTitle,
+    callTitle: call.title,
+    briefing: call.briefing.slice(0, 600),
+    urgency: call.urgency,
+    categoryKey: call.category,
+    ...(call.session_id ? { sessionId: call.session_id } : {}),
+    ...(call.task_id ? { taskId: call.task_id } : {}),
+    sound: "edupi-ringtone.wav",
+    interruption_level: "time-sensitive",
+    category: "EDUPI_INCOMING_CALL",
+    relevance_score: 1.0,
+    route: "/urgent-call",
+  });
+}
+
+async function ringScheduledUrgentCallById(
+  adminDb: AdminDb,
+  workspaceId: string,
+  callId: string,
+): Promise<{ claimed: boolean; pushed: number }> {
+  const nowIso = new Date().toISOString();
+  const { data: claimedRows, error } = await adminDb
+    .from("urgent_calls")
+    .update({
+      status: "ringing",
+      ring_started_at: nowIso,
+      pushed_at: nowIso,
+      updated_at: nowIso,
+    })
+    .eq("workspace_id", workspaceId)
+    .eq("call_id", callId)
+    .in("status", ["scheduled", "snoozed"])
+    .is("pushed_at", null)
+    .select("call_id,caller_name,title,briefing,urgency,category,session_id,task_id");
+  if (error || !Array.isArray(claimedRows) || claimedRows.length === 0) {
+    return { claimed: false, pushed: 0 };
+  }
+  const row = claimedRows[0];
+  const pushed = await dispatchUrgentCallPush(adminDb, workspaceId, {
+    call_id: String(row.call_id || callId),
+    caller_name: String(row.caller_name || "小派 · 紧急来电"),
+    title: String(row.title || "紧急事项来电"),
+    briefing: String(row.briefing || ""),
+    urgency: String(row.urgency || "urgent"),
+    category: String(row.category || "manual"),
+    session_id: row.session_id ? String(row.session_id) : null,
+    task_id: row.task_id ? String(row.task_id) : null,
+  });
+  return { claimed: true, pushed };
 }
 
 async function runL4ProactiveScanForWorkspace(
@@ -2092,12 +2242,69 @@ async function handleServiceCronDispatchDueReminders(
     }
   }
 
+  // Also dispatch due scheduled / snoozed Urgent Incoming Calls atomically!
+  let callQuery = adminDb
+    .from("urgent_calls")
+    .select("workspace_id,call_id,caller_name,title,briefing,urgency,category,session_id,task_id")
+    .in("status", ["scheduled", "snoozed"])
+    .is("pushed_at", null)
+    .lte("scheduled_for", nowIso)
+    .gte("scheduled_for", earliestIso)
+    .order("scheduled_for", { ascending: true })
+    .limit(20);
+  if (targetWs) {
+    callQuery = callQuery.eq("workspace_id", targetWs);
+  }
+  const { data: dueCalls } = await callQuery;
+  const callRows = Array.isArray(dueCalls) ? dueCalls : [];
+  let urgentCallsClaimed = 0;
+  let urgentCallsPushed = 0;
+  const dispatchedCallIds: string[] = [];
+
+  for (const c of callRows) {
+    const wsId = String(c.workspace_id || "");
+    const cId = String(c.call_id || "");
+    if (!wsId || !cId) continue;
+    const { data: claimedCalls } = await adminDb
+      .from("urgent_calls")
+      .update({
+        status: "ringing",
+        ring_started_at: nowIso,
+        pushed_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq("workspace_id", wsId)
+      .eq("call_id", cId)
+      .in("status", ["scheduled", "snoozed"])
+      .is("pushed_at", null)
+      .select("call_id");
+    if (!Array.isArray(claimedCalls) || claimedCalls.length === 0) continue;
+    urgentCallsClaimed += 1;
+    dispatchedCallIds.push(cId);
+    if (!dryRun) {
+      urgentCallsPushed += await dispatchUrgentCallPush(adminDb, wsId, {
+        call_id: cId,
+        caller_name: String(c.caller_name || "小派 · 紧急来电"),
+        title: String(c.title || "紧急事项来电"),
+        briefing: String(c.briefing || ""),
+        urgency: String(c.urgency || "urgent"),
+        category: String(c.category || "manual"),
+        session_id: c.session_id ? String(c.session_id) : null,
+        task_id: c.task_id ? String(c.task_id) : null,
+      });
+    }
+  }
+
   return json({
     ok: true,
     checked: rows.length,
     claimed,
     pushed,
     dispatched_ids: dispatchedIds,
+    urgent_calls_checked: callRows.length,
+    urgent_calls_claimed: urgentCallsClaimed,
+    urgent_calls_pushed: urgentCallsPushed,
+    dispatched_call_ids: dispatchedCallIds,
     ran_at: nowIso,
     external_send: false,
   });
@@ -2151,7 +2358,7 @@ async function handleServiceHeadlessPi(
                 Deno.env.get("EDUPI_CLOUD_LLM_MODEL")?.trim() || "group/coding-free",
                 Deno.env.get("EDUPI_CLOUD_LLM_FALLBACK_MODEL")?.trim() || "group/coding-l1",
               ],
-              tools_count: 54,
+              tools_count: 55,
               voice_qwen: Boolean(resolveQwenVoiceConfig()),
             },
             last_heartbeat_at: nowIso,
@@ -4658,6 +4865,171 @@ async function handlePost(request: Request): Promise<Response> {
         .eq("workspace_id", context.workspaceId);
     }
     return json({ ok: true, disconnected: true, external_send: false });
+  }
+
+  if (action === "trigger_urgent_call") {
+    const title = text(body.title, 80) || "紧急事项来电";
+    const briefing =
+      longText(body.briefing, 800)?.trim() ||
+      "老师您好，小派有一条紧急教学事项需要立刻和您语音确认，请问您现在方便处理吗？";
+    const callerName = text(body.caller_name, 48) || "小派 · 紧急来电";
+    const urgency =
+      body.urgency === "critical" || body.urgency === "high" || body.urgency === "urgent"
+        ? body.urgency
+        : "urgent";
+    const validCats = new Set(["safety", "class_soon", "deadline", "zhixue_alert", "artifact_ready", "manual"]);
+    const category =
+      typeof body.category === "string" && validCats.has(body.category)
+        ? body.category
+        : "manual";
+    const sessionIdVal = text(body.session_id, 160) || null;
+    const taskIdVal = text(body.task_id, 160) || null;
+    const dedupeKey = text(body.dedupe_key, 120) || null;
+
+    if (dedupeKey) {
+      const { data: dupRow } = await context.adminDb
+        .from("urgent_calls")
+        .select("*")
+        .eq("workspace_id", context.workspaceId)
+        .eq("dedupe_key", dedupeKey)
+        .in("status", ["scheduled", "ringing", "snoozed"])
+        .maybeSingle();
+      if (dupRow) {
+        return json({
+          ok: true,
+          deduplicated: true,
+          call: dupRow,
+          pushed_devices: 0,
+          external_send: false,
+        });
+      }
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let scheduledMs = nowMs;
+    if (typeof body.scheduled_for === "string" && body.scheduled_for.trim()) {
+      const parsed = Date.parse(body.scheduled_for.trim());
+      if (Number.isFinite(parsed)) scheduledMs = parsed;
+    } else if (typeof body.delay_seconds === "number" && Number.isFinite(body.delay_seconds)) {
+      const clampedSec = Math.max(0, Math.min(86400 * 14, Math.round(body.delay_seconds)));
+      scheduledMs = nowMs + clampedSec * 1000;
+    }
+    const delayMs = Math.max(0, scheduledMs - nowMs);
+    const isImmediate = delayMs <= 1_500;
+    const callId = `call-${crypto.randomUUID().slice(0, 12)}`;
+    const scheduledForIso = new Date(scheduledMs).toISOString();
+
+    const { data: inserted, error } = await context.adminDb
+      .from("urgent_calls")
+      .insert({
+        call_id: callId,
+        workspace_id: context.workspaceId,
+        created_by: context.user.id,
+        urgency,
+        category,
+        caller_name: callerName,
+        title,
+        briefing,
+        session_id: sessionIdVal,
+        task_id: taskIdVal,
+        dedupe_key: dedupeKey,
+        status: isImmediate ? "ringing" : "scheduled",
+        scheduled_for: scheduledForIso,
+        ring_started_at: isImmediate ? nowIso : null,
+        pushed_at: isImmediate ? nowIso : null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      })
+      .select("*")
+      .single();
+    if (error || !inserted) {
+      throw new ApiError(503, "urgent_call_create_failed", error?.message || "发起紧急来电失败");
+    }
+
+    let pushedDevices = 0;
+    if (isImmediate) {
+      pushedDevices = await dispatchUrgentCallPush(context.adminDb, context.workspaceId, {
+        call_id: callId,
+        caller_name: callerName,
+        title,
+        briefing,
+        urgency,
+        category,
+        session_id: sessionIdVal,
+        task_id: taskIdVal,
+      });
+    } else if (delayMs <= 25_000) {
+      // Exact short timer (e.g. 5-second Lock Screen test!) with atomic guard against cron duplicate firing
+      scheduleBackground(
+        (async () => {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          await ringScheduledUrgentCallById(context.adminDb, context.workspaceId, callId);
+        })(),
+      );
+    }
+
+    return json({
+      ok: true,
+      deduplicated: false,
+      call: inserted,
+      pushed_devices: pushedDevices,
+      external_send: false,
+    });
+  }
+
+  if (action === "respond_urgent_call") {
+    const callId = text(body.call_id, 120);
+    const decision =
+      body.decision === "answer" ||
+      body.decision === "decline" ||
+      body.decision === "snooze" ||
+      body.decision === "cancel" ||
+      body.decision === "miss"
+        ? body.decision
+        : null;
+    if (!callId || !decision) {
+      throw new ApiError(400, "invalid_request", "缺少 call_id 或无效的 decision");
+    }
+    const nowIso = new Date().toISOString();
+    let patch: Record<string, unknown> = { updated_at: nowIso };
+    if (decision === "answer") {
+      patch = { status: "answered", answered_at: nowIso, updated_at: nowIso };
+    } else if (decision === "decline") {
+      patch = { status: "declined", ended_at: nowIso, updated_at: nowIso };
+    } else if (decision === "cancel") {
+      patch = { status: "cancelled", ended_at: nowIso, updated_at: nowIso };
+    } else if (decision === "miss") {
+      patch = { status: "missed", ended_at: nowIso, updated_at: nowIso };
+    } else if (decision === "snooze") {
+      const snoozeMin =
+        typeof body.snooze_minutes === "number" && Number.isFinite(body.snooze_minutes)
+          ? Math.max(1, Math.min(240, Math.round(body.snooze_minutes)))
+          : 10;
+      const nextIso = new Date(Date.now() + snoozeMin * 60_000).toISOString();
+      patch = {
+        status: "snoozed",
+        snoozed_until: nextIso,
+        scheduled_for: nextIso,
+        pushed_at: null,
+        updated_at: nowIso,
+      };
+    }
+
+    const { data: updated, error } = await context.adminDb
+      .from("urgent_calls")
+      .update(patch)
+      .eq("workspace_id", context.workspaceId)
+      .eq("call_id", callId)
+      .select("*")
+      .maybeSingle();
+    if (error) {
+      throw new ApiError(503, "urgent_call_update_failed", error.message);
+    }
+    if (!updated) {
+      throw new ApiError(404, "not_found", "未找到该来电记录");
+    }
+    return json({ ok: true, call: updated, external_send: false });
   }
 
   if (action === "test_apns_config") {
