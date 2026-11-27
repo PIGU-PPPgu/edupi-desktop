@@ -152,13 +152,16 @@ private final class ZhixueNativeQrClient: NSObject, URLSessionTaskDelegate {
     let changyanEntries = Array((cookiesByDomain["changyan.com"] ?? [:]).values)
     let zhixueEntries = Array((cookiesByDomain["zhixue.com"] ?? [:]).values)
     lock.unlock()
-    // Keep root Path=/ cookies authoritative for downstream API calls (prevent sub-path JSESSIONID shadowing)
+    // Keep root Path=/ cookies plus prefer authenticated /container JSESSIONID so downstream getToken refreshes also work
     var merged: [String: String] = [:]
     for c in changyanEntries.sorted(by: { $0.path.count > $1.path.count }) {
       merged[c.name] = c.value
     }
     for c in zhixueEntries.sorted(by: { $0.path.count > $1.path.count }) {
       merged[c.name] = c.value
+    }
+    if let containerSid = zhixueEntries.first(where: { $0.path == "/container" && $0.name == "JSESSIONID" }) {
+      merged["JSESSIONID"] = containerSid.value
     }
     return merged.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
   }
@@ -457,42 +460,66 @@ private final class ZhixueNativeQrClient: NSObject, URLSessionTaskDelegate {
 
     var token = tryFetchZhixueToken()
 
+    // Official `/container/login.jsp` + `checkValidCas.js` handshake:
+    // `atLogin` only grants `changyan.com:CASTGC@/sso`; the `/container` Java webapp requires its own
+    // CAS service-ticket exchange via `open.changyan.com/sso/login?sso_from=zhixuesso&service=%2Fcontainer%2Fssoservice.jsp`
+    // followed by `POST https://www.zhixue.com/container/ssoservice.jsp` (action=login&ticket=<st>)!
+    if token.isEmpty {
+      _ = performSync(
+        urlString: "https://www.zhixue.com/container/login.jsp",
+        referer: "https://www.zhixue.com/htm-vessel"
+      )
+
+      let serviceVariants: [(encodedService: String, postUrl: String)] = [
+        ("%2Fcontainer%2Fssoservice.jsp", "https://www.zhixue.com/container/ssoservice.jsp"),
+        ("https%3A%2F%2Fwww.zhixue.com%2Fcontainer%2Fssoservice.jsp", "https://www.zhixue.com/container/ssoservice.jsp"),
+        ("%2Fssoservice.jsp", "https://www.zhixue.com/ssoservice.jsp"),
+      ]
+
+      for variant in serviceVariants {
+        if !token.isEmpty { break }
+        let casLoginUrl = "https://open.changyan.com/sso/login?sso_from=zhixuesso&service=\(variant.encodedService)&callback=cb"
+        let (casData, _, _) = performSync(
+          urlString: casLoginUrl,
+          referer: "https://www.zhixue.com/container/login.jsp"
+        )
+        if let casData = casData, let casText = String(data: casData, encoding: .utf8),
+           let rx = try? NSRegularExpression(pattern: #"["']st["']\s*:\s*["']([^"']+)["']"#),
+           let m = rx.firstMatch(in: casText, range: NSRange(casText.startIndex..., in: casText)),
+           let r = Range(m.range(at: 1), in: casText) {
+          let st = String(casText[r])
+          let stBody = "action=login&ticket=\(st)".data(using: .utf8)
+          _ = performSync(
+            urlString: variant.postUrl,
+            method: "POST",
+            body: stBody,
+            contentType: "application/x-www-form-urlencoded; charset=UTF-8",
+            referer: "https://www.zhixue.com/container/login.jsp",
+            extraHeaders: [
+              "Origin": "https://www.zhixue.com",
+              "X-Requested-With": "XMLHttpRequest",
+            ]
+          )
+          token = tryFetchZhixueToken()
+        }
+      }
+    }
+
     // Direct ticket fallback if Zhixue returned `data.ticket` alongside `redirectUrl`
     if token.isEmpty && !directTicket.isEmpty {
       let stBody = "action=login&ticket=\(directTicket)".data(using: .utf8)
       _ = performSync(
-        urlString: "https://www.zhixue.com/ssoservice",
+        urlString: "https://www.zhixue.com/container/ssoservice.jsp",
         method: "POST",
         body: stBody,
-        contentType: "application/x-www-form-urlencoded",
-        referer: "https://www.zhixue.com/login.html"
+        contentType: "application/x-www-form-urlencoded; charset=UTF-8",
+        referer: "https://www.zhixue.com/container/login.jsp",
+        extraHeaders: [
+          "Origin": "https://www.zhixue.com",
+          "X-Requested-With": "XMLHttpRequest",
+        ]
       )
       token = tryFetchZhixueToken()
-    }
-
-    // Official checkValidCas 2-step CAS ticket fallback using harvested changyan.com SSO_CASTGC cookie!
-    if token.isEmpty {
-      let casService = "https://www.zhixue.com/ssoservice"
-      let encodedService = casService.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? casService
-      let (casData, _, _) = performSync(
-        urlString: "https://open.changyan.com/sso/login?service=\(encodedService)&callback=cb",
-        referer: "https://www.zhixue.com/login.html"
-      )
-      if let casData = casData, let casText = String(data: casData, encoding: .utf8),
-         let rx = try? NSRegularExpression(pattern: #"["']st["']\s*:\s*["']([^"']+)["']"#),
-         let m = rx.firstMatch(in: casText, range: NSRange(casText.startIndex..., in: casText)),
-         let r = Range(m.range(at: 1), in: casText) {
-        let st = String(casText[r])
-        let stBody = "action=login&ticket=\(st)".data(using: .utf8)
-        _ = performSync(
-          urlString: casService,
-          method: "POST",
-          body: stBody,
-          contentType: "application/x-www-form-urlencoded",
-          referer: "https://www.zhixue.com/login.html"
-        )
-        token = tryFetchZhixueToken()
-      }
     }
 
     // Also try hitting /htm-vessel once to trigger any lazy session binding if token still empty
@@ -502,8 +529,8 @@ private final class ZhixueNativeQrClient: NSObject, URLSessionTaskDelegate {
     }
 
     let cookieHeader = combinedCookieHeader()
-    if token.isEmpty && cookieHeader.isEmpty {
-      return ["ok": false, "status": "error", "error": "扫码已确认但未能换取智学网令牌，请刷新二维码重试"]
+    if token.isEmpty {
+      return ["ok": false, "status": "error", "error": "扫码已确认，但未能换取智学网容器令牌，请刷新二维码重试"]
     }
     return [
       "ok": true,

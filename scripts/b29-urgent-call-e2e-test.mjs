@@ -221,6 +221,34 @@ await test("2. Mobile app.json, iOS notification category, UrgentIncomingCallHos
 
   const tasksSrc = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/tasks.tsx"), "utf8");
   assert.match(tasksSrc, /strikethrough=\{isDone\}/);
+
+  // Build 33 (M40) Zhixue /container/ssoservice.jsp CAS fix + Classroom Suite (Classes/Seating/Dual Grades/Duty Calendar)
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 33, `Expected buildNumber >= 33, got ${appJson.expo.ios.buildNumber}`);
+  assert.match(swiftSrc, /container\/ssoservice\.jsp/);
+  assert.match(swiftSrc, /%2Fcontainer%2Fssoservice\.jsp/);
+  assert.match(swiftSrc, /sso_from=zhixuesso/);
+
+  const seatGradeSrc = fs.readFileSync(
+    path.join(MOBILE, "src/components/WslhSeatingAndGradesSheets.tsx"),
+    "utf8",
+  );
+  assert.match(seatGradeSrc, /buildSeatingPrintHtml/);
+  assert.match(seatGradeSrc, /TrendSparklineChart/);
+  assert.match(seatGradeSrc, /fetchZhixueStatus/);
+  assert.match(seatGradeSrc, /讲台在前/);
+
+  const dutySrc = fs.readFileSync(
+    path.join(MOBILE, "src/components/WslhDutyAndPeSheets.tsx"),
+    "utf8",
+  );
+  assert.match(dutySrc, /dutyDayCard/);
+  assert.match(dutySrc, /duty_excellent/);
+  assert.match(dutySrc, /两周周历/);
+
+  const classesSrc = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/classes.tsx"), "utf8");
+  assert.match(classesSrc, /SwipeableRow/);
+  assert.match(classesSrc, /WslhDutySheet/);
+  assert.match(classesSrc, /pulseMetrics/);
 });
 
 if (LIVE) {

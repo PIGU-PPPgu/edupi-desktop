@@ -667,6 +667,11 @@ export default function ZhixueScreen() {
         setNativeQrMessage('二维码已过期，点下方刷新即可重新生成');
         return;
       }
+      if (res.status === 'error') {
+        setNativeQrStage('error');
+        setNativeQrMessage(res.error || '智学网校验异常，请刷新二维码重试');
+        return;
+      }
       if (res.status === 'authenticated') {
         nativeQrDoneRef.current = true;
         setNativeQrStage('verifying');

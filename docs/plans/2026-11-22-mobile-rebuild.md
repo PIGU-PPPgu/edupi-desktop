@@ -55,7 +55,7 @@
 | M6 | 云端 Headless Runtime | 验收通过（已常驻上线） | 已于 WorkClaw 部署 `edupi-headless-pi.service`（`active` 常驻守护进程），接入用户授权的 Magpie（优先 `group/coding-free`，自动回退 `group/coding-l1`，不设预算上限），每 25s 上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（严格桌面优先退让） | 已上线运行 |
 | M7 | 推送通知与提醒续聊 | 验收通过（APNs 注册已实机核验） | Apple Developer APNs 密钥 `QLMBSX2664` 已上云 WorkClaw；用户真机安装 `1.0.0 (19)` 后 `edupi.mobile_push_tokens` 已实测收到真实 APNs 设备令牌（`2026-11-26 03:22:52 UTC`），客户端 48h 排程 + `edupi-chime.wav` 持续包含于 `1.0.0 (20)` | 真机 APNs 令牌已注册 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (32)`（`com.abcwyc.edupi` + 全站原生 `BreathingDot` 呼吸灯与「正在上课」动态倒计时 + 首页方案 A 左侧竖轨/零滚线静谧卡片 + 全站去 30fps 重绘 + 首页顶栏/焦点去重与 2×2 磁贴手感 + 「班务」页 2×2 瘦身 + 「工作区」完成态划线 + Build 31 全部原生智学网扫码与零卡顿来电）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-27 22:30:01 +08:00），`/tmp/edupi-sim-b32`、`/tmp/edupi-tf-archive-b32`、`mobile/ios/` 与 `scripts/__pycache__/` 共 9.4 GiB 临时产物已彻底清理；待用户真机安装 `1.0.0 (32)` 验收 | 已上传 TestFlight `1.0.0 (32)`，待真机验收 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (33)`（`com.abcwyc.edupi` + 实测跑通智学网 `/container/login.jsp` → `open.changyan.com/sso/login?sso_from=zhixuesso&service=%2Fcontainer%2Fssoservice.jsp` → `POST /container/ssoservice.jsp` → `getToken (191位)` → `gece getUserInfo HTTP 200 code=000000` 全链路 + 「班级」Tab 重构与四视图中枢：可翻转/缩放/导出 A4 PDF 的座位表、万事留痕+智学网双源成绩趋势与进退步诊断、值日点名一键加分与双周值日周历、右滑记观察/左滑记积分）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-28 00:29:14 +08:00），`/tmp/edupi-sim-b33`、`/tmp/edupi-tf-archive-b33`、`mobile/ios/` 与 `scripts/__pycache__/` 共 9.4 GiB 临时产物已彻底清理；待用户真机安装 `1.0.0 (33)` 验收 | 已上传 TestFlight `1.0.0 (33)`，待真机验收 |
 | M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
 | M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | 已包含于 `1.0.0 (24)` |
 | M16 | 万事留痕 APNs 动态 `bundleId` 推送路由（跨仓授权完成） | 验收通过（云端已上线生效） | 已核验腾讯云 CloudBase 生产环境：`Headteacher-helper` 提交 `a20779fe` 已部署生效，`apiCore`（`Active`，2026-11-26 16:11:28）具备全量 APNs 环境变量与 5 分钟 `mobile-push-maintenance` 定时器，`desktopWeb`（`Active`，2026-11-26 16:11:52）按 `X-Wslh-Client: edupi-ios` 写入 `com.abcwyc.edupi` + `edupi-chime.wav` | 已上线运行 |
@@ -74,7 +74,8 @@
 | M36 | `1.0.0 (29)` EduPi 账号密码重置（`pigou@edupi.local`）+ **小派紧急主动来电（方案 2 · Time-Sensitive APNs 专属铃声 + 仿微信全屏来电 + 接听 1 秒主动语音汇报并全双工直聊）**（16 Skills / 55 Tools） | 已实现待验收 | 已上传 TestFlight `1.0.0 (29)`（2026-11-27 14:36:54 +08:00）；真机实测暴露的智学网扫码后 ATS `-1022`、来电通话卡顿与锁屏缺少 `time-sensitive` 权限均已于 `M37`（`1.0.0 (30)`）根治 | 已上传 TestFlight `1.0.0 (29)` |
 | M37 | `1.0.0 (30)` 根治真机反馈 3 项故障：智学网扫码后 `open.changyan.com` ATS `-1022` 与 SSO 误校验 + 紧急来电通话 5 路去卡顿 + 补签 `time-sensitive` 权限与锁屏紧急来电实时活动大卡 | 已实现待验收 | 已上传 TestFlight `1.0.0 (30)`（2026-11-27 15:35:18 +08:00）；真机复测暴露的 `WKWebView` ITP 跨站丢 Cookie 回跳登录页与 `<Modal>` 叠层/动画重启导致的来电卡顿已于 `M38`（`1.0.0 (31)`）彻底根治 | 已上传 TestFlight `1.0.0 (30)` |
 | M38 | `1.0.0 (31)` 100% 原生 Swift 智学网扫码登录引擎（零 WKWebView ITP）+ 根治紧急来电接听卡顿/提速 2 倍 + 「积累」页面 Apple/Notion 指挥中枢重构 | 已实现待验收 | 已上传 TestFlight `1.0.0 (31)`（2026-11-27 21:41:42 +08:00），已由 `M39`（`1.0.0 (32)`）叠加「正在上课」原生呼吸灯、方案 A 首页提示卡及全站 5 屏质感打磨 | 已上传 TestFlight `1.0.0 (31)` |
-| M39 | `1.0.0 (32)` 「正在上课」原生呼吸灯 + 首页提示卡方案 A（去滚线/零 30fps 重绘）+ 首页/班务/工作区/登录/聊天全站视觉减负与质感统一 | 已实现待验收 | 全套 15 组回归测试（含新增「正在上课：数学（705班）· 剩 22 分」单测与 M39 契约校验）+ Release 模拟器截图 + 真机 arm64 签名 Archive 核验 + `EduPi 1.0.0 (32)` TestFlight 上传全部通过（`** EXPORT SUCCEEDED **`，2026-11-27 22:30:01 +08:00），9.4 GiB 临时产物已清理 | 已上传 TestFlight `1.0.0 (32)`，待真机验收 |
+| M39 | `1.0.0 (32)` 「正在上课」原生呼吸灯 + 首页提示卡方案 A（去滚线/零 30fps 重绘）+ 首页/班务/工作区/登录/聊天全站视觉减负与质感统一 | 已实现待验收 | 已上传 TestFlight `1.0.0 (32)`（2026-11-27 22:30:01 +08:00），已由 `M40`（`1.0.0 (33)`）叠加智学网 `/container/ssoservice.jsp` 真机实测修复与新版「班级/座位/成绩/值日」四视图套件 | 已上传 TestFlight `1.0.0 (32)` |
+| M40 | `1.0.0 (33)` 智学网原生扫码 `/container/ssoservice.jsp` 协议实测彻底打通 + 「班级」Tab 重构与座位表/双源成绩分析/值日周历全量升级 | 已实现待验收 | 用户真机实时扫码验证 #4（`task-8368`）100% 跑通 `POST /container/ssoservice.jsp → success`、`GET /container/app/token/getToken → errorCode=0 (tokenLen=191)`、`GET gece.zhixue.com/getUserInfo → HTTP 200 code=000000`（教师身份与学校 ID 均通过，匹配云端 `verifyZhixueCredentialsHttp`）；静态门禁与 15 组全量回归全绿；Release 模拟器 + 真机 arm64 签名 Archive（含全部 6 项原生符号）+ `EduPi 1.0.0 (33)` TestFlight 上传全部通过（`** EXPORT SUCCEEDED **`，2026-11-28 00:29:14 +08:00），9.4 GiB 临时产物已彻底清理 | 已上传 TestFlight `1.0.0 (33)`，待真机验收 |
 
 ---
 
@@ -977,4 +978,33 @@
     - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 22:30:01 +08:00`）。
   - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b32`（`6.0G`）、`/tmp/edupi-tf-archive-b32`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.4 GiB**（根分区可用 `612 GiB`）。
 - **未验证条件（需物理设备体验验收）**：
-  1. 物理 iPhone 更新 TestFlight **`EduPi 1.0.0 (32)`** 后实机体验：智学网原生扫码直连、无卡顿紧急来电、首页「正在上课」呼吸灯与方案 A 提示卡，以及新版「班务」「工作区」「积累」三屏视觉与交互手感。
+  1. 已由 `M40`（`1.0.0 (33)`）完整承接，并叠加智学网原生扫码真机实测打通与新版「班级 / 座位表 / 成绩分析 / 值日周历」套件。
+
+### M40：`1.0.0 (33)` 智学网原生扫码 `/container/ssoservice.jsp` 协议实测彻底打通 + 「班级」Tab 重构与座位表 / 双源成绩分析 / 值日周历全量升级
+- **状态**：已实现待验收（用户实时扫码实测 #4 全链路通过、静态门禁、15 组全量回归、Release 模拟器启动截图、真机 arm64 签名 Archive 6 项符号/权限核验与 `EduPi 1.0.0 (33)` TestFlight 上传全部通过，9.4 GiB 临时产物已彻底清理；待物理 iPhone 更新 TestFlight 体验验收）
+- **核心落地内容**：
+  1. **智学网原生扫码登录彻底闭环（[`EduPiDuplexAudioModule.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift), [`zhixue.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/zhixue.tsx)）**：
+     - **真机扫码实测根因定位**：通过用户实时扫码探针抓包定位 Build 32 提示「登录校验未通过」的精确根因：`atLogin` 仅下发 `changyan.com:CASTGC@/sso`，而 `/container/app/token/getToken` 隶属 `/container` 独立 Java Web 应用（需校验 `/container` 路径下已认证的 `JSESSIONID`），旧代码误调根路径 `POST /ssoservice` 返回 `认证失败`。
+     - **官方协议完整复刻**：按 `/container/login.jsp` 与 `checkValidCas.js` 源码在 `ZhixueNativeQrClient.pollQrBlocking` 中实现精确握手：`atLogin` → `GET /container/login.jsp`（种入 `/container|JSESSIONID`）→ `GET open.changyan.com/sso/login?sso_from=zhixuesso&service=%2Fcontainer%2Fssoservice.jsp&callback=cb` 取 `st` → `POST https://www.zhixue.com/container/ssoservice.jsp`（`action=login&ticket=<st>`）→ `GET /container/app/token/getToken` 取真实令牌，并在 `combinedCookieHeader()` 中优先保留已认证 `/container|JSESSIONID` 以支持后续云端续期；`zhixue.tsx` 增加原生 `res.status === 'error'` 显性错误承接。
+  2. **「班级」Tab 重构与课堂四视图中枢（[`classes.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/classes.tsx)）**：
+     - 顶部新增紧凑 **班级脉搏卡**（4 项可点击实时指标：`学生总数` / `重点关注` / `已关联学情` / `今日缺勤`）+ **2×2 课堂视图磁贴**（`座位表` / `成绩学情` / `值日周历` / `关系图谱`）；
+     - 新增筛选胶囊（`全部` / `关注` / `已关联学情` / `有标签`）与排序循环（`按学号` / `按积分` / `按姓名`），学生行直接透出实时行为分与风险标签；
+     - 学生行升级为 `SwipeableRow`：**右滑记观察**（直开 `ObservationFormSheet`）、**左滑记行为积分**（直开 `WslhBehaviorSheet`）。
+  3. **座位表 / 双源成绩分析 / 值日周历深度重构（[`WslhSeatingAndGradesSheets.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/WslhSeatingAndGradesSheets.tsx), [`WslhDutyAndPeSheets.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/WslhDutyAndPeSheets.tsx), [`artifactExport.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/artifactExport.ts)）**：
+     - **座位表（`WslhSeatingSheet`）**：支持「讲台在前 ↔ 后门在前」视角一键翻转、「舒适视图 ↔ 全班缩略」两档缩放、分大组色标与课桌实时行为分/风险红点、未排座学生可点选直接换入座位，并支持 **一键导出 A4 横版教室座位图 PDF**（`exportHtmlPdfAndShare` + `buildSeatingPrintHtml`）；
+     - **成绩分析（`WslhGradeAnalysisSheet`）**：双源切换（`万事留痕考试` ↔ `智学网学情`），新增 SVG 多考均分走势图 `TrendSparklineChart`、自动计算 `↑ 进步最快` / `↓ 退步关注` Top 3 榜单与及格率、智学网四档分布/薄弱作业预警/重点关注学生，并支持 **一键交由 AI 生成分层讲评与巩固卷**；
+     - **值日周历（`WslhDutySheet`）**：今日值日生逐人点名勾选（`dutyCheckChip`）+ **一键给到岗值日生各 +1 行为分**（真实写入 `duty_excellent`）、按周分组的视觉双周值日卡（今日带 `dutyTodayRail` + 呼吸灯），未配置万事留痕值日表时支持名册即选点名或一键让 AI 排双周轮值表。
+- **实测与发布证据（2026-11-28）**：
+  - **智学网真实扫码全链路实证（QR #4，`task-8368`）**：
+    - `CONFIRMED hasRedirect=true directTicketLen=79 hasUserId=true` → `ATLOGIN http=200 finalHost=www.zhixue.com finalPath=/htm-vessel`
+    - `CONTAINER_LOGIN_JSP http=200` → `CAS[rel-container] http=200 stLen=51` → **`SSOSERVICE[rel-container] http=200 body=success`**
+    - **`GET_TOKEN[rel-container] http=200 errorCode=0 success=1 tokenLen=191`**
+    - **`VERIFIED_GECE HTTP=200 tokenstatus=none code=000000 hasSchoolId=true hasTeacherName=true innerKeys=["areaId", "areaName", "name", "rangeId", "role", "userId"]`**（逐字核对 `supabase/functions/edupi-mobile-chat/zhixue.ts` `verifyZhixueCredentialsHttp` 全条件命中）。
+  - **静态门禁与 15 组全量回归**：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；`b29`（含全部 Build 33 / M40 契约断言）+ `b28`–`b16` + `l4-core` + `wslh-contract`（140 次 HTTP）全绿。
+  - **Release 模拟器与真机 arm64 Archive / TestFlight `EduPi 1.0.0 (33)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (33)`）编译安装启动零崩溃（[cp-b33-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b33-sim.png)）；
+    - 真机签名 Archive 核验：`CFBundleShortVersionString = 1.0.0`、`CFBundleVersion = 33`、`NSSupportsLiveActivities = true`、`changyan.com` & `zhixue.com` ATS `true`、`com.apple.developer.usernotifications.time-sensitive`、`aps-environment`、`group.com.abcwyc.edupi`、`edupi-ringtone.wav (300K)` + `edupi-chime.wav (76K)`、`EduPiWidget (33)`、`EduPiShare (33)`，签名 arm64 二进制实证包含全部 6 项符号（`zhixueCreateNativeQr`、`zhixuePollNativeQr`、`CIQRCodeGenerator`、`EduPiLiveActivityBridge`、`saveBase64ImageToPhotos`、`container/ssoservice.jsp`）；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-28 00:29:14 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b33`（`6.0G`）、`/tmp/edupi-tf-archive-b33`（`2.7G`）、`mobile/ios/`（`702M`）、`scripts/__pycache__/`（`140K`）与 `/tmp/zhixue-debug-state.json`，累计释放 **9.4 GiB**（根分区可用 `615 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 物理 iPhone 更新 TestFlight **`EduPi 1.0.0 (33)`** 后实机验收：智学网原生扫码一键直连与抓数，以及新版「班级」Tab（脉搏卡/筛选排序/左右滑手势）+ 座位表（翻转/缩放/导 PDF）+ 双源成绩分析 + 值日周历（点名一键加行为分）。

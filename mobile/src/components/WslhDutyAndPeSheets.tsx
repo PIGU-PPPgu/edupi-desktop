@@ -1,7 +1,9 @@
+import { type Href, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
+  useWslhCreateBehaviorMutation,
   useWslhDutyScheduleQuery,
   useWslhDutyTodayQuery,
   useWslhMarkDutyCompleteMutation,
@@ -22,9 +24,11 @@ import {
   RollingNumber,
   Row,
   SearchField,
+  SectionHeader,
   SegmentedControl,
   Sheet,
   SkeletonCard,
+  SymbolIcon,
   TactilePushButton,
   TransferGlowOverlay,
   triggerErrorHaptic,
@@ -36,7 +40,14 @@ import {
 import { copyTextToClipboard, formatDutyTodayGroupNotice } from '@/utils/copyTemplates';
 import { getTodayIso } from '@/utils/date';
 
-// === Native Module #3: Duty Roster (值日轮值表) ===
+// === Native Module #3: Duty Roster & Visual Calendar (值日轮值周历 · M40 Upgrade) ===
+
+function formatChineseWeekday(isoDate: string, fallback?: string): string {
+  if (fallback && fallback.trim()) return fallback.trim();
+  const d = new Date(`${isoDate}T12:00:00+08:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()] ?? '';
+}
 
 export function WslhDutySheet({
   visible,
@@ -45,43 +56,113 @@ export function WslhDutySheet({
   visible: boolean;
   onClose: () => void;
 }) {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { activeClassName } = useWslhSession();
+  const router = useRouter();
 
   const [tab, setTab] = useState<'today' | 'schedule'>('today');
   const [note, setNote] = useState('');
   const [glow, setGlow] = useState(false);
+  const [absentNames, setAbsentNames] = useState<Record<string, boolean>>({});
+  const [adHocSelectedIds, setAdHocSelectedIds] = useState<string[]>([]);
+  const [rewardedToday, setRewardedToday] = useState(false);
 
+  const todayIso = getTodayIso();
   const todayQuery = useWslhDutyTodayQuery(visible);
   const scheduleQuery = useWslhDutyScheduleQuery(visible && tab === 'schedule');
+  const studentsQuery = useWslhStudentsQuery(visible);
   const markMutation = useWslhMarkDutyCompleteMutation();
+  const createBehaviorMutation = useWslhCreateBehaviorMutation();
 
   const todayData = todayQuery.data;
+  const students = useMemo(
+    () => (Array.isArray(studentsQuery.data) ? studentsQuery.data : []),
+    [studentsQuery.data],
+  );
 
-  const todayMembers = useMemo<{ name: string; task?: string }[]>(() => {
-    const out: { name: string; task?: string }[] = [];
+  const studentIdByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of students) {
+      const sid = s._id || s.id;
+      if (sid && s.name) map.set(s.name.trim(), sid);
+    }
+    return map;
+  }, [students]);
+
+  const todayMembers = useMemo<{ name: string; studentId?: string; task?: string }[]>(() => {
+    const out: { name: string; studentId?: string; task?: string }[] = [];
     const seen = new Set<string>();
-    const pushMember = (m: WslhDutyMember | { name?: string; studentName?: string; task?: string }) => {
+    const pushMember = (
+      m: WslhDutyMember | { name?: string; studentName?: string; studentId?: string; _id?: string; task?: string },
+    ) => {
       const name = String((m as { studentName?: string }).studentName || m.name || '').trim();
       if (!name || seen.has(name)) return;
       seen.add(name);
-      out.push({ name, task: m.task || (m as { role?: string }).role });
+      const sid = m.studentId || (m as { _id?: string })._id || studentIdByName.get(name);
+      out.push({ name, studentId: sid, task: m.task || (m as { role?: string }).role });
     };
     (todayData?.todayDuty?.assignments ?? []).forEach(pushMember);
     (todayData?.todayDuty?.members ?? []).forEach(pushMember);
     (todayData?.todayDuty?.students ?? []).forEach(pushMember);
     (todayData?.todayGroup?.members ?? []).forEach(pushMember);
     return out;
-  }, [todayData]);
+  }, [studentIdByName, todayData]);
+
+  const presentMembers = useMemo(
+    () => todayMembers.filter((m) => !absentNames[m.name]),
+    [absentNames, todayMembers],
+  );
+
+  const presentStudentIds = useMemo(
+    () => presentMembers.map((m) => m.studentId).filter((id): id is string => Boolean(id)),
+    [presentMembers],
+  );
+
+  const toggleMemberPresent = (name: string) => {
+    triggerSelectionHaptic();
+    setAbsentNames((prev) => ({ ...prev, [name]: !prev[name] }));
+  };
+
+  const handleRewardPoints = async (targetIds: string[], labelPrefix = '值日') => {
+    if (targetIds.length === 0 || createBehaviorMutation.isPending) {
+      showToast('请先选择至少 1 位到岗值日生', 'warning');
+      return;
+    }
+    try {
+      await createBehaviorMutation.mutateAsync({
+        studentIds: targetIds,
+        behaviorKey: 'duty_excellent',
+        behaviorLabel: '值日认真负责',
+        points: 1,
+        fact: `${todayData?.date || todayIso} ${labelPrefix}表现优秀`,
+        occurredAt: todayData?.date || todayIso,
+      });
+      setRewardedToday(true);
+      setGlow(true);
+      setTimeout(() => setGlow(false), 750);
+      triggerSuccessHaptic();
+      showToast(`已为 ${targetIds.length} 位到岗值日生各 +1 行为分`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '值日加分失败', 'error');
+    }
+  };
 
   const handleMark = async (result: 'qualified' | 'rework') => {
     try {
+      const absentList = todayMembers.filter((m) => absentNames[m.name]).map((m) => m.name);
+      const composedNote = [
+        note.trim(),
+        absentList.length > 0 ? `未到岗：${absentList.join('、')}` : '',
+      ]
+        .filter(Boolean)
+        .join('；');
       await markMutation.mutateAsync({
-        date: todayData?.date || getTodayIso(),
+        date: todayData?.date || todayIso,
         groupId: todayData?.todayGroup?.id || todayData?.todayDuty?.groupId,
         result,
-        note: note.trim() || undefined,
+        note: composedNote || undefined,
       });
       setNote('');
       setGlow(true);
@@ -97,6 +178,21 @@ export function WslhDutySheet({
     }
   };
 
+  const scheduleWeeks = useMemo(() => {
+    const items = (scheduleQuery.data?.schedule ?? []).slice(0, 14);
+    const week1 = items.slice(0, 7);
+    const week2 = items.slice(7, 14);
+    return [
+      ...(week1.length > 0 ? [{ label: '近 7 日排班', items: week1 }] : []),
+      ...(week2.length > 0 ? [{ label: '下周排班', items: week2 }] : []),
+    ];
+  }, [scheduleQuery.data?.schedule]);
+
+  const adHocStudents = useMemo(
+    () => students.filter((s) => adHocSelectedIds.includes(s._id || s.id || '')),
+    [adHocSelectedIds, students],
+  );
+
   return (
     <Sheet
       visible={visible}
@@ -108,7 +204,7 @@ export function WslhDutySheet({
           onChange={setTab}
           options={[
             { value: 'today', label: '今日值日' },
-            { value: 'schedule', label: '两周排班' },
+            { value: 'schedule', label: '两周周历' },
           ]}
         />
 
@@ -116,22 +212,139 @@ export function WslhDutySheet({
           todayQuery.isLoading ? (
             <SkeletonCard lines={4} />
           ) : !todayData?.configured ? (
-            <EmptyState
-              icon="checklist"
-              title="本班暂未配置值日排班"
-              message="在万事留痕小程序完成一次值日分组后，即可在 EduPi 一键查看每日值日生并打卡验收。"
-            />
+            <View style={{ gap: spacing.md }}>
+              <Card variant="tinted" padding="sm">
+                <View style={{ gap: 6 }}>
+                  <View style={styles.rowBetween}>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                      临时值日速排（无需先配排班表）
+                    </Text>
+                    <Pill label="快捷兜底" tone="accent" />
+                  </View>
+                  <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+                    本班暂未在小程序配置固定排班。你现在就可以直接点选今日值日生发群或一键 +1 行为分，或让小派自动生成两周均衡轮值表。
+                  </Text>
+                </View>
+              </Card>
+
+              {students.length > 0 ? (
+                <View style={{ gap: spacing.xs }}>
+                  <SectionHeader
+                    title={`点选今日值日生（已选 ${adHocSelectedIds.length} 人）`}
+                    actionLabel={adHocSelectedIds.length > 0 ? '清空' : undefined}
+                    onAction={
+                      adHocSelectedIds.length > 0 ? () => setAdHocSelectedIds([]) : undefined
+                    }
+                  />
+                  <View style={styles.pillWrap}>
+                    {students.slice(0, 48).map((s) => {
+                      const sid = s._id || s.id || '';
+                      const selected = adHocSelectedIds.includes(sid);
+                      return (
+                        <Pressable
+                          key={sid}
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerSelectionHaptic();
+                            setAdHocSelectedIds((prev) =>
+                              prev.includes(sid) ? prev.filter((x) => x !== sid) : [...prev, sid],
+                            );
+                          }}
+                          style={[
+                            styles.dutyCheckChip,
+                            {
+                              backgroundColor: selected ? colors.accent : colors.surfaceSoft,
+                              borderColor: selected ? colors.accent : colors.border,
+                              borderRadius: radii.pill,
+                            },
+                          ]}>
+                          <Text
+                            style={[
+                              typography.caption1,
+                              { color: selected ? '#FFFFFF' : colors.text, fontWeight: '600' },
+                            ]}>
+                            {s.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
+              <View style={{ gap: spacing.xs }}>
+                {adHocSelectedIds.length > 0 ? (
+                  <>
+                    <Button
+                      title={
+                        createBehaviorMutation.isPending
+                          ? '加分同步中…'
+                          : `给已选 ${adHocSelectedIds.length} 位值日生各 +1 行为分`
+                      }
+                      icon="star.circle.fill"
+                      variant="accent"
+                      loading={createBehaviorMutation.isPending}
+                      onPress={() => void handleRewardPoints(adHocSelectedIds, '临时值日')}
+                      fullWidth
+                    />
+                    <Button
+                      title="复制今日值日名单发群"
+                      icon="doc.on.doc"
+                      variant="secondary"
+                      onPress={() => {
+                        const text = formatDutyTodayGroupNotice({
+                          className: activeClassName,
+                          date: todayIso,
+                          groupName: '今日值日',
+                          members: adHocStudents.map((s) => s.name),
+                        });
+                        void copyTextToClipboard(text).then((ok) => {
+                          if (ok) {
+                            triggerSuccessHaptic();
+                            showToast('值日名单已复制，可直接粘贴班级群', 'success');
+                          }
+                        });
+                      }}
+                      fullWidth
+                    />
+                  </>
+                ) : null}
+                <Button
+                  title="让 AI 生成两周均衡值日排班表"
+                  icon="sparkles"
+                  variant={adHocSelectedIds.length > 0 ? 'secondary' : 'accent'}
+                  onPress={() => {
+                    onClose();
+                    router.push({
+                      pathname: '/chat',
+                      params: {
+                        prompt: `请根据「${activeClassName || '本班'}」现有学生名单，帮我排一份两周（周一至周五）均衡的值日轮值表（含组长、扫地、擦黑板、倒垃圾分工），并做成可直接打印张贴的 Word 文档。`,
+                      },
+                    } as unknown as Href);
+                  }}
+                  fullWidth
+                />
+              </View>
+            </View>
           ) : (
             <View style={{ gap: spacing.md }}>
               <Card style={{ position: 'relative', overflow: 'hidden' }}>
                 <TransferGlowOverlay active={glow} />
                 <View style={{ gap: spacing.sm }}>
                   <View style={styles.rowBetween}>
-                    <Text style={[typography.title3, { color: colors.text }]}>
-                      {todayData.todayGroup?.name ||
-                        todayData.todayDuty?.groupName ||
-                        '今日值日组'}
-                    </Text>
+                    <View style={{ gap: 2, flex: 1 }}>
+                      <Text style={[typography.title3, { color: colors.text }]}>
+                        {todayData.todayGroup?.name ||
+                          todayData.todayDuty?.groupName ||
+                          '今日值日组'}
+                      </Text>
+                      <Text style={[typography.caption1, { color: colors.textDim }]}>
+                        {todayData.date || todayIso} · {formatChineseWeekday(todayData.date || todayIso)}
+                        {todayData.todayGroup?.leaderName
+                          ? ` · 组长：${todayData.todayGroup.leaderName}`
+                          : ''}
+                      </Text>
+                    </View>
                     <Pill
                       label={
                         todayData.todayLog?.result === 'qualified'
@@ -141,25 +354,56 @@ export function WslhDutySheet({
                             : '待验收'
                       }
                       tone={todayData.todayLog?.result === 'qualified' ? 'neutral' : 'accent'}
-                      dot={!todayData.todayLog}
+                      pulseDot={!todayData.todayLog}
                     />
                   </View>
 
-                  {todayData.todayGroup?.leaderName ? (
-                    <Text style={[typography.footnote, { color: colors.textMuted }]}>
-                      值日组长：{todayData.todayGroup.leaderName}
-                    </Text>
-                  ) : null}
-
                   {todayMembers.length > 0 ? (
-                    <View style={styles.pillWrap}>
-                      {todayMembers.map((m) => (
-                        <Pill
-                          key={m.name}
-                          label={m.task ? `${m.name} · ${m.task}` : m.name}
-                          tone="neutral"
-                        />
-                      ))}
+                    <View style={{ gap: 6 }}>
+                      <Text style={[typography.caption2, { color: colors.textDim }]}>
+                        轻点学生切换「到岗 / 缺岗」（当前到岗 {presentMembers.length}/{todayMembers.length} 人）：
+                      </Text>
+                      <View style={styles.pillWrap}>
+                        {todayMembers.map((m) => {
+                          const isAbsent = Boolean(absentNames[m.name]);
+                          return (
+                            <Pressable
+                              key={m.name}
+                              accessibilityRole="button"
+                              onPress={() => toggleMemberPresent(m.name)}
+                              style={({ pressed }) => [
+                                styles.dutyCheckChip,
+                                {
+                                  backgroundColor: isAbsent
+                                    ? colors.surfaceSoft
+                                    : isDark
+                                      ? colors.accentSoft
+                                      : colors.surfaceSoft,
+                                  borderColor: isAbsent ? colors.separator : colors.accentBorder,
+                                  borderRadius: radii.pill,
+                                  opacity: pressed ? 0.75 : isAbsent ? 0.55 : 1,
+                                },
+                              ]}>
+                              <SymbolIcon
+                                name={isAbsent ? 'xmark.circle' : 'checkmark.circle.fill'}
+                                size={13}
+                                color={isAbsent ? colors.textDim : colors.accent}
+                              />
+                              <Text
+                                style={[
+                                  typography.caption1,
+                                  {
+                                    color: isAbsent ? colors.textDim : colors.text,
+                                    fontWeight: isAbsent ? '400' : '600',
+                                    textDecorationLine: isAbsent ? 'line-through' : 'none',
+                                  },
+                                ]}>
+                                {m.task ? `${m.name} · ${m.task}` : m.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
                     </View>
                   ) : (
                     <Text style={[typography.footnote, { color: colors.textDim }]}>
@@ -199,69 +443,155 @@ export function WslhDutySheet({
                   loading={markMutation.isPending}
                   onPress={() => void handleMark('qualified')}
                 />
-                <Button
-                  title="标记需返工"
-                  variant="secondary"
-                  disabled={markMutation.isPending}
-                  onPress={() => void handleMark('rework')}
-                  fullWidth
-                />
-                <Button
-                  title="复制今日值日名单发群"
-                  icon="doc.on.doc"
-                  variant="secondary"
-                  onPress={() => {
-                    const text = formatDutyTodayGroupNotice({
-                      className: activeClassName,
-                      date: todayData.date || getTodayIso(),
-                      groupName: todayData.todayGroup?.name || todayData.todayDuty?.groupName,
-                      leaderName: todayData.todayGroup?.leaderName,
-                      members: todayMembers.map((m) => (m.task ? `${m.name}(${m.task})` : m.name)),
-                      result: todayData.todayLog?.result,
-                    });
-                    void copyTextToClipboard(text).then((ok) => {
-                      if (ok) {
-                        triggerSuccessHaptic();
-                        showToast('值日名单已复制，可直接粘贴班级群', 'success');
-                      }
-                    });
-                  }}
-                  fullWidth
-                />
+                {presentStudentIds.length > 0 ? (
+                  <Button
+                    title={
+                      rewardedToday
+                        ? `已为到岗 ${presentStudentIds.length} 人加分 ✓`
+                        : createBehaviorMutation.isPending
+                          ? '正在写入行为积分…'
+                          : `给到岗 ${presentStudentIds.length} 位值日生各 +1 行为分`
+                    }
+                    icon="star.circle"
+                    variant="secondary"
+                    disabled={createBehaviorMutation.isPending}
+                    onPress={() => void handleRewardPoints(presentStudentIds)}
+                    fullWidth
+                  />
+                ) : null}
+                <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+                  <Button
+                    title="标记需返工"
+                    variant="secondary"
+                    disabled={markMutation.isPending}
+                    onPress={() => void handleMark('rework')}
+                    style={{ flex: 1 }}
+                  />
+                  <Button
+                    title="复制名单发群"
+                    icon="doc.on.doc"
+                    variant="secondary"
+                    onPress={() => {
+                      const text = formatDutyTodayGroupNotice({
+                        className: activeClassName,
+                        date: todayData.date || todayIso,
+                        groupName: todayData.todayGroup?.name || todayData.todayDuty?.groupName,
+                        leaderName: todayData.todayGroup?.leaderName,
+                        members: presentMembers.map((m) => (m.task ? `${m.name}(${m.task})` : m.name)),
+                        result: todayData.todayLog?.result,
+                      });
+                      void copyTextToClipboard(text).then((ok) => {
+                        if (ok) {
+                          triggerSuccessHaptic();
+                          showToast('值日名单已复制，可直接粘贴班级群', 'success');
+                        }
+                      });
+                    }}
+                    style={{ flex: 1 }}
+                  />
+                </View>
               </View>
             </View>
           )
         ) : scheduleQuery.isLoading ? (
           <SkeletonCard lines={4} />
-        ) : (scheduleQuery.data?.schedule ?? []).length > 0 ? (
-          <GroupedList variant="flat">
-            {(scheduleQuery.data?.schedule ?? []).slice(0, 14).map((item) => {
-              const names = [
-                ...(item.assignments ?? []).map((a) => a.studentName || a.name),
-                ...(item.members ?? []).map((m) => m.name),
-              ]
-                .filter(Boolean)
-                .slice(0, 6)
-                .join('、');
-              return (
-                <Row
-                  key={item.date}
-                  title={`${item.date}${item.groupName ? ` · ${item.groupName}` : ''}`}
-                  subtitle={names || '轮空 / 休息'}
-                  trailing={
-                    item.completed ? (
-                      <Pill
-                        label={item.result === 'rework' ? '返工' : '已验'}
-                        tone={item.result === 'rework' ? 'accent' : 'neutral'}
-                      />
-                    ) : null
-                  }
-                />
-              );
-            })}
-          </GroupedList>
+        ) : scheduleWeeks.length > 0 ? (
+          <View style={{ gap: spacing.md }}>
+            {scheduleWeeks.map((wk) => (
+              <View key={wk.label} style={{ gap: spacing.xs }}>
+                <SectionHeader title={wk.label} />
+                <View style={{ gap: 8 }}>
+                  {wk.items.map((item) => {
+                    const isToday = item.date === todayIso;
+                    const wkLabel = formatChineseWeekday(item.date, item.weekday);
+                    const memberNames = [
+                      ...(item.assignments ?? []).map((a) => a.studentName || a.name),
+                      ...(item.members ?? []).map((m) => m.name),
+                    ].filter((x): x is string => Boolean(x));
+
+                    return (
+                      <View
+                        key={item.date}
+                        style={[
+                          styles.dutyDayCard,
+                          {
+                            backgroundColor: isToday ? colors.surface : colors.surfaceSoft,
+                            borderColor: isToday ? colors.accentBorder : colors.separator,
+                            borderRadius: radii.md,
+                          },
+                        ]}>
+                        {isToday ? (
+                          <View
+                            pointerEvents="none"
+                            style={[styles.dutyTodayRail, { backgroundColor: colors.accent }]}
+                          />
+                        ) : null}
+                        <View style={styles.rowBetween}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Text
+                              style={[
+                                typography.subheadline,
+                                {
+                                  color: isToday ? colors.accent : colors.text,
+                                  fontWeight: '700',
+                                  fontVariant: ['tabular-nums'],
+                                },
+                              ]}>
+                              {item.date.slice(5)}
+                            </Text>
+                            <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                              {wkLabel}
+                              {item.groupName ? ` · ${item.groupName}` : ''}
+                            </Text>
+                          </View>
+                          {item.completed ? (
+                            <Pill
+                              label={item.result === 'rework' ? '需返工' : '已验收'}
+                              tone={item.result === 'rework' ? 'accent' : 'success'}
+                            />
+                          ) : isToday ? (
+                            <Pill label="今日值日" tone="accent" pulseDot />
+                          ) : (
+                            <Pill label="待值日" tone="neutral" />
+                          )}
+                        </View>
+
+                        {memberNames.length > 0 ? (
+                          <View style={styles.pillWrap}>
+                            {memberNames.slice(0, 8).map((nm, idx) => (
+                              <View
+                                key={`${item.date}-${nm}-${idx}`}
+                                style={[
+                                  styles.dutyMiniTag,
+                                  {
+                                    backgroundColor: isToday ? colors.surfaceSoft : colors.surface,
+                                    borderColor: colors.separator,
+                                  },
+                                ]}>
+                                <Text style={[typography.caption2, { color: colors.text }]}>
+                                  {nm}
+                                </Text>
+                              </View>
+                            ))}
+                          </View>
+                        ) : (
+                          <Text style={[typography.caption1, { color: colors.textDim }]}>
+                            轮空 / 休息日
+                          </Text>
+                        )}
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
+          </View>
         ) : (
-          <EmptyState icon="calendar" title="暂无值日排班表" />
+          <EmptyState
+            icon="calendar"
+            title="暂无值日周历排班"
+            message="可切回「今日值日」直接点选临时值日生，或让小派自动排出两周轮值表。"
+          />
         )}
       </View>
     </Sheet>
@@ -705,5 +1035,37 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  dutyCheckChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
+  },
+  dutyDayCard: {
+    position: 'relative',
+    paddingLeft: 14,
+    paddingRight: 12,
+    paddingVertical: 11,
+    gap: 8,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    overflow: 'hidden',
+  },
+  dutyTodayRail: {
+    position: 'absolute',
+    left: 0,
+    top: 10,
+    bottom: 10,
+    width: 3,
+    borderTopRightRadius: 3,
+    borderBottomRightRadius: 3,
+  },
+  dutyMiniTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

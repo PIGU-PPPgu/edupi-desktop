@@ -13,12 +13,20 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import type { MobileStudent } from '@/api';
+import {
+  useWslhBehaviorSummaryQuery,
+  useWslhDashboardQuery,
+  useWslhRisksQuery,
+} from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
+import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
+import { WslhDutySheet } from '@/components/WslhDutyAndPeSheets';
 import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import {
@@ -31,6 +39,7 @@ import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   Avatar,
+  Card,
   COMPACT_NAV_HEIGHT,
   EmptyState,
   IconButton,
@@ -38,11 +47,15 @@ import {
   Pill,
   SearchField,
   SkeletonCard,
+  SwipeableRow,
   SymbolIcon,
   triggerLightHaptic,
   triggerSelectionHaptic,
   useLargeTitleScroll,
 } from '@/ui';
+
+type StudentFilterMode = 'all' | 'focus' | 'unified' | 'tagged';
+type StudentSortMode = 'no' | 'name' | 'points';
 
 export default function ClassesScreen() {
   const { colors, radii, spacing, typography } = useTheme();
@@ -60,20 +73,31 @@ export default function ClassesScreen() {
     refetch,
   } = useUnifiedStudents();
 
+  const dashQuery = useWslhDashboardQuery(wslh.linked);
+  const risksQuery = useWslhRisksQuery(wslh.linked);
+  const behaviorSummaryQuery = useWslhBehaviorSummaryQuery(wslh.linked);
+
   const [search, setSearch] = useState('');
   const [selectedClass, setSelectedClass] = useState<string>('ALL');
+  const [filterMode, setFilterMode] = useState<StudentFilterMode>('all');
+  const [sortMode, setSortMode] = useState<StudentSortMode>('no');
+
   const [accountOpen, setAccountOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [classroomOpen, setClassroomOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
 
-  // Top 6 + Tier 1 native homeroom action sheets
+  // Classroom native sheets + quick swipe-action targets
   const [attendanceOpen, setAttendanceOpen] = useState(false);
   const [behaviorOpen, setBehaviorOpen] = useState(false);
+  const [behaviorTargetStudentId, setBehaviorTargetStudentId] = useState<string | null>(null);
+  const [obsOpen, setObsOpen] = useState(false);
+  const [obsTargetStudent, setObsTargetStudent] = useState<MobileStudent | null>(null);
   const [homeworkOpen, setHomeworkOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [seatingOpen, setSeatingOpen] = useState(false);
   const [gradesOpen, setGradesOpen] = useState(false);
+  const [dutyOpen, setDutyOpen] = useState(false);
   const [addStudentOpen, setAddStudentOpen] = useState(false);
 
   const nextSuggestedNo = useMemo(() => {
@@ -83,6 +107,31 @@ export default function ClassesScreen() {
     }
     return maxNo + 1;
   }, [unifiedRows]);
+
+  const pointsByWslhId = useMemo(() => {
+    const map = new Map<string, number>();
+    const stats =
+      behaviorSummaryQuery.data?.studentStats ??
+      behaviorSummaryQuery.data?.studentTotals ??
+      behaviorSummaryQuery.data?.students ??
+      [];
+    for (const s of stats) {
+      if (s.studentId && typeof s.points === 'number') {
+        map.set(s.studentId, s.points);
+      }
+    }
+    return map;
+  }, [behaviorSummaryQuery.data]);
+
+  const riskStudentIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of risksQuery.data ?? []) {
+      if (r.status === 'closed') continue;
+      if (r.studentId) set.add(r.studentId);
+      for (const sid of r.studentIds ?? []) set.add(sid);
+    }
+    return set;
+  }, [risksQuery.data]);
 
   const effectiveSelectedClass =
     selectedClass !== 'ALL' && !classes.includes(selectedClass) ? 'ALL' : selectedClass;
@@ -96,11 +145,41 @@ export default function ClassesScreen() {
     return map;
   }, [unifiedRows]);
 
+  const overviewStats = useMemo(() => {
+    let unifiedCount = 0;
+    let focusCount = 0;
+    let taggedCount = 0;
+    for (const row of unifiedRows) {
+      if (row.source === 'unified') unifiedCount += 1;
+      if (row.tags.length > 0) taggedCount += 1;
+      const wId = row.wslhStudent?._id || row.wslhStudent?.id || '';
+      const pts = wId ? (pointsByWslhId.get(wId) ?? 0) : 0;
+      if ((wId && riskStudentIds.has(wId)) || pts < 0) {
+        focusCount += 1;
+      }
+    }
+    return {
+      total: unifiedRows.length,
+      unifiedCount,
+      focusCount,
+      taggedCount,
+      absentToday: dashQuery.data?.absentToday ?? 0,
+    };
+  }, [dashQuery.data?.absentToday, pointsByWslhId, riskStudentIds, unifiedRows]);
+
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return unifiedRows.filter((row) => {
+    const list = unifiedRows.filter((row) => {
       const cls = row.className || '未分班';
       if (effectiveSelectedClass !== 'ALL' && cls !== effectiveSelectedClass) return false;
+      const wId = row.wslhStudent?._id || row.wslhStudent?.id || '';
+      const pts = wId ? (pointsByWslhId.get(wId) ?? 0) : 0;
+      const isFocus = (wId && riskStudentIds.has(wId)) || pts < 0;
+
+      if (filterMode === 'focus' && !isFocus) return false;
+      if (filterMode === 'unified' && row.source !== 'unified') return false;
+      if (filterMode === 'tagged' && row.tags.length === 0) return false;
+
       if (!q) return true;
       if (row.name.toLowerCase().includes(q)) return true;
       if (cls.toLowerCase().includes(q)) return true;
@@ -108,132 +187,342 @@ export default function ClassesScreen() {
       if (typeof row.no === 'number' && String(row.no) === q) return true;
       return row.tags.some((tag) => tag.toLowerCase().includes(q));
     });
-  }, [effectiveSelectedClass, search, unifiedRows]);
 
-  const eyebrowText = isWslhPrimary
-    ? `${wslh.activeClassName || '当前班级'} · 共 ${unifiedRows.length} 名学生（万事留痕主名单）`
-    : unifiedRows.length > 0
-      ? `共 ${unifiedRows.length} 名学生`
-      : '学生名册';
+    if (sortMode === 'name') {
+      return [...list].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    }
+    if (sortMode === 'points' && wslh.linked) {
+      return [...list].sort((a, b) => {
+        const pa = pointsByWslhId.get(a.wslhStudent?._id || a.wslhStudent?.id || '') ?? 0;
+        const pb = pointsByWslhId.get(b.wslhStudent?._id || b.wslhStudent?.id || '') ?? 0;
+        return pb - pa || (a.no ?? 999) - (b.no ?? 999);
+      });
+    }
+    return list;
+  }, [
+    effectiveSelectedClass,
+    filterMode,
+    pointsByWslhId,
+    riskStudentIds,
+    search,
+    sortMode,
+    unifiedRows,
+    wslh.linked,
+  ]);
+
+  const cycleSort = () => {
+    triggerSelectionHaptic();
+    if (wslh.linked) {
+      setSortMode((prev) => (prev === 'no' ? 'points' : prev === 'points' ? 'name' : 'no'));
+    } else {
+      setSortMode((prev) => (prev === 'no' ? 'name' : 'no'));
+    }
+  };
+
+  const sortLabel = sortMode === 'points' ? '按积分' : sortMode === 'name' ? '按姓名' : '按学号';
+
+  const classroomViews: {
+    key: string;
+    label: string;
+    icon: SFSymbol;
+    accent?: boolean;
+    onPress: () => void;
+  }[] = wslh.linked
+    ? [
+        {
+          key: 'seating',
+          label: '座位表',
+          icon: 'rectangle.grid.3x2',
+          onPress: () => setSeatingOpen(true),
+        },
+        {
+          key: 'grades',
+          label: '成绩学情',
+          icon: 'chart.bar.xaxis',
+          accent: true,
+          onPress: () => setGradesOpen(true),
+        },
+        {
+          key: 'duty',
+          label: '值日周历',
+          icon: 'checklist',
+          onPress: () => setDutyOpen(true),
+        },
+        {
+          key: 'graph',
+          label: '关系图谱',
+          icon: 'point.3.connected.trianglepath.dotted',
+          onPress: () => setGraphOpen(true),
+        },
+      ]
+    : [
+        {
+          key: 'graph',
+          label: '关系图谱',
+          icon: 'point.3.connected.trianglepath.dotted',
+          accent: true,
+          onPress: () => setGraphOpen(true),
+        },
+        {
+          key: 'grades',
+          label: '成绩学情',
+          icon: 'chart.bar.xaxis',
+          onPress: () => setGradesOpen(true),
+        },
+        {
+          key: 'classroom',
+          label: '班级方案',
+          icon: 'square.grid.2x2',
+          onPress: () => setClassroomOpen(true),
+        },
+        {
+          key: 'obs',
+          label: '记录观察',
+          icon: 'note.text.badge.plus',
+          onPress: () => {
+            setObsTargetStudent(null);
+            setObsOpen(true);
+          },
+        },
+      ];
 
   const listHeader = (
     <View style={{ gap: spacing.sm, marginBottom: spacing.sm }}>
-      <Text
-        numberOfLines={1}
-        style={[typography.footnote, { color: colors.textMuted, paddingHorizontal: 4 }]}>
-        {eyebrowText}
-      </Text>
+      {/* 1. Compact Editorial Class Pulse Card */}
+      <Card variant="soft" padding="sm">
+        <View style={{ gap: 10 }}>
+          <View style={styles.pulseTopRow}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerLightHaptic();
+                if (wslh.linked) setWslhConnectOpen(true);
+                else setClassroomOpen(true);
+              }}
+              style={styles.classTitleTap}>
+              <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
+                {isWslhPrimary ? wslh.activeClassName || '当前班级' : '班级与学生档案'}
+              </Text>
+              {wslh.linked && wslh.classes.length > 1 ? (
+                <SymbolIcon name="chevron.down" size={11} color={colors.textDim} weight="semibold" />
+              ) : null}
+            </Pressable>
+            <Pill
+              label={isWslhPrimary ? '万事留痕主名单' : 'EduPi 名册'}
+              tone={isWslhPrimary ? 'accent' : 'neutral'}
+            />
+          </View>
 
+          <View style={[styles.pulseMetrics, { borderTopColor: colors.separator }]}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerSelectionHaptic();
+                setFilterMode('all');
+              }}
+              style={styles.pulseMetricCell}>
+              <Text
+                style={[
+                  typography.headline,
+                  {
+                    color: filterMode === 'all' ? colors.accent : colors.text,
+                    fontWeight: '700',
+                    fontVariant: ['tabular-nums'],
+                  },
+                ]}>
+                {overviewStats.total}
+              </Text>
+              <Text style={[typography.caption2, { color: colors.textMuted }]}>学生总数</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerSelectionHaptic();
+                setFilterMode((m) => (m === 'focus' ? 'all' : 'focus'));
+              }}
+              style={styles.pulseMetricCell}>
+              <Text
+                style={[
+                  typography.headline,
+                  {
+                    color:
+                      filterMode === 'focus' || overviewStats.focusCount > 0
+                        ? colors.accent
+                        : colors.text,
+                    fontWeight: '700',
+                    fontVariant: ['tabular-nums'],
+                  },
+                ]}>
+                {overviewStats.focusCount}
+              </Text>
+              <Text style={[typography.caption2, { color: colors.textMuted }]}>重点关注</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerSelectionHaptic();
+                setFilterMode((m) => (m === 'unified' ? 'all' : 'unified'));
+              }}
+              style={styles.pulseMetricCell}>
+              <Text
+                style={[
+                  typography.headline,
+                  {
+                    color: filterMode === 'unified' ? colors.accent : colors.text,
+                    fontWeight: '700',
+                    fontVariant: ['tabular-nums'],
+                  },
+                ]}>
+                {isWslhPrimary ? overviewStats.unifiedCount : overviewStats.taggedCount}
+              </Text>
+              <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                {isWslhPrimary ? '已关联学情' : '有特征画像'}
+              </Text>
+            </Pressable>
+
+            {wslh.linked ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  triggerLightHaptic();
+                  setAttendanceOpen(true);
+                }}
+                style={styles.pulseMetricCell}>
+                <Text
+                  style={[
+                    typography.headline,
+                    {
+                      color: overviewStats.absentToday > 0 ? colors.accent : colors.text,
+                      fontWeight: '700',
+                      fontVariant: ['tabular-nums'],
+                    },
+                  ]}>
+                  {overviewStats.absentToday}
+                </Text>
+                <Text style={[typography.caption2, { color: colors.textMuted }]}>今日缺勤</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </Card>
+
+      {/* 2. 4-Tile Classroom Visual Views Bar (Seating / Grades / Duty / Graph) */}
+      <View style={styles.viewsRow}>
+        {classroomViews.map((v) => (
+          <Pressable
+            key={v.key}
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              v.onPress();
+            }}
+            style={({ pressed }) => [
+              styles.viewTile,
+              {
+                backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                borderColor: v.accent ? colors.accentBorder : colors.border,
+                borderRadius: radii.md,
+                transform: [{ scale: pressed ? 0.96 : 1 }],
+              },
+            ]}>
+            <View
+              style={[
+                styles.viewTileIcon,
+                { backgroundColor: v.accent ? colors.accentSoft : colors.surfaceSoft },
+              ]}>
+              <SymbolIcon
+                name={v.icon}
+                size={15}
+                color={v.accent ? colors.accent : colors.text}
+                weight={v.accent ? 'semibold' : 'medium'}
+              />
+            </View>
+            <Text
+              numberOfLines={1}
+              style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+              {v.label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+
+      {/* 3. Search + Smart Filter & Sort Row */}
       <SearchField
         value={search}
         onChangeText={setSearch}
         placeholder={isWslhPrimary ? '搜索姓名、学号或特征标签' : '搜索姓名、班级或特征'}
       />
 
-      {wslh.linked ? (
+      <View style={styles.filterSortBar}>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.actionStrip}>
+          contentContainerStyle={styles.filterRow}>
           {(
             [
-              {
-                key: 'attendance',
-                label: '考勤点名',
-                icon: 'checkmark.circle' as SFSymbol,
-                accent: true,
-                onPress: () => setAttendanceOpen(true),
-              },
-              {
-                key: 'behavior',
-                label: '行为积分',
-                icon: 'star.circle' as SFSymbol,
-                accent: false,
-                onPress: () => setBehaviorOpen(true),
-              },
-              {
-                key: 'homework',
-                label: '作业登记',
-                icon: 'doc.text.magnifyingglass' as SFSymbol,
-                accent: false,
-                onPress: () => setHomeworkOpen(true),
-              },
-              {
-                key: 'seating',
-                label: '座位表',
-                icon: 'rectangle.grid.3x2' as SFSymbol,
-                accent: false,
-                onPress: () => setSeatingOpen(true),
-              },
-              {
-                key: 'grades',
-                label: '成绩分析',
-                icon: 'chart.bar.xaxis' as SFSymbol,
-                accent: false,
-                onPress: () => setGradesOpen(true),
-              },
-              {
-                key: 'note',
-                label: '随手留痕',
-                icon: 'mic.badge.plus' as SFSymbol,
-                accent: false,
-                onPress: () => setQuickNoteOpen(true),
-              },
-              {
-                key: 'add-student',
-                label: '新增学生',
-                icon: 'person.badge.plus' as SFSymbol,
-                accent: false,
-                onPress: () => setAddStudentOpen(true),
-              },
-              ...(wslh.classes.length > 1
-                ? [
-                    {
-                      key: 'switch-class',
-                      label: '切换班级',
-                      icon: 'arrow.left.arrow.right' as SFSymbol,
-                      accent: false,
-                      onPress: () => setWslhConnectOpen(true),
-                    },
-                  ]
+              { key: 'all' as StudentFilterMode, label: '全部' },
+              ...(overviewStats.focusCount > 0
+                ? [{ key: 'focus' as StudentFilterMode, label: `关注 ${overviewStats.focusCount}` }]
                 : []),
+              ...(isWslhPrimary
+                ? [{ key: 'unified' as StudentFilterMode, label: '已关联学情' }]
+                : []),
+              { key: 'tagged' as StudentFilterMode, label: '有标签' },
             ]
-          ).map((act) => (
-            <Pressable
-              key={act.key}
-              accessibilityRole="button"
-              onPress={() => {
-                triggerLightHaptic();
-                act.onPress();
-              }}
-              style={({ pressed }) => [
-                styles.actionPill,
-                {
-                  borderRadius: radii.pill,
-                  backgroundColor: act.accent ? colors.accentSoft : colors.surfaceSoft,
-                  borderColor: act.accent ? colors.accent : colors.border,
-                  opacity: pressed ? 0.72 : 1,
-                },
-              ]}>
-              <SymbolIcon
-                name={act.icon}
-                size={13}
-                color={act.accent ? colors.accent : colors.text}
-              />
-              <Text
+          ).map((chip) => {
+            const active = filterMode === chip.key;
+            return (
+              <Pressable
+                key={chip.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setFilterMode(chip.key);
+                }}
                 style={[
-                  typography.footnote,
+                  styles.filterChip,
                   {
-                    color: act.accent ? colors.accent : colors.text,
-                    fontWeight: '600',
+                    borderRadius: radii.sm,
+                    backgroundColor: active ? colors.text : 'transparent',
                   },
                 ]}>
-                {act.label}
-              </Text>
-            </Pressable>
-          ))}
+                <Text
+                  style={[
+                    typography.caption1,
+                    {
+                      color: active ? colors.canvas : colors.textMuted,
+                      fontWeight: active ? '600' : '500',
+                    },
+                  ]}>
+                  {chip.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </ScrollView>
-      ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="切换学生排序方式"
+          onPress={cycleSort}
+          style={({ pressed }) => [
+            styles.sortBtn,
+            {
+              backgroundColor: colors.surfaceSoft,
+              borderColor: colors.separator,
+              borderRadius: radii.sm,
+              opacity: pressed ? 0.72 : 1,
+            },
+          ]}>
+          <SymbolIcon name="arrow.up.arrow.down" size={11} color={colors.textMuted} />
+          <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+            {sortLabel}
+          </Text>
+        </Pressable>
+      </View>
 
       {!isWslhPrimary && classes.length > 1 ? (
         <ScrollView
@@ -241,7 +530,7 @@ export default function ClassesScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.filterRow}>
           {[
-            { key: 'ALL', label: `全部 ${unifiedRows.length}` },
+            { key: 'ALL', label: `全部班级 ${unifiedRows.length}` },
             ...classes.map((cls) => ({
               key: cls,
               label: `${cls} ${classCounts.get(cls) ?? 0}`,
@@ -261,14 +550,14 @@ export default function ClassesScreen() {
                   styles.filterChip,
                   {
                     borderRadius: radii.sm,
-                    backgroundColor: active ? colors.text : 'transparent',
+                    backgroundColor: active ? colors.accentSoft : 'transparent',
                   },
                 ]}>
                 <Text
                   style={[
-                    typography.footnote,
+                    typography.caption1,
                     {
-                      color: active ? colors.canvas : colors.textMuted,
+                      color: active ? colors.accent : colors.textMuted,
                       fontWeight: active ? '600' : '400',
                     },
                   ]}>
@@ -278,6 +567,12 @@ export default function ClassesScreen() {
             );
           })}
         </ScrollView>
+      ) : null}
+
+      {unifiedRows.length > 0 ? (
+        <Text style={[typography.caption2, { color: colors.textDim, paddingHorizontal: 2 }]}>
+          右滑学生行秒记观察{wslh.linked ? ' · 左滑秒记行为积分' : ''} · 共 {filteredStudents.length} 人
+        </Text>
       ) : null}
     </View>
   );
@@ -301,7 +596,14 @@ export default function ClassesScreen() {
         refreshControl={
           <RefreshControl
             refreshing={isRefetching}
-            onRefresh={refetch}
+            onRefresh={() => {
+              refetch();
+              if (wslh.linked) {
+                void dashQuery.refetch();
+                void risksQuery.refetch();
+                void behaviorSummaryQuery.refetch();
+              }
+            }}
             tintColor={colors.textMuted}
             progressViewOffset={insets.top + COMPACT_NAV_HEIGHT}
           />
@@ -321,26 +623,36 @@ export default function ClassesScreen() {
           ) : (
             <EmptyState
               icon="person.2"
-              title={search ? '没有匹配的学生' : '当前班级暂无学生名单'}
+              title={search || filterMode !== 'all' ? '没有匹配的学生' : '当前班级暂无学生名单'}
               message={
-                search
-                  ? '试试更换关键词或清除筛选。'
+                search || filterMode !== 'all'
+                  ? '试试更换关键词或清除筛选条件。'
                   : isWslhPrimary
-                    ? '可在万事留痕小程序或导入中心录入名单后下拉刷新。'
+                    ? '可在万事留痕小程序或右上角新增学生后下拉刷新。'
                     : '在桌面端导入班级名单，或在「积累」中绑定万事留痕后会自动同步。'
               }
-              actionLabel={search ? '清除搜索' : undefined}
-              onAction={search ? () => setSearch('') : undefined}
+              actionLabel={search || filterMode !== 'all' ? '重置筛选' : undefined}
+              onAction={
+                search || filterMode !== 'all'
+                  ? () => {
+                      setSearch('');
+                      setFilterMode('all');
+                    }
+                  : undefined
+              }
             />
           )
         }
         renderItem={({ item }) => {
           const seatOrNo =
             typeof item.no === 'number' && item.no > 0
-              ? `#${item.no}`
+              ? `#${item.no}${item.seatNo ? ` · 座${item.seatNo}` : ''}`
               : item.className || '未分班';
+          const wId = item.wslhStudent?._id || item.wslhStudent?.id || '';
+          const pts = wId ? pointsByWslhId.get(wId) : undefined;
+          const hasRisk = Boolean(wId && riskStudentIds.has(wId));
 
-          return (
+          const rowCard = (
             <Pressable
               accessibilityRole="button"
               onPress={() => {
@@ -351,7 +663,7 @@ export default function ClassesScreen() {
                 styles.studentItem,
                 {
                   borderBottomColor: colors.separator,
-                  backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
+                  backgroundColor: pressed ? colors.surfaceSoft : colors.canvasPlain,
                 },
               ]}>
               <Avatar name={item.name} seed={item.routeId} size={38} />
@@ -359,11 +671,20 @@ export default function ClassesScreen() {
                 <View style={styles.studentTop}>
                   <Text
                     numberOfLines={1}
-                    style={[typography.body, { color: colors.text, fontWeight: '500' }]}>
+                    style={[typography.body, { color: colors.text, fontWeight: '600' }]}>
                     {item.name}
                   </Text>
-                  <Text style={[typography.caption1, { color: colors.textDim }]}>{seatOrNo}</Text>
-                  {item.source === 'unified' ? <Pill label="已关联学情" tone="accent" /> : null}
+                  <Text
+                    style={[
+                      typography.caption1,
+                      { color: colors.textDim, fontVariant: ['tabular-nums'] },
+                    ]}>
+                    {seatOrNo}
+                  </Text>
+                  {hasRisk ? <Pill label="关注" tone="accent" /> : null}
+                  {!hasRisk && item.source === 'unified' ? (
+                    <Pill label="已关联" tone="neutral" />
+                  ) : null}
                 </View>
                 {item.snippet ? (
                   <Text
@@ -380,8 +701,42 @@ export default function ClassesScreen() {
                   </View>
                 ) : null}
               </View>
+              {typeof pts === 'number' && pts !== 0 ? (
+                <Pill
+                  label={pts > 0 ? `+${pts}` : `${pts}`}
+                  tone={pts > 0 ? 'success' : 'accent'}
+                />
+              ) : null}
               <SymbolIcon name="chevron.right" size={11} color={colors.textDim} weight="medium" />
             </Pressable>
+          );
+
+          return (
+            <SwipeableRow
+              leftSwipeAction={{
+                label: '记观察',
+                icon: 'note.text.badge.plus',
+                tone: 'accent',
+                onTrigger: () => {
+                  setObsTargetStudent(item.edupiStudent);
+                  setObsOpen(true);
+                },
+              }}
+              rightSwipeAction={
+                wId
+                  ? {
+                      label: '记积分',
+                      icon: 'star.circle',
+                      tone: 'success',
+                      onTrigger: () => {
+                        setBehaviorTargetStudentId(wId);
+                        setBehaviorOpen(true);
+                      },
+                    }
+                  : undefined
+              }>
+              {rowCard}
+            </SwipeableRow>
           );
         }}
       />
@@ -400,24 +755,17 @@ export default function ClassesScreen() {
               />
             ) : null}
             <IconButton
-              icon="point.3.connected.trianglepath.dotted"
-              accessibilityLabel="班级关系图谱"
-              variant="surface"
-              size={30}
-              onPress={() => setGraphOpen(true)}
-            />
-            <IconButton
               icon="square.grid.2x2"
               accessibilityLabel="班级方案"
               variant="ghost"
-              size={32}
+              size={30}
               onPress={() => setClassroomOpen(true)}
             />
             <IconButton
               icon="ellipsis"
               accessibilityLabel="空间与账户"
               variant="ghost"
-              size={34}
+              size={32}
               onPress={() => setAccountOpen(true)}
             />
           </>
@@ -432,15 +780,32 @@ export default function ClassesScreen() {
         initialClass={effectiveSelectedClass}
       />
       <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
+      <ObservationFormSheet
+        visible={obsOpen}
+        fixedStudent={obsTargetStudent}
+        onClose={() => {
+          setObsOpen(false);
+          setObsTargetStudent(null);
+        }}
+      />
+      <WslhGradeAnalysisSheet visible={gradesOpen} onClose={() => setGradesOpen(false)} />
 
       {wslh.linked ? (
         <>
           <WslhAttendanceSheet visible={attendanceOpen} onClose={() => setAttendanceOpen(false)} />
-          <WslhBehaviorSheet visible={behaviorOpen} onClose={() => setBehaviorOpen(false)} />
+          <WslhBehaviorSheet
+            key={`cls-beh-${behaviorTargetStudentId ?? 'all'}`}
+            visible={behaviorOpen}
+            initialStudentId={behaviorTargetStudentId}
+            onClose={() => {
+              setBehaviorOpen(false);
+              setBehaviorTargetStudentId(null);
+            }}
+          />
           <WslhHomeworkSheet visible={homeworkOpen} onClose={() => setHomeworkOpen(false)} />
           <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
           <WslhSeatingSheet visible={seatingOpen} onClose={() => setSeatingOpen(false)} />
-          <WslhGradeAnalysisSheet visible={gradesOpen} onClose={() => setGradesOpen(false)} />
+          <WslhDutySheet visible={dutyOpen} onClose={() => setDutyOpen(false)} />
           <WslhStudentManageSheet
             visible={addStudentOpen}
             suggestedNextNo={nextSuggestedNo}
@@ -456,25 +821,68 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
-  actionStrip: {
-    gap: 8,
-    paddingVertical: 2,
-  },
-  actionPill: {
+  pulseTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  classTitleTap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flex: 1,
+  },
+  pulseMetrics: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+  },
+  pulseMetricCell: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+  },
+  viewsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  viewTile: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 6,
     gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
+  },
+  viewTileIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterSortBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   filterRow: {
     gap: 4,
     paddingVertical: 2,
   },
   filterChip: {
-    paddingHorizontal: 11,
+    paddingHorizontal: 10,
     paddingVertical: 6,
+  },
+  sortBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   studentItem: {
     flexDirection: 'row',
@@ -492,7 +900,7 @@ const styles = StyleSheet.create({
   studentTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
   },
   traitsRow: {
     flexDirection: 'row',

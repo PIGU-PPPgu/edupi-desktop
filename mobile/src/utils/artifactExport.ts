@@ -289,6 +289,27 @@ export async function exportArtifactPdfAndShare(params: {
   return { uri, shared: true };
 }
 
+export async function exportHtmlPdfAndShare(params: {
+  html: string;
+  dialogTitle?: string;
+}): Promise<{ uri?: string; shared: boolean }> {
+  const { uri } = await Print.printToFileAsync({ html: params.html });
+  const canShare = await Sharing.isAvailableAsync();
+  if (canShare) {
+    await Sharing.shareAsync(uri, {
+      mimeType: 'application/pdf',
+      dialogTitle: params.dialogTitle || '分享 PDF',
+      UTI: 'com.adobe.pdf',
+    });
+    return { uri, shared: true };
+  }
+  await Share.share({
+    title: params.dialogTitle || 'EduPi PDF',
+    url: uri,
+  });
+  return { uri, shared: true };
+}
+
 export async function printArtifactDocument(params: {
   title: string;
   markdown: string;
