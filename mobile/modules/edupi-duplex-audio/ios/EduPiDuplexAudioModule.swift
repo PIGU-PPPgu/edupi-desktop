@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import ExpoModulesCore
 import Foundation
 import Photos
@@ -11,9 +12,513 @@ import WidgetKit
 private let appGroupIdentifier = "group.com.abcwyc.edupi"
 private let targetSampleRate: Double = 16000.0
 private let micChunkBytes = 3200 // 100ms of 16kHz 16-bit mono PCM
+private let zhixueDesktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+// MARK: - Native Mainland-IP Zhixue QR Login & Multi-Domain Cookie-Jar Client (Zero WKWebView ITP!)
+
+private final class ZhixueNativeQrClient: NSObject, URLSessionTaskDelegate {
+  private struct StoredCookie {
+    let name: String
+    let value: String
+    let path: String
+  }
+
+  private let lock = NSLock()
+  // Keyed by domain bucket -> "path|name" so Path=/container JSESSIONID never overwrites Path=/ JSESSIONID!
+  private var cookiesByDomain: [String: [String: StoredCookie]] = [
+    "zhixue.com": [:],
+    "changyan.com": [:],
+  ]
+  private lazy var session: URLSession = {
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.httpShouldSetCookies = false // we manage multi-domain, path-scoped cookies explicitly (immune to malformed SameSite & ITP!)
+    cfg.httpCookieAcceptPolicy = .never
+    cfg.timeoutIntervalForRequest = 14
+    cfg.timeoutIntervalForResource = 22
+    return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+  }()
+
+  private func bucketKey(for host: String?) -> String? {
+    let h = (host ?? "").lowercased()
+    if h.hasSuffix("zhixue.com") { return "zhixue.com" }
+    if h.hasSuffix("changyan.com") { return "changyan.com" }
+    return nil
+  }
+
+  private func resetCookies() {
+    lock.lock()
+    cookiesByDomain["zhixue.com"] = [:]
+    cookiesByDomain["changyan.com"] = [:]
+    lock.unlock()
+  }
+
+  private func normalizeCookiePath(_ raw: String?) -> String {
+    let trimmed = (raw ?? "/").trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty || !trimmed.hasPrefix("/") { return "/" }
+    if trimmed.count > 1 && trimmed.hasSuffix("/") {
+      return String(trimmed.dropLast())
+    }
+    return trimmed
+  }
+
+  private func pathMatches(cookiePath: String, requestPath: String) -> Bool {
+    if cookiePath == "/" { return true }
+    let reqP = requestPath.isEmpty ? "/" : requestPath
+    return reqP == cookiePath || reqP.hasPrefix(cookiePath + "/")
+  }
+
+  private func harvestCookies(from response: HTTPURLResponse, url: URL) {
+    guard let bucket = bucketKey(for: url.host) else { return }
+    var parsed: [String: StoredCookie] = [:]
+
+    var stringHeaders: [String: String] = [:]
+    for (k, v) in response.allHeaderFields {
+      if let ks = k as? String, let vs = v as? String {
+        stringHeaders[ks] = vs
+      }
+    }
+    for c in HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url) {
+      if !c.name.isEmpty {
+        let p = normalizeCookiePath(c.path)
+        parsed["\(p)|\(c.name)"] = StoredCookie(name: c.name, value: c.value, path: p)
+      }
+    }
+
+    // Raw Set-Cookie fallback handles Zhixue's malformed `SameSite=Nonetlsysapp` header without dropping JSESSIONID!
+    for (k, v) in stringHeaders where k.lowercased() == "set-cookie" {
+      // Split multiple Set-Cookie entries safely (ignore commas inside Expires=Thu, 01 Jan...)
+      let parts = v.components(separatedBy: ",")
+      for part in parts {
+        let attrs = part.split(separator: ";", omittingEmptySubsequences: true)
+        guard let firstSegment = attrs.first else { continue }
+        let trimmed = firstSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let eqIdx = trimmed.firstIndex(of: "=") else { continue }
+        let name = String(trimmed[..<eqIdx]).trimmingCharacters(in: .whitespaces)
+        let val = String(trimmed[trimmed.index(after: eqIdx)...]).trimmingCharacters(in: .whitespaces)
+        let lowerName = name.lowercased()
+        if !name.isEmpty,
+           !name.contains(" "),
+           lowerName != "expires",
+           lowerName != "path",
+           lowerName != "domain",
+           lowerName != "max-age",
+           lowerName != "samesite" {
+          var cookiePath = "/"
+          for attr in attrs.dropFirst() {
+            let a = attr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if a.lowercased().hasPrefix("path=") {
+              cookiePath = normalizeCookiePath(String(a.dropFirst(5)))
+            }
+          }
+          parsed["\(cookiePath)|\(name)"] = StoredCookie(name: name, value: val, path: cookiePath)
+        }
+      }
+    }
+
+    if !parsed.isEmpty {
+      lock.lock()
+      var dict = cookiesByDomain[bucket] ?? [:]
+      for (k, v) in parsed {
+        dict[k] = v
+      }
+      cookiesByDomain[bucket] = dict
+      lock.unlock()
+    }
+  }
+
+  private func cookieHeader(for url: URL) -> String {
+    guard let bucket = bucketKey(for: url.host) else { return "" }
+    let reqPath = url.path.isEmpty ? "/" : url.path
+    lock.lock()
+    let entries = Array((cookiesByDomain[bucket] ?? [:]).values)
+    lock.unlock()
+
+    // RFC 6265 §5.4: match path prefixes, longest path first
+    let matching = entries
+      .filter { pathMatches(cookiePath: $0.path, requestPath: reqPath) }
+      .sorted { $0.path.count > $1.path.count }
+    var emittedNames = Set<String>()
+    var pairs: [String] = []
+    for c in matching {
+      if emittedNames.contains(c.name) { continue }
+      emittedNames.insert(c.name)
+      pairs.append("\(c.name)=\(c.value)")
+    }
+    return pairs.joined(separator: "; ")
+  }
+
+  private func combinedCookieHeader() -> String {
+    lock.lock()
+    let changyanEntries = Array((cookiesByDomain["changyan.com"] ?? [:]).values)
+    let zhixueEntries = Array((cookiesByDomain["zhixue.com"] ?? [:]).values)
+    lock.unlock()
+    // Keep root Path=/ cookies authoritative for downstream API calls (prevent sub-path JSESSIONID shadowing)
+    var merged: [String: String] = [:]
+    for c in changyanEntries.sorted(by: { $0.path.count > $1.path.count }) {
+      merged[c.name] = c.value
+    }
+    for c in zhixueEntries.sorted(by: { $0.path.count > $1.path.count }) {
+      merged[c.name] = c.value
+    }
+    return merged.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    if let respUrl = response.url {
+      harvestCookies(from: response, url: respUrl)
+    }
+    var nextReq = request
+    nextReq.setValue(zhixueDesktopUA, forHTTPHeaderField: "User-Agent")
+    if let nextUrl = nextReq.url {
+      let ck = cookieHeader(for: nextUrl)
+      if !ck.isEmpty {
+        nextReq.setValue(ck, forHTTPHeaderField: "Cookie")
+      }
+    }
+    completionHandler(nextReq)
+  }
+
+  private func performRequest(
+    urlString: String,
+    method: String = "GET",
+    body: Data? = nil,
+    contentType: String? = nil,
+    referer: String? = nil,
+    extraHeaders: [String: String] = [:],
+    completion: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
+  ) {
+    guard let url = URL(string: urlString) else {
+      completion(nil, nil, NSError(domain: "ZhixueQR", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL 无效"]))
+      return
+    }
+    var req = URLRequest(url: url)
+    req.httpMethod = method
+    req.setValue(zhixueDesktopUA, forHTTPHeaderField: "User-Agent")
+    if let ct = contentType { req.setValue(ct, forHTTPHeaderField: "Content-Type") }
+    if let ref = referer { req.setValue(ref, forHTTPHeaderField: "Referer") }
+    for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
+    let ck = cookieHeader(for: url)
+    if !ck.isEmpty {
+      req.setValue(ck, forHTTPHeaderField: "Cookie")
+    }
+    req.httpBody = body
+    session.dataTask(with: req) { [weak self] data, resp, err in
+      if let http = resp as? HTTPURLResponse, let finalUrl = http.url {
+        self?.harvestCookies(from: http, url: finalUrl)
+      }
+      completion(data, resp as? HTTPURLResponse, err)
+    }.resume()
+  }
+
+  private func performSync(
+    urlString: String,
+    method: String = "GET",
+    body: Data? = nil,
+    contentType: String? = nil,
+    referer: String? = nil,
+    extraHeaders: [String: String] = [:]
+  ) -> (Data?, HTTPURLResponse?, Error?) {
+    let sem = DispatchSemaphore(value: 0)
+    var outData: Data?
+    var outResp: HTTPURLResponse?
+    var outErr: Error?
+    performRequest(
+      urlString: urlString,
+      method: method,
+      body: body,
+      contentType: contentType,
+      referer: referer,
+      extraHeaders: extraHeaders
+    ) { d, r, e in
+      outData = d
+      outResp = r
+      outErr = e
+      sem.signal()
+    }
+    _ = sem.wait(timeout: .now() + 20)
+    return (outData, outResp, outErr)
+  }
+
+  private func extractTokenDeep(_ obj: Any?) -> String {
+    if let s = obj as? String {
+      let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+      // Real Zhixue tokens are ASCII JWT/hex/UUID-like strings (> 20 chars, no whitespace)
+      if trimmed.count > 20,
+         !trimmed.contains(" "),
+         trimmed.range(of: #"^[A-Za-z0-9._+/=-]+$"#, options: .regularExpression) != nil {
+        return trimmed
+      }
+      return ""
+    }
+    if let dict = obj as? [String: Any] {
+      if let errCode = dict["errorCode"] as? Int, errCode != 0 {
+        return ""
+      }
+      for key in ["token", "result", "data"] {
+        if let v = dict[key] {
+          let got = extractTokenDeep(v)
+          if !got.isEmpty { return got }
+        }
+      }
+      for (k, v) in dict {
+        let lk = k.lowercased()
+        if lk == "errorinfo" || lk == "message" || lk == "msg" || lk == "redirecturl" { continue }
+        let got = extractTokenDeep(v)
+        if !got.isEmpty { return got }
+      }
+    }
+    if let arr = obj as? [Any] {
+      for item in arr {
+        let got = extractTokenDeep(item)
+        if !got.isEmpty { return got }
+      }
+    }
+    return ""
+  }
+
+  private func renderQrPngDataUrl(text: String) -> String? {
+    guard let filter = CIFilter(name: "CIQRCodeGenerator"),
+          let inputData = text.data(using: .utf8) else {
+      return nil
+    }
+    filter.setValue(inputData, forKey: "inputMessage")
+    filter.setValue("L", forKey: "inputCorrectionLevel")
+    guard let ciImage = filter.outputImage else { return nil }
+
+    let targetQrPx: CGFloat = 360
+    let padPx: CGFloat = 40
+    let canvasSize = CGSize(width: targetQrPx + padPx * 2, height: targetQrPx + padPx * 2)
+    let scaleX = targetQrPx / ciImage.extent.size.width
+    let scaleY = targetQrPx / ciImage.extent.size.height
+    let scaled = ciImage.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+    let context = CIContext(options: nil)
+    guard let cgImg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+
+    let renderer = UIGraphicsImageRenderer(size: canvasSize)
+    let finalImg = renderer.image { ctx in
+      UIColor.white.setFill()
+      ctx.fill(CGRect(origin: .zero, size: canvasSize))
+      ctx.cgContext.interpolationQuality = .none
+      UIImage(cgImage: cgImg).draw(in: CGRect(x: padPx, y: padPx, width: targetQrPx, height: targetQrPx))
+    }
+    guard let png = finalImg.pngData() else { return nil }
+    return "data:image/png;base64,\(png.base64EncodedString())"
+  }
+
+  func createQrBlocking() -> [String: Any] {
+    resetCookies()
+    let deviceId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+
+    // 1. Prime session cookies on login.html
+    _ = performSync(urlString: "https://www.zhixue.com/login.html")
+
+    // 2. Request official QR codeId from zhixue.com
+    let formBody = "deviceId=\(deviceId)".data(using: .utf8)
+    let (data, resp, err) = performSync(
+      urlString: "https://www.zhixue.com/edition/code/create",
+      method: "POST",
+      body: formBody,
+      contentType: "application/x-www-form-urlencoded; charset=UTF-8",
+      referer: "https://www.zhixue.com/login.html",
+      extraHeaders: [
+        "Origin": "https://www.zhixue.com",
+        "X-Requested-With": "XMLHttpRequest",
+      ]
+    )
+    if let err = err {
+      return ["ok": false, "error": "连接智学网失败：\(err.localizedDescription)"]
+    }
+    guard let data = data,
+          let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let inner = json["data"] as? [String: Any],
+          let codeId = inner["codeId"] as? String, !codeId.isEmpty else {
+      let code = resp?.statusCode ?? 0
+      return ["ok": false, "error": "智学网未返回有效二维码（HTTP \(code)）"]
+    }
+
+    let homeIndex = (inner["homeIndex"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "/htm-vessel"
+    let rawQrUrl = "https://www.zhixue.com/edition/code/login?deviceId=\(deviceId)&codeId=\(codeId)&from=zhixue_web_login&redirectUrl=https://www.zhixue.com\(homeIndex)"
+    let qrPayload = Data(rawQrUrl.utf8).base64EncodedString()
+    guard let dataUrl = renderQrPngDataUrl(text: qrPayload) else {
+      return ["ok": false, "error": "本地二维码图像生成失败"]
+    }
+
+    return [
+      "ok": true,
+      "deviceId": deviceId,
+      "codeId": codeId,
+      "qrDataUrl": dataUrl,
+    ]
+  }
+
+  private func tryFetchZhixueToken() -> String {
+    // Endpoint 1a: Official container getToken (GET)
+    let (d0, _, _) = performSync(
+      urlString: "https://www.zhixue.com/container/app/token/getToken",
+      method: "GET",
+      referer: "https://www.zhixue.com/htm-vessel",
+      extraHeaders: ["X-Requested-With": "XMLHttpRequest"]
+    )
+    if let d0 = d0, let j0 = try? JSONSerialization.jsonObject(with: d0) {
+      let t = extractTokenDeep(j0)
+      if !t.isEmpty { return t }
+    }
+
+    // Endpoint 1b: Official container getToken (POST)
+    let (d1, _, _) = performSync(
+      urlString: "https://www.zhixue.com/container/app/token/getToken",
+      method: "POST",
+      body: "{}".data(using: .utf8),
+      contentType: "application/json",
+      referer: "https://www.zhixue.com/htm-vessel",
+      extraHeaders: ["X-Requested-With": "XMLHttpRequest"]
+    )
+    if let d1 = d1, let j1 = try? JSONSerialization.jsonObject(with: d1) {
+      let t = extractTokenDeep(j1)
+      if !t.isEmpty { return t }
+    }
+
+    // Endpoint 2: Official zxbReport getToken (GET)
+    let (d2, _, _) = performSync(
+      urlString: "https://www.zhixue.com/zxbReport/base/common/getToken",
+      method: "GET",
+      referer: "https://www.zhixue.com/"
+    )
+    if let d2 = d2, let j2 = try? JSONSerialization.jsonObject(with: d2) {
+      let t = extractTokenDeep(j2)
+      if !t.isEmpty { return t }
+    }
+
+    // Endpoint 3: Error book page fallback token extraction
+    let (d3, _, _) = performSync(
+      urlString: "https://www.zhixue.com/addon/error/book/index",
+      method: "GET",
+      referer: "https://www.zhixue.com/"
+    )
+    if let d3 = d3, let html = String(data: d3, encoding: .utf8) {
+      if let rx = try? NSRegularExpression(pattern: #"["']token["']\s*[:=]\s*["']([A-Za-z0-9._-]{24,})["']"#),
+         let match = rx.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+         let r = Range(match.range(at: 1), in: html) {
+        return String(html[r])
+      }
+    }
+    return ""
+  }
+
+  func pollQrBlocking(deviceId: String, codeId: String) -> [String: Any] {
+    let formBody = "deviceId=\(deviceId)&codeId=\(codeId)".data(using: .utf8)
+    let (data, _, err) = performSync(
+      urlString: "https://www.zhixue.com/edition/code/status",
+      method: "POST",
+      body: formBody,
+      contentType: "application/x-www-form-urlencoded; charset=UTF-8",
+      referer: "https://www.zhixue.com/login.html",
+      extraHeaders: [
+        "Origin": "https://www.zhixue.com",
+        "X-Requested-With": "XMLHttpRequest",
+      ]
+    )
+    if let err = err {
+      return ["ok": false, "status": "error", "error": err.localizedDescription]
+    }
+    guard let data = data,
+          let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let inner = json["data"] as? [String: Any] else {
+      return ["ok": true, "status": "waiting"]
+    }
+
+    let codeStatus = (inner["status"] as? Int) ?? (Int(String(describing: inner["status"] ?? "")) ?? 1)
+    if codeStatus == 0 {
+      return ["ok": true, "status": "expired"]
+    }
+    if codeStatus == 3 {
+      return ["ok": true, "status": "scanned"]
+    }
+    if codeStatus != 2 {
+      return ["ok": true, "status": "waiting"]
+    }
+
+    // Status == 2 -> SCANNED & CONFIRMED! Execute full server-like Cookie-Jar SSO exchange right on iPhone!
+    let userId = (inner["userId"] as? String) ?? ""
+    let directTicket = (inner["ticket"] as? String) ?? ""
+    if let redirectUrl = inner["redirectUrl"] as? String, !redirectUrl.isEmpty {
+      let (_, rResp, rErr) = performSync(urlString: redirectUrl, referer: "https://www.zhixue.com/login.html")
+      if rErr != nil || rResp == nil, redirectUrl.hasPrefix("http://") {
+        let httpsUrl = "https://" + redirectUrl.dropFirst("http://".count)
+        _ = performSync(urlString: httpsUrl, referer: "https://www.zhixue.com/login.html")
+      }
+    }
+
+    var token = tryFetchZhixueToken()
+
+    // Direct ticket fallback if Zhixue returned `data.ticket` alongside `redirectUrl`
+    if token.isEmpty && !directTicket.isEmpty {
+      let stBody = "action=login&ticket=\(directTicket)".data(using: .utf8)
+      _ = performSync(
+        urlString: "https://www.zhixue.com/ssoservice",
+        method: "POST",
+        body: stBody,
+        contentType: "application/x-www-form-urlencoded",
+        referer: "https://www.zhixue.com/login.html"
+      )
+      token = tryFetchZhixueToken()
+    }
+
+    // Official checkValidCas 2-step CAS ticket fallback using harvested changyan.com SSO_CASTGC cookie!
+    if token.isEmpty {
+      let casService = "https://www.zhixue.com/ssoservice"
+      let encodedService = casService.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? casService
+      let (casData, _, _) = performSync(
+        urlString: "https://open.changyan.com/sso/login?service=\(encodedService)&callback=cb",
+        referer: "https://www.zhixue.com/login.html"
+      )
+      if let casData = casData, let casText = String(data: casData, encoding: .utf8),
+         let rx = try? NSRegularExpression(pattern: #"["']st["']\s*:\s*["']([^"']+)["']"#),
+         let m = rx.firstMatch(in: casText, range: NSRange(casText.startIndex..., in: casText)),
+         let r = Range(m.range(at: 1), in: casText) {
+        let st = String(casText[r])
+        let stBody = "action=login&ticket=\(st)".data(using: .utf8)
+        _ = performSync(
+          urlString: casService,
+          method: "POST",
+          body: stBody,
+          contentType: "application/x-www-form-urlencoded",
+          referer: "https://www.zhixue.com/login.html"
+        )
+        token = tryFetchZhixueToken()
+      }
+    }
+
+    // Also try hitting /htm-vessel once to trigger any lazy session binding if token still empty
+    if token.isEmpty {
+      _ = performSync(urlString: "https://www.zhixue.com/htm-vessel", referer: "https://www.zhixue.com/login.html")
+      token = tryFetchZhixueToken()
+    }
+
+    let cookieHeader = combinedCookieHeader()
+    if token.isEmpty && cookieHeader.isEmpty {
+      return ["ok": false, "status": "error", "error": "扫码已确认但未能换取智学网令牌，请刷新二维码重试"]
+    }
+    return [
+      "ok": true,
+      "status": "authenticated",
+      "token": token,
+      "cookieHeader": cookieHeader,
+      "userId": userId,
+    ]
+  }
+}
 
 public class EduPiDuplexAudioModule: Module {
   private let audioQueue = DispatchQueue(label: "com.abcwyc.edupi.duplexAudio", qos: .userInteractive)
+  private let zhixueQrQueue = DispatchQueue(label: "com.abcwyc.edupi.zhixueQr", qos: .userInitiated)
+  private let zhixueQrClient = ZhixueNativeQrClient()
 
   private var engine: AVAudioEngine?
   private var playerNode: AVAudioPlayerNode?
@@ -217,6 +722,20 @@ public class EduPiDuplexAudioModule: Module {
           }
           promise.resolve(rows)
         }
+      }
+    }
+
+    // MARK: - Native Mainland-IP Zhixue QR Login (Zero WKWebView ITP!)
+
+    AsyncFunction("zhixueCreateNativeQr") { (promise: Promise) in
+      self.zhixueQrQueue.async {
+        promise.resolve(self.zhixueQrClient.createQrBlocking())
+      }
+    }
+
+    AsyncFunction("zhixuePollNativeQr") { (deviceId: String, codeId: String, promise: Promise) in
+      self.zhixueQrQueue.async {
+        promise.resolve(self.zhixueQrClient.pollQrBlocking(deviceId: deviceId, codeId: codeId))
       }
     }
 

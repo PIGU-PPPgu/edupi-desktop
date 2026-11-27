@@ -156,6 +156,43 @@ await test("2. Mobile app.json, iOS notification category, UrgentIncomingCallHos
   );
   assert.match(widgetSwift, /kind == "urgent_call"/);
   assert.match(widgetSwift, /edupi:\/\/urgent-call\?answer=1/);
+
+  // Build 31 (M38) native Zhixue QR engine, freeze-free call handoff, 30fps BotAvatar & Workbench Command Hub
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 31, `Expected buildNumber >= 31, got ${appJson.expo.ios.buildNumber}`);
+  assert.match(swiftSrc, /private final class ZhixueNativeQrClient/);
+  assert.match(swiftSrc, /CIQRCodeGenerator/);
+  assert.match(swiftSrc, /AsyncFunction\("zhixueCreateNativeQr"\)/);
+  assert.match(swiftSrc, /AsyncFunction\("zhixuePollNativeQr"\)/);
+  assert.match(swiftSrc, /willPerformHTTPRedirection/);
+  assert.match(swiftSrc, /\/edition\/code\/create/);
+  assert.match(swiftSrc, /\/edition\/code\/status/);
+
+  const modIndex = fs.readFileSync(
+    path.join(MOBILE, "modules/edupi-duplex-audio/index.ts"),
+    "utf8",
+  );
+  assert.match(modIndex, /export async function zhixueCreateNativeQr/);
+  assert.match(modIndex, /export async function zhixuePollNativeQr/);
+
+  assert.match(zhixueSrc, /viewMode === 'native_qr'/);
+  assert.match(zhixueSrc, /zhixueCreateNativeQr/);
+  assert.match(zhixueSrc, /zhixuePollNativeQr/);
+
+  // Ringing overlay must be a pure native <View> overlay (zero UIKit <Modal> collision on Answer!)
+  assert.ok(!/<Modal\s+visible/.test(hostSrc) && !/\bModal\b,/.test(hostSrc), "UrgentIncomingCallHost must NOT render a UIKit <Modal> overlay");
+  assert.match(hostSrc, /stopRingingMedia\(false\)/);
+
+  const botSrc = fs.readFileSync(path.join(MOBILE, "src/components/BotAvatarCanvas.tsx"), "utf8");
+  assert.match(botSrc, /now - lastDraw < 31/);
+  assert.match(botSrc, /Math\.min\(1\.5, window\.devicePixelRatio \|\| 1\.5\)/);
+
+  assert.match(rtSrc, /const \[perm, sessionRes\] = await Promise\.all\(/);
+  assert.match(rtSrc, /now - lastUiMeterAtRef\.current >= 180/);
+  assert.match(rtSrc, /紧急来电 ·/);
+
+  assert.match(wbSrc, /styles\.metricRow/);
+  assert.match(wbSrc, /styles\.tileGrid/);
+  assert.match(wbSrc, /zhixueQuery/);
 });
 
 if (LIVE) {

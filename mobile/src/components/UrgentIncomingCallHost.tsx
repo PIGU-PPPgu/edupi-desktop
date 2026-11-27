@@ -19,7 +19,6 @@ import {
   Animated,
   AppState,
   Easing,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -213,8 +212,9 @@ export function UrgentIncomingCallHost() {
     (call: UrgentCallRecord) => {
       if (!workspaceId) return;
       handledCallIdsRef.current.add(call.call_id);
-      // Cleanly tear down expo-audio ringtone & release AVAudioSession BEFORE RealtimeCallModal acquires .voiceChat AEC!
-      stopRingingMedia(true);
+      // Stop ringtone player cleanly WITHOUT deactivating AVAudioSession (avoids iOS CoreAudio 1s reconfigure freeze
+      // right as EduPiDuplexAudio immediately claims .playAndRecord + .voiceChat!)
+      stopRingingMedia(false);
       dismissCallLiveActivity(call);
       setBusyAction(null);
       setIncomingCall(null);
@@ -228,11 +228,11 @@ export function UrgentIncomingCallHost() {
       if (handoffTimerRef.current) {
         clearTimeout(handoffTimerRef.current);
       }
-      // 300ms handoff guarantees both UIKit modal dismissal & AVAudioSession deactivation settle cleanly
+      // Because incoming screen is a pure overlay View (NOT a UIKit <Modal>), RealtimeCallModal opens smoothly in 60ms with ZERO modal race!
       handoffTimerRef.current = setTimeout(() => {
         handoffTimerRef.current = null;
         setActiveVoiceCall(call);
-      }, 300);
+      }, 60);
     },
     [dismissCallLiveActivity, stopRingingMedia, workspaceId],
   );
@@ -559,21 +559,16 @@ export function UrgentIncomingCallHost() {
 
   return (
     <>
-      <Modal
-        visible={Boolean(incomingCall)}
-        animationType="fade"
-        presentationStyle="fullScreen"
-        statusBarTranslucent
-        onRequestClose={handleDecline}>
-        {incomingCall && badge ? (
-          <View
-            style={[
-              styles.root,
-              {
-                paddingTop: Math.max(insets.top + 22, 46),
-                paddingBottom: Math.max(insets.bottom + 28, 42),
-              },
-            ]}>
+      {incomingCall && badge ? (
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            styles.root,
+            {
+              paddingTop: Math.max(insets.top + 22, 46),
+              paddingBottom: Math.max(insets.bottom + 28, 42),
+            },
+          ]}>
             {/* Ambient subtle warm glow */}
             <View pointerEvents="none" style={styles.ambientTopGlow} />
             <View pointerEvents="none" style={styles.ambientBottomGlow} />
@@ -691,7 +686,6 @@ export function UrgentIncomingCallHost() {
             </View>
           </View>
         ) : null}
-      </Modal>
 
       {/* Seamless Live Full-Duplex Voice Conversation right after answering! */}
       <RealtimeCallModal
@@ -714,6 +708,8 @@ export function UrgentIncomingCallHost() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+    zIndex: 9999,
+    elevation: 9999,
     backgroundColor: '#0C0F14',
     alignItems: 'center',
     justifyContent: 'space-between',

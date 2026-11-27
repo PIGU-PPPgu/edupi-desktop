@@ -146,10 +146,10 @@ export function UrgentCallSettingsSheet({
         delaySeconds: 0,
       });
       onClose();
-      // Wait 240ms so iOS fully dismisses this sheet before presenting the full-screen incoming call modal
+      // Let settings sheet slide-down finish smoothly before surfacing full-screen incoming overlay
       setTimeout(() => {
         emitLocalUrgentCall(res.call);
-      }, 240);
+      }, 360);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '发起模拟来电失败', 'error');
     } finally {

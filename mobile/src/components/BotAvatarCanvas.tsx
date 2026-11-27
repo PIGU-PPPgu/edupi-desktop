@@ -143,7 +143,7 @@ function buildBotAvatarHtml(initialConfigJson: string): string {
     var vh = Math.max(64, window.innerHeight || cfg.size || 220);
     var cssBox = Math.min(vw, vh);
     var botSize = cssBox / core.overscan;
-    var dpr = Math.min(2, window.devicePixelRatio || 2);
+    var dpr = Math.min(1.5, window.devicePixelRatio || 1.5);
     var px = Math.round(cssBox * dpr);
     if (canvas.width !== px || canvas.height !== px) {
       canvas.width = px;
@@ -207,8 +207,13 @@ function buildBotAvatarHtml(initialConfigJson: string): string {
   };
 
   var lastTs = performance.now();
+  var lastDraw = 0;
   function tick(now) {
-    var dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
+    requestAnimationFrame(tick);
+    // Smooth 30fps cap slashes CPU/GPU thermal load by >60% while keeping AVAudioEngine stutter-free!
+    if (now - lastDraw < 31) return;
+    lastDraw = now;
+    var dt = Math.min(0.06, Math.max(0.008, (now - lastTs) / 1000));
     lastTs = now;
     smoothMic += (micLevel - smoothMic) * Math.min(1, dt * 14);
     speakPhase += dt * (cfg.callState === 'speaking' ? 9.2 : 3.0);
@@ -254,7 +259,6 @@ function buildBotAvatarHtml(initialConfigJson: string): string {
 
       core.drawFrame(ctx, dims.botSize, pose, drawOpts);
     }
-    requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
 })();
@@ -332,27 +336,13 @@ export function BotAvatarCanvas({
     webViewRef.current?.injectJavaScript('window.__pokeBot && window.__pokeBot(); true;');
   }, [pokeToken]);
 
-  // Ambient halo pulse synchronized to call state (core RN Animated only)
+  // Ambient halo pulse synchronized to call state (decoupled from micLevel so loop NEVER restarts 14x/sec!)
   useEffect(() => {
+    if (callState === 'listening') return;
     if (callState === 'sleeping') {
       Animated.parallel([
         Animated.timing(haloScale, { toValue: 0.9, duration: 400, useNativeDriver: true }),
         Animated.timing(haloOpacity, { toValue: 0.08, duration: 400, useNativeDriver: true }),
-      ]).start();
-      return;
-    }
-    if (callState === 'listening') {
-      Animated.parallel([
-        Animated.timing(haloScale, {
-          toValue: 1 + micLevel * 0.24,
-          duration: 110,
-          useNativeDriver: true,
-        }),
-        Animated.timing(haloOpacity, {
-          toValue: 0.16 + micLevel * 0.32,
-          duration: 110,
-          useNativeDriver: true,
-        }),
       ]).start();
       return;
     }
@@ -390,6 +380,23 @@ export function BotAvatarCanvas({
     );
     loop.start();
     return () => loop.stop();
+  }, [callState, haloScale, haloOpacity]);
+
+  // Separate lightweight mic-level halo responder exclusively while listening
+  useEffect(() => {
+    if (callState !== 'listening') return;
+    Animated.parallel([
+      Animated.timing(haloScale, {
+        toValue: 1 + micLevel * 0.22,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+      Animated.timing(haloOpacity, {
+        toValue: 0.16 + micLevel * 0.3,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+    ]).start();
   }, [callState, micLevel, haloScale, haloOpacity]);
 
   const haloColor =

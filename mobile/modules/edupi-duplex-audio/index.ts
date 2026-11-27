@@ -55,6 +55,23 @@ export interface LiveActivityResult {
   error?: string;
 }
 
+export interface ZhixueNativeQrCreateResult {
+  ok: boolean;
+  deviceId?: string;
+  codeId?: string;
+  qrDataUrl?: string;
+  error?: string;
+}
+
+export interface ZhixueNativeQrPollResult {
+  ok: boolean;
+  status?: 'waiting' | 'scanned' | 'expired' | 'authenticated' | 'error';
+  token?: string;
+  cookieHeader?: string;
+  userId?: string;
+  error?: string;
+}
+
 interface NativeEduPiDuplexAudio {
   isAvailable(): boolean;
   startDuplex(enableAec: boolean): Promise<DuplexStartResult>;
@@ -71,6 +88,8 @@ interface NativeEduPiDuplexAudio {
   callLiveActivity(payload: Record<string, unknown>): LiveActivityResult;
   readWebCookies(domainFilter: string): Promise<NativeWebCookie[]>;
   saveBase64ImageToPhotos(base64OrDataUrl: string): Promise<{ ok: boolean; error?: string }>;
+  zhixueCreateNativeQr(): Promise<ZhixueNativeQrCreateResult>;
+  zhixuePollNativeQr(deviceId: string, codeId: string): Promise<ZhixueNativeQrPollResult>;
   addListener(
     eventName: 'onMicChunk',
     listener: (event: DuplexMicChunkEvent) => void,
@@ -298,5 +317,34 @@ export async function saveBase64ImageToPhotos(
     return await nativeModule.saveBase64ImageToPhotos(base64OrDataUrl);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : '保存失败' };
+  }
+}
+
+export async function zhixueCreateNativeQr(): Promise<ZhixueNativeQrCreateResult> {
+  if (!nativeModule || typeof nativeModule.zhixueCreateNativeQr !== 'function') {
+    return { ok: false, error: '当前环境不支持原生二维码直连，请改用网页登录' };
+  }
+  try {
+    return await nativeModule.zhixueCreateNativeQr();
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '创建智学网二维码失败' };
+  }
+}
+
+export async function zhixuePollNativeQr(
+  deviceId: string,
+  codeId: string,
+): Promise<ZhixueNativeQrPollResult> {
+  if (!nativeModule || typeof nativeModule.zhixuePollNativeQr !== 'function') {
+    return { ok: false, status: 'error', error: '原生扫码轮询不可用' };
+  }
+  try {
+    return await nativeModule.zhixuePollNativeQr(deviceId, codeId);
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'error',
+      error: err instanceof Error ? err.message : '查询扫码状态失败',
+    };
   }
 }

@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -29,6 +30,8 @@ import {
   readNativeWebCookies,
   saveBase64ImageToPhotos,
   startOrUpdateAiLiveActivity,
+  zhixueCreateNativeQr,
+  zhixuePollNativeQr,
 } from 'edupi-duplex-audio';
 import {
   disconnectZhixue,
@@ -441,7 +444,7 @@ export default function ZhixueScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  const [viewMode, setViewMode] = useState<'overview' | 'web_login'>('overview');
+  const [viewMode, setViewMode] = useState<'overview' | 'native_qr' | 'web_login'>('overview');
   const [webLoginTab, setWebLoginTab] = useState<WebLoginTab>('qr');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -452,6 +455,20 @@ export default function ZhixueScreen() {
   const [month, setMonth] = useState(() => getMonthChoices()[0].value);
   const [syncing, setSyncing] = useState(false);
   const [savingAuth, setSavingAuth] = useState(false);
+
+  // Native Mainland-IP URLSession QR Login state (ZERO WKWebView / ZERO iOS ITP!)
+  const [nativeQrLoading, setNativeQrLoading] = useState(false);
+  const [nativeQrDeviceId, setNativeQrDeviceId] = useState<string | null>(null);
+  const [nativeQrCodeId, setNativeQrCodeId] = useState<string | null>(null);
+  const [nativeQrImage, setNativeQrImage] = useState<string | null>(null);
+  const [nativeQrStage, setNativeQrStage] = useState<
+    'idle' | 'waiting' | 'scanned' | 'verifying' | 'expired' | 'error'
+  >('idle');
+  const [nativeQrMessage, setNativeQrMessage] = useState(
+    '保存二维码到相册 → 打开「智学网教师端」扫一扫选相册确认，切回 EduPi 自动连上',
+  );
+  const nativeQrPollingRef = useRef(false);
+  const nativeQrDoneRef = useRef(false);
 
   // Full-screen inline WKWebView state (zero nested RN Modal!)
   const [webLoading, setWebLoading] = useState(true);
@@ -596,6 +613,138 @@ export default function ZhixueScreen() {
       workspaceId,
     ],
   );
+
+  // =========================================================================
+  // NATIVE URLSESSION QR LOGIN FLOW (ZERO WKWebView / ZERO ITP BOUNCE-BACK!)
+  // =========================================================================
+  const startNativeQrSession = useCallback(async () => {
+    setNativeQrLoading(true);
+    setNativeQrStage('waiting');
+    setNativeQrMessage('正在从智学网获取安全登录二维码…');
+    nativeQrDoneRef.current = false;
+    nativeQrPollingRef.current = false;
+    try {
+      const res = await zhixueCreateNativeQr();
+      if (!res.ok || !res.deviceId || !res.codeId || !res.qrDataUrl) {
+        setNativeQrStage('error');
+        setNativeQrMessage(res.error || '二维码获取失败，请点刷新或改用网页登录');
+        return;
+      }
+      setNativeQrDeviceId(res.deviceId);
+      setNativeQrCodeId(res.codeId);
+      setNativeQrImage(res.qrDataUrl);
+      setNativeQrStage('waiting');
+      setNativeQrMessage('点下方「保存二维码到相册」→ 智学网教师端扫一扫选相册确认，切回即可自动连接');
+    } catch (err) {
+      setNativeQrStage('error');
+      setNativeQrMessage(err instanceof Error ? err.message : '二维码获取异常');
+    } finally {
+      setNativeQrLoading(false);
+    }
+  }, []);
+
+  const pollNativeQrOnce = useCallback(async () => {
+    if (
+      !workspaceId ||
+      !nativeQrDeviceId ||
+      !nativeQrCodeId ||
+      nativeQrPollingRef.current ||
+      nativeQrDoneRef.current
+    ) {
+      return;
+    }
+    nativeQrPollingRef.current = true;
+    try {
+      const res = await zhixuePollNativeQr(nativeQrDeviceId, nativeQrCodeId);
+      if (nativeQrDoneRef.current) return;
+      if (res.status === 'scanned') {
+        setNativeQrStage('scanned');
+        setNativeQrMessage('已检测到扫码！请在「智学网教师端」点击确认登录…');
+        return;
+      }
+      if (res.status === 'expired') {
+        setNativeQrStage('expired');
+        setNativeQrMessage('二维码已过期，点下方刷新即可重新生成');
+        return;
+      }
+      if (res.status === 'authenticated') {
+        nativeQrDoneRef.current = true;
+        setNativeQrStage('verifying');
+        setNativeQrMessage('扫码确认成功！正在写入云端安全会话…');
+        try {
+          const saved = await saveZhixueSession(workspaceId, {
+            token: (res.token || '').trim() || undefined,
+            cookieHeader: (res.cookieHeader || '').trim() || undefined,
+            className: className.trim() || undefined,
+            subjectCode,
+            phaseCode,
+            verify: true,
+          });
+          setViewMode('overview');
+          triggerSuccessHaptic();
+          showToast(
+            saved.teacher_name
+              ? `智学网已直连（${saved.teacher_name}）`
+              : '智学网云端授权成功，立即点击抓数即可',
+            'success',
+          );
+          await loadStatus(true);
+        } catch (err) {
+          nativeQrDoneRef.current = false;
+          setNativeQrStage('error');
+          const msg = err instanceof Error ? err.message : '云端校验失败';
+          setNativeQrMessage(`登录校验未通过：${msg}。请刷新二维码重试`);
+          triggerErrorHaptic();
+          showToast(msg, 'error');
+        }
+      }
+    } finally {
+      nativeQrPollingRef.current = false;
+    }
+  }, [className, loadStatus, nativeQrCodeId, nativeQrDeviceId, phaseCode, showToast, subjectCode, workspaceId]);
+
+  useEffect(() => {
+    if (viewMode !== 'native_qr' || !nativeQrDeviceId || !nativeQrCodeId) return;
+    if (nativeQrStage === 'expired' || nativeQrStage === 'verifying') return;
+    const timer = setInterval(() => {
+      void pollNativeQrOnce();
+    }, 2000);
+    const appSub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') {
+        void pollNativeQrOnce();
+        setTimeout(() => {
+          void pollNativeQrOnce();
+        }, 1200);
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      appSub.remove();
+    };
+  }, [nativeQrCodeId, nativeQrDeviceId, nativeQrStage, pollNativeQrOnce, viewMode]);
+
+  const handleSaveNativeQrToPhotos = async () => {
+    if (savingQr) return;
+    triggerLightHaptic();
+    if (!nativeQrImage) {
+      showToast('二维码正在生成，请稍候 1 秒', 'info');
+      return;
+    }
+    setSavingQr(true);
+    try {
+      const res = await saveBase64ImageToPhotos(nativeQrImage);
+      if (!res.ok) {
+        triggerErrorHaptic();
+        showToast(res.error || '保存相册失败，可直接截屏保存', 'warning');
+        return;
+      }
+      triggerSuccessHaptic();
+      showToast('二维码已存相册！切去「智学网教师端」→ 扫一扫 → 右上角选相册确认', 'success');
+      setNativeQrMessage('二维码已存相册！扫码确认后切回 EduPi，2 秒内自动直连');
+    } finally {
+      setSavingQr(false);
+    }
+  };
 
   // Immediately re-check Zhixue auth when teacher switches back from 智学网教师端 App after scanning QR!
   useEffect(() => {
@@ -837,6 +986,144 @@ export default function ZhixueScreen() {
   const phases = status?.phases?.length ? status.phases : DEFAULT_PHASES;
   const snapshots = status?.snapshots ?? [];
   const connected = Boolean(status?.connected);
+
+  // =========================================================================
+  // NATIVE ZERO-ITP QR LOGIN MODE (DEFAULT · NO WKWEBVIEW BOUNCE-BACK!)
+  // =========================================================================
+  if (viewMode === 'native_qr') {
+    const stagePill =
+      nativeQrStage === 'scanned'
+        ? { label: '已扫码 · 请在智学网确认', tone: 'accent' as const }
+        : nativeQrStage === 'verifying'
+          ? { label: '正在校验教师会话…', tone: 'accent' as const }
+          : nativeQrStage === 'expired'
+            ? { label: '二维码已过期', tone: 'neutral' as const }
+            : nativeQrStage === 'error'
+              ? { label: '获取异常', tone: 'neutral' as const }
+              : { label: '等待扫码（自动检测中）', tone: 'accent' as const };
+
+    return (
+      <View style={[styles.root, { backgroundColor: colors.canvas, paddingTop: insets.top }]}>
+        <View style={[styles.topBar, { borderBottomColor: colors.separator, backgroundColor: colors.canvasPlain }]}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setViewMode('overview');
+            }}
+            style={styles.headerBtn}>
+            <SymbolIcon name="chevron.left" size={17} color={colors.text} weight="semibold" />
+            <Text style={[typography.subheadline, { color: colors.text }]}>返回</Text>
+          </Pressable>
+          <Text style={[typography.headline, { color: colors.text }]}>智学网扫码直连</Text>
+          <Pressable
+            accessibilityRole="button"
+            disabled={nativeQrLoading}
+            onPress={() => {
+              triggerLightHaptic();
+              void startNativeQrSession();
+            }}
+            style={styles.headerBtn}>
+            <Text style={[typography.subheadline, { color: colors.accent, fontWeight: '600' }]}>刷新</Text>
+          </Pressable>
+        </View>
+
+        <ScrollView
+          contentContainerStyle={{
+            padding: spacing.lg,
+            gap: spacing.lg,
+            alignItems: 'center',
+            paddingBottom: insets.bottom + 36,
+          }}>
+          <Pill label={stagePill.label} tone={stagePill.tone} />
+
+          <Card variant="elevated" padding="lg" style={{ width: '100%', maxWidth: 360, alignItems: 'center', gap: 16 }}>
+            <View
+              style={{
+                width: 228,
+                height: 228,
+                borderRadius: 18,
+                backgroundColor: '#FFFFFF',
+                borderWidth: 1,
+                borderColor: colors.separator,
+                alignItems: 'center',
+                justifyContent: 'center',
+                overflow: 'hidden',
+              }}>
+              {nativeQrLoading || !nativeQrImage ? (
+                <ActivityIndicator size="large" color={colors.accent} />
+              ) : (
+                <Image
+                  source={{ uri: nativeQrImage }}
+                  style={{ width: 220, height: 220 }}
+                  resizeMode="contain"
+                />
+              )}
+              {nativeQrStage === 'expired' ? (
+                <Pressable
+                  onPress={() => void startNativeQrSession()}
+                  style={[
+                    StyleSheet.absoluteFill,
+                    { backgroundColor: 'rgba(0,0,0,0.68)', alignItems: 'center', justifyContent: 'center', gap: 8 },
+                  ]}>
+                  <SymbolIcon name="arrow.clockwise" size={26} color="#FFFFFF" />
+                  <Text style={[typography.subheadline, { color: '#FFFFFF', fontWeight: '700' }]}>
+                    点此刷新二维码
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <Text style={[typography.footnote, { color: colors.textMuted, textAlign: 'center', lineHeight: 20 }]}>
+              {nativeQrMessage}
+            </Text>
+
+            <View style={{ width: '100%', gap: 10 }}>
+              <Button
+                title={savingQr ? '正在存相册…' : '保存二维码到相册（去智学网扫）'}
+                icon="square.and.arrow.down"
+                variant="primary"
+                size="md"
+                fullWidth
+                loading={savingQr}
+                disabled={nativeQrLoading || !nativeQrImage}
+                onPress={() => void handleSaveNativeQrToPhotos()}
+              />
+              <Button
+                title="我已确认扫码，立即检测"
+                icon="checkmark.circle"
+                variant="secondary"
+                size="md"
+                fullWidth
+                disabled={nativeQrLoading || !nativeQrCodeId}
+                onPress={() => {
+                  triggerLightHaptic();
+                  void pollNativeQrOnce();
+                }}
+              />
+            </View>
+          </Card>
+
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              capturedOnceRef.current = false;
+              setWebLoginTab('account');
+              setWebLoading(true);
+              setWebHint('已为您居中适配手机屏幕；支持账号密码 / 微信登录');
+              setWebUrl('https://www.zhixue.com/login.html');
+              setViewMode('web_login');
+            }}
+            style={{ paddingVertical: 8 }}>
+            <Text style={[typography.caption1, { color: colors.textMuted }]}>
+              改用账号密码 / 微信网页登录 →
+            </Text>
+          </Pressable>
+        </ScrollView>
+      </View>
+    );
+  }
 
   // =========================================================================
   // INLINE FULL-SCREEN BEAUTIFIED WKWEBVIEW MODE (QR + ACCOUNT + RAW)
@@ -1145,20 +1432,15 @@ export default function ZhixueScreen() {
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
                   <View style={{ flex: 1 }}>
                     <Button
-                      title={connected ? '重新扫码 / 登录' : '扫码登录（忘密码也能登）'}
+                      title={connected ? '重新扫码直连' : '扫码直连（推荐 · 忘密码也能登）'}
                       icon="qrcode"
                       variant="primary"
                       size="md"
                       fullWidth
                       onPress={() => {
                         triggerLightHaptic();
-                        capturedOnceRef.current = false;
-                        setQrDataUrl(null);
-                        setWebLoginTab('qr');
-                        setWebLoading(true);
-                        setWebHint('点下方「保存二维码到相册」→ 智学网教师端 App 扫一扫选相册，回来自动连上');
-                        setWebUrl('https://www.zhixue.com/login.html');
-                        setViewMode('web_login');
+                        setViewMode('native_qr');
+                        void startNativeQrSession();
                       }}
                     />
                   </View>

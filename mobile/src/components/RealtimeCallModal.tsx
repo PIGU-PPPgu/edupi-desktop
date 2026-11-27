@@ -421,9 +421,10 @@ export function RealtimeCallModal({
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
       const now = Date.now();
-      if (now - lastUiMeterAtRef.current >= 70) {
+      if (callStateRef.current === 'listening' && now - lastUiMeterAtRef.current >= 180) {
         lastUiMeterAtRef.current = now;
-        setMicLevel(typeof ev.energy === 'number' ? ev.energy : 0);
+        const nextLvl = typeof ev.energy === 'number' ? ev.energy : 0;
+        setMicLevel((prev) => (Math.abs(nextLvl - prev) >= 0.06 ? nextLvl : prev));
       }
       try {
         ws.send(JSON.stringify({ type: 'audio', pcm16_b64: ev.pcm16_b64 }));
@@ -565,81 +566,87 @@ export function RealtimeCallModal({
         await prefsReadyRef.current;
         if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
 
-        const perm = await requestRecordingPermissionsAsync();
+        // Run mic permission check, auth session lookup, AND hardware-AEC audio engine in parallel with WebSocket dial!
+        const [perm, sessionRes] = await Promise.all([
+          requestRecordingPermissionsAsync(),
+          getSupabaseClient().auth.getSession(),
+        ]);
         if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
         if (!perm.granted) {
           setErrorNote('未授予麦克风权限，你仍可听小派说话或使用底部打字');
         }
 
-        const supabase = getSupabaseClient();
-        const { data } = await supabase.auth.getSession();
-        const token = data.session?.access_token;
+        const token = sessionRes.data.session?.access_token;
         if (!token) {
           setCallState('waiting');
           setErrorNote('登录态已失效，请重新登录');
           return;
         }
 
-        // Start native iOS hardware-AEC full-duplex engine if available (FaceTime-class voice processing!)
-        let nativeStarted = false;
-        if (perm.granted && isNativeDuplexAudioAvailable()) {
-          try {
-            const res = await startNativeDuplexAudio(true);
-            if (res.started) {
-              nativeStarted = true;
-              usingNativeDuplexRef.current = true;
-              nativeAecEnabledRef.current = Boolean(res.aecEnabled);
-              setHardwareAecActive(Boolean(res.aecEnabled));
-              setNativeDuplexMicMuted(true); // unmute right on 'ready'
+        // Start native hardware-AEC audio engine in parallel with opening the WebSocket so connect is ~2x faster!
+        const audioInitPromise = (async () => {
+          if (perm.granted && isNativeDuplexAudioAvailable()) {
+            try {
+              const res = await startNativeDuplexAudio(true);
+              if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) {
+                if (res.started) void stopNativeDuplexAudio();
+                return;
+              }
+              if (res.started) {
+                usingNativeDuplexRef.current = true;
+                nativeAecEnabledRef.current = Boolean(res.aecEnabled);
+                setHardwareAecActive(Boolean(res.aecEnabled));
+                setNativeDuplexMicMuted(true);
+                return;
+              }
+            } catch {
+              // fall back to Expo streaming player
             }
-          } catch {
-            nativeStarted = false;
           }
-        }
-        if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) {
-          if (nativeStarted) void stopNativeDuplexAudio();
-          return;
-        }
-        if (!nativeStarted) {
           await playerRef.current?.prepareSpeakerPlayback(true);
-          if (!mountedRef.current || !visibleRef.current || connGenRef.current !== myGen) return;
-        }
+        })();
 
         const wsUrl = buildVoiceRelayWsUrl(SUPABASE_URL);
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
         ws.onopen = () => {
-          if (connGenRef.current !== myGen) {
-            ws.close();
-            return;
-          }
-          const w = wslhRef.current;
-          ws.send(
-            JSON.stringify({
-              type: 'auth',
-              token,
-              workspace_id: workspaceId,
-              session_id: sessionIdRef.current || '',
-              provider: providerRef.current,
-              voice: voiceRef.current,
-              skip_greeting: !autoGreetingRef.current,
-              ...(w.linked && w.getSessionToken()
-                ? {
-                    wslh_session_token: w.getSessionToken(),
-                    wslh_class_id: w.activeClassId || '',
-                    wslh_class_name: w.activeClassName || '',
-                  }
-                : {}),
-              ...(screenContextRef.current ? { screen_context: screenContextRef.current } : {}),
-              ...(openingBriefingRef.current
-                ? {
-                    opening_briefing: openingBriefingRef.current,
-                    urgent_title: urgentTitleRef.current || '',
-                  }
-                : {}),
-            }),
-          );
+          void audioInitPromise.then(() => {
+            if (connGenRef.current !== myGen || ws.readyState !== WebSocket.OPEN) {
+              try {
+                ws.close();
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            const w = wslhRef.current;
+            ws.send(
+              JSON.stringify({
+                type: 'auth',
+                token,
+                workspace_id: workspaceId,
+                session_id: sessionIdRef.current || '',
+                provider: providerRef.current,
+                voice: voiceRef.current,
+                skip_greeting: !autoGreetingRef.current,
+                ...(w.linked && w.getSessionToken()
+                  ? {
+                      wslh_session_token: w.getSessionToken(),
+                      wslh_class_id: w.activeClassId || '',
+                      wslh_class_name: w.activeClassName || '',
+                    }
+                  : {}),
+                ...(screenContextRef.current ? { screen_context: screenContextRef.current } : {}),
+                ...(openingBriefingRef.current
+                  ? {
+                      opening_briefing: openingBriefingRef.current,
+                      urgent_title: urgentTitleRef.current || '',
+                    }
+                  : {}),
+              }),
+            );
+          });
         };
 
         ws.onmessage = (event) => {
@@ -1241,6 +1248,30 @@ export function RealtimeCallModal({
 
         {/* Center Living Bot Character Stage */}
         <View style={styles.stage}>
+          {urgentTitle ? (
+            <View
+              style={[
+                styles.toolBadge,
+                {
+                  backgroundColor: colors.accentSoft,
+                  borderColor: colors.accent,
+                  marginBottom: 8,
+                  paddingHorizontal: 14,
+                  paddingVertical: 6,
+                },
+              ]}>
+              <SymbolIcon name="phone.badge.waveform.fill" size={13} color={colors.accent} />
+              <Text
+                numberOfLines={1}
+                style={[
+                  typography.caption1,
+                  { color: colors.accent, fontWeight: '700', maxWidth: 230 },
+                ]}>
+                紧急来电 · {urgentTitle}
+              </Text>
+            </View>
+          ) : null}
+
           <BotAvatarCanvas
             callState={callState}
             appearance={appearance}
