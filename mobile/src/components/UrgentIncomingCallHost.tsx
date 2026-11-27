@@ -28,6 +28,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
+  endAiLiveActivity,
+  startOrUpdateAiLiveActivity,
+} from 'edupi-duplex-audio';
+import {
   fetchUrgentCalls,
   getSupabaseClient,
   respondUrgentCall,
@@ -35,10 +39,10 @@ import {
   type UrgentCallRecord,
   type UrgentCallUrgency,
 } from '@/api';
-import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
 import { RealtimeCallModal } from '@/components/RealtimeCallModal';
 import { useSession } from '@/state/session';
 import {
+  BrandMark,
   SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
@@ -46,11 +50,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import { DEFAULT_BOT_APPEARANCE } from '@/utils/botCallState';
-import {
-  URGENT_CALL_ACTION_ANSWER,
-  URGENT_CALL_ACTION_SNOOZE,
-} from '@/utils/notifications';
+import { URGENT_CALL_ACTION_SNOOZE } from '@/utils/notifications';
 
 const RINGTONE_ASSET = require('../../assets/sounds/edupi-ringtone.wav');
 
@@ -58,7 +58,9 @@ const MAX_RING_DURATION_MS = 65_000;
 const FRESH_RING_WINDOW_MS = 180_000;
 
 type LocalCallListener = (call: UrgentCallRecord, opts?: { autoAnswer?: boolean }) => void;
+type DeepLinkAnswerListener = (callId?: string | null) => void;
 const localCallListeners = new Set<LocalCallListener>();
+const deepLinkAnswerListeners = new Set<DeepLinkAnswerListener>();
 
 export function emitLocalUrgentCall(
   call: UrgentCallRecord,
@@ -66,6 +68,12 @@ export function emitLocalUrgentCall(
 ): void {
   for (const cb of localCallListeners) {
     cb(call, opts);
+  }
+}
+
+export function requestUrgentCallDeepLinkAnswer(callId?: string | null): void {
+  for (const cb of deepLinkAnswerListeners) {
+    cb(callId ?? null);
   }
 }
 
@@ -165,7 +173,7 @@ export function UrgentIncomingCallHost() {
     activeVoiceRef.current = activeVoiceCall;
   }, [activeVoiceCall]);
 
-  const stopRingingMedia = useCallback(() => {
+  const stopRingingMedia = useCallback((releaseSession = false) => {
     if (hapticTimerRef.current) {
       clearInterval(hapticTimerRef.current);
       hapticTimerRef.current = null;
@@ -184,13 +192,30 @@ export function UrgentIncomingCallHost() {
         // ignore cleanup errors
       }
     }
+    if (releaseSession) {
+      void setIsAudioActiveAsync(false).catch(() => {});
+    }
+  }, []);
+
+  const dismissCallLiveActivity = useCallback((call: UrgentCallRecord | null) => {
+    if (!call?.call_id) return;
+    endAiLiveActivity({
+      sessionId: call.call_id,
+      status: 'completed',
+      taskTitle: call.title,
+      stepText: '已处理来电',
+      runnerLabel: '紧急来电',
+      dismissAfterSeconds: 1,
+    });
   }, []);
 
   const answerCallDirect = useCallback(
     (call: UrgentCallRecord) => {
       if (!workspaceId) return;
       handledCallIdsRef.current.add(call.call_id);
-      stopRingingMedia();
+      // Cleanly tear down expo-audio ringtone & release AVAudioSession BEFORE RealtimeCallModal acquires .voiceChat AEC!
+      stopRingingMedia(true);
+      dismissCallLiveActivity(call);
       setBusyAction(null);
       setIncomingCall(null);
       triggerSuccessHaptic();
@@ -203,13 +228,13 @@ export function UrgentIncomingCallHost() {
       if (handoffTimerRef.current) {
         clearTimeout(handoffTimerRef.current);
       }
-      // 200ms handoff guarantees iOS finishes dismissing incoming modal before presenting RealtimeCallModal
+      // 300ms handoff guarantees both UIKit modal dismissal & AVAudioSession deactivation settle cleanly
       handoffTimerRef.current = setTimeout(() => {
         handoffTimerRef.current = null;
         setActiveVoiceCall(call);
-      }, 200);
+      }, 300);
     },
-    [stopRingingMedia, workspaceId],
+    [dismissCallLiveActivity, stopRingingMedia, workspaceId],
   );
 
   const presentIncomingCall = useCallback(
@@ -233,7 +258,8 @@ export function UrgentIncomingCallHost() {
     if (!current || !workspaceId) return;
     setBusyAction('decline');
     handledCallIdsRef.current.add(current.call_id);
-    stopRingingMedia();
+    stopRingingMedia(true);
+    dismissCallLiveActivity(current);
     triggerErrorHaptic();
     setIncomingCall(null);
     setBusyAction(null);
@@ -241,14 +267,15 @@ export function UrgentIncomingCallHost() {
       callId: current.call_id,
       decision: 'decline',
     }).catch(() => {});
-  }, [stopRingingMedia, workspaceId]);
+  }, [dismissCallLiveActivity, stopRingingMedia, workspaceId]);
 
   const handleSnooze = useCallback(() => {
     const current = incomingRef.current;
     if (!current || !workspaceId) return;
     setBusyAction('snooze');
     handledCallIdsRef.current.add(current.call_id);
-    stopRingingMedia();
+    stopRingingMedia(true);
+    dismissCallLiveActivity(current);
     triggerSelectionHaptic();
     setIncomingCall(null);
     setBusyAction(null);
@@ -258,7 +285,7 @@ export function UrgentIncomingCallHost() {
       decision: 'snooze',
       snoozeMinutes: 10,
     }).catch(() => {});
-  }, [showToast, stopRingingMedia, workspaceId]);
+  }, [dismissCallLiveActivity, showToast, stopRingingMedia, workspaceId]);
 
   const handleAnswerPress = useCallback(() => {
     const current = incomingRef.current;
@@ -338,6 +365,17 @@ export function UrgentIncomingCallHost() {
       }
     })();
 
+    // Also mirror active incoming call to Lock Screen / Dynamic Island Live Activity
+    startOrUpdateAiLiveActivity({
+      sessionId: incomingCall.call_id,
+      activityKind: 'urgent_call',
+      status: 'running',
+      taskTitle: incomingCall.title,
+      stepText: incomingCall.briefing.slice(0, 64),
+      runnerLabel: '紧急来电',
+      progress: 1,
+    });
+
     // Rhythmic tactile ring vibration pulse
     triggerSuccessHaptic();
     hapticTimerRef.current = setInterval(() => {
@@ -375,17 +413,34 @@ export function UrgentIncomingCallHost() {
     };
   }, [stopRingingMedia]);
 
-  // 1. Local test trigger bus
+  // 1. Local test trigger bus & Lock Screen Live Activity deep-link auto-answer
   useEffect(() => {
     if (phase !== 'ready' || !workspaceId) return;
     const listener: LocalCallListener = (call, opts) => {
       presentIncomingCall(call, opts);
     };
+    const deepLinkListener: DeepLinkAnswerListener = (callId) => {
+      if (incomingRef.current && (!callId || incomingRef.current.call_id === callId)) {
+        answerCallDirect(incomingRef.current);
+        return;
+      }
+      void fetchUrgentCalls(workspaceId)
+        .then((res) => {
+          const all = [...res.active_ringing, ...res.upcoming, ...res.recent];
+          const matched = callId ? all.find((c) => c.call_id === callId) : res.active_ringing[0];
+          if (matched) {
+            answerCallDirect(matched);
+          }
+        })
+        .catch(() => {});
+    };
     localCallListeners.add(listener);
+    deepLinkAnswerListeners.add(deepLinkListener);
     return () => {
       localCallListeners.delete(listener);
+      deepLinkAnswerListeners.delete(deepLinkListener);
     };
-  }, [phase, presentIncomingCall, workspaceId]);
+  }, [answerCallDirect, phase, presentIncomingCall, workspaceId]);
 
   // 2. Supabase Realtime subscription on edupi.urgent_calls
   useEffect(() => {
@@ -449,8 +504,8 @@ export function UrgentIncomingCallHost() {
         return;
       }
 
-      const autoAnswer = response.actionIdentifier === URGENT_CALL_ACTION_ANSWER;
-      presentIncomingCall(call, { autoAnswer });
+      // Tapping either the notification banner or Lock Screen "接听小派" action connects directly!
+      presentIncomingCall(call, { autoAnswer: true });
     };
 
     void Notifications.getLastNotificationResponseAsync()
@@ -561,12 +616,9 @@ export function UrgentIncomingCallHost() {
                   ]}
                 />
                 <View style={styles.avatarRingBg}>
-                  <BotAvatarCanvas
-                    callState="speaking"
-                    appearance={DEFAULT_BOT_APPEARANCE}
-                    size={168}
-                    micLevel={0.35}
-                  />
+                  <View style={styles.avatarInnerGlow}>
+                    <BrandMark size={74} />
+                  </View>
                 </View>
               </View>
 
@@ -725,15 +777,24 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(251, 146, 60, 0.65)',
   },
   avatarRingBg: {
-    width: 176,
-    height: 176,
-    borderRadius: 88,
-    backgroundColor: 'rgba(255,255,255,0.06)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
+    width: 158,
+    height: 158,
+    borderRadius: 79,
+    backgroundColor: 'rgba(217, 84, 30, 0.14)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(251, 146, 60, 0.36)',
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
+  },
+  avatarInnerGlow: {
+    width: 118,
+    height: 118,
+    borderRadius: 59,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   callerName: {
     fontSize: 16,

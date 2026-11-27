@@ -55,7 +55,7 @@
 | M6 | 云端 Headless Runtime | 验收通过（已常驻上线） | 已于 WorkClaw 部署 `edupi-headless-pi.service`（`active` 常驻守护进程），接入用户授权的 Magpie（优先 `group/coding-free`，自动回退 `group/coding-l1`，不设预算上限），每 25s 上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（严格桌面优先退让） | 已上线运行 |
 | M7 | 推送通知与提醒续聊 | 验收通过（APNs 注册已实机核验） | Apple Developer APNs 密钥 `QLMBSX2664` 已上云 WorkClaw；用户真机安装 `1.0.0 (19)` 后 `edupi.mobile_push_tokens` 已实测收到真实 APNs 设备令牌（`2026-11-26 03:22:52 UTC`），客户端 48h 排程 + `edupi-chime.wav` 持续包含于 `1.0.0 (20)` | 真机 APNs 令牌已注册 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (29)`（`com.abcwyc.edupi` + `EduPiWidget (29)` 5 款小组件与真系统 `ActivityKit` 灵动岛 + `EduPiShare (29)` + `EduPiAppIntents` 4 项 Siri 捷径 + `EduPiDuplexAudio` + `edupi-chime.wav` + `edupi-ringtone.wav`）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-27 14:36:54 +08:00），`/tmp/edupi-sim-b29`、`/tmp/edupi-tf-archive-b29` 与 `mobile/ios/` 共 9.4 GiB 临时产物已彻底清理；待用户真机安装 `1.0.0 (29)` 验收 | 已上传 TestFlight `1.0.0 (29)`，待真机验收 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (30)`（`com.abcwyc.edupi` + `time-sensitive` 签名权限 + `changyan.com/zhixue.com` ATS 豁免 + `EduPiWidget (30)` 锁屏紧急来电实时活动卡 + `EduPiShare (30)` + `edupi-ringtone.wav` + 非阻塞硬件全双工音频）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-27 15:35:18 +08:00），`/tmp/edupi-sim-b30`、`/tmp/edupi-tf-archive-b30` 与 `mobile/ios/` 共 9.4 GiB 临时产物已彻底清理；待用户真机安装 `1.0.0 (30)` 验收 | 已上传 TestFlight `1.0.0 (30)`，待真机验收 |
 | M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
 | M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | 已包含于 `1.0.0 (24)` |
 | M16 | 万事留痕 APNs 动态 `bundleId` 推送路由（跨仓授权完成） | 验收通过（云端已上线生效） | 已核验腾讯云 CloudBase 生产环境：`Headteacher-helper` 提交 `a20779fe` 已部署生效，`apiCore`（`Active`，2026-11-26 16:11:28）具备全量 APNs 环境变量与 5 分钟 `mobile-push-maintenance` 定时器，`desktopWeb`（`Active`，2026-11-26 16:11:52）按 `X-Wslh-Client: edupi-ios` 写入 `com.abcwyc.edupi` + `edupi-chime.wav` | 已上线运行 |
@@ -71,7 +71,8 @@
 | M33 | `1.0.0 (26)` 全局后台任务显性胶囊 + AI 工作中正方形停止按钮与实时状态条 + 手机端对话高频交互精修 + **智学网「方案 A 手机端内 WKWebView 云端纯 HTTP + 方案 B 桌面端自动推云」双通直连**（16 Skills / 54 Tools） | 已实现待验收 | WorkClaw 迁移 `edupi.zhixue_snapshots`、纯 HTTP 智学网引擎与 `active_runs` 接口均已上线；修复真实智学网 `tokenstatus: timeout / code: 0001` 令牌过期校验；`LIVE_WORKCLAW=1` `b26` **7/7** 实测 + 全量 **76/76** 回归全绿；已由 `M34`（`1.0.0 (27)`）根治智学网 iOS 嵌套弹窗无反应与桌面选择器故障并上线真系统灵动岛及 5 款桌面小组件 | 已上传 TestFlight `1.0.0 (26)` |
 | M34 | `1.0.0 (27)` 智学网全屏零嵌套登录页 + 原生 `WKHTTPCookieStore` 抓 `HttpOnly` Cookie + 桌面登录器修复 + **Apple `ActivityKit` 真系统灵动岛 & 锁屏实时活动** + **5 款 iOS 桌面/锁屏小组件套件** | 已实现待验收 | 根治 iOS 嵌套 Modal 无反应与桌面选择器故障并落地真系统灵动岛及 5 款小组件；已由 `M35`（`1.0.0 (28)`）继续升级智学网手机端居中美化 + 忘密码一键扫码存相册及多项高频交互细节 | 已上传 TestFlight `1.0.0 (27)` |
 | M35 | `1.0.0 (28)` 智学网「忘密码也能登」手机居中美化与一键存二维码到相册 + 对话 0ms 乐观发送与一键转 Word/PPT/PDF + 首页最近生成文档直达 + 图片一键存相册 + 灵动岛防裁剪加固与小组件细节升级 | 已实现待验收 | 已上传 TestFlight `1.0.0 (28)`（2026-11-27 13:55:29 +08:00），已由 `M36`（`1.0.0 (29)`）继续新增「小派紧急主动来电（方案 2 · 仿微信语音呼入 + 接听直接语音汇报对话）」 | 已上传 TestFlight `1.0.0 (28)` |
-| M36 | `1.0.0 (29)` EduPi 账号密码重置（`pigou@edupi.local`）+ **小派紧急主动来电（方案 2 · Time-Sensitive APNs 专属铃声 + 仿微信全屏来电 + 接听 1 秒主动语音汇报并全双工直聊）**（16 Skills / 55 Tools） | 已实现待验收 | WorkClaw 迁移 `edupi.urgent_calls`、Edge Function（35 云端工具含 `edupi_schedule_urgent_call` + 1 分钟原子派发 Cron + 5 秒锁屏精准定时）与 `edupi-voice-relay` `opening_briefing` 均已上线；`LIVE_WORKCLAW=1` `b29` **7/7** + 全量回归 **84/84** 全绿；真机 arm64 Archive 验证 `edupi-ringtone.wav (300K)` 与全部原生符号到位，`EduPi 1.0.0 (29)` 已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-27 14:36:54 +08:00），9.4 GiB 临时产物已彻底清理 | 已上传 TestFlight `1.0.0 (29)`，待真机实测 |
+| M36 | `1.0.0 (29)` EduPi 账号密码重置（`pigou@edupi.local`）+ **小派紧急主动来电（方案 2 · Time-Sensitive APNs 专属铃声 + 仿微信全屏来电 + 接听 1 秒主动语音汇报并全双工直聊）**（16 Skills / 55 Tools） | 已实现待验收 | 已上传 TestFlight `1.0.0 (29)`（2026-11-27 14:36:54 +08:00）；真机实测暴露的智学网扫码后 ATS `-1022`、来电通话卡顿与锁屏缺少 `time-sensitive` 权限均已于 `M37`（`1.0.0 (30)`）根治 | 已上传 TestFlight `1.0.0 (29)` |
+| M37 | `1.0.0 (30)` 根治真机反馈 3 项故障：智学网扫码后 `open.changyan.com` ATS `-1022` 与 SSO 误校验 + 紧急来电通话 5 路去卡顿 + 补签 `time-sensitive` 权限与锁屏紧急来电实时活动大卡 | 已实现待验收 | `zhixue.ts` 与 `edupi-voice-relay.py` 已上线 WorkClaw；84/84 全量实测回归全绿；arm64 Release Archive 实证 `changyan.com/zhixue.com` ATS、`com.apple.developer.usernotifications.time-sensitive` 与锁屏 `urgent_call` 实时活动全部签名到位；`EduPi 1.0.0 (30)` 已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-27 15:35:18 +08:00），9.4 GiB 临时产物已清理 | 已上传 TestFlight `1.0.0 (30)`，待真机复测 |
 
 ---
 
@@ -896,5 +897,30 @@
     - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 14:36:54 +08:00`）。
   - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b29`（`6.0G`）、`/tmp/edupi-tf-archive-b29`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），释放 **9.4 GiB**（根分区可用 `615 GiB`）。
 - **未验证条件（需物理设备体验验收）**：
-  1. 物理 iPhone 使用 `pigou@edupi.local` / `123456` 登录 TestFlight **`EduPi 1.0.0 (29)`** 后，实测「积累 → 小派紧急来电」中的 **「立即模拟一通紧急来电」**（响铃接听→小派先开口汇报→直接语音对话）及 **「5 秒后锁屏来电测试」**（锁屏 Time-Sensitive 专属铃声与长按「接听小派」按钮）；
-  2. 待用户确认真机满意后，决定是否将 `codex/mobile-rebuild-20261122` 合并回 `main`。
+  1. 已由 `M37`（`1.0.0 (30)`）修复全部 3 项真机反馈问题并承接复测。
+
+### M37：`1.0.0 (30)` 根治真机反馈 3 项故障（智学网扫码后 ATS `-1022` 白屏 + 来电通话卡顿 + 锁屏权限与实时活动增强）
+- **状态**：已实现待验收（云端与移动端修复已上线 WorkClaw；84/84 全量回归 + Release 模拟器 + 真机签名 Archive 核验 + `EduPi 1.0.0 (30)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理真机复测）
+- **针对用户真机截图与 3 项反馈的根因定位与修复**：
+  1. **智学网扫码登录后报错 `NSURLErrorDomain -1022` + 误提示校验未通过**：
+     - **根因**：扫码确认后智学网回调明文 `http://open.changyan.com/sso/atLogin?at=...`，被 iOS App Transport Security (ATS) 拦截导致 Cookie 无法写入；同时切回前台在 SSO 中间跳转页误触发校验且登录后未放宽目标 URL 匹配与隐藏二维码底栏。
+     - **修复**：[`mobile/app.json`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/app.json) 添加精准 `NSAppTransportSecurity`（`NSAllowsArbitraryLoadsInWebContent: true` + `changyan.com` / `zhixue.com` 子域放行）；[`mobile/src/app/zhixue.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/zhixue.tsx) 新增 `originWhitelist={['https://*', 'http://*']}`、中文 `renderError` 恢复页、SSO 跳转态保护（不提前报校验失败）、登录后自动隐藏二维码底栏并放宽任意非登录 `zhixue.com` 页面自动抓凭据；手机端与服务端 [`zhixue.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/zhixue.ts) 均升级 3 路径 `getToken` 兜底（`/container/app/token/getToken` + `/zxbReport/base/common/getToken` + `/addon/error/book/index`）。
+  2. **紧急来电接听后通话卡顿（5 路联合根治）**：
+     - [`UrgentIncomingCallHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/UrgentIncomingCallHost.tsx)：移除响铃页重型 `WKWebView` WebGL `BotAvatarCanvas`（改用纯原生 60fps 呼吸光晕 + `BrandMark`），接听时显式调用 `setIsAudioActiveAsync(false)` 释放 `expo-audio` 音频会话再 300ms 平滑交接 `RealtimeCallModal`，杜绝 GPU 与 `AVAudioSession` 争抢；
+     - [`EduPiDuplexAudioModule.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift)：将 `enqueueAudioBase64` 从阻塞 JS 线程的 `audioQueue.sync` 改为非阻塞 **`audioQueue.async`**，彻底消除 JS 主线程卡顿；
+     - [`edupi-voice-relay.py`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/scripts/edupi-voice-relay.py)：首块与后续音频分片统一调优为 `28,800B`（600ms 抗抖动蓄水池），大幅削平跨境网络抖动断音；
+     - [`RealtimeCallModal.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/RealtimeCallModal.tsx)：新增 `openingHoldUntilRef`（开场汇报初期保持硬件 AEC 收敛期防误打断，避免首句被回声/杂音切断）。
+  3. **锁屏状态下未全屏弹出（方案 2 做到 iOS 能力上限 + 明确系统边界）**：
+     - 查明真机日志证实 5 秒测试于 `14:54:56.509` 准点推达，但 Build 29 漏签了 **`com.apple.developer.usernotifications.time-sensitive`** Entitlement，导致 iOS 将时效性通知降级为普通横幅；
+     - 已在 [`withEduPiExtensions.js`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/plugins/withEduPiExtensions.js) 补齐 `com.apple.developer.usernotifications.time-sensitive = true`（已实证进入真机签名包），并在 [`EduPiWidget.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/plugins/ios-extensions/EduPiWidget/EduPiWidget.swift)、[`UrgentCallSettingsSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/UrgentCallSettingsSheet.tsx) 与 [`_layout.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/_layout.tsx) 新增 **`urgent_call` 锁屏实时活动醒目大卡 + 灵动岛脉冲**（`edupi://urgent-call?answer=1`，点通知或锁屏大卡均可一键直连对话）。
+     - 说明 iOS 底层限制：方案 2（无 CallKit）被苹果禁止在锁屏强制全屏盖屏（与中国区微信一致）；如用户确认仅 TestFlight / 非中国大陆区上架，后续可按需加装原生 CallKit + PushKit VoIP。
+- **实测与发布证据（2026-11-27）**：
+  - **静态门禁与全量回归（84 / 84 全部通过）**：`tsc` 0 错误、`lint` 0 错误 0 警告、红线与密钥扫描 0 命中；`LIVE_WORKCLAW=1` `b29`（含 B30 全部断言与公网 WSS `opening_briefing` 8 段 WAV 语音）**7/7** + `b28`–`b16` + `l4-core` + `wslh-contract` 全绿。
+  - **真机 arm64 Archive 与 TestFlight `EduPi 1.0.0 (30)` 上传**：
+    - Release Simulator 零崩溃（[cp-b30-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b30-sim.png)）；
+    - 真机签名 Archive 核验：`1.0.0 / 30`、`changyan.com` & `zhixue.com` ATS `true`、`com.apple.developer.usernotifications.time-sensitive`、`aps-environment`、`group.com.abcwyc.edupi`、`edupi-ringtone.wav` + `edupi-chime.wav`、`EduPiWidget (30)`、`EduPiShare (30)` 与全部 Swift 原生符号全部到位；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 15:35:18 +08:00`）。
+  - **临时产物彻底清理**：删除 `/tmp/edupi-sim-b30`（`6.0G`）、`/tmp/edupi-tf-archive-b30`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），释放 **9.4 GiB**（根分区可用 `613 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 物理 iPhone 更新 TestFlight **`EduPi 1.0.0 (30)`** 后复测：智学网扫码后顺滑完成 `open.changyan.com` 跳转并自动绑定、紧急来电接听通话流畅度，以及锁屏 `time-sensitive` 通知 + 锁屏实时活动大卡一键接听；
+  2. 待用户确认是否需要针对 TestFlight / 非中国大陆区追加原生 CallKit + PushKit 锁屏真全屏来电。

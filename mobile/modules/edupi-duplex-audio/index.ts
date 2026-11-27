@@ -35,7 +35,7 @@ export interface NativeWebCookie {
 
 export interface LiveActivityUpdateParams {
   sessionId: string;
-  activityKind?: 'ai_task' | 'zhixue_sync' | 'voice_dispatch';
+  activityKind?: 'ai_task' | 'zhixue_sync' | 'voice_dispatch' | 'urgent_call';
   status: 'queued' | 'running' | 'completed' | 'error';
   taskTitle: string;
   stepText: string;

@@ -184,6 +184,8 @@ export function RealtimeCallModal({
   const screenContextRef = useRef(screenContext);
   const openingBriefingRef = useRef(openingBriefing ?? null);
   const urgentTitleRef = useRef(urgentTitle ?? null);
+  const openingHoldUntilRef = useRef<number>(0);
+  const openingUnmuteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutedRef = useRef(muted);
   const providerRef = useRef<RealtimeProviderId>(provider);
   const voiceRef = useRef<string>(voice);
@@ -513,6 +515,11 @@ export function RealtimeCallModal({
     const cleanupSocket = () => {
       pendingAutoHangupRef.current = false;
       hangingUpRef.current = false;
+      openingHoldUntilRef.current = 0;
+      if (openingUnmuteTimerRef.current) {
+        clearTimeout(openingUnmuteTimerRef.current);
+        openingUnmuteTimerRef.current = null;
+      }
       if (autoHangupTimerRef.current) {
         clearTimeout(autoHangupTimerRef.current);
         autoHangupTimerRef.current = null;
@@ -682,7 +689,9 @@ export function RealtimeCallModal({
                   playerRef.current?.enqueueWavBase64(msg.greeting_audio_b64, { isFinal: true });
                 }
               } else if (msg.opening_briefing_active || openingBriefingRef.current) {
-                // Answered proactive urgent call: 小派 speaks the urgent briefing FIRST immediately (~1s)
+                // Answered proactive urgent call: keep mic muted briefly while 小派 starts the opening briefing
+                // so CoreAudio hardware AEC converges cleanly with zero self-barge-in chop!
+                openingHoldUntilRef.current = Date.now() + 2600;
                 setCallState('thinking');
                 setAssistantCaption(
                   urgentTitleRef.current
@@ -690,9 +699,23 @@ export function RealtimeCallModal({
                     : '小派正在汇报紧急事项…',
                 );
                 setUserCaption('');
-                if (usingNativeDuplexRef.current && nativeAecEnabledRef.current && !mutedRef.current) {
-                  setNativeDuplexMicMuted(false);
-                  micActiveRef.current = true;
+                if (usingNativeDuplexRef.current) {
+                  setNativeDuplexMicMuted(true);
+                  micActiveRef.current = false;
+                  if (openingUnmuteTimerRef.current) clearTimeout(openingUnmuteTimerRef.current);
+                  openingUnmuteTimerRef.current = setTimeout(() => {
+                    openingUnmuteTimerRef.current = null;
+                    if (
+                      mountedRef.current &&
+                      visibleRef.current &&
+                      usingNativeDuplexRef.current &&
+                      nativeAecEnabledRef.current &&
+                      !mutedRef.current
+                    ) {
+                      setNativeDuplexMicMuted(false);
+                      micActiveRef.current = true;
+                    }
+                  }, 1800);
                 }
               } else {
                 // Gentle, soothing warm bell chime + immediate live mic (NO intrusive spoken intro!)
@@ -755,6 +778,10 @@ export function RealtimeCallModal({
             }
 
             case 'vad_start': {
+              // Ignore stray initial acoustic echo during opening briefing AEC convergence window
+              if (Date.now() < openingHoldUntilRef.current) {
+                break;
+              }
               // True full-duplex barge-in: teacher spoke while Bot was speaking -> flush output in <5ms!
               if (callStateRef.current === 'speaking') {
                 activeTurnIdRef.current += 1;

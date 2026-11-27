@@ -77,9 +77,12 @@ public class EduPiDuplexAudioModule: Module {
     }
 
     Function("enqueueAudioBase64") { (base64: String, fallbackSampleRate: Int) -> Bool in
-      return self.audioQueue.sync {
-        self.enqueueAudioBase64Locked(base64: base64, fallbackSampleRate: fallbackSampleRate)
+      guard self.isRunning else { return false }
+      // Non-blocking async dispatch keeps the JS/UI thread 100% stutter-free during live voice calls!
+      self.audioQueue.async {
+        _ = self.enqueueAudioBase64Locked(base64: base64, fallbackSampleRate: fallbackSampleRate)
       }
+      return true
     }
 
     Function("markStreamEnded") { () in

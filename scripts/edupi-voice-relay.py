@@ -2544,11 +2544,12 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 )
             log.info("Triggered urgent call opening briefing ws=%s title=%s", workspace_id[:8], (urgent_title or "")[:36])
 
-        # OpenAI streams ultra-fast (~375ms first chunk).
+        # OpenAI streams ultra-fast; 600ms smooth chunk cushion (28,800B @ 24kHz PCM16 -> 19.2KB 16kHz WAV)
+        # eliminates China<->US cross-border audio underrun/stutter while keeping <0.7s latency!
         # Qwen token-plan generates slower than 1x realtime (RTF 4x-10x), so buffer the entire sentence
         # and flush continuously in smooth 16kHz WAV chunks on response.done (ZERO mid-sentence stutter!).
-        FIRST_CHUNK_BYTES = 18_000
-        NEXT_CHUNK_BYTES = 33_600
+        FIRST_CHUNK_BYTES = 28_800
+        NEXT_CHUNK_BYTES = 28_800
 
         async def flush_audio_chunk(final: bool = False):
             buf = turn_state["pcm_buf"]

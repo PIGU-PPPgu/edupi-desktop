@@ -335,27 +335,41 @@ export async function verifyZhixueCredentialsHttp(
   let activeToken = (creds.token || "").trim();
   const cookieHeader = (creds.cookieHeader || "").trim();
 
-  // 1. If cookies are provided, refresh/obtain token from Zhixue official getToken endpoint
+  // 1. If cookies are provided, refresh/obtain token from Zhixue official getToken endpoints (multi-path fallback)
   if (cookieHeader) {
-    try {
-      const tokRes = await fetch("https://www.zhixue.com/container/app/token/getToken", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "User-Agent": ZHIXUE_UA,
-          Referer: "https://www.zhixue.com/",
-          Cookie: cookieHeader,
-        },
-        body: "{}",
-        signal: AbortSignal.timeout(12_000),
-      });
-      if (tokRes.ok) {
-        const tokJson = await tokRes.json().catch(() => null);
-        const extracted = extractTokenDeep(tokJson);
-        if (extracted) activeToken = extracted;
+    const tokenEndpoints: Array<{ url: string; method: "POST" | "GET" }> = [
+      { url: "https://www.zhixue.com/container/app/token/getToken", method: "POST" },
+      { url: "https://www.zhixue.com/zxbReport/base/common/getToken", method: "GET" },
+      { url: "https://www.zhixue.com/addon/error/book/index", method: "GET" },
+    ];
+    for (const ep of tokenEndpoints) {
+      if (activeToken) break;
+      try {
+        const tokRes = await fetch(ep.url, {
+          method: ep.method,
+          headers: {
+            ...(ep.method === "POST" ? { "Content-Type": "application/json" } : {}),
+            "User-Agent": ZHIXUE_UA,
+            Referer: "https://www.zhixue.com/",
+            Cookie: cookieHeader,
+          },
+          ...(ep.method === "POST" ? { body: "{}" } : {}),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!tokRes.ok) continue;
+        const ct = (tokRes.headers.get("content-type") || "").toLowerCase();
+        if (ct.includes("json")) {
+          const tokJson = await tokRes.json().catch(() => null);
+          const extracted = extractTokenDeep(tokJson);
+          if (extracted) activeToken = extracted;
+        } else {
+          const html = await tokRes.text().catch(() => "");
+          const m = html.match(/["']token["']\s*[:=]\s*["']([A-Za-z0-9._-]{24,})["']/u);
+          if (m?.[1]) activeToken = m[1];
+        }
+      } catch {
+        // try next endpoint
       }
-    } catch {
-      // fallback to provided token if already captured inside mobile WebView
     }
   }
 

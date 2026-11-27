@@ -123,6 +123,39 @@ await test("2. Mobile app.json, iOS notification category, UrgentIncomingCallHos
   const rtSrc = fs.readFileSync(path.join(MOBILE, "src/components/RealtimeCallModal.tsx"), "utf8");
   assert.match(rtSrc, /opening_briefing:/);
   assert.match(rtSrc, /opening_briefing_active/);
+  assert.match(rtSrc, /openingHoldUntilRef/);
+
+  // Build 30 (M37) bugfix guards: Zhixue ATS changyan.com/zhixue.com, non-blocking audio enqueue,
+  // zero heavy WebView BotAvatarCanvas on ringing screen, Time-Sensitive entitlement & Lock Screen urgent_call Live Activity
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 30, `Expected buildNumber >= 30, got ${appJson.expo.ios.buildNumber}`);
+  const ats = appJson.expo.ios.infoPlist?.NSAppTransportSecurity;
+  assert.ok(ats?.NSExceptionDomains?.["changyan.com"]?.NSExceptionAllowsInsecureHTTPLoads, "Missing changyan.com ATS exception");
+  assert.ok(ats?.NSExceptionDomains?.["zhixue.com"]?.NSExceptionAllowsInsecureHTTPLoads, "Missing zhixue.com ATS exception");
+
+  const zhixueSrc = fs.readFileSync(path.join(MOBILE, "src/app/zhixue.tsx"), "utf8");
+  assert.match(zhixueSrc, /originWhitelist=/);
+  assert.match(zhixueSrc, /changyan\.com/);
+  assert.match(zhixueSrc, /zxbReport\/base\/common\/getToken/);
+
+  assert.ok(!hostSrc.includes("BotAvatarCanvas"), "Ringing overlay must NOT mount heavy WKWebView BotAvatarCanvas");
+  assert.match(hostSrc, /setIsAudioActiveAsync\(false\)/);
+  assert.match(hostSrc, /activityKind:\s*'urgent_call'/);
+
+  const swiftSrc = fs.readFileSync(
+    path.join(MOBILE, "modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift"),
+    "utf8",
+  );
+  assert.match(swiftSrc, /Function\("enqueueAudioBase64"\)[\s\S]{0,220}self\.audioQueue\.async/);
+
+  const pluginSrc = fs.readFileSync(path.join(MOBILE, "plugins/withEduPiExtensions.js"), "utf8");
+  assert.match(pluginSrc, /com\.apple\.developer\.usernotifications\.time-sensitive/);
+
+  const widgetSwift = fs.readFileSync(
+    path.join(MOBILE, "plugins/ios-extensions/EduPiWidget/EduPiWidget.swift"),
+    "utf8",
+  );
+  assert.match(widgetSwift, /kind == "urgent_call"/);
+  assert.match(widgetSwift, /edupi:\/\/urgent-call\?answer=1/);
 });
 
 if (LIVE) {

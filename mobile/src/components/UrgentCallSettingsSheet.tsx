@@ -4,6 +4,9 @@
 // 2. Test 5-second Lock Screen Time-Sensitive incoming call (tap, lock iPhone, hear edupi-ringtone.wav).
 // 3. Schedule a custom urgent call or view/cancel upcoming & recent urgent calls.
 
+import {
+  startOrUpdateAiLiveActivity,
+} from 'edupi-duplex-audio';
 import * as Notifications from 'expo-notifications';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -174,6 +177,17 @@ export function UrgentCallSettingsSheet({
         urgency: 'critical',
         category: 'manual',
         delaySeconds: 5,
+      });
+
+      // Immediately surface Lock Screen & Dynamic Island urgent-call card so tapping on Lock Screen answers in 1 tap!
+      startOrUpdateAiLiveActivity({
+        sessionId: res.call.call_id,
+        activityKind: 'urgent_call',
+        status: 'running',
+        taskTitle: callTitle,
+        stepText: '5 秒后响铃呼入 · 锁屏点此卡片或通知即可直接接听通话',
+        runnerLabel: '紧急来电',
+        progress: 1,
       });
 
       // If no APNs token is registered (e.g. simulator or first launch), schedule matching local Time-Sensitive banner

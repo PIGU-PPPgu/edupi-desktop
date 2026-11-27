@@ -17,7 +17,10 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { consumeEduPiSharedInbox } from 'edupi-duplex-audio';
-import { UrgentIncomingCallHost } from '@/components/UrgentIncomingCallHost';
+import {
+  requestUrgentCallDeepLinkAnswer,
+  UrgentIncomingCallHost,
+} from '@/components/UrgentIncomingCallHost';
 import { SessionProvider, useSession } from '@/state/session';
 import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
@@ -177,6 +180,11 @@ function RootNavigator() {
       try {
         const parsed = new URL(rawUrl);
         const host = (parsed.hostname || parsed.pathname.replace(/^\/+/, '')).toLowerCase();
+        if (host === 'urgent-call') {
+          const callId = parsed.searchParams.get('callId');
+          requestUrgentCallDeepLinkAnswer(callId);
+          return;
+        }
         if (host === 'zhixue') {
           router.push('/zhixue' as Href);
           return;

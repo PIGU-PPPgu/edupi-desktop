@@ -188,7 +188,7 @@ function withEduPiExtensions(config) {
   const shortVersion = config.version || '1.0.0';
   const buildVersion = String(config.ios?.buildNumber || '22');
 
-  // 1. Ensure App Group entitlement on main app
+  // 1. Ensure App Group & Time-Sensitive Notification entitlements on main app
   config = withEntitlementsPlist(config, (mod) => {
     const existing = Array.isArray(mod.modResults['com.apple.security.application-groups'])
       ? mod.modResults['com.apple.security.application-groups']
@@ -197,6 +197,7 @@ function withEduPiExtensions(config) {
       existing.push(APP_GROUP_ID);
     }
     mod.modResults['com.apple.security.application-groups'] = existing;
+    mod.modResults['com.apple.developer.usernotifications.time-sensitive'] = true;
     return mod;
   });
 

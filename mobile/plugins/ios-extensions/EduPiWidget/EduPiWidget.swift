@@ -847,27 +847,34 @@ struct EduPiAiLiveActivity: Widget {
   private let emerald = Color(red: 0.16, green: 0.78, blue: 0.50)
   private let crimson = Color(red: 0.92, green: 0.28, blue: 0.28)
 
-  private func statusColor(_ status: String) -> Color {
+  private func statusColor(_ status: String, kind: String) -> Color {
+    if kind == "urgent_call" { return crimson }
     if status == "completed" { return emerald }
     if status == "error" { return crimson }
     return terracotta
   }
 
-  private func statusSymbol(_ status: String) -> String {
+  private func statusSymbol(_ status: String, kind: String) -> String {
+    if kind == "urgent_call" { return "phone.arrow.down.left.fill" }
     if status == "completed" { return "checkmark.circle.fill" }
     if status == "error" { return "exclamationmark.triangle.fill" }
     return "sparkles"
   }
 
-  private func destinationUrl(for sessionId: String) -> URL {
+  private func destinationUrl(for sessionId: String, kind: String) -> URL {
     let encoded = sessionId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sessionId
+    if kind == "urgent_call" {
+      return URL(string: "edupi://urgent-call?answer=1&callId=\(encoded)") ?? URL(string: "edupi://urgent-call?answer=1")!
+    }
     return URL(string: "edupi://chat?sessionId=\(encoded)") ?? URL(string: "edupi://chat")!
   }
 
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: EduPiAiActivityAttributes.self) { context in
       // Lock Screen / Banner Live Activity
-      let tint = statusColor(context.state.status)
+      let kind = context.attributes.activityKind
+      let isUrgentCall = kind == "urgent_call"
+      let tint = statusColor(context.state.status, kind: kind)
       let isDone = context.state.status == "completed"
       let isErr = context.state.status == "error"
       let startDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
@@ -876,16 +883,16 @@ struct EduPiAiLiveActivity: Widget {
         HStack(spacing: 8) {
           ZStack {
             Circle()
-              .fill(tint.opacity(0.22))
-              .frame(width: 28, height: 28)
-            Image(systemName: statusSymbol(context.state.status))
-              .font(.system(size: 13, weight: .bold))
+              .fill(tint.opacity(0.24))
+              .frame(width: 30, height: 30)
+            Image(systemName: statusSymbol(context.state.status, kind: kind))
+              .font(.system(size: 13.5, weight: .bold))
               .foregroundColor(tint)
           }
 
           VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
-              Text(isDone ? "小派已完成" : (isErr ? "任务中断" : "小派后台工作中"))
+              Text(isUrgentCall ? "小派紧急来电" : (isDone ? "小派已完成" : (isErr ? "任务中断" : "小派后台工作中")))
                 .font(.system(size: 12, weight: .bold))
                 .foregroundColor(tint)
               Text(context.state.runnerLabel)
@@ -897,14 +904,26 @@ struct EduPiAiLiveActivity: Widget {
                 .clipShape(Capsule())
             }
             Text(context.state.fileName ?? context.state.taskTitle)
-              .font(.system(size: 14.5, weight: .bold))
+              .font(.system(size: 15, weight: .bold))
               .foregroundColor(.white)
               .lineLimit(1)
           }
 
           Spacer()
 
-          if isDone {
+          if isUrgentCall {
+            HStack(spacing: 4) {
+              Image(systemName: "phone.fill")
+                .font(.system(size: 11, weight: .bold))
+              Text("接听对话")
+                .font(.system(size: 11.5, weight: .bold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(emerald)
+            .clipShape(Capsule())
+          } else if isDone {
             Text("点此打开")
               .font(.system(size: 11, weight: .bold))
               .foregroundColor(.black)
@@ -923,21 +942,25 @@ struct EduPiAiLiveActivity: Widget {
 
         HStack(spacing: 8) {
           Text(context.state.stepText)
-            .font(.system(size: 12))
-            .foregroundColor(.white.opacity(0.76))
-            .lineLimit(1)
+            .font(.system(size: 12.5))
+            .foregroundColor(.white.opacity(0.82))
+            .lineLimit(2)
           Spacer()
         }
 
-        ProgressView(value: isDone ? 1.0 : context.state.progress)
-          .tint(tint)
+        if !isUrgentCall {
+          ProgressView(value: isDone ? 1.0 : context.state.progress)
+            .tint(tint)
+        }
       }
       .padding(14)
-      .activityBackgroundTint(Color(red: 0.11, green: 0.11, blue: 0.10))
+      .activityBackgroundTint(isUrgentCall ? Color(red: 0.14, green: 0.08, blue: 0.09) : Color(red: 0.11, green: 0.11, blue: 0.10))
       .activitySystemActionForegroundColor(.white)
-      .widgetURL(destinationUrl(for: context.attributes.sessionId))
+      .widgetURL(destinationUrl(for: context.attributes.sessionId, kind: kind))
     } dynamicIsland: { context in
-      let tint = statusColor(context.state.status)
+      let kind = context.attributes.activityKind
+      let isUrgentCall = kind == "urgent_call"
+      let tint = statusColor(context.state.status, kind: kind)
       let isDone = context.state.status == "completed"
       let isErr = context.state.status == "error"
       let startDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
@@ -945,10 +968,10 @@ struct EduPiAiLiveActivity: Widget {
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
           HStack(spacing: 6) {
-            Image(systemName: statusSymbol(context.state.status))
+            Image(systemName: statusSymbol(context.state.status, kind: kind))
               .font(.system(size: 15, weight: .bold))
               .foregroundColor(tint)
-            Text(isDone ? "小派已完成" : (isErr ? "执行中断" : "小派工作中"))
+            Text(isUrgentCall ? "小派来电" : (isDone ? "小派已完成" : (isErr ? "执行中断" : "小派工作中")))
               .font(.system(size: 12.5, weight: .bold))
               .foregroundColor(.white)
           }
@@ -956,7 +979,12 @@ struct EduPiAiLiveActivity: Widget {
         }
 
         DynamicIslandExpandedRegion(.trailing) {
-          if isDone {
+          if isUrgentCall {
+            Text("点此接听")
+              .font(.system(size: 12, weight: .bold))
+              .foregroundColor(emerald)
+              .padding(.trailing, 4)
+          } else if isDone {
             Text("完成")
               .font(.system(size: 12, weight: .bold))
               .foregroundColor(emerald)
@@ -990,18 +1018,24 @@ struct EduPiAiLiveActivity: Widget {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundColor(.white.opacity(0.68))
             }
-            ProgressView(value: isDone ? 1.0 : context.state.progress)
-              .tint(tint)
+            if !isUrgentCall {
+              ProgressView(value: isDone ? 1.0 : context.state.progress)
+                .tint(tint)
+            }
           }
           .padding(.horizontal, 6)
           .padding(.bottom, 4)
         }
       } compactLeading: {
-        Image(systemName: statusSymbol(context.state.status))
+        Image(systemName: statusSymbol(context.state.status, kind: kind))
           .font(.system(size: 13, weight: .bold))
           .foregroundColor(tint)
       } compactTrailing: {
-        if isDone {
+        if isUrgentCall {
+          Text("来电")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(emerald)
+        } else if isDone {
           Text("完成")
             .font(.system(size: 11, weight: .bold))
             .foregroundColor(emerald)
@@ -1016,11 +1050,11 @@ struct EduPiAiLiveActivity: Widget {
             .frame(maxWidth: 42, alignment: .trailing)
         }
       } minimal: {
-        Image(systemName: statusSymbol(context.state.status))
+        Image(systemName: statusSymbol(context.state.status, kind: kind))
           .font(.system(size: 12, weight: .bold))
           .foregroundColor(tint)
       }
-      .widgetURL(destinationUrl(for: context.attributes.sessionId))
+      .widgetURL(destinationUrl(for: context.attributes.sessionId, kind: kind))
       .keylineTint(tint)
     }
   }

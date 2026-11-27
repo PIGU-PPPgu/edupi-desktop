@@ -379,19 +379,30 @@ const ZHIXUE_WEB_HELPER_SCRIPT = `
   }
 
   window.__edupiCaptureZhixue = async function(manual) {
+    // Never probe token while mid-SSO redirect on changyan.com
+    if (location.hostname.indexOf('changyan.com') !== -1 || location.pathname.indexOf('/sso/') !== -1) {
+      return;
+    }
     var foundToken = '';
-    try {
-      var resp = await fetch('https://www.zhixue.com/container/app/token/getToken', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}'
-      });
-      if (resp.ok) {
-        var j = await resp.json().catch(function() { return null; });
-        foundToken = extractToken(j);
-      }
-    } catch (e) {}
+    var endpoints = [
+      { url: 'https://www.zhixue.com/container/app/token/getToken', method: 'POST' },
+      { url: 'https://www.zhixue.com/zxbReport/base/common/getToken', method: 'GET' }
+    ];
+    for (var idx = 0; idx < endpoints.length && !foundToken; idx++) {
+      try {
+        var ep = endpoints[idx];
+        var resp = await fetch(ep.url, {
+          method: ep.method,
+          credentials: 'include',
+          headers: ep.method === 'POST' ? { 'Content-Type': 'application/json' } : {},
+          body: ep.method === 'POST' ? '{}' : undefined
+        });
+        if (resp.ok) {
+          var j = await resp.json().catch(function() { return null; });
+          foundToken = extractToken(j);
+        }
+      } catch (e) {}
+    }
     if (!foundToken) {
       foundToken = scanStorageForToken();
     }
@@ -408,14 +419,16 @@ const ZHIXUE_WEB_HELPER_SCRIPT = `
     }
   };
 
-  if (!window.__edupiZhixueWatcherV3) {
-    window.__edupiZhixueWatcherV3 = true;
+  if (!window.__edupiZhixueWatcherV4) {
+    window.__edupiZhixueWatcherV4 = true;
     setInterval(function() {
-      if (location.hostname.indexOf('zhixue.com') !== -1) {
+      if (location.hostname.indexOf('zhixue.com') !== -1 && location.pathname.indexOf('/sso/') === -1) {
         window.__edupiCaptureZhixue(false);
-        window.__edupiReadQrImage();
+        if (location.pathname.indexOf('login') !== -1) {
+          window.__edupiReadQrImage();
+        }
       }
-    }, 2400);
+    }, 2200);
   }
 })();
 true;
@@ -587,14 +600,28 @@ export default function ZhixueScreen() {
   // Immediately re-check Zhixue auth when teacher switches back from 智学网教师端 App after scanning QR!
   useEffect(() => {
     if (viewMode !== 'web_login') return;
+    let t1: ReturnType<typeof setTimeout> | null = null;
+    let t2: ReturnType<typeof setTimeout> | null = null;
     const sub = AppState.addEventListener('change', (st) => {
       if (st === 'active') {
-        webRef.current?.injectJavaScript(
-          'window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(false); true;',
-        );
+        // Give QR SSO redirect (open.changyan.com -> www.zhixue.com) a moment to complete cleanly
+        t1 = setTimeout(() => {
+          webRef.current?.injectJavaScript(
+            'window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(false); true;',
+          );
+        }, 900);
+        t2 = setTimeout(() => {
+          webRef.current?.injectJavaScript(
+            'window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(false); true;',
+          );
+        }, 2600);
       }
     });
-    return () => sub.remove();
+    return () => {
+      if (t1) clearTimeout(t1);
+      if (t2) clearTimeout(t2);
+      sub.remove();
+    };
   }, [viewMode]);
 
   const applyWebTab = useCallback((nextTab: WebLoginTab) => {
@@ -666,25 +693,34 @@ export default function ZhixueScreen() {
   const handleWebNavChange = (nav: WebViewNavigation) => {
     if (nav.url) {
       setWebUrl(nav.url);
+      const isSsoJump = nav.url.includes('changyan.com') || nav.url.includes('/sso/');
+      if (isSsoJump) {
+        setWebHint('扫码已确认，正在完成智学网安全跳转，请稍候 1–2 秒…');
+        return;
+      }
       const isPostLoginUrl =
         nav.url.includes('zhixue.com') &&
-        !nav.url.includes('login.html') &&
-        (nav.url.includes('/container/') || nav.url.includes('gece.zhixue.com') || nav.url.includes('/teacher'));
+        !nav.url.includes('login') &&
+        !nav.url.includes('/sso/');
       if (isPostLoginUrl && !capturedOnceRef.current && !savingAuth) {
-        setWebHint('已检测到登录跳转，正在自动捕获安全会话…');
+        setWebHint('已检测到登录成功，正在自动捕获安全会话…');
         webRef.current?.injectJavaScript('window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(false); true;');
         setTimeout(() => {
           if (!capturedOnceRef.current && !savingAuth) {
             capturedOnceRef.current = true;
             void verifyAndSaveCapturedAuth('', '', false);
           }
-        }, 1200);
+        }, 1400);
       }
     }
   };
 
   const handleManualCaptureTap = () => {
     triggerLightHaptic();
+    if (webUrl.includes('changyan.com') || webUrl.includes('/sso/')) {
+      showToast('正在完成智学网跳转，请稍等 1–2 秒后再点确认', 'info');
+      return;
+    }
     capturedOnceRef.current = false;
     webRef.current?.injectJavaScript('window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(true); true;');
     setTimeout(() => {
@@ -806,6 +842,7 @@ export default function ZhixueScreen() {
   // INLINE FULL-SCREEN BEAUTIFIED WKWEBVIEW MODE (QR + ACCOUNT + RAW)
   // =========================================================================
   if (viewMode === 'web_login') {
+    const isOnLoginPage = webUrl.includes('login');
     const tabItems: { key: WebLoginTab; label: string }[] = [
       { key: 'qr', label: '扫码登录（忘密码）' },
       { key: 'account', label: '账号 / 微信' },
@@ -830,7 +867,7 @@ export default function ZhixueScreen() {
           <View style={{ flex: 1, alignItems: 'center' }}>
             <Text style={[typography.headline, { color: colors.text }]}>登录智学网</Text>
             <Text numberOfLines={1} style={[typography.caption2, { color: colors.textDim }]}>
-              {webUrl.includes('login.html') ? '已为手机居中优化' : webUrl.replace(/^https?:\/\//, '').slice(0, 30)}
+              {isOnLoginPage ? '已为手机居中优化' : webUrl.replace(/^https?:\/\//, '').slice(0, 30)}
             </Text>
           </View>
 
@@ -848,37 +885,39 @@ export default function ZhixueScreen() {
           </Pressable>
         </View>
 
-        {/* 3-Mode Segmented Bar: QR (zero password) | Account/WeChat | Raw */}
-        <View style={[styles.modeBar, { backgroundColor: colors.canvasPlain, borderBottomColor: colors.separator }]}>
-          {tabItems.map((tab) => {
-            const active = webLoginTab === tab.key;
-            return (
-              <Pressable
-                key={tab.key}
-                accessibilityRole="button"
-                onPress={() => applyWebTab(tab.key)}
-                style={[
-                  styles.modeTab,
-                  {
-                    backgroundColor: active ? colors.text : colors.surfaceSoft,
-                    borderRadius: radii.pill,
-                  },
-                ]}>
-                <Text
-                  numberOfLines={1}
+        {/* 3-Mode Segmented Bar: shown only on login page so post-login pages have full view */}
+        {isOnLoginPage ? (
+          <View style={[styles.modeBar, { backgroundColor: colors.canvasPlain, borderBottomColor: colors.separator }]}>
+            {tabItems.map((tab) => {
+              const active = webLoginTab === tab.key;
+              return (
+                <Pressable
+                  key={tab.key}
+                  accessibilityRole="button"
+                  onPress={() => applyWebTab(tab.key)}
                   style={[
-                    typography.caption1,
+                    styles.modeTab,
                     {
-                      color: active ? colors.canvas : colors.textMuted,
-                      fontWeight: active ? '700' : '500',
+                      backgroundColor: active ? colors.text : colors.surfaceSoft,
+                      borderRadius: radii.pill,
                     },
                   ]}>
-                  {tab.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      typography.caption1,
+                      {
+                        color: active ? colors.canvas : colors.textMuted,
+                        fontWeight: active ? '700' : '500',
+                      },
+                    ]}>
+                    {tab.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
 
         {/* Hint & Reload Status Bar */}
         <View style={[styles.webStatusBar, { backgroundColor: colors.surfaceSoft, borderBottomColor: colors.separator }]}>
@@ -896,6 +935,7 @@ export default function ZhixueScreen() {
               triggerLightHaptic();
               setQrDataUrl(null);
               setWebLoading(true);
+              setWebUrl('https://www.zhixue.com/login.html');
               setWebKey((k) => k + 1);
             }}
             style={{ paddingHorizontal: 6, paddingVertical: 4 }}>
@@ -907,6 +947,8 @@ export default function ZhixueScreen() {
           key={webKey}
           ref={webRef}
           source={{ uri: 'https://www.zhixue.com/login.html' }}
+          originWhitelist={['https://*', 'http://*']}
+          mixedContentMode="compatibility"
           userAgent={DESKTOP_SAFARI_UA}
           sharedCookiesEnabled
           thirdPartyCookiesEnabled
@@ -922,13 +964,40 @@ export default function ZhixueScreen() {
               `window.__edupiSetLayoutMode && window.__edupiSetLayoutMode('${webLoginTab}'); window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(false); true;`,
             );
           }}
+          onError={(evt) => {
+            const desc = evt.nativeEvent?.description || '网页加载中断';
+            setWebLoading(false);
+            setWebHint(`跳转受阻（${desc.slice(0, 36)}），点右上角刷新重试`);
+          }}
+          renderError={() => (
+            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 14, backgroundColor: colors.canvas }}>
+              <SymbolIcon name="wifi.exclamationmark" size={32} color={colors.accent} />
+              <Text style={[typography.headline, { color: colors.text, textAlign: 'center' }]}>
+                智学网安全跳转被中断
+              </Text>
+              <Text style={[typography.footnote, { color: colors.textMuted, textAlign: 'center' }]}>
+                请点下方按钮重新加载登录页；若已扫码确认，也可点右上角「我已登录」。
+              </Text>
+              <Button
+                title="重新加载智学网登录"
+                variant="primary"
+                onPress={() => {
+                  triggerLightHaptic();
+                  setQrDataUrl(null);
+                  setWebLoading(true);
+                  setWebUrl('https://www.zhixue.com/login.html');
+                  setWebKey((k) => k + 1);
+                }}
+              />
+            </View>
+          )}
           onNavigationStateChange={handleWebNavChange}
           onMessage={handleWebMessage}
           style={{ flex: 1, backgroundColor: '#F4F5F7' }}
         />
 
-        {/* Zero-Password QR Action Dock: 1-Tap Save QR to Photos + Refresh QR */}
-        {webLoginTab === 'qr' ? (
+        {/* Zero-Password QR Action Dock: shown ONLY on login page in QR tab */}
+        {isOnLoginPage && webLoginTab === 'qr' ? (
           <View
             style={[
               styles.qrActionDock,
