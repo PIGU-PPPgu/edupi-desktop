@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { saveBase64ImageToPhotos } from 'edupi-duplex-audio';
 import { signMaterialFile } from '@/api';
 import { useTheme } from '@/theme';
 import {
@@ -86,7 +87,7 @@ function ChatFileCardItemView({
   const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const insets = useSafeAreaInsets();
-  const [busyMode, setBusyMode] = useState<'preview' | 'share' | 'audio' | null>(null);
+  const [busyMode, setBusyMode] = useState<'preview' | 'share' | 'audio' | 'photos' | null>(null);
   const [previewUrl, setPreviewUrl] = useState(file.signed_url);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [playingAudio, setPlayingAudio] = useState(false);
@@ -248,6 +249,30 @@ function ChatFileCardItemView({
     }
   };
 
+  const handleSaveImageToPhotos = async () => {
+    if (busyMode) return;
+    setBusyMode('photos');
+    triggerLightHaptic();
+    try {
+      const { localFile, refreshedUrl } = await downloadFileToCacheWithRefresh(file, workspaceId);
+      if (refreshedUrl) setPreviewUrl(refreshedUrl);
+      const b64 = await localFile.base64();
+      const res = await saveBase64ImageToPhotos(b64);
+      if (!res.ok) {
+        triggerErrorHaptic();
+        showToast(res.error || '保存相册失败，可点右侧转发保存', 'warning');
+        return;
+      }
+      triggerSuccessHaptic();
+      showToast('已保存到手机相册', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '保存相册失败', 'error');
+    } finally {
+      setBusyMode(null);
+    }
+  };
+
   if (isImage) {
     return (
       <>
@@ -294,27 +319,50 @@ function ChatFileCardItemView({
                   {[file.summary || visual.label, sizeLabel].filter(Boolean).join(' · ')}
                 </Text>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="保存或转发图片"
-                disabled={Boolean(busyMode)}
-                onPress={() => void handleShareFile()}
-                style={[
-                  styles.actionBtn,
-                  {
-                    backgroundColor: colors.accentSoft,
-                    borderRadius: radii.pill,
-                  },
-                ]}>
-                {busyMode === 'share' ? (
-                  <ActivityIndicator size="small" color={colors.accent} />
-                ) : (
-                  <SymbolIcon name="square.and.arrow.up" size={13} color={colors.accent} />
-                )}
-                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
-                  {busyMode === 'share' ? '准备中' : '发微信 / 保存'}
-                </Text>
-              </Pressable>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="保存图片到相册"
+                  disabled={Boolean(busyMode)}
+                  onPress={() => void handleSaveImageToPhotos()}
+                  style={[
+                    styles.actionBtn,
+                    {
+                      backgroundColor: colors.surfaceSoft,
+                      borderRadius: radii.pill,
+                    },
+                  ]}>
+                  {busyMode === 'photos' ? (
+                    <ActivityIndicator size="small" color={colors.accent} />
+                  ) : (
+                    <>
+                      <SymbolIcon name="photo.badge.arrow.down" size={12} color={colors.text} weight="semibold" />
+                      <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>存相册</Text>
+                    </>
+                  )}
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="保存或转发图片"
+                  disabled={Boolean(busyMode)}
+                  onPress={() => void handleShareFile()}
+                  style={[
+                    styles.actionBtn,
+                    {
+                      backgroundColor: colors.accentSoft,
+                      borderRadius: radii.pill,
+                    },
+                  ]}>
+                  {busyMode === 'share' ? (
+                    <ActivityIndicator size="small" color={colors.accent} />
+                  ) : (
+                    <SymbolIcon name="square.and.arrow.up" size={13} color={colors.accent} />
+                  )}
+                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+                    {busyMode === 'share' ? '准备中' : '发微信'}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
           </View>
         </Card>

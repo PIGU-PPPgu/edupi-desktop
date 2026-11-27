@@ -70,6 +70,7 @@ interface NativeEduPiDuplexAudio {
   consumeSharedInbox(): SharedInboxItem[];
   callLiveActivity(payload: Record<string, unknown>): LiveActivityResult;
   readWebCookies(domainFilter: string): Promise<NativeWebCookie[]>;
+  saveBase64ImageToPhotos(base64OrDataUrl: string): Promise<{ ok: boolean; error?: string }>;
   addListener(
     eventName: 'onMicChunk',
     listener: (event: DuplexMicChunkEvent) => void,
@@ -284,5 +285,18 @@ export async function readNativeWebCookies(domainFilter = 'zhixue.com'): Promise
     return Array.isArray(rows) ? rows : [];
   } catch {
     return [];
+  }
+}
+
+export async function saveBase64ImageToPhotos(
+  base64OrDataUrl: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!nativeModule || typeof nativeModule.saveBase64ImageToPhotos !== 'function') {
+    return { ok: false, error: '当前环境不支持直接写入相册' };
+  }
+  try {
+    return await nativeModule.saveBase64ImageToPhotos(base64OrDataUrl);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '保存失败' };
   }
 }

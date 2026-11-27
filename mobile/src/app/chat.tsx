@@ -876,6 +876,58 @@ export default function ChatModalScreen() {
 
       setSending(true);
       triggerLightHaptic();
+      isNearBottomRef.current = true;
+
+      // 0ms Optimistic User + Pending Assistant bubbles so Send feels instantaneous!
+      const optUserId = `opt-u-${Date.now()}`;
+      const optAssistantId = `opt-a-${Date.now()}`;
+      const nowIso = new Date().toISOString();
+      const prevDraft = opts.clearComposer ? content : null;
+      const prevAtts = opts.clearComposer ? atts : null;
+      if (opts.clearComposer) {
+        setDraft('');
+        setAttachments([]);
+      }
+      setMessages((prev) => {
+        const updatedPrev = opts.steerMessageId
+          ? prev.map((m) =>
+              m.message_id === opts.steerMessageId ? { ...m, status: 'cancelled' as const } : m,
+            )
+          : prev;
+        return [
+          ...updatedPrev,
+          {
+            message_id: optUserId,
+            session_id: activeSessionId || 'pending',
+            role: 'user',
+            content: content || (atts.length > 0 ? `[附件：${atts.map((a) => a.name).join('、')}]` : ''),
+            status: 'completed',
+            runner_kind: null,
+            runner_id: null,
+            tool_name: null,
+            tool_status: null,
+            error_message: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          },
+          {
+            message_id: optAssistantId,
+            session_id: activeSessionId || 'pending',
+            role: 'assistant',
+            content: '',
+            status: 'queued',
+            runner_kind: executionTarget === 'desktop' ? 'desktop' : 'cloud',
+            runner_id: null,
+            tool_name: null,
+            tool_status: '正在发送指令并唤醒小派…',
+            error_message: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          },
+        ];
+      });
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
+
       try {
         const res = await sendMobileChatMessage(workspaceId, {
           content,
@@ -891,26 +943,26 @@ export default function ChatModalScreen() {
         setActiveSessionId(res.session.session_id);
         setRuntime(res.runtime);
         setMessages((prev) => {
-          const updatedPrev = opts.steerMessageId
-            ? prev.map((m) =>
-                m.message_id === opts.steerMessageId ? { ...m, status: 'cancelled' as const } : m,
-              )
-            : prev;
-          const ids = new Set(updatedPrev.map((m) => m.message_id));
-          const next = [...updatedPrev];
+          const withoutOpt = prev.filter(
+            (m) => m.message_id !== optUserId && m.message_id !== optAssistantId,
+          );
+          const ids = new Set(withoutOpt.map((m) => m.message_id));
+          const next = [...withoutOpt];
           if (!ids.has(res.user_message.message_id)) next.push(res.user_message);
           if (!ids.has(res.assistant_message.message_id)) next.push(res.assistant_message);
           return next;
         });
-        if (opts.clearComposer) {
-          setDraft('');
-          setAttachments([]);
-        }
         triggerSuccessHaptic();
         if (executionTarget === 'desktop' && !res.runtime.desktop_online) {
           showToast('已排队等待电脑端上线，也可点击消息中的「立即云端执行」', 'info');
         }
       } catch (err) {
+        // Roll back optimistic bubbles & restore draft so zero user text is lost
+        setMessages((prev) =>
+          prev.filter((m) => m.message_id !== optUserId && m.message_id !== optAssistantId),
+        );
+        if (prevDraft !== null) setDraft(prevDraft);
+        if (prevAtts !== null) setAttachments(prevAtts);
         triggerErrorHaptic();
         showToast(err instanceof Error ? err.message : '发送失败，草稿已保留', 'error');
       } finally {
@@ -1895,6 +1947,40 @@ export default function ChatModalScreen() {
                     </View>
                   ) : null}
 
+                  {/* 1-Tap Document Export Chips below latest substantial text reply (zero typing!) */}
+                  {!isPending &&
+                  !hasPendingTurn &&
+                  msg.status === 'completed' &&
+                  msg.message_id === messages[messages.length - 1]?.message_id &&
+                  generatedFiles.length === 0 &&
+                  (cleanAnswerMarkdown || msg.content).length >= 110 ? (
+                    <View style={styles.convertChipRow}>
+                      {[
+                        { label: '转为 Word', icon: 'doc.text' as const, prompt: '请把你上一条回复直接排版生成一份精美的 Word (.docx) 文档发给我。' },
+                        { label: '做成 PPT', icon: 'play.rectangle' as const, prompt: '请把你上一条回复直接制作成一份 16:9 教学课件 PPT (.pptx) 发给我。' },
+                        { label: '排 LaTeX PDF', icon: 'doc.richtext' as const, prompt: '请把你上一条回复排版成适合 A4 打印的 LaTeX PDF (.pdf) 发给我。' },
+                      ].map((item) => (
+                        <Pressable
+                          key={item.label}
+                          accessibilityRole="button"
+                          onPress={() => void dispatchTurn({ content: item.prompt, clearComposer: false })}
+                          style={[
+                            styles.convertChip,
+                            {
+                              backgroundColor: colors.surfaceSoft,
+                              borderColor: colors.separator,
+                              borderRadius: radii.pill,
+                            },
+                          ]}>
+                          <SymbolIcon name={item.icon} size={11} color={colors.accent} />
+                          <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                            {item.label}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  ) : null}
+
                   {msg.status === 'queued' ? (
                     <View style={styles.inlineStatus}>
                       <DotMatrixLoader size={24} grid={5} />
@@ -2761,6 +2847,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     paddingVertical: 2,
+  },
+  convertChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  convertChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   scrollBottomBtn: {
     position: 'absolute',

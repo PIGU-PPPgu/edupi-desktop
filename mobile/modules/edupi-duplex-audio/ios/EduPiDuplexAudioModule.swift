@@ -1,6 +1,8 @@
 import AVFoundation
 import ExpoModulesCore
 import Foundation
+import Photos
+import UIKit
 import WebKit
 #if canImport(WidgetKit)
 import WidgetKit
@@ -211,6 +213,48 @@ public class EduPiDuplexAudioModule: Module {
             ]
           }
           promise.resolve(rows)
+        }
+      }
+    }
+
+    // MARK: - Native 1-Tap Save Base64 PNG/JPG to iOS Photos Library (for Zhixue QR & AI Diagrams)
+
+    AsyncFunction("saveBase64ImageToPhotos") { (rawInput: String, promise: Promise) in
+      var b64 = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let commaIdx = b64.firstIndex(of: ","), b64.prefix(40).contains("base64") {
+        b64 = String(b64[b64.index(after: commaIdx)...])
+      }
+      guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+            let image = UIImage(data: data) else {
+        promise.resolve(["ok": false, "error": "图片数据无效"])
+        return
+      }
+      let saveNow = {
+        PHPhotoLibrary.shared().performChanges({
+          PHAssetChangeRequest.creationRequestForAsset(from: image)
+        }) { success, err in
+          if success {
+            promise.resolve(["ok": true])
+          } else {
+            promise.resolve(["ok": false, "error": err?.localizedDescription ?? "保存相册失败"])
+          }
+        }
+      }
+      if #available(iOS 14, *) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+          if status == .authorized || status == .limited {
+            saveNow()
+          } else {
+            promise.resolve(["ok": false, "error": "未开启相册写入权限，请在系统设置中允许 EduPi 保存照片"])
+          }
+        }
+      } else {
+        PHPhotoLibrary.requestAuthorization { status in
+          if status == .authorized {
+            saveNow()
+          } else {
+            promise.resolve(["ok": false, "error": "未开启相册写入权限"])
+          }
         }
       }
     }

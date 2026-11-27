@@ -226,6 +226,15 @@ export function GlobalWalkieTalkieHost() {
     }
   }, [queryClient, workspaceId]);
 
+  // Active-run 2.5s polling safety net so Dynamic Island steps & completion never stall
+  useEffect(() => {
+    if (!workspaceId || activeRuns.length === 0) return;
+    const poll = setInterval(() => {
+      void refreshActiveRuns();
+    }, 2500);
+    return () => clearInterval(poll);
+  }, [activeRuns.length, refreshActiveRuns, workspaceId]);
+
   // Realtime subscription to workspace chat_messages + foreground refresh
   useEffect(() => {
     if (!workspaceId) return;
@@ -514,7 +523,7 @@ export function GlobalWalkieTalkieHost() {
         bottomOffset={bottomAboveTab + (primaryRun || completedBanner ? 74 : 18)}
       />
 
-      {/* Global Live Background Task Capsule (visible across ALL tabs when AI is working in background!) */}
+      {/* Global Live Background Task Capsule (top Dynamic-Island extension across ALL tabs!) */}
       {phase === 'idle' && primaryRun ? (
         <Pressable
           accessibilityRole="button"
@@ -526,7 +535,7 @@ export function GlobalWalkieTalkieHost() {
           style={[
             styles.floatingCapsule,
             {
-              bottom: bottomAboveTab,
+              top: insets.top + 6,
               backgroundColor: isDark ? 'rgba(24, 24, 22, 0.96)' : 'rgba(17, 17, 17, 0.95)',
               borderColor: colors.accent,
               borderRadius: radii.lg,
@@ -565,7 +574,7 @@ export function GlobalWalkieTalkieHost() {
           style={[
             styles.floatingCapsule,
             {
-              bottom: bottomAboveTab,
+              top: insets.top + 6,
               backgroundColor: colors.surface,
               borderColor: colors.success,
               borderRadius: radii.lg,

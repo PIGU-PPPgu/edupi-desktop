@@ -1,13 +1,16 @@
 // Full-Screen Zhixue (智学网) Dual-Path Integration Route (/zhixue)
-// Zero nested <Modal>s — switches cleanly inline between Overview and Full-Screen WKWebView Login!
-// Dual-Layer Auth Capture:
-//   1. In-page JS `fetch('/container/app/token/getToken', { credentials: 'include' })`
-//   2. Native Swift `WKWebsiteDataStore.default().httpCookieStore` (`readNativeWebCookies`) capturing HttpOnly cookies!
+// Mobile-First Design:
+//   - Zero nested RN modals — switches inline between Overview and Full-Screen WebView Login.
+//   - Surgical CSS beautifier hides PC banners/footers on login.html and centers ONLY the crisp login/QR card!
+//   - Zero-Password QR Mode (default): auto-displays Zhixue official QR code + 1-tap Save-to-Photos
+//     (`saveBase64ImageToPhotos`) -> scan from Photos in 智学网教师端 App -> return to EduPi auto-connects!
+//   - Dual-Layer Capture: JS `getToken` + Native Swift `WKWebsiteDataStore.default().httpCookieStore` (HttpOnly cookies!).
 import { type Href, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -24,6 +27,7 @@ import { WebView, type WebViewMessageEvent, type WebViewNavigation } from 'react
 import {
   endAiLiveActivity,
   readNativeWebCookies,
+  saveBase64ImageToPhotos,
   startOrUpdateAiLiveActivity,
 } from 'edupi-duplex-audio';
 import {
@@ -75,6 +79,8 @@ const DEFAULT_PHASES = [
 const DESKTOP_SAFARI_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15';
 
+type WebLoginTab = 'qr' | 'account' | 'raw';
+
 function getMonthChoices(): { value: string; label: string }[] {
   const now = new Date();
   const curY = now.getFullYear();
@@ -90,22 +96,256 @@ function getMonthChoices(): { value: string; label: string }[] {
   ];
 }
 
-// Injected into official https://www.zhixue.com/login.html inside full-screen WKWebView.
-// Makes desktop login card readable on iPhone & checks same-origin `getToken` after teacher signs in.
+// Surgical CSS applied ONLY on www.zhixue.com/login.html to strip giant PC banners/footers
+// and center the official login/QR box cleanly for one-handed iPhone interaction.
+const ZHIXUE_MOBILE_CSS = `
+  html, body {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    height: auto !important;
+    background: #F4F5F7 !important;
+    -webkit-text-size-adjust: 100% !important;
+  }
+  .cl_header, .header, .top_nav, .footer, .cl_footer,
+  .imgList, .btnList, #fp-nav, .fp-nav, .download_app_box,
+  .note_msg, .team_partner, .section:not(:first-child),
+  .fp-section:not(:first-child), .page_down, .arrow_down {
+    display: none !important;
+  }
+  .cl_banner, #imgPlay, .fp-section, .fp-tableCell, #fullpage {
+    position: static !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    transform: none !important;
+  }
+  .cl_login_box {
+    position: relative !important;
+    top: auto !important;
+    right: auto !important;
+    left: auto !important;
+    bottom: auto !important;
+    float: none !important;
+    margin: 14px auto 24px auto !important;
+    width: calc(100vw - 24px) !important;
+    max-width: 400px !important;
+    min-height: 360px !important;
+    height: auto !important;
+    padding: 22px 20px 24px 20px !important;
+    box-sizing: border-box !important;
+    border-radius: 20px !important;
+    background: #FFFFFF !important;
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.08) !important;
+  }
+  .cl_login_head {
+    margin-bottom: 14px !important;
+  }
+  .cl_login_head span {
+    font-size: 19px !important;
+    font-weight: 700 !important;
+    color: #1A1A1A !important;
+  }
+  .cl_login_switch {
+    top: 14px !important;
+    right: 14px !important;
+  }
+  .cl_login_fill, #divLogin {
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  #txtUserName, #txtPassword, #txtImageCode, #txtName {
+    width: 100% !important;
+    height: 48px !important;
+    line-height: 48px !important;
+    font-size: 16px !important;
+    padding: 0 14px !important;
+    margin-bottom: 12px !important;
+    border-radius: 12px !important;
+    border: 1px solid #D9DCE3 !important;
+    box-sizing: border-box !important;
+    background: #F9FAFB !important;
+    background-image: none !important;
+  }
+  #signup_button {
+    display: block !important;
+    width: 100% !important;
+    height: 48px !important;
+    line-height: 48px !important;
+    font-size: 16px !important;
+    font-weight: 700 !important;
+    border-radius: 12px !important;
+    margin: 14px 0 10px 0 !important;
+    text-align: center !important;
+    background: #0DC2B3 !important;
+    color: #FFFFFF !important;
+  }
+  .qr_login_panel {
+    width: 100% !important;
+    text-align: center !important;
+    padding: 8px 0 !important;
+  }
+  .qr_login_tips {
+    font-size: 14px !important;
+    line-height: 1.6 !important;
+    margin-bottom: 14px !important;
+  }
+  .qr_code_content {
+    margin: 0 auto 12px auto !important;
+    width: 214px !important;
+    height: 214px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    border-radius: 16px !important;
+    border: 1px solid #E8ECEF !important;
+    background: #FFFFFF !important;
+    position: relative !important;
+  }
+  #qrCode, #qrCode canvas, #qrCode img {
+    width: 192px !important;
+    height: 192px !important;
+    margin: 0 auto !important;
+    display: block !important;
+  }
+  .thirdparty_tips {
+    margin-top: 16px !important;
+  }
+  .thirdparty_box {
+    display: flex !important;
+    justify-content: center !important;
+    align-items: center !important;
+    gap: 28px !important;
+    margin-top: 12px !important;
+  }
+  .thirdparty_box a {
+    margin: 0 !important;
+  }
+  .pwd_remember {
+    font-size: 14px !important;
+    margin-top: 4px !important;
+  }
+  #slide-div, .account-freeze-confirm, .jump-url-confirm {
+    width: calc(100vw - 32px) !important;
+    max-width: 380px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    margin-left: 0 !important;
+    box-sizing: border-box !important;
+  }
+`;
+
 const ZHIXUE_WEB_HELPER_SCRIPT = `
 (function() {
-  try {
-    var vp = document.querySelector('meta[name="viewport"]');
-    if (!vp) {
-      vp = document.createElement('meta');
-      vp.name = 'viewport';
-      document.head && document.head.appendChild(vp);
-    }
-    vp.content = 'width=device-width, initial-scale=0.82, maximum-scale=2.0, user-scalable=yes';
-  } catch (e) {}
+  var MOBILE_CSS = ${JSON.stringify(ZHIXUE_MOBILE_CSS)};
 
-  if (window.__edupiZhixueWatcherV2) return;
-  window.__edupiZhixueWatcherV2 = true;
+  function setViewport(mobile) {
+    try {
+      var vp = document.querySelector('meta[name="viewport"]');
+      if (!vp) {
+        vp = document.createElement('meta');
+        vp.name = 'viewport';
+        if (document.head) document.head.appendChild(vp);
+      }
+      vp.content = mobile
+        ? 'width=device-width, initial-scale=1.0, maximum-scale=1.5, user-scalable=yes'
+        : 'width=1200, initial-scale=0.35, maximum-scale=2.0, user-scalable=yes';
+    } catch (e) {}
+  }
+
+  window.__edupiSetLayoutMode = function(mode) {
+    var existing = document.getElementById('edupi-mobile-css');
+    var onLoginPage = location.pathname.indexOf('login') !== -1 || Boolean(document.querySelector('.cl_login_box'));
+    if (mode === 'raw' || !onLoginPage) {
+      if (existing) existing.remove();
+      setViewport(false);
+      return;
+    }
+    setViewport(true);
+    if (!existing && document.head) {
+      var st = document.createElement('style');
+      st.id = 'edupi-mobile-css';
+      st.textContent = MOBILE_CSS;
+      document.head.appendChild(st);
+    }
+    // Destroy fullPage lock if loaded so vertical scroll works naturally
+    try {
+      if (window.jQuery && window.jQuery.fn && window.jQuery.fn.fullpage && typeof window.jQuery.fn.fullpage.destroy === 'function') {
+        window.jQuery.fn.fullpage.destroy('all');
+      }
+    } catch (e) {}
+
+    // Switch Zhixue login tab to requested mode ('qr' or 'account')
+    try {
+      var sw = document.getElementById('loginSwitch');
+      if (sw) {
+        var cur = sw.getAttribute('data-type');
+        // Note: data-type="qr" means button offers "switch to qr" (currently on account tab);
+        // data-type="account" means currently showing QR panel.
+        if (mode === 'qr' && cur === 'qr') {
+          sw.click();
+        } else if (mode === 'account' && cur === 'account') {
+          sw.click();
+        }
+      }
+    } catch (e) {}
+
+    if (mode === 'qr') {
+      setTimeout(function() { window.__edupiReadQrImage && window.__edupiReadQrImage(); }, 700);
+      setTimeout(function() { window.__edupiReadQrImage && window.__edupiReadQrImage(); }, 1800);
+    }
+  };
+
+  window.__edupiRefreshQr = function() {
+    try {
+      var btn = document.getElementById('qrCodeRefresh');
+      var mask = document.getElementById('qrCodeMask');
+      if (btn) btn.click();
+      else if (mask) mask.click();
+      setTimeout(function() { window.__edupiReadQrImage && window.__edupiReadQrImage(); }, 800);
+    } catch (e) {}
+  };
+
+  window.__edupiReadQrImage = function() {
+    try {
+      var qrRoot = document.getElementById('qrCode');
+      if (!qrRoot) return;
+      var dataUrl = '';
+      var canvas = qrRoot.querySelector('canvas');
+      if (canvas && canvas.width > 40) {
+        // Draw onto a crisp white-padded 320x320 canvas so Photos scan is 100% reliable!
+        var out = document.createElement('canvas');
+        out.width = 360;
+        out.height = 360;
+        var ctx = out.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, 360, 360);
+          ctx.drawImage(canvas, 36, 36, 288, 288);
+          dataUrl = out.toDataURL('image/png');
+        }
+      } else {
+        var img = qrRoot.querySelector('img');
+        if (img && img.src && img.src.indexOf('data:image') === 0) {
+          dataUrl = img.src;
+        }
+      }
+      if (dataUrl && window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'ZHIXUE_QR_DATA',
+          dataUrl: dataUrl
+        }));
+      }
+    } catch (e) {}
+  };
 
   function extractToken(val, seen) {
     if (!seen) seen = new Set();
@@ -168,11 +408,15 @@ const ZHIXUE_WEB_HELPER_SCRIPT = `
     }
   };
 
-  setInterval(function() {
-    if (location.hostname.indexOf('zhixue.com') !== -1) {
-      window.__edupiCaptureZhixue(false);
-    }
-  }, 2500);
+  if (!window.__edupiZhixueWatcherV3) {
+    window.__edupiZhixueWatcherV3 = true;
+    setInterval(function() {
+      if (location.hostname.indexOf('zhixue.com') !== -1) {
+        window.__edupiCaptureZhixue(false);
+        window.__edupiReadQrImage();
+      }
+    }, 2400);
+  }
 })();
 true;
 `;
@@ -185,6 +429,7 @@ export default function ZhixueScreen() {
   const insets = useSafeAreaInsets();
 
   const [viewMode, setViewMode] = useState<'overview' | 'web_login'>('overview');
+  const [webLoginTab, setWebLoginTab] = useState<WebLoginTab>('qr');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [status, setStatus] = useState<ZhixueStatusPayload | null>(null);
@@ -195,11 +440,13 @@ export default function ZhixueScreen() {
   const [syncing, setSyncing] = useState(false);
   const [savingAuth, setSavingAuth] = useState(false);
 
-  // Full-screen inline WKWebView state (ZERO nested <Modal>!)
+  // Full-screen inline WKWebView state (zero nested RN Modal!)
   const [webLoading, setWebLoading] = useState(true);
   const [webUrl, setWebUrl] = useState('https://www.zhixue.com/login.html');
-  const [webHint, setWebHint] = useState('请输入智学网教师账号密码或切换扫码登录');
+  const [webHint, setWebHint] = useState('忘密码推荐：保存二维码 → 智学网教师端扫一扫选相册');
   const [webKey, setWebKey] = useState(1);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [savingQr, setSavingQr] = useState(false);
   const webRef = useRef<React.ComponentRef<typeof WebView>>(null);
   const capturedOnceRef = useRef(false);
 
@@ -256,7 +503,6 @@ export default function ZhixueScreen() {
       readNativeWebCookies('changyan.com'),
     ]);
     const map = new Map<string, string>();
-    // Start with JS-visible cookies
     for (const part of jsCookies.split(';')) {
       const idx = part.indexOf('=');
       if (idx > 0) {
@@ -265,7 +511,6 @@ export default function ZhixueScreen() {
         if (k) map.set(k, v);
       }
     }
-    // Merge native HttpOnly cookies (override with authoritative values from WKHTTPCookieStore)
     for (const c of [...cyCookies, ...zxCookies]) {
       if (c.name && c.value) {
         map.set(c.name, c.value);
@@ -287,9 +532,9 @@ export default function ZhixueScreen() {
 
         if (!token && !cookieHeader) {
           capturedOnceRef.current = false;
-          setWebHint('尚未检测到登录态，请先在下方网页完成账号密码或扫码登录');
+          setWebHint('尚未检测到登录态，扫码确认或点击登录后会自动捕获');
           if (manualTrigger) {
-            showToast('尚未检测到智学网登录态，请先在网页中点“登录”进入主页后再点捕获', 'warning');
+            showToast('尚未检测到智学网登录态，请完成扫码或点击登录后再试', 'warning');
           }
           return;
         }
@@ -318,7 +563,7 @@ export default function ZhixueScreen() {
       } catch (err) {
         capturedOnceRef.current = false;
         const msg = err instanceof Error ? err.message : '智学网登录校验失败';
-        setWebHint(manualTrigger ? `校验未通过：${msg}` : '请完成登录后点击右上角「完成捕获」');
+        setWebHint(manualTrigger ? `校验未通过：${msg}` : '扫码或登录成功后将自动连接');
         if (manualTrigger) {
           triggerErrorHaptic();
           showToast(msg, 'error');
@@ -339,6 +584,58 @@ export default function ZhixueScreen() {
     ],
   );
 
+  // Immediately re-check Zhixue auth when teacher switches back from 智学网教师端 App after scanning QR!
+  useEffect(() => {
+    if (viewMode !== 'web_login') return;
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') {
+        webRef.current?.injectJavaScript(
+          'window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(false); true;',
+        );
+      }
+    });
+    return () => sub.remove();
+  }, [viewMode]);
+
+  const applyWebTab = useCallback((nextTab: WebLoginTab) => {
+    triggerSelectionHaptic();
+    setWebLoginTab(nextTab);
+    if (nextTab === 'qr') {
+      setWebHint('点下方「保存二维码到相册」→ 智学网教师端 App 扫一扫选相册，回来自动连上');
+    } else if (nextTab === 'account') {
+      setWebHint('已为您居中适配手机屏幕；底部也支持微信 / QQ 或找回密码');
+    } else {
+      setWebHint('原始电脑版网页视图，可双指缩放查看');
+    }
+    webRef.current?.injectJavaScript(
+      `window.__edupiSetLayoutMode && window.__edupiSetLayoutMode('${nextTab}'); true;`,
+    );
+  }, []);
+
+  const handleSaveQrToPhotos = async () => {
+    if (savingQr) return;
+    triggerLightHaptic();
+    if (!qrDataUrl) {
+      webRef.current?.injectJavaScript('window.__edupiReadQrImage && window.__edupiReadQrImage(); true;');
+      showToast('二维码正在生成，请稍候 1 秒后再点保存', 'info');
+      return;
+    }
+    setSavingQr(true);
+    try {
+      const res = await saveBase64ImageToPhotos(qrDataUrl);
+      if (!res.ok) {
+        triggerErrorHaptic();
+        showToast(res.error || '保存相册失败，也可直接截屏保存', 'warning');
+        return;
+      }
+      triggerSuccessHaptic();
+      showToast('二维码已存相册！打开「智学网教师端」→ 扫一扫 → 右上角选相册确认登录', 'success');
+      setWebHint('二维码已存相册！切去智学网 App 扫一扫确认，回来自动登录');
+    } finally {
+      setSavingQr(false);
+    }
+  };
+
   const handleWebMessage = (evt: WebViewMessageEvent) => {
     try {
       const msg = JSON.parse(evt.nativeEvent.data) as {
@@ -347,7 +644,12 @@ export default function ZhixueScreen() {
         cookies?: string;
         url?: string;
         manual?: boolean;
+        dataUrl?: string;
       };
+      if (msg.type === 'ZHIXUE_QR_DATA' && msg.dataUrl) {
+        setQrDataUrl(msg.dataUrl);
+        return;
+      }
       if (msg.type !== 'ZHIXUE_AUTH_RESULT') return;
       const tok = (msg.token || '').trim();
       const cookies = (msg.cookies || '').trim();
@@ -364,7 +666,6 @@ export default function ZhixueScreen() {
   const handleWebNavChange = (nav: WebViewNavigation) => {
     if (nav.url) {
       setWebUrl(nav.url);
-      // Once redirected away from login.html to Zhixue container/teacher home, immediately probe token + HttpOnly cookies!
       const isPostLoginUrl =
         nav.url.includes('zhixue.com') &&
         !nav.url.includes('login.html') &&
@@ -372,7 +673,6 @@ export default function ZhixueScreen() {
       if (isPostLoginUrl && !capturedOnceRef.current && !savingAuth) {
         setWebHint('已检测到登录跳转，正在自动捕获安全会话…');
         webRef.current?.injectJavaScript('window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(false); true;');
-        // Also proactively read HttpOnly cookies natively right after redirect settles
         setTimeout(() => {
           if (!capturedOnceRef.current && !savingAuth) {
             capturedOnceRef.current = true;
@@ -386,7 +686,6 @@ export default function ZhixueScreen() {
   const handleManualCaptureTap = () => {
     triggerLightHaptic();
     capturedOnceRef.current = false;
-    // Trigger in-page getToken AND fallback straight to native WKHTTPCookieStore capture
     webRef.current?.injectJavaScript('window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(true); true;');
     setTimeout(() => {
       if (!savingAuth && !capturedOnceRef.current) {
@@ -504,11 +803,18 @@ export default function ZhixueScreen() {
   const connected = Boolean(status?.connected);
 
   // =========================================================================
-  // INLINE FULL-SCREEN WKWEBVIEW MODE (ZERO NESTED <Modal> — ALWAYS REACTIVE!)
+  // INLINE FULL-SCREEN BEAUTIFIED WKWEBVIEW MODE (QR + ACCOUNT + RAW)
   // =========================================================================
   if (viewMode === 'web_login') {
+    const tabItems: { key: WebLoginTab; label: string }[] = [
+      { key: 'qr', label: '扫码登录（忘密码）' },
+      { key: 'account', label: '账号 / 微信' },
+      { key: 'raw', label: '原网页' },
+    ];
+
     return (
       <View style={[styles.root, { backgroundColor: colors.canvasPlain, paddingTop: insets.top }]}>
+        {/* Top Nav Bar */}
         <View style={[styles.webHeader, { borderBottomColor: colors.separator }]}>
           <Pressable
             accessibilityRole="button"
@@ -522,9 +828,9 @@ export default function ZhixueScreen() {
           </Pressable>
 
           <View style={{ flex: 1, alignItems: 'center' }}>
-            <Text style={[typography.headline, { color: colors.text }]}>登录智学网教师端</Text>
+            <Text style={[typography.headline, { color: colors.text }]}>登录智学网</Text>
             <Text numberOfLines={1} style={[typography.caption2, { color: colors.textDim }]}>
-              {webUrl.replace(/^https?:\/\//, '').slice(0, 34)}
+              {webUrl.includes('login.html') ? '已为手机居中优化' : webUrl.replace(/^https?:\/\//, '').slice(0, 30)}
             </Text>
           </View>
 
@@ -542,6 +848,39 @@ export default function ZhixueScreen() {
           </Pressable>
         </View>
 
+        {/* 3-Mode Segmented Bar: QR (zero password) | Account/WeChat | Raw */}
+        <View style={[styles.modeBar, { backgroundColor: colors.canvasPlain, borderBottomColor: colors.separator }]}>
+          {tabItems.map((tab) => {
+            const active = webLoginTab === tab.key;
+            return (
+              <Pressable
+                key={tab.key}
+                accessibilityRole="button"
+                onPress={() => applyWebTab(tab.key)}
+                style={[
+                  styles.modeTab,
+                  {
+                    backgroundColor: active ? colors.text : colors.surfaceSoft,
+                    borderRadius: radii.pill,
+                  },
+                ]}>
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    typography.caption1,
+                    {
+                      color: active ? colors.canvas : colors.textMuted,
+                      fontWeight: active ? '700' : '500',
+                    },
+                  ]}>
+                  {tab.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {/* Hint & Reload Status Bar */}
         <View style={[styles.webStatusBar, { backgroundColor: colors.surfaceSoft, borderBottomColor: colors.separator }]}>
           {webLoading || savingAuth ? (
             <ActivityIndicator size="small" color={colors.accent} />
@@ -555,6 +894,7 @@ export default function ZhixueScreen() {
             accessibilityRole="button"
             onPress={() => {
               triggerLightHaptic();
+              setQrDataUrl(null);
               setWebLoading(true);
               setWebKey((k) => k + 1);
             }}
@@ -578,12 +918,50 @@ export default function ZhixueScreen() {
           onLoadStart={() => setWebLoading(true)}
           onLoadEnd={() => {
             setWebLoading(false);
-            webRef.current?.injectJavaScript('window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(false); true;');
+            webRef.current?.injectJavaScript(
+              `window.__edupiSetLayoutMode && window.__edupiSetLayoutMode('${webLoginTab}'); window.__edupiCaptureZhixue && window.__edupiCaptureZhixue(false); true;`,
+            );
           }}
           onNavigationStateChange={handleWebNavChange}
           onMessage={handleWebMessage}
-          style={{ flex: 1 }}
+          style={{ flex: 1, backgroundColor: '#F4F5F7' }}
         />
+
+        {/* Zero-Password QR Action Dock: 1-Tap Save QR to Photos + Refresh QR */}
+        {webLoginTab === 'qr' ? (
+          <View
+            style={[
+              styles.qrActionDock,
+              {
+                backgroundColor: colors.canvasPlain,
+                borderTopColor: colors.separator,
+                paddingBottom: Math.max(insets.bottom, 12),
+              },
+            ]}>
+            <View style={{ flex: 1 }}>
+              <Button
+                title={savingQr ? '正在存相册…' : '保存二维码到相册（去智学网扫）'}
+                icon="square.and.arrow.down"
+                variant="primary"
+                size="md"
+                fullWidth
+                loading={savingQr}
+                onPress={() => void handleSaveQrToPhotos()}
+              />
+            </View>
+            <Button
+              title="刷新"
+              icon="arrow.clockwise"
+              variant="secondary"
+              size="md"
+              onPress={() => {
+                triggerLightHaptic();
+                setQrDataUrl(null);
+                webRef.current?.injectJavaScript('window.__edupiRefreshQr && window.__edupiRefreshQr(); true;');
+              }}
+            />
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -672,7 +1050,7 @@ export default function ZhixueScreen() {
                       <Text numberOfLines={2} style={[typography.caption1, { color: colors.textMuted }]}>
                         {status?.school_name
                           ? `${status.school_name}${status.last_sync_summary ? ` · ${status.last_sync_summary}` : ''}`
-                          : '手机内直接登录智学网，云端纯 HTTP 自动抓数（无需开电脑）；桌面端同步后亦会自动上云。'}
+                          : '忘记密码也能登：一键存二维码到相册 → 智学网教师端 App 扫一扫确认，回来即自动抓数。'}
                       </Text>
                     </View>
                   </View>
@@ -698,16 +1076,18 @@ export default function ZhixueScreen() {
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
                   <View style={{ flex: 1 }}>
                     <Button
-                      title={connected ? '重新网页登录' : '打开智学网网页登录'}
-                      icon="safari"
+                      title={connected ? '重新扫码 / 登录' : '扫码登录（忘密码也能登）'}
+                      icon="qrcode"
                       variant="primary"
                       size="md"
                       fullWidth
                       onPress={() => {
                         triggerLightHaptic();
                         capturedOnceRef.current = false;
+                        setQrDataUrl(null);
+                        setWebLoginTab('qr');
                         setWebLoading(true);
-                        setWebHint('请输入智学网教师账号密码，或点右上角二维码图标扫码');
+                        setWebHint('点下方「保存二维码到相册」→ 智学网教师端 App 扫一扫选相册，回来自动连上');
                         setWebUrl('https://www.zhixue.com/login.html');
                         setViewMode('web_login');
                       }}
@@ -718,17 +1098,34 @@ export default function ZhixueScreen() {
                   ) : null}
                 </View>
 
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setManualOpen((v) => !v);
-                  }}
-                  style={{ paddingTop: 4 }}>
-                  <Text style={[typography.caption1, { color: colors.accent }]}>
-                    {manualOpen ? '收起手动 Token / Cookie 粘贴 ▴' : '电脑浏览器已登录？可手动粘贴 Token / Cookie ▾'}
-                  </Text>
-                </Pressable>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 2 }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      capturedOnceRef.current = false;
+                      setWebLoginTab('account');
+                      setWebLoading(true);
+                      setWebHint('已为您居中适配手机屏幕；底部也支持微信 / QQ 或找回密码');
+                      setWebUrl('https://www.zhixue.com/login.html');
+                      setViewMode('web_login');
+                    }}>
+                    <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                      用账号密码 / 微信登录 →
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setManualOpen((v) => !v);
+                    }}>
+                    <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                      {manualOpen ? '收起手动粘贴 ▴' : '手动粘贴 Token ▾'}
+                    </Text>
+                  </Pressable>
+                </View>
 
                 {manualOpen ? (
                   <View style={{ gap: 8, paddingTop: 6 }}>
@@ -955,7 +1352,7 @@ export default function ZhixueScreen() {
                 <EmptyState
                   icon="chart.bar"
                   title="尚未抓取到学情快照"
-                  message="点上方「打开智学网网页登录」授权后一键抓数，小派即可随时查阅成绩并生成分层巩固卷。"
+                  message="点上方「扫码登录（忘密码也能登）」授权后一键抓数，小派即可随时查阅成绩并生成分层巩固卷。"
                 />
               ) : (
                 <View style={{ gap: spacing.sm }}>
@@ -1055,6 +1452,21 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
+  modeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  modeTab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+  },
   captureBtn: {
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -1066,6 +1478,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  qrActionDock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   rowBetween: {
     flexDirection: 'row',

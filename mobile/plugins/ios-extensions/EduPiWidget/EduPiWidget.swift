@@ -424,6 +424,13 @@ struct EduPiScheduleBoardWidgetView: View {
   @Environment(\.colorScheme) var scheme
   let entry: EduPiEntry
 
+  private var chineseTodayLabel: String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "zh_CN")
+    f.dateFormat = "M月d日 EEE"
+    return f.string(from: entry.date)
+  }
+
   var body: some View {
     let theme = EduPiWidgetTheme(scheme: scheme)
     let classes = Array((entry.snapshot.todayClasses ?? []).prefix(family == .systemLarge ? 5 : 3))
@@ -435,9 +442,10 @@ struct EduPiScheduleBoardWidgetView: View {
           Image(systemName: "calendar")
             .font(.system(size: 12, weight: .bold))
             .foregroundColor(theme.accent)
-          Text("今日课表与待办")
+          Text("今日课表 · \(chineseTodayLabel)")
             .font(.caption.bold())
             .foregroundColor(.primary)
+            .lineLimit(1)
         }
         Spacer()
         Link(destination: URL(string: "edupi://schedule")!) {
@@ -624,6 +632,11 @@ struct EduPiClassPulseWidgetView: View {
           metricBox(title: "重点关注", value: focusText, tint: theme.warmOrange, theme: theme)
           metricBox(title: "今日缺勤", value: "\(entry.snapshot.absentToday ?? 0)", tint: theme.success, theme: theme)
           metricBox(title: "待办审核", value: "\(entry.snapshot.attentionCount ?? 0)", tint: Color.purple, theme: theme)
+        }
+
+        if let rate = entry.snapshot.zhixueAvgRate {
+          ProgressView(value: min(1.0, max(0.0, rate / 100.0)))
+            .tint(theme.accent)
         }
 
         if let rep = entry.snapshot.zhixueLatestReport, !rep.isEmpty {

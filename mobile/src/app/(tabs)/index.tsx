@@ -22,6 +22,7 @@ import {
   useWslhStudentsQuery,
 } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
+import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import {
@@ -83,6 +84,7 @@ import {
 } from '@/ui';
 import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
 import { computeDayRhythm } from '@/utils/dayRhythm';
+import { artifactToGeneratedFile, type GeneratedFileCardItem } from '@/utils/chatFileBlocks';
 import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
 import {
   ensureNotificationSetup,
@@ -374,6 +376,15 @@ export default function HomeScreen() {
   }, [proactivePrefs.soundMode, proactiveSettingsOpen]);
 
   const recentSessions = (sessionsQuery.data?.sessions ?? []).slice(0, 4);
+  const recentGeneratedFiles = useMemo<GeneratedFileCardItem[]>(() => {
+    const out: GeneratedFileCardItem[] = [];
+    for (const art of artifactsQuery.data ?? []) {
+      const f = artifactToGeneratedFile(art);
+      if (f) out.push(f);
+      if (out.length >= 2) break;
+    }
+    return out;
+  }, [artifactsQuery.data]);
   const nextSlot = todayTimetable[0] ?? null;
   const nextCal = upcomingCalendar[0] ?? null;
 
@@ -1417,6 +1428,18 @@ export default function HomeScreen() {
                     />
                   ))}
                 </GroupedList>
+              </View>
+            ) : null}
+
+            {/* Recent Generated Binary Files — 1-Tap QuickLook Preview & WeChat Forward Right on Home */}
+            {recentGeneratedFiles.length > 0 ? (
+              <View style={{ gap: spacing.xs }}>
+                <SectionHeader
+                  title="最近生成的文档"
+                  actionLabel="全部产物"
+                  onAction={() => router.push('/(tabs)/tasks' as Href)}
+                />
+                <ChatFileCardGroup files={recentGeneratedFiles} workspaceId={workspaceId} />
               </View>
             ) : null}
 
