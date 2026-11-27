@@ -1,3 +1,4 @@
+import { type Href, useRouter } from 'expo-router';
 import { type SFSymbol } from 'expo-symbols';
 import React, { useMemo, useState } from 'react';
 import {
@@ -16,7 +17,6 @@ import {
   type ChinaConnectorCategory,
   type ChinaConnectorRecord,
 } from '@/api';
-import { ZhixueConnectSheet } from '@/components/ZhixueConnectSheet';
 import {
   useDeleteConnectorMutation,
   useExecuteConnectorActionMutation,
@@ -63,6 +63,7 @@ const FILTER_TABS: readonly { key: FilterKey; label: string }[] = [
 export function ChinaConnectorsSheet({ visible, onClose }: ChinaConnectorsSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
+  const router = useRouter();
 
   const connectorsQuery = useWorkspaceConnectorsQuery(visible);
   const upsertMutation = useUpsertConnectorMutation();
@@ -79,7 +80,6 @@ export function ChinaConnectorsSheet({ visible, onClose }: ChinaConnectorsSheetP
   const [quickSendTarget, setQuickSendTarget] = useState<ChinaConnectorRecord | null>(null);
   const [quickTitle, setQuickTitle] = useState('');
   const [quickBody, setQuickBody] = useState('');
-  const [zhixueOpen, setZhixueOpen] = useState(false);
 
   const payload = connectorsQuery.data;
   const connectors = useMemo(() => payload?.connectors ?? [], [payload?.connectors]);
@@ -222,13 +222,16 @@ export function ChinaConnectorsSheet({ visible, onClose }: ChinaConnectorsSheetP
             </View>
           </Card>
 
-          {/* Featured Zhixue Dual-Path Academic Data Connector */}
+          {/* Featured Zhixue Dual-Path Academic Data Connector — navigates to full-screen /zhixue (zero nested modals!) */}
           <Card
             variant="elevated"
             padding="sm"
             onPress={() => {
               triggerLightHaptic();
-              setZhixueOpen(true);
+              onClose();
+              setTimeout(() => {
+                router.push('/zhixue' as Href);
+              }, 140);
             }}>
             <View style={styles.cardTop}>
               <View
@@ -643,7 +646,6 @@ export function ChinaConnectorsSheet({ visible, onClose }: ChinaConnectorsSheetP
           </View>
         ) : null}
       </Sheet>
-      <ZhixueConnectSheet visible={zhixueOpen} onClose={() => setZhixueOpen(false)} />
     </>
   );
 }

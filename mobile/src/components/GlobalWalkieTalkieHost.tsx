@@ -14,6 +14,11 @@ import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from '
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
+  endAiLiveActivity,
+  endAllAiLiveActivities,
+  startOrUpdateAiLiveActivity,
+} from 'edupi-duplex-audio';
+import {
   fetchActiveChatRuns,
   getSupabaseClient,
   type ActiveBackgroundRun,
@@ -32,6 +37,7 @@ import {
 } from '@/ui';
 import { readRecordingUriAsBase64, releaseCallAudioSession } from '@/utils/audioPlayback';
 import { normalizeMicLevelDb } from '@/utils/botCallState';
+import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
 import {
   sendWalkieTalkieCommand,
   undoVoiceAction,
@@ -157,10 +163,48 @@ export function GlobalWalkieTalkieHost() {
       );
       prevActiveIdsRef.current = nextIds;
 
-      if (finishedFromTracked) {
+      // Sync REAL iOS Dynamic Island & Lock Screen Live Activity + AI Studio Home Widget!
+      const leadRun = res.runs[0] ?? null;
+      if (leadRun) {
+        const stepText = describeBackgroundRun(leadRun);
+        const runnerLabel = leadRun.runner_kind === 'desktop' ? '电脑端' : '云端';
+        const progress = leadRun.status === 'queued' ? 0.18 : leadRun.tool_name ? 0.66 : 0.44;
+        const startedMs = Date.parse(leadRun.started_at || '');
+        startOrUpdateAiLiveActivity({
+          sessionId: leadRun.session_id,
+          activityKind: leadRun.tool_name?.startsWith('zhixue_') ? 'zhixue_sync' : 'ai_task',
+          status: leadRun.status === 'queued' ? 'queued' : 'running',
+          taskTitle: leadRun.session_title || '小派后台任务',
+          stepText,
+          runnerLabel,
+          progress,
+          startedAtEpoch: Number.isFinite(startedMs) ? startedMs / 1000 : Date.now() / 1000,
+        });
+        patchEduPiWidgetSnapshot({
+          aiRunningTitle: leadRun.session_title || '小派后台任务',
+          aiRunningStep: stepText,
+          aiRunningSessionId: leadRun.session_id,
+        });
+      } else if (finishedFromTracked) {
         seenDoneIdsRef.current.add(finishedFromTracked.message_id);
         triggerSuccessHaptic();
         setCompletedBanner(finishedFromTracked);
+        endAiLiveActivity({
+          sessionId: finishedFromTracked.session_id,
+          status: 'completed',
+          taskTitle: finishedFromTracked.session_title || '后台任务已完成',
+          stepText: finishedFromTracked.file_name
+            ? `已生成 ${finishedFromTracked.file_name} · 点此打开`
+            : '已完成 · 点此查看详情',
+          fileName: finishedFromTracked.file_name,
+          dismissAfterSeconds: 30,
+        });
+        patchEduPiWidgetSnapshot({
+          aiRunningTitle: undefined,
+          aiRunningStep: undefined,
+          aiRunningSessionId: undefined,
+          ...(finishedFromTracked.file_name ? { aiLastFileName: finishedFromTracked.file_name } : {}),
+        });
         if (completedTimerRef.current) clearTimeout(completedTimerRef.current);
         completedTimerRef.current = setTimeout(() => {
           setCompletedBanner((cur) =>
@@ -169,6 +213,13 @@ export function GlobalWalkieTalkieHost() {
         }, 7500);
         void queryClient.invalidateQueries({ queryKey: ['chat-sessions'] });
         void queryClient.invalidateQueries({ queryKey: ['artifacts'] });
+      } else if (hadActive) {
+        endAllAiLiveActivities();
+        patchEduPiWidgetSnapshot({
+          aiRunningTitle: undefined,
+          aiRunningStep: undefined,
+          aiRunningSessionId: undefined,
+        });
       }
     } catch {
       // ignore transient network errors

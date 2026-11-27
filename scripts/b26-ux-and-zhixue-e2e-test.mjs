@@ -111,7 +111,7 @@ await test("1. Mobile background task visibility, square stop button, chat polis
   assert.match(chatSrc, /重刷/);
   assert.match(chatSrc, /QUICK_SKILL_CHIPS/);
   assert.match(chatSrc, /parsedChars/);
-  assert.match(chatSrc, /ZhixueConnectSheet/);
+  assert.match(chatSrc, /ZhixueConnectSheet|\/zhixue/);
 
   // Global background capsule + FloatingAiBot glowing working ring
   assert.match(hostSrc, /fetchActiveChatRuns/);
@@ -146,7 +146,7 @@ await test("2. Zhixue Dual-Path (Scheme A Mobile/Cloud + Scheme B Desktop) & 16-
   assert.match(sheetSrc, /saveZhixueSession/);
   assert.match(sheetSrc, /syncZhixueCloud/);
   assert.match(sheetSrc, /disconnectZhixue/);
-  assert.match(connSheetSrc, /ZhixueConnectSheet/);
+  assert.match(connSheetSrc, /ZhixueConnectSheet|\/zhixue/);
 
   // Scheme B desktop auto-push relay
   assert.match(relaySrc, /syncDesktopZhixueToCloud/);

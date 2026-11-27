@@ -1,6 +1,7 @@
 import AVFoundation
 import ExpoModulesCore
 import Foundation
+import WebKit
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
@@ -181,6 +182,51 @@ public class EduPiDuplexAudioModule: Module {
       }
       return results
     }
+
+    // MARK: - Native Dynamic Island / Lock Screen Live Activity Bridge
+
+    Function("callLiveActivity") { (payload: [String: Any]) -> [String: Any] in
+      return self.invokeLiveActivityBridge(payload)
+    }
+
+    // MARK: - Native WKWebView HttpOnly Cookie Store Reader (for Zhixue WebView Login)
+
+    AsyncFunction("readWebCookies") { (domainFilter: String, promise: Promise) in
+      DispatchQueue.main.async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let needle = domainFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        store.getAllCookies { cookies in
+          let filtered = cookies.filter { cookie in
+            if needle.isEmpty { return true }
+            return cookie.domain.lowercased().contains(needle)
+          }
+          let rows: [[String: Any]] = filtered.map { c in
+            [
+              "name": c.name,
+              "value": c.value,
+              "domain": c.domain,
+              "path": c.path,
+              "isHTTPOnly": c.isHTTPOnly,
+              "isSecure": c.isSecure,
+            ]
+          }
+          promise.resolve(rows)
+        }
+      }
+    }
+  }
+
+  private func invokeLiveActivityBridge(_ payload: [String: Any]) -> [String: Any] {
+    guard let bridgeClass = NSClassFromString("EduPiLiveActivityBridge") as? NSObject.Type else {
+      return ["ok": false, "error": "bridge_unavailable"]
+    }
+    let selector = NSSelectorFromString("handleCommand:")
+    guard bridgeClass.responds(to: selector),
+          let unmanaged = bridgeClass.perform(selector, with: payload as NSDictionary),
+          let dict = unmanaged.takeUnretainedValue() as? [String: Any] else {
+      return ["ok": false, "error": "selector_unavailable"]
+    }
+    return dict
   }
 
   // MARK: - Core Hardware Full-Duplex AEC Engine

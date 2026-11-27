@@ -11,7 +11,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File as ExpoFile } from 'expo-file-system';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -27,6 +27,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { endAiLiveActivity, startOrUpdateAiLiveActivity } from 'edupi-duplex-audio';
 import {
   cancelMobileChatTurn,
   compactChatSession,
@@ -66,13 +67,13 @@ import {
   WslhActionBatchGroup,
 } from '@/components/WslhActionConfirmCard';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
-import { ZhixueConnectSheet } from '@/components/ZhixueConnectSheet';
 import {
   playBase64Audio,
   prepareCallAudioSession,
   readRecordingUriAsBase64,
   stopActiveAudioPlayback,
 } from '@/utils/audioPlayback';
+import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
@@ -336,7 +337,6 @@ export default function ChatModalScreen() {
   const [harnessOpen, setHarnessOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
-  const [zhixueOpen, setZhixueOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [elapsedTick, setElapsedTick] = useState(() => Date.now());
@@ -754,6 +754,103 @@ export default function ChatModalScreen() {
       clearInterval(id);
     };
   }, [hasPendingTurn]);
+
+  // REAL iOS Dynamic Island & Lock Screen Live Activity sync directly from active chat turn!
+  const lastLiveMsgIdRef = useRef<string | null>(null);
+  const lastLiveSessionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const activeSessTitle =
+      sessions.find((s) => s.session_id === activeSessionId)?.title ||
+      linkedTaskTitle ||
+      '小派 AI 协作';
+
+    if (activePendingMessage && activeSessionId) {
+      lastLiveMsgIdRef.current = activePendingMessage.message_id;
+      lastLiveSessionIdRef.current = activeSessionId;
+      const toolLabel =
+        activePendingMessage.tool_name && TOOL_LABELS[activePendingMessage.tool_name]
+          ? TOOL_LABELS[activePendingMessage.tool_name]
+          : activePendingMessage.tool_status ||
+            (activePendingMessage.status === 'queued' ? '已入队等待执行…' : '正在思考与生成…');
+      const runnerLabel = activePendingMessage.runner_kind === 'desktop' ? '电脑端' : '云端';
+      const progress =
+        activePendingMessage.status === 'queued'
+          ? 0.2
+          : activePendingMessage.tool_name
+            ? 0.68
+            : activePendingMessage.content.length > 60
+              ? 0.82
+              : 0.45;
+      const startedMs = Date.parse(activePendingMessage.created_at || '');
+      startOrUpdateAiLiveActivity({
+        sessionId: activeSessionId,
+        activityKind: activePendingMessage.tool_name?.startsWith('zhixue_') ? 'zhixue_sync' : 'ai_task',
+        status: activePendingMessage.status === 'queued' ? 'queued' : 'running',
+        taskTitle: activeSessTitle,
+        stepText: toolLabel,
+        runnerLabel,
+        progress,
+        startedAtEpoch: Number.isFinite(startedMs) ? startedMs / 1000 : Date.now() / 1000,
+      });
+      patchEduPiWidgetSnapshot({
+        aiRunningTitle: activeSessTitle,
+        aiRunningStep: toolLabel,
+        aiRunningSessionId: activeSessionId,
+      });
+      return;
+    }
+
+    if (lastLiveMsgIdRef.current) {
+      const finishedMsg = messages.find((m) => m.message_id === lastLiveMsgIdRef.current);
+      const sid = lastLiveSessionIdRef.current || activeSessionId || '';
+      lastLiveMsgIdRef.current = null;
+      lastLiveSessionIdRef.current = null;
+      if (finishedMsg?.status === 'completed') {
+        const files = extractFilesFromMarkdown(finishedMsg.content || '').files;
+        const firstFileName = files[0]?.file_name || files[0]?.title || null;
+        endAiLiveActivity({
+          sessionId: sid,
+          status: 'completed',
+          taskTitle: activeSessTitle,
+          stepText: firstFileName ? `已生成 ${firstFileName} · 点此查看或发微信` : '回答已完成 · 点此查看',
+          fileName: firstFileName,
+          dismissAfterSeconds: 25,
+        });
+        patchEduPiWidgetSnapshot({
+          aiRunningTitle: undefined,
+          aiRunningStep: undefined,
+          aiRunningSessionId: undefined,
+          ...(firstFileName ? { aiLastFileName: firstFileName } : {}),
+        });
+      } else if (finishedMsg?.status === 'cancelled') {
+        endAiLiveActivity({
+          sessionId: sid,
+          status: 'error',
+          taskTitle: activeSessTitle,
+          stepText: '已停止生成',
+          dismissAfterSeconds: 0,
+        });
+        patchEduPiWidgetSnapshot({
+          aiRunningTitle: undefined,
+          aiRunningStep: undefined,
+          aiRunningSessionId: undefined,
+        });
+      } else if (finishedMsg?.status === 'error') {
+        endAiLiveActivity({
+          sessionId: sid,
+          status: 'error',
+          taskTitle: activeSessTitle,
+          stepText: finishedMsg.error_message || '执行遇到错误，可点重刷',
+          dismissAfterSeconds: 10,
+        });
+        patchEduPiWidgetSnapshot({
+          aiRunningTitle: undefined,
+          aiRunningStep: undefined,
+          aiRunningSessionId: undefined,
+        });
+      }
+    }
+  }, [activePendingMessage, activeSessionId, linkedTaskTitle, messages, sessions]);
 
   const dispatchTurn = useCallback(
     async (opts: {
@@ -2487,7 +2584,9 @@ export default function ChatModalScreen() {
             chevron
             onPress={() => {
               setMoreMenuOpen(false);
-              setZhixueOpen(true);
+              setTimeout(() => {
+                router.push('/zhixue' as Href);
+              }, 160);
             }}
           />
           <Row
@@ -2497,7 +2596,7 @@ export default function ChatModalScreen() {
             chevron
             onPress={() => {
               setMoreMenuOpen(false);
-              setConnectorsOpen(true);
+              setTimeout(() => setConnectorsOpen(true), 180);
             }}
           />
           <Row
@@ -2507,7 +2606,7 @@ export default function ChatModalScreen() {
             chevron
             onPress={() => {
               setMoreMenuOpen(false);
-              setHarnessOpen(true);
+              setTimeout(() => setHarnessOpen(true), 180);
             }}
           />
           <Row
@@ -2517,7 +2616,7 @@ export default function ChatModalScreen() {
             chevron
             onPress={() => {
               setMoreMenuOpen(false);
-              setModelConfigOpen(true);
+              setTimeout(() => setModelConfigOpen(true), 180);
             }}
           />
           {activeSessionId && messages.length >= 6 && !hasPendingTurn ? (
@@ -2537,7 +2636,6 @@ export default function ChatModalScreen() {
 
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
-      <ZhixueConnectSheet visible={zhixueOpen} onClose={() => setZhixueOpen(false)} />
       <RealtimeCallModal
         visible={callMode === 'realtime'}
         workspaceId={workspaceId}

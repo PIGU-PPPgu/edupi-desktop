@@ -12,7 +12,7 @@ import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -166,6 +166,64 @@ function RootNavigator() {
     return () => sub.remove();
   }, [phase, router, workspaceId]);
 
+  // Handle edupi:// deep links from Home/Lock Screen Widgets & Dynamic Island Live Activities
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    const handleDeepLink = (rawUrl: string | null | undefined) => {
+      if (!rawUrl || !rawUrl.startsWith('edupi://')) return;
+      try {
+        const parsed = new URL(rawUrl);
+        const host = (parsed.hostname || parsed.pathname.replace(/^\/+/, '')).toLowerCase();
+        if (host === 'zhixue') {
+          router.push('/zhixue' as Href);
+          return;
+        }
+        if (host === 'schedule') {
+          router.push('/schedule' as Href);
+          return;
+        }
+        if (host === 'tasks') {
+          router.push('/(tabs)/tasks' as Href);
+          return;
+        }
+        if (host === 'homeroom') {
+          const openParam = parsed.searchParams.get('open');
+          router.push({
+            pathname: '/(tabs)/homeroom',
+            ...(openParam ? { params: { open: openParam } } : {}),
+          } as unknown as Href);
+          return;
+        }
+        if (host === 'chat' || host === 'call') {
+          const sessionId = parsed.searchParams.get('sessionId') || undefined;
+          const call = host === 'call' ? 'realtime' : parsed.searchParams.get('call') || undefined;
+          const preset = parsed.searchParams.get('preset');
+          const prompt =
+            parsed.searchParams.get('prompt') ||
+            (preset === 'word'
+              ? '请帮我用 Word (.docx) 生成一份本周单元随堂测验卷（含独立分页参考答案与解析）'
+              : preset === 'ppt'
+                ? '请帮我制作一份 16:9 精美教学课件 PPT (.pptx)，先按我下一节课主题梳理目录与核心要点'
+                : undefined);
+          router.push({
+            pathname: '/chat',
+            params: {
+              ...(sessionId ? { sessionId } : {}),
+              ...(call ? { call } : {}),
+              ...(prompt ? { prompt } : {}),
+            },
+          } as unknown as Href);
+        }
+      } catch {
+        // ignore malformed deep links
+      }
+    };
+
+    void Linking.getInitialURL().then(handleDeepLink).catch(() => {});
+    const linkSub = Linking.addEventListener('url', ({ url }) => handleDeepLink(url));
+    return () => linkSub.remove();
+  }, [phase, router]);
+
   useEffect(() => {
     if (phase === 'restoring') return;
     if (phase === 'unauthenticated' && !inLogin) {
@@ -232,6 +290,12 @@ function RootNavigator() {
         />
         <Stack.Screen
           name="schedule"
+          options={{
+            headerShown: false,
+          }}
+        />
+        <Stack.Screen
+          name="zhixue"
           options={{
             headerShown: false,
           }}

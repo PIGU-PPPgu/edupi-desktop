@@ -1,5 +1,5 @@
-import { type Href, useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useMemo, useState } from 'react';
+import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
@@ -100,9 +100,23 @@ export default function HomeroomScreen() {
   );
 
   // Top 6 + Tier 1 Native Wslh Sheets
+  const routeParams = useLocalSearchParams<{ open?: string }>();
   const [attendanceOpen, setAttendanceOpen] = useState(false);
   const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+
+  useEffect(() => {
+    if (routeParams.open === 'attendance') {
+      const t = setTimeout(() => {
+        if (wslh.linked) {
+          setAttendanceOpen(true);
+        } else {
+          setConnectOpen(true);
+        }
+      }, 120);
+      return () => clearTimeout(t);
+    }
+  }, [routeParams.open, wslh.linked]);
   const [homeworkOpen, setHomeworkOpen] = useState(false);
   const [seatingOpen, setSeatingOpen] = useState(false);
   const [gradesOpen, setGradesOpen] = useState(false);

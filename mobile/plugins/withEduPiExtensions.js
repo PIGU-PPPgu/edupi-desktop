@@ -46,6 +46,10 @@ function buildWidgetInfoPlist(shortVersion, buildVersion) {
   <string>${shortVersion}</string>
   <key>CFBundleVersion</key>
   <string>${buildVersion}</string>
+  <key>NSSupportsLiveActivities</key>
+  <true/>
+  <key>NSSupportsLiveActivitiesFrequentUpdates</key>
+  <true/>
   <key>NSExtension</key>
   <dict>
     <key>NSExtensionPointIdentifier</key>
@@ -109,7 +113,7 @@ function addExtensionTarget(project, opts) {
   const {
     name,
     bundleId,
-    swiftFileName,
+    swiftFileNames,
     teamId,
     shortVersion,
     buildVersion,
@@ -126,7 +130,7 @@ function addExtensionTarget(project, opts) {
   const mainGroupId = project.getFirstProject().firstProject.mainGroup;
   project.addToPbxGroup(groupKey, mainGroupId);
 
-  const swiftRelPath = `${name}/${swiftFileName}`;
+  const swiftRelPaths = swiftFileNames.map((fn) => `${name}/${fn}`);
   const infoRelPath = `${name}/Info.plist`;
   const entRelPath = `${name}/${name}.entitlements`;
 
@@ -135,7 +139,7 @@ function addExtensionTarget(project, opts) {
 
   // Explicitly create Sources & Frameworks build phases for the extension target
   project.addBuildPhase(
-    [swiftRelPath],
+    swiftRelPaths,
     'PBXSourcesBuildPhase',
     'Sources',
     target.uuid,
@@ -206,6 +210,10 @@ function withEduPiExtensions(config) {
       const widgetDir = path.join(iosRoot, 'EduPiWidget');
       fs.mkdirSync(widgetDir, { recursive: true });
       fs.copyFileSync(
+        path.join(srcRoot, 'Shared', 'EduPiActivityAttributes.swift'),
+        path.join(widgetDir, 'EduPiActivityAttributes.swift'),
+      );
+      fs.copyFileSync(
         path.join(srcRoot, 'EduPiWidget', 'EduPiWidget.swift'),
         path.join(widgetDir, 'EduPiWidget.swift'),
       );
@@ -233,7 +241,7 @@ function withEduPiExtensions(config) {
         buildEntitlementsPlist(),
       );
 
-      // Copy Siri / Action Button AppIntents Swift source directly into main app folder
+      // Copy Siri AppIntents + Shared ActivityAttributes + Live Activity Bridge directly into main app target
       const mainAppName = mod.modRequest.projectName || 'EduPi';
       const mainAppDir = path.join(iosRoot, mainAppName);
       if (fs.existsSync(mainAppDir)) {
@@ -241,13 +249,21 @@ function withEduPiExtensions(config) {
           path.join(srcRoot, 'EduPiAppIntents', 'EduPiAppIntents.swift'),
           path.join(mainAppDir, 'EduPiAppIntents.swift'),
         );
+        fs.copyFileSync(
+          path.join(srcRoot, 'Shared', 'EduPiActivityAttributes.swift'),
+          path.join(mainAppDir, 'EduPiActivityAttributes.swift'),
+        );
+        fs.copyFileSync(
+          path.join(srcRoot, 'EduPiLiveActivity', 'EduPiLiveActivityBridge.swift'),
+          path.join(mainAppDir, 'EduPiLiveActivityBridge.swift'),
+        );
       }
 
       return mod;
     },
   ]);
 
-  // 3. Wire AppIntents into main target + both extension targets into the generated Xcode project
+  // 3. Wire AppIntents + LiveActivity into main target + both extension targets into the generated Xcode project
   config = withXcodeProject(config, (mod) => {
     const project = mod.modResults;
     const mainAppName = mod.modRequest.projectName || 'EduPi';
@@ -256,26 +272,32 @@ function withEduPiExtensions(config) {
     if (mainTarget && mainGroup) {
       const groupKey = project.findPBXGroupKey({ name: mainAppName });
       if (groupKey) {
-        project.addSourceFile(
-          `${mainAppName}/EduPiAppIntents.swift`,
-          { target: mainTarget.uuid },
-          groupKey,
-        );
+        for (const fn of [
+          'EduPiAppIntents.swift',
+          'EduPiActivityAttributes.swift',
+          'EduPiLiveActivityBridge.swift',
+        ]) {
+          project.addSourceFile(
+            `${mainAppName}/${fn}`,
+            { target: mainTarget.uuid },
+            groupKey,
+          );
+        }
       }
     }
     addExtensionTarget(project, {
       name: 'EduPiWidget',
       bundleId: `${mainBundleId}.widget`,
-      swiftFileName: 'EduPiWidget.swift',
+      swiftFileNames: ['EduPiActivityAttributes.swift', 'EduPiWidget.swift'],
       teamId,
       shortVersion,
       buildVersion,
-      frameworks: ['WidgetKit.framework', 'SwiftUI.framework'],
+      frameworks: ['WidgetKit.framework', 'SwiftUI.framework', 'ActivityKit.framework'],
     });
     addExtensionTarget(project, {
       name: 'EduPiShare',
       bundleId: `${mainBundleId}.share`,
-      swiftFileName: 'ShareViewController.swift',
+      swiftFileNames: ['ShareViewController.swift'],
       teamId,
       shortVersion,
       buildVersion,

@@ -1,7 +1,13 @@
+import { type Href, useRouter } from 'expo-router';
 import { type SFSymbol } from 'expo-symbols';
 import React, { useMemo, useState } from 'react';
 import { View } from 'react-native';
 
+import {
+  endAiLiveActivity,
+  getLiveActivityStatus,
+  startOrUpdateAiLiveActivity,
+} from 'edupi-duplex-audio';
 import {
   getWslhSecondaryFeatureGroups,
   type WslhSecondaryFeature,
@@ -36,10 +42,22 @@ import {
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
-import { GroupedList, IconButton, Pill, Row, Screen, SectionHeader } from '@/ui';
+import {
+  GroupedList,
+  IconButton,
+  Pill,
+  Row,
+  Screen,
+  SectionHeader,
+  triggerLightHaptic,
+  triggerSuccessHaptic,
+  useToast,
+} from '@/ui';
 
 export default function ArchiveScreen() {
   const { spacing } = useTheme();
+  const router = useRouter();
+  const { showToast } = useToast();
   const { accountLabel, activeWorkspace } = useSession();
   const wslh = useWslhSession();
   const { query, reviewTasks, students } = useDashboardData();
@@ -280,6 +298,59 @@ export default function ArchiveScreen() {
             iconTone="accent"
             chevron
             onPress={() => setAccountOpen(true)}
+          />
+          <Row
+            title="智学网 · 学情双通直连"
+            subtitle="内置全屏网页登录抓取 + 桌面同步自动上云 · AI 诊断并出分层卷"
+            icon="chart.bar.doc.horizontal.fill"
+            iconTone="accent"
+            trailing={<Pill label="直连" tone="accent" />}
+            chevron
+            onPress={() => {
+              triggerLightHaptic();
+              router.push('/zhixue' as Href);
+            }}
+          />
+          <Row
+            title="灵动岛实时活动与 5 款桌面小组件"
+            subtitle="点此触发 12 秒灵动岛演示；长按桌面空白处可添加 5 款 EduPi 小组件"
+            icon="sparkles"
+            iconTone="accent"
+            trailing={<Pill label="测试灵动岛" tone="accent" />}
+            onPress={() => {
+              triggerLightHaptic();
+              const st = getLiveActivityStatus();
+              if (!st.ok || st.enabled === false) {
+                showToast('请先在 iPhone「设置 → EduPi → 实时活动」中开启权限', 'warning');
+                return;
+              }
+              const demoId = `demo-island-${Date.now()}`;
+              const res = startOrUpdateAiLiveActivity({
+                sessionId: demoId,
+                activityKind: 'ai_task',
+                status: 'running',
+                taskTitle: '初二数学分层巩固卷',
+                stepText: '正在排版 Word 文档（上滑回桌面看灵动岛）…',
+                runnerLabel: '云端',
+                progress: 0.58,
+              });
+              if (!res.ok) {
+                showToast(`灵动岛启动受限：${res.error || '请在真机测试'}`, 'warning');
+                return;
+              }
+              triggerSuccessHaptic();
+              showToast('灵动岛已亮起！现在上滑回桌面或锁屏即可看到实时进度', 'success');
+              setTimeout(() => {
+                endAiLiveActivity({
+                  sessionId: demoId,
+                  status: 'completed',
+                  taskTitle: '初二数学分层巩固卷',
+                  stepText: '演示完成 · 实际生成任务会自动实时更新',
+                  fileName: '初二数学分层巩固卷.docx',
+                  dismissAfterSeconds: 12,
+                });
+              }, 10_000);
+            }}
           />
           <Row
             title="中国生态连接器"

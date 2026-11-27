@@ -1,8 +1,14 @@
+import { useQuery } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState, Linking, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
-import { type ArtifactRecord, type L4PolicyConfig, runServerL4ProactiveScan } from '@/api';
+import {
+  type ArtifactRecord,
+  fetchZhixueStatus,
+  type L4PolicyConfig,
+  runServerL4ProactiveScan,
+} from '@/api';
 import {
   useWslhAttendanceQuery,
   useWslhDashboardQuery,
@@ -135,6 +141,13 @@ export default function HomeScreen() {
   const factsQuery = useFactsQuery(true);
   const l4CockpitQuery = useL4CockpitQuery(true);
   const artifactsQuery = useArtifactsQuery(undefined, true);
+  const zhixueQuery = useQuery({
+    queryKey: ['zhixue-status', workspaceId],
+    queryFn: () => fetchZhixueStatus(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
   const saveL4PolicyMutation = useSaveL4PolicyMutation();
   const l4OpportunityFeedbackMutation = useL4OpportunityFeedbackMutation();
   const l4InsightFeedbackMutation = useL4InsightFeedbackMutation();
@@ -392,8 +405,53 @@ export default function HomeScreen() {
     ],
   );
 
-  // Keep iOS Home/Lock-Screen WidgetKit snapshot continuously synchronized via App Group
+  // Keep all 5 iOS Home/Lock-Screen WidgetKit widgets continuously synchronized via App Group
   useEffect(() => {
+    const nowBj = new Date(Date.now() + 8 * 3600_000);
+    const nowMins = nowBj.getUTCHours() * 60 + nowBj.getUTCMinutes();
+    const periodDefaults: Record<number, number> = {
+      1: 480,
+      2: 535,
+      3: 600,
+      4: 655,
+      5: 840,
+      6: 895,
+      7: 950,
+      8: 1005,
+    };
+    const widgetClasses = todayTimetable.slice(0, 6).map((slot) => {
+      const rawStart = (slot as { start_time?: string | null }).start_time;
+      const m = typeof rawStart === 'string' ? rawStart.match(/^(\d{1,2}):(\d{2})/) : null;
+      const startMins = m
+        ? Number(m[1]) * 60 + Number(m[2])
+        : periodDefaults[Number(String(slot.period ?? '').match(/\d+/)?.[0] ?? 0)] ?? null;
+      const timeStr =
+        typeof rawStart === 'string' && rawStart.trim()
+          ? rawStart.trim().slice(0, 5)
+          : startMins !== null
+            ? `${String(Math.floor(startMins / 60)).padStart(2, '0')}:${String(startMins % 60).padStart(2, '0')}`
+            : `第${slot.period ?? '?'}节`;
+      let status: 'done' | 'current' | 'upcoming' = 'upcoming';
+      if (startMins !== null) {
+        if (nowMins > startMins + 45) status = 'done';
+        else if (nowMins >= startMins - 15) status = 'current';
+      }
+      return {
+        time: timeStr,
+        title: [slot.class_name, slot.subject].filter(Boolean).join(' ') || '排课',
+        subtitle: slot.notes ? String(slot.notes).slice(0, 14) : undefined,
+        status,
+      };
+    });
+
+    const widgetTasks = pendingTasks.slice(0, 4).map((t) => ({
+      id: t.task_id,
+      title: t.title,
+      dueLabel: t.due_date ? String(t.due_date).slice(5, 10) : undefined,
+    }));
+
+    const latestZhixue = zhixueQuery.data?.snapshots?.[0] ?? null;
+
     syncEduPiWidgetSnapshot({
       updatedAt: new Date().toISOString(),
       phaseLabel: dayRhythm.phaseBadge,
@@ -404,6 +462,19 @@ export default function HomeScreen() {
       pendingTaskCount: pendingTasks.length,
       absentToday: wslh.linked ? absentToday : 0,
       attentionCount: wslh.linked ? wslhPendingConfirmCount : edupiAttentionCount,
+      todayClasses: widgetClasses,
+      topTasks: widgetTasks,
+      ...(latestZhixue
+        ? {
+            zhixueClassName: latestZhixue.class_name,
+            zhixueAvgRate:
+              typeof latestZhixue.avg_score_rate === 'number'
+                ? latestZhixue.avg_score_rate
+                : undefined,
+            zhixueFocusCount: latestZhixue.tiers.attention_under_60,
+            zhixueLatestReport: latestZhixue.recent_reports[0]?.title || undefined,
+          }
+        : {}),
     });
   }, [
     absentToday,
@@ -412,9 +483,11 @@ export default function HomeScreen() {
     dayRhythm.phaseBadge,
     edupiAttentionCount,
     pendingTasks,
+    todayTimetable,
     wslh.activeClassName,
     wslh.linked,
     wslhPendingConfirmCount,
+    zhixueQuery.data,
   ]);
 
   const openChat = (params?: { sessionId?: string; prompt?: string }) => {

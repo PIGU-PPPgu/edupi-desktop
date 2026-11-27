@@ -144,6 +144,19 @@ export function clearPersistedQueryCache(): void {
   }
 }
 
+export interface EduPiWidgetClassItem {
+  time: string;
+  title: string;
+  subtitle?: string;
+  status?: 'done' | 'current' | 'upcoming';
+}
+
+export interface EduPiWidgetTaskItem {
+  id?: string;
+  title: string;
+  dueLabel?: string;
+}
+
 export interface EduPiWidgetSnapshot {
   updatedAt: string;
   phaseLabel: string;
@@ -154,8 +167,44 @@ export interface EduPiWidgetSnapshot {
   pendingTaskCount: number;
   absentToday: number;
   attentionCount: number;
+  todayClasses?: EduPiWidgetClassItem[];
+  topTasks?: EduPiWidgetTaskItem[];
+  zhixueClassName?: string;
+  zhixueAvgRate?: number;
+  zhixueFocusCount?: number;
+  zhixueLatestReport?: string;
+  aiRunningTitle?: string;
+  aiRunningStep?: string;
+  aiRunningSessionId?: string;
+  aiLastFileName?: string;
 }
 
+let cachedWidgetSnapshot: EduPiWidgetSnapshot = {
+  updatedAt: new Date().toISOString(),
+  phaseLabel: '今日节奏',
+  className: 'EduPi 教学空间',
+  nextClassTitle: '打开 EduPi 查看课表',
+  nextClassSub: '轻点直达首页或实时语音',
+  topTaskTitle: '长按小派随时语音记事',
+  pendingTaskCount: 0,
+  absentToday: 0,
+  attentionCount: 0,
+};
+
 export function syncEduPiWidgetSnapshot(snapshot: EduPiWidgetSnapshot): boolean {
-  return writeEduPiWidgetSnapshot(snapshot as unknown as Record<string, unknown>);
+  cachedWidgetSnapshot = {
+    ...cachedWidgetSnapshot,
+    ...snapshot,
+    updatedAt: snapshot.updatedAt || new Date().toISOString(),
+  };
+  return writeEduPiWidgetSnapshot(cachedWidgetSnapshot as unknown as Record<string, unknown>);
+}
+
+export function patchEduPiWidgetSnapshot(patch: Partial<EduPiWidgetSnapshot>): boolean {
+  cachedWidgetSnapshot = {
+    ...cachedWidgetSnapshot,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  return writeEduPiWidgetSnapshot(cachedWidgetSnapshot as unknown as Record<string, unknown>);
 }

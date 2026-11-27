@@ -6,7 +6,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,8 +13,9 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+
+import { readNativeWebCookies } from 'edupi-duplex-audio';
 
 import {
   disconnectZhixue,
@@ -150,7 +150,6 @@ export function ZhixueConnectSheet({ visible, onClose }: ZhixueConnectSheetProps
   const { workspaceId } = useSession();
   const { showToast } = useToast();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
 
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<ZhixueStatusPayload | null>(null);
@@ -203,9 +202,16 @@ export function ZhixueConnectSheet({ visible, onClose }: ZhixueConnectSheetProps
       if (!workspaceId || savingAuth) return;
       setSavingAuth(true);
       try {
+        const nativeCookies = await readNativeWebCookies('zhixue.com');
+        const mergedCookie = [
+          cookieHeader.trim(),
+          ...nativeCookies.map((c) => `${c.name}=${c.value}`),
+        ]
+          .filter(Boolean)
+          .join('; ');
         const res = await saveZhixueSession(workspaceId, {
           token: token.trim() || undefined,
-          cookieHeader: cookieHeader.trim() || undefined,
+          cookieHeader: mergedCookie || undefined,
           className: className.trim() || undefined,
           subjectCode,
           phaseCode,
@@ -320,6 +326,43 @@ export function ZhixueConnectSheet({ visible, onClose }: ZhixueConnectSheetProps
   const subjects = status?.subjects?.length ? status.subjects : DEFAULT_SUBJECTS;
   const phases = status?.phases?.length ? status.phases : DEFAULT_PHASES;
   const snapshots = status?.snapshots ?? [];
+
+  if (webAuthOpen && visible) {
+    return (
+      <Sheet
+        visible={visible}
+        title="登录智学网教师端"
+        onClose={() => setWebAuthOpen(false)}
+        trailingLabel={savingAuth ? '验证中…' : '我已登录'}
+        trailingDisabled={savingAuth}
+        onTrailingPress={() => {
+          triggerLightHaptic();
+          webRef.current?.injectJavaScript('window.__edupiCheckZhixueToken && window.__edupiCheckZhixueToken(true); true;');
+        }}>
+        <View style={{ height: 560, gap: 8 }}>
+          {webLoading ? (
+            <View style={styles.webLoadingBar}>
+              <ActivityIndicator size="small" color={colors.accent} />
+              <Text style={[typography.caption1, { color: colors.textMuted }]}>正在打开智学网官方登录页…</Text>
+            </View>
+          ) : null}
+          <WebView
+            ref={webRef}
+            source={{ uri: 'https://www.zhixue.com/login.html' }}
+            userAgent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"
+            sharedCookiesEnabled
+            thirdPartyCookiesEnabled
+            javaScriptEnabled
+            domStorageEnabled
+            injectedJavaScript={ZHIXUE_CAPTURE_SCRIPT}
+            onLoadEnd={() => setWebLoading(false)}
+            onMessage={handleWebMessage}
+            style={{ flex: 1, borderRadius: radii.md }}
+          />
+        </View>
+      </Sheet>
+    );
+  }
 
   return (
     <>
@@ -717,62 +760,6 @@ export function ZhixueConnectSheet({ visible, onClose }: ZhixueConnectSheetProps
           </View>
         )}
       </Sheet>
-
-      {/* Scheme A: Official Zhixue Login WKWebView Modal */}
-      <Modal
-        visible={webAuthOpen}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setWebAuthOpen(false)}>
-        <View style={[styles.webRoot, { backgroundColor: colors.canvasPlain, paddingTop: Math.max(insets.top * 0.4, 12) }]}>
-          <View style={[styles.webHeader, { borderBottomColor: colors.separator }]}>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setWebAuthOpen(false)}
-              style={{ paddingVertical: 6, paddingHorizontal: 4 }}>
-              <Text style={[typography.subheadline, { color: colors.textMuted }]}>取消</Text>
-            </Pressable>
-            <View style={{ flex: 1, alignItems: 'center' }}>
-              <Text style={[typography.headline, { color: colors.text }]}>登录智学网教师端</Text>
-              <Text style={[typography.caption2, { color: colors.textDim }]}>
-                登录后自动捕获安全会话，无需开电脑
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              disabled={savingAuth}
-              onPress={() => {
-                triggerLightHaptic();
-                webRef.current?.injectJavaScript('window.__edupiCheckZhixueToken && window.__edupiCheckZhixueToken(true); true;');
-              }}
-              style={{ paddingVertical: 6, paddingHorizontal: 4 }}>
-              <Text style={[typography.subheadline, { color: colors.accent, fontWeight: '700' }]}>
-                {savingAuth ? '连接中…' : '我已登录'}
-              </Text>
-            </Pressable>
-          </View>
-
-          {webLoading ? (
-            <View style={styles.webLoadingBar}>
-              <ActivityIndicator size="small" color={colors.accent} />
-              <Text style={[typography.caption1, { color: colors.textMuted }]}>正在打开智学网官方登录页…</Text>
-            </View>
-          ) : null}
-
-          <WebView
-            ref={webRef}
-            source={{ uri: 'https://www.zhixue.com/login.html' }}
-            sharedCookiesEnabled
-            thirdPartyCookiesEnabled
-            javaScriptEnabled
-            domStorageEnabled
-            injectedJavaScript={ZHIXUE_CAPTURE_SCRIPT}
-            onLoadEnd={() => setWebLoading(false)}
-            onMessage={handleWebMessage}
-            style={{ flex: 1 }}
-          />
-        </View>
-      </Modal>
     </>
   );
 }

@@ -24,6 +24,37 @@ export interface SharedInboxItem {
   createdAt?: string;
 }
 
+export interface NativeWebCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  isHTTPOnly?: boolean;
+  isSecure?: boolean;
+}
+
+export interface LiveActivityUpdateParams {
+  sessionId: string;
+  activityKind?: 'ai_task' | 'zhixue_sync' | 'voice_dispatch';
+  status: 'queued' | 'running' | 'completed' | 'error';
+  taskTitle: string;
+  stepText: string;
+  runnerLabel?: string;
+  progress?: number;
+  fileName?: string | null;
+  startedAtEpoch?: number;
+}
+
+export interface LiveActivityResult {
+  ok: boolean;
+  enabled?: boolean;
+  activeCount?: number;
+  activityId?: string;
+  mode?: string;
+  ended?: number;
+  error?: string;
+}
+
 interface NativeEduPiDuplexAudio {
   isAvailable(): boolean;
   startDuplex(enableAec: boolean): Promise<DuplexStartResult>;
@@ -37,6 +68,8 @@ interface NativeEduPiDuplexAudio {
   playDisconnectChime(): boolean;
   writeWidgetSnapshot(jsonString: string): boolean;
   consumeSharedInbox(): SharedInboxItem[];
+  callLiveActivity(payload: Record<string, unknown>): LiveActivityResult;
+  readWebCookies(domainFilter: string): Promise<NativeWebCookie[]>;
   addListener(
     eventName: 'onMicChunk',
     listener: (event: DuplexMicChunkEvent) => void,
@@ -164,6 +197,90 @@ export function consumeEduPiSharedInbox(): SharedInboxItem[] {
   if (!nativeModule) return [];
   try {
     const rows = nativeModule.consumeSharedInbox();
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+export function getLiveActivityStatus(): LiveActivityResult {
+  if (!nativeModule || typeof nativeModule.callLiveActivity !== 'function') {
+    return { ok: false, enabled: false, error: 'native_unavailable' };
+  }
+  try {
+    return nativeModule.callLiveActivity({ command: 'isEnabled' });
+  } catch {
+    return { ok: false, enabled: false, error: 'call_failed' };
+  }
+}
+
+export function startOrUpdateAiLiveActivity(params: LiveActivityUpdateParams): LiveActivityResult {
+  if (!nativeModule || typeof nativeModule.callLiveActivity !== 'function') {
+    return { ok: false, error: 'native_unavailable' };
+  }
+  try {
+    return nativeModule.callLiveActivity({
+      command: 'startOrUpdate',
+      sessionId: params.sessionId,
+      activityKind: params.activityKind ?? 'ai_task',
+      status: params.status,
+      taskTitle: params.taskTitle,
+      stepText: params.stepText,
+      runnerLabel: params.runnerLabel ?? '云端',
+      progress: typeof params.progress === 'number' ? params.progress : 0.35,
+      ...(params.fileName ? { fileName: params.fileName } : {}),
+      startedAtEpoch: params.startedAtEpoch ?? Date.now() / 1000,
+    });
+  } catch {
+    return { ok: false, error: 'call_failed' };
+  }
+}
+
+export function endAiLiveActivity(params: {
+  sessionId?: string;
+  status?: 'completed' | 'error';
+  taskTitle?: string;
+  stepText?: string;
+  runnerLabel?: string;
+  fileName?: string | null;
+  dismissAfterSeconds?: number;
+}): LiveActivityResult {
+  if (!nativeModule || typeof nativeModule.callLiveActivity !== 'function') {
+    return { ok: false, error: 'native_unavailable' };
+  }
+  try {
+    return nativeModule.callLiveActivity({
+      command: 'end',
+      sessionId: params.sessionId ?? '',
+      status: params.status ?? 'completed',
+      taskTitle: params.taskTitle ?? '后台任务已完成',
+      stepText: params.stepText ?? '点此预览、下载或发微信',
+      runnerLabel: params.runnerLabel ?? '云端',
+      ...(params.fileName ? { fileName: params.fileName } : {}),
+      dismissAfterSeconds: params.dismissAfterSeconds ?? 25,
+    });
+  } catch {
+    return { ok: false, error: 'call_failed' };
+  }
+}
+
+export function endAllAiLiveActivities(): LiveActivityResult {
+  if (!nativeModule || typeof nativeModule.callLiveActivity !== 'function') {
+    return { ok: false, error: 'native_unavailable' };
+  }
+  try {
+    return nativeModule.callLiveActivity({ command: 'endAll' });
+  } catch {
+    return { ok: false, error: 'call_failed' };
+  }
+}
+
+export async function readNativeWebCookies(domainFilter = 'zhixue.com'): Promise<NativeWebCookie[]> {
+  if (!nativeModule || typeof nativeModule.readWebCookies !== 'function') {
+    return [];
+  }
+  try {
+    const rows = await nativeModule.readWebCookies(domainFilter);
     return Array.isArray(rows) ? rows : [];
   } catch {
     return [];
