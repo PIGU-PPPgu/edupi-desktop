@@ -16,6 +16,7 @@ import {
   type ChinaConnectorCategory,
   type ChinaConnectorRecord,
 } from '@/api';
+import { ZhixueConnectSheet } from '@/components/ZhixueConnectSheet';
 import {
   useDeleteConnectorMutation,
   useExecuteConnectorActionMutation,
@@ -78,6 +79,7 @@ export function ChinaConnectorsSheet({ visible, onClose }: ChinaConnectorsSheetP
   const [quickSendTarget, setQuickSendTarget] = useState<ChinaConnectorRecord | null>(null);
   const [quickTitle, setQuickTitle] = useState('');
   const [quickBody, setQuickBody] = useState('');
+  const [zhixueOpen, setZhixueOpen] = useState(false);
 
   const payload = connectorsQuery.data;
   const connectors = useMemo(() => payload?.connectors ?? [], [payload?.connectors]);
@@ -217,6 +219,37 @@ export function ChinaConnectorsSheet({ visible, onClose }: ChinaConnectorsSheetP
                   凭证加密保存在云端空间；AI 调用外发通知时始终弹出确认卡由您审核发送。
                 </Text>
               </View>
+            </View>
+          </Card>
+
+          {/* Featured Zhixue Dual-Path Academic Data Connector */}
+          <Card
+            variant="elevated"
+            padding="sm"
+            onPress={() => {
+              triggerLightHaptic();
+              setZhixueOpen(true);
+            }}>
+            <View style={styles.cardTop}>
+              <View
+                style={[
+                  styles.connectorIconBox,
+                  { backgroundColor: colors.accentSoft, borderRadius: radii.sm },
+                ]}>
+                <SymbolIcon name="chart.bar.doc.horizontal.fill" size={16} color={colors.accent} />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <View style={styles.titleLine}>
+                  <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                    智学网 · 学情双通直连
+                  </Text>
+                  <Pill label="手机 + 桌面" tone="accent" />
+                </View>
+                <Text numberOfLines={2} style={[typography.caption1, { color: colors.textMuted }]}>
+                  支持手机内网页登录纯 HTTP 抓取，及电脑端自动上云；AI 直接诊断波动并出分层巩固卷。
+                </Text>
+              </View>
+              <SymbolIcon name="chevron.right" size={13} color={colors.textDim} weight="semibold" />
             </View>
           </Card>
 
@@ -610,6 +643,7 @@ export function ChinaConnectorsSheet({ visible, onClose }: ChinaConnectorsSheetP
           </View>
         ) : null}
       </Sheet>
+      <ZhixueConnectSheet visible={zhixueOpen} onClose={() => setZhixueOpen(false)} />
     </>
   );
 }

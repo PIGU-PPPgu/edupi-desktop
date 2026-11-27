@@ -10,10 +10,15 @@ import {
 } from 'expo-audio';
 import { type Href, usePathname, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { getSupabaseClient } from '@/api';
+import {
+  fetchActiveChatRuns,
+  getSupabaseClient,
+  type ActiveBackgroundRun,
+  type RecentlyCompletedRun,
+} from '@/api';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
@@ -73,6 +78,32 @@ interface ResultState {
   ok: boolean;
 }
 
+const BG_TOOL_LABELS: Record<string, string> = {
+  edupi_generate_word: '正在生成 Word 文档',
+  edupi_generate_ppt: '正在制作 PPT 课件',
+  edupi_generate_excel: '正在制作 Excel 表格',
+  edupi_generate_pdf_latex: '正在排版 LaTeX PDF',
+  edupi_generate_image: '正在绘制教学配图',
+  edupi_generate_diagram: '正在绘制中文图表',
+  edupi_generate_audio: '正在合成教学音频',
+  edupi_bundle_files: '正在打包备课文件',
+  edupi_parse_document: '正在解析教学文档',
+  edupi_python_compute: '正在 Python 精确验算',
+  edupi_fetch_webpage: '正在抓取网页正文',
+  edupi_web_search: '正在联网检索资料',
+  zhixue_sync_now: '正在抓取智学网学情',
+  zhixue_class_report: '正在分析智学网成绩',
+  zhixue_student_trend: '正在追踪学生成绩波动',
+};
+
+function describeBackgroundRun(run: ActiveBackgroundRun): string {
+  if (run.tool_name && BG_TOOL_LABELS[run.tool_name]) {
+    return BG_TOOL_LABELS[run.tool_name];
+  }
+  if (run.status === 'queued') return '已入队等待执行';
+  return '正在后台思考与生成';
+}
+
 function describePathname(pathname: string): string {
   if (pathname.includes('tasks')) return '工作区（任务、作业、通知与产物）';
   if (pathname.includes('homeroom')) return '班务台（考勤、积分、留痕、值日）';
@@ -99,9 +130,99 @@ export function GlobalWalkieTalkieHost() {
   const [result, setResult] = useState<ResultState | null>(null);
   const [undoing, setUndoing] = useState(false);
 
+  // Global Background AI Task Tracker (Live Dynamic-Island-style capsule across all tabs!)
+  const [activeRuns, setActiveRuns] = useState<ActiveBackgroundRun[]>([]);
+  const [completedBanner, setCompletedBanner] = useState<RecentlyCompletedRun | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const prevActiveIdsRef = useRef<Set<string>>(new Set());
+  const seenDoneIdsRef = useRef<Set<string>>(new Set());
+  const completedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const recordingStartedAtRef = useRef(0);
   const activeHoldRef = useRef(false);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const refreshActiveRuns = useCallback(async () => {
+    if (!workspaceId) return;
+    try {
+      const res = await fetchActiveChatRuns(workspaceId);
+      setActiveRuns(res.runs);
+
+      const nextIds = new Set(res.runs.map((r) => r.message_id));
+      const hadActive = prevActiveIdsRef.current.size > 0;
+      const finishedFromTracked = res.recently_completed.find(
+        (c) =>
+          !seenDoneIdsRef.current.has(c.message_id) &&
+          (prevActiveIdsRef.current.has(c.message_id) || (hadActive && nextIds.size === 0)),
+      );
+      prevActiveIdsRef.current = nextIds;
+
+      if (finishedFromTracked) {
+        seenDoneIdsRef.current.add(finishedFromTracked.message_id);
+        triggerSuccessHaptic();
+        setCompletedBanner(finishedFromTracked);
+        if (completedTimerRef.current) clearTimeout(completedTimerRef.current);
+        completedTimerRef.current = setTimeout(() => {
+          setCompletedBanner((cur) =>
+            cur?.message_id === finishedFromTracked.message_id ? null : cur,
+          );
+        }, 7500);
+        void queryClient.invalidateQueries({ queryKey: ['chat-sessions'] });
+        void queryClient.invalidateQueries({ queryKey: ['artifacts'] });
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, [queryClient, workspaceId]);
+
+  // Realtime subscription to workspace chat_messages + foreground refresh
+  useEffect(() => {
+    if (!workspaceId) return;
+    const initTimer = setTimeout(() => {
+      void refreshActiveRuns();
+    }, 0);
+    const supabase = getSupabaseClient();
+    const channel = supabase
+      .channel(`global-runs:${workspaceId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'edupi',
+          table: 'chat_messages',
+          filter: `workspace_id=eq.${workspaceId}`,
+        },
+        (payload) => {
+          const row = payload.new as { role?: string; status?: string } | undefined;
+          if (row?.role === 'assistant') {
+            void refreshActiveRuns();
+          }
+        },
+      )
+      .subscribe();
+
+    const appSub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') void refreshActiveRuns();
+    });
+
+    return () => {
+      clearTimeout(initTimer);
+      void supabase.removeChannel(channel);
+      appSub.remove();
+      if (completedTimerRef.current) clearTimeout(completedTimerRef.current);
+    };
+  }, [refreshActiveRuns, workspaceId]);
+
+  // Live 1s elapsed counter + 4s reconciliation poll ONLY while at least one background task is running
+  useEffect(() => {
+    if (activeRuns.length === 0) return;
+    const tickId = setInterval(() => setNowTick(Date.now()), 1000);
+    const pollId = setInterval(() => void refreshActiveRuns(), 4000);
+    return () => {
+      clearInterval(tickId);
+      clearInterval(pollId);
+    };
+  }, [activeRuns.length, refreshActiveRuns]);
 
   const clearDismissTimer = useCallback(() => {
     if (dismissTimerRef.current) {
@@ -319,16 +440,112 @@ export function GlobalWalkieTalkieHost() {
   const bottomAboveTab = Math.max(insets.bottom, 10) + 74;
   const barWeights = [0.4, 0.85, 1.0, 0.72, 0.45];
 
+  const primaryRun = activeRuns[0] ?? null;
+  const primaryElapsedSec = primaryRun
+    ? Math.max(1, Math.floor((nowTick - Date.parse(primaryRun.started_at || '')) / 1000) || 1)
+    : 0;
+
   return (
     <>
       <FloatingAiBot
-        onPress={() => router.push('/chat' as Href)}
+        onPress={() => {
+          if (primaryRun) {
+            router.push({ pathname: '/chat', params: { sessionId: primaryRun.session_id } } as unknown as Href);
+          } else {
+            router.push('/chat' as Href);
+          }
+        }}
         onLongPressStart={() => void handleLongPressStart()}
         onLongPressMove={handleLongPressMove}
         onLongPressEnd={(cancelled) => void handleLongPressEnd(cancelled)}
         isListening={phase === 'recording'}
-        bottomOffset={bottomAboveTab + 18}
+        isWorking={activeRuns.length > 0}
+        bottomOffset={bottomAboveTab + (primaryRun || completedBanner ? 74 : 18)}
       />
+
+      {/* Global Live Background Task Capsule (visible across ALL tabs when AI is working in background!) */}
+      {phase === 'idle' && primaryRun ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`小派后台工作中：${primaryRun.session_title}，点此查看`}
+          onPress={() => {
+            triggerLightHaptic();
+            router.push({ pathname: '/chat', params: { sessionId: primaryRun.session_id } } as unknown as Href);
+          }}
+          style={[
+            styles.floatingCapsule,
+            {
+              bottom: bottomAboveTab,
+              backgroundColor: isDark ? 'rgba(24, 24, 22, 0.96)' : 'rgba(17, 17, 17, 0.95)',
+              borderColor: colors.accent,
+              borderRadius: radii.lg,
+            },
+          ]}>
+          <View style={styles.capsuleRow}>
+            <ActivityIndicator size="small" color={colors.accent} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text numberOfLines={1} style={[typography.subheadline, { color: '#FFFFFF', fontWeight: '700' }]}>
+                小派后台工作中 · {primaryRun.session_title}
+              </Text>
+              <Text numberOfLines={1} style={[typography.caption1, { color: 'rgba(255,255,255,0.74)' }]}>
+                {describeBackgroundRun(primaryRun)} · {primaryElapsedSec}s
+                {activeRuns.length > 1 ? ` · 共 ${activeRuns.length} 项` : ''}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.undoBtn,
+                { backgroundColor: colors.accent, borderColor: colors.accent, borderRadius: radii.pill },
+              ]}>
+              <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '700' }]}>查看</Text>
+            </View>
+          </View>
+        </Pressable>
+      ) : phase === 'idle' && completedBanner ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`后台任务已完成：${completedBanner.file_name || completedBanner.session_title}`}
+          onPress={() => {
+            const sid = completedBanner.session_id;
+            setCompletedBanner(null);
+            triggerLightHaptic();
+            router.push({ pathname: '/chat', params: { sessionId: sid } } as unknown as Href);
+          }}
+          style={[
+            styles.floatingCapsule,
+            {
+              bottom: bottomAboveTab,
+              backgroundColor: colors.surface,
+              borderColor: colors.success,
+              borderRadius: radii.lg,
+            },
+          ]}>
+          <View style={styles.capsuleRow}>
+            <SymbolIcon name="checkmark.circle.fill" size={18} color={colors.success} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text numberOfLines={1} style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                已完成：{completedBanner.file_name || completedBanner.session_title}
+              </Text>
+              <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                点此直接预览、下载或一键发微信
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.undoBtn,
+                { backgroundColor: colors.accentSoft, borderColor: colors.accent, borderRadius: radii.pill },
+              ]}>
+              <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>打开</Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={() => setCompletedBanner(null)}>
+              <SymbolIcon name="xmark" size={12} color={colors.textDim} />
+            </Pressable>
+          </View>
+        </Pressable>
+      ) : null}
 
       {phase === 'recording' ? (
         <View

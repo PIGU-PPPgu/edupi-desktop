@@ -17,6 +17,8 @@ interface FloatingAiBotProps {
   onLongPressEnd?: (cancelled: boolean) => void;
   /** Visual highlight when walkie-talkie is actively recording. */
   isListening?: boolean;
+  /** Visual working halo when one or more background AI tasks are running. */
+  isWorking?: boolean;
   /** Bottom clearance above the custom tab bar. */
   bottomOffset?: number;
   /** Top clearance below the nav bar. */
@@ -40,6 +42,7 @@ export function FloatingAiBot({
   onLongPressMove,
   onLongPressEnd,
   isListening = false,
+  isWorking = false,
   bottomOffset = 104,
   topOffset = 110,
 }: FloatingAiBotProps) {
@@ -123,10 +126,10 @@ export function FloatingAiBot({
     };
   }, [blinkScale]);
 
-  const shellBg = isListening ? colors.success : isDark ? '#D8CBB3' : '#111111';
+  const shellBg = isListening ? colors.success : isWorking ? colors.accent : isDark ? '#D8CBB3' : '#111111';
   const visorBg = isDark ? '#181816' : '#090908';
   const eyeColor = '#F3EEE3';
-  const accentColor = isListening ? '#34D399' : colors.accent;
+  const accentColor = isListening ? '#34D399' : isWorking ? '#FBBF24' : colors.accent;
 
   return (
     <RNAnimated.View
@@ -282,9 +285,26 @@ export function FloatingAiBot({
           styles.capsule,
           {
             backgroundColor: shellBg,
-            borderColor: isDark ? 'rgba(216, 203, 179, 0.45)' : 'rgba(243, 238, 227, 0.14)',
+            borderColor: isWorking
+              ? 'rgba(255, 255, 255, 0.72)'
+              : isDark
+                ? 'rgba(216, 203, 179, 0.45)'
+                : 'rgba(243, 238, 227, 0.14)',
+            borderWidth: isWorking ? 2 : 1,
           },
         ]}>
+        {isWorking ? (
+          <RNAnimated.View
+            pointerEvents="none"
+            style={[
+              styles.workingRing,
+              {
+                borderColor: colors.accent,
+                opacity: pulseOpacity,
+              },
+            ]}
+          />
+        ) : null}
         <RNAnimated.View
           style={[styles.antennaDot, { backgroundColor: accentColor, opacity: pulseOpacity }]}
         />
@@ -360,6 +380,15 @@ const styles = StyleSheet.create({
     width: 5,
     height: 5,
     borderRadius: 2.5,
+  },
+  workingRing: {
+    position: 'absolute',
+    top: -5,
+    left: -5,
+    right: -5,
+    bottom: -5,
+    borderRadius: 22,
+    borderWidth: 2,
   },
   visor: {
     width: 40,

@@ -1364,7 +1364,9 @@ export default function HomeScreen() {
                       subtitleLines={1}
                       icon="bubble.left.and.bubble.right"
                       trailing={
-                        s.source_kind === 'desktop' ? (
+                        s.is_running || s.status === 'running' ? (
+                          <Pill label="进行中" tone="accent" dot />
+                        ) : s.source_kind === 'desktop' ? (
                           <Pill label="电脑端" tone="neutral" />
                         ) : undefined
                       }

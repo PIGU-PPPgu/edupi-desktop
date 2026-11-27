@@ -378,12 +378,6 @@ export const CHINA_CONNECTOR_CATALOG: readonly ConnectorCatalogItem[] = [
 
 export const DESKTOP_EXTENDED_CONNECTORS = [
   {
-    id: "zhixue_sync",
-    name: "智学网 / 成绩数据直连",
-    desc: "由电脑桌面端抓取解析并自动同步至云端班级方案，iOS 端随时查阅与 AI 分析",
-    status_hint: "桌面端同步",
-  },
-  {
     id: "qq_netease_mail",
     name: "QQ 邮箱 / 网易 163 邮箱",
     desc: "IMAP/SMTP 邮件协议在桌面端 Open Connector 中运行，电脑在线时自动协同",

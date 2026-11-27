@@ -672,7 +672,7 @@ GOODBYE_INTENT_RE = re.compile(
 )
 
 HEAVY_TASK_INTENT_RE = re.compile(
-    r"(做|生成|写|出|画|排|制作|准备|起草|导出|搞|弄|合成|打包|合并|录).{0,28}(PPT|ppt|课件|Word|word|docx|文档|Excel|excel|表格|PDF|pdf|LaTeX|latex|试卷|小测|教案|讲义|图片|配图|海报|函数图|统计图|柱状图|折线图|思维导图|脑图|流程图|时间轴|座位图|音频|听力|范读|听写|MP3|mp3|压缩包|ZIP|zip|备课包|周报|文件)"
+    r"(做|生成|写|出|画|排|制作|准备|起草|导出|搞|弄|合成|打包|合并|录|同步|抓|分析).{0,28}(PPT|ppt|课件|Word|word|docx|文档|Excel|excel|表格|PDF|pdf|LaTeX|latex|试卷|小测|教案|讲义|图片|配图|海报|函数图|统计图|柱状图|折线图|思维导图|脑图|流程图|时间轴|座位图|音频|听力|范读|听写|MP3|mp3|压缩包|ZIP|zip|备课包|周报|文件|智学网|错题卷|巩固卷)"
 )
 
 PROMISED_DISPATCH_RE = re.compile(

@@ -54,6 +54,18 @@ import {
   synthesizeWithOpenAiFast,
   transcribeWithOpenAiFast,
 } from "./voice.ts";
+import {
+  buildZhixueClassAnalytics,
+  getZhixueSubjectName,
+  listZhixueSnapshots,
+  normalizeExternalZhixueSnapshot,
+  syncZhixueMonthFromCloud,
+  upsertZhixueSnapshotToDb,
+  verifyZhixueCredentialsHttp,
+  ZHIXUE_PHASES,
+  ZHIXUE_SUBJECTS,
+  type ZhixueStoredCredentials,
+} from "./zhixue.ts";
 
 type AdminDb = Awaited<ReturnType<typeof requireWorkspaceAdmin>>["adminDb"];
 
@@ -700,6 +712,18 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       };
     case "edupi_connector_propose_send":
       return { label: "起草连接器确认发送卡片", shape: "arm" };
+    case "zhixue_sync_now":
+      return {
+        label: `同步智学网学情${str("month") ? ` (${str("month")})` : ""}`,
+        shape: "magnifier",
+      };
+    case "zhixue_class_report":
+      return { label: "分析智学网班级成绩与薄弱项", shape: "cube" };
+    case "zhixue_student_trend":
+      return {
+        label: `追踪智学网学生趋势${str("student_name") ? ` · ${str("student_name")}` : ""}`,
+        shape: "magnifier",
+      };
     case "wslh_class_brief":
       return { label: "读取今日班情概况", shape: "magnifier" };
     case "wslh_attendance_query":
@@ -1007,7 +1031,7 @@ async function runCloudTurn(params: {
     const wantsFastStudioModel =
       Boolean(cfg.fallbackModelId) &&
       (originalLastUserText.includes("[语音后台派单]") ||
-        /(PPT|ppt|课件|Word|docx|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
+        /(PPT|ppt|课件|Word|docx|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|智学网|zhixue_|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
           originalLastUserText,
         ));
     let stickyFallbackModel: string | null = wantsFastStudioModel ? cfg.fallbackModelId : null;
@@ -1352,6 +1376,126 @@ async function handleGet(request: Request): Promise<Response> {
   const sessionId = text(params.get("session_id"), 160);
   const taskId = text(params.get("task_id"), 160);
 
+  if (mode === "active_runs") {
+    const activeCutoff = new Date(Date.now() - 15 * 60_000).toISOString();
+    const recentDoneCutoff = new Date(Date.now() - 25_000).toISOString();
+    const [{ data: activeMsgs }, { data: recentDoneMsgs }] = await Promise.all([
+      context.adminDb
+        .from("chat_messages")
+        .select("message_id,session_id,status,tool_name,tool_status,runner_kind,created_at,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .eq("role", "assistant")
+        .in("status", ["queued", "streaming"])
+        .gte("updated_at", activeCutoff)
+        .order("updated_at", { ascending: false })
+        .limit(8),
+      context.adminDb
+        .from("chat_messages")
+        .select("message_id,session_id,status,content,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .eq("role", "assistant")
+        .eq("status", "completed")
+        .gte("updated_at", recentDoneCutoff)
+        .order("updated_at", { ascending: false })
+        .limit(4),
+    ]);
+    const activeList = Array.isArray(activeMsgs) ? activeMsgs : [];
+    const doneList = Array.isArray(recentDoneMsgs) ? recentDoneMsgs : [];
+    const sessionIds = Array.from(
+      new Set([...activeList, ...doneList].map((m) => String(m.session_id || "")).filter(Boolean)),
+    );
+    const titleBySid = new Map<string, string>();
+    if (sessionIds.length > 0) {
+      const { data: sessRows } = await context.adminDb
+        .from("chat_sessions")
+        .select("session_id,title")
+        .eq("workspace_id", context.workspaceId)
+        .in("session_id", sessionIds);
+      for (const s of Array.isArray(sessRows) ? sessRows : []) {
+        titleBySid.set(String(s.session_id || ""), String(s.title || "AI 协作"));
+      }
+    }
+    const runs = activeList.map((m) => ({
+      message_id: String(m.message_id || ""),
+      session_id: String(m.session_id || ""),
+      session_title: titleBySid.get(String(m.session_id || "")) || "后台任务",
+      status: String(m.status || "streaming"),
+      tool_name: typeof m.tool_name === "string" ? m.tool_name : null,
+      tool_status: typeof m.tool_status === "string" ? m.tool_status : null,
+      runner_kind: typeof m.runner_kind === "string" ? m.runner_kind : null,
+      started_at: String(m.created_at || m.updated_at || new Date().toISOString()),
+      updated_at: String(m.updated_at || new Date().toISOString()),
+    }));
+    const recentlyCompleted = doneList.map((m) => {
+      const content = String(m.content || "");
+      let fileName: string | null = null;
+      const cardMatch = content.match(/```edupi-file\s*\n([\s\S]*?)\n```/u);
+      if (cardMatch) {
+        try {
+          const parsed = JSON.parse(cardMatch[1]) as { file_name?: string; title?: string };
+          fileName = parsed.file_name || parsed.title || null;
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        message_id: String(m.message_id || ""),
+        session_id: String(m.session_id || ""),
+        session_title: titleBySid.get(String(m.session_id || "")) || "后台任务",
+        file_name: fileName,
+        completed_at: String(m.updated_at || new Date().toISOString()),
+      };
+    });
+    return json({ ok: true, runs, recently_completed: recentlyCompleted, external_send: false });
+  }
+
+  if (mode === "zhixue") {
+    const [{ data: conn }, snaps, runtime] = await Promise.all([
+      context.adminDb
+        .from("workspace_connectors")
+        .select("enabled,credentials_json,meta_json,last_status,last_error,last_tested_at,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .eq("connector_id", "zhixue")
+        .maybeSingle(),
+      listZhixueSnapshots(context.adminDb, context.workspaceId, { limit: 12 }),
+      getRuntimeSummary(context.adminDb, context.workspaceId),
+    ]);
+    const creds = (conn?.credentials_json || {}) as ZhixueStoredCredentials;
+    const meta = (conn?.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}) as Record<string, unknown>;
+    const hasCloudAuth = Boolean(creds.token || creds.cookieHeader);
+    return json({
+      ok: true,
+      zhixue: {
+        connected: hasCloudAuth && conn?.enabled !== false && conn?.last_status !== "needs_login",
+        has_cloud_auth: hasCloudAuth,
+        has_token: Boolean(creds.token),
+        has_cookies: Boolean(creds.cookieHeader),
+        desktop_online: runtime.desktop_online,
+        last_status: conn?.last_status || (snaps.length > 0 ? "desktop_synced" : "disconnected"),
+        last_error: conn?.last_error || null,
+        last_tested_at: conn?.last_tested_at || null,
+        teacher_name: typeof meta.teacher_name === "string" ? meta.teacher_name : null,
+        school_name: typeof meta.school_name === "string" ? meta.school_name : null,
+        last_sync_summary: typeof meta.last_sync_summary === "string" ? meta.last_sync_summary : null,
+        desktop_last_synced_at: typeof meta.desktop_last_synced_at === "string" ? meta.desktop_last_synced_at : null,
+        available_classes: Array.isArray(meta.available_classes) ? meta.available_classes : [],
+        config: {
+          class_name: creds.className || (snaps[0]?.class_name ?? ""),
+          class_id: creds.classId || (snaps[0]?.class_id ?? ""),
+          school_id: creds.schoolId || (snaps[0]?.school_id ?? ""),
+          subject_code: creds.subjectCode || (snaps[0]?.subject_code ?? "02"),
+          subject_name: getZhixueSubjectName(creds.subjectCode || snaps[0]?.subject_code || "02"),
+          phase_code: creds.phaseCode || (snaps[0]?.phase_code ?? "04"),
+          grade_code: creds.gradeCode || (snaps[0]?.grade_code ?? ""),
+        },
+        subjects: ZHIXUE_SUBJECTS,
+        phases: ZHIXUE_PHASES,
+        snapshots: snaps.map((s) => buildZhixueClassAnalytics(s)),
+      },
+      external_send: false,
+    });
+  }
+
   if (mode === "connectors") {
     const [rows, runtime] = await Promise.all([
       listWorkspaceConnectors(context.adminDb, context.workspaceId),
@@ -1570,15 +1714,45 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, session: session || null, messages, runtime, external_send: false });
   }
 
-  const { data: sessions, error } = await context.adminDb
-    .from("chat_sessions")
-    .select("*")
-    .eq("workspace_id", context.workspaceId)
-    .is("deleted_at", null)
-    .order("updated_at", { ascending: false })
-    .limit(60);
+  const activeCutoff = new Date(Date.now() - 15 * 60_000).toISOString();
+  const [{ data: sessions, error }, { data: runningMsgs }] = await Promise.all([
+    context.adminDb
+      .from("chat_sessions")
+      .select("*")
+      .eq("workspace_id", context.workspaceId)
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false })
+      .limit(60),
+    context.adminDb
+      .from("chat_messages")
+      .select("session_id,status,tool_name")
+      .eq("workspace_id", context.workspaceId)
+      .eq("role", "assistant")
+      .in("status", ["queued", "streaming"])
+      .gte("updated_at", activeCutoff)
+      .limit(20),
+  ]);
   if (error) throw new ApiError(503, "chat_unavailable", "对话列表读取失败");
-  return json({ ok: true, sessions: sessions || [], runtime, external_send: false });
+  const runningBySid = new Map<string, { status: string; tool_name: string | null }>();
+  for (const m of Array.isArray(runningMsgs) ? runningMsgs : []) {
+    const sid = String(m.session_id || "");
+    if (sid && !runningBySid.has(sid)) {
+      runningBySid.set(sid, {
+        status: String(m.status || "streaming"),
+        tool_name: typeof m.tool_name === "string" ? m.tool_name : null,
+      });
+    }
+  }
+  const enrichedSessions = (sessions || []).map((s: Record<string, unknown>) => {
+    const sid = String(s.session_id || "");
+    const active = runningBySid.get(sid);
+    return {
+      ...s,
+      is_running: Boolean(active),
+      active_tool_name: active?.tool_name ?? null,
+    };
+  });
+  return json({ ok: true, sessions: enrichedSessions, runtime, external_send: false });
 }
 
 function getBeijingDateInfo(offsetDays = 0) {
@@ -1977,7 +2151,7 @@ async function handleServiceHeadlessPi(
                 Deno.env.get("EDUPI_CLOUD_LLM_MODEL")?.trim() || "group/coding-free",
                 Deno.env.get("EDUPI_CLOUD_LLM_FALLBACK_MODEL")?.trim() || "group/coding-l1",
               ],
-              tools_count: 51,
+              tools_count: 54,
               voice_qwen: Boolean(resolveQwenVoiceConfig()),
             },
             last_heartbeat_at: nowIso,
@@ -2801,11 +2975,27 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("session_id", msg.session_id)
       .maybeSingle();
 
-    await context.adminDb
-      .from("chat_messages")
-      .update({ status: "streaming", content: "", error_message: null, runner_kind: "cloud", updated_at: new Date().toISOString() })
-      .eq("workspace_id", context.workspaceId)
-      .eq("message_id", messageId);
+    const retryNowIso = new Date().toISOString();
+    await Promise.all([
+      context.adminDb
+        .from("chat_messages")
+        .update({
+          status: "streaming",
+          content: "",
+          tool_name: null,
+          tool_status: null,
+          error_message: null,
+          runner_kind: "cloud",
+          updated_at: retryNowIso,
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("message_id", messageId),
+      context.adminDb
+        .from("chat_sessions")
+        .update({ status: "running", updated_at: retryNowIso })
+        .eq("workspace_id", context.workspaceId)
+        .eq("session_id", msg.session_id),
+    ]);
 
     const retryWslhToken = request.headers.get("x-wslh-session-token")?.trim() || null;
     scheduleBackground(
@@ -4179,6 +4369,295 @@ async function handlePost(request: Request): Promise<Response> {
       // keep raw URL
     }
     return json({ ok: true, signed_url: signedUrl, storage_path: storagePath, external_send: false });
+  }
+
+  if (action === "zhixue_save_session") {
+    const rawToken = typeof body.token === "string" ? body.token.trim().slice(0, 4000) : "";
+    const rawCookie = typeof body.cookie_header === "string" ? body.cookie_header.trim().slice(0, 12_000) : "";
+    if (!rawToken && !rawCookie) {
+      throw new ApiError(400, "invalid_request", "缺少智学网登录令牌或会话 Cookie");
+    }
+    const verifyFlag = body.verify !== false;
+    let verifiedToken = rawToken;
+    let schoolId = text(body.school_id, 160) || "";
+    let schoolName: string | null = null;
+    let teacherName: string | null = null;
+    let lastStatus = "ok";
+    let lastError: string | null = null;
+
+    if (verifyFlag) {
+      const check = await verifyZhixueCredentialsHttp({ token: rawToken, cookieHeader: rawCookie });
+      if (!check.ok) {
+        throw new ApiError(401, "zhixue_auth_failed", check.error || "智学网登录态校验失败，请确认已完成登录后重试。");
+      }
+      verifiedToken = check.token || rawToken;
+      if (check.schoolId && !schoolId) schoolId = check.schoolId;
+      schoolName = check.schoolName;
+      teacherName = check.teacherName;
+    }
+
+    const { data: existing } = await context.adminDb
+      .from("workspace_connectors")
+      .select("credentials_json,meta_json")
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", "zhixue")
+      .maybeSingle();
+    const prevCreds = (existing?.credentials_json || {}) as ZhixueStoredCredentials;
+    const prevMeta = (existing?.meta_json && typeof existing.meta_json === "object"
+      ? existing.meta_json
+      : {}) as Record<string, unknown>;
+    const nowIso = new Date().toISOString();
+
+    const nextCreds: ZhixueStoredCredentials = {
+      ...prevCreds,
+      ...(verifiedToken ? { token: verifiedToken } : {}),
+      ...(rawCookie ? { cookieHeader: rawCookie } : {}),
+      ...(text(body.class_name, 120) ? { className: text(body.class_name, 120)! } : {}),
+      ...(text(body.class_id, 160) ? { classId: text(body.class_id, 160)! } : {}),
+      ...(schoolId ? { schoolId } : {}),
+      ...(text(body.subject_code, 16) ? { subjectCode: text(body.subject_code, 16)! } : {}),
+      ...(text(body.phase_code, 16) ? { phaseCode: text(body.phase_code, 16)! } : {}),
+      ...(text(body.grade_code, 16) ? { gradeCode: text(body.grade_code, 16)! } : {}),
+    };
+    const nextMeta = {
+      ...prevMeta,
+      ...(teacherName ? { teacher_name: teacherName } : {}),
+      ...(schoolName ? { school_name: schoolName } : {}),
+      summary: teacherName ? `已直连 · ${teacherName}${schoolName ? `（${schoolName}）` : ""}` : "智学网云端会话已就绪",
+    };
+
+    const { error } = await context.adminDb.from("workspace_connectors").upsert(
+      {
+        workspace_id: context.workspaceId,
+        connector_id: "zhixue",
+        display_name: "智学网学情直连",
+        category: "campus",
+        enabled: true,
+        credentials_json: nextCreds,
+        meta_json: nextMeta,
+        last_status: lastStatus,
+        last_error: lastError,
+        last_tested_at: nowIso,
+        updated_by: context.user.id,
+        updated_at: nowIso,
+      },
+      { onConflict: "workspace_id,connector_id" },
+    );
+    if (error) throw new ApiError(503, "zhixue_save_failed", "保存智学网连接失败");
+    return json({
+      ok: true,
+      connected: true,
+      teacher_name: teacherName,
+      school_name: schoolName,
+      school_id: schoolId || null,
+      external_send: false,
+    });
+  }
+
+  if (action === "zhixue_save_config") {
+    const { data: existing } = await context.adminDb
+      .from("workspace_connectors")
+      .select("credentials_json,meta_json,last_status")
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", "zhixue")
+      .maybeSingle();
+    const prevCreds = (existing?.credentials_json || {}) as ZhixueStoredCredentials;
+    const nowIso = new Date().toISOString();
+    const nextCreds: ZhixueStoredCredentials = {
+      ...prevCreds,
+      className: text(body.class_name, 120) ?? prevCreds.className ?? "",
+      subjectCode: text(body.subject_code, 16) ?? prevCreds.subjectCode ?? "02",
+      phaseCode: text(body.phase_code, 16) ?? prevCreds.phaseCode ?? "04",
+      gradeCode: typeof body.grade_code === "string" ? body.grade_code.trim().slice(0, 16) : prevCreds.gradeCode ?? "",
+      classId: typeof body.class_id === "string" ? body.class_id.trim().slice(0, 160) : prevCreds.classId ?? "",
+      schoolId: typeof body.school_id === "string" && body.school_id.trim()
+        ? body.school_id.trim().slice(0, 160)
+        : prevCreds.schoolId ?? "",
+    };
+    const { error } = await context.adminDb.from("workspace_connectors").upsert(
+      {
+        workspace_id: context.workspaceId,
+        connector_id: "zhixue",
+        display_name: "智学网学情直连",
+        category: "campus",
+        enabled: true,
+        credentials_json: nextCreds,
+        meta_json: existing?.meta_json || {},
+        last_status: existing?.last_status || "saved",
+        updated_by: context.user.id,
+        updated_at: nowIso,
+      },
+      { onConflict: "workspace_id,connector_id" },
+    );
+    if (error) throw new ApiError(503, "zhixue_config_failed", "保存智学网配置失败");
+    return json({ ok: true, config: {
+      class_name: nextCreds.className || "",
+      subject_code: nextCreds.subjectCode || "02",
+      phase_code: nextCreds.phaseCode || "04",
+      grade_code: nextCreds.gradeCode || "",
+      school_id: nextCreds.schoolId || "",
+      class_id: nextCreds.classId || "",
+    }, external_send: false });
+  }
+
+  if (action === "zhixue_sync") {
+    const bjMonth = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 7);
+    const month = text(body.month, 16) || bjMonth;
+    const { data: conn } = await context.adminDb
+      .from("workspace_connectors")
+      .select("credentials_json,meta_json")
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", "zhixue")
+      .maybeSingle();
+    const creds = (conn?.credentials_json || {}) as ZhixueStoredCredentials;
+    if (!conn || (!creds.token && !creds.cookieHeader)) {
+      throw new ApiError(400, "zhixue_needs_login", "尚未授权智学网，请先在页面内登录一次智学网。");
+    }
+    try {
+      const synced = await syncZhixueMonthFromCloud({
+        creds,
+        month,
+        className: text(body.class_name, 120) || undefined,
+        subjectCode: text(body.subject_code, 16) || undefined,
+        phaseCode: text(body.phase_code, 16) || undefined,
+        gradeCode: text(body.grade_code, 16) || undefined,
+        schoolId: text(body.school_id, 160) || undefined,
+        classId: text(body.class_id, 160) || undefined,
+      });
+      const saved = await upsertZhixueSnapshotToDb(context.adminDb, context.workspaceId, synced.snapshot);
+      const nowIso = new Date().toISOString();
+      await context.adminDb
+        .from("workspace_connectors")
+        .update({
+          credentials_json: {
+            ...creds,
+            token: synced.refreshedToken,
+            schoolId: synced.schoolId || creds.schoolId,
+            className: saved.class_name,
+            classId: saved.class_id || creds.classId,
+            subjectCode: saved.subject_code,
+            phaseCode: saved.phase_code,
+          },
+          meta_json: {
+            ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
+            available_classes: synced.discoveredClasses,
+            last_sync_summary: `${saved.class_name} ${saved.month}：${saved.reports_count} 份作业，${saved.students_count} 名学生`,
+          },
+          last_status: "ok",
+          last_error: null,
+          last_tested_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("connector_id", "zhixue");
+      return json({
+        ok: true,
+        snapshot: buildZhixueClassAnalytics(saved),
+        available_classes: synced.discoveredClasses,
+        external_send: false,
+      });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : "智学网同步失败";
+      const isNeedsLogin = rawMsg.startsWith("NEEDS_LOGIN:");
+      const cleanMsg = rawMsg.replace(/^NEEDS_LOGIN:/u, "");
+      await context.adminDb
+        .from("workspace_connectors")
+        .update({
+          last_status: isNeedsLogin ? "needs_login" : "error",
+          last_error: cleanMsg.slice(0, 260),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("connector_id", "zhixue");
+      throw new ApiError(isNeedsLogin ? 401 : 502, isNeedsLogin ? "zhixue_needs_login" : "zhixue_sync_failed", cleanMsg);
+    }
+  }
+
+  if (action === "zhixue_upload_snapshot") {
+    const rawSnap = body.snapshot && typeof body.snapshot === "object"
+      ? (body.snapshot as Record<string, unknown>)
+      : null;
+    if (!rawSnap) {
+      throw new ApiError(400, "invalid_request", "缺少智学网快照数据 snapshot");
+    }
+    const source = body.source === "manual" ? "manual" : "desktop";
+    let normalized;
+    try {
+      normalized = normalizeExternalZhixueSnapshot(rawSnap, source);
+    } catch (err) {
+      throw new ApiError(400, "invalid_snapshot", err instanceof Error ? err.message : "智学网快照格式无效");
+    }
+    const saved = await upsertZhixueSnapshotToDb(context.adminDb, context.workspaceId, normalized);
+    const nowIso = new Date().toISOString();
+    const { data: existing } = await context.adminDb
+      .from("workspace_connectors")
+      .select("credentials_json,meta_json,last_status")
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", "zhixue")
+      .maybeSingle();
+    const prevCreds = (existing?.credentials_json || {}) as ZhixueStoredCredentials;
+    const prevMeta = (existing?.meta_json && typeof existing.meta_json === "object"
+      ? existing.meta_json
+      : {}) as Record<string, unknown>;
+    const desktopToken = typeof body.session_token === "string" && body.session_token.trim().length > 20
+      ? body.session_token.trim()
+      : undefined;
+    const desktopCookies = typeof body.cookie_header === "string" && body.cookie_header.trim()
+      ? body.cookie_header.trim().slice(0, 12_000)
+      : undefined;
+    await context.adminDb.from("workspace_connectors").upsert(
+      {
+        workspace_id: context.workspaceId,
+        connector_id: "zhixue",
+        display_name: "智学网学情直连",
+        category: "campus",
+        enabled: true,
+        credentials_json: {
+          ...prevCreds,
+          ...(desktopToken ? { token: desktopToken } : {}),
+          ...(desktopCookies ? { cookieHeader: desktopCookies } : {}),
+          className: saved.class_name,
+          classId: saved.class_id || prevCreds.classId,
+          schoolId: saved.school_id || prevCreds.schoolId,
+          subjectCode: saved.subject_code,
+          phaseCode: saved.phase_code,
+        },
+        meta_json: {
+          ...prevMeta,
+          desktop_last_synced_at: nowIso,
+          last_sync_summary: `桌面端同步 ${saved.class_name} ${saved.month}：${saved.reports_count} 份作业，${saved.students_count} 名学生`,
+        },
+        last_status: desktopToken || prevCreds.token ? "ok" : (existing?.last_status || "desktop_synced"),
+        last_error: null,
+        last_tested_at: nowIso,
+        updated_by: context.user.id,
+        updated_at: nowIso,
+      },
+      { onConflict: "workspace_id,connector_id" },
+    );
+    return json({
+      ok: true,
+      snapshot_key: saved.snapshot_key,
+      reports_count: saved.reports_count,
+      students_count: saved.students_count,
+      snapshot: buildZhixueClassAnalytics(saved),
+      external_send: false,
+    });
+  }
+
+  if (action === "zhixue_disconnect") {
+    await context.adminDb
+      .from("workspace_connectors")
+      .delete()
+      .eq("workspace_id", context.workspaceId)
+      .eq("connector_id", "zhixue");
+    if (body.clear_snapshots === true) {
+      await context.adminDb
+        .from("zhixue_snapshots")
+        .delete()
+        .eq("workspace_id", context.workspaceId);
+    }
+    return json({ ok: true, disconnected: true, external_send: false });
   }
 
   if (action === "test_apns_config") {

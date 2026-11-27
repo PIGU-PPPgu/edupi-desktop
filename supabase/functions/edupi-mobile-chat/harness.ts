@@ -1,4 +1,4 @@
-// EduPi Cloud Agent Harness: Built-in Skills (9), 25 EduPi Workspace, Document/Multimodal Studio & China Connector Tools, 20 Wslh Homeroom Tools, and Remote MCP Bridge
+// EduPi Cloud Agent Harness: Built-in Skills (16), 34 EduPi Workspace, Document/Multimodal Studio, Zhixue & China Connector Tools, 20 Wslh Homeroom Tools, and Remote MCP Bridge
 import {
   classifyDeliverableLeadTime,
   diffMergeCalendarEvents,
@@ -13,6 +13,14 @@ import {
 import { loadSubconsciousState, recordSubconsciousSignal } from "./l4-perception.ts";
 import { callRemoteMcpTool, type McpToolSchema } from "./mcp.ts";
 import { buildWslhOpenAiTools, executeWslhHarnessTool, WSLH_TOOL_CATALOG } from "./wslh.ts";
+import {
+  buildZhixueClassAnalytics,
+  buildZhixueStudentTrend,
+  listZhixueSnapshots,
+  syncZhixueMonthFromCloud,
+  upsertZhixueSnapshotToDb,
+  type ZhixueStoredCredentials,
+} from "./zhixue.ts";
 
 export { WSLH_TOOL_CATALOG };
 
@@ -207,6 +215,15 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
 1. 当老师要求「一整套公开课/单元复习资料打包发我」时，依次调用对应生成工具产出文件，记录每次返回的 \`storage_path\`。
 2. 最后调用 \`edupi_bundle_files(mode="zip", storage_paths=[...])\` 打包成完整 \`.zip\`（或对 PDF + 图表调用 \`mode="merge_pdf"\` 合并成一份打印版 PDF），保留最终 \`edupi-file\` 卡片。`,
   },
+  {
+    skill_id: "builtin-zhixue-analytics",
+    name: "智学网学情抓取、波动诊断与分层巩固卷",
+    description: "直连智学网云端与桌面双通学情快照，精准诊断班级得分率分档、薄弱作业与个人成绩波动，并一键生成分层巩固练习 Word/LaTeX PDF。",
+    content: `# 智学网学情诊断与分层出卷闭环规范
+1. 老师问及智学网作业/考试成绩、班级薄弱点或某位学生得分率变化时，先调用 \`zhixue_class_report\` 或 \`zhixue_student_trend\` 读取云端最新快照（含手机云端直抓与桌面端同步数据）；若老师明确要抓最新月份，可先调用 \`zhixue_sync_now\`。
+2. 严禁编造任何未出现在智学网快照中的分数或排名；若尚未连接智学网，清晰指引老师打开「连接器 → 智学网直连」3 秒登录或通过桌面端同步。
+3. 发现低得分率知识点或成绩下滑学生后，可结合 \`edupi_python_compute\` 做精确分档统计，并主动调用 \`edupi_generate_word\` 或 \`edupi_generate_pdf_latex\` 生成分层巩固练习卷推至手机。`,
+  },
 ];
 
 export const CLOUD_TOOL_CATALOG = [
@@ -223,6 +240,9 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_python_compute", label: "Python/SymPy 数学验算与数据统计", scope: "cloud" },
   { name: "edupi_web_search", label: "联网检索教研与实时资料", scope: "cloud" },
   { name: "edupi_fetch_webpage", label: "抓取网页/公众号全文正文", scope: "cloud" },
+  { name: "zhixue_sync_now", label: "智学网云端即时抓取同步", scope: "cloud" },
+  { name: "zhixue_class_report", label: "智学网班级学情与薄弱项分析", scope: "cloud" },
+  { name: "zhixue_student_trend", label: "智学网学生成绩波动与排名走势", scope: "cloud" },
   { name: "lookup_student", label: "查询学生完整档案", scope: "cloud" },
   { name: "edupi_student_records", label: "读写学生学习与互动记录", scope: "cloud" },
   { name: "edupi_update_student_profile", label: "新建/修订学生档案与家校备注", scope: "cloud" },
@@ -959,6 +979,51 @@ export function buildCloudToolsForTurn(params: {
               },
             },
             required: ["title", "mode", "storage_paths"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "zhixue_sync_now",
+          description: "通过已授权的智学网云端会话，立即以纯 HTTP 拉取指定月份（YYYY-MM）的班级作业/考试报告与全班学生得分率并持久化到云端。",
+          parameters: {
+            type: "object",
+            properties: {
+              month: { type: "string", description: "目标月份 YYYY-MM，留空默认当前自然月" },
+              class_name: { type: "string", description: "可选覆盖班级名称" },
+              subject_code: { type: "string", description: "可选学科代码（01语文/02数学/03英语/04物理/05化学等）" },
+              phase_code: { type: "string", description: "可选学段代码（03小学/04初中/05高中）" },
+            },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "zhixue_class_report",
+          description: "读取当前工作区最新的智学网班级学情快照（同时兼容手机云端直抓与桌面端自动上传的数据），返回作业提交率、得分率分档、薄弱作业与需重点关注学生名单。",
+          parameters: {
+            type: "object",
+            properties: {
+              class_name: { type: "string", description: "可选筛选班级名称" },
+              month: { type: "string", description: "可选筛选月份 YYYY-MM" },
+            },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "zhixue_student_trend",
+          description: "查询指定学生在智学网历次作业与考试中的得分率变化、班级排名轨迹与进步/下滑诊断。",
+          parameters: {
+            type: "object",
+            properties: {
+              student_name: { type: "string", description: "学生姓名" },
+              class_name: { type: "string", description: "可选班级名筛选" },
+            },
+            required: ["student_name"],
           },
         },
       },
@@ -1996,6 +2061,111 @@ export async function executeHarnessTool(params: {
         error: err instanceof Error ? err.message : "联网检索超时",
       });
     }
+  }
+
+  // 19. Zhixue Dual-Path Academic Analytics Tools (Cloud Pure-HTTP + Desktop Push)
+  if (name === "zhixue_sync_now") {
+    const bjMonth = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 7);
+    const month = typeof args.month === "string" && /^\d{4}-\d{2}$/u.test(args.month.trim())
+      ? args.month.trim()
+      : bjMonth;
+    const { data: conn } = await adminDb
+      .from("workspace_connectors")
+      .select("credentials_json,meta_json,enabled")
+      .eq("workspace_id", workspaceId)
+      .eq("connector_id", "zhixue")
+      .maybeSingle();
+    const creds = (conn?.credentials_json || {}) as ZhixueStoredCredentials;
+    if (!conn || (!creds.token && !creds.cookieHeader)) {
+      return JSON.stringify({
+        ok: false,
+        needs_login: true,
+        error: "当前尚未连接智学网，请老师在手机端「连接器 → 智学网直连」中登录一次（或在桌面端完成一次同步自动上云）。",
+      });
+    }
+    try {
+      const synced = await syncZhixueMonthFromCloud({
+        creds,
+        month,
+        className: typeof args.class_name === "string" ? args.class_name.trim() : undefined,
+        subjectCode: typeof args.subject_code === "string" ? args.subject_code.trim() : undefined,
+        phaseCode: typeof args.phase_code === "string" ? args.phase_code.trim() : undefined,
+      });
+      const saved = await upsertZhixueSnapshotToDb(adminDb, workspaceId, synced.snapshot);
+      await adminDb
+        .from("workspace_connectors")
+        .update({
+          credentials_json: {
+            ...creds,
+            token: synced.refreshedToken,
+            schoolId: synced.schoolId || creds.schoolId,
+            className: saved.class_name,
+            classId: saved.class_id || creds.classId,
+          },
+          meta_json: {
+            ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
+            available_classes: synced.discoveredClasses,
+            last_sync_summary: `${saved.class_name} ${saved.month}：${saved.reports_count} 份作业，${saved.students_count} 名学生`,
+          },
+          last_status: "ok",
+          last_error: null,
+          last_tested_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("workspace_id", workspaceId)
+        .eq("connector_id", "zhixue");
+      return JSON.stringify({ ok: true, analytics: buildZhixueClassAnalytics(saved) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "智学网同步失败";
+      return JSON.stringify({
+        ok: false,
+        needs_login: msg.startsWith("NEEDS_LOGIN:"),
+        error: msg.replace(/^NEEDS_LOGIN:/u, ""),
+      });
+    }
+  }
+
+  if (name === "zhixue_class_report") {
+    const snaps = await listZhixueSnapshots(adminDb, workspaceId, {
+      className: typeof args.class_name === "string" ? args.class_name.trim() : undefined,
+      month: typeof args.month === "string" ? args.month.trim() : undefined,
+      limit: 6,
+    });
+    if (snaps.length === 0) {
+      return JSON.stringify({
+        ok: false,
+        error: "当前工作区暂无已同步的智学网学情快照，请先在「连接器 → 智学网直连」中同步或让桌面端自动上云。",
+      });
+    }
+    return JSON.stringify({
+      ok: true,
+      available_months: snaps.map((s) => ({
+        snapshot_key: s.snapshot_key,
+        class_name: s.class_name,
+        subject: s.subject_name,
+        month: s.month,
+        source: s.source,
+        reports_count: s.reports_count,
+        students_count: s.students_count,
+      })),
+      latest: buildZhixueClassAnalytics(snaps[0]),
+    });
+  }
+
+  if (name === "zhixue_student_trend") {
+    const stuName = String(args.student_name || "").trim();
+    if (!stuName) return JSON.stringify({ ok: false, error: "请提供学生姓名" });
+    const snaps = await listZhixueSnapshots(adminDb, workspaceId, {
+      className: typeof args.class_name === "string" ? args.class_name.trim() : undefined,
+      limit: 12,
+    });
+    if (snaps.length === 0) {
+      return JSON.stringify({
+        ok: false,
+        error: "当前暂无智学网同步记录，请先同步后再查询学生趋势。",
+      });
+    }
+    return JSON.stringify({ ok: true, ...buildZhixueStudentTrend(snaps, stuName) });
   }
 
   return JSON.stringify({ ok: false, error: `未知工具: ${name}` });

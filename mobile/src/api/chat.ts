@@ -92,9 +92,31 @@ export interface MobileChatSession {
   desktop_session_id?: string | null;
   source_kind?: 'mobile' | 'desktop' | string;
   status: 'idle' | 'running' | string;
+  is_running?: boolean;
+  active_tool_name?: string | null;
   last_message_preview: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ActiveBackgroundRun {
+  message_id: string;
+  session_id: string;
+  session_title: string;
+  status: 'queued' | 'streaming' | string;
+  tool_name: string | null;
+  tool_status: string | null;
+  runner_kind: string | null;
+  started_at: string;
+  updated_at: string;
+}
+
+export interface RecentlyCompletedRun {
+  message_id: string;
+  session_id: string;
+  session_title: string;
+  file_name: string | null;
+  completed_at: string;
 }
 
 export interface MobileChatMessage {
@@ -1546,6 +1568,203 @@ export async function parseUploadedAttachment(
       action: 'parse_attachment',
       file_name: fileName,
       content_base64: contentBase64,
+    },
+  });
+}
+
+// ============================================================================
+// Active Background AI Runs (Global Floating Task Capsule)
+// ============================================================================
+export async function fetchActiveChatRuns(workspaceId: string): Promise<{
+  runs: ActiveBackgroundRun[];
+  recently_completed: RecentlyCompletedRun[];
+}> {
+  const res = await chatFetch<{
+    ok: boolean;
+    runs?: ActiveBackgroundRun[];
+    recently_completed?: RecentlyCompletedRun[];
+  }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'active_runs' },
+    timeoutMs: 12_000,
+  });
+  return {
+    runs: Array.isArray(res.runs) ? res.runs : [],
+    recently_completed: Array.isArray(res.recently_completed) ? res.recently_completed : [],
+  };
+}
+
+// ============================================================================
+// Zhixue (智学网) Dual-Path Integration (Scheme A Cloud Pure-HTTP + Scheme B Desktop Sync)
+// ============================================================================
+export interface ZhixueSnapshotAnalytics {
+  snapshot_key: string;
+  source: 'cloud' | 'desktop' | 'manual' | string;
+  class_name: string;
+  subject_name: string;
+  month: string;
+  synced_at: string;
+  reports_count: number;
+  students_count: number;
+  avg_score_rate: number | null;
+  tiers: {
+    excellent_85_plus: number;
+    good_70_84: number;
+    pass_60_69: number;
+    attention_under_60: number;
+  };
+  top_students: { name: string; rate: number; count: number }[];
+  focus_students: { name: string; rate: number; count: number }[];
+  weak_points: {
+    title: string;
+    topic: string;
+    avgScoreRate: number | null;
+    errorRate: number | null;
+    lowCount: number;
+    sampleStudents: string[];
+  }[];
+  recent_reports: {
+    title: string;
+    deployed_at: string | null;
+    submit_num: number | null;
+    total_num: number | null;
+    avg_score: number | null;
+  }[];
+}
+
+export interface ZhixueStatusPayload {
+  connected: boolean;
+  has_cloud_auth: boolean;
+  has_token: boolean;
+  has_cookies: boolean;
+  desktop_online: boolean;
+  last_status: string;
+  last_error: string | null;
+  last_tested_at: string | null;
+  teacher_name: string | null;
+  school_name: string | null;
+  last_sync_summary: string | null;
+  desktop_last_synced_at: string | null;
+  available_classes: { classId: string; className: string }[];
+  config: {
+    class_name: string;
+    class_id: string;
+    school_id: string;
+    subject_code: string;
+    subject_name: string;
+    phase_code: string;
+    grade_code: string;
+  };
+  subjects: { code: string; name: string }[];
+  phases: { code: string; name: string }[];
+  snapshots: ZhixueSnapshotAnalytics[];
+}
+
+export async function fetchZhixueStatus(workspaceId: string): Promise<ZhixueStatusPayload> {
+  const res = await chatFetch<{ ok: boolean; zhixue: ZhixueStatusPayload }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'zhixue' },
+  });
+  return res.zhixue;
+}
+
+export async function saveZhixueSession(
+  workspaceId: string,
+  params: {
+    token?: string;
+    cookieHeader?: string;
+    className?: string;
+    subjectCode?: string;
+    phaseCode?: string;
+    schoolId?: string;
+    verify?: boolean;
+  },
+) {
+  return chatFetch<{
+    ok: boolean;
+    connected: boolean;
+    teacher_name: string | null;
+    school_name: string | null;
+    school_id: string | null;
+  }>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 25_000,
+    body: {
+      action: 'zhixue_save_session',
+      ...(params.token ? { token: params.token } : {}),
+      ...(params.cookieHeader ? { cookie_header: params.cookieHeader } : {}),
+      ...(params.className ? { class_name: params.className } : {}),
+      ...(params.subjectCode ? { subject_code: params.subjectCode } : {}),
+      ...(params.phaseCode ? { phase_code: params.phaseCode } : {}),
+      ...(params.schoolId ? { school_id: params.schoolId } : {}),
+      verify: params.verify !== false,
+    },
+  });
+}
+
+export async function saveZhixueConfig(
+  workspaceId: string,
+  params: {
+    className?: string;
+    subjectCode?: string;
+    phaseCode?: string;
+    gradeCode?: string;
+    classId?: string;
+    schoolId?: string;
+  },
+) {
+  return chatFetch<{ ok: boolean }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'zhixue_save_config',
+      class_name: params.className ?? '',
+      subject_code: params.subjectCode ?? '02',
+      phase_code: params.phaseCode ?? '04',
+      grade_code: params.gradeCode ?? '',
+      class_id: params.classId ?? '',
+      school_id: params.schoolId ?? '',
+    },
+  });
+}
+
+export async function syncZhixueCloud(
+  workspaceId: string,
+  params: {
+    month?: string;
+    className?: string;
+    subjectCode?: string;
+    phaseCode?: string;
+    gradeCode?: string;
+    classId?: string;
+    schoolId?: string;
+  } = {},
+) {
+  return chatFetch<{
+    ok: boolean;
+    snapshot: ZhixueSnapshotAnalytics;
+    available_classes?: { classId: string; className: string }[];
+  }>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 60_000,
+    body: {
+      action: 'zhixue_sync',
+      ...(params.month ? { month: params.month } : {}),
+      ...(params.className ? { class_name: params.className } : {}),
+      ...(params.subjectCode ? { subject_code: params.subjectCode } : {}),
+      ...(params.phaseCode ? { phase_code: params.phaseCode } : {}),
+      ...(params.gradeCode ? { grade_code: params.gradeCode } : {}),
+      ...(params.classId ? { class_id: params.classId } : {}),
+      ...(params.schoolId ? { school_id: params.schoolId } : {}),
+    },
+  });
+}
+
+export async function disconnectZhixue(workspaceId: string, clearSnapshots = false) {
+  return chatFetch<{ ok: boolean; disconnected: boolean }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'zhixue_disconnect',
+      clear_snapshots: clearSnapshots,
     },
   });
 }

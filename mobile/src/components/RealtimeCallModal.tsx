@@ -159,6 +159,10 @@ export function RealtimeCallModal({
     undoToken?: string | null;
     undoing?: boolean;
   } | null>(null);
+  const [backgroundDispatch, setBackgroundDispatch] = useState<{
+    sessionId: string;
+    title: string;
+  } | null>(null);
   const [errorNote, setErrorNote] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
@@ -530,6 +534,7 @@ export function RealtimeCallModal({
       setUserCaption('');
       setAssistantCaption('');
       setToolBadge(null);
+      setBackgroundDispatch(null);
       setErrorNote(null);
       setElapsedSec(0);
 
@@ -678,13 +683,20 @@ export function RealtimeCallModal({
               }
               if (msg.background_running) {
                 triggerSuccessHaptic();
+                const bgTitle = msg.title ? String(msg.title).slice(0, 22) : '教学文档与文件';
+                if (msg.session_id) {
+                  setBackgroundDispatch({
+                    sessionId: String(msg.session_id),
+                    title: bgTitle,
+                  });
+                }
                 setToolBadge({
-                  label: `已挂载后台生成${msg.title ? ` · ${msg.title.slice(0, 14)}` : ''}`,
+                  label: `已挂载后台生成 · ${bgTitle}`,
                   ok: true,
                   running: false,
                   undoToken: null,
                 });
-                showToast('已挂载后台执行，挂断后在对话中即可查看进度与下载', 'info');
+                showToast('已挂载后台执行，点卡片或挂断后即可直看进度', 'info');
               }
               break;
             }
@@ -1216,7 +1228,37 @@ export function RealtimeCallModal({
               ) : null}
             </View>
 
-            {toolBadge ? (
+            {backgroundDispatch ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`后台制作中：${backgroundDispatch.title}，点此查看进度`}
+                onPress={() => {
+                  triggerLightHaptic();
+                  void handleHangUp();
+                }}
+                style={[
+                  styles.toolBadge,
+                  {
+                    backgroundColor: colors.accentSoft,
+                    borderColor: colors.accent,
+                    paddingVertical: 7,
+                    paddingHorizontal: 12,
+                  },
+                ]}>
+                <SymbolIcon name="bolt.horizontal.circle.fill" size={14} color={colors.accent} />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    typography.caption1,
+                    { color: colors.accent, fontWeight: '700', maxWidth: 180 },
+                  ]}>
+                  后台制作中 · {backgroundDispatch.title}
+                </Text>
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '800' }]}>
+                  查看 →
+                </Text>
+              </Pressable>
+            ) : toolBadge ? (
               <View
                 style={[
                   styles.toolBadge,

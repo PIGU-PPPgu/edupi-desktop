@@ -26,6 +26,7 @@ interface MobileChatRelayState {
   busy: boolean;
   sessionMap: Map<string, string>;
   syncedModifiedById: Map<string, string>;
+  syncedZhixueMtimes: Map<string, number>;
 }
 
 const g = globalThis as unknown as {
@@ -43,6 +44,7 @@ function getState(): MobileChatRelayState {
       busy: false,
       sessionMap: new Map(),
       syncedModifiedById: new Map(),
+      syncedZhixueMtimes: new Map(),
     };
   }
   return g.__edupiMobileChatRelay;
@@ -381,6 +383,83 @@ export async function syncDesktopHarnessToCloud(): Promise<{ skills: number; mcp
   return { skills: syncedSkills, mcpServers: syncedMcp };
 }
 
+/**
+ * Scheme B (Desktop -> Cloud): Detects local `.edupi/zhixue/sync-snapshot.json` written by
+ * `desktop/zhixue-sync-worker.mjs` and pushes it idempotently to `edupi.zhixue_snapshots`
+ * so iOS mobile & Cloud Agent always have immediate access to desktop-synced Zhixue reports.
+ */
+export async function syncDesktopZhixueToCloud(): Promise<{ uploaded: number }> {
+  const relay = getState();
+  let uploaded = 0;
+  try {
+    const candidateRoots = Array.from(
+      new Set(
+        [
+          process.env.EDUPI_DATA_ROOT?.trim(),
+          process.cwd(),
+          os.homedir(),
+          path.join(os.homedir(), ".pi", "agent"),
+        ].filter((v): v is string => Boolean(v)),
+      ),
+    );
+    for (const root of candidateRoots) {
+      const zhixueDir = path.join(root, ".edupi", "zhixue");
+      const snapFile = path.join(zhixueDir, "sync-snapshot.json");
+      if (!fs.existsSync(snapFile)) continue;
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(snapFile);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile() || stat.size <= 2 || stat.size > 12 * 1024 * 1024) continue;
+      if (relay.syncedZhixueMtimes.get(snapFile) === stat.mtimeMs) continue;
+
+      const snapshot = JSON.parse(fs.readFileSync(snapFile, "utf8")) as Record<string, unknown>;
+      // Optionally bridge fresh desktop session token/cookies so phone can also refresh without PC
+      let sessionToken: string | undefined;
+      let cookieHeader: string | undefined;
+      const sessionFile = path.join(zhixueDir, "session.json");
+      if (fs.existsSync(sessionFile)) {
+        try {
+          const sess = JSON.parse(fs.readFileSync(sessionFile, "utf8")) as {
+            token?: string;
+            cookies?: Array<{ name?: string; value?: string; domain?: string }>;
+          };
+          if (typeof sess.token === "string" && sess.token.trim().length > 20) {
+            sessionToken = sess.token.trim();
+          }
+          if (Array.isArray(sess.cookies) && sess.cookies.length > 0) {
+            const zhCookies = sess.cookies
+              .filter((c) => c?.name && c?.value && String(c.domain || "").includes("zhixue.com"))
+              .map((c) => `${c.name}=${c.value}`);
+            if (zhCookies.length > 0) {
+              cookieHeader = zhCookies.join("; ").slice(0, 12_000);
+            }
+          }
+        } catch {
+          // ignore unreadable desktop session
+        }
+      }
+
+      const res = await callMobileChatEdge({
+        action: "zhixue_upload_snapshot",
+        source: "desktop",
+        snapshot,
+        ...(sessionToken ? { session_token: sessionToken } : {}),
+        ...(cookieHeader ? { cookie_header: cookieHeader } : {}),
+      });
+      if (res?.ok) {
+        relay.syncedZhixueMtimes.set(snapFile, stat.mtimeMs);
+        uploaded += 1;
+      }
+    }
+  } catch {
+    // Never interrupt desktop runtime on transient cloud upload errors.
+  }
+  return { uploaded };
+}
+
 export function startMobileChatRelay(): void {
   const relay = getState();
   if (relay.running) return;
@@ -388,12 +467,14 @@ export function startMobileChatRelay(): void {
   void sendHeartbeat("online");
   void syncDesktopHistoryToCloud();
   void syncDesktopHarnessToCloud();
+  void syncDesktopZhixueToCloud();
   relay.heartbeatTimer = setInterval(() => {
     void sendHeartbeat(relay.busy ? "busy" : "online");
   }, 25_000);
   relay.historySyncTimer = setInterval(() => {
     void syncDesktopHistoryToCloud();
-  }, 60_000);
+    void syncDesktopZhixueToCloud();
+  }, 45_000);
   void pollLoop();
 }
 
