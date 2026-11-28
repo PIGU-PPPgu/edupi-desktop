@@ -168,7 +168,7 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(cls, /StudentCoreToolsSheet/);
 
   const relNotes = fs.readFileSync(path.join(MOBILE, "src/utils/releaseNotes.ts"), "utf8");
-  assert.match(relNotes, /CURRENT_APP_BUILD = 35/);
+  assert.match(relNotes, /CURRENT_APP_BUILD = 36/);
 
   // Build 35 (M42): Non-blocking onboarding + Living BotAvatarCanvas on incoming calls + π particle cloud on Login
   const onboardSrc = fs.readFileSync(path.join(MOBILE, "src/components/OnboardingGuide.tsx"), "utf8");
@@ -189,6 +189,19 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(orbSrc, /variant\?: DissolveOrbVariant/);
   const loginSrc = fs.readFileSync(path.join(MOBILE, "src/app/login.tsx"), "utf8");
   assert.match(loginSrc, /variant="pi"/);
+
+  // Build 36 (M43): Memoized chat + 47-skill quick picker + Spotlight search + 2D weekly timetable + 3s student overview
+  assert.match(chatSrc, /ChatMessageBubble/);
+  assert.match(chatSrc, /ChatSkillPickerSheet/);
+  assert.match(chatSrc, /handleSaveMessageAsMemory/);
+  const bubbleSrc = fs.readFileSync(path.join(MOBILE, "src/components/ChatMessageBubble.tsx"), "utf8");
+  assert.match(bubbleSrc, /React\.memo/);
+  assert.match(bubbleSrc, /存记忆/);
+  assert.match(homeSrc, /GlobalSearchSheet/);
+  assert.match(sched, /WeeklyTimetableGrid/);
+  assert.match(stu, /zhixueSignal/);
+  assert.match(stu, /eventFilter/);
+  assert.match(stu, /防错发家长/);
 });
 
 if (LIVE) {

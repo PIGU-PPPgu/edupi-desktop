@@ -13,6 +13,7 @@ import type { WslhScheduleItem } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
 import { CalendarImportSheet } from '@/components/CalendarImportSheet';
 import { ScheduleCoreDrawer } from '@/components/ScheduleCoreDrawer';
+import { WeeklyTimetableGrid } from '@/components/WeeklyTimetableGrid';
 import {
   useAddCalendarItemMutation,
   useAddTimetableSlotMutation,
@@ -103,6 +104,7 @@ export default function ScheduleScreen() {
   const deleteScheduleMutation = useDeleteScheduleItemMutation();
 
   const [mode, setMode] = useState<'timetable' | 'calendar' | 'wslh'>('timetable');
+  const [timetableView, setTimetableView] = useState<'grid' | 'list'>('grid');
   const [importSheetOpen, setImportSheetOpen] = useState(false);
   const [coreScheduleOpen, setCoreScheduleOpen] = useState(false);
   const [sharedImportFile, setSharedImportFile] = useState<{ uri: string; name: string } | null>(
@@ -234,6 +236,17 @@ export default function ScheduleScreen() {
     setCalDate(getTodayIso());
     setCalType('教学安排');
     setCalNotes('');
+    setFormOpen(true);
+  };
+
+  const openAddSlotAt = (dayOfWeek: number, period: number) => {
+    setEditingKind('timetable');
+    setEditingId(null);
+    setSlotDay(dayOfWeek);
+    setSlotPeriod(String(period));
+    setSlotSubject('');
+    setSlotClass('');
+    setSlotNotes('');
     setFormOpen(true);
   };
 
@@ -520,32 +533,99 @@ export default function ScheduleScreen() {
       ) : activeMode === 'timetable' ? (
         groupedTimetable.length > 0 || (wslh.linked && groupedWslhTimetable.length > 0) ? (
           <View style={{ gap: spacing.lg }}>
-            {groupedTimetable.map((group) => (
-              <View key={group.day} style={{ gap: spacing.xs }}>
-                <SectionHeader
-                  title={group.day === todayWeekday ? `${group.label} · 今天` : group.label}
-                />
-                <GroupedList variant="flat">
-                  {group.slots.map((slot) => (
-                    <Row
-                      key={slot.id}
-                      title={slot.subject || '课程'}
-                      subtitle={slot.notes || undefined}
-                      leading={
-                        <Text style={[typography.caption1, styles.leftCol, { color: colors.textDim }]}>
-                          {formatPeriodLabel(slot.period) || '课节'}
-                        </Text>
-                      }
-                      trailing={
-                        slot.class_name ? <Pill label={slot.class_name} tone="neutral" /> : null
-                      }
-                      chevron
-                      onPress={() => setSelectedSlot(slot)}
-                    />
-                  ))}
-                </GroupedList>
+            {timetable.length > 0 ? (
+              <View style={{ gap: spacing.sm }}>
+                <View style={styles.viewToggleRow}>
+                  <Text style={[typography.caption1, { color: colors.textDim, flex: 1 }]}>
+                    {timetableView === 'grid'
+                      ? '点课节查详情/一键备课，点空白格补课'
+                      : `共 ${timetable.length} 节周课表`}
+                  </Text>
+                  <View
+                    style={[
+                      styles.viewToggleGroup,
+                      { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
+                    ]}>
+                    {(
+                      [
+                        { id: 'grid', label: '周网格' },
+                        { id: 'list', label: '列表' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = timetableView === opt.id;
+                      return (
+                        <Pressable
+                          key={opt.id}
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerSelectionHaptic();
+                            setTimetableView(opt.id);
+                          }}
+                          style={[
+                            styles.viewTogglePill,
+                            active
+                              ? { backgroundColor: colors.surface, borderColor: colors.borderStrong }
+                              : null,
+                          ]}>
+                          <Text
+                            style={[
+                              typography.caption1,
+                              {
+                                color: active ? colors.text : colors.textMuted,
+                                fontWeight: active ? '700' : '500',
+                              },
+                            ]}>
+                            {opt.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                {timetableView === 'grid' ? (
+                  <WeeklyTimetableGrid
+                    timetable={timetable}
+                    onSelectSlot={setSelectedSlot}
+                    onQuickAddAt={openAddSlotAt}
+                  />
+                ) : (
+                  <View style={{ gap: spacing.lg }}>
+                    {groupedTimetable.map((group) => (
+                      <View key={group.day} style={{ gap: spacing.xs }}>
+                        <SectionHeader
+                          title={group.day === todayWeekday ? `${group.label} · 今天` : group.label}
+                        />
+                        <GroupedList variant="flat">
+                          {group.slots.map((slot) => (
+                            <Row
+                              key={slot.id}
+                              title={slot.subject || '课程'}
+                              subtitle={slot.notes || undefined}
+                              leading={
+                                <Text
+                                  style={[
+                                    typography.caption1,
+                                    styles.leftCol,
+                                    { color: colors.textDim },
+                                  ]}>
+                                  {formatPeriodLabel(slot.period) || '课节'}
+                                </Text>
+                              }
+                              trailing={
+                                slot.class_name ? <Pill label={slot.class_name} tone="neutral" /> : null
+                              }
+                              chevron
+                              onPress={() => setSelectedSlot(slot)}
+                            />
+                          ))}
+                        </GroupedList>
+                      </View>
+                    ))}
+                  </View>
+                )}
               </View>
-            ))}
+            ) : null}
 
             {wslh.linked && groupedWslhTimetable.length > 0 ? (
               <View style={{ gap: spacing.md }}>
@@ -1372,6 +1452,27 @@ export default function ScheduleScreen() {
 }
 
 const styles = StyleSheet.create({
+  viewToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  viewToggleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 2,
+    gap: 2,
+  },
+  viewTogglePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+  },
   monthBar: {
     flexDirection: 'row',
     alignItems: 'center',

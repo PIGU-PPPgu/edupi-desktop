@@ -2,7 +2,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 export const CURRENT_APP_VERSION = '1.0.0';
-export const CURRENT_APP_BUILD = 35;
+export const CURRENT_APP_BUILD = 36;
 
 const LAST_SEEN_BUILD_KEY = 'edupi_last_seen_release_build_v1';
 
@@ -22,6 +22,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 36,
+    version: '1.0.0',
+    date: '2026-11-29',
+    title: '对话一键调 47 技能、首页全局秒搜、二维周课表与学生 3 秒速览',
+    summary: '把老师每天点得最勤的 4 个高频页面彻底顺手了一遍：长对话打字不卡、首页顶部秒搜全局、课表一眼看全周、点进学生 3 秒看清多源学情。',
+    highlights: [
+      {
+        icon: 'sparkles',
+        title: '对话页一键召唤 47 项教学技能 + 长对话零卡顿',
+        desc: '输入框上方新增「技能」快捷入口，47 项教学技能与 4 大能力包随时搜、一键发；历史消息独立缓存并新增「存记忆」按钮，长对话输入更跟手。',
+      },
+      {
+        icon: 'magnifyingglass',
+        title: '首页右上角全局秒搜（Spotlight）',
+        desc: '点开放大镜即可瞬时搜索学生、任务、47 项技能、历史对话、周课表、教学材料和工作区记忆，一点直达。',
+      },
+      {
+        icon: 'calendar',
+        title: '周课表全新二维彩色网格视图',
+        desc: '课表默认展示周一至周五（自动扩展周末）二维彩色课格，高亮今天与当前正在上的课；点课节直接备课，点空白格直接补课。',
+      },
+      {
+        icon: 'person.text.rectangle',
+        title: '学生详情 3 秒多源速览 + 时间轴筛选',
+        desc: '头部一栏同时看到观察记录、班务行为分与智学网最新得分状态，支持一键进「防错发家长」核对与按分类筛选时间轴。',
+      },
+    ],
+  },
   {
     build_number: 35,
     version: '1.0.0',

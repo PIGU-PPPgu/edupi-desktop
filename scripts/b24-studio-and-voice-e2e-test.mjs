@@ -94,6 +94,7 @@ await test("1. Native Swift gentle connect/disconnect chimes + RealtimeCallModal
   const duplexIdx = fs.readFileSync(path.join(MOBILE, "modules/edupi-duplex-audio/index.ts"), "utf8");
   const rtSrc = fs.readFileSync(path.join(MOBILE, "src/components/RealtimeCallModal.tsx"), "utf8");
   const chatSrc = fs.readFileSync(path.join(MOBILE, "src/app/chat.tsx"), "utf8");
+  const bubbleSrc = fs.readFileSync(path.join(MOBILE, "src/components/ChatMessageBubble.tsx"), "utf8");
   const appJson = JSON.parse(fs.readFileSync(path.join(MOBILE, "app.json"), "utf8"));
 
   assert.ok(Number(appJson.expo.ios.buildNumber) >= 24, `Expected buildNumber >= 24, got ${appJson.expo.ios.buildNumber}`);
@@ -108,7 +109,8 @@ await test("1. Native Swift gentle connect/disconnect chimes + RealtimeCallModal
   assert.match(rtSrc, /playNativeDisconnectChime\(\)/);
   assert.match(rtSrc, /buildGentleChimeWavBase64\('connect'\)/);
   assert.match(chatSrc, /latestVoiceSessionIdRef/);
-  assert.match(chatSrc, /ChatFileCardGroup/);
+  assert.match(chatSrc, /ChatMessageBubble/);
+  assert.match(bubbleSrc, /ChatFileCardGroup/);
   assert.match(chatSrc, /extractFilesFromMarkdown/);
 });
 

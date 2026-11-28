@@ -19,7 +19,6 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -44,6 +43,7 @@ import {
   setThinkingLevel,
   synthesizeVoiceTts,
   transcribeVoiceAsr,
+  upsertMemory,
   type ChatAttachmentPayload,
   type ChatRuntimeSummary,
   type ExecutionTarget,
@@ -53,19 +53,12 @@ import {
 } from '@/api';
 import { wslhApi } from '@/api/wslh';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
-import { ChatFileCardGroup } from '@/components/ChatFileCard';
+import { ChatMessageBubble } from '@/components/ChatMessageBubble';
+import { ChatSkillPickerSheet } from '@/components/ChatSkillPickerSheet';
 import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
-import {
-  ConnectorActionBatchGroup,
-  extractConnectorActionsFromMarkdown,
-} from '@/components/ConnectorActionCard';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import { RealtimeCallModal } from '@/components/RealtimeCallModal';
 import { VoiceCallModal } from '@/components/VoiceCallModal';
-import {
-  extractWslhActionsFromMarkdown,
-  WslhActionBatchGroup,
-} from '@/components/WslhActionConfirmCard';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import {
   playBase64Audio,
@@ -86,16 +79,13 @@ import {
   EmptyState,
   GroupedList,
   IconButton,
-  MarkdownText,
   Pill,
   ReasoningEffortSlider,
   Row,
   SectionHeader,
   Sheet,
   SymbolIcon,
-  ThinkingMorphCard,
   VoiceGlowBar,
-  extractThinkingFromMarkdown,
   getThinkingDisplayModeSync,
   loadThinkingDisplayMode,
   saveThinkingDisplayMode,
@@ -105,13 +95,11 @@ import {
   triggerSuccessHaptic,
   useKeyboardOverlap,
   useToast,
-  type ParsedThinkingBlock,
   type ThinkingDisplayMode,
 } from '@/ui';
 import { getDraftSync, loadDraft, saveDraft } from '@/utils/chatDrafts';
 import { extractFilesFromMarkdown } from '@/utils/chatFileBlocks';
 import { mergeMonotonicMessages, mergeRealtimeMessage } from '@/utils/chatStreamMerge';
-import { copyTextToClipboard } from '@/utils/copyTemplates';
 
 const STARTER_PROMPTS = [
   '总结本周班级学情亮点与需要重点关注的学生',
@@ -354,6 +342,8 @@ export default function ChatModalScreen() {
     }
   }
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [savingMemoryMsgId, setSavingMemoryMsgId] = useState<string | null>(null);
+  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [thinkingSliderOpen, setThinkingSliderOpen] = useState(false);
@@ -446,6 +436,44 @@ export default function ChatModalScreen() {
     },
     [showToast, speakingMsgId, workspaceId],
   );
+
+  const handleSaveMessageAsMemory = useCallback(
+    async (msgId: string, content: string) => {
+      if (!workspaceId) return;
+      const trimmed = content.trim();
+      if (!trimmed) return;
+      setSavingMemoryMsgId(msgId);
+      triggerLightHaptic();
+      try {
+        const snippet = trimmed.length > 500 ? `${trimmed.slice(0, 497)}…` : trimmed;
+        await upsertMemory(workspaceId, { category: 'teaching', content: snippet });
+        triggerSuccessHaptic();
+        showToast('已存入工作区教学记忆库', 'success');
+        void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+      } catch (err) {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '存入记忆失败', 'error');
+      } finally {
+        setSavingMemoryMsgId((cur) => (cur === msgId ? null : cur));
+      }
+    },
+    [queryClient, showToast, workspaceId],
+  );
+
+  const handleReplayThinking = useCallback((msgId: string) => {
+    setReplayNonces((prev) => ({
+      ...prev,
+      [msgId]: (prev[msgId] ?? 0) + 1,
+    }));
+  }, []);
+
+  const handleOpenConnectorsSheet = useCallback(() => {
+    setConnectorsOpen(true);
+  }, []);
+
+  const handleOpenModelConfigSheet = useCallback(() => {
+    setModelConfigOpen(true);
+  }, []);
 
   const draftScopeKey = useMemo(() => {
     if (linkedTaskId) return `task:${workspaceId || 'ws'}:${linkedTaskId}`;
@@ -1353,6 +1381,36 @@ export default function ChatModalScreen() {
     }
   };
 
+  // Referentially stable action proxy for React.memo ChatMessageBubble items
+  const bubbleCallbacksRef = useRef({
+    handleCancel,
+    handleRetry,
+    handleForkFromMessage,
+    handleSpeakAssistantMessage,
+    dispatchTurn,
+  });
+  useEffect(() => {
+    bubbleCallbacksRef.current = {
+      handleCancel,
+      handleRetry,
+      handleForkFromMessage,
+      handleSpeakAssistantMessage,
+      dispatchTurn,
+    };
+  });
+  const stableBubbleActions = useMemo(
+    () => ({
+      onCancel: (id: string) => void bubbleCallbacksRef.current.handleCancel(id),
+      onRetry: (id: string) => void bubbleCallbacksRef.current.handleRetry(id),
+      onFork: (id: string) => void bubbleCallbacksRef.current.handleForkFromMessage(id),
+      onSpeak: (id: string, text: string) =>
+        void bubbleCallbacksRef.current.handleSpeakAssistantMessage(id, text),
+      onQuickConvert: (prompt: string) =>
+        void bubbleCallbacksRef.current.dispatchTurn({ content: prompt, clearComposer: false }),
+    }),
+    [],
+  );
+
   const handleToggleComposerVoice = async () => {
     if (voiceProcessing) return;
     try {
@@ -1728,325 +1786,33 @@ export default function ChatModalScreen() {
           </View>
         ) : (
           <View style={{ gap: spacing.md }}>
-            {messages.map((msg) => {
-              const isUser = msg.role === 'user';
-              if (isUser) {
-                return (
-                  <View key={msg.message_id} style={styles.userRow}>
-                    <View
-                      style={[
-                        styles.userBubble,
-                        {
-                          backgroundColor: colors.text,
-                          borderRadius: radii.lg,
-                        },
-                      ]}>
-                      <Text selectable style={[typography.body, { color: colors.canvas }]}>
-                        {msg.content}
-                      </Text>
-                    </View>
-                  </View>
-                );
-              }
-
-              const isPending = msg.status === 'queued' || msg.status === 'streaming';
-              const toolLabel = formatToolLabel(msg.tool_name);
-              const parsedThinking = extractThinkingFromMarkdown(msg.content || '');
-              const parsedWslhActions = extractWslhActionsFromMarkdown(parsedThinking.cleanMarkdown);
-              const parsedConnectorActions = extractConnectorActionsFromMarkdown(
-                parsedWslhActions.cleanMarkdown,
-              );
-              const parsedFiles = extractFilesFromMarkdown(parsedConnectorActions.cleanMarkdown);
-              const cleanAnswerMarkdown = parsedFiles.cleanMarkdown;
-              const actions = parsedWslhActions.actions;
-              const connectorActions = parsedConnectorActions.actions;
-              const generatedFiles = parsedFiles.files;
-              const activeToolRunning = Boolean(msg.tool_name && msg.tool_status === 'running');
-
-              // Synthesize a live particle morph stage while streaming before the first token arrives
-              const effectiveThinking: ParsedThinkingBlock | null =
-                parsedThinking.thinking ??
-                (msg.status === 'streaming' && !cleanAnswerMarkdown
-                  ? {
-                      state: 'thinking',
-                      elapsedMs: 0,
-                      steps: [
-                        {
-                          label: toolLabel ? `正在${toolLabel}` : '理解问题与读取工作区上下文',
-                          shape: toolLabel ? 'bricks' : 'magnifier',
-                          status: 'active',
-                        },
-                      ],
-                      reasoning: '',
-                    }
-                  : null);
-
-              return (
-                <View
-                  key={msg.message_id}
-                  style={[
-                    styles.assistantBlock,
-                    {
-                      borderColor: colors.separator,
-                      backgroundColor: colors.surface,
-                      borderRadius: radii.lg,
-                    },
-                  ]}>
-                  <View style={styles.assistantHeader}>
-                    <SymbolIcon
-                      name="sparkles"
-                      size={13}
-                      color={isPending ? colors.accent : colors.textMuted}
-                    />
-                    <Text
-                      style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                      {msg.runner_kind === 'desktop'
-                        ? 'EduPi · 电脑端'
-                        : msg.runner_kind === 'cloud'
-                          ? 'EduPi · 云端空间'
-                          : 'EduPi AI'}
-                    </Text>
-                    {toolLabel && !effectiveThinking ? <Pill label={toolLabel} tone="accent" /> : null}
-                    <View style={{ flex: 1 }} />
-                    {isPending ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => void handleCancel(msg.message_id)}>
-                        <Text
-                          style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                          停止
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-
-                  {effectiveThinking ? (
-                    <ThinkingMorphCard
-                      thinking={effectiveThinking}
-                      isStreaming={isPending}
-                      answerStarted={cleanAnswerMarkdown.length > 0}
-                      activeToolRunning={activeToolRunning}
-                      displayMode={thinkingDisplayMode}
-                      replayNonce={replayNonces[msg.message_id] ?? 0}
-                    />
-                  ) : null}
-
-                  {cleanAnswerMarkdown ||
-                  actions.length > 0 ||
-                  connectorActions.length > 0 ||
-                  generatedFiles.length > 0 ? (
-                    <View style={{ gap: spacing.xs }}>
-                      {cleanAnswerMarkdown ? <MarkdownText content={cleanAnswerMarkdown} /> : null}
-                      {generatedFiles.length > 0 ? (
-                        <ChatFileCardGroup files={generatedFiles} workspaceId={workspaceId} />
-                      ) : null}
-                      {actions.length > 0 ? <WslhActionBatchGroup actions={actions} /> : null}
-                      {connectorActions.length > 0 ? (
-                        <ConnectorActionBatchGroup
-                          actions={connectorActions}
-                          onOpenConnectors={() => setConnectorsOpen(true)}
-                        />
-                      ) : null}
-                    </View>
-                  ) : null}
-
-                  {/* Breathable Bottom Action Strip on Completed AI Replies (with 1-tap Regenerate) */}
-                  {!isPending && msg.status === 'completed' && (cleanAnswerMarkdown || msg.content) ? (
-                    <View style={[styles.msgFooterBar, { borderTopColor: colors.separator }]}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="复制回复正文"
-                        hitSlop={6}
-                        onPress={() => {
-                          void copyTextToClipboard(cleanAnswerMarkdown || msg.content).then((ok) => {
-                            if (ok) {
-                              triggerSuccessHaptic();
-                              showToast('已复制纯净正文，可直接粘贴至微信', 'success');
-                            }
-                          });
-                        }}
-                        style={styles.msgFooterBtn}>
-                        <SymbolIcon name="doc.on.doc" size={12} color={colors.textMuted} />
-                        <Text style={[typography.caption2, { color: colors.textMuted }]}>复制</Text>
-                      </Pressable>
-
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={speakingMsgId === msg.message_id ? '停止朗读' : '朗读回复'}
-                        hitSlop={6}
-                        onPress={() =>
-                          void handleSpeakAssistantMessage(
-                            msg.message_id,
-                            cleanAnswerMarkdown || msg.content,
-                          )
-                        }
-                        style={styles.msgFooterBtn}>
-                        <SymbolIcon
-                          name={speakingMsgId === msg.message_id ? 'stop.circle.fill' : 'speaker.wave.2'}
-                          size={12}
-                          color={speakingMsgId === msg.message_id ? colors.accent : colors.textMuted}
-                        />
-                        <Text
-                          style={[
-                            typography.caption2,
-                            { color: speakingMsgId === msg.message_id ? colors.accent : colors.textMuted },
-                          ]}>
-                          {speakingMsgId === msg.message_id ? '停止' : '朗读'}
-                        </Text>
-                      </Pressable>
-
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="重新生成此回复"
-                        hitSlop={6}
-                        onPress={() => void handleRetry(msg.message_id)}
-                        style={styles.msgFooterBtn}>
-                        <SymbolIcon name="arrow.clockwise" size={12} color={colors.textMuted} />
-                        <Text style={[typography.caption2, { color: colors.textMuted }]}>重刷</Text>
-                      </Pressable>
-
-                      {activeSessionId ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="从此处分叉新会话"
-                          disabled={forkingMsgId === msg.message_id}
-                          hitSlop={6}
-                          onPress={() => void handleForkFromMessage(msg.message_id)}
-                          style={styles.msgFooterBtn}>
-                          <SymbolIcon
-                            name="arrow.branch"
-                            size={12}
-                            color={forkingMsgId === msg.message_id ? colors.accent : colors.textMuted}
-                          />
-                          <Text style={[typography.caption2, { color: colors.textMuted }]}>分叉</Text>
-                        </Pressable>
-                      ) : null}
-
-                      {effectiveThinking ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="重播思考动画"
-                          hitSlop={6}
-                          onPress={() => {
-                            triggerLightHaptic();
-                            setReplayNonces((prev) => ({
-                              ...prev,
-                              [msg.message_id]: (prev[msg.message_id] ?? 0) + 1,
-                            }));
-                          }}
-                          style={styles.msgFooterBtn}>
-                          <SymbolIcon name="sparkles" size={12} color={colors.textMuted} />
-                          <Text style={[typography.caption2, { color: colors.textMuted }]}>思考</Text>
-                        </Pressable>
-                      ) : null}
-
-                      <View style={{ flex: 1 }} />
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="分享回复"
-                        hitSlop={6}
-                        onPress={() => {
-                          triggerLightHaptic();
-                          void Share.share({ message: cleanAnswerMarkdown || msg.content });
-                        }}
-                        style={styles.msgFooterBtn}>
-                        <SymbolIcon name="square.and.arrow.up" size={12} color={colors.textMuted} />
-                      </Pressable>
-                    </View>
-                  ) : null}
-
-                  {/* 1-Tap Document Export Chips below latest substantial text reply (zero typing!) */}
-                  {!isPending &&
-                  !hasPendingTurn &&
-                  msg.status === 'completed' &&
-                  msg.message_id === messages[messages.length - 1]?.message_id &&
-                  generatedFiles.length === 0 &&
-                  (cleanAnswerMarkdown || msg.content).length >= 110 ? (
-                    <View style={styles.convertChipRow}>
-                      {[
-                        { label: '转为 Word', icon: 'doc.text' as const, prompt: '请把你上一条回复直接排版生成一份精美的 Word (.docx) 文档发给我。' },
-                        { label: '做成 PPT', icon: 'play.rectangle' as const, prompt: '请把你上一条回复直接制作成一份 16:9 教学课件 PPT (.pptx) 发给我。' },
-                        { label: '排 LaTeX PDF', icon: 'doc.richtext' as const, prompt: '请把你上一条回复排版成适合 A4 打印的 LaTeX PDF (.pdf) 发给我。' },
-                      ].map((item) => (
-                        <Pressable
-                          key={item.label}
-                          accessibilityRole="button"
-                          onPress={() => void dispatchTurn({ content: item.prompt, clearComposer: false })}
-                          style={[
-                            styles.convertChip,
-                            {
-                              backgroundColor: colors.surfaceSoft,
-                              borderColor: colors.separator,
-                              borderRadius: radii.pill,
-                            },
-                          ]}>
-                          <SymbolIcon name={item.icon} size={11} color={colors.accent} />
-                          <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
-                            {item.label}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </View>
-                  ) : null}
-
-                  {msg.status === 'queued' ? (
-                    <View style={styles.inlineStatus}>
-                      <DotMatrixLoader size={24} grid={5} />
-                      <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
-                        {runtime.desktop_online
-                          ? '已送达电脑端，等待开始生成…'
-                          : executionTarget === 'desktop'
-                            ? '当前选择了「电脑端」，等待电脑上线…'
-                            : '正在排队等待执行…'}
-                      </Text>
-                      {runtime.cloud_online ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() => void handleRetry(msg.message_id)}>
-                          <Text
-                            style={[
-                              typography.caption1,
-                              { color: colors.accent, fontWeight: '600' },
-                            ]}>
-                            立即云端执行
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
-                  ) : msg.status === 'cancelled' ? (
-                    <Text style={[typography.footnote, { color: colors.textDim }]}>
-                      已中断本次生成。
-                    </Text>
-                  ) : msg.status === 'error' ? (
-                    <View style={{ gap: 8 }}>
-                      <Text style={[typography.footnote, { color: colors.danger }]}>
-                        {msg.error_message || '执行遇到问题，请重试。'}
-                      </Text>
-                      <View style={styles.errorActions}>
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() => void handleRetry(msg.message_id)}>
-                          <Text
-                            style={[
-                              typography.footnote,
-                              { color: colors.accent, fontWeight: '600' },
-                            ]}>
-                            重新生成
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() => setModelConfigOpen(true)}>
-                          <Text style={[typography.footnote, { color: colors.textMuted }]}>
-                            检查模型配置
-                          </Text>
-                        </Pressable>
-                      </View>
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })}
+            {messages.map((msg, idx) => (
+              <ChatMessageBubble
+                key={msg.message_id}
+                msg={msg}
+                workspaceId={workspaceId}
+                activeSessionId={activeSessionId}
+                isLatestMessage={idx === messages.length - 1}
+                hasPendingTurn={hasPendingTurn}
+                isSpeaking={speakingMsgId === msg.message_id}
+                isForking={forkingMsgId === msg.message_id}
+                isSavingMemory={savingMemoryMsgId === msg.message_id}
+                replayNonce={replayNonces[msg.message_id] ?? 0}
+                thinkingDisplayMode={thinkingDisplayMode}
+                runtime={runtime}
+                executionTarget={executionTarget}
+                onCancel={stableBubbleActions.onCancel}
+                onRetry={stableBubbleActions.onRetry}
+                onFork={stableBubbleActions.onFork}
+                onSpeak={stableBubbleActions.onSpeak}
+                onSaveMemory={handleSaveMessageAsMemory}
+                onReplayThinking={handleReplayThinking}
+                onQuickConvert={stableBubbleActions.onQuickConvert}
+                onOpenConnectors={handleOpenConnectorsSheet}
+                onOpenModelConfig={handleOpenModelConfigSheet}
+                onToast={showToast}
+              />
+            ))}
           </View>
         )}
         </ScrollView>
@@ -2290,6 +2056,23 @@ export default function ChatModalScreen() {
             />
             <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
               {TARGET_LABEL[executionTarget]}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="快速调用 47 项 Core 教学技能与能力包"
+            onPress={() => {
+              triggerLightHaptic();
+              setSkillPickerOpen(true);
+            }}
+            style={[
+              styles.metaChip,
+              { backgroundColor: colors.accentSoft, borderColor: colors.accent },
+            ]}>
+            <SymbolIcon name="sparkles" size={11} color={colors.accent} />
+            <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+              技能
             </Text>
           </Pressable>
 
@@ -2730,6 +2513,17 @@ export default function ChatModalScreen() {
 
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
+      <ChatSkillPickerSheet
+        visible={skillPickerOpen}
+        onClose={() => setSkillPickerOpen(false)}
+        onSelectPrompt={(prompt, sendNow) => {
+          if (sendNow) {
+            void dispatchTurn({ content: prompt, clearComposer: false });
+          } else {
+            setDraft(prompt);
+          }
+        }}
+      />
       <RealtimeCallModal
         visible={callMode === 'realtime'}
         workspaceId={workspaceId}

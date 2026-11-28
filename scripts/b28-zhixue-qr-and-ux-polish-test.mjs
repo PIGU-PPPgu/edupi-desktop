@@ -66,16 +66,18 @@ await test("1. Zhixue mobile CSS reformatter, zero-password QR save-to-Photos & 
 
 await test("2. Chat 0ms optimistic send, 1-tap Word/PPT/PDF conversion chips, image save-to-Photos & Home recent files", async () => {
   const chatSrc = fs.readFileSync(path.join(MOBILE, "src/app/chat.tsx"), "utf8");
+  const bubbleSrc = fs.readFileSync(path.join(MOBILE, "src/components/ChatMessageBubble.tsx"), "utf8");
   const cardSrc = fs.readFileSync(path.join(MOBILE, "src/components/ChatFileCard.tsx"), "utf8");
   const homeSrc = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/index.tsx"), "utf8");
   const hostSrc = fs.readFileSync(path.join(MOBILE, "src/components/GlobalWalkieTalkieHost.tsx"), "utf8");
 
   assert.match(chatSrc, /opt-u-/);
   assert.match(chatSrc, /opt-a-/);
-  assert.match(chatSrc, /convertChipRow/);
-  assert.match(chatSrc, /转为 Word/);
-  assert.match(chatSrc, /做成 PPT/);
-  assert.match(chatSrc, /排 LaTeX PDF/);
+  assert.match(chatSrc, /ChatMessageBubble/);
+  assert.match(bubbleSrc, /convertChipRow/);
+  assert.match(bubbleSrc, /转为 Word/);
+  assert.match(bubbleSrc, /做成 PPT/);
+  assert.match(bubbleSrc, /排 LaTeX PDF/);
 
   assert.match(cardSrc, /saveBase64ImageToPhotos/);
   assert.match(cardSrc, /存相册/);

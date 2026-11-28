@@ -25,6 +25,7 @@ import { AccountSheet } from '@/components/AccountSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
+import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import {
   GettingStartedCard,
@@ -187,6 +188,7 @@ export default function HomeScreen() {
   const dismissMobileReminderMutation = useWslhDismissMobileReminderMutation();
 
   const [accountOpen, setAccountOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [aiConfigOpen, setAiConfigOpen] = useState(false);
   const [onboardingState, setOnboardingState] = useState<OnboardingState>({
     welcomeCompleted: true,
@@ -913,6 +915,16 @@ export default function HomeScreen() {
         }
         headerRight={
           <>
+            <IconButton
+              icon="magnifyingglass"
+              accessibilityLabel="全局极速搜索"
+              variant="ghost"
+              size={30}
+              onPress={() => {
+                triggerLightHaptic();
+                setGlobalSearchOpen(true);
+              }}
+            />
             <IconButton
               icon="phone.fill"
               accessibilityLabel="与小派实时通话"
@@ -1777,6 +1789,12 @@ export default function HomeScreen() {
       />
 
       <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
+
+      <GlobalSearchSheet
+        visible={globalSearchOpen}
+        onClose={() => setGlobalSearchOpen(false)}
+        onSelectTask={(tid) => setSelectedTaskId(tid)}
+      />
 
       <OnboardingWelcomeModal
         visible={onboardingWelcomeOpen}
