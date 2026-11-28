@@ -100,21 +100,15 @@ async function mutateEvent(request: Request): Promise<Response> {
   const action = body.action;
   if (action === "read_event") {
     const eventId = safeText(body.event_id, 240);
-    if (!eventId || Object.keys(body).some((key) => !["action", "event_id"].includes(key))) {
+    if (!eventId || Object.keys(body).some(key => !["action", "event_id"].includes(key))) {
       throw new ApiError(400, "invalid_request", "事件身份无效");
     }
     const { data, error } = await db.from("student_events").select("*")
       .eq("workspace_id", workspaceId).eq("event_id", eventId).maybeSingle();
     if (error) throw new ApiError(503, "student_events_unavailable", "学生记录回读失败");
     if (!data) throw new ApiError(404, "event_not_found", "学生记录不存在");
-    return json({
-      ok: true,
-      operation: "student-events",
-      action,
-      workspace_id: workspaceId,
-      record: localRecord(data as Record<string, unknown>),
-      external_send: false,
-    });
+    return json({ ok: true, operation: "student-events", action, workspace_id: workspaceId,
+      record: localRecord(data), external_send: false });
   }
   if (action === "set_topic_alias") {
     if (Object.keys(body).some((key) => !["action", "alias", "canonical"].includes(key))) throw new ApiError(400, "invalid_request", "请求字段无效");
@@ -232,10 +226,7 @@ async function mutateEvent(request: Request): Promise<Response> {
   if (readError) throw new ApiError(503, "student_events_unavailable", "学生记录回读失败");
   return json({
     ok: true,
-    operation: "student-events",
-    action,
-    request_id: requestIdValue,
-    workspace_id: workspaceId,
+    operation: "student-events", action, request_id: requestIdValue, workspace_id: workspaceId,
     record: current ? localRecord(current as Record<string, unknown>) : null,
     revision: result.revision ?? current?.revision ?? null,
     replayed: result.replayed === true,

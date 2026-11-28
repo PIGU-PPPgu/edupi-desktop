@@ -1,12 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
+  computeCoreClassroom,
+  publishCoreClassroom,
   readClassroomObject,
+  restoreCoreClassroom,
+  saveCoreClassroom,
   type ClassroomDomain,
   type ClassroomObjectDetail,
+  type CoreClassroomComputeResponse,
 } from '@/api';
-import { useClassroomObjectsQuery } from '@/state/queries';
+import { useClassroomObjectsQuery, useDashboardQuery } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
@@ -335,16 +340,36 @@ function ClassroomDetailContent({
 }
 
 export function SpaceClassroomSheet({ visible, onClose }: SpaceClassroomSheetProps) {
-  const { colors, spacing, typography } = useTheme();
+  const { colors, radii, spacing, typography } = useTheme();
   const { workspaceId } = useSession();
   const { showToast } = useToast();
 
   const [domain, setDomain] = useState<ClassroomDomain>('grades');
   const [detail, setDetail] = useState<ClassroomObjectDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [planTitle, setPlanTitle] = useState('');
+  const [computing, setComputing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [preview, setPreview] = useState<CoreClassroomComputeResponse | null>(null);
 
+  const dashboard = useDashboardQuery();
   const listQuery = useClassroomObjectsQuery(domain, visible);
   const records = listQuery.data ?? [];
+  const students = useMemo(() => dashboard.data?.students ?? [], [dashboard.data?.students]);
+  const primaryClass = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of students) {
+      if (!s.class_name) continue;
+      counts.set(s.class_name, (counts.get(s.class_name) || 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+  }, [students]);
+  const classStudents = useMemo(
+    () => students.filter((s) => !primaryClass || s.class_name === primaryClass),
+    [primaryClass, students],
+  );
 
   const openDetail = async (id: string) => {
     if (!workspaceId) return;
@@ -359,31 +384,206 @@ export function SpaceClassroomSheet({ visible, onClose }: SpaceClassroomSheetPro
     }
   };
 
+  const handleRunCoreCompute = async () => {
+    if (!workspaceId || computing) return;
+    if (classStudents.length === 0) {
+      showToast('当前工作区暂无学生名单，请先在「班级」导入花名册', 'warning');
+      return;
+    }
+    setComputing(true);
+    try {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const className = primaryClass || classStudents[0]?.class_name || '默认班';
+      const title =
+        planTitle.trim() ||
+        `${className}${domain === 'grades' ? '成绩增值分析' : domain === 'seating' ? '智能排座方案' : '两周值日排班'}（${todayIso}）`;
+      let input: Record<string, unknown>;
+      if (domain === 'seating') {
+        const cols = 6;
+        const rowsCount = Math.max(2, Math.ceil(classStudents.length / cols));
+        input = {
+          title,
+          class_name: className,
+          rows: rowsCount,
+          columns: cols,
+          group_size: 4,
+          student_ids: classStudents.map((s) => s.student_id),
+          constraints: { gender_strategy: 'ignore' },
+        };
+      } else if (domain === 'duty') {
+        input = {
+          title,
+          class_name: className,
+          start_date: todayIso,
+          days: 10,
+          weekdays: [1, 2, 3, 4, 5],
+          student_ids: classStudents.map((s) => s.student_id),
+          posts: [
+            { id: 'sweep', name: '扫地整理', count: Math.min(2, Math.max(1, classStudents.length)), weight: 1, gender: 'any' },
+            { id: 'board', name: '擦黑板关窗', count: 1, weight: 1, gender: 'any' },
+          ],
+          max_per_day: 1,
+          max_days_per_week: 2,
+        };
+      } else {
+        input = {
+          title,
+          class_name: className,
+          date: todayIso,
+          subjects: [{ name: '数学', max_score: 100 }],
+          rows: classStudents.slice(0, 60).map((s, idx) => ({
+            row_id: `r-${idx + 1}`,
+            student_id: s.student_id,
+            name: s.name,
+            class_name: s.class_name,
+            scores: { 数学: 80 },
+          })),
+        };
+      }
+      const res = await computeCoreClassroom(workspaceId, { domain, input });
+      setPreview(res);
+      triggerSuccessHaptic();
+      showToast(res.can_save ? 'Core 引擎计算完成，可直接保存' : '计算完成，请查看提示', res.can_save ? 'success' : 'warning');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Core 引擎计算失败', 'error');
+    } finally {
+      setComputing(false);
+    }
+  };
+
+  const handleSavePreview = async () => {
+    if (!workspaceId || !preview || !preview.can_save || saving) return;
+    setSaving(true);
+    try {
+      const id = `${domain}-${Date.now().toString(36)}`;
+      await saveCoreClassroom(workspaceId, {
+        domain,
+        id,
+        expectedRevision: 0,
+        computed: preview.computed,
+        sourceRequest: preview.source_request,
+      });
+      triggerSuccessHaptic();
+      showToast('已通过 Core 校验并保存到云端', 'success');
+      setPreview(null);
+      setCreating(false);
+      setPlanTitle('');
+      void listQuery.refetch();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '保存失败', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePublish = async () => {
+    if (!workspaceId || !detail || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await publishCoreClassroom(workspaceId, {
+        domain: detail.domain,
+        id: detail.id,
+        expectedRevision: detail.revision,
+      });
+      triggerSuccessHaptic();
+      showToast('已发布为教学任务并同步全端', 'success');
+      await openDetail(detail.id);
+      void listQuery.refetch();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '发布失败', 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRestoreVersion = async (targetRevision: number) => {
+    if (!workspaceId || !detail || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await restoreCoreClassroom(workspaceId, {
+        domain: detail.domain,
+        id: detail.id,
+        expectedRevision: detail.revision,
+        targetRevision,
+      });
+      triggerSuccessHaptic();
+      showToast(`已回滚至版本 v${targetRevision}`, 'success');
+      await openDetail(detail.id);
+      void listQuery.refetch();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '回滚失败', 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const versionsList = Array.isArray((detail as unknown as { versions?: { revision?: number }[] })?.versions)
+    ? ((detail as unknown as { versions?: { revision?: number }[] }).versions ?? [])
+    : [];
+
   return (
     <Sheet
       visible={visible}
-      title={detail ? String(detail.input?.title || DOMAIN_LABEL[domain]) : '班级方案'}
+      title={detail ? String(detail.input?.title || DOMAIN_LABEL[domain]) : creating ? `Core 引擎新建${DOMAIN_LABEL[domain]}` : 'Core 班级引擎'}
       onClose={() => {
         if (detail) {
           setDetail(null);
+        } else if (creating) {
+          setCreating(false);
+          setPreview(null);
         } else {
           onClose();
         }
       }}
-      trailingLabel={detail ? '返回列表' : undefined}
-      onTrailingPress={detail ? () => setDetail(null) : undefined}>
+      trailingLabel={detail || creating ? '返回列表' : undefined}
+      onTrailingPress={
+        detail
+          ? () => setDetail(null)
+          : creating
+            ? () => {
+                setCreating(false);
+                setPreview(null);
+              }
+            : undefined
+      }>
       {detail ? (
         <View style={{ gap: spacing.md }}>
           <Card>
             <View style={{ gap: spacing.xs }}>
-              <Pill label={DOMAIN_LABEL[detail.domain]} tone="accent" />
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Pill label={`${DOMAIN_LABEL[detail.domain]} · Core 同源`} tone="accent" />
+                <Pill label={`v${detail.revision}`} tone="neutral" size="sm" />
+              </View>
               <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
                 {String(detail.input?.title || detail.id)}
               </Text>
               <Text style={[typography.footnote, { color: colors.textMuted }]}>
                 {detail.input?.class_name ? `${String(detail.input.class_name)} · ` : ''}
-                版本 v{detail.revision}
+                {detail.task_id ? '已发布到任务板' : '草稿已存云端'}
               </Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: spacing.xs }}>
+                {!detail.task_id ? (
+                  <Button
+                    title={actionBusy ? '发布中…' : '一键发布为任务'}
+                    size="sm"
+                    loading={actionBusy}
+                    onPress={() => void handlePublish()}
+                  />
+                ) : null}
+                {versionsList
+                  .filter((v) => typeof v.revision === 'number' && v.revision < detail.revision)
+                  .slice(-1)
+                  .map((v) => (
+                    <Button
+                      key={v.revision}
+                      title={`回滚到 v${v.revision}`}
+                      size="sm"
+                      variant="secondary"
+                      disabled={actionBusy}
+                      onPress={() => void handleRestoreVersion(Number(v.revision))}
+                    />
+                  ))}
+              </View>
             </View>
           </Card>
 
@@ -399,16 +599,91 @@ export function SpaceClassroomSheet({ visible, onClose }: SpaceClassroomSheetPro
             }}
           />
         </View>
+      ) : creating ? (
+        <View style={{ gap: spacing.md }}>
+          <Card variant="soft" padding="md">
+            <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+              调用固定 Core fc89b3bc 算法引擎计算（{primaryClass || '当前班'}共 {classStudents.length} 人），校验通过后写入统一云端版本表。
+            </Text>
+            <TextInput
+              value={planTitle}
+              onChangeText={setPlanTitle}
+              placeholder={`方案名称（留空自动生成）`}
+              placeholderTextColor={colors.textDim}
+              style={{
+                marginTop: spacing.sm,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: colors.border,
+                borderRadius: radii.md,
+                backgroundColor: colors.surface,
+                color: colors.text,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                fontSize: 14,
+              }}
+            />
+            <View style={{ marginTop: spacing.sm }}>
+              <Button
+                title={computing ? '正在运行 Core 引擎…' : `运行 Core ${DOMAIN_LABEL[domain]}计算`}
+                loading={computing}
+                onPress={() => void handleRunCoreCompute()}
+                fullWidth
+              />
+            </View>
+          </Card>
+
+          {preview ? (
+            <Card variant="soft" padding="md">
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Pill label={`Core ${preview.core_commit.slice(0, 8)}`} tone="accent" size="sm" />
+                <Pill label={preview.can_save ? '校验通过' : '存在待核对项'} tone={preview.can_save ? 'success' : 'warning'} size="sm" />
+              </View>
+              {preview.issues.length > 0 ? (
+                <View style={{ gap: 4, marginTop: spacing.xs }}>
+                  {preview.issues.slice(0, 4).map((iss, idx) => (
+                    <Text key={idx} style={[typography.caption1, { color: colors.textMuted }]}>
+                      · {iss.message || iss.code}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+              <Text style={[typography.caption1, { color: colors.textMuted, marginTop: spacing.xs }]}>
+                {formatReadableValue(preview.result)}
+              </Text>
+              {preview.can_save ? (
+                <View style={{ marginTop: spacing.sm }}>
+                  <Button
+                    title={saving ? '正在保存…' : '保存方案到云端（可回滚/发布）'}
+                    loading={saving}
+                    onPress={() => void handleSavePreview()}
+                    fullWidth
+                  />
+                </View>
+              ) : null}
+            </Card>
+          ) : null}
+        </View>
       ) : (
         <View style={{ gap: spacing.lg }}>
           <SegmentedControl<ClassroomDomain>
             value={domain}
-            onChange={setDomain}
+            onChange={(d) => {
+              setDomain(d);
+              setPreview(null);
+            }}
             options={[
-              { value: 'grades', label: '成绩' },
-              { value: 'seating', label: '座位' },
-              { value: 'duty', label: '值日' },
+              { value: 'grades', label: '成绩增值' },
+              { value: 'seating', label: '智能排座' },
+              { value: 'duty', label: '智能值日' },
             ]}
+          />
+
+          <Button
+            title={`用 Core 引擎新建${DOMAIN_LABEL[domain]}`}
+            icon="sparkles"
+            variant="secondary"
+            onPress={() => setCreating(true)}
+            fullWidth
           />
 
           {listQuery.isLoading || loadingDetail ? (
@@ -422,7 +697,7 @@ export function SpaceClassroomSheet({ visible, onClose }: SpaceClassroomSheetPro
                 <Row
                   key={item.id}
                   title={item.title}
-                  subtitle={[item.class_name, `v${item.revision}`].filter(Boolean).join(' · ')}
+                  subtitle={[item.class_name, `v${item.revision}`, item.task_id ? '已发布' : null].filter(Boolean).join(' · ')}
                   icon={
                     domain === 'grades'
                       ? 'chart.bar.xaxis'
@@ -439,7 +714,7 @@ export function SpaceClassroomSheet({ visible, onClose }: SpaceClassroomSheetPro
             <EmptyState
               icon="square.grid.2x2"
               title={`暂无${DOMAIN_LABEL[domain]}`}
-              message="在桌面端生成或保存方案后，这里会实时同步查看。"
+              message="点上方「用 Core 引擎新建」可在手机上直接运行同源算法并同步桌面端。"
             />
           )}
         </View>

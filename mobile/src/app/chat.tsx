@@ -964,7 +964,15 @@ export default function ChatModalScreen() {
         if (prevDraft !== null) setDraft(prevDraft);
         if (prevAtts !== null) setAttachments(prevAtts);
         triggerErrorHaptic();
-        showToast(err instanceof Error ? err.message : '发送失败，草稿已保留', 'error');
+        const errMsg = err instanceof Error ? err.message : '发送失败，草稿已保留';
+        if (errMsg.includes('API Key') || errMsg.includes('byok_required')) {
+          Alert.alert('需先配置您的模型 API Key', errMsg, [
+            { text: '稍后', style: 'cancel' },
+            { text: '去配置 Key', onPress: () => setModelConfigOpen(true) },
+          ]);
+        } else {
+          showToast(errMsg, 'error');
+        }
       } finally {
         setSending(false);
       }

@@ -55,7 +55,7 @@
 | M6 | 云端 Headless Runtime | 验收通过（已常驻上线） | 已于 WorkClaw 部署 `edupi-headless-pi.service`（`active` 常驻守护进程），接入用户授权的 Magpie（优先 `group/coding-free`，自动回退 `group/coding-l1`，不设预算上限），每 25s 上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（严格桌面优先退让） | 已上线运行 |
 | M7 | 推送通知与提醒续聊 | 验收通过（APNs 注册已实机核验） | Apple Developer APNs 密钥 `QLMBSX2664` 已上云 WorkClaw；用户真机安装 `1.0.0 (19)` 后 `edupi.mobile_push_tokens` 已实测收到真实 APNs 设备令牌（`2026-11-26 03:22:52 UTC`），客户端 48h 排程 + `edupi-chime.wav` 持续包含于 `1.0.0 (20)` | 真机 APNs 令牌已注册 |
 | M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
-| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (33)`（`com.abcwyc.edupi` + 实测跑通智学网 `/container/login.jsp` → `open.changyan.com/sso/login?sso_from=zhixuesso&service=%2Fcontainer%2Fssoservice.jsp` → `POST /container/ssoservice.jsp` → `getToken (191位)` → `gece getUserInfo HTTP 200 code=000000` 全链路 + 「班级」Tab 重构与四视图中枢：可翻转/缩放/导出 A4 PDF 的座位表、万事留痕+智学网双源成绩趋势与进退步诊断、值日点名一键加分与双周值日周历、右滑记观察/左滑记积分）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-28 00:29:14 +08:00），`/tmp/edupi-sim-b33`、`/tmp/edupi-tf-archive-b33`、`mobile/ios/` 与 `scripts/__pycache__/` 共 9.4 GiB 临时产物已彻底清理；待用户真机安装 `1.0.0 (33)` 验收 | 已上传 TestFlight `1.0.0 (33)`，待真机验收 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (34)`（`com.abcwyc.edupi` + 全量 EduPi Core `fc89b3bc` P0/P1/P2 适配：9 模块班级计算引擎/47 真实教学技能/4 官方能力包/R04 证据溯源同名防串档/6 项 Core 审核/课表冲突与材料绑定/课后复盘/家长确认/隐私治理 + 10 人内测安全防刷门禁：AES-256-GCM 密文落库与旧明文清零/强制自带 Key `402 byok_required`/公网实时语音免费体验次数封顶与自备 Key 立即解锁/Owner `pigou@edupi.local` 绝对不限流豁免 + 「说人话版」更新弹框与历史更新日志）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-28 22:11:20 +08:00），`/tmp/edupi-sim-b34`、`/tmp/edupi-tf-archive-b34`、`mobile/ios/` 与 `scripts/__pycache__/` 共 9.4 GiB 临时产物已彻底清理；待用户真机安装 `1.0.0 (34)` 验收 | 已上传 TestFlight `1.0.0 (34)`，待真机验收 |
 | M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
 | M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | 已包含于 `1.0.0 (24)` |
 | M16 | 万事留痕 APNs 动态 `bundleId` 推送路由（跨仓授权完成） | 验收通过（云端已上线生效） | 已核验腾讯云 CloudBase 生产环境：`Headteacher-helper` 提交 `a20779fe` 已部署生效，`apiCore`（`Active`，2026-11-26 16:11:28）具备全量 APNs 环境变量与 5 分钟 `mobile-push-maintenance` 定时器，`desktopWeb`（`Active`，2026-11-26 16:11:52）按 `X-Wslh-Client: edupi-ios` 写入 `com.abcwyc.edupi` + `edupi-chime.wav` | 已上线运行 |
@@ -75,7 +75,8 @@
 | M37 | `1.0.0 (30)` 根治真机反馈 3 项故障：智学网扫码后 `open.changyan.com` ATS `-1022` 与 SSO 误校验 + 紧急来电通话 5 路去卡顿 + 补签 `time-sensitive` 权限与锁屏紧急来电实时活动大卡 | 已实现待验收 | 已上传 TestFlight `1.0.0 (30)`（2026-11-27 15:35:18 +08:00）；真机复测暴露的 `WKWebView` ITP 跨站丢 Cookie 回跳登录页与 `<Modal>` 叠层/动画重启导致的来电卡顿已于 `M38`（`1.0.0 (31)`）彻底根治 | 已上传 TestFlight `1.0.0 (30)` |
 | M38 | `1.0.0 (31)` 100% 原生 Swift 智学网扫码登录引擎（零 WKWebView ITP）+ 根治紧急来电接听卡顿/提速 2 倍 + 「积累」页面 Apple/Notion 指挥中枢重构 | 已实现待验收 | 已上传 TestFlight `1.0.0 (31)`（2026-11-27 21:41:42 +08:00），已由 `M39`（`1.0.0 (32)`）叠加「正在上课」原生呼吸灯、方案 A 首页提示卡及全站 5 屏质感打磨 | 已上传 TestFlight `1.0.0 (31)` |
 | M39 | `1.0.0 (32)` 「正在上课」原生呼吸灯 + 首页提示卡方案 A（去滚线/零 30fps 重绘）+ 首页/班务/工作区/登录/聊天全站视觉减负与质感统一 | 已实现待验收 | 已上传 TestFlight `1.0.0 (32)`（2026-11-27 22:30:01 +08:00），已由 `M40`（`1.0.0 (33)`）叠加智学网 `/container/ssoservice.jsp` 真机实测修复与新版「班级/座位/成绩/值日」四视图套件 | 已上传 TestFlight `1.0.0 (32)` |
-| M40 | `1.0.0 (33)` 智学网原生扫码 `/container/ssoservice.jsp` 协议实测彻底打通 + 「班级」Tab 重构与座位表/双源成绩分析/值日周历全量升级 | 已实现待验收 | 用户真机实时扫码验证 #4（`task-8368`）100% 跑通 `POST /container/ssoservice.jsp → success`、`GET /container/app/token/getToken → errorCode=0 (tokenLen=191)`、`GET gece.zhixue.com/getUserInfo → HTTP 200 code=000000`（教师身份与学校 ID 均通过，匹配云端 `verifyZhixueCredentialsHttp`）；静态门禁与 15 组全量回归全绿；Release 模拟器 + 真机 arm64 签名 Archive（含全部 6 项原生符号）+ `EduPi 1.0.0 (33)` TestFlight 上传全部通过（`** EXPORT SUCCEEDED **`，2026-11-28 00:29:14 +08:00），9.4 GiB 临时产物已彻底清理 | 已上传 TestFlight `1.0.0 (33)`，待真机验收 |
+| M40 | `1.0.0 (33)` 智学网原生扫码 `/container/ssoservice.jsp` 协议实测彻底打通 + 「班级」Tab 重构与座位表/双源成绩分析/值日周历全量升级 | 已实现待验收 | 已上传 TestFlight `1.0.0 (33)`（2026-11-28 00:29:14 +08:00），已由 `M41`（`1.0.0 (34)`）完整承接并叠加 EduPi Core `fc89b3bc` 全量适配、10 人内测安全防刷门禁与「说人话版」更新日志 | 已上传 TestFlight `1.0.0 (33)` |
+| M41 | `1.0.0 (34)` EduPi Core（`fc89b3bc`）全量适配（P0+P1+P2）+ 10 人内测安全门禁（AES-256-GCM 密文落库 / 强制自带 Key 防刷 / 实时语音限次与自带 Key 解锁 / Owner 绝对豁免）+ 「说人话版」应用内更新通知与更新日志 | 已实现待验收 | WorkClaw 迁移 `20261128140000_edupi_core_parity_closure.sql`、`EDUPI_KEY_ENCRYPTION_SECRET` 注入、旧明文密钥 AES-256 一键迁移（Postgres 残留明文 `0` 行）、`edupi-classroom`/`edupi-student-events`/`edupi-mobile-chat` 及 `edupi-voice-relay.py`/`edupi-doc-studio.py` 补丁均已上线生效；`LIVE_WORKCLAW=1` `b34-core-parity-e2e-test.mjs` **12/12** + 全部 15 套历史回归 + `tsc`/`eslint`（0 错误 0 警告）全绿；Release 模拟器 + 真机 arm64 签名 Archive（含 6 项符号/权限/扩展 `34`）+ `EduPi 1.0.0 (34)` TestFlight 上传全部通过（`** EXPORT SUCCEEDED **`，2026-11-28 22:11:20 +08:00），9.4 GiB 临时产物已彻底清理；待物理 iPhone 真机验收 | 已上传 TestFlight `1.0.0 (34)`，待真机验收 |
 
 ---
 
@@ -1007,4 +1008,37 @@
     - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-28 00:29:14 +08:00`）。
   - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b33`（`6.0G`）、`/tmp/edupi-tf-archive-b33`（`2.7G`）、`mobile/ios/`（`702M`）、`scripts/__pycache__/`（`140K`）与 `/tmp/zhixue-debug-state.json`，累计释放 **9.4 GiB**（根分区可用 `615 GiB`）。
 - **未验证条件（需物理设备体验验收）**：
-  1. 物理 iPhone 更新 TestFlight **`EduPi 1.0.0 (33)`** 后实机验收：智学网原生扫码一键直连与抓数，以及新版「班级」Tab（脉搏卡/筛选排序/左右滑手势）+ 座位表（翻转/缩放/导 PDF）+ 双源成绩分析 + 值日周历（点名一键加行为分）。
+  1. 已由 `M41`（`1.0.0 (34)`）完整承接，并叠加 EduPi Core（`fc89b3bc`）全量 P0+P1+P2 适配、10 人内测安全防刷门禁与「说人话版」更新日志。
+
+### M41：`1.0.0 (34)` EduPi Core（`fc89b3bc`）全量适配（P0+P1+P2）+ 10 人内测安全防刷门禁 + 「说人话版」更新弹框与日志
+- **状态**：已实现待验收（WorkClaw 后端与安全补丁已上线生效、旧明文密钥 AES-256-GCM 迁移完毕、静态门禁 0 错误 0 警告、`LIVE_WORKCLAW=1` `b34-core-parity-e2e-test.mjs` **12/12** 全量实测、15 套历史回归全绿、Release 模拟器启动截图、真机 arm64 签名 Archive 核验与 `EduPi 1.0.0 (34)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理 iPhone 真机验收）
+- **运行环境**：WorkClaw `ubuntu@43.134.4.108`（全部 5 项服务 `edupi-supabase`/`edupi-supabase-caddy`/`edupi-voice-relay`/`edupi-doc-studio`/`edupi-headless-pi` 均为 `active`，`EDUPI_KEY_ENCRYPTION_SECRET` 已通过 `[edge_runtime.secrets]` 注入 `supabase_edge_runtime_edupi-desktop`）+ macOS arm64 / Xcode 27.2（Team `BY3XZG2839`）/ iPhone 17 Pro 模拟器
+- **核心落地内容**：
+  1. **P0 Core 云层同步与班级引擎闭环**：
+     - 同步 `origin/main`（`0fac80f2`）Core 云层（`contracts/edupi-cloud-sync-v1.json`、`edupi-classroom` 9 模块固定 Core `fc89b3bc` 引擎、`edupi-students`、`edupi-entities`、`edupi-sessions`、7 份迁移脚本），对齐 `contracts/edupi-cloud-writer-v1.json` 至 `fc89b3bc899a55b0fdad61b8f37e238d950f37c6`，并保留移动端 `edupi-student-events` `create_event` 写路径；
+     - 为 `edupi-classroom` 新增 `action: "compute"`（调用固定 Core `fc89b3bc` 座位/值日/成绩增值引擎，保持原样权威名单并完整通过 `verifyHostClassroomComputation` → `admit_classroom_computation` → `mutate_classroom_object`，同时严格保持桌面端 `preview` 拒绝契约）；
+     - 手机端打通 `SpaceClassroomSheet`（Core 引擎计算/保存/发布值日任务/历史回滚）、`StudentCoreToolsSheet`（学生档案版本历史回滚、主题别名归并 `set_topic_alias`、批量花名册导入）、`SpaceFactsSheet`（实体回收站恢复）。
+  2. **P1 + P2 Core 完整教学闭环**：
+     - 从固定 Core `fc89b3bc`（`/Users/iguppp/.openclaw/workspace/edupi-worktrees/r04-desktop-core-candidate-20261117`）提取并内置全部 **47 项真实教学技能（`SKILL.md`）** 与 **4 项官方能力包（`capability.json`）**（`supabase/functions/edupi-mobile-chat/core-catalog.ts`），并注入 `HarnessSkillsMcpSheet` 与 AI 4 项 Core 工具；
+     - 落地 `20261128140000_edupi_core_parity_closure.sql` 与 `core-parity.ts`：6 类 Core 审核命令队列（`review_observation`/`memory_candidate`/`teacher_context`/`work_candidate`/`follow_up`/`task`）、课表/校历冲突自动检测与裁决 + 材料↔课节绑定（`ScheduleCoreDrawer`）、R04 证据溯源记忆召回与同名学生防串档确认 + 桌面 Core Daemon RPC 桥接（`lib/edupi-mobile-chat-relay.ts` `core_rpc_claim`/`core_rpc_complete` + `core_sync_sessions`）、结构化课后复盘状态机、家长沟通对象确认卡（严格 `external_send: false`）、能力包准备任务队列（支持取消与重试）、隐私使用数据开关与一键清除（`CoreCapabilitiesSheet` + `workbench.tsx`）。
+  3. **10 人内测安全防刷门禁（AES-256-GCM / 强制 BYOK / 实时语音限次 / Owner 豁免）**：
+     - **AES-256-GCM 服务端信封加密（`crypto-quota.ts`）**：所有落库密钥（`api_key`、`saved_profiles[*].api_key`、`voice_openai_api_key`、`voice_qwen_api_key`、`image_api_key`）统一采用专用 `EDUPI_KEY_ENCRYPTION_SECRET` 加密为 `enc:v1:<iv>:<ct>` 存表，客户端永不回传明文；已执行一次性迁移将库内全部历史明文密钥加密清零；
+     - **零默认账单泄漏 & 语音体验限次**：外部内测账号默认 `billing_tier='beta_byok'`、`require_byok=true`，未填自有 Key 时对话直接返回 HTTP `402 byok_required`（AI 生图/音频/联网检索同步拦截，`edupi-doc-studio.py` 支持用户自带 `custom_openai_api_key`）；`edupi-voice-relay.py` 建连上游前先调 `internal_voice_authorize`，免费服务器体验默认封顶 3 次（用尽返回 `voice_quota_exceeded` 拒绝建连），内测用户填入自己的通义/OpenAI 语音 Key 后立即不限次；
+     - **Owner 绝对豁免与内测后台**：Owner（`pigou@edupi.local` / 工作区 `03993cf6-eb11-4039-a161-09060a5a2d85`）自动标记 `billing_tier='owner'`、`require_byok=false`、`voice_trial_limit=999999`，永不限流；仅 Owner 可见「内测账号与配额管理」（`BetaAdminSheet.tsx`），支持一键开通独立工作区账号、按席位调整语音体验次数（可设为 0）并自动复制登录指引。
+  4. **「说人话版」更新通知弹框与更新日志**：
+     - 新增 `mobile/src/utils/releaseNotes.ts`、`WhatsNewModal.tsx`（`WhatsNewAutoHost` 挂载于 `_layout.tsx` 根部，新版本首次打开自动弹出一次「这次更新了什么」，检测到云端 `app_releases` 有更高 Build 时温和提示一键跳转 TestFlight；「积累 → 更新日志（说人话版）」可随时回看历史版本）。
+- **实测与发布证据（2026-11-28）**：
+  - **AES-256-GCM 迁移与 Owner 豁免实证**：
+    - `beta_migrate_encrypt_keys` 返回 `{"ok": true, "scanned": 2, "encrypted_rows": 2}`；
+    - Postgres 直查 `edupi.workspace_ai_settings`：`total_rows=2, plaintext_api_key=0, encrypted_api_key=1`（历史明文彻底清零）；
+    - Owner `GET mode=ai_config` 返回 `{"encrypted_at_rest": true, "is_owner": true, "billing_tier": "owner", "require_byok": false, "allow_server_default_llm": true, "voice_trial_limit": 999999}`。
+  - **全量 E2E 与回归验证**：
+    - `LIVE_WORKCLAW=1 node scripts/b34-core-parity-e2e-test.mjs`：**12/12 PASS, 0 FAIL**（覆盖 Owner 豁免与明文零残留、Owner 开通隔离内测席位、非 Owner 访问 `beta_admin` 403、`app_release` 返回 Build 34、无 Key 调 `send_message` 拦截 `402 byok_required`、Postgres 密文 `enc:v1:` 与客户端零明文回传、实时语音 3 次体验封顶 + 公网 WSS `wss://edupi.intelliclass.online/voice-realtime` 拦截 `voice_quota_exceeded` + 填自带 Key 立即解锁、`edupi-students` 批量导入/历史/恢复/主题别名、`edupi-classroom` Core `fc89b3bc` 座位保存与值日发布任务、47 技能与 4 能力包、R04 同名「林小明」防串档确认、材料绑定/复盘状态机/家长确认 `external_send=false`/准备队列取消重试/隐私治理/会话同步，临时测试账号与工作区已在 `finally` 清理）；
+    - 静态检查：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；15 套历史回归（`b29`–`b16`、`l4-core`、`wslh-contract` 140 次 HTTP）全绿。
+  - **Release 模拟器与真机 arm64 Archive / TestFlight `EduPi 1.0.0 (34)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (34)`）编译安装启动零崩溃（[cp-b34-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b34-sim.png)）；
+    - 真机签名 Archive 核验：`Main: 1.0.0 (34) LiveActivities=true ATS(changyan=true,zhixue=true) Widget=34 Share=34`、`edupi-ringtone.wav (300K)` + `edupi-chime.wav (76K)`、全部 3 项 Entitlements 与全部 6 项 arm64 符号通过；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-28 22:11:20 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后删除 `/tmp/edupi-sim-b34`（`6.0G`）、`/tmp/edupi-tf-archive-b34`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.4 GiB**（根分区可用 `665 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 物理 iPhone 更新 TestFlight **`EduPi 1.0.0 (34)`** 后实机验收：首次打开「这次更新了什么（说人话版）」弹框、「积累 → 内测账号与配额管理（仅 Owner 可见）」开通内测账号并转发指引、新内测账号自带 Key（AES-256 加密）与语音体验次数提示，以及 Core 班级引擎/47 技能库/能力包工作台真机交互。

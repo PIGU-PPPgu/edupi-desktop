@@ -17,7 +17,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { type MobileStudent, type StudentEventRecord } from '@/api';
 import { wslhApi } from '@/api/wslh';
 import { useWslhStudentProfileQuery } from '@/api/wslh/queries';
+import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import { StudentCoreToolsSheet } from '@/components/StudentCoreToolsSheet';
 import { StudentGraphView } from '@/components/StudentGraphView';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
@@ -100,6 +102,8 @@ export default function StudentDossierScreen() {
   const [wslhManageOpen, setWslhManageOpen] = useState(false);
   const [callingParent, setCallingParent] = useState(false);
   const [exportingDossierPdf, setExportingDossierPdf] = useState(false);
+  const [coreToolsOpen, setCoreToolsOpen] = useState(false);
+  const [coreRecallOpen, setCoreRecallOpen] = useState(false);
 
   const hasWslh = Boolean(wslhStudent);
   const defaultTab: DossierTab = hasWslh ? 'homeroom' : 'events';
@@ -598,6 +602,38 @@ export default function StudentDossierScreen() {
                     起草家长话术
                   </Text>
                 </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setCoreRecallOpen(true);
+                  }}
+                  style={[
+                    styles.heroChip,
+                    { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                  ]}>
+                  <SymbolIcon name="checkmark.shield" size={12} color={colors.accent} />
+                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                    溯源证据
+                  </Text>
+                </Pressable>
+                {edupiStudentId ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setCoreToolsOpen(true);
+                    }}
+                    style={[
+                      styles.heroChip,
+                      { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                    ]}>
+                    <SymbolIcon name="clock.arrow.circlepath" size={12} color={colors.text} />
+                    <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                      版本/别名
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             </View>
 
@@ -1396,6 +1432,24 @@ export default function StudentDossierScreen() {
           </View>
         ) : null}
       </Sheet>
+      <StudentCoreToolsSheet
+        visible={coreToolsOpen}
+        onClose={() => setCoreToolsOpen(false)}
+        studentId={edupiStudentId || undefined}
+        studentName={displayName}
+        defaultClassName={displayClass}
+        initialMode="history"
+        onMutated={() => {
+          void dashboardQuery.refetch();
+          void eventsQuery.refetch();
+        }}
+      />
+      <CoreCapabilitiesSheet
+        visible={coreRecallOpen}
+        onClose={() => setCoreRecallOpen(false)}
+        initialTab="recall"
+        initialQuery={`${displayName}近期学习与观察记录`}
+      />
     </View>
   );
 }

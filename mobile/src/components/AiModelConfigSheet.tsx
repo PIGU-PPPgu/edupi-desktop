@@ -79,11 +79,15 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
   const [draftBaseUrl, setDraftBaseUrl] = useState<string | null>(null);
   const [draftModelId, setDraftModelId] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState('');
+  const [voiceOpenAiKey, setVoiceOpenAiKey] = useState('');
+  const [voiceQwenKey, setVoiceQwenKey] = useState('');
+  const [imageKey, setImageKey] = useState('');
   const [draftExtraPrompt, setDraftExtraPrompt] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
 
   const cfg = configQuery.data;
+  const quota = cfg?.quota;
   const savedProfiles = cfg?.saved_profiles || {};
   const provider = draftProvider ?? cfg?.provider ?? 'deepseek';
   const savedForSelected = savedProfiles[provider];
@@ -105,6 +109,9 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
     setDraftModelId(null);
     setDraftExtraPrompt(null);
     setApiKey('');
+    setVoiceOpenAiKey('');
+    setVoiceQwenKey('');
+    setImageKey('');
     setTestResult(null);
     onClose();
   };
@@ -149,7 +156,10 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
       showToast('请填写 Base URL 和模型 ID', 'warning');
       return;
     }
-    if (!apiKey.trim() && !selectedHasKey && !selectedIsServerDefault) {
+    const savingOnlyExtraKeys = Boolean(
+      voiceOpenAiKey.trim() || voiceQwenKey.trim() || imageKey.trim(),
+    );
+    if (!apiKey.trim() && !selectedHasKey && !selectedIsServerDefault && !savingOnlyExtraKeys) {
       triggerErrorHaptic();
       showToast('请先填写当前供应商的 API Key', 'warning');
       return;
@@ -160,10 +170,13 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
         baseUrl: baseUrl.trim(),
         modelId: modelId.trim(),
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(voiceOpenAiKey.trim() ? { voiceOpenAiApiKey: voiceOpenAiKey.trim() } : {}),
+        ...(voiceQwenKey.trim() ? { voiceQwenApiKey: voiceQwenKey.trim() } : {}),
+        ...(imageKey.trim() ? { imageApiKey: imageKey.trim() } : {}),
         systemPromptExtra: extraPrompt.trim(),
       });
       triggerSuccessHaptic();
-      showToast(`已切换并保存：${modelId.trim()}（其他已存密钥均已保留）`, 'success');
+      showToast(`已 AES-256 加密保存：${modelId.trim()}`, 'success');
       onSaved?.();
       handleClose();
     } catch (err) {
@@ -186,21 +199,38 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
         <View style={{ gap: spacing.lg }}>
           <Card>
             <View style={{ gap: 6 }}>
-              <View style={styles.statusHeader}>
+              <View style={[styles.statusHeader, { flexWrap: 'wrap', gap: 6 }]}>
                 <Pill
                   label={
                     cfg?.active_source === 'workspace'
                       ? `当前生效：${cfg.provider} · ${cfg.model_id}`
                       : cfg?.active_source === 'server_default'
                         ? `当前默认：${cfg.model_id || cfg.server_default_label || 'Magpie'}`
-                        : '待配置 API Key'
+                        : '需先填写自己的 API Key'
                   }
-                  tone={cfg?.active_source ? 'accent' : 'neutral'}
+                  tone={cfg?.active_source ? 'accent' : 'warning'}
                   dot
                 />
+                <Pill label="AES-256-GCM 加密存储" tone="success" size="sm" />
+                {quota ? (
+                  <Pill
+                    label={
+                      quota.is_owner
+                        ? 'Owner 不限次'
+                        : cfg?.has_voice_openai_key || cfg?.has_voice_qwen_key
+                          ? '语音自带 Key · 不限次'
+                          : `语音免费体验余 ${quota.voice_trial_remaining}/${quota.voice_trial_limit} 次`
+                    }
+                    tone={quota.is_owner ? 'accent' : 'neutral'}
+                    size="sm"
+                  />
+                ) : null}
               </View>
               <Text style={[typography.footnote, { color: colors.textMuted }]}>
-                每个供应商的 API Key 与模型 ID 均独立保存，自由切换不会丢失已存密钥；实时语音模型请在通话页右上角切换。
+                所有 API Key 均在服务端以 AES-256-GCM 信封加密落库，永不回传明文。
+                {quota && !quota.is_owner && quota.require_byok
+                  ? ' 内测账号需使用您自己的对话与生图 Key；实时语音填入自己的 OpenAI 或通义 Key 后即可不限次通话。'
+                  : ' 每个供应商独立保存密钥，切换不会互相覆盖。'}
               </Text>
             </View>
           </Card>
@@ -324,6 +354,66 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
                     borderColor: colors.border,
                     borderRadius: radii.md,
                   },
+                ]}
+              />
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                实时语音与生图自带 Key（可选 · 填入后不限次使用）
+              </Text>
+              <TextInput
+                value={voiceQwenKey}
+                onChangeText={setVoiceQwenKey}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                placeholder={
+                  cfg?.voice_qwen_key_masked
+                    ? `阿里云通义实时语音 Key（已存：${cfg.voice_qwen_key_masked}）`
+                    : '阿里云百炼 DashScope 语音 Key（sk-...）'
+                }
+                placeholderTextColor={colors.textDim}
+                style={[
+                  typography.body,
+                  styles.input,
+                  { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radii.md },
+                ]}
+              />
+              <TextInput
+                value={voiceOpenAiKey}
+                onChangeText={setVoiceOpenAiKey}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                placeholder={
+                  cfg?.voice_openai_key_masked
+                    ? `OpenAI Realtime 语音 Key（已存：${cfg.voice_openai_key_masked}）`
+                    : 'OpenAI Realtime 语音 Key（sk-...）'
+                }
+                placeholderTextColor={colors.textDim}
+                style={[
+                  typography.body,
+                  styles.input,
+                  { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radii.md },
+                ]}
+              />
+              <TextInput
+                value={imageKey}
+                onChangeText={setImageKey}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                placeholder={
+                  cfg?.image_key_masked
+                    ? `AI 绘图/联网 OpenAI Key（已存：${cfg.image_key_masked}）`
+                    : 'AI 生图 / 联网检索 Key（sk-...）'
+                }
+                placeholderTextColor={colors.textDim}
+                style={[
+                  typography.body,
+                  styles.input,
+                  { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radii.md },
                 ]}
               />
             </View>

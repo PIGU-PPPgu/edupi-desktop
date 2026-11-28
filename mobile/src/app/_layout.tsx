@@ -21,6 +21,7 @@ import {
   requestUrgentCallDeepLinkAnswer,
   UrgentIncomingCallHost,
 } from '@/components/UrgentIncomingCallHost';
+import { WhatsNewAutoHost } from '@/components/WhatsNewModal';
 import { SessionProvider, useSession } from '@/state/session';
 import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
@@ -314,6 +315,7 @@ function RootNavigator() {
       </Stack>
 
       {phase === 'ready' ? <UrgentIncomingCallHost /> : null}
+      {phase === 'ready' ? <WhatsNewAutoHost /> : null}
 
       {showRestoringCover ? (
         <View

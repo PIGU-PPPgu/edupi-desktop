@@ -16,7 +16,12 @@ import {
   getLiveActivityStatus,
   startOrUpdateAiLiveActivity,
 } from 'edupi-duplex-audio';
-import { fetchZhixueStatus } from '@/api';
+import {
+  eraseCoreUsageDataApi,
+  fetchCoreUsagePrivacy,
+  fetchZhixueStatus,
+  setCoreUsageConsentApi,
+} from '@/api';
 import {
   getWslhSecondaryFeatureGroups,
   type WslhSecondaryFeature,
@@ -24,8 +29,10 @@ import {
 import { useWslhNoticesQuery, useWslhRecordingsQuery } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
+import { BetaAdminSheet } from '@/components/BetaAdminSheet';
 import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
+import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
@@ -35,6 +42,7 @@ import { SpaceMaterialsSheet } from '@/components/SpaceMaterialsSheet';
 import { SpaceMemoriesSheet } from '@/components/SpaceMemoriesSheet';
 import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
 import { UrgentCallSettingsSheet } from '@/components/UrgentCallSettingsSheet';
+import { ReleaseChangelogSheet } from '@/components/WhatsNewModal';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import { WslhNoticeLibrarySheet } from '@/components/WslhRiskAndNoticeSheets';
@@ -113,6 +121,17 @@ export default function ArchiveScreen() {
   const [harnessOpen, setHarnessOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [teachingNotesOpen, setTeachingNotesOpen] = useState(false);
+  const [coreCapOpen, setCoreCapOpen] = useState(false);
+  const [betaAdminOpen, setBetaAdminOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const privacyQuery = useQuery({
+    queryKey: ['core-usage-privacy', workspaceId],
+    queryFn: () => fetchCoreUsagePrivacy(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const isOwnerAccount = Boolean(aiConfigQuery.data?.quota?.is_owner);
   const [urgentCallOpen, setUrgentCallOpen] = useState(false);
 
   // Collapsible drawers (keep main screen calm & focused)
@@ -520,19 +539,27 @@ export default function ArchiveScreen() {
             onPress={() => setConnectorsOpen(true)}
           />
           <Row
-            title="Agent Harness · Skills 与 MCP"
-            subtitle={`${toolsCount} 工具 · ${enabledSkillsCount} Skills · ${enabledMcpCount} MCP`}
+            title="Core 能力包 · 溯源 · 防错发"
+            subtitle="4 大官方能力包 · R04 原文溯源 · 家长防错发 · 复盘流"
+            icon="checkmark.shield"
+            iconTone="accent"
+            chevron
+            onPress={() => setCoreCapOpen(true)}
+          />
+          <Row
+            title="Agent Harness · 47 项 Core 技能与 MCP"
+            subtitle={`${toolsCount} 工具 · ${enabledSkillsCount} 空间技能 · 47 Core 技能 · ${enabledMcpCount} MCP`}
             icon="cpu"
             iconTone="accent"
             chevron
             onPress={() => setHarnessOpen(true)}
           />
           <Row
-            title="云端 AI 模型"
+            title="云端 AI 模型与密钥"
             subtitle={
               aiConfigQuery.data?.active_source
-                ? `${aiConfigQuery.data.provider} · ${aiConfigQuery.data.model_id}`
-                : '配置 DeepSeek / 智谱 / 自定义通道'
+                ? `${aiConfigQuery.data.provider} · ${aiConfigQuery.data.model_id} · AES-256`
+                : '需配置您自己的模型/语音/生图 Key（AES-256 加密）'
             }
             icon="sparkles"
             iconTone={aiConfigQuery.data?.active_source ? 'accent' : 'neutral'}
@@ -555,6 +582,49 @@ export default function ArchiveScreen() {
         {showLabsAndMore ? (
           <View style={{ gap: spacing.sm }}>
             <GroupedList variant="flat">
+              {isOwnerAccount ? (
+                <Row
+                  title="内测名额与密钥安全台"
+                  subtitle="管理 10 位内测用户 · 强制自带 Key · 语音体验次数"
+                  icon="person.badge.key"
+                  iconTone="accent"
+                  trailing={<Pill label="Owner" tone="accent" />}
+                  chevron
+                  onPress={() => setBetaAdminOpen(true)}
+                />
+              ) : null}
+              <Row
+                title="更新日志（说人话版）"
+                subtitle="查看每次版本更新了什么 · 1.0.0 (Build 34)"
+                icon="sparkles.rectangle.stack"
+                iconTone="accent"
+                chevron
+                onPress={() => setChangelogOpen(true)}
+              />
+              <Row
+                title="使用数据隐私治理"
+                subtitle={
+                  privacyQuery.data?.privacy?.consent_enabled
+                    ? '已授权本地/改进统计 · 点此关闭并清空记录'
+                    : '默认关闭统计（零上传）· 点此切换授权'
+                }
+                icon="hand.raised"
+                chevron
+                onPress={() => {
+                  if (!workspaceId) return;
+                  const currentlyOn = Boolean(privacyQuery.data?.privacy?.consent_enabled);
+                  void (currentlyOn
+                    ? eraseCoreUsageDataApi(workspaceId)
+                    : setCoreUsageConsentApi(workspaceId, true, 'local_only')
+                  )
+                    .then(() => {
+                      triggerSuccessHaptic();
+                      showToast(currentlyOn ? '已关闭统计并清空历史记录' : '已开启仅本地使用记录', 'success');
+                      void privacyQuery.refetch();
+                    })
+                    .catch(() => showToast('隐私设置更新失败', 'error'));
+                }}
+              />
               <Row
                 title="灵动岛与 5 款桌面小组件"
                 subtitle="触发 12 秒灵动岛演示；长按桌面可添 5 款小组件"
@@ -621,6 +691,11 @@ export default function ArchiveScreen() {
       <SpaceMemoriesSheet visible={memoriesOpen} onClose={() => setMemoriesOpen(false)} />
       <SpaceFactsSheet visible={factsOpen} onClose={() => setFactsOpen(false)} />
       <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
+      <CoreCapabilitiesSheet visible={coreCapOpen} onClose={() => setCoreCapOpen(false)} />
+      {isOwnerAccount ? (
+        <BetaAdminSheet visible={betaAdminOpen} onClose={() => setBetaAdminOpen(false)} />
+      ) : null}
+      <ReleaseChangelogSheet visible={changelogOpen} onClose={() => setChangelogOpen(false)} />
       <TeachingPrioritiesAndReflectionSheet
         visible={teachingNotesOpen}
         initialTab="priorities"

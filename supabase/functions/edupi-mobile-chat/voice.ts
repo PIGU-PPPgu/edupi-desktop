@@ -46,12 +46,15 @@ export function resolveOpenAiVoiceKey(): string | null {
  * Fast OpenAI transcription (`gpt-4o-mini-transcribe` ~1.5s vs Qwen 5-8s) for Deep Tool Voice Mode.
  * Normalizes any iOS WAV/PCM16 input to clean 16kHz mono WAV and short-circuits dead silence in <30ms.
  */
-export async function transcribeWithOpenAiFast(audioBase64: string): Promise<{
+export async function transcribeWithOpenAiFast(
+  audioBase64: string,
+  apiKeyOverride?: string | null,
+): Promise<{
   transcript: string;
   model: string;
   audio_stats: { source_sample_rate: number; source_channels: number; duration_ms: number; rms: number };
 } | null> {
-  const apiKey = resolveOpenAiVoiceKey();
+  const apiKey = (apiKeyOverride || "").trim() || resolveOpenAiVoiceKey();
   if (!apiKey) return null;
   const rawBytes = base64ToBytes(audioBase64);
   const norm = normalizeWavOrPcmTo16kMono(rawBytes);
@@ -91,7 +94,7 @@ export async function transcribeWithOpenAiFast(audioBase64: string): Promise<{
  */
 export async function synthesizeWithOpenAiFast(
   rawText: string,
-  opts?: { voice?: string; skipRewrite?: boolean },
+  opts?: { voice?: string; skipRewrite?: boolean; apiKeyOverride?: string | null },
 ): Promise<{
   audio_base64: string;
   mime: string;
@@ -100,7 +103,7 @@ export async function synthesizeWithOpenAiFast(
   voice: string;
   bytes: number;
 } | null> {
-  const apiKey = resolveOpenAiVoiceKey();
+  const apiKey = (opts?.apiKeyOverride || "").trim() || resolveOpenAiVoiceKey();
   if (!apiKey) return null;
   const spokenText = opts?.skipRewrite ? rawText.trim().slice(0, 900) : rewriteMarkdownForSpeech(rawText, 900);
   if (!spokenText) throw new Error("朗读文本为空");

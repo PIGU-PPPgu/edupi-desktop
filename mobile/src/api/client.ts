@@ -919,3 +919,382 @@ export async function readClassroomObject(
   );
   return res.record;
 }
+
+// ============================================================================
+// M41 CORE FC89B3BC CLASSROOM COMPUTE / SAVE / RESTORE / PUBLISH
+// ============================================================================
+export interface CoreClassroomComputeResponse {
+  ok: boolean;
+  action: 'compute';
+  domain: ClassroomDomain;
+  core_commit: string;
+  can_save: boolean;
+  computed: Record<string, unknown>;
+  source_request: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  issues: { code?: string; message?: string; severity?: string }[];
+  unresolved: Record<string, unknown>[];
+}
+
+export async function computeCoreClassroom(
+  workspaceId: string,
+  params: {
+    domain: ClassroomDomain;
+    input?: Record<string, unknown>;
+    id?: string;
+    revision?: number;
+  },
+): Promise<CoreClassroomComputeResponse> {
+  const reqId = makeRequestId('mobile-cls-comp');
+  return fetchJson<CoreClassroomComputeResponse>('/functions/v1/edupi-classroom', {
+    method: 'POST',
+    workspaceId,
+    idempotencyKey: reqId,
+    body: {
+      domain: params.domain,
+      action: 'compute',
+      request_id: reqId,
+      ...(params.input ? { input: params.input } : {}),
+      ...(params.id ? { id: params.id } : {}),
+      ...(params.revision !== undefined ? { revision: params.revision } : {}),
+    },
+  });
+}
+
+export async function saveCoreClassroom(
+  workspaceId: string,
+  params: {
+    domain: ClassroomDomain;
+    id: string;
+    expectedRevision: number;
+    computed: Record<string, unknown>;
+    sourceRequest: Record<string, unknown>;
+  },
+) {
+  const reqId = makeRequestId('mobile-cls-save');
+  const sourceInput =
+    (params.sourceRequest?.input as Record<string, unknown> | undefined) ??
+    (params.computed?.source_input as Record<string, unknown> | undefined) ??
+    {};
+  return fetchJson<{ ok: boolean; record?: ClassroomObjectDetail; revision?: number }>(
+    '/functions/v1/edupi-classroom',
+    {
+      method: 'POST',
+      workspaceId,
+      idempotencyKey: reqId,
+      body: {
+        domain: params.domain,
+        action: 'save',
+        id: params.id,
+        expected_revision: params.expectedRevision,
+        computed: params.computed,
+        source_request: {
+          domain: params.domain,
+          action: 'save',
+          id: params.id,
+          expected_revision: params.expectedRevision,
+          request_id: reqId,
+          input: sourceInput,
+        },
+        request_id: reqId,
+      },
+    },
+  );
+}
+
+export async function restoreCoreClassroom(
+  workspaceId: string,
+  params: {
+    domain: ClassroomDomain;
+    id: string;
+    expectedRevision: number;
+    targetRevision: number;
+  },
+) {
+  const comp = await computeCoreClassroom(workspaceId, {
+    domain: params.domain,
+    id: params.id,
+    revision: params.targetRevision,
+  });
+  const reqId = makeRequestId('mobile-cls-restore');
+  return fetchJson<{ ok: boolean; record?: ClassroomObjectDetail; revision?: number }>(
+    '/functions/v1/edupi-classroom',
+    {
+      method: 'POST',
+      workspaceId,
+      idempotencyKey: reqId,
+      body: {
+        domain: params.domain,
+        action: 'restore',
+        id: params.id,
+        expected_revision: params.expectedRevision,
+        revision: params.targetRevision,
+        computed: comp.computed,
+        source_request: {
+          domain: params.domain,
+          action: 'restore',
+          id: params.id,
+          expected_revision: params.expectedRevision,
+          revision: params.targetRevision,
+          request_id: reqId,
+        },
+        request_id: reqId,
+      },
+    },
+  );
+}
+
+export async function publishCoreClassroom(
+  workspaceId: string,
+  params: {
+    domain: ClassroomDomain;
+    id: string;
+    expectedRevision: number;
+  },
+) {
+  const comp = await computeCoreClassroom(workspaceId, {
+    domain: params.domain,
+    id: params.id,
+  });
+  const reqId = makeRequestId('mobile-cls-pub');
+  return fetchJson<{ ok: boolean; record?: ClassroomObjectDetail; task_id?: string }>(
+    '/functions/v1/edupi-classroom',
+    {
+      method: 'POST',
+      workspaceId,
+      idempotencyKey: reqId,
+      body: {
+        domain: params.domain,
+        action: 'publish',
+        id: params.id,
+        expected_revision: params.expectedRevision,
+        computed: comp.computed,
+        source_request: {
+          domain: params.domain,
+          action: 'publish',
+          id: params.id,
+          expected_revision: params.expectedRevision,
+          request_id: reqId,
+        },
+        request_id: reqId,
+      },
+    },
+  );
+}
+
+// ============================================================================
+// M41 CORE STUDENTS (`edupi-students`: history, restore, batch roster import)
+// ============================================================================
+export interface CoreStudentVersionRecord {
+  version_id: string;
+  revision: number;
+  source_kind?: string;
+  changed_fields?: string[];
+  changed_at?: string;
+  after_values?: Record<string, unknown>;
+}
+
+export async function fetchCoreStudentHistory(
+  workspaceId: string,
+  studentId: string,
+): Promise<{
+  revision: number;
+  studentName: string;
+  updatedAt?: string;
+  versions: CoreStudentVersionRecord[];
+}> {
+  const reqId = makeRequestId('mobile-stu-hist');
+  const res = await fetchJson<{
+    ok: boolean;
+    student?: { name?: string; profile_revision?: number; updated_at?: string };
+    studentProfileVersions?: {
+      student_name?: string;
+      profile_revision?: number;
+      versions?: CoreStudentVersionRecord[];
+    };
+    revision?: number;
+    profile_revision?: number;
+    versions?: CoreStudentVersionRecord[];
+  }>('/functions/v1/edupi-students', {
+    method: 'POST',
+    workspaceId,
+    idempotencyKey: reqId,
+    body: { action: 'history', student_id: studentId, request_id: reqId },
+  });
+  const versions = Array.isArray(res.studentProfileVersions?.versions)
+    ? res.studentProfileVersions.versions
+    : Array.isArray(res.versions)
+      ? res.versions
+      : [];
+  return {
+    revision: Number(
+      res.student?.profile_revision ??
+        res.studentProfileVersions?.profile_revision ??
+        res.profile_revision ??
+        res.revision ??
+        0,
+    ),
+    studentName: String(res.student?.name ?? res.studentProfileVersions?.student_name ?? ''),
+    updatedAt: res.student?.updated_at,
+    versions,
+  };
+}
+
+export async function restoreCoreStudentVersion(
+  workspaceId: string,
+  params: {
+    studentId: string;
+    studentName: string;
+    versionId: string;
+    expectedRevision: number;
+    versionSide?: 'before' | 'after';
+    expectedUpdatedAt?: string;
+  },
+) {
+  const reqId = makeRequestId('mobile-stu-restore');
+  return fetchJson<{ ok: boolean; profile_revision?: number }>('/functions/v1/edupi-students', {
+    method: 'POST',
+    workspaceId,
+    idempotencyKey: reqId,
+    body: {
+      action: 'restore',
+      student_id: params.studentId,
+      student_name: params.studentName.trim(),
+      version_id: params.versionId,
+      version_side: params.versionSide || 'before',
+      expected_revision: params.expectedRevision,
+      ...(params.expectedUpdatedAt ? { expected_updated_at: params.expectedUpdatedAt } : {}),
+      request_id: reqId,
+    },
+  });
+}
+
+export async function importCoreStudentsRoster(
+  workspaceId: string,
+  students: { name: string; class_name: string; traits?: string[]; parent_notes?: string[] }[],
+) {
+  const reqId = makeRequestId('mobile-stu-imp');
+  return fetchJson<{ ok: boolean; imported?: number; students?: unknown[] }>(
+    '/functions/v1/edupi-students',
+    {
+      method: 'POST',
+      workspaceId,
+      idempotencyKey: reqId,
+      body: {
+        action: 'import',
+        request_id: reqId,
+        source_name: 'mobile-roster-import',
+        students: students.map((s) => ({
+          name: s.name.trim(),
+          ...(s.class_name.trim() ? { class_name: s.class_name.trim() } : {}),
+          traits: Array.isArray(s.traits) ? s.traits : [],
+          parent_notes: Array.isArray(s.parent_notes) ? s.parent_notes : [],
+        })),
+      },
+    },
+  );
+}
+
+// ============================================================================
+// M41 CORE ENTITIES (`edupi-entities`: tombstone-verified soft delete & restore)
+// ============================================================================
+export interface CoreEntityRecord {
+  kind: string;
+  id: string;
+  title?: string;
+  summary?: string;
+  deleted_at?: string | null;
+  fingerprint?: string;
+  tombstone_revision?: number;
+}
+
+export async function listCoreEntities(
+  workspaceId: string,
+  kind?: string,
+): Promise<CoreEntityRecord[]> {
+  const reqId = makeRequestId('mobile-ent-list');
+  const res = await fetchJson<{ ok: boolean; items?: CoreEntityRecord[]; entities?: CoreEntityRecord[] }>(
+    '/functions/v1/edupi-entities',
+    {
+      method: 'POST',
+      workspaceId,
+      idempotencyKey: reqId,
+      body: {
+        action: 'list',
+        request_id: reqId,
+        ...(kind ? { kind } : {}),
+      },
+    },
+  );
+  if (Array.isArray(res.items)) return res.items;
+  if (Array.isArray(res.entities)) return res.entities;
+  return [];
+}
+
+export async function restoreCoreEntity(
+  workspaceId: string,
+  params: { kind: string; id: string; expectedFingerprint: string; tombstoneRevision: number },
+) {
+  const reqId = makeRequestId('mobile-ent-restore');
+  return fetchJson<{ ok: boolean }>('/functions/v1/edupi-entities', {
+    method: 'POST',
+    workspaceId,
+    idempotencyKey: reqId,
+    body: {
+      action: 'restore',
+      kind: params.kind,
+      id: params.id,
+      expected_fingerprint: params.expectedFingerprint,
+      tombstone_revision: params.tombstoneRevision,
+      request_id: reqId,
+    },
+  });
+}
+
+// ============================================================================
+// M41 STUDENT TOPIC ALIAS (`edupi-student-events`) & 6 CORE REVIEW COMMANDS
+// ============================================================================
+export async function setStudentTopicAlias(
+  workspaceId: string,
+  alias: string,
+  canonical: string,
+) {
+  return fetchJson<{ ok: boolean }>('/functions/v1/edupi-student-events', {
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'set_topic_alias',
+      alias: alias.trim(),
+      canonical: canonical.trim(),
+    },
+  });
+}
+
+export type CoreReviewCommandType =
+  | 'review_observation'
+  | 'review_memory_candidate'
+  | 'review_teacher_context'
+  | 'review_work_candidate'
+  | 'review_follow_up'
+  | 'review_task';
+
+export async function submitCoreReviewCommand(
+  workspaceId: string,
+  params: {
+    commandType: CoreReviewCommandType;
+    targetId: string;
+    decision: 'accept' | 'modify' | 'reject';
+    note?: string;
+  },
+) {
+  return sendCoreCommand(
+    workspaceId,
+    {
+      command_type: params.commandType,
+      target_id: params.targetId,
+      decision: params.decision,
+      ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+    },
+    { prefix: 'mobile-core-review' },
+  );
+}

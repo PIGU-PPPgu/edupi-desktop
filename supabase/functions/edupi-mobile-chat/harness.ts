@@ -10,6 +10,21 @@ import {
   listWorkspaceConnectors,
   readChinaConnector,
 } from "./connectors.ts";
+import {
+  CORE_CAPABILITY_PACKAGES,
+  CORE_TEACHING_SKILLS,
+  findMatchingCoreSkills,
+} from "./core-catalog.ts";
+import {
+  mutateCoreReflection,
+  mutateParentConfirmation,
+  runCoreMemoryRecall,
+  runOrMutateCorePreparation,
+} from "./core-parity.ts";
+import {
+  decryptSecret,
+  resolveWorkspaceQuotaPolicy,
+} from "./crypto-quota.ts";
 import { loadSubconsciousState, recordSubconsciousSignal } from "./l4-perception.ts";
 import { callRemoteMcpTool, type McpToolSchema } from "./mcp.ts";
 import { buildWslhOpenAiTools, executeWslhHarnessTool, WSLH_TOOL_CATALOG } from "./wslh.ts";
@@ -257,6 +272,10 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_materials", label: "检索已上传材料库", scope: "cloud" },
   { name: "edupi_reminders", label: "管理待办提醒", scope: "cloud" },
   { name: "edupi_schedule_urgent_call", label: "发起/预约紧急来电（仿微信语音呼入）", scope: "cloud" },
+  { name: "edupi_core_skills", label: "检索并加载 47 项 Core 官方教学技能", scope: "cloud" },
+  { name: "edupi_core_memory_recall", label: "Core R04 原文溯源回忆与同名学生核验", scope: "cloud" },
+  { name: "edupi_core_capability_package", label: "执行 4 大 Core 官方能力包（严格草稿边界）", scope: "cloud" },
+  { name: "edupi_core_reflection_and_parent", label: "登记课后复盘状态机 / 家长沟通防错发确认卡", scope: "cloud" },
   { name: "edupi_subconscious_note", label: "记录 L4 潜意识弱信号", scope: "cloud" },
   { name: "edupi_subconscious_review", label: "审阅 L4 潜意识洞察", scope: "cloud" },
   { name: "edupi_connectors_list", label: "查看已接入中国生态连接器", scope: "cloud" },
@@ -1056,6 +1075,88 @@ export function buildCloudToolsForTurn(params: {
               caller_name: { type: "string", description: "可选来电显示名称，默认「小派 · 紧急来电」" },
             },
             required: ["title", "briefing"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_core_skills",
+          description:
+            "检索并读取 EduPi Core (fc89b3bc) 内置的 47 项官方教学技能指南（含家校通知、评语、成绩分析、家长会、周计划、谈话记录、偶发事件、座位分组、值日轮班、学科几何/化学等），先查后用。",
+          parameters: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["search", "read"], description: "search 按关键词找技能，read 按 skill_id 读完整指南" },
+              query: { type: "string", description: "搜索关键词（如「家长会」「座位」「评语」「立体几何」）" },
+              skill_id: { type: "string", description: "技能 ID（如 05-parent-meeting-outline）" },
+            },
+            required: ["action"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_core_memory_recall",
+          description:
+            "调用 Core R04 溯源证据回忆引擎（桌面 Core 在线时优先走本地 Core Daemon，离线走云端同源核验），返回带原文证据片段与日期的答案；遇到同名学生会先要求确认身份防串档。",
+          parameters: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "要核实的学生或教学历史问题" },
+              confirmed_student_id: { type: "string", description: "可选：当同名学生已确认时传入 student_id" },
+            },
+            required: ["query"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_core_capability_package",
+          description:
+            "执行 Core 4 大官方能力包（calendar_administration_evidence_package 校历行政证据包 / lesson_reflection_internal_draft 课后复盘草稿 / parent_communication_internal_draft 家长沟通草稿 / safety_education_term_summary 安全教育工作总结），产出严格 external_send=false 的内部草稿与材料缺口清单。",
+          parameters: {
+            type: "object",
+            properties: {
+              capability_id: {
+                type: "string",
+                enum: [
+                  "calendar_administration_evidence_package",
+                  "lesson_reflection_internal_draft",
+                  "parent_communication_internal_draft",
+                  "safety_education_term_summary",
+                ],
+              },
+              title: { type: "string", description: "本次方案标题" },
+              class_name: { type: "string", description: "可选班级名称" },
+              subject: { type: "string", description: "可选学科" },
+              student_name: { type: "string", description: "可选目标学生姓名" },
+              context_note: { type: "string", description: "老师补充要求或背景" },
+            },
+            required: ["capability_id"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_core_reflection_and_parent",
+          description:
+            "操作 Core 结构化课后复盘状态机（登记课节/记录完成度/写入复盘）或创建家长沟通防错发收件人确认卡（external_send=false）。",
+          parameters: {
+            type: "object",
+            properties: {
+              mode: { type: "string", enum: ["register_reflection", "create_parent_confirmation"] },
+              lesson_title: { type: "string", description: "课程标题（mode=register_reflection 时必填）" },
+              class_name: { type: "string", description: "班级名称" },
+              subject: { type: "string", description: "学科" },
+              student_name: { type: "string", description: "学生姓名（mode=create_parent_confirmation 时必填）" },
+              recipient_label: { type: "string", description: "家长称呼（如「张三妈妈」）" },
+              message_draft: { type: "string", description: "沟通草稿内容" },
+            },
+            required: ["mode"],
           },
         },
       },
@@ -2002,6 +2103,38 @@ export async function executeHarnessTool(params: {
       edupi_generate_audio: "/generate/audio",
       edupi_bundle_files: "/bundle/files",
     };
+    // Enforce BYOK bill-guard on AI image & TTS audio for non-owner workspaces (charts/word/ppt/excel/pdf/diagram remain free!)
+    let customOpenAiApiKey: string | undefined = undefined;
+    const usesPaidOpenAiMedia =
+      (name === "edupi_generate_image" && args.mode === "ai") ||
+      name === "edupi_generate_audio";
+    if (usesPaidOpenAiMedia) {
+      const quota = await resolveWorkspaceQuotaPolicy(adminDb, workspaceId);
+      const { data: aiRow } = await adminDb
+        .from("workspace_ai_settings")
+        .select("image_api_key,voice_openai_api_key,saved_profiles")
+        .eq("workspace_id", workspaceId)
+        .maybeSingle();
+      const savedProfs = aiRow?.saved_profiles && typeof aiRow.saved_profiles === "object"
+        ? (aiRow.saved_profiles as Record<string, { api_key?: string }>)
+        : {};
+      const ownImgKey =
+        (await decryptSecret(aiRow?.image_api_key)) ||
+        (await decryptSecret(aiRow?.voice_openai_api_key)) ||
+        (await decryptSecret(savedProfs.openai?.api_key));
+      if (ownImgKey) {
+        customOpenAiApiKey = ownImgKey;
+      } else if (!quota.is_owner && !quota.allow_server_default_image) {
+        return JSON.stringify({
+          ok: false,
+          code: "byok_required",
+          error:
+            name === "edupi_generate_image"
+              ? "内测版 AI 绘图需自备 OpenAI/生图 API Key（函数图表 mode='chart'、流程图、Word/PPT/Excel/PDF 均完全免费可用）。请在「积累 → AI 模型与密钥」中填入您的生图 Key。"
+              : "内测版 AI 配音需自备 OpenAI API Key。请在「积累 → AI 模型与密钥」中填入您的语音/OpenAI Key。",
+        });
+      }
+    }
     const res = await callDocStudio(
       endpointMap[name],
       {
@@ -2009,6 +2142,7 @@ export async function executeHarnessTool(params: {
         workspace_id: workspaceId,
         session_id: sessionId,
         task_id: linkedTaskId,
+        ...(customOpenAiApiKey ? { custom_openai_api_key: customOpenAiApiKey } : {}),
       },
       name === "edupi_generate_image" && args.mode === "ai"
         ? 70_000
@@ -2055,13 +2189,32 @@ export async function executeHarnessTool(params: {
     return JSON.stringify(res);
   }
 
-  // 18. Real-Time Web Search (OpenAI Responses API web_search_preview)
+  // 18. Real-Time Web Search (OpenAI Responses API web_search_preview — BYOK protected for non-owner)
   if (name === "edupi_web_search") {
     const query = String(args.query || "").trim().slice(0, 300);
     if (!query) return JSON.stringify({ ok: false, error: "缺少搜索关键词" });
-    const openaiKey = Deno.env.get("OPENAI_REALTIME_API_KEY")?.trim() || "";
+    const quota = await resolveWorkspaceQuotaPolicy(adminDb, workspaceId);
+    const { data: aiRow } = await adminDb
+      .from("workspace_ai_settings")
+      .select("image_api_key,voice_openai_api_key,saved_profiles")
+      .eq("workspace_id", workspaceId)
+      .maybeSingle();
+    const savedProfs = aiRow?.saved_profiles && typeof aiRow.saved_profiles === "object"
+      ? (aiRow.saved_profiles as Record<string, { api_key?: string }>)
+      : {};
+    const ownOpenAiKey =
+      (await decryptSecret(savedProfs.openai?.api_key)) ||
+      (await decryptSecret(aiRow?.voice_openai_api_key)) ||
+      (await decryptSecret(aiRow?.image_api_key));
+    const openaiKey = ownOpenAiKey || (quota.is_owner ? (Deno.env.get("OPENAI_REALTIME_API_KEY")?.trim() || "") : "");
     if (!openaiKey) {
-      return JSON.stringify({ ok: false, error: "云端尚未配置联网检索密钥" });
+      return JSON.stringify({
+        ok: false,
+        code: "byok_required",
+        error: quota.is_owner
+          ? "云端尚未配置联网检索密钥"
+          : "内测版实时联网检索需自备 OpenAI API Key（请在「AI 模型与密钥」中配置）。",
+      });
     }
     try {
       const resp = await fetch("https://api.openai.com/v1/responses", {
@@ -2292,6 +2445,87 @@ export async function executeHarnessTool(params: {
         ? `已立即向老师手机发起紧急来电「${title}」，接听后可直接进入语音汇报。`
         : `已预约紧急来电「${title}」，将于 ${scheduledForIso} 准时呼入老师手机。`,
     });
+  }
+
+  // 21. Core fc89b3bc Official 47 Skills, R04 Recall, 4 Capability Packages & Reflection/Parent Safety
+  if (name === "edupi_core_skills") {
+    const act = String(args.action || "search");
+    if (act === "read") {
+      const sid = String(args.skill_id || "").trim();
+      const hit = CORE_TEACHING_SKILLS.find((s) => s.id === sid || s.slug === sid);
+      if (!hit) return JSON.stringify({ ok: false, error: `未找到 Core 技能 ${sid}` });
+      return JSON.stringify({ ok: true, skill: hit });
+    }
+    const q = String(args.query || "").trim();
+    const hits = findMatchingCoreSkills(q, 8);
+    return JSON.stringify({
+      ok: true,
+      total_core_skills: CORE_TEACHING_SKILLS.length,
+      matches: hits.map((s) => ({ id: s.id, name: s.name, category: s.category, description: s.description })),
+    });
+  }
+
+  if (name === "edupi_core_memory_recall") {
+    const q = String(args.query || "").trim();
+    if (!q) return JSON.stringify({ ok: false, error: "缺少回忆核验问题" });
+    const res = await runCoreMemoryRecall({
+      adminDb,
+      workspaceId,
+      userId: actorId,
+      query: q,
+      confirmedStudentId: typeof args.confirmed_student_id === "string" ? args.confirmed_student_id : null,
+      preferDesktopCore: true,
+    });
+    return JSON.stringify(res);
+  }
+
+  if (name === "edupi_core_capability_package") {
+    const capId = String(args.capability_id || "").trim();
+    const spec = CORE_CAPABILITY_PACKAGES.find((c) => c.capability_id === capId);
+    if (!spec) return JSON.stringify({ ok: false, error: "未知能力包 ID" });
+    const res = await runOrMutateCorePreparation({
+      adminDb,
+      workspaceId,
+      userId: actorId,
+      op: "run_capability",
+      capabilityId: capId,
+      title: typeof args.title === "string" ? args.title : spec.title,
+      className: typeof args.class_name === "string" ? args.class_name : "",
+      subject: typeof args.subject === "string" ? args.subject : "",
+      studentName: typeof args.student_name === "string" ? args.student_name : "",
+      contextNote: typeof args.context_note === "string" ? args.context_note : "",
+    });
+    return JSON.stringify(res);
+  }
+
+  if (name === "edupi_core_reflection_and_parent") {
+    const mode = String(args.mode || "");
+    if (mode === "register_reflection") {
+      const res = await mutateCoreReflection({
+        adminDb,
+        workspaceId,
+        userId: actorId,
+        op: "register",
+        lessonTitle: String(args.lesson_title || "课堂复盘"),
+        className: typeof args.class_name === "string" ? args.class_name : "",
+        subject: typeof args.subject === "string" ? args.subject : "",
+      });
+      return JSON.stringify(res);
+    }
+    if (mode === "create_parent_confirmation") {
+      const res = await mutateParentConfirmation({
+        adminDb,
+        workspaceId,
+        userId: actorId,
+        op: "create",
+        studentName: String(args.student_name || ""),
+        className: typeof args.class_name === "string" ? args.class_name : "",
+        recipientLabel: typeof args.recipient_label === "string" ? args.recipient_label : undefined,
+        messageDraft: typeof args.message_draft === "string" ? args.message_draft : undefined,
+      });
+      return JSON.stringify(res);
+    }
+    return JSON.stringify({ ok: false, error: "无效 mode" });
   }
 
   return JSON.stringify({ ok: false, error: `未知工具: ${name}` });

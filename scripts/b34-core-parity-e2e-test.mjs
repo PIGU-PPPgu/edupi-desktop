@@ -1,0 +1,820 @@
+#!/usr/bin/env node
+/**
+ * Build 34 (M41) Full Core Parity (P0+P1+P2) + Pre-Beta Security (AES-256-GCM / BYOK / Voice Quota / Owner Exemption) + Plain-Language Changelog Verification Suite
+ *
+ * Run static contract checks:
+ *   node scripts/b34-core-parity-e2e-test.mjs
+ *
+ * Run full live WorkClaw E2E (strictly isolated QA user/workspace cleaned up in `finally`; NEVER mutates Owner workspace):
+ *   LIVE_WORKCLAW=1 node scripts/b34-core-parity-e2e-test.mjs
+ */
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const MOBILE = path.join(ROOT, "mobile");
+
+const LIVE = process.env.LIVE_WORKCLAW === "1";
+const BASE_URL = (process.env.EDUPI_BASE_URL || "https://edupi.intelliclass.online").replace(/\/+$/, "");
+const OWNER_WORKSPACE_ID = "03993cf6-eb11-4039-a161-09060a5a2d85";
+
+let passed = 0;
+let failed = 0;
+
+async function test(name, fn) {
+  const t0 = Date.now();
+  try {
+    await fn();
+    passed += 1;
+    console.log(`  PASS  ${name} (${Date.now() - t0}ms)`);
+  } catch (err) {
+    failed += 1;
+    console.error(`  FAIL  ${name}: ${err?.stack || err}`);
+  }
+}
+
+function loadWorkClawKeys() {
+  const out = execFileSync(
+    "ssh",
+    [
+      "ubuntu@43.134.4.108",
+      "sudo docker exec supabase_edge_runtime_edupi-desktop env | grep -E '^(SUPABASE_ANON_KEY|SUPABASE_SERVICE_ROLE_KEY)='",
+    ],
+    { encoding: "utf8", timeout: 15_000 },
+  );
+  const env = {};
+  for (const line of out.split(/\r?\n/)) {
+    const idx = line.indexOf("=");
+    if (idx > 0) env[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+  }
+  return env;
+}
+
+function runRemotePsql(sql) {
+  return execFileSync(
+    "ssh",
+    [
+      "ubuntu@43.134.4.108",
+      "sudo docker exec -i supabase_db_edupi-desktop psql -U postgres -d postgres -t -A",
+    ],
+    { input: sql, encoding: "utf8", timeout: 15_000 },
+  ).trim();
+}
+
+async function apiJson(url, { method = "GET", headers = {}, body } = {}) {
+  const resp = await fetch(url, {
+    method,
+    headers: {
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...headers,
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await resp.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = { raw: text };
+  }
+  return { status: resp.status, data, rawText: text };
+}
+
+console.log("\n=== Build 34 (M41) Static Contracts & Core Parity Checks ===");
+
+await test("1. app.json buildNumber >= 34 & pinned Core fc89b3bc contracts synced", async () => {
+  const appJson = JSON.parse(fs.readFileSync(path.join(MOBILE, "app.json"), "utf8"));
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 34, `Expected buildNumber >= 34, got ${appJson.expo.ios.buildNumber}`);
+
+  const writerContract = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "contracts/edupi-cloud-writer-v1.json"), "utf8"),
+  );
+  assert.equal(writerContract.core_commit, "fc89b3bc899a55b0fdad61b8f37e238d950f37c6");
+  assert.ok(fs.existsSync(path.join(ROOT, "contracts/edupi-cloud-sync-v1.json")));
+});
+
+await test("2. Core catalog bundles all 47 real Core skills & 4 official capability packages", async () => {
+  const catalogSrc = fs.readFileSync(
+    path.join(ROOT, "supabase/functions/edupi-mobile-chat/core-catalog.ts"),
+    "utf8",
+  );
+  assert.match(catalogSrc, /PINNED_CORE_COMMIT = "fc89b3bc899a55b0fdad61b8f37e238d950f37c6"/);
+  const skillCount = (catalogSrc.match(/"slug":/g) || []).length;
+  const capCount = (catalogSrc.match(/"capability_id":/g) || []).length;
+  assert.equal(skillCount, 47, `Expected 47 Core skills, found ${skillCount}`);
+  assert.equal(capCount, 4, `Expected 4 Core capability packages, found ${capCount}`);
+});
+
+await test("3. Edge classroom compute, AES-256-GCM crypto-quota, and Desktop Core Daemon RPC relay wiring", async () => {
+  const clsIdx = fs.readFileSync(path.join(ROOT, "supabase/functions/edupi-classroom/index.ts"), "utf8");
+  const clsComp = fs.readFileSync(path.join(ROOT, "supabase/functions/edupi-classroom/compute.ts"), "utf8");
+  assert.match(clsComp, /runPinnedCoreClassroomComputation/);
+  assert.match(clsComp, /fc89b3bc899a55b0fdad61b8f37e238d950f37c6/);
+  assert.match(clsIdx, /action === "compute"/);
+  assert.match(clsIdx, /host_compute_required/);
+
+  const cryptoSrc = fs.readFileSync(
+    path.join(ROOT, "supabase/functions/edupi-mobile-chat/crypto-quota.ts"),
+    "utf8",
+  );
+  assert.match(cryptoSrc, /AES-GCM/);
+  assert.match(cryptoSrc, /enc:v1:/);
+  assert.match(cryptoSrc, /03993cf6-eb11-4039-a161-09060a5a2d85/);
+  assert.match(cryptoSrc, /pigou@edupi\.local/);
+
+  const relaySrc = fs.readFileSync(path.join(ROOT, "lib/edupi-mobile-chat-relay.ts"), "utf8");
+  assert.match(relaySrc, /core_rpc_claim/);
+  assert.match(relaySrc, /core_rpc_complete/);
+  assert.match(relaySrc, /core_sync_sessions/);
+  assert.match(relaySrc, /getActiveEduPiRuntime/);
+});
+
+await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilitiesSheet, ScheduleCoreDrawer, StudentCoreToolsSheet, BYOK UX", async () => {
+  const layout = fs.readFileSync(path.join(MOBILE, "src/app/_layout.tsx"), "utf8");
+  assert.match(layout, /WhatsNewAutoHost/);
+
+  const wb = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/workbench.tsx"), "utf8");
+  assert.match(wb, /CoreCapabilitiesSheet/);
+  assert.match(wb, /BetaAdminSheet/);
+  assert.match(wb, /ReleaseChangelogSheet/);
+  assert.match(wb, /is_owner/);
+
+  const aiSheet = fs.readFileSync(path.join(MOBILE, "src/components/AiModelConfigSheet.tsx"), "utf8");
+  assert.match(aiSheet, /AES-256/);
+  assert.match(aiSheet, /voiceQwenKey/);
+  assert.match(aiSheet, /voiceOpenAiKey/);
+  assert.match(aiSheet, /imageKey/);
+
+  const chatSrc = fs.readFileSync(path.join(MOBILE, "src/app/chat.tsx"), "utf8");
+  assert.match(chatSrc, /byok_required/);
+
+  const rtSrc = fs.readFileSync(path.join(MOBILE, "src/components/RealtimeCallModal.tsx"), "utf8");
+  assert.match(rtSrc, /voice_quota_exceeded/);
+
+  const sched = fs.readFileSync(path.join(MOBILE, "src/app/schedule.tsx"), "utf8");
+  assert.match(sched, /ScheduleCoreDrawer/);
+
+  const stu = fs.readFileSync(path.join(MOBILE, "src/app/student/[id].tsx"), "utf8");
+  assert.match(stu, /StudentCoreToolsSheet/);
+  assert.match(stu, /CoreCapabilitiesSheet/);
+
+  const cls = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/classes.tsx"), "utf8");
+  assert.match(cls, /StudentCoreToolsSheet/);
+
+  const relNotes = fs.readFileSync(path.join(MOBILE, "src/utils/releaseNotes.ts"), "utf8");
+  assert.match(relNotes, /CURRENT_APP_BUILD = 34/);
+});
+
+if (LIVE) {
+  console.log("\n=== Build 34 (M41) Live WorkClaw End-to-End Verification ===");
+  const { SUPABASE_ANON_KEY: anonKey, SUPABASE_SERVICE_ROLE_KEY: svcKey } = loadWorkClawKeys();
+  assert.ok(anonKey && svcKey, "Failed to load WorkClaw Supabase keys");
+
+  const rand = crypto.randomBytes(4).toString("hex");
+  const testEmail = `qa-b34-${rand}@edupi.local`;
+  const testPassword = `EduPiB34!${rand}`;
+  let testUserId = null;
+  let testWorkspaceId = null;
+  let testAccessToken = null;
+
+  try {
+    await test("5. [Live] Owner workspace exemption verified & ZERO plaintext legacy API keys in Postgres", async () => {
+      const ownerRow = runRemotePsql(
+        `SELECT billing_tier || '|' || require_byok || '|' || voice_trial_limit FROM edupi.workspace_beta_quotas WHERE workspace_id = '${OWNER_WORKSPACE_ID}';`,
+      );
+      assert.ok(
+        ownerRow === "owner|f|999999" || ownerRow === "owner|false|999999",
+        `Unexpected owner quota row: ${ownerRow}`,
+      );
+
+      const plaintextCount = Number(
+        runRemotePsql(
+          `SELECT count(*) FROM edupi.workspace_ai_settings WHERE (api_key IS NOT NULL AND api_key <> '' AND api_key NOT LIKE 'enc:v1:%') OR (voice_openai_api_key IS NOT NULL AND voice_openai_api_key <> '' AND voice_openai_api_key NOT LIKE 'enc:v1:%') OR (voice_qwen_api_key IS NOT NULL AND voice_qwen_api_key <> '' AND voice_qwen_api_key NOT LIKE 'enc:v1:%') OR (image_api_key IS NOT NULL AND image_api_key <> '' AND image_api_key NOT LIKE 'enc:v1:%');`,
+        ),
+      );
+      assert.equal(plaintextCount, 0, `Found ${plaintextCount} unencrypted plaintext API key rows in DB!`);
+    });
+
+    await test("6. [Live] Owner creates isolated beta seat via beta_admin_create_user (strictly beta_byok, 3 voice trials)", async () => {
+      // Mint genuine Owner JWT via Admin magiclink without touching Owner password/data
+      const link = await apiJson(`${BASE_URL}/auth/v1/admin/generate_link`, {
+        method: "POST",
+        headers: { apikey: svcKey, Authorization: `Bearer ${svcKey}` },
+        body: { type: "magiclink", email: "pigou@edupi.local" },
+      });
+      assert.equal(link.status, 200, `generate_link failed: ${link.rawText}`);
+      const verify = await apiJson(`${BASE_URL}/auth/v1/verify`, {
+        method: "POST",
+        headers: { apikey: anonKey },
+        body: { token_hash: link.data.hashed_token, type: "magiclink" },
+      });
+      assert.equal(verify.status, 200, `verify owner magiclink failed: ${verify.rawText}`);
+      const ownerToken = verify.data.access_token;
+
+      // Exercise the REAL Owner Beta Admin create-user flow!
+      const betaCreate = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: {
+          apikey: anonKey,
+          Authorization: `Bearer ${ownerToken}`,
+          "x-edupi-workspace-id": OWNER_WORKSPACE_ID,
+        },
+        body: {
+          action: "beta_admin_create_user",
+          email: testEmail,
+          password: testPassword,
+          invite_label: "QA B34 临时内测",
+          voice_trial_limit: 3,
+          require_byok: true,
+        },
+      });
+      assert.equal(betaCreate.status, 200, `beta_admin_create_user failed: ${betaCreate.rawText}`);
+      assert.equal(betaCreate.data.ok, true, `beta_admin_create_user error: ${betaCreate.rawText}`);
+      testUserId = betaCreate.data.user_id;
+      testWorkspaceId = betaCreate.data.workspace_id;
+      assert.ok(testUserId && testWorkspaceId);
+
+      const login = await apiJson(`${BASE_URL}/auth/v1/token?grant_type=password`, {
+        method: "POST",
+        headers: { apikey: anonKey },
+        body: { email: testEmail, password: testPassword },
+      });
+      assert.equal(login.status, 200, `QA login failed: ${login.rawText}`);
+      testAccessToken = login.data.access_token;
+      assert.ok(testAccessToken);
+    });
+
+    const userHeaders = () => ({
+      apikey: anonKey,
+      Authorization: `Bearer ${testAccessToken}`,
+      "x-edupi-workspace-id": testWorkspaceId,
+    });
+
+    await test("7. [Live] Non-owner blocked from beta_admin (403 owner_only) & app_release returns Build 34 notes", async () => {
+      const adminTry = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=beta_admin`, {
+        headers: userHeaders(),
+      });
+      assert.equal(adminTry.status, 403, `Expected 403 owner_only, got ${adminTry.status}: ${adminTry.rawText}`);
+
+      const rel = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=app_release`, {
+        headers: userHeaders(),
+      });
+      assert.equal(rel.status, 200, `app_release failed: ${rel.rawText}`);
+      assert.equal(rel.data.latest?.build_number, 34);
+      assert.ok(Array.isArray(rel.data.latest?.highlights) && rel.data.latest.highlights.length >= 3);
+    });
+
+    await test("8. [Live] Mandatory BYOK bill-guard blocks beta LLM send_message with 402 byok_required when no custom key", async () => {
+      const res = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "send_message", content: "测试能否蹭服务器默认大模型" },
+      });
+      assert.equal(res.status, 402, `Expected 402 byok_required, got ${res.status}: ${res.rawText}`);
+      assert.equal(res.data.code, "byok_required");
+    });
+
+    await test("9. [Live] AES-256-GCM envelope encryption stores enc:v1: in Postgres & NEVER returns plaintext to client", async () => {
+      const secretLlm = `sk-qa-llm-${rand}-secretvalue`;
+      const secretVoiceOa = `sk-qa-voa-${rand}-secretvalue`;
+      const secretVoiceQw = `sk-qa-vqw-${rand}-secretvalue`;
+      const secretImg = `sk-qa-img-${rand}-secretvalue`;
+
+      const save = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "save_ai_config",
+          provider: "deepseek",
+          base_url: "https://api.deepseek.com",
+          model_id: "deepseek-chat",
+          api_key: secretLlm,
+          voice_openai_api_key: secretVoiceOa,
+          voice_qwen_api_key: secretVoiceQw,
+          image_api_key: secretImg,
+        },
+      });
+      assert.equal(save.status, 200, `save_ai_config failed: ${save.rawText}`);
+
+      // Inspect REAL Postgres row directly!
+      const rawDbRow = runRemotePsql(
+        `SELECT api_key || '||' || voice_openai_api_key || '||' || voice_qwen_api_key || '||' || image_api_key || '||' || saved_profiles::text FROM edupi.workspace_ai_settings WHERE workspace_id = '${testWorkspaceId}';`,
+      );
+      const [dbLlm, dbVoa, dbVqw, dbImg, dbProfiles] = rawDbRow.split("||");
+      assert.ok(dbLlm.startsWith("enc:v1:"), `api_key not AES encrypted: ${dbLlm.slice(0, 12)}`);
+      assert.ok(dbVoa.startsWith("enc:v1:"), `voice_openai_api_key not AES encrypted`);
+      assert.ok(dbVqw.startsWith("enc:v1:"), `voice_qwen_api_key not AES encrypted`);
+      assert.ok(dbImg.startsWith("enc:v1:"), `image_api_key not AES encrypted`);
+      for (const s of [secretLlm, secretVoiceOa, secretVoiceQw, secretImg]) {
+        assert.ok(!rawDbRow.includes(s), `Plaintext key leaked into DB row!`);
+      }
+      assert.ok(dbProfiles.includes("enc:v1:"), "saved_profiles must encrypt nested api_key");
+
+      // Inspect GET mode=ai_config response -> masked only, NEVER plaintext
+      const cfg = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=ai_config`, {
+        headers: userHeaders(),
+      });
+      assert.equal(cfg.status, 200);
+      assert.equal(cfg.data.config.encrypted_at_rest, true);
+      assert.equal(cfg.data.config.has_custom_key, true);
+      assert.equal(cfg.data.config.has_voice_openai_key, true);
+      assert.equal(cfg.data.config.has_voice_qwen_key, true);
+      assert.equal(cfg.data.config.has_image_key, true);
+      assert.equal(cfg.data.config.quota.is_owner, false);
+      assert.equal(cfg.data.config.quota.require_byok, true);
+      for (const s of [secretLlm, secretVoiceOa, secretVoiceQw, secretImg]) {
+        assert.ok(!cfg.rawText.includes(s), "Plaintext key leaked into GET ai_config response!");
+      }
+
+      // Verify internal_voice_authorize WITHOUT service key NEVER leaks custom_api_key, WITH service key returns decrypted key
+      const extAuth = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "internal_voice_authorize", provider: "qwen-realtime", kind: "qwen", consume_quota: false },
+      });
+      assert.equal(extAuth.status, 200);
+      assert.equal(extAuth.data.allowed, true);
+      assert.equal(extAuth.data.using_custom_key, true);
+      assert.equal(extAuth.data.custom_api_key, null, "Non-internal caller must NOT receive decrypted custom_api_key");
+
+      const intAuth = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: { ...userHeaders(), "x-edupi-service-key": svcKey },
+        body: { action: "internal_voice_authorize", provider: "qwen-realtime", kind: "qwen", consume_quota: false },
+      });
+      assert.equal(intAuth.status, 200);
+      assert.equal(intAuth.data.allowed, true);
+      assert.equal(intAuth.data.using_custom_key, true);
+      assert.equal(intAuth.data.custom_api_key, secretVoiceQw, "Trusted internal voice-relay must receive exact decrypted BYOK key");
+    });
+
+    await test("10. [Live] Voice quota caps beta user at 3 server trials, blocks 4th (Edge + live WSS voice-relay), and BYOK key unlocks immediately", async () => {
+      // Clear custom voice keys so user consumes server trials
+      const clr = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "save_ai_config", clear_voice_openai_key: true, clear_voice_qwen_key: true },
+      });
+      assert.equal(clr.status, 200);
+
+      for (let i = 1; i <= 3; i += 1) {
+        const callRes = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+          method: "POST",
+          headers: { ...userHeaders(), "x-edupi-service-key": svcKey },
+          body: { action: "internal_voice_authorize", provider: "qwen-realtime", kind: "qwen", consume_quota: true },
+        });
+        assert.equal(callRes.status, 200);
+        assert.equal(callRes.data.allowed, true, `Trial call ${i} should be allowed`);
+        assert.equal(callRes.data.using_custom_key, false);
+        assert.equal(callRes.data.voice_calls_used, i);
+      }
+
+      // 4th call must be blocked!
+      const blocked = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: { ...userHeaders(), "x-edupi-service-key": svcKey },
+        body: { action: "internal_voice_authorize", provider: "qwen-realtime", kind: "qwen", consume_quota: true },
+      });
+      assert.equal(blocked.status, 200);
+      assert.equal(blocked.data.allowed, false);
+      assert.equal(blocked.data.code, "voice_quota_exceeded");
+
+      // Also verify LIVE public WSS voice-relay blocks the quota-exhausted beta user BEFORE upstream WS!
+      const wsUrl = BASE_URL.replace(/^https:/, "wss:") + "/voice-realtime";
+      const wsMsg = await new Promise((resolve, reject) => {
+        const ws = new WebSocket(wsUrl);
+        const timer = setTimeout(() => {
+          try { ws.close(); } catch {}
+          reject(new Error("Timed out waiting for voice-relay quota rejection"));
+        }, 10_000);
+        ws.onopen = () => {
+          ws.send(JSON.stringify({
+            type: "auth",
+            token: testAccessToken,
+            workspace_id: testWorkspaceId,
+            provider: "qwen-realtime",
+          }));
+        };
+        ws.onmessage = (ev) => {
+          clearTimeout(timer);
+          try { ws.close(); } catch {}
+          resolve(JSON.parse(String(ev.data)));
+        };
+        ws.onerror = (err) => {
+          clearTimeout(timer);
+          reject(new Error(`WSS error: ${err?.message || err}`));
+        };
+      });
+      assert.equal(wsMsg.type, "error", `Expected error from live WSS relay, got ${JSON.stringify(wsMsg)}`);
+      assert.equal(wsMsg.code, "voice_quota_exceeded", `Expected voice_quota_exceeded, got ${JSON.stringify(wsMsg)}`);
+
+      // Now supply user's own encrypted voice key -> unlocks immediately even at 3/3 used!
+      const unlockSave = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "save_ai_config", voice_qwen_api_key: `sk-own-unlock-${rand}` },
+      });
+      assert.equal(unlockSave.status, 200);
+      const unlocked = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: { ...userHeaders(), "x-edupi-service-key": svcKey },
+        body: { action: "internal_voice_authorize", provider: "qwen-realtime", kind: "qwen", consume_quota: true },
+      });
+      assert.equal(unlocked.data.allowed, true);
+      assert.equal(unlocked.data.using_custom_key, true);
+    });
+
+    await test("11. [Live] P0 Core edupi-students batch import, version history/restore, topic alias & edupi-classroom fc89b3bc compute/save/publish/restore", async () => {
+      // Batch import 3 students (including 2 same-name "林小明" in different classes for R04 disambiguation test!)
+      const imp = await apiJson(`${BASE_URL}/functions/v1/edupi-students`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "import",
+          request_id: `qa-imp-${rand}`,
+          source_name: "qa-b34-roster",
+          students: [
+            { name: "林小明", class_name: "七年级1班", traits: [], parent_notes: [] },
+            { name: "林小明", class_name: "七年级2班", traits: [], parent_notes: [] },
+            { name: "陈思远", class_name: "七年级1班", traits: [], parent_notes: [] },
+          ],
+        },
+      });
+      assert.equal(imp.status, 200, `import failed: ${imp.rawText}`);
+      const studentsList = await apiJson(`${BASE_URL}/functions/v1/edupi-students`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "list", request_id: `qa-list-${rand}` },
+      });
+      assert.equal(studentsList.status, 200);
+      const stus = studentsList.data.students || [];
+      assert.ok(stus.length >= 3, `Expected >= 3 imported students, got ${stus.length}`);
+      const firstStu = stus[0];
+
+      // Update profile then verify version history & restore
+      const upd = await apiJson(`${BASE_URL}/functions/v1/edupi-students`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "update",
+          request_id: `qa-upd-${rand}`,
+          expected_revision: firstStu.profile_revision,
+          expected_updated_at: firstStu.updated_at,
+          student: {
+            student_id: firstStu.student_id,
+            name: firstStu.name,
+            class_name: firstStu.class_name,
+            traits: ["勤奋", "数学拔尖"],
+            parent_notes: [],
+          },
+        },
+      });
+      assert.equal(upd.status, 200, `update failed: ${upd.rawText}`);
+
+      const hist = await apiJson(`${BASE_URL}/functions/v1/edupi-students`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "history", request_id: `qa-hist-${rand}`, student_id: firstStu.student_id },
+      });
+      assert.equal(hist.status, 200, `history failed: ${hist.rawText}`);
+      const histVersions = hist.data.studentProfileVersions?.versions || [];
+      assert.ok(histVersions.length >= 1, `Expected >= 1 profile version, got ${hist.rawText}`);
+
+      const rest = await apiJson(`${BASE_URL}/functions/v1/edupi-students`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "restore",
+          request_id: `qa-rest-${rand}`,
+          student_id: firstStu.student_id,
+          student_name: hist.data.student.name,
+          version_id: histVersions[0].version_id,
+          version_side: "before",
+          expected_revision: hist.data.student.profile_revision,
+          expected_updated_at: hist.data.student.updated_at,
+        },
+      });
+      assert.equal(rest.status, 200, `restore failed: ${rest.rawText}`);
+
+      // Verify set_topic_alias on edupi-student-events
+      const aliasRes = await apiJson(`${BASE_URL}/functions/v1/edupi-student-events`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "set_topic_alias", alias: "数学计算", canonical: "运算准确率" },
+      });
+      assert.equal(aliasRes.status, 200, `set_topic_alias failed: ${aliasRes.rawText}`);
+
+      // Verify edupi-classroom rejects preview (Desktop contract) & accepts action: compute -> save -> publish
+      const previewReject = await apiJson(`${BASE_URL}/functions/v1/edupi-classroom`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { domain: "seating", action: "preview", request_id: `qa-prev-${rand}`, input: {} },
+      });
+      assert.equal(previewReject.status, 400);
+      assert.equal(previewReject.data.code, "host_compute_required");
+
+      const class1Ids = stus.filter((s) => s.class_name === "七年级1班").map((s) => s.student_id);
+      const seatInput = {
+        title: "七年级1班 B34 座位图",
+        class_name: "七年级1班",
+        rows: 2,
+        cols: 2,
+        student_ids: class1Ids,
+      };
+      const comp = await apiJson(`${BASE_URL}/functions/v1/edupi-classroom`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { domain: "seating", action: "compute", request_id: `qa-comp-${rand}`, input: seatInput },
+      });
+      assert.equal(comp.status, 200, `classroom compute failed: ${comp.rawText}`);
+      assert.equal(comp.data.core_commit, "fc89b3bc899a55b0fdad61b8f37e238d950f37c6");
+      assert.ok(comp.data.computed?.result, "compute must return Core result");
+      assert.equal(comp.data.can_save, true, `Expected can_save=true, got ${comp.rawText}`);
+
+      const planId = `seating-qa-${rand}`;
+      const saveReqId = `qa-save-${rand}`;
+      const saved = await apiJson(`${BASE_URL}/functions/v1/edupi-classroom`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          domain: "seating",
+          action: "save",
+          id: planId,
+          expected_revision: 0,
+          request_id: saveReqId,
+          computed: comp.data.computed,
+          source_request: {
+            domain: "seating",
+            action: "save",
+            id: planId,
+            expected_revision: 0,
+            request_id: saveReqId,
+            input: seatInput,
+          },
+        },
+      });
+      assert.equal(saved.status, 200, `classroom seating save failed: ${saved.rawText}`);
+
+      // Also test Core duty compute -> save -> publish to task board!
+      const dutyInput = {
+        title: "七年级1班 B34 值日表",
+        class_name: "七年级1班",
+        start_date: "2026-12-01",
+        days: 2,
+        weekdays: [1, 2, 3, 4, 5],
+        posts: [
+          { id: "board", name: "黑板", count: 1, weight: 1, gender: "any" },
+          { id: "desk", name: "讲台", count: 1, weight: 1, gender: "any" },
+        ],
+        max_per_day: 1,
+        max_days_per_week: 2,
+        student_ids: class1Ids,
+      };
+      const dutyComp = await apiJson(`${BASE_URL}/functions/v1/edupi-classroom`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { domain: "duty", action: "compute", request_id: `qa-duty-c-${rand}`, input: dutyInput },
+      });
+      assert.equal(dutyComp.status, 200, `duty compute failed: ${dutyComp.rawText}`);
+      const dutyId = `duty-qa-${rand}`;
+      const dutySaveReqId = `qa-duty-s-${rand}`;
+      const dutySaved = await apiJson(`${BASE_URL}/functions/v1/edupi-classroom`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          domain: "duty",
+          action: "save",
+          id: dutyId,
+          expected_revision: 0,
+          request_id: dutySaveReqId,
+          computed: dutyComp.data.computed,
+          source_request: {
+            domain: "duty",
+            action: "save",
+            id: dutyId,
+            expected_revision: 0,
+            request_id: dutySaveReqId,
+            input: dutyInput,
+          },
+        },
+      });
+      assert.equal(dutySaved.status, 200, `duty save failed: ${dutySaved.rawText}`);
+      const dutyPubReqId = `qa-duty-p-${rand}`;
+      const pub = await apiJson(`${BASE_URL}/functions/v1/edupi-classroom`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          domain: "duty",
+          action: "publish",
+          id: dutyId,
+          expected_revision: dutySaved.data.record?.revision || 1,
+          request_id: dutyPubReqId,
+          computed: dutyComp.data.computed,
+          source_request: {
+            domain: "duty",
+            action: "publish",
+            id: dutyId,
+            expected_revision: dutySaved.data.record?.revision || 1,
+            request_id: dutyPubReqId,
+          },
+        },
+      });
+      assert.equal(pub.status, 200, `duty publish failed: ${pub.rawText}`);
+      assert.ok(pub.data.record?.task_id, `Expected linked task_id on duty publish: ${pub.rawText}`);
+
+      // Verify edupi-entities list works
+      const ent = await apiJson(`${BASE_URL}/functions/v1/edupi-entities`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "list", request_id: `qa-ent-${rand}` },
+      });
+      assert.equal(ent.status, 200, `edupi-entities list failed: ${ent.rawText}`);
+    });
+
+    await test("12. [Live] P1 + P2 Core endpoints: 47 skills/4 packages, R04 same-name recall, conflicts, links, reflections, parent confirm, prep runs, privacy, sync", async () => {
+      // 47 skills & 4 capability packages
+      const cat = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=core_catalog`, {
+        headers: userHeaders(),
+      });
+      assert.equal(cat.status, 200, `core_catalog failed: ${cat.rawText}`);
+      assert.equal(cat.data.total_skills, 47);
+      assert.equal(cat.data.capabilities.length, 4);
+
+      // R04 same-name student disambiguation ("林小明" exists in 1班 & 2班!)
+      const rec1 = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_memory_recall", query: "林小明" },
+      });
+      assert.equal(rec1.status, 200, `core_memory_recall failed: ${rec1.rawText}`);
+      assert.equal(rec1.data.needs_person_confirmation, true);
+      assert.ok(
+        Array.isArray(rec1.data.ambiguous_persons) && rec1.data.ambiguous_persons.length >= 2,
+        `Expected >= 2 same-name candidates for 林小明, got ${JSON.stringify(rec1.data.ambiguous_persons)}`,
+      );
+      const chosenId = rec1.data.ambiguous_persons[0].student_id;
+      const rec2 = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_memory_recall", query: "林小明", confirmed_student_id: chosenId },
+      });
+      assert.equal(rec2.status, 200);
+      assert.equal(rec2.data.needs_person_confirmation, false);
+
+      // Core review queue
+      const rev = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=core_review_queue`, {
+        headers: userHeaders(),
+      });
+      assert.equal(rev.status, 200);
+
+      // Schedule conflicts
+      const conf = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=core_schedule_conflicts`, {
+        headers: userHeaders(),
+      });
+      assert.equal(conf.status, 200);
+
+      // Material <-> Lesson binding
+      const bind = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "core_material_link",
+          op: "bind",
+          material_id: `mat-qa-${rand}`,
+          target_kind: "timetable",
+          target_id: `slot-qa-${rand}`,
+          target_label: "周二 第2节 数学",
+          class_name: "七年级1班",
+          subject: "数学",
+        },
+      });
+      assert.equal(bind.status, 200, `core_material_link failed: ${bind.rawText}`);
+      const links = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=core_material_links`, {
+        headers: userHeaders(),
+      });
+      assert.equal(links.status, 200);
+      assert.ok((links.data.links || []).some((l) => l.material_id === `mat-qa-${rand}`));
+
+      // Structured lesson reflection lifecycle: register -> capture_completion -> capture_content -> review
+      const rCreate = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_reflection_mutate", op: "register", lesson_title: "一元二次方程根与系数", class_name: "七年级1班" },
+      });
+      assert.equal(rCreate.status, 200, `reflection register failed: ${rCreate.rawText}`);
+      const rId = rCreate.data.reflection.reflection_id;
+      const rComp = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_reflection_mutate", op: "capture_completion", reflection_id: rId, completion_status: "completed" },
+      });
+      assert.equal(rComp.status, 200, `reflection capture_completion failed: ${rComp.rawText}`);
+      const rSub = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_reflection_mutate", op: "capture_content", reflection_id: rId, reflection_content: "韦达定理例题节奏偏快，下节课前5分钟补两道变式。" },
+      });
+      assert.equal(rSub.status, 200, `reflection capture_content failed: ${rSub.rawText}`);
+      const rRev = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_reflection_mutate", op: "review", reflection_id: rId, review_decision: "accepted" },
+      });
+      assert.equal(rRev.status, 200, `reflection review failed: ${rRev.rawText}`);
+
+      // Parent communication recipient confirmation (external_send ALWAYS false!)
+      const pCreate = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "core_parent_confirm_mutate",
+          op: "create",
+          student_name: "林小明",
+          recipient_label: "林小明妈妈",
+          message_draft: "家长您好，小明本周数学作业工整度有明显提升。",
+        },
+      });
+      assert.equal(pCreate.status, 200, `parent confirm create failed: ${pCreate.rawText}`);
+      assert.equal(pCreate.data.external_send, false);
+      const pConf = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_parent_confirm_mutate", op: "confirm_recipient", confirmation_id: pCreate.data.confirmation.confirmation_id },
+      });
+      assert.equal(pConf.status, 200, `parent confirm_recipient failed: ${pConf.rawText}`);
+      assert.equal(pConf.data.confirmation.status, "recipient_confirmed");
+      assert.equal(pConf.data.external_send, false);
+
+      // Preparation run (real Core capability package -> cancel -> retry)
+      const prepRun = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "core_preparation_mutate",
+          op: "run_capability",
+          capability_id: "calendar_administration_evidence_package",
+          title: "七年级1班 校历行政证据包",
+        },
+      });
+      assert.equal(prepRun.status, 200, `prep run failed: ${prepRun.rawText}`);
+      const runId = prepRun.data.run.run_id;
+      const prepCancel = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_preparation_mutate", op: "cancel", run_id: runId },
+      });
+      assert.equal(prepCancel.status, 200, `prep cancel failed: ${prepCancel.rawText}`);
+      assert.equal(prepCancel.data.run.status, "cancelled");
+      const prepRetry = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_preparation_mutate", op: "retry", run_id: runId },
+      });
+      assert.equal(prepRetry.status, 200, `prep retry failed: ${prepRetry.rawText}`);
+
+      // Privacy usage consent & erase + unified session sync
+      const priv1 = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_usage_consent", enabled: false },
+      });
+      assert.equal(priv1.status, 200, `core_usage_consent failed: ${priv1.rawText}`);
+      const privErase = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_usage_erase" },
+      });
+      assert.equal(privErase.status, 200, `core_usage_erase failed: ${privErase.rawText}`);
+      const sync = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "core_sync_sessions" },
+      });
+      assert.equal(sync.status, 200, `core_sync_sessions failed: ${sync.rawText}`);
+    });
+  } finally {
+    // Always clean up isolated QA workspace & auth user!
+    if (testWorkspaceId) {
+      try {
+        runRemotePsql(`DELETE FROM edupi.workspaces WHERE id = '${testWorkspaceId}';`);
+      } catch {}
+    }
+    if (testUserId) {
+      try {
+        await fetch(`${BASE_URL}/auth/v1/admin/users/${testUserId}`, {
+          method: "DELETE",
+          headers: { apikey: svcKey, Authorization: `Bearer ${svcKey}` },
+        });
+      } catch {}
+    }
+  }
+}
+
+console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
+if (failed > 0) process.exit(1);

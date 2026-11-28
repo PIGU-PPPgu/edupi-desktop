@@ -23,6 +23,7 @@ import { AccountSheet } from '@/components/AccountSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
+import { StudentCoreToolsSheet } from '@/components/StudentCoreToolsSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
@@ -99,6 +100,7 @@ export default function ClassesScreen() {
   const [gradesOpen, setGradesOpen] = useState(false);
   const [dutyOpen, setDutyOpen] = useState(false);
   const [addStudentOpen, setAddStudentOpen] = useState(false);
+  const [coreRosterImportOpen, setCoreRosterImportOpen] = useState(false);
 
   const nextSuggestedNo = useMemo(() => {
     let maxNo = 0;
@@ -755,8 +757,15 @@ export default function ClassesScreen() {
               />
             ) : null}
             <IconButton
+              icon="square.and.arrow.down"
+              accessibilityLabel="批量导入花名册"
+              variant="ghost"
+              size={30}
+              onPress={() => setCoreRosterImportOpen(true)}
+            />
+            <IconButton
               icon="square.grid.2x2"
-              accessibilityLabel="班级方案"
+              accessibilityLabel="Core 班级引擎"
               variant="ghost"
               size={30}
               onPress={() => setClassroomOpen(true)}
@@ -780,6 +789,13 @@ export default function ClassesScreen() {
         initialClass={effectiveSelectedClass}
       />
       <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
+      <StudentCoreToolsSheet
+        visible={coreRosterImportOpen}
+        onClose={() => setCoreRosterImportOpen(false)}
+        defaultClassName={effectiveSelectedClass !== 'ALL' ? effectiveSelectedClass : undefined}
+        initialMode="import"
+        onMutated={() => void refetch()}
+      />
       <ObservationFormSheet
         visible={obsOpen}
         fixedStudent={obsTargetStudent}

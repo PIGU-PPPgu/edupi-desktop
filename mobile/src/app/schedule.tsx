@@ -12,6 +12,7 @@ import {
 import type { WslhScheduleItem } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
 import { CalendarImportSheet } from '@/components/CalendarImportSheet';
+import { ScheduleCoreDrawer } from '@/components/ScheduleCoreDrawer';
 import {
   useAddCalendarItemMutation,
   useAddTimetableSlotMutation,
@@ -103,6 +104,7 @@ export default function ScheduleScreen() {
 
   const [mode, setMode] = useState<'timetable' | 'calendar' | 'wslh'>('timetable');
   const [importSheetOpen, setImportSheetOpen] = useState(false);
+  const [coreScheduleOpen, setCoreScheduleOpen] = useState(false);
   const [sharedImportFile, setSharedImportFile] = useState<{ uri: string; name: string } | null>(
     null,
   );
@@ -491,6 +493,24 @@ export default function ScheduleScreen() {
           ]}
         />
       )}
+
+      <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+        <Button
+          title="课表冲突裁决 · 材料绑定"
+          icon="link"
+          variant="secondary"
+          size="sm"
+          onPress={() => setCoreScheduleOpen(true)}
+          style={{ flex: 1 }}
+        />
+        <Button
+          title="导入校历"
+          icon="square.and.arrow.down"
+          variant="secondary"
+          size="sm"
+          onPress={() => setImportSheetOpen(true)}
+        />
+      </View>
 
       {query.isLoading && activeMode !== 'wslh' ? (
         <View style={{ gap: spacing.sm }}>
@@ -1334,6 +1354,7 @@ export default function ScheduleScreen() {
         ) : null}
       </Sheet>
 
+      <ScheduleCoreDrawer visible={coreScheduleOpen} onClose={() => setCoreScheduleOpen(false)} />
       <CalendarImportSheet
         visible={importSheetOpen}
         workspaceId={workspaceId}

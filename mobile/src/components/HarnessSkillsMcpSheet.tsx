@@ -1,12 +1,16 @@
-import React, { useState } from 'react';
+import { type Href, useRouter } from 'expo-router';
+import React, { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import {
+  fetchCoreCatalog,
+  type CoreSkillItem,
   type ThinkingLevel,
   type ToolPreset,
   type WorkspaceMcpServerRecord,
   type WorkspaceSkillRecord,
 } from '@/api';
+import { useSession } from '@/state/session';
 import {
   useDeleteMcpServerMutation,
   useDeleteSkillMutation,
@@ -42,7 +46,7 @@ import {
 interface HarnessSkillsMcpSheetProps {
   visible: boolean;
   onClose: () => void;
-  initialTab?: 'tools' | 'skills' | 'mcp';
+  initialTab?: 'tools' | 'skills' | 'core47' | 'mcp';
 }
 
 const MCP_PRESETS = [
@@ -72,6 +76,8 @@ export function HarnessSkillsMcpSheet({
   initialTab = 'tools',
 }: HarnessSkillsMcpSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
+  const { workspaceId } = useSession();
+  const router = useRouter();
   const { showToast } = useToast();
   const wslh = useWslhSession();
   const harnessQuery = useHarnessQuery(visible);
@@ -85,8 +91,22 @@ export function HarnessSkillsMcpSheet({
   const toggleMcpMutation = useToggleMcpServerMutation();
   const deleteMcpMutation = useDeleteMcpServerMutation();
 
-  const [tab, setTab] = useState<'tools' | 'skills' | 'mcp'>(initialTab);
+  const [tab, setTab] = useState<'tools' | 'skills' | 'core47' | 'mcp'>(initialTab);
+  const [coreSkills, setCoreSkills] = useState<CoreSkillItem[]>([]);
+  const [coreCategories, setCoreCategories] = useState<string[]>(['全部']);
+  const [coreCat, setCoreCat] = useState('全部');
+  const [coreSearch, setCoreSearch] = useState('');
   const [inspectSkill, setInspectSkill] = useState<WorkspaceSkillRecord | null>(null);
+
+  useEffect(() => {
+    if (!visible || !workspaceId) return;
+    void fetchCoreCatalog(workspaceId)
+      .then((res) => {
+        setCoreSkills(res.skills || []);
+        setCoreCategories(res.categories || ['全部']);
+      })
+      .catch(() => {});
+  }, [visible, workspaceId]);
   const [addSkillOpen, setAddSkillOpen] = useState(false);
   const [skillName, setSkillName] = useState('');
   const [skillDesc, setSkillDesc] = useState('');
@@ -254,16 +274,17 @@ export function HarnessSkillsMcpSheet({
         trailingDisabled={harnessQuery.isRefetching}
         onTrailingPress={() => void harnessQuery.refetch()}>
         <View style={{ gap: spacing.lg }}>
-          <SegmentedControl<'tools' | 'skills' | 'mcp'>
+          <SegmentedControl<'tools' | 'skills' | 'core47' | 'mcp'>
             value={tab}
             onChange={setTab}
             options={[
               {
                 value: 'tools',
-                label: '工具集',
+                label: '工具',
                 badge: builtinTools.length + (wslh.linked ? wslhTools.length : 0),
               },
-              { value: 'skills', label: 'Skills', badge: skills.filter((s) => s.enabled).length },
+              { value: 'skills', label: '空间', badge: skills.filter((s) => s.enabled).length },
+              { value: 'core47', label: 'Core47', badge: coreSkills.length || 47 },
               { value: 'mcp', label: 'MCP', badge: mcpServers.filter((m) => m.enabled).length },
             ]}
           />
@@ -412,7 +433,7 @@ export function HarnessSkillsMcpSheet({
                 <EmptyState icon="sparkles" title="暂无教学技能" />
               )}
             </View>
-          ) : (
+          ) : tab === 'mcp' ? (
             <View style={{ gap: spacing.lg }}>
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title="一键接入常用远程 MCP" />
@@ -559,7 +580,97 @@ export function HarnessSkillsMcpSheet({
                 )}
               </View>
             </View>
-          )}
+          ) : null}
+          {tab === 'core47' ? (
+            <View style={{ gap: spacing.md }}>
+              <TextInput
+                value={coreSearch}
+                onChangeText={setCoreSearch}
+                placeholder="搜索 47 项 Core 官方教学技能（如：家长会、评语、座位、几何）"
+                placeholderTextColor={colors.textDim}
+                style={[
+                  typography.body,
+                  styles.input,
+                  { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
+                ]}
+              />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {coreCategories.map((cat) => {
+                  const active = coreCat === cat;
+                  return (
+                    <Pressable
+                      key={cat}
+                      onPress={() => setCoreCat(cat)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: radii.pill,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: active ? colors.accent : colors.border,
+                        backgroundColor: active ? colors.accentSoft : colors.surface,
+                      }}>
+                      <Text style={[typography.caption1, { color: active ? colors.accent : colors.text }]}>
+                        {cat}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <View style={{ gap: spacing.xs }}>
+                {coreSkills
+                  .filter((sk) => {
+                    if (coreCat !== '全部' && sk.category !== coreCat) return false;
+                    const q = coreSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return `${sk.id} ${sk.name} ${sk.description} ${sk.category}`.toLowerCase().includes(q);
+                  })
+                  .map((sk) => (
+                    <Card key={sk.id} variant="soft" padding="md">
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <Text style={[typography.callout, { color: colors.text, fontWeight: '600', flex: 1 }]}>
+                          {sk.name}
+                        </Text>
+                        <Pill label={sk.category} tone="neutral" size="sm" />
+                      </View>
+                      <Text style={[typography.caption1, { color: colors.textMuted, marginTop: 4 }]} numberOfLines={2}>
+                        {sk.description}
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 8, marginTop: spacing.xs }}>
+                        <Button
+                          title="在对话中使用"
+                          size="sm"
+                          onPress={() => {
+                            onClose();
+                            router.push({
+                              pathname: '/chat',
+                              params: {
+                                prompt: `请先调用 edupi_core_skills(action="read", skill_id="${sk.id}") 读取「${sk.name}」规范，然后结合我当前班级数据帮我完成这项任务。`,
+                              },
+                            } as unknown as Href);
+                          }}
+                        />
+                        <Button
+                          title="查看规范"
+                          size="sm"
+                          variant="secondary"
+                          onPress={() =>
+                            setInspectSkill({
+                              skill_id: sk.id,
+                              name: sk.name,
+                              description: sk.description,
+                              content: sk.guide,
+                              enabled: true,
+                              source: 'builtin',
+                              updated_at: '',
+                            })
+                          }
+                        />
+                      </View>
+                    </Card>
+                  ))}
+              </View>
+            </View>
+          ) : null}
         </View>
       </Sheet>
 

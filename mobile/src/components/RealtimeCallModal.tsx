@@ -118,6 +118,7 @@ interface RelayServerMessage {
   user_transcript?: string;
   assistant_text?: string;
   message?: string;
+  code?: string;
   status?: string;
   tool?: string;
   label?: string;
@@ -918,10 +919,14 @@ export function RealtimeCallModal({
 
             case 'error': {
               const errMsg = msg.message || '实时语音通道异常';
+              const errCode = typeof msg.code === 'string' ? msg.code : '';
               setErrorNote(errMsg);
               triggerErrorHaptic();
               showToast(errMsg, 'error');
-              if (callStateRef.current === 'connecting') {
+              if (errCode === 'voice_quota_exceeded' || errMsg.includes('体验次数已用完')) {
+                stopLiveMic();
+                setCallState('waiting');
+              } else if (callStateRef.current === 'connecting') {
                 setCallState('waiting');
               } else if (!mutedRef.current) {
                 void startLiveMic();

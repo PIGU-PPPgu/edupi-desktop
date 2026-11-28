@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createEduPiCloudClient } from "./edupi-cloud-client";
+import { EDUPI_ROOT } from "./edupi-runtime";
+import { getActiveEduPiRuntime } from "./edupi-runtime-supervisor";
 import { startRpcSession } from "./rpc-manager";
 import { getSessionEntries, listAllSessions } from "./session-reader";
 
@@ -186,10 +188,65 @@ async function executeClaimedTurn(
   }
 }
 
+const ALLOWED_BRIDGE_CORE_OPS = new Set([
+  "owner_memory_recall",
+  "owner_recall_person_confirm",
+  "owner_recall_source_proof_read",
+  "schedule_conflicts_read",
+  "material_schedule_read",
+  "attention_delivery_read",
+  "teacher_feedback_record",
+]);
+
+async function drainOneDesktopCoreRpc(): Promise<void> {
+  const relay = getState();
+  const handle = getActiveEduPiRuntime(EDUPI_ROOT);
+  if (!handle) return;
+  const claimRes = await callMobileChatEdge({
+    action: "core_rpc_claim",
+    runtime_id: relay.runtimeId,
+  });
+  const req = claimRes?.claimed as
+    | { request_id?: string; operation?: string; payload?: Record<string, unknown> }
+    | null
+    | undefined;
+  if (!req?.request_id || !req.operation) return;
+  if (!ALLOWED_BRIDGE_CORE_OPS.has(req.operation)) {
+    await callMobileChatEdge({
+      action: "core_rpc_complete",
+      request_id: req.request_id,
+      ok: false,
+      error_message: `unsupported_core_rpc:${req.operation}`,
+    }).catch(() => {});
+    return;
+  }
+  try {
+    const response = req.operation.startsWith("owner_")
+      ? await handle.callOwnerControl(req.operation, req.payload || {})
+      : await handle.call(req.operation, req.payload || {});
+    await callMobileChatEdge({
+      action: "core_rpc_complete",
+      request_id: req.request_id,
+      ok: true,
+      response_json: response,
+    }).catch(() => {});
+  } catch (err) {
+    await callMobileChatEdge({
+      action: "core_rpc_complete",
+      request_id: req.request_id,
+      ok: false,
+      error_message: err instanceof Error ? err.message : "desktop_core_rpc_error",
+    }).catch(() => {});
+  }
+}
+
 async function pollLoop(): Promise<void> {
   const relay = getState();
   if (!relay.running) return;
   try {
+    // 1. Bridge any queued mobile -> Desktop Core Runtime daemon RPCs (e.g. R04 memory recall)
+    await drainOneDesktopCoreRpc().catch(() => {});
+    // 2. Claim queued mobile chat turns when Desktop is idle
     if (!relay.busy) {
       const res = await callMobileChatEdge({
         action: "runtime_claim",
@@ -468,12 +525,14 @@ export function startMobileChatRelay(): void {
   void syncDesktopHistoryToCloud();
   void syncDesktopHarnessToCloud();
   void syncDesktopZhixueToCloud();
+  void callMobileChatEdge({ action: "core_sync_sessions" }).catch(() => {});
   relay.heartbeatTimer = setInterval(() => {
     void sendHeartbeat(relay.busy ? "busy" : "online");
   }, 25_000);
   relay.historySyncTimer = setInterval(() => {
     void syncDesktopHistoryToCloud();
     void syncDesktopZhixueToCloud();
+    void callMobileChatEdge({ action: "core_sync_sessions" }).catch(() => {});
   }, 45_000);
   void pollLoop();
 }

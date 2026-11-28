@@ -143,6 +143,21 @@ export interface SavedAiProviderProfile {
   updated_at: string | null;
 }
 
+export interface WorkspaceQuotaSummary {
+  workspace_id: string;
+  is_owner: boolean;
+  billing_tier: 'owner' | 'beta_byok' | 'beta_sponsored';
+  require_byok: boolean;
+  allow_server_default_llm: boolean;
+  allow_server_default_image: boolean;
+  voice_trial_limit: number;
+  voice_calls_used: number;
+  voice_daily_limit: number;
+  voice_calls_today: number;
+  voice_trial_remaining: number;
+  invite_label: string | null;
+}
+
 export interface AiModelConfig {
   provider: string;
   base_url: string;
@@ -153,11 +168,20 @@ export interface AiModelConfig {
   has_custom_key: boolean;
   key_masked: string | null;
   saved_profiles?: Record<string, SavedAiProviderProfile>;
+  has_voice_openai_key?: boolean;
+  voice_openai_key_masked?: string | null;
+  has_voice_qwen_key?: boolean;
+  voice_qwen_key_masked?: string | null;
+  has_image_key?: boolean;
+  image_key_masked?: string | null;
+  encrypted_at_rest?: boolean;
+  encryption_cipher?: string;
   system_prompt_extra: string;
   updated_at: string | null;
   server_default_available: boolean;
   server_default_label: string | null;
   active_source: 'workspace' | 'server_default' | null;
+  quota?: WorkspaceQuotaSummary;
 }
 
 export interface ReminderRecord {
@@ -925,6 +949,12 @@ export async function saveAiModelConfig(
     modelId: string;
     apiKey?: string;
     clearApiKey?: boolean;
+    voiceOpenAiApiKey?: string;
+    clearVoiceOpenAiKey?: boolean;
+    voiceQwenApiKey?: string;
+    clearVoiceQwenKey?: boolean;
+    imageApiKey?: string;
+    clearImageKey?: boolean;
     systemPromptExtra?: string;
   },
 ) {
@@ -935,6 +965,14 @@ export async function saveAiModelConfig(
     model_id: string;
     has_custom_key: boolean;
     key_masked: string | null;
+    has_voice_openai_key?: boolean;
+    voice_openai_key_masked?: string | null;
+    has_voice_qwen_key?: boolean;
+    voice_qwen_key_masked?: string | null;
+    has_image_key?: boolean;
+    image_key_masked?: string | null;
+    encrypted_at_rest?: boolean;
+    encryption_cipher?: string;
   }>(workspaceId, {
     method: 'POST',
     body: {
@@ -944,6 +982,12 @@ export async function saveAiModelConfig(
       model_id: params.modelId.trim(),
       ...(params.apiKey !== undefined ? { api_key: params.apiKey } : {}),
       ...(params.clearApiKey ? { clear_api_key: true } : {}),
+      ...(params.voiceOpenAiApiKey !== undefined ? { voice_openai_api_key: params.voiceOpenAiApiKey } : {}),
+      ...(params.clearVoiceOpenAiKey ? { clear_voice_openai_key: true } : {}),
+      ...(params.voiceQwenApiKey !== undefined ? { voice_qwen_api_key: params.voiceQwenApiKey } : {}),
+      ...(params.clearVoiceQwenKey ? { clear_voice_qwen_key: true } : {}),
+      ...(params.imageApiKey !== undefined ? { image_api_key: params.imageApiKey } : {}),
+      ...(params.clearImageKey ? { clear_image_key: true } : {}),
       ...(params.systemPromptExtra !== undefined
         ? { system_prompt_extra: params.systemPromptExtra }
         : {}),
@@ -1890,5 +1934,516 @@ export async function respondUrgentCall(
       decision: params.decision,
       ...(params.snoozeMinutes !== undefined ? { snooze_minutes: params.snoozeMinutes } : {}),
     },
+  });
+}
+
+// ============================================================================
+// M41 CORE PARITY, 47 SKILLS, 4 CAPABILITY PACKAGES, BETA ADMIN & RELEASES
+// ============================================================================
+export interface CoreSkillItem {
+  id: string;
+  name: string;
+  slug: string;
+  category: string;
+  description: string;
+  guide: string;
+}
+
+export interface CoreCapabilityPackageItem {
+  package_dir: string;
+  capability_id: string;
+  capability_version: string;
+  title: string;
+  domain: string;
+  risk_level: string;
+  review_policy: string;
+  external_policy: string;
+  deliverables: { key: string; title: string; type: string }[];
+}
+
+export interface CoreCatalogPayload {
+  core_commit: string;
+  total_skills: number;
+  total_capabilities: number;
+  categories: string[];
+  capabilities: CoreCapabilityPackageItem[];
+  skills: CoreSkillItem[];
+}
+
+export async function fetchCoreCatalog(
+  workspaceId: string,
+  params?: { category?: string; query?: string },
+): Promise<CoreCatalogPayload> {
+  return chatFetch<CoreCatalogPayload>(workspaceId, {
+    method: 'GET',
+    query: {
+      mode: 'core_catalog',
+      ...(params?.category ? { category: params.category } : {}),
+      ...(params?.query ? { q: params.query } : {}),
+    },
+  });
+}
+
+export interface CoreEvidenceSpan {
+  evidence_id: string;
+  source_type: 'fact' | 'student_event' | 'memory' | 'task' | 'material' | 'reflection';
+  source_id: string;
+  title: string;
+  excerpt: string;
+  observed_on: string | null;
+  student_id: string | null;
+  student_name: string | null;
+  confidence: 'high' | 'medium';
+}
+
+export interface CoreMemoryRecallResult {
+  ok: boolean;
+  source: string;
+  core_commit: string;
+  desktop_bridged?: boolean;
+  query: string;
+  needs_person_confirmation: boolean;
+  ambiguous_name?: string;
+  ambiguous_persons?: { student_id: string; name: string; class_name: string }[];
+  resolved_student?: { student_id: string; name: string; class_name: string } | null;
+  answer: string;
+  evidences: CoreEvidenceSpan[];
+  matched_skills?: { id: string; name: string }[];
+}
+
+export async function runCoreMemoryRecallApi(
+  workspaceId: string,
+  params: { query: string; confirmedStudentId?: string | null; preferDesktopCore?: boolean },
+): Promise<CoreMemoryRecallResult> {
+  return chatFetch<CoreMemoryRecallResult>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'core_memory_recall',
+      query: params.query.trim(),
+      ...(params.confirmedStudentId ? { confirmed_student_id: params.confirmedStudentId } : {}),
+      prefer_desktop_core: params.preferDesktopCore !== false,
+    },
+  });
+}
+
+export interface CoreReviewQueueItem {
+  command_type:
+    | 'review_observation'
+    | 'review_memory_candidate'
+    | 'review_teacher_context'
+    | 'review_work_candidate'
+    | 'review_follow_up'
+    | 'review_task';
+  domain_label: string;
+  target_id: string;
+  title: string;
+  summary: string;
+  updated_at?: string;
+}
+
+export async function fetchCoreReviewQueue(workspaceId: string) {
+  return chatFetch<{
+    ok: boolean;
+    core_commit: string;
+    supported_review_commands: string[];
+    items: CoreReviewQueueItem[];
+    recent_receipts: Record<string, unknown>[];
+  }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'core_review_queue' },
+  });
+}
+
+export interface CoreScheduleConflict {
+  id: string;
+  conflict_key: string;
+  kind: string;
+  severity: string;
+  title: string;
+  summary: string;
+  event_date: string | null;
+  day_of_week: number | null;
+  period: string | null;
+  status: 'open' | 'resolved' | 'dismissed';
+  resolution_strategy: string | null;
+  resolution_note: string | null;
+}
+
+export async function fetchScheduleConflicts(workspaceId: string) {
+  return chatFetch<{ ok: boolean; conflicts: CoreScheduleConflict[]; open_count: number }>(
+    workspaceId,
+    { method: 'GET', query: { mode: 'core_schedule_conflicts' } },
+  );
+}
+
+export async function resolveScheduleConflictApi(
+  workspaceId: string,
+  params: { conflictId: string; decision: 'resolved' | 'dismissed' | 'open'; strategy?: string; note?: string },
+) {
+  return chatFetch<{ ok: boolean; conflict: CoreScheduleConflict }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'core_resolve_conflict',
+      conflict_id: params.conflictId,
+      decision: params.decision,
+      ...(params.strategy ? { strategy: params.strategy } : {}),
+      ...(params.note ? { note: params.note } : {}),
+    },
+  });
+}
+
+export interface CoreMaterialScheduleLink {
+  id: string;
+  material_id: string;
+  material_title?: string;
+  material_kind?: string;
+  target_kind: 'timetable' | 'calendar';
+  target_id: string;
+  target_label: string;
+  lesson_date: string | null;
+  class_name: string | null;
+  subject: string | null;
+  note: string | null;
+}
+
+export async function fetchMaterialScheduleLinks(workspaceId: string) {
+  return chatFetch<{ ok: boolean; links: CoreMaterialScheduleLink[] }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'core_material_links' },
+  });
+}
+
+export async function mutateMaterialScheduleLinkApi(
+  workspaceId: string,
+  params: {
+    op: 'bind' | 'unbind';
+    materialId: string;
+    targetKind: 'timetable' | 'calendar';
+    targetId: string;
+    targetLabel?: string;
+    lessonDate?: string | null;
+    className?: string | null;
+    subject?: string | null;
+    note?: string | null;
+  },
+) {
+  return chatFetch<{ ok: boolean; link?: CoreMaterialScheduleLink; unbound?: boolean }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'core_material_link',
+      op: params.op,
+      material_id: params.materialId,
+      target_kind: params.targetKind,
+      target_id: params.targetId,
+      ...(params.targetLabel ? { target_label: params.targetLabel } : {}),
+      ...(params.lessonDate ? { lesson_date: params.lessonDate } : {}),
+      ...(params.className ? { class_name: params.className } : {}),
+      ...(params.subject ? { subject: params.subject } : {}),
+      ...(params.note ? { note: params.note } : {}),
+    },
+  });
+}
+
+export interface CoreLessonReflectionRecord {
+  reflection_id: string;
+  lesson_title: string;
+  class_name: string;
+  subject: string;
+  lesson_date: string;
+  stage: 'registered' | 'completion_captured' | 'content_captured' | 'reviewed';
+  completion_status: string;
+  completion_note: string;
+  reflection_content: string;
+  next_adjustments: string[];
+  review_decision: string | null;
+  review_note: string | null;
+  revision: number;
+  history: Record<string, unknown>[];
+  updated_at: string;
+}
+
+export async function fetchCoreReflections(workspaceId: string) {
+  return chatFetch<{ ok: boolean; reflections: CoreLessonReflectionRecord[] }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'core_reflections' },
+  });
+}
+
+export async function mutateCoreReflectionApi(
+  workspaceId: string,
+  params: {
+    op: 'register' | 'capture_completion' | 'capture_content' | 'review';
+    reflectionId?: string;
+    lessonTitle?: string;
+    className?: string;
+    subject?: string;
+    lessonDate?: string;
+    completionStatus?: string;
+    completionNote?: string;
+    reflectionContent?: string;
+    nextAdjustments?: string[];
+    reviewDecision?: 'accepted' | 'modified' | 'rejected';
+    reviewNote?: string;
+  },
+) {
+  return chatFetch<{ ok: boolean; reflection: CoreLessonReflectionRecord }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'core_reflection_mutate',
+      op: params.op,
+      ...(params.reflectionId ? { reflection_id: params.reflectionId } : {}),
+      ...(params.lessonTitle ? { lesson_title: params.lessonTitle } : {}),
+      ...(params.className ? { class_name: params.className } : {}),
+      ...(params.subject ? { subject: params.subject } : {}),
+      ...(params.lessonDate ? { lesson_date: params.lessonDate } : {}),
+      ...(params.completionStatus ? { completion_status: params.completionStatus } : {}),
+      ...(params.completionNote ? { completion_note: params.completionNote } : {}),
+      ...(params.reflectionContent ? { reflection_content: params.reflectionContent } : {}),
+      ...(params.nextAdjustments ? { next_adjustments: params.nextAdjustments } : {}),
+      ...(params.reviewDecision ? { review_decision: params.reviewDecision } : {}),
+      ...(params.reviewNote ? { review_note: params.reviewNote } : {}),
+    },
+  });
+}
+
+export interface CoreParentConfirmationRecord {
+  confirmation_id: string;
+  student_id: string | null;
+  student_name: string;
+  class_name: string;
+  recipient_label: string;
+  parent_question: string;
+  message_draft: string;
+  checklist: { key: string; label: string; checked: boolean }[];
+  status: 'pending_confirm' | 'recipient_confirmed' | 'cancelled';
+  external_send: false;
+  confirmed_at: string | null;
+  updated_at: string;
+}
+
+export async function fetchParentConfirmations(workspaceId: string) {
+  return chatFetch<{ ok: boolean; confirmations: CoreParentConfirmationRecord[] }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'core_parent_confirmations' },
+  });
+}
+
+export async function mutateParentConfirmationApi(
+  workspaceId: string,
+  params: {
+    op: 'create' | 'confirm_recipient' | 'cancel';
+    confirmationId?: string;
+    studentId?: string | null;
+    studentName?: string;
+    className?: string;
+    recipientLabel?: string;
+    parentQuestion?: string;
+    messageDraft?: string;
+  },
+) {
+  return chatFetch<{ ok: boolean; confirmation: CoreParentConfirmationRecord }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'core_parent_confirm_mutate',
+      op: params.op,
+      ...(params.confirmationId ? { confirmation_id: params.confirmationId } : {}),
+      ...(params.studentId ? { student_id: params.studentId } : {}),
+      ...(params.studentName ? { student_name: params.studentName } : {}),
+      ...(params.className ? { class_name: params.className } : {}),
+      ...(params.recipientLabel ? { recipient_label: params.recipientLabel } : {}),
+      ...(params.parentQuestion ? { parent_question: params.parentQuestion } : {}),
+      ...(params.messageDraft ? { message_draft: params.messageDraft } : {}),
+    },
+  });
+}
+
+export interface CorePreparationRunRecord {
+  run_id: string;
+  work_case_id: string | null;
+  title: string;
+  class_name: string;
+  subject: string;
+  target_date: string | null;
+  capability_id: string | null;
+  status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
+  attempt: number;
+  deliverables_json: { key: string; title: string; type: string; content: string }[];
+  evidence_gaps: string[];
+  updated_at: string;
+}
+
+export async function fetchCorePreparations(workspaceId: string) {
+  return chatFetch<{ ok: boolean; runs: CorePreparationRunRecord[] }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'core_preparations' },
+  });
+}
+
+export async function mutateCorePreparationApi(
+  workspaceId: string,
+  params: {
+    op: 'prepare' | 'run_capability' | 'cancel' | 'retry' | 'complete';
+    runId?: string;
+    capabilityId?: string;
+    title?: string;
+    className?: string;
+    subject?: string;
+    studentName?: string;
+    contextNote?: string;
+  },
+) {
+  return chatFetch<{ ok: boolean; run: CorePreparationRunRecord }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'core_preparation_mutate',
+      op: params.op,
+      ...(params.runId ? { run_id: params.runId } : {}),
+      ...(params.capabilityId ? { capability_id: params.capabilityId } : {}),
+      ...(params.title ? { title: params.title } : {}),
+      ...(params.className ? { class_name: params.className } : {}),
+      ...(params.subject ? { subject: params.subject } : {}),
+      ...(params.studentName ? { student_name: params.studentName } : {}),
+      ...(params.contextNote ? { context_note: params.contextNote } : {}),
+    },
+  });
+}
+
+export async function fetchCoreUsagePrivacy(workspaceId: string) {
+  return chatFetch<{
+    ok: boolean;
+    privacy: {
+      consent_enabled: boolean;
+      consent_scope: string;
+      last_erased_at: string | null;
+      updated_at: string | null;
+    };
+    event_count: number;
+  }>(workspaceId, { method: 'GET', query: { mode: 'core_usage_privacy' } });
+}
+
+export async function setCoreUsageConsentApi(
+  workspaceId: string,
+  enabled: boolean,
+  scope?: 'none' | 'local_only' | 'product_improvement',
+) {
+  return chatFetch<{ ok: boolean }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'core_usage_consent', enabled, ...(scope ? { scope } : {}) },
+  });
+}
+
+export async function eraseCoreUsageDataApi(workspaceId: string) {
+  return chatFetch<{ ok: boolean; erased: boolean }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'core_usage_erase' },
+  });
+}
+
+export async function syncUnifiedCloudSessionsApi(workspaceId: string) {
+  return chatFetch<{ ok: boolean; cloud_sessions_seen: number; mirrored_to_mobile: number }>(
+    workspaceId,
+    { method: 'POST', body: { action: 'core_sync_sessions' } },
+  );
+}
+
+export interface BetaSeatSummary {
+  workspace_id: string;
+  emails: string[];
+  is_owner: boolean;
+  billing_tier: string;
+  require_byok: boolean;
+  voice_trial_limit: number;
+  voice_calls_used: number;
+  voice_daily_limit: number;
+  invite_label: string | null;
+  provider: string | null;
+  model_id: string | null;
+  has_llm_key: boolean;
+  has_voice_key: boolean;
+  has_image_key: boolean;
+  encrypted_at_rest: boolean;
+  created_at: string;
+}
+
+export async function fetchBetaAdminSeats(workspaceId: string) {
+  return chatFetch<{ ok: boolean; total_seats: number; beta_seats: number; seats: BetaSeatSummary[] }>(
+    workspaceId,
+    { method: 'GET', query: { mode: 'beta_admin' } },
+  );
+}
+
+export async function createBetaUserApi(
+  workspaceId: string,
+  params: { email: string; password: string; inviteLabel?: string; voiceTrialLimit?: number; requireByok?: boolean },
+) {
+  return chatFetch<{
+    ok: boolean;
+    user_id: string;
+    email: string;
+    workspace_id: string;
+    require_byok: boolean;
+    voice_trial_limit: number;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'beta_admin_create_user',
+      email: params.email.trim(),
+      password: params.password.trim(),
+      ...(params.inviteLabel ? { invite_label: params.inviteLabel.trim() } : {}),
+      voice_trial_limit: params.voiceTrialLimit ?? 3,
+      require_byok: params.requireByok !== false,
+    },
+  });
+}
+
+export async function updateBetaQuotaApi(
+  workspaceId: string,
+  params: {
+    targetWorkspaceId: string;
+    requireByok?: boolean;
+    voiceTrialLimit?: number;
+    resetVoiceUsage?: boolean;
+    inviteLabel?: string;
+  },
+) {
+  return chatFetch<{ ok: boolean }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'beta_admin_update_quota',
+      target_workspace_id: params.targetWorkspaceId,
+      ...(params.requireByok !== undefined ? { require_byok: params.requireByok } : {}),
+      ...(params.voiceTrialLimit !== undefined ? { voice_trial_limit: params.voiceTrialLimit } : {}),
+      ...(params.resetVoiceUsage ? { reset_voice_usage: true } : {}),
+      ...(params.inviteLabel !== undefined ? { invite_label: params.inviteLabel } : {}),
+    },
+  });
+}
+
+export async function migrateEncryptKeysApi(workspaceId: string) {
+  return chatFetch<{ ok: boolean; scanned: number; encrypted_rows: number }>(workspaceId, {
+    method: 'POST',
+    body: { action: 'beta_migrate_encrypt_keys' },
+  });
+}
+
+export interface ServerAppReleaseRecord {
+  build_number: number;
+  version: string;
+  title: string;
+  summary: string;
+  highlights: { icon?: string; title: string; desc: string }[];
+  force_prompt?: boolean;
+  testflight_url?: string | null;
+  published_at?: string;
+}
+
+export async function fetchAppReleaseInfo(workspaceId: string) {
+  return chatFetch<{
+    ok: boolean;
+    latest: ServerAppReleaseRecord | null;
+    history: ServerAppReleaseRecord[];
+  }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'app_release' },
   });
 }

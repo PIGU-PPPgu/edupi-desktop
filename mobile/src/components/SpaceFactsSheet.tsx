@@ -1,13 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { type EducationFactRecord } from '@/api';
+import {
+  fetchCoreReviewQueue,
+  listCoreEntities,
+  restoreCoreEntity,
+  submitCoreReviewCommand,
+  type CoreEntityRecord,
+  type CoreReviewQueueItem,
+  type EducationFactRecord,
+} from '@/api';
 import {
   useCaptureFactMutation,
   useDeletedFactsQuery,
   useFactsQuery,
   useMutateFactMutation,
 } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -27,10 +36,11 @@ interface SpaceFactsSheetProps {
   onClose: () => void;
 }
 
-type FactScope = 'candidate' | 'accepted' | 'deleted';
+type FactScope = 'candidate' | 'core_review' | 'accepted' | 'deleted';
 
 export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
+  const { workspaceId } = useSession();
   const { showToast } = useToast();
 
   const factsQuery = useFactsQuery(visible);
@@ -42,6 +52,75 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
   const [capturing, setCapturing] = useState(false);
   const [predicate, setPredicate] = useState('');
   const [value, setValue] = useState('');
+  const [coreItems, setCoreItems] = useState<CoreReviewQueueItem[]>([]);
+  const [deletedEntities, setDeletedEntities] = useState<CoreEntityRecord[]>([]);
+  const [coreBusy, setCoreBusy] = useState(false);
+
+  const loadCoreQueues = useCallback(async () => {
+    if (!workspaceId) return;
+    try {
+      const [revRes, entList] = await Promise.all([
+        fetchCoreReviewQueue(workspaceId),
+        listCoreEntities(workspaceId).catch(() => [] as CoreEntityRecord[]),
+      ]);
+      setCoreItems(revRes.items || []);
+      setDeletedEntities(entList.filter((e) => Boolean(e.deleted_at)));
+    } catch {
+      // non-fatal
+    }
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const timer = setTimeout(() => {
+      void loadCoreQueues();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadCoreQueues, visible]);
+
+  const handleCoreReviewDecision = async (
+    item: CoreReviewQueueItem,
+    decision: 'accept' | 'modify' | 'reject',
+  ) => {
+    if (!workspaceId || coreBusy) return;
+    setCoreBusy(true);
+    try {
+      await submitCoreReviewCommand(workspaceId, {
+        commandType: item.command_type,
+        targetId: item.target_id,
+        decision,
+      });
+      triggerSuccessHaptic();
+      showToast(`已提交 Core 审核（${item.domain_label}）`, 'success');
+      await loadCoreQueues();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : 'Core 审核提交失败', 'error');
+    } finally {
+      setCoreBusy(false);
+    }
+  };
+
+  const handleRestoreEntity = async (ent: CoreEntityRecord) => {
+    if (!workspaceId || !ent.fingerprint || ent.tombstone_revision === undefined || coreBusy) return;
+    setCoreBusy(true);
+    try {
+      await restoreCoreEntity(workspaceId, {
+        kind: ent.kind,
+        id: ent.id,
+        expectedFingerprint: ent.fingerprint,
+        tombstoneRevision: ent.tombstone_revision,
+      });
+      triggerSuccessHaptic();
+      showToast('已按防覆盖凭证恢复对象', 'success');
+      await loadCoreQueues();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '恢复失败', 'error');
+    } finally {
+      setCoreBusy(false);
+    }
+  };
 
   const allActive = useMemo(() => factsQuery.data ?? [], [factsQuery.data]);
   const deletedList = useMemo(() => deletedQuery.data ?? [], [deletedQuery.data]);
@@ -203,27 +282,97 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
             value={scope}
             onChange={setScope}
             options={[
-              { value: 'candidate', label: '待审核', badge: candidates.length },
+              { value: 'candidate', label: '事实', badge: candidates.length },
+              { value: 'core_review', label: 'Core审核', badge: coreItems.length },
               { value: 'accepted', label: '已采纳', badge: accepted.length },
-              { value: 'deleted', label: '回收站', badge: deletedList.length },
+              { value: 'deleted', label: '回收站', badge: deletedList.length + deletedEntities.length },
             ]}
           />
 
-          <Button
-            title="录入新事实"
-            icon="plus"
-            variant="secondary"
-            onPress={() => setCapturing(true)}
-            fullWidth
-          />
+          {scope !== 'core_review' ? (
+            <Button
+              title="录入新事实"
+              icon="plus"
+              variant="secondary"
+              onPress={() => setCapturing(true)}
+              fullWidth
+            />
+          ) : null}
 
-          {isLoading ? (
+          {scope === 'core_review' ? (
+            coreItems.length > 0 ? (
+              <View style={{ gap: spacing.sm }}>
+                {coreItems.map((item) => (
+                  <Card key={`${item.command_type}:${item.target_id}`}>
+                    <View style={{ gap: spacing.xs }}>
+                      <View style={styles.factHeader}>
+                        <Pill label={item.domain_label} tone="accent" size="sm" />
+                        <Text style={[typography.caption2, { color: colors.textDim }]}>
+                          {item.command_type}
+                        </Text>
+                      </View>
+                      <Text style={[typography.callout, { color: colors.text, fontWeight: '600' }]}>
+                        {item.title}
+                      </Text>
+                      <Text style={[typography.footnote, { color: colors.textMuted }]}>
+                        {item.summary}
+                      </Text>
+                      <View style={styles.actionRow}>
+                        <Button
+                          title="采纳"
+                          size="sm"
+                          disabled={coreBusy}
+                          onPress={() => void handleCoreReviewDecision(item, 'accept')}
+                        />
+                        <Button
+                          title="修订确认"
+                          size="sm"
+                          variant="secondary"
+                          disabled={coreBusy}
+                          onPress={() => void handleCoreReviewDecision(item, 'modify')}
+                        />
+                        <Button
+                          title="拒绝"
+                          size="sm"
+                          variant="destructive"
+                          disabled={coreBusy}
+                          onPress={() => void handleCoreReviewDecision(item, 'reject')}
+                        />
+                      </View>
+                    </View>
+                  </Card>
+                ))}
+              </View>
+            ) : (
+              <EmptyState icon="checkmark.shield" title="全部 6 类 Core 审核项均已清零" />
+            )
+          ) : isLoading ? (
             <View style={{ gap: spacing.sm }}>
               <SkeletonCard lines={2} />
               <SkeletonCard lines={2} />
             </View>
-          ) : visibleList.length > 0 ? (
+          ) : visibleList.length > 0 || (scope === 'deleted' && deletedEntities.length > 0) ? (
             <View style={{ gap: spacing.sm }}>
+              {scope === 'deleted'
+                ? deletedEntities.map((ent) => (
+                    <Card key={`${ent.kind}:${ent.id}`}>
+                      <View style={{ gap: spacing.xs }}>
+                        <View style={styles.factHeader}>
+                          <Pill label={`实体回收 · ${ent.kind}`} tone="neutral" size="sm" />
+                        </View>
+                        <Text style={[typography.body, { color: colors.text }]}>
+                          {ent.title || ent.summary || ent.id}
+                        </Text>
+                        <Button
+                          title="凭证核对恢复"
+                          size="sm"
+                          disabled={coreBusy || !ent.fingerprint}
+                          onPress={() => void handleRestoreEntity(ent)}
+                        />
+                      </View>
+                    </Card>
+                  ))
+                : null}
               {visibleList.map((fact) => (
                 <Card key={fact.fact_id}>
                   <View style={{ gap: spacing.xs }}>

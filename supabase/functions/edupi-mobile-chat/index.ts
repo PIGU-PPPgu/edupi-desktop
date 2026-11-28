@@ -24,6 +24,40 @@ import {
   testChinaConnector,
 } from "./connectors.ts";
 import {
+  claimDesktopCoreRpc,
+  completeDesktopCoreRpc,
+  detectAndListScheduleConflicts,
+  eraseCoreUsageData,
+  getCoreCatalogSummary,
+  listCorePreparations,
+  listCoreReflections,
+  listCoreReviewQueue,
+  listMaterialScheduleLinks,
+  listParentConfirmations,
+  mutateCoreReflection,
+  mutateMaterialScheduleLink,
+  mutateParentConfirmation,
+  readCoreUsagePrivacy,
+  resolveScheduleConflict,
+  runCoreMemoryRecall,
+  runOrMutateCorePreparation,
+  setCoreUsageConsent,
+  syncUnifiedCloudSessions,
+} from "./core-parity.ts";
+import {
+  authorizeAndConsumeVoiceCall,
+  createBetaAccountForOwner,
+  decryptSecret,
+  encryptSecret,
+  getLatestAppRelease,
+  isEncryptedSecret,
+  isOwnerIdentity,
+  listBetaWorkspacesForOwner,
+  maskPlainSecret,
+  migratePlaintextWorkspaceKeys,
+  resolveWorkspaceQuotaPolicy,
+} from "./crypto-quota.ts";
+import {
   buildCloudToolsForTurn,
   CLOUD_TOOL_CATALOG,
   DESKTOP_ONLY_TOOLS,
@@ -227,17 +261,18 @@ function parseSavedProfiles(raw: unknown): Record<string, SavedProviderProfileRa
   return out;
 }
 
-function sanitizeSavedProfilesForClient(
+async function sanitizeSavedProfilesForClient(
   profiles: Record<string, SavedProviderProfileRaw>,
-): Record<string, { base_url: string | null; model_id: string | null; has_key: boolean; key_masked: string | null; updated_at: string | null }> {
+): Promise<Record<string, { base_url: string | null; model_id: string | null; has_key: boolean; key_masked: string | null; updated_at: string | null }>> {
   const out: Record<string, { base_url: string | null; model_id: string | null; has_key: boolean; key_masked: string | null; updated_at: string | null }> = {};
   for (const [k, p] of Object.entries(profiles)) {
-    const cleanKey = typeof p.api_key === "string" && p.api_key.trim() ? p.api_key.trim() : null;
+    const rawKey = typeof p.api_key === "string" && p.api_key.trim() ? p.api_key.trim() : null;
+    const plainKey = await decryptSecret(rawKey);
     out[k] = {
       base_url: p.base_url || null,
       model_id: p.model_id || null,
-      has_key: Boolean(cleanKey),
-      key_masked: maskKey(cleanKey),
+      has_key: Boolean(plainKey),
+      key_masked: maskPlainSecret(plainKey),
       updated_at: p.updated_at || null,
     };
   }
@@ -247,13 +282,18 @@ function sanitizeSavedProfilesForClient(
 async function resolveCloudLlmConfig(
   adminDb: AdminDb,
   workspaceId: string,
+  userEmail?: string | null,
 ): Promise<CloudLlmConfig | null> {
-  const serverDefault = getServerDefaultLlm();
-  const { data } = await adminDb
-    .from("workspace_ai_settings")
-    .select("provider,base_url,model_id,api_key,saved_profiles,system_prompt_extra,tool_preset,thinking_level,execution_target")
-    .eq("workspace_id", workspaceId)
-    .maybeSingle();
+  const [serverDefault, quota, settingsResp] = await Promise.all([
+    Promise.resolve(getServerDefaultLlm()),
+    resolveWorkspaceQuotaPolicy(adminDb, workspaceId, userEmail),
+    adminDb
+      .from("workspace_ai_settings")
+      .select("provider,base_url,model_id,api_key,saved_profiles,system_prompt_extra,tool_preset,thinking_level,execution_target")
+      .eq("workspace_id", workspaceId)
+      .maybeSingle(),
+  ]);
+  const data = settingsResp.data;
 
   const preset: "full" | "teaching_only" | "none" =
     data?.tool_preset === "teaching_only" || data?.tool_preset === "none" ? data.tool_preset : "full";
@@ -266,9 +306,9 @@ async function resolveCloudLlmConfig(
       ? data.provider.trim()
       : serverDefault?.provider || "deepseek";
     const profileForProvider = profiles[provider];
-    const customKey =
-      (typeof data.api_key === "string" && data.api_key.trim() ? data.api_key.trim() : "") ||
-      (profileForProvider?.api_key ? profileForProvider.api_key.trim() : "");
+    const decryptedTop = await decryptSecret(typeof data.api_key === "string" ? data.api_key : null);
+    const decryptedProf = await decryptSecret(profileForProvider?.api_key || null);
+    const customKey = (decryptedTop || decryptedProf || "").trim();
     const baseUrl = normalizeBaseUrl(
       typeof data.base_url === "string" && data.base_url.trim()
         ? data.base_url
@@ -301,7 +341,7 @@ async function resolveCloudLlmConfig(
         source: "workspace",
       };
     }
-    if (serverDefault && provider === serverDefault.provider) {
+    if (quota.allow_server_default_llm && serverDefault && provider === serverDefault.provider) {
       const inferredFallback =
         modelId === "group/coding-free" ? "group/coding-l1" : serverDefault.fallbackModelId;
       return {
@@ -314,6 +354,9 @@ async function resolveCloudLlmConfig(
         executionTarget,
       };
     }
+  }
+  if (!quota.allow_server_default_llm) {
+    return null;
   }
   return serverDefault ? { ...serverDefault, toolPreset: preset, thinkingLevel, executionTarget } : null;
 }
@@ -1039,7 +1082,7 @@ async function runCloudTurn(params: {
         /(PPT|ppt|课件|Word|docx|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|智学网|zhixue_|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
           originalLastUserText,
         ));
-    let stickyFallbackModel: string | null = wantsFastStudioModel ? cfg.fallbackModelId : null;
+    let stickyFallbackModel: string | null = wantsFastStudioModel ? (cfg.fallbackModelId ?? null) : null;
     for (let round = 0; round < 6; round += 1) {
       if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
       const roundStartMs = Date.now();
@@ -1564,12 +1607,15 @@ async function handleGet(request: Request): Promise<Response> {
 
   if (mode === "ai_config") {
     const serverDefault = getServerDefaultLlm();
-    const { data } = await context.adminDb
-      .from("workspace_ai_settings")
-      .select("provider,base_url,model_id,api_key,saved_profiles,system_prompt_extra,tool_preset,thinking_level,execution_target,updated_at")
-      .eq("workspace_id", context.workspaceId)
-      .maybeSingle();
-    const active = await resolveCloudLlmConfig(context.adminDb, context.workspaceId);
+    const [{ data }, quota] = await Promise.all([
+      context.adminDb
+        .from("workspace_ai_settings")
+        .select("provider,base_url,model_id,api_key,saved_profiles,voice_openai_api_key,voice_qwen_api_key,image_api_key,encryption_version,system_prompt_extra,tool_preset,thinking_level,execution_target,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+      resolveWorkspaceQuotaPolicy(context.adminDb, context.workspaceId, context.user.email),
+    ]);
+    const active = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
     const profiles = parseSavedProfiles(data?.saved_profiles);
     const activeProvider = data?.provider || serverDefault?.provider || "deepseek";
     if (data?.provider && data?.api_key && String(data.api_key).trim() && !profiles[data.provider]?.api_key) {
@@ -1580,10 +1626,23 @@ async function handleGet(request: Request): Promise<Response> {
         updated_at: data.updated_at || null,
       };
     }
-    const activeKey =
+    const rawActiveKey =
       (data?.api_key && String(data.api_key).trim()) ||
       profiles[activeProvider]?.api_key ||
       null;
+    const [plainActiveKey, plainVoiceOpenAi, plainVoiceQwen, plainImageKey, sanitizedProfiles] = await Promise.all([
+      decryptSecret(rawActiveKey),
+      decryptSecret(data?.voice_openai_api_key),
+      decryptSecret(data?.voice_qwen_api_key),
+      decryptSecret(data?.image_api_key),
+      sanitizeSavedProfilesForClient(profiles),
+    ]);
+    const encryptedAtRest =
+      (!data?.api_key || isEncryptedSecret(String(data.api_key))) &&
+      (!data?.voice_openai_api_key || isEncryptedSecret(String(data.voice_openai_api_key))) &&
+      (!data?.voice_qwen_api_key || isEncryptedSecret(String(data.voice_qwen_api_key))) &&
+      (!data?.image_api_key || isEncryptedSecret(String(data.image_api_key)));
+
     return json({
       ok: true,
       config: {
@@ -1593,14 +1652,26 @@ async function handleGet(request: Request): Promise<Response> {
         tool_preset: data?.tool_preset || "full",
         thinking_level: normalizeThinkingLevel(data?.thinking_level),
         execution_target: normalizeExecutionTarget(data?.execution_target),
-        has_custom_key: Boolean(activeKey),
-        key_masked: maskKey(activeKey),
-        saved_profiles: sanitizeSavedProfilesForClient(profiles),
+        has_custom_key: Boolean(plainActiveKey),
+        key_masked: maskPlainSecret(plainActiveKey),
+        saved_profiles: sanitizedProfiles,
+        has_voice_openai_key: Boolean(plainVoiceOpenAi),
+        voice_openai_key_masked: maskPlainSecret(plainVoiceOpenAi),
+        has_voice_qwen_key: Boolean(plainVoiceQwen),
+        voice_qwen_key_masked: maskPlainSecret(plainVoiceQwen),
+        has_image_key: Boolean(plainImageKey),
+        image_key_masked: maskPlainSecret(plainImageKey),
+        encrypted_at_rest: encryptedAtRest,
+        encryption_cipher: "AES-256-GCM",
         system_prompt_extra: data?.system_prompt_extra || "",
         updated_at: data?.updated_at || null,
-        server_default_available: Boolean(serverDefault),
-        server_default_label: serverDefault ? `${serverDefault.provider} / ${serverDefault.modelId}` : null,
+        server_default_available: Boolean(serverDefault && quota.allow_server_default_llm),
+        server_default_label:
+          serverDefault && quota.allow_server_default_llm
+            ? `${serverDefault.provider} / ${serverDefault.modelId}`
+            : null,
         active_source: active?.source || null,
+        quota,
       },
       external_send: false,
     });
@@ -1671,6 +1742,52 @@ async function handleGet(request: Request): Promise<Response> {
   if (mode === "l4_cockpit") {
     const cockpit = await readL4Cockpit(context.adminDb, context.workspaceId);
     return json({ ok: true, ...cockpit, external_send: false });
+  }
+
+  if (mode === "core_catalog") {
+    const category = params.get("category") || undefined;
+    const query = params.get("q") || undefined;
+    return json({ ok: true, ...getCoreCatalogSummary({ category, query }), external_send: false });
+  }
+
+  if (mode === "core_review_queue") {
+    return json(await listCoreReviewQueue(context.adminDb, context.workspaceId));
+  }
+
+  if (mode === "core_schedule_conflicts") {
+    return json(await detectAndListScheduleConflicts(context.adminDb, context.workspaceId));
+  }
+
+  if (mode === "core_material_links") {
+    return json(await listMaterialScheduleLinks(context.adminDb, context.workspaceId));
+  }
+
+  if (mode === "core_reflections") {
+    return json(await listCoreReflections(context.adminDb, context.workspaceId));
+  }
+
+  if (mode === "core_parent_confirmations") {
+    return json(await listParentConfirmations(context.adminDb, context.workspaceId));
+  }
+
+  if (mode === "core_preparations") {
+    return json(await listCorePreparations(context.adminDb, context.workspaceId));
+  }
+
+  if (mode === "core_usage_privacy") {
+    return json(await readCoreUsagePrivacy(context.adminDb, context.workspaceId));
+  }
+
+  if (mode === "app_release") {
+    return json(await getLatestAppRelease(context.adminDb));
+  }
+
+  if (mode === "beta_admin") {
+    const owner = isOwnerIdentity(context.workspaceId, context.user.email);
+    if (!owner) {
+      throw new ApiError(403, "owner_only", "仅管理员主账号可访问内测配额管理");
+    }
+    return json(await listBetaWorkspacesForOwner(context.adminDb, context.adminClient));
   }
 
   if (mode === "teaching_notes") {
@@ -2516,6 +2633,22 @@ async function handlePost(request: Request): Promise<Response> {
     }
     const persistedContent = contentParts.join("\n").slice(0, 15_800);
 
+    // Enforce BYOK bill-guard BEFORE enqueueing so external beta users never burn owner's Magpie/cloud key
+    const [preRuntime, preCloudCfg, preQuota] = await Promise.all([
+      getRuntimeSummary(context.adminDb, context.workspaceId),
+      resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email),
+      resolveWorkspaceQuotaPolicy(context.adminDb, context.workspaceId, context.user.email),
+    ]);
+    const preTarget = body.execution_target ? normalizeExecutionTarget(body.execution_target) : (preCloudCfg?.executionTarget || "auto");
+    const preCloudRun = preTarget === "cloud" || (preTarget === "auto" && !preRuntime.desktop_online);
+    if (preCloudRun && !preCloudCfg && !preQuota.is_owner && preQuota.require_byok) {
+      throw new ApiError(
+        402,
+        "byok_required",
+        "内测版需先填入您自己的大模型 API Key（支持 DeepSeek / 通义 / 豆包 / Kimi / OpenAI / 智谱等，服务端 AES-256 加密存储）。请在右上角或「积累 → AI 模型与密钥」配置后立即开聊。",
+      );
+    }
+
     const { data, error } = await context.adminDb.rpc("enqueue_mobile_chat_turn", {
       target_workspace: context.workspaceId,
       actor_id: context.user.id,
@@ -2528,10 +2661,8 @@ async function handlePost(request: Request): Promise<Response> {
     if (error) throw new ApiError(503, "chat_unavailable", "发送消息失败，请稍后重试");
 
     const payload = (data && typeof data === "object" ? data : { ok: true }) as Record<string, unknown>;
-    const [runtime, cloudCfg] = await Promise.all([
-      getRuntimeSummary(context.adminDb, context.workspaceId),
-      resolveCloudLlmConfig(context.adminDb, context.workspaceId),
-    ]);
+    const runtime = preRuntime;
+    const cloudCfg = preCloudCfg;
 
     const requestedTarget = body.execution_target ? normalizeExecutionTarget(body.execution_target) : (cloudCfg?.executionTarget || "auto");
     const requestedThinking = body.thinking_level ? normalizeThinkingLevel(body.thinking_level) : (cloudCfg?.thinkingLevel || "off");
@@ -3152,7 +3283,7 @@ async function handlePost(request: Request): Promise<Response> {
         content,
         repo,
       });
-      return json({ ok: true, ...result, external_send: true });
+      return json({ ...result, ok: true, external_send: true });
     } catch (err) {
       throw new ApiError(
         502,
@@ -3227,6 +3358,18 @@ async function handlePost(request: Request): Promise<Response> {
     const modelId = text(body.model_id, 120) || "deepseek-flash";
     const clearKey = body.clear_api_key === true;
     const newKey = typeof body.api_key === "string" && body.api_key.trim() ? body.api_key.trim() : null;
+    const newVoiceOpenAiKey = typeof body.voice_openai_api_key === "string" && body.voice_openai_api_key.trim()
+      ? body.voice_openai_api_key.trim()
+      : null;
+    const newVoiceQwenKey = typeof body.voice_qwen_api_key === "string" && body.voice_qwen_api_key.trim()
+      ? body.voice_qwen_api_key.trim()
+      : null;
+    const newImageKey = typeof body.image_api_key === "string" && body.image_api_key.trim()
+      ? body.image_api_key.trim()
+      : null;
+    const clearVoiceOpenAi = body.clear_voice_openai_key === true;
+    const clearVoiceQwen = body.clear_voice_qwen_key === true;
+    const clearImageKey = body.clear_image_key === true;
     const systemPromptExtra = typeof body.system_prompt_extra === "string"
       ? body.system_prompt_extra.trim().slice(0, 4000) || null
       : null;
@@ -3237,12 +3380,18 @@ async function handlePost(request: Request): Promise<Response> {
 
     const { data: existing } = await context.adminDb
       .from("workspace_ai_settings")
-      .select("provider,base_url,model_id,api_key,saved_profiles,tool_preset,thinking_level,execution_target,updated_at")
+      .select("provider,base_url,model_id,api_key,saved_profiles,voice_openai_api_key,voice_qwen_api_key,image_api_key,tool_preset,thinking_level,execution_target,updated_at")
       .eq("workspace_id", context.workspaceId)
       .maybeSingle();
 
     const nowIso = new Date().toISOString();
     const profiles = parseSavedProfiles(existing?.saved_profiles);
+    // Encrypt any legacy plaintext keys inside saved_profiles as we write
+    for (const [pk, pv] of Object.entries(profiles)) {
+      if (pv.api_key && !isEncryptedSecret(pv.api_key)) {
+        profiles[pk] = { ...pv, api_key: await encryptSecret(pv.api_key) };
+      }
+    }
     // Always preserve the previously active provider's saved key before switching!
     if (
       existing?.provider &&
@@ -3254,23 +3403,51 @@ async function handlePost(request: Request): Promise<Response> {
       profiles[existing.provider] = {
         base_url: existing.base_url || undefined,
         model_id: existing.model_id || undefined,
-        api_key: existing.api_key.trim(),
+        api_key: await encryptSecret(existing.api_key.trim()),
         updated_at: existing.updated_at || nowIso,
       };
     }
 
-    // Resolve target provider's key strictly from its own saved profile (NEVER cross-contaminate or erase other providers!)
-    const prevTargetKey =
+    // Resolve target provider's key strictly from its own saved profile (AES-256-GCM encrypted at rest!)
+    const prevTargetStored =
       profiles[provider]?.api_key ||
       (existing?.provider === provider && typeof existing.api_key === "string" && existing.api_key.trim()
         ? existing.api_key.trim()
         : null);
-    const finalKey = clearKey ? null : (newKey ?? prevTargetKey ?? null);
+    const finalEncryptedKey = clearKey
+      ? null
+      : newKey
+        ? await encryptSecret(newKey)
+        : prevTargetStored
+          ? await encryptSecret(prevTargetStored)
+          : null;
+
+    const finalVoiceOpenAi = clearVoiceOpenAi
+      ? null
+      : newVoiceOpenAiKey
+        ? await encryptSecret(newVoiceOpenAiKey)
+        : existing?.voice_openai_api_key
+          ? await encryptSecret(String(existing.voice_openai_api_key))
+          : null;
+    const finalVoiceQwen = clearVoiceQwen
+      ? null
+      : newVoiceQwenKey
+        ? await encryptSecret(newVoiceQwenKey)
+        : existing?.voice_qwen_api_key
+          ? await encryptSecret(String(existing.voice_qwen_api_key))
+          : null;
+    const finalImageKey = clearImageKey
+      ? null
+      : newImageKey
+        ? await encryptSecret(newImageKey)
+        : existing?.image_api_key
+          ? await encryptSecret(String(existing.image_api_key))
+          : null;
 
     profiles[provider] = {
       base_url: baseUrl,
       model_id: modelId,
-      api_key: finalKey,
+      api_key: finalEncryptedKey,
       updated_at: nowIso,
     };
 
@@ -3282,8 +3459,12 @@ async function handlePost(request: Request): Promise<Response> {
           provider,
           base_url: baseUrl,
           model_id: modelId,
-          api_key: finalKey,
+          api_key: finalEncryptedKey,
           saved_profiles: profiles,
+          voice_openai_api_key: finalVoiceOpenAi,
+          voice_qwen_api_key: finalVoiceQwen,
+          image_api_key: finalImageKey,
+          encryption_version: 2,
           system_prompt_extra: systemPromptExtra,
           tool_preset: existing?.tool_preset || "full",
           thinking_level: normalizeThinkingLevel(existing?.thinking_level),
@@ -3294,33 +3475,56 @@ async function handlePost(request: Request): Promise<Response> {
         { onConflict: "workspace_id" },
       );
     if (error) throw new ApiError(503, "ai_config_unavailable", "模型配置保存失败");
+
+    const [plainActive, plainVO, plainVQ, plainImg, sanitizedProfiles] = await Promise.all([
+      decryptSecret(finalEncryptedKey),
+      decryptSecret(finalVoiceOpenAi),
+      decryptSecret(finalVoiceQwen),
+      decryptSecret(finalImageKey),
+      sanitizeSavedProfilesForClient(profiles),
+    ]);
     return json({
       ok: true,
       provider,
       base_url: baseUrl,
       model_id: modelId,
-      has_custom_key: Boolean(finalKey),
-      key_masked: maskKey(finalKey),
-      saved_profiles: sanitizeSavedProfilesForClient(profiles),
+      has_custom_key: Boolean(plainActive),
+      key_masked: maskPlainSecret(plainActive),
+      has_voice_openai_key: Boolean(plainVO),
+      voice_openai_key_masked: maskPlainSecret(plainVO),
+      has_voice_qwen_key: Boolean(plainVQ),
+      voice_qwen_key_masked: maskPlainSecret(plainVQ),
+      has_image_key: Boolean(plainImg),
+      image_key_masked: maskPlainSecret(plainImg),
+      encrypted_at_rest: true,
+      encryption_cipher: "AES-256-GCM",
+      saved_profiles: sanitizedProfiles,
       external_send: false,
     });
   }
 
   if (action === "test_ai_config") {
-    const serverDefault = getServerDefaultLlm();
-    const { data: settingsRow } = await context.adminDb
-      .from("workspace_ai_settings")
-      .select("provider,base_url,model_id,api_key,saved_profiles")
-      .eq("workspace_id", context.workspaceId)
-      .maybeSingle();
+    const [serverDefault, quota, settingsResp] = await Promise.all([
+      Promise.resolve(getServerDefaultLlm()),
+      resolveWorkspaceQuotaPolicy(context.adminDb, context.workspaceId, context.user.email),
+      context.adminDb
+        .from("workspace_ai_settings")
+        .select("provider,base_url,model_id,api_key,saved_profiles")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+    ]);
+    const settingsRow = settingsResp.data;
     const profiles = parseSavedProfiles(settingsRow?.saved_profiles);
     const reqProvider = text(body.provider, 48) || settingsRow?.provider || serverDefault?.provider || "deepseek";
-    const profileKey =
+    const storedProfileKey =
       profiles[reqProvider]?.api_key ||
-      (settingsRow?.provider === reqProvider && typeof settingsRow.api_key === "string" && settingsRow.api_key.trim()
+      (settingsRow && settingsRow.provider === reqProvider && typeof settingsRow.api_key === "string" && settingsRow.api_key.trim()
         ? settingsRow.api_key.trim()
-        : "") ||
-      (serverDefault && reqProvider === serverDefault.provider ? serverDefault.apiKey : "");
+        : null);
+    const decryptedProfileKey = (await decryptSecret(storedProfileKey)) || "";
+    const profileKey =
+      decryptedProfileKey ||
+      (quota.allow_server_default_llm && serverDefault && reqProvider === serverDefault.provider ? serverDefault.apiKey : "");
 
     const baseUrl = normalizeBaseUrl(
       text(body.base_url, 320) || profiles[reqProvider]?.base_url || settingsRow?.base_url || serverDefault?.baseUrl || "https://api.deepseek.com",
@@ -3328,7 +3532,7 @@ async function handlePost(request: Request): Promise<Response> {
     const modelId =
       text(body.model_id, 120) || profiles[reqProvider]?.model_id || settingsRow?.model_id || serverDefault?.modelId || "deepseek-flash";
     const apiKey = (typeof body.api_key === "string" && body.api_key.trim()) || profileKey;
-    if (!apiKey) throw new ApiError(400, "missing_api_key", `尚未填写「${reqProvider}」的 API Key`);
+    if (!apiKey) throw new ApiError(400, "missing_api_key", `尚未填写「${reqProvider}」的 API Key（内测账号需自备 Key）`);
 
     const started = Date.now();
     const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -4331,17 +4535,34 @@ async function handlePost(request: Request): Promise<Response> {
   }
 
   if (action === "voice_tts") {
-    const qcfg = resolveQwenVoiceConfig();
+    const authz = await authorizeAndConsumeVoiceCall({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userEmail: context.user.email,
+      requestedKind: body.provider === "qwen" ? "qwen" : "openai",
+      consumeQuota: false,
+    });
+    if (!authz.allowed) {
+      throw new ApiError(402, authz.code || "voice_quota_exceeded", authz.error || "语音体验次数已用完");
+    }
+    const qcfgBase = resolveQwenVoiceConfig();
+    const qcfg = authz.using_custom_key && authz.effective_kind === "qwen" && authz.custom_api_key && qcfgBase
+      ? { ...qcfgBase, apiKey: authz.custom_api_key }
+      : qcfgBase;
     const rawText = longText(body.text, 4_000)?.trim() || "";
     if (!rawText) throw new ApiError(400, "invalid_request", "缺少朗读文本");
     const voice = typeof body.voice === "string" ? body.voice.trim() : undefined;
     const rate = typeof body.rate === "number" ? body.rate : undefined;
     const skipRewrite = body.skip_rewrite === true;
-    const preferQwen = body.provider === "qwen";
+    const preferQwen = body.provider === "qwen" || (authz.using_custom_key && authz.effective_kind === "qwen");
     try {
       if (!preferQwen) {
         try {
-          const fast = await synthesizeWithOpenAiFast(rawText, { voice, skipRewrite });
+          const fast = await synthesizeWithOpenAiFast(rawText, {
+            voice,
+            skipRewrite,
+            apiKeyOverride: authz.using_custom_key && authz.effective_kind === "openai" ? authz.custom_api_key : null,
+          });
           if (fast) {
             return json({ ok: true, ...fast, external_send: false });
           }
@@ -4363,25 +4584,42 @@ async function handlePost(request: Request): Promise<Response> {
   }
 
   if (action === "voice_asr") {
-    const qcfg = resolveQwenVoiceConfig();
+    const authz = await authorizeAndConsumeVoiceCall({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userEmail: context.user.email,
+      consumeQuota: false,
+    });
+    if (!authz.allowed) {
+      throw new ApiError(402, authz.code || "voice_quota_exceeded", authz.error || "语音体验次数已用完");
+    }
+    const qcfgBase = resolveQwenVoiceConfig();
+    const qcfg = authz.using_custom_key && authz.effective_kind === "qwen" && authz.custom_api_key && qcfgBase
+      ? { ...qcfgBase, apiKey: authz.custom_api_key }
+      : qcfgBase;
     const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64 : "";
     if (!audioBase64 || audioBase64.length < 100) {
       throw new ApiError(400, "invalid_request", "录音内容为空");
     }
     try {
-      try {
-        const fast = await transcribeWithOpenAiFast(audioBase64);
-        if (fast) {
-          return json({
-            ok: true,
-            transcript: fast.transcript,
-            model: fast.model,
-            audio_stats: fast.audio_stats,
-            external_send: false,
-          });
+      if (!(authz.using_custom_key && authz.effective_kind === "qwen")) {
+        try {
+          const fast = await transcribeWithOpenAiFast(
+            audioBase64,
+            authz.using_custom_key && authz.effective_kind === "openai" ? authz.custom_api_key : null,
+          );
+          if (fast) {
+            return json({
+              ok: true,
+              transcript: fast.transcript,
+              model: fast.model,
+              audio_stats: fast.audio_stats,
+              external_send: false,
+            });
+          }
+        } catch {
+          // Fall back cleanly to Alibaba Cloud Qwen Fun-ASR
         }
-      } catch {
-        // Fall back cleanly to Alibaba Cloud Qwen Fun-ASR
       }
       if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置云端语音识别服务");
       const result = await runQwenRealtimeAudio(qcfg, {
@@ -4402,7 +4640,20 @@ async function handlePost(request: Request): Promise<Response> {
   }
 
   if (action === "voice_realtime_turn") {
-    const qcfg = resolveQwenVoiceConfig();
+    const authz = await authorizeAndConsumeVoiceCall({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userEmail: context.user.email,
+      requestedKind: "qwen",
+      consumeQuota: true,
+    });
+    if (!authz.allowed) {
+      throw new ApiError(402, authz.code || "voice_quota_exceeded", authz.error || "语音体验次数已用完");
+    }
+    const qcfgBase = resolveQwenVoiceConfig();
+    const qcfg = authz.using_custom_key && authz.effective_kind === "qwen" && authz.custom_api_key && qcfgBase
+      ? { ...qcfgBase, apiKey: authz.custom_api_key }
+      : qcfgBase;
     if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置阿里云实时语音模型");
     const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64 : null;
     const textInput = typeof body.text === "string" ? body.text.trim().slice(0, 1000) : null;
@@ -5053,6 +5304,265 @@ async function handlePost(request: Request): Promise<Response> {
       apns_tokens: tokens.filter((t) => t.token_type === "apns").length,
       external_send: false,
     });
+  }
+
+  // =========================================================================
+  // M41 CORE PARITY + AES-256-GCM BYOK VOICE AUTHORIZER + OWNER BETA ADMIN
+  // =========================================================================
+  if (action === "core_memory_recall") {
+    const query = longText(body.query, 400)?.trim() || "";
+    if (!query) throw new ApiError(400, "invalid_request", "缺少回忆查询内容");
+    return json(
+      await runCoreMemoryRecall({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        userId: context.user.id,
+        query,
+        confirmedStudentId: text(body.confirmed_student_id, 160),
+        preferDesktopCore: body.prefer_desktop_core !== false,
+      }),
+    );
+  }
+
+  if (action === "core_resolve_conflict") {
+    const conflictId = text(body.conflict_id, 120);
+    const decision = body.decision === "dismissed" || body.decision === "open" ? body.decision : "resolved";
+    if (!conflictId) throw new ApiError(400, "invalid_request", "缺少 conflict_id");
+    const res = await resolveScheduleConflict({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      conflictId,
+      decision,
+      strategy: text(body.strategy, 80) || undefined,
+      note: longText(body.note, 400) || undefined,
+    });
+    if (!res.ok) throw new ApiError(404, "not_found", String(res.error || "冲突记录不存在"));
+    return json(res);
+  }
+
+  if (action === "core_material_link") {
+    const op = body.op === "unbind" ? "unbind" : "bind";
+    const materialId = text(body.material_id, 160);
+    const targetKind = body.target_kind === "calendar" ? "calendar" : "timetable";
+    const targetId = text(body.target_id, 160);
+    if (!materialId || !targetId) throw new ApiError(400, "invalid_request", "缺少材料或课节标识");
+    const res = await mutateMaterialScheduleLink({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      op,
+      materialId,
+      targetKind,
+      targetId,
+      targetLabel: text(body.target_label, 160) || undefined,
+      lessonDate: text(body.lesson_date, 20),
+      className: text(body.class_name, 80),
+      subject: text(body.subject, 80),
+      note: longText(body.note, 300),
+    });
+    if (!res.ok) throw new ApiError(400, "invalid_request", String(res.error || "绑定失败"));
+    return json(res);
+  }
+
+  if (action === "core_reflection_mutate") {
+    const validOps = new Set(["register", "capture_completion", "capture_content", "review"]);
+    const op = typeof body.op === "string" && validOps.has(body.op)
+      ? (body.op as "register" | "capture_completion" | "capture_content" | "review")
+      : null;
+    if (!op) throw new ApiError(400, "invalid_request", "无效的复盘状态机操作");
+    const res = await mutateCoreReflection({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      op,
+      reflectionId: text(body.reflection_id, 120) || undefined,
+      lessonTitle: text(body.lesson_title, 160) || undefined,
+      className: text(body.class_name, 80) || undefined,
+      subject: text(body.subject, 60) || undefined,
+      lessonDate: text(body.lesson_date, 20) || undefined,
+      timetableSlotId: text(body.timetable_slot_id, 120),
+      completionStatus: text(body.completion_status, 32) || undefined,
+      completionNote: longText(body.completion_note, 1000) || undefined,
+      reflectionContent: longText(body.reflection_content, 4000) || undefined,
+      nextAdjustments: Array.isArray(body.next_adjustments)
+        ? (body.next_adjustments as unknown[]).map((x) => String(x || "")).filter(Boolean)
+        : undefined,
+      reviewDecision: body.review_decision === "modified" || body.review_decision === "rejected"
+        ? body.review_decision
+        : "accepted",
+      reviewNote: longText(body.review_note, 600) || undefined,
+    });
+    if (!res.ok) throw new ApiError(400, "invalid_request", String(res.error || "复盘操作失败"));
+    return json(res);
+  }
+
+  if (action === "core_parent_confirm_mutate") {
+    const op = body.op === "confirm_recipient" || body.op === "cancel" ? body.op : "create";
+    const res = await mutateParentConfirmation({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      op,
+      confirmationId: text(body.confirmation_id, 120) || undefined,
+      studentId: text(body.student_id, 160),
+      studentName: text(body.student_name, 80) || undefined,
+      className: text(body.class_name, 80) || undefined,
+      recipientLabel: text(body.recipient_label, 80) || undefined,
+      parentQuestion: longText(body.parent_question, 600) || undefined,
+      messageDraft: longText(body.message_draft, 3000) || undefined,
+      evidenceRefs: Array.isArray(body.evidence_refs) ? (body.evidence_refs as string[]) : undefined,
+    });
+    if (!res.ok) throw new ApiError(400, "invalid_request", String(res.error || "家长确认卡操作失败"));
+    return json(res);
+  }
+
+  if (action === "core_preparation_mutate") {
+    const validOps = new Set(["prepare", "run_capability", "cancel", "retry", "complete"]);
+    const op = typeof body.op === "string" && validOps.has(body.op)
+      ? (body.op as "prepare" | "run_capability" | "cancel" | "retry" | "complete")
+      : "prepare";
+    const res = await runOrMutateCorePreparation({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      op,
+      runId: text(body.run_id, 120) || undefined,
+      capabilityId: text(body.capability_id, 120) || undefined,
+      title: text(body.title, 160) || undefined,
+      className: text(body.class_name, 80) || undefined,
+      subject: text(body.subject, 60) || undefined,
+      targetDate: text(body.target_date, 20) || undefined,
+      taskId: text(body.task_id, 160),
+      studentName: text(body.student_name, 80) || undefined,
+      contextNote: longText(body.context_note, 500) || undefined,
+    });
+    if (!res.ok) throw new ApiError(400, "invalid_request", String(res.error || "准备任务执行失败"));
+    return json(res);
+  }
+
+  if (action === "core_usage_consent") {
+    const enabled = body.enabled === true;
+    const scope = text(body.scope, 40) || undefined;
+    return json(await setCoreUsageConsent(context.adminDb, context.workspaceId, context.user.id, enabled, scope));
+  }
+
+  if (action === "core_usage_erase") {
+    return json(await eraseCoreUsageData(context.adminDb, context.workspaceId, context.user.id));
+  }
+
+  if (action === "core_sync_sessions") {
+    return json(await syncUnifiedCloudSessions(context.adminDb, context.workspaceId, context.user.id));
+  }
+
+  if (action === "core_rpc_claim") {
+    const runtimeId = text(body.runtime_id, 120) || "desktop-core";
+    return json(await claimDesktopCoreRpc(context.adminDb, context.workspaceId, runtimeId));
+  }
+
+  if (action === "core_rpc_complete") {
+    const reqIdRpc = text(body.request_id, 120);
+    if (!reqIdRpc) throw new ApiError(400, "invalid_request", "缺少 request_id");
+    const respObj = body.response_json && typeof body.response_json === "object"
+      ? (body.response_json as Record<string, unknown>)
+      : undefined;
+    return json(
+      await completeDesktopCoreRpc(
+        context.adminDb,
+        context.workspaceId,
+        reqIdRpc,
+        body.ok !== false,
+        respObj,
+        text(body.error_message, 400) || undefined,
+      ),
+    );
+  }
+
+  if (action === "internal_voice_authorize") {
+    // Only trusted local edupi-voice-relay service may request decrypted BYOK voice key!
+    const svcKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+    const providedSvcKey = request.headers.get("x-edupi-service-key")?.trim() || "";
+    const isTrustedInternal = Boolean(svcKey && providedSvcKey && providedSvcKey === svcKey);
+    const authz = await authorizeAndConsumeVoiceCall({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userEmail: context.user.email,
+      requestedProvider: text(body.provider, 60),
+      requestedKind: text(body.kind, 20),
+      consumeQuota: body.consume_quota !== false && isTrustedInternal,
+    });
+    return json({
+      ok: authz.allowed,
+      ...authz,
+      // NEVER expose decrypted custom_api_key to non-internal callers!
+      custom_api_key: isTrustedInternal ? authz.custom_api_key : null,
+      external_send: false,
+    });
+  }
+
+  if (action === "beta_admin_create_user") {
+    if (!isOwnerIdentity(context.workspaceId, context.user.email)) {
+      throw new ApiError(403, "owner_only", "仅管理员主账号可创建内测账号");
+    }
+    const res = await createBetaAccountForOwner({
+      adminDb: context.adminDb,
+      adminClient: context.adminClient,
+      ownerUserId: context.user.id,
+      email: String(body.email || ""),
+      password: String(body.password || ""),
+      inviteLabel: text(body.invite_label, 60) || undefined,
+      voiceTrialLimit: typeof body.voice_trial_limit === "number" ? body.voice_trial_limit : 3,
+      requireByok: body.require_byok !== false,
+    });
+    if (!res.ok) throw new ApiError(400, "beta_create_failed", String(res.error || "创建内测账号失败"));
+    return json(res);
+  }
+
+  if (action === "beta_admin_update_quota") {
+    if (!isOwnerIdentity(context.workspaceId, context.user.email)) {
+      throw new ApiError(403, "owner_only", "仅管理员主账号可调整内测配额");
+    }
+    const targetWs = text(body.target_workspace_id, 80);
+    if (!targetWs) throw new ApiError(400, "invalid_request", "缺少 target_workspace_id");
+    // Safety invariant: never downgrade the owner's own workspace!
+    if (isOwnerIdentity(targetWs, null)) {
+      return json({ ok: true, owner_protected: true, external_send: false });
+    }
+    const patch: Record<string, unknown> = {
+      workspace_id: targetWs,
+      updated_at: new Date().toISOString(),
+    };
+    if (typeof body.require_byok === "boolean") patch.require_byok = body.require_byok;
+    if (typeof body.voice_trial_limit === "number" && Number.isFinite(body.voice_trial_limit)) {
+      const v = Math.max(0, Math.min(999, Math.round(body.voice_trial_limit)));
+      patch.voice_trial_limit = v;
+      patch.voice_daily_limit = v;
+    }
+    if (body.reset_voice_usage === true) {
+      patch.voice_calls_used = 0;
+      patch.voice_calls_today = 0;
+    }
+    if (typeof body.invite_label === "string") {
+      patch.invite_label = body.invite_label.trim().slice(0, 60) || null;
+    }
+    if (body.billing_tier === "beta_byok" || body.billing_tier === "beta_sponsored") {
+      patch.billing_tier = body.billing_tier;
+    }
+    const { data: updated, error } = await context.adminDb
+      .from("workspace_beta_quotas")
+      .upsert(patch, { onConflict: "workspace_id" })
+      .select("*")
+      .single();
+    if (error) throw new ApiError(503, "beta_update_failed", error.message);
+    return json({ ok: true, quota: updated, external_send: false });
+  }
+
+  if (action === "beta_migrate_encrypt_keys") {
+    if (!isOwnerIdentity(context.workspaceId, context.user.email)) {
+      throw new ApiError(403, "owner_only", "仅管理员主账号可执行密钥加密迁移");
+    }
+    const res = await migratePlaintextWorkspaceKeys(context.adminDb);
+    return json({ ok: true, ...res, external_send: false });
   }
 
   throw new ApiError(400, "invalid_request", "不支持的对话操作");

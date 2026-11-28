@@ -1,0 +1,129 @@
+// Plain-language ("说人话版") in-app release notes & "What's New" build tracker
+import * as SecureStore from 'expo-secure-store';
+
+export const CURRENT_APP_VERSION = '1.0.0';
+export const CURRENT_APP_BUILD = 34;
+
+const LAST_SEEN_BUILD_KEY = 'edupi_last_seen_release_build_v1';
+
+export interface ReleaseHighlight {
+  icon: string;
+  title: string;
+  desc: string;
+}
+
+export interface ReleaseNoteEntry {
+  build_number: number;
+  version: string;
+  date: string;
+  title: string;
+  summary: string;
+  highlights: ReleaseHighlight[];
+}
+
+export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 34,
+    version: '1.0.0',
+    date: '2026-11-28',
+    title: '班级引擎、47 项教学技能与密钥安全全面升级',
+    summary: '把电脑端最核心的班级算法和教学技能库完整装进手机，同时加上密钥加密保护与大白话更新提醒。',
+    highlights: [
+      {
+        icon: 'chart.bar.xaxis',
+        title: '成绩增值分析 + 智能排座/排班',
+        desc: '手机上直接跑 Core 同源的成绩增值评价、性别均衡排座和值日轮班，支持保存、历史版本回滚和一键发布任务。',
+      },
+      {
+        icon: 'sparkles',
+        title: '47 项教学技能 + 4 大官方能力包',
+        desc: '覆盖家长会、期末评语、课后复盘草稿、安全教育总结等日常场景，在对话和技能库里随时一键调用。',
+      },
+      {
+        icon: 'checkmark.shield',
+        title: '家长防错发确认 & 溯源回忆',
+        desc: '问学生历史自带原始观察证据，遇到同名同学会先让你确认；起草家长消息前先核对收件人，绝不自动乱发。',
+      },
+      {
+        icon: 'lock.shield',
+        title: 'API 密钥加密保护 & 档案可回滚',
+        desc: '对话、实时语音、生图可分别填自己的 Key，服务端 AES-256 加密存储；学生档案支持看修改历史和一键恢复。',
+      },
+    ],
+  },
+  {
+    build_number: 33,
+    version: '1.0.0',
+    date: '2026-11-28',
+    title: '智学网一键扫码直连 & 班级四视图升级',
+    summary: '彻底修好智学网手机扫码登录，并把「班级」页升级成座位、成绩、值日、图谱一站式视图。',
+    highlights: [
+      {
+        icon: 'qrcode.viewfinder',
+        title: '智学网扫码秒连',
+        desc: '保存二维码到相册、智学网扫一扫确认后切回自动绑定教师账号，不再提示校验失败。',
+      },
+      {
+        icon: 'square.grid.2x2',
+        title: '新版座位表 / 双源成绩 / 值日周历',
+        desc: '座位表支持讲台视角翻转、全班缩略和导出 A4 打印 PDF；值日点名可一键给到岗同学加分。',
+      },
+    ],
+  },
+  {
+    build_number: 32,
+    version: '1.0.0',
+    date: '2026-11-27',
+    title: '「正在上课」呼吸灯 & 界面视觉减负',
+    summary: '去掉生硬的绕圈线条，换上更安静克制的卡片层级与原生态呼吸灯提示。',
+    highlights: [
+      {
+        icon: 'dot.radiowaves.left.and.right',
+        title: '「正在上课」柔和呼吸灯',
+        desc: '上课期间顶部显示柔和呼吸灯与剩余分钟，提醒直观不刺眼。',
+      },
+      {
+        icon: 'rectangle.stack',
+        title: '首页与班务页更清爽',
+        desc: '精简重复按钮，把低频工具收到抽屉里，首屏更聚焦当下要办的事。',
+      },
+    ],
+  },
+  {
+    build_number: 31,
+    version: '1.0.0',
+    date: '2026-11-27',
+    title: '紧急来电不卡顿 & 「积累」页大改版',
+    summary: '修好紧急语音来电接听卡顿，接通提速一倍，并把「积累」页重排成清晰的工作中枢。',
+    highlights: [
+      {
+        icon: 'phone.fill.arrow.up.right',
+        title: '小派紧急来电丝滑接听',
+        desc: '重要事项可像微信语音一样打到手机上，接听后直接开口汇报并接着语音商量处理。',
+      },
+      {
+        icon: 'square.stack.3d.up',
+        title: '「积累」页一目了然',
+        desc: '材料库、教育记忆、待确认、待提醒四项核心数字置顶，高频功能排成 2×2 大磁贴。',
+      },
+    ],
+  },
+] as const;
+
+export async function getLastSeenReleaseBuild(): Promise<number> {
+  try {
+    const raw = await SecureStore.getItemAsync(LAST_SEEN_BUILD_KEY);
+    const parsed = Number.parseInt(String(raw || '0'), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function markReleaseBuildSeen(buildNumber = CURRENT_APP_BUILD): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(LAST_SEEN_BUILD_KEY, String(buildNumber));
+  } catch {
+    // ignore storage errors
+  }
+}
