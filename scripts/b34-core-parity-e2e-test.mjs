@@ -168,7 +168,27 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(cls, /StudentCoreToolsSheet/);
 
   const relNotes = fs.readFileSync(path.join(MOBILE, "src/utils/releaseNotes.ts"), "utf8");
-  assert.match(relNotes, /CURRENT_APP_BUILD = 34/);
+  assert.match(relNotes, /CURRENT_APP_BUILD = 35/);
+
+  // Build 35 (M42): Non-blocking onboarding + Living BotAvatarCanvas on incoming calls + π particle cloud on Login
+  const onboardSrc = fs.readFileSync(path.join(MOBILE, "src/components/OnboardingGuide.tsx"), "utf8");
+  assert.match(onboardSrc, /OnboardingWelcomeModal/);
+  assert.match(onboardSrc, /GettingStartedCard/);
+  assert.match(onboardSrc, /先自己逛逛/);
+  const homeSrc = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/index.tsx"), "utf8");
+  assert.match(homeSrc, /GettingStartedCard/);
+  assert.match(homeSrc, /OnboardingWelcomeModal/);
+  assert.match(wb, /新手入门教程/);
+
+  const callHost = fs.readFileSync(path.join(MOBILE, "src/components/UrgentIncomingCallHost.tsx"), "utf8");
+  assert.match(callHost, /BotAvatarCanvas/);
+  assert.ok(!callHost.includes("<BrandMark"), "UrgentIncomingCallHost must use live BotAvatarCanvas instead of static BrandMark");
+
+  const orbSrc = fs.readFileSync(path.join(MOBILE, "src/ui/DissolveOrb.tsx"), "utf8");
+  assert.match(orbSrc, /PI_STROKES/);
+  assert.match(orbSrc, /variant\?: DissolveOrbVariant/);
+  const loginSrc = fs.readFileSync(path.join(MOBILE, "src/app/login.tsx"), "utf8");
+  assert.match(loginSrc, /variant="pi"/);
 });
 
 if (LIVE) {
@@ -266,7 +286,7 @@ if (LIVE) {
         headers: userHeaders(),
       });
       assert.equal(rel.status, 200, `app_release failed: ${rel.rawText}`);
-      assert.equal(rel.data.latest?.build_number, 34);
+      assert.ok(Number(rel.data.latest?.build_number) >= 35, `Expected latest build >= 35, got ${rel.data.latest?.build_number}`);
       assert.ok(Array.isArray(rel.data.latest?.highlights) && rel.data.latest.highlights.length >= 3);
     });
 

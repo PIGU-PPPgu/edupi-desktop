@@ -38,10 +38,11 @@ import {
   type UrgentCallRecord,
   type UrgentCallUrgency,
 } from '@/api';
+import * as SecureStore from 'expo-secure-store';
+import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
 import { RealtimeCallModal } from '@/components/RealtimeCallModal';
 import { useSession } from '@/state/session';
 import {
-  BrandMark,
   SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
@@ -49,7 +50,10 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { DEFAULT_BOT_APPEARANCE, type BotAvatarAppearance } from '@/utils/botCallState';
 import { URGENT_CALL_ACTION_SNOOZE } from '@/utils/notifications';
+
+const BOT_PREF_KEY = 'edupi_bot_avatar_pref_v2';
 
 const RINGTONE_ASSET = require('../../assets/sounds/edupi-ringtone.wav');
 
@@ -149,6 +153,23 @@ export function UrgentIncomingCallHost() {
   const [incomingCall, setIncomingCall] = useState<UrgentCallRecord | null>(null);
   const [activeVoiceCall, setActiveVoiceCall] = useState<UrgentCallRecord | null>(null);
   const [busyAction, setBusyAction] = useState<'answer' | 'decline' | 'snooze' | null>(null);
+  const [botAppearance, setBotAppearance] = useState<BotAvatarAppearance>(DEFAULT_BOT_APPEARANCE);
+
+  // Sync user's customized living BotAvatar appearance whenever an urgent call rings
+  useEffect(() => {
+    if (!incomingCall) return;
+    let cancelled = false;
+    void SecureStore.getItemAsync(BOT_PREF_KEY)
+      .then((raw) => {
+        if (!raw || cancelled) return;
+        const parsed = JSON.parse(raw) as Partial<BotAvatarAppearance>;
+        setBotAppearance((prev) => ({ ...prev, ...parsed }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [incomingCall]);
 
   const ringPlayerRef = useRef<AudioPlayer | null>(null);
   const hapticTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -228,11 +249,12 @@ export function UrgentIncomingCallHost() {
       if (handoffTimerRef.current) {
         clearTimeout(handoffTimerRef.current);
       }
-      // Because incoming screen is a pure overlay View (NOT a UIKit <Modal>), RealtimeCallModal opens smoothly in 60ms with ZERO modal race!
+      // Because incoming screen is a pure overlay View (NOT a UIKit <Modal>), wait 120ms so the ringing BotAvatar WebView
+      // finishes tearing down cleanly BEFORE RealtimeCallModal opens with ZERO contention or modal race!
       handoffTimerRef.current = setTimeout(() => {
         handoffTimerRef.current = null;
         setActiveVoiceCall(call);
-      }, 60);
+      }, 120);
     },
     [dismissCallLiveActivity, stopRingingMedia, workspaceId],
   );
@@ -611,9 +633,14 @@ export function UrgentIncomingCallHost() {
                   ]}
                 />
                 <View style={styles.avatarRingBg}>
-                  <View style={styles.avatarInnerGlow}>
-                    <BrandMark size={74} />
-                  </View>
+                  {busyAction === null ? (
+                    <BotAvatarCanvas
+                      callState="speaking"
+                      appearance={botAppearance}
+                      size={186}
+                      onPress={handleAnswerPress}
+                    />
+                  ) : null}
                 </View>
               </View>
 
@@ -773,24 +800,15 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(251, 146, 60, 0.65)',
   },
   avatarRingBg: {
-    width: 158,
-    height: 158,
-    borderRadius: 79,
+    width: 192,
+    height: 192,
+    borderRadius: 96,
     backgroundColor: 'rgba(217, 84, 30, 0.14)',
     borderWidth: 1.5,
     borderColor: 'rgba(251, 146, 60, 0.36)',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  avatarInnerGlow: {
-    width: 118,
-    height: 118,
-    borderRadius: 59,
-    backgroundColor: 'rgba(255,255,255,0.08)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
+    overflow: 'hidden',
   },
   callerName: {
     fontSize: 16,

@@ -10,6 +10,7 @@ import { fetchAppReleaseInfo, type ServerAppReleaseRecord } from '@/api';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import { Button, Card, Pill, Sheet, SymbolIcon, triggerLightHaptic } from '@/ui';
+import { getOnboardingState } from '@/utils/onboarding';
 import {
   CURRENT_APP_BUILD,
   CURRENT_APP_VERSION,
@@ -31,7 +32,15 @@ export function WhatsNewAutoHost() {
     if (phase !== 'ready' || !workspaceId) return;
     let cancelled = false;
     (async () => {
-      const lastSeen = await getLastSeenReleaseBuild();
+      const [lastSeen, onboardingState] = await Promise.all([
+        getLastSeenReleaseBuild(),
+        getOnboardingState(workspaceId),
+      ]);
+      // Brand-new account/install: defer to OnboardingWelcomeModal so two modals never collide!
+      if (lastSeen === 0 && !onboardingState.welcomeCompleted) {
+        void markReleaseBuildSeen(CURRENT_APP_BUILD);
+        return;
+      }
       let serverLatest: ServerAppReleaseRecord | null = null;
       try {
         const res = await fetchAppReleaseInfo(workspaceId);

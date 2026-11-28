@@ -137,7 +137,8 @@ await test("2. Mobile app.json, iOS notification category, UrgentIncomingCallHos
   assert.match(zhixueSrc, /changyan\.com/);
   assert.match(zhixueSrc, /zxbReport\/base\/common\/getToken/);
 
-  assert.ok(!hostSrc.includes("BotAvatarCanvas"), "Ringing overlay must NOT mount heavy WKWebView BotAvatarCanvas");
+  // Build 35 (M42): Restored 30fps-capped living BotAvatarCanvas on ringing overlay (tears down cleanly before 120ms handoff)
+  assert.match(hostSrc, /BotAvatarCanvas/);
   assert.match(hostSrc, /setIsAudioActiveAsync\(false\)/);
   assert.match(hostSrc, /activityKind:\s*'urgent_call'/);
 

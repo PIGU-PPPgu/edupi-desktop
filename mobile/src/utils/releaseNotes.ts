@@ -2,7 +2,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 export const CURRENT_APP_VERSION = '1.0.0';
-export const CURRENT_APP_BUILD = 34;
+export const CURRENT_APP_BUILD = 35;
 
 const LAST_SEEN_BUILD_KEY = 'edupi_last_seen_release_build_v1';
 
@@ -22,6 +22,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 35,
+    version: '1.0.0',
+    date: '2026-11-29',
+    title: '非强制新手引导、动态来电小派与登录页「π」粒子',
+    summary: '给新加入的老师准备了 30 秒说人话新手教程与首页小清单，来电画面换回活灵活现的小派形象，登录页粒子也变成了立体 π。',
+    highlights: [
+      {
+        icon: 'book.pages',
+        title: '30 秒新手引导 + 首页上手清单（不强制）',
+        desc: '新账号首次登录轻提示去哪填 API Key、附 10 秒申请攻略与常用试玩话术，随时可跳过；首页小清单自动打勾，随时可隐藏，老用户不被打扰。',
+      },
+      {
+        icon: 'waveform.circle.fill',
+        title: '紧急来电恢复动态小派形象',
+        desc: '小派主动呼入振铃时展示你的动态立体小派形象，点击小派或接听键即可无缝进入实时语音对话。',
+      },
+      {
+        icon: 'sparkles',
+        title: '登录页升级立体「π」粒子云',
+        desc: '登录页粒子球升级为呼吸聚散的「π」字形粒子云，指尖划过还能拨散再聚拢。',
+      },
+    ],
+  },
   {
     build_number: 34,
     version: '1.0.0',

@@ -34,6 +34,7 @@ import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
+import { OnboardingWelcomeModal } from '@/components/OnboardingGuide';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
@@ -49,6 +50,7 @@ import { WslhNoticeLibrarySheet } from '@/components/WslhRiskAndNoticeSheets';
 import { WslhWebViewSheet } from '@/components/WslhWebViewSheet';
 import {
   useAiModelConfigQuery,
+  useChatSessionsQuery,
   useDashboardData,
   useFactsQuery,
   useHarnessQuery,
@@ -74,6 +76,8 @@ import {
   useToast,
 } from '@/ui';
 
+import { CURRENT_APP_BUILD, CURRENT_APP_VERSION } from '@/utils/releaseNotes';
+
 interface CoreTileItem {
   key: string;
   title: string;
@@ -90,7 +94,8 @@ export default function ArchiveScreen() {
   const { showToast } = useToast();
   const { accountLabel, activeWorkspace, workspaceId } = useSession();
   const wslh = useWslhSession();
-  const { query, reviewTasks, students } = useDashboardData();
+  const { query, reviewTasks, students, timetable, upcomingCalendar } = useDashboardData();
+  const sessionsQuery = useChatSessionsQuery(true);
   const materialsQuery = useMaterialsQuery(true);
   const memoriesQuery = useMemoriesQuery(true);
   const factsQuery = useFactsQuery(true);
@@ -138,6 +143,7 @@ export default function ArchiveScreen() {
   const [recordingsOpen, setRecordingsOpen] = useState(false);
   const [noticeLibraryOpen, setNoticeLibraryOpen] = useState(false);
   const [showLabsAndMore, setShowLabsAndMore] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [webViewFeature, setWebViewFeature] = useState<WslhSecondaryFeature | null>(null);
 
   const secondaryGroups = useMemo(
@@ -594,8 +600,16 @@ export default function ArchiveScreen() {
                 />
               ) : null}
               <Row
+                title="新手入门教程"
+                subtitle="30 秒看懂在哪填 Key、怎么用小派与高频玩法"
+                icon="book.pages"
+                iconTone="accent"
+                chevron
+                onPress={() => setOnboardingOpen(true)}
+              />
+              <Row
                 title="更新日志（说人话版）"
-                subtitle="查看每次版本更新了什么 · 1.0.0 (Build 34)"
+                subtitle={`查看每次版本更新了什么 · ${CURRENT_APP_VERSION} (Build ${CURRENT_APP_BUILD})`}
                 icon="sparkles.rectangle.stack"
                 iconTone="accent"
                 chevron
@@ -696,6 +710,27 @@ export default function ArchiveScreen() {
         <BetaAdminSheet visible={betaAdminOpen} onClose={() => setBetaAdminOpen(false)} />
       ) : null}
       <ReleaseChangelogSheet visible={changelogOpen} onClose={() => setChangelogOpen(false)} />
+      <OnboardingWelcomeModal
+        visible={onboardingOpen}
+        progress={{
+          isOwner: isOwnerAccount,
+          hasAiReady: isOwnerAccount || Boolean(aiConfigQuery.data?.has_custom_key),
+          hasSchedule: timetable.length > 0 || upcomingCalendar.length > 0,
+          hasStudents: students.length > 0 || wslh.linked,
+          hasChat: (sessionsQuery.data?.sessions?.length ?? 0) > 0,
+          voiceTrialRemaining: Number(aiConfigQuery.data?.quota?.voice_trial_remaining ?? 3),
+        }}
+        onClose={() => setOnboardingOpen(false)}
+        onOpenAiConfig={() => setAiConfigOpen(true)}
+        onOpenSchedule={() => router.push('/schedule' as Href)}
+        onOpenClasses={() => router.push('/(tabs)/classes' as Href)}
+        onOpenChatWithPrompt={(prompt) =>
+          router.push({
+            pathname: '/chat',
+            params: prompt ? { prompt } : {},
+          } as unknown as Href)
+        }
+      />
       <TeachingPrioritiesAndReflectionSheet
         visible={teachingNotesOpen}
         initialTab="priorities"

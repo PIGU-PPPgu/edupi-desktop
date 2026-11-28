@@ -22,9 +22,15 @@ import {
   useWslhStudentsQuery,
 } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
+import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import {
+  GettingStartedCard,
+  OnboardingWelcomeModal,
+  type OnboardingProgressSnapshot,
+} from '@/components/OnboardingGuide';
 import {
   ProactiveAutonomySheet,
   ProactivePulseSection,
@@ -48,6 +54,7 @@ import {
   useSynthesizedProactivePulse,
 } from '@/state/proactivePulse';
 import {
+  useAiModelConfigQuery,
   useArtifactsQuery,
   useChatSessionsQuery,
   useDashboardData,
@@ -95,6 +102,11 @@ import {
   type NotificationDiagnostics,
 } from '@/utils/notifications';
 import type { NotificationSoundMode } from '@/utils/notificationScheduler';
+import {
+  getOnboardingState,
+  patchOnboardingState,
+  type OnboardingState,
+} from '@/utils/onboarding';
 import { syncEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
 
 function plainPreview(text: string | null | undefined): string {
@@ -138,6 +150,7 @@ export default function HomeScreen() {
   const canManageHomeroom = classRole.capabilities.canManageHomeroom;
   const canTeachSubject = classRole.capabilities.canTeachSubject;
   const harnessQuery = useHarnessQuery(true);
+  const aiConfigQuery = useAiModelConfigQuery(true);
   const sessionsQuery = useChatSessionsQuery(true);
   const remindersQuery = useRemindersQuery(true);
   const factsQuery = useFactsQuery(true);
@@ -174,7 +187,93 @@ export default function HomeScreen() {
   const dismissMobileReminderMutation = useWslhDismissMobileReminderMutation();
 
   const [accountOpen, setAccountOpen] = useState(false);
+  const [aiConfigOpen, setAiConfigOpen] = useState(false);
+  const [onboardingState, setOnboardingState] = useState<OnboardingState>({
+    welcomeCompleted: true,
+    checklistDismissed: true,
+  });
+  const [onboardingLoaded, setOnboardingLoaded] = useState(false);
+  const [onboardingWelcomeOpen, setOnboardingWelcomeOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    let cancelled = false;
+    void getOnboardingState(workspaceId).then((st) => {
+      if (cancelled) return;
+      setOnboardingState(st);
+      setOnboardingLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId]);
+
+  const onboardingProgress = useMemo<OnboardingProgressSnapshot>(() => {
+    const quota = aiConfigQuery.data?.quota;
+    const isOwner = Boolean(quota?.is_owner);
+    return {
+      isOwner,
+      hasAiReady: isOwner || Boolean(aiConfigQuery.data?.has_custom_key),
+      hasSchedule: timetable.length > 0 || upcomingCalendar.length > 0,
+      hasStudents: students.length > 0 || wslh.linked,
+      hasChat: (sessionsQuery.data?.sessions?.length ?? 0) > 0,
+      voiceTrialRemaining: Number(quota?.voice_trial_remaining ?? 3),
+    };
+  }, [
+    aiConfigQuery.data?.has_custom_key,
+    aiConfigQuery.data?.quota,
+    sessionsQuery.data?.sessions?.length,
+    students.length,
+    timetable.length,
+    upcomingCalendar.length,
+    wslh.linked,
+  ]);
+
+  // Auto-open gentle non-blocking welcome ONCE for brand-new empty workspaces (never interrupts Owner / experienced teachers!)
+  useEffect(() => {
+    if (!workspaceId || !onboardingLoaded || onboardingState.welcomeCompleted) return;
+    if (query.isLoading || aiConfigQuery.isLoading || sessionsQuery.isLoading) return;
+    const isBrandNewWorkspace =
+      !onboardingProgress.isOwner &&
+      !onboardingProgress.hasSchedule &&
+      !onboardingProgress.hasStudents &&
+      !onboardingProgress.hasChat;
+    if (isBrandNewWorkspace) {
+      const timer = setTimeout(() => setOnboardingWelcomeOpen(true), 320);
+      return () => clearTimeout(timer);
+    }
+    // Existing / Owner workspace: silently mark welcome seen so it never pops unexpectedly
+    void patchOnboardingState(workspaceId, { welcomeCompleted: true }).then((next) =>
+      setOnboardingState(next),
+    );
+  }, [
+    aiConfigQuery.isLoading,
+    onboardingLoaded,
+    onboardingProgress.hasChat,
+    onboardingProgress.hasSchedule,
+    onboardingProgress.hasStudents,
+    onboardingProgress.isOwner,
+    onboardingState.welcomeCompleted,
+    query.isLoading,
+    sessionsQuery.isLoading,
+    workspaceId,
+  ]);
+
+  const handleCloseOnboardingWelcome = useCallback(() => {
+    setOnboardingWelcomeOpen(false);
+    if (!workspaceId) return;
+    void patchOnboardingState(workspaceId, { welcomeCompleted: true }).then((next) =>
+      setOnboardingState(next),
+    );
+  }, [workspaceId]);
+
+  const handleDismissGettingStarted = useCallback(() => {
+    if (!workspaceId) return;
+    void patchOnboardingState(workspaceId, { checklistDismissed: true }).then((next) =>
+      setOnboardingState(next),
+    );
+  }, [workspaceId]);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [taskCreateOpen, setTaskCreateOpen] = useState(false);
@@ -879,6 +978,17 @@ export default function HomeScreen() {
           </View>
         ) : (
           <>
+            {onboardingLoaded && !onboardingState.checklistDismissed ? (
+              <GettingStartedCard
+                progress={onboardingProgress}
+                onDismiss={handleDismissGettingStarted}
+                onOpenTutorial={() => setOnboardingWelcomeOpen(true)}
+                onOpenAiConfig={() => setAiConfigOpen(true)}
+                onOpenSchedule={() => router.push('/schedule' as Href)}
+                onOpenClasses={() => router.push('/(tabs)/classes' as Href)}
+                onOpenChat={() => openChat()}
+              />
+            ) : null}
             {/* Living Time-Aware Today Rhythm Card (Morning Brief / Recess Countdown / Evening Closeout) */}
             <Pressable
               accessibilityRole="button"
@@ -1664,6 +1774,18 @@ export default function HomeScreen() {
         onTestSystemNotification={() => void handleTestSystemNotification()}
         onOpenSystemSettings={() => void Linking.openSettings().catch(() => {})}
         onClose={() => setProactiveSettingsOpen(false)}
+      />
+
+      <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
+
+      <OnboardingWelcomeModal
+        visible={onboardingWelcomeOpen}
+        progress={onboardingProgress}
+        onClose={handleCloseOnboardingWelcome}
+        onOpenAiConfig={() => setAiConfigOpen(true)}
+        onOpenSchedule={() => router.push('/schedule' as Href)}
+        onOpenClasses={() => router.push('/(tabs)/classes' as Href)}
+        onOpenChatWithPrompt={(prompt) => openChat(prompt ? { prompt } : undefined)}
       />
 
       {/* L4 Background Auto-Draft Review Sheet */}

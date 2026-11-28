@@ -9,9 +9,11 @@ import Svg, { Circle } from 'react-native-svg';
 import { useTheme } from '@/theme';
 
 export type DissolveOrbState = 'idle' | 'thinking' | 'searching' | 'done' | 'error';
+export type DissolveOrbVariant = 'orb' | 'pi';
 
 interface DissolveOrbProps {
   state?: DissolveOrbState;
+  variant?: DissolveOrbVariant;
   size?: number;
   dots?: number;
   interactive?: boolean;
@@ -27,6 +29,34 @@ const CHECK: readonly [number, number][] = [
   [-0.52, 0.02],
   [-0.16, 0.38],
   [0.56, -0.36],
+];
+
+// Sculptural calligraphic π strokes in normalized [-1, 1] coordinates
+const PI_STROKES: readonly (readonly [number, number][])[] = [
+  // Top wave crossbar
+  [
+    [-0.82, -0.32],
+    [-0.62, -0.50],
+    [-0.12, -0.52],
+    [0.46, -0.52],
+    [0.82, -0.56],
+  ],
+  // Sweeping left leg
+  [
+    [-0.28, -0.46],
+    [-0.31, -0.02],
+    [-0.41, 0.44],
+    [-0.58, 0.74],
+  ],
+  // Right leg with classic upturned hook
+  [
+    [0.26, -0.46],
+    [0.24, 0.16],
+    [0.30, 0.56],
+    [0.48, 0.73],
+    [0.68, 0.64],
+    [0.76, 0.48],
+  ],
 ];
 
 interface RenderedDot {
@@ -48,6 +78,7 @@ function easeOutCubic(x: number): number {
 
 export function DissolveOrb({
   state = 'idle',
+  variant = 'orb',
   size = 132,
   dots = 96,
   interactive = false,
@@ -65,13 +96,15 @@ export function DissolveOrb({
   }, []);
 
   const isRunning = !paused && appActive;
-  const radius = size * 0.4;
-  const baseDot = Math.max(1.4, size * 0.0155);
+  const radius = size * (variant === 'pi' ? 0.43 : 0.4);
+  const baseDot = Math.max(1.4, size * (variant === 'pi' ? 0.0145 : 0.0155));
 
   const precomputed = useMemo(() => {
-    const n = Math.max(24, Math.min(140, Math.round(dots)));
+    const n = Math.max(24, Math.min(160, Math.round(dots)));
     const fib = new Float32Array(n * 3);
     const check = new Float32Array(n * 3);
+    const piPts = new Float32Array(n * 3);
+    const piHalo = new Uint8Array(n);
     const r1 = new Float32Array(n);
     const r2 = new Float32Array(n);
 
@@ -118,7 +151,49 @@ export function DissolveOrb({
       check[i * 3 + 1] = a[1] + (b[1] - a[1]) * u + ny * j;
       check[i * 3 + 2] = (r2[i] - 0.5) * 0.5;
     }
-    return { n, fib, check };
+
+    // Sample π glyph strokes (88% of particles) + soft ambient orbital halo (12% of particles)
+    const piSegs: [readonly [number, number], readonly [number, number], number][] = [];
+    let piTotalLen = 0;
+    for (const stroke of PI_STROKES) {
+      for (let k = 0; k < stroke.length - 1; k += 1) {
+        const a = stroke[k];
+        const b = stroke[k + 1];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        piSegs.push([a, b, len]);
+        piTotalLen += len;
+      }
+    }
+    const glyphCount = Math.max(20, Math.round(n * 0.88));
+    for (let i = 0; i < n; i += 1) {
+      if (i < glyphCount) {
+        let s = ((i + 0.5) / glyphCount) * piTotalLen;
+        let k = 0;
+        while (k < piSegs.length - 1 && s > piSegs[k][2]) {
+          s -= piSegs[k][2];
+          k += 1;
+        }
+        const [a, b, len] = piSegs[k];
+        const u = len > 0 ? s / len : 0;
+        const nx = len > 0 ? -(b[1] - a[1]) / len : 0;
+        const ny = len > 0 ? (b[0] - a[0]) / len : 0;
+        const spread = (r1[i] - 0.5) * 0.16;
+        piPts[i * 3] = a[0] + (b[0] - a[0]) * u + nx * spread;
+        piPts[i * 3 + 1] = a[1] + (b[1] - a[1]) * u + ny * spread;
+        piPts[i * 3 + 2] = (r2[i] - 0.5) * 0.42;
+        piHalo[i] = 0;
+      } else {
+        const haloIdx = i - glyphCount;
+        const haloTotal = Math.max(1, n - glyphCount);
+        const ang = (haloIdx / haloTotal) * TAU + r1[i] * 0.4;
+        const dist = 0.96 + r2[i] * 0.22;
+        piPts[i * 3] = Math.cos(ang) * dist;
+        piPts[i * 3 + 1] = Math.sin(ang) * dist;
+        piPts[i * 3 + 2] = -0.35 + (r1[i] - 0.5) * 0.4;
+        piHalo[i] = 1;
+      }
+    }
+    return { n, fib, check, piPts, piHalo, r1, r2 };
   }, [dots]);
 
   const simRef = useRef<{
@@ -149,10 +224,11 @@ export function DissolveOrb({
   useEffect(() => {
     const cur = new Float32Array(precomputed.n * 4);
     const from = new Float32Array(precomputed.n * 4);
+    const initSrc = variant === 'pi' ? precomputed.piPts : precomputed.fib;
     for (let i = 0; i < precomputed.n; i += 1) {
-      cur[i * 4] = precomputed.fib[i * 3];
-      cur[i * 4 + 1] = precomputed.fib[i * 3 + 1];
-      cur[i * 4 + 2] = precomputed.fib[i * 3 + 2];
+      cur[i * 4] = initSrc[i * 3];
+      cur[i * 4 + 1] = initSrc[i * 3 + 1];
+      cur[i * 4 + 2] = initSrc[i * 3 + 2];
       cur[i * 4 + 3] = 1;
     }
     from.set(cur);
@@ -184,7 +260,7 @@ export function DissolveOrb({
       const dt = Math.min(0.05, Math.max(0.008, (now - sim.last) / 1000));
       sim.last = now;
       const tm = now - sim.epoch;
-      const { n, fib, check } = precomputed;
+      const { n, fib, check, piPts, piHalo, r1, r2 } = precomputed;
       const st = sim.shape;
       const nextDots: RenderedDot[] = new Array(n);
 
@@ -219,6 +295,38 @@ export function DissolveOrb({
           tx = check[i * 3];
           ty = check[i * 3 + 1];
           tz = check[i * 3 + 2];
+        } else if (variant === 'pi') {
+          const isHaloDot = piHalo[i] === 1;
+          const breath = 0.965 + 0.035 * Math.sin((tm / 2600) * TAU);
+          if (isHaloDot) {
+            const orbitAng = tm * 0.00038 + r1[i] * TAU;
+            const cO = Math.cos(orbitAng);
+            const sO = Math.sin(orbitAng);
+            const hx = piPts[i * 3] * breath;
+            const hy = piPts[i * 3 + 1] * breath;
+            tx = hx * cO - hy * sO;
+            ty = hx * sO + hy * cO;
+            tz = piPts[i * 3 + 2];
+            ta = 0.32 + 0.22 * Math.sin(tm * 0.002 + r2[i] * TAU);
+          } else {
+            const phase = tm * 0.0018 + r1[i] * TAU;
+            const bx = piPts[i * 3] * breath + Math.cos(phase) * 0.018;
+            const by = piPts[i * 3 + 1] * breath + Math.sin(phase * 0.9) * 0.018;
+            const bz = piPts[i * 3 + 2] + Math.sin(phase * 0.7) * 0.06;
+            // Gentle 3D sculptural tilt that keeps π crisp & front-facing at all times
+            const yaw = 0.2 * Math.sin(tm * 0.00085);
+            const pitch = 0.1 * Math.cos(tm * 0.00065);
+            const cy = Math.cos(yaw);
+            const sy = Math.sin(yaw);
+            const cp = Math.cos(pitch);
+            const sp = Math.sin(pitch);
+            const xr = bx * cy + bz * sy;
+            const zr = -bx * sy + bz * cy;
+            tx = xr;
+            ty = by * cp - zr * sp;
+            tz = by * sp + zr * cp + 0.32;
+            ta = 0.88 + 0.12 * Math.sin(phase);
+          }
         } else {
           const breath = 0.96 + 0.04 * Math.sin((tm / 2400) * TAU);
           const bx = fib[i * 3] * breath;
@@ -269,11 +377,19 @@ export function DissolveOrb({
         py += sim.off[j + 1];
 
         const depth = clamp((sim.cur[k4 + 2] + 1) / 2);
-        const isAccent = st === 'done' || st === 'error' ? true : i % 7 === 0 && depth > 0.55;
+        const isAccent =
+          st === 'done' || st === 'error'
+            ? true
+            : variant === 'pi'
+              ? piHalo[i] === 0 && i % 5 === 0
+              : i % 7 === 0 && depth > 0.55;
         nextDots[i] = {
           cx: px,
           cy: py,
-          r: baseDot * (0.72 + 0.52 * depth) * (isAccent ? 1.18 : 1),
+          r:
+            baseDot *
+            (variant === 'pi' && piHalo[i] === 1 ? 0.62 : 0.78 + 0.46 * depth) *
+            (isAccent ? 1.16 : 1),
           opacity: (0.28 + 0.72 * depth) * sim.cur[k4 + 3],
           accent: isAccent,
         };
@@ -292,7 +408,7 @@ export function DissolveOrb({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [baseDot, interactive, isRunning, precomputed, radius, size]);
+  }, [baseDot, interactive, isRunning, precomputed, radius, size, variant]);
 
   const accentFill = state === 'error' ? colors.danger : colors.accent;
 

@@ -99,12 +99,13 @@ export default function LoginScreen() {
               transform: [{ translateY: entranceY }],
             },
           ]}>
-          {/* Interactive 3D Particle Sphere (LeiBox Dissolve ThinkingOrb) */}
+          {/* Interactive 3D π Particle Cloud */}
           <View style={styles.orbHero}>
             <DissolveOrb
+              variant="pi"
               state={loading ? 'thinking' : error ? 'error' : 'idle'}
-              size={156}
-              dots={96}
+              size={168}
+              dots={136}
               interactive
             />
             <BrandMark size={38} withWordmark subtitle="教学协作工作台" />
