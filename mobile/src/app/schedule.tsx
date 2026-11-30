@@ -19,6 +19,7 @@ import {
   useAddTimetableSlotMutation,
   useDashboardData,
   useDeleteScheduleItemMutation,
+  usePullToRefresh,
   useUpdateScheduleItemMutation,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
@@ -426,6 +427,15 @@ export default function ScheduleScreen() {
     addCalendarMutation.isPending ||
     updateScheduleMutation.isPending;
 
+  const { refreshing: scheduleRefreshing, onRefresh: onScheduleRefresh } = usePullToRefresh(
+    async () => {
+      await Promise.all([
+        query.refetch(),
+        ...(wslh.linked ? [wslhScheduleQuery.refetch(), wslhTimetableQuery.refetch()] : []),
+      ]);
+    },
+  );
+
   return (
     <Screen
       title="日程"
@@ -435,14 +445,8 @@ export default function ScheduleScreen() {
           : `周课表 ${timetable.length} 节 · 校历 ${calendar.length} 项`
       }
       background="plain"
-      refreshing={query.isRefetching || wslhScheduleQuery.isRefetching}
-      onRefresh={() => {
-        void query.refetch();
-        if (wslh.linked) {
-          void wslhScheduleQuery.refetch();
-          void wslhTimetableQuery.refetch();
-        }
-      }}
+      refreshing={scheduleRefreshing}
+      onRefresh={onScheduleRefresh}
       headerLeft={
         <IconButton
           icon="chevron.left"

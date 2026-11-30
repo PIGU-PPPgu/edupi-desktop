@@ -8,12 +8,18 @@ const MAX_ENTRY_JSON_BYTES = 280_000;
 
 const PERSISTABLE_ROOT_KEYS = new Set([
   'dashboard',
-  'sessions',
+  'chat-sessions',
   'reminders',
   'facts',
-  'l4Cockpit',
+  'l4-cockpit',
   'artifacts',
   'harness',
+  'materials',
+  'memories',
+  'ai-model-config',
+  'connectors',
+  'zhixue-status',
+  'classroom-profile',
   'wslh',
 ]);
 

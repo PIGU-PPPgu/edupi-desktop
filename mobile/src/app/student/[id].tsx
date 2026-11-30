@@ -28,6 +28,7 @@ import { WslhStudentManageSheet } from '@/components/WslhStudentManageSheet';
 import {
   useDashboardData,
   useDeleteStudentEventMutation,
+  usePullToRefresh,
   useStudentEventsQuery,
   useUpdateStudentProfileMutation,
 } from '@/state/queries';
@@ -320,14 +321,13 @@ export default function StudentDossierScreen() {
     return [...edupiEvents, ...extra];
   }, [edupiEvents, graphStudent, wslhBehaviorRecords, wslhMoments]);
 
-  const isRefreshing =
-    dashboardQuery.isRefetching || eventsQuery.isRefetching || wslhProfileQuery.isRefetching;
-
-  const handleRefresh = () => {
+  const { refreshing: isRefreshing, onRefresh: handleRefresh } = usePullToRefresh(async () => {
     refetchUnified();
-    if (edupiStudentId) void eventsQuery.refetch();
-    if (wslhStudentId) void wslhProfileQuery.refetch();
-  };
+    await Promise.all([
+      ...(edupiStudentId ? [eventsQuery.refetch()] : []),
+      ...(wslhStudentId ? [wslhProfileQuery.refetch()] : []),
+    ]);
+  });
 
   const handleCallParent = async () => {
     if (!wslhStudentId || callingParent) return;

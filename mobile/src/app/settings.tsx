@@ -1,0 +1,446 @@
+// Dedicated Settings Screen (/settings)
+// Separates ALL configuration, AI keys, connectors, delivery rules, privacy, invite codes & account
+// cleanly out of the 「积累」 Teaching Asset Vault so teachers never confuse assets with settings.
+
+import { useQuery } from '@tanstack/react-query';
+import { type Href, useRouter } from 'expo-router';
+import React, { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import {
+  endAiLiveActivity,
+  getLiveActivityStatus,
+  startOrUpdateAiLiveActivity,
+} from 'edupi-duplex-audio';
+import {
+  eraseCoreUsageDataApi,
+  fetchCoreUsagePrivacy,
+  fetchZhixueStatus,
+  setCoreUsageConsentApi,
+} from '@/api';
+import { AccountSheet } from '@/components/AccountSheet';
+import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
+import { BetaAdminSheet } from '@/components/BetaAdminSheet';
+import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
+import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
+import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
+import { OnboardingWelcomeModal } from '@/components/OnboardingGuide';
+import {
+  ProactiveDeliveryPolicySheet,
+  summarizeDeliverablePolicy,
+} from '@/components/ProactiveDeliveryPolicySheet';
+import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
+import { UrgentCallSettingsSheet } from '@/components/UrgentCallSettingsSheet';
+import { ReleaseChangelogSheet } from '@/components/WhatsNewModal';
+import { WslhConnectSheet } from '@/components/WslhConnectSheet';
+import {
+  useAiModelConfigQuery,
+  useChatSessionsQuery,
+  useDashboardData,
+  useHarnessQuery,
+  useL4CockpitQuery,
+  useRemindersQuery,
+  useSaveL4PolicyMutation,
+  useWorkspaceConnectorsQuery,
+} from '@/state/queries';
+import { useSession } from '@/state/session';
+import { useWslhSession } from '@/state/wslhSession';
+import { useTheme } from '@/theme';
+import {
+  GroupedList,
+  Row,
+  SectionHeader,
+  SymbolIcon,
+  triggerLightHaptic,
+  triggerSuccessHaptic,
+  useToast,
+} from '@/ui';
+import { CURRENT_APP_BUILD, CURRENT_APP_VERSION } from '@/utils/releaseNotes';
+
+export default function SettingsScreen() {
+  const { colors, spacing, typography } = useTheme();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
+  const { accountLabel, workspaceId } = useSession();
+  const wslh = useWslhSession();
+  const { students, timetable, upcomingCalendar } = useDashboardData();
+
+  const sessionsQuery = useChatSessionsQuery(true);
+  const remindersQuery = useRemindersQuery(true);
+  const aiConfigQuery = useAiModelConfigQuery(true);
+  const harnessQuery = useHarnessQuery(true);
+  const l4CockpitQuery = useL4CockpitQuery(true);
+  const saveL4PolicyMutation = useSaveL4PolicyMutation();
+  const connectorsQuery = useWorkspaceConnectorsQuery(true);
+  const zhixueQuery = useQuery({
+    queryKey: ['zhixue-status', workspaceId],
+    queryFn: () => fetchZhixueStatus(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 3 * 60_000,
+    retry: false,
+  });
+  const privacyQuery = useQuery({
+    queryKey: ['core-usage-privacy', workspaceId],
+    queryFn: () => fetchCoreUsagePrivacy(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 3 * 60_000,
+    retry: false,
+  });
+
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
+  const [connectorsOpen, setConnectorsOpen] = useState(false);
+  const [aiConfigOpen, setAiConfigOpen] = useState(false);
+  const [harnessOpen, setHarnessOpen] = useState(false);
+  const [coreCapOpen, setCoreCapOpen] = useState(false);
+  const [betaAdminOpen, setBetaAdminOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [deliveryPolicyOpen, setDeliveryPolicyOpen] = useState(false);
+  const [urgentCallOpen, setUrgentCallOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+
+  const isOwnerAccount = Boolean(aiConfigQuery.data?.quota?.is_owner);
+  const harness = harnessQuery.data;
+  const enabledSkillsCount = (harness?.skills ?? []).filter((s) => s.enabled).length;
+  const enabledMcpCount = (harness?.mcp_servers ?? []).filter((m) => m.enabled).length;
+  const toolsCount = (harness?.builtin_tools?.length ?? 36) + (wslh.linked ? 20 : 0);
+  const execTarget = harness?.execution_target || 'auto';
+  const runtimePillLabel =
+    execTarget === 'desktop'
+      ? harness?.runtime?.desktop_online
+        ? '电脑在线'
+        : '电脑离线'
+      : harness?.runtime?.desktop_online
+        ? '电脑优先'
+        : '云端在线';
+  const pendingRemindersCount = (remindersQuery.data ?? []).filter((r) => !r.acknowledged_at).length;
+
+  const deliverySummary = summarizeDeliverablePolicy(l4CockpitQuery.data);
+  const styleLabel =
+    l4CockpitQuery.data?.policy?.communicationStyle === 'detailed'
+      ? '详细'
+      : l4CockpitQuery.data?.policy?.communicationStyle === 'balanced'
+        ? '适中'
+        : '简洁直给';
+
+  const triggerLiveActivityDemo = () => {
+    triggerLightHaptic();
+    const st = getLiveActivityStatus();
+    if (!st.ok || st.enabled === false) {
+      showToast('请先在 iPhone「设置 → EduPi → 实时活动」开启权限', 'warning');
+      return;
+    }
+    const demoId = `demo-island-${Date.now()}`;
+    const res = startOrUpdateAiLiveActivity({
+      sessionId: demoId,
+      activityKind: 'ai_task',
+      status: 'running',
+      taskTitle: '初二数学分层巩固卷',
+      stepText: '正在排版 Word 文档（上滑回桌面看灵动岛）…',
+      runnerLabel: '云端',
+      progress: 0.58,
+    });
+    if (!res.ok) {
+      showToast(`灵动岛启动受限：${res.error || '请在真机测试'}`, 'warning');
+      return;
+    }
+    triggerSuccessHaptic();
+    showToast('灵动岛已亮起！上滑回桌面或锁屏即可查看', 'success');
+    setTimeout(() => {
+      endAiLiveActivity({
+        sessionId: demoId,
+        status: 'completed',
+        taskTitle: '初二数学分层巩固卷',
+        stepText: '演示完成 · 实际生成任务会自动实时更新',
+        fileName: '初二数学分层巩固卷.docx',
+        dismissAfterSeconds: 12,
+      });
+    }, 10_000);
+  };
+
+  return (
+    <View style={[styles.root, { backgroundColor: colors.canvasPlain }]}>
+      <View
+        style={[
+          styles.topBar,
+          {
+            paddingTop: insets.top + 6,
+            borderBottomColor: colors.separator,
+            backgroundColor: colors.canvasPlain,
+          },
+        ]}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            triggerLightHaptic();
+            router.back();
+          }}
+          style={styles.backBtn}>
+          <SymbolIcon name="chevron.left" size={16} color={colors.text} weight="semibold" />
+          <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>返回</Text>
+        </Pressable>
+        <Text style={[typography.headline, { color: colors.text }]}>设置</Text>
+        <View style={styles.topRight} />
+      </View>
+
+      <ScrollView
+        contentContainerStyle={{
+          padding: spacing.lg,
+          gap: spacing.lg,
+          paddingBottom: Math.max(insets.bottom, 20) + 28,
+        }}>
+        {/* Group 1: AI & Teaching Automation */}
+        <View style={{ gap: spacing.xs }}>
+          <SectionHeader title="AI 助手与主动交付" />
+          <GroupedList variant="flat">
+            <Row
+              title="云端 AI 模型与密钥"
+              subtitle={
+                aiConfigQuery.data?.active_source
+                  ? `${aiConfigQuery.data.provider} · ${aiConfigQuery.data.model_id}`
+                  : '配置模型、语音与生图密钥（加密保存）'
+              }
+              icon="key"
+              chevron
+              onPress={() => setAiConfigOpen(true)}
+            />
+            <Row
+              title="主动交付权限与版式记忆"
+              subtitle={`${deliverySummary.autoCount} 项直出 · ${deliverySummary.configuredCount} 项已定版式 · ${styleLabel}`}
+              icon="slider.horizontal.3"
+              value={`${deliverySummary.autoCount} 项直出`}
+              chevron
+              onPress={() => setDeliveryPolicyOpen(true)}
+            />
+            <Row
+              title="教学技能与工具扩展"
+              subtitle={`${toolsCount} 项工具 · ${enabledSkillsCount} 项技能 · ${enabledMcpCount} 项扩展`}
+              icon="square.grid.2x2"
+              chevron
+              onPress={() => setHarnessOpen(true)}
+            />
+            <Row
+              title="教学规范与家校发送检查"
+              subtitle="档案溯源 · 家校防错发 · 复盘口径"
+              icon="checkmark.shield"
+              chevron
+              onPress={() => setCoreCapOpen(true)}
+            />
+          </GroupedList>
+        </View>
+
+        {/* Group 2: Campus Data & Connectors */}
+        <View style={{ gap: spacing.xs }}>
+          <SectionHeader title="校园数据与外部连接" />
+          <GroupedList variant="flat">
+            <Row
+              title="智学网学情直连"
+              subtitle={
+                zhixueQuery.data?.connected
+                  ? `已直连 · ${zhixueQuery.data.teacher_name || '教师端'}`
+                  : '扫码绑定后一键抓作业、成绩与知识图谱'
+              }
+              icon="chart.bar.doc.horizontal.fill"
+              value={zhixueQuery.data?.connected ? '已连接' : '去绑定'}
+              chevron
+              onPress={() => router.push('/zhixue' as Href)}
+            />
+            <Row
+              title="万事留痕班务"
+              subtitle={
+                wslh.linked
+                  ? `${wslh.activeClassName || '已连接'} · 小程序实时同步`
+                  : '绑定同步考勤、积分、值日与风险台账'
+              }
+              icon="person.3.sequence"
+              value={wslh.linked ? '已连接' : '去绑定'}
+              chevron
+              onPress={() => setWslhConnectOpen(true)}
+            />
+            <Row
+              title="中国生态连接器"
+              subtitle="飞书 · 钉钉 · 企微 · flomo · 语雀 · WPS"
+              icon="link"
+              value={
+                (connectorsQuery.data?.connected_count ?? 0) > 0
+                  ? `已接 ${connectorsQuery.data?.connected_count}`
+                  : '12 项'
+              }
+              chevron
+              onPress={() => setConnectorsOpen(true)}
+            />
+          </GroupedList>
+        </View>
+
+        {/* Group 3: Alerts & Privacy */}
+        <View style={{ gap: spacing.xs }}>
+          <SectionHeader title="提醒、来电与隐私" />
+          <GroupedList variant="flat">
+            <Row
+              title="待办提醒收件箱"
+              subtitle="管理已排程提醒与系统通知声音"
+              icon="bell"
+              value={pendingRemindersCount > 0 ? `${pendingRemindersCount} 条` : undefined}
+              chevron
+              onPress={() => setRemindersOpen(true)}
+            />
+            <Row
+              title="小派紧急来电"
+              subtitle="重要事项主动语音呼入与铃声偏好"
+              icon="phone.badge.waveform.fill"
+              chevron
+              onPress={() => setUrgentCallOpen(true)}
+            />
+            <Row
+              title="使用数据隐私治理"
+              subtitle={
+                privacyQuery.data?.privacy?.consent_enabled
+                  ? '已开启仅本地统计 · 点此关闭并清空记录'
+                  : '默认关闭统计（零上传）· 点此切换'
+              }
+              icon="hand.raised"
+              chevron
+              onPress={() => {
+                if (!workspaceId) return;
+                const currentlyOn = Boolean(privacyQuery.data?.privacy?.consent_enabled);
+                void (currentlyOn
+                  ? eraseCoreUsageDataApi(workspaceId)
+                  : setCoreUsageConsentApi(workspaceId, true, 'local_only')
+                )
+                  .then(() => {
+                    triggerSuccessHaptic();
+                    showToast(currentlyOn ? '已关闭统计并清空记录' : '已开启仅本地记录', 'success');
+                    void privacyQuery.refetch();
+                  })
+                  .catch(() => showToast('隐私设置更新失败', 'error'));
+              }}
+            />
+            <Row
+              title="灵动岛与桌面小组件"
+              subtitle="演示灵动岛进度；长按桌面可添 5 款小组件"
+              icon="rectangle.3.group"
+              value="试一下"
+              chevron
+              onPress={triggerLiveActivityDemo}
+            />
+          </GroupedList>
+        </View>
+
+        {/* Group 4: Workspace, Beta Admin & About */}
+        <View style={{ gap: spacing.xs }}>
+          <SectionHeader title="空间与关于" />
+          <GroupedList variant="flat">
+            <Row
+              title="运行空间与账户管理"
+              subtitle={`${runtimePillLabel} · ${accountLabel || '账户设置'}`}
+              icon="person.crop.circle"
+              chevron
+              onPress={() => setAccountOpen(true)}
+            />
+            {isOwnerAccount ? (
+              <Row
+                title="内测邀请码与成员管理"
+                subtitle="生成邀请码 · 查看已激活名单 · 管理配额"
+                icon="person.badge.key"
+                value="管理员"
+                chevron
+                onPress={() => setBetaAdminOpen(true)}
+              />
+            ) : null}
+            <Row
+              title="新手入门教程"
+              subtitle="30 秒了解密钥配置与常用协作方式"
+              icon="book.pages"
+              chevron
+              onPress={() => setOnboardingOpen(true)}
+            />
+            <Row
+              title="版本更新记录"
+              subtitle={`当前版本 ${CURRENT_APP_VERSION} (Build ${CURRENT_APP_BUILD})`}
+              icon="doc.text"
+              chevron
+              onPress={() => setChangelogOpen(true)}
+            />
+          </GroupedList>
+        </View>
+      </ScrollView>
+
+      <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
+      <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
+      <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
+      <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
+      <HarnessSkillsMcpSheet visible={harnessOpen} onClose={() => setHarnessOpen(false)} />
+      <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
+      <UrgentCallSettingsSheet visible={urgentCallOpen} onClose={() => setUrgentCallOpen(false)} />
+      <CoreCapabilitiesSheet visible={coreCapOpen} onClose={() => setCoreCapOpen(false)} />
+      {isOwnerAccount ? (
+        <BetaAdminSheet visible={betaAdminOpen} onClose={() => setBetaAdminOpen(false)} />
+      ) : null}
+      <ReleaseChangelogSheet visible={changelogOpen} onClose={() => setChangelogOpen(false)} />
+      <OnboardingWelcomeModal
+        visible={onboardingOpen}
+        progress={{
+          isOwner: isOwnerAccount,
+          hasAiReady: isOwnerAccount || Boolean(aiConfigQuery.data?.has_custom_key),
+          hasSchedule: timetable.length > 0 || upcomingCalendar.length > 0,
+          hasStudents: students.length > 0 || wslh.linked,
+          hasChat: (sessionsQuery.data?.sessions?.length ?? 0) > 0,
+          voiceTrialRemaining: Number(aiConfigQuery.data?.quota?.voice_trial_remaining ?? 3),
+        }}
+        onClose={() => setOnboardingOpen(false)}
+        onOpenAiConfig={() => setAiConfigOpen(true)}
+        onOpenSchedule={() => router.push('/schedule' as Href)}
+        onOpenClasses={() => router.push('/(tabs)/classes' as Href)}
+        onOpenChatWithPrompt={(prompt) =>
+          router.push({
+            pathname: '/chat',
+            params: prompt ? { prompt } : {},
+          } as unknown as Href)
+        }
+      />
+      <ProactiveDeliveryPolicySheet
+        visible={deliveryPolicyOpen}
+        onClose={() => setDeliveryPolicyOpen(false)}
+        l4Cockpit={l4CockpitQuery.data ?? null}
+        savingPolicy={saveL4PolicyMutation.isPending}
+        onSavePolicy={(patch) => {
+          void saveL4PolicyMutation
+            .mutateAsync(patch)
+            .then(() => {
+              triggerSuccessHaptic();
+              showToast('已同步主动交付策略', 'success');
+            })
+            .catch(() => showToast('同步策略失败，请稍后重试', 'error'));
+        }}
+        onStartStyleChat={(_type, prompt) => {
+          router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
+        }}
+        onSavedToast={(msg) => showToast(msg, 'success')}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    minWidth: 64,
+  },
+  topRight: {
+    minWidth: 64,
+  },
+});

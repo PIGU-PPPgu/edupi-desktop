@@ -2,7 +2,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 export const CURRENT_APP_VERSION = '1.0.0';
-export const CURRENT_APP_BUILD = 40;
+export const CURRENT_APP_BUILD = 41;
 
 const LAST_SEEN_BUILD_KEY = 'edupi_last_seen_release_build_v1';
 
@@ -22,6 +22,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 41,
+    version: '1.0.0',
+    date: '2026-11-30',
+    title: '智学网月报 PDF 与每生知识图谱、课堂实录 AI 适配老师、切页秒开零转圈与五大板块减负',
+    summary: '彻底修好了智学网抓数与全班每生薄弱知识图谱一键出 PDF/ZIP 包；把课堂实录改为「免填一键开录、AI 随录课次数渐进适配老师」；同时干掉了切 Tab 顶部转圈、把「积累」与独立「设置」彻底拆清爽，并给五大板块都做出了一目了然的首屏焦点。',
+    highlights: [
+      {
+        icon: 'doc.richtext',
+        title: '智学网真抓数 + 一键生成月度学情 PDF 与每生知识图谱包',
+        desc: '自动识别执教班级并兼容「703 班 / 七年级 3 班 / 3」等写法，同时支持一键生成高清中文 A4《月度班级学情总报 PDF》和覆盖全班每名学生的《薄弱知识图谱诊断手册》ZIP 包。',
+      },
+      {
+        icon: 'waveform.path.ecg',
+        title: '课堂实录重构：AI 去适配老师，而不是老师适配 AI',
+        desc: '去掉了进门就逼老师改的 5 个固定环节和 3 条清单：现在点一下「开始录这节课」就能直接讲；课后只呈现有真实依据的观察，并随着录课次数增加慢慢浮现适合你的关注点供一键保留或忽略。',
+      },
+      {
+        icon: 'bolt.fill',
+        title: '彻底告别切 Tab 顶部一直转圈',
+        desc: '解绑了后台静默刷新对顶部下拉转圈的抢占，修好了磁盘缓存命中，切换首页、班务、任务、班级、积累零等待秒开。',
+      },
+      {
+        icon: 'rectangle.grid.2x2',
+        title: '五大板块首屏焦点清晰，「积累」与「设置」彻底分家',
+        desc: '每一页顶部都给出此刻最要紧的一件事与直接动作按钮；「积累」回归纯粹的四大教学资产库，全部密钥、连接器、主动交付规则、隐私与内测管理收纳进右上角独立的「设置」页。',
+      },
+    ],
+  },
   {
     build_number: 40,
     version: '1.0.0',

@@ -29,6 +29,7 @@ import {
   useArtifactsQuery,
   useDashboardData,
   useMoveTaskStageMutation,
+  usePullToRefresh,
   useUpdateTaskMutation,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
@@ -268,6 +269,26 @@ export default function WorkspaceBoardScreen() {
     }
   };
 
+  const { refreshing: tasksRefreshing, onRefresh: onTasksRefresh } = usePullToRefresh(async () => {
+    await Promise.all([
+      query.refetch(),
+      artifactsQuery.refetch(),
+      ...(wslh.linked
+        ? [
+            homeworkQuery.refetch(),
+            wslhTasksQuery.refetch(),
+            wslhRisksQuery.refetch(),
+            wslhFollowupsQuery.refetch(),
+          ]
+        : []),
+    ]);
+  });
+
+  const topPriorityTask = useMemo(() => {
+    const open = tasks.filter((t) => t.stage !== 'done');
+    return open.find((t) => t.stage === 'review') || open[0] || null;
+  }, [tasks]);
+
   const eyebrow = wslh.linked
     ? `任务 ${tasks.length} · 作业 ${homeworks.length} · 通知与风险 ${wslhTasks.length + openRisks.length}`
     : `任务板 ${tasks.length} 项 · 产物 ${artifacts.length} 份`;
@@ -277,23 +298,8 @@ export default function WorkspaceBoardScreen() {
       hideTitle
       eyebrow={eyebrow}
       background="plain"
-      refreshing={
-        query.isRefetching ||
-        artifactsQuery.isRefetching ||
-        homeworkQuery.isRefetching ||
-        wslhTasksQuery.isRefetching ||
-        wslhRisksQuery.isRefetching
-      }
-      onRefresh={() => {
-        void query.refetch();
-        void artifactsQuery.refetch();
-        if (wslh.linked) {
-          void homeworkQuery.refetch();
-          void wslhTasksQuery.refetch();
-          void wslhRisksQuery.refetch();
-          void wslhFollowupsQuery.refetch();
-        }
-      }}
+      refreshing={tasksRefreshing}
+      onRefresh={onTasksRefresh}
       headerRight={
         <>
           <IconButton
@@ -341,6 +347,45 @@ export default function WorkspaceBoardScreen() {
 
       {activeSection === 'tasks' ? (
         <View style={{ gap: spacing.lg }}>
+          {/* #1 Focal Priority Task Card */}
+          {topPriorityTask ? (
+            <Card variant="elevated" padding="md">
+              <View style={{ gap: 10 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Pill
+                    label={topPriorityTask.stage === 'review' ? '优先确认' : '当前最优先'}
+                    tone="accent"
+                  />
+                  {topPriorityTask.due_date ? (
+                    <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                      {formatRelativeDayBadge(topPriorityTask.due_date) || formatShortDate(topPriorityTask.due_date)}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={{ gap: 2 }}>
+                  <Text numberOfLines={2} style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
+                    {topPriorityTask.title}
+                  </Text>
+                  {topPriorityTask.note ? (
+                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                      {topPriorityTask.note}
+                    </Text>
+                  ) : null}
+                </View>
+                <Button
+                  title="打开处理"
+                  size="sm"
+                  variant="primary"
+                  fullWidth
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setSelectedTaskId(topPriorityTask.task_id);
+                  }}
+                />
+              </View>
+            </Card>
+          ) : null}
+
           {/* Wslh Homework Registry Section (only when linked) */}
           {wslh.linked ? (
             <View style={{ gap: spacing.xs }}>

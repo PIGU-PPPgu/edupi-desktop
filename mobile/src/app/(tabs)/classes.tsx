@@ -35,11 +35,13 @@ import {
   WslhSeatingSheet,
 } from '@/components/WslhSeatingAndGradesSheets';
 import { WslhStudentManageSheet } from '@/components/WslhStudentManageSheet';
+import { usePullToRefresh } from '@/state/queries';
 import { useUnifiedStudents } from '@/state/unifiedStudents';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   Avatar,
+  Button,
   Card,
   COMPACT_NAV_HEIGHT,
   EmptyState,
@@ -70,7 +72,6 @@ export default function ClassesScreen() {
     classes,
     isWslhPrimary,
     isLoading,
-    isRefetching,
     refetch,
   } = useUnifiedStudents();
 
@@ -290,8 +291,8 @@ export default function ClassesScreen() {
 
   const listHeader = (
     <View style={{ gap: spacing.sm, marginBottom: spacing.sm }}>
-      {/* 1. Compact Editorial Class Pulse Card */}
-      <Card variant="soft" padding="sm">
+      {/* 1. #1 Focal Class Overview Card */}
+      <Card variant="elevated" padding="md">
         <View style={{ gap: 10 }}>
           <View style={styles.pulseTopRow}>
             <Pressable
@@ -302,7 +303,7 @@ export default function ClassesScreen() {
                 else setClassroomOpen(true);
               }}
               style={styles.classTitleTap}>
-              <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
+              <Text numberOfLines={1} style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
                 {isWslhPrimary ? wslh.activeClassName || '当前班级' : '班级与学生档案'}
               </Text>
               {wslh.linked && wslh.classes.length > 1 ? (
@@ -310,8 +311,12 @@ export default function ClassesScreen() {
               ) : null}
             </Pressable>
             <Pill
-              label={isWslhPrimary ? '万事留痕主名单' : 'EduPi 名册'}
-              tone={isWslhPrimary ? 'accent' : 'neutral'}
+              label={
+                overviewStats.focusCount > 0
+                  ? `重点关注 ${overviewStats.focusCount} 人`
+                  : `共 ${overviewStats.total} 人`
+              }
+              tone={overviewStats.focusCount > 0 ? 'accent' : 'neutral'}
             />
           </View>
 
@@ -407,6 +412,23 @@ export default function ClassesScreen() {
               </Pressable>
             ) : null}
           </View>
+
+          {overviewStats.focusCount > 0 ? (
+            <Button
+              title={
+                filterMode === 'focus'
+                  ? '显示全班名单'
+                  : `优先查看 ${overviewStats.focusCount} 位重点关注学生`
+              }
+              size="sm"
+              variant={filterMode === 'focus' ? 'secondary' : 'primary'}
+              fullWidth
+              onPress={() => {
+                triggerSelectionHaptic();
+                setFilterMode((m) => (m === 'focus' ? 'all' : 'focus'));
+              }}
+            />
+          ) : null}
         </View>
       </Card>
 
@@ -564,6 +586,19 @@ export default function ClassesScreen() {
     </View>
   );
 
+  const { refreshing: classesRefreshing, onRefresh: onClassesRefresh } = usePullToRefresh(
+    async () => {
+      refetch();
+      if (wslh.linked) {
+        await Promise.all([
+          dashQuery.refetch(),
+          risksQuery.refetch(),
+          behaviorSummaryQuery.refetch(),
+        ]);
+      }
+    },
+  );
+
   const bottomPad = insets.bottom + (Platform.OS === 'ios' ? 92 : 76);
 
   return (
@@ -582,15 +617,8 @@ export default function ClassesScreen() {
         removeClippedSubviews={Platform.OS === 'android'}
         refreshControl={
           <RefreshControl
-            refreshing={isRefetching}
-            onRefresh={() => {
-              refetch();
-              if (wslh.linked) {
-                void dashQuery.refetch();
-                void risksQuery.refetch();
-                void behaviorSummaryQuery.refetch();
-              }
-            }}
+            refreshing={classesRefreshing}
+            onRefresh={onClassesRefresh}
             tintColor={colors.textMuted}
             progressViewOffset={insets.top + COMPACT_NAV_HEIGHT}
           />

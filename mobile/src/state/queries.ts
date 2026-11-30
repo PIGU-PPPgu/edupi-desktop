@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import {
   ackAllReminders,
@@ -22,6 +22,7 @@ import {
   fetchArtifactsList,
   fetchChatSessions,
   fetchClassroomObjects,
+  fetchClassroomProfile,
   fetchDeletedEducationFacts,
   fetchEducationFacts,
   fetchHarnessState,
@@ -43,6 +44,7 @@ import {
   setExecutionTarget,
   setThinkingLevel,
   setToolPreset,
+  submitClassroomProfileFeedback,
   submitL4InsightFeedback,
   submitL4OpportunityFeedback,
   testWorkspaceConnector,
@@ -87,6 +89,23 @@ import {
 
 import { useSession } from './session';
 
+/**
+ * Native iOS HIG pull-to-refresh state:
+ * ONLY spins the top RefreshControl when the user actively pulls down,
+ * NEVER hijacked by background SWR `isRefetching` during tab switches.
+ */
+export function usePullToRefresh(refetchFn: () => Promise<unknown> | void) {
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    Promise.resolve()
+      .then(() => refetchFn())
+      .catch(() => {})
+      .finally(() => setRefreshing(false));
+  }, [refetchFn]);
+  return { refreshing, onRefresh };
+}
+
 export const queryKeys = {
   dashboard: (workspaceId: string | null) => ['dashboard', workspaceId] as const,
   studentEvents: (workspaceId: string | null, studentId: string) =>
@@ -109,6 +128,7 @@ export const queryKeys = {
     ['artifacts', workspaceId, taskId || 'all'] as const,
   l4Cockpit: (workspaceId: string | null) => ['l4-cockpit', workspaceId] as const,
   connectors: (workspaceId: string | null) => ['connectors', workspaceId] as const,
+  classroomProfile: (workspaceId: string | null) => ['classroom-profile', workspaceId] as const,
 };
 
 export function useDashboardQuery() {
@@ -201,7 +221,7 @@ export function useStudentEventsQuery(studentId: string) {
       return fetchStudentEvents(workspaceId, { studentId, limit: 50 });
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && Boolean(studentId),
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -228,7 +248,7 @@ export function useMaterialsQuery(enabled = true) {
       return fetchMaterialsList(workspaceId);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -241,7 +261,7 @@ export function useMemoriesQuery(enabled = true) {
       return fetchMemoriesList(workspaceId);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -254,7 +274,7 @@ export function useFactsQuery(enabled = true) {
       return fetchEducationFacts(workspaceId);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -267,7 +287,7 @@ export function useDeletedFactsQuery(enabled = true) {
       return fetchDeletedEducationFacts(workspaceId);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -280,7 +300,7 @@ export function useClassroomObjectsQuery(domain: ClassroomDomain, enabled = true
       return fetchClassroomObjects(workspaceId, domain);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -665,7 +685,7 @@ export function useAiModelConfigQuery(enabled = true) {
       return fetchAiModelConfig(workspaceId);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -785,7 +805,7 @@ export function useArtifactsQuery(taskId?: string, enabled = true) {
       return fetchArtifactsList(workspaceId, taskId);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -875,7 +895,7 @@ export function useWorkspaceStudentEventsQuery(enabled = true) {
       return fetchStudentEvents(workspaceId, { limit: 60 });
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -1061,7 +1081,7 @@ export function useL4CockpitQuery(enabled = true) {
       return fetchL4Cockpit(workspaceId);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -1147,7 +1167,7 @@ export function useWorkspaceConnectorsQuery(enabled = true) {
       return fetchWorkspaceConnectors(workspaceId);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -1227,6 +1247,40 @@ export function useExecuteConnectorActionMutation() {
     mutationFn: (params: Parameters<typeof executeWorkspaceConnectorAction>[1]) => {
       if (!workspaceId) throw new Error('尚未选择工作区。');
       return executeWorkspaceConnectorAction(workspaceId, params);
+    },
+  });
+}
+
+export function useClassroomProfileQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.classroomProfile(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchClassroomProfile(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 3 * 60_000,
+  });
+}
+
+export function useClassroomProfileFeedbackMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      op: 'adopt' | 'dismiss' | 'remove';
+      dimensionKey: string;
+      label?: string;
+      reason?: string;
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return submitClassroomProfileFeedback(workspaceId, params);
+    },
+    onSuccess: (updated) => {
+      if (workspaceId) {
+        queryClient.setQueryData(queryKeys.classroomProfile(workspaceId), updated);
+      }
     },
   });
 }

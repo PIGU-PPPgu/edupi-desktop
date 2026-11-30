@@ -72,6 +72,7 @@ import {
   useL4CockpitQuery,
   useL4InsightFeedbackMutation,
   useL4OpportunityFeedbackMutation,
+  usePullToRefresh,
   useRemindersQuery,
   useRunL4DreamMutation,
   useSaveL4PolicyMutation,
@@ -840,37 +841,59 @@ export default function HomeScreen() {
     ? `${dateLabel} · ${wslh.activeClassName || '已连班务'} · ${displayStudentCount} 名学生`
     : `${dateLabel} · ${students.length} 名学生`;
 
+  const { refreshing: homeRefreshing, onRefresh: onHomeRefresh } = usePullToRefresh(async () => {
+    await Promise.all([
+      query.refetch(),
+      sessionsQuery.refetch(),
+      harnessQuery.refetch(),
+      remindersQuery.refetch(),
+      factsQuery.refetch(),
+      l4CockpitQuery.refetch(),
+      artifactsQuery.refetch(),
+      ...(wslh.linked
+        ? [
+            wslhDashQuery.refetch(),
+            wslhRisksQuery.refetch(),
+            wslhStudentsQuery.refetch(),
+            wslhAttendanceQuery.refetch(),
+            wslhDutyTodayQuery.refetch(),
+            wslhHeartbeatQuery.refetch(),
+            wslhMobileRemindersQuery.refetch(),
+          ]
+        : []),
+    ]);
+  });
+
+  const handleHeroPrimaryPress = () => {
+    triggerLightHaptic();
+    if (dayRhythm.primaryCtaAction === 'open_artifact' && dayRhythm.matchedArtifactId) {
+      const found = (artifactsQuery.data ?? []).find(
+        (a) => a.artifact_id === dayRhythm.matchedArtifactId,
+      );
+      if (found) {
+        setRhythmArtifact(found);
+        return;
+      }
+    }
+    if (dayRhythm.primaryCtaAction === 'open_tasks') {
+      router.push('/(tabs)/tasks' as Href);
+      return;
+    }
+    if (dayRhythm.primaryCtaAction === 'open_schedule') {
+      router.push('/schedule' as Href);
+      return;
+    }
+    openChat({ prompt: dayRhythm.primaryCtaPrompt });
+  };
+
   return (
     <View style={styles.root}>
       <Screen
         hideTitle
         eyebrow={eyebrowText}
         background="plain"
-        refreshing={
-          query.isRefetching ||
-          sessionsQuery.isRefetching ||
-          harnessQuery.isRefetching ||
-          wslhDashQuery.isRefetching ||
-          wslhRisksQuery.isRefetching
-        }
-        onRefresh={() => {
-          void query.refetch();
-          void sessionsQuery.refetch();
-          void harnessQuery.refetch();
-          void remindersQuery.refetch();
-          void factsQuery.refetch();
-          void l4CockpitQuery.refetch();
-          void artifactsQuery.refetch();
-          if (wslh.linked) {
-            void wslhDashQuery.refetch();
-            void wslhRisksQuery.refetch();
-            void wslhStudentsQuery.refetch();
-            void wslhAttendanceQuery.refetch();
-            void wslhDutyTodayQuery.refetch();
-            void wslhHeartbeatQuery.refetch();
-            void wslhMobileRemindersQuery.refetch();
-          }
-        }}
+        refreshing={homeRefreshing}
+        onRefresh={onHomeRefresh}
         headerLeft={
           <Pressable
             accessibilityRole="button"
@@ -984,86 +1007,148 @@ export default function HomeScreen() {
                 onOpenChat={() => openChat()}
               />
             ) : null}
-            {/* Living Time-Aware Today Rhythm Card (Single Bright Focal Element on Home) */}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${dayRhythm.phaseBadge}：${dayRhythm.headline}`}
-              onPress={() => {
-                triggerLightHaptic();
-                if (dayRhythm.primaryCtaAction === 'open_artifact' && dayRhythm.matchedArtifactId) {
-                  const found = (artifactsQuery.data ?? []).find(
-                    (a) => a.artifact_id === dayRhythm.matchedArtifactId,
-                  );
-                  if (found) {
-                    setRhythmArtifact(found);
-                    return;
-                  }
-                }
-                if (dayRhythm.primaryCtaAction === 'open_tasks') {
-                  router.push('/(tabs)/tasks' as Href);
-                  return;
-                }
-                if (dayRhythm.primaryCtaAction === 'open_schedule') {
-                  router.push('/schedule' as Href);
-                  return;
-                }
-                openChat({ prompt: dayRhythm.primaryCtaPrompt });
-              }}
-              style={({ pressed }) => [
-                {
-                  position: 'relative',
-                  backgroundColor: colors.surface,
-                  borderColor: dayRhythm.isClassInProgress ? colors.accentBorder : colors.border,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderRadius: radii.lg,
-                  paddingLeft: dayRhythm.isClassInProgress ? 18 : 16,
-                  paddingRight: 16,
-                  paddingVertical: 14,
-                  gap: 8,
-                  opacity: pressed ? 0.92 : 1,
-                  transform: [{ scale: pressed ? 0.985 : 1 }],
-                },
-              ]}>
-              {dayRhythm.isClassInProgress ? (
+            {/* #1 Unmistakable Home Hero Focus Card (Single First-Glance Centerpiece) */}
+            <Card variant="elevated" padding="lg">
+              <View style={{ position: 'relative', gap: spacing.sm }}>
+                {dayRhythm.isClassInProgress ? (
+                  <View
+                    pointerEvents="none"
+                    style={[styles.rhythmLiveRail, { backgroundColor: colors.accent }]}
+                  />
+                ) : null}
                 <View
-                  pointerEvents="none"
-                  style={[styles.rhythmLiveRail, { backgroundColor: colors.accent }]}
-                />
-              ) : null}
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
-                  {dayRhythm.isClassInProgress ? (
-                    <>
-                      <Pill
-                        label={dayRhythm.countdownBadge || '正在上课'}
-                        tone="accent"
-                        pulseDot
-                      />
-                      <Pill label={dayRhythm.phaseBadge} tone="neutral" />
-                    </>
-                  ) : (
-                    <>
-                      <Pill label={dayRhythm.phaseBadge} tone="neutral" />
-                      {dayRhythm.countdownBadge ? (
-                        <Pill label={dayRhythm.countdownBadge} tone="neutral" />
-                      ) : null}
-                    </>
-                  )}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    paddingLeft: dayRhythm.isClassInProgress ? 8 : 0,
+                  }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+                    <Pill
+                      label={
+                        dayRhythm.isClassInProgress
+                          ? dayRhythm.countdownBadge || '正在上课'
+                          : dayRhythm.phaseBadge
+                      }
+                      tone="accent"
+                      pulseDot={dayRhythm.isClassInProgress}
+                    />
+                    {!dayRhythm.isClassInProgress && dayRhythm.countdownBadge ? (
+                      <Pill label={dayRhythm.countdownBadge} tone="neutral" />
+                    ) : null}
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setQuickCaptureOpen(true);
+                    }}>
+                    <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                      + 速记
+                    </Text>
+                  </Pressable>
                 </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                    {dayRhythm.primaryCtaLabel}
+
+                <View style={{ gap: 4, paddingLeft: dayRhythm.isClassInProgress ? 8 : 0 }}>
+                  <Text
+                    numberOfLines={2}
+                    style={[typography.title2, { color: colors.text, fontWeight: '700' }]}>
+                    {dayRhythm.headline}
                   </Text>
-                  <SymbolIcon name="chevron.right" size={11} color={colors.accent} weight="semibold" />
+                  <Text numberOfLines={2} style={[typography.footnote, { color: colors.textMuted }]}>
+                    {dayRhythm.subline}
+                  </Text>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 8, paddingTop: 2 }}>
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      title={dayRhythm.primaryCtaLabel}
+                      variant="primary"
+                      size="md"
+                      fullWidth
+                      onPress={handleHeroPrimaryPress}
+                    />
+                  </View>
+                  {dayRhythm.isClassInProgress || dayRhythm.phase === 'morning' || dayRhythm.phase === 'recess' ? (
+                    <Button
+                      title="录这节课"
+                      icon="waveform.path.ecg"
+                      variant="secondary"
+                      size="md"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push('/classroom-live' as Href);
+                      }}
+                    />
+                  ) : null}
                 </View>
               </View>
-              <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
-                {dayRhythm.headline}
-              </Text>
-              <Text numberOfLines={1} style={[typography.footnote, { color: colors.textMuted }]}>
-                {dayRhythm.subline}
-              </Text>
-            </Pressable>
+            </Card>
+
+            {/* Compact 4-Action Quick Dock (Low Visual Weight — Never Competes With Hero!) */}
+            <View style={styles.quickDockRow}>
+              {(
+                [
+                  {
+                    key: 'snap',
+                    label: '一拍即办',
+                    icon: 'camera.viewfinder' as const,
+                    onPress: () => setQuickSnapOpen(true),
+                  },
+                  {
+                    key: 'live',
+                    label: '课堂实录',
+                    icon: 'waveform.path.ecg' as const,
+                    onPress: () => router.push('/classroom-live' as Href),
+                  },
+                  {
+                    key: 'schedule',
+                    label: '周课表',
+                    icon: 'calendar' as const,
+                    onPress: () => router.push('/schedule' as Href),
+                  },
+                  wslh.linked && canManageHomeroom
+                    ? {
+                        key: 'attendance',
+                        label: absentToday > 0 ? `缺勤 ${absentToday}` : '考勤点名',
+                        icon: 'checkmark.circle' as const,
+                        onPress: () => setAttendanceOpen(true),
+                      }
+                    : {
+                        key: 'zhixue',
+                        label: '智学网',
+                        icon: 'chart.bar.doc.horizontal.fill' as const,
+                        onPress: () => router.push('/zhixue' as Href),
+                      },
+                ]
+              ).map((act) => (
+                <Pressable
+                  key={act.key}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    act.onPress();
+                  }}
+                  style={({ pressed }) => [
+                    styles.quickDockBtn,
+                    {
+                      backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                      borderColor: colors.border,
+                      borderRadius: radii.md,
+                      transform: [{ scale: pressed ? 0.97 : 1 }],
+                    },
+                  ]}>
+                  <SymbolIcon name={act.icon} size={17} color={colors.text} weight="medium" />
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                    {act.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
 
             {/* Compact 3-Cell RollingNumber Status Strip */}
             <View
@@ -1238,89 +1323,13 @@ export default function HomeScreen() {
               </Card>
             ) : null}
 
-            {/* Campus Field Capture Strip: 「一拍即办」 + 「课堂实录」 */}
-            <View style={styles.fieldStripRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="一拍即办：拍板书、错题、通知或花名册"
-                onPress={() => {
-                  triggerLightHaptic();
-                  setQuickSnapOpen(true);
-                }}
-                style={({ pressed }) => [
-                  styles.fieldStripTile,
-                  {
-                    backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                    borderColor: colors.border,
-                    borderRadius: radii.lg,
-                    transform: [{ scale: pressed ? 0.98 : 1 }],
-                  },
-                ]}>
-                <View style={[styles.fieldBadge, { backgroundColor: colors.surfaceSoft }]}>
-                  <SymbolIcon name="camera.viewfinder" size={16} color={colors.text} weight="medium" />
-                </View>
-                <View style={{ flex: 1, gap: 1 }}>
-                  <Text numberOfLines={1} style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                    一拍即办
-                  </Text>
-                  <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
-                    板书 · 错题 · 通知
-                  </Text>
-                </View>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="课堂实录与课后复盘"
-                onPress={() => {
-                  triggerLightHaptic();
-                  router.push('/classroom-live' as Href);
-                }}
-                style={({ pressed }) => [
-                  styles.fieldStripTile,
-                  {
-                    backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                    borderColor: dayRhythm.isClassInProgress ? colors.accentBorder : colors.border,
-                    borderRadius: radii.lg,
-                    transform: [{ scale: pressed ? 0.98 : 1 }],
-                  },
-                ]}>
-                <View
-                  style={[
-                    styles.fieldBadge,
-                    { backgroundColor: dayRhythm.isClassInProgress ? colors.accentSoft : colors.surfaceSoft },
-                  ]}>
-                  <SymbolIcon
-                    name="waveform.path.ecg"
-                    size={16}
-                    color={dayRhythm.isClassInProgress ? colors.accent : colors.text}
-                    weight="medium"
-                  />
-                </View>
-                <View style={{ flex: 1, gap: 1 }}>
-                  <Text numberOfLines={1} style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                    课堂实录
-                  </Text>
-                  <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
-                    课堂声场 · 自动复盘
-                  </Text>
-                </View>
-              </Pressable>
-            </View>
-
             {/* L4 Proactive Copilot Pulse */}
             <ProactivePulseSection
               items={pulseItems}
               surfacedInsights={l4CockpitQuery.data?.surfaced_insights ?? []}
               budgetSummary={l4CockpitQuery.data?.budget_summary ?? null}
               enabled={l4EffectiveEnabled}
-              refreshing={
-                serverScanning ||
-                l4CockpitQuery.isRefetching ||
-                generateHeartbeatMutation.isPending ||
-                wslhHeartbeatQuery.isRefetching ||
-                wslhMobileRemindersQuery.isRefetching
-              }
+              refreshing={serverScanning || generateHeartbeatMutation.isPending}
               wslhLinked={wslh.linked}
               onRefreshPulse={() => void handleRefreshPulse()}
               onOpenSettings={() => setProactiveSettingsOpen(true)}
@@ -1329,290 +1338,6 @@ export default function HomeScreen() {
               onDismiss={handlePulseDismiss}
               onInsightFeedback={handleInsightFeedback}
             />
-
-            {/* 2x2 Editorial Launchpad (True Flex Rows, Neutral Hierarchy, Schedule & Quick Capture 1-Tap) */}
-            <View style={{ gap: spacing.xs }}>
-              <SectionHeader
-                title={
-                  wslh.linked
-                    ? canManageHomeroom
-                      ? '班务与常用入口'
-                      : '课堂与常用入口'
-                    : '常用入口'
-                }
-                actionLabel="快速新建"
-                onAction={() => {
-                  triggerLightHaptic();
-                  setQuickCaptureOpen(true);
-                }}
-              />
-              {wslh.linked ? (
-                <View style={styles.launchStack}>
-                  <View style={styles.launchRow}>
-                    {canManageHomeroom ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          triggerLightHaptic();
-                          setAttendanceOpen(true);
-                        }}
-                        style={({ pressed }) => [
-                          styles.launchTile,
-                          {
-                            backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                            borderColor: absentToday > 0 ? colors.accentBorder : colors.border,
-                            borderRadius: radii.lg,
-                            transform: [{ scale: pressed ? 0.98 : 1 }],
-                          },
-                        ]}>
-                        <View
-                          style={[
-                            styles.launchIconBadge,
-                            { backgroundColor: absentToday > 0 ? colors.accentSoft : colors.surfaceSoft },
-                          ]}>
-                          <SymbolIcon
-                            name="checkmark.circle"
-                            size={17}
-                            color={absentToday > 0 ? colors.accent : colors.text}
-                            weight="medium"
-                          />
-                        </View>
-                        <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                          考勤点名
-                        </Text>
-                        <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                          {absentToday > 0 ? `今日缺勤 ${absentToday} 人` : '网格速点 · 自动保存'}
-                        </Text>
-                      </Pressable>
-                    ) : (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          triggerLightHaptic();
-                          setHomeworkOpen(true);
-                        }}
-                        style={({ pressed }) => [
-                          styles.launchTile,
-                          {
-                            backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                            borderColor: colors.border,
-                            borderRadius: radii.lg,
-                            transform: [{ scale: pressed ? 0.98 : 1 }],
-                          },
-                        ]}>
-                        <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
-                          <SymbolIcon name="book.closed" size={17} color={colors.text} weight="medium" />
-                        </View>
-                        <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                          作业登记
-                        </Text>
-                        <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                          4 列小卡 · 自动同步
-                        </Text>
-                      </Pressable>
-                    )}
-
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        setQuickNoteOpen(true);
-                      }}
-                      style={({ pressed }) => [
-                        styles.launchTile,
-                        {
-                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                          borderColor: colors.border,
-                          borderRadius: radii.lg,
-                          transform: [{ scale: pressed ? 0.98 : 1 }],
-                        },
-                      ]}>
-                      <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
-                        <SymbolIcon name="mic.badge.plus" size={17} color={colors.text} weight="medium" />
-                      </View>
-                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                        随手留痕
-                      </Text>
-                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                        图文记录 · 语音速记
-                      </Text>
-                    </Pressable>
-                  </View>
-
-                  <View style={styles.launchRow}>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        setBehaviorOpen(true);
-                      }}
-                      style={({ pressed }) => [
-                        styles.launchTile,
-                        {
-                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                          borderColor: colors.border,
-                          borderRadius: radii.lg,
-                          transform: [{ scale: pressed ? 0.98 : 1 }],
-                        },
-                      ]}>
-                      <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
-                        <SymbolIcon name="star.circle" size={17} color={colors.text} weight="medium" />
-                      </View>
-                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                        行为积分
-                      </Text>
-                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                        批量加减分 · 排行榜
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        router.push('/schedule' as Href);
-                      }}
-                      style={({ pressed }) => [
-                        styles.launchTile,
-                        {
-                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                          borderColor: colors.border,
-                          borderRadius: radii.lg,
-                          transform: [{ scale: pressed ? 0.98 : 1 }],
-                        },
-                      ]}>
-                      <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
-                        <SymbolIcon name="calendar" size={17} color={colors.text} weight="medium" />
-                      </View>
-                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                        日程与课表
-                      </Text>
-                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                        {todayTimetable.length > 0 ? `今日 ${todayTimetable.length} 节课` : '周课表 · 校历节点'}
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ) : (
-                <View style={styles.launchStack}>
-                  <View style={styles.launchRow}>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        openChat({
-                          prompt:
-                            '请结合我的周课表、教学记忆与班级学情，帮我准备下一节课的 40 分钟教案与随堂小测（含参考答案）。',
-                        });
-                      }}
-                      style={({ pressed }) => [
-                        styles.launchTile,
-                        {
-                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                          borderColor: colors.border,
-                          borderRadius: radii.lg,
-                          transform: [{ scale: pressed ? 0.98 : 1 }],
-                        },
-                      ]}>
-                      <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
-                        <SymbolIcon name="book.closed" size={17} color={colors.text} weight="medium" />
-                      </View>
-                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                        课前准备
-                      </Text>
-                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                        教案与随堂测
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        router.push('/schedule' as Href);
-                      }}
-                      style={({ pressed }) => [
-                        styles.launchTile,
-                        {
-                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                          borderColor: colors.border,
-                          borderRadius: radii.lg,
-                          transform: [{ scale: pressed ? 0.98 : 1 }],
-                        },
-                      ]}>
-                      <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
-                        <SymbolIcon name="calendar" size={17} color={colors.text} weight="medium" />
-                      </View>
-                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                        日程与课表
-                      </Text>
-                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                        {todayTimetable.length > 0 ? `今日 ${todayTimetable.length} 节课` : '周课表 · 校历'}
-                      </Text>
-                    </Pressable>
-                  </View>
-
-                  <View style={styles.launchRow}>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        setObsCreateOpen(true);
-                      }}
-                      style={({ pressed }) => [
-                        styles.launchTile,
-                        {
-                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                          borderColor: colors.border,
-                          borderRadius: radii.lg,
-                          transform: [{ scale: pressed ? 0.98 : 1 }],
-                        },
-                      ]}>
-                      <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
-                        <SymbolIcon name="note.text.badge.plus" size={17} color={colors.text} weight="medium" />
-                      </View>
-                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                        记录观察
-                      </Text>
-                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                        学情与同伴互动
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        setGraphOpen(true);
-                      }}
-                      style={({ pressed }) => [
-                        styles.launchTile,
-                        {
-                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                          borderColor: colors.border,
-                          borderRadius: radii.lg,
-                          transform: [{ scale: pressed ? 0.98 : 1 }],
-                        },
-                      ]}>
-                      <View style={[styles.launchIconBadge, { backgroundColor: colors.surfaceSoft }]}>
-                        <SymbolIcon
-                          name="point.3.connected.trianglepath.dotted"
-                          size={17}
-                          color={colors.text}
-                          weight="medium"
-                        />
-                      </View>
-                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                        学生关系图谱
-                      </Text>
-                      <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                        学习 · 互动 · 家校
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
-              )}
-            </View>
 
             {/* Current Focus Strip (Deduplicated: skips nextSlot when top Rhythm Card already displays it) */}
             {((nextSlot && dayRhythm.phase === 'evening') ||
@@ -2223,50 +1948,22 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 3,
     borderBottomRightRadius: 3,
   },
-  launchStack: {
-    gap: 12,
-  },
-  launchRow: {
+  quickDockRow: {
     flexDirection: 'row',
-    gap: 12,
+    gap: 8,
   },
-  launchTile: {
+  quickDockBtn: {
     flex: 1,
-    padding: 14,
-    gap: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  launchIconBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 2,
+    paddingVertical: 11,
+    paddingHorizontal: 6,
+    gap: 5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   offlineBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-  },
-  fieldStripRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  fieldStripTile: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  fieldBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

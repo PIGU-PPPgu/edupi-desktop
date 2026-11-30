@@ -1920,6 +1920,49 @@ export async function syncZhixueCloud(
   });
 }
 
+export interface ZhixueGeneratedFileRef {
+  ok?: boolean;
+  artifact_id?: string | null;
+  material_id?: string | null;
+  storage_path?: string | null;
+  signed_url?: string | null;
+  file_name?: string | null;
+  size_label?: string | null;
+}
+
+export interface ZhixueMonthlyReportResponse {
+  ok: boolean;
+  class_name: string;
+  subject_name: string;
+  month: string;
+  students_analyzed: number;
+  students_with_knowledge_map: number;
+  practices_count: number;
+  class_report_pdf: ZhixueGeneratedFileRef | null;
+  student_pack_pdf: ZhixueGeneratedFileRef | null;
+  bundle_zip: ZhixueGeneratedFileRef | null;
+}
+
+export async function generateZhixueMonthlyReport(
+  workspaceId: string,
+  params: {
+    month?: string;
+    className?: string;
+    includeStudentPack?: boolean;
+  } = {},
+) {
+  return chatFetch<ZhixueMonthlyReportResponse>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 110_000,
+    body: {
+      action: 'zhixue_monthly_report',
+      ...(params.month ? { month: params.month } : {}),
+      ...(params.className ? { class_name: params.className } : {}),
+      include_student_pack: params.includeStudentPack !== false,
+    },
+  });
+}
+
 export async function disconnectZhixue(workspaceId: string, clearSnapshots = false) {
   return chatFetch<{ ok: boolean; disconnected: boolean }>(workspaceId, {
     method: 'POST',
@@ -2784,10 +2827,77 @@ export async function requestClassroomLiveNudge(
   });
 }
 
+export type ClassroomAdaptationStage = 'observing' | 'adapting' | 'tailored';
+
+export interface ClassroomAdaptiveDimension {
+  key: string;
+  label: string;
+  reason: string;
+  addedAt?: string;
+}
+
+export interface ClassroomSignalCard {
+  kind: 'highlight' | 'pacing' | 'questioning' | 'student_evidence' | 'next_step';
+  title: string;
+  body: string;
+  evidence?: string;
+}
+
+export interface ClassroomTeacherProfile {
+  recorded_sessions_count: number;
+  stage: ClassroomAdaptationStage;
+  stage_label: string;
+  stage_hint: string;
+  adopted_dimensions: ClassroomAdaptiveDimension[];
+  dismissed_keys: string[];
+  proposed_dimensions: ClassroomAdaptiveDimension[];
+  recent_reviews: {
+    artifact_id: string;
+    title: string;
+    updated_at: string;
+    duration_sec: number | null;
+    summary: string;
+  }[];
+}
+
+export async function fetchClassroomProfile(workspaceId: string): Promise<ClassroomTeacherProfile> {
+  const res = await chatFetch<{ ok: boolean; profile: ClassroomTeacherProfile }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'classroom_profile' },
+  });
+  return res.profile;
+}
+
+export async function submitClassroomProfileFeedback(
+  workspaceId: string,
+  params: {
+    op: 'adopt' | 'dismiss' | 'remove';
+    dimensionKey: string;
+    label?: string;
+    reason?: string;
+  },
+): Promise<ClassroomTeacherProfile> {
+  const res = await chatFetch<{ ok: boolean; profile: ClassroomTeacherProfile }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'classroom_profile_feedback',
+      op: params.op,
+      dimension_key: params.dimensionKey,
+      ...(params.label ? { label: params.label } : {}),
+      ...(params.reason ? { reason: params.reason } : {}),
+    },
+  });
+  return res.profile;
+}
+
 export interface ClassroomPostReviewResponse {
   ok: boolean;
   review_markdown: string;
   obsidian_markdown: string;
+  narrative_summary?: string;
+  signal_cards?: ClassroomSignalCard[];
+  proposed_adaptations?: ClassroomAdaptiveDimension[];
+  profile?: ClassroomTeacherProfile;
   reflection_id: string | null;
   artifact_id: string | null;
   asr_source: string;

@@ -1137,7 +1137,7 @@ export async function syncZhixueMonthFromCloud(params: {
     }
   });
 
-  const studentsSummary: ZhixueStudentSummary[] = [...studentsById.values()].map((s) => {
+  let studentsSummary: ZhixueStudentSummary[] = [...studentsById.values()].map((s) => {
     const rates = s.records
       .map((r) => normalizeScoreRatePct(r.scoreRate))
       .filter((v): v is number => v !== null);
@@ -1145,7 +1145,7 @@ export async function syncZhixueMonthFromCloud(params: {
     return { ...s, averageScoreRate: avg };
   });
 
-  const knowledgeWeakPoints: ZhixueWeakPointItem[] = [...kpAgg.values()]
+  let knowledgeWeakPoints: ZhixueWeakPointItem[] = [...kpAgg.values()]
     .map((k) => {
       const avg = Math.round((k.rates.reduce((a, b) => a + b, 0) / k.rates.length) * 10) / 10;
       const gAvg = k.gradeRates.length
@@ -1162,6 +1162,44 @@ export async function syncZhixueMonthFromCloud(params: {
     })
     .sort((a, b) => (a.avgScoreRate ?? 100) - (b.avgScoreRate ?? 100))
     .slice(0, 12);
+
+  // If homework papers in this month are unscanned (0 students) or lack knowledge stats, enrich from api-supervise-ali (covers monthly exams + precision teaching!)
+  if ((studentsSummary.length === 0 || knowledgeWeakPoints.length === 0) && resolvedClassId && schoolId) {
+    try {
+      const prec = await fetchZhixuePrecisionMonthData({
+        token,
+        cookieHeader,
+        month,
+        schoolId,
+        gradeCode: effectiveGradeCode || "07",
+        classId: resolvedClassId,
+        subjectCode,
+        phaseCode,
+        includePerStudentMap: false,
+        sampleClassKnowledge: knowledgeWeakPoints.length === 0,
+      });
+      if (studentsSummary.length === 0 && prec.students.length > 0) {
+        studentsSummary = prec.students.map((st) => ({
+          studentId: st.studentId,
+          name: st.studentName,
+          averageScoreRate: st.scoreRate,
+          records: prec.practices.slice(0, 4).map((p) => ({
+            homeworkId: p.hwId,
+            title: p.hwTitle,
+            deployedAt: p.hwCreateTime,
+            score: null,
+            scoreRate: st.scoreRate,
+            classRank: null,
+          })),
+        }));
+      }
+      if (knowledgeWeakPoints.length === 0 && prec.classWeakPoints.length > 0) {
+        knowledgeWeakPoints = prec.classWeakPoints;
+      }
+    } catch {
+      // Non-fatal: keep base homework reports
+    }
+  }
 
   const weakPoints = knowledgeWeakPoints.length > 0
     ? knowledgeWeakPoints
@@ -1192,6 +1230,391 @@ export async function syncZhixueMonthFromCloud(params: {
       weakPoints,
     },
   };
+}
+
+export interface ZhixueKnowledgeNode {
+  name: string;
+  code: string;
+  level: string;
+  scoreRate: number;
+  answerCount: number;
+  classScoreRate: number | null;
+  parentName: string | null;
+}
+
+export interface ZhixueStudentKnowledgeProfile {
+  studentId: string;
+  studentName: string;
+  scoreRate: number | null;
+  submissionRate: number | null;
+  unsubmittedCount: number | null;
+  weakNodes: ZhixueKnowledgeNode[];
+  strongNodes: ZhixueKnowledgeNode[];
+  totalTestedNodes: number;
+}
+
+export interface ZhixuePrecisionMonthResult {
+  month: string;
+  practices: Array<{ hwId: string; hwTitle: string; hwCreateTime: string | null; type: string }>;
+  students: ZhixueStudentKnowledgeProfile[];
+  classWeakPoints: ZhixueWeakPointItem[];
+}
+
+function walkKnowledgeTree(node: unknown, parentName: string | null, out: ZhixueKnowledgeNode[]): void {
+  if (!node || typeof node !== "object") return;
+  const n = node as Record<string, unknown>;
+  const srObj = n.knowledgeScoreRate && typeof n.knowledgeScoreRate === "object"
+    ? (n.knowledgeScoreRate as Record<string, unknown>)
+    : null;
+  const scoreVal = normalizeScoreRatePct(toNumeric(srObj?.value));
+  const ansObj = n.answerTopicNum && typeof n.answerTopicNum === "object"
+    ? (n.answerTopicNum as Record<string, unknown>)
+    : null;
+  const ansCount = Math.max(0, Math.round(toNumeric(ansObj?.value) ?? 0));
+  const clsObj = n.classScoreRate && typeof n.classScoreRate === "object"
+    ? (n.classScoreRate as Record<string, unknown>)
+    : null;
+  const clsRate = normalizeScoreRatePct(toNumeric(clsObj?.value));
+  const name = String(n.knowledgeName || "").trim();
+  const code = String(n.knowledgeCode || "").trim();
+  const level = String(n.knowledgeLevel || "").trim();
+
+  if (name && scoreVal !== null) {
+    out.push({
+      name,
+      code,
+      level,
+      scoreRate: scoreVal,
+      answerCount: ansCount,
+      classScoreRate: clsRate,
+      parentName,
+    });
+  }
+  const children = Array.isArray(n.childList) ? n.childList : [];
+  for (const ch of children) {
+    walkKnowledgeTree(ch, name || parentName, out);
+  }
+}
+
+export async function fetchZhixuePrecisionMonthData(params: {
+  token: string;
+  cookieHeader?: string;
+  month: string;
+  schoolId: string;
+  gradeCode: string;
+  classId: string;
+  subjectCode: string;
+  phaseCode: string;
+  includePerStudentMap?: boolean;
+  sampleClassKnowledge?: boolean;
+  maxStudents?: number;
+}): Promise<ZhixuePrecisionMonthResult> {
+  const [y, m] = params.month.split("-").map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  const pbase = {
+    year: String(y),
+    dateValue: `${params.month}-01,${params.month}-${String(lastDay).padStart(2, "0")}`,
+    dateType: "month",
+    schoolId: params.schoolId,
+    startDate: "",
+    endDate: "",
+    gradeCode: params.gradeCode || "07",
+    classId: params.classId,
+    subjectCode: params.subjectCode || "02",
+    phaseCode: params.phaseCode || "04",
+  };
+  const cookieHeader = (params.cookieHeader || "").trim();
+
+  const practiceRaw = await zhixuePostJson(
+    "https://gece.zhixue.com/api-supervise-ali/v3/common/getPractice",
+    pbase,
+    params.token,
+    cookieHeader,
+  );
+  const practiceArr = Array.isArray(practiceRaw)
+    ? (practiceRaw as Array<Record<string, unknown>>)
+    : Array.isArray(practiceRaw.result)
+      ? (practiceRaw.result as Array<Record<string, unknown>>)
+      : [];
+  const practices = practiceArr
+    .map((t) => ({
+      hwId: String(t.hwId || "").trim(),
+      hwTitle: String(t.hwTitle || "练习/考试").trim(),
+      hwCreateTime: typeof t.hwCreateTime === "string" ? t.hwCreateTime : null,
+      type: String(t.type || "homework").trim(),
+    }))
+    .filter((p) => Boolean(p.hwId));
+
+  if (practices.length === 0) {
+    return { month: params.month, practices: [], students: [], classWeakPoints: [] };
+  }
+
+  const businessReqList = practices.map((p) => ({ resourceType: p.type, businessId: p.hwId }));
+  const stuRes = await zhixuePostJson(
+    "https://gece.zhixue.com/api-supervise-ali/v3/student/performance/getStudentList",
+    { ...pbase, businessReqList, pageIndex: 1, pageSize: 200 },
+    params.token,
+    cookieHeader,
+  );
+  const pageData = stuRes.pageData && typeof stuRes.pageData === "object"
+    ? (stuRes.pageData as Record<string, unknown>)
+    : stuRes;
+  const rawList = Array.isArray(pageData.list) ? (pageData.list as Array<Record<string, unknown>>) : [];
+
+  const baseStudents: ZhixueStudentKnowledgeProfile[] = rawList
+    .map((item) => {
+      const sInfo = item.studentInfo && typeof item.studentInfo === "object"
+        ? (item.studentInfo as Record<string, unknown>)
+        : {};
+      const hwInfo = item.homeworkInfo && typeof item.homeworkInfo === "object"
+        ? (item.homeworkInfo as Record<string, unknown>)
+        : {};
+      const exInfo = item.examInfo && typeof item.examInfo === "object"
+        ? (item.examInfo as Record<string, unknown>)
+        : {};
+      const studentId = String(sInfo.studentId || "").trim();
+      const studentName = String(sInfo.studentName || "").trim();
+      const rateCandidates = [
+        normalizeScoreRatePct(toNumeric(hwInfo.scoreRate ?? hwInfo.avgScoreRate)),
+        normalizeScoreRatePct(toNumeric(exInfo.scoreRate ?? exInfo.avgScoreRate)),
+      ].filter((v): v is number => v !== null);
+      const scoreRate = rateCandidates.length > 0
+        ? Math.round((rateCandidates.reduce((a, b) => a + b, 0) / rateCandidates.length) * 10) / 10
+        : null;
+      return {
+        studentId,
+        studentName,
+        scoreRate,
+        submissionRate: normalizeScoreRatePct(toNumeric(hwInfo.submissionRate)),
+        unsubmittedCount: toNumeric(hwInfo.unsubmittedCount),
+        weakNodes: [],
+        strongNodes: [],
+        totalTestedNodes: 0,
+      };
+    })
+    .filter((s) => Boolean(s.studentId && s.studentName));
+
+  const classKpMap = new Map<string, { name: string; parent: string | null; classRate: number; lowCount: number }>();
+
+  const targets = params.includePerStudentMap
+    ? baseStudents.slice(0, params.maxStudents ?? 60)
+    : params.sampleClassKnowledge
+      ? baseStudents.slice(0, 1)
+      : [];
+
+  if (targets.length > 0) {
+    await runBatched(targets, 8, async (st) => {
+      try {
+        const tree = await zhixuePostJson(
+          "https://gece.zhixue.com/api-supervise-ali/student/learning/queryKnowledgeMap",
+          { ...pbase, businessReqList, studentId: st.studentId },
+          params.token,
+          cookieHeader,
+        );
+        const allNodes: ZhixueKnowledgeNode[] = [];
+        walkKnowledgeTree(tree, null, allNodes);
+        const concrete = allNodes.filter((n) => (n.level === "3" || n.level === "4") && n.answerCount >= 1);
+        const effective = concrete.length > 0 ? concrete : allNodes.filter((n) => n.level === "2" && n.answerCount >= 1);
+        st.totalTestedNodes = effective.length;
+        const sortedAsc = [...effective].sort((a, b) => a.scoreRate - b.scoreRate);
+        st.weakNodes = sortedAsc.filter((n) => n.scoreRate < 75).slice(0, 5);
+        if (st.weakNodes.length === 0) st.weakNodes = sortedAsc.slice(0, 3);
+        st.strongNodes = [...effective].sort((a, b) => b.scoreRate - a.scoreRate).filter((n) => n.scoreRate >= 85).slice(0, 3);
+
+        // If student overall scoreRate wasn't in summary row, derive from tested nodes cleanly
+        if (st.scoreRate === null && effective.length > 0) {
+          st.scoreRate = Math.round(
+            (effective.reduce((acc, n) => acc + n.scoreRate, 0) / effective.length) * 10,
+          ) / 10;
+        }
+
+        for (const n of effective) {
+          const cRate = n.classScoreRate ?? n.scoreRate;
+          const prev = classKpMap.get(n.name);
+          if (!prev) {
+            classKpMap.set(n.name, {
+              name: n.name,
+              parent: n.parentName,
+              classRate: cRate,
+              lowCount: n.scoreRate < 65 ? 1 : 0,
+            });
+          } else if (n.scoreRate < 65) {
+            prev.lowCount += 1;
+          }
+        }
+      } catch {
+        // Non-fatal for individual student timeout
+      }
+    });
+  }
+
+  const classWeakPoints: ZhixueWeakPointItem[] = [...classKpMap.values()]
+    .map((k) => ({
+      title: k.name,
+      topic: k.parent ? `所属模块：${k.parent}` : "精准教学知识图谱",
+      avgScoreRate: Math.round(k.classRate * 10) / 10,
+      errorRate: Math.round(Math.max(0, 100 - k.classRate) * 10) / 10,
+      lowCount: k.lowCount,
+      sampleStudents: [],
+    }))
+    .sort((a, b) => (a.avgScoreRate ?? 100) - (b.avgScoreRate ?? 100))
+    .slice(0, 12);
+
+  return {
+    month: params.month,
+    practices,
+    students: baseStudents,
+    classWeakPoints,
+  };
+}
+
+export function buildZhixueMonthlyReportMarkdown(params: {
+  className: string;
+  subjectName: string;
+  month: string;
+  analytics: ReturnType<typeof buildZhixueClassAnalytics>;
+  precision?: ZhixuePrecisionMonthResult | null;
+}): string {
+  const { className, subjectName, month, analytics, precision } = params;
+  const totalStudents = analytics.students_count || precision?.students.length || 0;
+  const avgStr = analytics.avg_score_rate !== null && analytics.avg_score_rate !== undefined
+    ? `${analytics.avg_score_rate}%`
+    : "—";
+  const practiceCount = precision?.practices.length ?? 0;
+
+  const lines: string[] = [
+    `# ${className} ${month} ${subjectName}月度学情总报`,
+    "",
+    `> 数据来源：智学网云端直连 · 统计作业 ${analytics.reports_count} 份${practiceCount > 0 ? ` · 精准教学作业/考试任务 ${practiceCount} 项` : ""} · 覆盖学生 ${totalStudents} 人`,
+    "",
+    "## 一、班级整体表现与四分层分布",
+    "",
+    "| 指标 | 数值 | 说明 |",
+    "| --- | --- | --- |",
+    `| 班级月均得分率 | **${avgStr}** | 综合本月已批阅作业/测验 |`,
+    `| 优秀（≥85%） | ${analytics.tiers.excellent_85_plus} 人 | 可推进拓展拔高与变式压轴 |`,
+    `| 良好（70%–84%） | ${analytics.tiers.good_70_84} 人 | 重点消除中档题审题与步骤丢分 |`,
+    `| 及格（60%–69%） | ${analytics.tiers.pass_60_69} 人 | 需强化基础题型通法过关 |`,
+    `| 重点关注（<60%） | ${analytics.tiers.attention_under_60} 人 | 建议优先面批与基础概念补漏 |`,
+    "",
+  ];
+
+  const mergedWeak = (analytics.weak_points && analytics.weak_points.length > 0)
+    ? analytics.weak_points
+    : (precision?.classWeakPoints ?? []);
+  if (mergedWeak.length > 0) {
+    lines.push("## 二、全班高频薄弱知识点排行", "");
+    lines.push("| 排名 | 薄弱知识点 | 班级掌握率 | 参考/来源 |");
+    lines.push("| --- | --- | --- | --- |");
+    mergedWeak.slice(0, 10).forEach((w, idx) => {
+      lines.push(
+        `| ${idx + 1} | ${w.title} | ${w.avgScoreRate !== null ? `${w.avgScoreRate}%` : "—"} | ${w.topic || "本月统计"} |`,
+      );
+    });
+    lines.push("");
+  }
+
+  if (analytics.recent_reports.length > 0) {
+    lines.push("## 三、本月作业与测验记录", "");
+    lines.push("| 作业/测验标题 | 发布日期 | 提交情况 |");
+    lines.push("| --- | --- | --- |");
+    for (const rep of analytics.recent_reports.slice(0, 12)) {
+      const dateStr = rep.deployed_at ? String(rep.deployed_at).slice(0, 10) : month;
+      const subStr = rep.submit_num !== null && rep.total_num !== null
+        ? `${rep.submit_num}/${rep.total_num}`
+        : rep.submit_num !== null
+          ? `${rep.submit_num} 人`
+          : "已发布";
+      lines.push(`| ${rep.title} | ${dateStr} | ${subStr} |`);
+    }
+    lines.push("");
+  }
+
+  if (analytics.focus_students.length > 0 || analytics.top_students.length > 0) {
+    lines.push("## 四、分层辅导参考名单", "");
+    if (analytics.top_students.length > 0) {
+      lines.push(
+        `- **表现优异（建议拓展拔高）**：${analytics.top_students.map((s) => `${s.name}（${s.rate}%）`).join("、")}`,
+      );
+    }
+    if (analytics.focus_students.length > 0) {
+      lines.push(
+        `- **重点关注（建议优先过关与面批）**：${analytics.focus_students.map((s) => `${s.name}（${s.rate}%）`).join("、")}`,
+      );
+    }
+    lines.push("");
+  }
+
+  const topWeakNames = mergedWeak.slice(0, 3).map((w) => `「${w.title}」`).join("、");
+  lines.push("## 五、下阶段课堂讲评与分层巩固建议", "");
+  lines.push(
+    topWeakNames
+      ? `1. **共性难点集中讲评**：下周微专题优先围绕 ${topWeakNames} 安排 10 分钟变式精讲与当堂小测。`
+      : "1. **共性难点集中讲评**：结合本月错题频次安排 10 分钟变式精讲。",
+  );
+  lines.push("2. **分层作业落点**：基础层过关核心概念与例题复现，提升层加练一道跨知识点综合变式。");
+  lines.push("3. **面批闭环**：对重点关注学生优先核查审题步骤与基础公式记忆，下周复测同型题确认真正掌握。");
+
+  return lines.join("\n");
+}
+
+export function buildZhixueStudentKnowledgePackMarkdown(params: {
+  className: string;
+  subjectName: string;
+  month: string;
+  precision: ZhixuePrecisionMonthResult;
+  snapshotStudents?: ZhixueStudentSummary[];
+}): string {
+  const { className, subjectName, month, precision, snapshotStudents } = params;
+  const snapRateMap = new Map<string, number | null>();
+  for (const s of snapshotStudents || []) {
+    snapRateMap.set(s.name, normalizeScoreRatePct(s.averageScoreRate));
+  }
+
+  const sortedStudents = [...precision.students].sort((a, b) => {
+    const ra = a.scoreRate ?? snapRateMap.get(a.studentName) ?? 101;
+    const rb = b.scoreRate ?? snapRateMap.get(b.studentName) ?? 101;
+    return ra - rb;
+  });
+
+  const lines: string[] = [
+    `# ${className} ${month} ${subjectName}每生薄弱知识图谱诊断手册`,
+    "",
+    `> 共覆盖 ${sortedStudents.length} 名学生 · 按待提升优先顺序排列，可直接打印裁切发给学生或供家长会一对一沟通。`,
+    "",
+  ];
+
+  for (const st of sortedStudents) {
+    const rate = st.scoreRate ?? snapRateMap.get(st.studentName) ?? null;
+    const rateLabel = rate !== null ? `${rate}%` : "待统计";
+    const subLabel = st.unsubmittedCount && st.unsubmittedCount > 0
+      ? ` · 缺交 ${st.unsubmittedCount} 次`
+      : st.submissionRate !== null
+        ? ` · 提交率 ${st.submissionRate}%`
+        : "";
+    lines.push(`## ${st.studentName}（月均得分率 ${rateLabel}${subLabel}）`, "");
+    if (st.weakNodes.length > 0) {
+      lines.push("| 优先补弱知识点 | 个人得分率 | 班级参考 | 所属模块 |");
+      lines.push("| --- | --- | --- | --- |");
+      for (const n of st.weakNodes.slice(0, 5)) {
+        lines.push(
+          `| ${n.name} | **${n.scoreRate}%** | ${n.classScoreRate !== null ? `${n.classScoreRate}%` : "—"} | ${n.parentName || "—"} |`,
+        );
+      }
+      lines.push("");
+    } else {
+      lines.push("- 本月已测知识点整体掌握较均衡，建议保持日常错题复盘。", "");
+    }
+    if (st.strongNodes.length > 0) {
+      lines.push(
+        `- **优势巩固项**：${st.strongNodes.map((n) => `${n.name}（${n.scoreRate}%）`).join("、")}`,
+        "",
+      );
+    }
+    lines.push("---", "");
+  }
+
+  return lines.join("\n");
 }
 
 export async function upsertZhixueSnapshotToDb(

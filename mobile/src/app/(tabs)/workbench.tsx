@@ -1,74 +1,39 @@
-// Editorial Archive & Space Hub (「积累」 Tab — M38 Redesign)
-// Clean Apple/Notion hierarchy:
-//   1. Compact Space & 4-Metric Tappable Overview Card (Materials / Memories / Pending Confirm / Reminders)
-//   2. 2x2 High-Frequency Core Tile Grid (Weekly Focus / Knowledge Graph / Live Zhixue / Urgent Call)
-//   3. Two Scannable Lists (Teaching Archives & Engines/Connectors) — zero duplicate rows, zero noisy copy
-//   4. Collapsible Labs & Extended Modules drawer (Live Activity demo, Space & Account, Wslh secondary)
+// Pure Teaching Asset & Knowledge Vault (「积累」 Tab — M50 Clean Separation)
+// Mental Model:
+//   - 「积累」 = Teacher's personal teaching assets, live Zhixue analytics, classroom reflections & knowledge graph.
+//   - Top-right ⚙️ 「设置」 (/settings) = ALL system settings, AI keys, connectors, delivery rules & admin tools.
+//   - Zero background spinner hijack: RefreshControl spins ONLY on manual pull-to-refresh!
 
 import { useQuery } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { type SFSymbol } from 'expo-symbols';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import {
-  endAiLiveActivity,
-  getLiveActivityStatus,
-  startOrUpdateAiLiveActivity,
-} from 'edupi-duplex-audio';
-import {
-  eraseCoreUsageDataApi,
-  fetchCoreUsagePrivacy,
-  fetchZhixueStatus,
-  setCoreUsageConsentApi,
-} from '@/api';
-import {
-  getWslhSecondaryFeatureGroups,
-  type WslhSecondaryFeature,
-} from '@/api/wslh';
+import { fetchZhixueStatus } from '@/api';
 import { useWslhNoticesQuery, useWslhRecordingsQuery } from '@/api/wslh/queries';
-import { AccountSheet } from '@/components/AccountSheet';
-import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
-import { BetaAdminSheet } from '@/components/BetaAdminSheet';
-import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
-import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
-import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
-import { OnboardingWelcomeModal } from '@/components/OnboardingGuide';
-import {
-  ProactiveDeliveryPolicySheet,
-  summarizeDeliverablePolicy,
-} from '@/components/ProactiveDeliveryPolicySheet';
-import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { SpaceInsightsSheet } from '@/components/SpaceInsightsSheet';
 import { SpaceMaterialsSheet } from '@/components/SpaceMaterialsSheet';
 import { SpaceMemoriesSheet } from '@/components/SpaceMemoriesSheet';
 import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
-import { UrgentCallSettingsSheet } from '@/components/UrgentCallSettingsSheet';
-import { ReleaseChangelogSheet } from '@/components/WhatsNewModal';
-import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import { WslhNoticeLibrarySheet } from '@/components/WslhRiskAndNoticeSheets';
-import { WslhWebViewSheet } from '@/components/WslhWebViewSheet';
 import {
-  useAiModelConfigQuery,
-  useChatSessionsQuery,
+  useClassroomProfileQuery,
   useDashboardData,
   useFactsQuery,
-  useHarnessQuery,
-  useL4CockpitQuery,
   useMaterialsQuery,
   useMemoriesQuery,
-  useRemindersQuery,
-  useSaveL4PolicyMutation,
-  useWorkspaceConnectorsQuery,
+  usePullToRefresh,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
+  Button,
   Card,
   GroupedList,
   IconButton,
@@ -78,13 +43,9 @@ import {
   SectionHeader,
   SymbolIcon,
   triggerLightHaptic,
-  triggerSuccessHaptic,
-  useToast,
 } from '@/ui';
 
-import { CURRENT_APP_BUILD, CURRENT_APP_VERSION } from '@/utils/releaseNotes';
-
-interface CoreTileItem {
+interface AssetTileItem {
   key: string;
   title: string;
   meta: string;
@@ -97,72 +58,58 @@ interface CoreTileItem {
 export default function ArchiveScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const router = useRouter();
-  const { showToast } = useToast();
-  const { accountLabel, activeWorkspace, workspaceId } = useSession();
+  const { workspaceId } = useSession();
   const wslh = useWslhSession();
-  const { query, reviewTasks, students, timetable, upcomingCalendar } = useDashboardData();
-  const sessionsQuery = useChatSessionsQuery(true);
+  const { query, reviewTasks, students } = useDashboardData();
+
   const materialsQuery = useMaterialsQuery(true);
   const memoriesQuery = useMemoriesQuery(true);
   const factsQuery = useFactsQuery(true);
-  const remindersQuery = useRemindersQuery(true);
-  const aiConfigQuery = useAiModelConfigQuery(true);
-  const harnessQuery = useHarnessQuery(true);
-  const l4CockpitQuery = useL4CockpitQuery(true);
-  const saveL4PolicyMutation = useSaveL4PolicyMutation();
-  const connectorsQuery = useWorkspaceConnectorsQuery(true);
+  const classroomProfileQuery = useClassroomProfileQuery(true);
   const zhixueQuery = useQuery({
     queryKey: ['zhixue-status', workspaceId],
     queryFn: () => fetchZhixueStatus(workspaceId!),
     enabled: Boolean(workspaceId),
-    staleTime: 5 * 60_000,
+    staleTime: 3 * 60_000,
     retry: false,
   });
   const wslhRecordingsQuery = useWslhRecordingsQuery(wslh.linked);
   const wslhNoticesQuery = useWslhNoticesQuery(wslh.linked);
 
-  const [accountOpen, setAccountOpen] = useState(false);
-  const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
-  const [connectorsOpen, setConnectorsOpen] = useState(false);
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [memoriesOpen, setMemoriesOpen] = useState(false);
   const [factsOpen, setFactsOpen] = useState(false);
   const [classroomOpen, setClassroomOpen] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
-  const [remindersOpen, setRemindersOpen] = useState(false);
-  const [aiConfigOpen, setAiConfigOpen] = useState(false);
-  const [harnessOpen, setHarnessOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [teachingNotesOpen, setTeachingNotesOpen] = useState(false);
-  const [coreCapOpen, setCoreCapOpen] = useState(false);
-  const [betaAdminOpen, setBetaAdminOpen] = useState(false);
-  const [changelogOpen, setChangelogOpen] = useState(false);
-  const [deliveryPolicyOpen, setDeliveryPolicyOpen] = useState(false);
-  const privacyQuery = useQuery({
-    queryKey: ['core-usage-privacy', workspaceId],
-    queryFn: () => fetchCoreUsagePrivacy(workspaceId!),
-    enabled: Boolean(workspaceId),
-    staleTime: 60_000,
-    retry: false,
-  });
-  const isOwnerAccount = Boolean(aiConfigQuery.data?.quota?.is_owner);
-  const [urgentCallOpen, setUrgentCallOpen] = useState(false);
-
-  // Collapsible drawers (keep main screen calm & focused)
   const [recordingsOpen, setRecordingsOpen] = useState(false);
   const [noticeLibraryOpen, setNoticeLibraryOpen] = useState(false);
-  const [showLabsAndMore, setShowLabsAndMore] = useState(false);
-  const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [webViewFeature, setWebViewFeature] = useState<WslhSecondaryFeature | null>(null);
 
-  const secondaryGroups = useMemo(
-    () => (wslh.linked ? getWslhSecondaryFeatureGroups(wslh.authContext) : []),
-    [wslh.authContext, wslh.linked],
-  );
-  const secondaryCount = useMemo(
-    () => secondaryGroups.reduce((sum, g) => sum + g.items.length, 0),
-    [secondaryGroups],
-  );
+  const handleManualRefresh = useCallback(async () => {
+    await Promise.all([
+      query.refetch(),
+      materialsQuery.refetch(),
+      memoriesQuery.refetch(),
+      factsQuery.refetch(),
+      classroomProfileQuery.refetch(),
+      zhixueQuery.refetch(),
+      ...(wslh.linked
+        ? [wslhRecordingsQuery.refetch(), wslhNoticesQuery.refetch()]
+        : []),
+    ]);
+  }, [
+    classroomProfileQuery,
+    factsQuery,
+    materialsQuery,
+    memoriesQuery,
+    query,
+    wslh.linked,
+    wslhNoticesQuery,
+    wslhRecordingsQuery,
+    zhixueQuery,
+  ]);
+  const { refreshing, onRefresh } = usePullToRefresh(handleManualRefresh);
 
   const materialsCount = materialsQuery.data?.length ?? 0;
   const memoriesCount = memoriesQuery.data?.length ?? 0;
@@ -171,60 +118,34 @@ export default function ArchiveScreen() {
   const pendingFactsCount = (factsQuery.data ?? []).filter(
     (f) => f.status === 'candidate' || f.status === 'held',
   ).length;
-  const pendingRemindersCount = (remindersQuery.data ?? []).filter(
-    (r) => !r.acknowledged_at,
-  ).length;
   const totalReviewBadge = pendingFactsCount + reviewTasks.length;
 
-  const harness = harnessQuery.data;
-  const enabledSkillsCount = (harness?.skills ?? []).filter((s) => s.enabled).length;
-  const enabledMcpCount = (harness?.mcp_servers ?? []).filter((m) => m.enabled).length;
-  const toolsCount = (harness?.builtin_tools?.length ?? 35) + (wslh.linked ? 20 : 0);
-  const execTarget = harness?.execution_target || 'auto';
-  const runtimePillLabel =
-    execTarget === 'desktop'
-      ? harness?.runtime?.desktop_online
-        ? '电脑在线'
-        : '电脑离线'
-      : harness?.runtime?.desktop_online
-        ? '电脑优先'
-        : '云端在线';
-
   const zhixue = zhixueQuery.data;
-  const latestZhixueSnap = zhixue?.snapshots?.[0] ?? null;
-  const zhixueMeta = zhixue?.connected
-    ? latestZhixueSnap?.avg_score_rate !== null && latestZhixueSnap?.avg_score_rate !== undefined
-      ? `均分率 ${latestZhixueSnap.avg_score_rate}%`
-      : zhixue.teacher_name || '已直连'
-    : latestZhixueSnap
-      ? `${latestZhixueSnap.class_name} 快照`
-      : '扫码直连';
+  const latestZhixueSnap =
+    zhixue?.snapshots?.find((s) => s.students_count > 0 || s.reports_count > 0) ??
+    zhixue?.snapshots?.[0] ??
+    null;
+  const recordedClassesCount = classroomProfileQuery.data?.recorded_sessions_count ?? 0;
 
-  const coreTiles: CoreTileItem[] = [
+  const assetTiles: AssetTileItem[] = [
     {
-      key: 'focus',
-      title: '教学重点与反思',
-      meta: '周重点 · 30 秒复盘',
-      icon: 'flag.fill',
+      key: 'materials',
+      title: '材料与课件',
+      meta: materialsCount > 0 ? `已沉淀 ${materialsCount} 份文档` : '教案 · 试卷 · PPT',
+      icon: 'folder.fill',
       onPress: () => {
         triggerLightHaptic();
-        setTeachingNotesOpen(true);
-      },
-    },
-    {
-      key: 'graph',
-      title: '知识与关系图谱',
-      meta: `${students.length} 名学生 · 全屏画布`,
-      icon: 'point.3.connected.trianglepath.dotted',
-      onPress: () => {
-        triggerLightHaptic();
-        setGraphOpen(true);
+        setMaterialsOpen(true);
       },
     },
     {
       key: 'zhixue',
-      title: '智学网学情直连',
-      meta: zhixueMeta,
+      title: '智学网学情',
+      meta: latestZhixueSnap
+        ? `${latestZhixueSnap.class_name} · ${latestZhixueSnap.month} · ${latestZhixueSnap.reports_count} 份`
+        : zhixue?.connected
+          ? '已直连 · 点击抓数'
+          : '扫码直连 · 月报 PDF',
       icon: 'chart.bar.doc.horizontal.fill',
       highlight: Boolean(zhixue?.connected),
       badge: zhixue?.connected ? '已连' : undefined,
@@ -234,15 +155,26 @@ export default function ArchiveScreen() {
       },
     },
     {
-      key: 'urgent_call',
-      title: '小派紧急来电',
-      meta: '重要事项语音呼入',
-      icon: 'phone.badge.waveform.fill',
-      highlight: false,
-      badge: undefined,
+      key: 'classroom',
+      title: '课堂实录复盘',
+      meta:
+        recordedClassesCount > 0
+          ? `已录 ${recordedClassesCount} 节 · ${classroomProfileQuery.data?.stage_label || '适配中'}`
+          : '一键免填开录 · 渐进适配',
+      icon: 'waveform.path.ecg',
       onPress: () => {
         triggerLightHaptic();
-        setUrgentCallOpen(true);
+        router.push('/classroom-live' as Href);
+      },
+    },
+    {
+      key: 'focus_graph',
+      title: '重点与关系图谱',
+      meta: `${students.length} 名学生 · 周教学重点`,
+      icon: 'point.3.connected.trianglepath.dotted',
+      onPress: () => {
+        triggerLightHaptic();
+        setGraphOpen(true);
       },
     },
   ];
@@ -250,7 +182,7 @@ export default function ArchiveScreen() {
   const metrics = [
     {
       key: 'materials',
-      label: '材料库',
+      label: '教学材料',
       value: materialsCount,
       accent: false,
       onPress: () => {
@@ -260,7 +192,7 @@ export default function ArchiveScreen() {
     },
     {
       key: 'memories',
-      label: '教育记忆',
+      label: '教学记忆',
       value: memoriesCount,
       accent: false,
       onPress: () => {
@@ -270,7 +202,7 @@ export default function ArchiveScreen() {
     },
     {
       key: 'review',
-      label: '待确认',
+      label: '待我确认',
       value: totalReviewBadge,
       accent: totalReviewBadge > 0,
       onPress: () => {
@@ -278,115 +210,85 @@ export default function ArchiveScreen() {
         setFactsOpen(true);
       },
     },
-    {
-      key: 'reminders',
-      label: '待提醒',
-      value: pendingRemindersCount,
-      accent: pendingRemindersCount > 0,
-      onPress: () => {
-        triggerLightHaptic();
-        setRemindersOpen(true);
-      },
-    },
   ];
-
-  const triggerLiveActivityDemo = () => {
-    triggerLightHaptic();
-    const st = getLiveActivityStatus();
-    if (!st.ok || st.enabled === false) {
-      showToast('请先在 iPhone「设置 → EduPi → 实时活动」中开启权限', 'warning');
-      return;
-    }
-    const demoId = `demo-island-${Date.now()}`;
-    const res = startOrUpdateAiLiveActivity({
-      sessionId: demoId,
-      activityKind: 'ai_task',
-      status: 'running',
-      taskTitle: '初二数学分层巩固卷',
-      stepText: '正在排版 Word 文档（上滑回桌面看灵动岛）…',
-      runnerLabel: '云端',
-      progress: 0.58,
-    });
-    if (!res.ok) {
-      showToast(`灵动岛启动受限：${res.error || '请在真机测试'}`, 'warning');
-      return;
-    }
-    triggerSuccessHaptic();
-    showToast('灵动岛已亮起！上滑回桌面或锁屏即可看到实时进度', 'success');
-    setTimeout(() => {
-      endAiLiveActivity({
-        sessionId: demoId,
-        status: 'completed',
-        taskTitle: '初二数学分层巩固卷',
-        stepText: '演示完成 · 实际生成任务会自动实时更新',
-        fileName: '初二数学分层巩固卷.docx',
-        dismissAfterSeconds: 12,
-      });
-    }, 10_000);
-  };
 
   return (
     <Screen
       hideTitle
+      eyebrow="教学资产与学情沉淀"
       background="plain"
-      refreshing={
-        query.isRefetching ||
-        materialsQuery.isRefetching ||
-        memoriesQuery.isRefetching ||
-        factsQuery.isRefetching ||
-        remindersQuery.isRefetching ||
-        harnessQuery.isRefetching ||
-        zhixueQuery.isRefetching ||
-        wslhRecordingsQuery.isRefetching
-      }
-      onRefresh={() => {
-        void query.refetch();
-        void materialsQuery.refetch();
-        void memoriesQuery.refetch();
-        void factsQuery.refetch();
-        void remindersQuery.refetch();
-        void aiConfigQuery.refetch();
-        void harnessQuery.refetch();
-        void connectorsQuery.refetch();
-        void zhixueQuery.refetch();
-        if (wslh.linked) {
-          void wslh.refreshAuthContext();
-          void wslhRecordingsQuery.refetch();
-          void wslhNoticesQuery.refetch();
-        }
-      }}
+      refreshing={refreshing}
+      onRefresh={onRefresh}
       headerRight={
         <IconButton
           icon="gearshape"
-          accessibilityLabel="空间与账户设置"
+          accessibilityLabel="打开设置"
           variant="ghost"
           size={34}
-          onPress={() => setAccountOpen(true)}
+          onPress={() => {
+            triggerLightHaptic();
+            router.push('/settings' as Href);
+          }}
         />
       }>
-      {/* 1. Space Identity & 4-Metric Tappable Overview Card */}
-      <Card variant="elevated" padding="md">
+      {/* #1 Focal Hero Card: Latest Teaching Asset Highlight (Zhixue or Asset Summary) */}
+      <Card variant="elevated" padding="lg">
         <View style={{ gap: spacing.md }}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              triggerLightHaptic();
-              setAccountOpen(true);
-            }}
-            style={styles.spaceHeader}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
-                {accountLabel || '我的教学空间'}
-              </Text>
-              <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                {activeWorkspace
-                  ? `已同步云端 · ${students.length} 名学生`
-                  : '点击切换工作区与运行空间'}
-              </Text>
+          {latestZhixueSnap ? (
+            <View style={{ gap: spacing.sm }}>
+              <View style={styles.heroTopRow}>
+                <Pill label="最新学情沉淀" tone="accent" />
+                {typeof latestZhixueSnap.avg_score_rate === 'number' ? (
+                  <Pill label={`均分率 ${latestZhixueSnap.avg_score_rate}%`} tone="neutral" />
+                ) : null}
+              </View>
+              <View style={{ gap: 3 }}>
+                <Text style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
+                  {latestZhixueSnap.class_name} · {latestZhixueSnap.subject_name}（{latestZhixueSnap.month}）
+                </Text>
+                <Text numberOfLines={1} style={[typography.footnote, { color: colors.textMuted }]}>
+                  {latestZhixueSnap.reports_count} 份作业 · {latestZhixueSnap.students_count} 名学生
+                  {latestZhixueSnap.weak_points?.[0]?.title
+                    ? ` · 重点补弱：${latestZhixueSnap.weak_points[0].title}`
+                    : ''}
+                </Text>
+              </View>
+              <Button
+                title="查看学情与一键出月报 PDF"
+                icon="doc.richtext"
+                variant="primary"
+                size="sm"
+                fullWidth
+                onPress={() => {
+                  triggerLightHaptic();
+                  router.push('/zhixue' as Href);
+                }}
+              />
             </View>
-            <Pill label={runtimePillLabel} tone="neutral" />
-          </Pressable>
+          ) : (
+            <View style={{ gap: spacing.sm }}>
+              <Pill label="我的教学知识库" tone="neutral" />
+              <Text style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
+                把每一次备课、作业与课堂观察留在手边
+              </Text>
+              <Text style={[typography.footnote, { color: colors.textMuted }]}>
+                连接智学网或录一节课，小派会自动帮你沉淀学情与教学记忆。
+              </Text>
+              <Button
+                title="连接智学网同步学情"
+                icon="chart.bar.doc.horizontal.fill"
+                variant="primary"
+                size="sm"
+                fullWidth
+                onPress={() => {
+                  triggerLightHaptic();
+                  router.push('/zhixue' as Href);
+                }}
+              />
+            </View>
+          )}
 
+          {/* Crisp 3-Metric Vault Strip */}
           <View style={[styles.metricRow, { borderTopColor: colors.separator }]}>
             {metrics.map((m, idx) => (
               <React.Fragment key={m.key}>
@@ -396,10 +298,7 @@ export default function ArchiveScreen() {
                 <Pressable
                   accessibilityRole="button"
                   onPress={m.onPress}
-                  style={({ pressed }) => [
-                    styles.metricCell,
-                    { opacity: pressed ? 0.65 : 1 },
-                  ]}>
+                  style={({ pressed }) => [styles.metricCell, { opacity: pressed ? 0.65 : 1 }]}>
                   <Text
                     style={[
                       typography.title3,
@@ -413,13 +312,7 @@ export default function ArchiveScreen() {
                   </Text>
                   <Text
                     numberOfLines={1}
-                    style={[
-                      typography.caption2,
-                      {
-                        color: colors.textMuted,
-                        fontWeight: '500',
-                      },
-                    ]}>
+                    style={[typography.caption2, { color: colors.textMuted, fontWeight: '500' }]}>
                     {m.label}
                   </Text>
                 </Pressable>
@@ -429,11 +322,11 @@ export default function ArchiveScreen() {
         </View>
       </Card>
 
-      {/* 2. 2x2 High-Frequency Core Tile Grid */}
+      {/* 2. Pure 2x2 Teaching Asset Grid (Zero Settings Mixed In!) */}
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="常用直达" />
+        <SectionHeader title="四大核心资产" />
         <View style={styles.tileGrid}>
-          {[coreTiles.slice(0, 2), coreTiles.slice(2, 4)].map((pair, rIdx) => (
+          {[assetTiles.slice(0, 2), assetTiles.slice(2, 4)].map((pair, rIdx) => (
             <View key={rIdx} style={styles.tileRow}>
               {pair.map((tile) => (
                 <Pressable
@@ -464,7 +357,7 @@ export default function ArchiveScreen() {
                         color={tile.highlight ? colors.accent : colors.text}
                       />
                     </View>
-                    {tile.badge ? <Pill label={tile.badge} tone="neutral" /> : null}
+                    {tile.badge ? <Pill label={tile.badge} tone="accent" /> : null}
                   </View>
                   <View style={{ gap: 2 }}>
                     <Text numberOfLines={1} style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
@@ -481,10 +374,17 @@ export default function ArchiveScreen() {
         </View>
       </View>
 
-      {/* 3. Teaching Archives & Class Plans */}
+      {/* 3. Compact Teaching Archives (Pure Records Only) */}
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="教学档案与班务" />
+        <SectionHeader title="更多教学档案" />
         <GroupedList variant="flat">
+          <Row
+            title="教学重点与周复盘"
+            subtitle="本周教学主线与 30 秒课后随记"
+            icon="flag.fill"
+            chevron
+            onPress={() => setTeachingNotesOpen(true)}
+          />
           <Row
             title="观察与成长洞察"
             subtitle={`${students.length} 名学生掌握度与重点跟进`}
@@ -503,16 +403,15 @@ export default function ArchiveScreen() {
             <>
               <Row
                 title="谈话录音库"
-                subtitle="原生录音 · 在线回放 · 转写"
+                subtitle="家校谈话录音与文字转写"
                 icon="waveform"
-                iconTone="neutral"
                 value={recordingsCount > 0 ? `${recordingsCount} 条` : undefined}
                 chevron
                 onPress={() => setRecordingsOpen(true)}
               />
               <Row
                 title="通知模板库"
-                subtitle="家长通知模板与一键发布"
+                subtitle="常用家长通知模板"
                 icon="megaphone"
                 value={noticesCount > 0 ? `${noticesCount} 份` : undefined}
                 chevron
@@ -523,261 +422,30 @@ export default function ArchiveScreen() {
         </GroupedList>
       </View>
 
-      {/* 4. AI Capabilities & Ecosystem Connectors */}
-      <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="协作能力与生态" />
-        <GroupedList variant="flat">
-          <Row
-            title="主动交付权限与版式记忆"
-            subtitle={(() => {
-              const s = summarizeDeliverablePolicy(l4CockpitQuery.data);
-              const styleLabel =
-                l4CockpitQuery.data?.policy?.communicationStyle === 'detailed'
-                  ? '详细'
-                  : l4CockpitQuery.data?.policy?.communicationStyle === 'balanced'
-                    ? '适中'
-                    : '简洁直给';
-              return `${s.autoCount} 项直出 · ${s.configuredCount} 项已定版式 · ${styleLabel}`;
-            })()}
-            icon="slider.horizontal.3"
-            iconTone="neutral"
-            value={`${summarizeDeliverablePolicy(l4CockpitQuery.data).autoCount} 项直出`}
-            chevron
-            onPress={() => setDeliveryPolicyOpen(true)}
-          />
-          <Row
-            title="万事留痕班务"
-            subtitle={wslh.linked ? `${wslh.activeClassName || '已连接'} · 小程序实时同步` : '绑定解锁考勤、积分与风险台账'}
-            icon="person.3.sequence"
-            iconTone="neutral"
-            value={wslh.linked ? '已连接' : '去绑定'}
-            chevron
-            onPress={() => setWslhConnectOpen(true)}
-          />
-          <Row
-            title="中国生态连接器"
-            subtitle="飞书 · 钉钉 · 企微 · flomo · 语雀 · WPS"
-            icon="link"
-            iconTone="neutral"
-            value={
-              (connectorsQuery.data?.connected_count ?? 0) > 0
-                ? `已接 ${connectorsQuery.data?.connected_count}`
-                : '12 项'
-            }
-            chevron
-            onPress={() => setConnectorsOpen(true)}
-          />
-          <Row
-            title="教学规范与家校发送检查"
-            subtitle="教学方案 · 档案溯源 · 家校防错发 · 复盘"
-            icon="checkmark.shield"
-            iconTone="neutral"
-            chevron
-            onPress={() => setCoreCapOpen(true)}
-          />
-          <Row
-            title="教学技能与工具扩展"
-            subtitle={`${toolsCount} 项工具 · ${enabledSkillsCount} 项空间技能 · ${enabledMcpCount} 项外部扩展`}
-            icon="square.grid.2x2"
-            iconTone="neutral"
-            chevron
-            onPress={() => setHarnessOpen(true)}
-          />
-          <Row
-            title="云端 AI 模型与密钥"
-            subtitle={
-              aiConfigQuery.data?.active_source
-                ? `${aiConfigQuery.data.provider} · ${aiConfigQuery.data.model_id}`
-                : '配置您自己的模型、语音与生图密钥（加密保存）'
-            }
-            icon="key"
-            iconTone="neutral"
-            chevron
-            onPress={() => setAiConfigOpen(true)}
-          />
-        </GroupedList>
-      </View>
-
-      {/* 5. Collapsible Labs, System Settings & Extended Modules */}
-      <View style={{ gap: spacing.sm }}>
-        <SectionHeader
-          title={`更多工具与设置${wslh.linked && secondaryCount > 0 ? `（含 ${secondaryCount} 项班务扩展）` : ''}`}
-          actionLabel={showLabsAndMore ? '收起' : '展开'}
-          onAction={() => {
+      {/* Clean Single Entry to Dedicated Settings Screen */}
+      <GroupedList variant="flat">
+        <Row
+          title="全部设置与连接管理"
+          subtitle="AI 密钥 · 主动交付 · 外部连接 · 隐私与账户"
+          icon="gearshape"
+          chevron
+          onPress={() => {
             triggerLightHaptic();
-            setShowLabsAndMore((prev) => !prev);
+            router.push('/settings' as Href);
           }}
         />
-        {showLabsAndMore ? (
-          <View style={{ gap: spacing.sm }}>
-            <GroupedList variant="flat">
-              {isOwnerAccount ? (
-                <Row
-                  title="内测邀请码与成员管理"
-                  subtitle="生成邀请码 · 查看已激活名单 · 管理配额"
-                  icon="person.badge.key"
-                  iconTone="neutral"
-                  value="管理员"
-                  chevron
-                  onPress={() => setBetaAdminOpen(true)}
-                />
-              ) : null}
-              <Row
-                title="新手入门教程"
-                subtitle="30 秒了解密钥配置与常用协作方式"
-                icon="book.pages"
-                iconTone="neutral"
-                chevron
-                onPress={() => setOnboardingOpen(true)}
-              />
-              <Row
-                title="版本更新记录"
-                subtitle={`查看近期更新内容 · ${CURRENT_APP_VERSION} (Build ${CURRENT_APP_BUILD})`}
-                icon="doc.text"
-                iconTone="neutral"
-                chevron
-                onPress={() => setChangelogOpen(true)}
-              />
-              <Row
-                title="使用数据隐私治理"
-                subtitle={
-                  privacyQuery.data?.privacy?.consent_enabled
-                    ? '已开启仅本地统计 · 点此关闭并清空记录'
-                    : '默认关闭统计（零上传）· 点此切换'
-                }
-                icon="hand.raised"
-                chevron
-                onPress={() => {
-                  if (!workspaceId) return;
-                  const currentlyOn = Boolean(privacyQuery.data?.privacy?.consent_enabled);
-                  void (currentlyOn
-                    ? eraseCoreUsageDataApi(workspaceId)
-                    : setCoreUsageConsentApi(workspaceId, true, 'local_only')
-                  )
-                    .then(() => {
-                      triggerSuccessHaptic();
-                      showToast(currentlyOn ? '已关闭统计并清空历史记录' : '已开启仅本地使用记录', 'success');
-                      void privacyQuery.refetch();
-                    })
-                    .catch(() => showToast('隐私设置更新失败', 'error'));
-                }}
-              />
-              <Row
-                title="灵动岛与桌面小组件"
-                subtitle="触发 12 秒灵动岛演示；长按桌面可添 5 款小组件"
-                icon="rectangle.3.group"
-                iconTone="neutral"
-                value="测试灵动岛"
-                chevron
-                onPress={triggerLiveActivityDemo}
-              />
-              <Row
-                title="运行空间与账户管理"
-                subtitle={`${runtimePillLabel} · ${accountLabel || '账户设置'}`}
-                icon="person.crop.circle"
-                chevron
-                onPress={() => setAccountOpen(true)}
-              />
-            </GroupedList>
+      </GroupedList>
 
-            {wslh.linked &&
-              secondaryGroups.map((group) => (
-                <View key={group.title} style={{ gap: spacing.xs }}>
-                  <SectionHeader title={group.title} />
-                  <GroupedList variant="flat">
-                    {group.items.map((item) => (
-                      <Row
-                        key={item.id}
-                        title={item.label}
-                        subtitle={item.subtitle}
-                        icon={item.icon as SFSymbol}
-                        chevron
-                        onPress={() => setWebViewFeature(item)}
-                      />
-                    ))}
-                  </GroupedList>
-                </View>
-              ))}
-          </View>
-        ) : (
-          <GroupedList variant="flat">
-            <Row
-              title="灵动岛演示、空间切换与扩展模块"
-              subtitle="按需展开查看低频工具与班务扩展"
-              icon="square.stack.3d.up"
-              chevron
-              onPress={() => {
-                triggerLightHaptic();
-                setShowLabsAndMore(true);
-              }}
-            />
-          </GroupedList>
-        )}
-      </View>
-
-      <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
-      <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
-      <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
-      <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
-      <HarnessSkillsMcpSheet visible={harnessOpen} onClose={() => setHarnessOpen(false)} />
       <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
-      <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
-      <UrgentCallSettingsSheet visible={urgentCallOpen} onClose={() => setUrgentCallOpen(false)} />
       <SpaceInsightsSheet visible={insightsOpen} onClose={() => setInsightsOpen(false)} />
       <SpaceMaterialsSheet visible={materialsOpen} onClose={() => setMaterialsOpen(false)} />
       <SpaceMemoriesSheet visible={memoriesOpen} onClose={() => setMemoriesOpen(false)} />
       <SpaceFactsSheet visible={factsOpen} onClose={() => setFactsOpen(false)} />
       <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
-      <CoreCapabilitiesSheet visible={coreCapOpen} onClose={() => setCoreCapOpen(false)} />
-      {isOwnerAccount ? (
-        <BetaAdminSheet visible={betaAdminOpen} onClose={() => setBetaAdminOpen(false)} />
-      ) : null}
-      <ReleaseChangelogSheet visible={changelogOpen} onClose={() => setChangelogOpen(false)} />
-      <OnboardingWelcomeModal
-        visible={onboardingOpen}
-        progress={{
-          isOwner: isOwnerAccount,
-          hasAiReady: isOwnerAccount || Boolean(aiConfigQuery.data?.has_custom_key),
-          hasSchedule: timetable.length > 0 || upcomingCalendar.length > 0,
-          hasStudents: students.length > 0 || wslh.linked,
-          hasChat: (sessionsQuery.data?.sessions?.length ?? 0) > 0,
-          voiceTrialRemaining: Number(aiConfigQuery.data?.quota?.voice_trial_remaining ?? 3),
-        }}
-        onClose={() => setOnboardingOpen(false)}
-        onOpenAiConfig={() => setAiConfigOpen(true)}
-        onOpenSchedule={() => router.push('/schedule' as Href)}
-        onOpenClasses={() => router.push('/(tabs)/classes' as Href)}
-        onOpenChatWithPrompt={(prompt) =>
-          router.push({
-            pathname: '/chat',
-            params: prompt ? { prompt } : {},
-          } as unknown as Href)
-        }
-      />
       <TeachingPrioritiesAndReflectionSheet
         visible={teachingNotesOpen}
         initialTab="priorities"
         onClose={() => setTeachingNotesOpen(false)}
-      />
-
-      <ProactiveDeliveryPolicySheet
-        visible={deliveryPolicyOpen}
-        onClose={() => setDeliveryPolicyOpen(false)}
-        l4Cockpit={l4CockpitQuery.data ?? null}
-        savingPolicy={saveL4PolicyMutation.isPending}
-        onSavePolicy={(patch) => {
-          void saveL4PolicyMutation
-            .mutateAsync(patch)
-            .then(() => {
-              triggerSuccessHaptic();
-              showToast('已同步主动交付策略', 'success');
-            })
-            .catch(() => showToast('同步策略失败，请稍后重试', 'error'));
-        }}
-        onStartStyleChat={(_type, prompt) => {
-          router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
-        }}
-        onSavedToast={(msg) => showToast(msg, 'success')}
       />
 
       {wslh.linked ? (
@@ -792,7 +460,6 @@ export default function ArchiveScreen() {
             visible={noticeLibraryOpen}
             onClose={() => setNoticeLibraryOpen(false)}
           />
-          <WslhWebViewSheet feature={webViewFeature} onClose={() => setWebViewFeature(null)} />
         </>
       ) : null}
     </Screen>
@@ -800,11 +467,11 @@ export default function ArchiveScreen() {
 }
 
 const styles = StyleSheet.create({
-  spaceHeader: {
+  heroTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 8,
   },
   metricRow: {
     flexDirection: 'row',

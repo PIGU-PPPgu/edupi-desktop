@@ -80,11 +80,19 @@ import {
   DESKTOP_ONLY_TOOLS,
   ensureBuiltinSkills,
   executeHarnessTool,
+  generateZhixueMonthlyReportPack,
   listWorkspaceMcpServers,
   WSLH_TOOL_CATALOG,
   type WorkspaceMcpServerRow,
   type WorkspaceSkillRow,
 } from "./harness.ts";
+import {
+  applyClassroomProfileFeedback,
+  buildAdaptiveClassroomReviewPrompts,
+  loadClassroomTeacherProfile,
+  parseAdaptiveReviewLlmOutput,
+  saveClassroomTeacherProfileMeta,
+} from "./classroom-adaptive.ts";
 import {
   applyL4InsightFeedback,
   applyL4OpportunityFeedback,
@@ -825,6 +833,11 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
         label: `追踪智学网学生趋势${str("student_name") ? ` · ${str("student_name")}` : ""}`,
         shape: "magnifier",
       };
+    case "zhixue_monthly_report_pack":
+      return {
+        label: `生成智学网月度学情报告${str("month") ? ` (${str("month")})` : ""}`,
+        shape: "cube",
+      };
     case "wslh_class_brief":
       return { label: "读取今日班情概况", shape: "magnifier" };
     case "wslh_attendance_query":
@@ -1562,6 +1575,11 @@ async function handleGet(request: Request): Promise<Response> {
       };
     });
     return json({ ok: true, runs, recently_completed: recentlyCompleted, external_send: false });
+  }
+
+  if (mode === "classroom_profile") {
+    const profile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
+    return json({ ok: true, profile, external_send: false });
   }
 
   if (mode === "zhixue") {
@@ -5352,6 +5370,39 @@ async function handlePost(request: Request): Promise<Response> {
     }
   }
 
+  if (action === "zhixue_monthly_report") {
+    const res = await generateZhixueMonthlyReportPack({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      month: text(body.month, 16) || undefined,
+      className: text(body.class_name, 120) || undefined,
+      includeStudentPack: body.include_student_pack !== false,
+    });
+    if (!res.ok) {
+      throw new ApiError(502, "zhixue_report_failed", String(res.error || "生成智学网月度学情报告失败"));
+    }
+    return json({ ...res, external_send: false });
+  }
+
+  if (action === "classroom_profile_feedback") {
+    const rawOp = text(body.op, 24);
+    const op = rawOp === "adopt" || rawOp === "dismiss" || rawOp === "remove" ? rawOp : null;
+    const dimensionKey = text(body.dimension_key, 48);
+    if (!op || !dimensionKey) {
+      throw new ApiError(400, "invalid_request", "缺少 op 或 dimension_key 参数");
+    }
+    const profile = await applyClassroomProfileFeedback({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      op,
+      dimensionKey,
+      label: text(body.label, 36) || undefined,
+      reason: text(body.reason, 120) || undefined,
+    });
+    return json({ ok: true, profile, external_send: false });
+  }
+
   if (action === "zhixue_upload_snapshot") {
     const rawSnap = body.snapshot && typeof body.snapshot === "object"
       ? (body.snapshot as Record<string, unknown>)
@@ -6099,63 +6150,28 @@ async function handlePost(request: Request): Promise<Response> {
       }
     }
 
-    const stages = Array.isArray(body.stages) ? body.stages : [];
-    const checklist = Array.isArray(body.checklist) ? body.checklist : [];
+    const stages = Array.isArray(body.stages) ? (body.stages as Array<Record<string, unknown>>) : [];
+    const checklist = Array.isArray(body.checklist) ? (body.checklist as Array<Record<string, unknown>>) : [];
     const acoustics = (body.acoustics && typeof body.acoustics === "object")
       ? (body.acoustics as Record<string, unknown>)
       : {};
-    const boardSnaps = Array.isArray(body.board_snaps) ? body.board_snaps : [];
+    const boardSnaps = Array.isArray(body.board_snaps) ? (body.board_snaps as Array<Record<string, unknown>>) : [];
 
-    const stageLines = stages.map((st: unknown, idx: number) => {
-      const s = (st && typeof st === "object" ? st : {}) as Record<string, unknown>;
-      const actualMin = ((Number(s.actualSeconds || 0)) / 60).toFixed(1);
-      return `${idx + 1}. ${String(s.title || "环节")}：计划 ${Number(s.plannedMinutes || 0)} 分钟 / 实际 ${actualMin} 分钟`;
-    }).join("\n");
-
-    const checkLines = checklist.map((c: unknown) => {
-      const item = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
-      return `- [${item.covered ? "x" : " "}] ${String(item.text || "")}`;
-    }).join("\n");
-
-    const boardLines = boardSnaps.map((b: unknown, idx: number) => {
-      const snap = (b && typeof b === "object" ? b : {}) as Record<string, unknown>;
-      const sec = Number(snap.timestampSec || 0);
-      const mm = String(Math.floor(sec / 60)).padStart(2, "0");
-      const ss = String(sec % 60).padStart(2, "0");
-      return `- [${mm}:${ss}] 板书帧 #${idx + 1}${snap.note ? `：${String(snap.note)}` : ""}`;
-    }).join("\n");
-
-    const reviewSystem = [
-      "你是严谨、直率、深懂中国中学课堂的教研复盘专家（风格对标高质量证据型教研复盘，言简意赅，严禁空泛夸奖与编造事实，总字数控制在 900–1300 字以内以保证讲台可读性）。",
-      "严格遵守评价边界：只能基于录音转写、声学参与度指标、环节时长和板书记录下结论；音频看不到的内容必须明确归入「不能确认」，绝不把齐答/短答当成全班掌握。",
-      "请输出清晰可读的中文 Markdown，固定包含以下 7 个一级小节：",
-      "## 0. 评价边界与录音质量",
-      "## 1. 一句话诊断",
-      "## 2. 环节计划与实际时间轴对照（用 Markdown 表格）",
-      "## 3. 声学参与度与深度思考诊断（结合参与度、候答静默 Wait-Time、最长单讲段、伪提问 是不是/对吧、学生回应长度）",
-      "## 4. 学生学习证据（明确分「可以确认」与「不能确认」，并保留错误—纠正时间链）",
-      "## 5. 做得好的地方 & 学科严谨性/主要改进点（给出可直接照搬的替换话术）",
-      "## 6. 下一节课最小验证（3 道出口条小测 + A/B/C 三层掌握判定标准）",
-    ].join("\n");
-
-    const reviewUser = [
-      `课程：${className} · ${subject} · 《${lessonTitle}》`,
-      `录音总时长：${Math.floor(durationSec / 60)}分${durationSec % 60}秒（转写来源：${asrSource}）`,
-      `\n### 课堂声学量化指标（端侧 vDSP 0 Token 实测）\n${JSON.stringify({
-        teacherSpeakPct: acoustics.teacherSpeakPct ?? null,
-        studentTurnPct: acoustics.studentTurnPct ?? null,
-        choralOrDiscussPct: acoustics.choralOrDiscussPct ?? null,
-        silenceThinkPct: acoustics.silenceThinkPct ?? null,
-        waitTimeCount: acoustics.waitTimeCount ?? 0,
-        longestTeacherMonologueSec: acoustics.longestTeacherMonologueSec ?? 0,
-        fakeQuestionCount: acoustics.fakeQuestionCount ?? 0,
-        realQuestionCount: acoustics.realQuestionCount ?? 0,
-      }, null, 2)}`,
-      `\n### 预设环节 vs 实际耗时\n${stageLines || "（未设置环节计划）"}`,
-      `\n### 知识点清单覆盖情况\n${checkLines || "（未设置知识点清单）"}`,
-      `\n### 课中板书时间戳\n${boardLines || "（本节未拍摄板书）"}`,
-      `\n### 课堂语音转写正文\n${transcript ? transcript.slice(0, 14000) : "（未捕获到有效文字转写，请基于评价边界诚实说明仅根据声学参与度曲线与环节耗时作节奏复盘，不虚构对话内容。）"}`,
-    ].join("\n");
+    // Load adaptive teacher classroom profile so AI adapts progressively to the teacher instead of dumping rigid forms
+    const teacherProfile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
+    const { systemPrompt: reviewSystem, userPrompt: reviewUser } = buildAdaptiveClassroomReviewPrompts({
+      profile: teacherProfile,
+      lessonTitle,
+      subject,
+      className,
+      durationSec,
+      asrSource,
+      acoustics,
+      stages,
+      checklist,
+      boardSnaps,
+      transcript,
+    });
 
     const callReviewModel = async (targetModel: string, timeoutMs: number): Promise<Response | null> => {
       try {
@@ -6172,7 +6188,7 @@ async function handlePost(request: Request): Promise<Response> {
               { role: "system", content: reviewSystem },
               { role: "user", content: reviewUser },
             ],
-            max_tokens: 1600,
+            max_tokens: 1400,
             temperature: 0.35,
           }),
           signal: AbortSignal.timeout(timeoutMs),
@@ -6208,13 +6224,16 @@ async function handlePost(request: Request): Promise<Response> {
       choices?: Array<{ message?: { content?: string } }>;
       usage?: { total_tokens?: number };
     };
-    const reviewMarkdown = (llmData.choices?.[0]?.message?.content || "").trim();
+    const rawReviewText = (llmData.choices?.[0]?.message?.content || "").trim();
+    const adaptive = parseAdaptiveReviewLlmOutput(rawReviewText, teacherProfile);
+    const reviewMarkdown = adaptive.review_markdown;
     const todayDate = new Date().toISOString().slice(0, 10);
     const recordedIso = new Date().toISOString();
     const obsidianMarkdown = [
       "---",
       "type: classroom-recording-review",
-      "status: evidence_review",
+      `adaptation_stage: "${teacherProfile.stage}"`,
+      `lesson_index: ${teacherProfile.recorded_sessions_count + 1}`,
       "needs_teacher_confirmation: true",
       `lesson_title: "${lessonTitle.replace(/"/g, "'")}"`,
       `class_name: "${className.replace(/"/g, "'")}"`,
@@ -6224,7 +6243,7 @@ async function handlePost(request: Request): Promise<Response> {
       `asr_source: "${asrSource}"`,
       `auto_delete_audio_days: ${autoDeleteDays}`,
       "privacy: teacher_internal",
-      "tags: [课堂复盘, 声学实录, EduPi]",
+      "tags: [课堂复盘, 自适应观察, EduPi]",
       "---",
       "",
       `# 课堂复盘：[[${lessonTitle}]]（${className}）`,
@@ -6254,7 +6273,7 @@ async function handlePost(request: Request): Promise<Response> {
           op: "capture_completion",
           reflectionId,
           completionStatus: "completed",
-          completionNote: `课堂实录 ${Math.floor(durationSec / 60)}分${durationSec % 60}秒（候答静默 ${Number(acoustics.waitTimeCount || 0)} 次）`,
+          completionNote: `课堂实录 ${Math.floor(durationSec / 60)}分${durationSec % 60}秒（${adaptive.narrative_summary.slice(0, 60)}）`,
         });
         await mutateCoreReflection({
           adminDb: context.adminDb,
@@ -6264,8 +6283,8 @@ async function handlePost(request: Request): Promise<Response> {
           reflectionId,
           reflectionContent: reviewMarkdown.slice(0, 3900),
           nextAdjustments: checklist
-            .filter((c: unknown) => !(c as { covered?: boolean })?.covered)
-            .map((c: unknown) => `下节补核：${String((c as { text?: string })?.text || "")}`)
+            .filter((c) => !c?.covered)
+            .map((c) => `下节补核：${String(c?.text || "")}`)
             .filter(Boolean)
             .slice(0, 5),
         });
@@ -6292,6 +6311,9 @@ async function handlePost(request: Request): Promise<Response> {
             content: obsidianMarkdown,
             markdown: reviewMarkdown,
             obsidian_markdown: obsidianMarkdown,
+            narrative_summary: adaptive.narrative_summary,
+            signal_cards: adaptive.signal_cards,
+            adaptation_stage: teacherProfile.stage,
             format: "markdown",
             source: "classroom_review",
             duration_sec: durationSec,
@@ -6309,10 +6331,35 @@ async function handlePost(request: Request): Promise<Response> {
       artifactId = null;
     }
 
+    // Merge newly proposed dimensions into teacher adaptive profile so future opens remember them
+    if (adaptive.proposed_adaptations.length > 0) {
+      try {
+        const mergedProposed = [
+          ...teacherProfile.proposed_dimensions.filter(
+            (p) => !adaptive.proposed_adaptations.some((n) => n.key === p.key),
+          ),
+          ...adaptive.proposed_adaptations,
+        ].slice(0, 4);
+        await saveClassroomTeacherProfileMeta(context.adminDb, context.workspaceId, context.user.id, {
+          adopted_dimensions: teacherProfile.adopted_dimensions,
+          dismissed_keys: teacherProfile.dismissed_keys,
+          proposed_dimensions: mergedProposed,
+        });
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const updatedProfile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
+
     return json({
       ok: true,
       review_markdown: reviewMarkdown,
       obsidian_markdown: obsidianMarkdown,
+      narrative_summary: adaptive.narrative_summary,
+      signal_cards: adaptive.signal_cards,
+      proposed_adaptations: adaptive.proposed_adaptations,
+      profile: updatedProfile,
       reflection_id: reflectionId,
       artifact_id: artifactId,
       asr_source: asrSource,

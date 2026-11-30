@@ -363,6 +363,12 @@ function RootNavigator() {
             headerShown: false,
           }}
         />
+        <Stack.Screen
+          name="settings"
+          options={{
+            headerShown: false,
+          }}
+        />
       </Stack>
 
       {phase === 'ready' ? <UrgentIncomingCallHost /> : null}
@@ -387,7 +393,9 @@ export default function RootLayout() {
         queries: {
           retry: 1,
           refetchOnWindowFocus: false,
-          staleTime: 30_000,
+          refetchOnMount: false,
+          refetchOnReconnect: true,
+          staleTime: 3 * 60_000,
           gcTime: 24 * 60 * 60 * 1000,
         },
       },

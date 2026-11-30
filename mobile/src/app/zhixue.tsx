@@ -13,6 +13,7 @@ import {
   AppState,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   RefreshControl,
@@ -36,9 +37,11 @@ import {
 import {
   disconnectZhixue,
   fetchZhixueStatus,
+  generateZhixueMonthlyReport,
   saveZhixueConfig,
   saveZhixueSession,
   syncZhixueCloud,
+  type ZhixueMonthlyReportResponse,
   type ZhixueSnapshotAnalytics,
   type ZhixueStatusPayload,
 } from '@/api';
@@ -455,6 +458,8 @@ export default function ZhixueScreen() {
   const [month, setMonth] = useState(() => getMonthChoices()[0].value);
   const [syncing, setSyncing] = useState(false);
   const [savingAuth, setSavingAuth] = useState(false);
+  const [generatingReportKey, setGeneratingReportKey] = useState<string | null>(null);
+  const [generatedReports, setGeneratedReports] = useState<Record<string, ZhixueMonthlyReportResponse>>({});
 
   // Native Mainland-IP URLSession QR Login state (ZERO WKWebView / ZERO iOS ITP!)
   const [nativeQrLoading, setNativeQrLoading] = useState(false);
@@ -985,6 +990,32 @@ export default function ZhixueScreen() {
     triggerLightHaptic();
     const prompt = `请调用 zhixue_class_report 读取我已同步的智学网「${snap.class_name}」${snap.month}（${snap.subject_name}）学情快照，给我：1）班级四分层与核心失分薄弱点诊断；2）重点关注学生的针对性帮扶建议；3）直接用 Word 生成一份分层巩固练习卷（含答案解析）发给我。`;
     router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
+  };
+
+  const handleGenerateMonthlyReport = async (snap: ZhixueSnapshotAnalytics) => {
+    if (!workspaceId || generatingReportKey) return;
+    triggerLightHaptic();
+    setGeneratingReportKey(snap.snapshot_key);
+    try {
+      const res = await generateZhixueMonthlyReport(workspaceId, {
+        month: snap.month,
+        className: snap.class_name,
+        includeStudentPack: true,
+      });
+      setGeneratedReports((prev) => ({ ...prev, [snap.snapshot_key]: res }));
+      triggerSuccessHaptic();
+      showToast(
+        res.students_with_knowledge_map > 0
+          ? `月报已生成：总报 PDF + ${res.students_with_knowledge_map} 生知识图谱手册已存入材料库`
+          : '月度班级学情总报 PDF 已生成并存入材料库',
+        'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '生成月度学情报告失败', 'error');
+    } finally {
+      setGeneratingReportKey(null);
+    }
   };
 
   const subjects = status?.subjects?.length ? status.subjects : DEFAULT_SUBJECTS;
@@ -1753,20 +1784,108 @@ export default function ZhixueScreen() {
                           </View>
                         </View>
 
+                        {snap.weak_points && snap.weak_points.length > 0 ? (
+                          <Text numberOfLines={2} style={[typography.caption1, { color: colors.textMuted }]}>
+                            薄弱知识点：
+                            {snap.weak_points
+                              .slice(0, 3)
+                              .map((w) =>
+                                w.avgScoreRate !== null && w.avgScoreRate !== undefined
+                                  ? `${w.title}(${w.avgScoreRate}%)`
+                                  : w.title,
+                              )
+                              .join(' · ')}
+                          </Text>
+                        ) : null}
+
                         {snap.focus_students.length > 0 ? (
                           <Text numberOfLines={2} style={[typography.caption1, { color: colors.textMuted }]}>
                             重点关注：{snap.focus_students.slice(0, 5).map((s) => `${s.name}(${s.rate}%)`).join('、')}
                           </Text>
                         ) : null}
 
-                        <Button
-                          title="让小派深度分析并生成分层巩固卷"
-                          icon="sparkles"
-                          variant="secondary"
-                          size="sm"
-                          fullWidth
-                          onPress={() => handleAskAiAnalyze(snap)}
-                        />
+                        {(() => {
+                          const pack = generatedReports[snap.snapshot_key];
+                          const isBusy = generatingReportKey === snap.snapshot_key;
+                          return (
+                            <View style={{ gap: 8 }}>
+                              <Button
+                                title={
+                                  isBusy
+                                    ? '正在生成总报与每生知识图谱…'
+                                    : '生成月度学情 PDF + 每生知识图谱包'
+                                }
+                                icon="doc.richtext"
+                                variant="primary"
+                                size="sm"
+                                fullWidth
+                                loading={isBusy}
+                                disabled={Boolean(generatingReportKey)}
+                                onPress={() => void handleGenerateMonthlyReport(snap)}
+                              />
+                              {pack ? (
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                                  {pack.class_report_pdf?.signed_url ? (
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      onPress={() => {
+                                        triggerLightHaptic();
+                                        void Linking.openURL(pack.class_report_pdf!.signed_url!);
+                                      }}
+                                      style={[
+                                        styles.chip,
+                                        { backgroundColor: colors.accentSoft, borderRadius: radii.pill },
+                                      ]}>
+                                      <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                                        打开班级总报 PDF ({pack.class_report_pdf.size_label || 'PDF'})
+                                      </Text>
+                                    </Pressable>
+                                  ) : null}
+                                  {pack.student_pack_pdf?.signed_url ? (
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      onPress={() => {
+                                        triggerLightHaptic();
+                                        void Linking.openURL(pack.student_pack_pdf!.signed_url!);
+                                      }}
+                                      style={[
+                                        styles.chip,
+                                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                                      ]}>
+                                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                                        打开每生知识图谱手册 ({pack.students_with_knowledge_map}人)
+                                      </Text>
+                                    </Pressable>
+                                  ) : null}
+                                  {pack.bundle_zip?.signed_url ? (
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      onPress={() => {
+                                        triggerLightHaptic();
+                                        void Linking.openURL(pack.bundle_zip!.signed_url!);
+                                      }}
+                                      style={[
+                                        styles.chip,
+                                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                                      ]}>
+                                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                                        下载完整 ZIP ({pack.bundle_zip.size_label || 'ZIP'})
+                                      </Text>
+                                    </Pressable>
+                                  ) : null}
+                                </View>
+                              ) : null}
+                              <Button
+                                title="让小派分析薄弱点并出分层巩固卷"
+                                icon="doc.text"
+                                variant="secondary"
+                                size="sm"
+                                fullWidth
+                                onPress={() => handleAskAiAnalyze(snap)}
+                              />
+                            </View>
+                          );
+                        })()}
                       </View>
                     </Card>
                   ))}

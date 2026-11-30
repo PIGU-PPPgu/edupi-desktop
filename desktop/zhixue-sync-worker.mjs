@@ -255,47 +255,86 @@ const previousMonth = () => {
 
   const [year, monthNumber] = month.split("-").map(Number);
   const termName = monthNumber >= 9 || monthNumber <= 2 ? "第一学期" : "第二学期";
-  const reportListBody = {
+  const academicYear = monthNumber >= 9 ? year : year - 1;
+  const pageSize = 20;
+  const baseBody = {
     title: "",
-    schoolId,
     phaseCode: config.phaseCode,
     subjectCode: config.subjectCode,
     gradeCode: config.gradeCode || "",
-    academicYear: year,
-    termName,
     fromSource: "web",
     page: 1,
-    size: 50,
+    size: pageSize,
     orderBy: 2,
     order: "desc",
     hwTag: "",
     hwQueryType: null,
-    screenClassType: "2",
-    classId: config.classId || null,
+    classId: null,
     token,
   };
   const listUrl = "https://gece.zhixue.com/api-platform-report/report/list/teacher";
-  const first = await apiResult(page, listUrl, reportListBody);
-  const reports = [...(first.content || [])];
-  const totalPages = Number(first.totalPages || 1);
-  if (!Number.isSafeInteger(totalPages) || totalPages < 1 || totalPages > 100) {
-    throw new Error("作业列表分页超出安全上限，未继续同步。");
+  const probeCandidates = [
+    { schoolId, academicYear, termName, screenClassType: "" },
+    { schoolId: "", academicYear, termName, screenClassType: "" },
+    { schoolId, academicYear, termName, screenClassType: "1" },
+    { schoolId, academicYear, termName, screenClassType: "2" },
+    { schoolId: "", academicYear: year, termName, screenClassType: "" },
+  ];
+  let reportListBody = { ...baseBody, ...probeCandidates[0] };
+  let first = { content: [], totalElements: 0, totalPages: 0 };
+  for (const overrides of probeCandidates) {
+    const query = { ...baseBody, ...overrides };
+    const res = await apiResult(page, listUrl, query);
+    if (Array.isArray(res?.content) && res.content.length > 0) {
+      reportListBody = query;
+      first = res;
+      break;
+    }
   }
+  const reports = [...(first.content || [])];
+  const derivedPages = Number(first.totalElements || 0) > 0
+    ? Math.ceil(Number(first.totalElements) / pageSize)
+    : 1;
+  const totalPages = Math.min(20, Math.max(1, Number(first.totalPages || 0), derivedPages));
   for (let currentPage = 2; currentPage <= totalPages; currentPage += 1) {
     const pageResult = await apiResult(page, listUrl, { ...reportListBody, page: currentPage });
-    reports.push(...(pageResult.content || []));
+    const pageItems = Array.isArray(pageResult?.content) ? pageResult.content : [];
+    if (!pageItems.length) break;
+    reports.push(...pageItems);
+    if (pageItems.length < pageSize) break;
   }
 
+  const normalizeCls = s => String(s || "").replace(/[（）()【】\[\]\s·\-—_]+/gu, "").trim();
+  const extractClassNum = s => {
+    const compact = normalizeCls(s);
+    const m3 = compact.match(/^[1-9](\d{2})班?$/u);
+    if (m3) return Number.parseInt(m3[1], 10);
+    const mc = compact.match(/(\d+)班?$/u);
+    return mc ? Number.parseInt(mc[1], 10) : null;
+  };
+  const targetClsCompact = normalizeCls(config.className);
+  const targetClsNum = extractClassNum(config.className);
   const classMatch = report => (report.classReportList || []).find(item => {
-    const nameMatches = item.className === config.className.trim();
     const idMatches = !config.classId || String(item.classId) === String(config.classId);
-    return nameMatches && idMatches;
+    if (!idMatches) return false;
+    const itemCompact = normalizeCls(item.className);
+    if (itemCompact === targetClsCompact) return true;
+    if (targetClsNum !== null && extractClassNum(item.className) === targetClsNum) return true;
+    return false;
   });
   const firstClassReport = reports.map(classMatch).find(Boolean);
   const classId = config.classId || firstClassReport?.classId;
   if (!classId) throw new Error(`没有找到班级「${config.className.trim()}」，请检查班级名称或 classId。`);
+  const toBeijingMonth = raw => {
+    const s = String(raw || "").trim();
+    if (s.includes("T") && (s.endsWith("Z") || /[+-]\d{2}:?\d{2}$/u.test(s))) {
+      const ms = Date.parse(s);
+      if (Number.isFinite(ms)) return new Date(ms + 8 * 3600_000).toISOString().slice(0, 7);
+    }
+    return s.slice(0, 7);
+  };
   const targetReports = reports.filter(report =>
-    String(report.homeworkDeployTime || "").slice(0, 7) === month && Boolean(classMatch(report)));
+    toBeijingMonth(report.homeworkDeployTime) === month && Boolean(classMatch(report)));
   if (!targetReports.length) {
     writeState({
       status: "ok",

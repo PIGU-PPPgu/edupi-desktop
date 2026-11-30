@@ -40,16 +40,212 @@ import { callRemoteMcpTool, type McpToolSchema } from "./mcp.ts";
 import { buildWslhOpenAiTools, executeWslhHarnessTool, WSLH_TOOL_CATALOG } from "./wslh.ts";
 import {
   buildZhixueClassAnalytics,
+  buildZhixueMonthlyReportMarkdown,
+  buildZhixueStudentKnowledgePackMarkdown,
   buildZhixueStudentTrend,
+  fetchZhixuePrecisionMonthData,
+  getZhixueSubjectName,
   listZhixueSnapshots,
   syncZhixueMonthFromCloud,
   upsertZhixueSnapshotToDb,
+  verifyZhixueCredentialsHttp,
   type ZhixueStoredCredentials,
 } from "./zhixue.ts";
 
 export { WSLH_TOOL_CATALOG };
 
 const DEFAULT_DOC_STUDIO_URL = "http://172.18.0.1:18766";
+
+export async function generateZhixueMonthlyReportPack(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  sessionId?: string | null;
+  linkedTaskId?: string | null;
+  month?: string;
+  className?: string;
+  includeStudentPack?: boolean;
+}): Promise<Record<string, unknown>> {
+  const { adminDb, workspaceId } = params;
+  const includeStudentPack = params.includeStudentPack !== false;
+
+  const { data: conn } = await adminDb
+    .from("workspace_connectors")
+    .select("credentials_json,meta_json,enabled")
+    .eq("workspace_id", workspaceId)
+    .eq("connector_id", "zhixue")
+    .maybeSingle();
+  const creds = (conn?.credentials_json || {}) as ZhixueStoredCredentials;
+
+  let snaps = await listZhixueSnapshots(adminDb, workspaceId, {
+    className: params.className || undefined,
+    month: params.month || undefined,
+    limit: 6,
+  });
+
+  // Auto-sync the requested month if not yet cached and cloud credentials exist
+  let snap = snaps[0] || null;
+  if (!snap && (creds.token || creds.cookieHeader)) {
+    const bjMonth = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 7);
+    const targetMonth = params.month && /^\d{4}-\d{2}$/u.test(params.month) ? params.month : bjMonth;
+    try {
+      const synced = await syncZhixueMonthFromCloud({
+        creds,
+        month: targetMonth,
+        className: params.className || undefined,
+      });
+      if (synced.snapshot.reports.length > 0 || synced.snapshot.students.length > 0) {
+        snap = await upsertZhixueSnapshotToDb(adminDb, workspaceId, synced.snapshot);
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message.replace(/^NEEDS_LOGIN:/u, "") : "同步智学网数据失败",
+      };
+    }
+  }
+
+  if (!snap) {
+    snaps = await listZhixueSnapshots(adminDb, workspaceId, { limit: 4 });
+    snap = snaps[0] || null;
+  }
+  if (!snap) {
+    return {
+      ok: false,
+      error: "暂无智学网学情快照，请先在「积累 → 智学网学情直连」完成一次抓取后再生成月报。",
+    };
+  }
+
+  const analytics = buildZhixueClassAnalytics(snap);
+  const subjectName = snap.subject_name || getZhixueSubjectName(snap.subject_code);
+  const targetMonth = params.month && /^\d{4}-\d{2}$/u.test(params.month) ? params.month : snap.month;
+  const schoolId = snap.school_id || creds.schoolId || "";
+  const classId = snap.class_id || creds.classId || "";
+  const gradeCode = snap.grade_code || creds.gradeCode || "07";
+
+  // Pull live per-student knowledge map from api-supervise-ali when cloud session is valid
+  let precision = null;
+  if (includeStudentPack && (creds.token || creds.cookieHeader) && schoolId && classId) {
+    try {
+      const verify = await verifyZhixueCredentialsHttp({
+        token: creds.token,
+        cookieHeader: creds.cookieHeader,
+      });
+      if (verify.ok && verify.token) {
+        precision = await fetchZhixuePrecisionMonthData({
+          token: verify.token,
+          cookieHeader: creds.cookieHeader,
+          month: targetMonth,
+          schoolId,
+          gradeCode,
+          classId,
+          subjectCode: snap.subject_code || creds.subjectCode || "02",
+          phaseCode: snap.phase_code || creds.phaseCode || "04",
+          includePerStudentMap: true,
+          maxStudents: 60,
+        });
+      }
+    } catch {
+      precision = null;
+    }
+  }
+
+  const classMd = buildZhixueMonthlyReportMarkdown({
+    className: snap.class_name,
+    subjectName,
+    month: targetMonth,
+    analytics,
+    precision,
+  });
+
+  const classTitle = `${snap.class_name} ${targetMonth} ${subjectName}月度学情总报`;
+  const classPdfRes = await callDocStudio(
+    "/generate/pdf",
+    {
+      workspace_id: workspaceId,
+      session_id: params.sessionId || null,
+      task_id: params.linkedTaskId || null,
+      title: classTitle,
+      subtitle: `${snap.class_name} · ${subjectName} · 智学网月度学情分析`,
+      meta_line: `统计月份：${targetMonth} · 作业 ${analytics.reports_count} 份 · 学生 ${analytics.students_count || precision?.students.length || 0} 人`,
+      content_markdown: classMd,
+      subject: subjectName,
+      class_name: snap.class_name,
+      material_kind: "assessment",
+    },
+    45_000,
+  );
+  if (!classPdfRes.ok) {
+    return { ok: false, error: String(classPdfRes.error || "生成班级月度学情总报 PDF 失败") };
+  }
+
+  let studentPackPdfRes: Record<string, unknown> | null = null;
+  let bundleZipRes: Record<string, unknown> | null = null;
+  const studentsWithMap = precision ? precision.students.filter((s) => s.totalTestedNodes > 0).length : 0;
+
+  if (includeStudentPack && precision && precision.students.length > 0) {
+    const stuMd = buildZhixueStudentKnowledgePackMarkdown({
+      className: snap.class_name,
+      subjectName,
+      month: targetMonth,
+      precision,
+      snapshotStudents: snap.students_json,
+    });
+    const stuTitle = `${snap.class_name} ${targetMonth} 每生薄弱知识图谱诊断手册`;
+    const stuRes = await callDocStudio(
+      "/generate/pdf",
+      {
+        workspace_id: workspaceId,
+        session_id: params.sessionId || null,
+        task_id: params.linkedTaskId || null,
+        title: stuTitle,
+        subtitle: `覆盖全班 ${precision.students.length} 名学生 · 每生专属薄弱知识点与优势项`,
+        meta_line: `统计月份：${targetMonth} · 智学网精准教学知识图谱`,
+        content_markdown: stuMd,
+        subject: subjectName,
+        class_name: snap.class_name,
+        material_kind: "assessment",
+      },
+      50_000,
+    );
+    if (stuRes.ok) {
+      studentPackPdfRes = stuRes;
+      const paths = [classPdfRes.storage_path, stuRes.storage_path].filter(
+        (p): p is string => typeof p === "string" && p.length > 0,
+      );
+      if (paths.length >= 2) {
+        const zipRes = await callDocStudio(
+          "/bundle/files",
+          {
+            workspace_id: workspaceId,
+            session_id: params.sessionId || null,
+            task_id: params.linkedTaskId || null,
+            title: `${snap.class_name} ${targetMonth} ${subjectName}月度学情报告包`,
+            mode: "zip",
+            storage_paths: paths,
+          },
+          35_000,
+        );
+        if (zipRes.ok) bundleZipRes = zipRes;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    class_name: snap.class_name,
+    subject_name: subjectName,
+    month: targetMonth,
+    students_analyzed: precision?.students.length || analytics.students_count,
+    students_with_knowledge_map: studentsWithMap,
+    practices_count: precision?.practices.length ?? analytics.reports_count,
+    class_report_pdf: classPdfRes,
+    student_pack_pdf: studentPackPdfRes,
+    bundle_zip: bundleZipRes,
+    edupi_file_card: (bundleZipRes?.edupi_file_card || classPdfRes.edupi_file_card || null),
+  };
+}
+
+export const DEFAULT_DOC_STUDIO_URL_EXPORT = DEFAULT_DOC_STUDIO_URL;
 
 export async function callDocStudio(
   endpointPath: string,
@@ -268,6 +464,7 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "zhixue_sync_now", label: "智学网云端即时抓取同步", scope: "cloud" },
   { name: "zhixue_class_report", label: "智学网班级学情与薄弱项分析", scope: "cloud" },
   { name: "zhixue_student_trend", label: "智学网学生成绩波动与排名走势", scope: "cloud" },
+  { name: "zhixue_monthly_report_pack", label: "一键生成智学网月度学情 PDF 总报与每生知识图谱包", scope: "cloud" },
   { name: "lookup_student", label: "查询学生完整档案", scope: "cloud" },
   { name: "edupi_student_records", label: "读写学生学习与互动记录", scope: "cloud" },
   { name: "edupi_update_student_profile", label: "新建/修订学生档案与家校备注", scope: "cloud" },
@@ -1056,6 +1253,21 @@ export function buildCloudToolsForTurn(params: {
               class_name: { type: "string", description: "可选班级名筛选" },
             },
             required: ["student_name"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "zhixue_monthly_report_pack",
+          description: "基于智学网真实作业/考试数据与每生精准教学知识图谱，一键生成高清中文 A4《月度班级学情总报.pdf》与《全班每生薄弱知识图谱诊断手册.pdf》，并可打包为 .zip 发送到手机预览或转发微信。",
+          parameters: {
+            type: "object",
+            properties: {
+              month: { type: "string", description: "目标月份 YYYY-MM（如 2026-10），留空取最近已同步月份" },
+              class_name: { type: "string", description: "可选班级名称（如 3班 或 703班）" },
+              include_student_pack: { type: "boolean", description: "是否包含全班每生薄弱知识图谱诊断手册与 ZIP 打包（默认 true）" },
+            },
           },
         },
       },
@@ -2487,6 +2699,19 @@ export async function executeHarnessTool(params: {
       });
     }
     return JSON.stringify({ ok: true, ...buildZhixueStudentTrend(snaps, stuName) });
+  }
+
+  if (name === "zhixue_monthly_report_pack") {
+    const res = await generateZhixueMonthlyReportPack({
+      adminDb,
+      workspaceId,
+      sessionId,
+      linkedTaskId,
+      month: typeof args.month === "string" ? args.month.trim() : undefined,
+      className: typeof args.class_name === "string" ? args.class_name.trim() : undefined,
+      includeStudentPack: args.include_student_pack !== false,
+    });
+    return JSON.stringify(res);
   }
 
   if (name === "edupi_schedule_urgent_call") {

@@ -38,7 +38,7 @@ import {
 import { useResolvedClassRole } from '@/state/classRole';
 import { useOfflineHomeroomQueue } from '@/state/offlineQueue';
 import { useProactivePrefs } from '@/state/proactivePulse';
-import { useDashboardData } from '@/state/queries';
+import { useDashboardData, usePullToRefresh } from '@/state/queries';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -153,9 +153,9 @@ export default function HomeroomScreen() {
     return '待验收';
   }, [dutyQuery.data]);
 
-  const handleRefresh = () => {
+  const handleRefresh = async () => {
     if (!wslh.linked) return;
-    void Promise.all([
+    await Promise.all([
       dashQuery.refetch(),
       attQuery.refetch(),
       dutyQuery.refetch(),
@@ -163,6 +163,48 @@ export default function HomeroomScreen() {
       shopQuery.refetch(),
     ]);
   };
+  const { refreshing: manualRefreshing, onRefresh: onPullRefresh } = usePullToRefresh(handleRefresh);
+
+  const homeroomFocal = useMemo(() => {
+    if (!wslh.linked) {
+      return {
+        badge: '课堂速记',
+        title: '随时记下课堂观察，或一键开录这节课',
+        sub: '不用先配复杂规则，先记录或开录，小派会慢慢适配你的习惯。',
+        cta: '开始课堂实录',
+        onPress: () => router.push('/classroom-live' as Href),
+      };
+    }
+    const absent = dashQuery.data?.absentToday ?? 0;
+    if (canManageHomeroom && absent > 0) {
+      return {
+        badge: '此刻优先',
+        title: `今日缺勤 ${absent} 人，请核实请假情况`,
+        sub: attendanceSubmitted ? '已提交点名，可补充请假去向与家校联系' : '今日考勤尚未提交，点一下快速核对',
+        cta: '查看考勤点名',
+        onPress: () => setAttendanceOpen(true),
+      };
+    }
+    if (activeRisksCount > 0) {
+      return {
+        badge: '重点跟进',
+        title: `当前有 ${activeRisksCount} 条班级风险待关注`,
+        sub: '优先核查近期需要回访或家校沟通的学生记录',
+        cta: '去处理跟进',
+        onPress: () => router.push('/(tabs)/tasks' as Href),
+      };
+    }
+    return {
+      badge: '今日班务平稳',
+      title: canManageHomeroom && !attendanceSubmitted ? '今日考勤待点名' : '随时记下一笔课堂表现或谈话',
+      sub:
+        canManageHomeroom && !attendanceSubmitted
+          ? '3 秒网格速点，自动同步给家长与台账'
+          : '支持语音速记、拍照留痕与批量行为加减分',
+      cta: canManageHomeroom && !attendanceSubmitted ? '立即点名' : '随手留痕',
+      onPress: () => (canManageHomeroom && !attendanceSubmitted ? setAttendanceOpen(true) : setQuickNoteOpen(true)),
+    };
+  }, [activeRisksCount, attendanceSubmitted, canManageHomeroom, dashQuery.data?.absentToday, router, wslh.linked]);
 
   return (
     <View style={styles.root}>
@@ -170,13 +212,8 @@ export default function HomeroomScreen() {
         hideTitle
         eyebrow={wslh.linked ? undefined : `${classRole.badgeLabel} · 课堂速记与教学高频台`}
         background="plain"
-        refreshing={
-          dashQuery.isRefetching ||
-          attQuery.isRefetching ||
-          dutyQuery.isRefetching ||
-          shopQuery.isRefetching
-        }
-        onRefresh={handleRefresh}
+        refreshing={manualRefreshing}
+        onRefresh={onPullRefresh}
         headerRight={
           <>
             <IconButton
@@ -274,6 +311,33 @@ export default function HomeroomScreen() {
                   </View>
                 </Card>
               ) : null}
+
+              {/* #1 Clear Homeroom Focal Hero Card */}
+              <Card variant="elevated" padding="md">
+                <View style={{ gap: 10 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Pill label={homeroomFocal.badge} tone="accent" />
+                  </View>
+                  <View style={{ gap: 3 }}>
+                    <Text style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
+                      {homeroomFocal.title}
+                    </Text>
+                    <Text numberOfLines={2} style={[typography.footnote, { color: colors.textMuted }]}>
+                      {homeroomFocal.sub}
+                    </Text>
+                  </View>
+                  <Button
+                    title={homeroomFocal.cta}
+                    size="sm"
+                    variant="primary"
+                    fullWidth
+                    onPress={() => {
+                      triggerLightHaptic();
+                      homeroomFocal.onPress();
+                    }}
+                  />
+                </View>
+              </Card>
 
               {proactivePrefs.showQuickCloseCard !== false ? (
                 <HomeroomQuickCloseCard

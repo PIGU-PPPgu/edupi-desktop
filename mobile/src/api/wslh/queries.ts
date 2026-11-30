@@ -72,7 +72,7 @@ export function useWslhDashboardQuery(enabled = true) {
     queryKey: wslhKeys.dashboard(activeClassId),
     queryFn: () => wslhApi.dashboard.get(activeClassId),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 25_000,
+    staleTime: 180_000,
   });
 }
 
@@ -92,7 +92,7 @@ export function useWslhStudentProfileQuery(studentId: string | null, enabled = t
     queryKey: wslhKeys.studentProfile(activeClassId, studentId || ''),
     queryFn: () => wslhApi.students.profile(studentId!, activeClassId),
     enabled: linked && Boolean(activeClassId) && Boolean(studentId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -167,7 +167,7 @@ export function useWslhBehaviorListQuery(studentId?: string, enabled = true) {
     queryKey: wslhKeys.behaviorList(activeClassId, studentId),
     queryFn: () => wslhApi.behavior.list({ classId: activeClassId, studentId, limit: 40 }),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -177,7 +177,7 @@ export function useWslhBehaviorSummaryQuery(enabled = true) {
     queryKey: wslhKeys.behaviorSummary(activeClassId),
     queryFn: () => wslhApi.behavior.summary({ classId: activeClassId }),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -225,7 +225,7 @@ export function useWslhMomentsQuery(enabled = true) {
     queryKey: wslhKeys.moments(activeClassId),
     queryFn: () => wslhApi.moments.list(activeClassId),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -256,7 +256,7 @@ export function useWslhRecordingsQuery(enabled = true) {
     queryKey: wslhKeys.recordings(activeClassId),
     queryFn: () => wslhApi.recordings.list(),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -266,7 +266,7 @@ export function useWslhHomeworkListQuery(enabled = true) {
     queryKey: wslhKeys.homeworkList(activeClassId),
     queryFn: () => wslhApi.homework.list(activeClassId),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -343,7 +343,7 @@ export function useWslhRisksQuery(enabled = true) {
     queryKey: wslhKeys.risks(activeClassId),
     queryFn: () => wslhApi.risk.list({ classId: activeClassId }),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -419,7 +419,7 @@ export function useWslhFollowupsQuery(status: 'open' | 'closed' = 'open', enable
     queryKey: wslhKeys.followups(activeClassId, status),
     queryFn: () => wslhApi.followup.list({ classId: activeClassId, status }),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -467,7 +467,7 @@ export function useWslhTasksQuery(enabled = true) {
     queryKey: wslhKeys.tasks(activeClassId),
     queryFn: () => wslhApi.task.list({ classId: activeClassId, filter: 'all' }),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -540,7 +540,7 @@ export function useWslhNoticesQuery(enabled = true) {
     queryKey: wslhKeys.notices,
     queryFn: () => wslhApi.notices.list(),
     enabled: linked && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -577,7 +577,7 @@ export function useWslhScheduleQuery(year: number, month: number, enabled = true
     queryKey: wslhKeys.schedule(activeClassId, year, month),
     queryFn: () => wslhApi.schedule.list({ classId: activeClassId, year, month }),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -625,7 +625,7 @@ export function useWslhSeatingQuery(enabled = true) {
     queryKey: wslhKeys.seating(activeClassId),
     queryFn: () => wslhApi.seating.context(activeClassId),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -650,7 +650,7 @@ export function useWslhDutyTodayQuery(enabled = true) {
     queryKey: wslhKeys.dutyToday(activeClassId),
     queryFn: () => wslhApi.duty.getToday(activeClassId),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -726,7 +726,7 @@ export function useWslhPeListQuery(date?: string, enabled = true) {
     queryKey: wslhKeys.peList(activeClassId, date),
     queryFn: () => wslhApi.pe.list({ classId: activeClassId, ...(date ? { date } : {}) }),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -766,7 +766,7 @@ export function useWslhPraiseListQuery(enabled = true) {
     queryKey: wslhKeys.praiseList(activeClassId),
     queryFn: () => wslhApi.praise.list({ classId: activeClassId, limit: 40 }),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 25_000,
+    staleTime: 180_000,
   });
 }
 
@@ -817,7 +817,7 @@ export function useWslhShopOverviewQuery(enabled = true) {
     queryKey: wslhKeys.shopOverview(activeClassId),
     queryFn: () => wslhApi.shop.overview(activeClassId),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 25_000,
+    staleTime: 180_000,
   });
 }
 
@@ -827,7 +827,7 @@ export function useWslhShopProductsQuery(enabled = true) {
     queryKey: wslhKeys.shopProducts(activeClassId),
     queryFn: () => wslhApi.shop.products(activeClassId),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -840,7 +840,7 @@ export function useWslhShopOrdersQuery(
     queryKey: wslhKeys.shopOrders(activeClassId, status),
     queryFn: () => wslhApi.shop.orders(activeClassId, status),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 20_000,
+    staleTime: 180_000,
   });
 }
 
@@ -1045,7 +1045,7 @@ export function useWslhGrowthReportsQuery(enabled = true) {
     queryKey: wslhKeys.growthReports(activeClassId),
     queryFn: () => wslhApi.growthReport.list(activeClassId),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
 
@@ -1124,6 +1124,6 @@ export function useWslhClassReportsQuery(enabled = true) {
     queryKey: wslhKeys.classReports(activeClassId),
     queryFn: () => wslhApi.classReport.list(activeClassId),
     enabled: linked && Boolean(activeClassId) && enabled,
-    staleTime: 30_000,
+    staleTime: 180_000,
   });
 }
