@@ -517,6 +517,376 @@ async function zhixuePostJson(
     : payload);
 }
 
+export interface ZhixueDiscoveredClass {
+  classId: string;
+  className: string;
+  gradeCode?: string | null;
+}
+
+export class ZhixueClassMismatchError extends Error {
+  discoveredClasses: ZhixueDiscoveredClass[];
+  availableMonths: string[];
+  schoolId: string;
+  refreshedToken: string;
+
+  constructor(
+    message: string,
+    opts: {
+      discoveredClasses: ZhixueDiscoveredClass[];
+      availableMonths: string[];
+      schoolId: string;
+      refreshedToken: string;
+    },
+  ) {
+    super(message);
+    this.name = "ZhixueClassMismatchError";
+    this.discoveredClasses = opts.discoveredClasses;
+    this.availableMonths = opts.availableMonths;
+    this.schoolId = opts.schoolId;
+    this.refreshedToken = opts.refreshedToken;
+  }
+}
+
+const ZHIXUE_REPORT_PAGE_SIZE = 20;
+
+export function computeZhixueAcademicTerm(month: string): {
+  academicYear: number;
+  termName: string;
+  fallbackYears: number[];
+} {
+  const [year, monthNum] = month.split("-").map(Number);
+  const safeYear = Number.isFinite(year) ? year : new Date().getUTCFullYear();
+  const safeMonth = Number.isFinite(monthNum) ? monthNum : 9;
+  const termName = safeMonth >= 9 || safeMonth <= 2 ? "第一学期" : "第二学期";
+  // China school year: Sep-Dec belongs to `year` (第一学期), Jan-Feb belongs to `year - 1` (第一学期), Mar-Aug belongs to `year - 1` (第二学期)
+  const academicYear = safeMonth >= 9 ? safeYear : safeYear - 1;
+  const fallbackYears = academicYear === safeYear ? [safeYear - 1] : [safeYear];
+  return { academicYear, termName, fallbackYears };
+}
+
+export function toZhixueBeijingMonth(rawDeployTime: unknown): string {
+  const raw = String(rawDeployTime || "").trim();
+  if (!raw) return "";
+  if (raw.includes("T") && (raw.endsWith("Z") || /[+-]\d{2}:?\d{2}$/u.test(raw))) {
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms)) {
+      return new Date(ms + 8 * 3600_000).toISOString().slice(0, 7);
+    }
+  }
+  const m = raw.match(/^(\d{4}-\d{2})/u);
+  return m ? m[1] : raw.slice(0, 7);
+}
+
+export function computeZhixueTotalPages(
+  first: Record<string, unknown>,
+  pageSize = ZHIXUE_REPORT_PAGE_SIZE,
+  maxPages = 10,
+): number {
+  const reportedPages = Number(first.totalPages || 0);
+  const totalElements = Number(first.totalElements || 0);
+  const derivedPages = totalElements > 0 ? Math.ceil(totalElements / pageSize) : 0;
+  return Math.min(maxPages, Math.max(1, Number.isFinite(reportedPages) ? reportedPages : 0, derivedPages));
+}
+
+function parseChineseSmallInt(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if (/^\d+$/u.test(s)) return Number.parseInt(s, 10);
+  const digits: Record<string, number> = {
+    零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+  };
+  if (s === "十") return 10;
+  if (s.startsWith("十")) {
+    const ones = digits[s.slice(1)] ?? NaN;
+    return Number.isFinite(ones) ? 10 + ones : null;
+  }
+  if (s.endsWith("十")) {
+    const tens = digits[s.slice(0, -1)] ?? NaN;
+    return Number.isFinite(tens) ? tens * 10 : null;
+  }
+  if (s.includes("十")) {
+    const [a, b] = s.split("十");
+    const tens = digits[a] ?? NaN;
+    const ones = digits[b] ?? NaN;
+    return Number.isFinite(tens) && Number.isFinite(ones) ? tens * 10 + ones : null;
+  }
+  return digits[s] ?? null;
+}
+
+export function parseZhixueClassHint(raw: string): {
+  compact: string;
+  gradeNum: number | null;
+  classNum: number | null;
+} {
+  const ascii = String(raw || "")
+    .replace(/[０-９]/gu, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[（）()【】\[\]\s·\-—_]+/gu, "")
+    .trim();
+  if (!ascii) return { compact: "", gradeNum: null, classNum: null };
+
+  // 1. 3-digit grade+class code: e.g. "703班" / "703" / "812班"
+  const threeDigit = ascii.match(/^([1-9])(\d{2})班?$/u);
+  if (threeDigit) {
+    const g = Number.parseInt(threeDigit[1], 10);
+    const c = Number.parseInt(threeDigit[2], 10);
+    if (c > 0 && c <= 99) {
+      return { compact: ascii, gradeNum: g, classNum: c };
+    }
+  }
+
+  let gradeNum: number | null = null;
+  let rest = ascii;
+
+  const jrMap: Record<string, number> = { 初一: 7, 初二: 8, 初三: 9, 高一: 10, 高二: 11, 高三: 12 };
+  for (const [prefix, gNum] of Object.entries(jrMap)) {
+    if (rest.startsWith(prefix)) {
+      gradeNum = gNum;
+      rest = rest.slice(prefix.length);
+      break;
+    }
+  }
+  if (gradeNum === null) {
+    const gradeMatch = rest.match(/^([一二三四五六七八九十\d]+)年级/u);
+    if (gradeMatch) {
+      gradeNum = parseChineseSmallInt(gradeMatch[1]);
+      rest = rest.slice(gradeMatch[0].length);
+    } else {
+      const shortGrade = rest.match(/^([七八九])([一二三四五六七八九十\d]+)班$/u);
+      if (shortGrade) {
+        gradeNum = parseChineseSmallInt(shortGrade[1]);
+        rest = `${shortGrade[2]}班`;
+      }
+    }
+  }
+
+  let classNum: number | null = null;
+  const clsMatch = rest.match(/^([一二三四五六七八九十两\d]+)班?$/u);
+  if (clsMatch) {
+    const parsed = parseChineseSmallInt(clsMatch[1]);
+    if (parsed !== null && parsed > 0 && parsed <= 99) {
+      classNum = parsed;
+    }
+  }
+  return { compact: ascii, gradeNum, classNum };
+}
+
+export function matchZhixueClass(
+  targetClassName: string,
+  discoveredClasses: ZhixueDiscoveredClass[],
+  targetClassId?: string,
+): ZhixueDiscoveredClass | null {
+  if (!discoveredClasses.length) return null;
+  const cleanName = (targetClassName || "").trim();
+  const cleanId = (targetClassId || "").trim();
+
+  if (!cleanName) {
+    if (cleanId) {
+      const byId = discoveredClasses.find((c) => c.classId === cleanId);
+      if (byId) return byId;
+    }
+    return discoveredClasses[0];
+  }
+
+  // 1. Exact trimmed match
+  const exact = discoveredClasses.find((c) => c.className.trim() === cleanName);
+  if (exact) return exact;
+
+  // 2. Compact (whitespace/punctuation stripped) match
+  const targetHint = parseZhixueClassHint(cleanName);
+  const compactMatch = discoveredClasses.find(
+    (c) => parseZhixueClassHint(c.className).compact === targetHint.compact,
+  );
+  if (compactMatch) return compactMatch;
+
+  // 3. Semantic class number (+ optional grade) match: "703 班" / "七年级 3 班" / "3" -> "3班"
+  if (targetHint.classNum !== null) {
+    const sameClassNum = discoveredClasses.filter((c) => {
+      const ch = parseZhixueClassHint(c.className);
+      return ch.classNum === targetHint.classNum;
+    });
+    if (sameClassNum.length === 1) {
+      const candidate = sameClassNum[0];
+      const candGrade = candidate.gradeCode ? Number.parseInt(candidate.gradeCode, 10) : parseZhixueClassHint(candidate.className).gradeNum;
+      if (targetHint.gradeNum === null || !Number.isFinite(candGrade) || candGrade === targetHint.gradeNum) {
+        return candidate;
+      }
+    } else if (sameClassNum.length > 1 && targetHint.gradeNum !== null) {
+      const gradeFiltered = sameClassNum.filter((c) => {
+        const gCode = c.gradeCode ? Number.parseInt(c.gradeCode, 10) : parseZhixueClassHint(c.className).gradeNum;
+        return Number.isFinite(gCode) && gCode === targetHint.gradeNum;
+      });
+      if (gradeFiltered.length === 1) return gradeFiltered[0];
+    }
+  }
+
+  return null;
+}
+
+async function runBatched<T, R>(
+  items: T[],
+  batchSize: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += batchSize) {
+    const slice = items.slice(i, i + batchSize);
+    const chunk = await Promise.all(slice.map(worker));
+    out.push(...chunk);
+  }
+  return out;
+}
+
+function collectDiscoveredClassesAndMonths(reports: Array<Record<string, unknown>>): {
+  discoveredClasses: ZhixueDiscoveredClass[];
+  availableMonths: string[];
+} {
+  const classMap = new Map<string, ZhixueDiscoveredClass>();
+  const monthSet = new Set<string>();
+  for (const rep of reports) {
+    const m = toZhixueBeijingMonth(rep.homeworkDeployTime);
+    if (/^\d{4}-\d{2}$/u.test(m)) monthSet.add(m);
+    const repGrade = typeof rep.gradeCode === "string" && rep.gradeCode.trim() ? rep.gradeCode.trim() : null;
+    const list = Array.isArray(rep.classReportList) ? rep.classReportList : [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const c = item as Record<string, unknown>;
+      const cid = String(c.classId || "").trim();
+      const cname = String(c.className || "").trim();
+      if (cid && cname && !classMap.has(cid)) {
+        classMap.set(cid, { classId: cid, className: cname, gradeCode: repGrade });
+      }
+    }
+  }
+  const discoveredClasses = [...classMap.values()].sort((a, b) => {
+    const na = parseZhixueClassHint(a.className).classNum ?? 999;
+    const nb = parseZhixueClassHint(b.className).classNum ?? 999;
+    if (na !== nb) return na - nb;
+    return a.className.localeCompare(b.className, "zh-CN");
+  });
+  const availableMonths = [...monthSet].sort((a, b) => b.localeCompare(a));
+  return { discoveredClasses, availableMonths };
+}
+
+async function fetchZhixueTeacherReportList(opts: {
+  token: string;
+  cookieHeader: string;
+  schoolId: string;
+  phaseCode: string;
+  subjectCode: string;
+  gradeCode: string;
+  month: string;
+  maxPages?: number;
+}): Promise<{
+  reports: Array<Record<string, unknown>>;
+  discoveredClasses: ZhixueDiscoveredClass[];
+  availableMonths: string[];
+  resolvedSchoolId: string;
+  resolvedGradeCode: string;
+}> {
+  const listUrl = "https://gece.zhixue.com/api-platform-report/report/list/teacher";
+  const { academicYear, termName, fallbackYears } = computeZhixueAcademicTerm(opts.month);
+  const maxPages = opts.maxPages ?? 10;
+
+  const basePayload = {
+    title: "",
+    phaseCode: opts.phaseCode,
+    subjectCode: opts.subjectCode,
+    gradeCode: opts.gradeCode,
+    fromSource: "web",
+    page: 1,
+    size: ZHIXUE_REPORT_PAGE_SIZE,
+    orderBy: 2,
+    order: "desc",
+    hwTag: "",
+    hwQueryType: null,
+    classId: null,
+    token: opts.token,
+  };
+
+  // Probe cascade: screenClassType "" covers both 行政班(1) & 教学班(2); fallback cleanly across schoolId / year / term
+  const candidates: Array<Record<string, unknown>> = [
+    { schoolId: opts.schoolId, academicYear, termName, screenClassType: "" },
+    ...(opts.schoolId ? [{ schoolId: "", academicYear, termName, screenClassType: "" }] : []),
+    { schoolId: opts.schoolId, academicYear, termName, screenClassType: "1" },
+    { schoolId: opts.schoolId, academicYear, termName, screenClassType: "2" },
+    ...fallbackYears.map((fy) => ({ schoolId: "", academicYear: fy, termName, screenClassType: "" })),
+    { schoolId: "", academicYear, termName: "", screenClassType: "" },
+  ];
+
+  let winningQuery: Record<string, unknown> = { ...basePayload, ...candidates[0] };
+  let first: Record<string, unknown> = {};
+  let reports: Array<Record<string, unknown>> = [];
+
+  for (const overrides of candidates) {
+    const query = { ...basePayload, ...overrides };
+    const res = await zhixuePostJson(listUrl, query, opts.token, opts.cookieHeader);
+    const content = Array.isArray(res.content) ? (res.content as Array<Record<string, unknown>>) : [];
+    if (content.length > 0) {
+      winningQuery = query;
+      first = res;
+      reports = [...content];
+      break;
+    }
+  }
+
+  if (reports.length > 0 && maxPages > 1) {
+    const totalPages = computeZhixueTotalPages(first, ZHIXUE_REPORT_PAGE_SIZE, maxPages);
+    for (let p = 2; p <= totalPages; p += 1) {
+      if (reports.length < (p - 1) * ZHIXUE_REPORT_PAGE_SIZE) break;
+      const pageRes = await zhixuePostJson(listUrl, { ...winningQuery, page: p }, opts.token, opts.cookieHeader);
+      const pageContent = Array.isArray(pageRes.content) ? (pageRes.content as Array<Record<string, unknown>>) : [];
+      if (pageContent.length === 0) break;
+      reports.push(...pageContent);
+      if (pageContent.length < ZHIXUE_REPORT_PAGE_SIZE) break;
+    }
+  }
+
+  const { discoveredClasses, availableMonths } = collectDiscoveredClassesAndMonths(reports);
+  const sample0 = reports[0] || {};
+  const resolvedSchoolId = String(sample0.schoolId || opts.schoolId || "").trim();
+  const resolvedGradeCode = String(sample0.gradeCode || opts.gradeCode || "").trim();
+
+  return {
+    reports,
+    discoveredClasses,
+    availableMonths,
+    resolvedSchoolId,
+    resolvedGradeCode,
+  };
+}
+
+export async function probeZhixueClassesHttp(params: {
+  token: string;
+  cookieHeader?: string;
+  schoolId?: string;
+  subjectCode?: string;
+  phaseCode?: string;
+  month?: string;
+}): Promise<{
+  discoveredClasses: ZhixueDiscoveredClass[];
+  availableMonths: string[];
+  schoolId: string;
+  gradeCode: string;
+}> {
+  const bjMonth = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 7);
+  const res = await fetchZhixueTeacherReportList({
+    token: params.token,
+    cookieHeader: (params.cookieHeader || "").trim(),
+    schoolId: (params.schoolId || "").trim(),
+    phaseCode: (params.phaseCode || "04").trim(),
+    subjectCode: (params.subjectCode || "02").trim(),
+    gradeCode: "",
+    month: params.month || bjMonth,
+    maxPages: 1,
+  });
+  return {
+    discoveredClasses: res.discoveredClasses,
+    availableMonths: res.availableMonths,
+    schoolId: res.resolvedSchoolId,
+    gradeCode: res.resolvedGradeCode,
+  };
+}
+
 export async function syncZhixueMonthFromCloud(params: {
   creds: ZhixueStoredCredentials;
   month: string;
@@ -529,8 +899,10 @@ export async function syncZhixueMonthFromCloud(params: {
 }): Promise<{
   snapshot: ZhixueCanonicalSnapshot;
   refreshedToken: string;
-  discoveredClasses: Array<{ classId: string; className: string }>;
+  discoveredClasses: ZhixueDiscoveredClass[];
+  availableMonths: string[];
   schoolId: string;
+  gradeCode: string;
 }> {
   const { creds, month } = params;
   if (!/^\d{4}-\d{2}$/u.test(month)) {
@@ -546,95 +918,77 @@ export async function syncZhixueMonthFromCloud(params: {
 
   const token = verify.token;
   const cookieHeader = (creds.cookieHeader || "").trim();
-  const schoolId = (params.schoolId || creds.schoolId || verify.schoolId || "").trim();
-  if (!schoolId) {
-    throw new Error("未能自动识别学校 ID，请先在智学网网页打开一次教师工作台或手动填写 schoolId。");
-  }
-
+  const initialSchoolId = (params.schoolId || creds.schoolId || verify.schoolId || "").trim();
   const subjectCode = (params.subjectCode || creds.subjectCode || "02").trim();
   const phaseCode = (params.phaseCode || creds.phaseCode || "04").trim();
   const gradeCode = (params.gradeCode || creds.gradeCode || "").trim();
-  const targetClassName = (params.className || creds.className || "").trim();
-  const targetClassId = (params.classId || creds.classId || "").trim();
+  const targetClassName = (params.className ?? creds.className ?? "").trim();
+  const targetClassId = (params.classId ?? "").trim();
 
-  const [year, monthNum] = month.split("-").map(Number);
-  const termName = monthNum >= 9 || monthNum <= 2 ? "第一学期" : "第二学期";
-  const listUrl = "https://gece.zhixue.com/api-platform-report/report/list/teacher";
-  const reportListBody: Record<string, unknown> = {
-    title: "",
-    schoolId,
+  const fetched = await fetchZhixueTeacherReportList({
+    token,
+    cookieHeader,
+    schoolId: initialSchoolId,
     phaseCode,
     subjectCode,
     gradeCode,
-    academicYear: year,
-    termName,
-    fromSource: "web",
-    page: 1,
-    size: 50,
-    orderBy: 2,
-    order: "desc",
-    hwTag: "",
-    hwQueryType: null,
-    screenClassType: "2",
-    classId: targetClassId || null,
-    token,
-  };
+    month,
+    maxPages: 10,
+  });
 
-  const first = await zhixuePostJson(listUrl, reportListBody, token, cookieHeader);
-  const reports: Array<Record<string, unknown>> = Array.isArray(first.content)
-    ? [...(first.content as Array<Record<string, unknown>>)]
-    : [];
-  const totalPages = Math.min(20, Math.max(1, Number(first.totalPages || 1)));
-  for (let p = 2; p <= totalPages; p += 1) {
-    const pageRes = await zhixuePostJson(listUrl, { ...reportListBody, page: p }, token, cookieHeader);
-    if (Array.isArray(pageRes.content)) {
-      reports.push(...(pageRes.content as Array<Record<string, unknown>>));
-    }
+  const { reports, discoveredClasses, availableMonths } = fetched;
+  const schoolId = fetched.resolvedSchoolId || initialSchoolId;
+  const effectiveGradeCode = fetched.resolvedGradeCode || gradeCode;
+
+  if (discoveredClasses.length === 0) {
+    throw new Error("智学网本学期暂未查到班级作业记录，请确认学段/学科选择是否正确。");
   }
 
-  // Discover all classes visible in teacher reports
-  const classMap = new Map<string, string>();
-  for (const rep of reports) {
-    const list = Array.isArray(rep.classReportList) ? rep.classReportList : [];
-    for (const item of list) {
-      if (!item || typeof item !== "object") continue;
-      const c = item as Record<string, unknown>;
-      const cid = String(c.classId || "").trim();
-      const cname = String(c.className || "").trim();
-      if (cid && cname && !classMap.has(cid)) {
-        classMap.set(cid, cname);
-      }
-    }
-  }
-  const discoveredClasses = [...classMap.entries()].map(([classId, className]) => ({ classId, className }));
-
-  const effectiveClassName = targetClassName || discoveredClasses[0]?.className || "";
-  if (!effectiveClassName) {
-    throw new Error("智学网本学期暂未查到班级作业记录，请确认学段/学科选择或手动填写班级名称。");
+  const matchedClass = matchZhixueClass(targetClassName, discoveredClasses, targetClassId || creds.classId);
+  if (!matchedClass) {
+    const classListLabel = discoveredClasses.map((c) => c.className).join("、");
+    throw new ZhixueClassMismatchError(
+      `智学网未找到「${targetClassName}」，当前查到你的执教班级为：${classListLabel}。请直接点选班级标签后重试。`,
+      {
+        discoveredClasses,
+        availableMonths,
+        schoolId,
+        refreshedToken: token,
+      },
+    );
   }
 
-  const matchClass = (rep: Record<string, unknown>): Record<string, unknown> | undefined => {
+  const effectiveClassName = matchedClass.className;
+  const resolvedClassId = matchedClass.classId;
+
+  const findClassRep = (rep: Record<string, unknown>): Record<string, unknown> | undefined => {
     const list = Array.isArray(rep.classReportList) ? rep.classReportList : [];
     return list.find((item) => {
       if (!item || typeof item !== "object") return false;
       const c = item as Record<string, unknown>;
-      const nameOk = String(c.className || "").trim() === effectiveClassName;
-      const idOk = !targetClassId || String(c.classId || "") === targetClassId;
-      return nameOk && idOk;
+      const cid = String(c.classId || "").trim();
+      const cname = String(c.className || "").trim();
+      return (resolvedClassId && cid === resolvedClassId) || cname === effectiveClassName;
     }) as Record<string, unknown> | undefined;
   };
 
-  const firstMatched = reports.map(matchClass).find(Boolean);
-  const resolvedClassId = targetClassId || String(firstMatched?.classId || "").trim();
   const targetReports = reports.filter(
-    (rep) => String(rep.homeworkDeployTime || "").slice(0, 7) === month && Boolean(matchClass(rep)),
+    (rep) => toZhixueBeijingMonth(rep.homeworkDeployTime) === month && Boolean(findClassRep(rep)),
   );
 
   if (targetReports.length === 0) {
+    const classMonths = [...new Set(
+      reports
+        .filter((rep) => Boolean(findClassRep(rep)))
+        .map((rep) => toZhixueBeijingMonth(rep.homeworkDeployTime))
+        .filter((m) => /^\d{4}-\d{2}$/u.test(m)),
+    )].sort((a, b) => b.localeCompare(a));
     return {
       refreshedToken: token,
       discoveredClasses,
+      availableMonths: classMonths.length ? classMonths : availableMonths,
       schoolId,
+      gradeCode: effectiveGradeCode,
       snapshot: {
         version: 1,
         syncedAt: new Date().toISOString(),
@@ -645,7 +999,7 @@ export async function syncZhixueMonthFromCloud(params: {
           className: effectiveClassName,
           subjectCode,
           phaseCode,
-          gradeCode: gradeCode || null,
+          gradeCode: effectiveGradeCode || null,
           schoolId,
           classId: resolvedClassId || null,
         },
@@ -657,10 +1011,14 @@ export async function syncZhixueMonthFromCloud(params: {
   }
 
   const studentsById = new Map<string, ZhixueStudentSummary>();
-  const reportSummaries: ZhixueReportSummary[] = [];
+  const kpAgg = new Map<
+    string,
+    { name: string; rates: number[]; gradeRates: number[]; unMasterSum: number; hwCount: number }
+  >();
 
-  for (const rep of targetReports.slice(0, 35)) {
-    const classRep = matchClass(rep) || {};
+  const boundedReports = targetReports.slice(0, 35);
+  const reportSummaries = await runBatched(boundedReports, 4, async (rep): Promise<ZhixueReportSummary> => {
+    const classRep = findClassRep(rep) || {};
     const hwId = String(rep.homeworkId || "");
     const title = String(rep.title || "未命名作业");
     const deployedAt = typeof rep.homeworkDeployTime === "string" ? rep.homeworkDeployTime : null;
@@ -722,18 +1080,62 @@ export async function syncZhixueMonthFromCloud(params: {
       return { studentId, name: name || null, score, scoreRate, classRank };
     });
 
-    reportSummaries.push({
+    return {
       homeworkId: hwId,
       title,
       deployedAt,
       classReport: {
         submitNum: toNumeric(classRep.submitNum),
-        totalNum: toNumeric(classRep.totalNum),
-        score: toNumeric(classRep.score),
+        totalNum: toNumeric(classRep.totalStuNum ?? classRep.totalNum),
+        score: toNumeric(classRep.scoreRate ?? classRep.score),
       },
       students: mappedRows,
-    });
-  }
+    };
+  });
+
+  // Enrich real classroom knowledge-point weaknesses from up to 12 most recent reports (fast parallel batches)
+  await runBatched(boundedReports.slice(0, 12), 4, async (rep) => {
+    const hwId = String(rep.homeworkId || "");
+    if (!hwId || !resolvedClassId) return;
+    try {
+      const kpRes = await zhixuePostJson(
+        "https://gece.zhixue.com/api-platform-report/report/class/getClasKnowledgeAndHistoryAnalysis",
+        {
+          homeworkId: hwId,
+          classId: resolvedClassId,
+          isPyj: false,
+          isThird: false,
+          scoreType: 1,
+          hwType: 1,
+          istId: "",
+          token,
+        },
+        token,
+        cookieHeader,
+      );
+      const kList = Array.isArray(kpRes.knowledgeList) ? (kpRes.knowledgeList as Array<Record<string, unknown>>) : [];
+      for (const kp of kList) {
+        const name = String(kp.knowledgeName || "").trim();
+        if (!name) continue;
+        const views = Array.isArray(kp.classKnowledgeViewDTOList)
+          ? (kp.classKnowledgeViewDTOList as Array<Record<string, unknown>>)
+          : [];
+        const clsView = views.find((v) => String(v.classId || "") === resolvedClassId) || views[0];
+        const clsRate = normalizeScoreRatePct(toNumeric(clsView?.knowledgeScoreRate ?? kp.knowledgeScoreRate));
+        if (clsRate === null) continue;
+        const gRate = normalizeScoreRatePct(toNumeric(kp.gradeScoreRate));
+        const unMaster = toNumeric(clsView?.unMasterNum ?? kp.unMasterNum) ?? 0;
+        const entry = kpAgg.get(name) || { name, rates: [], gradeRates: [], unMasterSum: 0, hwCount: 0 };
+        entry.rates.push(clsRate);
+        if (gRate !== null) entry.gradeRates.push(gRate);
+        entry.unMasterSum += Math.max(0, Math.round(unMaster));
+        entry.hwCount += 1;
+        kpAgg.set(name, entry);
+      }
+    } catch {
+      // Non-fatal: report summary still succeeds without knowledge enrichment
+    }
+  });
 
   const studentsSummary: ZhixueStudentSummary[] = [...studentsById.values()].map((s) => {
     const rates = s.records
@@ -743,23 +1145,45 @@ export async function syncZhixueMonthFromCloud(params: {
     return { ...s, averageScoreRate: avg };
   });
 
-  const weakPoints = computeWeakPointsFromReports(reportSummaries);
+  const knowledgeWeakPoints: ZhixueWeakPointItem[] = [...kpAgg.values()]
+    .map((k) => {
+      const avg = Math.round((k.rates.reduce((a, b) => a + b, 0) / k.rates.length) * 10) / 10;
+      const gAvg = k.gradeRates.length
+        ? Math.round((k.gradeRates.reduce((a, b) => a + b, 0) / k.gradeRates.length) * 10) / 10
+        : null;
+      return {
+        title: k.name,
+        topic: gAvg !== null ? `年级均分率 ${gAvg}% · 涉及 ${k.hwCount} 次作业` : `涉及 ${k.hwCount} 次作业`,
+        avgScoreRate: avg,
+        errorRate: Math.round(Math.max(0, 100 - avg) * 10) / 10,
+        lowCount: Math.round(k.unMasterSum / Math.max(1, k.hwCount)),
+        sampleStudents: [],
+      };
+    })
+    .sort((a, b) => (a.avgScoreRate ?? 100) - (b.avgScoreRate ?? 100))
+    .slice(0, 12);
+
+  const weakPoints = knowledgeWeakPoints.length > 0
+    ? knowledgeWeakPoints
+    : computeWeakPointsFromReports(reportSummaries);
 
   return {
     refreshedToken: token,
     discoveredClasses,
+    availableMonths,
     schoolId,
+    gradeCode: effectiveGradeCode,
     snapshot: {
       version: 1,
       syncedAt: new Date().toISOString(),
       month,
       source: "cloud",
-      completeness: "base_performance",
+      completeness: knowledgeWeakPoints.length > 0 ? "knowledge_enriched" : "base_performance",
       config: {
         className: effectiveClassName,
         subjectCode,
         phaseCode,
-        gradeCode: gradeCode || null,
+        gradeCode: effectiveGradeCode || null,
         schoolId,
         classId: resolvedClassId || null,
       },

@@ -107,14 +107,18 @@ import {
 } from "./voice.ts";
 import {
   buildZhixueClassAnalytics,
+  buildZhixueSnapshotKey,
   getZhixueSubjectName,
   listZhixueSnapshots,
   normalizeExternalZhixueSnapshot,
+  probeZhixueClassesHttp,
   syncZhixueMonthFromCloud,
   upsertZhixueSnapshotToDb,
   verifyZhixueCredentialsHttp,
   ZHIXUE_PHASES,
   ZHIXUE_SUBJECTS,
+  ZhixueClassMismatchError,
+  type ZhixueSnapshotRow,
   type ZhixueStoredCredentials,
 } from "./zhixue.ts";
 
@@ -1574,10 +1578,50 @@ async function handleGet(request: Request): Promise<Response> {
     const creds = (conn?.credentials_json || {}) as ZhixueStoredCredentials;
     const meta = (conn?.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}) as Record<string, unknown>;
     const hasCloudAuth = Boolean(creds.token || creds.cookieHeader);
+    const isConnected = hasCloudAuth && conn?.enabled !== false && conn?.last_status !== "needs_login";
+    let availableClasses = Array.isArray(meta.available_classes) ? meta.available_classes : [];
+    let availableMonths = Array.isArray(meta.available_months) ? meta.available_months : [];
+
+    // Auto-discover teacher classes once if connected and not yet cached (makes chips appear immediately!)
+    if (isConnected && availableClasses.length === 0 && creds.token) {
+      try {
+        const probed = await probeZhixueClassesHttp({
+          token: creds.token,
+          cookieHeader: creds.cookieHeader,
+          schoolId: creds.schoolId,
+          subjectCode: creds.subjectCode || "02",
+          phaseCode: creds.phaseCode || "04",
+        });
+        if (probed.discoveredClasses.length > 0) {
+          availableClasses = probed.discoveredClasses;
+          availableMonths = probed.availableMonths;
+          await context.adminDb
+            .from("workspace_connectors")
+            .update({
+              credentials_json: {
+                ...creds,
+                ...(probed.schoolId && !creds.schoolId ? { schoolId: probed.schoolId } : {}),
+                ...(probed.gradeCode && !creds.gradeCode ? { gradeCode: probed.gradeCode } : {}),
+              },
+              meta_json: {
+                ...meta,
+                available_classes: probed.discoveredClasses,
+                available_months: probed.availableMonths,
+              },
+              updated_at: new Date().toISOString(),
+            })
+            .eq("workspace_id", context.workspaceId)
+            .eq("connector_id", "zhixue");
+        }
+      } catch {
+        // Non-fatal: status endpoint still returns fast even if Zhixue is momentarily slow
+      }
+    }
+
     return json({
       ok: true,
       zhixue: {
-        connected: hasCloudAuth && conn?.enabled !== false && conn?.last_status !== "needs_login",
+        connected: isConnected,
         has_cloud_auth: hasCloudAuth,
         has_token: Boolean(creds.token),
         has_cookies: Boolean(creds.cookieHeader),
@@ -1589,7 +1633,8 @@ async function handleGet(request: Request): Promise<Response> {
         school_name: typeof meta.school_name === "string" ? meta.school_name : null,
         last_sync_summary: typeof meta.last_sync_summary === "string" ? meta.last_sync_summary : null,
         desktop_last_synced_at: typeof meta.desktop_last_synced_at === "string" ? meta.desktop_last_synced_at : null,
-        available_classes: Array.isArray(meta.available_classes) ? meta.available_classes : [],
+        available_classes: availableClasses,
+        available_months: availableMonths,
         config: {
           class_name: creds.className || (snaps[0]?.class_name ?? ""),
           class_id: creds.classId || (snaps[0]?.class_id ?? ""),
@@ -5049,6 +5094,27 @@ async function handlePost(request: Request): Promise<Response> {
       : {}) as Record<string, unknown>;
     const nowIso = new Date().toISOString();
 
+    let discoveredClasses: Array<{ classId: string; className: string; gradeCode?: string | null }> = [];
+    let availableMonths: string[] = [];
+    let probedGradeCode = "";
+    if (verifiedToken) {
+      try {
+        const probed = await probeZhixueClassesHttp({
+          token: verifiedToken,
+          cookieHeader: rawCookie,
+          schoolId,
+          subjectCode: text(body.subject_code, 16) || "02",
+          phaseCode: text(body.phase_code, 16) || "04",
+        });
+        discoveredClasses = probed.discoveredClasses;
+        availableMonths = probed.availableMonths;
+        if (probed.schoolId && !schoolId) schoolId = probed.schoolId;
+        if (probed.gradeCode) probedGradeCode = probed.gradeCode;
+      } catch {
+        // Non-fatal: login still succeeds even if initial class probe fails
+      }
+    }
+
     const nextCreds: ZhixueStoredCredentials = {
       ...prevCreds,
       ...(verifiedToken ? { token: verifiedToken } : {}),
@@ -5058,12 +5124,14 @@ async function handlePost(request: Request): Promise<Response> {
       ...(schoolId ? { schoolId } : {}),
       ...(text(body.subject_code, 16) ? { subjectCode: text(body.subject_code, 16)! } : {}),
       ...(text(body.phase_code, 16) ? { phaseCode: text(body.phase_code, 16)! } : {}),
-      ...(text(body.grade_code, 16) ? { gradeCode: text(body.grade_code, 16)! } : {}),
+      ...(text(body.grade_code, 16) || probedGradeCode ? { gradeCode: text(body.grade_code, 16) || probedGradeCode } : {}),
     };
     const nextMeta = {
       ...prevMeta,
       ...(teacherName ? { teacher_name: teacherName } : {}),
       ...(schoolName ? { school_name: schoolName } : {}),
+      ...(discoveredClasses.length > 0 ? { available_classes: discoveredClasses } : {}),
+      ...(availableMonths.length > 0 ? { available_months: availableMonths } : {}),
       summary: teacherName ? `已直连 · ${teacherName}${schoolName ? `（${schoolName}）` : ""}` : "智学网云端会话已就绪",
     };
 
@@ -5091,6 +5159,8 @@ async function handlePost(request: Request): Promise<Response> {
       teacher_name: teacherName,
       school_name: schoolName,
       school_id: schoolId || null,
+      available_classes: discoveredClasses,
+      available_months: availableMonths,
       external_send: false,
     });
   }
@@ -5104,13 +5174,22 @@ async function handlePost(request: Request): Promise<Response> {
       .maybeSingle();
     const prevCreds = (existing?.credentials_json || {}) as ZhixueStoredCredentials;
     const nowIso = new Date().toISOString();
+    const nextClassName = typeof body.class_name === "string"
+      ? body.class_name.trim().slice(0, 120)
+      : (prevCreds.className ?? "");
+    const classNameChanged = nextClassName !== (prevCreds.className ?? "");
+    const nextClassId = typeof body.class_id === "string"
+      ? body.class_id.trim().slice(0, 160)
+      : classNameChanged
+        ? ""
+        : (prevCreds.classId ?? "");
     const nextCreds: ZhixueStoredCredentials = {
       ...prevCreds,
-      className: text(body.class_name, 120) ?? prevCreds.className ?? "",
+      className: nextClassName,
       subjectCode: text(body.subject_code, 16) ?? prevCreds.subjectCode ?? "02",
       phaseCode: text(body.phase_code, 16) ?? prevCreds.phaseCode ?? "04",
       gradeCode: typeof body.grade_code === "string" ? body.grade_code.trim().slice(0, 16) : prevCreds.gradeCode ?? "",
-      classId: typeof body.class_id === "string" ? body.class_id.trim().slice(0, 160) : prevCreds.classId ?? "",
+      classId: nextClassId,
       schoolId: typeof body.school_id === "string" && body.school_id.trim()
         ? body.school_id.trim().slice(0, 160)
         : prevCreds.schoolId ?? "",
@@ -5158,15 +5237,46 @@ async function handlePost(request: Request): Promise<Response> {
       const synced = await syncZhixueMonthFromCloud({
         creds,
         month,
-        className: text(body.class_name, 120) || undefined,
+        className: typeof body.class_name === "string" ? body.class_name.trim().slice(0, 120) : undefined,
         subjectCode: text(body.subject_code, 16) || undefined,
         phaseCode: text(body.phase_code, 16) || undefined,
         gradeCode: text(body.grade_code, 16) || undefined,
         schoolId: text(body.school_id, 160) || undefined,
         classId: text(body.class_id, 160) || undefined,
       });
-      const saved = await upsertZhixueSnapshotToDb(context.adminDb, context.workspaceId, synced.snapshot);
       const nowIso = new Date().toISOString();
+      const hasReports = synced.snapshot.reports.length > 0;
+      const saved: ZhixueSnapshotRow = hasReports
+        ? await upsertZhixueSnapshotToDb(context.adminDb, context.workspaceId, synced.snapshot)
+        : {
+          id: "empty-preview",
+          snapshot_key: buildZhixueSnapshotKey(
+            synced.snapshot.config.className,
+            synced.snapshot.config.subjectCode,
+            synced.snapshot.month,
+          ),
+          source: synced.snapshot.source,
+          class_name: synced.snapshot.config.className,
+          class_id: synced.snapshot.config.classId || null,
+          school_id: synced.snapshot.config.schoolId || null,
+          subject_code: synced.snapshot.config.subjectCode || "02",
+          subject_name: getZhixueSubjectName(synced.snapshot.config.subjectCode),
+          phase_code: synced.snapshot.config.phaseCode || "04",
+          grade_code: synced.snapshot.config.gradeCode || null,
+          month: synced.snapshot.month,
+          completeness: "empty",
+          reports_count: 0,
+          students_count: 0,
+          avg_score_rate: null,
+          reports_json: [],
+          students_json: [],
+          weak_points_json: [],
+          synced_at: nowIso,
+          updated_at: nowIso,
+        };
+      const emptyHint = !hasReports && synced.availableMonths.length > 0
+        ? `（该班有作业的月份：${synced.availableMonths.slice(0, 4).join("、")}）`
+        : "";
       await context.adminDb
         .from("workspace_connectors")
         .update({
@@ -5174,6 +5284,7 @@ async function handlePost(request: Request): Promise<Response> {
             ...creds,
             token: synced.refreshedToken,
             schoolId: synced.schoolId || creds.schoolId,
+            gradeCode: synced.gradeCode || creds.gradeCode,
             className: saved.class_name,
             classId: saved.class_id || creds.classId,
             subjectCode: saved.subject_code,
@@ -5182,7 +5293,8 @@ async function handlePost(request: Request): Promise<Response> {
           meta_json: {
             ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
             available_classes: synced.discoveredClasses,
-            last_sync_summary: `${saved.class_name} ${saved.month}：${saved.reports_count} 份作业，${saved.students_count} 名学生`,
+            available_months: synced.availableMonths,
+            last_sync_summary: `${saved.class_name} ${saved.month}：${saved.reports_count} 份作业，${saved.students_count} 名学生${emptyHint}`,
           },
           last_status: "ok",
           last_error: null,
@@ -5195,9 +5307,35 @@ async function handlePost(request: Request): Promise<Response> {
         ok: true,
         snapshot: buildZhixueClassAnalytics(saved),
         available_classes: synced.discoveredClasses,
+        available_months: synced.availableMonths,
+        ...(emptyHint ? { notice: `${saved.class_name} ${saved.month} 暂无已发布作业${emptyHint}` } : {}),
         external_send: false,
       });
     } catch (err) {
+      if (err instanceof ZhixueClassMismatchError) {
+        const nowIso = new Date().toISOString();
+        await context.adminDb
+          .from("workspace_connectors")
+          .update({
+            credentials_json: {
+              ...creds,
+              token: err.refreshedToken || creds.token,
+              schoolId: err.schoolId || creds.schoolId,
+            },
+            meta_json: {
+              ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
+              available_classes: err.discoveredClasses,
+              available_months: err.availableMonths,
+            },
+            last_status: "ok",
+            last_error: err.message.slice(0, 260),
+            last_tested_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq("workspace_id", context.workspaceId)
+          .eq("connector_id", "zhixue");
+        throw new ApiError(422, "zhixue_class_not_found", err.message);
+      }
       const rawMsg = err instanceof Error ? err.message : "智学网同步失败";
       const isNeedsLogin = rawMsg.startsWith("NEEDS_LOGIN:");
       const cleanMsg = rawMsg.replace(/^NEEDS_LOGIN:/u, "");

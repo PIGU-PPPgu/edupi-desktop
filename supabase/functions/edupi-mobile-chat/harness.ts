@@ -2371,6 +2371,40 @@ export async function executeHarnessTool(params: {
         subjectCode: typeof args.subject_code === "string" ? args.subject_code.trim() : undefined,
         phaseCode: typeof args.phase_code === "string" ? args.phase_code.trim() : undefined,
       });
+      if (synced.snapshot.reports.length === 0) {
+        await adminDb
+          .from("workspace_connectors")
+          .update({
+            credentials_json: {
+              ...creds,
+              token: synced.refreshedToken,
+              schoolId: synced.schoolId || creds.schoolId,
+              gradeCode: synced.gradeCode || creds.gradeCode,
+            },
+            meta_json: {
+              ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
+              available_classes: synced.discoveredClasses,
+              available_months: synced.availableMonths,
+            },
+            last_status: "ok",
+            last_error: null,
+            last_tested_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("workspace_id", workspaceId)
+          .eq("connector_id", "zhixue");
+        return JSON.stringify({
+          ok: true,
+          empty: true,
+          class_name: synced.snapshot.config.className,
+          month,
+          available_classes: synced.discoveredClasses,
+          available_months: synced.availableMonths,
+          hint: synced.availableMonths.length > 0
+            ? `${synced.snapshot.config.className} 在 ${month} 暂无作业，可改查有数据的月份：${synced.availableMonths.join("、")}`
+            : `${synced.snapshot.config.className} 在 ${month} 暂无已发布作业`,
+        });
+      }
       const saved = await upsertZhixueSnapshotToDb(adminDb, workspaceId, synced.snapshot);
       await adminDb
         .from("workspace_connectors")
@@ -2379,12 +2413,14 @@ export async function executeHarnessTool(params: {
             ...creds,
             token: synced.refreshedToken,
             schoolId: synced.schoolId || creds.schoolId,
+            gradeCode: synced.gradeCode || creds.gradeCode,
             className: saved.class_name,
             classId: saved.class_id || creds.classId,
           },
           meta_json: {
             ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
             available_classes: synced.discoveredClasses,
+            available_months: synced.availableMonths,
             last_sync_summary: `${saved.class_name} ${saved.month}：${saved.reports_count} 份作业，${saved.students_count} 名学生`,
           },
           last_status: "ok",
@@ -2394,7 +2430,12 @@ export async function executeHarnessTool(params: {
         })
         .eq("workspace_id", workspaceId)
         .eq("connector_id", "zhixue");
-      return JSON.stringify({ ok: true, analytics: buildZhixueClassAnalytics(saved) });
+      return JSON.stringify({
+        ok: true,
+        analytics: buildZhixueClassAnalytics(saved),
+        available_classes: synced.discoveredClasses,
+        available_months: synced.availableMonths,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "智学网同步失败";
       return JSON.stringify({
