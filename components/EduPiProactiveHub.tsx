@@ -77,10 +77,11 @@ export function EduPiProactiveHub({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const hasLoadedRef = useRef(false);
   const panelRef = useModalDismiss<HTMLElement>(() => onOpenChange(false), open);
 
   const load = useCallback(async (signal?: AbortSignal, showLoading = false) => {
-    if (showLoading) setLoading(true);
+    if (showLoading && !hasLoadedRef.current) setLoading(true);
     try {
       const [nextKernel, reminderResult, workspaceResult] = await Promise.all([
         readEduPiKernel(signal),
@@ -88,6 +89,7 @@ export function EduPiProactiveHub({
         fetch("/api/edupi/workspace", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as { data?: EducationContract } : null).catch(() => null),
       ]);
       if (signal?.aborted) return;
+      hasLoadedRef.current = true;
       setKernel(nextKernel);
       setReminders(Array.isArray(reminderResult?.items) ? reminderResult.items : []);
       if (workspaceResult?.data) setData(workspaceResult.data);
@@ -104,7 +106,7 @@ export function EduPiProactiveHub({
     const controller = new AbortController();
     let visible = false;
     const refreshIfVisible = () => {
-      if (visible && document.visibilityState === "visible") void load(controller.signal, true);
+      if (visible && document.visibilityState === "visible") void load(controller.signal, !hasLoadedRef.current);
     };
     const observer = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
@@ -118,15 +120,35 @@ export function EduPiProactiveHub({
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    void load(controller.signal, true);
+    void load(controller.signal, !hasLoadedRef.current);
     return () => controller.abort();
   }, [load, open]);
 
   const pendingReminders = useMemo(() => reminders.filter((item) => !item.withdrawn && !item.handled && !item.snoozedUntil && isProactiveReminderForeground(item, policy, data || {})).sort((left, right) => compareForegroundReminders(left, right, policy, data || {})), [reminders, policy, data]);
+  const unreadReminderCount = useMemo(() => pendingReminders.filter((item) => !item.read).length, [pendingReminders]);
   const allRuns = useMemo(() => kernel.runs.slice().sort((left, right) => Number(right.status === "running" || right.status === "awaiting_delivery") - Number(left.status === "running" || left.status === "awaiting_delivery") || right.updatedAt.localeCompare(left.updatedAt)), [kernel.runs]);
   const runs = useMemo(() => allRuns.filter(run => isProactiveRunForeground(run, policy, data || {})), [allRuns, policy, data]);
   const badge = proactiveBadgeCount(kernel, reminders, policy, data || {});
   const triggerLabel = badge > 0 ? `主动协作，${badge} 项动态` : "主动协作";
+
+  const markAllRead = async () => {
+    setBusy("read_all");
+    setError("");
+    try {
+      const response = await fetch("/api/edupi/reminders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "*", type: "read_all" }),
+      });
+      if (!response.ok) throw new Error("全部已读失败");
+      const result = await response.json() as { items?: Reminder[] };
+      if (Array.isArray(result.items)) setReminders(result.items);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "全部已读失败");
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const openReminder = async (item: Reminder) => {
     setBusy(`reminder:${item.id}`);
@@ -176,7 +198,7 @@ export function EduPiProactiveHub({
         {!loading && !listMode && runs.length > 0 ? <section className="edupi-proactive-hub__group"><h3>运行事项</h3><EduPiListPreview rows={runs} renderRow={renderRun} onShowAll={() => setListMode("runs")} /></section> : null}
         {!loading && !listMode && pendingReminders.length === 0 && runs.length === 0 && !error ? <p className="edupi-proactive-hub__empty">暂无主动动态</p> : null}
       </div>
-      <footer><button type="button" aria-label="打开全部提醒" title="打开全部提醒" onClick={() => { onOpenChange(false); onOpenReminders(); }}><BellIcon /></button><button type="button" onClick={() => setListMode("history")}>历史 <span>{allRuns.length}</span></button><button type="button" aria-label="刷新主动协作" title="刷新" disabled={loading} onClick={() => void load(undefined, true)}><span aria-hidden="true">↻</span></button></footer>
+      <footer><button type="button" aria-label="打开全部提醒" title="打开全部提醒" onClick={() => { onOpenChange(false); onOpenReminders(); }}><BellIcon /></button>{unreadReminderCount > 0 ? <button type="button" className="edupi-proactive-hub__read-all" disabled={Boolean(busy)} onClick={() => void markAllRead()}>{busy === "read_all" ? "处理中…" : "全部已读"}</button> : null}<button type="button" onClick={() => setListMode("history")}>历史 <span>{allRuns.length}</span></button><button type="button" aria-label="刷新主动协作" title="刷新" disabled={loading} onClick={() => void load(undefined, false)}><span aria-hidden="true">↻</span></button></footer>
     </section> : null}
   </div>;
 }

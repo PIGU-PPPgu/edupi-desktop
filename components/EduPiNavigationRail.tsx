@@ -19,6 +19,7 @@ type Props = {
   onOpenProactive: () => void;
   onOpenGuide: () => void;
   onOpenPhoneControl: () => void;
+  onOpenQuickEntry?: () => void;
   onCollapse: () => void;
 };
 
@@ -55,7 +56,7 @@ function PhoneControlIcon() {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5" /><line x1="10" y1="18" x2="14" y2="18" /></svg>;
 }
 
-export function EduPiNavigationRail({ activeView, pendingReviewCount, runningAgentCount, memoryCount, workspaceLabel, collapsed, onSelect, onOpenSettings, onOpenProactive, onOpenGuide, onOpenPhoneControl, onCollapse }: Props) {
+export function EduPiNavigationRail({ activeView, pendingReviewCount, runningAgentCount, memoryCount, workspaceLabel, collapsed, onSelect, onOpenSettings, onOpenProactive, onOpenGuide, onOpenPhoneControl, onOpenQuickEntry, onCollapse }: Props) {
   const router = useRouter();
   const item = (view: WorkbenchView) => {
     const config = workbenchViews.find((entry) => entry.id === view)!;
@@ -65,6 +66,15 @@ export function EduPiNavigationRail({ activeView, pendingReviewCount, runningAge
   return (
     <nav className={`edupi-teacher-rail${collapsed ? " is-collapsed" : ""}`} aria-label="EduPi 主导航">
       <div className="edupi-teacher-rail__brand"><EduPiBrandMark /><div><strong>EduPi</strong><small>{workspaceLabel}</small></div><button type="button" className="edupi-teacher-rail__collapse" onClick={onCollapse} title={collapsed ? "展开主导航" : "收起主导航"} aria-label={collapsed ? "展开主导航" : "收起主导航"} aria-expanded={!collapsed}><EduPiSidebarIcon expanded={!collapsed} /></button></div>
+      {onOpenQuickEntry ? (
+        <button type="button" className="edupi-teacher-rail__command" title="快速指令与搜索 (⌘K)" aria-label="快速指令与搜索" onClick={onOpenQuickEntry}>
+          <span className="edupi-teacher-rail__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
+          </span>
+          <span className="edupi-teacher-rail__text">快速指令</span>
+          <kbd aria-hidden="true">⌘K</kbd>
+        </button>
+      ) : null}
       <div className="edupi-teacher-rail__items">
         {groups.map((group) => <section className="edupi-teacher-rail__group" key={group.label}><div className="edupi-teacher-rail__group-title">{group.label}</div>{group.views.map(item)}</section>)}
       </div>

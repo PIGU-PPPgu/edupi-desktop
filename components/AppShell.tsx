@@ -20,7 +20,10 @@ import { EDUPI_EDUCATION_SCOPE_CHANGED } from "@/lib/edupi-cloud-events";
 import "@/app/edupi-first-run.css";
 import { isEducationModule, type EducationModule } from "@/lib/edupi-education-ui";
 import { moduleFromView, viewFromModule, type TaskStage, type WorkbenchView } from "@/lib/edupi-workbench";
-import type { DesktopControlInput } from "@/lib/edupi-desktop-control";
+import { desktopControlLabel, type DesktopControlInput } from "@/lib/edupi-desktop-control";
+import { studentRecordKey } from "@/lib/edupi-student-roster-model";
+import { encodeFilePathForApi } from "@/lib/file-paths";
+import { EduPiAgentActionToast, type EduPiAgentActionNotice } from "./EduPiAgentActionToast";
 import type { ComputerUseBridgeResult, ComputerUseInput } from "@/lib/edupi-computer-use";
 import type { KernelRunAction } from "@/lib/edupi-kernel-display";
 import { runComputerUseFromAgent, setComputerUseEnabledNative } from "@/lib/desktop-computer-use";
@@ -192,6 +195,8 @@ export function AppShell() {
   const adminUpdateBusyRef = useRef(adminUpdateBusy);
   adminUpdateBusyRef.current = adminUpdateBusy;
   const [proactiveOpenRequest, setProactiveOpenRequest] = useState(0);
+  const [agentActionNotice, setAgentActionNotice] = useState<EduPiAgentActionNotice | null>(null);
+  const [pendingQuickCommand, setPendingQuickCommand] = useState<{ text: string; openId: string } | null>(null);
   const [edupiEducationModule, setEduPiEducationModule] = useState<EducationModule | null>("home");
   useEffect(() => {
     const handler = () => {
@@ -531,6 +536,9 @@ export function AppShell() {
     params.set("view", view);
     params.delete("task");
     params.delete("stage");
+    params.delete("taskDetail");
+    params.delete("reminders");
+    if (view !== "homeroom" && view !== "students") params.delete("student");
     router.replace(`/?${params.toString()}`, { scroll: false });
   }, [router, searchParams]);
 
@@ -555,6 +563,22 @@ export function AppShell() {
     setPendingEduPiContext({ context: createComposerContext("学生档案更新", "学生档案更新"), openId: crypto.randomUUID() });
     requestAnimationFrame(() => chatInputRef.current?.focus());
   }, [openEducationView]);
+
+  const sendEduPiQuickCommand = useCallback((prompt: string) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    openEducationView("chat");
+    setPendingQuickCommand({ text: trimmed, openId: crypto.randomUUID() });
+    requestAnimationFrame(() => chatInputRef.current?.focus());
+  }, [openEducationView]);
+
+  const undoEduPiAgentAction = useCallback((notice: EduPiAgentActionNotice) => {
+    setAgentActionNotice(null);
+    if (notice.closeDrawerOnUndo) window.dispatchEvent(new CustomEvent("edupi-close-panel"));
+    if (notice.previousSearch !== null) {
+      router.replace(notice.previousSearch ? `/${notice.previousSearch}` : "/", { scroll: false });
+    }
+  }, [router]);
 
   const openQuickEntry = useCallback(() => {
     setQuickEntryOpen(true);
@@ -941,6 +965,16 @@ export function AppShell() {
   }, [router, searchParams]);
 
   const handleEduPiAppAction = useCallback(async (action: DesktopControlInput): Promise<boolean> => {
+    const previousSearch = typeof window !== "undefined" ? window.location.search : null;
+    const notifyAction = (closeDrawerOnUndo = false) => {
+      if (action.action === "show_window" || action.action === "close_panel") return;
+      setAgentActionNotice({
+        id: crypto.randomUUID(),
+        label: desktopControlLabel(action),
+        previousSearch,
+        closeDrawerOnUndo,
+      });
+    };
     if (action.action === "show_window") {
       if (!isTauriDesktop()) return false;
       await showMainWindowNative();
@@ -948,6 +982,7 @@ export function AppShell() {
     }
     if (action.action === "open_settings") {
       openEduPiAdmin("settings");
+      notifyAction();
       return true;
     }
     if (action.action === "open_context") {
@@ -955,6 +990,22 @@ export function AppShell() {
       setAppSettingsOpen(false);
       setEduPiAdminOpen(false);
       setEduPiEducationModule("context");
+      notifyAction();
+      return true;
+    }
+    if (action.action === "open_proactive") {
+      openEduPiProactive();
+      notifyAction();
+      return true;
+    }
+    if (action.action === "open_reminders") {
+      const reminderParams = new URLSearchParams(searchParams.toString());
+      reminderParams.set("edupi", "1");
+      reminderParams.set("module", "home");
+      reminderParams.set("view", "chat");
+      reminderParams.set("reminders", "1");
+      router.replace(`/?${reminderParams.toString()}`, { scroll: false });
+      notifyAction();
       return true;
     }
     if (action.action === "close_panel") {
@@ -973,6 +1024,46 @@ export function AppShell() {
     if (action.action === "set_inspector") {
       params.set("inspector", action.open ? "1" : "0");
       router.replace(`/?${params.toString()}`, { scroll: false });
+      notifyAction();
+      return true;
+    }
+    if (action.action === "open_file") {
+      const response = await fetch("/api/edupi/workspace", { cache: "no-store" });
+      if (!response.ok) return false;
+      const { data } = await response.json() as { data?: { workspace?: string } };
+      const workspace = data?.workspace;
+      if (!workspace || workspace.startsWith("cloud:")) return false;
+      const fullPath = `${workspace.replace(/[\\/]$/, "")}/${action.relativePath}`;
+      const check = await fetch(`/api/files/${encodeFilePathForApi(fullPath)}`, { cache: "no-store" });
+      if (!check.ok) return false;
+      window.dispatchEvent(new CustomEvent("edupi-open-file", { detail: { path: fullPath } }));
+      notifyAction(true);
+      return true;
+    }
+    if (action.action === "open_student") {
+      const response = await fetch("/api/edupi/workspace", { cache: "no-store" });
+      if (!response.ok) return false;
+      const { data } = await response.json() as { data?: { students?: Array<Record<string, unknown>> } };
+      const students = Array.isArray(data?.students) ? data.students : [];
+      const query = action.student.trim().toLocaleLowerCase();
+      let matchedIndex = students.findIndex((student, index) => studentRecordKey(student, index).toLocaleLowerCase() === query);
+      if (matchedIndex < 0) {
+        matchedIndex = students.findIndex((student) => typeof student.name === "string" && student.name.trim().toLocaleLowerCase() === query);
+      }
+      if (matchedIndex < 0) {
+        matchedIndex = students.findIndex((student) => typeof student.name === "string" && student.name.trim().toLocaleLowerCase().includes(query));
+      }
+      if (matchedIndex < 0) return false;
+      const key = studentRecordKey(students[matchedIndex], matchedIndex);
+      setEduPiEducationModule("students");
+      params.set("module", "students");
+      params.set("view", "homeroom");
+      params.set("student", key);
+      params.delete("task");
+      params.delete("stage");
+      params.delete("reminders");
+      router.replace(`/?${params.toString()}`, { scroll: false });
+      notifyAction();
       return true;
     }
     if (action.action === "open_document") {
@@ -983,6 +1074,7 @@ export function AppShell() {
       params.set("module", "home"); params.set("view", "dashboard"); params.set("document", action.documentId);
       params.delete("task"); params.delete("stage");
       router.replace(`/?${params.toString()}`, { scroll: false });
+      notifyAction(true);
       return true;
     }
     if (action.action === "open_task") {
@@ -995,6 +1087,7 @@ export function AppShell() {
       params.set("task", action.taskId);
       params.set("stage", action.stage || "brief");
       router.replace(`/?${params.toString()}`, { scroll: false });
+      notifyAction();
       return true;
     }
 
@@ -1006,9 +1099,11 @@ export function AppShell() {
       params.delete("task");
       params.delete("stage");
     }
+    params.delete("reminders");
     router.replace(`/?${params.toString()}`, { scroll: false });
+    notifyAction();
     return true;
-  }, [adminUpdateBusy, openEduPiAdmin, router, searchParams]);
+  }, [adminUpdateBusy, openEduPiAdmin, openEduPiProactive, router, searchParams]);
 
   const [reminderDraft, setReminderDraft] = useState<{ taskId: string; title: string; context?: EduPiComposerContext; openId?: string } | null>(null);
   const continueReminder = useCallback(async (taskId: string) => {
@@ -1584,6 +1679,9 @@ export function AppShell() {
       teacherDraftText={pendingTeacherDraft?.text}
       teacherDraftOpenId={pendingTeacherDraft?.openId}
       onTeacherDraftApplied={(openId) => setPendingTeacherDraft((current) => current?.openId === openId ? null : current)}
+      quickCommandText={pendingQuickCommand?.text}
+      quickCommandOpenId={pendingQuickCommand?.openId}
+      onQuickCommandApplied={(openId) => setPendingQuickCommand((current) => current?.openId === openId ? null : current)}
       reminderTitle={reminderDraft?.taskId === searchParams.get("task") ? reminderDraft.title : undefined}
       reminderDraftKey={!selectedSession && searchParams.get("task") && effectiveNewSessionCwd ? `reminder:${effectiveNewSessionCwd}:${searchParams.get("task")}` : undefined}
       onEduPiComputerAction={handleEduPiComputerAction}
@@ -2201,6 +2299,7 @@ export function AppShell() {
               onPrepareAgentPrompt={(prompt) => setPendingEduPiContext({ context: createComposerContext(prompt), openId: crypto.randomUUID() })}
               onReplaceAgentPrompt={(prompt) => setPendingEduPiContext({ context: createComposerContext(prompt), openId: crypto.randomUUID() })}
               onPrepareTeacherDraft={(text) => setPendingTeacherDraft({ text, openId: crypto.randomUUID() })}
+              onSendAgentPrompt={sendEduPiQuickCommand}
               quickEntryOpen={quickEntryOpen}
               onOpenQuickEntry={openQuickEntry}
               onNewConversation={(cwd) => handleEducationNewSession("home", cwd)}
@@ -2458,6 +2557,7 @@ export function AppShell() {
       />
     )}
     <UpdateReminder onOpenSettings={() => openEduPiAdmin("about")} />
+    <EduPiAgentActionToast notice={agentActionNotice} onUndo={undoEduPiAgentAction} onDismiss={() => setAgentActionNotice(null)} />
     </EduPiForegroundProvider>
   );
 }

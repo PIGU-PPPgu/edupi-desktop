@@ -18,7 +18,7 @@ import {
   TodayWorkReviewError,
 } from "@/lib/edupi-today-work";
 import { summarizeL4Preparation, type L4PreparationSummaryItem } from "@/lib/edupi-l4-preparation";
-import { groupWorkCandidates, taskDisplayTitle, taskStatusLabel, workCandidateReasonLabel, type WorkCandidateGroups } from "@/lib/edupi-workbench";
+import { groupWorkCandidates, taskArtifactFile, taskDisplayTitle, taskStatusLabel, workCandidateReasonLabel, type WorkCandidateGroups } from "@/lib/edupi-workbench";
 import { todayActiveTasks } from "@/lib/edupi-work-case";
 import { canRetryFeedbackEligibility, prepareTeacherFeedbackCapture, recordTeacherFeedback, TeacherFeedbackError, type TeacherFeedbackCapture, type TeacherFeedbackDecision, type TeacherFeedbackUsefulness } from "@/lib/edupi-teacher-feedback";
 import { isTauriDesktop } from "@/lib/desktop-updater";
@@ -33,6 +33,7 @@ type Props = {
   data: EducationContract;
   onEducation: (data: EducationContract) => void;
   onTaskDetail: (task: TeacherTask) => void;
+  onOpenFile?: (path: string) => void;
   selectedObjectId?: string | null;
   onObject?: (id: string) => void;
   onCalendarSelection?: (selection: CalendarItemSelection) => void;
@@ -268,7 +269,7 @@ function capabilityCopy(capability: WorkCandidateReviewCapability): string | nul
   return capability.enabled ? null : "当前仅可查看，待办审核暂不可用。";
 }
 
-export function EduPiTodayWork({ data, onEducation, onTaskDetail, selectedObjectId, onObject, onCalendarSelection }: Props) {
+export function EduPiTodayWork({ data, onEducation, onTaskDetail, onOpenFile, selectedObjectId, onObject, onCalendarSelection }: Props) {
   const policy = useEduPiForegroundPolicy();
   const groups = groupWorkCandidates(data.workCandidates, policy.today, { ...policy, ...data });
   const history = data.workCandidates.filter(candidate => !isCandidateForeground(candidate, policy, data));
@@ -710,16 +711,58 @@ export function EduPiTodayWork({ data, onEducation, onTaskDetail, selectedObject
     </section>;
   };
 
+  const resolveL4Target = (item: L4PreparationSummaryItem) => {
+    const workCase = data.workCases.find((entry) => entry.id === item.workCaseId) ?? null;
+    const task = workCase?.taskId ? taskById.get(workCase.taskId) ?? null : null;
+    const canOpenLocal = Boolean(data.workspace && !data.workspace.startsWith("cloud:"));
+    const embeddedRelativePath = workCase?.artifacts?.find((file) => file.relativePath)?.relativePath ?? null;
+    const artifact = canOpenLocal && !embeddedRelativePath && workCase?.artifactIds?.length
+      ? (data.generatedArtifacts ?? []).find((file) => workCase.artifactIds.includes(file.artifact_id))
+      : null;
+    const rawRelativePath = embeddedRelativePath || artifact?.relative_path || null;
+    const artifactPath = canOpenLocal && rawRelativePath
+      ? `${data.workspace.replace(/[\\/]$/, "")}/${rawRelativePath.replace(/^\.\//, "")}`
+      : canOpenLocal && task ? taskArtifactFile(task, data.workspace)?.path ?? null : null;
+    return { task, artifactPath };
+  };
+
+  const renderL4Item = (item: L4PreparationSummaryItem) => {
+    const { task, artifactPath } = resolveL4Target(item);
+    const canOpenArtifact = Boolean(artifactPath && onOpenFile);
+    const clickable = canOpenArtifact || Boolean(task);
+    if (!clickable) {
+      return (
+        <article className="edupi-today-l4__item" key={item.workCaseId}>
+          <strong>{item.statusLabel}</strong>
+          <p>{item.title}</p>
+        </article>
+      );
+    }
+    return (
+      <article className="edupi-today-l4__item is-actionable" key={item.workCaseId}>
+        <button
+          type="button"
+          className="edupi-today-l4__action"
+          onClick={() => {
+            if (canOpenArtifact && artifactPath && onOpenFile) onOpenFile(artifactPath);
+            else if (task) onTaskDetail(task);
+          }}
+        >
+          <span>
+            <strong>{item.statusLabel}</strong>
+            <p>{item.title}</p>
+          </span>
+          <em>{canOpenArtifact ? "查看产物 ›" : "查看任务 ›"}</em>
+        </button>
+      </article>
+    );
+  };
+
   const renderL4Group = (group: (typeof L4_GROUP_LABELS)[number], items: L4PreparationSummaryItem[]) => items.length === 0 ? null : (
     <section className={`edupi-today-l4__group is-${group.key}`} aria-label={group.title} key={group.key}>
       <header><h4>{group.title}</h4><span>{items.length} 项</span></header>
       <div className="edupi-today-l4__items">
-        <EduPiListPreview rows={items} onShowAll={() => openList(`l4-${group.key}`)} renderRow={item => (
-          <article className="edupi-today-l4__item" key={item.workCaseId}>
-            <strong>{item.statusLabel}</strong>
-            <p>{item.title}</p>
-          </article>
-        )} />
+        <EduPiListPreview rows={items} onShowAll={() => openList(`l4-${group.key}`)} renderRow={renderL4Item} />
       </div>
     </section>
   );
@@ -747,7 +790,7 @@ export function EduPiTodayWork({ data, onEducation, onTaskDetail, selectedObject
     {isCandidateList ? <EduPiPagedRows rows={groups[listGroup]} memoryKey={`today:${listGroup}`} renderRow={candidate => renderCandidate(candidate, true)} />
       : listGroup === "history" ? <EduPiPagedRows rows={[...history.map(candidate => ({ candidate, task: null })), ...historyTasks.map(task => ({ candidate: null, task }))]} memoryKey="today:history" renderRow={row => row.candidate ? renderHistorical(row.candidate) : renderHistoricalTask(row.task!)} />
         : listGroup === "active" ? <EduPiPagedRows rows={activeTasks} memoryKey="today:active" renderRow={renderActiveTask} />
-          : l4List ? <EduPiPagedRows rows={l4Summary[l4List.key]} memoryKey={`today:${listGroup}`} renderRow={item => <article key={item.workCaseId}><strong>{item.title}</strong><p>{item.statusLabel}</p></article>} /> : null}
+          : l4List ? <EduPiPagedRows rows={l4Summary[l4List.key]} memoryKey={`today:${listGroup}`} renderRow={renderL4Item} /> : null}
   </section>;
   return <section ref={rootRef} className="edupi-today-work" aria-labelledby="edupi-today-work-title" aria-busy={busy}>
     <header className="edupi-today-work__header"><div><h2 id="edupi-today-work-title">工作判断</h2></div><button type="button" onClick={() => openList("history")}>历史 <span>{history.length + historyTasks.length}</span></button></header>

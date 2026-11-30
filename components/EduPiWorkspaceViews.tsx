@@ -26,6 +26,7 @@ import { EduPiTeachingWorkspace } from "./EduPiTeachingWorkspace";
 import { EduPiTodayWork } from "./EduPiTodayWork";
 import { EduPiSurfaceIcon } from "./EduPiSurfaceIcon";
 import { EduPiHomeLaunchpad } from "./EduPiHomeLaunchpad";
+import { EduPiHomeCommandCenter } from "./EduPiHomeCommandCenter";
 import { EduPiWorkspaceBoard } from "./EduPiWorkspaceBoard";
 import { EduPiPlanMergeSuggestions } from "./EduPiPlanMergeSuggestions";
 import type { MaterialStagingDescriptor } from "@/lib/edupi-material-staging-client";
@@ -71,6 +72,7 @@ type Props = {
   onOpenAdmin: () => void;
   onOpenFile: (path: string) => void;
   onStartAgent: (prompt: string, mode?: "insert" | "replace") => void;
+  onSendAgent?: (prompt: string) => void;
   onTeachingSkills: (lifecycle: EduPiTeachingSkillLifecycle) => void;
   onCreateTask: (input: CreateTeacherTaskInput) => Promise<CreateTeacherTaskOutcome>;
   onMoveTask: (task: TeacherTask, stage: CoreTaskBoardStage) => Promise<void>;
@@ -115,7 +117,7 @@ function SectionHeader({ title, meta, action, onAction, icon }: { title: string;
   return <header className="edupi-page-section__header"><div>{icon ? <EduPiSurfaceIcon kind={icon} /> : null}<h2>{title}</h2>{meta ? <span>{meta}</span> : null}</div>{action && onAction ? <button type="button" onClick={onAction}>{action}</button> : null}</header>;
 }
 
-export function DashboardView({ data, context, kernelState, onEducation, onTaskDetail, onNavigate, onNewConversation, onOpenContext, onOpenQuickEntry, onOpenFile, onCalendarSelection, selectedObjectId, onObject }: Pick<Props, "data" | "context" | "kernelState" | "runningAgentCount" | "onEducation" | "onTaskDetail" | "onNavigate" | "onNewConversation" | "onOpenContext" | "onOpenQuickEntry" | "onOpenFile" | "onStartAgent" | "onCalendarSelection" | "selectedObjectId" | "onObject">) {
+export function DashboardView({ data, context, kernelState, runningAgentCount, onEducation, onTaskDetail, onNavigate, onNewConversation, onOpenContext, onOpenQuickEntry, onOpenFile, onStartAgent, onSendAgent, onCalendarSelection, selectedObjectId, onObject }: Pick<Props, "data" | "context" | "kernelState" | "runningAgentCount" | "onEducation" | "onTaskDetail" | "onNavigate" | "onNewConversation" | "onOpenContext" | "onOpenQuickEntry" | "onOpenFile" | "onStartAgent" | "onSendAgent" | "onCalendarSelection" | "selectedObjectId" | "onObject">) {
   const policy = useEduPiForegroundPolicy();
   const today = policy.today;
   const homeTasks = projectTaskBoard(data.tasks, data.taskSessions, data.workCandidates, "", { ...policy, ...data })
@@ -138,14 +140,29 @@ export function DashboardView({ data, context, kernelState, onEducation, onTaskD
         : latestBrief
           ? `上次生成 ${latestBriefDate || "日期未知"}`
           : kernelState.status === "unavailable" ? "自动运行未接入" : "今日尚未生成";
+  const sendCommand = (prompt: string) => {
+    if (onSendAgent) onSendAgent(prompt);
+    else onStartAgent(prompt, "replace");
+  };
   if (selectedObjectId === "today:briefs") return <main className="edupi-module-workspace"><header className="edupi-module-heading"><div><button type="button" className="edupi-back-link" onClick={() => onObject("today:home")}>← 首页</button><h1>简报历史</h1></div></header><EduPiPagedRows rows={briefs} memoryKey="today:briefs" renderRow={document => <div className="edupi-task-history-row" key={document.path}><button type="button" onClick={() => onOpenFile(workspaceFile(data.workspace, document.path))}><strong>{document.title}</strong><time>{document.date ? shanghaiDate(document.date) || "日期待确认" : "日期待确认"}</time></button></div>} /></main>;
-  if (selectedObjectId?.startsWith("today:list:")) return <main className="edupi-module-workspace"><EduPiTodayWork data={data} onEducation={onEducation} onTaskDetail={onTaskDetail} selectedObjectId={selectedObjectId} onObject={onObject} onCalendarSelection={onCalendarSelection} /></main>;
+  if (selectedObjectId?.startsWith("today:list:")) return <main className="edupi-module-workspace"><EduPiTodayWork data={data} onEducation={onEducation} onTaskDetail={onTaskDetail} onOpenFile={onOpenFile} selectedObjectId={selectedObjectId} onObject={onObject} onCalendarSelection={onCalendarSelection} /></main>;
 
   return <main className="edupi-module-workspace edupi-dashboard-workspace">
     <header className="edupi-dashboard-heading">
       <div className="edupi-dashboard-heading__identity"><h1>首页</h1><time dateTime={today}>{new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long", timeZone: "Asia/Shanghai" }).format(new Date(`${today}T12:00:00+08:00`))}</time></div>
-      <div className="edupi-dashboard-heading__actions"><button type="button" className="native-button edupi-command-trigger" onClick={onOpenQuickEntry} aria-label="搜索任务与日程" title="搜索任务与日程"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg><span>搜索任务与日程</span></button><button type="button" className="edupi-home-context-trigger" onClick={onOpenContext} aria-label="教学上下文" title="教学上下文">{context?.name?.trim().slice(0, 1) || "师"}</button><button type="button" className="native-button native-button-primary is-primary" onClick={onNewConversation}><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>新建对话</button></div>
+      <div className="edupi-dashboard-heading__actions"><button type="button" className="native-button edupi-command-trigger" onClick={onOpenQuickEntry} aria-label="搜索任务与日程" title="搜索任务与日程 (⌘K)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg><span>搜索任务与日程</span><kbd className="edupi-command-trigger__kbd" aria-hidden="true">⌘K</kbd></button><button type="button" className="edupi-home-context-trigger" onClick={onOpenContext} aria-label="教学上下文" title="教学上下文">{context?.name?.trim().slice(0, 1) || "师"}</button><button type="button" className="native-button native-button-primary is-primary" onClick={onNewConversation}><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>新建对话</button></div>
     </header>
+    <EduPiHomeCommandCenter
+      data={data}
+      context={context}
+      kernelState={kernelState}
+      today={today}
+      runningAgentCount={runningAgentCount}
+      onSendAgent={sendCommand}
+      onOpenFile={onOpenFile}
+      onTaskDetail={onTaskDetail}
+      onOpenWorkspace={() => onNavigate("workspace")}
+    />
     <EduPiHomeLaunchpad tasks={homeTasks} tasksAvailable={data.dataSources.tasks.status !== "unavailable"} scopeLabel={[context?.grade, context?.subject].filter(Boolean).join(" · ")} onNavigate={onNavigate} onOpenTask={onTaskDetail} />
     <div className="edupi-today-layout">
       <div className="edupi-today-main">
@@ -154,7 +171,7 @@ export function DashboardView({ data, context, kernelState, onEducation, onTaskD
           {briefIsFresh && latestBrief ? <p>{briefPreview(latestBrief.excerpt)}</p> : null}
           <footer><span>自动运行</span><strong>{latestBriefRun ? ({ running: "正在生成", awaiting_delivery: "等待交付", failed: "生成失败", needs_review: "待确认", succeeded: "已生成", skipped: "已跳过" })[latestBriefRun.status] : kernelState.status === "unavailable" ? "状态不可用" : "尚无运行记录"}</strong></footer>
         </section>
-        <EduPiTodayWork data={data} onEducation={onEducation} onTaskDetail={onTaskDetail} selectedObjectId={selectedObjectId} onObject={onObject} onCalendarSelection={onCalendarSelection} />
+        <EduPiTodayWork data={data} onEducation={onEducation} onTaskDetail={onTaskDetail} onOpenFile={onOpenFile} selectedObjectId={selectedObjectId} onObject={onObject} onCalendarSelection={onCalendarSelection} />
       </div>
       <aside className="edupi-today-side">
         <section className="edupi-page-section edupi-today-dock">
@@ -178,7 +195,7 @@ function ArtifactsView({ data, query, onTask }: Pick<Props, "data" | "query" | "
 }
 
 export function EduPiWorkspaceViews(props: Props) {
-  if (props.view === "dashboard") return <DashboardView data={props.data} context={props.context} kernelState={props.kernelState} runningAgentCount={props.runningAgentCount} onEducation={props.onEducation} onTaskDetail={props.onTaskDetail} onNavigate={props.onNavigate} onNewConversation={props.onNewConversation} onOpenContext={props.onOpenContext} onOpenQuickEntry={props.onOpenQuickEntry} onOpenFile={props.onOpenFile} onStartAgent={props.onStartAgent} onCalendarSelection={props.onCalendarSelection} selectedObjectId={props.selectedObjectId} onObject={props.onObject} />;
+  if (props.view === "dashboard") return <DashboardView data={props.data} context={props.context} kernelState={props.kernelState} runningAgentCount={props.runningAgentCount} onEducation={props.onEducation} onTaskDetail={props.onTaskDetail} onNavigate={props.onNavigate} onNewConversation={props.onNewConversation} onOpenContext={props.onOpenContext} onOpenQuickEntry={props.onOpenQuickEntry} onOpenFile={props.onOpenFile} onStartAgent={props.onStartAgent} onSendAgent={props.onSendAgent} onCalendarSelection={props.onCalendarSelection} selectedObjectId={props.selectedObjectId} onObject={props.onObject} />;
   if (props.view === "workspace") return <EduPiWorkspaceBoard data={props.data} query={props.query} onTaskDetail={props.onTaskDetail} onCreateTask={props.onCreateTask} onMoveTask={props.onMoveTask} selectedObjectId={props.selectedObjectId} onObject={props.onObject} mergeSuggestions={<EduPiPlanMergeSuggestions calendar={props.data.calendar} />} />;
   if (props.view === "teaching") return <EduPiTeachingWorkspace data={props.data} context={props.context} query={props.query} selectedObjectId={props.selectedObjectId} onObject={props.onObject} onTask={(task) => props.onTask(task, "brief")} onNavigate={props.onNavigate} onStartAgent={props.onStartAgent} onCalendarSelection={props.onCalendarSelection} onEducation={props.onEducation} onDeleteEntity={props.onDeleteEntity} />;
   if (props.view === "homeroom") return <EduPiClassroomWorkspace rosterView={<EduPiStudentWorkspace mode={props.view} data={props.data} context={props.context} query={props.query} selectedStudentId={props.selectedStudentId} onStudent={props.onStudent} onEducation={props.onEducation} onTask={(task) => props.onTask(task, "brief")} onStartAgent={props.onStartAgent} onDeleteEntity={props.onDeleteEntity} />} />;

@@ -1583,3 +1583,18 @@ R18的历史紧凑版为 `25f799bd`，该方向现已被用户纠正，由同日
 ## 2026-10-26 R18 主导航与全应用折叠
 
 本机子项验收通过：`cafce3a4`已安装，97个原生披露站点及聊天自定义展开按钮共享新样式；主导航采用中性选中，二级栏整列收起、标题栏恢复。真实宽窄窗、查询/滚动/焦点、学生和日程详情、跨模块、代表性披露、模型草稿和冷启动通过；2575通过/40环境跳过/0失败，类型及完整lint通过。314保护文件无增删，业务与配置保持，运行态和custom追加单列；6生成目录与2临时App清理约5.12GiB。既有Runtime/用量异常、跨平台、全部数据分支和公开升级不计通过；用户视觉认可待判断，R23仍部分实现。[完整实机与清理证据](../acceptance/2026-10-23-admin-settings-redesign.md#2026-10-26-主导航与全应用折叠重做)。
+
+## 2026-12-01 M51 桌面端 Agent 主控 × 零学习成本 × 提前做完（开发版验收通过，待打包发布）
+
+- **代码范围与分支**：基于 `origin/main`（`0fac80f2`）的独立工作树 `codex/desktop-agent-ux-20261201`（主仓库脏分支与真实教师数据零改动）。
+- **核心改动**：
+  1. **Agent 桌面主控总线升级**（`lib/edupi-desktop-control.ts`、`lib/edupi-desktop-tool.ts`、`components/AppShell.tsx`、`components/EduPiEducationPanel.tsx`、`components/EduPiAgentActionToast.tsx`）：补齐 `open_document`、`open_file`（严格限定 `.edupi/` 内相对路径）、`open_student`、`open_proactive`、`open_reminders`；工具提示引导 Agent 生成产物后主动直开预览；新增悬浮操作 HUD 与「返回上页」一键撤销回退。
+  2. **全局 `⌘K` Agent 万能指令面板**（`lib/edupi-quick-entry.ts`、`components/EduPiQuickEntry.tsx`、`components/EduPiNavigationRail.tsx`）：支持学生档案、简报文档、页面视图直达，输入任意自然语言直接以「AI 执行」置顶并回车直发对话（`ChatWindow` 新增 `quickCommandText` 直发通道），主导航新增 `快速指令 ⌘K` 入口。
+  3. **首页一句话主控框 ×「已替你备好」交付托盘 × L4 可直开**（`lib/edupi-ready-deliverables.ts`、`components/EduPiHomeCommandCenter.tsx`、`components/EduPiWorkspaceViews.tsx`、`components/EduPiTodayWork.tsx`）：首页首屏置顶直发主控框与基于真实上下文的 3 个快捷指令胶囊；自动聚合今日简报与已就绪备课产物，提供一键「直接打开 / 让 AI 微调」；修复 L4 自动准备条目无法点击问题，支持直开对应产物或任务。
+  4. **体感与零打扰闭环**（`lib/edupi-reminder-action.ts`、`lib/edupi-reminder-store.ts`、`components/EduPiProactiveHub.tsx`、`components/EduPiReminderInbox.tsx`、`app/edupi-home-launchpad.css`、`app/edupi-workbench.css`）：新增原子幂等 `read_all` 接口并在提醒中心与主动协作浮层提供「全部已读」一键清零呼吸灯；消除主动协作 30 秒轮询时的白屏加载闪烁；补齐亮/暗双色原生样式与减弱动效降级。
+- **验证证据（2026-12-01，隔离开发版 + 合成测试数据）**：
+  - 静态检查：`node_modules/.bin/tsc --noEmit` 0 错误；`npm run lint`（ESLint + `check:branding` 2/2）0 错误。
+  - 自动化单测：16 个测试文件 **98/98 通过**（含 `edupi-desktop-control` 路径穿越拦截、`edupi-desktop-tool` 新动作、`edupi-quick-entry` 学生/简报/视图/AI 执行、`edupi-ready-deliverables` 聚合去重、`edupi-reminder-read-all` 原子幂等，及全套 `EduPiWorkbench`/`EduPiTodayWork`/`EduPiHomeLaunchpad` 回归）。
+  - 隔离真实浏览器端到端操作（`127.0.0.1:30199` + 隔离 Core `fc89b3bc` + `/private/tmp/edupi-data-m51-e2e` 合成数据，Chromium `1440×900`）：验证亮/暗双色首页首屏双卡托盘渲染、点击「直接打开」实时渲染教案 Markdown 与公式、全局 `⌘K` 搜「王小明」直达档案与自然语言回车直跳干净 `view=chat`、提醒中心 3 条未读点击「全部已读」（HTTP 200）后清零且整页刷新持久化为 0、首页主控框提交直达对话；全程 0 控制台错误、0 页面异常、0 个 5xx。
+  - 本地产物清理：已停止隔离开发服并删除工作树 `.next/` 及 `/private/tmp/edupi-{core,data,state}-m51-e2e`，执行 `edupi` `git worktree prune`。
+- **未验证条件（明确边界）**：未打包或安装 macOS `.app` / Windows / Linux 安装包，未在真机登录真实 LLM 执行完整端到端模型生成，未合并至 `main` 或公开发布；用户主观观感待亲自试用确认。

@@ -1,6 +1,6 @@
-export type ReminderAction = { id: string; type: "read" | "dismiss" | "handled" | "snooze" | "claim_notifications" | "release_notification" | "rearm_notification" | "notification_unknown" | "notification_deferred" | "notification_delivered" | "notification_failed" | "notification_opened"; attemptedAt?: string; attemptId?: string; taskId?: string };
+export type ReminderAction = { id: string; type: "read" | "read_all" | "dismiss" | "handled" | "snooze" | "claim_notifications" | "release_notification" | "rearm_notification" | "notification_unknown" | "notification_deferred" | "notification_delivered" | "notification_failed" | "notification_opened"; attemptedAt?: string; attemptId?: string; taskId?: string };
 
-const REMINDER_ACTIONS = new Set(["read", "dismiss", "handled", "snooze", "claim_notifications", "release_notification", "rearm_notification", "notification_unknown", "notification_deferred", "notification_delivered", "notification_failed", "notification_opened"]);
+const REMINDER_ACTIONS = new Set(["read", "read_all", "dismiss", "handled", "snooze", "claim_notifications", "release_notification", "rearm_notification", "notification_unknown", "notification_deferred", "notification_delivered", "notification_failed", "notification_opened"]);
 const CLAIM_OUTCOMES = new Set(["notification_delivered", "notification_failed", "notification_unknown", "rearm_notification"]);
 
 export function validReminderAction(value: unknown): value is ReminderAction {
