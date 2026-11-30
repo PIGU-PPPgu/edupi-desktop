@@ -2,7 +2,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 export const CURRENT_APP_VERSION = '1.0.0';
-export const CURRENT_APP_BUILD = 37;
+export const CURRENT_APP_BUILD = 38;
 
 const LAST_SEEN_BUILD_KEY = 'edupi_last_seen_release_build_v1';
 
@@ -22,6 +22,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 38,
+    version: '1.0.0',
+    date: '2026-11-30',
+    title: '主动交付分类授权、版式先沟通记忆与小派全面说人话',
+    summary: '在首页设置与「积累」工作台新增分级主动交付权限中心：你可以按品类允许小派提前直接做好学案、教案、小练或 PPT 成品，开工前先聊好版式记成长期记忆；同时全面重构了小派说话方式，先给结论、默认 3–5 行极简人话不刷屏。',
+    highlights: [
+      {
+        icon: 'sparkles.rectangle.stack',
+        title: '分类授权：学案/教案/小练/PPT 允许直接做好',
+        desc: '按教学备课、学情反思、行政总结、家校沟通 4 类 8 项独立选择「直接做好 / 先问我 / 仅提醒」及成品格式（Word .docx / PPT .pptx / 纯文本）；家校消息严守只写草稿绝不外发。',
+      },
+      {
+        icon: 'slider.horizontal.3',
+        title: '先沟通版式再开工，记住就不重复问',
+        desc: '支持 30 秒快捷勾选 PPT 配色、学案栏目与小练题量，或直接「和小派聊一下」发样板定规矩，自动存入长期记忆，以后主动交付和日常对话都严格照做。',
+      },
+      {
+        icon: 'text.bubble',
+        title: '小派全面说人话：先给结论、极简不刷屏',
+        desc: '清除了官话开场、系统黑话和动辄 800 字大长文；默认 3–5 行说清重点，长成品直接装进 Word/PPT 文件卡片，设置里还可按需切「极简 / 适中 / 详细」。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: '后台真成品自动直出 + 翡翠绿呼吸灯提醒',
+        desc: '小派在后台按课表与你的版式记忆做好 Word/PPT 后自动入材料库并点亮悬浮小派翡翠绿呼吸灯，一点即可预览、发微信或「微调版式并记住」。',
+      },
+    ],
+  },
   {
     build_number: 37,
     version: '1.0.0',

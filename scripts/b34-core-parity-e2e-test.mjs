@@ -168,7 +168,7 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(cls, /StudentCoreToolsSheet/);
 
   const relNotes = fs.readFileSync(path.join(MOBILE, "src/utils/releaseNotes.ts"), "utf8");
-  assert.match(relNotes, /CURRENT_APP_BUILD = 37/);
+  assert.match(relNotes, /CURRENT_APP_BUILD = 38/);
 
   // Build 35 (M42): Non-blocking onboarding + Living BotAvatarCanvas on incoming calls + π particle cloud on Login
   const onboardSrc = fs.readFileSync(path.join(MOBILE, "src/components/OnboardingGuide.tsx"), "utf8");
@@ -229,6 +229,25 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(edgeChatSrc, /action === "classroom_live_nudge"/);
   assert.match(edgeChatSrc, /action === "classroom_post_review"/);
   assert.match(appJsonText, /NSSpeechRecognitionUsageDescription/);
+
+  // Build 38 (M46): Categorized Proactive Delivery Policy + Style Spec Memory + Plain-Speech Concise Prompts
+  const polSheetSrc = fs.readFileSync(path.join(MOBILE, "src/components/ProactiveDeliveryPolicySheet.tsx"), "utf8");
+  const delivPolicySrc = fs.readFileSync(path.join(ROOT, "supabase/functions/edupi-mobile-chat/deliverable-policy.ts"), "utf8");
+  const harnessSrc = fs.readFileSync(path.join(ROOT, "supabase/functions/edupi-mobile-chat/harness.ts"), "utf8");
+  const l4Src = fs.readFileSync(path.join(ROOT, "supabase/functions/edupi-mobile-chat/l4-engine.ts"), "utf8");
+  assert.match(polSheetSrc, /主动交付权限与版式记忆/);
+  assert.match(polSheetSrc, /和小派聊一下/);
+  assert.match(polSheetSrc, /ultra_brief/);
+  assert.match(homeSrc, /ProactiveDeliveryPolicySheet/);
+  assert.match(wb, /ProactiveDeliveryPolicySheet/);
+  assert.match(delivPolicySrc, /deliverable_preference/);
+  assert.match(harnessSrc, /edupi_save_deliverable_spec/);
+  assert.match(harnessSrc, /edupi_get_deliverable_policy/);
+  assert.match(l4Src, /requireStyleBeforeAutoDeliver/);
+  assert.match(l4Src, /callDocStudio/);
+  assert.match(edgeChatSrc, /说话铁律/);
+  assert.match(edgeChatSrc, /action === "save_deliverable_spec"/);
+  assert.match(edgeChatSrc, /mode === "deliverable_specs"/);
 });
 
 if (LIVE) {
@@ -971,6 +990,114 @@ if (LIVE) {
         (refRead.data.reflections || []).some((r) => r.reflection_id === revLive.data.reflection_id),
         "Expected classroom reflection readable via GET ?mode=core_reflections",
       );
+    });
+
+    await test("14. [Live] M46 Categorized proactive delivery policy, style-interview guardrail, spec memory & auto-delivered .docx artifact", async () => {
+      // 1. Save categorized deliverable policy + ultra_brief communication style + pre-consult guardrail
+      const savePol = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "save_l4_policy",
+          enabled: true,
+          temperature_threshold: 0.25,
+          quiet_hours_enabled: false,
+          require_style_before_auto_deliver: true,
+          communication_style: "ultra_brief",
+          deliverable_policies: {
+            study_guide: { mode: "auto_deliver", outputFormat: "docx" },
+            lesson_plan: { mode: "remind_only", outputFormat: "docx" },
+            mini_quiz: { mode: "ask_first", outputFormat: "docx" },
+            ppt_deck: { mode: "ask_first", outputFormat: "pptx" },
+            parent_message: { mode: "ask_first", outputFormat: "markdown" },
+          },
+        },
+      });
+      assert.equal(savePol.status, 200, `save_l4_policy M46 failed: ${savePol.rawText}`);
+      assert.equal(savePol.data.policy.communicationStyle, "ultra_brief");
+      assert.equal(savePol.data.policy.requireStyleBeforeAutoDeliver, true);
+      assert.equal(savePol.data.policy.deliverablePolicies.study_guide.mode, "auto_deliver");
+      assert.equal(savePol.data.policy.deliverablePolicies.study_guide.outputFormat, "docx");
+
+      // 2. Re-read via GET ?mode=deliverable_specs
+      const readSpecs1 = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=deliverable_specs`, {
+        method: "GET",
+        headers: userHeaders(),
+      });
+      assert.equal(readSpecs1.status, 200, `deliverable_specs GET failed: ${readSpecs1.rawText}`);
+      assert.equal(readSpecs1.data.deliverable_specs.length, 8);
+      assert.equal(readSpecs1.data.policy.communicationStyle, "ultra_brief");
+
+      // 3. Seed an upcoming class in tomorrow's timetable so L4 G1 picks it up
+      const bjNow = new Date(Date.now() + 8 * 3600_000);
+      const tomorrowJsDay = new Date(bjNow.getTime() + 24 * 3600_000).getUTCDay();
+      const tomorrowWeekday = tomorrowJsDay === 0 ? 7 : tomorrowJsDay;
+      runRemotePsql(
+        `INSERT INTO edupi.education_inputs (workspace_id, input_id, input_kind, payload, request_id, external_send, updated_at) VALUES ('${testWorkspaceId}', 'tt-m46-qa', 'timetable', '{"day_of_week":${tomorrowWeekday},"period":2,"subject":"数学","class_name":"七年级1班","notes":"正方体展开图"}', 'req-tt-m46-qa', false, now()) ON CONFLICT (workspace_id, input_id) DO NOTHING;`,
+      );
+
+      // 4. First scan BEFORE style interview: guardrail must surface needs_style_interview=true instead of blind-drafting!
+      const scanBefore = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "run_l4_proactive_scan", generate_prep_draft: true },
+      });
+      assert.equal(scanBefore.status, 200, `L4 scan before spec failed: ${scanBefore.rawText}`);
+      const styleOpp = (scanBefore.data.opportunities || []).find(
+        (o) => o.deliverable_type === "study_guide" && o.needs_style_interview === true,
+      );
+      assert.ok(styleOpp, `Expected needs_style_interview guardrail for unconfigured study_guide, got: ${JSON.stringify(scanBefore.data.opportunities)}`);
+
+      // 5. Save teacher's style spec memory (simulating chat interview / 30s quick setup)
+      const saveSpec = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "save_deliverable_spec",
+          deliverable_type: "study_guide",
+          delivery_mode: "auto_deliver",
+          output_format: "docx",
+          sections: ["学习目标", "3分钟课前预习", "分层训练A/B/C", "独立分页答案"],
+          layout_rules: ["一页A4能印下", "每题附核对解析"],
+          custom_notes: "题目精简，不要空泛套话",
+          source: "chat_interview",
+        },
+      });
+      assert.equal(saveSpec.status, 200, `save_deliverable_spec failed: ${saveSpec.rawText}`);
+      assert.equal(saveSpec.data.spec.configured, true);
+      assert.match(saveSpec.data.spec.summary, /导学案/);
+
+      // Re-read spec from BOTH deliverable_specs & l4_cockpit
+      const cockpitAfterSpec = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=l4_cockpit`, {
+        method: "GET",
+        headers: userHeaders(),
+      });
+      assert.equal(cockpitAfterSpec.status, 200);
+      const sgSpec = (cockpitAfterSpec.data.deliverable_specs || []).find((s) => s.deliverable_type === "study_guide");
+      assert.ok(sgSpec?.configured, "Expected study_guide style spec persisted in l4_cockpit");
+
+      // 6. Second scan AFTER style spec is remembered: L4 must now autonomously generate the finished deliverable!
+      const scanAfter = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "run_l4_proactive_scan", generate_prep_draft: true },
+      });
+      assert.equal(scanAfter.status, 200, `L4 scan after spec failed: ${scanAfter.rawText}`);
+      const deliveredOpp = (scanAfter.data.opportunities || []).find(
+        (o) => o.deliverable_type === "study_guide" && o.state === "act_draft_ready" && o.artifact_id,
+      );
+      assert.ok(deliveredOpp, `Expected auto-delivered study_guide after spec configured, got: ${JSON.stringify(scanAfter.data.opportunities)}`);
+
+      // Re-read generated artifact independently & verify style_spec_used + external_send=false
+      const artRead2 = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=artifacts`, {
+        method: "GET",
+        headers: userHeaders(),
+      });
+      assert.equal(artRead2.status, 200);
+      const deliveredArt = (artRead2.data.artifacts || []).find((a) => a.artifact_id === deliveredOpp.artifact_id);
+      assert.ok(deliveredArt, "Expected auto-delivered study_guide readable via GET ?mode=artifacts");
+      assert.equal(deliveredArt.artifact?.style_spec_used, true);
+      assert.equal(deliveredArt.artifact?.deliverable_type, "study_guide");
     });
   } finally {
     // Always clean up isolated QA workspace & auth user!

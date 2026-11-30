@@ -551,12 +551,15 @@ export function GlobalWalkieTalkieHost() {
     : 0;
 
   const activeCompletedRun = completedBanner || completedGlowRun;
+  const hasAutoDeliveredReady = pendingReminders.some(
+    (r) => r.title.startsWith('已为你备好：') || r.title.startsWith('已做好'),
+  );
   const botStatusMode: FloatingBotStatusMode =
     phase === 'recording'
       ? 'listening'
       : activeRuns.length > 0 || phase === 'processing'
         ? 'working'
-        : activeCompletedRun
+        : activeCompletedRun || hasAutoDeliveredReady
           ? 'completed'
           : pendingReminders.length > 0
             ? 'reminder'

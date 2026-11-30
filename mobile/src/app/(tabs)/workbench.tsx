@@ -35,6 +35,10 @@ import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import { OnboardingWelcomeModal } from '@/components/OnboardingGuide';
+import {
+  ProactiveDeliveryPolicySheet,
+  summarizeDeliverablePolicy,
+} from '@/components/ProactiveDeliveryPolicySheet';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
@@ -54,9 +58,11 @@ import {
   useDashboardData,
   useFactsQuery,
   useHarnessQuery,
+  useL4CockpitQuery,
   useMaterialsQuery,
   useMemoriesQuery,
   useRemindersQuery,
+  useSaveL4PolicyMutation,
   useWorkspaceConnectorsQuery,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
@@ -102,6 +108,8 @@ export default function ArchiveScreen() {
   const remindersQuery = useRemindersQuery(true);
   const aiConfigQuery = useAiModelConfigQuery(true);
   const harnessQuery = useHarnessQuery(true);
+  const l4CockpitQuery = useL4CockpitQuery(true);
+  const saveL4PolicyMutation = useSaveL4PolicyMutation();
   const connectorsQuery = useWorkspaceConnectorsQuery(true);
   const zhixueQuery = useQuery({
     queryKey: ['zhixue-status', workspaceId],
@@ -129,6 +137,7 @@ export default function ArchiveScreen() {
   const [coreCapOpen, setCoreCapOpen] = useState(false);
   const [betaAdminOpen, setBetaAdminOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [deliveryPolicyOpen, setDeliveryPolicyOpen] = useState(false);
   const privacyQuery = useQuery({
     queryKey: ['core-usage-privacy', workspaceId],
     queryFn: () => fetchCoreUsagePrivacy(workspaceId!),
@@ -516,6 +525,29 @@ export default function ArchiveScreen() {
         <SectionHeader title="能力引擎与生态" />
         <GroupedList variant="flat">
           <Row
+            title="主动交付权限与版式记忆"
+            subtitle={(() => {
+              const s = summarizeDeliverablePolicy(l4CockpitQuery.data);
+              const styleLabel =
+                l4CockpitQuery.data?.policy?.communicationStyle === 'detailed'
+                  ? '详细'
+                  : l4CockpitQuery.data?.policy?.communicationStyle === 'balanced'
+                    ? '适中'
+                    : '极简人话';
+              return `${s.autoCount} 项直出成品 · ${s.configuredCount} 项已定版式 · ${styleLabel}`;
+            })()}
+            icon="sparkles.rectangle.stack"
+            iconTone="accent"
+            trailing={
+              <Pill
+                label={`${summarizeDeliverablePolicy(l4CockpitQuery.data).autoCount} 项直出`}
+                tone="accent"
+              />
+            }
+            chevron
+            onPress={() => setDeliveryPolicyOpen(true)}
+          />
+          <Row
             title="万事留痕班务引擎"
             subtitle={wslh.linked ? `${wslh.activeClassName || '已连接'} · 小程序实时同步` : '绑定解锁考勤、积分与风险台账'}
             icon="person.3.sequence"
@@ -735,6 +767,26 @@ export default function ArchiveScreen() {
         visible={teachingNotesOpen}
         initialTab="priorities"
         onClose={() => setTeachingNotesOpen(false)}
+      />
+
+      <ProactiveDeliveryPolicySheet
+        visible={deliveryPolicyOpen}
+        onClose={() => setDeliveryPolicyOpen(false)}
+        l4Cockpit={l4CockpitQuery.data ?? null}
+        savingPolicy={saveL4PolicyMutation.isPending}
+        onSavePolicy={(patch) => {
+          void saveL4PolicyMutation
+            .mutateAsync(patch)
+            .then(() => {
+              triggerSuccessHaptic();
+              showToast('已同步主动交付策略', 'success');
+            })
+            .catch(() => showToast('同步策略失败，请稍后重试', 'error'));
+        }}
+        onStartStyleChat={(_type, prompt) => {
+          router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
+        }}
+        onSavedToast={(msg) => showToast(msg, 'success')}
       />
 
       {wslh.linked ? (

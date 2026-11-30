@@ -58,6 +58,18 @@ import {
   resolveWorkspaceQuotaPolicy,
 } from "./crypto-quota.ts";
 import {
+  DELIVERABLE_CATALOG,
+  DELIVERABLE_CATALOG_MAP,
+  formatDeliverableSpecsForPrompt,
+  isDeliverableTypeId,
+  listDeliverableStyleSpecs,
+  normalizeCommunicationStyle,
+  normalizeDeliverablePolicies,
+  saveDeliverableStyleSpec,
+  type DeliverableDeliveryMode,
+  type DeliverableOutputFormat,
+} from "./deliverable-policy.ts";
+import {
   buildCloudToolsForTurn,
   CLOUD_TOOL_CATALOG,
   DESKTOP_ONLY_TOOLS,
@@ -442,7 +454,7 @@ async function buildWorkspaceSystemPrompt(
   thinkingLevel: ThinkingLevel = "off",
   hasWslhToken = false,
 ): Promise<string> {
-  const [tasksRes, inputsRes, studentsRes, memoriesRes, eventsRes] = await Promise.all([
+  const [tasksRes, inputsRes, studentsRes, memoriesRes, eventsRes, l4Policy, deliverableSpecs] = await Promise.all([
     adminDb
       .from("tasks")
       .select("task_id,title,stage,due_date,note")
@@ -466,12 +478,12 @@ async function buildWorkspaceSystemPrompt(
       .limit(120),
     adminDb
       .from("memories")
-      .select("memory_id,category,content")
+      .select("memory_id,category,content,memory")
       .eq("workspace_id", workspaceId)
       .eq("state", "active")
       .is("deleted_at", null)
       .order("updated_at", { ascending: false })
-      .limit(15),
+      .limit(20),
     adminDb
       .from("student_events")
       .select("kind,summary,topic,observed_on,student_labels")
@@ -479,12 +491,18 @@ async function buildWorkspaceSystemPrompt(
       .is("deleted_at", null)
       .order("observed_on", { ascending: false })
       .limit(10),
+    readL4Policy(adminDb, workspaceId),
+    listDeliverableStyleSpecs(adminDb, workspaceId),
   ]);
 
   const tasks = Array.isArray(tasksRes.data) ? tasksRes.data : [];
   const inputs = Array.isArray(inputsRes.data) ? inputsRes.data : [];
   const students = Array.isArray(studentsRes.data) ? studentsRes.data : [];
-  const memories = Array.isArray(memoriesRes.data) ? memoriesRes.data : [];
+  const rawMemories = Array.isArray(memoriesRes.data) ? memoriesRes.data : [];
+  const memories = rawMemories.filter((m: { memory?: Record<string, unknown> }) => {
+    const kind = m.memory?.kind;
+    return kind !== "l4_policy" && kind !== "subconscious_signal" && kind !== "deliverable_preference";
+  });
   const events = Array.isArray(eventsRes.data) ? eventsRes.data : [];
 
   const timetableLines: string[] = [];
@@ -514,17 +532,44 @@ async function buildWorkspaceSystemPrompt(
 
   const todayIso = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
   const linkedTask = linkedTaskId ? tasks.find((t) => t.task_id === linkedTaskId) : null;
+  const specPromptBlock = formatDeliverableSpecsForPrompt(deliverableSpecs);
+  const commStyle = l4Policy.communicationStyle || "ultra_brief";
+  const lengthRule =
+    commStyle === "detailed"
+      ? "- 篇幅档位（详细）：可展开关键步骤和例子，但依然先给结论、少客套、别堆空话。"
+      : commStyle === "balanced"
+        ? "- 篇幅档位（适中）：常规回复控制在 120–260 字内，先结论后要点（≤4 条）。"
+        : "- 篇幅档位（极简，默认）：老师在手机上 3 秒扫读！日常问答/汇报/沟通严格控制在 **60–160 字（3–5 行、最多 3 条短点）**；需要展开时问一句「要展开哪一块？」，绝不一口气刷屏 800 字。";
 
   const lines: string[] = [
-    "你是 EduPi 教师智能教学协作 Agent（云端 Harness 模式）。请使用清晰、专业、可直接落地的中文 Markdown 回复。",
-    `当前日期（北京时间）：${todayIso}`,
-    toolPreset === "none"
-      ? "当前处于纯对话模式（已禁用工具），仅基于以下工作区上下文提供建议。"
-      : "你已接入完整 EduPi 云端全栈工具集（共 31 项云端工具，含文档与多模态工坊：Word .docx、PPT .pptx、Excel 公式表 .xlsx、LaTeX 高清公式 A4 PDF .pdf、AI 教学配图与数学函数/学情图表 .png、中文零乱码思维导图/流程图/时间轴/座位图、英语听力/范读音频 .mp3、多文件打包 ZIP / 合并 PDF、Word/Excel/PDF/PPT 全文解析读取、安全 Python/SymPy 精确数学验算与成绩统计、联网检索与网页全文抓取，以及学生档案/图谱/任务/课表/记忆/事实/材料库/提醒/技能与远程 HTTP MCP）。请先查真实现场数据再作答，绝不虚构学生成绩或事件；出数学/理科试卷与统计数据时先用 `edupi_python_compute` 精确验算；当老师要求制作任意文件、图示、音频或备课包时，直接调用对应的 `edupi_generate_*` / `edupi_bundle_files` 工具（无需额外多花一轮 `read_skill`），并在回复中完整保留工具返回的 ` ```edupi-file ` 卡片代码块（不要推脱给电脑端）。",
+    "你是「小派」，老师身边说话利落、懂课堂的随身教学搭档。",
+    `今天（北京时间）：${todayIso}`,
     "",
-    "## 工作区实时上下文",
-    `- 班级与人数：共 ${students.length} 名学生（${Array.from(classMap.entries()).map(([k, v]) => `${k} ${v}人`).join("、") || "暂无"}）`,
+    "## 说话铁律（最高优先级，必须严格遵守）",
+    "- **像办公室熟同事一样说人话**：直接讲重点和下一步动作。禁止客套开场白（严禁「好的老师！」「很高兴为您」「下面我从以下几个维度为您梳理」），禁止套话结尾（严禁「希望以上对您有帮助」「有需要随时告诉我」）。",
+    "- **严禁工程与系统黑话**：绝不要出现 Harness、Agent、L4、work_case、evidence_ids、JSON、工具函数名、工作区上下文、潜意识弱信号等开发术语。",
+    lengthRule,
+    "- **沟通偏好一次最多问 2–3 个带选项的短问题**：比如聊 PPT 版式、学案结构、小练题量时，直接给 A/B/C 短选项让老师回一句就能定；老师说完或聊天中随口提到习惯（如「以后小练只要 3 题」「PPT 字少一点」），立刻调用 `edupi_save_deliverable_spec` 记住，并用 1 句大白话确认「记下了：……」。",
+    "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留 ` ```edupi-file ` 卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
+    "",
+    toolPreset === "none"
+      ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
+      : "你可直接调用全部云端教学与文件工具（查课表/学生/智学网/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / LaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；制作文件时直接调用对应生成工具并保留 ` ```edupi-file ` 卡片（不推脱给电脑端）。",
   ];
+
+  if (specPromptBlock) {
+    lines.push(
+      "",
+      "## 老师已定好的交付版式与习惯（直接照做，不用重复再问）",
+      specPromptBlock,
+    );
+  }
+
+  lines.push(
+    "",
+    "## 当前班级与课务速览",
+    `- 班级与人数：共 ${students.length} 名学生（${Array.from(classMap.entries()).map(([k, v]) => `${k} ${v}人`).join("、") || "暂无"}）`,
+  );
 
   if (linkedTask) {
     lines.push(
@@ -743,9 +788,13 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       return { label: isSchedule ? "安排主动待办提醒" : "核对待办提醒列表", shape: isSchedule ? "arm" : "magnifier" };
     }
     case "edupi_subconscious_note":
-      return { label: "记录潜意识弱信号", shape: "cube" };
+      return { label: "记录长期观察笔记", shape: "cube" };
     case "edupi_subconscious_review":
-      return { label: "检索潜意识洞察与弱信号", shape: "magnifier" };
+      return { label: "翻看近期教学发现", shape: "magnifier" };
+    case "edupi_get_deliverable_policy":
+      return { label: "查看你的主动交付偏好", shape: "magnifier" };
+    case "edupi_save_deliverable_spec":
+      return { label: "记住你的交付版式偏好", shape: "arm" };
     case "edupi_connectors_list":
       return { label: "查看已接入中国生态连接器", shape: "magnifier" };
     case "edupi_connector_read":
@@ -1742,6 +1791,20 @@ async function handleGet(request: Request): Promise<Response> {
   if (mode === "l4_cockpit") {
     const cockpit = await readL4Cockpit(context.adminDb, context.workspaceId);
     return json({ ok: true, ...cockpit, external_send: false });
+  }
+
+  if (mode === "deliverable_specs") {
+    const [policy, specs] = await Promise.all([
+      readL4Policy(context.adminDb, context.workspaceId),
+      listDeliverableStyleSpecs(context.adminDb, context.workspaceId),
+    ]);
+    return json({
+      ok: true,
+      policy,
+      deliverable_specs: specs,
+      deliverable_catalog: DELIVERABLE_CATALOG,
+      external_send: false,
+    });
   }
 
   if (mode === "core_catalog") {
@@ -3881,6 +3944,21 @@ async function handlePost(request: Request): Promise<Response> {
   if (action === "save_l4_policy") {
     const current = await readL4Policy(context.adminDb, context.workspaceId);
     const domIn = body.domains && typeof body.domains === "object" ? (body.domains as Record<string, unknown>) : {};
+    const nextDomains = {
+      g1_prep: typeof domIn.g1_prep === "boolean" ? domIn.g1_prep : current.domains.g1_prep,
+      g2_followup: typeof domIn.g2_followup === "boolean" ? domIn.g2_followup : current.domains.g2_followup,
+      g3_admin: typeof domIn.g3_admin === "boolean" ? domIn.g3_admin : current.domains.g3_admin,
+      g4_reflection: typeof domIn.g4_reflection === "boolean" ? domIn.g4_reflection : current.domains.g4_reflection,
+      g5_parent: typeof domIn.g5_parent === "boolean" ? domIn.g5_parent : current.domains.g5_parent,
+    };
+    const delivIn =
+      body.deliverable_policies && typeof body.deliverable_policies === "object"
+        ? (body.deliverable_policies as Record<string, unknown>)
+        : null;
+    const mergedDeliverablePolicies = delivIn
+      ? normalizeDeliverablePolicies({ ...current.deliverablePolicies, ...delivIn }, nextDomains)
+      : current.deliverablePolicies;
+
     const saved = await saveL4Policy(context.adminDb, context.workspaceId, {
       ...current,
       enabled: typeof body.enabled === "boolean" ? body.enabled : current.enabled,
@@ -3893,15 +3971,67 @@ async function handlePost(request: Request): Promise<Response> {
       quietHoursEnabled: typeof body.quiet_hours_enabled === "boolean"
         ? body.quiet_hours_enabled
         : current.quietHoursEnabled,
-      domains: {
-        g1_prep: typeof domIn.g1_prep === "boolean" ? domIn.g1_prep : current.domains.g1_prep,
-        g2_followup: typeof domIn.g2_followup === "boolean" ? domIn.g2_followup : current.domains.g2_followup,
-        g3_admin: typeof domIn.g3_admin === "boolean" ? domIn.g3_admin : current.domains.g3_admin,
-        g4_reflection: typeof domIn.g4_reflection === "boolean" ? domIn.g4_reflection : current.domains.g4_reflection,
-        g5_parent: typeof domIn.g5_parent === "boolean" ? domIn.g5_parent : current.domains.g5_parent,
-      },
+      domains: nextDomains,
+      deliverablePolicies: mergedDeliverablePolicies,
+      requireStyleBeforeAutoDeliver:
+        typeof body.require_style_before_auto_deliver === "boolean"
+          ? body.require_style_before_auto_deliver
+          : current.requireStyleBeforeAutoDeliver,
+      communicationStyle:
+        typeof body.communication_style === "string"
+          ? normalizeCommunicationStyle(body.communication_style)
+          : current.communicationStyle,
     });
     return json({ ok: true, policy: saved, external_send: false });
+  }
+
+  if (action === "save_deliverable_spec") {
+    const rawType = body.deliverable_type;
+    if (!isDeliverableTypeId(rawType)) {
+      throw new ApiError(400, "invalid_request", "请指定有效的交付物品类");
+    }
+    const meta = DELIVERABLE_CATALOG_MAP[rawType];
+    const outputFormat: DeliverableOutputFormat | undefined =
+      (body.output_format === "docx" || body.output_format === "pptx" || body.output_format === "markdown") &&
+      meta.allowedFormats.includes(body.output_format)
+        ? body.output_format
+        : undefined;
+    const deliveryMode: DeliverableDeliveryMode | undefined =
+      body.delivery_mode === "auto_deliver" ||
+      body.delivery_mode === "ask_first" ||
+      body.delivery_mode === "remind_only"
+        ? body.delivery_mode
+        : undefined;
+
+    const spec = await saveDeliverableStyleSpec({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      deliverableType: rawType,
+      outputFormat,
+      styleTheme: typeof body.style_theme === "string" ? body.style_theme : undefined,
+      sections: Array.isArray(body.sections) ? body.sections.map(String) : undefined,
+      layoutRules: Array.isArray(body.layout_rules) ? body.layout_rules.map(String) : undefined,
+      customNotes: typeof body.custom_notes === "string" ? body.custom_notes : undefined,
+      sampleMaterialId: typeof body.sample_material_id === "string" ? body.sample_material_id : undefined,
+      summaryOverride: typeof body.summary === "string" ? body.summary : undefined,
+      source: body.source === "chat_interview" ? "chat_interview" : "policy_sheet",
+    });
+
+    let updatedPolicy = await readL4Policy(context.adminDb, context.workspaceId);
+    if (deliveryMode || outputFormat) {
+      updatedPolicy = await saveL4Policy(context.adminDb, context.workspaceId, {
+        ...updatedPolicy,
+        deliverablePolicies: {
+          ...updatedPolicy.deliverablePolicies,
+          [rawType]: {
+            mode: deliveryMode || updatedPolicy.deliverablePolicies[rawType].mode,
+            outputFormat: outputFormat || updatedPolicy.deliverablePolicies[rawType].outputFormat,
+          },
+        },
+      });
+    }
+
+    return json({ ok: true, spec, policy: updatedPolicy, external_send: false });
   }
 
   if (action === "l4_opportunity_feedback") {
@@ -4710,7 +4840,7 @@ async function handlePost(request: Request): Promise<Response> {
       `【今日课表】${todaySlots.join("、") || "今日暂无登记课节"}`,
       `【近期校历】${upcomingCals.join("；") || "暂无"}`,
       `【进行中任务】${openTasks.join("；") || "暂无"}`,
-      `语音通话原则：自然温暖、像靠谱教研搭档打电话一样极简口语回答（控制在 18-50 字，1-2 句说清），不念 Markdown 符号；若老师要求执行复杂建档/写考勤/发通知，可提醒切换或转入「深度通话（39 工具）」执行并确认。`,
+      `说话原则：像熟同事打电话，先给答案再说 1 句行动，严格控制在 15–45 字，绝不寒暄客套、绝不念 Markdown 符号或技术词；需要写档案/发通知时提醒转深度通话处理。`,
     ].join("\n");
 
     let result;
@@ -5793,9 +5923,23 @@ async function handlePost(request: Request): Promise<Response> {
       }
     };
 
-    let llmResp = await callReviewModel(llmCfg.modelId, 26_000);
-    if ((!llmResp || !llmResp.ok) && llmCfg.fallbackModelId && llmCfg.fallbackModelId !== llmCfg.modelId) {
-      llmResp = await callReviewModel(llmCfg.fallbackModelId, 26_000);
+    const reviewModels =
+      llmCfg.modelId === "group/coding-free" && llmCfg.fallbackModelId && llmCfg.fallbackModelId !== llmCfg.modelId
+        ? [
+            { model: llmCfg.fallbackModelId, timeoutMs: 36_000 },
+            { model: llmCfg.modelId, timeoutMs: 20_000 },
+          ]
+        : [
+            { model: llmCfg.modelId, timeoutMs: 32_000 },
+            ...(llmCfg.fallbackModelId && llmCfg.fallbackModelId !== llmCfg.modelId
+              ? [{ model: llmCfg.fallbackModelId, timeoutMs: 22_000 }]
+              : []),
+          ];
+
+    let llmResp: Response | null = null;
+    for (const candidate of reviewModels) {
+      llmResp = await callReviewModel(candidate.model, candidate.timeoutMs);
+      if (llmResp && llmResp.ok) break;
     }
     if (!llmResp || !llmResp.ok) {
       const errTxt = llmResp ? await llmResp.text().catch(() => "") : "upstream timeout";

@@ -5,6 +5,9 @@ import { AppState, Linking, Pressable, Share, StyleSheet, Text, View } from 'rea
 
 import {
   type ArtifactRecord,
+  type CommunicationStyleMode,
+  type DeliverablePolicyMap,
+  type DeliverableTypeId,
   fetchZhixueStatus,
   type L4PolicyConfig,
   runServerL4ProactiveScan,
@@ -32,6 +35,10 @@ import {
   OnboardingWelcomeModal,
   type OnboardingProgressSnapshot,
 } from '@/components/OnboardingGuide';
+import {
+  buildDeliverableChatPrompt,
+  ProactiveDeliveryPolicySheet,
+} from '@/components/ProactiveDeliveryPolicySheet';
 import {
   ProactiveAutonomySheet,
   ProactivePulseSection,
@@ -289,6 +296,8 @@ export default function HomeScreen() {
   const [graphOpen, setGraphOpen] = useState(false);
   const [factsOpen, setFactsOpen] = useState(false);
   const [proactiveSettingsOpen, setProactiveSettingsOpen] = useState(false);
+  const [deliveryPolicyOpen, setDeliveryPolicyOpen] = useState(false);
+  const [deliveryPolicyFocusType, setDeliveryPolicyFocusType] = useState<DeliverableTypeId | null>(null);
   const [teachingNotesOpen, setTeachingNotesOpen] = useState(false);
   const [teachingNotesInitialTab, setTeachingNotesInitialTab] = useState<
     'priorities' | 'reflections'
@@ -637,6 +646,11 @@ export default function HomeScreen() {
       setRemindersOpen(true);
       return;
     }
+    if (item.actionKind === 'configure_deliverable_style') {
+      setDeliveryPolicyFocusType(item.deliverableType ?? 'ppt_deck');
+      setDeliveryPolicyOpen(true);
+      return;
+    }
     if (item.actionKind === 'open_artifact_draft') {
       setSelectedDraftPulse(item);
       if (item.artifactId && !(artifactsQuery.data ?? []).some((a) => a.artifact_id === item.artifactId)) {
@@ -684,12 +698,15 @@ export default function HomeScreen() {
     temperatureThreshold?: number;
     quietHoursEnabled?: boolean;
     domains?: Partial<L4PolicyConfig['domains']>;
+    deliverablePolicies?: Partial<DeliverablePolicyMap>;
+    requireStyleBeforeAutoDeliver?: boolean;
+    communicationStyle?: CommunicationStyleMode;
   }) => {
     void saveL4PolicyMutation
       .mutateAsync(patch)
       .then(() => {
         triggerSuccessHaptic();
-        showToast('已同步 L4 自治策略至云端', 'success');
+        showToast('已同步主动交付策略', 'success');
       })
       .catch(() => {
         showToast('同步策略失败，请稍后重试', 'error');
@@ -1865,7 +1882,23 @@ export default function HomeScreen() {
         onEnableSystemAlerts={() => void handleEnableSystemAlerts()}
         onTestSystemNotification={() => void handleTestSystemNotification()}
         onOpenSystemSettings={() => void Linking.openSettings().catch(() => {})}
+        onOpenDeliveryPolicy={() => {
+          setDeliveryPolicyFocusType(null);
+          setDeliveryPolicyOpen(true);
+        }}
         onClose={() => setProactiveSettingsOpen(false)}
+      />
+
+      <ProactiveDeliveryPolicySheet
+        key={`home-deliv-${deliveryPolicyFocusType ?? 'all'}-${deliveryPolicyOpen ? '1' : '0'}`}
+        visible={deliveryPolicyOpen}
+        onClose={() => setDeliveryPolicyOpen(false)}
+        l4Cockpit={l4CockpitQuery.data ?? null}
+        savingPolicy={saveL4PolicyMutation.isPending}
+        initialFocusType={deliveryPolicyFocusType}
+        onSavePolicy={handleSaveCloudPolicy}
+        onStartStyleChat={(_type, prompt) => openChat({ prompt })}
+        onSavedToast={(msg) => showToast(msg, 'success')}
       />
 
       <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
@@ -1907,7 +1940,7 @@ export default function HomeScreen() {
             )}
             <View style={{ gap: spacing.xs }}>
               <Button
-                title="采纳并在 AI 协作中继续细化"
+                title="采纳并在对话中细调"
                 icon="sparkles"
                 variant="accent"
                 fullWidth
@@ -1920,10 +1953,26 @@ export default function HomeScreen() {
                       .catch(() => {});
                   }
                   openChat({
-                    prompt: `我已查看后台草稿「${selectedDraftArtifact?.title || target.title}」，请在此基础上帮我进一步润色并补充细节。`,
+                    prompt: `我看了刚备好的「${selectedDraftArtifact?.title || target.title}」，帮我微调一下。`,
                   });
                 }}
               />
+              {selectedDraftPulse.deliverableType ? (
+                <Button
+                  title="微调这类成品的版式并记住"
+                  icon="slider.horizontal.3"
+                  variant="secondary"
+                  fullWidth
+                  onPress={() => {
+                    const dtype = selectedDraftPulse.deliverableType!;
+                    const titleHint = selectedDraftArtifact?.title || selectedDraftPulse.title;
+                    setSelectedDraftPulse(null);
+                    openChat({
+                      prompt: buildDeliverableChatPrompt(dtype, `刚生成的「${titleHint}」，我想微调版式并让你记住`),
+                    });
+                  }}
+                />
+              ) : null}
               <View style={{ flexDirection: 'row', gap: spacing.xs }}>
                 <Button
                   title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}

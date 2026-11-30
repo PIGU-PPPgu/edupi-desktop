@@ -37,6 +37,7 @@ import {
   restoreMaterialMetadata,
   runL4Dream,
   saveAiModelConfig,
+  saveDeliverableSpecApi,
   saveL4Policy,
   setExecutionTarget,
   setThinkingLevel,
@@ -1020,6 +1021,23 @@ export function useSaveL4PolicyMutation() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.l4Cockpit(workspaceId) });
+    },
+  });
+}
+
+export function useSaveDeliverableSpecMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof saveDeliverableSpecApi>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return saveDeliverableSpecApi(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.l4Cockpit(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.memories(workspaceId) }),
+      ]);
     },
   });
 }

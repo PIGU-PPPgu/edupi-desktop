@@ -9,7 +9,14 @@ import {
   View,
 } from 'react-native';
 
-import type { L4CockpitPayload, L4PolicyConfig, L4SubconsciousInsight } from '@/api';
+import type {
+  CommunicationStyleMode,
+  DeliverablePolicyMap,
+  L4CockpitPayload,
+  L4PolicyConfig,
+  L4SubconsciousInsight,
+} from '@/api';
+import { summarizeDeliverablePolicy } from '@/components/ProactiveDeliveryPolicySheet';
 import {
   type ProactiveAutonomyPrefs,
   type ProactiveDomain,
@@ -738,6 +745,7 @@ export function ProactiveAutonomySheet({
   onEnableSystemAlerts,
   onTestSystemNotification,
   onOpenSystemSettings,
+  onOpenDeliveryPolicy,
   onClose,
 }: {
   visible: boolean;
@@ -751,6 +759,9 @@ export function ProactiveAutonomySheet({
     temperatureThreshold?: number;
     quietHoursEnabled?: boolean;
     domains?: Partial<L4PolicyConfig['domains']>;
+    deliverablePolicies?: Partial<DeliverablePolicyMap>;
+    requireStyleBeforeAutoDeliver?: boolean;
+    communicationStyle?: CommunicationStyleMode;
   }) => void;
   onRunDream?: () => void;
   onInsightFeedback?: (memoryId: string, feedback: 'accept' | 'dismiss') => void;
@@ -759,6 +770,7 @@ export function ProactiveAutonomySheet({
   onEnableSystemAlerts: () => void;
   onTestSystemNotification?: () => void;
   onOpenSystemSettings?: () => void;
+  onOpenDeliveryPolicy?: () => void;
   onClose: () => void;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
@@ -767,6 +779,8 @@ export function ProactiveAutonomySheet({
   const signals = l4Cockpit?.signals ?? [];
   const surfaced = l4Cockpit?.surfaced_insights ?? [];
   const brewing = l4Cockpit?.brewing_insights ?? [];
+  const deliverySummary = summarizeDeliverablePolicy(l4Cockpit);
+  const commStyle: CommunicationStyleMode = cloudPolicy?.communicationStyle ?? 'ultra_brief';
 
   const effectiveEnabled = prefs.enabled && (cloudPolicy ? cloudPolicy.enabled : true);
   const effectiveQuiet = cloudPolicy ? cloudPolicy.quietHoursEnabled : prefs.quietHoursEnabled;
@@ -775,8 +789,49 @@ export function ProactiveAutonomySheet({
     budget && budget.max > 0 ? Math.min(1, Math.max(0, budget.used / budget.max)) : 0;
 
   return (
-    <Sheet visible={visible} title="L4 主动副驾与自治边界" onClose={onClose}>
+    <Sheet visible={visible} title="主动交付与提醒设置" onClose={onClose}>
       <View style={{ gap: spacing.lg }}>
+        {/* M46 Top Hero: Categorized Proactive Delivery & Plain-Speech Style */}
+        <View style={{ gap: spacing.xs }}>
+          <SectionHeader title="主动交付授权与说话风格" />
+          <GroupedList variant="flat">
+            {onOpenDeliveryPolicy ? (
+              <Row
+                title="分类交付权限与版式记忆"
+                subtitle={`学案/教案/小练/PPT 分级授权 · ${deliverySummary.autoCount} 项直出 · ${deliverySummary.configuredCount} 项已定版式`}
+                icon="sparkles.rectangle.stack"
+                iconTone="accent"
+                trailing={<Pill label="去配置" tone="accent" />}
+                chevron
+                onPress={() => {
+                  triggerLightHaptic();
+                  onClose();
+                  onOpenDeliveryPolicy();
+                }}
+              />
+            ) : null}
+          </GroupedList>
+          <SegmentedControl<CommunicationStyleMode>
+            value={commStyle}
+            onChange={(val) => {
+              triggerSelectionHaptic();
+              onSaveCloudPolicy?.({ communicationStyle: val });
+            }}
+            options={[
+              { value: 'ultra_brief', label: '极简人话' },
+              { value: 'balanced', label: '适中' },
+              { value: 'detailed', label: '详细' },
+            ]}
+          />
+          <Text style={[typography.caption2, { color: colors.textDim, paddingHorizontal: 2 }]}>
+            {commStyle === 'ultra_brief'
+              ? '默认 3-5 行先给结论不说黑话，长成品放进 Word/PPT 文件卡片。'
+              : commStyle === 'balanced'
+                ? '120-260 字先结论后要点，不客套。'
+                : '展开步骤与示例，依然先说结论。'}
+          </Text>
+        </View>
+
         {/* 0. iOS System Notification Link, Sound & Live Diagnostics */}
         <View style={{ gap: spacing.xs }}>
           <SectionHeader

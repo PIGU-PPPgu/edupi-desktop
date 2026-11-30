@@ -25,6 +25,16 @@ import {
   decryptSecret,
   resolveWorkspaceQuotaPolicy,
 } from "./crypto-quota.ts";
+import {
+  DELIVERABLE_CATALOG,
+  DELIVERABLE_CATALOG_MAP,
+  isDeliverableTypeId,
+  listDeliverableStyleSpecs,
+  normalizeDeliverablePolicies,
+  saveDeliverableStyleSpec,
+  type DeliverableDeliveryMode,
+  type DeliverableOutputFormat,
+} from "./deliverable-policy.ts";
 import { loadSubconsciousState, recordSubconsciousSignal } from "./l4-perception.ts";
 import { callRemoteMcpTool, type McpToolSchema } from "./mcp.ts";
 import { buildWslhOpenAiTools, executeWslhHarnessTool, WSLH_TOOL_CATALOG } from "./wslh.ts";
@@ -41,7 +51,7 @@ export { WSLH_TOOL_CATALOG };
 
 const DEFAULT_DOC_STUDIO_URL = "http://172.18.0.1:18766";
 
-async function callDocStudio(
+export async function callDocStudio(
   endpointPath: string,
   payload: Record<string, unknown>,
   timeoutMs = 55_000,
@@ -276,6 +286,8 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_core_memory_recall", label: "Core R04 原文溯源回忆与同名学生核验", scope: "cloud" },
   { name: "edupi_core_capability_package", label: "执行 4 大 Core 官方能力包（严格草稿边界）", scope: "cloud" },
   { name: "edupi_core_reflection_and_parent", label: "登记课后复盘状态机 / 家长沟通防错发确认卡", scope: "cloud" },
+  { name: "edupi_get_deliverable_policy", label: "查看主动交付权限与版式偏好记忆", scope: "cloud" },
+  { name: "edupi_save_deliverable_spec", label: "记住教学交付版式/风格偏好与自动交付权限", scope: "cloud" },
   { name: "edupi_subconscious_note", label: "记录 L4 潜意识弱信号", scope: "cloud" },
   { name: "edupi_subconscious_review", label: "审阅 L4 潜意识洞察", scope: "cloud" },
   { name: "edupi_connectors_list", label: "查看已接入中国生态连接器", scope: "cloud" },
@@ -1157,6 +1169,78 @@ export function buildCloudToolsForTurn(params: {
               message_draft: { type: "string", description: "沟通草稿内容" },
             },
             required: ["mode"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_get_deliverable_policy",
+          description:
+            "读取当前老师已设置的主动交付权限矩阵（哪些品类允许直接做好成品、哪些先问再做、哪些仅提醒）以及已记住的各品类版式/风格偏好记忆。",
+          parameters: {
+            type: "object",
+            properties: {},
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_save_deliverable_spec",
+          description:
+            "当老师在对话中沟通或表达了对某类教学交付物（如 PPT 版式/配色/每页字数、导学案栏目、教案模板、随堂小练题量、家长沟通语气、行政材料风格）的偏好，或明确授权允许以后直接自动做好时，立刻调用本工具沉淀为长期记忆并同步后台交付策略。",
+          parameters: {
+            type: "object",
+            properties: {
+              deliverable_type: {
+                type: "string",
+                enum: [
+                  "study_guide",
+                  "lesson_plan",
+                  "mini_quiz",
+                  "ppt_deck",
+                  "student_followup",
+                  "lesson_review",
+                  "admin_report",
+                  "parent_message",
+                ],
+                description: "交付物品类 ID",
+              },
+              delivery_mode: {
+                type: "string",
+                enum: ["auto_deliver", "ask_first", "remind_only"],
+                description: "可选：若老师明确表示以后允许直接做好/先问再做/仅提醒，则同步更新后台授权",
+              },
+              output_format: {
+                type: "string",
+                enum: ["docx", "pptx", "markdown"],
+                description: "首选成品形态（PPT 用 pptx，学案/教案/小练/行政可用 docx 或 markdown）",
+              },
+              style_theme: {
+                type: "string",
+                description: "视觉或排版风格（PPT 可选 warm_editorial / academy_navy / forest_chalk，或自定义风格名）",
+              },
+              sections: {
+                type: "array",
+                items: { type: "string" },
+                description: "固定必含栏目或页面结构（例如 [\"课前预习\",\"课堂探究\",\"分层训练A/B/C\",\"独立答案页\"]）",
+              },
+              layout_rules: {
+                type: "array",
+                items: { type: "string" },
+                description: "关键版式与内容规则（例如 [\"每页不超过30字\",\"附演讲者备注\",\"小练控制在3题\"]）",
+              },
+              custom_notes: {
+                type: "string",
+                description: "老师的其他个性化要求或忌讳（≤300字）",
+              },
+              sample_material_id: {
+                type: "string",
+                description: "可选：若老师发过参考样板文件，记录其 material_id",
+              },
+            },
+            required: ["deliverable_type"],
           },
         },
       },
@@ -2526,6 +2610,115 @@ export async function executeHarnessTool(params: {
       return JSON.stringify(res);
     }
     return JSON.stringify({ ok: false, error: "无效 mode" });
+  }
+
+  if (name === "edupi_get_deliverable_policy") {
+    const [{ data: polRow }, specs] = await Promise.all([
+      adminDb
+        .from("memories")
+        .select("memory")
+        .eq("workspace_id", workspaceId)
+        .eq("memory_id", "l4-policy-config")
+        .is("deleted_at", null)
+        .maybeSingle(),
+      listDeliverableStyleSpecs(adminDb, workspaceId),
+    ]);
+    const rawPol = (polRow?.memory as Record<string, unknown> | null)?.policy as Record<string, unknown> | undefined;
+    const deliverablePolicies = normalizeDeliverablePolicies(rawPol?.deliverablePolicies, rawPol?.domains as Record<string, boolean> | undefined);
+    return JSON.stringify({
+      ok: true,
+      require_style_before_auto_deliver: rawPol?.requireStyleBeforeAutoDeliver !== false,
+      items: DELIVERABLE_CATALOG.map((meta) => {
+        const spec = specs.find((s) => s.deliverable_type === meta.type);
+        return {
+          type: meta.type,
+          category: meta.categoryLabel,
+          label: meta.label,
+          mode: deliverablePolicies[meta.type].mode,
+          output_format: deliverablePolicies[meta.type].outputFormat,
+          style_configured: Boolean(spec?.configured),
+          style_summary: spec?.summary || "",
+        };
+      }),
+    });
+  }
+
+  if (name === "edupi_save_deliverable_spec") {
+    const rawType = args.deliverable_type;
+    if (!isDeliverableTypeId(rawType)) {
+      return JSON.stringify({ ok: false, error: "交付物品类无效" });
+    }
+    const meta = DELIVERABLE_CATALOG_MAP[rawType];
+    const outputFormat: DeliverableOutputFormat | undefined =
+      (args.output_format === "docx" || args.output_format === "pptx" || args.output_format === "markdown") &&
+      meta.allowedFormats.includes(args.output_format)
+        ? args.output_format
+        : undefined;
+
+    const savedSpec = await saveDeliverableStyleSpec({
+      adminDb,
+      workspaceId,
+      deliverableType: rawType,
+      outputFormat,
+      styleTheme: typeof args.style_theme === "string" ? args.style_theme : undefined,
+      sections: Array.isArray(args.sections) ? args.sections.map(String) : undefined,
+      layoutRules: Array.isArray(args.layout_rules) ? args.layout_rules.map(String) : undefined,
+      customNotes: typeof args.custom_notes === "string" ? args.custom_notes : undefined,
+      sampleMaterialId: typeof args.sample_material_id === "string" ? args.sample_material_id : undefined,
+      source: "chat_interview",
+    });
+
+    // Sync delivery_mode / output_format into l4-policy-config if requested
+    const deliveryMode: DeliverableDeliveryMode | undefined =
+      args.delivery_mode === "auto_deliver" ||
+      args.delivery_mode === "ask_first" ||
+      args.delivery_mode === "remind_only"
+        ? args.delivery_mode
+        : undefined;
+    if (deliveryMode || outputFormat) {
+      const nowIso = new Date().toISOString();
+      const { data: polRow } = await adminDb
+        .from("memories")
+        .select("memory,revision")
+        .eq("workspace_id", workspaceId)
+        .eq("memory_id", "l4-policy-config")
+        .is("deleted_at", null)
+        .maybeSingle();
+      const rawPol = ((polRow?.memory as Record<string, unknown> | null)?.policy || {}) as Record<string, unknown>;
+      const policies = normalizeDeliverablePolicies(
+        rawPol.deliverablePolicies,
+        rawPol.domains as Record<string, boolean> | undefined,
+      );
+      policies[rawType] = {
+        mode: deliveryMode || policies[rawType].mode,
+        outputFormat: outputFormat || policies[rawType].outputFormat,
+      };
+      const nextPolicy = {
+        ...rawPol,
+        deliverablePolicies: policies,
+      };
+      await adminDb.from("memories").upsert(
+        {
+          workspace_id: workspaceId,
+          memory_id: "l4-policy-config",
+          category: "preferences",
+          content: `[L4自治策略] 已更新 ${meta.label} 主动交付权限`,
+          state: "active",
+          revision: Number((polRow as { revision?: number } | null)?.revision || 0) + 1,
+          memory: { kind: "l4_policy", policy: nextPolicy },
+          external_send: false,
+          updated_at: nowIso,
+        },
+        { onConflict: "workspace_id,memory_id" },
+      );
+    }
+
+    return JSON.stringify({
+      ok: true,
+      spec: savedSpec,
+      delivery_mode_updated: deliveryMode || null,
+      note: "已记住该交付规范。请只用 1-2 句大白话向老师确认「记下了：……」，不要展开长篇总结。",
+    });
   }
 
   return JSON.stringify({ ok: false, error: `未知工具: ${name}` });

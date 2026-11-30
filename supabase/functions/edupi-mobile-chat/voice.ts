@@ -804,7 +804,7 @@ export async function runQwenRealtimeAudio(
           params.mode === "asr_only"
             ? "你是精准语音转写器。请逐字转写老师刚才说的话，只输出用户原话本身，不要回答、不要解释、不要加前缀。如果音频里没有人声，只输出空内容。"
             : params.instructions ||
-              "你是 EduPi 教师随身语音助手小派。请用自然、温暖、简洁的中文口语回复老师，单轮控制在 18-65 字以内，不要输出 Markdown 符号或表格，像贴心搭档打电话一样自然沟通。",
+              "你是老师身边的随身语音搭档小派。像熟同事打电话一样直接说人话，先给结论，单轮严格控制在 15–45 字内，不寒暄、不念符号、不说系统术语。",
         voice: voicePair.realtimeId,
         input_audio_format: "pcm16",
         output_audio_format: "pcm16",

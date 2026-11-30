@@ -243,6 +243,59 @@ export interface L4PriorityVector {
   score: number;
 }
 
+export type DeliverableCategory = 'teaching' | 'learning' | 'admin' | 'parent';
+
+export type DeliverableTypeId =
+  | 'study_guide'
+  | 'lesson_plan'
+  | 'mini_quiz'
+  | 'ppt_deck'
+  | 'student_followup'
+  | 'lesson_review'
+  | 'admin_report'
+  | 'parent_message';
+
+export type DeliverableDeliveryMode = 'auto_deliver' | 'ask_first' | 'remind_only';
+export type DeliverableOutputFormat = 'markdown' | 'docx' | 'pptx';
+export type CommunicationStyleMode = 'ultra_brief' | 'balanced' | 'detailed';
+
+export interface DeliverablePolicyItem {
+  mode: DeliverableDeliveryMode;
+  outputFormat: DeliverableOutputFormat;
+}
+
+export type DeliverablePolicyMap = Record<DeliverableTypeId, DeliverablePolicyItem>;
+
+export interface DeliverableStyleSpec {
+  deliverable_type: DeliverableTypeId;
+  memory_id: string;
+  label: string;
+  configured: boolean;
+  summary: string;
+  output_format: DeliverableOutputFormat;
+  style_theme: string | null;
+  layout_rules: string[];
+  sections: string[];
+  custom_notes: string;
+  sample_material_id: string | null;
+  source: 'chat_interview' | 'policy_sheet' | 'default';
+  updated_at: string | null;
+}
+
+export interface DeliverableCatalogMeta {
+  type: DeliverableTypeId;
+  category: DeliverableCategory;
+  categoryLabel: string;
+  label: string;
+  shortDesc: string;
+  l4Domain: 'g1_prep' | 'g2_followup' | 'g3_admin' | 'g4_reflection' | 'g5_parent';
+  allowedFormats: DeliverableOutputFormat[];
+  defaultMode: DeliverableDeliveryMode;
+  defaultFormat: DeliverableOutputFormat;
+  supportsStyleInterview: boolean;
+  draftOnlyGuard?: boolean;
+}
+
 export interface L4PolicyConfig {
   enabled: boolean;
   temperatureThreshold: number;
@@ -255,6 +308,9 @@ export interface L4PolicyConfig {
     g4_reflection: boolean;
     g5_parent: boolean;
   };
+  deliverablePolicies?: DeliverablePolicyMap;
+  requireStyleBeforeAutoDeliver?: boolean;
+  communicationStyle?: CommunicationStyleMode;
   usageDate: string;
   usedModelCallsToday: number;
   lastScanAt: string | null;
@@ -266,6 +322,10 @@ export interface L4OpportunityRecord {
   work_case_id: string;
   case_key: string;
   domain: L4Domain;
+  deliverable_type?: DeliverableTypeId | null;
+  output_format?: DeliverableOutputFormat | null;
+  needs_style_interview?: boolean;
+  file_card?: string | null;
   title: string;
   summary: string;
   partner_summary: string;
@@ -312,6 +372,8 @@ export interface L4SubconsciousInsight {
 
 export interface L4CockpitPayload {
   policy: L4PolicyConfig;
+  deliverable_specs?: DeliverableStyleSpec[];
+  deliverable_catalog?: DeliverableCatalogMeta[];
   budget_summary: {
     used: number;
     max: number;
@@ -854,6 +916,9 @@ export async function saveL4Policy(
     dailyModelBudget?: number;
     quietHoursEnabled?: boolean;
     domains?: Partial<L4PolicyConfig['domains']>;
+    deliverablePolicies?: Partial<DeliverablePolicyMap>;
+    requireStyleBeforeAutoDeliver?: boolean;
+    communicationStyle?: CommunicationStyleMode;
   },
 ) {
   const res = await chatFetch<{ ok: boolean; policy: L4PolicyConfig }>(workspaceId, {
@@ -871,9 +936,52 @@ export async function saveL4Policy(
         ? { quiet_hours_enabled: params.quietHoursEnabled }
         : {}),
       ...(params.domains ? { domains: params.domains } : {}),
+      ...(params.deliverablePolicies ? { deliverable_policies: params.deliverablePolicies } : {}),
+      ...(typeof params.requireStyleBeforeAutoDeliver === 'boolean'
+        ? { require_style_before_auto_deliver: params.requireStyleBeforeAutoDeliver }
+        : {}),
+      ...(params.communicationStyle ? { communication_style: params.communicationStyle } : {}),
     },
   });
   return res.policy;
+}
+
+export async function saveDeliverableSpecApi(
+  workspaceId: string,
+  params: {
+    deliverableType: DeliverableTypeId;
+    deliveryMode?: DeliverableDeliveryMode;
+    outputFormat?: DeliverableOutputFormat;
+    styleTheme?: string | null;
+    sections?: string[];
+    layoutRules?: string[];
+    customNotes?: string;
+    sampleMaterialId?: string | null;
+    summary?: string;
+    source?: 'chat_interview' | 'policy_sheet';
+  },
+) {
+  return chatFetch<{ ok: boolean; spec: DeliverableStyleSpec; policy: L4PolicyConfig }>(
+    workspaceId,
+    {
+      method: 'POST',
+      body: {
+        action: 'save_deliverable_spec',
+        deliverable_type: params.deliverableType,
+        ...(params.deliveryMode ? { delivery_mode: params.deliveryMode } : {}),
+        ...(params.outputFormat ? { output_format: params.outputFormat } : {}),
+        ...(params.styleTheme !== undefined ? { style_theme: params.styleTheme } : {}),
+        ...(params.sections ? { sections: params.sections } : {}),
+        ...(params.layoutRules ? { layout_rules: params.layoutRules } : {}),
+        ...(params.customNotes !== undefined ? { custom_notes: params.customNotes } : {}),
+        ...(params.sampleMaterialId !== undefined
+          ? { sample_material_id: params.sampleMaterialId }
+          : {}),
+        ...(params.summary ? { summary: params.summary } : {}),
+        source: params.source ?? 'policy_sheet',
+      },
+    },
+  );
 }
 
 export async function submitL4OpportunityFeedback(

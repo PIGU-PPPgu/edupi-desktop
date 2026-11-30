@@ -6,6 +6,7 @@ import type {
   L4Action,
   L4CockpitPayload,
   L4Domain,
+  L4OpportunityRecord,
   MobileTask,
   MobileTimetableItem,
   ReminderRecord,
@@ -56,6 +57,7 @@ export type ProactiveActionKind =
   | 'open_review'
   | 'open_reminders'
   | 'open_artifact_draft'
+  | 'configure_deliverable_style'
   | 'open_chat_prompt';
 
 export interface ProactivePulseItem {
@@ -77,6 +79,10 @@ export interface ProactivePulseItem {
   l4Domain?: L4Domain;
   l4Action?: L4Action;
   l4DraftReady?: boolean;
+  deliverableType?: L4OpportunityRecord['deliverable_type'];
+  outputFormat?: L4OpportunityRecord['output_format'];
+  needsStyleInterview?: boolean;
+  fileCard?: string | null;
   score?: number;
   evidenceCount?: number;
   nextWakeupAt?: string | null;
@@ -222,25 +228,44 @@ export function buildProactivePulse(params: {
             ? 'medium'
             : 'calm';
 
+      const needsStyle = opp.needs_style_interview === true;
       push(
         {
           id: `l4-opp:${opp.work_case_id}`,
           domain: mapL4DomainToLocal(opp.domain),
           source: 'edupi_l4_cloud',
           urgency,
-          icon: l4DomainIcon(opp.domain, draftReady),
+          icon: needsStyle ? 'slider.horizontal.3' : l4DomainIcon(opp.domain, draftReady),
           title: opp.title,
           detail: opp.partner_summary || opp.summary,
-          actionLabel: draftReady ? '审阅草稿' : isSafety ? '立即核查' : '与小派处理',
-          actionKind: draftReady ? 'open_artifact_draft' : 'open_chat_prompt',
+          actionLabel: needsStyle
+            ? '定版式(30秒)'
+            : draftReady
+              ? opp.output_format === 'pptx'
+                ? '查看 PPT'
+                : opp.output_format === 'docx'
+                  ? '查看 Word'
+                  : '审阅成品'
+              : isSafety
+                ? '立即核查'
+                : '与小派处理',
+          actionKind: needsStyle
+            ? 'configure_deliverable_style'
+            : draftReady
+              ? 'open_artifact_draft'
+              : 'open_chat_prompt',
           chatPrompt:
             opp.question ||
-            `请结合我的真实学情与工作区资料，继续处理 L4 主动机会「${opp.title}」：${opp.partner_summary || opp.summary}`,
+            `请帮我处理「${opp.title}」：${opp.partner_summary || opp.summary}`,
           workCaseId: opp.work_case_id,
           artifactId: opp.artifact_id,
           l4Domain: opp.domain,
           l4Action: opp.action,
           l4DraftReady: draftReady,
+          deliverableType: opp.deliverable_type ?? null,
+          outputFormat: opp.output_format ?? null,
+          needsStyleInterview: needsStyle,
+          fileCard: opp.file_card ?? null,
           score: opp.priority?.score ?? undefined,
           evidenceCount: Array.isArray(opp.evidence_ids) ? opp.evidence_ids.length : 0,
           nextWakeupAt: opp.next_wakeup_at,
