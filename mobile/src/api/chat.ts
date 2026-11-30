@@ -2121,13 +2121,39 @@ export interface CoreCapabilityPackageItem {
   deliverables: { key: string; title: string; type: string }[];
 }
 
+export interface CoreAutonomousEngineItem {
+  id: 'web_intelligence' | 'l5_workspace' | 'rsi_engine';
+  title: string;
+  tier: 'L4-W' | 'L5' | 'RSI v2.1';
+  summary: string;
+  rpc_operations: string[];
+  default_opt_in?: boolean;
+  external_send: false;
+  fact_write: false;
+}
+
 export interface CoreCatalogPayload {
   core_commit: string;
   total_skills: number;
   total_capabilities: number;
+  total_extensions?: number;
+  autonomous_engines?: CoreAutonomousEngineItem[];
   categories: string[];
   capabilities: CoreCapabilityPackageItem[];
   skills: CoreSkillItem[];
+}
+
+export interface CoreAutonomyPayload {
+  ok: boolean;
+  core_commit: string;
+  desktop_online: boolean;
+  source: string;
+  engines: CoreAutonomousEngineItem[];
+  l5_workspace: Record<string, unknown> | null;
+  web_intel: Record<string, unknown> | null;
+  rsi_status: Record<string, unknown> | null;
+  external_send: false;
+  fact_write: false;
 }
 
 export async function fetchCoreCatalog(
@@ -2141,6 +2167,13 @@ export async function fetchCoreCatalog(
       ...(params?.category ? { category: params.category } : {}),
       ...(params?.query ? { q: params.query } : {}),
     },
+  });
+}
+
+export async function fetchCoreAutonomy(workspaceId: string): Promise<CoreAutonomyPayload> {
+  return chatFetch<CoreAutonomyPayload>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'core_autonomy' },
   });
 }
 

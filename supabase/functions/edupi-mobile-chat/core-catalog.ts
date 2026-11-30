@@ -1,8 +1,60 @@
-// Auto-extracted from pinned EduPi Core commit fc89b3bc899a55b0fdad61b8f37e238d950f37c6
-// Source: /Users/iguppp/.openclaw/workspace/edupi-worktrees/r04-desktop-core-candidate-20261117/{skills,capabilities}
-// Contains all 47 Core teaching skills and 4 official Core capability packages.
+// Auto-extracted from pinned EduPi Core commit 4fc48e770e3202775ca7d07bec054aed402c7cac
+// (origin/main 800f2b15 + Core runtime bridge optimizations)
+// Contains all 47 Core teaching skills, 5 official Core capability packages, and 3 Core autonomous engines.
 
-export const PINNED_CORE_COMMIT = "fc89b3bc899a55b0fdad61b8f37e238d950f37c6";
+export const PINNED_CORE_COMMIT = "4fc48e770e3202775ca7d07bec054aed402c7cac";
+export const CORE_RUNTIME_EXTENSIONS_COUNT = 20;
+
+export interface CoreAutonomousEngineSpec {
+  id: "web_intelligence" | "l5_workspace" | "rsi_engine";
+  title: string;
+  tier: "L4-W" | "L5" | "RSI v2.1";
+  summary: string;
+  rpc_operations: string[];
+  default_opt_in?: boolean;
+  external_send: false;
+  fact_write: false;
+}
+
+export const CORE_AUTONOMOUS_ENGINES: readonly CoreAutonomousEngineSpec[] = [
+  {
+    id: "web_intelligence",
+    title: "合规公网教研情报",
+    tier: "L4-W",
+    summary: "遵守 HTTPS 与 robots.txt 礼貌采集课标/教研资料并解析官方附件，需教师确认后再晋升为备课参考。",
+    rpc_operations: ["web_intel_read", "web_intel_collect", "web_intel_review", "web_intel_promote"],
+    external_send: false,
+    fact_write: false,
+  },
+  {
+    id: "l5_workspace",
+    title: "L5 主动工作区",
+    tier: "L5",
+    summary: "跨领域显著性抑制与预测误差校准，支持静默时段保护与拒收自动降噪。",
+    rpc_operations: ["l5_workspace_read", "l5_workspace_cycle", "l5_workspace_feedback"],
+    external_send: false,
+    fact_write: false,
+  },
+  {
+    id: "rsi_engine",
+    title: "RSI 自主演进与动态技能",
+    tier: "RSI v2.1",
+    summary: "基于实时 L4-W/L5 遥测演化动态 Swarm Skills 与参数；对话反馈蒸馏默认关闭，仅在教师显式同意后本地脱敏运行且支持一键撤回清除。",
+    rpc_operations: [
+      "rsi_consent_read",
+      "rsi_consent_update",
+      "rsi_conversation_distill",
+      "rsi_status_read",
+      "rsi_skills_read",
+      "rsi_cycle_run",
+      "rsi_candidate_promote",
+      "rsi_candidate_rollback",
+    ],
+    default_opt_in: false,
+    external_send: false,
+    fact_write: false,
+  },
+] as const;
 
 export interface CoreSkillSpec {
   id: string;
@@ -222,6 +274,49 @@ export const CORE_CAPABILITY_PACKAGES: readonly CoreCapabilityPackageSpec[] = [
       "external_send": false
     },
     "package_dir": "safety-education-summary-v1"
+  },
+  {
+    "capability_id": "web_curriculum_intelligence_digest",
+    "capability_version": "1.0.0",
+    "title": "合规公网教研与资讯摘要",
+    "domain": "teaching_preparation",
+    "risk_level": "low",
+    "review_policy": "teacher_required",
+    "cancellation_policy": "source_or_authority_change",
+    "external_policy": "draft_only",
+    "requires_evidence": true,
+    "allowed_fact_kinds": [
+      "evidence",
+      "general",
+      "academic"
+    ],
+    "allowed_predicates": [
+      "teaching.priority",
+      "lesson.topic",
+      "web.source_reference"
+    ],
+    "allowed_material_kinds": [
+      "web_reference_card",
+      "lesson_plan",
+      "official_notice"
+    ],
+    "deliverables": [
+      {
+        "key": "digest",
+        "title": "合规公网教研摘要",
+        "type": "markdown"
+      },
+      {
+        "key": "references",
+        "title": "来源核验清单",
+        "type": "markdown"
+      }
+    ],
+    "permissions": {
+      "fact_write": false,
+      "external_send": false
+    },
+    "package_dir": "web-curriculum-intel-v1"
   }
 ] as const;
 

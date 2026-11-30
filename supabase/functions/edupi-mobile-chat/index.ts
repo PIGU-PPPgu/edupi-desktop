@@ -28,6 +28,7 @@ import {
   completeDesktopCoreRpc,
   decideCoreReviewItem,
   detectAndListScheduleConflicts,
+  dispatchCoreAutonomyAction,
   eraseCoreUsageData,
   getCoreCatalogSummary,
   listCorePreparations,
@@ -38,6 +39,7 @@ import {
   mutateCoreReflection,
   mutateMaterialScheduleLink,
   mutateParentConfirmation,
+  readCoreAutonomySummary,
   readCoreUsagePrivacy,
   resolveScheduleConflict,
   runCoreMemoryRecall,
@@ -1904,6 +1906,10 @@ async function handleGet(request: Request): Promise<Response> {
     const category = params.get("category") || undefined;
     const query = params.get("q") || undefined;
     return json({ ok: true, ...getCoreCatalogSummary({ category, query }), external_send: false });
+  }
+
+  if (mode === "core_autonomy") {
+    return json(await readCoreAutonomySummary(context.adminDb, context.workspaceId, context.user.id));
   }
 
   if (mode === "core_review_queue") {
@@ -6067,6 +6073,23 @@ async function handlePost(request: Request): Promise<Response> {
         body.ok !== false,
         respObj,
         text(body.error_message, 400) || undefined,
+      ),
+    );
+  }
+
+  if (action === "core_autonomy_action") {
+    const operation = text(body.operation, 80);
+    const payloadObj = body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+      ? (body.payload as Record<string, unknown>)
+      : {};
+    if (!operation) throw new ApiError(400, "invalid_request", "缺少 operation");
+    return json(
+      await dispatchCoreAutonomyAction(
+        context.adminDb,
+        context.workspaceId,
+        context.user.id,
+        operation,
+        payloadObj,
       ),
     );
   }

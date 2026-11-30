@@ -1,5 +1,5 @@
-// EduPi Core fc89b3bc Capabilities Hub:
-//   Tab 1: 4 Official Core Capability Packages & Preparation Queue (`work_cases`)
+// EduPi Core 4fc48e77 Capabilities Hub:
+//   Tab 1: 5 Official Core Capability Packages (incl. L4-W web-curriculum-intel-v1) & Preparation Queue
 //   Tab 2: R04 Evidence-Backed Memory Recall + Same-Name Student Confirmation
 //   Tab 3: Parent Communication Recipient Confirmation (`external_send: false`)
 //   Tab 4: Structured Lesson Reflection Lifecycle (`owner_reflection_*`)
@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
+  fetchCoreAutonomy,
   fetchCoreCatalog,
   fetchCorePreparations,
   fetchCoreReflections,
@@ -15,6 +16,7 @@ import {
   mutateCoreReflectionApi,
   mutateParentConfirmationApi,
   runCoreMemoryRecallApi,
+  type CoreAutonomousEngineItem,
   type CoreCapabilityPackageItem,
   type CoreLessonReflectionRecord,
   type CoreMemoryRecallResult,
@@ -61,6 +63,9 @@ export function CoreCapabilitiesSheet({
 
   // Packages & Preparation queue
   const [packages, setPackages] = useState<CoreCapabilityPackageItem[]>([]);
+  const [coreCommit, setCoreCommit] = useState<string>('4fc48e77');
+  const [autonomousEngines, setAutonomousEngines] = useState<CoreAutonomousEngineItem[]>([]);
+  const [desktopOnline, setDesktopOnline] = useState<boolean>(false);
   const [runs, setRuns] = useState<CorePreparationRunRecord[]>([]);
   const [pkgClass, setPkgClass] = useState('');
   const [pkgNote, setPkgNote] = useState('');
@@ -98,13 +103,17 @@ export function CoreCapabilitiesSheet({
     if (!workspaceId) return;
     setLoading(true);
     try {
-      const [catRes, prepRes, confRes, reflRes] = await Promise.all([
+      const [catRes, prepRes, confRes, reflRes, autoRes] = await Promise.all([
         fetchCoreCatalog(workspaceId),
         fetchCorePreparations(workspaceId),
         fetchParentConfirmations(workspaceId),
         fetchCoreReflections(workspaceId),
+        fetchCoreAutonomy(workspaceId).catch(() => null),
       ]);
       setPackages(catRes.capabilities || []);
+      if (catRes.core_commit) setCoreCommit(catRes.core_commit.slice(0, 8));
+      setAutonomousEngines(autoRes?.engines || catRes.autonomous_engines || []);
+      setDesktopOnline(Boolean(autoRes?.desktop_online));
       setRuns(prepRes.runs || []);
       setConfirmations(confRes.confirmations || []);
       setReflections(reflRes.reflections || []);
@@ -301,8 +310,25 @@ export function CoreCapabilitiesSheet({
             <Card variant="soft" padding="md">
               <View style={{ gap: spacing.xs }}>
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                  Core fc89b3bc 4 大官方能力包（全部严格 external_send=false，仅生成内部草稿与缺口清单）
+                  Core {coreCommit} · {packages.length || 5} 大官方能力包（全部严格 external_send=false，仅生成内部草稿与缺口清单）
                 </Text>
+                {autonomousEngines.length > 0 ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                    {autonomousEngines.map((eng) => (
+                      <Pill
+                        key={eng.id}
+                        label={`${eng.tier} ${eng.title}`}
+                        tone={desktopOnline ? 'success' : 'neutral'}
+                        size="sm"
+                      />
+                    ))}
+                    <Pill
+                      label={desktopOnline ? '桌面 Core 在线' : '桌面端离线（仅云端目录）'}
+                      tone={desktopOnline ? 'success' : 'neutral'}
+                      size="sm"
+                    />
+                  </View>
+                ) : null}
                 <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: 4 }}>
                   <TextInput
                     value={pkgClass}

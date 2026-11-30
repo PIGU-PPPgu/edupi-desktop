@@ -11,7 +11,9 @@
 //   - Unified Cloud Session Sync (`cloud_chat_sessions` <-> `chat_sessions`) & Desktop Core RPC Bridge
 
 import {
+  CORE_AUTONOMOUS_ENGINES,
   CORE_CAPABILITY_PACKAGES,
+  CORE_RUNTIME_EXTENSIONS_COUNT,
   CORE_TEACHING_SKILLS,
   findMatchingCoreSkills,
   PINNED_CORE_COMMIT,
@@ -61,6 +63,8 @@ export function getCoreCatalogSummary(params?: { category?: string; query?: stri
     core_commit: PINNED_CORE_COMMIT,
     total_skills: CORE_TEACHING_SKILLS.length,
     total_capabilities: CORE_CAPABILITY_PACKAGES.length,
+    total_extensions: CORE_RUNTIME_EXTENSIONS_COUNT,
+    autonomous_engines: CORE_AUTONOMOUS_ENGINES,
     categories,
     capabilities: CORE_CAPABILITY_PACKAGES,
     skills: filteredSkills.map((s) => ({
@@ -71,6 +75,87 @@ export function getCoreCatalogSummary(params?: { category?: string; query?: stri
       description: s.description,
       guide: s.guide,
     })),
+  };
+}
+
+const ALLOWED_AUTONOMY_BRIDGE_OPS = new Set([
+  "web_intel_read",
+  "web_intel_review",
+  "l5_workspace_read",
+  "l5_workspace_feedback",
+  "rsi_status_read",
+  "rsi_skills_read",
+  "rsi_cycle_run",
+]);
+
+export async function readCoreAutonomySummary(
+  adminDb: AdminDb,
+  workspaceId: string,
+  userId: string,
+) {
+  const desktopOnline = await hasOnlineDesktopRuntime(adminDb, workspaceId);
+  if (!desktopOnline) {
+    return {
+      ok: true,
+      core_commit: PINNED_CORE_COMMIT,
+      desktop_online: false,
+      source: "cloud_catalog",
+      engines: CORE_AUTONOMOUS_ENGINES,
+      l5_workspace: null,
+      web_intel: null,
+      rsi_status: null,
+      external_send: false,
+      fact_write: false,
+    };
+  }
+
+  const [l5Rpc, intelRpc, rsiRpc] = await Promise.all([
+    dispatchDesktopCoreRpc(adminDb, workspaceId, userId, "l5_workspace_read", { limit_predictions: 20, limit_reflections: 10 }, 2500),
+    dispatchDesktopCoreRpc(adminDb, workspaceId, userId, "web_intel_read", { limit: 15 }, 2500),
+    dispatchDesktopCoreRpc(adminDb, workspaceId, userId, "rsi_status_read", {}, 2500),
+  ]);
+
+  return {
+    ok: true,
+    core_commit: PINNED_CORE_COMMIT,
+    desktop_online: true,
+    source: l5Rpc.ok || intelRpc.ok || rsiRpc.ok ? "desktop_core_rpc" : "cloud_catalog_desktop_timeout",
+    engines: CORE_AUTONOMOUS_ENGINES,
+    l5_workspace: l5Rpc.ok ? l5Rpc.response ?? null : null,
+    web_intel: intelRpc.ok ? intelRpc.response ?? null : null,
+    rsi_status: rsiRpc.ok ? rsiRpc.response ?? null : null,
+    external_send: false,
+    fact_write: false,
+  };
+}
+
+export async function dispatchCoreAutonomyAction(
+  adminDb: AdminDb,
+  workspaceId: string,
+  userId: string,
+  operation: string,
+  payload: Row,
+) {
+  if (!ALLOWED_AUTONOMY_BRIDGE_OPS.has(operation)) {
+    return {
+      ok: false,
+      core_commit: PINNED_CORE_COMMIT,
+      bridged: false,
+      error: "unsupported_autonomy_operation",
+      external_send: false,
+      fact_write: false,
+    };
+  }
+  const rpc = await dispatchDesktopCoreRpc(adminDb, workspaceId, userId, operation, payload, 4200);
+  return {
+    ok: rpc.ok,
+    core_commit: PINNED_CORE_COMMIT,
+    bridged: rpc.bridged,
+    request_id: rpc.request_id,
+    result: rpc.response ?? null,
+    ...(rpc.error ? { error: rpc.error } : {}),
+    external_send: false,
+    fact_write: false,
   };
 }
 
