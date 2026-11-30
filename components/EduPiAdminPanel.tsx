@@ -14,8 +14,9 @@ import { EduPiSettingsIcon } from "./EduPiSettingsIcon";
 import { EduPiBackgroundJobs } from "./EduPiBackgroundJobs";
 import { startWindowDragging } from "@/lib/desktop-window";
 import { formatCoreSchedulerStatus } from "@/lib/edupi-schedule-display";
-import { coreExecutionReadinessLabel, type CoreRuntimeHealth, type CoreRuntimeScheduler } from "@/lib/edupi-runtime-health";
+import { coreExecutionReadinessLabel, type CoreAutonomousLoopsHealth, type CoreRuntimeHealth, type CoreRuntimeScheduler } from "@/lib/edupi-runtime-health";
 import { EduPiCoreCompatibility, type CoreCompatibilitySnapshot } from "./EduPiCoreCompatibility";
+import { EduPiCoreAutonomyPanel } from "./EduPiCoreAutonomyPanel";
 import { inspectEduPiCoreRepair, reconnectEduPiCore, repairEduPiCore, type EduPiRuntimeRepairStatus } from "@/lib/edupi-runtime-client";
 import { kernelRunAction, kernelRunDetail, kernelRunTitle, type KernelRunDisplayInput } from "@/lib/edupi-kernel-display";
 import { EduPiDeletedEntities } from "./EduPiDeletedEntities";
@@ -32,7 +33,7 @@ type AdminSnapshot = {
   context: TeacherContextSnapshot | null;
   education: EducationContract | null;
   status: {
-    core?: { status?: string; reason?: string | null; lifecycle?: string; coreCommit?: string; validationMode?: string; componentManifestHash?: string; runtimeComponentManifestHash?: string; contractVersion?: string; schemaHash?: string; fixtureManifestHash?: string; supportedCommands?: string[]; supportedProjections?: string[]; capabilities?: CoreRuntimeHealth["capabilities"]; scheduler?: CoreRuntimeScheduler | null };
+    core?: { status?: string; reason?: string | null; lifecycle?: string; coreCommit?: string; validationMode?: string; componentManifestHash?: string; runtimeComponentManifestHash?: string; contractVersion?: string; schemaHash?: string; fixtureManifestHash?: string; supportedCommands?: string[]; supportedProjections?: string[]; capabilities?: CoreRuntimeHealth["capabilities"]; scheduler?: CoreRuntimeScheduler | null; autonomousLoops?: CoreAutonomousLoopsHealth | null };
     projection?: { status?: string; reason?: string | null };
     kernel?: {
       status?: string;
@@ -400,6 +401,7 @@ export function EduPiAdminPanel({ onClose, onOpenContext, onAskStudentUpdate, on
             active={Boolean(automationActive && expanded.recall)}
             classes={(education?.factSpine?.entities ?? []).filter(item => item.kind === "class").map(item => ({ id: item.id, name: item.name }))} />
         </details>
+        <EduPiCoreAutonomyPanel active={Boolean(automationActive)} onChanged={refresh} />
         <div className="edupi-admin-section-break" data-setting-id="automation-history"><h2>最近运行</h2></div>
         <div className="edupi-admin-runtime" role="list" aria-label="最近自动运行">
           {kernelRuns.length > 0 ? kernelRuns.slice(0, 12).map((run) => {
@@ -448,7 +450,7 @@ export function EduPiAdminPanel({ onClose, onOpenContext, onAskStudentUpdate, on
           <div><span><strong>教育投影</strong><small>{readableRuntimeReason(snapshot.status?.projection?.reason) || systemStatusLabel(snapshot.status?.projection?.status)}</small></span><em className={projectionConnected ? "is-ready" : ""}>{projectionConnected ? "已连接" : "检查"}</em></div>
           <div><span><strong>自动运行内核</strong><small>{automationStatus}</small></span><em>{kernelSummary?.running ? `${kernelSummary.running} 项运行中` : "空闲"}</em></div>
         </div>
-        <details className="edupi-settings-diagnostics"><summary>技术信息</summary><EduPiCoreCompatibility value={snapshot.compatibility} onNavigate={(view) => leaveAdmin(() => onNavigate(view))} onOpenContext={() => leaveAdmin(onOpenContext)} /></details>
+        <details className="edupi-settings-diagnostics"><summary>技术信息</summary><EduPiCoreCompatibility value={snapshot.compatibility} coreCapabilities={snapshot.status?.core?.capabilities} autonomousLoops={snapshot.status?.core?.autonomousLoops} onNavigate={(view) => leaveAdmin(() => onNavigate(view))} onOpenContext={() => leaveAdmin(onOpenContext)} /></details>
         <details className="edupi-settings-diagnostics"><summary>教育数据</summary>
         <div className="edupi-admin-work-grid">
           <article>

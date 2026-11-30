@@ -54,6 +54,21 @@ export function proactiveBadgeCount(kernel: EduPiKernelState, reminders: readonl
   return kernel.running + pending + attention;
 }
 
+type L5SurfaceItem = {
+  workspace_item_id: string;
+  domain: string;
+  topic_key: string;
+  title: string;
+  summary: string;
+  inhibition_gate: string;
+};
+
+type L5HubPayload = {
+  ok?: boolean;
+  workspace?: L5SurfaceItem[];
+  predictions?: Array<{ prediction_id: string; workspace_item_id: string; status: string }>;
+};
+
 export function EduPiProactiveHub({
   open,
   onOpenChange,
@@ -76,6 +91,9 @@ export function EduPiProactiveHub({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [l5SurfaceItems, setL5SurfaceItems] = useState<L5SurfaceItem[]>([]);
+  const [l5Predictions, setL5Predictions] = useState<Array<{ prediction_id: string; workspace_item_id: string; status: string }>>([]);
+  const visibleL5Items = Array.isArray(l5SurfaceItems) ? l5SurfaceItems : [];
   const rootRef = useRef<HTMLDivElement>(null);
   const hasLoadedRef = useRef(false);
   const panelRef = useModalDismiss<HTMLElement>(() => onOpenChange(false), open);
@@ -83,16 +101,22 @@ export function EduPiProactiveHub({
   const load = useCallback(async (signal?: AbortSignal, showLoading = false) => {
     if (showLoading && !hasLoadedRef.current) setLoading(true);
     try {
-      const [nextKernel, reminderResult, workspaceResult] = await Promise.all([
+      const [nextKernel, reminderResult, workspaceResult, l5Result] = await Promise.all([
         readEduPiKernel(signal),
         fetch("/api/edupi/reminders", { cache: "no-store", signal }).then(async (response) => response.ok ? await response.json() as { items?: Reminder[] } : null).catch(() => null),
         fetch("/api/edupi/workspace", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as { data?: EducationContract } : null).catch(() => null),
+        fetch("/api/edupi/l5-workspace", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as L5HubPayload : null).catch(() => null),
       ]);
       if (signal?.aborted) return;
       hasLoadedRef.current = true;
       setKernel(nextKernel);
       setReminders(Array.isArray(reminderResult?.items) ? reminderResult.items : []);
       if (workspaceResult?.data) setData(workspaceResult.data);
+      const surfaced = Array.isArray(l5Result?.workspace)
+        ? l5Result.workspace.filter((item) => item.inhibition_gate === "surface_now")
+        : [];
+      setL5SurfaceItems(surfaced);
+      setL5Predictions(Array.isArray(l5Result?.predictions) ? l5Result.predictions : []);
       setError(nextKernel.status === "unavailable" && !reminderResult ? "主动协作状态暂不可用" : "");
     } catch (cause) {
       if (signal?.aborted || (cause instanceof DOMException && cause.name === "AbortError")) return;
@@ -177,6 +201,30 @@ export function EduPiProactiveHub({
     } catch (cause) { setError(cause instanceof Error ? cause.message : "运行事项暂不可用"); }
     finally { setBusy(null); }
   };
+  const sendL5Feedback = async (item: L5SurfaceItem, decision: "accept" | "dismiss") => {
+    setBusy(`l5:${item.workspace_item_id}:${decision}`);
+    setError("");
+    try {
+      const pred = l5Predictions.find((p) => p.workspace_item_id === item.workspace_item_id && p.status === "pending");
+      const response = await fetch("/api/edupi/l5-workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "feedback",
+          ...(pred ? { prediction_id: pred.prediction_id } : {}),
+          domain: item.domain,
+          topic_key: item.topic_key,
+          decision,
+        }),
+      });
+      if (!response.ok) throw new Error("主动建议反馈提交失败");
+      setL5SurfaceItems((prev) => prev.filter((row) => row.workspace_item_id !== item.workspace_item_id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "主动建议反馈提交失败");
+    } finally {
+      setBusy(null);
+    }
+  };
   const renderReminder = (item: Reminder) => <div className="edupi-proactive-hub__row" key={item.id}><i className={`is-${item.kind}`} aria-hidden="true" /><span><strong>{item.title}</strong><small>{item.kind === "brief" ? "简报已更新" : item.kind === "ready" ? "产物已准备" : item.kind === "due" ? "任务已到期" : "运行失败"}</small></span><button type="button" disabled={Boolean(busy)} aria-label={`打开${item.title}`} title="打开" onClick={() => void openReminder(item)}>{busy === `reminder:${item.id}` ? "…" : <ArrowIcon />}</button></div>;
   const renderRun = (run: EduPiKernelRun) => {
     const input = runInput(run);
@@ -194,9 +242,25 @@ export function EduPiProactiveHub({
         {loading ? <p className="edupi-proactive-hub__empty" role="status">正在读取…</p> : null}
         {!loading && listMode === "reminders" ? <EduPiPagedRows rows={pendingReminders} memoryKey="proactive:reminders" renderRow={renderReminder} /> : null}
         {!loading && (listMode === "runs" || listMode === "history") ? <EduPiPagedRows rows={listMode === "history" ? allRuns : runs} memoryKey={`proactive:${listMode}`} renderRow={renderRun} /> : null}
+        {!loading && !listMode && visibleL5Items.length > 0 ? (
+          <section className="edupi-proactive-hub__group">
+            <h3>主动感知建议</h3>
+            {visibleL5Items.slice(0, 3).map((item) => (
+              <div className="edupi-proactive-hub__row" key={item.workspace_item_id}>
+                <i className="is-ready" aria-hidden="true" />
+                <span>
+                  <strong>{item.title}</strong>
+                  <small>{item.summary || "L5 跨领域高显著度建议"}</small>
+                </span>
+                <button type="button" disabled={Boolean(busy)} title="采纳" aria-label={`采纳${item.title}`} onClick={() => void sendL5Feedback(item, "accept")}>✓</button>
+                <button type="button" disabled={Boolean(busy)} title="忽略" aria-label={`忽略${item.title}`} onClick={() => void sendL5Feedback(item, "dismiss")}>×</button>
+              </div>
+            ))}
+          </section>
+        ) : null}
         {!loading && !listMode && pendingReminders.length > 0 ? <section className="edupi-proactive-hub__group"><h3>待处理</h3><EduPiListPreview rows={pendingReminders} renderRow={renderReminder} onShowAll={() => setListMode("reminders")} /></section> : null}
         {!loading && !listMode && runs.length > 0 ? <section className="edupi-proactive-hub__group"><h3>运行事项</h3><EduPiListPreview rows={runs} renderRow={renderRun} onShowAll={() => setListMode("runs")} /></section> : null}
-        {!loading && !listMode && pendingReminders.length === 0 && runs.length === 0 && !error ? <p className="edupi-proactive-hub__empty">暂无主动动态</p> : null}
+        {!loading && !listMode && visibleL5Items.length === 0 && pendingReminders.length === 0 && runs.length === 0 && !error ? <p className="edupi-proactive-hub__empty">暂无主动动态</p> : null}
       </div>
       <footer><button type="button" aria-label="打开全部提醒" title="打开全部提醒" onClick={() => { onOpenChange(false); onOpenReminders(); }}><BellIcon /></button>{unreadReminderCount > 0 ? <button type="button" className="edupi-proactive-hub__read-all" disabled={Boolean(busy)} onClick={() => void markAllRead()}>{busy === "read_all" ? "处理中…" : "全部已读"}</button> : null}<button type="button" onClick={() => setListMode("history")}>历史 <span>{allRuns.length}</span></button><button type="button" aria-label="刷新主动协作" title="刷新" disabled={loading} onClick={() => void load(undefined, false)}><span aria-hidden="true">↻</span></button></footer>
     </section> : null}

@@ -6,11 +6,11 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "fc89b3bc899a55b0fdad61b8f37e238d950f37c6",
+    "core_commit": "4fc48e770e3202775ca7d07bec054aed402c7cac",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:9e2011b079292f9adb8be6ebfea670cbae8d9f04f5414f81121db542b26082a6",
-    "runtime_component_manifest_hash": "sha256:c872f949b8e79d65fc87d778744fb87345186bb6af62b97a6d42df53b27768be",
-    "runtime_schema_hash": "sha256:815da174d88273e2d8df1039fce600eff7999455c2a30af8ebdcfe1627fe1e2d"
+    "component_manifest_hash": "sha256:a56ebdb52145bc300966d82e7162e8a47049fb5eb98074a7419c143f124f11f5",
+    "runtime_component_manifest_hash": "sha256:bb75d00b4b854d257686aca263fdc2cf97e913ced868153866fc048ab85907be",
+    "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
     {
@@ -283,7 +283,14 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/462",
     "https://github.com/PIGU-PPPgu/edupi/pull/472",
     "https://github.com/PIGU-PPPgu/edupi-desktop/pull/508",
-    "https://github.com/PIGU-PPPgu/edupi/pull/473"
+    "https://github.com/PIGU-PPPgu/edupi/pull/473",
+    "https://github.com/PIGU-PPPgu/edupi/pull/474",
+    "https://github.com/PIGU-PPPgu/edupi/pull/475",
+    "https://github.com/PIGU-PPPgu/edupi/pull/476",
+    "https://github.com/PIGU-PPPgu/edupi/pull/477",
+    "https://github.com/PIGU-PPPgu/edupi/pull/478",
+    "https://github.com/PIGU-PPPgu/edupi/pull/479",
+    "https://github.com/PIGU-PPPgu/edupi/pull/480"
   ],
-  "change_note": "Pins merged Core fc89b3bc with the tested b60d4b29 tree: canonical recall answers, complete no-model receipt revalidation, built-in classroom grade/seating/duty services, and local account configuration. Normal R04 semantic release remains closed; signed installation and public rollout are separate acceptance gates. Published117/Core98 assets are unchanged."
+  "change_note": "Pins Core 4fc48e77 (based on origin/main 800f2b15 + Core runtime bridge optimizations): L4-W compliant web intelligence + deep research, L5 Proactive Workspace + autonomous nervous system, RSI v2.1 full-Core self-improvement with live telemetry harvest & rsi_skills_read RPC, Desktop loopback bridge for rsi_evolution.ts, and web-curriculum-intel-v1 capability manifest. Normal R04 semantic release, signed installation, and longitudinal real-teacher study remain separate external acceptance gates."
 }

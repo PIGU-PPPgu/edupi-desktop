@@ -9,6 +9,30 @@ export type CoreRuntimeScheduler = {
   timer_error_code: string | null;
 };
 
+export type CoreAutonomousLoopsHealth = {
+  profile_mode?: string;
+  web_intelligence?: {
+    enabled: boolean;
+    stored_items?: number;
+    candidate_items?: number;
+    active_cooldowns?: number;
+  };
+  l5_workspace?: {
+    enabled: boolean;
+    active_items?: number;
+    surface_now_items?: number;
+    pending_predictions?: number;
+    suppressed_topics?: number;
+  };
+  rsi?: {
+    enabled: boolean;
+    consented: boolean;
+    active_skills?: number;
+    cycles_run?: number;
+    candidates_promoted?: number;
+  };
+};
+
 export type CoreRuntimeHealth = {
   lifecycle: "starting" | "ready" | "degraded" | "draining" | "failed" | "stopped";
   core_commit: string;
@@ -19,8 +43,12 @@ export type CoreRuntimeHealth = {
     g1_processor: "activation_pending" | "active";
     g2_processor: "activation_pending" | "active";
     g3_processor: "activation_pending" | "active";
+    web_intelligence?: "activation_pending" | "active";
+    l5_workspace?: "activation_pending" | "active";
+    rsi_engine?: "activation_pending" | "active";
   };
   scheduler: CoreRuntimeScheduler | null;
+  autonomous_loops?: CoreAutonomousLoopsHealth | null;
 };
 
 export type ProjectedCoreRuntimeHealth = CoreRuntimeHealth & {
@@ -77,6 +105,7 @@ export function projectCoreRuntimeHealth(response: unknown, expectedCoreCommit: 
     reason = "自动检查异常";
   }
 
+  const autonomousLoops = record(health.autonomous_loops) as CoreAutonomousLoopsHealth | null;
   return {
     status,
     reason,
@@ -86,5 +115,6 @@ export function projectCoreRuntimeHealth(response: unknown, expectedCoreCommit: 
     queue: queue as unknown as CoreRuntimeHealth["queue"],
     capabilities: capabilities as unknown as CoreRuntimeHealth["capabilities"],
     scheduler: scheduler as CoreRuntimeScheduler | null,
+    ...(autonomousLoops ? { autonomous_loops: autonomousLoops } : {}),
   };
 }

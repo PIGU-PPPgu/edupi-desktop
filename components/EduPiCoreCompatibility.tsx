@@ -1,5 +1,6 @@
 "use client";
 
+import type { CoreAutonomousLoopsHealth, CoreRuntimeHealth } from "@/lib/edupi-runtime-health";
 import type { WorkbenchView } from "@/lib/edupi-workbench";
 
 export type CoreCompatibilitySnapshot = {
@@ -30,6 +31,8 @@ export type CoreCompatibilitySnapshot = {
 
 type Props = {
   value: CoreCompatibilitySnapshot | null | undefined;
+  coreCapabilities?: CoreRuntimeHealth["capabilities"] | null;
+  autonomousLoops?: CoreAutonomousLoopsHealth | null;
   onNavigate: (view: WorkbenchView) => void;
   onOpenContext: () => void;
 };
@@ -82,7 +85,7 @@ function identityMatches(value: CoreCompatibilitySnapshot): boolean {
     && actual.fixtureManifestHash === value.expected.fixtureManifestHash;
 }
 
-export function EduPiCoreCompatibility({ value, onNavigate, onOpenContext }: Props) {
+export function EduPiCoreCompatibility({ value, coreCapabilities, autonomousLoops, onNavigate, onOpenContext }: Props) {
   if (!value) return null;
   const actual = value.actual;
   const commandsMatch = Boolean(actual && sameList(actual.supportedCommands, value.expected.supportedCommands));
@@ -124,6 +127,20 @@ export function EduPiCoreCompatibility({ value, onNavigate, onOpenContext }: Pro
       <summary>未接入投影 <span>{Object.keys(value.expected.unsupportedProjectionReasons).length}</span></summary>
       <div className="edupi-core-compatibility__unsupported">{Object.entries(value.expected.unsupportedProjectionReasons).map(([projection, reason]) => <p key={projection}><strong>{projection}</strong><span>{reason}</span></p>)}</div>
     </details>
+    {coreCapabilities ? (
+      <div className="edupi-core-compatibility__loops" aria-label="Core 自主闭环能力">
+        <span>自主引擎</span>
+        <em className={coreCapabilities.web_intelligence === "active" ? "is-ready" : ""}>
+          L4-W 教研情报 {coreCapabilities.web_intelligence === "active" ? "已激活" : "未开启"}
+        </em>
+        <em className={coreCapabilities.l5_workspace === "active" ? "is-ready" : ""}>
+          L5 主动工作区 {coreCapabilities.l5_workspace === "active" ? "已激活" : "未开启"}
+        </em>
+        <em className={coreCapabilities.rsi_engine === "active" ? "is-ready" : ""}>
+          RSI 演进 {coreCapabilities.rsi_engine === "active" ? (autonomousLoops?.rsi?.consented ? "已同意" : "已激活·默认不收对话") : "未开启"}
+        </em>
+      </div>
+    ) : null}
     <div className="edupi-core-compatibility__projection"><span>投影</span>{value.expected.supportedProjections.map((projection) => <em key={projection} className={projectionsMatch ? "is-ready" : ""}>{projection}</em>)}</div>
   </section>;
 }

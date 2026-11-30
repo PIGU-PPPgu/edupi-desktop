@@ -1708,6 +1708,10 @@ export async function startRpcSession(
         console.warn("EduPi teacher context is unavailable for this session");
       }
       const safeMode = isSafeModeEnabled();
+      if (!process.env.EDUPI_DESKTOP_RSI_URL?.trim()) {
+        const port = process.env.PORT?.trim() || "30141";
+        process.env.EDUPI_DESKTOP_RSI_URL = `http://127.0.0.1:${port}/api/edupi/rsi`;
+      }
       const educationSkillPath = sessionIsEduPiDataRoot ? prepareEducationResources(EDUPI_ROOT, EDUPI_CODE_ROOT, { copySkills: !safeMode }) : undefined;
       const builtinSkillPaths = safeMode && educationSkillPath ? builtinEducationSkillPaths() : [];
       const resourceOptions = {
