@@ -25,6 +25,7 @@ import { EduPiBrandMark } from "./EduPiBrandMark";
 import { EduPiPromptOutboxRecovery } from "./EduPiPromptOutboxRecovery";
 import { JevSettingsCard } from "./JevSettingsCard";
 import { OpenConnectorAdminPanel } from "./OpenConnectorAdminPanel";
+import { EduPiQuestionBankCard } from "./EduPiQuestionBankCard";
 import { CoreRecallSettings } from "./CoreRecallSettings";
 
 type AdminSnapshot = {
@@ -418,6 +419,7 @@ export function EduPiAdminPanel({ onClose, onOpenContext, onAskStudentUpdate, on
 
       {connectionsMounted ? <section className="edupi-admin-section is-connections" hidden={activeSection !== "connections"} data-setting-id="applications">
         <AdminSectionHeader title="应用连接" />
+        <EduPiQuestionBankCard />
         <OpenConnectorAdminPanel managedConnections={snapshot.platform?.connectors?.connectors ?? []} onManagedConfigured={refresh} />
       </section> : null}
 

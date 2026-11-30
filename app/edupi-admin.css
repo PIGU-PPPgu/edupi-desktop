@@ -655,6 +655,45 @@ html.dark .edupi-admin-workspace { background: var(--bg); }
 .edupi-core-compatibility__projection em { padding: 3px 6px; border-radius: 4px; background: var(--bg-hover); color: var(--text-muted); font-family: var(--font-mono); font-size: 9px; font-style: normal; }
 .edupi-core-compatibility__projection em.is-ready { background: color-mix(in srgb, #18805a 12%, var(--bg-panel)); color: #18805a; }
 
+.edupi-qb-section { display: grid; gap: 14px; margin: 18px 0 28px; padding-bottom: 24px; border-bottom: 1px solid var(--border); }
+.edupi-qb-section__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.edupi-qb-section__head h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.edupi-qb-section__head p { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; }
+.edupi-qb-error { margin: 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, #c2410c 32%, var(--border)); border-radius: var(--radius-md); background: color-mix(in srgb, #c2410c 8%, var(--bg-panel)); color: #c2410c; font-size: 12px; }
+html.dark .edupi-qb-error { color: #fb923c; }
+.edupi-qb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.edupi-qb-card { display: grid; align-content: start; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-panel); }
+.edupi-qb-card__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.edupi-qb-card__top h3 { margin: 0; font-size: 14px; font-weight: 650; }
+.edupi-qb-card__top p { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
+.edupi-qb-badge { flex: 0 0 auto; padding: 3px 8px; border-radius: 999px; background: var(--bg-hover); color: var(--text-muted); font-size: 11px; font-weight: 600; }
+.edupi-qb-badge.is-connected { background: color-mix(in srgb, #16866d 14%, var(--bg-panel)); color: #16866d; }
+html.dark .edupi-qb-badge.is-connected { color: #34d399; }
+.edupi-qb-badge.is-pending { background: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); color: var(--accent); }
+.edupi-qb-card__meta { display: grid; gap: 3px; font-size: 12px; }
+.edupi-qb-card__meta small { color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edupi-qb-card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.edupi-admin-panel .edupi-qb-card__actions button { display: inline-flex; align-items: center; justify-content: center; height: 34px; min-height: 34px; margin: 0; }
+.edupi-qb-pending { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 12px; align-items: start; padding: 12px; border: 1px dashed var(--border); border-radius: 8px; background: var(--surface); }
+.edupi-qb-pending__qr { display: grid; place-items: center; padding: 4px; border-radius: 8px; background: #fff; }
+.edupi-qb-pending__qr img { display: block; width: 124px; height: 124px; border-radius: 4px; }
+.edupi-qb-pending__body { display: grid; gap: 6px; min-width: 0; }
+.edupi-qb-pending__body strong { font-size: 12px; font-weight: 650; }
+.edupi-qb-pending__body p { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
+.edupi-qb-pending__btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.edupi-admin-panel .edupi-qb-pending__btns button { min-height: 28px; padding: 0 9px; font-size: 11px; }
+.edupi-qb-apikey { border-top: 1px solid var(--border); padding-top: 10px; }
+.edupi-qb-apikey summary { color: var(--text-muted); cursor: pointer; font-size: 12px; }
+.edupi-qb-apikey form { display: flex; gap: 8px; margin-top: 8px; }
+.edupi-qb-apikey input { flex: 1 1 auto; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font: inherit; font-size: 12px; }
+.edupi-qb-feedback,
+.edupi-qb-note { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
+.edupi-qb-feedback.is-error { color: #c2410c; }
+html.dark .edupi-qb-feedback.is-error { color: #fb923c; }
+@media (max-width: 600px) {
+  .edupi-qb-pending { grid-template-columns: 1fr; justify-items: start; }
+}
+
 @media (max-width: 760px) {
   .edupi-admin-panel { grid-template-columns: 156px minmax(0, 1fr); }
   .edupi-admin-sidebar { padding-inline: 7px; }

@@ -1598,3 +1598,15 @@ R18的历史紧凑版为 `25f799bd`，该方向现已被用户纠正，由同日
   - 隔离真实浏览器端到端操作（`127.0.0.1:30199` + 隔离 Core `fc89b3bc` + `/private/tmp/edupi-data-m51-e2e` 合成数据，Chromium `1440×900`）：验证亮/暗双色首页首屏双卡托盘渲染、点击「直接打开」实时渲染教案 Markdown 与公式、全局 `⌘K` 搜「王小明」直达档案与自然语言回车直跳干净 `view=chat`、提醒中心 3 条未读点击「全部已读」（HTTP 200）后清零且整页刷新持久化为 0、首页主控框提交直达对话；全程 0 控制台错误、0 页面异常、0 个 5xx。
   - 本地产物清理：已停止隔离开发服并删除工作树 `.next/` 及 `/private/tmp/edupi-{core,data,state}-m51-e2e`，执行 `edupi` `git worktree prune`。
 - **未验证条件（明确边界）**：未打包或安装 macOS `.app` / Windows / Linux 安装包，未在真机登录真实 LLM 执行完整端到端模型生成，未合并至 `main` 或公开发布；用户主观观感待亲自试用确认。
+
+## 2026-12-01 M52 菁优网（yoyoai）& 21世纪教育（21cnjy）题库 MCP 接入（开发版实时 DCR 验收通过，待真账号授权与打包）
+
+- **代码范围与分支**：独立工作树 `codex/desktop-agent-ux-20261201`（主仓库脏分支与真实教师数据零改动）。
+- **核心改动**：
+  1. **通用 MCP OAuth 2.1 + PKCE S256 + RFC 7591 DCR 引擎**（`lib/edupi-question-bank-mcp.ts`、`lib/edupi-question-bank-mcp.test.mjs`）：覆盖 `https://api.jyeoo.com/mcp` 与 `https://mcp.21cnjy.com/mcp`；自动完成 `/.well-known` 发现、动态客户端注册、本机临时 `127.0.0.1:0` 回调监听、PKCE 换码、到期或 HTTP 401 自动 `refresh_token` 轮换、21世纪教育 `X-Api-Key` 直连校验、Streamable-HTTP JSON/SSE 响应解析、HTTP 429 保留凭证与 `.edupi/connectors/question-banks.json` 原子 `0600` 持久化（API 与状态返回零令牌泄露）。
+  2. **桌面端接口、Agent 工具与设置页连接 UI**（`app/api/edupi/question-banks/route.ts`、`lib/edupi-question-bank-tools.ts`、`lib/edupi-question-bank-tools.test.mjs`、`lib/rpc-manager.ts`、`components/EduPiQuestionBankCard.tsx`、`components/EduPiAdminPanel.tsx`、`app/edupi-admin.css`）：向 Agent 注册 `edupi_jyeoo_mcp` 与 `edupi_21cnjy_mcp`（内置官方 SKILL 搜卷/组卷细目表/21cnjy GBK `ditto -x -k` 与安全红线规范）；「设置 → 应用连接」新增题库与教学资源双卡片，支持一键打开浏览器微信扫码授权、实时二维码展示、复制链接/复制二维码图片/保存二维码、2 秒状态轮询自动完成、测试连接、断开及 21世纪教育校网通密钥直连。
+- **验证证据（2026-12-01，隔离开发版 + 真实线上 DCR 端点）**：
+  - 静态检查与单测：`node_modules/.bin/tsc --noEmit` 0 错误；`npm run lint`（ESLint + `check:branding` 2/2）0 错误；`node --test lib/edupi-question-bank-mcp.test.mjs lib/edupi-question-bank-tools.test.mjs components/EduPiAdminPanel.test.mjs` **6/6 通过**。
+  - 隔离浏览器端到端操作（`127.0.0.1:30199` + `/private/tmp/edupi-data-m52-e2e`，Chromium `1440×900`）：打开「设置 → 应用连接」渲染双题库卡片；分别点击菁优网和 21世纪教育「打开浏览器扫码授权」，实时触发两家线上 DCR（返回真实 `https://api.jyeoo.com/oauth/authorize` 与 `https://www.21cnjy.com/oauth/authorize`）并渲染二维码与 4 项操作按钮；验证亮/暗双色视觉（截图 `m52-desktop-connections-light.png` / `m52-desktop-oauth-light.png` / `m52-desktop-oauth-dark.png`）并点击「取消」回收临时回调监听；全程 0 页面异常、0 个题库 API 5xx。
+  - 本地产物清理：已停止隔离开发服并删除工作树 `.next/` 及 `/private/tmp/edupi-data-m52-e2e`（根分区剩余 `661 GiB`）。
+- **未验证条件（明确边界）**：未使用真实教师微信/校网通账号走完网页扫码登录后的真实题库搜题与 zip 解压下载；未打包签名 `.app` / Windows / Linux 安装包；未合并至 `main`。
