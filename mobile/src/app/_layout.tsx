@@ -358,6 +358,12 @@ function RootNavigator() {
           }}
         />
         <Stack.Screen
+          name="question-bank"
+          options={{
+            headerShown: false,
+          }}
+        />
+        <Stack.Screen
           name="classroom-live"
           options={{
             headerShown: false,

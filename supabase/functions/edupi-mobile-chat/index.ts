@@ -129,6 +129,16 @@ import {
   type ZhixueSnapshotRow,
   type ZhixueStoredCredentials,
 } from "./zhixue.ts";
+import {
+  disconnectQuestionBankCloud,
+  exchangeQuestionBankOAuthCloud,
+  isQuestionBankProvider,
+  listQuestionBankStatusesCloud,
+  saveQuestionBankApiKeyCloud,
+  saveQuestionBankClientCredentialsCloud,
+  startQuestionBankOAuthCloud,
+  testAndListQuestionBankToolsCloud,
+} from "./question-bank.ts";
 
 type AdminDb = Awaited<ReturnType<typeof requireWorkspaceAdmin>>["adminDb"];
 
@@ -571,7 +581,7 @@ async function buildWorkspaceSystemPrompt(
     "",
     toolPreset === "none"
       ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
-      : "你可直接调用全部云端教学与文件工具（查课表/学生/智学网/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / LaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；制作文件时直接调用对应生成工具并保留 ` ```edupi-file ` 卡片（不推脱给电脑端）。",
+      : "你可直接调用全部云端教学与文件工具（查课表/学生/智学网/菁优网与21世纪教育题库/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / LaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；制作文件时直接调用对应生成工具并保留 ` ```edupi-file ` 卡片（不推脱给电脑端）。",
   ];
 
   if (specPromptBlock) {
@@ -837,6 +847,16 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       return {
         label: `生成智学网月度学情报告${str("month") ? ` (${str("month")})` : ""}`,
         shape: "cube",
+      };
+    case "jyeoo_question_bank":
+      return {
+        label: `检索菁优网题库${str("tool_name") ? ` · ${str("tool_name")}` : ""}`,
+        shape: "magnifier",
+      };
+    case "cn21jy_edu_resource":
+      return {
+        label: `检索21世纪教育资源${str("tool_name") ? ` · ${str("tool_name")}` : ""}`,
+        shape: "magnifier",
       };
     case "wslh_class_brief":
       return { label: "读取今日班情概况", shape: "magnifier" };
@@ -1150,7 +1170,7 @@ async function runCloudTurn(params: {
     const wantsFastStudioModel =
       Boolean(cfg.fallbackModelId) &&
       (originalLastUserText.includes("[语音后台派单]") ||
-        /(PPT|ppt|课件|Word|docx|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|智学网|zhixue_|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
+        /(PPT|ppt|课件|教案|试卷|真题|组卷|搜卷|题库|菁优|21世纪|二一|jyeoo|21cnjy|Word|docx|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|智学网|zhixue_|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
           originalLastUserText,
         ));
     let stickyFallbackModel: string | null = wantsFastStudioModel ? (cfg.fallbackModelId ?? null) : null;
@@ -1580,6 +1600,11 @@ async function handleGet(request: Request): Promise<Response> {
   if (mode === "classroom_profile") {
     const profile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
     return json({ ok: true, profile, external_send: false });
+  }
+
+  if (mode === "question_banks") {
+    const providers = await listQuestionBankStatusesCloud(context.adminDb, context.workspaceId);
+    return json({ ok: true, providers, external_send: false });
   }
 
   if (mode === "zhixue") {
@@ -5073,6 +5098,166 @@ async function handlePost(request: Request): Promise<Response> {
       // keep raw URL
     }
     return json({ ok: true, signed_url: signedUrl, storage_path: storagePath, external_send: false });
+  }
+
+  if (action === "question_bank_start_oauth") {
+    if (!isQuestionBankProvider(body.provider)) {
+      throw new ApiError(400, "invalid_provider", "未知的题库连接器（仅支持 jyeoo / 21cnjy）");
+    }
+    try {
+      const flow = await startQuestionBankOAuthCloud({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        actorId: context.user.id,
+        provider: body.provider,
+      });
+      return json({ ok: true, ...flow, external_send: false });
+    } catch (err) {
+      throw new ApiError(
+        502,
+        "question_bank_oauth_start_failed",
+        err instanceof Error ? err.message : "发起题库 OAuth 授权失败",
+      );
+    }
+  }
+
+  if (action === "question_bank_exchange_oauth") {
+    if (!isQuestionBankProvider(body.provider)) {
+      throw new ApiError(400, "invalid_provider", "未知的题库连接器");
+    }
+    const code = typeof body.code === "string" ? body.code.trim().slice(0, 2000) : "";
+    const state = typeof body.state === "string" ? body.state.trim().slice(0, 400) : "";
+    if (!code || !state) {
+      throw new ApiError(400, "invalid_oauth_callback", "缺少授权码或状态参数");
+    }
+    try {
+      const result = await exchangeQuestionBankOAuthCloud({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        actorId: context.user.id,
+        provider: body.provider,
+        code,
+        state,
+      });
+      return json({
+        ok: true,
+        providers: result.providers,
+        tool_count: result.toolCount,
+        external_send: false,
+      });
+    } catch (err) {
+      throw new ApiError(
+        400,
+        "question_bank_oauth_exchange_failed",
+        err instanceof Error ? err.message : "换取题库授权凭证失败",
+      );
+    }
+  }
+
+  if (action === "question_bank_save_api_key") {
+    if (!isQuestionBankProvider(body.provider)) {
+      throw new ApiError(400, "invalid_provider", "未知的题库连接器");
+    }
+    const apiKey = typeof body.api_key === "string" ? body.api_key.trim().slice(0, 1000) : "";
+    if (!apiKey) {
+      throw new ApiError(400, "invalid_api_key", "请先提供 21世纪教育 MCP 密钥");
+    }
+    try {
+      const result = await saveQuestionBankApiKeyCloud({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        actorId: context.user.id,
+        provider: body.provider,
+        apiKey,
+      });
+      return json({
+        ok: true,
+        providers: result.providers,
+        tool_count: result.toolCount,
+        external_send: false,
+      });
+    } catch (err) {
+      throw new ApiError(
+        400,
+        "question_bank_api_key_failed",
+        err instanceof Error ? err.message : "校验 21世纪教育密钥失败",
+      );
+    }
+  }
+
+  if (action === "question_bank_save_client_credentials") {
+    if (!isQuestionBankProvider(body.provider)) {
+      throw new ApiError(400, "invalid_provider", "未知的题库连接器");
+    }
+    const authMode = body.auth_mode === "api_key" ? "api_key" : "oauth";
+    try {
+      const result = await saveQuestionBankClientCredentialsCloud({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        actorId: context.user.id,
+        provider: body.provider,
+        authMode,
+        clientId: typeof body.client_id === "string" ? body.client_id.trim().slice(0, 300) : undefined,
+        redirectUri: typeof body.redirect_uri === "string" ? body.redirect_uri.trim().slice(0, 300) : undefined,
+        tokenEndpoint: typeof body.token_endpoint === "string" ? body.token_endpoint.trim().slice(0, 400) : undefined,
+        accessToken: typeof body.access_token === "string" ? body.access_token.trim().slice(0, 4000) : undefined,
+        refreshToken: typeof body.refresh_token === "string" ? body.refresh_token.trim().slice(0, 4000) : undefined,
+        expiresAt: typeof body.expires_at === "string" ? body.expires_at.trim().slice(0, 80) : null,
+        scope: typeof body.scope === "string" ? body.scope.trim().slice(0, 400) : null,
+        apiKey: typeof body.api_key === "string" ? body.api_key.trim().slice(0, 1000) : undefined,
+        tools: Array.isArray(body.tools) ? body.tools : undefined,
+      });
+      return json({
+        ok: true,
+        providers: result.providers,
+        tool_count: result.toolCount,
+        external_send: false,
+      });
+    } catch (err) {
+      throw new ApiError(
+        400,
+        "question_bank_save_client_failed",
+        err instanceof Error ? err.message : "保存题库凭证失败",
+      );
+    }
+  }
+
+  if (action === "question_bank_test") {
+    if (!isQuestionBankProvider(body.provider)) {
+      throw new ApiError(400, "invalid_provider", "未知的题库连接器");
+    }
+    try {
+      const result = await testAndListQuestionBankToolsCloud({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        provider: body.provider,
+      });
+      return json({
+        ok: true,
+        providers: result.providers,
+        tool_count: result.tools.length,
+        external_send: false,
+      });
+    } catch (err) {
+      throw new ApiError(
+        400,
+        "question_bank_test_failed",
+        err instanceof Error ? err.message : "题库连接测试失败",
+      );
+    }
+  }
+
+  if (action === "question_bank_disconnect") {
+    if (!isQuestionBankProvider(body.provider)) {
+      throw new ApiError(400, "invalid_provider", "未知的题库连接器");
+    }
+    const result = await disconnectQuestionBankCloud({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      actorId: context.user.id,
+      provider: body.provider,
+    });
+    return json({ ok: true, providers: result.providers, external_send: false });
   }
 
   if (action === "zhixue_save_session") {

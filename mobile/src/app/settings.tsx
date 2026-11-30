@@ -16,6 +16,7 @@ import {
 import {
   eraseCoreUsageDataApi,
   fetchCoreUsagePrivacy,
+  fetchQuestionBankStatuses,
   fetchZhixueStatus,
   setCoreUsageConsentApi,
 } from '@/api';
@@ -81,6 +82,14 @@ export default function SettingsScreen() {
     staleTime: 3 * 60_000,
     retry: false,
   });
+  const questionBanksQuery = useQuery({
+    queryKey: ['question-banks-status', workspaceId],
+    queryFn: () => fetchQuestionBankStatuses(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 3 * 60_000,
+    retry: false,
+  });
+  const connectedQuestionBanks = (questionBanksQuery.data ?? []).filter((p) => p.connected);
   const privacyQuery = useQuery({
     queryKey: ['core-usage-privacy', workspaceId],
     queryFn: () => fetchCoreUsagePrivacy(workspaceId!),
@@ -247,6 +256,18 @@ export default function SettingsScreen() {
               value={zhixueQuery.data?.connected ? '已连接' : '去绑定'}
               chevron
               onPress={() => router.push('/zhixue' as Href)}
+            />
+            <Row
+              title="题库与教学资源"
+              subtitle={
+                connectedQuestionBanks.length > 0
+                  ? `已连接 · ${connectedQuestionBanks.map((p) => p.short_name).join('、')}`
+                  : '菁优网真题组卷 · 21世纪教育课件教案'
+              }
+              icon="books.vertical"
+              value={connectedQuestionBanks.length > 0 ? `已接 ${connectedQuestionBanks.length}` : '去绑定'}
+              chevron
+              onPress={() => router.push('/question-bank' as Href)}
             />
             <Row
               title="万事留痕班务"

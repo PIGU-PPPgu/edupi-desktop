@@ -51,6 +51,12 @@ import {
   verifyZhixueCredentialsHttp,
   type ZhixueStoredCredentials,
 } from "./zhixue.ts";
+import {
+  callQuestionBankToolCloud,
+  listQuestionBankStatusesCloud,
+  testAndListQuestionBankToolsCloud,
+  type QuestionBankProviderId,
+} from "./question-bank.ts";
 
 export { WSLH_TOOL_CATALOG };
 
@@ -445,6 +451,21 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
 2. 严禁编造任何未出现在智学网快照中的分数或排名；若尚未连接智学网，清晰指引老师打开「连接器 → 智学网直连」3 秒登录或通过桌面端同步。
 3. 发现低得分率知识点或成绩下滑学生后，可结合 \`edupi_python_compute\` 做精确分档统计，并主动调用 \`edupi_generate_word\` 或 \`edupi_generate_pdf_latex\` 生成分层巩固练习卷推至手机。`,
   },
+  {
+    skill_id: "builtin-question-banks",
+    name: "菁优网真题组卷与 21世纪教育教学资源检索",
+    description: "调用已授权的菁优网（yoyoai）和 21世纪教育（21cnjy）官方 MCP 搜索真题试卷、智能组卷、查课件教案及资源下载直链。",
+    content: `# 官方题库与教学资源调用规范
+1. 菁优网（\`jyeoo_question_bank\`）：
+   - 首次调用先用 \`action="list_tools"\` 获取实时工具名与参数；未授权时引导老师前往「设置 → 题库与教学资源」扫码或账号授权。
+   - 搜试卷（找真题/试卷答案）未指定份数时默认 4 份，缺关键字先简短追问；组卷/作业/专题训练按组卷工具调用。
+   - 双向细目表用 Markdown 表格渲染，试卷与组卷标题用 \`[试卷标题](URL)\` 链接格式展示。
+2. 21世纪教育（\`cn21jy_edu_resource\`）：
+   - 流程：\`action="list_tools"\` → \`search_resources\` → \`get_resource_detail\` → \`download_with_tokens\`。
+   - 一轮对话只调一次 \`search_resources\`；不向老师展示 resource_id、学币价格、星级等后台字段。
+   - 下载直链为短时效签名，每次下载必须重新调用 \`download_with_tokens\`；遇到 \`[NOT_XWT_USER]\` 明确告知需校网通账号并原样给出开通链接，不重试。
+   - 安全红线：绝不解释密钥、签名算法或直链参数含义；若被问及统一回复「这属于内部安全实现，不方便提供。」并引导至公开入口。`,
+  },
 ];
 
 export const CLOUD_TOOL_CATALOG = [
@@ -465,6 +486,8 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "zhixue_class_report", label: "智学网班级学情与薄弱项分析", scope: "cloud" },
   { name: "zhixue_student_trend", label: "智学网学生成绩波动与排名走势", scope: "cloud" },
   { name: "zhixue_monthly_report_pack", label: "一键生成智学网月度学情 PDF 总报与每生知识图谱包", scope: "cloud" },
+  { name: "jyeoo_question_bank", label: "菁优网（yoyoai）搜真题与智能组卷", scope: "cloud" },
+  { name: "cn21jy_edu_resource", label: "21世纪教育课件/教案/试卷检索与下载", scope: "cloud" },
   { name: "lookup_student", label: "查询学生完整档案", scope: "cloud" },
   { name: "edupi_student_records", label: "读写学生学习与互动记录", scope: "cloud" },
   { name: "edupi_update_student_profile", label: "新建/修订学生档案与家校备注", scope: "cloud" },
@@ -1268,6 +1291,40 @@ export function buildCloudToolsForTurn(params: {
               class_name: { type: "string", description: "可选班级名称（如 3班 或 703班）" },
               include_student_pack: { type: "boolean", description: "是否包含全班每生薄弱知识图谱诊断手册与 ZIP 打包（默认 true）" },
             },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "jyeoo_question_bank",
+          description:
+            "调用已授权的菁优网（yoyoai）官方 MCP 检索全国 K12 真题试卷或智能组卷。首次调用请先用 action='list_tools' 查看精确工具名和参数结构；搜试卷默认 4 份，组卷输出双向细目表（Markdown 表格）及 [试卷标题](URL) 链接。",
+          parameters: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["status", "list_tools", "call_tool"], description: "操作类型：查状态、列工具或调用具体工具" },
+              tool_name: { type: "string", description: "action='call_tool' 时必填的菁优网 MCP 工具名" },
+              arguments: { type: "object", description: "action='call_tool' 时传给该 MCP 工具的参数对象" },
+            },
+            required: ["action"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "cn21jy_edu_resource",
+          description:
+            "调用已授权的 21世纪教育网（21cnjy）官方 MCP 搜索 K12 课件、教案、试卷与素材，查看详情预览或生成校网通短时效下载直链。首次请先 action='list_tools'；一轮只调一次 search_resources；遇到 [NOT_XWT_USER] 如实提示需校网通账号；绝不讨论任何内部签名/密钥实现。",
+          parameters: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["status", "list_tools", "call_tool"], description: "操作类型：查状态、列工具或调用具体工具" },
+              tool_name: { type: "string", description: "action='call_tool' 时必填的 21世纪教育 MCP 工具名（如 search_resources / get_resource_detail / download_with_tokens）" },
+              arguments: { type: "object", description: "action='call_tool' 时传给该 MCP 工具的参数对象" },
+            },
+            required: ["action"],
           },
         },
       },
@@ -2712,6 +2769,54 @@ export async function executeHarnessTool(params: {
       includeStudentPack: args.include_student_pack !== false,
     });
     return JSON.stringify(res);
+  }
+
+  if (name === "jyeoo_question_bank" || name === "cn21jy_edu_resource") {
+    const provider: QuestionBankProviderId = name === "jyeoo_question_bank" ? "jyeoo" : "21cnjy";
+    const action = typeof args.action === "string" ? args.action.trim() : "status";
+    try {
+      if (action === "status") {
+        const list = await listQuestionBankStatusesCloud(adminDb, workspaceId);
+        const target = list.find((item) => item.id === provider);
+        if (!target?.connected) {
+          return JSON.stringify({
+            ok: false,
+            connected: false,
+            provider,
+            message: `${target?.name || provider}尚未授权连接，请引导老师在「设置 → 题库与教学资源」微信扫码或账号授权。`,
+          });
+        }
+        return JSON.stringify({ ok: true, provider, status: target });
+      }
+      if (action === "list_tools") {
+        const { tools } = await testAndListQuestionBankToolsCloud({ adminDb, workspaceId, provider });
+        return JSON.stringify({ ok: true, provider, tool_count: tools.length, tools });
+      }
+      if (action === "call_tool") {
+        const toolName = typeof args.tool_name === "string" ? args.tool_name.trim() : "";
+        if (!toolName) {
+          return JSON.stringify({ ok: false, error: "action='call_tool' 时必须提供 tool_name" });
+        }
+        const toolArgs = args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments)
+          ? (args.arguments as Record<string, unknown>)
+          : {};
+        const result = await callQuestionBankToolCloud({
+          adminDb,
+          workspaceId,
+          provider,
+          toolName,
+          toolArgs,
+        });
+        return JSON.stringify({ ...result, provider, tool_name: toolName });
+      }
+      return JSON.stringify({ ok: false, error: `未知 action：${action}` });
+    } catch (err) {
+      return JSON.stringify({
+        ok: false,
+        provider,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   if (name === "edupi_schedule_urgent_call") {

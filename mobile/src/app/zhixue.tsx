@@ -29,11 +29,11 @@ import { WebView, type WebViewMessageEvent, type WebViewNavigation } from 'react
 import {
   endAiLiveActivity,
   readNativeWebCookies,
-  saveBase64ImageToPhotos,
   startOrUpdateAiLiveActivity,
   zhixueCreateNativeQr,
   zhixuePollNativeQr,
 } from 'edupi-duplex-audio';
+import { saveQrImageToPhotos, shareQrImageToWeChat } from '@/utils/qrShare';
 import {
   disconnectZhixue,
   fetchZhixueStatus,
@@ -470,7 +470,7 @@ export default function ZhixueScreen() {
     'idle' | 'waiting' | 'scanned' | 'verifying' | 'expired' | 'error'
   >('idle');
   const [nativeQrMessage, setNativeQrMessage] = useState(
-    '保存二维码到相册 → 打开「智学网教师端」扫一扫选相册确认，切回 EduPi 自动连上',
+    '点「转发到微信扫码」直接发给文件传输助手并长按识别，或存相册用智学网 App 扫，确认后自动直连',
   );
   const nativeQrPollingRef = useRef(false);
   const nativeQrDoneRef = useRef(false);
@@ -478,10 +478,11 @@ export default function ZhixueScreen() {
   // Full-screen inline WKWebView state (zero nested RN Modal!)
   const [webLoading, setWebLoading] = useState(true);
   const [webUrl, setWebUrl] = useState('https://www.zhixue.com/login.html');
-  const [webHint, setWebHint] = useState('忘密码推荐：保存二维码 → 智学网教师端扫一扫选相册');
+  const [webHint, setWebHint] = useState('忘密码推荐：直接转发二维码到微信长按识别，或存相册扫码');
   const [webKey, setWebKey] = useState(1);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [savingQr, setSavingQr] = useState(false);
+  const [sharingQr, setSharingQr] = useState(false);
   const webRef = useRef<React.ComponentRef<typeof WebView>>(null);
   const capturedOnceRef = useRef(false);
 
@@ -733,6 +734,31 @@ export default function ZhixueScreen() {
     };
   }, [nativeQrCodeId, nativeQrDeviceId, nativeQrStage, pollNativeQrOnce, viewMode]);
 
+  const handleShareNativeQrToWeChat = async () => {
+    if (sharingQr) return;
+    triggerLightHaptic();
+    if (!nativeQrImage) {
+      showToast('二维码正在生成，请稍候 1 秒', 'info');
+      return;
+    }
+    setSharingQr(true);
+    try {
+      const res = await shareQrImageToWeChat(nativeQrImage, {
+        prefix: 'zhixue-qr',
+        dialogTitle: '转发智学网登录二维码到微信',
+      });
+      if (!res.ok) {
+        triggerErrorHaptic();
+        showToast(res.error || '转发失败，可改用「存相册」', 'warning');
+        return;
+      }
+      triggerSuccessHaptic();
+      setNativeQrMessage('已在微信发给文件传输助手？长按图片识别确认后，切回 EduPi 2 秒内自动直连');
+    } finally {
+      setSharingQr(false);
+    }
+  };
+
   const handleSaveNativeQrToPhotos = async () => {
     if (savingQr) return;
     triggerLightHaptic();
@@ -742,7 +768,7 @@ export default function ZhixueScreen() {
     }
     setSavingQr(true);
     try {
-      const res = await saveBase64ImageToPhotos(nativeQrImage);
+      const res = await saveQrImageToPhotos(nativeQrImage);
       if (!res.ok) {
         triggerErrorHaptic();
         showToast(res.error || '保存相册失败，可直接截屏保存', 'warning');
@@ -798,6 +824,32 @@ export default function ZhixueScreen() {
     );
   }, []);
 
+  const handleShareQrToWeChat = async () => {
+    if (sharingQr) return;
+    triggerLightHaptic();
+    if (!qrDataUrl) {
+      webRef.current?.injectJavaScript('window.__edupiReadQrImage && window.__edupiReadQrImage(); true;');
+      showToast('二维码正在生成，请稍候 1 秒后再转发', 'info');
+      return;
+    }
+    setSharingQr(true);
+    try {
+      const res = await shareQrImageToWeChat(qrDataUrl, {
+        prefix: 'zhixue-web-qr',
+        dialogTitle: '转发智学网登录二维码到微信',
+      });
+      if (!res.ok) {
+        triggerErrorHaptic();
+        showToast(res.error || '转发失败，可改用「存相册」', 'warning');
+        return;
+      }
+      triggerSuccessHaptic();
+      setWebHint('发到微信后长按二维码识别登录，确认完切回 EduPi 自动连接');
+    } finally {
+      setSharingQr(false);
+    }
+  };
+
   const handleSaveQrToPhotos = async () => {
     if (savingQr) return;
     triggerLightHaptic();
@@ -808,7 +860,7 @@ export default function ZhixueScreen() {
     }
     setSavingQr(true);
     try {
-      const res = await saveBase64ImageToPhotos(qrDataUrl);
+      const res = await saveQrImageToPhotos(qrDataUrl);
       if (!res.ok) {
         triggerErrorHaptic();
         showToast(res.error || '保存相册失败，也可直接截屏保存', 'warning');
@@ -1116,27 +1168,43 @@ export default function ZhixueScreen() {
 
             <View style={{ width: '100%', gap: 10 }}>
               <Button
-                title={savingQr ? '正在存相册…' : '保存二维码到相册（去智学网扫）'}
-                icon="square.and.arrow.down"
+                title={sharingQr ? '正在调起微信分享…' : '转发二维码到微信扫码'}
+                icon="paperplane.fill"
                 variant="primary"
                 size="md"
                 fullWidth
-                loading={savingQr}
+                loading={sharingQr}
                 disabled={nativeQrLoading || !nativeQrImage}
-                onPress={() => void handleSaveNativeQrToPhotos()}
+                onPress={() => void handleShareNativeQrToWeChat()}
               />
-              <Button
-                title="我已确认扫码，立即检测"
-                icon="checkmark.circle"
-                variant="secondary"
-                size="md"
-                fullWidth
-                disabled={nativeQrLoading || !nativeQrCodeId}
-                onPress={() => {
-                  triggerLightHaptic();
-                  void pollNativeQrOnce();
-                }}
-              />
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title={savingQr ? '保存中…' : '存到相册'}
+                    icon="square.and.arrow.down"
+                    variant="secondary"
+                    size="md"
+                    fullWidth
+                    loading={savingQr}
+                    disabled={nativeQrLoading || !nativeQrImage}
+                    onPress={() => void handleSaveNativeQrToPhotos()}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title="已扫，检测"
+                    icon="checkmark.circle"
+                    variant="secondary"
+                    size="md"
+                    fullWidth
+                    disabled={nativeQrLoading || !nativeQrCodeId}
+                    onPress={() => {
+                      triggerLightHaptic();
+                      void pollNativeQrOnce();
+                    }}
+                  />
+                </View>
+              </View>
             </View>
           </Card>
 
@@ -1332,15 +1400,23 @@ export default function ZhixueScreen() {
             ]}>
             <View style={{ flex: 1 }}>
               <Button
-                title={savingQr ? '正在存相册…' : '保存二维码到相册（去智学网扫）'}
-                icon="square.and.arrow.down"
+                title={sharingQr ? '分享中…' : '转发微信扫码'}
+                icon="paperplane.fill"
                 variant="primary"
                 size="md"
                 fullWidth
-                loading={savingQr}
-                onPress={() => void handleSaveQrToPhotos()}
+                loading={sharingQr}
+                onPress={() => void handleShareQrToWeChat()}
               />
             </View>
+            <Button
+              title={savingQr ? '保存中' : '存相册'}
+              icon="square.and.arrow.down"
+              variant="secondary"
+              size="md"
+              loading={savingQr}
+              onPress={() => void handleSaveQrToPhotos()}
+            />
             <Button
               title="刷新"
               icon="arrow.clockwise"

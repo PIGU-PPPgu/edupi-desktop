@@ -2940,3 +2940,156 @@ export async function generateClassroomPostReview(
     },
   });
 }
+
+// ============================================================================
+// Question Bank MCP Connectors (菁优网 yoyoai & 21世纪教育 21cnjy)
+// ============================================================================
+
+export type QuestionBankProviderId = 'jyeoo' | '21cnjy';
+
+export interface QuestionBankProviderStatus {
+  id: QuestionBankProviderId;
+  name: string;
+  short_name: string;
+  tagline: string;
+  note: string;
+  supports_api_key: boolean;
+  connected: boolean;
+  auth_mode: 'oauth' | 'api_key' | null;
+  expires_at: string | null;
+  connected_at: string | null;
+  last_tested_at: string | null;
+  last_error: string | null;
+  tool_count: number;
+  tools: { name: string; description: string }[];
+}
+
+export interface QuestionBankOAuthStartPayload {
+  ok: boolean;
+  provider: QuestionBankProviderId;
+  authorize_url: string;
+  redirect_uri: string;
+  state: string;
+  expires_in_sec: number;
+}
+
+export async function fetchQuestionBankStatuses(
+  workspaceId: string,
+): Promise<QuestionBankProviderStatus[]> {
+  const res = await chatFetch<{ ok: boolean; providers: QuestionBankProviderStatus[] }>(
+    workspaceId,
+    {
+      method: 'GET',
+      query: { mode: 'question_banks' },
+    },
+  );
+  return Array.isArray(res.providers) ? res.providers : [];
+}
+
+export async function startQuestionBankOAuth(
+  workspaceId: string,
+  provider: QuestionBankProviderId,
+): Promise<QuestionBankOAuthStartPayload> {
+  return chatFetch<QuestionBankOAuthStartPayload>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 25_000,
+    body: {
+      action: 'question_bank_start_oauth',
+      provider,
+    },
+  });
+}
+
+export async function exchangeQuestionBankOAuth(
+  workspaceId: string,
+  params: { provider: QuestionBankProviderId; code: string; state: string },
+): Promise<{ ok: boolean; providers: QuestionBankProviderStatus[]; tool_count?: number }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 30_000,
+    body: {
+      action: 'question_bank_exchange_oauth',
+      provider: params.provider,
+      code: params.code,
+      state: params.state,
+    },
+  });
+}
+
+export async function saveQuestionBankApiKeyMobile(
+  workspaceId: string,
+  params: { provider: QuestionBankProviderId; apiKey: string },
+): Promise<{ ok: boolean; providers: QuestionBankProviderStatus[]; tool_count?: number }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 25_000,
+    body: {
+      action: 'question_bank_save_api_key',
+      provider: params.provider,
+      api_key: params.apiKey,
+    },
+  });
+}
+
+export async function saveQuestionBankClientCredentialsMobile(
+  workspaceId: string,
+  params: {
+    provider: QuestionBankProviderId;
+    authMode: 'oauth' | 'api_key';
+    clientId?: string;
+    redirectUri?: string;
+    tokenEndpoint?: string;
+    accessToken?: string;
+    refreshToken?: string;
+    expiresAt?: string | null;
+    scope?: string | null;
+    apiKey?: string;
+    tools?: { name: string; description: string }[];
+  },
+): Promise<{ ok: boolean; providers: QuestionBankProviderStatus[]; tool_count?: number }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 25_000,
+    body: {
+      action: 'question_bank_save_client_credentials',
+      provider: params.provider,
+      auth_mode: params.authMode,
+      ...(params.clientId ? { client_id: params.clientId } : {}),
+      ...(params.redirectUri ? { redirect_uri: params.redirectUri } : {}),
+      ...(params.tokenEndpoint ? { token_endpoint: params.tokenEndpoint } : {}),
+      ...(params.accessToken ? { access_token: params.accessToken } : {}),
+      ...(params.refreshToken ? { refresh_token: params.refreshToken } : {}),
+      expires_at: params.expiresAt ?? null,
+      scope: params.scope ?? null,
+      ...(params.apiKey ? { api_key: params.apiKey } : {}),
+      ...(params.tools ? { tools: params.tools } : {}),
+    },
+  });
+}
+
+export async function testQuestionBankMobile(
+  workspaceId: string,
+  provider: QuestionBankProviderId,
+): Promise<{ ok: boolean; providers: QuestionBankProviderStatus[]; tool_count?: number }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 25_000,
+    body: {
+      action: 'question_bank_test',
+      provider,
+    },
+  });
+}
+
+export async function disconnectQuestionBankMobile(
+  workspaceId: string,
+  provider: QuestionBankProviderId,
+): Promise<{ ok: boolean; providers: QuestionBankProviderStatus[] }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'question_bank_disconnect',
+      provider,
+    },
+  });
+}
