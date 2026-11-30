@@ -353,6 +353,56 @@ export function buildAdaptiveClassroomReviewPrompts(params: {
   return { systemPrompt, userPrompt };
 }
 
+function escapeBareControlCharsInJsonStrings(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        out += ch;
+        escaped = true;
+      } else if (ch === "\"") {
+        out += ch;
+        inString = false;
+      } else if (ch === "\n") {
+        out += "\\n";
+      } else if (ch === "\r") {
+        out += "\\r";
+      } else if (ch === "\t") {
+        out += "\\t";
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === "\"") inString = true;
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function tryParseJsonRobust(raw: string): Record<string, unknown> | null {
+  const cleaned = raw.replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/iu, "").trim();
+  const match = cleaned.match(/\{[\s\S]*\}/u);
+  const candidate = match ? match[0] : cleaned;
+  for (const attempt of [candidate, escapeBareControlCharsInJsonStrings(candidate)]) {
+    try {
+      const obj = JSON.parse(attempt);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        return obj as Record<string, unknown>;
+      }
+    } catch {
+      // try next strategy
+    }
+  }
+  return null;
+}
+
 export function parseAdaptiveReviewLlmOutput(
   rawContent: string,
   profile: ClassroomTeacherProfile,
@@ -363,18 +413,33 @@ export function parseAdaptiveReviewLlmOutput(
   review_markdown: string;
 } {
   const trimmed = (rawContent || "").trim();
-  let parsed: Record<string, unknown> | null = null;
-  try {
-    const jsonMatch = trimmed.match(/\{[\s\S]*\}/u);
-    if (jsonMatch) {
-      parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
-    }
-  } catch {
-    parsed = null;
-  }
+  const parsed = tryParseJsonRobust(trimmed);
 
   if (!parsed) {
-    const fallbackMd = trimmed || "本节课堂实录已记录，建议后续补充清晰语音后查看更细致观察。";
+    // Graceful extraction if JSON was truncated mid-stream: NEVER leak raw `{ "narrative_summary": ...` to UI!
+    const narMatch = trimmed.match(/"narrative_summary"\s*:\s*"((?:\\.|[^"\\])*)"/u);
+    if (narMatch?.[1]) {
+      const extractedNarrative = narMatch[1].replace(/\\n/g, " ").replace(/\\"/g, "\"").trim();
+      const cardsMatch = trimmed.match(/"signal_cards"\s*:\s*(\[[\s\S]*?\])/u);
+      let rescuedCards: ClassroomSignalCard[] = [];
+      if (cardsMatch?.[1]) {
+        try {
+          const arr = JSON.parse(escapeBareControlCharsInJsonStrings(cardsMatch[1]));
+          if (Array.isArray(arr)) rescuedCards = arr as ClassroomSignalCard[];
+        } catch {
+          rescuedCards = [];
+        }
+      }
+      return {
+        narrative_summary: extractedNarrative.slice(0, 220),
+        signal_cards: rescuedCards.slice(0, 4),
+        proposed_adaptations: [],
+        review_markdown: `## 听课感受\n\n${extractedNarrative}`,
+      };
+    }
+    const fallbackMd = trimmed.startsWith("{")
+      ? "本节课堂观察已整理完成，点击展开查看完整内容。"
+      : (trimmed || "本节课堂实录已记录，建议后续补充清晰语音后查看更细致观察。");
     return {
       narrative_summary: fallbackMd.replace(/^#+\s*/gm, "").replace(/\s+/g, " ").trim().slice(0, 120),
       signal_cards: [],

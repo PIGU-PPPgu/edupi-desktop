@@ -83,6 +83,25 @@ assert.deepEqual(
   ['late_practice'],
 );
 
+// 3b. Must cleanly parse LLM JSON with unescaped literal newlines inside review_markdown!
+const rawWithBareNewlines = `{
+  "narrative_summary": "开场先给 30 秒静默思考，再请学生说理由，节奏很扎实。",
+  "signal_cards": [
+    { "kind": "highlight", "title": "先思考后发言", "body": "30 秒独立思考让回答更有依据。", "evidence": "候答静默 4 次" }
+  ],
+  "proposed_adaptations": [],
+  "review_markdown": "## 听课感受
+开场设计很稳。
+
+## 可继续保持
+留白质量不错。"
+}`;
+const parsedNewlines = parseAdaptiveReviewLlmOutput(rawWithBareNewlines, day1Profile);
+assert.equal(parsedNewlines.narrative_summary, '开场先给 30 秒静默思考，再请学生说理由，节奏很扎实。');
+assert.equal(parsedNewlines.signal_cards.length, 1);
+assert.equal(parsedNewlines.signal_cards[0].title, '先思考后发言');
+assert.ok(!parsedNewlines.narrative_summary.startsWith('{'));
+
 // 4. Zero background isRefetching bound to RefreshControl / Screen refreshing across all screens
 const screenFiles = [
   'mobile/src/app/(tabs)/index.tsx',
