@@ -447,7 +447,7 @@ export function WslhDutySheet({
                   <Button
                     title={
                       rewardedToday
-                        ? `已为到岗 ${presentStudentIds.length} 人加分 ✓`
+                        ? `已为到岗 ${presentStudentIds.length} 人加分`
                         : createBehaviorMutation.isPending
                           ? '正在写入行为积分…'
                           : `给到岗 ${presentStudentIds.length} 位值日生各 +1 行为分`
@@ -817,7 +817,7 @@ export function WslhPeAttendanceSheet({
                       : saveState === 'error'
                         ? '同步失败'
                         : saveState === 'saved'
-                          ? '已同步 ✓'
+                          ? '已同步'
                           : '自动保存'
                 }
                 tone={saveState === 'error' ? 'accent' : 'neutral'}
@@ -1042,7 +1042,7 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   dutyDayCard: {
     position: 'relative',
@@ -1050,7 +1050,7 @@ const styles = StyleSheet.create({
     paddingRight: 12,
     paddingVertical: 11,
     gap: 8,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   dutyTodayRail: {

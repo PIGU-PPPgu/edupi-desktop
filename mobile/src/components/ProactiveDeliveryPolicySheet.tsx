@@ -377,7 +377,7 @@ export function ProactiveDeliveryPolicySheet({
                         </Text>
                       </View>
                       <Pill
-                        label={isConfigured ? '已定版式 ✓' : '未定版式'}
+                        label={isConfigured ? '已定版式' : '未定版式'}
                         tone={isConfigured ? 'success' : 'neutral'}
                       />
                     </View>

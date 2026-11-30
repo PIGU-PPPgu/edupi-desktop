@@ -1,6 +1,6 @@
 import { BlurView } from 'expo-blur';
 import { type SFSymbol } from 'expo-symbols';
-import React, { useState } from 'react';
+import React from 'react';
 import {
   ActivityIndicator,
   Animated as RNAnimated,
@@ -14,6 +14,7 @@ import {
 import { useTheme } from '@/theme';
 
 import { triggerLightHaptic } from './haptics';
+import { usePressFeedback } from './motionHooks';
 import { SymbolIcon } from './SymbolIcon';
 
 interface ButtonProps {
@@ -43,10 +44,12 @@ export function Button({
   style,
   accessibilityLabel,
 }: ButtonProps) {
-  const { colors, motion, radii, typography } = useTheme();
-  const [scale] = useState(() => new RNAnimated.Value(1));
-
+  const { colors, radii, typography } = useTheme();
   const isDisabled = disabled || loading;
+  const { animatedStyle, pressHandlers } = usePressFeedback({
+    scale: 0.97,
+    disabled: isDisabled,
+  });
 
   const styleMap = {
     primary: {
@@ -76,7 +79,7 @@ export function Button({
     },
   }[variant];
 
-  const minHeight = size === 'sm' ? 34 : size === 'lg' ? 48 : 42;
+  const minHeight = size === 'sm' ? 36 : size === 'lg' ? 48 : 44;
   const paddingHorizontal = variant === 'plain' ? 8 : size === 'sm' ? 12 : 16;
   const textStyle = size === 'sm' ? typography.footnote : typography.headline;
 
@@ -85,8 +88,8 @@ export function Button({
       style={[
         {
           alignSelf: fullWidth ? 'stretch' : 'flex-start',
-          transform: [{ scale }],
         },
+        animatedStyle,
         style,
       ]}>
       <Pressable
@@ -98,24 +101,8 @@ export function Button({
           triggerLightHaptic();
           onPress();
         }}
-        onPressIn={() => {
-          if (!isDisabled) {
-            RNAnimated.spring(scale, {
-              toValue: motion.pressScale,
-              useNativeDriver: true,
-              speed: 36,
-              bounciness: 4,
-            }).start();
-          }
-        }}
-        onPressOut={() => {
-          RNAnimated.spring(scale, {
-            toValue: 1,
-            useNativeDriver: true,
-            speed: 32,
-            bounciness: 6,
-          }).start();
-        }}
+        onPressIn={pressHandlers.onPressIn}
+        onPressOut={pressHandlers.onPressOut}
         style={[
           styles.button,
           {
@@ -124,7 +111,7 @@ export function Button({
             borderRadius: radii.md,
             backgroundColor: styleMap.bg,
             borderColor: styleMap.border,
-            borderWidth: styleMap.border === 'transparent' ? 0 : StyleSheet.hairlineWidth * 1.5,
+            borderWidth: styleMap.border === 'transparent' ? 0 : StyleSheet.hairlineWidth,
             opacity: isDisabled ? 0.42 : 1,
           },
         ]}>
@@ -171,14 +158,17 @@ export function IconButton({
   icon,
   onPress,
   accessibilityLabel,
-  size = 36,
+  size = 34,
   variant = 'surface',
   badgeCount,
   disabled = false,
   style,
 }: IconButtonProps) {
   const { colors, isDark } = useTheme();
-  const [scale] = useState(() => new RNAnimated.Value(1));
+  const { animatedStyle, pressHandlers } = usePressFeedback({
+    scale: 0.91,
+    disabled,
+  });
 
   const fg = variant === 'accent' ? colors.accentContrast : colors.text;
   const bg =
@@ -188,34 +178,21 @@ export function IconButton({
         ? 'transparent'
         : colors.surface;
 
+  const extraHit = Math.max(4, Math.ceil((44 - size) / 2));
+
   return (
-    <RNAnimated.View style={[{ transform: [{ scale }] }, style]}>
+    <RNAnimated.View style={[animatedStyle, style]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
+        hitSlop={extraHit}
         disabled={disabled}
         onPress={() => {
           triggerLightHaptic();
           onPress();
         }}
-        onPressIn={() => {
-          if (!disabled) {
-            RNAnimated.spring(scale, {
-              toValue: 0.92,
-              useNativeDriver: true,
-              speed: 40,
-              bounciness: 4,
-            }).start();
-          }
-        }}
-        onPressOut={() => {
-          RNAnimated.spring(scale, {
-            toValue: 1,
-            useNativeDriver: true,
-            speed: 32,
-            bounciness: 6,
-          }).start();
-        }}
+        onPressIn={pressHandlers.onPressIn}
+        onPressOut={pressHandlers.onPressOut}
         style={[
           styles.iconButton,
           {
@@ -226,7 +203,7 @@ export function IconButton({
             borderColor:
               variant === 'ghost' || variant === 'accent' ? 'transparent' : colors.border,
             borderWidth:
-              variant === 'ghost' || variant === 'accent' ? 0 : StyleSheet.hairlineWidth * 1.5,
+              variant === 'ghost' || variant === 'accent' ? 0 : StyleSheet.hairlineWidth,
             opacity: disabled ? 0.42 : 1,
           },
         ]}>
@@ -237,7 +214,7 @@ export function IconButton({
             style={[StyleSheet.absoluteFill, { borderRadius: size / 2, overflow: 'hidden' }]}
           />
         ) : null}
-        <SymbolIcon name={icon} size={Math.round(size * 0.44)} color={fg} weight="medium" />
+        <SymbolIcon name={icon} size={Math.round(size * 0.46)} color={fg} weight="medium" />
         {typeof badgeCount === 'number' && badgeCount > 0 ? (
           <View style={[styles.badge, { backgroundColor: colors.danger }]}>
             <Text allowFontScaling={false} style={styles.badgeText}>
@@ -259,27 +236,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
+    gap: 8,
   },
   iconButton: {
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'visible',
+    position: 'relative',
   },
   badge: {
     position: 'absolute',
-    top: -2,
-    right: -2,
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
-    paddingHorizontal: 5,
+    top: -3,
+    right: -3,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    paddingHorizontal: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },
   badgeText: {
     color: '#FFFFFF',
     fontSize: 10,
-    fontWeight: '700',
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
 });

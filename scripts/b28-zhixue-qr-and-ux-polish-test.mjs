@@ -86,7 +86,7 @@ await test("2. Chat 0ms optimistic send, 1-tap Word/PPT/PDF conversion chips, im
   assert.match(homeSrc, /最近生成的文档/);
   assert.match(homeSrc, /ChatFileCardGroup/);
 
-  assert.match(hostSrc, /top: insets\.top \+ 6/);
+  assert.match(hostSrc, /top: insets\.top \+ (6|52)/);
   assert.match(hostSrc, /setInterval\(\(\) => \{\s*void refreshActiveRuns\(\);\s*\}, 2500\)/);
 });
 

@@ -2,7 +2,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 export const CURRENT_APP_VERSION = '1.0.0';
-export const CURRENT_APP_BUILD = 39;
+export const CURRENT_APP_BUILD = 40;
 
 const LAST_SEEN_BUILD_KEY = 'edupi_last_seen_release_build_v1';
 
@@ -22,6 +22,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 40,
+    version: '1.0.0',
+    date: '2026-11-30',
+    title: '3 拍动态粒子开屏、全站界面去 AI 味精修与 iOS 质感弹簧动效升级',
+    summary: '彻底告别打开 App 时的静态黑方框，换上 84 颗粒子螺旋汇聚成 π 的动态开屏并丝滑衔接首页或登录页；同时按高克制编辑级美学重塑了全站色板、暗色模式、字体排版与 10 个核心业务页，清除了所有工程黑话，并为全站按钮、弹窗、卡片和标签页换上统一 120Hz 级弹簧动效。',
+    highlights: [
+      {
+        icon: 'sparkles',
+        title: '全新 3 拍动态粒子开屏 + 登录页无缝衔接',
+        desc: '打开 App 不再出现死板的居中静图：粒子从温润纸面/深炭底色螺旋汇聚成 π，随后视登录状态径向溶解推入首页，或平滑上浮衔接登录页，全程尊重系统减弱动态效果设置。',
+      },
+      {
+        icon: 'paintpalette',
+        title: '全站去 AI 味与术语大清扫',
+        desc: '深色模式升级为护眼温润炭灰，统一 4px 视觉网格与克制高光层级；全面清除了课堂实录、今日建议、工作台与对话页里的工程黑话与多余星标，只保留老师看得懂的清晰信息。',
+      },
+      {
+        icon: 'hand.tap',
+        title: '统一 Apple 质感弹簧动效与手势物理',
+        desc: '为卡片按压、分段滑块、底部导航栏、列表左滑橡皮筋阻力、卡片堆叠滑动与弹窗提示统一接入物理弹簧反馈，同时修好了后台动画空转与弹窗拖拽闪回问题。',
+      },
+      {
+        icon: 'rectangle.stack',
+        title: '核心业务 8 页大幅减负',
+        desc: '首页导航精简为 4 个清晰入口；对话回复去掉笨重外框改为清爽阅读排版并折叠低频按钮；学生详情页 9 个零散按钮收拢为通讯录式 3 主操作 + 更多抽屉；周课表网格换上柔和纸面配色。',
+      },
+    ],
+  },
   {
     build_number: 39,
     version: '1.0.0',

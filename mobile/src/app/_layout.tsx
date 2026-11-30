@@ -26,7 +26,7 @@ import { WhatsNewAutoHost } from '@/components/WhatsNewModal';
 import { SessionProvider, useSession } from '@/state/session';
 import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
-import { BrandMark, DissolveOrb, DotMatrixLoader, ToastProvider } from '@/ui';
+import { AnimatedParticleLaunch, ToastProvider } from '@/ui';
 import { readRecordingUriAsBase64 } from '@/utils/audioPlayback';
 import { ensureNotificationSetup } from '@/utils/notifications';
 import { registerClassroomReviewUploader } from '@/utils/offlineOutbox';
@@ -110,6 +110,7 @@ function RootNavigator() {
   const router = useRouter();
 
   const inLogin = segments[0] === 'login';
+  const [launchDismissed, setLaunchDismissed] = useState(false);
 
   const handledNotifIdRef = useRef<string | null>(null);
 
@@ -279,12 +280,21 @@ function RootNavigator() {
     }
   }, [inLogin, phase, router]);
 
+  // Safety fallback: ensure native SplashScreen always hides even if onLayout is delayed
   useEffect(() => {
-    if (phase === 'restoring') return;
-    if ((phase === 'unauthenticated' && inLogin) || (phase === 'ready' && !inLogin)) {
-      void SplashScreen.hideAsync();
-    }
-  }, [inLogin, phase]);
+    const fallback = setTimeout(() => {
+      void SplashScreen.hideAsync().catch(() => {});
+    }, 600);
+    return () => clearTimeout(fallback);
+  }, []);
+
+  const handleLaunchFirstFrame = useCallback(() => {
+    void SplashScreen.hideAsync().catch(() => {});
+  }, []);
+
+  const handleLaunchComplete = useCallback(() => {
+    setLaunchDismissed(true);
+  }, []);
 
   const navTheme = isDark
     ? {
@@ -310,10 +320,11 @@ function RootNavigator() {
         },
       };
 
-  const showRestoringCover =
-    phase === 'restoring' ||
-    (phase === 'unauthenticated' && !inLogin) ||
-    (phase === 'ready' && inLogin);
+  const launchReady =
+    (phase === 'unauthenticated' && inLogin) || (phase === 'ready' && !inLogin);
+  const launchDestination: 'home' | 'login' =
+    phase === 'unauthenticated' ? 'login' : 'home';
+  const showLaunchVeil = !launchDismissed || !launchReady;
 
   return (
     <ThemeProvider value={navTheme}>
@@ -357,17 +368,13 @@ function RootNavigator() {
       {phase === 'ready' ? <UrgentIncomingCallHost /> : null}
       {phase === 'ready' ? <WhatsNewAutoHost /> : null}
 
-      {showRestoringCover ? (
-        <View
-          style={[
-            StyleSheet.absoluteFill,
-            styles.restoringOverlay,
-            { backgroundColor: colors.canvasPlain },
-          ]}>
-          <DissolveOrb state="thinking" size={148} dots={96} />
-          <BrandMark size={38} withWordmark style={{ marginTop: 14 }} />
-          <DotMatrixLoader size={28} grid={5} style={{ marginTop: 18 }} />
-        </View>
+      {showLaunchVeil ? (
+        <AnimatedParticleLaunch
+          ready={launchReady}
+          destination={launchDestination}
+          onFirstFrame={handleLaunchFirstFrame}
+          onComplete={handleLaunchComplete}
+        />
       ) : null}
     </ThemeProvider>
   );
@@ -414,39 +421,34 @@ export default function RootLayout() {
 }
 
 const styles = StyleSheet.create({
-  restoringOverlay: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 300,
-  },
   boundaryRoot: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 28,
+    padding: 24,
     backgroundColor: '#F3EEE3',
     gap: 12,
   },
   boundaryTitle: {
     fontSize: 18,
-    fontWeight: '700',
+    fontWeight: '600',
     color: '#111111',
   },
   boundaryMessage: {
     fontSize: 14,
-    color: '#635F56',
+    color: '#5A564E',
     textAlign: 'center',
   },
   boundaryBtn: {
     marginTop: 8,
     paddingHorizontal: 20,
-    paddingVertical: 11,
-    borderRadius: 10,
-    backgroundColor: '#D9541E',
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#111111',
   },
   boundaryBtnText: {
     fontSize: 15,
     fontWeight: '600',
-    color: '#FFFFFF',
+    color: '#FAF7F0',
   },
 });

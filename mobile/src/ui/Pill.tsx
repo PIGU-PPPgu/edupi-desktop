@@ -139,8 +139,8 @@ export function Pill({
           borderColor: tone === 'accent' ? colors.accentBorder : 'transparent',
           borderWidth: tone === 'accent' ? StyleSheet.hairlineWidth : 0,
           borderRadius: radii.sm,
-          paddingHorizontal: size === 'sm' ? 8 : 10,
-          paddingVertical: size === 'sm' ? 3 : 5,
+          paddingHorizontal: size === 'sm' ? 8 : 12,
+          paddingVertical: 4,
         },
         style,
       ]}>
@@ -163,7 +163,7 @@ export function Pill({
           size === 'sm' ? typography.caption1 : typography.footnote,
           {
             color: palette.fg,
-            fontWeight: '600',
+            fontWeight: '500',
             fontVariant: ['tabular-nums'],
           },
         ]}>
@@ -178,7 +178,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    gap: 5,
+    gap: 4,
   },
   dot: {
     width: 6,

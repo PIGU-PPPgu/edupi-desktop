@@ -77,6 +77,17 @@ export function SwipeableRow({
     }).start();
   };
 
+  const rightActionScale = translateX.interpolate({
+    inputRange: [0, THRESHOLD * 0.5, THRESHOLD, MAX_TRAVEL],
+    outputRange: [0.82, 0.92, 1.06, 1.1],
+    extrapolate: 'clamp',
+  });
+  const leftActionScale = translateX.interpolate({
+    inputRange: [-MAX_TRAVEL, -THRESHOLD, -THRESHOLD * 0.5, 0],
+    outputRange: [1.1, 1.06, 0.92, 0.82],
+    extrapolate: 'clamp',
+  });
+
   return (
     <View style={styles.container}>
       <View style={styles.underlay} pointerEvents="none">
@@ -87,10 +98,13 @@ export function SwipeableRow({
               styles.leftSide,
               { backgroundColor: resolveBg(rightSwipeAction.tone || 'warning') },
             ]}>
-            <SymbolIcon name={rightSwipeAction.icon} size={15} color="#FFFFFF" weight="semibold" />
-            <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '700' }]}>
-              {rightSwipeAction.label}
-            </Text>
+            <RNAnimated.View
+              style={[styles.actionInner, { transform: [{ scale: rightActionScale }] }]}>
+              <SymbolIcon name={rightSwipeAction.icon} size={15} color="#FFFFFF" weight="semibold" />
+              <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '700' }]}>
+                {rightSwipeAction.label}
+              </Text>
+            </RNAnimated.View>
           </View>
         ) : (
           <View style={styles.sideSlot} />
@@ -103,10 +117,13 @@ export function SwipeableRow({
               styles.rightSide,
               { backgroundColor: resolveBg(leftSwipeAction.tone || 'success') },
             ]}>
-            <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '700' }]}>
-              {leftSwipeAction.label}
-            </Text>
-            <SymbolIcon name={leftSwipeAction.icon} size={15} color="#FFFFFF" weight="semibold" />
+            <RNAnimated.View
+              style={[styles.actionInner, { transform: [{ scale: leftActionScale }] }]}>
+              <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '700' }]}>
+                {leftSwipeAction.label}
+              </Text>
+              <SymbolIcon name={leftSwipeAction.icon} size={15} color="#FFFFFF" weight="semibold" />
+            </RNAnimated.View>
           </View>
         ) : (
           <View style={styles.sideSlot} />
@@ -137,7 +154,13 @@ export function SwipeableRow({
           let dx = evt.nativeEvent.pageX - startRef.current.x;
           if (dx < 0 && !leftSwipeAction) dx = 0;
           if (dx > 0 && !rightSwipeAction) dx = 0;
-          const clamped = Math.max(-MAX_TRAVEL, Math.min(MAX_TRAVEL, dx));
+          // Apple-style rubber-band resistance beyond threshold
+          const absDx = Math.abs(dx);
+          const damped =
+            absDx <= THRESHOLD
+              ? dx
+              : Math.sign(dx) * (THRESHOLD + (absDx - THRESHOLD) * 0.32);
+          const clamped = Math.max(-MAX_TRAVEL, Math.min(MAX_TRAVEL, damped));
           lastDxRef.current = clamped;
           translateX.setValue(clamped);
 
@@ -198,7 +221,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
+  },
+  actionInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   leftSide: {
     justifyContent: 'flex-start',

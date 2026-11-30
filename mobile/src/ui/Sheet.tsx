@@ -1,8 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import {
-  Animated as RNAnimated,
   Modal,
-  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -43,43 +41,6 @@ export function Sheet({
   const insets = useSafeAreaInsets();
   const rootRef = useRef<React.ComponentRef<typeof View>>(null);
   const keyboardOverlap = useKeyboardOverlap(rootRef);
-  const [dragY] = useState(() => new RNAnimated.Value(0));
-
-  // Astryx-aligned rubber-band grabber pan to dismiss
-  const headerPan = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponder: (_evt, gs) => gs.dy > 8 && Math.abs(gs.dy) > Math.abs(gs.dx),
-        onPanResponderMove: (_evt, gs) => {
-          if (gs.dy > 0) {
-            dragY.setValue(gs.dy * 0.72);
-          }
-        },
-        onPanResponderRelease: (_evt, gs) => {
-          if (gs.dy > 96 || gs.vy > 0.9) {
-            triggerLightHaptic();
-            dragY.setValue(0);
-            onClose();
-          } else {
-            RNAnimated.spring(dragY, {
-              toValue: 0,
-              useNativeDriver: true,
-              tension: 210,
-              friction: 22,
-            }).start();
-          }
-        },
-        onPanResponderTerminate: () => {
-          RNAnimated.spring(dragY, {
-            toValue: 0,
-            useNativeDriver: true,
-            tension: 210,
-            friction: 22,
-          }).start();
-        },
-      }),
-    [dragY, onClose],
-  );
 
   return (
     <Modal
@@ -87,7 +48,7 @@ export function Sheet({
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={onClose}>
-      <RNAnimated.View
+      <View
         ref={rootRef}
         collapsable={false}
         style={[
@@ -95,84 +56,81 @@ export function Sheet({
           {
             backgroundColor: colors.canvas,
             paddingBottom: keyboardOverlap,
-            transform: [{ translateY: dragY }],
           },
         ]}>
-          <SheetToastOverlay />
-          <View
-            {...headerPan.panHandlers}
-            style={[styles.header, { borderBottomColor: colors.separator }]}>
-            <View style={styles.grabberRow}>
-              <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
-            </View>
-            <View style={[styles.bar, { paddingHorizontal: spacing.md }]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="关闭"
-                hitSlop={10}
-                onPress={() => {
-                  triggerLightHaptic();
-                  onClose();
-                }}
-                style={[styles.closePill, { backgroundColor: colors.surfaceSoft }]}>
-                <SymbolIcon name="xmark" size={13} color={colors.textMuted} weight="semibold" />
-              </Pressable>
+        <SheetToastOverlay />
+        <View style={[styles.header, { borderBottomColor: colors.separator }]}>
+          <View style={styles.grabberRow}>
+            <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
+          </View>
+          <View style={[styles.bar, { paddingHorizontal: spacing.md }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭"
+              hitSlop={10}
+              onPress={() => {
+                triggerLightHaptic();
+                onClose();
+              }}
+              style={[styles.closePill, { backgroundColor: colors.surfaceSoft }]}>
+              <SymbolIcon name="xmark" size={13} color={colors.textMuted} weight="semibold" />
+            </Pressable>
 
-              <Text
-                numberOfLines={1}
-                style={[typography.headline, styles.title, { color: colors.text }]}>
-                {title}
-              </Text>
+            <Text
+              numberOfLines={1}
+              style={[typography.headline, styles.title, { color: colors.text }]}>
+              {title}
+            </Text>
 
-              <View style={styles.trailingSlot}>
-                {trailingLabel && onTrailingPress ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={trailingDisabled}
-                    hitSlop={10}
-                    onPress={() => {
-                      triggerLightHaptic();
-                      onTrailingPress();
-                    }}>
-                    <Text
-                      style={[
-                        typography.headline,
-                        {
-                          color: trailingDisabled ? colors.textDim : colors.accent,
-                        },
-                      ]}>
-                      {trailingLabel}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
+            <View style={styles.trailingSlot}>
+              {trailingLabel && onTrailingPress ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={trailingDisabled}
+                  hitSlop={10}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    onTrailingPress();
+                  }}>
+                  <Text
+                    style={[
+                      typography.headline,
+                      {
+                        color: trailingDisabled ? colors.textDim : colors.accent,
+                      },
+                    ]}>
+                    {trailingLabel}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           </View>
+        </View>
 
-          {scrollable ? (
-            <ScrollView
-              keyboardShouldPersistTaps="handled"
-              keyboardDismissMode="interactive"
-              contentContainerStyle={{
+        {scrollable ? (
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            contentContainerStyle={{
+              padding: spacing.lg,
+              paddingBottom: Math.max(insets.bottom, spacing.lg) + spacing.lg,
+              gap: spacing.lg,
+            }}>
+            {children}
+          </ScrollView>
+        ) : (
+          <View
+            style={[
+              styles.body,
+              {
                 padding: spacing.lg,
-                paddingBottom: Math.max(insets.bottom, spacing.lg) + spacing.lg,
-                gap: spacing.lg,
-              }}>
-              {children}
-            </ScrollView>
-          ) : (
-            <View
-              style={[
-                styles.body,
-                {
-                  padding: spacing.lg,
-                  paddingBottom: Math.max(insets.bottom, spacing.lg),
-                },
-              ]}>
-              {children}
-            </View>
-          )}
-      </RNAnimated.View>
+                paddingBottom: Math.max(insets.bottom, spacing.lg),
+              },
+            ]}>
+            {children}
+          </View>
+        )}
+      </View>
     </Modal>
   );
 }
@@ -187,7 +145,7 @@ const styles = StyleSheet.create({
   grabberRow: {
     alignItems: 'center',
     paddingTop: 8,
-    paddingBottom: 2,
+    paddingBottom: 4,
   },
   grabber: {
     width: 36,
@@ -198,13 +156,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    height: 46,
+    height: 48,
     gap: 12,
   },
   closePill: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -213,7 +171,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   trailingSlot: {
-    minWidth: 30,
+    minWidth: 32,
     alignItems: 'flex-end',
   },
   body: {

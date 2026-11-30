@@ -424,22 +424,13 @@ export default function ClassesScreen() {
               styles.viewTile,
               {
                 backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                borderColor: v.accent ? colors.accentBorder : colors.border,
+                borderColor: colors.border,
                 borderRadius: radii.md,
-                transform: [{ scale: pressed ? 0.96 : 1 }],
+                transform: [{ scale: pressed ? 0.97 : 1 }],
               },
             ]}>
-            <View
-              style={[
-                styles.viewTileIcon,
-                { backgroundColor: v.accent ? colors.accentSoft : colors.surfaceSoft },
-              ]}>
-              <SymbolIcon
-                name={v.icon}
-                size={15}
-                color={v.accent ? colors.accent : colors.text}
-                weight={v.accent ? 'semibold' : 'medium'}
-              />
+            <View style={[styles.viewTileIcon, { backgroundColor: colors.surfaceSoft }]}>
+              <SymbolIcon name={v.icon} size={15} color={colors.text} weight="medium" />
             </View>
             <Text
               numberOfLines={1}
@@ -570,12 +561,6 @@ export default function ClassesScreen() {
           })}
         </ScrollView>
       ) : null}
-
-      {unifiedRows.length > 0 ? (
-        <Text style={[typography.caption2, { color: colors.textDim, paddingHorizontal: 2 }]}>
-          右滑学生行秒记观察{wslh.linked ? ' · 左滑秒记行为积分' : ''} · 共 {filteredStudents.length} 人
-        </Text>
-      ) : null}
     </View>
   );
 
@@ -684,30 +669,31 @@ export default function ClassesScreen() {
                     {seatOrNo}
                   </Text>
                   {hasRisk ? <Pill label="关注" tone="accent" /> : null}
-                  {!hasRisk && item.source === 'unified' ? (
-                    <Pill label="已关联" tone="neutral" />
-                  ) : null}
                 </View>
-                {item.snippet ? (
+                {item.snippet || item.tags.length > 0 ? (
                   <Text
                     numberOfLines={1}
                     style={[typography.footnote, { color: colors.textMuted }]}>
-                    {item.snippet}
+                    {item.snippet || item.tags.slice(0, 3).join(' · ')}
                   </Text>
-                ) : null}
-                {item.tags.length > 0 ? (
-                  <View style={styles.traitsRow}>
-                    {item.tags.slice(0, 3).map((trait, index) => (
-                      <Pill key={`${trait}-${index}`} label={trait} tone="neutral" />
-                    ))}
-                  </View>
                 ) : null}
               </View>
               {typeof pts === 'number' && pts !== 0 ? (
-                <Pill
-                  label={pts > 0 ? `+${pts}` : `${pts}`}
-                  tone={pts > 0 ? 'success' : 'accent'}
-                />
+                pts < 0 ? (
+                  <Pill label={`${pts}`} tone="accent" />
+                ) : (
+                  <Text
+                    style={[
+                      typography.footnote,
+                      {
+                        color: colors.success,
+                        fontWeight: '600',
+                        fontVariant: ['tabular-nums'],
+                      },
+                    ]}>
+                    +{pts}
+                  </Text>
+                )
               ) : null}
               <SymbolIcon name="chevron.right" size={11} color={colors.textDim} weight="medium" />
             </Pressable>
@@ -752,7 +738,7 @@ export default function ClassesScreen() {
                 icon="person.badge.plus"
                 accessibilityLabel="新增班务学生"
                 variant="accent"
-                size={30}
+                size={34}
                 onPress={() => setAddStudentOpen(true)}
               />
             ) : null}
@@ -760,21 +746,21 @@ export default function ClassesScreen() {
               icon="square.and.arrow.down"
               accessibilityLabel="批量导入花名册"
               variant="ghost"
-              size={30}
+              size={34}
               onPress={() => setCoreRosterImportOpen(true)}
             />
             <IconButton
               icon="square.grid.2x2"
-              accessibilityLabel="Core 班级引擎"
+              accessibilityLabel="班级空间设置"
               variant="ghost"
-              size={30}
+              size={34}
               onPress={() => setClassroomOpen(true)}
             />
             <IconButton
               icon="ellipsis"
               accessibilityLabel="空间与账户"
               variant="ghost"
-              size={32}
+              size={34}
               onPress={() => setAccountOpen(true)}
             />
           </>
@@ -870,7 +856,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 6,
     gap: 6,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   viewTileIcon: {
     width: 30,

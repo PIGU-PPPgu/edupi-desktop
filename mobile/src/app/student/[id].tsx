@@ -148,6 +148,7 @@ export default function StudentDossierScreen() {
   const [coreToolsOpen, setCoreToolsOpen] = useState(false);
   const [coreRecallOpen, setCoreRecallOpen] = useState(false);
   const [coreCapTab, setCoreCapTab] = useState<'recall' | 'parent'>('recall');
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [eventFilter, setEventFilter] = useState<'all' | 'learning' | 'interaction' | 'wslh'>('all');
 
   const hasWslh = Boolean(wslhStudent);
@@ -485,31 +486,35 @@ export default function StudentDossierScreen() {
                 <Avatar name={displayName} seed={routeStudentId} size={52} />
                 <View style={styles.heroInfo}>
                   <Text style={[typography.title1, { color: colors.text }]}>{displayName}</Text>
-                  <View style={styles.metaRow}>
-                    <Pill label={displayClass} tone="neutral" />
-                    {typeof wslhStudent?.no === 'number' && wslhStudent.no > 0 ? (
-                      <Pill label={`学号 #${wslhStudent.no}`} tone="neutral" />
-                    ) : null}
-                    {wslhStudent && edupiStudent ? (
-                      <Pill label="双引擎档案" tone="accent" />
-                    ) : edupiStudent ? (
-                      <Pill label={`档案 v${edupiStudent.revision ?? 1}`} tone="neutral" />
-                    ) : (
-                      <Pill label="万事留痕档案" tone="accent" />
-                    )}
-                  </View>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      typography.footnote,
+                      { color: colors.textMuted, fontVariant: ['tabular-nums'] },
+                    ]}>
+                    {[
+                      displayClass,
+                      typeof wslhStudent?.no === 'number' && wslhStudent.no > 0
+                        ? `学号 #${wslhStudent.no}`
+                        : null,
+                      edupiStudent ? `档案 v${edupiStudent.revision ?? 1}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </Text>
                 </View>
               </View>
 
               {traits.length > 0 ? (
-                <View style={styles.traitsWrap}>
-                  {traits.map((trait, index) => (
-                    <Pill key={`${trait}-${index}`} label={trait} tone="neutral" />
-                  ))}
-                </View>
+                <Text
+                  numberOfLines={2}
+                  style={[typography.caption1, { color: colors.textMuted, marginTop: 10 }]}>
+                  {traits.join(' · ')}
+                </Text>
               ) : null}
 
-              <View style={styles.quickActionRow}>
+              {/* Apple Contacts-style 4-Tile Action Strip (3 Primary + More Drawer) */}
+              <View style={styles.contactActionsRow}>
                 {hasWslh ? (
                   <>
                     <Pressable
@@ -518,13 +523,16 @@ export default function StudentDossierScreen() {
                         triggerLightHaptic();
                         setBehaviorOpen(true);
                       }}
-                      style={[
-                        styles.heroChip,
-                        { backgroundColor: colors.accentSoft, borderRadius: radii.pill },
+                      style={({ pressed }) => [
+                        styles.contactActionTile,
+                        {
+                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                          borderColor: colors.border,
+                          borderRadius: radii.md,
+                        },
                       ]}>
-                      <SymbolIcon name="star.circle" size={13} color={colors.accent} />
-                      <Text
-                        style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                      <SymbolIcon name="star.circle" size={16} color={colors.accent} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
                         记行为分
                       </Text>
                     </Pressable>
@@ -534,12 +542,16 @@ export default function StudentDossierScreen() {
                         triggerLightHaptic();
                         setQuickNoteOpen(true);
                       }}
-                      style={[
-                        styles.heroChip,
-                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                      style={({ pressed }) => [
+                        styles.contactActionTile,
+                        {
+                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                          borderColor: colors.border,
+                          borderRadius: radii.md,
+                        },
                       ]}>
-                      <SymbolIcon name="mic.badge.plus" size={13} color={colors.text} />
-                      <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                      <SymbolIcon name="mic.badge.plus" size={16} color={colors.text} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
                         随手留痕
                       </Text>
                     </Pressable>
@@ -547,169 +559,112 @@ export default function StudentDossierScreen() {
                       accessibilityRole="button"
                       disabled={callingParent}
                       onPress={() => void handleCallParent()}
-                      style={[
-                        styles.heroChip,
-                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                      style={({ pressed }) => [
+                        styles.contactActionTile,
+                        {
+                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                          borderColor: colors.border,
+                          borderRadius: radii.md,
+                        },
                       ]}>
-                      <SymbolIcon name="phone.fill" size={12} color={colors.text} />
-                      <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                        {callingParent ? '获取中…' : '联系家长'}
+                      <SymbolIcon name="phone.fill" size={15} color={colors.text} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                        {callingParent ? '获取中' : '联系家长'}
+                      </Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setEditingEvent(null);
+                        setComposeOpen(true);
+                      }}
+                      style={({ pressed }) => [
+                        styles.contactActionTile,
+                        {
+                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                          borderColor: colors.border,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      <SymbolIcon name="note.text.badge.plus" size={16} color={colors.accent} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                        记观察
                       </Text>
                     </Pressable>
                     <Pressable
                       accessibilityRole="button"
                       onPress={() => {
                         triggerLightHaptic();
-                        setWslhManageOpen(true);
+                        router.push({
+                          pathname: '/chat',
+                          params: {
+                            prompt: buildParentDraftPrompt({
+                              studentName: displayName,
+                              className: displayClass,
+                              scenario: '近期学习状态与在校表现家校反馈',
+                            }),
+                          },
+                        } as unknown as Href);
                       }}
-                      style={[
-                        styles.heroChip,
-                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                      style={({ pressed }) => [
+                        styles.contactActionTile,
+                        {
+                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                          borderColor: colors.border,
+                          borderRadius: radii.md,
+                        },
                       ]}>
-                      <SymbolIcon name="pencil" size={12} color={colors.text} />
-                      <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                        管理名册
+                      <SymbolIcon name="text.bubble" size={15} color={colors.text} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                        家长话术
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setCoreCapTab('parent');
+                        setCoreRecallOpen(true);
+                      }}
+                      style={({ pressed }) => [
+                        styles.contactActionTile,
+                        {
+                          backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                          borderColor: colors.border,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      <SymbolIcon name="paperplane" size={15} color={colors.text} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                        防错发家长
                       </Text>
                     </Pressable>
                   </>
-                ) : null}
+                )}
                 <Pressable
                   accessibilityRole="button"
-                  disabled={exportingDossierPdf}
-                  onPress={() => {
-                    if (exportingDossierPdf) return;
-                    triggerLightHaptic();
-                    setExportingDossierPdf(true);
-                    const evList = eventsQuery.data?.records ?? [];
-                    const wp = wslhProfileQuery.data;
-                    const lines: string[] = [
-                      `## 学生基本信息`,
-                      `- **姓名**：${displayName}`,
-                      `- **班级**：${displayClass}`,
-                      ...(typeof wslhStudent?.no === 'number' && wslhStudent.no > 0
-                        ? [`- **学号**：#${wslhStudent.no}`]
-                        : []),
-                      ...(traits.length > 0 ? [`- **性格与学情标签**：${traits.join('、')}`] : []),
-                    ];
-                    if (wp?.summary) {
-                      lines.push(
-                        '',
-                        '## 班务综合概况（万事留痕）',
-                        `- **行为总积分**：${wp.summary.behaviorPoints ?? 0} 分（正向 ${wp.summary.positiveBehaviorCount ?? 0} 次 · 提醒 ${wp.summary.negativeBehaviorCount ?? 0} 次）`,
-                        `- **考勤异常**：${wp.summary.attendanceIssues ?? 0} 次`,
-                        `- **待办与风险**：未完成任务 ${wp.summary.taskPending ?? 0}/${wp.summary.taskTotal ?? 0} · 活跃风险 ${wp.summary.activeRisks ?? 0} · 待跟进 ${wp.summary.openFollowups ?? 0}`,
-                      );
-                    }
-                    if (evList.length > 0) {
-                      lines.push('', '## 近期学情与课堂观察');
-                      for (const ev of evList.slice(0, 12)) {
-                        const dt = ev.observed_on || '';
-                        const topicStr = ev.topic ? `【${ev.topic}】` : '';
-                        lines.push(`- **${dt}** ${topicStr}${ev.summary}`);
-                      }
-                    }
-                    const parentNotes = Array.isArray(edupiStudent?.profile?.parent_notes)
-                      ? edupiStudent.profile.parent_notes
-                      : [];
-                    if (parentNotes.length > 0) {
-                      lines.push('', '## 家校沟通记录');
-                      for (const note of parentNotes.slice(0, 8)) {
-                        lines.push(`- ${typeof note === 'string' ? note : JSON.stringify(note)}`);
-                      }
-                    }
-                    void exportArtifactPdfAndShare({
-                      title: `${displayName} · 学生成长与学情档案`,
-                      subtitle: `${displayClass} · 导出日期 ${getTodayIso()}`,
-                      markdown: lines.join('\n'),
-                    })
-                      .then(() => triggerSuccessHaptic())
-                      .catch((err) =>
-                        showToast(err instanceof Error ? err.message : '导出学生档案 PDF 失败', 'error'),
-                      )
-                      .finally(() => setExportingDossierPdf(false));
-                  }}
-                  style={[
-                    styles.heroChip,
-                    { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
-                  ]}>
-                  <SymbolIcon name="doc.richtext" size={12} color={colors.text} />
-                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    {exportingDossierPdf ? '生成中…' : '导出档案 PDF'}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
+                  accessibilityLabel="更多学生操作"
                   onPress={() => {
                     triggerLightHaptic();
-                    router.push({
-                      pathname: '/chat',
-                      params: {
-                        prompt: buildParentDraftPrompt({
-                          studentName: displayName,
-                          className: displayClass,
-                          scenario: '近期学习状态与在校表现家校反馈',
-                        }),
-                      },
-                    } as unknown as Href);
+                    setMoreActionsOpen(true);
                   }}
-                  style={[
-                    styles.heroChip,
-                    { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                  style={({ pressed }) => [
+                    styles.contactActionTile,
+                    {
+                      backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                      borderColor: colors.border,
+                      borderRadius: radii.md,
+                    },
                   ]}>
-                  <SymbolIcon name="sparkles" size={12} color={colors.accent} />
-                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    起草家长话术
+                  <SymbolIcon name="ellipsis.circle" size={16} color={colors.textMuted} />
+                  <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                    更多
                   </Text>
                 </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setCoreCapTab('recall');
-                    setCoreRecallOpen(true);
-                  }}
-                  style={[
-                    styles.heroChip,
-                    { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
-                  ]}>
-                  <SymbolIcon name="checkmark.shield" size={12} color={colors.accent} />
-                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    溯源证据
-                  </Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setCoreCapTab('parent');
-                    setCoreRecallOpen(true);
-                  }}
-                  style={[
-                    styles.heroChip,
-                    { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
-                  ]}>
-                  <SymbolIcon name="paperplane" size={12} color={colors.accent} />
-                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    防错发家长
-                  </Text>
-                </Pressable>
-                {edupiStudentId ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      setCoreToolsOpen(true);
-                    }}
-                    style={[
-                      styles.heroChip,
-                      { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
-                    ]}>
-                    <SymbolIcon name="clock.arrow.circlepath" size={12} color={colors.text} />
-                    <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                      版本/别名
-                    </Text>
-                  </Pressable>
-                ) : null}
               </View>
 
               {/* 3-Second Multi-Source Overview Strip (EduPi + Wslh + Zhixue) */}
@@ -729,7 +684,11 @@ export default function StudentDossierScreen() {
                     setSection('events');
                   }}
                   style={styles.overviewCell}>
-                  <Text style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
+                  <Text
+                    style={[
+                      typography.headline,
+                      { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                    ]}>
                     {edupiEvents.length + wslhMoments.length + wslhPraises.length}
                   </Text>
                   <Text style={[typography.caption2, { color: colors.textMuted }]}>观察与留痕</Text>
@@ -751,6 +710,7 @@ export default function StudentDossierScreen() {
                             ? colors.accent
                             : colors.text,
                         fontWeight: '700',
+                        fontVariant: ['tabular-nums'],
                       },
                     ]}>
                     {hasWslh
@@ -761,7 +721,7 @@ export default function StudentDossierScreen() {
                     {hasWslh
                       ? (wslhBundle?.summary?.activeRisks ?? 0) > 0
                         ? `班务 · ${wslhBundle?.summary?.activeRisks} 风险`
-                        : '万事留痕积分'
+                        : '行为积分'
                       : '成长轨迹'}
                   </Text>
                 </Pressable>
@@ -783,6 +743,7 @@ export default function StudentDossierScreen() {
                             ? colors.accent
                             : colors.text,
                         fontWeight: '700',
+                        fontVariant: ['tabular-nums'],
                       },
                     ]}>
                     {zhixueSignal.state === 'focus' || zhixueSignal.state === 'top'
@@ -843,25 +804,12 @@ export default function StudentDossierScreen() {
                 </View>
               ) : (
                 <View style={{ gap: spacing.lg }}>
-                  {/* 3-Cell Compact Homeroom Metrics */}
+                  {/* 2-Cell Non-Overlapping Homeroom Metrics (Points already shown in Hero Strip) */}
                   <View
                     style={[
                       styles.metricStrip,
                       { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
                     ]}>
-                    <View style={styles.metricCell}>
-                      <RollingNumber
-                        value={wslhBehaviorPoints}
-                        lineHeight={24}
-                        style={{
-                          ...typography.title2,
-                          color: wslhBehaviorPoints < 0 ? colors.accent : colors.text,
-                          fontWeight: '700',
-                        }}
-                      />
-                      <Text style={[typography.caption1, { color: colors.textMuted }]}>行为积分</Text>
-                    </View>
-                    <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
                     <View style={styles.metricCell}>
                       <RollingNumber
                         value={wslhAttendanceIssues}
@@ -1147,9 +1095,7 @@ export default function StudentDossierScreen() {
                                 {ev.history_count > 0 ? ` · ${ev.history_count} 次历史` : ''}
                               </Text>
                               <View style={{ flex: 1 }} />
-                              <Text style={[typography.caption1, { color: colors.textDim }]}>
-                                点击编辑
-                              </Text>
+                              <SymbolIcon name="chevron.right" size={11} color={colors.textDim} />
                             </View>
                           </Pressable>
                         );
@@ -1376,7 +1322,7 @@ export default function StudentDossierScreen() {
             },
           ]}>
           <SymbolIcon name="chevron.left" size={14} color={colors.text} weight="semibold" />
-          <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>班级</Text>
+          <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>返回</Text>
         </Pressable>
 
         <Text
@@ -1400,7 +1346,7 @@ export default function StudentDossierScreen() {
                   icon="pencil"
                   accessibilityLabel="编辑学生档案"
                   variant="surface"
-                  size={30}
+                  size={34}
                   onPress={openProfileEdit}
                 />
               ) : null}
@@ -1408,7 +1354,7 @@ export default function StudentDossierScreen() {
                 icon="plus"
                 accessibilityLabel="新增记录"
                 variant="accent"
-                size={30}
+                size={34}
                 onPress={() => {
                   if (edupiStudent) {
                     setEditingEvent(null);
@@ -1665,6 +1611,139 @@ export default function StudentDossierScreen() {
         initialTab={coreCapTab}
         initialQuery={`${displayName}近期学习与观察记录`}
       />
+
+      {/* Overflow Student Actions Drawer (Cleanly houses secondary tools) */}
+      <Sheet
+        visible={moreActionsOpen}
+        title="更多学生操作"
+        onClose={() => setMoreActionsOpen(false)}>
+        <GroupedList variant="flat">
+          {hasWslh ? (
+            <Row
+              title="管理班级名册信息"
+              subtitle="编辑学号、座位或备注信息"
+              icon="pencil"
+              chevron
+              onPress={() => {
+                setMoreActionsOpen(false);
+                setTimeout(() => setWslhManageOpen(true), 160);
+              }}
+            />
+          ) : null}
+          <Row
+            title={exportingDossierPdf ? '正在生成 PDF…' : '导出档案 PDF'}
+            subtitle="汇总成长档案与学情观察，一键发微信或打印"
+            icon="doc.richtext"
+            chevron
+            onPress={() => {
+              if (exportingDossierPdf) return;
+              setMoreActionsOpen(false);
+              triggerLightHaptic();
+              setExportingDossierPdf(true);
+              const evList = eventsQuery.data?.records ?? [];
+              const wp = wslhProfileQuery.data;
+              const lines: string[] = [
+                `## 学生基本信息`,
+                `- **姓名**：${displayName}`,
+                `- **班级**：${displayClass}`,
+                ...(typeof wslhStudent?.no === 'number' && wslhStudent.no > 0
+                  ? [`- **学号**：#${wslhStudent.no}`]
+                  : []),
+                ...(traits.length > 0 ? [`- **性格与学情标签**：${traits.join('、')}`] : []),
+              ];
+              if (wp?.summary) {
+                lines.push(
+                  '',
+                  '## 班务综合概况（万事留痕）',
+                  `- **行为总积分**：${wp.summary.behaviorPoints ?? 0} 分（正向 ${wp.summary.positiveBehaviorCount ?? 0} 次 · 提醒 ${wp.summary.negativeBehaviorCount ?? 0} 次）`,
+                  `- **考勤异常**：${wp.summary.attendanceIssues ?? 0} 次`,
+                  `- **待办与风险**：未完成任务 ${wp.summary.taskPending ?? 0}/${wp.summary.taskTotal ?? 0} · 活跃风险 ${wp.summary.activeRisks ?? 0} · 待跟进 ${wp.summary.openFollowups ?? 0}`,
+                );
+              }
+              if (evList.length > 0) {
+                lines.push('', '## 近期学情与课堂观察');
+                for (const ev of evList.slice(0, 12)) {
+                  const dt = ev.observed_on || '';
+                  const topicStr = ev.topic ? `【${ev.topic}】` : '';
+                  lines.push(`- **${dt}** ${topicStr}${ev.summary}`);
+                }
+              }
+              const pNotes = Array.isArray(edupiStudent?.profile?.parent_notes)
+                ? edupiStudent.profile.parent_notes
+                : [];
+              if (pNotes.length > 0) {
+                lines.push('', '## 家校沟通记录');
+                for (const note of pNotes.slice(0, 8)) {
+                  lines.push(`- ${typeof note === 'string' ? note : JSON.stringify(note)}`);
+                }
+              }
+              void exportArtifactPdfAndShare({
+                title: `${displayName} · 学生成长与学情档案`,
+                subtitle: `${displayClass} · 导出日期 ${getTodayIso()}`,
+                markdown: lines.join('\n'),
+              })
+                .then(() => triggerSuccessHaptic())
+                .catch((err) =>
+                  showToast(err instanceof Error ? err.message : '导出学生档案 PDF 失败', 'error'),
+                )
+                .finally(() => setExportingDossierPdf(false));
+            }}
+          />
+          <Row
+            title="起草家长沟通话术"
+            subtitle="结合近期在校表现起草温和沟通草稿"
+            icon="text.bubble"
+            chevron
+            onPress={() => {
+              setMoreActionsOpen(false);
+              router.push({
+                pathname: '/chat',
+                params: {
+                  prompt: buildParentDraftPrompt({
+                    studentName: displayName,
+                    className: displayClass,
+                    scenario: '近期学习状态与在校表现家校反馈',
+                  }),
+                },
+              } as unknown as Href);
+            }}
+          />
+          <Row
+            title="教学档案溯源"
+            subtitle="按原始记录定位该学生的历史依据"
+            icon="checkmark.shield"
+            chevron
+            onPress={() => {
+              setMoreActionsOpen(false);
+              setCoreCapTab('recall');
+              setTimeout(() => setCoreRecallOpen(true), 160);
+            }}
+          />
+          <Row
+            title="防错发家长检查"
+            subtitle="发送前逐项核对姓名、班级与措辞"
+            icon="paperplane"
+            chevron
+            onPress={() => {
+              setMoreActionsOpen(false);
+              setCoreCapTab('parent');
+              setTimeout(() => setCoreRecallOpen(true), 160);
+            }}
+          />
+          {edupiStudentId ? (
+            <Row
+              title="历史版本与别名管理"
+              subtitle="查看修订记录或合并别名"
+              icon="clock.arrow.circlepath"
+              chevron
+              onPress={() => {
+                setMoreActionsOpen(false);
+                setTimeout(() => setCoreToolsOpen(true), 160);
+              }}
+            />
+          ) : null}
+        </GroupedList>
+      </Sheet>
     </View>
   );
 }
@@ -1710,7 +1789,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   editTextArea: {
     minHeight: 84,
@@ -1718,7 +1797,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   pageHeader: {
     paddingBottom: 16,
@@ -1738,24 +1817,18 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
   },
-  traitsWrap: {
+  contactActionsRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 12,
-  },
-  quickActionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
     gap: 8,
-    marginTop: 12,
+    marginTop: 14,
   },
-  heroChip: {
-    flexDirection: 'row',
+  contactActionTile: {
+    flex: 1,
     alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 10,
     gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   overviewStrip: {
     flexDirection: 'row',

@@ -208,7 +208,7 @@ await test("2. Mobile app.json, iOS notification category, UrgentIncomingCallHos
 
   const pulseSrc = fs.readFileSync(path.join(MOBILE, "src/components/ProactivePulseSection.tsx"), "utf8");
   assert.match(pulseSrc, /editorialRail/);
-  assert.match(pulseSrc, /BreathingDot/);
+  assert.match(pulseSrc, /PulseMetaLine|BreathingDot/);
   assert.ok(!pulseSrc.includes("BorderBeamCard"), "ProactivePulseSection must use Scheme A editorial rail instead of BorderBeamCard");
 
   const homeSrc = fs.readFileSync(path.join(MOBILE, "src/app/(tabs)/index.tsx"), "utf8");

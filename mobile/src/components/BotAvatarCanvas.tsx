@@ -347,9 +347,9 @@ export function BotAvatarCanvas({
     webViewRef.current?.injectJavaScript('window.__pokeBot && window.__pokeBot(); true;');
   }, [pokeToken]);
 
-  // Ambient halo pulse synchronized to call state (decoupled from micLevel so loop NEVER restarts 14x/sec!)
+  // Ambient halo pulse synchronized to call state (decoupled from micLevel; skipped when hideHalo/paused!)
   useEffect(() => {
-    if (callState === 'listening') return;
+    if (hideHalo || paused || callState === 'listening') return;
     if (callState === 'sleeping') {
       Animated.parallel([
         Animated.timing(haloScale, { toValue: 0.9, duration: 400, useNativeDriver: true }),
@@ -391,11 +391,11 @@ export function BotAvatarCanvas({
     );
     loop.start();
     return () => loop.stop();
-  }, [callState, haloScale, haloOpacity]);
+  }, [callState, haloScale, haloOpacity, hideHalo, paused]);
 
   // Separate lightweight mic-level halo responder exclusively while listening
   useEffect(() => {
-    if (callState !== 'listening') return;
+    if (hideHalo || paused || callState !== 'listening') return;
     Animated.parallel([
       Animated.timing(haloScale, {
         toValue: 1 + micLevel * 0.22,
@@ -408,7 +408,7 @@ export function BotAvatarCanvas({
         useNativeDriver: true,
       }),
     ]).start();
-  }, [callState, micLevel, haloScale, haloOpacity]);
+  }, [callState, micLevel, haloScale, haloOpacity, hideHalo, paused]);
 
   const haloColor =
     visual.ringTone === 'speaking'

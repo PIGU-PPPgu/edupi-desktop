@@ -425,25 +425,28 @@ function ThinkingDotGrid({
       });
       return;
     }
+    const maxDelay = 4 * 110;
     const loops = anims.map((anim, idx) => {
       const row = Math.floor(idx / 3);
       const col = idx % 3;
       const delay = (row + col) * 110;
+      const trail = Math.max(0, maxDelay - delay);
       const loop = Animated.loop(
         Animated.sequence([
           Animated.delay(delay),
           Animated.timing(anim, {
             toValue: 1,
-            duration: 420,
+            duration: 380,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
           Animated.timing(anim, {
-            toValue: 0.22,
-            duration: 480,
+            toValue: 0.24,
+            duration: 440,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
+          Animated.delay(trail),
         ]),
       );
       loop.start();
@@ -965,7 +968,7 @@ export const ThinkingMorphCard = React.memo(function ThinkingMorphCard({
           ]}>
           <ParticleMorphStage
             shape={activeShape}
-            animating={isExpanded}
+            animating={isExpanded && (isActivelyThinking || replaying)}
             size={92}
             primaryColor={colors.text}
             accentColor={colors.accent}

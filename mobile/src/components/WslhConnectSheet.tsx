@@ -282,7 +282,7 @@ export function WslhConnectSheet({ visible, onClose }: WslhConnectSheetProps) {
 
           <GroupedList
             variant="flat"
-            footer="为每个班级标注「班主任兼科任 / 纯班主任 / 仅科任 / 仅看班」及学科后，早读放学卡与 L4 提醒会自动按身份适配。">
+            footer="为每个班级标注「班主任兼科任 / 纯班主任 / 仅科任 / 仅看班」及学科后，早读放学卡与主动提醒会自动按身份适配。">
             <Row
               title="当前班级身份标签"
               subtitle={`${activeClassName || '当前班级'} · ${activeRole.badgeLabel}${activeRole.isManualOverride ? '（已手动标注）' : '（自动识别）'}`}
@@ -350,7 +350,7 @@ export function WslhConnectSheet({ visible, onClose }: WslhConnectSheetProps) {
           <GroupedList variant="flat">
             <Row
               title={disconnecting ? '正在断开…' : '断开万事留痕连接'}
-              subtitle="立即吊销本机 Bearer 会话令牌，随时可重新绑定"
+              subtitle="退出本机班务登录状态，随时可重新绑定"
               icon="link.badge.plus"
               iconTone="danger"
               destructive
@@ -374,7 +374,6 @@ export function WslhConnectSheet({ visible, onClose }: WslhConnectSheetProps) {
               {ticketHint}
             </Text>
           </View>
-          <DotMatrixLoader size={26} grid={5} />
 
           {ticket.qrDataUrl ? (
             <View

@@ -2,7 +2,7 @@
 // - Isolates completed historical messages via React.memo + useMemo regex parsing so typing in the composer
 //   or streaming tokens on the latest turn NEVER re-parses or re-renders older bubbles!
 // - Adds 1-tap "存记忆" action alongside Copy / Speak / Regenerate / Fork / Share / Export Word-PPT-PDF.
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
 import type {
@@ -21,6 +21,8 @@ import {
 } from '@/components/WslhActionConfirmCard';
 import { useTheme } from '@/theme';
 import {
+  BreathingDot,
+  configureSpringLayout,
   DotMatrixLoader,
   extractThinkingFromMarkdown,
   MarkdownText,
@@ -29,6 +31,7 @@ import {
   ThinkingMorphCard,
   triggerLightHaptic,
   triggerSuccessHaptic,
+  useReducedMotion,
   type ParsedThinkingBlock,
   type ThinkingDisplayMode,
 } from '@/ui';
@@ -58,10 +61,10 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_bundle_files: '打包备课资料',
   edupi_parse_document: '解析上传文档',
   edupi_schedule_urgent_call: '预约紧急来电',
-  edupi_core_skills: '调用 Core 教学技能',
-  edupi_core_memory_recall: 'R04 证据溯源回忆',
-  edupi_core_capability_package: '执行 Core 官方能力包',
-  edupi_core_reflection_and_parent: '复盘与家长防错发确认',
+  edupi_core_skills: '加载教学方案',
+  edupi_core_memory_recall: '教学档案溯源',
+  edupi_core_capability_package: '执行专业教学方案',
+  edupi_core_reflection_and_parent: '复盘与家校发送检查',
   zhixue_read_analytics: '分析智学网学情',
 };
 
@@ -123,6 +126,8 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   onToast,
 }: ChatMessageBubbleProps) {
   const { colors, radii, spacing, typography } = useTheme();
+  const reducedMotion = useReducedMotion();
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false);
 
   const parsed = useMemo(() => {
     if (msg.role === 'user') return null;
@@ -146,11 +151,12 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
           style={[
             styles.userBubble,
             {
-              backgroundColor: colors.text,
+              backgroundColor: colors.surfaceSoft,
+              borderColor: colors.border,
               borderRadius: radii.lg,
             },
           ]}>
-          <Text selectable style={[typography.body, { color: colors.canvas }]}>
+          <Text selectable style={[typography.body, { color: colors.text }]}>
             {msg.content}
           </Text>
         </View>
@@ -186,30 +192,24 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   return (
     <View
       style={[
-        styles.assistantBlock,
+        styles.assistantEditorial,
         {
-          borderColor: colors.separator,
-          backgroundColor: colors.surface,
-          borderRadius: radii.lg,
+          borderBottomColor: colors.separator,
         },
       ]}>
       <View style={styles.assistantHeader}>
-        <SymbolIcon
-          name="sparkles"
-          size={13}
-          color={isPending ? colors.accent : colors.textMuted}
-        />
-        <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+        {isPending ? <BreathingDot size={6} color={colors.accent} /> : null}
+        <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
           {msg.runner_kind === 'desktop'
             ? 'EduPi · 电脑端'
             : msg.runner_kind === 'cloud'
-              ? 'EduPi · 云端空间'
-              : 'EduPi AI'}
+              ? 'EduPi'
+              : 'EduPi'}
         </Text>
-        {toolLabel && !effectiveThinking ? <Pill label={toolLabel} tone="accent" /> : null}
+        {toolLabel && !effectiveThinking ? <Pill label={toolLabel} tone="neutral" /> : null}
         <View style={{ flex: 1 }} />
         {isPending ? (
-          <Pressable accessibilityRole="button" onPress={() => onCancel(msg.message_id)}>
+          <Pressable accessibilityRole="button" hitSlop={8} onPress={() => onCancel(msg.message_id)}>
             <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
               停止
             </Text>
@@ -247,23 +247,23 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
         </View>
       ) : null}
 
-      {/* Breathable Bottom Action Strip on Completed AI Replies */}
+      {/* Calm 3-Primary + Overflow Action Strip on Completed AI Replies */}
       {!isPending && msg.status === 'completed' && (cleanAnswerMarkdown || msg.content) ? (
-        <View style={[styles.msgFooterBar, { borderTopColor: colors.separator }]}>
+        <View style={styles.msgFooterBar}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="复制回复正文"
-            hitSlop={6}
+            hitSlop={8}
             onPress={() => {
               void copyTextToClipboard(cleanAnswerMarkdown || msg.content).then((ok) => {
                 if (ok) {
                   triggerSuccessHaptic();
-                  onToast('已复制纯净正文，可直接粘贴至微信', 'success');
+                  onToast('已复制正文，可直接粘贴至微信', 'success');
                 }
               });
             }}
             style={styles.msgFooterBtn}>
-            <SymbolIcon name="doc.on.doc" size={12} color={colors.textMuted} />
+            <SymbolIcon name="doc.on.doc" size={13} color={colors.textMuted} />
             <Text style={[typography.caption2, { color: colors.textMuted }]}>复制</Text>
           </Pressable>
 
@@ -271,12 +271,12 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
             accessibilityRole="button"
             accessibilityLabel="存为教学记忆"
             disabled={isSavingMemory}
-            hitSlop={6}
+            hitSlop={8}
             onPress={() => onSaveMemory(msg.message_id, cleanAnswerMarkdown || msg.content)}
             style={styles.msgFooterBtn}>
             <SymbolIcon
-              name="brain"
-              size={12}
+              name="bookmark"
+              size={13}
               color={isSavingMemory ? colors.accent : colors.textMuted}
             />
             <Text
@@ -291,12 +291,12 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={isSpeaking ? '停止朗读' : '朗读回复'}
-            hitSlop={6}
+            hitSlop={8}
             onPress={() => onSpeak(msg.message_id, cleanAnswerMarkdown || msg.content)}
             style={styles.msgFooterBtn}>
             <SymbolIcon
               name={isSpeaking ? 'stop.circle.fill' : 'speaker.wave.2'}
-              size={12}
+              size={13}
               color={isSpeaking ? colors.accent : colors.textMuted}
             />
             <Text
@@ -308,59 +308,81 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
             </Text>
           </Pressable>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="重新生成此回复"
-            hitSlop={6}
-            onPress={() => onRetry(msg.message_id)}
-            style={styles.msgFooterBtn}>
-            <SymbolIcon name="arrow.clockwise" size={12} color={colors.textMuted} />
-            <Text style={[typography.caption2, { color: colors.textMuted }]}>重刷</Text>
-          </Pressable>
+          {moreActionsOpen ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="重新生成此回复"
+                hitSlop={8}
+                onPress={() => onRetry(msg.message_id)}
+                style={styles.msgFooterBtn}>
+                <SymbolIcon name="arrow.clockwise" size={13} color={colors.textMuted} />
+                <Text style={[typography.caption2, { color: colors.textMuted }]}>重刷</Text>
+              </Pressable>
 
-          {activeSessionId ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="从此处分叉新会话"
-              disabled={isForking}
-              hitSlop={6}
-              onPress={() => onFork(msg.message_id)}
-              style={styles.msgFooterBtn}>
-              <SymbolIcon
-                name="arrow.branch"
-                size={12}
-                color={isForking ? colors.accent : colors.textMuted}
-              />
-              <Text style={[typography.caption2, { color: colors.textMuted }]}>分叉</Text>
-            </Pressable>
-          ) : null}
+              {activeSessionId ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="从此处分叉新会话"
+                  disabled={isForking}
+                  hitSlop={8}
+                  onPress={() => onFork(msg.message_id)}
+                  style={styles.msgFooterBtn}>
+                  <SymbolIcon
+                    name="arrow.branch"
+                    size={13}
+                    color={isForking ? colors.accent : colors.textMuted}
+                  />
+                  <Text style={[typography.caption2, { color: colors.textMuted }]}>分叉</Text>
+                </Pressable>
+              ) : null}
 
-          {effectiveThinking ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="重播思考动画"
-              hitSlop={6}
-              onPress={() => {
-                triggerLightHaptic();
-                onReplayThinking(msg.message_id);
-              }}
-              style={styles.msgFooterBtn}>
-              <SymbolIcon name="sparkles" size={12} color={colors.textMuted} />
-              <Text style={[typography.caption2, { color: colors.textMuted }]}>思考</Text>
-            </Pressable>
+              {effectiveThinking ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="重播思考过程"
+                  hitSlop={8}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    onReplayThinking(msg.message_id);
+                  }}
+                  style={styles.msgFooterBtn}>
+                  <SymbolIcon name="clock.arrow.circlepath" size={13} color={colors.textMuted} />
+                  <Text style={[typography.caption2, { color: colors.textMuted }]}>思考</Text>
+                </Pressable>
+              ) : null}
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="分享回复"
+                hitSlop={8}
+                onPress={() => {
+                  triggerLightHaptic();
+                  void Share.share({ message: cleanAnswerMarkdown || msg.content });
+                }}
+                style={styles.msgFooterBtn}>
+                <SymbolIcon name="square.and.arrow.up" size={13} color={colors.textMuted} />
+                <Text style={[typography.caption2, { color: colors.textMuted }]}>分享</Text>
+              </Pressable>
+            </>
           ) : null}
 
           <View style={{ flex: 1 }} />
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="分享回复"
-            hitSlop={6}
+            accessibilityLabel={moreActionsOpen ? '收起更多操作' : '展开更多操作'}
+            hitSlop={8}
             onPress={() => {
               triggerLightHaptic();
-              void Share.share({ message: cleanAnswerMarkdown || msg.content });
+              configureSpringLayout(reducedMotion, 220);
+              setMoreActionsOpen((v) => !v);
             }}
             style={styles.msgFooterBtn}>
-            <SymbolIcon name="square.and.arrow.up" size={12} color={colors.textMuted} />
+            <SymbolIcon
+              name={moreActionsOpen ? 'chevron.left' : 'ellipsis'}
+              size={13}
+              color={colors.textDim}
+            />
           </Pressable>
         </View>
       ) : null}
@@ -461,10 +483,12 @@ const styles = StyleSheet.create({
     maxWidth: '84%',
     paddingHorizontal: 14,
     paddingVertical: 10,
-  },
-  assistantBlock: {
     borderWidth: StyleSheet.hairlineWidth,
-    padding: 14,
+  },
+  assistantEditorial: {
+    paddingVertical: 4,
+    paddingBottom: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
   assistantHeader: {
@@ -487,10 +511,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 12,
-    paddingTop: 8,
-    marginTop: 2,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 14,
+    paddingTop: 4,
   },
   msgFooterBtn: {
     flexDirection: 'row',

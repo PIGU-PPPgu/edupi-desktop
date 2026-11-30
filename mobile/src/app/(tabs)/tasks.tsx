@@ -186,8 +186,6 @@ export default function WorkspaceBoardScreen() {
     [wslhFollowupsQuery.data],
   );
 
-  const homeroomBadge = openRisks.length + wslhFollowups.length;
-
   const stageCounts = useMemo(() => {
     const map: Record<FilterStage, number> = {
       all: tasks.length,
@@ -302,7 +300,7 @@ export default function WorkspaceBoardScreen() {
             icon="plus"
             accessibilityLabel={activeSection === 'homeroom' ? '新增风险记录' : '新建任务'}
             variant="accent"
-            size={30}
+            size={34}
             onPress={() => {
               if (wslh.linked && activeSection === 'homeroom') {
                 setCreateRiskOpen(true);
@@ -325,9 +323,9 @@ export default function WorkspaceBoardScreen() {
           value={activeSection}
           onChange={setSection}
           options={[
-            { value: 'tasks', label: '任务与作业', badge: tasks.length + homeworks.length },
-            { value: 'homeroom', label: '通知与风险', badge: homeroomBadge },
-            { value: 'artifacts', label: '教学产物', badge: artifacts.length },
+            { value: 'tasks', label: '任务与作业' },
+            { value: 'homeroom', label: '通知与风险' },
+            { value: 'artifacts', label: '教学产物' },
           ]}
         />
       ) : (
@@ -335,8 +333,8 @@ export default function WorkspaceBoardScreen() {
           value={activeSection === 'artifacts' ? 'artifacts' : 'tasks'}
           onChange={(v) => setSection(v)}
           options={[
-            { value: 'tasks', label: '任务板', badge: tasks.length },
-            { value: 'artifacts', label: '教学产物', badge: artifacts.length },
+            { value: 'tasks', label: '任务板' },
+            { value: 'artifacts', label: '教学产物' },
           ]}
         />
       )}
@@ -369,7 +367,7 @@ export default function WorkspaceBoardScreen() {
                         title={hw.title}
                         subtitle={`${hw.subject || '综合'} · ${hw.date} · 已交 ${submitted}/${hw.totalCount || 0}`}
                         icon="doc.text.magnifyingglass"
-                        iconTone={missing > 0 ? 'accent' : 'neutral'}
+                        iconTone="neutral"
                         trailing={
                           <Pill
                             label={missing > 0 ? `缺交 ${missing}` : '已收齐'}
@@ -579,7 +577,7 @@ export default function WorkspaceBoardScreen() {
                       title={t.title}
                       subtitle={`${t.type === 'collection' ? '材料收集' : '通知确认'} · 已完成 ${t.completedCount}/${t.totalCount}`}
                       icon={t.type === 'collection' ? 'tray.and.arrow.down' : 'megaphone'}
-                      iconTone={pending > 0 ? 'accent' : 'neutral'}
+                      iconTone="neutral"
                       trailing={
                         <Pill
                           label={pending > 0 ? `未完 ${pending}` : '已全完'}
@@ -623,7 +621,7 @@ export default function WorkspaceBoardScreen() {
                       subtitle={risk.reason || '点击查看处置时间轴与证据留存'}
                       subtitleLines={1}
                       icon="exclamationmark.shield"
-                      iconTone={!isClosed && risk.level !== 'observation' ? 'accent' : 'neutral'}
+                      iconTone="neutral"
                       trailing={
                         <Pill
                           label={
@@ -635,7 +633,7 @@ export default function WorkspaceBoardScreen() {
                                   ? '重要'
                                   : '观察'
                           }
-                          tone={!isClosed && risk.level !== 'observation' ? 'accent' : 'neutral'}
+                          tone={!isClosed && risk.level === 'urgent' ? 'accent' : 'neutral'}
                         />
                       }
                       chevron
@@ -668,8 +666,8 @@ export default function WorkspaceBoardScreen() {
                     subtitle={item.reason}
                     subtitleLines={2}
                     icon="phone.badge.checkmark"
-                    iconTone={item.priority === 'high' ? 'accent' : 'neutral'}
-                    trailing={<Pill label="待跟进" tone="accent" />}
+                    iconTone="neutral"
+                    trailing={<Pill label="待跟进" tone={item.priority === 'high' ? 'accent' : 'neutral'} />}
                     chevron
                     onPress={() => {
                       setFollowupNote('');
@@ -700,7 +698,7 @@ export default function WorkspaceBoardScreen() {
                 title={art.title}
                 subtitle={art.relative_path || `v${art.revision} · ${art.origin}`}
                 icon={(visual?.icon || 'doc.richtext') as never}
-                trailing={visual ? <Pill label={visual.badge} tone="accent" /> : undefined}
+                trailing={visual ? <Pill label={visual.badge} tone="neutral" /> : undefined}
                 chevron
                 onPress={() => {
                   triggerLightHaptic();
@@ -914,13 +912,13 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   filterTab: {
-    paddingHorizontal: 11,
+    paddingHorizontal: 12,
     paddingVertical: 6,
   },
   checkbox: {
-    width: 18,
-    height: 18,
-    borderRadius: 4.5,
+    width: 20,
+    height: 20,
+    borderRadius: 6,
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',

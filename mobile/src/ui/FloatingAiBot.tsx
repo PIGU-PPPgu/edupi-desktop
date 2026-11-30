@@ -1,10 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated as RNAnimated, Dimensions, Easing, StyleSheet, Text, View } from 'react-native';
+import {
+  Animated as RNAnimated,
+  AppState,
+  Dimensions,
+  Easing,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 
 import { useTheme } from '@/theme';
 
 import { triggerLightHaptic, triggerMediumHaptic } from './haptics';
+import { SPRING_CONFIGS, useReducedMotion } from './motionHooks';
+import { SymbolIcon } from './SymbolIcon';
 
 export type FloatingBotStatusMode = 'idle' | 'listening' | 'working' | 'completed' | 'reminder';
 
@@ -60,7 +70,14 @@ export function FloatingAiBot({
   topOffset = 110,
 }: FloatingAiBotProps) {
   const { colors, isDark } = useTheme();
+  const reduced = useReducedMotion();
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [smiling, setSmiling] = useState(false);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => setAppActive(st === 'active'));
+    return () => sub.remove();
+  }, []);
 
   const effectiveMode: FloatingBotStatusMode =
     statusMode ?? (isListening ? 'listening' : isWorking ? 'working' : 'idle');
@@ -100,30 +117,31 @@ export function FloatingAiBot({
     return () => clearLongPressTimer();
   }, []);
 
-  // Subtle idle breathing & status dot pulse
+  // Calm resting anchor in idle (zero perpetual bobbing); animate pulse only when needed
   useEffect(() => {
-    const breathAnim = RNAnimated.loop(
-      RNAnimated.sequence([
-        RNAnimated.timing(breathY, { toValue: -2.5, duration: 1900, useNativeDriver: true }),
-        RNAnimated.timing(breathY, { toValue: 1.5, duration: 1900, useNativeDriver: true }),
-      ]),
-    );
+    breathY.setValue(0);
+    if (reduced || !appActive || (avatarSlot && effectiveMode !== 'working')) {
+      pulseOpacity.setValue(0.95);
+      return;
+    }
     const pulseAnim = RNAnimated.loop(
       RNAnimated.sequence([
-        RNAnimated.timing(pulseOpacity, { toValue: 0.42, duration: 1600, useNativeDriver: true }),
-        RNAnimated.timing(pulseOpacity, { toValue: 1, duration: 1600, useNativeDriver: true }),
+        RNAnimated.timing(pulseOpacity, { toValue: 0.42, duration: 1500, useNativeDriver: true }),
+        RNAnimated.timing(pulseOpacity, { toValue: 1, duration: 1500, useNativeDriver: true }),
       ]),
     );
-    breathAnim.start();
     pulseAnim.start();
     return () => {
-      breathAnim.stop();
       pulseAnim.stop();
     };
-  }, [breathY, pulseOpacity]);
+  }, [appActive, avatarSlot, breathY, effectiveMode, pulseOpacity, reduced]);
 
-  // Natural autonomous blinking
+  // Natural autonomous blinking (only when fallback SVG eyes are rendered)
   useEffect(() => {
+    if (avatarSlot || reduced || !appActive) {
+      blinkScale.setValue(1);
+      return;
+    }
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = () => {
@@ -142,11 +160,11 @@ export function FloatingAiBot({
       active = false;
       clearTimeout(timer);
     };
-  }, [blinkScale]);
+  }, [appActive, avatarSlot, blinkScale, reduced]);
 
   // Multi-state ambient breathing light animation (emerald on completed, double-beat amber on reminder, etc.)
   useEffect(() => {
-    if (effectiveMode === 'idle') {
+    if (effectiveMode === 'idle' || reduced || !appActive) {
       haloScale.setValue(1);
       haloOpacity.setValue(0);
       return;
@@ -237,18 +255,16 @@ export function FloatingAiBot({
 
     anim.start();
     return () => anim.stop();
-  }, [effectiveMode, haloOpacity, haloScale]);
+  }, [appActive, effectiveMode, haloOpacity, haloScale, reduced]);
 
   const haloColor =
     effectiveMode === 'completed'
-      ? '#10B981'
+      ? colors.success
       : effectiveMode === 'reminder'
-        ? '#F59E0B'
+        ? colors.warning
         : effectiveMode === 'listening'
-          ? '#34D399'
-          : effectiveMode === 'working'
-            ? colors.accent
-            : colors.accent;
+          ? colors.success
+          : colors.accent;
 
   const shellBg =
     avatarSlot
@@ -266,9 +282,9 @@ export function FloatingAiBot({
   const eyeColor = '#F3EEE3';
   const accentColor =
     effectiveMode === 'listening' || effectiveMode === 'completed'
-      ? '#10B981'
+      ? colors.success
       : effectiveMode === 'reminder'
-        ? '#F59E0B'
+        ? colors.warning
         : effectiveMode === 'working'
           ? colors.accent
           : colors.accent;
@@ -293,10 +309,8 @@ export function FloatingAiBot({
           lastY: pageY,
         };
         RNAnimated.spring(pressScale, {
-          toValue: 0.92,
-          useNativeDriver: true,
-          bounciness: 6,
-          speed: 24,
+          toValue: 0.93,
+          ...SPRING_CONFIGS.pressIn,
         }).start();
 
         if (onLongPressStart) {
@@ -305,10 +319,8 @@ export function FloatingAiBot({
               isLongPressing.current = true;
               triggerMediumHaptic();
               RNAnimated.spring(pressScale, {
-                toValue: 1.14,
-                useNativeDriver: true,
-                bounciness: 8,
-                speed: 20,
+                toValue: 1.12,
+                ...SPRING_CONFIGS.snappy,
               }).start();
               onLongPressStart();
             }
@@ -334,10 +346,8 @@ export function FloatingAiBot({
           clearLongPressTimer();
           isDragging.current = true;
           RNAnimated.spring(pressScale, {
-            toValue: 1.06,
-            useNativeDriver: true,
-            bounciness: 6,
-            speed: 22,
+            toValue: 1.05,
+            ...SPRING_CONFIGS.snappy,
           }).start();
         }
         if (isDragging.current) {
@@ -354,12 +364,10 @@ export function FloatingAiBot({
         clearLongPressTimer();
         RNAnimated.spring(pressScale, {
           toValue: 1,
-          useNativeDriver: true,
-          bounciness: 8,
-          speed: 22,
+          ...SPRING_CONFIGS.pressOut,
         }).start();
-        RNAnimated.spring(eyeX, { toValue: 0, useNativeDriver: true }).start();
-        RNAnimated.spring(eyeY, { toValue: 0, useNativeDriver: true }).start();
+        RNAnimated.spring(eyeX, { toValue: 0, ...SPRING_CONFIGS.snappy }).start();
+        RNAnimated.spring(eyeY, { toValue: 0, ...SPRING_CONFIGS.snappy }).start();
 
         if (isLongPressing.current) {
           isLongPressing.current = false;
@@ -384,15 +392,11 @@ export function FloatingAiBot({
         RNAnimated.parallel([
           RNAnimated.spring(posX, {
             toValue: targetX,
-            useNativeDriver: true,
-            tension: 120,
-            friction: 14,
+            ...SPRING_CONFIGS.gentle,
           }),
           RNAnimated.spring(posY, {
             toValue: targetY,
-            useNativeDriver: true,
-            tension: 120,
-            friction: 14,
+            ...SPRING_CONFIGS.gentle,
           }),
         ]).start();
         triggerLightHaptic();
@@ -503,11 +507,11 @@ export function FloatingAiBot({
 
       {/* Corner Breathing Status Indicator / Numeric Badge */}
       {effectiveMode === 'completed' ? (
-        <View pointerEvents="none" style={[styles.statusBadge, { backgroundColor: '#10B981' }]}>
-          <Text style={styles.statusBadgeText}>✓</Text>
+        <View pointerEvents="none" style={[styles.statusBadge, { backgroundColor: colors.success }]}>
+          <SymbolIcon name="checkmark" size={10} color="#FFFFFF" weight="bold" />
         </View>
       ) : effectiveMode === 'reminder' && badgeCount > 0 ? (
-        <View pointerEvents="none" style={[styles.statusBadge, { backgroundColor: '#F59E0B' }]}>
+        <View pointerEvents="none" style={[styles.statusBadge, { backgroundColor: colors.warning }]}>
           <Text style={styles.statusBadgeText}>{badgeCount > 9 ? '9+' : String(badgeCount)}</Text>
         </View>
       ) : effectiveMode === 'working' ? (

@@ -491,7 +491,7 @@ const styles = StyleSheet.create({
   },
   sceneCard: {
     width: '48.5%',
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     padding: 11,
     gap: 4,
   },
@@ -506,7 +506,7 @@ const styles = StyleSheet.create({
     paddingVertical: 20,
     paddingHorizontal: 10,
     gap: 5,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   previewImg: {
     width: '100%',

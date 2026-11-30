@@ -737,7 +737,7 @@ export function GlobalWalkieTalkieHost() {
             ) : null}
             <Button
               title="直接找小派自由对话"
-              icon="sparkles"
+              icon="text.bubble"
               onPress={() => {
                 setBotAlertSheetOpen(false);
                 router.push('/chat' as Href);
@@ -749,7 +749,7 @@ export function GlobalWalkieTalkieHost() {
         </View>
       </Sheet>
 
-      {/* Global Live Background Task Capsule (top Dynamic-Island extension across ALL tabs!) */}
+      {/* Global Live Background Task Capsule (cleanly docked below nav bar across ALL tabs) */}
       {phase === 'idle' && primaryRun ? (
         <Pressable
           accessibilityRole="button"
@@ -761,7 +761,7 @@ export function GlobalWalkieTalkieHost() {
           style={[
             styles.floatingCapsule,
             {
-              top: insets.top + 6,
+              top: insets.top + 52,
               backgroundColor: isDark ? 'rgba(24, 24, 22, 0.96)' : 'rgba(17, 17, 17, 0.95)',
               borderColor: colors.accent,
               borderRadius: radii.lg,
@@ -773,7 +773,12 @@ export function GlobalWalkieTalkieHost() {
               <Text numberOfLines={1} style={[typography.subheadline, { color: '#FFFFFF', fontWeight: '700' }]}>
                 小派后台工作中 · {primaryRun.session_title}
               </Text>
-              <Text numberOfLines={1} style={[typography.caption1, { color: 'rgba(255,255,255,0.74)' }]}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  typography.caption1,
+                  { color: 'rgba(255,255,255,0.74)', fontVariant: ['tabular-nums'] },
+                ]}>
                 {describeBackgroundRun(primaryRun)} · {primaryElapsedSec}s
                 {activeRuns.length > 1 ? ` · 共 ${activeRuns.length} 项` : ''}
               </Text>
@@ -800,7 +805,7 @@ export function GlobalWalkieTalkieHost() {
           style={[
             styles.floatingCapsule,
             {
-              top: insets.top + 6,
+              top: insets.top + 52,
               backgroundColor: colors.surface,
               borderColor: colors.success,
               borderRadius: radii.lg,
@@ -859,7 +864,7 @@ export function GlobalWalkieTalkieHost() {
             },
           ]}>
           <View style={styles.capsuleRow}>
-            <View style={[styles.liveDot, { backgroundColor: cancelHover ? '#FFFFFF' : '#34D399' }]} />
+            <View style={[styles.liveDot, { backgroundColor: cancelHover ? '#FFFFFF' : colors.success }]} />
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={[typography.subheadline, { color: '#FFFFFF', fontWeight: '700' }]}>
                 {cancelHover ? '松开手指，取消发送' : '正在听，松手即办…'}
@@ -880,8 +885,9 @@ export function GlobalWalkieTalkieHost() {
                     style={[
                       styles.bar,
                       {
-                        height: 6 + Math.round(micEnergy * w * 18),
-                        backgroundColor: '#34D399',
+                        height: 24,
+                        backgroundColor: colors.success,
+                        transform: [{ scaleY: Math.max(0.25, Math.min(1, 0.25 + micEnergy * w * 0.75)) }],
                       },
                     ]}
                   />
@@ -1012,7 +1018,7 @@ const styles = StyleSheet.create({
     zIndex: 55,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     shadowOpacity: 0.22,
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 8 },

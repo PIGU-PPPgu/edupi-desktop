@@ -1,3 +1,4 @@
+export * from './AnimatedParticleLaunch';
 export * from './Avatar';
 export * from './BorderBeamCard';
 export * from './BrandMark';

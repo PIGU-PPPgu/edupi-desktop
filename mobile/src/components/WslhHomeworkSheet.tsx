@@ -357,7 +357,7 @@ export function WslhHomeworkSheet({
         : saveState === 'error'
           ? '同步失败 · 点保存重试'
           : saveState === 'saved'
-            ? '已自动同步 ✓'
+            ? '已自动同步'
             : '点卡即自动保存';
 
   return (

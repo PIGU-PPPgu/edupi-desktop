@@ -80,7 +80,7 @@ const styles = StyleSheet.create({
     gap: 8,
     minHeight: 40,
     paddingHorizontal: 12,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   input: {
     flex: 1,

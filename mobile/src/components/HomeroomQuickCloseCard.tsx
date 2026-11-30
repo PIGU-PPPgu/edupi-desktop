@@ -209,22 +209,19 @@ export function HomeroomQuickCloseCard({
   // === Mode A: Supervision / Study Hall Only (neither homeroom nor subject teacher) ===
   if (!canManageHomeroom && !canTeachSubject) {
     return (
-      <Card variant="soft" padding="md">
+      <Card variant="elevated" padding="md">
         <View style={{ gap: spacing.sm }}>
           <View style={styles.headerRow}>
             <View style={styles.titleRow}>
-              <SymbolIcon name="eye.fill" size={14} color={colors.accent} />
+              <SymbolIcon name="eye.fill" size={14} color={colors.textMuted} />
               <Text style={[typography.headline, { color: colors.text }]}>看班与自习值守</Text>
             </View>
             <Pressable hitSlop={8} onPress={onOpenRolePicker}>
               <Pill label={`${roleBadge} · 切换`} tone="neutral" />
             </Pressable>
           </View>
-          <Text style={[typography.caption1, { color: colors.textMuted }]}>
-            已跳过早读/放学考勤与教案备课，仅保留课堂纪律加减分与突发留痕。
-          </Text>
           <View style={styles.btnPair}>
-            <Button title="记行为分" size="sm" variant="accent" onPress={onOpenBehavior} style={{ flex: 1 }} />
+            <Button title="记行为分" size="sm" variant="primary" onPress={onOpenBehavior} style={{ flex: 1 }} />
             <Button title="随手留痕" size="sm" variant="secondary" onPress={onOpenQuickNote} style={{ flex: 1 }} />
           </View>
         </View>
@@ -235,30 +232,23 @@ export function HomeroomQuickCloseCard({
   // === Mode B: Subject Teacher Only (NO morning/dismissal homeroom card!) ===
   if (!canManageHomeroom && canTeachSubject) {
     return (
-      <Card variant="tinted" padding="md" style={{ position: 'relative' }}>
+      <Card variant="elevated" padding="md" style={{ position: 'relative' }}>
         <View style={{ gap: spacing.sm }}>
           <View style={styles.headerRow}>
             <View style={styles.titleRow}>
-              <SymbolIcon name="book.closed.fill" size={15} color={colors.accent} />
+              <SymbolIcon name="book.closed.fill" size={15} color={colors.text} />
               <Text style={[typography.headline, { color: colors.text }]}>
                 {subjectLabel}课堂 3 步闭环
               </Text>
             </View>
             <Pressable hitSlop={8} onPress={onOpenRolePicker}>
-              <Pill label={roleBadge} tone="accent" />
+              <Pill label={roleBadge} tone="neutral" />
             </Pressable>
           </View>
-          <Text style={[typography.caption1, { color: colors.textMuted }]}>
-            非班主任身份，已自动隐藏早读点名与值日验收，聚焦课前备课、课堂速记与作业反馈。
-          </Text>
 
-          <View style={{ gap: spacing.xs }}>
-            <View
-              style={[
-                styles.stepRow,
-                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-              ]}>
-              <SymbolIcon name="sparkles" size={15} color={colors.accent} />
+          <View>
+            <View style={[styles.stepRow, { borderTopColor: colors.separator }]}>
+              <SymbolIcon name="book.closed" size={15} color={colors.textMuted} />
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
                   1. 课前备课与错题切入
@@ -268,9 +258,9 @@ export function HomeroomQuickCloseCard({
                 </Text>
               </View>
               <Button
-                title="AI 备课"
+                title="备课"
                 size="sm"
-                variant="accent"
+                variant="primary"
                 onPress={() =>
                   onOpenAiPrompt(
                     `我是${wslh.activeClassName || '当前班级'}的${subjectLabel}科任老师，请结合本班近期作业错因与学情观察，帮我准备下一节${subjectLabel}课的 40 分钟教案与 3 道随堂检测题（含答案）。`,
@@ -279,18 +269,14 @@ export function HomeroomQuickCloseCard({
               />
             </View>
 
-            <View
-              style={[
-                styles.stepRow,
-                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-              ]}>
+            <View style={[styles.stepRow, { borderTopColor: colors.separator }]}>
               <SymbolIcon name="star.circle" size={15} color={colors.textMuted} />
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
                   2. 课中速记与课堂积分
                 </Text>
                 <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                  网格选人秒级加减分，或拍照/语音留痕
+                  网格选人加减分，或拍照/语音留痕
                 </Text>
               </View>
               <View style={styles.btnPair}>
@@ -299,11 +285,7 @@ export function HomeroomQuickCloseCard({
               </View>
             </View>
 
-            <View
-              style={[
-                styles.stepRow,
-                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-              ]}>
+            <View style={[styles.stepRow, { borderTopColor: colors.separator }]}>
               <SymbolIcon name="doc.text.magnifyingglass" size={15} color={colors.textMuted} />
               <View style={{ flex: 1, gap: 2 }}>
                 <Text numberOfLines={1} style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
@@ -339,7 +321,7 @@ export function HomeroomQuickCloseCard({
         (canTeachSubject && activeRisksCount === 0 && openFollowups === 0 ? 1 : 0);
 
   return (
-    <Card variant="tinted" padding="md" style={{ position: 'relative' }}>
+    <Card variant="elevated" padding="md" style={{ position: 'relative' }}>
       <TransferGlowOverlay active={glow} />
       <View style={{ gap: spacing.sm }}>
         {/* Header with Mode Switcher */}
@@ -348,7 +330,7 @@ export function HomeroomQuickCloseCard({
             <SymbolIcon
               name={mode === 'morning' ? 'sunrise.fill' : 'sunset.fill'}
               size={15}
-              color={colors.accent}
+              color={colors.text}
             />
             <Text style={[typography.headline, { color: colors.text }]}>
               {mode === 'morning' ? '早读 30 秒快刷' : '放学 60 秒收口'}
@@ -369,7 +351,7 @@ export function HomeroomQuickCloseCard({
                     styles.modeChip,
                     {
                       borderRadius: radii.pill,
-                      backgroundColor: active ? colors.text : colors.surface,
+                      backgroundColor: active ? colors.text : colors.surfaceSoft,
                     },
                   ]}>
                   <Text
@@ -396,31 +378,17 @@ export function HomeroomQuickCloseCard({
                 : `进度 ${completedSteps} / ${totalSteps}`
             }
             tone={completedSteps >= totalSteps ? 'neutral' : 'accent'}
-            dot={completedSteps < totalSteps}
           />
-          <Text style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
-            {canTeachSubject
-              ? mode === 'morning'
-                ? '原地完成考勤、作业与今日重点'
-                : '离校前核对值日、通知与明日备课'
-              : mode === 'morning'
-                ? '纯班主任模式 · 聚焦考勤与重点跟进'
-                : '纯班主任模式 · 聚焦值日与家校通知'}
-          </Text>
         </View>
 
         {mode === 'morning' ? (
-          <View style={{ gap: spacing.xs }}>
+          <View>
             {/* Step 1: Attendance (respects exact slot!) */}
-            <View
-              style={[
-                styles.stepRow,
-                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-              ]}>
+            <View style={[styles.stepRow, { borderTopColor: colors.separator }]}>
               <SymbolIcon
                 name={attSubmitted ? 'checkmark.circle.fill' : 'circle'}
                 size={16}
-                color={attSubmitted ? colors.accent : colors.textDim}
+                color={attSubmitted ? colors.success : colors.textDim}
               />
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
@@ -450,11 +418,7 @@ export function HomeroomQuickCloseCard({
 
             {/* Step 2: Latest Homework (ONLY when also teaching a subject in this class!) */}
             {canTeachSubject ? (
-              <View
-                style={[
-                  styles.stepRow,
-                  { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-                ]}>
+              <View style={[styles.stepRow, { borderTopColor: colors.separator }]}>
                 <SymbolIcon
                   name={
                     latestHomework && latestMissingNames.length === 0
@@ -491,13 +455,9 @@ export function HomeroomQuickCloseCard({
             ) : null}
 
             {/* Final Morning Step: Risks & Morning AI Brief */}
-            <View
-              style={[
-                styles.stepRow,
-                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-              ]}>
+            <View style={[styles.stepRow, { borderTopColor: colors.separator }]}>
               <SymbolIcon
-                name={activeRisksCount + openFollowups > 0 ? 'exclamationmark.shield' : 'sparkles'}
+                name={activeRisksCount + openFollowups > 0 ? 'exclamationmark.shield' : 'doc.text'}
                 size={16}
                 color={activeRisksCount + openFollowups > 0 ? colors.accent : colors.textDim}
               />
@@ -526,17 +486,13 @@ export function HomeroomQuickCloseCard({
             </View>
           </View>
         ) : (
-          <View style={{ gap: spacing.xs }}>
+          <View>
             {/* Step 1: Duty Check */}
-            <View
-              style={[
-                styles.stepRow,
-                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-              ]}>
+            <View style={[styles.stepRow, { borderTopColor: colors.separator }]}>
               <SymbolIcon
                 name={dutyDone ? 'checkmark.circle.fill' : 'checklist'}
                 size={16}
-                color={dutyDone ? colors.accent : colors.textDim}
+                color={dutyDone ? colors.success : colors.textDim}
               />
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
@@ -567,11 +523,7 @@ export function HomeroomQuickCloseCard({
             </View>
 
             {/* Step 2: Notices & Collections */}
-            <View
-              style={[
-                styles.stepRow,
-                { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-              ]}>
+            <View style={[styles.stepRow, { borderTopColor: colors.separator }]}>
               <SymbolIcon
                 name={pendingNoticeAndColl === 0 ? 'checkmark.circle.fill' : 'megaphone'}
                 size={16}
@@ -597,12 +549,8 @@ export function HomeroomQuickCloseCard({
 
             {/* Step 3: Wrap-up & Next-Day Prep (only mentions lesson prep if teaching a subject!) */}
             {canTeachSubject ? (
-              <View
-                style={[
-                  styles.stepRow,
-                  { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.md },
-                ]}>
-                <SymbolIcon name="sparkles" size={16} color={colors.accent} />
+              <View style={[styles.stepRow, { borderTopColor: colors.separator }]}>
+                <SymbolIcon name="text.bubble" size={16} color={colors.textMuted} />
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
                     3. 放学复盘与明日{subjectLabel}备课
@@ -660,9 +608,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 11,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   btnPair: {
     flexDirection: 'row',

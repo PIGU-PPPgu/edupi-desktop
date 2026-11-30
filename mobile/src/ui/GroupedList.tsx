@@ -1,6 +1,7 @@
 import { type SFSymbol } from 'expo-symbols';
 import React from 'react';
 import {
+  Animated as RNAnimated,
   Pressable,
   StyleSheet,
   Text,
@@ -11,6 +12,7 @@ import {
 import { useTheme } from '@/theme';
 
 import { triggerLightHaptic } from './haptics';
+import { usePressFeedback } from './motionHooks';
 import { SwipeableRow } from './SwipeableRow';
 import { SymbolIcon } from './SymbolIcon';
 
@@ -85,9 +87,9 @@ export function GroupedList({ children, footer, variant = 'flat', style }: Group
             ? [
                 styles.groupCard,
                 {
-                  backgroundColor: colors.surfaceSoft,
+                  backgroundColor: colors.surface,
                   borderRadius: radii.md,
-                  borderColor: colors.separator,
+                  borderColor: colors.border,
                 },
               ]
             : [
@@ -186,6 +188,10 @@ export function Row({
   subtitleLines = 2,
 }: RowProps) {
   const { colors, typography } = useTheme();
+  const { animatedStyle: rowPressStyle, pressHandlers } = usePressFeedback({
+    scale: 0.988,
+    disabled: disabled || !onPress,
+  });
 
   const iconPalette = {
     neutral: { fg: colors.textMuted, bg: colors.surfaceSoft },
@@ -255,24 +261,27 @@ export function Row({
   const content = !onPress ? (
     inner
   ) : (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel || title}
-      disabled={disabled}
-      onPress={() => {
-        triggerLightHaptic();
-        onPress();
-      }}
-      style={({ pressed }) => [
-        {
-          opacity: disabled ? 0.42 : pressed ? 0.88 : 1,
-          backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
-          borderRadius: 10,
-          transform: [{ scale: pressed ? 0.992 : 1 }],
-        },
-      ]}>
-      {inner}
-    </Pressable>
+    <RNAnimated.View style={rowPressStyle}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel || title}
+        disabled={disabled}
+        onPress={() => {
+          triggerLightHaptic();
+          onPress();
+        }}
+        onPressIn={pressHandlers.onPressIn}
+        onPressOut={pressHandlers.onPressOut}
+        style={({ pressed }) => [
+          {
+            opacity: disabled ? 0.42 : 1,
+            backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
+            borderRadius: 12,
+          },
+        ]}>
+        {inner}
+      </Pressable>
+    </RNAnimated.View>
   );
 
   if (!onSwipeAction && !onRightSwipeAction) {

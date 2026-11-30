@@ -17,8 +17,6 @@ import { redeemInviteCodeApi, SUPABASE_URL } from '@/api';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
-  BorderBeamCard,
-  BrandMark,
   Button,
   DissolveOrb,
   SegmentedControl,
@@ -55,13 +53,13 @@ export default function LoginScreen() {
     RNAnimated.parallel([
       RNAnimated.timing(entranceOpacity, {
         toValue: 1,
-        duration: 380,
+        duration: 320,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
       RNAnimated.timing(entranceY, {
         toValue: 0,
-        duration: 420,
+        duration: 360,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
@@ -100,8 +98,8 @@ export default function LoginScreen() {
         err instanceof Error
           ? err.message
           : mode === 'login'
-            ? '登录失败，请检查账号和密码。'
-            : '激活失败，请核对邀请码与账号后重试。',
+            ? '登录失败，请检查账号和密码'
+            : '激活失败，请核对邀请码与账号后重试',
       );
     } finally {
       setLoading(false);
@@ -132,16 +130,19 @@ export default function LoginScreen() {
               transform: [{ translateY: entranceY }],
             },
           ]}>
-          {/* Interactive 3D π Particle Cloud */}
+          {/* Single Focal Hero: Interactive 3D π Particle Cloud + Pure Editorial Wordmark */}
           <View style={styles.orbHero}>
             <DissolveOrb
               variant="pi"
               state={loading ? 'thinking' : error ? 'error' : 'idle'}
               size={mode === 'invite' ? 132 : 164}
-              dots={136}
+              dots={120}
               interactive
             />
-            <BrandMark size={38} withWordmark subtitle="教学协作工作台" />
+            <View style={styles.wordmarkBlock}>
+              <Text style={[styles.wordmark, { color: colors.text }]}>EduPi</Text>
+              <Text style={[typography.footnote, { color: colors.textMuted }]}>教学协作工作台</Text>
+            </View>
           </View>
 
           <SegmentedControl<AuthMode>
@@ -156,155 +157,133 @@ export default function LoginScreen() {
             ]}
           />
 
-          <BorderBeamCard
-            radius={radii.lg}
-            active={loading || inviteCode.length > 0 || account.length > 0 || password.length > 0}>
-            <View
-              style={[
-                styles.formCard,
-                {
-                  backgroundColor: colors.surface,
-                  borderRadius: radii.lg,
-                },
-              ]}>
-              {mode === 'invite' ? (
-                <>
-                  <View style={styles.fieldRow}>
-                    <Text
-                      style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
-                      邀请码
-                    </Text>
-                    <TextInput
-                      value={inviteCode}
-                      onChangeText={(next) => {
-                        setInviteCode(next.toUpperCase());
-                        if (error) setError(null);
-                      }}
-                      placeholder="例如 EDUPI-A7K9"
-                      placeholderTextColor={colors.textDim}
-                      autoCapitalize="characters"
-                      autoCorrect={false}
-                      returnKeyType="next"
-                      onSubmitEditing={() => accountInputRef.current?.focus()}
-                      style={[typography.body, styles.input, { color: colors.text }]}
-                    />
-                  </View>
-                  <View
-                    style={[
-                      styles.divider,
-                      { backgroundColor: colors.separator, marginLeft: spacing.md },
-                    ]}
+          <View
+            style={[
+              styles.formCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderRadius: radii.lg,
+              },
+            ]}>
+            {mode === 'invite' ? (
+              <>
+                <View style={styles.fieldRow}>
+                  <Text style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
+                    邀请码
+                  </Text>
+                  <TextInput
+                    value={inviteCode}
+                    onChangeText={(next) => {
+                      setInviteCode(next.toUpperCase());
+                      if (error) setError(null);
+                    }}
+                    placeholder="EDUPI-XXXX"
+                    placeholderTextColor={colors.textDim}
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                    returnKeyType="next"
+                    onSubmitEditing={() => accountInputRef.current?.focus()}
+                    style={[typography.body, styles.input, { color: colors.text }]}
                   />
-                </>
-              ) : null}
+                </View>
+                <View style={[styles.divider, { backgroundColor: colors.separator }]} />
+              </>
+            ) : null}
 
-              <View style={styles.fieldRow}>
-                <Text
-                  style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
-                  {mode === 'invite' ? '自建账号' : '账号'}
-                </Text>
-                <TextInput
-                  ref={accountInputRef}
-                  value={account}
-                  onChangeText={(next) => {
-                    setAccount(next);
-                    if (error) setError(null);
-                  }}
-                  placeholder={mode === 'invite' ? '英文字母/数字或邮箱' : '用户名或邮箱'}
-                  placeholderTextColor={colors.textDim}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete="username"
-                  textContentType="username"
-                  returnKeyType="next"
-                  onSubmitEditing={() => passwordInputRef.current?.focus()}
-                  style={[typography.body, styles.input, { color: colors.text }]}
-                />
-              </View>
-
-              <View
-                style={[
-                  styles.divider,
-                  { backgroundColor: colors.separator, marginLeft: spacing.md },
-                ]}
+            <View style={styles.fieldRow}>
+              <Text style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
+                {mode === 'invite' ? '自建账号' : '账号'}
+              </Text>
+              <TextInput
+                ref={accountInputRef}
+                value={account}
+                onChangeText={(next) => {
+                  setAccount(next);
+                  if (error) setError(null);
+                }}
+                placeholder={mode === 'invite' ? '英文字母/数字或邮箱' : '用户名或邮箱'}
+                placeholderTextColor={colors.textDim}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="username"
+                textContentType="username"
+                returnKeyType="next"
+                onSubmitEditing={() => passwordInputRef.current?.focus()}
+                style={[typography.body, styles.input, { color: colors.text }]}
               />
-
-              <View style={styles.fieldRow}>
-                <Text
-                  style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
-                  {mode === 'invite' ? '设密码' : '密码'}
-                </Text>
-                <TextInput
-                  ref={passwordInputRef}
-                  value={password}
-                  onChangeText={(next) => {
-                    setPassword(next);
-                    if (error) setError(null);
-                  }}
-                  placeholder={mode === 'invite' ? '至少 6 位' : '输入密码'}
-                  placeholderTextColor={colors.textDim}
-                  secureTextEntry={!showPassword}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete={mode === 'invite' ? 'new-password' : 'password'}
-                  textContentType={mode === 'invite' ? 'newPassword' : 'password'}
-                  returnKeyType={mode === 'invite' ? 'next' : 'go'}
-                  onSubmitEditing={() => {
-                    if (mode === 'invite') {
-                      displayNameInputRef.current?.focus();
-                    } else {
-                      void handleSubmit();
-                    }
-                  }}
-                  style={[typography.body, styles.input, { color: colors.text }]}
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
-                  hitSlop={10}
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setShowPassword((prev) => !prev);
-                  }}>
-                  <SymbolIcon
-                    name={showPassword ? 'eye.slash' : 'eye'}
-                    size={16}
-                    color={colors.textDim}
-                  />
-                </Pressable>
-              </View>
-
-              {mode === 'invite' ? (
-                <>
-                  <View
-                    style={[
-                      styles.divider,
-                      { backgroundColor: colors.separator, marginLeft: spacing.md },
-                    ]}
-                  />
-                  <View style={styles.fieldRow}>
-                    <Text
-                      style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
-                      称呼
-                    </Text>
-                    <TextInput
-                      ref={displayNameInputRef}
-                      value={displayName}
-                      onChangeText={(next) => {
-                        setDisplayName(next);
-                        if (error) setError(null);
-                      }}
-                      placeholder="选填，如：王老师"
-                      placeholderTextColor={colors.textDim}
-                      returnKeyType="go"
-                      onSubmitEditing={() => void handleSubmit()}
-                      style={[typography.body, styles.input, { color: colors.text }]}
-                    />
-                  </View>
-                </>
-              ) : null}
             </View>
-          </BorderBeamCard>
+
+            <View style={[styles.divider, { backgroundColor: colors.separator }]} />
+
+            <View style={styles.fieldRow}>
+              <Text style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
+                {mode === 'invite' ? '设密码' : '密码'}
+              </Text>
+              <TextInput
+                ref={passwordInputRef}
+                value={password}
+                onChangeText={(next) => {
+                  setPassword(next);
+                  if (error) setError(null);
+                }}
+                placeholder={mode === 'invite' ? '至少 6 位' : '输入密码'}
+                placeholderTextColor={colors.textDim}
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete={mode === 'invite' ? 'new-password' : 'password'}
+                textContentType={mode === 'invite' ? 'newPassword' : 'password'}
+                returnKeyType={mode === 'invite' ? 'next' : 'go'}
+                onSubmitEditing={() => {
+                  if (mode === 'invite') {
+                    displayNameInputRef.current?.focus();
+                  } else {
+                    void handleSubmit();
+                  }
+                }}
+                style={[typography.body, styles.input, { color: colors.text }]}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
+                hitSlop={10}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setShowPassword((prev) => !prev);
+                }}>
+                <SymbolIcon
+                  name={showPassword ? 'eye.slash' : 'eye'}
+                  size={16}
+                  color={colors.textDim}
+                />
+              </Pressable>
+            </View>
+
+            {mode === 'invite' ? (
+              <>
+                <View style={[styles.divider, { backgroundColor: colors.separator }]} />
+                <View style={styles.fieldRow}>
+                  <Text style={[typography.subheadline, styles.fieldLabel, { color: colors.textMuted }]}>
+                    称呼
+                  </Text>
+                  <TextInput
+                    ref={displayNameInputRef}
+                    value={displayName}
+                    onChangeText={(next) => {
+                      setDisplayName(next);
+                      if (error) setError(null);
+                    }}
+                    placeholder="选填，如：王老师"
+                    placeholderTextColor={colors.textDim}
+                    returnKeyType="go"
+                    onSubmitEditing={() => void handleSubmit()}
+                    style={[typography.body, styles.input, { color: colors.text }]}
+                  />
+                </View>
+              </>
+            ) : null}
+          </View>
 
           {error ? (
             <View
@@ -335,6 +314,7 @@ export default function LoginScreen() {
                   ? '正在激活…'
                   : '激活并进入 EduPi'
             }
+            variant="accent"
             onPress={() => void handleSubmit()}
             loading={loading}
             disabled={!canSubmit}
@@ -344,7 +324,7 @@ export default function LoginScreen() {
 
           {mode === 'invite' ? (
             <Text style={[typography.caption1, { color: colors.textDim, textAlign: 'center' }]}>
-              账号与密码由你自己设定，激活后自动登录进入个人空间。
+              账号与密码由你自己设定，激活后自动进入个人空间
             </Text>
           ) : null}
 
@@ -377,18 +357,29 @@ const styles = StyleSheet.create({
     gap: 12,
     marginBottom: 4,
   },
+  wordmarkBlock: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  wordmark: {
+    fontSize: 24,
+    lineHeight: 28,
+    fontWeight: '700',
+    letterSpacing: -0.45,
+  },
   formCard: {
     overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth,
   },
   fieldRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 50,
-    paddingHorizontal: 14,
+    minHeight: 52,
+    paddingHorizontal: 16,
     gap: 12,
   },
   fieldLabel: {
-    width: 58,
+    width: 64,
   },
   input: {
     flex: 1,
@@ -396,19 +387,20 @@ const styles = StyleSheet.create({
   },
   divider: {
     height: StyleSheet.hairlineWidth,
+    marginLeft: 16,
   },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 12,
   },
   serverRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 4,
     marginTop: 4,
   },
 });

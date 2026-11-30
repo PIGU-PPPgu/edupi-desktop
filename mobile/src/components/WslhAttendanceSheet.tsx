@@ -373,7 +373,7 @@ export function WslhAttendanceSheet({ visible, onClose }: WslhAttendanceSheetPro
         : saveState === 'error'
           ? '同步失败 · 点保存重试'
           : saveState === 'saved' || hasSubmitted
-            ? '已自动同步 ✓'
+            ? '已自动同步'
             : '待提交打卡';
 
   return (

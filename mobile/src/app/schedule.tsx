@@ -448,7 +448,7 @@ export default function ScheduleScreen() {
           icon="chevron.left"
           accessibilityLabel="返回"
           variant="surface"
-          size={32}
+          size={34}
           onPress={() => router.back()}
         />
       }
@@ -456,9 +456,9 @@ export default function ScheduleScreen() {
         <>
           <IconButton
             icon="doc.badge.plus"
-            accessibilityLabel="智能导入行事历"
-            variant="surface"
-            size={30}
+            accessibilityLabel="导入校历"
+            variant="ghost"
+            size={34}
             onPress={() => {
               triggerSelectionHaptic();
               setImportSheetOpen(true);
@@ -474,7 +474,7 @@ export default function ScheduleScreen() {
                   : '新增校历'
             }
             variant="accent"
-            size={30}
+            size={34}
             onPress={openAddSheet}
           />
           <IconButton
@@ -491,9 +491,9 @@ export default function ScheduleScreen() {
           value={activeMode}
           onChange={setMode}
           options={[
-            { value: 'timetable', label: '周课表', badge: timetable.length },
-            { value: 'calendar', label: '校历安排', badge: calendar.length },
-            { value: 'wslh', label: '班务行事历', badge: wslhEvents.length },
+            { value: 'timetable', label: '周课表' },
+            { value: 'calendar', label: '校历安排' },
+            { value: 'wslh', label: '班务行事历' },
           ]}
         />
       ) : (
@@ -501,29 +501,20 @@ export default function ScheduleScreen() {
           value={activeMode === 'calendar' ? 'calendar' : 'timetable'}
           onChange={(v) => setMode(v)}
           options={[
-            { value: 'timetable', label: '周课表', badge: timetable.length },
-            { value: 'calendar', label: '校历安排', badge: calendar.length },
+            { value: 'timetable', label: '周课表' },
+            { value: 'calendar', label: '校历安排' },
           ]}
         />
       )}
 
-      <View style={{ flexDirection: 'row', gap: spacing.xs }}>
-        <Button
-          title="课表冲突裁决 · 材料绑定"
-          icon="link"
-          variant="secondary"
-          size="sm"
-          onPress={() => setCoreScheduleOpen(true)}
-          style={{ flex: 1 }}
-        />
-        <Button
-          title="导入校历"
-          icon="square.and.arrow.down"
-          variant="secondary"
-          size="sm"
-          onPress={() => setImportSheetOpen(true)}
-        />
-      </View>
+      <Button
+        title="课表冲突裁决 · 材料绑定"
+        icon="link"
+        variant="secondary"
+        size="sm"
+        onPress={() => setCoreScheduleOpen(true)}
+        fullWidth
+      />
 
       {query.isLoading && activeMode !== 'wslh' ? (
         <View style={{ gap: spacing.sm }}>
@@ -536,50 +527,22 @@ export default function ScheduleScreen() {
             {timetable.length > 0 ? (
               <View style={{ gap: spacing.sm }}>
                 <View style={styles.viewToggleRow}>
-                  <Text style={[typography.caption1, { color: colors.textDim, flex: 1 }]}>
-                    {timetableView === 'grid'
-                      ? '点课节查详情/一键备课，点空白格补课'
-                      : `共 ${timetable.length} 节周课表`}
-                  </Text>
-                  <View
+                  <Text
                     style={[
-                      styles.viewToggleGroup,
-                      { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
+                      typography.caption1,
+                      { color: colors.textDim, flex: 1, fontVariant: ['tabular-nums'] },
                     ]}>
-                    {(
-                      [
-                        { id: 'grid', label: '周网格' },
-                        { id: 'list', label: '列表' },
-                      ] as const
-                    ).map((opt) => {
-                      const active = timetableView === opt.id;
-                      return (
-                        <Pressable
-                          key={opt.id}
-                          accessibilityRole="button"
-                          onPress={() => {
-                            triggerSelectionHaptic();
-                            setTimetableView(opt.id);
-                          }}
-                          style={[
-                            styles.viewTogglePill,
-                            active
-                              ? { backgroundColor: colors.surface, borderColor: colors.borderStrong }
-                              : null,
-                          ]}>
-                          <Text
-                            style={[
-                              typography.caption1,
-                              {
-                                color: active ? colors.text : colors.textMuted,
-                                fontWeight: active ? '700' : '500',
-                              },
-                            ]}>
-                            {opt.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
+                    共 {timetable.length} 节周课表
+                  </Text>
+                  <View style={{ width: 148 }}>
+                    <SegmentedControl<'grid' | 'list'>
+                      value={timetableView}
+                      onChange={setTimetableView}
+                      options={[
+                        { value: 'grid', label: '周网格' },
+                        { value: 'list', label: '列表' },
+                      ]}
+                    />
                   </View>
                 </View>
 
@@ -678,21 +641,11 @@ export default function ScheduleScreen() {
         )
       ) : activeMode === 'calendar' ? (
         <View style={{ gap: spacing.md }}>
-          <Button
-            title="智能导入行事历（AI 解读 · 自动去重合并 · 提前交付）"
-            icon="sparkles"
-            variant="secondary"
-            fullWidth
-            onPress={() => {
-              triggerSelectionHaptic();
-              setImportSheetOpen(true);
-            }}
-          />
           {calendar.length > 0 ? (
             <View style={{ gap: spacing.lg }}>
               {upcomingCalendar.length > 0 ? (
                 <View style={{ gap: spacing.xs }}>
-                  <SectionHeader title={`即将到来 · ${upcomingCalendar.length} 项（由近到远）`} />
+                  <SectionHeader title={`即将到来 · ${upcomingCalendar.length} 项`} />
                   <GroupedList variant="flat">
                     {upcomingCalendar.map((item) => {
                       const rel = formatRelativeDayBadge(item.date, todayIso, item.end_date);
@@ -739,7 +692,7 @@ export default function ScheduleScreen() {
 
               {pastCalendar.length > 0 ? (
                 <View style={{ gap: spacing.xs }}>
-                  <SectionHeader title={`已过日程 · ${pastCalendar.length} 项（最近在前）`} />
+                  <SectionHeader title={`已过日程 · ${pastCalendar.length} 项`} />
                   <GroupedList variant="flat">
                     {pastCalendar.map((item) => (
                       <Row

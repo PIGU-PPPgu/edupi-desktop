@@ -94,12 +94,12 @@ const DEFAULT_STAGES: EditableStage[] = [
 
 const MODE_META: Record<
   ClassroomAcousticMetricsEvent['mode'],
-  { label: string; color: string; hint: string }
+  { label: string; tone: 'ink' | 'success' | 'accent' | 'muted'; hint: string }
 > = {
-  teacher: { label: '教师主讲', color: '#D9541E', hint: '单人稳定语音包络' },
-  student: { label: '学生回应', color: '#10B981', hint: '中高频频谱偏移 · 师生轮替' },
-  discuss: { label: '齐答/讨论', color: '#F59E0B', hint: '宽频高混响多声源活跃' },
-  silence: { label: '安静思考', color: '#6366F1', hint: '候答静默 / 独立练习加工' },
+  teacher: { label: '教师主讲', tone: 'ink', hint: '单人稳定语音包络' },
+  student: { label: '学生回应', tone: 'success', hint: '师生问答轮替' },
+  discuss: { label: '齐答/讨论', tone: 'accent', hint: '多人活跃讨论' },
+  silence: { label: '安静思考', tone: 'muted', hint: '候答静默 / 独立思考' },
 };
 
 function formatClock(sec: number): string {
@@ -564,7 +564,7 @@ export default function ClassroomLiveScreen() {
                 setPhase('review');
                 triggerSuccessHaptic();
                 void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts(workspaceId) });
-                showToast('课后证据级复盘已自动生成并写入 Core 复盘库', 'success');
+                showToast('课后教学复盘已生成并自动保存', 'success');
               } catch (err) {
                 if (isLikelyNetworkError(err)) {
                   const durableSlices = stopRes.sliceUris.map((u, i) =>
@@ -638,16 +638,16 @@ export default function ClassroomLiveScreen() {
             {phase === 'live'
               ? `实录中 · ${formatClock(elapsedSec)}`
               : phase === 'review'
-                ? '课堂证据级复盘'
-                : '课堂声学实录副驾'}
+                ? '课后教学复盘'
+                : '课堂实录'}
           </Text>
         </View>
 
         <View style={styles.topRight}>
           {phase === 'live' ? (
-            <Pill label={`${sliceCount}切片`} tone="neutral" />
+            <Pill label={`${sliceCount} 段`} tone="neutral" />
           ) : (
-            <Pill label="0 Token 声学" tone="accent" />
+            <Pill label="离线监测" tone="neutral" />
           )}
         </View>
       </View>
@@ -731,7 +731,7 @@ export default function ClassroomLiveScreen() {
                       <View style={styles.minControl}>
                         <IconButton
                           icon="minus"
-                          size={24}
+                          size={32}
                           variant="surface"
                           accessibilityLabel="减少1分钟"
                           onPress={() =>
@@ -747,13 +747,19 @@ export default function ClassroomLiveScreen() {
                         <Text
                           style={[
                             typography.footnote,
-                            { color: colors.text, fontWeight: '700', minWidth: 34, textAlign: 'center' },
+                            {
+                              color: colors.text,
+                              fontWeight: '700',
+                              minWidth: 36,
+                              textAlign: 'center',
+                              fontVariant: ['tabular-nums'],
+                            },
                           ]}>
                           {st.plannedMinutes}分
                         </Text>
                         <IconButton
                           icon="plus"
-                          size={24}
+                          size={32}
                           variant="surface"
                           accessibilityLabel="增加1分钟"
                           onPress={() =>
@@ -769,7 +775,7 @@ export default function ClassroomLiveScreen() {
                         {stages.length > 1 ? (
                           <IconButton
                             icon="trash"
-                            size={24}
+                            size={32}
                             variant="ghost"
                             accessibilityLabel="删除环节"
                             onPress={() =>
@@ -816,9 +822,9 @@ export default function ClassroomLiveScreen() {
               </Card>
             </View>
 
-            {/* 0-Token Core Knowledge Checklist */}
+            {/* Core Knowledge Checklist */}
             <View style={{ gap: spacing.xs }}>
-              <SectionHeader title="防漏讲知识点清单（端侧 0 Token 自动核对）" />
+              <SectionHeader title="本节防漏讲要点" />
               <Card>
                 <View style={{ gap: 8 }}>
                   {checklist.map((pt) => (
@@ -829,6 +835,7 @@ export default function ClassroomLiveScreen() {
                       </Text>
                       <Pressable
                         accessibilityRole="button"
+                        hitSlop={8}
                         onPress={() => setChecklist((prev) => prev.filter((x) => x.id !== pt.id))}>
                         <SymbolIcon name="xmark" size={12} color={colors.textDim} />
                       </Pressable>
@@ -864,9 +871,9 @@ export default function ClassroomLiveScreen() {
               </Card>
             </View>
 
-            {/* Token-Saving & Privacy Controls */}
+            {/* Pace & Privacy Controls */}
             <Card variant="soft">
-              <View style={{ gap: 10 }}>
+              <View style={{ gap: 12 }}>
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
@@ -876,10 +883,10 @@ export default function ClassroomLiveScreen() {
                   style={styles.toggleRow}>
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                      切环节自动「低 Token 把脉提醒」
+                      切换环节时自动提示节奏
                     </Text>
                     <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                      仅发最后 ~600 字增量摘要，40 分钟全课仅约 3k-5k tokens
+                      仅分析本环节末段，省流低耗
                     </Text>
                   </View>
                   <Pill label={autoCheckpointNudge ? '已开启' : '仅手动'} tone={autoCheckpointNudge ? 'accent' : 'neutral'} />
@@ -888,10 +895,10 @@ export default function ClassroomLiveScreen() {
                 <View style={styles.toggleRow}>
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                      隐私保护（teacher_internal）
+                      录音仅本机保存，不外发家长
                     </Text>
                     <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                      音频仅本机 2 分钟安全切片，绝不外发家长
+                      分段本地存储，可按需自动清理
                     </Text>
                   </View>
                   <Pressable
@@ -901,7 +908,7 @@ export default function ClassroomLiveScreen() {
                       setAutoDeleteDays((d) => (d === 0 ? 7 : d === 7 ? 30 : 0));
                     }}>
                     <Pill
-                      label={autoDeleteDays === 0 ? '复盘后即销毁' : `${autoDeleteDays}天后清理`}
+                      label={autoDeleteDays === 0 ? '复盘后即清理' : `${autoDeleteDays}天后清理`}
                       tone="neutral"
                     />
                   </Pressable>
@@ -910,8 +917,9 @@ export default function ClassroomLiveScreen() {
             </Card>
 
             <Button
-              title="上课 · 启动 0 Token 声学实录"
+              title="开始课堂实录"
               icon="waveform.path.ecg"
+              variant="accent"
               onPress={() => void handleStartClass()}
               fullWidth
               size="lg"
@@ -968,12 +976,12 @@ export default function ClassroomLiveScreen() {
               </View>
             </Card>
 
-            {/* 0-Token Live Acoustic Waveform & Participation Gauges */}
+            {/* Live Acoustic Waveform & Participation Gauges */}
             <Card>
               <View style={{ gap: spacing.sm }}>
                 <View style={styles.liveStageHeader}>
-                  <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
-                    实时声学参与度波形（0 Token 本机 vDSP）
+                  <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                    课堂互动声场
                   </Text>
                   <View style={{ flex: 1 }} />
                   <Pill
@@ -985,53 +993,83 @@ export default function ClassroomLiveScreen() {
                 <View style={[styles.waveBox, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
                   {waveHistory.length === 0 ? (
                     <Text style={[typography.caption1, { color: colors.textDim }]}>
-                      正在采集教室声场频谱…（可息屏放讲台）
+                      正在聆听教室声场…（可锁屏放讲台）
                     </Text>
                   ) : (
-                    waveHistory.map((pt, idx) => (
-                      <View
-                        key={idx}
-                        style={[
-                          styles.waveBar,
-                          {
-                            height: Math.max(8, Math.round((pt.score / 100) * 58)),
-                            backgroundColor: MODE_META[pt.mode].color,
-                          },
-                        ]}
-                      />
-                    ))
+                    waveHistory.map((pt, idx) => {
+                      const modeTone = MODE_META[pt.mode].tone;
+                      const barColor =
+                        modeTone === 'success'
+                          ? colors.success
+                          : modeTone === 'accent'
+                            ? colors.accent
+                            : modeTone === 'muted'
+                              ? colors.textDim
+                              : colors.text;
+                      return (
+                        <View
+                          key={idx}
+                          style={[
+                            styles.waveBar,
+                            {
+                              height: Math.max(8, Math.round((pt.score / 100) * 58)),
+                              backgroundColor: barColor,
+                            },
+                          ]}
+                        />
+                      );
+                    })
                   )}
                 </View>
 
-                {/* 4 Quantitative Pedagogy Telemetry Cells */}
-                <View style={styles.kpiRow}>
-                  <View style={[styles.kpiCell, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
-                    <Text style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
+                {/* 4 Quantitative Pedagogy Telemetry Strip */}
+                <View style={[styles.kpiStrip, { borderTopColor: colors.separator }]}>
+                  <View style={styles.kpiCell}>
+                    <Text
+                      style={[
+                        typography.title3,
+                        { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                      ]}>
                       {currentMetric?.participationScore ?? 0}
                     </Text>
                     <Text style={[typography.caption2, { color: colors.textMuted }]}>参与指数</Text>
                   </View>
-                  <View style={[styles.kpiCell, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
-                    <Text style={[typography.title3, { color: '#6366F1', fontWeight: '700' }]}>
+                  <View style={[styles.kpiDivider, { backgroundColor: colors.separator }]} />
+                  <View style={styles.kpiCell}>
+                    <Text
+                      style={[
+                        typography.title3,
+                        { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                      ]}>
                       {waitTimeCount}
                     </Text>
                     <Text style={[typography.caption2, { color: colors.textMuted }]}>思考静默≥3s</Text>
                   </View>
-                  <View style={[styles.kpiCell, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
+                  <View style={[styles.kpiDivider, { backgroundColor: colors.separator }]} />
+                  <View style={styles.kpiCell}>
                     <Text
                       style={[
                         typography.title3,
-                        { color: monologueSec >= 180 ? colors.accent : colors.text, fontWeight: '700' },
+                        {
+                          color: monologueSec >= 180 ? colors.accent : colors.text,
+                          fontWeight: '700',
+                          fontVariant: ['tabular-nums'],
+                        },
                       ]}>
                       {formatClock(monologueSec)}
                     </Text>
                     <Text style={[typography.caption2, { color: colors.textMuted }]}>连续单讲</Text>
                   </View>
-                  <View style={[styles.kpiCell, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
+                  <View style={[styles.kpiDivider, { backgroundColor: colors.separator }]} />
+                  <View style={styles.kpiCell}>
                     <Text
                       style={[
                         typography.title3,
-                        { color: fakeQuestionCount >= 10 ? colors.accent : colors.text, fontWeight: '700' },
+                        {
+                          color: fakeQuestionCount >= 10 ? colors.accent : colors.text,
+                          fontWeight: '700',
+                          fontVariant: ['tabular-nums'],
+                        },
                       ]}>
                       {fakeQuestionCount}
                     </Text>
@@ -1046,11 +1084,11 @@ export default function ClassroomLiveScreen() {
               <Card variant="tinted">
                 <View style={{ gap: 4 }}>
                   <View style={styles.liveStageHeader}>
-                    <SymbolIcon name="sparkles" size={14} color={colors.accent} />
+                    <SymbolIcon name="lightbulb" size={14} color={colors.accent} />
                     <Text style={[typography.subheadline, { color: colors.accent, fontWeight: '700', flex: 1 }]}>
                       {latestNudge.nudge}
                     </Text>
-                    <Pressable accessibilityRole="button" onPress={() => setLatestNudge(null)}>
+                    <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setLatestNudge(null)}>
                       <SymbolIcon name="xmark" size={12} color={colors.textDim} />
                     </Pressable>
                   </View>
@@ -1063,10 +1101,10 @@ export default function ClassroomLiveScreen() {
               </Card>
             ) : null}
 
-            {/* Live 0-Token Checklist */}
+            {/* Live Checklist */}
             <Card>
               <View style={{ gap: 8 }}>
-                <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+                <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
                   防漏讲核对（{checklist.filter((c) => c.covered).length}/{checklist.length}）
                 </Text>
                 {checklist.map((pt) => (
@@ -1101,25 +1139,25 @@ export default function ClassroomLiveScreen() {
               </View>
             </Card>
 
-            {/* Free On-Device Chinese Speech Preview */}
+            {/* On-Device Chinese Speech Preview */}
             <Card variant="soft">
               <View style={{ gap: 4 }}>
                 <View style={styles.liveStageHeader}>
                   <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-                    {onDeviceSpeechActive ? '端侧离线实时字幕（0 Token）' : '端侧实时字幕'}
+                    {onDeviceSpeechActive ? '本机实时字幕' : '实时字幕'}
                   </Text>
                   <View style={{ flex: 1 }} />
-                  <Text style={[typography.caption2, { color: colors.textDim }]}>
+                  <Text style={[typography.caption2, { color: colors.textDim, fontVariant: ['tabular-nums'] }]}>
                     {liveTranscript.length} 字 · {boardSnaps.length} 张板书
                   </Text>
                 </View>
                 <Text numberOfLines={3} style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
-                  {liveTranscript ? liveTranscript.slice(-180) : '正在聆听课堂对话…（若离线识别受限，下课后自动云端高精度补全转写）'}
+                  {liveTranscript ? liveTranscript.slice(-180) : '正在聆听课堂对话…下课后将自动补全高精度转写'}
                 </Text>
               </View>
             </Card>
 
-            {/* Action Bar: Silent Board Snap + Ultra-Low-Token Nudge + Finish & Review */}
+            {/* Action Bar: Silent Board Snap + Pace Nudge + Finish & Review */}
             <View style={styles.twoCol}>
               <View style={{ flex: 1 }}>
                 <Button
@@ -1133,7 +1171,7 @@ export default function ClassroomLiveScreen() {
               <View style={{ flex: 1 }}>
                 <Button
                   title={nudgeLoading ? '把脉中…' : '小派把脉'}
-                  icon="sparkles"
+                  icon="waveform"
                   variant="secondary"
                   loading={nudgeLoading}
                   onPress={() => void triggerLowTokenNudge()}
@@ -1143,7 +1181,7 @@ export default function ClassroomLiveScreen() {
             </View>
 
             <Button
-              title="下课 · 结束录音并自动生成证据级复盘"
+              title="下课 · 结束实录并生成复盘"
               icon="stop.circle.fill"
               onPress={() => void handleFinishClassAndReview()}
               fullWidth
@@ -1154,23 +1192,22 @@ export default function ClassroomLiveScreen() {
           <View style={styles.centerBox}>
             <ActivityIndicator size="large" color={colors.accent} />
             <Text style={[typography.headline, { color: colors.text, marginTop: 14 }]}>
-              正在融合声学曲线、板书与转写生成 Obsidian 级课堂复盘…
+              正在整理声场节奏、板书与实录内容…
             </Text>
             <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center' }]}>
-              若当前教室信号不佳，将自动安全存入离线队列，走出教学楼自动完成。
+              若当前教室信号不佳，将自动安全暂存，联网后自动完成。
             </Text>
           </View>
         ) : reviewResult ? (
           <View style={{ gap: spacing.md }}>
-            <Card variant="tinted">
+            <Card variant="soft">
               <View style={{ gap: 6 }}>
                 <View style={styles.liveStageHeader}>
-                  <Pill label="已同步 Core 复盘" tone="accent" />
-                  <Pill label="privacy: teacher_internal" tone="neutral" />
+                  <Pill label="已同步至课后反思" tone="neutral" />
+                  <Pill label="仅教师可见" tone="neutral" />
                 </View>
-                <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                  转写来源：{reviewResult.asr_source} · 识别 {reviewResult.transcript_chars} 字
-                  {reviewResult.tokens_used ? ` · 复盘耗用 ${reviewResult.tokens_used} tokens` : ''}
+                <Text style={[typography.caption1, { color: colors.textMuted, fontVariant: ['tabular-nums'] }]}>
+                  本节共识别 {reviewResult.transcript_chars} 字课堂实录
                 </Text>
               </View>
             </Card>
@@ -1178,13 +1215,13 @@ export default function ClassroomLiveScreen() {
             <View style={styles.twoCol}>
               <View style={{ flex: 1 }}>
                 <Button
-                  title="复制 Obsidian MD"
+                  title="复制 Markdown"
                   icon="doc.on.doc"
                   onPress={() => {
                     void copyTextToClipboard(reviewResult.obsidian_markdown).then((ok) => {
                       if (ok) {
                         triggerSuccessHaptic();
-                        showToast('已复制含 YAML Frontmatter 的 Obsidian Markdown', 'success');
+                        showToast('已复制复盘 Markdown，可粘贴到笔记软件', 'success');
                       }
                     });
                   }}
@@ -1221,13 +1258,13 @@ export default function ClassroomLiveScreen() {
 
             <Button
               title="带复盘结论去对话打磨下一节课"
-              icon="sparkles"
+              icon="text.bubble"
               variant="secondary"
               onPress={() => {
                 router.push({
                   pathname: '/chat',
                   params: {
-                    prompt: `这是我刚结束的《${lessonTitle}》（${className}）证据级课堂复盘，请帮我直接生成下一节课的 3 题最小验证出口条 Word 试卷：\n\n${reviewResult.review_markdown.slice(0, 1200)}`,
+                    prompt: `这是我刚结束的《${lessonTitle}》（${className}）课堂复盘，请帮我直接生成下一节课的 3 题随堂小练 Word 试卷：\n\n${reviewResult.review_markdown.slice(0, 1200)}`,
                   },
                 } as unknown as Href);
               }}
@@ -1331,14 +1368,20 @@ const styles = StyleSheet.create({
     width: 6,
     borderRadius: 3,
   },
-  kpiRow: {
+  kpiStrip: {
     flexDirection: 'row',
-    gap: 6,
+    alignItems: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+  },
+  kpiDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 28,
   },
   kpiCell: {
     flex: 1,
     alignItems: 'center',
-    paddingVertical: 8,
+    paddingVertical: 4,
     paddingHorizontal: 4,
     gap: 2,
   },

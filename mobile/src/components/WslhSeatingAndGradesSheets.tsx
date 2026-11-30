@@ -1427,7 +1427,7 @@ const styles = StyleSheet.create({
     paddingTop: 7,
     paddingBottom: 7,
     paddingHorizontal: 5,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     gap: 3,
     overflow: 'hidden',

@@ -32,22 +32,19 @@ const DAY_LABELS: Record<number, string> = {
   7: '周日',
 };
 
+// Calm 4-tone warm-editorial paper/charcoal tints (reserving brand accent strictly for live class)
 const LIGHT_SUBJECT_TONES = [
-  { bg: 'rgba(217, 84, 30, 0.12)', border: 'rgba(217, 84, 30, 0.30)', fg: '#A63A10' },
-  { bg: 'rgba(46, 82, 64, 0.12)', border: 'rgba(46, 82, 64, 0.28)', fg: '#234232' },
-  { bg: 'rgba(37, 99, 235, 0.10)', border: 'rgba(37, 99, 235, 0.25)', fg: '#1D4ED8' },
-  { bg: 'rgba(124, 58, 237, 0.10)', border: 'rgba(124, 58, 237, 0.25)', fg: '#6D28D9' },
-  { bg: 'rgba(180, 83, 9, 0.11)', border: 'rgba(180, 83, 9, 0.28)', fg: '#92400E' },
-  { bg: 'rgba(15, 118, 110, 0.11)', border: 'rgba(15, 118, 110, 0.28)', fg: '#115E59' },
+  { bg: '#F2ECE1', border: '#E2D8C7', fg: '#2C2824' },
+  { bg: '#EAEFE8', border: '#D4DFD1', fg: '#253B2E' },
+  { bg: '#ECEEF3', border: '#D6DBE5', fg: '#2B3548' },
+  { bg: '#F5EFE5', border: '#E4D7C1', fg: '#4A3820' },
 ];
 
 const DARK_SUBJECT_TONES = [
-  { bg: 'rgba(47, 107, 255, 0.18)', border: 'rgba(47, 107, 255, 0.40)', fg: '#93B8FF' },
-  { bg: 'rgba(132, 184, 155, 0.16)', border: 'rgba(132, 184, 155, 0.36)', fg: '#A3D4B8' },
-  { bg: 'rgba(245, 158, 11, 0.16)', border: 'rgba(245, 158, 11, 0.36)', fg: '#FCD34D' },
-  { bg: 'rgba(167, 139, 250, 0.16)', border: 'rgba(167, 139, 250, 0.36)', fg: '#C4B5FD' },
-  { bg: 'rgba(244, 114, 182, 0.15)', border: 'rgba(244, 114, 182, 0.34)', fg: '#F9A8D4' },
-  { bg: 'rgba(45, 212, 191, 0.15)', border: 'rgba(45, 212, 191, 0.34)', fg: '#5EEAD4' },
+  { bg: '#252421', border: '#3A3833', fg: '#E6E1D6' },
+  { bg: '#1F2923', border: '#314439', fg: '#C7DEC9' },
+  { bg: '#20252E', border: '#343D4D', fg: '#CBD5E8' },
+  { bg: '#2A251E', border: '#443B2E', fg: '#E5D4B7' },
 ];
 
 function subjectHash(subject: string): number {
@@ -69,7 +66,7 @@ export function WeeklyTimetableGrid({
   onSelectSlot,
   onQuickAddAt,
 }: WeeklyTimetableGridProps) {
-  const { colors, isDark, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, typography } = useTheme();
   const todayWeekday = getIsoWeekday();
 
   const liveSlotId = useMemo(() => {
@@ -210,7 +207,7 @@ export function WeeklyTimetableGrid({
                       <View style={styles.cellTopRow}>
                         <Text
                           numberOfLines={1}
-                          style={[typography.caption2, { color: tone.fg, fontWeight: '700', flex: 1 }]}>
+                          style={[typography.caption2, { color: tone.fg, fontWeight: '600', flex: 1 }]}>
                           {first.subject || '课程'}
                         </Text>
                         {isLive ? <BreathingDot size={6} color={colors.accent} /> : null}
@@ -235,13 +232,6 @@ export function WeeklyTimetableGrid({
           </View>
         </View>
       </ScrollView>
-      <Text
-        style={[
-          typography.caption2,
-          { color: colors.textDim, marginTop: spacing.xs, textAlign: 'center' },
-        ]}>
-        轻点课程格查看/编辑或一键备课 · 轻点空格快速加课
-      </Text>
     </Card>
   );
 }
@@ -260,19 +250,19 @@ const styles = StyleSheet.create({
   dayHeaderCell: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 5,
+    paddingVertical: 6,
   },
   emptyCell: {
-    minHeight: 46,
+    minHeight: 48,
     borderWidth: StyleSheet.hairlineWidth,
     borderStyle: 'dashed',
     alignItems: 'center',
     justifyContent: 'center',
   },
   courseCell: {
-    minHeight: 46,
-    paddingHorizontal: 5,
-    paddingVertical: 5,
+    minHeight: 48,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
     justifyContent: 'space-between',
     gap: 2,
   },

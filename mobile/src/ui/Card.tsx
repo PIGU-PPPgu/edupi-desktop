@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Animated as RNAnimated,
   Pressable,
@@ -11,6 +11,7 @@ import {
 import { useTheme } from '@/theme';
 
 import { triggerLightHaptic } from './haptics';
+import { useAstryxEntry, usePressFeedback } from './motionHooks';
 
 interface CardProps {
   children: React.ReactNode;
@@ -28,12 +29,22 @@ export function Card({
   variant = 'surface',
   padding = 'md',
   accentStripeColor,
+  enteringDelay,
   onPress,
   accessibilityLabel,
   style,
 }: CardProps) {
-  const { colors, isDark, motion, radii, spacing } = useTheme();
-  const [scale] = useState(() => new RNAnimated.Value(1));
+  const { colors, isDark, radii, spacing } = useTheme();
+  const { animatedStyle: pressStyle, pressHandlers } = usePressFeedback({
+    scale: 0.985,
+    disabled: !onPress,
+  });
+  const entryStyle = useAstryxEntry({
+    preset: 'slideUp',
+    delay: enteringDelay ?? 0,
+    distance: 8,
+    enabled: enteringDelay !== undefined,
+  });
 
   const backgroundColor =
     variant === 'soft'
@@ -97,35 +108,27 @@ export function Card({
 
   if (onPress) {
     return (
-      <RNAnimated.View style={{ transform: [{ scale }] }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={accessibilityLabel}
-          onPress={() => {
-            triggerLightHaptic();
-            onPress();
-          }}
-          onPressIn={() => {
-            RNAnimated.spring(scale, {
-              toValue: motion.rowPressScale,
-              useNativeDriver: true,
-              speed: 36,
-              bounciness: 4,
-            }).start();
-          }}
-          onPressOut={() => {
-            RNAnimated.spring(scale, {
-              toValue: 1,
-              useNativeDriver: true,
-              speed: 32,
-              bounciness: 6,
-            }).start();
-          }}
-          style={containerStyle}>
-          {inner}
-        </Pressable>
+      <RNAnimated.View style={[enteringDelay !== undefined ? entryStyle : undefined]}>
+        <RNAnimated.View style={pressStyle}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={accessibilityLabel}
+            onPress={() => {
+              triggerLightHaptic();
+              onPress();
+            }}
+            onPressIn={pressHandlers.onPressIn}
+            onPressOut={pressHandlers.onPressOut}
+            style={containerStyle}>
+            {inner}
+          </Pressable>
+        </RNAnimated.View>
       </RNAnimated.View>
     );
+  }
+
+  if (enteringDelay !== undefined) {
+    return <RNAnimated.View style={[entryStyle, containerStyle]}>{inner}</RNAnimated.View>;
   }
 
   return <View style={containerStyle}>{inner}</View>;
@@ -133,7 +136,7 @@ export function Card({
 
 const styles = StyleSheet.create({
   base: {
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   stripe: {

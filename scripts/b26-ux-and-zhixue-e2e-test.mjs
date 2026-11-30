@@ -97,11 +97,11 @@ await test("1. Mobile background task visibility, square stop button, chat polis
 
   assert.ok(Number(appJson.expo.ios.buildNumber) >= 26, `Expected buildNumber >= 26, got ${appJson.expo.ios.buildNumber}`);
 
-  // Chat composer square stop button + live working bar + BorderBeam active during pending turn
+  // Chat composer square stop button + live working bar + calm M48 composer surface
   assert.match(chatSrc, /stopSquareBtn/);
   assert.match(chatSrc, /stopInnerSquare/);
   assert.match(chatSrc, /workingBar/);
-  assert.match(chatSrc, /BorderBeamCard.*hasPendingTurn/);
+  assert.match(chatSrc, /hasPendingTurn/);
   // De-cluttered overflow menu + smart scroll + breathable bottom bubble actions + 1-tap retry + quick chips + char count
   assert.match(chatSrc, /moreMenuOpen/);
   assert.match(chatSrc, /scrollBottomBtn/);

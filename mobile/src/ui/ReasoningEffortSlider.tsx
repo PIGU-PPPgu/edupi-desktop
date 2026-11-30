@@ -64,7 +64,8 @@ export function ReasoningEffortSlider({
   const { colors, radii, typography } = useTheme();
   const reduced = useReducedMotion();
   const [trackWidth, setTrackWidth] = useState(0);
-  const [phase, setPhase] = useState(0);
+  const hasMeasuredRef = React.useRef(false);
+  const phase = 0;
 
   const activeIdx = Math.max(
     0,
@@ -72,56 +73,25 @@ export function ReasoningEffortSlider({
   );
 
   const [pillX] = useState(() => new RNAnimated.Value(0));
-  const [jellyScaleX] = useState(() => new RNAnimated.Value(1));
 
   const slotW = trackWidth > 0 ? (trackWidth - 8) / EFFORT_STOPS.length : 0;
 
   useEffect(() => {
     if (slotW <= 0) return;
-    if (reduced) {
-      pillX.setValue(activeIdx * slotW);
+    const target = activeIdx * slotW;
+    if (!hasMeasuredRef.current || reduced) {
+      hasMeasuredRef.current = true;
+      pillX.setValue(target);
       return;
     }
-    RNAnimated.parallel([
-      RNAnimated.spring(pillX, {
-        toValue: activeIdx * slotW,
-        useNativeDriver: true,
-        tension: 210,
-        friction: 19,
-      }),
-      RNAnimated.sequence([
-        RNAnimated.timing(jellyScaleX, {
-          toValue: 1.07,
-          duration: 95,
-          useNativeDriver: true,
-        }),
-        RNAnimated.spring(jellyScaleX, {
-          toValue: 1,
-          useNativeDriver: true,
-          tension: 240,
-          friction: 14,
-        }),
-      ]),
-    ]).start();
-  }, [activeIdx, jellyScaleX, pillX, reduced, slotW]);
-
-  // Subtle starfield shimmer when reasoning is active
-  useEffect(() => {
-    if (reduced || value === 'off') return;
-    let rafId = 0;
-    let last = Date.now();
-    const speed = value === 'high' ? 2.6 : value === 'medium' ? 1.8 : 1.1;
-    const tick = () => {
-      const now = Date.now();
-      if (now - last >= 55) {
-        last = now;
-        setPhase((p) => (p + 0.08 * speed) % (Math.PI * 2));
-      }
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [reduced, value]);
+    RNAnimated.spring(pillX, {
+      toValue: target,
+      stiffness: 360,
+      damping: 26,
+      mass: 0.85,
+      useNativeDriver: true,
+    }).start();
+  }, [activeIdx, pillX, reduced, slotW]);
 
   const panResponder = useMemo(
     () =>
@@ -219,7 +189,7 @@ export function ReasoningEffortSlider({
                 borderRadius: radii.md,
                 backgroundColor: value === 'off' ? colors.surface : colors.accent,
                 borderColor: value === 'off' ? colors.border : colors.accent,
-                transform: [{ translateX: pillX }, { scaleX: jellyScaleX }],
+                transform: [{ translateX: pillX }],
               },
             ]}
           />

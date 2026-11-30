@@ -1,14 +1,12 @@
 /**
- * Adapted from LeiBox `voice-glow` (MIT / LeiBox catalog)
- * Dual-tone ambient voice aurora modulated by recording level (zero Reanimated worklets).
+ * Dual-tone ambient voice aurora driven 100% by native RN Animated (`useNativeDriver: true`, zero JS re-renders).
  */
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
-import Svg, { Defs, Ellipse, LinearGradient, Rect, Stop } from 'react-native-svg';
+import { Animated as RNAnimated, Easing, StyleSheet, View } from 'react-native';
 
 import { useTheme } from '@/theme';
 
-import { useReducedMotion } from './motionHooks';
+import { ASTRYX_EASING, useReducedMotion } from './motionHooks';
 
 interface VoiceGlowBarProps {
   active: boolean;
@@ -17,65 +15,92 @@ interface VoiceGlowBarProps {
   height?: number;
 }
 
-export function VoiceGlowBar({ active, level, height = 56 }: VoiceGlowBarProps) {
+export function VoiceGlowBar({ active, level, height = 52 }: VoiceGlowBarProps) {
   const { colors } = useTheme();
   const reduced = useReducedMotion();
-  const [tick, setTick] = useState(0);
+  const [mountOpacity] = useState(() => new RNAnimated.Value(active ? 1 : 0));
+  const [drift] = useState(() => new RNAnimated.Value(0));
+  const [energyScale] = useState(() => new RNAnimated.Value(1));
 
   useEffect(() => {
-    if (!active || reduced) return;
-    let rafId = 0;
-    let last = Date.now();
-    const loop = () => {
-      const now = Date.now();
-      if (now - last >= 45) {
-        last = now;
-        setTick((t) => (t + 0.14) % (Math.PI * 2));
-      }
-      rafId = requestAnimationFrame(loop);
-    };
-    rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
-  }, [active, reduced]);
+    RNAnimated.timing(mountOpacity, {
+      toValue: active ? 1 : 0,
+      duration: active ? 180 : 160,
+      easing: active ? ASTRYX_EASING.entrance : ASTRYX_EASING.exit,
+      useNativeDriver: true,
+    }).start();
+  }, [active, mountOpacity]);
 
-  if (!active) return null;
+  useEffect(() => {
+    if (!active || reduced) {
+      drift.setValue(0);
+      return;
+    }
+    const loop = RNAnimated.loop(
+      RNAnimated.sequence([
+        RNAnimated.timing(drift, {
+          toValue: 1,
+          duration: 1600,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        RNAnimated.timing(drift, {
+          toValue: 0,
+          duration: 1600,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [active, drift, reduced]);
 
-  const wave = reduced ? 0.55 : 0.45 + 0.4 * Math.sin(tick);
-  const energy = typeof level === 'number' ? Math.max(0.25, Math.min(1, level)) : wave;
-  const cx1 = 26 + Math.sin(tick * 0.9) * 14;
-  const cx2 = 74 + Math.cos(tick * 1.1) * 14;
-  const rx = 28 + energy * 18;
-  const ry = 14 + energy * 12;
+  useEffect(() => {
+    if (!active || typeof level !== 'number') return;
+    const clamped = Math.max(0.2, Math.min(1, level));
+    RNAnimated.timing(energyScale, {
+      toValue: 0.85 + clamped * 0.45,
+      duration: 120,
+      useNativeDriver: true,
+    }).start();
+  }, [active, energyScale, level]);
+
+  const leftShift = drift.interpolate({ inputRange: [0, 1], outputRange: [-18, 22] });
+  const rightShift = drift.interpolate({ inputRange: [0, 1], outputRange: [18, -22] });
 
   return (
-    <View pointerEvents="none" style={[styles.wrap, { height }]}>
-      <Svg width="100%" height={height} viewBox="0 0 100 40" preserveAspectRatio="none">
-        <Defs>
-          <LinearGradient id="voiceAuroraGrad" x1="0" y1="1" x2="0" y2="0">
-            <Stop offset="0%" stopColor={colors.accent} stopOpacity={0.34 * energy} />
-            <Stop offset="65%" stopColor={colors.accent} stopOpacity={0.1 * energy} />
-            <Stop offset="100%" stopColor={colors.accent} stopOpacity={0} />
-          </LinearGradient>
-        </Defs>
-        <Rect x="0" y="0" width="100" height="40" fill="url(#voiceAuroraGrad)" />
-        <Ellipse
-          cx={cx1}
-          cy={38}
-          rx={rx}
-          ry={ry}
-          fill={colors.accent}
-          fillOpacity={0.22 * energy}
-        />
-        <Ellipse
-          cx={cx2}
-          cy={39}
-          rx={rx * 0.85}
-          ry={ry * 0.85}
-          fill={colors.text}
-          fillOpacity={0.14 * energy}
-        />
-      </Svg>
-    </View>
+    <RNAnimated.View
+      pointerEvents="none"
+      style={[styles.wrap, { height: active ? height : 0, opacity: mountOpacity }]}>
+      <View
+        style={[
+          styles.baseWash,
+          { backgroundColor: colors.accent, opacity: 0.1 },
+        ]}
+      />
+      <RNAnimated.View
+        style={[
+          styles.orb,
+          styles.orbLeft,
+          {
+            backgroundColor: colors.accent,
+            transform: [{ translateX: leftShift }, { scaleX: energyScale }, { scaleY: energyScale }],
+          },
+        ]}
+      />
+      <RNAnimated.View
+        style={[
+          styles.orb,
+          styles.orbRight,
+          {
+            backgroundColor: colors.text,
+            opacity: 0.14,
+            transform: [{ translateX: rightShift }, { scaleX: energyScale }],
+          },
+        ]}
+      />
+    </RNAnimated.View>
   );
 }
 
@@ -86,5 +111,26 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     overflow: 'hidden',
+  },
+  baseWash: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 28,
+  },
+  orb: {
+    position: 'absolute',
+    bottom: -24,
+    width: 180,
+    height: 48,
+    borderRadius: 90,
+  },
+  orbLeft: {
+    left: '10%',
+    opacity: 0.24,
+  },
+  orbRight: {
+    right: '10%',
   },
 });

@@ -69,7 +69,7 @@ export function BorderBeamCard({
 const styles = StyleSheet.create({
   root: {
     position: 'relative',
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   focusOverlay: {

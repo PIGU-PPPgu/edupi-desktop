@@ -168,7 +168,7 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(cls, /StudentCoreToolsSheet/);
 
   const relNotes = fs.readFileSync(path.join(MOBILE, "src/utils/releaseNotes.ts"), "utf8");
-  assert.match(relNotes, /CURRENT_APP_BUILD = 39/);
+  assert.match(relNotes, /CURRENT_APP_BUILD = 40/);
 
   // Build 35 (M42): Non-blocking onboarding + Living BotAvatarCanvas on incoming calls + π particle cloud on Login
   const onboardSrc = fs.readFileSync(path.join(MOBILE, "src/components/OnboardingGuide.tsx"), "utf8");
@@ -271,6 +271,19 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(edgeChatSrc, /preAction === "redeem_invite_code"/);
   assert.match(edgeChatSrc, /mode === "beta_invite_codes"/);
   assert.match(edgeChatSrc, /action === "beta_create_invite_code"/);
+
+  // Build 40 (M48): 3-Beat Dynamic Particle Launch + Anti-AI-Slop Visual Craft + Unified RN Core Spring Motion
+  const particleLaunchSrc = fs.readFileSync(path.join(MOBILE, "src/ui/AnimatedParticleLaunch.tsx"), "utf8");
+  const tokensSrc = fs.readFileSync(path.join(MOBILE, "src/theme/tokens.ts"), "utf8");
+  const pulseSecSrc = fs.readFileSync(path.join(MOBILE, "src/components/ProactivePulseSection.tsx"), "utf8");
+  assert.match(particleLaunchSrc, /export function AnimatedParticleLaunch/);
+  assert.match(layout, /AnimatedParticleLaunch/);
+  assert.match(tokensSrc, /#141413/);
+  assert.match(tokensSrc, /export const SPRING_CONFIGS/);
+  assert.ok(!clsLiveSrc.includes("0 Token 声学"), "classroom-live must not leak 0 Token jargon to teachers");
+  assert.ok(!pulseSecSrc.includes("QLMBSX2664"), "ProactivePulseSection must not leak APNs key ID to teachers");
+  assert.ok(!wb.includes("Agent Harness"), "Workbench must not leak Agent Harness jargon");
+  assert.ok(!loginSrc.includes("<BorderBeamCard"), "Login form must stay calm without animated BorderBeamCard");
 });
 
 if (LIVE) {

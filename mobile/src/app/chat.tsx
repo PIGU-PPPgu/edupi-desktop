@@ -14,7 +14,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Platform,
   Pressable,
@@ -72,10 +71,10 @@ import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
-  BorderBeamCard,
+  BreathingDot,
   Button,
+  configureSpringLayout,
   DissolveOrb,
-  DotMatrixLoader,
   EmptyState,
   GroupedList,
   IconButton,
@@ -94,6 +93,7 @@ import {
   triggerSelectionHaptic,
   triggerSuccessHaptic,
   useKeyboardOverlap,
+  useReducedMotion,
   useToast,
   type ThinkingDisplayMode,
 } from '@/ui';
@@ -276,6 +276,7 @@ function isParsableBinaryDocument(name: string, mime?: string | null): boolean {
 
 export default function ChatModalScreen() {
   const { colors, radii, spacing, typography } = useTheme();
+  const reducedMotion = useReducedMotion();
   const { showToast } = useToast();
   const { workspaceId } = useSession();
   const wslh = useWslhSession();
@@ -1686,7 +1687,7 @@ export default function ChatModalScreen() {
               triggerLightHaptic();
               setHarnessOpen(true);
             }}>
-            <Pill label="Skills · MCP" icon="cpu" tone="neutral" />
+            <Pill label="教学技能" icon="square.grid.2x2" tone="neutral" />
           </Pressable>
           {wslh.linked ? (
             <Pressable
@@ -1698,7 +1699,7 @@ export default function ChatModalScreen() {
               <Pill
                 label={`班务 · ${wslh.activeClassName || '已连'}`}
                 icon="person.3.sequence"
-                tone="accent"
+                tone="neutral"
               />
             </Pressable>
           ) : null}
@@ -1709,13 +1710,13 @@ export default function ChatModalScreen() {
 
         {loading ? (
           <View style={styles.centerBlock}>
-            <DissolveOrb state="thinking" size={116} dots={80} />
-            <DotMatrixLoader size={28} grid={5} />
+            <DissolveOrb variant="pi" state="thinking" size={116} dots={80} />
           </View>
         ) : messages.length === 0 ? (
           <View style={{ gap: spacing.xl, marginTop: 4 }}>
             <View style={styles.heroCentered}>
               <DissolveOrb
+                variant="pi"
                 state={runtime.desktop_online || runtime.cloud_online ? 'idle' : 'searching'}
                 size={120}
                 dots={84}
@@ -1723,23 +1724,14 @@ export default function ChatModalScreen() {
               />
               <View style={styles.heroTextCentered}>
                 <Text style={[typography.title2, { color: colors.text, textAlign: 'center' }]}>
-                  EduPi AI 协作
-                </Text>
-                <Text
-                  style={[
-                    typography.footnote,
-                    { color: colors.textMuted, textAlign: 'center', maxWidth: 300 },
-                  ]}>
-                  {wslh.linked
-                    ? '已打通教学工作区 + 万事留痕班务 + 云端文档工坊（支持 Word / PPT / Excel / LaTeX PDF / AI 绘图与图表）。'
-                    : '已接入云端文档工坊（Word / PPT / Excel / LaTeX PDF / AI 绘图与图表）、教学技能与联网检索。'}
+                  有什么教学或班务需要帮忙？
                 </Text>
               </View>
             </View>
 
             {/* 1-Tap Quick Production Skill Chips */}
             <View style={{ gap: spacing.xs }}>
-              <SectionHeader title="一秒出活" />
+              <SectionHeader title="快捷制作" />
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -1760,7 +1752,7 @@ export default function ChatModalScreen() {
                         borderRadius: radii.pill,
                       },
                     ]}>
-                    <SymbolIcon name={chip.icon as never} size={13} color={colors.accent} />
+                    <SymbolIcon name={chip.icon as never} size={13} color={colors.textMuted} />
                     <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
                       {chip.label}
                     </Text>
@@ -1777,7 +1769,7 @@ export default function ChatModalScreen() {
                     <Row
                       key={prompt}
                       title={prompt}
-                      icon="sparkles"
+                      icon="arrow.up.right"
                       chevron
                       onPress={() => void handlePrimarySend(prompt)}
                     />
@@ -1970,6 +1962,7 @@ export default function ChatModalScreen() {
             accessibilityLabel="调节模型思考强度"
             onPress={() => {
               triggerLightHaptic();
+              configureSpringLayout(reducedMotion, 220);
               setThinkingSliderOpen((prev) => !prev);
             }}
             style={[
@@ -2063,17 +2056,17 @@ export default function ChatModalScreen() {
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="快速调用 47 项 Core 教学技能与能力包"
+            accessibilityLabel="调用教学技能与模板"
             onPress={() => {
               triggerLightHaptic();
               setSkillPickerOpen(true);
             }}
             style={[
               styles.metaChip,
-              { backgroundColor: colors.accentSoft, borderColor: colors.accent },
+              { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
             ]}>
-            <SymbolIcon name="sparkles" size={11} color={colors.accent} />
-            <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+            <SymbolIcon name="square.grid.2x2" size={11} color={colors.textMuted} />
+            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
               技能
             </Text>
           </Pressable>
@@ -2086,42 +2079,47 @@ export default function ChatModalScreen() {
           ) : null}
         </View>
 
-        {/* Live Working Status Strip Above Composer (Always visible during AI generation / tool execution) */}
+        {/* Quiet Live Working Status Strip Above Composer */}
         {hasPendingTurn && activePendingMessage ? (
           <View
             style={[
               styles.workingBar,
               {
-                backgroundColor: colors.accentSoft,
-                borderColor: colors.accent,
+                backgroundColor: colors.surfaceSoft,
+                borderColor: colors.border,
                 borderRadius: radii.md,
               },
             ]}>
-            <ActivityIndicator size="small" color={colors.accent} />
+            <BreathingDot size={6} color={colors.accent} />
             <Text
               numberOfLines={1}
-              style={[typography.caption1, { color: colors.accent, fontWeight: '700', flex: 1 }]}>
+              style={[typography.caption1, { color: colors.text, fontWeight: '600', flex: 1 }]}>
               {pendingStageText}
             </Text>
-            <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+            <Text
+              style={[
+                typography.caption2,
+                { color: colors.textMuted, fontWeight: '600', fontVariant: ['tabular-nums'] },
+              ]}>
               {pendingElapsedSec}s
             </Text>
             <Pill
               label={activePendingMessage.runner_kind === 'desktop' ? '电脑端' : '云端'}
-              tone="accent"
+              tone="neutral"
             />
           </View>
         ) : null}
 
-        <BorderBeamCard radius={14} active={hasComposerContent || sending || hasPendingTurn}>
-          <View
-            style={[
-              styles.composerBox,
-              {
-                backgroundColor: colors.surfaceSoft,
-                borderRadius: 14,
-              },
-            ]}>
+        <View
+          style={[
+            styles.composerBox,
+            {
+              backgroundColor: colors.surface,
+              borderColor: hasComposerContent || sending ? colors.borderStrong : colors.border,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderRadius: radii.lg,
+            },
+          ]}>
             <IconButton
               icon="plus"
               accessibilityLabel="导入照片或文件"
@@ -2218,7 +2216,6 @@ export default function ChatModalScreen() {
               />
             )}
           </View>
-        </BorderBeamCard>
       </View>
 
       {/* Attach Photo / File Sheet */}
@@ -2266,7 +2263,7 @@ export default function ChatModalScreen() {
             title="云端空间"
             subtitle={
               runtime.cloud_online
-                ? '直连云端 Harness（34 项工具 + 16 项内置技能 + 智学网 + HTTP MCP）'
+                ? '直连云端文档工坊、教学技能、智学网与联网检索'
                 : '需先配置云端模型 API'
             }
             icon="icloud"
@@ -2479,9 +2476,9 @@ export default function ChatModalScreen() {
             }}
           />
           <Row
-            title="Harness 技能与 MCP"
-            subtitle="管理 16 项内置技能、34 项云端工具与远程 HTTP MCP"
-            icon="cpu"
+            title="教学技能与工具扩展"
+            subtitle="管理内置教学技能、文档工具与外部连接"
+            icon="square.grid.2x2"
             chevron
             onPress={() => {
               setMoreMenuOpen(false);
@@ -2673,7 +2670,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
     shadowOpacity: 0.16,
@@ -2881,6 +2878,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

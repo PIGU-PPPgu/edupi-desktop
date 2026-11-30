@@ -26,7 +26,6 @@ import { useTheme } from '@/theme';
 import type { NotificationDiagnostics } from '@/utils/notifications';
 import type { NotificationSoundMode } from '@/utils/notificationScheduler';
 import {
-  BreathingDot,
   Button,
   Card,
   GroupedList,
@@ -42,8 +41,8 @@ import {
 } from '@/ui';
 
 const SOURCE_LABEL: Record<ProactivePulseItem['source'], string> = {
-  edupi_l4_cloud: 'L4 主动引擎',
-  edupi: 'EduPi 主动建议',
+  edupi_l4_cloud: '课前备课建议',
+  edupi: '教学建议',
   wslh_heartbeat: '班务脉搏',
   wslh_reminder: '班务提醒',
   wslh_live: '实时巡检',
@@ -73,70 +72,45 @@ function nearestTemperatureKey(threshold: number): string {
  * LeiBox-inspired Interactive CardSwap Deck + StackedMetadata Tags + BorderBeam perimeter
  * (adapted natively to React Native Animated + PanResponder — zero colored top stripes).
  */
-function StackedMetaTags({ item }: { item: ProactivePulseItem }) {
-  const { colors, isDark, typography } = useTheme();
-  const [spread, setSpread] = useState(false);
-
-  const tags = useMemo(() => {
-    const out: { key: string; label: string; highlight?: boolean }[] = [];
-    out.push({
-      key: 'source',
-      label: item.l4DraftReady ? '已备草稿' : SOURCE_LABEL[item.source],
-      highlight: item.l4DraftReady || item.urgency === 'high',
-    });
-    if (typeof item.evidenceCount === 'number' && item.evidenceCount > 0) {
-      out.push({ key: 'ev', label: `依据 ${item.evidenceCount}` });
-    }
-    if (typeof item.score === 'number') {
-      out.push({ key: 'score', label: `${item.score}分` });
-    }
-    return out;
-  }, [item.evidenceCount, item.l4DraftReady, item.score, item.source, item.urgency]);
+function PulseMetaLine({ item }: { item: ProactivePulseItem }) {
+  const { colors, typography } = useTheme();
+  const isHighlight = item.l4DraftReady || item.urgency === 'high';
+  const primaryLabel = item.l4DraftReady ? '已备草稿' : SOURCE_LABEL[item.source];
+  const extras: string[] = [];
+  if (typeof item.evidenceCount === 'number' && item.evidenceCount > 0) {
+    extras.push(`依据 ${item.evidenceCount} 条`);
+  }
+  if (typeof item.score === 'number') {
+    extras.push(`${item.score}分`);
+  }
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="展开或叠放标签"
-      hitSlop={6}
-      onPress={() => {
-        triggerSelectionHaptic();
-        setSpread((prev) => !prev);
-      }}
-      style={styles.stackedTagsWrap}>
-      {tags.map((tag, idx) => (
-        <View
-          key={tag.key}
+    <View style={styles.metaInlineRow}>
+      <Text
+        numberOfLines={1}
+        style={[
+          typography.caption1,
+          {
+            color: isHighlight ? colors.accent : colors.textMuted,
+            fontWeight: '600',
+          },
+        ]}>
+        {primaryLabel}
+      </Text>
+      {extras.length > 0 ? (
+        <Text
+          numberOfLines={1}
           style={[
-            styles.metaTag,
+            typography.caption2,
             {
-              marginLeft: idx === 0 ? 0 : spread ? 5 : -8,
-              zIndex: tags.length - idx,
-              backgroundColor: tag.highlight
-                ? colors.accentSoft
-                : isDark
-                  ? colors.surfaceElevated
-                  : colors.surfaceSoft,
-              borderColor: tag.highlight ? colors.accentBorder : colors.border,
+              color: colors.textDim,
+              fontVariant: ['tabular-nums'],
             },
           ]}>
-          {tag.highlight ? (
-            <BreathingDot color={colors.accent} size={5} periodMs={2600} />
-          ) : null}
-          <Text
-            numberOfLines={1}
-            style={[
-              typography.caption2,
-              {
-                color: tag.highlight ? colors.accent : colors.textMuted,
-                fontWeight: '600',
-                fontVariant: ['tabular-nums'],
-              },
-            ]}>
-            {tag.label}
-          </Text>
-        </View>
-      ))}
-    </Pressable>
+          · {extras.join(' · ')}
+        </Text>
+      ) : null}
+    </View>
   );
 }
 
@@ -182,7 +156,7 @@ function PulseCardSurface({
           />
         </View>
 
-        <StackedMetaTags item={item} />
+        <PulseMetaLine item={item} />
 
         <View style={{ flex: 1 }} />
 
@@ -418,6 +392,21 @@ function ProactivePulseDeck({
     outputRange: ['-4.5deg', '0deg', '4.5deg'],
     extrapolate: 'clamp',
   });
+  const back1Scale = dragX.interpolate({
+    inputRange: [-150, 0, 150],
+    outputRange: [1, 0.96, 1],
+    extrapolate: 'clamp',
+  });
+  const back1TranslateY = dragX.interpolate({
+    inputRange: [-150, 0, 150],
+    outputRange: [0, 4, 0],
+    extrapolate: 'clamp',
+  });
+  const back2Scale = dragX.interpolate({
+    inputRange: [-150, 0, 150],
+    outputRange: [0.96, 0.92, 0.96],
+    extrapolate: 'clamp',
+  });
 
   const frontItem = items[safeIndex];
   const backCount = Math.min(2, Math.max(0, items.length - 1));
@@ -426,9 +415,9 @@ function ProactivePulseDeck({
 
   return (
     <View style={{ paddingBottom: backCount * 8 }}>
-      {/* Layered depth cards peeking cleanly below (LeiBox CardSwap visual stack) */}
+      {/* Layered depth cards smoothly lifting as top card drags */}
       {backCount >= 2 ? (
-        <View
+        <RNAnimated.View
           pointerEvents="none"
           style={[
             styles.stackLayer,
@@ -439,12 +428,13 @@ function ProactivePulseDeck({
               backgroundColor: isDark ? colors.surface : colors.surfaceSoft,
               borderColor: colors.separator,
               opacity: 0.45,
+              transform: [{ scale: back2Scale }],
             },
           ]}
         />
       ) : null}
       {backCount >= 1 ? (
-        <View
+        <RNAnimated.View
           pointerEvents="none"
           style={[
             styles.stackLayer,
@@ -455,6 +445,7 @@ function ProactivePulseDeck({
               backgroundColor: isDark ? colors.surface : colors.surfaceSoft,
               borderColor: colors.border,
               opacity: 0.78,
+              transform: [{ scale: back1Scale }, { translateY: back1TranslateY }],
             },
           ]}
         />
@@ -546,7 +537,7 @@ export function ProactivePulseSection({
   return (
     <View style={{ gap: spacing.xs }}>
       <SectionHeader
-        title={`L4 主动副驾${titleSuffix}`}
+        title={`今日建议${titleSuffix}`}
         actionLabel="边界"
         onAction={onOpenSettings}
         trailing={
@@ -642,9 +633,9 @@ export function ProactivePulseSection({
               borderRadius: radii.md,
             },
           ]}>
-          <BreathingDot color={colors.success} size={6} periodMs={2800} />
+          <SymbolIcon name="checkmark.circle" size={14} color={colors.success} />
           <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
-            今日暂无紧急缺口 · 小派静默值守中
+            今日暂无紧急事项，小派静默守护中
           </Text>
         </View>
       )}
@@ -660,9 +651,9 @@ export function ProactivePulseSection({
             },
           ]}>
           <View style={styles.cardHeader}>
-            <SymbolIcon name="brain.head.profile" size={13} color={colors.accent} />
+            <SymbolIcon name="lightbulb" size={13} color={colors.textMuted} />
             <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-              潜意识趋势 · {insights.length} 条
+              近期教学趋势 · {insights.length} 条
             </Text>
           </View>
           {insights.slice(0, 2).map((ins) => (
@@ -719,11 +710,11 @@ const CLOUD_DOMAIN_ROWS: readonly {
   title: string;
   subtitle: string;
 }[] = [
-  { key: 'g1_prep', title: 'G1 课前主动备课', subtitle: '课前 24h 自动筹备教案与随堂测草稿' },
-  { key: 'g2_followup', title: 'G2 学生跟进洞察', subtitle: '聚合反复错因、缺交与情绪/行为观察' },
-  { key: 'g3_admin', title: 'G3 行政与校历截止', subtitle: '72h 内校历节点与待办任务预警' },
-  { key: 'g4_reflection', title: 'G4 课后复盘提醒', subtitle: '放学前沉淀 30 秒课堂卡点与微调建议' },
-  { key: 'g5_parent', title: 'G5 家校沟通草稿', subtitle: '仅生成供老师审阅的温和草稿，绝不外发' },
+  { key: 'g1_prep', title: '课前主动备课', subtitle: '课前 24 小时自动筹备教案与随堂测草稿' },
+  { key: 'g2_followup', title: '学生跟进洞察', subtitle: '聚合反复错因、缺交与课堂观察' },
+  { key: 'g3_admin', title: '行政与校历截止', subtitle: '72 小时内校历节点与待办任务预警' },
+  { key: 'g4_reflection', title: '课后复盘提醒', subtitle: '放学前沉淀 30 秒课堂卡点与微调建议' },
+  { key: 'g5_parent', title: '家校沟通草稿', subtitle: '仅生成供老师审阅的温和草稿，绝不外发' },
 ];
 
 const LOCAL_DOMAIN_ROWS: readonly { key: ProactiveDomain; title: string; subtitle: string }[] = [
@@ -799,9 +790,9 @@ export function ProactiveAutonomySheet({
               <Row
                 title="分类交付权限与版式记忆"
                 subtitle={`学案/教案/小练/PPT 分级授权 · ${deliverySummary.autoCount} 项直出 · ${deliverySummary.configuredCount} 项已定版式`}
-                icon="sparkles.rectangle.stack"
-                iconTone="accent"
-                trailing={<Pill label="去配置" tone="accent" />}
+                icon="slider.horizontal.3"
+                iconTone="neutral"
+                value="去配置"
                 chevron
                 onPress={() => {
                   triggerLightHaptic();
@@ -818,17 +809,17 @@ export function ProactiveAutonomySheet({
               onSaveCloudPolicy?.({ communicationStyle: val });
             }}
             options={[
-              { value: 'ultra_brief', label: '极简人话' },
+              { value: 'ultra_brief', label: '简洁直给' },
               { value: 'balanced', label: '适中' },
               { value: 'detailed', label: '详细' },
             ]}
           />
           <Text style={[typography.caption2, { color: colors.textDim, paddingHorizontal: 2 }]}>
             {commStyle === 'ultra_brief'
-              ? '默认 3-5 行先给结论不说黑话，长成品放进 Word/PPT 文件卡片。'
+              ? '默认 3–5 行先给结论，完整资料放入文件卡片。'
               : commStyle === 'balanced'
-                ? '120-260 字先结论后要点，不客套。'
-                : '展开步骤与示例，依然先说结论。'}
+                ? '120–260 字先结论后要点。'
+                : '展开步骤与示例，先说结论。'}
           </Text>
         </View>
 
@@ -878,17 +869,17 @@ export function ProactiveAutonomySheet({
                 {notificationDiag?.permissionStatus === 'granted'
                   ? notificationDiag.nextFireTitle
                     ? `下一条：${notificationDiag.nextFireAtLabel ? `${notificationDiag.nextFireAtLabel} · ` : ''}${notificationDiag.nextFireTitle}`
-                    : '已就绪：将自动按课前 15 分钟、到期任务、L4 动态节点与每日收口响铃提醒。'
-                  : '完成授权后，EduPi 将出现在「iOS 设置 → 通知」中，并支持锁屏横幅、角标与专属提示音。'}
+                    : '已就绪：将按课前 15 分钟、到期任务与每日收口响铃提醒。'
+                  : '完成授权后，EduPi 将支持锁屏横幅、角标与专属提示音。'}
               </Text>
 
               {notificationDiag?.apnsRegistered ? (
                 <Text style={[typography.caption2, { color: colors.textDim }]}>
-                  APNs 远程推送通道已登记（Key QLMBSX2664 · {notificationDiag.apnsTokenPreview}）
+                  后台离线推送已连接
                 </Text>
               ) : (
                 <Text style={[typography.caption2, { color: colors.textDim }]}>
-                  云端 APNs 密钥已就绪（QLMBSX2664），授权后自动登记本机离线推送通道
+                  授权通知后将自动开启后台离线推送
                 </Text>
               )}
 
@@ -950,8 +941,8 @@ export function ProactiveAutonomySheet({
           variant="flat"
           footer="安全风险永远绕过静默直达提醒；所有家校草稿与档案改写严守人工审阅，绝不自动外发。">
           <Row
-            title="开启 L4 主动副驾"
-            subtitle="云端工作日每小时算法打分 + 按需后台草稿，夜间 22:30 潜意识整理"
+            title="开启主动协助"
+            subtitle="工作日定时关注课程与班务，夜间 22:30 自动整理观察摘要"
             trailing={
               <Switch
                 value={effectiveEnabled}
@@ -1065,7 +1056,7 @@ export function ProactiveAutonomySheet({
                 </View>
               ) : null}
               <Text style={[typography.caption2, { color: colors.textDim }]}>
-                云端常驻 Headless Pi（Magpie coding-free → coding-l1）持续守护，交付事项自动提前备好 80% 初稿
+                云端持续守护，重要事项自动提前备好初稿
               </Text>
             </View>
           </Card>
@@ -1120,10 +1111,10 @@ export function ProactiveAutonomySheet({
           </GroupedList>
         </View>
 
-        {/* 4. Subconscious Weak Signals & Nightly Dream Consolidation */}
+        {/* 4. Recent Observations & Nightly Consolidation */}
         <View style={{ gap: spacing.xs }}>
           <SectionHeader
-            title={`潜意识弱信号（${signals.length}）与洞察（${surfaced.length + brewing.length}）`}
+            title={`近期观察（${signals.length}）与趋势（${surfaced.length + brewing.length}）`}
           />
           {surfaced.length > 0 ? (
             <GroupedList variant="flat">
@@ -1176,15 +1167,15 @@ export function ProactiveAutonomySheet({
           ) : (
             <Card variant="soft" padding="sm">
               <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                日常对话与学生记录会自动沉淀隐式弱信号，夜间 22:30 自动整理成有证据洞察。
+                日常对话与学生记录会自动沉淀教学线索，每晚 22:30 自动整理成观察趋势。
               </Text>
             </Card>
           )}
 
           {onRunDream ? (
             <Button
-              title={runningDream ? '正在整理潜意识…' : '立即整理潜意识（Dream）'}
-              icon="sparkles"
+              title={runningDream ? '正在汇总教学观察…' : '立即汇总近期教学观察'}
+              icon="lightbulb"
               variant="secondary"
               loading={runningDream}
               onPress={onRunDream}
@@ -1205,7 +1196,7 @@ const styles = StyleSheet.create({
   },
   editorialHighlightCard: {
     position: 'relative',
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 2,
@@ -1224,37 +1215,22 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   pulseInner: {
-    paddingLeft: 17,
-    paddingRight: 15,
-    paddingTop: 14,
-    paddingBottom: 12,
+    padding: 16,
     gap: 10,
   },
   pulseIconCapsule: {
     width: 28,
     height: 28,
-    borderRadius: 9,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stackedTagsWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  metaTag: {
+  metaInlineRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  metaDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
+    flexShrink: 1,
   },
   deckCounterPill: {
     flexDirection: 'row',

@@ -328,7 +328,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 4,
-    marginBottom: -6,
+    paddingBottom: 2,
     gap: 12,
   },
 });

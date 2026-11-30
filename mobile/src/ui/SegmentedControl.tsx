@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated as RNAnimated,
   Pressable,
@@ -12,6 +12,7 @@ import {
 import { useTheme } from '@/theme';
 
 import { triggerSelectionHaptic } from './haptics';
+import { SPRING_CONFIGS, useReducedMotion } from './motionHooks';
 
 export interface SegmentOption<T extends string> {
   value: T;
@@ -33,13 +34,16 @@ export function SegmentedControl<T extends string>({
   style,
 }: SegmentedControlProps<T>) {
   const { colors, isDark, radii, typography } = useTheme();
+  const reduced = useReducedMotion();
   const [width, setWidth] = useState(0);
+  const hasMeasuredRef = useRef(false);
 
   const selectedIndex = Math.max(
     0,
     options.findIndex((option) => option.value === value),
   );
-  const trackPadding = 3;
+  // Nested radius math: outer radii.md (12) = inner radii.sm (8) + trackPadding (4)
+  const trackPadding = 4;
   const innerWidth = Math.max(0, width - trackPadding * 2);
   const thumbWidth = options.length > 0 ? innerWidth / options.length : 0;
 
@@ -47,13 +51,17 @@ export function SegmentedControl<T extends string>({
 
   useEffect(() => {
     if (thumbWidth <= 0) return;
+    const target = selectedIndex * thumbWidth;
+    if (!hasMeasuredRef.current || reduced) {
+      hasMeasuredRef.current = true;
+      translateX.setValue(target);
+      return;
+    }
     RNAnimated.spring(translateX, {
-      toValue: selectedIndex * thumbWidth,
-      useNativeDriver: true,
-      tension: 180,
-      friction: 22,
+      toValue: target,
+      ...SPRING_CONFIGS.snappy,
     }).start();
-  }, [selectedIndex, thumbWidth, translateX]);
+  }, [reduced, selectedIndex, thumbWidth, translateX]);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     setWidth(event.nativeEvent.layout.width);
@@ -67,7 +75,7 @@ export function SegmentedControl<T extends string>({
         styles.track,
         {
           backgroundColor: colors.surfaceSoft,
-          borderRadius: radii.sm + 2,
+          borderRadius: radii.md,
           padding: trackPadding,
           borderColor: colors.separator,
         },
@@ -83,7 +91,7 @@ export function SegmentedControl<T extends string>({
               borderRadius: radii.sm,
               borderColor: isDark ? colors.border : colors.separator,
               shadowColor: colors.shadowColor,
-              shadowOpacity: isDark ? 0.28 : 0.06,
+              shadowOpacity: isDark ? 0.24 : 0.06,
               shadowRadius: 3,
               shadowOffset: { width: 0, height: 1 },
               transform: [{ translateX }],
@@ -112,6 +120,7 @@ export function SegmentedControl<T extends string>({
                 {
                   color: active ? colors.text : colors.textMuted,
                   fontWeight: active ? '600' : '400',
+                  fontVariant: ['tabular-nums'],
                 },
               ]}>
               {option.label}
@@ -129,19 +138,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     position: 'relative',
-    minHeight: 36,
+    minHeight: 40,
     borderWidth: StyleSheet.hairlineWidth,
   },
   thumb: {
     position: 'absolute',
-    top: 3,
-    bottom: 3,
-    left: 3,
+    top: 4,
+    bottom: 4,
+    left: 4,
     borderWidth: StyleSheet.hairlineWidth,
   },
   segment: {
     flex: 1,
-    minHeight: 30,
+    minHeight: 32,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 8,

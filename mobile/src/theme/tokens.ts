@@ -43,9 +43,9 @@ export interface EduPiPalette {
 }
 
 /**
- * Editorial Light Palette:
- * Two calm neutrals (Cream #F3EEE3 + Ink #111111) + one deliberate accent (Burnt Orange #D9541E)
- * reserved strictly for primary actions, active focus bar, and urgent attention markers.
+ * Editorial Light Palette (Warm Oak & Paper Desk):
+ * 92% serene Warm Paper (#F3EEE3) + Ink (#111111); one focal Terracotta (#D9541E)
+ * reserved strictly for the single primary beacon or urgent state per screen.
  */
 export const lightPalette: EduPiPalette = {
   canvas: '#F3EEE3',
@@ -57,75 +57,77 @@ export const lightPalette: EduPiPalette = {
   textMuted: '#5A564E',
   textDim: '#8C867A',
   textMeta: '#6E6960',
-  separator: 'rgba(17, 17, 17, 0.09)',
-  border: 'rgba(17, 17, 17, 0.13)',
-  borderStrong: 'rgba(17, 17, 17, 0.25)',
+  separator: 'rgba(17, 17, 17, 0.08)',
+  border: 'rgba(17, 17, 17, 0.12)',
+  borderStrong: 'rgba(17, 17, 17, 0.24)',
   accent: '#D9541E',
   accentHover: '#BF4616',
   accentContrast: '#FFFFFF',
-  accentSoft: 'rgba(217, 84, 30, 0.11)',
-  accentBorder: 'rgba(217, 84, 30, 0.28)',
-  actionBg: '#D9541E',
-  actionContrast: '#FFFFFF',
+  accentSoft: 'rgba(217, 84, 30, 0.10)',
+  accentBorder: 'rgba(217, 84, 30, 0.26)',
+  // Primary buttons use calm editorial Ink; reserve variant="accent" for the single focal CTA
+  actionBg: '#111111',
+  actionContrast: '#FAF7F0',
   brand: '#111111',
   brandContrast: '#F3EEE3',
   success: '#2E5240',
-  successSoft: '#E5E2D6',
-  warning: '#D9541E',
-  warningSoft: 'rgba(217, 84, 30, 0.11)',
+  successSoft: 'rgba(46, 82, 64, 0.11)',
+  warning: '#B45309',
+  warningSoft: 'rgba(180, 83, 9, 0.11)',
   danger: '#B42318',
   dangerSoft: 'rgba(180, 35, 24, 0.10)',
   purple: '#5A564E',
   purpleSoft: '#EAE3D5',
-  glassTint: 'rgba(243, 238, 227, 0.90)',
+  glassTint: 'rgba(243, 238, 227, 0.80)',
   shadowColor: '#111111',
 };
 
 /**
- * Editorial Dark Palette:
- * Two calm neutrals (Charcoal #1E1E1C + Warm Sand #D8CBB3) + one deliberate accent (Electric Blue #2F6BFF)
- * reserved strictly for primary actions, active focus bar, and urgent attention markers.
+ * Editorial Dark Palette (Calm Deep Charcoal):
+ * True deep charcoal (#141413) with crisp 3-step surface elevation (#1C1C1A -> #252522 -> #2D2D29),
+ * Warm Sand ink (#D8CBB3), editorial Amber warning (#E5A93C), and Electric Blue (#2F6BFF) focal accent.
  */
 export const darkPalette: EduPiPalette = {
-  canvas: '#1E1E1C',
-  canvasPlain: '#1E1E1C',
-  surface: '#262623',
-  surfaceSoft: '#292926',
-  surfaceElevated: '#30302C',
-  text: '#D8CBB3',
-  textMuted: '#9E9482',
-  textDim: '#6F685B',
-  textMeta: '#877F70',
-  separator: 'rgba(216, 203, 179, 0.10)',
-  border: 'rgba(216, 203, 179, 0.15)',
-  borderStrong: 'rgba(216, 203, 179, 0.28)',
+  canvas: '#141413',
+  canvasPlain: '#141413',
+  surface: '#1C1C1A',
+  surfaceSoft: '#252522',
+  surfaceElevated: '#2D2D29',
+  text: '#E0D5C0',
+  textMuted: '#A19785',
+  textDim: '#736C5F',
+  textMeta: '#8B8374',
+  separator: 'rgba(224, 213, 192, 0.09)',
+  border: 'rgba(224, 213, 192, 0.14)',
+  borderStrong: 'rgba(224, 213, 192, 0.26)',
   accent: '#2F6BFF',
   accentHover: '#4A80FF',
   accentContrast: '#FFFFFF',
-  accentSoft: 'rgba(47, 107, 255, 0.16)',
-  accentBorder: 'rgba(47, 107, 255, 0.36)',
-  actionBg: '#2F6BFF',
-  actionContrast: '#FFFFFF',
-  brand: '#D8CBB3',
-  brandContrast: '#1E1E1C',
-  success: '#84B89B',
-  successSoft: 'rgba(132, 184, 155, 0.14)',
-  warning: '#2F6BFF',
-  warningSoft: 'rgba(47, 107, 255, 0.16)',
+  accentSoft: 'rgba(47, 107, 255, 0.15)',
+  accentBorder: 'rgba(47, 107, 255, 0.34)',
+  actionBg: '#E0D5C0',
+  actionContrast: '#141413',
+  brand: '#E0D5C0',
+  brandContrast: '#141413',
+  success: '#7EB896',
+  successSoft: 'rgba(126, 184, 150, 0.14)',
+  warning: '#E5A93C',
+  warningSoft: 'rgba(229, 169, 60, 0.14)',
   danger: '#F0756E',
-  dangerSoft: 'rgba(240, 117, 110, 0.15)',
-  purple: '#9E9482',
-  purpleSoft: '#292926',
-  glassTint: 'rgba(30, 30, 28, 0.90)',
+  dangerSoft: 'rgba(240, 117, 110, 0.14)',
+  purple: '#A19785',
+  purpleSoft: '#252522',
+  glassTint: 'rgba(20, 20, 19, 0.80)',
   shadowColor: '#000000',
 };
 
+// Strict 4px radius scale matching nested radius math (outer = inner + padding)
 export const radii = {
   xs: 6,
   sm: 8,
   md: 12,
-  lg: 14,
-  xl: 18,
+  lg: 16,
+  xl: 20,
   pill: 999,
 } as const;
 
@@ -150,31 +152,31 @@ export const typography = {
     fontSize: 32,
     lineHeight: 38,
     fontWeight: '700' as const,
-    letterSpacing: -0.5,
+    letterSpacing: -0.35,
   },
   title1: {
     fontSize: 26,
     lineHeight: 32,
     fontWeight: '700' as const,
-    letterSpacing: -0.35,
+    letterSpacing: -0.2,
   },
   title2: {
     fontSize: 20,
     lineHeight: 26,
     fontWeight: '600' as const,
-    letterSpacing: -0.25,
+    letterSpacing: 0,
   },
   title3: {
     fontSize: 17,
     lineHeight: 23,
     fontWeight: '600' as const,
-    letterSpacing: -0.15,
+    letterSpacing: 0,
   },
   headline: {
     fontSize: 16,
     lineHeight: 22,
     fontWeight: '600' as const,
-    letterSpacing: -0.1,
+    letterSpacing: 0,
   },
   body: {
     fontSize: 15,
@@ -204,37 +206,48 @@ export const typography = {
   caption2: {
     fontSize: 11,
     lineHeight: 14,
-    fontWeight: '600' as const,
-    letterSpacing: 0.2,
+    fontWeight: '500' as const,
+    letterSpacing: 0.15,
   },
 } as const;
 
 /**
- * Astryx-aligned three-band Motion Tokens + tactile spring physics.
- * Durations obey Reduce Motion (clamped <= 200ms in motionHooks.ts).
+ * Unified Apple-craft Spring Physics & Three-Band Motion Tokens.
+ * All native springs strictly run with `useNativeDriver: true` (zero Reanimated).
  */
+export const SPRING_CONFIGS = {
+  // Critically damped press-in: taut, zero wobble
+  pressIn: { stiffness: 500, damping: 38, mass: 0.7, useNativeDriver: true },
+  // Crisp Apple rebound on press-out
+  pressOut: { stiffness: 380, damping: 26, mass: 0.8, useNativeDriver: true },
+  // SegmentedControl thumb, Tab indicator, Toast, Capsule entrance
+  snappy: { stiffness: 360, damping: 26, mass: 0.85, useNativeDriver: true },
+  // Launch wordmark, Login π handoff, FloatingAiBot edge snap, RollingNumber
+  gentle: { stiffness: 250, damping: 26, mass: 0.95, useNativeDriver: true },
+} as const;
+
 export const motion = {
   pressScale: 0.975,
   rowPressScale: 0.988,
   durationFastMin: 130,
   durationFast: 175,
   durationFastMax: 230,
-  durationMediumMin: 310,
-  durationMedium: 410,
-  durationMediumMax: 550,
-  durationSlowMin: 730,
-  durationSlow: 975,
-  durationSlowMax: 1300,
-  durationExit: 175,
-  reduceMotionCap: 200,
+  durationMediumMin: 280,
+  durationMedium: 360,
+  durationMediumMax: 480,
+  durationSlowMin: 680,
+  durationSlow: 920,
+  durationSlowMax: 1200,
+  durationExit: 170,
+  reduceMotionCap: 180,
   springSnappy: {
-    damping: 24,
+    damping: 26,
     stiffness: 360,
     mass: 0.85,
   },
   springGentle: {
     damping: 26,
-    stiffness: 240,
+    stiffness: 250,
     mass: 0.95,
   },
   fast: 175,
@@ -245,8 +258,8 @@ export const motion = {
  * Monochrome editorial warm stone / charcoal tones for avatars (zero rainbow clutter).
  */
 export const avatarTones = [
-  { bgLight: '#E7E0D2', textLight: '#111111', bgDark: '#2C2B28', textDark: '#D8CBB3' },
-  { bgLight: '#E1D9C9', textLight: '#292622', bgDark: '#32302B', textDark: '#E2D6C0' },
-  { bgLight: '#EAE3D5', textLight: '#3D3932', bgDark: '#282825', textDark: '#C9BC9F' },
-  { bgLight: '#DCD3C2', textLight: '#111111', bgDark: '#36332D', textDark: '#D8CBB3' },
+  { bgLight: '#E7E0D2', textLight: '#111111', bgDark: '#2A2926', textDark: '#E0D5C0' },
+  { bgLight: '#E1D9C9', textLight: '#292622', bgDark: '#302E29', textDark: '#E6DBC6' },
+  { bgLight: '#EAE3D5', textLight: '#3D3932', bgDark: '#252522', textDark: '#CFC3A9' },
+  { bgLight: '#DCD3C2', textLight: '#111111', bgDark: '#35322C', textDark: '#E0D5C0' },
 ] as const;

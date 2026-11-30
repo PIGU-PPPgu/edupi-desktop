@@ -1,7 +1,7 @@
 import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { type SFSymbol } from 'expo-symbols';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated as RNAnimated,
   Pressable,
@@ -14,7 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { GlobalWalkieTalkieHost } from '@/components/GlobalWalkieTalkieHost';
 import { useTheme } from '@/theme';
-import { SymbolIcon, triggerSelectionHaptic } from '@/ui';
+import { SPRING_CONFIGS, SymbolIcon, triggerSelectionHaptic, useReducedMotion } from '@/ui';
 
 type ExpoTabBarProps = Parameters<NonNullable<React.ComponentProps<typeof Tabs>['tabBar']>>[0];
 
@@ -48,10 +48,85 @@ const TAB_SPECS: readonly TabSpec[] = [
   },
 ];
 
+function TabBarItem({
+  spec,
+  isFocused,
+  onPress,
+}: {
+  spec: TabSpec;
+  isFocused: boolean;
+  onPress: () => void;
+}) {
+  const { colors } = useTheme();
+  const reduced = useReducedMotion();
+  const [iconScale] = useState(() => new RNAnimated.Value(1));
+  const wasFocusedRef = useRef(isFocused);
+
+  useEffect(() => {
+    const prev = wasFocusedRef.current;
+    wasFocusedRef.current = isFocused;
+    if (!prev && isFocused && !reduced) {
+      iconScale.setValue(0.92);
+      RNAnimated.spring(iconScale, {
+        toValue: 1,
+        stiffness: 420,
+        damping: 20,
+        mass: 0.72,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [iconScale, isFocused, reduced]);
+
+  return (
+    <Pressable
+      accessibilityRole="tab"
+      accessibilityState={{ selected: isFocused }}
+      accessibilityLabel={spec.label}
+      onPress={onPress}
+      onPressIn={() => {
+        if (reduced) return;
+        RNAnimated.spring(iconScale, {
+          toValue: 0.9,
+          ...SPRING_CONFIGS.pressIn,
+        }).start();
+      }}
+      onPressOut={() => {
+        if (reduced) return;
+        RNAnimated.spring(iconScale, {
+          toValue: 1,
+          ...SPRING_CONFIGS.pressOut,
+        }).start();
+      }}
+      style={styles.tabItem}>
+      <RNAnimated.View style={{ transform: [{ scale: iconScale }] }}>
+        <SymbolIcon
+          name={isFocused ? spec.activeIcon : spec.icon}
+          size={20}
+          color={isFocused ? colors.text : colors.textDim}
+          weight={isFocused ? 'semibold' : 'regular'}
+        />
+      </RNAnimated.View>
+      <Text
+        numberOfLines={1}
+        style={[
+          styles.tabLabel,
+          {
+            color: isFocused ? colors.text : colors.textDim,
+            fontWeight: isFocused ? '600' : '400',
+          },
+        ]}>
+        {spec.label}
+      </Text>
+    </Pressable>
+  );
+}
+
 function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
+  const reduced = useReducedMotion();
   const [barWidth, setBarWidth] = useState(0);
+  const hasMeasuredRef = useRef(false);
 
   const visibleRoutes = state.routes.filter((r) => TAB_SPECS.some((spec) => spec.name === r.name));
   const activeRouteName = state.routes[state.index]?.name;
@@ -65,13 +140,17 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
 
   useEffect(() => {
     if (slotWidth <= 0) return;
+    const target = activeIdx * slotWidth;
+    if (!hasMeasuredRef.current || reduced) {
+      hasMeasuredRef.current = true;
+      indicatorX.setValue(target);
+      return;
+    }
     RNAnimated.spring(indicatorX, {
-      toValue: activeIdx * slotWidth,
-      useNativeDriver: true,
-      tension: 180,
-      friction: 22,
+      toValue: target,
+      ...SPRING_CONFIGS.snappy,
     }).start();
-  }, [activeIdx, indicatorX, slotWidth]);
+  }, [activeIdx, indicatorX, reduced, slotWidth]);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     setBarWidth(event.nativeEvent.layout.width);
@@ -135,31 +214,12 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
           };
 
           return (
-            <Pressable
+            <TabBarItem
               key={route.key}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: isFocused }}
-              accessibilityLabel={spec.label}
+              spec={spec}
+              isFocused={isFocused}
               onPress={onPress}
-              style={styles.tabItem}>
-              <SymbolIcon
-                name={isFocused ? spec.activeIcon : spec.icon}
-                size={20}
-                color={isFocused ? colors.text : colors.textDim}
-                weight={isFocused ? 'semibold' : 'regular'}
-              />
-              <Text
-                numberOfLines={1}
-                style={[
-                  styles.tabLabel,
-                  {
-                    color: isFocused ? colors.text : colors.textDim,
-                    fontWeight: isFocused ? '600' : '400',
-                  },
-                ]}>
-                {spec.label}
-              </Text>
-            </Pressable>
+            />
           );
         })}
       </View>
@@ -210,17 +270,17 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingTop: 9,
+    paddingTop: 8,
   },
   tabItem: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 3,
+    gap: 4,
     minHeight: 44,
   },
   tabLabel: {
-    fontSize: 10.5,
+    fontSize: 11,
     letterSpacing: 0.1,
   },
 });

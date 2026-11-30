@@ -939,7 +939,7 @@ const styles = StyleSheet.create({
   },
   graphNode: {
     position: 'absolute',
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     justifyContent: 'center',
   },
   nodeInnerRow: {

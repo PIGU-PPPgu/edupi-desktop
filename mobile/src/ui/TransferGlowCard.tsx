@@ -17,6 +17,7 @@ interface TransferGlowOverlayProps {
 export function TransferGlowOverlay({ active }: TransferGlowOverlayProps) {
   const { colors } = useTheme();
   const reduced = useReducedMotion();
+  const [width, setWidth] = useState(320);
   const [sweep] = useState(() => new RNAnimated.Value(0));
   const [opacity] = useState(() => new RNAnimated.Value(0));
 
@@ -60,11 +61,17 @@ export function TransferGlowOverlay({ active }: TransferGlowOverlayProps) {
 
   const translateX = sweep.interpolate({
     inputRange: [-1, 1.4],
-    outputRange: [-220, 340],
+    outputRange: [-Math.max(120, width * 0.45), Math.max(240, width + 120)],
   });
 
   return (
-    <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.clip]}>
+    <View
+      pointerEvents="none"
+      onLayout={(e) => {
+        const w = e.nativeEvent.layout.width;
+        if (w > 0 && Math.abs(w - width) > 2) setWidth(w);
+      }}
+      style={[StyleSheet.absoluteFill, styles.clip]}>
       <RNAnimated.View
         style={[
           styles.beam,

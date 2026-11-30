@@ -32,6 +32,7 @@ export function MetaballQuickMenu({
   const { colors, isDark, radii, typography } = useTheme();
   const reduced = useReducedMotion();
   const [open, setOpen] = useState(false);
+  const [rendered, setRendered] = useState(false);
 
   const [progress] = useState(() => new RNAnimated.Value(0));
   const [itemAnims] = useState(() => actions.map(() => new RNAnimated.Value(0)));
@@ -45,22 +46,28 @@ export function MetaballQuickMenu({
     RNAnimated.spring(progress, {
       toValue: open ? 1 : 0,
       useNativeDriver: true,
-      tension: 200,
-      friction: 18,
+      stiffness: 340,
+      damping: 26,
+      mass: 0.85,
     }).start();
 
     const ordered = open ? itemAnims : [...itemAnims].reverse();
     RNAnimated.stagger(
-      36,
+      28,
       ordered.map((anim) =>
         RNAnimated.spring(anim, {
           toValue: open ? 1 : 0,
           useNativeDriver: true,
-          tension: 210,
-          friction: 17,
+          stiffness: 340,
+          damping: 26,
+          mass: 0.85,
         }),
       ),
-    ).start();
+    ).start(({ finished }) => {
+      if (finished && !open) {
+        setRendered(false);
+      }
+    });
   }, [itemAnims, open, progress, reduced]);
 
   const plusRotate = progress.interpolate({
@@ -70,8 +77,8 @@ export function MetaballQuickMenu({
 
   return (
     <View style={styles.wrap}>
-      {open ? (
-        <View style={styles.dropletsRow}>
+      {rendered ? (
+        <View pointerEvents={open ? 'auto' : 'none'} style={styles.dropletsRow}>
           {actions.map((item, idx) => {
             const anim = itemAnims[idx] ?? progress;
             const translateY = anim.interpolate({
@@ -135,7 +142,13 @@ export function MetaballQuickMenu({
         accessibilityLabel={open ? '收起快捷菜单' : triggerLabel}
         onPress={() => {
           triggerLightHaptic();
-          setOpen((v) => !v);
+          if (!open) {
+            setRendered(true);
+            setOpen(true);
+          } else {
+            setOpen(false);
+            if (reduced) setRendered(false);
+          }
         }}
         style={({ pressed }) => [
           styles.triggerPill,
@@ -187,7 +200,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 13,
     paddingVertical: 9,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   triggerPill: {
     flexDirection: 'row',
@@ -195,7 +208,7 @@ const styles = StyleSheet.create({
     gap: 7,
     paddingHorizontal: 15,
     paddingVertical: 10,
-    borderWidth: StyleSheet.hairlineWidth * 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
     shadowOffset: { width: 0, height: 4 },
     shadowRadius: 10,
   },

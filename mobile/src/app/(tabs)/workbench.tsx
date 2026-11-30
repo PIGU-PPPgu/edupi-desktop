@@ -236,10 +236,10 @@ export default function ArchiveScreen() {
     {
       key: 'urgent_call',
       title: '小派紧急来电',
-      meta: '仿微信呼入 · 语音汇报',
+      meta: '重要事项语音呼入',
       icon: 'phone.badge.waveform.fill',
-      highlight: true,
-      badge: '体验',
+      highlight: false,
+      badge: undefined,
       onPress: () => {
         triggerLightHaptic();
         setUrgentCallOpen(true);
@@ -380,50 +380,50 @@ export default function ArchiveScreen() {
               </Text>
               <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
                 {activeWorkspace
-                  ? `工作区 ${activeWorkspace.id.slice(0, 8).toUpperCase()} · ${students.length} 名学生`
+                  ? `已同步云端 · ${students.length} 名学生`
                   : '点击切换工作区与运行空间'}
               </Text>
             </View>
-            <Pill label={runtimePillLabel} tone="accent" />
+            <Pill label={runtimePillLabel} tone="neutral" />
           </Pressable>
 
           <View style={[styles.metricRow, { borderTopColor: colors.separator }]}>
-            {metrics.map((m) => (
-              <Pressable
-                key={m.key}
-                accessibilityRole="button"
-                onPress={m.onPress}
-                style={({ pressed }) => [
-                  styles.metricCell,
-                  {
-                    backgroundColor: m.accent ? colors.accentSoft : colors.surfaceSoft,
-                    borderRadius: radii.md,
-                    opacity: pressed ? 0.78 : 1,
-                  },
-                ]}>
-                <Text
-                  style={[
-                    typography.title3,
-                    {
-                      color: m.accent ? colors.accent : colors.text,
-                      fontWeight: '700',
-                      fontVariant: ['tabular-nums'],
-                    },
+            {metrics.map((m, idx) => (
+              <React.Fragment key={m.key}>
+                {idx > 0 ? (
+                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={m.onPress}
+                  style={({ pressed }) => [
+                    styles.metricCell,
+                    { opacity: pressed ? 0.65 : 1 },
                   ]}>
-                  {m.value}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    typography.caption2,
-                    {
-                      color: m.accent ? colors.accent : colors.textMuted,
-                      fontWeight: m.accent ? '600' : '500',
-                    },
-                  ]}>
-                  {m.label}
-                </Text>
-              </Pressable>
+                  <Text
+                    style={[
+                      typography.title3,
+                      {
+                        color: m.accent ? colors.accent : colors.text,
+                        fontWeight: '700',
+                        fontVariant: ['tabular-nums'],
+                      },
+                    ]}>
+                    {m.value}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      typography.caption2,
+                      {
+                        color: colors.textMuted,
+                        fontWeight: '500',
+                      },
+                    ]}>
+                    {m.label}
+                  </Text>
+                </Pressable>
+              </React.Fragment>
             ))}
           </View>
         </View>
@@ -433,47 +433,50 @@ export default function ArchiveScreen() {
       <View style={{ gap: spacing.xs }}>
         <SectionHeader title="常用直达" />
         <View style={styles.tileGrid}>
-          {coreTiles.map((tile) => (
-            <Pressable
-              key={tile.key}
-              accessibilityRole="button"
-              onPress={tile.onPress}
-              style={({ pressed }) => [
-                styles.tileCard,
-                {
-                  backgroundColor: colors.surface,
-                  borderColor: tile.highlight ? colors.accent + '44' : colors.separator,
-                  borderRadius: radii.lg,
-                  opacity: pressed ? 0.84 : 1,
-                  transform: [{ scale: pressed ? 0.98 : 1 }],
-                },
-              ]}>
-              <View style={styles.tileTop}>
-                <View
-                  style={[
-                    styles.tileIconWrap,
+          {[coreTiles.slice(0, 2), coreTiles.slice(2, 4)].map((pair, rIdx) => (
+            <View key={rIdx} style={styles.tileRow}>
+              {pair.map((tile) => (
+                <Pressable
+                  key={tile.key}
+                  accessibilityRole="button"
+                  onPress={tile.onPress}
+                  style={({ pressed }) => [
+                    styles.tileCard,
                     {
-                      backgroundColor: tile.highlight ? colors.accentSoft : colors.surfaceSoft,
-                      borderRadius: radii.md,
+                      backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                      borderColor: tile.highlight ? colors.accentBorder : colors.border,
+                      borderRadius: radii.lg,
+                      transform: [{ scale: pressed ? 0.98 : 1 }],
                     },
                   ]}>
-                  <SymbolIcon
-                    name={tile.icon}
-                    size={17}
-                    color={tile.highlight ? colors.accent : colors.text}
-                  />
-                </View>
-                {tile.badge ? <Pill label={tile.badge} tone="accent" /> : null}
-              </View>
-              <View style={{ gap: 2 }}>
-                <Text numberOfLines={1} style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
-                  {tile.title}
-                </Text>
-                <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
-                  {tile.meta}
-                </Text>
-              </View>
-            </Pressable>
+                  <View style={styles.tileTop}>
+                    <View
+                      style={[
+                        styles.tileIconWrap,
+                        {
+                          backgroundColor: tile.highlight ? colors.accentSoft : colors.surfaceSoft,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      <SymbolIcon
+                        name={tile.icon}
+                        size={17}
+                        color={tile.highlight ? colors.accent : colors.text}
+                      />
+                    </View>
+                    {tile.badge ? <Pill label={tile.badge} tone="neutral" /> : null}
+                  </View>
+                  <View style={{ gap: 2 }}>
+                    <Text numberOfLines={1} style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                      {tile.title}
+                    </Text>
+                    <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                      {tile.meta}
+                    </Text>
+                  </View>
+                </Pressable>
+              ))}
+            </View>
           ))}
         </View>
       </View>
@@ -502,7 +505,7 @@ export default function ArchiveScreen() {
                 title="谈话录音库"
                 subtitle="原生录音 · 在线回放 · 转写"
                 icon="waveform"
-                iconTone="accent"
+                iconTone="neutral"
                 value={recordingsCount > 0 ? `${recordingsCount} 条` : undefined}
                 chevron
                 onPress={() => setRecordingsOpen(true)}
@@ -522,7 +525,7 @@ export default function ArchiveScreen() {
 
       {/* 4. AI Capabilities & Ecosystem Connectors */}
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="能力引擎与生态" />
+        <SectionHeader title="协作能力与生态" />
         <GroupedList variant="flat">
           <Row
             title="主动交付权限与版式记忆"
@@ -533,28 +536,21 @@ export default function ArchiveScreen() {
                   ? '详细'
                   : l4CockpitQuery.data?.policy?.communicationStyle === 'balanced'
                     ? '适中'
-                    : '极简人话';
-              return `${s.autoCount} 项直出成品 · ${s.configuredCount} 项已定版式 · ${styleLabel}`;
+                    : '简洁直给';
+              return `${s.autoCount} 项直出 · ${s.configuredCount} 项已定版式 · ${styleLabel}`;
             })()}
-            icon="sparkles.rectangle.stack"
-            iconTone="accent"
-            trailing={
-              <Pill
-                label={`${summarizeDeliverablePolicy(l4CockpitQuery.data).autoCount} 项直出`}
-                tone="accent"
-              />
-            }
+            icon="slider.horizontal.3"
+            iconTone="neutral"
+            value={`${summarizeDeliverablePolicy(l4CockpitQuery.data).autoCount} 项直出`}
             chevron
             onPress={() => setDeliveryPolicyOpen(true)}
           />
           <Row
-            title="万事留痕班务引擎"
+            title="万事留痕班务"
             subtitle={wslh.linked ? `${wslh.activeClassName || '已连接'} · 小程序实时同步` : '绑定解锁考勤、积分与风险台账'}
             icon="person.3.sequence"
-            iconTone={wslh.linked ? 'accent' : 'neutral'}
-            trailing={
-              <Pill label={wslh.linked ? '已连接' : '去绑定'} tone={wslh.linked ? 'accent' : 'neutral'} />
-            }
+            iconTone="neutral"
+            value={wslh.linked ? '已连接' : '去绑定'}
             chevron
             onPress={() => setWslhConnectOpen(true)}
           />
@@ -562,33 +558,28 @@ export default function ArchiveScreen() {
             title="中国生态连接器"
             subtitle="飞书 · 钉钉 · 企微 · flomo · 语雀 · WPS"
             icon="link"
-            iconTone={(connectorsQuery.data?.connected_count ?? 0) > 0 ? 'accent' : 'neutral'}
-            trailing={
-              <Pill
-                label={
-                  (connectorsQuery.data?.connected_count ?? 0) > 0
-                    ? `已接 ${connectorsQuery.data?.connected_count}`
-                    : '12 生态'
-                }
-                tone={(connectorsQuery.data?.connected_count ?? 0) > 0 ? 'accent' : 'neutral'}
-              />
+            iconTone="neutral"
+            value={
+              (connectorsQuery.data?.connected_count ?? 0) > 0
+                ? `已接 ${connectorsQuery.data?.connected_count}`
+                : '12 项'
             }
             chevron
             onPress={() => setConnectorsOpen(true)}
           />
           <Row
-            title="Core 能力包 · 溯源 · 防错发"
-            subtitle="4 大官方能力包 · R04 原文溯源 · 家长防错发 · 复盘流"
+            title="教学规范与家校发送检查"
+            subtitle="教学方案 · 档案溯源 · 家校防错发 · 复盘"
             icon="checkmark.shield"
-            iconTone="accent"
+            iconTone="neutral"
             chevron
             onPress={() => setCoreCapOpen(true)}
           />
           <Row
-            title="Agent Harness · 47 项 Core 技能与 MCP"
-            subtitle={`${toolsCount} 工具 · ${enabledSkillsCount} 空间技能 · 47 Core 技能 · ${enabledMcpCount} MCP`}
-            icon="cpu"
-            iconTone="accent"
+            title="教学技能与工具扩展"
+            subtitle={`${toolsCount} 项工具 · ${enabledSkillsCount} 项空间技能 · ${enabledMcpCount} 项外部扩展`}
+            icon="square.grid.2x2"
+            iconTone="neutral"
             chevron
             onPress={() => setHarnessOpen(true)}
           />
@@ -596,11 +587,11 @@ export default function ArchiveScreen() {
             title="云端 AI 模型与密钥"
             subtitle={
               aiConfigQuery.data?.active_source
-                ? `${aiConfigQuery.data.provider} · ${aiConfigQuery.data.model_id} · AES-256`
-                : '需配置您自己的模型/语音/生图 Key（AES-256 加密）'
+                ? `${aiConfigQuery.data.provider} · ${aiConfigQuery.data.model_id}`
+                : '配置您自己的模型、语音与生图密钥（加密保存）'
             }
-            icon="sparkles"
-            iconTone={aiConfigQuery.data?.active_source ? 'accent' : 'neutral'}
+            icon="key"
+            iconTone="neutral"
             chevron
             onPress={() => setAiConfigOpen(true)}
           />
@@ -623,27 +614,27 @@ export default function ArchiveScreen() {
               {isOwnerAccount ? (
                 <Row
                   title="内测邀请码与成员管理"
-                  subtitle="生成 TestFlight 邀请码 · 查看已邀请名单 · 管理配额"
+                  subtitle="生成邀请码 · 查看已激活名单 · 管理配额"
                   icon="person.badge.key"
-                  iconTone="accent"
-                  trailing={<Pill label="Owner" tone="accent" />}
+                  iconTone="neutral"
+                  value="管理员"
                   chevron
                   onPress={() => setBetaAdminOpen(true)}
                 />
               ) : null}
               <Row
                 title="新手入门教程"
-                subtitle="30 秒看懂在哪填 Key、怎么用小派与高频玩法"
+                subtitle="30 秒了解密钥配置与常用协作方式"
                 icon="book.pages"
-                iconTone="accent"
+                iconTone="neutral"
                 chevron
                 onPress={() => setOnboardingOpen(true)}
               />
               <Row
-                title="更新日志（说人话版）"
-                subtitle={`查看每次版本更新了什么 · ${CURRENT_APP_VERSION} (Build ${CURRENT_APP_BUILD})`}
-                icon="sparkles.rectangle.stack"
-                iconTone="accent"
+                title="版本更新记录"
+                subtitle={`查看近期更新内容 · ${CURRENT_APP_VERSION} (Build ${CURRENT_APP_BUILD})`}
+                icon="doc.text"
+                iconTone="neutral"
                 chevron
                 onPress={() => setChangelogOpen(true)}
               />
@@ -651,8 +642,8 @@ export default function ArchiveScreen() {
                 title="使用数据隐私治理"
                 subtitle={
                   privacyQuery.data?.privacy?.consent_enabled
-                    ? '已授权本地/改进统计 · 点此关闭并清空记录'
-                    : '默认关闭统计（零上传）· 点此切换授权'
+                    ? '已开启仅本地统计 · 点此关闭并清空记录'
+                    : '默认关闭统计（零上传）· 点此切换'
                 }
                 icon="hand.raised"
                 chevron
@@ -672,11 +663,11 @@ export default function ArchiveScreen() {
                 }}
               />
               <Row
-                title="灵动岛与 5 款桌面小组件"
+                title="灵动岛与桌面小组件"
                 subtitle="触发 12 秒灵动岛演示；长按桌面可添 5 款小组件"
                 icon="rectangle.3.group"
-                iconTone="accent"
-                trailing={<Pill label="测试灵动岛" tone="accent" />}
+                iconTone="neutral"
+                value="测试灵动岛"
                 chevron
                 onPress={triggerLiveActivityDemo}
               />
@@ -817,24 +808,30 @@ const styles = StyleSheet.create({
   },
   metricRow: {
     flexDirection: 'row',
-    gap: 8,
+    alignItems: 'center',
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  metricDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 28,
   },
   metricCell: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
+    paddingVertical: 4,
     gap: 2,
   },
   tileGrid: {
+    gap: 12,
+  },
+  tileRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
+    gap: 12,
   },
   tileCard: {
-    width: '48.3%',
+    flex: 1,
     padding: 14,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 12,

@@ -43,7 +43,9 @@ export function EmptyState({
         style={[
           styles.medallion,
           {
-            backgroundColor: colors.surfaceSoft,
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderWidth: StyleSheet.hairlineWidth,
             borderRadius: radii.md,
           },
         ]}>
