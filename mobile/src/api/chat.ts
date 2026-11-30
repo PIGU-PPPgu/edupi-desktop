@@ -2447,3 +2447,95 @@ export async function fetchAppReleaseInfo(workspaceId: string) {
     query: { mode: 'app_release' },
   });
 }
+
+// =============================================================================
+// M45 Classroom Acoustic Copilot & Post-Class Evidence-Grade Obsidian Review
+// =============================================================================
+
+export interface ClassroomLiveNudgeResponse {
+  ok: boolean;
+  kind: 'missed_point' | 'deepen' | 'pace' | 'praise' | string;
+  nudge: string;
+  detail: string;
+  tokens_used: number | null;
+}
+
+export async function requestClassroomLiveNudge(
+  workspaceId: string,
+  params: {
+    lessonTitle: string;
+    subject?: string;
+    className?: string;
+    currentStage: string;
+    remainingMin: number;
+    uncoveredPoints: string[];
+    transcriptTail: string;
+    fakeQuestionCount: number;
+    monologueSec: number;
+    waitTimeCount: number;
+  },
+): Promise<ClassroomLiveNudgeResponse> {
+  return chatFetch<ClassroomLiveNudgeResponse>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'classroom_live_nudge',
+      lesson_title: params.lessonTitle,
+      subject: params.subject ?? '',
+      class_name: params.className ?? '',
+      current_stage: params.currentStage,
+      remaining_min: params.remainingMin,
+      uncovered_points: params.uncoveredPoints,
+      transcript_tail: params.transcriptTail.slice(-680),
+      fake_question_count: params.fakeQuestionCount,
+      monologue_sec: params.monologueSec,
+      wait_time_count: params.waitTimeCount,
+    },
+  });
+}
+
+export interface ClassroomPostReviewResponse {
+  ok: boolean;
+  review_markdown: string;
+  obsidian_markdown: string;
+  reflection_id: string | null;
+  artifact_id: string | null;
+  asr_source: string;
+  transcript_chars: number;
+  tokens_used: number | null;
+  privacy: string;
+}
+
+export async function generateClassroomPostReview(
+  workspaceId: string,
+  params: {
+    lessonTitle: string;
+    subject?: string;
+    className?: string;
+    durationSec: number;
+    liveTranscript: string;
+    audioSlicesBase64?: string[];
+    stages: { title: string; plannedMinutes: number; actualSeconds: number }[];
+    checklist: { text: string; covered: boolean }[];
+    acoustics: Record<string, unknown>;
+    boardSnaps: { timestampSec: number; note?: string }[];
+    autoDeleteAudioDays: number;
+  },
+): Promise<ClassroomPostReviewResponse> {
+  return chatFetch<ClassroomPostReviewResponse>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'classroom_post_review',
+      lesson_title: params.lessonTitle,
+      subject: params.subject ?? '',
+      class_name: params.className ?? '',
+      duration_sec: params.durationSec,
+      live_transcript: params.liveTranscript,
+      ...(params.audioSlicesBase64?.length ? { audio_slices_base64: params.audioSlicesBase64 } : {}),
+      stages: params.stages,
+      checklist: params.checklist,
+      acoustics: params.acoustics,
+      board_snaps: params.boardSnaps,
+      auto_delete_audio_days: params.autoDeleteAudioDays,
+    },
+  });
+}

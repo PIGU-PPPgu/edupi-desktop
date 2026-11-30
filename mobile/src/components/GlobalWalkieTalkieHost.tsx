@@ -24,19 +24,27 @@ import {
   type ActiveBackgroundRun,
   type RecentlyCompletedRun,
 } from '@/api';
+import { LivingPiFab } from '@/components/LivingPiFab';
+import { isLikelyNetworkError } from '@/state/offlineQueue';
+import { useRemindersQuery } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
-  FloatingAiBot,
+  Button,
+  GroupedList,
+  Row,
+  Sheet,
   SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import type { FloatingBotStatusMode } from '@/ui/FloatingAiBot';
 import { readRecordingUriAsBase64, releaseCallAudioSession } from '@/utils/audioPlayback';
 import { normalizeMicLevelDb } from '@/utils/botCallState';
+import { enqueueOfflineOutbox, persistFileForOutbox } from '@/utils/offlineOutbox';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
 import {
   sendWalkieTalkieCommand,
@@ -136,13 +144,23 @@ export function GlobalWalkieTalkieHost() {
   const [result, setResult] = useState<ResultState | null>(null);
   const [undoing, setUndoing] = useState(false);
 
-  // Global Background AI Task Tracker (Live Dynamic-Island-style capsule across all tabs!)
+  // Global Background AI Task Tracker & Ambient Breathing Halo State (M44)
   const [activeRuns, setActiveRuns] = useState<ActiveBackgroundRun[]>([]);
   const [completedBanner, setCompletedBanner] = useState<RecentlyCompletedRun | null>(null);
+  const [completedGlowRun, setCompletedGlowRun] = useState<RecentlyCompletedRun | null>(null);
+  const [botPokeToken, setBotPokeToken] = useState(0);
+  const [botAlertSheetOpen, setBotAlertSheetOpen] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const prevActiveIdsRef = useRef<Set<string>>(new Set());
   const seenDoneIdsRef = useRef<Set<string>>(new Set());
   const completedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const completedGlowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const remindersQuery = useRemindersQuery(Boolean(workspaceId));
+  const pendingReminders = useMemo(
+    () => (remindersQuery.data ?? []).filter((r) => !r.acknowledged_at),
+    [remindersQuery.data],
+  );
 
   const recordingStartedAtRef = useRef(0);
   const activeHoldRef = useRef(false);
@@ -189,6 +207,8 @@ export function GlobalWalkieTalkieHost() {
         seenDoneIdsRef.current.add(finishedFromTracked.message_id);
         triggerSuccessHaptic();
         setCompletedBanner(finishedFromTracked);
+        setCompletedGlowRun(finishedFromTracked);
+        setBotPokeToken((n) => n + 1);
         endAiLiveActivity({
           sessionId: finishedFromTracked.session_id,
           status: 'completed',
@@ -211,6 +231,12 @@ export function GlobalWalkieTalkieHost() {
             cur?.message_id === finishedFromTracked.message_id ? null : cur,
           );
         }, 7500);
+        if (completedGlowTimerRef.current) clearTimeout(completedGlowTimerRef.current);
+        completedGlowTimerRef.current = setTimeout(() => {
+          setCompletedGlowRun((cur) =>
+            cur?.message_id === finishedFromTracked.message_id ? null : cur,
+          );
+        }, 120_000);
         void queryClient.invalidateQueries({ queryKey: ['chat-sessions'] });
         void queryClient.invalidateQueries({ queryKey: ['artifacts'] });
       } else if (hadActive) {
@@ -270,6 +296,7 @@ export function GlobalWalkieTalkieHost() {
       void supabase.removeChannel(channel);
       appSub.remove();
       if (completedTimerRef.current) clearTimeout(completedTimerRef.current);
+      if (completedGlowTimerRef.current) clearTimeout(completedGlowTimerRef.current);
     };
   }, [refreshActiveRuns, workspaceId]);
 
@@ -449,6 +476,24 @@ export function GlobalWalkieTalkieHost() {
         setPhase('result');
         scheduleResultAutoDismiss(reversible ? 6200 : 4800);
       } catch (err) {
+        if (isLikelyNetworkError(err) && workspaceId && uri) {
+          const durableUri = persistFileForOutbox(uri, `walkie-${Date.now()}.m4a`);
+          enqueueOfflineOutbox({
+            workspaceId,
+            kind: 'walkie_voice',
+            label: '离线语音口述指令（联网自动执行）',
+            payload: {
+              audioUri: durableUri,
+              screenContext: describePathname(pathname),
+              wslhClassId: wslh.linked ? wslh.activeClassId : null,
+              wslhClassName: wslh.linked ? wslh.activeClassName : null,
+            },
+          });
+          triggerSuccessHaptic();
+          setPhase('idle');
+          showToast('当前弱网：语音指令已安全存入离线队列，联网后自动执行', 'info');
+          return;
+        }
         triggerErrorHaptic();
         setPhase('idle');
         showToast(err instanceof Error ? err.message : '语音执行失败', 'error');
@@ -505,12 +550,32 @@ export function GlobalWalkieTalkieHost() {
     ? Math.max(1, Math.floor((nowTick - Date.parse(primaryRun.started_at || '')) / 1000) || 1)
     : 0;
 
+  const activeCompletedRun = completedBanner || completedGlowRun;
+  const botStatusMode: FloatingBotStatusMode =
+    phase === 'recording'
+      ? 'listening'
+      : activeRuns.length > 0 || phase === 'processing'
+        ? 'working'
+        : activeCompletedRun
+          ? 'completed'
+          : pendingReminders.length > 0
+            ? 'reminder'
+            : 'idle';
+
   return (
     <>
-      <FloatingAiBot
+      <LivingPiFab
         onPress={() => {
+          setBotPokeToken((n) => n + 1);
           if (primaryRun) {
             router.push({ pathname: '/chat', params: { sessionId: primaryRun.session_id } } as unknown as Href);
+          } else if (activeCompletedRun) {
+            const sid = activeCompletedRun.session_id;
+            setCompletedBanner(null);
+            setCompletedGlowRun(null);
+            router.push({ pathname: '/chat', params: { sessionId: sid } } as unknown as Href);
+          } else if (pendingReminders.length > 0) {
+            setBotAlertSheetOpen(true);
           } else {
             router.push('/chat' as Href);
           }
@@ -518,10 +583,52 @@ export function GlobalWalkieTalkieHost() {
         onLongPressStart={() => void handleLongPressStart()}
         onLongPressMove={handleLongPressMove}
         onLongPressEnd={(cancelled) => void handleLongPressEnd(cancelled)}
-        isListening={phase === 'recording'}
-        isWorking={activeRuns.length > 0}
+        statusMode={botStatusMode}
+        badgeCount={botStatusMode === 'reminder' ? pendingReminders.length : 0}
+        micLevel={micEnergy}
+        pokeToken={botPokeToken}
         bottomOffset={bottomAboveTab + (primaryRun || completedBanner ? 74 : 18)}
       />
+
+      {/* Quick Reminder Popover when tapping Amber-Breathing Living Pi */}
+      <Sheet
+        visible={botAlertSheetOpen}
+        title={`小派有 ${pendingReminders.length} 条待处理提醒`}
+        onClose={() => setBotAlertSheetOpen(false)}>
+        <View style={{ gap: 14 }}>
+          <GroupedList variant="flat">
+            {pendingReminders.slice(0, 4).map((rem) => (
+              <Row
+                key={rem.reminder_id}
+                title={rem.title}
+                subtitle={rem.due_at ? `提醒时间：${rem.due_at.slice(0, 16).replace('T', ' ')}` : '待确认提醒'}
+                icon="bell.badge.fill"
+                iconTone="accent"
+                chevron
+                onPress={() => {
+                  setBotAlertSheetOpen(false);
+                  router.push({
+                    pathname: '/chat',
+                    params: {
+                      prompt: `请帮我处理提醒「${rem.title}」：${rem.body || '给我下一步建议并确认是否标记完成。'}`,
+                    },
+                  } as unknown as Href);
+                }}
+              />
+            ))}
+          </GroupedList>
+          <Button
+            title="直接找小派自由对话"
+            icon="sparkles"
+            onPress={() => {
+              setBotAlertSheetOpen(false);
+              router.push('/chat' as Href);
+            }}
+            fullWidth
+            size="lg"
+          />
+        </View>
+      </Sheet>
 
       {/* Global Live Background Task Capsule (top Dynamic-Island extension across ALL tabs!) */}
       {phase === 'idle' && primaryRun ? (

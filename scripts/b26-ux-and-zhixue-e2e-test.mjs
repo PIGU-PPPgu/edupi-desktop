@@ -113,13 +113,13 @@ await test("1. Mobile background task visibility, square stop button, chat polis
   assert.match(chatSrc, /parsedChars/);
   assert.match(chatSrc, /ZhixueConnectSheet|\/zhixue/);
 
-  // Global background capsule + FloatingAiBot glowing working ring
+  // Global background capsule + LivingPiFab 5-state ambient breathing halo
   assert.match(hostSrc, /fetchActiveChatRuns/);
   assert.match(hostSrc, /小派后台工作中/);
   assert.match(hostSrc, /已完成：/);
-  assert.match(hostSrc, /isWorking=\{activeRuns\.length > 0\}/);
+  assert.match(hostSrc, /statusMode=\{botStatusMode\}/);
   assert.match(botSrc, /isWorking\?: boolean/);
-  assert.match(botSrc, /workingRing/);
+  assert.match(botSrc, /breathingHalo/);
 
   // RealtimeCallModal interactive background dispatch card + reset on open
   assert.match(callSrc, /backgroundDispatch/);

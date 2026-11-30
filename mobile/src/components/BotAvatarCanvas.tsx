@@ -21,6 +21,10 @@ export interface BotAvatarCanvasProps {
   micLevel?: number; // 0..1 live microphone energy
   size?: number;
   pokeToken?: number; // increment to trigger a joyful hop+spin
+  fps?: number; // target animation frame cap (default 30; use 18-20 for floating FAB)
+  paused?: boolean; // pause rAF loop when hidden or app backgrounded
+  interactive?: boolean; // set false inside draggable FAB so touches bubble to RN responder
+  hideHalo?: boolean; // hide inner halo when parent renders custom status breathing ring
   onPress?: () => void;
 }
 
@@ -210,8 +214,9 @@ function buildBotAvatarHtml(initialConfigJson: string): string {
   var lastDraw = 0;
   function tick(now) {
     requestAnimationFrame(tick);
-    // Smooth 30fps cap slashes CPU/GPU thermal load by >60% while keeping AVAudioEngine stutter-free!
-    if (now - lastDraw < 31) return;
+    if (cfg.paused) return;
+    var minGap = Math.max(31, Math.round(1000 / Math.max(8, Math.min(30, Number(cfg.fps) || 30))) - 2);
+    if (now - lastDraw < minGap) return;
     lastDraw = now;
     var dt = Math.min(0.06, Math.max(0.008, (now - lastTs) / 1000));
     lastTs = now;
@@ -273,6 +278,10 @@ export function BotAvatarCanvas({
   micLevel = 0,
   size = 240,
   pokeToken = 0,
+  fps = 30,
+  paused = false,
+  interactive = true,
+  hideHalo = false,
   onPress,
 }: BotAvatarCanvasProps) {
   const { colors, isDark } = useTheme();
@@ -306,8 +315,10 @@ export function BotAvatarCanvas({
       bowTie: merged.bowTie,
       theme: isDark ? 'dark' : 'light',
       size,
+      fps,
+      paused,
     }),
-    [callState, visual, merged, isDark, size],
+    [callState, visual, merged, isDark, size, fps, paused],
   );
 
   // Build HTML once on mount; all subsequent state/shape/shading updates stream via injectJavaScript
@@ -415,21 +426,25 @@ export function BotAvatarCanvas({
   };
 
   return (
-    <View style={[styles.wrap, { width: size, height: size }]}>
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.halo,
-          {
-            width: size * 0.86,
-            height: size * 0.86,
-            borderRadius: (size * 0.86) / 2,
-            backgroundColor: haloColor,
-            opacity: haloOpacity,
-            transform: [{ scale: haloScale }],
-          },
-        ]}
-      />
+    <View
+      pointerEvents={interactive ? 'auto' : 'none'}
+      style={[styles.wrap, { width: size, height: size }]}>
+      {!hideHalo ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.halo,
+            {
+              width: size * 0.86,
+              height: size * 0.86,
+              borderRadius: (size * 0.86) / 2,
+              backgroundColor: haloColor,
+              opacity: haloOpacity,
+              transform: [{ scale: haloScale }],
+            },
+          ]}
+        />
+      ) : null}
       <WebView
         ref={webViewRef}
         originWhitelist={['*']}
@@ -449,6 +464,7 @@ export function BotAvatarCanvas({
         javaScriptEnabled
         domStorageEnabled={false}
         allowsInlineMediaPlayback
+        pointerEvents={interactive ? 'auto' : 'none'}
         style={[styles.webView, { width: size, height: size }]}
         containerStyle={styles.webViewContainer}
       />

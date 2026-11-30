@@ -1,8 +1,10 @@
+import Accelerate
 import AVFoundation
 import CoreImage
 import ExpoModulesCore
 import Foundation
 import Photos
+import Speech
 import UIKit
 import WebKit
 #if canImport(WidgetKit)
@@ -546,6 +548,34 @@ public class EduPiDuplexAudioModule: Module {
   private let audioQueue = DispatchQueue(label: "com.abcwyc.edupi.duplexAudio", qos: .userInteractive)
   private let zhixueQrQueue = DispatchQueue(label: "com.abcwyc.edupi.zhixueQr", qos: .userInitiated)
   private let zhixueQrClient = ZhixueNativeQrClient()
+  private let classroomQueue = DispatchQueue(label: "com.abcwyc.edupi.classroomAcoustic", qos: .userInitiated)
+
+  // Classroom Live 0-Token Acoustic Engine + On-Device Speech + 2-Minute Safe-Slice Recorder (M45)
+  private var classroomEngine: AVAudioEngine?
+  private var classroomRunning = false
+  private var classroomSessionId = ""
+  private var classroomSliceDir: URL?
+  private var classroomSliceUris: [String] = []
+  private var classroomSliceIndex = 0
+  private var classroomSliceFile: AVAudioFile?
+  private var classroomSliceStartAt: TimeInterval = 0
+  private var classroomStartAt: TimeInterval = 0
+  private var classroomLastEmitAt: TimeInterval = 0
+  private var classroomSilenceStreakSec: Int = 0
+  private var classroomHadSpeech = false
+  private var classroomSpeechEnabled = false
+  private var classroomSpeechRecognizer: SFSpeechRecognizer?
+  private var classroomSpeechRequest: SFSpeechAudioBufferRecognitionRequest?
+  private var classroomSpeechTask: SFSpeechRecognitionTask?
+  private var classroomSpeechSegStartAt: TimeInterval = 0
+  private var classroomCommittedTranscript = ""
+  private var classroomCurrentPartial = ""
+  private var classroomEnergySum: Double = 0
+  private var classroomLowSum: Double = 0
+  private var classroomMidSum: Double = 0
+  private var classroomHighSum: Double = 0
+  private var classroomCentroidSum: Double = 0
+  private var classroomFramesInSec: Int = 0
 
   private var engine: AVAudioEngine?
   private var playerNode: AVAudioPlayerNode?
@@ -569,11 +599,14 @@ public class EduPiDuplexAudioModule: Module {
   public func definition() -> ModuleDefinition {
     Name("EduPiDuplexAudio")
 
-    Events("onMicChunk", "onPlaybackFinished", "onDuplexError")
+    Events("onMicChunk", "onPlaybackFinished", "onDuplexError", "onClassroomMetrics", "onClassroomTranscript")
 
     OnDestroy {
       self.audioQueue.sync {
         self.teardownLocked(deactivateSession: true)
+      }
+      self.classroomQueue.sync {
+        _ = self.stopClassroomLocked()
       }
     }
 
@@ -763,6 +796,29 @@ public class EduPiDuplexAudioModule: Module {
     AsyncFunction("zhixuePollNativeQr") { (deviceId: String, codeId: String, promise: Promise) in
       self.zhixueQrQueue.async {
         promise.resolve(self.zhixueQrClient.pollQrBlocking(deviceId: deviceId, codeId: codeId))
+      }
+    }
+
+    // MARK: - M45 0-Token Classroom Acoustic DSP + On-Device Speech + 2-Minute Safe-Slice Recorder
+
+    AsyncFunction("startClassroomMonitor") { (sessionId: String, enableOnDeviceSpeech: Bool, promise: Promise) in
+      self.classroomQueue.async {
+        let res = self.startClassroomLocked(sessionId: sessionId, enableSpeech: enableOnDeviceSpeech)
+        promise.resolve(res)
+      }
+    }
+
+    AsyncFunction("rotateClassroomSlice") { (promise: Promise) in
+      self.classroomQueue.async {
+        let count = self.rotateClassroomSliceLocked()
+        promise.resolve(["ok": self.classroomRunning, "sliceCount": count])
+      }
+    }
+
+    AsyncFunction("stopClassroomMonitor") { (promise: Promise) in
+      self.classroomQueue.async {
+        let res = self.stopClassroomLocked()
+        promise.resolve(res)
       }
     }
 
@@ -1232,5 +1288,429 @@ public class EduPiDuplexAudioModule: Module {
     if !player.isPlaying { player.play() }
     player.scheduleBuffer(buf, completionHandler: nil)
     return true
+  }
+
+  // MARK: - M45 Classroom Acoustic DSP + On-Device Speech + 2-Minute Safe-Slice Recording
+
+  private func openNextClassroomSliceLocked(sampleRate: Double) {
+    classroomSliceFile = nil
+    guard let dir = classroomSliceDir else { return }
+    classroomSliceIndex += 1
+    let fileName = String(format: "slice_%03d.m4a", classroomSliceIndex)
+    let fileUrl = dir.appendingPathComponent(fileName)
+    let settings: [String: Any] = [
+      AVFormatIDKey: kAudioFormatMPEG4AAC,
+      AVSampleRateKey: sampleRate,
+      AVNumberOfChannelsKey: 1,
+      AVEncoderBitRateKey: 24000,
+    ]
+    do {
+      classroomSliceFile = try AVAudioFile(
+        forWriting: fileUrl,
+        settings: settings,
+        commonFormat: .pcmFormatFloat32,
+        interleaved: false
+      )
+      classroomSliceUris.append(fileUrl.absoluteString)
+      classroomSliceStartAt = Date().timeIntervalSince1970
+    } catch {
+      classroomSliceFile = nil
+    }
+  }
+
+  private func rotateClassroomSliceLocked() -> Int {
+    guard classroomRunning, let eng = classroomEngine else { return classroomSliceUris.count }
+    let sr = eng.inputNode.outputFormat(forBus: 0).sampleRate
+    openNextClassroomSliceLocked(sampleRate: sr > 0 ? sr : 44100.0)
+    return classroomSliceUris.count
+  }
+
+  private func startSpeechSegmentLocked() {
+    classroomSpeechRequest?.endAudio()
+    classroomSpeechTask?.cancel()
+    classroomSpeechRequest = nil
+    classroomSpeechTask = nil
+
+    guard classroomRunning, classroomSpeechEnabled, let recognizer = classroomSpeechRecognizer, recognizer.isAvailable else {
+      return
+    }
+    let req = SFSpeechAudioBufferRecognitionRequest()
+    req.shouldReportPartialResults = true
+    if #available(iOS 13.0, *) {
+      if recognizer.supportsOnDeviceRecognition {
+        req.requiresOnDeviceRecognition = true
+      }
+    }
+    classroomSpeechRequest = req
+    classroomSpeechSegStartAt = Date().timeIntervalSince1970
+    let onDeviceFlag: Bool = {
+      if #available(iOS 13.0, *) { return recognizer.supportsOnDeviceRecognition }
+      return false
+    }()
+
+    classroomSpeechTask = recognizer.recognitionTask(with: req) { [weak self] result, error in
+      guard let self = self else { return }
+      self.classroomQueue.async {
+        guard self.classroomRunning else { return }
+        if let res = result {
+          let segText = res.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+          if res.isFinal {
+            if !segText.isEmpty {
+              self.classroomCommittedTranscript = self.classroomCommittedTranscript.isEmpty
+                ? segText
+                : "\(self.classroomCommittedTranscript)\n\(segText)"
+            }
+            self.classroomCurrentPartial = ""
+            self.sendEvent("onClassroomTranscript", [
+              "text": self.classroomCommittedTranscript,
+              "delta": segText,
+              "isFinal": true,
+              "onDevice": onDeviceFlag,
+            ])
+          } else {
+            self.classroomCurrentPartial = segText
+            let combined = self.classroomCommittedTranscript.isEmpty
+              ? segText
+              : "\(self.classroomCommittedTranscript)\n\(segText)"
+            self.sendEvent("onClassroomTranscript", [
+              "text": combined,
+              "delta": segText,
+              "isFinal": false,
+              "onDevice": onDeviceFlag,
+            ])
+          }
+        }
+        if error != nil {
+          if !self.classroomCurrentPartial.isEmpty {
+            self.classroomCommittedTranscript = self.classroomCommittedTranscript.isEmpty
+              ? self.classroomCurrentPartial
+              : "\(self.classroomCommittedTranscript)\n\(self.classroomCurrentPartial)"
+            self.classroomCurrentPartial = ""
+          }
+        }
+      }
+    }
+  }
+
+  private func startClassroomLocked(sessionId: String, enableSpeech: Bool) -> [String: Any] {
+    _ = stopClassroomLocked()
+
+    // Ensure duplex call engine is stopped before claiming mic for classroom recording
+    audioQueue.sync {
+      self.teardownLocked(deactivateSession: false)
+    }
+
+    let safeId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? "cls-\(Int(Date().timeIntervalSince1970))"
+      : sessionId.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+
+    let fm = FileManager.default
+    guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+      return ["ok": false, "error": "文档目录不可用"]
+    }
+    let sliceDir = docs.appendingPathComponent("edupi-classroom-slices/\(safeId)", isDirectory: true)
+    try? fm.createDirectory(at: sliceDir, withIntermediateDirectories: true)
+
+    do {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(
+        .playAndRecord,
+        mode: .measurement,
+        options: [.mixWithOthers, .defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
+      )
+      try session.setActive(true, options: [])
+    } catch {
+      return ["ok": false, "error": "无法激活后台录音会话：\(error.localizedDescription)"]
+    }
+
+    let eng = AVAudioEngine()
+    let inputNode = eng.inputNode
+    let hwFmt = inputNode.outputFormat(forBus: 0)
+    guard hwFmt.sampleRate > 0 && hwFmt.channelCount > 0 else {
+      return ["ok": false, "error": "麦克风输入格式暂不可用"]
+    }
+
+    classroomSessionId = safeId
+    classroomSliceDir = sliceDir
+    classroomSliceUris = []
+    classroomSliceIndex = 0
+    classroomStartAt = Date().timeIntervalSince1970
+    classroomLastEmitAt = classroomStartAt
+    classroomSilenceStreakSec = 0
+    classroomHadSpeech = false
+    classroomCommittedTranscript = ""
+    classroomCurrentPartial = ""
+    classroomEnergySum = 0
+    classroomLowSum = 0
+    classroomMidSum = 0
+    classroomHighSum = 0
+    classroomCentroidSum = 0
+    classroomFramesInSec = 0
+    classroomEngine = eng
+    classroomRunning = true
+
+    openNextClassroomSliceLocked(sampleRate: hwFmt.sampleRate)
+
+    // Configure Apple On-Device Chinese Speech Recognition (0 Token!)
+    var onDeviceSupported = false
+    var speechAuthGranted = false
+    classroomSpeechEnabled = false
+    if enableSpeech {
+      let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+      classroomSpeechRecognizer = recognizer
+      if #available(iOS 13.0, *) {
+        onDeviceSupported = recognizer?.supportsOnDeviceRecognition ?? false
+      }
+      let currentAuth = SFSpeechRecognizer.authorizationStatus()
+      if currentAuth == .authorized {
+        speechAuthGranted = true
+        classroomSpeechEnabled = true
+        startSpeechSegmentLocked()
+      } else if currentAuth == .notDetermined {
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+          guard let self = self else { return }
+          self.classroomQueue.async {
+            if status == .authorized && self.classroomRunning {
+              self.classroomSpeechEnabled = true
+              self.startSpeechSegmentLocked()
+            }
+          }
+        }
+      }
+    }
+
+    let monoFmt = AVAudioFormat(
+      commonFormat: .pcmFormatFloat32,
+      sampleRate: hwFmt.sampleRate,
+      channels: 1,
+      interleaved: false
+    )
+
+    inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+      guard let self = self else { return }
+      self.classroomQueue.async {
+        self.processClassroomAudioBufferLocked(buffer, monoFmt: monoFmt)
+      }
+    }
+
+    do {
+      eng.prepare()
+      try eng.start()
+    } catch {
+      _ = stopClassroomLocked()
+      return ["ok": false, "error": "启动课堂录音引擎失败：\(error.localizedDescription)"]
+    }
+
+    return [
+      "ok": true,
+      "sessionId": safeId,
+      "sliceDir": sliceDir.absoluteString,
+      "onDeviceSpeechSupported": onDeviceSupported,
+      "speechAuthorized": speechAuthGranted,
+      "sampleRate": hwFmt.sampleRate,
+    ]
+  }
+
+  private func processClassroomAudioBufferLocked(_ buffer: AVAudioPCMBuffer, monoFmt: AVAudioFormat?) {
+    guard classroomRunning else { return }
+    let frames = Int(buffer.frameLength)
+    guard frames > 0, let ch0 = buffer.floatChannelData?[0] else { return }
+    let sr = buffer.format.sampleRate
+
+    // 1. Feed on-device speech recognizer (0 Token)
+    if classroomSpeechEnabled {
+      classroomSpeechRequest?.append(buffer)
+      let segAge = Date().timeIntervalSince1970 - classroomSpeechSegStartAt
+      // Proactively roll speech recognition every 50s to stay safely under Apple's 60s request limit
+      if segAge >= 50.0 {
+        if !classroomCurrentPartial.isEmpty {
+          classroomCommittedTranscript = classroomCommittedTranscript.isEmpty
+            ? classroomCurrentPartial
+            : "\(classroomCommittedTranscript)\n\(classroomCurrentPartial)"
+          classroomCurrentPartial = ""
+        }
+        startSpeechSegmentLocked()
+      }
+    }
+
+    // 2. Write crash-safe 2-minute compressed .m4a audio slice
+    if let mFmt = monoFmt, let monoBuf = AVAudioPCMBuffer(pcmFormat: mFmt, frameCapacity: buffer.frameLength),
+       let dst = monoBuf.floatChannelData?[0] {
+      monoBuf.frameLength = buffer.frameLength
+      memcpy(dst, ch0, frames * MemoryLayout<Float>.size)
+      try? classroomSliceFile?.write(from: monoBuf)
+    }
+    let now = Date().timeIntervalSince1970
+    if now - classroomSliceStartAt >= 120.0 {
+      openNextClassroomSliceLocked(sampleRate: sr > 0 ? sr : 44100.0)
+    }
+
+    // 3. Pure on-device vDSP 0-Token Acoustic Analysis (RMS dB + 3-band FFT spectrum + centroid)
+    var meanSq: Float = 0
+    vDSP_measqv(ch0, 1, &meanSq, vDSP_Length(frames))
+    let rms = sqrt(max(Double(meanSq), 1e-10))
+    let db = max(-65.0, min(0.0, 20.0 * log10(rms)))
+
+    let fftN = 1024
+    let log2n = vDSP_Length(10)
+    var lowEnergy: Double = 0
+    var midEnergy: Double = 0
+    var highEnergy: Double = 0
+    var centroidHz: Double = 320
+
+    if frames >= fftN, let fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) {
+      defer { vDSP_destroy_fftsetup(fftSetup) }
+      var windowed = [Float](repeating: 0, count: fftN)
+      var window = [Float](repeating: 0, count: fftN)
+      vDSP_hann_window(&window, vDSP_Length(fftN), Int32(vDSP_HANN_NORM))
+      vDSP_vmul(ch0, 1, window, 1, &windowed, 1, vDSP_Length(fftN))
+
+      let halfN = fftN / 2
+      var real = [Float](repeating: 0, count: halfN)
+      var imag = [Float](repeating: 0, count: halfN)
+      var mags = [Float](repeating: 0, count: halfN)
+
+      real.withUnsafeMutableBufferPointer { rPtr in
+        imag.withUnsafeMutableBufferPointer { iPtr in
+          var split = DSPSplitComplex(realp: rPtr.baseAddress!, imagp: iPtr.baseAddress!)
+          windowed.withUnsafeBytes { rawBuf in
+            let complexPtr = rawBuf.bindMemory(to: DSPComplex.self)
+            vDSP_ctoz(complexPtr.baseAddress!, 2, &split, 1, vDSP_Length(halfN))
+          }
+          vDSP_fft_zrip(fftSetup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+          vDSP_zvmags(&split, 1, &mags, 1, vDSP_Length(halfN))
+        }
+      }
+
+      let binHz = sr / Double(fftN)
+      var weightedFreqSum: Double = 0
+      var totalMag: Double = 0
+      for b in 1..<halfN {
+        let freq = Double(b) * binHz
+        if freq < 80 || freq > 3800 { continue }
+        let m = Double(mags[b])
+        totalMag += m
+        weightedFreqSum += m * freq
+        if freq < 260 {
+          lowEnergy += m
+        } else if freq < 900 {
+          midEnergy += m
+        } else {
+          highEnergy += m
+        }
+      }
+      if totalMag > 1e-9 {
+        centroidHz = weightedFreqSum / totalMag
+        lowEnergy /= totalMag
+        midEnergy /= totalMag
+        highEnergy /= totalMag
+      }
+    }
+
+    classroomEnergySum += db
+    classroomLowSum += lowEnergy
+    classroomMidSum += midEnergy
+    classroomHighSum += highEnergy
+    classroomCentroidSum += centroidHz
+    classroomFramesInSec += 1
+
+    // Emit aggregated acoustic summary at crisp 1Hz
+    if now - classroomLastEmitAt >= 1.0 && classroomFramesInSec > 0 {
+      let count = Double(classroomFramesInSec)
+      let avgDb = classroomEnergySum / count
+      let avgLow = classroomLowSum / count
+      let avgMid = classroomMidSum / count
+      let avgHigh = classroomHighSum / count
+      let avgCentroid = classroomCentroidSum / count
+
+      classroomEnergySum = 0
+      classroomLowSum = 0
+      classroomMidSum = 0
+      classroomHighSum = 0
+      classroomCentroidSum = 0
+      classroomFramesInSec = 0
+      classroomLastEmitAt = now
+
+      let mode: String
+      if avgDb < -45.5 {
+        mode = "silence"
+        classroomSilenceStreakSec += 1
+      } else {
+        classroomHadSpeech = true
+        classroomSilenceStreakSec = 0
+        if avgDb > -30.5 && avgHigh > 0.34 {
+          mode = "discuss"
+        } else if avgCentroid > 860 && avgMid > 0.36 {
+          mode = "student"
+        } else {
+          mode = "teacher"
+        }
+      }
+
+      let isWaitTime = mode == "silence" && classroomHadSpeech && classroomSilenceStreakSec >= 3 && classroomSilenceStreakSec <= 25
+      let participationScore: Int
+      switch mode {
+      case "discuss":
+        participationScore = min(98, max(72, Int(78 + (avgDb + 35) * 1.1)))
+      case "student":
+        participationScore = min(95, max(68, Int(76 + avgMid * 22)))
+      case "silence":
+        participationScore = isWaitTime ? 64 : 28
+      default:
+        participationScore = min(70, max(38, Int(52 + (avgDb + 42) * 0.6)))
+      }
+
+      sendEvent("onClassroomMetrics", [
+        "elapsedSec": Int(now - classroomStartAt),
+        "energyDb": (avgDb * 10).rounded() / 10,
+        "spectralCentroidHz": avgCentroid.rounded(),
+        "lowBandRatio": (avgLow * 100).rounded() / 100,
+        "midBandRatio": (avgMid * 100).rounded() / 100,
+        "highBandRatio": (avgHigh * 100).rounded() / 100,
+        "mode": mode,
+        "participationScore": participationScore,
+        "isWaitTime": isWaitTime,
+        "sliceCount": classroomSliceUris.count,
+      ])
+    }
+  }
+
+  private func stopClassroomLocked() -> [String: Any] {
+    let wasRunning = classroomRunning
+    classroomRunning = false
+
+    classroomSpeechRequest?.endAudio()
+    classroomSpeechTask?.cancel()
+    classroomSpeechRequest = nil
+    classroomSpeechTask = nil
+    classroomSpeechRecognizer = nil
+
+    if let eng = classroomEngine {
+      eng.inputNode.removeTap(onBus: 0)
+      eng.stop()
+      eng.reset()
+      classroomEngine = nil
+    }
+
+    // Flush & close final audio slice
+    classroomSliceFile = nil
+    let finalText = classroomCurrentPartial.isEmpty
+      ? classroomCommittedTranscript
+      : (classroomCommittedTranscript.isEmpty
+        ? classroomCurrentPartial
+        : "\(classroomCommittedTranscript)\n\(classroomCurrentPartial)")
+    let elapsed = wasRunning ? max(1, Int(Date().timeIntervalSince1970 - classroomStartAt)) : 0
+    let uris = classroomSliceUris
+
+    if wasRunning {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    return [
+      "ok": true,
+      "elapsedSec": elapsed,
+      "sliceUris": uris,
+      "finalTranscript": finalText,
+    ]
   }
 }

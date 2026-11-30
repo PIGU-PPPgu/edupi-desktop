@@ -10,7 +10,7 @@
     "ios": {
       "bundleIdentifier": "com.abcwyc.edupi",
       "appleTeamId": "BY3XZG2839",
-      "buildNumber": "36",
+      "buildNumber": "37",
       "usesAppleSignIn": true,
       "supportsTablet": true,
       "infoPlist": {
@@ -40,7 +40,8 @@
         "NSCameraUsageDescription": "EduPi 需要使用相机拍摄作业、课堂记录或教学材料。",
         "NSPhotoLibraryUsageDescription": "EduPi 需要访问照片库以选择并上传教学材料与照片。",
         "NSPhotoLibraryAddUsageDescription": "EduPi 需要将智学网登录二维码及 AI 生成的教学图表保存至您的相册。",
-        "NSMicrophoneUsageDescription": "EduPi 需要使用麦克风进行随手留痕语音记录与课堂录音转写。"
+        "NSMicrophoneUsageDescription": "EduPi 需要使用麦克风进行随手留痕语音记录与课堂录音转写。",
+        "NSSpeechRecognitionUsageDescription": "EduPi 使用端侧离线语音识别为您提供 0 Token 课堂实时字幕与节奏分析。"
       }
     },
     "plugins": [

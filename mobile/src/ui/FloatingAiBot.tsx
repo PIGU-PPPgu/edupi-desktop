@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated as RNAnimated, Dimensions, StyleSheet, View } from 'react-native';
+import { Animated as RNAnimated, Dimensions, Easing, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 
 import { useTheme } from '@/theme';
 
 import { triggerLightHaptic, triggerMediumHaptic } from './haptics';
 
+export type FloatingBotStatusMode = 'idle' | 'listening' | 'working' | 'completed' | 'reminder';
+
 interface FloatingAiBotProps {
-  /** Called when the user taps the floating bot to open AI Chat. */
+  /** Called when the user taps the floating bot to open AI Chat or active notification. */
   onPress: () => void;
   /** Called when the user holds the floating bot (~300ms) to activate recess walkie-talkie. */
   onLongPressStart?: () => void;
@@ -19,20 +21,28 @@ interface FloatingAiBotProps {
   isListening?: boolean;
   /** Visual working halo when one or more background AI tasks are running. */
   isWorking?: boolean;
+  /** M44 Ambient breathing light state: idle / listening / working / completed (emerald) / reminder (amber). */
+  statusMode?: FloatingBotStatusMode;
+  /** Optional numeric badge (e.g. pending reminders or completed tasks). */
+  badgeCount?: number;
+  /** Optional living dynamic avatar slot (e.g. BotAvatarCanvas) replacing the legacy SVG robot. */
+  avatarSlot?: React.ReactNode;
   /** Bottom clearance above the custom tab bar. */
   bottomOffset?: number;
   /** Top clearance below the nav bar. */
   topOffset?: number;
 }
 
-const BOT_SIZE = 54;
-const EDGE_MARGIN = 18;
+const BOT_SIZE = 60;
+const EDGE_MARGIN = 16;
 const LONG_PRESS_MS = 300;
 const CANCEL_SWIPE_UP_PX = -64;
 
 /**
- * Minimalist draggable AI assistant capsule (zero UI-thread worklets for 100% Fabric stability).
- * - Tap: opens AI Chat
+ * Minimalist draggable AI assistant medallion (zero UI-thread worklets for 100% Fabric stability).
+ * - Renders living dynamic BotAvatarCanvas via `avatarSlot` (or fallback SVG eyes)
+ * - 5-state ambient breathing halo: idle / listening / working / completed (emerald) / reminder (amber-orange)
+ * - Tap: opens AI Chat / Completed result / Reminder card
  * - Long-press (~300ms): instant recess walkie-talkie (hold to speak, slide up to cancel, release to execute)
  * - Drag: magnetically snaps to left or right edge on release with spring physics
  */
@@ -43,11 +53,17 @@ export function FloatingAiBot({
   onLongPressEnd,
   isListening = false,
   isWorking = false,
+  statusMode,
+  badgeCount = 0,
+  avatarSlot,
   bottomOffset = 104,
   topOffset = 110,
 }: FloatingAiBotProps) {
   const { colors, isDark } = useTheme();
   const [smiling, setSmiling] = useState(false);
+
+  const effectiveMode: FloatingBotStatusMode =
+    statusMode ?? (isListening ? 'listening' : isWorking ? 'working' : 'idle');
 
   const screen = Dimensions.get('window');
   const minX = EDGE_MARGIN;
@@ -61,6 +77,8 @@ export function FloatingAiBot({
   const [breathY] = useState(() => new RNAnimated.Value(0));
   const [blinkScale] = useState(() => new RNAnimated.Value(1));
   const [pulseOpacity] = useState(() => new RNAnimated.Value(0.95));
+  const [haloScale] = useState(() => new RNAnimated.Value(1));
+  const [haloOpacity] = useState(() => new RNAnimated.Value(0));
   const [eyeX] = useState(() => new RNAnimated.Value(0));
   const [eyeY] = useState(() => new RNAnimated.Value(0));
 
@@ -126,10 +144,134 @@ export function FloatingAiBot({
     };
   }, [blinkScale]);
 
-  const shellBg = isListening ? colors.success : isWorking ? colors.accent : isDark ? '#D8CBB3' : '#111111';
+  // Multi-state ambient breathing light animation (emerald on completed, double-beat amber on reminder, etc.)
+  useEffect(() => {
+    if (effectiveMode === 'idle') {
+      haloScale.setValue(1);
+      haloOpacity.setValue(0);
+      return;
+    }
+    const isDoubleBeat = effectiveMode === 'reminder';
+    const isFast = effectiveMode === 'listening' || effectiveMode === 'working';
+    const peakScale =
+      effectiveMode === 'listening'
+        ? 1.38
+        : effectiveMode === 'completed'
+          ? 1.32
+          : effectiveMode === 'reminder'
+            ? 1.3
+            : 1.24;
+    const peakOpacity =
+      effectiveMode === 'listening' ? 0.52 : effectiveMode === 'completed' ? 0.48 : 0.44;
+    const dur = isFast ? 720 : 1250;
+
+    const anim = isDoubleBeat
+      ? RNAnimated.loop(
+          RNAnimated.sequence([
+            RNAnimated.parallel([
+              RNAnimated.timing(haloScale, {
+                toValue: peakScale,
+                duration: 460,
+                easing: Easing.out(Easing.ease),
+                useNativeDriver: true,
+              }),
+              RNAnimated.timing(haloOpacity, {
+                toValue: peakOpacity,
+                duration: 460,
+                useNativeDriver: true,
+              }),
+            ]),
+            RNAnimated.parallel([
+              RNAnimated.timing(haloScale, { toValue: 1.04, duration: 240, useNativeDriver: true }),
+              RNAnimated.timing(haloOpacity, { toValue: 0.14, duration: 240, useNativeDriver: true }),
+            ]),
+            RNAnimated.parallel([
+              RNAnimated.timing(haloScale, {
+                toValue: peakScale * 0.96,
+                duration: 420,
+                easing: Easing.out(Easing.ease),
+                useNativeDriver: true,
+              }),
+              RNAnimated.timing(haloOpacity, {
+                toValue: peakOpacity * 0.86,
+                duration: 420,
+                useNativeDriver: true,
+              }),
+            ]),
+            RNAnimated.parallel([
+              RNAnimated.timing(haloScale, { toValue: 1, duration: 920, useNativeDriver: true }),
+              RNAnimated.timing(haloOpacity, { toValue: 0.06, duration: 920, useNativeDriver: true }),
+            ]),
+          ]),
+        )
+      : RNAnimated.loop(
+          RNAnimated.sequence([
+            RNAnimated.parallel([
+              RNAnimated.timing(haloScale, {
+                toValue: peakScale,
+                duration: dur,
+                easing: Easing.inOut(Easing.ease),
+                useNativeDriver: true,
+              }),
+              RNAnimated.timing(haloOpacity, {
+                toValue: peakOpacity,
+                duration: dur,
+                useNativeDriver: true,
+              }),
+            ]),
+            RNAnimated.parallel([
+              RNAnimated.timing(haloScale, {
+                toValue: 1,
+                duration: dur,
+                easing: Easing.inOut(Easing.ease),
+                useNativeDriver: true,
+              }),
+              RNAnimated.timing(haloOpacity, {
+                toValue: 0.1,
+                duration: dur,
+                useNativeDriver: true,
+              }),
+            ]),
+          ]),
+        );
+
+    anim.start();
+    return () => anim.stop();
+  }, [effectiveMode, haloOpacity, haloScale]);
+
+  const haloColor =
+    effectiveMode === 'completed'
+      ? '#10B981'
+      : effectiveMode === 'reminder'
+        ? '#F59E0B'
+        : effectiveMode === 'listening'
+          ? '#34D399'
+          : effectiveMode === 'working'
+            ? colors.accent
+            : colors.accent;
+
+  const shellBg =
+    avatarSlot
+      ? isDark
+        ? 'rgba(28, 28, 26, 0.92)'
+        : 'rgba(255, 253, 248, 0.96)'
+      : effectiveMode === 'listening'
+        ? colors.success
+        : effectiveMode === 'working'
+          ? colors.accent
+          : isDark
+            ? '#D8CBB3'
+            : '#111111';
   const visorBg = isDark ? '#181816' : '#090908';
   const eyeColor = '#F3EEE3';
-  const accentColor = isListening ? '#34D399' : isWorking ? '#FBBF24' : colors.accent;
+  const accentColor =
+    effectiveMode === 'listening' || effectiveMode === 'completed'
+      ? '#10B981'
+      : effectiveMode === 'reminder'
+        ? '#F59E0B'
+        : effectiveMode === 'working'
+          ? colors.accent
+          : colors.accent;
 
   return (
     <RNAnimated.View
@@ -271,8 +413,8 @@ export function FloatingAiBot({
       style={[
         styles.host,
         {
-          backgroundColor: shellBg,
-          shadowColor: colors.shadowColor,
+          shadowColor: effectiveMode === 'idle' ? colors.shadowColor : haloColor,
+          shadowOpacity: effectiveMode === 'idle' ? 0.22 : 0.42,
           transform: [
             { translateX: posX },
             { translateY: RNAnimated.add(posY, breathY) },
@@ -280,73 +422,103 @@ export function FloatingAiBot({
           ],
         },
       ]}>
+      {/* Outer Ambient Breathing Light Halo */}
+      {effectiveMode !== 'idle' ? (
+        <RNAnimated.View
+          pointerEvents="none"
+          style={[
+            styles.breathingHalo,
+            {
+              backgroundColor: haloColor,
+              opacity: haloOpacity,
+              transform: [{ scale: haloScale }],
+            },
+          ]}
+        />
+      ) : null}
+
       <View
         style={[
-          styles.capsule,
+          avatarSlot ? styles.livingCapsule : styles.capsule,
           {
             backgroundColor: shellBg,
-            borderColor: isWorking
-              ? 'rgba(255, 255, 255, 0.72)'
-              : isDark
-                ? 'rgba(216, 203, 179, 0.45)'
-                : 'rgba(243, 238, 227, 0.14)',
-            borderWidth: isWorking ? 2 : 1,
+            borderColor:
+              effectiveMode !== 'idle'
+                ? haloColor
+                : isDark
+                  ? 'rgba(216, 203, 179, 0.32)'
+                  : 'rgba(17, 17, 17, 0.12)',
+            borderWidth: effectiveMode !== 'idle' ? 2 : 1,
           },
         ]}>
-        {isWorking ? (
-          <RNAnimated.View
-            pointerEvents="none"
-            style={[
-              styles.workingRing,
-              {
-                borderColor: colors.accent,
-                opacity: pulseOpacity,
-              },
-            ]}
-          />
-        ) : null}
-        <RNAnimated.View
-          style={[styles.antennaDot, { backgroundColor: accentColor, opacity: pulseOpacity }]}
-        />
-
-        <View style={[styles.visor, { backgroundColor: visorBg }]}>
-          <RNAnimated.View
-            style={[
-              styles.eyesHost,
-              {
-                transform: [{ translateX: eyeX }, { translateY: eyeY }, { scaleY: blinkScale }],
-              },
-            ]}>
-            <Svg width={34} height={18} viewBox="0 0 34 18">
-              {smiling ? (
-                <>
-                  <Path
-                    d="M7 11 Q10.5 6.5 14 11"
-                    stroke={eyeColor}
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    fill="none"
-                  />
-                  <Path
-                    d="M20 11 Q23.5 6.5 27 11"
-                    stroke={eyeColor}
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    fill="none"
-                  />
-                </>
-              ) : (
-                <>
-                  <Rect x="8" y="5" width="5.5" height="8" rx="2.75" fill={eyeColor} />
-                  <Rect x="20.5" y="5" width="5.5" height="8" rx="2.75" fill={eyeColor} />
-                  <Circle cx="9.6" cy="7.2" r="1" fill={accentColor} opacity={0.9} />
-                  <Circle cx="22.1" cy="7.2" r="1" fill={accentColor} opacity={0.9} />
-                </>
-              )}
-            </Svg>
-          </RNAnimated.View>
-        </View>
+        {avatarSlot ? (
+          <View pointerEvents="none" style={styles.avatarSlotWrap}>
+            {avatarSlot}
+          </View>
+        ) : (
+          <>
+            <RNAnimated.View
+              style={[styles.antennaDot, { backgroundColor: accentColor, opacity: pulseOpacity }]}
+            />
+            <View style={[styles.visor, { backgroundColor: visorBg }]}>
+              <RNAnimated.View
+                style={[
+                  styles.eyesHost,
+                  {
+                    transform: [{ translateX: eyeX }, { translateY: eyeY }, { scaleY: blinkScale }],
+                  },
+                ]}>
+                <Svg width={34} height={18} viewBox="0 0 34 18">
+                  {smiling ? (
+                    <>
+                      <Path
+                        d="M7 11 Q10.5 6.5 14 11"
+                        stroke={eyeColor}
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        fill="none"
+                      />
+                      <Path
+                        d="M20 11 Q23.5 6.5 27 11"
+                        stroke={eyeColor}
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        fill="none"
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <Rect x="8" y="5" width="5.5" height="8" rx="2.75" fill={eyeColor} />
+                      <Rect x="20.5" y="5" width="5.5" height="8" rx="2.75" fill={eyeColor} />
+                      <Circle cx="9.6" cy="7.2" r="1" fill={accentColor} opacity={0.9} />
+                      <Circle cx="22.1" cy="7.2" r="1" fill={accentColor} opacity={0.9} />
+                    </>
+                  )}
+                </Svg>
+              </RNAnimated.View>
+            </View>
+          </>
+        )}
       </View>
+
+      {/* Corner Breathing Status Indicator / Numeric Badge */}
+      {effectiveMode === 'completed' ? (
+        <View pointerEvents="none" style={[styles.statusBadge, { backgroundColor: '#10B981' }]}>
+          <Text style={styles.statusBadgeText}>✓</Text>
+        </View>
+      ) : effectiveMode === 'reminder' && badgeCount > 0 ? (
+        <View pointerEvents="none" style={[styles.statusBadge, { backgroundColor: '#F59E0B' }]}>
+          <Text style={styles.statusBadgeText}>{badgeCount > 9 ? '9+' : String(badgeCount)}</Text>
+        </View>
+      ) : effectiveMode === 'working' ? (
+        <RNAnimated.View
+          pointerEvents="none"
+          style={[
+            styles.statusDotCorner,
+            { backgroundColor: colors.accent, opacity: pulseOpacity },
+          ]}
+        />
+      ) : null}
     </RNAnimated.View>
   );
 }
@@ -358,12 +530,33 @@ const styles = StyleSheet.create({
     left: 0,
     width: BOT_SIZE,
     height: BOT_SIZE,
-    borderRadius: 18,
+    borderRadius: BOT_SIZE / 2,
     zIndex: 40,
     shadowOpacity: 0.24,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 8 },
     elevation: 10,
+  },
+  breathingHalo: {
+    position: 'absolute',
+    top: -4,
+    left: -4,
+    right: -4,
+    bottom: -4,
+    borderRadius: (BOT_SIZE + 8) / 2,
+  },
+  livingCapsule: {
+    flex: 1,
+    borderRadius: BOT_SIZE / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarSlotWrap: {
+    width: BOT_SIZE,
+    height: BOT_SIZE,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   capsule: {
     flex: 1,
@@ -381,14 +574,34 @@ const styles = StyleSheet.create({
     height: 5,
     borderRadius: 2.5,
   },
-  workingRing: {
+  statusBadge: {
     position: 'absolute',
-    top: -5,
-    left: -5,
-    right: -5,
-    bottom: -5,
-    borderRadius: 22,
-    borderWidth: 2,
+    top: -3,
+    right: -3,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  statusBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+    lineHeight: 12,
+  },
+  statusDotCorner: {
+    position: 'absolute',
+    top: 1,
+    right: 1,
+    width: 11,
+    height: 11,
+    borderRadius: 5.5,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
   },
   visor: {
     width: 40,

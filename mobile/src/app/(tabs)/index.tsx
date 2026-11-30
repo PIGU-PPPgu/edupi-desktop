@@ -36,6 +36,7 @@ import {
   ProactiveAutonomySheet,
   ProactivePulseSection,
 } from '@/components/ProactivePulseSection';
+import { QuickSnapSheet } from '@/components/QuickSnapSheet';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
@@ -108,6 +109,7 @@ import {
   patchOnboardingState,
   type OnboardingState,
 } from '@/utils/onboarding';
+import { useOfflineOutbox } from '@/utils/offlineOutbox';
 import { syncEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
 
 function plainPreview(text: string | null | undefined): string {
@@ -131,6 +133,8 @@ export default function HomeScreen() {
   const { workspaceId, workspaceError, reloadWorkspaces } = useSession();
   const wslh = useWslhSession();
   const offlineQueue = useOfflineHomeroomQueue(wslh.linked);
+  const edupiOutbox = useOfflineOutbox(workspaceId);
+  const totalOfflinePending = edupiOutbox.count + (wslh.linked ? offlineQueue.count : 0);
   const {
     query,
     tasks,
@@ -189,6 +193,8 @@ export default function HomeScreen() {
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [quickSnapOpen, setQuickSnapOpen] = useState(false);
+  const [outboxSheetOpen, setOutboxSheetOpen] = useState(false);
   const [aiConfigOpen, setAiConfigOpen] = useState(false);
   const [onboardingState, setOnboardingState] = useState<OnboardingState>({
     welcomeCompleted: true,
@@ -1211,27 +1217,40 @@ export default function HomeScreen() {
               )}
             </View>
 
-            {/* Offline Homeroom Queue Auto-Sync Banner */}
-            {wslh.linked && offlineQueue.count > 0 ? (
+            {/* Unified Local-First Offline Outbox & Homeroom Queue Auto-Sync Banner */}
+            {totalOfflinePending > 0 ? (
               <Card variant="tinted">
                 <View style={styles.offlineBanner}>
-                  <View style={{ flex: 1, gap: 2 }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setOutboxSheetOpen(true);
+                    }}
+                    style={{ flex: 1, gap: 2 }}>
                     <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                      有 {offlineQueue.count} 条弱网班务待补传
+                      有 {totalOfflinePending} 条弱网离线记录待补传（点此查看）
                     </Text>
                     <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                      {offlineQueue.items[0]?.label || '联网后将自动幂等同步'}
+                      {edupiOutbox.items[0]?.label ||
+                        offlineQueue.items[0]?.label ||
+                        '联网后将自动幂等同步'}
                     </Text>
-                  </View>
+                  </Pressable>
                   <Button
-                    title={offlineQueue.syncing ? '同步中…' : '立即补传'}
+                    title={edupiOutbox.syncing || offlineQueue.syncing ? '同步中…' : '立即补传'}
                     size="sm"
-                    loading={offlineQueue.syncing}
+                    loading={edupiOutbox.syncing || offlineQueue.syncing}
                     onPress={() => {
-                      void offlineQueue.flushNow().then((res) => {
-                        if (res.synced > 0) {
+                      void Promise.all([
+                        edupiOutbox.flushNow(),
+                        wslh.linked ? offlineQueue.flushNow() : Promise.resolve({ synced: 0, remaining: 0 }),
+                      ]).then(([edRes, wsRes]) => {
+                        const totalSynced = edRes.synced + wsRes.synced;
+                        if (totalSynced > 0) {
                           triggerSuccessHaptic();
-                          showToast(`已成功补传 ${res.synced} 条离线班务`, 'success');
+                          showToast(`已成功补传 ${totalSynced} 条离线记录`, 'success');
+                          void query.refetch();
                         } else {
                           showToast('当前网络仍不稳定，稍后会自动重试', 'warning');
                         }
@@ -1241,6 +1260,67 @@ export default function HomeScreen() {
                 </View>
               </Card>
             ) : null}
+
+            {/* Campus Field Capture Strip: 「一拍即办」 + 「课堂声学副驾」 */}
+            <View style={styles.fieldStripRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="一拍即办：拍板书、错题、通知或花名册"
+                onPress={() => {
+                  triggerLightHaptic();
+                  setQuickSnapOpen(true);
+                }}
+                style={({ pressed }) => [
+                  styles.fieldStripTile,
+                  {
+                    backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                    borderColor: colors.border,
+                    borderRadius: radii.lg,
+                    transform: [{ scale: pressed ? 0.98 : 1 }],
+                  },
+                ]}>
+                <View style={[styles.fieldBadge, { backgroundColor: colors.accentSoft }]}>
+                  <SymbolIcon name="camera.viewfinder" size={16} color={colors.accent} weight="semibold" />
+                </View>
+                <View style={{ flex: 1, gap: 1 }}>
+                  <Text numberOfLines={1} style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                    一拍即办
+                  </Text>
+                  <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                    板书 · 错题 · 通知
+                  </Text>
+                </View>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="课堂实录与声学节奏副驾"
+                onPress={() => {
+                  triggerLightHaptic();
+                  router.push('/classroom-live' as Href);
+                }}
+                style={({ pressed }) => [
+                  styles.fieldStripTile,
+                  {
+                    backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                    borderColor: dayRhythm.isClassInProgress ? colors.accentBorder : colors.border,
+                    borderRadius: radii.lg,
+                    transform: [{ scale: pressed ? 0.98 : 1 }],
+                  },
+                ]}>
+                <View style={[styles.fieldBadge, { backgroundColor: colors.accentSoft }]}>
+                  <SymbolIcon name="waveform.path.ecg" size={16} color={colors.accent} weight="semibold" />
+                </View>
+                <View style={{ flex: 1, gap: 1 }}>
+                  <Text numberOfLines={1} style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                    课堂实录
+                  </Text>
+                  <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                    声学参与 · 自动复盘
+                  </Text>
+                </View>
+              </Pressable>
+            </View>
 
             {/* L4 Proactive Copilot Pulse */}
             <ProactivePulseSection
@@ -1966,6 +2046,81 @@ export default function HomeScreen() {
         ) : null}
       </Sheet>
 
+      <QuickSnapSheet
+        visible={quickSnapOpen}
+        onClose={() => setQuickSnapOpen(false)}
+        todayTimetable={todayTimetable}
+        students={students}
+        onOpenCalendarImport={(photoUri, fileName) => {
+          router.push({
+            pathname: '/schedule',
+            params: { sharedFileUri: photoUri, sharedFileName: fileName },
+          } as unknown as Href);
+        }}
+      />
+
+      <Sheet
+        visible={outboxSheetOpen}
+        title={`离线待补传队列（${totalOfflinePending}）`}
+        onClose={() => setOutboxSheetOpen(false)}>
+        <View style={{ gap: spacing.md }}>
+          {edupiOutbox.items.length > 0 ? (
+            <GroupedList variant="flat" footer="所有离线记录均带幂等标识，联网后自动重传且绝不重复落库。">
+              {edupiOutbox.items.map((item) => (
+                <Row
+                  key={item.id}
+                  title={item.label}
+                  subtitle={item.lastError ? `上次重试：${item.lastError}` : '等待联网自动同步'}
+                  icon="icloud.and.arrow.up"
+                  trailing={
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => edupiOutbox.removeItem(item.id)}>
+                      <Text style={[typography.caption1, { color: colors.danger, fontWeight: '600' }]}>
+                        移除
+                      </Text>
+                    </Pressable>
+                  }
+                />
+              ))}
+            </GroupedList>
+          ) : null}
+          {wslh.linked && offlineQueue.items.length > 0 ? (
+            <GroupedList variant="flat">
+              {offlineQueue.items.map((item) => (
+                <Row
+                  key={item.id}
+                  title={item.label}
+                  subtitle="万事留痕班务离线记录"
+                  icon="arrow.triangle.2.circlepath"
+                />
+              ))}
+            </GroupedList>
+          ) : null}
+          <Button
+            title={edupiOutbox.syncing || offlineQueue.syncing ? '正在同步…' : '立即全部补传'}
+            icon="arrow.clockwise"
+            loading={edupiOutbox.syncing || offlineQueue.syncing}
+            onPress={() => {
+              void Promise.all([
+                edupiOutbox.flushNow(),
+                wslh.linked ? offlineQueue.flushNow() : Promise.resolve({ synced: 0, remaining: 0 }),
+              ]).then(([edRes, wsRes]) => {
+                const n = edRes.synced + wsRes.synced;
+                if (n > 0) {
+                  triggerSuccessHaptic();
+                  showToast(`已补传 ${n} 条记录`, 'success');
+                  if (edRes.remaining + wsRes.remaining === 0) setOutboxSheetOpen(false);
+                } else {
+                  showToast('网络仍未恢复，稍后自动重试', 'warning');
+                }
+              });
+            }}
+            fullWidth
+          />
+        </View>
+      </Sheet>
+
       {wslh.linked ? (
         <>
           <WslhAttendanceSheet visible={attendanceOpen} onClose={() => setAttendanceOpen(false)} />
@@ -2051,5 +2206,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  fieldStripRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  fieldStripTile: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderWidth: StyleSheet.hairlineWidth * 1.5,
+  },
+  fieldBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

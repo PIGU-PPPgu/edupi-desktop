@@ -76,6 +76,11 @@ import {
   sortTasksByProximity,
   splitDatedItemsUpcomingAndPast,
 } from '@/utils/date';
+import { isLikelyNetworkError } from '@/state/offlineQueue';
+import {
+  enqueueOfflineOutbox,
+  persistFileForOutbox,
+} from '@/utils/offlineOutbox';
 
 import { useSession } from './session';
 
@@ -285,11 +290,44 @@ export function useCreateTaskMutation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (params: { title: string; dueDate?: string | null; note?: string | null }) => {
+    mutationFn: async (params: { title: string; dueDate?: string | null; note?: string | null }) => {
       if (!workspaceId) throw new Error('尚未选择工作区。');
-      return createTask(workspaceId, params);
+      try {
+        return await createTask(workspaceId, params);
+      } catch (err) {
+        if (isLikelyNetworkError(err)) {
+          const queued = enqueueOfflineOutbox({
+            workspaceId,
+            kind: 'create_task',
+            label: `待同步任务：${params.title}`,
+            payload: params,
+          });
+          // Optimistically show the offline task immediately in Dashboard cache
+          const key = queryKeys.dashboard(workspaceId);
+          const prev = queryClient.getQueryData<MobileDashboardPayload>(key);
+          if (prev) {
+            const optimisticTask: MobileTask = {
+              task_id: `offline-${queued.id}`,
+              title: params.title,
+              stage: 'todo',
+              status: 'open',
+              due_date: params.dueDate ?? null,
+              note: params.note ? `[待同步] ${params.note}` : '[弱网待同步]',
+              revision: 1,
+              updated_at: new Date().toISOString(),
+            };
+            queryClient.setQueryData<MobileDashboardPayload>(key, {
+              ...prev,
+              tasks: [optimisticTask, ...prev.tasks],
+            });
+          }
+          return { ok: true, offlineQueued: true, outboxId: queued.id };
+        }
+        throw err;
+      }
     },
-    onSuccess: async () => {
+    onSuccess: async (res) => {
+      if ((res as { offlineQueued?: boolean } | undefined)?.offlineQueued) return;
       await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
     },
   });
@@ -300,14 +338,27 @@ export function useMoveTaskStageMutation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (params: {
+    mutationFn: async (params: {
       taskId: string;
       toStage: TaskStage;
       expectedRevision: number;
       note?: string | null;
     }) => {
       if (!workspaceId) throw new Error('尚未选择工作区。');
-      return moveTaskStage(workspaceId, params);
+      try {
+        return await moveTaskStage(workspaceId, params);
+      } catch (err) {
+        if (isLikelyNetworkError(err)) {
+          const queued = enqueueOfflineOutbox({
+            workspaceId,
+            kind: 'move_task_stage',
+            label: `待同步任务状态 → ${params.toStage}`,
+            payload: params,
+          });
+          return { ok: true, offlineQueued: true, outboxId: queued.id };
+        }
+        throw err;
+      }
     },
     onMutate: async (variables) => {
       const key = queryKeys.dashboard(workspaceId);
@@ -334,7 +385,8 @@ export function useMoveTaskStageMutation() {
         queryClient.setQueryData(queryKeys.dashboard(workspaceId), context.previous);
       }
     },
-    onSettled: async () => {
+    onSettled: async (res) => {
+      if ((res as { offlineQueued?: boolean } | undefined)?.offlineQueued) return;
       await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
     },
   });
@@ -345,7 +397,7 @@ export function useCreateStudentEventMutation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (params: {
+    mutationFn: async (params: {
       studentIds: string[];
       kind: 'learning' | 'interaction';
       summary: string;
@@ -354,9 +406,23 @@ export function useCreateStudentEventMutation() {
       className?: string | null;
     }) => {
       if (!workspaceId) throw new Error('尚未选择工作区。');
-      return createStudentEvent(workspaceId, params);
+      try {
+        return await createStudentEvent(workspaceId, params);
+      } catch (err) {
+        if (isLikelyNetworkError(err)) {
+          const queued = enqueueOfflineOutbox({
+            workspaceId,
+            kind: 'create_student_event',
+            label: `待同步观察：${params.summary.slice(0, 22)}`,
+            payload: params,
+          });
+          return { ok: true, offlineQueued: true, outboxId: queued.id };
+        }
+        throw err;
+      }
     },
-    onSuccess: async (_data, variables) => {
+    onSuccess: async (res, variables) => {
+      if ((res as { offlineQueued?: boolean } | undefined)?.offlineQueued) return;
       await Promise.all([
         ...variables.studentIds.map((sid) =>
           queryClient.invalidateQueries({ queryKey: queryKeys.studentEvents(workspaceId, sid) }),
@@ -412,11 +478,25 @@ export function useUpsertMemoryMutation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (params: { memoryId?: string; category: string; content: string }) => {
+    mutationFn: async (params: { memoryId?: string; category: string; content: string }) => {
       if (!workspaceId) throw new Error('尚未选择工作区。');
-      return upsertMemory(workspaceId, params);
+      try {
+        return await upsertMemory(workspaceId, params);
+      } catch (err) {
+        if (isLikelyNetworkError(err)) {
+          const queued = enqueueOfflineOutbox({
+            workspaceId,
+            kind: 'upsert_memory',
+            label: `待同步记忆：${params.content.slice(0, 22)}`,
+            payload: params,
+          });
+          return { ok: true, offlineQueued: true, outboxId: queued.id };
+        }
+        throw err;
+      }
     },
-    onSuccess: async () => {
+    onSuccess: async (res) => {
+      if ((res as { offlineQueued?: boolean } | undefined)?.offlineQueued) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.memories(workspaceId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.resources(workspaceId, 'memories') }),
@@ -430,7 +510,7 @@ export function useUploadMaterialMutation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (params: {
+    mutationFn: async (params: {
       title: string;
       fileName: string;
       contentType: string;
@@ -440,9 +520,24 @@ export function useUploadMaterialMutation() {
       classId?: string | null;
     }) => {
       if (!workspaceId) throw new Error('尚未选择工作区。');
-      return uploadAndIntakeMaterial(workspaceId, params);
+      try {
+        return await uploadAndIntakeMaterial(workspaceId, params);
+      } catch (err) {
+        if (isLikelyNetworkError(err)) {
+          const durableUri = persistFileForOutbox(params.fileUri, params.fileName);
+          const queued = enqueueOfflineOutbox({
+            workspaceId,
+            kind: 'upload_material',
+            label: `待上传材料：${params.title}`,
+            payload: { ...params, fileUri: durableUri },
+          });
+          return { ok: true, offlineQueued: true, outboxId: queued.id };
+        }
+        throw err;
+      }
     },
-    onSuccess: async () => {
+    onSuccess: async (res) => {
+      if ((res as { offlineQueued?: boolean } | undefined)?.offlineQueued) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.materials(workspaceId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.resources(workspaceId, 'materials') }),

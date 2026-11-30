@@ -5565,6 +5565,361 @@ async function handlePost(request: Request): Promise<Response> {
     return json({ ok: true, ...res, external_send: false });
   }
 
+  // M45: Ultra-low-token incremental classroom checkpoint nudge (~400-800 tokens per check)
+  if (action === "classroom_live_nudge") {
+    const llmCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
+    if (!llmCfg) {
+      throw new ApiError(402, "byok_required", "请先在「模型与密钥库」填入您的 API Key 后再开启课中 AI 把脉");
+    }
+
+    const lessonTitle = text(body.lesson_title, 120) || "本节课堂";
+    const subject = text(body.subject, 40) || "";
+    const className = text(body.class_name, 40) || "";
+    const currentStage = text(body.current_stage, 60) || "当前环节";
+    const remainingMin = typeof body.remaining_min === "number" ? Math.round(body.remaining_min) : 0;
+    const uncovered = Array.isArray(body.uncovered_points)
+      ? (body.uncovered_points as unknown[]).map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8)
+      : [];
+    const transcriptTail = longText(body.transcript_tail, 700) || "";
+    const fakeQ = typeof body.fake_question_count === "number" ? body.fake_question_count : 0;
+    const monologueSec = typeof body.monologue_sec === "number" ? body.monologue_sec : 0;
+    const waitTimeCount = typeof body.wait_time_count === "number" ? body.wait_time_count : 0;
+
+    const systemPrompt =
+      "你是安静、克制、专业的课堂实时教研副驾。请只输出 JSON：{\"kind\":\"missed_point|deepen|pace|praise\",\"nudge\":\"不超过28字的讲台单行轻提醒\",\"detail\":\"不超过70字的具体追问句或补漏动作\"}。禁止客套，禁止输出 JSON 以外任何文字。";
+    const userPrompt = [
+      `课程：${className} ${subject}《${lessonTitle}》`,
+      `当前环节：${currentStage}（剩余约 ${remainingMin} 分钟）`,
+      `待覆盖知识点：${uncovered.length > 0 ? uncovered.join("；") : "均已提及"}`,
+      `声学与互动指标：连续单讲 ${monologueSec} 秒，候答静默(>=3s) ${waitTimeCount} 次，确认型提问(是不是/对吧) ${fakeQ} 次`,
+      `最近片断字幕（端侧草稿，可能有错别字）：\n${transcriptTail || "（端侧暂无字幕，仅基于环节与声学指标给出节奏提醒）"}`,
+    ].join("\n");
+
+    const callNudgeModel = async (targetModel: string, timeoutMs: number): Promise<Response | null> => {
+      try {
+        return await fetch(`${llmCfg.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "EduPi-Cloud-Runtime/2.0",
+            Authorization: `Bearer ${llmCfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: targetModel,
+            messages: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: userPrompt },
+            ],
+            max_tokens: 220,
+            temperature: 0.3,
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch {
+        return null;
+      }
+    };
+
+    let llmResp = await callNudgeModel(llmCfg.modelId, 15_000);
+    if ((!llmResp || !llmResp.ok) && llmCfg.fallbackModelId && llmCfg.fallbackModelId !== llmCfg.modelId) {
+      llmResp = await callNudgeModel(llmCfg.fallbackModelId, 15_000);
+    }
+    if (!llmResp || !llmResp.ok) {
+      throw new ApiError(502, "nudge_llm_failed", `课中把脉请求失败 (HTTP ${llmResp?.status ?? "timeout"})`);
+    }
+    const llmData = (await llmResp.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { total_tokens?: number };
+    };
+    const rawContent = (llmData.choices?.[0]?.message?.content || "").trim();
+    let parsedNudge: { kind?: string; nudge?: string; detail?: string } = {};
+    try {
+      const m = rawContent.match(/\{[\s\S]*\}/);
+      if (m) parsedNudge = JSON.parse(m[0]);
+    } catch {
+      parsedNudge = { kind: "pace", nudge: rawContent.slice(0, 32) || "节奏良好，注意留出学生完整表达时间", detail: rawContent.slice(0, 90) };
+    }
+    return json({
+      ok: true,
+      kind: parsedNudge.kind || "pace",
+      nudge: parsedNudge.nudge || "节奏平稳，可抽 1 名同学用完整句复述理由",
+      detail: parsedNudge.detail || "",
+      tokens_used: llmData.usage?.total_tokens ?? null,
+      external_send: false,
+    });
+  }
+
+  // M45: Post-Class Auto Transcribe + Obsidian Evidence-Grade Classroom Review
+  if (action === "classroom_post_review") {
+    const llmCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
+    if (!llmCfg) {
+      throw new ApiError(402, "byok_required", "请先在「模型与密钥库」填入您的 API Key 后再生成课后复盘");
+    }
+
+    const lessonTitle = text(body.lesson_title, 140) || "未命名课堂实录";
+    const subject = text(body.subject, 60) || "学科";
+    const className = text(body.class_name, 60) || "当前班级";
+    const durationSec = typeof body.duration_sec === "number" ? Math.max(1, Math.round(body.duration_sec)) : 0;
+    const autoDeleteDays = typeof body.auto_delete_audio_days === "number" ? body.auto_delete_audio_days : 7;
+    let transcript = longText(body.live_transcript, 24000) || "";
+
+    // Optional cloud high-precision ASR fallback when on-device speech caption was empty or sparse
+    const slicesB64 = Array.isArray(body.audio_slices_base64)
+      ? (body.audio_slices_base64 as unknown[]).filter((s): s is string => typeof s === "string" && s.length > 200).slice(0, 3)
+      : [];
+    let asrSource = transcript.length >= 40 ? "ios_on_device" : "none";
+    if (transcript.length < 40 && slicesB64.length > 0) {
+      const voiceAuth = await authorizeAndConsumeVoiceCall({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        userEmail: context.user.email,
+        consumeQuota: false,
+      });
+      if (voiceAuth.allowed) {
+        const asrParts: string[] = [];
+        for (const b64 of slicesB64) {
+          try {
+            const fast = await transcribeWithOpenAiFast(
+              b64,
+              voiceAuth.using_custom_key && voiceAuth.effective_kind === "openai" ? voiceAuth.custom_api_key : null,
+            );
+            if (fast?.transcript?.trim()) {
+              asrParts.push(fast.transcript.trim());
+              continue;
+            }
+          } catch {
+            // fallback to Qwen ASR
+          }
+          const qcfgBase = resolveQwenVoiceConfig();
+          const qcfg = voiceAuth.using_custom_key && voiceAuth.effective_kind === "qwen" && voiceAuth.custom_api_key && qcfgBase
+            ? { ...qcfgBase, apiKey: voiceAuth.custom_api_key }
+            : qcfgBase;
+          if (qcfg) {
+            try {
+              const qRes = await runQwenRealtimeAudio(qcfg, { mode: "asr_only", audioBase64: b64 });
+              if (qRes.user_transcript?.trim()) asrParts.push(qRes.user_transcript.trim());
+            } catch {
+              // continue best effort
+            }
+          }
+        }
+        if (asrParts.length > 0) {
+          transcript = asrParts.join("\n");
+          asrSource = "cloud_asr";
+        }
+      }
+    }
+
+    const stages = Array.isArray(body.stages) ? body.stages : [];
+    const checklist = Array.isArray(body.checklist) ? body.checklist : [];
+    const acoustics = (body.acoustics && typeof body.acoustics === "object")
+      ? (body.acoustics as Record<string, unknown>)
+      : {};
+    const boardSnaps = Array.isArray(body.board_snaps) ? body.board_snaps : [];
+
+    const stageLines = stages.map((st: unknown, idx: number) => {
+      const s = (st && typeof st === "object" ? st : {}) as Record<string, unknown>;
+      const actualMin = ((Number(s.actualSeconds || 0)) / 60).toFixed(1);
+      return `${idx + 1}. ${String(s.title || "环节")}：计划 ${Number(s.plannedMinutes || 0)} 分钟 / 实际 ${actualMin} 分钟`;
+    }).join("\n");
+
+    const checkLines = checklist.map((c: unknown) => {
+      const item = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
+      return `- [${item.covered ? "x" : " "}] ${String(item.text || "")}`;
+    }).join("\n");
+
+    const boardLines = boardSnaps.map((b: unknown, idx: number) => {
+      const snap = (b && typeof b === "object" ? b : {}) as Record<string, unknown>;
+      const sec = Number(snap.timestampSec || 0);
+      const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+      const ss = String(sec % 60).padStart(2, "0");
+      return `- [${mm}:${ss}] 板书帧 #${idx + 1}${snap.note ? `：${String(snap.note)}` : ""}`;
+    }).join("\n");
+
+    const reviewSystem = [
+      "你是严谨、直率、深懂中国中学课堂的教研复盘专家（风格对标高质量证据型教研复盘，言简意赅，严禁空泛夸奖与编造事实，总字数控制在 900–1300 字以内以保证讲台可读性）。",
+      "严格遵守评价边界：只能基于录音转写、声学参与度指标、环节时长和板书记录下结论；音频看不到的内容必须明确归入「不能确认」，绝不把齐答/短答当成全班掌握。",
+      "请输出清晰可读的中文 Markdown，固定包含以下 7 个一级小节：",
+      "## 0. 评价边界与录音质量",
+      "## 1. 一句话诊断",
+      "## 2. 环节计划与实际时间轴对照（用 Markdown 表格）",
+      "## 3. 声学参与度与深度思考诊断（结合参与度、候答静默 Wait-Time、最长单讲段、伪提问 是不是/对吧、学生回应长度）",
+      "## 4. 学生学习证据（明确分「可以确认」与「不能确认」，并保留错误—纠正时间链）",
+      "## 5. 做得好的地方 & 学科严谨性/主要改进点（给出可直接照搬的替换话术）",
+      "## 6. 下一节课最小验证（3 道出口条小测 + A/B/C 三层掌握判定标准）",
+    ].join("\n");
+
+    const reviewUser = [
+      `课程：${className} · ${subject} · 《${lessonTitle}》`,
+      `录音总时长：${Math.floor(durationSec / 60)}分${durationSec % 60}秒（转写来源：${asrSource}）`,
+      `\n### 课堂声学量化指标（端侧 vDSP 0 Token 实测）\n${JSON.stringify({
+        teacherSpeakPct: acoustics.teacherSpeakPct ?? null,
+        studentTurnPct: acoustics.studentTurnPct ?? null,
+        choralOrDiscussPct: acoustics.choralOrDiscussPct ?? null,
+        silenceThinkPct: acoustics.silenceThinkPct ?? null,
+        waitTimeCount: acoustics.waitTimeCount ?? 0,
+        longestTeacherMonologueSec: acoustics.longestTeacherMonologueSec ?? 0,
+        fakeQuestionCount: acoustics.fakeQuestionCount ?? 0,
+        realQuestionCount: acoustics.realQuestionCount ?? 0,
+      }, null, 2)}`,
+      `\n### 预设环节 vs 实际耗时\n${stageLines || "（未设置环节计划）"}`,
+      `\n### 知识点清单覆盖情况\n${checkLines || "（未设置知识点清单）"}`,
+      `\n### 课中板书时间戳\n${boardLines || "（本节未拍摄板书）"}`,
+      `\n### 课堂语音转写正文\n${transcript ? transcript.slice(0, 14000) : "（未捕获到有效文字转写，请基于评价边界诚实说明仅根据声学参与度曲线与环节耗时作节奏复盘，不虚构对话内容。）"}`,
+    ].join("\n");
+
+    const callReviewModel = async (targetModel: string, timeoutMs: number): Promise<Response | null> => {
+      try {
+        return await fetch(`${llmCfg.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "EduPi-Cloud-Runtime/2.0",
+            Authorization: `Bearer ${llmCfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: targetModel,
+            messages: [
+              { role: "system", content: reviewSystem },
+              { role: "user", content: reviewUser },
+            ],
+            max_tokens: 1600,
+            temperature: 0.35,
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch {
+        return null;
+      }
+    };
+
+    let llmResp = await callReviewModel(llmCfg.modelId, 26_000);
+    if ((!llmResp || !llmResp.ok) && llmCfg.fallbackModelId && llmCfg.fallbackModelId !== llmCfg.modelId) {
+      llmResp = await callReviewModel(llmCfg.fallbackModelId, 26_000);
+    }
+    if (!llmResp || !llmResp.ok) {
+      const errTxt = llmResp ? await llmResp.text().catch(() => "") : "upstream timeout";
+      throw new ApiError(502, "review_llm_failed", `生成课堂复盘失败 (HTTP ${llmResp?.status ?? "timeout"}): ${errTxt.slice(0, 120)}`);
+    }
+    const llmData = (await llmResp.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { total_tokens?: number };
+    };
+    const reviewMarkdown = (llmData.choices?.[0]?.message?.content || "").trim();
+    const todayDate = new Date().toISOString().slice(0, 10);
+    const recordedIso = new Date().toISOString();
+    const obsidianMarkdown = [
+      "---",
+      "type: classroom-recording-review",
+      "status: evidence_review",
+      "needs_teacher_confirmation: true",
+      `lesson_title: "${lessonTitle.replace(/"/g, "'")}"`,
+      `class_name: "${className.replace(/"/g, "'")}"`,
+      `subject: "${subject.replace(/"/g, "'")}"`,
+      `recorded_at: "${recordedIso}"`,
+      `audio_duration_sec: ${durationSec}`,
+      `asr_source: "${asrSource}"`,
+      `auto_delete_audio_days: ${autoDeleteDays}`,
+      "privacy: teacher_internal",
+      "tags: [课堂复盘, 声学实录, EduPi]",
+      "---",
+      "",
+      `# 课堂复盘：[[${lessonTitle}]]（${className}）`,
+      "",
+      reviewMarkdown,
+    ].join("\n");
+
+    // Persist directly into Core Lesson Reflection lifecycle!
+    let reflectionId: string | null = null;
+    try {
+      const reg = await mutateCoreReflection({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        userId: context.user.id,
+        op: "register",
+        lessonTitle,
+        className,
+        subject,
+        lessonDate: todayDate,
+      });
+      if (reg.ok && reg.reflection?.reflection_id) {
+        reflectionId = reg.reflection.reflection_id;
+        await mutateCoreReflection({
+          adminDb: context.adminDb,
+          workspaceId: context.workspaceId,
+          userId: context.user.id,
+          op: "capture_completion",
+          reflectionId,
+          completionStatus: "completed",
+          completionNote: `课堂实录 ${Math.floor(durationSec / 60)}分${durationSec % 60}秒（候答静默 ${Number(acoustics.waitTimeCount || 0)} 次）`,
+        });
+        await mutateCoreReflection({
+          adminDb: context.adminDb,
+          workspaceId: context.workspaceId,
+          userId: context.user.id,
+          op: "capture_content",
+          reflectionId,
+          reflectionContent: reviewMarkdown.slice(0, 3900),
+          nextAdjustments: checklist
+            .filter((c: unknown) => !(c as { covered?: boolean })?.covered)
+            .map((c: unknown) => `下节补核：${String((c as { text?: string })?.text || "")}`)
+            .filter(Boolean)
+            .slice(0, 5),
+        });
+      }
+    } catch {
+      // non-fatal if reflection persistence fails
+    }
+
+    // Also save durable artifact so it shows up in Home/Tasks/Materials immediately
+    let artifactId: string | null = null;
+    try {
+      const candidateArtId = `art-cls-${crypto.randomUUID().slice(0, 8)}`;
+      const { error: artErr } = await context.adminDb.from("artifacts").upsert(
+        {
+          workspace_id: context.workspaceId,
+          artifact_id: candidateArtId,
+          title: `课堂复盘：${lessonTitle}（${className}）`,
+          relative_path: `artifacts/${candidateArtId}.md`,
+          origin: "preparation",
+          access: "editable",
+          size_bytes: new TextEncoder().encode(obsidianMarkdown).byteLength,
+          revision: 1,
+          artifact: {
+            content: obsidianMarkdown,
+            markdown: reviewMarkdown,
+            obsidian_markdown: obsidianMarkdown,
+            format: "markdown",
+            source: "classroom_review",
+            duration_sec: durationSec,
+            acoustics,
+            reflection_id: reflectionId,
+            privacy: "teacher_internal",
+          },
+          external_send: false,
+          updated_at: recordedIso,
+        },
+        { onConflict: "workspace_id,artifact_id" },
+      );
+      if (!artErr) artifactId = candidateArtId;
+    } catch {
+      artifactId = null;
+    }
+
+    return json({
+      ok: true,
+      review_markdown: reviewMarkdown,
+      obsidian_markdown: obsidianMarkdown,
+      reflection_id: reflectionId,
+      artifact_id: artifactId,
+      asr_source: asrSource,
+      transcript_chars: transcript.length,
+      tokens_used: llmData.usage?.total_tokens ?? null,
+      privacy: "teacher_internal",
+      external_send: false,
+    });
+  }
+
   throw new ApiError(400, "invalid_request", "不支持的对话操作");
 }
 

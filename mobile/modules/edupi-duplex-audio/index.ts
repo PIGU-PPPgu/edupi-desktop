@@ -72,6 +72,43 @@ export interface ZhixueNativeQrPollResult {
   error?: string;
 }
 
+export interface ClassroomAcousticMetricsEvent {
+  elapsedSec: number;
+  energyDb: number;
+  spectralCentroidHz: number;
+  lowBandRatio: number;
+  midBandRatio: number;
+  highBandRatio: number;
+  mode: 'teacher' | 'student' | 'discuss' | 'silence';
+  participationScore: number;
+  isWaitTime: boolean;
+  sliceCount: number;
+}
+
+export interface ClassroomTranscriptEvent {
+  text: string;
+  delta: string;
+  isFinal: boolean;
+  onDevice: boolean;
+}
+
+export interface ClassroomStartResult {
+  ok: boolean;
+  sessionId?: string;
+  sliceDir?: string;
+  onDeviceSpeechSupported?: boolean;
+  speechAuthorized?: boolean;
+  sampleRate?: number;
+  error?: string;
+}
+
+export interface ClassroomStopResult {
+  ok: boolean;
+  elapsedSec: number;
+  sliceUris: string[];
+  finalTranscript: string;
+}
+
 interface NativeEduPiDuplexAudio {
   isAvailable(): boolean;
   startDuplex(enableAec: boolean): Promise<DuplexStartResult>;
@@ -90,6 +127,9 @@ interface NativeEduPiDuplexAudio {
   saveBase64ImageToPhotos(base64OrDataUrl: string): Promise<{ ok: boolean; error?: string }>;
   zhixueCreateNativeQr(): Promise<ZhixueNativeQrCreateResult>;
   zhixuePollNativeQr(deviceId: string, codeId: string): Promise<ZhixueNativeQrPollResult>;
+  startClassroomMonitor(sessionId: string, enableOnDeviceSpeech: boolean): Promise<ClassroomStartResult>;
+  rotateClassroomSlice(): Promise<{ ok: boolean; sliceCount: number }>;
+  stopClassroomMonitor(): Promise<ClassroomStopResult>;
   addListener(
     eventName: 'onMicChunk',
     listener: (event: DuplexMicChunkEvent) => void,
@@ -101,6 +141,14 @@ interface NativeEduPiDuplexAudio {
   addListener(
     eventName: 'onDuplexError',
     listener: (event: { message: string }) => void,
+  ): { remove(): void };
+  addListener(
+    eventName: 'onClassroomMetrics',
+    listener: (event: ClassroomAcousticMetricsEvent) => void,
+  ): { remove(): void };
+  addListener(
+    eventName: 'onClassroomTranscript',
+    listener: (event: ClassroomTranscriptEvent) => void,
   ): { remove(): void };
 }
 
@@ -347,4 +395,54 @@ export async function zhixuePollNativeQr(
       error: err instanceof Error ? err.message : '查询扫码状态失败',
     };
   }
+}
+
+export async function startClassroomLiveMonitor(
+  sessionId: string,
+  enableOnDeviceSpeech = true,
+): Promise<ClassroomStartResult> {
+  if (!nativeModule || typeof nativeModule.startClassroomMonitor !== 'function') {
+    return { ok: false, error: '当前环境不支持原生课堂声学引擎' };
+  }
+  try {
+    return await nativeModule.startClassroomMonitor(sessionId, enableOnDeviceSpeech);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '启动课堂监听失败' };
+  }
+}
+
+export async function rotateClassroomLiveSlice(): Promise<{ ok: boolean; sliceCount: number }> {
+  if (!nativeModule || typeof nativeModule.rotateClassroomSlice !== 'function') {
+    return { ok: false, sliceCount: 0 };
+  }
+  try {
+    return await nativeModule.rotateClassroomSlice();
+  } catch {
+    return { ok: false, sliceCount: 0 };
+  }
+}
+
+export async function stopClassroomLiveMonitor(): Promise<ClassroomStopResult> {
+  if (!nativeModule || typeof nativeModule.stopClassroomMonitor !== 'function') {
+    return { ok: false, elapsedSec: 0, sliceUris: [], finalTranscript: '' };
+  }
+  try {
+    return await nativeModule.stopClassroomMonitor();
+  } catch {
+    return { ok: false, elapsedSec: 0, sliceUris: [], finalTranscript: '' };
+  }
+}
+
+export function subscribeClassroomMetrics(
+  listener: (event: ClassroomAcousticMetricsEvent) => void,
+): { remove(): void } {
+  if (!nativeModule) return { remove() {} };
+  return nativeModule.addListener('onClassroomMetrics', listener);
+}
+
+export function subscribeClassroomTranscript(
+  listener: (event: ClassroomTranscriptEvent) => void,
+): { remove(): void } {
+  if (!nativeModule) return { remove() {} };
+  return nativeModule.addListener('onClassroomTranscript', listener);
 }

@@ -168,7 +168,7 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(cls, /StudentCoreToolsSheet/);
 
   const relNotes = fs.readFileSync(path.join(MOBILE, "src/utils/releaseNotes.ts"), "utf8");
-  assert.match(relNotes, /CURRENT_APP_BUILD = 36/);
+  assert.match(relNotes, /CURRENT_APP_BUILD = 37/);
 
   // Build 35 (M42): Non-blocking onboarding + Living BotAvatarCanvas on incoming calls + π particle cloud on Login
   const onboardSrc = fs.readFileSync(path.join(MOBILE, "src/components/OnboardingGuide.tsx"), "utf8");
@@ -202,6 +202,33 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(stu, /zhixueSignal/);
   assert.match(stu, /eventFilter/);
   assert.match(stu, /防错发家长/);
+
+  // Build 37 (M44 + M45): Living Pi FAB + 5-state breathing light + Offline Outbox + QuickSnap + 0-Token Swift Acoustic Classroom Copilot
+  const fabSrc = fs.readFileSync(path.join(MOBILE, "src/components/LivingPiFab.tsx"), "utf8");
+  const walkieSrc = fs.readFileSync(path.join(MOBILE, "src/components/GlobalWalkieTalkieHost.tsx"), "utf8");
+  const snapSrc = fs.readFileSync(path.join(MOBILE, "src/components/QuickSnapSheet.tsx"), "utf8");
+  const outboxSrc = fs.readFileSync(path.join(MOBILE, "src/utils/offlineOutbox.ts"), "utf8");
+  const clsLiveSrc = fs.readFileSync(path.join(MOBILE, "src/app/classroom-live.tsx"), "utf8");
+  const swiftSrc = fs.readFileSync(path.join(MOBILE, "modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift"), "utf8");
+  const edgeChatSrc = fs.readFileSync(path.join(ROOT, "supabase/functions/edupi-mobile-chat/index.ts"), "utf8");
+  const appJsonText = fs.readFileSync(path.join(MOBILE, "app.json"), "utf8");
+
+  assert.match(fabSrc, /BotAvatarCanvas/);
+  assert.match(walkieSrc, /LivingPiFab/);
+  assert.match(walkieSrc, /botStatusMode/);
+  assert.match(outboxSrc, /classroom_review_upload/);
+  assert.match(snapSrc, /一拍即办/);
+  assert.match(homeSrc, /QuickSnapSheet/);
+  assert.match(homeSrc, /classroom-live/);
+  assert.match(clsLiveSrc, /startClassroomLiveMonitor/);
+  assert.match(clsLiveSrc, /requestClassroomLiveNudge/);
+  assert.match(clsLiveSrc, /generateClassroomPostReview/);
+  assert.match(swiftSrc, /startClassroomMonitor/);
+  assert.match(swiftSrc, /SFSpeechRecognizer/);
+  assert.match(swiftSrc, /vDSP_fft_zrip/);
+  assert.match(edgeChatSrc, /action === "classroom_live_nudge"/);
+  assert.match(edgeChatSrc, /action === "classroom_post_review"/);
+  assert.match(appJsonText, /NSSpeechRecognitionUsageDescription/);
 });
 
 if (LIVE) {
@@ -830,6 +857,120 @@ if (LIVE) {
         body: { action: "core_sync_sessions" },
       });
       assert.equal(sync.status, 200, `core_sync_sessions failed: ${sync.rawText}`);
+    });
+
+    await test("13. [Live] M45 classroom_live_nudge & classroom_post_review enforce BYOK 402 and produce Obsidian review + Core reflection", async () => {
+      // First clear custom LLM key so strict beta_byok guard returns 402 byok_required on both M45 actions!
+      const clearCfg = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "save_ai_config", clear_api_key: true, provider: "deepseek" },
+      });
+      assert.equal(clearCfg.status, 200);
+      const nudgeBlocked = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "classroom_live_nudge",
+          lesson_title: "正方体展开图",
+          current_stage: "新知探究",
+          remaining_min: 2,
+          uncovered_points: ["11种标准展开图"],
+          transcript_tail: "同学们看这四个口诀是不是很好记对吧",
+          fake_question_count: 12,
+          monologue_sec: 260,
+          wait_time_count: 1,
+        },
+      });
+      assert.equal(nudgeBlocked.status, 402, `Expected 402 byok_required, got ${nudgeBlocked.status}: ${nudgeBlocked.rawText}`);
+
+      // Temporarily allow server default LLM ONLY on this isolated QA workspace (deleted in finally!) to verify real live LLM output + DB persistence
+      runRemotePsql(`UPDATE edupi.workspace_beta_quotas SET require_byok = false, billing_tier = 'beta_sponsored' WHERE workspace_id = '${testWorkspaceId}';`);
+
+      const nudgeLive = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "classroom_live_nudge",
+          lesson_title: "正方体展开图与相对面",
+          subject: "数学",
+          class_name: "七年级1班",
+          current_stage: "新知探究",
+          remaining_min: 2,
+          uncovered_points: ["11种标准展开图前提", "陌生图折叠验证"],
+          transcript_tail: "同学们记住141、132、222、33这四个口诀是不是很简单对吧，看到田字就排除对不对",
+          fake_question_count: 14,
+          monologue_sec: 265,
+          wait_time_count: 1,
+        },
+      });
+      assert.equal(nudgeLive.status, 200, `classroom_live_nudge live failed: ${nudgeLive.rawText}`);
+      assert.equal(nudgeLive.data.ok, true);
+      assert.ok(typeof nudgeLive.data.nudge === "string" && nudgeLive.data.nudge.length >= 4);
+      assert.equal(nudgeLive.data.external_send, false);
+
+      const revLive = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "classroom_post_review",
+          lesson_title: "正方体展开图与相对面",
+          subject: "数学",
+          class_name: "七年级1班",
+          duration_sec: 2400,
+          live_transcript: "老师：大家先动手剪出6个相连的正方形折回正方体。学生：老师141可以！老师：是不是141、132、222、33四个口诀就行了对吧？学生：对！",
+          stages: [
+            { title: "动手导入", plannedMinutes: 5, actualSeconds: 330 },
+            { title: "口诀归纳", plannedMinutes: 12, actualSeconds: 900 },
+          ],
+          checklist: [
+            { text: "11种标准展开图前提", covered: false },
+            { text: "动手折叠验证", covered: true },
+          ],
+          acoustics: {
+            durationSec: 2400,
+            teacherSpeakPct: 68,
+            studentTurnPct: 12,
+            choralOrDiscussPct: 14,
+            silenceThinkPct: 6,
+            waitTimeCount: 2,
+            longestTeacherMonologueSec: 265,
+            fakeQuestionCount: 14,
+            realQuestionCount: 4,
+          },
+          board_snaps: [{ timestampSec: 640, note: "141与田字反例板书" }],
+          auto_delete_audio_days: 7,
+        },
+      });
+      assert.equal(revLive.status, 200, `classroom_post_review live failed: ${revLive.rawText}`);
+      assert.equal(revLive.data.ok, true);
+      assert.equal(revLive.data.privacy, "teacher_internal");
+      assert.equal(revLive.data.external_send, false);
+      assert.match(revLive.data.obsidian_markdown, /type: classroom-recording-review/);
+      assert.match(revLive.data.obsidian_markdown, /privacy: teacher_internal/);
+      assert.match(revLive.data.review_markdown, /评价边界/);
+      assert.ok(revLive.data.reflection_id, "Expected Core lesson reflection persisted");
+      assert.ok(revLive.data.artifact_id, "Expected artifacts row persisted");
+
+      // Re-read persisted artifact & Core reflection from independent read endpoints
+      const artRead = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=artifacts`, {
+        method: "GET",
+        headers: userHeaders(),
+      });
+      assert.equal(artRead.status, 200, `artifacts re-read failed: ${artRead.rawText}`);
+      assert.ok(
+        (artRead.data.artifacts || []).some((a) => a.artifact_id === revLive.data.artifact_id),
+        "Expected classroom review artifact readable via GET ?mode=artifacts",
+      );
+      const refRead = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=core_reflections`, {
+        method: "GET",
+        headers: userHeaders(),
+      });
+      assert.equal(refRead.status, 200, `core_reflections re-read failed: ${refRead.rawText}`);
+      assert.ok(
+        (refRead.data.reflections || []).some((r) => r.reflection_id === revLive.data.reflection_id),
+        "Expected classroom reflection readable via GET ?mode=core_reflections",
+      );
     });
   } finally {
     // Always clean up isolated QA workspace & auth user!

@@ -1,0 +1,467 @@
+// Unified Local-First Offline Write Outbox (M44 + M45)
+// - Persists pending EduPi mutations (tasks, student observations, memories, materials,
+//   walkie-talkie voice notes, and post-class classroom recordings) in app Document storage.
+// - Survives app restarts, elevator/playground dead zones, and weak campus Wi-Fi.
+// - Auto-replays idempotently on foreground / connectivity recovery without losing teacher captures.
+
+import { Directory, File, Paths } from 'expo-file-system';
+import { useCallback, useEffect, useState } from 'react';
+import { AppState } from 'react-native';
+
+import {
+  createStudentEvent,
+  createTask,
+  getSupabaseClient,
+  moveTaskStage,
+  uploadAndIntakeMaterial,
+  upsertMemory,
+  type TaskStage,
+} from '@/api';
+import { isLikelyNetworkError } from '@/state/offlineQueue';
+import { readRecordingUriAsBase64 } from '@/utils/audioPlayback';
+import { sendWalkieTalkieCommand } from '@/utils/voiceCommandApi';
+
+const OUTBOX_FILE_NAME = 'edupi-offline-outbox-v1.json';
+const OUTBOX_MEDIA_DIR = 'edupi-outbox-media';
+const MAX_OUTBOX_ITEMS = 60;
+
+export interface ClassroomStageSnapshot {
+  id: string;
+  title: string;
+  plannedMinutes: number;
+  actualSeconds: number;
+  startedAtSec?: number;
+}
+
+export interface ClassroomAcousticSummary {
+  durationSec: number;
+  teacherSpeakPct: number;
+  studentTurnPct: number;
+  choralOrDiscussPct: number;
+  silenceThinkPct: number;
+  waitTimeCount: number;
+  longestTeacherMonologueSec: number;
+  fakeQuestionCount: number;
+  realQuestionCount: number;
+  timelineBins: {
+    minute: number;
+    energyDb: number;
+    participationScore: number;
+    mode: 'teacher' | 'student' | 'discuss' | 'silence';
+  }[];
+}
+
+export interface ClassroomBoardSnap {
+  id: string;
+  timestampSec: number;
+  localUri: string;
+  note?: string;
+}
+
+export type OfflineOutboxAction =
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'create_task';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        title: string;
+        dueDate?: string | null;
+        note?: string | null;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'move_task_stage';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        taskId: string;
+        toStage: TaskStage;
+        expectedRevision: number;
+        note?: string | null;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'create_student_event';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        studentIds: string[];
+        kind: 'learning' | 'interaction';
+        summary: string;
+        topic?: string | null;
+        observedOn?: string | null;
+        className?: string | null;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'upsert_memory';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        memoryId?: string;
+        category: string;
+        content: string;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'upload_material';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        title: string;
+        fileName: string;
+        contentType: string;
+        fileUri: string;
+        kind?: string;
+        subject?: string | null;
+        classId?: string | null;
+        note?: string | null;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'walkie_voice';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        audioUri: string;
+        screenContext: string;
+        wslhClassId?: string | null;
+        wslhClassName?: string | null;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'classroom_review_upload';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        sessionTitle: string;
+        subject?: string;
+        className?: string;
+        audioUris: string[];
+        liveTranscript: string;
+        checklistItems: { text: string; covered: boolean }[];
+        stages: ClassroomStageSnapshot[];
+        acoustics: ClassroomAcousticSummary;
+        boardSnaps: ClassroomBoardSnap[];
+        autoDeleteAudioDays: number;
+      };
+    };
+
+export type ClassroomReviewUploader = (
+  workspaceId: string,
+  payload: Extract<OfflineOutboxAction, { kind: 'classroom_review_upload' }>['payload'],
+) => Promise<void>;
+
+let classroomReviewUploader: ClassroomReviewUploader | null = null;
+export function registerClassroomReviewUploader(fn: ClassroomReviewUploader) {
+  classroomReviewUploader = fn;
+}
+
+const listeners = new Set<() => void>();
+let cachedItems: OfflineOutboxAction[] | null = null;
+let flushing = false;
+
+function notify() {
+  listeners.forEach((fn) => fn());
+}
+
+function getOutboxFile(): File | null {
+  try {
+    return new File(Paths.document, OUTBOX_FILE_NAME);
+  } catch {
+    return null;
+  }
+}
+
+export function ensureOutboxMediaDir(): Directory | null {
+  try {
+    const dir = new Directory(Paths.document, OUTBOX_MEDIA_DIR);
+    if (!dir.exists) {
+      dir.create({ intermediates: true, idempotent: true });
+    }
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Copies a transient camera/recorder file URI into durable Document storage so iOS
+ * never purges tmp/Cache files before an offline outbox item gets synced.
+ */
+export function persistFileForOutbox(sourceUri: string, preferredName: string): string {
+  try {
+    const dir = ensureOutboxMediaDir();
+    if (!dir) return sourceUri;
+    const safeName = `${Date.now()}-${preferredName.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+    const src = new File(sourceUri);
+    const dst = new File(dir, safeName);
+    if (src.exists) {
+      src.copy(dst);
+      return dst.uri;
+    }
+  } catch {
+    // fallback to original URI if copy not supported
+  }
+  return sourceUri;
+}
+
+export function loadOfflineOutboxSync(): OfflineOutboxAction[] {
+  if (cachedItems !== null) return cachedItems;
+  const file = getOutboxFile();
+  if (!file || !file.exists) {
+    cachedItems = [];
+    return cachedItems;
+  }
+  try {
+    const raw = file.textSync();
+    const parsed = JSON.parse(raw) as OfflineOutboxAction[];
+    cachedItems = Array.isArray(parsed) ? parsed : [];
+    return cachedItems;
+  } catch {
+    cachedItems = [];
+    return [];
+  }
+}
+
+function saveOutbox(items: OfflineOutboxAction[]) {
+  cachedItems = items.slice(-MAX_OUTBOX_ITEMS);
+  const file = getOutboxFile();
+  if (file) {
+    try {
+      file.write(JSON.stringify(cachedItems));
+    } catch {
+      // ignore constrained storage write error
+    }
+  }
+  notify();
+}
+
+export function makeOutboxId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function enqueueOfflineOutbox(
+  item: Omit<OfflineOutboxAction, 'id' | 'createdAt' | 'retryCount'> & { id?: string },
+): OfflineOutboxAction {
+  const cur = loadOfflineOutboxSync();
+  const full = {
+    ...item,
+    id: item.id || makeOutboxId(item.kind),
+    createdAt: Date.now(),
+    retryCount: 0,
+  } as OfflineOutboxAction;
+  if (cur.some((x) => x.id === full.id)) return full;
+  saveOutbox([...cur, full]);
+  return full;
+}
+
+export function removeOfflineOutboxItem(id: string) {
+  const cur = loadOfflineOutboxSync();
+  const target = cur.find((x) => x.id === id);
+  if (target) {
+    // Clean up persisted durable media files when discarding an outbox item
+    const uris: string[] = [];
+    if (target.kind === 'upload_material') uris.push(target.payload.fileUri);
+    if (target.kind === 'walkie_voice') uris.push(target.payload.audioUri);
+    if (target.kind === 'classroom_review_upload') {
+      uris.push(...target.payload.audioUris);
+      target.payload.boardSnaps.forEach((b) => uris.push(b.localUri));
+    }
+    for (const u of uris) {
+      if (u.includes(OUTBOX_MEDIA_DIR)) {
+        try {
+          const f = new File(u);
+          if (f.exists) f.delete();
+        } catch {
+          // non-fatal
+        }
+      }
+    }
+  }
+  saveOutbox(cur.filter((x) => x.id !== id));
+}
+
+async function replayOutboxItem(item: OfflineOutboxAction): Promise<void> {
+  switch (item.kind) {
+    case 'create_task':
+      await createTask(item.workspaceId, item.payload);
+      return;
+    case 'move_task_stage':
+      await moveTaskStage(item.workspaceId, item.payload);
+      return;
+    case 'create_student_event':
+      await createStudentEvent(item.workspaceId, item.payload);
+      return;
+    case 'upsert_memory':
+      await upsertMemory(item.workspaceId, item.payload);
+      return;
+    case 'upload_material':
+      await uploadAndIntakeMaterial(item.workspaceId, item.payload);
+      return;
+    case 'walkie_voice': {
+      const supabase = getSupabaseClient();
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) throw new Error('network auth session unavailable');
+      const audioB64 = await readRecordingUriAsBase64(item.payload.audioUri);
+      if (!audioB64) return;
+      const res = await sendWalkieTalkieCommand({
+        token,
+        workspaceId: item.workspaceId,
+        wslhSessionToken: null,
+        wslhClassId: item.payload.wslhClassId ?? null,
+        wslhClassName: item.payload.wslhClassName ?? null,
+        screenContext: item.payload.screenContext,
+        audioB64,
+        audioFormat: 'm4a',
+      });
+      if (!res.ok) {
+        throw new Error(res.error || '离线语音补传失败');
+      }
+      return;
+    }
+    case 'classroom_review_upload': {
+      if (!classroomReviewUploader) {
+        throw new Error('network uploader not registered');
+      }
+      await classroomReviewUploader(item.workspaceId, item.payload);
+      return;
+    }
+  }
+}
+
+export async function flushOfflineOutbox(workspaceId?: string | null): Promise<{
+  synced: number;
+  remaining: number;
+  syncedKinds: OfflineOutboxAction['kind'][];
+}> {
+  const initial = loadOfflineOutboxSync();
+  if (flushing || initial.length === 0) {
+    return {
+      synced: 0,
+      remaining: workspaceId ? initial.filter((x) => x.workspaceId === workspaceId).length : initial.length,
+      syncedKinds: [],
+    };
+  }
+  flushing = true;
+  let synced = 0;
+  const syncedKinds: OfflineOutboxAction['kind'][] = [];
+  try {
+    const cur = loadOfflineOutboxSync();
+    const kept: OfflineOutboxAction[] = [];
+    for (const item of cur) {
+      if (workspaceId && item.workspaceId !== workspaceId) {
+        kept.push(item);
+        continue;
+      }
+      try {
+        await replayOutboxItem(item);
+        synced += 1;
+        syncedKinds.push(item.kind);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '网络暂不可用';
+        // Keep network / transient failures in outbox for automatic retry; keep up to 8 retries on other errors so teacher can inspect
+        if (isLikelyNetworkError(err) || item.retryCount < 3) {
+          kept.push({
+            ...item,
+            retryCount: item.retryCount + 1,
+            lastError: msg,
+          });
+        }
+      }
+    }
+    saveOutbox(kept);
+    return {
+      synced,
+      remaining: workspaceId ? kept.filter((x) => x.workspaceId === workspaceId).length : kept.length,
+      syncedKinds,
+    };
+  } finally {
+    flushing = false;
+  }
+}
+
+export function useOfflineOutbox(workspaceId: string | null) {
+  const [items, setItems] = useState<OfflineOutboxAction[]>(() =>
+    loadOfflineOutboxSync().filter((x) => !workspaceId || x.workspaceId === workspaceId),
+  );
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    const syncLocal = () => {
+      const all = loadOfflineOutboxSync();
+      setItems(workspaceId ? all.filter((x) => x.workspaceId === workspaceId) : all);
+    };
+    syncLocal();
+    listeners.add(syncLocal);
+    return () => {
+      listeners.delete(syncLocal);
+    };
+  }, [workspaceId]);
+
+  const flushNow = useCallback(async () => {
+    if (!workspaceId) return { synced: 0, remaining: 0, syncedKinds: [] as OfflineOutboxAction['kind'][] };
+    setSyncing(true);
+    try {
+      return await flushOfflineOutbox(workspaceId);
+    } finally {
+      setSyncing(false);
+    }
+  }, [workspaceId]);
+
+  // Automatic flush when returning to foreground + gentle 25s retry loop while items are queued
+  useEffect(() => {
+    if (!workspaceId) return;
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && loadOfflineOutboxSync().some((x) => x.workspaceId === workspaceId)) {
+        void flushOfflineOutbox(workspaceId);
+      }
+    });
+    const timer = setInterval(() => {
+      if (loadOfflineOutboxSync().some((x) => x.workspaceId === workspaceId)) {
+        void flushOfflineOutbox(workspaceId);
+      }
+    }, 25_000);
+    return () => {
+      appSub.remove();
+      clearInterval(timer);
+    };
+  }, [workspaceId]);
+
+  return {
+    items,
+    count: items.length,
+    syncing,
+    flushNow,
+    removeItem: removeOfflineOutboxItem,
+  };
+}

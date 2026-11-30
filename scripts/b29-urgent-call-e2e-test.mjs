@@ -184,7 +184,7 @@ await test("2. Mobile app.json, iOS notification category, UrgentIncomingCallHos
   assert.match(hostSrc, /stopRingingMedia\(false\)/);
 
   const botSrc = fs.readFileSync(path.join(MOBILE, "src/components/BotAvatarCanvas.tsx"), "utf8");
-  assert.match(botSrc, /now - lastDraw < 31/);
+  assert.match(botSrc, /Math\.max\(31,[\s\S]*now - lastDraw < minGap/);
   assert.match(botSrc, /Math\.min\(1\.5, window\.devicePixelRatio \|\| 1\.5\)/);
 
   assert.match(rtSrc, /const \[perm, sessionRes\] = await Promise\.all\(/);

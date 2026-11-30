@@ -17,6 +17,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { consumeEduPiSharedInbox } from 'edupi-duplex-audio';
+import { generateClassroomPostReview } from '@/api';
 import {
   requestUrgentCallDeepLinkAnswer,
   UrgentIncomingCallHost,
@@ -26,11 +27,40 @@ import { SessionProvider, useSession } from '@/state/session';
 import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
 import { BrandMark, DissolveOrb, DotMatrixLoader, ToastProvider } from '@/ui';
+import { readRecordingUriAsBase64 } from '@/utils/audioPlayback';
 import { ensureNotificationSetup } from '@/utils/notifications';
+import { registerClassroomReviewUploader } from '@/utils/offlineOutbox';
 import {
   attachQueryCachePersistence,
   hydrateQueryCacheSync,
 } from '@/utils/queryCachePersist';
+
+registerClassroomReviewUploader(async (workspaceId, payload) => {
+  const audioSlicesBase64: string[] = [];
+  if (payload.liveTranscript.trim().length < 40 && payload.audioUris.length > 0) {
+    for (const uri of payload.audioUris.slice(0, 2)) {
+      try {
+        const b64 = await readRecordingUriAsBase64(uri);
+        if (b64) audioSlicesBase64.push(b64);
+      } catch {
+        // ignore missing local slice
+      }
+    }
+  }
+  await generateClassroomPostReview(workspaceId, {
+    lessonTitle: payload.sessionTitle,
+    subject: payload.subject,
+    className: payload.className,
+    durationSec: payload.acoustics.durationSec,
+    liveTranscript: payload.liveTranscript,
+    audioSlicesBase64,
+    stages: payload.stages,
+    checklist: payload.checklistItems,
+    acoustics: payload.acoustics as unknown as Record<string, unknown>,
+    boardSnaps: payload.boardSnaps.map((b) => ({ timestampSec: b.timestampSec, note: b.note })),
+    autoDeleteAudioDays: payload.autoDeleteAudioDays,
+  });
+});
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -190,6 +220,10 @@ function RootNavigator() {
           router.push('/zhixue' as Href);
           return;
         }
+        if (host === 'classroom' || host === 'classroom-live') {
+          router.push('/classroom-live' as Href);
+          return;
+        }
         if (host === 'schedule') {
           router.push('/schedule' as Href);
           return;
@@ -308,6 +342,12 @@ function RootNavigator() {
         />
         <Stack.Screen
           name="zhixue"
+          options={{
+            headerShown: false,
+          }}
+        />
+        <Stack.Screen
+          name="classroom-live"
           options={{
             headerShown: false,
           }}

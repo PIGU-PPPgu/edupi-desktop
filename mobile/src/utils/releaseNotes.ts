@@ -2,7 +2,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 export const CURRENT_APP_VERSION = '1.0.0';
-export const CURRENT_APP_BUILD = 36;
+export const CURRENT_APP_BUILD = 37;
 
 const LAST_SEEN_BUILD_KEY = 'edupi_last_seen_release_build_v1';
 
@@ -22,6 +22,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 37,
+    version: '1.0.0',
+    date: '2026-11-30',
+    title: '课堂声学实录副驾、一拍即办相机、弱网离线队列与动态呼吸灯小派',
+    summary: '把 AI 悬浮形象换成了活灵活现的立体动态小派（任务完成亮绿呼吸灯、有事提醒亮橙双拍灯），新增 0 Token 端侧声学课堂实录+下课自动证据复盘、一拍即办教学相机与全站弱网离线补传。',
+    highlights: [
+      {
+        icon: 'waveform.path.ecg',
+        title: '课堂声学实录 + 自由环节节奏 + 下课自动证据复盘',
+        desc: '纯本机 0 Token 实时分析课堂参与度、候答静默与连续单讲时长，支持自由定环节时间、端侧免费中文字幕、静音拍板书和极省 Token 把脉提醒；下课自动生成 Obsidian 同款证据级复盘。',
+      },
+      {
+        icon: 'camera.viewfinder',
+        title: '首页「一拍即办」四大教学现场捕手',
+        desc: '随手拍黑板板书自动存材料库绑课节、拍错题作业关联学生出变式卷、拍通知监考表直接进校历、拍纸质花名册成绩单自动表格化。',
+      },
+      {
+        icon: 'icloud.and.arrow.up',
+        title: '弱网/离线本地写队列（电梯教室不丢记录）',
+        desc: '断网也能照常建任务、记观察、存记忆、拍板书、按住口述语音或保存整节课堂录音，走出教学楼恢复信号自动幂等补传。',
+      },
+      {
+        icon: 'sparkles',
+        title: '全新活态动态小派 + 完成/提醒呼吸灯',
+        desc: '悬浮小派升级为通话同款 3D 动态形象并同步您的外观定制：任务完成亮翡翠绿呼吸灯直达产物，有提醒时亮琥珀橙双拍呼吸灯一键查看。',
+      },
+    ],
+  },
   {
     build_number: 36,
     version: '1.0.0',
