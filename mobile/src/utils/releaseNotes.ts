@@ -2,7 +2,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 export const CURRENT_APP_VERSION = '1.0.0';
-export const CURRENT_APP_BUILD = 38;
+export const CURRENT_APP_BUILD = 39;
 
 const LAST_SEEN_BUILD_KEY = 'edupi_last_seen_release_build_v1';
 
@@ -22,6 +22,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 39,
+    version: '1.0.0',
+    date: '2026-11-30',
+    title: '全站子页前后端对齐、呼吸灯一键全部已读与 TestFlight 邀请码自助激活',
+    summary: '彻底修好了抽屉弹窗提示被遮挡、Core 审核页点采纳/拒绝无反应等 10 处前后端字段错配；给 AI 悬浮球和提醒收件箱加上了「单条已读 / 全部已读」立刻熄灭呼吸灯；同时上线 Apple TestFlight 邀请码体系，新老师安装后用邀请码自建账号即可进入。',
+    highlights: [
+      {
+        icon: 'checkmark.shield',
+        title: '全站子页点击即刻有反馈，Core 审核真落盘',
+        desc: '修复了 iOS 弹窗遮挡 Toast 提示和 Core 审核队列 10 处数据库字段错配；现在点击「采纳 / 修订确认 / 拒绝」会立刻生效、移除条目并同步刷新相关数据。',
+      },
+      {
+        icon: 'bell.badge',
+        title: 'AI 呼吸灯支持「单条已读 / 全部已读」一键熄灯',
+        desc: '点击悬浮小派弹窗或提醒收件箱，可逐条点「已读」或一键「全部已读（熄灭呼吸灯）」；任务完成横幅也新增「知道了」按钮，不再一直闪灯。',
+      },
+      {
+        icon: 'ticket',
+        title: 'TestFlight 邀请码自助激活（免填邮箱、自设账密）',
+        desc: '新老师通过 Apple TestFlight 安装后，在登录页切换「邀请码激活」输入邀请码并自设账号名/邮箱与密码即可自动进入个人空间。',
+      },
+      {
+        icon: 'person.badge.key',
+        title: '管理员专属发码台：生成邀请码并追踪邀请了谁',
+        desc: '管理员可一键生成并复制微信邀请文案、停用/启用邀请码，并随时查看每个邀请码具体邀请了谁；受邀成员无权二次发码，且默认自带模型 Key。',
+      },
+    ],
+  },
   {
     build_number: 38,
     version: '1.0.0',

@@ -606,3 +606,378 @@ export async function getLatestAppRelease(adminDb: AdminDb) {
     external_send: false,
   };
 }
+
+// ============================================================================
+// M47 APPLE TESTFLIGHT INVITE CODES (OWNER MANAGEMENT + SELF-SERVICE REDEEM)
+// ============================================================================
+const INVITE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+function randomInviteSegment(len = 4): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  let out = "";
+  for (let i = 0; i < len; i += 1) {
+    out += INVITE_ALPHABET[bytes[i] % INVITE_ALPHABET.length];
+  }
+  return out;
+}
+
+export function normalizeBetaAccountInput(rawAccount: string):
+  | { ok: true; loginAccount: string; email: string }
+  | { ok: false; error: string } {
+  const trimmed = rawAccount.trim().toLowerCase();
+  if (!trimmed) {
+    return { ok: false, error: "请输入您想使用的账号名或邮箱" };
+  }
+  if (trimmed.includes("@")) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/u.test(trimmed) || trimmed.length > 120) {
+      return { ok: false, error: "邮箱格式不正确，请检查后重试（或直接填 3-32 位英文字母/数字账号名）" };
+    }
+    const loginAccount = trimmed.endsWith("@edupi.local")
+      ? trimmed.slice(0, -"@edupi.local".length)
+      : trimmed;
+    return { ok: true, loginAccount, email: trimmed };
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{2,31}$/u.test(trimmed)) {
+    return {
+      ok: false,
+      error: "自建账号名请用 3-32 位英文字母或数字开头（如 zhang01），也可直接填常用邮箱；中文姓名可填在「称呼」栏",
+    };
+  }
+  return {
+    ok: true,
+    loginAccount: trimmed,
+    email: `${trimmed}@edupi.local`,
+  };
+}
+
+export async function listBetaInviteCodesForOwner(adminDb: AdminDb) {
+  const [codesRes, redemptionsRes] = await Promise.all([
+    adminDb
+      .from("beta_invite_codes")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(100),
+    adminDb
+      .from("beta_invite_redemptions")
+      .select("id,code,workspace_id,account_id,account_name,email,display_name,redeemed_at")
+      .order("redeemed_at", { ascending: false })
+      .limit(500),
+  ]);
+
+  const redemptionsByCode = new Map<string, Row[]>();
+  for (const r of (redemptionsRes.data || []) as Row[]) {
+    const code = String(r.code || "");
+    if (!code) continue;
+    redemptionsByCode.set(code, [...(redemptionsByCode.get(code) || []), r]);
+  }
+
+  const nowMs = Date.now();
+  const codes = ((codesRes.data || []) as Row[]).map((c) => {
+    const codeStr = String(c.code || "");
+    const usedCount = Number(c.used_count || 0);
+    const maxUses = Number(c.max_uses || 1);
+    const expiresAt = typeof c.expires_at === "string" ? c.expires_at : null;
+    const isExpired = Boolean(expiresAt && Date.parse(expiresAt) <= nowMs);
+    const isExhausted = usedCount >= maxUses;
+    const isActive = Boolean(c.is_active);
+    const status = !isActive
+      ? "disabled"
+      : isExpired
+        ? "expired"
+        : isExhausted
+          ? "exhausted"
+          : "active";
+    return {
+      code: codeStr,
+      label: (c.label as string | null) || null,
+      max_uses: maxUses,
+      used_count: usedCount,
+      voice_trial_limit: Number(c.voice_trial_limit ?? 3),
+      require_byok: c.require_byok !== false,
+      is_active: isActive,
+      status,
+      expires_at: expiresAt,
+      created_at: c.created_at,
+      updated_at: c.updated_at,
+      redemptions: redemptionsByCode.get(codeStr) || [],
+    };
+  });
+
+  return {
+    ok: true,
+    total_codes: codes.length,
+    active_codes: codes.filter((c) => c.status === "active").length,
+    total_redemptions: ((redemptionsRes.data || []) as Row[]).length,
+    codes,
+    external_send: false,
+  };
+}
+
+export async function createBetaInviteCodeForOwner(params: {
+  adminDb: AdminDb;
+  ownerUserId: string;
+  customPrefix?: string;
+  label?: string;
+  maxUses?: number;
+  expiresDays?: number | null;
+  voiceTrialLimit?: number;
+}) {
+  const maxUses = Number.isFinite(params.maxUses)
+    ? Math.max(1, Math.min(200, Math.round(Number(params.maxUses))))
+    : 1;
+  const voiceTrialLimit = Number.isFinite(params.voiceTrialLimit)
+    ? Math.max(0, Math.min(50, Math.round(Number(params.voiceTrialLimit))))
+    : 3;
+  const label = (params.label || "").trim().slice(0, 60) || null;
+  const expiresDays =
+    typeof params.expiresDays === "number" && Number.isFinite(params.expiresDays) && params.expiresDays > 0
+      ? Math.min(365, Math.round(params.expiresDays))
+      : null;
+  const expiresAt = expiresDays ? new Date(Date.now() + expiresDays * 86400_000).toISOString() : null;
+
+  const rawPrefix = (params.customPrefix || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 10);
+  const prefix = rawPrefix || "EDUPI";
+
+  let inserted: Row | null = null;
+  let lastErr: string | null = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const candidateCode = `${prefix}-${randomInviteSegment(4)}`;
+    const { data, error } = await params.adminDb
+      .from("beta_invite_codes")
+      .insert({
+        code: candidateCode,
+        label,
+        max_uses: maxUses,
+        used_count: 0,
+        voice_trial_limit: voiceTrialLimit,
+        require_byok: true,
+        is_active: true,
+        expires_at: expiresAt,
+        created_by: params.ownerUserId,
+        updated_at: new Date().toISOString(),
+      })
+      .select("*")
+      .single();
+    if (!error && data) {
+      inserted = data as Row;
+      break;
+    }
+    lastErr = error?.message || "生成邀请码失败";
+  }
+
+  if (!inserted) {
+    return { ok: false, error: lastErr || "生成邀请码失败，请重试" };
+  }
+  return {
+    ok: true,
+    invite: {
+      ...inserted,
+      status: "active",
+      redemptions: [],
+    },
+    external_send: false,
+  };
+}
+
+export async function toggleBetaInviteCodeForOwner(params: {
+  adminDb: AdminDb;
+  code: string;
+  isActive: boolean;
+}) {
+  const cleanCode = params.code.trim().toUpperCase().slice(0, 32);
+  if (!cleanCode) return { ok: false, error: "缺少邀请码" };
+  const { data, error } = await params.adminDb
+    .from("beta_invite_codes")
+    .update({
+      is_active: params.isActive,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("code", cleanCode)
+    .select("*")
+    .maybeSingle();
+  if (error || !data) {
+    return { ok: false, error: error?.message || "未找到该邀请码" };
+  }
+  return { ok: true, invite: data, external_send: false };
+}
+
+export async function redeemBetaInviteCode(params: {
+  adminDb: AdminDb;
+  adminClient: AdminDb;
+  code: string;
+  account: string;
+  password: string;
+  displayName?: string;
+}) {
+  const cleanCode = params.code.trim().toUpperCase().replace(/\s+/g, "").slice(0, 32);
+  if (!cleanCode || cleanCode.length < 4) {
+    return { ok: false, error: "请输入有效的内测邀请码" };
+  }
+  const normalized = normalizeBetaAccountInput(params.account || "");
+  if (!normalized.ok) {
+    return { ok: false, error: normalized.error };
+  }
+  const password = (params.password || "").trim();
+  if (password.length < 6 || password.length > 64) {
+    return { ok: false, error: "请设置 6-64 位登录密码" };
+  }
+  const displayName = (params.displayName || "").trim().slice(0, 40) || null;
+
+  // Pre-check code state so we return clear human-friendly diagnostics before claiming
+  const { data: existingCode } = await params.adminDb
+    .from("beta_invite_codes")
+    .select("*")
+    .eq("code", cleanCode)
+    .maybeSingle();
+  if (!existingCode) {
+    return { ok: false, error: "邀请码不存在，请核对后重新输入" };
+  }
+  if (!existingCode.is_active) {
+    return { ok: false, error: "该邀请码已被管理员停用" };
+  }
+  if (existingCode.expires_at && Date.parse(String(existingCode.expires_at)) <= Date.now()) {
+    return { ok: false, error: "该邀请码已过期，请联系管理员获取新码" };
+  }
+  if (Number(existingCode.used_count || 0) >= Number(existingCode.max_uses || 1)) {
+    return { ok: false, error: "该邀请码名额已用完，请联系管理员获取新码" };
+  }
+
+  // Atomically claim a seat in Postgres to prevent concurrent over-redemption
+  const { data: claimedRows, error: claimErr } = await params.adminDb.rpc("claim_beta_invite_code", {
+    target_code: cleanCode,
+  });
+  const claimed = Array.isArray(claimedRows) && claimedRows.length > 0 ? (claimedRows[0] as Row) : null;
+  if (claimErr || !claimed) {
+    return { ok: false, error: "该邀请码暂不可用或名额已满" };
+  }
+
+  const releaseSlot = async () => {
+    try {
+      await params.adminDb.rpc("release_beta_invite_code", { target_code: cleanCode });
+    } catch {
+      // best effort
+    }
+  };
+
+  // 1. Create Supabase Auth user with self-chosen account & password
+  const { data: created, error: createErr } = await params.adminClient.auth.admin.createUser({
+    email: normalized.email,
+    password,
+    email_confirm: true,
+    user_metadata: {
+      display_name: displayName || normalized.loginAccount,
+      invite_code: cleanCode,
+    },
+  });
+  if (createErr || !created?.user?.id) {
+    await releaseSlot();
+    const rawMsg = String(createErr?.message || "");
+    const dup = /already|registered|exists|duplicate/iu.test(rawMsg);
+    return {
+      ok: false,
+      error: dup
+        ? "该账号名或邮箱已被注册，请换一个账号名，或直接切回「已有账号登录」"
+        : rawMsg || "创建账号失败，请稍后重试",
+    };
+  }
+  const newUserId = String(created.user.id);
+
+  // 2. Provision isolated personal cloud workspace via create_workspace RPC
+  const supabaseUrl = (Deno.env.get("SUPABASE_URL") || "").replace(/\/+$/, "");
+  const anonKey = (Deno.env.get("SUPABASE_ANON_KEY") || "").trim();
+  if (!supabaseUrl || !anonKey) {
+    await params.adminClient.auth.admin.deleteUser(newUserId).catch(() => {});
+    await releaseSlot();
+    return { ok: false, error: "云端认证环境缺失" };
+  }
+
+  let wsId = "";
+  try {
+    const tokenResp = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
+      method: "POST",
+      headers: { apikey: anonKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ email: normalized.email, password }),
+    });
+    const tokenJson = (await tokenResp.json().catch(() => ({}))) as Row;
+    const userJwt = typeof tokenJson.access_token === "string" ? tokenJson.access_token : "";
+    if (!tokenResp.ok || !userJwt) {
+      throw new Error("初始化登录态失败");
+    }
+    const reqId = `invite-ws-${crypto.randomUUID().slice(0, 12)}`;
+    const wsResp = await fetch(`${supabaseUrl}/rest/v1/rpc/create_workspace`, {
+      method: "POST",
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${userJwt}`,
+        "Content-Type": "application/json",
+        "Content-Profile": "edupi",
+        "Accept-Profile": "edupi",
+      },
+      body: JSON.stringify({ p_request_id: reqId, p_mode: "cloud" }),
+    });
+    const wsData = (await wsResp.json().catch(() => ({}))) as Row;
+    const wsObj = wsData && typeof wsData.workspace === "object" && wsData.workspace ? (wsData.workspace as Row) : wsData;
+    wsId = String(wsObj?.id || wsData?.workspace_id || wsData?.id || "");
+    if (!wsResp.ok || !wsId) {
+      throw new Error(String(wsData?.message || wsData?.error || "初始化个人工作区失败"));
+    }
+  } catch (err) {
+    await params.adminClient.auth.admin.deleteUser(newUserId).catch(() => {});
+    await releaseSlot();
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "初始化个人工作区失败，请重试",
+    };
+  }
+
+  // 3. Enforce strictly beta_byok quota (zero owner bill leakage, tester cannot invite others)
+  const trialLimit = Math.max(0, Math.min(50, Number(claimed.voice_trial_limit ?? 3)));
+  const requireByok = claimed.require_byok !== false;
+  const inviteLabel = displayName || (claimed.label ? `${String(claimed.label)} · ${normalized.loginAccount}` : normalized.loginAccount);
+  const nowIso = new Date().toISOString();
+
+  await params.adminDb.from("workspace_beta_quotas").upsert(
+    {
+      workspace_id: wsId,
+      billing_tier: "beta_byok",
+      require_byok: requireByok,
+      voice_trial_limit: trialLimit,
+      voice_daily_limit: trialLimit,
+      voice_calls_used: 0,
+      voice_calls_today: 0,
+      invite_label: inviteLabel.slice(0, 60),
+      invited_by: (claimed.created_by as string | null) || null,
+      note: `invite:${cleanCode}`,
+      updated_at: nowIso,
+    },
+    { onConflict: "workspace_id" },
+  );
+
+  // 4. Record redemption audit so Owner sees exactly who each invite code invited
+  await params.adminDb.from("beta_invite_redemptions").insert({
+    code: cleanCode,
+    workspace_id: wsId,
+    account_id: newUserId,
+    account_name: normalized.loginAccount,
+    email: normalized.email,
+    display_name: displayName,
+    redeemed_at: nowIso,
+  });
+
+  return {
+    ok: true,
+    code: cleanCode,
+    user_id: newUserId,
+    login_account: normalized.loginAccount,
+    email: normalized.email,
+    display_name: displayName,
+    workspace_id: wsId,
+    require_byok: requireByok,
+    voice_trial_limit: trialLimit,
+    external_send: false,
+  };
+}

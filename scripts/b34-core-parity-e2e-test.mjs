@@ -168,7 +168,7 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(cls, /StudentCoreToolsSheet/);
 
   const relNotes = fs.readFileSync(path.join(MOBILE, "src/utils/releaseNotes.ts"), "utf8");
-  assert.match(relNotes, /CURRENT_APP_BUILD = 38/);
+  assert.match(relNotes, /CURRENT_APP_BUILD = 39/);
 
   // Build 35 (M42): Non-blocking onboarding + Living BotAvatarCanvas on incoming calls + π particle cloud on Login
   const onboardSrc = fs.readFileSync(path.join(MOBILE, "src/components/OnboardingGuide.tsx"), "utf8");
@@ -248,6 +248,29 @@ await test("4. Mobile UI wiring: WhatsNewAutoHost, BetaAdminSheet, CoreCapabilit
   assert.match(edgeChatSrc, /说话铁律/);
   assert.match(edgeChatSrc, /action === "save_deliverable_spec"/);
   assert.match(edgeChatSrc, /mode === "deliverable_specs"/);
+
+  // Build 39 (M47): Modal-above Toast + Core Review Parity + AI Breathing Halo Mark All Read + TestFlight Invite Codes
+  const sheetSrc = fs.readFileSync(path.join(MOBILE, "src/ui/Sheet.tsx"), "utf8");
+  const toastSrc = fs.readFileSync(path.join(MOBILE, "src/ui/Toast.tsx"), "utf8");
+  const spaceFactsSrc = fs.readFileSync(path.join(MOBILE, "src/components/SpaceFactsSheet.tsx"), "utf8");
+  const remInboxSrc = fs.readFileSync(path.join(MOBILE, "src/components/ReminderInboxSheet.tsx"), "utf8");
+  const betaSheetSrc = fs.readFileSync(path.join(MOBILE, "src/components/BetaAdminSheet.tsx"), "utf8");
+  assert.match(sheetSrc, /SheetToastOverlay/);
+  assert.match(toastSrc, /export function SheetToastOverlay/);
+  assert.match(spaceFactsSrc, /decideCoreReviewApi/);
+  assert.match(walkieSrc, /全部已读（熄灭呼吸灯）/);
+  assert.match(walkieSrc, /知道了/);
+  assert.match(remInboxSrc, /全部已读/);
+  assert.match(betaSheetSrc, /createBetaInviteCodeApi/);
+  assert.match(betaSheetSrc, /本码已邀请/);
+  assert.ok(!betaSheetSrc.includes("createBetaUserApi"), "BetaAdminSheet must not force manual email user creation");
+  assert.match(loginSrc, /邀请码激活/);
+  assert.match(loginSrc, /redeemInviteCodeApi/);
+  assert.match(edgeChatSrc, /action === "core_review_decide"/);
+  assert.match(edgeChatSrc, /action === "ack_all_reminders"/);
+  assert.match(edgeChatSrc, /preAction === "redeem_invite_code"/);
+  assert.match(edgeChatSrc, /mode === "beta_invite_codes"/);
+  assert.match(edgeChatSrc, /action === "beta_create_invite_code"/);
 });
 
 if (LIVE) {
@@ -261,6 +284,10 @@ if (LIVE) {
   let testUserId = null;
   let testWorkspaceId = null;
   let testAccessToken = null;
+  let ownerToken = null;
+  let inviteCodeCreated = null;
+  let inviteUserId = null;
+  let inviteWorkspaceId = null;
 
   try {
     await test("5. [Live] Owner workspace exemption verified & ZERO plaintext legacy API keys in Postgres", async () => {
@@ -294,7 +321,7 @@ if (LIVE) {
         body: { token_hash: link.data.hashed_token, type: "magiclink" },
       });
       assert.equal(verify.status, 200, `verify owner magiclink failed: ${verify.rawText}`);
-      const ownerToken = verify.data.access_token;
+      ownerToken = verify.data.access_token;
 
       // Exercise the REAL Owner Beta Admin create-user flow!
       const betaCreate = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
@@ -1099,8 +1126,217 @@ if (LIVE) {
       assert.equal(deliveredArt.artifact?.style_spec_used, true);
       assert.equal(deliveredArt.artifact?.deliverable_type, "study_guide");
     });
+
+    await test("15. [Live] M47 Core review decide persistence, ack_all_reminders halo clear, and TestFlight invite-code owner management + self-service activation", async () => {
+      // 15a. Core Review Parity: create candidate fact -> verify in core_review_queue -> decideCoreReview accept -> verify cleared & DB updated!
+      const factId = `fact-m47-${rand}`;
+      runRemotePsql(
+        `INSERT INTO edupi.facts (workspace_id, fact_id, entity_id, fact_kind, predicate, value, status, revision, external_send, updated_at) VALUES ('${testWorkspaceId}', '${factId}', 'workspace', 'general', 'M47审核核验', '验证点击采纳立即生效', 'candidate', 1, false, now());`,
+      );
+      const qBefore = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=core_review_queue`, {
+        headers: userHeaders(),
+      });
+      assert.equal(qBefore.status, 200, `core_review_queue before failed: ${qBefore.rawText}`);
+      assert.ok(
+        (qBefore.data.items || []).some((x) => x.command_type === "review_follow_up" && x.target_id === factId),
+        `Expected ${factId} in core_review_queue before decide`,
+      );
+      const decideRes = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: {
+          action: "core_review_decide",
+          command_type: "review_follow_up",
+          target_id: factId,
+          decision: "accept",
+        },
+      });
+      assert.equal(decideRes.status, 200, `core_review_decide failed: ${decideRes.rawText}`);
+      assert.equal(decideRes.data.ok, true);
+      const qAfter = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=core_review_queue`, {
+        headers: userHeaders(),
+      });
+      assert.equal(qAfter.status, 200);
+      assert.ok(
+        !(qAfter.data.items || []).some((x) => x.command_type === "review_follow_up" && x.target_id === factId),
+        `Expected ${factId} removed from core_review_queue after decide`,
+      );
+      const factStatus = runRemotePsql(
+        `SELECT status FROM edupi.facts WHERE workspace_id = '${testWorkspaceId}' AND fact_id = '${factId}';`,
+      );
+      assert.equal(factStatus, "accepted", `Expected fact status='accepted', got '${factStatus}'`);
+
+      // 15b. AI Breathing Light Mark All Read: seed 2 pending reminders -> ack_all_reminders -> re-read 0 pending!
+      runRemotePsql(
+        `INSERT INTO edupi.reminder_notifications (workspace_id, reminder_id, title, body, due_at, dedupe_key, created_at) VALUES ('${testWorkspaceId}', 'rem-m47-a-${rand}', '已为你备好：测试导学案', '点此预览', now(), 'dk-a-${rand}', now()), ('${testWorkspaceId}', 'rem-m47-b-${rand}', '待办提醒：核对作业', '记得检查', now(), 'dk-b-${rand}', now());`,
+      );
+      const remBefore = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=reminders`, {
+        headers: userHeaders(),
+      });
+      assert.equal(remBefore.status, 200);
+      const pendingBefore = (remBefore.data.reminders || []).filter((r) => !r.acknowledged_at).length;
+      assert.ok(pendingBefore >= 2, `Expected >=2 pending reminders, got ${pendingBefore}`);
+
+      const ackAllRes = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "ack_all_reminders" },
+      });
+      assert.equal(ackAllRes.status, 200, `ack_all_reminders failed: ${ackAllRes.rawText}`);
+      assert.ok(Number(ackAllRes.data.count) >= 2, `Expected ack count >= 2, got ${ackAllRes.rawText}`);
+
+      const remAfter = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=reminders`, {
+        headers: userHeaders(),
+      });
+      assert.equal(remAfter.status, 200);
+      const pendingAfter = (remAfter.data.reminders || []).filter((r) => !r.acknowledged_at).length;
+      assert.equal(pendingAfter, 0, `Expected 0 pending reminders after ack_all_reminders, got ${pendingAfter}`);
+
+      // 15c. Apple TestFlight Invite Code System: non-owner blocked 403 -> Owner generates code -> public self-service activation (NO forced email) -> Owner sees who redeemed -> exhausted code rejected!
+      const nonOwnerList = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=beta_invite_codes`, {
+        headers: userHeaders(),
+      });
+      assert.equal(nonOwnerList.status, 403, `Non-owner must be blocked 403 from beta_invite_codes, got ${nonOwnerList.status}`);
+      const nonOwnerCreate = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: userHeaders(),
+        body: { action: "beta_create_invite_code", max_uses: 5 },
+      });
+      assert.equal(nonOwnerCreate.status, 403, `Non-owner must be blocked 403 from beta_create_invite_code, got ${nonOwnerCreate.status}`);
+
+      const ownerHeaders = () => ({
+        apikey: anonKey,
+        Authorization: `Bearer ${ownerToken}`,
+        "x-edupi-workspace-id": OWNER_WORKSPACE_ID,
+      });
+
+      const createdInvite = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: ownerHeaders(),
+        body: {
+          action: "beta_create_invite_code",
+          prefix: "QAM47",
+          label: "QA M47 自动化验证组",
+          max_uses: 1,
+          expires_days: 7,
+          voice_trial_limit: 2,
+        },
+      });
+      assert.equal(createdInvite.status, 200, `Owner beta_create_invite_code failed: ${createdInvite.rawText}`);
+      inviteCodeCreated = createdInvite.data.invite?.code;
+      assert.ok(inviteCodeCreated && inviteCodeCreated.startsWith("QAM47-"), `Unexpected invite code: ${inviteCodeCreated}`);
+
+      // Public unauthenticated self-service activation with self-chosen username (NO @ email required!)
+      const selfAccount = `qam47user${rand}`;
+      const selfPassword = `SelfPass!${rand}`;
+      const redeemRes = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: {
+          apikey: anonKey,
+          Authorization: `Bearer ${anonKey}`,
+        },
+        body: {
+          action: "redeem_invite_code",
+          code: inviteCodeCreated,
+          account: selfAccount,
+          password: selfPassword,
+          display_name: "李测试老师",
+        },
+      });
+      assert.equal(redeemRes.status, 200, `Public redeem_invite_code failed: ${redeemRes.rawText}`);
+      assert.equal(redeemRes.data.ok, true);
+      assert.equal(redeemRes.data.login_account, selfAccount);
+      assert.equal(redeemRes.data.email, `${selfAccount}@edupi.local`);
+      assert.equal(redeemRes.data.require_byok, true);
+      assert.equal(redeemRes.data.voice_trial_limit, 2);
+      inviteUserId = redeemRes.data.user_id;
+      inviteWorkspaceId = redeemRes.data.workspace_id;
+
+      // Newly activated user logs in seamlessly, hits BYOK 402 on chat, and gets 403 trying to invite others!
+      const selfLogin = await apiJson(`${BASE_URL}/auth/v1/token?grant_type=password`, {
+        method: "POST",
+        headers: { apikey: anonKey },
+        body: { email: `${selfAccount}@edupi.local`, password: selfPassword },
+      });
+      assert.equal(selfLogin.status, 200, `Self-activated user login failed: ${selfLogin.rawText}`);
+      const selfHeaders = {
+        apikey: anonKey,
+        Authorization: `Bearer ${selfLogin.data.access_token}`,
+        "x-edupi-workspace-id": inviteWorkspaceId,
+      };
+      const selfByokBlock = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: selfHeaders,
+        body: { action: "send_message", content: "测试邀请码激活账号是否强制 BYOK" },
+      });
+      assert.equal(selfByokBlock.status, 402, `Expected 402 byok_required for invite-redeemed user, got ${selfByokBlock.status}`);
+      const selfInviteAttempt = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: selfHeaders,
+        body: { action: "beta_create_invite_code", max_uses: 1 },
+      });
+      assert.equal(selfInviteAttempt.status, 403, `Invite-redeemed user must NEVER be able to create invite codes, got ${selfInviteAttempt.status}`);
+
+      // Exhausted code (max_uses=1) must reject a second activation cleanly!
+      const reuseTry = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: {
+          apikey: anonKey,
+          Authorization: `Bearer ${anonKey}`,
+        },
+        body: {
+          action: "redeem_invite_code",
+          code: inviteCodeCreated,
+          account: `qam47dup${rand}`,
+          password: selfPassword,
+        },
+      });
+      assert.equal(reuseTry.status, 400, `Exhausted invite code must return 400, got ${reuseTry.status}: ${reuseTry.rawText}`);
+
+      // Owner inspects beta_invite_codes and sees EXACTLY who this code invited!
+      const ownerCodes = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat?mode=beta_invite_codes`, {
+        headers: ownerHeaders(),
+      });
+      assert.equal(ownerCodes.status, 200, `Owner list beta_invite_codes failed: ${ownerCodes.rawText}`);
+      const matchedCode = (ownerCodes.data.codes || []).find((c) => c.code === inviteCodeCreated);
+      assert.ok(matchedCode, `Expected ${inviteCodeCreated} in owner's invite code list`);
+      assert.equal(matchedCode.used_count, 1);
+      assert.equal(matchedCode.status, "exhausted");
+      assert.ok(
+        (matchedCode.redemptions || []).some(
+          (r) => r.account_name === selfAccount && r.display_name === "李测试老师",
+        ),
+        `Expected 李测试老师 (${selfAccount}) in code redemptions: ${JSON.stringify(matchedCode.redemptions)}`,
+      );
+
+      // Owner can toggle code disabled cleanly
+      const toggleRes = await apiJson(`${BASE_URL}/functions/v1/edupi-mobile-chat`, {
+        method: "POST",
+        headers: ownerHeaders(),
+        body: { action: "beta_toggle_invite_code", code: inviteCodeCreated, is_active: false },
+      });
+      assert.equal(toggleRes.status, 200, `Owner toggle invite code failed: ${toggleRes.rawText}`);
+    });
   } finally {
-    // Always clean up isolated QA workspace & auth user!
+    // Always clean up isolated QA workspaces, invite codes & auth users!
+    if (inviteCodeCreated) {
+      try {
+        runRemotePsql(`DELETE FROM edupi.beta_invite_codes WHERE code = '${inviteCodeCreated}';`);
+      } catch {}
+    }
+    if (inviteWorkspaceId) {
+      try {
+        runRemotePsql(`DELETE FROM edupi.workspaces WHERE id = '${inviteWorkspaceId}';`);
+      } catch {}
+    }
+    if (inviteUserId) {
+      try {
+        await fetch(`${BASE_URL}/auth/v1/admin/users/${inviteUserId}`, {
+          method: "DELETE",
+          headers: { apikey: svcKey, Authorization: `Bearer ${svcKey}` },
+        });
+      } catch {}
+    }
     if (testWorkspaceId) {
       try {
         runRemotePsql(`DELETE FROM edupi.workspaces WHERE id = '${testWorkspaceId}';`);

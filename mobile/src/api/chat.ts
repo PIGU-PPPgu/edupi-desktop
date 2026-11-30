@@ -1147,6 +1147,15 @@ export async function ackReminder(
   });
 }
 
+export async function ackAllReminders(workspaceId: string) {
+  return chatFetch<{ ok: boolean; count: number; acknowledged_at?: string }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'ack_all_reminders',
+    },
+  });
+}
+
 export async function deleteReminder(workspaceId: string, reminderId: string) {
   return chatFetch<{ ok: boolean; reminder_id: string; deleted: boolean }>(workspaceId, {
     method: 'POST',
@@ -2162,6 +2171,34 @@ export async function fetchCoreReviewQueue(workspaceId: string) {
   });
 }
 
+export async function decideCoreReviewApi(
+  workspaceId: string,
+  params: {
+    commandType: CoreReviewQueueItem['command_type'];
+    targetId: string;
+    decision: 'accept' | 'modify' | 'reject';
+    note?: string;
+  },
+) {
+  return chatFetch<{
+    ok: boolean;
+    request_id: string;
+    command_type: string;
+    target_kind: string;
+    target_id: string;
+    decision: 'accept' | 'modify' | 'reject';
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'core_review_decide',
+      command_type: params.commandType,
+      target_id: params.targetId,
+      decision: params.decision,
+      ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+    },
+  });
+}
+
 export interface CoreScheduleConflict {
   id: string;
   conflict_key: string;
@@ -2532,6 +2569,152 @@ export async function migrateEncryptKeysApi(workspaceId: string) {
     method: 'POST',
     body: { action: 'beta_migrate_encrypt_keys' },
   });
+}
+
+export interface BetaInviteRedemption {
+  id: string;
+  code: string;
+  workspace_id: string | null;
+  account_id: string | null;
+  account_name: string;
+  email: string;
+  display_name: string | null;
+  redeemed_at: string;
+}
+
+export interface BetaInviteCodeRecord {
+  code: string;
+  label: string | null;
+  max_uses: number;
+  used_count: number;
+  voice_trial_limit: number;
+  require_byok: boolean;
+  is_active: boolean;
+  status: 'active' | 'exhausted' | 'disabled' | 'expired';
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+  redemptions: BetaInviteRedemption[];
+}
+
+export async function fetchBetaInviteCodes(workspaceId: string) {
+  return chatFetch<{
+    ok: boolean;
+    total_codes: number;
+    active_codes: number;
+    total_redemptions: number;
+    codes: BetaInviteCodeRecord[];
+  }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'beta_invite_codes' },
+  });
+}
+
+export async function createBetaInviteCodeApi(
+  workspaceId: string,
+  params: {
+    prefix?: string;
+    label?: string;
+    maxUses?: number;
+    expiresDays?: number | null;
+    voiceTrialLimit?: number;
+  } = {},
+) {
+  return chatFetch<{
+    ok: boolean;
+    invite: BetaInviteCodeRecord;
+  }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'beta_create_invite_code',
+      ...(params.prefix?.trim() ? { prefix: params.prefix.trim() } : {}),
+      ...(params.label?.trim() ? { label: params.label.trim() } : {}),
+      max_uses: params.maxUses ?? 1,
+      ...(params.expiresDays ? { expires_days: params.expiresDays } : {}),
+      voice_trial_limit: params.voiceTrialLimit ?? 3,
+    },
+  });
+}
+
+export async function toggleBetaInviteCodeApi(
+  workspaceId: string,
+  code: string,
+  isActive: boolean,
+) {
+  return chatFetch<{ ok: boolean; invite: BetaInviteCodeRecord }>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'beta_toggle_invite_code',
+      code,
+      is_active: isActive,
+    },
+  });
+}
+
+export async function redeemInviteCodeApi(params: {
+  code: string;
+  account: string;
+  password: string;
+  displayName?: string;
+}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25_000);
+  try {
+    const response = await fetch(`${SUPABASE_URL}/functions/v1/edupi-mobile-chat`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+      body: JSON.stringify({
+        action: 'redeem_invite_code',
+        code: params.code.trim().toUpperCase(),
+        account: params.account.trim(),
+        password: params.password.trim(),
+        ...(params.displayName?.trim() ? { display_name: params.displayName.trim() } : {}),
+      }),
+    });
+    const rawText = await response.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+    } catch {
+      parsed = {};
+    }
+    if (!response.ok || parsed.ok === false) {
+      const msg =
+        (typeof parsed.error === 'string' && parsed.error) ||
+        (typeof parsed.message === 'string' && parsed.message) ||
+        '邀请码激活失败，请检查邀请码和账号信息后重试。';
+      throw new EduPiApiError(
+        typeof parsed.code === 'string' ? parsed.code : 'invite_redeem_failed',
+        msg,
+        response.status,
+      );
+    }
+    return parsed as {
+      ok: boolean;
+      code: string;
+      user_id: string;
+      login_account: string;
+      email: string;
+      display_name: string | null;
+      workspace_id: string;
+      require_byok: boolean;
+      voice_trial_limit: number;
+    };
+  } catch (err) {
+    if (err instanceof EduPiApiError) throw err;
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new EduPiApiError('timeout', '激活请求超时，请检查网络后重试。', 504);
+    }
+    throw new EduPiApiError('network_error', '无法连接云端服务，请检查网络。', 503);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export interface ServerAppReleaseRecord {

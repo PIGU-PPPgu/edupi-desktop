@@ -26,7 +26,11 @@ import {
 } from '@/api';
 import { LivingPiFab } from '@/components/LivingPiFab';
 import { isLikelyNetworkError } from '@/state/offlineQueue';
-import { useRemindersQuery } from '@/state/queries';
+import {
+  useAckAllRemindersMutation,
+  useAckReminderMutation,
+  useRemindersQuery,
+} from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
@@ -157,10 +161,65 @@ export function GlobalWalkieTalkieHost() {
   const completedGlowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const remindersQuery = useRemindersQuery(Boolean(workspaceId));
+  const ackReminderMutation = useAckReminderMutation();
+  const ackAllRemindersMutation = useAckAllRemindersMutation();
+  const [ackingReminderId, setAckingReminderId] = useState<string | null>(null);
   const pendingReminders = useMemo(
     () => (remindersQuery.data ?? []).filter((r) => !r.acknowledged_at),
     [remindersQuery.data],
   );
+
+  const dismissCompletedGlow = useCallback(() => {
+    setCompletedBanner(null);
+    setCompletedGlowRun(null);
+    if (completedTimerRef.current) clearTimeout(completedTimerRef.current);
+    if (completedGlowTimerRef.current) clearTimeout(completedGlowTimerRef.current);
+  }, []);
+
+  const handleMarkSingleReminderRead = useCallback(
+    async (reminderId: string) => {
+      if (ackingReminderId || ackAllRemindersMutation.isPending) return;
+      setAckingReminderId(reminderId);
+      try {
+        await ackReminderMutation.mutateAsync({ reminderId, acknowledged: true });
+        triggerLightHaptic();
+        if (pendingReminders.length <= 1) {
+          dismissCompletedGlow();
+          setBotAlertSheetOpen(false);
+          showToast('已标为已读，呼吸灯已熄灭', 'success');
+        } else {
+          showToast('已标为已读', 'success');
+        }
+      } catch (err) {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '标记已读失败', 'error');
+      } finally {
+        setAckingReminderId(null);
+      }
+    },
+    [
+      ackAllRemindersMutation.isPending,
+      ackReminderMutation,
+      ackingReminderId,
+      dismissCompletedGlow,
+      pendingReminders.length,
+      showToast,
+    ],
+  );
+
+  const handleMarkAllRemindersRead = useCallback(async () => {
+    if (ackAllRemindersMutation.isPending) return;
+    dismissCompletedGlow();
+    try {
+      await ackAllRemindersMutation.mutateAsync();
+      triggerSuccessHaptic();
+      setBotAlertSheetOpen(false);
+      showToast('已全部已读，呼吸灯已熄灭', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '全部已读失败', 'error');
+    }
+  }, [ackAllRemindersMutation, dismissCompletedGlow, showToast]);
 
   const recordingStartedAtRef = useRef(0);
   const activeHoldRef = useRef(false);
@@ -587,49 +646,106 @@ export function GlobalWalkieTalkieHost() {
         onLongPressMove={handleLongPressMove}
         onLongPressEnd={(cancelled) => void handleLongPressEnd(cancelled)}
         statusMode={botStatusMode}
-        badgeCount={botStatusMode === 'reminder' ? pendingReminders.length : 0}
+        badgeCount={
+          botStatusMode === 'reminder' || (botStatusMode === 'completed' && hasAutoDeliveredReady && !activeCompletedRun)
+            ? pendingReminders.length
+            : 0
+        }
         micLevel={micEnergy}
         pokeToken={botPokeToken}
         bottomOffset={bottomAboveTab + (primaryRun || completedBanner ? 74 : 18)}
       />
 
-      {/* Quick Reminder Popover when tapping Amber-Breathing Living Pi */}
+      {/* Quick Reminder Popover when tapping Amber/Emerald-Breathing Living Pi */}
       <Sheet
         visible={botAlertSheetOpen}
-        title={`小派有 ${pendingReminders.length} 条待处理提醒`}
+        title={pendingReminders.length > 0 ? `小派有 ${pendingReminders.length} 条未读提醒` : '小派提醒已清空'}
+        trailingLabel={pendingReminders.length > 0 ? '全部已读' : undefined}
+        onTrailingPress={pendingReminders.length > 0 ? () => void handleMarkAllRemindersRead() : undefined}
         onClose={() => setBotAlertSheetOpen(false)}>
         <View style={{ gap: 14 }}>
-          <GroupedList variant="flat">
-            {pendingReminders.slice(0, 4).map((rem) => (
-              <Row
-                key={rem.reminder_id}
-                title={rem.title}
-                subtitle={rem.due_at ? `提醒时间：${rem.due_at.slice(0, 16).replace('T', ' ')}` : '待确认提醒'}
-                icon="bell.badge.fill"
-                iconTone="accent"
-                chevron
-                onPress={() => {
-                  setBotAlertSheetOpen(false);
-                  router.push({
-                    pathname: '/chat',
-                    params: {
-                      prompt: `请帮我处理提醒「${rem.title}」：${rem.body || '给我下一步建议并确认是否标记完成。'}`,
-                    },
-                  } as unknown as Href);
-                }}
+          {pendingReminders.length > 0 ? (
+            <GroupedList variant="flat">
+              {pendingReminders.slice(0, 12).map((rem) => {
+                const isBusy = ackingReminderId === rem.reminder_id || ackAllRemindersMutation.isPending;
+                return (
+                  <Row
+                    key={rem.reminder_id}
+                    title={rem.title}
+                    subtitle={
+                      rem.body
+                        ? rem.body.slice(0, 56)
+                        : rem.due_at
+                          ? `提醒时间：${rem.due_at.slice(0, 16).replace('T', ' ')}`
+                          : '待确认提醒'
+                    }
+                    icon="bell.badge.fill"
+                    iconTone="accent"
+                    trailing={
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`将「${rem.title}」标为已读`}
+                        disabled={isBusy}
+                        hitSlop={8}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          void handleMarkSingleReminderRead(rem.reminder_id);
+                        }}
+                        style={[
+                          styles.readPillBtn,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.border,
+                            borderRadius: radii.pill,
+                            opacity: isBusy ? 0.55 : 1,
+                          },
+                        ]}>
+                        <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                          {ackingReminderId === rem.reminder_id ? '处理中' : '已读'}
+                        </Text>
+                      </Pressable>
+                    }
+                    onPress={() => {
+                      void ackReminderMutation.mutateAsync({ reminderId: rem.reminder_id, acknowledged: true }).catch(() => {});
+                      setBotAlertSheetOpen(false);
+                      router.push({
+                        pathname: '/chat',
+                        params: {
+                          ...(rem.session_id ? { sessionId: rem.session_id } : {}),
+                          ...(rem.task_id ? { taskId: rem.task_id } : {}),
+                          prompt: `请帮我处理提醒「${rem.title}」：${rem.body || '给我下一步建议并确认是否标记完成。'}`,
+                        },
+                      } as unknown as Href);
+                    }}
+                  />
+                );
+              })}
+            </GroupedList>
+          ) : null}
+
+          <View style={{ gap: 10 }}>
+            {pendingReminders.length > 0 ? (
+              <Button
+                title={ackAllRemindersMutation.isPending ? '正在标为已读…' : '全部已读（熄灭呼吸灯）'}
+                icon="checkmark.circle"
+                variant="secondary"
+                loading={ackAllRemindersMutation.isPending}
+                onPress={() => void handleMarkAllRemindersRead()}
+                fullWidth
+                size="lg"
               />
-            ))}
-          </GroupedList>
-          <Button
-            title="直接找小派自由对话"
-            icon="sparkles"
-            onPress={() => {
-              setBotAlertSheetOpen(false);
-              router.push('/chat' as Href);
-            }}
-            fullWidth
-            size="lg"
-          />
+            ) : null}
+            <Button
+              title="直接找小派自由对话"
+              icon="sparkles"
+              onPress={() => {
+                setBotAlertSheetOpen(false);
+                router.push('/chat' as Href);
+              }}
+              fullWidth
+              size="lg"
+            />
+          </View>
         </View>
       </Sheet>
 
@@ -677,7 +793,7 @@ export function GlobalWalkieTalkieHost() {
           accessibilityLabel={`后台任务已完成：${completedBanner.file_name || completedBanner.session_title}`}
           onPress={() => {
             const sid = completedBanner.session_id;
-            setCompletedBanner(null);
+            dismissCompletedGlow();
             triggerLightHaptic();
             router.push({ pathname: '/chat', params: { sessionId: sid } } as unknown as Href);
           }}
@@ -709,9 +825,18 @@ export function GlobalWalkieTalkieHost() {
             </View>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel="标为已知晓并关闭提示"
               hitSlop={8}
-              onPress={() => setCompletedBanner(null)}>
-              <SymbolIcon name="xmark" size={12} color={colors.textDim} />
+              onPress={(e) => {
+                e.stopPropagation();
+                dismissCompletedGlow();
+                triggerLightHaptic();
+              }}
+              style={[
+                styles.readPillBtn,
+                { backgroundColor: colors.surfaceSoft, borderColor: colors.border, borderRadius: radii.pill },
+              ]}>
+              <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>知道了</Text>
             </Pressable>
           </View>
         </Pressable>
@@ -922,5 +1047,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderWidth: 1,
+  },
+  readPillBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

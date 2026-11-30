@@ -4,6 +4,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
+  useAckAllRemindersMutation,
   useAckReminderMutation,
   useDeleteReminderMutation,
   useRemindersQuery,
@@ -33,6 +34,7 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
   const router = useRouter();
   const remindersQuery = useRemindersQuery(visible);
   const ackMutation = useAckReminderMutation();
+  const ackAllMutation = useAckAllRemindersMutation();
   const deleteMutation = useDeleteReminderMutation();
 
   const reminders = remindersQuery.data ?? [];
@@ -51,9 +53,20 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
     try {
       await ackMutation.mutateAsync({ reminderId, acknowledged: nextAck });
       triggerSuccessHaptic();
-      showToast(nextAck ? '已标记处理' : '已恢复待处理', 'success');
+      showToast(nextAck ? '已标为已读' : '已恢复待处理', 'success');
     } catch {
       showToast('更新提醒状态失败', 'error');
+    }
+  };
+
+  const handleAckAll = async () => {
+    if (ackAllMutation.isPending || pending.length === 0) return;
+    try {
+      await ackAllMutation.mutateAsync();
+      triggerSuccessHaptic();
+      showToast('已全部已读，呼吸灯已熄灭', 'success');
+    } catch {
+      showToast('批量已读失败，请重试', 'error');
     }
   };
 
@@ -97,8 +110,8 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
       visible={visible}
       title="提醒收件箱"
       onClose={onClose}
-      trailingLabel="刷新"
-      onTrailingPress={() => void remindersQuery.refetch()}>
+      trailingLabel={pending.length > 0 ? '全部已读' : '刷新'}
+      onTrailingPress={() => (pending.length > 0 ? void handleAckAll() : void remindersQuery.refetch())}>
       {remindersQuery.isLoading ? (
         <View style={{ gap: spacing.sm }}>
           <SkeletonCard lines={2} />
@@ -114,9 +127,28 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
         <View style={{ gap: spacing.lg }}>
           {pending.length > 0 ? (
             <View style={{ gap: spacing.xs }}>
-              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-                待处理（{pending.length}）
-              </Text>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                  待处理（{pending.length}）
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={ackAllMutation.isPending}
+                  onPress={() => void handleAckAll()}
+                  style={[
+                    styles.ackAllPill,
+                    {
+                      backgroundColor: colors.accentSoft,
+                      borderColor: colors.accent,
+                      opacity: ackAllMutation.isPending ? 0.6 : 1,
+                    },
+                  ]}>
+                  <SymbolIcon name="checkmark.circle" size={12} color={colors.accent} />
+                  <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                    {ackAllMutation.isPending ? '处理中…' : '全部已读'}
+                  </Text>
+                </Pressable>
+              </View>
               {pending.map((item) => (
                 <SwipeableRow
                   key={item.reminder_id}
@@ -245,5 +277,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  ackAllPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

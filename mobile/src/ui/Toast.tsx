@@ -18,11 +18,59 @@ interface ToastState {
 
 interface ToastContextValue {
   showToast: (message: string, tone?: ToastTone) => void;
+  activeToast: ToastState | null;
 }
 
 const ToastContext = createContext<ToastContextValue>({
   showToast: () => {},
+  activeToast: null,
 });
+
+function ToastPillView({ toast, topOffset }: { toast: ToastState; topOffset: number }) {
+  const { colors, isDark, radii, typography } = useTheme();
+  const iconForTone: Record<ToastTone, { name: SFSymbol; color: string }> = {
+    info: { name: 'info.circle.fill', color: colors.accent },
+    success: { name: 'checkmark.circle.fill', color: colors.success },
+    warning: { name: 'exclamationmark.triangle.fill', color: colors.warning },
+    error: { name: 'xmark.octagon.fill', color: colors.danger },
+  };
+  return (
+    <View pointerEvents="none" style={[styles.host, { top: topOffset }]}>
+      <View
+        style={[
+          styles.pill,
+          {
+            borderRadius: radii.pill,
+            borderColor: colors.border,
+            backgroundColor: colors.glassTint,
+            shadowColor: colors.shadowColor,
+          },
+        ]}>
+        <BlurView
+          intensity={65}
+          tint={isDark ? 'dark' : 'light'}
+          style={StyleSheet.absoluteFill}
+        />
+        <SymbolIcon
+          name={iconForTone[toast.tone].name}
+          size={15}
+          color={iconForTone[toast.tone].color}
+          weight="semibold"
+        />
+        <Text numberOfLines={2} style={[typography.footnote, styles.text, { color: colors.text }]}>
+          {toast.message}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+/** Renders the active toast inside iOS Modal sheets so alerts/errors are never hidden behind pageSheet modals. */
+export function SheetToastOverlay() {
+  const { activeToast } = useContext(ToastContext);
+  if (!activeToast) return null;
+  return <ToastPillView toast={activeToast} topOffset={14} />;
+}
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const { colors, isDark, radii, typography } = useTheme();
@@ -48,7 +96,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         RNAnimated.timing(opacity, { toValue: 0, duration: 160, useNativeDriver: true }).start(() => {
           setToast((current) => (current?.id === id ? null : current));
         });
-      }, 2400);
+      }, 2600);
     },
     [opacity, translateY],
   );
@@ -67,7 +115,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <ToastContext.Provider value={{ showToast }}>
+    <ToastContext.Provider value={{ showToast, activeToast: toast }}>
       {children}
       {toast ? (
         <View pointerEvents="none" style={[styles.host, { top: insets.top + 8 }]}>

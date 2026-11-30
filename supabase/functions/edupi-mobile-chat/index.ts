@@ -26,6 +26,7 @@ import {
 import {
   claimDesktopCoreRpc,
   completeDesktopCoreRpc,
+  decideCoreReviewItem,
   detectAndListScheduleConflicts,
   eraseCoreUsageData,
   getCoreCatalogSummary,
@@ -47,15 +48,19 @@ import {
 import {
   authorizeAndConsumeVoiceCall,
   createBetaAccountForOwner,
+  createBetaInviteCodeForOwner,
   decryptSecret,
   encryptSecret,
   getLatestAppRelease,
   isEncryptedSecret,
   isOwnerIdentity,
+  listBetaInviteCodesForOwner,
   listBetaWorkspacesForOwner,
   maskPlainSecret,
   migratePlaintextWorkspaceKeys,
+  redeemBetaInviteCode,
   resolveWorkspaceQuotaPolicy,
+  toggleBetaInviteCodeForOwner,
 } from "./crypto-quota.ts";
 import {
   DELIVERABLE_CATALOG,
@@ -1853,6 +1858,14 @@ async function handleGet(request: Request): Promise<Response> {
     return json(await listBetaWorkspacesForOwner(context.adminDb, context.adminClient));
   }
 
+  if (mode === "beta_invite_codes") {
+    const owner = isOwnerIdentity(context.workspaceId, context.user.email);
+    if (!owner) {
+      throw new ApiError(403, "owner_only", "仅管理员主账号可查看和管理邀请码");
+    }
+    return json(await listBetaInviteCodesForOwner(context.adminDb));
+  }
+
   if (mode === "teaching_notes") {
     const { data, error } = await context.adminDb
       .from("memories")
@@ -2638,9 +2651,36 @@ async function handleServiceHeadlessPi(
   return json({ ok: true, runtime_id: runtimeId, claimed_count: claimedIds.length, claimed_ids: claimedIds, checked_at: nowIso });
 }
 
+async function handlePublicRedeemInviteCode(body: Record<string, unknown>): Promise<Response> {
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
+  if (!serviceRoleKey || !supabaseUrl) {
+    throw new ApiError(503, "service_unavailable", "云端服务未就绪，请稍后重试");
+  }
+  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
+  });
+  const adminDb = adminClient.schema("edupi");
+  const res = await redeemBetaInviteCode({
+    adminDb,
+    adminClient,
+    code: String(body.code || ""),
+    account: String(body.account || body.email || ""),
+    password: String(body.password || ""),
+    displayName: text(body.display_name, 40) || undefined,
+  });
+  if (!res.ok) {
+    throw new ApiError(400, "invite_redeem_failed", String(res.error || "邀请码激活失败"));
+  }
+  return json(res);
+}
+
 async function handlePost(request: Request): Promise<Response> {
   const body = await readJson(request, 12 * 1024 * 1024);
   const preAction = text(body.action, 48);
+  if (preAction === "redeem_invite_code") {
+    return await handlePublicRedeemInviteCode(body);
+  }
   if (preAction === "cron_l4_proactive_scan") {
     return await handleServiceCronL4Scan(request, body);
   }
@@ -4111,6 +4151,19 @@ async function handlePost(request: Request): Promise<Response> {
     return json({ ok: true, reminder_id: reminderId, acknowledged: ack, external_send: false });
   }
 
+  if (action === "ack_all_reminders") {
+    const nowIso = new Date().toISOString();
+    const { data, error } = await context.adminDb
+      .from("reminder_notifications")
+      .update({ acknowledged_at: nowIso })
+      .eq("workspace_id", context.workspaceId)
+      .is("acknowledged_at", null)
+      .select("reminder_id");
+    if (error) throw new ApiError(503, "reminder_unavailable", "批量标记已读失败");
+    const count = Array.isArray(data) ? data.length : 0;
+    return json({ ok: true, count, acknowledged_at: nowIso, external_send: false });
+  }
+
   if (action === "delete_reminder") {
     const reminderId = text(body.reminder_id, 160);
     if (!reminderId) throw new ApiError(400, "invalid_request", "缺少 reminder_id");
@@ -5439,6 +5492,42 @@ async function handlePost(request: Request): Promise<Response> {
   // =========================================================================
   // M41 CORE PARITY + AES-256-GCM BYOK VOICE AUTHORIZER + OWNER BETA ADMIN
   // =========================================================================
+  if (action === "core_review_decide") {
+    const validCmds = new Set([
+      "review_observation",
+      "review_memory_candidate",
+      "review_teacher_context",
+      "review_work_candidate",
+      "review_follow_up",
+      "review_task",
+    ]);
+    const commandType = typeof body.command_type === "string" && validCmds.has(body.command_type)
+      ? (body.command_type as
+        | "review_observation"
+        | "review_memory_candidate"
+        | "review_teacher_context"
+        | "review_work_candidate"
+        | "review_follow_up"
+        | "review_task")
+      : null;
+    const targetId = text(body.target_id, 200);
+    const decision = body.decision === "reject" || body.decision === "modify" ? body.decision : "accept";
+    if (!commandType || !targetId) {
+      throw new ApiError(400, "invalid_request", "缺少有效的审核类型 command_type 或对象 target_id");
+    }
+    const res = await decideCoreReviewItem({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      commandType,
+      targetId,
+      decision,
+      note: longText(body.note, 400) || undefined,
+    });
+    if (!res.ok) throw new ApiError(400, "core_review_failed", String(res.error || "Core 审核提交失败"));
+    return json(res);
+  }
+
   if (action === "core_memory_recall") {
     const query = longText(body.query, 400)?.trim() || "";
     if (!query) throw new ApiError(400, "invalid_request", "缺少回忆查询内容");
@@ -5693,6 +5782,38 @@ async function handlePost(request: Request): Promise<Response> {
     }
     const res = await migratePlaintextWorkspaceKeys(context.adminDb);
     return json({ ok: true, ...res, external_send: false });
+  }
+
+  if (action === "beta_create_invite_code") {
+    if (!isOwnerIdentity(context.workspaceId, context.user.email)) {
+      throw new ApiError(403, "owner_only", "仅管理员主账号可生成内测邀请码");
+    }
+    const res = await createBetaInviteCodeForOwner({
+      adminDb: context.adminDb,
+      ownerUserId: context.user.id,
+      customPrefix: text(body.prefix, 12) || undefined,
+      label: text(body.label, 60) || undefined,
+      maxUses: typeof body.max_uses === "number" ? body.max_uses : 1,
+      expiresDays: typeof body.expires_days === "number" ? body.expires_days : null,
+      voiceTrialLimit: typeof body.voice_trial_limit === "number" ? body.voice_trial_limit : 3,
+    });
+    if (!res.ok) throw new ApiError(400, "invite_create_failed", String(res.error || "生成邀请码失败"));
+    return json(res);
+  }
+
+  if (action === "beta_toggle_invite_code") {
+    if (!isOwnerIdentity(context.workspaceId, context.user.email)) {
+      throw new ApiError(403, "owner_only", "仅管理员主账号可停用或启用邀请码");
+    }
+    const code = text(body.code, 32);
+    if (!code) throw new ApiError(400, "invalid_request", "缺少邀请码 code");
+    const res = await toggleBetaInviteCodeForOwner({
+      adminDb: context.adminDb,
+      code,
+      isActive: body.is_active !== false,
+    });
+    if (!res.ok) throw new ApiError(404, "not_found", String(res.error || "未找到该邀请码"));
+    return json(res);
   }
 
   // M45: Ultra-low-token incremental classroom checkpoint nudge (~400-800 tokens per check)

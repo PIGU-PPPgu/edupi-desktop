@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import {
+  ackAllReminders,
   ackReminder,
   addCalendarItem,
   addTimetableSlot,
@@ -65,6 +66,7 @@ import {
   type MobileStudent,
   type MobileTask,
   type MobileTimetableItem,
+  type ReminderRecord,
   type StudentParentNote,
   type TaskStage,
   type ThinkingLevel,
@@ -702,7 +704,59 @@ export function useAckReminderMutation() {
       if (!workspaceId) throw new Error('尚未选择工作区。');
       return ackReminder(workspaceId, params.reminderId, params.acknowledged);
     },
-    onSuccess: async () => {
+    onMutate: async (params) => {
+      if (!workspaceId) return;
+      const key = queryKeys.reminders(workspaceId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const prev = queryClient.getQueryData<ReminderRecord[]>(key);
+      const nextAck = params.acknowledged !== false ? new Date().toISOString() : null;
+      if (Array.isArray(prev)) {
+        queryClient.setQueryData<ReminderRecord[]>(
+          key,
+          prev.map((r) => (r.reminder_id === params.reminderId ? { ...r, acknowledged_at: nextAck } : r)),
+        );
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (workspaceId && ctx?.prev) {
+        queryClient.setQueryData(queryKeys.reminders(workspaceId), ctx.prev);
+      }
+    },
+    onSettled: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.reminders(workspaceId) });
+    },
+  });
+}
+
+export function useAckAllRemindersMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return ackAllReminders(workspaceId);
+    },
+    onMutate: async () => {
+      if (!workspaceId) return;
+      const key = queryKeys.reminders(workspaceId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const prev = queryClient.getQueryData<ReminderRecord[]>(key);
+      const nowIso = new Date().toISOString();
+      if (Array.isArray(prev)) {
+        queryClient.setQueryData<ReminderRecord[]>(
+          key,
+          prev.map((r) => (r.acknowledged_at ? r : { ...r, acknowledged_at: nowIso })),
+        );
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (workspaceId && ctx?.prev) {
+        queryClient.setQueryData(queryKeys.reminders(workspaceId), ctx.prev);
+      }
+    },
+    onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.reminders(workspaceId) });
     },
   });

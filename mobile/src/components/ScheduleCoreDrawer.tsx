@@ -130,7 +130,10 @@ export function ScheduleCoreDrawer({
         targetId: l.target_id,
       });
       triggerLightHaptic();
+      showToast('已解除该课节材料绑定', 'success');
       await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '解绑失败，请稍后重试', 'error');
     } finally {
       setBusy(false);
     }

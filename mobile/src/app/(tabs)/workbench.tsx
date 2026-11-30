@@ -622,8 +622,8 @@ export default function ArchiveScreen() {
             <GroupedList variant="flat">
               {isOwnerAccount ? (
                 <Row
-                  title="内测名额与密钥安全台"
-                  subtitle="管理 10 位内测用户 · 强制自带 Key · 语音体验次数"
+                  title="内测邀请码与成员管理"
+                  subtitle="生成 TestFlight 邀请码 · 查看已邀请名单 · 管理配额"
                   icon="person.badge.key"
                   iconTone="accent"
                   trailing={<Pill label="Owner" tone="accent" />}

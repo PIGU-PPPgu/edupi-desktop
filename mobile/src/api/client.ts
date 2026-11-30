@@ -1292,6 +1292,7 @@ export async function submitCoreReviewCommand(
     {
       command_type: params.commandType,
       target_id: params.targetId,
+      target: { target_id: params.targetId },
       decision: params.decision,
       ...(params.note?.trim() ? { note: params.note.trim() } : {}),
     },

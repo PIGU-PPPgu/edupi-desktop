@@ -15,6 +15,7 @@ import { useTheme } from '@/theme';
 
 import { triggerLightHaptic } from './haptics';
 import { SymbolIcon } from './SymbolIcon';
+import { SheetToastOverlay } from './Toast';
 import { useKeyboardOverlap } from './useKeyboardOverlap';
 
 interface SheetProps {
@@ -97,6 +98,7 @@ export function Sheet({
             transform: [{ translateY: dragY }],
           },
         ]}>
+          <SheetToastOverlay />
           <View
             {...headerPan.panHandlers}
             style={[styles.header, { borderBottomColor: colors.separator }]}>

@@ -145,14 +145,21 @@ export function CoreCapabilitiesSheet({
     }
   };
 
+  const [mutatingRunId, setMutatingRunId] = useState<string | null>(null);
+
   const handleMutateRun = async (runId: string, op: 'cancel' | 'retry') => {
-    if (!workspaceId) return;
+    if (!workspaceId || mutatingRunId) return;
+    setMutatingRunId(runId);
     try {
       await mutateCorePreparationApi(workspaceId, { op, runId });
-      triggerLightHaptic();
+      triggerSuccessHaptic();
+      showToast(op === 'cancel' ? '已取消该准备任务' : '已重新执行该准备任务', 'success');
       await loadAll();
     } catch (err) {
+      triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '操作失败', 'error');
+    } finally {
+      setMutatingRunId(null);
     }
   };
 
@@ -198,7 +205,8 @@ export function CoreCapabilitiesSheet({
   };
 
   const handleParentDecision = async (c: CoreParentConfirmationRecord, op: 'confirm_recipient' | 'cancel') => {
-    if (!workspaceId) return;
+    if (!workspaceId || parentBusy) return;
+    setParentBusy(true);
     try {
       await mutateParentConfirmationApi(workspaceId, { op, confirmationId: c.confirmation_id });
       if (op === 'confirm_recipient') {
@@ -207,10 +215,14 @@ export function CoreCapabilitiesSheet({
         showToast('收件人已核对并复制草稿（系统不自动外发）', 'success');
       } else {
         triggerLightHaptic();
+        showToast('已取消该条家长确认卡', 'info');
       }
       await loadAll();
     } catch (err) {
+      triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '操作失败', 'error');
+    } finally {
+      setParentBusy(false);
     }
   };
 

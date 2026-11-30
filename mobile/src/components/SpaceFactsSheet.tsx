@@ -1,16 +1,18 @@
+import { useQueryClient } from '@tanstack/react-query';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
+  decideCoreReviewApi,
   fetchCoreReviewQueue,
   listCoreEntities,
   restoreCoreEntity,
-  submitCoreReviewCommand,
   type CoreEntityRecord,
   type CoreReviewQueueItem,
   type EducationFactRecord,
 } from '@/api';
 import {
+  queryKeys,
   useCaptureFactMutation,
   useDeletedFactsQuery,
   useFactsQuery,
@@ -42,6 +44,7 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { workspaceId } = useSession();
   const { showToast } = useToast();
+  const queryClient = useQueryClient();
 
   const factsQuery = useFactsQuery(visible);
   const deletedQuery = useDeletedFactsQuery(visible);
@@ -54,56 +57,74 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
   const [value, setValue] = useState('');
   const [coreItems, setCoreItems] = useState<CoreReviewQueueItem[]>([]);
   const [deletedEntities, setDeletedEntities] = useState<CoreEntityRecord[]>([]);
-  const [coreBusy, setCoreBusy] = useState(false);
+  const [coreBusyKey, setCoreBusyKey] = useState<string | null>(null);
+  const [coreLoadError, setCoreLoadError] = useState<string | null>(null);
+  const coreBusy = Boolean(coreBusyKey);
 
-  const loadCoreQueues = useCallback(async () => {
+  const loadCoreQueues = useCallback(async (showErrToast = false) => {
     if (!workspaceId) return;
     try {
+      setCoreLoadError(null);
       const [revRes, entList] = await Promise.all([
         fetchCoreReviewQueue(workspaceId),
         listCoreEntities(workspaceId).catch(() => [] as CoreEntityRecord[]),
       ]);
       setCoreItems(revRes.items || []);
       setDeletedEntities(entList.filter((e) => Boolean(e.deleted_at)));
-    } catch {
-      // non-fatal
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '加载 Core 审核队列失败';
+      setCoreLoadError(msg);
+      if (showErrToast) showToast(msg, 'error');
     }
-  }, [workspaceId]);
+  }, [showToast, workspaceId]);
 
   useEffect(() => {
     if (!visible) return;
     const timer = setTimeout(() => {
-      void loadCoreQueues();
+      void loadCoreQueues(scope === 'core_review');
     }, 0);
     return () => clearTimeout(timer);
-  }, [loadCoreQueues, visible]);
+  }, [loadCoreQueues, scope, visible]);
 
   const handleCoreReviewDecision = async (
     item: CoreReviewQueueItem,
     decision: 'accept' | 'modify' | 'reject',
   ) => {
     if (!workspaceId || coreBusy) return;
-    setCoreBusy(true);
+    const key = `${item.command_type}:${item.target_id}:${decision}`;
+    setCoreBusyKey(key);
     try {
-      await submitCoreReviewCommand(workspaceId, {
+      await decideCoreReviewApi(workspaceId, {
         commandType: item.command_type,
         targetId: item.target_id,
         decision,
       });
+      setCoreItems((prev) =>
+        prev.filter((x) => !(x.command_type === item.command_type && x.target_id === item.target_id)),
+      );
       triggerSuccessHaptic();
-      showToast(`已提交 Core 审核（${item.domain_label}）`, 'success');
-      await loadCoreQueues();
+      const actionText = decision === 'reject' ? '已拒绝' : decision === 'modify' ? '已修订确认' : '已采纳';
+      showToast(`${actionText}（${item.domain_label}）`, 'success');
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.facts(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.deletedFacts(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.memories(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.resources(workspaceId, 'memories') }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.l4Cockpit(workspaceId) }),
+        loadCoreQueues(false),
+      ]);
     } catch (err) {
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : 'Core 审核提交失败', 'error');
     } finally {
-      setCoreBusy(false);
+      setCoreBusyKey(null);
     }
   };
 
   const handleRestoreEntity = async (ent: CoreEntityRecord) => {
     if (!workspaceId || !ent.fingerprint || ent.tombstone_revision === undefined || coreBusy) return;
-    setCoreBusy(true);
+    setCoreBusyKey(`restore:${ent.kind}:${ent.id}`);
     try {
       await restoreCoreEntity(workspaceId, {
         kind: ent.kind,
@@ -113,12 +134,12 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
       });
       triggerSuccessHaptic();
       showToast('已按防覆盖凭证恢复对象', 'success');
-      await loadCoreQueues();
+      await loadCoreQueues(false);
     } catch (err) {
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '恢复失败', 'error');
     } finally {
-      setCoreBusy(false);
+      setCoreBusyKey(null);
     }
   };
 
@@ -300,48 +321,68 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
           ) : null}
 
           {scope === 'core_review' ? (
-            coreItems.length > 0 ? (
+            coreLoadError ? (
+              <Card>
+                <View style={{ gap: spacing.sm }}>
+                  <Text style={[typography.footnote, { color: colors.danger }]}>
+                    加载失败：{coreLoadError}
+                  </Text>
+                  <Button
+                    title="重新加载"
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => void loadCoreQueues(true)}
+                  />
+                </View>
+              </Card>
+            ) : coreItems.length > 0 ? (
               <View style={{ gap: spacing.sm }}>
-                {coreItems.map((item) => (
-                  <Card key={`${item.command_type}:${item.target_id}`}>
-                    <View style={{ gap: spacing.xs }}>
-                      <View style={styles.factHeader}>
-                        <Pill label={item.domain_label} tone="accent" size="sm" />
-                        <Text style={[typography.caption2, { color: colors.textDim }]}>
-                          {item.command_type}
+                {coreItems.map((item) => {
+                  const itemKey = `${item.command_type}:${item.target_id}`;
+                  return (
+                    <Card key={itemKey}>
+                      <View style={{ gap: spacing.xs }}>
+                        <View style={styles.factHeader}>
+                          <Pill label={item.domain_label} tone="accent" size="sm" />
+                          <Text style={[typography.caption2, { color: colors.textDim }]}>
+                            {item.command_type}
+                          </Text>
+                        </View>
+                        <Text style={[typography.callout, { color: colors.text, fontWeight: '600' }]}>
+                          {item.title}
                         </Text>
+                        <Text style={[typography.footnote, { color: colors.textMuted }]}>
+                          {item.summary}
+                        </Text>
+                        <View style={styles.actionRow}>
+                          <Button
+                            title="采纳"
+                            size="sm"
+                            loading={coreBusyKey === `${itemKey}:accept`}
+                            disabled={coreBusy}
+                            onPress={() => void handleCoreReviewDecision(item, 'accept')}
+                          />
+                          <Button
+                            title="修订确认"
+                            size="sm"
+                            variant="secondary"
+                            loading={coreBusyKey === `${itemKey}:modify`}
+                            disabled={coreBusy}
+                            onPress={() => void handleCoreReviewDecision(item, 'modify')}
+                          />
+                          <Button
+                            title="拒绝"
+                            size="sm"
+                            variant="destructive"
+                            loading={coreBusyKey === `${itemKey}:reject`}
+                            disabled={coreBusy}
+                            onPress={() => void handleCoreReviewDecision(item, 'reject')}
+                          />
+                        </View>
                       </View>
-                      <Text style={[typography.callout, { color: colors.text, fontWeight: '600' }]}>
-                        {item.title}
-                      </Text>
-                      <Text style={[typography.footnote, { color: colors.textMuted }]}>
-                        {item.summary}
-                      </Text>
-                      <View style={styles.actionRow}>
-                        <Button
-                          title="采纳"
-                          size="sm"
-                          disabled={coreBusy}
-                          onPress={() => void handleCoreReviewDecision(item, 'accept')}
-                        />
-                        <Button
-                          title="修订确认"
-                          size="sm"
-                          variant="secondary"
-                          disabled={coreBusy}
-                          onPress={() => void handleCoreReviewDecision(item, 'modify')}
-                        />
-                        <Button
-                          title="拒绝"
-                          size="sm"
-                          variant="destructive"
-                          disabled={coreBusy}
-                          onPress={() => void handleCoreReviewDecision(item, 'reject')}
-                        />
-                      </View>
-                    </View>
-                  </Card>
-                ))}
+                    </Card>
+                  );
+                })}
               </View>
             ) : (
               <EmptyState icon="checkmark.shield" title="全部 6 类 Core 审核项均已清零" />

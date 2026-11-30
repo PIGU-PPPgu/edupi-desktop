@@ -81,11 +81,11 @@ export async function hasOnlineDesktopRuntime(adminDb: AdminDb, workspaceId: str
   const cutoff = new Date(Date.now() - 90_000).toISOString();
   const { data } = await adminDb
     .from("chat_runtimes")
-    .select("runtime_id,kind,status,last_seen_at")
+    .select("runtime_id,kind,status,last_heartbeat_at")
     .eq("workspace_id", workspaceId)
     .eq("kind", "desktop")
     .in("status", ["online", "busy"])
-    .gte("last_seen_at", cutoff)
+    .gte("last_heartbeat_at", cutoff)
     .limit(1);
   return Array.isArray(data) && data.length > 0;
 }
@@ -272,8 +272,9 @@ export async function runCoreMemoryRecall(params: {
       .limit(120),
     adminDb
       .from("memories")
-      .select("memory_id,kind,content,updated_at")
+      .select("memory_id,category,content,memory,updated_at")
       .eq("workspace_id", workspaceId)
+      .eq("state", "active")
       .is("deleted_at", null)
       .order("updated_at", { ascending: false })
       .limit(100),
@@ -412,7 +413,8 @@ export async function runCoreMemoryRecall(params: {
 
   for (const m of asArray(memoriesRes.data)) {
     const content = String(m.content || "");
-    const sc = scoreText(`${m.kind || ""} ${content}`);
+    const memCategory = String(m.category || asObj(m.memory).kind || "memory");
+    const sc = scoreText(`${memCategory} ${content}`);
     if (sc > 0) {
       candidates.push({
         score: sc,
@@ -420,7 +422,7 @@ export async function runCoreMemoryRecall(params: {
           evidence_id: `ev-mem-${m.memory_id}`,
           source_type: "memory",
           source_id: String(m.memory_id || ""),
-          title: `教学记忆 · ${String(m.kind || "memory")}`,
+          title: `教学记忆 · ${memCategory}`,
           excerpt: content.slice(0, 260),
           observed_on: typeof m.updated_at === "string" ? m.updated_at.slice(0, 10) : null,
           student_id: null,
@@ -530,7 +532,15 @@ export async function runCoreMemoryRecall(params: {
 // 4. CORE 6-COMMAND REVIEW QUEUE (`edupi-bridge-v1.1` review_*)
 // ============================================================================
 export async function listCoreReviewQueue(adminDb: AdminDb, workspaceId: string) {
-  const [factsRes, memoriesRes, tasksRes, eventsRes, workCasesRes, receiptsRes] = await Promise.all([
+  const reviewCommands = [
+    "review_observation",
+    "review_memory_candidate",
+    "review_teacher_context",
+    "review_work_candidate",
+    "review_follow_up",
+    "review_task",
+  ];
+  const [factsRes, memoriesRes, tasksRes, eventsRes, workCasesRes, reviewReceiptsRes, auditEventsRes] = await Promise.all([
     adminDb
       .from("facts")
       .select("fact_id,entity_id,fact_kind,predicate,value,status,updated_at")
@@ -540,11 +550,12 @@ export async function listCoreReviewQueue(adminDb: AdminDb, workspaceId: string)
       .limit(20),
     adminDb
       .from("memories")
-      .select("memory_id,kind,content,memory,updated_at")
+      .select("memory_id,category,content,state,memory,updated_at")
       .eq("workspace_id", workspaceId)
+      .eq("state", "active")
       .is("deleted_at", null)
       .order("updated_at", { ascending: false })
-      .limit(30),
+      .limit(40),
     adminDb
       .from("tasks")
       .select("task_id,title,note,stage,status,due_date,revision,updated_at")
@@ -562,29 +573,34 @@ export async function listCoreReviewQueue(adminDb: AdminDb, workspaceId: string)
       .limit(15),
     adminDb
       .from("work_cases")
-      .select("work_case_id,case_kind,status,payload,updated_at")
+      .select("work_case_id,task_id,current_state,work_case,updated_at")
       .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
       .order("updated_at", { ascending: false })
-      .limit(15),
+      .limit(25),
     adminDb
-      .from("command_receipts")
-      .select("request_id,command_type,status,target_kind,target_id,created_at")
+      .from("review_receipts")
+      .select("request_id,command_type,status,target_kind,target_id,decision,created_at")
       .eq("workspace_id", workspaceId)
-      .in("command_type", [
-        "review_observation",
-        "review_memory_candidate",
-        "review_teacher_context",
-        "review_work_candidate",
-        "review_follow_up",
-        "review_task",
-      ])
+      .in("command_type", reviewCommands)
       .order("created_at", { ascending: false })
-      .limit(30),
+      .limit(120),
+    adminDb
+      .from("audit_events")
+      .select("request_id,event_kind,target_kind,target_id,payload,created_at")
+      .eq("workspace_id", workspaceId)
+      .in("event_kind", reviewCommands)
+      .order("created_at", { ascending: false })
+      .limit(120),
   ]);
 
-  const reviewedTargetIds = new Set(
-    asArray(receiptsRes.data).map((r) => `${String(r.command_type || "")}:${String(r.target_id || "")}`),
-  );
+  const reviewedTargetIds = new Set<string>();
+  for (const r of asArray(reviewReceiptsRes.data)) {
+    reviewedTargetIds.add(`${String(r.command_type || "")}:${String(r.target_id || "")}`);
+  }
+  for (const a of asArray(auditEventsRes.data)) {
+    reviewedTargetIds.add(`${String(a.event_kind || "")}:${String(a.target_id || "")}`);
+  }
 
   const items: Array<Row> = [];
 
@@ -604,8 +620,22 @@ export async function listCoreReviewQueue(adminDb: AdminDb, workspaceId: string)
 
   for (const m of asArray(memoriesRes.data)) {
     const id = String(m.memory_id || "");
-    const kind = String(m.kind || "");
-    const isTeacherCtx = kind.includes("teacher") || kind.includes("context") || kind.includes("priority");
+    const memObj = asObj(m.memory);
+    const memKind = String(memObj.kind || "");
+    // Skip internal engine config/signal/preference rows from teacher review queue
+    if (
+      memKind === "l4_policy" ||
+      memKind === "subconscious_signal" ||
+      memKind === "deliverable_preference" ||
+      memObj.reviewed === true
+    ) {
+      continue;
+    }
+    const category = String(m.category || memKind || "general");
+    const isTeacherCtx =
+      category.includes("teacher") ||
+      category.includes("context") ||
+      memKind === "teaching_priority";
     const cmd = isTeacherCtx ? "review_teacher_context" : "review_memory_candidate";
     if (reviewedTargetIds.has(`${cmd}:${id}`)) continue;
     if (items.filter((x) => x.command_type === cmd).length >= 6) continue;
@@ -613,7 +643,7 @@ export async function listCoreReviewQueue(adminDb: AdminDb, workspaceId: string)
       command_type: cmd,
       domain_label: isTeacherCtx ? "任教背景" : "记忆候选",
       target_id: id,
-      title: isTeacherCtx ? "教师任教背景核对" : `教学记忆 (${kind || "general"})`,
+      title: isTeacherCtx ? "教师任教背景核对" : `教学记忆 (${category})`,
       summary: String(m.content || ""),
       updated_at: m.updated_at,
     });
@@ -621,14 +651,16 @@ export async function listCoreReviewQueue(adminDb: AdminDb, workspaceId: string)
 
   for (const wc of asArray(workCasesRes.data)) {
     const id = String(wc.work_case_id || "");
+    const curState = String(wc.current_state || "");
+    if (["accepted", "resolved", "dismissed", "abstained", "completed"].includes(curState)) continue;
     if (reviewedTargetIds.has(`review_work_candidate:${id}`)) continue;
-    const p = asObj(wc.payload);
+    const p = asObj(wc.work_case);
     items.push({
       command_type: "review_work_candidate",
       domain_label: "工作候选",
       target_id: id,
-      title: String(p.title || wc.case_kind || "AI 工作候选"),
-      summary: String(p.summary || p.note || `状态：${wc.status || "open"}`),
+      title: String(p.title || p.domain || "AI 工作候选"),
+      summary: String(p.partner_summary || p.summary || p.note || `状态：${curState || "待确认"}`),
       updated_at: wc.updated_at,
     });
   }
@@ -660,19 +692,183 @@ export async function listCoreReviewQueue(adminDb: AdminDb, workspaceId: string)
     });
   }
 
+  const recentReceipts = [
+    ...asArray(reviewReceiptsRes.data),
+    ...asArray(auditEventsRes.data).map((a) => ({
+      request_id: a.request_id,
+      command_type: a.event_kind,
+      target_kind: a.target_kind,
+      target_id: a.target_id,
+      decision: asObj(a.payload).decision ?? null,
+      created_at: a.created_at,
+    })),
+  ].slice(0, 30);
+
   return {
     ok: true,
     core_commit: PINNED_CORE_COMMIT,
-    supported_review_commands: [
-      "review_observation",
-      "review_memory_candidate",
-      "review_teacher_context",
-      "review_work_candidate",
-      "review_follow_up",
-      "review_task",
-    ],
+    supported_review_commands: reviewCommands,
     items,
-    recent_receipts: asArray(receiptsRes.data),
+    recent_receipts: recentReceipts,
+    external_send: false,
+  };
+}
+
+export async function decideCoreReviewItem(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  userId: string;
+  commandType:
+    | "review_observation"
+    | "review_memory_candidate"
+    | "review_teacher_context"
+    | "review_work_candidate"
+    | "review_follow_up"
+    | "review_task";
+  targetId: string;
+  decision: "accept" | "modify" | "reject";
+  note?: string;
+}) {
+  const { adminDb, workspaceId, userId, commandType, decision } = params;
+  const targetId = safeStr(params.targetId, 200);
+  const note = safeStr(params.note, 400);
+  if (!targetId) return { ok: false, error: "缺少审核对象 ID" };
+
+  const nowIso = new Date().toISOString();
+  const reqId = `core-rev-${crypto.randomUUID().slice(0, 12)}`;
+  let targetKind = "review_item";
+
+  if (commandType === "review_follow_up") {
+    targetKind = "fact";
+    const nextStatus = decision === "reject" ? "rejected" : "accepted";
+    const { data: row } = await adminDb
+      .from("facts")
+      .select("revision")
+      .eq("workspace_id", workspaceId)
+      .eq("fact_id", targetId)
+      .maybeSingle();
+    if (row) {
+      await adminDb
+        .from("facts")
+        .update({
+          status: nextStatus,
+          revision: Number(row.revision || 0) + 1,
+          updated_at: nowIso,
+        })
+        .eq("workspace_id", workspaceId)
+        .eq("fact_id", targetId);
+    }
+  } else if (commandType === "review_task") {
+    targetKind = "task";
+    const { data: row } = await adminDb
+      .from("tasks")
+      .select("stage,revision,task")
+      .eq("workspace_id", workspaceId)
+      .eq("task_id", targetId)
+      .maybeSingle();
+    if (row) {
+      const nextRev = Number(row.revision || 0) + 1;
+      if (decision === "reject") {
+        await adminDb
+          .from("tasks")
+          .update({ deleted_at: nowIso, revision: nextRev, updated_at: nowIso })
+          .eq("workspace_id", workspaceId)
+          .eq("task_id", targetId);
+      } else {
+        const nextStage = row.stage === "review" ? "done" : row.stage;
+        const prevTask = asObj(row.task);
+        await adminDb
+          .from("tasks")
+          .update({
+            stage: nextStage,
+            status: "accepted",
+            revision: nextRev,
+            task: { ...prevTask, board_stage: nextStage, status: "accepted", review_decision: decision, ...(note ? { review_note: note } : {}) },
+            updated_at: nowIso,
+          })
+          .eq("workspace_id", workspaceId)
+          .eq("task_id", targetId);
+      }
+    }
+  } else if (commandType === "review_work_candidate") {
+    targetKind = "work_case";
+    const nextState = decision === "reject" ? "dismissed" : "accepted";
+    const { data: row } = await adminDb
+      .from("work_cases")
+      .select("revision,work_case")
+      .eq("workspace_id", workspaceId)
+      .eq("work_case_id", targetId)
+      .maybeSingle();
+    if (row) {
+      const prevWc = asObj(row.work_case);
+      await adminDb
+        .from("work_cases")
+        .update({
+          current_state: nextState,
+          revision: Number(row.revision || 0) + 1,
+          work_case: { ...prevWc, state: nextState, review_decision: decision, updated_at: nowIso },
+          updated_at: nowIso,
+        })
+        .eq("workspace_id", workspaceId)
+        .eq("work_case_id", targetId);
+    }
+  } else if (commandType === "review_memory_candidate" || commandType === "review_teacher_context") {
+    targetKind = "memory";
+    const { data: row } = await adminDb
+      .from("memories")
+      .select("revision,memory")
+      .eq("workspace_id", workspaceId)
+      .eq("memory_id", targetId)
+      .maybeSingle();
+    if (row) {
+      const prevMem = asObj(row.memory);
+      await adminDb
+        .from("memories")
+        .update({
+          state: decision === "reject" ? "superseded" : "active",
+          revision: Number(row.revision || 0) + 1,
+          memory: { ...prevMem, reviewed: true, review_decision: decision, reviewed_at: nowIso },
+          updated_at: nowIso,
+        })
+        .eq("workspace_id", workspaceId)
+        .eq("memory_id", targetId);
+    }
+  } else if (commandType === "review_observation") {
+    targetKind = "student_event";
+    if (decision === "reject") {
+      await adminDb
+        .from("student_events")
+        .update({ deleted_at: nowIso, updated_at: nowIso })
+        .eq("workspace_id", workspaceId)
+        .eq("event_id", targetId);
+    }
+  }
+
+  // Record canonical audit receipt so listCoreReviewQueue immediately clears this item
+  await adminDb.from("audit_events").insert({
+    workspace_id: workspaceId,
+    request_id: reqId,
+    actor_id: userId,
+    event_kind: commandType,
+    target_kind: targetKind,
+    target_id: targetId,
+    payload: {
+      command_type: commandType,
+      target_id: targetId,
+      decision,
+      ...(note ? { note } : {}),
+      external_send: false,
+    },
+    external_send: false,
+  });
+
+  return {
+    ok: true,
+    request_id: reqId,
+    command_type: commandType,
+    target_kind: targetKind,
+    target_id: targetId,
+    decision,
     external_send: false,
   };
 }
@@ -1278,16 +1474,19 @@ export async function runOrMutateCorePreparation(params: {
     await adminDb.from("work_cases").insert({
       workspace_id: workspaceId,
       work_case_id: workCaseId,
-      case_kind: capSpec?.domain || "teaching_preparation",
-      status: "completed",
-      payload: {
+      task_id: safeStr(params.taskId, 160) || null,
+      current_state: "completed",
+      revision: 1,
+      work_case: {
         title,
+        domain: capSpec?.domain || "teaching_preparation",
         class_name: className,
         subject,
         capability_id: capSpec?.capability_id || null,
         run_id: runId,
         external_send: false,
       },
+      external_send: false,
       updated_at: nowIso,
     });
   } catch {
@@ -1448,31 +1647,39 @@ export async function syncUnifiedCloudSessions(adminDb: AdminDb, workspaceId: st
       // Copy recent cloud_chat_messages for that session if present
       const { data: msgs } = await adminDb
         .from("cloud_chat_messages")
-        .select("message_id,role,content,created_at")
+        .select("message_id,role,message,created_at")
         .eq("workspace_id", workspaceId)
         .eq("session_id", sid)
         .order("created_at", { ascending: true })
         .limit(40);
       for (const m of asArray(msgs)) {
         const role = m.role === "assistant" ? "assistant" : "user";
-        const content = typeof m.content === "string"
-          ? m.content
-          : JSON.stringify(m.content || "");
-        await adminDb
-          .from("chat_messages")
-          .upsert(
-            {
-              message_id: String(m.message_id || `cm-${crypto.randomUUID().slice(0, 10)}`),
-              session_id: sid,
-              workspace_id: workspaceId,
-              role,
-              content: content.slice(0, 16_000),
-              status: "completed",
-              created_at: m.created_at || new Date().toISOString(),
-            },
-            { onConflict: "message_id", ignoreDuplicates: true },
-          )
-          .catch(() => {});
+        const msgObj = asObj(m.message);
+        const content = typeof m.message === "string"
+          ? m.message
+          : typeof msgObj.content === "string"
+            ? msgObj.content
+            : typeof msgObj.text === "string"
+              ? msgObj.text
+              : JSON.stringify(m.message || "");
+        try {
+          await adminDb
+            .from("chat_messages")
+            .upsert(
+              {
+                message_id: String(m.message_id || `cm-${crypto.randomUUID().slice(0, 10)}`),
+                session_id: sid,
+                workspace_id: workspaceId,
+                role,
+                content: content.slice(0, 16_000),
+                status: "completed",
+                created_at: m.created_at || new Date().toISOString(),
+              },
+              { onConflict: "message_id", ignoreDuplicates: true },
+            );
+        } catch {
+          // ignore duplicate/mirror errors
+        }
       }
     }
   }
