@@ -189,6 +189,8 @@ export interface DesktopAnticipatoryPendingDispatch {
   task_id: string | null;
   source_event_id: string | null;
   job_id: string | null;
+  batch_id?: string | null;
+  owner_pid?: number | null;
   dispatched_at: string;
   requires_teacher_review: true;
   external_send: false;
@@ -351,8 +353,23 @@ function writeJsonAtomic(filePath: string, payload: unknown): void {
   fs.renameSync(tmpPath, filePath);
 }
 
-const sharedMutex = globalThis as typeof globalThis & { __edupiCoreV2Locks?: Map<string, Promise<void>> };
+const sharedMutex = globalThis as typeof globalThis & {
+  __edupiCoreV2Locks?: Map<string, Promise<void>>;
+  __edupiCoreV2LiveBatches?: Set<string>;
+};
 const inProcessLocks = (sharedMutex.__edupiCoreV2Locks ||= new Map<string, Promise<void>>());
+const liveDispatchBatches = (sharedMutex.__edupiCoreV2LiveBatches ||= new Set<string>());
+
+function isOwnerPidDefinitelyDead(pid: unknown): boolean {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "ESRCH";
+  }
+}
 
 async function acquireFileLock(lockPath: string, timeoutMs = 5_000): Promise<() => void> {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
@@ -978,9 +995,27 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
 
     for (const dispatch of ledger.pending_dispatches) {
       if (dispatch.status === "dispatching") {
-        // Guard against a crashed process leaving a stale pre-dispatch reservation > 2 minutes.
+        // Never reap a reservation actively owned by a live dispatch batch in this process.
+        if (dispatch.batch_id && liveDispatchBatches.has(dispatch.batch_id)) {
+          remainingPending.push(dispatch);
+          continue;
+        }
+        const sameProcessOrphan = Boolean(
+          dispatch.batch_id
+          && typeof dispatch.owner_pid === "number"
+          && dispatch.owner_pid === process.pid
+          && !liveDispatchBatches.has(dispatch.batch_id),
+        );
+        const ownerProcessDead = isOwnerPidDefinitelyDead(dispatch.owner_pid);
         const ageMs = Date.now() - Date.parse(dispatch.dispatched_at || "");
-        if (Number.isFinite(ageMs) && ageMs > 120_000) {
+        const hasLiveForeignOwner = typeof dispatch.owner_pid === "number"
+          && Number.isInteger(dispatch.owner_pid)
+          && dispatch.owner_pid > 0
+          && dispatch.owner_pid !== process.pid
+          && !ownerProcessDead;
+        const staleLimitMs = hasLiveForeignOwner ? 10 * 60_000 : 120_000;
+        const staleLease = Number.isFinite(ageMs) && ageMs > staleLimitMs;
+        if (sameProcessOrphan || ownerProcessDead || staleLease) {
           dailyUsage = adjustDayUsage(dailyUsage, dispatch.day_key, -1, -dispatch.estimated_tokens);
           released.push(dispatch);
           changed = true;
@@ -1376,301 +1411,365 @@ export async function runDesktopAnticipatoryExecution(params: {
     ? params.events.filter((event) => matchesDesktopAnticipatoryScope(event, params.authorizedScope!))
     : params.events;
 
-  // Phase 1: Atomically inspect prefs/ledger, reserve events & daily budget under exclusive lock.
-  const reservation = await withAnticipatoryExecutionLock(ledgerPath, () => {
-    const prefs = readDesktopAnticipatoryPrefs(prefsPath, params.dataRoot);
-    const ledger = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
-    const todayUsage = ledger.daily_usage[today] || { runs: 0, tokens: 0 };
-    const deliveredKeys = ledger.deliveries.map((d) => d.event_key);
-    const pendingKeys = ledger.pending_dispatches.map((d) => d.event_key);
+  const batchId = crypto.randomUUID();
+  liveDispatchBatches.add(batchId);
+  try {
+    // Phase 1: Atomically inspect prefs/ledger, reserve events & daily budget under exclusive lock.
+    const reservation = await withAnticipatoryExecutionLock(ledgerPath, () => {
+      const prefs = readDesktopAnticipatoryPrefs(prefsPath, params.dataRoot);
+      const ledger = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
+      const todayUsage = ledger.daily_usage[today] || { runs: 0, tokens: 0 };
+      const deliveredKeys = ledger.deliveries.map((d) => d.event_key);
+      const pendingKeys = ledger.pending_dispatches.map((d) => d.event_key);
 
-    const plan = planDesktopAnticipatoryDeliveries({
-      nowIso: today,
-      events: scopedEvents,
-      prefs,
-      runsToday: todayUsage.runs,
-      tokensToday: todayUsage.tokens,
-      alreadyDeliveredEventKeys: deliveredKeys,
-      pendingEventKeys: pendingKeys,
+      const plan = planDesktopAnticipatoryDeliveries({
+        nowIso: today,
+        events: scopedEvents,
+        prefs,
+        runsToday: todayUsage.runs,
+        tokensToday: todayUsage.tokens,
+        alreadyDeliveredEventKeys: deliveredKeys,
+        pendingEventKeys: pendingKeys,
+      });
+
+      if (!prefs.enabled) {
+        return { reserved: [] as Array<{ item: DesktopAnticipatoryScheduledItem; pending: DesktopAnticipatoryPendingDispatch }>, skipped_reason: "anticipatory_disabled", plan, ledger };
+      }
+
+      const targets = params.eventKey
+        ? plan.scheduled.filter((item) => item.event_key === params.eventKey)
+        : plan.scheduled;
+
+      if (targets.length === 0) {
+        const reason = params.eventKey
+          ? (deliveredKeys.includes(params.eventKey)
+            ? "already_ready_for_review"
+            : pendingKeys.includes(params.eventKey)
+              ? "preparation_in_progress"
+              : plan.budget_deferred.some((d) => d.event_key === params.eventKey)
+                ? "daily_budget_exhausted"
+                : "event_not_scheduled")
+          : plan.budget_deferred.length > 0
+            ? "daily_budget_exhausted"
+            : pendingKeys.length > 0
+              ? "preparation_in_progress"
+              : "no_due_events";
+        return { reserved: [], skipped_reason: reason, plan, ledger };
+      }
+
+      const nowIso = new Date().toISOString();
+      let dailyUsage = { ...ledger.daily_usage };
+      const pendingDispatches = [...ledger.pending_dispatches];
+      const reserved: Array<{ item: DesktopAnticipatoryScheduledItem; pending: DesktopAnticipatoryPendingDispatch }> = [];
+
+      for (const item of targets) {
+        const pending: DesktopAnticipatoryPendingDispatch = {
+          event_key: item.event_key,
+          scenario_id: item.scenario_id,
+          scenario_title: item.scenario_title,
+          title: item.title,
+          due_date: item.due_date,
+          day_key: today,
+          estimated_tokens: item.estimated_tokens,
+          execution_mode: item.executable_by_core_prep && item.task_id ? "core_prepare_task" : "agent_computer_job",
+          status: "dispatching",
+          task_id: item.task_id || null,
+          source_event_id: item.source_event_id || null,
+          job_id: null,
+          batch_id: batchId,
+          owner_pid: process.pid,
+          dispatched_at: nowIso,
+          requires_teacher_review: true,
+          external_send: false,
+        };
+        pendingDispatches.push(pending);
+        dailyUsage = adjustDayUsage(dailyUsage, today, 1, item.estimated_tokens);
+        reserved.push({ item, pending });
+      }
+
+      const saved = saveDesktopAnticipatoryLedger({
+        version: 2,
+        daily_usage: dailyUsage,
+        pending_dispatches: pendingDispatches,
+        deliveries: ledger.deliveries,
+      }, ledgerPath, params.dataRoot);
+
+      return { reserved, skipped_reason: null as string | null, plan, ledger: saved };
     });
 
-    if (!prefs.enabled) {
-      return { reserved: [] as Array<{ item: DesktopAnticipatoryScheduledItem; pending: DesktopAnticipatoryPendingDispatch }>, skipped_reason: "anticipatory_disabled", plan, ledger };
-    }
-
-    const targets = params.eventKey
-      ? plan.scheduled.filter((item) => item.event_key === params.eventKey)
-      : plan.scheduled;
-
-    if (targets.length === 0) {
-      const reason = params.eventKey
-        ? (deliveredKeys.includes(params.eventKey)
-          ? "already_ready_for_review"
-          : pendingKeys.includes(params.eventKey)
-            ? "preparation_in_progress"
-            : plan.budget_deferred.some((d) => d.event_key === params.eventKey)
-              ? "daily_budget_exhausted"
-              : "event_not_scheduled")
-        : plan.budget_deferred.length > 0
-          ? "daily_budget_exhausted"
-          : pendingKeys.length > 0
-            ? "preparation_in_progress"
-            : "no_due_events";
-      return { reserved: [], skipped_reason: reason, plan, ledger };
-    }
-
-    const nowIso = new Date().toISOString();
-    let dailyUsage = { ...ledger.daily_usage };
-    const pendingDispatches = [...ledger.pending_dispatches];
-    const reserved: Array<{ item: DesktopAnticipatoryScheduledItem; pending: DesktopAnticipatoryPendingDispatch }> = [];
-
-    for (const item of targets) {
-      const pending: DesktopAnticipatoryPendingDispatch = {
-        event_key: item.event_key,
-        scenario_id: item.scenario_id,
-        scenario_title: item.scenario_title,
-        title: item.title,
-        due_date: item.due_date,
-        day_key: today,
-        estimated_tokens: item.estimated_tokens,
-        execution_mode: item.executable_by_core_prep && item.task_id ? "core_prepare_task" : "agent_computer_job",
-        status: "dispatching",
-        task_id: item.task_id || null,
-        source_event_id: item.source_event_id || null,
-        job_id: null,
-        dispatched_at: nowIso,
-        requires_teacher_review: true,
-        external_send: false,
+    if (reservation.reserved.length === 0) {
+      return {
+        ok: true,
+        today,
+        dispatched: [],
+        completed: [],
+        skipped_reason: reservation.skipped_reason,
+        plan: reservation.plan,
+        ledger: reservation.ledger,
       };
-      pendingDispatches.push(pending);
-      dailyUsage = adjustDayUsage(dailyUsage, today, 1, item.estimated_tokens);
-      reserved.push({ item, pending });
     }
 
-    const saved = saveDesktopAnticipatoryLedger({
-      version: 2,
-      daily_usage: dailyUsage,
-      pending_dispatches: pendingDispatches,
-      deliveries: ledger.deliveries,
-    }, ledgerPath, params.dataRoot);
+    // Phase 2: Dispatch each atomically reserved item to real Core execution outside the lock.
+    const dispatched: DesktopAnticipatoryPendingDispatch[] = [];
+    const completed: DesktopAnticipatoryDeliveryReceipt[] = [];
+    let dispatchErrors = 0;
+    let pausedMidBatch = false;
+    let fatalScopeError: unknown = null;
 
-    return { reserved, skipped_reason: null as string | null, plan, ledger: saved };
-  });
-
-  if (reservation.reserved.length === 0) {
-    return {
-      ok: true,
-      today,
-      dispatched: [],
-      completed: [],
-      skipped_reason: reservation.skipped_reason,
-      plan: reservation.plan,
-      ledger: reservation.ledger,
-    };
-  }
-
-  // Phase 2: Dispatch each atomically reserved item to real Core execution outside the lock.
-  const dispatched: DesktopAnticipatoryPendingDispatch[] = [];
-  const completed: DesktopAnticipatoryDeliveryReceipt[] = [];
-  let dispatchErrors = 0;
-  let pausedMidBatch = false;
-  let fatalScopeError: unknown = null;
-
-  for (const { item, pending } of reservation.reserved) {
-    // Recheck persisted master & scenario switches before dispatching each reserved item
-    // so pausing during an in-flight batch stops remaining unstarted work and refunds quota.
-    const latestPrefs = readDesktopAnticipatoryPrefs(prefsPath, params.dataRoot);
-    if (!latestPrefs.enabled || latestPrefs.scenario_switches[item.scenario_id] === false) {
-      pausedMidBatch = true;
-      await withAnticipatoryExecutionLock(ledgerPath, () => {
+    for (const { item, pending } of reservation.reserved) {
+      // Atomically verify pause switches AND live batch ownership before dispatching each item,
+      // and renew the lease timestamp on remaining reservations owned by this batch.
+      const preDispatch = await withAnticipatoryExecutionLock(ledgerPath, () => {
         const current = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
+        const ownedEntry = current.pending_dispatches.find(
+          (d) => d.event_key === item.event_key && d.status === "dispatching" && d.batch_id === batchId,
+        );
+        const latestPrefs = readDesktopAnticipatoryPrefs(prefsPath, params.dataRoot);
+        if (!latestPrefs.enabled || latestPrefs.scenario_switches[item.scenario_id] === false) {
+          if (ownedEntry) {
+            saveDesktopAnticipatoryLedger({
+              version: 2,
+              daily_usage: adjustDayUsage(current.daily_usage, ownedEntry.day_key, -1, -ownedEntry.estimated_tokens),
+              pending_dispatches: current.pending_dispatches.filter(
+                (d) => !(d.event_key === item.event_key && d.batch_id === batchId),
+              ),
+              deliveries: current.deliveries,
+            }, ledgerPath, params.dataRoot);
+          }
+          return "paused" as const;
+        }
+        if (!ownedEntry) {
+          return "lost_ownership" as const;
+        }
+        const renewedAt = new Date().toISOString();
+        const renewedPending = current.pending_dispatches.map((d) =>
+          d.status === "dispatching" && d.batch_id === batchId
+            ? { ...d, dispatched_at: renewedAt }
+            : d,
+        );
         saveDesktopAnticipatoryLedger({
           version: 2,
-          daily_usage: adjustDayUsage(current.daily_usage, today, -1, -item.estimated_tokens),
-          pending_dispatches: current.pending_dispatches.filter((d) => d.event_key !== item.event_key),
+          daily_usage: current.daily_usage,
+          pending_dispatches: renewedPending,
           deliveries: current.deliveries,
         }, ledgerPath, params.dataRoot);
+        return "owned" as const;
       });
-      continue;
-    }
+      if (preDispatch === "paused") {
+        pausedMidBatch = true;
+        continue;
+      }
+      if (preDispatch === "lost_ownership") {
+        continue;
+      }
 
-    let settledPending: DesktopAnticipatoryPendingDispatch | null = null;
-    let settledDelivery: DesktopAnticipatoryDeliveryReceipt | null = null;
+      let settledPending: DesktopAnticipatoryPendingDispatch | null = null;
+      let settledDelivery: DesktopAnticipatoryDeliveryReceipt | null = null;
 
-    // Executable native Core preparation tasks MUST stay on the native Core preparation path:
-    // if Core rejects or holds them (e.g. activation_pending, excerpt_unconfirmed, held), do NOT
-    // bypass that decision by falling back to an independent agent-computer job.
-    if (item.executable_by_core_prep && item.task_id) {
-      if (params.startCoreTaskPrep) {
-        try {
-          const prep = await params.startCoreTaskPrep(item.task_id);
-          if (prep.state === "ready" && params.lookupVerifiedTaskArtifact) {
-            const verified = await params.lookupVerifiedTaskArtifact(item.task_id);
-            if (verified && verified.available !== false && verified.size_bytes > 0) {
-              const ext = path.extname(verified.relative_path).replace(/^\./, "").toLowerCase() || "docx";
-              settledDelivery = {
-                event_key: item.event_key,
-                scenario_id: item.scenario_id,
-                scenario_title: item.scenario_title,
-                title: item.title,
-                due_date: item.due_date,
-                execution_mode: "core_prepare_task",
-                artifact_id: verified.artifact_id,
-                relative_path: verified.relative_path,
-                format: ext,
-                size_bytes: verified.size_bytes,
-                verified_readback: true,
-                task_id: item.task_id,
-                source_event_id: item.source_event_id || null,
-                job_id: null,
-                generated_at: new Date().toISOString(),
-                requires_teacher_review: true,
-                external_send: false,
-              };
-            } else {
+      // Executable native Core preparation tasks MUST stay on the native Core preparation path:
+      // if Core rejects or holds them (e.g. activation_pending, excerpt_unconfirmed, held), do NOT
+      // bypass that decision by falling back to an independent agent-computer job.
+      if (item.executable_by_core_prep && item.task_id) {
+        if (params.startCoreTaskPrep) {
+          try {
+            const prep = await params.startCoreTaskPrep(item.task_id);
+            if (prep.state === "ready" && params.lookupVerifiedTaskArtifact) {
+              const verified = await params.lookupVerifiedTaskArtifact(item.task_id);
+              if (verified && verified.available !== false && verified.size_bytes > 0) {
+                const ext = path.extname(verified.relative_path).replace(/^\./, "").toLowerCase() || "docx";
+                settledDelivery = {
+                  event_key: item.event_key,
+                  scenario_id: item.scenario_id,
+                  scenario_title: item.scenario_title,
+                  title: item.title,
+                  due_date: item.due_date,
+                  execution_mode: "core_prepare_task",
+                  artifact_id: verified.artifact_id,
+                  relative_path: verified.relative_path,
+                  format: ext,
+                  size_bytes: verified.size_bytes,
+                  verified_readback: true,
+                  task_id: item.task_id,
+                  source_event_id: item.source_event_id || null,
+                  job_id: null,
+                  generated_at: new Date().toISOString(),
+                  requires_teacher_review: true,
+                  external_send: false,
+                };
+              } else {
+                settledPending = {
+                  ...pending,
+                  execution_mode: "core_prepare_task",
+                  status: "running",
+                  task_id: item.task_id,
+                  batch_id: null,
+                  owner_pid: null,
+                  dispatched_at: new Date().toISOString(),
+                };
+              }
+            } else if (prep.state === "running") {
               settledPending = {
                 ...pending,
                 execution_mode: "core_prepare_task",
                 status: "running",
                 task_id: item.task_id,
+                batch_id: null,
+                owner_pid: null,
+                dispatched_at: new Date().toISOString(),
               };
             }
-          } else if (prep.state === "running") {
+          } catch (error) {
+            if (error instanceof Error && error.name === "EduPiCloudError") fatalScopeError = error;
+          }
+        }
+      } else if (params.enqueueAgentComputerJob) {
+        // Calendar events or non-G1 tasks without a native Core preparation path route through
+        // real Core agent-computer content generation.
+        try {
+          const sourceRefs = [
+            ...(item.task_id && SAFE_REF_PATTERN.test(item.task_id) ? [item.task_id] : []),
+            ...(item.source_event_id && SAFE_REF_PATTERN.test(item.source_event_id) ? [item.source_event_id] : []),
+            ...(item.material_id && SAFE_REF_PATTERN.test(item.material_id) ? [item.material_id] : []),
+            ...(params.workspaceSummary?.material_ids || []),
+          ].filter((ref, idx, arr) => SAFE_REF_PATTERN.test(ref) && arr.indexOf(ref) === idx).slice(0, 8);
+          const jobType: "document" | "ppt" = item.output_format === "pptx" ? "ppt" : "document";
+          const job = await params.enqueueAgentComputerJob({
+            idempotencyKey: `core-v2-anticipatory:${item.event_key}`.slice(0, 160),
+            title: `${item.title}（提前备好）`.slice(0, 160),
+            jobType,
+            instructions: buildAnticipatoryAgentInstructions(item, params.workspaceSummary),
+            sourceRefs,
+            outputKinds: [jobType === "ppt" ? "pptx" : "docx"],
+          });
+          if (job?.job_id) {
             settledPending = {
               ...pending,
-              execution_mode: "core_prepare_task",
-              status: "running",
-              task_id: item.task_id,
+              execution_mode: "agent_computer_job",
+              status: job.status === "running" ? "running" : "queued",
+              job_id: job.job_id,
+              batch_id: null,
+              owner_pid: null,
+              dispatched_at: new Date().toISOString(),
             };
           }
         } catch (error) {
           if (error instanceof Error && error.name === "EduPiCloudError") fatalScopeError = error;
         }
       }
-    } else if (params.enqueueAgentComputerJob) {
-      // Calendar events or non-G1 tasks without a native Core preparation path route through
-      // real Core agent-computer content generation.
-      try {
-        const sourceRefs = [
-          ...(item.task_id && SAFE_REF_PATTERN.test(item.task_id) ? [item.task_id] : []),
-          ...(item.source_event_id && SAFE_REF_PATTERN.test(item.source_event_id) ? [item.source_event_id] : []),
-          ...(item.material_id && SAFE_REF_PATTERN.test(item.material_id) ? [item.material_id] : []),
-          ...(params.workspaceSummary?.material_ids || []),
-        ].filter((ref, idx, arr) => SAFE_REF_PATTERN.test(ref) && arr.indexOf(ref) === idx).slice(0, 8);
-        const jobType: "document" | "ppt" = item.output_format === "pptx" ? "ppt" : "document";
-        const job = await params.enqueueAgentComputerJob({
-          idempotencyKey: `core-v2-anticipatory:${item.event_key}`.slice(0, 160),
-          title: `${item.title}（提前备好）`.slice(0, 160),
-          jobType,
-          instructions: buildAnticipatoryAgentInstructions(item, params.workspaceSummary),
-          sourceRefs,
-          outputKinds: [jobType === "ppt" ? "pptx" : "docx"],
-        });
-        if (job?.job_id) {
-          settledPending = {
-            ...pending,
-            execution_mode: "agent_computer_job",
-            status: job.status === "running" ? "running" : "queued",
-            job_id: job.job_id,
-          };
-        }
-      } catch (error) {
-        if (error instanceof Error && error.name === "EduPiCloudError") fatalScopeError = error;
-      }
-    }
 
-    // Phase 3: Commit final dispatch status OR roll back reservation + refund budget atomically.
-    await withAnticipatoryExecutionLock(ledgerPath, () => {
-      const current = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
-      if (settledDelivery) {
-        const nextDeliveries = [
-          ...current.deliveries.filter((d) => d.event_key !== settledDelivery!.event_key),
-          settledDelivery,
-        ];
-        saveDesktopAnticipatoryLedger({
-          version: 2,
-          daily_usage: current.daily_usage,
-          pending_dispatches: current.pending_dispatches.filter((d) => d.event_key !== item.event_key),
-          deliveries: nextDeliveries,
-        }, ledgerPath, params.dataRoot);
-        completed.push(settledDelivery);
-      } else if (settledPending) {
-        const nextPending = current.pending_dispatches.map((d) =>
-          d.event_key === item.event_key ? settledPending! : d,
+      // Phase 3: Commit final dispatch status OR roll back reservation + refund budget atomically.
+      await withAnticipatoryExecutionLock(ledgerPath, () => {
+        const current = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
+        const ownedEntry = current.pending_dispatches.find(
+          (d) => d.event_key === item.event_key && d.status === "dispatching" && d.batch_id === batchId,
         );
-        saveDesktopAnticipatoryLedger({
-          version: 2,
-          daily_usage: current.daily_usage,
-          pending_dispatches: nextPending,
-          deliveries: current.deliveries,
-        }, ledgerPath, params.dataRoot);
-        dispatched.push(settledPending);
-      } else {
-        dispatchErrors += 1;
-        saveDesktopAnticipatoryLedger({
-          version: 2,
-          daily_usage: adjustDayUsage(current.daily_usage, today, -1, -item.estimated_tokens),
-          pending_dispatches: current.pending_dispatches.filter((d) => d.event_key !== item.event_key),
-          deliveries: current.deliveries,
-        }, ledgerPath, params.dataRoot);
-      }
-    });
-
-    if (fatalScopeError) {
-      // Roll back any remaining un-dispatched reservations before propagating scope change error.
-      const remainingKeys = new Set(
-        reservation.reserved
-          .filter((entry) => entry.item.event_key !== item.event_key
-            && !dispatched.some((d) => d.event_key === entry.item.event_key)
-            && !completed.some((c) => c.event_key === entry.item.event_key))
-          .map((entry) => entry.item.event_key),
-      );
-      if (remainingKeys.size > 0) {
-        await withAnticipatoryExecutionLock(ledgerPath, () => {
-          const current = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
-          let nextUsage = { ...current.daily_usage };
-          const kept = current.pending_dispatches.filter((d) => {
-            if (!remainingKeys.has(d.event_key)) return true;
-            nextUsage = adjustDayUsage(nextUsage, d.day_key, -1, -d.estimated_tokens);
-            return false;
-          });
+        if (settledDelivery) {
+          const nextUsage = ownedEntry
+            ? current.daily_usage
+            : adjustDayUsage(current.daily_usage, today, 1, item.estimated_tokens);
+          const nextDeliveries = [
+            ...current.deliveries.filter((d) => d.event_key !== settledDelivery!.event_key),
+            settledDelivery,
+          ];
           saveDesktopAnticipatoryLedger({
             version: 2,
             daily_usage: nextUsage,
-            pending_dispatches: kept,
+            pending_dispatches: current.pending_dispatches.filter((d) => d.event_key !== item.event_key),
+            deliveries: nextDeliveries,
+          }, ledgerPath, params.dataRoot);
+          completed.push(settledDelivery);
+        } else if (settledPending) {
+          const nextUsage = ownedEntry
+            ? current.daily_usage
+            : adjustDayUsage(current.daily_usage, today, 1, item.estimated_tokens);
+          const nextPending = ownedEntry
+            ? current.pending_dispatches.map((d) =>
+              d.event_key === item.event_key && d.batch_id === batchId ? settledPending! : d,
+            )
+            : [
+              ...current.pending_dispatches.filter((d) => d.event_key !== item.event_key),
+              settledPending,
+            ];
+          saveDesktopAnticipatoryLedger({
+            version: 2,
+            daily_usage: nextUsage,
+            pending_dispatches: nextPending,
             deliveries: current.deliveries,
           }, ledgerPath, params.dataRoot);
-        });
+          dispatched.push(settledPending);
+        } else {
+          dispatchErrors += 1;
+          if (ownedEntry) {
+            saveDesktopAnticipatoryLedger({
+              version: 2,
+              daily_usage: adjustDayUsage(current.daily_usage, ownedEntry.day_key, -1, -ownedEntry.estimated_tokens),
+              pending_dispatches: current.pending_dispatches.filter(
+                (d) => !(d.event_key === item.event_key && d.batch_id === batchId),
+              ),
+              deliveries: current.deliveries,
+            }, ledgerPath, params.dataRoot);
+          }
+        }
+      });
+
+      if (fatalScopeError) {
+        // Roll back any remaining un-dispatched reservations owned by this batch before propagating scope change error.
+        const remainingKeys = new Set(
+          reservation.reserved
+            .filter((entry) => entry.item.event_key !== item.event_key
+              && !dispatched.some((d) => d.event_key === entry.item.event_key)
+              && !completed.some((c) => c.event_key === entry.item.event_key))
+            .map((entry) => entry.item.event_key),
+        );
+        if (remainingKeys.size > 0) {
+          await withAnticipatoryExecutionLock(ledgerPath, () => {
+            const current = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
+            let nextUsage = { ...current.daily_usage };
+            const kept = current.pending_dispatches.filter((d) => {
+              if (!remainingKeys.has(d.event_key) || d.batch_id !== batchId) return true;
+              nextUsage = adjustDayUsage(nextUsage, d.day_key, -1, -d.estimated_tokens);
+              return false;
+            });
+            saveDesktopAnticipatoryLedger({
+              version: 2,
+              daily_usage: nextUsage,
+              pending_dispatches: kept,
+              deliveries: current.deliveries,
+            }, ledgerPath, params.dataRoot);
+          });
+        }
+        throw fatalScopeError;
       }
-      throw fatalScopeError;
     }
+
+    const finalPrefs = readDesktopAnticipatoryPrefs(prefsPath, params.dataRoot);
+    const finalLedger = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
+    const finalUsage = finalLedger.daily_usage[today] || { runs: 0, tokens: 0 };
+    const updatedPlan = planDesktopAnticipatoryDeliveries({
+      nowIso: today,
+      events: scopedEvents,
+      prefs: finalPrefs,
+      runsToday: finalUsage.runs,
+      tokensToday: finalUsage.tokens,
+      alreadyDeliveredEventKeys: finalLedger.deliveries.map((d) => d.event_key),
+      pendingEventKeys: finalLedger.pending_dispatches.map((d) => d.event_key),
+    });
+
+    return {
+      ok: dispatchErrors === 0 || dispatched.length > 0 || completed.length > 0,
+      today,
+      dispatched,
+      completed,
+      skipped_reason:
+        dispatched.length === 0 && completed.length === 0
+          ? (pausedMidBatch ? "anticipatory_disabled" : dispatchErrors > 0 ? "dispatch_failed" : null)
+          : null,
+      plan: updatedPlan,
+      ledger: finalLedger,
+    };
+  } finally {
+    liveDispatchBatches.delete(batchId);
   }
-
-  const finalPrefs = readDesktopAnticipatoryPrefs(prefsPath, params.dataRoot);
-  const finalLedger = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
-  const finalUsage = finalLedger.daily_usage[today] || { runs: 0, tokens: 0 };
-  const updatedPlan = planDesktopAnticipatoryDeliveries({
-    nowIso: today,
-    events: scopedEvents,
-    prefs: finalPrefs,
-    runsToday: finalUsage.runs,
-    tokensToday: finalUsage.tokens,
-    alreadyDeliveredEventKeys: finalLedger.deliveries.map((d) => d.event_key),
-    pendingEventKeys: finalLedger.pending_dispatches.map((d) => d.event_key),
-  });
-
-  return {
-    ok: dispatchErrors === 0 || dispatched.length > 0 || completed.length > 0,
-    today,
-    dispatched,
-    completed,
-    skipped_reason:
-      dispatched.length === 0 && completed.length === 0
-        ? (pausedMidBatch ? "anticipatory_disabled" : dispatchErrors > 0 ? "dispatch_failed" : null)
-        : null,
-    plan: updatedPlan,
-    ledger: finalLedger,
-  };
 }
 
 export function buildDesktopCoreV2Snapshot(options?: {
