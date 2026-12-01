@@ -464,6 +464,7 @@ export type EducationCalendarPreparedArtifact = {
   title: string;
   relative_path: string;
   source_event_id: string | null;
+  source_event_name?: string | null;
   due_date: string;
   available: boolean;
   size_bytes: number;

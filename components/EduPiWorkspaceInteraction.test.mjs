@@ -1082,4 +1082,53 @@ test("calendar detail exposes verified calendar-originated prepared artifacts an
   artifactsNode.props.onOpenFile(artifactsNode.props.artifacts[0].path);
   assert.deepEqual(opened, ["/teacher-workspace/.edupi/output/agent-computer/job-1/parent-meeting.docx"]);
   f.unmount();
+
+  // Also verify legacy calendar entries without an ID resolve both null and synthetic cal-<date>-<index> deliveries.
+  const openedLegacy = [];
+  const legacyData = {
+    ...buildEducationContract({
+      workspace: "/teacher-workspace",
+      calendar: [{ date: "2026-12-06", date_status: "explicit", name: "无ID家长会", preparation_status: "read_only" }],
+    }),
+    calendarPreparedArtifacts: [
+      {
+        artifact_id: "art-legacy-null",
+        title: "legacy-null.docx",
+        relative_path: ".edupi/output/agent-computer/job-2/legacy-null.docx",
+        source_event_id: null,
+        source_event_name: "无ID家长会",
+        due_date: "2026-12-06",
+        available: true,
+        size_bytes: 9800,
+        generated_at: "2026-12-01T10:00:00.000Z",
+      },
+      {
+        artifact_id: "art-legacy-synthetic",
+        title: "legacy-synth.docx",
+        relative_path: ".edupi/output/agent-computer/job-3/legacy-synth.docx",
+        source_event_id: "cal-2026-12-06-0",
+        source_event_name: "无ID家长会",
+        due_date: "2026-12-06",
+        available: true,
+        size_bytes: 10200,
+        generated_at: "2026-12-01T10:05:00.000Z",
+      },
+    ],
+  };
+  const legacyDrawer = mount("EduPiCalendarWorkspace", {
+    data: legacyData,
+    selection: { kind: "calendar", sourceId: null, date: "2026-12-06", title: "无ID家长会" },
+    onClose() {},
+    onOpenFile: (filePath) => openedLegacy.push(filePath),
+  }, true, "CalendarDetailDrawer", focusDom());
+  const legacyTree = legacyDrawer.render();
+  const legacyArtifactsNode = nodes(legacyTree).find((node) => node.type === "task-artifacts");
+  assert.ok(legacyArtifactsNode, "CalendarDetailDrawer must resolve deliveries for ID-less calendar entries");
+  assert.deepEqual(
+    legacyArtifactsNode.props.artifacts.map((a) => a.id),
+    ["art-legacy-null", "art-legacy-synthetic"],
+  );
+  legacyArtifactsNode.props.onOpenFile(legacyArtifactsNode.props.artifacts[0].path);
+  assert.deepEqual(openedLegacy, ["/teacher-workspace/.edupi/output/agent-computer/job-2/legacy-null.docx"]);
+  legacyDrawer.unmount();
 });

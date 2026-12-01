@@ -109,9 +109,14 @@ export function calendarPreparedArtifacts(
     byPath.set(artifact.path, artifact);
   };
 
+  const isSyntheticCalendarId = (value: string | null | undefined): boolean =>
+    Boolean(value && /^cal-\d{4}-\d{2}-\d{2}-\d+$/.test(value));
+
   for (const file of data.calendarPreparedArtifacts || []) {
-    const matchesById = Boolean(event.id && file.source_event_id === event.id);
-    const matchesByNameDate = Boolean(!event.id && !file.source_event_id && event.name && event.date && file.title === event.name && file.due_date === event.date);
+    const hasStableSourceId = Boolean(file.source_event_id && !isSyntheticCalendarId(file.source_event_id));
+    const matchesById = Boolean(event.id && hasStableSourceId && file.source_event_id === event.id);
+    const eventTitle = file.source_event_name || file.title;
+    const matchesByNameDate = Boolean(!event.id && !hasStableSourceId && event.name && event.date && eventTitle === event.name && file.due_date === event.date);
     if (!matchesById && !matchesByNameDate) continue;
     const relativePath = relativeFilePath(file.relative_path);
     if (!relativePath) continue;

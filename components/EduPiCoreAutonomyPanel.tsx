@@ -312,6 +312,7 @@ export function EduPiCoreAutonomyPanel({
   const [topicInput, setTopicInput] = useState("");
   const [l5SignalInput, setL5SignalInput] = useState("");
   const [showConsentTerms, setShowConsentTerms] = useState(false);
+  const [showAnticipatoryHelp, setShowAnticipatoryHelp] = useState(false);
 
   const loadAll = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -582,7 +583,7 @@ export function EduPiCoreAutonomyPanel({
       <header className="edupi-autonomy-card__head">
         <div>
           <h2 id="edupi-core-autonomy-title">Core 自主闭环</h2>
-          <p>由本地 EduPi Core v2 极简微内核驱动，所有提前备稿、核验与演进仅在本地执行且绝不自动外发。</p>
+          <p>仅在本地执行，不自动外发。</p>
         </div>
         <button type="button" disabled={loading || Boolean(busy)} onClick={() => void loadAll()}>
           {loading ? "读取中…" : "刷新"}
@@ -655,16 +656,23 @@ export function EduPiCoreAutonomyPanel({
                 </div>
                 <p>
                   {coreV2?.science_sandbox?.available
-                    ? `已接通 ${coreV2.science_sandbox.python_bin_label}：理科方程验算、约束排座分组与 Word 成品渲染均已就绪。`
-                    : "未检测到完整隔离科学环境；可在 Core 仓库运行 npm run setup:science-venv 一键准备，期间自动降级保护不中断使用。"}
+                    ? `已连接 ${coreV2.science_sandbox.python_bin_label}`
+                    : "未检测到本地科学环境"}
                 </p>
               </div>
 
               {coreV2?.anticipatory ? (
                 <div className="edupi-autonomy-subblock">
                   <div className="edupi-autonomy-list__title">
-                    <h3>校历提前备好（提前 1–7 天 · 仅产出本地待审成品）</h3>
+                    <h3>校历提前备好</h3>
                     <div className="edupi-autonomy-list__actions">
+                      <button
+                        type="button"
+                        aria-expanded={showAnticipatoryHelp}
+                        onClick={() => setShowAnticipatoryHelp((prev) => !prev)}
+                      >
+                        {showAnticipatoryHelp ? "收起说明" : "说明"}
+                      </button>
                       <button
                         type="button"
                         aria-pressed={coreV2.anticipatory.prefs.enabled}
@@ -699,12 +707,16 @@ export function EduPiCoreAutonomyPanel({
                     </div>
                   </div>
                   <p>
-                    今日配额已占 {coreV2.anticipatory.budget_state.runs_used}/{coreV2.anticipatory.budget_state.daily_max_runs} 份
+                    今日配额 {coreV2.anticipatory.budget_state.runs_used}/{coreV2.anticipatory.budget_state.daily_max_runs} 份
                     {coreV2.workspace_scan?.connected
-                      ? ` · 已扫描校历 ${coreV2.workspace_scan.calendar_count} 项、任务 ${coreV2.workspace_scan.task_count} 项`
-                      : " · 尚未连接 Core 教育快照"}
-                    。所有内容由 Core 后台生成并核验真实文件后才记为就绪，绝不自动外发。
+                      ? ` · 校历 ${coreV2.workspace_scan.calendar_count} 项 · 任务 ${coreV2.workspace_scan.task_count} 项`
+                      : " · 未连接教育快照"}
                   </p>
+                  {showAnticipatoryHelp ? (
+                    <p>
+                      按校历提前 1–7 天由 Core 后台生成并核验真实文件后才记为就绪，不自动外发；如需配置科学沙箱可在 Core 目录运行 npm run setup:science-venv。
+                    </p>
+                  ) : null}
                   <ul className="edupi-autonomy-list">
                     {coreV2.anticipatory.scenarios.map((sc) => (
                       <li key={sc.id}>
@@ -713,7 +725,7 @@ export function EduPiCoreAutonomyPanel({
                             <strong>{sc.title}</strong>
                             <span className="edupi-autonomy-tag">提前 {sc.lead_days} 天</span>
                           </div>
-                          <p>{sc.summary}</p>
+                          {showAnticipatoryHelp ? <p>{sc.summary}</p> : null}
                         </div>
                         <div className="edupi-autonomy-list__actions">
                           <button
@@ -796,7 +808,7 @@ export function EduPiCoreAutonomyPanel({
                   ) : null}
                   {(coreV2.anticipatory.deliveries?.length ?? 0) > 0 ? (
                     <div className="edupi-autonomy-subblock">
-                      <h3>已核验本地待审成品（{coreV2.anticipatory.deliveries?.length ?? 0} 份）</h3>
+                      <h3>已核验成品（{coreV2.anticipatory.deliveries?.length ?? 0} 份）</h3>
                       <ul className="edupi-autonomy-list">
                         {(coreV2.anticipatory.deliveries ?? []).slice(0, 6).map((delivery) => (
                           <li key={delivery.event_key}>

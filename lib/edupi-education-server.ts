@@ -112,7 +112,7 @@ export async function projectEducationContract(snapshot: EducationSnapshot): Pro
   const artifactById = new Map((generated?.artifacts || []).map((art) => [art.artifact_id, art]));
   const artifactByPath = new Map((generated?.artifacts || []).map((art) => [art.relative_path, art]));
   const calendarPreparedArtifacts = anticipatoryLedger.deliveries
-    .filter((delivery) => Boolean(delivery.source_event_id && delivery.verified_readback && delivery.relative_path))
+    .filter((delivery) => Boolean(delivery.verified_readback && delivery.relative_path && (delivery.source_event_id || !delivery.task_id)))
     .map((delivery) => {
       const live = artifactById.get(delivery.artifact_id) || artifactByPath.get(delivery.relative_path);
       return {
@@ -120,6 +120,7 @@ export async function projectEducationContract(snapshot: EducationSnapshot): Pro
         title: live?.title || delivery.title,
         relative_path: live?.relative_path || delivery.relative_path,
         source_event_id: delivery.source_event_id,
+        source_event_name: delivery.title,
         due_date: delivery.due_date,
         available: Boolean(live && live.available !== false),
         size_bytes: live?.size_bytes ?? delivery.size_bytes,

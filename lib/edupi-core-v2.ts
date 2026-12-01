@@ -1236,7 +1236,10 @@ export function planDesktopAnticipatoryDeliveries(params: {
     }
 
     const eventSource = ev.source || "calendar";
-    const resolvedSourceEventId = ev.source_event_id || (eventSource === "calendar" && ev.id ? ev.id : undefined);
+    const isSyntheticCalendarId = (value: string | undefined): boolean =>
+      Boolean(value && /^cal-\d{4}-\d{2}-\d{2}-\d+$/.test(value));
+    const resolvedSourceEventId = ev.source_event_id
+      || (eventSource === "calendar" && ev.id && !isSyntheticCalendarId(ev.id) ? ev.id : undefined);
     usedRuns += 1;
     usedTokens += sc.estimated_tokens;
     scheduled.push({
