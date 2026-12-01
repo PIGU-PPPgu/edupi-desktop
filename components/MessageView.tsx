@@ -32,7 +32,17 @@ import { CORE_RECALL_ANSWER_MESSAGE } from "@/lib/edupi-recall-answer";
 import { coreRecallAnswerDetails } from "@/lib/edupi-recall-answer-client";
 import { CoreRecallAnswer } from "./CoreRecallAnswer";
 import { CoreRecallPersonConfirmation } from "./CoreRecallPersonConfirmation";
-import { CORE_V2_TOOL_LABELS } from "@/lib/edupi-workflow-view";
+
+const CORE_V2_TOOL_LABELS: Readonly<Record<string, string>> = {
+  edu_context_load: "按需载入教学规范",
+  edu_math_verify: "理科验算与课时核查",
+  edu_class_diagnose: "学情认知诊断",
+  edu_class_optimize: "排座与均衡分组",
+  edu_verify_and_repair: "自动核验与校准",
+  edu_artifact_deliver: "文档渲染与提前备稿",
+  edu_web_research: "合规教研检索",
+  edu_memory_and_rsi: "记忆溯源与习惯演进",
+};
 
 const MAX_THINKING_CACHE_ENTRIES = 100;
 const thinkingContentCache = new Map<string, Promise<string>>();
