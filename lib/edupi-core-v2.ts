@@ -131,6 +131,12 @@ export interface DesktopScienceSandboxStatus {
   };
 }
 
+export interface DesktopAnticipatoryTeachingScope {
+  classId: string;
+  subject: string;
+  grantId?: string | null;
+}
+
 export interface DesktopAnticipatoryEvent {
   id: string;
   title: string;
@@ -142,6 +148,8 @@ export interface DesktopAnticipatoryEvent {
   source_event_id?: string;
   material_id?: string;
   deliverables?: string[];
+  class_id?: string;
+  subject?: string;
   executable_by_core_prep?: boolean;
 }
 
@@ -543,6 +551,24 @@ function beijingTodayIso(nowIso?: string): string {
   return new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+export function matchesDesktopAnticipatoryScope(
+  event: Pick<DesktopAnticipatoryEvent, "class_id" | "subject">,
+  scope: DesktopAnticipatoryTeachingScope,
+): boolean {
+  const scopeClass = scope.classId.trim();
+  const scopeSubject = scope.subject.trim();
+  if (!scopeClass || !scopeSubject) return false;
+  const eventClass = nonEmptyString(event.class_id);
+  const eventSubject = nonEmptyString(event.subject);
+  return eventClass === scopeClass && eventSubject === scopeSubject;
+}
+
 /**
  * Extracts normalized anticipatory events and grounded workspace metadata from Core's
  * authoritative `education_workspace` snapshot using `buildEducationContractFromWorkspace()`.
@@ -552,6 +578,13 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
   options?: {
     workspacePath?: string;
     snapshotPayload?: Record<string, unknown>;
+    authorizedScope?: DesktopAnticipatoryTeachingScope | null;
+    teacherMaterials?: Array<{
+      material_id?: string | null;
+      title?: string | null;
+      class_id?: string | null;
+      subject?: string | null;
+    }> | null;
   },
 ): {
   events: DesktopAnticipatoryEvent[];
@@ -563,6 +596,60 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
     snapshotPayload: options?.snapshotPayload,
   });
   const events: DesktopAnticipatoryEvent[] = [];
+  const authorizedScope = options?.authorizedScope ?? null;
+
+  const rawCalendarEntries = Array.isArray(workspace?.calendar)
+    ? workspace.calendar.filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)))
+    : [];
+  const rawTaskEntries = Array.isArray(workspace?.tasks)
+    ? workspace.tasks.filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)))
+    : [];
+  const rawCalendarById = new Map<string, Record<string, unknown>>();
+  for (const rec of rawCalendarEntries) {
+    const id = nonEmptyString(rec.id) || nonEmptyString(rec.event_id);
+    if (id) rawCalendarById.set(id, rec);
+  }
+  const rawTaskById = new Map<string, Record<string, unknown>>();
+  for (const rec of rawTaskEntries) {
+    const id = nonEmptyString(rec.id) || nonEmptyString(rec.task_id);
+    if (id) rawTaskById.set(id, rec);
+  }
+  type ScopedMaterialMeta = {
+    material_id: string;
+    title: string;
+    class_id: string | null;
+    subject: string | null;
+  };
+  const materialById = new Map<string, ScopedMaterialMeta>();
+  const registerRawMaterials = (entries: unknown) => {
+    if (!Array.isArray(entries)) return;
+    for (const raw of entries) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const rec = raw as Record<string, unknown>;
+      const materialId = nonEmptyString(rec.material_id) || nonEmptyString(rec.id);
+      if (!materialId) continue;
+      const existing = materialById.get(materialId);
+      materialById.set(materialId, {
+        material_id: materialId,
+        title: nonEmptyString(rec.title) || existing?.title || "",
+        class_id: nonEmptyString(rec.class_id) || nonEmptyString(rec.classId) || existing?.class_id || null,
+        subject: nonEmptyString(rec.subject) || existing?.subject || null,
+      });
+    }
+  };
+  registerRawMaterials(workspace?.material_candidates);
+  registerRawMaterials(workspace?.materials);
+  registerRawMaterials(workspace?.teacher_materials);
+  registerRawMaterials(contract.teacherMaterials);
+  registerRawMaterials(options?.teacherMaterials);
+  const teacherMaterials = [...materialById.values()];
+  const timetableBySlotId = new Map<string, Record<string, unknown>>();
+  for (const slot of contract.timetable || []) {
+    if (!slot || typeof slot !== "object" || Array.isArray(slot)) continue;
+    const rec = slot as Record<string, unknown>;
+    const slotId = nonEmptyString(rec.slot_id) || nonEmptyString(rec.id);
+    if (slotId) timetableBySlotId.set(slotId, rec);
+  }
 
   const workCaseByTaskId = new Map(
     contract.workCases
@@ -616,14 +703,24 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
     if (!title) continue;
     if (item.id && linkedCalendarIds.has(item.id)) continue;
     if (linkedCalendarDateTitles.has(`${item.date}::${title}`)) continue;
-    events.push({
+    const rawCal = (item.id ? rawCalendarById.get(item.id) : undefined)
+      || (rawCalendarEntries[i] && typeof rawCalendarEntries[i] === "object" && !Array.isArray(rawCalendarEntries[i])
+        ? (rawCalendarEntries[i] as Record<string, unknown>)
+        : undefined);
+    const eventClassId = nonEmptyString(rawCal?.class_id) || nonEmptyString(rawCal?.classId);
+    const eventSubject = nonEmptyString(rawCal?.subject);
+    const candidate: DesktopAnticipatoryEvent = {
       id: item.id || `cal-${item.date}-${i}`,
       title,
       due_date: item.date!,
       source: "calendar",
       ...(item.notes ? { notes: item.notes } : {}),
       ...(item.type ? { event_type: item.type } : {}),
-    });
+      ...(eventClassId ? { class_id: eventClassId } : {}),
+      ...(eventSubject ? { subject: eventSubject } : {}),
+    };
+    if (authorizedScope && !matchesDesktopAnticipatoryScope(candidate, authorizedScope)) continue;
+    events.push(candidate);
   }
 
   for (let i = 0; i < contract.tasks.length; i += 1) {
@@ -677,13 +774,30 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
     const due = task.dueDate || task.sourceEventDate;
     const title = (task.title || task.sourceEventName || "").trim();
     if (!due || !title) continue;
+    const rawTask = (task.id ? rawTaskById.get(task.id) : undefined)
+      || (rawTaskEntries[i] && typeof rawTaskEntries[i] === "object" && !Array.isArray(rawTaskEntries[i])
+        ? (rawTaskEntries[i] as Record<string, unknown>)
+        : undefined);
+    const linkedMaterial = task.materialId ? materialById.get(task.materialId) : undefined;
+    const linkedSlot = task.sourceEventId ? timetableBySlotId.get(task.sourceEventId) : undefined;
+    const linkedRawCal = task.sourceEventId ? rawCalendarById.get(task.sourceEventId) : undefined;
+    const taskClassId = nonEmptyString(rawTask?.class_id)
+      || nonEmptyString(rawTask?.classId)
+      || nonEmptyString(linkedMaterial?.class_id)
+      || nonEmptyString(linkedSlot?.class_id)
+      || nonEmptyString(linkedRawCal?.class_id)
+      || nonEmptyString(linkedRawCal?.classId);
+    const taskSubject = nonEmptyString(rawTask?.subject)
+      || nonEmptyString(linkedMaterial?.subject)
+      || nonEmptyString(linkedSlot?.subject)
+      || nonEmptyString(linkedRawCal?.subject);
     const executableByCorePrep = Boolean(
       task.id && (
         executableWorkCaseTaskIds.has(task.id)
         || (task.trigger === "teaching_before_class" && task.sourceEventId && task.sourceEventDate && task.materialId && task.deliverables.length > 0)
       ),
     );
-    events.push({
+    const candidate: DesktopAnticipatoryEvent = {
       id: task.id || `task-${due}-${i}`,
       title,
       due_date: due,
@@ -692,21 +806,37 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
       ...(task.sourceEventId ? { source_event_id: task.sourceEventId } : {}),
       ...(task.materialId ? { material_id: task.materialId } : {}),
       ...(task.deliverables.length ? { deliverables: task.deliverables } : {}),
+      ...(taskClassId ? { class_id: taskClassId } : {}),
+      ...(taskSubject ? { subject: taskSubject } : {}),
       executable_by_core_prep: executableByCorePrep,
-    });
+    };
+    if (authorizedScope && !matchesDesktopAnticipatoryScope(candidate, authorizedScope)) continue;
+    events.push(candidate);
   }
 
-  const classNames = [...new Set(
-    contract.students
-      .map((s) => (typeof s.className === "string" ? s.className.trim() : ""))
-      .filter(Boolean),
-  )].slice(0, 12);
-  const teacherMaterials = contract.teacherMaterials ?? [];
-  const materialTitles = teacherMaterials
+  const classNames = authorizedScope
+    ? [...new Set(
+        (contract.timetable || [])
+          .filter((slot) => nonEmptyString((slot as Record<string, unknown>)?.class_id) === authorizedScope.classId.trim())
+          .map((slot) => nonEmptyString((slot as Record<string, unknown>)?.class_name) || authorizedScope.classId.trim())
+          .concat(authorizedScope.classId.trim())
+          .filter(Boolean),
+      )].slice(0, 2)
+    : [...new Set(
+        contract.students
+          .map((s) => (typeof s.className === "string" ? s.className.trim() : ""))
+          .filter(Boolean),
+      )].slice(0, 12);
+  const scopedMaterials = authorizedScope
+    ? teacherMaterials.filter((m) =>
+      nonEmptyString(m.class_id) === authorizedScope.classId.trim()
+      && nonEmptyString(m.subject) === authorizedScope.subject.trim())
+    : teacherMaterials;
+  const materialTitles = scopedMaterials
     .map((m) => (typeof m.title === "string" ? m.title.trim() : ""))
     .filter(Boolean)
     .slice(0, 8);
-  const materialIds = teacherMaterials
+  const materialIds = scopedMaterials
     .map((m) => (typeof m.material_id === "string" ? m.material_id.trim() : ""))
     .filter((id) => SAFE_REF_PATTERN.test(id))
     .slice(0, 8);
@@ -1216,6 +1346,7 @@ export async function runDesktopAnticipatoryExecution(params: {
   prefsFilePath?: string;
   ledgerFilePath?: string;
   dataRoot?: string | null;
+  authorizedScope?: DesktopAnticipatoryTeachingScope | null;
   startCoreTaskPrep?: (taskId: string) => Promise<{ state: string; error?: string | null }>;
   enqueueAgentComputerJob?: (input: {
     idempotencyKey: string;
@@ -1238,6 +1369,9 @@ export async function runDesktopAnticipatoryExecution(params: {
   const today = beijingTodayIso(params.nowIso);
   const ledgerPath = resolveDesktopCoreV2LedgerPath(params.ledgerFilePath, params.dataRoot);
   const prefsPath = resolveDesktopCoreV2PrefsPath(params.prefsFilePath, params.dataRoot);
+  const scopedEvents = params.authorizedScope
+    ? params.events.filter((event) => matchesDesktopAnticipatoryScope(event, params.authorizedScope!))
+    : params.events;
 
   // Phase 1: Atomically inspect prefs/ledger, reserve events & daily budget under exclusive lock.
   const reservation = await withAnticipatoryExecutionLock(ledgerPath, () => {
@@ -1249,7 +1383,7 @@ export async function runDesktopAnticipatoryExecution(params: {
 
     const plan = planDesktopAnticipatoryDeliveries({
       nowIso: today,
-      events: params.events,
+      events: scopedEvents,
       prefs,
       runsToday: todayUsage.runs,
       tokensToday: todayUsage.tokens,
@@ -1514,7 +1648,7 @@ export async function runDesktopAnticipatoryExecution(params: {
   const finalUsage = finalLedger.daily_usage[today] || { runs: 0, tokens: 0 };
   const updatedPlan = planDesktopAnticipatoryDeliveries({
     nowIso: today,
-    events: params.events,
+    events: scopedEvents,
     prefs: finalPrefs,
     runsToday: finalUsage.runs,
     tokensToday: finalUsage.tokens,

@@ -126,7 +126,8 @@ export async function ensurePreparation(): Promise<PreparationStatus> {
     // A default-off Core is healthy. Do not request a G1 scan or new
     // anticipatory prebuild until the teacher has activated an exact class
     // and subject scope.
-    if (!g1ScopeForActivation(readEduPiProactivityActivation({ dataRoot: roots.dataRoot.root }))) {
+    const authorizedScope = g1ScopeForActivation(readEduPiProactivityActivation({ dataRoot: roots.dataRoot.root }));
+    if (!authorizedScope) {
       stopDesktopAnticipatoryScheduler();
       const status = current();
       Object.assign(status, { state: "idle", taskId: null, error: null, retryable: false, updatedAt: new Date().toISOString() });
@@ -138,9 +139,9 @@ export async function ensurePreparation(): Promise<PreparationStatus> {
     if (stateScopeKey(await client.state()) !== stateScopeKey(selected)) throw new EduPiCloudError("scope_changed", "工作区已改变，未开始备课。", 409);
     const catchUp = await host.call("prepare_due", null);
     if (!catchUp.ok) throw failure(catchUp);
-    // Core v2 anticipatory prebuild runs only after proactive scope activation
-    // is confirmed and strictly honors teacher switches and daily budget.
-    void ensureDesktopAnticipatoryPrebuild().catch(() => console.warn("[edupi core-v2] anticipatory prebuild unavailable"));
+    // Core v2 anticipatory prebuild runs only within the activated class and
+    // subject scope, and strictly honors teacher switches and daily budget.
+    void ensureDesktopAnticipatoryPrebuild({ authorizedScope }).catch(() => console.warn("[edupi core-v2] anticipatory prebuild unavailable"));
     startDesktopAnticipatoryScheduler();
     return preparationStatus();
   } catch (error) {
