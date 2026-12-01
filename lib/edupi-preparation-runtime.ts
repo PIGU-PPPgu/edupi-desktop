@@ -119,10 +119,9 @@ export async function ensurePreparation(): Promise<PreparationStatus> {
     // Agent-computer recovery is independent from the preparation scan. A
     // malformed calendar source must not leave an unrelated document job stuck.
     void pumpBackgroundJobs().catch(() => console.warn("[edupi background] startup recovery unavailable"));
-    // Core v2 anticipatory prebuild honors teacher switches and daily budget.
-    void ensureDesktopAnticipatoryPrebuild().catch(() => console.warn("[edupi core-v2] anticipatory prebuild unavailable"));
-    // A default-off Core is healthy. Do not request a G1 scan until the
-    // teacher has activated an exact class and subject scope.
+    // A default-off Core is healthy. Do not request a G1 scan or new
+    // anticipatory prebuild until the teacher has activated an exact class
+    // and subject scope.
     if (!g1ScopeForActivation(readEduPiProactivityActivation({ dataRoot: roots.dataRoot.root }))) {
       const status = current();
       Object.assign(status, { state: "idle", taskId: null, error: null, retryable: false, updatedAt: new Date().toISOString() });
@@ -134,6 +133,9 @@ export async function ensurePreparation(): Promise<PreparationStatus> {
     if (stateScopeKey(await client.state()) !== stateScopeKey(selected)) throw new EduPiCloudError("scope_changed", "工作区已改变，未开始备课。", 409);
     const catchUp = await host.call("prepare_due", null);
     if (!catchUp.ok) throw failure(catchUp);
+    // Core v2 anticipatory prebuild runs only after proactive scope activation
+    // is confirmed and strictly honors teacher switches and daily budget.
+    void ensureDesktopAnticipatoryPrebuild().catch(() => console.warn("[edupi core-v2] anticipatory prebuild unavailable"));
     return preparationStatus();
   } catch (error) {
     if (error instanceof EduPiCloudError) throw error;

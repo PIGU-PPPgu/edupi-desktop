@@ -138,6 +138,7 @@ export interface DesktopAnticipatoryEvent {
   notes?: string;
   event_type?: string;
   task_id?: string;
+  source_event_id?: string;
   material_id?: string;
   deliverables?: string[];
   executable_by_core_prep?: boolean;
@@ -157,6 +158,7 @@ export interface DesktopAnticipatoryScheduledItem {
   source: "calendar" | "task";
   notes?: string;
   task_id?: string;
+  source_event_id?: string;
   material_id?: string;
   deliverables?: string[];
   executable_by_core_prep?: boolean;
@@ -494,11 +496,36 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
   });
   const events: DesktopAnticipatoryEvent[] = [];
 
+  const workCaseByTaskId = new Map(
+    contract.workCases
+      .filter((wc) => Boolean(wc.taskId))
+      .map((wc) => [wc.taskId as string, wc]),
+  );
+  const excludedWorkCaseStates = new Set(["held", "rejected", "draft_ready", "accepted", "modified", "completed"]);
+  const executableWorkCaseTaskIds = new Set(
+    contract.workCases
+      .filter((wc) => wc.taskId && (wc.kind === "teaching_before_class" || wc.kind === "calendar_preparation"))
+      .map((wc) => wc.taskId as string),
+  );
+
+  // Deduplicate calendar entries that already have a linked preparation task (even if that
+  // linked task is currently held, rejected, or completed) so both share one preparation identity.
+  const linkedCalendarIds = new Set<string>();
+  const linkedCalendarDateTitles = new Set<string>();
+  for (const task of contract.tasks) {
+    if (task.sourceEventId) linkedCalendarIds.add(task.sourceEventId);
+    const linkedDate = task.sourceEventDate || task.dueDate;
+    const linkedName = (task.sourceEventName || "").trim();
+    if (linkedDate && linkedName) linkedCalendarDateTitles.add(`${linkedDate}::${linkedName}`);
+  }
+
   for (let i = 0; i < contract.calendar.length; i += 1) {
     const item = contract.calendar[i];
     if (!item.date || item.dateStatus !== "explicit" || item.preparationStatus === "hold") continue;
     const title = item.name.trim();
     if (!title) continue;
+    if (item.id && linkedCalendarIds.has(item.id)) continue;
+    if (linkedCalendarDateTitles.has(`${item.date}::${title}`)) continue;
     events.push({
       id: item.id || `cal-${item.date}-${i}`,
       title,
@@ -509,15 +536,20 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
     });
   }
 
-  const executableWorkCaseTaskIds = new Set(
-    contract.workCases
-      .filter((wc) => wc.taskId && (wc.kind === "teaching_before_class" || wc.kind === "calendar_preparation"))
-      .map((wc) => wc.taskId as string),
-  );
-
   for (let i = 0; i < contract.tasks.length; i += 1) {
     const task = contract.tasks[i];
-    if (task.boardStage === "done" || task.status === "rejected" || task.deliveryStatus === "completed") continue;
+    if (
+      task.boardStage === "done"
+      || task.status === "hold"
+      || task.status === "rejected"
+      || task.deliveryStatus === "completed"
+    ) {
+      continue;
+    }
+    const workCase = task.id ? workCaseByTaskId.get(task.id) : undefined;
+    if (workCase && excludedWorkCaseStates.has(workCase.currentState)) {
+      continue;
+    }
     const due = task.dueDate || task.sourceEventDate;
     const title = (task.title || task.sourceEventName || "").trim();
     if (!due || !title) continue;
@@ -533,6 +565,7 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
       due_date: due,
       source: "task",
       ...(task.id ? { task_id: task.id } : {}),
+      ...(task.sourceEventId ? { source_event_id: task.sourceEventId } : {}),
       ...(task.materialId ? { material_id: task.materialId } : {}),
       ...(task.deliverables.length ? { deliverables: task.deliverables } : {}),
       executable_by_core_prep: executableByCorePrep,
@@ -849,6 +882,7 @@ export function planDesktopAnticipatoryDeliveries(params: {
       source: ev.source || "calendar",
       ...(ev.notes ? { notes: ev.notes } : {}),
       ...(ev.task_id ? { task_id: ev.task_id } : {}),
+      ...(ev.source_event_id ? { source_event_id: ev.source_event_id } : {}),
       ...(ev.material_id ? { material_id: ev.material_id } : {}),
       ...(ev.deliverables?.length ? { deliverables: ev.deliverables } : {}),
       ...(ev.executable_by_core_prep ? { executable_by_core_prep: true } : {}),
@@ -1102,33 +1136,44 @@ export async function runDesktopAnticipatoryExecution(params: {
     let settledPending: DesktopAnticipatoryPendingDispatch | null = null;
     let settledDelivery: DesktopAnticipatoryDeliveryReceipt | null = null;
 
-    // Try native Core G1 preparation task when eligible.
-    if (item.executable_by_core_prep && item.task_id && params.startCoreTaskPrep) {
-      try {
-        const prep = await params.startCoreTaskPrep(item.task_id);
-        if (prep.state === "ready" && params.lookupVerifiedTaskArtifact) {
-          const verified = await params.lookupVerifiedTaskArtifact(item.task_id);
-          if (verified && verified.available !== false && verified.size_bytes > 0) {
-            const ext = path.extname(verified.relative_path).replace(/^\./, "").toLowerCase() || "docx";
-            settledDelivery = {
-              event_key: item.event_key,
-              scenario_id: item.scenario_id,
-              scenario_title: item.scenario_title,
-              title: item.title,
-              due_date: item.due_date,
-              execution_mode: "core_prepare_task",
-              artifact_id: verified.artifact_id,
-              relative_path: verified.relative_path,
-              format: ext,
-              size_bytes: verified.size_bytes,
-              verified_readback: true,
-              task_id: item.task_id,
-              job_id: null,
-              generated_at: new Date().toISOString(),
-              requires_teacher_review: true,
-              external_send: false,
-            };
-          } else {
+    // Executable native Core preparation tasks MUST stay on the native Core preparation path:
+    // if Core rejects or holds them (e.g. activation_pending, excerpt_unconfirmed, held), do NOT
+    // bypass that decision by falling back to an independent agent-computer job.
+    if (item.executable_by_core_prep && item.task_id) {
+      if (params.startCoreTaskPrep) {
+        try {
+          const prep = await params.startCoreTaskPrep(item.task_id);
+          if (prep.state === "ready" && params.lookupVerifiedTaskArtifact) {
+            const verified = await params.lookupVerifiedTaskArtifact(item.task_id);
+            if (verified && verified.available !== false && verified.size_bytes > 0) {
+              const ext = path.extname(verified.relative_path).replace(/^\./, "").toLowerCase() || "docx";
+              settledDelivery = {
+                event_key: item.event_key,
+                scenario_id: item.scenario_id,
+                scenario_title: item.scenario_title,
+                title: item.title,
+                due_date: item.due_date,
+                execution_mode: "core_prepare_task",
+                artifact_id: verified.artifact_id,
+                relative_path: verified.relative_path,
+                format: ext,
+                size_bytes: verified.size_bytes,
+                verified_readback: true,
+                task_id: item.task_id,
+                job_id: null,
+                generated_at: new Date().toISOString(),
+                requires_teacher_review: true,
+                external_send: false,
+              };
+            } else {
+              settledPending = {
+                ...pending,
+                execution_mode: "core_prepare_task",
+                status: "running",
+                task_id: item.task_id,
+              };
+            }
+          } else if (prep.state === "running") {
             settledPending = {
               ...pending,
               execution_mode: "core_prepare_task",
@@ -1136,21 +1181,13 @@ export async function runDesktopAnticipatoryExecution(params: {
               task_id: item.task_id,
             };
           }
-        } else if (prep.state === "running") {
-          settledPending = {
-            ...pending,
-            execution_mode: "core_prepare_task",
-            status: "running",
-            task_id: item.task_id,
-          };
+        } catch {
+          // Handled cleanly by atomic reservation rollback + quota refund below.
         }
-      } catch {
-        // Fall through to agent-computer content generation if available.
       }
-    }
-
-    // Route calendar events or non-G1 tasks through real Core agent-computer content generation.
-    if (!settledPending && !settledDelivery && params.enqueueAgentComputerJob) {
+    } else if (params.enqueueAgentComputerJob) {
+      // Calendar events or non-G1 tasks without a native Core preparation path route through
+      // real Core agent-computer content generation.
       try {
         const sourceRefs = [
           ...(item.material_id && SAFE_REF_PATTERN.test(item.material_id) ? [item.material_id] : []),
@@ -1174,7 +1211,7 @@ export async function runDesktopAnticipatoryExecution(params: {
           };
         }
       } catch {
-        // Handled by rollback below.
+        // Handled cleanly by atomic reservation rollback + quota refund below.
       }
     }
 
