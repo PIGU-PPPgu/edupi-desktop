@@ -147,7 +147,7 @@ export function EduPiReminderInbox({
   const setPage = (page: number) => setPages(current => ({ ...current, [filter]: page }));
   const selected = pageItems.find((item) => item.id === selectedId) || pageItems[0] || null;
 
-  const change = async (id: string, type: "read" | "dismiss" | "snooze" | "rearm_notification", item?: Reminder) => {
+  const change = async (id: string, type: "read" | "read_all" | "dismiss" | "snooze" | "rearm_notification", item?: Reminder) => {
     const blocksActions = type !== "read";
     if (blocksActions) setBusy(true);
     try {
@@ -200,6 +200,7 @@ export function EduPiReminderInbox({
     }
   };
 
+  const unreadPendingCount = pending.filter((item) => !item.read).length;
   const filterLabel = FILTERS.find((option) => option.value === filter)?.label || "提醒";
   const emptyLabel = filter === "history" ? "暂无提醒历史" : filter === "handled" ? "暂无已移除提醒" : filter === "snoozed" ? "暂无稍后提醒" : "暂无待处理提醒";
 
@@ -236,7 +237,19 @@ export function EduPiReminderInbox({
               onChange={(next) => { setFilter(next); setSelectedId(null); }}
               onReselect={() => setSelectedId(null)}
             />
-            {!unknownEmpty ? <span className="edupi-reminder-inbox__toolbar-count">{filtered.length} 条</span> : null}
+            <div className="edupi-reminder-inbox__toolbar-meta">
+              {!unknownEmpty && unreadPendingCount > 0 ? (
+                <button
+                  type="button"
+                  className="edupi-reminder-inbox__read-all"
+                  disabled={busy}
+                  onClick={() => void change("*", "read_all")}
+                >
+                  全部已读
+                </button>
+              ) : null}
+              {!unknownEmpty ? <span className="edupi-reminder-inbox__toolbar-count">{filtered.length} 条</span> : null}
+            </div>
           </div>
 
           {error && !failedEmpty ? <p className="edupi-reminder-inbox__message is-error" role="alert">{error}</p> : null}

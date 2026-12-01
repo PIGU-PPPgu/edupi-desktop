@@ -1,95 +1,1390 @@
-.edupi-home-launchpad { display: grid; gap: 24px; margin-top: 24px; }
-.edupi-home-launchpad__top { display: grid; grid-template-columns: minmax(260px, .85fr) minmax(0, 1.4fr); gap: 28px; }
-.edupi-home-launchpad h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.02em; }
-.edupi-home-start { position: relative; display: flex; min-height: 214px; overflow: hidden; flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: 20px; padding: 24px; border: 1px solid #a9c9d9; border-radius: 16px; background: radial-gradient(ellipse at 110% 0%, #bad6ca, transparent 75%), #a7cbdc; color: #193d50; }
-.edupi-home-start h2 { font-size: 28px; font-weight: 550; letter-spacing: -.04em; }
-.edupi-home-start p { margin: 6px 0 0; font-size: 12px; }
-.edupi-home-start > .edupi-home-art { position: absolute; top: 8px; right: -5px; width: 146px; opacity: .85; transform: rotate(9deg); pointer-events: none; }
-.edupi-home-start > div, .edupi-home-start > button { position: relative; z-index: 1; }
-.edupi-home-start > button { display: inline-flex; min-height: 32px; align-items: center; gap: 14px; padding: 0 12px; border: 0; border-radius: 8px; background: #242a3d; color: #fff; cursor: pointer; font-size: 12px; transition: transform 200ms var(--ease-native), background 160ms ease; }
-.edupi-home-start > button:hover { transform: translateY(-2px); background: #344259; }
-.edupi-home-services > header { display: flex; min-height: 34px; align-items: center; padding-bottom: 10px; }
-.edupi-home-services > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.edupi-home-services button { display: grid; min-width: 0; gap: 12px; justify-items: center; padding: 0 0 6px; border: 0; border-radius: 12px; background: transparent; color: var(--ep-text); cursor: pointer; }
-.edupi-home-services button > .edupi-home-art { display: grid; width: 100%; min-height: 126px; place-items: center; border: 1px solid transparent; border-radius: 13px; background: var(--ep-surface-soft); transition: background 200ms ease, border-color 200ms ease; }
-.edupi-home-services button strong { font-size: 12px; font-weight: 500; }
-.edupi-home-services > div > button,
-.edupi-home-boards > div > button { --home-item-delay: 0ms; animation: edupi-home-item-in 420ms var(--ease-native) backwards; animation-delay: calc(120ms + var(--home-item-delay)); }
-.edupi-home-services > div > button:nth-child(2),
-.edupi-home-boards > div > button:nth-child(2) { --home-item-delay: 50ms; }
-.edupi-home-services > div > button:nth-child(3),
-.edupi-home-boards > div > button:nth-child(3) { --home-item-delay: 100ms; }
-.edupi-home-boards > div > button { animation-delay: calc(260ms + var(--home-item-delay)); }
+/* ============================================================================
+ * EduPi M54 — Living π Editorial Agent OS Home Canvas
+ * Warm Paper (#FAF8F4) & Obsidian Charcoal (#141413) architectural hierarchy
+ * ============================================================================ */
+
 @keyframes edupi-home-item-in {
-  from { opacity: 0; filter: blur(3px); transform: translateY(8px) scale(.985); }
+  from { opacity: 0; filter: blur(3px); transform: translateY(8px) scale(.988); }
   to { opacity: 1; filter: none; transform: none; }
 }
-.edupi-home-services button:hover > .edupi-home-art { border-color: var(--ep-border); background: color-mix(in srgb, var(--ep-blue-soft) 60%, var(--ep-surface)); }
-.edupi-home-art { --home-art-color: #7c8de4; --home-art-light: #e9edff; display: block; flex-shrink: 0; color: var(--home-art-color); }
-.edupi-home-art > svg { display: block; width: 112px; max-width: 100%; height: auto; overflow: visible; transition: transform 360ms var(--ease-native); }
-.edupi-home-art.is-students, .edupi-home-art.is-calendar { --home-art-color: #df9b56; --home-art-light: #fff0db; }
-.edupi-home-art.is-materials, .edupi-home-art.is-insights { --home-art-color: #759e88; --home-art-light: #e8f4eb; }
-.edupi-home-art.is-chat { --home-art-color: #5c89ab; --home-art-light: #d8e9ee; }
-.edupi-home-art__paper { fill: var(--illustration-paper); filter: drop-shadow(0 5px 4px rgba(50, 70, 100, .06)); }
-.edupi-home-art__back { fill: var(--home-art-light); }
-.edupi-home-art__medal { fill: var(--home-art-color); stroke: var(--illustration-paper); stroke-width: 3px; }
-.edupi-home-art__spark { stroke: #fff; stroke-width: 1.5px; }
-.edupi-home-art__shadow { fill: var(--home-art-color); opacity: .09; }
-.edupi-home-art__accent { fill: var(--home-art-color); opacity: .65; }
-.edupi-home-services button:hover svg { transform: translateY(-4px) rotate(-3deg); }
-.edupi-home-services button:active svg { transform: translateY(-1px) rotate(-1deg) scale(.96); transition-duration: 90ms; }
-.edupi-home-start > button:active { transform: translateY(0) scale(.97); transition-duration: 90ms; }
-.edupi-home-recent, .edupi-home-boards { padding-top: 20px; border-top: 1px solid var(--ep-border); }
-.edupi-home-recent > header, .edupi-home-boards > header { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.edupi-home-recent > header > button { display: inline-flex; align-items: center; gap: 8px; padding: 4px 0; border: 0; background: transparent; color: var(--ep-muted); cursor: pointer; font-size: 12px; }
-.edupi-home-recent > ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 16px; margin: 0; padding: 0; list-style: none; }
-.edupi-home-recent li { min-width: 0; }
-.edupi-home-recent li > button { display: flex; width: 100%; min-width: 0; min-height: 65px; align-items: center; gap: 12px; padding: 10px 8px; border: 0; border-radius: 10px; background: transparent; color: var(--ep-text); cursor: pointer; text-align: left; }
-.edupi-home-recent li > button:hover { background: var(--ep-surface-soft); }
-.edupi-home-recent__text { display: grid; min-width: 0; flex: 1; gap: 4px; }
-.edupi-home-recent__text > strong { overflow: hidden; font-size: 12px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
-.edupi-home-recent__text > small { overflow: hidden; color: var(--ep-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.edupi-home-task-orb { position: relative; width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px; background: #f3f5fa; }
-.edupi-home-task-orb > i { position: absolute; top: 10px; left: 7px; width: 18px; height: 18px; border-radius: 50%; background: #faa574; box-shadow: 3px -4px 8px #f5ca82; }
-.edupi-home-task-orb > b { position: absolute; top: 5px; right: 4px; width: 9px; height: 9px; border: 2px solid #f3f5fa; border-radius: 50%; background: #87b8e2; }
-.edupi-home-task-orb.is-1 > i { background: #8ec9a4; box-shadow: 3px -4px 8px #c1e5a1; }
-.edupi-home-task-orb.is-2 > i { background: #9da6e6; box-shadow: 3px -4px 8px #c7b5e6; }
-.edupi-home-recent__arrow { flex-shrink: 0; color: var(--ep-muted); opacity: 0; transform: translate(-3px, 3px); transition: transform 200ms var(--ease-native), opacity 160ms ease; }
-.edupi-home-recent button:hover .edupi-home-recent__arrow, .edupi-home-recent button:focus-visible .edupi-home-recent__arrow { opacity: 1; transform: none; }
-.edupi-home-recent__empty { margin: 0; padding: 16px 8px; color: var(--ep-muted); font-size: 12px; }
-.edupi-home-boards > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.edupi-home-boards > div > button { position: relative; display: grid; min-width: 0; min-height: 132px; grid-template-columns: 108px minmax(0, 1fr); align-items: center; gap: 10px; padding: 12px; overflow: hidden; border: 1px solid transparent; border-radius: 14px; background: #f5e9e4; color: #34353e; cursor: pointer; text-align: left; transition: transform 260ms var(--ease-native), border-color 160ms ease; }
-.edupi-home-boards > div > .is-calendar { background: #eeedf5; }
-.edupi-home-boards > div > .is-insights { background: #e8efea; }
-.edupi-home-boards > div > button:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--ep-text) 16%, transparent); }
-.edupi-home-boards button > strong { align-self: start; padding-top: 18px; font-size: 15px; font-weight: 600; letter-spacing: -.02em; }
-.edupi-home-boards button > span:last-child { position: absolute; right: 12px; bottom: 12px; display: grid; width: 24px; height: 24px; place-items: center; border-radius: 50%; background: #34353e; color: #fff; transition: transform 260ms var(--ease-native); }
-.edupi-home-boards button:hover > span:last-child { transform: rotate(45deg); }
-.edupi-home-boards button:hover .edupi-home-art > svg { transform: rotate(-5deg) scale(1.04); }
-.edupi-home-boards > div > button:active { transform: translateY(-1px) scale(.985); transition-duration: 90ms; }
-.edupi-home-launchpad button:focus-visible { outline: 2px solid var(--ep-blue); outline-offset: 3px; }
-html.dark .edupi-home-services .edupi-home-art { --illustration-paper: #e9edf6; }
-html.dark .edupi-home-boards .edupi-home-art, html.dark .edupi-home-start .edupi-home-art { --illustration-paper: #fff; }
-@media (max-width: 1100px) {
-  .edupi-home-launchpad__top { grid-template-columns: minmax(220px, .8fr) minmax(0, 1.2fr); gap: 20px; }
-  .edupi-home-services > div { gap: 8px; }
-  .edupi-home-boards > div { gap: 10px; }
-  .edupi-home-boards > div > button { grid-template-columns: 76px minmax(0, 1fr); gap: 4px; padding: 8px; }
-  .edupi-home-boards button > strong { font-size: 13px; }
+
+@keyframes edupi-orb-spin-cw {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
-@media (max-width: 620px) {
-  .edupi-home-launchpad { gap: 20px; }
-  .edupi-home-launchpad__top { grid-template-columns: 1fr; gap: 20px; }
-  .edupi-home-start { min-height: 178px; }
-  .edupi-home-services button > .edupi-home-art { min-height: 94px; }
-  .edupi-home-art > svg { width: 92px; }
+
+@keyframes edupi-orb-spin-ccw {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes edupi-orb-breathe {
+  0%, 100% { transform: scale(1); opacity: .94; }
+  50% { transform: scale(1.045); opacity: 1; }
+}
+
+/* --- Living π Agent Hero Stage --- */
+.edupi-home-agent-hero {
+  display: grid;
+  gap: 14px;
+  margin-top: 16px;
+  animation: edupi-home-item-in 360ms var(--ease-native) backwards;
+}
+
+.edupi-home-stage {
+  position: relative;
+  display: grid;
+  gap: 16px;
+  padding: 20px 22px 18px;
+  border: 1px solid rgba(36, 31, 24, .09);
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse 68% 85% at 100% 0%, rgba(23, 122, 85, .09), transparent 70%),
+    radial-gradient(ellipse 55% 75% at 0% 100%, rgba(180, 118, 36, .07), transparent 68%),
+    linear-gradient(150deg, #fdfbf7 0%, #f7f3eb 58%, #f3f5f1 100%);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, .9) inset,
+    0 12px 32px -18px rgba(24, 20, 14, .16);
+  transition: border-color 220ms ease, box-shadow 260ms ease;
+}
+
+.edupi-home-agent-hero.is-focused .edupi-home-stage {
+  border-color: rgba(23, 122, 85, .34);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, .95) inset,
+    0 18px 40px -20px rgba(23, 122, 85, .22);
+}
+
+.edupi-home-stage__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.edupi-home-stage__identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.edupi-living-orb {
+  position: relative;
+  display: grid;
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  place-items: center;
+  color: #166e4e;
+}
+
+.edupi-living-orb svg {
+  width: 48px;
+  height: 48px;
+  overflow: visible;
+}
+
+.edupi-living-orb__ring {
+  transform-origin: 28px 28px;
+}
+
+.edupi-living-orb__ring.is-outer {
+  animation: edupi-orb-spin-cw 22s linear infinite;
+}
+
+.edupi-living-orb__ring.is-inner {
+  animation: edupi-orb-spin-ccw 14s linear infinite;
+}
+
+.edupi-living-orb.is-active .edupi-living-orb__ring.is-outer {
+  animation-duration: 9s;
+  stroke-opacity: .42;
+}
+
+.edupi-living-orb.is-active .edupi-living-orb__ring.is-inner {
+  animation-duration: 6s;
+  stroke-opacity: .62;
+}
+
+.edupi-living-orb__core {
+  fill: #181715;
+  transform-origin: 28px 28px;
+  animation: edupi-orb-breathe 4.4s ease-in-out infinite;
+}
+
+.edupi-living-orb__pi {
+  stroke: #f7f4ec;
+}
+
+.edupi-home-stage__copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.edupi-home-stage__copy strong {
+  color: #181715;
+  font-size: 18px;
+  font-weight: 640;
+  letter-spacing: -.025em;
+  line-height: 1.25;
+}
+
+.edupi-home-stage__copy p {
+  margin: 0;
+  color: #615d55;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* Live Core Neural Pulse Strip */
+.edupi-home-neural-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.edupi-neural-pill {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  border: 1px solid rgba(36, 31, 24, .11);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .74);
+  color: #3f3c36;
+  font-size: 11.5px;
+  font-weight: 550;
+  backdrop-filter: blur(8px);
+  transition: transform 160ms var(--ease-native), border-color 150ms ease, background 150ms ease, color 150ms ease;
+}
+
+button.edupi-neural-pill {
+  cursor: pointer;
+}
+
+button.edupi-neural-pill:hover:not(:disabled) {
+  border-color: rgba(22, 110, 78, .35);
+  background: #ffffff;
+  color: #135c41;
+  transform: translateY(-1px);
+}
+
+button.edupi-neural-pill:active:not(:disabled) {
+  transform: scale(.97);
+}
+
+.edupi-neural-pill > i {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: #17805a;
+}
+
+.edupi-neural-pill.is-hot {
+  border-color: rgba(23, 128, 90, .32);
+  background: rgba(23, 128, 90, .1);
+  color: #116244;
+}
+
+.edupi-neural-pill.is-hot > i {
+  animation: edupiActivityPulse 1.8s ease-in-out infinite;
+}
+
+.edupi-neural-pill.is-quiet {
+  background: rgba(36, 31, 24, .04);
+  color: #6b665d;
+  border-color: transparent;
+}
+
+/* Kinetic Command Dock */
+.edupi-home-command-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 6px 6px 6px 16px;
+  border: 1px solid rgba(36, 31, 24, .14);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .94);
+  box-shadow: 0 4px 16px -8px rgba(24, 20, 14, .14);
+  transition: border-color 180ms ease, box-shadow 200ms ease, background 180ms ease;
+}
+
+.edupi-home-command-bar:focus-within {
+  border-color: #177a55;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 3.5px rgba(23, 122, 85, .14),
+    0 10px 26px -12px rgba(23, 122, 85, .24);
+}
+
+.edupi-home-command-bar__spark {
+  flex: 0 0 auto;
+  color: #177a55;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.edupi-home-command-bar input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #181715;
+  font-size: 14.5px;
+  line-height: 1.4;
+}
+
+.edupi-home-command-bar input::placeholder {
+  color: #8c867c;
+}
+
+.edupi-home-command-bar__kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid rgba(36, 31, 24, .12);
+  border-radius: 6px;
+  background: #f6f3ed;
+  color: #7a746a;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.edupi-home-command-bar__submit {
+  display: inline-flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 10px;
+  background: #181715;
+  color: #fbf9f4;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 560;
+  letter-spacing: -.01em;
+  white-space: nowrap;
+  transition: transform 150ms var(--ease-native), opacity 150ms ease, background 150ms ease;
+}
+
+.edupi-home-command-bar__submit:hover:not(:disabled) {
+  background: #2b2926;
+  transform: translateY(-1px);
+}
+
+.edupi-home-command-bar__submit:active:not(:disabled) {
+  transform: scale(.97);
+}
+
+.edupi-home-command-bar__submit:disabled {
+  opacity: .34;
+  cursor: default;
+}
+
+.edupi-home-command-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.edupi-home-command-chip {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 12px;
+  border: 1px solid rgba(36, 31, 24, .1);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .72);
+  color: #4c4841;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 520;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms var(--ease-native);
+}
+
+.edupi-home-command-chip > span {
+  color: #177a55;
+  font-size: 11px;
+}
+
+.edupi-home-command-chip:hover {
+  border-color: rgba(36, 31, 24, .22);
+  background: #ffffff;
+  color: #181715;
+  transform: translateY(-1px);
+}
+
+.edupi-home-command-chip:active {
+  transform: scale(.97);
+}
+
+.edupi-home-command-pulse {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: #157753;
+  font-size: 11.5px;
+  font-weight: 560;
+}
+
+.edupi-home-command-pulse > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #17805a;
+  animation: edupiActivityPulse 1.8s ease-in-out infinite;
+}
+
+.edupi-home-command-note {
+  margin-left: auto;
+  color: #157753;
+  font-size: 11.5px;
+  font-weight: 540;
+}
+
+/* --- Ready Deliverables Tray --- */
+.edupi-ready-tray {
+  display: grid;
+  gap: 11px;
+  padding: 15px 17px;
+  border: 1px solid rgba(23, 122, 85, .2);
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(234, 246, 240, .62) 0%, #fcfbf8 100%);
+}
+
+.edupi-ready-tray__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.edupi-ready-tray__header > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.edupi-ready-tray__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #17805a;
+}
+
+.edupi-ready-tray__header h2 {
+  margin: 0;
+  color: var(--ep-text);
+  font-size: 13.5px;
+  font-weight: 630;
+  letter-spacing: -.01em;
+}
+
+.edupi-ready-tray__header em {
+  color: #157753;
+  font-size: 11.5px;
+  font-style: normal;
+  font-weight: 560;
+}
+
+.edupi-ready-tray__header > button {
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ep-muted);
+  cursor: pointer;
+  font-size: 11.5px;
+}
+
+.edupi-ready-tray__header > button:hover {
+  color: var(--ep-text);
+}
+
+.edupi-ready-tray__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.edupi-ready-card {
+  display: grid;
+  gap: 6px;
+  padding: 13px 14px;
+  border: 1px solid rgba(36, 31, 24, .09);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .94);
+  transition: transform 200ms var(--ease-native), border-color 160ms ease, box-shadow 200ms ease;
+}
+
+.edupi-ready-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(23, 122, 85, .3);
+  box-shadow: 0 10px 24px -14px rgba(24, 20, 14, .2);
+}
+
+.edupi-ready-card__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.edupi-ready-card__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(23, 128, 90, .11);
+  color: #126b4b;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.edupi-ready-card__badge.is-brief {
+  background: rgba(180, 118, 36, .12);
+  color: #96590b;
+}
+
+.edupi-ready-card__title {
+  overflow: hidden;
+  color: var(--ep-text);
+  font-size: 13.5px;
+  font-weight: 620;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edupi-ready-card__summary {
+  margin: 0;
+  overflow: hidden;
+  color: var(--ep-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.edupi-ready-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+}
+
+.edupi-ready-card__actions button {
+  min-height: 29px;
+  padding: 0 12px;
+  border: 1px solid rgba(36, 31, 24, .12);
+  border-radius: 8px;
+  background: #f8f6f2;
+  color: #24221e;
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 560;
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms var(--ease-native);
+}
+
+.edupi-ready-card__actions button:hover {
+  border-color: rgba(36, 31, 24, .24);
+  background: #ffffff;
+}
+
+.edupi-ready-card__actions button.is-primary {
+  border-color: transparent;
+  background: #181715;
+  color: #fbf9f4;
+}
+
+.edupi-ready-card__actions button.is-primary:hover {
+  background: #2e2c28;
+}
+
+.edupi-ready-card__actions button:active {
+  transform: scale(.97);
+}
+
+/* --- Live Home L5 Proactive Autopilot Deck --- */
+.edupi-home-l5-deck {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid rgba(180, 118, 36, .22);
+  border-radius: 16px;
+  background: linear-gradient(155deg, rgba(255, 247, 232, .65) 0%, #fcfbf8 100%);
+}
+
+.edupi-home-l5-deck__head > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.edupi-home-l5-deck__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #b86f12;
+}
+
+.edupi-home-l5-deck__head h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 630;
+  color: var(--ep-text);
+}
+
+.edupi-home-l5-deck__head em {
+  color: #8c5a18;
+  font-size: 11.5px;
+  font-style: normal;
+}
+
+.edupi-home-l5-deck__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px;
+}
+
+.edupi-home-l5-card {
+  display: grid;
+  gap: 6px;
+  padding: 13px 14px;
+  border: 1px solid rgba(36, 31, 24, .09);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .94);
+  transition: transform 180ms var(--ease-native), border-color 150ms ease;
+}
+
+.edupi-home-l5-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(180, 118, 36, .34);
+}
+
+.edupi-home-l5-card__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.edupi-home-l5-card__meta small {
+  color: var(--ep-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.edupi-home-l5-card__gate {
+  display: inline-flex;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(180, 118, 36, .12);
+  color: #93580c;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.edupi-home-l5-card__gate.is-surface_now {
+  background: rgba(23, 128, 90, .12);
+  color: #126b4b;
+}
+
+.edupi-home-l5-card strong {
+  color: var(--ep-text);
+  font-size: 13.5px;
+  font-weight: 620;
+  line-height: 1.35;
+}
+
+.edupi-home-l5-card p {
+  margin: 0;
+  color: var(--ep-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.edupi-home-l5-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.edupi-home-l5-card__actions button {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(36, 31, 24, .12);
+  border-radius: 8px;
+  background: #f8f6f2;
+  color: #2c2924;
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 550;
+  transition: background 140ms ease, transform 120ms var(--ease-native);
+}
+
+.edupi-home-l5-card__actions button:hover:not(:disabled) {
+  background: #ffffff;
+}
+
+.edupi-home-l5-card__actions button.is-primary {
+  border-color: transparent;
+  background: #181715;
+  color: #fbf9f4;
+}
+
+.edupi-home-l5-card__actions button.is-primary:hover:not(:disabled) {
+  background: #2f2d29;
+}
+
+/* --- Architectural Editorial Bento Launchpad --- */
+.edupi-home-launchpad {
+  display: grid;
+  gap: 22px;
+  margin-top: 22px;
+}
+
+.edupi-home-launchpad__top {
+  display: grid;
+  grid-template-columns: minmax(250px, .82fr) minmax(0, 1.45fr);
+  gap: 20px;
+}
+
+.edupi-home-launchpad h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 620;
+  letter-spacing: -.015em;
+}
+
+/* Obsidian Ink Studio Card (replaces dated pastel clip-art box) */
+.edupi-home-start {
+  position: relative;
+  display: flex;
+  min-height: 168px;
+  overflow: hidden;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 16px;
+  padding: 22px 24px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 16px;
+  background:
+    radial-gradient(ellipse 90% 80% at 105% -10%, rgba(52, 211, 153, .22), transparent 64%),
+    radial-gradient(ellipse 70% 70% at 0% 110%, rgba(217, 159, 68, .15), transparent 62%),
+    linear-gradient(145deg, #1b1a18 0%, #141412 100%);
+  color: #f7f4ec;
+  box-shadow: 0 14px 34px -20px rgba(15, 14, 12, .55);
+}
+
+.edupi-home-start h2 {
+  color: #faf7f0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -.03em;
+}
+
+.edupi-home-start p {
+  margin: 4px 0 0;
+  color: rgba(247, 244, 236, .66);
+  font-size: 12px;
+}
+
+.edupi-home-start > .edupi-bento-glyph.is-chat {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  width: 84px;
+  height: 84px;
+  background: transparent;
+  color: rgba(247, 244, 236, .82);
+  pointer-events: none;
+  transition: transform 340ms var(--ease-native);
+}
+
+.edupi-home-start:hover > .edupi-bento-glyph.is-chat {
+  transform: rotate(-6deg) scale(1.05);
+}
+
+.edupi-home-start > .edupi-bento-glyph.is-chat svg {
+  width: 84px;
+  height: 84px;
+}
+
+.edupi-home-start > div,
+.edupi-home-start > button {
+  position: relative;
+  z-index: 1;
+}
+
+.edupi-home-start > button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 9px;
+  background: rgba(250, 247, 240, .95);
+  color: #161513;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: transform 180ms var(--ease-native), background 150ms ease;
+}
+
+.edupi-home-start > button:hover {
+  transform: translateY(-2px);
+  background: #ffffff;
+}
+
+.edupi-home-start > button:active {
+  transform: scale(.97);
+}
+
+/* Architectural Services Grid */
+.edupi-home-services {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+.edupi-home-services > header {
+  display: flex;
+  min-height: 24px;
+  align-items: center;
+}
+
+.edupi-home-services > div {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.edupi-home-services button {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 134px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 16px;
+  border: 1px solid rgba(36, 31, 24, .09);
+  border-radius: 14px;
+  background: linear-gradient(160deg, #ffffff 0%, #faf8f3 100%);
+  color: var(--ep-text);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 220ms var(--ease-native), border-color 160ms ease, box-shadow 220ms ease;
+}
+
+.edupi-home-services button strong {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -.015em;
+}
+
+.edupi-home-services button:hover {
+  transform: translateY(-3px);
+  border-color: rgba(36, 31, 24, .2);
+  box-shadow: 0 12px 26px -18px rgba(24, 20, 14, .25);
+}
+
+.edupi-home-services button:active {
+  transform: translateY(-1px) scale(.985);
+}
+
+.edupi-bento-corner {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  color: var(--ep-dim);
+  opacity: .55;
+  transition: transform 200ms var(--ease-native), opacity 160ms ease, color 160ms ease;
+}
+
+.edupi-home-services button:hover .edupi-bento-corner {
+  opacity: 1;
+  color: var(--ep-text);
+  transform: translate(2px, -2px);
+}
+
+.edupi-bento-glyph {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 11px;
+  background: #f2efe8;
+  color: #2f2c27;
+  transition: transform 240ms var(--ease-native);
+}
+
+.edupi-bento-glyph svg {
+  width: 20px;
+  height: 20px;
+}
+
+.edupi-bento-glyph.is-teaching {
+  background: rgba(39, 98, 212, .09);
+  color: #2959b8;
+}
+
+.edupi-bento-glyph.is-students {
+  background: rgba(180, 118, 36, .12);
+  color: #9e6110;
+}
+
+.edupi-bento-glyph.is-materials {
+  background: rgba(23, 128, 90, .11);
+  color: #14714f;
+}
+
+.edupi-bento-glyph.is-workspace {
+  background: rgba(173, 92, 68, .12);
+  color: #9b4b34;
+}
+
+.edupi-bento-glyph.is-calendar {
+  background: rgba(88, 92, 168, .12);
+  color: #4f539c;
+}
+
+.edupi-bento-glyph.is-insights {
+  background: rgba(23, 128, 90, .12);
+  color: #14714f;
+}
+
+.edupi-home-services button:hover .edupi-bento-glyph,
+.edupi-home-boards button:hover .edupi-bento-glyph {
+  transform: scale(1.06);
+}
+
+.edupi-home-services > div > button,
+.edupi-home-boards > div > button {
+  --home-item-delay: 0ms;
+  animation: edupi-home-item-in 380ms var(--ease-native) backwards;
+  animation-delay: calc(80ms + var(--home-item-delay));
+}
+
+.edupi-home-services > div > button:nth-child(2),
+.edupi-home-boards > div > button:nth-child(2) { --home-item-delay: 45ms; }
+.edupi-home-services > div > button:nth-child(3),
+.edupi-home-boards > div > button:nth-child(3) { --home-item-delay: 90ms; }
+.edupi-home-boards > div > button { animation-delay: calc(180ms + var(--home-item-delay)); }
+
+/* --- Recent Tasks --- */
+.edupi-home-recent,
+.edupi-home-boards {
+  padding-top: 20px;
+  border-top: 1px solid var(--ep-border);
+}
+
+.edupi-home-recent > header,
+.edupi-home-boards > header {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.edupi-home-recent > header > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ep-muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.edupi-home-recent > header > button:hover {
+  color: var(--ep-text);
+}
+
+.edupi-home-recent > ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.edupi-home-recent li {
+  min-width: 0;
+}
+
+.edupi-home-recent li > button {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 62px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ep-text);
+  cursor: pointer;
+  text-align: left;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.edupi-home-recent li > button:hover {
+  border-color: var(--ep-border);
+  background: var(--ep-surface-soft);
+}
+
+.edupi-home-recent__text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 3px;
+}
+
+.edupi-home-recent__text > strong {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edupi-home-recent__text > small {
+  overflow: hidden;
+  color: var(--ep-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edupi-home-task-orb {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 9px;
+  background: #f5f1e8;
+}
+
+.edupi-home-task-orb > i {
+  position: absolute;
+  top: 9px;
+  left: 7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #d98850;
+}
+
+.edupi-home-task-orb > b {
+  position: absolute;
+  top: 6px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border: 2px solid #f5f1e8;
+  border-radius: 50%;
+  background: #177a55;
+}
+
+.edupi-home-task-orb.is-1 > i { background: #1e8760; }
+.edupi-home-task-orb.is-2 > i { background: #5a67b8; }
+
+.edupi-home-recent__arrow {
+  flex-shrink: 0;
+  color: var(--ep-muted);
+  opacity: 0;
+  transform: translate(-3px, 3px);
+  transition: transform 200ms var(--ease-native), opacity 160ms ease;
+}
+
+.edupi-home-recent button:hover .edupi-home-recent__arrow,
+.edupi-home-recent button:focus-visible .edupi-home-recent__arrow {
+  opacity: 1;
+  transform: none;
+}
+
+.edupi-home-recent__empty {
+  margin: 0;
+  padding: 14px 8px;
+  color: var(--ep-muted);
+  font-size: 12px;
+}
+
+/* --- Editorial Boards --- */
+.edupi-home-boards > div {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.edupi-home-boards > div > button {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 92px;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 46px 16px 16px;
+  overflow: hidden;
+  border: 1px solid rgba(36, 31, 24, .08);
+  border-radius: 14px;
+  background: #f7f2ea;
+  color: #26231e;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 220ms var(--ease-native), border-color 160ms ease, box-shadow 220ms ease;
+}
+
+.edupi-home-boards > div > .is-calendar { background: #f1f2f8; }
+.edupi-home-boards > div > .is-insights { background: #eef4f0; }
+
+.edupi-home-boards > div > button:hover {
+  transform: translateY(-2px);
+  border-color: rgba(36, 31, 24, .18);
+  box-shadow: 0 10px 24px -18px rgba(24, 20, 14, .24);
+}
+
+.edupi-home-boards button > strong {
+  font-size: 14.5px;
+  font-weight: 610;
+  letter-spacing: -.015em;
+}
+
+.edupi-home-boards button > span:last-child {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border-radius: 50%;
+  background: #1c1b18;
+  color: #faf7f0;
+  transition: transform 220ms var(--ease-native);
+}
+
+.edupi-home-boards button:hover > span:last-child {
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.edupi-home-boards > div > button:active {
+  transform: translateY(-1px) scale(.985);
+}
+
+.edupi-home-launchpad button:focus-visible,
+.edupi-home-agent-hero button:focus-visible {
+  outline: 2px solid #177a55;
+  outline-offset: 2px;
+}
+
+.edupi-command-trigger__kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--ep-border);
+  border-radius: 5px;
+  background: var(--ep-surface-soft);
+  color: var(--ep-dim);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 550;
+}
+
+/* ============================================================================
+ * Dark Mode — Warm Obsidian Charcoal (#141413 / #1C1C1A)
+ * ============================================================================ */
+html.dark .edupi-home-stage {
+  border-color: rgba(255, 250, 240, .09);
+  background:
+    radial-gradient(ellipse 68% 85% at 100% 0%, rgba(52, 211, 153, .12), transparent 70%),
+    radial-gradient(ellipse 55% 75% at 0% 100%, rgba(235, 179, 88, .08), transparent 68%),
+    linear-gradient(150deg, #1a1a18 0%, #151513 60%, #131917 100%);
+  box-shadow: 0 14px 36px -20px rgba(0, 0, 0, .65);
+}
+
+html.dark .edupi-home-agent-hero.is-focused .edupi-home-stage {
+  border-color: rgba(52, 211, 153, .36);
+}
+
+html.dark .edupi-living-orb {
+  color: #34d399;
+}
+
+html.dark .edupi-living-orb__core {
+  fill: #f4f1ea;
+}
+
+html.dark .edupi-living-orb__pi {
+  stroke: #141413;
+}
+
+html.dark .edupi-home-stage__copy strong {
+  color: #f4f1ea;
+}
+
+html.dark .edupi-home-stage__copy p {
+  color: #a6a298;
+}
+
+html.dark .edupi-neural-pill {
+  border-color: rgba(255, 250, 240, .1);
+  background: rgba(255, 250, 240, .05);
+  color: #d6d2c8;
+}
+
+html.dark button.edupi-neural-pill:hover:not(:disabled) {
+  border-color: rgba(52, 211, 153, .42);
+  background: rgba(52, 211, 153, .12);
+  color: #6ee7b7;
+}
+
+html.dark .edupi-neural-pill.is-hot {
+  border-color: rgba(52, 211, 153, .34);
+  background: rgba(52, 211, 153, .14);
+  color: #6ee7b7;
+}
+
+html.dark .edupi-neural-pill.is-quiet {
+  background: rgba(255, 250, 240, .04);
+  color: #9e9a90;
+}
+
+html.dark .edupi-home-command-bar {
+  border-color: rgba(255, 250, 240, .12);
+  background: rgba(20, 20, 19, .86);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .35);
+}
+
+html.dark .edupi-home-command-bar:focus-within {
+  border-color: #34d399;
+  background: #141413;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, .18), 0 10px 28px rgba(0, 0, 0, .48);
+}
+
+html.dark .edupi-home-command-bar__spark {
+  color: #34d399;
+}
+
+html.dark .edupi-home-command-bar input {
+  color: #f4f1ea;
+}
+
+html.dark .edupi-home-command-bar input::placeholder {
+  color: #7c7870;
+}
+
+html.dark .edupi-home-command-bar__kbd {
+  border-color: rgba(255, 250, 240, .14);
+  background: #23221f;
+  color: #a6a298;
+}
+
+html.dark .edupi-home-command-bar__submit {
+  background: #f4f1ea;
+  color: #141413;
+}
+
+html.dark .edupi-home-command-bar__submit:hover:not(:disabled) {
+  background: #ffffff;
+}
+
+html.dark .edupi-home-command-chip {
+  border-color: rgba(255, 250, 240, .1);
+  background: rgba(255, 250, 240, .04);
+  color: #c8c4ba;
+}
+
+html.dark .edupi-home-command-chip > span {
+  color: #34d399;
+}
+
+html.dark .edupi-home-command-chip:hover {
+  border-color: rgba(255, 250, 240, .24);
+  background: rgba(255, 250, 240, .09);
+  color: #f7f4ec;
+}
+
+html.dark .edupi-home-command-pulse,
+html.dark .edupi-home-command-note {
+  color: #6ee7b7;
+}
+
+html.dark .edupi-ready-tray {
+  border-color: rgba(52, 211, 153, .26);
+  background: linear-gradient(160deg, rgba(16, 48, 36, .42) 0%, #181816 100%);
+}
+
+html.dark .edupi-ready-tray__header em {
+  color: #6ee7b7;
+}
+
+html.dark .edupi-ready-card {
+  border-color: rgba(255, 250, 240, .09);
+  background: #1c1c1a;
+}
+
+html.dark .edupi-ready-card:hover {
+  border-color: rgba(52, 211, 153, .34);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, .38);
+}
+
+html.dark .edupi-ready-card__badge {
+  background: rgba(52, 211, 153, .14);
+  color: #6ee7b7;
+}
+
+html.dark .edupi-ready-card__badge.is-brief {
+  background: rgba(245, 191, 95, .16);
+  color: #f6c46a;
+}
+
+html.dark .edupi-ready-card__actions button {
+  border-color: rgba(255, 250, 240, .12);
+  background: #252421;
+  color: #e8e4db;
+}
+
+html.dark .edupi-ready-card__actions button.is-primary {
+  background: #f4f1ea;
+  color: #141413;
+}
+
+html.dark .edupi-home-l5-deck {
+  border-color: rgba(245, 191, 95, .24);
+  background: linear-gradient(155deg, rgba(56, 41, 18, .44) 0%, #181816 100%);
+}
+
+html.dark .edupi-home-l5-deck__head em {
+  color: #f6c46a;
+}
+
+html.dark .edupi-home-l5-card {
+  border-color: rgba(255, 250, 240, .09);
+  background: #1c1c1a;
+}
+
+html.dark .edupi-home-l5-card__gate {
+  background: rgba(245, 191, 95, .16);
+  color: #f6c46a;
+}
+
+html.dark .edupi-home-l5-card__gate.is-surface_now {
+  background: rgba(52, 211, 153, .16);
+  color: #6ee7b7;
+}
+
+html.dark .edupi-home-l5-card__actions button {
+  border-color: rgba(255, 250, 240, .12);
+  background: #252421;
+  color: #e8e4db;
+}
+
+html.dark .edupi-home-l5-card__actions button.is-primary {
+  background: #f4f1ea;
+  color: #141413;
+}
+
+html.dark .edupi-home-start {
+  border-color: rgba(255, 250, 240, .12);
+  background:
+    radial-gradient(ellipse 90% 80% at 105% -10%, rgba(52, 211, 153, .2), transparent 64%),
+    linear-gradient(145deg, #23221f 0%, #191816 100%);
+}
+
+html.dark .edupi-home-services button {
+  border-color: rgba(255, 250, 240, .09);
+  background: linear-gradient(160deg, #1d1d1b 0%, #171715 100%);
+}
+
+html.dark .edupi-home-services button:hover {
+  border-color: rgba(255, 250, 240, .2);
+}
+
+html.dark .edupi-bento-glyph.is-teaching { background: rgba(130, 168, 255, .15); color: #8cb2ff; }
+html.dark .edupi-bento-glyph.is-students { background: rgba(245, 191, 95, .15); color: #f6c46a; }
+html.dark .edupi-bento-glyph.is-materials,
+html.dark .edupi-bento-glyph.is-insights { background: rgba(52, 211, 153, .15); color: #6ee7b7; }
+html.dark .edupi-bento-glyph.is-workspace { background: rgba(240, 148, 120, .15); color: #f4a48b; }
+html.dark .edupi-bento-glyph.is-calendar { background: rgba(162, 168, 242, .15); color: #b4baf7; }
+
+html.dark .edupi-home-task-orb { background: #242320; }
+html.dark .edupi-home-task-orb > b { border-color: #242320; }
+
+html.dark .edupi-home-boards > div > button {
+  border-color: rgba(255, 250, 240, .09);
+  background: #1d1c19;
+  color: #f0ede5;
+}
+
+html.dark .edupi-home-boards > div > .is-calendar { background: #1a1b22; }
+html.dark .edupi-home-boards > div > .is-insights { background: #171f1b; }
+
+html.dark .edupi-home-boards button > span:last-child {
+  background: #f4f1ea;
+  color: #141413;
+}
+
+/* --- Responsive & Reduced Motion --- */
+@media (max-width: 1100px) {
+  .edupi-home-launchpad__top { grid-template-columns: minmax(220px, .82fr) minmax(0, 1.2fr); gap: 16px; }
+  .edupi-home-services > div { gap: 10px; }
+  .edupi-home-boards > div { gap: 10px; }
+}
+
+@media (max-width: 680px) {
+  .edupi-home-stage { padding: 16px; }
+  .edupi-home-launchpad { gap: 18px; }
+  .edupi-home-launchpad__top { grid-template-columns: 1fr; }
+  .edupi-home-start { min-height: 148px; }
+  .edupi-home-services > div { grid-template-columns: 1fr; }
+  .edupi-home-services button { min-height: 72px; flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px; }
   .edupi-home-recent > ul { grid-template-columns: 1fr; }
   .edupi-home-boards > div { grid-template-columns: 1fr; }
-  .edupi-home-boards > div > button { min-height: 106px; grid-template-columns: 96px minmax(0, 1fr); }
-  .edupi-home-boards button > strong { align-self: center; padding-top: 0; font-size: 16px; }
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .edupi-home-services > div > button, .edupi-home-boards > div > button { animation: none !important; animation-delay: 0s; }
-  .edupi-home-launchpad button, .edupi-home-art > svg, .edupi-home-recent__arrow, .edupi-home-boards button > span:last-child { transition: none !important; }
-  .edupi-home-launchpad button:hover, .edupi-home-launchpad button:hover svg, .edupi-home-launchpad button:active, .edupi-home-launchpad button:active svg, .edupi-home-boards button:hover > span:last-child { transform: none !important; }
+  .edupi-home-services > div > button,
+  .edupi-home-boards > div > button,
+  .edupi-home-agent-hero,
+  .edupi-living-orb__ring,
+  .edupi-living-orb__core,
+  .edupi-neural-pill.is-hot > i,
+  .edupi-home-command-pulse > i { animation: none !important; transition: none !important; }
+  .edupi-home-launchpad button:hover,
+  .edupi-ready-card:hover,
+  .edupi-home-l5-card:hover { transform: none !important; }
 }

@@ -76,6 +76,9 @@ interface Props {
   teacherDraftText?: string;
   teacherDraftOpenId?: string;
   onTeacherDraftApplied?: (openId: string) => void;
+  quickCommandText?: string;
+  quickCommandOpenId?: string;
+  onQuickCommandApplied?: (openId: string) => void;
   reminderTitle?: string;
   reminderDraftKey?: string;
   onEduPiComputerAction?: (action: ComputerUseInput, expiresAt?: number) => ComputerUseBridgeResult | Promise<ComputerUseBridgeResult>;
@@ -266,7 +269,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, children, t }: { mes
   );
 }
 
-export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onOpenFile, onOpenImage, onOpenPreview, onProjectFilesImported, onEducationImportCompleted, onEduPiAction, teacherMode = false, onEduPiProactiveTarget, onOpenEduPiReminders, proactiveOpenRequest = 0, reminderContext, reminderOpenId, onReminderContextApplied, educationContext, educationOpenId, onEducationContextApplied, teacherDraftText, teacherDraftOpenId, onTeacherDraftApplied, reminderTitle, reminderDraftKey, onEduPiComputerAction, emptyTitle, emptySubtitle }: Props) {
+export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onOpenFile, onOpenImage, onOpenPreview, onProjectFilesImported, onEducationImportCompleted, onEduPiAction, teacherMode = false, onEduPiProactiveTarget, onOpenEduPiReminders, proactiveOpenRequest = 0, reminderContext, reminderOpenId, onReminderContextApplied, educationContext, educationOpenId, onEducationContextApplied, teacherDraftText, teacherDraftOpenId, onTeacherDraftApplied, quickCommandText, quickCommandOpenId, onQuickCommandApplied, reminderTitle, reminderDraftKey, onEduPiComputerAction, emptyTitle, emptySubtitle }: Props) {
   const cloudChat = Boolean(session?.path?.startsWith("cloud:") || session?.cwd?.startsWith("cloud:") || newSessionCwd?.startsWith("cloud:"));
   let cloudScope: string | null = null;
   if (cloudChat) {
@@ -357,6 +360,23 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
     onEducationImportCompleted, onEduPiAction, onEduPiComputerAction,
   });
   const sessionBusy = agentRunning || bashRunning;
+  const appliedQuickCommandOpenId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!quickCommandText || !quickCommandOpenId || !(session?.id || newSessionCwd) || appliedQuickCommandOpenId.current === quickCommandOpenId) return;
+    appliedQuickCommandOpenId.current = quickCommandOpenId;
+    onQuickCommandApplied?.(quickCommandOpenId);
+    if (sessionBusy) {
+      chatInputRef?.current?.offerTeacherDraft(quickCommandText);
+      chatInputRef?.current?.focus();
+      return;
+    }
+    void Promise.resolve(handleSend(quickCommandText)).then((sent) => {
+      if (sent === false) {
+        chatInputRef?.current?.offerTeacherDraft(quickCommandText);
+        chatInputRef?.current?.focus();
+      }
+    });
+  }, [quickCommandText, quickCommandOpenId, onQuickCommandApplied, handleSend, sessionBusy, chatInputRef, newSessionCwd, session?.id]);
   const [coreRecallEnabled, setCoreRecallEnabled] = useState(false);
   const [recallSettings, setRecallSettings] = useState<RecallSettingsView | null>(null);
   useEffect(() => {

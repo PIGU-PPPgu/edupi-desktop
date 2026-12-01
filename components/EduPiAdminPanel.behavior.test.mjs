@@ -107,6 +107,8 @@ function mountAdmin(initialSection = "connections") {
     "./JevSettingsCard": { JevSettingsCard: "jev-settings" },
     "./OpenConnectorAdminPanel": { OpenConnectorAdminPanel: "connector-settings" },
     "./CoreRecallSettings": { CoreRecallSettings: "recall-settings" },
+    "./EduPiQuestionBankCard": { EduPiQuestionBankCard: "question-bank-card" },
+    "./EduPiCoreAutonomyPanel": { EduPiCoreAutonomyPanel: "core-autonomy-panel" },
   };
   const exports = {};
   vm.runInNewContext(compiled, {

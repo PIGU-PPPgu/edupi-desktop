@@ -63,8 +63,8 @@ export function prepareEducationResources(dataRoot = EDUPI_ROOT, codeRoot = EDUP
 const extensionPaths = allowedEducationExtensions(EDUPI_CODE_ROOT, [
   "auto_extract.ts", "calendar.ts", "consciousness.ts", "diagnosis.ts", "education_article.ts",
   "evolution_engine.ts", "execution_engine.ts", "layers.ts", "memory.ts", "onboarding.ts",
-  "parent_profiles.ts", "perception_l4.ts", "profiles.ts", "skill_router.ts", "subagent_consult.ts",
-  "subconscious.ts", "subject_knowledge.ts", "timetable.ts",
+  "parent_profiles.ts", "perception_l4.ts", "profiles.ts", "rsi_evolution.ts", "skill_router.ts",
+  "subagent_consult.ts", "subconscious.ts", "subject_knowledge.ts", "timetable.ts", "web_intelligence.ts",
 ]);
 
 export function createEduPiResourceLoader({ cwd, agentDir }: { cwd: string; agentDir: string }) {

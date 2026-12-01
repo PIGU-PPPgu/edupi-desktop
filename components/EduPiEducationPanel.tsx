@@ -104,6 +104,7 @@ type Props = {
   onPrepareAgentPrompt: (prompt: string) => void;
   onReplaceAgentPrompt: (prompt: string) => void;
   onPrepareTeacherDraft: (text: string) => void;
+  onSendAgentPrompt?: (prompt: string) => void;
   quickEntryOpen: boolean;
   onOpenQuickEntry: () => void;
   onNewConversation: (cwd: string) => void;
@@ -142,7 +143,7 @@ function hasDroppedFiles(event: ReactDragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
 }
 
-export function EduPiEducationPanel({ initialModule = "home", refreshKey, activeAgentSessionId, onActivateAgentSession, chatPanel, reminderPanel, chatSidebar, chatSidebarResizer, onChatLayoutChange, chatSidebarSuspended = false, readOnlyRefreshActive = true, chatPreviewForeground = false, renderFilePreview, onOpenAdmin, onOpenSettings, onOpenProactive, onOpenGuide, onOpenPhoneControl, onPrepareAgentPrompt, onReplaceAgentPrompt, onPrepareTeacherDraft, quickEntryOpen, onOpenQuickEntry, onNewConversation, onCloseQuickEntry, onFocusAgentChat }: Props) {
+export function EduPiEducationPanel({ initialModule = "home", refreshKey, activeAgentSessionId, onActivateAgentSession, chatPanel, reminderPanel, chatSidebar, chatSidebarResizer, onChatLayoutChange, chatSidebarSuspended = false, readOnlyRefreshActive = true, chatPreviewForeground = false, renderFilePreview, onOpenAdmin, onOpenSettings, onOpenProactive, onOpenGuide, onOpenPhoneControl, onPrepareAgentPrompt, onReplaceAgentPrompt, onPrepareTeacherDraft, onSendAgentPrompt, quickEntryOpen, onOpenQuickEntry, onNewConversation, onCloseQuickEntry, onFocusAgentChat }: Props) {
   const [workspaceScopeVersion, setWorkspaceScopeVersion] = useState(getEduPiEducationScopeVersion);
   const [pageVisible, setPageVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
   useEffect(() => {
@@ -1187,6 +1188,15 @@ export function EduPiEducationPanel({ initialModule = "home", refreshKey, active
     setDrawer("file");
   }, [education]);
 
+  useEffect(() => {
+    const handleOpenFileEvent = (event: Event) => {
+      const targetPath = (event as CustomEvent<{ path?: string }>).detail?.path;
+      if (typeof targetPath === "string" && targetPath.trim()) openFile(targetPath);
+    };
+    window.addEventListener("edupi-open-file", handleOpenFileEvent);
+    return () => window.removeEventListener("edupi-open-file", handleOpenFileEvent);
+  }, [openFile]);
+
   const reminderDocumentId = searchParams.get("document");
   useEffect(() => {
     if (!reminderDocumentId || !education) return;
@@ -1217,6 +1227,41 @@ export function EduPiEducationPanel({ initialModule = "home", refreshKey, active
       requestAnimationFrame(onFocusAgentChat);
       return;
     }
+    if (item.kind === "agent") {
+      if (onSendAgentPrompt) {
+        onSendAgentPrompt(item.targetKey);
+      } else {
+        setFileReturnTaskKey(null);
+        setAgentTask(null);
+        setPendingAgentPromptMode("replace");
+        setPendingAgentPrompt(item.targetKey.trim());
+        selectView("chat");
+      }
+      return;
+    }
+    if (item.kind === "view") {
+      if (item.targetKey === "proactive") { onOpenProactive(); return; }
+      if (item.targetKey === "reminders") { router.replace("/?edupi=1&module=home&view=chat&reminders=1", { scroll: false }); return; }
+      if (item.targetKey === "settings") { onOpenSettings(); return; }
+      if (item.targetKey === "context") { setContextOpen(true); return; }
+      if (isWorkbenchView(item.targetKey)) selectView(item.targetKey);
+      return;
+    }
+    if (item.kind === "student") {
+      const student = education?.students.find((entry, index) => studentRecordKey(entry, index) === item.targetKey);
+      if (student) {
+        setSelectedStudentId(item.targetKey);
+        router.replace(`/?edupi=1&module=students&view=homeroom&student=${encodeURIComponent(item.targetKey)}`, { scroll: false });
+      }
+      return;
+    }
+    if (item.kind === "document") {
+      const document = education?.continuity.documents.find((entry) => entry.id === item.targetKey);
+      if (document && education?.workspace) {
+        openFile(`${education.workspace.replace(/[\\/]$/, "")}/${document.path}`);
+      }
+      return;
+    }
     if (item.kind === "task" || item.kind === "artifact") {
       const task = tasks.find((value) => taskKey(value) === item.targetKey);
       if (task) selectTask(task, item.kind === "artifact" ? "artifact" : "brief");
@@ -1234,7 +1279,7 @@ export function EduPiEducationPanel({ initialModule = "home", refreshKey, active
       sourceLabel: event.source === "teacher" ? "教师" : event.source === "official_school_calendar" ? "学校校历" : event.type || "校历",
       statusLabel: calendarQuickEntryStatusLabel(event),
     });
-  }, [education?.calendar, onCloseQuickEntry, onFocusAgentChat, selectCalendarItem, selectTask, selectView, tasks]);
+  }, [education, onCloseQuickEntry, onFocusAgentChat, onOpenProactive, onOpenSettings, onSendAgentPrompt, openFile, router, selectCalendarItem, selectTask, selectView, tasks]);
 
   const openTaskFile = useCallback((path: string) => {
     openFile(path);
@@ -1557,7 +1602,7 @@ export function EduPiEducationPanel({ initialModule = "home", refreshKey, active
     >
       {desktopChrome.isDesktop ? <div className="edupi-window-drag-region" {...desktopChrome.dragRegionProps}><WindowControls /></div> : null}
       {educationFileDragOver ? <div className="edupi-global-material-drop" role="status" aria-live="polite"><strong>放入 EduPi</strong><span>松开后识别材料、日程与课表</span></div> : null}
-      <EduPiNavigationRail activeView={activeView} pendingReviewCount={pendingCount + c1PendingCount + factPendingCount + teacherContextPendingCount} runningAgentCount={runningAgentCount} memoryCount={education.continuity.memories.filter((memory) => memory.state === "active" && isUserFacingMemory(memory)).length} workspaceLabel={context?.school || context?.name || "教师工作区"} collapsed={navigationRail.collapsed} onSelect={selectView} onOpenAdmin={onOpenAdmin} onOpenSettings={onOpenSettings} onOpenProactive={onOpenProactive} onOpenGuide={onOpenGuide} onOpenPhoneControl={onOpenPhoneControl} onCollapse={navigationRail.toggle} />
+      <EduPiNavigationRail activeView={activeView} pendingReviewCount={pendingCount + c1PendingCount + factPendingCount + teacherContextPendingCount} runningAgentCount={runningAgentCount} memoryCount={education.continuity.memories.filter((memory) => memory.state === "active" && isUserFacingMemory(memory)).length} workspaceLabel={context?.school || context?.name || "教师工作区"} collapsed={navigationRail.collapsed} onSelect={selectView} onOpenAdmin={onOpenAdmin} onOpenSettings={onOpenSettings} onOpenProactive={onOpenProactive} onOpenGuide={onOpenGuide} onOpenPhoneControl={onOpenPhoneControl} onOpenQuickEntry={onOpenQuickEntry} onCollapse={navigationRail.toggle} />
       <div className="edupi-teacher-app">
         <div ref={chatBodyRef} className={`edupi-teacher-body${activeView === "chat" ? " is-chat" : ""}${showingReminders ? " is-reminders" : ""}${bodyControlsVisible ? " has-body-controls" : ""}${detailSurfaceOpen ? " has-detail-surface" : ""}${objectSiderAvailable ? " has-object-sider" : ""}${objectSiderAvailable && effectiveObjectNavigationCollapsed ? " is-object-sider-collapsed" : ""}${inspectorAvailable && inspectorOpen ? " has-inspector" : ""}${hasTaskPane ? " has-task-pane" : ""}`} style={bodyControlStyle}>
           {bodyControlsVisible ? <div className="edupi-teacher-body__controls">{loadError ? <button className="edupi-teacher-body__icon-button" type="button" onClick={retryLoadWorkspace} aria-label="重试读取工作区" title={`重试读取工作区：${loadError}`}><RetryWorkspaceIcon /></button> : null}{inspectorAvailable ? <button className={`edupi-teacher-body__icon-button${inspectorOpen ? " is-open" : ""}`} type="button" onClick={toggleInspector} aria-label={inspectorOpen ? "收起检查" : "打开检查"} title={inspectorOpen ? "收起检查" : "打开检查"} aria-pressed={inspectorOpen}><InspectorIcon /></button> : null}</div> : null}
@@ -1577,7 +1622,7 @@ export function EduPiEducationPanel({ initialModule = "home", refreshKey, active
             </div> : null}
             {activeView === "tasks" && activeTask ? <EduPiTaskWorkspace workReview={activeWorkReview} workCandidate={education.workCandidates.find(item => item.taskId === activeTask.id) ?? null} files={education.generatedArtifacts} artifactsUnavailable={education.workspaceResourcesUnavailable} task={activeTask} workCase={workCaseForTask(education, activeTask.id)} stage={taskStage} workspace={education.workspace} context={context} reviewEnabled={(activeWorkReview ? education.capabilities.workCandidateReview : education.capabilities.taskReview).enabled} reviewReason={(activeWorkReview ? education.capabilities.workCandidateReview : education.capabilities.taskReview).reason} reviewBusy={reviewBusy} reviewMessage={reviewMessage} agentSession={activeTask.id ? education.taskSessions[activeTask.id] ?? null : null} taskSessionBusy={taskSessionBusy} taskSessionError={taskSessionError} onStage={selectStage} onReview={reviewTask} onOpenAgent={openAgent} onOpenFile={openFile} /> : null}
             {activeView === "tasks" && !activeTask ? <main className="edupi-module-workspace"><header className="edupi-module-heading"><div><h1>暂无任务</h1></div><button type="button" onClick={openUpload}>上传材料</button></header></main> : null}
-            {activeView !== "chat" && activeView !== "tasks" && activeView !== "review" ? <EduPiWorkspaceViews view={activeView} data={education} context={context} memoryScopes={memoryScopes} teachingSkills={teachingSkills} kernelState={kernelState} query={query} selectedStudentId={selectedStudentId} selectedObjectId={selectedObjectId} runningAgentCount={runningAgentCount} stagedMaterials={stagedMaterials} stagingBusy={materialStagingBusy || educationIntakeBusy} intakeBusy={educationIntakeBusy} stagingMessage={materialStagingMessage ? { text: materialStagingMessage.text, tone: materialStagingMessage.tone } : null} calendarSelection={calendarSelection} onCalendarSelection={selectCalendarItem} onTask={selectTask} onTaskDetail={openTaskDetail} onEducation={commitEducationSnapshot} onStudent={selectStudent} onObject={selectObject} onNavigate={selectView} onUpload={openUpload} onIntakeMaterial={intakeStagedMaterial} onRemoveStagedMaterial={removeStagedMaterialEntry} onImportCalendar={importCalendarEvent} onImportTimetable={importTimetableSlot} onOpenContext={() => setContextOpen(true)} onOpenQuickEntry={onOpenQuickEntry} onNewConversation={() => onNewConversation(education.workspace)} onOpenAdmin={onOpenAdmin} onOpenFile={openFile} onStartAgent={(prompt, mode) => startAgent(prompt, mode)} onTeachingSkills={setTeachingSkills} onCreateTask={createBoardTask} onMoveTask={moveBoardTask} onDeleteEntity={deleteEntity} onReviewTarget={focusC1Review} /> : null}
+            {activeView !== "chat" && activeView !== "tasks" && activeView !== "review" ? <EduPiWorkspaceViews view={activeView} data={education} context={context} memoryScopes={memoryScopes} teachingSkills={teachingSkills} kernelState={kernelState} query={query} selectedStudentId={selectedStudentId} selectedObjectId={selectedObjectId} runningAgentCount={runningAgentCount} stagedMaterials={stagedMaterials} stagingBusy={materialStagingBusy || educationIntakeBusy} intakeBusy={educationIntakeBusy} stagingMessage={materialStagingMessage ? { text: materialStagingMessage.text, tone: materialStagingMessage.tone } : null} calendarSelection={calendarSelection} onCalendarSelection={selectCalendarItem} onTask={selectTask} onTaskDetail={openTaskDetail} onEducation={commitEducationSnapshot} onStudent={selectStudent} onObject={selectObject} onNavigate={selectView} onUpload={openUpload} onIntakeMaterial={intakeStagedMaterial} onRemoveStagedMaterial={removeStagedMaterialEntry} onImportCalendar={importCalendarEvent} onImportTimetable={importTimetableSlot} onOpenContext={() => setContextOpen(true)} onOpenQuickEntry={onOpenQuickEntry} onNewConversation={() => onNewConversation(education.workspace)} onOpenAdmin={onOpenAdmin} onOpenFile={openFile} onStartAgent={(prompt, mode) => startAgent(prompt, mode)} onSendAgent={onSendAgentPrompt} onTeachingSkills={setTeachingSkills} onCreateTask={createBoardTask} onMoveTask={moveBoardTask} onDeleteEntity={deleteEntity} onReviewTarget={focusC1Review} /> : null}
           </div>
           </EduPiChatSidebarFrame>
           {inspectorAvailable ? <EduPiInspector open={inspectorOpen} data={education} task={activeTask} onClose={toggleInspector} onOpenAgent={openAgent} onStage={selectStage} /> : null}

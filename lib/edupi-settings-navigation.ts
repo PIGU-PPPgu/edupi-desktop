@@ -41,6 +41,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingSearchResult[] = [
   { id: "applications", label: "应用连接", section: "connections", path: "AI 与服务 / 应用连接", keywords: "OpenConnector 连接器 授权 OAuth GitHub 飞书 钉钉 企业微信 邮箱 云盘 Google 应用 服务" },
   { id: "automation-status", label: "自动运行状态", section: "readiness", path: "AI 与服务 / 自动运行", keywords: "概览 自主运行 主动运行 调度 后台计划 待交付" },
   { id: "automation-domains", label: "主动运行范围", section: "readiness", path: "AI 与服务 / 自动运行", keywords: "试用 课前准备 学生跟进 校历行政 课后复盘 家长沟通" },
+  { id: "core-autonomy", label: "Core 自主闭环", section: "readiness", path: "AI 与服务 / 自动运行", keywords: "L4-W L5 RSI 教研情报 主动工作区 动态技能 知情同意 自主演进" },
   { id: "automation-history", label: "最近运行", section: "readiness", path: "AI 与服务 / 自动运行", keywords: "运行记录 失败记录 待确认 执行记录 结果" },
   { id: "computer-use", label: "桌面控制", section: "devices", path: "本机 / 设备与权限", keywords: "辅助功能 屏幕录制 电脑控制 系统权限 授权" },
   { id: "mobile", label: "手机继续对话", section: "devices", path: "本机 / 设备与权限", keywords: "手机控制 局域网 配对 二维码 phone mobile" },

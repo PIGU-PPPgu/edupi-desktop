@@ -31,7 +31,7 @@ export type ReminderMetrics = {
 type Store = { version: 1; items: Reminder[]; notifications?: Reminder[]; activity?: ReminderActivity[];
   attentionOutbox?: ReminderAttentionOutcome[]; attentionOverflow?: Record<string, ReminderAttentionOutcome[]>; attentionScanOffset?: number };
 export type ReminderClaim = { id: string; attemptId: string; attemptedAt: string };
-type ReminderAction = { id: string; type: "read" | "dismiss" | "handled" | "snooze" | "claim_notifications" | "begin_notification_send" | "release_notification" | "rearm_notification" | "notification_unknown" | "notification_deferred" | "notification_delivered" | "notification_failed" | "notification_opened" | "mark_attention_routes" | "bind_attention_carrier" | "ack_attention_outcome" | "set_attention_scan_offset"; attemptedAt?: string; attemptId?: string; claims?: ReminderClaim[]; taskId?: string; routes?: ReminderAttentionRouteMark[]; outcomeId?: string; instanceId?: string; scanOffset?: number };
+type ReminderAction = { id: string; type: "read" | "read_all" | "dismiss" | "handled" | "snooze" | "claim_notifications" | "begin_notification_send" | "release_notification" | "rearm_notification" | "notification_unknown" | "notification_deferred" | "notification_delivered" | "notification_failed" | "notification_opened" | "mark_attention_routes" | "bind_attention_carrier" | "ack_attention_outcome" | "set_attention_scan_offset"; attemptedAt?: string; attemptId?: string; claims?: ReminderClaim[]; taskId?: string; routes?: ReminderAttentionRouteMark[]; outcomeId?: string; instanceId?: string; scanOffset?: number };
 type ReminderStoreResult = Store & { metrics: ReminderMetrics; notificationTransitionApplied: boolean; nativeDispatchId?: string };
 type ReminderStoreOptions = { selectNotifications?: (items: readonly Reminder[]) => Promise<readonly Reminder[]>; sourceFingerprint?: (item: Reminder) => string;
   authorizeNativeSend?: (items: readonly Reminder[]) => Promise<boolean>; currentTime?: () => number };
@@ -239,7 +239,16 @@ export async function updateReminderStore(file: string, snapshot: Record<string,
       if (!Number.isSafeInteger(action.scanOffset) || action.scanOffset! < 0) throw new Error("提醒扫描位置无效");
       state.attentionScanOffset = action.scanOffset;
     }
-    if (action && !["claim_notifications", "begin_notification_send", "mark_attention_routes", "bind_attention_carrier", "ack_attention_outcome", "set_attention_scan_offset"].includes(action.type)) {
+    if (action?.type === "read_all") {
+      const at = new Date(now).toISOString();
+      for (const item of state.items) {
+        if (!item.withdrawn && !item.handled && !item.read) {
+          item.read = true;
+          addActivity(state, { type: "read", reminderId: item.id, taskId: item.taskId, at });
+        }
+      }
+    }
+    if (action && !["read_all", "claim_notifications", "begin_notification_send", "mark_attention_routes", "bind_attention_carrier", "ack_attention_outcome", "set_attention_scan_offset"].includes(action.type)) {
       const items = matchingItems(state, action);
       if (!items.length) throw new Error("提醒不存在");
       const at = new Date(now).toISOString();

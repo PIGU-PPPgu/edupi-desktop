@@ -1,5 +1,17 @@
 # EduPi 产品闭环 PR 路线图
 
+2026-12-01 M53 Core 深度优化 × 全端升级适配 Core `4fc48e77`（基于 `origin/main` `800f2b15`）：**开发源码、真 Core 子进程集成与隔离浏览器全栈 E2E 验收通过；签名安装包、TestFlight 打包与外部生产认证门禁（E-R04 / E-BLIND / E-DESKTOP / E-TEACHER）继续独立记录、未放行。**
+- **Core 分支**（`PIGU-PPPgu/edupi` PR #482，原开发分支 `codex/core-runtime-bridge-optimization-20261201` 提交 `4fc48e770e3202775ca7d07bec054aed402c7cac`，Rebase 合入 `main` 提交 `88464227bb23864463059903e3bd133809610d88`）：
+  1. 修复 `core_runtime_daemon.mjs`：`rsi_status_read` 注入实时 `live_telemetry`（ProactiveBench F1/FAR、L4-W 受阻率、L5 拒收率与反思种子），`rsi_cycle_run` 缺省自动采集实时 L4-W/L5 遥测与 `l5_reflection` 轨迹种子（消除旧版 `?? 0` 硬编码），新增严格 TypeBox 校验的 `rsi_skills_read` RPC 并加入长耗时白名单。
+  2. 优化 `extensions/rsi_evolution.ts`：新增严格受限回环校验的 `EDUPI_DESKTOP_RSI_URL` 降级路由（`http://127.0.0.1|localhost|::1/api/edupi/rsi`），使 4 个 RSI 工具与 Level-1 渐进披露无需单独常驻 `30359` 端口即可在桌面端对话直接运行。
+  3. 补齐 `capabilities/web-curriculum-intel-v1/capability.json` 至双组件清单并重算 `edupi-core-runtime-v1` schema 哈希、双组件清单与单写者审查矩阵。
+  4. **Core 实测证据**：`check:core-runtime-contract`（`sha256:7160b2be...`）、`check:core-runtime-manifest`（`runtime: sha256:bb75d00b...` / `desktop: sha256:a56ebdb5...`）、`test:web-intelligence`（22/22）、`test:l5-workspace`（8/8）、`test:rsi-v2`（134+3 项含 `test_rsi_extension` 18 项）、`eval:autonomy-scorecard`（`L5-Core-Candidate` / 5 柱隔离门全绿，外部 E-R04/E-BLIND/E-DESKTOP/E-TEACHER 诚实保留 `BLOCKED_EXTERNAL`）、`test:bridge-transport-parity`、`test_core_runtime_writer_detector`（639 项全绿）、`test_edupi_c1_capability`、`test_core_runtime_daemon`（44 项全绿）全部通过。
+- **Desktop 分支**（`codex/desktop-agent-ux-20261201`）：
+  1. 升级 `contracts/edupi-core-compat.json`、`lib/edupi-bridge-manifest.ts` 与 `lib/edupi-bridge-contract.test.mjs` 精确固定 Core `4fc48e77` 及双清单文件 SHA-256；扩展 `desktop/core-runtime-host.mjs`、`lib/edupi-runtime-supervisor.ts`、`lib/edupi-runtime-health.ts` 与 `/api/edupi/status` 默认激活 L4-W / L5 / RSI 自主闭环（RSI 对话蒸馏默认关闭，`external_send=false`，`fact_write=false`）；`lib/edupi-runtime.ts` 与 `lib/rpc-manager.ts` 接入 `web_intelligence.ts` / `rsi_evolution.ts` 与 `EDUPI_DESKTOP_RSI_URL`。
+  2. 新增 `lib/edupi-core-autonomy.ts` 及 `/api/edupi/web-intel`、`/api/edupi/l5-workspace`、`/api/edupi/rsi` 三条路由；新增 `components/EduPiCoreAutonomyPanel.tsx`（设置 → 自动运行）、升级 `EduPiProactiveHub.tsx`（透出 L5 `surface_now` 建议并支持一键反馈）与 `EduPiCoreCompatibility.tsx`（展示自主引擎实时激活状态）。
+  3. **Desktop 实测证据**：针对真实 Core `4fc48e77` 运行 `edupi-bridge-contract` / `edupi-runtime-health` / `edupi-core-root` / `edupi-runtime` / `core-runtime-host` / `edupi-runtime-supervisor` 共 **73/73** 通过（0 跳过）；`lib/edupi-core-autonomy-routes.test.mjs` 真 Core 子进程全闭环通过；`tsc --noEmit` 0 错、targeted `eslint` 0 错 0 警、`EduPiAdminPanel` & `EduPiProactiveHub` 5/5 通过；隔离 Next.js 开发服务（`PORT=30199` + 真 Core `4fc48e77` + `/private/tmp/edupi-data-m53-e2e`）Playwright Chromium E2E 全部通过（`M53_DESKTOP_REAL_CORE_E2E_PASSED`，0 页面/API 错误）：实证 L5 感知与拒收误差 `0.76` 自动驱动 RSI 将 L5 阈值从 `0.72` 调优至 `0.76` 并合成真实动态 Swarm Skill，且知情同意开启/撤回清除均经整页重载验证真实落盘；已目视验收 4 张截图（`m53-desktop-autonomy-l5-light.png` / `m53-desktop-autonomy-rsi-light.png` / `m53-desktop-autonomy-rsi-dark.png` / `m53-desktop-compat-light.png`）。
+  4. **产物清理与未验证边界**：已停机并删除 `.next/`（697 MiB）与 `/private/tmp/edupi-data-m53-e2e`、`m53-next-dev.log` 及临时脚本（根分区可用 `663 GiB`）；尚未打包/签名 macOS `.app`、未推送远端或发布 Release，Windows 构建继续暂停。
+
 2026-11-23 R24.4c 风险续修最新状态：生产源码 `fd6c736`，候选 `.125`。云错误状态、提醒相对路径、本地备课/绑定误回落、材料丢 ACK、会话创建依赖、聊天完整请求持久化、账号草稿隔离、读取 scope 隔离、fenced journal 恢复及 queued 界面反馈已修复；真实 HTTPS 复验材料、聊天请求精确重放和不同实例接管。最终源码整套 5,321 tests／5,245 passed／0 failed／76 conditional skipped，types 通过，lint 0 errors／7 warnings；跳过不计通过。PR523 普通合并及同源 Mac 签名安装发布继续单独记录，尚未完成。Mac 原生操作实际返回 `screen_locked`；物理设备清单仍只有 simulated，两个外部条件不影响继续 CLI 和签名准备。证据见 [R24.4c 验收](../acceptance/2026-11-22-mobile-api-sync/README.zh-CN.md)。
 
 2026-11-23 R24.4c 接续：用户要求补完剩余 Risk、实体 iPhone 登录/写入/断网/重启、Tauri WebView 冷启动，以及当前源码的 macOS 签名、公证、安装、升级和 Release。基线为 PR519 merge `81f53d02` 加 PR520 版本提交；以下逐项记录，整体仍为**部分实现**，不得以一个 PR 或模拟器编译完成代替全部验收。Windows 继续按用户明确要求暂停。
@@ -1583,3 +1595,42 @@ R18的历史紧凑版为 `25f799bd`，该方向现已被用户纠正，由同日
 ## 2026-10-26 R18 主导航与全应用折叠
 
 本机子项验收通过：`cafce3a4`已安装，97个原生披露站点及聊天自定义展开按钮共享新样式；主导航采用中性选中，二级栏整列收起、标题栏恢复。真实宽窄窗、查询/滚动/焦点、学生和日程详情、跨模块、代表性披露、模型草稿和冷启动通过；2575通过/40环境跳过/0失败，类型及完整lint通过。314保护文件无增删，业务与配置保持，运行态和custom追加单列；6生成目录与2临时App清理约5.12GiB。既有Runtime/用量异常、跨平台、全部数据分支和公开升级不计通过；用户视觉认可待判断，R23仍部分实现。[完整实机与清理证据](../acceptance/2026-10-23-admin-settings-redesign.md#2026-10-26-主导航与全应用折叠重做)。
+
+## 2026-12-01 M51 桌面端 Agent 主控 × 零学习成本 × 提前做完（开发版验收通过，待打包发布）
+
+- **代码范围与分支**：基于 `origin/main`（`0fac80f2`）的独立工作树 `codex/desktop-agent-ux-20261201`（主仓库脏分支与真实教师数据零改动）。
+- **核心改动**：
+  1. **Agent 桌面主控总线升级**（`lib/edupi-desktop-control.ts`、`lib/edupi-desktop-tool.ts`、`components/AppShell.tsx`、`components/EduPiEducationPanel.tsx`、`components/EduPiAgentActionToast.tsx`）：补齐 `open_document`、`open_file`（严格限定 `.edupi/` 内相对路径）、`open_student`、`open_proactive`、`open_reminders`；工具提示引导 Agent 生成产物后主动直开预览；新增悬浮操作 HUD 与「返回上页」一键撤销回退。
+  2. **全局 `⌘K` Agent 万能指令面板**（`lib/edupi-quick-entry.ts`、`components/EduPiQuickEntry.tsx`、`components/EduPiNavigationRail.tsx`）：支持学生档案、简报文档、页面视图直达，输入任意自然语言直接以「AI 执行」置顶并回车直发对话（`ChatWindow` 新增 `quickCommandText` 直发通道），主导航新增 `快速指令 ⌘K` 入口。
+  3. **首页一句话主控框 ×「已替你备好」交付托盘 × L4 可直开**（`lib/edupi-ready-deliverables.ts`、`components/EduPiHomeCommandCenter.tsx`、`components/EduPiWorkspaceViews.tsx`、`components/EduPiTodayWork.tsx`）：首页首屏置顶直发主控框与基于真实上下文的 3 个快捷指令胶囊；自动聚合今日简报与已就绪备课产物，提供一键「直接打开 / 让 AI 微调」；修复 L4 自动准备条目无法点击问题，支持直开对应产物或任务。
+  4. **体感与零打扰闭环**（`lib/edupi-reminder-action.ts`、`lib/edupi-reminder-store.ts`、`components/EduPiProactiveHub.tsx`、`components/EduPiReminderInbox.tsx`、`app/edupi-home-launchpad.css`、`app/edupi-workbench.css`）：新增原子幂等 `read_all` 接口并在提醒中心与主动协作浮层提供「全部已读」一键清零呼吸灯；消除主动协作 30 秒轮询时的白屏加载闪烁；补齐亮/暗双色原生样式与减弱动效降级。
+- **验证证据（2026-12-01，隔离开发版 + 合成测试数据）**：
+  - 静态检查：`node_modules/.bin/tsc --noEmit` 0 错误；`npm run lint`（ESLint + `check:branding` 2/2）0 错误。
+  - 自动化单测：16 个测试文件 **98/98 通过**（含 `edupi-desktop-control` 路径穿越拦截、`edupi-desktop-tool` 新动作、`edupi-quick-entry` 学生/简报/视图/AI 执行、`edupi-ready-deliverables` 聚合去重、`edupi-reminder-read-all` 原子幂等，及全套 `EduPiWorkbench`/`EduPiTodayWork`/`EduPiHomeLaunchpad` 回归）。
+  - 隔离真实浏览器端到端操作（`127.0.0.1:30199` + 隔离 Core `fc89b3bc` + `/private/tmp/edupi-data-m51-e2e` 合成数据，Chromium `1440×900`）：验证亮/暗双色首页首屏双卡托盘渲染、点击「直接打开」实时渲染教案 Markdown 与公式、全局 `⌘K` 搜「王小明」直达档案与自然语言回车直跳干净 `view=chat`、提醒中心 3 条未读点击「全部已读」（HTTP 200）后清零且整页刷新持久化为 0、首页主控框提交直达对话；全程 0 控制台错误、0 页面异常、0 个 5xx。
+  - 本地产物清理：已停止隔离开发服并删除工作树 `.next/` 及 `/private/tmp/edupi-{core,data,state}-m51-e2e`，执行 `edupi` `git worktree prune`。
+- **未验证条件（明确边界）**：未打包或安装 macOS `.app` / Windows / Linux 安装包，未在真机登录真实 LLM 执行完整端到端模型生成，未合并至 `main` 或公开发布；用户主观观感待亲自试用确认。
+
+## 2026-12-01 M52 菁优网（yoyoai）& 21世纪教育（21cnjy）题库 MCP 接入（开发版实时 DCR 验收通过，待真账号授权与打包）
+
+- **代码范围与分支**：独立工作树 `codex/desktop-agent-ux-20261201`（主仓库脏分支与真实教师数据零改动）。
+- **核心改动**：
+  1. **通用 MCP OAuth 2.1 + PKCE S256 + RFC 7591 DCR 引擎**（`lib/edupi-question-bank-mcp.ts`、`lib/edupi-question-bank-mcp.test.mjs`）：覆盖 `https://api.jyeoo.com/mcp` 与 `https://mcp.21cnjy.com/mcp`；自动完成 `/.well-known` 发现、动态客户端注册、本机临时 `127.0.0.1:0` 回调监听、PKCE 换码、到期或 HTTP 401 自动 `refresh_token` 轮换、21世纪教育 `X-Api-Key` 直连校验、Streamable-HTTP JSON/SSE 响应解析、HTTP 429 保留凭证与 `.edupi/connectors/question-banks.json` 原子 `0600` 持久化（API 与状态返回零令牌泄露）。
+  2. **桌面端接口、Agent 工具与设置页连接 UI**（`app/api/edupi/question-banks/route.ts`、`lib/edupi-question-bank-tools.ts`、`lib/edupi-question-bank-tools.test.mjs`、`lib/rpc-manager.ts`、`components/EduPiQuestionBankCard.tsx`、`components/EduPiAdminPanel.tsx`、`app/edupi-admin.css`）：向 Agent 注册 `edupi_jyeoo_mcp` 与 `edupi_21cnjy_mcp`（内置官方 SKILL 搜卷/组卷细目表/21cnjy GBK `ditto -x -k` 与安全红线规范）；「设置 → 应用连接」新增题库与教学资源双卡片，支持一键打开浏览器微信扫码授权、实时二维码展示、复制链接/复制二维码图片/保存二维码、2 秒状态轮询自动完成、测试连接、断开及 21世纪教育校网通密钥直连。
+- **验证证据（2026-12-01，隔离开发版 + 真实线上 DCR 端点）**：
+  - 静态检查与单测：`node_modules/.bin/tsc --noEmit` 0 错误；`npm run lint`（ESLint + `check:branding` 2/2）0 错误；`node --test lib/edupi-question-bank-mcp.test.mjs lib/edupi-question-bank-tools.test.mjs components/EduPiAdminPanel.test.mjs` **6/6 通过**。
+  - 隔离浏览器端到端操作（`127.0.0.1:30199` + `/private/tmp/edupi-data-m52-e2e`，Chromium `1440×900`）：打开「设置 → 应用连接」渲染双题库卡片；分别点击菁优网和 21世纪教育「打开浏览器扫码授权」，实时触发两家线上 DCR（返回真实 `https://api.jyeoo.com/oauth/authorize` 与 `https://www.21cnjy.com/oauth/authorize`）并渲染二维码与 4 项操作按钮；验证亮/暗双色视觉（截图 `m52-desktop-connections-light.png` / `m52-desktop-oauth-light.png` / `m52-desktop-oauth-dark.png`）并点击「取消」回收临时回调监听；全程 0 页面异常、0 个题库 API 5xx。
+  - 本地产物清理：已停止隔离开发服并删除工作树 `.next/` 及 `/private/tmp/edupi-data-m52-e2e`（根分区剩余 `661 GiB`）。
+- **未验证条件（明确边界）**：未使用真实教师微信/校网通账号走完网页扫码登录后的真实题库搜题与 zip 解压下载；未打包签名 `.app` / Windows / Linux 安装包；未合并至 `main`。
+
+## 2026-12-01 M53 & M54 Living π 教师主控首页重构 × Core `88464227` 对齐 × `v0.3.126` 发版准备
+
+- **代码范围与分支**：独立工作树 `codex/desktop-agent-ux-20261201`（基于 `origin/main` `0fac80f2`，将合入 `main` 并触发 Apple Silicon macOS `v0.3.126` 签名公证发布）。
+- **核心改动**：
+  1. **Core `88464227` 运行时契约与自主引擎闭环**（`contracts/edupi-core-compat.json`、`lib/edupi-bridge-manifest.ts`、`lib/edupi-core-autonomy.ts`、`app/api/edupi/{web-intel,l5-workspace,rsi}/route.ts`、`components/EduPiCoreAutonomyPanel.tsx`）：对齐已合入 `PIGU-PPPgu/edupi` `main`（PR #482）的精确提交 `88464227bb23864463059903e3bd133809610d88`，接入 L4-W 合规公网教研情报、L5 主动工作区与 RSI v2.1 本地习惯演化路由（严格遵守 `external_send=false`、`fact_write=false` 与 RSI 默认未开启）；自主运行面板状态与建议文案全面人话化。
+  2. **Living π 编辑美学首页与首页实时 L5 主动感知台**（`components/EduPiHomeCommandCenter.tsx`、`components/EduPiHomeLaunchpad.tsx`、`app/edupi-home-launchpad.css`、`lib/edupi-brief-preview.ts`、`lib/edupi-ready-deliverables.ts`）：彻底移除陈旧浅蓝块与大体积剪贴画图标，重塑暖纸/曜石黑 Living π 呼吸主控台，支持 `/` 键秒聚指令栏、首屏实时展示 Core 自主感知/教研情报/已习得习惯脉搏条，并将真实 Core L5 主动建议直接推演到首页卡片（支持「交给 AI 办」「记下了」「暂不打扰」回写）；彻底修复首页卡片裸露 `**` / `__` Markdown 符号问题。
+  3. **桌面端升版 `v0.3.126`**：更新 `src-tauri/pi-agent-desktop-package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/resources/component-versions.json` 与 `scripts/release-notes.md`。
+- **验证证据（2026-12-01，隔离真实 Core `88464227` 开发版实测）**：
+  - 静态与契约检查：`node_modules/.bin/tsc --noEmit` 0 错误；定向 `eslint --max-warnings=0` 0 错误 0 警告；28/28 针对性单测（含真实 Core `88464227` 契约校验、L4-W/L5/RSI 全链路路由、Markdown 清洗回归与 `EduPiHomeLaunchpad` 全套回归）全部通过。
+  - 真实 Core 隔离浏览器 E2E 与视觉复核（`127.0.0.1:30199` + Core `88464227` + `/private/tmp/edupi-data-m54-e2e`，Chromium `1440×900`）：真实写入 2 条 L5 主动建议与 1 轮 RSI 闭环（2 项已习得习惯），验证零裸露 `**`、Living π Orb 渲染、`/` 快捷键聚焦、首页 L5 卡片「记下了」写回，并逐张目视确认亮/暗双色实机截图（`m54-home-light.png` / `m54-home-dark.png`）。
+- **发版门禁**：将在合并 PR 后运行 GitHub Actions `release.yml`（`platform=macos`, `phase=draft` → 验签核对 → `phase=publish`），Windows 构建继续按用户要求暂停。
