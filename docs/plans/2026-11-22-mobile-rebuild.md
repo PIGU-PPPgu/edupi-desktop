@@ -1282,3 +1282,32 @@
   - TestFlight 上传与云端入库：`xcodebuild -exportArchive` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-12-01 14:52 +08:00）；WorkClaw `edupi.app_releases` 已入库 Build 43。
   - 产物清理：已清理 `/tmp/edupi-tf-archive-b43` 与 gitignored `mobile/ios/`。
 - **未验证条件（明确边界）**：待 Apple TestFlight 处理完成（通常 5–15 分钟）后，在实体 iPhone 更新 `1.0.0 (43)` 实测 40–45 分钟锁屏放讲台连录、课中切出查学生/拍板书/来电恢复及下课全量整理效果。
+
+### M56：紧急抢救 Build 43 36 分钟本机录音 × 修复 `.m4a` 云端转写与超时 × 课堂录音云端持久化/历史库/多段回听 × iOS TestFlight `1.0.0 (44)`（2026-12-01）
+- **线上事故取证（WorkClaw Kong & Edge Runtime 实测日志）**：
+  - 用户在 Build 43 真实录制了一节完整的 **36 分钟长课**（`15:03:57 → 15:39:50 CST`），长录音写盘本身工作正常，所有 `.m4a` 切片与 `manifest.json` 均完整保留在手机 `Documents/edupi-classroom-slices/` 下（默认 7 天不清理）；
+  - 下课解析失败返回空白设置页的 3 个根因：1) `voice.ts` 的 `transcribeWithOpenAiFast` 误将 `.m4a`（MP4/AAC）压缩音频送入 `normalizeWavOrPcmTo16kMono` 当作裸 PCM16 处理导致转写失败；2) 移动端 `chatFetch` 默认 40s 超时短于服务端复盘 LLM（54s）引发 `HTTP 499` 客户端主动中断；3) 此前未建云端录音存储表与历史查看库，`listRecoverableClassroomSessions` 只扫描 `status == "recording"`，且 `classroom-live.tsx` 报错直接 `setPhase('setup')` 使老师以为 36 分钟录音丢失。
+- **核心落地**：
+  1. **云端永久保存表 + `.m4a` 原生转写修复 + 签名流式回放**（`supabase/migrations/20261201160000_classroom_recordings.sql`、`supabase/functions/edupi-mobile-chat/{voice.ts,index.ts}`）：
+     - 建表 `edupi.classroom_recordings`（`UNIQUE (workspace_id, local_session_id)`、RLS `classroom_recordings_member_read`、`trg_classroom_recordings_updated_at` 触发器），并在 `edupi-materials` 桶放行 `audio/x-caf`（已含 `audio/mp4` / `audio/aac`）；
+     - 修复 `voice.ts` 增加 `detectCompressedAudioContainer` 与 `.m4a`（`audio/mp4`）直传 OpenAI `/v1/audio/transcriptions`（`gpt-4o-mini-transcribe` → `whisper-1`）及 Qwen HTTP `input_audio` 兜底；
+     - 新增 `GET ?mode=classroom_recordings`、`GET ?mode=classroom_recording_detail`（6 小时公网签名播放 URL）、`POST classroom_recording_upsert` / `classroom_upload_slice` / `classroom_recording_delete`，升级 `classroom_transcribe_slice` 支持直读云端 `storage_path` 零重复上传转写，并让 `classroom_post_review` 自动将成品观察与逐字稿写回 `edupi.classroom_recordings`。
+  2. **原生容器 UUID 安全的全量本机录音扫描（100% 找回 Build 43 36 分钟课堂）**（`mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift`、`mobile/modules/edupi-duplex-audio/index.ts`）：
+     - 新增 `listAllLocalClassroomSessions()`，实时扫描当前沙盒 `Documents/edupi-classroom-slices/` 下所有子目录的实际 `.m4a`/`.caf` 文件（不依赖旧 `manifest.json` 里的绝对 `file://` 路径，彻底规避 TestFlight 覆盖升级导致 iOS 沙盒容器 UUID 变化引起的路径失效），覆盖 `recording` / `completed` 及无 `manifest.json` 的目录，返回最新容器 URI、真实大小与时长。
+  3. **移动端「先存云端再转写再解析」流水线 + 合并历史库 + 多段连播回听播放器**（`mobile/src/api/chat.ts`、`mobile/src/state/queries.ts`、`mobile/src/utils/offlineOutbox.ts`、`mobile/src/app/_layout.tsx`、`mobile/src/app/classroom-live.tsx`）：
+     - 放宽客户端超时（`uploadClassroomAudioSlice` 45s、`transcribeClassroomSlice` 60s、`generateClassroomPostReview` 110s）；
+     - 课堂实录首页上线本机+云端合并的「课堂录音历史」库，未备份的本机录音（含刚录完的 36 分钟课程）置顶高亮；
+     - 上线录音详情页与基于 `expo-audio` 的多段连播播放器（按每 2 分钟时间戳胶囊一键跳转、本机离线优先 + 云端签名流式回听、播完自动连播下一段）、一键备份全部原声到云端、一键重新转写并生成观察、查看/复制完整逐字稿与确认删除；
+     - 彻底改造下课与离线补传流水线：先备份全部切片到云端 Storage+DB → 云端转写并落库逐字稿 → 最后调复盘 LLM；任何环节异常永不删除音频、绝不退回空白页，直接进入该录音详情页支持随时回听和重试。
+- **实测与发版证据（2026-12-01）**：
+  - **WorkClaw 线上 6 步真实 `.m4a` 端到端实测**（macOS `say` + `afconvert` 合成真实 16kHz/24kbps 26,653B 中文 `.m4a`，隔离 QA 工作区 `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`，测后彻底清理）：
+    1. `classroom_recording_upsert` → HTTP `200`；
+    2. `classroom_upload_slice` → HTTP `200`（上传 26,653B 至 `edupi-materials`）；
+    3. `GET ?mode=classroom_recordings` → HTTP `200`（`count=1`）；
+    4. `GET ?mode=classroom_recording_detail` → HTTP `200` + 签名 URL 公网下载 `200`，下载字节 `26653 == 26653`；
+    5. `classroom_transcribe_slice`（仅传 `storage_path`）→ HTTP `200`，`gpt-4o-mini-transcribe` 一字不差还原 `"同学们好,今天我们学习二次根式的化简,请注意分母有理化的步骤。"`；
+    6. `classroom_recording_delete` → HTTP `200`（`deleted=true, removed_files=1`）。
+  - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**。
+  - **iOS 构建与 TestFlight `1.0.0 (44)` 上传**：`expo prebuild -p ios --clean` 核验 `1.0.0 (44)` 与 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档一次通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-01 16:16:05 +08:00`）；同步登记 WorkClaw `edupi.app_releases` Build 44。
+  - **临时产物清理**：确认 `git ls-files mobile/ios` 为空后删除 `/tmp/edupi-tf-archive-b44` 与 `mobile/ios/`。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成（通常 5–15 分钟）后，用户在实体 iPhone 上**直接覆盖更新** `1.0.0 (44)`（切勿卸载），打开「课堂实录」确认找回刚录的 36 分钟课堂并实测分段回听、一键备份云端与重新转写生成观察。

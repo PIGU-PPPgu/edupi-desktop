@@ -859,6 +859,12 @@ public class EduPiDuplexAudioModule: Module {
       }
     }
 
+    Function("listAllLocalClassroomSessions") { () -> [[String: Any]] in
+      return self.classroomQueue.sync {
+        return self.listAllLocalClassroomSessionsLocked()
+      }
+    }
+
     Function("discardClassroomSession") { (sessionId: String) -> Bool in
       return self.classroomQueue.sync {
         return self.discardClassroomSessionLocked(sessionId: sessionId)
@@ -1433,7 +1439,7 @@ public class EduPiDuplexAudioModule: Module {
     }
   }
 
-  private func listRecoverableClassroomSessionsLocked() -> [[String: Any]] {
+  private func listAllLocalClassroomSessionsLocked() -> [[String: Any]] {
     let fm = FileManager.default
     guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return [] }
     let rootDir = docs.appendingPathComponent("edupi-classroom-slices", isDirectory: true)
@@ -1444,29 +1450,90 @@ public class EduPiDuplexAudioModule: Module {
     ) else {
       return []
     }
+    let allowedAudioExts: Set<String> = ["m4a", "caf", "aac", "wav", "mp3"]
     var out: [[String: Any]] = []
     for dir in dirs {
+      let isDir = (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+      if !isDir { continue }
+
       let manifestUrl = dir.appendingPathComponent("manifest.json")
-      guard let data = try? Data(contentsOf: manifestUrl),
-            var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-        continue
+      var manifestObj: [String: Any] = [:]
+      if let data = try? Data(contentsOf: manifestUrl),
+         let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+        manifestObj = parsed
       }
-      let sid = (obj["sessionId"] as? String) ?? dir.lastPathComponent
-      let status = (obj["status"] as? String) ?? ""
-      if status != "recording" { continue }
+
+      let sid = (manifestObj["sessionId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? dir.lastPathComponent
       if classroomRunning && sid == classroomSessionId { continue }
 
-      let rawUris = (obj["sliceUris"] as? [String]) ?? []
-      let validUris = rawUris.filter { uri in
-        guard let url = URL(string: uri) else { return false }
-        let attrs = try? fm.attributesOfItem(atPath: url.path)
-        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        return size > 512
+      // Always scan live directory files instead of trusting manifest sliceUris!
+      // On iOS TestFlight / App Store updates, the sandbox container UUID changes while Documents/ is preserved,
+      // which invalidates old absolute file:// paths saved inside manifest.json.
+      guard let children = try? fm.contentsOfDirectory(
+        at: dir,
+        includingPropertiesForKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey],
+        options: [.skipsHiddenFiles]
+      ) else {
+        continue
       }
-      if validUris.isEmpty { continue }
+
+      var validFiles: [(url: URL, size: Int64, createdAt: Double, modifiedAt: Double)] = []
+      for fileUrl in children {
+        let ext = fileUrl.pathExtension.lowercased()
+        if !allowedAudioExts.contains(ext) { continue }
+        let vals = try? fileUrl.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
+        let attrs = try? fm.attributesOfItem(atPath: fileUrl.path)
+        let size = Int64(vals?.fileSize ?? ((attrs?[.size] as? NSNumber)?.intValue ?? 0))
+        if size <= 512 { continue }
+        let cDate = vals?.creationDate ?? (attrs?[.creationDate] as? Date) ?? Date()
+        let mDate = vals?.contentModificationDate ?? (attrs?[.modificationDate] as? Date) ?? cDate
+        validFiles.append((fileUrl, size, cDate.timeIntervalSince1970, mDate.timeIntervalSince1970))
+      }
+      if validFiles.isEmpty { continue }
+
+      validFiles.sort { $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
+
+      let freshUris = validFiles.map { $0.url.absoluteString }
+      let totalBytes = validFiles.reduce(Int64(0)) { $0 + $1.size }
+      let earliestTs = validFiles.map { $0.createdAt }.min() ?? Date().timeIntervalSince1970
+      let latestTs = validFiles.map { $0.modifiedAt }.max() ?? earliestTs
+
+      let manifestStarted = (manifestObj["startedAt"] as? Double) ?? 0
+      let manifestUpdated = (manifestObj["updatedAt"] as? Double) ?? 0
+      let startedAt = manifestStarted > 0 ? manifestStarted : earliestTs
+      let updatedAt = manifestUpdated > 0 ? manifestUpdated : latestTs
+      let manifestElapsed = (manifestObj["elapsedSec"] as? Int)
+        ?? Int((manifestObj["elapsedSec"] as? Double) ?? 0)
+      let inferredElapsed = max(validFiles.count * 120, Int(max(1, updatedAt - startedAt)))
+      let elapsedSec = manifestElapsed > 0 ? manifestElapsed : inferredElapsed
+      let status = (manifestObj["status"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "completed"
+
+      var obj = manifestObj
       obj["sessionId"] = sid
-      obj["sliceUris"] = validUris
-      obj["sliceCount"] = validUris.count
+      obj["status"] = status
+      obj["lessonTitle"] = (manifestObj["lessonTitle"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "本节课堂实录"
+      obj["subject"] = (manifestObj["subject"] as? String) ?? ""
+      obj["className"] = (manifestObj["className"] as? String) ?? ""
+      obj["startedAt"] = startedAt
+      obj["updatedAt"] = updatedAt
+      obj["elapsedSec"] = elapsedSec
+      obj["sliceUris"] = freshUris
+      obj["sliceCount"] = freshUris.count
+      obj["totalBytes"] = totalBytes
+      obj["transcript"] = (manifestObj["transcript"] as? String) ?? ""
+      obj["recoveryCount"] = (manifestObj["recoveryCount"] as? Int) ?? 0
+      if obj["acoustics"] == nil {
+        obj["acoustics"] = [
+          "durationSec": elapsedSec,
+          "teacherSpeakPct": 0,
+          "studentTurnPct": 0,
+          "choralOrDiscussPct": 0,
+          "silenceThinkPct": 0,
+          "waitTimeCount": 0,
+          "longestTeacherMonologueSec": 0,
+          "timelineBins": [],
+        ]
+      }
       out.append(obj)
     }
     out.sort {
@@ -1475,6 +1542,12 @@ public class EduPiDuplexAudioModule: Module {
       return a > b
     }
     return out
+  }
+
+  private func listRecoverableClassroomSessionsLocked() -> [[String: Any]] {
+    return listAllLocalClassroomSessionsLocked().filter {
+      (($0["status"] as? String) ?? "") == "recording"
+    }
   }
 
   private func discardClassroomSessionLocked(sessionId: String) -> Bool {

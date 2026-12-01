@@ -42,13 +42,39 @@ export function resolveOpenAiVoiceKey(): string | null {
   return k || null;
 }
 
+function detectCompressedAudioContainer(raw: Uint8Array): { mime: string; ext: string } | null {
+  if (raw.length < 12) return null;
+  // ISO-BMFF / MP4 / M4A (`....ftyp`)
+  if (raw[4] === 0x66 && raw[5] === 0x74 && raw[6] === 0x79 && raw[7] === 0x70) {
+    return { mime: "audio/mp4", ext: "m4a" };
+  }
+  // MP3 (`ID3` or MPEG frame sync `0xFF 0xE0`)
+  if (
+    (raw[0] === 0x49 && raw[1] === 0x44 && raw[2] === 0x33) ||
+    (raw[0] === 0xff && (raw[1] & 0xe0) === 0xe0)
+  ) {
+    return { mime: "audio/mpeg", ext: "mp3" };
+  }
+  // Ogg (`OggS`)
+  if (raw[0] === 0x4f && raw[1] === 0x67 && raw[2] === 0x67 && raw[3] === 0x53) {
+    return { mime: "audio/ogg", ext: "ogg" };
+  }
+  // WebM / Matroska (`0x1A 0x45 0xDF 0xA3`)
+  if (raw[0] === 0x1a && raw[1] === 0x45 && raw[2] === 0xdf && raw[3] === 0xa3) {
+    return { mime: "audio/webm", ext: "webm" };
+  }
+  return null;
+}
+
 /**
- * Fast OpenAI transcription (`gpt-4o-mini-transcribe` ~1.5s vs Qwen 5-8s) for Deep Tool Voice Mode.
- * Normalizes any iOS WAV/PCM16 input to clean 16kHz mono WAV and short-circuits dead silence in <30ms.
+ * Fast OpenAI transcription (`gpt-4o-mini-transcribe` with `whisper-1` fallback).
+ * - Compressed containers (`.m4a`/MP4, `.mp3`, `.ogg`, `.webm`) are uploaded NATIVELY without bogus PCM decoding!
+ * - Raw WAV/PCM16 input is normalized to 16kHz mono WAV with fast silence short-circuit.
  */
 export async function transcribeWithOpenAiFast(
   audioBase64: string,
   apiKeyOverride?: string | null,
+  options?: { timeoutMs?: number },
 ): Promise<{
   transcript: string;
   model: string;
@@ -57,35 +83,121 @@ export async function transcribeWithOpenAiFast(
   const apiKey = (apiKeyOverride || "").trim() || resolveOpenAiVoiceKey();
   if (!apiKey) return null;
   const rawBytes = base64ToBytes(audioBase64);
-  const norm = normalizeWavOrPcmTo16kMono(rawBytes);
-  const stats = {
-    source_sample_rate: norm.sourceSampleRate,
-    source_channels: norm.sourceChannels,
-    duration_ms: norm.durationMs,
-    rms: Number(norm.rms.toFixed(4)),
+  if (rawBytes.length < 128) return { transcript: "", model: "gpt-4o-mini-transcribe", audio_stats: { source_sample_rate: 16000, source_channels: 1, duration_ms: 0, rms: 0 } };
+
+  const compressed = detectCompressedAudioContainer(rawBytes);
+  let uploadBlob: Blob;
+  let uploadName: string;
+  let stats = {
+    source_sample_rate: 16000,
+    source_channels: 1,
+    duration_ms: Math.round((rawBytes.length / 3000) * 1000), // approx @24kbps
+    rms: 0.05,
   };
-  if (norm.durationMs < 150 || norm.rms < 0.0025) {
-    return { transcript: "", model: "gpt-4o-mini-transcribe", audio_stats: stats };
+
+  if (compressed) {
+    uploadBlob = new Blob([rawBytes], { type: compressed.mime });
+    uploadName = `speech.${compressed.ext}`;
+  } else {
+    const norm = normalizeWavOrPcmTo16kMono(rawBytes);
+    stats = {
+      source_sample_rate: norm.sourceSampleRate,
+      source_channels: norm.sourceChannels,
+      duration_ms: norm.durationMs,
+      rms: Number(norm.rms.toFixed(4)),
+    };
+    if (norm.durationMs < 150 || norm.rms < 0.0025) {
+      return { transcript: "", model: "gpt-4o-mini-transcribe", audio_stats: stats };
+    }
+    const wavBytes = wrapPcm16AsWav(norm.pcm16, 16000, 1);
+    uploadBlob = new Blob([wavBytes], { type: "audio/wav" });
+    uploadName = "speech.wav";
   }
-  const wavBytes = wrapPcm16AsWav(norm.pcm16, 16000, 1);
-  const form = new FormData();
-  form.append("model", "gpt-4o-mini-transcribe");
-  form.append("language", "zh");
-  form.append("file", new Blob([wavBytes], { type: "audio/wav" }), "speech.wav");
-  const resp = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+
+  const timeoutMs = options?.timeoutMs ?? (compressed ? 28_000 : 12_000);
+  const models = ["gpt-4o-mini-transcribe", "whisper-1"];
+  let lastErr: Error | null = null;
+  for (const model of models) {
+    const form = new FormData();
+    form.append("model", model);
+    form.append("language", "zh");
+    form.append("file", uploadBlob, uploadName);
+    const resp = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { text?: string };
+      return {
+        transcript: String(data.text || "").trim(),
+        model,
+        audio_stats: stats,
+      };
+    }
+    const errText = await resp.text().catch(() => "");
+    lastErr = new Error(`OpenAI ASR (${model}) HTTP ${resp.status}: ${errText.slice(0, 120)}`);
+    if (resp.status === 401 || resp.status === 429) break;
+  }
+  throw lastErr ?? new Error("OpenAI ASR failed");
+}
+
+/**
+ * Fallback compressed-audio transcription via Qwen / DashScope OpenAI-compatible chat endpoint
+ * (`input_audio` with native `mp4`/`m4a` base64 — works even when OpenAI is unreachable).
+ */
+export async function transcribeCompressedWithQwenHttp(
+  audioBase64: string,
+  apiKeyOverride?: string | null,
+): Promise<{ transcript: string; model: string } | null> {
+  const apiKey = (apiKeyOverride || "").trim() || (Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "");
+  const baseUrl = (Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() || "").replace(/\/+$/, "");
+  if (!apiKey || !baseUrl) return null;
+  const cleanB64 = audioBase64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "");
+  const rawBytes = base64ToBytes(cleanB64);
+  const compressed = detectCompressedAudioContainer(rawBytes);
+  const fmt = compressed?.ext === "mp3" ? "mp3" : compressed?.ext === "m4a" ? "mp4" : "wav";
+  const mime = compressed?.mime || "audio/wav";
+  const model = (Deno.env.get("QWEN_AUDIO_ASR_MODEL")?.trim() || "qwen3-asr-flash");
+
+  const resp = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}` },
-    body: form,
-    signal: AbortSignal.timeout(12_000),
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_audio",
+              input_audio: {
+                data: `data:${mime};base64,${cleanB64}`,
+                format: fmt,
+              },
+            },
+            {
+              type: "text",
+              text: "请逐字准确转写这段中国中小学课堂录音的中文原话，不要总结、不要润色、不要添加多余说明；如果没有清晰语音则直接返回空字符串。",
+            },
+          ],
+        },
+      ],
+      temperature: 0,
+    }),
+    signal: AbortSignal.timeout(26_000),
   });
   if (!resp.ok) {
-    throw new Error(`OpenAI ASR HTTP ${resp.status}`);
+    throw new Error(`Qwen HTTP ASR HTTP ${resp.status}`);
   }
-  const data = (await resp.json()) as { text?: string };
+  const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
   return {
-    transcript: String(data.text || "").trim(),
-    model: "gpt-4o-mini-transcribe",
-    audio_stats: stats,
+    transcript: String(data.choices?.[0]?.message?.content || "").trim(),
+    model,
   };
 }
 

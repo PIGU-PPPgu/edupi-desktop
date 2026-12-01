@@ -3058,29 +3058,216 @@ export interface ClassroomSliceTranscribeResponse {
   total_slices: number;
   transcript: string;
   asr_source: string;
+  warning?: string;
 }
 
 export async function transcribeClassroomSlice(
   workspaceId: string,
   params: {
-    audioBase64: string;
+    audioBase64?: string;
+    storagePath?: string;
     sliceIndex: number;
     totalSlices: number;
   },
 ): Promise<ClassroomSliceTranscribeResponse> {
   return chatFetch<ClassroomSliceTranscribeResponse>(workspaceId, {
     method: 'POST',
+    timeoutMs: 60_000,
     body: {
       action: 'classroom_transcribe_slice',
-      audio_base64: params.audioBase64,
+      ...(params.audioBase64 ? { audio_base64: params.audioBase64 } : {}),
+      ...(params.storagePath ? { storage_path: params.storagePath } : {}),
       slice_index: params.sliceIndex,
       total_slices: params.totalSlices,
     },
   });
 }
 
+export interface ClassroomRecordingListItem {
+  recording_id: string;
+  local_session_id: string;
+  lesson_title: string;
+  subject: string;
+  class_name: string;
+  recorded_at: string;
+  duration_sec: number;
+  slice_count: number;
+  uploaded_slices: number;
+  transcript_chars: number;
+  transcript_preview: string;
+  asr_source: string;
+  review_status: 'uploaded' | 'reviewed' | 'failed' | string;
+  review_error: string | null;
+  review_artifact_id: string | null;
+  narrative_summary: string;
+  updated_at: string;
+}
+
+export interface ClassroomRecordingSignedSlice {
+  index: number;
+  path: string;
+  bytes: number;
+  mime: string;
+  signed_url: string | null;
+}
+
+export interface ClassroomRecordingDetail {
+  recording_id: string;
+  local_session_id: string;
+  lesson_title: string;
+  subject: string;
+  class_name: string;
+  recorded_at: string;
+  duration_sec: number;
+  slice_count: number;
+  audio_storage_paths: { index: number; path: string; bytes: number; mime: string }[];
+  signed_slices: ClassroomRecordingSignedSlice[];
+  transcript: string;
+  asr_source: string;
+  acoustics: Record<string, unknown>;
+  board_snaps: { timestampSec?: number; note?: string }[];
+  review_status: string;
+  review_error: string | null;
+  review_artifact_id: string | null;
+  review_markdown: string;
+  obsidian_markdown: string;
+  narrative_summary: string;
+  signal_cards: ClassroomSignalCard[];
+  proposed_adaptations: ClassroomAdaptiveDimension[];
+  updated_at: string;
+}
+
+export async function fetchClassroomRecordings(
+  workspaceId: string,
+): Promise<ClassroomRecordingListItem[]> {
+  const res = await chatFetch<{ ok: boolean; recordings?: ClassroomRecordingListItem[] }>(
+    workspaceId,
+    {
+      method: 'GET',
+      query: { mode: 'classroom_recordings' },
+      timeoutMs: 25_000,
+    },
+  );
+  return Array.isArray(res.recordings) ? res.recordings : [];
+}
+
+export async function fetchClassroomRecordingDetail(
+  workspaceId: string,
+  params: { recordingId?: string; localSessionId?: string },
+): Promise<ClassroomRecordingDetail> {
+  const query: Record<string, string> = { mode: 'classroom_recording_detail' };
+  if (params.recordingId) query.recording_id = params.recordingId;
+  if (params.localSessionId) query.local_session_id = params.localSessionId;
+  const res = await chatFetch<{ ok: boolean; recording: ClassroomRecordingDetail }>(workspaceId, {
+    method: 'GET',
+    query,
+    timeoutMs: 25_000,
+  });
+  return res.recording;
+}
+
+export async function upsertClassroomRecording(
+  workspaceId: string,
+  params: {
+    localSessionId: string;
+    lessonTitle: string;
+    subject?: string;
+    className?: string;
+    durationSec: number;
+    sliceCount: number;
+    transcript?: string;
+    asrSource?: string;
+    acoustics?: Record<string, unknown>;
+    boardSnaps?: { timestampSec: number; note?: string }[];
+    recordedAt?: string;
+  },
+): Promise<{
+  ok: boolean;
+  recording: {
+    recording_id: string;
+    local_session_id: string;
+    lesson_title: string;
+    slice_count: number;
+    audio_storage_paths: { index: number; path: string; bytes: number; mime: string }[];
+    review_status: string;
+  };
+}> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 30_000,
+    body: {
+      action: 'classroom_recording_upsert',
+      local_session_id: params.localSessionId,
+      lesson_title: params.lessonTitle,
+      subject: params.subject ?? '',
+      class_name: params.className ?? '',
+      duration_sec: params.durationSec,
+      slice_count: params.sliceCount,
+      ...(params.transcript !== undefined ? { transcript: params.transcript } : {}),
+      ...(params.asrSource ? { asr_source: params.asrSource } : {}),
+      ...(params.acoustics ? { acoustics: params.acoustics } : {}),
+      ...(params.boardSnaps ? { board_snaps: params.boardSnaps } : {}),
+      ...(params.recordedAt ? { recorded_at: params.recordedAt } : {}),
+    },
+  });
+}
+
+export async function uploadClassroomAudioSlice(
+  workspaceId: string,
+  params: {
+    localSessionId: string;
+    sliceIndex: number;
+    totalSlices: number;
+    audioBase64: string;
+    lessonTitle?: string;
+    subject?: string;
+    className?: string;
+    durationSec?: number;
+  },
+): Promise<{
+  ok: boolean;
+  recording_id: string | null;
+  slice_index: number;
+  total_slices: number;
+  storage_path: string;
+  bytes: number;
+  uploaded_count: number;
+}> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 45_000,
+    body: {
+      action: 'classroom_upload_slice',
+      local_session_id: params.localSessionId,
+      slice_index: params.sliceIndex,
+      total_slices: params.totalSlices,
+      audio_base64: params.audioBase64,
+      ...(params.lessonTitle ? { lesson_title: params.lessonTitle } : {}),
+      ...(params.subject ? { subject: params.subject } : {}),
+      ...(params.className ? { class_name: params.className } : {}),
+      ...(typeof params.durationSec === 'number' ? { duration_sec: params.durationSec } : {}),
+    },
+  });
+}
+
+export async function deleteClassroomRecording(
+  workspaceId: string,
+  params: { recordingId?: string; localSessionId?: string },
+): Promise<{ ok: boolean; deleted: boolean; removed_files?: number }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 25_000,
+    body: {
+      action: 'classroom_recording_delete',
+      ...(params.recordingId ? { recording_id: params.recordingId } : {}),
+      ...(params.localSessionId ? { local_session_id: params.localSessionId } : {}),
+    },
+  });
+}
+
 export interface ClassroomPostReviewResponse {
   ok: boolean;
+  recording_id?: string | null;
   review_markdown: string;
   obsidian_markdown: string;
   narrative_summary?: string;
@@ -3098,6 +3285,8 @@ export interface ClassroomPostReviewResponse {
 export async function generateClassroomPostReview(
   workspaceId: string,
   params: {
+    recordingId?: string;
+    localSessionId?: string;
     lessonTitle: string;
     subject?: string;
     className?: string;
@@ -3113,8 +3302,11 @@ export async function generateClassroomPostReview(
 ): Promise<ClassroomPostReviewResponse> {
   return chatFetch<ClassroomPostReviewResponse>(workspaceId, {
     method: 'POST',
+    timeoutMs: 110_000,
     body: {
       action: 'classroom_post_review',
+      ...(params.recordingId ? { recording_id: params.recordingId } : {}),
+      ...(params.localSessionId ? { local_session_id: params.localSessionId } : {}),
       lesson_title: params.lessonTitle,
       subject: params.subject ?? '',
       class_name: params.className ?? '',

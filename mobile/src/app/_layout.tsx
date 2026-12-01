@@ -17,7 +17,12 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { consumeEduPiSharedInbox } from 'edupi-duplex-audio';
-import { generateClassroomPostReview, transcribeClassroomSlice } from '@/api';
+import {
+  generateClassroomPostReview,
+  transcribeClassroomSlice,
+  uploadClassroomAudioSlice,
+  upsertClassroomRecording,
+} from '@/api';
 import {
   requestUrgentCallDeepLinkAnswer,
   UrgentIncomingCallHost,
@@ -38,21 +43,65 @@ import {
 registerClassroomReviewUploader(async (workspaceId, payload) => {
   let finalTranscript = payload.liveTranscript.trim();
   const durationSec = Math.max(1, payload.acoustics.durationSec || 1);
+  const localSessionId = payload.localSessionId || `cls-outbox-${Date.now().toString(36)}`;
+  const targetSlices = payload.audioUris.slice(0, 45);
+  const total = targetSlices.length;
+  let recordingId: string | undefined;
+
+  // Step 1: Always persist metadata & audio slices to cloud storage FIRST so nothing is ever lost
+  try {
+    const up = await upsertClassroomRecording(workspaceId, {
+      localSessionId,
+      lessonTitle: payload.sessionTitle,
+      subject: payload.subject,
+      className: payload.className,
+      durationSec,
+      sliceCount: total,
+      transcript: finalTranscript,
+      acoustics: payload.acoustics as unknown as Record<string, unknown>,
+      boardSnaps: payload.boardSnaps.map((b) => ({ timestampSec: b.timestampSec, note: b.note })),
+    });
+    recordingId = up.recording?.recording_id;
+  } catch {
+    // non-fatal, continue slice upload
+  }
+
+  const uploadedPaths: (string | null)[] = new Array(total).fill(null);
+  for (let idx = 0; idx < total; idx += 1) {
+    try {
+      const b64 = await readRecordingUriAsBase64(targetSlices[idx]);
+      if (!b64 || b64.length < 200) continue;
+      const upSlice = await uploadClassroomAudioSlice(workspaceId, {
+        localSessionId,
+        sliceIndex: idx + 1,
+        totalSlices: total,
+        audioBase64: b64,
+        lessonTitle: payload.sessionTitle,
+        subject: payload.subject,
+        className: payload.className,
+        durationSec,
+      });
+      uploadedPaths[idx] = upSlice.storage_path;
+      if (!recordingId && upSlice.recording_id) recordingId = upSlice.recording_id;
+    } catch {
+      // keep going for remaining slices
+    }
+  }
+
+  // Step 2: Cloud ASR catchup for slices (uses already-uploaded storagePath when available)
   const charsPerMin = finalTranscript.length / Math.max(1, durationSec / 60);
   const needsCatchup =
-    payload.audioUris.length > 0 &&
-    (finalTranscript.length < 40 || (durationSec >= 180 && charsPerMin < 18));
+    total > 0 && (finalTranscript.length < 40 || (durationSec >= 180 && charsPerMin < 18));
 
   if (needsCatchup) {
-    const targetSlices = payload.audioUris.slice(0, 45);
-    const total = targetSlices.length;
     const parts: string[] = [];
     for (let idx = 0; idx < total; idx += 1) {
       try {
-        const b64 = await readRecordingUriAsBase64(targetSlices[idx]);
-        if (!b64 || b64.length < 200) continue;
+        const storagePath = uploadedPaths[idx];
+        const b64 = storagePath ? undefined : await readRecordingUriAsBase64(targetSlices[idx]);
+        if (!storagePath && (!b64 || b64.length < 200)) continue;
         const tr = await transcribeClassroomSlice(workspaceId, {
-          audioBase64: b64,
+          ...(storagePath ? { storagePath } : { audioBase64: b64 }),
           sliceIndex: idx + 1,
           totalSlices: total,
         });
@@ -67,10 +116,27 @@ registerClassroomReviewUploader(async (workspaceId, payload) => {
     const merged = parts.join('\n').trim();
     if (merged.length > finalTranscript.length) {
       finalTranscript = merged;
+      try {
+        await upsertClassroomRecording(workspaceId, {
+          localSessionId,
+          lessonTitle: payload.sessionTitle,
+          subject: payload.subject,
+          className: payload.className,
+          durationSec,
+          sliceCount: total,
+          transcript: finalTranscript,
+          asrSource: 'cloud_slice_asr',
+        });
+      } catch {
+        // non-fatal
+      }
     }
   }
 
+  // Step 3: Generate review and persist onto edupi.classroom_recordings
   await generateClassroomPostReview(workspaceId, {
+    recordingId,
+    localSessionId,
     lessonTitle: payload.sessionTitle,
     subject: payload.subject,
     className: payload.className,

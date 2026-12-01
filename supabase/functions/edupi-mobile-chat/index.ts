@@ -133,6 +133,7 @@ import {
   runQwenRealtimeAudio,
   synthesizeQwenTtsMp3,
   synthesizeWithOpenAiFast,
+  transcribeCompressedWithQwenHttp,
   transcribeWithOpenAiFast,
 } from "./voice.ts";
 import {
@@ -1794,6 +1795,108 @@ async function handleGet(request: Request): Promise<Response> {
   if (mode === "classroom_profile") {
     const profile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
     return json({ ok: true, profile, external_send: false });
+  }
+
+  if (mode === "classroom_recordings") {
+    const { data: rows, error: listErr } = await context.adminDb
+      .from("classroom_recordings")
+      .select(
+        "recording_id, local_session_id, lesson_title, subject, class_name, recorded_at, duration_sec, slice_count, audio_storage_paths, asr_source, review_status, review_error, review_artifact_id, narrative_summary, updated_at, transcript",
+      )
+      .eq("workspace_id", context.workspaceId)
+      .is("deleted_at", null)
+      .order("recorded_at", { ascending: false })
+      .limit(50);
+    if (listErr) {
+      throw new ApiError(500, "db_error", `加载课堂录音历史失败：${listErr.message}`);
+    }
+    const items = (rows || []).map((r: Record<string, unknown>) => {
+      const tr = typeof r.transcript === "string" ? r.transcript : "";
+      const paths = Array.isArray(r.audio_storage_paths) ? r.audio_storage_paths : [];
+      return {
+        recording_id: String(r.recording_id || ""),
+        local_session_id: String(r.local_session_id || ""),
+        lesson_title: String(r.lesson_title || "课堂实录"),
+        subject: String(r.subject || ""),
+        class_name: String(r.class_name || ""),
+        recorded_at: String(r.recorded_at || ""),
+        duration_sec: Number(r.duration_sec || 0),
+        slice_count: Math.max(Number(r.slice_count || 0), paths.length),
+        uploaded_slices: paths.length,
+        transcript_chars: tr.length,
+        transcript_preview: tr.slice(0, 140),
+        asr_source: String(r.asr_source || "none"),
+        review_status: String(r.review_status || "uploaded"),
+        review_error: typeof r.review_error === "string" ? r.review_error : null,
+        review_artifact_id: typeof r.review_artifact_id === "string" ? r.review_artifact_id : null,
+        narrative_summary: String(r.narrative_summary || ""),
+        updated_at: String(r.updated_at || ""),
+      };
+    });
+    return json({ ok: true, recordings: items, external_send: false });
+  }
+
+  if (mode === "classroom_recording_detail") {
+    const recordingId = text(params.get("recording_id"), 120);
+    const localSessionId = text(params.get("local_session_id"), 160);
+    if (!recordingId && !localSessionId) {
+      throw new ApiError(400, "invalid_request", "缺少 recording_id 或 local_session_id");
+    }
+    let query = context.adminDb
+      .from("classroom_recordings")
+      .select("*")
+      .eq("workspace_id", context.workspaceId)
+      .is("deleted_at", null);
+    if (recordingId) {
+      query = query.eq("recording_id", recordingId);
+    } else {
+      query = query.eq("local_session_id", localSessionId!);
+    }
+    const { data: row, error: detErr } = await query.maybeSingle();
+    if (detErr) {
+      throw new ApiError(500, "db_error", `读取课堂录音详情失败：${detErr.message}`);
+    }
+    if (!row) {
+      throw new ApiError(404, "not_found", "未找到该课堂录音记录");
+    }
+    const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+    const rawPaths = Array.isArray(row.audio_storage_paths)
+      ? (row.audio_storage_paths as Array<{ index?: number; path?: string; bytes?: number; mime?: string }>)
+      : [];
+    const signedSlices = await Promise.all(
+      rawPaths
+        .filter((p) => typeof p?.path === "string" && p.path.startsWith(`${context.workspaceId}/`))
+        .sort((a, b) => Number(a.index || 0) - Number(b.index || 0))
+        .map(async (p, idx) => {
+          let signedUrl: string | null = null;
+          try {
+            const { data: signed } = await context.adminClient.storage
+              .from("edupi-materials")
+              .createSignedUrl(p.path!, 60 * 60 * 6);
+            if (signed?.signedUrl) {
+              const parsed = new URL(signed.signedUrl);
+              signedUrl = `${publicBase}${parsed.pathname}${parsed.search}`;
+            }
+          } catch {
+            signedUrl = null;
+          }
+          return {
+            index: Number(p.index || idx + 1),
+            path: p.path!,
+            bytes: Number(p.bytes || 0),
+            mime: String(p.mime || "audio/mp4"),
+            signed_url: signedUrl,
+          };
+        }),
+    );
+    return json({
+      ok: true,
+      recording: {
+        ...row,
+        signed_slices: signedSlices,
+      },
+      external_send: false,
+    });
   }
 
   if (mode === "question_banks") {
@@ -6592,15 +6695,218 @@ async function handlePost(request: Request): Promise<Response> {
     });
   }
 
-  // M55: Per-slice Cloud ASR for Long-Duration Classroom Recordings (45–90+ min)
+  // M56: Cloud Persistence for Classroom Recordings (Upsert Metadata, Upload Audio Slices, Delete)
+  if (action === "classroom_recording_upsert") {
+    const localSessionId = text(body.local_session_id, 160);
+    if (!localSessionId) {
+      throw new ApiError(400, "invalid_request", "缺少 local_session_id");
+    }
+    const lessonTitle = text(body.lesson_title, 140) || "课堂实录";
+    const subject = text(body.subject, 60) || "";
+    const className = text(body.class_name, 60) || "";
+    const durationSec = typeof body.duration_sec === "number" ? Math.max(0, Math.round(body.duration_sec)) : 0;
+    const sliceCount = typeof body.slice_count === "number" ? Math.max(0, Math.round(body.slice_count)) : 0;
+    const transcript = longText(body.transcript, 40000) || "";
+    const asrSource = text(body.asr_source, 40) || (transcript.length >= 40 ? "ios_on_device" : "none");
+    const acoustics = (body.acoustics && typeof body.acoustics === "object" && !Array.isArray(body.acoustics))
+      ? body.acoustics
+      : {};
+    const boardSnaps = Array.isArray(body.board_snaps) ? body.board_snaps : [];
+    const recordedAt = text(body.recorded_at, 60) || new Date().toISOString();
+
+    const { data: existing } = await context.adminDb
+      .from("classroom_recordings")
+      .select("recording_id, audio_storage_paths, transcript, review_status")
+      .eq("workspace_id", context.workspaceId)
+      .eq("local_session_id", localSessionId)
+      .maybeSingle();
+
+    const finalTranscript =
+      transcript.length >= String(existing?.transcript || "").length
+        ? transcript
+        : String(existing?.transcript || "");
+
+    const { data: upserted, error: upErr } = await context.adminDb
+      .from("classroom_recordings")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          local_session_id: localSessionId,
+          lesson_title: lessonTitle,
+          subject,
+          class_name: className,
+          recorded_at: recordedAt,
+          duration_sec: durationSec,
+          slice_count: Math.max(sliceCount, Array.isArray(existing?.audio_storage_paths) ? existing.audio_storage_paths.length : 0),
+          transcript: finalTranscript,
+          asr_source: asrSource,
+          acoustics,
+          board_snaps: boardSnaps,
+          review_status: existing?.review_status || "uploaded",
+          deleted_at: null,
+          external_send: false,
+        },
+        { onConflict: "workspace_id,local_session_id" },
+      )
+      .select("recording_id, local_session_id, lesson_title, slice_count, audio_storage_paths, review_status")
+      .single();
+
+    if (upErr || !upserted) {
+      throw new ApiError(500, "db_error", `保存课堂录音记录失败：${upErr?.message || "unknown"}`);
+    }
+    return json({ ok: true, recording: upserted, external_send: false });
+  }
+
+  if (action === "classroom_upload_slice") {
+    const localSessionId = text(body.local_session_id, 160);
+    if (!localSessionId) {
+      throw new ApiError(400, "invalid_request", "缺少 local_session_id");
+    }
+    const safeSid = localSessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+    const sliceIndex = typeof body.slice_index === "number" ? Math.max(1, Math.min(200, Math.round(body.slice_index))) : 1;
+    const totalSlices = typeof body.total_slices === "number" ? Math.max(sliceIndex, Math.round(body.total_slices)) : sliceIndex;
+    const rawB64 = typeof body.audio_base64 === "string"
+      ? body.audio_base64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "")
+      : "";
+    if (rawB64.length < 128) {
+      throw new ApiError(400, "empty_slice", "音频切片为空");
+    }
+    if (rawB64.length > 10_000_000) {
+      throw new ApiError(413, "slice_too_large", "单段音频切片过大");
+    }
+    const binStr = atob(rawB64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    const isCaf = bytes.length >= 4 && bytes[0] === 0x63 && bytes[1] === 0x61 && bytes[2] === 0x66 && bytes[3] === 0x66;
+    const ext = isCaf ? "caf" : "m4a";
+    const contentType = isCaf ? "audio/x-caf" : "audio/mp4";
+    const padded = String(sliceIndex).padStart(3, "0");
+    const storagePath = `${context.workspaceId}/classroom-recordings/${safeSid}/slice_${padded}.${ext}`;
+
+    const { error: uploadErr } = await context.adminClient.storage
+      .from("edupi-materials")
+      .upload(storagePath, bytes, { contentType, upsert: true });
+    if (uploadErr) {
+      throw new ApiError(503, "storage_upload_failed", `上传音频切片失败：${uploadErr.message}`);
+    }
+
+    // Ensure recording row exists and record the uploaded slice path idempotently
+    const { data: existing } = await context.adminDb
+      .from("classroom_recordings")
+      .select("recording_id, audio_storage_paths, slice_count")
+      .eq("workspace_id", context.workspaceId)
+      .eq("local_session_id", localSessionId)
+      .maybeSingle();
+
+    const prevPaths = Array.isArray(existing?.audio_storage_paths)
+      ? (existing.audio_storage_paths as Array<{ index: number; path: string; bytes: number; mime: string }>)
+      : [];
+    const nextPaths = [
+      ...prevPaths.filter((p) => Number(p?.index) !== sliceIndex && p?.path !== storagePath),
+      { index: sliceIndex, path: storagePath, bytes: bytes.length, mime: contentType },
+    ].sort((a, b) => a.index - b.index);
+
+    const { data: savedRow, error: saveErr } = await context.adminDb
+      .from("classroom_recordings")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          local_session_id: localSessionId,
+          ...(existing ? {} : {
+            lesson_title: text(body.lesson_title, 140) || "课堂实录",
+            subject: text(body.subject, 60) || "",
+            class_name: text(body.class_name, 60) || "",
+            duration_sec: typeof body.duration_sec === "number" ? Math.max(0, Math.round(body.duration_sec)) : 0,
+            review_status: "uploaded",
+          }),
+          slice_count: Math.max(totalSlices, nextPaths.length),
+          audio_storage_paths: nextPaths,
+          deleted_at: null,
+          external_send: false,
+        },
+        { onConflict: "workspace_id,local_session_id" },
+      )
+      .select("recording_id, slice_count")
+      .single();
+    if (saveErr) {
+      throw new ApiError(500, "db_error", `登记音频切片失败：${saveErr.message}`);
+    }
+
+    return json({
+      ok: true,
+      recording_id: savedRow?.recording_id ?? existing?.recording_id ?? null,
+      slice_index: sliceIndex,
+      total_slices: totalSlices,
+      storage_path: storagePath,
+      bytes: bytes.length,
+      uploaded_count: nextPaths.length,
+      external_send: false,
+    });
+  }
+
+  if (action === "classroom_recording_delete") {
+    const recordingId = text(body.recording_id, 120);
+    const localSessionId = text(body.local_session_id, 160);
+    if (!recordingId && !localSessionId) {
+      throw new ApiError(400, "invalid_request", "缺少 recording_id 或 local_session_id");
+    }
+    let query = context.adminDb
+      .from("classroom_recordings")
+      .select("recording_id, audio_storage_paths")
+      .eq("workspace_id", context.workspaceId)
+      .is("deleted_at", null);
+    query = recordingId ? query.eq("recording_id", recordingId) : query.eq("local_session_id", localSessionId!);
+    const { data: target } = await query.maybeSingle();
+    if (!target) {
+      return json({ ok: true, deleted: false, external_send: false });
+    }
+    const paths = Array.isArray(target.audio_storage_paths)
+      ? (target.audio_storage_paths as Array<{ path?: string }>)
+          .map((p) => p?.path)
+          .filter((p): p is string => typeof p === "string" && p.startsWith(`${context.workspaceId}/`))
+      : [];
+    if (paths.length > 0) {
+      await context.adminClient.storage.from("edupi-materials").remove(paths).catch(() => {});
+    }
+    await context.adminDb
+      .from("classroom_recordings")
+      .update({ deleted_at: new Date().toISOString() })
+      .eq("workspace_id", context.workspaceId)
+      .eq("recording_id", target.recording_id);
+    return json({ ok: true, deleted: true, removed_files: paths.length, external_send: false });
+  }
+
+  // M55/M56: Per-slice Native .m4a Cloud ASR for Long-Duration Classroom Recordings (45–90+ min)
   if (action === "classroom_transcribe_slice") {
-    const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64.trim() : "";
+    let audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64.trim() : "";
+    const storagePath = text(body.storage_path, 400);
     const sliceIndex = typeof body.slice_index === "number" ? Math.max(1, Math.round(body.slice_index)) : 1;
     const totalSlices = typeof body.total_slices === "number" ? Math.max(sliceIndex, Math.round(body.total_slices)) : sliceIndex;
+
+    // Allow transcribing directly from an already-uploaded cloud slice in edupi-materials!
+    if (audioBase64.length < 200 && storagePath) {
+      if (!storagePath.startsWith(`${context.workspaceId}/`) || storagePath.includes("..")) {
+        throw new ApiError(400, "invalid_request", "无效的音频存储路径");
+      }
+      const { data: dlBlob, error: dlErr } = await context.adminClient.storage
+        .from("edupi-materials")
+        .download(storagePath);
+      if (dlErr || !dlBlob) {
+        throw new ApiError(404, "slice_not_found", "云端音频切片不存在或下载失败");
+      }
+      const buf = new Uint8Array(await dlBlob.arrayBuffer());
+      let bin = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < buf.length; i += chunk) {
+        bin += String.fromCharCode(...buf.subarray(i, i + chunk));
+      }
+      audioBase64 = btoa(bin);
+    }
+
     if (audioBase64.length < 200) {
       return json({ ok: true, slice_index: sliceIndex, total_slices: totalSlices, transcript: "", asr_source: "empty" });
     }
-    if (audioBase64.length > 6_500_000) {
+    if (audioBase64.length > 9_000_000) {
       throw new ApiError(413, "slice_too_large", "单段音频切片过大，请分段上传");
     }
 
@@ -6616,33 +6922,32 @@ async function handlePost(request: Request): Promise<Response> {
 
     let transcript = "";
     let asrSource = "none";
+    let lastAsrError = "";
     try {
       const fast = await transcribeWithOpenAiFast(
         audioBase64,
         voiceAuth.using_custom_key && voiceAuth.effective_kind === "openai" ? voiceAuth.custom_api_key : null,
+        { timeoutMs: 28_000 },
       );
       if (fast?.transcript?.trim()) {
         transcript = fast.transcript.trim();
-        asrSource = "openai_whisper";
+        asrSource = fast.model || "openai_whisper";
       }
-    } catch {
-      // fallback to Qwen ASR
+    } catch (err) {
+      lastAsrError = err instanceof Error ? err.message : String(err);
     }
     if (!transcript) {
-      const qcfgBase = resolveQwenVoiceConfig();
-      const qcfg = voiceAuth.using_custom_key && voiceAuth.effective_kind === "qwen" && voiceAuth.custom_api_key && qcfgBase
-        ? { ...qcfgBase, apiKey: voiceAuth.custom_api_key }
-        : qcfgBase;
-      if (qcfg) {
-        try {
-          const qRes = await runQwenRealtimeAudio(qcfg, { mode: "asr_only", audioBase64 });
-          if (qRes.user_transcript?.trim()) {
-            transcript = qRes.user_transcript.trim();
-            asrSource = "qwen_asr";
-          }
-        } catch {
-          // best effort
+      try {
+        const qHttp = await transcribeCompressedWithQwenHttp(
+          audioBase64,
+          voiceAuth.using_custom_key && voiceAuth.effective_kind === "qwen" ? voiceAuth.custom_api_key : null,
+        );
+        if (qHttp?.transcript?.trim()) {
+          transcript = qHttp.transcript.trim();
+          asrSource = qHttp.model || "qwen_http_asr";
         }
+      } catch (err) {
+        lastAsrError = lastAsrError || (err instanceof Error ? err.message : String(err));
       }
     }
 
@@ -6652,6 +6957,7 @@ async function handlePost(request: Request): Promise<Response> {
       total_slices: totalSlices,
       transcript,
       asr_source: asrSource,
+      ...(lastAsrError && !transcript ? { warning: lastAsrError.slice(0, 160) } : {}),
     });
   }
 
@@ -6918,8 +7224,61 @@ async function handlePost(request: Request): Promise<Response> {
 
     const updatedProfile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
 
+    // Persist finished review & transcript back to edupi.classroom_recordings so history ALWAYS reflects the latest analysis!
+    const linkedRecordingId = text(body.recording_id, 120);
+    const linkedLocalSessionId = text(body.local_session_id, 160);
+    let persistedRecordingId: string | null = linkedRecordingId || null;
+    if (linkedRecordingId || linkedLocalSessionId) {
+      try {
+        const updatePayload = {
+          lesson_title: lessonTitle,
+          subject,
+          class_name: className,
+          duration_sec: durationSec,
+          transcript,
+          asr_source: asrSource,
+          acoustics,
+          board_snaps: boardSnaps,
+          review_status: "reviewed",
+          review_error: null,
+          review_artifact_id: artifactId,
+          review_markdown: reviewMarkdown,
+          obsidian_markdown: obsidianMarkdown,
+          narrative_summary: adaptive.narrative_summary,
+          signal_cards: adaptive.signal_cards,
+          proposed_adaptations: adaptive.proposed_adaptations,
+          external_send: false,
+        };
+        if (linkedRecordingId) {
+          await context.adminDb
+            .from("classroom_recordings")
+            .update(updatePayload)
+            .eq("workspace_id", context.workspaceId)
+            .eq("recording_id", linkedRecordingId);
+        } else if (linkedLocalSessionId) {
+          const { data: upRec } = await context.adminDb
+            .from("classroom_recordings")
+            .upsert(
+              {
+                workspace_id: context.workspaceId,
+                local_session_id: linkedLocalSessionId,
+                recorded_at: recordedIso,
+                ...updatePayload,
+              },
+              { onConflict: "workspace_id,local_session_id" },
+            )
+            .select("recording_id")
+            .single();
+          if (upRec?.recording_id) persistedRecordingId = String(upRec.recording_id);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
     return json({
       ok: true,
+      recording_id: persistedRecordingId,
       review_markdown: reviewMarkdown,
       obsidian_markdown: obsidianMarkdown,
       narrative_summary: adaptive.narrative_summary,

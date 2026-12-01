@@ -23,6 +23,7 @@ import {
   fetchChatSessions,
   fetchClassroomObjects,
   fetchClassroomProfile,
+  fetchClassroomRecordings,
   fetchDeletedEducationFacts,
   fetchEducationFacts,
   fetchHarnessState,
@@ -129,6 +130,8 @@ export const queryKeys = {
   l4Cockpit: (workspaceId: string | null) => ['l4-cockpit', workspaceId] as const,
   connectors: (workspaceId: string | null) => ['connectors', workspaceId] as const,
   classroomProfile: (workspaceId: string | null) => ['classroom-profile', workspaceId] as const,
+  classroomRecordings: (workspaceId: string | null) =>
+    ['classroom-recordings', workspaceId] as const,
 };
 
 export function useDashboardQuery() {
@@ -1261,6 +1264,19 @@ export function useClassroomProfileQuery(enabled = true) {
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
     staleTime: 3 * 60_000,
+  });
+}
+
+export function useClassroomRecordingsQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.classroomRecordings(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchClassroomRecordings(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 60_000,
   });
 }
 

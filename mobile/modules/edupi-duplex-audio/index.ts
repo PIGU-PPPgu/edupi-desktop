@@ -146,6 +146,7 @@ export interface ClassroomMonitorStateSnapshot {
 
 export interface RecoverableClassroomSession {
   sessionId: string;
+  status?: 'recording' | 'completed' | string;
   lessonTitle: string;
   subject: string;
   className: string;
@@ -154,10 +155,13 @@ export interface RecoverableClassroomSession {
   elapsedSec: number;
   sliceCount: number;
   sliceUris: string[];
+  totalBytes?: number;
   transcript: string;
   acoustics: ClassroomNativeAcoustics;
   recoveryCount?: number;
 }
+
+export type LocalClassroomSessionRecord = RecoverableClassroomSession;
 
 export interface ClassroomStopResult {
   ok: boolean;
@@ -192,6 +196,7 @@ interface NativeEduPiDuplexAudio {
   setClassroomMetadata(lessonTitle: string, subject: string, className: string): void;
   getClassroomMonitorState(): ClassroomMonitorStateSnapshot;
   listRecoverableClassroomSessions(): RecoverableClassroomSession[];
+  listAllLocalClassroomSessions(): LocalClassroomSessionRecord[];
   discardClassroomSession(sessionId: string): boolean;
   rotateClassroomSlice(): Promise<{ ok: boolean; sliceCount: number }>;
   stopClassroomMonitor(): Promise<ClassroomStopResult>;
@@ -556,6 +561,18 @@ export function listRecoverableClassroomSessions(): RecoverableClassroomSession[
     return Array.isArray(rows) ? rows : [];
   } catch {
     return [];
+  }
+}
+
+export function listAllLocalClassroomSessions(): LocalClassroomSessionRecord[] {
+  if (!nativeModule || typeof nativeModule.listAllLocalClassroomSessions !== 'function') {
+    return listRecoverableClassroomSessions();
+  }
+  try {
+    const rows = nativeModule.listAllLocalClassroomSessions();
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return listRecoverableClassroomSessions();
   }
 }
 

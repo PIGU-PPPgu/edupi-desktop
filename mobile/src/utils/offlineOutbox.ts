@@ -162,6 +162,7 @@ export type OfflineOutboxAction =
       retryCount: number;
       lastError?: string;
       payload: {
+        localSessionId?: string;
         sessionTitle: string;
         subject?: string;
         className?: string;
