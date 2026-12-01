@@ -667,7 +667,7 @@ export function EduPiCoreAutonomyPanel({
                     <div className="edupi-autonomy-list__actions">
                       <button
                         type="button"
-                        className={coreV2.anticipatory.prefs.enabled ? "edupi-admin-primary" : undefined}
+                        aria-pressed={coreV2.anticipatory.prefs.enabled}
                         disabled={Boolean(busy)}
                         onClick={() =>
                           void updateCoreV2Anticipatory(

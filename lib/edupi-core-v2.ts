@@ -1190,9 +1190,27 @@ export async function runDesktopAnticipatoryExecution(params: {
   const dispatched: DesktopAnticipatoryPendingDispatch[] = [];
   const completed: DesktopAnticipatoryDeliveryReceipt[] = [];
   let dispatchErrors = 0;
+  let pausedMidBatch = false;
   let fatalScopeError: unknown = null;
 
   for (const { item, pending } of reservation.reserved) {
+    // Recheck persisted master & scenario switches before dispatching each reserved item
+    // so pausing during an in-flight batch stops remaining unstarted work and refunds quota.
+    const latestPrefs = readDesktopAnticipatoryPrefs(prefsPath);
+    if (!latestPrefs.enabled || latestPrefs.scenario_switches[item.scenario_id] === false) {
+      pausedMidBatch = true;
+      await withAnticipatoryExecutionLock(ledgerPath, () => {
+        const current = readDesktopAnticipatoryLedger(ledgerPath);
+        saveDesktopAnticipatoryLedger({
+          version: 2,
+          daily_usage: adjustDayUsage(current.daily_usage, today, -1, -item.estimated_tokens),
+          pending_dispatches: current.pending_dispatches.filter((d) => d.event_key !== item.event_key),
+          deliveries: current.deliveries,
+        }, ledgerPath);
+      });
+      continue;
+    }
+
     let settledPending: DesktopAnticipatoryPendingDispatch | null = null;
     let settledDelivery: DesktopAnticipatoryDeliveryReceipt | null = null;
 
@@ -1363,7 +1381,10 @@ export async function runDesktopAnticipatoryExecution(params: {
     today,
     dispatched,
     completed,
-    skipped_reason: dispatched.length === 0 && completed.length === 0 && dispatchErrors > 0 ? "dispatch_failed" : null,
+    skipped_reason:
+      dispatched.length === 0 && completed.length === 0
+        ? (pausedMidBatch ? "anticipatory_disabled" : dispatchErrors > 0 ? "dispatch_failed" : null)
+        : null,
     plan: updatedPlan,
     ledger: finalLedger,
   };
