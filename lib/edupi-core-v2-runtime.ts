@@ -6,13 +6,18 @@ import {
   resolveEduPiBridgeRoots,
   type EduPiBridgeRoots,
 } from "./edupi-core-snapshot";
+import type { EducationContract } from "./edupi-education-contract";
 import {
   DESKTOP_ANTICIPATORY_SCENARIOS,
   extractDesktopAnticipatoryEventsFromWorkspace,
   readDesktopAnticipatoryPrefs,
+  reconcileDesktopAnticipatoryLedger,
   runDesktopAnticipatoryExecution,
+  type CoreAgentComputerJobSummary,
+  type CoreGeneratedArtifactSummary,
   type DesktopAnticipatoryDeliveryReceipt,
   type DesktopAnticipatoryEvent,
+  type DesktopAnticipatoryPendingDispatch,
   type DesktopAnticipatoryPrefs,
   type DesktopAnticipatoryScheduledItem,
   type DesktopCoreSyncStatus,
@@ -23,8 +28,96 @@ export interface DesktopCoreV2EducationContext {
   connected: boolean;
   roots: EduPiBridgeRoots | null;
   dataRoot: string | null;
+  contract: EducationContract | null;
   events: DesktopAnticipatoryEvent[];
   workspaceSummary: DesktopWorkspaceContextSummary;
+}
+
+async function listCoreArtifacts(roots: EduPiBridgeRoots): Promise<CoreGeneratedArtifactSummary[]> {
+  try {
+    const response = await runCoreProcess<{
+      ok?: boolean;
+      artifacts?: CoreGeneratedArtifactSummary[];
+    }>({
+      ...roots,
+      timeoutMs: 5000,
+      request: {
+        protocol: "edupi-desktop-bridge",
+        protocol_version: 1,
+        producer: "edupi-desktop",
+        request_id: crypto.randomUUID(),
+        operation: "generated-artifacts",
+        action: "list",
+      },
+    });
+    return response?.ok && Array.isArray(response.artifacts) ? response.artifacts : [];
+  } catch {
+    return [];
+  }
+}
+
+async function listCoreAgentComputerJobs(roots: EduPiBridgeRoots): Promise<CoreAgentComputerJobSummary[]> {
+  try {
+    const response = await runCoreProcess<{
+      ok?: boolean;
+      projection?: { jobs?: CoreAgentComputerJobSummary[] };
+    }>({
+      ...roots,
+      timeoutMs: 5000,
+      request: {
+        protocol: "edupi-desktop-bridge",
+        protocol_version: 1,
+        producer: "edupi-desktop",
+        request_id: crypto.randomUUID(),
+        operation: "agent-computer",
+      },
+    });
+    return response?.ok && Array.isArray(response.projection?.jobs) ? response.projection.jobs : [];
+  } catch {
+    return [];
+  }
+}
+
+async function enqueueCoreAgentComputerJob(
+  roots: EduPiBridgeRoots,
+  input: {
+    idempotencyKey: string;
+    title: string;
+    jobType: "document" | "ppt";
+    instructions: string;
+    sourceRefs: string[];
+    outputKinds: string[];
+  },
+): Promise<{ job_id: string; status: string } | null> {
+  const response = await runCoreProcess<{
+    ok?: boolean;
+    job?: { job_id?: string; status?: string };
+  }>({
+    ...roots,
+    timeoutMs: 8000,
+    request: {
+      protocol: "edupi-desktop-bridge",
+      protocol_version: 1,
+      producer: "edupi-desktop",
+      request_id: crypto.randomUUID(),
+      operation: "agent-computer",
+      action: "enqueue",
+      input,
+    },
+  });
+  if (!response?.ok || !response.job?.job_id) {
+    throw new Error("Core 后台内容生成队列入队失败");
+  }
+  // Kick the real background Pi Agent job pump when running in Desktop server mode.
+  if (process.env.EDUPI_CORE_V2_DISABLE_JOB_PUMP !== "1") {
+    void import("./edupi-background-jobs")
+      .then((mod) => mod.pumpBackgroundJobs())
+      .catch(() => {});
+  }
+  return {
+    job_id: response.job.job_id,
+    status: response.job.status || "queued",
+  };
 }
 
 export async function collectDesktopCoreV2EducationContext(options?: {
@@ -37,10 +130,22 @@ export async function collectDesktopCoreV2EducationContext(options?: {
       workspacePath: snapshot.dataRoot.root,
       snapshotPayload: snapshot.payload,
     });
+    // Reconcile any in-flight dispatches against real Core workCases, jobs, and verified artifacts.
+    const [artifacts, agentJobs] = await Promise.all([
+      listCoreArtifacts(roots),
+      listCoreAgentComputerJobs(roots),
+    ]);
+    await reconcileDesktopAnticipatoryLedger({
+      contract: extracted.contract,
+      agentJobs,
+      artifacts,
+    });
+
     return {
       connected: true,
       roots,
       dataRoot: snapshot.dataRoot.root,
+      contract: extracted.contract,
       events: extracted.events,
       workspaceSummary: extracted.summary,
     };
@@ -49,6 +154,7 @@ export async function collectDesktopCoreV2EducationContext(options?: {
       connected: false,
       roots: null,
       dataRoot: null,
+      contract: null,
       events: [],
       workspaceSummary: {
         calendar_count: 0,
@@ -57,6 +163,7 @@ export async function collectDesktopCoreV2EducationContext(options?: {
         material_count: 0,
         class_names: [],
         material_titles: [],
+        material_ids: [],
       },
     };
   }
@@ -65,7 +172,8 @@ export async function collectDesktopCoreV2EducationContext(options?: {
 export async function syncDesktopAnticipatoryWithCoreL5(params: {
   prefs: DesktopAnticipatoryPrefs;
   scheduled: DesktopAnticipatoryScheduledItem[];
-  executed?: DesktopAnticipatoryDeliveryReceipt[];
+  dispatched?: DesktopAnticipatoryPendingDispatch[];
+  completed?: DesktopAnticipatoryDeliveryReceipt[];
   signal?: AbortSignal;
 }): Promise<DesktopCoreSyncStatus> {
   const pausedScenarios = DESKTOP_ANTICIPATORY_SCENARIOS
@@ -85,7 +193,7 @@ export async function syncDesktopAnticipatoryWithCoreL5(params: {
           domain: "teaching_preparation",
           topic_key: `core_v2_anticipatory:${item.scenario_id}`,
           title: `${item.title}（提前 ${item.days_until} 天备稿）`.slice(0, 200),
-          summary: `${item.scenario_title} · 截止 ${item.due_date}，已在 Core v2 配额内待预生成（仅本地待审）`,
+          summary: `${item.scenario_title} · 截止 ${item.due_date}，已在 Core v2 配额内待生成（仅本地待审）`,
           urgency: item.days_until <= 1 ? 0.9 : item.days_until <= 3 ? 0.8 : 0.72,
           evidence_quality: 0.9,
           evidence_ids: [item.event_key.slice(0, 150)],
@@ -93,17 +201,29 @@ export async function syncDesktopAnticipatoryWithCoreL5(params: {
       }
     }
 
-    for (const receipt of (params.executed || []).slice(0, 10)) {
+    for (const pending of (params.dispatched || []).slice(0, 10)) {
+      observations.push({
+        domain: "teaching_preparation",
+        topic_key: `core_v2_anticipatory:${pending.scenario_id}`,
+        title: `已入队后台生成：${pending.title}`.slice(0, 200),
+        summary: pending.job_id
+          ? `已加入 Core 后台内容生成队列（${pending.job_id}），完成后核验产物再提示审阅（绝不外发）`
+          : `已向 Core 派发备课任务（${pending.task_id || pending.event_key}），等待真实产物校验`,
+        urgency: 0.74,
+        evidence_quality: 0.92,
+        evidence_ids: [(pending.job_id || pending.task_id || pending.event_key).slice(0, 150)],
+      });
+    }
+
+    for (const receipt of (params.completed || []).slice(0, 10)) {
       observations.push({
         domain: "teaching_preparation",
         topic_key: `core_v2_anticipatory:${receipt.scenario_id}`,
-        title: `已生成待审成品：${receipt.title}`.slice(0, 200),
-        summary: receipt.relative_path
-          ? `已落地并读回校验 ${receipt.relative_path}（${receipt.size_bytes}B），待教师审阅（绝不外发）`
-          : `已向 Core 派发备课任务 ${receipt.task_id || receipt.event_key}`,
-        urgency: 0.78,
-        evidence_quality: 0.95,
-        evidence_ids: [(receipt.artifact_id || receipt.event_key).slice(0, 150)],
+        title: `已核验待审成品：${receipt.title}`.slice(0, 200),
+        summary: `已核验产物 ${receipt.relative_path}（${receipt.size_bytes}B），待教师审阅（绝不外发）`,
+        urgency: 0.8,
+        evidence_quality: 0.96,
+        evidence_ids: [receipt.artifact_id.slice(0, 150)],
       });
     }
 
@@ -160,34 +280,6 @@ export async function syncDesktopAnticipatoryWithCoreL5(params: {
   }
 }
 
-async function registerArtifactWithCore(
-  roots: EduPiBridgeRoots,
-  input: { filePath: string; sessionId: string; taskId?: string | null },
-): Promise<{ artifact_id?: string; relative_path?: string } | null> {
-  const response = await runCoreProcess<{
-    ok?: boolean;
-    artifact?: { artifact_id?: string; relative_path?: string };
-  }>({
-    ...roots,
-    timeoutMs: 8000,
-    request: {
-      protocol: "edupi-desktop-bridge",
-      protocol_version: 1,
-      producer: "edupi-desktop",
-      request_id: crypto.randomUUID(),
-      operation: "generated-artifacts",
-      action: "register",
-      file_path: input.filePath,
-      session_id: input.sessionId,
-      ...(input.taskId ? { task_id: input.taskId } : {}),
-    },
-  });
-  if (!response?.ok) {
-    throw new Error("Core 产物登记失败");
-  }
-  return response.artifact || null;
-}
-
 export async function executeDesktopCoreV2Prebuild(options?: {
   eventKey?: string;
   nowIso?: string;
@@ -199,7 +291,8 @@ export async function executeDesktopCoreV2Prebuild(options?: {
       ok: false as const,
       error: "Core 教育工作区暂未连接，无法执行提前备好",
       context,
-      executed: [] as DesktopAnticipatoryDeliveryReceipt[],
+      dispatched: [] as DesktopAnticipatoryPendingDispatch[],
+      completed: [] as DesktopAnticipatoryDeliveryReceipt[],
       skipped_reason: "core_offline" as string | null,
       core_sync: { synced: false, mode: "offline" as const },
     };
@@ -207,7 +300,6 @@ export async function executeDesktopCoreV2Prebuild(options?: {
 
   const roots = context.roots;
   const runResult = await runDesktopAnticipatoryExecution({
-    dataRoot: context.dataRoot,
     events: context.events,
     workspaceSummary: context.workspaceSummary,
     eventKey: options?.eventKey,
@@ -216,20 +308,27 @@ export async function executeDesktopCoreV2Prebuild(options?: {
       const { startPreparation } = await import("./edupi-preparation-runtime");
       return startPreparation({ taskId });
     },
-    registerArtifact: (input) => registerArtifactWithCore(roots, input),
+    enqueueAgentComputerJob: (input) => enqueueCoreAgentComputerJob(roots, input),
+    lookupVerifiedTaskArtifact: async (taskId) => {
+      const artifacts = await listCoreArtifacts(roots);
+      return artifacts.find((art) => art.task_id === taskId && art.available !== false && art.size_bytes > 0) || null;
+    },
   });
 
   const coreSync = await syncDesktopAnticipatoryWithCoreL5({
     prefs: runResult.plan.prefs,
     scheduled: runResult.plan.scheduled,
-    executed: runResult.executed,
+    dispatched: runResult.dispatched,
+    completed: runResult.completed,
     signal: options?.signal,
   });
 
   return {
-    ok: true as const,
+    ok: runResult.ok,
+    ...(runResult.ok ? {} : { error: "提前备好任务派发失败，已回滚本次配额" }),
     context,
-    executed: runResult.executed,
+    dispatched: runResult.dispatched,
+    completed: runResult.completed,
     skipped_reason: runResult.skipped_reason,
     plan: runResult.plan,
     ledger: runResult.ledger,
@@ -239,25 +338,27 @@ export async function executeDesktopCoreV2Prebuild(options?: {
 
 /**
  * Background runtime hook invoked alongside Desktop preparation startup/resume.
- * Honors master switch, per-scenario switches, and daily budget circuit breaker.
+ * Honors master switch, per-scenario switches, daily budget, and atomic execution locking.
  */
 export async function ensureDesktopAnticipatoryPrebuild(): Promise<{
   ok: boolean;
-  executedCount: number;
+  dispatchedCount: number;
+  completedCount: number;
   skippedReason: string | null;
 }> {
   const prefs = readDesktopAnticipatoryPrefs();
   if (!prefs.enabled) {
-    return { ok: true, executedCount: 0, skippedReason: "anticipatory_disabled" };
+    return { ok: true, dispatchedCount: 0, completedCount: 0, skippedReason: "anticipatory_disabled" };
   }
   try {
     const result = await executeDesktopCoreV2Prebuild();
     return {
       ok: result.ok,
-      executedCount: result.executed.length,
+      dispatchedCount: result.dispatched.length,
+      completedCount: result.completed.length,
       skippedReason: result.skipped_reason,
     };
   } catch {
-    return { ok: false, executedCount: 0, skippedReason: "runtime_unavailable" };
+    return { ok: false, dispatchedCount: 0, completedCount: 0, skippedReason: "runtime_unavailable" };
   }
 }

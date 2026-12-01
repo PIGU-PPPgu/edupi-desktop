@@ -112,7 +112,8 @@ export async function POST(request: Request) {
         {
           ...snapshot,
           execution: {
-            executed: execResult.executed,
+            dispatched: execResult.dispatched,
+            completed: execResult.completed,
             skipped_reason: execResult.skipped_reason,
           },
         },

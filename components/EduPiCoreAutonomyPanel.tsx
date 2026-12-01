@@ -67,18 +67,28 @@ type CoreV2Payload = {
       due_date: string;
       days_until: number;
     }>;
+    pending_dispatches?: Array<{
+      event_key: string;
+      scenario_title: string;
+      title: string;
+      due_date: string;
+      execution_mode: string;
+      status: string;
+      task_id: string | null;
+      job_id: string | null;
+      dispatched_at: string;
+    }>;
     deliveries?: Array<{
       event_key: string;
       scenario_title: string;
       title: string;
       due_date: string;
       execution_mode: string;
-      artifact_id: string | null;
-      relative_path: string | null;
+      artifact_id: string;
+      relative_path: string;
       format: string;
       size_bytes: number;
       verified_readback: boolean;
-      verified_paragraphs: number;
       generated_at: string;
     }>;
   };
@@ -519,21 +529,32 @@ export function EduPiCoreAutonomyPanel({
       });
       const data = await response.json().catch(() => ({})) as CoreV2Payload & {
         error?: string;
-        execution?: { executed?: Array<{ title: string; relative_path?: string | null }>; skipped_reason?: string | null };
+        execution?: {
+          dispatched?: Array<{ title: string; job_id?: string | null; task_id?: string | null }>;
+          completed?: Array<{ title: string; relative_path?: string }>;
+          skipped_reason?: string | null;
+        };
       };
       if (!response.ok || data.ok === false) {
         throw new Error(data.error || "提前备好执行失败");
       }
       setCoreV2(data);
       await loadAll();
-      const executed = data.execution?.executed ?? [];
-      const text = executed.length > 0
-        ? `已生成并登记 ${executed.length} 份本地待审成品（绝不外发）`
-        : data.execution?.skipped_reason === "anticipatory_disabled"
-          ? "当前已暂停提前备好，未执行生成"
-          : data.execution?.skipped_reason === "daily_budget_exhausted"
-            ? "已达到今日配额上限，剩余事项已延后"
-            : "当前窗口内暂无新增待生成事项";
+      const dispatched = data.execution?.dispatched ?? [];
+      const completed = data.execution?.completed ?? [];
+      const text = completed.length > 0 && dispatched.length > 0
+        ? `已核验 ${completed.length} 份成品，另将 ${dispatched.length} 项加入 Core 后台生成队列`
+        : completed.length > 0
+          ? `已核验并登记 ${completed.length} 份本地待审成品（绝不外发）`
+          : dispatched.length > 0
+            ? `已将 ${dispatched.length} 项加入 Core 后台生成队列，完成后核验产物再呈现`
+            : data.execution?.skipped_reason === "anticipatory_disabled"
+              ? "当前已暂停提前备好，未派发生成"
+              : data.execution?.skipped_reason === "daily_budget_exhausted"
+                ? "已达到今日配额上限，剩余事项已延后"
+                : data.execution?.skipped_reason === "preparation_in_progress"
+                  ? "相关事项已在 Core 后台生成中，请稍后刷新查看核验成品"
+                  : "当前窗口内暂无新增待生成事项";
       setFeedback({ kind: "info", text });
       onChanged?.();
     } catch (error) {
@@ -678,11 +699,11 @@ export function EduPiCoreAutonomyPanel({
                     </div>
                   </div>
                   <p>
-                    今日已生成 {coreV2.anticipatory.budget_state.runs_used}/{coreV2.anticipatory.budget_state.daily_max_runs} 份
+                    今日配额已占 {coreV2.anticipatory.budget_state.runs_used}/{coreV2.anticipatory.budget_state.daily_max_runs} 份
                     {coreV2.workspace_scan?.connected
                       ? ` · 已扫描校历 ${coreV2.workspace_scan.calendar_count} 项、任务 ${coreV2.workspace_scan.task_count} 项`
                       : " · 尚未连接 Core 教育快照"}
-                    。所有待审文档仅落盘本地并登记到材料产物，绝不自动外发。
+                    。所有内容由 Core 后台生成并核验真实文件后才记为就绪，绝不自动外发。
                   </p>
                   <ul className="edupi-autonomy-list">
                     {coreV2.anticipatory.scenarios.map((sc) => (
@@ -722,7 +743,7 @@ export function EduPiCoreAutonomyPanel({
                           disabled={Boolean(busy) || !coreV2.anticipatory.prefs.enabled}
                           onClick={() => void runCoreV2Prebuild()}
                         >
-                          {busy === "core-v2-run-all" ? "生成中…" : "按配额立即备好"}
+                          {busy === "core-v2-run-all" ? "派发中…" : "按配额加入生成队列"}
                         </button>
                       </div>
                       <ul className="edupi-autonomy-list">
@@ -741,8 +762,32 @@ export function EduPiCoreAutonomyPanel({
                                 disabled={Boolean(busy) || !coreV2.anticipatory?.prefs.enabled}
                                 onClick={() => void runCoreV2Prebuild(item.event_key)}
                               >
-                                {busy === `core-v2-run:${item.event_key}` ? "生成中…" : "立即生成"}
+                                {busy === `core-v2-run:${item.event_key}` ? "派发中…" : "加入生成队列"}
                               </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {(coreV2.anticipatory.pending_dispatches?.length ?? 0) > 0 ? (
+                    <div className="edupi-autonomy-subblock">
+                      <h3>正在后台生成中（{coreV2.anticipatory.pending_dispatches?.length ?? 0} 项）</h3>
+                      <ul className="edupi-autonomy-list">
+                        {(coreV2.anticipatory.pending_dispatches ?? []).slice(0, 6).map((pending) => (
+                          <li key={pending.event_key}>
+                            <div className="edupi-autonomy-list__main">
+                              <div className="edupi-autonomy-list__title">
+                                <strong>{pending.title}</strong>
+                                <span className="edupi-autonomy-tag">
+                                  {pending.status === "running" ? "生成中" : "已入队"}
+                                </span>
+                              </div>
+                              <p>
+                                {pending.job_id
+                                  ? `Core 后台任务 ${pending.job_id} · 完成后将自动核验真实文件`
+                                  : `Core 备课任务 ${pending.task_id || ""} · 等待真实产物核验`}
+                              </p>
                             </div>
                           </li>
                         ))}
@@ -751,7 +796,7 @@ export function EduPiCoreAutonomyPanel({
                   ) : null}
                   {(coreV2.anticipatory.deliveries?.length ?? 0) > 0 ? (
                     <div className="edupi-autonomy-subblock">
-                      <h3>已生成本地待审成品（{coreV2.anticipatory.deliveries?.length ?? 0} 份）</h3>
+                      <h3>已核验本地待审成品（{coreV2.anticipatory.deliveries?.length ?? 0} 份）</h3>
                       <ul className="edupi-autonomy-list">
                         {(coreV2.anticipatory.deliveries ?? []).slice(0, 6).map((delivery) => (
                           <li key={delivery.event_key}>
@@ -759,13 +804,11 @@ export function EduPiCoreAutonomyPanel({
                               <div className="edupi-autonomy-list__title">
                                 <strong>{delivery.title}</strong>
                                 <span className="edupi-autonomy-tag">
-                                  {delivery.format.toUpperCase()} · {delivery.verified_readback ? "已读回校验" : "待校验"}
+                                  {delivery.format.toUpperCase()} · {delivery.verified_readback ? "已核验" : "待校验"}
                                 </span>
                               </div>
                               <p>
-                                {delivery.relative_path
-                                  ? `${delivery.relative_path}（${delivery.size_bytes} B${delivery.artifact_id ? " · 已登记产物库" : ""}）`
-                                  : `已派发 Core 备课任务`}
+                                {`${delivery.relative_path}（${delivery.size_bytes} B · 已登记产物库）`}
                               </p>
                             </div>
                           </li>
