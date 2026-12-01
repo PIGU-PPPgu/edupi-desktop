@@ -631,10 +631,18 @@ export function buildAnticipatoryAgentInstructions(
  * and registered generated-artifacts. A dispatch is promoted to `deliveries` ONLY when a real,
  * available, non-empty artifact exists. Failed/canceled runs are cleared and refunded for retry.
  */
+export interface CoreKernelRunSummary {
+  trigger_id: string;
+  fire_key?: string;
+  status: string;
+  error_code?: string | null;
+}
+
 export async function reconcileDesktopAnticipatoryLedger(params: {
-  contract?: Pick<EducationContract, "workCases"> | null;
+  contract?: Pick<EducationContract, "workCases"> & Partial<Pick<EducationContract, "tasks">> | null;
   agentJobs?: CoreAgentComputerJobSummary[] | null;
   artifacts?: CoreGeneratedArtifactSummary[] | null;
+  kernelRuns?: CoreKernelRunSummary[] | null;
   bindArtifactToTask?: (input: {
     relativePath: string;
     taskId: string;
@@ -703,6 +711,8 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
     }
 
     const workCaseByTaskId = new Map((params.contract?.workCases || []).filter((wc) => wc.taskId).map((wc) => [wc.taskId as string, wc]));
+    const taskById = new Map((params.contract?.tasks || []).filter((t) => t.id).map((t) => [t.id as string, t]));
+    const kernelRuns = params.kernelRuns || [];
     const jobById = new Map((params.agentJobs || []).map((job) => [job.job_id, job]));
 
     const remainingPending: DesktopAnticipatoryPendingDispatch[] = [];
@@ -759,7 +769,19 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
             continue;
           }
         }
-        if (workCase && (workCase.currentState === "failed" || workCase.currentState === "rejected")) {
+        const task = taskById.get(dispatch.task_id);
+        const expectedFireKey = task ? `task:${task.id}:r${task.revision}` : null;
+        const hasKernelPreflightFailure = kernelRuns.some((run) =>
+          run.trigger_id === "g1_prepare_task"
+          && (run.status === "failed" || run.status === "needs_review")
+          && (expectedFireKey
+            ? run.fire_key === expectedFireKey
+            : typeof run.fire_key === "string" && run.fire_key.startsWith(`task:${dispatch.task_id}:`)),
+        );
+        if (
+          (workCase && (workCase.currentState === "failed" || workCase.currentState === "rejected"))
+          || (hasKernelPreflightFailure && (!workCase || !READY_WORK_STATES.has(workCase.currentState)))
+        ) {
           dailyUsage = adjustDayUsage(dailyUsage, dispatch.day_key, -1, -dispatch.estimated_tokens);
           released.push(dispatch);
           changed = true;

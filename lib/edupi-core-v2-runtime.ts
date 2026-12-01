@@ -8,6 +8,7 @@ import { readEduPiProactivityActivation } from "./edupi-proactivity-config";
 import { g1ScopeForActivation } from "./edupi-runtime-supervisor";
 import {
   readEduPiEducationSnapshot,
+  readEduPiKernelProjection,
   resolveEduPiBridgeRoots,
   type EduPiBridgeRoots,
 } from "./edupi-core-snapshot";
@@ -160,15 +161,17 @@ export async function collectDesktopCoreV2EducationContext(options?: {
       workspacePath: snapshot.dataRoot.root,
       snapshotPayload: snapshot.payload,
     });
-    // Reconcile any in-flight dispatches against real Core workCases, jobs, and verified artifacts.
-    const [artifacts, agentJobs] = await Promise.all([
+    // Reconcile any in-flight dispatches against real Core workCases, kernel runs, jobs, and verified artifacts.
+    const [artifacts, agentJobs, kernel] = await Promise.all([
       listCoreArtifacts(roots),
       listCoreAgentComputerJobs(roots),
+      readEduPiKernelProjection({ roots, signal: options?.signal }).catch(() => null),
     ]);
     await reconcileDesktopAnticipatoryLedger({
       contract: extracted.contract,
       agentJobs,
       artifacts,
+      kernelRuns: kernel?.projection.runs ?? [],
       bindArtifactToTask: (input) => bindCoreArtifactToTask(roots, input),
     });
 
