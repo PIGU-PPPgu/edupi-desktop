@@ -1,15 +1,15 @@
 {
-  "version": "0.3.125",
-  "notes": "EduPi Desktop 0.3.125，适用于 Apple Silicon Mac。\n\n可选 cloud 模式补上学生名单与档案版本恢复、对象软删除与回收站、材料断网续传、班级真实计算与值日任务。写入绑定账号和工作区，保留可恢复队列，并在写入后重新读取核对。\n\n云端对话由持有专用租约的桌面本机执行，模型密钥留在本机；仅支持文字，工具关闭。结果不确定时保留记录，不自动重复调用模型。默认仍为 local，可在设置中选择云端账号和工作区。\n\n固定 Core `fc89b3bc899a55b0fdad61b8f37e238d950f37c6`。实体 iPhone 验收需连接可信物理设备；Windows 构建及验收继续按用户要求暂停。",
-  "pub_date": "2026-11-23T00:49:20.966Z",
+  "version": "0.3.126",
+  "notes": "EduPi Desktop 0.3.126，适用于 Apple Silicon Mac。\n\n全新 Living π 教师主控首页：集成呼吸光环主控台、`/` 键直达自然语言指令栏、实时 Core 自主感知脉搏条、「已替你备好」成果托盘与「提前替你留意到」L5 主动推演卡片，一句话即可交办备课、查学生档案、整理材料或搜集教研情报；全局 `⌘K` 万能指令、Agent 跨页面操作浮窗与「全部已读」提醒清零同步上线。\n\n全面接入菁优网（yoyoai）与 21世纪教育（21cnjy）题库资源 MCP 连接器（支持 OAuth 2.1 + PKCE 微信扫码与校网通密钥直连），并内置合规公网教研情报（L4-W）、L5 主动工作区与本地习惯演化引擎（RSI v2.1，默认关闭且严格保证 `external_send=false` 与 `fact_write=false`）。\n\n固定 Core `88464227bb23864463059903e3bd133809610d88`。Windows 构建及验收继续按用户要求暂停。",
+  "pub_date": "2026-12-01T03:54:31.133Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUeTkrdyt6Q3MvM2JiZ0l1Q1k4eHB1TVU3NGhYVHRENjNqRC9SRzZ5OWk2VkpoRGVkQko0WHY3VTZZeEc1UjNEc1JWajFQbm9rTVFpTmRhVkJNUzdvWWNzWE1TNkQxRkFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzkzNjQyCWZpbGU6RWR1UGkuYXBwLnRhci5negl2ZXJzaW9uOjAuMy4xMjUKeXppd3grZm5GQjFERGxrUC94aTFNUTZ3a3kwZUFVdVRUeEdPSWZOMXhVREJ2ZllDTUxjdDFTV2lZWE8rcEs3Zytva2R1RXpHWGQrWmcyN3FBV3ZVQ2c9PQo=",
-      "url": "https://api.github.com/repos/PIGU-PPPgu/edupi-desktop/releases/assets/780947967"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUeTkrdyt6Q3MvM1l5ek16QnFuTEZYVHNFclo0blMzOGpOeW5QQU1zcy9Cbm9UeGxsVHVHNVRhelIyUXRPeXZjQWp6cTY1OUwxdFdpaFBuSU1UcE1MWVNFbGc0ekNZQmdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDk2MjY2CWZpbGU6RWR1UGkuYXBwLnRhci5negl2ZXJzaW9uOjAuMy4xMjYKR0FudHdRbi9UazA5R29VTlBPVGpERWM4djIzTXdQZ2R6MWl4aDB1VGhEZ0d3TlZUeVJUbXowdmRuOXNHNCt6cUw0MWpoc0x5V0VxRS8xeGlDb2xDQ2c9PQo=",
+      "url": "https://api.github.com/repos/PIGU-PPPgu/edupi-desktop/releases/assets/815624207"
     },
     "darwin-aarch64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUeTkrdyt6Q3MvM2JiZ0l1Q1k4eHB1TVU3NGhYVHRENjNqRC9SRzZ5OWk2VkpoRGVkQko0WHY3VTZZeEc1UjNEc1JWajFQbm9rTVFpTmRhVkJNUzdvWWNzWE1TNkQxRkFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzkzNjQyCWZpbGU6RWR1UGkuYXBwLnRhci5negl2ZXJzaW9uOjAuMy4xMjUKeXppd3grZm5GQjFERGxrUC94aTFNUTZ3a3kwZUFVdVRUeEdPSWZOMXhVREJ2ZllDTUxjdDFTV2lZWE8rcEs3Zytva2R1RXpHWGQrWmcyN3FBV3ZVQ2c9PQo=",
-      "url": "https://api.github.com/repos/PIGU-PPPgu/edupi-desktop/releases/assets/780947967"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUeTkrdyt6Q3MvM1l5ek16QnFuTEZYVHNFclo0blMzOGpOeW5QQU1zcy9Cbm9UeGxsVHVHNVRhelIyUXRPeXZjQWp6cTY1OUwxdFdpaFBuSU1UcE1MWVNFbGc0ekNZQmdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDk2MjY2CWZpbGU6RWR1UGkuYXBwLnRhci5negl2ZXJzaW9uOjAuMy4xMjYKR0FudHdRbi9UazA5R29VTlBPVGpERWM4djIzTXdQZ2R6MWl4aDB1VGhEZ0d3TlZUeVJUbXowdmRuOXNHNCt6cUw0MWpoc0x5V0VxRS8xeGlDb2xDQ2c9PQo=",
+      "url": "https://api.github.com/repos/PIGU-PPPgu/edupi-desktop/releases/assets/815624207"
     }
   }
 }
