@@ -211,3 +211,29 @@ test("message actions use icons while keeping accessible names", () => {
   assert.doesNotMatch(html, />Edit from here</);
   assert.doesNotMatch(html, />New session</);
 });
+
+test("renders Core v2 microkernel tool calls with Chinese labels and concise action/query previews", () => {
+  const message = {
+    role: "assistant",
+    provider: "test",
+    model: "test",
+    content: [
+      { type: "toolCall", toolCallId: "k1", toolName: "edu_math_verify", input: { action: "solve_equation", expression: "x^2 - 5*x + 6 = 0" } },
+      { type: "toolCall", toolCallId: "k2", toolName: "edu_class_optimize", input: { action: "optimize_seating" } },
+      { type: "toolCall", toolCallId: "k3", toolName: "edu_verify_and_repair", input: { domain: "student_reports" } },
+    ],
+  };
+  const html = renderMessage(message, {
+    toolResults: new Map([
+      ["k1", { role: "toolResult", toolCallId: "k1", content: [{ type: "text", text: "{\"ok\":true}" }], isError: false }],
+      ["k2", { role: "toolResult", toolCallId: "k2", content: [{ type: "text", text: "{\"ok\":true}" }], isError: false }],
+      ["k3", { role: "toolResult", toolCallId: "k3", content: [{ type: "text", text: "{\"ok\":true}" }], isError: false }],
+    ]),
+  });
+  assert.match(html, /title="edu_math_verify"[^>]*>理科验算与课时核查<\/span>/);
+  assert.match(html, /x\^2 - 5\*x \+ 6 = 0/);
+  assert.match(html, /title="edu_class_optimize"[^>]*>排座与均衡分组<\/span>/);
+  assert.match(html, /optimize_seating/);
+  assert.match(html, /title="edu_verify_and_repair"[^>]*>自动核验与校准<\/span>/);
+  assert.match(html, /student_reports/);
+});

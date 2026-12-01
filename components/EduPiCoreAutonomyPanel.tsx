@@ -320,17 +320,20 @@ export function EduPiCoreAutonomyPanel({
   const loadAll = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const [nextCoreV2, nextL5, nextIntel, nextRsi] = await Promise.all([
-        readAutonomyJson<CoreV2Payload>("/api/edupi/core-v2", signal),
-        readAutonomyJson<L5Payload>("/api/edupi/l5-workspace", signal),
-        readAutonomyJson<WebIntelPayload>("/api/edupi/web-intel?limit=20", signal),
-        readAutonomyJson<RsiBundlePayload>("/api/edupi/rsi", signal),
+      await Promise.all([
+        readAutonomyJson<CoreV2Payload>("/api/edupi/core-v2", signal).then((nextCoreV2) => {
+          if (!signal?.aborted) setCoreV2(nextCoreV2);
+        }),
+        readAutonomyJson<L5Payload>("/api/edupi/l5-workspace", signal).then((nextL5) => {
+          if (!signal?.aborted) setL5(nextL5);
+        }),
+        readAutonomyJson<WebIntelPayload>("/api/edupi/web-intel?limit=20", signal).then((nextIntel) => {
+          if (!signal?.aborted) setWebIntel(nextIntel);
+        }),
+        readAutonomyJson<RsiBundlePayload>("/api/edupi/rsi", signal).then((nextRsi) => {
+          if (!signal?.aborted) setRsi(nextRsi);
+        }),
       ]);
-      if (signal?.aborted) return;
-      setCoreV2(nextCoreV2);
-      setL5(nextL5);
-      setWebIntel(nextIntel);
-      setRsi(nextRsi);
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
