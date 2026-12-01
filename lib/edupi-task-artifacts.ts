@@ -110,7 +110,7 @@ export function calendarPreparedArtifacts(
   };
 
   const isSyntheticCalendarId = (value: string | null | undefined): boolean =>
-    Boolean(value && /^cal-\d{4}-\d{2}-\d{2}-\d+$/.test(value));
+    Boolean(value && /^cal-\d{4}-\d{2}-\d{2}-(?:\d+|[a-f0-9]{12})$/.test(value));
 
   for (const file of data.calendarPreparedArtifacts || []) {
     const hasStableSourceId = Boolean(file.source_event_id && !isSyntheticCalendarId(file.source_event_id));
@@ -130,13 +130,23 @@ export function calendarPreparedArtifacts(
     });
   }
 
-  if (event.id) {
-    const workCaseByTaskId = new Map((data.workCases || []).map((wc) => [wc.taskId, wc]));
-    for (const task of data.tasks || []) {
-      if (task.sourceEventId !== event.id) continue;
-      for (const item of taskPreparedArtifacts(task, task.id ? workCaseByTaskId.get(task.id) : null, data.generatedArtifacts, root)) {
-        add(item);
-      }
+  const normalizedEventName = (event.name || "").trim();
+  const workCaseByTaskId = new Map((data.workCases || []).map((wc) => [wc.taskId, wc]));
+  for (const task of data.tasks || []) {
+    const linkedById = Boolean(event.id && task.sourceEventId === event.id);
+    const taskLinkedDate = task.sourceEventDate || task.dueDate;
+    const taskLinkedName = (task.sourceEventName || "").trim();
+    const linkedByNameDate = Boolean(
+      !event.id
+      && !task.sourceEventId
+      && normalizedEventName
+      && event.date
+      && taskLinkedName === normalizedEventName
+      && taskLinkedDate === event.date,
+    );
+    if (!linkedById && !linkedByNameDate) continue;
+    for (const item of taskPreparedArtifacts(task, task.id ? workCaseByTaskId.get(task.id) : null, data.generatedArtifacts, root)) {
+      add(item);
     }
   }
   return artifacts;

@@ -574,6 +574,19 @@ function nonEmptyString(value: unknown): string | undefined {
   return trimmed || undefined;
 }
 
+function stableFallbackEventId(prefix: "cal" | "task", date: string, title: string, extra?: string): string {
+  const digest = crypto
+    .createHash("sha256")
+    .update(`${prefix}\0${date}\0${title.trim()}\0${(extra || "").trim()}`, "utf8")
+    .digest("hex")
+    .slice(0, 12);
+  return `${prefix}-${date}-${digest}`;
+}
+
+function isSyntheticCalendarId(value: string | null | undefined): boolean {
+  return Boolean(value && /^cal-\d{4}-\d{2}-\d{2}-(?:\d+|[a-f0-9]{12})$/.test(value));
+}
+
 export function matchesDesktopAnticipatoryScope(
   event: Pick<DesktopAnticipatoryEvent, "class_id" | "subject">,
   scope: DesktopAnticipatoryTeachingScope,
@@ -727,7 +740,7 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
     const eventClassId = nonEmptyString(rawCal?.class_id) || nonEmptyString(rawCal?.classId);
     const eventSubject = nonEmptyString(rawCal?.subject);
     const candidate: DesktopAnticipatoryEvent = {
-      id: item.id || `cal-${item.date}-${i}`,
+      id: item.id || stableFallbackEventId("cal", item.date!, title, item.type || ""),
       title,
       due_date: item.date!,
       source: "calendar",
@@ -816,7 +829,7 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
       ),
     );
     const candidate: DesktopAnticipatoryEvent = {
-      id: task.id || `task-${due}-${i}`,
+      id: task.id || stableFallbackEventId("task", due, title, task.sourceEventName || ""),
       title,
       due_date: due,
       source: "task",
@@ -1285,8 +1298,6 @@ export function planDesktopAnticipatoryDeliveries(params: {
     }
 
     const eventSource = ev.source || "calendar";
-    const isSyntheticCalendarId = (value: string | undefined): boolean =>
-      Boolean(value && /^cal-\d{4}-\d{2}-\d{2}-\d+$/.test(value));
     const resolvedSourceEventId = ev.source_event_id
       || (eventSource === "calendar" && ev.id && !isSyntheticCalendarId(ev.id) ? ev.id : undefined);
     usedRuns += 1;
