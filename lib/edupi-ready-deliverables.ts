@@ -39,6 +39,7 @@ function plainSummaryText(value: string): string {
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/__([^_]+)__/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*|__|`/g, "")
     .replace(/^#+\s*/gm, "")
     .replace(/\s+/g, " ")
     .trim();

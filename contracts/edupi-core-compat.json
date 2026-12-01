@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "4fc48e770e3202775ca7d07bec054aed402c7cac",
+    "core_commit": "88464227bb23864463059903e3bd133809610d88",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:a56ebdb52145bc300966d82e7162e8a47049fb5eb98074a7419c143f124f11f5",
     "runtime_component_manifest_hash": "sha256:bb75d00b4b854d257686aca263fdc2cf97e913ced868153866fc048ab85907be",
@@ -290,7 +290,8 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/477",
     "https://github.com/PIGU-PPPgu/edupi/pull/478",
     "https://github.com/PIGU-PPPgu/edupi/pull/479",
-    "https://github.com/PIGU-PPPgu/edupi/pull/480"
+    "https://github.com/PIGU-PPPgu/edupi/pull/480",
+    "https://github.com/PIGU-PPPgu/edupi/pull/482"
   ],
-  "change_note": "Pins Core 4fc48e77 (based on origin/main 800f2b15 + Core runtime bridge optimizations): L4-W compliant web intelligence + deep research, L5 Proactive Workspace + autonomous nervous system, RSI v2.1 full-Core self-improvement with live telemetry harvest & rsi_skills_read RPC, Desktop loopback bridge for rsi_evolution.ts, and web-curriculum-intel-v1 capability manifest. Normal R04 semantic release, signed installation, and longitudinal real-teacher study remain separate external acceptance gates."
+  "change_note": "Pins merged Core main 88464227 (PR #482 on top of 800f2b15): L4-W compliant web intelligence + deep research, L5 Proactive Workspace + autonomous nervous system, RSI v2.1 full-Core self-improvement with live telemetry harvest & rsi_skills_read RPC, Desktop loopback bridge for rsi_evolution.ts, and web-curriculum-intel-v1 capability manifest."
 }

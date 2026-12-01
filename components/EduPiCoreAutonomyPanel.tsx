@@ -146,11 +146,48 @@ const INTEL_STATUS_LABELS: Record<string, string> = {
 };
 
 const SURFACE_LABELS: Record<string, string> = {
-  swarm_skills: "动态技能",
-  crawler_rules: "爬虫礼貌参数",
-  l5_weights: "L5 显著性阈值",
+  swarm_skills: "动态习惯技能",
+  crawler_rules: "教研采集礼貌参数",
+  l5_weights: "主动提醒防打扰阈值",
   core_code_slice: "核心代码草案",
 };
+
+const CANDIDATE_STATUS_LABELS: Record<string, string> = {
+  approved_pending_promotion: "待批准",
+  promoted: "已生效",
+  draft_pr_ready: "代码草案就绪",
+  rolled_back: "已回滚",
+  rejected: "未采用",
+};
+
+function formatSkillName(skill: RsiSkill): string {
+  if (skill.name.startsWith("L5-reflection:")) {
+    const topic = skill.name.split(":").slice(2).join("：").replace(/^teacher_focus：/, "");
+    return `减少打扰习惯 · ${topic || skill.intent_domain}`;
+  }
+  return skill.name;
+}
+
+function formatSkillSummary(summary: string): string {
+  if (summary.startsWith("Reduce proactive interruption friction")) {
+    return "根据你此前的拒绝反馈，自动提高该主题的提醒门槛，优先在后台静默准备，减少打扰。";
+  }
+  return summary;
+}
+
+function formatCandidateSummary(summary: string): string {
+  if (summary.includes("Bounded L5 workspace salience")) {
+    return "已结合近期拒收率自动调优主动提醒阈值，减少无效弹窗。";
+  }
+  if (/^Synthesize \d+ execution trajectory skills/i.test(summary)) {
+    const count = summary.match(/\d+/)?.[0] || "1";
+    return `已从真实教学反馈中提炼 ${count} 项可复用习惯技能。`;
+  }
+  if (summary.includes("crawler politeness")) {
+    return "已根据站点访问受阻率自动拉长采集间隔，保持合规稳定。";
+  }
+  return summary;
+}
 
 function pct(value: number | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
@@ -600,11 +637,11 @@ export function EduPiCoreAutonomyPanel({
                       <li key={skill.skill_id}>
                         <div className="edupi-autonomy-list__main">
                           <div className="edupi-autonomy-list__title">
-                            <strong>{skill.name}</strong>
-                            <span className="edupi-autonomy-tag">{skill.status === "canary" ? "灰度" : "活跃"} · rev.{skill.revision}</span>
+                            <strong>{formatSkillName(skill)}</strong>
+                            <span className="edupi-autonomy-tag">{skill.status === "canary" ? "灰度" : "活跃"} · v{skill.revision}</span>
                             <small>综合分 {pct(skill.scores?.composite_score)}</small>
                           </div>
-                          <p>{skill.summary}</p>
+                          <p>{formatSkillSummary(skill.summary)}</p>
                         </div>
                       </li>
                     ))}
@@ -621,9 +658,9 @@ export function EduPiCoreAutonomyPanel({
                         <div className="edupi-autonomy-list__main">
                           <div className="edupi-autonomy-list__title">
                             <strong>{SURFACE_LABELS[cand.surface] || cand.surface}</strong>
-                            <span className="edupi-autonomy-tag">{cand.status}</span>
+                            <span className="edupi-autonomy-tag">{CANDIDATE_STATUS_LABELS[cand.status] || cand.status}</span>
                           </div>
-                          <p>{cand.summary}</p>
+                          <p>{formatCandidateSummary(cand.summary)}</p>
                         </div>
                         <div className="edupi-autonomy-list__actions">
                           {cand.status === "approved_pending_promotion" ? (
