@@ -172,6 +172,7 @@ export async function collectDesktopCoreV2EducationContext(options?: {
       agentJobs,
       artifacts,
       kernelRuns: kernel?.projection.runs ?? [],
+      dataRoot: snapshot.dataRoot.root,
       bindArtifactToTask: (input) => bindCoreArtifactToTask(roots, input),
     });
 
@@ -351,6 +352,7 @@ export async function executeDesktopCoreV2Prebuild(options?: {
     workspaceSummary: context.workspaceSummary,
     eventKey: options?.eventKey,
     nowIso: options?.nowIso,
+    dataRoot: context.dataRoot,
     startCoreTaskPrep: async (taskId) => {
       await ensureSameLocalScope();
       const { startPreparation } = await import("./edupi-preparation-runtime");
@@ -398,7 +400,13 @@ export async function ensureDesktopAnticipatoryPrebuild(): Promise<{
   completedCount: number;
   skippedReason: string | null;
 }> {
-  const prefs = readDesktopAnticipatoryPrefs();
+  let activeDataRoot: string | null = null;
+  try {
+    activeDataRoot = resolveEduPiBridgeRoots().dataRoot.root;
+  } catch {
+    activeDataRoot = null;
+  }
+  const prefs = readDesktopAnticipatoryPrefs(undefined, activeDataRoot);
   if (!prefs.enabled) {
     return { ok: true, dispatchedCount: 0, completedCount: 0, skippedReason: "anticipatory_disabled" };
   }

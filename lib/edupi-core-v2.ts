@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadEduPiCompatManifest } from "./edupi-bridge-manifest";
+import { resolveEduPiDataRoot } from "./edupi-core-root";
 import { buildEducationContractFromWorkspace, type EducationContract } from "./edupi-education-contract";
 
 export type CoreV2ToolId =
@@ -207,6 +208,7 @@ export interface DesktopAnticipatoryDeliveryReceipt {
 
 export interface DesktopAnticipatoryLedger {
   version: 2;
+  data_root_hash?: string | null;
   daily_usage: Record<string, { runs: number; tokens: number }>;
   pending_dispatches: DesktopAnticipatoryPendingDispatch[];
   deliveries: DesktopAnticipatoryDeliveryReceipt[];
@@ -288,22 +290,54 @@ export function normalizeDesktopAnticipatoryPrefs(raw: unknown): DesktopAnticipa
   };
 }
 
-export function resolveDesktopCoreV2PrefsPath(overridePath?: string): string {
+function hashDataRootPath(canonicalPath: string): string {
+  return `sha256:${crypto.createHash("sha256").update(canonicalPath, "utf8").digest("hex")}`;
+}
+
+function resolveCoreV2DataRootIdentity(dataRoot?: string | null): {
+  root: string | null;
+  hash: string | null;
+} {
+  const raw = (dataRoot ?? process.env.EDUPI_DATA_ROOT ?? "").trim();
+  if (!raw) return { root: null, hash: null };
+  try {
+    const resolved = resolveEduPiDataRoot({ configuredRoot: raw });
+    return { root: resolved.root, hash: hashDataRootPath(resolved.root) };
+  } catch {
+    return { root: null, hash: hashDataRootPath(path.resolve(raw)) };
+  }
+}
+
+export function resolveDesktopCoreV2PrefsPath(overridePath?: string, dataRoot?: string | null): string {
   if (overridePath) return overridePath;
   const envPath = process.env.EDUPI_CORE_V2_PREFS_PATH?.trim();
   if (envPath) return envPath;
+  const identity = resolveCoreV2DataRootIdentity(dataRoot);
+  if (identity.root) {
+    return path.join(identity.root, ".edupi", "desktop", "core-v2-prefs.json");
+  }
+  if (identity.hash) {
+    return path.join(os.homedir(), ".edupi", "workspaces", identity.hash.slice(7, 23), "desktop-core-v2-prefs.json");
+  }
   return path.join(os.homedir(), ".edupi", "desktop-core-v2-prefs.json");
 }
 
-export function resolveDesktopCoreV2LedgerPath(overridePath?: string): string {
+export function resolveDesktopCoreV2LedgerPath(overridePath?: string, dataRoot?: string | null): string {
   if (overridePath) return overridePath;
   const envPath = process.env.EDUPI_CORE_V2_LEDGER_PATH?.trim();
   if (envPath) return envPath;
+  const identity = resolveCoreV2DataRootIdentity(dataRoot);
+  if (identity.root) {
+    return path.join(identity.root, ".edupi", "desktop", "core-v2-deliveries.json");
+  }
+  if (identity.hash) {
+    return path.join(os.homedir(), ".edupi", "workspaces", identity.hash.slice(7, 23), "desktop-core-v2-deliveries.json");
+  }
   return path.join(os.homedir(), ".edupi", "desktop-core-v2-deliveries.json");
 }
 
 function writeJsonAtomic(filePath: string, payload: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString("hex")}.tmp`;
   fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(tmpPath, filePath);
@@ -313,7 +347,7 @@ const sharedMutex = globalThis as typeof globalThis & { __edupiCoreV2Locks?: Map
 const inProcessLocks = (sharedMutex.__edupiCoreV2Locks ||= new Map<string, Promise<void>>());
 
 async function acquireFileLock(lockPath: string, timeoutMs = 5_000): Promise<() => void> {
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + timeoutMs;
   while (true) {
     try {
@@ -370,8 +404,8 @@ export async function withAnticipatoryExecutionLock<T>(
   }
 }
 
-export function readDesktopAnticipatoryPrefs(overridePath?: string): DesktopAnticipatoryPrefs {
-  const filePath = resolveDesktopCoreV2PrefsPath(overridePath);
+export function readDesktopAnticipatoryPrefs(overridePath?: string, dataRoot?: string | null): DesktopAnticipatoryPrefs {
+  const filePath = resolveDesktopCoreV2PrefsPath(overridePath, dataRoot);
   try {
     if (!fs.existsSync(filePath)) return defaultDesktopAnticipatoryPrefs();
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
@@ -384,9 +418,10 @@ export function readDesktopAnticipatoryPrefs(overridePath?: string): DesktopAnti
 export function saveDesktopAnticipatoryPrefs(
   patch: unknown,
   overridePath?: string,
+  dataRoot?: string | null,
 ): DesktopAnticipatoryPrefs {
-  const filePath = resolveDesktopCoreV2PrefsPath(overridePath);
-  const current = readDesktopAnticipatoryPrefs(filePath);
+  const filePath = resolveDesktopCoreV2PrefsPath(overridePath, dataRoot);
+  const current = readDesktopAnticipatoryPrefs(filePath, dataRoot);
   const raw = patch && typeof patch === "object" && !Array.isArray(patch) ? (patch as Record<string, unknown>) : {};
   const next = normalizeDesktopAnticipatoryPrefs({
     ...current,
@@ -402,13 +437,29 @@ export function saveDesktopAnticipatoryPrefs(
   return next;
 }
 
-export function readDesktopAnticipatoryLedger(overridePath?: string): DesktopAnticipatoryLedger {
-  const filePath = resolveDesktopCoreV2LedgerPath(overridePath);
+export function readDesktopAnticipatoryLedger(overridePath?: string, dataRoot?: string | null): DesktopAnticipatoryLedger {
+  const identity = resolveCoreV2DataRootIdentity(dataRoot);
+  const filePath = resolveDesktopCoreV2LedgerPath(overridePath, dataRoot);
+  const emptyLedger: DesktopAnticipatoryLedger = {
+    version: 2,
+    ...(identity.hash ? { data_root_hash: identity.hash } : {}),
+    daily_usage: {},
+    pending_dispatches: [],
+    deliveries: [],
+  };
   try {
     if (!fs.existsSync(filePath)) {
-      return { version: 2, daily_usage: {}, pending_dispatches: [], deliveries: [] };
+      return emptyLedger;
     }
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<DesktopAnticipatoryLedger>;
+    if (
+      identity.hash
+      && typeof parsed.data_root_hash === "string"
+      && parsed.data_root_hash.length > 0
+      && parsed.data_root_hash !== identity.hash
+    ) {
+      return emptyLedger;
+    }
     const dailyUsage =
       parsed.daily_usage && typeof parsed.daily_usage === "object" && !Array.isArray(parsed.daily_usage)
         ? parsed.daily_usage
@@ -435,19 +486,34 @@ export function readDesktopAnticipatoryLedger(overridePath?: string): DesktopAnt
       : [];
     return {
       version: 2,
+      ...(identity.hash
+        ? { data_root_hash: identity.hash }
+        : typeof parsed.data_root_hash === "string" && parsed.data_root_hash
+          ? { data_root_hash: parsed.data_root_hash }
+          : {}),
       daily_usage: dailyUsage,
       pending_dispatches: pendingDispatches.slice(-80),
       deliveries: deliveries.slice(-80),
     };
   } catch {
-    return { version: 2, daily_usage: {}, pending_dispatches: [], deliveries: [] };
+    return emptyLedger;
   }
 }
 
-function saveDesktopAnticipatoryLedger(ledger: DesktopAnticipatoryLedger, overridePath?: string): DesktopAnticipatoryLedger {
-  const filePath = resolveDesktopCoreV2LedgerPath(overridePath);
+function saveDesktopAnticipatoryLedger(
+  ledger: DesktopAnticipatoryLedger,
+  overridePath?: string,
+  dataRoot?: string | null,
+): DesktopAnticipatoryLedger {
+  const identity = resolveCoreV2DataRootIdentity(dataRoot);
+  const filePath = resolveDesktopCoreV2LedgerPath(overridePath, dataRoot);
   const normalized: DesktopAnticipatoryLedger = {
     version: 2,
+    ...(identity.hash
+      ? { data_root_hash: identity.hash }
+      : ledger.data_root_hash
+        ? { data_root_hash: ledger.data_root_hash }
+        : {}),
     daily_usage: ledger.daily_usage,
     pending_dispatches: ledger.pending_dispatches.slice(-80),
     deliveries: ledger.deliveries.slice(-80),
@@ -705,13 +771,14 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
     sessionId: string;
   }) => Promise<CoreGeneratedArtifactSummary | null>;
   ledgerFilePath?: string;
+  dataRoot?: string | null;
 }): Promise<{
   ledger: DesktopAnticipatoryLedger;
   promoted: DesktopAnticipatoryDeliveryReceipt[];
   released: DesktopAnticipatoryPendingDispatch[];
 }> {
-  const ledgerPath = resolveDesktopCoreV2LedgerPath(params.ledgerFilePath);
-  const initialLedger = readDesktopAnticipatoryLedger(ledgerPath);
+  const ledgerPath = resolveDesktopCoreV2LedgerPath(params.ledgerFilePath, params.dataRoot);
+  const initialLedger = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
   if (initialLedger.pending_dispatches.length === 0) {
     return { ledger: initialLedger, promoted: [], released: [] };
   }
@@ -753,7 +820,7 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
   }
 
   return withAnticipatoryExecutionLock(ledgerPath, () => {
-    const ledger = readDesktopAnticipatoryLedger(ledgerPath);
+    const ledger = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
     if (ledger.pending_dispatches.length === 0) {
       return { ledger, promoted: [], released: [] };
     }
@@ -921,7 +988,7 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
           daily_usage: dailyUsage,
           pending_dispatches: remainingPending,
           deliveries,
-        }, ledgerPath)
+        }, ledgerPath, params.dataRoot)
       : ledger;
 
     return { ledger: nextLedger, promoted, released };
@@ -1148,6 +1215,7 @@ export async function runDesktopAnticipatoryExecution(params: {
   nowIso?: string;
   prefsFilePath?: string;
   ledgerFilePath?: string;
+  dataRoot?: string | null;
   startCoreTaskPrep?: (taskId: string) => Promise<{ state: string; error?: string | null }>;
   enqueueAgentComputerJob?: (input: {
     idempotencyKey: string;
@@ -1168,13 +1236,13 @@ export async function runDesktopAnticipatoryExecution(params: {
   ledger: DesktopAnticipatoryLedger;
 }> {
   const today = beijingTodayIso(params.nowIso);
-  const ledgerPath = resolveDesktopCoreV2LedgerPath(params.ledgerFilePath);
-  const prefsPath = resolveDesktopCoreV2PrefsPath(params.prefsFilePath);
+  const ledgerPath = resolveDesktopCoreV2LedgerPath(params.ledgerFilePath, params.dataRoot);
+  const prefsPath = resolveDesktopCoreV2PrefsPath(params.prefsFilePath, params.dataRoot);
 
   // Phase 1: Atomically inspect prefs/ledger, reserve events & daily budget under exclusive lock.
   const reservation = await withAnticipatoryExecutionLock(ledgerPath, () => {
-    const prefs = readDesktopAnticipatoryPrefs(prefsPath);
-    const ledger = readDesktopAnticipatoryLedger(ledgerPath);
+    const prefs = readDesktopAnticipatoryPrefs(prefsPath, params.dataRoot);
+    const ledger = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
     const todayUsage = ledger.daily_usage[today] || { runs: 0, tokens: 0 };
     const deliveredKeys = ledger.deliveries.map((d) => d.event_key);
     const pendingKeys = ledger.pending_dispatches.map((d) => d.event_key);
@@ -1247,7 +1315,7 @@ export async function runDesktopAnticipatoryExecution(params: {
       daily_usage: dailyUsage,
       pending_dispatches: pendingDispatches,
       deliveries: ledger.deliveries,
-    }, ledgerPath);
+    }, ledgerPath, params.dataRoot);
 
     return { reserved, skipped_reason: null as string | null, plan, ledger: saved };
   });
@@ -1274,17 +1342,17 @@ export async function runDesktopAnticipatoryExecution(params: {
   for (const { item, pending } of reservation.reserved) {
     // Recheck persisted master & scenario switches before dispatching each reserved item
     // so pausing during an in-flight batch stops remaining unstarted work and refunds quota.
-    const latestPrefs = readDesktopAnticipatoryPrefs(prefsPath);
+    const latestPrefs = readDesktopAnticipatoryPrefs(prefsPath, params.dataRoot);
     if (!latestPrefs.enabled || latestPrefs.scenario_switches[item.scenario_id] === false) {
       pausedMidBatch = true;
       await withAnticipatoryExecutionLock(ledgerPath, () => {
-        const current = readDesktopAnticipatoryLedger(ledgerPath);
+        const current = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
         saveDesktopAnticipatoryLedger({
           version: 2,
           daily_usage: adjustDayUsage(current.daily_usage, today, -1, -item.estimated_tokens),
           pending_dispatches: current.pending_dispatches.filter((d) => d.event_key !== item.event_key),
           deliveries: current.deliveries,
-        }, ledgerPath);
+        }, ledgerPath, params.dataRoot);
       });
       continue;
     }
@@ -1376,7 +1444,7 @@ export async function runDesktopAnticipatoryExecution(params: {
 
     // Phase 3: Commit final dispatch status OR roll back reservation + refund budget atomically.
     await withAnticipatoryExecutionLock(ledgerPath, () => {
-      const current = readDesktopAnticipatoryLedger(ledgerPath);
+      const current = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
       if (settledDelivery) {
         const nextDeliveries = [
           ...current.deliveries.filter((d) => d.event_key !== settledDelivery!.event_key),
@@ -1387,7 +1455,7 @@ export async function runDesktopAnticipatoryExecution(params: {
           daily_usage: current.daily_usage,
           pending_dispatches: current.pending_dispatches.filter((d) => d.event_key !== item.event_key),
           deliveries: nextDeliveries,
-        }, ledgerPath);
+        }, ledgerPath, params.dataRoot);
         completed.push(settledDelivery);
       } else if (settledPending) {
         const nextPending = current.pending_dispatches.map((d) =>
@@ -1398,7 +1466,7 @@ export async function runDesktopAnticipatoryExecution(params: {
           daily_usage: current.daily_usage,
           pending_dispatches: nextPending,
           deliveries: current.deliveries,
-        }, ledgerPath);
+        }, ledgerPath, params.dataRoot);
         dispatched.push(settledPending);
       } else {
         dispatchErrors += 1;
@@ -1407,7 +1475,7 @@ export async function runDesktopAnticipatoryExecution(params: {
           daily_usage: adjustDayUsage(current.daily_usage, today, -1, -item.estimated_tokens),
           pending_dispatches: current.pending_dispatches.filter((d) => d.event_key !== item.event_key),
           deliveries: current.deliveries,
-        }, ledgerPath);
+        }, ledgerPath, params.dataRoot);
       }
     });
 
@@ -1422,7 +1490,7 @@ export async function runDesktopAnticipatoryExecution(params: {
       );
       if (remainingKeys.size > 0) {
         await withAnticipatoryExecutionLock(ledgerPath, () => {
-          const current = readDesktopAnticipatoryLedger(ledgerPath);
+          const current = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
           let nextUsage = { ...current.daily_usage };
           const kept = current.pending_dispatches.filter((d) => {
             if (!remainingKeys.has(d.event_key)) return true;
@@ -1434,15 +1502,15 @@ export async function runDesktopAnticipatoryExecution(params: {
             daily_usage: nextUsage,
             pending_dispatches: kept,
             deliveries: current.deliveries,
-          }, ledgerPath);
+          }, ledgerPath, params.dataRoot);
         });
       }
       throw fatalScopeError;
     }
   }
 
-  const finalPrefs = readDesktopAnticipatoryPrefs(prefsPath);
-  const finalLedger = readDesktopAnticipatoryLedger(ledgerPath);
+  const finalPrefs = readDesktopAnticipatoryPrefs(prefsPath, params.dataRoot);
+  const finalLedger = readDesktopAnticipatoryLedger(ledgerPath, params.dataRoot);
   const finalUsage = finalLedger.daily_usage[today] || { runs: 0, tokens: 0 };
   const updatedPlan = planDesktopAnticipatoryDeliveries({
     nowIso: today,
@@ -1471,6 +1539,7 @@ export async function runDesktopAnticipatoryExecution(params: {
 export function buildDesktopCoreV2Snapshot(options?: {
   prefsFilePath?: string;
   ledgerFilePath?: string;
+  dataRoot?: string | null;
   nowIso?: string;
   events?: DesktopAnticipatoryEvent[];
   workspaceSummary?: DesktopWorkspaceContextSummary | null;
@@ -1481,8 +1550,8 @@ export function buildDesktopCoreV2Snapshot(options?: {
 }) {
   const manifest = loadEduPiCompatManifest();
   const today = beijingTodayIso(options?.nowIso);
-  const prefs = readDesktopAnticipatoryPrefs(options?.prefsFilePath);
-  const ledger = readDesktopAnticipatoryLedger(options?.ledgerFilePath);
+  const prefs = readDesktopAnticipatoryPrefs(options?.prefsFilePath, options?.dataRoot);
+  const ledger = readDesktopAnticipatoryLedger(options?.ledgerFilePath, options?.dataRoot);
   const todayUsage = ledger.daily_usage[today] || { runs: 0, tokens: 0 };
   const plan = planDesktopAnticipatoryDeliveries({
     nowIso: today,
