@@ -1311,3 +1311,23 @@
   - **iOS 构建与 TestFlight `1.0.0 (44)` 上传**：`expo prebuild -p ios --clean` 核验 `1.0.0 (44)` 与 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档一次通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-01 16:16:05 +08:00`）；同步登记 WorkClaw `edupi.app_releases` Build 44。
   - **临时产物清理**：确认 `git ls-files mobile/ios` 为空后删除 `/tmp/edupi-tf-archive-b44` 与 `mobile/ios/`。
 - **未验证条件（明确边界）**：待 Apple TestFlight 处理完成（通常 5–15 分钟）后，用户在实体 iPhone 上**直接覆盖更新** `1.0.0 (44)`（切勿卸载），打开「课堂实录」确认找回刚录的 36 分钟课堂并实测分段回听、一键备份云端与重新转写生成观察。
+
+### M57：根治最新版反复弹更新提示 × 课堂实录全面重构（高密度可扩展列表 + 底部录音栏 + 倍速播放 + 云端后台异步转写成败双通知 + 自动润色/思维图谱/希沃风课堂分析/PDF分享 · TestFlight `1.0.0 (45)`，2026-12-01）
+- **问题根因与核心重构**：
+  1. **彻底根治已更新至最新版仍反复弹更新提示**（`mobile/src/utils/releaseNotes.ts`、`mobile/src/components/WhatsNewModal.tsx`）：
+     - 修复 `CURRENT_APP_BUILD` 硬编码陈旧值 `41` 导致安装 Build 44 后每次启动判定 `44 > 41` 反复弹窗的问题；改为从 `expo-constants` 动态读取原生 `nativeBuildVersion` / `ios.buildNumber`；
+     - 持久化记住「稍后」忽略的远端版本号（`DISMISSED_SERVER_BUILD_KEY`），「这次更新了什么」弹出即记已读；兼容字符串与对象两种 `highlights` 结构。
+  2. **WorkClaw 真正云端后台异步高精度转写与成败双通知**（`supabase/migrations/20261201190000_classroom_recordings_rich_analysis.sql`、`scripts/edupi-doc-studio.py`、`supabase/functions/edupi-mobile-chat/index.ts`、`mobile/src/app/_layout.tsx`）：
+     - 为 `edupi.classroom_recordings` 新增 `polished_transcript`、`mind_map`、`knowledge_points`、`teaching_analysis`、`processing_stage`、`processing_progress`、`asr_model` 字段；
+     - 在 WorkClaw 常驻 `edupi-doc-studio.service` 新增 `POST /classroom/process` 异步后台任务（彻底摆脱 Deno 60 秒超时限制，锁屏/退后台不中断）：3 并发 OpenAI **`gpt-4o-mini-transcribe`**（`whisper-1` / Qwen HTTP 兜底）分段转写并实时写库进度 → 并行调用大模型产出自动提炼课题、课程总览、核心知识点、带时间戳章节、希沃风格思维图谱 JSON、基于真实提问原话的布鲁姆/4MAT 分析，以及去口癖修同音字分段的 **AI 润色版逐字稿**（内置状态机级未转义双引号修复器防中文 JSON 崩坏）；
+     - 新增 `classroom_start_background_job`、`classroom_recording_rename` 与 `classroom_job_notify`（无论成功或失败均触发 Apple APNs 锁屏推送 + App 内 Toast 提醒，点击通知深链直达 `/classroom-live?recordingId=...`）。
+  3. **课堂实录界面全面大改版与可视化分享**（`mobile/src/app/classroom-live.tsx`、`mobile/src/components/ClassroomMindMap.tsx`、`mobile/src/components/ClassroomAnalyticsCharts.tsx`、`mobile/src/utils/classroomReportPdf.ts`、`mobile/src/api/chat.ts`）：
+     - **可扩展高密度列表 + 底部录音栏**：砍掉臃肿大卡片，改为支持上百节课的搜索框 + 学科/状态筛选胶囊 + 按日期分组（今天/昨天/本周/月份）~64px 紧凑行列表 + 底部 Apple 语音备忘录风「开始录课」常驻栏（仅在存在未同步本机录音时于顶部呈现 1 行紧凑提醒条）；
+     - **单节录音工作台**：顶栏一键分享与重命名、吸顶紧凑播放器（`0.75x / 1.0x / 1.25x / 1.5x / 2.0x` 倍速 + `-15s / +15s` + 进度条拖动 + 多段 2 分钟时间戳跳播，后台转写期间不锁屏、边听边等），内置 4 分段 Tab（`AI 总结` / `思维图谱` 希沃风水平可缩放 SVG 导图与大纲视图 / `逐字稿` AI 润色版与原稿切换+搜索+点时间戳跳播 / `课堂分析` 课堂时间泳道、语速标尺、布鲁姆柱状图、4MAT 环图与真实提问点评建议）；
+     - **一键分享**：导出含嵌入 SVG 思维图谱与课堂分析图表的精美 A4 中文《课堂智能反馈报告》PDF 转发微信/打印，或分享精简文字摘要与复制润色逐字稿。
+- **实测与发版证据（2026-12-01）**：
+  - **WorkClaw 线上真实 `.m4a` 云端后台全链路实测**（107KB 合成「判断游戏的公平性」中文数学课 `.m4a`，隔离 QA 工作区，测后彻底清理）：`M57_LIVE_BACKGROUND_PIPELINE_ALL_PASSED` — `classroom_start_background_job` 90ms 接单 → 后台 `gpt-4o-mini-transcribe` 自动转写（162 字）→ 自动提炼课题「判断游戏公平性与概率相等」→ 自动润色（修正口误「抛投掷→抛掷骰子」并分段）→ 产出 3 分支希沃风思维图谱 + 3 条知识点 + 语速 `5.6 字/秒` + 3 条真实课堂提问布鲁姆/4MAT 分类点评 → 重命名 `200` → 删除清理 `200`。
+  - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`python3 -m py_compile scripts/edupi-doc-studio.py` 通过。
+  - **iOS 构建与 TestFlight `1.0.0 (45)` 上传**：`expo prebuild -p ios --clean` 校验 `1.0.0 (45)` 与 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档一次通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-01 19:32:18 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 45（结构化 highlights）。
+  - **临时产物清理**：确认 `git ls-files mobile/ios` 为空后删除 `/tmp/edupi-tf-archive-b45` 与 `mobile/ios/`。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (45)` 后，在实体 iPhone 覆盖更新实测：1) 首次弹窗关闭后二次重启不再弹更新提示；2) 课堂实录高密度列表、倍速回听、后台转写锁屏后收到 Apple APNs 成败推送、SVG 思维图谱与 PDF 微信分享体验。

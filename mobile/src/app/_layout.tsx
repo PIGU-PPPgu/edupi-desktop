@@ -211,10 +211,29 @@ function RootNavigator() {
       handledNotifIdRef.current = reqId;
 
       const data = response.notification.request.content.data as
-        | { type?: string; taskId?: string; taskTitle?: string; sessionId?: string; route?: string }
+        | {
+            type?: string;
+            kind?: string;
+            taskId?: string;
+            taskTitle?: string;
+            sessionId?: string;
+            recordingId?: string;
+            localSessionId?: string;
+            route?: string;
+          }
         | undefined;
       // Urgent incoming calls are handled directly by UrgentIncomingCallHost (full-screen ring / auto-answer)
       if (data?.type === 'urgent_call') return;
+      if (data?.kind === 'classroom_recording' || data?.recordingId || data?.route === '/classroom-live') {
+        router.push({
+          pathname: '/classroom-live',
+          params: {
+            ...(data?.recordingId ? { recordingId: String(data.recordingId) } : {}),
+            ...(data?.localSessionId ? { localSessionId: String(data.localSessionId) } : {}),
+          },
+        } as unknown as Href);
+        return;
+      }
       if (data?.taskId || data?.sessionId) {
         router.push({
           pathname: '/chat',

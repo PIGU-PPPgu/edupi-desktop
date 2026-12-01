@@ -3083,6 +3083,88 @@ export async function transcribeClassroomSlice(
   });
 }
 
+export interface ClassroomMindMapBranch {
+  title: string;
+  children: string[];
+}
+
+export interface ClassroomMindMapData {
+  root: string;
+  branches: ClassroomMindMapBranch[];
+}
+
+export interface ClassroomKnowledgePoint {
+  title: string;
+  desc: string;
+}
+
+export interface ClassroomChapterItem {
+  time_sec: number;
+  time_label: string;
+  title: string;
+  summary: string;
+}
+
+export interface ClassroomKeyQuestionItem {
+  time_label?: string;
+  quote: string;
+  bloom: string;
+  four_mat: string;
+  evaluation: string;
+  suggestion: string;
+}
+
+export interface ClassroomTeachingAnalysis {
+  speech_metrics?: {
+    duration_sec: number;
+    teacher_speak_sec: number;
+    word_count: number;
+    chars_per_sec: number;
+    pace_verdict: string;
+    wait_time_count: number;
+    longest_monologue_sec: number;
+  };
+  time_distribution?: {
+    teacher_pct: number;
+    interaction_pct: number;
+    silence_pct: number;
+    teacher_sec: number;
+    interaction_sec: number;
+    silence_sec: number;
+    teaching_style: string;
+    timeline_bins?: {
+      minute: number;
+      energyDb?: number;
+      participationScore?: number;
+      mode: 'teacher' | 'student' | 'discuss' | 'silence';
+    }[];
+  };
+  chapters?: ClassroomChapterItem[];
+  question_analysis?: {
+    summary: string;
+    total_questions: number;
+    avg_effectiveness: number;
+    bloom_counts: {
+      remember: number;
+      understand: number;
+      apply: number;
+      analyze: number;
+      evaluate: number;
+      create: number;
+    };
+    four_mat_counts: {
+      what: number;
+      why: number;
+      how: number;
+      what_if: number;
+    };
+    key_questions: ClassroomKeyQuestionItem[];
+  };
+  interaction_suggestions?: { title: string; suggestion: string }[];
+  analysis_model?: string;
+  asr_model?: string;
+}
+
 export interface ClassroomRecordingListItem {
   recording_id: string;
   local_session_id: string;
@@ -3096,9 +3178,15 @@ export interface ClassroomRecordingListItem {
   transcript_chars: number;
   transcript_preview: string;
   asr_source: string;
-  review_status: 'uploaded' | 'reviewed' | 'failed' | string;
+  asr_model?: string;
+  review_status: 'uploaded' | 'processing' | 'reviewed' | 'failed' | string;
   review_error: string | null;
   review_artifact_id: string | null;
+  processing_stage?: string;
+  processing_progress?: number;
+  has_mind_map?: boolean;
+  has_polished_transcript?: boolean;
+  knowledge_points_count?: number;
   narrative_summary: string;
   updated_at: string;
 }
@@ -3123,12 +3211,19 @@ export interface ClassroomRecordingDetail {
   audio_storage_paths: { index: number; path: string; bytes: number; mime: string }[];
   signed_slices: ClassroomRecordingSignedSlice[];
   transcript: string;
+  polished_transcript?: string;
   asr_source: string;
+  asr_model?: string;
   acoustics: Record<string, unknown>;
   board_snaps: { timestampSec?: number; note?: string }[];
-  review_status: string;
+  review_status: 'uploaded' | 'processing' | 'reviewed' | 'failed' | string;
   review_error: string | null;
   review_artifact_id: string | null;
+  processing_stage?: string;
+  processing_progress?: number;
+  mind_map?: ClassroomMindMapData | null;
+  knowledge_points?: ClassroomKnowledgePoint[];
+  teaching_analysis?: ClassroomTeachingAnalysis | null;
   review_markdown: string;
   obsidian_markdown: string;
   narrative_summary: string;
@@ -3261,6 +3356,66 @@ export async function deleteClassroomRecording(
       action: 'classroom_recording_delete',
       ...(params.recordingId ? { recording_id: params.recordingId } : {}),
       ...(params.localSessionId ? { local_session_id: params.localSessionId } : {}),
+    },
+  });
+}
+
+export async function renameClassroomRecording(
+  workspaceId: string,
+  params: {
+    recordingId?: string;
+    localSessionId?: string;
+    lessonTitle: string;
+    subject?: string;
+    className?: string;
+  },
+): Promise<{
+  ok: boolean;
+  recording: {
+    recording_id: string;
+    local_session_id: string;
+    lesson_title: string;
+    subject: string;
+    class_name: string;
+  } | null;
+}> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 20_000,
+    body: {
+      action: 'classroom_recording_rename',
+      ...(params.recordingId ? { recording_id: params.recordingId } : {}),
+      ...(params.localSessionId ? { local_session_id: params.localSessionId } : {}),
+      lesson_title: params.lessonTitle,
+      ...(params.subject !== undefined ? { subject: params.subject } : {}),
+      ...(params.className !== undefined ? { class_name: params.className } : {}),
+    },
+  });
+}
+
+export async function startClassroomBackgroundJob(
+  workspaceId: string,
+  params: {
+    recordingId?: string;
+    localSessionId?: string;
+    forceAsr?: boolean;
+  },
+): Promise<{
+  ok: boolean;
+  queued: boolean;
+  already_running?: boolean;
+  recording_id: string;
+  local_session_id: string;
+  asr_model: string;
+}> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 25_000,
+    body: {
+      action: 'classroom_start_background_job',
+      ...(params.recordingId ? { recording_id: params.recordingId } : {}),
+      ...(params.localSessionId ? { local_session_id: params.localSessionId } : {}),
+      force_asr: params.forceAsr === true,
     },
   });
 }

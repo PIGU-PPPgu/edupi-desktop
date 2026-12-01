@@ -1,10 +1,32 @@
 // Plain-language ("说人话版") in-app release notes & "What's New" build tracker
+import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 
-export const CURRENT_APP_VERSION = '1.0.0';
-export const CURRENT_APP_BUILD = 41;
+function resolveInstalledAppVersion(): string {
+  const nativeVer = (Constants as unknown as { nativeAppVersion?: string | null }).nativeAppVersion;
+  return (nativeVer || Constants.expoConfig?.version || '1.0.0').trim();
+}
+
+function resolveInstalledAppBuild(): number {
+  const nativeBuild = (Constants as unknown as { nativeBuildVersion?: string | null }).nativeBuildVersion;
+  const cfgBuild =
+    Constants.expoConfig?.ios?.buildNumber ??
+    (Constants.expoConfig?.android?.versionCode != null
+      ? String(Constants.expoConfig.android.versionCode)
+      : '');
+  const candidates = [nativeBuild, cfgBuild];
+  for (const raw of candidates) {
+    const parsed = Number.parseInt(String(raw || '').trim(), 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 45;
+}
+
+export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
+export const CURRENT_APP_BUILD = resolveInstalledAppBuild();
 
 const LAST_SEEN_BUILD_KEY = 'edupi_last_seen_release_build_v1';
+const DISMISSED_SERVER_BUILD_KEY = 'edupi_dismissed_update_build_v1';
 
 export interface ReleaseHighlight {
   icon: string;
@@ -22,6 +44,54 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 45,
+    version: '1.0.0',
+    date: '2026-12-01',
+    title: '课堂实录全面重做：高密度列表、倍速回听、云端后台转写与思维图谱报告',
+    summary: '彻底修好了已更新到最新版还反复弹更新提示的问题；同时把课堂实录大改版为支持上百节课的紧凑分组列表与底部录音栏，点开单节录音支持 0.75x–2.0x 倍速回听、云端真正后台高精度转写（成败均发系统通知）、自动 AI 总结与润色、交互式思维图谱、希沃风课堂图表与一键 PDF 分享。',
+    highlights: [
+      {
+        icon: 'checkmark.seal.fill',
+        title: '彻底修好最新版反复弹更新提示',
+        desc: '自动读取 iOS 真实安装版本号，更新后只展示一次更新日志；点击「稍后」也会永久记住，绝不再每次打开都打扰。',
+      },
+      {
+        icon: 'list.bullet.rectangle',
+        title: '课堂实录高密度列表 + 底部一键录课',
+        desc: '去掉臃肿大卡片，改为支持搜索、筛选与按日期分组的清爽紧凑列表，哪怕录满上百节课也能一眼找到。',
+      },
+      {
+        icon: 'icloud.and.arrow.up.fill',
+        title: '云端后台高精度转写，锁屏退出不中断',
+        desc: '使用 OpenAI gpt-4o-mini-transcribe 在云端常驻后台异步转写，上传切片后可随时锁屏切微信，无论成功或失败都会第一时间推送提醒。',
+      },
+      {
+        icon: 'point.3.connected.trianglepath.dotted',
+        title: '倍速回听 + 自动润色总结 + 思维图谱与报告分享',
+        desc: '单节录音内置 0.75x–2.0x 倍速与分段跳播，自动产出 AI 润色逐字稿、交互式思维图谱、希沃风时间分配与布鲁姆提问分析，一键导出精美 PDF 发微信。',
+      },
+    ],
+  },
+  {
+    build_number: 44,
+    version: '1.0.0',
+    date: '2026-12-01',
+    title: '课堂实录云端永久保存与本机录音找回',
+    summary: '修复长录音 .m4a 云端原生转写与超时问题，新增云端录音持久化存储与全量本机录音扫描找回。',
+    highlights: [
+      {
+        icon: 'icloud.fill',
+        title: '课堂录音永久保存至云端',
+        desc: '下课先将分段原声安全同步到云端，即使解析异常也永不丢录音。',
+      },
+      {
+        icon: 'waveform',
+        title: '修复 .m4a 原生转写与找回本机录音',
+        desc: '全量扫描本机切片目录，兼容覆盖升级后的沙盒路径变化。',
+      },
+    ],
+  },
   {
     build_number: 41,
     version: '1.0.0',
@@ -321,6 +391,24 @@ export async function getLastSeenReleaseBuild(): Promise<number> {
 export async function markReleaseBuildSeen(buildNumber = CURRENT_APP_BUILD): Promise<void> {
   try {
     await SecureStore.setItemAsync(LAST_SEEN_BUILD_KEY, String(buildNumber));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function getDismissedServerReleaseBuild(): Promise<number> {
+  try {
+    const raw = await SecureStore.getItemAsync(DISMISSED_SERVER_BUILD_KEY);
+    const parsed = Number.parseInt(String(raw || '0'), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function markServerReleaseBuildDismissed(buildNumber: number): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(DISMISSED_SERVER_BUILD_KEY, String(buildNumber));
   } catch {
     // ignore storage errors
   }

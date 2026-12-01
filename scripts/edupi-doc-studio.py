@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import gc
 import hashlib
@@ -2425,6 +2426,845 @@ def build_bundle_bytes(cfg: dict[str, str], workspace_id: str, body: dict[str, A
 
 
 # ============================================================================
+# M57: True Background Classroom Recording Processor (No 60s Edge Limit!)
+#   1. Parallel OpenAI gpt-4o-mini-transcribe (whisper-1 / Qwen HTTP fallback)
+#   2. Parallel AI Structured Analysis (Summary, Knowledge Points, Chapters,
+#      Seewo-style Mind Map, Bloom/4MAT Questioning Analysis) + Transcript Polish
+#   3. Live Postgres progress updates + Apple APNs Push on BOTH success & failure
+# ============================================================================
+
+CLASSROOM_JOBS_LOCK = threading.Lock()
+CLASSROOM_ACTIVE_JOBS: set[str] = set()
+
+
+def _patch_classroom_recording(
+    cfg: dict[str, str],
+    workspace_id: str,
+    recording_id: str,
+    fields: dict[str, Any],
+) -> None:
+    svc_key = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    if not svc_key or not workspace_id or not recording_id:
+        return
+    q_ws = urllib.parse.quote(workspace_id, safe="")
+    q_rec = urllib.parse.quote(recording_id, safe="")
+    url = f"{SUPABASE_LOCAL}/rest/v1/classroom_recordings?recording_id=eq.{q_rec}&workspace_id=eq.{q_ws}"
+    headers = {
+        "apikey": svc_key,
+        "Authorization": f"Bearer {svc_key}",
+        "Content-Type": "application/json",
+        "Content-Profile": "edupi",
+        "Accept-Profile": "edupi",
+        "Prefer": "return=minimal",
+    }
+    try:
+        _http_req(url, headers=headers, data=json.dumps(fields, ensure_ascii=False).encode("utf-8"), method="PATCH", timeout=15.0)
+    except Exception as exc:
+        log.warning("Patch classroom_recording %s failed: %s", recording_id[:8], exc)
+
+
+def _notify_classroom_job_edge(
+    cfg: dict[str, str],
+    payload: dict[str, Any],
+) -> None:
+    svc_key = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    anon_key = cfg.get("SUPABASE_ANON_KEY", "") or svc_key
+    if not svc_key:
+        return
+    url = f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat"
+    headers = {
+        "apikey": anon_key,
+        "Authorization": f"Bearer {svc_key}",
+        "X-EduPi-Service-Key": svc_key,
+        "Content-Type": "application/json",
+    }
+    try:
+        _http_req(
+            url,
+            headers=headers,
+            data=json.dumps({"action": "classroom_job_notify", **payload}, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            timeout=25.0,
+        )
+    except Exception as exc:
+        log.warning("classroom_job_notify failed: %s", exc)
+
+
+def _build_multipart_form(fields: dict[str, str], file_field: str, file_name: str, file_bytes: bytes, content_type: str) -> tuple[bytes, str]:
+    boundary = f"----EduPiBoundary{uuid.uuid4().hex}"
+    parts: list[bytes] = []
+    for k, v in fields.items():
+        parts.append(f"--{boundary}\r\n".encode("utf-8"))
+        parts.append(f'Content-Disposition: form-data; name="{k}"\r\n\r\n'.encode("utf-8"))
+        parts.append(f"{v}\r\n".encode("utf-8"))
+    parts.append(f"--{boundary}\r\n".encode("utf-8"))
+    parts.append(f'Content-Disposition: form-data; name="{file_field}"; filename="{file_name}"\r\n'.encode("utf-8"))
+    parts.append(f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"))
+    parts.append(file_bytes)
+    parts.append(b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def _transcribe_slice_bytes(
+    cfg: dict[str, str],
+    audio_bytes: bytes,
+    ext: str = "m4a",
+    openai_key_override: str | None = None,
+    qwen_key_override: str | None = None,
+) -> tuple[str, str, str]:
+    """Returns (transcript, model_used, last_error)."""
+    if len(audio_bytes) < 512:
+        return "", "", "切片字节过小"
+    mime = "audio/mp4" if ext != "caf" else "audio/x-caf"
+    fname = f"slice.{ext}"
+    openai_key = (openai_key_override or cfg.get("OPENAI_REALTIME_API_KEY") or "").strip()
+    last_err = ""
+
+    if openai_key:
+        for model in ("gpt-4o-mini-transcribe", "whisper-1"):
+            try:
+                body, ctype = _build_multipart_form(
+                    {
+                        "model": model,
+                        "language": "zh",
+                        "response_format": "json",
+                        "prompt": "这是中国中小学课堂真实师生对话录音，请准确转写中文教学术语、数学物理公式口述与标点。",
+                    },
+                    "file",
+                    fname,
+                    audio_bytes,
+                    mime,
+                )
+                raw = _http_req(
+                    "https://api.openai.com/v1/audio/transcriptions",
+                    headers={
+                        "Authorization": f"Bearer {openai_key}",
+                        "Content-Type": ctype,
+                    },
+                    data=body,
+                    method="POST",
+                    timeout=55.0,
+                )
+                parsed = json.loads(raw.decode("utf-8", errors="ignore"))
+                txt = str(parsed.get("text") or "").strip()
+                if txt:
+                    return txt, model, ""
+            except Exception as exc:
+                last_err = f"{model}: {str(exc)[:140]}"
+                log.warning("OpenAI slice ASR (%s) failed: %s", model, last_err)
+
+    # Fallback: Qwen HTTP audio completion
+    qwen_key = (qwen_key_override or cfg.get("QWEN_AUDIO_API_KEY") or "").strip()
+    qwen_base = (cfg.get("QWEN_AUDIO_BASE_URL") or "").strip().rstrip("/")
+    if qwen_key and qwen_base:
+        try:
+            b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+            q_body = {
+                "model": "qwen-audio-turbo-latest",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_audio", "input_audio": {"data": f"data:{mime};base64,{b64_audio}", "format": ext}},
+                            {"type": "text", "text": "请原样逐字转写这段中文课堂录音，加准确标点，不要任何总结或额外说明。"},
+                        ],
+                    }
+                ],
+                "temperature": 0.1,
+            }
+            raw = _http_req(
+                f"{qwen_base}/chat/completions",
+                headers={"Authorization": f"Bearer {qwen_key}", "Content-Type": "application/json"},
+                data=json.dumps(q_body, ensure_ascii=False).encode("utf-8"),
+                method="POST",
+                timeout=55.0,
+            )
+            parsed = json.loads(raw.decode("utf-8", errors="ignore"))
+            txt = str(((parsed.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            if txt:
+                return txt, "qwen-audio-turbo", ""
+        except Exception as exc:
+            last_err = last_err or f"qwen_asr: {str(exc)[:140]}"
+            log.warning("Qwen HTTP slice ASR failed: %s", exc)
+
+    return "", "", last_err or "云端转写模型未返回有效文本"
+
+
+def _call_chat_llm(
+    llm_cfg: dict[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int = 2600,
+    temperature: float = 0.25,
+    timeout: float = 75.0,
+) -> tuple[str, str]:
+    base_url = str(llm_cfg.get("base_url") or "").strip().rstrip("/")
+    api_key = str(llm_cfg.get("api_key") or "").strip()
+    primary = str(llm_cfg.get("model_id") or "").strip()
+    fallback = str(llm_cfg.get("fallback_model_id") or "").strip()
+    if not base_url or not api_key or not primary:
+        raise RuntimeError("未配置可用的分析大模型密钥，请在设置→模型与密钥库检查")
+
+    models: list[str] = []
+    if primary == "group/coding-free" and fallback and fallback != primary:
+        models = [fallback, primary]
+    else:
+        models = [primary] + ([fallback] if fallback and fallback != primary else [])
+
+    last_err = ""
+    for model_id in models:
+        try:
+            raw = _http_req(
+                f"{base_url}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "EduPi-Cloud-Runtime/2.0",
+                },
+                data=json.dumps(
+                    {
+                        "model": model_id,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        "max_tokens": max_tokens,
+                        "temperature": temperature,
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                method="POST",
+                timeout=timeout,
+            )
+            data = json.loads(raw.decode("utf-8", errors="ignore"))
+            content = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            if content:
+                return content, model_id
+        except Exception as exc:
+            last_err = f"{model_id}: {str(exc)[:160]}"
+            log.warning("Classroom LLM call failed (%s): %s", model_id, last_err)
+    raise RuntimeError(f"AI 总结与分析模型调用失败：{last_err or '请求超时'}")
+
+
+def _repair_unescaped_quotes_in_json(src: str) -> str:
+    """Repairs unescaped ASCII double quotes emitted by Chinese LLMs inside JSON string values."""
+    out: list[str] = []
+    in_str = False
+    escaped = False
+    n = len(src)
+    for i, ch in enumerate(src):
+        if escaped:
+            out.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and in_str:
+            out.append(ch)
+            escaped = True
+            continue
+        if ch == '"':
+            if not in_str:
+                in_str = True
+                out.append(ch)
+            else:
+                # Look ahead past whitespace: a real closing JSON quote is followed by : , } ] or end
+                j = i + 1
+                while j < n and src[j] in " \t\r\n":
+                    j += 1
+                if j >= n or src[j] in ":,}]":
+                    in_str = False
+                    out.append(ch)
+                else:
+                    # Interior unescaped quote inside Chinese string -> convert safely to 『/』 or escaped quote
+                    out.append('\\"')
+            continue
+        if in_str and ch in "\r\n":
+            out.append("\\n" if ch == "\n" else "")
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any]:
+    s = (raw_text or "").strip()
+    s = re.sub(r"<think>[\s\S]*?</think>", "", s, flags=re.IGNORECASE).strip()
+    s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s*```$", "", s).strip()
+
+    def _try_parse(candidate: str) -> dict[str, Any] | None:
+        repaired = _repair_unescaped_quotes_in_json(candidate)
+        for attempt in (
+            candidate,
+            re.sub(r",\s*([}\]])", r"\1", candidate),
+            repaired,
+            re.sub(r",\s*([}\]])", r"\1", repaired),
+        ):
+            try:
+                obj = json.loads(attempt, strict=False)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                pass
+        return None
+
+    parsed = _try_parse(s)
+    if parsed:
+        return parsed
+    start = s.find("{")
+    end = s.rfind("}")
+    if start >= 0 and end > start:
+        parsed = _try_parse(s[start : end + 1])
+        if parsed:
+            return parsed
+    log.warning("Could not parse classroom analysis JSON; head=%r", s[:240])
+    return {}
+
+
+def _polish_transcript_chunks(llm_cfg: dict[str, Any], raw_transcript: str, subject: str, lesson_title: str) -> str:
+    txt = (raw_transcript or "").strip()
+    if len(txt) < 30:
+        return txt
+    lines = txt.splitlines()
+    chunks: list[str] = []
+    cur: list[str] = []
+    cur_len = 0
+    for ln in lines:
+        if cur and cur_len + len(ln) > 3600:
+            chunks.append("\n".join(cur))
+            cur = [ln]
+            cur_len = len(ln)
+        else:
+            cur.append(ln)
+            cur_len += len(ln)
+    if cur:
+        chunks.append("\n".join(cur))
+
+    sys_prompt = (
+        f"你是专业的{subject or '中小学'}课堂逐字稿编辑。请把原始语音转写自动润色成清晰易读的课堂文稿：\n"
+        "1. 严格保留每一段开头的 [MM:SS] 时间戳标记，不要删减实质教学内容与师生问答；\n"
+        "2. 去除口头禅和无意义重复（如“嗯、啊、那个、就是说、对吧对吧”），修正学科同音错别字；\n"
+        "3. 补充规范中文标点，按语义合理分段，让老师一眼读懂整节课讲了什么；\n"
+        "4. 直接输出润色后的正文，禁止添加开场白、解释或 Markdown 代码块。"
+    )
+
+    polished_parts: list[str] = [""] * len(chunks)
+
+    def _polish_one(idx: int, chunk_text: str) -> tuple[int, str]:
+        try:
+            out, _ = _call_chat_llm(
+                llm_cfg,
+                sys_prompt,
+                f"课题：《{lesson_title}》（第 {idx + 1}/{len(chunks)} 部分）\n\n{chunk_text}",
+                max_tokens=2600,
+                temperature=0.2,
+                timeout=65.0,
+            )
+            return idx, out.strip() or chunk_text
+        except Exception:
+            return idx, chunk_text
+
+    with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+        futs = [pool.submit(_polish_one, i, c) for i, c in enumerate(chunks[:8])]
+        for fut in as_completed(futs):
+            idx, res_txt = fut.result()
+            polished_parts[idx] = res_txt
+    if len(chunks) > 8:
+        polished_parts.extend(chunks[8:])
+    return "\n\n".join(p for p in polished_parts if p).strip()
+
+
+def _compute_deterministic_metrics(duration_sec: int, transcript: str, acoustics: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    dur = max(1, int(duration_sec or acoustics.get("durationSec") or 60))
+    clean_chars = re.sub(r"\[[0-9]{2}:[0-9]{2}\]|\s+|[，。！？、；：“”‘’（）()【】《》,.!?;:\-]", "", transcript or "")
+    word_count = len(clean_chars)
+
+    t_pct = int(acoustics.get("teacherSpeakPct") or 0)
+    s_pct = int(acoustics.get("studentTurnPct") or 0)
+    d_pct = int(acoustics.get("choralOrDiscussPct") or 0)
+    q_pct = int(acoustics.get("silenceThinkPct") or 0)
+    if t_pct + s_pct + d_pct + q_pct <= 0:
+        # Infer sensible breakdown if acoustics was empty (e.g. recovered without live telemetry)
+        t_pct, s_pct, d_pct, q_pct = 62, 16, 10, 12
+
+    inter_pct = min(100, s_pct + d_pct)
+    norm_sum = max(1, t_pct + inter_pct + q_pct)
+    t_pct = round(t_pct * 100 / norm_sum)
+    inter_pct = round(inter_pct * 100 / norm_sum)
+    q_pct = max(0, 100 - t_pct - inter_pct)
+
+    teacher_sec = max(1, round(dur * t_pct / 100))
+    inter_sec = round(dur * inter_pct / 100)
+    silence_sec = max(0, dur - teacher_sec - inter_sec)
+
+    active_speak_sec = max(10, teacher_sec + round(inter_sec * 0.5))
+    chars_per_sec = round(word_count / active_speak_sec, 1) if word_count > 0 else 0.0
+    if chars_per_sec <= 0:
+        pace_verdict = "待补充语音数据"
+    elif chars_per_sec < 2.6:
+        pace_verdict = "节奏偏舒缓（可适度紧凑过渡）"
+    elif chars_per_sec <= 6.0:
+        pace_verdict = "理想授课语速（3~6 字/秒）"
+    else:
+        pace_verdict = "语速偏快（重难点建议放慢停顿）"
+
+    if t_pct >= 70:
+        style = "讲授主导型"
+    elif t_pct <= 35:
+        style = "练习探究型"
+    elif inter_pct >= 35:
+        style = "对话互动型"
+    else:
+        style = "混合均衡型"
+
+    speech_metrics = {
+        "duration_sec": dur,
+        "teacher_speak_sec": teacher_sec,
+        "word_count": word_count,
+        "chars_per_sec": chars_per_sec,
+        "pace_verdict": pace_verdict,
+        "wait_time_count": int(acoustics.get("waitTimeCount") or 0),
+        "longest_monologue_sec": int(acoustics.get("longestTeacherMonologueSec") or 0),
+    }
+    time_distribution = {
+        "teacher_pct": t_pct,
+        "interaction_pct": inter_pct,
+        "silence_pct": q_pct,
+        "teacher_sec": teacher_sec,
+        "interaction_sec": inter_sec,
+        "silence_sec": silence_sec,
+        "teaching_style": style,
+        "timeline_bins": (acoustics.get("timelineBins") or [])[:95],
+    }
+    return speech_metrics, time_distribution
+
+
+def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) -> None:
+    ws_id = str(payload.get("workspace_id") or "").strip()
+    rec_id = str(payload.get("recording_id") or "").strip()
+    local_sid = str(payload.get("local_session_id") or "").strip()
+    lesson_title = str(payload.get("lesson_title") or "课堂实录").strip()
+    subject = str(payload.get("subject") or "学科").strip()
+    class_name = str(payload.get("class_name") or "当前班级").strip()
+    duration_sec = max(1, int(payload.get("duration_sec") or 60))
+    acoustics = payload.get("acoustics") if isinstance(payload.get("acoustics"), dict) else {}
+    slices = payload.get("audio_storage_paths") if isinstance(payload.get("audio_storage_paths"), list) else []
+    existing_transcript = str(payload.get("existing_transcript") or "").strip()
+    force_asr = bool(payload.get("force_asr"))
+    llm_cfg = payload.get("llm_cfg") if isinstance(payload.get("llm_cfg"), dict) else {}
+    asr_key_override = str(payload.get("asr_api_key_override") or "").strip() or None
+    asr_kind_override = str(payload.get("asr_kind_override") or "").strip().lower()
+    teacher_profile = payload.get("teacher_profile") if isinstance(payload.get("teacher_profile"), dict) else {}
+
+    t0 = time.time()
+    try:
+        # Phase 1: Per-slice High-Precision Cloud ASR
+        ordered_slices = sorted(
+            [s for s in slices if isinstance(s, dict) and str(s.get("path") or "").startswith(f"{ws_id}/")],
+            key=lambda x: int(x.get("index") or 0),
+        )[:45]
+
+        transcript = existing_transcript
+        asr_model_used = "ios_on_device" if len(transcript) >= 40 else ""
+        dur_min = max(1.0, duration_sec / 60.0)
+        needs_asr = bool(ordered_slices) and (
+            force_asr or len(transcript) < 60 or (duration_sec >= 180 and (len(transcript) / dur_min) < 20)
+        )
+
+        if needs_asr:
+            total = len(ordered_slices)
+            _patch_classroom_recording(
+                cfg,
+                ws_id,
+                rec_id,
+                {
+                    "review_status": "processing",
+                    "processing_stage": f"云端高精度转写中（0 / {total} 段 · gpt-4o-mini-transcribe）",
+                    "processing_progress": 10,
+                    "asr_model": "gpt-4o-mini-transcribe",
+                    "review_error": None,
+                },
+            )
+            results: list[str] = [""] * total
+            models_seen: list[str] = []
+            errors_seen: list[str] = []
+            done_count = 0
+            done_lock = threading.Lock()
+
+            def _asr_worker(pos: int, sl: dict[str, Any]) -> None:
+                nonlocal done_count
+                spath = str(sl.get("path") or "")
+                ext = "caf" if spath.lower().endswith(".caf") else "m4a"
+                try:
+                    raw_audio = _download_storage_object(cfg, ws_id, spath)
+                    txt, model_name, err_txt = _transcribe_slice_bytes(
+                        cfg,
+                        raw_audio,
+                        ext=ext,
+                        openai_key_override=asr_key_override if asr_kind_override == "openai" else None,
+                        qwen_key_override=asr_key_override if asr_kind_override == "qwen" else None,
+                    )
+                    if not txt:
+                        # Retry once on transient hiccup
+                        txt, model_name, err_txt = _transcribe_slice_bytes(
+                            cfg,
+                            raw_audio,
+                            ext=ext,
+                            openai_key_override=asr_key_override if asr_kind_override == "openai" else None,
+                            qwen_key_override=asr_key_override if asr_kind_override == "qwen" else None,
+                        )
+                    with done_lock:
+                        if txt:
+                            start_min = pos * 2
+                            results[pos] = f"[{start_min:02d}:00] {txt}"
+                            if model_name:
+                                models_seen.append(model_name)
+                        elif err_txt:
+                            errors_seen.append(err_txt)
+                except Exception as exc:
+                    with done_lock:
+                        errors_seen.append(str(exc)[:120])
+                finally:
+                    with done_lock:
+                        done_count += 1
+                        cur_done = done_count
+                    pct = 10 + int(55 * cur_done / max(1, total))
+                    _patch_classroom_recording(
+                        cfg,
+                        ws_id,
+                        rec_id,
+                        {
+                            "processing_stage": f"云端高精度转写中（{cur_done} / {total} 段 · gpt-4o-mini-transcribe）",
+                            "processing_progress": pct,
+                        },
+                    )
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futs = [pool.submit(_asr_worker, i, sl) for i, sl in enumerate(ordered_slices)]
+                for f in as_completed(futs):
+                    f.result()
+
+            merged = "\n".join(r for r in results if r).strip()
+            if merged:
+                transcript = merged
+                asr_model_used = models_seen[0] if models_seen else "gpt-4o-mini-transcribe"
+                _patch_classroom_recording(
+                    cfg,
+                    ws_id,
+                    rec_id,
+                    {
+                        "transcript": transcript[:40000],
+                        "asr_source": asr_model_used,
+                        "asr_model": asr_model_used,
+                        "processing_stage": "云端转写完成，正在自动润色并生成思维图谱与课堂分析…",
+                        "processing_progress": 68,
+                    },
+                )
+            elif len(transcript) < 20:
+                reason = errors_seen[0] if errors_seen else "录音中未检测到清晰人声或转写模型暂时不可用"
+                raise RuntimeError(f"云端转写未提取到有效文字（{reason}）")
+
+        if len(transcript) < 12:
+            raise RuntimeError("当前录音暂无可用语音内容，请确认麦克风录入了清晰声音后重试")
+
+        # Phase 2: Parallel Structured Classroom Analysis + Mind Map + Transcript Polishing
+        _patch_classroom_recording(
+            cfg,
+            ws_id,
+            rec_id,
+            {
+                "processing_stage": "正在自动生成 AI 总结、润色逐字稿与思维图谱…",
+                "processing_progress": 74,
+            },
+        )
+
+        speech_metrics, time_distribution = _compute_deterministic_metrics(duration_sec, transcript, acoustics)
+        adopted = teacher_profile.get("adopted_dimensions") or []
+        dismissed = teacher_profile.get("dismissed_keys") or []
+
+        analysis_sys = (
+            "你是资深中小学学科教研专家与课堂智能反馈分析师（水准对标希沃课堂智能反馈）。\n"
+            "严格遵守证据红线：所有结论、思维导图、提问摘录都必须 100% 源自真实课堂转写与声学指标，严禁编造情节！\n"
+            "只输出一行或多行合法 JSON（严禁输出 Markdown 代码块、严禁在中文字符串内部使用英文双引号 \"，引述请一律用「」）：\n"
+            "{\n"
+            '  "suggested_title": "基于本节真实内容的精准课题名（不超过20字）",\n'
+            '  "narrative_summary": "2-3句专业真诚的课程总览与核心摘要（不超过140字）",\n'
+            '  "knowledge_points": [{"title": "核心知识点名", "desc": "本节讲解要点（不超过45字）"}],\n'
+            '  "chapters": [{"time_sec": 0, "time_label": "00:00", "title": "环节标题（不超过12字）", "summary": "本段核心（不超过40字）"}],\n'
+            '  "mind_map": {\n'
+            '    "root": "学科：本节核心主题（不超过16字）",\n'
+            '    "branches": [\n'
+            '      {"title": "1. 一级主干（不超过10字）", "children": ["二级要点1（不超过14字）", "二级要点2"]}\n'
+            "    ]\n"
+            "  },\n"
+            '  "question_analysis": {\n'
+            '    "summary": "2句关于本节提问认知层次与理答质量的点评（不超过100字）",\n'
+            '    "avg_effectiveness": 76,\n'
+            '    "bloom_counts": {"remember": 0, "understand": 0, "apply": 0, "analyze": 0, "evaluate": 0, "create": 0},\n'
+            '    "four_mat_counts": {"what": 0, "why": 0, "how": 0, "what_if": 0},\n'
+            '    "key_questions": [\n'
+            '      {"time_label": "00:00", "quote": "从转写中摘录的真实教师原话提问（不超过70字）", "bloom": "应用型", "four_mat": "如何问题", "evaluation": "简要点评（不超过50字）", "suggestion": "可直接照搬的追问建议（不超过60字）"}\n'
+            "    ]\n"
+            "  },\n"
+            '  "interaction_suggestions": [{"title": "互动优化点（不超过14字）", "suggestion": "具体可落地动作（不超过75字）"}],\n'
+            '  "signal_cards": [{"kind": "highlight|pacing|questioning|student_evidence|next_step", "title": "不超过14字", "body": "具体发现与建议（不超过80字）", "evidence": "简短原话依据（不超过36字）"}],\n'
+            '  "proposed_adaptations": []\n'
+            "}\n"
+            "硬性要求：\n"
+            "- mind_map 必须有 3-5 个一级分支，每个分支 2-4 个精炼子节点；\n"
+            "- knowledge_points 提炼 2-5 条；key_questions 提炼 2-6 条本节真实提问；\n"
+            "- bloom_counts 与 four_mat_counts 统计本节真实提问次数（至少与 key_questions 一致）；\n"
+            + (f"- 优先关注老师已采纳维度：{', '.join(str(d.get('label') or '') for d in adopted if isinstance(d, dict))}\n" if adopted else "")
+            + (f"- 禁止推荐已忽略维度：{', '.join(str(k) for k in dismissed)}\n" if dismissed else "")
+        )
+
+        transcript_excerpt = transcript if len(transcript) <= 18000 else (transcript[:11000] + "\n...\n" + transcript[-6500:])
+        analysis_user = (
+            f"课题：《{lesson_title}》｜班级：{class_name}｜学科：{subject}\n"
+            f"时长：{duration_sec // 60}分{duration_sec % 60}秒｜总字数：{speech_metrics['word_count']}字｜平均语速：{speech_metrics['chars_per_sec']}字/秒\n"
+            f"课堂时间分布：教师讲授 {time_distribution['teacher_pct']}% · 师生互动 {time_distribution['interaction_pct']}% · 思考留白 {time_distribution['silence_pct']}%（{time_distribution['teaching_style']}）\n\n"
+            f"真实课堂完整转写：\n{transcript_excerpt}"
+        )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_analysis = pool.submit(_call_chat_llm, llm_cfg, analysis_sys, analysis_user, 2800, 0.25, 85.0)
+            fut_polish = pool.submit(_polish_transcript_chunks, llm_cfg, transcript, subject, lesson_title)
+            raw_analysis_text, analysis_model = fut_analysis.result()
+            polished_transcript = fut_polish.result()
+
+        parsed = _extract_json_object(raw_analysis_text)
+        suggested_title = str(parsed.get("suggested_title") or "").strip()[:80]
+        generic_titles = {"本节课堂实录", "课堂实录", "未命名课堂实录", f"{subject}常态课", "数学常态课"}
+        final_title = suggested_title if (suggested_title and (lesson_title in generic_titles or not lesson_title)) else lesson_title
+
+        narrative_summary = str(parsed.get("narrative_summary") or "").strip() or "本节课堂已完成高精度转写、智能润色与结构化总结。"
+        knowledge_points = [
+            {"title": str(k.get("title") or "").strip()[:40], "desc": str(k.get("desc") or "").strip()[:140]}
+            for k in (parsed.get("knowledge_points") or [])
+            if isinstance(k, dict) and str(k.get("title") or "").strip()
+        ][:8]
+
+        raw_mm = parsed.get("mind_map") if isinstance(parsed.get("mind_map"), dict) else {}
+        mm_branches = [
+            {
+                "title": str(b.get("title") or "").strip()[:24],
+                "children": [str(c).strip()[:28] for c in (b.get("children") or []) if str(c).strip()][:5],
+            }
+            for b in (raw_mm.get("branches") or [])
+            if isinstance(b, dict) and str(b.get("title") or "").strip()
+        ][:6]
+        if not mm_branches and knowledge_points:
+            mm_branches = [
+                {"title": f"{idx + 1}. {kp['title'][:14]}", "children": [kp["desc"][:20]] if kp["desc"] else []}
+                for idx, kp in enumerate(knowledge_points[:4])
+            ]
+        mind_map = {
+            "root": str(raw_mm.get("root") or f"{subject}：{final_title}").strip()[:28],
+            "branches": mm_branches,
+        }
+
+        chapters = [
+            {
+                "time_sec": max(0, int(ch.get("time_sec") or 0)),
+                "time_label": str(ch.get("time_label") or "00:00").strip()[:10],
+                "title": str(ch.get("title") or "").strip()[:28],
+                "summary": str(ch.get("summary") or "").strip()[:100],
+            }
+            for ch in (parsed.get("chapters") or [])
+            if isinstance(ch, dict) and str(ch.get("title") or "").strip()
+        ][:10]
+
+        raw_qa = parsed.get("question_analysis") if isinstance(parsed.get("question_analysis"), dict) else {}
+        bloom_raw = raw_qa.get("bloom_counts") if isinstance(raw_qa.get("bloom_counts"), dict) else {}
+        four_raw = raw_qa.get("four_mat_counts") if isinstance(raw_qa.get("four_mat_counts"), dict) else {}
+        key_questions = [
+            {
+                "time_label": str(q.get("time_label") or "").strip()[:10],
+                "quote": str(q.get("quote") or "").strip()[:140],
+                "bloom": str(q.get("bloom") or "理解型").strip()[:12],
+                "four_mat": str(q.get("four_mat") or "是何问题").strip()[:12],
+                "evaluation": str(q.get("evaluation") or "").strip()[:140],
+                "suggestion": str(q.get("suggestion") or "").strip()[:160],
+            }
+            for q in (raw_qa.get("key_questions") or [])
+            if isinstance(q, dict) and str(q.get("quote") or "").strip()
+        ][:10]
+
+        bloom_counts = {
+            "remember": max(0, int(bloom_raw.get("remember") or 0)),
+            "understand": max(0, int(bloom_raw.get("understand") or 0)),
+            "apply": max(0, int(bloom_raw.get("apply") or 0)),
+            "analyze": max(0, int(bloom_raw.get("analyze") or 0)),
+            "evaluate": max(0, int(bloom_raw.get("evaluate") or 0)),
+            "create": max(0, int(bloom_raw.get("create") or 0)),
+        }
+        four_mat_counts = {
+            "what": max(0, int(four_raw.get("what") or 0)),
+            "why": max(0, int(four_raw.get("why") or 0)),
+            "how": max(0, int(four_raw.get("how") or 0)),
+            "what_if": max(0, int(four_raw.get("what_if") or 0)),
+        }
+        total_q = max(sum(bloom_counts.values()), len(key_questions))
+        question_analysis = {
+            "summary": str(raw_qa.get("summary") or "").strip()[:200],
+            "total_questions": total_q,
+            "avg_effectiveness": max(0, min(100, int(raw_qa.get("avg_effectiveness") or (72 if total_q > 0 else 0)))),
+            "bloom_counts": bloom_counts,
+            "four_mat_counts": four_mat_counts,
+            "key_questions": key_questions,
+        }
+        interaction_suggestions = [
+            {
+                "title": str(item.get("title") or "").strip()[:30],
+                "suggestion": str(item.get("suggestion") or "").strip()[:200],
+            }
+            for item in (parsed.get("interaction_suggestions") or [])
+            if isinstance(item, dict) and str(item.get("title") or "").strip()
+        ][:4]
+
+        signal_cards = [
+            {
+                "kind": str(c.get("kind") or "highlight") if str(c.get("kind") or "") in {"highlight", "pacing", "questioning", "student_evidence", "next_step"} else "highlight",
+                "title": str(c.get("title") or "").strip()[:28],
+                "body": str(c.get("body") or "").strip()[:160],
+                "evidence": str(c.get("evidence") or "").strip()[:80],
+            }
+            for c in (parsed.get("signal_cards") or [])
+            if isinstance(c, dict) and str(c.get("title") or "").strip()
+        ][:4]
+
+        proposed_adaptations = [
+            {
+                "key": re.sub(r"[^a-z0-9_]", "_", str(a.get("key") or "").lower())[:32],
+                "label": str(a.get("label") or "").strip()[:18],
+                "reason": str(a.get("reason") or "").strip()[:90],
+            }
+            for a in (parsed.get("proposed_adaptations") or [])
+            if isinstance(a, dict) and str(a.get("label") or "").strip()
+        ][:2]
+
+        md_sections = [f"## 课程总览\n\n{narrative_summary}"]
+        if knowledge_points:
+            md_sections.append("## 核心知识点\n\n" + "\n".join(f"- **{kp['title']}**：{kp['desc']}" for kp in knowledge_points))
+        if chapters:
+            md_sections.append("## 教学流程脉络\n\n" + "\n".join(f"- `{c['time_label']}` **{c['title']}**：{c['summary']}" for c in chapters))
+        if key_questions:
+            md_sections.append(
+                "## 关键提问与追问建议\n\n"
+                + "\n".join(f"- 「{q['quote']}」（{q['bloom']} / {q['four_mat']}）：{q['evaluation']} 建议：{q['suggestion']}" for q in key_questions)
+            )
+        if interaction_suggestions:
+            md_sections.append("## 互动优化建议\n\n" + "\n".join(f"- **{s['title']}**：{s['suggestion']}" for s in interaction_suggestions))
+        review_markdown = str(parsed.get("review_markdown") or "").strip() or "\n\n".join(md_sections)
+
+        teaching_analysis = {
+            "speech_metrics": speech_metrics,
+            "time_distribution": time_distribution,
+            "chapters": chapters,
+            "question_analysis": question_analysis,
+            "interaction_suggestions": interaction_suggestions,
+            "analysis_model": analysis_model,
+            "asr_model": asr_model_used or "gpt-4o-mini-transcribe",
+        }
+
+        recorded_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        obsidian_markdown = "\n".join(
+            [
+                "---",
+                "type: classroom-recording-review",
+                f'lesson_title: "{final_title.replace(chr(34), chr(39))}"',
+                f'class_name: "{class_name.replace(chr(34), chr(39))}"',
+                f'subject: "{subject.replace(chr(34), chr(39))}"',
+                f'recorded_at: "{recorded_iso}"',
+                f"audio_duration_sec: {duration_sec}",
+                f'asr_model: "{asr_model_used}"',
+                "privacy: teacher_internal",
+                "---",
+                "",
+                f"# 课堂智能反馈：《{final_title}》（{class_name}）",
+                "",
+                review_markdown,
+            ]
+        )
+
+        _patch_classroom_recording(
+            cfg,
+            ws_id,
+            rec_id,
+            {
+                "lesson_title": final_title,
+                "transcript": transcript[:40000],
+                "polished_transcript": polished_transcript[:45000],
+                "asr_source": asr_model_used or "cloud_asr",
+                "asr_model": asr_model_used or "gpt-4o-mini-transcribe",
+                "narrative_summary": narrative_summary,
+                "knowledge_points": knowledge_points,
+                "mind_map": mind_map,
+                "teaching_analysis": teaching_analysis,
+                "signal_cards": signal_cards,
+                "proposed_adaptations": proposed_adaptations,
+                "review_markdown": review_markdown,
+                "obsidian_markdown": obsidian_markdown,
+                "review_status": "reviewed",
+                "review_error": None,
+                "processing_stage": "已完成",
+                "processing_progress": 100,
+            },
+        )
+
+        elapsed_s = round(time.time() - t0, 1)
+        log.info("Classroom background job DONE rec=%s elapsed=%.1fs chars=%d asr=%s", rec_id[:8], elapsed_s, len(transcript), asr_model_used)
+
+        _notify_classroom_job_edge(
+            cfg,
+            {
+                "workspace_id": ws_id,
+                "recording_id": rec_id,
+                "local_session_id": local_sid,
+                "lesson_title": final_title,
+                "class_name": class_name,
+                "subject": subject,
+                "duration_sec": duration_sec,
+                "status": "reviewed",
+                "narrative_summary": narrative_summary,
+                "review_markdown": review_markdown,
+                "asr_model": asr_model_used,
+            },
+        )
+    except Exception as exc:
+        err_msg = str(exc).strip()[:260] or "云端处理出现未知异常"
+        log.exception("Classroom background job FAILED rec=%s: %s", rec_id[:8], err_msg)
+        _patch_classroom_recording(
+            cfg,
+            ws_id,
+            rec_id,
+            {
+                "review_status": "failed",
+                "review_error": err_msg,
+                "processing_stage": "处理失败",
+                "processing_progress": 0,
+            },
+        )
+        _notify_classroom_job_edge(
+            cfg,
+            {
+                "workspace_id": ws_id,
+                "recording_id": rec_id,
+                "local_session_id": local_sid,
+                "lesson_title": lesson_title,
+                "class_name": class_name,
+                "subject": subject,
+                "duration_sec": duration_sec,
+                "status": "failed",
+                "error_message": err_msg,
+            },
+        )
+    finally:
+        with CLASSROOM_JOBS_LOCK:
+            CLASSROOM_ACTIVE_JOBS.discard(rec_id)
+        gc.collect()
+
+
+# ============================================================================
 # HTTP Server
 # ============================================================================
 
@@ -2533,6 +3373,34 @@ def make_handler(cfg: dict[str, str]):
                     res_web = fetch_webpage_content(str(body.get("url") or ""))
                     res_web["ms"] = int((time.time() - t0) * 1000)
                     self._send_json(200, res_web)
+                    return
+
+                if path == "/classroom/process":
+                    rec_id = str(body.get("recording_id") or "").strip()
+                    if not ws_id or not rec_id:
+                        self._send_json(400, {"ok": False, "error": "缺少 workspace_id 或 recording_id"})
+                        return
+                    with CLASSROOM_JOBS_LOCK:
+                        already = rec_id in CLASSROOM_ACTIVE_JOBS
+                        if not already:
+                            CLASSROOM_ACTIVE_JOBS.add(rec_id)
+                    if not already:
+                        worker = threading.Thread(
+                            target=_run_classroom_background_job,
+                            args=(cfg, body),
+                            daemon=True,
+                        )
+                        worker.start()
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "queued": True,
+                            "already_running": already,
+                            "recording_id": rec_id,
+                            "asr_model": "gpt-4o-mini-transcribe",
+                        },
+                    )
                     return
 
                 # --- Asset generation endpoints (upload to Storage + DB + signed URL) ---

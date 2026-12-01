@@ -14,11 +14,36 @@ import { getOnboardingState } from '@/utils/onboarding';
 import {
   CURRENT_APP_BUILD,
   CURRENT_APP_VERSION,
+  getDismissedServerReleaseBuild,
   getLastSeenReleaseBuild,
   LOCAL_RELEASE_NOTES,
   markReleaseBuildSeen,
+  markServerReleaseBuildDismissed,
+  type ReleaseHighlight,
   type ReleaseNoteEntry,
 } from '@/utils/releaseNotes';
+
+function normalizeHighlights(raw: unknown): ReleaseHighlight[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ReleaseHighlight[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({ icon: 'sparkles', title: item.trim(), desc: '' });
+    } else if (item && typeof item === 'object') {
+      const obj = item as Partial<ReleaseHighlight>;
+      const title = String(obj.title || '').trim();
+      const desc = String(obj.desc || '').trim();
+      if (title || desc) {
+        out.push({
+          icon: obj.icon || 'sparkles',
+          title: title || desc,
+          desc: title ? desc : '',
+        });
+      }
+    }
+  }
+  return out;
+}
 
 export function WhatsNewAutoHost() {
   const { phase, workspaceId } = useSession();
@@ -32,8 +57,9 @@ export function WhatsNewAutoHost() {
     if (phase !== 'ready' || !workspaceId) return;
     let cancelled = false;
     (async () => {
-      const [lastSeen, onboardingState] = await Promise.all([
+      const [lastSeen, dismissedServerBuild, onboardingState] = await Promise.all([
         getLastSeenReleaseBuild(),
+        getDismissedServerReleaseBuild(),
         getOnboardingState(workspaceId),
       ]);
       // Brand-new account/install: defer to OnboardingWelcomeModal so two modals never collide!
@@ -50,8 +76,12 @@ export function WhatsNewAutoHost() {
       }
       if (cancelled) return;
 
-      // Case 1: Server has a NEWER TestFlight build than installed build -> notify gently
-      if (serverLatest && serverLatest.build_number > CURRENT_APP_BUILD) {
+      // Case 1: Server has a strictly NEWER TestFlight build than installed native build -> notify ONCE per build
+      if (
+        serverLatest &&
+        Number(serverLatest.build_number) > CURRENT_APP_BUILD &&
+        (serverLatest.force_prompt || Number(serverLatest.build_number) > dismissedServerBuild)
+      ) {
         setMode('newer_available');
         setRelease(serverLatest);
         setTestFlightUrl(serverLatest.testflight_url || 'itms-beta://');
@@ -59,14 +89,15 @@ export function WhatsNewAutoHost() {
         return;
       }
 
-      // Case 2: First open after updating to a new build -> show What's New ONCE
+      // Case 2: First open after updating to a new build -> show What's New ONCE and immediately record seen
       if (lastSeen < CURRENT_APP_BUILD) {
+        void markReleaseBuildSeen(CURRENT_APP_BUILD);
         const localCurrent =
           LOCAL_RELEASE_NOTES.find((r) => r.build_number === CURRENT_APP_BUILD) ||
           LOCAL_RELEASE_NOTES[0];
         setMode('just_updated');
         setRelease(
-          serverLatest && serverLatest.build_number === CURRENT_APP_BUILD
+          serverLatest && Number(serverLatest.build_number) === CURRENT_APP_BUILD
             ? serverLatest
             : localCurrent,
         );
@@ -83,11 +114,13 @@ export function WhatsNewAutoHost() {
     setVisible(false);
     if (mode === 'just_updated') {
       void markReleaseBuildSeen(CURRENT_APP_BUILD);
+    } else if (release?.build_number) {
+      void markServerReleaseBuildDismissed(Number(release.build_number));
     }
   };
 
   if (!visible || !release) return null;
-  const highlights = Array.isArray(release.highlights) ? release.highlights : [];
+  const highlights = normalizeHighlights(release.highlights);
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={handleDismiss}>
@@ -151,13 +184,15 @@ export function WhatsNewAutoHost() {
                     <Text style={[typography.callout, { color: colors.text, fontWeight: '600' }]}>
                       {item.title}
                     </Text>
-                    <Text
-                      style={[
-                        typography.caption1,
-                        { color: colors.textMuted, marginTop: 2, lineHeight: 18 },
-                      ]}>
-                      {item.desc}
-                    </Text>
+                    {item.desc ? (
+                      <Text
+                        style={[
+                          typography.caption1,
+                          { color: colors.textMuted, marginTop: 2, lineHeight: 18 },
+                        ]}>
+                        {item.desc}
+                      </Text>
+                    ) : null}
                   </View>
                 </View>
               ))}
@@ -217,11 +252,7 @@ export function ReleaseChangelogSheet({
         date: (srv.published_at || '').slice(0, 10) || '近期',
         title: srv.title,
         summary: srv.summary,
-        highlights: (srv.highlights || []).map((h) => ({
-          icon: h.icon || 'sparkles',
-          title: h.title,
-          desc: h.desc,
-        })),
+        highlights: normalizeHighlights(srv.highlights),
       });
     }
     return [...byBuild.values()].sort((a, b) => b.build_number - a.build_number);

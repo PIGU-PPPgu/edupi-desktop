@@ -1,10 +1,13 @@
-// M50/M55/M56 Adaptive Classroom Live Copilot, Permanent Cloud Audio Archive & Multi-Slice Playback
-// Core Guarantees:
-//   1. 45-90 min locked-screen native iOS recording (.m4a 2-min safe slices in Documents/edupi-classroom-slices/).
-//   2. Save-to-Cloud-FIRST pipeline: audio slices & transcript persist to WorkClaw Storage + edupi.classroom_recordings
-//      BEFORE post-class LLM runs. Failed/timed-out reviews NEVER lose audio or drop back to blank setup!
-//   3. Full merged Local + Cloud "课堂录音历史" library with multi-slice audio playback, 1-tap cloud backup,
-//      and 1-tap re-transcribe / re-analyze on any historical or previously failed recording.
+// M57 Ground-Up Redesign: Classroom Live Recording Library & Intelligent Review Workspace
+// Inspired by Apple Voice Memos + Feishu Minutes + Seewo Classroom Intelligent Feedback:
+//   1. Scalable High-Density List (search + filter + date groups + ~64px slim rows) + Floating Bottom Record Dock
+//   2. 45-90 min Locked-Screen Native iOS Recorder (2-min 16kHz/24kbps .m4a safe slices, zero silent loss)
+//   3. Single Recording Workspace:
+//      - Speed-adjustable (0.75x - 2.0x) multi-slice audio player with -15s/+15s seek & timestamp jump
+//      - True Cloud Background Processing (OpenAI gpt-4o-mini-transcribe + Auto AI Summary + Polish + Mind Map + Analysis)
+//        with Apple APNs Push & in-app notifications on BOTH success and failure
+//      - 4 Clean Tabs: AI总结 / 思维图谱 (SVG) / 逐字稿 (润色版 & 原稿) / 课堂分析 (希沃风真实图表)
+//      - 1-Tap Share: Print-grade A4 Classroom Feedback PDF (with SVG Mind Map) / Text Summary / Copy
 
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -16,12 +19,13 @@ import {
   type AudioStatus,
 } from 'expo-audio';
 import * as ImagePicker from 'expo-image-picker';
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   AppState,
+  Modal,
   Pressable,
   ScrollView,
   Share,
@@ -45,24 +49,24 @@ import {
   subscribeClassroomStateChange,
   subscribeClassroomTranscript,
   type ClassroomAcousticMetricsEvent,
-  type ClassroomNativeAcoustics,
   type LocalClassroomSessionRecord,
 } from 'edupi-duplex-audio';
 import {
   deleteClassroomRecording,
   fetchClassroomRecordingDetail,
-  generateClassroomPostReview,
+  renameClassroomRecording,
   requestClassroomLiveNudge,
-  transcribeClassroomSlice,
+  startClassroomBackgroundJob,
   uploadClassroomAudioSlice,
   upsertClassroomRecording,
   type ClassroomAdaptiveDimension,
   type ClassroomLiveNudgeResponse,
-  type ClassroomPostReviewResponse,
   type ClassroomRecordingDetail,
   type ClassroomRecordingListItem,
   type ClassroomSignalCard,
 } from '@/api';
+import { ClassroomAnalyticsCharts } from '@/components/ClassroomAnalyticsCharts';
+import { ClassroomMindMap } from '@/components/ClassroomMindMap';
 import { isLikelyNetworkError } from '@/state/offlineQueue';
 import {
   queryKeys,
@@ -78,10 +82,9 @@ import {
   BreathingDot,
   Button,
   Card,
-  IconButton,
-  MarkdownText,
   Pill,
   SectionHeader,
+  Sheet,
   SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
@@ -89,31 +92,21 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import { readRecordingUriAsBase64 } from '@/utils/audioPlayback';
+import { exportClassroomFeedbackPdf } from '@/utils/classroomReportPdf';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
 import {
   enqueueOfflineOutbox,
   persistFileForOutbox,
   type ClassroomAcousticSummary,
   type ClassroomBoardSnap,
-  type ClassroomStageSnapshot,
 } from '@/utils/offlineOutbox';
 
-type ScreenPhase = 'setup' | 'live' | 'reviewing' | 'review' | 'detail';
+type ScreenPhase = 'list' | 'live' | 'detail';
+type DetailTab = 'summary' | 'mindmap' | 'transcript' | 'analysis';
+type FilterMode = 'all' | 'pending' | string;
 
-interface EditableStage {
-  id: string;
-  title: string;
-  plannedMinutes: number;
-  actualSeconds: number;
-}
-
-interface ChecklistPoint {
-  id: string;
-  text: string;
-  covered: boolean;
-}
+const SPEED_OPTIONS = [1.0, 1.25, 1.5, 2.0, 0.75] as const;
 
 interface MergedClassroomRecording {
   key: string;
@@ -132,9 +125,14 @@ interface MergedClassroomRecording {
   cloudRecord?: ClassroomRecordingListItem;
   isUnfinishedLocal: boolean;
   needsCloudBackup: boolean;
-  reviewStatus: 'local_only' | 'uploaded' | 'reviewed' | 'failed';
+  reviewStatus: 'local_only' | 'uploaded' | 'processing' | 'reviewed' | 'failed';
+  processingStage: string;
+  processingProgress: number;
+  asrModel: string;
   narrativeSummary: string;
   reviewError: string | null;
+  hasMindMap: boolean;
+  hasPolished: boolean;
   transcriptChars: number;
 }
 
@@ -176,22 +174,37 @@ function formatClock(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function formatDateTimeShort(ms: number): string {
+function formatTimeHm(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function formatDateTimeFull(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '';
   const d = new Date(ms);
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mi = String(d.getMinutes()).padStart(2, '0');
-  return `${mm}-${dd} ${hh}:${mi}`;
+  return `${mm}-${dd} ${formatTimeHm(ms)}`;
 }
 
-function formatBytesMb(bytes: number): string {
-  if (!bytes || bytes <= 0) return '';
-  if (bytes < 1024 * 1024) {
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function dateBucketLabel(ms: number, nowMs: number): string {
+  if (!ms || ms <= 0) return '近期录音';
+  const d = new Date(ms);
+  const now = new Date(nowMs);
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startToday - startTarget) / 86_400_000);
+  if (diffDays <= 0) return '今天';
+  if (diffDays === 1) return '昨天';
+  if (diffDays <= 7) return '本周';
+  return `${d.getFullYear()}年${d.getMonth() + 1}月`;
+}
+
+function parseTimestampSec(label: string): number {
+  const m = label.match(/(\d{1,3}):(\d{2})/);
+  if (!m) return 0;
+  return Number.parseInt(m[1], 10) * 60 + Number.parseInt(m[2], 10);
 }
 
 function countPatternMatches(text: string, regex: RegExp): number {
@@ -200,9 +213,10 @@ function countPatternMatches(text: string, regex: RegExp): number {
 }
 
 export default function ClassroomLiveScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
+  const params = useLocalSearchParams<{ recordingId?: string; localSessionId?: string }>();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { workspaceId } = useSession();
@@ -216,7 +230,7 @@ export default function ClassroomLiveScreen() {
 
   const defaultSlot = todayTimetable[0] ?? null;
 
-  const [phase, setPhase] = useState<ScreenPhase>('setup');
+  const [phase, setPhase] = useState<ScreenPhase>('list');
   const [lessonTitle, setLessonTitle] = useState(
     defaultSlot?.subject ? `${defaultSlot.subject}常态课` : '本节课堂实录',
   );
@@ -224,20 +238,16 @@ export default function ClassroomLiveScreen() {
   const [className, setClassName] = useState(
     defaultSlot?.class_name || wslh.activeClassName || '当前班级',
   );
-  const [editingMeta, setEditingMeta] = useState(false);
 
-  // Zero rigid defaults: stages & checklist start EMPTY unless the teacher actively opts in!
-  const [stages, setStages] = useState<EditableStage[]>([]);
-  const [newStageTitle, setNewStageTitle] = useState('');
-  const [checklist, setChecklist] = useState<ChecklistPoint[]>([]);
-  const [newCheckText, setNewCheckText] = useState('');
-  const [showOptionalPrefs, setShowOptionalPrefs] = useState(false);
-  const [autoDeleteDays, setAutoDeleteDays] = useState<number>(30);
+  // List screen search & filter state (scales smoothly to 200+ lessons!)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [activeFilter, setActiveFilter] = useState<FilterMode>('all');
+  const [todayAnchorMs, setTodayAnchorMs] = useState<number>(0);
+  const [metaModalOpen, setMetaModalOpen] = useState(false);
 
-  // Live acoustic & transcript state (0-Token Swift vDSP + on-device zh-CN captions)
+  // Live acoustic & transcript state (45-90 min locked-screen background stability)
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [activeStageIdx, setActiveStageIdx] = useState(0);
-  const [stageElapsedSec, setStageElapsedSec] = useState(0);
   const [currentMetric, setCurrentMetric] = useState<ClassroomAcousticMetricsEvent | null>(null);
   const [waveHistory, setWaveHistory] = useState<
     { score: number; mode: ClassroomAcousticMetricsEvent['mode'] }[]
@@ -252,64 +262,65 @@ export default function ClassroomLiveScreen() {
   const [recoveryCount, setRecoveryCount] = useState(0);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [localSessions, setLocalSessions] = useState<LocalClassroomSessionRecord[]>([]);
-  const [reviewProgressText, setReviewProgressText] = useState('小派正在整理课堂录音与有效信号…');
 
-  // Post-class adaptive review state
-  const [reviewResult, setReviewResult] = useState<ClassroomPostReviewResponse | null>(null);
-  const [lastCompletedSessionId, setLastCompletedSessionId] = useState<string | null>(null);
-  const [handledProposalKeys, setHandledProposalKeys] = useState<
-    Record<string, 'adopted' | 'dismissed'>
-  >({});
-  const [showFullMarkdown, setShowFullMarkdown] = useState(false);
-  const [exportingPdf, setExportingPdf] = useState(false);
-
-  // Detail & Multi-Slice Audio Player state
+  // Detail screen workspace state
   const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(null);
   const [detailCloud, setDetailCloud] = useState<ClassroomRecordingDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [detailErrorNote, setDetailErrorNote] = useState<string | null>(null);
-  const [backupBusy, setBackupBusy] = useState(false);
-  const [backupProgressText, setBackupProgressText] = useState('');
-  const [showDetailTranscript, setShowDetailTranscript] = useState(false);
-  const [showDetailMarkdown, setShowDetailMarkdown] = useState(false);
+  const [detailTab, setDetailTab] = useState<DetailTab>('summary');
+  const [transcriptMode, setTranscriptMode] = useState<'polished' | 'raw'>('polished');
+  const [transcriptSearch, setTranscriptSearch] = useState('');
+  const [handledProposalKeys, setHandledProposalKeys] = useState<
+    Record<string, 'adopted' | 'dismissed'>
+  >({});
 
-  // Player state
+  // Inline background upload / dispatch state (non-blocking — teacher can keep listening!)
+  const [uploadingState, setUploadingState] = useState<{
+    sessionKey: string;
+    stageText: string;
+    progress: number;
+  } | null>(null);
+  const [shareSheetOpen, setShareSheetOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [renameModalOpen, setRenameModalOpen] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  // Multi-slice speed-adjustable Audio Player state
   const [activePlaySliceIdx, setActivePlaySliceIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playPosSec, setPlayPosSec] = useState(0);
   const [playDurSec, setPlayDurSec] = useState(120);
   const [playerLoading, setPlayerLoading] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
+  const [progressTrackW, setProgressTrackW] = useState(280);
 
   const playerRef = useRef<AudioPlayer | null>(null);
   const playerSubRef = useRef<{ remove: () => void } | null>(null);
   const loadedSliceKeyRef = useRef<string | null>(null);
   const playableSlicesRef = useRef<PlayableSlice[]>([]);
-  const playSliceAtRef = useRef<(idx: number) => Promise<void>>(async () => {});
+  const playbackSpeedRef = useRef<number>(1.0);
+  const playSliceAtRef = useRef<(idx: number, seekSec?: number) => Promise<void>>(async () => {});
+  const prevStatusByKeyRef = useRef<Record<string, string>>({});
+  const handledRouteParamRef = useRef<string>('');
 
-  // Refs for low-overhead aggregation across 45-90 minute lessons
+  // Refs for low-overhead live recording aggregation
   const sessionIdRef = useRef('cls-pending');
   const modeCountsRef = useRef({ teacher: 0, student: 0, discuss: 0, silence: 0 });
   const longestMonologueRef = useRef(0);
   const monologueStreakRef = useRef(0);
   const prevWaitTimeRef = useRef(false);
   const waitTimeTotalRef = useRef(0);
-  const activeStageIdxRef = useRef(0);
-  const stageElapsedRef = useRef(0);
   const timelineBinsRef = useRef<ClassroomAcousticSummary['timelineBins']>([]);
   const liveTranscriptRef = useRef('');
-  const stagesRef = useRef<EditableStage[]>(stages);
-
-  useEffect(() => {
-    activeStageIdxRef.current = activeStageIdx;
-  }, [activeStageIdx]);
-
-  useEffect(() => {
-    stagesRef.current = stages;
-  }, [stages]);
 
   useEffect(() => {
     liveTranscriptRef.current = liveTranscript;
   }, [liveTranscript]);
+
+  useEffect(() => {
+    playbackSpeedRef.current = playbackSpeed;
+  }, [playbackSpeed]);
 
   const stopAudioPlayer = useCallback(() => {
     if (playerSubRef.current) {
@@ -341,8 +352,8 @@ export default function ClassroomLiveScreen() {
     };
   }, [stopAudioPlayer]);
 
-  // Sync authoritative native Swift classroom state + scan ALL local saved recordings (container-UUID safe!)
   const refreshLocalRecordings = useCallback(() => {
+    setTodayAnchorMs(Date.now());
     setLocalSessions(listAllLocalClassroomSessions());
   }, []);
 
@@ -363,32 +374,37 @@ export default function ClassroomLiveScreen() {
       setRecoveryCount(snap.recoveryCount);
       setOnDeviceSpeechActive(snap.onDeviceSpeechSupported);
       if (snap.interrupted) {
-        setStatusNotice('系统音频被临时打断（来电/相机/通知），结束后将自动恢复续录');
+        setStatusNotice('系统音频被临时打断，结束后自动恢复续录');
       } else if (snap.recoveryCount > 0) {
-        setStatusNotice(`后台稳态保护生效中 · 已自动续录 ${snap.recoveryCount} 次`);
+        setStatusNotice(`后台稳态保护生效 · 已自动续录 ${snap.recoveryCount} 次`);
       }
-      setPhase((cur) => (cur === 'setup' ? 'live' : cur));
+      setPhase((cur) => (cur === 'list' ? 'live' : cur));
       return;
     }
     refreshLocalRecordings();
   }, [refreshLocalRecordings]);
 
   useEffect(() => {
-    const initTimer = setTimeout(() => {
+    const t = setTimeout(() => {
       syncFromNativeState();
     }, 0);
-    const appSub = AppState.addEventListener('change', (nextState) => {
+    const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         syncFromNativeState();
+        if (workspaceId) {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.classroomRecordings(workspaceId),
+          });
+        }
       }
     });
     return () => {
-      clearTimeout(initTimer);
-      appSub.remove();
+      clearTimeout(t);
+      sub.remove();
     };
-  }, [syncFromNativeState]);
+  }, [queryClient, syncFromNativeState, workspaceId]);
 
-  // Merge Local Disk Recordings + Cloud edupi.classroom_recordings into ONE unified sorted history library
+  // Unified Local + Cloud recordings library (handles 1 to 200+ lessons smoothly!)
   const mergedRecordings = useMemo<MergedClassroomRecording[]>(() => {
     const byKey = new Map<string, MergedClassroomRecording>();
     const cloudList = recordingsQuery.data ?? [];
@@ -397,11 +413,13 @@ export default function ClassroomLiveScreen() {
       const sid = c.local_session_id || c.recording_id;
       const recMs = Date.parse(c.recorded_at || c.updated_at || '') || 0;
       const status: MergedClassroomRecording['reviewStatus'] =
-        c.review_status === 'reviewed'
-          ? 'reviewed'
-          : c.review_status === 'failed'
-            ? 'failed'
-            : 'uploaded';
+        c.review_status === 'processing'
+          ? 'processing'
+          : c.review_status === 'reviewed'
+            ? 'reviewed'
+            : c.review_status === 'failed'
+              ? 'failed'
+              : 'uploaded';
       byKey.set(sid, {
         key: sid,
         localSessionId: sid,
@@ -419,8 +437,13 @@ export default function ClassroomLiveScreen() {
         isUnfinishedLocal: false,
         needsCloudBackup: false,
         reviewStatus: status,
+        processingStage: c.processing_stage || '',
+        processingProgress: c.processing_progress || 0,
+        asrModel: c.asr_model || c.asr_source || '',
         narrativeSummary: c.narrative_summary || '',
         reviewError: c.review_error || null,
+        hasMindMap: Boolean(c.has_mind_map),
+        hasPolished: Boolean(c.has_polished_transcript),
         transcriptChars: c.transcript_chars || 0,
       });
     }
@@ -474,20 +497,19 @@ export default function ClassroomLiveScreen() {
           isUnfinishedLocal: loc.status === 'recording',
           needsCloudBackup: locSlices.length > 0,
           reviewStatus: 'local_only',
+          processingStage: '',
+          processingProgress: 0,
+          asrModel: '',
           narrativeSummary: '',
           reviewError: null,
+          hasMindMap: false,
+          hasPolished: false,
           transcriptChars: (loc.transcript || '').length,
         });
       }
     }
 
-    return Array.from(byKey.values()).sort((a, b) => {
-      // Prioritize unbacked-up local recordings so a teacher's rescued class is ALWAYS immediately visible at top!
-      if (a.needsCloudBackup !== b.needsCloudBackup) {
-        return a.needsCloudBackup ? -1 : 1;
-      }
-      return b.recordedAtMs - a.recordedAtMs;
-    });
+    return Array.from(byKey.values()).sort((a, b) => b.recordedAtMs - a.recordedAtMs);
   }, [localSessions, recordingsQuery.data]);
 
   const selectedMerged = useMemo(
@@ -498,7 +520,134 @@ export default function ClassroomLiveScreen() {
     [mergedRecordings, selectedSessionKey],
   );
 
-  // Build unified playable slice list (prefers instant local file:// URI, seamlessly falls back to cloud signed_url!)
+  // Detect live status transitions (processing -> reviewed / failed) and fire instant in-app Toast + Haptic!
+  useEffect(() => {
+    const prevMap = prevStatusByKeyRef.current;
+    for (const item of mergedRecordings) {
+      const prev = prevMap[item.key];
+      if (prev === 'processing' && item.reviewStatus === 'reviewed') {
+        triggerSuccessHaptic();
+        showToast(`《${item.lessonTitle}》云端转写、润色与思维图谱已完成`, 'success');
+      } else if (prev === 'processing' && item.reviewStatus === 'failed') {
+        triggerErrorHaptic();
+        showToast(
+          `《${item.lessonTitle}》后台处理失败：${item.reviewError || '请点开重试'}`,
+          'error',
+        );
+      }
+      prevMap[item.key] = item.reviewStatus;
+    }
+  }, [mergedRecordings, showToast]);
+
+  // Background polling when ANY recording is processing in WorkClaw!
+  const hasAnyProcessing = useMemo(
+    () =>
+      mergedRecordings.some((r) => r.reviewStatus === 'processing') ||
+      detailCloud?.review_status === 'processing',
+    [detailCloud?.review_status, mergedRecordings],
+  );
+
+  useEffect(() => {
+    if (!hasAnyProcessing || !workspaceId) return;
+    const timer = setInterval(() => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.classroomRecordings(workspaceId),
+      });
+      if (phase === 'detail' && selectedSessionKey) {
+        const recId = detailCloud?.recording_id || selectedMerged?.recordingId;
+        void fetchClassroomRecordingDetail(workspaceId, {
+          recordingId: recId,
+          localSessionId: selectedSessionKey,
+        })
+          .then((fresh) => {
+            setDetailCloud(fresh);
+          })
+          .catch(() => {});
+      }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [
+    detailCloud?.recording_id,
+    hasAnyProcessing,
+    phase,
+    queryClient,
+    selectedMerged?.recordingId,
+    selectedSessionKey,
+    workspaceId,
+  ]);
+
+  // Open recording detail cleanly (pure state transition; audio cleanup & cloud fetch run in effects)
+  const openRecordingDetail = useCallback(
+    (target: { localSessionId: string; recordingId?: string }) => {
+      setSelectedSessionKey(target.localSessionId);
+      setDetailCloud(null);
+      setDetailTab('summary');
+      setTranscriptMode('polished');
+      setTranscriptSearch('');
+      setActivePlaySliceIdx(0);
+      setPhase('detail');
+    },
+    [],
+  );
+
+  // Stop playback automatically whenever leaving detail phase or switching recording
+  useEffect(() => {
+    if (phase !== 'detail') {
+      const t = setTimeout(() => {
+        stopAudioPlayer();
+      }, 0);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [phase, stopAudioPlayer]);
+
+  // Fetch full cloud recording detail (including fresh 6h signed URLs, mind map, polished transcript & analysis)
+  useEffect(() => {
+    if (phase !== 'detail' || !selectedSessionKey || !workspaceId) return;
+    let cancelled = false;
+    const t = setTimeout(() => {
+      setDetailLoading(true);
+      void fetchClassroomRecordingDetail(workspaceId, {
+        localSessionId: selectedSessionKey,
+      })
+        .then((det) => {
+          if (!cancelled) setDetailCloud(det);
+        })
+        .catch(() => {
+          if (!cancelled) setDetailCloud(null);
+        })
+        .finally(() => {
+          if (!cancelled) setDetailLoading(false);
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [phase, selectedSessionKey, workspaceId]);
+
+  // Handle APNs deep-link (?recordingId=... or ?localSessionId=...)
+  useEffect(() => {
+    const rid = typeof params.recordingId === 'string' ? params.recordingId : '';
+    const lsid = typeof params.localSessionId === 'string' ? params.localSessionId : '';
+    const sig = `${rid}:${lsid}`;
+    if ((!rid && !lsid) || handledRouteParamRef.current === sig) return;
+    const match = mergedRecordings.find(
+      (r) => (rid && r.recordingId === rid) || (lsid && r.localSessionId === lsid),
+    );
+    if (match || lsid) {
+      handledRouteParamRef.current = sig;
+      const t = setTimeout(() => {
+        void openRecordingDetail({
+          localSessionId: match?.localSessionId || lsid || rid,
+          recordingId: match?.recordingId || rid || undefined,
+        });
+      }, 0);
+      return () => clearTimeout(t);
+    }
+  }, [mergedRecordings, openRecordingDetail, params.localSessionId, params.recordingId]);
+
+  // Build unified playable slice list (local file:// instant playback, seamless cloud signed_url fallback)
   const playableSlices = useMemo<PlayableSlice[]>(() => {
     if (!selectedMerged) return [];
     const total = Math.max(
@@ -530,18 +679,18 @@ export default function ClassroomLiveScreen() {
   }, [playableSlices]);
 
   const playSliceAt = useCallback(
-    async (idx: number) => {
+    async (idx: number, seekSec = 0) => {
       const list = playableSlicesRef.current;
       const target = list[idx];
       if (!target || !target.uri) {
-        showToast('该分段音频暂未就绪，请稍候刷新或重新同步', 'warning');
+        showToast('该分段音频尚未就绪，请稍后刷新', 'warning');
         return;
       }
 
       stopAudioPlayer();
       setActivePlaySliceIdx(idx);
       setPlayerLoading(true);
-      setPlayPosSec(0);
+      setPlayPosSec(seekSec);
       setPlayDurSec(120);
 
       try {
@@ -559,6 +708,13 @@ export default function ClassroomLiveScreen() {
         );
         player.volume = 1.0;
         player.muted = false;
+        player.shouldCorrectPitch = true;
+        try {
+          player.setPlaybackRate(playbackSpeedRef.current, 'high');
+        } catch {
+          // fallback property
+          player.playbackRate = playbackSpeedRef.current;
+        }
         playerRef.current = player;
         loadedSliceKeyRef.current = `${idx}:${target.uri}`;
 
@@ -576,7 +732,7 @@ export default function ClassroomLiveScreen() {
           if (status.didJustFinish) {
             const nextIdx = idx + 1;
             if (nextIdx < playableSlicesRef.current.length && playableSlicesRef.current[nextIdx]?.uri) {
-              void playSliceAtRef.current(nextIdx);
+              void playSliceAtRef.current(nextIdx, 0);
             } else {
               setIsPlaying(false);
               setPlayPosSec(0);
@@ -584,7 +740,15 @@ export default function ClassroomLiveScreen() {
           }
         });
 
+        if (seekSec > 0.5) {
+          await player.seekTo(seekSec).catch(() => {});
+        }
         player.play();
+        try {
+          player.setPlaybackRate(playbackSpeedRef.current, 'high');
+        } catch {
+          // ignore
+        }
         setIsPlaying(true);
         setPlayerLoading(false);
       } catch (err) {
@@ -608,151 +772,261 @@ export default function ClassroomLiveScreen() {
         playerRef.current.pause();
         setIsPlaying(false);
       } else {
+        try {
+          playerRef.current.setPlaybackRate(playbackSpeedRef.current, 'high');
+        } catch {
+          // ignore
+        }
         playerRef.current.play();
         setIsPlaying(true);
       }
       return;
     }
-    void playSliceAt(activePlaySliceIdx);
-  }, [activePlaySliceIdx, isPlaying, playSliceAt, playableSlices]);
+    void playSliceAt(activePlaySliceIdx, playPosSec);
+  }, [activePlaySliceIdx, isPlaying, playPosSec, playSliceAt, playableSlices]);
 
-  const openRecordingDetail = useCallback(
-    async (
-      target: { localSessionId: string; recordingId?: string },
-      options?: { errorNote?: string | null },
-    ) => {
-      stopAudioPlayer();
-      setSelectedSessionKey(target.localSessionId);
-      setDetailCloud(null);
-      setDetailErrorNote(options?.errorNote ?? null);
-      setActivePlaySliceIdx(0);
-      setShowDetailTranscript(false);
-      setShowDetailMarkdown(false);
-      setPhase('detail');
-
-      if (!workspaceId) return;
-      setDetailLoading(true);
+  const handleCycleSpeed = useCallback(() => {
+    triggerLightHaptic();
+    const curIdx = SPEED_OPTIONS.indexOf(playbackSpeed as (typeof SPEED_OPTIONS)[number]);
+    const nextSpeed = SPEED_OPTIONS[(curIdx + 1) % SPEED_OPTIONS.length];
+    setPlaybackSpeed(nextSpeed);
+    playbackSpeedRef.current = nextSpeed;
+    if (playerRef.current) {
       try {
-        const det = await fetchClassroomRecordingDetail(workspaceId, {
-          recordingId: target.recordingId,
-          localSessionId: target.localSessionId,
-        });
-        setDetailCloud(det);
+        playerRef.current.setPlaybackRate(nextSpeed, 'high');
       } catch {
-        // Pure local-only recording (not yet uploaded to cloud) returns 404 — totally normal!
-        setDetailCloud(null);
-      } finally {
-        setDetailLoading(false);
+        playerRef.current.playbackRate = nextSpeed;
       }
-    },
-    [stopAudioPlayer, workspaceId],
-  );
-
-  const fakeQuestionCount = useMemo(
-    () => countPatternMatches(liveTranscript, /是不是|对吧|对不对|好不好|懂了吗|明白了吗/gu),
-    [liveTranscript],
-  );
-
-  const matchChecklistWithSpeech = useCallback((spokenText: string) => {
-    if (!spokenText) return;
-    setChecklist((prev) => {
-      if (prev.length === 0) return prev;
-      let changed = false;
-      const next = prev.map((pt) => {
-        if (pt.covered) return pt;
-        const keywords = pt.text
-          .replace(/[，。、；：（）()0-9]+/g, ' ')
-          .split(/\s+/)
-          .filter((k) => k.length >= 2);
-        const hit = keywords.some((k) => spokenText.includes(k.slice(0, 3)));
-        if (hit) {
-          changed = true;
-          return { ...pt, covered: true };
-        }
-        return pt;
-      });
-      return changed ? next : prev;
-    });
-  }, []);
-
-  const currentStage = stages[activeStageIdx] ?? null;
-  const totalPlannedMin = useMemo(
-    () => stages.reduce((acc, s) => acc + s.plannedMinutes, 0) || 40,
-    [stages],
-  );
-
-  const handleAdaptationAction = useCallback(
-    (dim: ClassroomAdaptiveDimension, op: 'adopt' | 'dismiss' | 'remove') => {
-      triggerLightHaptic();
-      if (op === 'adopt' || op === 'dismiss') {
-        setHandledProposalKeys((prev) => ({
-          ...prev,
-          [dim.key]: op === 'adopt' ? 'adopted' : 'dismissed',
-        }));
-      }
-      void feedbackMutation
-        .mutateAsync({
-          op,
-          dimensionKey: dim.key,
-          label: dim.label,
-          reason: dim.reason,
-        })
-        .then(() => {
-          triggerSuccessHaptic();
-          if (op === 'adopt') showToast(`已记住：后续复盘会重点留意「${dim.label}」`, 'success');
-          else if (op === 'dismiss') showToast(`已忽略「${dim.label}」，后续不再打扰`, 'info');
-          else showToast(`已移出「${dim.label}」`, 'info');
-        })
-        .catch(() => {
-          showToast('更新偏好失败，请稍后重试', 'error');
-        });
-    },
-    [feedbackMutation, showToast],
-  );
-
-  const triggerLowTokenNudge = useCallback(async () => {
-    if (!workspaceId || nudgeLoading) return;
-    const st = stages[activeStageIdxRef.current];
-    const uncovered = checklist.filter((c) => !c.covered).map((c) => c.text);
-    setNudgeLoading(true);
-    try {
-      const res = await requestClassroomLiveNudge(workspaceId, {
-        lessonTitle: lessonTitle.trim() || '本节课堂',
-        subject: subject.trim(),
-        className: className.trim(),
-        currentStage: st?.title || '自然讲授',
-        remainingMin: st
-          ? Math.max(0, Math.round((st.plannedMinutes * 60 - stageElapsedRef.current) / 60))
-          : Math.max(0, Math.round((40 * 60 - elapsedSec) / 60)),
-        uncoveredPoints: uncovered,
-        transcriptTail: liveTranscriptRef.current.slice(-680),
-        fakeQuestionCount,
-        monologueSec: monologueStreakRef.current,
-        waitTimeCount: waitTimeTotalRef.current,
-      });
-      setLatestNudge(res);
-      triggerMediumHaptic();
-    } catch (err) {
-      if (!isLikelyNetworkError(err)) {
-        showToast(err instanceof Error ? err.message : '轻提示暂不可用', 'warning');
-      }
-    } finally {
-      setNudgeLoading(false);
     }
-  }, [
-    checklist,
-    className,
-    elapsedSec,
-    fakeQuestionCount,
-    lessonTitle,
-    nudgeLoading,
-    showToast,
-    stages,
-    subject,
-    workspaceId,
-  ]);
+    showToast(`播放速度已切换为 ${nextSpeed}x`, 'info');
+  }, [playbackSpeed, showToast]);
 
-  // Subscribe to 1Hz native acoustic metrics + on-device captions + self-healing state events while live.
+  const handleSeekRelative = useCallback(
+    (deltaSec: number) => {
+      triggerLightHaptic();
+      const targetPos = playPosSec + deltaSec;
+      if (targetPos < 0 && activePlaySliceIdx > 0) {
+        void playSliceAt(activePlaySliceIdx - 1, Math.max(0, 120 + targetPos));
+        return;
+      }
+      if (targetPos >= playDurSec && activePlaySliceIdx < playableSlices.length - 1) {
+        void playSliceAt(activePlaySliceIdx + 1, Math.max(0, targetPos - playDurSec));
+        return;
+      }
+      const clamped = Math.max(0, Math.min(Math.max(1, playDurSec - 0.5), targetPos));
+      setPlayPosSec(clamped);
+      if (playerRef.current) {
+        void playerRef.current.seekTo(clamped).catch(() => {});
+      }
+    },
+    [activePlaySliceIdx, playDurSec, playPosSec, playSliceAt, playableSlices.length],
+  );
+
+  const jumpToTimeLabel = useCallback(
+    (timeLabel: string) => {
+      const totalSec = parseTimestampSec(timeLabel);
+      const sliceIdx = Math.max(
+        0,
+        Math.min(Math.max(0, playableSlicesRef.current.length - 1), Math.floor(totalSec / 120)),
+      );
+      const offsetInSlice = totalSec - sliceIdx * 120;
+      void playSliceAtRef.current(sliceIdx, Math.max(0, offsetInSlice));
+    },
+    [],
+  );
+
+  // Upload local slices to Cloud Storage + Dispatch TRUE Cloud Background Job (returns immediately, lock screen OK!)
+  const uploadAndDispatchBackgroundJob = useCallback(
+    async (opts: {
+      localSessionId: string;
+      recordingId?: string;
+      lessonTitle: string;
+      subject: string;
+      className: string;
+      durationSec: number;
+      sliceUris: string[];
+      existingPathsByIndex?: Map<number, string>;
+      rawTranscript?: string;
+      acoustics?: Record<string, unknown>;
+      recordedAtIso?: string;
+      forceAsr?: boolean;
+      backupOnly?: boolean;
+    }) => {
+      if (!workspaceId) return;
+      const targetSlices = opts.sliceUris.slice(0, 45);
+      const pathsByIndex = new Map<number, string>(opts.existingPathsByIndex ?? []);
+      let recId = opts.recordingId;
+      let networkFailed = false;
+
+      setUploadingState({
+        sessionKey: opts.localSessionId,
+        stageText: '正在同步课堂元数据到云端…',
+        progress: 4,
+      });
+
+      try {
+        const upMeta = await upsertClassroomRecording(workspaceId, {
+          localSessionId: opts.localSessionId,
+          lessonTitle: opts.lessonTitle,
+          subject: opts.subject,
+          className: opts.className,
+          durationSec: opts.durationSec,
+          sliceCount: Math.max(targetSlices.length, pathsByIndex.size),
+          transcript: opts.rawTranscript,
+          acoustics: opts.acoustics,
+          recordedAt: opts.recordedAtIso,
+        });
+        recId = upMeta.recording?.recording_id || recId;
+        for (const p of upMeta.recording?.audio_storage_paths ?? []) {
+          if (p?.index && p?.path && !pathsByIndex.has(p.index)) {
+            pathsByIndex.set(p.index, p.path);
+          }
+        }
+      } catch (err) {
+        if (isLikelyNetworkError(err)) networkFailed = true;
+      }
+
+      const missingIndices: number[] = [];
+      for (let i = 0; i < targetSlices.length; i += 1) {
+        if (!pathsByIndex.has(i + 1)) missingIndices.push(i);
+      }
+
+      if (!networkFailed && missingIndices.length > 0) {
+        let uploaded = targetSlices.length - missingIndices.length;
+        for (let i = 0; i < missingIndices.length; i += 2) {
+          const batch = missingIndices.slice(i, i + 2);
+          const pct = Math.max(8, Math.round((uploaded / Math.max(1, targetSlices.length)) * 90));
+          setUploadingState({
+            sessionKey: opts.localSessionId,
+            stageText: `正在备份音频到云端（${uploaded} / ${targetSlices.length} 段）…`,
+            progress: pct,
+          });
+          await Promise.all(
+            batch.map(async (idx) => {
+              try {
+                const b64 = await readRecordingUriAsBase64(targetSlices[idx]);
+                if (!b64 || b64.length < 200) return;
+                const res = await uploadClassroomAudioSlice(workspaceId, {
+                  localSessionId: opts.localSessionId,
+                  sliceIndex: idx + 1,
+                  totalSlices: targetSlices.length,
+                  audioBase64: b64,
+                  lessonTitle: opts.lessonTitle,
+                  subject: opts.subject,
+                  className: opts.className,
+                  durationSec: opts.durationSec,
+                });
+                pathsByIndex.set(idx + 1, res.storage_path);
+                if (!recId && res.recording_id) recId = res.recording_id;
+              } catch (err) {
+                if (isLikelyNetworkError(err)) networkFailed = true;
+              } finally {
+                uploaded += 1;
+              }
+            }),
+          );
+          if (networkFailed) break;
+        }
+      }
+
+      if (networkFailed && pathsByIndex.size === 0 && targetSlices.length > 0) {
+        setUploadingState(null);
+        const durableSlices = targetSlices.map((u, i) =>
+          persistFileForOutbox(u, `${opts.localSessionId}-slice-${i + 1}.m4a`),
+        );
+        enqueueOfflineOutbox({
+          workspaceId,
+          kind: 'classroom_review_upload',
+          label: `待补传课堂实录：《${opts.lessonTitle}》(${formatClock(opts.durationSec)})`,
+          payload: {
+            localSessionId: opts.localSessionId,
+            sessionTitle: opts.lessonTitle,
+            subject: opts.subject,
+            className: opts.className,
+            audioUris: durableSlices,
+            liveTranscript: opts.rawTranscript || '',
+            checklistItems: [],
+            stages: [],
+            acoustics: (opts.acoustics as unknown as ClassroomAcousticSummary) || {
+              durationSec: opts.durationSec,
+              teacherSpeakPct: 0,
+              studentTurnPct: 0,
+              choralOrDiscussPct: 0,
+              silenceThinkPct: 0,
+              waitTimeCount: 0,
+              longestTeacherMonologueSec: 0,
+              fakeQuestionCount: 0,
+              realQuestionCount: 0,
+              timelineBins: [],
+            },
+            boardSnaps: [],
+            autoDeleteAudioDays: 30,
+          },
+        });
+        showToast('网络较弱：音频已安全存本机并加入自动补传队列', 'warning');
+        return;
+      }
+
+      if (opts.backupOnly) {
+        setUploadingState(null);
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.classroomRecordings(workspaceId),
+        });
+        if (recId || opts.localSessionId) {
+          void fetchClassroomRecordingDetail(workspaceId, {
+            recordingId: recId,
+            localSessionId: opts.localSessionId,
+          })
+            .then((d) => setDetailCloud(d))
+            .catch(() => {});
+        }
+        triggerSuccessHaptic();
+        showToast(`全部 ${pathsByIndex.size} 段录音已备份到云端`, 'success');
+        return;
+      }
+
+      // Dispatch TRUE cloud background ASR + AI Summary + Polish + Mind Map + Seewo Analytics!
+      setUploadingState({
+        sessionKey: opts.localSessionId,
+        stageText: '正在提交云端后台任务（gpt-4o-mini-transcribe）…',
+        progress: 96,
+      });
+
+      try {
+        await startClassroomBackgroundJob(workspaceId, {
+          recordingId: recId,
+          localSessionId: opts.localSessionId,
+          forceAsr: opts.forceAsr === true,
+        });
+        setUploadingState(null);
+        prevStatusByKeyRef.current[opts.localSessionId] = 'processing';
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.classroomRecordings(workspaceId),
+        });
+        try {
+          const fresh = await fetchClassroomRecordingDetail(workspaceId, {
+            recordingId: recId,
+            localSessionId: opts.localSessionId,
+          });
+          setDetailCloud(fresh);
+        } catch {
+          // polling will pick it up
+        }
+        triggerSuccessHaptic();
+        showToast('已转入云端后台高精度转写，锁屏或切微信完成后自动通知你', 'success');
+      } catch (err) {
+        setUploadingState(null);
+        triggerErrorHaptic();
+        showToast(
+          err instanceof Error ? err.message : '云端后台任务启动失败，音频已保留可重试',
+          'error',
+        );
+      }
+    },
+    [queryClient, showToast, workspaceId],
+  );
+
+  // Live recording subscriptions (45-90 min locked-screen native Swift engine)
   useEffect(() => {
     if (phase !== 'live') return;
 
@@ -761,7 +1035,6 @@ export default function ClassroomLiveScreen() {
       setElapsedSec(ev.elapsedSec);
       setSliceCount(ev.sliceCount);
       setWaveHistory((prev) => [...prev.slice(-27), { score: ev.participationScore, mode: ev.mode }]);
-
       modeCountsRef.current[ev.mode] += 1;
 
       if (ev.mode === 'teacher') {
@@ -772,21 +1045,10 @@ export default function ClassroomLiveScreen() {
       } else {
         monologueStreakRef.current = 0;
       }
-
       if (ev.isWaitTime && !prevWaitTimeRef.current) {
         waitTimeTotalRef.current += 1;
       }
       prevWaitTimeRef.current = ev.isWaitTime;
-
-      if (stagesRef.current.length > 0) {
-        stageElapsedRef.current += 1;
-        setStageElapsedSec(stageElapsedRef.current);
-        setStages((prev) =>
-          prev.map((s, idx) =>
-            idx === activeStageIdxRef.current ? { ...s, actualSeconds: s.actualSeconds + 1 } : s,
-          ),
-        );
-      }
 
       if (ev.elapsedSec > 0 && ev.elapsedSec % 60 === 0) {
         timelineBinsRef.current.push({
@@ -798,24 +1060,20 @@ export default function ClassroomLiveScreen() {
       }
 
       if (ev.elapsedSec % 10 === 0) {
-        const st = stagesRef.current[activeStageIdxRef.current];
         startOrUpdateAiLiveActivity({
           sessionId: sessionIdRef.current,
           activityKind: 'ai_task',
           status: 'running',
-          taskTitle: `${className} · ${st?.title || lessonTitle}`,
+          taskTitle: `${className} · ${lessonTitle}`,
           stepText: `${MODE_META[ev.mode].label} · 已录 ${formatClock(ev.elapsedSec)} · ${ev.sliceCount} 段`,
           runnerLabel: '息屏实录',
-          progress: Math.min(0.98, ev.elapsedSec / Math.max(60, totalPlannedMin * 60)),
+          progress: Math.min(0.98, ev.elapsedSec / (45 * 60)),
         });
       }
     });
 
     const transcriptSub = subscribeClassroomTranscript((ev) => {
-      if (ev.text) {
-        setLiveTranscript(ev.text);
-        matchChecklistWithSpeech(ev.text);
-      }
+      if (ev.text) setLiveTranscript(ev.text);
       if (ev.onDevice) setOnDeviceSpeechActive(true);
     });
 
@@ -824,7 +1082,7 @@ export default function ClassroomLiveScreen() {
       if (typeof ev.recoveryCount === 'number') setRecoveryCount(ev.recoveryCount);
       if (typeof ev.sliceCount === 'number') setSliceCount(ev.sliceCount);
       if (ev.event === 'interrupted') {
-        setStatusNotice(ev.message || '系统音频被临时打断，结束后将自动继续录制');
+        setStatusNotice(ev.message || '系统音频被临时打断，结束后将自动续录');
       } else if (ev.event === 'recovered') {
         setStatusNotice(`录音已自动恢复续录（共恢复 ${ev.recoveryCount} 次）`);
       } else if (ev.message) {
@@ -837,7 +1095,7 @@ export default function ClassroomLiveScreen() {
       transcriptSub.remove();
       stateSub.remove();
     };
-  }, [className, lessonTitle, matchChecklistWithSpeech, phase, totalPlannedMin]);
+  }, [className, lessonTitle, phase]);
 
   const handleStartClass = async () => {
     stopAudioPlayer();
@@ -853,22 +1111,16 @@ export default function ClassroomLiveScreen() {
     monologueStreakRef.current = 0;
     waitTimeTotalRef.current = 0;
     prevWaitTimeRef.current = false;
-    stageElapsedRef.current = 0;
     timelineBinsRef.current = [];
     setElapsedSec(0);
-    setActiveStageIdx(0);
-    setStageElapsedSec(0);
     setWaveHistory([]);
     setLiveTranscript('');
     setBoardSnaps([]);
     setLatestNudge(null);
-    setHandledProposalKeys({});
-    setShowFullMarkdown(false);
     setSliceCount(1);
     setInterrupted(false);
     setRecoveryCount(0);
     setStatusNotice(null);
-    setStages((prev) => prev.map((s) => ({ ...s, actualSeconds: 0 })));
 
     const res = await startClassroomLiveMonitor(sessionIdRef.current, true);
     if (!res.ok) {
@@ -888,11 +1140,11 @@ export default function ClassroomLiveScreen() {
       activityKind: 'ai_task',
       status: 'running',
       taskTitle: `${className} · ${lessonTitle}`,
-      stepText: '息屏稳态实录已启动，锁屏或切出页面也不会中断',
+      stepText: '息屏稳态实录已启动 · 锁屏或切出页面不断录',
       runnerLabel: '息屏实录',
       progress: 0.05,
     });
-    showToast('已开始课堂实录，直接锁屏放讲台即可（下课自动备份云端）', 'success');
+    showToast('已开始录课，直接锁屏放讲台即可（下课自动云端后台转写总结）', 'success');
   };
 
   const handleSilentBoardSnap = async () => {
@@ -903,19 +1155,13 @@ export default function ClassroomLiveScreen() {
         showToast('需要相机权限才能拍板书', 'warning');
         return;
       }
-      const res = await ImagePicker.launchCameraAsync({
-        mediaTypes: ['images'],
-        quality: 0.78,
-      });
+      const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.78 });
       if (!res.canceled && res.assets[0]?.uri) {
         const durable = persistFileForOutbox(res.assets[0].uri, `board-${elapsedSec}s.jpg`);
-        const snap: ClassroomBoardSnap = {
-          id: `brd-${Date.now().toString(36)}`,
-          timestampSec: elapsedSec,
-          localUri: durable,
-          note: currentStage ? `${currentStage.title}板书` : '课堂板书',
-        };
-        setBoardSnaps((prev) => [...prev, snap]);
+        setBoardSnaps((prev) => [
+          ...prev,
+          { id: `brd-${Date.now().toString(36)}`, timestampSec: elapsedSec, localUri: durable, note: '课堂板书' },
+        ]);
         triggerSuccessHaptic();
         showToast(`已记录板书 [${formatClock(elapsedSec)}]`, 'success');
       }
@@ -924,537 +1170,91 @@ export default function ClassroomLiveScreen() {
     }
   };
 
-  // Upload local audio slices to WorkClaw Storage & edupi.classroom_recordings (idempotent, batches of 2)
-  const backupSlicesToCloud = useCallback(
-    async (opts: {
-      localSessionId: string;
-      lessonTitle: string;
-      subject: string;
-      className: string;
-      durationSec: number;
-      sliceUris: string[];
-      existingPathsByIndex?: Map<number, string>;
-      rawTranscript?: string;
-      acoustics?: Record<string, unknown>;
-      recordedAtIso?: string;
-      onProgress?: (text: string) => void;
-    }): Promise<{
-      recordingId?: string;
-      pathsByIndex: Map<number, string>;
-      uploadedCount: number;
-      networkFailed: boolean;
-    }> => {
-      const pathsByIndex = new Map<number, string>(opts.existingPathsByIndex ?? []);
-      if (!workspaceId) {
-        return { pathsByIndex, uploadedCount: pathsByIndex.size, networkFailed: false };
-      }
-
-      const targetSlices = opts.sliceUris.slice(0, 45);
-      const total = Math.max(targetSlices.length, pathsByIndex.size);
-      let recordingId: string | undefined;
-      let networkFailed = false;
-
-      try {
-        const upMeta = await upsertClassroomRecording(workspaceId, {
-          localSessionId: opts.localSessionId,
-          lessonTitle: opts.lessonTitle,
-          subject: opts.subject,
-          className: opts.className,
-          durationSec: opts.durationSec,
-          sliceCount: total,
-          transcript: opts.rawTranscript,
-          acoustics: opts.acoustics,
-          recordedAt: opts.recordedAtIso,
-        });
-        recordingId = upMeta.recording?.recording_id;
-        for (const p of upMeta.recording?.audio_storage_paths ?? []) {
-          if (p?.index && p?.path && !pathsByIndex.has(p.index)) {
-            pathsByIndex.set(p.index, p.path);
-          }
-        }
-      } catch (err) {
-        if (isLikelyNetworkError(err)) {
-          networkFailed = true;
-        }
-      }
-
-      const missingIndices: number[] = [];
-      for (let idx = 0; idx < targetSlices.length; idx += 1) {
-        if (!pathsByIndex.has(idx + 1)) {
-          missingIndices.push(idx);
-        }
-      }
-
-      if (!networkFailed && missingIndices.length > 0) {
-        let done = targetSlices.length - missingIndices.length;
-        for (let i = 0; i < missingIndices.length; i += 2) {
-          const batch = missingIndices.slice(i, i + 2);
-          opts.onProgress?.(`正在将录音备份到云端（${done} / ${targetSlices.length} 段）…`);
-          await Promise.all(
-            batch.map(async (idx) => {
-              try {
-                const b64 = await readRecordingUriAsBase64(targetSlices[idx]);
-                if (!b64 || b64.length < 200) return;
-                const up = await uploadClassroomAudioSlice(workspaceId, {
-                  localSessionId: opts.localSessionId,
-                  sliceIndex: idx + 1,
-                  totalSlices: targetSlices.length,
-                  audioBase64: b64,
-                  lessonTitle: opts.lessonTitle,
-                  subject: opts.subject,
-                  className: opts.className,
-                  durationSec: opts.durationSec,
-                });
-                pathsByIndex.set(idx + 1, up.storage_path);
-                if (!recordingId && up.recording_id) recordingId = up.recording_id;
-              } catch (err) {
-                if (isLikelyNetworkError(err)) {
-                  networkFailed = true;
-                }
-              } finally {
-                done += 1;
-              }
-            }),
-          );
-          if (networkFailed) break;
-        }
-      }
-
-      return {
-        recordingId,
-        pathsByIndex,
-        uploadedCount: pathsByIndex.size,
-        networkFailed,
-      };
-    },
-    [workspaceId],
+  const fakeQuestionCount = useMemo(
+    () => countPatternMatches(liveTranscript, /是不是|对吧|对不对|好不好|懂了吗|明白了吗/gu),
+    [liveTranscript],
   );
 
-  // SAVE-TO-CLOUD-FIRST Review Pipeline:
-  //   1. Persist metadata + upload all .m4a slices to WorkClaw Storage FIRST (audio is permanently safe!).
-  //   2. Per-slice Cloud ASR (directly from cloud storage_path so zero duplicate upload, with retry!).
-  //   3. Persist merged transcript to edupi.classroom_recordings BEFORE calling LLM.
-  //   4. Generate adaptive review (timeoutMs = 110s) and link back to recording_id.
-  //   5. On ANY error: NEVER delete local files, NEVER drop back to blank setup — open Detail screen so teacher
-  //      can immediately listen back and retry 1-tap!
-  const submitClassroomReviewPipeline = async (opts: {
-    sessionId: string;
-    recordingId?: string;
-    title: string;
-    subj: string;
-    clsName: string;
-    durationSec: number;
-    recordedAtIso?: string;
-    nativeAcoustics?: ClassroomNativeAcoustics;
-    sliceUris: string[];
-    existingCloudPaths?: { index: number; path: string }[];
-    rawTranscript: string;
-    stageSnapshots: ClassroomStageSnapshot[];
-    forceCloudAsr?: boolean;
-  }) => {
-    if (!workspaceId) {
-      setPhase('setup');
-      return;
-    }
-
-    stopAudioPlayer();
-    setPhase('reviewing');
-    setReviewProgressText('正在将课堂录音备份到云端…');
-
-    const counts = modeCountsRef.current;
-    const totalTicks = Math.max(1, counts.teacher + counts.student + counts.discuss + counts.silence);
-    let finalTranscript = opts.rawTranscript.trim();
-
-    const buildAcoustics = (transcriptText: string): ClassroomAcousticSummary => {
-      const mergedFakeQ = countPatternMatches(
-        transcriptText,
-        /是不是|对吧|对不对|好不好|懂了吗|明白了吗/gu,
-      );
-      const mergedRealQ = countPatternMatches(
-        transcriptText,
-        /为什么|怎么证明|依据是什么|反例|说一下理由|怎么判断|[？?]/gu,
-      );
-      return opts.nativeAcoustics
-        ? {
-            durationSec: Math.max(1, opts.nativeAcoustics.durationSec || opts.durationSec),
-            teacherSpeakPct: opts.nativeAcoustics.teacherSpeakPct,
-            studentTurnPct: opts.nativeAcoustics.studentTurnPct,
-            choralOrDiscussPct: opts.nativeAcoustics.choralOrDiscussPct,
-            silenceThinkPct: opts.nativeAcoustics.silenceThinkPct,
-            waitTimeCount: opts.nativeAcoustics.waitTimeCount,
-            longestTeacherMonologueSec: opts.nativeAcoustics.longestTeacherMonologueSec,
-            fakeQuestionCount: mergedFakeQ,
-            realQuestionCount: mergedRealQ,
-            timelineBins: opts.nativeAcoustics.timelineBins ?? [],
-          }
-        : {
-            durationSec: Math.max(1, opts.durationSec),
-            teacherSpeakPct: Math.round((counts.teacher / totalTicks) * 100),
-            studentTurnPct: Math.round((counts.student / totalTicks) * 100),
-            choralOrDiscussPct: Math.round((counts.discuss / totalTicks) * 100),
-            silenceThinkPct: Math.round((counts.silence / totalTicks) * 100),
-            waitTimeCount: waitTimeTotalRef.current,
-            longestTeacherMonologueSec: longestMonologueRef.current,
-            fakeQuestionCount: mergedFakeQ,
-            realQuestionCount: mergedRealQ,
-            timelineBins: timelineBinsRef.current,
-          };
-    };
-
-    const initialAcoustics = buildAcoustics(finalTranscript);
-
-    // STAGE 1: Save metadata + audio slices to Cloud Storage FIRST!
-    const existingMap = new Map<number, string>();
-    for (const p of opts.existingCloudPaths ?? []) {
-      if (p?.index && p?.path) existingMap.set(p.index, p.path);
-    }
-
-    const backupRes = await backupSlicesToCloud({
-      localSessionId: opts.sessionId,
-      lessonTitle: opts.title,
-      subject: opts.subj,
-      className: opts.clsName,
-      durationSec: initialAcoustics.durationSec,
-      sliceUris: opts.sliceUris,
-      existingPathsByIndex: existingMap,
-      rawTranscript: finalTranscript,
-      acoustics: initialAcoustics as unknown as Record<string, unknown>,
-      recordedAtIso: opts.recordedAtIso,
-      onProgress: (txt) => setReviewProgressText(txt),
-    });
-
-    const activeRecordingId = opts.recordingId || backupRes.recordingId;
-    const totalAvailableSlices = Math.max(opts.sliceUris.length, backupRes.pathsByIndex.size);
-
-    // If totally offline before even backing up slices, enqueue outbox AND open detail (never lose audio!)
-    if (backupRes.networkFailed && backupRes.uploadedCount === 0 && opts.sliceUris.length > 0) {
-      const durableSlices = opts.sliceUris.map((u, i) =>
-        persistFileForOutbox(u, `${opts.sessionId}-slice-${i + 1}.m4a`),
-      );
-      enqueueOfflineOutbox({
-        workspaceId,
-        kind: 'classroom_review_upload',
-        label: `待补传课堂实录：《${opts.title}》(${formatClock(initialAcoustics.durationSec)})`,
-        payload: {
-          localSessionId: opts.sessionId,
-          sessionTitle: opts.title,
-          subject: opts.subj,
-          className: opts.clsName,
-          audioUris: durableSlices,
-          liveTranscript: finalTranscript,
-          checklistItems: checklist.map((c) => ({ text: c.text, covered: c.covered })),
-          stages: opts.stageSnapshots,
-          acoustics: initialAcoustics,
-          boardSnaps,
-          autoDeleteAudioDays: autoDeleteDays,
-        },
-      });
-      refreshLocalRecordings();
-      triggerSuccessHaptic();
-      showToast('当前信号弱：完整录音已安全存本机，联网后自动备份与整理', 'info');
-      void openRecordingDetail(
-        { localSessionId: opts.sessionId, recordingId: activeRecordingId },
-        { errorNote: '当前网络较弱，完整音频已安全保存在本机并加入自动补传队列；联网后也可点下方按钮立即重试。' },
-      );
-      return;
-    }
-
-    // STAGE 2: Per-slice Cloud ASR (uses cloud storage_path when already uploaded, else local base64)
-    const durationMin = Math.max(1, initialAcoustics.durationSec / 60);
-    const charsPerMin = finalTranscript.length / durationMin;
-    const needsCloudCatchup =
-      totalAvailableSlices > 0 &&
-      (opts.forceCloudAsr ||
-        finalTranscript.length < 40 ||
-        (initialAcoustics.durationSec >= 180 && charsPerMin < 18));
-
-    let sliceNetworkFailed = false;
-    if (needsCloudCatchup) {
-      const total = Math.min(45, totalAvailableSlices);
-      const results: string[] = new Array(total).fill('');
-      let completed = 0;
-
-      for (let i = 0; i < total; i += 2) {
-        const batchIndices = [i, ...(i + 1 < total ? [i + 1] : [])];
-        setReviewProgressText(`正在云端高精度转写（${completed} / ${total} 段）…`);
-        await Promise.all(
-          batchIndices.map(async (idx) => {
-            const sliceNum = idx + 1;
-            const storagePath = backupRes.pathsByIndex.get(sliceNum);
-            const runOnce = async () => {
-              if (storagePath) {
-                return transcribeClassroomSlice(workspaceId, {
-                  storagePath,
-                  sliceIndex: sliceNum,
-                  totalSlices: total,
-                });
-              }
-              const localUri = opts.sliceUris[idx];
-              if (!localUri) return null;
-              const b64 = await readRecordingUriAsBase64(localUri);
-              if (!b64 || b64.length < 200) return null;
-              return transcribeClassroomSlice(workspaceId, {
-                audioBase64: b64,
-                sliceIndex: sliceNum,
-                totalSlices: total,
-              });
-            };
-
-            try {
-              let tr = await runOnce();
-              if (!tr?.transcript?.trim()) {
-                // Retry once for transient ASR hiccup
-                tr = await runOnce();
-              }
-              if (tr?.transcript?.trim()) {
-                const startMin = idx * 2;
-                const tag = `[${String(startMin).padStart(2, '0')}:00]`;
-                results[idx] = `${tag} ${tr.transcript.trim()}`;
-              }
-            } catch (err) {
-              if (isLikelyNetworkError(err)) {
-                sliceNetworkFailed = true;
-              }
-            } finally {
-              completed += 1;
-            }
-          }),
-        );
-        if (sliceNetworkFailed) break;
-      }
-
-      const mergedCloud = results.filter(Boolean).join('\n').trim();
-      if (mergedCloud.length > finalTranscript.length || (opts.forceCloudAsr && mergedCloud.length > 0)) {
-        finalTranscript = mergedCloud;
-        // Persist newly transcribed full text immediately BEFORE calling LLM!
-        try {
-          await upsertClassroomRecording(workspaceId, {
-            localSessionId: opts.sessionId,
-            lessonTitle: opts.title,
-            subject: opts.subj,
-            className: opts.clsName,
-            durationSec: initialAcoustics.durationSec,
-            sliceCount: totalAvailableSlices,
-            transcript: finalTranscript,
-            asrSource: 'cloud_slice_asr',
-            acoustics: buildAcoustics(finalTranscript) as unknown as Record<string, unknown>,
-            recordedAt: opts.recordedAtIso,
-          });
-        } catch {
-          // non-fatal
-        }
-      }
-    }
-
-    const finalAcoustics = buildAcoustics(finalTranscript);
-
-    // STAGE 3: Generate Post-Class Adaptive Review (timeoutMs: 110s)
-    setReviewProgressText('录音与逐字稿已存云端，小派正在整理简洁课后观察…');
-
+  const triggerLowTokenNudge = useCallback(async () => {
+    if (!workspaceId || nudgeLoading) return;
+    setNudgeLoading(true);
     try {
-      const review = await generateClassroomPostReview(workspaceId, {
-        recordingId: activeRecordingId,
-        localSessionId: opts.sessionId,
-        lessonTitle: opts.title,
-        subject: opts.subj,
-        className: opts.clsName,
-        durationSec: finalAcoustics.durationSec,
-        liveTranscript: finalTranscript,
-        audioSlicesBase64: [],
-        stages: opts.stageSnapshots,
-        checklist: checklist.map((c) => ({ text: c.text, covered: c.covered })),
-        acoustics: finalAcoustics as unknown as Record<string, unknown>,
-        boardSnaps: boardSnaps.map((b) => ({ timestampSec: b.timestampSec, note: b.note })),
-        autoDeleteAudioDays: autoDeleteDays,
+      const res = await requestClassroomLiveNudge(workspaceId, {
+        lessonTitle: lessonTitle.trim() || '本节课堂',
+        subject: subject.trim(),
+        className: className.trim(),
+        currentStage: '自然讲授',
+        remainingMin: Math.max(0, Math.round((45 * 60 - elapsedSec) / 60)),
+        uncoveredPoints: [],
+        transcriptTail: liveTranscriptRef.current.slice(-680),
+        fakeQuestionCount,
+        monologueSec: monologueStreakRef.current,
+        waitTimeCount: waitTimeTotalRef.current,
       });
-
-      setReviewResult(review);
-      setLastCompletedSessionId(opts.sessionId);
-      if (review.profile) {
-        queryClient.setQueryData(queryKeys.classroomProfile(workspaceId), review.profile);
-      } else {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.classroomProfile(workspaceId) });
-      }
-      void queryClient.invalidateQueries({ queryKey: queryKeys.classroomRecordings(workspaceId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts(workspaceId) });
-      refreshLocalRecordings();
-
-      setPhase('review');
-      triggerSuccessHaptic();
-      showToast('录音已存云端，本节观察已整理完成', 'success');
+      setLatestNudge(res);
+      triggerMediumHaptic();
     } catch (err) {
-      // NEVER delete local audio & NEVER discard user to blank setup!
-      void queryClient.invalidateQueries({ queryKey: queryKeys.classroomRecordings(workspaceId) });
-      refreshLocalRecordings();
-      triggerErrorHaptic();
-      const errMsg = err instanceof Error ? err.message : '整理观察暂未完成';
-      showToast('录音已安全保存，可随时回听或重新解析', 'warning');
-      void openRecordingDetail(
-        { localSessionId: opts.sessionId, recordingId: activeRecordingId },
-        {
-          errorNote: `本次课后解析未完成（${errMsg}）。完整录音已安全保存在${backupRes.uploadedCount > 0 ? '云端与本机' : '本机'}，你可以直接回听，或随时点击下方重新转写与解析。`,
-        },
-      );
-    }
-  };
-
-  const handleFinishClassAndReview = async () => {
-    Alert.alert('结束本节课堂实录？', '录音会先安全备份到云端，再由小派转写并整理简洁的课后观察。', [
-      { text: '继续录制', style: 'cancel' },
-      {
-        text: '下课整理',
-        style: 'default',
-        onPress: () => {
-          void (async () => {
-            setPhase('reviewing');
-            const stopRes = await stopClassroomLiveMonitor();
-            endAiLiveActivity({
-              sessionId: sessionIdRef.current,
-              status: 'completed',
-              taskTitle: `${lessonTitle} · 正在备份与整理`,
-              stepText: '音频已封存 · 正在上传云端并转写',
-              dismissAfterSeconds: 20,
-            });
-
-            const stageSnapshots: ClassroomStageSnapshot[] = stagesRef.current.map((s) => ({
-              id: s.id,
-              title: s.title,
-              plannedMinutes: s.plannedMinutes,
-              actualSeconds: s.actualSeconds,
-            }));
-
-            await submitClassroomReviewPipeline({
-              sessionId: stopRes.sessionId || sessionIdRef.current,
-              title: lessonTitle.trim() || '课堂实录',
-              subj: subject.trim(),
-              clsName: className.trim(),
-              durationSec: Math.max(1, stopRes.elapsedSec || elapsedSec),
-              recordedAtIso: new Date().toISOString(),
-              nativeAcoustics: stopRes.acoustics,
-              sliceUris: stopRes.sliceUris,
-              rawTranscript: stopRes.finalTranscript || liveTranscriptRef.current || '',
-              stageSnapshots,
-            });
-          })();
-        },
-      },
-    ]);
-  };
-
-  const handleBackupOnlyInDetail = async () => {
-    if (!selectedMerged || !workspaceId || backupBusy) return;
-    if (selectedMerged.localSliceUris.length === 0) {
-      showToast('当前设备没有待上传的本地切片', 'info');
-      return;
-    }
-    triggerMediumHaptic();
-    setBackupBusy(true);
-    setBackupProgressText('正在准备上传到云端…');
-    try {
-      const existingMap = new Map<number, string>();
-      for (const s of detailCloud?.audio_storage_paths ?? []) {
-        if (s?.index && s?.path) existingMap.set(s.index, s.path);
-      }
-      const res = await backupSlicesToCloud({
-        localSessionId: selectedMerged.localSessionId,
-        lessonTitle: selectedMerged.lessonTitle,
-        subject: selectedMerged.subject,
-        className: selectedMerged.className,
-        durationSec: selectedMerged.durationSec,
-        sliceUris: selectedMerged.localSliceUris,
-        existingPathsByIndex: existingMap,
-        rawTranscript: detailCloud?.transcript || selectedMerged.localRecord?.transcript || '',
-        acoustics:
-          (selectedMerged.localRecord?.acoustics as unknown as Record<string, unknown>) ||
-          detailCloud?.acoustics,
-        recordedAtIso: new Date(selectedMerged.recordedAtMs || Date.now()).toISOString(),
-        onProgress: (txt) => setBackupProgressText(txt),
-      });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.classroomRecordings(workspaceId) });
-      try {
-        const fresh = await fetchClassroomRecordingDetail(workspaceId, {
-          recordingId: res.recordingId || selectedMerged.recordingId,
-          localSessionId: selectedMerged.localSessionId,
-        });
-        setDetailCloud(fresh);
-      } catch {
-        // non-fatal
-      }
-      if (res.networkFailed) {
-        showToast(`已备份 ${res.uploadedCount} 段，网络波动后可继续点击补传`, 'warning');
-      } else {
-        triggerSuccessHaptic();
-        showToast(`全部 ${res.uploadedCount} 段录音已永久保存到云端`, 'success');
+      if (!isLikelyNetworkError(err)) {
+        showToast(err instanceof Error ? err.message : '轻提示暂不可用', 'warning');
       }
     } finally {
-      setBackupBusy(false);
-      setBackupProgressText('');
+      setNudgeLoading(false);
     }
-  };
+  }, [className, elapsedSec, fakeQuestionCount, lessonTitle, nudgeLoading, showToast, subject, workspaceId]);
 
-  const handleReparseRecording = (item: MergedClassroomRecording, cloudDetail?: ClassroomRecordingDetail | null) => {
-    triggerMediumHaptic();
-    setLessonTitle(item.lessonTitle || '课堂实录');
-    if (item.subject) setSubject(item.subject);
-    if (item.className) setClassName(item.className);
-    const existingTranscript = cloudDetail?.transcript || item.localRecord?.transcript || '';
-    const existingPaths = (cloudDetail?.audio_storage_paths ?? []).map((p) => ({
-      index: p.index,
-      path: p.path,
-    }));
-    void submitClassroomReviewPipeline({
-      sessionId: item.localSessionId,
-      recordingId: item.recordingId || cloudDetail?.recording_id,
-      title: item.lessonTitle || '课堂实录',
-      subj: item.subject || subject.trim(),
-      clsName: item.className || className.trim(),
-      durationSec: Math.max(1, item.durationSec),
-      recordedAtIso: new Date(item.recordedAtMs || Date.now()).toISOString(),
-      nativeAcoustics: item.localRecord?.acoustics,
-      sliceUris: item.localSliceUris,
-      existingCloudPaths: existingPaths,
-      rawTranscript: existingTranscript,
-      stageSnapshots: [],
-      forceCloudAsr: existingTranscript.trim().length < 120 || item.reviewStatus !== 'reviewed',
-    });
-  };
-
-  const handleDeleteSelectedRecording = () => {
-    if (!selectedMerged) return;
+  const handleFinishClass = () => {
     Alert.alert(
-      '删除这条课堂录音？',
-      '将同时清除云端备份与本机 audio 切片，删除后无法恢复。',
+      '结束本节课堂实录？',
+      '录音会先上传至云端保存，再由云端后台自动完成高精度转写、AI润色总结与思维图谱（可随时锁屏退出，完成后自动发推送提醒）。',
       [
-        { text: '取消', style: 'cancel' },
+        { text: '继续录制', style: 'cancel' },
         {
-          text: '确认删除',
-          style: 'destructive',
+          text: '下课并后台整理',
           onPress: () => {
             void (async () => {
-              stopAudioPlayer();
-              if (workspaceId && (selectedMerged.recordingId || selectedMerged.cloudRecord)) {
-                try {
-                  await deleteClassroomRecording(workspaceId, {
-                    recordingId: selectedMerged.recordingId,
-                    localSessionId: selectedMerged.localSessionId,
-                  });
-                } catch {
-                  // still proceed with local cleanup if requested
-                }
-              }
-              if (selectedMerged.localRecord) {
-                discardRecoverableClassroomSession(selectedMerged.localSessionId);
-              }
+              const stopRes = await stopClassroomLiveMonitor();
+              const sid = stopRes.sessionId || sessionIdRef.current;
+              endAiLiveActivity({
+                sessionId: sid,
+                status: 'completed',
+                taskTitle: `${lessonTitle} · 已封存录音`,
+                stepText: '正在同步云端后台转写与总结',
+                dismissAfterSeconds: 12,
+              });
+
               refreshLocalRecordings();
-              if (workspaceId) {
-                void queryClient.invalidateQueries({
-                  queryKey: queryKeys.classroomRecordings(workspaceId),
-                });
-              }
-              setSelectedSessionKey(null);
+              setSelectedSessionKey(sid);
               setDetailCloud(null);
-              setPhase('setup');
-              showToast('已删除该条课堂录音', 'info');
+              setDetailTab('summary');
+              setPhase('detail');
+
+              const counts = modeCountsRef.current;
+              const totalTicks = Math.max(1, counts.teacher + counts.student + counts.discuss + counts.silence);
+              const acoustics = stopRes.acoustics
+                ? (stopRes.acoustics as unknown as Record<string, unknown>)
+                : {
+                    durationSec: Math.max(1, stopRes.elapsedSec || elapsedSec),
+                    teacherSpeakPct: Math.round((counts.teacher / totalTicks) * 100),
+                    studentTurnPct: Math.round((counts.student / totalTicks) * 100),
+                    choralOrDiscussPct: Math.round((counts.discuss / totalTicks) * 100),
+                    silenceThinkPct: Math.round((counts.silence / totalTicks) * 100),
+                    waitTimeCount: waitTimeTotalRef.current,
+                    longestTeacherMonologueSec: longestMonologueRef.current,
+                    timelineBins: timelineBinsRef.current,
+                  };
+
+              void uploadAndDispatchBackgroundJob({
+                localSessionId: sid,
+                lessonTitle: lessonTitle.trim() || '本节课堂实录',
+                subject: subject.trim(),
+                className: className.trim(),
+                durationSec: Math.max(1, stopRes.elapsedSec || elapsedSec),
+                sliceUris: stopRes.sliceUris,
+                rawTranscript: stopRes.finalTranscript || liveTranscriptRef.current || '',
+                acoustics,
+                recordedAtIso: new Date().toISOString(),
+                forceAsr: false,
+              });
             })();
           },
         },
@@ -1462,37 +1262,280 @@ export default function ClassroomLiveScreen() {
     );
   };
 
-  const stageLabel = profile?.stage_label || '初识观察期';
-  const stageHint =
-    profile?.stage_hint ||
-    '不用提前填表，先自然录一节课；我先听懂你的上课风格，再慢慢浮现适合你的关注维度。';
-  const recordedCount = Math.max(profile?.recorded_sessions_count ?? 0, mergedRecordings.length);
+  const handleAdaptationAction = useCallback(
+    (dim: ClassroomAdaptiveDimension, op: 'adopt' | 'dismiss') => {
+      triggerLightHaptic();
+      setHandledProposalKeys((prev) => ({
+        ...prev,
+        [dim.key]: op === 'adopt' ? 'adopted' : 'dismissed',
+      }));
+      void feedbackMutation
+        .mutateAsync({ op, dimensionKey: dim.key, label: dim.label, reason: dim.reason })
+        .then(() => {
+          triggerSuccessHaptic();
+          showToast(
+            op === 'adopt' ? `已记住：后续总结会重点留意「${dim.label}」` : `已忽略「${dim.label}」`,
+            'success',
+          );
+        })
+        .catch(() => showToast('更新偏好失败', 'error'));
+    },
+    [feedbackMutation, showToast],
+  );
 
-  const detailTranscript = (
+  // Filter + Date-group recordings for high-density scalable list
+  const distinctSubjects = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of mergedRecordings) {
+      if (r.subject.trim()) set.add(r.subject.trim());
+    }
+    return Array.from(set).slice(0, 6);
+  }, [mergedRecordings]);
+
+  const unbackedUpLocalItems = useMemo(
+    () => mergedRecordings.filter((r) => r.needsCloudBackup),
+    [mergedRecordings],
+  );
+
+  const filteredRecordings = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return mergedRecordings.filter((r) => {
+      if (activeFilter === 'pending') {
+        const isPend =
+          r.needsCloudBackup ||
+          r.reviewStatus === 'processing' ||
+          r.reviewStatus === 'failed' ||
+          r.reviewStatus === 'local_only' ||
+          r.reviewStatus === 'uploaded';
+        if (!isPend) return false;
+      } else if (activeFilter !== 'all') {
+        if (r.subject.trim() !== activeFilter) return false;
+      }
+      if (q) {
+        const hay = `${r.lessonTitle} ${r.className} ${r.subject} ${r.narrativeSummary}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [activeFilter, mergedRecordings, searchQuery]);
+
+  const groupedSections = useMemo(() => {
+    const map = new Map<string, MergedClassroomRecording[]>();
+    for (const item of filteredRecordings) {
+      const bucket = dateBucketLabel(item.recordedAtMs, todayAnchorMs || item.recordedAtMs);
+      const list = map.get(bucket) ?? [];
+      list.push(item);
+      map.set(bucket, list);
+    }
+    return Array.from(map.entries()).map(([title, items]) => ({ title, items }));
+  }, [filteredRecordings, todayAnchorMs]);
+
+  // Derived Detail View Values
+  const activeSliceInfo = playableSlices[activePlaySliceIdx] ?? null;
+  const totalLessonPosSec = activePlaySliceIdx * 120 + playPosSec;
+  const totalLessonDurSec = Math.max(
+    selectedMerged?.durationSec ?? 0,
+    playableSlices.length > 0 ? (playableSlices.length - 1) * 120 + playDurSec : 0,
+    1,
+  );
+  const effectiveStatus =
+    uploadingState && uploadingState.sessionKey === selectedMerged?.localSessionId
+      ? 'uploading'
+      : detailCloud?.review_status || selectedMerged?.reviewStatus || 'local_only';
+  const effectiveStage =
+    uploadingState && uploadingState.sessionKey === selectedMerged?.localSessionId
+      ? uploadingState.stageText
+      : detailCloud?.processing_stage || selectedMerged?.processingStage || '';
+  const effectiveProgress =
+    uploadingState && uploadingState.sessionKey === selectedMerged?.localSessionId
+      ? uploadingState.progress
+      : detailCloud?.processing_progress || selectedMerged?.processingProgress || 0;
+  const effectiveError = detailCloud?.review_error || selectedMerged?.reviewError || null;
+
+  const detailTitle = detailCloud?.lesson_title || selectedMerged?.lessonTitle || '课堂实录';
+  const detailNarrative = (detailCloud?.narrative_summary || selectedMerged?.narrativeSummary || '').trim();
+  const detailKps = detailCloud?.knowledge_points ?? [];
+  const detailChapters = detailCloud?.teaching_analysis?.chapters ?? [];
+  const detailRawTranscript = (
     detailCloud?.transcript ||
     selectedMerged?.localRecord?.transcript ||
     ''
   ).trim();
-  const detailNarrative = (
-    detailCloud?.narrative_summary ||
-    selectedMerged?.narrativeSummary ||
-    ''
-  ).trim();
-  const detailMarkdown = (detailCloud?.review_markdown || '').trim();
-  const detailObsidian = (detailCloud?.obsidian_markdown || detailMarkdown).trim();
-  const detailSignalCards = detailCloud?.signal_cards ?? [];
-  const activeSliceInfo = playableSlices[activePlaySliceIdx] ?? null;
-  const detailCloudSliceCount = Math.max(
+  const detailPolishedTranscript = (detailCloud?.polished_transcript || '').trim();
+  const activeTranscriptText =
+    transcriptMode === 'polished' && detailPolishedTranscript
+      ? detailPolishedTranscript
+      : detailRawTranscript;
+
+  const transcriptBlocks = useMemo(() => {
+    if (!activeTranscriptText) return [];
+    const q = transcriptSearch.trim().toLowerCase();
+    const rawLines = activeTranscriptText
+      .split(/\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return rawLines
+      .map((line, idx) => {
+        const tsMatch = line.match(/^\[(\d{1,3}:\d{2})\]\s*(.*)$/);
+        return {
+          id: `tb-${idx}`,
+          timeLabel: tsMatch ? tsMatch[1] : null,
+          body: tsMatch ? tsMatch[2] : line,
+        };
+      })
+      .filter((blk) => (!q ? true : `${blk.timeLabel || ''} ${blk.body}`.toLowerCase().includes(q)));
+  }, [activeTranscriptText, transcriptSearch]);
+
+  const detailCloudSlices = Math.max(
     selectedMerged?.cloudSliceCount ?? 0,
     detailCloud?.audio_storage_paths?.length ?? 0,
   );
   const detailNeedsBackup =
-    Boolean(selectedMerged) &&
-    (selectedMerged?.localSliceUris.length ?? 0) > detailCloudSliceCount;
+    Boolean(selectedMerged) && (selectedMerged?.localSliceUris.length ?? 0) > detailCloudSlices;
+
+  const handleRenameSubmit = async () => {
+    const nextTitle = renameDraft.trim();
+    if (!nextTitle || !selectedMerged) return;
+    setRenameModalOpen(false);
+    if (workspaceId && (selectedMerged.recordingId || detailCloud?.recording_id)) {
+      try {
+        await renameClassroomRecording(workspaceId, {
+          recordingId: selectedMerged.recordingId || detailCloud?.recording_id,
+          localSessionId: selectedMerged.localSessionId,
+          lessonTitle: nextTitle,
+        });
+        setDetailCloud((prev) => (prev ? { ...prev, lesson_title: nextTitle } : prev));
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.classroomRecordings(workspaceId),
+        });
+        triggerSuccessHaptic();
+        showToast('课题名称已更新', 'success');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '重命名失败', 'error');
+      }
+    }
+  };
+
+  const handleExportPdfReport = async () => {
+    if (!selectedMerged || exportingPdf) return;
+    setShareSheetOpen(false);
+    setExportingPdf(true);
+    try {
+      await exportClassroomFeedbackPdf({
+        lessonTitle: detailTitle,
+        subject: detailCloud?.subject || selectedMerged.subject,
+        className: detailCloud?.class_name || selectedMerged.className,
+        recordedAtLabel: formatDateTimeFull(selectedMerged.recordedAtMs),
+        durationSec: totalLessonDurSec,
+        narrativeSummary: detailNarrative,
+        knowledgePoints: detailKps,
+        mindMap: detailCloud?.mind_map,
+        teachingAnalysis: detailCloud?.teaching_analysis,
+        polishedTranscript: detailPolishedTranscript,
+        rawTranscript: detailRawTranscript,
+        reviewMarkdown: detailCloud?.review_markdown,
+      });
+      triggerSuccessHaptic();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导出 PDF 失败', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleShareTextSummary = async () => {
+    if (!selectedMerged) return;
+    setShareSheetOpen(false);
+    const mm = detailCloud?.mind_map;
+    const mmText = mm?.branches?.length
+      ? [
+          `\n【思维图谱：${mm.root}】`,
+          ...mm.branches.map(
+            (b) => `• ${b.title}：${(b.children || []).join(' / ')}`,
+          ),
+        ].join('\n')
+      : '';
+    const kpText = detailKps.length
+      ? `\n【核心知识点】\n${detailKps.map((k) => `• ${k.title}：${k.desc}`).join('\n')}`
+      : '';
+    const msg = [
+      `《${detailTitle}》课堂实录总结`,
+      `${[selectedMerged.className, selectedMerged.subject, formatClock(totalLessonDurSec)].filter(Boolean).join(' · ')}`,
+      '',
+      detailNarrative || '（暂无摘要）',
+      kpText,
+      mmText,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    await Share.share({ message: msg }).catch(() => {});
+  };
+
+  const handleDeleteSelected = () => {
+    if (!selectedMerged) return;
+    setMoreSheetOpen(false);
+    Alert.alert('删除这条课堂录音？', '将同时清除云端音频、总结与本机切片，删除后无法恢复。', [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '确认删除',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            stopAudioPlayer();
+            if (workspaceId && (selectedMerged.recordingId || selectedMerged.cloudRecord)) {
+              await deleteClassroomRecording(workspaceId, {
+                recordingId: selectedMerged.recordingId,
+                localSessionId: selectedMerged.localSessionId,
+              }).catch(() => {});
+            }
+            if (selectedMerged.localRecord) {
+              discardRecoverableClassroomSession(selectedMerged.localSessionId);
+            }
+            refreshLocalRecordings();
+            if (workspaceId) {
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.classroomRecordings(workspaceId),
+              });
+            }
+            setSelectedSessionKey(null);
+            setDetailCloud(null);
+            setPhase('list');
+            showToast('已删除该条课堂录音', 'info');
+          })();
+        },
+      },
+    ]);
+  };
+
+  const triggerProcessForItem = (item: MergedClassroomRecording, forceAsr: boolean, backupOnly = false) => {
+    const existingMap = new Map<number, string>();
+    if (detailCloud && detailCloud.local_session_id === item.localSessionId) {
+      for (const p of detailCloud.audio_storage_paths ?? []) {
+        if (p?.index && p?.path) existingMap.set(p.index, p.path);
+      }
+    }
+    void uploadAndDispatchBackgroundJob({
+      localSessionId: item.localSessionId,
+      recordingId: item.recordingId || detailCloud?.recording_id,
+      lessonTitle: item.lessonTitle,
+      subject: item.subject,
+      className: item.className,
+      durationSec: item.durationSec,
+      sliceUris: item.localSliceUris,
+      existingPathsByIndex: existingMap,
+      rawTranscript: detailCloud?.transcript || item.localRecord?.transcript || '',
+      acoustics:
+        (item.localRecord?.acoustics as unknown as Record<string, unknown>) ||
+        detailCloud?.acoustics,
+      recordedAtIso: new Date(item.recordedAtMs || Date.now()).toISOString(),
+      forceAsr,
+      backupOnly,
+    });
+  };
 
   return (
     <View style={[styles.root, { backgroundColor: colors.canvasPlain }]}>
-      {/* Clean Top Bar */}
+      {/* Clean Navigation Bar */}
       <View
         style={[
           styles.topBar,
@@ -1509,13 +1552,13 @@ export default function ClassroomLiveScreen() {
               Alert.alert('课堂实录进行中', '离开此页仍会在后台持续录制，顶部胶囊可随时一键返回。', [
                 { text: '后台继续录', onPress: () => router.back() },
                 { text: '留在实录页', style: 'cancel' },
-                { text: '下课整理', onPress: () => void handleFinishClassAndReview() },
+                { text: '下课整理', onPress: () => handleFinishClass() },
               ]);
               return;
             }
-            if (phase === 'detail' || phase === 'review') {
+            if (phase === 'detail') {
               stopAudioPlayer();
-              setPhase('setup');
+              setPhase('list');
               return;
             }
             router.back();
@@ -1523,206 +1566,275 @@ export default function ClassroomLiveScreen() {
           style={styles.backBtn}>
           <SymbolIcon name="chevron.left" size={16} color={colors.text} weight="semibold" />
           <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-            {phase === 'detail' || phase === 'review' ? '历史列表' : '返回'}
+            {phase === 'detail' ? '实录库' : '返回'}
           </Text>
         </Pressable>
 
-        <View style={styles.titleWrap}>
-          {phase === 'live' ? <BreathingDot size={8} color={colors.accent} /> : null}
-          <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
-            {phase === 'live'
-              ? `实录中 · ${formatClock(elapsedSec)}`
-              : phase === 'review'
-                ? '本节课堂观察'
-                : phase === 'detail'
-                  ? '录音回听与详情'
-                  : '课堂实录'}
-          </Text>
-        </View>
+        {phase === 'detail' ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setRenameDraft(detailTitle);
+              setRenameModalOpen(true);
+            }}
+            style={styles.titleWrap}>
+            <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
+              {detailTitle}
+            </Text>
+          </Pressable>
+        ) : (
+          <View style={styles.titleWrap}>
+            {phase === 'live' ? <BreathingDot size={8} color={colors.danger} /> : null}
+            <Text numberOfLines={1} style={[typography.headline, { color: colors.text }]}>
+              {phase === 'live' ? `实录中 · ${formatClock(elapsedSec)}` : '课堂实录'}
+            </Text>
+            {phase === 'list' && mergedRecordings.length > 0 ? (
+              <Text style={[typography.caption1, { color: colors.textDim, fontVariant: ['tabular-nums'] }]}>
+                ({mergedRecordings.length})
+              </Text>
+            ) : null}
+          </View>
+        )}
 
         <View style={styles.topRight}>
-          {phase === 'live' ? (
-            <Pill label={`${sliceCount} 段`} tone="neutral" />
-          ) : phase === 'detail' ? (
-            <Pill
-              label={
-                detailCloudSliceCount > 0
-                  ? `云端 ${detailCloudSliceCount} 段`
-                  : `本机 ${selectedMerged?.localSliceUris.length ?? 0} 段`
-              }
-              tone={detailCloudSliceCount > 0 ? 'success' : 'accent'}
-            />
+          {phase === 'list' ? (
+            <View style={styles.topActions}>
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setShowSearchBar((v) => !v);
+                  if (showSearchBar) setSearchQuery('');
+                }}
+                style={styles.iconHit}>
+                <SymbolIcon
+                  name={showSearchBar ? 'xmark' : 'magnifyingglass'}
+                  size={17}
+                  color={colors.text}
+                />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  triggerLightHaptic();
+                  refreshLocalRecordings();
+                  void recordingsQuery.refetch();
+                }}
+                style={styles.iconHit}>
+                <SymbolIcon name="arrow.clockwise" size={16} color={colors.textMuted} />
+              </Pressable>
+            </View>
+          ) : phase === 'live' ? (
+            <Pill label={`${sliceCount} 段`} tone="neutral" size="sm" />
           ) : (
-            <Pill
-              label={recordedCount > 0 ? `共 ${recordedCount} 节` : '免填开录'}
-              tone={recordedCount > 0 ? 'accent' : 'neutral'}
-            />
+            <View style={styles.topActions}>
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setShareSheetOpen(true);
+                }}
+                style={styles.iconHit}>
+                <SymbolIcon name="square.and.arrow.up" size={17} color={colors.accent} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setMoreSheetOpen(true);
+                }}
+                style={styles.iconHit}>
+                <SymbolIcon name="ellipsis.circle" size={18} color={colors.textMuted} />
+              </Pressable>
+            </View>
           )}
         </View>
       </View>
 
-      <ScrollView
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: Math.max(insets.bottom, 20) + 28 },
-        ]}
-        keyboardShouldPersistTaps="handled">
-        {phase === 'setup' ? (
-          <View style={{ gap: spacing.lg }}>
-            {/* #1 Hero Focal Card: 1-Tap Natural Start */}
-            <Card variant="elevated" padding="lg">
-              <View style={{ gap: spacing.md }}>
-                <View style={styles.liveStageHeader}>
-                  <Pill label={stageLabel} tone="accent" />
-                  <View style={{ flex: 1 }} />
+      {/* ========================= PHASE 1: SCALABLE HIGH-DENSITY LIST ========================= */}
+      {phase === 'list' ? (
+        <View style={{ flex: 1 }}>
+          {/* Compact Search Bar + Filter Chips */}
+          {(showSearchBar || mergedRecordings.length >= 4) ? (
+            <View
+              style={[
+                styles.searchRow,
+                { borderBottomColor: colors.separator, backgroundColor: colors.canvasPlain },
+              ]}>
+              <View
+                style={[
+                  styles.searchInputWrap,
+                  {
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <SymbolIcon name="magnifyingglass" size={14} color={colors.textDim} />
+                <TextInput
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                  placeholder="搜索课题、班级、学科或总结内容…"
+                  placeholderTextColor={colors.textDim}
+                  style={[typography.footnote, { flex: 1, color: colors.text, paddingVertical: 6 }]}
+                  returnKeyType="search"
+                />
+                {searchQuery ? (
+                  <Pressable onPress={() => setSearchQuery('')} hitSlop={8}>
+                    <SymbolIcon name="xmark.circle.fill" size={14} color={colors.textDim} />
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
+          {mergedRecordings.length > 0 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.filterScroll}
+              contentContainerStyle={styles.filterContent}>
+              {[
+                { key: 'all', label: `全部 ${mergedRecordings.length}` },
+                ...(mergedRecordings.some(
+                  (r) =>
+                    r.needsCloudBackup ||
+                    r.reviewStatus === 'processing' ||
+                    r.reviewStatus === 'failed' ||
+                    r.reviewStatus === 'local_only' ||
+                    r.reviewStatus === 'uploaded',
+                )
+                  ? [{ key: 'pending', label: '待同步 / 处理中' }]
+                  : []),
+                ...distinctSubjects.map((s) => ({ key: s, label: s })),
+              ].map((chip) => {
+                const active = activeFilter === chip.key;
+                return (
                   <Pressable
+                    key={chip.key}
                     accessibilityRole="button"
                     onPress={() => {
                       triggerLightHaptic();
-                      setEditingMeta((v) => !v);
-                    }}>
-                    <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                      {editingMeta ? '完成' : '改课题'}
+                      setActiveFilter(chip.key);
+                    }}
+                    style={[
+                      styles.filterChip,
+                      {
+                        backgroundColor: active ? colors.accent : colors.surfaceSoft,
+                        borderColor: active ? colors.accent : colors.border,
+                        borderRadius: radii.pill,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption2,
+                        { color: active ? '#FFFFFF' : colors.textMuted, fontWeight: '600' },
+                      ]}>
+                      {chip.label}
                     </Text>
                   </Pressable>
-                </View>
+                );
+              })}
+            </ScrollView>
+          ) : null}
 
-                {editingMeta ? (
-                  <View style={{ gap: spacing.xs }}>
-                    <TextInput
-                      value={lessonTitle}
-                      onChangeText={setLessonTitle}
-                      placeholder="本节课题（可选）"
-                      placeholderTextColor={colors.textDim}
-                      style={[
-                        typography.headline,
-                        styles.input,
-                        {
-                          color: colors.text,
-                          backgroundColor: colors.surfaceSoft,
-                          borderColor: colors.border,
-                          borderRadius: radii.md,
-                        },
-                      ]}
-                    />
-                    <View style={styles.twoCol}>
-                      <TextInput
-                        value={className}
-                        onChangeText={setClassName}
-                        placeholder="班级"
-                        placeholderTextColor={colors.textDim}
-                        style={[
-                          typography.body,
-                          styles.input,
-                          {
-                            flex: 1,
-                            color: colors.text,
-                            backgroundColor: colors.surfaceSoft,
-                            borderColor: colors.border,
-                            borderRadius: radii.md,
-                          },
-                        ]}
-                      />
-                      <TextInput
-                        value={subject}
-                        onChangeText={setSubject}
-                        placeholder="学科"
-                        placeholderTextColor={colors.textDim}
-                        style={[
-                          typography.body,
-                          styles.input,
-                          {
-                            flex: 1,
-                            color: colors.text,
-                            backgroundColor: colors.surfaceSoft,
-                            borderColor: colors.border,
-                            borderRadius: radii.md,
-                          },
-                        ]}
-                      />
-                    </View>
-                  </View>
-                ) : (
-                  <View style={{ gap: 4 }}>
-                    <Text style={[typography.title2, { color: colors.text, fontWeight: '700' }]}>
-                      {lessonTitle}
-                    </Text>
-                    <Text style={[typography.footnote, { color: colors.textMuted }]}>
-                      {className} · {subject} · 本机分段保存 + 下课自动备份云端，随时回听
-                    </Text>
-                  </View>
-                )}
-
-                <Text style={[typography.footnote, { color: colors.textMuted, lineHeight: 20 }]}>
-                  {stageHint}
-                </Text>
-
-                <Button
-                  title="开始录这节课"
-                  icon="waveform.path.ecg"
-                  variant="accent"
-                  onPress={() => void handleStartClass()}
-                  fullWidth
-                  size="lg"
-                />
-              </View>
-            </Card>
-
-            {/* #2 Unified Local + Cloud Recording History Library (Rescues ALL local slices + shows Cloud Archive!) */}
-            <View style={{ gap: spacing.xs }}>
-              <View style={styles.liveStageHeader}>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{
+              paddingHorizontal: 14,
+              paddingTop: 10,
+              paddingBottom: Math.max(insets.bottom, 16) + 92,
+              gap: 14,
+            }}
+            keyboardShouldPersistTaps="handled">
+            {/* Compact 1-Line Local Rescue Strip (only shown if unbacked-up local recordings exist!) */}
+            {unbackedUpLocalItems.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  triggerMediumHaptic();
+                  const target = unbackedUpLocalItems[0];
+                  void openRecordingDetail({
+                    localSessionId: target.localSessionId,
+                    recordingId: target.recordingId,
+                  });
+                  triggerProcessForItem(target, true);
+                }}
+                style={[
+                  styles.rescueBanner,
+                  {
+                    backgroundColor: colors.accentSoft,
+                    borderColor: colors.accentBorder,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <SymbolIcon name="icloud.and.arrow.up.fill" size={16} color={colors.accent} />
                 <View style={{ flex: 1 }}>
-                  <SectionHeader
-                    title={
-                      mergedRecordings.length > 0
-                        ? `课堂录音历史（${mergedRecordings.length} 节）`
-                        : '课堂录音历史'
-                    }
-                  />
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={8}
-                  onPress={() => {
-                    triggerLightHaptic();
-                    refreshLocalRecordings();
-                    void recordingsQuery.refetch();
-                  }}
-                  style={styles.refreshBtn}>
-                  <SymbolIcon name="arrow.clockwise" size={13} color={colors.textMuted} />
-                  <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
-                    刷新
+                  <Text numberOfLines={1} style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                    发现 {unbackedUpLocalItems.length} 节本机录音未同步云端
                   </Text>
-                </Pressable>
-              </View>
+                  <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                    点击一键上传云端并开启后台高精度转写、润色与思维图谱
+                  </Text>
+                </View>
+                <SymbolIcon name="chevron.right" size={13} color={colors.accent} />
+              </Pressable>
+            ) : null}
 
-              {mergedRecordings.length > 0 ? (
-                <View style={{ gap: spacing.sm }}>
-                  {mergedRecordings.map((item) => {
-                    const pillMeta: { label: string; tone: 'accent' | 'success' | 'warning' | 'neutral' } =
-                      item.isUnfinishedLocal
-                        ? { label: '本机未结束 · 已找回', tone: 'warning' }
-                        : item.needsCloudBackup && !item.cloudRecord
-                          ? { label: '已存本机 · 待备份云端', tone: 'accent' }
-                          : item.reviewStatus === 'reviewed'
-                            ? { label: '云端已存 · 已生成观察', tone: 'success' }
-                            : item.reviewStatus === 'failed'
-                              ? { label: '音频已存 · 待重新解析', tone: 'warning' }
-                              : { label: '云端已存 · 待生成观察', tone: 'accent' };
+            {/* Grouped High-Density Recording Rows */}
+            {groupedSections.length > 0 ? (
+              groupedSections.map((sec) => (
+                <View key={sec.title} style={{ gap: 6 }}>
+                  <Text style={[typography.caption1, styles.groupHeader, { color: colors.textDim }]}>
+                    {sec.title}
+                  </Text>
+                  <View
+                    style={[
+                      styles.groupCard,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
+                        borderRadius: radii.lg,
+                      },
+                    ]}>
+                    {sec.items.map((item, idx) => {
+                      const isProc =
+                        item.reviewStatus === 'processing' ||
+                        uploadingState?.sessionKey === item.localSessionId;
+                      const isFail = item.reviewStatus === 'failed';
+                      const isDone = item.reviewStatus === 'reviewed';
+                      const isLocalOnly = item.needsCloudBackup && !isProc;
 
-                    const metaBits = [
-                      formatDateTimeShort(item.recordedAtMs),
-                      formatClock(item.durationSec),
-                      `${item.totalSliceCount} 段`,
-                      formatBytesMb(item.localBytes),
-                    ].filter(Boolean);
+                      const statusText = isProc
+                        ? `${uploadingState?.sessionKey === item.localSessionId ? uploadingState.stageText : item.processingStage || '云端后台处理中'} ${uploadingState?.sessionKey === item.localSessionId ? uploadingState.progress : item.processingProgress}%`
+                        : isFail
+                          ? '处理失败 · 点此重试'
+                          : isLocalOnly
+                            ? '仅存本机 · 待云端转写'
+                            : isDone
+                              ? item.hasMindMap
+                                ? 'AI总结 · 润色 · 思维图谱'
+                                : 'AI总结已就绪'
+                              : '已存云端 · 待生成总结';
 
-                    return (
-                      <Card
-                        key={item.key}
-                        variant={item.needsCloudBackup ? 'tinted' : 'surface'}
-                        padding="md">
+                      const statusColor = isProc
+                        ? colors.accent
+                        : isFail
+                          ? colors.warning
+                          : isLocalOnly
+                            ? colors.accent
+                            : isDone
+                              ? colors.success
+                              : colors.textMuted;
+
+                      return (
                         <Pressable
+                          key={item.key}
                           accessibilityRole="button"
                           onPress={() => {
                             triggerLightHaptic();
@@ -1731,1145 +1843,1217 @@ export default function ClassroomLiveScreen() {
                               recordingId: item.recordingId,
                             });
                           }}
-                          style={{ gap: 8 }}>
-                          <View style={styles.liveStageHeader}>
-                            <SymbolIcon
-                              name={item.cloudSliceCount > 0 ? 'icloud.fill' : 'waveform'}
-                              size={15}
-                              color={item.needsCloudBackup ? colors.accent : colors.textMuted}
-                            />
-                            <Text
-                              numberOfLines={1}
-                              style={[typography.headline, { color: colors.text, flex: 1 }]}>
-                              {item.lessonTitle}
-                            </Text>
-                            <SymbolIcon name="chevron.right" size={13} color={colors.textDim} />
+                          style={({ pressed }) => [
+                            styles.compactRow,
+                            idx > 0 && {
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderTopColor: colors.separator,
+                            },
+                            pressed && { backgroundColor: colors.surfaceSoft },
+                          ]}>
+                          {/* Left Compact Status Icon */}
+                          <View
+                            style={[
+                              styles.rowIconBox,
+                              {
+                                backgroundColor: isProc
+                                  ? colors.accentSoft
+                                  : isFail
+                                    ? colors.warningSoft
+                                    : isDone
+                                      ? isDark
+                                        ? '#143326'
+                                        : '#E8F8F0'
+                                      : colors.surfaceSoft,
+                                borderRadius: radii.md,
+                              },
+                            ]}>
+                            {isProc ? (
+                              <ActivityIndicator size="small" color={colors.accent} />
+                            ) : (
+                              <SymbolIcon
+                                name={
+                                  isFail
+                                    ? 'exclamationmark.triangle.fill'
+                                    : isDone
+                                      ? 'waveform.badge.checkmark'
+                                      : isLocalOnly
+                                        ? 'icloud.and.arrow.up'
+                                        : 'waveform'
+                                }
+                                size={16}
+                                color={statusColor}
+                              />
+                            )}
                           </View>
 
-                          <View style={styles.liveStageHeader}>
-                            <Pill label={pillMeta.label} tone={pillMeta.tone} size="sm" />
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                typography.caption2,
-                                { color: colors.textMuted, flex: 1, fontVariant: ['tabular-nums'] },
-                              ]}>
-                              {metaBits.join(' · ')}
-                            </Text>
-                          </View>
-
-                          <Text
-                            numberOfLines={2}
-                            style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
-                            {item.narrativeSummary
-                              ? item.narrativeSummary
-                              : item.needsCloudBackup
-                                ? '完整录音片段已安全保存在本机，点击可分段回听、永久备份到云端或重新转写解析。'
-                                : '云端原声已保留，点击即可分段回听原声、查看逐字稿或重新生成观察。'}
-                          </Text>
-
-                          {item.needsCloudBackup || item.reviewStatus !== 'reviewed' ? (
-                            <View style={styles.twoCol}>
-                              <View style={{ flex: 1 }}>
-                                <Button
-                                  title="回听录音"
-                                  icon="play.fill"
-                                  size="sm"
-                                  variant="secondary"
-                                  fullWidth
-                                  onPress={() =>
-                                    void openRecordingDetail({
-                                      localSessionId: item.localSessionId,
-                                      recordingId: item.recordingId,
-                                    })
-                                  }
-                                />
-                              </View>
-                              <View style={{ flex: 1 }}>
-                                <Button
-                                  title={item.needsCloudBackup ? '备份云端并解析' : '重新转写解析'}
-                                  icon="icloud.and.arrow.up"
-                                  size="sm"
-                                  variant="primary"
-                                  fullWidth
-                                  onPress={() => handleReparseRecording(item)}
-                                />
-                              </View>
+                          {/* Middle High-Density 2-Line Info */}
+                          <View style={{ flex: 1, gap: 3 }}>
+                            <View style={styles.rowTitleLine}>
+                              <Text
+                                numberOfLines={1}
+                                style={[typography.subheadline, { color: colors.text, fontWeight: '600', flexShrink: 1 }]}>
+                                {item.lessonTitle}
+                              </Text>
+                              {item.className ? (
+                                <View
+                                  style={[
+                                    styles.miniTag,
+                                    { backgroundColor: colors.surfaceSoft, borderRadius: 5 },
+                                  ]}>
+                                  <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                                    {item.className}
+                                  </Text>
+                                </View>
+                              ) : null}
                             </View>
-                          ) : null}
-                        </Pressable>
-                      </Card>
-                    );
-                  })}
-                </View>
-              ) : recordingsQuery.isLoading ? (
-                <Card variant="soft" padding="md">
-                  <View style={styles.checkRow}>
-                    <ActivityIndicator size="small" color={colors.accent} />
-                    <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                      正在同步云端课堂录音历史…
-                    </Text>
-                  </View>
-                </Card>
-              ) : (
-                <Card variant="soft" padding="md">
-                  <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
-                    录完第一堂课后，原声切片、逐字稿和课后观察都会自动保存在云端与本机，随时回来回听或重解析。
-                  </Text>
-                </Card>
-              )}
-            </View>
 
-            {/* AI-Proposed Emerging Dimensions */}
-            {(profile?.proposed_dimensions?.length ?? 0) > 0 ? (
-              <View style={{ gap: spacing.xs }}>
-                <SectionHeader title="AI 从近期课堂中发现的可选关注点" />
-                <View style={{ gap: spacing.sm }}>
-                  {profile!.proposed_dimensions.map((dim) => (
-                    <Card key={dim.key} variant="surface" padding="md">
-                      <View style={{ gap: 10 }}>
-                        <View style={{ gap: 3 }}>
-                          <Text style={[typography.headline, { color: colors.text }]}>{dim.label}</Text>
-                          <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                            {dim.reason}
-                          </Text>
-                        </View>
-                        <View style={styles.twoCol}>
-                          <View style={{ flex: 1 }}>
-                            <Button
-                              title="以后帮我留意"
-                              size="sm"
-                              variant="primary"
-                              fullWidth
-                              onPress={() => handleAdaptationAction(dim, 'adopt')}
-                            />
+                            <View style={styles.rowMetaLine}>
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  typography.caption2,
+                                  { color: colors.textDim, fontVariant: ['tabular-nums'] },
+                                ]}>
+                                {[
+                                  formatTimeHm(item.recordedAtMs),
+                                  formatClock(item.durationSec),
+                                  item.totalSliceCount > 1 ? `${item.totalSliceCount}段` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </Text>
+                              <Text style={[typography.caption2, { color: colors.textDim }]}>·</Text>
+                              <Text
+                                numberOfLines={1}
+                                style={[typography.caption2, { color: statusColor, fontWeight: '500', flex: 1 }]}>
+                                {statusText}
+                              </Text>
+                            </View>
                           </View>
-                          <View style={{ flex: 1 }}>
-                            <Button
-                              title="不需要"
-                              size="sm"
-                              variant="secondary"
-                              fullWidth
-                              onPress={() => handleAdaptationAction(dim, 'dismiss')}
-                            />
-                          </View>
-                        </View>
-                      </View>
-                    </Card>
-                  ))}
+
+                          <SymbolIcon name="chevron.right" size={12} color={colors.textDim} />
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ))
+            ) : recordingsQuery.isLoading ? (
+              <View style={styles.emptyBox}>
+                <ActivityIndicator size="small" color={colors.accent} />
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                  正在加载课堂录音库…
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.emptyBox}>
+                <SymbolIcon name="waveform.circle" size={40} color={colors.textDim} />
+                <Text style={[typography.headline, { color: colors.text }]}>
+                  {searchQuery ? '没有找到匹配的课堂录音' : '还没有课堂录音'}
+                </Text>
+                <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center', maxWidth: 270 }]}>
+                  {searchQuery
+                    ? '试试换一个课题、班级或学科关键词'
+                    : '点击下方红色按钮即可免填开录，支持 45–90 分钟锁屏连录，下课自动云端后台转写、润色与生成思维图谱。'}
+                </Text>
+              </View>
+            )}
+          </ScrollView>
+
+          {/* Floating Bottom Record Dock (Apple Voice Memos Signature — always 1 tap away, never blocks list!) */}
+          <View
+            style={[
+              styles.bottomDock,
+              {
+                paddingBottom: Math.max(insets.bottom, 12),
+                backgroundColor: colors.surface,
+                borderTopColor: colors.separator,
+              },
+            ]}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerLightHaptic();
+                setMetaModalOpen(true);
+              }}
+              style={styles.dockMetaBtn}>
+              <Text numberOfLines={1} style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                {lessonTitle}
+              </Text>
+              <View style={styles.rowMetaLine}>
+                <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                  {className} · {subject}
+                </Text>
+                <SymbolIcon name="pencil" size={10} color={colors.textDim} />
+              </View>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void handleStartClass()}
+              style={({ pressed }) => [
+                styles.recordPillBtn,
+                {
+                  backgroundColor: colors.danger,
+                  opacity: pressed ? 0.86 : 1,
+                },
+              ]}>
+              <View style={styles.recordInnerDot} />
+              <Text style={[typography.subheadline, { color: '#FFFFFF', fontWeight: '700' }]}>
+                开始录课
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {/* ========================= PHASE 2: CALM PODIUM LIVE RECORDER ========================= */}
+      {phase === 'live' ? (
+        <ScrollView
+          contentContainerStyle={{
+            padding: 16,
+            paddingBottom: Math.max(insets.bottom, 20) + 24,
+            gap: spacing.md,
+          }}>
+          <Card variant="elevated" padding="lg">
+            <View style={{ gap: spacing.md }}>
+              <View style={styles.rowBetween}>
+                <Pill
+                  label={MODE_META[currentMetric?.mode ?? 'silence'].label}
+                  tone={
+                    currentMetric?.mode === 'student' || currentMetric?.mode === 'discuss'
+                      ? 'accent'
+                      : 'neutral'
+                  }
+                  pulseDot
+                />
+                <Text
+                  style={[
+                    typography.title1,
+                    { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                  ]}>
+                  {formatClock(elapsedSec)}
+                </Text>
+              </View>
+
+              <View style={[styles.waveBox, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
+                {waveHistory.length === 0 ? (
+                  <Text style={[typography.caption1, { color: colors.textDim }]}>
+                    安静聆听中…可直接锁屏放在讲台
+                  </Text>
+                ) : (
+                  waveHistory.map((pt, idx) => {
+                    const modeTone = MODE_META[pt.mode].tone;
+                    const barColor =
+                      modeTone === 'success'
+                        ? colors.success
+                        : modeTone === 'accent'
+                          ? colors.accent
+                          : modeTone === 'muted'
+                            ? colors.textDim
+                            : colors.text;
+                    return (
+                      <View
+                        key={idx}
+                        style={[
+                          styles.waveBar,
+                          {
+                            height: Math.max(8, Math.round((pt.score / 100) * 58)),
+                            backgroundColor: barColor,
+                          },
+                        ]}
+                      />
+                    );
+                  })
+                )}
+              </View>
+
+              <Text numberOfLines={2} style={[typography.caption1, { color: colors.textMuted }]}>
+                {liveTranscript
+                  ? liveTranscript.slice(-140)
+                  : onDeviceSpeechActive
+                    ? '每 2 分钟安全分段落盘，下课自动转入云端后台高精度转写与总结。'
+                    : '16kHz 稳态分段录制中，支持 45–90 分钟锁屏连续录制。'}
+              </Text>
+
+              {interrupted || statusNotice ? (
+                <View
+                  style={[
+                    styles.noticePill,
+                    {
+                      backgroundColor: interrupted ? colors.warningSoft : colors.surfaceSoft,
+                      borderRadius: radii.sm,
+                    },
+                  ]}>
+                  <SymbolIcon
+                    name={interrupted ? 'exclamationmark.triangle.fill' : 'checkmark.shield.fill'}
+                    size={13}
+                    color={interrupted ? colors.warning : colors.success}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      typography.caption2,
+                      { color: interrupted ? colors.warning : colors.textMuted, flex: 1 },
+                    ]}>
+                    {statusNotice ||
+                      (interrupted
+                        ? '音频被临时打断，结束后自动续录'
+                        : `稳态保活中 · 已自动续录 ${recoveryCount} 次`)}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          </Card>
+
+          {latestNudge ? (
+            <Card variant="tinted" padding="md">
+              <View style={{ gap: 4 }}>
+                <View style={styles.rowBetween}>
+                  <Text style={[typography.subheadline, { color: colors.accent, fontWeight: '700', flex: 1 }]}>
+                    {latestNudge.nudge}
+                  </Text>
+                  <Pressable onPress={() => setLatestNudge(null)} hitSlop={8}>
+                    <SymbolIcon name="xmark" size={12} color={colors.textDim} />
+                  </Pressable>
+                </View>
+                {latestNudge.detail ? (
+                  <Text style={[typography.caption1, { color: colors.textMuted }]}>{latestNudge.detail}</Text>
+                ) : null}
+              </View>
+            </Card>
+          ) : null}
+
+          <View style={styles.twoCol}>
+            <View style={{ flex: 1 }}>
+              <Button
+                title={boardSnaps.length > 0 ? `拍板书 (${boardSnaps.length})` : '拍板书'}
+                icon="camera"
+                variant="secondary"
+                onPress={() => void handleSilentBoardSnap()}
+                fullWidth
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Button
+                title={nudgeLoading ? '聆听中…' : '小派轻提示'}
+                icon="waveform"
+                variant="secondary"
+                loading={nudgeLoading}
+                onPress={() => void triggerLowTokenNudge()}
+                fullWidth
+              />
+            </View>
+          </View>
+
+          <Button
+            title="下课 · 备份并后台自动总结"
+            icon="stop.circle.fill"
+            variant="accent"
+            onPress={handleFinishClass}
+            fullWidth
+            size="lg"
+          />
+        </ScrollView>
+      ) : null}
+
+      {/* ========================= PHASE 3: SINGLE RECORDING WORKSPACE ========================= */}
+      {phase === 'detail' && selectedMerged ? (
+        <View style={{ flex: 1 }}>
+          {/* Sticky Compact Speed-Adjustable Audio Player */}
+          <View
+            style={[
+              styles.stickyPlayer,
+              {
+                backgroundColor: colors.surface,
+                borderBottomColor: colors.separator,
+              },
+            ]}>
+            <View style={styles.playerTopRow}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={playableSlices.length === 0 || playerLoading}
+                onPress={handleTogglePlayPause}
+                style={[
+                  styles.playCircle,
+                  {
+                    backgroundColor: colors.accent,
+                    opacity: playableSlices.length === 0 ? 0.45 : 1,
+                  },
+                ]}>
+                {playerLoading ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <SymbolIcon
+                    name={isPlaying ? 'pause.fill' : 'play.fill'}
+                    size={16}
+                    color="#FFFFFF"
+                  />
+                )}
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={6}
+                onPress={() => handleSeekRelative(-15)}
+                style={styles.skipBtn}>
+                <SymbolIcon name="gobackward.15" size={18} color={colors.textMuted} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={6}
+                onPress={() => handleSeekRelative(15)}
+                style={styles.skipBtn}>
+                <SymbolIcon name="goforward.15" size={18} color={colors.textMuted} />
+              </Pressable>
+
+              {/* Progress Track + Total Lesson Clock */}
+              <View style={{ flex: 1, gap: 4 }}>
+                <Pressable
+                  accessibilityRole="adjustable"
+                  onLayout={(e) => setProgressTrackW(Math.max(80, e.nativeEvent.layout.width))}
+                  onPress={(e) => {
+                    const ratio = Math.max(0, Math.min(1, e.nativeEvent.locationX / progressTrackW));
+                    const targetSec = ratio * playDurSec;
+                    setPlayPosSec(targetSec);
+                    if (playerRef.current) {
+                      void playerRef.current.seekTo(targetSec).catch(() => {});
+                    } else {
+                      void playSliceAt(activePlaySliceIdx, targetSec);
+                    }
+                  }}
+                  style={styles.trackHit}>
+                  <View style={[styles.trackBg, { backgroundColor: colors.surfaceSoft }]}>
+                    <View
+                      style={[
+                        styles.trackFill,
+                        {
+                          backgroundColor: colors.accent,
+                          width: `${Math.min(100, Math.max(2, (playPosSec / Math.max(1, playDurSec)) * 100))}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                </Pressable>
+                <View style={styles.rowBetween}>
+                  <Text
+                    style={[
+                      typography.caption2,
+                      { color: colors.textMuted, fontVariant: ['tabular-nums'] },
+                    ]}>
+                    {formatClock(totalLessonPosSec)} / {formatClock(totalLessonDurSec)}
+                  </Text>
+                  <Text style={[typography.caption2, { color: colors.textDim }]}>
+                    {activeSliceInfo
+                      ? `第 ${activeSliceInfo.index}/${playableSlices.length} 段 · ${activeSliceInfo.sourceKind === 'local' ? '本机' : '云端'}`
+                      : detailLoading
+                        ? '加载中…'
+                        : '暂无音频'}
+                  </Text>
                 </View>
               </View>
-            ) : null}
 
-            {/* Teacher-Adopted Personal Focus Dimensions */}
-            {(profile?.adopted_dimensions?.length ?? 0) > 0 ? (
-              <View style={{ gap: spacing.xs }}>
-                <SectionHeader title="已为你适配的专属观察维度" />
-                <View style={styles.chipWrap}>
-                  {profile!.adopted_dimensions.map((dim) => (
+              {/* Playback Speed Pill (0.75x - 2.0x!) */}
+              <Pressable
+                accessibilityRole="button"
+                onPress={handleCycleSpeed}
+                style={[
+                  styles.speedBtn,
+                  {
+                    backgroundColor: playbackSpeed !== 1 ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor: playbackSpeed !== 1 ? colors.accentBorder : colors.border,
+                    borderRadius: radii.pill,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    typography.caption2,
+                    {
+                      color: playbackSpeed !== 1 ? colors.accent : colors.text,
+                      fontWeight: '700',
+                      fontVariant: ['tabular-nums'],
+                    },
+                  ]}>
+                  {playbackSpeed}x
+                </Text>
+              </Pressable>
+            </View>
+
+            {/* Compact Scrollable 2-Min Segment Jump Strip (only when multi-slice!) */}
+            {playableSlices.length > 1 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.segStrip}>
+                {playableSlices.map((sl, idx) => {
+                  const active = idx === activePlaySliceIdx;
+                  return (
                     <Pressable
-                      key={dim.key}
+                      key={sl.index}
                       accessibilityRole="button"
-                      onPress={() => handleAdaptationAction(dim, 'remove')}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        void playSliceAt(idx, 0);
+                      }}
                       style={[
-                        styles.dimChip,
+                        styles.segPill,
                         {
-                          backgroundColor: colors.accentSoft,
-                          borderColor: colors.accentBorder,
+                          backgroundColor: active ? colors.accent : colors.surfaceSoft,
                           borderRadius: radii.pill,
                         },
                       ]}>
-                      <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                        {dim.label}
-                      </Text>
-                      <SymbolIcon name="xmark" size={10} color={colors.accent} />
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-            ) : null}
-
-            {/* Optional Collapsed Drawer (Stages / Checklist / Privacy) */}
-            <Card variant="soft" padding="md">
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
-                  setShowOptionalPrefs((v) => !v);
-                }}
-                style={styles.toggleRow}>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                    按需自定义本节环节与要点
-                  </Text>
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                    {stages.length > 0 || checklist.length > 0
-                      ? `已自定 ${stages.length} 个环节 · ${checklist.length} 条要点 · 本机缓存 ${autoDeleteDays} 天`
-                      : `默认免填开录 · 云端永久保存，本机缓存 ${autoDeleteDays} 天`}
-                  </Text>
-                </View>
-                <SymbolIcon
-                  name={showOptionalPrefs ? 'chevron.up' : 'chevron.down'}
-                  size={13}
-                  color={colors.textDim}
-                />
-              </Pressable>
-
-              {showOptionalPrefs ? (
-                <View style={{ gap: spacing.md, paddingTop: spacing.md }}>
-                  <View style={{ gap: 8 }}>
-                    <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                      本节自定义环节（选填）
-                    </Text>
-                    {stages.map((st, idx) => (
-                      <View
-                        key={st.id}
-                        style={[styles.stageRow, { borderBottomColor: colors.separator }]}>
-                        <Text style={[typography.caption1, { color: colors.textDim, width: 18 }]}>
-                          {idx + 1}.
-                        </Text>
-                        <Text
-                          style={[typography.footnote, { flex: 1, color: colors.text, fontWeight: '600' }]}>
-                          {st.title}（{st.plannedMinutes}分）
-                        </Text>
-                        <IconButton
-                          icon="trash"
-                          size={28}
-                          variant="ghost"
-                          accessibilityLabel="移除环节"
-                          onPress={() => setStages((prev) => prev.filter((x) => x.id !== st.id))}
-                        />
-                      </View>
-                    ))}
-                    <View style={styles.addRow}>
-                      <TextInput
-                        value={newStageTitle}
-                        onChangeText={setNewStageTitle}
-                        placeholder="添加环节（如：例题精讲）"
-                        placeholderTextColor={colors.textDim}
-                        style={[
-                          typography.footnote,
-                          styles.input,
-                          {
-                            flex: 1,
-                            color: colors.text,
-                            backgroundColor: colors.surface,
-                            borderColor: colors.border,
-                            borderRadius: radii.md,
-                          },
-                        ]}
-                      />
-                      <Button
-                        title="添加"
-                        size="sm"
-                        variant="secondary"
-                        disabled={!newStageTitle.trim()}
-                        onPress={() => {
-                          setStages((prev) => [
-                            ...prev,
-                            {
-                              id: `st-${Date.now()}`,
-                              title: newStageTitle.trim(),
-                              plannedMinutes: 10,
-                              actualSeconds: 0,
-                            },
-                          ]);
-                          setNewStageTitle('');
-                        }}
-                      />
-                    </View>
-                  </View>
-
-                  <View style={{ gap: 8 }}>
-                    <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                      本节特别想留意的要点（选填）
-                    </Text>
-                    {checklist.map((pt) => (
-                      <View key={pt.id} style={styles.checkRow}>
-                        <SymbolIcon name="circle" size={12} color={colors.textDim} />
-                        <Text style={[typography.footnote, { color: colors.text, flex: 1 }]}>
-                          {pt.text}
-                        </Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          hitSlop={8}
-                          onPress={() => setChecklist((prev) => prev.filter((x) => x.id !== pt.id))}>
-                          <SymbolIcon name="xmark" size={12} color={colors.textDim} />
-                        </Pressable>
-                      </View>
-                    ))}
-                    <View style={styles.addRow}>
-                      <TextInput
-                        value={newCheckText}
-                        onChangeText={setNewCheckText}
-                        placeholder="添加要防漏讲的一句话…"
-                        placeholderTextColor={colors.textDim}
-                        style={[
-                          typography.footnote,
-                          styles.input,
-                          {
-                            flex: 1,
-                            color: colors.text,
-                            backgroundColor: colors.surface,
-                            borderColor: colors.border,
-                            borderRadius: radii.md,
-                          },
-                        ]}
-                      />
-                      <Button
-                        title="加入"
-                        size="sm"
-                        variant="secondary"
-                        disabled={!newCheckText.trim()}
-                        onPress={() => {
-                          setChecklist((prev) => [
-                            ...prev,
-                            { id: `ck-${Date.now()}`, text: newCheckText.trim(), covered: false },
-                          ]);
-                          setNewCheckText('');
-                        }}
-                      />
-                    </View>
-                  </View>
-
-                  <View style={styles.toggleRow}>
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                        本机缓存保留周期
-                      </Text>
-                      <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                        云端已独立保存，本机仅作为离线极速回听缓存
-                      </Text>
-                    </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        setAutoDeleteDays((d) => (d === 7 ? 30 : d === 30 ? 90 : 7));
-                      }}>
-                      <Pill label={`${autoDeleteDays}天缓存`} tone="neutral" />
-                    </Pressable>
-                  </View>
-                </View>
-              ) : null}
-            </Card>
-          </View>
-        ) : phase === 'live' ? (
-          <View style={{ gap: spacing.md }}>
-            {/* Calm Podium Waveform Card */}
-            <Card variant="elevated" padding="lg">
-              <View style={{ gap: spacing.md }}>
-                <View style={styles.liveStageHeader}>
-                  <Pill
-                    label={MODE_META[currentMetric?.mode ?? 'silence'].label}
-                    tone={
-                      currentMetric?.mode === 'student' || currentMetric?.mode === 'discuss'
-                        ? 'accent'
-                        : 'neutral'
-                    }
-                    pulseDot
-                  />
-                  <View style={{ flex: 1 }} />
-                  <Text
-                    style={[
-                      typography.title2,
-                      { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
-                    ]}>
-                    {formatClock(elapsedSec)}
-                  </Text>
-                </View>
-
-                <View style={[styles.waveBox, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
-                  {waveHistory.length === 0 ? (
-                    <Text style={[typography.caption1, { color: colors.textDim }]}>
-                      安静聆听中…可直接锁屏放在讲台
-                    </Text>
-                  ) : (
-                    waveHistory.map((pt, idx) => {
-                      const modeTone = MODE_META[pt.mode].tone;
-                      const barColor =
-                        modeTone === 'success'
-                          ? colors.success
-                          : modeTone === 'accent'
-                            ? colors.accent
-                            : modeTone === 'muted'
-                              ? colors.textDim
-                              : colors.text;
-                      return (
-                        <View
-                          key={idx}
-                          style={[
-                            styles.waveBar,
-                            {
-                              height: Math.max(8, Math.round((pt.score / 100) * 58)),
-                              backgroundColor: barColor,
-                            },
-                          ]}
-                        />
-                      );
-                    })
-                  )}
-                </View>
-
-                <Text numberOfLines={2} style={[typography.caption1, { color: colors.textMuted }]}>
-                  {liveTranscript
-                    ? liveTranscript.slice(-140)
-                    : onDeviceSpeechActive
-                      ? '本机离线字幕就绪，下课后先备份云端再整理观察。'
-                      : '每 2 分钟 16kHz 稳态分段落盘，下课自动备份到云端。'}
-                </Text>
-
-                {interrupted || statusNotice ? (
-                  <View
-                    style={[
-                      styles.checkRow,
-                      {
-                        backgroundColor: interrupted ? colors.warningSoft : colors.surfaceSoft,
-                        borderRadius: radii.sm,
-                        paddingHorizontal: 10,
-                        paddingVertical: 7,
-                      },
-                    ]}>
-                    <SymbolIcon
-                      name={interrupted ? 'exclamationmark.triangle.fill' : 'checkmark.shield.fill'}
-                      size={13}
-                      color={interrupted ? colors.warning : colors.success}
-                    />
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        typography.caption2,
-                        { color: interrupted ? colors.warning : colors.textMuted, flex: 1 },
-                      ]}>
-                      {statusNotice ||
-                        (interrupted
-                          ? '音频被临时打断，结束后自动恢复续录'
-                          : `稳态保活中 · 已自动续录 ${recoveryCount} 次`)}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-            </Card>
-
-            {currentStage ? (
-              <Card>
-                <View style={{ gap: 10 }}>
-                  <View style={styles.liveStageHeader}>
-                    <Pill label={`环节 ${activeStageIdx + 1}/${stages.length}`} tone="accent" />
-                    <Text
-                      numberOfLines={1}
-                      style={[typography.headline, { color: colors.text, flex: 1 }]}>
-                      {currentStage.title}
-                    </Text>
-                    <Text
-                      style={[
-                        typography.caption1,
-                        { color: colors.textMuted, fontVariant: ['tabular-nums'] },
-                      ]}>
-                      {formatClock(stageElapsedSec)} / {currentStage.plannedMinutes}分
-                    </Text>
-                  </View>
-                  <View style={styles.twoCol}>
-                    <View style={{ flex: 1 }}>
-                      <Button
-                        title="上一环节"
-                        size="sm"
-                        variant="secondary"
-                        disabled={activeStageIdx <= 0}
-                        onPress={() => {
-                          triggerLightHaptic();
-                          setActiveStageIdx((i) => Math.max(0, i - 1));
-                          stageElapsedRef.current = 0;
-                          setStageElapsedSec(0);
-                        }}
-                        fullWidth
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Button
-                        title="下一环节"
-                        size="sm"
-                        disabled={activeStageIdx >= stages.length - 1}
-                        onPress={() => {
-                          triggerLightHaptic();
-                          setActiveStageIdx((i) => Math.min(stages.length - 1, i + 1));
-                          stageElapsedRef.current = 0;
-                          setStageElapsedSec(0);
-                        }}
-                        fullWidth
-                      />
-                    </View>
-                  </View>
-                </View>
-              </Card>
-            ) : null}
-
-            {checklist.length > 0 ? (
-              <Card>
-                <View style={{ gap: 8 }}>
-                  <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-                    本节关注要点（{checklist.filter((c) => c.covered).length}/{checklist.length}）
-                  </Text>
-                  {checklist.map((pt) => (
-                    <Pressable
-                      key={pt.id}
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        setChecklist((prev) =>
-                          prev.map((x) => (x.id === pt.id ? { ...x, covered: !x.covered } : x)),
-                        );
-                      }}
-                      style={styles.checkRow}>
-                      <SymbolIcon
-                        name={pt.covered ? 'checkmark.circle.fill' : 'circle'}
-                        size={16}
-                        color={pt.covered ? colors.success : colors.textDim}
-                      />
                       <Text
                         style={[
-                          typography.footnote,
+                          typography.caption2,
                           {
-                            color: pt.covered ? colors.textMuted : colors.text,
-                            textDecorationLine: pt.covered ? 'line-through' : 'none',
-                            flex: 1,
+                            color: active ? '#FFFFFF' : colors.textMuted,
+                            fontWeight: active ? '700' : '500',
+                            fontVariant: ['tabular-nums'],
                           },
                         ]}>
-                        {pt.text}
+                        {sl.label}
                       </Text>
                     </Pressable>
-                  ))}
-                </View>
-              </Card>
+                  );
+                })}
+              </ScrollView>
             ) : null}
 
-            {latestNudge ? (
-              <Card variant="tinted">
-                <View style={{ gap: 4 }}>
-                  <View style={styles.liveStageHeader}>
-                    <SymbolIcon name="lightbulb" size={14} color={colors.accent} />
-                    <Text
-                      style={[typography.subheadline, { color: colors.accent, fontWeight: '700', flex: 1 }]}>
-                      {latestNudge.nudge}
-                    </Text>
-                    <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setLatestNudge(null)}>
-                      <SymbolIcon name="xmark" size={12} color={colors.textDim} />
-                    </Pressable>
-                  </View>
-                  {latestNudge.detail ? (
-                    <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                      {latestNudge.detail}
-                    </Text>
-                  ) : null}
-                </View>
-              </Card>
-            ) : null}
-
-            <View style={styles.twoCol}>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title={boardSnaps.length > 0 ? `拍板书 (${boardSnaps.length})` : '拍板书'}
-                  icon="camera"
-                  variant="secondary"
-                  onPress={() => void handleSilentBoardSnap()}
-                  fullWidth
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title={nudgeLoading ? '聆听中…' : '小派轻提示'}
-                  icon="waveform"
-                  variant="secondary"
-                  loading={nudgeLoading}
-                  onPress={() => void triggerLowTokenNudge()}
-                  fullWidth
-                />
-              </View>
-            </View>
-
-            <Button
-              title="下课 · 备份云端并整理观察"
-              icon="stop.circle.fill"
-              onPress={() => void handleFinishClassAndReview()}
-              fullWidth
-              size="lg"
-            />
-          </View>
-        ) : phase === 'reviewing' ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="large" color={colors.accent} />
-            <Text style={[typography.headline, { color: colors.text, marginTop: 14, textAlign: 'center' }]}>
-              {reviewProgressText}
-            </Text>
-            <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center', lineHeight: 19 }]}>
-              音频切片会优先永久存入云端，即使中途网络波动或解析超时，录音也绝对不会丢失。
-            </Text>
-          </View>
-        ) : phase === 'detail' && selectedMerged ? (
-          <View style={{ gap: spacing.md }}>
-            {/* Failure / Recovery Safety Banner (shown when review failed or needs backup) */}
-            {detailErrorNote ? (
-              <Card variant="tinted" padding="md">
-                <View style={{ gap: 6 }}>
-                  <View style={styles.liveStageHeader}>
-                    <SymbolIcon name="exclamationmark.triangle.fill" size={15} color={colors.warning} />
-                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700', flex: 1 }]}>
-                      录音已安全保留，未丢失
-                    </Text>
-                  </View>
-                  <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
-                    {detailErrorNote}
-                  </Text>
-                </View>
-              </Card>
-            ) : null}
-
-            {/* Card 1: Lesson Summary + Multi-Slice Audio Player */}
-            <Card variant="elevated" padding="lg">
-              <View style={{ gap: spacing.md }}>
-                <View style={{ gap: 4 }}>
-                  <Text style={[typography.title2, { color: colors.text, fontWeight: '700' }]}>
-                    {selectedMerged.lessonTitle}
-                  </Text>
-                  <Text
+            {/* 4-Segment Clean Tab Switcher */}
+            <View style={[styles.tabBar, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
+              {(
+                [
+                  { key: 'summary', label: 'AI 总结' },
+                  { key: 'mindmap', label: '思维图谱' },
+                  { key: 'transcript', label: '逐字稿' },
+                  { key: 'analysis', label: '课堂分析' },
+                ] as { key: DetailTab; label: string }[]
+              ).map((tab) => {
+                const active = detailTab === tab.key;
+                return (
+                  <Pressable
+                    key={tab.key}
+                    accessibilityRole="tab"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setDetailTab(tab.key);
+                    }}
                     style={[
-                      typography.caption1,
-                      { color: colors.textMuted, fontVariant: ['tabular-nums'] },
+                      styles.tabItem,
+                      active && {
+                        backgroundColor: colors.surface,
+                        borderRadius: radii.sm,
+                      },
                     ]}>
-                    {[
-                      selectedMerged.className,
-                      selectedMerged.subject,
-                      formatDateTimeShort(selectedMerged.recordedAtMs),
-                      `时长 ${formatClock(selectedMerged.durationSec)}`,
-                      `${playableSlices.length || selectedMerged.totalSliceCount} 段`,
-                      formatBytesMb(selectedMerged.localBytes),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </Text>
-                </View>
-
-                {/* Playback Controls */}
-                <View
-                  style={[
-                    styles.playerBox,
-                    {
-                      backgroundColor: colors.surfaceSoft,
-                      borderColor: colors.border,
-                      borderRadius: radii.md,
-                    },
-                  ]}>
-                  <View style={styles.liveStageHeader}>
-                    <Pill
-                      label={
-                        activeSliceInfo
-                          ? `第 ${activeSliceInfo.index} / ${playableSlices.length} 段 · ${activeSliceInfo.label}`
-                          : '准备就绪'
-                      }
-                      tone="accent"
-                      size="sm"
-                    />
-                    <View style={{ flex: 1 }} />
                     <Text
                       style={[
                         typography.caption1,
-                        { color: colors.textMuted, fontVariant: ['tabular-nums'] },
-                      ]}>
-                      {formatClock(playPosSec)} / {formatClock(playDurSec)}
-                    </Text>
-                  </View>
-
-                  <View style={styles.playerBtnRow}>
-                    <IconButton
-                      icon="backward.end.fill"
-                      size={40}
-                      variant="surface"
-                      accessibilityLabel="上一段"
-                      disabled={activePlaySliceIdx <= 0}
-                      onPress={() => void playSliceAt(Math.max(0, activePlaySliceIdx - 1))}
-                    />
-                    <Pressable
-                      accessibilityRole="button"
-                      disabled={playableSlices.length === 0 || playerLoading}
-                      onPress={handleTogglePlayPause}
-                      style={[
-                        styles.playMainBtn,
                         {
-                          backgroundColor: colors.accent,
-                          opacity: playableSlices.length === 0 ? 0.45 : 1,
+                          color: active ? colors.text : colors.textMuted,
+                          fontWeight: active ? '700' : '500',
                         },
                       ]}>
-                      {playerLoading ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <SymbolIcon
-                          name={isPlaying ? 'pause.fill' : 'play.fill'}
-                          size={22}
-                          color="#FFFFFF"
-                        />
-                      )}
-                    </Pressable>
-                    <IconButton
-                      icon="forward.end.fill"
-                      size={40}
-                      variant="surface"
-                      accessibilityLabel="下一段"
-                      disabled={activePlaySliceIdx >= playableSlices.length - 1}
-                      onPress={() =>
-                        void playSliceAt(Math.min(playableSlices.length - 1, activePlaySliceIdx + 1))
-                      }
+                      {tab.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          {/* Scrollable Tab Workspace */}
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{
+              padding: 14,
+              paddingBottom: Math.max(insets.bottom, 20) + 28,
+              gap: spacing.md,
+            }}
+            keyboardShouldPersistTaps="handled">
+            {/* Inline Non-Blocking Cloud Background Job Status Banner */}
+            {effectiveStatus === 'uploading' || effectiveStatus === 'processing' ? (
+              <Card variant="tinted" padding="md">
+                <View style={{ gap: 8 }}>
+                  <View style={styles.rowBetween}>
+                    <View style={styles.rowMetaLine}>
+                      <ActivityIndicator size="small" color={colors.accent} />
+                      <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                        {effectiveStatus === 'uploading' ? '正在同步原声到云端' : '云端后台自动处理中'}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        typography.caption1,
+                        { color: colors.accent, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                      ]}>
+                      {effectiveProgress}%
+                    </Text>
+                  </View>
+                  <View style={[styles.trackBg, { backgroundColor: colors.surface }]}>
+                    <View
+                      style={[
+                        styles.trackFill,
+                        {
+                          backgroundColor: colors.accent,
+                          width: `${Math.max(6, Math.min(100, effectiveProgress))}%`,
+                        },
+                      ]}
                     />
                   </View>
+                  <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                    {effectiveStage || '云端正在自动高精度转写、润色逐字稿与生成思维图谱…'} · 你可以继续回听或锁屏切微信，完成后第一时间通知你。
+                  </Text>
+                </View>
+              </Card>
+            ) : effectiveStatus === 'failed' ? (
+              <Card variant="tinted" padding="md">
+                <View style={{ gap: 10 }}>
+                  <View style={styles.rowMetaLine}>
+                    <SymbolIcon name="exclamationmark.triangle.fill" size={15} color={colors.warning} />
+                    <Text style={[typography.footnote, { color: colors.text, fontWeight: '700', flex: 1 }]}>
+                      云端后台处理未完成（原声已安全保留）
+                    </Text>
+                  </View>
+                  {effectiveError ? (
+                    <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+                      原因：{effectiveError}
+                    </Text>
+                  ) : null}
+                  <Button
+                    title="重新启动云端后台转写与总结"
+                    icon="arrow.clockwise"
+                    size="sm"
+                    variant="accent"
+                    fullWidth
+                    onPress={() => triggerProcessForItem(selectedMerged, true)}
+                  />
+                </View>
+              </Card>
+            ) : effectiveStatus !== 'reviewed' || detailNeedsBackup ? (
+              <Card variant="tinted" padding="md">
+                <View style={{ gap: 10 }}>
+                  <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
+                    {detailNeedsBackup
+                      ? `本节有 ${selectedMerged.localSliceUris.length} 段本机原声尚未上传云端，一键同步后将由云端后台自动完成高精度转写、润色与思维图谱。`
+                      : '音频已在云端就绪，点击即可启动后台高精度转写（gpt-4o-mini-transcribe）并自动生成 AI 总结与思维图谱。'}
+                  </Text>
+                  <Button
+                    title={detailNeedsBackup ? '同步云端并自动后台转写总结' : '开启云端后台转写与 AI 总结'}
+                    icon="icloud.and.arrow.up.fill"
+                    size="sm"
+                    variant="accent"
+                    fullWidth
+                    onPress={() => triggerProcessForItem(selectedMerged, true)}
+                  />
+                </View>
+              </Card>
+            ) : null}
 
-                  {/* Timestamp Slice Jump Bar (2-min segments — jump straight to any minute of a 36–90 min class!) */}
-                  {playableSlices.length > 0 ? (
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={styles.sliceChipRow}>
-                      {playableSlices.map((sl, idx) => {
-                        const active = idx === activePlaySliceIdx;
-                        return (
+            {/* TAB 1: AI 总结 */}
+            {detailTab === 'summary' ? (
+              <View style={{ gap: spacing.md }}>
+                <Card variant="surface" padding="md">
+                  <View style={{ gap: 8 }}>
+                    <View style={styles.rowBetween}>
+                      <Text style={[typography.headline, { color: colors.text }]}>课程总览</Text>
+                      <Pill
+                        label={
+                          detailCloud?.asr_model
+                            ? `ASR · ${detailCloud.asr_model}`
+                            : selectedMerged.cloudSliceCount > 0
+                              ? '云端已存档'
+                              : '本机存档'
+                        }
+                        tone="neutral"
+                        size="sm"
+                      />
+                    </View>
+                    <Text style={[typography.body, { color: colors.text, lineHeight: 23 }]}>
+                      {detailNarrative ||
+                        (effectiveStatus === 'processing'
+                          ? '云端后台正在自动分析本节内容，完成后立即呈现在这里…'
+                          : '点击上方按钮开启云端后台自动转写，将在此生成精炼课程摘要、核心知识点与教学脉络。')}
+                    </Text>
+                    <Text style={[typography.caption2, { color: colors.textDim }]}>
+                      {[
+                        selectedMerged.className,
+                        selectedMerged.subject,
+                        formatDateTimeFull(selectedMerged.recordedAtMs),
+                        `${formatClock(totalLessonDurSec)}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Text>
+                  </View>
+                </Card>
+
+                {/* Core Knowledge Points (Seewo Style) */}
+                {detailKps.length > 0 ? (
+                  <View style={{ gap: spacing.xs }}>
+                    <SectionHeader title={`核心知识点（${detailKps.length}）`} />
+                    <View style={{ gap: 8 }}>
+                      {detailKps.map((kp, idx) => (
+                        <Card key={`kp-${idx}`} variant="surface" padding="md">
+                          <View style={{ gap: 3 }}>
+                            <Text style={[typography.subheadline, { color: colors.accent, fontWeight: '700' }]}>
+                              {kp.title}
+                            </Text>
+                            {kp.desc ? (
+                              <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
+                                {kp.desc}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </Card>
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
+
+                {/* Clickable Timestamped Chapters */}
+                {detailChapters.length > 0 ? (
+                  <View style={{ gap: spacing.xs }}>
+                    <SectionHeader title="教学流程脉络" />
+                    <Card variant="surface" padding="md">
+                      <View style={{ gap: 12 }}>
+                        {detailChapters.map((ch, idx) => (
                           <Pressable
-                            key={sl.index}
+                            key={`ch-${idx}`}
                             accessibilityRole="button"
                             onPress={() => {
                               triggerLightHaptic();
-                              void playSliceAt(idx);
+                              jumpToTimeLabel(ch.time_label);
                             }}
                             style={[
-                              styles.sliceChip,
-                              {
-                                backgroundColor: active ? colors.accent : colors.surface,
-                                borderColor: active ? colors.accent : colors.border,
-                                borderRadius: radii.pill,
+                              styles.chapterRow,
+                              idx > 0 && {
+                                borderTopWidth: StyleSheet.hairlineWidth,
+                                borderTopColor: colors.separator,
+                                paddingTop: 10,
                               },
                             ]}>
-                            <Text
+                            <View
                               style={[
-                                typography.caption2,
-                                {
-                                  color: active ? '#FFFFFF' : colors.text,
-                                  fontWeight: active ? '700' : '500',
-                                  fontVariant: ['tabular-nums'],
-                                },
+                                styles.tsBadge,
+                                { backgroundColor: colors.accentSoft, borderRadius: 6 },
                               ]}>
-                              {sl.label}
-                            </Text>
+                              <Text
+                                style={[
+                                  typography.caption2,
+                                  { color: colors.accent, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                                ]}>
+                                {ch.time_label}
+                              </Text>
+                            </View>
+                            <View style={{ flex: 1, gap: 2 }}>
+                              <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                                {ch.title}
+                              </Text>
+                              {ch.summary ? (
+                                <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+                                  {ch.summary}
+                                </Text>
+                              ) : null}
+                            </View>
                           </Pressable>
-                        );
-                      })}
-                    </ScrollView>
-                  ) : detailLoading ? (
-                    <Text style={[typography.caption2, { color: colors.textDim, textAlign: 'center' }]}>
-                      正在加载云端播放链接…
-                    </Text>
-                  ) : (
-                    <Text style={[typography.caption2, { color: colors.textDim, textAlign: 'center' }]}>
-                      暂无可播放音频切片
-                    </Text>
-                  )}
-
-                  {activeSliceInfo ? (
-                    <Text style={[typography.caption2, { color: colors.textDim, textAlign: 'center' }]}>
-                      {activeSliceInfo.sourceKind === 'local'
-                        ? '本机极速播放 · 播完当前 2 分钟分段自动连播下一段'
-                        : activeSliceInfo.sourceKind === 'cloud'
-                          ? '云端流式回听 · 播完当前分段自动连播下一段'
-                          : '该分段暂未上传到云端'}
-                    </Text>
-                  ) : null}
-                </View>
-
-                {/* Cloud Backup + Re-Transcribe / Re-Analyze Controls */}
-                {detailNeedsBackup ? (
-                  <Button
-                    title={
-                      backupBusy
-                        ? backupProgressText || '正在备份到云端…'
-                        : `一键备份全部 ${selectedMerged.localSliceUris.length} 段原声到云端`
-                    }
-                    icon="icloud.and.arrow.up"
-                    variant="secondary"
-                    loading={backupBusy}
-                    onPress={() => void handleBackupOnlyInDetail()}
-                    fullWidth
-                  />
-                ) : null}
-
-                <Button
-                  title={
-                    detailNarrative || detailMarkdown
-                      ? '重新云端转写并更新课后观察'
-                      : '云端高精度转写并生成课后观察'
-                  }
-                  icon="waveform.path.ecg"
-                  variant="accent"
-                  disabled={backupBusy}
-                  onPress={() => handleReparseRecording(selectedMerged, detailCloud)}
-                  fullWidth
-                  size="lg"
-                />
-              </View>
-            </Card>
-
-            {/* Card 2: Saved 课后观察 */}
-            {detailNarrative || detailMarkdown ? (
-              <View style={{ gap: spacing.sm }}>
-                <SectionHeader title="已保存的课后观察" />
-                {detailNarrative ? (
-                  <Card variant="surface" padding="md">
-                    <Text style={[typography.body, { color: colors.text, lineHeight: 23 }]}>
-                      {detailNarrative}
-                    </Text>
-                  </Card>
-                ) : null}
-
-                {detailSignalCards.map((card, idx) => {
-                  const meta = SIGNAL_KIND_META[card.kind] || SIGNAL_KIND_META.highlight;
-                  return (
-                    <Card key={`${card.kind}-${idx}`} variant="surface" padding="md">
-                      <View style={{ gap: 6 }}>
-                        <View style={styles.liveStageHeader}>
-                          <SymbolIcon name={meta.icon} size={14} color={colors.accent} />
-                          <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
-                            {meta.label}
-                          </Text>
-                        </View>
-                        <Text style={[typography.headline, { color: colors.text }]}>{card.title}</Text>
-                        <Text style={[typography.footnote, { color: colors.textMuted, lineHeight: 20 }]}>
-                          {card.body}
-                        </Text>
-                        {card.evidence ? (
-                          <Text style={[typography.caption2, { color: colors.textDim }]}>
-                            依据：{card.evidence}
-                          </Text>
-                        ) : null}
+                        ))}
                       </View>
                     </Card>
-                  );
-                })}
+                  </View>
+                ) : null}
 
-                {detailMarkdown ? (
-                  <Card variant="soft" padding="md">
+                {/* Adaptive Signal Cards */}
+                {(detailCloud?.signal_cards?.length ?? 0) > 0 ? (
+                  <View style={{ gap: spacing.xs }}>
+                    <SectionHeader title="AI 课堂观察信号" />
+                    {detailCloud!.signal_cards.map((card, idx) => {
+                      const meta = SIGNAL_KIND_META[card.kind] || SIGNAL_KIND_META.highlight;
+                      return (
+                        <Card key={`sc-${idx}`} variant="surface" padding="md">
+                          <View style={{ gap: 5 }}>
+                            <View style={styles.rowMetaLine}>
+                              <SymbolIcon name={meta.icon} size={13} color={colors.accent} />
+                              <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                                {meta.label}
+                              </Text>
+                            </View>
+                            <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                              {card.title}
+                            </Text>
+                            <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
+                              {card.body}
+                            </Text>
+                            {card.evidence ? (
+                              <Text style={[typography.caption2, { color: colors.textDim }]}>
+                                依据：{card.evidence}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </Card>
+                      );
+                    })}
+                  </View>
+                ) : null}
+
+                {/* Progressive Teacher Adaptation Proposals */}
+                {(detailCloud?.proposed_adaptations?.length ?? 0) > 0 ? (
+                  <View style={{ gap: spacing.xs }}>
+                    <SectionHeader title="以后要不要帮你持续留意？" />
+                    {detailCloud!.proposed_adaptations.map((dim) => {
+                      const st = handledProposalKeys[dim.key];
+                      return (
+                        <Card key={dim.key} variant="tinted" padding="md">
+                          <View style={{ gap: 8 }}>
+                            <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                              {dim.label}
+                            </Text>
+                            <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                              {dim.reason}
+                            </Text>
+                            {st ? (
+                              <Pill
+                                label={st === 'adopted' ? '已加入我的专属关注' : '已忽略'}
+                                tone={st === 'adopted' ? 'accent' : 'neutral'}
+                                size="sm"
+                              />
+                            ) : (
+                              <View style={styles.twoCol}>
+                                <View style={{ flex: 1 }}>
+                                  <Button
+                                    title="以后留意"
+                                    size="sm"
+                                    variant="primary"
+                                    fullWidth
+                                    onPress={() => handleAdaptationAction(dim, 'adopt')}
+                                  />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                  <Button
+                                    title="不用"
+                                    size="sm"
+                                    variant="secondary"
+                                    fullWidth
+                                    onPress={() => handleAdaptationAction(dim, 'dismiss')}
+                                  />
+                                </View>
+                              </View>
+                            )}
+                          </View>
+                        </Card>
+                      );
+                    })}
+                  </View>
+                ) : null}
+
+                {detailNarrative ? (
+                  <Button
+                    title="按本节总结生成下节课 3 题小练"
+                    icon="text.bubble"
+                    variant="secondary"
+                    fullWidth
+                    onPress={() => {
+                      router.push({
+                        pathname: '/chat',
+                        params: {
+                          prompt: `这是我《${detailTitle}》（${selectedMerged.className}）的课堂实录总结，请帮我直接生成下节课 3 题随堂小练 Word 试卷：\n\n${detailNarrative}`,
+                        },
+                      } as unknown as Href);
+                    }}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* TAB 2: 思维图谱 (Seewo-style Interactive Horizontal SVG Mind Map) */}
+            {detailTab === 'mindmap' ? (
+              <ClassroomMindMap data={detailCloud?.mind_map} lessonTitle={detailTitle} />
+            ) : null}
+
+            {/* TAB 3: 逐字稿 (AI 润色版 & 原始转写对照 + 点时间戳跳播) */}
+            {detailTab === 'transcript' ? (
+              <View style={{ gap: spacing.sm }}>
+                <View style={styles.rowBetween}>
+                  <View style={styles.rowMetaLine}>
                     <Pressable
                       accessibilityRole="button"
                       onPress={() => {
                         triggerLightHaptic();
-                        setShowDetailMarkdown((v) => !v);
+                        setTranscriptMode('polished');
                       }}
-                      style={styles.toggleRow}>
-                      <Text style={[typography.footnote, { color: colors.text, fontWeight: '600', flex: 1 }]}>
-                        {showDetailMarkdown ? '收起完整文字观察' : '展开完整文字观察'}
+                      style={[
+                        styles.subPill,
+                        {
+                          backgroundColor:
+                            transcriptMode === 'polished' ? colors.accentSoft : colors.surfaceSoft,
+                          borderRadius: radii.pill,
+                        },
+                      ]}>
+                      <Text
+                        style={[
+                          typography.caption2,
+                          {
+                            color: transcriptMode === 'polished' ? colors.accent : colors.textMuted,
+                            fontWeight: '600',
+                          },
+                        ]}>
+                        AI 润色版
                       </Text>
-                      <SymbolIcon
-                        name={showDetailMarkdown ? 'chevron.up' : 'chevron.down'}
-                        size={13}
-                        color={colors.textDim}
-                      />
                     </Pressable>
-                    {showDetailMarkdown ? (
-                      <View style={{ paddingTop: spacing.sm }}>
-                        <MarkdownText content={detailMarkdown} />
-                      </View>
-                    ) : null}
-                  </Card>
-                ) : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setTranscriptMode('raw');
+                      }}
+                      style={[
+                        styles.subPill,
+                        {
+                          backgroundColor:
+                            transcriptMode === 'raw' ? colors.accentSoft : colors.surfaceSoft,
+                          borderRadius: radii.pill,
+                        },
+                      ]}>
+                      <Text
+                        style={[
+                          typography.caption2,
+                          {
+                            color: transcriptMode === 'raw' ? colors.accent : colors.textMuted,
+                            fontWeight: '600',
+                          },
+                        ]}>
+                        原始转写
+                      </Text>
+                    </Pressable>
+                  </View>
 
-                {detailMarkdown ? (
-                  <View style={styles.twoCol}>
-                    <View style={{ flex: 1 }}>
-                      <Button
-                        title="复制观察笔记"
-                        icon="doc.on.doc"
-                        variant="secondary"
-                        fullWidth
-                        onPress={() => {
-                          void copyTextToClipboard(detailObsidian).then((ok) => {
-                            if (ok) {
-                              triggerSuccessHaptic();
-                              showToast('已复制课后观察笔记', 'success');
-                            }
-                          });
-                        }}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Button
-                        title={exportingPdf ? '生成中…' : '导出 PDF'}
-                        icon="square.and.arrow.up"
-                        variant="secondary"
-                        loading={exportingPdf}
-                        fullWidth
-                        onPress={() => {
-                          if (exportingPdf) return;
-                          setExportingPdf(true);
-                          void exportArtifactPdfAndShare({
-                            title: `课堂观察：${selectedMerged.lessonTitle}`,
-                            markdown: detailMarkdown,
-                          })
-                            .then(() => triggerSuccessHaptic())
-                            .catch(() => void Share.share({ message: detailObsidian }))
-                            .finally(() => setExportingPdf(false));
-                        }}
-                      />
-                    </View>
+                  {activeTranscriptText ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={8}
+                      onPress={() => {
+                        void copyTextToClipboard(activeTranscriptText).then((ok) => {
+                          if (ok) {
+                            triggerSuccessHaptic();
+                            showToast('已复制逐字稿', 'success');
+                          }
+                        });
+                      }}>
+                      <Pill label={`复制 (${activeTranscriptText.length}字)`} icon="doc.on.doc" tone="neutral" size="sm" />
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                {activeTranscriptText ? (
+                  <View
+                    style={[
+                      styles.searchInputWrap,
+                      {
+                        backgroundColor: colors.surfaceSoft,
+                        borderColor: colors.border,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <SymbolIcon name="magnifyingglass" size={14} color={colors.textDim} />
+                    <TextInput
+                      value={transcriptSearch}
+                      onChangeText={setTranscriptSearch}
+                      placeholder="搜索课堂原话关键词…"
+                      placeholderTextColor={colors.textDim}
+                      style={[typography.caption1, { flex: 1, color: colors.text, paddingVertical: 6 }]}
+                    />
                   </View>
                 ) : null}
+
+                {transcriptBlocks.length > 0 ? (
+                  <Card variant="surface" padding="md">
+                    <View style={{ gap: 12 }}>
+                      {transcriptBlocks.map((blk) => (
+                        <View key={blk.id} style={{ gap: 4 }}>
+                          {blk.timeLabel ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              hitSlop={6}
+                              onPress={() => {
+                                triggerLightHaptic();
+                                jumpToTimeLabel(blk.timeLabel!);
+                              }}
+                              style={{ alignSelf: 'flex-start' }}>
+                              <Text
+                                style={[
+                                  typography.caption2,
+                                  {
+                                    color: colors.accent,
+                                    fontWeight: '700',
+                                    fontVariant: ['tabular-nums'],
+                                  },
+                                ]}>
+                                ▶ {blk.timeLabel}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          <Text selectable style={[typography.footnote, { color: colors.text, lineHeight: 22 }]}>
+                            {blk.body}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  </Card>
+                ) : (
+                  <Card variant="soft" padding="lg">
+                    <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center' }]}>
+                      {transcriptSearch
+                        ? '没有匹配该关键词的片段'
+                        : '云端转写完成后，将自动提供「AI 润色版」与「原始转写」，点击任意时间戳即可跳播原声。'}
+                    </Text>
+                  </Card>
+                )}
               </View>
             ) : null}
 
-            {/* Card 3: Saved 完整逐字稿 */}
-            <Card variant="soft" padding="md">
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
-                  setShowDetailTranscript((v) => !v);
-                }}
-                style={styles.toggleRow}>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                    课堂完整逐字稿
-                  </Text>
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                    {detailTranscript.length > 0
-                      ? `已转写 ${detailTranscript.length} 字 · 点击展开查看或复制`
-                      : '尚未完成云端逐字稿转写，点上方按钮即可一键转写'}
-                  </Text>
-                </View>
-                <SymbolIcon
-                  name={showDetailTranscript ? 'chevron.up' : 'chevron.down'}
-                  size={13}
-                  color={colors.textDim}
-                />
-              </Pressable>
-
-              {showDetailTranscript && detailTranscript.length > 0 ? (
-                <View style={{ gap: spacing.sm, paddingTop: spacing.sm }}>
-                  <Text
-                    selectable
-                    style={[typography.footnote, { color: colors.text, lineHeight: 22 }]}>
-                    {detailTranscript}
-                  </Text>
-                  <Button
-                    title="复制完整逐字稿"
-                    icon="doc.on.doc"
-                    size="sm"
-                    variant="secondary"
-                    fullWidth
-                    onPress={() => {
-                      void copyTextToClipboard(detailTranscript).then((ok) => {
-                        if (ok) {
-                          triggerSuccessHaptic();
-                          showToast('已复制完整课堂逐字稿', 'success');
-                        }
-                      });
-                    }}
-                  />
-                </View>
-              ) : null}
-            </Card>
-
-            {/* Danger Delete Button */}
-            <Button
-              title="删除这条课堂录音"
-              icon="trash"
-              variant="secondary"
-              onPress={handleDeleteSelectedRecording}
-              fullWidth
-            />
-          </View>
-        ) : reviewResult ? (
-          <View style={{ gap: spacing.md }}>
-            {/* 1. Warm Colleague-Style Narrative Takeaway */}
-            <Card variant="elevated" padding="lg">
-              <View style={{ gap: 8 }}>
-                <View style={styles.liveStageHeader}>
-                  <Pill label={reviewResult.profile?.stage_label || stageLabel} tone="accent" />
-                  <Pill label="原声已存云端" tone="success" />
-                </View>
-                <Text style={[typography.body, { color: colors.text, lineHeight: 23, fontWeight: '500' }]}>
-                  {reviewResult.narrative_summary || '本节课堂观察已整理完成。'}
-                </Text>
-              </View>
-            </Card>
-
-            {lastCompletedSessionId ? (
-              <Button
-                title="回听本节原声录音与逐字稿"
-                icon="play.fill"
-                variant="secondary"
-                fullWidth
-                onPress={() =>
-                  void openRecordingDetail({
-                    localSessionId: lastCompletedSessionId,
-                    recordingId: reviewResult.recording_id || undefined,
-                  })
-                }
+            {/* TAB 4: 课堂分析 (Seewo-style Real-Data Charts & Verbatim Question Evaluation) */}
+            {detailTab === 'analysis' ? (
+              <ClassroomAnalyticsCharts
+                analysis={detailCloud?.teaching_analysis}
+                onJumpToTimeLabel={jumpToTimeLabel}
               />
             ) : null}
+          </ScrollView>
+        </View>
+      ) : null}
 
-            {/* 2. Evidence-Backed Signal Cards */}
-            {(reviewResult.signal_cards?.length ?? 0) > 0 ? (
-              <View style={{ gap: spacing.sm }}>
-                {reviewResult.signal_cards!.map((card, idx) => {
-                  const meta = SIGNAL_KIND_META[card.kind] || SIGNAL_KIND_META.highlight;
-                  return (
-                    <Card key={`${card.kind}-${idx}`} variant="surface" padding="md">
-                      <View style={{ gap: 6 }}>
-                        <View style={styles.liveStageHeader}>
-                          <SymbolIcon name={meta.icon} size={14} color={colors.accent} />
-                          <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
-                            {meta.label}
-                          </Text>
-                        </View>
-                        <Text style={[typography.headline, { color: colors.text }]}>{card.title}</Text>
-                        <Text style={[typography.footnote, { color: colors.textMuted, lineHeight: 20 }]}>
-                          {card.body}
-                        </Text>
-                        {card.evidence ? (
-                          <Text style={[typography.caption2, { color: colors.textDim }]}>
-                            依据：{card.evidence}
-                          </Text>
-                        ) : null}
-                      </View>
-                    </Card>
-                  );
-                })}
-              </View>
-            ) : null}
+      {/* Share Sheet */}
+      <Sheet visible={shareSheetOpen} onClose={() => setShareSheetOpen(false)} title="分享课堂实录报告">
+        <View style={{ gap: spacing.sm, paddingBottom: spacing.lg }}>
+          <Button
+            title={exportingPdf ? '正在生成精美报告 PDF…' : '导出《课堂智能反馈报告》PDF（含思维图谱）'}
+            icon="doc.richtext"
+            variant="accent"
+            loading={exportingPdf}
+            onPress={() => void handleExportPdfReport()}
+            fullWidth
+          />
+          <Button
+            title="分享文字摘要与思维导图大纲（微信 / 备忘录）"
+            icon="square.and.arrow.up"
+            variant="secondary"
+            onPress={() => void handleShareTextSummary()}
+            fullWidth
+          />
+          <Button
+            title="复制 AI 润色逐字稿"
+            icon="doc.on.doc"
+            variant="secondary"
+            onPress={() => {
+              setShareSheetOpen(false);
+              const txt = detailPolishedTranscript || detailRawTranscript;
+              if (!txt) {
+                showToast('暂无可复制的逐字稿', 'warning');
+                return;
+              }
+              void copyTextToClipboard(txt).then((ok) => {
+                if (ok) {
+                  triggerSuccessHaptic();
+                  showToast('已复制逐字稿', 'success');
+                }
+              });
+            }}
+            fullWidth
+          />
+        </View>
+      </Sheet>
 
-            {/* 3. Progressive AI Adaptation Proposals */}
-            {(reviewResult.proposed_adaptations?.length ?? 0) > 0 ? (
-              <View style={{ gap: spacing.xs }}>
-                <SectionHeader title="以后要不要帮你持续留意？" />
-                {reviewResult.proposed_adaptations!.map((dim) => {
-                  const status = handledProposalKeys[dim.key];
-                  return (
-                    <Card key={dim.key} variant="tinted" padding="md">
-                      <View style={{ gap: 10 }}>
-                        <View style={{ gap: 3 }}>
-                          <Text style={[typography.headline, { color: colors.text }]}>{dim.label}</Text>
-                          <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                            {dim.reason}
-                          </Text>
-                        </View>
-                        {status ? (
-                          <Pill
-                            label={status === 'adopted' ? '已加入我的专属关注' : '已忽略，后续不再提示'}
-                            tone={status === 'adopted' ? 'accent' : 'neutral'}
-                          />
-                        ) : (
-                          <View style={styles.twoCol}>
-                            <View style={{ flex: 1 }}>
-                              <Button
-                                title="以后也留意"
-                                size="sm"
-                                variant="primary"
-                                fullWidth
-                                onPress={() => handleAdaptationAction(dim, 'adopt')}
-                              />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                              <Button
-                                title="不用"
-                                size="sm"
-                                variant="secondary"
-                                fullWidth
-                                onPress={() => handleAdaptationAction(dim, 'dismiss')}
-                              />
-                            </View>
-                          </View>
-                        )}
-                      </View>
-                    </Card>
-                  );
-                })}
-              </View>
-            ) : null}
-
-            {/* 4. Optional Expandable Full Note */}
-            <Card variant="soft" padding="md">
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
-                  setShowFullMarkdown((v) => !v);
-                }}
-                style={styles.toggleRow}>
-                <Text style={[typography.footnote, { color: colors.text, fontWeight: '600', flex: 1 }]}>
-                  {showFullMarkdown ? '收起完整文字记录' : '展开完整文字观察'}
-                </Text>
-                <SymbolIcon
-                  name={showFullMarkdown ? 'chevron.up' : 'chevron.down'}
-                  size={13}
-                  color={colors.textDim}
-                />
-              </Pressable>
-              {showFullMarkdown ? (
-                <View style={{ paddingTop: spacing.sm }}>
-                  <MarkdownText content={reviewResult.review_markdown} />
-                </View>
-              ) : null}
-            </Card>
-
-            {/* 5. Clean Export & Next-Step Actions */}
-            <View style={styles.twoCol}>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title="复制 Markdown"
-                  icon="doc.on.doc"
-                  variant="secondary"
-                  onPress={() => {
-                    void copyTextToClipboard(reviewResult.obsidian_markdown).then((ok) => {
-                      if (ok) {
-                        triggerSuccessHaptic();
-                        showToast('已复制复盘笔记', 'success');
-                      }
-                    });
-                  }}
-                  fullWidth
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title={exportingPdf ? '生成中…' : '导出 PDF'}
-                  icon="square.and.arrow.up"
-                  variant="secondary"
-                  loading={exportingPdf}
-                  onPress={() => {
-                    if (exportingPdf) return;
-                    setExportingPdf(true);
-                    void exportArtifactPdfAndShare({
-                      title: `课堂观察：${lessonTitle}（${className}）`,
-                      markdown: reviewResult.review_markdown,
-                    })
-                      .then(() => triggerSuccessHaptic())
-                      .catch(() => void Share.share({ message: reviewResult.obsidian_markdown }))
-                      .finally(() => setExportingPdf(false));
-                  }}
-                  fullWidth
-                />
-              </View>
-            </View>
-
+      {/* More Actions Sheet in Detail */}
+      <Sheet visible={moreSheetOpen} onClose={() => setMoreSheetOpen(false)} title="录音管理">
+        <View style={{ gap: spacing.sm, paddingBottom: spacing.lg }}>
+          <Button
+            title="重命名课题"
+            icon="pencil"
+            variant="secondary"
+            onPress={() => {
+              setMoreSheetOpen(false);
+              setRenameDraft(detailTitle);
+              setRenameModalOpen(true);
+            }}
+            fullWidth
+          />
+          {selectedMerged && detailNeedsBackup ? (
             <Button
-              title="按本节观察准备下节课 3 题小练"
-              icon="text.bubble"
+              title={`仅备份 ${selectedMerged.localSliceUris.length} 段音频到云端`}
+              icon="icloud.and.arrow.up"
+              variant="secondary"
               onPress={() => {
-                router.push({
-                  pathname: '/chat',
-                  params: {
-                    prompt: `这是我刚结束的《${lessonTitle}》（${className}）课堂观察，请帮我直接生成下一节课的 3 题随堂小练 Word 试卷：\n\n${reviewResult.narrative_summary || reviewResult.review_markdown.slice(0, 900)}`,
-                  },
-                } as unknown as Href);
+                setMoreSheetOpen(false);
+                triggerProcessForItem(selectedMerged, false, true);
               }}
               fullWidth
             />
+          ) : null}
+          {selectedMerged ? (
+            <Button
+              title="重新云端后台转写、润色与生成图谱"
+              icon="arrow.clockwise"
+              variant="secondary"
+              onPress={() => {
+                setMoreSheetOpen(false);
+                triggerProcessForItem(selectedMerged, true);
+              }}
+              fullWidth
+            />
+          ) : null}
+          <Button
+            title="删除这条课堂录音"
+            icon="trash"
+            variant="destructive"
+            onPress={handleDeleteSelected}
+            fullWidth
+          />
+        </View>
+      </Sheet>
+
+      {/* Pre-Recording Quick Lesson Meta Modal */}
+      <Modal
+        visible={metaModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMetaModalOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radii.xl },
+            ]}>
+            <Text style={[typography.headline, { color: colors.text }]}>下一节录课信息（选填）</Text>
+            <Text style={[typography.caption1, { color: colors.textMuted }]}>
+              不填也可以直接点开始录课，云端总结时会自动按上课内容提炼准确课题。
+            </Text>
+            <TextInput
+              value={lessonTitle}
+              onChangeText={setLessonTitle}
+              placeholder="课题名（如：3.3 判断游戏的公平性）"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.modalInput,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}
+            />
+            <View style={styles.twoCol}>
+              <TextInput
+                value={className}
+                onChangeText={setClassName}
+                placeholder="班级"
+                placeholderTextColor={colors.textDim}
+                style={[
+                  typography.body,
+                  styles.modalInput,
+                  {
+                    flex: 1,
+                    color: colors.text,
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}
+              />
+              <TextInput
+                value={subject}
+                onChangeText={setSubject}
+                placeholder="学科"
+                placeholderTextColor={colors.textDim}
+                style={[
+                  typography.body,
+                  styles.modalInput,
+                  {
+                    flex: 1,
+                    color: colors.text,
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}
+              />
+            </View>
+            <View style={styles.twoCol}>
+              <View style={{ flex: 1 }}>
+                <Button title="保存" variant="accent" fullWidth onPress={() => setMetaModalOpen(false)} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title="立即开录"
+                  variant="primary"
+                  fullWidth
+                  onPress={() => {
+                    setMetaModalOpen(false);
+                    void handleStartClass();
+                  }}
+                />
+              </View>
+            </View>
           </View>
-        ) : null}
-      </ScrollView>
+        </View>
+      </Modal>
+
+      {/* Rename Modal */}
+      <Modal
+        visible={renameModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRenameModalOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radii.xl },
+            ]}>
+            <Text style={[typography.headline, { color: colors.text }]}>重命名课堂录音</Text>
+            <TextInput
+              value={renameDraft}
+              onChangeText={setRenameDraft}
+              placeholder="输入新的课题名称"
+              placeholderTextColor={colors.textDim}
+              autoFocus
+              style={[
+                typography.body,
+                styles.modalInput,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}
+            />
+            <View style={styles.twoCol}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title="取消"
+                  variant="secondary"
+                  fullWidth
+                  onPress={() => setRenameModalOpen(false)}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title="确认"
+                  variant="accent"
+                  fullWidth
+                  disabled={!renameDraft.trim()}
+                  onPress={() => void handleRenameSubmit()}
+                />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Keep profile query active for adaptive dimension sync */}
+      {profile ? null : null}
     </View>
   );
 }
@@ -2888,79 +3072,139 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    minWidth: 72,
+    minWidth: 68,
   },
   titleWrap: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 5,
+    paddingHorizontal: 4,
   },
   topRight: {
-    minWidth: 72,
+    minWidth: 68,
     alignItems: 'flex-end',
   },
-  scrollContent: {
-    padding: 16,
-  },
-  input: {
-    minHeight: 40,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  twoCol: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  stageRow: {
+  topActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingBottom: 6,
+    gap: 10,
+  },
+  iconHit: {
+    padding: 4,
+  },
+  searchRow: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  addRow: {
+  searchInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 4,
+    paddingHorizontal: 10,
+    minHeight: 36,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  checkRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  filterScroll: {
+    flexGrow: 0,
+  },
+  filterContent: {
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 4,
     gap: 8,
   },
-  toggleRow: {
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  rescueBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  liveStageHeader: {
+  groupHeader: {
+    paddingLeft: 4,
+    fontWeight: '600',
+  },
+  groupCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  compactRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
   },
-  refreshBtn: {
-    flexDirection: 'row',
+  rowIconBox: {
+    width: 36,
+    height: 36,
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    justifyContent: 'center',
   },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  dimChip: {
+  rowTitleLine: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderWidth: StyleSheet.hairlineWidth,
+  },
+  miniTag: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+  },
+  rowMetaLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  rowBetween: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  emptyBox: {
+    paddingVertical: 64,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  bottomDock: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  dockMetaBtn: {
+    flex: 1,
+    gap: 2,
+  },
+  recordPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 18,
+    height: 42,
+    borderRadius: 21,
+  },
+  recordInnerDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#FFFFFF',
   },
   waveBox: {
     height: 74,
@@ -2975,39 +3219,107 @@ const styles = StyleSheet.create({
     width: 6,
     borderRadius: 3,
   },
-  centerBox: {
-    paddingVertical: 72,
+  noticePill: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  twoCol: {
+    flexDirection: 'row',
     gap: 10,
   },
-  playerBox: {
-    padding: 14,
+  stickyPlayer: {
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 9,
+  },
+  playerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  playCircle: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skipBtn: {
+    padding: 3,
+  },
+  trackHit: {
+    paddingVertical: 6,
+  },
+  trackBg: {
+    height: 5,
+    borderRadius: 3,
+    overflow: 'hidden',
+  },
+  trackFill: {
+    height: '100%',
+    borderRadius: 3,
+  },
+  speedBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
     borderWidth: StyleSheet.hairlineWidth,
+    minWidth: 46,
+    alignItems: 'center',
+  },
+  segStrip: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  segPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+  },
+  tabBar: {
+    flexDirection: 'row',
+    padding: 3,
+    gap: 2,
+  },
+  tabItem: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 6,
+  },
+  chapterRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  tsBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+  },
+  subPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 400,
+    borderWidth: 1,
+    padding: 18,
     gap: 12,
   },
-  playerBtnRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 20,
-    paddingVertical: 4,
-  },
-  playMainBtn: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sliceChipRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingVertical: 2,
-  },
-  sliceChip: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+  modalInput: {
+    minHeight: 42,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
 });

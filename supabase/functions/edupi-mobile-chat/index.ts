@@ -1801,18 +1801,21 @@ async function handleGet(request: Request): Promise<Response> {
     const { data: rows, error: listErr } = await context.adminDb
       .from("classroom_recordings")
       .select(
-        "recording_id, local_session_id, lesson_title, subject, class_name, recorded_at, duration_sec, slice_count, audio_storage_paths, asr_source, review_status, review_error, review_artifact_id, narrative_summary, updated_at, transcript",
+        "recording_id, local_session_id, lesson_title, subject, class_name, recorded_at, duration_sec, slice_count, audio_storage_paths, asr_source, asr_model, review_status, review_error, review_artifact_id, processing_stage, processing_progress, narrative_summary, mind_map, knowledge_points, polished_transcript, updated_at, transcript",
       )
       .eq("workspace_id", context.workspaceId)
       .is("deleted_at", null)
       .order("recorded_at", { ascending: false })
-      .limit(50);
+      .limit(200);
     if (listErr) {
       throw new ApiError(500, "db_error", `加载课堂录音历史失败：${listErr.message}`);
     }
     const items = (rows || []).map((r: Record<string, unknown>) => {
       const tr = typeof r.transcript === "string" ? r.transcript : "";
+      const polished = typeof r.polished_transcript === "string" ? r.polished_transcript : "";
       const paths = Array.isArray(r.audio_storage_paths) ? r.audio_storage_paths : [];
+      const mm = r.mind_map && typeof r.mind_map === "object" ? (r.mind_map as { branches?: unknown[] }) : null;
+      const kps = Array.isArray(r.knowledge_points) ? r.knowledge_points : [];
       return {
         recording_id: String(r.recording_id || ""),
         local_session_id: String(r.local_session_id || ""),
@@ -1826,9 +1829,15 @@ async function handleGet(request: Request): Promise<Response> {
         transcript_chars: tr.length,
         transcript_preview: tr.slice(0, 140),
         asr_source: String(r.asr_source || "none"),
+        asr_model: String(r.asr_model || r.asr_source || ""),
         review_status: String(r.review_status || "uploaded"),
         review_error: typeof r.review_error === "string" ? r.review_error : null,
         review_artifact_id: typeof r.review_artifact_id === "string" ? r.review_artifact_id : null,
+        processing_stage: String(r.processing_stage || ""),
+        processing_progress: Number(r.processing_progress || 0),
+        has_mind_map: Boolean(mm && Array.isArray(mm.branches) && mm.branches.length > 0),
+        has_polished_transcript: polished.length >= 20,
+        knowledge_points_count: kps.length,
         narrative_summary: String(r.narrative_summary || ""),
         updated_at: String(r.updated_at || ""),
       };
@@ -3068,6 +3077,109 @@ async function handlePublicRedeemInviteCode(body: Record<string, unknown>): Prom
   return json(res);
 }
 
+async function handleServiceClassroomJobNotify(
+  request: Request,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
+  const authHeader = request.headers.get("authorization") || "";
+  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const headerKey = (request.headers.get("x-edupi-service-key") || "").trim();
+  const valid = Boolean(
+    serviceRoleKey &&
+      supabaseUrl &&
+      ((bearerToken && bearerToken === serviceRoleKey) || (headerKey && headerKey === serviceRoleKey)),
+  );
+  if (!valid) {
+    throw new ApiError(401, "unauthorized", "后台任务回调鉴权无效");
+  }
+
+  const workspaceId = text(body.workspace_id, 80);
+  const recordingId = text(body.recording_id, 120);
+  const localSessionId = text(body.local_session_id, 160) || "";
+  const lessonTitle = text(body.lesson_title, 120) || "课堂实录";
+  const className = text(body.class_name, 60) || "";
+  const subject = text(body.subject, 60) || "";
+  const durationSec = typeof body.duration_sec === "number" ? Math.max(0, Math.round(body.duration_sec)) : 0;
+  const status = text(body.status, 32) || "reviewed";
+  const narrativeSummary = longText(body.narrative_summary, 400) || "";
+  const reviewMarkdown = longText(body.review_markdown, 18000) || "";
+  const errorMessage = text(body.error_message, 220) || "";
+
+  if (!workspaceId || !recordingId) {
+    throw new ApiError(400, "invalid_request", "缺少 workspace_id 或 recording_id");
+  }
+
+  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
+  });
+  const adminDb = adminClient.schema("edupi");
+
+  let artifactId: string | null = null;
+  if (status === "reviewed" && reviewMarkdown) {
+    try {
+      const candidateArtId = `classroom-rec-${recordingId.replace(/[^A-Za-z0-9]/g, "").slice(0, 14)}`;
+      const { error: artErr } = await adminDb.from("artifacts").upsert(
+        {
+          workspace_id: workspaceId,
+          artifact_id: candidateArtId,
+          artifact_kind: "lesson_review",
+          title: `课堂实录总结：${lessonTitle}`,
+          content_text: reviewMarkdown.slice(0, 16000),
+          meta_json: {
+            kind: "classroom_recording_review",
+            recording_id: recordingId,
+            local_session_id: localSessionId,
+            class_name: className,
+            subject,
+            duration_sec: durationSec,
+            narrative_summary: narrativeSummary,
+          },
+          external_send: false,
+        },
+        { onConflict: "workspace_id,artifact_id" },
+      );
+      if (!artErr) {
+        artifactId = candidateArtId;
+        await adminDb
+          .from("classroom_recordings")
+          .update({ review_artifact_id: artifactId })
+          .eq("workspace_id", workspaceId)
+          .eq("recording_id", recordingId);
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const pushTitle =
+    status === "reviewed"
+      ? `课堂实录已完成：${lessonTitle}`
+      : `课堂实录云端处理失败：${lessonTitle}`;
+  const pushBody =
+    status === "reviewed"
+      ? narrativeSummary
+        ? `${narrativeSummary.slice(0, 68)}（已含润色逐字稿与思维图谱）`
+        : "已自动完成云端高精度转写、AI润色总结与思维图谱，点击查看。"
+      : `原声已安全保存，点击查看原因并一键重试：${errorMessage.slice(0, 64) || "网络或模型波动"}`;
+
+  let delivered = 0;
+  try {
+    delivered = await sendExpoPushBestEffort(adminDb, workspaceId, pushTitle, pushBody, {
+      kind: "classroom_recording",
+      route: "/classroom-live",
+      recordingId,
+      localSessionId,
+      status,
+    });
+  } catch {
+    delivered = 0;
+  }
+
+  return json({ ok: true, status, artifact_id: artifactId, push_delivered: delivered, external_send: false });
+}
+
 async function handlePost(request: Request): Promise<Response> {
   const body = await readJson(request, 12 * 1024 * 1024);
   const preAction = text(body.action, 48);
@@ -3082,6 +3194,9 @@ async function handlePost(request: Request): Promise<Response> {
   }
   if (preAction === "headless_pi_heartbeat" || preAction === "headless_pi_poll_and_run") {
     return await handleServiceHeadlessPi(request, body, preAction);
+  }
+  if (preAction === "classroom_job_notify") {
+    return await handleServiceClassroomJobNotify(request, body);
   }
   const context = await requireWorkspaceAdmin(request);
   const action = preAction;
@@ -6874,6 +6989,154 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("workspace_id", context.workspaceId)
       .eq("recording_id", target.recording_id);
     return json({ ok: true, deleted: true, removed_files: paths.length, external_send: false });
+  }
+
+  if (action === "classroom_recording_rename") {
+    const recordingId = text(body.recording_id, 120);
+    const localSessionId = text(body.local_session_id, 160);
+    const lessonTitle = text(body.lesson_title, 140);
+    const subject = body.subject !== undefined ? text(body.subject, 60) || "" : undefined;
+    const className = body.class_name !== undefined ? text(body.class_name, 60) || "" : undefined;
+    if ((!recordingId && !localSessionId) || !lessonTitle) {
+      throw new ApiError(400, "invalid_request", "缺少录音标识或新课题名");
+    }
+    const patch: Record<string, unknown> = { lesson_title: lessonTitle };
+    if (subject !== undefined) patch.subject = subject;
+    if (className !== undefined) patch.class_name = className;
+
+    let query = context.adminDb
+      .from("classroom_recordings")
+      .update(patch)
+      .eq("workspace_id", context.workspaceId)
+      .is("deleted_at", null);
+    query = recordingId ? query.eq("recording_id", recordingId) : query.eq("local_session_id", localSessionId!);
+    const { data: updated, error: updErr } = await query
+      .select("recording_id, local_session_id, lesson_title, subject, class_name")
+      .maybeSingle();
+    if (updErr) {
+      throw new ApiError(500, "db_error", `重命名课堂录音失败：${updErr.message}`);
+    }
+    return json({ ok: true, recording: updated, external_send: false });
+  }
+
+  // M57: Dispatch True Cloud Background ASR (gpt-4o-mini-transcribe) + Auto Summary/Polish/MindMap/Seewo Analysis
+  if (action === "classroom_start_background_job") {
+    const recordingId = text(body.recording_id, 120);
+    const localSessionId = text(body.local_session_id, 160);
+    const forceAsr = body.force_asr === true;
+    if (!recordingId && !localSessionId) {
+      throw new ApiError(400, "invalid_request", "缺少 recording_id 或 local_session_id");
+    }
+
+    const llmCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
+    if (!llmCfg) {
+      throw new ApiError(402, "byok_required", "请先在「设置 → 模型与密钥库」填入您的 API Key 后再开启云端分析");
+    }
+    const voiceAuth = await authorizeAndConsumeVoiceCall({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userEmail: context.user.email,
+      consumeQuota: false,
+    });
+
+    let query = context.adminDb
+      .from("classroom_recordings")
+      .select("*")
+      .eq("workspace_id", context.workspaceId)
+      .is("deleted_at", null);
+    query = recordingId ? query.eq("recording_id", recordingId) : query.eq("local_session_id", localSessionId!);
+    const { data: row, error: rowErr } = await query.maybeSingle();
+    if (rowErr || !row) {
+      throw new ApiError(404, "not_found", "未找到对应的云端录音记录，请先备份录音切片");
+    }
+
+    const teacherProfile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
+    const paths = Array.isArray(row.audio_storage_paths) ? row.audio_storage_paths : [];
+    const existingTranscript = typeof row.transcript === "string" ? row.transcript : "";
+    if (paths.length === 0 && existingTranscript.trim().length < 20) {
+      throw new ApiError(400, "no_audio_or_transcript", "当前云端还没有音频切片或逐字稿，请先上传音频");
+    }
+
+    // Mark processing state immediately so client UI updates instantaneously
+    await context.adminDb
+      .from("classroom_recordings")
+      .update({
+        review_status: "processing",
+        processing_stage: paths.length > 0 ? `已提交云端后台，准备转写 ${paths.length} 段音频…` : "已提交云端后台，正在自动总结与生成图谱…",
+        processing_progress: 5,
+        asr_model: paths.length > 0 ? "gpt-4o-mini-transcribe" : String(row.asr_model || row.asr_source || ""),
+        review_error: null,
+      })
+      .eq("workspace_id", context.workspaceId)
+      .eq("recording_id", row.recording_id);
+
+    const studioBase = (Deno.env.get("EDUPI_DOC_STUDIO_URL")?.trim() || "http://172.18.0.1:18766").replace(/\/+$/u, "");
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+    const dispatchResp = await fetch(`${studioBase}/classroom/process`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-EduPi-Service-Key": serviceRoleKey,
+      },
+      body: JSON.stringify({
+        workspace_id: context.workspaceId,
+        recording_id: String(row.recording_id),
+        local_session_id: String(row.local_session_id || ""),
+        lesson_title: String(row.lesson_title || "课堂实录"),
+        subject: String(row.subject || "学科"),
+        class_name: String(row.class_name || "当前班级"),
+        duration_sec: Number(row.duration_sec || 60),
+        acoustics: row.acoustics || {},
+        audio_storage_paths: paths,
+        existing_transcript: existingTranscript,
+        force_asr: forceAsr,
+        llm_cfg: {
+          base_url: llmCfg.baseUrl,
+          api_key: llmCfg.apiKey,
+          model_id: llmCfg.modelId,
+          fallback_model_id: llmCfg.fallbackModelId || "",
+        },
+        asr_api_key_override: voiceAuth.using_custom_key ? voiceAuth.custom_api_key : null,
+        asr_kind_override: voiceAuth.effective_kind || "",
+        teacher_profile: {
+          stage: teacherProfile.stage,
+          recorded_sessions_count: teacherProfile.recorded_sessions_count,
+          adopted_dimensions: teacherProfile.adopted_dimensions,
+          dismissed_keys: teacherProfile.dismissed_keys,
+        },
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+
+    if (!dispatchResp.ok) {
+      const errBody = await dispatchResp.text().catch(() => "");
+      await context.adminDb
+        .from("classroom_recordings")
+        .update({
+          review_status: "failed",
+          processing_stage: "调度失败",
+          processing_progress: 0,
+          review_error: `后台服务暂未响应 (${dispatchResp.status})`,
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("recording_id", row.recording_id);
+      throw new ApiError(503, "background_dispatch_failed", `云端后台任务调度失败：${errBody.slice(0, 140)}`);
+    }
+
+    const queuedRes = (await dispatchResp.json().catch(() => ({}))) as {
+      already_running?: boolean;
+      asr_model?: string;
+    };
+
+    return json({
+      ok: true,
+      queued: true,
+      already_running: Boolean(queuedRes.already_running),
+      recording_id: String(row.recording_id),
+      local_session_id: String(row.local_session_id || ""),
+      asr_model: queuedRes.asr_model || "gpt-4o-mini-transcribe",
+      external_send: false,
+    });
   }
 
   // M55/M56: Per-slice Native .m4a Cloud ASR for Long-Duration Classroom Recordings (45–90+ min)
