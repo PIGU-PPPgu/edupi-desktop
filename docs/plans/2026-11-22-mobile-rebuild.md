@@ -1246,3 +1246,11 @@
   - 静态检查：`cd mobile && npx tsc --noEmit` 0 错误、`npx eslint src/api/chat.ts src/components/CoreCapabilitiesSheet.tsx` 0 错误 0 警告。
   - 线上云端冒烟实测（`https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat`，隔离 QA 工作区 `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`）：4/4 全通过（`LIVE_CLOUD_SMOKE_PASSED`）— `GET ?mode=core_catalog` 返回 `core_commit=4fc48e77...`、`total_skills=47`、`total_capabilities=5`（含 `web_curriculum_intelligence_digest`）、`total_extensions=20`、`autonomous_engines=3`；`GET ?mode=core_autonomy` 诚实返回 `desktop_online=false`、`external_send=false`；非法操作拒绝返回 `unsupported_autonomy_operation`；离线执行返回 `desktop_offline`。
 - **未验证条件（明确边界）**：移动端改动尚未打包为新 iOS TestFlight Build 并在物理 iPhone 上与在线 Mac Desktop 联调 `core_autonomy` 实机桥接，待下一轮统一发版验收。
+
+### M54：云端 Core `88464227` 主干对齐部署 & iOS TestFlight `1.0.0 (42)` 正式归档上传（2026-12-01）
+- **代码分支与环境**：`codex/mobile-rebuild-20261122`，对齐已合入 `PIGU-PPPgu/edupi` `main`（PR #482）的精确 Core Commit `88464227bb23864463059903e3bd133809610d88`。
+- **核心交付**：
+  1. **云端 WorkClaw 升级与公网实测**（`supabase/functions/edupi-mobile-chat/core-catalog.ts`）：将 `PINNED_CORE_COMMIT` 更新为 `88464227bb23864463059903e3bd133809610d88`，热更部署至 `ubuntu@43.134.4.108` 并重启 `supabase_edge_runtime_edupi-desktop`；隔离 QA 工作区 `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1` 实测 `GET ?mode=core_catalog` 与 `?mode=core_autonomy` 均返回 `core_commit=88464227...`、`47 技能 / 5 官方能力包 / 20 扩展 / 3 自主引擎` 与 `external_send=false`（`LIVE_CLOUD_88464227_SMOKE_PASSED`）。
+  2. **iOS `1.0.0 (42)` 构建与 TestFlight 上传**（`mobile/app.json`、`mobile/src/components/CoreCapabilitiesSheet.tsx`）：整合 M52（菁优网 / 21世纪教育题库连接器与微信一键转发二维码扫码）、M53（5 大官方能力包 × 3 自主引擎桥接面板）与 M54（Core `88464227` 主干对齐），`cd mobile && npx tsc --noEmit && npx expo lint` 0 错误 0 警告；`expo prebuild -p ios --clean` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `ARCHIVE_B42_SUCCEEDED`（`1.0.0 (42)`）；`xcodebuild -exportArchive`（`method=app-store-connect`, `destination=upload`）→ `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-12-01 10:10 +08:00）；同步写入 WorkClaw `edupi.app_releases` Build 42。
+  3. **临时产物清理**：上传成功后已清理 `/tmp/edupi-tf-archive-b42` 与 gitignored `mobile/ios/`。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成（通常 5–15 分钟）后，在物理 iPhone 安装 `1.0.0 (42)` 实测菁优网/21世纪教育微信扫码连接及与已发布 Mac Desktop `v0.3.126` 在线桥接 `core_autonomy`。

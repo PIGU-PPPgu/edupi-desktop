@@ -1,4 +1,4 @@
-// EduPi Core 4fc48e77 Capabilities Hub:
+// EduPi Core 88464227 Capabilities Hub:
 //   Tab 1: 5 Official Core Capability Packages (incl. L4-W web-curriculum-intel-v1) & Preparation Queue
 //   Tab 2: R04 Evidence-Backed Memory Recall + Same-Name Student Confirmation
 //   Tab 3: Parent Communication Recipient Confirmation (`external_send: false`)
@@ -63,7 +63,7 @@ export function CoreCapabilitiesSheet({
 
   // Packages & Preparation queue
   const [packages, setPackages] = useState<CoreCapabilityPackageItem[]>([]);
-  const [coreCommit, setCoreCommit] = useState<string>('4fc48e77');
+  const [coreCommit, setCoreCommit] = useState<string>('88464227');
   const [autonomousEngines, setAutonomousEngines] = useState<CoreAutonomousEngineItem[]>([]);
   const [desktopOnline, setDesktopOnline] = useState<boolean>(false);
   const [runs, setRuns] = useState<CorePreparationRunRecord[]>([]);

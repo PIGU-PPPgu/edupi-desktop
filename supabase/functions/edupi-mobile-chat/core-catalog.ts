@@ -1,8 +1,8 @@
-// Auto-extracted from pinned EduPi Core commit 4fc48e770e3202775ca7d07bec054aed402c7cac
-// (origin/main 800f2b15 + Core runtime bridge optimizations)
+// Auto-extracted from pinned EduPi Core commit 88464227bb23864463059903e3bd133809610d88
+// (PIGU-PPPgu/edupi main PR #482 + Core runtime bridge optimizations)
 // Contains all 47 Core teaching skills, 5 official Core capability packages, and 3 Core autonomous engines.
 
-export const PINNED_CORE_COMMIT = "4fc48e770e3202775ca7d07bec054aed402c7cac";
+export const PINNED_CORE_COMMIT = "88464227bb23864463059903e3bd133809610d88";
 export const CORE_RUNTIME_EXTENSIONS_COUNT = 20;
 
 export interface CoreAutonomousEngineSpec {
