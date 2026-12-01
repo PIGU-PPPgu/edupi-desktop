@@ -973,6 +973,7 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
       return { ledger, promoted: [], released: [] };
     }
 
+    const artifactsAvailable = Array.isArray(params.artifacts);
     const artifactById = new Map<string, CoreGeneratedArtifactSummary>();
     const artifactByPath = new Map<string, CoreGeneratedArtifactSummary>();
     for (const art of params.artifacts || []) {
@@ -1123,7 +1124,13 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
             changed = true;
             continue;
           }
-          // Completed without a real available artifact -> release so it is never falsely marked ready.
+          if (!artifactsAvailable) {
+            // Artifact listing was unavailable (e.g. RPC timeout); retain pending dispatch so a
+            // subsequent reconciliation can verify/bind the artifact instead of losing tracking.
+            remainingPending.push(dispatch);
+            continue;
+          }
+          // Confirmed artifact listing succeeded without a real available artifact -> release.
           dailyUsage = adjustDayUsage(dailyUsage, dispatch.day_key, -1, -dispatch.estimated_tokens);
           released.push(dispatch);
           changed = true;

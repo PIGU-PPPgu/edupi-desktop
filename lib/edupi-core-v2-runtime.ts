@@ -58,7 +58,7 @@ export interface DesktopCoreV2EducationContext {
   workspaceSummary: DesktopWorkspaceContextSummary;
 }
 
-async function listCoreArtifacts(roots: EduPiBridgeRoots): Promise<CoreGeneratedArtifactSummary[]> {
+async function listCoreArtifacts(roots: EduPiBridgeRoots): Promise<CoreGeneratedArtifactSummary[] | null> {
   try {
     const response = await runCoreProcess<{
       ok?: boolean;
@@ -75,9 +75,9 @@ async function listCoreArtifacts(roots: EduPiBridgeRoots): Promise<CoreGenerated
         action: "list",
       },
     });
-    return response?.ok && Array.isArray(response.artifacts) ? response.artifacts : [];
+    return response?.ok && Array.isArray(response.artifacts) ? response.artifacts : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -470,7 +470,7 @@ export async function executeDesktopCoreV2Prebuild(options?: {
     },
     lookupVerifiedTaskArtifact: async (taskId) => {
       const artifacts = await listCoreArtifacts(roots);
-      return artifacts.find((art) => art.task_id === taskId && art.available !== false && art.size_bytes > 0) || null;
+      return (artifacts || []).find((art) => art.task_id === taskId && art.available !== false && art.size_bytes > 0) || null;
     },
   });
 

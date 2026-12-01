@@ -95,7 +95,7 @@ export async function projectEducationContract(snapshot: EducationSnapshot): Pro
     const reconciled = await reconcilePendingDesktopCoreV2Dispatches({
       roots: resolveEduPiBridgeRoots(),
       contract,
-      artifacts: generated?.artifacts ?? undefined,
+      artifacts: generated?.artifacts ?? null,
     }).catch(() => null);
     if (reconciled) {
       anticipatoryLedger = reconciled.ledger;
