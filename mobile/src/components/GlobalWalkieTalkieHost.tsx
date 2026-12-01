@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   endAiLiveActivity,
   endAllAiLiveActivities,
+  getClassroomLiveMonitorState,
   startOrUpdateAiLiveActivity,
 } from 'edupi-duplex-audio';
 import {
@@ -147,6 +148,39 @@ export function GlobalWalkieTalkieHost() {
   const [cancelHover, setCancelHover] = useState(false);
   const [result, setResult] = useState<ResultState | null>(null);
   const [undoing, setUndoing] = useState(false);
+  const [classroomBg, setClassroomBg] = useState<{
+    running: boolean;
+    elapsedSec: number;
+    lessonTitle: string;
+    sliceCount: number;
+    interrupted: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const syncClassroom = () => {
+      const snap = getClassroomLiveMonitorState();
+      if (snap && snap.running) {
+        setClassroomBg({
+          running: true,
+          elapsedSec: snap.elapsedSec,
+          lessonTitle: snap.lessonTitle || '课堂实录',
+          sliceCount: snap.sliceCount,
+          interrupted: snap.interrupted,
+        });
+      } else {
+        setClassroomBg(null);
+      }
+    };
+    syncClassroom();
+    const timer = setInterval(syncClassroom, 3000);
+    const appSub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') syncClassroom();
+    });
+    return () => {
+      clearInterval(timer);
+      appSub.remove();
+    };
+  }, [pathname]);
 
   // Global Background AI Task Tracker & Ambient Breathing Halo State (M44)
   const [activeRuns, setActiveRuns] = useState<ActiveBackgroundRun[]>([]);
@@ -299,7 +333,9 @@ export function GlobalWalkieTalkieHost() {
         void queryClient.invalidateQueries({ queryKey: ['chat-sessions'] });
         void queryClient.invalidateQueries({ queryKey: ['artifacts'] });
       } else if (hadActive) {
-        endAllAiLiveActivities();
+        if (!getClassroomLiveMonitorState()?.running) {
+          endAllAiLiveActivities();
+        }
         patchEduPiWidgetSnapshot({
           aiRunningTitle: undefined,
           aiRunningStep: undefined,
@@ -410,6 +446,10 @@ export function GlobalWalkieTalkieHost() {
   const handleLongPressStart = useCallback(async () => {
     if (!workspaceId) {
       showToast('工作区准备中，请稍候', 'warning');
+      return;
+    }
+    if (getClassroomLiveMonitorState()?.running) {
+      showToast('正在后台课堂实录中，请先结束实录后再使用语音对讲', 'warning');
       return;
     }
     clearDismissTimer();
@@ -750,7 +790,54 @@ export function GlobalWalkieTalkieHost() {
       </Sheet>
 
       {/* Global Live Background Task Capsule (cleanly docked below nav bar across ALL tabs) */}
-      {phase === 'idle' && primaryRun ? (
+      {phase === 'idle' && classroomBg?.running && !pathname.includes('classroom-live') ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`课堂实录进行中：${classroomBg.lessonTitle}，点此返回`}
+          onPress={() => {
+            triggerLightHaptic();
+            router.push('/classroom-live' as Href);
+          }}
+          style={[
+            styles.floatingCapsule,
+            {
+              top: insets.top + 52,
+              backgroundColor: isDark ? 'rgba(24, 24, 22, 0.96)' : 'rgba(17, 17, 17, 0.95)',
+              borderColor: classroomBg.interrupted ? colors.warning : colors.accent,
+              borderRadius: radii.lg,
+            },
+          ]}>
+          <View style={styles.capsuleRow}>
+            <View
+              style={[
+                styles.liveDot,
+                { backgroundColor: classroomBg.interrupted ? colors.warning : colors.accent },
+              ]}
+            />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text numberOfLines={1} style={[typography.subheadline, { color: '#FFFFFF', fontWeight: '700' }]}>
+                {classroomBg.interrupted ? '实录等待恢复' : '后台课堂实录中'} · {classroomBg.lessonTitle}
+              </Text>
+              <Text
+                numberOfLines={1}
+                style={[
+                  typography.caption1,
+                  { color: 'rgba(255,255,255,0.74)', fontVariant: ['tabular-nums'] },
+                ]}>
+                已录 {String(Math.floor(classroomBg.elapsedSec / 60)).padStart(2, '0')}:
+                {String(classroomBg.elapsedSec % 60).padStart(2, '0')} · {classroomBg.sliceCount} 段稳态保存
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.undoBtn,
+                { backgroundColor: colors.accent, borderColor: colors.accent, borderRadius: radii.pill },
+              ]}>
+              <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '700' }]}>返回</Text>
+            </View>
+          </View>
+        </Pressable>
+      ) : phase === 'idle' && primaryRun ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`小派后台工作中：${primaryRun.session_title}，点此查看`}

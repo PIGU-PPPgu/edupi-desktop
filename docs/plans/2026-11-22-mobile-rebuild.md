@@ -1269,3 +1269,16 @@
   - **线上实时缺陷捕获与修复**：首次公网持久化回读暴露 `edupi.memories` 复合主键 `(workspace_id, memory_id)` 与 `category="preferences"` / `revision=1` 约束导致静默写入失败；修复 `saveCoreV2AnticipatoryPrefs` 并补齐显式错误抛出后热更复测通过。
   - **WorkClaw 公网 9 项端到端冒烟实测**（临时隔离 QA 账号与工作区，测后已级联清除）：`LIVE_WORKCLAW_M55_CORE_V2_SMOKE_PASSED` — `core_catalog`（`e635ef58` / `total_extensions=1` / `microkernel_tools=8` / `47 技能` / `5 能力包`）、`core_autonomy`（5 引擎 / `external_send=false`）、`core_v2_anticipatory`（5 场景）、`core_v2_anticipatory_prefs` 真实 Postgres 写入后回读校验、`core_v2_verify` 4 项确定性校验（家长防串档、试卷总分/课时、BKT 前置溯源、评语防幻觉/防雷同）及 `core_review_queue` 内部配置零污染全部通过。
 - **未验证条件（明确边界）**：云端 WorkClaw 已上线实测，手机端 React Native 代码已通过 `tsc`/`eslint` 及单测；尚未将本次移动端改动打包为新 iOS TestFlight `1.0.0 (43)` 并在物理 iPhone 界面上人工操作切换开关与检阅待审成品。
+
+### M55：课堂实录 45–90 分钟长录音稳定性重构 × 云端全量切片补转写 × iOS TestFlight `1.0.0 (43)`（2026-12-01）
+- **问题根因与完整修复**：
+  1. **iOS 后台录音权限与音频会话加固**（`mobile/app.json`、`mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift`）：显式声明 `UIBackgroundModes: ["audio"]` 与 `expo-audio` `enableBackgroundRecording: true`；去除课堂录音的 `.mixWithOthers`（避免 iOS 不保活后台混音会话）；补齐四重系统事件监听（`interruptionNotification` 来电/微信语音/拍板书相机、`routeChangeNotification` 蓝牙耳机切换、`AVAudioEngineConfigurationChange` 硬件格式变化、`mediaServicesWereResetNotification` CoreAudio 重置）+ 2 秒看门狗自动重建引擎续录；原生 15 秒更新锁屏灵动岛避免 JS 挂起后停表。
+  2. **16kHz / 24kbps 稳态降采样写盘与零静默丢段**（`EduPiDuplexAudioModule.swift`）：修复 48kHz 真机麦克风直接写 24kbps AAC 易抛错被静默吞掉的问题，改为 `AVAudioConverter` 统一降采样至 16kHz 单声道 24kbps AAC（45 分钟约 8 MB，每 2 分钟安全分段落盘）+ 三级码率/PCM 兜底回退；`SFSpeechRecognizer` 补齐代次防竞态与报错/静音超时后退避自动续段；预分配复用 `vDSP` FFT setup 避免长课 6 万次堆分配；将累计声学指标、每分钟时间轴、字幕与 `manifest.json` 沉入原生层并暴露 `getClassroomMonitorState` / `listRecoverableClassroomSessions` / `discardClassroomSession`。
+  3. **云端单切片补转写与 40,000 字长课支持**（`supabase/functions/edupi-mobile-chat/index.ts`）：新增 `action: "classroom_transcribe_slice"` 单切片转写接口并将 `classroom_post_review` 字幕上限扩至 40,000 字，热更部署至 `ubuntu@43.134.4.108` 并通过公网冒烟（`LIVE_SLICE_ASR_ROUTE_OK`）。
+  4. **前端切页不断录、崩溃恢复与全量切片补转写**（`mobile/src/app/classroom-live.tsx`、`mobile/src/components/GlobalWalkieTalkieHost.tsx`、`mobile/src/app/_layout.tsx`、`mobile/src/api/chat.ts`）：移除离开页面即 `stopClassroomLiveMonitor` 的破坏性清理，修复 `stages` 依赖导致每秒拆装监听的 bug；挂载与回前台同步原生状态；支持未完成崩溃录音一键恢复整理；下课（及弱网离线队列回放）若字幕覆盖率偏低，按全量切片（最多 45 段 = 90 分钟）两两并发补全转写并实时显示进度，告别旧版只传前 2 段；保护课堂实录灵动岛不被后台 AI 轮询误关，切出页面顶部保留「后台课堂实录中」返回胶囊并防对讲机抢麦。
+- **实测与发版证据（2026-12-01）**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**。
+  - 原生配置与编译：`expo prebuild -p ios --clean` 后实测 `ios/EduPi/Info.plist` 含 `UIBackgroundModes = [audio, remote-notification]`（`INFO_PLIST_AUDIO_BG_VERIFIED`）；`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (43)`）一次编译通过（`ARCHIVE_B43_SUCCEEDED`）。
+  - TestFlight 上传与云端入库：`xcodebuild -exportArchive` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-12-01 14:52 +08:00）；WorkClaw `edupi.app_releases` 已入库 Build 43。
+  - 产物清理：已清理 `/tmp/edupi-tf-archive-b43` 与 gitignored `mobile/ios/`。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成（通常 5–15 分钟）后，在实体 iPhone 更新 `1.0.0 (43)` 实测 40–45 分钟锁屏放讲台连录、课中切出查学生/拍板书/来电恢复及下课全量整理效果。

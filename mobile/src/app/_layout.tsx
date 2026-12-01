@@ -17,7 +17,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { consumeEduPiSharedInbox } from 'edupi-duplex-audio';
-import { generateClassroomPostReview } from '@/api';
+import { generateClassroomPostReview, transcribeClassroomSlice } from '@/api';
 import {
   requestUrgentCallDeepLinkAnswer,
   UrgentIncomingCallHost,
@@ -36,24 +36,47 @@ import {
 } from '@/utils/queryCachePersist';
 
 registerClassroomReviewUploader(async (workspaceId, payload) => {
-  const audioSlicesBase64: string[] = [];
-  if (payload.liveTranscript.trim().length < 40 && payload.audioUris.length > 0) {
-    for (const uri of payload.audioUris.slice(0, 2)) {
+  let finalTranscript = payload.liveTranscript.trim();
+  const durationSec = Math.max(1, payload.acoustics.durationSec || 1);
+  const charsPerMin = finalTranscript.length / Math.max(1, durationSec / 60);
+  const needsCatchup =
+    payload.audioUris.length > 0 &&
+    (finalTranscript.length < 40 || (durationSec >= 180 && charsPerMin < 18));
+
+  if (needsCatchup) {
+    const targetSlices = payload.audioUris.slice(0, 45);
+    const total = targetSlices.length;
+    const parts: string[] = [];
+    for (let idx = 0; idx < total; idx += 1) {
       try {
-        const b64 = await readRecordingUriAsBase64(uri);
-        if (b64) audioSlicesBase64.push(b64);
+        const b64 = await readRecordingUriAsBase64(targetSlices[idx]);
+        if (!b64 || b64.length < 200) continue;
+        const tr = await transcribeClassroomSlice(workspaceId, {
+          audioBase64: b64,
+          sliceIndex: idx + 1,
+          totalSlices: total,
+        });
+        if (tr.transcript?.trim()) {
+          const startMin = idx * 2;
+          parts.push(`[${String(startMin).padStart(2, '0')}:00] ${tr.transcript.trim()}`);
+        }
       } catch {
-        // ignore missing local slice
+        // best effort per slice
       }
     }
+    const merged = parts.join('\n').trim();
+    if (merged.length > finalTranscript.length) {
+      finalTranscript = merged;
+    }
   }
+
   await generateClassroomPostReview(workspaceId, {
     lessonTitle: payload.sessionTitle,
     subject: payload.subject,
     className: payload.className,
-    durationSec: payload.acoustics.durationSec,
-    liveTranscript: payload.liveTranscript,
-    audioSlicesBase64,
+    durationSec,
+    liveTranscript: finalTranscript,
+    audioSlicesBase64: [],
     stages: payload.stages,
     checklist: payload.checklistItems,
     acoustics: payload.acoustics as unknown as Record<string, unknown>,

@@ -102,11 +102,72 @@ export interface ClassroomStartResult {
   error?: string;
 }
 
+export interface ClassroomNativeAcoustics {
+  durationSec: number;
+  teacherSpeakPct: number;
+  studentTurnPct: number;
+  choralOrDiscussPct: number;
+  silenceThinkPct: number;
+  waitTimeCount: number;
+  longestTeacherMonologueSec: number;
+  timelineBins: {
+    minute: number;
+    energyDb: number;
+    participationScore: number;
+    mode: 'teacher' | 'student' | 'discuss' | 'silence';
+  }[];
+}
+
+export interface ClassroomStateChangeEvent {
+  event: 'interrupted' | 'recovered' | 'recovery_failed' | 'slice_error';
+  reason?: string;
+  interrupted: boolean;
+  recoveryCount: number;
+  sliceCount?: number;
+  message?: string;
+}
+
+export interface ClassroomMonitorStateSnapshot {
+  running: boolean;
+  sessionId: string;
+  lessonTitle: string;
+  subject: string;
+  className: string;
+  elapsedSec: number;
+  sliceCount: number;
+  sliceUris: string[];
+  transcript: string;
+  acoustics: ClassroomNativeAcoustics;
+  interrupted: boolean;
+  recoveryCount: number;
+  onDeviceSpeechSupported: boolean;
+  lastError: string;
+}
+
+export interface RecoverableClassroomSession {
+  sessionId: string;
+  lessonTitle: string;
+  subject: string;
+  className: string;
+  startedAt: number;
+  updatedAt: number;
+  elapsedSec: number;
+  sliceCount: number;
+  sliceUris: string[];
+  transcript: string;
+  acoustics: ClassroomNativeAcoustics;
+  recoveryCount?: number;
+}
+
 export interface ClassroomStopResult {
   ok: boolean;
+  sessionId?: string;
   elapsedSec: number;
   sliceUris: string[];
   finalTranscript: string;
+  acoustics?: ClassroomNativeAcoustics;
+  recoveryCount?: number;
+  lastError?: string;
 }
 
 interface NativeEduPiDuplexAudio {
@@ -128,6 +189,10 @@ interface NativeEduPiDuplexAudio {
   zhixueCreateNativeQr(): Promise<ZhixueNativeQrCreateResult>;
   zhixuePollNativeQr(deviceId: string, codeId: string): Promise<ZhixueNativeQrPollResult>;
   startClassroomMonitor(sessionId: string, enableOnDeviceSpeech: boolean): Promise<ClassroomStartResult>;
+  setClassroomMetadata(lessonTitle: string, subject: string, className: string): void;
+  getClassroomMonitorState(): ClassroomMonitorStateSnapshot;
+  listRecoverableClassroomSessions(): RecoverableClassroomSession[];
+  discardClassroomSession(sessionId: string): boolean;
   rotateClassroomSlice(): Promise<{ ok: boolean; sliceCount: number }>;
   stopClassroomMonitor(): Promise<ClassroomStopResult>;
   addListener(
@@ -149,6 +214,10 @@ interface NativeEduPiDuplexAudio {
   addListener(
     eventName: 'onClassroomTranscript',
     listener: (event: ClassroomTranscriptEvent) => void,
+  ): { remove(): void };
+  addListener(
+    eventName: 'onClassroomStateChange',
+    listener: (event: ClassroomStateChangeEvent) => void,
   ): { remove(): void };
 }
 
@@ -445,4 +514,58 @@ export function subscribeClassroomTranscript(
 ): { remove(): void } {
   if (!nativeModule) return { remove() {} };
   return nativeModule.addListener('onClassroomTranscript', listener);
+}
+
+export function subscribeClassroomStateChange(
+  listener: (event: ClassroomStateChangeEvent) => void,
+): { remove(): void } {
+  if (!nativeModule) return { remove() {} };
+  return nativeModule.addListener('onClassroomStateChange', listener);
+}
+
+export function setClassroomLiveMetadata(
+  lessonTitle: string,
+  subject: string,
+  className: string,
+): void {
+  if (!nativeModule || typeof nativeModule.setClassroomMetadata !== 'function') return;
+  try {
+    nativeModule.setClassroomMetadata(lessonTitle, subject, className);
+  } catch {
+    // non-fatal
+  }
+}
+
+export function getClassroomLiveMonitorState(): ClassroomMonitorStateSnapshot | null {
+  if (!nativeModule || typeof nativeModule.getClassroomMonitorState !== 'function') {
+    return null;
+  }
+  try {
+    return nativeModule.getClassroomMonitorState();
+  } catch {
+    return null;
+  }
+}
+
+export function listRecoverableClassroomSessions(): RecoverableClassroomSession[] {
+  if (!nativeModule || typeof nativeModule.listRecoverableClassroomSessions !== 'function') {
+    return [];
+  }
+  try {
+    const rows = nativeModule.listRecoverableClassroomSessions();
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+export function discardRecoverableClassroomSession(sessionId: string): boolean {
+  if (!nativeModule || typeof nativeModule.discardClassroomSession !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(nativeModule.discardClassroomSession(sessionId));
+  } catch {
+    return false;
+  }
 }

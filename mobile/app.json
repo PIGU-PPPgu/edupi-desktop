@@ -10,13 +10,16 @@
     "ios": {
       "bundleIdentifier": "com.abcwyc.edupi",
       "appleTeamId": "BY3XZG2839",
-      "buildNumber": "42",
+      "buildNumber": "43",
       "usesAppleSignIn": true,
       "supportsTablet": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSSupportsLiveActivities": true,
         "NSSupportsLiveActivitiesFrequentUpdates": true,
+        "UIBackgroundModes": [
+          "audio"
+        ],
         "CFBundleDevelopmentRegion": "zh_CN",
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoadsInWebContent": true,
@@ -50,7 +53,9 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "EduPi 需要使用麦克风进行随手留痕语音记录与课堂录音转写。"
+          "microphonePermission": "EduPi 需要使用麦克风进行随手留痕语音记录与课堂录音转写。",
+          "enableBackgroundRecording": true,
+          "enableBackgroundPlayback": true
         }
       ],
       [

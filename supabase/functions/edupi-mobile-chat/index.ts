@@ -6592,6 +6592,69 @@ async function handlePost(request: Request): Promise<Response> {
     });
   }
 
+  // M55: Per-slice Cloud ASR for Long-Duration Classroom Recordings (45–90+ min)
+  if (action === "classroom_transcribe_slice") {
+    const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64.trim() : "";
+    const sliceIndex = typeof body.slice_index === "number" ? Math.max(1, Math.round(body.slice_index)) : 1;
+    const totalSlices = typeof body.total_slices === "number" ? Math.max(sliceIndex, Math.round(body.total_slices)) : sliceIndex;
+    if (audioBase64.length < 200) {
+      return json({ ok: true, slice_index: sliceIndex, total_slices: totalSlices, transcript: "", asr_source: "empty" });
+    }
+    if (audioBase64.length > 6_500_000) {
+      throw new ApiError(413, "slice_too_large", "单段音频切片过大，请分段上传");
+    }
+
+    const voiceAuth = await authorizeAndConsumeVoiceCall({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userEmail: context.user.email,
+      consumeQuota: false,
+    });
+    if (!voiceAuth.allowed) {
+      throw new ApiError(402, "voice_asr_unavailable", voiceAuth.reason || "当前未配置可用的云端语音转写服务");
+    }
+
+    let transcript = "";
+    let asrSource = "none";
+    try {
+      const fast = await transcribeWithOpenAiFast(
+        audioBase64,
+        voiceAuth.using_custom_key && voiceAuth.effective_kind === "openai" ? voiceAuth.custom_api_key : null,
+      );
+      if (fast?.transcript?.trim()) {
+        transcript = fast.transcript.trim();
+        asrSource = "openai_whisper";
+      }
+    } catch {
+      // fallback to Qwen ASR
+    }
+    if (!transcript) {
+      const qcfgBase = resolveQwenVoiceConfig();
+      const qcfg = voiceAuth.using_custom_key && voiceAuth.effective_kind === "qwen" && voiceAuth.custom_api_key && qcfgBase
+        ? { ...qcfgBase, apiKey: voiceAuth.custom_api_key }
+        : qcfgBase;
+      if (qcfg) {
+        try {
+          const qRes = await runQwenRealtimeAudio(qcfg, { mode: "asr_only", audioBase64 });
+          if (qRes.user_transcript?.trim()) {
+            transcript = qRes.user_transcript.trim();
+            asrSource = "qwen_asr";
+          }
+        } catch {
+          // best effort
+        }
+      }
+    }
+
+    return json({
+      ok: true,
+      slice_index: sliceIndex,
+      total_slices: totalSlices,
+      transcript,
+      asr_source: asrSource,
+    });
+  }
+
   // M45: Post-Class Auto Transcribe + Obsidian Evidence-Grade Classroom Review
   if (action === "classroom_post_review") {
     const llmCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
@@ -6604,7 +6667,7 @@ async function handlePost(request: Request): Promise<Response> {
     const className = text(body.class_name, 60) || "当前班级";
     const durationSec = typeof body.duration_sec === "number" ? Math.max(1, Math.round(body.duration_sec)) : 0;
     const autoDeleteDays = typeof body.auto_delete_audio_days === "number" ? body.auto_delete_audio_days : 7;
-    let transcript = longText(body.live_transcript, 24000) || "";
+    let transcript = longText(body.live_transcript, 40000) || "";
 
     // Optional cloud high-precision ASR fallback when on-device speech caption was empty or sparse
     const slicesB64 = Array.isArray(body.audio_slices_base64)

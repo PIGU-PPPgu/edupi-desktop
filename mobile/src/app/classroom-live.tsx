@@ -13,6 +13,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Pressable,
   ScrollView,
   Share,
@@ -24,17 +25,25 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
+  discardRecoverableClassroomSession,
   endAiLiveActivity,
+  getClassroomLiveMonitorState,
+  listRecoverableClassroomSessions,
+  setClassroomLiveMetadata,
   startClassroomLiveMonitor,
   startOrUpdateAiLiveActivity,
   stopClassroomLiveMonitor,
   subscribeClassroomMetrics,
+  subscribeClassroomStateChange,
   subscribeClassroomTranscript,
   type ClassroomAcousticMetricsEvent,
+  type ClassroomNativeAcoustics,
+  type RecoverableClassroomSession,
 } from 'edupi-duplex-audio';
 import {
   generateClassroomPostReview,
   requestClassroomLiveNudge,
+  transcribeClassroomSlice,
   type ClassroomAdaptiveDimension,
   type ClassroomLiveNudgeResponse,
   type ClassroomPostReviewResponse,
@@ -172,6 +181,11 @@ export default function ClassroomLiveScreen() {
   const [nudgeLoading, setNudgeLoading] = useState(false);
   const [latestNudge, setLatestNudge] = useState<ClassroomLiveNudgeResponse | null>(null);
   const [sliceCount, setSliceCount] = useState(0);
+  const [interrupted, setInterrupted] = useState(false);
+  const [recoveryCount, setRecoveryCount] = useState(0);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [recoverableSessions, setRecoverableSessions] = useState<RecoverableClassroomSession[]>([]);
+  const [reviewProgressText, setReviewProgressText] = useState('小派正在评估本节课的有效信号…');
 
   // Post-class adaptive review state
   const [reviewResult, setReviewResult] = useState<ClassroomPostReviewResponse | null>(null);
@@ -179,7 +193,7 @@ export default function ClassroomLiveScreen() {
   const [showFullMarkdown, setShowFullMarkdown] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
 
-  // Refs for low-overhead aggregation across 40-minute class
+  // Refs for low-overhead aggregation across 45-90 minute lessons
   const sessionIdRef = useRef('cls-pending');
   const modeCountsRef = useRef({ teacher: 0, student: 0, discuss: 0, silence: 0 });
   const longestMonologueRef = useRef(0);
@@ -190,21 +204,66 @@ export default function ClassroomLiveScreen() {
   const stageElapsedRef = useRef(0);
   const timelineBinsRef = useRef<ClassroomAcousticSummary['timelineBins']>([]);
   const liveTranscriptRef = useRef('');
+  const stagesRef = useRef<EditableStage[]>(stages);
 
   useEffect(() => {
     activeStageIdxRef.current = activeStageIdx;
   }, [activeStageIdx]);
 
   useEffect(() => {
+    stagesRef.current = stages;
+  }, [stages]);
+
+  useEffect(() => {
     liveTranscriptRef.current = liveTranscript;
   }, [liveTranscript]);
 
+  // Sync authoritative native Swift classroom state on mount & foreground return
+  // (ensures 45-90 min locked-screen recordings & tab switches NEVER lose timer, slices, or transcript!)
+  const syncFromNativeState = useCallback(() => {
+    const snap = getClassroomLiveMonitorState();
+    if (snap && snap.running) {
+      sessionIdRef.current = snap.sessionId || sessionIdRef.current;
+      if (snap.lessonTitle) setLessonTitle(snap.lessonTitle);
+      if (snap.subject) setSubject(snap.subject);
+      if (snap.className) setClassName(snap.className);
+      setElapsedSec(snap.elapsedSec);
+      setSliceCount(snap.sliceCount);
+      if (snap.transcript) {
+        setLiveTranscript(snap.transcript);
+        liveTranscriptRef.current = snap.transcript;
+      }
+      setInterrupted(snap.interrupted);
+      setRecoveryCount(snap.recoveryCount);
+      setOnDeviceSpeechActive(snap.onDeviceSpeechSupported);
+      if (snap.interrupted) {
+        setStatusNotice('系统音频被临时打断（来电/相机/通知），结束后将自动恢复续录');
+      } else if (snap.recoveryCount > 0) {
+        setStatusNotice(`后台稳态保护生效中 · 已自动续录 ${snap.recoveryCount} 次`);
+      }
+      setPhase((cur) => (cur === 'setup' ? 'live' : cur));
+      return;
+    }
+    setRecoverableSessions(listRecoverableClassroomSessions());
+  }, []);
+
+  useEffect(() => {
+    const initTimer = setTimeout(() => {
+      syncFromNativeState();
+    }, 0);
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        syncFromNativeState();
+      }
+    });
+    return () => {
+      clearTimeout(initTimer);
+      appSub.remove();
+    };
+  }, [syncFromNativeState]);
+
   const fakeQuestionCount = useMemo(
     () => countPatternMatches(liveTranscript, /是不是|对吧|对不对|好不好|懂了吗|明白了吗/gu),
-    [liveTranscript],
-  );
-  const realQuestionCount = useMemo(
-    () => countPatternMatches(liveTranscript, /为什么|怎么证明|依据是什么|反例|说一下理由|怎么判断|[？?]/gu),
     [liveTranscript],
   );
 
@@ -307,7 +366,9 @@ export default function ClassroomLiveScreen() {
     workspaceId,
   ]);
 
-  // Subscribe to 1Hz native acoustic metrics + on-device captions while live
+  // Subscribe to 1Hz native acoustic metrics + on-device captions + self-healing state events while live.
+  // NOTE: Uses stagesRef instead of stages in deps so custom stages NEVER tear down native listeners every second!
+  // NOTE: Intentionally does NOT stop native recording on screen unmount — teachers can freely leave & return!
   useEffect(() => {
     if (phase !== 'live') return;
 
@@ -333,7 +394,7 @@ export default function ClassroomLiveScreen() {
       }
       prevWaitTimeRef.current = ev.isWaitTime;
 
-      if (stages.length > 0) {
+      if (stagesRef.current.length > 0) {
         stageElapsedRef.current += 1;
         setStageElapsedSec(stageElapsedRef.current);
         setStages((prev) =>
@@ -353,13 +414,13 @@ export default function ClassroomLiveScreen() {
       }
 
       if (ev.elapsedSec % 10 === 0) {
-        const st = stages[activeStageIdxRef.current];
+        const st = stagesRef.current[activeStageIdxRef.current];
         startOrUpdateAiLiveActivity({
           sessionId: sessionIdRef.current,
           activityKind: 'ai_task',
           status: 'running',
           taskTitle: `${className} · ${st?.title || lessonTitle}`,
-          stepText: `${MODE_META[ev.mode].label} · 已录 ${formatClock(ev.elapsedSec)}`,
+          stepText: `${MODE_META[ev.mode].label} · 已录 ${formatClock(ev.elapsedSec)} · ${ev.sliceCount} 段`,
           runnerLabel: '息屏实录',
           progress: Math.min(0.98, ev.elapsedSec / Math.max(60, totalPlannedMin * 60)),
         });
@@ -374,20 +435,25 @@ export default function ClassroomLiveScreen() {
       if (ev.onDevice) setOnDeviceSpeechActive(true);
     });
 
+    const stateSub = subscribeClassroomStateChange((ev) => {
+      setInterrupted(Boolean(ev.interrupted));
+      if (typeof ev.recoveryCount === 'number') setRecoveryCount(ev.recoveryCount);
+      if (typeof ev.sliceCount === 'number') setSliceCount(ev.sliceCount);
+      if (ev.event === 'interrupted') {
+        setStatusNotice(ev.message || '系统音频被临时打断，结束后将自动继续录制');
+      } else if (ev.event === 'recovered') {
+        setStatusNotice(`录音已自动恢复续录（共恢复 ${ev.recoveryCount} 次）`);
+      } else if (ev.message) {
+        setStatusNotice(ev.message);
+      }
+    });
+
     return () => {
       metricsSub.remove();
       transcriptSub.remove();
+      stateSub.remove();
     };
-  }, [className, lessonTitle, matchChecklistWithSpeech, phase, stages, totalPlannedMin]);
-
-  useEffect(() => {
-    return () => {
-      if (phase === 'live') {
-        void stopClassroomLiveMonitor();
-        endAiLiveActivity({ sessionId: sessionIdRef.current, status: 'completed', dismissAfterSeconds: 2 });
-      }
-    };
-  }, [phase]);
+  }, [className, lessonTitle, matchChecklistWithSpeech, phase, totalPlannedMin]);
 
   const handleStartClass = async () => {
     triggerMediumHaptic();
@@ -414,6 +480,9 @@ export default function ClassroomLiveScreen() {
     setHandledProposalKeys({});
     setShowFullMarkdown(false);
     setSliceCount(1);
+    setInterrupted(false);
+    setRecoveryCount(0);
+    setStatusNotice(null);
     setStages((prev) => prev.map((s) => ({ ...s, actualSeconds: 0 })));
 
     const res = await startClassroomLiveMonitor(sessionIdRef.current, true);
@@ -422,6 +491,11 @@ export default function ClassroomLiveScreen() {
       showToast(res.error || '启动课堂录音引擎失败', 'error');
       return;
     }
+    setClassroomLiveMetadata(
+      lessonTitle.trim() || '本节课堂实录',
+      subject.trim(),
+      className.trim(),
+    );
     setOnDeviceSpeechActive(Boolean(res.onDeviceSpeechSupported));
     setPhase('live');
     startOrUpdateAiLiveActivity({
@@ -429,11 +503,11 @@ export default function ClassroomLiveScreen() {
       activityKind: 'ai_task',
       status: 'running',
       taskTitle: `${className} · ${lessonTitle}`,
-      stepText: '已开始息屏静默实录，放心放讲台上课',
+      stepText: '息屏稳态实录已启动，锁屏或切出页面也不会中断',
       runnerLabel: '息屏实录',
       progress: 0.05,
     });
-    showToast('已开始课堂实录，直接息屏放讲台即可', 'success');
+    showToast('已开始课堂实录，直接锁屏放讲台即可（支持 45–90 分钟连录）', 'success');
   };
 
   const handleSilentBoardSnap = async () => {
@@ -465,6 +539,200 @@ export default function ClassroomLiveScreen() {
     }
   };
 
+  const submitClassroomReviewPipeline = async (opts: {
+    sessionId: string;
+    title: string;
+    subj: string;
+    clsName: string;
+    durationSec: number;
+    nativeAcoustics?: ClassroomNativeAcoustics;
+    sliceUris: string[];
+    rawTranscript: string;
+    stageSnapshots: ClassroomStageSnapshot[];
+    isRecovered?: boolean;
+  }) => {
+    if (!workspaceId) {
+      setPhase('setup');
+      return;
+    }
+
+    setPhase('reviewing');
+    setReviewProgressText('小派正在整理课堂语音与有效信号…');
+
+    let finalTranscript = opts.rawTranscript.trim();
+    const durationMin = Math.max(1, opts.durationSec / 60);
+    const charsPerMin = finalTranscript.length / durationMin;
+
+    // For long lessons (45-90 min), if on-device speech had low coverage or was paused by iOS background throttling,
+    // transcribe ALL saved 2-minute slices in batches of 2 so ZERO minutes are dropped (no 2-slice truncation!).
+    const needsCloudCatchup =
+      opts.sliceUris.length > 0 &&
+      (finalTranscript.length < 40 || (opts.durationSec >= 180 && charsPerMin < 18));
+
+    let sliceNetworkFailed = false;
+    if (needsCloudCatchup) {
+      const targetSlices = opts.sliceUris.slice(0, 45); // up to 90 minutes
+      const total = targetSlices.length;
+      const results: string[] = new Array(total).fill('');
+      let completed = 0;
+
+      for (let i = 0; i < total; i += 2) {
+        const batchIndices = [i, ...(i + 1 < total ? [i + 1] : [])];
+        setReviewProgressText(`正在补全长录音转写（${completed} / ${total} 段）…`);
+        await Promise.all(
+          batchIndices.map(async (idx) => {
+            try {
+              const b64 = await readRecordingUriAsBase64(targetSlices[idx]);
+              if (!b64 || b64.length < 200) return;
+              const tr = await transcribeClassroomSlice(workspaceId, {
+                audioBase64: b64,
+                sliceIndex: idx + 1,
+                totalSlices: total,
+              });
+              if (tr.transcript?.trim()) {
+                const startMin = idx * 2;
+                const tag = `[${String(startMin).padStart(2, '0')}:00]`;
+                results[idx] = `${tag} ${tr.transcript.trim()}`;
+              }
+            } catch (err) {
+              if (isLikelyNetworkError(err)) {
+                sliceNetworkFailed = true;
+              }
+            } finally {
+              completed += 1;
+            }
+          }),
+        );
+        if (sliceNetworkFailed) break;
+      }
+
+      const mergedCloud = results.filter(Boolean).join('\n').trim();
+      if (mergedCloud.length > finalTranscript.length) {
+        finalTranscript = mergedCloud;
+      }
+    }
+
+    const counts = modeCountsRef.current;
+    const totalTicks = Math.max(1, counts.teacher + counts.student + counts.discuss + counts.silence);
+    const mergedFakeQ = countPatternMatches(finalTranscript, /是不是|对吧|对不对|好不好|懂了吗|明白了吗/gu);
+    const mergedRealQ = countPatternMatches(
+      finalTranscript,
+      /为什么|怎么证明|依据是什么|反例|说一下理由|怎么判断|[？?]/gu,
+    );
+
+    const acoustics: ClassroomAcousticSummary = opts.nativeAcoustics
+      ? {
+          durationSec: Math.max(1, opts.nativeAcoustics.durationSec || opts.durationSec),
+          teacherSpeakPct: opts.nativeAcoustics.teacherSpeakPct,
+          studentTurnPct: opts.nativeAcoustics.studentTurnPct,
+          choralOrDiscussPct: opts.nativeAcoustics.choralOrDiscussPct,
+          silenceThinkPct: opts.nativeAcoustics.silenceThinkPct,
+          waitTimeCount: opts.nativeAcoustics.waitTimeCount,
+          longestTeacherMonologueSec: opts.nativeAcoustics.longestTeacherMonologueSec,
+          fakeQuestionCount: mergedFakeQ,
+          realQuestionCount: mergedRealQ,
+          timelineBins: opts.nativeAcoustics.timelineBins ?? [],
+        }
+      : {
+          durationSec: Math.max(1, opts.durationSec),
+          teacherSpeakPct: Math.round((counts.teacher / totalTicks) * 100),
+          studentTurnPct: Math.round((counts.student / totalTicks) * 100),
+          choralOrDiscussPct: Math.round((counts.discuss / totalTicks) * 100),
+          silenceThinkPct: Math.round((counts.silence / totalTicks) * 100),
+          waitTimeCount: waitTimeTotalRef.current,
+          longestTeacherMonologueSec: longestMonologueRef.current,
+          fakeQuestionCount: mergedFakeQ,
+          realQuestionCount: mergedRealQ,
+          timelineBins: timelineBinsRef.current,
+        };
+
+    const enqueueForWeakNetwork = () => {
+      const durableSlices = opts.sliceUris.map((u, i) =>
+        persistFileForOutbox(u, `${opts.sessionId}-slice-${i + 1}.m4a`),
+      );
+      enqueueOfflineOutbox({
+        workspaceId,
+        kind: 'classroom_review_upload',
+        label: `待补传课堂实录：《${opts.title}》(${formatClock(acoustics.durationSec)})`,
+        payload: {
+          sessionTitle: opts.title,
+          subject: opts.subj,
+          className: opts.clsName,
+          audioUris: durableSlices,
+          liveTranscript: finalTranscript,
+          checklistItems: checklist.map((c) => ({ text: c.text, covered: c.covered })),
+          stages: opts.stageSnapshots,
+          acoustics,
+          boardSnaps,
+          autoDeleteAudioDays: autoDeleteDays,
+        },
+      });
+      if (opts.isRecovered) {
+        discardRecoverableClassroomSession(opts.sessionId);
+        setRecoverableSessions(listRecoverableClassroomSessions());
+      }
+      triggerSuccessHaptic();
+      showToast('当前信号弱：完整录音已安全存本机，联网后自动整理观察', 'info');
+      router.back();
+    };
+
+    if (sliceNetworkFailed && finalTranscript.length < 40) {
+      enqueueForWeakNetwork();
+      return;
+    }
+
+    setReviewProgressText('小派正在结合整节课堂实录整理简洁观察…');
+
+    try {
+      const review = await generateClassroomPostReview(workspaceId, {
+        lessonTitle: opts.title,
+        subject: opts.subj,
+        className: opts.clsName,
+        durationSec: acoustics.durationSec,
+        liveTranscript: finalTranscript,
+        audioSlicesBase64: [],
+        stages: opts.stageSnapshots,
+        checklist: checklist.map((c) => ({ text: c.text, covered: c.covered })),
+        acoustics: acoustics as unknown as Record<string, unknown>,
+        boardSnaps: boardSnaps.map((b) => ({ timestampSec: b.timestampSec, note: b.note })),
+        autoDeleteAudioDays: autoDeleteDays,
+      });
+
+      if (opts.isRecovered) {
+        discardRecoverableClassroomSession(opts.sessionId);
+        setRecoverableSessions(listRecoverableClassroomSessions());
+      } else if (autoDeleteDays === 0) {
+        for (const u of opts.sliceUris) {
+          try {
+            const f = new ExpoFile(u);
+            if (f.exists) f.delete();
+          } catch {
+            // non-fatal
+          }
+        }
+      }
+
+      setReviewResult(review);
+      if (review.profile) {
+        queryClient.setQueryData(queryKeys.classroomProfile(workspaceId), review.profile);
+      } else {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.classroomProfile(workspaceId) });
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts(workspaceId) });
+      setPhase('review');
+      triggerSuccessHaptic();
+      showToast('本节观察已整理完成', 'success');
+    } catch (err) {
+      if (isLikelyNetworkError(err)) {
+        enqueueForWeakNetwork();
+        return;
+      }
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '整理观察失败', 'error');
+      setPhase('setup');
+    }
+  };
+
   const handleFinishClassAndReview = async () => {
     Alert.alert('结束本节课堂实录？', '小派将结合真实课堂内容先评估有效信号，整理简洁的课后观察。', [
       { text: '继续录制', style: 'cancel' },
@@ -483,120 +751,47 @@ export default function ClassroomLiveScreen() {
               dismissAfterSeconds: 20,
             });
 
-            const counts = modeCountsRef.current;
-            const totalTicks = Math.max(
-              1,
-              counts.teacher + counts.student + counts.discuss + counts.silence,
-            );
-            const acoustics: ClassroomAcousticSummary = {
-              durationSec: Math.max(1, stopRes.elapsedSec || elapsedSec),
-              teacherSpeakPct: Math.round((counts.teacher / totalTicks) * 100),
-              studentTurnPct: Math.round((counts.student / totalTicks) * 100),
-              choralOrDiscussPct: Math.round((counts.discuss / totalTicks) * 100),
-              silenceThinkPct: Math.round((counts.silence / totalTicks) * 100),
-              waitTimeCount: waitTimeTotalRef.current,
-              longestTeacherMonologueSec: longestMonologueRef.current,
-              fakeQuestionCount,
-              realQuestionCount,
-              timelineBins: timelineBinsRef.current,
-            };
-
-            const finalTranscript = (stopRes.finalTranscript || liveTranscriptRef.current || '').trim();
-            const stageSnapshots: ClassroomStageSnapshot[] = stages.map((s) => ({
+            const stageSnapshots: ClassroomStageSnapshot[] = stagesRef.current.map((s) => ({
               id: s.id,
               title: s.title,
               plannedMinutes: s.plannedMinutes,
               actualSeconds: s.actualSeconds,
             }));
 
-            if (!workspaceId) {
-              setPhase('setup');
-              return;
-            }
-
-            const audioSlicesBase64: string[] = [];
-            if (finalTranscript.length < 40 && stopRes.sliceUris.length > 0) {
-              for (const u of stopRes.sliceUris.slice(0, 2)) {
-                try {
-                  const b64 = await readRecordingUriAsBase64(u);
-                  if (b64) audioSlicesBase64.push(b64);
-                } catch {
-                  // ignore unreadable slice
-                }
-              }
-            }
-
-            try {
-              const review = await generateClassroomPostReview(workspaceId, {
-                lessonTitle: lessonTitle.trim() || '课堂实录',
-                subject: subject.trim(),
-                className: className.trim(),
-                durationSec: acoustics.durationSec,
-                liveTranscript: finalTranscript,
-                audioSlicesBase64,
-                stages: stageSnapshots,
-                checklist: checklist.map((c) => ({ text: c.text, covered: c.covered })),
-                acoustics: acoustics as unknown as Record<string, unknown>,
-                boardSnaps: boardSnaps.map((b) => ({ timestampSec: b.timestampSec, note: b.note })),
-                autoDeleteAudioDays: autoDeleteDays,
-              });
-
-              if (autoDeleteDays === 0) {
-                for (const u of stopRes.sliceUris) {
-                  try {
-                    const f = new ExpoFile(u);
-                    if (f.exists) f.delete();
-                  } catch {
-                    // non-fatal
-                  }
-                }
-              }
-
-              setReviewResult(review);
-              if (review.profile) {
-                queryClient.setQueryData(queryKeys.classroomProfile(workspaceId), review.profile);
-              } else {
-                void queryClient.invalidateQueries({ queryKey: queryKeys.classroomProfile(workspaceId) });
-              }
-              void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts(workspaceId) });
-              setPhase('review');
-              triggerSuccessHaptic();
-              showToast('本节观察已整理完成', 'success');
-            } catch (err) {
-              if (isLikelyNetworkError(err)) {
-                const durableSlices = stopRes.sliceUris.map((u, i) =>
-                  persistFileForOutbox(u, `${sessionIdRef.current}-slice-${i + 1}.m4a`),
-                );
-                enqueueOfflineOutbox({
-                  workspaceId,
-                  kind: 'classroom_review_upload',
-                  label: `待补传课堂实录：《${lessonTitle}》(${formatClock(acoustics.durationSec)})`,
-                  payload: {
-                    sessionTitle: lessonTitle.trim() || '课堂实录',
-                    subject: subject.trim(),
-                    className: className.trim(),
-                    audioUris: durableSlices,
-                    liveTranscript: finalTranscript,
-                    checklistItems: checklist.map((c) => ({ text: c.text, covered: c.covered })),
-                    stages: stageSnapshots,
-                    acoustics,
-                    boardSnaps,
-                    autoDeleteAudioDays: autoDeleteDays,
-                  },
-                });
-                triggerSuccessHaptic();
-                showToast('当前信号弱：录音已安全存本机，联网后自动整理观察', 'info');
-                router.back();
-                return;
-              }
-              triggerErrorHaptic();
-              showToast(err instanceof Error ? err.message : '整理观察失败', 'error');
-              setPhase('setup');
-            }
+            await submitClassroomReviewPipeline({
+              sessionId: stopRes.sessionId || sessionIdRef.current,
+              title: lessonTitle.trim() || '课堂实录',
+              subj: subject.trim(),
+              clsName: className.trim(),
+              durationSec: Math.max(1, stopRes.elapsedSec || elapsedSec),
+              nativeAcoustics: stopRes.acoustics,
+              sliceUris: stopRes.sliceUris,
+              rawTranscript: stopRes.finalTranscript || liveTranscriptRef.current || '',
+              stageSnapshots,
+            });
           })();
         },
       },
     ]);
+  };
+
+  const handleRecoverSession = (rec: RecoverableClassroomSession) => {
+    triggerMediumHaptic();
+    setLessonTitle(rec.lessonTitle || '恢复的课堂实录');
+    if (rec.subject) setSubject(rec.subject);
+    if (rec.className) setClassName(rec.className);
+    void submitClassroomReviewPipeline({
+      sessionId: rec.sessionId,
+      title: rec.lessonTitle || '恢复的课堂实录',
+      subj: rec.subject || subject.trim(),
+      clsName: rec.className || className.trim(),
+      durationSec: Math.max(1, rec.elapsedSec || rec.sliceCount * 120),
+      nativeAcoustics: rec.acoustics,
+      sliceUris: rec.sliceUris,
+      rawTranscript: rec.transcript || '',
+      stageSnapshots: [],
+      isRecovered: true,
+    });
   };
 
   const stageLabel = profile?.stage_label || '初识观察期';
@@ -621,8 +816,9 @@ export default function ClassroomLiveScreen() {
           accessibilityRole="button"
           onPress={() => {
             if (phase === 'live') {
-              Alert.alert('正在课堂实录中', '是否先下课并整理本节观察？', [
-                { text: '继续录', style: 'cancel' },
+              Alert.alert('课堂实录进行中', '离开此页仍会在后台持续录制，顶部胶囊可随时一键返回。', [
+                { text: '后台继续录', onPress: () => router.back() },
+                { text: '留在实录页', style: 'cancel' },
                 { text: '下课整理', onPress: () => void handleFinishClassAndReview() },
               ]);
               return;
@@ -763,6 +959,56 @@ export default function ClassroomLiveScreen() {
                 />
               </View>
             </Card>
+
+            {/* Crash / Interrupted Long-Recording Recovery Card (ONLY shown if unfinished recording exists on disk!) */}
+            {recoverableSessions.length > 0 ? (
+              <View style={{ gap: spacing.xs }}>
+                <SectionHeader title="发现上次未完成的课堂录音" />
+                {recoverableSessions.slice(0, 2).map((rec) => (
+                  <Card key={rec.sessionId} variant="tinted" padding="md">
+                    <View style={{ gap: 10 }}>
+                      <View style={styles.liveStageHeader}>
+                        <SymbolIcon name="arrow.clockwise.circle.fill" size={16} color={colors.accent} />
+                        <Text
+                          numberOfLines={1}
+                          style={[typography.headline, { color: colors.text, flex: 1 }]}>
+                          {rec.lessonTitle || '未完成课堂实录'}
+                        </Text>
+                        <Pill label={`${formatClock(rec.elapsedSec)} · ${rec.sliceCount}段`} tone="accent" />
+                      </View>
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                        本机已按每 2 分钟安全落盘，可直接补全转写并整理课后观察。
+                      </Text>
+                      <View style={styles.twoCol}>
+                        <View style={{ flex: 1 }}>
+                          <Button
+                            title="恢复并整理观察"
+                            size="sm"
+                            variant="primary"
+                            fullWidth
+                            onPress={() => handleRecoverSession(rec)}
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Button
+                            title="删除旧片段"
+                            size="sm"
+                            variant="secondary"
+                            fullWidth
+                            onPress={() => {
+                              triggerLightHaptic();
+                              discardRecoverableClassroomSession(rec.sessionId);
+                              setRecoverableSessions(listRecoverableClassroomSessions());
+                              showToast('已清理未完成的录音片段', 'info');
+                            }}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  </Card>
+                ))}
+              </View>
+            ) : null}
 
             {/* AI-Proposed Emerging Dimensions (ONLY appears once AI detects patterns across recordings!) */}
             {(profile?.proposed_dimensions?.length ?? 0) > 0 ? (
@@ -1097,8 +1343,38 @@ export default function ClassroomLiveScreen() {
                     ? liveTranscript.slice(-140)
                     : onDeviceSpeechActive
                       ? '本机离线字幕就绪，下课后小派只提取真正有价值的观察。'
-                      : '分段安全录制中，下课后自动整理本节观察。'}
+                      : '每 2 分钟 16kHz 稳态分段落盘，支持 45–90 分钟锁屏连续录制。'}
                 </Text>
+
+                {interrupted || statusNotice ? (
+                  <View
+                    style={[
+                      styles.checkRow,
+                      {
+                        backgroundColor: interrupted ? colors.warningSoft : colors.surfaceSoft,
+                        borderRadius: radii.sm,
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                      },
+                    ]}>
+                    <SymbolIcon
+                      name={interrupted ? 'exclamationmark.triangle.fill' : 'checkmark.shield.fill'}
+                      size={13}
+                      color={interrupted ? colors.warning : colors.success}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        typography.caption2,
+                        { color: interrupted ? colors.warning : colors.textMuted, flex: 1 },
+                      ]}>
+                      {statusNotice ||
+                        (interrupted
+                          ? '音频被临时打断，结束后自动恢复续录'
+                          : `稳态保活中 · 已自动续录 ${recoveryCount} 次`)}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
             </Card>
 
@@ -1248,10 +1524,10 @@ export default function ClassroomLiveScreen() {
           <View style={styles.centerBox}>
             <ActivityIndicator size="large" color={colors.accent} />
             <Text style={[typography.headline, { color: colors.text, marginTop: 14 }]}>
-              小派正在评估本节课的有效信号…
+              {reviewProgressText}
             </Text>
             <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center' }]}>
-              只呈现有真实依据的观察，不硬凑固定表格；弱网时会自动暂存。
+              长录音会按每 2 分钟分段补齐转写，弱网时自动暂存本机不丢失。
             </Text>
           </View>
         ) : reviewResult ? (

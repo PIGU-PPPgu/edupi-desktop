@@ -3052,6 +3052,33 @@ export async function submitClassroomProfileFeedback(
   return res.profile;
 }
 
+export interface ClassroomSliceTranscribeResponse {
+  ok: boolean;
+  slice_index: number;
+  total_slices: number;
+  transcript: string;
+  asr_source: string;
+}
+
+export async function transcribeClassroomSlice(
+  workspaceId: string,
+  params: {
+    audioBase64: string;
+    sliceIndex: number;
+    totalSlices: number;
+  },
+): Promise<ClassroomSliceTranscribeResponse> {
+  return chatFetch<ClassroomSliceTranscribeResponse>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'classroom_transcribe_slice',
+      audio_base64: params.audioBase64,
+      slice_index: params.sliceIndex,
+      total_slices: params.totalSlices,
+    },
+  });
+}
+
 export interface ClassroomPostReviewResponse {
   ok: boolean;
   review_markdown: string;

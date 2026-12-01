@@ -550,24 +550,36 @@ public class EduPiDuplexAudioModule: Module {
   private let zhixueQrClient = ZhixueNativeQrClient()
   private let classroomQueue = DispatchQueue(label: "com.abcwyc.edupi.classroomAcoustic", qos: .userInitiated)
 
-  // Classroom Live 0-Token Acoustic Engine + On-Device Speech + 2-Minute Safe-Slice Recorder (M45)
+  // Classroom Live 0-Token Acoustic Engine + On-Device Speech + 2-Minute Safe-Slice Recorder (M45 / M55 Long-Recording Hardened)
   private var classroomEngine: AVAudioEngine?
   private var classroomRunning = false
   private var classroomSessionId = ""
+  private var classroomLessonTitle = ""
+  private var classroomSubject = ""
+  private var classroomClassName = ""
   private var classroomSliceDir: URL?
   private var classroomSliceUris: [String] = []
   private var classroomSliceIndex = 0
   private var classroomSliceFile: AVAudioFile?
+  private var classroomSliceTargetFormat: AVAudioFormat?
+  private var classroomSliceConverter: AVAudioConverter?
+  private var classroomSliceConverterSig = ""
   private var classroomSliceStartAt: TimeInterval = 0
+  private var classroomSliceWriteErrorCount = 0
   private var classroomStartAt: TimeInterval = 0
   private var classroomLastEmitAt: TimeInterval = 0
+  private var classroomLastLiveActivityAt: TimeInterval = 0
   private var classroomSilenceStreakSec: Int = 0
   private var classroomHadSpeech = false
   private var classroomSpeechEnabled = false
+  private var classroomOnDeviceSpeechSupported = false
   private var classroomSpeechRecognizer: SFSpeechRecognizer?
   private var classroomSpeechRequest: SFSpeechAudioBufferRecognitionRequest?
   private var classroomSpeechTask: SFSpeechRecognitionTask?
   private var classroomSpeechSegStartAt: TimeInterval = 0
+  private var classroomSpeechGeneration: Int = 0
+  private var classroomSpeechErrorStreak: Int = 0
+  private var classroomSpeechRestartPending = false
   private var classroomCommittedTranscript = ""
   private var classroomCurrentPartial = ""
   private var classroomEnergySum: Double = 0
@@ -576,6 +588,22 @@ public class EduPiDuplexAudioModule: Module {
   private var classroomHighSum: Double = 0
   private var classroomCentroidSum: Double = 0
   private var classroomFramesInSec: Int = 0
+  private var classroomModeCounts: [String: Int] = ["teacher": 0, "student": 0, "discuss": 0, "silence": 0]
+  private var classroomLongestMonologueSec = 0
+  private var classroomMonologueStreakSec = 0
+  private var classroomWaitTimeCount = 0
+  private var classroomPrevWaitTime = false
+  private var classroomTimelineBins: [[String: Any]] = []
+  private var classroomInterrupted = false
+  private var classroomRecoveryCount = 0
+  private var classroomLastError = ""
+  private var classroomFftSetup: FFTSetup?
+  private var classroomHannWindow: [Float] = []
+  private var classroomInterruptionObserver: NSObjectProtocol?
+  private var classroomRouteObserver: NSObjectProtocol?
+  private var classroomConfigChangeObserver: NSObjectProtocol?
+  private var classroomMediaResetObserver: NSObjectProtocol?
+  private var classroomWatchdogTimer: DispatchSourceTimer?
 
   private var engine: AVAudioEngine?
   private var playerNode: AVAudioPlayerNode?
@@ -599,7 +627,7 @@ public class EduPiDuplexAudioModule: Module {
   public func definition() -> ModuleDefinition {
     Name("EduPiDuplexAudio")
 
-    Events("onMicChunk", "onPlaybackFinished", "onDuplexError", "onClassroomMetrics", "onClassroomTranscript")
+    Events("onMicChunk", "onPlaybackFinished", "onDuplexError", "onClassroomMetrics", "onClassroomTranscript", "onClassroomStateChange")
 
     OnDestroy {
       self.audioQueue.sync {
@@ -799,12 +827,41 @@ public class EduPiDuplexAudioModule: Module {
       }
     }
 
-    // MARK: - M45 0-Token Classroom Acoustic DSP + On-Device Speech + 2-Minute Safe-Slice Recorder
+    // MARK: - M45/M55 0-Token Classroom Acoustic DSP + On-Device Speech + 2-Minute Safe-Slice Long Recorder
 
     AsyncFunction("startClassroomMonitor") { (sessionId: String, enableOnDeviceSpeech: Bool, promise: Promise) in
       self.classroomQueue.async {
         let res = self.startClassroomLocked(sessionId: sessionId, enableSpeech: enableOnDeviceSpeech)
         promise.resolve(res)
+      }
+    }
+
+    Function("setClassroomMetadata") { (lessonTitle: String, subject: String, className: String) in
+      self.classroomQueue.async {
+        self.classroomLessonTitle = lessonTitle
+        self.classroomSubject = subject
+        self.classroomClassName = className
+        if self.classroomRunning {
+          self.persistClassroomManifestLocked(status: "recording")
+        }
+      }
+    }
+
+    Function("getClassroomMonitorState") { () -> [String: Any] in
+      return self.classroomQueue.sync {
+        return self.buildClassroomStateSnapshotLocked()
+      }
+    }
+
+    Function("listRecoverableClassroomSessions") { () -> [[String: Any]] in
+      return self.classroomQueue.sync {
+        return self.listRecoverableClassroomSessionsLocked()
+      }
+    }
+
+    Function("discardClassroomSession") { (sessionId: String) -> Bool in
+      return self.classroomQueue.sync {
+        return self.discardClassroomSessionLocked(sessionId: sessionId)
       }
     }
 
@@ -1290,48 +1347,362 @@ public class EduPiDuplexAudioModule: Module {
     return true
   }
 
-  // MARK: - M45 Classroom Acoustic DSP + On-Device Speech + 2-Minute Safe-Slice Recording
+  // MARK: - M45/M55 Classroom Acoustic DSP + On-Device Speech + Self-Healing Long-Recording Engine
 
-  private func openNextClassroomSliceLocked(sampleRate: Double) {
-    classroomSliceFile = nil
-    guard let dir = classroomSliceDir else { return }
-    classroomSliceIndex += 1
-    let fileName = String(format: "slice_%03d.m4a", classroomSliceIndex)
-    let fileUrl = dir.appendingPathComponent(fileName)
-    let settings: [String: Any] = [
-      AVFormatIDKey: kAudioFormatMPEG4AAC,
-      AVSampleRateKey: sampleRate,
-      AVNumberOfChannelsKey: 1,
-      AVEncoderBitRateKey: 24000,
+  private func combinedClassroomTranscriptLocked() -> String {
+    if classroomCurrentPartial.isEmpty {
+      return classroomCommittedTranscript
+    }
+    if classroomCommittedTranscript.isEmpty {
+      return classroomCurrentPartial
+    }
+    return "\(classroomCommittedTranscript)\n\(classroomCurrentPartial)"
+  }
+
+  private func commitCurrentSpeechPartialLocked() {
+    let partial = classroomCurrentPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !partial.isEmpty {
+      classroomCommittedTranscript = classroomCommittedTranscript.isEmpty
+        ? partial
+        : "\(classroomCommittedTranscript)\n\(partial)"
+    }
+    classroomCurrentPartial = ""
+  }
+
+  private func buildClassroomAcousticsLocked(elapsedSec: Int) -> [String: Any] {
+    let teacher = classroomModeCounts["teacher"] ?? 0
+    let student = classroomModeCounts["student"] ?? 0
+    let discuss = classroomModeCounts["discuss"] ?? 0
+    let silence = classroomModeCounts["silence"] ?? 0
+    let totalTicks = max(1, teacher + student + discuss + silence)
+    return [
+      "durationSec": max(1, elapsedSec),
+      "teacherSpeakPct": Int((Double(teacher) / Double(totalTicks) * 100.0).rounded()),
+      "studentTurnPct": Int((Double(student) / Double(totalTicks) * 100.0).rounded()),
+      "choralOrDiscussPct": Int((Double(discuss) / Double(totalTicks) * 100.0).rounded()),
+      "silenceThinkPct": Int((Double(silence) / Double(totalTicks) * 100.0).rounded()),
+      "waitTimeCount": classroomWaitTimeCount,
+      "longestTeacherMonologueSec": classroomLongestMonologueSec,
+      "timelineBins": classroomTimelineBins,
     ]
+  }
+
+  private func buildClassroomStateSnapshotLocked() -> [String: Any] {
+    let now = Date().timeIntervalSince1970
+    let elapsed = classroomRunning ? max(0, Int(now - classroomStartAt)) : 0
+    return [
+      "running": classroomRunning,
+      "sessionId": classroomSessionId,
+      "lessonTitle": classroomLessonTitle,
+      "subject": classroomSubject,
+      "className": classroomClassName,
+      "elapsedSec": elapsed,
+      "sliceCount": classroomSliceUris.count,
+      "sliceUris": classroomSliceUris,
+      "transcript": combinedClassroomTranscriptLocked(),
+      "acoustics": buildClassroomAcousticsLocked(elapsedSec: elapsed),
+      "interrupted": classroomInterrupted,
+      "recoveryCount": classroomRecoveryCount,
+      "onDeviceSpeechSupported": classroomOnDeviceSpeechSupported,
+      "lastError": classroomLastError,
+    ]
+  }
+
+  private func persistClassroomManifestLocked(status: String) {
+    guard let dir = classroomSliceDir, !classroomSessionId.isEmpty else { return }
+    let now = Date().timeIntervalSince1970
+    let elapsed = max(1, Int(now - classroomStartAt))
+    let payload: [String: Any] = [
+      "version": 1,
+      "sessionId": classroomSessionId,
+      "status": status,
+      "lessonTitle": classroomLessonTitle.isEmpty ? "本节课堂实录" : classroomLessonTitle,
+      "subject": classroomSubject,
+      "className": classroomClassName,
+      "startedAt": classroomStartAt,
+      "updatedAt": now,
+      "elapsedSec": elapsed,
+      "sliceUris": classroomSliceUris,
+      "transcript": combinedClassroomTranscriptLocked(),
+      "acoustics": buildClassroomAcousticsLocked(elapsedSec: elapsed),
+      "recoveryCount": classroomRecoveryCount,
+    ]
+    let manifestUrl = dir.appendingPathComponent("manifest.json")
+    if let data = try? JSONSerialization.data(withJSONObject: payload, options: []) {
+      try? data.write(to: manifestUrl, options: .atomic)
+    }
+  }
+
+  private func listRecoverableClassroomSessionsLocked() -> [[String: Any]] {
+    let fm = FileManager.default
+    guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return [] }
+    let rootDir = docs.appendingPathComponent("edupi-classroom-slices", isDirectory: true)
+    guard let dirs = try? fm.contentsOfDirectory(
+      at: rootDir,
+      includingPropertiesForKeys: [.isDirectoryKey],
+      options: [.skipsHiddenFiles]
+    ) else {
+      return []
+    }
+    var out: [[String: Any]] = []
+    for dir in dirs {
+      let manifestUrl = dir.appendingPathComponent("manifest.json")
+      guard let data = try? Data(contentsOf: manifestUrl),
+            var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        continue
+      }
+      let sid = (obj["sessionId"] as? String) ?? dir.lastPathComponent
+      let status = (obj["status"] as? String) ?? ""
+      if status != "recording" { continue }
+      if classroomRunning && sid == classroomSessionId { continue }
+
+      let rawUris = (obj["sliceUris"] as? [String]) ?? []
+      let validUris = rawUris.filter { uri in
+        guard let url = URL(string: uri) else { return false }
+        let attrs = try? fm.attributesOfItem(atPath: url.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        return size > 512
+      }
+      if validUris.isEmpty { continue }
+      obj["sessionId"] = sid
+      obj["sliceUris"] = validUris
+      obj["sliceCount"] = validUris.count
+      out.append(obj)
+    }
+    out.sort {
+      let a = ($0["updatedAt"] as? Double) ?? 0
+      let b = ($1["updatedAt"] as? Double) ?? 0
+      return a > b
+    }
+    return out
+  }
+
+  private func discardClassroomSessionLocked(sessionId: String) -> Bool {
+    let safeId = sessionId.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+    if safeId.isEmpty || (classroomRunning && safeId == classroomSessionId) {
+      return false
+    }
+    let fm = FileManager.default
+    guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return false }
+    let targetDir = docs.appendingPathComponent("edupi-classroom-slices/\(safeId)", isDirectory: true)
+    guard fm.fileExists(atPath: targetDir.path) else { return false }
     do {
-      classroomSliceFile = try AVAudioFile(
-        forWriting: fileUrl,
-        settings: settings,
-        commonFormat: .pcmFormatFloat32,
-        interleaved: false
-      )
-      classroomSliceUris.append(fileUrl.absoluteString)
-      classroomSliceStartAt = Date().timeIntervalSince1970
+      try fm.removeItem(at: targetDir)
+      return true
     } catch {
-      classroomSliceFile = nil
+      return false
+    }
+  }
+
+  private func configureClassroomAudioSessionLocked() throws {
+    let session = AVAudioSession.sharedInstance()
+    // CRITICAL FOR LONG BACKGROUND RECORDING ON iOS:
+    // Do NOT set `.mixWithOthers`! Apple's background audio session rules only guarantee
+    // sustained locked-screen recording and proper interruption recovery for non-mixing
+    // recording/playAndRecord sessions.
+    let options: AVAudioSession.CategoryOptions = [
+      .defaultToSpeaker,
+      .allowBluetooth,
+      .allowBluetoothA2DP,
+    ]
+    try session.setCategory(.playAndRecord, mode: .measurement, options: options)
+    try? session.setPreferredIOBufferDuration(0.05)
+    try session.setActive(true, options: [])
+  }
+
+  private func openNextClassroomSliceLocked(inputSampleRate: Double) {
+    // Close prior file cleanly so its MOOV/AAC container flushes completely to disk
+    classroomSliceFile = nil
+    classroomSliceConverter = nil
+    classroomSliceConverterSig = ""
+    guard let dir = classroomSliceDir else { return }
+
+    classroomSliceIndex += 1
+    let safeSr = inputSampleRate > 0 ? inputSampleRate : 44100.0
+    let aacFileName = String(format: "slice_%03d.m4a", classroomSliceIndex)
+    let aacUrl = dir.appendingPathComponent(aacFileName)
+
+    // Attempt 1 (Primary — 16kHz 24kbps mono AAC, ~180 KB/min, ~8 MB for 45 min, universal on all iPhones)
+    // Attempt 2 (Fallback — 16kHz 32kbps mono AAC)
+    // Attempt 3 (Fallback — native sample rate 64kbps mono AAC)
+    let attempts: [(url: URL, targetRate: Double, settings: [String: Any])] = [
+      (
+        aacUrl,
+        16000.0,
+        [
+          AVFormatIDKey: kAudioFormatMPEG4AAC,
+          AVSampleRateKey: 16000.0,
+          AVNumberOfChannelsKey: 1,
+          AVEncoderBitRateKey: 24000,
+        ]
+      ),
+      (
+        aacUrl,
+        16000.0,
+        [
+          AVFormatIDKey: kAudioFormatMPEG4AAC,
+          AVSampleRateKey: 16000.0,
+          AVNumberOfChannelsKey: 1,
+          AVEncoderBitRateKey: 32000,
+        ]
+      ),
+      (
+        aacUrl,
+        safeSr,
+        [
+          AVFormatIDKey: kAudioFormatMPEG4AAC,
+          AVSampleRateKey: safeSr,
+          AVNumberOfChannelsKey: 1,
+          AVEncoderBitRateKey: 64000,
+        ]
+      ),
+      (
+        dir.appendingPathComponent(String(format: "slice_%03d.caf", classroomSliceIndex)),
+        16000.0,
+        [
+          AVFormatIDKey: kAudioFormatLinearPCM,
+          AVSampleRateKey: 16000.0,
+          AVNumberOfChannelsKey: 1,
+          AVLinearPCMBitDepthKey: 16,
+          AVLinearPCMIsFloatKey: false,
+          AVLinearPCMIsBigEndianKey: false,
+        ]
+      ),
+    ]
+
+    var lastErr: Error?
+    for attempt in attempts {
+      guard let targetFmt = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32,
+        sampleRate: attempt.targetRate,
+        channels: 1,
+        interleaved: false
+      ) else { continue }
+      try? FileManager.default.removeItem(at: attempt.url)
+      do {
+        classroomSliceFile = try AVAudioFile(
+          forWriting: attempt.url,
+          settings: attempt.settings,
+          commonFormat: .pcmFormatFloat32,
+          interleaved: false
+        )
+        classroomSliceTargetFormat = targetFmt
+        classroomSliceUris.append(attempt.url.absoluteString)
+        classroomSliceStartAt = Date().timeIntervalSince1970
+        classroomSliceWriteErrorCount = 0
+        classroomLastError = ""
+        persistClassroomManifestLocked(status: "recording")
+        return
+      } catch {
+        lastErr = error
+      }
+    }
+
+    classroomSliceFile = nil
+    classroomSliceTargetFormat = nil
+    classroomLastError = lastErr?.localizedDescription ?? "音频切片文件创建失败"
+    sendEvent("onClassroomStateChange", [
+      "event": "slice_error",
+      "interrupted": classroomInterrupted,
+      "recoveryCount": classroomRecoveryCount,
+      "message": classroomLastError,
+    ])
+  }
+
+  private func writeClassroomSliceBufferLocked(_ buffer: AVAudioPCMBuffer) {
+    guard let file = classroomSliceFile, let targetFmt = classroomSliceTargetFormat else { return }
+    let inFmt = buffer.format
+    guard inFmt.sampleRate > 0, buffer.frameLength > 0 else { return }
+
+    let needsConvert =
+      abs(inFmt.sampleRate - targetFmt.sampleRate) > 1.0 ||
+      inFmt.channelCount != targetFmt.channelCount ||
+      inFmt.commonFormat != targetFmt.commonFormat ||
+      inFmt.isInterleaved != targetFmt.isInterleaved
+
+    do {
+      if !needsConvert {
+        try file.write(from: buffer)
+      } else {
+        let sig = "\(inFmt.sampleRate)_\(inFmt.channelCount)_\(inFmt.commonFormat.rawValue)_\(inFmt.isInterleaved)->\(targetFmt.sampleRate)"
+        if classroomSliceConverter == nil || classroomSliceConverterSig != sig {
+          classroomSliceConverter = AVAudioConverter(from: inFmt, to: targetFmt)
+          classroomSliceConverterSig = sig
+        }
+        guard let converter = classroomSliceConverter else { return }
+        let ratio = targetFmt.sampleRate / inFmt.sampleRate
+        let outCapacity = max(1, AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64)
+        guard let converted = AVAudioPCMBuffer(pcmFormat: targetFmt, frameCapacity: outCapacity) else {
+          return
+        }
+        var consumed = false
+        var convErr: NSError?
+        let status = converter.convert(to: converted, error: &convErr) { _, outStatus in
+          if consumed {
+            outStatus.pointee = .noDataNow
+            return nil
+          }
+          consumed = true
+          outStatus.pointee = .haveData
+          return buffer
+        }
+        if status == .error || convErr != nil || converted.frameLength == 0 {
+          return
+        }
+        try file.write(from: converted)
+      }
+    } catch {
+      classroomSliceWriteErrorCount += 1
+      classroomLastError = error.localizedDescription
+      if classroomSliceWriteErrorCount >= 3 {
+        // Rotate cleanly to a fresh slice file so one corrupted write never ruins the remaining class
+        openNextClassroomSliceLocked(inputSampleRate: inFmt.sampleRate)
+      }
     }
   }
 
   private func rotateClassroomSliceLocked() -> Int {
     guard classroomRunning, let eng = classroomEngine else { return classroomSliceUris.count }
     let sr = eng.inputNode.outputFormat(forBus: 0).sampleRate
-    openNextClassroomSliceLocked(sampleRate: sr > 0 ? sr : 44100.0)
+    openNextClassroomSliceLocked(inputSampleRate: sr > 0 ? sr : 44100.0)
     return classroomSliceUris.count
   }
 
+  private func scheduleSpeechRestartLocked(delay: TimeInterval) {
+    guard classroomRunning, classroomSpeechEnabled, !classroomInterrupted else { return }
+    if classroomSpeechRestartPending { return }
+    classroomSpeechRestartPending = true
+    let gen = classroomSpeechGeneration
+    classroomQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self = self else { return }
+      self.classroomSpeechRestartPending = false
+      guard self.classroomRunning,
+            self.classroomSpeechEnabled,
+            !self.classroomInterrupted,
+            gen == self.classroomSpeechGeneration,
+            self.classroomSpeechTask == nil else {
+        return
+      }
+      self.startSpeechSegmentLocked()
+    }
+  }
+
   private func startSpeechSegmentLocked() {
+    classroomSpeechGeneration += 1
+    let gen = classroomSpeechGeneration
+    classroomSpeechRestartPending = false
+
     classroomSpeechRequest?.endAudio()
     classroomSpeechTask?.cancel()
     classroomSpeechRequest = nil
     classroomSpeechTask = nil
 
-    guard classroomRunning, classroomSpeechEnabled, let recognizer = classroomSpeechRecognizer, recognizer.isAvailable else {
+    guard classroomRunning, classroomSpeechEnabled, !classroomInterrupted else { return }
+    if classroomSpeechRecognizer == nil {
+      classroomSpeechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+    }
+    guard let recognizer = classroomSpeechRecognizer, recognizer.isAvailable else {
+      scheduleSpeechRestartLocked(delay: 3.0)
       return
     }
     let req = SFSpeechAudioBufferRecognitionRequest()
@@ -1351,9 +1722,10 @@ public class EduPiDuplexAudioModule: Module {
     classroomSpeechTask = recognizer.recognitionTask(with: req) { [weak self] result, error in
       guard let self = self else { return }
       self.classroomQueue.async {
-        guard self.classroomRunning else { return }
+        guard self.classroomRunning, gen == self.classroomSpeechGeneration else { return }
         if let res = result {
           let segText = res.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+          self.classroomSpeechErrorStreak = 0
           if res.isFinal {
             if !segText.isEmpty {
               self.classroomCommittedTranscript = self.classroomCommittedTranscript.isEmpty
@@ -1361,17 +1733,20 @@ public class EduPiDuplexAudioModule: Module {
                 : "\(self.classroomCommittedTranscript)\n\(segText)"
             }
             self.classroomCurrentPartial = ""
+            self.classroomSpeechTask = nil
+            self.classroomSpeechRequest = nil
             self.sendEvent("onClassroomTranscript", [
               "text": self.classroomCommittedTranscript,
               "delta": segText,
               "isFinal": true,
               "onDevice": onDeviceFlag,
             ])
+            // Seamlessly spin up next recognition segment so long lessons never go silent!
+            self.scheduleSpeechRestartLocked(delay: 0.35)
+            return
           } else {
             self.classroomCurrentPartial = segText
-            let combined = self.classroomCommittedTranscript.isEmpty
-              ? segText
-              : "\(self.classroomCommittedTranscript)\n\(segText)"
+            let combined = self.combinedClassroomTranscriptLocked()
             self.sendEvent("onClassroomTranscript", [
               "text": combined,
               "delta": segText,
@@ -1381,14 +1756,261 @@ public class EduPiDuplexAudioModule: Module {
           }
         }
         if error != nil {
-          if !self.classroomCurrentPartial.isEmpty {
-            self.classroomCommittedTranscript = self.classroomCommittedTranscript.isEmpty
-              ? self.classroomCurrentPartial
-              : "\(self.classroomCommittedTranscript)\n\(self.classroomCurrentPartial)"
-            self.classroomCurrentPartial = ""
-          }
+          self.commitCurrentSpeechPartialLocked()
+          self.classroomSpeechTask = nil
+          self.classroomSpeechRequest = nil
+          self.classroomSpeechErrorStreak += 1
+          // Gentle capped backoff handles silence timeout (1110) or transient background throttling without busy-looping
+          let delay = min(4.0, 0.6 * Double(min(7, self.classroomSpeechErrorStreak)))
+          self.scheduleSpeechRestartLocked(delay: delay)
         }
       }
+    }
+  }
+
+  private func removeClassroomObserversLocked() {
+    if let timer = classroomWatchdogTimer {
+      timer.setEventHandler {}
+      timer.cancel()
+      classroomWatchdogTimer = nil
+    }
+    let nc = NotificationCenter.default
+    if let obs = classroomInterruptionObserver {
+      nc.removeObserver(obs)
+      classroomInterruptionObserver = nil
+    }
+    if let obs = classroomRouteObserver {
+      nc.removeObserver(obs)
+      classroomRouteObserver = nil
+    }
+    if let obs = classroomConfigChangeObserver {
+      nc.removeObserver(obs)
+      classroomConfigChangeObserver = nil
+    }
+    if let obs = classroomMediaResetObserver {
+      nc.removeObserver(obs)
+      classroomMediaResetObserver = nil
+    }
+  }
+
+  private func bindEngineConfigObserverLocked(for engine: AVAudioEngine) {
+    let nc = NotificationCenter.default
+    if let obs = classroomConfigChangeObserver {
+      nc.removeObserver(obs)
+      classroomConfigChangeObserver = nil
+    }
+    classroomConfigChangeObserver = nc.addObserver(
+      forName: NSNotification.Name.AVAudioEngineConfigurationChange,
+      object: engine,
+      queue: nil
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.classroomQueue.async {
+        guard self.classroomRunning, !self.classroomInterrupted else { return }
+        self.recoverClassroomEngineLocked(reason: "engine_config_change")
+      }
+    }
+  }
+
+  private func installClassroomObserversLocked(for engine: AVAudioEngine) {
+    removeClassroomObserversLocked()
+    let nc = NotificationCenter.default
+
+    // 1. Phone calls, alarms, Siri, WeChat voice playback, Camera launch ("拍板书")
+    classroomInterruptionObserver = nc.addObserver(
+      forName: AVAudioSession.interruptionNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] note in
+      guard let self = self,
+            let info = note.userInfo,
+            let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+            let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+      self.classroomQueue.async {
+        guard self.classroomRunning else { return }
+        if type == .began {
+          self.classroomInterrupted = true
+          self.commitCurrentSpeechPartialLocked()
+          self.classroomSpeechGeneration += 1
+          self.classroomSpeechRequest?.endAudio()
+          self.classroomSpeechTask?.cancel()
+          self.classroomSpeechRequest = nil
+          self.classroomSpeechTask = nil
+          // Flush active slice file cleanly before iOS suspends audio hardware
+          self.classroomSliceFile = nil
+          self.persistClassroomManifestLocked(status: "recording")
+          self.sendEvent("onClassroomStateChange", [
+            "event": "interrupted",
+            "interrupted": true,
+            "recoveryCount": self.classroomRecoveryCount,
+            "message": "系统音频被临时打断（来电/相机/通知），结束后将自动继续录制",
+          ])
+        } else if type == .ended {
+          self.classroomInterrupted = false
+          self.recoverClassroomEngineLocked(reason: "interruption_ended")
+        }
+      }
+    }
+
+    // 2. Bluetooth AirPods / wired headset plug/unplug / speaker route change
+    classroomRouteObserver = nc.addObserver(
+      forName: AVAudioSession.routeChangeNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] note in
+      guard let self = self,
+            let info = note.userInfo,
+            let reasonVal = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+            let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
+      // Ignore our own category setup events to prevent loops
+      if reason == .categoryChange || reason == .noSuitableRouteForCategory { return }
+      self.classroomQueue.async {
+        guard self.classroomRunning, !self.classroomInterrupted else { return }
+        self.recoverClassroomEngineLocked(reason: "route_change")
+      }
+    }
+
+    // 3. Hardware sample rate / channel count / AVAudioEngine configuration change
+    bindEngineConfigObserverLocked(for: engine)
+
+    // 4. CoreAudio daemon reset during very long sessions
+    classroomMediaResetObserver = nc.addObserver(
+      forName: AVAudioSession.mediaServicesWereResetNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.classroomQueue.async {
+        guard self.classroomRunning else { return }
+        self.classroomInterrupted = false
+        self.recoverClassroomEngineLocked(reason: "media_services_reset")
+      }
+    }
+
+    // 5. 2-second watchdog timer: catches silent pauses (e.g., returning from camera "拍板书" without .ended)
+    // and keeps the Lock Screen Live Activity ticking natively even while JS is suspended!
+    let timer = DispatchSource.makeTimerSource(queue: classroomQueue)
+    timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
+    timer.setEventHandler { [weak self] in
+      guard let self = self, self.classroomRunning else { return }
+      let now = Date().timeIntervalSince1970
+
+      if !self.classroomInterrupted {
+        if let eng = self.classroomEngine {
+          if !eng.isRunning {
+            self.recoverClassroomEngineLocked(reason: "watchdog_restart")
+          }
+        } else {
+          self.recoverClassroomEngineLocked(reason: "watchdog_missing_engine")
+        }
+
+        if self.classroomSpeechEnabled && self.classroomSpeechTask == nil && !self.classroomSpeechRestartPending {
+          self.startSpeechSegmentLocked()
+        }
+      }
+
+      // Native Lock Screen / Dynamic Island Live Activity heartbeat every 15s (works when screen is locked!)
+      if now - self.classroomLastLiveActivityAt >= 15.0 {
+        self.classroomLastLiveActivityAt = now
+        let elapsed = max(0, Int(now - self.classroomStartAt))
+        let mins = elapsed / 60
+        let secs = elapsed % 60
+        let clockStr = String(format: "%02d:%02d", mins, secs)
+        let titleBase = self.classroomLessonTitle.isEmpty ? "课堂实录" : self.classroomLessonTitle
+        let taskTitle = self.classroomClassName.isEmpty ? titleBase : "\(self.classroomClassName) · \(titleBase)"
+        let stepText = self.classroomInterrupted
+          ? "音频临时中断 · 等待自动恢复 (\(clockStr))"
+          : "息屏稳态录制 · 已录 \(clockStr) · \(self.classroomSliceUris.count) 段"
+        _ = self.invokeLiveActivityBridge([
+          "command": "startOrUpdate",
+          "sessionId": self.classroomSessionId,
+          "activityKind": "ai_task",
+          "status": "running",
+          "taskTitle": taskTitle,
+          "stepText": stepText,
+          "runnerLabel": "息屏实录",
+          "progress": min(0.98, Double(elapsed) / 2700.0),
+          "startedAtEpoch": self.classroomStartAt,
+        ])
+      }
+    }
+    timer.resume()
+    classroomWatchdogTimer = timer
+  }
+
+  private func buildAndStartClassroomEngineLocked() throws -> (engine: AVAudioEngine, sampleRate: Double) {
+    let eng = AVAudioEngine()
+    let inputNode = eng.inputNode
+    let hwFmt = inputNode.outputFormat(forBus: 0)
+    guard hwFmt.sampleRate > 0 && hwFmt.channelCount > 0 else {
+      throw NSError(domain: "EduPiClassroom", code: 2001, userInfo: [
+        NSLocalizedDescriptionKey: "麦克风输入格式暂不可用"
+      ])
+    }
+
+    inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+      guard let self = self else { return }
+      self.classroomQueue.async {
+        self.processClassroomAudioBufferLocked(buffer)
+      }
+    }
+
+    eng.prepare()
+    try eng.start()
+    return (eng, hwFmt.sampleRate)
+  }
+
+  private func recoverClassroomEngineLocked(reason: String) {
+    guard classroomRunning else { return }
+
+    // Tear down old engine & speech cleanly without deactivating recording session
+    commitCurrentSpeechPartialLocked()
+    classroomSpeechGeneration += 1
+    classroomSpeechRequest?.endAudio()
+    classroomSpeechTask?.cancel()
+    classroomSpeechRequest = nil
+    classroomSpeechTask = nil
+
+    if let oldEng = classroomEngine {
+      oldEng.inputNode.removeTap(onBus: 0)
+      oldEng.stop()
+      oldEng.reset()
+      classroomEngine = nil
+    }
+    classroomSliceFile = nil
+    classroomSliceConverter = nil
+    classroomSliceConverterSig = ""
+
+    do {
+      try configureClassroomAudioSessionLocked()
+      let (newEng, sr) = try buildAndStartClassroomEngineLocked()
+      classroomEngine = newEng
+      bindEngineConfigObserverLocked(for: newEng)
+      openNextClassroomSliceLocked(inputSampleRate: sr)
+      classroomRecoveryCount += 1
+      classroomLastError = ""
+      if classroomSpeechEnabled {
+        classroomSpeechErrorStreak = 0
+        startSpeechSegmentLocked()
+      }
+      persistClassroomManifestLocked(status: "recording")
+      sendEvent("onClassroomStateChange", [
+        "event": "recovered",
+        "reason": reason,
+        "interrupted": false,
+        "recoveryCount": classroomRecoveryCount,
+        "sliceCount": classroomSliceUris.count,
+        "message": "录音已自动恢复续录",
+      ])
+    } catch {
+      classroomLastError = error.localizedDescription
+      sendEvent("onClassroomStateChange", [
+        "event": "recovery_failed",
+        "reason": reason,
+        "interrupted": classroomInterrupted,
+        "recoveryCount": classroomRecoveryCount,
+        "message": "录音恢复重试中：\(error.localizedDescription)",
+      ])
     }
   }
 
@@ -1412,44 +2034,63 @@ public class EduPiDuplexAudioModule: Module {
     try? fm.createDirectory(at: sliceDir, withIntermediateDirectories: true)
 
     do {
-      let session = AVAudioSession.sharedInstance()
-      try session.setCategory(
-        .playAndRecord,
-        mode: .measurement,
-        options: [.mixWithOthers, .defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
-      )
-      try session.setActive(true, options: [])
+      try configureClassroomAudioSessionLocked()
     } catch {
       return ["ok": false, "error": "无法激活后台录音会话：\(error.localizedDescription)"]
     }
 
-    let eng = AVAudioEngine()
-    let inputNode = eng.inputNode
-    let hwFmt = inputNode.outputFormat(forBus: 0)
-    guard hwFmt.sampleRate > 0 && hwFmt.channelCount > 0 else {
-      return ["ok": false, "error": "麦克风输入格式暂不可用"]
-    }
+    // Pre-allocate FFT setup & Hann window ONCE per lesson (avoids 60,000+ allocs over 45 min!)
+    let fftN = 1024
+    classroomFftSetup = vDSP_create_fftsetup(vDSP_Length(10), FFTRadix(kFFTRadix2))
+    classroomHannWindow = [Float](repeating: 0, count: fftN)
+    vDSP_hann_window(&classroomHannWindow, vDSP_Length(fftN), Int32(vDSP_HANN_NORM))
 
     classroomSessionId = safeId
     classroomSliceDir = sliceDir
     classroomSliceUris = []
     classroomSliceIndex = 0
+    classroomSliceWriteErrorCount = 0
     classroomStartAt = Date().timeIntervalSince1970
     classroomLastEmitAt = classroomStartAt
+    classroomLastLiveActivityAt = classroomStartAt
     classroomSilenceStreakSec = 0
     classroomHadSpeech = false
     classroomCommittedTranscript = ""
     classroomCurrentPartial = ""
+    classroomSpeechGeneration = 0
+    classroomSpeechErrorStreak = 0
+    classroomSpeechRestartPending = false
     classroomEnergySum = 0
     classroomLowSum = 0
     classroomMidSum = 0
     classroomHighSum = 0
     classroomCentroidSum = 0
     classroomFramesInSec = 0
-    classroomEngine = eng
+    classroomModeCounts = ["teacher": 0, "student": 0, "discuss": 0, "silence": 0]
+    classroomLongestMonologueSec = 0
+    classroomMonologueStreakSec = 0
+    classroomWaitTimeCount = 0
+    classroomPrevWaitTime = false
+    classroomTimelineBins = []
+    classroomInterrupted = false
+    classroomRecoveryCount = 0
+    classroomLastError = ""
     classroomRunning = true
 
-    openNextClassroomSliceLocked(sampleRate: hwFmt.sampleRate)
+    let eng: AVAudioEngine
+    let hwSampleRate: Double
+    do {
+      let built = try buildAndStartClassroomEngineLocked()
+      eng = built.engine
+      hwSampleRate = built.sampleRate
+      classroomEngine = eng
+    } catch {
+      _ = stopClassroomLocked()
+      return ["ok": false, "error": "启动课堂录音引擎失败：\(error.localizedDescription)"]
+    }
+
+    openNextClassroomSliceLocked(inputSampleRate: hwSampleRate)
+    installClassroomObserversLocked(for: eng)
 
     // Configure Apple On-Device Chinese Speech Recognition (0 Token!)
     var onDeviceSupported = false
@@ -1461,6 +2102,7 @@ public class EduPiDuplexAudioModule: Module {
       if #available(iOS 13.0, *) {
         onDeviceSupported = recognizer?.supportsOnDeviceRecognition ?? false
       }
+      classroomOnDeviceSpeechSupported = onDeviceSupported
       let currentAuth = SFSpeechRecognizer.authorizationStatus()
       if currentAuth == .authorized {
         speechAuthGranted = true
@@ -1477,29 +2119,11 @@ public class EduPiDuplexAudioModule: Module {
           }
         }
       }
+    } else {
+      classroomOnDeviceSpeechSupported = false
     }
 
-    let monoFmt = AVAudioFormat(
-      commonFormat: .pcmFormatFloat32,
-      sampleRate: hwFmt.sampleRate,
-      channels: 1,
-      interleaved: false
-    )
-
-    inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
-      guard let self = self else { return }
-      self.classroomQueue.async {
-        self.processClassroomAudioBufferLocked(buffer, monoFmt: monoFmt)
-      }
-    }
-
-    do {
-      eng.prepare()
-      try eng.start()
-    } catch {
-      _ = stopClassroomLocked()
-      return ["ok": false, "error": "启动课堂录音引擎失败：\(error.localizedDescription)"]
-    }
+    persistClassroomManifestLocked(status: "recording")
 
     return [
       "ok": true,
@@ -1507,45 +2131,34 @@ public class EduPiDuplexAudioModule: Module {
       "sliceDir": sliceDir.absoluteString,
       "onDeviceSpeechSupported": onDeviceSupported,
       "speechAuthorized": speechAuthGranted,
-      "sampleRate": hwFmt.sampleRate,
+      "sampleRate": hwSampleRate,
     ]
   }
 
-  private func processClassroomAudioBufferLocked(_ buffer: AVAudioPCMBuffer, monoFmt: AVAudioFormat?) {
-    guard classroomRunning else { return }
+  private func processClassroomAudioBufferLocked(_ buffer: AVAudioPCMBuffer) {
+    guard classroomRunning, !classroomInterrupted else { return }
     let frames = Int(buffer.frameLength)
     guard frames > 0, let ch0 = buffer.floatChannelData?[0] else { return }
     let sr = buffer.format.sampleRate
+    let now = Date().timeIntervalSince1970
 
-    // 1. Feed on-device speech recognizer (0 Token)
+    // 1. Feed on-device speech recognizer (0 Token) with proactive 50s rollover
     if classroomSpeechEnabled {
       classroomSpeechRequest?.append(buffer)
-      let segAge = Date().timeIntervalSince1970 - classroomSpeechSegStartAt
-      // Proactively roll speech recognition every 50s to stay safely under Apple's 60s request limit
-      if segAge >= 50.0 {
-        if !classroomCurrentPartial.isEmpty {
-          classroomCommittedTranscript = classroomCommittedTranscript.isEmpty
-            ? classroomCurrentPartial
-            : "\(classroomCommittedTranscript)\n\(classroomCurrentPartial)"
-          classroomCurrentPartial = ""
-        }
+      let segAge = now - classroomSpeechSegStartAt
+      if classroomSpeechTask != nil && segAge >= 50.0 {
+        commitCurrentSpeechPartialLocked()
         startSpeechSegmentLocked()
       }
     }
 
-    // 2. Write crash-safe 2-minute compressed .m4a audio slice
-    if let mFmt = monoFmt, let monoBuf = AVAudioPCMBuffer(pcmFormat: mFmt, frameCapacity: buffer.frameLength),
-       let dst = monoBuf.floatChannelData?[0] {
-      monoBuf.frameLength = buffer.frameLength
-      memcpy(dst, ch0, frames * MemoryLayout<Float>.size)
-      try? classroomSliceFile?.write(from: monoBuf)
-    }
-    let now = Date().timeIntervalSince1970
+    // 2. Write crash-safe 2-minute 16kHz/24kbps compressed .m4a audio slice
+    writeClassroomSliceBufferLocked(buffer)
     if now - classroomSliceStartAt >= 120.0 {
-      openNextClassroomSliceLocked(sampleRate: sr > 0 ? sr : 44100.0)
+      openNextClassroomSliceLocked(inputSampleRate: sr > 0 ? sr : 44100.0)
     }
 
-    // 3. Pure on-device vDSP 0-Token Acoustic Analysis (RMS dB + 3-band FFT spectrum + centroid)
+    // 3. Pure on-device vDSP 0-Token Acoustic Analysis (reusing pre-allocated FFT setup!)
     var meanSq: Float = 0
     vDSP_measqv(ch0, 1, &meanSq, vDSP_Length(frames))
     let rms = sqrt(max(Double(meanSq), 1e-10))
@@ -1558,12 +2171,9 @@ public class EduPiDuplexAudioModule: Module {
     var highEnergy: Double = 0
     var centroidHz: Double = 320
 
-    if frames >= fftN, let fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) {
-      defer { vDSP_destroy_fftsetup(fftSetup) }
+    if frames >= fftN, let fftSetup = classroomFftSetup, classroomHannWindow.count == fftN {
       var windowed = [Float](repeating: 0, count: fftN)
-      var window = [Float](repeating: 0, count: fftN)
-      vDSP_hann_window(&window, vDSP_Length(fftN), Int32(vDSP_HANN_NORM))
-      vDSP_vmul(ch0, 1, window, 1, &windowed, 1, vDSP_Length(fftN))
+      vDSP_vmul(ch0, 1, classroomHannWindow, 1, &windowed, 1, vDSP_Length(fftN))
 
       let halfN = fftN / 2
       var real = [Float](repeating: 0, count: halfN)
@@ -1614,7 +2224,7 @@ public class EduPiDuplexAudioModule: Module {
     classroomCentroidSum += centroidHz
     classroomFramesInSec += 1
 
-    // Emit aggregated acoustic summary at crisp 1Hz
+    // Emit & natively aggregate acoustic summary at crisp 1Hz (survives JS sleep/lock!)
     if now - classroomLastEmitAt >= 1.0 && classroomFramesInSec > 0 {
       let count = Double(classroomFramesInSec)
       let avgDb = classroomEnergySum / count
@@ -1647,7 +2257,22 @@ public class EduPiDuplexAudioModule: Module {
         }
       }
 
+      classroomModeCounts[mode] = (classroomModeCounts[mode] ?? 0) + 1
+      if mode == "teacher" {
+        classroomMonologueStreakSec += 1
+        if classroomMonologueStreakSec > classroomLongestMonologueSec {
+          classroomLongestMonologueSec = classroomMonologueStreakSec
+        }
+      } else {
+        classroomMonologueStreakSec = 0
+      }
+
       let isWaitTime = mode == "silence" && classroomHadSpeech && classroomSilenceStreakSec >= 3 && classroomSilenceStreakSec <= 25
+      if isWaitTime && !classroomPrevWaitTime {
+        classroomWaitTimeCount += 1
+      }
+      classroomPrevWaitTime = isWaitTime
+
       let participationScore: Int
       switch mode {
       case "discuss":
@@ -1660,8 +2285,20 @@ public class EduPiDuplexAudioModule: Module {
         participationScore = min(70, max(38, Int(52 + (avgDb + 42) * 0.6)))
       }
 
+      let elapsedSec = Int(now - classroomStartAt)
+      let currentMinute = elapsedSec / 60
+      let lastBinMinute = (classroomTimelineBins.last?["minute"] as? Int) ?? 0
+      if currentMinute > lastBinMinute && classroomTimelineBins.count < 180 {
+        classroomTimelineBins.append([
+          "minute": currentMinute,
+          "energyDb": (avgDb * 10).rounded() / 10,
+          "participationScore": participationScore,
+          "mode": mode,
+        ])
+      }
+
       sendEvent("onClassroomMetrics", [
-        "elapsedSec": Int(now - classroomStartAt),
+        "elapsedSec": elapsedSec,
         "energyDb": (avgDb * 10).rounded() / 10,
         "spectralCentroidHz": avgCentroid.rounded(),
         "lowBandRatio": (avgLow * 100).rounded() / 100,
@@ -1678,7 +2315,12 @@ public class EduPiDuplexAudioModule: Module {
   private func stopClassroomLocked() -> [String: Any] {
     let wasRunning = classroomRunning
     classroomRunning = false
+    classroomInterrupted = false
 
+    removeClassroomObserversLocked()
+
+    classroomSpeechGeneration += 1
+    classroomSpeechRestartPending = false
     classroomSpeechRequest?.endAudio()
     classroomSpeechTask?.cancel()
     classroomSpeechRequest = nil
@@ -1692,25 +2334,40 @@ public class EduPiDuplexAudioModule: Module {
       classroomEngine = nil
     }
 
-    // Flush & close final audio slice
+    if let setup = classroomFftSetup {
+      vDSP_destroy_fftsetup(setup)
+      classroomFftSetup = nil
+    }
+    classroomHannWindow.removeAll(keepingCapacity: false)
+
+    // Flush & close final audio slice cleanly
     classroomSliceFile = nil
-    let finalText = classroomCurrentPartial.isEmpty
-      ? classroomCommittedTranscript
-      : (classroomCommittedTranscript.isEmpty
-        ? classroomCurrentPartial
-        : "\(classroomCommittedTranscript)\n\(classroomCurrentPartial)")
+    classroomSliceConverter = nil
+    classroomSliceConverterSig = ""
+    classroomSliceTargetFormat = nil
+
+    let finalText = combinedClassroomTranscriptLocked()
     let elapsed = wasRunning ? max(1, Int(Date().timeIntervalSince1970 - classroomStartAt)) : 0
+    let acoustics = buildClassroomAcousticsLocked(elapsedSec: elapsed)
     let uris = classroomSliceUris
+    let sid = classroomSessionId
+    let recoveries = classroomRecoveryCount
+    let lastErr = classroomLastError
 
     if wasRunning {
+      persistClassroomManifestLocked(status: "completed")
       try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     return [
       "ok": true,
+      "sessionId": sid,
       "elapsedSec": elapsed,
       "sliceUris": uris,
       "finalTranscript": finalText,
+      "acoustics": acoustics,
+      "recoveryCount": recoveries,
+      "lastError": lastErr,
     ]
   }
 }
