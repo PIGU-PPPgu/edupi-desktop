@@ -510,6 +510,28 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
       .map((wc) => wc.taskId as string),
   );
 
+  const isCalendarEntryEligible = (item: EducationContract["calendar"][number]): boolean =>
+    Boolean(item.date && item.dateStatus === "explicit" && item.preparationStatus !== "hold" && item.confidence !== "inferred");
+
+  const calendarById = new Map<string, EducationContract["calendar"][number]>();
+  const calendarByDateName = new Map<string, EducationContract["calendar"][number][]>();
+  const calendarByName = new Map<string, EducationContract["calendar"][number][]>();
+  for (const item of contract.calendar) {
+    if (item.id) calendarById.set(item.id, item);
+    const title = item.name.trim();
+    if (title) {
+      const byName = calendarByName.get(title) || [];
+      byName.push(item);
+      calendarByName.set(title, byName);
+      if (item.date) {
+        const key = `${item.date}::${title}`;
+        const byDateName = calendarByDateName.get(key) || [];
+        byDateName.push(item);
+        calendarByDateName.set(key, byDateName);
+      }
+    }
+  }
+
   // Deduplicate calendar entries that already have a linked preparation task (even if that
   // linked task is currently held, rejected, or completed) so both share one preparation identity.
   const linkedCalendarIds = new Set<string>();
@@ -523,7 +545,7 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
 
   for (let i = 0; i < contract.calendar.length; i += 1) {
     const item = contract.calendar[i];
-    if (!item.date || item.dateStatus !== "explicit" || item.preparationStatus === "hold") continue;
+    if (!isCalendarEntryEligible(item)) continue;
     const title = item.name.trim();
     if (!title) continue;
     if (item.id && linkedCalendarIds.has(item.id)) continue;
@@ -531,7 +553,7 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
     events.push({
       id: item.id || `cal-${item.date}-${i}`,
       title,
-      due_date: item.date,
+      due_date: item.date!,
       source: "calendar",
       ...(item.notes ? { notes: item.notes } : {}),
       ...(item.type ? { event_type: item.type } : {}),
@@ -551,6 +573,40 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
     const workCase = task.id ? workCaseByTaskId.get(task.id) : undefined;
     if (workCase && excludedWorkCaseStates.has(workCase.currentState)) {
       continue;
+    }
+    // Propagate held/unconfirmed calendar status to linked preparation tasks so automatic
+    // generation never bypasses a source calendar entry's hold or pending-review state.
+    const linkedCalendarById = task.sourceEventId ? calendarById.get(task.sourceEventId) : undefined;
+    if (linkedCalendarById && !isCalendarEntryEligible(linkedCalendarById)) {
+      continue;
+    }
+    if (
+      workCase?.sourceIds?.some((sourceId) => {
+        const entry = calendarById.get(sourceId);
+        return Boolean(entry && !isCalendarEntryEligible(entry));
+      })
+    ) {
+      continue;
+    }
+    if (!linkedCalendarById) {
+      const linkedDate = task.sourceEventDate || task.dueDate;
+      const linkedName = (task.sourceEventName || "").trim();
+      if (linkedName) {
+        const matchesTaskScope = (entry: EducationContract["calendar"][number]) =>
+          !task.sourceEventId || !entry.id || entry.id === task.sourceEventId;
+        const matchedByDateName = linkedDate
+          ? (calendarByDateName.get(`${linkedDate}::${linkedName}`) || []).filter(matchesTaskScope)
+          : [];
+        if (matchedByDateName.some((entry) => !isCalendarEntryEligible(entry))) {
+          continue;
+        }
+        if (matchedByDateName.length === 0) {
+          const matchedByName = (calendarByName.get(linkedName) || []).filter(matchesTaskScope);
+          if (matchedByName.length > 0 && matchedByName.every((entry) => !isCalendarEntryEligible(entry))) {
+            continue;
+          }
+        }
+      }
     }
     const due = task.dueDate || task.sourceEventDate;
     const title = (task.title || task.sourceEventName || "").trim();
