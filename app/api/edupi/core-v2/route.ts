@@ -71,6 +71,7 @@ export async function GET(request: Request) {
       workspaceSummary: context.workspaceSummary,
       educationSnapshotConnected: context.connected,
       dataRoot: context.dataRoot,
+      codeRoot: context.roots?.runtime.root ?? null,
       forceProbeRefresh: refresh,
     });
     return NextResponse.json(snapshot, { headers: AUTONOMY_NO_STORE_HEADERS });
@@ -119,6 +120,7 @@ export async function POST(request: Request) {
         workspaceSummary: context.workspaceSummary,
         educationSnapshotConnected: context.connected,
         dataRoot: context.dataRoot,
+        codeRoot: context.roots?.runtime.root ?? null,
         skipPythonProbe: true,
       });
       await ensureSameScope();
@@ -134,6 +136,7 @@ export async function POST(request: Request) {
         workspaceSummary: context.workspaceSummary,
         educationSnapshotConnected: context.connected,
         dataRoot: context.dataRoot,
+        codeRoot: context.roots?.runtime.root ?? null,
         coreSync,
       });
       return NextResponse.json(snapshot, { headers: AUTONOMY_NO_STORE_HEADERS });
@@ -166,6 +169,7 @@ export async function POST(request: Request) {
         workspaceSummary: execResult.context.workspaceSummary,
         educationSnapshotConnected: execResult.context.connected,
         dataRoot: execResult.context.dataRoot,
+        codeRoot: execResult.context.roots?.runtime.root ?? null,
         coreSync: execResult.core_sync,
       });
       return NextResponse.json(
@@ -194,6 +198,7 @@ export async function POST(request: Request) {
           workspaceSummary: context.workspaceSummary,
           educationSnapshotConnected: context.connected,
           dataRoot: context.dataRoot,
+          codeRoot: context.roots?.runtime.root ?? null,
           forceProbeRefresh: true,
         }),
         { headers: AUTONOMY_NO_STORE_HEADERS },

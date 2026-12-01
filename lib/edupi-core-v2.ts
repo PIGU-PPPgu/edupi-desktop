@@ -6,6 +6,10 @@ import path from "node:path";
 import { loadEduPiCompatManifest } from "./edupi-bridge-manifest";
 import { resolveEduPiDataRoot } from "./edupi-core-root";
 import { buildEducationContractFromWorkspace, type EducationContract } from "./edupi-education-contract";
+import {
+  CORE_V2_MICROKERNEL_EXTENSION_RELATIVE_PATH,
+  inspectEducationMicrokernel,
+} from "./edupi-runtime";
 
 export type CoreV2ToolId =
   | "edu_context_load"
@@ -1839,6 +1843,7 @@ export function buildDesktopCoreV2Snapshot(options?: {
   prefsFilePath?: string;
   ledgerFilePath?: string;
   dataRoot?: string | null;
+  codeRoot?: string | null;
   nowIso?: string;
   events?: DesktopAnticipatoryEvent[];
   workspaceSummary?: DesktopWorkspaceContextSummary | null;
@@ -1864,6 +1869,8 @@ export function buildDesktopCoreV2Snapshot(options?: {
   const scienceSandbox = options?.skipPythonProbe
     ? null
     : probeDesktopScienceSandbox(Boolean(options?.forceProbeRefresh));
+  const kernelRegistration = inspectEducationMicrokernel(options?.codeRoot);
+  const microkernelActive = kernelRegistration.registered_in_sessions && kernelRegistration.extension_file_exists;
 
   return {
     ok: true,
@@ -1871,12 +1878,15 @@ export function buildDesktopCoreV2Snapshot(options?: {
     runtime_schema_hash: manifest.core_runtime.runtime_schema_hash,
     microkernel: {
       adr: "ADR-072",
-      extension: "./extensions/edupi_kernel.ts",
-      configured_extensions: 1,
-      context_hooks: 1,
-      skill_protocol_mode: "full_untruncated_idf",
-      gvr_dual_speed: true,
-      tools: CORE_V2_MICROKERNEL_TOOLS,
+      active: microkernelActive,
+      registered_in_sessions: kernelRegistration.registered_in_sessions,
+      extension_file_exists: kernelRegistration.extension_file_exists,
+      extension: microkernelActive ? CORE_V2_MICROKERNEL_EXTENSION_RELATIVE_PATH : null,
+      configured_extensions: microkernelActive ? kernelRegistration.configured_extensions : 0,
+      context_hooks: microkernelActive ? 1 : 0,
+      skill_protocol_mode: microkernelActive ? "full_untruncated_idf" : "unavailable",
+      gvr_dual_speed: microkernelActive,
+      tools: microkernelActive ? CORE_V2_MICROKERNEL_TOOLS : [],
     },
     science_sandbox: scienceSandbox,
     workspace_scan: {

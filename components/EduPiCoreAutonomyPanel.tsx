@@ -9,7 +9,10 @@ type CoreV2Payload = {
   core_commit?: string;
   microkernel?: {
     adr: string;
-    extension: string;
+    active?: boolean;
+    registered_in_sessions?: boolean;
+    extension_file_exists?: boolean;
+    extension: string | null;
     configured_extensions: number;
     context_hooks: number;
     tools: Array<{ id: string; label: string; summary: string }>;
@@ -591,8 +594,8 @@ export function EduPiCoreAutonomyPanel({
       </header>
 
       <div className="edupi-autonomy-card__pills" aria-label="Core 自主引擎状态">
-        <span className={`edupi-autonomy-pill${coreV2?.ok ? " is-active" : ""}`}>
-          Core v2 · {coreV2?.microkernel?.tools?.length ?? 8} 工具
+        <span className={`edupi-autonomy-pill${coreV2?.ok && coreV2?.microkernel?.active !== false && (coreV2?.microkernel?.configured_extensions ?? 0) > 0 ? " is-active" : ""}`}>
+          Core v2 · {coreV2?.microkernel?.tools?.length ?? 0} 工具
         </span>
         <span className={`edupi-autonomy-pill${l5?.ok ? " is-active" : ""}`}>
           L5 主动工作区 · {l5?.metrics?.workspace_size ?? 0}
@@ -634,11 +637,11 @@ export function EduPiCoreAutonomyPanel({
             <div className="edupi-autonomy-pane" role="tabpanel" aria-label="Core v2 内核与提前备好">
               <div className="edupi-autonomy-stats">
                 <div>
-                  <strong>{coreV2?.microkernel?.configured_extensions ?? 1}</strong>
+                  <strong>{coreV2?.microkernel?.configured_extensions ?? 0}</strong>
                   <span>极简微内核扩展</span>
                 </div>
                 <div>
-                  <strong>{coreV2?.microkernel?.tools?.length ?? 8}</strong>
+                  <strong>{coreV2?.microkernel?.tools?.length ?? 0}</strong>
                   <span>正交高杠杆工具</span>
                 </div>
                 <div>
