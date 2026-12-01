@@ -1254,3 +1254,18 @@
   2. **iOS `1.0.0 (42)` 构建与 TestFlight 上传**（`mobile/app.json`、`mobile/src/components/CoreCapabilitiesSheet.tsx`）：整合 M52（菁优网 / 21世纪教育题库连接器与微信一键转发二维码扫码）、M53（5 大官方能力包 × 3 自主引擎桥接面板）与 M54（Core `88464227` 主干对齐），`cd mobile && npx tsc --noEmit && npx expo lint` 0 错误 0 警告；`expo prebuild -p ios --clean` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `ARCHIVE_B42_SUCCEEDED`（`1.0.0 (42)`）；`xcodebuild -exportArchive`（`method=app-store-connect`, `destination=upload`）→ `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-12-01 10:10 +08:00）；同步写入 WorkClaw `edupi.app_releases` Build 42。
   3. **临时产物清理**：上传成功后已清理 `/tmp/edupi-tf-archive-b42` 与 gitignored `mobile/ios/`。
 - **未验证条件（明确边界）**：待 Apple TestFlight 处理完成（通常 5–15 分钟）后，在物理 iPhone 安装 `1.0.0 (42)` 实测菁优网/21世纪教育微信扫码连接及与已发布 Mac Desktop `v0.3.126` 在线桥接 `core_autonomy`。
+
+### M55：云端 WorkClaw 与手机端全面同步 EduPi Core v2（`e635ef58` · 微内核 + 按意图降噪编译 + 双速自动核验 + 提前 1–7 天备稿，云端已上线实测，移动端代码已就绪待打 Build 43）
+- **代码分支与环境**：`codex/mobile-rebuild-20261122`，对齐已合入 `PIGU-PPPgu/edupi` `main`（PR #483）的 Core v2 提交 `e635ef584beead0c81f47fa33e7d01b82262039d`；WorkClaw 云端 `ubuntu@43.134.4.108`（`supabase_edge_runtime_edupi-desktop` 已热更重启）。
+- **核心落地**：
+  1. **Core v2 微内核目录与元数据对齐**（`supabase/functions/edupi-mobile-chat/core-catalog.ts`、`core-parity.ts`）：升级 `PINNED_CORE_COMMIT = "e635ef584beead0c81f47fa33e7d01b82262039d"`、`CORE_RUNTIME_EXTENSIONS_COUNT = 1`（单一微内核 `./extensions/edupi_kernel.ts` + 8 工具），保留 47 项静态教学技能与 5 大官方能力包，新增 2 项 Core v2 引擎元数据（共 5 引擎，全量 `external_send=false` / `fact_write=false`）。
+  2. **云端无依赖 Core v2 引擎与对话闭环接线**（`supabase/functions/edupi-mobile-chat/core-v2-engine.ts`、`index.ts`、`l4-engine.ts`）：
+     - 实现按意图降噪的上下文编译器（`fast_chat` 降噪 ≥75%，跳过冗余全量上下文灌入）与 47 项 Core 技能 IDF 全文路由（同时索引 `name`/`category` 与 `guide` 前段，规避历史 YAML 折叠块 `description=">-"` 缺陷，全文不截断注入）；
+     - 实现纯 TS 确定性校验引擎（BKT 认知前置溯源、试卷总分/课时核验、学生评语 0 串档 / 0 数据幻觉 / 去模板化校验、家长沟通防串档防错发校验）并接入 `runCloudChatTurn` 双速自动核验与限 1 轮精确修复；
+     - 新增 `GET ?mode=core_v2_anticipatory`、`POST action="core_v2_anticipatory_prefs"`（5 大提前 1–7 天校历场景开关与每日配额护栏，持久化至 `edupi.memories` 并从教师审核队列与记忆视图过滤）及 `POST action="core_v2_verify"`。
+  3. **手机端 API 与无黑话 UI 承接**（`mobile/src/api/chat.ts`、`mobile/src/components/CoreCapabilitiesSheet.tsx`、`mobile/src/components/ProactiveDeliveryPolicySheet.tsx`）：新增类型与客户端方法；能力中枢展示 Core v2 极简微内核（1 核心扩展 / 8 工具）、5 项引擎状态及「校历提前备好（提前 1–7 天）」待备稿清单、近期待审成品与分场景开关；主动交付设置页同步增加总开关、每日上限（2/3/5 份/天）与 5 项分场景开关（严守 M48 无工程黑话与 `external_send: false`）。
+- **实测与缺陷捕获证据（2026-12-01）**：
+  - **离线静态与行为门禁**：`node scripts/test-m55-core-v2-mobile-sync.mjs` **6/6 PASS**、`deno check core-catalog.ts core-v2-engine.ts core-parity.ts` 0 错误、`cd mobile && npx tsc --noEmit` 0 错误、touched 3 文件 `npx eslint` 0 错误 0 警告、`test-m50-adaptive-and-speed.mjs` 与 `test-zhixue-sync.mjs` 全部通过。
+  - **线上实时缺陷捕获与修复**：首次公网持久化回读暴露 `edupi.memories` 复合主键 `(workspace_id, memory_id)` 与 `category="preferences"` / `revision=1` 约束导致静默写入失败；修复 `saveCoreV2AnticipatoryPrefs` 并补齐显式错误抛出后热更复测通过。
+  - **WorkClaw 公网 9 项端到端冒烟实测**（临时隔离 QA 账号与工作区，测后已级联清除）：`LIVE_WORKCLAW_M55_CORE_V2_SMOKE_PASSED` — `core_catalog`（`e635ef58` / `total_extensions=1` / `microkernel_tools=8` / `47 技能` / `5 能力包`）、`core_autonomy`（5 引擎 / `external_send=false`）、`core_v2_anticipatory`（5 场景）、`core_v2_anticipatory_prefs` 真实 Postgres 写入后回读校验、`core_v2_verify` 4 项确定性校验（家长防串档、试卷总分/课时、BKT 前置溯源、评语防幻觉/防雷同）及 `core_review_queue` 内部配置零污染全部通过。
+- **未验证条件（明确边界）**：云端 WorkClaw 已上线实测，手机端 React Native 代码已通过 `tsc`/`eslint` 及单测；尚未将本次移动端改动打包为新 iOS TestFlight `1.0.0 (43)` 并在物理 iPhone 界面上人工操作切换开关与检阅待审成品。

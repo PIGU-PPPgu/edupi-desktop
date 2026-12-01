@@ -1,27 +1,31 @@
-// EduPi Core 88464227 Capabilities Hub:
-//   Tab 1: 5 Official Core Capability Packages (incl. L4-W web-curriculum-intel-v1) & Preparation Queue
-//   Tab 2: R04 Evidence-Backed Memory Recall + Same-Name Student Confirmation
-//   Tab 3: Parent Communication Recipient Confirmation (`external_send: false`)
-//   Tab 4: Structured Lesson Reflection Lifecycle (`owner_reflection_*`)
+// EduPi Core v2 (e635ef58) Capabilities Hub:
+//   Tab 1: Core v2 Microkernel, 5 Official Capability Packages & Anticipatory Ready-for-Review Queue
+//   Tab 2: Evidence-Backed Memory Recall + Same-Name Student Confirmation
+//   Tab 3: Parent Communication Recipient Confirmation (external_send: false)
+//   Tab 4: Structured Lesson Reflection Lifecycle
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import {
   fetchCoreAutonomy,
   fetchCoreCatalog,
   fetchCorePreparations,
   fetchCoreReflections,
+  fetchCoreV2Anticipatory,
   fetchParentConfirmations,
   mutateCorePreparationApi,
   mutateCoreReflectionApi,
   mutateParentConfirmationApi,
   runCoreMemoryRecallApi,
+  updateCoreV2AnticipatoryPrefs,
+  type AnticipatoryScenarioId,
   type CoreAutonomousEngineItem,
   type CoreCapabilityPackageItem,
   type CoreLessonReflectionRecord,
   type CoreMemoryRecallResult,
   type CoreParentConfirmationRecord,
   type CorePreparationRunRecord,
+  type CoreV2AnticipatoryPayload,
 } from '@/api';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
@@ -63,9 +67,13 @@ export function CoreCapabilitiesSheet({
 
   // Packages & Preparation queue
   const [packages, setPackages] = useState<CoreCapabilityPackageItem[]>([]);
-  const [coreCommit, setCoreCommit] = useState<string>('88464227');
+  const [coreCommit, setCoreCommit] = useState<string>('e635ef58');
+  const [totalExtensions, setTotalExtensions] = useState<number>(1);
+  const [microkernelToolCount, setMicrokernelToolCount] = useState<number>(8);
   const [autonomousEngines, setAutonomousEngines] = useState<CoreAutonomousEngineItem[]>([]);
   const [desktopOnline, setDesktopOnline] = useState<boolean>(false);
+  const [anticipatory, setAnticipatory] = useState<CoreV2AnticipatoryPayload | null>(null);
+  const [savingAnticipatory, setSavingAnticipatory] = useState<boolean>(false);
   const [runs, setRuns] = useState<CorePreparationRunRecord[]>([]);
   const [pkgClass, setPkgClass] = useState('');
   const [pkgNote, setPkgNote] = useState('');
@@ -103,17 +111,23 @@ export function CoreCapabilitiesSheet({
     if (!workspaceId) return;
     setLoading(true);
     try {
-      const [catRes, prepRes, confRes, reflRes, autoRes] = await Promise.all([
+      const [catRes, prepRes, confRes, reflRes, autoRes, antiRes] = await Promise.all([
         fetchCoreCatalog(workspaceId),
         fetchCorePreparations(workspaceId),
         fetchParentConfirmations(workspaceId),
         fetchCoreReflections(workspaceId),
         fetchCoreAutonomy(workspaceId).catch(() => null),
+        fetchCoreV2Anticipatory(workspaceId).catch(() => null),
       ]);
       setPackages(catRes.capabilities || []);
       if (catRes.core_commit) setCoreCommit(catRes.core_commit.slice(0, 8));
+      if (typeof catRes.total_extensions === 'number') setTotalExtensions(catRes.total_extensions);
+      if (catRes.core_v2_architecture?.microkernel_tools?.length) {
+        setMicrokernelToolCount(catRes.core_v2_architecture.microkernel_tools.length);
+      }
       setAutonomousEngines(autoRes?.engines || catRes.autonomous_engines || []);
       setDesktopOnline(Boolean(autoRes?.desktop_online));
+      if (antiRes) setAnticipatory(antiRes);
       setRuns(prepRes.runs || []);
       setConfirmations(confRes.confirmations || []);
       setReflections(reflRes.reflections || []);
@@ -131,6 +145,27 @@ export function CoreCapabilitiesSheet({
     }, 0);
     return () => clearTimeout(timer);
   }, [loadAll, visible]);
+
+  const handleToggleAnticipatoryScenario = async (
+    scenarioId: AnticipatoryScenarioId,
+    nextVal: boolean,
+  ) => {
+    if (!workspaceId || savingAnticipatory) return;
+    setSavingAnticipatory(true);
+    try {
+      const updated = await updateCoreV2AnticipatoryPrefs(workspaceId, {
+        scenario_switches: { [scenarioId]: nextVal },
+      });
+      setAnticipatory(updated);
+      triggerLightHaptic();
+      showToast(nextVal ? '已开启该场景提前备稿' : '已暂停该场景提前备稿', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '更新提前备稿设置失败', 'error');
+    } finally {
+      setSavingAnticipatory(false);
+    }
+  };
 
   const handleRunPackage = async (cap: CoreCapabilityPackageItem) => {
     if (!workspaceId || runningCapId) return;
@@ -310,21 +345,21 @@ export function CoreCapabilitiesSheet({
             <Card variant="soft" padding="md">
               <View style={{ gap: spacing.xs }}>
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                  Core {coreCommit} · {packages.length || 5} 大官方能力包（全部严格 external_send=false，仅生成内部草稿与缺口清单）
+                  Core v2 ({coreCommit}) · 极简微内核（{totalExtensions} 核心扩展 / {microkernelToolCount} 工具）· {packages.length || 5} 大能力包，全部仅产出内部待审草稿，绝不自动外发
                 </Text>
                 {autonomousEngines.length > 0 ? (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
                     {autonomousEngines.map((eng) => (
                       <Pill
                         key={eng.id}
-                        label={`${eng.tier} ${eng.title}`}
-                        tone={desktopOnline ? 'success' : 'neutral'}
+                        label={eng.title}
+                        tone={eng.tier === 'Core v2' || desktopOnline ? 'success' : 'neutral'}
                         size="sm"
                       />
                     ))}
                     <Pill
-                      label={desktopOnline ? '桌面 Core 在线' : '桌面端离线（仅云端目录）'}
-                      tone={desktopOnline ? 'success' : 'neutral'}
+                      label={desktopOnline ? '电脑端已联动' : '云端独立运行中'}
+                      tone={desktopOnline ? 'success' : 'accent'}
                       size="sm"
                     />
                   </View>
@@ -347,6 +382,113 @@ export function CoreCapabilitiesSheet({
                 </View>
               </View>
             </Card>
+
+            {anticipatory ? (
+              <Card variant="soft" padding="md">
+                <View style={{ gap: spacing.sm }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <Text style={[typography.callout, { color: colors.text, fontWeight: '600', flex: 1 }]}>
+                      校历提前备好（提前 1–7 天）
+                    </Text>
+                    <Pill
+                      label={`今日配额 ${anticipatory.budget_state.runs_used}/${anticipatory.budget_state.daily_max_runs}`}
+                      tone="accent"
+                      size="sm"
+                    />
+                  </View>
+                  <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                    根据校历和截止日期静默备好待审文档，先核查防串档再交给你查看，绝不自动发给家长。
+                  </Text>
+
+                  {anticipatory.scheduled.length > 0 ? (
+                    <View style={{ gap: 6 }}>
+                      <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                        即将自动备好（{anticipatory.scheduled.length} 项）
+                      </Text>
+                      {anticipatory.scheduled.slice(0, 4).map((item) => (
+                        <View
+                          key={item.event_key}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            paddingVertical: 6,
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: colors.border,
+                          }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[typography.footnote, { color: colors.text, fontWeight: '500' }]} numberOfLines={1}>
+                              {item.title}
+                            </Text>
+                            <Text style={[typography.caption2, { color: colors.textDim }]}>
+                              {item.scenario_title} · 截止 {item.due_date}（还有 {item.days_until} 天）
+                            </Text>
+                          </View>
+                          <Pill label="待备稿" tone="accent" size="sm" />
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {anticipatory.ready_artifacts.length > 0 ? (
+                    <View style={{ gap: 6 }}>
+                      <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                        近期待审成品（{anticipatory.ready_artifacts.length} 份）
+                      </Text>
+                      {anticipatory.ready_artifacts.slice(0, 3).map((art) => (
+                        <View
+                          key={art.artifact_id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            paddingVertical: 6,
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: colors.border,
+                          }}>
+                          <Text style={[typography.footnote, { color: colors.text, flex: 1 }]} numberOfLines={1}>
+                            {art.title}
+                          </Text>
+                          <Pill label="待审阅" tone="success" size="sm" />
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  <View style={{ gap: 6 }}>
+                    {anticipatory.scenarios.map((sc) => (
+                      <View
+                        key={sc.id}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          paddingTop: 6,
+                          borderTopWidth: StyleSheet.hairlineWidth,
+                          borderTopColor: colors.border,
+                        }}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[typography.caption1, { color: colors.text, fontWeight: '500' }]}>
+                            {sc.title} · 提前 {sc.lead_days} 天
+                          </Text>
+                          <Text style={[typography.caption2, { color: colors.textDim }]} numberOfLines={1}>
+                            {sc.summary}
+                          </Text>
+                        </View>
+                        <Switch
+                          value={sc.enabled}
+                          disabled={savingAnticipatory}
+                          onValueChange={(v) => void handleToggleAnticipatoryScenario(sc.id, v)}
+                        />
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              </Card>
+            ) : null}
 
             {packages.map((cap) => (
               <Card key={cap.capability_id} variant="soft" padding="md">

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -8,17 +8,22 @@ import {
   View,
 } from 'react-native';
 
-import type {
-  CommunicationStyleMode,
-  DeliverableDeliveryMode,
-  DeliverableOutputFormat,
-  DeliverablePolicyMap,
-  DeliverableStyleSpec,
-  DeliverableTypeId,
-  L4CockpitPayload,
-  L4PolicyConfig,
+import {
+  fetchCoreV2Anticipatory,
+  updateCoreV2AnticipatoryPrefs,
+  type AnticipatoryScenarioId,
+  type CommunicationStyleMode,
+  type CoreV2AnticipatoryPayload,
+  type DeliverableDeliveryMode,
+  type DeliverableOutputFormat,
+  type DeliverablePolicyMap,
+  type DeliverableStyleSpec,
+  type DeliverableTypeId,
+  type L4CockpitPayload,
+  type L4PolicyConfig,
 } from '@/api';
 import { useSaveDeliverableSpecMutation } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -208,7 +213,44 @@ export function ProactiveDeliveryPolicySheet({
   onSavedToast,
 }: ProactiveDeliveryPolicySheetProps) {
   const { colors, typography, spacing, radii } = useTheme();
+  const { workspaceId } = useSession();
   const saveSpecMutation = useSaveDeliverableSpecMutation();
+  const [anticipatory, setAnticipatory] = useState<CoreV2AnticipatoryPayload | null>(null);
+  const [savingAnticipatory, setSavingAnticipatory] = useState(false);
+
+  useEffect(() => {
+    if (!visible || !workspaceId) return;
+    let alive = true;
+    void fetchCoreV2Anticipatory(workspaceId)
+      .then((res) => {
+        if (alive) setAnticipatory(res);
+      })
+      .catch(() => {
+        // optional enhancement when offline
+      });
+    return () => {
+      alive = false;
+    };
+  }, [visible, workspaceId]);
+
+  const handleUpdateAnticipatory = async (patch: {
+    enabled?: boolean;
+    daily_max_runs?: number;
+    scenario_switches?: Partial<Record<AnticipatoryScenarioId, boolean>>;
+  }) => {
+    if (!workspaceId || savingAnticipatory) return;
+    setSavingAnticipatory(true);
+    try {
+      const updated = await updateCoreV2AnticipatoryPrefs(workspaceId, patch);
+      setAnticipatory(updated);
+      triggerLightHaptic();
+      onSavedToast?.('已更新校历提前备好设置');
+    } catch {
+      onSavedToast?.('更新提前备好设置失败，请稍后重试');
+    } finally {
+      setSavingAnticipatory(false);
+    }
+  };
 
   const initialTab: CategoryTab = useMemo(() => {
     if (!initialFocusType) return 'teaching';
@@ -661,6 +703,97 @@ export function ProactiveDeliveryPolicySheet({
             })}
           </View>
         </View>
+
+        {anticipatory ? (
+          <View style={{ gap: 8 }}>
+            <SectionHeader title="校历提前备好（提前 1–7 天）" />
+            <Text style={[typography.caption2, { color: colors.textMuted, marginTop: -4 }]}>
+              临近重要教学节点静默备好待审成品，先自动核对防串档，绝不自动外发。
+            </Text>
+            <Card variant="soft" padding="md">
+              <View style={{ gap: 10 }}>
+                <View style={styles.formatRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[typography.callout, { color: colors.text, fontWeight: '600' }]}>
+                      开启校历提前备稿
+                    </Text>
+                    <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                      每天最多自动备稿 {anticipatory.prefs.daily_max_runs} 份，超额顺延次日
+                    </Text>
+                  </View>
+                  <Switch
+                    value={anticipatory.prefs.enabled}
+                    disabled={savingAnticipatory}
+                    onValueChange={(v) => void handleUpdateAnticipatory({ enabled: v })}
+                  />
+                </View>
+
+                <View style={styles.formatRow}>
+                  <Text style={[typography.caption2, { color: colors.textMuted }]}>每日自动备稿上限</Text>
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    {[2, 3, 5].map((n) => {
+                      const active = anticipatory.prefs.daily_max_runs === n;
+                      return (
+                        <Pressable
+                          key={n}
+                          disabled={savingAnticipatory}
+                          onPress={() => void handleUpdateAnticipatory({ daily_max_runs: n })}
+                          style={[
+                            styles.miniChip,
+                            {
+                              borderRadius: radii.pill,
+                              borderColor: active ? colors.accent : colors.border,
+                              backgroundColor: active ? colors.accentSoft : colors.surface,
+                            },
+                          ]}>
+                          <Text
+                            style={[
+                              typography.caption2,
+                              {
+                                color: active ? colors.accent : colors.textMuted,
+                                fontWeight: active ? '700' : '500',
+                              },
+                            ]}>
+                            {n} 份/天
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                {anticipatory.scenarios.map((sc) => (
+                  <View
+                    key={sc.id}
+                    style={[
+                      styles.formatRow,
+                      {
+                        paddingTop: 8,
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: colors.border,
+                      },
+                    ]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[typography.caption1, { color: colors.text, fontWeight: '500' }]}>
+                        {sc.title}（提前 {sc.lead_days} 天）
+                      </Text>
+                      <Text style={[typography.caption2, { color: colors.textDim }]} numberOfLines={1}>
+                        {sc.summary}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={sc.enabled}
+                      disabled={savingAnticipatory || !anticipatory.prefs.enabled}
+                      onValueChange={(v) =>
+                        void handleUpdateAnticipatory({ scenario_switches: { [sc.id]: v } })
+                      }
+                    />
+                  </View>
+                ))}
+              </View>
+            </Card>
+          </View>
+        ) : null}
       </View>
     </Sheet>
   );

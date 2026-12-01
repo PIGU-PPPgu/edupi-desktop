@@ -24,6 +24,25 @@ import {
   testChinaConnector,
 } from "./connectors.ts";
 import {
+  CORE_TEACHING_SKILLS,
+  CORE_V2_ARCHITECTURE,
+  PINNED_CORE_COMMIT,
+} from "./core-catalog.ts";
+import {
+  buildCloudGvrRepairPrompt,
+  classifyMobileChatIntent,
+  compileWorkspaceContextSlices,
+  evaluateCloudGvrTurn,
+  normalizeCloudAnticipatoryPrefs,
+  planCloudAnticipatoryDeliveries,
+  runCloudBktDiagnosis,
+  verifyCloudExamBudget,
+  verifyCloudParentMessage,
+  verifyCloudStudentReports,
+  type AnticipatorySourceEvent,
+  type CloudAnticipatoryPrefs,
+} from "./core-v2-engine.ts";
+import {
   claimDesktopCoreRpc,
   completeDesktopCoreRpc,
   decideCoreReviewItem,
@@ -31,6 +50,7 @@ import {
   dispatchCoreAutonomyAction,
   eraseCoreUsageData,
   getCoreCatalogSummary,
+  hasOnlineDesktopRuntime,
   listCorePreparations,
   listCoreReflections,
   listCoreReviewQueue,
@@ -482,6 +502,8 @@ async function buildWorkspaceSystemPrompt(
   toolPreset: "full" | "teaching_only" | "none",
   thinkingLevel: ThinkingLevel = "off",
   hasWslhToken = false,
+  latestUserText = "",
+  hasAttachments = false,
 ): Promise<string> {
   const [tasksRes, inputsRes, studentsRes, memoriesRes, eventsRes, l4Policy, deliverableSpecs] = await Promise.all([
     adminDb
@@ -530,7 +552,12 @@ async function buildWorkspaceSystemPrompt(
   const rawMemories = Array.isArray(memoriesRes.data) ? memoriesRes.data : [];
   const memories = rawMemories.filter((m: { memory?: Record<string, unknown> }) => {
     const kind = m.memory?.kind;
-    return kind !== "l4_policy" && kind !== "subconscious_signal" && kind !== "deliverable_preference";
+    return (
+      kind !== "l4_policy" &&
+      kind !== "subconscious_signal" &&
+      kind !== "deliverable_preference" &&
+      kind !== "core_v2_anticipatory_prefs"
+    );
   });
   const events = Array.isArray(eventsRes.data) ? eventsRes.data : [];
 
@@ -594,62 +621,47 @@ async function buildWorkspaceSystemPrompt(
     );
   }
 
-  lines.push(
-    "",
-    "## 当前班级与课务速览",
-    `- 班级与人数：共 ${students.length} 名学生（${Array.from(classMap.entries()).map(([k, v]) => `${k} ${v}人`).join("、") || "暂无"}）`,
-  );
+  const classSummaryText = Array.from(classMap.entries()).map(([k, v]) => `${k} ${v}人`).join("、");
+  const linkedTaskLine = linkedTask
+    ? `- 当前绑定任务：【${linkedTask.title}】(ID=${linkedTask.task_id}) 状态=${linkedTask.stage} 截止=${linkedTask.due_date || "无"} 备注=${linkedTask.note || "无"}`
+    : null;
+  const activeHttpMcps =
+    toolPreset === "full"
+      ? enabledMcpServers
+          .filter((m) => m.transport === "http" && m.enabled && Array.isArray(m.cached_tools) && m.cached_tools.length > 0)
+          .map((m) => ({ name: m.name, toolCount: m.cached_tools.length }))
+      : [];
 
-  if (linkedTask) {
-    lines.push(
-      `- 当前绑定任务：【${linkedTask.title}】(ID=${linkedTask.task_id}) 状态=${linkedTask.stage} 截止=${linkedTask.due_date || "无"} 备注=${linkedTask.note || "无"}`,
-    );
-  }
-  if (timetableLines.length > 0) {
-    lines.push(`- 周课表（${timetableLines.length}节）：${timetableLines.slice(0, 10).join(" | ")}`);
-  }
-  if (tasks.length > 0) {
-    lines.push(
-      `- 近期任务（${tasks.length}项）：${tasks.slice(0, 8).map((t) => `[${t.stage}]${t.title}(id:${t.task_id})${t.due_date ? ` 截止${t.due_date}` : ""}`).join("；")}`,
-    );
-  }
-  if (calendarLines.length > 0) {
-    lines.push(`- 校历节点：${calendarLines.slice(0, 8).join("；")}`);
-  }
-  if (memories.length > 0) {
-    lines.push(`- 教师长期记忆：${memories.slice(0, 8).map((m) => `[${m.category}]${m.content}`).join("；")}`);
-  }
-  if (events.length > 0) {
-    lines.push(
-      `- 最近学习与互动记录：${events.slice(0, 6).map((e) => `${e.observed_on || ""} ${Array.isArray(e.student_labels) ? e.student_labels.join("、") : ""}: ${e.summary}`).join("；")}`,
-    );
-  }
-  if (attentionStudents.length > 0) {
-    lines.push(`- 部分带特征标签学生：${attentionStudents.join(" | ")}`);
-  }
+  const compiledContext = compileWorkspaceContextSlices({
+    userText: latestUserText,
+    hasAttachments,
+    linkedTaskLine,
+    studentCount: students.length,
+    classSummaryText,
+    timetableLines,
+    taskLines: tasks.map(
+      (t) => `[${t.stage}]${t.title}(id:${t.task_id})${t.due_date ? ` 截止${t.due_date}` : ""}`,
+    ),
+    calendarLines,
+    memoryLines: memories.map((m) => `[${m.category}]${m.content}`),
+    eventLines: events.map(
+      (e) =>
+        `${e.observed_on || ""} ${Array.isArray(e.student_labels) ? e.student_labels.join("、") : ""}: ${e.summary}`,
+    ),
+    attentionStudents,
+    workspaceSkills: enabledSkills.map((s) => ({
+      skill_id: s.skill_id,
+      name: s.name,
+      description: s.description,
+    })),
+    activeHttpMcps,
+    coreSkills: CORE_TEACHING_SKILLS,
+    toolPreset,
+  });
 
-  if (toolPreset !== "none" && enabledSkills.length > 0) {
-    lines.push(
-      "",
-      "## 可用教学技能 (Skills — 匹配任务时请先调用 read_skill 读取完整规范)",
-      ...enabledSkills.slice(0, 16).map((s) => `- \`${s.skill_id}\` **${s.name}**: ${s.description}`),
-    );
-  }
+  lines.push(...compiledContext.lines);
 
-  if (toolPreset === "full") {
-    const activeHttpMcps = enabledMcpServers.filter(
-      (m) => m.transport === "http" && m.enabled && Array.isArray(m.cached_tools) && m.cached_tools.length > 0,
-    );
-    if (activeHttpMcps.length > 0) {
-      lines.push(
-        "",
-        "## 已挂载远程 MCP 服务",
-        ...activeHttpMcps.map((m) => `- **${m.name}** (${m.cached_tools.length} 个工具已挂载，按需直接调用)`),
-      );
-    }
-  }
-
-  if (toolPreset !== "none" && hasWslhToken) {
+  if (toolPreset !== "none" && hasWslhToken && compiledContext.classification.intent !== "fast_chat") {
     lines.push(
       "",
       "## 万事留痕班务引擎（已实时打通，共 20 项工具）",
@@ -968,7 +980,7 @@ async function runCloudTurn(params: {
     const enabledSkills = allSkills.filter((s) => s.enabled);
     const enabledMcpServers = allMcpServers.filter((m) => m.enabled);
 
-    const [{ data: histRows }, baseSystemPrompt, { data: rosterRows }] = await Promise.all([
+    const [{ data: histRows }, { data: rosterRows }] = await Promise.all([
       adminDb
         .from("chat_messages")
         .select("role,content,status")
@@ -977,17 +989,6 @@ async function runCloudTurn(params: {
         .neq("message_id", messageId)
         .order("seq", { ascending: true })
         .limit(24),
-      buildWorkspaceSystemPrompt(
-        adminDb,
-        workspaceId,
-        linkedTaskId,
-        cfg.systemPromptExtra,
-        enabledSkills,
-        enabledMcpServers,
-        cfg.toolPreset,
-        effectiveThinking,
-        Boolean(wslhToken),
-      ),
       adminDb
         .from("student_profiles")
         .select("name")
@@ -999,17 +1000,38 @@ async function runCloudTurn(params: {
     const latestUserRow = [...(Array.isArray(histRows) ? histRows : [])]
       .reverse()
       .find((r) => r.role === "user" && typeof r.content === "string" && r.content.trim());
+    const latestUserTextForCompile = latestUserRow ? String(latestUserRow.content) : "";
     const rosterNames = (Array.isArray(rosterRows) ? rosterRows : [])
       .map((r: { name?: unknown }) => String(r.name || "").trim())
       .filter(Boolean);
-    const perception = await runSameTurnPerceptionAndContext({
-      adminDb,
-      workspaceId,
-      userText: latestUserRow ? String(latestUserRow.content) : "",
-      rosterNames,
-      messageId,
+
+    const [baseSystemPrompt, perception] = await Promise.all([
+      buildWorkspaceSystemPrompt(
+        adminDb,
+        workspaceId,
+        linkedTaskId,
+        cfg.systemPromptExtra,
+        enabledSkills,
+        enabledMcpServers,
+        cfg.toolPreset,
+        effectiveThinking,
+        Boolean(wslhToken),
+        latestUserTextForCompile,
+        imageAttachments.length > 0,
+      ),
+      runSameTurnPerceptionAndContext({
+        adminDb,
+        workspaceId,
+        userText: latestUserTextForCompile,
+        rosterNames,
+        messageId,
+      }),
+    ]);
+    const turnIntent = classifyMobileChatIntent(latestUserTextForCompile, {
+      hasAttachments: imageAttachments.length > 0,
+      hasLinkedTask: Boolean(linkedTaskId),
     });
-    const systemPrompt = perception.contextBlock
+    const systemPrompt = perception.contextBlock && turnIntent.intent !== "fast_chat"
       ? `${baseSystemPrompt}\n\n${perception.contextBlock}`
       : baseSystemPrompt;
 
@@ -1176,6 +1198,7 @@ async function runCloudTurn(params: {
           originalLastUserText,
         ));
     let stickyFallbackModel: string | null = wantsFastStudioModel ? (cfg.fallbackModelId ?? null) : null;
+    let gvrRepairUsed = false;
     for (let round = 0; round < 6; round += 1) {
       if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
       const roundStartMs = Date.now();
@@ -1396,7 +1419,33 @@ async function runCloudTurn(params: {
 
       const requestedTools = Array.from(toolCallsByIndex.values()).filter((t) => t.name);
       if (requestedTools.length === 0) {
-        finalAnswer = stripDsmlArtifacts(roundContent).trim();
+        const candidateAnswer = stripDsmlArtifacts(roundContent).trim();
+        if (
+          turnIntent.gvr_mode === "gvr_verified" &&
+          !gvrRepairUsed &&
+          round < 5 &&
+          candidateAnswer.length >= 20
+        ) {
+          const gvrEval = evaluateCloudGvrTurn({
+            intent: turnIntent.intent,
+            userText: originalLastUserText,
+            draftText: candidateAnswer,
+            rosterNames,
+          });
+          if (gvrEval.checked && !gvrEval.verified && gvrEval.issues.length > 0) {
+            gvrRepairUsed = true;
+            pushThinkingStep("正在自动核对防串档与措辞细节…", "magnifier");
+            await flush(
+              "streaming",
+              composeMessageContent({ state: "thinking", answerText: "" }),
+              { toolName: "edu_verify_and_repair", toolStatus: "running" },
+            );
+            llmMessages.push({ role: "assistant", content: candidateAnswer });
+            llmMessages.push({ role: "user", content: buildCloudGvrRepairPrompt(gvrEval) });
+            continue;
+          }
+        }
+        finalAnswer = candidateAnswer;
         break;
       }
 
@@ -1517,6 +1566,149 @@ async function runCloudTurn(params: {
     const msg = err instanceof Error ? err.message : "云端 AI 生成失败，请稍后重试。";
     await flush("error", "", { errorMessage: msg.slice(0, 900) });
   }
+}
+
+function coreV2AnticipatoryMemoryId(workspaceId: string): string {
+  return `core-v2-anticipatory-prefs-${workspaceId}`;
+}
+
+async function readCoreV2AnticipatoryPrefs(
+  adminDb: AdminDb,
+  workspaceId: string,
+): Promise<CloudAnticipatoryPrefs> {
+  const { data } = await adminDb
+    .from("memories")
+    .select("memory")
+    .eq("workspace_id", workspaceId)
+    .eq("memory_id", coreV2AnticipatoryMemoryId(workspaceId))
+    .is("deleted_at", null)
+    .maybeSingle();
+  const mem = (data?.memory && typeof data.memory === "object" ? data.memory : {}) as Record<string, unknown>;
+  return normalizeCloudAnticipatoryPrefs(mem.prefs);
+}
+
+async function saveCoreV2AnticipatoryPrefs(
+  adminDb: AdminDb,
+  workspaceId: string,
+  rawPrefs: unknown,
+): Promise<CloudAnticipatoryPrefs> {
+  const current = await readCoreV2AnticipatoryPrefs(adminDb, workspaceId);
+  const rawObj = rawPrefs && typeof rawPrefs === "object" && !Array.isArray(rawPrefs)
+    ? (rawPrefs as Record<string, unknown>)
+    : {};
+  const merged = normalizeCloudAnticipatoryPrefs({
+    ...current,
+    ...rawObj,
+    scenario_switches: {
+      ...current.scenario_switches,
+      ...(rawObj.scenario_switches && typeof rawObj.scenario_switches === "object" && !Array.isArray(rawObj.scenario_switches)
+        ? (rawObj.scenario_switches as Record<string, unknown>)
+        : {}),
+    },
+  });
+  const nowIso = new Date().toISOString();
+  const { error } = await adminDb
+    .from("memories")
+    .upsert(
+      {
+        memory_id: coreV2AnticipatoryMemoryId(workspaceId),
+        workspace_id: workspaceId,
+        category: "preferences",
+        state: "active",
+        content: "Core v2 提前交付配置",
+        memory: { kind: "core_v2_anticipatory_prefs", prefs: merged },
+        revision: 1,
+        external_send: false,
+        updated_at: nowIso,
+        deleted_at: null,
+      },
+      { onConflict: "workspace_id,memory_id" },
+    );
+  if (error) {
+    throw new ApiError(503, "anticipatory_prefs_save_failed", `提前交付配置保存失败: ${error.message}`);
+  }
+  return merged;
+}
+
+async function buildCoreV2AnticipatoryView(adminDb: AdminDb, workspaceId: string) {
+  const [prefs, calRes, tasksRes, artifactsRes, desktopOnline] = await Promise.all([
+    readCoreV2AnticipatoryPrefs(adminDb, workspaceId),
+    adminDb
+      .from("education_inputs")
+      .select("input_id,payload")
+      .eq("workspace_id", workspaceId)
+      .eq("input_kind", "calendar")
+      .is("deleted_at", null)
+      .limit(80),
+    adminDb
+      .from("tasks")
+      .select("task_id,title,stage,due_date,note")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .neq("stage", "done")
+      .order("due_date", { ascending: true })
+      .limit(60),
+    adminDb
+      .from("artifacts")
+      .select("artifact_id,title,relative_path,storage_object_key,task_id,session_id,origin,size_bytes,updated_at")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false })
+      .limit(12),
+    hasOnlineDesktopRuntime(adminDb, workspaceId),
+  ]);
+
+  const events: AnticipatorySourceEvent[] = [];
+  for (const row of Array.isArray(calRes.data) ? calRes.data : []) {
+    const p = (row.payload && typeof row.payload === "object" ? row.payload : {}) as Record<string, unknown>;
+    const dateStr = String(p.date || p.due_date || "").slice(0, 10);
+    const title = String(p.name || p.title || "").trim();
+    if (dateStr && title) {
+      events.push({
+        id: String(row.input_id || `cal-${dateStr}`),
+        title,
+        due_date: dateStr,
+        source: "calendar",
+        class_name: typeof p.class_name === "string" ? p.class_name : undefined,
+      });
+    }
+  }
+  for (const t of Array.isArray(tasksRes.data) ? tasksRes.data : []) {
+    const dateStr = String(t.due_date || "").slice(0, 10);
+    const title = String(t.title || "").trim();
+    if (dateStr && title) {
+      events.push({
+        id: String(t.task_id || `task-${dateStr}`),
+        title,
+        due_date: dateStr,
+        source: "task",
+      });
+    }
+  }
+
+  const plan = planCloudAnticipatoryDeliveries({ events, prefs });
+  const readyArtifacts = (Array.isArray(artifactsRes.data) ? artifactsRes.data : []).map((a) => ({
+    artifact_id: String(a.artifact_id || ""),
+    title: String(a.title || "教学成品"),
+    relative_path: typeof a.relative_path === "string" ? a.relative_path : null,
+    storage_object_key: typeof a.storage_object_key === "string" ? a.storage_object_key : null,
+    task_id: typeof a.task_id === "string" ? a.task_id : null,
+    session_id: typeof a.session_id === "string" ? a.session_id : null,
+    origin: typeof a.origin === "string" ? a.origin : null,
+    size_bytes: typeof a.size_bytes === "number" ? a.size_bytes : 0,
+    updated_at: String(a.updated_at || ""),
+    status: "ready_for_review",
+    external_send: false as const,
+  }));
+
+  return {
+    ...plan,
+    core_commit: PINNED_CORE_COMMIT,
+    core_v2_architecture: CORE_V2_ARCHITECTURE,
+    desktop_online: desktopOnline,
+    ready_artifacts: readyArtifacts,
+    external_send: false as const,
+  };
 }
 
 async function handleGet(request: Request): Promise<Response> {
@@ -1910,6 +2102,10 @@ async function handleGet(request: Request): Promise<Response> {
 
   if (mode === "core_autonomy") {
     return json(await readCoreAutonomySummary(context.adminDb, context.workspaceId, context.user.id));
+  }
+
+  if (mode === "core_v2_anticipatory") {
+    return json(await buildCoreV2AnticipatoryView(context.adminDb, context.workspaceId));
   }
 
   if (mode === "core_review_queue") {
@@ -6092,6 +6288,105 @@ async function handlePost(request: Request): Promise<Response> {
         payloadObj,
       ),
     );
+  }
+
+  if (action === "core_v2_anticipatory_prefs") {
+    const prefsInput = body.prefs && typeof body.prefs === "object" && !Array.isArray(body.prefs)
+      ? (body.prefs as Record<string, unknown>)
+      : body;
+    await saveCoreV2AnticipatoryPrefs(context.adminDb, context.workspaceId, prefsInput);
+    return json(await buildCoreV2AnticipatoryView(context.adminDb, context.workspaceId));
+  }
+
+  if (action === "core_v2_verify") {
+    const kind = text(body.kind, 40);
+    const payloadObj = body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+      ? (body.payload as Record<string, unknown>)
+      : body;
+    if (kind === "parent_message") {
+      return json(
+        verifyCloudParentMessage({
+          message: String(payloadObj.message || ""),
+          target_student_name: typeof payloadObj.target_student_name === "string" ? payloadObj.target_student_name : undefined,
+          other_student_names: Array.isArray(payloadObj.other_student_names)
+            ? payloadObj.other_student_names.map((x) => String(x || ""))
+            : undefined,
+          allowed_numbers: Array.isArray(payloadObj.allowed_numbers)
+            ? payloadObj.allowed_numbers.map((x) => Number(x)).filter(Number.isFinite)
+            : undefined,
+        }),
+      );
+    }
+    if (kind === "student_reports") {
+      return json(
+        verifyCloudStudentReports({
+          reports: Array.isArray(payloadObj.reports) ? (payloadObj.reports as Array<Record<string, unknown>>).map((r) => ({
+            student_id: String(r.student_id || ""),
+            name: typeof r.name === "string" ? r.name : undefined,
+            metrics_line: typeof r.metrics_line === "string" ? r.metrics_line : undefined,
+            highlights: typeof r.highlights === "string" ? r.highlights : undefined,
+            comment: typeof r.comment === "string" ? r.comment : undefined,
+            next_step: typeof r.next_step === "string" ? r.next_step : undefined,
+          })) : [],
+          ground_truth_students: Array.isArray(payloadObj.ground_truth_students)
+            ? (payloadObj.ground_truth_students as Array<Record<string, unknown>>).map((g) => ({
+                student_id: typeof g.student_id === "string" ? g.student_id : undefined,
+                id: typeof g.id === "string" ? g.id : undefined,
+                name: String(g.name || ""),
+                allowed_numbers: Array.isArray(g.allowed_numbers)
+                  ? g.allowed_numbers.map((x) => Number(x)).filter(Number.isFinite)
+                  : undefined,
+                baseline_score: typeof g.baseline_score === "number" ? g.baseline_score : undefined,
+                current_score: typeof g.current_score === "number" ? g.current_score : undefined,
+                observations: Array.isArray(g.observations) ? g.observations.map((x) => String(x || "")) : undefined,
+              }))
+            : [],
+          max_pairwise_similarity: typeof payloadObj.max_pairwise_similarity === "number"
+            ? payloadObj.max_pairwise_similarity
+            : undefined,
+        }),
+      );
+    }
+    if (kind === "exam_budget") {
+      return json(
+        verifyCloudExamBudget({
+          target_total_score: typeof payloadObj.target_total_score === "number" ? payloadObj.target_total_score : undefined,
+          target_minutes: typeof payloadObj.target_minutes === "number" ? payloadObj.target_minutes : undefined,
+          questions: Array.isArray(payloadObj.questions)
+            ? (payloadObj.questions as Array<Record<string, unknown>>).map((q) => ({
+                id: typeof q.id === "string" ? q.id : undefined,
+                score: typeof q.score === "number" ? q.score : undefined,
+                estimated_minutes: typeof q.estimated_minutes === "number" ? q.estimated_minutes : undefined,
+              }))
+            : [],
+        }),
+      );
+    }
+    if (kind === "bkt_diagnosis") {
+      return json(
+        runCloudBktDiagnosis({
+          students: Array.isArray(payloadObj.students)
+            ? (payloadObj.students as Array<Record<string, unknown>>).map((s) => ({
+                id: String(s.id || ""),
+                name: typeof s.name === "string" ? s.name : undefined,
+              }))
+            : undefined,
+          records: Array.isArray(payloadObj.records)
+            ? (payloadObj.records as Array<Record<string, unknown>>).map((r) => ({
+                student_id: String(r.student_id || ""),
+                concept: typeof r.concept === "string" ? r.concept : undefined,
+                knowledge_point: typeof r.knowledge_point === "string" ? r.knowledge_point : undefined,
+                correct: Boolean(r.correct),
+                at: typeof r.at === "string" ? r.at : undefined,
+              }))
+            : [],
+          prerequisites: payloadObj.prerequisites && typeof payloadObj.prerequisites === "object"
+            ? (payloadObj.prerequisites as Record<string, string[]>)
+            : undefined,
+        }),
+      );
+    }
+    throw new ApiError(400, "invalid_request", `不支持的核验类型: ${kind || "empty"}`);
   }
 
   if (action === "internal_voice_authorize") {

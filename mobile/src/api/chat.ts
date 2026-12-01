@@ -2121,10 +2121,27 @@ export interface CoreCapabilityPackageItem {
   deliverables: { key: string; title: string; type: string }[];
 }
 
+export interface CoreV2ArchitectureInfo {
+  adr: string;
+  microkernel_extension: string;
+  configured_extensions: number;
+  microkernel_tools: readonly string[];
+  context_hooks: number;
+  skill_protocol_mode: string;
+  gvr_dual_speed: boolean;
+  anticipatory_lead_days_range: readonly [number, number];
+  external_send: false;
+}
+
 export interface CoreAutonomousEngineItem {
-  id: 'web_intelligence' | 'l5_workspace' | 'rsi_engine';
+  id:
+    | 'pedagogical_algorithms'
+    | 'gvr_anticipatory_engine'
+    | 'web_intelligence'
+    | 'l5_workspace'
+    | 'rsi_engine';
   title: string;
-  tier: 'L4-W' | 'L5' | 'RSI v2.1';
+  tier: 'Core v2' | 'L4-W' | 'L5' | 'RSI v2.1';
   summary: string;
   rpc_operations: string[];
   default_opt_in?: boolean;
@@ -2137,6 +2154,7 @@ export interface CoreCatalogPayload {
   total_skills: number;
   total_capabilities: number;
   total_extensions?: number;
+  core_v2_architecture?: CoreV2ArchitectureInfo;
   autonomous_engines?: CoreAutonomousEngineItem[];
   categories: string[];
   capabilities: CoreCapabilityPackageItem[];
@@ -2148,12 +2166,84 @@ export interface CoreAutonomyPayload {
   core_commit: string;
   desktop_online: boolean;
   source: string;
+  core_v2_architecture?: CoreV2ArchitectureInfo;
   engines: CoreAutonomousEngineItem[];
   l5_workspace: Record<string, unknown> | null;
   web_intel: Record<string, unknown> | null;
   rsi_status: Record<string, unknown> | null;
   external_send: false;
   fact_write: false;
+}
+
+export type AnticipatoryScenarioId =
+  | 'term_student_reports'
+  | 'parent_meeting_pack'
+  | 'open_lesson_prep'
+  | 'exam_analysis_pack'
+  | 'next_day_lesson_pack';
+
+export interface CoreV2AnticipatoryPrefs {
+  enabled: boolean;
+  daily_max_runs: number;
+  daily_max_tokens: number;
+  scenario_switches: Record<AnticipatoryScenarioId, boolean>;
+}
+
+export interface CoreV2AnticipatoryScenarioItem {
+  id: AnticipatoryScenarioId;
+  title: string;
+  lead_days: number;
+  output_format: 'docx' | 'pptx' | 'markdown';
+  summary: string;
+  enabled: boolean;
+}
+
+export interface CoreV2AnticipatoryScheduledItem {
+  event_key: string;
+  scenario_id: AnticipatoryScenarioId;
+  scenario_title: string;
+  title: string;
+  due_date: string;
+  days_until: number;
+  lead_days: number;
+  output_format: string;
+  status: string;
+  requires_teacher_review: boolean;
+  external_send: false;
+}
+
+export interface CoreV2ReadyArtifactItem {
+  artifact_id: string;
+  title: string;
+  relative_path: string | null;
+  storage_object_key: string | null;
+  task_id: string | null;
+  session_id: string | null;
+  origin: string | null;
+  size_bytes: number;
+  updated_at: string;
+  status: string;
+  external_send: false;
+}
+
+export interface CoreV2AnticipatoryPayload {
+  ok: boolean;
+  core_commit: string;
+  core_v2_architecture?: CoreV2ArchitectureInfo;
+  desktop_online: boolean;
+  today: string;
+  prefs: CoreV2AnticipatoryPrefs;
+  budget_state: {
+    runs_used: number;
+    daily_max_runs: number;
+    tokens_used: number;
+    daily_max_tokens: number;
+  };
+  scenarios: CoreV2AnticipatoryScenarioItem[];
+  scheduled: CoreV2AnticipatoryScheduledItem[];
+  budget_deferred: CoreV2AnticipatoryScheduledItem[];
+  ready_artifacts: CoreV2ReadyArtifactItem[];
+  external_send: false;
 }
 
 export async function fetchCoreCatalog(
@@ -2174,6 +2264,45 @@ export async function fetchCoreAutonomy(workspaceId: string): Promise<CoreAutono
   return chatFetch<CoreAutonomyPayload>(workspaceId, {
     method: 'GET',
     query: { mode: 'core_autonomy' },
+  });
+}
+
+export async function fetchCoreV2Anticipatory(
+  workspaceId: string,
+): Promise<CoreV2AnticipatoryPayload> {
+  return chatFetch<CoreV2AnticipatoryPayload>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'core_v2_anticipatory' },
+  });
+}
+
+export async function updateCoreV2AnticipatoryPrefs(
+  workspaceId: string,
+  prefs: Partial<Omit<CoreV2AnticipatoryPrefs, 'scenario_switches'>> & {
+    scenario_switches?: Partial<Record<AnticipatoryScenarioId, boolean>>;
+  },
+): Promise<CoreV2AnticipatoryPayload> {
+  return chatFetch<CoreV2AnticipatoryPayload>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'core_v2_anticipatory_prefs',
+      prefs,
+    },
+  });
+}
+
+export async function verifyCoreV2DraftApi(
+  workspaceId: string,
+  kind: 'parent_message' | 'student_reports' | 'exam_budget' | 'bkt_diagnosis',
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; verified?: boolean; issues?: { code: string; message: string }[]; external_send: false }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'core_v2_verify',
+      kind,
+      payload,
+    },
   });
 }
 

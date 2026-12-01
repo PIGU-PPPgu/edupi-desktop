@@ -15,6 +15,7 @@ import {
   CORE_CAPABILITY_PACKAGES,
   CORE_RUNTIME_EXTENSIONS_COUNT,
   CORE_TEACHING_SKILLS,
+  CORE_V2_ARCHITECTURE,
   findMatchingCoreSkills,
   PINNED_CORE_COMMIT,
 } from "./core-catalog.ts";
@@ -64,6 +65,7 @@ export function getCoreCatalogSummary(params?: { category?: string; query?: stri
     total_skills: CORE_TEACHING_SKILLS.length,
     total_capabilities: CORE_CAPABILITY_PACKAGES.length,
     total_extensions: CORE_RUNTIME_EXTENSIONS_COUNT,
+    core_v2_architecture: CORE_V2_ARCHITECTURE,
     autonomous_engines: CORE_AUTONOMOUS_ENGINES,
     categories,
     capabilities: CORE_CAPABILITY_PACKAGES,
@@ -100,6 +102,7 @@ export async function readCoreAutonomySummary(
       core_commit: PINNED_CORE_COMMIT,
       desktop_online: false,
       source: "cloud_catalog",
+      core_v2_architecture: CORE_V2_ARCHITECTURE,
       engines: CORE_AUTONOMOUS_ENGINES,
       l5_workspace: null,
       web_intel: null,
@@ -120,6 +123,7 @@ export async function readCoreAutonomySummary(
     core_commit: PINNED_CORE_COMMIT,
     desktop_online: true,
     source: l5Rpc.ok || intelRpc.ok || rsiRpc.ok ? "desktop_core_rpc" : "cloud_catalog_desktop_timeout",
+    core_v2_architecture: CORE_V2_ARCHITECTURE,
     engines: CORE_AUTONOMOUS_ENGINES,
     l5_workspace: l5Rpc.ok ? l5Rpc.response ?? null : null,
     web_intel: intelRpc.ok ? intelRpc.response ?? null : null,
@@ -712,6 +716,7 @@ export async function listCoreReviewQueue(adminDb: AdminDb, workspaceId: string)
       memKind === "l4_policy" ||
       memKind === "subconscious_signal" ||
       memKind === "deliverable_preference" ||
+      memKind === "core_v2_anticipatory_prefs" ||
       memObj.reviewed === true
     ) {
       continue;

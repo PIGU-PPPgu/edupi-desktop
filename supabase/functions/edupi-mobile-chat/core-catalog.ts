@@ -1,14 +1,35 @@
-// Auto-extracted from pinned EduPi Core commit 88464227bb23864463059903e3bd133809610d88
-// (PIGU-PPPgu/edupi main PR #482 + Core runtime bridge optimizations)
-// Contains all 47 Core teaching skills, 5 official Core capability packages, and 3 Core autonomous engines.
+// Auto-extracted from pinned EduPi Core v2 commit e635ef584beead0c81f47fa33e7d01b82262039d
+// (PIGU-PPPgu/edupi main PR #483 — ADR-072 Pi Microkernel + Pedagogical Algorithms + Dual-Speed GVR + Anticipatory Delivery)
+// Contains all 47 Core teaching skills, 5 official Core capability packages, 1 microkernel (8 tools), and 5 Core engines.
 
-export const PINNED_CORE_COMMIT = "88464227bb23864463059903e3bd133809610d88";
-export const CORE_RUNTIME_EXTENSIONS_COUNT = 20;
+export const PINNED_CORE_COMMIT = "e635ef584beead0c81f47fa33e7d01b82262039d";
+export const CORE_RUNTIME_EXTENSIONS_COUNT = 1;
+
+export const CORE_V2_ARCHITECTURE = {
+  adr: "ADR-072",
+  microkernel_extension: "./extensions/edupi_kernel.ts",
+  configured_extensions: 1,
+  microkernel_tools: [
+    "edu_context_load",
+    "edu_math_verify",
+    "edu_class_diagnose",
+    "edu_class_optimize",
+    "edu_verify_and_repair",
+    "edu_artifact_deliver",
+    "edu_web_research",
+    "edu_memory_and_rsi",
+  ],
+  context_hooks: 1,
+  skill_protocol_mode: "full_untruncated_idf",
+  gvr_dual_speed: true,
+  anticipatory_lead_days_range: [1, 7] as const,
+  external_send: false as const,
+} as const;
 
 export interface CoreAutonomousEngineSpec {
-  id: "web_intelligence" | "l5_workspace" | "rsi_engine";
+  id: "pedagogical_algorithms" | "gvr_anticipatory_engine" | "web_intelligence" | "l5_workspace" | "rsi_engine";
   title: string;
-  tier: "L4-W" | "L5" | "RSI v2.1";
+  tier: "Core v2" | "L4-W" | "L5" | "RSI v2.1";
   summary: string;
   rpc_operations: string[];
   default_opt_in?: boolean;
@@ -17,6 +38,24 @@ export interface CoreAutonomousEngineSpec {
 }
 
 export const CORE_AUTONOMOUS_ENGINES: readonly CoreAutonomousEngineSpec[] = [
+  {
+    id: "pedagogical_algorithms",
+    title: "教学精准算力",
+    tier: "Core v2",
+    summary: "理科方程与试卷分值课时精确核验、班级知识薄弱点溯源、约束排座与均衡分组，容易算错的环节交给算法核准。",
+    rpc_operations: ["edu_math_verify", "edu_class_diagnose", "edu_class_optimize"],
+    external_send: false,
+    fact_write: false,
+  },
+  {
+    id: "gvr_anticipatory_engine",
+    title: "自动核验与提前备好",
+    tier: "Core v2",
+    summary: "日常对话轻快秒回；遇学生评语、家校沟通和试卷任务自动核查防串档与数据误差，并按校历提前 1–7 天备好待审文档。",
+    rpc_operations: ["edu_verify_and_repair", "edu_artifact_deliver"],
+    external_send: false,
+    fact_write: false,
+  },
   {
     id: "web_intelligence",
     title: "合规公网教研情报",
@@ -28,7 +67,7 @@ export const CORE_AUTONOMOUS_ENGINES: readonly CoreAutonomousEngineSpec[] = [
   },
   {
     id: "l5_workspace",
-    title: "L5 主动工作区",
+    title: "主动工作区",
     tier: "L5",
     summary: "跨领域显著性抑制与预测误差校准，支持静默时段保护与拒收自动降噪。",
     rpc_operations: ["l5_workspace_read", "l5_workspace_cycle", "l5_workspace_feedback"],
@@ -37,9 +76,9 @@ export const CORE_AUTONOMOUS_ENGINES: readonly CoreAutonomousEngineSpec[] = [
   },
   {
     id: "rsi_engine",
-    title: "RSI 自主演进与动态技能",
+    title: "自主演进与动态技能",
     tier: "RSI v2.1",
-    summary: "基于实时 L4-W/L5 遥测演化动态 Swarm Skills 与参数；对话反馈蒸馏默认关闭，仅在教师显式同意后本地脱敏运行且支持一键撤回清除。",
+    summary: "基于实时遥测演化动态技能与参数；对话反馈蒸馏默认关闭，仅在教师显式同意后本地脱敏运行且支持一键撤回清除。",
     rpc_operations: [
       "rsi_consent_read",
       "rsi_consent_update",

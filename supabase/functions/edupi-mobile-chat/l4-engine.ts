@@ -1707,7 +1707,7 @@ export async function runSubconsciousDreamForWorkspace(params: {
         `铁律：1) 没明显规律就返回空数组，不硬凑；2) 每条必须引用下面真实 id；3) 用 18-45 字大白话直接说具体现象与动作（例如「小王连续三次应用题漏写单位，下节课可抽问一次」），禁止说「弱信号/维度/模式/跨天洞察」等抽象黑话，严禁贴负面标签。`,
         `【近期记录】\n${subState.signals.slice(0, 12).map((s) => `- (${s.memory_id}, ${s.strength}次) ${s.content}`).join("\n") || "无"}`,
         `【学生观察】\n${events.slice(0, 12).map((e: { event_id: string; student_labels?: string[]; summary?: string }) => `- (${e.event_id}) ${(e.student_labels || []).join("、")}: ${String(e.summary || "").slice(0, 80)}`).join("\n") || "无"}`,
-        `【近期记忆与学情】\n${memories.filter((m: { memory?: Record<string, unknown> }) => m.memory?.kind !== "l4_policy" && m.memory?.kind !== "subconscious_signal" && m.memory?.kind !== "deliverable_preference").slice(0, 10).map((m: { memory_id: string; content?: string }) => `- (${m.memory_id}) ${String(m.content || "").slice(0, 90)}`).join("\n") || "无"}`,
+        `【近期记忆与学情】\n${memories.filter((m: { memory?: Record<string, unknown> }) => m.memory?.kind !== "l4_policy" && m.memory?.kind !== "subconscious_signal" && m.memory?.kind !== "deliverable_preference" && m.memory?.kind !== "core_v2_anticipatory_prefs").slice(0, 10).map((m: { memory_id: string; content?: string }) => `- (${m.memory_id}) ${String(m.content || "").slice(0, 90)}`).join("\n") || "无"}`,
         `严格输出 JSON：{"insights":[{"content":"18-45字大白话发现与建议","evidence_ids":["真实id"],"confidence":0.75,"related":["关键词"]}]}`,
       ].join("\n\n");
 
