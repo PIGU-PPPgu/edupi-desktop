@@ -32,6 +32,7 @@ import { CORE_RECALL_ANSWER_MESSAGE } from "@/lib/edupi-recall-answer";
 import { coreRecallAnswerDetails } from "@/lib/edupi-recall-answer-client";
 import { CoreRecallAnswer } from "./CoreRecallAnswer";
 import { CoreRecallPersonConfirmation } from "./CoreRecallPersonConfirmation";
+import { CORE_V2_TOOL_LABELS } from "@/lib/edupi-workflow-view";
 
 const MAX_THINKING_CACHE_ENTRIES = 100;
 const thinkingContentCache = new Map<string, Promise<string>>();
@@ -934,6 +935,8 @@ function ToolCallBlock({ block, result, duration, cwd, sessionId, autoOpenQr, sh
   const isError = result?.isError ?? false;
   const visualItems = showToolVisuals ? toolVisualItems(result, cwd, sessionId) : [];
   const visualToolName = ({ edupi_show_qr: "二维码", edupi_show_image: "图片", zhixue_login: "智学网登录" } as Record<string, string>)[block.toolName];
+  const coreV2ToolName = CORE_V2_TOOL_LABELS[block.toolName];
+  const displayToolName = visualToolName ?? coreV2ToolName ?? block.toolName;
 
   return (
     <div
@@ -967,8 +970,8 @@ function ToolCallBlock({ block, result, duration, cwd, sessionId, autoOpenQr, sh
           minWidth: 0,
         }}
       >
-        <span style={{ color: isError ? "var(--danger)" : visualItems.length ? "var(--text)" : "var(--success)", fontFamily: visualToolName ? "inherit" : "var(--font-mono)", fontWeight: 600, fontSize: 11, flexShrink: 0 }}>
-          {visualToolName ?? block.toolName}
+        <span title={block.toolName} style={{ color: isError ? "var(--danger)" : visualItems.length ? "var(--text)" : "var(--success)", fontFamily: (visualToolName || coreV2ToolName) ? "inherit" : "var(--font-mono)", fontWeight: 600, fontSize: 11, flexShrink: 0 }}>
+          {displayToolName}
         </span>
         <span style={{ color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
           {visualToolName ? "" : getToolPreview(block)}
@@ -1604,7 +1607,11 @@ function getToolPreview(block: ToolCallContent): string {
   if ("path" in input) return String(input.path).slice(0, 120);
   if ("file_path" in input) return String(input.file_path).slice(0, 120);
   if ("pattern" in input) return String(input.pattern).slice(0, 120);
-  if ("query" in input) return String(input.query).slice(0, 120);
+  if ("query" in input && String(input.query).trim()) return String(input.query).slice(0, 120);
+  if ("skill_id" in input && String(input.skill_id).trim()) return String(input.skill_id).slice(0, 120);
+  if ("expression" in input && String(input.expression).trim()) return String(input.expression).slice(0, 120);
+  if ("domain" in input && String(input.domain).trim()) return String(input.domain).slice(0, 120);
+  if ("action" in input && String(input.action).trim()) return String(input.action).slice(0, 120);
 
   const first = input[keys[0]];
   return String(first).slice(0, 120);

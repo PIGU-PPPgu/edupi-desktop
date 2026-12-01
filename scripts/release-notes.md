@@ -1,7 +1,9 @@
-EduPi Desktop 0.3.126，适用于 Apple Silicon Mac。
+EduPi Desktop 0.3.127，适用于 Apple Silicon Mac。
 
-全新 Living π 教师主控首页：集成呼吸光环主控台、`/` 键直达自然语言指令栏、实时 Core 自主感知脉搏条、「已替你备好」成果托盘与「提前替你留意到」L5 主动推演卡片，一句话即可交办备课、查学生档案、整理材料或搜集教研情报；全局 `⌘K` 万能指令、Agent 跨页面操作浮窗与「全部已读」提醒清零同步上线。
+全面升级至 EduPi Core v2（ADR-072）：桌面会话默认加载单一极简微内核 `./extensions/edupi_kernel.ts`（统一 Context Compiler + 8 个正交高杠杆教学/班务工具，聊天卡片、执行流程与后台进度全面中文化，上下文噪音下降 85%+，完整无截断加载 47+ 项教学技能协议）。
 
-全面接入菁优网（yoyoai）与 21世纪教育（21cnjy）题库资源 MCP 连接器（支持 OAuth 2.1 + PKCE 微信扫码与校网通密钥直连），并内置合规公网教研情报（L4-W）、L5 主动工作区与本地习惯演化引擎（RSI v2.1，默认关闭且严格保证 `external_send=false` 与 `fact_write=false`）。
+新增「Core v2 内核与提前备好」控制面：支持本地精准算力沙箱状态探测（SymPy / OR-Tools / SciPy / python-docx / openpyxl）、按校历 T-1 至 T-7 天分场景提前备稿开关与每日预算熔断、后台真实出稿与产物校验回挂至任务及校历抽屉，全程严格遵守 `external_send=false` 与 `fact_write=false`。
 
-固定 Core `88464227bb23864463059903e3bd133809610d88`。Windows 构建及验收继续按用户要求暂停。
+同步完成双栈依赖安全加固：npm 锁定 `cross-spawn@7.1.2`（修复 `GHSA-ghv9-86vm-4v8m`），Rust 升级 `cookie@0.18.3`（修复 `RUSTSEC-2026-0594`）。
+
+固定 Core `8e7bc17011e3a6748c4075ad310ad7b71fd8cc75`。Windows 构建及验收继续按用户要求暂停。

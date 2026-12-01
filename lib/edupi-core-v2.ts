@@ -1373,6 +1373,7 @@ function sandboxEnv(): NodeJS.ProcessEnv {
     TMPDIR: os.tmpdir(),
     PYTHONDONTWRITEBYTECODE: "1",
     PYTHONIOENCODING: "utf-8",
+    PYTHONWARNINGS: "ignore",
   } as unknown as NodeJS.ProcessEnv;
 }
 
@@ -1383,20 +1384,20 @@ export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScience
   const checkedAt = new Date().toISOString();
   const { bin, label } = resolvePythonCandidate();
   const probeScript = [
-    "import importlib, json",
-    "def ver(name):",
+    "import importlib.metadata as md, importlib.util as iu, json",
+    "def pkg_ver(mod_name, dist_name):",
     "  try:",
-    "    m = importlib.import_module(name)",
-    "    return getattr(m, '__version__', 'ok')",
+    "    if iu.find_spec(mod_name) is None:",
+    "      return None",
+    "    return md.version(dist_name)",
     "  except Exception:",
-    "    return None",
-    "ort = False",
-    "try:",
-    "  from ortools.sat.python import cp_model",
-    "  ort = True",
-    "except Exception:",
-    "  ort = False",
-    "print(json.dumps({'sympy': ver('sympy'), 'ortools': ort, 'scipy': ver('scipy'), 'docx': ver('docx'), 'openpyxl': ver('openpyxl')}))",
+    "    return 'ok'",
+    "def has_mod(mod_name):",
+    "  try:",
+    "    return iu.find_spec(mod_name) is not None",
+    "  except Exception:",
+    "    return False",
+    "print(json.dumps({'sympy': pkg_ver('sympy', 'sympy'), 'ortools': has_mod('ortools.sat.python.cp_model'), 'scipy': pkg_ver('scipy', 'scipy'), 'docx': pkg_ver('docx', 'python-docx'), 'openpyxl': pkg_ver('openpyxl', 'openpyxl')}))",
   ].join("\n");
 
   let packages: DesktopScienceSandboxStatus["packages"] = {
@@ -1411,10 +1412,11 @@ export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScience
   try {
     const out = execFileSync(bin, ["-c", probeScript], {
       encoding: "utf8",
-      timeout: 8_000,
+      timeout: 15_000,
       env: sandboxEnv(),
     }).trim();
-    const parsed = JSON.parse(out) as Partial<DesktopScienceSandboxStatus["packages"]>;
+    const jsonLine = out.split(/\r?\n/).filter(Boolean).at(-1) || out;
+    const parsed = JSON.parse(jsonLine) as Partial<DesktopScienceSandboxStatus["packages"]>;
     packages = {
       sympy: typeof parsed.sympy === "string" ? parsed.sympy : null,
       ortools: Boolean(parsed.ortools),
@@ -1433,7 +1435,7 @@ export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScience
     python_bin_label: label,
     packages,
   };
-  cachedSandboxStatus = { value: status, expiresAt: Date.now() + 60_000 };
+  cachedSandboxStatus = { value: status, expiresAt: Date.now() + (available ? 60_000 : 5_000) };
   return status;
 }
 
