@@ -648,7 +648,7 @@ export function EduPiCoreAutonomyPanel({
 
               <div className="edupi-autonomy-subblock">
                 <div className="edupi-autonomy-list__title">
-                  <h3>本地精准算力沙箱（{coreV2?.core_commit?.slice(0, 8) || "e635ef58"}）</h3>
+                  <h3>本地精准算力沙箱（{coreV2?.core_commit?.slice(0, 8) || "8e7bc170"}）</h3>
                   <button type="button" disabled={Boolean(busy)} onClick={() => void probeCoreV2Sandbox()}>
                     {busy === "core-v2-probe" ? "检测中…" : "重新检测"}
                   </button>

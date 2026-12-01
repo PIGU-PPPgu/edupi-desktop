@@ -2,7 +2,11 @@ import { readEduPiKernelProjection, resolveEduPiBridgeRoots } from "./edupi-core
 import { readEducationContract } from "./edupi-education-server";
 import { ensureEduPiRuntime, getPendingEduPiRuntime, g1ScopeForActivation } from "./edupi-runtime-supervisor";
 import { pumpBackgroundJobs } from "./edupi-background-jobs";
-import { ensureDesktopAnticipatoryPrebuild } from "./edupi-core-v2-runtime";
+import {
+  ensureDesktopAnticipatoryPrebuild,
+  startDesktopAnticipatoryScheduler,
+  stopDesktopAnticipatoryScheduler,
+} from "./edupi-core-v2-runtime";
 import { readEduPiProactivityActivation } from "./edupi-proactivity-config";
 import { createEduPiCloudClient, EduPiCloudError } from "./edupi-cloud-client";
 import { stateScopeKey } from "./edupi-cloud-request-scope";
@@ -123,6 +127,7 @@ export async function ensurePreparation(): Promise<PreparationStatus> {
     // anticipatory prebuild until the teacher has activated an exact class
     // and subject scope.
     if (!g1ScopeForActivation(readEduPiProactivityActivation({ dataRoot: roots.dataRoot.root }))) {
+      stopDesktopAnticipatoryScheduler();
       const status = current();
       Object.assign(status, { state: "idle", taskId: null, error: null, retryable: false, updatedAt: new Date().toISOString() });
       return { ...status };
@@ -136,6 +141,7 @@ export async function ensurePreparation(): Promise<PreparationStatus> {
     // Core v2 anticipatory prebuild runs only after proactive scope activation
     // is confirmed and strictly honors teacher switches and daily budget.
     void ensureDesktopAnticipatoryPrebuild().catch(() => console.warn("[edupi core-v2] anticipatory prebuild unavailable"));
+    startDesktopAnticipatoryScheduler();
     return preparationStatus();
   } catch (error) {
     if (error instanceof EduPiCloudError) throw error;

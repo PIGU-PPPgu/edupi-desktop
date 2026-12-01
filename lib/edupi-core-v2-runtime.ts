@@ -4,6 +4,8 @@ import { createEduPiCloudClient, EduPiCloudError } from "./edupi-cloud-client";
 import { stateScopeKey } from "./edupi-cloud-request-scope";
 import { callCoreAutonomyRpc } from "./edupi-core-autonomy";
 import { runCoreProcess } from "./edupi-core-process-client";
+import { readEduPiProactivityActivation } from "./edupi-proactivity-config";
+import { g1ScopeForActivation } from "./edupi-runtime-supervisor";
 import {
   readEduPiEducationSnapshot,
   resolveEduPiBridgeRoots,
@@ -383,8 +385,9 @@ export async function executeDesktopCoreV2Prebuild(options?: {
 }
 
 /**
- * Background runtime hook invoked alongside Desktop preparation startup/resume.
- * Honors master switch, per-scenario switches, daily budget, and atomic execution locking.
+ * Background runtime hook invoked alongside Desktop preparation startup/resume and
+ * recurring open-app scans. Honors master switch, per-scenario switches, daily budget,
+ * and atomic execution locking.
  */
 export async function ensureDesktopAnticipatoryPrebuild(): Promise<{
   ok: boolean;
@@ -407,4 +410,82 @@ export async function ensureDesktopAnticipatoryPrebuild(): Promise<{
   } catch {
     return { ok: false, dispatchedCount: 0, completedCount: 0, skippedReason: "runtime_unavailable" };
   }
+}
+
+type AnticipatorySchedulerState = {
+  timer: ReturnType<typeof setInterval>;
+  intervalMs: number;
+  inFlight: boolean;
+};
+
+const schedulerShared = globalThis as typeof globalThis & {
+  __edupiCoreV2Scheduler?: AnticipatorySchedulerState | null;
+};
+
+const DEFAULT_ANTICIPATORY_SCAN_INTERVAL_MS = 15 * 60_000;
+
+export function stopDesktopAnticipatoryScheduler(): void {
+  const existing = schedulerShared.__edupiCoreV2Scheduler;
+  if (!existing) return;
+  clearInterval(existing.timer);
+  schedulerShared.__edupiCoreV2Scheduler = null;
+}
+
+export function isDesktopAnticipatorySchedulerRunning(): boolean {
+  return Boolean(schedulerShared.__edupiCoreV2Scheduler);
+}
+
+/**
+ * Starts a single lifecycle-managed recurring scanner while Desktop stays open so newly
+ * eligible T-1..T-7 calendar events and next-day daily quotas are processed automatically
+ * without requiring an app restart. Automatically stops if proactive activation is revoked.
+ */
+export function startDesktopAnticipatoryScheduler(options?: {
+  intervalMs?: number;
+  isAuthorized?: () => Promise<boolean> | boolean;
+  runScan?: () => Promise<unknown>;
+}): void {
+  const intervalMs = Math.max(20, Math.round(options?.intervalMs ?? DEFAULT_ANTICIPATORY_SCAN_INTERVAL_MS));
+  const existing = schedulerShared.__edupiCoreV2Scheduler;
+  if (existing && existing.intervalMs === intervalMs) return;
+  if (existing) stopDesktopAnticipatoryScheduler();
+
+  const defaultAuthorized = async (): Promise<boolean> => {
+    try {
+      const state = await createEduPiCloudClient().state();
+      if (state.mode === "cloud") return false;
+      const roots = resolveEduPiBridgeRoots();
+      return Boolean(g1ScopeForActivation(readEduPiProactivityActivation({ dataRoot: roots.dataRoot.root })));
+    } catch {
+      return false;
+    }
+  };
+
+  const checkAuthorized = options?.isAuthorized ?? defaultAuthorized;
+  const runScan = options?.runScan ?? ensureDesktopAnticipatoryPrebuild;
+
+  const state: AnticipatorySchedulerState = {
+    intervalMs,
+    inFlight: false,
+    timer: setInterval(() => {
+      if (state.inFlight) return;
+      state.inFlight = true;
+      void (async () => {
+        try {
+          const authorized = await checkAuthorized();
+          if (!authorized) {
+            stopDesktopAnticipatoryScheduler();
+            return;
+          }
+          await runScan();
+        } catch {
+          // Best-effort periodic tick; never crash Desktop server process.
+        } finally {
+          state.inFlight = false;
+        }
+      })();
+    }, intervalMs),
+  };
+  state.timer.unref?.();
+  schedulerShared.__edupiCoreV2Scheduler = state;
 }

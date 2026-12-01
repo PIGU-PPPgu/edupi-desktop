@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "e635ef584beead0c81f47fa33e7d01b82262039d",
+    "core_commit": "8e7bc17011e3a6748c4075ad310ad7b71fd8cc75",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:77620d231afc4d30af23fc004691a73352be7dd45ebc2d7efe4651dd8fd0f069",
     "runtime_component_manifest_hash": "sha256:fee8bf7ab5b453976fbc643a9ebbac22e9e2c785308c5e3d378ff185714931be",
@@ -295,5 +295,5 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/481",
     "https://github.com/PIGU-PPPgu/edupi/pull/483"
   ],
-  "change_note": "Pins merged Core v2 main e635ef58 (PR #483 on top of PR #481 9cd874b1): ADR-072 clean-sweep single Pi microkernel (./extensions/edupi_kernel.ts, 1 unified Context Compiler + 8 orthogonal tools), zero-mutation IDF full-guide 47-skill registry, isolated Python science sandbox (SymPy/OR-Tools/python-docx), dual-speed GVR verification & repair, and calendar T-1..T-7 anticipatory local artifact delivery (external_send=false)."
+  "change_note": "Pins merged Core v2 main 8e7bc170 (PR #484 cross-spawn@7.1.2 security fix on top of PR #483 e635ef58): ADR-072 clean-sweep single Pi microkernel (./extensions/edupi_kernel.ts, 1 unified Context Compiler + 8 orthogonal tools), zero-mutation IDF full-guide 47-skill registry, isolated Python science sandbox (SymPy/OR-Tools/python-docx), dual-speed GVR verification & repair, and calendar T-1..T-7 anticipatory local artifact delivery (external_send=false)."
 }

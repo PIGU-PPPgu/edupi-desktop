@@ -1,14 +1,15 @@
 # EduPi 产品闭环 PR 路线图
 
-2026-12-01 Desktop 配对升级至 Core v2（`e635ef58`，PR #483 合入 `edupi` `main`）：**开发源码、真实 Core v2 子进程集成与 API/面板全套回归验收通过（65/65 通过、0 失败、0 跳过）；签名 macOS 安装包构建与公开 Release 继续单独记录，不在本 PR 提前宣称安装版通过。**
-- **Core 基线**：`PIGU-PPPgu/edupi` `main` 合并提交 `e635ef584beead0c81f47fa33e7d01b82262039d`（PR #483，ADR-072 单一 Pi 微内核 `./extensions/edupi_kernel.ts` / 8 正交工具 / 47 技能零改动 IDF 全文加载 / Node+Python 隔离科学沙箱 / 双速 GVR / 行事历提前 1–7 天备稿）。
-- **Desktop 交付**（分支 `codex/desktop-core-v2-sync-20261201`）：
-  1. 升级 `contracts/edupi-core-compat.json`、`lib/edupi-bridge-manifest.ts`、`lib/edupi-bridge-contract.test.mjs`、`lib/edupi-teacher-template-runtime.test.mjs` 与 `supabase/contract-alignment.test.mjs` 精确固定 Core v2 `e635ef58` 及双组件清单哈希（`desktop: sha256:77620d23...` / `runtime: sha256:fee8bf7a...`，冻结 `runtime_schema_hash: sha256:7160b2be...` 不变）。
-  2. 新增 `lib/edupi-core-v2.ts`、`app/api/edupi/core-v2/route.ts` 与 `lib/edupi-core-v2.test.mjs`，提供单一微内核 8 工具元数据、本地 Python 科学算力沙箱探测（`EDUPI_PYTHON_BIN` / `~/.edupi/science-venv`）、校历提前 1–7 天备稿规划、每日配额护栏与独立持久化配置（不越权写 Core 单写者存储，`external_send: false`、`fact_write: false`）。
-  3. 升级 `components/EduPiCoreAutonomyPanel.tsx` 新增「Core v2 内核与提前备好」标签页，直观展示极简微内核状态、本地算力环境探测与 5 大提前备稿场景开关/每日上限。
-- **验证证据（2026-12-01，Node `v22.23.1` + 真实 Core v2 `e635ef58`）**：
-  - `./node_modules/.bin/tsc --noEmit` 0 错误；touched 文件 `eslint --max-warnings=0` 0 错误 0 警告；
-  - `edupi-bridge-contract`（12/12）、`edupi-core-autonomy-routes`（1/1 真 Core 子进程）、`edupi-core-v2`（4/4 含 `/api/edupi/core-v2` 403/200/400 安全与持久化回读）、`edupi-ready-deliverables`（3/3）、`edupi-teacher-template-runtime`（23/23 真 Core `e635ef58` 树校验）、`supabase/contract-alignment`（10/10）与 `EduPiAdminPanel` 行为回归（12/12）全部通过，共 **65/65**。
+2026-12-01 Desktop 配对升级至 Core v2 安全主干（`8e7bc170`，含 PR #483 `e635ef58` 与 PR #484 `cross-spawn@7.1.2`）及双栈依赖安全修复：**开发源码、真实 Core v2 子进程集成、云端作用域隔离、并发预占锁、任务产物绑定、常开定期扫描与依赖安全全套回归验收通过；签名 macOS 安装包构建与公开 Release 继续单独记录，不在本 PR 提前宣称安装版通过。**
+- **Core 基线**：`PIGU-PPPgu/edupi` `main` 合并提交 `8e7bc17011e3a6748c4075ad310ad7b71fd8cc75`（PR #484 `cross-spawn@7.1.2` + PR #483 ADR-072 单一 Pi 微内核 `./extensions/edupi_kernel.ts` / 8 正交工具 / 47 技能零改动 IDF 全文加载 / Node+Python 隔离科学沙箱 / 双速 GVR / 行事历提前 1–7 天备稿）。
+- **Desktop 交付**（分支 `codex/desktop-core-v2-sync-20261201`，PR #526）：
+  1. 升级 `contracts/edupi-core-compat.json`、`lib/edupi-bridge-manifest.ts`、`lib/edupi-bridge-contract.test.mjs`、`lib/edupi-teacher-template-runtime.test.mjs` 与 `supabase/contract-alignment.test.mjs` 精确固定 Core v2 `8e7bc170` 及双组件清单哈希（`desktop: sha256:77620d23...` / `runtime: sha256:fee8bf7a...`，冻结 `runtime_schema_hash: sha256:7160b2be...` 不变）。
+  2. 新增 `lib/edupi-core-v2.ts`、`lib/edupi-core-v2-runtime.ts`、`app/api/edupi/core-v2/route.ts` 与 `lib/edupi-core-v2.test.mjs`：从权威 `readEduPiEducationSnapshot()` 采集 `workspace.calendar` 与活跃 `workspace.tasks`（排除 `hold`/已完成项并按 `sourceEventId` 去重）；将配置同步至 Core L5（`l5_workspace_cycle` / `l5_workspace_feedback`）；加装跨并发原子预占锁与云端作用域 `409` 门禁；将真实生成派发至 Core `prepare_task` 或 `agent-computer` 并在产物核验+`task_id` 绑定后才晋升为待审成品；在 `edupi-preparation-runtime.ts` 接入激活后常开定期扫描器（`external_send: false`、`fact_write: false`）。
+  3. 依赖安全修复：`package.json` 锁定 `cross-spawn@7.1.2`（`GHSA-ghv9-86vm-4v8m`），`src-tauri/Cargo.lock` 升级 `cookie@0.18.3`（`RUSTSEC-2026-0594`），并补入 `scripts/dependency-security.test.mjs` 与 `scripts/rust-dependency-security.test.mjs`。
+  4. 升级 `components/EduPiCoreAutonomyPanel.tsx` 新增「Core v2 内核与提前备好」标签页，区分待备好、后台生成中与已核验待审成品。
+- **验证证据（2026-12-01，Node `v22.23.1` + 真实 Core v2 `8e7bc170`）**：
+  - `./node_modules/.bin/tsc --noEmit` 0 错误；`npm run lint` 0 错误；`npm run security:audit` 0 漏洞；
+  - `edupi-core-v2`、`edupi-preparation-runtime`、`edupi-bridge-contract`、`edupi-core-autonomy-routes`、`edupi-ready-deliverables`、`edupi-teacher-template-runtime`、`supabase/contract-alignment`、`dependency-security`、`rust-dependency-security`、`security-audit-workflow` 与 `EduPiAdminPanel` 行为回归全部通过。
 
 2026-12-01 M53 Core 深度优化 × 全端升级适配 Core `4fc48e77`（基于 `origin/main` `800f2b15`）：**开发源码、真 Core 子进程集成与隔离浏览器全栈 E2E 验收通过；签名安装包、TestFlight 打包与外部生产认证门禁（E-R04 / E-BLIND / E-DESKTOP / E-TEACHER）继续独立记录、未放行。**
 - **Core 分支**（`PIGU-PPPgu/edupi` PR #482，原开发分支 `codex/core-runtime-bridge-optimization-20261201` 提交 `4fc48e770e3202775ca7d07bec054aed402c7cac`，Rebase 合入 `main` 提交 `88464227bb23864463059903e3bd133809610d88`）：
