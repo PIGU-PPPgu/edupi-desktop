@@ -2591,6 +2591,49 @@ def _transcribe_slice_bytes(
     return "", "", last_err or "云端转写模型未返回有效文本"
 
 
+def _build_llm_candidates(llm_cfg: dict[str, Any], fallback_llm_cfg: dict[str, Any] | None = None) -> list[tuple[str, str, str]]:
+    """Builds ordered (base_url, api_key, model_id) candidates with automatic DeepSeek alias & server-default fallback."""
+    candidates: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(burl: str, key: str, mid: str) -> None:
+        b = (burl or "").strip().rstrip("/")
+        k = (key or "").strip()
+        m = (mid or "").strip()
+        if not b or not k or not m:
+            return
+        if (b, m) in seen:
+            return
+        seen.add((b, m))
+        candidates.append((b, k, m))
+
+    def _add_cfg(c: dict[str, Any] | None) -> None:
+        if not isinstance(c, dict):
+            return
+        b = str(c.get("base_url") or "").strip().rstrip("/")
+        k = str(c.get("api_key") or "").strip()
+        p = str(c.get("model_id") or "").strip()
+        fb = str(c.get("fallback_model_id") or "").strip()
+        if not b or not k:
+            return
+        if p == "group/coding-free" and fb and fb != p:
+            _add(b, k, fb)
+            _add(b, k, p)
+        else:
+            # DeepSeek official API uses deepseek-chat / deepseek-reasoner (not deepseek-flash)
+            if "api.deepseek.com" in b.lower() and p.lower() in {"deepseek-flash", "deepseek-v3"}:
+                _add(b, k, "deepseek-chat")
+            _add(b, k, p)
+            if fb and fb != p:
+                _add(b, k, fb)
+            if "api.deepseek.com" in b.lower() and p.lower() != "deepseek-chat":
+                _add(b, k, "deepseek-chat")
+
+    _add_cfg(llm_cfg)
+    _add_cfg(fallback_llm_cfg)
+    return candidates
+
+
 def _call_chat_llm(
     llm_cfg: dict[str, Any],
     system_prompt: str,
@@ -2598,22 +2641,14 @@ def _call_chat_llm(
     max_tokens: int = 2600,
     temperature: float = 0.25,
     timeout: float = 75.0,
+    fallback_llm_cfg: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
-    base_url = str(llm_cfg.get("base_url") or "").strip().rstrip("/")
-    api_key = str(llm_cfg.get("api_key") or "").strip()
-    primary = str(llm_cfg.get("model_id") or "").strip()
-    fallback = str(llm_cfg.get("fallback_model_id") or "").strip()
-    if not base_url or not api_key or not primary:
+    candidates = _build_llm_candidates(llm_cfg, fallback_llm_cfg)
+    if not candidates:
         raise RuntimeError("未配置可用的分析大模型密钥，请在设置→模型与密钥库检查")
 
-    models: list[str] = []
-    if primary == "group/coding-free" and fallback and fallback != primary:
-        models = [fallback, primary]
-    else:
-        models = [primary] + ([fallback] if fallback and fallback != primary else [])
-
     last_err = ""
-    for model_id in models:
+    for base_url, api_key, model_id in candidates:
         try:
             raw = _http_req(
                 f"{base_url}/chat/completions",
@@ -2638,13 +2673,18 @@ def _call_chat_llm(
                 timeout=timeout,
             )
             data = json.loads(raw.decode("utf-8", errors="ignore"))
-            content = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            msg = ((data.get("choices") or [{}])[0].get("message") or {})
+            content = str(msg.get("content") or "").strip()
             if content:
                 return content, model_id
+            # Record explicit empty-content reason instead of falling through silently!
+            finish = str((data.get("choices") or [{}])[0].get("finish_reason") or "")
+            last_err = f"{model_id}: 返回空正文(finish={finish or 'empty'})"
+            log.warning("Classroom LLM returned empty content (%s): keys=%s", model_id, list(msg.keys()))
         except Exception as exc:
             last_err = f"{model_id}: {str(exc)[:160]}"
             log.warning("Classroom LLM call failed (%s): %s", model_id, last_err)
-    raise RuntimeError(f"AI 总结与分析模型调用失败：{last_err or '请求超时'}")
+    raise RuntimeError(f"AI 总结与分析模型调用失败：{last_err or '模型服务暂不可用'}")
 
 
 def _repair_unescaped_quotes_in_json(src: str) -> str:
@@ -2720,7 +2760,13 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
     return {}
 
 
-def _polish_transcript_chunks(llm_cfg: dict[str, Any], raw_transcript: str, subject: str, lesson_title: str) -> str:
+def _polish_transcript_chunks(
+    llm_cfg: dict[str, Any],
+    raw_transcript: str,
+    subject: str,
+    lesson_title: str,
+    fallback_llm_cfg: dict[str, Any] | None = None,
+) -> str:
     txt = (raw_transcript or "").strip()
     if len(txt) < 30:
         return txt
@@ -2758,6 +2804,7 @@ def _polish_transcript_chunks(llm_cfg: dict[str, Any], raw_transcript: str, subj
                 max_tokens=2600,
                 temperature=0.2,
                 timeout=65.0,
+                fallback_llm_cfg=fallback_llm_cfg,
             )
             return idx, out.strip() or chunk_text
         except Exception:
@@ -2851,6 +2898,14 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
     existing_transcript = str(payload.get("existing_transcript") or "").strip()
     force_asr = bool(payload.get("force_asr"))
     llm_cfg = payload.get("llm_cfg") if isinstance(payload.get("llm_cfg"), dict) else {}
+    fallback_llm_cfg = payload.get("fallback_llm_cfg") if isinstance(payload.get("fallback_llm_cfg"), dict) else None
+    if not fallback_llm_cfg and cfg.get("EDUPI_CLOUD_LLM_API_KEY"):
+        fallback_llm_cfg = {
+            "base_url": (cfg.get("EDUPI_CLOUD_LLM_BASE_URL") or "https://api-magpie.intelliedu.cc/v1").rstrip("/"),
+            "api_key": cfg.get("EDUPI_CLOUD_LLM_API_KEY") or "",
+            "model_id": cfg.get("EDUPI_CLOUD_LLM_MODEL") or "group/coding-free",
+            "fallback_model_id": cfg.get("EDUPI_CLOUD_LLM_FALLBACK_MODEL") or "group/coding-l1",
+        }
     asr_key_override = str(payload.get("asr_api_key_override") or "").strip() or None
     asr_kind_override = str(payload.get("asr_kind_override") or "").strip().lower()
     teacher_profile = payload.get("teacher_profile") if isinstance(payload.get("teacher_profile"), dict) else {}
@@ -3026,8 +3081,8 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_analysis = pool.submit(_call_chat_llm, llm_cfg, analysis_sys, analysis_user, 2800, 0.25, 85.0)
-            fut_polish = pool.submit(_polish_transcript_chunks, llm_cfg, transcript, subject, lesson_title)
+            fut_analysis = pool.submit(_call_chat_llm, llm_cfg, analysis_sys, analysis_user, 2800, 0.25, 85.0, fallback_llm_cfg)
+            fut_polish = pool.submit(_polish_transcript_chunks, llm_cfg, transcript, subject, lesson_title, fallback_llm_cfg)
             raw_analysis_text, analysis_model = fut_analysis.result()
             polished_transcript = fut_polish.result()
 

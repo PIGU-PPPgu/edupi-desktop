@@ -7072,6 +7072,7 @@ async function handlePost(request: Request): Promise<Response> {
 
     const studioBase = (Deno.env.get("EDUPI_DOC_STUDIO_URL")?.trim() || "http://172.18.0.1:18766").replace(/\/+$/u, "");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+    const serverDefaultLlm = getServerDefaultLlm();
     const dispatchResp = await fetch(`${studioBase}/classroom/process`, {
       method: "POST",
       headers: {
@@ -7096,6 +7097,14 @@ async function handlePost(request: Request): Promise<Response> {
           model_id: llmCfg.modelId,
           fallback_model_id: llmCfg.fallbackModelId || "",
         },
+        fallback_llm_cfg: serverDefaultLlm
+          ? {
+              base_url: serverDefaultLlm.baseUrl,
+              api_key: serverDefaultLlm.apiKey,
+              model_id: serverDefaultLlm.modelId,
+              fallback_model_id: serverDefaultLlm.fallbackModelId || "",
+            }
+          : null,
         asr_api_key_override: voiceAuth.using_custom_key ? voiceAuth.custom_api_key : null,
         asr_kind_override: voiceAuth.effective_kind || "",
         teacher_profile: {
