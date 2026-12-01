@@ -1387,11 +1387,8 @@
 - **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (47)` 后，在实体 iPhone 上覆盖安装实测：1) 锁屏状态下长课原生后台流式直传与离线队列补传；2) 纸质评价表实拍 OCR 导入与旧课 1-Tap 免重转写秒评；3) 真机查看校准后的弗兰德斯雷达、S-T/Rt-Ch、学习金字塔图表及多页 PDF 导出排版。
 
 
-### M59 双工语音全量权限 × 多级量表细项打分 × 原创暖纸图表 × 全局圆球进度条 × 自定义导出 × iOS `1.0.0 (48)`（2026-12-02）
-- **状态**：
-  - **云端全部上线并通过实测**：`edupi-voice-relay.py`（29 工具全权限与课表截断修复）、`edupi-mobile-chat` Edge Function（多级分层量表提取/Skill 保存/服务器默认千问高可用链路）、`edupi-doc-studio.py`（Excel 合并单元格与 CSV 解析 + Pass 3 二级指标逐项细项打分与父子分值一致化）均已部署至 WorkClaw 并通过公网 HTTPS 全链路与真机工作区只读验证；
-  - **移动端与 Release 归档已完成并通过红队审查**：6 大模块代码改动、独立红队审查（2 P0 + 6 P1 全数闭环）、`tsc + expo lint`（0 errors / 0 warnings）、零「希沃/Seewo/心动课堂」字样核查、iOS Release arm64 签名归档 `1.0.0 (48)` 均已通过；
-  - **外部阻塞（仅剩最后一步上传）**：`xcodebuild -exportArchive` 上传 TestFlight `1.0.0 (48)` 因本机 Xcode Apple 开发者账户（`BY3XZG2839`）登录态清空被外部阻塞（`DVTDeveloperAccountManagerAppleIDLists.IDE.Identifiers.Prod = ()`，`Failed to Use Accounts`）；`edupi.app_releases` Build 48 同步延后至 TestFlight 实际上传成功后再入库（防止旧版提前弹窗）。
+### M59 双工语音全量权限 × 多级量表细项打分 × 原创暖纸图表 × 全局圆球进度条 × 自定义导出 × iOS TestFlight `1.0.0 (48)`（2026-12-02）
+- **状态**：**云端与 TestFlight `1.0.0 (48)` 均已上线部署并通过实测**（`edupi-voice-relay.py` 29 工具全权限与课表修复、`edupi-mobile-chat` Edge Function、`edupi-doc-studio.py` 多级量表与二级细项打分、WorkClaw `edupi.app_releases` Build 48、iOS TestFlight `1.0.0 (48)` 上传及本地临时产物清理全部完成）；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装实测由用户在真机核对。
 - **核心改动**：
   1. **全双工语音全量工具权限与课表根治**（`scripts/edupi-voice-relay.py`）：
      - 根治 `list_or_add_schedule` 合并查询 `[:25]` 截断导致查不到课表，以及 `edupi.students` 表名错误（改为 `edupi.student_profiles`）；增加非数字节次安全容错、PostgREST `or=(...)` 标点清洗、OpenAI Responses API 真实联网检索（`web_search_quick`）及万事留痕工具错误透传与空值安全；
@@ -1417,10 +1414,9 @@
     - `PASS 3`：保存层级标准 Skill 成功；
     - `PASS 4`：4 路并行课堂分析返回 `overall=88 (优秀达标)`，**4/4 维度、12/12 二级细项逐项打分**且所有父维度得分精确等于二级细项均值（含真实声学实证如 `4.2 讲授占比28% <= 30% [普遍深入]`、`4.3 最长连讲240秒 <= 8分钟 [有效发生]`），`0` 处「希沃」字样泄漏。
   - **静态门禁与零竞品词复核**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；12 个变更文件 `rg '希沃|Seewo|seewo|心动课堂'` → **0 匹配**。
-  - **iOS 构建与临时产物清理**：
+  - **iOS 构建、TestFlight `1.0.0 (48)` 上传与临时产物清理**：
     - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`48`、`UIBackgroundModes: [audio, remote-notification]`；
-    - 清理记录：确认 `git ls-files mobile/ios` 为 `0` 后删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b48/archive.log`（`12M`）、`scripts/__pycache__/`（`456K`），实测释放约 `719MB`，磁盘可用 `649Gi`；
-    - **保留待上传产物**：`/tmp/edupi-tf-archive-b48/EduPi.xcarchive`（`235M`）与 `/tmp/edupi-tf-archive-b48/ExportOptions.plist`，用途为 Xcode 重登账户后免重新编译直接上传 TestFlight `1.0.0 (48)`；**清理条件**：TestFlight 上传成功返回 `** EXPORT SUCCEEDED **` 后立即删除整个 `/tmp/edupi-tf-archive-b48`。
-- **外部阻塞与未验证条件**：
-  - **外部阻塞**：`xcodebuild -exportArchive` 退出码 `70`（`App Store Connect access for "BY3XZG2839" is required`），因本机 Xcode `Accounts` 登录态已清空；待用户在 Xcode → Settings → Accounts 重新登录 `BY3XZG2839` 后执行上传并补录 WorkClaw `edupi.app_releases` Build 48；
-  - **待真机验证**：待 Build 48 上架 TestFlight 安装后，在实体 iPhone 上核对：1) 双工语音直接问「我这周有哪些数学课」验证完整课表播报；2) 首页「一键上传」与标准页导入 `.xlsx`/`.csv`/`.docx` 量表；3) 课堂分析新暖纸图表、二级细项展开、全课圆球进度条跨段拖动与多维度自定义 PDF/分享导出。
+    - 用户重登 Xcode 开发者账户后执行 `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 07:55:15 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 48（`version=1.0.0`, `hl_cnt=4`, `published_at=2026-12-01 23:55:41 UTC`）；
+    - 清理记录：确认 `git ls-files mobile/ios` 为 `0` 后累计删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b48/archive.log`（`12M`）、`scripts/__pycache__/`（`456K`）与上传完成后的 `/tmp/edupi-tf-archive-b48/`（`235M`），合计清理约 `948MB` 生成产物，磁盘可用 **`651Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (48)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 双工语音直接问「我这周有哪些数学课」验证完整课表播报；2) 首页「一键上传」与标准页导入 `.xlsx`/`.csv`/`.docx` 量表；3) 课堂分析新暖纸图表、二级细项展开、全课圆球进度条跨段拖动与多维度自定义 PDF/分享导出。
