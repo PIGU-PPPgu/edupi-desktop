@@ -9,7 +9,7 @@ const packages = lock.split("[[package]]").slice(1).map(entry => ({
   version: entry.match(/^version = "([^"]+)"$/mu)?.[1],
 }));
 
-for (const [name, minimum] of [["zip", "9.0.5"], ["glib", "0.22.0"], ["chacha20", "0.10.2"], ["clipboard-win", "5.4.3"]]) {
+for (const [name, minimum] of [["zip", "9.0.5"], ["glib", "0.22.0"], ["chacha20", "0.10.2"], ["clipboard-win", "5.4.3"], ["cookie", "0.18.3"]]) {
   test(`every ${name} resolution meets the reviewed security baseline`, () => {
     const found = packages.filter(entry => entry.name === name);
     assert.ok(found.length, `${name} must not be removed to hide an advisory`);

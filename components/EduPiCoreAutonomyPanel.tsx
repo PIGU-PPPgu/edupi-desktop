@@ -2,7 +2,100 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-type AutonomyTab = "l5" | "web_intel" | "rsi";
+type AutonomyTab = "core_v2" | "l5" | "web_intel" | "rsi";
+
+type CoreV2Payload = {
+  ok?: boolean;
+  core_commit?: string;
+  microkernel?: {
+    adr: string;
+    active?: boolean;
+    registered_in_sessions?: boolean;
+    extension_file_exists?: boolean;
+    extension: string | null;
+    configured_extensions: number;
+    context_hooks: number;
+    tools: Array<{ id: string; label: string; summary: string }>;
+  };
+  science_sandbox?: {
+    checked_at: string;
+    available: boolean;
+    python_bin_label: string;
+    packages: {
+      sympy: string | null;
+      ortools: boolean;
+      scipy: string | null;
+      docx: string | null;
+      openpyxl: string | null;
+    };
+  } | null;
+  workspace_scan?: {
+    connected: boolean;
+    calendar_count: number;
+    task_count: number;
+    student_count: number;
+    material_count: number;
+  };
+  core_sync?: {
+    synced: boolean;
+    mode: string;
+    workspace_size?: number;
+    held_topics?: string[];
+    error?: string;
+  } | null;
+  anticipatory?: {
+    today: string;
+    prefs: {
+      enabled: boolean;
+      daily_max_runs: number;
+      daily_max_tokens: number;
+      scenario_switches: Record<string, boolean>;
+    };
+    budget_state: {
+      runs_used: number;
+      runs_planned?: number;
+      daily_max_runs: number;
+    };
+    scenarios: Array<{
+      id: string;
+      title: string;
+      lead_days: number;
+      summary: string;
+      enabled: boolean;
+    }>;
+    scheduled: Array<{
+      event_key: string;
+      scenario_title: string;
+      title: string;
+      due_date: string;
+      days_until: number;
+    }>;
+    pending_dispatches?: Array<{
+      event_key: string;
+      scenario_title: string;
+      title: string;
+      due_date: string;
+      execution_mode: string;
+      status: string;
+      task_id: string | null;
+      job_id: string | null;
+      dispatched_at: string;
+    }>;
+    deliveries?: Array<{
+      event_key: string;
+      scenario_title: string;
+      title: string;
+      due_date: string;
+      execution_mode: string;
+      artifact_id: string;
+      relative_path: string;
+      format: string;
+      size_bytes: number;
+      verified_readback: boolean;
+      generated_at: string;
+    }>;
+  };
+};
 
 type L5WorkspaceItem = {
   workspace_item_id: string;
@@ -211,26 +304,30 @@ export function EduPiCoreAutonomyPanel({
   active: boolean;
   onChanged?: () => void;
 }) {
-  const [tab, setTab] = useState<AutonomyTab>("l5");
+  const [tab, setTab] = useState<AutonomyTab>("core_v2");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+  const [coreV2, setCoreV2] = useState<CoreV2Payload | null>(null);
   const [l5, setL5] = useState<L5Payload | null>(null);
   const [webIntel, setWebIntel] = useState<WebIntelPayload | null>(null);
   const [rsi, setRsi] = useState<RsiBundlePayload | null>(null);
   const [topicInput, setTopicInput] = useState("");
   const [l5SignalInput, setL5SignalInput] = useState("");
   const [showConsentTerms, setShowConsentTerms] = useState(false);
+  const [showAnticipatoryHelp, setShowAnticipatoryHelp] = useState(false);
 
   const loadAll = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const [nextL5, nextIntel, nextRsi] = await Promise.all([
+      const [nextCoreV2, nextL5, nextIntel, nextRsi] = await Promise.all([
+        readAutonomyJson<CoreV2Payload>("/api/edupi/core-v2", signal),
         readAutonomyJson<L5Payload>("/api/edupi/l5-workspace", signal),
         readAutonomyJson<WebIntelPayload>("/api/edupi/web-intel?limit=20", signal),
         readAutonomyJson<RsiBundlePayload>("/api/edupi/rsi", signal),
       ]);
       if (signal?.aborted) return;
+      setCoreV2(nextCoreV2);
       setL5(nextL5);
       setWebIntel(nextIntel);
       setRsi(nextRsi);
@@ -395,7 +492,87 @@ export function EduPiCoreAutonomyPanel({
     );
   };
 
-  const coreReady = Boolean(l5?.ok || webIntel?.ok || rsi?.ok);
+  const updateCoreV2Anticipatory = async (
+    key: string,
+    prefs: Record<string, unknown>,
+    successMessage: string,
+  ) => {
+    setBusy(key);
+    setFeedback(null);
+    try {
+      const response = await fetch("/api/edupi/core-v2", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_anticipatory_prefs", prefs }),
+      });
+      const data = await response.json().catch(() => ({})) as CoreV2Payload & { error?: string };
+      if (!response.ok || data.ok === false) {
+        throw new Error(data.error || "操作失败");
+      }
+      setCoreV2(data);
+      await loadAll();
+      const syncNote = data.core_sync?.synced ? "，已同步至 Core L5 运行时" : "（Core 暂离线，重连后自动生效）";
+      setFeedback({ kind: "info", text: `${successMessage}${syncNote}` });
+      onChanged?.();
+    } catch (error) {
+      setFeedback({ kind: "error", text: error instanceof Error ? error.message : "操作失败" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runCoreV2Prebuild = async (eventKey?: string) => {
+    const key = eventKey ? `core-v2-run:${eventKey}` : "core-v2-run-all";
+    setBusy(key);
+    setFeedback(null);
+    try {
+      const response = await fetch("/api/edupi/core-v2", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "run_prebuild", ...(eventKey ? { event_key: eventKey } : {}) }),
+      });
+      const data = await response.json().catch(() => ({})) as CoreV2Payload & {
+        error?: string;
+        execution?: {
+          dispatched?: Array<{ title: string; job_id?: string | null; task_id?: string | null }>;
+          completed?: Array<{ title: string; relative_path?: string }>;
+          skipped_reason?: string | null;
+        };
+      };
+      if (!response.ok || data.ok === false) {
+        throw new Error(data.error || "提前备好执行失败");
+      }
+      setCoreV2(data);
+      await loadAll();
+      const dispatched = data.execution?.dispatched ?? [];
+      const completed = data.execution?.completed ?? [];
+      const text = completed.length > 0 && dispatched.length > 0
+        ? `已核验 ${completed.length} 份成品，另将 ${dispatched.length} 项加入 Core 后台生成队列`
+        : completed.length > 0
+          ? `已核验并登记 ${completed.length} 份本地待审成品（绝不外发）`
+          : dispatched.length > 0
+            ? `已将 ${dispatched.length} 项加入 Core 后台生成队列，完成后核验产物再呈现`
+            : data.execution?.skipped_reason === "anticipatory_disabled"
+              ? "当前已暂停提前备好，未派发生成"
+              : data.execution?.skipped_reason === "daily_budget_exhausted"
+                ? "已达到今日配额上限，剩余事项已延后"
+                : data.execution?.skipped_reason === "preparation_in_progress"
+                  ? "相关事项已在 Core 后台生成中，请稍后刷新查看核验成品"
+                  : "当前窗口内暂无新增待生成事项";
+      setFeedback({ kind: "info", text });
+      onChanged?.();
+    } catch (error) {
+      setFeedback({ kind: "error", text: error instanceof Error ? error.message : "提前备好执行失败" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const probeCoreV2Sandbox = async () => {
+    await postAction("core-v2-probe", "/api/edupi/core-v2", { action: "probe_sandbox" }, "已刷新本地精准算力环境探测结果");
+  };
+
+  const coreReady = Boolean(coreV2?.ok || l5?.ok || webIntel?.ok || rsi?.ok);
   const workspaceItems = l5?.workspace ?? [];
   const intelItems = webIntel?.items ?? [];
   const consent = rsi?.consent?.consent;
@@ -409,7 +586,7 @@ export function EduPiCoreAutonomyPanel({
       <header className="edupi-autonomy-card__head">
         <div>
           <h2 id="edupi-core-autonomy-title">Core 自主闭环</h2>
-          <p>由本地 EduPi Core 单写者守护进程驱动，所有建议与演进仅在本地执行且不自动外发。</p>
+          <p>仅在本地执行，不自动外发。</p>
         </div>
         <button type="button" disabled={loading || Boolean(busy)} onClick={() => void loadAll()}>
           {loading ? "读取中…" : "刷新"}
@@ -417,6 +594,9 @@ export function EduPiCoreAutonomyPanel({
       </header>
 
       <div className="edupi-autonomy-card__pills" aria-label="Core 自主引擎状态">
+        <span className={`edupi-autonomy-pill${coreV2?.ok && coreV2?.microkernel?.active !== false && (coreV2?.microkernel?.configured_extensions ?? 0) > 0 ? " is-active" : ""}`}>
+          Core v2 · {coreV2?.microkernel?.tools?.length ?? 0} 工具
+        </span>
         <span className={`edupi-autonomy-pill${l5?.ok ? " is-active" : ""}`}>
           L5 主动工作区 · {l5?.metrics?.workspace_size ?? 0}
         </span>
@@ -439,6 +619,9 @@ export function EduPiCoreAutonomyPanel({
       ) : (
         <>
           <div className="edupi-admin-tabs edupi-autonomy-tabs" role="group" aria-label="Core 自主模块">
+            <button type="button" aria-pressed={tab === "core_v2"} onClick={() => setTab("core_v2")}>
+              Core v2 内核与提前备好
+            </button>
             <button type="button" aria-pressed={tab === "l5"} onClick={() => setTab("l5")}>
               L5 主动工作区
             </button>
@@ -449,6 +632,209 @@ export function EduPiCoreAutonomyPanel({
               RSI 自主演进
             </button>
           </div>
+
+          {tab === "core_v2" ? (
+            <div className="edupi-autonomy-pane" role="tabpanel" aria-label="Core v2 内核与提前备好">
+              <div className="edupi-autonomy-stats">
+                <div>
+                  <strong>{coreV2?.microkernel?.configured_extensions ?? 0}</strong>
+                  <span>极简微内核扩展</span>
+                </div>
+                <div>
+                  <strong>{coreV2?.microkernel?.tools?.length ?? 0}</strong>
+                  <span>正交高杠杆工具</span>
+                </div>
+                <div>
+                  <strong>{coreV2?.science_sandbox?.available ? "已就绪" : "待配置"}</strong>
+                  <span>本地精准算力环境</span>
+                </div>
+              </div>
+
+              <div className="edupi-autonomy-subblock">
+                <div className="edupi-autonomy-list__title">
+                  <h3>本地精准算力沙箱（{coreV2?.core_commit?.slice(0, 8) || "8e7bc170"}）</h3>
+                  <button type="button" disabled={Boolean(busy)} onClick={() => void probeCoreV2Sandbox()}>
+                    {busy === "core-v2-probe" ? "检测中…" : "重新检测"}
+                  </button>
+                </div>
+                <p>
+                  {coreV2?.science_sandbox?.available
+                    ? `已连接 ${coreV2.science_sandbox.python_bin_label}`
+                    : "未检测到本地科学环境"}
+                </p>
+              </div>
+
+              {coreV2?.anticipatory ? (
+                <div className="edupi-autonomy-subblock">
+                  <div className="edupi-autonomy-list__title">
+                    <h3>校历提前备好</h3>
+                    <div className="edupi-autonomy-list__actions">
+                      <button
+                        type="button"
+                        aria-expanded={showAnticipatoryHelp}
+                        onClick={() => setShowAnticipatoryHelp((prev) => !prev)}
+                      >
+                        {showAnticipatoryHelp ? "收起说明" : "说明"}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={coreV2.anticipatory.prefs.enabled}
+                        disabled={Boolean(busy)}
+                        onClick={() =>
+                          void updateCoreV2Anticipatory(
+                            "core-v2-master",
+                            { enabled: !coreV2.anticipatory?.prefs.enabled },
+                            coreV2.anticipatory?.prefs.enabled ? "已暂停校历提前备好" : "已开启校历提前备好",
+                          )
+                        }
+                      >
+                        {coreV2.anticipatory.prefs.enabled ? "总开关：已开启" : "总开关：已暂停"}
+                      </button>
+                      {[2, 3, 5].map((cap) => (
+                        <button
+                          key={cap}
+                          type="button"
+                          aria-pressed={coreV2.anticipatory?.prefs.daily_max_runs === cap}
+                          disabled={Boolean(busy)}
+                          onClick={() =>
+                            void updateCoreV2Anticipatory(
+                              `core-v2-cap-${cap}`,
+                              { daily_max_runs: cap },
+                              `每日自动备稿上限已设为 ${cap} 份`,
+                            )
+                          }
+                        >
+                          {cap} 份/天
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <p>
+                    今日配额 {coreV2.anticipatory.budget_state.runs_used}/{coreV2.anticipatory.budget_state.daily_max_runs} 份
+                    {coreV2.workspace_scan?.connected
+                      ? ` · 校历 ${coreV2.workspace_scan.calendar_count} 项 · 任务 ${coreV2.workspace_scan.task_count} 项`
+                      : " · 未连接教育快照"}
+                  </p>
+                  {showAnticipatoryHelp ? (
+                    <p>
+                      按校历提前 1–7 天由 Core 后台生成并核验真实文件后才记为就绪，不自动外发；如需配置科学沙箱可在 Core 目录运行 npm run setup:science-venv。
+                    </p>
+                  ) : null}
+                  <ul className="edupi-autonomy-list">
+                    {coreV2.anticipatory.scenarios.map((sc) => (
+                      <li key={sc.id}>
+                        <div className="edupi-autonomy-list__main">
+                          <div className="edupi-autonomy-list__title">
+                            <strong>{sc.title}</strong>
+                            <span className="edupi-autonomy-tag">提前 {sc.lead_days} 天</span>
+                          </div>
+                          {showAnticipatoryHelp ? <p>{sc.summary}</p> : null}
+                        </div>
+                        <div className="edupi-autonomy-list__actions">
+                          <button
+                            type="button"
+                            disabled={Boolean(busy) || !coreV2.anticipatory?.prefs.enabled}
+                            onClick={() =>
+                              void updateCoreV2Anticipatory(
+                                `core-v2-sc:${sc.id}`,
+                                { scenario_switches: { [sc.id]: !sc.enabled } },
+                                sc.enabled ? `已暂停「${sc.title}」提前备稿` : `已开启「${sc.title}」提前备稿`,
+                              )
+                            }
+                          >
+                            {sc.enabled ? "已开启" : "已暂停"}
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  {coreV2.anticipatory.scheduled.length > 0 ? (
+                    <div className="edupi-autonomy-subblock">
+                      <div className="edupi-autonomy-list__title">
+                        <h3>窗口内待备好（{coreV2.anticipatory.scheduled.length} 项）</h3>
+                        <button
+                          type="button"
+                          className="edupi-admin-primary"
+                          disabled={Boolean(busy) || !coreV2.anticipatory.prefs.enabled}
+                          onClick={() => void runCoreV2Prebuild()}
+                        >
+                          {busy === "core-v2-run-all" ? "派发中…" : "按配额加入生成队列"}
+                        </button>
+                      </div>
+                      <ul className="edupi-autonomy-list">
+                        {coreV2.anticipatory.scheduled.slice(0, 6).map((item) => (
+                          <li key={item.event_key}>
+                            <div className="edupi-autonomy-list__main">
+                              <div className="edupi-autonomy-list__title">
+                                <strong>{item.title}</strong>
+                                <span className="edupi-autonomy-tag">{item.scenario_title}</span>
+                                <small>截止 {item.due_date}（还有 {item.days_until} 天）</small>
+                              </div>
+                            </div>
+                            <div className="edupi-autonomy-list__actions">
+                              <button
+                                type="button"
+                                disabled={Boolean(busy) || !coreV2.anticipatory?.prefs.enabled}
+                                onClick={() => void runCoreV2Prebuild(item.event_key)}
+                              >
+                                {busy === `core-v2-run:${item.event_key}` ? "派发中…" : "加入生成队列"}
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {(coreV2.anticipatory.pending_dispatches?.length ?? 0) > 0 ? (
+                    <div className="edupi-autonomy-subblock">
+                      <h3>正在后台生成中（{coreV2.anticipatory.pending_dispatches?.length ?? 0} 项）</h3>
+                      <ul className="edupi-autonomy-list">
+                        {(coreV2.anticipatory.pending_dispatches ?? []).slice(0, 6).map((pending) => (
+                          <li key={pending.event_key}>
+                            <div className="edupi-autonomy-list__main">
+                              <div className="edupi-autonomy-list__title">
+                                <strong>{pending.title}</strong>
+                                <span className="edupi-autonomy-tag">
+                                  {pending.status === "running" ? "生成中" : "已入队"}
+                                </span>
+                              </div>
+                              <p>
+                                {pending.job_id
+                                  ? `Core 后台任务 ${pending.job_id} · 完成后将自动核验真实文件`
+                                  : `Core 备课任务 ${pending.task_id || ""} · 等待真实产物核验`}
+                              </p>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {(coreV2.anticipatory.deliveries?.length ?? 0) > 0 ? (
+                    <div className="edupi-autonomy-subblock">
+                      <h3>已核验成品（{coreV2.anticipatory.deliveries?.length ?? 0} 份）</h3>
+                      <ul className="edupi-autonomy-list">
+                        {(coreV2.anticipatory.deliveries ?? []).slice(0, 6).map((delivery) => (
+                          <li key={delivery.event_key}>
+                            <div className="edupi-autonomy-list__main">
+                              <div className="edupi-autonomy-list__title">
+                                <strong>{delivery.title}</strong>
+                                <span className="edupi-autonomy-tag">
+                                  {delivery.format.toUpperCase()} · {delivery.verified_readback ? "已核验" : "待校验"}
+                                </span>
+                              </div>
+                              <p>
+                                {`${delivery.relative_path}（${delivery.size_bytes} B · 已登记产物库）`}
+                              </p>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {tab === "l5" ? (
             <div className="edupi-autonomy-pane" role="tabpanel" aria-label="L5 主动工作区">

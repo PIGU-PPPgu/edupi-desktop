@@ -6,7 +6,7 @@ import ts from "typescript";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const names = ["edupi-work-case", "edupi-task-board", "edupi-task-category", "edupi-workbench", "edupi-teacher-task-form", "edupi-foreground", "edupi-recognition-markers", "edupi-calendar-model", "edupi-calendar-form-time", "edupi-operation-history"];
+const names = ["edupi-work-case", "edupi-task-board", "edupi-task-category", "edupi-workbench", "edupi-teacher-task-form", "edupi-foreground", "edupi-recognition-markers", "edupi-calendar-model", "edupi-calendar-form-time", "edupi-operation-history", "edupi-task-artifacts"];
 const libraries = Object.fromEntries(await Promise.all(names.map(async name => [`@/lib/${name}`, await jiti.import(`../lib/${name}.ts`)])));
 const { buildEducationContract } = await jiti.import("../lib/edupi-education-contract.ts");
 const policy = { today: "2026-10-26", graceDays: 3, pinnedTaskIds: [] };
@@ -43,6 +43,7 @@ function mount(name, initialProps = {}, controlled = true, componentName = name,
     "@/hooks/useModalDismiss": { useModalDismiss: () => hooks.useRef(null) },
     "./EduPiOperationHistory": { EduPiOperationHistory: "operation-history" },
     "./EduPiActionIcon": { EduPiIconButton: "icon-button" },
+    "./EduPiTaskArtifacts": { EduPiTaskArtifacts: "task-artifacts" },
     "./EduPiScheduleConflictReview": { EduPiScheduleConflictReview: "conflict-review" },
     "./AffectSegmentedControl": { SegmentedControl: "segmented-control" },
   };
@@ -1046,4 +1047,106 @@ test("leaving the calendar during deletion releases all focus tracking and ignor
   finish(true); await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.app.props.selection.sourceId, "calendar-a"); assert.deepEqual(f.dom.focused, []);
   assert.equal(f.dom.focusListeners.size, 0); assert.equal(f.dom.otherListenerCount, 0);
+});
+
+test("calendar detail exposes verified calendar-originated prepared artifacts and opens them with onOpenFile", () => {
+  const opened = [];
+  const data = {
+    ...buildEducationContract({
+      workspace: "/teacher-workspace",
+      calendar: [{ id: "cal-parent-meeting", date: "2026-12-05", date_status: "explicit", name: "初二上学期家长会", preparation_status: "read_only" }],
+    }),
+    calendarPreparedArtifacts: [{
+      artifact_id: "art-cal-1",
+      title: "家长会沟通方案.docx",
+      relative_path: ".edupi/output/agent-computer/job-1/parent-meeting.docx",
+      source_event_id: "cal-parent-meeting",
+      due_date: "2026-12-05",
+      available: true,
+      size_bytes: 14200,
+      generated_at: "2026-12-01T10:00:00.000Z",
+    }],
+  };
+  const f = mount("EduPiCalendarWorkspace", {
+    data,
+    selection: { kind: "calendar", sourceId: "cal-parent-meeting", date: "2026-12-05", title: "初二上学期家长会" },
+    onClose() {},
+    onOpenFile: (filePath) => opened.push(filePath),
+  }, true, "CalendarDetailDrawer", focusDom());
+  const tree = f.render();
+  const artifactsNode = nodes(tree).find((node) => node.type === "task-artifacts");
+  assert.ok(artifactsNode, "CalendarDetailDrawer must render EduPiTaskArtifacts for calendar-originated deliveries");
+  assert.equal(artifactsNode.props.artifacts.length, 1);
+  assert.equal(artifactsNode.props.artifacts[0].id, "art-cal-1");
+  assert.equal(artifactsNode.props.artifacts[0].path, "/teacher-workspace/.edupi/output/agent-computer/job-1/parent-meeting.docx");
+  artifactsNode.props.onOpenFile(artifactsNode.props.artifacts[0].path);
+  assert.deepEqual(opened, ["/teacher-workspace/.edupi/output/agent-computer/job-1/parent-meeting.docx"]);
+  f.unmount();
+
+  // Also verify legacy calendar entries without an ID resolve null/synthetic deliveries AND tasks linked by name+date.
+  const openedLegacy = [];
+  const legacyData = {
+    ...buildEducationContract({
+      workspace: "/teacher-workspace",
+      calendar: [{ date: "2026-12-06", date_status: "explicit", name: "无ID家长会", preparation_status: "read_only" }],
+      tasks: [{
+        id: "task-legacy-linked",
+        title: "无ID家长会讲稿任务",
+        source_event_name: "无ID家长会",
+        source_event_date: "2026-12-06",
+        due_date: "2026-12-05",
+        status: "planned",
+      }],
+    }),
+    generatedArtifacts: [{
+      artifact_id: "art-legacy-task-linked",
+      title: "task-linked-speech.docx",
+      relative_path: ".edupi/output/agent-computer/job-4/task-linked-speech.docx",
+      available: true,
+      session_id: "background-job-4",
+      task_id: "task-legacy-linked",
+      updated_at: "2026-12-01T10:06:00.000Z",
+      size_bytes: 11500,
+    }],
+    calendarPreparedArtifacts: [
+      {
+        artifact_id: "art-legacy-null",
+        title: "legacy-null.docx",
+        relative_path: ".edupi/output/agent-computer/job-2/legacy-null.docx",
+        source_event_id: null,
+        source_event_name: "无ID家长会",
+        due_date: "2026-12-06",
+        available: true,
+        size_bytes: 9800,
+        generated_at: "2026-12-01T10:00:00.000Z",
+      },
+      {
+        artifact_id: "art-legacy-synthetic",
+        title: "legacy-synth.docx",
+        relative_path: ".edupi/output/agent-computer/job-3/legacy-synth.docx",
+        source_event_id: "cal-2026-12-06-0",
+        source_event_name: "无ID家长会",
+        due_date: "2026-12-06",
+        available: true,
+        size_bytes: 10200,
+        generated_at: "2026-12-01T10:05:00.000Z",
+      },
+    ],
+  };
+  const legacyDrawer = mount("EduPiCalendarWorkspace", {
+    data: legacyData,
+    selection: { kind: "calendar", sourceId: null, date: "2026-12-06", title: "无ID家长会" },
+    onClose() {},
+    onOpenFile: (filePath) => openedLegacy.push(filePath),
+  }, true, "CalendarDetailDrawer", focusDom());
+  const legacyTree = legacyDrawer.render();
+  const legacyArtifactsNode = nodes(legacyTree).find((node) => node.type === "task-artifacts");
+  assert.ok(legacyArtifactsNode, "CalendarDetailDrawer must resolve deliveries and linked task artifacts for ID-less calendar entries");
+  assert.deepEqual(
+    legacyArtifactsNode.props.artifacts.map((a) => a.id),
+    ["art-legacy-null", "art-legacy-synthetic", "art-legacy-task-linked"],
+  );
+  legacyArtifactsNode.props.onOpenFile(legacyArtifactsNode.props.artifacts[0].path);
+  assert.deepEqual(openedLegacy, ["/teacher-workspace/.edupi/output/agent-computer/job-2/legacy-null.docx"]);
+  legacyDrawer.unmount();
 });
