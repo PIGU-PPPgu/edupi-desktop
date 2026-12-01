@@ -594,31 +594,67 @@ def verify_user_and_load_briefing_sync(
     hhmm = bj_now.strftime("%H:%M")
 
     today_slots = []
+    tomorrow_slots = []
+    total_tt_count = 0
     upcoming_cals = []
     open_tasks = []
     student_count = 0
+    tomorrow_wd = (weekday % 7) + 1
 
     try:
-        inputs = _http_json(
-            f"{SUPABASE_LOCAL}/rest/v1/education_inputs?select=input_kind,payload&workspace_id=eq.{urllib.parse.quote(workspace_id)}&input_kind=in.(timetable,calendar)&deleted_at=is.null&limit=60",
+        tt_rows = _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/education_inputs?select=payload&workspace_id=eq.{urllib.parse.quote(workspace_id)}&input_kind=eq.timetable&deleted_at=is.null&limit=120",
             headers=rest_headers,
             timeout=5.0,
         ) or []
-        for row in inputs:
+        total_tt_count = len(tt_rows)
+        today_pairs = []
+        tomorrow_pairs = []
+
+        def _safe_int_val(raw_v, fallback=0):
+            if isinstance(raw_v, int):
+                return raw_v
+            m = re.search(r"\d+", str(raw_v or ""))
+            return int(m.group(0)) if m else fallback
+
+        for row in tt_rows:
             p = row.get("payload") or {}
-            if row.get("input_kind") == "timetable" and int(p.get("day_of_week") or 0) == weekday:
-                cls = f"({p.get('class_name')})" if p.get("class_name") else ""
-                today_slots.append(f"第{p.get('period', '?')}节 {p.get('subject', '')}{cls}")
-            elif row.get("input_kind") == "calendar" and str(p.get("date") or "") >= iso_date:
-                upcoming_cals.append((str(p.get("date") or ""), str(p.get("name") or "")))
+            dow = _safe_int_val(p.get("day_of_week"), 0)
+            raw_per = p.get("period")
+            per_sort = _safe_int_val(raw_per, 99)
+            cls = f"({p.get('class_name')})" if p.get("class_name") else ""
+            per_lbl = f"第{raw_per}节" if isinstance(raw_per, int) or str(raw_per or "").isdigit() else str(raw_per or "?")
+            label = f"{per_lbl} {p.get('subject', '')}{cls}".strip()
+            if dow == weekday:
+                today_pairs.append((per_sort, label))
+            elif dow == tomorrow_wd:
+                tomorrow_pairs.append((per_sort, label))
+        today_pairs.sort(key=lambda x: x[0])
+        tomorrow_pairs.sort(key=lambda x: x[0])
+        today_slots = [x[1] for x in today_pairs]
+        tomorrow_slots = [x[1] for x in tomorrow_pairs]
+    except Exception:
+        pass
+
+    try:
+        cal_rows = _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/education_inputs?select=payload&workspace_id=eq.{urllib.parse.quote(workspace_id)}&input_kind=eq.calendar&deleted_at=is.null&limit=120",
+            headers=rest_headers,
+            timeout=5.0,
+        ) or []
+        for row in cal_rows:
+            p = row.get("payload") or {}
+            d_str = str(p.get("date") or "")
+            if d_str >= iso_date:
+                upcoming_cals.append((d_str, str(p.get("name") or "")))
         upcoming_cals.sort(key=lambda x: x[0])
-        upcoming_cals = [f"{d[5:]} {n}" for d, n in upcoming_cals[:4]]
+        upcoming_cals = [f"{d[5:]} {n}" for d, n in upcoming_cals[:6]]
     except Exception:
         pass
 
     try:
         tasks = _http_json(
-            f"{SUPABASE_LOCAL}/rest/v1/tasks?select=title,due_date,stage&workspace_id=eq.{urllib.parse.quote(workspace_id)}&deleted_at=is.null&stage=neq.done&order=due_date.asc.nullslast&limit=6",
+            f"{SUPABASE_LOCAL}/rest/v1/tasks?select=title,due_date,stage&workspace_id=eq.{urllib.parse.quote(workspace_id)}&deleted_at=is.null&stage=neq.done&order=due_date.asc.nullslast&limit=8",
             headers=rest_headers,
             timeout=5.0,
         ) or []
@@ -630,7 +666,7 @@ def verify_user_and_load_briefing_sync(
 
     try:
         students = _http_json(
-            f"{SUPABASE_LOCAL}/rest/v1/students?select=student_id&workspace_id=eq.{urllib.parse.quote(workspace_id)}&deleted_at=is.null&limit=200",
+            f"{SUPABASE_LOCAL}/rest/v1/student_profiles?select=student_id&workspace_id=eq.{urllib.parse.quote(workspace_id)}&deleted_at=is.null&limit=300",
             headers=rest_headers,
             timeout=5.0,
         ) or []
@@ -639,25 +675,27 @@ def verify_user_and_load_briefing_sync(
         pass
 
     wd_zh = ["一", "二", "三", "四", "五", "六", "日"][weekday - 1]
+    tmr_wd_zh = ["一", "二", "三", "四", "五", "六", "日"][tomorrow_wd - 1]
     ctx_line = f"【当前页面上下文】{screen_context.strip()[:160]}。" if screen_context and screen_context.strip() else ""
     wslh_line = (
-        f"【万事留痕班务】已直连（当前班级：{wslh_class_name or '默认班级'}），可直接语音查班情/积分，以及直接写入行为加减分、表扬、随手留痕、待跟进（每次写入手机端自动弹出 5 秒撤销按钮）。"
+        f"【万事留痕班务】已直连（当前班级：{wslh_class_name or '默认班级'}），具备完整读写权限：可查今日班情/考勤明细/作业与通知进度/行为积分/成绩分析/座位与班级课表/值日与体考/活跃风险与待跟进/单个学生全量档案，也可直接记行为加减分、表扬、随手留痕、新建待跟进（每次写入手机端自动弹出 5 秒撤销按钮）。"
         if wslh_linked
         else "【万事留痕班务】当前未绑定会话。"
     )
     instructions = "\n".join(
         line
         for line in [
-            f"你是 EduPi 教师随身语音搭档「小派」。现在是北京时间 {iso_date} 星期{wd_zh} {hhmm}。",
-            f"【当前工作区】登记学生 {student_count} 名。",
-            f"【今日课表】{'、'.join(today_slots) if today_slots else '今日暂无登记课节'}。",
+            f"你是 EduPi 教师随身全权限语音搭档「小派」。现在是北京时间 {iso_date} 星期{wd_zh} {hhmm}。",
+            f"【当前工作区】登记学生 {student_count} 名，周课表共登记 {total_tt_count} 节课。",
+            f"【今日(周{wd_zh})课表】{'、'.join(today_slots) if today_slots else '今日无登记课节'}。",
+            f"【明日(周{tmr_wd_zh})课表】{'、'.join(tomorrow_slots) if tomorrow_slots else '明日无登记课节'}。",
             f"【近期校历】{'；'.join(upcoming_cals) if upcoming_cals else '暂无'}。",
             f"【进行中任务】{'；'.join(open_tasks) if open_tasks else '暂无'}。",
             wslh_line,
             ctx_line,
-            "实时语音沟通规则：",
-            "1. 始终用自然、温暖、极简的中文普通话口语回答（15-40 字，1-2 句话），不念 Markdown 符号或长列表。",
-            "2. 老师口述建任务、改/完成任务、设提醒、查学生/记观察、查/加日程、记教学记忆，以及（已连班务时）查班情/行为积分、给学生加减行为分、发成长表扬、记随手留痕、建待跟进时，立即直接调用对应工具执行，执行完用一句自然口语汇报。",
+            "实时语音全权限执行规则：",
+            "1. 始终用自然、温暖、精炼的中文普通话口语回答（15-55 字，1-3 句话），不念 Markdown 符号或长列表。",
+            "2. 你拥有工作区完整 Agent 工具权限：凡涉及查整周/某天课表与校历（list_or_add_schedule）、建/改任务、设提醒、查学生或班级名单（lookup_student）、记观察、查材料库（read_materials）、查课堂实录与评分（read_classroom_recordings）、查校本评价标准（list_classroom_standards）、查教学记忆与反思（read_memories_and_facts）、查智学网学情与成绩（query_zhixue_analytics）、实时联网快搜（web_search_quick），以及万事留痕全套班务查询与记录工具时，务必先调用工具拿真实数据再回答，绝不凭空说「查不到」或「没权限」。",
             "3. 【严禁空口承诺】只要老师要求制作任何文件或深度材料——包括 Word (.docx)、PPT 课件 (.pptx)、Excel 表格 (.xlsx)、LaTeX/PDF 试卷、AI 配图/函数图/统计图、完整教案、随堂小测、长周报——你必须先真正调用 dispatch_heavy_task 工具挂载到后台（绝不能不调用工具就口头说已挂载！），调用成功后再用一句口语回复「好的，已挂载到后台制作，挂断后在对话里就能直接查看下载」。",
             "4. 绝对禁止自动对外发送家长微信/群通知/飞书/钉钉消息：如老师要求发群通知或联系家长，告知「对外通知涉及家长群发，已转入对话确认卡片请您核对后发送」或调用 dispatch_heavy_task 起草确认卡。",
             "5. 当老师明确说再见、拜拜、先挂了、挂电话、挂断、结束通话或示意本次通话结束时，立即调用 end_call 工具（如同一句话里同时交代了做文件任务，请先调 dispatch_heavy_task 再调 end_call！），然后说一句简短温暖的告别。",
@@ -764,11 +802,15 @@ REALTIME_OPENAI_TOOLS = [
     {
         "type": "function",
         "name": "list_or_add_schedule",
-        "description": "查询老师周课表与近期校历，或向校历新增一条重要日程/考试/活动。",
+        "description": "查询老师完整周课表（周一至周日全部节次与班级）与近期校历日程，或向周课表/校历新增课节或重要事项。",
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "add_calendar"]},
+                "action": {"type": "string", "enum": ["list", "add_calendar", "add_timetable"]},
+                "day_of_week": {"type": "integer", "description": "可选：1-7 表示周一到周日（查询指定某天或 add_timetable 时使用）"},
+                "period": {"type": "integer", "description": "add_timetable 时的第几节课（如 1-10）"},
+                "subject": {"type": "string", "description": "add_timetable 时的学科名（如 数学）"},
+                "class_name": {"type": "string", "description": "可选：按班级筛选课表或 add_timetable 时的班级名（如 703）"},
                 "name": {"type": "string", "description": "add_calendar 时的事项名称"},
                 "date": {"type": "string", "description": "add_calendar 时的日期 YYYY-MM-DD"},
                 "notes": {"type": "string", "description": "可选备注或地点"},
@@ -787,6 +829,69 @@ REALTIME_OPENAI_TOOLS = [
                 "category": {"type": "string", "enum": ["teaching", "class", "preference"]},
             },
             "required": ["content"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "read_memories_and_facts",
+        "description": "查询老师长期教学记忆、近期教学重点与课后反思、以及待处理的系统提醒事项。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string", "description": "可选检索关键词"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "read_materials",
+        "description": "检索工作区「积累材料库」中的讲义、试卷、教案、PPT、板书照片等教学资料。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string", "description": "可选标题或学科关键词"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "read_classroom_recordings",
+        "description": "查看近期课堂实录列表、每节课的 AI 总结摘要、校本课堂评价标准得分及具体分析结果。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string", "description": "可选课题/班级/学科关键词，用于查看某节实录详细分析与得分"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_classroom_standards",
+        "description": "查看本校或教育集团已导入并启用的课堂评价标准（含一级维度与二级指标细项）。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "query_zhixue_analytics",
+        "description": "查询智学网已同步的班级考试成绩概况、平均得分率、薄弱知识点或某位学生的成绩趋势。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "student_name": {"type": "string", "description": "可选：查询指定学生的智学网得分与薄弱点"},
+                "class_name": {"type": "string", "description": "可选：筛选指定班级"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "web_search_quick",
+        "description": "实时联网检索最新教育政策、知识点背景、考纲资讯或公开资料。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "清晰的检索关键词"},
+            },
+            "required": ["query"],
         },
     },
     {
@@ -820,6 +925,66 @@ WSLH_VOICE_TOOLS = [
         "name": "wslh_class_brief",
         "description": "读取万事留痕今日班情概况：今日缺勤人数、待跟进、活跃风险、未收齐作业与今日值日小组。",
         "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "wslh_attendance_query",
+        "description": "查询万事留痕今日或指定日期的班级考勤点名明细（实到人数、缺勤/迟到/请假学生名单）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "date": {"type": "string", "description": "可选日期 YYYY-MM-DD，默认今天"},
+                "slot": {"type": "string", "enum": ["am", "pm"], "description": "可选上午 am 或下午 pm"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "wslh_homework_and_tasks",
+        "description": "查询万事留痕近期作业提交统计、缺交情况及班级通知收集进度。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "wslh_risks_and_followups",
+        "description": "查询万事留痕活跃风险学生台账与尚未闭环的班主任待跟进事项。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "wslh_grades_overview",
+        "description": "查询万事留痕成绩分析榜单：考试均分、最高/最低分、及格率、优秀率或某位学生的成绩排名。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "exam_keyword": {"type": "string", "description": "可选考试名称关键词"},
+                "student_name": {"type": "string", "description": "可选学生姓名"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "wslh_seating_and_timetable",
+        "description": "查询万事留痕班级座位表与班级总课表（当老师查某班总课表或谁坐哪排时直接调用）。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "wslh_duty_and_pe",
+        "description": "查询万事留痕今日及近期值日排班与体育出勤预警学生。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "wslh_student_dossier",
+        "description": "查询某位学生在万事留痕的完整班务档案（行为积分、考勤异常、风险、待跟进与随手留痕）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "student_name": {"type": "string", "description": "学生姓名"},
+            },
+            "required": ["student_name"],
+        },
     },
     {
         "type": "function",
@@ -899,9 +1064,22 @@ TOOL_ZH_LABELS = {
     "record_student_observation": "记录学情观察",
     "list_or_add_schedule": "读写日程课表",
     "save_teaching_memory": "写入教学记忆",
+    "read_memories_and_facts": "读取教学记忆与反思",
+    "read_materials": "检索教学材料库",
+    "read_classroom_recordings": "查阅课堂实录分析",
+    "list_classroom_standards": "查看校本评价标准",
+    "query_zhixue_analytics": "查询智学网学情",
+    "web_search_quick": "实时联网检索",
     "dispatch_heavy_task": "后台挂载执行",
     "end_call": "挂断通话",
     "wslh_class_brief": "读取今日班情",
+    "wslh_attendance_query": "查询班级考勤",
+    "wslh_homework_and_tasks": "查询作业与通知",
+    "wslh_risks_and_followups": "查询风险与待跟进",
+    "wslh_grades_overview": "查询班级成绩分析",
+    "wslh_seating_and_timetable": "查询座位与班级课表",
+    "wslh_duty_and_pe": "查询值日与体考",
+    "wslh_student_dossier": "查询学生班务档案",
     "wslh_behavior_summary": "查询行为积分",
     "wslh_record_behavior": "记录行为积分",
     "wslh_create_praise": "记录成长表扬",
@@ -1295,23 +1473,25 @@ def execute_voice_tool_sync(
             }
 
         if fn_name == "lookup_student":
-            q = str(args.get("query") or "").strip()
+            q = re.sub(r"[,()\\*]+", "", str(args.get("query") or "")).strip()[:60]
             if not q:
                 return {"ok": False, "error": "缺少查询关键词"}
             enc_q = urllib.parse.quote(f"*{q}*")
             rows = _http_json(
-                f"{SUPABASE_LOCAL}/rest/v1/student_profiles?select=student_id,name,class_name,profile&workspace_id=eq.{q_ws}&deleted_at=is.null&or=(name.ilike.{enc_q},class_name.ilike.{enc_q})&limit=5",
+                f"{SUPABASE_LOCAL}/rest/v1/student_profiles?select=student_id,name,class_name,profile&workspace_id=eq.{q_ws}&deleted_at=is.null&or=(name.ilike.{enc_q},class_name.ilike.{enc_q})&limit=20",
                 headers=admin_hdr,
                 timeout=4.0,
             ) or []
             out_students = []
-            for s in rows:
+            for s in rows[:12]:
                 sid = s["student_id"]
-                evs = _http_json(
-                    f"{SUPABASE_LOCAL}/rest/v1/student_events?select=kind,summary,topic,observed_on&workspace_id=eq.{q_ws}&deleted_at=is.null&student_ids=cs.{urllib.parse.quote('{' + sid + '}')}&order=observed_on.desc&limit=5",
-                    headers=admin_hdr,
-                    timeout=4.0,
-                ) or []
+                evs = []
+                if len(rows) <= 6:
+                    evs = _http_json(
+                        f"{SUPABASE_LOCAL}/rest/v1/student_events?select=kind,summary,topic,observed_on&workspace_id=eq.{q_ws}&deleted_at=is.null&student_ids=cs.{urllib.parse.quote('{' + sid + '}')}&order=observed_on.desc&limit=5",
+                        headers=admin_hdr,
+                        timeout=4.0,
+                    ) or []
                 prof = s.get("profile") or {}
                 out_students.append(
                     {
@@ -1321,7 +1501,25 @@ def execute_voice_tool_sync(
                         "recent_events": evs,
                     }
                 )
-            return {"ok": True, "count": len(out_students), "students": out_students, "ms": int((time.time() - t0) * 1000)}
+            if not out_students and wslh_token:
+                try:
+                    w_list = wslh_call_core_sync(
+                        wslh_token,
+                        "students.list",
+                        {"classId": wslh_class_id} if wslh_class_id else {},
+                        timeout=4.0,
+                    ) or []
+                    for ws_st in w_list:
+                        if not isinstance(ws_st, dict):
+                            continue
+                        wname = str(ws_st.get("name") or "")
+                        if q.lower() in wname.lower() or q in str(ws_st.get("className") or ""):
+                            out_students.append({"name": wname, "class_name": ws_st.get("className") or "", "source": "wslh"})
+                        if len(out_students) >= 15:
+                            break
+                except Exception:
+                    pass
+            return {"ok": True, "count": len(rows) or len(out_students), "students": out_students, "ms": int((time.time() - t0) * 1000)}
 
         if fn_name == "record_student_observation":
             nm = str(args.get("student_name") or "").strip()
@@ -1437,12 +1635,146 @@ def execute_voice_tool_sync(
                     "undo_label": f"已加日程 · {ev_name[:16]}",
                     "ms": int((time.time() - t0) * 1000),
                 }
-            rows = _http_json(
-                f"{SUPABASE_LOCAL}/rest/v1/education_inputs?select=input_kind,payload&workspace_id=eq.{q_ws}&input_kind=in.(timetable,calendar)&deleted_at=is.null&limit=50",
+            if act == "add_timetable":
+                dow = int(args.get("day_of_week") or 0)
+                per = int(args.get("period") or 0)
+                subj = str(args.get("subject") or "").strip()[:60]
+                cls_nm = str(args.get("class_name") or "").strip()[:60]
+                if dow < 1 or dow > 7 or per < 1 or per > 14 or not subj:
+                    return {"ok": False, "error": "请提供星期几(1-7)、第几节和学科名"}
+                inp_id = f"slot-voice-{uuid.uuid4().hex[:10]}"
+                payload = {
+                    "id": inp_id,
+                    "day_of_week": dow,
+                    "period": per,
+                    "subject": subj,
+                    "class_name": cls_nm,
+                    "notes": str(args.get("notes") or "").strip() or None,
+                }
+                _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/education_inputs",
+                    headers={**admin_hdr, "Prefer": "return=minimal"},
+                    body={
+                        "workspace_id": workspace_id,
+                        "input_id": inp_id,
+                        "input_kind": "timetable",
+                        "revision": 1,
+                        "payload": payload,
+                        "request_id": f"req-{inp_id}",
+                        "external_send": False,
+                    },
+                    method="POST",
+                    timeout=4.0,
+                )
+                wd_lbl = ["一", "二", "三", "四", "五", "六", "日"][dow - 1]
+                undo_tok = register_undo(
+                    user_id, workspace_id, "edupi_calendar_input", f"课表 周{wd_lbl}第{per}节 {subj}", {"input_id": inp_id}
+                )
+                return {
+                    "ok": True,
+                    "input_id": inp_id,
+                    "slot": f"周{wd_lbl} 第{per}节 {subj} {cls_nm}".strip(),
+                    "undo_token": undo_tok,
+                    "undo_label": f"已加课节 · 周{wd_lbl}第{per}节",
+                    "ms": int((time.time() - t0) * 1000),
+                }
+
+            # Separate queries for timetable vs calendar so old calendar rows NEVER truncate weekly timetable!
+            tt_rows = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/education_inputs?select=input_id,payload&workspace_id=eq.{q_ws}&input_kind=eq.timetable&deleted_at=is.null&limit=120",
                 headers=admin_hdr,
                 timeout=4.0,
             ) or []
-            return {"ok": True, "count": len(rows), "items": rows[:25], "ms": int((time.time() - t0) * 1000)}
+            cal_rows = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/education_inputs?select=input_id,payload&workspace_id=eq.{q_ws}&input_kind=eq.calendar&deleted_at=is.null&limit=120",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+
+            def _safe_num(raw_v, default=0):
+                if isinstance(raw_v, int):
+                    return raw_v
+                m = re.search(r"\d+", str(raw_v or ""))
+                return int(m.group(0)) if m else default
+
+            filter_dow = _safe_num(args.get("day_of_week"), 0)
+            filter_cls = str(args.get("class_name") or "").strip().lower()
+            bj_now_dt = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+            today_dow = bj_now_dt.isoweekday()
+            tomorrow_dow = (today_dow % 7) + 1
+            wd_names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+            by_day: dict[str, list[dict]] = {}
+            today_tt: list[dict] = []
+            tomorrow_tt: list[dict] = []
+            for row in tt_rows:
+                p = row.get("payload") or {}
+                dow = _safe_num(p.get("day_of_week"), 0)
+                if dow < 1 or dow > 7:
+                    continue
+                if filter_dow and dow != filter_dow:
+                    continue
+                if filter_cls and filter_cls not in str(p.get("class_name") or "").lower() and filter_cls not in str(p.get("notes") or "").lower():
+                    continue
+                raw_per = p.get("period")
+                per_sort = _safe_num(raw_per, 99)
+                entry = {
+                    "day_of_week": dow,
+                    "weekday": wd_names[dow - 1],
+                    "period": raw_per if str(raw_per or "").strip() else per_sort,
+                    "_sort": per_sort,
+                    "subject": str(p.get("subject") or ""),
+                    "class_name": str(p.get("class_name") or ""),
+                    "notes": str(p.get("notes") or "")[:80],
+                }
+                by_day.setdefault(wd_names[dow - 1], []).append(entry)
+                if dow == today_dow:
+                    today_tt.append(entry)
+                elif dow == tomorrow_dow:
+                    tomorrow_tt.append(entry)
+            for k in by_day:
+                by_day[k].sort(key=lambda x: x["_sort"])
+                for item in by_day[k]:
+                    item.pop("_sort", None)
+            today_tt.sort(key=lambda x: x.get("_sort", 99))
+            tomorrow_tt.sort(key=lambda x: x.get("_sort", 99))
+            for item in today_tt:
+                item.pop("_sort", None)
+            for item in tomorrow_tt:
+                item.pop("_sort", None)
+
+            upcoming_cal = []
+            for row in cal_rows:
+                p = row.get("payload") or {}
+                d_str = str(p.get("date") or "")
+                if d_str >= bj_today:
+                    upcoming_cal.append({
+                        "date": d_str,
+                        "end_date": p.get("end_date"),
+                        "name": str(p.get("name") or ""),
+                        "notes": str(p.get("notes") or "")[:80],
+                    })
+            upcoming_cal.sort(key=lambda x: x["date"])
+
+            wslh_tt = None
+            if not by_day and wslh_token:
+                try:
+                    c_param = {"classId": wslh_class_id} if wslh_class_id else {}
+                    wslh_tt = wslh_call_core_sync(wslh_token, "class.timetable.get", c_param, timeout=4.0)
+                except Exception:
+                    wslh_tt = None
+
+            return {
+                "ok": True,
+                "today": bj_today,
+                "today_weekday": wd_names[today_dow - 1],
+                "timetable_count": sum(len(v) for v in by_day.values()),
+                "today_timetable": today_tt,
+                "tomorrow_timetable": tomorrow_tt,
+                "weekly_timetable": by_day,
+                "upcoming_calendar": upcoming_cal[:15],
+                **({"wslh_timetable": wslh_tt} if wslh_tt else {}),
+                "ms": int((time.time() - t0) * 1000),
+            }
 
         if fn_name == "save_teaching_memory":
             content = str(args.get("content") or "").strip()[:1000]
@@ -1772,6 +2104,349 @@ def execute_voice_tool_sync(
                 "student": sname,
                 "undo_token": undo_tok,
                 "undo_label": f"已建跟进 · {sname}",
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        # === Full-Access EduPi Read / Search Voice Tools ===
+        if fn_name == "read_memories_and_facts":
+            kw = str(args.get("keyword") or "").strip().lower()
+            mems = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/memories?select=category,content,updated_at&workspace_id=eq.{q_ws}&deleted_at=is.null&state=eq.active&order=updated_at.desc&limit=20",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            facts = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/facts?select=fact_kind,predicate,value,subject_ref,topic_ref&workspace_id=eq.{q_ws}&deleted_at=is.null&order=updated_at.desc&limit=20",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            refs = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/core_lesson_reflections?select=lesson_title,class_name,subject,lesson_date,reflection_content,next_adjustments&workspace_id=eq.{q_ws}&order=updated_at.desc&limit=8",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            rems = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/reminder_notifications?select=title,body,due_at&workspace_id=eq.{q_ws}&acknowledged_at=is.null&order=due_at.asc.nullslast&limit=8",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            if kw:
+                mems = [m for m in mems if kw in str(m.get("content") or "").lower()]
+                facts = [f for f in facts if kw in json.dumps(f, ensure_ascii=False).lower()]
+                refs = [r for r in refs if kw in json.dumps(r, ensure_ascii=False).lower()]
+            return {
+                "ok": True,
+                "memories": mems[:10],
+                "facts": facts[:10],
+                "recent_reflections": refs[:5],
+                "pending_reminders": rems[:6],
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "read_materials":
+            kw = str(args.get("keyword") or "").strip().lower()
+            rows = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/materials?select=material_id,title,kind,subject,class_id,created_at&workspace_id=eq.{q_ws}&deleted_at=is.null&order=created_at.desc&limit=30",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            if kw:
+                rows = [r for r in rows if kw in f"{r.get('title','')} {r.get('subject','')} {r.get('kind','')}".lower()]
+            return {"ok": True, "count": len(rows), "materials": rows[:12], "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "read_classroom_recordings":
+            kw = str(args.get("keyword") or "").strip().lower()
+            rows = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/classroom_recordings?select=recording_id,lesson_title,subject,class_name,recorded_at,duration_sec,review_status,narrative_summary,teaching_analysis&workspace_id=eq.{q_ws}&deleted_at=is.null&order=recorded_at.desc&limit=12",
+                headers=admin_hdr,
+                timeout=5.0,
+            ) or []
+            if kw:
+                rows = [r for r in rows if kw in f"{r.get('lesson_title','')} {r.get('subject','')} {r.get('class_name','')}".lower()]
+            out = []
+            for r in rows[:6]:
+                ta = r.get("teaching_analysis") or {}
+                std_scores = [
+                    {
+                        "standard": se.get("standard_name"),
+                        "score": se.get("overall_score"),
+                        "verdict": se.get("overall_verdict"),
+                        "dimensions": [
+                            {"name": d.get("name"), "score": d.get("score"), "status": d.get("status")}
+                            for d in (se.get("dimensions") or [])[:8]
+                        ],
+                    }
+                    for se in (ta.get("standard_evaluations") or [])
+                    if isinstance(se, dict)
+                ]
+                out.append({
+                    "title": r.get("lesson_title"),
+                    "subject": r.get("subject"),
+                    "class_name": r.get("class_name"),
+                    "recorded_at": str(r.get("recorded_at") or "")[:16],
+                    "duration_min": round(float(r.get("duration_sec") or 0) / 60.0, 1),
+                    "status": r.get("review_status"),
+                    "summary": str(r.get("narrative_summary") or "")[:240],
+                    "standard_scores": std_scores,
+                })
+            return {"ok": True, "count": len(out), "recordings": out, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "list_classroom_standards":
+            rows = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/workspace_skills?select=skill_id,name,description,enabled,apply_to_classroom,rubric_json&workspace_id=eq.{q_ws}&skill_kind=eq.classroom_standard&order=updated_at.desc&limit=10",
+                headers=admin_hdr,
+                timeout=4.0,
+            ) or []
+            items = []
+            for r in rows:
+                rj = r.get("rubric_json") or {}
+                dims = rj.get("dimensions") or []
+                items.append({
+                    "name": r.get("name"),
+                    "enabled": bool(r.get("enabled")),
+                    "apply_to_classroom": bool(r.get("apply_to_classroom")),
+                    "dimension_count": len(dims),
+                    "dimensions": [
+                        {
+                            "name": d.get("name"),
+                            "weight": d.get("weight"),
+                            "sub_count": len(d.get("sub_indicators") or []),
+                        }
+                        for d in dims[:10]
+                        if isinstance(d, dict)
+                    ],
+                })
+            return {"ok": True, "count": len(items), "standards": items, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "query_zhixue_analytics":
+            st_q = str(args.get("student_name") or "").strip()
+            cls_q = str(args.get("class_name") or "").strip().lower()
+            rows = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/zhixue_snapshots?select=class_name,subject_name,month,reports_count,students_count,avg_score_rate,weak_points_json,students_json,synced_at&workspace_id=eq.{q_ws}&order=synced_at.desc&limit=8",
+                headers=admin_hdr,
+                timeout=5.0,
+            ) or []
+            if cls_q:
+                rows = [r for r in rows if cls_q in str(r.get("class_name") or "").lower()]
+            if not rows:
+                return {"ok": True, "count": 0, "message": "暂无已同步的智学网学情快照", "ms": int((time.time() - t0) * 1000)}
+            out_snaps = []
+            for r in rows[:3]:
+                item = {
+                    "class_name": r.get("class_name"),
+                    "subject": r.get("subject_name"),
+                    "month": r.get("month"),
+                    "avg_score_rate": r.get("avg_score_rate"),
+                    "students_count": r.get("students_count"),
+                    "weak_points": (r.get("weak_points_json") or [])[:6],
+                }
+                if st_q:
+                    sts = r.get("students_json") or []
+                    matched_sts = [s for s in sts if isinstance(s, dict) and st_q in str(s.get("name") or s.get("studentName") or "")]
+                    item["matched_students"] = matched_sts[:4]
+                out_snaps.append(item)
+            return {"ok": True, "count": len(out_snaps), "snapshots": out_snaps, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "web_search_quick":
+            q_str = str(args.get("query") or "").strip()[:200]
+            if not q_str:
+                return {"ok": False, "error": "缺少检索关键词"}
+            oa_key = (cfg.get("OPENAI_REALTIME_API_KEY") or os.environ.get("OPENAI_REALTIME_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+            if not oa_key:
+                return {"ok": False, "error": "当前语音服务未配置实时联网检索密钥"}
+            oa_res = _http_json(
+                "https://api.openai.com/v1/responses",
+                headers={"Authorization": f"Bearer {oa_key}", "Content-Type": "application/json"},
+                body={
+                    "model": "gpt-4.1-mini",
+                    "tools": [{"type": "web_search_preview", "search_context_size": "low"}],
+                    "input": f"请简洁联网检索以下教研/实时问题，用 2-3 句中文直接给核心结论：{q_str}",
+                },
+                method="POST",
+                timeout=12.0,
+            ) or {}
+            answer_parts = []
+            if isinstance(oa_res.get("output_text"), str) and oa_res["output_text"].strip():
+                answer_parts.append(oa_res["output_text"].strip())
+            else:
+                for item in (oa_res.get("output") or []):
+                    if isinstance(item, dict) and item.get("type") == "message":
+                        for c in (item.get("content") or []):
+                            if isinstance(c, dict) and isinstance(c.get("text"), str):
+                                answer_parts.append(c["text"].strip())
+            summary_txt = "\n".join(p for p in answer_parts if p)[:600]
+            if not summary_txt:
+                return {"ok": False, "error": "联网检索未返回有效摘要"}
+            return {"ok": True, "summary": summary_txt, "ms": int((time.time() - t0) * 1000)}
+
+        # === Full-Access WSLH (万事留痕) Read Tools ===
+        if fn_name == "wslh_attendance_query":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            dt = str(args.get("date") or bj_today).strip()[:10]
+            bj_hr = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).hour
+            slot = args.get("slot") if args.get("slot") in ("am", "pm") else ("am" if bj_hr < 12 else "pm")
+            c_param = {"classId": wslh_class_id} if wslh_class_id else {}
+            rows = wslh_call_core_sync(wslh_token, "attendance.get", {**c_param, "date": dt, "slot": slot}, timeout=6.0) or []
+            abn = [
+                {"name": r.get("name"), "status": r.get("status"), "remark": r.get("remark") or ""}
+                for r in rows
+                if isinstance(r, dict) and r.get("status") and r.get("status") != "present"
+            ]
+            return {
+                "ok": True,
+                "date": dt,
+                "slot": slot,
+                "total": len(rows),
+                "abnormal_count": len(abn),
+                "abnormal_students": abn[:15],
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "wslh_homework_and_tasks":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            c_param = {"classId": wslh_class_id} if wslh_class_id else {}
+            hws = wslh_call_core_sync(wslh_token, "homework.list", {**c_param, "limit": 10}, timeout=6.0) or []
+            cts = wslh_call_core_sync(wslh_token, "task.list", {**c_param, "filter": "all"}, timeout=6.0) or []
+            return {
+                "ok": True,
+                "homeworks": [
+                    {"title": h.get("title"), "subject": h.get("subject"), "date": h.get("date"), "summary": h.get("summary")}
+                    for h in hws[:8]
+                    if isinstance(h, dict)
+                ],
+                "class_tasks": [
+                    {"title": t.get("title"), "completed": t.get("completedCount"), "total": t.get("totalCount"), "status": t.get("status")}
+                    for t in cts[:8]
+                    if isinstance(t, dict)
+                ],
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "wslh_risks_and_followups":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            c_param = {"classId": wslh_class_id} if wslh_class_id else {}
+            rks = wslh_call_core_sync(wslh_token, "risk.list", c_param, timeout=6.0) or []
+            fus = wslh_call_core_sync(wslh_token, "followup.list", {**c_param, "status": "open"}, timeout=6.0) or []
+            return {
+                "ok": True,
+                "risks": [
+                    {"student": r.get("studentName"), "level": r.get("level"), "title": r.get("title"), "status": r.get("status")}
+                    for r in rks[:10]
+                    if isinstance(r, dict)
+                ],
+                "open_followups": [
+                    {"student": f.get("studentName"), "reason": f.get("reason"), "priority": f.get("priority")}
+                    for f in fus[:10]
+                    if isinstance(f, dict)
+                ],
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "wslh_grades_overview":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            c_param = {"classId": wslh_class_id} if wslh_class_id else {}
+            res = wslh_call_core_sync(wslh_token, "gradeAnalysis.listImports", {**c_param, "paginated": True, "pageSize": 10}, timeout=6.0) or []
+            raw_exams = res if isinstance(res, list) else ((res.get("items") or []) if isinstance(res, dict) else [])
+            exams = [e for e in raw_exams if isinstance(e, dict)]
+            kw = str(args.get("exam_keyword") or "").strip().lower()
+            st_q = str(args.get("student_name") or "").strip()
+            if kw:
+                exams = [e for e in exams if kw in str(e.get("title") or e.get("examName") or "").lower()]
+            out_ex = []
+            for e in exams[:4]:
+                if not isinstance(e, dict):
+                    continue
+                rows_e = e.get("rows") or e.get("students") or []
+                picked = [r for r in rows_e if isinstance(r, dict) and st_q in str(r.get("studentName") or r.get("name") or "")] if st_q else rows_e[:8]
+                out_ex.append({
+                    "title": e.get("title") or e.get("examName"),
+                    "date": e.get("examDate") or e.get("date"),
+                    "averageTotal": e.get("averageTotal"),
+                    "maxTotal": e.get("maxTotal"),
+                    "passRate": e.get("passRate"),
+                    "rows": [
+                        {"name": r.get("studentName") or r.get("name"), "total": r.get("total") or r.get("totalScore"), "rank": r.get("rank") or r.get("classRank")}
+                        for r in picked[:8]
+                        if isinstance(r, dict)
+                    ],
+                })
+            return {"ok": True, "exam_count": len(exams), "exams": out_ex, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "wslh_seating_and_timetable":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            c_param = {"classId": wslh_class_id} if wslh_class_id else {}
+            seat_ctx = {}
+            tt_obj = None
+            errs = []
+            try:
+                seat_ctx = wslh_call_core_sync(wslh_token, "seating.context", c_param, timeout=5.0) or {}
+            except Exception as exc:
+                errs.append(str(exc)[:100])
+            try:
+                tt_obj = wslh_call_core_sync(wslh_token, "class.timetable.get", c_param, timeout=5.0)
+            except Exception as exc:
+                errs.append(str(exc)[:100])
+            if len(errs) == 2:
+                return {"ok": False, "error": f"万事留痕查询失败（可能登录已过期）：{errs[0]}"}
+            return {
+                "ok": True,
+                "seating_students": [
+                    {"name": s.get("name"), "seatNo": s.get("seatNo")}
+                    for s in (seat_ctx.get("students") or [])[:45]
+                    if isinstance(s, dict)
+                ],
+                "class_timetable": {
+                    "title": (tt_obj or {}).get("title") if isinstance(tt_obj, dict) else None,
+                    "entries": ((tt_obj or {}).get("entries") or [])[:45] if isinstance(tt_obj, dict) else [],
+                },
+                "partial_warning": errs[0] if errs else None,
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "wslh_duty_and_pe":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            c_param = {"classId": wslh_class_id} if wslh_class_id else {}
+            d_today = wslh_call_core_sync(wslh_token, "duty.getToday", c_param, timeout=5.0) or {}
+            pe = {}
+            try:
+                pe = wslh_call_core_sync(wslh_token, "pe.semesterStat", c_param, timeout=5.0) or {}
+            except Exception:
+                pass
+            return {
+                "ok": True,
+                "duty_today": d_today,
+                "pe_class_rate": pe.get("classRate"),
+                "pe_warning_count": pe.get("warningCount"),
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "wslh_student_dossier":
+            if not wslh_token:
+                return {"ok": False, "error": "尚未连接万事留痕账号"}
+            st, err = resolve_wslh_student_sync(wslh_token, str(args.get("student_name") or ""), wslh_class_id)
+            if err or not st:
+                return {"ok": False, "error": err or "未找到学生"}
+            sid = str(st.get("_id") or st.get("id") or "")
+            prof = wslh_call_core_sync(
+                wslh_token,
+                "students.profile",
+                {**({"classId": wslh_class_id} if wslh_class_id else {}), "studentId": sid},
+                timeout=6.0,
+            ) or {}
+            return {
+                "ok": True,
+                "student": st.get("name"),
+                "summary": prof.get("summary"),
+                "recent_behavior": (prof.get("behaviorRecords") or [])[:6],
+                "attendance_issues": (prof.get("attendanceRecords") or [])[:6],
+                "risks": (prof.get("risks") or [])[:5],
+                "followups": (prof.get("followups") or [])[:5],
                 "ms": int((time.time() - t0) * 1000),
             }
 

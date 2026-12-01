@@ -1,8 +1,8 @@
-// M58: Interactive Chat Confirmation Card for School / Group Classroom Evaluation Standard Proposals
+// M58-M59: Interactive Chat Confirmation Card for School / Group Classroom Evaluation Standard Proposals
 // Parses ```edupi-standard-proposal ... ``` fenced blocks emitted when XiaoPai recognizes
-// a teacher's school/group evaluation rubric (e.g. 心动课堂3.0) and converts it in 1 tap into:
+// a teacher's school/group evaluation rubric and converts it in 1 tap into:
 //   1. An active Workspace Skill (for reviewing teaching designs & generating lesson plans)
-//   2. An active Classroom Live analysis standard (for automatic post-class scoring)
+//   2. An active Classroom Live analysis standard (for automatic post-class per-sub-indicator scoring)
 
 import { useQueryClient } from '@tanstack/react-query';
 import React, { useMemo, useState } from 'react';
@@ -72,6 +72,9 @@ function buildDimensionsSignature(dims: ClassroomStandardDimension[] | undefined
       w: typeof d.weight === 'number' && Number.isFinite(d.weight) && d.weight > 0 ? Math.round(d.weight) : null,
       c: String(d.criteria || '').trim(),
       i: Array.isArray(d.indicators) ? d.indicators.map((x) => String(x || '').trim()).filter(Boolean) : [],
+      s: Array.isArray(d.sub_indicators)
+        ? d.sub_indicators.map((sub) => `${sub.code || ''}:${sub.name}:${(sub.levels || []).length}`)
+        : [],
     })),
   );
 }
@@ -212,11 +215,19 @@ function ChatStandardProposalCard({
               style={[typography.subheadline, { color: colors.text, fontWeight: '700', flexShrink: 1 }]}>
               {proposal.standard_name}
             </Text>
-            <Pill
-              label={`${proposal.dimensions.length} 个维度`}
-              tone={isFullyActive ? 'success' : 'accent'}
-              size="sm"
-            />
+            {(() => {
+              const subCnt = proposal.dimensions.reduce(
+                (acc, item) => acc + (Array.isArray(item.sub_indicators) ? item.sub_indicators.length : 0),
+                0,
+              );
+              return (
+                <Pill
+                  label={subCnt > 0 ? `${proposal.dimensions.length} 维度 · ${subCnt} 细项` : `${proposal.dimensions.length} 个维度`}
+                  tone={isFullyActive ? 'success' : 'accent'}
+                  size="sm"
+                />
+              );
+            })()}
           </View>
           <Text numberOfLines={2} style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
             {proposal.school_or_group ? `${proposal.school_or_group} · ` : ''}
@@ -253,6 +264,13 @@ function ChatStandardProposalCard({
               style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
               {dim.criteria}
             </Text>
+            {Array.isArray(dim.sub_indicators) && dim.sub_indicators.length > 0 ? (
+              <Text
+                numberOfLines={expanded ? 6 : 2}
+                style={[typography.caption2, { color: colors.textDim, lineHeight: 15, marginTop: 2 }]}>
+                细项：{dim.sub_indicators.map((s) => `${s.code ? `${s.code} ` : ''}${s.name}`).join(' · ')}
+              </Text>
+            ) : null}
           </View>
         ))}
         {proposal.dimensions.length > 4 ? (

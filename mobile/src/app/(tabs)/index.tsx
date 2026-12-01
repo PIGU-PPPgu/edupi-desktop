@@ -1093,8 +1093,8 @@ export default function HomeScreen() {
                 [
                   {
                     key: 'snap',
-                    label: '一拍即办',
-                    icon: 'camera.viewfinder' as const,
+                    label: '一键上传',
+                    icon: 'arrow.up.doc' as const,
                     onPress: () => setQuickSnapOpen(true),
                   },
                   {

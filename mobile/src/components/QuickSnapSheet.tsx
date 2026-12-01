@@ -1,10 +1,12 @@
-// 「一拍即办」 Multimodal Teaching Snapper (M44)
-// Turn real-world classroom paper/whiteboard photos into structured digital teaching assets in 1 tap:
-//   1. 拍通知 / 监考表 / 校历 -> Smart calendar import & reminder extraction
-//   2. 拍黑板板书 / 纸质讲义 -> Save to Materials (offline-safe Outbox!) + bind lesson + AI Markdown/LaTeX cleanup
-//   3. 拍作业 / 错题 / 试卷 -> Link student + AI error diagnosis + 1-tap variant worksheet (Word/PDF)
-//   4. 拍花名册 / 纸质成绩单 -> Structured roster or score table extraction
+// 「一键上传」 Multimodal Teaching Uploader & Snapper (M44 -> M59)
+// Supports Camera, Photo Library, AND Multi-Format Files (Word/Excel/CSV/PDF/PPT/TXT):
+//   1. 板书 / 讲义 / 课件 -> Save to Materials (offline-safe Outbox!) + bind lesson + AI cleanup
+//   2. 作业 / 错题 / 试卷 -> Link student + AI error diagnosis + 1-tap variant worksheet
+//   3. 通知 / 监考表 / 校历 -> Smart calendar import & reminder extraction
+//   4. 花名册 / 成绩单 -> Structured roster or score table extraction
+//   5. 课堂评价标准 / 观察量表 -> Auto-extract multi-level rubric into School Skill & Classroom Live
 
+import * as DocumentPicker from 'expo-document-picker';
 import { type SFSymbol } from 'expo-symbols';
 import * as ImagePicker from 'expo-image-picker';
 import { Image } from 'expo-image';
@@ -40,7 +42,7 @@ import {
 } from '@/ui';
 import { formatPeriodLabel, formatWeekdayLabel, getTodayIso } from '@/utils/date';
 
-export type QuickSnapScene = 'board' | 'homework' | 'notice' | 'roster';
+export type QuickSnapScene = 'board' | 'homework' | 'notice' | 'roster' | 'standard';
 
 interface SceneSpec {
   id: QuickSnapScene;
@@ -54,15 +56,15 @@ interface SceneSpec {
 const SNAP_SCENES: readonly SceneSpec[] = [
   {
     id: 'board',
-    title: '拍黑板板书 / 讲义',
-    subtitle: '存材料库并绑定课节 · 转清晰 Markdown / LaTeX 公式',
+    title: '板书 / 讲义 / 课件',
+    subtitle: '存材料库并绑定课节 · 转清晰笔记或课件梳理',
     icon: 'rectangle.on.rectangle.angled',
-    placeholder: '可选备注（如：正方体展开图 11 种板书）',
-    actionLabel: '存入材料库并 AI 整理板书',
+    placeholder: '可选备注（如：正方体展开图板书 / 本节教案）',
+    actionLabel: '存入材料库并交给小派处理',
   },
   {
     id: 'homework',
-    title: '拍作业 / 错题 / 小测',
+    title: '作业 / 错题 / 试卷',
     subtitle: '定位错因 · 关联学生档案 · 一键出变式巩固卷',
     icon: 'doc.text.magnifyingglass',
     placeholder: '可选补充（如：帮我出 3 道同型变式 Word 练习）',
@@ -70,7 +72,7 @@ const SNAP_SCENES: readonly SceneSpec[] = [
   },
   {
     id: 'notice',
-    title: '拍通知 / 监考表 / 校历',
+    title: '通知 / 监考表 / 校历',
     subtitle: '自动提取日期截止点、监考与交付清单写入日程',
     icon: 'calendar.badge.plus',
     placeholder: '可选备注（如：期中监考表，提前 1 天提醒）',
@@ -78,13 +80,49 @@ const SNAP_SCENES: readonly SceneSpec[] = [
   },
   {
     id: 'roster',
-    title: '拍纸质花名册 / 成绩单',
-    subtitle: 'OCR 结构化提取名单或成绩分布，直接汇总分析',
+    title: '花名册 / 成绩表',
+    subtitle: '支持拍照或 Excel/CSV，直接汇总分析与分档',
     icon: 'list.bullet.rectangle',
-    placeholder: '可选备注（如：703 班单元小测手写登分表）',
+    placeholder: '可选备注（如：703 班单元小测成绩分析）',
     actionLabel: 'AI 提取结构化名单/成绩分析',
   },
+  {
+    id: 'standard',
+    title: '课堂评价标准 / 观察量表',
+    subtitle: '拍照或上传 Word/Excel/CSV/PDF，一键沉淀为本校 Skill',
+    icon: 'sparkles',
+    placeholder: '可选补充（如：同步用于教案评审和课堂实录打分）',
+    actionLabel: 'AI 解析评价标准并生成 Skill 卡片',
+  },
 ];
+
+function inferUploadMime(fileName: string, rawMime?: string | null): string {
+  if (rawMime && rawMime.trim() && rawMime !== 'application/octet-stream') return rawMime.trim();
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (lower.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (lower.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  if (lower.endsWith('.csv')) return 'text/csv';
+  if (lower.endsWith('.tsv')) return 'text/plain';
+  if (lower.endsWith('.md')) return 'text/markdown';
+  if (lower.endsWith('.txt')) return 'text/plain';
+  return 'application/octet-stream';
+}
+
+function isImageAsset(fileName: string, mime: string): boolean {
+  return mime.startsWith('image/') || /\.(jpg|jpeg|png|webp|heic|heif)$/iu.test(fileName);
+}
+
+function formatFileSize(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export interface QuickSnapSheetProps {
   visible: boolean;
@@ -110,8 +148,10 @@ export function QuickSnapSheet({
   const uploadMutation = useUploadMaterialMutation();
 
   const [scene, setScene] = useState<QuickSnapScene>(initialScene);
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [photoName, setPhotoName] = useState<string>('snap.jpg');
+  const [assetUri, setAssetUri] = useState<string | null>(null);
+  const [assetName, setAssetName] = useState<string>('upload.jpg');
+  const [assetMime, setAssetMime] = useState<string>('image/jpeg');
+  const [assetSize, setAssetSize] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(
     todayTimetable[0]?.id ?? null,
@@ -120,9 +160,13 @@ export function QuickSnapSheet({
   const [submitting, setSubmitting] = useState(false);
 
   const activeSpec = SNAP_SCENES.find((s) => s.id === scene) ?? SNAP_SCENES[0];
+  const assetIsImage = assetUri ? isImageAsset(assetName, assetMime) : false;
 
   const resetAndClose = () => {
-    setPhotoUri(null);
+    setAssetUri(null);
+    setAssetName('upload.jpg');
+    setAssetMime('image/jpeg');
+    setAssetSize(null);
     setNote('');
     onClose();
   };
@@ -142,8 +186,11 @@ export function QuickSnapSheet({
         });
         if (!res.canceled && res.assets[0]?.uri) {
           const asset = res.assets[0];
-          setPhotoUri(asset.uri);
-          setPhotoName(asset.fileName || `edupi-snap-${Date.now()}.jpg`);
+          const fname = asset.fileName || `edupi-snap-${Date.now()}.jpg`;
+          setAssetUri(asset.uri);
+          setAssetName(fname);
+          setAssetMime(inferUploadMime(fname, asset.mimeType || 'image/jpeg'));
+          setAssetSize(asset.fileSize ?? null);
         }
       } else {
         const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -158,8 +205,11 @@ export function QuickSnapSheet({
         });
         if (!res.canceled && res.assets[0]?.uri) {
           const asset = res.assets[0];
-          setPhotoUri(asset.uri);
-          setPhotoName(asset.fileName || `edupi-photo-${Date.now()}.jpg`);
+          const fname = asset.fileName || `edupi-photo-${Date.now()}.jpg`;
+          setAssetUri(asset.uri);
+          setAssetName(fname);
+          setAssetMime(inferUploadMime(fname, asset.mimeType || 'image/jpeg'));
+          setAssetSize(asset.fileSize ?? null);
         }
       }
     } catch (err) {
@@ -168,14 +218,44 @@ export function QuickSnapSheet({
     }
   };
 
+  const handlePickFile = async () => {
+    triggerLightHaptic();
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: '*/*',
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (picked.canceled || !picked.assets?.[0]?.uri) return;
+      const asset = picked.assets[0];
+      const fname = asset.name || `document-${Date.now()}`;
+      const lower = fname.toLowerCase();
+      if (lower.endsWith('.doc') || lower.endsWith('.xls')) {
+        showToast('暂不支持旧版 .doc / .xls 二进制格式，请另存为 .docx / .xlsx / PDF 或截图上传', 'warning');
+        return;
+      }
+      if (typeof asset.size === 'number' && asset.size > 10 * 1024 * 1024) {
+        showToast('单个文件不能超过 10MB，请压缩后重试', 'warning');
+        return;
+      }
+      setAssetUri(asset.uri);
+      setAssetName(fname);
+      setAssetMime(inferUploadMime(fname, asset.mimeType));
+      setAssetSize(asset.size ?? null);
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '选取文件失败', 'error');
+    }
+  };
+
   const handleExecute = async () => {
-    if (!photoUri) {
-      showToast('请先拍一张照片或从相册选取', 'warning');
+    if (!assetUri) {
+      showToast('请先拍照、从相册选图或选取文档文件', 'warning');
       return;
     }
-    if (scene === 'notice' && onOpenCalendarImport) {
-      const uri = photoUri;
-      const name = photoName;
+    if (scene === 'notice' && assetIsImage && onOpenCalendarImport) {
+      const uri = assetUri;
+      const name = assetName;
       resetAndClose();
       onOpenCalendarImport(uri, name);
       return;
@@ -186,21 +266,25 @@ export function QuickSnapSheet({
       const selectedSlot = todayTimetable.find((s) => s.id === selectedSlotId) ?? null;
       const selectedStudent = students.find((s) => s.student_id === selectedStudentId) ?? null;
 
-      // For board/handout snaps, also save directly into Materials library (with offline Outbox fallback!)
+      // For board/handout uploads, also save directly into Materials library (with offline Outbox fallback!)
       if (scene === 'board' && workspaceId) {
         const title =
           note.trim() ||
-          `${selectedSlot?.subject || '课堂'}板书 · ${getTodayIso()}`;
+          (assetIsImage
+            ? `${selectedSlot?.subject || '课堂'}板书 · ${getTodayIso()}`
+            : assetName.replace(/\.[^.]+$/u, ''));
         const uploaded = await uploadMutation.mutateAsync({
           title,
-          fileName: photoName,
-          contentType: 'image/jpeg',
-          fileUri: photoUri,
-          kind: 'board_photo',
+          fileName: assetName,
+          contentType: assetMime,
+          fileUri: assetUri,
+          kind: assetIsImage ? 'classroom_record' : 'lesson_note',
           subject: selectedSlot?.subject ?? null,
         });
         const matId =
-          (uploaded as { material?: { id?: string } } | undefined)?.material?.id || null;
+          (uploaded as { materialId?: string; material?: { id?: string } } | undefined)?.materialId ||
+          (uploaded as { material?: { id?: string } } | undefined)?.material?.id ||
+          null;
         if (matId && selectedSlot) {
           await mutateMaterialScheduleLinkApi(workspaceId, {
             op: 'bind',
@@ -216,21 +300,23 @@ export function QuickSnapSheet({
         const wasQueuedOffline = Boolean((uploaded as { offlineQueued?: boolean } | undefined)?.offlineQueued);
         if (wasQueuedOffline) {
           triggerSuccessHaptic();
-          showToast('当前弱网：板书原图已存入离线队列，联网自动上传材料库', 'info');
+          showToast('当前弱网：文件已存入离线队列，联网后自动上传至材料库', 'info');
           resetAndClose();
           return;
         }
       }
 
       const promptByScene: Record<QuickSnapScene, string> = {
-        board: `请识别这张课堂板书/讲义照片，帮我整理成结构清晰的 Markdown 笔记（数学公式用标准 LaTeX），列出核心知识点与容易讲漏的前提条件。${selectedSlot ? `关联课节：${selectedSlot.class_name || ''} ${selectedSlot.subject || ''}。` : ''}${note.trim() ? `补充说明：${note.trim()}` : ''}`,
-        homework: `请深度分析这张作业/错题/试卷照片：1) 准确提取原题与学生作答；2) 指出核心错因与知识漏洞；3) 给出温和清晰的讲评思路；4) 顺手帮我出 3 道同类型变式巩固题（附参考答案），如我需要可直接转 Word/PDF。${selectedStudent ? `关联学生：${selectedStudent.name}（${selectedStudent.class_name || ''}），同时起草一条课堂观察记录供我确认。` : ''}${note.trim() ? `补充说明：${note.trim()}` : ''}`,
-        notice: `请解读这张学校通知/监考表/校历照片，提取全部日期、时间、地点、责任事项和提前准备交付物，列出清晰清单并询问我一键写入校历和日程提醒。${note.trim() ? `补充说明：${note.trim()}` : ''}`,
-        roster: `请 OCR 准确提取这张纸质花名册或成绩单中的全部姓名与数据，用 Markdown 表格列出；如含分数请顺手算均分、分档率与需重点关注学生。${note.trim() ? `补充说明：${note.trim()}` : ''}`,
+        board: `请读取我上传的课堂板书/讲义/课件（${assetName}），帮我整理核心知识点、易漏前提条件与可直接使用的课堂摘要（数学公式用标准 LaTeX）。${selectedSlot ? `关联课节：${selectedSlot.class_name || ''} ${selectedSlot.subject || ''}。` : ''}${note.trim() ? `补充说明：${note.trim()}` : ''}`,
+        homework: `请深度分析这份作业/错题/试卷（${assetName}）：1) 准确提取原题与作答；2) 指出核心错因与知识漏洞；3) 给出温和清晰的讲评思路；4) 顺手帮我出 3 道同类型变式巩固题（附参考答案），如我需要可直接转 Word/PDF。${selectedStudent ? `关联学生：${selectedStudent.name}（${selectedStudent.class_name || ''}），同时起草一条课堂观察记录供我确认。` : ''}${note.trim() ? `补充说明：${note.trim()}` : ''}`,
+        notice: `请解读这份学校通知/监考表/校历（${assetName}），提取全部日期、时间、地点、责任事项和提前准备交付物，列出清晰清单并询问我一键写入校历和日程提醒。${note.trim() ? `补充说明：${note.trim()}` : ''}`,
+        roster: `请准确提取这份花名册或成绩表（${assetName}）中的全部姓名与数据，用结构化表格汇总；如含分数请顺手计算均分、分档率与需重点关注学生。${note.trim() ? `补充说明：${note.trim()}` : ''}`,
+        standard: `请完整读取我上传的这份学校/集团课堂评价标准（${assetName}），逐项拆解出所有一级维度、二级细项指标与分级表现描述，并生成一键保存确认卡片，方便我将其沉淀为本校专属 Skill（同步用于审教案、生成教案与课堂实录逐项分析）。${note.trim() ? `补充说明：${note.trim()}` : ''}`,
       };
 
-      const targetUri = photoUri;
-      const targetName = photoName;
+      const targetUri = assetUri;
+      const targetName = assetName;
+      const targetMime = assetMime;
       triggerSuccessHaptic();
       resetAndClose();
       router.push({
@@ -238,25 +324,30 @@ export function QuickSnapSheet({
         params: {
           sharedUri: targetUri,
           sharedName: targetName,
-          sharedMime: 'image/jpeg',
+          sharedMime: targetMime,
           prompt: promptByScene[scene],
         },
       } as unknown as Href);
     } catch (err) {
       triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '处理照片失败，请重试', 'error');
+      showToast(err instanceof Error ? err.message : '处理上传内容失败，请重试', 'error');
     } finally {
       setSubmitting(false);
     }
   };
 
+  const extTag = assetName.includes('.')
+    ? assetName.split('.').pop()?.toUpperCase() || 'FILE'
+    : 'FILE';
+
   return (
-    <Sheet visible={visible} title="一拍即办 · 教学现场捕手" onClose={resetAndClose}>
+    <Sheet visible={visible} title="一键上传 · 拍照与多格式文档" onClose={resetAndClose}>
       <View style={{ gap: spacing.md }}>
-        {/* 4 Scene Selector Grid */}
+        {/* 5 Scene Selector Grid */}
         <View style={styles.sceneGrid}>
-          {SNAP_SCENES.map((item) => {
+          {SNAP_SCENES.map((item, idx) => {
             const active = scene === item.id;
+            const isFullWidth = SNAP_SCENES.length % 2 === 1 && idx === SNAP_SCENES.length - 1;
             return (
               <Pressable
                 key={item.id}
@@ -267,25 +358,28 @@ export function QuickSnapSheet({
                 }}
                 style={[
                   styles.sceneCard,
+                  isFullWidth && styles.sceneCardWide,
                   {
                     backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
                     borderColor: active ? colors.accent : colors.separator,
                     borderRadius: radii.md,
                   },
                 ]}>
-                <SymbolIcon
-                  name={item.icon}
-                  size={16}
-                  color={active ? colors.accent : colors.textMuted}
-                />
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    typography.footnote,
-                    { color: active ? colors.accent : colors.text, fontWeight: '700' },
-                  ]}>
-                  {item.title}
-                </Text>
+                <View style={styles.sceneHeaderRow}>
+                  <SymbolIcon
+                    name={item.icon}
+                    size={15}
+                    color={active ? colors.accent : colors.textMuted}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      typography.footnote,
+                      { color: active ? colors.accent : colors.text, fontWeight: '700', flex: 1 },
+                    ]}>
+                    {item.title}
+                  </Text>
+                </View>
                 <Text
                   numberOfLines={2}
                   style={[typography.caption2, { color: colors.textMuted, lineHeight: 15 }]}>
@@ -296,17 +390,50 @@ export function QuickSnapSheet({
           })}
         </View>
 
-        {/* Camera / Photo Preview Zone */}
-        {photoUri ? (
+        {/* Camera / Photo / File Preview Zone */}
+        {assetUri ? (
           <Card variant="soft" padding="sm">
             <View style={{ gap: spacing.sm }}>
-              <Image
-                source={{ uri: photoUri }}
-                style={[styles.previewImg, { borderRadius: radii.md }]}
-                contentFit="cover"
-              />
+              {assetIsImage ? (
+                <Image
+                  source={{ uri: assetUri }}
+                  style={[styles.previewImg, { borderRadius: radii.md }]}
+                  contentFit="cover"
+                />
+              ) : (
+                <View
+                  style={[
+                    styles.docPreviewBox,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                      borderRadius: radii.md,
+                    },
+                  ]}>
+                  <View
+                    style={[
+                      styles.docExtBadge,
+                      { backgroundColor: colors.accentSoft, borderRadius: radii.sm },
+                    ]}>
+                    <SymbolIcon name="doc.text.fill" size={18} color={colors.accent} />
+                    <Text style={[typography.caption2, { color: colors.accent, fontWeight: '800' }]}>
+                      {extTag}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text
+                      numberOfLines={2}
+                      style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                      {assetName}
+                    </Text>
+                    <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                      已就绪{assetSize ? ` · ${formatFileSize(assetSize)}` : ''} · 将自动提取完整内容
+                    </Text>
+                  </View>
+                </View>
+              )}
               <View style={styles.photoActionRow}>
-                <Pill label={photoName} tone="neutral" />
+                {assetIsImage ? <Pill label={assetName} tone="neutral" /> : null}
                 <View style={{ flex: 1 }} />
                 <Pressable
                   accessibilityRole="button"
@@ -314,7 +441,7 @@ export function QuickSnapSheet({
                   style={[styles.reSnapBtn, { borderColor: colors.border, borderRadius: radii.pill }]}>
                   <SymbolIcon name="camera" size={12} color={colors.text} />
                   <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    重拍
+                    拍照
                   </Text>
                 </Pressable>
                 <Pressable
@@ -323,7 +450,16 @@ export function QuickSnapSheet({
                   style={[styles.reSnapBtn, { borderColor: colors.border, borderRadius: radii.pill }]}>
                   <SymbolIcon name="photo" size={12} color={colors.text} />
                   <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    换图
+                    相册
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handlePickFile()}
+                  style={[styles.reSnapBtn, { borderColor: colors.border, borderRadius: radii.pill }]}>
+                  <SymbolIcon name="doc" size={12} color={colors.text} />
+                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                    换文件
                   </Text>
                 </Pressable>
               </View>
@@ -342,12 +478,12 @@ export function QuickSnapSheet({
                   borderRadius: radii.lg,
                 },
               ]}>
-              <SymbolIcon name="camera.fill" size={24} color={colors.accent} />
-              <Text style={[typography.subheadline, { color: colors.accent, fontWeight: '700' }]}>
+              <SymbolIcon name="camera.fill" size={22} color={colors.accent} />
+              <Text style={[typography.footnote, { color: colors.accent, fontWeight: '700' }]}>
                 立即拍照
               </Text>
-              <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                对准板书/错题/通知直拍
+              <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                板书/错题/纸质表
               </Text>
             </Pressable>
             <Pressable
@@ -361,12 +497,31 @@ export function QuickSnapSheet({
                   borderRadius: radii.lg,
                 },
               ]}>
-              <SymbolIcon name="photo.on.rectangle" size={24} color={colors.text} />
-              <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
-                从相册选图
+              <SymbolIcon name="photo.on.rectangle" size={22} color={colors.text} />
+              <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                相册选图
               </Text>
-              <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                导入刚才拍好的照片
+              <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                微信截图/照片
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void handlePickFile()}
+              style={[
+                styles.captureTile,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.lg,
+                },
+              ]}>
+              <SymbolIcon name="doc.badge.plus" size={22} color={colors.text} />
+              <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                选取文件
+              </Text>
+              <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                Word/Excel/PDF
               </Text>
             </Pressable>
           </View>
@@ -473,7 +628,7 @@ export function QuickSnapSheet({
           title={submitting ? '正在处理…' : activeSpec.actionLabel}
           icon="sparkles"
           loading={submitting}
-          disabled={!photoUri || submitting}
+          disabled={!assetUri || submitting}
           onPress={() => void handleExecute()}
           fullWidth
           size="lg"
@@ -492,19 +647,27 @@ const styles = StyleSheet.create({
   sceneCard: {
     width: '48.5%',
     borderWidth: StyleSheet.hairlineWidth,
-    padding: 11,
+    padding: 10,
     gap: 4,
+  },
+  sceneCardWide: {
+    width: '100%',
+  },
+  sceneHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   captureRow: {
     flexDirection: 'row',
-    gap: 10,
+    gap: 8,
   },
   captureTile: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 20,
-    paddingHorizontal: 10,
+    paddingVertical: 16,
+    paddingHorizontal: 6,
     gap: 5,
     borderWidth: StyleSheet.hairlineWidth,
   },
@@ -512,16 +675,31 @@ const styles = StyleSheet.create({
     width: '100%',
     height: 170,
   },
+  docPreviewBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  docExtBadge: {
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
   photoActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
+    flexWrap: 'wrap',
   },
   reSnapBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 5,
     borderWidth: StyleSheet.hairlineWidth,
   },

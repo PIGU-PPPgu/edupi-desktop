@@ -106,6 +106,7 @@ import {
   executeHarnessTool,
   generateZhixueMonthlyReportPack,
   listWorkspaceMcpServers,
+  normalizeRubricDimensions,
   parseRubricWeight,
   WSLH_TOOL_CATALOG,
   type ClassroomStandardDimension,
@@ -615,7 +616,7 @@ async function buildWorkspaceSystemPrompt(
     "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留 ` ```edupi-file ` 卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
     ...(toolPreset !== "none"
       ? [
-          "- **自动识别学校/集团课堂评价标准并转化为 Skill**：只要老师发来或上传了任何学校/教育集团的**课堂评价标准、听评课量表、好课标准、课堂教学评分细则**（例如「心动课堂3.0」「生本课堂评价指标」等，不论文本或 Word/PDF/图片），先完整读取内容，再立刻调用 `edupi_propose_classroom_standard` 拆解出结构化评价维度，并用 1–2 句自然口语询问老师是否将其保存为本校专属 Skill（以后审教案/写教案自动按此标准执行，并一键启用为「课堂实录」的自动课堂分析标准），同时原样保留工具返回的 ` ```edupi-standard-proposal ` 卡片。",
+          "- **自动识别学校/集团课堂评价标准并转化为 Skill**：只要老师发来或上传了任何学校/教育集团的**课堂评价标准、听评课量表、好课标准、课堂教学评分细则**（不论纯文本还是 Word/Excel/CSV/PDF/图片，也无论单层维度或一级维度+二级细项+分级描述的多层量表），先完整读取内容，再立刻调用 `edupi_propose_classroom_standard` 拆解出完整的一级维度与二级细项指标，并用 1–2 句自然口语询问老师是否将其保存为本校专属 Skill（以后审教案/写教案自动按此标准执行，并一键启用为「课堂实录」的自动课堂分析标准），同时原样保留工具返回的 ` ```edupi-standard-proposal ` 卡片。",
         ]
       : []),
     "",
@@ -647,16 +648,23 @@ async function buildWorkspaceSystemPrompt(
         : {}) as Partial<ClassroomStandardRubric>;
       const dims = Array.isArray(rubric.dimensions) ? rubric.dimensions : [];
       const dimLines = dims.slice(0, 10).map((d, idx) => {
-        const inds = Array.isArray(d.indicators) && d.indicators.length > 0
+        const subs = Array.isArray(d.sub_indicators) && d.sub_indicators.length > 0
+          ? `（二级细项：${d.sub_indicators.slice(0, 6).map((s) => `${s.code ? `${s.code} ` : ""}${s.name}`).join(" / ")}）`
+          : "";
+        const inds = !subs && Array.isArray(d.indicators) && d.indicators.length > 0
           ? `（观测点：${d.indicators.slice(0, 3).join("；")}）`
           : "";
-        return `  ${idx + 1}. ${d.name}${d.weight ? `[${d.weight}]` : ""}：${String(d.criteria || "").slice(0, 150)}${inds}`;
+        return `  ${idx + 1}. ${d.name}${d.weight ? `[${d.weight}]` : ""}：${String(d.criteria || "").slice(0, 150)}${subs || inds}`;
       });
+      const subTotal = dims.reduce((acc, d) => acc + (Array.isArray(d.sub_indicators) ? d.sub_indicators.length : 0), 0);
       lines.push(
-        `- **${std.name}**（skill_id=${std.skill_id}${std.apply_to_classroom ? "，已同步启用课堂实录分析" : ""}）：${std.description || rubric.summary || ""}`,
+        `- **${std.name}**（skill_id=${std.skill_id}${subTotal > 0 ? `，含 ${dims.length} 维度 / ${subTotal} 条二级细项` : ""}${std.apply_to_classroom ? "，已同步启用课堂实录分析" : ""}）：${std.description || rubric.summary || ""}`,
       );
       if (dimLines.length > 0) {
         lines.push(...dimLines);
+      }
+      if (subTotal > 0 && toolPreset !== "none") {
+        lines.push("  （注：审教案或老师追问细项分时，请逐一给出各二级细项得分与对应表现等级；需完整等级细则可调 `read_skill` 读取）");
       }
     }
   }
@@ -7237,7 +7245,7 @@ async function handlePost(request: Request): Promise<Response> {
             rawText = "";
           }
         }
-        if (!rawText && (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv"))) {
+        if (!rawText && (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv") || lower.endsWith(".tsv"))) {
           try {
             const bin = atob(fileBase64);
             const bytes = new Uint8Array(bin.length);
@@ -7251,7 +7259,7 @@ async function handlePost(request: Request): Promise<Response> {
     }
 
     if (!imageDataUrl && rawText.length < 15) {
-      throw new ApiError(400, "empty_standard_text", "未读取到有效的评价标准文本，请粘贴文字、拍照截图或上传 Word (.docx) / PDF / TXT 文档");
+      throw new ApiError(400, "empty_standard_text", "未读取到有效的评价标准文本，请粘贴文字、拍照截图或上传 Word (.docx) / Excel (.xlsx) / CSV / PDF / TXT 文档");
     }
 
     const qwenKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
@@ -7262,10 +7270,10 @@ async function handlePost(request: Request): Promise<Response> {
     const qwenVisionModel = Deno.env.get("QWEN_VISION_MODEL")?.trim() || "qwen3.8-max";
 
     const schemaRules = [
-      "你是资深中小学教研专家。请将老师提供的学校/教育集团课堂评价标准整理为结构化 JSON，供「审教案、生成教案、课堂实录自动分析」三大场景复用。",
-      "严格只输出 JSON（不要 markdown 代码块外壳），结构如下：",
-      '{"standard_name":"标准名称（如心动课堂3.0）","school_or_group":"学校或集团名（无则留空）","summary":"一句话概括核心理念（≤100字）","dimensions":[{"name":"维度名","weight":20,"criteria":"核心评价要求（≤140字）","indicators":["具体观测点1","具体观测点2"]}]}',
-      "要求：忠实原文，提取 3-10 个核心维度，每个维度必须包含非空 name 与 criteria，绝不编造原文没有的指标；若原文无权重则 weight 填 0；若图片模糊无法辨认文字或不含评价标准则返回 {\"dimensions\":[]}。",
+      "你是资深中小学教研专家。请将老师提供的学校/教育集团课堂评价标准整理为最紧凑的合法 JSON（无缩进无代码块无多余解释），供「审教案、生成教案、课堂实录自动分析」复用。",
+      "输出结构：",
+      '{"standard_name":"忠实取自原文标题的标准名称","school_or_group":"学校或集团名","summary":"一句话核心理念(≤50字)","dimensions":[{"name":"一级维度名","weight":0,"criteria":"核心要求(≤35字)","sub_indicators":[{"code":"1.1","name":"二级指标名","key_observation":"观测要点(≤35字)","levels":["初步尝试：核心判据(≤26字)","有效发生：核心判据(≤26字)","普遍深入：核心判据(≤26字)"]}]}]}',
+      "硬性要求：\n1. 忠实原文绝不编造；若原文无权重则省略 weight 字段。\n2. 若原文含一级维度+二级指标（如 1.1~4.3）+分级描述，必须 100% 保留全部一级维度、全部二级指标与每项全部分级标签及关键量化数字（如百分比/分钟数），levels 一律按从低到高顺序排列为「等级名：核心判据」短字符串数组，且不要输出 indicators 字段以极速返回。\n3. 若原文只是单层维度无二级指标，则省略 sub_indicators 改填 indicators 短数组。\n4. 图片模糊或不含评价标准则返回 {\"dimensions\":[]}。",
       hintName ? `参考名称：${hintName}` : "",
     ].filter(Boolean).join("\n\n");
 
@@ -7312,11 +7320,12 @@ async function handlePost(request: Request): Promise<Response> {
       }
       addCfg(fallbackCfg);
     } else {
+      // Server-default: prioritize Qwen (honors enable_thinking:false natively, zero reasoning overhead!)
       if (allowServerFallback && qwenKey) {
         pushCand(qwenBase, qwenKey, qwenVisionModel, true);
       }
-      addCfg(primaryCfg);
       addCfg(fallbackCfg);
+      addCfg(primaryCfg);
     }
 
     if (candidates.length === 0) {
@@ -7329,13 +7338,16 @@ async function handlePost(request: Request): Promise<Response> {
     let normalizedDims: ClassroomStandardDimension[] = [];
     let lastErr = "";
     let sawEmptyFromModel = false;
-    for (const cand of candidates) {
-      const remainingMs = 46_000 - (Date.now() - extractStartMs);
+    for (let candIdx = 0; candIdx < candidates.length; candIdx += 1) {
+      const cand = candidates[candIdx];
+      const remainingMs = 54_000 - (Date.now() - extractStartMs);
       if (remainingMs < 5_000) {
         lastErr = lastErr || "解析超时，请重试";
         break;
       }
-      const reqTimeoutMs = Math.min(imageDataUrl && !rawText ? 34_000 : 22_000, Math.max(6_000, remainingMs));
+      const hasMoreCandidates = candIdx < candidates.length - 1;
+      const perCandCap = imageDataUrl && !rawText ? 40_000 : hasMoreCandidates ? 34_000 : 48_000;
+      const reqTimeoutMs = Math.min(perCandCap, Math.max(6_000, remainingMs));
       try {
         const url = `${cand.baseUrl}/chat/completions`;
         const userMessageContent =
@@ -7343,7 +7355,7 @@ async function handlePost(request: Request): Promise<Response> {
             ? [
                 {
                   type: "text",
-                  text: `${schemaRules}\n\n请直接读取这张纸质/截图课堂评价表中的所有维度、权重与评分细则，并按上述格式输出严格 JSON：`,
+                  text: `${schemaRules}\n\n请直接读取这张纸质/截图课堂评价表中的所有一级维度、二级细项、等级描述与权重细则，并按上述格式输出严格 JSON：`,
                 },
                 {
                   type: "image_url",
@@ -7353,8 +7365,8 @@ async function handlePost(request: Request): Promise<Response> {
             : extractPrompt;
         const reqBody: Record<string, unknown> = {
           model: cand.modelId,
-          temperature: 0.15,
-          max_tokens: 2200,
+          temperature: 0.12,
+          max_tokens: 4200,
           messages: [
             { role: "system", content: "你只输出严格合法 JSON，不要输出其他任何字符。" },
             { role: "user", content: userMessageContent },
@@ -7373,7 +7385,7 @@ async function handlePost(request: Request): Promise<Response> {
           signal: AbortSignal.timeout(reqTimeoutMs),
         });
         if (!resp.ok && (resp.status === 400 || resp.status === 422) && cand.disableThinking) {
-          const retryRemain = 46_000 - (Date.now() - extractStartMs);
+          const retryRemain = 50_000 - (Date.now() - extractStartMs);
           if (retryRemain >= 5_000) {
             delete reqBody.enable_thinking;
             resp = await fetch(url, {
@@ -7398,24 +7410,7 @@ async function handlePost(request: Request): Promise<Response> {
         const eIdx = content.lastIndexOf("}");
         if (sIdx >= 0 && eIdx > sIdx) content = content.slice(sIdx, eIdx + 1);
         const obj = JSON.parse(content) as Record<string, unknown>;
-        const rawArr = Array.isArray(obj?.dimensions) ? (obj.dimensions as Array<Record<string, unknown>>) : [];
-        const dims: ClassroomStandardDimension[] = rawArr
-          .slice(0, 12)
-          .map((d) => {
-            const w = parseRubricWeight(d.weight);
-            const inds = Array.isArray(d.indicators)
-              ? d.indicators.map((x) => String(x || "").trim().slice(0, 120)).filter(Boolean).slice(0, 6)
-              : [];
-            const dName = String(d.name || "").trim().slice(0, 60);
-            const dCriteria = String(d.criteria || "").trim().slice(0, 260) || inds.join("；").slice(0, 260);
-            return {
-              name: dName,
-              ...(w !== undefined ? { weight: w } : {}),
-              criteria: dCriteria,
-              ...(inds.length > 0 ? { indicators: inds } : {}),
-            };
-          })
-          .filter((d) => d.name && d.criteria);
+        const dims = normalizeRubricDimensions(obj?.dimensions, false);
         if (dims.length > 0) {
           parsedOut = obj;
           normalizedDims = dims;
@@ -7469,34 +7464,20 @@ async function handlePost(request: Request): Promise<Response> {
     }
     const schoolOrGroup = text(body.school_or_group, 80) || "";
     const summary = text(body.summary, 300) || "";
-    const rawDims = Array.isArray(body.dimensions) ? body.dimensions : [];
-    const dimensions: ClassroomStandardDimension[] = rawDims
-      .slice(0, 12)
-      .map((item) => {
-        const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-        const w = parseRubricWeight(obj.weight);
-        const inds = Array.isArray(obj.indicators)
-          ? obj.indicators.map((x) => String(x || "").trim().slice(0, 120)).filter(Boolean).slice(0, 6)
-          : [];
-        const dName = String(obj.name || "").trim().slice(0, 60);
-        const dCriteria = String(obj.criteria || "").trim().slice(0, 260) || inds.join("；").slice(0, 260);
-        return {
-          name: dName,
-          ...(w !== undefined ? { weight: w } : {}),
-          criteria: dCriteria,
-          ...(inds.length > 0 ? { indicators: inds } : {}),
-        };
-      })
-      .filter((d) => d.name && d.criteria);
+    const dimensions = normalizeRubricDimensions(body.dimensions, false);
 
     if (dimensions.length === 0) {
       throw new ApiError(400, "invalid_request", "请至少包含 1 个有效评价维度");
     }
 
+    const subIndicatorTotal = dimensions.reduce(
+      (acc, d) => acc + (Array.isArray(d.sub_indicators) ? d.sub_indicators.length : 0),
+      0,
+    );
     const rubric: ClassroomStandardRubric = {
       standard_name: standardName,
       ...(schoolOrGroup ? { school_or_group: schoolOrGroup } : {}),
-      summary: summary || `涵盖 ${dimensions.map((d) => d.name).join("、")} 等 ${dimensions.length} 个核心评价维度。`,
+      summary: summary || `涵盖 ${dimensions.map((d) => d.name).join("、")} 等 ${dimensions.length} 个核心评价维度${subIndicatorTotal > 0 ? `（含 ${subIndicatorTotal} 条二级细项）` : ""}。`,
       dimensions,
       applicable_scenarios: ["lesson_plan_review", "lesson_plan_generation", "classroom_live_analysis"],
     };
@@ -7699,7 +7680,7 @@ async function handlePost(request: Request): Promise<Response> {
     return json({ ok: true, recording: updated, external_send: false });
   }
 
-  // M57: Dispatch True Cloud Background ASR (gpt-4o-mini-transcribe) + Auto Summary/Polish/MindMap/Seewo Analysis
+  // M57: Dispatch True Cloud Background ASR (gpt-4o-mini-transcribe) + Auto Summary/Polish/MindMap/Multi-Dim Teaching Analysis
   if (action === "classroom_start_background_job") {
     const recordingId = text(body.recording_id, 120);
     const localSessionId = text(body.local_session_id, 160);
@@ -7779,6 +7760,50 @@ async function handlePost(request: Request): Promise<Response> {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
     const allowServerFallback = quota.allow_server_default_llm;
     const serverDefaultLlm = allowServerFallback ? getServerDefaultLlm() : null;
+    const qwenFallbackKey = allowServerFallback ? (Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "") : "";
+    const qwenFallbackBase = (
+      Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() ||
+      "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    ).replace(/\/+$/u, "");
+    const qwenFallbackModel = Deno.env.get("QWEN_VISION_MODEL")?.trim() || "qwen3.8-max";
+    const useQwenPrimaryForServerDefault = Boolean(qwenFallbackKey && llmCfg.source === "server_default");
+    const resolvedPrimaryLlm = useQwenPrimaryForServerDefault
+      ? {
+          base_url: qwenFallbackBase,
+          api_key: qwenFallbackKey,
+          model_id: qwenFallbackModel,
+          fallback_model_id: "",
+        }
+      : {
+          base_url: llmCfg.baseUrl,
+          api_key: llmCfg.apiKey,
+          model_id: llmCfg.modelId,
+          fallback_model_id: llmCfg.fallbackModelId || "",
+        };
+    const resolvedFallbackLlm = useQwenPrimaryForServerDefault
+      ? serverDefaultLlm
+        ? {
+            base_url: serverDefaultLlm.baseUrl,
+            api_key: serverDefaultLlm.apiKey,
+            model_id: serverDefaultLlm.modelId,
+            fallback_model_id: serverDefaultLlm.fallbackModelId || "",
+          }
+        : null
+      : qwenFallbackKey
+        ? {
+            base_url: qwenFallbackBase,
+            api_key: qwenFallbackKey,
+            model_id: qwenFallbackModel,
+            fallback_model_id: "",
+          }
+        : serverDefaultLlm
+          ? {
+              base_url: serverDefaultLlm.baseUrl,
+              api_key: serverDefaultLlm.apiKey,
+              model_id: serverDefaultLlm.modelId,
+              fallback_model_id: serverDefaultLlm.fallbackModelId || "",
+            }
+          : null;
     const rollbackProcessingOnDispatchFailure = async (reason: string) => {
       await context.adminDb
         .from("classroom_recordings")
@@ -7812,20 +7837,8 @@ async function handlePost(request: Request): Promise<Response> {
           audio_storage_paths: paths,
           existing_transcript: existingTranscript,
           force_asr: forceAsr,
-          llm_cfg: {
-            base_url: llmCfg.baseUrl,
-            api_key: llmCfg.apiKey,
-            model_id: llmCfg.modelId,
-            fallback_model_id: llmCfg.fallbackModelId || "",
-          },
-          fallback_llm_cfg: serverDefaultLlm
-            ? {
-                base_url: serverDefaultLlm.baseUrl,
-                api_key: serverDefaultLlm.apiKey,
-                model_id: serverDefaultLlm.modelId,
-                fallback_model_id: serverDefaultLlm.fallbackModelId || "",
-              }
-            : null,
+          llm_cfg: resolvedPrimaryLlm,
+          fallback_llm_cfg: resolvedFallbackLlm,
           asr_api_key_override: voiceAuth.using_custom_key ? voiceAuth.custom_api_key : null,
           asr_kind_override: voiceAuth.effective_kind || "",
           teacher_profile: {

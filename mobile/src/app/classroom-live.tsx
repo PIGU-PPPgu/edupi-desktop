@@ -1,13 +1,13 @@
-// M57 Ground-Up Redesign: Classroom Live Recording Library & Intelligent Review Workspace
-// Inspired by Apple Voice Memos + Feishu Minutes + Seewo Classroom Intelligent Feedback:
+// M57-M59: Classroom Live Recording Library & Intelligent Review Workspace
+// Features:
 //   1. Scalable High-Density List (search + filter + date groups + ~64px slim rows) + Floating Bottom Record Dock
 //   2. 45-90 min Locked-Screen Native iOS Recorder (2-min 16kHz/24kbps .m4a safe slices, zero silent loss)
 //   3. Single Recording Workspace:
-//      - Speed-adjustable (0.75x - 2.0x) multi-slice audio player with -15s/+15s seek & timestamp jump
+//      - Unified full-lesson draggable scrubber (0.75x - 2.0x) with circular thumb knob, live tooltip & cross-slice seek
 //      - True Cloud Background Processing (OpenAI gpt-4o-mini-transcribe + Auto AI Summary + Polish + Mind Map + Analysis)
 //        with Apple APNs Push & in-app notifications on BOTH success and failure
-//      - 4 Clean Tabs: AI总结 / 思维图谱 (SVG) / 逐字稿 (润色版 & 原稿) / 课堂分析 (希沃风真实图表)
-//      - 1-Tap Share: Print-grade A4 Classroom Feedback PDF (with SVG Mind Map) / Text Summary / Copy
+//      - 4 Clean Tabs: AI总结 / 思维图谱 (SVG) / 逐字稿 (润色版 & 原稿) / 课堂分析 (EduPi 原创暖纸风图表)
+//      - Customizable Export: Per-module toggles & transcript mode for A4 PDF / Text Share / Copy
 
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -30,6 +30,7 @@ import {
   ScrollView,
   Share,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -94,7 +95,15 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import { exportClassroomFeedbackPdf } from '@/utils/classroomReportPdf';
+import {
+  buildClassroomTextExport,
+  EXPORT_PRESET_COMPACT,
+  EXPORT_PRESET_FULL,
+  EXPORT_PRESET_STANDARDS_ONLY,
+  exportClassroomFeedbackPdf,
+  type ClassroomExportOptions,
+  type TranscriptExportMode,
+} from '@/utils/classroomReportPdf';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
 import {
   enqueueOfflineOutbox,
@@ -289,6 +298,7 @@ export default function ClassroomLiveScreen() {
     progress: number;
   } | null>(null);
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
+  const [exportOptions, setExportOptions] = useState<ClassroomExportOptions>(EXPORT_PRESET_FULL);
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [renameModalOpen, setRenameModalOpen] = useState(false);
@@ -298,17 +308,25 @@ export default function ClassroomLiveScreen() {
   const [activePlaySliceIdx, setActivePlaySliceIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playPosSec, setPlayPosSec] = useState(0);
-  const [playDurSec, setPlayDurSec] = useState(120);
+  const [sliceDurations, setSliceDurations] = useState<Record<number, number>>({});
   const [playerLoading, setPlayerLoading] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
-  const [progressTrackW, setProgressTrackW] = useState(280);
+  const [scrubTrackW, setScrubTrackW] = useState(220);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubPreviewSec, setScrubPreviewSec] = useState(0);
 
   const playerRef = useRef<AudioPlayer | null>(null);
   const playerSubRef = useRef<{ remove: () => void } | null>(null);
   const loadedSliceKeyRef = useRef<string | null>(null);
+  const playGenRef = useRef(0);
   const playableSlicesRef = useRef<PlayableSlice[]>([]);
   const playbackSpeedRef = useRef<number>(1.0);
   const playSliceAtRef = useRef<(idx: number, seekSec?: number) => Promise<void>>(async () => {});
+  const scrubTrackWRef = useRef(220);
+  const scrubDragStartRatioRef = useRef(0);
+  const scrubDragStartPageXRef = useRef(0);
+  const scrubLatestSecRef = useRef(0);
+  const seekToGlobalSecRef = useRef<(globalSec: number) => void>(() => {});
   const prevStatusByKeyRef = useRef<Record<string, string>>({});
   const handledRouteParamRef = useRef<string>('');
   const selectedSessionKeyRef = useRef<string | null>(null);
@@ -337,6 +355,7 @@ export default function ClassroomLiveScreen() {
   }, [playbackSpeed]);
 
   const stopAudioPlayer = useCallback(() => {
+    playGenRef.current += 1;
     if (playerSubRef.current) {
       try {
         playerSubRef.current.remove();
@@ -610,6 +629,8 @@ export default function ClassroomLiveScreen() {
       setTranscriptMode('polished');
       setTranscriptSearch('');
       setActivePlaySliceIdx(0);
+      setSliceDurations({});
+      setIsScrubbing(false);
       setPhase('detail');
     },
     [],
@@ -718,10 +739,10 @@ export default function ClassroomLiveScreen() {
       }
 
       stopAudioPlayer();
+      const myGen = ++playGenRef.current;
       setActivePlaySliceIdx(idx);
       setPlayerLoading(true);
       setPlayPosSec(seekSec);
-      setPlayDurSec(120);
 
       try {
         await setIsAudioActiveAsync(true).catch(() => {});
@@ -731,10 +752,11 @@ export default function ClassroomLiveScreen() {
           shouldRouteThroughEarpiece: false,
           interruptionMode: 'doNotMix',
         });
+        if (myGen !== playGenRef.current) return;
 
         const player = createAudioPlayer(
           { uri: target.uri },
-          { updateInterval: 250, keepAudioSessionActive: true },
+          { updateInterval: 200, keepAudioSessionActive: true },
         );
         player.volume = 1.0;
         player.muted = false;
@@ -749,11 +771,15 @@ export default function ClassroomLiveScreen() {
         loadedSliceKeyRef.current = `${idx}:${target.uri}`;
 
         playerSubRef.current = player.addListener('playbackStatusUpdate', (status: AudioStatus) => {
+          if (myGen !== playGenRef.current) return;
           if (typeof status.currentTime === 'number' && Number.isFinite(status.currentTime)) {
             setPlayPosSec(status.currentTime);
           }
-          if (typeof status.duration === 'number' && status.duration > 0) {
-            setPlayDurSec(status.duration);
+          if (typeof status.duration === 'number' && status.duration > 1) {
+            const durSnap = status.duration;
+            setSliceDurations((prev) =>
+              Math.abs((prev[idx] ?? 0) - durSnap) > 0.5 ? { ...prev, [idx]: durSnap } : prev,
+            );
           }
           setIsPlaying(Boolean(status.playing));
           if (status.isLoaded) {
@@ -770,8 +796,17 @@ export default function ClassroomLiveScreen() {
           }
         });
 
-        if (seekSec > 0.5) {
+        if (seekSec > 0.25) {
           await player.seekTo(seekSec).catch(() => {});
+        }
+        if (myGen !== playGenRef.current) {
+          try {
+            player.pause();
+            player.remove();
+          } catch {
+            // ignore
+          }
+          return;
         }
         player.play();
         try {
@@ -782,8 +817,10 @@ export default function ClassroomLiveScreen() {
         setIsPlaying(true);
         setPlayerLoading(false);
       } catch (err) {
-        stopAudioPlayer();
-        showToast(err instanceof Error ? err.message : '音频播放失败', 'error');
+        if (myGen === playGenRef.current) {
+          stopAudioPlayer();
+          showToast(err instanceof Error ? err.message : '音频播放失败', 'error');
+        }
       }
     },
     [showToast, stopAudioPlayer],
@@ -831,39 +868,87 @@ export default function ClassroomLiveScreen() {
     showToast(`播放速度已切换为 ${nextSpeed}x`, 'info');
   }, [playbackSpeed, showToast]);
 
+  // Exact per-slice cumulative timeline so global scrubber stays 100% accurate across all slices
+  const sliceTimeline = useMemo(() => {
+    const count = playableSlices.length;
+    const reportedDur = selectedMerged?.durationSec ?? 0;
+    const lens: number[] = [];
+    const starts: number[] = [];
+    let acc = 0;
+    for (let i = 0; i < count; i += 1) {
+      starts.push(acc);
+      const known = sliceDurations[i];
+      let len = typeof known === 'number' && known > 1 ? known : 120;
+      if (!known && i === count - 1 && reportedDur > acc + 2) {
+        len = Math.min(180, Math.max(5, reportedDur - acc));
+      }
+      lens.push(len);
+      acc += len;
+    }
+    return {
+      starts,
+      lens,
+      totalDurSec: Math.max(reportedDur, acc, 1),
+    };
+  }, [playableSlices.length, selectedMerged?.durationSec, sliceDurations]);
+
+  const totalLessonDurSec = sliceTimeline.totalDurSec;
+  const totalLessonPosSec = Math.min(
+    totalLessonDurSec,
+    (sliceTimeline.starts[activePlaySliceIdx] ?? activePlaySliceIdx * 120) + playPosSec,
+  );
+
+  const seekToGlobalSec = useCallback(
+    (globalSec: number) => {
+      const list = playableSlicesRef.current;
+      if (list.length === 0) return;
+      const clamped = Math.max(0, Math.min(sliceTimeline.totalDurSec - 0.25, globalSec));
+      let targetIdx = list.length - 1;
+      for (let i = 0; i < list.length; i += 1) {
+        const start = sliceTimeline.starts[i] ?? i * 120;
+        const len = sliceTimeline.lens[i] ?? 120;
+        if (clamped < start + len || i === list.length - 1) {
+          targetIdx = i;
+          break;
+        }
+      }
+      const sliceStart = sliceTimeline.starts[targetIdx] ?? targetIdx * 120;
+      const sliceLen = sliceTimeline.lens[targetIdx] ?? 120;
+      const offsetInSlice = Math.max(0, Math.min(Math.max(0.5, sliceLen - 0.3), clamped - sliceStart));
+      const targetSlice = list[targetIdx];
+      const expectedKey = targetSlice?.uri ? `${targetIdx}:${targetSlice.uri}` : null;
+
+      if (
+        targetIdx === activePlaySliceIdx &&
+        playerRef.current &&
+        expectedKey &&
+        loadedSliceKeyRef.current === expectedKey
+      ) {
+        setPlayPosSec(offsetInSlice);
+        void playerRef.current.seekTo(offsetInSlice).catch(() => {});
+        return;
+      }
+      void playSliceAtRef.current(targetIdx, offsetInSlice);
+    },
+    [activePlaySliceIdx, sliceTimeline],
+  );
+
+  useEffect(() => {
+    seekToGlobalSecRef.current = seekToGlobalSec;
+  }, [seekToGlobalSec]);
+
   const handleSeekRelative = useCallback(
     (deltaSec: number) => {
       triggerLightHaptic();
-      const targetPos = playPosSec + deltaSec;
-      if (targetPos < 0 && activePlaySliceIdx > 0) {
-        void playSliceAt(activePlaySliceIdx - 1, Math.max(0, 120 + targetPos));
-        return;
-      }
-      if (targetPos >= playDurSec && activePlaySliceIdx < playableSlices.length - 1) {
-        void playSliceAt(activePlaySliceIdx + 1, Math.max(0, targetPos - playDurSec));
-        return;
-      }
-      const clamped = Math.max(0, Math.min(Math.max(1, playDurSec - 0.5), targetPos));
-      setPlayPosSec(clamped);
-      if (playerRef.current) {
-        void playerRef.current.seekTo(clamped).catch(() => {});
-      }
+      seekToGlobalSec(totalLessonPosSec + deltaSec);
     },
-    [activePlaySliceIdx, playDurSec, playPosSec, playSliceAt, playableSlices.length],
+    [seekToGlobalSec, totalLessonPosSec],
   );
 
-  const jumpToTimeLabel = useCallback(
-    (timeLabel: string) => {
-      const totalSec = parseTimestampSec(timeLabel);
-      const sliceIdx = Math.max(
-        0,
-        Math.min(Math.max(0, playableSlicesRef.current.length - 1), Math.floor(totalSec / 120)),
-      );
-      const offsetInSlice = totalSec - sliceIdx * 120;
-      void playSliceAtRef.current(sliceIdx, Math.max(0, offsetInSlice));
-    },
-    [],
-  );
+  const jumpToTimeLabel = useCallback((timeLabel: string) => {
+    const totalSec = parseTimestampSec(timeLabel);
+    seekToGlobalSecRef.current(totalSec);
+  }, []);
 
   // Upload local slices to Cloud Storage + Dispatch TRUE Cloud Background Job (returns immediately, lock screen OK!)
   const uploadAndDispatchBackgroundJob = useCallback(
@@ -1056,7 +1141,7 @@ export default function ClassroomLiveScreen() {
           return;
         }
 
-        // Dispatch TRUE cloud background ASR + AI Summary + Polish + Mind Map + Seewo Analytics + School Standards!
+        // Dispatch TRUE cloud background ASR + AI Summary + Polish + Mind Map + Multi-Dim Analytics + School Standards!
         setUploadingState({
           sessionKey: opts.localSessionId,
           stageText: isFastRescore
@@ -1426,11 +1511,10 @@ export default function ClassroomLiveScreen() {
 
   // Derived Detail View Values
   const activeSliceInfo = playableSlices[activePlaySliceIdx] ?? null;
-  const totalLessonPosSec = activePlaySliceIdx * 120 + playPosSec;
-  const totalLessonDurSec = Math.max(
-    selectedMerged?.durationSec ?? 0,
-    playableSlices.length > 0 ? (playableSlices.length - 1) * 120 + playDurSec : 0,
-    1,
+  const displayedGlobalPosSec = isScrubbing ? scrubPreviewSec : totalLessonPosSec;
+  const globalProgressRatio = Math.max(
+    0,
+    Math.min(1, displayedGlobalPosSec / Math.max(1, totalLessonDurSec)),
   );
   const effectiveStatus =
     uploadingState && uploadingState.sessionKey === selectedMerged?.localSessionId
@@ -1512,25 +1596,28 @@ export default function ClassroomLiveScreen() {
     }
   };
 
+  const buildExportInput = () => ({
+    lessonTitle: detailTitle,
+    subject: detailCloud?.subject || selectedMerged?.subject,
+    className: detailCloud?.class_name || selectedMerged?.className,
+    recordedAtLabel: selectedMerged ? formatDateTimeFull(selectedMerged.recordedAtMs) : '',
+    durationSec: totalLessonDurSec,
+    narrativeSummary: detailNarrative,
+    knowledgePoints: detailKps,
+    mindMap: detailCloud?.mind_map,
+    teachingAnalysis: detailCloud?.teaching_analysis,
+    polishedTranscript: detailPolishedTranscript,
+    rawTranscript: detailRawTranscript,
+    reviewMarkdown: detailCloud?.review_markdown,
+    options: exportOptions,
+  });
+
   const handleExportPdfReport = async () => {
     if (!selectedMerged || exportingPdf) return;
     setShareSheetOpen(false);
     setExportingPdf(true);
     try {
-      await exportClassroomFeedbackPdf({
-        lessonTitle: detailTitle,
-        subject: detailCloud?.subject || selectedMerged.subject,
-        className: detailCloud?.class_name || selectedMerged.className,
-        recordedAtLabel: formatDateTimeFull(selectedMerged.recordedAtMs),
-        durationSec: totalLessonDurSec,
-        narrativeSummary: detailNarrative,
-        knowledgePoints: detailKps,
-        mindMap: detailCloud?.mind_map,
-        teachingAnalysis: detailCloud?.teaching_analysis,
-        polishedTranscript: detailPolishedTranscript,
-        rawTranscript: detailRawTranscript,
-        reviewMarkdown: detailCloud?.review_markdown,
-      });
+      await exportClassroomFeedbackPdf(buildExportInput());
       triggerSuccessHaptic();
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导出 PDF 失败', 'error');
@@ -1542,28 +1629,7 @@ export default function ClassroomLiveScreen() {
   const handleShareTextSummary = async () => {
     if (!selectedMerged) return;
     setShareSheetOpen(false);
-    const mm = detailCloud?.mind_map;
-    const mmText = mm?.branches?.length
-      ? [
-          `\n【思维图谱：${mm.root}】`,
-          ...mm.branches.map(
-            (b) => `• ${b.title}：${(b.children || []).join(' / ')}`,
-          ),
-        ].join('\n')
-      : '';
-    const kpText = detailKps.length
-      ? `\n【核心知识点】\n${detailKps.map((k) => `• ${k.title}：${k.desc}`).join('\n')}`
-      : '';
-    const msg = [
-      `《${detailTitle}》课堂实录总结`,
-      `${[selectedMerged.className, selectedMerged.subject, formatClock(totalLessonDurSec)].filter(Boolean).join(' · ')}`,
-      '',
-      detailNarrative || '（暂无摘要）',
-      kpText,
-      mmText,
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const msg = buildClassroomTextExport(buildExportInput());
     await Share.share({ message: msg }).catch(() => {});
   };
 
@@ -2348,41 +2414,137 @@ export default function ClassroomLiveScreen() {
                 <SymbolIcon name="goforward.15" size={18} color={colors.textMuted} />
               </Pressable>
 
-              {/* Progress Track + Total Lesson Clock */}
-              <View style={{ flex: 1, gap: 4 }}>
-                <Pressable
-                  accessibilityRole="adjustable"
-                  onLayout={(e) => setProgressTrackW(Math.max(80, e.nativeEvent.layout.width))}
-                  onPress={(e) => {
-                    const ratio = Math.max(0, Math.min(1, e.nativeEvent.locationX / progressTrackW));
-                    const targetSec = ratio * playDurSec;
-                    setPlayPosSec(targetSec);
-                    if (playerRef.current) {
-                      void playerRef.current.seekTo(targetSec).catch(() => {});
-                    } else {
-                      void playSliceAt(activePlaySliceIdx, targetSec);
-                    }
+              {/* Unified Full-Lesson Draggable Scrubber with Circular Thumb & Live Timestamp Tooltip */}
+              <View style={{ flex: 1, gap: 3 }}>
+                <View
+                  style={styles.scrubberWrap}
+                  onLayout={(e) => {
+                    const w = Math.max(80, e.nativeEvent.layout.width);
+                    scrubTrackWRef.current = w;
+                    setScrubTrackW(w);
                   }}
-                  style={styles.trackHit}>
+                  onStartShouldSetResponder={() => playableSlices.length > 0}
+                  onMoveShouldSetResponder={() => playableSlices.length > 0}
+                  onResponderTerminationRequest={() => false}
+                  onResponderGrant={(e) => {
+                    const w = Math.max(40, scrubTrackWRef.current);
+                    const ratio = Math.max(0, Math.min(1, e.nativeEvent.locationX / w));
+                    scrubDragStartRatioRef.current = ratio;
+                    scrubDragStartPageXRef.current = e.nativeEvent.pageX;
+                    const sec = ratio * Math.max(1, totalLessonDurSec);
+                    scrubLatestSecRef.current = sec;
+                    setIsScrubbing(true);
+                    setScrubPreviewSec(sec);
+                    triggerLightHaptic();
+                  }}
+                  onResponderMove={(e) => {
+                    const w = Math.max(40, scrubTrackWRef.current);
+                    const dx = e.nativeEvent.pageX - scrubDragStartPageXRef.current;
+                    const ratio = Math.max(0, Math.min(1, scrubDragStartRatioRef.current + dx / w));
+                    const sec = ratio * Math.max(1, totalLessonDurSec);
+                    scrubLatestSecRef.current = sec;
+                    setScrubPreviewSec(sec);
+                  }}
+                  onResponderRelease={() => {
+                    setIsScrubbing(false);
+                    seekToGlobalSec(scrubLatestSecRef.current);
+                  }}
+                  onResponderTerminate={() => {
+                    setIsScrubbing(false);
+                    seekToGlobalSec(scrubLatestSecRef.current);
+                  }}>
+                  {/* Live Floating Timestamp Bubble While Dragging */}
+                  {isScrubbing ? (
+                    <View
+                      pointerEvents="none"
+                      style={[
+                        styles.scrubTooltip,
+                        {
+                          backgroundColor: colors.accent,
+                          left: Math.max(
+                            0,
+                            Math.min(scrubTrackW - 50, globalProgressRatio * scrubTrackW - 25),
+                          ),
+                        },
+                      ]}>
+                      <Text
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: '700',
+                          color: '#FFFFFF',
+                          fontVariant: ['tabular-nums'],
+                        }}>
+                        {formatClock(scrubPreviewSec)}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {/* Full-Lesson Track Bar + Slice Boundary Ticks */}
                   <View style={[styles.trackBg, { backgroundColor: colors.surfaceSoft }]}>
                     <View
                       style={[
                         styles.trackFill,
                         {
                           backgroundColor: colors.accent,
-                          width: `${Math.min(100, Math.max(2, (playPosSec / Math.max(1, playDurSec)) * 100))}%`,
+                          width: `${Math.min(100, Math.max(0, globalProgressRatio * 100))}%`,
                         },
                       ]}
                     />
+                    {sliceTimeline.starts.slice(1).map((stSec, idx) => {
+                      const tickPct = (stSec / Math.max(1, totalLessonDurSec)) * 100;
+                      if (tickPct <= 2 || tickPct >= 98) return null;
+                      return (
+                        <View
+                          key={`tick-${idx}`}
+                          pointerEvents="none"
+                          style={[
+                            styles.sliceTick,
+                            {
+                              left: `${tickPct}%`,
+                              backgroundColor: colors.surface,
+                            },
+                          ]}
+                        />
+                      );
+                    })}
                   </View>
-                </Pressable>
+
+                  {/* Circular Draggable Thumb Knob */}
+                  {(() => {
+                    const thumbSize = isScrubbing ? 22 : 16;
+                    const thumbLeft = Math.max(
+                      0,
+                      Math.min(scrubTrackW - thumbSize, globalProgressRatio * scrubTrackW - thumbSize / 2),
+                    );
+                    return (
+                      <View
+                        pointerEvents="none"
+                        style={[
+                          styles.scrubThumb,
+                          {
+                            width: thumbSize,
+                            height: thumbSize,
+                            borderRadius: thumbSize / 2,
+                            left: thumbLeft,
+                            borderColor: colors.accent,
+                          },
+                        ]}
+                      />
+                    );
+                  })()}
+                </View>
+
                 <View style={styles.rowBetween}>
                   <Text
                     style={[
                       typography.caption2,
-                      { color: colors.textMuted, fontVariant: ['tabular-nums'] },
+                      {
+                        color: isScrubbing ? colors.accent : colors.textMuted,
+                        fontWeight: isScrubbing ? '700' : '500',
+                        fontVariant: ['tabular-nums'],
+                      },
                     ]}>
-                    {formatClock(totalLessonPosSec)} / {formatClock(totalLessonDurSec)}
+                    {formatClock(displayedGlobalPosSec)} / {formatClock(totalLessonDurSec)}
                   </Text>
                   <Text style={[typography.caption2, { color: colors.textDim }]}>
                     {activeSliceInfo
@@ -2452,7 +2614,7 @@ export default function ClassroomLiveScreen() {
                             fontVariant: ['tabular-nums'],
                           },
                         ]}>
-                        {sl.label}
+                        {formatClock(Math.round(sliceTimeline.starts[idx] ?? idx * 120))}
                       </Text>
                     </Pressable>
                   );
@@ -2667,7 +2829,7 @@ export default function ClassroomLiveScreen() {
                   </View>
                 </Card>
 
-                {/* Core Knowledge Points (Seewo Style) */}
+                {/* Core Knowledge Points */}
                 {detailKps.length > 0 ? (
                   <View style={{ gap: spacing.xs }}>
                     <SectionHeader title={`核心知识点（${detailKps.length}）`} />
@@ -2844,7 +3006,7 @@ export default function ClassroomLiveScreen() {
               </View>
             ) : null}
 
-            {/* TAB 2: 思维图谱 (Seewo-style Interactive Horizontal SVG Mind Map) */}
+            {/* TAB 2: 思维图谱 (Interactive Horizontal SVG Mind Map) */}
             {detailTab === 'mindmap' ? (
               <ClassroomMindMap data={detailCloud?.mind_map} lessonTitle={detailTitle} />
             ) : null}
@@ -2990,7 +3152,7 @@ export default function ClassroomLiveScreen() {
               </View>
             ) : null}
 
-            {/* TAB 4: 课堂分析 (Seewo-Depth Real-Data Charts + School Standard Evaluation) */}
+            {/* TAB 4: 课堂分析 (EduPi Original Real-Data Charts + School Standard Evaluation) */}
             {detailTab === 'analysis' ? (
               <ClassroomAnalyticsCharts
                 analysis={detailCloud?.teaching_analysis}
@@ -3009,44 +3171,186 @@ export default function ClassroomLiveScreen() {
         </View>
       ) : null}
 
-      {/* Share Sheet */}
-      <Sheet visible={shareSheetOpen} onClose={() => setShareSheetOpen(false)} title="分享课堂实录报告">
-        <View style={{ gap: spacing.sm, paddingBottom: spacing.lg }}>
-          <Button
-            title={exportingPdf ? '正在生成精美报告 PDF…' : '导出《课堂智能反馈报告》PDF（含思维图谱）'}
-            icon="doc.richtext"
-            variant="accent"
-            loading={exportingPdf}
-            onPress={() => void handleExportPdfReport()}
-            fullWidth
-          />
-          <Button
-            title="分享文字摘要与思维导图大纲（微信 / 备忘录）"
-            icon="square.and.arrow.up"
-            variant="secondary"
-            onPress={() => void handleShareTextSummary()}
-            fullWidth
-          />
-          <Button
-            title="复制 AI 润色逐字稿"
-            icon="doc.on.doc"
-            variant="secondary"
-            onPress={() => {
-              setShareSheetOpen(false);
-              const txt = detailPolishedTranscript || detailRawTranscript;
-              if (!txt) {
-                showToast('暂无可复制的逐字稿', 'warning');
-                return;
-              }
-              void copyTextToClipboard(txt).then((ok) => {
-                if (ok) {
-                  triggerSuccessHaptic();
-                  showToast('已复制逐字稿', 'success');
+      {/* Comprehensive Customizable Export & Share Sheet */}
+      <Sheet visible={shareSheetOpen} onClose={() => setShareSheetOpen(false)} title="自定义导出与分享">
+        <View style={{ gap: spacing.md, paddingBottom: spacing.lg }}>
+          {/* 3 Quick Presets */}
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+              快捷导出方案
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {(
+                [
+                  { id: 'full', label: '完整教研版', preset: EXPORT_PRESET_FULL },
+                  { id: 'compact', label: '精简复盘版', preset: EXPORT_PRESET_COMPACT },
+                  { id: 'std', label: '仅校本标准', preset: EXPORT_PRESET_STANDARDS_ONLY },
+                ] as const
+              ).map((p) => {
+                const isMatched = JSON.stringify(exportOptions) === JSON.stringify(p.preset);
+                return (
+                  <Pressable
+                    key={p.id}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setExportOptions({ ...p.preset });
+                    }}
+                    style={[
+                      styles.exportPresetBtn,
+                      {
+                        backgroundColor: isMatched ? colors.accentSoft : colors.surfaceSoft,
+                        borderColor: isMatched ? colors.accent : colors.border,
+                        borderRadius: radii.pill,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption1,
+                        { color: isMatched ? colors.accent : colors.text, fontWeight: '600' },
+                      ]}>
+                      {p.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          {/* Module Toggles */}
+          <View
+            style={[
+              styles.exportToggleBox,
+              { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
+            ]}>
+            {(
+              [
+                { key: 'includeOverviewAndKp', label: '课程总览、核心知识点与流程脉络' },
+                { key: 'includeStandards', label: '本校评价标准评估结果' },
+                { key: 'includeStandardSubDetails', label: '  ↳ 包含各维度二级指标细节得分', sub: true },
+                { key: 'includeMindMap', label: '思维图谱（矢量高清图）' },
+                { key: 'includeTimeAndPta', label: '课堂时间脉络与 PTA 教学过程' },
+                { key: 'includePyramidAndCurriculum', label: '学习投入留存、新课标与流程重构' },
+                { key: 'includeQuestions', label: '课堂提问有效性清单与追问建议' },
+                { key: 'includeInteractionModels', label: '弗兰德斯常模与 S-T / Rt-Ch 模式' },
+                { key: 'includeSuggestions', label: '下节课互动优化建议' },
+              ] as const
+            ).map((row, idx) => {
+              const disabledRow =
+                'sub' in row && row.sub && !exportOptions.includeStandards;
+              return (
+                <View
+                  key={row.key}
+                  style={[
+                    styles.exportToggleRow,
+                    idx > 0 && {
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: colors.separator,
+                    },
+                    disabledRow && { opacity: 0.45 },
+                  ]}>
+                  <Text
+                    style={[
+                      typography.caption1,
+                      { color: colors.text, flex: 1, fontWeight: 'sub' in row ? '500' : '600' },
+                    ]}>
+                    {row.label}
+                  </Text>
+                  <Switch
+                    value={Boolean(exportOptions[row.key])}
+                    disabled={disabledRow}
+                    onValueChange={(v) => {
+                      triggerLightHaptic();
+                      setExportOptions((prev) => ({ ...prev, [row.key]: v }));
+                    }}
+                    trackColor={{ false: colors.border, true: colors.accent }}
+                  />
+                </View>
+              );
+            })}
+          </View>
+
+          {/* 4-Way Transcript Export Mode */}
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+              课堂逐字稿导出方式
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {(
+                [
+                  { id: 'none', label: '不导出' },
+                  { id: 'polished', label: 'AI 润色版' },
+                  { id: 'raw', label: '原始转写' },
+                  { id: 'both', label: '润色+原稿' },
+                ] as { id: TranscriptExportMode; label: string }[]
+              ).map((m) => {
+                const active = exportOptions.transcriptMode === m.id;
+                return (
+                  <Pressable
+                    key={m.id}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setExportOptions((prev) => ({ ...prev, transcriptMode: m.id }));
+                    }}
+                    style={[
+                      styles.exportPresetBtn,
+                      {
+                        backgroundColor: active ? colors.accent : colors.surfaceSoft,
+                        borderColor: active ? colors.accent : colors.border,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption2,
+                        { color: active ? '#FFFFFF' : colors.text, fontWeight: '700' },
+                      ]}>
+                      {m.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={{ gap: spacing.sm }}>
+            <Button
+              title={exportingPdf ? '正在生成自定义报告 PDF…' : '导出自定义报告 PDF'}
+              icon="doc.richtext"
+              variant="accent"
+              loading={exportingPdf}
+              onPress={() => void handleExportPdfReport()}
+              fullWidth
+            />
+            <Button
+              title="按所选内容分享文字（微信 / 备忘录）"
+              icon="square.and.arrow.up"
+              variant="secondary"
+              onPress={() => void handleShareTextSummary()}
+              fullWidth
+            />
+            <Button
+              title="按所选内容复制纯文本"
+              icon="doc.on.doc"
+              variant="secondary"
+              onPress={() => {
+                setShareSheetOpen(false);
+                const txt = buildClassroomTextExport(buildExportInput());
+                if (!txt) {
+                  showToast('暂无可复制的导出内容', 'warning');
+                  return;
                 }
-              });
-            }}
-            fullWidth
-          />
+                void copyTextToClipboard(txt).then((ok) => {
+                  if (ok) {
+                    triggerSuccessHaptic();
+                    showToast('已按所选模块复制文本', 'success');
+                  }
+                });
+              }}
+              fullWidth
+            />
+          </View>
         </View>
       </Sheet>
 
@@ -3080,7 +3384,7 @@ export default function ClassroomLiveScreen() {
             title={
               activeStandardsCount > 0
                 ? `校本课堂评价标准（已启用 ${activeStandardsCount} 项）`
-                : '配置本校课堂评价标准（如心动课堂3.0）'
+                : '配置本校 / 集团课堂评价标准'
             }
             icon="sparkles"
             variant="secondary"
@@ -3474,17 +3778,66 @@ const styles = StyleSheet.create({
   skipBtn: {
     padding: 3,
   },
-  trackHit: {
-    paddingVertical: 6,
+  scrubberWrap: {
+    height: 30,
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  scrubTooltip: {
+    position: 'absolute',
+    top: -22,
+    width: 50,
+    paddingVertical: 2,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 5,
   },
   trackBg: {
-    height: 5,
+    height: 6,
     borderRadius: 3,
     overflow: 'hidden',
+    position: 'relative',
   },
   trackFill: {
     height: '100%',
     borderRadius: 3,
+  },
+  sliceTick: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 1.5,
+    opacity: 0.7,
+  },
+  scrubThumb: {
+    position: 'absolute',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 2.5,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.18,
+    shadowRadius: 3,
+    elevation: 3,
+  },
+  exportPresetBtn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 7,
+    paddingHorizontal: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  exportToggleBox: {
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+  },
+  exportToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 7,
+    gap: 10,
   },
   speedBtn: {
     paddingHorizontal: 9,

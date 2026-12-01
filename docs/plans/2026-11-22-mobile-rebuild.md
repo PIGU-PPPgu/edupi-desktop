@@ -1385,3 +1385,42 @@
   - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`python3 -m py_compile scripts/edupi-doc-studio.py` 通过；`deno check` 在 M58 全部变更行 0 错误。
   - **iOS 构建与 TestFlight `1.0.0 (47)` 上传**：`expo prebuild --platform ios --clean --no-install` + `pod install` → 核验 `1.0.0 (47)` 与 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 00:22:16 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 47。
 - **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (47)` 后，在实体 iPhone 上覆盖安装实测：1) 锁屏状态下长课原生后台流式直传与离线队列补传；2) 纸质评价表实拍 OCR 导入与旧课 1-Tap 免重转写秒评；3) 真机查看校准后的弗兰德斯雷达、S-T/Rt-Ch、学习金字塔图表及多页 PDF 导出排版。
+
+
+### M59 双工语音全量权限 × 多级量表细项打分 × 原创暖纸图表 × 全局圆球进度条 × 自定义导出 × iOS `1.0.0 (48)`（2026-12-02）
+- **状态**：
+  - **云端全部上线并通过实测**：`edupi-voice-relay.py`（29 工具全权限与课表截断修复）、`edupi-mobile-chat` Edge Function（多级分层量表提取/Skill 保存/服务器默认千问高可用链路）、`edupi-doc-studio.py`（Excel 合并单元格与 CSV 解析 + Pass 3 二级指标逐项细项打分与父子分值一致化）均已部署至 WorkClaw 并通过公网 HTTPS 全链路与真机工作区只读验证；
+  - **移动端与 Release 归档已完成并通过红队审查**：6 大模块代码改动、独立红队审查（2 P0 + 6 P1 全数闭环）、`tsc + expo lint`（0 errors / 0 warnings）、零「希沃/Seewo/心动课堂」字样核查、iOS Release arm64 签名归档 `1.0.0 (48)` 均已通过；
+  - **外部阻塞（仅剩最后一步上传）**：`xcodebuild -exportArchive` 上传 TestFlight `1.0.0 (48)` 因本机 Xcode Apple 开发者账户（`BY3XZG2839`）登录态清空被外部阻塞（`DVTDeveloperAccountManagerAppleIDLists.IDE.Identifiers.Prod = ()`，`Failed to Use Accounts`）；`edupi.app_releases` Build 48 同步延后至 TestFlight 实际上传成功后再入库（防止旧版提前弹窗）。
+- **核心改动**：
+  1. **全双工语音全量工具权限与课表根治**（`scripts/edupi-voice-relay.py`）：
+     - 根治 `list_or_add_schedule` 合并查询 `[:25]` 截断导致查不到课表，以及 `edupi.students` 表名错误（改为 `edupi.student_profiles`）；增加非数字节次安全容错、PostgREST `or=(...)` 标点清洗、OpenAI Responses API 真实联网检索（`web_search_quick`）及万事留痕工具错误透传与空值安全；
+     - 语音代理工具数扩充至 **29 个**（16 个 EduPi 全量读写查询工具 + 13 个万事留痕全量工具，覆盖周课表、日程、待办、学情、材料、课堂实录/评价标准、智学网成绩、班级座位表与联网检索）。
+  2. **多级分层课堂评价量表解析（`.xlsx`/`.csv`/`.docx`/`.pdf`/拍照）与二级细项逐项打分**（`supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}`、`scripts/edupi-doc-studio.py`、`mobile/src/api/chat.ts`）：
+     - 扩展 Schema 支持 `sub_indicators`（含编号/名称/观测要点/多档等级标准 `levels`）与评分结果 `sub_scores`（每项二级指标独立得分、达标等级 `level_matched`、实证依据与改进建议）；
+     - `edupi-doc-studio.py` 新增 Excel 合并单元格无损解析（`read_only=False` 去重横向合并、继承一二级纵向合并）与 `.csv`/`.tsv`（含 `utf-8-sig` BOM 与跨维防串行复位）解析；Pass 3 强制输出全量二级细项得分，自动识别高→低/低→高档位顺序并保证父维度得分精确等于其二级细项均值；同步清洗全部「希沃/Seewo」字样。
+  3. **首页「一键上传」与标准全格式导入，彻底清除示例词与竞品词**（`mobile/src/app/(tabs)/index.tsx`、`QuickSnapSheet.tsx`、`ClassroomStandardsSheet.tsx`、`ChatStandardProposalCard.tsx`、`ClassroomMindMap.tsx`、`releaseNotes.ts`）：
+     - 首页入口改名为「一键上传」（支持拍照、相册与多格式文档 `type: '*/*'`，新增「课堂评价标准 / 观察量表」场景，修正合法 `kind` 约束、`materialId` 绑定与 `.tsv` MIME）；
+     - 评价标准导入放开 `type: '*/*'` 解决 iOS 文件选择器仅能选 PDF 的问题，并对 `.heic/.heif` 及超限裸图给出清晰拦截提示；全仓前端/后端/更新日志零「希沃/Seewo/心动课堂」字样。
+  4. **EduPi 原创暖纸编辑风课堂分析图表与细项可展开评分面板**（`mobile/src/components/ClassroomAnalyticsCharts.tsx`）：
+     - 彻底重绘为 EduPi 原创暖纸编排体系（陶土橙/松林绿/石板蓝/赭黄/梅紫配色：横向 7 层留存漏斗条、火柴梗提问时间轴、2×3 布鲁姆网格、IRE/4MAT/理答比例堆叠条、弗兰德斯常模标尺条 + 紧凑极坐标罗盘、暖纸 S-T 与 Rt-Ch）；
+     - 校本标准评估支持一级维度逐项展开/一键展开全部二级细项得分、达标等级标签、课堂实证与改进建议。
+  5. **全课统一圆球可拖动进度条与多维度自定义导出**（`mobile/src/app/classroom-live.tsx`、`mobile/src/utils/classroomReportPdf.ts`）：
+     - 解决旧版分片局部进度条「点第 12 分钟仍在最前、难拖动」的问题：基于全课累计 `sliceDurations` 时间轴实现统一圆球进度条（React Native 原生 `onResponder*` 手势 + 实时时间戳气泡 + 切片刻度线 + `playGenRef` 并发保护 + 跨片精准寻址与 `±15s` 跳转）；
+     - 分享与导出面板升级为 3 套预设（完整教研报告 / 精简复盘 / 仅课堂逐字稿）+ 9 项模块开关（含二级细项明细表）+ 4 档逐字稿模式（不导出 / 润色版 / 原稿 / 双版本），A4 PDF、分享摘要与复制文本全量遵守全部 9 项配置。
+- **验证与实测证据（2026-12-02）**：
+  - **独立红队 Diff 审查（`5820b6a8`）**：检出 2 P0 + 6 P1（含 `web_search_quick` 404、`QuickSnapSheet` DB `kind` 约束与 `materialId`、非数字节次 `int()`、PostgREST 标点注入、WSLH 错误吞没、高→低档位翻转、CSV BOM/串行、`buildClassroomTextExport` 漏开关）→ **全部 8 项已修复、部署并复验通过**。
+  - **WorkClaw 语音代理实测（`VOICE_RELAY_REDTEAM_VERIFIED_OK`）**：`edupi-voice-relay.service` `active`；真实工作区只读调用 `list_or_add_schedule` 返回 `12` 节完整周一至周五课表（`20ms`）；`lookup_student("张(三),测试")` 返回 `ok=True` 无 PostgREST 报错；`web_search_quick` 通过 OpenAI Responses API 返回 2022 版数学课标核心素养（`7.75s`）。
+  - **公网 HTTPS（`https://edupi.intelliclass.online`）真实 4×12 量表全链路 E2E（隔离 QA `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`，测后已清理）**：
+    - `PASS 1`：用户上传的真实 46×8 含 85 处合并单元格 `.xlsx` 量表在 `25.2s` 内无损提取为 **4 维度 × 12 二级指标 × 36 档位**（`1.1`–`4.3`）；
+    - `PASS 2`：真实 `.csv` 导出在 `23.4s` 内提取 **4 维度 × 12 二级指标**；
+    - `PASS 3`：保存层级标准 Skill 成功；
+    - `PASS 4`：4 路并行课堂分析返回 `overall=88 (优秀达标)`，**4/4 维度、12/12 二级细项逐项打分**且所有父维度得分精确等于二级细项均值（含真实声学实证如 `4.2 讲授占比28% <= 30% [普遍深入]`、`4.3 最长连讲240秒 <= 8分钟 [有效发生]`），`0` 处「希沃」字样泄漏。
+  - **静态门禁与零竞品词复核**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；12 个变更文件 `rg '希沃|Seewo|seewo|心动课堂'` → **0 匹配**。
+  - **iOS 构建与临时产物清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`48`、`UIBackgroundModes: [audio, remote-notification]`；
+    - 清理记录：确认 `git ls-files mobile/ios` 为 `0` 后删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b48/archive.log`（`12M`）、`scripts/__pycache__/`（`456K`），实测释放约 `719MB`，磁盘可用 `649Gi`；
+    - **保留待上传产物**：`/tmp/edupi-tf-archive-b48/EduPi.xcarchive`（`235M`）与 `/tmp/edupi-tf-archive-b48/ExportOptions.plist`，用途为 Xcode 重登账户后免重新编译直接上传 TestFlight `1.0.0 (48)`；**清理条件**：TestFlight 上传成功返回 `** EXPORT SUCCEEDED **` 后立即删除整个 `/tmp/edupi-tf-archive-b48`。
+- **外部阻塞与未验证条件**：
+  - **外部阻塞**：`xcodebuild -exportArchive` 退出码 `70`（`App Store Connect access for "BY3XZG2839" is required`），因本机 Xcode `Accounts` 登录态已清空；待用户在 Xcode → Settings → Accounts 重新登录 `BY3XZG2839` 后执行上传并补录 WorkClaw `edupi.app_releases` Build 48；
+  - **待真机验证**：待 Build 48 上架 TestFlight 安装后，在实体 iPhone 上核对：1) 双工语音直接问「我这周有哪些数学课」验证完整课表播报；2) 首页「一键上传」与标准页导入 `.xlsx`/`.csv`/`.docx` 量表；3) 课堂分析新暖纸图表、二级细项展开、全课圆球进度条跨段拖动与多维度自定义 PDF/分享导出。

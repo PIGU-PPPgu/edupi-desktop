@@ -1,8 +1,8 @@
-// M58: School / Group Classroom Evaluation Standards Management Sheet
+// M58-M59: School / Group Classroom Evaluation Standards Management Sheet
 // Teachers can:
-//  - View all school standards (e.g. 心动课堂3.0), toggle whether each applies to Chat/Lesson-Plans & Classroom Live
-//  - Upload a Word (.docx), PDF (.pdf), or TXT rubric file OR paste text to auto-extract into a Workspace Skill
-//  - Delete standards cleanly
+//  - View all school/group standards, toggle whether each applies to Chat/Lesson-Plans & Classroom Live
+//  - Upload Word (.docx), Excel (.xlsx), CSV, PDF, PPT, TXT/MD, or photo/screenshot to auto-extract into a Workspace Skill
+//  - Inspect multi-level sub-indicators & grade descriptors before saving, or delete standards cleanly
 
 import { useQueryClient } from '@tanstack/react-query';
 import * as DocumentPicker from 'expo-document-picker';
@@ -156,31 +156,62 @@ export function ClassroomStandardsSheet({
     if (!workspaceId || extracting) return;
     const gen = ++extractGenRef.current;
     try {
+      // Use '*/*' so iOS Files picker NEVER greys out .docx / .xlsx / .csv / .md / .txt!
       const picked = await DocumentPicker.getDocumentAsync({
-        type: [
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          'application/pdf',
-          'text/plain',
-          'text/markdown',
-          'text/csv',
-        ],
+        type: '*/*',
         copyToCacheDirectory: true,
         multiple: false,
       });
       if (picked.canceled || !picked.assets?.[0]?.uri) return;
       const asset = picked.assets[0];
-      if (typeof asset.size === 'number' && asset.size > 10 * 1024 * 1024) {
-        showToast('文档超过 10MB，请压缩后上传或直接拍照/粘贴细则', 'warning');
+      const fname = asset.name || '课堂评价标准.docx';
+      const lower = fname.toLowerCase();
+      if (lower.endsWith('.doc') || lower.endsWith('.xls')) {
+        showToast('暂不支持旧版 .doc / .xls 格式，请另存为 .docx / .xlsx / PDF 或截图导入', 'warning');
+        return;
+      }
+      if (lower.endsWith('.heic') || lower.endsWith('.heif') || (asset.mimeType && /heic|heif/iu.test(asset.mimeType))) {
+        showToast('苹果 HEIC 原图请点下方「拍照 / 相册导入」自动转码识别', 'warning');
+        return;
+      }
+      const isImg =
+        (asset.mimeType && asset.mimeType.startsWith('image/')) ||
+        /\.(jpg|jpeg|png|webp)$/iu.test(lower);
+      const isAllowedDoc = /\.(docx|xlsx|pptx|pdf|csv|tsv|txt|md)$/iu.test(lower);
+      if (!isImg && !isAllowedDoc) {
+        showToast('支持 Word (.docx)、Excel (.xlsx)、CSV、PDF、PPT、TXT/MD 或图片格式', 'warning');
+        return;
+      }
+      if (typeof asset.size === 'number' && asset.size > (isImg ? 3.5 : 10) * 1024 * 1024) {
+        showToast(
+          isImg
+            ? '图片文件超过 3.5MB，请点「拍照 / 相册导入」自动压缩识别'
+            : '文档超过 10MB，请压缩后上传或直接拍照/粘贴细则',
+          'warning',
+        );
         return;
       }
       setExtracting(true);
       setProposal(null);
       const b64 = await new ExpoFile(asset.uri).base64();
-      const extracted = await extractClassroomStandard(workspaceId, {
-        fileBase64: b64,
-        fileName: asset.name || '课堂评价标准.docx',
-        hintName: hintName.trim() || undefined,
-      });
+      const imgDataUrl = isImg
+        ? `data:${asset.mimeType && asset.mimeType.startsWith('image/') ? asset.mimeType : 'image/jpeg'};base64,${b64}`
+        : '';
+      if (isImg && imgDataUrl.length > 4_800_000) {
+        showToast('图片过大，请改用「拍照 / 相册导入」自动压缩后再识别', 'warning');
+        return;
+      }
+      const extracted = isImg
+        ? await extractClassroomStandard(workspaceId, {
+            imageDataUrl: imgDataUrl,
+            fileName: fname,
+            hintName: hintName.trim() || undefined,
+          })
+        : await extractClassroomStandard(workspaceId, {
+            fileBase64: b64,
+            fileName: fname,
+            hintName: hintName.trim() || undefined,
+          });
       if (gen !== extractGenRef.current) return;
       setProposal(extracted);
       triggerSuccessHaptic();
@@ -331,8 +362,8 @@ export function ClassroomStandardsSheet({
       title={mode === 'list' ? '校本课堂评价标准' : '导入新的课堂评价标准'}>
       <Text style={[typography.caption1, { color: colors.textMuted }]}>
         {mode === 'list'
-          ? '一份标准同时驱动「审教案 / 生成教案 / 课堂实录自动分析」'
-          : '上传 Word/PDF/TXT、拍照识别纸质评价表，或粘贴细则一键生成 Skill'}
+          ? '一份标准同时驱动「审教案 / 生成教案 / 课堂实录逐细项分析」'
+          : '支持 Word / Excel / CSV / PDF / TXT、拍照识别纸质评价表，或粘贴细则一键生成 Skill'}
       </Text>
       <View style={{ gap: spacing.md }}>
         {mode === 'list' ? (
@@ -351,7 +382,7 @@ export function ClassroomStandardsSheet({
                     尚未配置校本课堂评价标准
                   </Text>
                   <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
-                    导入学校或集团的评价量表（如「心动课堂3.0」），也可直接在对话里发给小派一键沉淀为专属 Skill。
+                    导入学校或教育集团的课堂观察量表与评分细则（支持单层维度或多级细项表），也可直接在对话里发给小派一键沉淀为专属 Skill。
                   </Text>
                 </View>
               </Card>
@@ -360,6 +391,10 @@ export function ClassroomStandardsSheet({
                 const dims = Array.isArray(std.rubric_json?.dimensions)
                   ? std.rubric_json.dimensions
                   : [];
+                const subTotal = dims.reduce(
+                  (acc, d) => acc + (Array.isArray(d.sub_indicators) ? d.sub_indicators.length : 0),
+                  0,
+                );
                 const isBusy = busyId === std.skill_id;
                 const opt = optimisticSwitches[std.skill_id];
                 const effectiveEnabled = opt?.enabled ?? Boolean(std.enabled);
@@ -379,7 +414,11 @@ export function ClassroomStandardsSheet({
                               ]}>
                               {std.name}
                             </Text>
-                            <Pill label={`${dims.length} 维度`} tone="accent" size="sm" />
+                            <Pill
+                              label={subTotal > 0 ? `${dims.length} 维度 · ${subTotal} 细项` : `${dims.length} 维度`}
+                              tone="accent"
+                              size="sm"
+                            />
                           </View>
                           {std.description ? (
                             <Text
@@ -485,7 +524,7 @@ export function ClassroomStandardsSheet({
                   <TextInput
                     value={hintName}
                     onChangeText={setHintName}
-                    placeholder="例如：心动课堂3.0 / 生本课堂评价量表"
+                    placeholder="例如：本校课堂观察量表 / 学科评价标准"
                     placeholderTextColor={colors.textDim}
                     style={[
                       styles.input,
@@ -501,7 +540,7 @@ export function ClassroomStandardsSheet({
 
                 <View style={{ gap: 8 }}>
                   <Button
-                    title={extracting ? '正在读取文档并提炼维度…' : '从手机选取 Word / PDF / TXT 文件'}
+                    title={extracting ? '正在读取文档并提炼多级维度…' : '选取 Word / Excel / CSV / PDF / TXT 文件'}
                     icon="doc.badge.plus"
                     variant="secondary"
                     fullWidth
@@ -572,7 +611,19 @@ export function ClassroomStandardsSheet({
                       <Text style={[typography.headline, { color: colors.text, flex: 1 }]}>
                         {proposal.standard_name}
                       </Text>
-                      <Pill label={`${proposal.dimensions.length} 维度`} tone="accent" size="sm" />
+                      {(() => {
+                        const subCnt = proposal.dimensions.reduce(
+                          (acc, item) => acc + (Array.isArray(item.sub_indicators) ? item.sub_indicators.length : 0),
+                          0,
+                        );
+                        return (
+                          <Pill
+                            label={subCnt > 0 ? `${proposal.dimensions.length} 维度 · ${subCnt} 细项` : `${proposal.dimensions.length} 维度`}
+                            tone="accent"
+                            size="sm"
+                          />
+                        );
+                      })()}
                     </View>
                     <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
                       {proposal.summary}
@@ -588,7 +639,7 @@ export function ClassroomStandardsSheet({
                           },
                         ]}>
                         <View style={styles.rowBetween}>
-                          <Text style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
+                          <Text style={[typography.caption1, { color: colors.text, fontWeight: '700', flex: 1 }]}>
                             {idx + 1}. {d.name}
                           </Text>
                           {d.weight ? (
@@ -600,6 +651,23 @@ export function ClassroomStandardsSheet({
                         <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
                           {d.criteria}
                         </Text>
+                        {Array.isArray(d.sub_indicators) && d.sub_indicators.length > 0 ? (
+                          <View style={{ gap: 4, paddingLeft: 8, paddingTop: 4 }}>
+                            {d.sub_indicators.map((sub, sIdx) => (
+                              <View key={`${sub.code || sub.name}-${sIdx}`} style={{ gap: 2 }}>
+                                <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                                  · {sub.code ? `${sub.code} ` : ''}{sub.name}
+                                  {sub.weight ? `（权重 ${sub.weight}）` : ''}
+                                </Text>
+                                {Array.isArray(sub.levels) && sub.levels.length > 0 ? (
+                                  <Text style={[typography.caption2, { color: colors.textDim }]}>
+                                    等级：{sub.levels.map((lv) => lv.label).join(' / ')}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            ))}
+                          </View>
+                        ) : null}
                       </View>
                     ))}
                   </View>

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 47;
+  return 48;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 48,
+    version: '1.0.0',
+    date: '2026-12-02',
+    title: '双工语音全量权限打通、多级评价量表二级细项打分与全课圆球进度条升级',
+    summary: '彻底修复双工语音查不到课表的问题并补齐 29 项全量教学与班主任查询权限；首页升级「一键上传」支持拍照与 Word/Excel/CSV/PDF/PPT 多格式文件；原生解析多层级学校观察量表并逐条展示二级细项得分与表现等级；重绘 EduPi 原创暖纸风课堂图表；上线全课圆球可拖动进度条与多维度自定义导出面板。',
+    highlights: [
+      {
+        icon: 'waveform.circle.fill',
+        title: '双工语音 29 项全量权限打通，精准秒查课表与教务',
+        desc: '修复课表查询截断问题，补齐周课表、材料库、课堂实录、校本标准、记忆、智学网学情与班主任考勤/作业/成绩/值日等全量语音工具，张嘴即查。',
+      },
+      {
+        icon: 'list.bullet.indent',
+        title: '多级学校评价量表解析 + 逐条二级细项得分展开',
+        desc: '支持导入 Word、Excel（含合并单元格）、CSV、PDF、TXT 或拍照导入任意多层级观察量表，课堂实录自动逐项给出二级指标得分、对应表现等级与课堂原话依据，点开维度即可查看全部细节分。',
+      },
+      {
+        icon: 'arrow.up.doc.fill',
+        title: '首页「一键上传」支持拍照与全格式文件 + 标准选择器放开',
+        desc: '首页「一键上传」现支持立即拍照、相册选图与选取 Word/Excel/CSV/PDF/PPT 等多格式文件；修复 iOS 导入评价标准时非 PDF 文件置灰问题。',
+      },
+      {
+        icon: 'slider.horizontal.3',
+        title: 'EduPi 原创暖纸风课堂图表 + 全局圆球拖动进度条 + 自定义导出',
+        desc: '课堂分析全面重绘为原创暖纸编辑风可视化；修复跳播第 12 分钟进度条停在最左侧的问题，新增可精细拖动的圆球手柄与实时时间气泡；导出支持自由勾选各分析模块、细项得分表与 4 种逐字稿模式。',
+      },
+    ],
+  },
   {
     build_number: 47,
     version: '1.0.0',
@@ -77,18 +106,18 @@ export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
     build_number: 46,
     version: '1.0.0',
     date: '2026-12-01',
-    title: '全维度希沃级课堂分析、校本评价标准 Skill 闭环与录音直传升级',
-    summary: '彻底修好了已转写完成仍反复提示上传云端的问题，升级为二进制直传与顺序自动重试；课堂分析全面补齐 PTA 教学过程、学习金字塔 7 层留存率、提问散点、IRE、理答 5 分类、弗兰德斯 5 维雷达图与 S-T/Rt-Ch 象限；全新打通校本评价标准（如「心动课堂3.0」）一键沉淀为专属 Skill，同时服务审教案、写教案与课堂实录自动按标准打分。',
+    title: '全维度课堂智能分析、校本评价标准 Skill 闭环与录音直传升级',
+    summary: '彻底修好了已转写完成仍反复提示上传云端的问题，升级为二进制直传与顺序自动重试；课堂分析全面补齐 PTA 教学过程、学习金字塔 7 层留存率、提问散点、IRE、理答 5 分类、弗兰德斯 5 维互动与 S-T/Rt-Ch 象限；全新打通校本/集团评价标准一键沉淀为专属 Skill，同时服务审教案、写教案与课堂实录自动按标准打分。',
     highlights: [
       {
         icon: 'sparkles',
         title: '校本课堂评价标准一键转 Skill，全场景自动套用',
-        desc: '在对话里把学校或集团的评价表（如「心动课堂3.0」）发给小派，或直接在课堂实录导入 Word/PDF/文本，小派会自动识别并询问转为专属 Skill——审教学设计、生成教案与课堂实录分析全部自动按本校标准执行。',
+        desc: '在对话里把学校或集团的评价量表发给小派，或直接在课堂实录导入 Word/Excel/CSV/PDF/文本，小派会自动识别并询问转为专属 Skill——审教学设计、生成教案与课堂实录分析全部自动按本校标准执行。',
       },
       {
         icon: 'chart.bar.xaxis',
-        title: '全维度希沃级课堂分析与 A4 PDF 报告',
-        desc: '100% 基于真实课堂音频与逐字稿，新增细粒度行为泳道、PTA 教学过程模型、学习金字塔 7 层与平均知识留存率、新课标核心素养、流程重构、提问散点、IRE、教师理答 5 分类、弗兰德斯 5 维雷达图及 S-T/Rt-Ch 教学模式象限。',
+        title: '全维度课堂分析与 A4 PDF 报告',
+        desc: '100% 基于真实课堂音频与逐字稿，新增细粒度行为泳道、PTA 教学过程模型、学习金字塔 7 层与平均知识留存率、新课标核心素养、流程重构、提问散点、IRE、教师理答 5 分类、弗兰德斯 5 维互动及 S-T/Rt-Ch 教学模式象限。',
       },
       {
         icon: 'icloud.and.arrow.up.fill',
@@ -102,7 +131,7 @@ export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
     version: '1.0.0',
     date: '2026-12-01',
     title: '课堂实录全面重做：高密度列表、倍速回听、云端后台转写与思维图谱报告',
-    summary: '彻底修好了已更新到最新版还反复弹更新提示的问题；同时把课堂实录大改版为支持上百节课的紧凑分组列表与底部录音栏，点开单节录音支持 0.75x–2.0x 倍速回听、云端真正后台高精度转写（成败均发系统通知）、自动 AI 总结与润色、交互式思维图谱、希沃风课堂图表与一键 PDF 分享。',
+    summary: '彻底修好了已更新到最新版还反复弹更新提示的问题；同时把课堂实录大改版为支持上百节课的紧凑分组列表与底部录音栏，点开单节录音支持 0.75x–2.0x 倍速回听、云端真正后台高精度转写（成败均发系统通知）、自动 AI 总结与润色、交互式思维图谱、多维课堂图表与一键 PDF 分享。',
     highlights: [
       {
         icon: 'checkmark.seal.fill',
@@ -122,7 +151,7 @@ export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
       {
         icon: 'point.3.connected.trianglepath.dotted',
         title: '倍速回听 + 自动润色总结 + 思维图谱与报告分享',
-        desc: '单节录音内置 0.75x–2.0x 倍速与分段跳播，自动产出 AI 润色逐字稿、交互式思维图谱、希沃风时间分配与布鲁姆提问分析，一键导出精美 PDF 发微信。',
+        desc: '单节录音内置 0.75x–2.0x 倍速与分段跳播，自动产出 AI 润色逐字稿、交互式思维图谱、时间分配与布鲁姆提问分析，一键导出精美 PDF 发微信。',
       },
     ],
   },

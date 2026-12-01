@@ -522,11 +522,25 @@ export const DESKTOP_ONLY_TOOLS = [
   { name: "stdio_mcp", label: "本地 Stdio MCP (Playwright等)", reason: "依赖本机进程，桌面端在线时自动接管" },
 ] as const;
 
+export interface ClassroomStandardLevelDesc {
+  label: string;
+  description: string;
+}
+
+export interface ClassroomStandardSubIndicator {
+  code?: string;
+  name: string;
+  weight?: number;
+  key_observation?: string;
+  levels?: ClassroomStandardLevelDesc[];
+}
+
 export interface ClassroomStandardDimension {
   name: string;
   weight?: number;
   criteria: string;
   indicators?: string[];
+  sub_indicators?: ClassroomStandardSubIndicator[];
 }
 
 export interface ClassroomStandardRubric {
@@ -552,6 +566,99 @@ export function parseRubricWeight(raw: unknown): number | undefined {
   return undefined;
 }
 
+export function normalizeRubricDimensions(
+  rawDims: unknown,
+  sanitizeBackticks = false,
+): ClassroomStandardDimension[] {
+  const cleanStr = (v: unknown, maxLen: number) => {
+    const s = String(v || "").trim();
+    const safe = sanitizeBackticks ? s.replace(/```+/gu, "'''") : s;
+    return safe.slice(0, maxLen);
+  };
+  const arr = Array.isArray(rawDims) ? rawDims : [];
+  return arr
+    .slice(0, 12)
+    .map((item) => {
+      const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+      const dName = cleanStr(obj.name, 72);
+      const weightNum = parseRubricWeight(obj.weight);
+
+      const rawSubs = Array.isArray(obj.sub_indicators) ? obj.sub_indicators : [];
+      const subIndicators: ClassroomStandardSubIndicator[] = rawSubs
+        .slice(0, 8)
+        .map((subItem) => {
+          const sobj = (subItem && typeof subItem === "object" ? subItem : {}) as Record<string, unknown>;
+          const sCode = cleanStr(sobj.code, 16);
+          const sName = cleanStr(sobj.name, 72);
+          const sWeight = parseRubricWeight(sobj.weight);
+          const keyObs = cleanStr(
+            sobj.key_observation ?? sobj.observation ?? sobj.criteria ?? sobj.desc,
+            240,
+          );
+          const rawLevels = Array.isArray(sobj.levels) ? sobj.levels : [];
+          const levels: ClassroomStandardLevelDesc[] = rawLevels
+            .slice(0, 5)
+            .map((lv) => {
+              if (typeof lv === "string") {
+                const txt = cleanStr(lv, 200).replace(/^[□☐☑✓•·\-\s]+/u, "");
+                const sepIdx = txt.search(/[：:]/u);
+                if (sepIdx > 0 && sepIdx <= 20) {
+                  return {
+                    label: txt.slice(0, sepIdx).trim().slice(0, 24),
+                    description: txt.slice(sepIdx + 1).trim().slice(0, 180),
+                  };
+                }
+                return { label: txt.slice(0, 24), description: txt.slice(0, 180) };
+              }
+              const lobj = (lv && typeof lv === "object" ? lv : {}) as Record<string, unknown>;
+              const lLabel = cleanStr(lobj.label ?? lobj.level ?? lobj.grade, 24).replace(
+                /^[□☐☑✓•·\-\s]+/u,
+                "",
+              );
+              const lDesc = cleanStr(lobj.description ?? lobj.desc ?? lobj.criteria, 180);
+              return { label: lLabel, description: lDesc };
+            })
+            .filter((lv) => lv.label && lv.description);
+
+          return {
+            ...(sCode ? { code: sCode } : {}),
+            name: sName,
+            ...(sWeight !== undefined ? { weight: sWeight } : {}),
+            ...(keyObs ? { key_observation: keyObs } : {}),
+            ...(levels.length > 0 ? { levels } : {}),
+          };
+        })
+        .filter((s) => Boolean(s.name));
+
+      const rawInds = Array.isArray(obj.indicators)
+        ? obj.indicators.map((x) => cleanStr(x, 120)).filter(Boolean).slice(0, 8)
+        : [];
+      const indicators =
+        rawInds.length > 0
+          ? rawInds
+          : subIndicators
+              .map((s) => `${s.code ? `${s.code} ` : ""}${s.name}`.trim())
+              .filter(Boolean)
+              .slice(0, 8);
+
+      const criteriaFallback =
+        subIndicators
+          .map((s) => s.key_observation || `${s.code ? `${s.code} ` : ""}${s.name}`)
+          .filter(Boolean)
+          .join("；") || indicators.join("；");
+      const criteria = cleanStr(obj.criteria, 260) || criteriaFallback.slice(0, 260);
+
+      return {
+        name: dName,
+        ...(weightNum !== undefined ? { weight: weightNum } : {}),
+        criteria,
+        ...(indicators.length > 0 ? { indicators } : {}),
+        ...(subIndicators.length > 0 ? { sub_indicators: subIndicators } : {}),
+      };
+    })
+    .filter((d) => Boolean(d.name && d.criteria));
+}
+
 export function buildClassroomStandardSkillId(standardName: string): string {
   const norm = standardName.trim().replace(/\s+/gu, "");
   const slugBase = norm.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 20);
@@ -572,27 +679,45 @@ export function buildClassroomStandardSkillMarkdown(rubric: ClassroomStandardRub
   const org = String(rubric.school_or_group || "").trim();
   const summary = String(rubric.summary || "").trim();
   const dims = Array.isArray(rubric.dimensions) ? rubric.dimensions : [];
+  const totalSubs = dims.reduce(
+    (acc, d) => acc + (Array.isArray(d.sub_indicators) ? d.sub_indicators.length : 0),
+    0,
+  );
   const lines: string[] = [
     `# ${stdName}${org ? `（${org}）` : ""}`,
     "",
     summary || `这是学校/集团专属的课堂教学评价标准 Skill（${stdName}），同时用于教案/教学设计评估、按标准生成教案学案课件，以及课堂实录录音复盘打分。`,
     "",
-    "## 核心评价维度与观测指标",
+    totalSubs > 0
+      ? `## 核心评价维度与二级细项指标（共 ${dims.length} 个一级维度 · ${totalSubs} 项二级细项）`
+      : "## 核心评价维度与观测指标",
   ];
   dims.forEach((d, idx) => {
     const w = typeof d.weight === "number" && d.weight > 0 ? `（分值/权重 ${d.weight}）` : "";
     lines.push(`${idx + 1}. **${d.name}**${w}`);
     if (d.criteria) lines.push(`   - 核心要求：${d.criteria}`);
-    if (Array.isArray(d.indicators) && d.indicators.length > 0) {
+    if (Array.isArray(d.sub_indicators) && d.sub_indicators.length > 0) {
+      lines.push("   - 二级细项与等级标准：");
+      for (const sub of d.sub_indicators) {
+        const sw = typeof sub.weight === "number" && sub.weight > 0 ? `（分值/权重 ${sub.weight}）` : "";
+        const prefix = sub.code ? `${sub.code} ` : "";
+        lines.push(`     - **${prefix}${sub.name}**${sw}${sub.key_observation ? `：${sub.key_observation}` : ""}`);
+        if (Array.isArray(sub.levels) && sub.levels.length > 0) {
+          for (const lv of sub.levels) {
+            lines.push(`       - [${lv.label}] ${lv.description}`);
+          }
+        }
+      }
+    } else if (Array.isArray(d.indicators) && d.indicators.length > 0) {
       lines.push(`   - 关键观测点：${d.indicators.filter(Boolean).join("；")}`);
     }
   });
   lines.push(
     "",
     "## 使用规范（三大教学场景自动执行）",
-    "1. **评审教学设计 / 教案 / 学案 / 课件**：收到老师发来的教学设计时，逐一对照上述维度检查是否达标，指出亮点与具体缺口，并给出可直接落地的修改版本。",
-    "2. **生成教案 / 教学设计 / 导学案 / 课件**：老师要求备课或生成教学文档时，主动将上述维度嵌入教学目标、活动设计、师生互动与课堂评价环节，并简要说明如何落实标准。",
-    "3. **课堂实录录音分析**：对真实课堂逐字稿与课堂行为逐项比对上述维度，引用真实课堂原话作为达标证据，标出「达标 / 部分达标 / 待加强」及下节课改进抓手。",
+    "1. **评审教学设计 / 教案 / 学案 / 课件**：收到老师发来的教学设计时，逐一对照上述一级维度及每条二级细项指标检查达成度，标明对应等级表现，指出亮点与具体缺口，并给出可直接落地的修改版本。",
+    "2. **生成教案 / 教学设计 / 导学案 / 课件**：老师要求备课或生成教学文档时，主动将上述维度与二级细项嵌入教学目标、活动设计、时间分配、师生互动与课堂评价环节，并简要说明如何落实标准。",
+    "3. **课堂实录录音分析**：对真实课堂逐字稿、声学时间分配与课堂行为逐项比对每个一级维度与每条二级细项，给出细项得分、匹配等级及真实课堂原话证据，标出「达标 / 部分达标 / 待加强」及下节课改进抓手。",
   );
   return lines.join("\n");
 }
@@ -1611,13 +1736,13 @@ export function buildCloudToolsForTurn(params: {
         function: {
           name: "edupi_propose_classroom_standard",
           description:
-            "当老师在对话中发来或上传了任何学校/教育集团的课堂评价标准、好课标准、听评课量表或评分细则（如「心动课堂3.0」「生本课堂评价表」等）时，立即调用本工具将其解析为结构化评价维度，并返回手机端可一键确认的 ```edupi-standard-proposal 卡片，询问老师是否保存为本校专属 Skill（用于教案生成/教学设计评审）并同步启用为「课堂实录」的自动课堂分析标准。",
+            "当老师在对话中发来或上传了任何学校/教育集团的课堂评价标准、好课标准、听评课量表或评分细则（支持单层维度或一级维度+二级细项+分级描述的多层量表）时，立即调用本工具将其解析为完整结构化维度与细项，并返回手机端可一键确认的 ```edupi-standard-proposal 卡片，询问老师是否保存为本校专属 Skill（用于教案生成/教学设计评审）并同步启用为「课堂实录」的自动课堂分析标准。",
           parameters: {
             type: "object",
             properties: {
               standard_name: {
                 type: "string",
-                description: "标准名称（如「心动课堂3.0」「XX学校好课评价标准」）",
+                description: "标准名称（忠实取自原文标题，如「XX学校课堂观察量表」「学科课堂评价标准」）",
               },
               school_or_group: {
                 type: "string",
@@ -1629,17 +1754,43 @@ export function buildCloudToolsForTurn(params: {
               },
               dimensions: {
                 type: "array",
-                description: "该评价标准拆解出的核心评价维度（建议 3-8 项）",
+                description: "该评价标准拆解出的一级评价维度（建议 3-10 项；若原文含二级指标与等级描述，必须全部填入 sub_indicators）",
                 items: {
                   type: "object",
                   properties: {
-                    name: { type: "string", description: "维度名称（如「情境导入与心动激发」）" },
-                    weight: { type: "number", description: "可选权重或满分分值（如 20）" },
+                    name: { type: "string", description: "一级维度名称（如「主动探究」「教学目标与情境」）" },
+                    weight: { type: "number", description: "可选权重或满分分值（如 25）" },
                     criteria: { type: "string", description: "该维度的核心评价标准说明（≤140字）" },
                     indicators: {
                       type: "array",
                       items: { type: "string" },
-                      description: "2-4 条具体可观测指标",
+                      description: "2-6 条具体可观测指标（无二级细项表时必填）",
+                    },
+                    sub_indicators: {
+                      type: "array",
+                      description: "若原量表包含二级细项指标（如 1.1/1.2/1.3 及等级描述），逐项完整列出",
+                      items: {
+                        type: "object",
+                        properties: {
+                          code: { type: "string", description: "细项编号（如 1.1）" },
+                          name: { type: "string", description: "二级指标名称" },
+                          weight: { type: "number", description: "可选细项分值或权重" },
+                          key_observation: { type: "string", description: "关键观测点或评分要点" },
+                          levels: {
+                            type: "array",
+                            description: "分级表现描述（如 初步尝试 / 有效发生 / 普遍深入 等）",
+                            items: {
+                              type: "object",
+                              properties: {
+                                label: { type: "string", description: "等级名称" },
+                                description: { type: "string", description: "该等级表现描述" },
+                              },
+                              required: ["label", "description"],
+                            },
+                          },
+                        },
+                        required: ["name"],
+                      },
                     },
                   },
                   required: ["name", "criteria"],
@@ -1647,7 +1798,7 @@ export function buildCloudToolsForTurn(params: {
               },
               skill_markdown: {
                 type: "string",
-                description: "可选：完整的 SKILL.md 规范正文；留空时系统自动根据维度高质量合成",
+                description: "可选：完整的 SKILL.md 规范正文；留空时系统自动根据维度与细项高质量合成",
               },
             },
             required: ["standard_name", "summary", "dimensions"],
@@ -3239,25 +3390,11 @@ export async function executeHarnessTool(params: {
     const standardName = cleanCardStr(args.standard_name, 80);
     const schoolOrGroup = cleanCardStr(args.school_or_group, 80);
     const summary = cleanCardStr(args.summary, 260);
-    const rawDims = Array.isArray(args.dimensions) ? args.dimensions : [];
-    const dimensions: ClassroomStandardDimension[] = rawDims
-      .slice(0, 12)
-      .map((item) => {
-        const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-        const dName = cleanCardStr(obj.name, 60);
-        const weightNum = parseRubricWeight(obj.weight);
-        const indicators = Array.isArray(obj.indicators)
-          ? obj.indicators.map((x) => cleanCardStr(x, 120)).filter(Boolean).slice(0, 6)
-          : [];
-        const criteria = cleanCardStr(obj.criteria, 260) || indicators.join("；").slice(0, 260);
-        return {
-          name: dName,
-          ...(weightNum !== undefined ? { weight: weightNum } : {}),
-          criteria,
-          ...(indicators.length > 0 ? { indicators } : {}),
-        };
-      })
-      .filter((d) => d.name && d.criteria);
+    const dimensions = normalizeRubricDimensions(args.dimensions, true);
+    const subIndicatorCount = dimensions.reduce(
+      (acc, d) => acc + (Array.isArray(d.sub_indicators) ? d.sub_indicators.length : 0),
+      0,
+    );
 
     if (!standardName || dimensions.length === 0) {
       return JSON.stringify({ ok: false, error: "评价标准名称或维度列表不能为空，请先提取具体评价维度后再提案。" });
@@ -3266,7 +3403,7 @@ export async function executeHarnessTool(params: {
     const rubric: ClassroomStandardRubric = {
       standard_name: standardName,
       ...(schoolOrGroup ? { school_or_group: schoolOrGroup } : {}),
-      summary: summary || `涵盖 ${dimensions.map((d) => d.name).join("、")} 等 ${dimensions.length} 个核心评价维度。`,
+      summary: summary || `涵盖 ${dimensions.map((d) => d.name).join("、")} 等 ${dimensions.length} 个核心评价维度${subIndicatorCount > 0 ? `（含 ${subIndicatorCount} 条二级细项）` : ""}。`,
       dimensions,
       applicable_scenarios: ["lesson_plan_review", "lesson_plan_generation", "classroom_live_analysis"],
     };
@@ -3291,9 +3428,10 @@ export async function executeHarnessTool(params: {
       ok: true,
       suggested_skill_id: suggestedSkillId,
       dimension_count: dimensions.length,
+      sub_indicator_count: subIndicatorCount,
       markdown_card: markdownCard,
       instruction:
-        "已生成校本课堂评价标准确认卡片（系统会自动将可点击卡片附在回复末尾）！请只用 2 句自然口语告诉老师你已识别出该标准的核心维度，询问是否将其沉淀为本校专属 Skill（审教案、生成教案与课堂实录分析同步生效），无需手写 JSON。",
+        "已生成校本课堂评价标准确认卡片（系统会自动将可点击卡片附在回复末尾）！请只用 2 句自然口语告诉老师你已识别出该标准的核心维度与细项指标，询问是否将其沉淀为本校专属 Skill（审教案、生成教案与课堂实录逐细项分析同步生效），无需手写 JSON。",
     });
   }
 

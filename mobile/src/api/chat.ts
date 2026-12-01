@@ -3138,11 +3138,25 @@ export interface ClassroomLearningPyramidTier {
   kind: 'passive' | 'active';
 }
 
+export interface ClassroomStandardLevelDesc {
+  label: string;
+  description: string;
+}
+
+export interface ClassroomStandardSubIndicator {
+  code?: string;
+  name: string;
+  weight?: number;
+  key_observation?: string;
+  levels?: ClassroomStandardLevelDesc[];
+}
+
 export interface ClassroomStandardDimension {
   name: string;
   weight?: number;
   criteria: string;
   indicators?: string[];
+  sub_indicators?: ClassroomStandardSubIndicator[];
 }
 
 export interface ClassroomStandardRubric {
@@ -3175,13 +3189,26 @@ export interface ClassroomStandardProposal {
   skill_markdown?: string;
 }
 
+export interface ClassroomStandardSubScore {
+  code?: string;
+  name: string;
+  weight?: number;
+  score: number;
+  level?: string;
+  status: '达标' | '部分达标' | '待加强' | string;
+  evidence: string;
+  suggestion: string;
+}
+
 export interface ClassroomStandardDimensionEval {
   name: string;
   weight?: number;
   score: number;
+  level?: string;
   status: '达标' | '部分达标' | '待加强' | string;
   evidence: string;
   suggestion: string;
+  sub_scores?: ClassroomStandardSubScore[];
 }
 
 export interface ClassroomStandardEvaluation {

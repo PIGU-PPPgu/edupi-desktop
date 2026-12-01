@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import csv
 import datetime
 import gc
 import hashlib
@@ -1603,7 +1604,7 @@ def _lookup_material_storage(cfg: dict[str, str], workspace_id: str, material_id
 
 
 def _decode_text_smart(raw_bytes: bytes) -> str:
-    for enc in ("utf-8", "utf-8-sig", "gb18030", "gbk", "latin-1"):
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk", "latin-1"):
         try:
             return raw_bytes.decode(enc)
         except Exception:
@@ -1666,33 +1667,110 @@ def parse_document_bytes(file_name: str, raw_bytes: bytes) -> dict[str, Any]:
                 parts.append(f"\n[表格 {t_idx}]\n" + "\n".join(rows_md))
         units_count = max(1, len(doc.paragraphs))
     elif ext == "xlsx":
-        wb_val = load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=True)
-        wb_frm = load_workbook(io.BytesIO(raw_bytes), data_only=False, read_only=True)
+        use_merged_mode = len(raw_bytes) <= 4_000_000
+        wb_val = load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=not use_merged_mode)
+        wb_frm = load_workbook(io.BytesIO(raw_bytes), data_only=False, read_only=not use_merged_mode)
         units_count = len(wb_val.sheetnames)
         for sname in wb_val.sheetnames[:10]:
             ws_v = wb_val[sname]
             ws_f = wb_frm[sname]
             parts.append(f"## 工作表：{sname}")
             row_lines = []
-            for r_i, (rv, rf) in enumerate(zip(ws_v.iter_rows(values_only=True), ws_f.iter_rows(values_only=True))):
-                if r_i >= 180:
+            if use_merged_mode:
+                # Resolve vertical merges (col 1 & 2 inherit parent dimension/sub-indicator cleanly)
+                # and skip duplicate horizontal merged cells so Chinese rubric sheets stay compact & exact!
+                horiz_skip: set[tuple[int, int]] = set()
+                vert_inherit: dict[tuple[int, int], str] = {}
+                for rng in ws_v.merged_cells.ranges:
+                    top_val = ws_v.cell(rng.min_row, rng.min_col).value
+                    if top_val is None:
+                        top_val = ws_f.cell(rng.min_row, rng.min_col).value
+                    top_txt = "" if top_val is None else str(top_val).strip().replace("\n", " ")
+                    for rr in range(rng.min_row, min(rng.max_row, 200) + 1):
+                        for cc in range(rng.min_col, min(rng.max_col, 24) + 1):
+                            if cc > rng.min_col:
+                                horiz_skip.add((rr, cc))
+                            elif rr > rng.min_row:
+                                if rng.min_col <= 2 and top_txt:
+                                    vert_inherit[(rr, cc)] = top_txt
+                                elif top_txt:
+                                    vert_inherit[(rr, cc)] = "(同上)"
+                max_r = min(ws_v.max_row or 0, 200)
+                max_c = min(ws_v.max_column or 0, 24)
+                for rr in range(1, max_r + 1):
+                    cells: list[str] = []
+                    for cc in range(1, max_c + 1):
+                        if (rr, cc) in horiz_skip:
+                            continue
+                        cv = ws_v.cell(rr, cc).value
+                        cf = ws_f.cell(rr, cc).value
+                        val = cv if cv is not None else cf
+                        s = "" if val is None else str(val).strip().replace("\n", " ")
+                        if not s and (rr, cc) in vert_inherit:
+                            s = vert_inherit[(rr, cc)]
+                        cells.append(s)
+                    while cells and not cells[-1]:
+                        cells.pop()
+                    if any(cells):
+                        row_lines.append("| " + " | ".join(cells) + " |")
+                        if len(row_lines) == 1:
+                            row_lines.append("| " + " | ".join(["---"] * len(cells)) + " |")
+                if (ws_v.max_row or 0) > 200:
                     row_lines.append("...（已截断后续行）")
-                    break
-                cells = []
-                non_empty = False
-                for cv, cf in zip(rv[:20], rf[:20]):
-                    val = cv if cv is not None else cf
-                    s = "" if val is None else str(val).strip().replace("\n", " ")
-                    if s:
-                        non_empty = True
-                    cells.append(s)
-                if non_empty:
-                    row_lines.append("| " + " | ".join(cells) + " |")
-                    if len(row_lines) == 1:
-                        row_lines.append("| " + " | ".join(["---"] * len(cells)) + " |")
+            else:
+                for r_i, (rv, rf) in enumerate(zip(ws_v.iter_rows(values_only=True), ws_f.iter_rows(values_only=True))):
+                    if r_i >= 180:
+                        row_lines.append("...（已截断后续行）")
+                        break
+                    cells = []
+                    for cv, cf in zip(rv[:20], rf[:20]):
+                        val = cv if cv is not None else cf
+                        cells.append("" if val is None else str(val).strip().replace("\n", " "))
+                    while cells and not cells[-1]:
+                        cells.pop()
+                    if any(cells):
+                        row_lines.append("| " + " | ".join(cells) + " |")
+                        if len(row_lines) == 1:
+                            row_lines.append("| " + " | ".join(["---"] * len(cells)) + " |")
             parts.append("\n".join(row_lines))
         wb_val.close()
         wb_frm.close()
+    elif ext in ("csv", "tsv"):
+        delim = "\t" if ext == "tsv" else ","
+        raw_txt = _decode_text_smart(raw_bytes)
+        reader_csv = csv.reader(io.StringIO(raw_txt), delimiter=delim)
+        row_lines = []
+        seen_table_header = False
+        last_col0 = ""
+        last_col1 = ""
+        for r_i, raw_row in enumerate(reader_csv):
+            if r_i >= 220:
+                row_lines.append("...（已截断后续行）")
+                break
+            cells = [str(c or "").strip().replace("\n", " ") for c in raw_row[:24]]
+            while cells and not cells[-1]:
+                cells.pop()
+            if not any(cells):
+                continue
+            non_empty_cnt = sum(1 for c in cells if c)
+            if not seen_table_header and non_empty_cnt >= 3:
+                seen_table_header = True
+            elif seen_table_header and len(cells) >= 3:
+                if cells[0]:
+                    last_col0 = cells[0]
+                    last_col1 = cells[1] if len(cells) > 1 else ""
+                elif any(cells[1:]):
+                    if last_col0:
+                        cells[0] = last_col0
+                    if len(cells) > 1 and cells[1]:
+                        last_col1 = cells[1]
+                    elif len(cells) > 2 and any(cells[2:]) and last_col1:
+                        cells[1] = last_col1
+            row_lines.append("| " + " | ".join(cells) + " |")
+            if len(row_lines) == 1:
+                row_lines.append("| " + " | ".join(["---"] * len(cells)) + " |")
+        units_count = max(1, len(row_lines))
+        parts.append("\n".join(row_lines))
     elif ext == "pptx":
         prs = Presentation(io.BytesIO(raw_bytes))
         units_count = len(prs.slides)
@@ -2438,7 +2516,7 @@ def build_bundle_bytes(cfg: dict[str, str], workspace_id: str, body: dict[str, A
 # M57: True Background Classroom Recording Processor (No 60s Edge Limit!)
 #   1. Parallel OpenAI gpt-4o-mini-transcribe (whisper-1 / Qwen HTTP fallback)
 #   2. Parallel AI Structured Analysis (Summary, Knowledge Points, Chapters,
-#      Seewo-style Mind Map, Bloom/4MAT Questioning Analysis) + Transcript Polish
+#      Knowledge Mind Map, Multi-Dim Teaching & Questioning Analysis) + Transcript Polish
 #   3. Live Postgres progress updates + Apple APNs Push on BOTH success & failure
 # ============================================================================
 
@@ -2672,29 +2750,50 @@ def _call_chat_llm(
 
     last_err = ""
     for base_url, api_key, model_id in candidates:
+        disable_thinking = bool(
+            re.search(r"dashscope|qianwen|intelliedu", base_url, flags=re.IGNORECASE)
+            or model_id.lower().startswith("qwen")
+        )
+        req_payload: dict[str, Any] = {
+            "model": model_id,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if disable_thinking:
+            req_payload["enable_thinking"] = False
         try:
-            raw = _http_req(
-                f"{base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "User-Agent": "EduPi-Cloud-Runtime/2.0",
-                },
-                data=json.dumps(
-                    {
-                        "model": model_id,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        "max_tokens": max_tokens,
-                        "temperature": temperature,
+            try:
+                raw = _http_req(
+                    f"{base_url}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "EduPi-Cloud-Runtime/2.0",
                     },
-                    ensure_ascii=False,
-                ).encode("utf-8"),
-                method="POST",
-                timeout=timeout,
-            )
+                    data=json.dumps(req_payload, ensure_ascii=False).encode("utf-8"),
+                    method="POST",
+                    timeout=timeout,
+                )
+            except urllib.error.HTTPError as he:
+                if he.code in (400, 422) and "enable_thinking" in req_payload:
+                    req_payload.pop("enable_thinking", None)
+                    raw = _http_req(
+                        f"{base_url}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                            "User-Agent": "EduPi-Cloud-Runtime/2.0",
+                        },
+                        data=json.dumps(req_payload, ensure_ascii=False).encode("utf-8"),
+                        method="POST",
+                        timeout=timeout,
+                    )
+                else:
+                    raise
             data = json.loads(raw.decode("utf-8", errors="ignore"))
             msg = ((data.get("choices") or [{}])[0].get("message") or {})
             content = str(msg.get("content") or "").strip()
@@ -3109,13 +3208,13 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         if len(transcript) < 12:
             raise RuntimeError("当前录音暂无可用语音内容，请确认麦克风录入了清晰声音后重试")
 
-        # Phase 2: 4-Way Parallel Structured Classroom Analysis (Core / Deep Seewo / Dedicated School Standards / Polish)
+        # Phase 2: 4-Way Parallel Structured Classroom Analysis (Core / Deep Multi-Dim / Dedicated School Standards / Polish)
         _patch_classroom_recording(
             cfg,
             ws_id,
             rec_id,
             {
-                "processing_stage": "正在并发生成 AI 总结、思维图谱、希沃全维分析与校本标准打分…",
+                "processing_stage": "正在并发生成 AI 总结、思维图谱、全维度教学分析与校本标准打分…",
                 "processing_progress": 74,
             },
         )
@@ -3128,7 +3227,7 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
 
         # Pass 1: Core Overview + Mind Map + Behavior Timeline + PTA + Learning Pyramid + New Curriculum + Reconstruction
         core_sys = (
-            "你是资深中小学学科教研专家与课堂智能反馈分析师（水准对标希沃课堂智能反馈完整报告，结合北师大/华东师大课堂分析模型）。\n"
+            "你是资深中小学学科教研专家与课堂智能反馈分析师（结合北师大/华东师大与新课标课堂行为分析模型）。\n"
             "严格遵守证据红线：所有结论、时间段、思维导图都必须 100% 源自真实课堂转写与声学指标，严禁编造视觉/摄像头画面数据（如举手人数、专注度等）！\n"
             "只输出合法 JSON（严禁输出 Markdown 代码块、严禁在中文字符串内部使用英文双引号 \"，引述请一律用「」）：\n"
             "{\n"
@@ -3192,7 +3291,7 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         # Pass 2: Deep Questioning (Scatter / IRE / Bloom / 4MAT / Feedback 5-Types) + Flanders 5-Dim + S-T/Rt-Ch
         # (Strictly grounded in real transcript; NO hallucinated wait/response second buckets!)
         deep_sys = (
-            "你是资深中小学课堂观察与定量分析专家（对标希沃课堂智能反馈：提问有效性、IRE、布鲁姆、4MAT、教师理答评价、弗兰德斯 5 维互动分析、S-T 与 Rt-Ch 教学模式）。\n"
+            "你是资深中小学课堂观察与定量分析专家（专攻提问有效性、IRE、布鲁姆、4MAT、教师理答评价、弗兰德斯 5 维互动分析、S-T 与 Rt-Ch 教学模式）。\n"
             "严格遵守证据红线：所有统计与原话必须源自真实课堂转写与声学数据，严禁凭空编造未发生过的学生原话！\n"
             "只输出合法 JSON（严禁输出 Markdown 代码块、严禁在中文字符串内部使用英文双引号 \"，引述请一律用「」）：\n"
             "{\n"
@@ -3279,30 +3378,65 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         def _run_standards_pass() -> list[dict[str, Any]]:
             if not normalized_stds:
                 return []
-            std_lines = ["以下是本校/集团启用的课堂教学评价标准，请严格逐个标准、逐个维度对照真实课堂逐字稿打分并引用课堂原话证据："]
+            has_hierarchical = False
+            std_lines = [
+                "以下是本校/集团启用的课堂教学评价标准，请严格逐个标准、逐个一级维度及全部二级细项对照真实课堂逐字稿与声学数据客观打分，并引用真实课堂原话或具体环节作为依据："
+            ]
             for st in normalized_stds:
                 std_lines.append(f"\n【标准 ID={st['skill_id']}｜名称={st['standard_name']}｜机构={st['school_or_group'] or '本校'}】")
                 if st["dimensions"]:
                     for idx_d, d in enumerate(st["dimensions"], 1):
                         w_val = _safe_int(d.get("weight"), 0, 0, 100)
                         w_txt = f"（权重/分值 {w_val}）" if w_val > 0 else ""
-                        inds = "；".join(str(x) for x in (d.get("indicators") or [])[:4])
-                        std_lines.append(
-                            f"  {idx_d}. {d.get('name', '')}{w_txt}：{d.get('criteria', '')}"
-                            + (f"｜观测点：{inds}" if inds else "")
-                        )
+                        subs = [s for s in (d.get("sub_indicators") or []) if isinstance(s, dict) and str(s.get("name") or "").strip()][:8]
+                        if subs:
+                            has_hierarchical = True
+                            std_lines.append(f"  {idx_d}. {d.get('name', '')}{w_txt}：{d.get('criteria', '')}")
+                            for s_item in subs:
+                                scode = str(s_item.get("code") or "").strip()
+                                sname = str(s_item.get("name") or "").strip()
+                                sw = _safe_int(s_item.get("weight"), 0, 0, 100)
+                                sw_txt = f"（分值/权重 {sw}）" if sw > 0 else ""
+                                kobs = str(s_item.get("key_observation") or "").strip()
+                                prefix = f"{scode} " if scode else ""
+                                std_lines.append(f"     - 二级细项 {prefix}{sname}{sw_txt}" + (f"｜观测点：{kobs}" if kobs else ""))
+                                lvs = [lv for lv in (s_item.get("levels") or []) if isinstance(lv, dict) and str(lv.get("label") or "").strip()][:5]
+                                if lvs:
+                                    lv_txt = "；".join(f"[{lv.get('label', '')}] {str(lv.get('description') or '')[:90]}" for lv in lvs)
+                                    std_lines.append(f"       等级标尺：{lv_txt}")
+                        else:
+                            inds = "；".join(str(x) for x in (d.get("indicators") or [])[:5])
+                            std_lines.append(
+                                f"  {idx_d}. {d.get('name', '')}{w_txt}：{d.get('criteria', '')}"
+                                + (f"｜观测点：{inds}" if inds else "")
+                            )
                 elif st["content"]:
-                    std_lines.append(f"  标准正文：{st['content'][:1200]}")
+                    std_lines.append(f"  标准正文：{st['content'][:1600]}")
 
-            std_sys = (
-                "你是资深学校教研督导与听评课专家。请严格对照本校课堂评价标准的每一个维度，基于真实课堂逐字稿进行客观、诚实的逐项达标评估。\n"
-                "证据红线：evidence 必须引用本节真实课堂原话或具体教学环节（若某维度在课堂中未体现，如实打低分并写明「本节未见明显体现」），严禁编造！\n"
-                "只输出合法 JSON（严禁 Markdown 代码块、严禁中文字符串内部用英文双引号 \"）：\n"
-                '{"standard_evaluations":[{"skill_id":"标准ID","standard_name":"标准名称","overall_score":82,"overall_verdict":"良好达标","summary":"2句概括整体达成亮点与核心缺口（不超过110字）","dimensions":[{"name":"维度名（与标准逐字一致）","weight":20,"score":85,"status":"达标","evidence":"真实课堂原话或具体环节依据（不超过75字）","suggestion":"下节课可直接落地的改进动作（不超过75字）"}]}]}\n'
-                "硬性要求：每个标准的 dimensions 必须覆盖全部维度，不得遗漏；score 为 0-100 整数（完全未体现可打 0-40）；status 严格对应：>=80填达标、60-79填部分达标、<60填待加强。"
-            )
+            if has_hierarchical:
+                std_sys = (
+                    "你是资深学校教研督导与听评课专家。请严格对照本校课堂评价标准的每一个一级维度及其下每一条二级细项指标，基于真实课堂逐字稿与声学时间比例进行客观、诚实的逐项达标评估。\n"
+                    "证据红线：evidence 必须引用本节真实课堂原话、具体教学环节或实测师生时长占比（若某细项在课堂中未体现，如实打低分并写明「本节未见明显体现」），严禁编造！\n"
+                    "只输出合法 JSON（严禁 Markdown 代码块、严禁中文字符串内部用英文双引号 \"）：\n"
+                    '{"standard_evaluations":[{"skill_id":"标准ID","standard_name":"标准名称","overall_score":82,"overall_verdict":"良好达标","summary":"2句概括整体达成亮点与核心缺口（不超过110字）","dimensions":[{"name":"一级维度名（与标准逐字一致）","weight":0,"score":82,"level":"对应表现等级（如有效发生）","status":"达标","evidence":"该一级维度整体课堂依据（不超过65字）","suggestion":"该维度核心改进动作（不超过65字）","sub_scores":[{"code":"1.1","name":"二级细项名（与标准逐字一致）","weight":0,"score":84,"level":"严格匹配该细项等级标尺中的等级名","status":"达标","evidence":"真实课堂原话或实测依据（不超过55字）","suggestion":"具体可落地改进建议（不超过50字）"}]}]}]}\n'
+                    "硬性要求：\n"
+                    "1. 每个标准的 dimensions 必须完整覆盖全部一级维度；凡含二级细项的维度，sub_scores 必须 100% 覆盖全部二级细项（如 1.1~4.3），绝不遗漏任何一条！\n"
+                    "2. score 为 0-100 整数（完全未体现可打 0-40）；level 严格从该细项提供的等级标尺名称中选取（若该细项未提供等级标尺则留空字符串）。\n"
+                    "3. status 严格对应：>=80填达标、60-79填部分达标、<60填待加强。\n"
+                    "4. 涉及师生时间比例（如讲授占比、学生主动学习占比、连续讲授时长）的细项，必须优先以输入中给出的实测声学时长比例和最长连讲秒数作为评分依据。"
+                )
+            else:
+                std_sys = (
+                    "你是资深学校教研督导与听评课专家。请严格对照本校课堂评价标准的每一个维度，基于真实课堂逐字稿进行客观、诚实的逐项达标评估。\n"
+                    "证据红线：evidence 必须引用本节真实课堂原话或具体教学环节（若某维度在课堂中未体现，如实打低分并写明「本节未见明显体现」），严禁编造！\n"
+                    "只输出合法 JSON（严禁 Markdown 代码块、严禁中文字符串内部用英文双引号 \"）：\n"
+                    '{"standard_evaluations":[{"skill_id":"标准ID","standard_name":"标准名称","overall_score":82,"overall_verdict":"良好达标","summary":"2句概括整体达成亮点与核心缺口（不超过110字）","dimensions":[{"name":"维度名（与标准逐字一致）","weight":20,"score":85,"status":"达标","evidence":"真实课堂原话或具体环节依据（不超过75字）","suggestion":"下节课可直接落地的改进动作（不超过75字）"}]}]}\n'
+                    "硬性要求：每个标准的 dimensions 必须覆盖全部维度，不得遗漏；score 为 0-100 整数（完全未体现可打 0-40）；status 严格对应：>=80填达标、60-79填部分达标、<60填待加强。"
+                )
             std_usr = "\n".join(std_lines) + "\n\n" + analysis_user
-            obj, _ = _call_json_with_retry(std_sys, std_usr, 2600, 0.18, 90.0)
+            max_tok_std = 4400 if has_hierarchical else 2600
+            timeout_std = 110.0 if has_hierarchical else 90.0
+            obj, _ = _call_json_with_retry(std_sys, std_usr, max_tok_std, 0.16, timeout_std)
             return obj.get("standard_evaluations") if isinstance(obj.get("standard_evaluations"), list) else []
 
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -3702,20 +3836,156 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
 
             ref_dims = ref_std.get("dimensions") or []
             ref_has_explicit_weights = bool(ref_dims) and any(_safe_int(rd.get("weight"), 0, 0, 100) > 0 for rd in ref_dims[:12])
+
+            def _infer_level_label(score_val: int, raw_label: Any, ref_levels: Any, *, allow_fallback: bool = True) -> str:
+                lbl_s = str(raw_label or "").strip().lstrip("□☐☑✓•·- ")[:24]
+                lv_list = [
+                    str(lv.get("label") or "").strip().lstrip("□☐☑✓•·- ")[:24]
+                    for lv in (ref_levels or [])
+                    if isinstance(lv, dict) and str(lv.get("label") or "").strip()
+                ]
+                if lv_list:
+                    if lbl_s:
+                        for lv_name in lv_list:
+                            if lbl_s == lv_name or lv_name in lbl_s or lbl_s in lv_name:
+                                return lv_name
+                    if not allow_fallback:
+                        return ""
+                    # Detect high->low ordering (e.g. 优秀/良好/合格 or A/B/C or 普遍深入/有效发生/初步尝试)
+                    first_l, last_l = lv_list[0], lv_list[-1]
+                    is_high_to_low = bool(
+                        len(lv_list) >= 2
+                        and (
+                            re.search(r"优秀|卓越|突出|普遍|深入|高阶|一级|特优|^A(\b|级|等|$)", first_l)
+                            or re.search(r"不合格|待改进|待加强|较差|初步|未达|低阶|^C(\b|级|等|$)|^D(\b|级|等|$)", last_l)
+                        )
+                    )
+                    ordered_low_to_high = list(reversed(lv_list)) if is_high_to_low else lv_list
+                    if len(ordered_low_to_high) >= 3:
+                        if score_val >= 82:
+                            return ordered_low_to_high[-1]
+                        if score_val >= 60:
+                            return ordered_low_to_high[len(ordered_low_to_high) // 2]
+                        return ordered_low_to_high[0]
+                    if len(ordered_low_to_high) == 2:
+                        return ordered_low_to_high[-1] if score_val >= 72 else ordered_low_to_high[0]
+                    return ordered_low_to_high[0]
+                return lbl_s
+
             if ref_dims:
                 for rd in ref_dims[:12]:
-                    rname = str(rd.get("name") or "").strip()[:48]
+                    rname = str(rd.get("name") or "").strip()[:72]
                     rweight = _safe_int(rd.get("weight"), 0, 0, 100)
                     matched_dm = llm_by_name.get(rname)
                     if not matched_dm:
+                        rn_key = _norm_std_key(rname)
                         for k_name, cand_dm in llm_by_name.items():
-                            if rname in k_name or k_name in rname:
+                            kn_key = _norm_std_key(k_name)
+                            if rn_key and kn_key and (rn_key in kn_key or kn_key in rn_key):
                                 matched_dm = cand_dm
                                 break
-                    if matched_dm:
+
+                    ref_subs = [
+                        rs for rs in (rd.get("sub_indicators") or [])
+                        if isinstance(rs, dict) and str(rs.get("name") or "").strip()
+                    ][:8]
+                    sub_scores_out: list[dict[str, Any]] = []
+                    if ref_subs:
+                        raw_subs_list = [
+                            ss for ss in ((matched_dm or {}).get("sub_scores") or [])
+                            if isinstance(ss, dict) and (str(ss.get("name") or "").strip() or str(ss.get("code") or "").strip())
+                        ]
+                        used_sub_i: set[int] = set()
+                        ref_sub_has_weights = any(_safe_int(rs.get("weight"), 0, 0, 100) > 0 for rs in ref_subs)
+                        for rs in ref_subs:
+                            rs_code = str(rs.get("code") or "").strip()[:16]
+                            rs_name = str(rs.get("name") or "").strip()[:72]
+                            rs_weight = _safe_int(rs.get("weight"), 0, 0, 100)
+                            rs_levels = rs.get("levels") or []
+                            matched_sub: dict[str, Any] | None = None
+                            matched_sub_idx: int | None = None
+                            rs_code_norm = _norm_std_key(rs_code)
+                            rs_name_norm = _norm_std_key(rs_name)
+                            # 1) Exact code match
+                            if rs_code_norm:
+                                for si, cand_s in enumerate(raw_subs_list):
+                                    if si in used_sub_i:
+                                        continue
+                                    if _norm_std_key(cand_s.get("code")) == rs_code_norm:
+                                        matched_sub, matched_sub_idx = cand_s, si
+                                        break
+                            # 2) Exact or substring name match
+                            if matched_sub is None and rs_name_norm:
+                                for si, cand_s in enumerate(raw_subs_list):
+                                    if si in used_sub_i:
+                                        continue
+                                    cn = _norm_std_key(cand_s.get("name"))
+                                    if cn and (cn == rs_name_norm or rs_name_norm in cn or cn in rs_name_norm):
+                                        matched_sub, matched_sub_idx = cand_s, si
+                                        break
+                            if matched_sub_idx is not None:
+                                used_sub_i.add(matched_sub_idx)
+                            if matched_sub:
+                                s_sc = _safe_int(matched_sub.get("score"), 0, 0, 100)
+                                s_st = "达标" if s_sc >= 80 else ("部分达标" if s_sc >= 60 else "待加强")
+                                s_lv = _infer_level_label(s_sc, matched_sub.get("level"), rs_levels)
+                                sub_item: dict[str, Any] = {
+                                    "name": rs_name,
+                                    "weight": rs_weight if ref_sub_has_weights else 0,
+                                    "score": s_sc,
+                                    "status": s_st,
+                                    "evidence": str(matched_sub.get("evidence") or "本节转写中未见充分佐证").strip()[:140],
+                                    "suggestion": str(matched_sub.get("suggestion") or "").strip()[:140],
+                                }
+                                if rs_code:
+                                    sub_item["code"] = rs_code
+                                if s_lv:
+                                    sub_item["level"] = s_lv
+                                sub_scores_out.append(sub_item)
+                            else:
+                                s_lv = _infer_level_label(0, "", rs_levels, allow_fallback=False)
+                                sub_item = {
+                                    "name": rs_name,
+                                    "weight": rs_weight if ref_sub_has_weights else 0,
+                                    "score": 0,
+                                    "status": "待加强",
+                                    "evidence": "本节课堂转写中未明显体现该二级细项",
+                                    "suggestion": f"下节课可对照「{rs_code + ' ' if rs_code else ''}{rs_name}」补充对应环节",
+                                }
+                                if rs_code:
+                                    sub_item["code"] = rs_code
+                                if s_lv:
+                                    sub_item["level"] = s_lv
+                                sub_scores_out.append(sub_item)
+
+                    if sub_scores_out:
+                        # Deterministic parent dimension score aligned strictly with its sub-scores!
+                        if all(ss["weight"] > 0 for ss in sub_scores_out):
+                            sub_w_sum = sum(ss["weight"] for ss in sub_scores_out)
+                            d_score = int(round(sum(ss["score"] * ss["weight"] for ss in sub_scores_out) / float(sub_w_sum)))
+                        else:
+                            d_score = int(round(sum(ss["score"] for ss in sub_scores_out) / float(len(sub_scores_out))))
+                        d_score = max(0, min(100, d_score))
+                        d_status = "达标" if d_score >= 80 else ("部分达标" if d_score >= 60 else "待加强")
+                        first_ref_levels = ref_subs[0].get("levels") if ref_subs else None
+                        d_level = _infer_level_label(d_score, (matched_dm or {}).get("level"), first_ref_levels)
+                        dim_entry: dict[str, Any] = {
+                            "name": rname,
+                            "weight": rweight if ref_has_explicit_weights else 0,
+                            "score": d_score,
+                            "status": d_status,
+                            "evidence": str((matched_dm or {}).get("evidence") or sub_scores_out[0]["evidence"]).strip()[:150],
+                            "suggestion": str((matched_dm or {}).get("suggestion") or next((ss["suggestion"] for ss in sub_scores_out if ss["suggestion"]), "")).strip()[:150],
+                            "sub_scores": sub_scores_out,
+                        }
+                        if d_level:
+                            dim_entry["level"] = d_level
+                        dims_out.append(dim_entry)
+                    elif matched_dm:
                         d_score = _safe_int(matched_dm.get("score"), 0, 0, 100)
                         d_status = "达标" if d_score >= 80 else ("部分达标" if d_score >= 60 else "待加强")
-                        dims_out.append({
+                        d_level = str(matched_dm.get("level") or "").strip()[:24]
+                        dim_entry = {
                             "name": rname,
                             # Never allow LLM to hallucinate spurious weight on an unweighted rubric!
                             "weight": rweight if ref_has_explicit_weights else 0,
@@ -3723,7 +3993,10 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
                             "status": d_status,
                             "evidence": str(matched_dm.get("evidence") or "本节转写中未见充分佐证").strip()[:150],
                             "suggestion": str(matched_dm.get("suggestion") or "").strip()[:150],
-                        })
+                        }
+                        if d_level:
+                            dim_entry["level"] = d_level
+                        dims_out.append(dim_entry)
                     else:
                         dims_out.append({
                             "name": rname,
@@ -3738,7 +4011,7 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
                     d_score = _safe_int(dm.get("score"), 0, 0, 100)
                     d_status = "达标" if d_score >= 80 else ("部分达标" if d_score >= 60 else "待加强")
                     dims_out.append({
-                        "name": str(dm.get("name") or "").strip()[:48],
+                        "name": str(dm.get("name") or "").strip()[:72],
                         "weight": _safe_int(dm.get("weight"), 0, 0, 100),
                         "score": d_score,
                         "status": d_status,
@@ -3800,10 +4073,21 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         md_sections = [f"## 课程总览\n\n{narrative_summary}"]
         if standard_evaluations:
             for se in standard_evaluations:
-                dim_md = "\n".join(
-                    f"- **{d['name']}**（{d['score']}分 · {d['status']}）：{d['evidence']}" + (f" 建议：{d['suggestion']}" if d["suggestion"] else "")
-                    for d in se["dimensions"]
-                )
+                dim_lines_md: list[str] = []
+                for d in se["dimensions"]:
+                    lv_tag = f" · {d['level']}" if d.get("level") else ""
+                    dim_lines_md.append(
+                        f"- **{d['name']}**（{d['score']}分{lv_tag} · {d['status']}）：{d['evidence']}"
+                        + (f" 建议：{d['suggestion']}" if d["suggestion"] else "")
+                    )
+                    for ss in (d.get("sub_scores") or []):
+                        sc_p = f"{ss['code']} " if ss.get("code") else ""
+                        slv = f" · {ss['level']}" if ss.get("level") else ""
+                        dim_lines_md.append(
+                            f"  - {sc_p}{ss['name']}（{ss['score']}分{slv} · {ss['status']}）：{ss['evidence']}"
+                            + (f" 建议：{ss['suggestion']}" if ss.get("suggestion") else "")
+                        )
+                dim_md = "\n".join(dim_lines_md)
                 md_sections.append(f"## 本校标准评估：{se['standard_name']}（{se['overall_score']}分 · {se['overall_verdict']}）\n\n{se['summary']}\n\n{dim_md}")
         if knowledge_points:
             md_sections.append("## 核心知识点\n\n" + "\n".join(f"- **{kp['title']}**：{kp['desc']}" for kp in knowledge_points))

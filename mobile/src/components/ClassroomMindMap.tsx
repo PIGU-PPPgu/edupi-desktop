@@ -1,4 +1,4 @@
-// M57: Seewo-Inspired Interactive Horizontal Tree SVG Mind Map for Classroom Recordings
+// M57-M59: EduPi Interactive Horizontal Tree SVG Mind Map for Classroom Recordings
 // Balanced left-right layout with smooth cubic Bezier connectors, clean zoom controls & outline toggle.
 
 import React, { useMemo, useState } from 'react';
