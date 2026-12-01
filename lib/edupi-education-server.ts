@@ -13,6 +13,7 @@ import { projectTeacherContextSnapshot } from "./edupi-onboarding-server";
 import type { TeacherContextSnapshot } from "./edupi-onboarding-types";
 import { activeBridgeIdentity } from "./edupi-bridge-manifest";
 import { readEduPiEducationSnapshot } from "./edupi-core-snapshot";
+import { readDesktopAnticipatoryLedger } from "./edupi-core-v2";
 import { bindTaskSessionFile, readTaskSessionFile, taskSessionFile } from "./edupi-task-session-store";
 import { projectTaskSessionBindings } from "./edupi-task-sessions";
 import { getLiveSessionSnapshots, getRpcSession, getRunningRpcSessionIds } from "./rpc-manager";
@@ -93,6 +94,24 @@ export async function projectEducationContract(snapshot: EducationSnapshot): Pro
   const studentNames = new Map<string,number>();
   const studentMetadata = new Map(generated?.studentMetadata.map((student) => [student.student_id, student]) || []);
   for (const student of generated?.studentMetadata || []) studentNames.set(student.name,(studentNames.get(student.name) || 0) + 1);
+  const artifactById = new Map((generated?.artifacts || []).map((art) => [art.artifact_id, art]));
+  const artifactByPath = new Map((generated?.artifacts || []).map((art) => [art.relative_path, art]));
+  const anticipatoryLedger = readDesktopAnticipatoryLedger(undefined, snapshot.dataRoot.root);
+  const calendarPreparedArtifacts = anticipatoryLedger.deliveries
+    .filter((delivery) => Boolean(delivery.source_event_id && delivery.verified_readback && delivery.relative_path))
+    .map((delivery) => {
+      const live = artifactById.get(delivery.artifact_id) || artifactByPath.get(delivery.relative_path);
+      return {
+        artifact_id: live?.artifact_id || delivery.artifact_id,
+        title: live?.title || delivery.title,
+        relative_path: live?.relative_path || delivery.relative_path,
+        source_event_id: delivery.source_event_id,
+        due_date: delivery.due_date,
+        available: Boolean(live && live.available !== false),
+        size_bytes: live?.size_bytes ?? delivery.size_bytes,
+        generated_at: delivery.generated_at,
+      };
+    });
   return {
     ...contract,
     students: contract.students.map((student) => {
@@ -101,6 +120,7 @@ export async function projectEducationContract(snapshot: EducationSnapshot): Pro
     }),
     studentNameCounts: Object.fromEntries(studentNames),
     generatedArtifacts: generated?.artifacts || [],
+    calendarPreparedArtifacts,
     teacherMaterials: generated?.teacherMaterials || [],
     workspaceResourcesUnavailable: generated === null,
     generatedArtifactsUnavailable: generated === null || generated.artifacts === null,

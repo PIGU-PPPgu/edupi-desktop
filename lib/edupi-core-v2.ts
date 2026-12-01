@@ -714,6 +714,7 @@ export function extractDesktopAnticipatoryEventsFromWorkspace(
       title,
       due_date: item.date!,
       source: "calendar",
+      ...(item.id ? { source_event_id: item.id } : {}),
       ...(item.notes ? { notes: item.notes } : {}),
       ...(item.type ? { event_type: item.type } : {}),
       ...(eventClassId ? { class_id: eventClassId } : {}),
@@ -1199,6 +1200,8 @@ export function planDesktopAnticipatoryDeliveries(params: {
       continue;
     }
 
+    const eventSource = ev.source || "calendar";
+    const resolvedSourceEventId = ev.source_event_id || (eventSource === "calendar" && ev.id ? ev.id : undefined);
     usedRuns += 1;
     usedTokens += sc.estimated_tokens;
     scheduled.push({
@@ -1212,10 +1215,10 @@ export function planDesktopAnticipatoryDeliveries(params: {
       lead_days: sc.lead_days,
       estimated_tokens: sc.estimated_tokens,
       output_format: sc.output_format,
-      source: ev.source || "calendar",
+      source: eventSource,
       ...(ev.notes ? { notes: ev.notes } : {}),
       ...(ev.task_id ? { task_id: ev.task_id } : {}),
-      ...(ev.source_event_id ? { source_event_id: ev.source_event_id } : {}),
+      ...(resolvedSourceEventId ? { source_event_id: resolvedSourceEventId } : {}),
       ...(ev.material_id ? { material_id: ev.material_id } : {}),
       ...(ev.deliverables?.length ? { deliverables: ev.deliverables } : {}),
       ...(ev.executable_by_core_prep ? { executable_by_core_prep: true } : {}),

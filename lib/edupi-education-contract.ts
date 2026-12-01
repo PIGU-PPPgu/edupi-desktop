@@ -459,12 +459,24 @@ export type EducationTeacherMaterial = {
   external_send: false;
 };
 
+export type EducationCalendarPreparedArtifact = {
+  artifact_id: string;
+  title: string;
+  relative_path: string;
+  source_event_id: string | null;
+  due_date: string;
+  available: boolean;
+  size_bytes: number;
+  generated_at: string;
+};
+
 export type EducationContract = {
   cloudScope?: string;
   teacherMaterials?: EducationTeacherMaterial[];
   workspaceResourcesUnavailable?: boolean;
   generatedArtifactsUnavailable?: boolean;
   generatedArtifacts?: Array<{ artifact_id: string; title: string; relative_path: string; available?: boolean; session_id: string; task_id: string | null; updated_at: string; size_bytes: number; origin?: "preparation"; access?: "editable" | "read_only" }>;
+  calendarPreparedArtifacts?: EducationCalendarPreparedArtifact[];
   entityDeletionCount?: number;
   entityDeletionHistoryCount?: number;
   entityDeletionLedgerUnavailable?: boolean;

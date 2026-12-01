@@ -6,7 +6,7 @@ import ts from "typescript";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const names = ["edupi-work-case", "edupi-task-board", "edupi-task-category", "edupi-workbench", "edupi-teacher-task-form", "edupi-foreground", "edupi-recognition-markers", "edupi-calendar-model", "edupi-calendar-form-time", "edupi-operation-history"];
+const names = ["edupi-work-case", "edupi-task-board", "edupi-task-category", "edupi-workbench", "edupi-teacher-task-form", "edupi-foreground", "edupi-recognition-markers", "edupi-calendar-model", "edupi-calendar-form-time", "edupi-operation-history", "edupi-task-artifacts"];
 const libraries = Object.fromEntries(await Promise.all(names.map(async name => [`@/lib/${name}`, await jiti.import(`../lib/${name}.ts`)])));
 const { buildEducationContract } = await jiti.import("../lib/edupi-education-contract.ts");
 const policy = { today: "2026-10-26", graceDays: 3, pinnedTaskIds: [] };
@@ -43,6 +43,7 @@ function mount(name, initialProps = {}, controlled = true, componentName = name,
     "@/hooks/useModalDismiss": { useModalDismiss: () => hooks.useRef(null) },
     "./EduPiOperationHistory": { EduPiOperationHistory: "operation-history" },
     "./EduPiActionIcon": { EduPiIconButton: "icon-button" },
+    "./EduPiTaskArtifacts": { EduPiTaskArtifacts: "task-artifacts" },
     "./EduPiScheduleConflictReview": { EduPiScheduleConflictReview: "conflict-review" },
     "./AffectSegmentedControl": { SegmentedControl: "segmented-control" },
   };
@@ -1046,4 +1047,39 @@ test("leaving the calendar during deletion releases all focus tracking and ignor
   finish(true); await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.app.props.selection.sourceId, "calendar-a"); assert.deepEqual(f.dom.focused, []);
   assert.equal(f.dom.focusListeners.size, 0); assert.equal(f.dom.otherListenerCount, 0);
+});
+
+test("calendar detail exposes verified calendar-originated prepared artifacts and opens them with onOpenFile", () => {
+  const opened = [];
+  const data = {
+    ...buildEducationContract({
+      workspace: "/teacher-workspace",
+      calendar: [{ id: "cal-parent-meeting", date: "2026-12-05", date_status: "explicit", name: "初二上学期家长会", preparation_status: "read_only" }],
+    }),
+    calendarPreparedArtifacts: [{
+      artifact_id: "art-cal-1",
+      title: "家长会沟通方案.docx",
+      relative_path: ".edupi/output/agent-computer/job-1/parent-meeting.docx",
+      source_event_id: "cal-parent-meeting",
+      due_date: "2026-12-05",
+      available: true,
+      size_bytes: 14200,
+      generated_at: "2026-12-01T10:00:00.000Z",
+    }],
+  };
+  const f = mount("EduPiCalendarWorkspace", {
+    data,
+    selection: { kind: "calendar", sourceId: "cal-parent-meeting", date: "2026-12-05", title: "初二上学期家长会" },
+    onClose() {},
+    onOpenFile: (filePath) => opened.push(filePath),
+  }, true, "CalendarDetailDrawer", focusDom());
+  const tree = f.render();
+  const artifactsNode = nodes(tree).find((node) => node.type === "task-artifacts");
+  assert.ok(artifactsNode, "CalendarDetailDrawer must render EduPiTaskArtifacts for calendar-originated deliveries");
+  assert.equal(artifactsNode.props.artifacts.length, 1);
+  assert.equal(artifactsNode.props.artifacts[0].id, "art-cal-1");
+  assert.equal(artifactsNode.props.artifacts[0].path, "/teacher-workspace/.edupi/output/agent-computer/job-1/parent-meeting.docx");
+  artifactsNode.props.onOpenFile(artifactsNode.props.artifacts[0].path);
+  assert.deepEqual(opened, ["/teacher-workspace/.edupi/output/agent-computer/job-1/parent-meeting.docx"]);
+  f.unmount();
 });
