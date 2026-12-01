@@ -97,6 +97,7 @@ import {
   type DeliverableOutputFormat,
 } from "./deliverable-policy.ts";
 import {
+  buildClassroomStandardSkillMarkdown,
   buildCloudToolsForTurn,
   CLOUD_TOOL_CATALOG,
   DESKTOP_ONLY_TOOLS,
@@ -105,6 +106,8 @@ import {
   generateZhixueMonthlyReportPack,
   listWorkspaceMcpServers,
   WSLH_TOOL_CATALOG,
+  type ClassroomStandardDimension,
+  type ClassroomStandardRubric,
   type WorkspaceMcpServerRow,
   type WorkspaceSkillRow,
 } from "./harness.ts";
@@ -608,6 +611,11 @@ async function buildWorkspaceSystemPrompt(
     lengthRule,
     "- **沟通偏好一次最多问 2–3 个带选项的短问题**：比如聊 PPT 版式、学案结构、小练题量时，直接给 A/B/C 短选项让老师回一句就能定；老师说完或聊天中随口提到习惯（如「以后小练只要 3 题」「PPT 字少一点」），立刻调用 `edupi_save_deliverable_spec` 记住，并用 1 句大白话确认「记下了：……」。",
     "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留 ` ```edupi-file ` 卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
+    ...(toolPreset !== "none"
+      ? [
+          "- **自动识别学校/集团课堂评价标准并转化为 Skill**：只要老师发来或上传了任何学校/教育集团的**课堂评价标准、听评课量表、好课标准、课堂教学评分细则**（例如「心动课堂3.0」「生本课堂评价指标」等，不论文本或 Word/PDF/图片），先完整读取内容，再立刻调用 `edupi_propose_classroom_standard` 拆解出结构化评价维度，并用 1–2 句自然口语询问老师是否将其保存为本校专属 Skill（以后审教案/写教案自动按此标准执行，并一键启用为「课堂实录」的自动课堂分析标准），同时原样保留工具返回的 ` ```edupi-standard-proposal ` 卡片。",
+        ]
+      : []),
     "",
     toolPreset === "none"
       ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
@@ -620,6 +628,32 @@ async function buildWorkspaceSystemPrompt(
       "## 老师已定好的交付版式与习惯（直接照做，不用重复再问）",
       specPromptBlock,
     );
+  }
+
+  const activeClassroomStandards = enabledSkills.filter((s) => s.skill_kind === "classroom_standard");
+  if (activeClassroomStandards.length > 0) {
+    lines.push(
+      "",
+      "## 本校/集团已启用的课堂评价标准 Skill（审教案、写教案、评课必须严格对照执行）",
+      "- 当老师发来**教学设计、教案、导学案或课件**请求点评、检查、诊断或修改时，必须逐项对照下方本校标准核查达标度，指出亮点与短板并给具体可落地的改法。",
+      "- 当老师要求**生成教案、教学设计、导学案或课件**时，必须主动按下方本校标准的维度与指标来组织教学环节，并在摘要中点明如何落地该标准（必要时调 `read_skill` 读取完整量表）。",
+    );
+    for (const std of activeClassroomStandards.slice(0, 4)) {
+      const rubric = (std.rubric_json && typeof std.rubric_json === "object"
+        ? std.rubric_json
+        : {}) as Partial<ClassroomStandardRubric>;
+      const dims = Array.isArray(rubric.dimensions) ? rubric.dimensions : [];
+      const dimBrief = dims
+        .slice(0, 8)
+        .map((d, idx) => `${idx + 1}.${d.name}${d.weight ? `(${d.weight}分/%)` : ""}：${String(d.criteria || "").slice(0, 56)}`)
+        .join("；");
+      lines.push(
+        `- **${std.name}**（skill_id=${std.skill_id}${std.apply_to_classroom ? "，已同步启用课堂实录分析" : ""}）：${std.description || rubric.summary || ""}`,
+      );
+      if (dimBrief) {
+        lines.push(`  核心维度：${dimBrief}`);
+      }
+    }
   }
 
   const classSummaryText = Array.from(classMap.entries()).map(([k, v]) => `${k} ${v}人`).join("、");
@@ -727,6 +761,7 @@ function stripThinkingEnvelope(raw: string, stripActions = false): string {
   if (stripActions) {
     out = out.replace(/```edupi-action[\s\S]*?```/gu, "");
     out = out.replace(/```edupi-file[\s\S]*?```/gu, "");
+    out = out.replace(/```edupi-standard-proposal[\s\S]*?```/gu, "");
     out = out.replace(/```edupi-connector-action[\s\S]*?```/gu, "");
   }
   return out.trim();
@@ -837,6 +872,11 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       return { label: "查看你的主动交付偏好", shape: "magnifier" };
     case "edupi_save_deliverable_spec":
       return { label: "记住你的交付版式偏好", shape: "arm" };
+    case "edupi_propose_classroom_standard":
+      return {
+        label: `提炼校本评价标准${str("standard_name") ? ` · ${str("standard_name")}` : ""}`,
+        shape: "bricks",
+      };
     case "edupi_connectors_list":
       return { label: "查看已接入中国生态连接器", shape: "magnifier" };
     case "edupi_connector_read":
@@ -1088,6 +1128,7 @@ async function runCloudTurn(params: {
     const thinkingSteps: ThinkingStepEntry[] = [];
     const reasoningParts: string[] = [];
     const generatedFileCards: Array<{ id: string; title: string; fileName: string; markdownCard: string }> = [];
+    const standardProposalCards: Array<{ id: string; markdownCard: string }> = [];
     let finalAnswer = "";
     let reasoningParamEnabled = effectiveThinking !== "off";
 
@@ -1517,6 +1558,23 @@ async function runCloudTurn(params: {
             // ignore non-JSON tool result
           }
         }
+        if (tool.name === "edupi_propose_classroom_standard") {
+          try {
+            const parsedStd = JSON.parse(resultStr) as {
+              ok?: boolean;
+              suggested_skill_id?: string;
+              markdown_card?: string;
+            };
+            if (parsedStd.ok && parsedStd.markdown_card) {
+              standardProposalCards.push({
+                id: String(parsedStd.suggested_skill_id || ""),
+                markdownCard: parsedStd.markdown_card,
+              });
+            }
+          } catch {
+            // ignore non-JSON tool result
+          }
+        }
         llmMessages.push({
           role: "tool",
           tool_call_id: tool.id,
@@ -1532,11 +1590,16 @@ async function runCloudTurn(params: {
 
     if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
 
-    // Guarantee every generated file/image card is embedded in the persisted message even if the LLM omitted it
+    // Guarantee every generated file/image card & standard proposal card is embedded even if the LLM omitted it
     let mergedFinalAnswer = finalAnswer || (generatedFileCards.length > 0 ? "已为您生成以下文件，点击即可预览、下载或转发给同事/家长：" : "已完成处理，暂无额外补充内容。");
     for (const card of generatedFileCards) {
       if (card.id && !mergedFinalAnswer.includes(card.id)) {
         mergedFinalAnswer = `${mergedFinalAnswer}\n\n${card.markdownCard}`;
+      }
+    }
+    for (const sc of standardProposalCards) {
+      if (!mergedFinalAnswer.includes("```edupi-standard-proposal")) {
+        mergedFinalAnswer = `${mergedFinalAnswer}\n\n${sc.markdownCard}`;
       }
     }
 
@@ -1795,6 +1858,20 @@ async function handleGet(request: Request): Promise<Response> {
   if (mode === "classroom_profile") {
     const profile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
     return json({ ok: true, profile, external_send: false });
+  }
+
+  if (mode === "classroom_standards") {
+    const { data: rows, error: stdErr } = await context.adminDb
+      .from("workspace_skills")
+      .select("skill_id, name, description, content, source, enabled, skill_kind, apply_to_classroom, rubric_json, updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .eq("skill_kind", "classroom_standard")
+      .order("updated_at", { ascending: false })
+      .limit(50);
+    if (stdErr) {
+      throw new ApiError(500, "db_error", `加载校本课堂评价标准失败：${stdErr.message}`);
+    }
+    return json({ ok: true, standards: rows || [], external_send: false });
   }
 
   if (mode === "classroom_recordings") {
@@ -6872,6 +6949,383 @@ async function handlePost(request: Request): Promise<Response> {
     return json({ ok: true, recording: upserted, external_send: false });
   }
 
+  // M58: Direct Signed Binary Upload URL for Classroom Audio Slices (eliminates base64 33% bloat & Edge proxy timeouts)
+  if (action === "classroom_create_slice_upload_url") {
+    const localSessionId = text(body.local_session_id, 160);
+    if (!localSessionId) {
+      throw new ApiError(400, "invalid_request", "缺少 local_session_id");
+    }
+    const safeSid = localSessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+    const sliceIndex = typeof body.slice_index === "number" ? Math.max(1, Math.min(200, Math.round(body.slice_index))) : 1;
+    const totalSlices = typeof body.total_slices === "number" ? Math.max(sliceIndex, Math.round(body.total_slices)) : sliceIndex;
+    const reqExt = text(body.ext, 10)?.toLowerCase() === "caf" ? "caf" : "m4a";
+    const contentType = reqExt === "caf" ? "audio/x-caf" : "audio/mp4";
+    const padded = String(sliceIndex).padStart(3, "0");
+    const storagePath = `${context.workspaceId}/classroom-recordings/${safeSid}/slice_${padded}.${reqExt}`;
+
+    const { data: signed, error: signErr } = await context.adminClient.storage
+      .from("edupi-materials")
+      .createSignedUploadUrl(storagePath, { upsert: true });
+    if (signErr || !signed?.signedUrl) {
+      throw new ApiError(503, "storage_sign_failed", `生成音频直传链接失败：${signErr?.message || "unknown"}`);
+    }
+    const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+    const parsed = new URL(signed.signedUrl);
+    const publicUploadUrl = `${publicBase}${parsed.pathname}${parsed.search}`;
+
+    return json({
+      ok: true,
+      storage_path: storagePath,
+      signed_upload_url: publicUploadUrl,
+      token: signed.token || "",
+      content_type: contentType,
+      slice_index: sliceIndex,
+      total_slices: totalSlices,
+      external_send: false,
+    });
+  }
+
+  if (action === "classroom_confirm_slice_upload") {
+    const localSessionId = text(body.local_session_id, 160);
+    const storagePath = text(body.storage_path, 400);
+    if (!localSessionId || !storagePath) {
+      throw new ApiError(400, "invalid_request", "缺少 local_session_id 或 storage_path");
+    }
+    if (!storagePath.startsWith(`${context.workspaceId}/classroom-recordings/`) || storagePath.includes("..")) {
+      throw new ApiError(400, "invalid_request", "音频存储路径无效");
+    }
+    const sliceIndex = typeof body.slice_index === "number" ? Math.max(1, Math.min(200, Math.round(body.slice_index))) : 1;
+    const totalSlices = typeof body.total_slices === "number" ? Math.max(sliceIndex, Math.round(body.total_slices)) : sliceIndex;
+    const bytes = typeof body.bytes === "number" && Number.isFinite(body.bytes) ? Math.max(0, Math.round(body.bytes)) : 0;
+    const contentType = text(body.content_type, 60) || (storagePath.endsWith(".caf") ? "audio/x-caf" : "audio/mp4");
+
+    const { data: existing } = await context.adminDb
+      .from("classroom_recordings")
+      .select("recording_id, audio_storage_paths, slice_count")
+      .eq("workspace_id", context.workspaceId)
+      .eq("local_session_id", localSessionId)
+      .maybeSingle();
+
+    const prevPaths = Array.isArray(existing?.audio_storage_paths)
+      ? (existing.audio_storage_paths as Array<{ index: number; path: string; bytes: number; mime: string }>)
+      : [];
+    const nextPaths = [
+      ...prevPaths.filter((p) => Number(p?.index) !== sliceIndex && p?.path !== storagePath),
+      { index: sliceIndex, path: storagePath, bytes, mime: contentType },
+    ].sort((a, b) => a.index - b.index);
+
+    const { data: savedRow, error: saveErr } = await context.adminDb
+      .from("classroom_recordings")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          local_session_id: localSessionId,
+          ...(existing ? {} : {
+            lesson_title: text(body.lesson_title, 140) || "课堂实录",
+            subject: text(body.subject, 60) || "",
+            class_name: text(body.class_name, 60) || "",
+            duration_sec: typeof body.duration_sec === "number" ? Math.max(0, Math.round(body.duration_sec)) : 0,
+            review_status: "uploaded",
+          }),
+          slice_count: Math.max(totalSlices, nextPaths.length),
+          audio_storage_paths: nextPaths,
+          deleted_at: null,
+          external_send: false,
+        },
+        { onConflict: "workspace_id,local_session_id" },
+      )
+      .select("recording_id, slice_count")
+      .single();
+    if (saveErr) {
+      throw new ApiError(500, "db_error", `登记直传音频切片失败：${saveErr.message}`);
+    }
+
+    return json({
+      ok: true,
+      recording_id: savedRow?.recording_id ?? existing?.recording_id ?? null,
+      slice_index: sliceIndex,
+      total_slices: totalSlices,
+      storage_path: storagePath,
+      bytes,
+      uploaded_count: nextPaths.length,
+      audio_storage_paths: nextPaths,
+      external_send: false,
+    });
+  }
+
+  // M58: Extract / Save / Toggle School or Group Classroom Evaluation Standard as Reusable Workspace Skill
+  if (action === "classroom_extract_standard") {
+    let rawText = longText(body.raw_text, 32_000)?.trim() || "";
+    const fileBase64 = typeof body.file_base64 === "string"
+      ? body.file_base64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "")
+      : "";
+    const fileName = text(body.file_name, 160) || "课堂评价标准.txt";
+    const hintName = text(body.hint_name, 80) || "";
+
+    if (!rawText && fileBase64.length > 16) {
+      const lower = fileName.toLowerCase();
+      if (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv")) {
+        try {
+          const bin = atob(fileBase64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          rawText = new TextDecoder("utf-8", { fatal: false }).decode(bytes).trim();
+        } catch {
+          rawText = "";
+        }
+      }
+      if (!rawText) {
+        const studioBase = (Deno.env.get("EDUPI_DOC_STUDIO_URL")?.trim() || "http://172.18.0.1:18766").replace(/\/+$/u, "");
+        const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+        try {
+          const parseResp = await fetch(`${studioBase}/parse/document`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-EduPi-Service-Key": serviceRoleKey,
+            },
+            body: JSON.stringify({ content_base64: fileBase64, file_name: fileName }),
+            signal: AbortSignal.timeout(25_000),
+          });
+          if (parseResp.ok) {
+            const parsedDoc = (await parseResp.json()) as { text?: string; content?: string };
+            rawText = String(parsedDoc.text || parsedDoc.content || "").trim();
+          }
+        } catch {
+          // fallback below
+        }
+      }
+      if (!rawText && (lower.endsWith(".docx") || lower.endsWith(".xlsx") || lower.endsWith(".pptx"))) {
+        try {
+          rawText = (await extractTextFromOfficeBase64(fileBase64, fileName)).trim();
+        } catch {
+          rawText = "";
+        }
+      }
+    }
+
+    if (rawText.length < 15) {
+      throw new ApiError(400, "empty_standard_text", "未读取到有效的评价标准文本，请粘贴文字或上传 Word / PDF / TXT 文档");
+    }
+
+    const primaryCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
+    const fallbackCfg = getServerDefaultLlm();
+    const candidates: Array<{ baseUrl: string; apiKey: string; modelId: string }> = [];
+    const seen = new Set<string>();
+    const addCand = (cfg: { baseUrl: string; apiKey: string; modelId: string; fallbackModelId?: string } | null) => {
+      if (!cfg?.baseUrl || !cfg?.apiKey) return;
+      for (const m of [cfg.modelId, cfg.fallbackModelId, cfg.baseUrl.includes("api.deepseek.com") ? "deepseek-chat" : ""]) {
+        const mm = String(m || "").trim();
+        if (!mm) continue;
+        const key = `${cfg.baseUrl}|${mm}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          candidates.push({ baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, modelId: mm });
+        }
+      }
+    };
+    addCand(primaryCfg);
+    addCand(fallbackCfg);
+    if (candidates.length === 0) {
+      throw new ApiError(402, "byok_required", "请先配置可用模型后再解析评价标准");
+    }
+
+    const extractPrompt = [
+      "你是资深中小学教研专家。请将老师提供的学校/教育集团课堂评价标准整理为结构化 JSON，供「审教案、生成教案、课堂实录自动分析」三大场景复用。",
+      "严格只输出 JSON（不要 markdown 代码块外壳），结构如下：",
+      '{"standard_name":"标准名称（如心动课堂3.0）","school_or_group":"学校或集团名（无则留空）","summary":"一句话概括核心理念（≤100字）","dimensions":[{"name":"维度名","weight":20,"criteria":"核心评价要求（≤120字）","indicators":["具体观测点1","具体观测点2"]}]}',
+      "要求：忠实原文，提取 3-8 个核心维度，绝不编造原文没有的指标；若原文无权重则 weight 填 0。",
+      hintName ? `参考名称：${hintName}` : "",
+      `原始评价标准文本：\n${rawText.slice(0, 14_000)}`,
+    ].filter(Boolean).join("\n\n");
+
+    let parsedOut: Record<string, unknown> | null = null;
+    let lastErr = "";
+    for (const cand of candidates) {
+      try {
+        const url = cand.baseUrl.replace(/\/+$/u, "") + "/chat/completions";
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cand.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: cand.modelId,
+            temperature: 0.15,
+            max_tokens: 2400,
+            messages: [
+              { role: "system", content: "你只输出严格合法 JSON，不要输出其他任何字符。" },
+              { role: "user", content: extractPrompt },
+            ],
+          }),
+          signal: AbortSignal.timeout(40_000),
+        });
+        if (!resp.ok) {
+          lastErr = `HTTP ${resp.status}`;
+          continue;
+        }
+        const j = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        let content = String(j?.choices?.[0]?.message?.content || "").trim();
+        content = content.replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "").trim();
+        const sIdx = content.indexOf("{");
+        const eIdx = content.lastIndexOf("}");
+        if (sIdx >= 0 && eIdx > sIdx) content = content.slice(sIdx, eIdx + 1);
+        const obj = JSON.parse(content) as Record<string, unknown>;
+        if (obj && Array.isArray(obj.dimensions) && obj.dimensions.length > 0) {
+          parsedOut = obj;
+          break;
+        }
+      } catch (e) {
+        lastErr = e instanceof Error ? e.message : String(e);
+      }
+    }
+
+    if (!parsedOut) {
+      throw new ApiError(502, "standard_extract_failed", `解析评价标准失败：${lastErr || "模型未返回结构化维度"}`);
+    }
+
+    const standardName = String(parsedOut.standard_name || hintName || fileName.replace(/\.[^.]+$/u, "") || "本校课堂评价标准").trim().slice(0, 80);
+    const schoolOrGroup = String(parsedOut.school_or_group || "").trim().slice(0, 80);
+    const summary = String(parsedOut.summary || "").trim().slice(0, 260);
+    const dimensions: ClassroomStandardDimension[] = (parsedOut.dimensions as Array<Record<string, unknown>>)
+      .slice(0, 10)
+      .map((d) => {
+        const w = typeof d.weight === "number" && Number.isFinite(d.weight) && d.weight > 0 ? Math.min(100, Math.round(d.weight)) : undefined;
+        const inds = Array.isArray(d.indicators)
+          ? d.indicators.map((x) => String(x || "").trim().slice(0, 120)).filter(Boolean).slice(0, 6)
+          : [];
+        return {
+          name: String(d.name || "").trim().slice(0, 60),
+          ...(w ? { weight: w } : {}),
+          criteria: String(d.criteria || "").trim().slice(0, 240),
+          ...(inds.length > 0 ? { indicators: inds } : {}),
+        };
+      })
+      .filter((d) => d.name && d.criteria);
+
+    const rubric: ClassroomStandardRubric = {
+      standard_name: standardName,
+      ...(schoolOrGroup ? { school_or_group: schoolOrGroup } : {}),
+      summary: summary || `包含 ${dimensions.map((d) => d.name).join("、")} 等 ${dimensions.length} 个核心维度。`,
+      dimensions,
+      applicable_scenarios: ["lesson_plan_review", "lesson_plan_generation", "classroom_live_analysis"],
+    };
+    const skillMarkdown = buildClassroomStandardSkillMarkdown(rubric);
+    const slugBase = standardName.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24);
+    const shortHash = Array.from(standardName).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 7).toString(36).slice(0, 6);
+    const suggestedSkillId = `std-${slugBase ? `${slugBase}-` : ""}${shortHash}`;
+
+    return json({
+      ok: true,
+      proposal: {
+        suggested_skill_id: suggestedSkillId,
+        standard_name: rubric.standard_name,
+        school_or_group: rubric.school_or_group || "",
+        summary: rubric.summary || "",
+        dimensions: rubric.dimensions,
+        skill_markdown: skillMarkdown,
+      },
+      external_send: false,
+    });
+  }
+
+  if (action === "classroom_save_standard_skill") {
+    const standardName = text(body.standard_name, 80);
+    if (!standardName) {
+      throw new ApiError(400, "invalid_request", "缺少评价标准名称");
+    }
+    const schoolOrGroup = text(body.school_or_group, 80) || "";
+    const summary = text(body.summary, 300) || "";
+    const rawDims = Array.isArray(body.dimensions) ? body.dimensions : [];
+    const dimensions: ClassroomStandardDimension[] = rawDims
+      .slice(0, 12)
+      .map((item) => {
+        const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+        const w = typeof obj.weight === "number" && Number.isFinite(obj.weight) && obj.weight > 0
+          ? Math.min(100, Math.round(obj.weight))
+          : undefined;
+        const inds = Array.isArray(obj.indicators)
+          ? obj.indicators.map((x) => String(x || "").trim().slice(0, 120)).filter(Boolean).slice(0, 6)
+          : [];
+        return {
+          name: String(obj.name || "").trim().slice(0, 60),
+          ...(w ? { weight: w } : {}),
+          criteria: String(obj.criteria || "").trim().slice(0, 260),
+          ...(inds.length > 0 ? { indicators: inds } : {}),
+        };
+      })
+      .filter((d) => d.name && d.criteria);
+
+    if (dimensions.length === 0) {
+      throw new ApiError(400, "invalid_request", "请至少包含 1 个有效评价维度");
+    }
+
+    const rubric: ClassroomStandardRubric = {
+      standard_name: standardName,
+      ...(schoolOrGroup ? { school_or_group: schoolOrGroup } : {}),
+      summary: summary || `涵盖 ${dimensions.map((d) => d.name).join("、")} 等 ${dimensions.length} 个核心评价维度。`,
+      dimensions,
+      applicable_scenarios: ["lesson_plan_review", "lesson_plan_generation", "classroom_live_analysis"],
+    };
+
+    const customMd = longText(body.skill_markdown, 24_000)?.trim() || "";
+    const skillMarkdown = customMd.length >= 60 ? customMd : buildClassroomStandardSkillMarkdown(rubric);
+    const slugBase = standardName.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24);
+    const shortHash = Array.from(standardName).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 7).toString(36).slice(0, 6);
+    const skillId = text(body.skill_id, 120) || `std-${slugBase ? `${slugBase}-` : ""}${shortHash}`;
+    const enabled = body.enabled !== false;
+    const applyToClassroom = body.apply_to_classroom !== false;
+
+    const { data: saved, error: saveErr } = await context.adminDb
+      .from("workspace_skills")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          skill_id: skillId,
+          name: standardName,
+          description: rubric.summary || `校本课堂评价标准（${dimensions.length} 个维度）`,
+          content: skillMarkdown,
+          source: "custom",
+          enabled,
+          skill_kind: "classroom_standard",
+          apply_to_classroom: applyToClassroom,
+          rubric_json: rubric,
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,skill_id" },
+      )
+      .select("skill_id, name, description, content, source, enabled, skill_kind, apply_to_classroom, rubric_json, updated_at")
+      .single();
+
+    if (saveErr) {
+      throw new ApiError(500, "db_error", `保存校本课堂评价标准失败：${saveErr.message}`);
+    }
+    return json({ ok: true, standard: saved, external_send: false });
+  }
+
+  if (action === "classroom_toggle_standard") {
+    const skillId = text(body.skill_id, 120);
+    if (!skillId) {
+      throw new ApiError(400, "invalid_request", "缺少 skill_id");
+    }
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
+    if (typeof body.apply_to_classroom === "boolean") patch.apply_to_classroom = body.apply_to_classroom;
+    const { data: updated, error: updErr } = await context.adminDb
+      .from("workspace_skills")
+      .update(patch)
+      .eq("workspace_id", context.workspaceId)
+      .eq("skill_id", skillId)
+      .select("skill_id, name, enabled, apply_to_classroom")
+      .maybeSingle();
+    if (updErr) {
+      throw new ApiError(500, "db_error", `更新评价标准开关失败：${updErr.message}`);
+    }
+    return json({ ok: true, standard: updated, external_send: false });
+  }
+
   if (action === "classroom_upload_slice") {
     const localSessionId = text(body.local_session_id, 160);
     if (!localSessionId) {
@@ -6955,6 +7409,7 @@ async function handlePost(request: Request): Promise<Response> {
       storage_path: storagePath,
       bytes: bytes.length,
       uploaded_count: nextPaths.length,
+      audio_storage_paths: nextPaths,
       external_send: false,
     });
   }
@@ -7051,6 +7506,16 @@ async function handlePost(request: Request): Promise<Response> {
     }
 
     const teacherProfile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
+    const { data: activeStdRows } = await context.adminDb
+      .from("workspace_skills")
+      .select("skill_id, name, description, rubric_json, content")
+      .eq("workspace_id", context.workspaceId)
+      .eq("skill_kind", "classroom_standard")
+      .eq("enabled", true)
+      .eq("apply_to_classroom", true)
+      .order("updated_at", { ascending: false })
+      .limit(4);
+    const activeClassroomStandards = Array.isArray(activeStdRows) ? activeStdRows : [];
     const paths = Array.isArray(row.audio_storage_paths) ? row.audio_storage_paths : [];
     const existingTranscript = typeof row.transcript === "string" ? row.transcript : "";
     if (paths.length === 0 && existingTranscript.trim().length < 20) {
@@ -7113,6 +7578,7 @@ async function handlePost(request: Request): Promise<Response> {
           adopted_dimensions: teacherProfile.adopted_dimensions,
           dismissed_keys: teacherProfile.dismissed_keys,
         },
+        classroom_standards: activeClassroomStandards,
       }),
       signal: AbortSignal.timeout(12_000),
     });

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 45;
+  return 46;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 46,
+    version: '1.0.0',
+    date: '2026-12-01',
+    title: '全维度希沃级课堂分析、校本评价标准 Skill 闭环与录音直传升级',
+    summary: '彻底修好了已转写完成仍反复提示上传云端的问题，升级为二进制直传与顺序自动重试；课堂分析全面补齐 PTA 教学过程、学习金字塔 7 层留存率、提问散点、IRE、理答 5 分类、弗兰德斯 5 维雷达图与 S-T/Rt-Ch 象限；全新打通校本评价标准（如「心动课堂3.0」）一键沉淀为专属 Skill，同时服务审教案、写教案与课堂实录自动按标准打分。',
+    highlights: [
+      {
+        icon: 'sparkles',
+        title: '校本课堂评价标准一键转 Skill，全场景自动套用',
+        desc: '在对话里把学校或集团的评价表（如「心动课堂3.0」）发给小派，或直接在课堂实录导入 Word/PDF/文本，小派会自动识别并询问转为专属 Skill——审教学设计、生成教案与课堂实录分析全部自动按本校标准执行。',
+      },
+      {
+        icon: 'chart.bar.xaxis',
+        title: '全维度希沃级课堂分析与 A4 PDF 报告',
+        desc: '100% 基于真实课堂音频与逐字稿，新增细粒度行为泳道、PTA 教学过程模型、学习金字塔 7 层与平均知识留存率、新课标核心素养、流程重构、提问散点、IRE、教师理答 5 分类、弗兰德斯 5 维雷达图及 S-T/Rt-Ch 教学模式象限。',
+      },
+      {
+        icon: 'icloud.and.arrow.up.fill',
+        title: '修复已转写仍提示上传的问题，改用直传更稳更快',
+        desc: '分段原声改走云端签名直传与逐段自动重试，解决长课多段上传中途断连；同步状态准确按剩余段数显示，全部同步后彻底不再打扰。',
+      },
+    ],
+  },
   {
     build_number: 45,
     version: '1.0.0',

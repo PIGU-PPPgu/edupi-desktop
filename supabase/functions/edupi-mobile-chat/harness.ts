@@ -508,6 +508,7 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_core_reflection_and_parent", label: "登记课后复盘状态机 / 家长沟通防错发确认卡", scope: "cloud" },
   { name: "edupi_get_deliverable_policy", label: "查看主动交付权限与版式偏好记忆", scope: "cloud" },
   { name: "edupi_save_deliverable_spec", label: "记住教学交付版式/风格偏好与自动交付权限", scope: "cloud" },
+  { name: "edupi_propose_classroom_standard", label: "识别校本/集团课堂评价标准并提案转为专属 Skill", scope: "cloud" },
   { name: "edupi_subconscious_note", label: "记录 L4 潜意识弱信号", scope: "cloud" },
   { name: "edupi_subconscious_review", label: "审阅 L4 潜意识洞察", scope: "cloud" },
   { name: "edupi_connectors_list", label: "查看已接入中国生态连接器", scope: "cloud" },
@@ -521,6 +522,51 @@ export const DESKTOP_ONLY_TOOLS = [
   { name: "stdio_mcp", label: "本地 Stdio MCP (Playwright等)", reason: "依赖本机进程，桌面端在线时自动接管" },
 ] as const;
 
+export interface ClassroomStandardDimension {
+  name: string;
+  weight?: number;
+  criteria: string;
+  indicators?: string[];
+}
+
+export interface ClassroomStandardRubric {
+  standard_name: string;
+  school_or_group?: string;
+  summary?: string;
+  dimensions: ClassroomStandardDimension[];
+  applicable_scenarios?: string[];
+}
+
+export function buildClassroomStandardSkillMarkdown(rubric: ClassroomStandardRubric): string {
+  const stdName = String(rubric.standard_name || "本校课堂评价标准").trim();
+  const org = String(rubric.school_or_group || "").trim();
+  const summary = String(rubric.summary || "").trim();
+  const dims = Array.isArray(rubric.dimensions) ? rubric.dimensions : [];
+  const lines: string[] = [
+    `# ${stdName}${org ? `（${org}）` : ""}`,
+    "",
+    summary || `这是学校/集团专属的课堂教学评价标准 Skill（${stdName}），同时用于教案/教学设计评估、按标准生成教案学案课件，以及课堂实录录音复盘打分。`,
+    "",
+    "## 核心评价维度与观测指标",
+  ];
+  dims.forEach((d, idx) => {
+    const w = typeof d.weight === "number" && d.weight > 0 ? `（权重 ${d.weight}%）` : "";
+    lines.push(`${idx + 1}. **${d.name}**${w}`);
+    if (d.criteria) lines.push(`   - 核心要求：${d.criteria}`);
+    if (Array.isArray(d.indicators) && d.indicators.length > 0) {
+      lines.push(`   - 关键观测点：${d.indicators.filter(Boolean).join("；")}`);
+    }
+  });
+  lines.push(
+    "",
+    "## 使用规范（三大教学场景自动执行）",
+    "1. **评审教学设计 / 教案 / 学案 / 课件**：收到老师发来的教学设计时，逐一对照上述维度检查是否达标，指出亮点与具体缺口，并给出可直接落地的修改版本。",
+    "2. **生成教案 / 教学设计 / 导学案 / 课件**：老师要求备课或生成教学文档时，主动将上述维度嵌入教学目标、活动设计、师生互动与课堂评价环节，并简要说明如何落实标准。",
+    "3. **课堂实录录音分析**：对真实课堂逐字稿与课堂行为逐项比对上述维度，引用真实课堂原话作为达标证据，标出「达标 / 部分达标 / 待加强」及下节课改进抓手。",
+  );
+  return lines.join("\n");
+}
+
 export interface WorkspaceSkillRow {
   skill_id: string;
   name: string;
@@ -528,6 +574,9 @@ export interface WorkspaceSkillRow {
   content: string;
   source: string;
   enabled: boolean;
+  skill_kind?: "general" | "classroom_standard";
+  apply_to_classroom?: boolean;
+  rubric_json?: ClassroomStandardRubric | Record<string, unknown>;
   updated_at?: string;
 }
 
@@ -550,7 +599,7 @@ type AdminDb = any;
 export async function ensureBuiltinSkills(adminDb: AdminDb, workspaceId: string): Promise<WorkspaceSkillRow[]> {
   const { data } = await adminDb
     .from("workspace_skills")
-    .select("skill_id,name,description,content,source,enabled,updated_at")
+    .select("skill_id,name,description,content,source,enabled,skill_kind,apply_to_classroom,rubric_json,updated_at")
     .eq("workspace_id", workspaceId)
     .order("updated_at", { ascending: false });
 
@@ -574,7 +623,7 @@ export async function ensureBuiltinSkills(adminDb: AdminDb, workspaceId: string)
     );
     const refreshed = await adminDb
       .from("workspace_skills")
-      .select("skill_id,name,description,content,source,enabled,updated_at")
+      .select("skill_id,name,description,content,source,enabled,skill_kind,apply_to_classroom,rubric_json,updated_at")
       .eq("workspace_id", workspaceId)
       .order("source", { ascending: true });
     return Array.isArray(refreshed.data) ? refreshed.data : existing;
@@ -1510,6 +1559,54 @@ export function buildCloudToolsForTurn(params: {
               },
             },
             required: ["deliverable_type"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_propose_classroom_standard",
+          description:
+            "当老师在对话中发来或上传了任何学校/教育集团的课堂评价标准、好课标准、听评课量表或评分细则（如「心动课堂3.0」「生本课堂评价表」等）时，立即调用本工具将其解析为结构化评价维度，并返回手机端可一键确认的 ```edupi-standard-proposal 卡片，询问老师是否保存为本校专属 Skill（用于教案生成/教学设计评审）并同步启用为「课堂实录」的自动课堂分析标准。",
+          parameters: {
+            type: "object",
+            properties: {
+              standard_name: {
+                type: "string",
+                description: "标准名称（如「心动课堂3.0」「XX学校好课评价标准」）",
+              },
+              school_or_group: {
+                type: "string",
+                description: "可选：所属学校或教育集团名称",
+              },
+              summary: {
+                type: "string",
+                description: "一句话概括该课堂标准的核心理念与评价导向（≤120字）",
+              },
+              dimensions: {
+                type: "array",
+                description: "该评价标准拆解出的核心评价维度（建议 3-8 项）",
+                items: {
+                  type: "object",
+                  properties: {
+                    name: { type: "string", description: "维度名称（如「情境导入与心动激发」）" },
+                    weight: { type: "number", description: "可选权重或满分分值（如 20）" },
+                    criteria: { type: "string", description: "该维度的核心评价标准说明（≤140字）" },
+                    indicators: {
+                      type: "array",
+                      items: { type: "string" },
+                      description: "2-4 条具体可观测指标",
+                    },
+                  },
+                  required: ["name", "criteria"],
+                },
+              },
+              skill_markdown: {
+                type: "string",
+                description: "可选：完整的 SKILL.md 规范正文；留空时系统自动根据维度高质量合成",
+              },
+            },
+            required: ["standard_name", "summary", "dimensions"],
           },
         },
       },
@@ -3089,6 +3186,73 @@ export async function executeHarnessTool(params: {
       spec: savedSpec,
       delivery_mode_updated: deliveryMode || null,
       note: "已记住该交付规范。请只用 1-2 句大白话向老师确认「记下了：……」，不要展开长篇总结。",
+    });
+  }
+
+  if (name === "edupi_propose_classroom_standard") {
+    const standardName = String(args.standard_name || "").trim().slice(0, 80);
+    const schoolOrGroup = String(args.school_or_group || "").trim().slice(0, 80);
+    const summary = String(args.summary || "").trim().slice(0, 260);
+    const rawDims = Array.isArray(args.dimensions) ? args.dimensions : [];
+    const dimensions: ClassroomStandardDimension[] = rawDims
+      .slice(0, 12)
+      .map((item) => {
+        const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+        const dName = String(obj.name || "").trim().slice(0, 60);
+        const criteria = String(obj.criteria || "").trim().slice(0, 260);
+        const weightNum = typeof obj.weight === "number" && Number.isFinite(obj.weight) ? Math.max(0, Math.min(100, Math.round(obj.weight))) : undefined;
+        const indicators = Array.isArray(obj.indicators)
+          ? obj.indicators.map((x) => String(x || "").trim().slice(0, 120)).filter(Boolean).slice(0, 6)
+          : [];
+        return {
+          name: dName,
+          ...(weightNum !== undefined && weightNum > 0 ? { weight: weightNum } : {}),
+          criteria,
+          ...(indicators.length > 0 ? { indicators } : {}),
+        };
+      })
+      .filter((d) => d.name && d.criteria);
+
+    if (!standardName || dimensions.length === 0) {
+      return JSON.stringify({ ok: false, error: "评价标准名称或维度列表不能为空，请先提取具体评价维度后再提案。" });
+    }
+
+    const rubric: ClassroomStandardRubric = {
+      standard_name: standardName,
+      ...(schoolOrGroup ? { school_or_group: schoolOrGroup } : {}),
+      summary: summary || `涵盖 ${dimensions.map((d) => d.name).join("、")} 等 ${dimensions.length} 个核心评价维度。`,
+      dimensions,
+      applicable_scenarios: ["lesson_plan_review", "lesson_plan_generation", "classroom_live_analysis"],
+    };
+
+    const rawSkillMd = typeof args.skill_markdown === "string" ? args.skill_markdown.trim() : "";
+    const skillMarkdown = rawSkillMd.length >= 80 ? rawSkillMd.slice(0, 20_000) : buildClassroomStandardSkillMarkdown(rubric);
+    const slugBase = standardName.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24);
+    const shortHash = Array.from(standardName).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 7).toString(36).slice(0, 6);
+    const suggestedSkillId = `std-${slugBase ? `${slugBase}-` : ""}${shortHash}`;
+
+    const proposalPayload = {
+      suggested_skill_id: suggestedSkillId,
+      standard_name: rubric.standard_name,
+      school_or_group: rubric.school_or_group || "",
+      summary: rubric.summary || "",
+      dimensions: rubric.dimensions,
+      skill_markdown: skillMarkdown,
+    };
+
+    const markdownCard = [
+      "```edupi-standard-proposal",
+      JSON.stringify(proposalPayload),
+      "```",
+    ].join("\n");
+
+    return JSON.stringify({
+      ok: true,
+      suggested_skill_id: suggestedSkillId,
+      dimension_count: dimensions.length,
+      markdown_card: markdownCard,
+      instruction:
+        "已生成校本课堂评价标准确认卡片！请用 2 句自然口语告诉老师你已识别出该标准的核心维度，询问是否将其沉淀为本校专属 Skill（以后审教案、生成教案和课堂实录复盘自动套用），并必须在回复末尾原样保留上方 markdown_card 中的 ```edupi-standard-proposal ... ``` 代码块（不可删改或转义）。",
     });
   }
 

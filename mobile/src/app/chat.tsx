@@ -180,6 +180,7 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_subconscious_review: '翻看近期教学发现',
   edupi_get_deliverable_policy: '查看主动交付权限与版式偏好',
   edupi_save_deliverable_spec: '记住交付版式偏好',
+  edupi_propose_classroom_standard: '提炼校本评价标准',
   edupi_connectors_list: '查看中国生态连接器',
   edupi_connector_read: '检索外部生态连接器',
   edupi_connector_propose_send: '起草连接器确认卡',

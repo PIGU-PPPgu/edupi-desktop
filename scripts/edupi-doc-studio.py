@@ -2909,6 +2909,7 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
     asr_key_override = str(payload.get("asr_api_key_override") or "").strip() or None
     asr_kind_override = str(payload.get("asr_kind_override") or "").strip().lower()
     teacher_profile = payload.get("teacher_profile") if isinstance(payload.get("teacher_profile"), dict) else {}
+    classroom_standards = payload.get("classroom_standards") if isinstance(payload.get("classroom_standards"), list) else []
 
     t0 = time.time()
     try:
@@ -3021,13 +3022,13 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         if len(transcript) < 12:
             raise RuntimeError("当前录音暂无可用语音内容，请确认麦克风录入了清晰声音后重试")
 
-        # Phase 2: Parallel Structured Classroom Analysis + Mind Map + Transcript Polishing
+        # Phase 2: 3-Way Parallel Structured Classroom Analysis (Seewo-Depth + Active School Standards) + Transcript Polishing
         _patch_classroom_recording(
             cfg,
             ws_id,
             rec_id,
             {
-                "processing_stage": "正在自动生成 AI 总结、润色逐字稿与思维图谱…",
+                "processing_stage": "正在并发生成 AI 总结、思维图谱、希沃全维分析与校本标准打分…",
                 "processing_progress": 74,
             },
         )
@@ -3035,63 +3036,210 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         speech_metrics, time_distribution = _compute_deterministic_metrics(duration_sec, transcript, acoustics)
         adopted = teacher_profile.get("adopted_dimensions") or []
         dismissed = teacher_profile.get("dismissed_keys") or []
+        total_min_int = max(1, int(round(duration_sec / 60.0)))
 
-        analysis_sys = (
-            "你是资深中小学学科教研专家与课堂智能反馈分析师（水准对标希沃课堂智能反馈）。\n"
-            "严格遵守证据红线：所有结论、思维导图、提问摘录都必须 100% 源自真实课堂转写与声学指标，严禁编造情节！\n"
-            "只输出一行或多行合法 JSON（严禁输出 Markdown 代码块、严禁在中文字符串内部使用英文双引号 \"，引述请一律用「」）：\n"
+        # Pass 1: Core Overview + Mind Map + Behavior Timeline + PTA Process + Learning Pyramid + New Curriculum + Reconstruction
+        core_sys = (
+            "你是资深中小学学科教研专家与课堂智能反馈分析师（水准对标希沃课堂智能反馈完整报告，结合北师大/华东师大课堂分析模型）。\n"
+            "严格遵守证据红线：所有结论、时间段、思维导图都必须 100% 源自真实课堂转写与声学指标，严禁编造视觉/摄像头画面数据（如举手人数、专注度等）！\n"
+            "只输出合法 JSON（严禁输出 Markdown 代码块、严禁在中文字符串内部使用英文双引号 \"，引述请一律用「」）：\n"
             "{\n"
             '  "suggested_title": "基于本节真实内容的精准课题名（不超过20字）",\n'
-            '  "narrative_summary": "2-3句专业真诚的课程总览与核心摘要（不超过140字）",\n'
-            '  "knowledge_points": [{"title": "核心知识点名", "desc": "本节讲解要点（不超过45字）"}],\n'
-            '  "chapters": [{"time_sec": 0, "time_label": "00:00", "title": "环节标题（不超过12字）", "summary": "本段核心（不超过40字）"}],\n'
+            '  "narrative_summary": "2-3句专业真诚的课程总览与核心摘要（不超过150字）",\n'
+            '  "knowledge_points": [{"title": "核心知识点名", "desc": "本节讲解要点（不超过48字）"}],\n'
+            '  "chapters": [{"time_sec": 0, "time_label": "00:00", "title": "环节标题（不超过12字）", "summary": "本段核心（不超过42字）"}],\n'
             '  "mind_map": {\n'
             '    "root": "学科：本节核心主题（不超过16字）",\n'
             '    "branches": [\n'
             '      {"title": "1. 一级主干（不超过10字）", "children": ["二级要点1（不超过14字）", "二级要点2"]}\n'
             "    ]\n"
             "  },\n"
-            '  "question_analysis": {\n'
-            '    "summary": "2句关于本节提问认知层次与理答质量的点评（不超过100字）",\n'
-            '    "avg_effectiveness": 76,\n'
-            '    "bloom_counts": {"remember": 0, "understand": 0, "apply": 0, "analyze": 0, "evaluate": 0, "create": 0},\n'
-            '    "four_mat_counts": {"what": 0, "why": 0, "how": 0, "what_if": 0},\n'
-            '    "key_questions": [\n'
-            '      {"time_label": "00:00", "quote": "从转写中摘录的真实教师原话提问（不超过70字）", "bloom": "应用型", "four_mat": "如何问题", "evaluation": "简要点评（不超过50字）", "suggestion": "可直接照搬的追问建议（不超过60字）"}\n'
+            '  "behavior_timeline": [\n'
+            '    {"label": "教师讲授", "sec": 900, "segments": [{"start_min": 0, "end_min": 8}]},\n'
+            '    {"label": "师生问答", "sec": 240, "segments": [{"start_min": 8, "end_min": 12}]},\n'
+            '    {"label": "学生练习", "sec": 180, "segments": [{"start_min": 12, "end_min": 15}]},\n'
+            '    {"label": "学生讨论", "sec": 0, "segments": []},\n'
+            '    {"label": "自主学习", "sec": 0, "segments": []}\n'
+            "  ],\n"
+            '  "pta_model": [\n'
+            '    {"label": "讲解教学", "sec": 600, "segments": [{"start_min": 0, "end_min": 10}]},\n'
+            '    {"label": "交互教学", "sec": 240, "segments": []},\n'
+            '    {"label": "探究学习", "sec": 0, "segments": []},\n'
+            '    {"label": "巩固检测", "sec": 240, "segments": []},\n'
+            '    {"label": "识记学习", "sec": 180, "segments": []},\n'
+            '    {"label": "知识总结", "sec": 120, "segments": []},\n'
+            '    {"label": "迁移应用", "sec": 0, "segments": []},\n'
+            '    {"label": "作业发布", "sec": 0, "segments": []}\n'
+            "  ],\n"
+            '  "learning_pyramid": {\n'
+            '    "comment": "2句概括本节课被动学习与主动学习占比及优化方向（不超过100字）",\n'
+            '    "tiers": [\n'
+            '      {"label": "听讲", "pct": 55}, {"label": "阅读", "pct": 5}, {"label": "视听", "pct": 10}, {"label": "演示", "pct": 5}, {"label": "讨论", "pct": 10}, {"label": "实践", "pct": 15}, {"label": "教给他人", "pct": 0}\n'
             "    ]\n"
+            "  },\n"
+            '  "curriculum_alignment": {\n'
+            '    "summary": "2-3句结合新课标核心素养的评价（不超过130字）",\n'
+            '    "core_competencies": ["落实的核心素养1", "核心素养2"],\n'
+            '    "suggestions": ["紧扣新课标的可落地教学建议1（不超过70字）", "建议2"]\n'
+            "  },\n"
+            '  "process_reconstruction": {\n'
+            '    "pre_in_level": "初阶",\n'
+            '    "in_post_level": "进阶",\n'
+            '    "pre_in_score": 1,\n'
+            '    "in_post_score": 2,\n'
+            '    "comment": "简评课前与课中、课中与课后链接现状（不超过95字）",\n'
+            '    "suggestion": "1句流程重构改进建议（不超过65字）"\n'
             "  },\n"
             '  "interaction_suggestions": [{"title": "互动优化点（不超过14字）", "suggestion": "具体可落地动作（不超过75字）"}],\n'
             '  "signal_cards": [{"kind": "highlight|pacing|questioning|student_evidence|next_step", "title": "不超过14字", "body": "具体发现与建议（不超过80字）", "evidence": "简短原话依据（不超过36字）"}],\n'
             '  "proposed_adaptations": []\n'
             "}\n"
             "硬性要求：\n"
-            "- mind_map 必须有 3-5 个一级分支，每个分支 2-4 个精炼子节点；\n"
-            "- knowledge_points 提炼 2-5 条；key_questions 提炼 2-6 条本节真实提问；\n"
-            "- bloom_counts 与 four_mat_counts 统计本节真实提问次数（至少与 key_questions 一致）；\n"
+            f"- 课程总时长约 {total_min_int} 分钟，behavior_timeline 和 pta_model 的 segments 必须落在 0..{total_min_int} 分钟内，如实反映本节内容（没发生的行为填 0 秒与空数组）；\n"
+            "- learning_pyramid.tiers 7 项 pct 之和必须等于 100；\n"
+            "- pre_in_level / in_post_level 只能填 初阶、进阶、高阶（对应 score 1、2、3 或 4）；\n"
+            "- mind_map 必须有 3-5 个一级分支，每个分支 2-4 个精炼子节点；knowledge_points 2-5 条；\n"
             + (f"- 优先关注老师已采纳维度：{', '.join(str(d.get('label') or '') for d in adopted if isinstance(d, dict))}\n" if adopted else "")
             + (f"- 禁止推荐已忽略维度：{', '.join(str(k) for k in dismissed)}\n" if dismissed else "")
+        )
+
+        # Build school standard rubric prompt block if active standards exist!
+        standards_prompt_block = ""
+        normalized_stds: list[dict[str, Any]] = []
+        for srow in classroom_standards[:4]:
+            if not isinstance(srow, dict):
+                continue
+            sid = str(srow.get("skill_id") or "").strip()
+            sname = str(srow.get("name") or "").strip()
+            rub = srow.get("rubric_json") if isinstance(srow.get("rubric_json"), dict) else {}
+            dims = rub.get("dimensions") if isinstance(rub.get("dimensions"), list) else []
+            if not sid or not sname:
+                continue
+            normalized_stds.append({
+                "skill_id": sid,
+                "standard_name": str(rub.get("standard_name") or sname),
+                "school_or_group": str(rub.get("school_or_group") or ""),
+                "summary": str(rub.get("summary") or srow.get("description") or ""),
+                "dimensions": dims[:10],
+                "content": str(srow.get("content") or "")[:3000],
+            })
+        if normalized_stds:
+            std_lines = ["\n本校/集团已启用的课堂评价标准（必须逐项对照真实课堂逐字稿打分并引述原话证据！）："]
+            for st in normalized_stds:
+                std_lines.append(f"- 标准 ID={st['skill_id']}｜名称=「{st['standard_name']}」｜机构={st['school_or_group'] or '本校'}")
+                if st["dimensions"]:
+                    for idx_d, d in enumerate(st["dimensions"], 1):
+                        if not isinstance(d, dict):
+                            continue
+                        w_txt = f"(权重{d.get('weight')})" if d.get("weight") else ""
+                        inds = "；".join(str(x) for x in (d.get("indicators") or [])[:4])
+                        std_lines.append(
+                            f"  {idx_d}. {d.get('name', '')}{w_txt}：{d.get('criteria', '')}"
+                            + (f"｜观测点：{inds}" if inds else "")
+                        )
+                elif st["content"]:
+                    std_lines.append(f"  标准正文摘要：{st['content'][:900]}")
+            standards_prompt_block = "\n".join(std_lines) + "\n"
+
+        # Pass 2: Deep Questioning (Scatter / IRE / Bloom / 4MAT / Wait & Response / Feedback 5-Types) + Flanders 5-Dim + S-T/Rt-Ch + School Standards Evaluation!
+        deep_sys = (
+            "你是资深中小学课堂观察与定量分析专家（水准对标希沃课堂智能反馈完整报告：提问有效性、IRE、布鲁姆、4MAT、教师理答评价、弗兰德斯 5 维互动分析、S-T 与 Rt-Ch 教学模式分析"
+            + ("，以及本校专属课堂评价标准逐项达标评估" if normalized_stds else "")
+            + "）。\n"
+            "严格遵守证据红线：所有统计与原话必须源自真实课堂转写与声学数据，严禁凭空编造未发生过的学生原话！\n"
+            "只输出合法 JSON（严禁输出 Markdown 代码块、严禁在中文字符串内部使用英文双引号 \"，引述请一律用「」）：\n"
+            "{\n"
+            '  "question_analysis": {\n'
+            '    "summary": "2-3句专业点评本节提问连贯性、高阶思维占比与理答水平（不超过130字）",\n'
+            '    "avg_effectiveness": 74,\n'
+            '    "eval_count": 3,\n'
+            '    "ire_counts": {"normal": 5, "follow_up": 3, "think_then_answer": 2, "no_response": 1},\n'
+            '    "bloom_counts": {"remember": 2, "understand": 3, "apply": 4, "analyze": 2, "evaluate": 1, "create": 0},\n'
+            '    "four_mat_counts": {"what": 5, "why": 2, "how": 3, "what_if": 2},\n'
+            '    "wait_time_buckets": {"under_3s": 6, "sec_3_5": 3, "over_5s": 1},\n'
+            '    "response_time_buckets": {"under_5s": 7, "sec_5_15": 2, "over_15s": 1},\n'
+            '    "feedback_counts": {"simple_praise": 4, "specific_praise": 2, "encourage": 1, "negative": 0, "repeat": 2},\n'
+            '    "scatter_points": [{"minute": 3.5, "score": 72}, {"minute": 11.2, "score": 84}],\n'
+            '    "key_questions": [\n'
+            '      {"time_label": "03:30", "minute": 3.5, "score": 72, "quote": "从转写中摘录的真实教师原话提问（不超过75字）", "bloom": "应用型", "four_mat": "如何问题", "ire": "追问", "feedback_type": "针对肯定", "evaluation": "简要点评（不超过50字）", "suggestion": "可直接照搬的追问建议（不超过60字）"}\n'
+            "    ]\n"
+            "  },\n"
+            '  "flanders": {\n'
+            '    "id_ratio": 1.65,\n'
+            '    "pssr": 0.42,\n'
+            '    "ccr": 0.78,\n'
+            '    "pir": 0.28,\n'
+            '    "tqr": 0.34,\n'
+            '    "summary": "2-3句专业解读本节课启发/指导比(I/D)、学生稳态比(PSSR)、教学内容比(CCR)、学生发言比(PIR)与教师提问比(TQR)特征（不超过130字）"\n'
+            "  },\n"
+            '  "st_rt_ch": {\n'
+            '    "rt": 0.58,\n'
+            '    "ch": 0.32,\n'
+            '    "comment": "2句结合 Rt 教师行为占有率与 Ch 师生转换率解读本节教学模式及互动节奏（不超过110字）",\n'
+            '    "st_points": [{"t": 0, "s": 0}, {"t": 3, "s": 1}, {"t": 6, "s": 3}, {"t": 10, "s": 5}]\n'
+            "  }"
+            + (
+                ',\n  "standard_evaluations": [\n'
+                '    {\n'
+                '      "skill_id": "对应标准ID",\n'
+                '      "standard_name": "标准名称",\n'
+                '      "overall_score": 82,\n'
+                '      "overall_verdict": "良好达标",\n'
+                '      "summary": "2句概括本节课对该校本标准的整体达成亮点与核心缺口（不超过110字）",\n'
+                '      "dimensions": [\n'
+                '        {"name": "维度名", "weight": 20, "score": 85, "status": "达标", "evidence": "引述真实课堂原话或具体环节证据（不超过65字）", "suggestion": "下节课可直接落地的改进建议（不超过65字）"}\n'
+                "      ]\n"
+                "    }\n"
+                "  ]\n"
+                if normalized_stds
+                else "\n"
+            )
+            + "}\n"
+            "硬性要求：\n"
+            "- key_questions 尽量提炼 4-10 条本节真实教师提问，覆盖课堂前中后段；scatter_points 与提问时间点对应（minute 在 0.."
+            + str(total_min_int)
+            + " 之间，score 为 0..100 提问有效性得分）；\n"
+            "- ire 只能填 常规问答/追问/思考再答/无响应；feedback_type 只能填 简单肯定/针对肯定/激励/否定/重复/无明显评价；\n"
+            "- flanders 5 项数值均为真实比例（id_ratio 0.1..6.0，其余 4 项 0.0..1.0）；st_rt_ch.rt 与 ch 为 0.0..1.0，st_points 给 6-12 个单调递增的 (t, s) 轨迹点反映课堂师生行为推进；\n"
+            + (
+                "- standard_evaluations 必须完整覆盖全部已启用的校本标准及每个标准的全部维度！status 只能填 达标、部分达标、待加强；overall_score 和维度 score 为 0-100 整数。\n"
+                if normalized_stds
+                else ""
+            )
         )
 
         transcript_excerpt = transcript if len(transcript) <= 18000 else (transcript[:11000] + "\n...\n" + transcript[-6500:])
         analysis_user = (
             f"课题：《{lesson_title}》｜班级：{class_name}｜学科：{subject}\n"
             f"时长：{duration_sec // 60}分{duration_sec % 60}秒｜总字数：{speech_metrics['word_count']}字｜平均语速：{speech_metrics['chars_per_sec']}字/秒\n"
-            f"课堂时间分布：教师讲授 {time_distribution['teacher_pct']}% · 师生互动 {time_distribution['interaction_pct']}% · 思考留白 {time_distribution['silence_pct']}%（{time_distribution['teaching_style']}）\n\n"
-            f"真实课堂完整转写：\n{transcript_excerpt}"
+            f"课堂时间分布：教师讲授 {time_distribution['teacher_pct']}% · 师生互动 {time_distribution['interaction_pct']}% · 思考留白 {time_distribution['silence_pct']}%（{time_distribution['teaching_style']}）\n"
+            f"声学线索：教师最长连讲 {speech_metrics['longest_monologue_sec']}秒｜候答留白次数 {speech_metrics['wait_time_count']}次\n"
+            + standards_prompt_block
+            + f"\n真实课堂完整转写：\n{transcript_excerpt}"
         )
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_analysis = pool.submit(_call_chat_llm, llm_cfg, analysis_sys, analysis_user, 2800, 0.25, 85.0, fallback_llm_cfg)
+        def _safe_deep_call() -> tuple[dict[str, Any], str]:
+            try:
+                raw_deep, deep_model = _call_chat_llm(llm_cfg, deep_sys, analysis_user, 3200, 0.22, 95.0, fallback_llm_cfg)
+                return _extract_json_object(raw_deep), deep_model
+            except Exception as deep_exc:
+                log.warning("Classroom deep pass fallback rec=%s: %s", rec_id[:8], str(deep_exc)[:160])
+                return {}, ""
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            fut_core = pool.submit(_call_chat_llm, llm_cfg, core_sys, analysis_user, 2800, 0.25, 90.0, fallback_llm_cfg)
+            fut_deep = pool.submit(_safe_deep_call)
             fut_polish = pool.submit(_polish_transcript_chunks, llm_cfg, transcript, subject, lesson_title, fallback_llm_cfg)
-            raw_analysis_text, analysis_model = fut_analysis.result()
+            raw_core_text, analysis_model = fut_core.result()
+            parsed_deep, _deep_model = fut_deep.result()
             polished_transcript = fut_polish.result()
 
-        parsed = _extract_json_object(raw_analysis_text)
+        parsed = _extract_json_object(raw_core_text)
         suggested_title = str(parsed.get("suggested_title") or "").strip()[:80]
         generic_titles = {"本节课堂实录", "课堂实录", "未命名课堂实录", f"{subject}常态课", "数学常态课"}
         final_title = suggested_title if (suggested_title and (lesson_title in generic_titles or not lesson_title)) else lesson_title
 
-        narrative_summary = str(parsed.get("narrative_summary") or "").strip() or "本节课堂已完成高精度转写、智能润色与结构化总结。"
+        narrative_summary = str(parsed.get("narrative_summary") or "").strip() or "本节课堂已完成高精度转写、智能润色与全维度智能反馈分析。"
         knowledge_points = [
             {"title": str(k.get("title") or "").strip()[:40], "desc": str(k.get("desc") or "").strip()[:140]}
             for k in (parsed.get("knowledge_points") or [])
@@ -3128,21 +3276,177 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
             if isinstance(ch, dict) and str(ch.get("title") or "").strip()
         ][:10]
 
-        raw_qa = parsed.get("question_analysis") if isinstance(parsed.get("question_analysis"), dict) else {}
+        def _norm_segments(raw_segs: Any) -> list[dict[str, float]]:
+            out_s: list[dict[str, float]] = []
+            if not isinstance(raw_segs, list):
+                return out_s
+            for sg in raw_segs[:24]:
+                if not isinstance(sg, dict):
+                    continue
+                try:
+                    s_m = max(0.0, min(float(total_min_int), float(sg.get("start_min") or 0)))
+                    e_m = max(s_m, min(float(total_min_int), float(sg.get("end_min") or s_m)))
+                    if e_m > s_m:
+                        out_s.append({"start_min": round(s_m, 1), "end_min": round(e_m, 1)})
+                except Exception:
+                    continue
+            return out_s
+
+        behavior_timeline = []
+        raw_bt = parsed.get("behavior_timeline") if isinstance(parsed.get("behavior_timeline"), list) else []
+        for row_bt in raw_bt[:8]:
+            if not isinstance(row_bt, dict):
+                continue
+            lbl = str(row_bt.get("label") or "").strip()[:16]
+            if not lbl:
+                continue
+            sec_val = max(0, min(duration_sec, int(row_bt.get("sec") or 0)))
+            behavior_timeline.append({
+                "label": lbl,
+                "sec": sec_val,
+                "pct": round(sec_val * 100.0 / max(1, duration_sec), 1),
+                "segments": _norm_segments(row_bt.get("segments")),
+            })
+
+        pta_model = []
+        raw_pta = parsed.get("pta_model") if isinstance(parsed.get("pta_model"), list) else []
+        for row_p in raw_pta[:10]:
+            if not isinstance(row_p, dict):
+                continue
+            lbl = str(row_p.get("label") or "").strip()[:16]
+            if not lbl:
+                continue
+            sec_val = max(0, min(duration_sec, int(row_p.get("sec") or 0)))
+            pta_model.append({
+                "label": lbl,
+                "sec": sec_val,
+                "pct": round(sec_val * 100.0 / max(1, duration_sec), 1),
+                "segments": _norm_segments(row_p.get("segments")),
+            })
+
+        # Deterministic Learning Pyramid 7-tier retention calculation (5/10/20/30/50/75/90%)
+        pyramid_rates = [
+            ("听讲", 5, "passive"),
+            ("阅读", 10, "passive"),
+            ("视听", 20, "passive"),
+            ("演示", 30, "passive"),
+            ("讨论", 50, "active"),
+            ("实践", 75, "active"),
+            ("教给他人", 90, "active"),
+        ]
+        raw_lp = parsed.get("learning_pyramid") if isinstance(parsed.get("learning_pyramid"), dict) else {}
+        lp_map: dict[str, float] = {}
+        for t_item in (raw_lp.get("tiers") or []):
+            if isinstance(t_item, dict):
+                k_lbl = str(t_item.get("label") or "").strip()
+                try:
+                    lp_map[k_lbl] = max(0.0, float(t_item.get("pct") or 0))
+                except Exception:
+                    pass
+        lp_sum = sum(lp_map.get(lbl, 0.0) for lbl, _, _ in pyramid_rates)
+        if lp_sum <= 0:
+            # Grounded deterministic fallback from time_distribution
+            t_pct = float(time_distribution.get("teacher_pct") or 60)
+            i_pct = float(time_distribution.get("interaction_pct") or 25)
+            s_pct = max(0.0, 100.0 - t_pct - i_pct)
+            lp_map = {"听讲": t_pct, "阅读": 0.0, "视听": 0.0, "演示": 0.0, "讨论": round(i_pct * 0.5, 1), "实践": round(i_pct * 0.5 + s_pct, 1), "教给他人": 0.0}
+            lp_sum = sum(lp_map.values()) or 100.0
+        lp_tiers = []
+        passive_pct = 0.0
+        active_pct = 0.0
+        est_retention = 0.0
+        for lbl, rate, mode_k in pyramid_rates:
+            norm_pct = round(lp_map.get(lbl, 0.0) * 100.0 / lp_sum, 1)
+            lp_tiers.append({"label": lbl, "pct": norm_pct, "retention_rate": rate, "kind": mode_k})
+            if mode_k == "passive":
+                passive_pct += norm_pct
+            else:
+                active_pct += norm_pct
+            est_retention += (norm_pct / 100.0) * rate
+        learning_pyramid = {
+            "comment": str(raw_lp.get("comment") or "").strip()[:180],
+            "tiers": lp_tiers,
+            "passive_pct": round(passive_pct, 1),
+            "active_pct": round(active_pct, 1),
+            "estimated_retention_pct": round(est_retention, 1),
+        }
+
+        raw_ca = parsed.get("curriculum_alignment") if isinstance(parsed.get("curriculum_alignment"), dict) else {}
+        curriculum_alignment = {
+            "summary": str(raw_ca.get("summary") or "").strip()[:260],
+            "core_competencies": [str(x).strip()[:28] for x in (raw_ca.get("core_competencies") or []) if str(x).strip()][:6],
+            "suggestions": [str(x).strip()[:160] for x in (raw_ca.get("suggestions") or []) if str(x).strip()][:4],
+        }
+
+        raw_pr = parsed.get("process_reconstruction") if isinstance(parsed.get("process_reconstruction"), dict) else {}
+        valid_lvls = {"初阶", "进阶", "高阶"}
+        pre_lvl = str(raw_pr.get("pre_in_level") or "初阶").strip()
+        post_lvl = str(raw_pr.get("in_post_level") or "进阶").strip()
+        if pre_lvl not in valid_lvls:
+            pre_lvl = "初阶"
+        if post_lvl not in valid_lvls:
+            post_lvl = "进阶"
+        lvl_score_default = {"初阶": 1, "进阶": 2, "高阶": 3}
+        process_reconstruction = {
+            "pre_in_level": pre_lvl,
+            "in_post_level": post_lvl,
+            "pre_in_score": max(1, min(4, int(raw_pr.get("pre_in_score") or lvl_score_default[pre_lvl]))),
+            "in_post_score": max(1, min(4, int(raw_pr.get("in_post_score") or lvl_score_default[post_lvl]))),
+            "comment": str(raw_pr.get("comment") or "").strip()[:220],
+            "suggestion": str(raw_pr.get("suggestion") or "").strip()[:140],
+        }
+
+        # Normalize Pass 2 Deep Questioning + Flanders + S-T/Rt-Ch + School Standards Evaluation
+        raw_qa = parsed_deep.get("question_analysis") if isinstance(parsed_deep.get("question_analysis"), dict) else (
+            parsed.get("question_analysis") if isinstance(parsed.get("question_analysis"), dict) else {}
+        )
         bloom_raw = raw_qa.get("bloom_counts") if isinstance(raw_qa.get("bloom_counts"), dict) else {}
         four_raw = raw_qa.get("four_mat_counts") if isinstance(raw_qa.get("four_mat_counts"), dict) else {}
-        key_questions = [
-            {
-                "time_label": str(q.get("time_label") or "").strip()[:10],
-                "quote": str(q.get("quote") or "").strip()[:140],
+        ire_raw = raw_qa.get("ire_counts") if isinstance(raw_qa.get("ire_counts"), dict) else {}
+        wait_raw = raw_qa.get("wait_time_buckets") if isinstance(raw_qa.get("wait_time_buckets"), dict) else {}
+        resp_raw = raw_qa.get("response_time_buckets") if isinstance(raw_qa.get("response_time_buckets"), dict) else {}
+        fb_raw = raw_qa.get("feedback_counts") if isinstance(raw_qa.get("feedback_counts"), dict) else {}
+
+        key_questions = []
+        for q in (raw_qa.get("key_questions") or [])[:12]:
+            if not isinstance(q, dict) or not str(q.get("quote") or "").strip():
+                continue
+            tl = str(q.get("time_label") or "").strip()[:10]
+            try:
+                q_min = float(q.get("minute") or 0)
+            except Exception:
+                q_min = 0.0
+            if q_min <= 0 and ":" in tl:
+                try:
+                    mm_p, ss_p = tl.split(":", 1)
+                    q_min = round(int(mm_p) + int(ss_p) / 60.0, 1)
+                except Exception:
+                    q_min = 0.0
+            key_questions.append({
+                "time_label": tl or f"{int(q_min):02d}:00",
+                "minute": round(max(0.0, min(float(total_min_int), q_min)), 1),
+                "score": max(0, min(100, int(q.get("score") or 75))),
+                "quote": str(q.get("quote") or "").strip()[:150],
                 "bloom": str(q.get("bloom") or "理解型").strip()[:12],
                 "four_mat": str(q.get("four_mat") or "是何问题").strip()[:12],
+                "ire": str(q.get("ire") or "常规问答").strip()[:12],
+                "feedback_type": str(q.get("feedback_type") or "简单肯定").strip()[:12],
                 "evaluation": str(q.get("evaluation") or "").strip()[:140],
                 "suggestion": str(q.get("suggestion") or "").strip()[:160],
-            }
-            for q in (raw_qa.get("key_questions") or [])
-            if isinstance(q, dict) and str(q.get("quote") or "").strip()
-        ][:10]
+            })
+
+        scatter_points = []
+        for pt in (raw_qa.get("scatter_points") or [])[:25]:
+            if isinstance(pt, dict):
+                try:
+                    pm = round(max(0.0, min(float(total_min_int), float(pt.get("minute") or 0))), 1)
+                    ps = max(0, min(100, int(pt.get("score") or 70)))
+                    scatter_points.append({"minute": pm, "score": ps})
+                except Exception:
+                    continue
+        if not scatter_points and key_questions:
+            scatter_points = [{"minute": q["minute"], "score": q["score"]} for q in key_questions]
+        scatter_points.sort(key=lambda x: x["minute"])
 
         bloom_counts = {
             "remember": max(0, int(bloom_raw.get("remember") or 0)),
@@ -3158,15 +3462,138 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
             "how": max(0, int(four_raw.get("how") or 0)),
             "what_if": max(0, int(four_raw.get("what_if") or 0)),
         }
+        ire_counts = {
+            "normal": max(0, int(ire_raw.get("normal") or 0)),
+            "follow_up": max(0, int(ire_raw.get("follow_up") or 0)),
+            "think_then_answer": max(0, int(ire_raw.get("think_then_answer") or 0)),
+            "no_response": max(0, int(ire_raw.get("no_response") or 0)),
+        }
+        wait_time_buckets = {
+            "under_3s": max(0, int(wait_raw.get("under_3s") or 0)),
+            "sec_3_5": max(0, int(wait_raw.get("sec_3_5") or 0)),
+            "over_5s": max(0, int(wait_raw.get("over_5s") or 0)),
+        }
+        response_time_buckets = {
+            "under_5s": max(0, int(resp_raw.get("under_5s") or 0)),
+            "sec_5_15": max(0, int(resp_raw.get("sec_5_15") or 0)),
+            "over_15s": max(0, int(resp_raw.get("over_15s") or 0)),
+        }
+        feedback_counts = {
+            "simple_praise": max(0, int(fb_raw.get("simple_praise") or 0)),
+            "specific_praise": max(0, int(fb_raw.get("specific_praise") or 0)),
+            "encourage": max(0, int(fb_raw.get("encourage") or 0)),
+            "negative": max(0, int(fb_raw.get("negative") or 0)),
+            "repeat": max(0, int(fb_raw.get("repeat") or 0)),
+        }
         total_q = max(sum(bloom_counts.values()), len(key_questions))
+        eval_cnt = max(int(raw_qa.get("eval_count") or 0), sum(feedback_counts.values()))
         question_analysis = {
-            "summary": str(raw_qa.get("summary") or "").strip()[:200],
+            "summary": str(raw_qa.get("summary") or "").strip()[:240],
             "total_questions": total_q,
-            "avg_effectiveness": max(0, min(100, int(raw_qa.get("avg_effectiveness") or (72 if total_q > 0 else 0)))),
+            "eval_count": eval_cnt,
+            "avg_effectiveness": max(0, min(100, int(raw_qa.get("avg_effectiveness") or (round(sum(p["score"] for p in scatter_points) / len(scatter_points)) if scatter_points else (72 if total_q > 0 else 0))))),
+            "scatter_points": scatter_points,
+            "ire_counts": ire_counts,
             "bloom_counts": bloom_counts,
             "four_mat_counts": four_mat_counts,
+            "wait_time_buckets": wait_time_buckets,
+            "response_time_buckets": response_time_buckets,
+            "feedback_counts": feedback_counts,
             "key_questions": key_questions,
         }
+
+        # Flanders 5-Dimension Interaction Model
+        raw_fl = parsed_deep.get("flanders") if isinstance(parsed_deep.get("flanders"), dict) else {}
+        def _clamp_f(val: Any, lo: float, hi: float, default: float) -> float:
+            try:
+                return round(max(lo, min(hi, float(val))), 2)
+            except Exception:
+                return default
+        flanders = {
+            "id_ratio": _clamp_f(raw_fl.get("id_ratio"), 0.0, 6.0, 1.5),
+            "pssr": _clamp_f(raw_fl.get("pssr"), 0.0, 1.0, 0.35),
+            "ccr": _clamp_f(raw_fl.get("ccr"), 0.0, 1.0, 0.72),
+            "pir": _clamp_f(raw_fl.get("pir"), 0.0, 1.0, round(min(1.0, float(time_distribution.get("interaction_pct") or 25) / 100.0), 2)),
+            "tqr": _clamp_f(raw_fl.get("tqr"), 0.0, 1.0, 0.25),
+            "summary": str(raw_fl.get("summary") or "").strip()[:240],
+        }
+
+        # S-T / Rt-Ch Teaching Mode Analysis (deterministic mode classification from Rt & Ch!)
+        raw_st = parsed_deep.get("st_rt_ch") if isinstance(parsed_deep.get("st_rt_ch"), dict) else {}
+        rt_val = _clamp_f(raw_st.get("rt"), 0.0, 1.0, round(float(time_distribution.get("teacher_pct") or 60) / 100.0, 2))
+        ch_val = _clamp_f(raw_st.get("ch"), 0.0, 1.0, 0.28)
+        # Standard S-T quadrant definitions (matches Seewo / S-T theory exactly!)
+        if rt_val <= 0.30:
+            st_mode_label = "练习型"
+        elif rt_val >= 0.70:
+            st_mode_label = "讲授型"
+        elif ch_val >= 0.40:
+            st_mode_label = "对话型"
+        else:
+            st_mode_label = "混合型"
+        st_points: list[dict[str, float]] = []
+        for sp in (raw_st.get("st_points") or [])[:20]:
+            if isinstance(sp, dict):
+                try:
+                    st_points.append({"t": round(max(0.0, float(sp.get("t") or 0)), 1), "s": round(max(0.0, float(sp.get("s") or 0)), 1)})
+                except Exception:
+                    continue
+        if len(st_points) < 2:
+            t_end = max(1.0, round(total_min_int * rt_val, 1))
+            s_end = max(1.0, round(total_min_int * (1.0 - rt_val), 1))
+            st_points = [
+                {"t": 0.0, "s": 0.0},
+                {"t": round(t_end * 0.35, 1), "s": round(s_end * 0.25, 1)},
+                {"t": round(t_end * 0.68, 1), "s": round(s_end * 0.62, 1)},
+                {"t": t_end, "s": s_end},
+            ]
+        st_rt_ch = {
+            "rt": rt_val,
+            "ch": ch_val,
+            "mode_label": st_mode_label,
+            "comment": str(raw_st.get("comment") or "").strip()[:220],
+            "st_points": st_points,
+        }
+
+        # Active School / Group Classroom Standard Rubric Evaluations (e.g. 心动课堂3.0!)
+        standard_evaluations: list[dict[str, Any]] = []
+        raw_se = parsed_deep.get("standard_evaluations") if isinstance(parsed_deep.get("standard_evaluations"), list) else []
+        std_by_id = {s["skill_id"]: s for s in normalized_stds}
+        for se in raw_se[:4]:
+            if not isinstance(se, dict):
+                continue
+            sid = str(se.get("skill_id") or "").strip()
+            ref_std = std_by_id.get(sid) or (normalized_stds[len(standard_evaluations)] if len(standard_evaluations) < len(normalized_stds) else None)
+            sname = str(se.get("standard_name") or (ref_std["standard_name"] if ref_std else "")).strip()[:60]
+            if not sname:
+                continue
+            dims_out = []
+            for dm in (se.get("dimensions") or [])[:12]:
+                if not isinstance(dm, dict) or not str(dm.get("name") or "").strip():
+                    continue
+                d_score = max(0, min(100, int(dm.get("score") or 75)))
+                d_status = str(dm.get("status") or "").strip()
+                if d_status not in {"达标", "部分达标", "待加强"}:
+                    d_status = "达标" if d_score >= 80 else ("部分达标" if d_score >= 60 else "待加强")
+                dims_out.append({
+                    "name": str(dm.get("name") or "").strip()[:48],
+                    "weight": max(0, min(100, int(dm.get("weight") or 0))),
+                    "score": d_score,
+                    "status": d_status,
+                    "evidence": str(dm.get("evidence") or "").strip()[:140],
+                    "suggestion": str(dm.get("suggestion") or "").strip()[:140],
+                })
+            overall_sc = max(0, min(100, int(se.get("overall_score") or (round(sum(d["score"] for d in dims_out) / len(dims_out)) if dims_out else 78))))
+            standard_evaluations.append({
+                "skill_id": sid or (ref_std["skill_id"] if ref_std else f"std-{len(standard_evaluations)+1}"),
+                "standard_name": sname,
+                "school_or_group": ref_std["school_or_group"] if ref_std else "",
+                "overall_score": overall_sc,
+                "overall_verdict": str(se.get("overall_verdict") or ("优秀达标" if overall_sc >= 88 else "良好达标" if overall_sc >= 75 else "基本达标" if overall_sc >= 60 else "待重点优化")).strip()[:20],
+                "summary": str(se.get("summary") or "").strip()[:220],
+                "dimensions": dims_out,
+            })
+
         interaction_suggestions = [
             {
                 "title": str(item.get("title") or "").strip()[:30],
@@ -3198,14 +3625,23 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         ][:2]
 
         md_sections = [f"## 课程总览\n\n{narrative_summary}"]
+        if standard_evaluations:
+            for se in standard_evaluations:
+                dim_md = "\n".join(
+                    f"- **{d['name']}**（{d['score']}分 · {d['status']}）：{d['evidence']}" + (f" 建议：{d['suggestion']}" if d["suggestion"] else "")
+                    for d in se["dimensions"]
+                )
+                md_sections.append(f"## 本校标准评估：{se['standard_name']}（{se['overall_score']}分 · {se['overall_verdict']}）\n\n{se['summary']}\n\n{dim_md}")
         if knowledge_points:
             md_sections.append("## 核心知识点\n\n" + "\n".join(f"- **{kp['title']}**：{kp['desc']}" for kp in knowledge_points))
         if chapters:
             md_sections.append("## 教学流程脉络\n\n" + "\n".join(f"- `{c['time_label']}` **{c['title']}**：{c['summary']}" for c in chapters))
+        if curriculum_alignment["summary"]:
+            md_sections.append("## 新课标与核心素养落实\n\n" + curriculum_alignment["summary"])
         if key_questions:
             md_sections.append(
                 "## 关键提问与追问建议\n\n"
-                + "\n".join(f"- 「{q['quote']}」（{q['bloom']} / {q['four_mat']}）：{q['evaluation']} 建议：{q['suggestion']}" for q in key_questions)
+                + "\n".join(f"- `{q['time_label']}` 「{q['quote']}」（{q['bloom']} / {q['four_mat']} / {q['ire']}）：{q['evaluation']} 建议：{q['suggestion']}" for q in key_questions)
             )
         if interaction_suggestions:
             md_sections.append("## 互动优化建议\n\n" + "\n".join(f"- **{s['title']}**：{s['suggestion']}" for s in interaction_suggestions))
@@ -3214,8 +3650,16 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         teaching_analysis = {
             "speech_metrics": speech_metrics,
             "time_distribution": time_distribution,
+            "behavior_timeline": behavior_timeline,
+            "pta_model": pta_model,
+            "learning_pyramid": learning_pyramid,
+            "curriculum_alignment": curriculum_alignment,
+            "process_reconstruction": process_reconstruction,
             "chapters": chapters,
             "question_analysis": question_analysis,
+            "flanders": flanders,
+            "st_rt_ch": st_rt_ch,
+            "standard_evaluations": standard_evaluations,
             "interaction_suggestions": interaction_suggestions,
             "analysis_model": analysis_model,
             "asr_model": asr_model_used or "gpt-4o-mini-transcribe",

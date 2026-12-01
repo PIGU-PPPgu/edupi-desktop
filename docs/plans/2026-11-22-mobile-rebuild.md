@@ -1331,3 +1331,28 @@
   - **iOS 构建与 TestFlight `1.0.0 (45)` 上传**：`expo prebuild -p ios --clean` 校验 `1.0.0 (45)` 与 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档一次通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-01 19:32:18 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 45（结构化 highlights）。
   - **临时产物清理**：确认 `git ls-files mobile/ios` 为空后删除 `/tmp/edupi-tf-archive-b45` 与 `mobile/ios/`。
 - **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (45)` 后，在实体 iPhone 覆盖更新实测：1) 首次弹窗关闭后二次重启不再弹更新提示；2) 课堂实录高密度列表、倍速回听、后台转写锁屏后收到 Apple APNs 成败推送、SVG 思维图谱与 PDF 微信分享体验。
+
+
+### M58：分片二进制直传与同步状态彻底修复 × 校本课堂评价标准 Skill 闭环（心动课堂 3.0 级）× 全维度希沃级课堂分析 × iOS TestFlight `1.0.0 (46)`（2026-12-01）
+- **状态**：云端迁移、Edge Function、Doc Studio 与 TestFlight `1.0.0 (46)` 均已上线并通过隔离 QA 全链路实测（已实现并通过云端实测与构建发版；真机覆盖更新后 UI 体验待实机验收）。
+- **核心问题修复与能力闭环**：
+  1. **修复「后台转写已完成仍反复提示上传云端」与长课多段上传瓶颈**（`supabase/functions/edupi-mobile-chat/index.ts`、`mobile/src/api/chat.ts`、`mobile/src/app/classroom-live.tsx`）：
+     - 线上排查确认原 36 分钟 19 段录音采用 2 并发 base64 JSON 跨网上传，单段 45s 超时即中止循环导致仅 7/19 落盘，且列表与详情把 `needsCloudBackup` 优先级排在 `reviewed` 之前、固定文案报总数；
+     - 云端新增 `classroom_create_slice_upload_url` + `classroom_confirm_slice_upload` 签名二进制直传接口（零 base64 膨胀、绕开 Edge 代理瓶颈）；移动端改为 `uploadClassroomAudioSliceDirect` 逐段顺序直传 + 每段最多 3 次自动重试（保留 base64 兜底、单段抖动不中止后续段）；列表与详情按 `reviewed` 优先呈现，剩余段数为 0 时彻底隐藏上传提示，仍有欠段时仅在顶栏下方以单行紧凑条显示精确余数（如「云端已存 7/19 段 · 剩余 12 段可一键补传」）。
+  2. **校本/集团课堂评价标准 Skill 闭环**（`supabase/migrations/20261201213000_classroom_standard_skills.sql`、`supabase/functions/edupi-mobile-chat/harness.ts`、`index.ts`、`mobile/src/components/ChatStandardProposalCard.tsx`、`mobile/src/components/ChatMessageBubble.tsx`、`mobile/src/components/ClassroomStandardsSheet.tsx`）：
+     - 扩展 `edupi.workspace_skills` 新增 `skill_kind`、`apply_to_classroom`、`rubric_json` 字段；
+     - **对话自动识别与一键转化**：新增云端工具 `edupi_propose_classroom_standard` 及 `edupi-standard-proposal` 卡片兜底机制——老师在对话中发送或上传任何学校/集团课堂评价标准（如「心动课堂3.0」「阳光生长课堂2.0」），小派自动解析核心维度并展示原生 1-Tap 确认卡（「保存为校本 Skill 并启用课堂实录分析」/「仅保存为教案生成与评审 Skill」）；
+     - **一处沉淀、三处生效**：保存后自动注入对话系统提示词与 `read_skill`（老师发来教学设计自动按本校标准评审、要求生成教案/课件自动按本校标准设计），并在 `classroom_start_background_job` 中透传给 `edupi-doc-studio.py` 对每节课堂实录逐项打分；同时在「课堂实录」顶栏新增「标准」入口，支持上传 Word/PDF/TXT 或粘贴文本提取、开关控制与删除。
+  3. **对标希沃参考报告的全维度真实课堂分析与 PDF 升级**（`scripts/edupi-doc-studio.py`、`mobile/src/components/ClassroomAnalyticsCharts.tsx`、`mobile/src/utils/classroomReportPdf.ts`）：
+     - 升级后台任务为三路并发推理（① 课程总览/思维图谱/细粒度行为泳道/PTA 教学过程 8 维/学习金字塔 7 层与确定性留存率/新课标核心素养/流程重构；② 提问有效性散点/IRE 问答/布鲁姆 6 级/4MAT/候答与应答时长/教师理答 5 分类/弗兰德斯 5 维互动/S-T 与 Rt-Ch 象限 + 本校评价标准逐项打分与原话依据；③ 逐字稿润色），100% 源自真实音频与逐字稿、绝不编造摄像头视觉指标；
+     - 移动端 `ClassroomAnalyticsCharts.tsx` 与 `classroomReportPdf.ts` 同步补齐全部 SVG 可视化图表（本校标准达标卡置顶、细粒度行为与 PTA 泳道、学习金字塔 7 层柱图、提问时间散点图、IRE/4MAT/理答 5 类环图、弗兰德斯 5 维常模对比雷达图、S-T 曲线与 Rt-Ch 三角象限图、全量可跳播提问清单）。
+- **实测与发版证据（2026-12-01）**：
+  - **WorkClaw 线上全链路隔离 QA 实测**（工作区 `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`，测后已彻底清理所有测试记录/切片/Skill/会话与临时配额）：
+    - `PASS 1/4`：二进制签名直传 `classroom_create_slice_upload_url` → Storage `PUT audio/mp4` → `classroom_confirm_slice_upload` 登记成功；
+    - `PASS 2/4`：「心动课堂3.0」四维量表经 `classroom_extract_standard` + `classroom_save_standard_skill` + `GET ?mode=classroom_standards` 闭环通过；
+    - `PASS 3/4`：后台全维度课堂分析完成（`review_status = reviewed`）：产出完整行为泳道、PTA 模型、学习金字塔（估算知识留存率 `45.8%`）、新课标与流程重构、提问散点/IRE/布鲁姆/4MAT/理答 5 分类、弗兰德斯 5 维、S-T/Rt-Ch（`对话型`）及「心动课堂3.0」逐项评估（`83 分 / 4 维度`）；
+    - `PASS 4a/4`：对话点评《三角形内角和》教学设计时，小派自动调用 `read_skill(std-qa-xindong-3)` 并按「心动课堂3.0」逐项点评；
+    - `PASS 4b/4`：对话发送《阳光生长课堂2.0评价标准》后，小派自动识别并输出 ```` ```edupi-standard-proposal ```` 确认卡片。
+  - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`python3 -m py_compile scripts/edupi-doc-studio.py` 通过。
+  - **iOS 构建与 TestFlight `1.0.0 (46)` 上传**：`expo prebuild -p ios --clean` + `pod install` → 校验 `Info.plist` 为 `1.0.0 (46)` 且含 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-01 22:26:14 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 46。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (46)` 后，在实体 iPhone 上覆盖更新实测：1) 对已有 7/19 段的旧课点「补传并补全」验证剩余 12 段直传与满同步后零提示；2) 在对话发送学校真实评价标准 Word/文本确认 1-Tap 卡片保存；3) 实机浏览「课堂分析」新增雷达图/散点图/S-T 象限图与导出 A4 PDF。

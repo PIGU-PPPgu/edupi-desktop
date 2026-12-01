@@ -57,7 +57,7 @@ import {
   renameClassroomRecording,
   requestClassroomLiveNudge,
   startClassroomBackgroundJob,
-  uploadClassroomAudioSlice,
+  uploadClassroomAudioSliceDirect,
   upsertClassroomRecording,
   type ClassroomAdaptiveDimension,
   type ClassroomLiveNudgeResponse,
@@ -67,12 +67,14 @@ import {
 } from '@/api';
 import { ClassroomAnalyticsCharts } from '@/components/ClassroomAnalyticsCharts';
 import { ClassroomMindMap } from '@/components/ClassroomMindMap';
+import { ClassroomStandardsSheet } from '@/components/ClassroomStandardsSheet';
 import { isLikelyNetworkError } from '@/state/offlineQueue';
 import {
   queryKeys,
   useClassroomProfileFeedbackMutation,
   useClassroomProfileQuery,
   useClassroomRecordingsQuery,
+  useClassroomStandardsQuery,
   useDashboardData,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
@@ -92,7 +94,6 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import { readRecordingUriAsBase64 } from '@/utils/audioPlayback';
 import { exportClassroomFeedbackPdf } from '@/utils/classroomReportPdf';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
 import {
@@ -225,8 +226,14 @@ export default function ClassroomLiveScreen() {
 
   const profileQuery = useClassroomProfileQuery(true);
   const recordingsQuery = useClassroomRecordingsQuery(true);
+  const standardsQuery = useClassroomStandardsQuery(true);
   const feedbackMutation = useClassroomProfileFeedbackMutation();
   const profile = profileQuery.data;
+  const activeStandardsCount = useMemo(
+    () => (standardsQuery.data ?? []).filter((s) => s.enabled && s.apply_to_classroom).length,
+    [standardsQuery.data],
+  );
+  const [standardsSheetOpen, setStandardsSheetOpen] = useState(false);
 
   const defaultSlot = todayTimetable[0] ?? null;
 
@@ -891,41 +898,57 @@ export default function ClassroomLiveScreen() {
         if (!pathsByIndex.has(i + 1)) missingIndices.push(i);
       }
 
+      let failedSliceCount = 0;
       if (!networkFailed && missingIndices.length > 0) {
         let uploaded = targetSlices.length - missingIndices.length;
-        for (let i = 0; i < missingIndices.length; i += 2) {
-          const batch = missingIndices.slice(i, i + 2);
+        // M58: Sequential 1-at-a-time direct binary upload with up to 2 automatic retries per slice.
+        // Prevents cross-border uplink saturation and NEVER aborts remaining slices on one hiccup!
+        for (const idx of missingIndices) {
           const pct = Math.max(8, Math.round((uploaded / Math.max(1, targetSlices.length)) * 90));
           setUploadingState({
             sessionKey: opts.localSessionId,
-            stageText: `正在备份音频到云端（${uploaded} / ${targetSlices.length} 段）…`,
+            stageText: `正在直传原声到云端（${uploaded} / ${targetSlices.length} 段）…`,
             progress: pct,
           });
-          await Promise.all(
-            batch.map(async (idx) => {
-              try {
-                const b64 = await readRecordingUriAsBase64(targetSlices[idx]);
-                if (!b64 || b64.length < 200) return;
-                const res = await uploadClassroomAudioSlice(workspaceId, {
-                  localSessionId: opts.localSessionId,
-                  sliceIndex: idx + 1,
-                  totalSlices: targetSlices.length,
-                  audioBase64: b64,
-                  lessonTitle: opts.lessonTitle,
-                  subject: opts.subject,
-                  className: opts.className,
-                  durationSec: opts.durationSec,
-                });
-                pathsByIndex.set(idx + 1, res.storage_path);
-                if (!recId && res.recording_id) recId = res.recording_id;
-              } catch (err) {
-                if (isLikelyNetworkError(err)) networkFailed = true;
-              } finally {
-                uploaded += 1;
+
+          let sliceOk = false;
+          for (let attempt = 1; attempt <= 3; attempt += 1) {
+            try {
+              const res = await uploadClassroomAudioSliceDirect(workspaceId, {
+                uri: targetSlices[idx],
+                localSessionId: opts.localSessionId,
+                sliceIndex: idx + 1,
+                totalSlices: targetSlices.length,
+                lessonTitle: opts.lessonTitle,
+                subject: opts.subject,
+                className: opts.className,
+                durationSec: opts.durationSec,
+              });
+              pathsByIndex.set(idx + 1, res.storage_path);
+              if (!recId && res.recording_id) recId = res.recording_id;
+              if (res.audio_storage_paths) {
+                const updatedPaths = res.audio_storage_paths;
+                setDetailCloud((prev) =>
+                  prev && prev.local_session_id === opts.localSessionId
+                    ? { ...prev, audio_storage_paths: updatedPaths }
+                    : prev,
+                );
               }
-            }),
-          );
-          if (networkFailed) break;
+              sliceOk = true;
+              break;
+            } catch (err) {
+              if (attempt < 3) {
+                await new Promise((r) => setTimeout(r, 1400 * attempt));
+              } else if (isLikelyNetworkError(err)) {
+                networkFailed = true;
+              }
+            }
+          }
+          if (sliceOk) {
+            uploaded += 1;
+          } else {
+            failedSliceCount += 1;
+          }
         }
       }
 
@@ -981,7 +1004,12 @@ export default function ClassroomLiveScreen() {
             .catch(() => {});
         }
         triggerSuccessHaptic();
-        showToast(`全部 ${pathsByIndex.size} 段录音已备份到云端`, 'success');
+        showToast(
+          failedSliceCount > 0
+            ? `已同步 ${pathsByIndex.size}/${targetSlices.length} 段到云端，剩余 ${failedSliceCount} 段可稍后补传`
+            : `全部 ${pathsByIndex.size} 段录音已同步到云端`,
+          failedSliceCount > 0 ? 'warning' : 'success',
+        );
         return;
       }
 
@@ -1293,7 +1321,7 @@ export default function ClassroomLiveScreen() {
   }, [mergedRecordings]);
 
   const unbackedUpLocalItems = useMemo(
-    () => mergedRecordings.filter((r) => r.needsCloudBackup),
+    () => mergedRecordings.filter((r) => r.needsCloudBackup && r.reviewStatus !== 'reviewed'),
     [mergedRecordings],
   );
 
@@ -1390,8 +1418,10 @@ export default function ClassroomLiveScreen() {
     selectedMerged?.cloudSliceCount ?? 0,
     detailCloud?.audio_storage_paths?.length ?? 0,
   );
-  const detailNeedsBackup =
-    Boolean(selectedMerged) && (selectedMerged?.localSliceUris.length ?? 0) > detailCloudSlices;
+  const detailMissingSlices = selectedMerged
+    ? Math.max(0, selectedMerged.localSliceUris.length - detailCloudSlices)
+    : 0;
+  const detailNeedsBackup = detailMissingSlices > 0;
 
   const handleRenameSubmit = async () => {
     const nextTitle = renameDraft.trim();
@@ -1602,6 +1632,37 @@ export default function ClassroomLiveScreen() {
             <View style={styles.topActions}>
               <Pressable
                 accessibilityRole="button"
+                hitSlop={6}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setStandardsSheetOpen(true);
+                }}
+                style={[
+                  styles.stdTopBtn,
+                  {
+                    backgroundColor: activeStandardsCount > 0 ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor: activeStandardsCount > 0 ? colors.accentBorder : colors.border,
+                    borderRadius: radii.pill,
+                  },
+                ]}>
+                <SymbolIcon
+                  name="sparkles"
+                  size={12}
+                  color={activeStandardsCount > 0 ? colors.accent : colors.textMuted}
+                />
+                <Text
+                  style={[
+                    typography.caption2,
+                    {
+                      color: activeStandardsCount > 0 ? colors.accent : colors.textMuted,
+                      fontWeight: '600',
+                    },
+                  ]}>
+                  {activeStandardsCount > 0 ? `标准 ${activeStandardsCount}` : '标准'}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
                 hitSlop={8}
                 onPress={() => {
                   triggerLightHaptic();
@@ -1808,28 +1869,33 @@ export default function ClassroomLiveScreen() {
                         uploadingState?.sessionKey === item.localSessionId;
                       const isFail = item.reviewStatus === 'failed';
                       const isDone = item.reviewStatus === 'reviewed';
-                      const isLocalOnly = item.needsCloudBackup && !isProc;
+                      const missingSlices = Math.max(0, item.localSliceUris.length - item.cloudSliceCount);
+                      const isLocalOnly = !isDone && !isProc && item.needsCloudBackup;
 
                       const statusText = isProc
                         ? `${uploadingState?.sessionKey === item.localSessionId ? uploadingState.stageText : item.processingStage || '云端后台处理中'} ${uploadingState?.sessionKey === item.localSessionId ? uploadingState.progress : item.processingProgress}%`
                         : isFail
                           ? '处理失败 · 点此重试'
-                          : isLocalOnly
-                            ? '仅存本机 · 待云端转写'
-                            : isDone
-                              ? item.hasMindMap
+                          : isDone
+                            ? missingSlices > 0
+                              ? `AI总结已就绪 · 差 ${missingSlices} 段原声待补传`
+                              : item.hasMindMap
                                 ? 'AI总结 · 润色 · 思维图谱'
                                 : 'AI总结已就绪'
+                            : isLocalOnly
+                              ? item.cloudSliceCount > 0
+                                ? `已上传 ${item.cloudSliceCount}/${item.localSliceUris.length} 段 · 待补传`
+                                : '仅存本机 · 待云端转写'
                               : '已存云端 · 待生成总结';
 
                       const statusColor = isProc
                         ? colors.accent
                         : isFail
                           ? colors.warning
-                          : isLocalOnly
-                            ? colors.accent
-                            : isDone
-                              ? colors.success
+                          : isDone
+                            ? colors.success
+                            : isLocalOnly
+                              ? colors.accent
                               : colors.textMuted;
 
                       return (
@@ -2430,16 +2496,55 @@ export default function ClassroomLiveScreen() {
                   />
                 </View>
               </Card>
-            ) : effectiveStatus !== 'reviewed' || detailNeedsBackup ? (
+            ) : effectiveStatus === 'reviewed' && detailNeedsBackup ? (
+              <View
+                style={[
+                  styles.compactSyncStrip,
+                  {
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <SymbolIcon name="icloud.and.arrow.up" size={14} color={colors.textMuted} />
+                <Text
+                  numberOfLines={1}
+                  style={[typography.caption2, { color: colors.textMuted, flex: 1 }]}>
+                  云端已存 {detailCloudSlices}/{selectedMerged.localSliceUris.length} 段 · 剩余 {detailMissingSlices} 段可一键补传
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    triggerProcessForItem(selectedMerged, true);
+                  }}
+                  style={[
+                    styles.compactSyncBtn,
+                    { backgroundColor: colors.accentSoft, borderRadius: radii.pill },
+                  ]}>
+                  <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                    补传并补全
+                  </Text>
+                </Pressable>
+              </View>
+            ) : effectiveStatus !== 'reviewed' ? (
               <Card variant="tinted" padding="md">
                 <View style={{ gap: 10 }}>
                   <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
                     {detailNeedsBackup
-                      ? `本节有 ${selectedMerged.localSliceUris.length} 段本机原声尚未上传云端，一键同步后将由云端后台自动完成高精度转写、润色与思维图谱。`
-                      : '音频已在云端就绪，点击即可启动后台高精度转写（gpt-4o-mini-transcribe）并自动生成 AI 总结与思维图谱。'}
+                      ? detailCloudSlices > 0
+                        ? `云端已同步 ${detailCloudSlices}/${selectedMerged.localSliceUris.length} 段，还差 ${detailMissingSlices} 段待直传，补传后将由云端后台自动完成整节高精度转写与分析。`
+                        : `本节共 ${selectedMerged.localSliceUris.length} 段本机原声，直传云端后将由后台自动完成高精度转写、润色与全维度课堂分析。`
+                      : '音频已在云端就绪，点击即可启动后台高精度转写（gpt-4o-mini-transcribe）并自动生成 AI 总结、思维图谱与全维度分析。'}
                   </Text>
                   <Button
-                    title={detailNeedsBackup ? '同步云端并自动后台转写总结' : '开启云端后台转写与 AI 总结'}
+                    title={
+                      detailNeedsBackup
+                        ? detailCloudSlices > 0
+                          ? `直传剩余 ${detailMissingSlices} 段并后台转写总结`
+                          : '同步云端并自动后台转写总结'
+                        : '开启云端后台转写与 AI 总结'
+                    }
                     icon="icloud.and.arrow.up.fill"
                     size="sm"
                     variant="accent"
@@ -2811,11 +2916,13 @@ export default function ClassroomLiveScreen() {
               </View>
             ) : null}
 
-            {/* TAB 4: 课堂分析 (Seewo-style Real-Data Charts & Verbatim Question Evaluation) */}
+            {/* TAB 4: 课堂分析 (Seewo-Depth Real-Data Charts + School Standard Evaluation) */}
             {detailTab === 'analysis' ? (
               <ClassroomAnalyticsCharts
                 analysis={detailCloud?.teaching_analysis}
                 onJumpToTimeLabel={jumpToTimeLabel}
+                onOpenStandards={() => setStandardsSheetOpen(true)}
+                activeStandardsCount={activeStandardsCount}
               />
             ) : null}
           </ScrollView>
@@ -2879,7 +2986,7 @@ export default function ClassroomLiveScreen() {
           />
           {selectedMerged && detailNeedsBackup ? (
             <Button
-              title={`仅备份 ${selectedMerged.localSliceUris.length} 段音频到云端`}
+              title={`仅补传剩余 ${detailMissingSlices} 段音频到云端`}
               icon="icloud.and.arrow.up"
               variant="secondary"
               onPress={() => {
@@ -2889,6 +2996,20 @@ export default function ClassroomLiveScreen() {
               fullWidth
             />
           ) : null}
+          <Button
+            title={
+              activeStandardsCount > 0
+                ? `校本课堂评价标准（已启用 ${activeStandardsCount} 项）`
+                : '配置本校课堂评价标准（如心动课堂3.0）'
+            }
+            icon="sparkles"
+            variant="secondary"
+            onPress={() => {
+              setMoreSheetOpen(false);
+              setStandardsSheetOpen(true);
+            }}
+            fullWidth
+          />
           {selectedMerged ? (
             <Button
               title="重新云端后台转写、润色与生成图谱"
@@ -2998,6 +3119,13 @@ export default function ClassroomLiveScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* School / Group Classroom Evaluation Standards Sheet */}
+      <ClassroomStandardsSheet
+        visible={standardsSheetOpen}
+        onClose={() => setStandardsSheetOpen(false)}
+        workspaceId={workspaceId}
+      />
 
       {/* Rename Modal */}
       <Modal
@@ -3321,5 +3449,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  stdTopBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  compactSyncStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  compactSyncBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
   },
 });

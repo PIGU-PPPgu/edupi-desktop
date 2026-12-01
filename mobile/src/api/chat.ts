@@ -1,3 +1,5 @@
+import { File as ExpoFile } from 'expo-file-system';
+
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config';
 import { EduPiApiError } from './contracts';
 import { getSupabaseClient } from './supabase';
@@ -3107,11 +3109,85 @@ export interface ClassroomChapterItem {
 
 export interface ClassroomKeyQuestionItem {
   time_label?: string;
+  minute?: number;
+  score?: number;
   quote: string;
   bloom: string;
   four_mat: string;
+  ire?: string;
+  feedback_type?: string;
   evaluation: string;
   suggestion: string;
+}
+
+export interface ClassroomBehaviorLane {
+  label: string;
+  sec: number;
+  pct: number;
+  segments: { start_min: number; end_min: number }[];
+}
+
+export interface ClassroomLearningPyramidTier {
+  label: string;
+  pct: number;
+  retention_rate: number;
+  kind: 'passive' | 'active';
+}
+
+export interface ClassroomStandardDimension {
+  name: string;
+  weight?: number;
+  criteria: string;
+  indicators?: string[];
+}
+
+export interface ClassroomStandardRubric {
+  standard_name: string;
+  school_or_group?: string;
+  summary?: string;
+  dimensions: ClassroomStandardDimension[];
+  applicable_scenarios?: string[];
+}
+
+export interface ClassroomStandardSkill {
+  skill_id: string;
+  name: string;
+  description: string;
+  content: string;
+  source: string;
+  enabled: boolean;
+  skill_kind: 'classroom_standard' | 'general';
+  apply_to_classroom: boolean;
+  rubric_json: ClassroomStandardRubric;
+  updated_at?: string;
+}
+
+export interface ClassroomStandardProposal {
+  suggested_skill_id: string;
+  standard_name: string;
+  school_or_group?: string;
+  summary: string;
+  dimensions: ClassroomStandardDimension[];
+  skill_markdown?: string;
+}
+
+export interface ClassroomStandardDimensionEval {
+  name: string;
+  weight?: number;
+  score: number;
+  status: '达标' | '部分达标' | '待加强' | string;
+  evidence: string;
+  suggestion: string;
+}
+
+export interface ClassroomStandardEvaluation {
+  skill_id: string;
+  standard_name: string;
+  school_or_group?: string;
+  overall_score: number;
+  overall_verdict: string;
+  summary: string;
+  dimensions: ClassroomStandardDimensionEval[];
 }
 
 export interface ClassroomTeachingAnalysis {
@@ -3139,11 +3215,41 @@ export interface ClassroomTeachingAnalysis {
       mode: 'teacher' | 'student' | 'discuss' | 'silence';
     }[];
   };
+  behavior_timeline?: ClassroomBehaviorLane[];
+  pta_model?: ClassroomBehaviorLane[];
+  learning_pyramid?: {
+    comment: string;
+    tiers: ClassroomLearningPyramidTier[];
+    passive_pct: number;
+    active_pct: number;
+    estimated_retention_pct: number;
+  };
+  curriculum_alignment?: {
+    summary: string;
+    core_competencies: string[];
+    suggestions: string[];
+  };
+  process_reconstruction?: {
+    pre_in_level: '初阶' | '进阶' | '高阶' | string;
+    in_post_level: '初阶' | '进阶' | '高阶' | string;
+    pre_in_score: number;
+    in_post_score: number;
+    comment: string;
+    suggestion: string;
+  };
   chapters?: ClassroomChapterItem[];
   question_analysis?: {
     summary: string;
     total_questions: number;
+    eval_count?: number;
     avg_effectiveness: number;
+    scatter_points?: { minute: number; score: number }[];
+    ire_counts?: {
+      normal: number;
+      follow_up: number;
+      think_then_answer: number;
+      no_response: number;
+    };
     bloom_counts: {
       remember: number;
       understand: number;
@@ -3158,8 +3264,41 @@ export interface ClassroomTeachingAnalysis {
       how: number;
       what_if: number;
     };
+    wait_time_buckets?: {
+      under_3s: number;
+      sec_3_5: number;
+      over_5s: number;
+    };
+    response_time_buckets?: {
+      under_5s: number;
+      sec_5_15: number;
+      over_15s: number;
+    };
+    feedback_counts?: {
+      simple_praise: number;
+      specific_praise: number;
+      encourage: number;
+      negative: number;
+      repeat: number;
+    };
     key_questions: ClassroomKeyQuestionItem[];
   };
+  flanders?: {
+    id_ratio: number;
+    pssr: number;
+    ccr: number;
+    pir: number;
+    tqr: number;
+    summary: string;
+  };
+  st_rt_ch?: {
+    rt: number;
+    ch: number;
+    mode_label: '练习型' | '对话型' | '混合型' | '讲授型' | string;
+    comment: string;
+    st_points: { t: number; s: number }[];
+  };
+  standard_evaluations?: ClassroomStandardEvaluation[];
   interaction_suggestions?: { title: string; suggestion: string }[];
   analysis_model?: string;
   asr_model?: string;
@@ -3327,10 +3466,11 @@ export async function uploadClassroomAudioSlice(
   storage_path: string;
   bytes: number;
   uploaded_count: number;
+  audio_storage_paths?: { index: number; path: string; bytes: number; mime: string }[];
 }> {
   return chatFetch(workspaceId, {
     method: 'POST',
-    timeoutMs: 45_000,
+    timeoutMs: 90_000,
     body: {
       action: 'classroom_upload_slice',
       local_session_id: params.localSessionId,
@@ -3341,6 +3481,220 @@ export async function uploadClassroomAudioSlice(
       ...(params.subject ? { subject: params.subject } : {}),
       ...(params.className ? { class_name: params.className } : {}),
       ...(typeof params.durationSec === 'number' ? { duration_sec: params.durationSec } : {}),
+    },
+  });
+}
+
+/**
+ * M58: Direct binary slice upload via Supabase Storage Signed Upload URL (zero base64 bloat, bypasses Edge proxy limits).
+ * Automatically falls back to base64 proxy upload if direct PUT fails.
+ */
+export async function uploadClassroomAudioSliceDirect(
+  workspaceId: string,
+  params: {
+    uri: string;
+    localSessionId: string;
+    sliceIndex: number;
+    totalSlices: number;
+    lessonTitle?: string;
+    subject?: string;
+    className?: string;
+    durationSec?: number;
+  },
+): Promise<{
+  ok: boolean;
+  recording_id: string | null;
+  slice_index: number;
+  total_slices: number;
+  storage_path: string;
+  bytes: number;
+  uploaded_count: number;
+  audio_storage_paths?: { index: number; path: string; bytes: number; mime: string }[];
+}> {
+  const file = new ExpoFile(params.uri);
+  const bytes = await file.bytes();
+  if (!bytes || bytes.byteLength < 100) {
+    throw new Error('音频切片文件为空');
+  }
+  const isCaf =
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x63 &&
+    bytes[1] === 0x61 &&
+    bytes[2] === 0x66 &&
+    bytes[3] === 0x66;
+  const ext = isCaf ? 'caf' : 'm4a';
+  const contentType = isCaf ? 'audio/x-caf' : 'audio/mp4';
+
+  try {
+    const signRes = await chatFetch<{
+      ok: boolean;
+      storage_path: string;
+      signed_upload_url: string;
+      content_type: string;
+    }>(workspaceId, {
+      method: 'POST',
+      timeoutMs: 25_000,
+      body: {
+        action: 'classroom_create_slice_upload_url',
+        local_session_id: params.localSessionId,
+        slice_index: params.sliceIndex,
+        total_slices: params.totalSlices,
+        ext,
+      },
+    });
+
+    if (signRes.ok && signRes.signed_upload_url) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 75_000);
+      try {
+        const putResp = await fetch(signRes.signed_upload_url, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': signRes.content_type || contentType,
+            'x-upsert': 'true',
+          },
+          body: bytes,
+          signal: controller.signal,
+        });
+        if (!putResp.ok) {
+          throw new Error(`Storage PUT HTTP ${putResp.status}`);
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+
+      return await chatFetch(workspaceId, {
+        method: 'POST',
+        timeoutMs: 25_000,
+        body: {
+          action: 'classroom_confirm_slice_upload',
+          local_session_id: params.localSessionId,
+          slice_index: params.sliceIndex,
+          total_slices: params.totalSlices,
+          storage_path: signRes.storage_path,
+          bytes: bytes.byteLength,
+          content_type: signRes.content_type || contentType,
+          ...(params.lessonTitle ? { lesson_title: params.lessonTitle } : {}),
+          ...(params.subject ? { subject: params.subject } : {}),
+          ...(params.className ? { class_name: params.className } : {}),
+          ...(typeof params.durationSec === 'number' ? { duration_sec: params.durationSec } : {}),
+        },
+      });
+    }
+  } catch {
+    // Fallback cleanly to base64 upload endpoint below
+  }
+
+  const b64 = await file.base64();
+  return uploadClassroomAudioSlice(workspaceId, {
+    localSessionId: params.localSessionId,
+    sliceIndex: params.sliceIndex,
+    totalSlices: params.totalSlices,
+    audioBase64: b64,
+    lessonTitle: params.lessonTitle,
+    subject: params.subject,
+    className: params.className,
+    durationSec: params.durationSec,
+  });
+}
+
+export async function fetchClassroomStandards(
+  workspaceId: string,
+): Promise<ClassroomStandardSkill[]> {
+  const res = await chatFetch<{ ok: boolean; standards?: ClassroomStandardSkill[] }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'classroom_standards' },
+    timeoutMs: 20_000,
+  });
+  return Array.isArray(res.standards) ? res.standards : [];
+}
+
+export async function extractClassroomStandard(
+  workspaceId: string,
+  params: {
+    rawText?: string;
+    fileBase64?: string;
+    fileName?: string;
+    hintName?: string;
+  },
+): Promise<ClassroomStandardProposal> {
+  const res = await chatFetch<{ ok: boolean; proposal: ClassroomStandardProposal }>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 65_000,
+    body: {
+      action: 'classroom_extract_standard',
+      ...(params.rawText ? { raw_text: params.rawText } : {}),
+      ...(params.fileBase64 ? { file_base64: params.fileBase64 } : {}),
+      ...(params.fileName ? { file_name: params.fileName } : {}),
+      ...(params.hintName ? { hint_name: params.hintName } : {}),
+    },
+  });
+  return res.proposal;
+}
+
+export async function saveClassroomStandardSkill(
+  workspaceId: string,
+  params: {
+    skillId?: string;
+    standardName: string;
+    schoolOrGroup?: string;
+    summary?: string;
+    dimensions: ClassroomStandardDimension[];
+    skillMarkdown?: string;
+    enabled?: boolean;
+    applyToClassroom?: boolean;
+  },
+): Promise<ClassroomStandardSkill> {
+  const res = await chatFetch<{ ok: boolean; standard: ClassroomStandardSkill }>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 25_000,
+    body: {
+      action: 'classroom_save_standard_skill',
+      ...(params.skillId ? { skill_id: params.skillId } : {}),
+      standard_name: params.standardName,
+      ...(params.schoolOrGroup ? { school_or_group: params.schoolOrGroup } : {}),
+      ...(params.summary ? { summary: params.summary } : {}),
+      dimensions: params.dimensions,
+      ...(params.skillMarkdown ? { skill_markdown: params.skillMarkdown } : {}),
+      enabled: params.enabled !== false,
+      apply_to_classroom: params.applyToClassroom !== false,
+    },
+  });
+  return res.standard;
+}
+
+export async function toggleClassroomStandard(
+  workspaceId: string,
+  params: {
+    skillId: string;
+    enabled?: boolean;
+    applyToClassroom?: boolean;
+  },
+): Promise<{ ok: boolean }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 20_000,
+    body: {
+      action: 'classroom_toggle_standard',
+      skill_id: params.skillId,
+      ...(typeof params.enabled === 'boolean' ? { enabled: params.enabled } : {}),
+      ...(typeof params.applyToClassroom === 'boolean'
+        ? { apply_to_classroom: params.applyToClassroom }
+        : {}),
+    },
+  });
+}
+
+export async function deleteClassroomStandard(
+  workspaceId: string,
+  skillId: string,
+): Promise<{ ok: boolean }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 20_000,
+    body: {
+      action: 'delete_skill',
+      skill_id: skillId,
     },
   });
 }

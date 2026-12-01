@@ -12,6 +12,10 @@ import type {
 } from '@/api';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import {
+  ChatStandardProposalGroup,
+  extractClassroomStandardProposalsFromMarkdown,
+} from '@/components/ChatStandardProposalCard';
+import {
   ConnectorActionBatchGroup,
   extractConnectorActionsFromMarkdown,
 } from '@/components/ConnectorActionCard';
@@ -135,12 +139,14 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
     const wslhRes = extractWslhActionsFromMarkdown(thinkingRes.cleanMarkdown);
     const connRes = extractConnectorActionsFromMarkdown(wslhRes.cleanMarkdown);
     const filesRes = extractFilesFromMarkdown(connRes.cleanMarkdown);
+    const stdRes = extractClassroomStandardProposalsFromMarkdown(filesRes.cleanMarkdown);
     return {
       thinking: thinkingRes.thinking,
       actions: wslhRes.actions,
       connectorActions: connRes.actions,
       generatedFiles: filesRes.files,
-      cleanAnswerMarkdown: filesRes.cleanMarkdown,
+      standardProposals: stdRes.proposals,
+      cleanAnswerMarkdown: stdRes.cleanMarkdown,
     };
   }, [msg.content, msg.role]);
 
@@ -170,6 +176,7 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   const actions = parsed?.actions ?? [];
   const connectorActions = parsed?.connectorActions ?? [];
   const generatedFiles = parsed?.generatedFiles ?? [];
+  const standardProposals = parsed?.standardProposals ?? [];
   const activeToolRunning = Boolean(msg.tool_name && msg.tool_status === 'running');
 
   const effectiveThinking: ParsedThinkingBlock | null =
@@ -231,11 +238,18 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
       {cleanAnswerMarkdown ||
       actions.length > 0 ||
       connectorActions.length > 0 ||
-      generatedFiles.length > 0 ? (
+      generatedFiles.length > 0 ||
+      standardProposals.length > 0 ? (
         <View style={{ gap: spacing.xs }}>
           {cleanAnswerMarkdown ? <MarkdownText content={cleanAnswerMarkdown} /> : null}
           {generatedFiles.length > 0 ? (
             <ChatFileCardGroup files={generatedFiles} workspaceId={workspaceId} />
+          ) : null}
+          {standardProposals.length > 0 ? (
+            <ChatStandardProposalGroup
+              proposals={standardProposals}
+              workspaceId={workspaceId}
+            />
           ) : null}
           {actions.length > 0 ? <WslhActionBatchGroup actions={actions} /> : null}
           {connectorActions.length > 0 ? (
