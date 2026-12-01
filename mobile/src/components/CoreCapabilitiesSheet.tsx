@@ -1,4 +1,4 @@
-// EduPi Core v2 (e635ef58) Capabilities Hub:
+// EduPi Core v2 (8e7bc170) Capabilities Hub:
 //   Tab 1: Core v2 Microkernel, 5 Official Capability Packages & Anticipatory Ready-for-Review Queue
 //   Tab 2: Evidence-Backed Memory Recall + Same-Name Student Confirmation
 //   Tab 3: Parent Communication Recipient Confirmation (external_send: false)
@@ -67,7 +67,7 @@ export function CoreCapabilitiesSheet({
 
   // Packages & Preparation queue
   const [packages, setPackages] = useState<CoreCapabilityPackageItem[]>([]);
-  const [coreCommit, setCoreCommit] = useState<string>('e635ef58');
+  const [coreCommit, setCoreCommit] = useState<string>('8e7bc170');
   const [totalExtensions, setTotalExtensions] = useState<number>(1);
   const [microkernelToolCount, setMicrokernelToolCount] = useState<number>(8);
   const [autonomousEngines, setAutonomousEngines] = useState<CoreAutonomousEngineItem[]>([]);

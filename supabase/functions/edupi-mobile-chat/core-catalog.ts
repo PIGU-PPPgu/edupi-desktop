@@ -1,8 +1,8 @@
-// Auto-extracted from pinned EduPi Core v2 commit e635ef584beead0c81f47fa33e7d01b82262039d
-// (PIGU-PPPgu/edupi main PR #483 — ADR-072 Pi Microkernel + Pedagogical Algorithms + Dual-Speed GVR + Anticipatory Delivery)
+// Auto-extracted from pinned EduPi Core v2 commit 8e7bc17011e3a6748c4075ad310ad7b71fd8cc75
+// (PIGU-PPPgu/edupi main PR #484 cross-spawn@7.1.2 security pin + PR #483 ADR-072 Pi Microkernel + Pedagogical Algorithms + Dual-Speed GVR + Anticipatory Delivery)
 // Contains all 47 Core teaching skills, 5 official Core capability packages, 1 microkernel (8 tools), and 5 Core engines.
 
-export const PINNED_CORE_COMMIT = "e635ef584beead0c81f47fa33e7d01b82262039d";
+export const PINNED_CORE_COMMIT = "8e7bc17011e3a6748c4075ad310ad7b71fd8cc75";
 export const CORE_RUNTIME_EXTENSIONS_COUNT = 1;
 
 export const CORE_V2_ARCHITECTURE = {
