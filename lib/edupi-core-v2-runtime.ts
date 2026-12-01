@@ -17,6 +17,7 @@ import type { EducationContract } from "./edupi-education-contract";
 import {
   DESKTOP_ANTICIPATORY_SCENARIOS,
   extractDesktopAnticipatoryEventsFromWorkspace,
+  readDesktopAnticipatoryLedger,
   readDesktopAnticipatoryPrefs,
   reconcileDesktopAnticipatoryLedger,
   runDesktopAnticipatoryExecution,
@@ -24,6 +25,7 @@ import {
   type CoreGeneratedArtifactSummary,
   type DesktopAnticipatoryDeliveryReceipt,
   type DesktopAnticipatoryEvent,
+  type DesktopAnticipatoryLedger,
   type DesktopAnticipatoryPendingDispatch,
   type DesktopAnticipatoryPrefs,
   type DesktopAnticipatoryScheduledItem,
@@ -494,9 +496,72 @@ export async function executeDesktopCoreV2Prebuild(options?: {
 }
 
 /**
+ * Reconciles already-dispatched `pending_dispatches` against live Core workCases,
+ * agent-computer jobs, kernel preflight runs, and registered artifacts, and binds
+ * completed task-originated artifacts back to their `task_id`. Independent of the
+ * master/scenario switches that prevent new generation.
+ */
+export async function reconcilePendingDesktopCoreV2Dispatches(options?: {
+  roots?: EduPiBridgeRoots;
+  contract?: (Pick<EducationContract, "workCases"> & Partial<Pick<EducationContract, "tasks">>) | null;
+  artifacts?: CoreGeneratedArtifactSummary[] | null;
+  signal?: AbortSignal;
+}): Promise<{
+  reconciled: boolean;
+  promotedCount: number;
+  releasedCount: number;
+  remainingPendingCount: number;
+  ledger: DesktopAnticipatoryLedger;
+}> {
+  const roots = options?.roots ?? resolveEduPiBridgeRoots();
+  const dataRoot = roots.dataRoot.root;
+  const initialLedger = readDesktopAnticipatoryLedger(undefined, dataRoot);
+  if (initialLedger.pending_dispatches.length === 0) {
+    return {
+      reconciled: false,
+      promotedCount: 0,
+      releasedCount: 0,
+      remainingPendingCount: 0,
+      ledger: initialLedger,
+    };
+  }
+  const [snapshotContract, artifacts, agentJobs, kernel] = await Promise.all([
+    options?.contract !== undefined
+      ? Promise.resolve(options.contract)
+      : readEduPiEducationSnapshot({ roots, signal: options?.signal })
+        .then((snap) => extractDesktopAnticipatoryEventsFromWorkspace(snap.workspace, {
+          workspacePath: snap.dataRoot.root,
+          snapshotPayload: snap.payload,
+        }).contract)
+        .catch(() => null),
+    options?.artifacts !== undefined
+      ? Promise.resolve(options.artifacts)
+      : listCoreArtifacts(roots),
+    listCoreAgentComputerJobs(roots),
+    readEduPiKernelProjection({ roots, signal: options?.signal }).catch(() => null),
+  ]);
+  const rec = await reconcileDesktopAnticipatoryLedger({
+    contract: snapshotContract,
+    agentJobs,
+    artifacts,
+    kernelRuns: kernel?.projection.runs ?? [],
+    dataRoot,
+    bindArtifactToTask: (input) => bindCoreArtifactToTask(roots, input),
+  });
+  return {
+    reconciled: true,
+    promotedCount: rec.promoted.length,
+    releasedCount: rec.released.length,
+    remainingPendingCount: rec.ledger.pending_dispatches.length,
+    ledger: rec.ledger,
+  };
+}
+
+/**
  * Background runtime hook invoked alongside Desktop preparation startup/resume and
- * recurring open-app scans. Strictly scoped to the teacher's activated class/subject
- * grant and revalidated before enqueueing.
+ * recurring open-app scans. Reconciles already-dispatched work even when new generation
+ * is paused, while strictly scoping any new automatic generation to the teacher's
+ * activated class/subject grant and revalidating before enqueueing.
  */
 export async function ensureDesktopAnticipatoryPrebuild(options?: {
   authorizedScope?: DesktopAnticipatoryTeachingScope | null;
@@ -506,25 +571,37 @@ export async function ensureDesktopAnticipatoryPrebuild(options?: {
   completedCount: number;
   skippedReason: string | null;
 }> {
-  let activeDataRoot: string | null = null;
   try {
-    activeDataRoot = resolveEduPiBridgeRoots().dataRoot.root;
+    const cloudState = await createEduPiCloudClient().state();
+    if (cloudState.mode === "cloud") {
+      return { ok: true, dispatchedCount: 0, completedCount: 0, skippedReason: "unsupported_cloud_operation" };
+    }
   } catch {
-    activeDataRoot = null;
-  }
-  if (!activeDataRoot) {
     return { ok: false, dispatchedCount: 0, completedCount: 0, skippedReason: "runtime_unavailable" };
   }
+  let roots: EduPiBridgeRoots | null = null;
+  try {
+    roots = resolveEduPiBridgeRoots();
+  } catch {
+    roots = null;
+  }
+  if (!roots) {
+    return { ok: false, dispatchedCount: 0, completedCount: 0, skippedReason: "runtime_unavailable" };
+  }
+  const activeDataRoot = roots.dataRoot.root;
+  const reconciled = await reconcilePendingDesktopCoreV2Dispatches({ roots }).catch(() => null);
+  const reconciledCount = reconciled?.promotedCount ?? 0;
+
   const liveScope = readAuthorizedTeachingScope(activeDataRoot);
   if (!liveScope) {
-    return { ok: true, dispatchedCount: 0, completedCount: 0, skippedReason: "activation_pending" };
+    return { ok: true, dispatchedCount: 0, completedCount: reconciledCount, skippedReason: "activation_pending" };
   }
   if (options?.authorizedScope && !sameTeachingScope(liveScope, options.authorizedScope)) {
-    return { ok: true, dispatchedCount: 0, completedCount: 0, skippedReason: "scope_changed" };
+    return { ok: true, dispatchedCount: 0, completedCount: reconciledCount, skippedReason: "scope_changed" };
   }
   const prefs = readDesktopAnticipatoryPrefs(undefined, activeDataRoot);
   if (!prefs.enabled) {
-    return { ok: true, dispatchedCount: 0, completedCount: 0, skippedReason: "anticipatory_disabled" };
+    return { ok: true, dispatchedCount: 0, completedCount: reconciledCount, skippedReason: "anticipatory_disabled" };
   }
   try {
     const result = await executeDesktopCoreV2Prebuild({
@@ -534,11 +611,11 @@ export async function ensureDesktopAnticipatoryPrebuild(options?: {
     return {
       ok: result.ok,
       dispatchedCount: result.dispatched.length,
-      completedCount: result.completed.length,
+      completedCount: reconciledCount + result.completed.length,
       skippedReason: result.skipped_reason,
     };
   } catch {
-    return { ok: false, dispatchedCount: 0, completedCount: 0, skippedReason: "runtime_unavailable" };
+    return { ok: false, dispatchedCount: 0, completedCount: reconciledCount, skippedReason: "runtime_unavailable" };
   }
 }
 
@@ -568,7 +645,8 @@ export function isDesktopAnticipatorySchedulerRunning(): boolean {
 /**
  * Starts a single lifecycle-managed recurring scanner while Desktop stays open so newly
  * eligible T-1..T-7 events within the activated teaching scope are processed automatically
- * without requiring an app restart. Automatically stops if proactive activation is revoked.
+ * without requiring an app restart. Continues settling already-dispatched work even if
+ * paused, and stops once proactive activation is revoked and no pending dispatches remain.
  */
 export function startDesktopAnticipatoryScheduler(options?: {
   intervalMs?: number;
@@ -579,17 +657,6 @@ export function startDesktopAnticipatoryScheduler(options?: {
   const existing = schedulerShared.__edupiCoreV2Scheduler;
   if (existing && existing.intervalMs === intervalMs) return;
   if (existing) stopDesktopAnticipatoryScheduler();
-
-  const resolveLiveScope = async (): Promise<DesktopAnticipatoryTeachingScope | null> => {
-    try {
-      const state = await createEduPiCloudClient().state();
-      if (state.mode === "cloud") return null;
-      const roots = resolveEduPiBridgeRoots();
-      return readAuthorizedTeachingScope(roots.dataRoot.root);
-    } catch {
-      return null;
-    }
-  };
 
   const state: AnticipatorySchedulerState = {
     intervalMs,
@@ -612,9 +679,18 @@ export function startDesktopAnticipatoryScheduler(options?: {
             }
             return;
           }
-          const liveScope = await resolveLiveScope();
-          if (!liveScope) {
+          const cloudState = await createEduPiCloudClient().state();
+          if (cloudState.mode === "cloud") {
             stopDesktopAnticipatoryScheduler();
+            return;
+          }
+          const roots = resolveEduPiBridgeRoots();
+          const liveScope = readAuthorizedTeachingScope(roots.dataRoot.root);
+          if (!liveScope) {
+            const rec = await reconcilePendingDesktopCoreV2Dispatches({ roots }).catch(() => null);
+            if (!rec || rec.remainingPendingCount === 0) {
+              stopDesktopAnticipatoryScheduler();
+            }
             return;
           }
           if (options?.runScan) {

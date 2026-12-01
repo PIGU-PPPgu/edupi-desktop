@@ -84,6 +84,9 @@ export async function pumpBackgroundJobs() {
             }
             if (files.length) await backgroundJobRequest("complete", { job_id: job.job_id, artifacts: files.map(file => ({ artifact_id: file.artifact_id, kind: file.relative_path.split(".").at(-1), relative_path: file.relative_path })) });
             else await backgroundJobRequest("fail", { job_id: job.job_id });
+            void import("./edupi-core-v2-runtime")
+              .then((mod) => mod.reconcilePendingDesktopCoreV2Dispatches())
+              .catch(() => {});
           } finally { active.delete(job.job_id); void pumpBackgroundJobs().catch(() => {}); }
         };
         const timeout = setTimeout(() => { void session.send({ type: "abort" }); void finish(false).catch(() => {}); }, 20 * 60_000);
