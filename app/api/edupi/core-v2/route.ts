@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
+import { EduPiCloudError } from "@/lib/edupi-cloud-client";
+import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { AUTONOMY_NO_STORE_HEADERS } from "@/lib/edupi-core-autonomy";
 import {
   buildDesktopCoreV2Snapshot,
@@ -87,6 +89,10 @@ export async function POST(request: Request) {
   if (action === "run_prebuild") {
     const eventKey = typeof body.event_key === "string" && body.event_key.trim() ? body.event_key.trim() : undefined;
     try {
+      const selected = await captureEducationWriteScope(request);
+      if (selected.mode === "cloud") {
+        throw new EduPiCloudError("unsupported_cloud_operation", "云端工作区暂不支持本地 Core v2 提前备好执行。", 409);
+      }
       const execResult = await executeDesktopCoreV2Prebuild({
         eventKey,
         signal: request.signal,
@@ -120,6 +126,17 @@ export async function POST(request: Request) {
         { headers: AUTONOMY_NO_STORE_HEADERS },
       );
     } catch (error) {
+      if (error instanceof EduPiCloudError) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: error.code,
+            error: error.message,
+            external_send: false,
+          },
+          { status: error.status, headers: AUTONOMY_NO_STORE_HEADERS },
+        );
+      }
       return NextResponse.json(
         {
           ok: false,

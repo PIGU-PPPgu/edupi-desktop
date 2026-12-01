@@ -178,6 +178,7 @@ export interface DesktopAnticipatoryPendingDispatch {
   execution_mode: "core_prepare_task" | "agent_computer_job";
   status: "dispatching" | "queued" | "running";
   task_id: string | null;
+  source_event_id: string | null;
   job_id: string | null;
   dispatched_at: string;
   requires_teacher_review: true;
@@ -197,6 +198,7 @@ export interface DesktopAnticipatoryDeliveryReceipt {
   size_bytes: number;
   verified_readback: true;
   task_id: string | null;
+  source_event_id: string | null;
   job_id: string | null;
   generated_at: string;
   requires_teacher_review: true;
@@ -612,6 +614,8 @@ export function buildAnticipatoryAgentInstructions(
     `- 事项名称：${item.title}`,
     `- 场景类型：${item.scenario_title}`,
     `- 截止日期：${item.due_date}（距离截止 ${item.days_until} 天）`,
+    ...(item.task_id ? [`- 关联任务标识：${item.task_id}`] : []),
+    ...(item.source_event_id ? [`- 关联校历节点标识：${item.source_event_id}`] : []),
     ...(item.notes ? [`- 校历备注：${item.notes}`] : []),
     ...(item.deliverables?.length ? [`- 目标交付物：${item.deliverables.join("、")}`] : []),
     ...(workspaceSummary?.class_names?.length ? [`- 工作区已登记班级：${workspaceSummary.class_names.join("、")}`] : []),
@@ -631,6 +635,11 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
   contract?: Pick<EducationContract, "workCases"> | null;
   agentJobs?: CoreAgentComputerJobSummary[] | null;
   artifacts?: CoreGeneratedArtifactSummary[] | null;
+  bindArtifactToTask?: (input: {
+    relativePath: string;
+    taskId: string;
+    sessionId: string;
+  }) => Promise<CoreGeneratedArtifactSummary | null>;
   ledgerFilePath?: string;
 }): Promise<{
   ledger: DesktopAnticipatoryLedger;
@@ -638,6 +647,47 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
   released: DesktopAnticipatoryPendingDispatch[];
 }> {
   const ledgerPath = resolveDesktopCoreV2LedgerPath(params.ledgerFilePath);
+  const initialLedger = readDesktopAnticipatoryLedger(ledgerPath);
+  if (initialLedger.pending_dispatches.length === 0) {
+    return { ledger: initialLedger, promoted: [], released: [] };
+  }
+
+  // Bind any completed task-originated agent-computer artifacts back to their originating task_id
+  // outside the ledger lock so EduPiTaskWorkspace (`file.task_id === task.id`) always sees them.
+  const boundArtifacts = new Map<string, CoreGeneratedArtifactSummary>();
+  if (params.bindArtifactToTask) {
+    const preArtifactById = new Map<string, CoreGeneratedArtifactSummary>();
+    const preArtifactByPath = new Map<string, CoreGeneratedArtifactSummary>();
+    for (const art of params.artifacts || []) {
+      if (art.available === false || !(art.size_bytes > 0)) continue;
+      if (art.artifact_id) preArtifactById.set(art.artifact_id, art);
+      if (art.relative_path) preArtifactByPath.set(art.relative_path, art);
+    }
+    const preJobById = new Map((params.agentJobs || []).map((job) => [job.job_id, job]));
+    for (const dispatch of initialLedger.pending_dispatches) {
+      if (dispatch.execution_mode !== "agent_computer_job" || !dispatch.job_id || !dispatch.task_id) continue;
+      const job = preJobById.get(dispatch.job_id);
+      if (!job || job.status !== "completed") continue;
+      const matched = (job.artifacts || [])
+        .map((ref) => (ref.artifact_id ? preArtifactById.get(ref.artifact_id) : undefined)
+          || (ref.relative_path ? preArtifactByPath.get(ref.relative_path) : undefined))
+        .find((art): art is CoreGeneratedArtifactSummary => Boolean(art));
+      if (!matched || matched.task_id === dispatch.task_id) continue;
+      try {
+        const rebound = await params.bindArtifactToTask({
+          relativePath: matched.relative_path,
+          taskId: dispatch.task_id,
+          sessionId: `background-${dispatch.job_id}`,
+        });
+        if (rebound && rebound.task_id === dispatch.task_id && rebound.available !== false && rebound.size_bytes > 0) {
+          boundArtifacts.set(dispatch.event_key, rebound);
+        }
+      } catch {
+        // Leave pending so binding retries on next reconciliation instead of promoting an unbound file.
+      }
+    }
+  }
+
   return withAnticipatoryExecutionLock(ledgerPath, () => {
     const ledger = readDesktopAnticipatoryLedger(ledgerPath);
     if (ledger.pending_dispatches.length === 0) {
@@ -697,6 +747,7 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
               size_bytes: matchedArtifact.size_bytes,
               verified_readback: true,
               task_id: dispatch.task_id,
+              source_event_id: dispatch.source_event_id ?? null,
               job_id: null,
               generated_at: new Date().toISOString(),
               requires_teacher_review: true,
@@ -725,11 +776,17 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
           continue;
         }
         if (job.status === "completed") {
-          const matchedArtifact = (job.artifacts || [])
-            .map((ref) => (ref.artifact_id ? artifactById.get(ref.artifact_id) : undefined)
-              || (ref.relative_path ? artifactByPath.get(ref.relative_path) : undefined))
-            .find((art): art is CoreGeneratedArtifactSummary => Boolean(art));
+          const matchedArtifact = boundArtifacts.get(dispatch.event_key)
+            || (job.artifacts || [])
+              .map((ref) => (ref.artifact_id ? artifactById.get(ref.artifact_id) : undefined)
+                || (ref.relative_path ? artifactByPath.get(ref.relative_path) : undefined))
+              .find((art): art is CoreGeneratedArtifactSummary => Boolean(art));
           if (matchedArtifact) {
+            if (dispatch.task_id && matchedArtifact.task_id !== dispatch.task_id) {
+              // Do not promote an unbound artifact for a task-originated job; retry binding next pass.
+              remainingPending.push(dispatch);
+              continue;
+            }
             const ext = path.extname(matchedArtifact.relative_path).replace(/^\./, "").toLowerCase() || "docx";
             const receipt: DesktopAnticipatoryDeliveryReceipt = {
               event_key: dispatch.event_key,
@@ -744,6 +801,7 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
               size_bytes: matchedArtifact.size_bytes,
               verified_readback: true,
               task_id: dispatch.task_id,
+              source_event_id: dispatch.source_event_id ?? null,
               job_id: dispatch.job_id,
               generated_at: new Date().toISOString(),
               requires_teacher_review: true,
@@ -1095,6 +1153,7 @@ export async function runDesktopAnticipatoryExecution(params: {
         execution_mode: item.executable_by_core_prep && item.task_id ? "core_prepare_task" : "agent_computer_job",
         status: "dispatching",
         task_id: item.task_id || null,
+        source_event_id: item.source_event_id || null,
         job_id: null,
         dispatched_at: nowIso,
         requires_teacher_review: true,
@@ -1131,6 +1190,7 @@ export async function runDesktopAnticipatoryExecution(params: {
   const dispatched: DesktopAnticipatoryPendingDispatch[] = [];
   const completed: DesktopAnticipatoryDeliveryReceipt[] = [];
   let dispatchErrors = 0;
+  let fatalScopeError: unknown = null;
 
   for (const { item, pending } of reservation.reserved) {
     let settledPending: DesktopAnticipatoryPendingDispatch | null = null;
@@ -1160,6 +1220,7 @@ export async function runDesktopAnticipatoryExecution(params: {
                 size_bytes: verified.size_bytes,
                 verified_readback: true,
                 task_id: item.task_id,
+                source_event_id: item.source_event_id || null,
                 job_id: null,
                 generated_at: new Date().toISOString(),
                 requires_teacher_review: true,
@@ -1181,8 +1242,8 @@ export async function runDesktopAnticipatoryExecution(params: {
               task_id: item.task_id,
             };
           }
-        } catch {
-          // Handled cleanly by atomic reservation rollback + quota refund below.
+        } catch (error) {
+          if (error instanceof Error && error.name === "EduPiCloudError") fatalScopeError = error;
         }
       }
     } else if (params.enqueueAgentComputerJob) {
@@ -1190,6 +1251,8 @@ export async function runDesktopAnticipatoryExecution(params: {
       // real Core agent-computer content generation.
       try {
         const sourceRefs = [
+          ...(item.task_id && SAFE_REF_PATTERN.test(item.task_id) ? [item.task_id] : []),
+          ...(item.source_event_id && SAFE_REF_PATTERN.test(item.source_event_id) ? [item.source_event_id] : []),
           ...(item.material_id && SAFE_REF_PATTERN.test(item.material_id) ? [item.material_id] : []),
           ...(params.workspaceSummary?.material_ids || []),
         ].filter((ref, idx, arr) => SAFE_REF_PATTERN.test(ref) && arr.indexOf(ref) === idx).slice(0, 8);
@@ -1210,8 +1273,8 @@ export async function runDesktopAnticipatoryExecution(params: {
             job_id: job.job_id,
           };
         }
-      } catch {
-        // Handled cleanly by atomic reservation rollback + quota refund below.
+      } catch (error) {
+        if (error instanceof Error && error.name === "EduPiCloudError") fatalScopeError = error;
       }
     }
 
@@ -1251,6 +1314,35 @@ export async function runDesktopAnticipatoryExecution(params: {
         }, ledgerPath);
       }
     });
+
+    if (fatalScopeError) {
+      // Roll back any remaining un-dispatched reservations before propagating scope change error.
+      const remainingKeys = new Set(
+        reservation.reserved
+          .filter((entry) => entry.item.event_key !== item.event_key
+            && !dispatched.some((d) => d.event_key === entry.item.event_key)
+            && !completed.some((c) => c.event_key === entry.item.event_key))
+          .map((entry) => entry.item.event_key),
+      );
+      if (remainingKeys.size > 0) {
+        await withAnticipatoryExecutionLock(ledgerPath, () => {
+          const current = readDesktopAnticipatoryLedger(ledgerPath);
+          let nextUsage = { ...current.daily_usage };
+          const kept = current.pending_dispatches.filter((d) => {
+            if (!remainingKeys.has(d.event_key)) return true;
+            nextUsage = adjustDayUsage(nextUsage, d.day_key, -1, -d.estimated_tokens);
+            return false;
+          });
+          saveDesktopAnticipatoryLedger({
+            version: 2,
+            daily_usage: nextUsage,
+            pending_dispatches: kept,
+            deliveries: current.deliveries,
+          }, ledgerPath);
+        });
+      }
+      throw fatalScopeError;
+    }
   }
 
   const finalPrefs = readDesktopAnticipatoryPrefs(prefsPath);

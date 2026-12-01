@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import path from "node:path";
+import { createEduPiCloudClient, EduPiCloudError } from "./edupi-cloud-client";
+import { stateScopeKey } from "./edupi-cloud-request-scope";
 import { callCoreAutonomyRpc } from "./edupi-core-autonomy";
 import { runCoreProcess } from "./edupi-core-process-client";
 import {
@@ -120,6 +123,31 @@ async function enqueueCoreAgentComputerJob(
   };
 }
 
+async function bindCoreArtifactToTask(
+  roots: EduPiBridgeRoots,
+  input: { relativePath: string; taskId: string; sessionId: string },
+): Promise<CoreGeneratedArtifactSummary | null> {
+  const response = await runCoreProcess<{
+    ok?: boolean;
+    artifact?: CoreGeneratedArtifactSummary;
+  }>({
+    ...roots,
+    timeoutMs: 5000,
+    request: {
+      protocol: "edupi-desktop-bridge",
+      protocol_version: 1,
+      producer: "edupi-desktop",
+      request_id: crypto.randomUUID(),
+      operation: "generated-artifacts",
+      action: "register",
+      file_path: path.resolve(roots.dataRoot.root, input.relativePath),
+      session_id: input.sessionId,
+      task_id: input.taskId,
+    },
+  });
+  return response?.ok && response.artifact ? response.artifact : null;
+}
+
 export async function collectDesktopCoreV2EducationContext(options?: {
   signal?: AbortSignal;
 }): Promise<DesktopCoreV2EducationContext> {
@@ -139,6 +167,7 @@ export async function collectDesktopCoreV2EducationContext(options?: {
       contract: extracted.contract,
       agentJobs,
       artifacts,
+      bindArtifactToTask: (input) => bindCoreArtifactToTask(roots, input),
     });
 
     return {
@@ -285,6 +314,18 @@ export async function executeDesktopCoreV2Prebuild(options?: {
   nowIso?: string;
   signal?: AbortSignal;
 }) {
+  const client = createEduPiCloudClient();
+  const selected = await client.state();
+  if (selected.mode === "cloud") {
+    throw new EduPiCloudError("unsupported_cloud_operation", "云端工作区暂不支持本地 Core v2 提前备好执行。", 409);
+  }
+  const ensureSameLocalScope = async () => {
+    const current = await client.state();
+    if (current.mode === "cloud" || stateScopeKey(current) !== stateScopeKey(selected)) {
+      throw new EduPiCloudError("scope_changed", "工作区已切换，已取消本地提前备好派发。", 409);
+    }
+  };
+
   const context = await collectDesktopCoreV2EducationContext({ signal: options?.signal });
   if (!context.connected || !context.roots || !context.dataRoot) {
     return {
@@ -298,6 +339,7 @@ export async function executeDesktopCoreV2Prebuild(options?: {
     };
   }
 
+  await ensureSameLocalScope();
   const roots = context.roots;
   const runResult = await runDesktopAnticipatoryExecution({
     events: context.events,
@@ -305,10 +347,14 @@ export async function executeDesktopCoreV2Prebuild(options?: {
     eventKey: options?.eventKey,
     nowIso: options?.nowIso,
     startCoreTaskPrep: async (taskId) => {
+      await ensureSameLocalScope();
       const { startPreparation } = await import("./edupi-preparation-runtime");
       return startPreparation({ taskId });
     },
-    enqueueAgentComputerJob: (input) => enqueueCoreAgentComputerJob(roots, input),
+    enqueueAgentComputerJob: async (input) => {
+      await ensureSameLocalScope();
+      return enqueueCoreAgentComputerJob(roots, input);
+    },
     lookupVerifiedTaskArtifact: async (taskId) => {
       const artifacts = await listCoreArtifacts(roots);
       return artifacts.find((art) => art.task_id === taskId && art.available !== false && art.size_bytes > 0) || null;
