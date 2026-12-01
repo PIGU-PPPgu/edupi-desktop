@@ -2,6 +2,7 @@ import { readEduPiKernelProjection, resolveEduPiBridgeRoots } from "./edupi-core
 import { readEducationContract } from "./edupi-education-server";
 import { ensureEduPiRuntime, getPendingEduPiRuntime, g1ScopeForActivation } from "./edupi-runtime-supervisor";
 import { pumpBackgroundJobs } from "./edupi-background-jobs";
+import { ensureDesktopAnticipatoryPrebuild } from "./edupi-core-v2-runtime";
 import { readEduPiProactivityActivation } from "./edupi-proactivity-config";
 import { createEduPiCloudClient, EduPiCloudError } from "./edupi-cloud-client";
 import { stateScopeKey } from "./edupi-cloud-request-scope";
@@ -118,6 +119,8 @@ export async function ensurePreparation(): Promise<PreparationStatus> {
     // Agent-computer recovery is independent from the preparation scan. A
     // malformed calendar source must not leave an unrelated document job stuck.
     void pumpBackgroundJobs().catch(() => console.warn("[edupi background] startup recovery unavailable"));
+    // Core v2 anticipatory prebuild honors teacher switches and daily budget.
+    void ensureDesktopAnticipatoryPrebuild().catch(() => console.warn("[edupi core-v2] anticipatory prebuild unavailable"));
     // A default-off Core is healthy. Do not request a G1 scan until the
     // teacher has activated an exact class and subject scope.
     if (!g1ScopeForActivation(readEduPiProactivityActivation({ dataRoot: roots.dataRoot.root }))) {

@@ -1,60 +1,18 @@
 import { NextResponse } from "next/server";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
 import { AUTONOMY_NO_STORE_HEADERS } from "@/lib/edupi-core-autonomy";
-import { readEduPiKernelProjection, resolveEduPiBridgeRoots } from "@/lib/edupi-core-snapshot";
 import {
   buildDesktopCoreV2Snapshot,
   saveDesktopAnticipatoryPrefs,
-  type DesktopAnticipatoryEvent,
 } from "@/lib/edupi-core-v2";
+import {
+  collectDesktopCoreV2EducationContext,
+  executeDesktopCoreV2Prebuild,
+  syncDesktopAnticipatoryWithCoreL5,
+} from "@/lib/edupi-core-v2-runtime";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
-
-async function collectDesktopCalendarAndTaskEvents(): Promise<DesktopAnticipatoryEvent[]> {
-  try {
-    const roots = resolveEduPiBridgeRoots();
-    const projection = await readEduPiKernelProjection({ roots });
-    const workspace = (projection as { education_workspace?: Record<string, unknown> })?.education_workspace || {};
-    const events: DesktopAnticipatoryEvent[] = [];
-
-    const tasks = Array.isArray(workspace.tasks) ? (workspace.tasks as Array<Record<string, unknown>>) : [];
-    for (const t of tasks) {
-      if (t.stage === "done") continue;
-      const due = typeof t.due_date === "string" ? t.due_date.slice(0, 10) : "";
-      const title = typeof t.title === "string" ? t.title.trim() : "";
-      if (due && title) {
-        events.push({
-          id: String(t.task_id || t.id || `task-${due}`),
-          title,
-          due_date: due,
-          source: "task",
-        });
-      }
-    }
-
-    const calendarItems = Array.isArray(workspace.calendar_events)
-      ? (workspace.calendar_events as Array<Record<string, unknown>>)
-      : Array.isArray(workspace.schedule_occurrences)
-        ? (workspace.schedule_occurrences as Array<Record<string, unknown>>)
-        : [];
-    for (const c of calendarItems) {
-      const due = String(c.date || c.due_date || c.occurrence_date || "").slice(0, 10);
-      const title = String(c.title || c.name || "").trim();
-      if (due && title) {
-        events.push({
-          id: String(c.id || c.event_id || `cal-${due}`),
-          title,
-          due_date: due,
-          source: "calendar",
-        });
-      }
-    }
-    return events;
-  } catch {
-    return [];
-  }
-}
 
 export async function GET(request: Request) {
   if (!isApiRequestAllowed(request)) {
@@ -62,9 +20,11 @@ export async function GET(request: Request) {
   }
   const url = new URL(request.url);
   const refresh = url.searchParams.get("refresh") === "1";
-  const events = await collectDesktopCalendarAndTaskEvents();
+  const context = await collectDesktopCoreV2EducationContext({ signal: request.signal });
   const snapshot = buildDesktopCoreV2Snapshot({
-    events,
+    events: context.events,
+    workspaceSummary: context.workspaceSummary,
+    educationSnapshotConnected: context.connected,
     forceProbeRefresh: refresh,
   });
   return NextResponse.json(snapshot, { headers: AUTONOMY_NO_STORE_HEADERS });
@@ -100,15 +60,85 @@ export async function POST(request: Request) {
 
   if (action === "update_anticipatory_prefs") {
     const patch = body.prefs && typeof body.prefs === "object" && !Array.isArray(body.prefs) ? body.prefs : body;
-    saveDesktopAnticipatoryPrefs(patch);
-    const events = await collectDesktopCalendarAndTaskEvents();
-    return NextResponse.json(buildDesktopCoreV2Snapshot({ events }), { headers: AUTONOMY_NO_STORE_HEADERS });
+    const savedPrefs = saveDesktopAnticipatoryPrefs(patch);
+    const context = await collectDesktopCoreV2EducationContext({ signal: request.signal });
+    const prelim = buildDesktopCoreV2Snapshot({
+      events: context.events,
+      workspaceSummary: context.workspaceSummary,
+      educationSnapshotConnected: context.connected,
+      skipPythonProbe: true,
+    });
+    const coreSync = context.connected
+      ? await syncDesktopAnticipatoryWithCoreL5({
+          prefs: savedPrefs,
+          scheduled: prelim.anticipatory.scheduled,
+          signal: request.signal,
+        })
+      : { synced: false, mode: "offline" as const };
+    const snapshot = buildDesktopCoreV2Snapshot({
+      events: context.events,
+      workspaceSummary: context.workspaceSummary,
+      educationSnapshotConnected: context.connected,
+      coreSync,
+    });
+    return NextResponse.json(snapshot, { headers: AUTONOMY_NO_STORE_HEADERS });
+  }
+
+  if (action === "run_prebuild") {
+    const eventKey = typeof body.event_key === "string" && body.event_key.trim() ? body.event_key.trim() : undefined;
+    try {
+      const execResult = await executeDesktopCoreV2Prebuild({
+        eventKey,
+        signal: request.signal,
+      });
+      if (!execResult.ok) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: execResult.error,
+            skipped_reason: execResult.skipped_reason,
+            external_send: false,
+          },
+          { status: 503, headers: AUTONOMY_NO_STORE_HEADERS },
+        );
+      }
+      const snapshot = buildDesktopCoreV2Snapshot({
+        events: execResult.context.events,
+        workspaceSummary: execResult.context.workspaceSummary,
+        educationSnapshotConnected: execResult.context.connected,
+        coreSync: execResult.core_sync,
+      });
+      return NextResponse.json(
+        {
+          ...snapshot,
+          execution: {
+            executed: execResult.executed,
+            skipped_reason: execResult.skipped_reason,
+          },
+        },
+        { headers: AUTONOMY_NO_STORE_HEADERS },
+      );
+    } catch (error) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: error instanceof Error ? error.message : "提前备好执行失败",
+          external_send: false,
+        },
+        { status: 500, headers: AUTONOMY_NO_STORE_HEADERS },
+      );
+    }
   }
 
   if (action === "probe_sandbox") {
-    const events = await collectDesktopCalendarAndTaskEvents();
+    const context = await collectDesktopCoreV2EducationContext({ signal: request.signal });
     return NextResponse.json(
-      buildDesktopCoreV2Snapshot({ events, forceProbeRefresh: true }),
+      buildDesktopCoreV2Snapshot({
+        events: context.events,
+        workspaceSummary: context.workspaceSummary,
+        educationSnapshotConnected: context.connected,
+        forceProbeRefresh: true,
+      }),
       { headers: AUTONOMY_NO_STORE_HEADERS },
     );
   }

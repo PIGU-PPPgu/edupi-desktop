@@ -26,6 +26,20 @@ type CoreV2Payload = {
       openpyxl: string | null;
     };
   } | null;
+  workspace_scan?: {
+    connected: boolean;
+    calendar_count: number;
+    task_count: number;
+    student_count: number;
+    material_count: number;
+  };
+  core_sync?: {
+    synced: boolean;
+    mode: string;
+    workspace_size?: number;
+    held_topics?: string[];
+    error?: string;
+  } | null;
   anticipatory?: {
     today: string;
     prefs: {
@@ -36,6 +50,7 @@ type CoreV2Payload = {
     };
     budget_state: {
       runs_used: number;
+      runs_planned?: number;
       daily_max_runs: number;
     };
     scenarios: Array<{
@@ -51,6 +66,20 @@ type CoreV2Payload = {
       title: string;
       due_date: string;
       days_until: number;
+    }>;
+    deliveries?: Array<{
+      event_key: string;
+      scenario_title: string;
+      title: string;
+      due_date: string;
+      execution_mode: string;
+      artifact_id: string | null;
+      relative_path: string | null;
+      format: string;
+      size_bytes: number;
+      verified_readback: boolean;
+      verified_paragraphs: number;
+      generated_at: string;
     }>;
   };
 };
@@ -454,7 +483,64 @@ export function EduPiCoreAutonomyPanel({
     prefs: Record<string, unknown>,
     successMessage: string,
   ) => {
-    await postAction(key, "/api/edupi/core-v2", { action: "update_anticipatory_prefs", prefs }, successMessage);
+    setBusy(key);
+    setFeedback(null);
+    try {
+      const response = await fetch("/api/edupi/core-v2", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_anticipatory_prefs", prefs }),
+      });
+      const data = await response.json().catch(() => ({})) as CoreV2Payload & { error?: string };
+      if (!response.ok || data.ok === false) {
+        throw new Error(data.error || "操作失败");
+      }
+      setCoreV2(data);
+      await loadAll();
+      const syncNote = data.core_sync?.synced ? "，已同步至 Core L5 运行时" : "（Core 暂离线，重连后自动生效）";
+      setFeedback({ kind: "info", text: `${successMessage}${syncNote}` });
+      onChanged?.();
+    } catch (error) {
+      setFeedback({ kind: "error", text: error instanceof Error ? error.message : "操作失败" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runCoreV2Prebuild = async (eventKey?: string) => {
+    const key = eventKey ? `core-v2-run:${eventKey}` : "core-v2-run-all";
+    setBusy(key);
+    setFeedback(null);
+    try {
+      const response = await fetch("/api/edupi/core-v2", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "run_prebuild", ...(eventKey ? { event_key: eventKey } : {}) }),
+      });
+      const data = await response.json().catch(() => ({})) as CoreV2Payload & {
+        error?: string;
+        execution?: { executed?: Array<{ title: string; relative_path?: string | null }>; skipped_reason?: string | null };
+      };
+      if (!response.ok || data.ok === false) {
+        throw new Error(data.error || "提前备好执行失败");
+      }
+      setCoreV2(data);
+      await loadAll();
+      const executed = data.execution?.executed ?? [];
+      const text = executed.length > 0
+        ? `已生成并登记 ${executed.length} 份本地待审成品（绝不外发）`
+        : data.execution?.skipped_reason === "anticipatory_disabled"
+          ? "当前已暂停提前备好，未执行生成"
+          : data.execution?.skipped_reason === "daily_budget_exhausted"
+            ? "已达到今日配额上限，剩余事项已延后"
+            : "当前窗口内暂无新增待生成事项";
+      setFeedback({ kind: "info", text });
+      onChanged?.();
+    } catch (error) {
+      setFeedback({ kind: "error", text: error instanceof Error ? error.message : "提前备好执行失败" });
+    } finally {
+      setBusy(null);
+    }
   };
 
   const probeCoreV2Sandbox = async () => {
@@ -592,8 +678,11 @@ export function EduPiCoreAutonomyPanel({
                     </div>
                   </div>
                   <p>
-                    今日配额 {coreV2.anticipatory.budget_state.runs_used}/{coreV2.anticipatory.budget_state.daily_max_runs}；
-                    所有待审文档先自动核对防串档与数据一致，绝不自动发送给家长。
+                    今日已生成 {coreV2.anticipatory.budget_state.runs_used}/{coreV2.anticipatory.budget_state.daily_max_runs} 份
+                    {coreV2.workspace_scan?.connected
+                      ? ` · 已扫描校历 ${coreV2.workspace_scan.calendar_count} 项、任务 ${coreV2.workspace_scan.task_count} 项`
+                      : " · 尚未连接 Core 教育快照"}
+                    。所有待审文档仅落盘本地并登记到材料产物，绝不自动外发。
                   </p>
                   <ul className="edupi-autonomy-list">
                     {coreV2.anticipatory.scenarios.map((sc) => (
@@ -625,7 +714,17 @@ export function EduPiCoreAutonomyPanel({
                   </ul>
                   {coreV2.anticipatory.scheduled.length > 0 ? (
                     <div className="edupi-autonomy-subblock">
-                      <h3>即将自动备好（{coreV2.anticipatory.scheduled.length} 项）</h3>
+                      <div className="edupi-autonomy-list__title">
+                        <h3>窗口内待备好（{coreV2.anticipatory.scheduled.length} 项）</h3>
+                        <button
+                          type="button"
+                          className="edupi-admin-primary"
+                          disabled={Boolean(busy) || !coreV2.anticipatory.prefs.enabled}
+                          onClick={() => void runCoreV2Prebuild()}
+                        >
+                          {busy === "core-v2-run-all" ? "生成中…" : "按配额立即备好"}
+                        </button>
+                      </div>
                       <ul className="edupi-autonomy-list">
                         {coreV2.anticipatory.scheduled.slice(0, 6).map((item) => (
                           <li key={item.event_key}>
@@ -635,6 +734,39 @@ export function EduPiCoreAutonomyPanel({
                                 <span className="edupi-autonomy-tag">{item.scenario_title}</span>
                                 <small>截止 {item.due_date}（还有 {item.days_until} 天）</small>
                               </div>
+                            </div>
+                            <div className="edupi-autonomy-list__actions">
+                              <button
+                                type="button"
+                                disabled={Boolean(busy) || !coreV2.anticipatory?.prefs.enabled}
+                                onClick={() => void runCoreV2Prebuild(item.event_key)}
+                              >
+                                {busy === `core-v2-run:${item.event_key}` ? "生成中…" : "立即生成"}
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {(coreV2.anticipatory.deliveries?.length ?? 0) > 0 ? (
+                    <div className="edupi-autonomy-subblock">
+                      <h3>已生成本地待审成品（{coreV2.anticipatory.deliveries?.length ?? 0} 份）</h3>
+                      <ul className="edupi-autonomy-list">
+                        {(coreV2.anticipatory.deliveries ?? []).slice(0, 6).map((delivery) => (
+                          <li key={delivery.event_key}>
+                            <div className="edupi-autonomy-list__main">
+                              <div className="edupi-autonomy-list__title">
+                                <strong>{delivery.title}</strong>
+                                <span className="edupi-autonomy-tag">
+                                  {delivery.format.toUpperCase()} · {delivery.verified_readback ? "已读回校验" : "待校验"}
+                                </span>
+                              </div>
+                              <p>
+                                {delivery.relative_path
+                                  ? `${delivery.relative_path}（${delivery.size_bytes} B${delivery.artifact_id ? " · 已登记产物库" : ""}）`
+                                  : `已派发 Core 备课任务`}
+                              </p>
                             </div>
                           </li>
                         ))}

@@ -598,6 +598,12 @@ test("Pi 1.0.2 is pinned consistently and resolves secure packages without insta
   assert.ok(semver.gte(sdkRequire("undici/package.json").version, "8.12.2"));
   assert.ok(semver.gte(sdkRequire("brace-expansion/package.json").version, "5.0.12"));
   assert.ok(semver.gte(sdkRequire("minimatch/package.json").version, "10.2.6"));
+  assert.ok(semver.gte(sdkRequire("cross-spawn/package.json").version, "7.1.2"));
+  const crossSpawnEntries = Object.entries(lock.packages).filter(([location]) => location.endsWith("/cross-spawn"));
+  assert.ok(crossSpawnEntries.length > 0);
+  for (const [location, entry] of crossSpawnEntries) {
+    assert.ok(semver.gte(entry.version, "7.1.2"), `${location} resolved vulnerable cross-spawn@${entry.version}`);
+  }
   const sdk = await import("@earendil-works/pi-coding-agent");
   assert.equal(typeof sdk.createAgentSessionRuntime, "function");
   assert.equal(typeof sdk.createAgentSessionFromServices, "function");
