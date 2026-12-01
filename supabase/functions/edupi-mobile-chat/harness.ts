@@ -537,6 +537,36 @@ export interface ClassroomStandardRubric {
   applicable_scenarios?: string[];
 }
 
+export function parseRubricWeight(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const n = Math.round(raw);
+    return n > 0 ? Math.min(100, n) : undefined;
+  }
+  if (typeof raw === "string") {
+    const m = raw.trim().match(/(\d+(?:\.\d+)?)/u);
+    if (m) {
+      const n = Math.round(Number(m[1]));
+      return Number.isFinite(n) && n > 0 ? Math.min(100, n) : undefined;
+    }
+  }
+  return undefined;
+}
+
+export function buildClassroomStandardSkillId(standardName: string): string {
+  const norm = standardName.trim().replace(/\s+/gu, "");
+  const slugBase = norm.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 20);
+  // Dual FNV-1a 32-bit hash over full normalized Unicode name (collision-safe for Chinese names!)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (const ch of norm) {
+    const cp = ch.codePointAt(0) ?? 0;
+    h1 = Math.imul(h1 ^ cp, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((cp << 5) | (cp >>> 3)), 0x85ebca6b) >>> 0;
+  }
+  const hashPart = `${h1.toString(36).slice(0, 5)}${h2.toString(36).slice(0, 5)}`;
+  return `std-${slugBase ? `${slugBase}-` : ""}${hashPart}`;
+}
+
 export function buildClassroomStandardSkillMarkdown(rubric: ClassroomStandardRubric): string {
   const stdName = String(rubric.standard_name || "本校课堂评价标准").trim();
   const org = String(rubric.school_or_group || "").trim();
@@ -550,7 +580,7 @@ export function buildClassroomStandardSkillMarkdown(rubric: ClassroomStandardRub
     "## 核心评价维度与观测指标",
   ];
   dims.forEach((d, idx) => {
-    const w = typeof d.weight === "number" && d.weight > 0 ? `（权重 ${d.weight}%）` : "";
+    const w = typeof d.weight === "number" && d.weight > 0 ? `（分值/权重 ${d.weight}）` : "";
     lines.push(`${idx + 1}. **${d.name}**${w}`);
     if (d.criteria) lines.push(`   - 核心要求：${d.criteria}`);
     if (Array.isArray(d.indicators) && d.indicators.length > 0) {
@@ -597,13 +627,27 @@ export interface WorkspaceMcpServerRow {
 type AdminDb = any;
 
 export async function ensureBuiltinSkills(adminDb: AdminDb, workspaceId: string): Promise<WorkspaceSkillRow[]> {
-  const { data } = await adminDb
+  let selCols = "skill_id,name,description,content,source,enabled,skill_kind,apply_to_classroom,rubric_json,updated_at";
+  let { data, error } = await adminDb
     .from("workspace_skills")
-    .select("skill_id,name,description,content,source,enabled,skill_kind,apply_to_classroom,rubric_json,updated_at")
+    .select(selCols)
     .eq("workspace_id", workspaceId)
     .order("updated_at", { ascending: false });
 
+  if (error) {
+    // Graceful fallback if PostgREST schema cache lags behind a migration
+    selCols = "skill_id,name,description,content,source,enabled,updated_at";
+    const fb = await adminDb
+      .from("workspace_skills")
+      .select(selCols)
+      .eq("workspace_id", workspaceId)
+      .order("updated_at", { ascending: false });
+    data = fb.data;
+    error = fb.error;
+  }
+
   const existing: WorkspaceSkillRow[] = Array.isArray(data) ? data : [];
+  if (error) return existing;
   const existingIds = new Set(existing.map((s) => s.skill_id));
   const missing = BUILTIN_EDUPI_SKILLS.filter((s) => !existingIds.has(s.skill_id));
 
@@ -623,7 +667,7 @@ export async function ensureBuiltinSkills(adminDb: AdminDb, workspaceId: string)
     );
     const refreshed = await adminDb
       .from("workspace_skills")
-      .select("skill_id,name,description,content,source,enabled,skill_kind,apply_to_classroom,rubric_json,updated_at")
+      .select(selCols)
       .eq("workspace_id", workspaceId)
       .order("source", { ascending: true });
     return Array.isArray(refreshed.data) ? refreshed.data : existing;
@@ -3190,23 +3234,25 @@ export async function executeHarnessTool(params: {
   }
 
   if (name === "edupi_propose_classroom_standard") {
-    const standardName = String(args.standard_name || "").trim().slice(0, 80);
-    const schoolOrGroup = String(args.school_or_group || "").trim().slice(0, 80);
-    const summary = String(args.summary || "").trim().slice(0, 260);
+    const cleanCardStr = (s: unknown, maxLen: number) =>
+      String(s || "").replace(/```+/gu, "'''").trim().slice(0, maxLen);
+    const standardName = cleanCardStr(args.standard_name, 80);
+    const schoolOrGroup = cleanCardStr(args.school_or_group, 80);
+    const summary = cleanCardStr(args.summary, 260);
     const rawDims = Array.isArray(args.dimensions) ? args.dimensions : [];
     const dimensions: ClassroomStandardDimension[] = rawDims
       .slice(0, 12)
       .map((item) => {
         const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-        const dName = String(obj.name || "").trim().slice(0, 60);
-        const criteria = String(obj.criteria || "").trim().slice(0, 260);
-        const weightNum = typeof obj.weight === "number" && Number.isFinite(obj.weight) ? Math.max(0, Math.min(100, Math.round(obj.weight))) : undefined;
+        const dName = cleanCardStr(obj.name, 60);
+        const weightNum = parseRubricWeight(obj.weight);
         const indicators = Array.isArray(obj.indicators)
-          ? obj.indicators.map((x) => String(x || "").trim().slice(0, 120)).filter(Boolean).slice(0, 6)
+          ? obj.indicators.map((x) => cleanCardStr(x, 120)).filter(Boolean).slice(0, 6)
           : [];
+        const criteria = cleanCardStr(obj.criteria, 260) || indicators.join("；").slice(0, 260);
         return {
           name: dName,
-          ...(weightNum !== undefined && weightNum > 0 ? { weight: weightNum } : {}),
+          ...(weightNum !== undefined ? { weight: weightNum } : {}),
           criteria,
           ...(indicators.length > 0 ? { indicators } : {}),
         };
@@ -3225,19 +3271,14 @@ export async function executeHarnessTool(params: {
       applicable_scenarios: ["lesson_plan_review", "lesson_plan_generation", "classroom_live_analysis"],
     };
 
-    const rawSkillMd = typeof args.skill_markdown === "string" ? args.skill_markdown.trim() : "";
-    const skillMarkdown = rawSkillMd.length >= 80 ? rawSkillMd.slice(0, 20_000) : buildClassroomStandardSkillMarkdown(rubric);
-    const slugBase = standardName.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24);
-    const shortHash = Array.from(standardName).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 7).toString(36).slice(0, 6);
-    const suggestedSkillId = `std-${slugBase ? `${slugBase}-` : ""}${shortHash}`;
-
+    const suggestedSkillId = buildClassroomStandardSkillId(rubric.standard_name);
+    // Keep card payload compact & tamper-proof (server synthesizes full SKILL.md on save, zero triple-backtick breakout!)
     const proposalPayload = {
       suggested_skill_id: suggestedSkillId,
       standard_name: rubric.standard_name,
       school_or_group: rubric.school_or_group || "",
       summary: rubric.summary || "",
       dimensions: rubric.dimensions,
-      skill_markdown: skillMarkdown,
     };
 
     const markdownCard = [
@@ -3252,7 +3293,7 @@ export async function executeHarnessTool(params: {
       dimension_count: dimensions.length,
       markdown_card: markdownCard,
       instruction:
-        "已生成校本课堂评价标准确认卡片！请用 2 句自然口语告诉老师你已识别出该标准的核心维度，询问是否将其沉淀为本校专属 Skill（以后审教案、生成教案和课堂实录复盘自动套用），并必须在回复末尾原样保留上方 markdown_card 中的 ```edupi-standard-proposal ... ``` 代码块（不可删改或转义）。",
+        "已生成校本课堂评价标准确认卡片（系统会自动将可点击卡片附在回复末尾）！请只用 2 句自然口语告诉老师你已识别出该标准的核心维度，询问是否将其沉淀为本校专属 Skill（审教案、生成教案与课堂实录分析同步生效），无需手写 JSON。",
     });
   }
 

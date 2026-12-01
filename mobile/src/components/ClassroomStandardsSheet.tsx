@@ -7,12 +7,12 @@
 import { useQueryClient } from '@tanstack/react-query';
 import * as DocumentPicker from 'expo-document-picker';
 import { File as ExpoFile } from 'expo-file-system';
-import React, { useState } from 'react';
+import * as ImagePicker from 'expo-image-picker';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Pressable,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -65,6 +65,11 @@ export function ClassroomStandardsSheet({
   const [proposal, setProposal] = useState<ClassroomStandardProposal | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [optimisticSwitches, setOptimisticSwitches] = useState<
+    Record<string, { enabled?: boolean; applyToClassroom?: boolean }>
+  >({});
+  const busyIdRef = useRef<string | null>(null);
+  const extractGenRef = useRef(0);
 
   const standards = standardsQuery.data ?? [];
 
@@ -80,9 +85,18 @@ export function ClassroomStandardsSheet({
     std: ClassroomStandardSkill,
     patch: { enabled?: boolean; applyToClassroom?: boolean },
   ) => {
-    if (!workspaceId || busyId) return;
+    if (!workspaceId || busyIdRef.current) return;
     triggerLightHaptic();
+    busyIdRef.current = std.skill_id;
     setBusyId(std.skill_id);
+    setOptimisticSwitches((prev) => ({
+      ...prev,
+      [std.skill_id]: {
+        ...(prev[std.skill_id] ?? {}),
+        ...patch,
+        ...(patch.enabled === false ? { applyToClassroom: false } : {}),
+      },
+    }));
     try {
       await toggleClassroomStandard(workspaceId, {
         skillId: std.skill_id,
@@ -94,12 +108,18 @@ export function ClassroomStandardsSheet({
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '更新开关失败', 'error');
     } finally {
+      setOptimisticSwitches((prev) => {
+        const next = { ...prev };
+        delete next[std.skill_id];
+        return next;
+      });
+      busyIdRef.current = null;
       setBusyId(null);
     }
   };
 
   const handleDelete = (std: ClassroomStandardSkill) => {
-    if (!workspaceId) return;
+    if (!workspaceId || busyIdRef.current) return;
     Alert.alert(
       '删除校本评价标准',
       `确定删除「${std.name}」吗？删除后将不再用于教案评审、备课生成与课堂实录分析。`,
@@ -109,7 +129,9 @@ export function ClassroomStandardsSheet({
           text: '删除',
           style: 'destructive',
           onPress: () => {
+            if (busyIdRef.current) return;
             void (async () => {
+              busyIdRef.current = std.skill_id;
               setBusyId(std.skill_id);
               try {
                 await deleteClassroomStandard(workspaceId, std.skill_id);
@@ -120,6 +142,7 @@ export function ClassroomStandardsSheet({
                 triggerErrorHaptic();
                 showToast(err instanceof Error ? err.message : '删除失败', 'error');
               } finally {
+                busyIdRef.current = null;
                 setBusyId(null);
               }
             })();
@@ -131,6 +154,7 @@ export function ClassroomStandardsSheet({
 
   const handlePickDocument = async () => {
     if (!workspaceId || extracting) return;
+    const gen = ++extractGenRef.current;
     try {
       const picked = await DocumentPicker.getDocumentAsync({
         type: [
@@ -138,13 +162,17 @@ export function ClassroomStandardsSheet({
           'application/pdf',
           'text/plain',
           'text/markdown',
-          'application/msword',
+          'text/csv',
         ],
         copyToCacheDirectory: true,
         multiple: false,
       });
       if (picked.canceled || !picked.assets?.[0]?.uri) return;
       const asset = picked.assets[0];
+      if (typeof asset.size === 'number' && asset.size > 10 * 1024 * 1024) {
+        showToast('文档超过 10MB，请压缩后上传或直接拍照/粘贴细则', 'warning');
+        return;
+      }
       setExtracting(true);
       setProposal(null);
       const b64 = await new ExpoFile(asset.uri).base64();
@@ -153,14 +181,81 @@ export function ClassroomStandardsSheet({
         fileName: asset.name || '课堂评价标准.docx',
         hintName: hintName.trim() || undefined,
       });
+      if (gen !== extractGenRef.current) return;
       setProposal(extracted);
       triggerSuccessHaptic();
     } catch (err) {
+      if (gen !== extractGenRef.current) return;
       triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '解析文件失败，请确认文档包含可读取文字', 'error');
+      showToast(err instanceof Error ? err.message : '解析文件失败，请确认文档包含可读取文字或改用拍照识别', 'error');
     } finally {
-      setExtracting(false);
+      if (gen === extractGenRef.current) setExtracting(false);
     }
+  };
+
+  const runImageStandardOcr = async (source: 'camera' | 'library') => {
+    if (!workspaceId || extracting) return;
+    const gen = ++extractGenRef.current;
+    try {
+      const perm =
+        source === 'camera'
+          ? await ImagePicker.requestCameraPermissionsAsync()
+          : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        showToast(source === 'camera' ? '请先在系统设置中开启相机权限' : '请先在系统设置中开启相册权限', 'warning');
+        return;
+      }
+      const res =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync({
+              mediaTypes: ['images'],
+              quality: 0.72,
+              base64: true,
+            })
+          : await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              quality: 0.72,
+              base64: true,
+            });
+      if (res.canceled || !res.assets?.[0]) return;
+      const asset = res.assets[0];
+      const b64 = asset.base64;
+      if (!b64) {
+        showToast('未能读取图片内容，请重试', 'warning');
+        return;
+      }
+      const mime = asset.mimeType && asset.mimeType.startsWith('image/') ? asset.mimeType : 'image/jpeg';
+      const dataUrl = `data:${mime};base64,${b64}`;
+      if (dataUrl.length > 4_800_000) {
+        showToast('图片过大，请裁切到评价表区域或降低清晰度后重试', 'warning');
+        return;
+      }
+      setExtracting(true);
+      setProposal(null);
+      const extracted = await extractClassroomStandard(workspaceId, {
+        imageDataUrl: dataUrl,
+        fileName: asset.fileName || '纸质评价表.jpg',
+        hintName: hintName.trim() || undefined,
+      });
+      if (gen !== extractGenRef.current) return;
+      setProposal(extracted);
+      triggerSuccessHaptic();
+    } catch (err) {
+      if (gen !== extractGenRef.current) return;
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '识别评价表图片失败，请确认字迹清晰后重试', 'error');
+    } finally {
+      if (gen === extractGenRef.current) setExtracting(false);
+    }
+  };
+
+  const handlePickImageStandard = () => {
+    if (!workspaceId || extracting) return;
+    Alert.alert('拍照 / 相册导入评价表', '支持直接拍摄纸质课堂评价表或选取微信截图', [
+      { text: '拍照识别', onPress: () => void runImageStandardOcr('camera') },
+      { text: '从相册选取', onPress: () => void runImageStandardOcr('library') },
+      { text: '取消', style: 'cancel' },
+    ]);
   };
 
   const handleExtractText = async () => {
@@ -170,6 +265,7 @@ export function ClassroomStandardsSheet({
       showToast('请粘贴完整的学校/集团课堂评价标准（至少 15 字）', 'warning');
       return;
     }
+    const gen = ++extractGenRef.current;
     setExtracting(true);
     setProposal(null);
     try {
@@ -177,13 +273,15 @@ export function ClassroomStandardsSheet({
         rawText: trimmed,
         hintName: hintName.trim() || undefined,
       });
+      if (gen !== extractGenRef.current) return;
       setProposal(extracted);
       triggerSuccessHaptic();
     } catch (err) {
+      if (gen !== extractGenRef.current) return;
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '提炼维度失败，请稍后重试', 'error');
     } finally {
-      setExtracting(false);
+      if (gen === extractGenRef.current) setExtracting(false);
     }
   };
 
@@ -216,24 +314,27 @@ export function ClassroomStandardsSheet({
     }
   };
 
+  const handleCloseSheet = () => {
+    extractGenRef.current += 1;
+    setExtracting(false);
+    setMode('list');
+    setProposal(null);
+    setHintName('');
+    setRawText('');
+    onClose();
+  };
+
   return (
     <Sheet
       visible={visible}
-      onClose={() => {
-        setMode('list');
-        setProposal(null);
-        onClose();
-      }}
+      onClose={handleCloseSheet}
       title={mode === 'list' ? '校本课堂评价标准' : '导入新的课堂评价标准'}>
-      <Text style={[typography.caption1, { color: colors.textMuted, marginBottom: 8 }]}>
+      <Text style={[typography.caption1, { color: colors.textMuted }]}>
         {mode === 'list'
           ? '一份标准同时驱动「审教案 / 生成教案 / 课堂实录自动分析」'
-          : '上传 Word/PDF/TXT 或粘贴标准细则，自动转为可复用 Skill'}
+          : '上传 Word/PDF/TXT、拍照识别纸质评价表，或粘贴细则一键生成 Skill'}
       </Text>
-      <ScrollView
-        style={{ maxHeight: 520 }}
-        contentContainerStyle={{ gap: spacing.md, paddingBottom: 16 }}
-        keyboardShouldPersistTaps="handled">
+      <View style={{ gap: spacing.md }}>
         {mode === 'list' ? (
           <>
             {standardsQuery.isLoading ? (
@@ -260,6 +361,10 @@ export function ClassroomStandardsSheet({
                   ? std.rubric_json.dimensions
                   : [];
                 const isBusy = busyId === std.skill_id;
+                const opt = optimisticSwitches[std.skill_id];
+                const effectiveEnabled = opt?.enabled ?? Boolean(std.enabled);
+                const effectiveApplyClassroom =
+                  effectiveEnabled && (opt?.applyToClassroom ?? Boolean(std.apply_to_classroom));
                 return (
                   <Card key={std.skill_id} variant="surface" padding="md">
                     <View style={{ gap: 10 }}>
@@ -305,7 +410,7 @@ export function ClassroomStandardsSheet({
                               ]}>
                               <Text style={[typography.caption2, { color: colors.textMuted }]}>
                                 {d.name}
-                                {d.weight ? ` ${d.weight}%` : ''}
+                                {d.weight ? ` · 权重 ${d.weight}` : ''}
                               </Text>
                             </View>
                           ))}
@@ -325,7 +430,7 @@ export function ClassroomStandardsSheet({
                             作为 Skill 用于审教案与备课生成
                           </Text>
                           <Switch
-                            value={Boolean(std.enabled)}
+                            value={effectiveEnabled}
                             disabled={isBusy}
                             onValueChange={(v) => void handleToggle(std, { enabled: v })}
                             trackColor={{ false: colors.border, true: colors.accent }}
@@ -344,8 +449,8 @@ export function ClassroomStandardsSheet({
                             启用为课堂实录自动分析维度
                           </Text>
                           <Switch
-                            value={Boolean(std.enabled && std.apply_to_classroom)}
-                            disabled={isBusy || !std.enabled}
+                            value={effectiveApplyClassroom}
+                            disabled={isBusy || !effectiveEnabled}
                             onValueChange={(v) => void handleToggle(std, { applyToClassroom: v })}
                             trackColor={{ false: colors.border, true: colors.success }}
                           />
@@ -358,7 +463,7 @@ export function ClassroomStandardsSheet({
             )}
 
             <Button
-              title="导入新的校本评价标准（Word / PDF / 文本）"
+              title="导入新的校本评价标准（文档 / 拍照 / 文本）"
               icon="plus.circle.fill"
               variant="accent"
               fullWidth
@@ -394,15 +499,25 @@ export function ClassroomStandardsSheet({
                   />
                 </View>
 
-                <Button
-                  title={extracting ? '正在读取文档并提炼维度…' : '从手机选取 Word / PDF / TXT 文件'}
-                  icon="doc.badge.plus"
-                  variant="secondary"
-                  fullWidth
-                  loading={extracting}
-                  disabled={extracting}
-                  onPress={() => void handlePickDocument()}
-                />
+                <View style={{ gap: 8 }}>
+                  <Button
+                    title={extracting ? '正在读取文档并提炼维度…' : '从手机选取 Word / PDF / TXT 文件'}
+                    icon="doc.badge.plus"
+                    variant="secondary"
+                    fullWidth
+                    loading={extracting}
+                    disabled={extracting}
+                    onPress={() => void handlePickDocument()}
+                  />
+                  <Button
+                    title={extracting ? '正在识别图片中的评价表…' : '拍照 / 相册导入纸质评价表（OCR 识别）'}
+                    icon="camera.viewfinder"
+                    variant="secondary"
+                    fullWidth
+                    disabled={extracting}
+                    onPress={handlePickImageStandard}
+                  />
+                </View>
 
                 <View style={{ gap: 6 }}>
                   <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
@@ -478,7 +593,7 @@ export function ClassroomStandardsSheet({
                           </Text>
                           {d.weight ? (
                             <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
-                              {d.weight}%
+                              权重 {d.weight}
                             </Text>
                           ) : null}
                         </View>
@@ -513,7 +628,7 @@ export function ClassroomStandardsSheet({
             )}
           </>
         )}
-      </ScrollView>
+      </View>
     </Sheet>
   );
 }

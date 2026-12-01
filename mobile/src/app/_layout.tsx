@@ -18,9 +18,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { consumeEduPiSharedInbox } from 'edupi-duplex-audio';
 import {
-  generateClassroomPostReview,
-  transcribeClassroomSlice,
-  uploadClassroomAudioSlice,
+  startClassroomBackgroundJob,
+  uploadClassroomAudioSliceDirect,
   upsertClassroomRecording,
 } from '@/api';
 import {
@@ -28,11 +27,11 @@ import {
   UrgentIncomingCallHost,
 } from '@/components/UrgentIncomingCallHost';
 import { WhatsNewAutoHost } from '@/components/WhatsNewModal';
+import { queryKeys } from '@/state/queries';
 import { SessionProvider, useSession } from '@/state/session';
 import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
 import { AnimatedParticleLaunch, ToastProvider } from '@/ui';
-import { readRecordingUriAsBase64 } from '@/utils/audioPlayback';
 import { ensureNotificationSetup } from '@/utils/notifications';
 import { registerClassroomReviewUploader } from '@/utils/offlineOutbox';
 import {
@@ -40,15 +39,17 @@ import {
   hydrateQueryCacheSync,
 } from '@/utils/queryCachePersist';
 
+let activeRootQueryClient: QueryClient | null = null;
+
 registerClassroomReviewUploader(async (workspaceId, payload) => {
-  let finalTranscript = payload.liveTranscript.trim();
+  const liveTranscript = payload.liveTranscript.trim();
   const durationSec = Math.max(1, payload.acoustics.durationSec || 1);
   const localSessionId = payload.localSessionId || `cls-outbox-${Date.now().toString(36)}`;
-  const targetSlices = payload.audioUris.slice(0, 45);
+  const targetSlices = payload.audioUris.slice(0, 90);
   const total = targetSlices.length;
   let recordingId: string | undefined;
 
-  // Step 1: Always persist metadata & audio slices to cloud storage FIRST so nothing is ever lost
+  // Step 1: Persist metadata first so the recording appears in cloud history immediately
   try {
     const up = await upsertClassroomRecording(workspaceId, {
       localSessionId,
@@ -57,98 +58,65 @@ registerClassroomReviewUploader(async (workspaceId, payload) => {
       className: payload.className,
       durationSec,
       sliceCount: total,
-      transcript: finalTranscript,
+      transcript: liveTranscript,
       acoustics: payload.acoustics as unknown as Record<string, unknown>,
       boardSnaps: payload.boardSnaps.map((b) => ({ timestampSec: b.timestampSec, note: b.note })),
     });
     recordingId = up.recording?.recording_id;
   } catch {
-    // non-fatal, continue slice upload
+    // non-fatal; direct slice upload can still initialize/append the recording row
   }
 
-  const uploadedPaths: (string | null)[] = new Array(total).fill(null);
+  // Step 2: Stream each audio slice directly via signed binary URL (zero base64 JSON blowup)
+  let uploadedCount = 0;
+  let skippedEmptyCount = 0;
   for (let idx = 0; idx < total; idx += 1) {
-    try {
-      const b64 = await readRecordingUriAsBase64(targetSlices[idx]);
-      if (!b64 || b64.length < 200) continue;
-      const upSlice = await uploadClassroomAudioSlice(workspaceId, {
-        localSessionId,
-        sliceIndex: idx + 1,
-        totalSlices: total,
-        audioBase64: b64,
-        lessonTitle: payload.sessionTitle,
-        subject: payload.subject,
-        className: payload.className,
-        durationSec,
-      });
-      uploadedPaths[idx] = upSlice.storage_path;
-      if (!recordingId && upSlice.recording_id) recordingId = upSlice.recording_id;
-    } catch {
-      // keep going for remaining slices
-    }
-  }
-
-  // Step 2: Cloud ASR catchup for slices (uses already-uploaded storagePath when available)
-  const charsPerMin = finalTranscript.length / Math.max(1, durationSec / 60);
-  const needsCatchup =
-    total > 0 && (finalTranscript.length < 40 || (durationSec >= 180 && charsPerMin < 18));
-
-  if (needsCatchup) {
-    const parts: string[] = [];
-    for (let idx = 0; idx < total; idx += 1) {
+    const uri = targetSlices[idx];
+    if (!uri) continue;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const storagePath = uploadedPaths[idx];
-        const b64 = storagePath ? undefined : await readRecordingUriAsBase64(targetSlices[idx]);
-        if (!storagePath && (!b64 || b64.length < 200)) continue;
-        const tr = await transcribeClassroomSlice(workspaceId, {
-          ...(storagePath ? { storagePath } : { audioBase64: b64 }),
+        const upSlice = await uploadClassroomAudioSliceDirect(workspaceId, {
+          localSessionId,
           sliceIndex: idx + 1,
           totalSlices: total,
-        });
-        if (tr.transcript?.trim()) {
-          const startMin = idx * 2;
-          parts.push(`[${String(startMin).padStart(2, '0')}:00] ${tr.transcript.trim()}`);
-        }
-      } catch {
-        // best effort per slice
-      }
-    }
-    const merged = parts.join('\n').trim();
-    if (merged.length > finalTranscript.length) {
-      finalTranscript = merged;
-      try {
-        await upsertClassroomRecording(workspaceId, {
-          localSessionId,
+          uri,
           lessonTitle: payload.sessionTitle,
           subject: payload.subject,
           className: payload.className,
           durationSec,
-          sliceCount: total,
-          transcript: finalTranscript,
-          asrSource: 'cloud_slice_asr',
         });
+        if (upSlice.recording_id && !recordingId) recordingId = upSlice.recording_id;
+        if (upSlice.skipped_empty) {
+          skippedEmptyCount += 1;
+        } else {
+          uploadedCount += 1;
+        }
+        break;
       } catch {
-        // non-fatal
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 900));
+        }
       }
     }
   }
 
-  // Step 3: Generate review and persist onto edupi.classroom_recordings
-  await generateClassroomPostReview(workspaceId, {
+  const effectiveSlices = Math.max(0, total - skippedEmptyCount);
+  if (effectiveSlices > 0 && uploadedCount === 0 && !liveTranscript) {
+    throw new Error('课堂录音切片暂未成功上传，保留在离线队列稍后自动重试');
+  }
+
+  // Step 3: Trigger resilient cloud background ASR + 4-way analytics + school-standard review
+  await startClassroomBackgroundJob(workspaceId, {
     recordingId,
     localSessionId,
-    lessonTitle: payload.sessionTitle,
-    subject: payload.subject,
-    className: payload.className,
-    durationSec,
-    liveTranscript: finalTranscript,
-    audioSlicesBase64: [],
-    stages: payload.stages,
-    checklist: payload.checklistItems,
-    acoustics: payload.acoustics as unknown as Record<string, unknown>,
-    boardSnaps: payload.boardSnaps.map((b) => ({ timestampSec: b.timestampSec, note: b.note })),
-    autoDeleteAudioDays: payload.autoDeleteAudioDays,
+    forceAsr: uploadedCount > 0,
   });
+
+  if (activeRootQueryClient) {
+    void activeRootQueryClient.invalidateQueries({
+      queryKey: queryKeys.classroomRecordings(workspaceId),
+    });
+  }
 });
 
 void SplashScreen.preventAutoHideAsync();
@@ -516,6 +484,7 @@ export default function RootLayout() {
     });
     // Synchronous 0ms cold-start hydration from persisted workspace cache
     hydrateQueryCacheSync(client);
+    activeRootQueryClient = client;
     return client;
   });
 

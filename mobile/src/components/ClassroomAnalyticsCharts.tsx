@@ -24,11 +24,18 @@ interface ClassroomAnalyticsChartsProps {
   analysis: ClassroomTeachingAnalysis | null | undefined;
   onJumpToTimeLabel?: (timeLabel: string) => void;
   onOpenStandards?: () => void;
+  onRescoreWithStandards?: () => void;
+  isRescoring?: boolean;
   activeStandardsCount?: number;
 }
 
+function num(v: unknown, fallback = 0): number {
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function fmtMinSec(sec: number): string {
-  const s = Math.max(0, Math.round(sec));
+  const s = Math.max(0, Math.round(num(sec, 0)));
   const m = Math.floor(s / 60);
   const r = s % 60;
   if (m === 0) return `${r}秒`;
@@ -103,9 +110,11 @@ function DonutMini({
           const pct = total > 0 ? Math.round((seg.count / total) * 100) : 0;
           return (
             <View key={seg.key} style={styles.rowBetween}>
-              <View style={styles.legendLeft}>
+              <View style={[styles.legendLeft, { flexShrink: 1 }]}>
                 <View style={[styles.legendDot, { backgroundColor: seg.color }]} />
-                <Text style={{ fontSize: 12, color: textColor }}>{seg.label}</Text>
+                <Text numberOfLines={1} style={{ fontSize: 12, color: textColor, flexShrink: 1 }}>
+                  {seg.label}
+                </Text>
               </View>
               <Text style={{ fontSize: 12, color: mutedColor, fontVariant: ['tabular-nums'] }}>
                 {seg.count} 次 · {pct}%
@@ -122,6 +131,8 @@ export function ClassroomAnalyticsCharts({
   analysis,
   onJumpToTimeLabel,
   onOpenStandards,
+  onRescoreWithStandards,
+  isRescoring = false,
   activeStandardsCount = 0,
 }: ClassroomAnalyticsChartsProps) {
   const { colors, isDark, radii, spacing, typography } = useTheme();
@@ -174,8 +185,8 @@ export function ClassroomAnalyticsCharts({
   const stdEvals = analysis.standard_evaluations ?? [];
   const suggestions = analysis.interaction_suggestions ?? [];
 
-  const trackBg = isDark ? '#252830' : '#F1F4F8';
-  const gridStroke = isDark ? '#323642' : '#E2E8F0';
+  const trackBg = isDark ? '#2C2F36' : '#DDD6C7';
+  const gridStroke = isDark ? '#454852' : '#B8B0A0';
   const green = '#10B981';
   const cyan = '#0EA5E9';
   const purple = '#8B5CF6';
@@ -184,7 +195,14 @@ export function ClassroomAnalyticsCharts({
   const teal = '#14B8A6';
   const indigo = '#6366F1';
 
-  const totalMin = Math.max(1, Math.round((sm?.duration_sec || 600) / 60));
+  const maxSegEndMin = Math.max(
+    0,
+    ...bt.flatMap((l) => (Array.isArray(l.segments) ? l.segments.map((s) => num(s.end_min, 0)) : [])),
+    ...pta.flatMap((l) => (Array.isArray(l.segments) ? l.segments.map((s) => num(s.end_min, 0)) : [])),
+  );
+  const durationMinFloat = num(sm?.duration_sec, 0) > 0 ? num(sm?.duration_sec, 0) / 60 : 10;
+  const totalMin = Math.max(1, durationMinFloat, maxSegEndMin);
+  const totalMinLabel = Math.max(1, Math.round(totalMin));
 
   // Bloom counts
   const bloomItems = qa
@@ -259,22 +277,22 @@ export function ClassroomAnalyticsCharts({
   // Flanders 5-axis Radar geometry
   const flandersAxes = fl
     ? [
-        { label: '启发/指导', val: fl.id_ratio, norm: 3.14, max: 4.5, fmt: fl.id_ratio.toFixed(2) },
-        { label: '学生稳态', val: fl.pssr, norm: 0.83, max: 1.0, fmt: fl.pssr.toFixed(2) },
-        { label: '教学内容', val: fl.ccr, norm: 0.85, max: 1.0, fmt: fl.ccr.toFixed(2) },
-        { label: '学生发言', val: fl.pir, norm: 0.70, max: 1.0, fmt: fl.pir.toFixed(2) },
-        { label: '教师提问', val: fl.tqr, norm: 0.68, max: 1.0, fmt: fl.tqr.toFixed(2) },
+        { label: '启发/指导', val: num(fl.id_ratio, 0), norm: 3.14, max: 4.5, fmt: num(fl.id_ratio, 0).toFixed(2) },
+        { label: '学生稳态', val: num(fl.pssr, 0), norm: 0.83, max: 1.0, fmt: num(fl.pssr, 0).toFixed(2) },
+        { label: '教学内容', val: num(fl.ccr, 0), norm: 0.85, max: 1.0, fmt: num(fl.ccr, 0).toFixed(2) },
+        { label: '学生发言', val: num(fl.pir, 0), norm: 0.70, max: 1.0, fmt: num(fl.pir, 0).toFixed(2) },
+        { label: '教师提问', val: num(fl.tqr, 0), norm: 0.68, max: 1.0, fmt: num(fl.tqr, 0).toFixed(2) },
       ]
     : [];
-  const radarCx = 135;
-  const radarCy = 104;
+  const radarCx = 150;
+  const radarCy = 114;
   const radarR = 68;
-  const radarPt = (idx: number, ratio: number) => {
+  const radarPt = (idx: number, ratio: number, clampToUnit = true) => {
     const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / 5;
-    const clamped = Math.max(0.08, Math.min(1, ratio));
+    const r = clampToUnit ? Math.max(0.08, Math.min(1, num(ratio, 0))) : num(ratio, 1);
     return {
-      x: radarCx + Math.cos(ang) * radarR * clamped,
-      y: radarCy + Math.sin(ang) * radarR * clamped,
+      x: radarCx + Math.cos(ang) * radarR * r,
+      y: radarCy + Math.sin(ang) * radarR * r,
     };
   };
 
@@ -282,161 +300,233 @@ export function ClassroomAnalyticsCharts({
     <View style={{ gap: spacing.md }}>
       {/* 0. Active School / Group Classroom Standard Rubric Scorecard (e.g. 心动课堂3.0!) */}
       {stdEvals.length > 0 ? (
-        stdEvals.map((se) => (
-          <Card key={se.skill_id + se.standard_name} variant="surface" padding="md">
-            <View style={{ gap: 12 }}>
-              <View style={styles.rowBetween}>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <SymbolIcon name="sparkles" size={14} color={colors.accent} />
-                    <Text style={[typography.headline, { color: colors.text, flexShrink: 1 }]}>
-                      本校标准：{se.standard_name}
-                    </Text>
+        <View style={{ gap: 10 }}>
+          {stdEvals.map((se, seIdx) => (
+            <Card key={`${se.skill_id}-${seIdx}`} variant="surface" padding="md">
+              <View style={{ gap: 12 }}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <SymbolIcon name="sparkles" size={14} color={colors.accent} />
+                      <Text style={[typography.headline, { color: colors.text, flexShrink: 1 }]}>
+                        本校标准：{se.standard_name}
+                      </Text>
+                    </View>
+                    {se.school_or_group ? (
+                      <Text style={[typography.caption2, { color: colors.textDim }]}>
+                        {se.school_or_group} · 专属教研 Skill 自动对照评估
+                      </Text>
+                    ) : null}
                   </View>
-                  {se.school_or_group ? (
-                    <Text style={[typography.caption2, { color: colors.textDim }]}>
-                      {se.school_or_group} · 专属教研 Skill 自动对照评估
-                    </Text>
-                  ) : null}
-                </View>
-                <View style={{ alignItems: 'flex-end', gap: 2 }}>
-                  <Text
-                    style={[
-                      typography.title2,
-                      {
-                        color:
-                          se.overall_score >= 85
-                            ? green
-                            : se.overall_score >= 70
-                              ? colors.accent
-                              : amber,
-                        fontWeight: '800',
-                        fontVariant: ['tabular-nums'],
-                      },
-                    ]}>
-                    {se.overall_score}
-                    <Text style={{ fontSize: 12, fontWeight: '600' }}> 分</Text>
-                  </Text>
-                  <Pill
-                    label={se.overall_verdict}
-                    tone={se.overall_score >= 80 ? 'success' : 'accent'}
-                    size="sm"
-                  />
-                </View>
-              </View>
-
-              {se.summary ? (
-                <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
-                  {se.summary}
-                </Text>
-              ) : null}
-
-              <View style={{ gap: 10 }}>
-                {se.dimensions.map((d, idx) => {
-                  const toneColor =
-                    d.status === '达标' ? green : d.status === '部分达标' ? amber : rose;
-                  return (
-                    <View
-                      key={`${d.name}-${idx}`}
+                  <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                    <Text
                       style={[
-                        styles.stdDimBox,
-                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
+                        typography.title2,
+                        {
+                          color:
+                            num(se.overall_score, 0) >= 85
+                              ? green
+                              : num(se.overall_score, 0) >= 70
+                                ? colors.accent
+                                : amber,
+                          fontWeight: '800',
+                          fontVariant: ['tabular-nums'],
+                        },
                       ]}>
-                      <View style={styles.rowBetween}>
-                        <Text
-                          style={[
-                            typography.caption1,
-                            { color: colors.text, fontWeight: '700', flex: 1 },
-                          ]}>
-                          {idx + 1}. {d.name}
-                          {d.weight ? ` (${d.weight}%)` : ''}
-                        </Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      {Math.round(num(se.overall_score, 0))}
+                      <Text style={{ fontSize: 12, fontWeight: '600' }}> 分</Text>
+                    </Text>
+                    <Pill
+                      label={se.overall_verdict || '评估完成'}
+                      tone={num(se.overall_score, 0) >= 80 ? 'success' : 'accent'}
+                      size="sm"
+                    />
+                  </View>
+                </View>
+
+                {se.summary ? (
+                  <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 19 }]}>
+                    {se.summary}
+                  </Text>
+                ) : null}
+
+                <View style={{ gap: 10 }}>
+                  {(Array.isArray(se.dimensions) ? se.dimensions : []).map((d, idx) => {
+                    const dimScore = Math.max(0, Math.min(100, Math.round(num(d.score, 0))));
+                    const toneColor =
+                      d.status === '达标' ? green : d.status === '部分达标' ? amber : rose;
+                    return (
+                      <View
+                        key={`${d.name}-${idx}`}
+                        style={[
+                          styles.stdDimBox,
+                          { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
+                        ]}>
+                        <View style={styles.rowBetween}>
                           <Text
                             style={[
                               typography.caption1,
-                              { color: toneColor, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                              { color: colors.text, fontWeight: '700', flex: 1 },
                             ]}>
-                            {d.score}分
+                            {idx + 1}. {d.name}
+                            {d.weight ? ` (权重 ${num(d.weight, 0)})` : ''}
                           </Text>
-                          <View
-                            style={[
-                              styles.statusBadge,
-                              { backgroundColor: isDark ? '#22252D' : '#FFFFFF', borderColor: toneColor },
-                            ]}>
-                            <Text style={{ fontSize: 10, fontWeight: '700', color: toneColor }}>
-                              {d.status}
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Text
+                              style={[
+                                typography.caption1,
+                                { color: toneColor, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                              ]}>
+                              {dimScore}分
                             </Text>
+                            <View
+                              style={[
+                                styles.statusBadge,
+                                { backgroundColor: isDark ? '#22252D' : '#FFFFFF', borderColor: toneColor },
+                              ]}>
+                              <Text style={{ fontSize: 10, fontWeight: '700', color: toneColor }}>
+                                {d.status}
+                              </Text>
+                            </View>
                           </View>
                         </View>
+                        <View style={[styles.miniBarBg, { backgroundColor: trackBg }]}>
+                          <View
+                            style={[
+                              styles.miniBarFill,
+                              { width: `${Math.max(4, dimScore)}%`, backgroundColor: toneColor },
+                            ]}
+                          />
+                        </View>
+                        {d.evidence ? (
+                          <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
+                            实录依据：{d.evidence}
+                          </Text>
+                        ) : null}
+                        {d.suggestion ? (
+                          <Text style={[typography.caption2, { color: colors.accent, lineHeight: 17 }]}>
+                            优化建议：{d.suggestion}
+                          </Text>
+                        ) : null}
                       </View>
-                      <View style={[styles.miniBarBg, { backgroundColor: trackBg }]}>
-                        <View
-                          style={[
-                            styles.miniBarFill,
-                            { width: `${Math.max(4, Math.min(100, d.score))}%`, backgroundColor: toneColor },
-                          ]}
-                        />
-                      </View>
-                      {d.evidence ? (
-                        <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
-                          实录依据：{d.evidence}
-                        </Text>
-                      ) : null}
-                      {d.suggestion ? (
-                        <Text style={[typography.caption2, { color: colors.accent, lineHeight: 17 }]}>
-                          优化建议：{d.suggestion}
-                        </Text>
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </View>
+                    );
+                  })}
+                </View>
 
-              {onOpenStandards ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    onOpenStandards();
-                  }}
-                  style={styles.manageStdLink}>
-                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                    管理或切换本校课堂评价标准 ›
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          </Card>
-        ))
-      ) : onOpenStandards ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            triggerLightHaptic();
-            onOpenStandards();
-          }}
+                <View style={styles.rowBetween}>
+                  {onRescoreWithStandards ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={isRescoring}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        onRescoreWithStandards();
+                      }}
+                      style={{ opacity: isRescoring ? 0.5 : 1 }}>
+                      <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                        {isRescoring ? '正在按最新标准重评…' : '按最新标准重评（约15秒）'}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <View />
+                  )}
+                  {onOpenStandards ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        onOpenStandards();
+                      }}
+                      style={styles.manageStdLink}>
+                      <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                        管理标准 ›
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            </Card>
+          ))}
+
+          {activeStandardsCount > stdEvals.length && onRescoreWithStandards ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={isRescoring}
+              onPress={() => {
+                triggerLightHaptic();
+                onRescoreWithStandards();
+              }}
+              style={[
+                styles.stdInviteBar,
+                {
+                  backgroundColor: colors.accentSoft,
+                  borderColor: colors.accentBorder,
+                  borderRadius: radii.md,
+                  opacity: isRescoring ? 0.6 : 1,
+                },
+              ]}>
+              <SymbolIcon name="arrow.triangle.2.circlepath" size={14} color={colors.accent} />
+              <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700', flex: 1 }]}>
+                {isRescoring
+                  ? '正在按最新校本标准重评中…'
+                  : `已新增校本标准（共 ${activeStandardsCount} 项）· 点此免重转写秒评`}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : onOpenStandards || (activeStandardsCount > 0 && onRescoreWithStandards) ? (
+        <View
           style={[
-            styles.stdInviteBar,
+            styles.stdInviteCard,
             {
               backgroundColor: colors.accentSoft,
               borderColor: colors.accentBorder,
               borderRadius: radii.md,
             },
           ]}>
-          <SymbolIcon name="sparkles" size={15} color={colors.accent} />
-          <View style={{ flex: 1 }}>
-            <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-              {activeStandardsCount > 0
-                ? `已配置 ${activeStandardsCount} 项校本标准（重新分析后自动按标准打分）`
-                : '接入本校/集团课堂评价标准（如心动课堂3.0）'}
-            </Text>
-            <Text style={[typography.caption2, { color: colors.textMuted }]}>
-              一份标准同时用于审教案、生成教案与课堂实录逐项评估
-            </Text>
-          </View>
-          <SymbolIcon name="chevron.right" size={12} color={colors.accent} />
-        </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              onOpenStandards?.();
+            }}
+            style={styles.stdInviteTopRow}>
+            <SymbolIcon name="sparkles" size={15} color={colors.accent} />
+            <View style={{ flex: 1 }}>
+              <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                {activeStandardsCount > 0
+                  ? `已启用 ${activeStandardsCount} 项校本标准，可立即为本节打分`
+                  : '接入本校/集团课堂评价标准（如心动课堂3.0）'}
+              </Text>
+              <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                一份标准同时用于审教案、生成教案与课堂实录逐项评估
+              </Text>
+            </View>
+            {onOpenStandards ? <SymbolIcon name="chevron.right" size={12} color={colors.accent} /> : null}
+          </Pressable>
+          {activeStandardsCount > 0 && onRescoreWithStandards ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={isRescoring}
+              onPress={() => {
+                triggerLightHaptic();
+                onRescoreWithStandards();
+              }}
+              style={[
+                styles.rescorePillBtn,
+                {
+                  backgroundColor: colors.accent,
+                  borderRadius: radii.md,
+                  opacity: isRescoring ? 0.65 : 1,
+                },
+              ]}>
+              <SymbolIcon name="wand.and.stars" size={13} color="#FFFFFF" />
+              <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '700' }]}>
+                {isRescoring ? '正在按本校标准重评…' : '按本校标准立即重评（免重转写，约 15 秒）'}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
 
       {/* 1. Classroom Time Allocation Swimlanes (Granular behavior_timeline or acoustic fallback) */}
@@ -452,6 +542,8 @@ export function ClassroomAnalyticsCharts({
               <View style={{ gap: 9 }}>
                 {bt.map((lane, idx) => {
                   const col = behaviorPalette[idx % behaviorPalette.length];
+                  const segs = Array.isArray(lane.segments) ? lane.segments : [];
+                  const pctClamped = Math.max(0, Math.min(100, num(lane.pct, 0)));
                   return (
                     <View key={`${lane.label}-${idx}`} style={{ gap: 4 }}>
                       <View style={styles.rowBetween}>
@@ -463,19 +555,23 @@ export function ClassroomAnalyticsCharts({
                             typography.caption1,
                             { color: colors.textMuted, fontVariant: ['tabular-nums'] },
                           ]}>
-                          {fmtMinSec(lane.sec)} · {lane.pct}%
+                          {fmtMinSec(lane.sec)} · {pctClamped}%
                         </Text>
                       </View>
-                      <Svg width="100%" height={13} viewBox="0 0 300 13">
+                      <Svg width="100%" height={13} viewBox="0 0 300 13" preserveAspectRatio="none">
                         <Rect x={0} y={1} width={300} height={11} rx={5.5} fill={trackBg} />
-                        {lane.segments.length > 0
-                          ? lane.segments.map((sg, sIdx) => {
-                              const x = (sg.start_min / totalMin) * 300;
-                              const w = Math.max(5, ((sg.end_min - sg.start_min) / totalMin) * 300);
-                              return <Rect key={sIdx} x={x} y={1} width={Math.min(300 - x, w)} height={11} rx={4} fill={col} />;
+                        {segs.length > 0
+                          ? segs.map((sg, sIdx) => {
+                              const sMin = Math.max(0, num(sg.start_min, 0));
+                              const eMin = Math.max(sMin, num(sg.end_min, sMin));
+                              const x = Math.max(0, Math.min(296, (sMin / totalMin) * 300));
+                              const rawW = Math.max(4, ((eMin - sMin) / totalMin) * 300);
+                              const w = Math.max(0, Math.min(300 - x, rawW));
+                              if (w <= 0) return null;
+                              return <Rect key={sIdx} x={x} y={1} width={w} height={11} rx={4} fill={col} />;
                             })
-                          : lane.pct > 0 ? (
-                              <Rect x={0} y={1} width={Math.max(4, (lane.pct / 100) * 300)} height={11} rx={5.5} fill={col} />
+                          : pctClamped > 0 ? (
+                              <Rect x={0} y={1} width={Math.max(4, (pctClamped / 100) * 300)} height={11} rx={5.5} fill={col} />
                             ) : null}
                       </Svg>
                     </View>
@@ -484,9 +580,9 @@ export function ClassroomAnalyticsCharts({
                 <View style={styles.rowBetween}>
                   <Text style={[typography.caption2, { color: colors.textDim }]}>0 min</Text>
                   <Text style={[typography.caption2, { color: colors.textDim }]}>
-                    {Math.round(totalMin / 2)} min
+                    {Math.round(totalMinLabel / 2)} min
                   </Text>
-                  <Text style={[typography.caption2, { color: colors.textDim }]}>{totalMin} min</Text>
+                  <Text style={[typography.caption2, { color: colors.textDim }]}>{totalMinLabel} min</Text>
                 </View>
               </View>
             ) : (
@@ -502,23 +598,23 @@ export function ClassroomAnalyticsCharts({
                           typography.caption1,
                           { color: colors.textMuted, fontVariant: ['tabular-nums'] },
                         ]}>
-                        {fmtMinSec(lane.sec)} · {lane.pct}%
+                        {fmtMinSec(lane.sec)} · {num(lane.pct, 0)}%
                       </Text>
                     </View>
-                    <Svg width="100%" height={13} viewBox="0 0 300 13">
+                    <Svg width="100%" height={13} viewBox="0 0 300 13" preserveAspectRatio="none">
                       <Rect x={0} y={1} width={300} height={11} rx={5.5} fill={trackBg} />
                       {bins.length >= 4 ? (
                         bins.map((b, idx) => {
                           if (!lane.modes.includes(b.mode)) return null;
                           const segW = Math.max(3, 300 / bins.length - 1);
                           const x = (idx / bins.length) * 300;
-                          return <Rect key={idx} x={x} y={1} width={segW} height={11} rx={3} fill={lane.color} />;
+                          return <Rect key={idx} x={x} y={1} width={Math.max(0, Math.min(300 - x, segW))} height={11} rx={3} fill={lane.color} />;
                         })
                       ) : (
                         <Rect
                           x={0}
                           y={1}
-                          width={Math.max(4, Math.round((lane.pct / 100) * 300))}
+                          width={Math.max(4, Math.min(300, Math.round((num(lane.pct, 0) / 100) * 300)))}
                           height={11}
                           rx={5.5}
                           fill={lane.color}
@@ -543,9 +639,11 @@ export function ClassroomAnalyticsCharts({
             </View>
             <View style={{ gap: 8 }}>
               {pta
-                .filter((p) => p.sec > 0 || p.segments.length > 0)
+                .filter((p) => num(p.sec, 0) > 0 || (Array.isArray(p.segments) && p.segments.length > 0))
                 .map((lane, idx) => {
                   const col = ptaPalette[idx % ptaPalette.length];
+                  const segs = Array.isArray(lane.segments) ? lane.segments : [];
+                  const pctClamped = Math.max(0, Math.min(100, num(lane.pct, 0)));
                   return (
                     <View key={`${lane.label}-${idx}`} style={{ gap: 3 }}>
                       <View style={styles.rowBetween}>
@@ -557,28 +655,36 @@ export function ClassroomAnalyticsCharts({
                             typography.caption2,
                             { color: colors.textMuted, fontVariant: ['tabular-nums'] },
                           ]}>
-                          {fmtMinSec(lane.sec)} · {lane.pct}%
+                          {fmtMinSec(lane.sec)} · {pctClamped}%
                         </Text>
                       </View>
-                      <Svg width="100%" height={11} viewBox="0 0 300 11">
+                      <Svg width="100%" height={11} viewBox="0 0 300 11" preserveAspectRatio="none">
                         <Rect x={0} y={1} width={300} height={9} rx={4.5} fill={trackBg} />
-                        {lane.segments.length > 0
-                          ? lane.segments.map((sg, sIdx) => {
-                              const x = (sg.start_min / totalMin) * 300;
-                              const w = Math.max(5, ((sg.end_min - sg.start_min) / totalMin) * 300);
-                              return <Rect key={sIdx} x={x} y={1} width={Math.min(300 - x, w)} height={9} rx={3.5} fill={col} />;
+                        {segs.length > 0
+                          ? segs.map((sg, sIdx) => {
+                              const sMin = Math.max(0, num(sg.start_min, 0));
+                              const eMin = Math.max(sMin, num(sg.end_min, sMin));
+                              const x = Math.max(0, Math.min(296, (sMin / totalMin) * 300));
+                              const rawW = Math.max(4, ((eMin - sMin) / totalMin) * 300);
+                              const w = Math.max(0, Math.min(300 - x, rawW));
+                              if (w <= 0) return null;
+                              return <Rect key={sIdx} x={x} y={1} width={w} height={9} rx={3.5} fill={col} />;
                             })
-                          : (
-                              <Rect x={0} y={1} width={Math.max(4, (lane.pct / 100) * 300)} height={9} rx={4.5} fill={col} />
-                            )}
+                          : pctClamped > 0 ? (
+                              <Rect x={0} y={1} width={Math.max(4, (pctClamped / 100) * 300)} height={9} rx={4.5} fill={col} />
+                            ) : null}
                       </Svg>
                     </View>
                   );
                 })}
             </View>
-            {pta.some((p) => p.sec === 0) ? (
+            {pta.some((p) => num(p.sec, 0) === 0 && (!Array.isArray(p.segments) || p.segments.length === 0)) ? (
               <Text style={[typography.caption2, { color: colors.textDim }]}>
-                本节未明显出现：{pta.filter((p) => p.sec === 0).map((p) => p.label).join(' · ')}
+                本节未明显出现：
+                {pta
+                  .filter((p) => num(p.sec, 0) === 0 && (!Array.isArray(p.segments) || p.segments.length === 0))
+                  .map((p) => p.label)
+                  .join(' · ')}
               </Text>
             ) : null}
           </View>
@@ -586,14 +692,14 @@ export function ClassroomAnalyticsCharts({
       ) : null}
 
       {/* 3. Learning Pyramid (7-Tier Learning Behavior & Estimated Retention Rate) */}
-      {lp && lp.tiers?.length > 0 ? (
+      {lp && Array.isArray(lp.tiers) && lp.tiers.length > 0 ? (
         <Card variant="surface" padding="md">
           <View style={{ gap: 10 }}>
             <View style={styles.rowBetween}>
               <Text style={[typography.headline, { color: colors.text }]}>学习行为与知识留存率</Text>
               <Pill
-                label={`估算留存 ${lp.estimated_retention_pct}%`}
-                tone={lp.estimated_retention_pct >= 30 ? 'success' : 'accent'}
+                label={`估算留存 ${num(lp.estimated_retention_pct, 0)}%`}
+                tone={num(lp.estimated_retention_pct, 0) >= 30 ? 'success' : 'accent'}
                 size="sm"
               />
             </View>
@@ -602,26 +708,29 @@ export function ClassroomAnalyticsCharts({
               <View style={[styles.kpiTile, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
                 <Text style={[typography.caption2, { color: colors.textMuted }]}>被动学习占比</Text>
                 <Text style={[typography.headline, { color: cyan, fontVariant: ['tabular-nums'] }]}>
-                  {lp.passive_pct}%
+                  {num(lp.passive_pct, 0)}%
                 </Text>
               </View>
               <View style={[styles.kpiTile, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
                 <Text style={[typography.caption2, { color: colors.textMuted }]}>主动学习占比</Text>
                 <Text style={[typography.headline, { color: green, fontVariant: ['tabular-nums'] }]}>
-                  {lp.active_pct}%
+                  {num(lp.active_pct, 0)}%
                 </Text>
               </View>
             </View>
 
-            <Svg width="100%" height={148} viewBox="0 0 322 148">
-              {lp.tiers.map((tier, idx) => {
+            <Svg width="100%" height={152} viewBox="0 0 350 152">
+              {lp.tiers.slice(0, 7).map((tier, idx) => {
                 const maxBarH = 82;
-                const barH = Math.max(4, Math.round((tier.pct / 100) * maxBarH));
-                const cx = 23 + idx * 46;
+                const pctClamped = Math.max(0, Math.min(100, num(tier.pct, 0)));
+                const barH = Math.max(4, Math.round((pctClamped / 100) * maxBarH));
+                const cx = 26 + idx * 49.5;
                 const barY = 104 - barH;
                 const col = tier.kind === 'active' ? green : cyan;
+                const shortLabel =
+                  tier.label === '教给他人' ? '教他人' : String(tier.label || '').slice(0, 3);
                 return (
-                  <React.Fragment key={tier.label}>
+                  <React.Fragment key={`${tier.label}-${idx}`}>
                     <SvgText
                       x={cx}
                       y={barY - 5}
@@ -629,14 +738,14 @@ export function ClassroomAnalyticsCharts({
                       fontSize={10}
                       fontWeight="600"
                       fill={colors.textMuted}>
-                      {Math.round(tier.pct)}%
+                      {Math.round(pctClamped)}%
                     </SvgText>
                     <Rect x={cx - 10} y={barY} width={20} height={barH} rx={5} fill={col} />
                     <SvgText x={cx} y={122} textAnchor="middle" fontSize={10} fill={colors.text}>
-                      {tier.label.slice(0, 3)}
+                      {shortLabel}
                     </SvgText>
-                    <SvgText x={cx} y={136} textAnchor="middle" fontSize={9} fill={colors.textDim}>
-                      留存{tier.retention_rate}%
+                    <SvgText x={cx} y={138} textAnchor="middle" fontSize={9} fill={colors.textDim}>
+                      留存{Math.round(num(tier.retention_rate, 0))}%
                     </SvgText>
                   </React.Fragment>
                 );
@@ -671,7 +780,7 @@ export function ClassroomAnalyticsCharts({
                   <View style={[styles.kpiTile, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
                     <Text style={[typography.caption2, { color: colors.textMuted }]}>课程时长</Text>
                     <Text style={[typography.headline, { color: colors.text, fontVariant: ['tabular-nums'] }]}>
-                      {totalMin} 分钟
+                      {totalMinLabel} 分钟
                     </Text>
                   </View>
                   <View style={[styles.kpiTile, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
@@ -739,14 +848,14 @@ export function ClassroomAnalyticsCharts({
                         </Text>
                       </View>
                       <View style={{ flexDirection: 'row', gap: 5 }}>
-                        {[1, 2, 3, 4].map((seg) => (
+                        {[1, 2, 3].map((seg) => (
                           <View
                             key={seg}
                             style={{
                               flex: 1,
                               height: 6,
                               borderRadius: 3,
-                              backgroundColor: seg <= row.score ? colors.accent : trackBg,
+                              backgroundColor: seg <= num(row.score, 2) ? colors.accent : trackBg,
                             }}
                           />
                         ))}
@@ -844,7 +953,7 @@ export function ClassroomAnalyticsCharts({
             {(qa.scatter_points?.length ?? 0) > 0 ? (
               <View style={{ gap: 4 }}>
                 <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                  提问有效性时间分布（0 ~ {totalMin} 分钟）
+                  提问有效性时间分布（0 ~ {totalMinLabel} 分钟）
                 </Text>
                 <Svg width="100%" height={134} viewBox="0 0 310 134">
                   {[100, 75, 50, 25].map((scoreTick) => {
@@ -860,17 +969,19 @@ export function ClassroomAnalyticsCharts({
                   })}
                   <Line x1={30} y1={108} x2={298} y2={108} stroke={gridStroke} strokeWidth={1} />
                   {(qa.scatter_points ?? []).map((pt, idx) => {
-                    const cx = 34 + (Math.min(totalMin, Math.max(0, pt.minute)) / totalMin) * 260;
-                    const cy = 14 + ((100 - Math.min(100, Math.max(0, pt.score))) / 100) * 94;
-                    const col = pt.score >= 80 ? green : pt.score >= 65 ? cyan : amber;
+                    const ptMin = Math.min(totalMin, Math.max(0, num(pt.minute, 0)));
+                    const ptScore = Math.min(100, Math.max(0, num(pt.score, 0)));
+                    const cx = 34 + (ptMin / totalMin) * 260;
+                    const cy = 14 + ((100 - ptScore) / 100) * 94;
+                    const col = ptScore >= 80 ? green : ptScore >= 65 ? cyan : amber;
                     return <Circle key={idx} cx={cx} cy={cy} r={4.5} fill={col} opacity={0.9} />;
                   })}
                   <SvgText x={32} y={124} fontSize={9} fill={colors.textDim}>0分</SvgText>
                   <SvgText x={164} y={124} textAnchor="middle" fontSize={9} fill={colors.textDim}>
-                    {Math.round(totalMin / 2)}分
+                    {Math.round(totalMinLabel / 2)}分
                   </SvgText>
                   <SvgText x={296} y={124} textAnchor="end" fontSize={9} fill={colors.textDim}>
-                    {totalMin}分
+                    {totalMinLabel}分
                   </SvgText>
                 </Svg>
               </View>
@@ -932,7 +1043,7 @@ export function ClassroomAnalyticsCharts({
                 </Text>
                 <DonutMini
                   items={fourMatItems}
-                  centerTop={String(qa.total_questions || fourTotal)}
+                  centerTop={String(fourTotal)}
                   centerBottom="四何分布"
                   trackBg={trackBg}
                   textColor={colors.text}
@@ -957,26 +1068,6 @@ export function ClassroomAnalyticsCharts({
                 />
               </View>
             ) : null}
-
-            {/* Wait Time & Response Duration Summary */}
-            {qa.wait_time_buckets || qa.response_time_buckets ? (
-              <View style={styles.chipWrap}>
-                {qa.wait_time_buckets ? (
-                  <Pill
-                    label={`候答 <3秒:${qa.wait_time_buckets.under_3s} · 3-5秒:${qa.wait_time_buckets.sec_3_5} · >5秒:${qa.wait_time_buckets.over_5s}`}
-                    tone="neutral"
-                    size="sm"
-                  />
-                ) : null}
-                {qa.response_time_buckets ? (
-                  <Pill
-                    label={`学生应答 <5秒:${qa.response_time_buckets.under_5s} · 5-15秒:${qa.response_time_buckets.sec_5_15} · >15秒:${qa.response_time_buckets.over_15s}`}
-                    tone="neutral"
-                    size="sm"
-                  />
-                ) : null}
-              </View>
-            ) : null}
           </View>
         </Card>
       ) : null}
@@ -991,7 +1082,7 @@ export function ClassroomAnalyticsCharts({
             </View>
 
             <View style={{ alignItems: 'center' }}>
-              <Svg width={270} height={212} viewBox="0 0 270 212">
+              <Svg width={300} height={228} viewBox="0 0 300 228">
                 {[0.33, 0.66, 1.0].map((lvl) => (
                   <Polygon
                     key={lvl}
@@ -1038,7 +1129,7 @@ export function ClassroomAnalyticsCharts({
                 />
                 {flandersAxes.map((ax, i) => {
                   const p = radarPt(i, ax.val / ax.max);
-                  const lpPt = radarPt(i, 1.24);
+                  const lpPt = radarPt(i, 1.26, false);
                   return (
                     <React.Fragment key={ax.label}>
                       <Circle cx={p.x} cy={p.y} r={3.5} fill={cyan} />
@@ -1090,37 +1181,41 @@ export function ClassroomAnalyticsCharts({
       ) : null}
 
       {/* 8. S-T Interaction Curve & Rt-Ch Teaching Mode Quadrant */}
-      {st ? (
+      {st ? (() => {
+        const safeRt = Math.max(0, Math.min(1, num(st.rt, 0.5)));
+        const chCap = Math.min(1, 2 * safeRt, 2 * (1 - safeRt));
+        const safeCh = Math.max(0, Math.min(chCap, num(st.ch, 0.3)));
+        return (
         <Card variant="surface" padding="md">
           <View style={{ gap: 10 }}>
             <View style={styles.rowBetween}>
               <Text style={[typography.headline, { color: colors.text }]}>S-T 与 Rt-Ch 教学模式</Text>
-              <Pill label={st.mode_label} tone="accent" size="sm" />
+              <Pill label={st.mode_label || '混合型'} tone="accent" size="sm" />
             </View>
 
             <View style={styles.stGrid}>
-              {/* Left: S-T Polyline */}
+              {/* Left: S-T Polyline (uniform 80x80 square matching 45-degree diagonal) */}
               <View style={[styles.stBox, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
                 <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
                   S-T 师生曲线
                 </Text>
                 <Svg width={132} height={116} viewBox="0 0 132 116">
-                  <Line x1={22} y1={12} x2={22} y2={96} stroke={gridStroke} strokeWidth={1} />
-                  <Line x1={22} y1={96} x2={120} y2={96} stroke={gridStroke} strokeWidth={1} />
-                  {/* 45-degree ideal diagonal */}
-                  <Line x1={22} y1={96} x2={106} y2={12} stroke={amber} strokeDasharray="3 3" strokeWidth={1} />
+                  <Line x1={22} y1={16} x2={22} y2={96} stroke={gridStroke} strokeWidth={1} />
+                  <Line x1={22} y1={96} x2={106} y2={96} stroke={gridStroke} strokeWidth={1} />
+                  {/* 45-degree ideal diagonal: (22, 96) -> (102, 16) */}
+                  <Line x1={22} y1={96} x2={102} y2={16} stroke={amber} strokeDasharray="3 3" strokeWidth={1} />
                   {(() => {
-                    const pts = st.st_points ?? [];
-                    const maxT = Math.max(1, ...pts.map((p) => p.t));
-                    const maxS = Math.max(1, ...pts.map((p) => p.s));
+                    const pts = Array.isArray(st.st_points) ? st.st_points : [];
+                    const maxT = Math.max(1, ...pts.map((p) => num(p.t, 0)));
+                    const maxS = Math.max(1, ...pts.map((p) => num(p.s, 0)));
                     const scale = Math.max(maxT, maxS);
                     const poly = pts
-                      .map((p) => `${(22 + (p.t / scale) * 92).toFixed(1)},${(96 - (p.s / scale) * 80).toFixed(1)}`)
+                      .map((p) => `${(22 + (num(p.t, 0) / scale) * 80).toFixed(1)},${(96 - (num(p.s, 0) / scale) * 80).toFixed(1)}`)
                       .join(' ');
                     return poly ? <Polyline points={poly} fill="none" stroke={cyan} strokeWidth={2.2} /> : null;
                   })()}
-                  <SvgText x={12} y={18} fontSize={9} fill={colors.textDim}>S</SvgText>
-                  <SvgText x={118} y={108} textAnchor="end" fontSize={9} fill={colors.textDim}>T</SvgText>
+                  <SvgText x={12} y={20} fontSize={9} fill={colors.textDim}>S</SvgText>
+                  <SvgText x={112} y={108} textAnchor="end" fontSize={9} fill={colors.textDim}>T</SvgText>
                 </Svg>
               </View>
 
@@ -1132,23 +1227,23 @@ export function ClassroomAnalyticsCharts({
                 <Svg width={132} height={116} viewBox="0 0 132 116">
                   {/* Standard Rt-Ch valid triangle: (0,0) -> (0.5,1) -> (1,0) */}
                   <Polygon points="18,96 68,14 118,96" fill={cyan} fillOpacity={0.08} stroke={gridStroke} strokeWidth={1.2} />
-                  {/* Quadrant dividers: Rt=0.3, Rt=0.7, Ch=0.4 */}
-                  <Line x1={48} y1={96} x2={48} y2={47} stroke={gridStroke} strokeDasharray="2 2" strokeWidth={1} />
-                  <Line x1={88} y1={96} x2={88} y2={47} stroke={gridStroke} strokeDasharray="2 2" strokeWidth={1} />
-                  <Line x1={38} y1={63} x2={98} y2={63} stroke={gridStroke} strokeDasharray="2 2" strokeWidth={1} />
+                  {/* Quadrant dividers: Rt=0.3 (x=48), Rt=0.7 (x=88), Ch=0.4 strictly between Rt=0.3 and Rt=0.7 */}
+                  <Line x1={48} y1={96} x2={48} y2={46.8} stroke={gridStroke} strokeDasharray="2 2" strokeWidth={1} />
+                  <Line x1={88} y1={96} x2={88} y2={46.8} stroke={gridStroke} strokeDasharray="2 2" strokeWidth={1} />
+                  <Line x1={48} y1={63.2} x2={88} y2={63.2} stroke={gridStroke} strokeDasharray="2 2" strokeWidth={1} />
                   <SvgText x={68} y={40} textAnchor="middle" fontSize={8.5} fill={colors.textDim}>对话</SvgText>
                   <SvgText x={68} y={84} textAnchor="middle" fontSize={8.5} fill={colors.textDim}>混合</SvgText>
                   <SvgText x={31} y={91} textAnchor="middle" fontSize={8} fill={colors.textDim}>练习</SvgText>
                   <SvgText x={105} y={91} textAnchor="middle" fontSize={8} fill={colors.textDim}>讲授</SvgText>
                   {/* Current Class Dot */}
                   <Circle
-                    cx={18 + Math.max(0, Math.min(1, st.rt)) * 100}
-                    cy={96 - Math.max(0, Math.min(1, st.ch)) * 82}
+                    cx={18 + safeRt * 100}
+                    cy={96 - safeCh * 82}
                     r={5}
                     fill={colors.accent}
                   />
                   <SvgText x={68} y={110} textAnchor="middle" fontSize={9} fill={colors.textMuted}>
-                    Rt={st.rt.toFixed(2)} · Ch={st.ch.toFixed(2)}
+                    Rt={safeRt.toFixed(2)} · Ch={safeCh.toFixed(2)}
                   </SvgText>
                 </Svg>
               </View>
@@ -1161,7 +1256,8 @@ export function ClassroomAnalyticsCharts({
             ) : null}
           </View>
         </Card>
-      ) : null}
+        );
+      })() : null}
 
       {/* 9. Full Key Questions List with Tap-to-Seek */}
       {qa && qa.key_questions && qa.key_questions.length > 0 ? (
@@ -1284,6 +1380,25 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
+  },
+  stdInviteCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 10,
+  },
+  stdInviteTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  rescorePillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
   },
   stdDimBox: {
     padding: 10,

@@ -1356,3 +1356,32 @@
   - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`python3 -m py_compile scripts/edupi-doc-studio.py` 通过。
   - **iOS 构建与 TestFlight `1.0.0 (46)` 上传**：`expo prebuild -p ios --clean` + `pod install` → 校验 `Info.plist` 为 `1.0.0 (46)` 且含 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-01 22:26:14 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 46。
 - **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (46)` 后，在实体 iPhone 上覆盖更新实测：1) 对已有 7/19 段的旧课点「补传并补全」验证剩余 12 段直传与满同步后零提示；2) 在对话发送学校真实评价标准 Word/文本确认 1-Tap 卡片保存；3) 实机浏览「课堂分析」新增雷达图/散点图/S-T 象限图与导出 A4 PDF。
+
+
+### M58 红队三轮对抗加固与 100% 信心闭环 × iOS TestFlight `1.0.0 (47)`（2026-12-02）
+- **状态**：三轮独立上下文红队对抗审查收敛至 **0 P0 / 0 P1**，公网 HTTPS 全链路对抗实测 **23 / 23 项 100% 通过**，WorkClaw 云端（PostgreSQL 原子 RPC + Edge Function + Doc Studio 4 路引擎）与 iOS TestFlight `1.0.0 (47)` 均已部署上线；实机覆盖安装后的 iOS 真机交互待用户于 TestFlight 更新体验。
+- **三轮红队检出并根治的核心漏洞**：
+  1. **原生流式直传 × 数据库原子合并 × 防伪验真**（`supabase/migrations/20261201225500_m58_hardening_atomic_slices.sql`、`index.ts`、`mobile/src/api/chat.ts`、`mobile/src/app/_layout.tsx`、`mobile/src/app/classroom-live.tsx`）：
+     - 移动端由 `fetch(url, { body: File })` 升级为 `expo-file-system` v58 原生 `file.upload(..., { httpMethod: 'PUT', uploadType: UploadType.BINARY_CONTENT, sessionType: 'background' })`（零 JS 内存拷贝、锁屏不断流），显式声明 `expo-file-system: ~58.0.14`；拦截 `<256B`（含 0 字节）尾片直接跳过，分离 PUT 与 confirm 重试避免重复走 base64；离线队列（`_layout.tsx`）同步切为直传 + 后台任务并保留 `.caf`/`.m4a` 原后缀；切片上限放宽至 `90` 段（180 分钟）。
+     - 云端 `classroom_confirm_slice_upload` 强校验会话级路径与 Storage 真实对象存在性（`>=256B`，伪造/未上传返回 `400`/`409`），落地 PostgreSQL 原子 RPC `edupi.append_classroom_audio_slice`（`INSERT ... ON CONFLICT DO UPDATE` 原子合并 JSONB，消除并发 RMW 丢片、不覆盖真实课题、不复活软删记录）；`classroom_start_background_job` 增加 `try/catch` 失败回滚，杜绝 DocStudio 重启或超时卡死 `processing`。
+     - 根治 `classroom-live.tsx` 中 `triggerProcessForItem` 的跨课 `detailCloud` 闭包串档 P0 漏洞，并加 `inFlightUploadsRef` 并发上传去重锁、标量轮询依赖与单次详情拉取。
+  2. **校本课堂评价标准全格式解析（Word 合并表 / 文字 PDF / 扫描件拦截 / 拍照 OCR）× BYOK 账单防护**（`index.ts`、`harness.ts`、`scripts/edupi-doc-studio.py`、`ClassroomStandardsSheet.tsx`、`ChatStandardProposalCard.tsx`、`chat.tsx`）：
+     - 修复 `classroom_extract_standard` 读取 `parsedDoc.extracted_text` 键名 Bug（此前 PDF 提炼 100% 失败），修复 `python-docx` 横向合并单元格重复 4× 膨胀；拦截纯图片扫描版 PDF（返回 `400 scanned_pdf` 引导拍照识别，杜绝幻觉编造）；新增 `qwen3.8-max` 单跳视觉直提 JSON（支持纸质评价表拍照/相册 OCR 及对话识图兜底）与 46 秒总墙钟预算（彻底消除 60s Edge Isolate `502` 超时），对非千问/百炼 BYOK 网关改用白名单并在 400/422 时自动剥离 `enable_thinking` 重试。
+     - 全面统一 `quota.allow_server_default_llm` 账单防护（`classroom_extract_standard`、`classroom_start_background_job`、`runCloudTurn` OCR 兜底与 DocStudio 均绝不向未授权 BYOK 账号泄漏站长密钥），新增 `builtin-*` 显式 `400 reserved_skill_id` 保护、`fileBase64` 16MB/6MB 体积上限、对话 4.4MB 图片上限对齐与 HEIC / GBK `.txt`（含 Share Extension）容错。
+     - `edupi-standard-proposal` 卡片改为服务端防篡改替换、移除冗余 `skill_markdown` 与反引号逃逸，前端卡片支持「覆盖更新新版标准」「启用并接入实录分析」实时状态联动；标准管理 Sheet 去除嵌套 `ScrollView` 冲突并增加乐观开关与并发保护。
+  3. **4 路并行课堂分析数学不变量 × 旧课免重转写秒评 × 图表几何/暖纸对比度/PDF 分页**（`scripts/edupi-doc-studio.py`、`ClassroomAnalyticsCharts.tsx`、`classroomReportPdf.ts`）：
+     - 拆分为 4 路并发（新增独立 Pass 3 校本标准专评通道）：精确按 `skill_id`/标准化名称先配对杜绝多标准错配，禁止无权重标准被 LLM 捏造权重，仅在全维度有正权重时用加权平均（否则算术平均），100% 维度覆盖且得分与状态严格一致；移除幻觉 `wait_time_buckets`/`response_time_buckets`，严守学习金字塔 7 层精确 `100.0%` 求和、`Rt-Ch` 三角边界 `ch <= min(1, 2rt, 2(1-rt))` 与单调 `S-T` 轨迹；核心 DB 回写改为 3× 重试并在失败时抛错，杜绝假「已完成」推送；对话按本校标准生成/评审教案豁免 `ultra_brief` 截断。
+     - 移动端新增「按本校标准立即重评（免重转写，约 15 秒）」一键入口；修正弗兰德斯雷达标签偏移、S-T 1:1 比例尺、Rt-Ch `Ch=0.4` 分割线区间、泳道 `preserveAspectRatio="none"` 与暖纸浅色对比度；PDF 导出改用 `.section-keep` + `tr { break-inside: avoid }` 消除多页表格留白。
+- **三轮红队与公网全链路实测证据（2026-12-02）**：
+  - **三轮独立红队代理复审**：
+    - Round 1（`949486a0` 云端 + `7d3cd256` 移动端）：检出 16 组真实 P0/P1/P2 漏洞 → 全数修复；
+    - Round 2（`4da571b1` 全量 diff 审查）：0 P0，检出 7 个 P1 + 4 个 P2 → 全数修复；
+    - Round 3（`c8255bc0` 终审 + 复核）：捕获并修复 1 个 `enable_thinking` 白名单 P1 回归与 1 个 Share Extension P2 → 最终签收 **`0 P0 / 0 P1 — Items 1–7 ALL PASS`**。
+  - **公网 HTTPS（`https://edupi.intelliclass.online`）隔离 QA（`5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`）对抗实测 23/23 全通过**（测后自动删除全部测试录音/Skill/会话并恢复配额）：
+    - `1a–1e`：公网签名直传 PUT + 跨会话伪造路径 `400` 拦截 + 未上传幽灵切片 `409` 拦截 + 双分片并发原子 RPC `[(200, 2), (200, 1)]` 保留 `2/2` 切片且原课题未被覆盖；
+    - `2-0–2f`：未授权 BYOK 返回 `HTTP 402 byok_required` + 真实合并单元格 `.docx`（4 维全中）+ 真实中文文字 `.pdf`（4 维全中，耗时 <10s 零 502）+ 扫描件 `.pdf` `400 scanned_pdf` 拦截 + 中文纸质表 PNG 单跳 `qwen3.8-max` 视觉 OCR（4 维全中）+ `builtin-*` 返回 `400 reserved_skill_id`；
+    - `3a–3h`：`force_asr=false` 4 路重评 `reviewed`（51.1s），学习金字塔 `tiers=7 / sum=100.0 / passive+active=100.0`，`Rt-Ch` `rt=0.58, ch=0.32 <= 0.84` 且 `S-T` 单调（8 点），无幻觉候答桶，Pass 3 校本标准 `4/4` 维度覆盖、`overall_score=82 (calc=82)`、`status_ok=True`；
+    - `4a–4b`：对话按「心动课堂3.0」生成《勾股定理》教学设计 `2752` 字完整覆盖 `4/4` 维度；对话发送新量表输出防篡改合法 JSON 提案卡片（`cards=1, dims=5, has_md=False`）。
+  - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`python3 -m py_compile scripts/edupi-doc-studio.py` 通过；`deno check` 在 M58 全部变更行 0 错误。
+  - **iOS 构建与 TestFlight `1.0.0 (47)` 上传**：`expo prebuild --platform ios --clean --no-install` + `pod install` → 核验 `1.0.0 (47)` 与 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 00:22:16 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 47。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (47)` 后，在实体 iPhone 上覆盖安装实测：1) 锁屏状态下长课原生后台流式直传与离线队列补传；2) 纸质评价表实拍 OCR 导入与旧课 1-Tap 免重转写秒评；3) 真机查看校准后的弗兰德斯雷达、S-T/Rt-Ch、学习金字塔图表及多页 PDF 导出排版。

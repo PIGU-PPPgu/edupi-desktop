@@ -275,6 +275,12 @@ function isParsableBinaryDocument(name: string, mime?: string | null): boolean {
   return /\.(docx|xlsx|pptx|pdf)$/iu.test(name);
 }
 
+function isImageDocument(name: string, mime?: string | null): boolean {
+  const m = (mime || '').toLowerCase();
+  if (m.startsWith('image/')) return true;
+  return /\.(png|jpe?g|webp|gif|heic|heif)$/iu.test(name);
+}
+
 export default function ChatModalScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const reducedMotion = useReducedMotion();
@@ -354,6 +360,7 @@ export default function ChatModalScreen() {
   const [renamingSession, setRenamingSession] = useState<MobileChatSession | null>(null);
   const [renameText, setRenameText] = useState('');
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
+  const [parsingAttachment, setParsingAttachment] = useState(false);
   const [queuedTurns, setQueuedTurns] = useState<QueuedTurn[]>([]);
   const [compacting, setCompacting] = useState(false);
   const [forkingMsgId, setForkingMsgId] = useState<string | null>(null);
@@ -553,8 +560,23 @@ export default function ChatModalScreen() {
         const f = new ExpoFile(uri);
         const isImg = mime.startsWith('image/') || /\.(jpg|jpeg|png|heic|webp)$/i.test(fileName);
         if (isImg) {
+          if (/\.(heic|heif)$/iu.test(fileName) || mime.toLowerCase().includes('heic') || mime.toLowerCase().includes('heif')) {
+            showToast(`「${fileName}」为苹果 HEIC 原图，请在对话中点「+ → 从相册选择图片」自动转码发送`, 'warning');
+            return;
+          }
           const b64 = await f.base64();
-          const finalMime = mime.startsWith('image/') ? mime : 'image/jpeg';
+          const finalMime = mime.startsWith('image/')
+            ? mime
+            : /\.png$/iu.test(fileName)
+              ? 'image/png'
+              : /\.webp$/iu.test(fileName)
+                ? 'image/webp'
+                : 'image/jpeg';
+          const dataUrl = `data:${finalMime};base64,${b64}`;
+          if (dataUrl.length > 4_400_000) {
+            showToast(`分享图片「${fileName}」过大（超过 4.4MB），请改从相册选取压缩导入`, 'warning');
+            return;
+          }
           setAttachments((prev) => [
             ...prev.slice(0, 3),
             {
@@ -562,7 +584,7 @@ export default function ChatModalScreen() {
               kind: 'image',
               name: fileName,
               mime_type: finalMime,
-              data_url: `data:${finalMime};base64,${b64}`,
+              data_url: dataUrl,
               previewUri: uri,
             },
           ]);
@@ -570,7 +592,22 @@ export default function ChatModalScreen() {
           return;
         }
         if (isReadableTextFile(fileName, mime)) {
-          const textContent = (await f.text()).slice(0, 14_000);
+          let textContent = '';
+          try {
+            textContent = (await f.text()).trim();
+          } catch {
+            textContent = '';
+          }
+          if ((!textContent || textContent.includes('\uFFFD')) && workspaceId) {
+            try {
+              const b64 = await f.base64();
+              const parsed = await parseUploadedAttachment(workspaceId, fileName, b64);
+              const extracted = (parsed.extracted_text || '').trim();
+              if (parsed.char_count > 0 && extracted) textContent = extracted;
+            } catch {
+              // keep local decode fallback
+            }
+          }
           setAttachments((prev) => [
             ...prev.slice(0, 3),
             {
@@ -578,7 +615,7 @@ export default function ChatModalScreen() {
               kind: 'file',
               name: fileName,
               mime_type: mime,
-              text_content: textContent,
+              text_content: textContent.slice(0, 14_000),
             },
           ]);
           showToast(`已载入分享文档「${fileName}」`, 'info');
@@ -587,11 +624,16 @@ export default function ChatModalScreen() {
         if (isParsableBinaryDocument(fileName, mime)) {
           const fileSize = typeof f.size === 'number' ? f.size : 0;
           if (fileSize <= 10 * 1024 * 1024) {
+            setParsingAttachment(true);
             showToast(`正在深度解析「${fileName}」…`, 'info');
             try {
               const b64 = await f.base64();
               const parsed = await parseUploadedAttachment(workspaceId, fileName, b64);
-              const extracted = (parsed.extracted_text || '').trim().slice(0, 14_000);
+              const extracted = (parsed.extracted_text || '').trim();
+              const isScannedOrEmpty =
+                !extracted ||
+                parsed.char_count <= 0 ||
+                extracted.startsWith('（未能从该文件提取到可读文本');
               setAttachments((prev) => [
                 ...prev.slice(0, 3),
                 {
@@ -599,13 +641,19 @@ export default function ChatModalScreen() {
                   kind: 'file',
                   name: fileName,
                   mime_type: mime,
-                  text_content:
-                    extracted || `[已解析文档 ${fileName}，正文为空或为纯图片扫描件]`,
+                  text_content: isScannedOrEmpty
+                    ? `[分享文档「${fileName}」未检测到可选中文本（疑似图片扫描件），建议截屏或拍照后发送图片给小派识别。]`
+                    : extracted.slice(0, 14_000),
                   size_bytes: fileSize || undefined,
-                  parsedChars: parsed.char_count || extracted.length,
+                  ...(isScannedOrEmpty ? {} : { parsedChars: parsed.char_count }),
                 },
               ]);
-              showToast(`已解析「${fileName}」（${parsed.char_count} 字）`, 'success');
+              showToast(
+                isScannedOrEmpty
+                  ? `「${fileName}」疑似纯图片扫描件，建议截屏发图片给小派识别`
+                  : `已解析「${fileName}」（${parsed.char_count} 字）`,
+                isScannedOrEmpty ? 'warning' : 'success',
+              );
               return;
             } catch (parseErr) {
               const msg = parseErr instanceof Error ? parseErr.message : '解析失败';
@@ -621,6 +669,8 @@ export default function ChatModalScreen() {
               ]);
               showToast(`已附加「${fileName}」（未能直提取正文）`, 'warning');
               return;
+            } finally {
+              setParsingAttachment(false);
             }
           }
         }
@@ -1058,6 +1108,10 @@ export default function ChatModalScreen() {
     const content = (overrideText ?? draft).trim();
     if (!content && attachments.length === 0) return;
     if (sending) return;
+    if (parsingAttachment && !overrideText) {
+      showToast('正在解析上传的文档，请稍候片刻再发送…', 'info');
+      return;
+    }
 
     // If a turn is already streaming/queued and user taps primary send, queue as follow-up!
     if (hasPendingTurn && !overrideText) {
@@ -1084,6 +1138,10 @@ export default function ChatModalScreen() {
   const handleSteerNow = async () => {
     const content = draft.trim();
     if ((!content && attachments.length === 0) || sending) return;
+    if (parsingAttachment) {
+      showToast('正在解析上传的文档，请稍候片刻再发送…', 'info');
+      return;
+    }
     await dispatchTurn({
       content,
       attachments,
@@ -1158,6 +1216,10 @@ export default function ChatModalScreen() {
         const mime = asset.mimeType || 'image/jpeg';
         const name = asset.fileName || `照片_${Date.now().toString().slice(-4)}.jpg`;
         const dataUrl = asset.base64 ? `data:${mime};base64,${asset.base64}` : undefined;
+        if (dataUrl && dataUrl.length > 4_400_000) {
+          showToast(`「${name}」图片过大（超过 4.4MB），请裁切后再发`, 'warning');
+          continue;
+        }
         added.push({
           id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           kind: 'image',
@@ -1184,25 +1246,92 @@ export default function ChatModalScreen() {
         multiple: true,
       });
       if (res.canceled || !res.assets?.length) return;
+      setParsingAttachment(true);
       const added: LocalAttachment[] = [];
       for (const asset of res.assets.slice(0, 4)) {
         const name = asset.name || '未命名文件';
         const mime = asset.mimeType || 'application/octet-stream';
+        const sizeBytes = asset.size ?? 0;
+
+        // 1. Image picked via Files app -> attach as native vision image so OCR/VLM can read it!
+        if (isImageDocument(name, mime)) {
+          if (/\.(heic|heif)$/iu.test(name) || mime.toLowerCase().includes('heic') || mime.toLowerCase().includes('heif')) {
+            showToast(`「${name}」为苹果 HEIC 原图，请改用「从相册选择图片」自动转码发送`, 'warning');
+            continue;
+          }
+          if (sizeBytes > 3.2 * 1024 * 1024) {
+            showToast(`「${name}」图片过大，请用「从相册选择图片」压缩导入`, 'warning');
+            continue;
+          }
+          try {
+            const b64 = await new ExpoFile(asset.uri).base64();
+            const resolvedMime = mime.startsWith('image/')
+              ? mime
+              : /\.png$/iu.test(name)
+                ? 'image/png'
+                : /\.webp$/iu.test(name)
+                  ? 'image/webp'
+                  : 'image/jpeg';
+            const dataUrl = `data:${resolvedMime};base64,${b64}`;
+            if (dataUrl.length > 4_400_000) {
+              showToast(`「${name}」图片过大，请改用「从相册选择图片」压缩导入`, 'warning');
+              continue;
+            }
+            added.push({
+              id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              kind: 'image',
+              name,
+              mime_type: resolvedMime,
+              data_url: dataUrl,
+              previewUri: asset.uri,
+              size_bytes: asset.size,
+            });
+            showToast(`已附加图片「${name}」`, 'success');
+            continue;
+          } catch {
+            showToast(`读取图片「${name}」失败，请重试`, 'warning');
+            continue;
+          }
+        }
+
+        // 2. Legacy .doc binary warning
+        if (/\.doc$/iu.test(name) && !/\.docx$/iu.test(name)) {
+          showToast(`「${name}」为旧版 .doc 格式，请先另存为 .docx 或截图发给小派`, 'warning');
+          continue;
+        }
+
         let textContent: string | undefined;
         let parsedChars: number | undefined;
         if (isReadableTextFile(name, mime)) {
+          let needsCloudDecode = false;
           try {
             const resp = await fetch(asset.uri);
             const rawText = await resp.text();
             if (rawText.trim()) {
-              textContent = rawText.slice(0, 14_000);
-              parsedChars = rawText.trim().length;
+              if (rawText.includes('\uFFFD') && workspaceId && sizeBytes <= 10 * 1024 * 1024) {
+                needsCloudDecode = true;
+              } else {
+                textContent = rawText.slice(0, 14_000);
+                parsedChars = rawText.trim().length;
+              }
             }
           } catch {
-            // fallback to metadata-only attachment
+            needsCloudDecode = Boolean(workspaceId);
+          }
+          if (needsCloudDecode && workspaceId) {
+            try {
+              const b64 = await new ExpoFile(asset.uri).base64();
+              const parsed = await parseUploadedAttachment(workspaceId, name, b64);
+              const extracted = (parsed.extracted_text || '').trim();
+              if (parsed.char_count > 0 && extracted) {
+                textContent = extracted.slice(0, 14_000);
+                parsedChars = parsed.char_count;
+              }
+            } catch {
+              // keep fallback below
+            }
           }
         } else if (isParsableBinaryDocument(name, mime) && workspaceId) {
-          const sizeBytes = asset.size ?? 0;
           if (sizeBytes > 10 * 1024 * 1024) {
             textContent = `[文件「${name}」超过 10MB 聊天直传上限，建议在「积累 → 材料库」上传后让小派深度解析。]`;
             showToast(`「${name}」超过 10MB，建议传至材料库`, 'warning');
@@ -1211,11 +1340,19 @@ export default function ChatModalScreen() {
             try {
               const b64 = await new ExpoFile(asset.uri).base64();
               const parsed = await parseUploadedAttachment(workspaceId, name, b64);
-              textContent =
-                (parsed.extracted_text || '').trim().slice(0, 14_000) ||
-                `[已解析「${name}」，但未检测到可选中文本（可能是纯图片扫描件）]`;
-              parsedChars = parsed.char_count || textContent.length;
-              showToast(`已解析「${name}」（${parsed.char_count} 字）`, 'success');
+              const extracted = (parsed.extracted_text || '').trim();
+              const isScannedOrEmpty =
+                !extracted ||
+                parsed.char_count <= 0 ||
+                extracted.startsWith('（未能从该文件提取到可读文本');
+              if (isScannedOrEmpty) {
+                textContent = `[文档「${name}」未检测到可选中文字（疑似图片扫描版 PDF），建议截屏或拍照后点「选图片」发送给小派做视觉识别。]`;
+                showToast(`「${name}」疑似纯图片扫描件，建议截屏发图片给小派识别`, 'warning');
+              } else {
+                textContent = extracted.slice(0, 14_000);
+                parsedChars = parsed.char_count;
+                showToast(`已解析「${name}」（${parsed.char_count} 字）`, 'success');
+              }
             } catch (parseErr) {
               const errMsg = parseErr instanceof Error ? parseErr.message : '解析失败';
               textContent = `[文档：${name} (${mime}${sizeBytes ? `, ${Math.round(sizeBytes / 1024)}KB` : ''})；直解析失败：${errMsg}]`;
@@ -1235,11 +1372,15 @@ export default function ChatModalScreen() {
           ...(parsedChars ? { parsedChars } : {}),
         });
       }
-      setAttachments((prev) => [...prev, ...added].slice(0, 6));
-      triggerSuccessHaptic();
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added].slice(0, 6));
+        triggerSuccessHaptic();
+      }
     } catch (err) {
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '导入文件失败', 'error');
+    } finally {
+      setParsingAttachment(false);
     }
   };
 
@@ -2080,6 +2221,26 @@ export default function ChatModalScreen() {
           ) : null}
         </View>
 
+        {/* Inline Document Parsing Progress Strip */}
+        {parsingAttachment ? (
+          <View
+            style={[
+              styles.workingBar,
+              {
+                backgroundColor: colors.accentSoft,
+                borderColor: colors.accentBorder,
+                borderRadius: radii.md,
+              },
+            ]}>
+            <BreathingDot size={6} color={colors.accent} />
+            <Text
+              numberOfLines={1}
+              style={[typography.caption1, { color: colors.accent, fontWeight: '600', flex: 1 }]}>
+              正在解析上传的文档全文，解析完成后即可发送…
+            </Text>
+          </View>
+        ) : null}
+
         {/* Quiet Live Working Status Strip Above Composer */}
         {hasPendingTurn && activePendingMessage ? (
           <View
@@ -2154,7 +2315,7 @@ export default function ChatModalScreen() {
               <View style={styles.dualSendRow}>
                 <Pressable
                   accessibilityRole="button"
-                  disabled={sending}
+                  disabled={sending || parsingAttachment}
                   onPress={() => void handlePrimarySend()}
                   style={[
                     styles.sendPill,
@@ -2166,7 +2327,7 @@ export default function ChatModalScreen() {
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  disabled={sending}
+                  disabled={sending || parsingAttachment}
                   onPress={() => void handleSteerNow()}
                   style={[
                     styles.sendPill,
@@ -2210,9 +2371,9 @@ export default function ChatModalScreen() {
               <IconButton
                 icon="arrow.up"
                 accessibilityLabel="发送"
-                variant={hasComposerContent ? 'accent' : 'ghost'}
+                variant={hasComposerContent && !parsingAttachment ? 'accent' : 'ghost'}
                 size={32}
-                disabled={!hasComposerContent || sending}
+                disabled={!hasComposerContent || sending || parsingAttachment}
                 onPress={() => void handlePrimarySend()}
               />
             )}

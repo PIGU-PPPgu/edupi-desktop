@@ -272,6 +272,7 @@ export default function ClassroomLiveScreen() {
 
   // Detail screen workspace state
   const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(null);
+  const [selectedRecordingId, setSelectedRecordingId] = useState<string | null>(null);
   const [detailCloud, setDetailCloud] = useState<ClassroomRecordingDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('summary');
@@ -310,6 +311,12 @@ export default function ClassroomLiveScreen() {
   const playSliceAtRef = useRef<(idx: number, seekSec?: number) => Promise<void>>(async () => {});
   const prevStatusByKeyRef = useRef<Record<string, string>>({});
   const handledRouteParamRef = useRef<string>('');
+  const selectedSessionKeyRef = useRef<string | null>(null);
+  const inFlightUploadsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    selectedSessionKeyRef.current = selectedSessionKey;
+  }, [selectedSessionKey]);
 
   // Refs for low-overhead live recording aggregation
   const sessionIdRef = useRef('cls-pending');
@@ -554,32 +561,42 @@ export default function ClassroomLiveScreen() {
     [detailCloud?.review_status, mergedRecordings],
   );
 
+  const detailCloudRecId = detailCloud?.recording_id;
+  const detailCloudLocalSessionId = detailCloud?.local_session_id;
+
   useEffect(() => {
     if (!hasAnyProcessing || !workspaceId) return;
     const timer = setInterval(() => {
       void queryClient.invalidateQueries({
         queryKey: queryKeys.classroomRecordings(workspaceId),
       });
-      if (phase === 'detail' && selectedSessionKey) {
-        const recId = detailCloud?.recording_id || selectedMerged?.recordingId;
+      const pollKey = selectedSessionKeyRef.current;
+      if (phase === 'detail' && pollKey) {
+        const recId =
+          (detailCloudLocalSessionId === pollKey ? detailCloudRecId : undefined) ||
+          selectedRecordingId ||
+          selectedMerged?.recordingId;
         void fetchClassroomRecordingDetail(workspaceId, {
           recordingId: recId,
-          localSessionId: selectedSessionKey,
+          localSessionId: pollKey,
         })
           .then((fresh) => {
-            setDetailCloud(fresh);
+            if (selectedSessionKeyRef.current === pollKey) {
+              setDetailCloud(fresh);
+            }
           })
           .catch(() => {});
       }
     }, 4000);
     return () => clearInterval(timer);
   }, [
-    detailCloud?.recording_id,
+    detailCloudLocalSessionId,
+    detailCloudRecId,
     hasAnyProcessing,
     phase,
     queryClient,
     selectedMerged?.recordingId,
-    selectedSessionKey,
+    selectedRecordingId,
     workspaceId,
   ]);
 
@@ -587,6 +604,7 @@ export default function ClassroomLiveScreen() {
   const openRecordingDetail = useCallback(
     (target: { localSessionId: string; recordingId?: string }) => {
       setSelectedSessionKey(target.localSessionId);
+      setSelectedRecordingId(target.recordingId ?? null);
       setDetailCloud(null);
       setDetailTab('summary');
       setTranscriptMode('polished');
@@ -611,27 +629,32 @@ export default function ClassroomLiveScreen() {
   // Fetch full cloud recording detail (including fresh 6h signed URLs, mind map, polished transcript & analysis)
   useEffect(() => {
     if (phase !== 'detail' || !selectedSessionKey || !workspaceId) return;
+    const reqKey = selectedSessionKey;
+    const reqRecId = selectedRecordingId || selectedMerged?.recordingId;
     let cancelled = false;
     const t = setTimeout(() => {
       setDetailLoading(true);
       void fetchClassroomRecordingDetail(workspaceId, {
-        localSessionId: selectedSessionKey,
+        ...(reqRecId ? { recordingId: reqRecId } : {}),
+        localSessionId: reqKey,
       })
         .then((det) => {
-          if (!cancelled) setDetailCloud(det);
+          if (!cancelled && selectedSessionKeyRef.current === reqKey) {
+            setDetailCloud(det);
+          }
         })
         .catch(() => {
-          if (!cancelled) setDetailCloud(null);
+          if (!cancelled && selectedSessionKeyRef.current === reqKey) setDetailCloud(null);
         })
         .finally(() => {
-          if (!cancelled) setDetailLoading(false);
+          if (!cancelled && selectedSessionKeyRef.current === reqKey) setDetailLoading(false);
         });
     }, 0);
     return () => {
       cancelled = true;
       clearTimeout(t);
     };
-  }, [phase, selectedSessionKey, workspaceId]);
+  }, [phase, selectedMerged?.recordingId, selectedRecordingId, selectedSessionKey, workspaceId]);
 
   // Handle APNs deep-link (?recordingId=... or ?localSessionId=...)
   useEffect(() => {
@@ -860,195 +883,229 @@ export default function ClassroomLiveScreen() {
       backupOnly?: boolean;
     }) => {
       if (!workspaceId) return;
-      const targetSlices = opts.sliceUris.slice(0, 45);
-      const pathsByIndex = new Map<number, string>(opts.existingPathsByIndex ?? []);
-      let recId = opts.recordingId;
-      let networkFailed = false;
-
-      setUploadingState({
-        sessionKey: opts.localSessionId,
-        stageText: '正在同步课堂元数据到云端…',
-        progress: 4,
-      });
+      if (inFlightUploadsRef.current.has(opts.localSessionId)) {
+        showToast('本节录音正在同步或后台处理中，请稍候…', 'info');
+        return;
+      }
+      inFlightUploadsRef.current.add(opts.localSessionId);
 
       try {
-        const upMeta = await upsertClassroomRecording(workspaceId, {
-          localSessionId: opts.localSessionId,
-          lessonTitle: opts.lessonTitle,
-          subject: opts.subject,
-          className: opts.className,
-          durationSec: opts.durationSec,
-          sliceCount: Math.max(targetSlices.length, pathsByIndex.size),
-          transcript: opts.rawTranscript,
-          acoustics: opts.acoustics,
-          recordedAt: opts.recordedAtIso,
+        const targetSlices = opts.sliceUris.slice(0, 90);
+        const pathsByIndex = new Map<number, string>(opts.existingPathsByIndex ?? []);
+        let recId = opts.recordingId;
+        let networkFailed = false;
+        const isFastRescore = opts.forceAsr === false && !opts.backupOnly && Boolean(opts.rawTranscript?.trim());
+
+        setUploadingState({
+          sessionKey: opts.localSessionId,
+          stageText: isFastRescore ? '正在准备按本校最新标准重评…' : '正在同步课堂元数据到云端…',
+          progress: isFastRescore ? 35 : 4,
         });
-        recId = upMeta.recording?.recording_id || recId;
-        for (const p of upMeta.recording?.audio_storage_paths ?? []) {
-          if (p?.index && p?.path && !pathsByIndex.has(p.index)) {
-            pathsByIndex.set(p.index, p.path);
-          }
-        }
-      } catch (err) {
-        if (isLikelyNetworkError(err)) networkFailed = true;
-      }
 
-      const missingIndices: number[] = [];
-      for (let i = 0; i < targetSlices.length; i += 1) {
-        if (!pathsByIndex.has(i + 1)) missingIndices.push(i);
-      }
-
-      let failedSliceCount = 0;
-      if (!networkFailed && missingIndices.length > 0) {
-        let uploaded = targetSlices.length - missingIndices.length;
-        // M58: Sequential 1-at-a-time direct binary upload with up to 2 automatic retries per slice.
-        // Prevents cross-border uplink saturation and NEVER aborts remaining slices on one hiccup!
-        for (const idx of missingIndices) {
-          const pct = Math.max(8, Math.round((uploaded / Math.max(1, targetSlices.length)) * 90));
-          setUploadingState({
-            sessionKey: opts.localSessionId,
-            stageText: `正在直传原声到云端（${uploaded} / ${targetSlices.length} 段）…`,
-            progress: pct,
-          });
-
-          let sliceOk = false;
-          for (let attempt = 1; attempt <= 3; attempt += 1) {
-            try {
-              const res = await uploadClassroomAudioSliceDirect(workspaceId, {
-                uri: targetSlices[idx],
-                localSessionId: opts.localSessionId,
-                sliceIndex: idx + 1,
-                totalSlices: targetSlices.length,
-                lessonTitle: opts.lessonTitle,
-                subject: opts.subject,
-                className: opts.className,
-                durationSec: opts.durationSec,
-              });
-              pathsByIndex.set(idx + 1, res.storage_path);
-              if (!recId && res.recording_id) recId = res.recording_id;
-              if (res.audio_storage_paths) {
-                const updatedPaths = res.audio_storage_paths;
-                setDetailCloud((prev) =>
-                  prev && prev.local_session_id === opts.localSessionId
-                    ? { ...prev, audio_storage_paths: updatedPaths }
-                    : prev,
-                );
-              }
-              sliceOk = true;
-              break;
-            } catch (err) {
-              if (attempt < 3) {
-                await new Promise((r) => setTimeout(r, 1400 * attempt));
-              } else if (isLikelyNetworkError(err)) {
-                networkFailed = true;
-              }
-            }
-          }
-          if (sliceOk) {
-            uploaded += 1;
-          } else {
-            failedSliceCount += 1;
-          }
-        }
-      }
-
-      if (networkFailed && pathsByIndex.size === 0 && targetSlices.length > 0) {
-        setUploadingState(null);
-        const durableSlices = targetSlices.map((u, i) =>
-          persistFileForOutbox(u, `${opts.localSessionId}-slice-${i + 1}.m4a`),
-        );
-        enqueueOfflineOutbox({
-          workspaceId,
-          kind: 'classroom_review_upload',
-          label: `待补传课堂实录：《${opts.lessonTitle}》(${formatClock(opts.durationSec)})`,
-          payload: {
+        try {
+          const upMeta = await upsertClassroomRecording(workspaceId, {
             localSessionId: opts.localSessionId,
-            sessionTitle: opts.lessonTitle,
+            lessonTitle: opts.lessonTitle,
             subject: opts.subject,
             className: opts.className,
-            audioUris: durableSlices,
-            liveTranscript: opts.rawTranscript || '',
-            checklistItems: [],
-            stages: [],
-            acoustics: (opts.acoustics as unknown as ClassroomAcousticSummary) || {
-              durationSec: opts.durationSec,
-              teacherSpeakPct: 0,
-              studentTurnPct: 0,
-              choralOrDiscussPct: 0,
-              silenceThinkPct: 0,
-              waitTimeCount: 0,
-              longestTeacherMonologueSec: 0,
-              fakeQuestionCount: 0,
-              realQuestionCount: 0,
-              timelineBins: [],
-            },
-            boardSnaps: [],
-            autoDeleteAudioDays: 30,
-          },
-        });
-        showToast('网络较弱：音频已安全存本机并加入自动补传队列', 'warning');
-        return;
-      }
-
-      if (opts.backupOnly) {
-        setUploadingState(null);
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.classroomRecordings(workspaceId),
-        });
-        if (recId || opts.localSessionId) {
-          void fetchClassroomRecordingDetail(workspaceId, {
-            recordingId: recId,
-            localSessionId: opts.localSessionId,
-          })
-            .then((d) => setDetailCloud(d))
-            .catch(() => {});
-        }
-        triggerSuccessHaptic();
-        showToast(
-          failedSliceCount > 0
-            ? `已同步 ${pathsByIndex.size}/${targetSlices.length} 段到云端，剩余 ${failedSliceCount} 段可稍后补传`
-            : `全部 ${pathsByIndex.size} 段录音已同步到云端`,
-          failedSliceCount > 0 ? 'warning' : 'success',
-        );
-        return;
-      }
-
-      // Dispatch TRUE cloud background ASR + AI Summary + Polish + Mind Map + Seewo Analytics!
-      setUploadingState({
-        sessionKey: opts.localSessionId,
-        stageText: '正在提交云端后台任务（gpt-4o-mini-transcribe）…',
-        progress: 96,
-      });
-
-      try {
-        await startClassroomBackgroundJob(workspaceId, {
-          recordingId: recId,
-          localSessionId: opts.localSessionId,
-          forceAsr: opts.forceAsr === true,
-        });
-        setUploadingState(null);
-        prevStatusByKeyRef.current[opts.localSessionId] = 'processing';
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.classroomRecordings(workspaceId),
-        });
-        try {
-          const fresh = await fetchClassroomRecordingDetail(workspaceId, {
-            recordingId: recId,
-            localSessionId: opts.localSessionId,
+            durationSec: opts.durationSec,
+            sliceCount: Math.max(targetSlices.length, pathsByIndex.size),
+            transcript: opts.rawTranscript,
+            acoustics: opts.acoustics,
+            recordedAt: opts.recordedAtIso,
           });
-          setDetailCloud(fresh);
-        } catch {
-          // polling will pick it up
+          recId = upMeta.recording?.recording_id || recId;
+          for (const p of upMeta.recording?.audio_storage_paths ?? []) {
+            if (p?.index && p?.path && !pathsByIndex.has(p.index)) {
+              pathsByIndex.set(p.index, p.path);
+            }
+          }
+        } catch (err) {
+          if (isLikelyNetworkError(err)) networkFailed = true;
         }
-        triggerSuccessHaptic();
-        showToast('已转入云端后台高精度转写，锁屏或切微信完成后自动通知你', 'success');
-      } catch (err) {
-        setUploadingState(null);
-        triggerErrorHaptic();
-        showToast(
-          err instanceof Error ? err.message : '云端后台任务启动失败，音频已保留可重试',
-          'error',
-        );
+
+        const missingIndices: number[] = [];
+        // For fast standard re-score with existing transcript, skip re-uploading audio slices unless needed
+        if (!isFastRescore) {
+          for (let i = 0; i < targetSlices.length; i += 1) {
+            if (!pathsByIndex.has(i + 1)) missingIndices.push(i);
+          }
+        }
+
+        let failedSliceCount = 0;
+        let skippedEmptyCount = 0;
+        if (!networkFailed && missingIndices.length > 0) {
+          let uploaded = targetSlices.length - missingIndices.length;
+          // M58: Sequential 1-at-a-time native background binary PUT with up to 2 automatic retries per slice.
+          for (const idx of missingIndices) {
+            const pct = Math.max(8, Math.round((uploaded / Math.max(1, targetSlices.length)) * 90));
+            setUploadingState({
+              sessionKey: opts.localSessionId,
+              stageText: `正在直传原声到云端（${uploaded} / ${targetSlices.length} 段）…`,
+              progress: pct,
+            });
+
+            let sliceOk = false;
+            for (let attempt = 1; attempt <= 3; attempt += 1) {
+              try {
+                const res = await uploadClassroomAudioSliceDirect(workspaceId, {
+                  uri: targetSlices[idx],
+                  localSessionId: opts.localSessionId,
+                  sliceIndex: idx + 1,
+                  totalSlices: targetSlices.length,
+                  lessonTitle: opts.lessonTitle,
+                  subject: opts.subject,
+                  className: opts.className,
+                  durationSec: opts.durationSec,
+                });
+                if (res.skipped_empty) {
+                  skippedEmptyCount += 1;
+                  sliceOk = true;
+                  break;
+                }
+                if (res.storage_path) pathsByIndex.set(idx + 1, res.storage_path);
+                if (!recId && res.recording_id) recId = res.recording_id;
+                if (res.audio_storage_paths && selectedSessionKeyRef.current === opts.localSessionId) {
+                  const updatedPaths = res.audio_storage_paths;
+                  setDetailCloud((prev) =>
+                    prev && prev.local_session_id === opts.localSessionId
+                      ? { ...prev, audio_storage_paths: updatedPaths }
+                      : prev,
+                  );
+                }
+                sliceOk = true;
+                break;
+              } catch (err) {
+                if (attempt < 3) {
+                  await new Promise((r) => setTimeout(r, 1400 * attempt));
+                } else if (isLikelyNetworkError(err)) {
+                  networkFailed = true;
+                }
+              }
+            }
+            if (sliceOk) {
+              uploaded += 1;
+            } else {
+              failedSliceCount += 1;
+            }
+          }
+        }
+
+        const effectiveTargetCount = Math.max(0, targetSlices.length - skippedEmptyCount);
+        if (networkFailed && pathsByIndex.size === 0 && effectiveTargetCount > 0 && !isFastRescore) {
+          setUploadingState(null);
+          const durableSlices = targetSlices.map((u, i) => {
+            const sliceExt = u.toLowerCase().endsWith('.caf') ? 'caf' : 'm4a';
+            return persistFileForOutbox(u, `${opts.localSessionId}-slice-${i + 1}.${sliceExt}`);
+          });
+          enqueueOfflineOutbox({
+            workspaceId,
+            kind: 'classroom_review_upload',
+            label: `待补传课堂实录：《${opts.lessonTitle}》(${formatClock(opts.durationSec)})`,
+            payload: {
+              localSessionId: opts.localSessionId,
+              sessionTitle: opts.lessonTitle,
+              subject: opts.subject,
+              className: opts.className,
+              audioUris: durableSlices,
+              liveTranscript: opts.rawTranscript || '',
+              checklistItems: [],
+              stages: [],
+              acoustics: (opts.acoustics as unknown as ClassroomAcousticSummary) || {
+                durationSec: opts.durationSec,
+                teacherSpeakPct: 0,
+                studentTurnPct: 0,
+                choralOrDiscussPct: 0,
+                silenceThinkPct: 0,
+                waitTimeCount: 0,
+                longestTeacherMonologueSec: 0,
+                fakeQuestionCount: 0,
+                realQuestionCount: 0,
+                timelineBins: [],
+              },
+              boardSnaps: [],
+              autoDeleteAudioDays: 30,
+            },
+          });
+          showToast('网络较弱：音频已安全存本机并加入自动补传队列', 'warning');
+          return;
+        }
+
+        if (opts.backupOnly) {
+          setUploadingState(null);
+          await queryClient.invalidateQueries({
+            queryKey: queryKeys.classroomRecordings(workspaceId),
+          });
+          if (recId || opts.localSessionId) {
+            void fetchClassroomRecordingDetail(workspaceId, {
+              recordingId: recId,
+              localSessionId: opts.localSessionId,
+            })
+              .then((d) => {
+                if (selectedSessionKeyRef.current === opts.localSessionId) setDetailCloud(d);
+              })
+              .catch(() => {});
+          }
+          triggerSuccessHaptic();
+          showToast(
+            failedSliceCount > 0
+              ? `已同步 ${pathsByIndex.size}/${effectiveTargetCount} 段到云端，剩余 ${failedSliceCount} 段可稍后补传`
+              : `全部 ${pathsByIndex.size} 段录音已同步到云端`,
+            failedSliceCount > 0 ? 'warning' : 'success',
+          );
+          return;
+        }
+
+        // Dispatch TRUE cloud background ASR + AI Summary + Polish + Mind Map + Seewo Analytics + School Standards!
+        setUploadingState({
+          sessionKey: opts.localSessionId,
+          stageText: isFastRescore
+            ? '正在按本校最新标准重新评估（免重转写，约 15 秒）…'
+            : '正在提交云端后台任务（gpt-4o-mini-transcribe）…',
+          progress: 96,
+        });
+
+        try {
+          await startClassroomBackgroundJob(workspaceId, {
+            recordingId: recId,
+            localSessionId: opts.localSessionId,
+            forceAsr: opts.forceAsr === true,
+          });
+          setUploadingState(null);
+          prevStatusByKeyRef.current[opts.localSessionId] = 'processing';
+          await queryClient.invalidateQueries({
+            queryKey: queryKeys.classroomRecordings(workspaceId),
+          });
+          try {
+            const fresh = await fetchClassroomRecordingDetail(workspaceId, {
+              recordingId: recId,
+              localSessionId: opts.localSessionId,
+            });
+            if (selectedSessionKeyRef.current === opts.localSessionId) {
+              setDetailCloud(fresh);
+            }
+          } catch {
+            // polling will pick it up
+          }
+          triggerSuccessHaptic();
+          showToast(
+            isFastRescore
+              ? '已按本校最新评价标准启动快速重评，约 15 秒完成'
+              : failedSliceCount > 0
+                ? `已上传 ${pathsByIndex.size}/${effectiveTargetCount} 段并启动后台分析（${failedSliceCount} 段可稍后补传）`
+                : '已转入云端后台高精度转写，锁屏或切微信完成后自动通知你',
+            failedSliceCount > 0 ? 'warning' : 'success',
+          );
+        } catch (err) {
+          setUploadingState(null);
+          triggerErrorHaptic();
+          showToast(
+            err instanceof Error ? err.message : '云端后台任务启动失败，音频已保留可重试',
+            'error',
+          );
+        }
+      } finally {
+        inFlightUploadsRef.current.delete(opts.localSessionId);
       }
     },
     [queryClient, showToast, workspaceId],
@@ -1252,6 +1309,7 @@ export default function ClassroomLiveScreen() {
 
               refreshLocalRecordings();
               setSelectedSessionKey(sid);
+              setSelectedRecordingId(null);
               setDetailCloud(null);
               setDetailTab('summary');
               setPhase('detail');
@@ -1321,8 +1379,16 @@ export default function ClassroomLiveScreen() {
   }, [mergedRecordings]);
 
   const unbackedUpLocalItems = useMemo(
-    () => mergedRecordings.filter((r) => r.needsCloudBackup && r.reviewStatus !== 'reviewed'),
-    [mergedRecordings],
+    () =>
+      mergedRecordings.filter(
+        (r) =>
+          r.needsCloudBackup &&
+          r.localSliceUris.length > 0 &&
+          r.reviewStatus !== 'reviewed' &&
+          r.reviewStatus !== 'processing' &&
+          !(uploadingState && uploadingState.sessionKey === r.localSessionId),
+      ),
+    [mergedRecordings, uploadingState],
   );
 
   const filteredRecordings = useMemo(() => {
@@ -1528,6 +1594,7 @@ export default function ClassroomLiveScreen() {
               });
             }
             setSelectedSessionKey(null);
+            setSelectedRecordingId(null);
             setDetailCloud(null);
             setPhase('list');
             showToast('已删除该条课堂录音', 'info');
@@ -1538,25 +1605,32 @@ export default function ClassroomLiveScreen() {
   };
 
   const triggerProcessForItem = (item: MergedClassroomRecording, forceAsr: boolean, backupOnly = false) => {
+    // STRICTLY guard detailCloud match by localSessionId so previously opened Lesson A NEVER leaks onto Lesson B!
+    const matchingCloud =
+      detailCloud &&
+      (detailCloud.local_session_id === item.localSessionId ||
+        (item.recordingId && detailCloud.recording_id === item.recordingId))
+        ? detailCloud
+        : null;
     const existingMap = new Map<number, string>();
-    if (detailCloud && detailCloud.local_session_id === item.localSessionId) {
-      for (const p of detailCloud.audio_storage_paths ?? []) {
+    if (matchingCloud) {
+      for (const p of matchingCloud.audio_storage_paths ?? []) {
         if (p?.index && p?.path) existingMap.set(p.index, p.path);
       }
     }
     void uploadAndDispatchBackgroundJob({
       localSessionId: item.localSessionId,
-      recordingId: item.recordingId || detailCloud?.recording_id,
+      recordingId: item.recordingId || matchingCloud?.recording_id,
       lessonTitle: item.lessonTitle,
       subject: item.subject,
       className: item.className,
       durationSec: item.durationSec,
       sliceUris: item.localSliceUris,
       existingPathsByIndex: existingMap,
-      rawTranscript: detailCloud?.transcript || item.localRecord?.transcript || '',
+      rawTranscript: matchingCloud?.transcript || item.localRecord?.transcript || '',
       acoustics:
         (item.localRecord?.acoustics as unknown as Record<string, unknown>) ||
-        detailCloud?.acoustics,
+        matchingCloud?.acoustics,
       recordedAtIso: new Date(item.recordedAtMs || Date.now()).toISOString(),
       forceAsr,
       backupOnly,
@@ -2922,6 +2996,12 @@ export default function ClassroomLiveScreen() {
                 analysis={detailCloud?.teaching_analysis}
                 onJumpToTimeLabel={jumpToTimeLabel}
                 onOpenStandards={() => setStandardsSheetOpen(true)}
+                onRescoreWithStandards={
+                  selectedMerged && (detailRawTranscript.length > 0 || selectedMerged.transcriptChars > 0)
+                    ? () => triggerProcessForItem(selectedMerged, false)
+                    : undefined
+                }
+                isRescoring={effectiveStatus === 'uploading' || effectiveStatus === 'processing'}
                 activeStandardsCount={activeStandardsCount}
               />
             ) : null}
@@ -3010,6 +3090,20 @@ export default function ClassroomLiveScreen() {
             }}
             fullWidth
           />
+          {selectedMerged &&
+          activeStandardsCount > 0 &&
+          (detailRawTranscript.length > 0 || selectedMerged.transcriptChars > 0) ? (
+            <Button
+              title="按最新本校标准快速重评（免重转写，约15秒）"
+              icon="wand.and.stars"
+              variant="accent"
+              onPress={() => {
+                setMoreSheetOpen(false);
+                triggerProcessForItem(selectedMerged, false);
+              }}
+              fullWidth
+            />
+          ) : null}
           {selectedMerged ? (
             <Button
               title="重新云端后台转写、润色与生成图谱"

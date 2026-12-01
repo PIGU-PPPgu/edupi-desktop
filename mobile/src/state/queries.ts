@@ -989,7 +989,10 @@ export function useUpsertSkillMutation() {
       return upsertWorkspaceSkill(workspaceId, params);
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.classroomStandards(workspaceId) }),
+      ]);
     },
   });
 }
@@ -1003,7 +1006,10 @@ export function useToggleSkillMutation() {
       return toggleWorkspaceSkill(workspaceId, params.skillId, params.enabled);
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.classroomStandards(workspaceId) }),
+      ]);
     },
   });
 }
@@ -1017,7 +1023,10 @@ export function useDeleteSkillMutation() {
       return deleteWorkspaceSkill(workspaceId, skillId);
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.classroomStandards(workspaceId) }),
+      ]);
     },
   });
 }

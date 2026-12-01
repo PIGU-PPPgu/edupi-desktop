@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 46;
+  return 47;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 47,
+    version: '1.0.0',
+    date: '2026-12-02',
+    title: '课堂实录原生后台直传、纸质评价表拍照 OCR 与全维图表深度加固',
+    summary: '历经三轮对抗性红队审计与公网全链路实测：课堂音频改用 iOS 原生磁盘流式后台直传与数据库原子合并，锁屏不中断且零丢片；校本课堂评价标准新增「拍照 / 相册 OCR 导入纸质评价表」与旧课「免重转写 15 秒按本校标准重评」；全面修正雷达图、S-T、Rt-Ch、学习金字塔几何与暖纸主题对比度。',
+    highlights: [
+      {
+        icon: 'camera.viewfinder',
+        title: '纸质评价表拍照一键 OCR 转校本 Skill（同步修好 PDF 提炼）',
+        desc: '支持直接拍学校纸质听评课量表或微信截图，单跳视觉识别直出结构化评价维度；Word 合并单元格表格、文字 PDF 与纯图片扫描件提示全部打通。',
+      },
+      {
+        icon: 'wand.and.stars',
+        title: '旧课免重转写一键按本校标准秒评 + 专属独立评分通道',
+        desc: '新导入或调整学校标准后，历史已转写课程点一下即可在约 15 秒内按新标准重评（无需重新转写）；云端改用 4 路并行分析与独立标准评分通道，保证 100% 维度覆盖与精准加权得分。',
+      },
+      {
+        icon: 'icloud.and.arrow.up.fill',
+        title: 'iOS 原生后台流式直传 + 原子防并发合并',
+        desc: '改用 iOS 原生后台文件上传（零内存拷贝、锁屏不断流），支持长达 180 分钟课程（90 段），离线补传与并发确认零丢片、零串课。',
+      },
+      {
+        icon: 'chart.bar.xaxis',
+        title: '课堂图表几何精准校准与 A4 PDF 分页优化',
+        desc: '修正弗兰德斯雷达标签偏移、S-T 1:1 比例尺、Rt-Ch 三角边界、学习金字塔 100% 严格求和与暖纸浅色对比度，导出多页 PDF 表格不再留白断行。',
+      },
+    ],
+  },
   {
     build_number: 46,
     version: '1.0.0',

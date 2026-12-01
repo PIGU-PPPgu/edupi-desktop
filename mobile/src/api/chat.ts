@@ -1,4 +1,4 @@
-import { File as ExpoFile } from 'expo-file-system';
+import { File as ExpoFile, UploadType } from 'expo-file-system';
 
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config';
 import { EduPiApiError } from './contracts';
@@ -441,7 +441,11 @@ async function chatFetch<T>(
       ...(controller ? { signal: controller.signal } : {}),
     });
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    const isAbort =
+      err instanceof Error &&
+      (err.name === 'AbortError' ||
+        /aborted|timed?\s*out/iu.test(err.message || ''));
+    if (isAbort) {
       throw new EduPiApiError('timeout', '请求超时，请检查网络或重试。', 408);
     }
     throw err;
@@ -3486,8 +3490,9 @@ export async function uploadClassroomAudioSlice(
 }
 
 /**
- * M58: Direct binary slice upload via Supabase Storage Signed Upload URL (zero base64 bloat, bypasses Edge proxy limits).
- * Automatically falls back to base64 proxy upload if direct PUT fails.
+ * M58 Hardened: Native iOS background disk-streaming PUT via `expo-file-system` `file.upload()`
+ * (zero JS memory copy, survives screen lock, bypasses Edge proxy limits).
+ * Strictly separates PUT errors from confirm errors so a confirm hiccup NEVER re-uploads audio via slow base64.
  */
 export async function uploadClassroomAudioSliceDirect(
   workspaceId: string,
@@ -3503,6 +3508,7 @@ export async function uploadClassroomAudioSliceDirect(
   },
 ): Promise<{
   ok: boolean;
+  skipped_empty?: boolean;
   recording_id: string | null;
   slice_index: number;
   total_slices: number;
@@ -3512,18 +3518,29 @@ export async function uploadClassroomAudioSliceDirect(
   audio_storage_paths?: { index: number; path: string; bytes: number; mime: string }[];
 }> {
   const file = new ExpoFile(params.uri);
-  const bytes = await file.bytes();
-  if (!bytes || bytes.byteLength < 100) {
-    throw new Error('音频切片文件为空');
+  if (!file.exists) {
+    throw new Error('本机录音切片文件不存在，可能已被系统清理');
   }
-  const isCaf =
-    bytes.byteLength >= 4 &&
-    bytes[0] === 0x63 &&
-    bytes[1] === 0x61 &&
-    bytes[2] === 0x66 &&
-    bytes[3] === 0x66;
+  const fileSize = typeof file.size === 'number' && Number.isFinite(file.size) ? file.size : 0;
+  if (fileSize < 256) {
+    return {
+      ok: true,
+      skipped_empty: true,
+      recording_id: null,
+      slice_index: params.sliceIndex,
+      total_slices: params.totalSlices,
+      storage_path: '',
+      bytes: fileSize,
+      uploaded_count: 0,
+    };
+  }
+  const isCaf = params.uri.toLowerCase().endsWith('.caf');
   const ext = isCaf ? 'caf' : 'm4a';
   const contentType = isCaf ? 'audio/x-caf' : 'audio/mp4';
+
+  let signedStoragePath = '';
+  let signedContentType = contentType;
+  let directPutSucceeded = false;
 
   try {
     const signRes = await chatFetch<{
@@ -3544,48 +3561,77 @@ export async function uploadClassroomAudioSliceDirect(
     });
 
     if (signRes.ok && signRes.signed_upload_url) {
+      signedStoragePath = signRes.storage_path;
+      signedContentType = signRes.content_type || contentType;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 75_000);
       try {
-        const putResp = await fetch(signRes.signed_upload_url, {
-          method: 'PUT',
+        const upResult = await file.upload(signRes.signed_upload_url, {
+          httpMethod: 'PUT',
+          uploadType: UploadType.BINARY_CONTENT,
+          sessionType: 'background',
           headers: {
-            'Content-Type': signRes.content_type || contentType,
+            'Content-Type': signedContentType,
             'x-upsert': 'true',
           },
-          body: bytes,
           signal: controller.signal,
         });
-        if (!putResp.ok) {
-          throw new Error(`Storage PUT HTTP ${putResp.status}`);
+        if (upResult.status < 200 || upResult.status >= 300) {
+          throw new Error(`Storage PUT HTTP ${upResult.status}`);
         }
+        directPutSucceeded = true;
       } finally {
         clearTimeout(timer);
       }
-
-      return await chatFetch(workspaceId, {
-        method: 'POST',
-        timeoutMs: 25_000,
-        body: {
-          action: 'classroom_confirm_slice_upload',
-          local_session_id: params.localSessionId,
-          slice_index: params.sliceIndex,
-          total_slices: params.totalSlices,
-          storage_path: signRes.storage_path,
-          bytes: bytes.byteLength,
-          content_type: signRes.content_type || contentType,
-          ...(params.lessonTitle ? { lesson_title: params.lessonTitle } : {}),
-          ...(params.subject ? { subject: params.subject } : {}),
-          ...(params.className ? { class_name: params.className } : {}),
-          ...(typeof params.durationSec === 'number' ? { duration_sec: params.durationSec } : {}),
-        },
-      });
     }
   } catch {
-    // Fallback cleanly to base64 upload endpoint below
+    directPutSucceeded = false;
   }
 
+  // If direct PUT landed in Storage, confirm atomically (with 2 fast confirm-only retries — never re-upload!)
+  if (directPutSucceeded && signedStoragePath) {
+    let lastConfirmErr: unknown = null;
+    for (let cTry = 1; cTry <= 2; cTry += 1) {
+      try {
+        return await chatFetch(workspaceId, {
+          method: 'POST',
+          timeoutMs: 25_000,
+          body: {
+            action: 'classroom_confirm_slice_upload',
+            local_session_id: params.localSessionId,
+            slice_index: params.sliceIndex,
+            total_slices: params.totalSlices,
+            storage_path: signedStoragePath,
+            bytes: fileSize,
+            content_type: signedContentType,
+            ...(params.lessonTitle ? { lesson_title: params.lessonTitle } : {}),
+            ...(params.subject ? { subject: params.subject } : {}),
+            ...(params.className ? { class_name: params.className } : {}),
+            ...(typeof params.durationSec === 'number' ? { duration_sec: params.durationSec } : {}),
+          },
+        });
+      } catch (err) {
+        lastConfirmErr = err;
+        if (cTry < 2) await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+    throw lastConfirmErr instanceof Error ? lastConfirmErr : new Error('确认切片上传失败');
+  }
+
+  // Clean fallback to base64 proxy upload ONLY when direct Storage PUT itself failed
   const b64 = await file.base64();
+  if (!b64 || b64.length < 200) {
+    return {
+      ok: true,
+      skipped_empty: true,
+      recording_id: null,
+      slice_index: params.sliceIndex,
+      total_slices: params.totalSlices,
+      storage_path: '',
+      bytes: 0,
+      uploaded_count: 0,
+    };
+  }
   return uploadClassroomAudioSlice(workspaceId, {
     localSessionId: params.localSessionId,
     sliceIndex: params.sliceIndex,
@@ -3613,6 +3659,7 @@ export async function extractClassroomStandard(
   workspaceId: string,
   params: {
     rawText?: string;
+    imageDataUrl?: string;
     fileBase64?: string;
     fileName?: string;
     hintName?: string;
@@ -3620,10 +3667,11 @@ export async function extractClassroomStandard(
 ): Promise<ClassroomStandardProposal> {
   const res = await chatFetch<{ ok: boolean; proposal: ClassroomStandardProposal }>(workspaceId, {
     method: 'POST',
-    timeoutMs: 65_000,
+    timeoutMs: 75_000,
     body: {
       action: 'classroom_extract_standard',
       ...(params.rawText ? { raw_text: params.rawText } : {}),
+      ...(params.imageDataUrl ? { image_data_url: params.imageDataUrl } : {}),
       ...(params.fileBase64 ? { file_base64: params.fileBase64 } : {}),
       ...(params.fileName ? { file_name: params.fileName } : {}),
       ...(params.hintName ? { hint_name: params.hintName } : {}),

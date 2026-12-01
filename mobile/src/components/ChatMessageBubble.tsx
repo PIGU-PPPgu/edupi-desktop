@@ -69,6 +69,7 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_core_memory_recall: '教学档案溯源',
   edupi_core_capability_package: '执行专业教学方案',
   edupi_core_reflection_and_parent: '复盘与家校发送检查',
+  edupi_propose_classroom_standard: '提炼校本评价标准',
   zhixue_read_analytics: '分析智学网学情',
 };
 

@@ -64,6 +64,18 @@ export function extractClassroomStandardProposalsFromMarkdown(content: string): 
   return { cleanMarkdown, proposals };
 }
 
+function buildDimensionsSignature(dims: ClassroomStandardDimension[] | undefined): string {
+  if (!Array.isArray(dims)) return '';
+  return JSON.stringify(
+    dims.map((d) => ({
+      n: String(d.name || '').trim(),
+      w: typeof d.weight === 'number' && Number.isFinite(d.weight) && d.weight > 0 ? Math.round(d.weight) : null,
+      c: String(d.criteria || '').trim(),
+      i: Array.isArray(d.indicators) ? d.indicators.map((x) => String(x || '').trim()).filter(Boolean) : [],
+    })),
+  );
+}
+
 function ChatStandardProposalCard({
   proposal,
   workspaceId,
@@ -76,21 +88,52 @@ function ChatStandardProposalCard({
   const queryClient = useQueryClient();
   const standardsQuery = useClassroomStandardsQuery(Boolean(workspaceId));
   const [savingMode, setSavingMode] = useState<'both' | 'chat_only' | null>(null);
-  const [savedState, setSavedState] = useState<'both' | 'chat_only' | null>(null);
+  const [optimisticSave, setOptimisticSave] = useState<{
+    mode: 'both' | 'chat_only';
+    queryStamp: number;
+  } | null>(null);
   const [expanded, setExpanded] = useState(false);
 
   const existingMatch = useMemo(() => {
     const list = standardsQuery.data ?? [];
+    const normPropName = proposal.standard_name.replace(/\s+/g, '').toLowerCase();
     return (
       list.find(
-        (s) => s.skill_id === proposal.suggested_skill_id || s.name === proposal.standard_name,
+        (s) =>
+          s.skill_id === proposal.suggested_skill_id ||
+          s.name.replace(/\s+/g, '').toLowerCase() === normPropName,
       ) ?? null
     );
   }, [proposal.standard_name, proposal.suggested_skill_id, standardsQuery.data]);
 
-  const isSaved = Boolean(savedState || existingMatch);
+  // Optimistic save automatically yields to live server state once standardsQuery refreshes
+  const savedState: 'both' | 'chat_only' | null =
+    optimisticSave && optimisticSave.queryStamp === standardsQuery.dataUpdatedAt
+      ? optimisticSave.mode
+      : null;
+
+  const hasDimensionUpdate = useMemo(() => {
+    if (!existingMatch || savedState !== null) return false;
+    const existingDims = Array.isArray(existingMatch.rubric_json?.dimensions)
+      ? existingMatch.rubric_json.dimensions
+      : [];
+    return buildDimensionsSignature(existingDims) !== buildDimensionsSignature(proposal.dimensions);
+  }, [existingMatch, proposal.dimensions, savedState]);
+
+  const effectiveEnabled =
+    savedState !== null ? true : Boolean(existingMatch && existingMatch.enabled);
   const classroomEnabled =
-    savedState === 'both' || Boolean(existingMatch && existingMatch.apply_to_classroom);
+    savedState === 'both' ||
+    (savedState === null && Boolean(existingMatch && existingMatch.enabled && existingMatch.apply_to_classroom));
+  const isFullyActive = Boolean((savedState === 'both' || (existingMatch && !hasDimensionUpdate && classroomEnabled)));
+  const isSavedChatOnly =
+    !hasDimensionUpdate &&
+    ((savedState === 'chat_only') ||
+      (savedState === null && Boolean(existingMatch && existingMatch.enabled && !existingMatch.apply_to_classroom)));
+  const isDisabledExisting =
+    !hasDimensionUpdate &&
+    savedState === null &&
+    Boolean(existingMatch && !existingMatch.enabled);
 
   const handleSave = async (applyToClassroom: boolean) => {
     if (!workspaceId || savingMode) return;
@@ -98,7 +141,7 @@ function ChatStandardProposalCard({
     setSavingMode(applyToClassroom ? 'both' : 'chat_only');
     try {
       await saveClassroomStandardSkill(workspaceId, {
-        skillId: proposal.suggested_skill_id,
+        skillId: existingMatch?.skill_id || proposal.suggested_skill_id,
         standardName: proposal.standard_name,
         schoolOrGroup: proposal.school_or_group,
         summary: proposal.summary,
@@ -107,7 +150,10 @@ function ChatStandardProposalCard({
         enabled: true,
         applyToClassroom,
       });
-      setSavedState(applyToClassroom ? 'both' : 'chat_only');
+      setOptimisticSave({
+        mode: applyToClassroom ? 'both' : 'chat_only',
+        queryStamp: standardsQuery.dataUpdatedAt,
+      });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.classroomStandards(workspaceId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.harness(workspaceId) }),
@@ -115,8 +161,8 @@ function ChatStandardProposalCard({
       triggerSuccessHaptic();
       showToast(
         applyToClassroom
-          ? `已保存「${proposal.standard_name}」为校本 Skill，并同步启用课堂实录分析`
-          : `已保存「${proposal.standard_name}」为备课与评课 Skill`,
+          ? `已${hasDimensionUpdate ? '覆盖更新' : '启用'}「${proposal.standard_name}」，同步用于教案与课堂实录分析`
+          : `已${hasDimensionUpdate ? '更新' : '保存'}「${proposal.standard_name}」为备课与评课 Skill`,
         'success',
       );
     } catch (err) {
@@ -135,7 +181,7 @@ function ChatStandardProposalCard({
         styles.card,
         {
           backgroundColor: colors.surface,
-          borderColor: isSaved ? colors.success : colors.accentBorder,
+          borderColor: isFullyActive ? colors.success : colors.accentBorder,
           borderRadius: radii.lg,
         },
       ]}>
@@ -145,7 +191,7 @@ function ChatStandardProposalCard({
           style={[
             styles.iconBox,
             {
-              backgroundColor: isSaved
+              backgroundColor: isFullyActive
                 ? isDark
                   ? '#143326'
                   : '#E8F8F0'
@@ -154,9 +200,9 @@ function ChatStandardProposalCard({
             },
           ]}>
           <SymbolIcon
-            name={isSaved ? 'checkmark.seal.fill' : 'sparkles'}
+            name={isFullyActive ? 'checkmark.seal.fill' : 'sparkles'}
             size={16}
-            color={isSaved ? colors.success : colors.accent}
+            color={isFullyActive ? colors.success : colors.accent}
           />
         </View>
         <View style={{ flex: 1, gap: 2 }}>
@@ -168,7 +214,7 @@ function ChatStandardProposalCard({
             </Text>
             <Pill
               label={`${proposal.dimensions.length} 个维度`}
-              tone={isSaved ? 'success' : 'accent'}
+              tone={isFullyActive ? 'success' : 'accent'}
               size="sm"
             />
           </View>
@@ -198,7 +244,7 @@ function ChatStandardProposalCard({
               </Text>
               {dim.weight ? (
                 <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
-                  {dim.weight}%
+                  权重 {dim.weight}
                 </Text>
               ) : null}
             </View>
@@ -222,7 +268,7 @@ function ChatStandardProposalCard({
       </View>
 
       {/* Action Footer */}
-      {isSaved ? (
+      {isFullyActive ? (
         <View
           style={[
             styles.savedBar,
@@ -233,10 +279,98 @@ function ChatStandardProposalCard({
           ]}>
           <SymbolIcon name="checkmark.circle.fill" size={14} color={colors.success} />
           <Text style={[typography.caption1, { color: colors.success, fontWeight: '600', flex: 1 }]}>
-            {classroomEnabled
-              ? '已启用：审教案 / 生成教案 / 课堂实录分析将自动对照本标准'
-              : '已保存为备课与审教案 Skill（可在「课堂实录 → 评价标准」随时接入实录分析）'}
+            已启用：审教案 / 生成教案 / 课堂实录分析将自动对照本标准
           </Text>
+        </View>
+      ) : hasDimensionUpdate ? (
+        <View style={{ gap: 8 }}>
+          <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+            本校已有同名标准，检测到新版维度或细则变化：
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            disabled={savingMode !== null}
+            onPress={() => void handleSave(true)}
+            style={({ pressed }) => [
+              styles.primaryBtn,
+              {
+                backgroundColor: colors.accent,
+                borderRadius: radii.md,
+                opacity: pressed || savingMode !== null ? 0.8 : 1,
+              },
+            ]}>
+            {savingMode === 'both' ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <SymbolIcon name="arrow.triangle.2.circlepath" size={14} color="#FFFFFF" />
+            )}
+            <Text style={[typography.footnote, { color: '#FFFFFF', fontWeight: '700' }]}>
+              覆盖更新为新版标准并启用实录分析
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            disabled={savingMode !== null}
+            onPress={() => void handleSave(false)}
+            style={({ pressed }) => [
+              styles.secondaryBtn,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderColor: colors.border,
+                borderRadius: radii.md,
+                opacity: pressed || savingMode !== null ? 0.75 : 1,
+              },
+            ]}>
+            {savingMode === 'chat_only' ? (
+              <ActivityIndicator size="small" color={colors.textMuted} />
+            ) : null}
+            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+              仅覆盖更新备课与审教案 Skill
+            </Text>
+          </Pressable>
+        </View>
+      ) : isSavedChatOnly || isDisabledExisting ? (
+        <View style={{ gap: 8 }}>
+          <View
+            style={[
+              styles.savedBar,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderRadius: radii.md,
+              },
+            ]}>
+            <SymbolIcon
+              name={effectiveEnabled ? 'checkmark.circle' : 'pause.circle'}
+              size={14}
+              color={colors.textMuted}
+            />
+            <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600', flex: 1 }]}>
+              {isDisabledExisting
+                ? '本标准当前处于停用状态'
+                : '当前仅用于教案生成与评审，尚未接入课堂实录自动分析'}
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            disabled={savingMode !== null}
+            onPress={() => void handleSave(true)}
+            style={({ pressed }) => [
+              styles.primaryBtn,
+              {
+                backgroundColor: colors.accent,
+                borderRadius: radii.md,
+                opacity: pressed || savingMode !== null ? 0.8 : 1,
+              },
+            ]}>
+            {savingMode === 'both' ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <SymbolIcon name="wand.and.stars" size={14} color="#FFFFFF" />
+            )}
+            <Text style={[typography.footnote, { color: '#FFFFFF', fontWeight: '700' }]}>
+              启用并接入课堂实录分析
+            </Text>
+          </Pressable>
         </View>
       ) : (
         <View style={{ gap: 8 }}>
@@ -298,9 +432,9 @@ export function ChatStandardProposalGroup({
   if (!proposals.length) return null;
   return (
     <View style={{ gap: 10, marginTop: 8 }}>
-      {proposals.map((p) => (
+      {proposals.map((p, idx) => (
         <ChatStandardProposalCard
-          key={p.suggested_skill_id + p.standard_name}
+          key={`${p.suggested_skill_id}-${idx}`}
           proposal={p}
           workspaceId={workspaceId}
         />

@@ -97,6 +97,7 @@ import {
   type DeliverableOutputFormat,
 } from "./deliverable-policy.ts";
 import {
+  buildClassroomStandardSkillId,
   buildClassroomStandardSkillMarkdown,
   buildCloudToolsForTurn,
   CLOUD_TOOL_CATALOG,
@@ -105,6 +106,7 @@ import {
   executeHarnessTool,
   generateZhixueMonthlyReportPack,
   listWorkspaceMcpServers,
+  parseRubricWeight,
   WSLH_TOOL_CATALOG,
   type ClassroomStandardDimension,
   type ClassroomStandardRubric,
@@ -217,12 +219,12 @@ function sanitizeAttachments(raw: unknown): ChatAttachmentInput[] {
       kind === "image" &&
       typeof obj.data_url === "string" &&
       /^data:image\/[a-zA-Z0-9.+-]+;base64,/u.test(obj.data_url) &&
-      obj.data_url.length <= 2_500_000
+      obj.data_url.length <= 4_500_000
         ? obj.data_url
         : undefined;
     const textContent =
       typeof obj.text_content === "string" && obj.text_content.trim()
-        ? obj.text_content.slice(0, 12_000)
+        ? obj.text_content.slice(0, 14_000)
         : undefined;
     out.push({
       kind,
@@ -635,23 +637,26 @@ async function buildWorkspaceSystemPrompt(
     lines.push(
       "",
       "## 本校/集团已启用的课堂评价标准 Skill（审教案、写教案、评课必须严格对照执行）",
-      "- 当老师发来**教学设计、教案、导学案或课件**请求点评、检查、诊断或修改时，必须逐项对照下方本校标准核查达标度，指出亮点与短板并给具体可落地的改法。",
-      "- 当老师要求**生成教案、教学设计、导学案或课件**时，必须主动按下方本校标准的维度与指标来组织教学环节，并在摘要中点明如何落地该标准（必要时调 `read_skill` 读取完整量表）。",
+      "- **特别豁免**：当老师发来教学设计/教案/学案请求按本校标准评审，或要求按本校标准生成教案时，不受「60-160字极简篇幅」限制，请逐维度给出清晰、可落地的核查结论或完整环节设计。",
+      `- 当老师发来**教学设计、教案、导学案或课件**请求点评、检查、诊断或修改时，必须逐项对照下方本校标准核查达标度，指出亮点与短板并给具体可落地的改法${toolPreset !== "none" ? "（如需完整细则可调 `read_skill` 读取）" : ""}。`,
+      `- 当老师要求**生成教案、教学设计、导学案或课件**时，必须主动按下方本校标准的维度与指标来组织教学环节，并在摘要中点明如何落地该标准${toolPreset !== "none" ? "（优先调用文档生成工具输出真文件）" : ""}。`,
     );
     for (const std of activeClassroomStandards.slice(0, 4)) {
       const rubric = (std.rubric_json && typeof std.rubric_json === "object"
         ? std.rubric_json
         : {}) as Partial<ClassroomStandardRubric>;
       const dims = Array.isArray(rubric.dimensions) ? rubric.dimensions : [];
-      const dimBrief = dims
-        .slice(0, 8)
-        .map((d, idx) => `${idx + 1}.${d.name}${d.weight ? `(${d.weight}分/%)` : ""}：${String(d.criteria || "").slice(0, 56)}`)
-        .join("；");
+      const dimLines = dims.slice(0, 10).map((d, idx) => {
+        const inds = Array.isArray(d.indicators) && d.indicators.length > 0
+          ? `（观测点：${d.indicators.slice(0, 3).join("；")}）`
+          : "";
+        return `  ${idx + 1}. ${d.name}${d.weight ? `[${d.weight}]` : ""}：${String(d.criteria || "").slice(0, 150)}${inds}`;
+      });
       lines.push(
         `- **${std.name}**（skill_id=${std.skill_id}${std.apply_to_classroom ? "，已同步启用课堂实录分析" : ""}）：${std.description || rubric.summary || ""}`,
       );
-      if (dimBrief) {
-        lines.push(`  核心维度：${dimBrief}`);
+      if (dimLines.length > 0) {
+        lines.push(...dimLines);
       }
     }
   }
@@ -956,6 +961,57 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
   }
 }
 
+async function ocrImagesWithQwenVision(imageDataUrls: string[], hint?: string): Promise<string> {
+  const qwenKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
+  if (!qwenKey || imageDataUrls.length === 0) return "";
+  const qwenBase = (
+    Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() ||
+    "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+  ).replace(/\/+$/u, "");
+  const modelId = Deno.env.get("QWEN_VISION_MODEL")?.trim() || "qwen3.8-max";
+  try {
+    const resp = await fetch(`${qwenBase}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${qwenKey}`,
+      },
+      body: JSON.stringify({
+        model: modelId,
+        enable_thinking: false,
+        temperature: 0.1,
+        max_tokens: 2800,
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是高精度文档与表格 OCR 助手。请忠实完整地逐行识别图片中的所有文字、标题、表格列项、权重分值与细则（表格请用 Markdown 表格或清晰的层级条目还原），严禁省略或编造图片中不存在的内容。",
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: hint || "请完整识别并还原这些图片中的所有文字与表格内容：",
+              },
+              ...imageDataUrls.slice(0, 4).map((url) => ({
+                type: "image_url",
+                image_url: { url },
+              })),
+            ],
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(32_000),
+    });
+    if (!resp.ok) return "";
+    const j = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    return String(j?.choices?.[0]?.message?.content || "").trim().slice(0, 18_000);
+  } catch {
+    return "";
+  }
+}
+
 async function runCloudTurn(params: {
   adminDb: AdminDb;
   userDb?: AdminDb;
@@ -1089,7 +1145,7 @@ async function runCloudTurn(params: {
     for (const row of Array.isArray(histRows) ? histRows : []) {
       if ((row.role === "user" || row.role === "assistant") && typeof row.content === "string" && row.content.trim()) {
         const cleanedHist = row.role === "assistant"
-          ? stripThinkingEnvelope(row.content, false)
+          ? stripThinkingEnvelope(row.content, false).replace(/```edupi-standard-proposal[\s\S]*?```/gu, "[已展示校本课堂评价标准确认卡片]")
           : row.content.trim();
         if (cleanedHist) {
           llmMessages.push({ role: row.role, content: cleanedHist });
@@ -1318,9 +1374,24 @@ async function runCloudTurn(params: {
           clearStreamTimer();
           multimodalActive = false;
           const imgNames = imageAttachments.map((a) => a.name).join("、");
+          // Strictly honor workspace quota before calling server-billed Qwen Vision OCR
+          let canUseServerOcr = cfg.source === "server_default";
+          if (!canUseServerOcr) {
+            try {
+              const qPol = await resolveWorkspaceQuotaPolicy(adminDb, workspaceId);
+              canUseServerOcr = qPol.allow_server_default_llm;
+            } catch {
+              canUseServerOcr = false;
+            }
+          }
+          const ocrText = canUseServerOcr
+            ? await ocrImagesWithQwenVision(imageAttachments.map((a) => a.data_url!).filter(Boolean))
+            : "";
           llmMessages[lastUserIdx] = {
             role: "user",
-            content: `${originalLastUserText}\n\n[系统提示：用户附带了图片（${imgNames}），但当前云端模型 ${activeModelId} 暂不支持原生图像输入。请礼貌告知老师，并建议在模型配置中切换支持识图的模型（如 GPT-4o / Gemini / GLM-4V / Qwen-VL）或切换到电脑桌面端处理。]`,
+            content: ocrText
+              ? `${originalLastUserText}\n\n--- 已通过视觉识别提取图片内容（${imgNames}）---\n${ocrText}`
+              : `${originalLastUserText}\n\n[系统提示：用户附带了图片（${imgNames}），但当前云端模型 ${activeModelId} 暂不支持原生图像输入${canUseServerOcr ? "且视觉识别暂不可用" : ""}。请礼貌告知老师，并建议在模型配置中切换支持识图的模型或直接粘贴文字/Word/PDF 文档。]`,
           };
           const retry2 = await sendCompletion(false, activeModelId);
           response = retry2.response;
@@ -1590,15 +1661,23 @@ async function runCloudTurn(params: {
 
     if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
 
-    // Guarantee every generated file/image card & standard proposal card is embedded even if the LLM omitted it
+    // Guarantee every generated file/image card & tamper-proof standard proposal card is embedded cleanly
     let mergedFinalAnswer = finalAnswer || (generatedFileCards.length > 0 ? "已为您生成以下文件，点击即可预览、下载或转发给同事/家长：" : "已完成处理，暂无额外补充内容。");
     for (const card of generatedFileCards) {
       if (card.id && !mergedFinalAnswer.includes(card.id)) {
         mergedFinalAnswer = `${mergedFinalAnswer}\n\n${card.markdownCard}`;
       }
     }
-    for (const sc of standardProposalCards) {
-      if (!mergedFinalAnswer.includes("```edupi-standard-proposal")) {
+    if (standardProposalCards.length > 0) {
+      // ALWAYS strip any LLM-retyped/possibly-corrupted proposal blocks and append the 100%-valid server cards!
+      mergedFinalAnswer = mergedFinalAnswer
+        .replace(/```edupi-standard-proposal[\s\S]*?```/gu, "")
+        .replace(/\n{3,}/gu, "\n\n")
+        .trim();
+      const seenStdIds = new Set<string>();
+      for (const sc of standardProposalCards) {
+        if (sc.id && seenStdIds.has(sc.id)) continue;
+        if (sc.id) seenStdIds.add(sc.id);
         mergedFinalAnswer = `${mergedFinalAnswer}\n\n${sc.markdownCard}`;
       }
     }
@@ -3180,9 +3259,9 @@ async function handleServiceClassroomJobNotify(
   const subject = text(body.subject, 60) || "";
   const durationSec = typeof body.duration_sec === "number" ? Math.max(0, Math.round(body.duration_sec)) : 0;
   const status = text(body.status, 32) || "reviewed";
-  const narrativeSummary = longText(body.narrative_summary, 400) || "";
-  const reviewMarkdown = longText(body.review_markdown, 18000) || "";
-  const errorMessage = text(body.error_message, 220) || "";
+  const narrativeSummary = typeof body.narrative_summary === "string" ? body.narrative_summary.trim().slice(0, 500) : "";
+  const reviewMarkdown = typeof body.review_markdown === "string" ? body.review_markdown.trim().slice(0, 24000) : "";
+  const errorMessage = typeof body.error_message === "string" ? body.error_message.trim().slice(0, 260) : "";
 
   if (!workspaceId || !recordingId) {
     throw new ApiError(400, "invalid_request", "缺少 workspace_id 或 recording_id");
@@ -3315,11 +3394,11 @@ async function handlePost(request: Request): Promise<Response> {
       contentParts.push(`\n📎 附件：${badges.join(" · ")}`);
       for (const att of attachments) {
         if (att.text_content) {
-          contentParts.push(`\n--- 附件内容：${att.name} ---\n${att.text_content.slice(0, 8_000)}`);
+          contentParts.push(`\n--- 附件内容：${att.name} ---\n${att.text_content.slice(0, 14_000)}`);
         }
       }
     }
-    const persistedContent = contentParts.join("\n").slice(0, 15_800);
+    const persistedContent = contentParts.join("\n").slice(0, 22_000);
 
     // Enforce BYOK bill-guard BEFORE enqueueing so external beta users never burn owner's Magpie/cloud key
     const [preRuntime, preCloudCfg, preQuota] = await Promise.all([
@@ -6887,7 +6966,7 @@ async function handlePost(request: Request): Promise<Response> {
     });
   }
 
-  // M56: Cloud Persistence for Classroom Recordings (Upsert Metadata, Upload Audio Slices, Delete)
+  // M56/M58: Cloud Persistence for Classroom Recordings (Preserves existing metadata & long transcripts safely)
   if (action === "classroom_recording_upsert") {
     const localSessionId = text(body.local_session_id, 160);
     if (!localSessionId) {
@@ -6896,19 +6975,19 @@ async function handlePost(request: Request): Promise<Response> {
     const lessonTitle = text(body.lesson_title, 140) || "课堂实录";
     const subject = text(body.subject, 60) || "";
     const className = text(body.class_name, 60) || "";
-    const durationSec = typeof body.duration_sec === "number" ? Math.max(0, Math.round(body.duration_sec)) : 0;
-    const sliceCount = typeof body.slice_count === "number" ? Math.max(0, Math.round(body.slice_count)) : 0;
-    const transcript = longText(body.transcript, 40000) || "";
-    const asrSource = text(body.asr_source, 40) || (transcript.length >= 40 ? "ios_on_device" : "none");
-    const acoustics = (body.acoustics && typeof body.acoustics === "object" && !Array.isArray(body.acoustics))
-      ? body.acoustics
-      : {};
-    const boardSnaps = Array.isArray(body.board_snaps) ? body.board_snaps : [];
+    const durationSec = typeof body.duration_sec === "number" && Number.isFinite(body.duration_sec) ? Math.max(0, Math.round(body.duration_sec)) : 0;
+    const sliceCount = typeof body.slice_count === "number" && Number.isFinite(body.slice_count) ? Math.max(0, Math.round(body.slice_count)) : 0;
+    const transcript = typeof body.transcript === "string" ? body.transcript.trim().slice(0, 60_000) : "";
+    const incomingAsrSource = text(body.asr_source, 40) || "";
+    const hasIncomingAcoustics = Boolean(
+      body.acoustics && typeof body.acoustics === "object" && !Array.isArray(body.acoustics) && Object.keys(body.acoustics as Record<string, unknown>).length > 0,
+    );
+    const hasIncomingSnaps = Array.isArray(body.board_snaps) && body.board_snaps.length > 0;
     const recordedAt = text(body.recorded_at, 60) || new Date().toISOString();
 
     const { data: existing } = await context.adminDb
       .from("classroom_recordings")
-      .select("recording_id, audio_storage_paths, transcript, review_status")
+      .select("recording_id, audio_storage_paths, transcript, review_status, asr_source, acoustics, board_snaps, slice_count, duration_sec")
       .eq("workspace_id", context.workspaceId)
       .eq("local_session_id", localSessionId)
       .maybeSingle();
@@ -6917,6 +6996,16 @@ async function handlePost(request: Request): Promise<Response> {
       transcript.length >= String(existing?.transcript || "").length
         ? transcript
         : String(existing?.transcript || "");
+    const finalAsrSource =
+      incomingAsrSource ||
+      String(existing?.asr_source || "") ||
+      (finalTranscript.length >= 40 ? "ios_on_device" : "none");
+    const finalAcoustics = hasIncomingAcoustics
+      ? body.acoustics
+      : (existing?.acoustics && typeof existing.acoustics === "object" ? existing.acoustics : {});
+    const finalSnaps = hasIncomingSnaps
+      ? body.board_snaps
+      : (Array.isArray(existing?.board_snaps) ? existing.board_snaps : []);
 
     const { data: upserted, error: upErr } = await context.adminDb
       .from("classroom_recordings")
@@ -6928,12 +7017,16 @@ async function handlePost(request: Request): Promise<Response> {
           subject,
           class_name: className,
           recorded_at: recordedAt,
-          duration_sec: durationSec,
-          slice_count: Math.max(sliceCount, Array.isArray(existing?.audio_storage_paths) ? existing.audio_storage_paths.length : 0),
+          duration_sec: Math.max(durationSec, Number(existing?.duration_sec || 0)),
+          slice_count: Math.max(
+            sliceCount,
+            Number(existing?.slice_count || 0),
+            Array.isArray(existing?.audio_storage_paths) ? existing.audio_storage_paths.length : 0,
+          ),
           transcript: finalTranscript,
-          asr_source: asrSource,
-          acoustics,
-          board_snaps: boardSnaps,
+          asr_source: finalAsrSource,
+          acoustics: finalAcoustics,
+          board_snaps: finalSnaps,
           review_status: existing?.review_status || "uploaded",
           deleted_at: null,
           external_send: false,
@@ -6956,8 +7049,12 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(400, "invalid_request", "缺少 local_session_id");
     }
     const safeSid = localSessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-    const sliceIndex = typeof body.slice_index === "number" ? Math.max(1, Math.min(200, Math.round(body.slice_index))) : 1;
-    const totalSlices = typeof body.total_slices === "number" ? Math.max(sliceIndex, Math.round(body.total_slices)) : sliceIndex;
+    const sliceIndex = typeof body.slice_index === "number" && Number.isFinite(body.slice_index)
+      ? Math.max(1, Math.min(200, Math.round(body.slice_index)))
+      : 1;
+    const totalSlices = typeof body.total_slices === "number" && Number.isFinite(body.total_slices)
+      ? Math.max(sliceIndex, Math.min(200, Math.round(body.total_slices)))
+      : sliceIndex;
     const reqExt = text(body.ext, 10)?.toLowerCase() === "caf" ? "caf" : "m4a";
     const contentType = reqExt === "caf" ? "audio/x-caf" : "audio/mp4";
     const padded = String(sliceIndex).padStart(3, "0");
@@ -6969,7 +7066,11 @@ async function handlePost(request: Request): Promise<Response> {
     if (signErr || !signed?.signedUrl) {
       throw new ApiError(503, "storage_sign_failed", `生成音频直传链接失败：${signErr?.message || "unknown"}`);
     }
-    const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+    const reqOrigin = new URL(request.url).origin;
+    const publicBase = (
+      Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() ||
+      (reqOrigin.startsWith("https://") ? reqOrigin : "https://edupi.intelliclass.online")
+    ).replace(/\/+$/u, "");
     const parsed = new URL(signed.signedUrl);
     const publicUploadUrl = `${publicBase}${parsed.pathname}${parsed.search}`;
 
@@ -6991,62 +7092,64 @@ async function handlePost(request: Request): Promise<Response> {
     if (!localSessionId || !storagePath) {
       throw new ApiError(400, "invalid_request", "缺少 local_session_id 或 storage_path");
     }
-    if (!storagePath.startsWith(`${context.workspaceId}/classroom-recordings/`) || storagePath.includes("..")) {
-      throw new ApiError(400, "invalid_request", "音频存储路径无效");
+    const safeSid = localSessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+    const sliceIndex = typeof body.slice_index === "number" && Number.isFinite(body.slice_index)
+      ? Math.max(1, Math.min(200, Math.round(body.slice_index)))
+      : 1;
+    const totalSlices = typeof body.total_slices === "number" && Number.isFinite(body.total_slices)
+      ? Math.max(sliceIndex, Math.min(200, Math.round(body.total_slices)))
+      : sliceIndex;
+    const padded = String(sliceIndex).padStart(3, "0");
+    const ext = storagePath.toLowerCase().endsWith(".caf") ? "caf" : "m4a";
+    const expectedPath = `${context.workspaceId}/classroom-recordings/${safeSid}/slice_${padded}.${ext}`;
+    if (storagePath !== expectedPath || storagePath.includes("..")) {
+      throw new ApiError(400, "invalid_request", "音频存储路径与当前会话分片不匹配");
     }
-    const sliceIndex = typeof body.slice_index === "number" ? Math.max(1, Math.min(200, Math.round(body.slice_index))) : 1;
-    const totalSlices = typeof body.total_slices === "number" ? Math.max(sliceIndex, Math.round(body.total_slices)) : sliceIndex;
-    const bytes = typeof body.bytes === "number" && Number.isFinite(body.bytes) ? Math.max(0, Math.round(body.bytes)) : 0;
-    const contentType = text(body.content_type, 60) || (storagePath.endsWith(".caf") ? "audio/x-caf" : "audio/mp4");
 
-    const { data: existing } = await context.adminDb
-      .from("classroom_recordings")
-      .select("recording_id, audio_storage_paths, slice_count")
-      .eq("workspace_id", context.workspaceId)
-      .eq("local_session_id", localSessionId)
-      .maybeSingle();
-
-    const prevPaths = Array.isArray(existing?.audio_storage_paths)
-      ? (existing.audio_storage_paths as Array<{ index: number; path: string; bytes: number; mime: string }>)
-      : [];
-    const nextPaths = [
-      ...prevPaths.filter((p) => Number(p?.index) !== sliceIndex && p?.path !== storagePath),
-      { index: sliceIndex, path: storagePath, bytes, mime: contentType },
-    ].sort((a, b) => a.index - b.index);
-
-    const { data: savedRow, error: saveErr } = await context.adminDb
-      .from("classroom_recordings")
-      .upsert(
-        {
-          workspace_id: context.workspaceId,
-          local_session_id: localSessionId,
-          ...(existing ? {} : {
-            lesson_title: text(body.lesson_title, 140) || "课堂实录",
-            subject: text(body.subject, 60) || "",
-            class_name: text(body.class_name, 60) || "",
-            duration_sec: typeof body.duration_sec === "number" ? Math.max(0, Math.round(body.duration_sec)) : 0,
-            review_status: "uploaded",
-          }),
-          slice_count: Math.max(totalSlices, nextPaths.length),
-          audio_storage_paths: nextPaths,
-          deleted_at: null,
-          external_send: false,
-        },
-        { onConflict: "workspace_id,local_session_id" },
-      )
-      .select("recording_id, slice_count")
-      .single();
-    if (saveErr) {
-      throw new ApiError(500, "db_error", `登记直传音频切片失败：${saveErr.message}`);
+    // Verify object ACTUALLY landed in Supabase Storage with valid non-empty bytes!
+    const folderPath = `${context.workspaceId}/classroom-recordings/${safeSid}`;
+    const fileName = `slice_${padded}.${ext}`;
+    const { data: listed, error: listErr } = await context.adminClient.storage
+      .from("edupi-materials")
+      .list(folderPath, { search: fileName, limit: 10 });
+    const foundObj = Array.isArray(listed) ? listed.find((f) => f.name === fileName) : null;
+    const actualSize = Number((foundObj?.metadata as { size?: number } | undefined)?.size ?? 0);
+    if (listErr || !foundObj || actualSize < 256) {
+      throw new ApiError(409, "slice_not_uploaded", "云端尚未检测到有效音频切片文件，请重试上传");
     }
+
+    const contentType = text(body.content_type, 60) || (ext === "caf" ? "audio/x-caf" : "audio/mp4");
+    const durationSec = typeof body.duration_sec === "number" && Number.isFinite(body.duration_sec)
+      ? Math.max(0, Math.round(body.duration_sec))
+      : 0;
+
+    // Atomic JSONB merge RPC (zero read-modify-write race & never clobbers metadata!)
+    const { data: rpcRows, error: rpcErr } = await context.adminDb.rpc("append_classroom_audio_slice", {
+      p_workspace_id: context.workspaceId,
+      p_local_session_id: localSessionId,
+      p_slice_index: sliceIndex,
+      p_total_slices: totalSlices,
+      p_storage_path: storagePath,
+      p_bytes: actualSize,
+      p_mime: contentType,
+      p_lesson_title: text(body.lesson_title, 140) || "课堂实录",
+      p_subject: text(body.subject, 60) || "",
+      p_class_name: text(body.class_name, 60) || "",
+      p_duration_sec: durationSec,
+    });
+    if (rpcErr || !Array.isArray(rpcRows) || rpcRows.length === 0) {
+      throw new ApiError(500, "db_error", `登记直传音频切片失败：${rpcErr?.message || "录音可能已删除"}`);
+    }
+    const row = rpcRows[0] as { recording_id: string; slice_count: number; audio_storage_paths: Array<{ index: number; path: string; bytes: number; mime: string }> };
+    const nextPaths = Array.isArray(row.audio_storage_paths) ? row.audio_storage_paths : [];
 
     return json({
       ok: true,
-      recording_id: savedRow?.recording_id ?? existing?.recording_id ?? null,
+      recording_id: row.recording_id,
       slice_index: sliceIndex,
-      total_slices: totalSlices,
+      total_slices: Math.max(totalSlices, Number(row.slice_count || 0)),
       storage_path: storagePath,
-      bytes,
+      bytes: actualSize,
       uploaded_count: nextPaths.length,
       audio_storage_paths: nextPaths,
       external_send: false,
@@ -7055,28 +7158,47 @@ async function handlePost(request: Request): Promise<Response> {
 
   // M58: Extract / Save / Toggle School or Group Classroom Evaluation Standard as Reusable Workspace Skill
   if (action === "classroom_extract_standard") {
-    let rawText = longText(body.raw_text, 32_000)?.trim() || "";
+    const extractStartMs = Date.now();
+    let rawText = typeof body.raw_text === "string" ? body.raw_text.trim().slice(0, 32_000) : "";
+    let imageDataUrl =
+      typeof body.image_data_url === "string" &&
+      /^data:image\/[a-zA-Z0-9.+-]+;base64,/u.test(body.image_data_url) &&
+      body.image_data_url.length <= 6_000_000
+        ? body.image_data_url
+        : "";
     const fileBase64 = typeof body.file_base64 === "string"
       ? body.file_base64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "")
       : "";
-    const fileName = text(body.file_name, 160) || "课堂评价标准.txt";
+    const fileName = (typeof body.file_name === "string" ? body.file_name.trim() : "").slice(0, 160) || "课堂评价标准.txt";
     const hintName = text(body.hint_name, 80) || "";
 
-    if (!rawText && fileBase64.length > 16) {
-      const lower = fileName.toLowerCase();
-      if (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv")) {
-        try {
-          const bin = atob(fileBase64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          rawText = new TextDecoder("utf-8", { fatal: false }).decode(bytes).trim();
-        } catch {
-          rawText = "";
-        }
+    const quota = await resolveWorkspaceQuotaPolicy(context.adminDb, context.workspaceId, context.user.email);
+    const primaryCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
+    const allowServerFallback = quota.allow_server_default_llm;
+    const fallbackCfg = allowServerFallback ? getServerDefaultLlm() : null;
+    if (!primaryCfg && !fallbackCfg) {
+      throw new ApiError(402, "byok_required", "请先在「设置 → 模型与密钥库」填入您的 API Key 后再解析校本评价标准");
+    }
+
+    // 1. Document file path (.docx / .pdf / .txt / .md / .xlsx / .pptx / image file)
+    if (!rawText && !imageDataUrl && fileBase64.length > 16) {
+      if (fileBase64.length > 16 * 1024 * 1024) {
+        throw new ApiError(413, "file_too_large", "文档体积超过 10MB 上限，请压缩后上传或直接拍照/粘贴核心维度");
       }
-      if (!rawText) {
+      const lower = fileName.toLowerCase();
+      if (lower.endsWith(".doc")) {
+        throw new ApiError(400, "unsupported_legacy_doc", "暂不支持旧版 .doc 二进制格式，请在 Word/WPS 中另存为 .docx 或 PDF，或直接拍照截图导入");
+      }
+      if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp")) {
+        if (fileBase64.length > 6_000_000) {
+          throw new ApiError(413, "image_too_large", "评价表图片过大，请裁剪至表格区域或降低清晰度后重试");
+        }
+        const mime = lower.endsWith(".png") ? "image/png" : lower.endsWith(".webp") ? "image/webp" : "image/jpeg";
+        imageDataUrl = `data:${mime};base64,${fileBase64}`;
+      } else {
         const studioBase = (Deno.env.get("EDUPI_DOC_STUDIO_URL")?.trim() || "http://172.18.0.1:18766").replace(/\/+$/u, "");
         const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+        let scannedPdfDetected = false;
         try {
           const parseResp = await fetch(`${studioBase}/parse/document`, {
             method: "POST",
@@ -7085,82 +7207,186 @@ async function handlePost(request: Request): Promise<Response> {
               "X-EduPi-Service-Key": serviceRoleKey,
             },
             body: JSON.stringify({ content_base64: fileBase64, file_name: fileName }),
-            signal: AbortSignal.timeout(25_000),
+            signal: AbortSignal.timeout(20_000),
           });
           if (parseResp.ok) {
-            const parsedDoc = (await parseResp.json()) as { text?: string; content?: string };
-            rawText = String(parsedDoc.text || parsedDoc.content || "").trim();
+            const parsedDoc = (await parseResp.json()) as {
+              extracted_text?: string;
+              text?: string;
+              content?: string;
+              char_count?: number;
+            };
+            const charCount = Number(parsedDoc.char_count ?? 0);
+            const candidateText = String(parsedDoc.extracted_text || parsedDoc.text || parsedDoc.content || "").trim();
+            if (charCount > 0 && !candidateText.startsWith("（未能从该文件提取到可读文本")) {
+              rawText = candidateText;
+            } else if (lower.endsWith(".pdf")) {
+              scannedPdfDetected = true;
+            }
           }
         } catch {
           // fallback below
         }
-      }
-      if (!rawText && (lower.endsWith(".docx") || lower.endsWith(".xlsx") || lower.endsWith(".pptx"))) {
-        try {
-          rawText = (await extractTextFromOfficeBase64(fileBase64, fileName)).trim();
-        } catch {
-          rawText = "";
+        if (scannedPdfDetected) {
+          throw new ApiError(400, "scanned_pdf", "这份 PDF 是纯图片扫描件，无法直接提取文字。请截图后点「拍照/选图导入」一键识别");
+        }
+        if (!rawText && (lower.endsWith(".docx") || lower.endsWith(".xlsx"))) {
+          try {
+            rawText = (await extractTextFromOfficeBase64(fileBase64, fileName)).trim();
+          } catch {
+            rawText = "";
+          }
+        }
+        if (!rawText && (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv"))) {
+          try {
+            const bin = atob(fileBase64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            rawText = new TextDecoder("utf-8", { fatal: false }).decode(bytes).trim();
+          } catch {
+            rawText = "";
+          }
         }
       }
     }
 
-    if (rawText.length < 15) {
-      throw new ApiError(400, "empty_standard_text", "未读取到有效的评价标准文本，请粘贴文字或上传 Word / PDF / TXT 文档");
+    if (!imageDataUrl && rawText.length < 15) {
+      throw new ApiError(400, "empty_standard_text", "未读取到有效的评价标准文本，请粘贴文字、拍照截图或上传 Word (.docx) / PDF / TXT 文档");
     }
 
-    const primaryCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
-    const fallbackCfg = getServerDefaultLlm();
-    const candidates: Array<{ baseUrl: string; apiKey: string; modelId: string }> = [];
+    const qwenKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
+    const qwenBase = (
+      Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() ||
+      "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    ).replace(/\/+$/u, "");
+    const qwenVisionModel = Deno.env.get("QWEN_VISION_MODEL")?.trim() || "qwen3.8-max";
+
+    const schemaRules = [
+      "你是资深中小学教研专家。请将老师提供的学校/教育集团课堂评价标准整理为结构化 JSON，供「审教案、生成教案、课堂实录自动分析」三大场景复用。",
+      "严格只输出 JSON（不要 markdown 代码块外壳），结构如下：",
+      '{"standard_name":"标准名称（如心动课堂3.0）","school_or_group":"学校或集团名（无则留空）","summary":"一句话概括核心理念（≤100字）","dimensions":[{"name":"维度名","weight":20,"criteria":"核心评价要求（≤140字）","indicators":["具体观测点1","具体观测点2"]}]}',
+      "要求：忠实原文，提取 3-10 个核心维度，每个维度必须包含非空 name 与 criteria，绝不编造原文没有的指标；若原文无权重则 weight 填 0；若图片模糊无法辨认文字或不含评价标准则返回 {\"dimensions\":[]}。",
+      hintName ? `参考名称：${hintName}` : "",
+    ].filter(Boolean).join("\n\n");
+
+    const candidates: Array<{ baseUrl: string; apiKey: string; modelId: string; disableThinking?: boolean }> = [];
     const seen = new Set<string>();
-    const addCand = (cfg: { baseUrl: string; apiKey: string; modelId: string; fallbackModelId?: string } | null) => {
+    const pushCand = (
+      baseUrl: string,
+      apiKey: string,
+      modelId: string,
+      disableThinking = false,
+    ) => {
+      const bu = baseUrl.trim().replace(/\/+$/u, "");
+      const ak = apiKey.trim();
+      const mm = modelId.trim();
+      if (!bu || !ak || !mm) return;
+      const key = `${bu}|${mm}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push({ baseUrl: bu, apiKey: ak, modelId: mm, disableThinking });
+    };
+    const addCfg = (cfg: { baseUrl: string; apiKey: string; modelId: string; fallbackModelId?: string | null } | null) => {
       if (!cfg?.baseUrl || !cfg?.apiKey) return;
-      for (const m of [cfg.modelId, cfg.fallbackModelId, cfg.baseUrl.includes("api.deepseek.com") ? "deepseek-chat" : ""]) {
-        const mm = String(m || "").trim();
-        if (!mm) continue;
-        const key = `${cfg.baseUrl}|${mm}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          candidates.push({ baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, modelId: mm });
-        }
+      const isAllowlistedHost = /dashscope|qianwen|intelliedu/iu.test(cfg.baseUrl);
+      for (const m of [cfg.modelId, cfg.fallbackModelId || "", cfg.baseUrl.includes("api.deepseek.com") ? "deepseek-chat" : ""]) {
+        if (!m) continue;
+        const disableThinking = isAllowlistedHost || /^qwen/iu.test(m);
+        pushCand(cfg.baseUrl, cfg.apiKey, m, disableThinking);
       }
     };
-    addCand(primaryCfg);
-    addCand(fallbackCfg);
+
+    // Fast path avoiding Deno 60s wall-clock kill & enforcing strict BYOK billing guard:
+    // - Photo/Image: single-shot Vision->JSON (server Qwen ONLY when allowServerFallback is true; BYOK uses user's own model!)
+    // - Server-default / sponsored: prioritize fast qwen3.8-max (enable_thinking:false ~6s) before slow reasoning defaults!
+    // - Explicit user BYOK key: try user's own model first, then fast Qwen ONLY if allowServerFallback is true.
+    if (imageDataUrl && !rawText) {
+      if (allowServerFallback && qwenKey) {
+        pushCand(qwenBase, qwenKey, qwenVisionModel, true);
+      }
+      if (primaryCfg && primaryCfg.source !== "server_default") addCfg(primaryCfg);
+    } else if (primaryCfg && primaryCfg.source !== "server_default") {
+      addCfg(primaryCfg);
+      if (allowServerFallback && qwenKey) {
+        pushCand(qwenBase, qwenKey, qwenVisionModel, true);
+      }
+      addCfg(fallbackCfg);
+    } else {
+      if (allowServerFallback && qwenKey) {
+        pushCand(qwenBase, qwenKey, qwenVisionModel, true);
+      }
+      addCfg(primaryCfg);
+      addCfg(fallbackCfg);
+    }
+
     if (candidates.length === 0) {
       throw new ApiError(402, "byok_required", "请先配置可用模型后再解析评价标准");
     }
 
-    const extractPrompt = [
-      "你是资深中小学教研专家。请将老师提供的学校/教育集团课堂评价标准整理为结构化 JSON，供「审教案、生成教案、课堂实录自动分析」三大场景复用。",
-      "严格只输出 JSON（不要 markdown 代码块外壳），结构如下：",
-      '{"standard_name":"标准名称（如心动课堂3.0）","school_or_group":"学校或集团名（无则留空）","summary":"一句话概括核心理念（≤100字）","dimensions":[{"name":"维度名","weight":20,"criteria":"核心评价要求（≤120字）","indicators":["具体观测点1","具体观测点2"]}]}',
-      "要求：忠实原文，提取 3-8 个核心维度，绝不编造原文没有的指标；若原文无权重则 weight 填 0。",
-      hintName ? `参考名称：${hintName}` : "",
-      `原始评价标准文本：\n${rawText.slice(0, 14_000)}`,
-    ].filter(Boolean).join("\n\n");
+    const extractPrompt = `${schemaRules}\n\n原始评价标准文本：\n${rawText.slice(0, 16_000)}`;
 
     let parsedOut: Record<string, unknown> | null = null;
+    let normalizedDims: ClassroomStandardDimension[] = [];
     let lastErr = "";
+    let sawEmptyFromModel = false;
     for (const cand of candidates) {
+      const remainingMs = 46_000 - (Date.now() - extractStartMs);
+      if (remainingMs < 5_000) {
+        lastErr = lastErr || "解析超时，请重试";
+        break;
+      }
+      const reqTimeoutMs = Math.min(imageDataUrl && !rawText ? 34_000 : 22_000, Math.max(6_000, remainingMs));
       try {
-        const url = cand.baseUrl.replace(/\/+$/u, "") + "/chat/completions";
-        const resp = await fetch(url, {
+        const url = `${cand.baseUrl}/chat/completions`;
+        const userMessageContent =
+          imageDataUrl && !rawText
+            ? [
+                {
+                  type: "text",
+                  text: `${schemaRules}\n\n请直接读取这张纸质/截图课堂评价表中的所有维度、权重与评分细则，并按上述格式输出严格 JSON：`,
+                },
+                {
+                  type: "image_url",
+                  image_url: { url: imageDataUrl },
+                },
+              ]
+            : extractPrompt;
+        const reqBody: Record<string, unknown> = {
+          model: cand.modelId,
+          temperature: 0.15,
+          max_tokens: 2200,
+          messages: [
+            { role: "system", content: "你只输出严格合法 JSON，不要输出其他任何字符。" },
+            { role: "user", content: userMessageContent },
+          ],
+        };
+        if (cand.disableThinking) {
+          reqBody.enable_thinking = false;
+        }
+        let resp = await fetch(url, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${cand.apiKey}`,
           },
-          body: JSON.stringify({
-            model: cand.modelId,
-            temperature: 0.15,
-            max_tokens: 2400,
-            messages: [
-              { role: "system", content: "你只输出严格合法 JSON，不要输出其他任何字符。" },
-              { role: "user", content: extractPrompt },
-            ],
-          }),
-          signal: AbortSignal.timeout(40_000),
+          body: JSON.stringify(reqBody),
+          signal: AbortSignal.timeout(reqTimeoutMs),
         });
+        if (!resp.ok && (resp.status === 400 || resp.status === 422) && cand.disableThinking) {
+          const retryRemain = 46_000 - (Date.now() - extractStartMs);
+          if (retryRemain >= 5_000) {
+            delete reqBody.enable_thinking;
+            resp = await fetch(url, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${cand.apiKey}`,
+              },
+              body: JSON.stringify(reqBody),
+              signal: AbortSignal.timeout(Math.min(reqTimeoutMs, retryRemain)),
+            });
+          }
+        }
         if (!resp.ok) {
           lastErr = `HTTP ${resp.status}`;
           continue;
@@ -7172,49 +7398,55 @@ async function handlePost(request: Request): Promise<Response> {
         const eIdx = content.lastIndexOf("}");
         if (sIdx >= 0 && eIdx > sIdx) content = content.slice(sIdx, eIdx + 1);
         const obj = JSON.parse(content) as Record<string, unknown>;
-        if (obj && Array.isArray(obj.dimensions) && obj.dimensions.length > 0) {
+        const rawArr = Array.isArray(obj?.dimensions) ? (obj.dimensions as Array<Record<string, unknown>>) : [];
+        const dims: ClassroomStandardDimension[] = rawArr
+          .slice(0, 12)
+          .map((d) => {
+            const w = parseRubricWeight(d.weight);
+            const inds = Array.isArray(d.indicators)
+              ? d.indicators.map((x) => String(x || "").trim().slice(0, 120)).filter(Boolean).slice(0, 6)
+              : [];
+            const dName = String(d.name || "").trim().slice(0, 60);
+            const dCriteria = String(d.criteria || "").trim().slice(0, 260) || inds.join("；").slice(0, 260);
+            return {
+              name: dName,
+              ...(w !== undefined ? { weight: w } : {}),
+              criteria: dCriteria,
+              ...(inds.length > 0 ? { indicators: inds } : {}),
+            };
+          })
+          .filter((d) => d.name && d.criteria);
+        if (dims.length > 0) {
           parsedOut = obj;
+          normalizedDims = dims;
           break;
         }
+        sawEmptyFromModel = true;
+        lastErr = "模型返回维度列表为空";
       } catch (e) {
         lastErr = e instanceof Error ? e.message : String(e);
       }
     }
 
-    if (!parsedOut) {
+    if (!parsedOut || normalizedDims.length === 0) {
+      if (imageDataUrl && !rawText && sawEmptyFromModel) {
+        throw new ApiError(400, "empty_standard_image", "未能从图片中识别到清晰的评价标准维度，请对焦重拍或直接粘贴文本/上传 Word 或 PDF");
+      }
       throw new ApiError(502, "standard_extract_failed", `解析评价标准失败：${lastErr || "模型未返回结构化维度"}`);
     }
 
     const standardName = String(parsedOut.standard_name || hintName || fileName.replace(/\.[^.]+$/u, "") || "本校课堂评价标准").trim().slice(0, 80);
     const schoolOrGroup = String(parsedOut.school_or_group || "").trim().slice(0, 80);
     const summary = String(parsedOut.summary || "").trim().slice(0, 260);
-    const dimensions: ClassroomStandardDimension[] = (parsedOut.dimensions as Array<Record<string, unknown>>)
-      .slice(0, 10)
-      .map((d) => {
-        const w = typeof d.weight === "number" && Number.isFinite(d.weight) && d.weight > 0 ? Math.min(100, Math.round(d.weight)) : undefined;
-        const inds = Array.isArray(d.indicators)
-          ? d.indicators.map((x) => String(x || "").trim().slice(0, 120)).filter(Boolean).slice(0, 6)
-          : [];
-        return {
-          name: String(d.name || "").trim().slice(0, 60),
-          ...(w ? { weight: w } : {}),
-          criteria: String(d.criteria || "").trim().slice(0, 240),
-          ...(inds.length > 0 ? { indicators: inds } : {}),
-        };
-      })
-      .filter((d) => d.name && d.criteria);
-
     const rubric: ClassroomStandardRubric = {
       standard_name: standardName,
       ...(schoolOrGroup ? { school_or_group: schoolOrGroup } : {}),
-      summary: summary || `包含 ${dimensions.map((d) => d.name).join("、")} 等 ${dimensions.length} 个核心维度。`,
-      dimensions,
+      summary: summary || `包含 ${normalizedDims.map((d) => d.name).join("、")} 等 ${normalizedDims.length} 个核心维度。`,
+      dimensions: normalizedDims,
       applicable_scenarios: ["lesson_plan_review", "lesson_plan_generation", "classroom_live_analysis"],
     };
     const skillMarkdown = buildClassroomStandardSkillMarkdown(rubric);
-    const slugBase = standardName.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24);
-    const shortHash = Array.from(standardName).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 7).toString(36).slice(0, 6);
-    const suggestedSkillId = `std-${slugBase ? `${slugBase}-` : ""}${shortHash}`;
+    const suggestedSkillId = buildClassroomStandardSkillId(rubric.standard_name);
 
     return json({
       ok: true,
@@ -7242,16 +7474,16 @@ async function handlePost(request: Request): Promise<Response> {
       .slice(0, 12)
       .map((item) => {
         const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-        const w = typeof obj.weight === "number" && Number.isFinite(obj.weight) && obj.weight > 0
-          ? Math.min(100, Math.round(obj.weight))
-          : undefined;
+        const w = parseRubricWeight(obj.weight);
         const inds = Array.isArray(obj.indicators)
           ? obj.indicators.map((x) => String(x || "").trim().slice(0, 120)).filter(Boolean).slice(0, 6)
           : [];
+        const dName = String(obj.name || "").trim().slice(0, 60);
+        const dCriteria = String(obj.criteria || "").trim().slice(0, 260) || inds.join("；").slice(0, 260);
         return {
-          name: String(obj.name || "").trim().slice(0, 60),
-          ...(w ? { weight: w } : {}),
-          criteria: String(obj.criteria || "").trim().slice(0, 260),
+          name: dName,
+          ...(w !== undefined ? { weight: w } : {}),
+          criteria: dCriteria,
           ...(inds.length > 0 ? { indicators: inds } : {}),
         };
       })
@@ -7269,11 +7501,16 @@ async function handlePost(request: Request): Promise<Response> {
       applicable_scenarios: ["lesson_plan_review", "lesson_plan_generation", "classroom_live_analysis"],
     };
 
-    const customMd = longText(body.skill_markdown, 24_000)?.trim() || "";
+    const customMd = typeof body.skill_markdown === "string" ? body.skill_markdown.trim().slice(0, 24_000) : "";
     const skillMarkdown = customMd.length >= 60 ? customMd : buildClassroomStandardSkillMarkdown(rubric);
-    const slugBase = standardName.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24);
-    const shortHash = Array.from(standardName).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 7).toString(36).slice(0, 6);
-    const skillId = text(body.skill_id, 120) || `std-${slugBase ? `${slugBase}-` : ""}${shortHash}`;
+    const reqSkillId = text(body.skill_id, 120) || "";
+    if (reqSkillId.startsWith("builtin-")) {
+      throw new ApiError(400, "reserved_skill_id", "不可覆盖系统内置技能，请使用独立的校本标准 ID");
+    }
+    const safeSkillId =
+      reqSkillId && reqSkillId.startsWith("std-")
+        ? reqSkillId
+        : buildClassroomStandardSkillId(standardName);
     const enabled = body.enabled !== false;
     const applyToClassroom = body.apply_to_classroom !== false;
 
@@ -7282,7 +7519,7 @@ async function handlePost(request: Request): Promise<Response> {
       .upsert(
         {
           workspace_id: context.workspaceId,
-          skill_id: skillId,
+          skill_id: safeSkillId,
           name: standardName,
           description: rubric.summary || `校本课堂评价标准（${dimensions.length} 个维度）`,
           content: skillMarkdown,
@@ -7318,10 +7555,14 @@ async function handlePost(request: Request): Promise<Response> {
       .update(patch)
       .eq("workspace_id", context.workspaceId)
       .eq("skill_id", skillId)
+      .eq("skill_kind", "classroom_standard")
       .select("skill_id, name, enabled, apply_to_classroom")
       .maybeSingle();
     if (updErr) {
       throw new ApiError(500, "db_error", `更新评价标准开关失败：${updErr.message}`);
+    }
+    if (!updated) {
+      throw new ApiError(404, "not_found", "未找到对应的校本课堂评价标准");
     }
     return json({ ok: true, standard: updated, external_send: false });
   }
@@ -7332,8 +7573,12 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(400, "invalid_request", "缺少 local_session_id");
     }
     const safeSid = localSessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-    const sliceIndex = typeof body.slice_index === "number" ? Math.max(1, Math.min(200, Math.round(body.slice_index))) : 1;
-    const totalSlices = typeof body.total_slices === "number" ? Math.max(sliceIndex, Math.round(body.total_slices)) : sliceIndex;
+    const sliceIndex = typeof body.slice_index === "number" && Number.isFinite(body.slice_index)
+      ? Math.max(1, Math.min(200, Math.round(body.slice_index)))
+      : 1;
+    const totalSlices = typeof body.total_slices === "number" && Number.isFinite(body.total_slices)
+      ? Math.max(sliceIndex, Math.min(200, Math.round(body.total_slices)))
+      : sliceIndex;
     const rawB64 = typeof body.audio_base64 === "string"
       ? body.audio_base64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "")
       : "";
@@ -7359,53 +7604,33 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(503, "storage_upload_failed", `上传音频切片失败：${uploadErr.message}`);
     }
 
-    // Ensure recording row exists and record the uploaded slice path idempotently
-    const { data: existing } = await context.adminDb
-      .from("classroom_recordings")
-      .select("recording_id, audio_storage_paths, slice_count")
-      .eq("workspace_id", context.workspaceId)
-      .eq("local_session_id", localSessionId)
-      .maybeSingle();
-
-    const prevPaths = Array.isArray(existing?.audio_storage_paths)
-      ? (existing.audio_storage_paths as Array<{ index: number; path: string; bytes: number; mime: string }>)
-      : [];
-    const nextPaths = [
-      ...prevPaths.filter((p) => Number(p?.index) !== sliceIndex && p?.path !== storagePath),
-      { index: sliceIndex, path: storagePath, bytes: bytes.length, mime: contentType },
-    ].sort((a, b) => a.index - b.index);
-
-    const { data: savedRow, error: saveErr } = await context.adminDb
-      .from("classroom_recordings")
-      .upsert(
-        {
-          workspace_id: context.workspaceId,
-          local_session_id: localSessionId,
-          ...(existing ? {} : {
-            lesson_title: text(body.lesson_title, 140) || "课堂实录",
-            subject: text(body.subject, 60) || "",
-            class_name: text(body.class_name, 60) || "",
-            duration_sec: typeof body.duration_sec === "number" ? Math.max(0, Math.round(body.duration_sec)) : 0,
-            review_status: "uploaded",
-          }),
-          slice_count: Math.max(totalSlices, nextPaths.length),
-          audio_storage_paths: nextPaths,
-          deleted_at: null,
-          external_send: false,
-        },
-        { onConflict: "workspace_id,local_session_id" },
-      )
-      .select("recording_id, slice_count")
-      .single();
-    if (saveErr) {
-      throw new ApiError(500, "db_error", `登记音频切片失败：${saveErr.message}`);
+    const durationSec = typeof body.duration_sec === "number" && Number.isFinite(body.duration_sec)
+      ? Math.max(0, Math.round(body.duration_sec))
+      : 0;
+    const { data: rpcRows, error: rpcErr } = await context.adminDb.rpc("append_classroom_audio_slice", {
+      p_workspace_id: context.workspaceId,
+      p_local_session_id: localSessionId,
+      p_slice_index: sliceIndex,
+      p_total_slices: totalSlices,
+      p_storage_path: storagePath,
+      p_bytes: bytes.length,
+      p_mime: contentType,
+      p_lesson_title: text(body.lesson_title, 140) || "课堂实录",
+      p_subject: text(body.subject, 60) || "",
+      p_class_name: text(body.class_name, 60) || "",
+      p_duration_sec: durationSec,
+    });
+    if (rpcErr || !Array.isArray(rpcRows) || rpcRows.length === 0) {
+      throw new ApiError(500, "db_error", `登记音频切片失败：${rpcErr?.message || "unknown"}`);
     }
+    const row = rpcRows[0] as { recording_id: string; slice_count: number; audio_storage_paths: Array<{ index: number; path: string; bytes: number; mime: string }> };
+    const nextPaths = Array.isArray(row.audio_storage_paths) ? row.audio_storage_paths : [];
 
     return json({
       ok: true,
-      recording_id: savedRow?.recording_id ?? existing?.recording_id ?? null,
+      recording_id: row.recording_id,
       slice_index: sliceIndex,
-      total_slices: totalSlices,
+      total_slices: Math.max(totalSlices, Number(row.slice_count || 0)),
       storage_path: storagePath,
       bytes: bytes.length,
       uploaded_count: nextPaths.length,
@@ -7505,31 +7730,46 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(404, "not_found", "未找到对应的云端录音记录，请先备份录音切片");
     }
 
-    const teacherProfile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
-    const { data: activeStdRows } = await context.adminDb
-      .from("workspace_skills")
-      .select("skill_id, name, description, rubric_json, content")
-      .eq("workspace_id", context.workspaceId)
-      .eq("skill_kind", "classroom_standard")
-      .eq("enabled", true)
-      .eq("apply_to_classroom", true)
-      .order("updated_at", { ascending: false })
-      .limit(4);
-    const activeClassroomStandards = Array.isArray(activeStdRows) ? activeStdRows : [];
+    const [teacherProfile, quota, stdRes] = await Promise.all([
+      loadClassroomTeacherProfile(context.adminDb, context.workspaceId),
+      resolveWorkspaceQuotaPolicy(context.adminDb, context.workspaceId, context.user.email),
+      context.adminDb
+        .from("workspace_skills")
+        .select("skill_id, name, description, rubric_json, content")
+        .eq("workspace_id", context.workspaceId)
+        .eq("skill_kind", "classroom_standard")
+        .eq("enabled", true)
+        .eq("apply_to_classroom", true)
+        .order("updated_at", { ascending: false })
+        .limit(4),
+    ]);
+    if (stdRes.error) {
+      console.warn("[classroom_start_background_job] failed to load classroom standards:", stdRes.error.message);
+    }
+    const activeClassroomStandards = Array.isArray(stdRes.data) ? stdRes.data : [];
     const paths = Array.isArray(row.audio_storage_paths) ? row.audio_storage_paths : [];
     const existingTranscript = typeof row.transcript === "string" ? row.transcript : "";
     if (paths.length === 0 && existingTranscript.trim().length < 20) {
       throw new ApiError(400, "no_audio_or_transcript", "当前云端还没有音频切片或逐字稿，请先上传音频");
     }
 
+    const durMin = Math.max(1, Number(row.duration_sec || 60) / 60);
+    const willRunAsr =
+      paths.length > 0 &&
+      (forceAsr || existingTranscript.trim().length < 60 || (Number(row.duration_sec || 0) >= 180 && existingTranscript.trim().length / durMin < 20));
+
     // Mark processing state immediately so client UI updates instantaneously
     await context.adminDb
       .from("classroom_recordings")
       .update({
         review_status: "processing",
-        processing_stage: paths.length > 0 ? `已提交云端后台，准备转写 ${paths.length} 段音频…` : "已提交云端后台，正在自动总结与生成图谱…",
-        processing_progress: 5,
-        asr_model: paths.length > 0 ? "gpt-4o-mini-transcribe" : String(row.asr_model || row.asr_source || ""),
+        processing_stage: willRunAsr
+          ? `已提交云端后台，准备转写 ${paths.length} 段音频…`
+          : activeClassroomStandards.length > 0
+            ? `复用已有逐字稿，正在按「${String(activeClassroomStandards[0].name || "本校标准")}」与全维指标重新评估…`
+            : "复用已有逐字稿，正在生成全维度课堂分析与思维图谱…",
+        processing_progress: willRunAsr ? 5 : 68,
+        asr_model: willRunAsr ? "gpt-4o-mini-transcribe" : String(row.asr_model || row.asr_source || ""),
         review_error: null,
       })
       .eq("workspace_id", context.workspaceId)
@@ -7537,64 +7777,76 @@ async function handlePost(request: Request): Promise<Response> {
 
     const studioBase = (Deno.env.get("EDUPI_DOC_STUDIO_URL")?.trim() || "http://172.18.0.1:18766").replace(/\/+$/u, "");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
-    const serverDefaultLlm = getServerDefaultLlm();
-    const dispatchResp = await fetch(`${studioBase}/classroom/process`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-EduPi-Service-Key": serviceRoleKey,
-      },
-      body: JSON.stringify({
-        workspace_id: context.workspaceId,
-        recording_id: String(row.recording_id),
-        local_session_id: String(row.local_session_id || ""),
-        lesson_title: String(row.lesson_title || "课堂实录"),
-        subject: String(row.subject || "学科"),
-        class_name: String(row.class_name || "当前班级"),
-        duration_sec: Number(row.duration_sec || 60),
-        acoustics: row.acoustics || {},
-        audio_storage_paths: paths,
-        existing_transcript: existingTranscript,
-        force_asr: forceAsr,
-        llm_cfg: {
-          base_url: llmCfg.baseUrl,
-          api_key: llmCfg.apiKey,
-          model_id: llmCfg.modelId,
-          fallback_model_id: llmCfg.fallbackModelId || "",
-        },
-        fallback_llm_cfg: serverDefaultLlm
-          ? {
-              base_url: serverDefaultLlm.baseUrl,
-              api_key: serverDefaultLlm.apiKey,
-              model_id: serverDefaultLlm.modelId,
-              fallback_model_id: serverDefaultLlm.fallbackModelId || "",
-            }
-          : null,
-        asr_api_key_override: voiceAuth.using_custom_key ? voiceAuth.custom_api_key : null,
-        asr_kind_override: voiceAuth.effective_kind || "",
-        teacher_profile: {
-          stage: teacherProfile.stage,
-          recorded_sessions_count: teacherProfile.recorded_sessions_count,
-          adopted_dimensions: teacherProfile.adopted_dimensions,
-          dismissed_keys: teacherProfile.dismissed_keys,
-        },
-        classroom_standards: activeClassroomStandards,
-      }),
-      signal: AbortSignal.timeout(12_000),
-    });
-
-    if (!dispatchResp.ok) {
-      const errBody = await dispatchResp.text().catch(() => "");
+    const allowServerFallback = quota.allow_server_default_llm;
+    const serverDefaultLlm = allowServerFallback ? getServerDefaultLlm() : null;
+    const rollbackProcessingOnDispatchFailure = async (reason: string) => {
       await context.adminDb
         .from("classroom_recordings")
         .update({
           review_status: "failed",
           processing_stage: "调度失败",
           processing_progress: 0,
-          review_error: `后台服务暂未响应 (${dispatchResp.status})`,
+          review_error: reason.slice(0, 260),
         })
         .eq("workspace_id", context.workspaceId)
         .eq("recording_id", row.recording_id);
+    };
+
+    let dispatchResp: Response;
+    try {
+      dispatchResp = await fetch(`${studioBase}/classroom/process`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-EduPi-Service-Key": serviceRoleKey,
+        },
+        body: JSON.stringify({
+          workspace_id: context.workspaceId,
+          recording_id: String(row.recording_id),
+          local_session_id: String(row.local_session_id || ""),
+          lesson_title: String(row.lesson_title || "课堂实录"),
+          subject: String(row.subject || "学科"),
+          class_name: String(row.class_name || "当前班级"),
+          duration_sec: Number(row.duration_sec || 60),
+          acoustics: row.acoustics || {},
+          audio_storage_paths: paths,
+          existing_transcript: existingTranscript,
+          force_asr: forceAsr,
+          llm_cfg: {
+            base_url: llmCfg.baseUrl,
+            api_key: llmCfg.apiKey,
+            model_id: llmCfg.modelId,
+            fallback_model_id: llmCfg.fallbackModelId || "",
+          },
+          fallback_llm_cfg: serverDefaultLlm
+            ? {
+                base_url: serverDefaultLlm.baseUrl,
+                api_key: serverDefaultLlm.apiKey,
+                model_id: serverDefaultLlm.modelId,
+                fallback_model_id: serverDefaultLlm.fallbackModelId || "",
+              }
+            : null,
+          asr_api_key_override: voiceAuth.using_custom_key ? voiceAuth.custom_api_key : null,
+          asr_kind_override: voiceAuth.effective_kind || "",
+          teacher_profile: {
+            stage: teacherProfile.stage,
+            recorded_sessions_count: teacherProfile.recorded_sessions_count,
+            adopted_dimensions: teacherProfile.adopted_dimensions,
+            dismissed_keys: teacherProfile.dismissed_keys,
+          },
+          classroom_standards: activeClassroomStandards,
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+    } catch (dispatchErr) {
+      const msg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
+      await rollbackProcessingOnDispatchFailure(`后台分析服务暂不可达：${msg}`);
+      throw new ApiError(503, "background_dispatch_failed", `云端后台任务调度超时或暂不可达，音频已安全保存，请稍后重试`);
+    }
+
+    if (!dispatchResp.ok) {
+      const errBody = await dispatchResp.text().catch(() => "");
+      await rollbackProcessingOnDispatchFailure(`后台服务暂未响应 (${dispatchResp.status})`);
       throw new ApiError(503, "background_dispatch_failed", `云端后台任务调度失败：${errBody.slice(0, 140)}`);
     }
 
