@@ -912,6 +912,7 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
   contract?: Pick<EducationContract, "workCases"> & Partial<Pick<EducationContract, "tasks">> | null;
   agentJobs?: CoreAgentComputerJobSummary[] | null;
   artifacts?: CoreGeneratedArtifactSummary[] | null;
+  refreshArtifacts?: () => Promise<CoreGeneratedArtifactSummary[] | null>;
   kernelRuns?: CoreKernelRunSummary[] | null;
   bindArtifactToTask?: (input: {
     relativePath: string;
@@ -931,18 +932,54 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
     return { ledger: initialLedger, promoted: [], released: [] };
   }
 
+  const indexArtifacts = (list: CoreGeneratedArtifactSummary[] | null | undefined) => {
+    const validById = new Map<string, CoreGeneratedArtifactSummary>();
+    const validByPath = new Map<string, CoreGeneratedArtifactSummary>();
+    const allById = new Map<string, CoreGeneratedArtifactSummary>();
+    const allByPath = new Map<string, CoreGeneratedArtifactSummary>();
+    for (const art of list || []) {
+      if (art.artifact_id) allById.set(art.artifact_id, art);
+      if (art.relative_path) allByPath.set(art.relative_path, art);
+      if (art.available === false || !(art.size_bytes > 0)) continue;
+      if (art.artifact_id) validById.set(art.artifact_id, art);
+      if (art.relative_path) validByPath.set(art.relative_path, art);
+    }
+    return { validById, validByPath, allById, allByPath };
+  };
+
+  let effectiveArtifacts = params.artifacts;
+  let refreshedAfterCompletion = false;
+  const preJobById = new Map((params.agentJobs || []).map((job) => [job.job_id, job]));
+
+  // If a completed job references artifacts missing from an earlier artifact snapshot (e.g.
+  // completion/registration raced with artifact listing), refresh artifacts strictly AFTER
+  // observing completion before binding or deciding an output is missing.
+  if (params.refreshArtifacts) {
+    const preIndex = indexArtifacts(effectiveArtifacts);
+    const needsRefresh = initialLedger.pending_dispatches.some((dispatch) => {
+      if (dispatch.execution_mode !== "agent_computer_job" || !dispatch.job_id) return false;
+      const job = preJobById.get(dispatch.job_id);
+      if (!job || job.status !== "completed" || !(job.artifacts?.length)) return false;
+      return !job.artifacts.some((ref) =>
+        (ref.artifact_id && preIndex.validById.has(ref.artifact_id))
+        || (ref.relative_path && preIndex.validByPath.has(ref.relative_path)),
+      );
+    });
+    if (needsRefresh) {
+      try {
+        effectiveArtifacts = await params.refreshArtifacts();
+        refreshedAfterCompletion = Array.isArray(effectiveArtifacts);
+      } catch {
+        effectiveArtifacts = null;
+      }
+    }
+  }
+
   // Bind any completed task-originated agent-computer artifacts back to their originating task_id
   // outside the ledger lock so EduPiTaskWorkspace (`file.task_id === task.id`) always sees them.
   const boundArtifacts = new Map<string, CoreGeneratedArtifactSummary>();
-  if (params.bindArtifactToTask) {
-    const preArtifactById = new Map<string, CoreGeneratedArtifactSummary>();
-    const preArtifactByPath = new Map<string, CoreGeneratedArtifactSummary>();
-    for (const art of params.artifacts || []) {
-      if (art.available === false || !(art.size_bytes > 0)) continue;
-      if (art.artifact_id) preArtifactById.set(art.artifact_id, art);
-      if (art.relative_path) preArtifactByPath.set(art.relative_path, art);
-    }
-    const preJobById = new Map((params.agentJobs || []).map((job) => [job.job_id, job]));
+  if (params.bindArtifactToTask && Array.isArray(effectiveArtifacts)) {
+    const { validById: preArtifactById, validByPath: preArtifactByPath } = indexArtifacts(effectiveArtifacts);
     for (const dispatch of initialLedger.pending_dispatches) {
       if (dispatch.execution_mode !== "agent_computer_job" || !dispatch.job_id || !dispatch.task_id) continue;
       const job = preJobById.get(dispatch.job_id);
@@ -973,14 +1010,13 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
       return { ledger, promoted: [], released: [] };
     }
 
-    const artifactsAvailable = Array.isArray(params.artifacts);
-    const artifactById = new Map<string, CoreGeneratedArtifactSummary>();
-    const artifactByPath = new Map<string, CoreGeneratedArtifactSummary>();
-    for (const art of params.artifacts || []) {
-      if (art.available === false || !(art.size_bytes > 0)) continue;
-      if (art.artifact_id) artifactById.set(art.artifact_id, art);
-      if (art.relative_path) artifactByPath.set(art.relative_path, art);
-    }
+    const artifactsAvailable = Array.isArray(effectiveArtifacts);
+    const {
+      validById: artifactById,
+      validByPath: artifactByPath,
+      allById: allArtifactById,
+      allByPath: allArtifactByPath,
+    } = indexArtifacts(effectiveArtifacts);
 
     const workCaseByTaskId = new Map((params.contract?.workCases || []).filter((wc) => wc.taskId).map((wc) => [wc.taskId as string, wc]));
     const taskById = new Map((params.contract?.tasks || []).filter((t) => t.id).map((t) => [t.id as string, t]));
@@ -1124,13 +1160,19 @@ export async function reconcileDesktopAnticipatoryLedger(params: {
             changed = true;
             continue;
           }
-          if (!artifactsAvailable) {
-            // Artifact listing was unavailable (e.g. RPC timeout); retain pending dispatch so a
-            // subsequent reconciliation can verify/bind the artifact instead of losing tracking.
+          const jobRefs = job.artifacts || [];
+          const explicitlyInvalidInListing = jobRefs.length > 0 && jobRefs.every((ref) => {
+            const raw = (ref.artifact_id ? allArtifactById.get(ref.artifact_id) : undefined)
+              || (ref.relative_path ? allArtifactByPath.get(ref.relative_path) : undefined);
+            return Boolean(raw && (raw.available === false || !(raw.size_bytes > 0)));
+          });
+          if (!artifactsAvailable || (jobRefs.length > 0 && !explicitlyInvalidInListing && !refreshedAfterCompletion)) {
+            // Artifact listing was unavailable or may predate registration of this completed job's
+            // output; preserve pending dispatch so a fresh post-completion pass can verify/bind it.
             remainingPending.push(dispatch);
             continue;
           }
-          // Confirmed artifact listing succeeded without a real available artifact -> release.
+          // Confirmed post-completion lookup (or zero/unavailable outputs) -> release & refund.
           dailyUsage = adjustDayUsage(dailyUsage, dispatch.day_key, -1, -dispatch.estimated_tokens);
           released.push(dispatch);
           changed = true;

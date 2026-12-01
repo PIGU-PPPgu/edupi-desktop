@@ -186,16 +186,18 @@ export async function collectDesktopCoreV2EducationContext(options?: {
       authorizedScope: options?.authorizedScope ?? null,
       teacherMaterials: resources?.teacherMaterials ?? null,
     });
-    // Reconcile any in-flight dispatches against real Core workCases, kernel runs, jobs, and verified artifacts.
-    const [artifacts, agentJobs, kernel] = await Promise.all([
-      listCoreArtifacts(roots),
+    // Fetch jobs before artifacts so any job observed as completed cannot race with an earlier
+    // artifact listing, and supply refreshArtifacts for post-completion confirmation.
+    const [agentJobs, kernel] = await Promise.all([
       listCoreAgentComputerJobs(roots),
       readEduPiKernelProjection({ roots, signal: options?.signal }).catch(() => null),
     ]);
+    const artifacts = await listCoreArtifacts(roots);
     await reconcileDesktopAnticipatoryLedger({
       contract: extracted.contract,
       agentJobs,
       artifacts,
+      refreshArtifacts: () => listCoreArtifacts(roots),
       kernelRuns: kernel?.projection.runs ?? [],
       dataRoot: snapshot.dataRoot.root,
       bindArtifactToTask: (input) => bindCoreArtifactToTask(roots, input),
@@ -525,7 +527,8 @@ export async function reconcilePendingDesktopCoreV2Dispatches(options?: {
       ledger: initialLedger,
     };
   }
-  const [snapshotContract, artifacts, agentJobs, kernel] = await Promise.all([
+  // Fetch jobs before any fresh artifact listing so completed jobs never race with an older listing.
+  const [snapshotContract, agentJobs, kernel] = await Promise.all([
     options?.contract !== undefined
       ? Promise.resolve(options.contract)
       : readEduPiEducationSnapshot({ roots, signal: options?.signal })
@@ -534,16 +537,17 @@ export async function reconcilePendingDesktopCoreV2Dispatches(options?: {
           snapshotPayload: snap.payload,
         }).contract)
         .catch(() => null),
-    options?.artifacts !== undefined
-      ? Promise.resolve(options.artifacts)
-      : listCoreArtifacts(roots),
     listCoreAgentComputerJobs(roots),
     readEduPiKernelProjection({ roots, signal: options?.signal }).catch(() => null),
   ]);
+  const artifacts = options?.artifacts !== undefined
+    ? options.artifacts
+    : await listCoreArtifacts(roots);
   const rec = await reconcileDesktopAnticipatoryLedger({
     contract: snapshotContract,
     agentJobs,
     artifacts,
+    refreshArtifacts: () => listCoreArtifacts(roots),
     kernelRuns: kernel?.projection.runs ?? [],
     dataRoot,
     bindArtifactToTask: (input) => bindCoreArtifactToTask(roots, input),
