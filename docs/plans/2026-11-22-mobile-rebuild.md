@@ -1451,3 +1451,30 @@
     - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b49`（`247M`）、`mobile/ios/`（`701M`）与 `scripts/__pycache__/`（`236K`），合计释放约 **`948MB`**，磁盘可用 **`649Gi`**。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (49)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 文字聊天与全双工语音分别指令切换深浅模式、7 套强调色及 3D 小派装扮并点击卡片/徽章「撤销」；2) 全双工语音指令「帮我打开课堂评价标准 / 打开提醒 / 开始录课」验证小派说完确认语后再平滑切出界面且无双 Modal 遮挡；3) 语音或文字说「关闭当前弹窗 / 关闭设置」验证各类全局与局部抽屉精准收起。
+
+
+### M61 21 世纪教育设备直连 MCP 桥接（方案 A）× 菁优网 `create_paper` 超时加固 × iOS TestFlight `1.0.0 (50)`（2026-12-02）
+- **状态**：**云端与 TestFlight `1.0.0 (50)` 均已上线部署并通过全链路实测**（`edupi-mobile-chat` Edge Function、`edupi.app_releases` Build 50、iOS TestFlight `1.0.0 (50)` 上传及本地临时产物清理全部完成）；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装实测由用户在真机核对。
+- **核心改动**：
+  1. **云端设备 MCP 桥接与菁优超时修复**（`supabase/functions/edupi-mobile-chat/{question-bank.ts,core-parity.ts,harness.ts,index.ts}`）：
+     - 定位并修复菁优网 `create_paper` 报「提示信号中断」（Deno `AbortError`）根因：将 `create_paper` 超时从 `35_000ms` 放宽至 **`110_000ms`**（其余工具 `45_000ms`），并把 `AbortError` 统一转为清晰中文超时提示；
+     - 复用现有 `edupi.core_rpc_bridge_queue`（零数据库迁移）实现 `question_bank_mcp_call` 设备直连桥接：新增鉴权端点 `device_mcp_claim` / `device_mcp_complete`，队列表**零明文 API Key/Token 落盘**（仅认证成员领单时经 TLS 内存态下发），并在 `claimDesktopCoreRpc` 显式排除 `question_bank_mcp_call` 杜绝互抢；
+     - 修复 `saveQuestionBankClientCredentialsCloud` 丢失 `inputSchema` 的问题并升级 `list_tools` 优先读取含完整 `inputSchema` 的缓存目录；`21cnjy` 工具调用默认走设备桥接（其他题库若云端遇 `403 region_block` 自动回退设备桥接）。
+  2. **iPhone 本机静默执行器与题库页联动**（`mobile/src/utils/questionBankDirect.ts`、`mobile/src/api/chat.ts`、`mobile/src/components/GlobalAppControlHost.tsx`、`mobile/src/app/question-bank.tsx`）：
+     - `questionBankDirect.ts` 新增 `executeDeviceMcpRequestDirect`（支持 `tools/list` 采集完整 `inputSchema`、`tools/call` 执行、HTTP 401 时在中国大陆网络自动刷新 OAuth Token 并回写云端），严格限制 `ALLOWED_DEVICE_MCP_URLS` 与 `ALLOWED_OAUTH_TOKEN_ORIGINS` 白名单防 SSRF；
+     - `GlobalAppControlHost.tsx` 挂载根部设备桥接监听器：监听 `edupi.chat_messages` Realtime 事件并在活跃生成期间以短脉冲排空领单（空闲零轮询开销），由老师 iPhone 国内网络自动代为执行 `21cnjy` MCP 调用；`/question-bank` 页点击 21 世纪「检测连接」同步触发本机桥接。
+  3. **电脑端 EduPi Relay 同步接力**（`lib/edupi-mobile-chat-relay.ts`）：
+     - 在 `pollLoop()` 接入 `drainOneDesktopDeviceMcp()`，同样带 URL/OAuth 域名白名单与 401 自动续期，电脑端在线时即便手机锁屏/切后台也能继续完成 21 世纪教育 MCP 调用。
+- **验证与实测证据（2026-12-02）**：
+  - **静态门禁与净度扫描**：`cd mobile && npx tsc --noEmit`（`MOBILE_TSC_OK`，0 错误）、`npx expo lint`（`MOBILE_LINT_OK`，0 错误 0 警告）、桌面端 `lib/edupi-mobile-chat-relay.ts` 新增代码 0 报错、diff 品牌词扫描 `BRAND_HYGIENE_CLEAN`（0 命中）。
+  - **WorkClaw 隔离 QA（`5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`）端到端实测（`ALL_M61_DEVICE_MCP_E2E_PASSED` + `QA_M61_CLEANUP_DONE`）**：
+    1. 并发发起 `question_bank_test(21cnjy)` → 核验 `edupi.core_rpc_bridge_queue.payload` **零明文 API Key**、`core_rpc_claim` 返回 `claimed: null`（100% 隔离）、`device_mcp_claim` 原子领单并经 TLS 取得认证头、`device_mcp_complete` 回传含 `inputSchema` 的工具目录并落库回读一致；
+    2. 公网 HTTPS（`https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat`）真实云端对话调用 `cn21jy_edu_resource` → 模拟手机国内网络线程实时领单执行 `search_resources({'grade': '七年级', 'keyword': '一元一次方程', 'subject': '数学'})` 并回传结果，云端对话完整输出教案表格与链接、零 `region_block` 报错；
+    3. 核验 WorkClaw 现网 `question-bank.ts` 已包含 `create_paper` `110_000` 超时与中文超时错误提示。
+  - **iOS 构建、TestFlight `1.0.0 (50)` 上传、版本库同步与临时产物清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `ARCHIVE_SUCCEEDED`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`50`、`UIBackgroundModes: [audio, remote-notification]`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 15:12:34 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `50`（`version=1.0.0`, `hl_cnt=3`, `published_at=2026-12-02T07:13:20.213938+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b50`（`247M`）与 `mobile/ios/`（`701M`），共释放 **`948MB`**，当前磁盘可用 **`648Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (50)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 打开「设置 → 题库与教学资源」对 21 世纪教育点一次「检测连接」同步完整工具 `inputSchema`；2) 在手机前台对话直接问「用 21 世纪教育搜一份七年级一元一次方程教案」验证手机本机国内网络秒级代调并回传结果；3) 再次让小派调用菁优网 `create_paper` 组卷验证 110 秒长超时不再误报「信号中断」。

@@ -3258,7 +3258,13 @@ export async function executeHarnessTool(params: {
         return JSON.stringify({ ok: true, provider, status: target });
       }
       if (action === "list_tools") {
-        const { tools } = await testAndListQuestionBankToolsCloud({ adminDb, workspaceId, provider });
+        const { tools } = await testAndListQuestionBankToolsCloud({
+          adminDb,
+          workspaceId,
+          provider,
+          actorId,
+          allowCached: true,
+        });
         return JSON.stringify({ ok: true, provider, tool_count: tools.length, tools });
       }
       if (action === "call_tool") {
@@ -3275,6 +3281,7 @@ export async function executeHarnessTool(params: {
           provider,
           toolName,
           toolArgs,
+          actorId,
         });
         return JSON.stringify({ ...result, provider, tool_name: toolName });
       }

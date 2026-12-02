@@ -198,6 +198,257 @@ const ALLOWED_BRIDGE_CORE_OPS = new Set([
   "teacher_feedback_record",
 ]);
 
+const ALLOWED_DESKTOP_MCP_URLS = new Set([
+  "https://mcp.21cnjy.com/mcp",
+  "https://api.jyeoo.com/mcp",
+]);
+const ALLOWED_DESKTOP_OAUTH_ORIGINS = new Set([
+  "https://www.21cnjy.com",
+  "https://mcp.21cnjy.com",
+  "https://api.jyeoo.com",
+]);
+const DESKTOP_MCP_PROTOCOL_VERSION = "2025-03-26";
+
+function parseDesktopMcpBody(text: string, contentType: string | null): Record<string, unknown> {
+  const trimmed = text.trim();
+  if (!trimmed) return {};
+  if (
+    (contentType || "").toLowerCase().includes("text/event-stream") ||
+    trimmed.startsWith("event:") ||
+    trimmed.startsWith("data:")
+  ) {
+    let last: Record<string, unknown> = {};
+    for (const block of trimmed.split(/\r?\n\r?\n/)) {
+      const lines = block
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith("data:"))
+        .map((l) => l.slice(5).trim())
+        .filter((l) => l && l !== "[DONE]");
+      if (lines.length === 0) continue;
+      try {
+        const parsed = JSON.parse(lines.join("\n"));
+        if (parsed && typeof parsed === "object") last = parsed as Record<string, unknown>;
+      } catch {
+        // ignore partial SSE comments
+      }
+    }
+    return last;
+  }
+  return JSON.parse(trimmed) as Record<string, unknown>;
+}
+
+async function executeDesktopDeviceMcpCall(claimed: {
+  provider: string;
+  mcp_url: string;
+  mcp_method: "tools/list" | "tools/call";
+  tool_name?: string | null;
+  tool_args?: Record<string, unknown>;
+  auth_headers?: Record<string, string>;
+  oauth_refresh?: {
+    client_id: string;
+    token_endpoint: string;
+    refresh_token: string;
+  } | null;
+}): Promise<{
+  responseJson: Record<string, unknown>;
+  refreshedOAuth: {
+    access_token: string;
+    refresh_token?: string;
+    expires_at: string | null;
+    scope: string | null;
+  } | null;
+}> {
+  const mcpUrl = String(claimed.mcp_url || "").trim();
+  if (!ALLOWED_DESKTOP_MCP_URLS.has(mcpUrl)) {
+    throw new Error("desktop_mcp_url_not_allowed");
+  }
+
+  const runOnce = async (authHeaders: Record<string, string>): Promise<Record<string, unknown>> => {
+    const baseHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": DESKTOP_MCP_PROTOCOL_VERSION,
+      ...authHeaders,
+    };
+    const initResp = await fetch(mcpUrl, {
+      method: "POST",
+      headers: baseHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: DESKTOP_MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: "EduPi Desktop", version: "1.0.0" },
+        },
+      }),
+      signal: AbortSignal.timeout(18_000),
+    });
+    if (!initResp.ok) {
+      const txt = await initResp.text();
+      const err = new Error(`MCP initialize HTTP ${initResp.status}: ${txt.slice(0, 140)}`);
+      (err as Error & { httpStatus?: number }).httpStatus = initResp.status;
+      throw err;
+    }
+    const sessionId = initResp.headers.get("mcp-session-id");
+    const sessHeaders = sessionId ? { ...baseHeaders, "Mcp-Session-Id": sessionId } : baseHeaders;
+    await fetch(mcpUrl, {
+      method: "POST",
+      headers: sessHeaders,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      signal: AbortSignal.timeout(6_000),
+    }).catch(() => {});
+
+    try {
+      const rpcBody =
+        claimed.mcp_method === "tools/list"
+          ? { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }
+          : {
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: {
+                name: claimed.tool_name || "",
+                arguments: claimed.tool_args || {},
+              },
+            };
+      const resp = await fetch(mcpUrl, {
+        method: "POST",
+        headers: sessHeaders,
+        body: JSON.stringify(rpcBody),
+        signal: AbortSignal.timeout(26_000),
+      });
+      const txt = await resp.text();
+      if (!resp.ok) {
+        const err = new Error(`MCP ${claimed.mcp_method} HTTP ${resp.status}: ${txt.slice(0, 160)}`);
+        (err as Error & { httpStatus?: number }).httpStatus = resp.status;
+        throw err;
+      }
+      const payload = parseDesktopMcpBody(txt, resp.headers.get("content-type"));
+      if (payload.error && typeof payload.error === "object") {
+        const errObj = payload.error as { message?: string; code?: number };
+        throw new Error(errObj.message || `MCP error (${errObj.code ?? "unknown"})`);
+      }
+      if (claimed.mcp_method === "tools/list") {
+        const resultObj = (payload.result && typeof payload.result === "object"
+          ? payload.result
+          : {}) as { tools?: unknown[] };
+        return { tools: Array.isArray(resultObj.tools) ? resultObj.tools : [] };
+      }
+      return { result: payload.result ?? {} };
+    } finally {
+      if (sessionId) {
+        void fetch(mcpUrl, { method: "DELETE", headers: sessHeaders }).catch(() => {});
+      }
+    }
+  };
+
+  try {
+    const responseJson = await runOnce(claimed.auth_headers || {});
+    return { responseJson, refreshedOAuth: null };
+  } catch (err) {
+    const status = (err as Error & { httpStatus?: number })?.httpStatus;
+    if (status === 401 && claimed.oauth_refresh?.refresh_token && claimed.oauth_refresh?.client_id) {
+      let origin = "";
+      try {
+        origin = new URL(claimed.oauth_refresh.token_endpoint).origin;
+      } catch {
+        origin = "";
+      }
+      if (!ALLOWED_DESKTOP_OAUTH_ORIGINS.has(origin)) {
+        throw new Error("desktop_oauth_origin_not_allowed");
+      }
+      const form = new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: claimed.oauth_refresh.client_id,
+        refresh_token: claimed.oauth_refresh.refresh_token,
+      });
+      const rResp = await fetch(claimed.oauth_refresh.token_endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const rText = await rResp.text();
+      if (!rResp.ok) throw new Error(`Desktop OAuth refresh HTTP ${rResp.status}: ${rText.slice(0, 120)}`);
+      const rJson = JSON.parse(rText) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        scope?: string;
+      };
+      if (!rJson.access_token) throw new Error("Desktop OAuth refresh missing access_token");
+      const refreshed = {
+        access_token: rJson.access_token.trim(),
+        refresh_token: rJson.refresh_token?.trim() || claimed.oauth_refresh.refresh_token,
+        expires_at:
+          typeof rJson.expires_in === "number" && Number.isFinite(rJson.expires_in)
+            ? new Date(Date.now() + rJson.expires_in * 1000).toISOString()
+            : null,
+        scope: rJson.scope ?? null,
+      };
+      const responseJson = await runOnce({ Authorization: `Bearer ${refreshed.access_token}` });
+      return { responseJson, refreshedOAuth: refreshed };
+    }
+    throw err;
+  }
+}
+
+async function drainOneDesktopDeviceMcp(): Promise<void> {
+  const relay = getState();
+  const claimRes = await callMobileChatEdge({
+    action: "device_mcp_claim",
+    runtime_id: relay.runtimeId,
+  });
+  const claimed = claimRes?.claimed as
+    | {
+        request_id?: string;
+        provider?: string;
+        mcp_url?: string;
+        mcp_method?: "tools/list" | "tools/call";
+        tool_name?: string | null;
+        tool_args?: Record<string, unknown>;
+        auth_headers?: Record<string, string>;
+        oauth_refresh?: {
+          client_id: string;
+          token_endpoint: string;
+          refresh_token: string;
+        } | null;
+      }
+    | null
+    | undefined;
+  if (!claimed?.request_id || !claimed.provider || !claimed.mcp_url || !claimed.mcp_method) return;
+  try {
+    const exec = await executeDesktopDeviceMcpCall({
+      provider: claimed.provider,
+      mcp_url: claimed.mcp_url,
+      mcp_method: claimed.mcp_method,
+      tool_name: claimed.tool_name,
+      tool_args: claimed.tool_args,
+      auth_headers: claimed.auth_headers,
+      oauth_refresh: claimed.oauth_refresh,
+    });
+    await callMobileChatEdge({
+      action: "device_mcp_complete",
+      request_id: claimed.request_id,
+      ok: true,
+      response_json: exec.responseJson,
+      ...(exec.refreshedOAuth ? { refreshed_oauth: exec.refreshedOAuth } : {}),
+    }).catch(() => {});
+  } catch (err) {
+    await callMobileChatEdge({
+      action: "device_mcp_complete",
+      request_id: claimed.request_id,
+      ok: false,
+      error_message: err instanceof Error ? err.message : "desktop_device_mcp_error",
+    }).catch(() => {});
+  }
+}
+
 async function drainOneDesktopCoreRpc(): Promise<void> {
   const relay = getState();
   const handle = getActiveEduPiRuntime(EDUPI_ROOT);
@@ -246,6 +497,8 @@ async function pollLoop(): Promise<void> {
   try {
     // 1. Bridge any queued mobile -> Desktop Core Runtime daemon RPCs (e.g. R04 memory recall)
     await drainOneDesktopCoreRpc().catch(() => {});
+    // 1b. Bridge Mainland-IP Question Bank MCP calls (e.g. 21cnjy) so background mobile turns succeed too!
+    await drainOneDesktopDeviceMcp().catch(() => {});
     // 2. Claim queued mobile chat turns when Desktop is idle
     if (!relay.busy) {
       const res = await callMobileChatEdge({

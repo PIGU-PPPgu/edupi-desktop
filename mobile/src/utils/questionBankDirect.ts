@@ -222,10 +222,47 @@ function parseMcpBody(text: string, contentType: string | null): Record<string, 
   return JSON.parse(trimmed) as Record<string, unknown>;
 }
 
+export interface DirectMcpToolSummary {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+const ALLOWED_DEVICE_MCP_URLS = new Set<string>([
+  'https://mcp.21cnjy.com/mcp',
+  'https://api.jyeoo.com/mcp',
+]);
+
+const ALLOWED_OAUTH_TOKEN_ORIGINS = new Set<string>([
+  'https://www.21cnjy.com',
+  'https://mcp.21cnjy.com',
+  'https://api.jyeoo.com',
+]);
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 24_000,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if ((err instanceof Error && err.name === 'AbortError') || /abort|timed?\s*out/i.test(msg)) {
+      throw new Error(`本机连接题库 MCP 超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function probeMcpToolsDirectFromDevice(
   provider: QuestionBankProviderId,
   authHeaders: Record<string, string>,
-): Promise<{ name: string; description: string }[]> {
+): Promise<DirectMcpToolSummary[]> {
   const cfg = DIRECT_ENDPOINTS[provider];
   const baseHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -233,7 +270,7 @@ export async function probeMcpToolsDirectFromDevice(
     'MCP-Protocol-Version': MCP_PROTOCOL_VERSION,
     ...authHeaders,
   };
-  const initResp = await fetch(cfg.mcpUrl, {
+  const initResp = await fetchWithTimeout(cfg.mcpUrl, {
     method: 'POST',
     headers: baseHeaders,
     body: JSON.stringify({
@@ -253,13 +290,17 @@ export async function probeMcpToolsDirectFromDevice(
   }
   const sessionId = initResp.headers.get('mcp-session-id');
   const sessHeaders = sessionId ? { ...baseHeaders, 'Mcp-Session-Id': sessionId } : baseHeaders;
-  await fetch(cfg.mcpUrl, {
-    method: 'POST',
-    headers: sessHeaders,
-    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-  }).catch(() => {});
+  await fetchWithTimeout(
+    cfg.mcpUrl,
+    {
+      method: 'POST',
+      headers: sessHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    },
+    8_000,
+  ).catch(() => {});
 
-  const listResp = await fetch(cfg.mcpUrl, {
+  const listResp = await fetchWithTimeout(cfg.mcpUrl, {
     method: 'POST',
     headers: sessHeaders,
     body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
@@ -270,14 +311,210 @@ export async function probeMcpToolsDirectFromDevice(
   }
   const payload = parseMcpBody(listText, listResp.headers.get('content-type'));
   const result = (payload.result && typeof payload.result === 'object' ? payload.result : {}) as {
-    tools?: { name?: string; description?: string }[];
+    tools?: { name?: string; description?: string; inputSchema?: Record<string, unknown> }[];
   };
   if (sessionId) {
     void fetch(cfg.mcpUrl, { method: 'DELETE', headers: sessHeaders }).catch(() => {});
   }
   return (Array.isArray(result.tools) ? result.tools : [])
     .filter((t) => t && typeof t.name === 'string')
-    .map((t) => ({ name: String(t.name), description: typeof t.description === 'string' ? t.description : '' }));
+    .map((t) => ({
+      name: String(t.name),
+      description: typeof t.description === 'string' ? t.description : '',
+      ...(t.inputSchema && typeof t.inputSchema === 'object' && !Array.isArray(t.inputSchema)
+        ? { inputSchema: t.inputSchema }
+        : {}),
+    }));
+}
+
+export async function refreshDirectOAuthFromDevice(params: {
+  tokenEndpoint: string;
+  clientId: string;
+  refreshToken: string;
+}): Promise<{
+  access_token: string;
+  refresh_token?: string;
+  expires_at: string | null;
+  scope: string | null;
+}> {
+  let tokenOrigin = '';
+  try {
+    tokenOrigin = new URL(params.tokenEndpoint).origin;
+  } catch {
+    tokenOrigin = '';
+  }
+  if (!ALLOWED_OAUTH_TOKEN_ORIGINS.has(tokenOrigin)) {
+    throw new Error('拒绝访问未在白名单内的 OAuth 刷新地址');
+  }
+  const form = new URLSearchParams({
+    grant_type: 'refresh_token',
+    client_id: params.clientId,
+    refresh_token: params.refreshToken,
+  });
+  const resp = await fetchWithTimeout(
+    params.tokenEndpoint,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: form.toString(),
+    },
+    15_000,
+  );
+  const raw = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`本机刷新题库授权失败（HTTP ${resp.status}）：${raw.slice(0, 120)}`);
+  }
+  const parsed = JSON.parse(raw) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    scope?: string;
+  };
+  if (!parsed.access_token) {
+    throw new Error('刷新授权未返回 access_token');
+  }
+  const expiresAt =
+    typeof parsed.expires_in === 'number' && Number.isFinite(parsed.expires_in)
+      ? new Date(Date.now() + parsed.expires_in * 1000).toISOString()
+      : null;
+  return {
+    access_token: parsed.access_token.trim(),
+    refresh_token: parsed.refresh_token?.trim() || params.refreshToken,
+    expires_at: expiresAt,
+    scope: parsed.scope ?? null,
+  };
+}
+
+export async function executeDeviceMcpRequestDirect(req: {
+  provider: QuestionBankProviderId;
+  mcp_url: string;
+  mcp_method: 'tools/list' | 'tools/call';
+  tool_name: string | null;
+  tool_args: Record<string, unknown>;
+  auth_headers: Record<string, string>;
+  oauth_refresh?: {
+    client_id: string;
+    token_endpoint: string;
+    refresh_token: string;
+    redirect_uri: string;
+  } | null;
+}): Promise<{
+  responseJson: Record<string, unknown>;
+  refreshedOAuth: {
+    access_token: string;
+    refresh_token?: string;
+    expires_at: string | null;
+    scope: string | null;
+  } | null;
+}> {
+  const mcpUrl = DIRECT_ENDPOINTS[req.provider]?.mcpUrl || req.mcp_url;
+  if (!ALLOWED_DEVICE_MCP_URLS.has(mcpUrl)) {
+    throw new Error('拒绝访问未在白名单内的题库 MCP 地址');
+  }
+
+  const runOnce = async (authHeaders: Record<string, string>): Promise<Record<string, unknown>> => {
+    if (req.mcp_method === 'tools/list') {
+      const tools = await probeMcpToolsDirectFromDevice(req.provider, authHeaders);
+      return { tools };
+    }
+    const baseHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      'MCP-Protocol-Version': MCP_PROTOCOL_VERSION,
+      ...authHeaders,
+    };
+    const initResp = await fetchWithTimeout(
+      mcpUrl,
+      {
+        method: 'POST',
+        headers: baseHeaders,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: MCP_PROTOCOL_VERSION,
+            capabilities: {},
+            clientInfo: { name: 'EduPi Mobile', version: '1.0.0' },
+          },
+        }),
+      },
+      18_000,
+    );
+    if (!initResp.ok) {
+      const errText = await initResp.text();
+      const err = new Error(`本机连接题库 MCP 失败（HTTP ${initResp.status}）：${errText.slice(0, 140)}`);
+      (err as Error & { httpStatus?: number }).httpStatus = initResp.status;
+      throw err;
+    }
+    const sessionId = initResp.headers.get('mcp-session-id');
+    const sessHeaders = sessionId ? { ...baseHeaders, 'Mcp-Session-Id': sessionId } : baseHeaders;
+    await fetchWithTimeout(
+      mcpUrl,
+      {
+        method: 'POST',
+        headers: sessHeaders,
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      },
+      6_000,
+    ).catch(() => {});
+
+    try {
+      const callResp = await fetchWithTimeout(
+        mcpUrl,
+        {
+          method: 'POST',
+          headers: sessHeaders,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 3,
+            method: 'tools/call',
+            params: {
+              name: req.tool_name || '',
+              arguments: req.tool_args || {},
+            },
+          }),
+        },
+        26_000,
+      );
+      const callText = await callResp.text();
+      if (!callResp.ok) {
+        const err = new Error(`题库工具执行失败（HTTP ${callResp.status}）：${callText.slice(0, 160)}`);
+        (err as Error & { httpStatus?: number }).httpStatus = callResp.status;
+        throw err;
+      }
+      const payload = parseMcpBody(callText, callResp.headers.get('content-type'));
+      if (payload.error && typeof payload.error === 'object') {
+        const errObj = payload.error as { message?: string; code?: number };
+        throw new Error(errObj.message || `MCP 错误 (${errObj.code ?? 'unknown'})`);
+      }
+      return { result: payload.result ?? {} };
+    } finally {
+      if (sessionId) {
+        void fetch(mcpUrl, { method: 'DELETE', headers: sessHeaders }).catch(() => {});
+      }
+    }
+  };
+
+  try {
+    const responseJson = await runOnce(req.auth_headers);
+    return { responseJson, refreshedOAuth: null };
+  } catch (err) {
+    const status = (err as Error & { httpStatus?: number })?.httpStatus;
+    if (status === 401 && req.oauth_refresh?.refresh_token && req.oauth_refresh?.client_id) {
+      const refreshed = await refreshDirectOAuthFromDevice({
+        tokenEndpoint: req.oauth_refresh.token_endpoint,
+        clientId: req.oauth_refresh.client_id,
+        refreshToken: req.oauth_refresh.refresh_token,
+      });
+      const responseJson = await runOnce({ Authorization: `Bearer ${refreshed.access_token}` });
+      return { responseJson, refreshedOAuth: refreshed };
+    }
+    throw err;
+  }
 }
 
 export async function exchangeDirectOAuthFromDevice(
@@ -288,7 +525,7 @@ export async function exchangeDirectOAuthFromDevice(
   refreshToken?: string;
   expiresAt: string | null;
   scope: string | null;
-  tools: { name: string; description: string }[];
+  tools: DirectMcpToolSummary[];
 }> {
   const form = new URLSearchParams({
     grant_type: 'authorization_code',

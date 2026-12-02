@@ -6,13 +6,20 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { type Href, usePathname, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 
 import {
   endAiLiveActivity,
   getLiveActivityStatus,
   startOrUpdateAiLiveActivity,
 } from 'edupi-duplex-audio';
-import { triggerUrgentCall } from '@/api';
+import {
+  claimDeviceMcpCall,
+  completeDeviceMcpCall,
+  getSupabaseClient,
+  triggerUrgentCall,
+} from '@/api';
+import { executeDeviceMcpRequestDirect } from '@/utils/questionBankDirect';
 import { AccountSheet } from '@/components/AccountSheet';
 import { CalendarImportSheet } from '@/components/CalendarImportSheet';
 import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
@@ -93,6 +100,16 @@ function resolveRouteForTarget(
       }
       return '/(tabs)/classes' as Href;
     }
+  }
+}
+
+let activeDeviceMcpDrainTrigger: (() => void) | null = null;
+
+export function triggerDeviceMcpBridgeDrain(): void {
+  try {
+    activeDeviceMcpDrainTrigger?.();
+  } catch {
+    // ignore
   }
 }
 
@@ -378,6 +395,117 @@ export function GlobalAppControlHost() {
   );
 
   useEffect(() => registerAppControlRuntime(runtime), [runtime]);
+
+  // M61: On-Device Mainland-IP Question Bank MCP Bridge (21cnjy & region-blocked providers)
+  // Executes cloud-queued `question_bank_mcp_call` tasks directly from the teacher's iPhone
+  // with zero overhead while idle: woken instantaneously by chat_messages Realtime updates
+  // (+ short burst checks during streaming turns and AppState resume).
+  const mcpDrainingRef = useRef(false);
+  const mcpBurstTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const drainPendingDeviceMcpCalls = useCallback(async () => {
+    const wsId = stateRef.current.workspaceId;
+    if (!wsId || mcpDrainingRef.current) return;
+    mcpDrainingRef.current = true;
+    try {
+      const runtimeId = `ios-device-${wsId.slice(0, 8)}`;
+      for (let loops = 0; loops < 4; loops += 1) {
+        const res = await claimDeviceMcpCall(wsId, runtimeId);
+        const claimed = res?.claimed;
+        if (!claimed?.request_id) break;
+        try {
+          const exec = await executeDeviceMcpRequestDirect(claimed);
+          await completeDeviceMcpCall(wsId, {
+            requestId: claimed.request_id,
+            ok: true,
+            responseJson: exec.responseJson,
+            refreshedOAuth: exec.refreshedOAuth,
+          });
+        } catch (execErr) {
+          await completeDeviceMcpCall(wsId, {
+            requestId: claimed.request_id,
+            ok: false,
+            errorMessage: execErr instanceof Error ? execErr.message : '本机执行题库 MCP 失败',
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // Non-fatal: transient network hiccup or auth not ready
+    } finally {
+      mcpDrainingRef.current = false;
+    }
+  }, []);
+
+  const scheduleMcpDrainBurst = useCallback(() => {
+    for (const t of mcpBurstTimersRef.current) clearTimeout(t);
+    mcpBurstTimersRef.current = [];
+    const delays = [0, 450, 1200, 2400, 4200, 6500, 9500, 13000, 17500, 22500];
+    for (const ms of delays) {
+      const id = setTimeout(() => {
+        void drainPendingDeviceMcpCalls();
+      }, ms);
+      mcpBurstTimersRef.current.push(id);
+    }
+  }, [drainPendingDeviceMcpCalls]);
+
+  useEffect(() => {
+    activeDeviceMcpDrainTrigger = scheduleMcpDrainBurst;
+    return () => {
+      if (activeDeviceMcpDrainTrigger === scheduleMcpDrainBurst) {
+        activeDeviceMcpDrainTrigger = null;
+      }
+    };
+  }, [scheduleMcpDrainBurst]);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    const supabase = getSupabaseClient();
+    const channel = supabase
+      .channel(`device-mcp-bridge:${workspaceId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'edupi',
+          table: 'chat_messages',
+          filter: `workspace_id=eq.${workspaceId}`,
+        },
+        (payload) => {
+          const row = payload.new as { role?: string; status?: string; tool_name?: string | null } | undefined;
+          if (!row) return;
+          if (
+            row.tool_name === 'cn21jy_edu_resource' ||
+            row.tool_name === 'jyeoo_question_bank' ||
+            (row.role === 'assistant' && row.status === 'streaming')
+          ) {
+            scheduleMcpDrainBurst();
+          } else if (row.role === 'assistant' && (row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled')) {
+            for (const t of mcpBurstTimersRef.current) clearTimeout(t);
+            mcpBurstTimersRef.current = [];
+          }
+        },
+      )
+      .subscribe();
+
+    const appSub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') {
+        void drainPendingDeviceMcpCalls();
+      }
+    });
+
+    // Check once on mount in case a request was already pending
+    const initTimer = setTimeout(() => {
+      void drainPendingDeviceMcpCalls();
+    }, 600);
+
+    return () => {
+      clearTimeout(initTimer);
+      for (const t of mcpBurstTimersRef.current) clearTimeout(t);
+      mcpBurstTimersRef.current = [];
+      appSub.remove();
+      void supabase.removeChannel(channel);
+    };
+  }, [drainPendingDeviceMcpCalls, scheduleMcpDrainBurst, workspaceId]);
 
   const quickSnapScene = (sheetParams.scene as QuickSnapScene | undefined) || 'board';
   const isOwnerAccount = Boolean(aiConfigQuery.data?.quota?.is_owner);

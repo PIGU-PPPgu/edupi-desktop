@@ -4013,7 +4013,7 @@ export async function saveQuestionBankClientCredentialsMobile(
     expiresAt?: string | null;
     scope?: string | null;
     apiKey?: string;
-    tools?: { name: string; description: string }[];
+    tools?: { name: string; description: string; inputSchema?: Record<string, unknown> }[];
   },
 ): Promise<{ ok: boolean; providers: QuestionBankProviderStatus[]; tool_count?: number }> {
   return chatFetch(workspaceId, {
@@ -4059,6 +4059,65 @@ export async function disconnectQuestionBankMobile(
     body: {
       action: 'question_bank_disconnect',
       provider,
+    },
+  });
+}
+
+export interface DeviceMcpClaimPayload {
+  request_id: string;
+  provider: QuestionBankProviderId;
+  mcp_url: string;
+  mcp_method: 'tools/list' | 'tools/call';
+  tool_name: string | null;
+  tool_args: Record<string, unknown>;
+  auth_headers: Record<string, string>;
+  oauth_refresh: {
+    client_id: string;
+    token_endpoint: string;
+    refresh_token: string;
+    redirect_uri: string;
+  } | null;
+}
+
+export async function claimDeviceMcpCall(
+  workspaceId: string,
+  runtimeId: string,
+): Promise<{ ok: boolean; claimed: DeviceMcpClaimPayload | null }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 12_000,
+    body: {
+      action: 'device_mcp_claim',
+      runtime_id: runtimeId,
+    },
+  });
+}
+
+export async function completeDeviceMcpCall(
+  workspaceId: string,
+  params: {
+    requestId: string;
+    ok: boolean;
+    responseJson?: Record<string, unknown>;
+    errorMessage?: string;
+    refreshedOAuth?: {
+      access_token: string;
+      refresh_token?: string;
+      expires_at: string | null;
+      scope: string | null;
+    } | null;
+  },
+): Promise<{ ok: boolean }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 15_000,
+    body: {
+      action: 'device_mcp_complete',
+      request_id: params.requestId,
+      ok: params.ok,
+      ...(params.responseJson ? { response_json: params.responseJson } : {}),
+      ...(params.errorMessage ? { error_message: params.errorMessage } : {}),
+      ...(params.refreshedOAuth ? { refreshed_oauth: params.refreshedOAuth } : {}),
     },
   });
 }

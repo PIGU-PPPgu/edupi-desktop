@@ -8,6 +8,7 @@ type AdminDb = any;
 export type QuestionBankProviderId = "jyeoo" | "21cnjy";
 
 export const MOBILE_OAUTH_REDIRECT_URI = "http://127.0.0.1:38421/oauth/callback";
+export const DEVICE_MCP_OPERATION = "question_bank_mcp_call";
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 
 export interface QuestionBankProviderConfig {
@@ -366,21 +367,34 @@ async function mcpJsonRpcRequest(input: {
   sessionId?: string | null;
   timeoutMs?: number;
 }): Promise<{ payload: Record<string, unknown>; sessionId: string | null }> {
+  const timeoutMs = input.timeoutMs ?? 25_000;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 25_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const resp = await fetch(input.mcpUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
-        ...(input.sessionId ? { "Mcp-Session-Id": input.sessionId } : {}),
-        ...input.headers,
-      },
-      body: JSON.stringify(input.body),
-      signal: controller.signal,
-    });
+    let resp: Response;
+    try {
+      resp = await fetch(input.mcpUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+          ...(input.sessionId ? { "Mcp-Session-Id": input.sessionId } : {}),
+          ...input.headers,
+        },
+        body: JSON.stringify(input.body),
+        signal: controller.signal,
+      });
+    } catch (fetchErr) {
+      const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+      if (
+        (fetchErr instanceof Error && fetchErr.name === "AbortError") ||
+        /abort|timed?\s*out/i.test(msg)
+      ) {
+        throw new Error(`题库 MCP 接口响应超时（已等待 ${Math.round(timeoutMs / 1000)} 秒），请稍后重试。`);
+      }
+      throw fetchErr;
+    }
     const nextSessionId = resp.headers.get("mcp-session-id") || input.sessionId || null;
     const text = await resp.text();
     if (!resp.ok) {
@@ -774,6 +788,34 @@ export async function saveQuestionBankApiKeyCloud(params: {
   };
 }
 
+function sanitizeQuestionBankTools(raw: unknown): QuestionBankToolSummary[] {
+  if (!Array.isArray(raw)) return [];
+  const out: QuestionBankToolSummary[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.name !== "string" || !rec.name.trim()) continue;
+    let inputSchema: Record<string, unknown> | undefined;
+    if (rec.inputSchema && typeof rec.inputSchema === "object" && !Array.isArray(rec.inputSchema)) {
+      try {
+        const serialized = JSON.stringify(rec.inputSchema);
+        if (serialized.length <= 24_000) {
+          inputSchema = rec.inputSchema as Record<string, unknown>;
+        }
+      } catch {
+        // ignore unserializable schema
+      }
+    }
+    out.push({
+      name: rec.name.trim().slice(0, 120),
+      description: typeof rec.description === "string" ? rec.description.slice(0, 2400) : "",
+      ...(inputSchema ? { inputSchema } : {}),
+    });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
 /**
  * Persists credentials already exchanged/verified on the teacher's Mainland-IP device
  * (used when overseas Cloud node hits site CDN region_block, e.g. 21cnjy.com).
@@ -825,15 +867,7 @@ export async function saveQuestionBankClientCredentialsCloud(params: {
         connectedAt: nowIso,
       };
 
-  const sanitizedTools = Array.isArray(params.tools)
-    ? params.tools
-        .filter((t) => t && typeof t.name === "string" && t.name.trim())
-        .slice(0, 40)
-        .map((t) => ({
-          name: String(t.name).slice(0, 120),
-          description: typeof t.description === "string" ? t.description.slice(0, 400) : "",
-        }))
-    : [];
+  const sanitizedTools = sanitizeQuestionBankTools(params.tools);
 
   const existing = await readConnectorRow(params.adminDb, params.workspaceId, params.provider);
   const prevMeta = (existing?.meta_json && typeof existing.meta_json === "object"
@@ -968,17 +1002,404 @@ async function withAutoRefreshCreds<T>(params: {
   }
 }
 
+function formatMcpToolCallResult(result: unknown): { ok: boolean; isError?: boolean; text: string; raw?: unknown } {
+  const rec = (result && typeof result === "object" ? result : {}) as {
+    content?: Array<{ type?: string; text?: string }>;
+    structuredContent?: unknown;
+    isError?: boolean;
+  };
+  let text = "";
+  if (Array.isArray(rec.content) && rec.content.length > 0) {
+    text = rec.content
+      .map((item) => (typeof item?.text === "string" ? item.text : JSON.stringify(item)))
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  if (rec.structuredContent && typeof rec.structuredContent === "object") {
+    const scJson = JSON.stringify(rec.structuredContent, null, 2);
+    if (!text) {
+      text = scJson;
+    } else if (scJson.length <= 6000 && !text.includes(scJson.slice(0, 60))) {
+      text = `${text}\n\n[structuredContent]\n${scJson}`;
+    }
+  }
+  if (!text) {
+    text = JSON.stringify(result, null, 2);
+  }
+  return {
+    ok: !rec.isError,
+    isError: Boolean(rec.isError),
+    text: text.slice(0, 18_000),
+  };
+}
+
+function shouldPreferDeviceBridge(provider: QuestionBankProviderId): boolean {
+  return provider === "21cnjy";
+}
+
+async function dispatchDeviceMcpBridge(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  actorId?: string;
+  provider: QuestionBankProviderId;
+  mcpMethod: "tools/list" | "tools/call";
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  waitMs?: number;
+}): Promise<Record<string, unknown>> {
+  const cfg = QUESTION_BANK_PROVIDERS[params.provider];
+  const row = await readConnectorRow(params.adminDb, params.workspaceId, params.provider);
+  const creds = (row?.credentials_json && typeof row.credentials_json === "object"
+    ? row.credentials_json
+    : {}) as StoredCredentials;
+  const hasCreds = Boolean(
+    (creds.authMode === "api_key" && creds.apiKey) || (creds.authMode === "oauth" && creds.accessToken),
+  );
+  if (!hasCreds || row?.enabled === false) {
+    throw new Error(`${cfg.name}尚未连接。请打开「设置 → 题库与教学资源」完成授权。`);
+  }
+
+  const requestId = `dmcp-${crypto.randomUUID().slice(0, 12)}`;
+  const nowIso = new Date().toISOString();
+  // SECURITY: NEVER persist API keys, OAuth tokens, or auth headers in core_rpc_bridge_queue!
+  await params.adminDb.from("core_rpc_bridge_queue").insert({
+    request_id: requestId,
+    workspace_id: params.workspaceId,
+    operation: DEVICE_MCP_OPERATION,
+    payload: {
+      provider: params.provider,
+      mcp_method: params.mcpMethod,
+      tool_name: params.toolName || null,
+      tool_args: params.toolArgs || {},
+    },
+    status: "pending",
+    created_by: params.actorId || null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  });
+
+  const maxWait = Math.min(45_000, Math.max(5_000, params.waitMs ?? 28_000));
+  const deadline = Date.now() + maxWait;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 300));
+    const { data } = await params.adminDb
+      .from("core_rpc_bridge_queue")
+      .select("status,response_json,error_message")
+      .eq("workspace_id", params.workspaceId)
+      .eq("request_id", requestId)
+      .maybeSingle();
+    if (data?.status === "completed") {
+      return (data.response_json && typeof data.response_json === "object"
+        ? (data.response_json as Record<string, unknown>)
+        : {});
+    }
+    if (data?.status === "failed") {
+      throw new Error(String(data.error_message || `${cfg.shortName}本机执行失败，请稍后重试`));
+    }
+  }
+
+  await params.adminDb
+    .from("core_rpc_bridge_queue")
+    .update({
+      status: "expired",
+      error_message: "device_mcp_bridge_timeout",
+      updated_at: new Date().toISOString(),
+    })
+    .eq("workspace_id", params.workspaceId)
+    .eq("request_id", requestId)
+    .in("status", ["pending", "claimed"]);
+
+  throw new Error(
+    `${cfg.shortName}需要由您的手机（前台打开 EduPi）或电脑端 EduPi 在中国大陆网络下代为执行，当前等待 ${Math.round(maxWait / 1000)} 秒未收到设备响应。请保持手机 EduPi 在前台或开启电脑端后再试一次。`,
+  );
+}
+
+export async function claimDeviceMcpCallCloud(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  runtimeId: string;
+}): Promise<{
+  ok: true;
+  claimed: null | {
+    request_id: string;
+    provider: QuestionBankProviderId;
+    mcp_url: string;
+    mcp_method: "tools/list" | "tools/call";
+    tool_name: string | null;
+    tool_args: Record<string, unknown>;
+    auth_headers: Record<string, string>;
+    oauth_refresh: {
+      client_id: string;
+      token_endpoint: string;
+      refresh_token: string;
+      redirect_uri: string;
+    } | null;
+  };
+  external_send: false;
+}> {
+  const freshCutoffIso = new Date(Date.now() - 60_000).toISOString();
+  const { data } = await params.adminDb
+    .from("core_rpc_bridge_queue")
+    .select("*")
+    .eq("workspace_id", params.workspaceId)
+    .eq("operation", DEVICE_MCP_OPERATION)
+    .eq("status", "pending")
+    .gte("created_at", freshCutoffIso)
+    .order("created_at", { ascending: true })
+    .limit(1);
+
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row || typeof row.request_id !== "string") {
+    return { ok: true, claimed: null, external_send: false };
+  }
+
+  const { data: updated } = await params.adminDb
+    .from("core_rpc_bridge_queue")
+    .update({
+      status: "claimed",
+      claimed_by_runtime: params.runtimeId.slice(0, 120),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("workspace_id", params.workspaceId)
+    .eq("request_id", row.request_id)
+    .eq("status", "pending")
+    .select("*")
+    .maybeSingle();
+
+  if (!updated) {
+    return { ok: true, claimed: null, external_send: false };
+  }
+
+  const payload = (updated.payload && typeof updated.payload === "object"
+    ? updated.payload
+    : {}) as Record<string, unknown>;
+  const provider = isQuestionBankProvider(payload.provider) ? payload.provider : null;
+  const mcpMethod = payload.mcp_method === "tools/list" ? "tools/list" : "tools/call";
+  if (!provider) {
+    await params.adminDb
+      .from("core_rpc_bridge_queue")
+      .update({ status: "failed", error_message: "invalid_provider", updated_at: new Date().toISOString() })
+      .eq("workspace_id", params.workspaceId)
+      .eq("request_id", updated.request_id);
+    return { ok: true, claimed: null, external_send: false };
+  }
+
+  const connRow = await readConnectorRow(params.adminDb, params.workspaceId, provider);
+  const creds = (connRow?.credentials_json && typeof connRow.credentials_json === "object"
+    ? connRow.credentials_json
+    : {}) as StoredCredentials;
+
+  let authHeaders: Record<string, string>;
+  try {
+    if (connRow?.enabled === false) {
+      throw new Error(`${QUESTION_BANK_PROVIDERS[provider].shortName}尚未启用`);
+    }
+    authHeaders = buildAuthHeaders(provider, creds);
+  } catch (err) {
+    await params.adminDb
+      .from("core_rpc_bridge_queue")
+      .update({
+        status: "failed",
+        error_message: err instanceof Error ? err.message : "missing_credentials",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", params.workspaceId)
+      .eq("request_id", updated.request_id);
+    return { ok: true, claimed: null, external_send: false };
+  }
+
+  const cfg = QUESTION_BANK_PROVIDERS[provider];
+  return {
+    ok: true,
+    claimed: {
+      request_id: String(updated.request_id),
+      provider,
+      mcp_url: cfg.mcpUrl,
+      mcp_method: mcpMethod,
+      tool_name: typeof payload.tool_name === "string" ? payload.tool_name : null,
+      tool_args:
+        payload.tool_args && typeof payload.tool_args === "object" && !Array.isArray(payload.tool_args)
+          ? (payload.tool_args as Record<string, unknown>)
+          : {},
+      auth_headers: authHeaders,
+      oauth_refresh:
+        creds.authMode === "oauth" && creds.refreshToken && creds.clientId
+          ? {
+              client_id: creds.clientId,
+              token_endpoint: creds.tokenEndpoint || `${cfg.defaultAuthServer}/oauth/token`,
+              refresh_token: creds.refreshToken,
+              redirect_uri: creds.redirectUri || MOBILE_OAUTH_REDIRECT_URI,
+            }
+          : null,
+    },
+    external_send: false,
+  };
+}
+
+export async function completeDeviceMcpCallCloud(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  actorId: string;
+  requestId: string;
+  ok: boolean;
+  responseJson?: Record<string, unknown>;
+  errorMessage?: string;
+  refreshedOAuth?: {
+    access_token?: string;
+    refresh_token?: string;
+    expires_at?: string | null;
+    scope?: string | null;
+  } | null;
+}): Promise<{ ok: boolean; external_send: false }> {
+  const { data: existingReq } = await params.adminDb
+    .from("core_rpc_bridge_queue")
+    .select("request_id,operation,payload,status")
+    .eq("workspace_id", params.workspaceId)
+    .eq("request_id", params.requestId)
+    .eq("operation", DEVICE_MCP_OPERATION)
+    .maybeSingle();
+
+  if (!existingReq) {
+    return { ok: false, external_send: false };
+  }
+
+  const payload = (existingReq.payload && typeof existingReq.payload === "object"
+    ? existingReq.payload
+    : {}) as Record<string, unknown>;
+  const provider = isQuestionBankProvider(payload.provider) ? payload.provider : null;
+  const nowIso = new Date().toISOString();
+
+  // Persist refreshed OAuth token if device performed a Mainland-IP refresh
+  if (provider && params.refreshedOAuth && typeof params.refreshedOAuth.access_token === "string" && params.refreshedOAuth.access_token.trim()) {
+    const connRow = await readConnectorRow(params.adminDb, params.workspaceId, provider);
+    if (connRow && connRow.credentials_json && typeof connRow.credentials_json === "object") {
+      const nextCreds: StoredCredentials = {
+        ...connRow.credentials_json,
+        accessToken: params.refreshedOAuth.access_token.trim(),
+        ...(typeof params.refreshedOAuth.refresh_token === "string" && params.refreshedOAuth.refresh_token.trim()
+          ? { refreshToken: params.refreshedOAuth.refresh_token.trim() }
+          : {}),
+        ...(params.refreshedOAuth.expires_at !== undefined ? { expiresAt: params.refreshedOAuth.expires_at } : {}),
+        ...(params.refreshedOAuth.scope !== undefined ? { scope: params.refreshedOAuth.scope } : {}),
+      };
+      await params.adminDb
+        .from("workspace_connectors")
+        .update({ credentials_json: nextCreds, last_error: null, updated_by: params.actorId, updated_at: nowIso })
+        .eq("workspace_id", params.workspaceId)
+        .eq("connector_id", provider);
+    }
+  }
+
+  // Persist discovered tools (including inputSchema) when tools/list completes via device bridge
+  if (provider && params.ok && payload.mcp_method === "tools/list" && Array.isArray(params.responseJson?.tools)) {
+    const sanitized = sanitizeQuestionBankTools(params.responseJson.tools);
+    if (sanitized.length > 0) {
+      const connRow = await readConnectorRow(params.adminDb, params.workspaceId, provider);
+      const prevMeta = (connRow?.meta_json && typeof connRow.meta_json === "object"
+        ? connRow.meta_json
+        : {}) as StoredMeta;
+      await params.adminDb
+        .from("workspace_connectors")
+        .update({
+          meta_json: {
+            ...prevMeta,
+            tools: sanitized,
+            summary: `${QUESTION_BANK_PROVIDERS[provider].shortName}已通过本机国内网络同步（${sanitized.length} 个工具）`,
+          },
+          last_status: "ok",
+          last_error: null,
+          last_tested_at: nowIso,
+          updated_by: params.actorId,
+          updated_at: nowIso,
+        })
+        .eq("workspace_id", params.workspaceId)
+        .eq("connector_id", provider);
+    }
+  }
+
+  const { data: doneRow } = await params.adminDb
+    .from("core_rpc_bridge_queue")
+    .update({
+      status: params.ok ? "completed" : "failed",
+      response_json: params.responseJson ?? null,
+      error_message: params.errorMessage ? params.errorMessage.slice(0, 600) : null,
+      updated_at: nowIso,
+    })
+    .eq("workspace_id", params.workspaceId)
+    .eq("request_id", params.requestId)
+    .eq("operation", DEVICE_MCP_OPERATION)
+    .select("request_id")
+    .maybeSingle();
+
+  return { ok: Boolean(doneRow), external_send: false };
+}
+
 export async function testAndListQuestionBankToolsCloud(params: {
   adminDb: AdminDb;
   workspaceId: string;
   provider: QuestionBankProviderId;
+  actorId?: string;
+  allowCached?: boolean;
 }): Promise<{ tools: QuestionBankToolSummary[]; providers: PublicQuestionBankStatus[] }> {
-  const { result: tools, meta } = await withAutoRefreshCreds({
-    adminDb: params.adminDb,
-    workspaceId: params.workspaceId,
-    provider: params.provider,
-    run: (creds) => fetchToolsWithCreds(params.provider, creds),
-  });
+  const row = await readConnectorRow(params.adminDb, params.workspaceId, params.provider);
+  const cachedMeta = (row?.meta_json && typeof row.meta_json === "object" ? row.meta_json : {}) as StoredMeta;
+  const cachedTools = sanitizeQuestionBankTools(cachedMeta.tools);
+
+  // For Mainland-only providers (e.g. 21cnjy), return full cached catalog (with inputSchema) instantaneously,
+  // or bridge to the teacher's active iPhone/Desktop on Mainland China IP!
+  if (shouldPreferDeviceBridge(params.provider)) {
+    const hasSchema = cachedTools.length > 0 && cachedTools.some((t) => Boolean(t.inputSchema));
+    if (params.allowCached && hasSchema) {
+      return {
+        tools: cachedTools,
+        providers: await listQuestionBankStatusesCloud(params.adminDb, params.workspaceId),
+      };
+    }
+    const bridgeRes = await dispatchDeviceMcpBridge({
+      adminDb: params.adminDb,
+      workspaceId: params.workspaceId,
+      actorId: params.actorId,
+      provider: params.provider,
+      mcpMethod: "tools/list",
+      waitMs: 24_000,
+    });
+    const tools = sanitizeQuestionBankTools(bridgeRes.tools);
+    return {
+      tools: tools.length > 0 ? tools : cachedTools,
+      providers: await listQuestionBankStatusesCloud(params.adminDb, params.workspaceId),
+    };
+  }
+
+  let tools: QuestionBankToolSummary[];
+  let meta: StoredMeta;
+  try {
+    const res = await withAutoRefreshCreds({
+      adminDb: params.adminDb,
+      workspaceId: params.workspaceId,
+      provider: params.provider,
+      run: (creds) => fetchToolsWithCreds(params.provider, creds),
+    });
+    tools = res.result;
+    meta = res.meta;
+  } catch (err) {
+    if (err instanceof McpHttpError && err.status === 403 && /region_block|中国大陆/i.test(err.message)) {
+      const bridgeRes = await dispatchDeviceMcpBridge({
+        adminDb: params.adminDb,
+        workspaceId: params.workspaceId,
+        actorId: params.actorId,
+        provider: params.provider,
+        mcpMethod: "tools/list",
+        waitMs: 24_000,
+      });
+      const bridgedTools = sanitizeQuestionBankTools(bridgeRes.tools);
+      return {
+        tools: bridgedTools.length > 0 ? bridgedTools : cachedTools,
+        providers: await listQuestionBankStatusesCloud(params.adminDb, params.workspaceId),
+      };
+    }
+    throw err;
+  }
+
   const nowIso = new Date().toISOString();
   await params.adminDb
     .from("workspace_connectors")
@@ -1008,49 +1429,65 @@ export async function callQuestionBankToolCloud(params: {
   provider: QuestionBankProviderId;
   toolName: string;
   toolArgs: Record<string, unknown>;
+  actorId?: string;
 }): Promise<{ ok: boolean; isError?: boolean; text: string; raw?: unknown }> {
-  const cfg = QUESTION_BANK_PROVIDERS[params.provider];
-  const { result } = await withAutoRefreshCreds({
-    adminDb: params.adminDb,
-    workspaceId: params.workspaceId,
-    provider: params.provider,
-    run: (creds) =>
-      runMcpSession(params.provider, creds, async (sessionId, headers) => {
-        const res = await mcpJsonRpcRequest({
-          mcpUrl: cfg.mcpUrl,
-          headers,
-          sessionId,
-          body: {
-            jsonrpc: "2.0",
-            id: 3,
-            method: "tools/call",
-            params: {
-              name: params.toolName,
-              arguments: params.toolArgs,
-            },
-          },
-          timeoutMs: 35_000,
-        });
-        return res.payload.result ?? {};
-      }),
-  });
-
-  const rec = (result && typeof result === "object" ? result : {}) as {
-    content?: Array<{ type?: string; text?: string }>;
-    isError?: boolean;
-  };
-  let text = "";
-  if (Array.isArray(rec.content) && rec.content.length > 0) {
-    text = rec.content
-      .map((item) => (typeof item?.text === "string" ? item.text : JSON.stringify(item)))
-      .filter(Boolean)
-      .join("\n\n");
-  } else {
-    text = JSON.stringify(result, null, 2);
+  if (shouldPreferDeviceBridge(params.provider)) {
+    const bridgeRes = await dispatchDeviceMcpBridge({
+      adminDb: params.adminDb,
+      workspaceId: params.workspaceId,
+      actorId: params.actorId,
+      provider: params.provider,
+      mcpMethod: "tools/call",
+      toolName: params.toolName,
+      toolArgs: params.toolArgs,
+      waitMs: 32_000,
+    });
+    return formatMcpToolCallResult(bridgeRes.result ?? bridgeRes);
   }
-  return {
-    ok: !rec.isError,
-    isError: Boolean(rec.isError),
-    text: text.slice(0, 18_000),
-  };
+
+  const cfg = QUESTION_BANK_PROVIDERS[params.provider];
+  // Jyeoo AI paper generation (`create_paper`) routinely takes 45-90s; give it a generous 110s timeout.
+  const callTimeoutMs = params.toolName === "create_paper" ? 110_000 : 45_000;
+  try {
+    const { result } = await withAutoRefreshCreds({
+      adminDb: params.adminDb,
+      workspaceId: params.workspaceId,
+      provider: params.provider,
+      run: (creds) =>
+        runMcpSession(params.provider, creds, async (sessionId, headers) => {
+          const res = await mcpJsonRpcRequest({
+            mcpUrl: cfg.mcpUrl,
+            headers,
+            sessionId,
+            body: {
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: {
+                name: params.toolName,
+                arguments: params.toolArgs,
+              },
+            },
+            timeoutMs: callTimeoutMs,
+          });
+          return res.payload.result ?? {};
+        }),
+    });
+    return formatMcpToolCallResult(result);
+  } catch (err) {
+    if (err instanceof McpHttpError && err.status === 403 && /region_block|中国大陆/i.test(err.message)) {
+      const bridgeRes = await dispatchDeviceMcpBridge({
+        adminDb: params.adminDb,
+        workspaceId: params.workspaceId,
+        actorId: params.actorId,
+        provider: params.provider,
+        mcpMethod: "tools/call",
+        toolName: params.toolName,
+        toolArgs: params.toolArgs,
+        waitMs: 32_000,
+      });
+      return formatMcpToolCallResult(bridgeRes.result ?? bridgeRes);
+    }
+    throw err;
+  }
 }

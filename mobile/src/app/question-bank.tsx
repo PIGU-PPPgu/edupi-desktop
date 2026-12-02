@@ -36,6 +36,7 @@ import {
   type QuestionBankProviderId,
   type QuestionBankProviderStatus,
 } from '@/api';
+import { triggerDeviceMcpBridgeDrain } from '@/components/GlobalAppControlHost';
 import {
   exchangeDirectOAuthFromDevice,
   probeMcpToolsDirectFromDevice,
@@ -401,6 +402,11 @@ export default function QuestionBankScreen() {
     triggerLightHaptic();
     setBusyProvider(item.id);
     try {
+      // For Mainland-only providers (21cnjy), kick the on-device MCP bridge right after calling cloud test
+      // so the iPhone immediately claims & executes tools/list over Mainland network!
+      if (item.id === '21cnjy') {
+        setTimeout(() => triggerDeviceMcpBridgeDrain(), 250);
+      }
       const res = await testQuestionBankMobile(workspaceId, item.id);
       if (Array.isArray(res.providers)) {
         setProviders(res.providers);

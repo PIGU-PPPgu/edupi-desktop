@@ -163,6 +163,8 @@ import {
   type ZhixueStoredCredentials,
 } from "./zhixue.ts";
 import {
+  claimDeviceMcpCallCloud,
+  completeDeviceMcpCallCloud,
   disconnectQuestionBankCloud,
   exchangeQuestionBankOAuthCloud,
   isQuestionBankProvider,
@@ -6026,6 +6028,7 @@ async function handlePost(request: Request): Promise<Response> {
         adminDb: context.adminDb,
         workspaceId: context.workspaceId,
         provider: body.provider,
+        actorId: context.user.id,
       });
       return json({
         ok: true,
@@ -6040,6 +6043,46 @@ async function handlePost(request: Request): Promise<Response> {
         err instanceof Error ? err.message : "题库连接测试失败",
       );
     }
+  }
+
+  if (action === "device_mcp_claim") {
+    const runtimeId = text(body.runtime_id, 120) || "mobile-device";
+    return json(
+      await claimDeviceMcpCallCloud({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        runtimeId,
+      }),
+    );
+  }
+
+  if (action === "device_mcp_complete") {
+    const reqIdMcp = text(body.request_id, 120);
+    if (!reqIdMcp) throw new ApiError(400, "invalid_request", "缺少 request_id");
+    const respObj = body.response_json && typeof body.response_json === "object" && !Array.isArray(body.response_json)
+      ? (body.response_json as Record<string, unknown>)
+      : undefined;
+    const refreshedOAuth =
+      body.refreshed_oauth && typeof body.refreshed_oauth === "object" && !Array.isArray(body.refreshed_oauth)
+        ? (body.refreshed_oauth as {
+            access_token?: string;
+            refresh_token?: string;
+            expires_at?: string | null;
+            scope?: string | null;
+          })
+        : null;
+    return json(
+      await completeDeviceMcpCallCloud({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        actorId: context.user.id,
+        requestId: reqIdMcp,
+        ok: body.ok !== false,
+        responseJson: respObj,
+        errorMessage: text(body.error_message, 600) || undefined,
+        refreshedOAuth,
+      }),
+    );
   }
 
   if (action === "question_bank_disconnect") {

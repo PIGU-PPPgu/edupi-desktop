@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 49;
+  return 50;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 50,
+    version: '1.0.0',
+    date: '2026-12-02',
+    title: '21 世纪教育本机直连桥接全面打通 × 菁优网智能组卷长超时加固',
+    summary: '彻底解决海外云端调用 21 世纪教育题库触发地域限制（403 region_block）的问题：云端对话调用 21 世纪教育工具时，自动安全桥接至您手机（前台）或电脑端 EduPi 的中国大陆网络本机直连执行并秒级回传；同步将菁优网智能组卷（create_paper）超时放宽至 110 秒，根治 35 秒误中断。',
+    highlights: [
+      {
+        icon: 'books.vertical.fill',
+        title: '21 世纪教育 MCP 走手机/电脑本机国内网络静默执行',
+        desc: '在对话中搜课件、查教案、看预览与获取下载直链时，iPhone 前台或电脑端 EduPi 会自动通过本机国内网络直连 21 世纪教育官方 MCP 并回传结果，不再被海外云端地域拦截。',
+      },
+      {
+        icon: 'doc.text.magnifyingglass',
+        title: '菁优网智能组卷超时放宽至 110 秒，彻底消除误中断',
+        desc: '针对菁优网 AI 组卷（create_paper）耗时较长的特点，将等待超时从 35 秒提升至 110 秒，并优化超时可读中文提示，告别「提示信号中断」。',
+      },
+      {
+        icon: 'lock.shield.fill',
+        title: '桥接队列零明文凭证落盘 + 严格域名白名单保护',
+        desc: '桥接队列表绝不存储任何 API Key 或 OAuth Token，仅在认证设备领单时经 TLS 内存态下发，并严格校验官方题库域名白名单，支持 401 令牌过期自动在本机国内网络无感续期。',
+      },
+    ],
+  },
   {
     build_number: 49,
     version: '1.0.0',

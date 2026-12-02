@@ -245,6 +245,7 @@ export async function claimDesktopCoreRpc(adminDb: AdminDb, workspaceId: string,
     .select("*")
     .eq("workspace_id", workspaceId)
     .eq("status", "pending")
+    .neq("operation", "question_bank_mcp_call")
     .order("created_at", { ascending: true })
     .limit(1);
   const row = Array.isArray(data) ? data[0] : null;
