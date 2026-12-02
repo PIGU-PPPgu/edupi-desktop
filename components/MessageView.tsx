@@ -44,6 +44,16 @@ const CORE_V2_TOOL_LABELS: Readonly<Record<string, string>> = {
   edu_memory_and_rsi: "记忆溯源与习惯演进",
 };
 
+const CORE_V2_ACTION_LABELS: Readonly<Record<string, string>> = {
+  solve_system: "解方程组",
+  solve_inequality: "解不等式",
+  verify_step_chain: "分步推演验算",
+  render_docx_report: "生成 Word 文档",
+  render_xlsx_workbook: "生成 Excel 表格",
+  render_pptx_deck: "生成 PPT 课件",
+  verify_artifact: "独立回读验真",
+};
+
 const MAX_THINKING_CACHE_ENTRIES = 100;
 const thinkingContentCache = new Map<string, Promise<string>>();
 
@@ -1611,6 +1621,31 @@ function getToolPreview(block: ToolCallContent): string {
   if (!input || typeof input !== "object") return "";
   const keys = Object.keys(input);
   if (keys.length === 0) return "";
+
+  const actionKey = typeof input.action === "string" ? input.action.trim() : "";
+  if (block.toolName in CORE_V2_TOOL_LABELS && actionKey in CORE_V2_ACTION_LABELS) {
+    const label = CORE_V2_ACTION_LABELS[actionKey];
+    if (Array.isArray(input.equations) && input.equations.length > 0) {
+      return `${label} · ${input.equations.map((item) => String(item)).join("; ")}`.slice(0, 120);
+    }
+    if (typeof input.inequality === "string" && input.inequality.trim()) {
+      return `${label} · ${input.inequality.trim()}`.slice(0, 120);
+    }
+    if (Array.isArray(input.steps) && input.steps.length > 0) {
+      return `${label} · ${input.steps.length} 步`.slice(0, 120);
+    }
+    const rawPath =
+      typeof input.output_path === "string" && input.output_path.trim()
+        ? input.output_path.trim()
+        : typeof input.file_path === "string" && input.file_path.trim()
+          ? input.file_path.trim()
+          : "";
+    if (rawPath) {
+      const base = rawPath.split(/[\\/]/).filter(Boolean).at(-1) || rawPath;
+      return `${label} · ${base}`.slice(0, 120);
+    }
+    return label;
+  }
 
   // Common tool input patterns
   if ("command" in input) return String(input.command).slice(0, 120);

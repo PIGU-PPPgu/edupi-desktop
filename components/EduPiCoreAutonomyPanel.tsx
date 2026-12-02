@@ -20,13 +20,16 @@ type CoreV2Payload = {
   science_sandbox?: {
     checked_at: string;
     available: boolean;
+    full_office_ready?: boolean;
     python_bin_label: string;
+    missing_packages?: string[];
     packages: {
       sympy: string | null;
       ortools: boolean;
       scipy: string | null;
       docx: string | null;
       openpyxl: string | null;
+      pptx: string | null;
     };
   } | null;
   workspace_scan?: {
@@ -575,6 +578,37 @@ export function EduPiCoreAutonomyPanel({
     await postAction("core-v2-probe", "/api/edupi/core-v2", { action: "probe_sandbox" }, "已刷新本地精准算力环境探测结果");
   };
 
+  const installCoreV2Sandbox = async () => {
+    setBusy("core-v2-install-sandbox");
+    setFeedback(null);
+    try {
+      const response = await fetch("/api/edupi/core-v2", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "install_science_sandbox" }),
+      });
+      const data = await response.json().catch(() => ({})) as CoreV2Payload & {
+        error?: string;
+        sandbox_install?: { ok?: boolean; venv_dir_label?: string; installed_packages?: string[] };
+      };
+      if (!response.ok || data.ok === false) {
+        throw new Error(data.error || "安装本地科学算法沙箱失败");
+      }
+      setCoreV2(data);
+      await loadAll();
+      const count = data.sandbox_install?.installed_packages?.length ?? 6;
+      setFeedback({
+        kind: "info",
+        text: `已安装并验证 ${count} 项白名单科学计算与 Office 依赖（${data.sandbox_install?.venv_dir_label || "~/.edupi/science-venv"}）`,
+      });
+      onChanged?.();
+    } catch (error) {
+      setFeedback({ kind: "error", text: error instanceof Error ? error.message : "安装本地科学算法沙箱失败" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const coreReady = Boolean(coreV2?.ok || l5?.ok || webIntel?.ok || rsi?.ok);
   const workspaceItems = l5?.workspace ?? [];
   const intelItems = webIntel?.items ?? [];
@@ -648,7 +682,15 @@ export function EduPiCoreAutonomyPanel({
                   <span>正交高杠杆工具</span>
                 </div>
                 <div>
-                  <strong>{coreV2?.science_sandbox?.available ? "已就绪" : "待配置"}</strong>
+                  <strong>
+                    {!coreV2?.science_sandbox
+                      ? (loading ? "检测中…" : "待配置")
+                      : coreV2.science_sandbox.full_office_ready
+                        ? "已就绪"
+                        : coreV2.science_sandbox.available
+                          ? "部分就绪"
+                          : "待配置"}
+                  </strong>
                   <span>本地精准算力环境</span>
                 </div>
               </div>
@@ -656,15 +698,56 @@ export function EduPiCoreAutonomyPanel({
               <div className="edupi-autonomy-subblock">
                 <div className="edupi-autonomy-list__title">
                   <h3>本地精准算力沙箱（{coreV2?.core_commit?.slice(0, 8) || "8e7bc170"}）</h3>
-                  <button type="button" disabled={Boolean(busy)} onClick={() => void probeCoreV2Sandbox()}>
-                    {busy === "core-v2-probe" ? "检测中…" : "重新检测"}
-                  </button>
+                  <div className="edupi-autonomy-list__actions">
+                    {coreV2?.science_sandbox && !coreV2.science_sandbox.full_office_ready ? (
+                      <button
+                        type="button"
+                        disabled={Boolean(busy)}
+                        onClick={() => void installCoreV2Sandbox()}
+                      >
+                        {busy === "core-v2-install-sandbox"
+                          ? "安装中…"
+                          : coreV2.science_sandbox.available
+                            ? "补齐缺失依赖"
+                            : "一键安装沙箱"}
+                      </button>
+                    ) : null}
+                    <button type="button" disabled={Boolean(busy)} onClick={() => void probeCoreV2Sandbox()}>
+                      {busy === "core-v2-probe" ? "检测中…" : "重新检测"}
+                    </button>
+                  </div>
                 </div>
                 <p>
-                  {coreV2?.science_sandbox?.available
-                    ? `已连接 ${coreV2.science_sandbox.python_bin_label}`
-                    : "未检测到本地科学环境"}
+                  {!coreV2?.science_sandbox
+                    ? (loading ? "正在检测本地科学计算与 Office 成品依赖…" : "暂未读取到本地科学环境，可点击「重新检测」。")
+                    : coreV2.science_sandbox.full_office_ready
+                      ? `已连接 ${coreV2.science_sandbox.python_bin_label}，6 项科学计算与 Office 成品引擎全部就绪。`
+                      : coreV2.science_sandbox.available
+                        ? `已连接 ${coreV2.science_sandbox.python_bin_label}，缺 ${coreV2.science_sandbox.missing_packages?.join("、") || "部分依赖"}，可点击「补齐缺失依赖」自动安装固定白名单包。`
+                        : "未检测到完整本地科学环境，点击「一键安装沙箱」将自动在 ~/.edupi/science-venv 安装 6 项白名单依赖。"}
                 </p>
+                {coreV2?.science_sandbox?.packages ? (
+                  <div className="edupi-autonomy-card__pills" aria-label="本地科学算法与文档依赖状态">
+                    <span className={`edupi-autonomy-pill${coreV2.science_sandbox.packages.sympy ? " is-active" : ""}`}>
+                      SymPy 验算 · {coreV2.science_sandbox.packages.sympy || "未装"}
+                    </span>
+                    <span className={`edupi-autonomy-pill${coreV2.science_sandbox.packages.ortools ? " is-active" : ""}`}>
+                      OR-Tools 排座 · {coreV2.science_sandbox.packages.ortools ? "已就绪" : "未装"}
+                    </span>
+                    <span className={`edupi-autonomy-pill${coreV2.science_sandbox.packages.scipy ? " is-active" : ""}`}>
+                      SciPy 统计 · {coreV2.science_sandbox.packages.scipy || "未装"}
+                    </span>
+                    <span className={`edupi-autonomy-pill${coreV2.science_sandbox.packages.docx ? " is-active" : ""}`}>
+                      Word · {coreV2.science_sandbox.packages.docx || "未装"}
+                    </span>
+                    <span className={`edupi-autonomy-pill${coreV2.science_sandbox.packages.openpyxl ? " is-active" : ""}`}>
+                      Excel · {coreV2.science_sandbox.packages.openpyxl || "未装"}
+                    </span>
+                    <span className={`edupi-autonomy-pill${coreV2.science_sandbox.packages.pptx ? " is-active" : ""}`}>
+                      PPT · {coreV2.science_sandbox.packages.pptx || "未装"}
+                    </span>
+                  </div>
+                ) : null}
               </div>
 
               {coreV2?.anticipatory ? (
