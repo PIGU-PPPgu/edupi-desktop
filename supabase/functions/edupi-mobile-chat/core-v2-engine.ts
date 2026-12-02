@@ -1228,13 +1228,14 @@ function resolveMaxAllowedRow(
   rows: number,
   frontRowMaxIndex: number,
 ): number {
+  let limit = rows - 1;
   if (typeof student.max_row === "number" && Number.isFinite(student.max_row)) {
-    return Math.max(0, Math.min(rows - 1, Math.floor(student.max_row)));
+    limit = Math.min(limit, Math.max(0, Math.floor(student.max_row)));
   }
   if (student.needs_front_row || student.front_row) {
-    return Math.max(0, Math.min(frontRowMaxIndex, rows - 1));
+    limit = Math.min(limit, Math.max(0, frontRowMaxIndex));
   }
-  return rows - 1;
+  return limit;
 }
 
 export function verifyCloudSeatingChart(params: {

@@ -332,6 +332,28 @@ await test("7. Pure-TS deterministic seating CSP solver & verifier enforce front
   assert.equal(infeasible.ok, true);
   assert.equal(infeasible.feasible, false);
   assert.equal(infeasible.reason, "front_row_capacity_exceeded");
+
+  // Regression: explicit max_row and needs_front_row must intersect (stricter bound wins)
+  const intersectedInfeasible = solveCloudSeatingChart({
+    rows: 3,
+    cols: 1,
+    students: [
+      { id: "a", needs_front_row: true, max_row: 2 },
+      { id: "b", needs_front_row: true, max_row: 2 },
+    ],
+    front_row_max_index: 0,
+  });
+  assert.equal(intersectedInfeasible.feasible, false);
+  assert.equal(intersectedInfeasible.reason, "front_row_capacity_exceeded");
+  const intersectedVerify = verifyCloudSeatingChart({
+    rows: 3,
+    cols: 1,
+    students: [{ id: "a", needs_front_row: true, max_row: 2 }],
+    assignments: [{ student_id: "a", row: 1, col: 0 }],
+    front_row_max_index: 0,
+  });
+  assert.equal(intersectedVerify.verified, false);
+  assert.ok(intersectedVerify.violations.some((v) => v.code === "front_row_violation"));
 });
 
 await test("8. Pure-TS deterministic balanced groups solver & verifier achieve low score spread with 0 forbidden conflicts", () => {
