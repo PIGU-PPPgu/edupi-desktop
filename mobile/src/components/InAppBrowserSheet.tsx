@@ -47,6 +47,13 @@ export interface InAppDownloadedFile {
   sizeBytes: number;
 }
 
+export interface InAppBrowserViewProps {
+  url: string;
+  initialTitle?: string;
+  onClose: () => void;
+  onSendFileToChat: (file: InAppDownloadedFile) => void;
+}
+
 export interface InAppBrowserSheetProps {
   visible: boolean;
   url: string | null;
@@ -56,6 +63,27 @@ export interface InAppBrowserSheetProps {
 }
 
 const DIRECT_BINARY_EXT_RE = /\.(docx|doc|pdf|pptx|ppt|xlsx|xls|zip|rar)$/i;
+
+export function normalizeInAppBrowserUrl(rawUrl: string): string {
+  const clean = rawUrl.trim();
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === 'http:' &&
+      (host === 'jyeoo.com' ||
+        host.endsWith('.jyeoo.com') ||
+        host === '21cnjy.com' ||
+        host.endsWith('.21cnjy.com'))
+    ) {
+      parsed.protocol = 'https:';
+      return parsed.toString();
+    }
+  } catch {
+    // keep raw url
+  }
+  return clean;
+}
 
 // Lightweight injected helper strictly for:
 // 1) Forwarding user-clicked client-side `blob:` / `data:` download anchors to React Native
@@ -173,30 +201,30 @@ function extractHost(rawUrl: string): string {
   }
 }
 
-export function InAppBrowserSheet({
-  visible,
+export function InAppBrowserView({
   url,
   initialTitle,
   onClose,
   onSendFileToChat,
-}: InAppBrowserSheetProps) {
+}: InAppBrowserViewProps) {
   const { colors, isDark, radii } = useTheme();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
   const { workspaceId } = useSession();
   const queryClient = useQueryClient();
 
+  const normalizedInitialUrl = useMemo(() => normalizeInAppBrowserUrl(url || ''), [url]);
   const webRef = useRef<React.ComponentRef<typeof WebView>>(null);
-  const currentUrlRef = useRef<string>(url || '');
+  const currentUrlRef = useRef<string>(normalizedInitialUrl);
   const pageTitleRef = useRef<string>(initialTitle || '');
   const downloadInFlightRef = useRef(false);
 
-  const [sourceUrl, setSourceUrl] = useState<string>(url || '');
-  const [currentUrl, setCurrentUrl] = useState<string>(url || '');
+  const [sourceUrl, setSourceUrl] = useState<string>(normalizedInitialUrl);
+  const [currentUrl, setCurrentUrl] = useState<string>(normalizedInitialUrl);
   const [pageTitle, setPageTitle] = useState<string>(initialTitle?.trim() || '题库浏览器');
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
-  const [progress, setProgress] = useState(url ? 0.15 : 0);
+  const [progress, setProgress] = useState(normalizedInitialUrl ? 0.15 : 0);
   const [downloadingText, setDownloadingText] = useState<string | null>(null);
   const [downloadedFile, setDownloadedFile] = useState<InAppDownloadedFile | null>(null);
   const [savingToLibrary, setSavingToLibrary] = useState(false);
@@ -356,22 +384,13 @@ export function InAppBrowserSheet({
   const handleBringBackToChat = () => {
     if (!downloadedFile) return;
     triggerSuccessHaptic();
-    const target = downloadedFile;
-    onClose();
-    setTimeout(() => {
-      onSendFileToChat(target);
-    }, 220);
+    onSendFileToChat(downloadedFile);
   };
 
-  if (!visible || !sourceUrl) return null;
+  if (!sourceUrl) return null;
 
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      presentationStyle="fullScreen"
-      onRequestClose={onClose}>
-      <View style={[styles.root, { backgroundColor: colors.canvas, paddingTop: insets.top }]}>
+    <View style={[styles.root, { backgroundColor: colors.canvas, paddingTop: insets.top }]}>
         {/* Top Browser Chrome */}
         <View
           style={[
@@ -661,6 +680,32 @@ export function InAppBrowserSheet({
           </View>
         ) : null}
       </View>
+  );
+}
+
+export function InAppBrowserSheet({
+  visible,
+  url,
+  initialTitle,
+  onClose,
+  onSendFileToChat,
+}: InAppBrowserSheetProps) {
+  if (!visible || !url) return null;
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="fullScreen"
+      onRequestClose={onClose}>
+      <InAppBrowserView
+        url={url}
+        initialTitle={initialTitle}
+        onClose={onClose}
+        onSendFileToChat={(file) => {
+          onClose();
+          setTimeout(() => onSendFileToChat(file), 220);
+        }}
+      />
     </Modal>
   );
 }

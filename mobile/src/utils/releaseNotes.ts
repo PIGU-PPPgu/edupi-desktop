@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 51;
+  return 52;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 52,
+    version: '1.0.0',
+    date: '2026-12-02',
+    title: '根治聊天菁优网链接点不动 × 独立全屏题库浏览器 × 试卷直达大卡片',
+    summary: '彻底修复在对话页点击菁优网/21 世纪教育链接无响应的两处底层原因（iOS 原生弹窗层级冲突与 Fabric 文本点击被吞），同时在含试卷链接的回复下方自动展示醒目的原生直达按钮卡片，一点即开、登录记态、下载回流一气呵成。',
+    highlights: [
+      {
+        icon: 'safari.fill',
+        title: '内置浏览器升级为独立原生全屏路由，聊天页一点即弹',
+        desc: '告别底层 Modal 在聊天窗口后被 iOS 静默丢弃的问题，点击任何菁优网或 21 世纪教育链接都会顺滑叠层弹出全屏浏览器，下载带回对话后原样返回当前聊天不丢进度。',
+      },
+      {
+        icon: 'doc.text.fill',
+        title: '聊天内联链接修复 + 自动生成「在内置浏览器打开下载」直达卡片',
+        desc: '修复含链接文本在 iOS Fabric 下点不动的问题，并在回复下方自动呈现带试卷标题的大触区直达卡片，单手轻点直开官方页面下载 Word/PDF 试卷。',
+      },
+      {
+        icon: 'lock.shield.fill',
+        title: '自动升级 HTTPS + 补齐菁优/21 世纪下载 ATS 白名单',
+        desc: '菁优网返回的 http:// 试卷链接自动升级为 https:// 打开，同时补齐 jyeoo.com 与 21cnjy.com 原生下载安全域例外，避免跳转链路被系统拦截。',
+      },
+    ],
+  },
   {
     build_number: 51,
     version: '1.0.0',

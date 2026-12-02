@@ -24,6 +24,7 @@ import {
   extractWslhActionsFromMarkdown,
   WslhActionBatchGroup,
 } from '@/components/WslhActionConfirmCard';
+import { openInAppBrowserGlobal } from '@/state/appControl';
 import { useTheme } from '@/theme';
 import {
   BreathingDot,
@@ -42,6 +43,7 @@ import {
 } from '@/ui';
 import { extractFilesFromMarkdown } from '@/utils/chatFileBlocks';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
+import { extractQuestionBankLinks } from '@/utils/markdownParser';
 
 const TOOL_LABELS: Record<string, string> = {
   read_students: '查询学生档案',
@@ -147,6 +149,7 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
     const filesRes = extractFilesFromMarkdown(connRes.cleanMarkdown);
     const stdRes = extractClassroomStandardProposalsFromMarkdown(filesRes.cleanMarkdown);
     const appActRes = extractAppActionBlocks(stdRes.cleanMarkdown);
+    const questionBankLinks = extractQuestionBankLinks(appActRes.cleanMarkdown);
     return {
       thinking: thinkingRes.thinking,
       actions: wslhRes.actions,
@@ -154,6 +157,7 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
       generatedFiles: filesRes.files,
       standardProposals: stdRes.proposals,
       appActions: appActRes.actions,
+      questionBankLinks,
       cleanAnswerMarkdown: appActRes.cleanMarkdown,
     };
   }, [msg.content, msg.role]);
@@ -186,6 +190,7 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   const generatedFiles = parsed?.generatedFiles ?? [];
   const standardProposals = parsed?.standardProposals ?? [];
   const appActions = parsed?.appActions ?? [];
+  const questionBankLinks = parsed?.questionBankLinks ?? [];
   const activeToolRunning = Boolean(msg.tool_name && msg.tool_status === 'running');
 
   const effectiveThinking: ParsedThinkingBlock | null =
@@ -252,6 +257,51 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
       appActions.length > 0 ? (
         <View style={{ gap: spacing.xs }}>
           {cleanAnswerMarkdown ? <MarkdownText content={cleanAnswerMarkdown} /> : null}
+          {questionBankLinks.map((qbLink) => (
+            <Pressable
+              key={qbLink.url}
+              accessibilityRole="button"
+              accessibilityLabel={`在内置浏览器打开：${qbLink.label}`}
+              onPress={() => {
+                triggerLightHaptic();
+                openInAppBrowserGlobal(qbLink.url, qbLink.label);
+              }}
+              style={({ pressed }) => [
+                styles.qbLinkCard,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.accentBorder,
+                  borderRadius: radii.md,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}>
+              <View
+                style={[
+                  styles.qbLinkIcon,
+                  { backgroundColor: colors.accentSoft, borderRadius: radii.sm },
+                ]}>
+                <SymbolIcon name="doc.text.fill" size={17} color={colors.accent} />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text
+                  numberOfLines={2}
+                  style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                  {qbLink.label}
+                </Text>
+                <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                  {qbLink.provider === 'jyeoo' ? '菁优网' : '21 世纪教育'} · 点此内置浏览器打开并下载
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.qbLinkPill,
+                  { backgroundColor: colors.accent, borderRadius: radii.pill },
+                ]}>
+                <Text style={styles.qbLinkPillText}>打开</Text>
+                <SymbolIcon name="arrow.up.right" size={11} color="#FFFFFF" weight="bold" />
+              </View>
+            </Pressable>
+          ))}
           {appActions.map((act) => (
             <ChatAppActionCard
               key={act.action_id}
@@ -563,5 +613,32 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  qbLinkCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    marginTop: 4,
+    borderWidth: 1,
+  },
+  qbLinkIcon: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  qbLinkPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  qbLinkPillText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
   },
 });

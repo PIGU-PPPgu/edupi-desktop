@@ -22,6 +22,14 @@ import {
 import { triggerLightHaptic } from './haptics';
 import { SymbolIcon } from './SymbolIcon';
 
+function openInlineLink(url: string, label: string) {
+  triggerLightHaptic();
+  if (shouldOpenInInAppBrowser(url) && openInAppBrowserGlobal(url, label)) {
+    return;
+  }
+  void Linking.openURL(url).catch(() => {});
+}
+
 function InlineSpans({
   text,
   baseStyle,
@@ -36,9 +44,26 @@ function InlineSpans({
   linkColor: string;
 }) {
   const tokens = useMemo(() => parseInlineTokens(text), [text]);
+  const hasLinks = useMemo(() => tokens.some((tok) => tok.kind === 'link'), [tokens]);
+
+  // Pure standalone link line: wrap in native Pressable so iOS Fabric never drops taps
+  if (tokens.length === 1 && tokens[0].kind === 'link') {
+    const onlyLink = tokens[0];
+    return (
+      <Pressable
+        accessibilityRole="link"
+        hitSlop={6}
+        onPress={() => openInlineLink(onlyLink.url, onlyLink.label)}
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1, alignSelf: 'flex-start' })}>
+        <Text style={[baseStyle, styles.linkText, { color: linkColor }]}>{onlyLink.label}</Text>
+      </Pressable>
+    );
+  }
 
   return (
-    <Text selectable style={baseStyle}>
+    // IMPORTANT: On React Native iOS Fabric, `selectable` on parent <Text> swallows nested <Text onPress>.
+    // Disable `selectable` only for paragraphs containing links (users still have the bubble Copy button).
+    <Text selectable={!hasLinks} style={baseStyle}>
       {tokens.map((tok, idx) => {
         if (tok.kind === 'code') {
           return (
@@ -60,16 +85,8 @@ function InlineSpans({
           return (
             <Text
               key={idx}
-              onPress={() => {
-                triggerLightHaptic();
-                if (
-                  shouldOpenInInAppBrowser(tok.url) &&
-                  openInAppBrowserGlobal(tok.url, tok.label)
-                ) {
-                  return;
-                }
-                void Linking.openURL(tok.url).catch(() => {});
-              }}
+              suppressHighlighting={false}
+              onPress={() => openInlineLink(tok.url, tok.label)}
               style={[styles.linkText, { color: linkColor }]}>
               {tok.label}
             </Text>

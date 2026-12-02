@@ -1523,3 +1523,24 @@
     3. **持续人声真打断（播报 1 到 15 期间注入 `0.13` 真实中文人声）**：日志确认 `Barge-in unlocked rms=0.135 floor=0.022 prebuf=2`，`vad_start_delay=0.71s` 干净打断。
 - **未验证条件（明确边界）**：
   - 待用户在实体 iPhone 实际外放/耳机通话复测，核对真实说话节奏、轻声结尾与中途插话手感是否自然（如希望插话再灵敏或判停再快/再慢，可在云端微调参数秒级热更）。
+
+
+### M64 根治聊天菁优网链接点不动 × 独立全屏浏览器路由 `/in-app-browser` × 试卷直达卡片 × iOS TestFlight `1.0.0 (52)`（2026-12-02）
+- **状态**：**全量修复、TestFlight `1.0.0 (52)` 上传、`edupi.app_releases` Build 52 同步及 937MB 本地临时产物清理全部完成**；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装复测由用户核对。
+- **根因定位（结合 2026-12-02 19:03 真实菁优网消息与架构审查实证）**：
+  1. **iOS UIKit 叠层 Modal 静默丢弃**：`/chat` 路由本身在 `_layout.tsx` 配置为原生 `presentation: 'modal'`，而 M62 的 `InAppBrowserSheet` 使用 React Native `<Modal>` 挂载于底层 `GlobalAppControlHost`，在 `/chat` 上点链接触发底层 VC 弹 `<Modal>` 会被 UIKit 静默拦截；
+  2. **React Native iOS Fabric 文本点击被吞**：`MarkdownText.tsx` 用 `<Text selectable>` 包裹嵌套 `<Text onPress>`，在 RN 0.88 Fabric 下 `selectable` 会直接吞掉链接点击；
+  3. **菁优 `http://` 链接跳转与 ATS 白名单**：菁优 MCP 返回的 `PaperUrl` 为 `http://www.jyeoo.com/math/paper/detail/...`（实测 301 跳转 `https://` 且带 HSTS），需在打开前自动升级 `https://` 并在 `app.json` 补齐 `jyeoo.com` / `21cnjy.com` ATS 域例外保护原生 `URLSession` 下载。
+- **核心改动**：
+  1. **独立全屏路由 `/in-app-browser` 替代底层 `<Modal>`**（`mobile/src/components/InAppBrowserSheet.tsx`、`mobile/src/app/in-app-browser.tsx`、`mobile/src/app/_layout.tsx`、`mobile/src/components/GlobalAppControlHost.tsx`）：拆分纯视图 `InAppBrowserView`（自动将 `http://` 菁优/21 世纪链接升级为 `https://`），在 `_layout.tsx` 注册 `in-app-browser` (`presentation: 'fullScreenModal'`)，`GlobalAppControlHost` 改为 `router.push('/in-app-browser')` 并透传 `fromChat` 标记，下载后点「带回对话给小派」调用 `emitChatAttachFile` + `router.back()` 0ms 回到原聊天且不丢滚动与上下文。
+  2. **修复 Fabric 链接点击 + 自动生成原生试卷直达卡片**（`mobile/src/ui/MarkdownText.tsx`、`mobile/src/utils/markdownParser.ts`、`mobile/src/components/ChatMessageBubble.tsx`）：含链接段落禁用 `selectable`、纯链接行直用原生 `<Pressable>` 渲染；新增 `extractQuestionBankLinks()` 在每条含 `jyeoo.com` / `21cnjy.com` 链接的助手回复正文下方自动渲染大触区原生 `<Pressable>` 卡片（「菁优网 / 21 世纪教育 · 点此内置浏览器打开并下载」+「打开 →」）。
+  3. **ATS 白名单与 Build 52 发布配置**（`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：补齐 `jyeoo.com` 与 `21cnjy.com` 的 `NSExceptionDomains` 例外，升级 `buildNumber: "52"` 并补齐 Build 52 更新日志。
+- **验证与实测证据（2026-12-02）**：
+  - **静态门禁、单测与品牌净度**：`cd mobile && npx tsc --noEmit`（0 错误）、`npx expo lint`（0 错误 0 警告）、使用 19:03 真实菁优网消息跑 `extractQuestionBankLinks` 与 `parseInlineTokens` 单测通过（`M64_LINK_CARD_TESTS_PASSED`，`http://` 自动升为 `https://` 且保留完整标题）、`BRAND_HYGIENE_OK`（0 命中）。
+  - **iOS Release 编译、TestFlight `1.0.0 (52)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`52`、`jyeoo.com` & `21cnjy.com` ATS、`UIBackgroundModes: [audio, remote-notification]`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 19:21:15 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `52`（`version=1.0.0`, `hl_cnt=3`, `published_at=2026-12-02T11:21:55.017183+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b52`（`236M`）与 `mobile/ios/`（`701M`），共释放 **`937MB`**，当前磁盘可用 **`644Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (52)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 打开之前包含菁优网组卷链接的聊天记录，确认回复正文下方自动出现「菁优网组卷：北师大版七上第五章《一元一次方程》 · 打开 →」大卡片；2) 分别点击内联链接与直达卡片，确认顺滑全屏弹出内置浏览器并自动加载 `https://www.jyeoo.com/...`；3) 登录一次后点官网下载按钮，核对底部三键快捷坞并点「带回对话给小派」回到原对话自动解析试卷。

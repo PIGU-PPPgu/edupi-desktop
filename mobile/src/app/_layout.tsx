@@ -441,6 +441,13 @@ function RootNavigator() {
           }}
         />
         <Stack.Screen
+          name="in-app-browser"
+          options={{
+            headerShown: false,
+            presentation: 'fullScreenModal',
+          }}
+        />
+        <Stack.Screen
           name="classroom-live"
           options={{
             headerShown: false,

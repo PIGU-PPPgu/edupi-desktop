@@ -434,3 +434,70 @@ export function computeTableColumnWidths(headers: string[], rows: string[][]): n
     return Math.round(Math.max(84, Math.min(228, maxUnits * 8.2 + 26)));
   });
 }
+
+export interface QuestionBankExtractedLink {
+  label: string;
+  url: string;
+  provider: 'jyeoo' | '21cnjy';
+  host: string;
+}
+
+/**
+ * Extracts deduplicated Jyeoo (`jyeoo.com`) & 21cnjy (`21cnjy.com`) links from assistant markdown
+ * so the chat bubble can render large, 1-tap native action cards below the message.
+ */
+export function extractQuestionBankLinks(markdown: string): QuestionBankExtractedLink[] {
+  if (!markdown || (!markdown.includes('jyeoo.com') && !markdown.includes('21cnjy.com'))) {
+    return [];
+  }
+  const stripped = markdown.replace(/```[\s\S]*?```/g, ' ');
+  const seen = new Set<string>();
+  const results: QuestionBankExtractedLink[] = [];
+
+  const pushIfMatch = (rawUrl: string, rawLabel?: string) => {
+    const cleanUrl = rawUrl.trim().replace(/[.,;:!?]+$/, '');
+    if (!/^https?:\/\//i.test(cleanUrl)) return;
+    let parsed: URL;
+    try {
+      parsed = new URL(cleanUrl);
+    } catch {
+      return;
+    }
+    const host = parsed.hostname.toLowerCase();
+    let provider: 'jyeoo' | '21cnjy' | null = null;
+    if (host === 'jyeoo.com' || host.endsWith('.jyeoo.com')) {
+      provider = 'jyeoo';
+    } else if (host === '21cnjy.com' || host.endsWith('.21cnjy.com')) {
+      provider = '21cnjy';
+    }
+    if (!provider) return;
+
+    parsed.protocol = 'https:';
+    const normalizedUrl = parsed.toString();
+    if (seen.has(normalizedUrl)) return;
+    seen.add(normalizedUrl);
+
+    const cleanedLabel = (rawLabel || '').trim();
+    const isUrlLike = /^https?:\/\//i.test(cleanedLabel);
+    const label =
+      cleanedLabel && !isUrlLike
+        ? cleanedLabel
+        : provider === 'jyeoo'
+          ? '菁优网试卷 / 在线预览与下载'
+          : '21 世纪教育资源页';
+    results.push({ label, url: normalizedUrl, provider, host });
+  };
+
+  // 1. Markdown links [label](url) first so we keep rich titles
+  const mdLinkRe = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = mdLinkRe.exec(stripped)) !== null) {
+    pushIfMatch(m[2], m[1]);
+  }
+  // 2. Bare URLs
+  const bareUrlRe = /https?:\/\/[^\s<>()[\]"'，。；！？、）】》]+/g;
+  while ((m = bareUrlRe.exec(stripped)) !== null) {
+    pushIfMatch(m[0]);
+  }
+  return results.slice(0, 4);
+}
