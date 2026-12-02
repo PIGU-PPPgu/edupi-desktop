@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * EduPi M55 Verification Suite: Mobile + Cloud Core v2 (e635ef58) Sync & Optimization.
+ * EduPi M55 Verification Suite: Mobile + Cloud Core v2 (8e7bc170) Sync & Optimization.
  *
  * Verifies:
- *   1. Core v2 catalog & metadata contract (e635ef58, 1 microkernel ext, 8 tools, 47 skills, 5 packages, 5 engines)
+ *   1. Core v2 catalog & metadata contract (8e7bc170, 1 microkernel ext, 8 tools, 47 skills, 5 packages, 5 engines)
  *   2. Context Compiler denoising (>= 70% noise reduction on fast_chat, IDF full-guide 47-skill routing on domain turns)
  *   3. Pure-TS deterministic verifiers (BKT root-cause, exam budget, student reports privacy/hallucination/similarity, parent message)
  *   4. Dual-Speed GVR post-check & targeted repair prompt generation
@@ -53,8 +53,8 @@ async function test(name, fn) {
 
 console.log("Running M55 Core v2 Mobile & Cloud Sync Suite...");
 
-await test("1. Core v2 catalog aligned to e635ef58 (1 ext, 8 tools, 47 skills, 5 packages, 5 engines)", () => {
-  assert.equal(PINNED_CORE_COMMIT, "e635ef584beead0c81f47fa33e7d01b82262039d");
+await test("1. Core v2 catalog aligned to 8e7bc170 (1 ext, 8 tools, 47 skills, 5 packages, 5 engines)", () => {
+  assert.equal(PINNED_CORE_COMMIT, "8e7bc17011e3a6748c4075ad310ad7b71fd8cc75");
   assert.equal(CORE_RUNTIME_EXTENSIONS_COUNT, 1);
   assert.equal(CORE_V2_ARCHITECTURE.configured_extensions, 1);
   assert.equal(CORE_V2_ARCHITECTURE.microkernel_tools.length, 8);
@@ -252,7 +252,7 @@ await test("6. Edge & Mobile UI wiring + M48 zero-jargon / hairline / redline gu
 
   const capSrc = fs.readFileSync(path.join(MOBILE, "components/CoreCapabilitiesSheet.tsx"), "utf8");
   const polSrc = fs.readFileSync(path.join(MOBILE, "components/ProactiveDeliveryPolicySheet.tsx"), "utf8");
-  assert.match(capSrc, /e635ef58/);
+  assert.match(capSrc, /8e7bc170/);
   assert.match(capSrc, /fetchCoreV2Anticipatory/);
   assert.match(capSrc, /校历提前备好/);
   assert.match(polSrc, /fetchCoreV2Anticipatory/);
