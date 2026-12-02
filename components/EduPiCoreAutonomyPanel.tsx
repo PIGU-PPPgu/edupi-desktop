@@ -699,7 +699,7 @@ export function EduPiCoreAutonomyPanel({
                 <div className="edupi-autonomy-list__title">
                   <h3>本地精准算力沙箱（{coreV2?.core_commit?.slice(0, 8) || "c1ff2ed4"}）</h3>
                   <div className="edupi-autonomy-list__actions">
-                    {coreV2?.science_sandbox && !coreV2.science_sandbox.full_office_ready ? (
+                    {coreV2?.science_sandbox && !coreV2.science_sandbox.full_office_ready && coreV2.science_sandbox.python_bin_label !== "EDUPI_PYTHON_BIN" ? (
                       <button
                         type="button"
                         disabled={Boolean(busy)}
@@ -722,9 +722,11 @@ export function EduPiCoreAutonomyPanel({
                     ? (loading ? "正在检测本地科学计算与 Office 成品依赖…" : "暂未读取到本地科学环境，可点击「重新检测」。")
                     : coreV2.science_sandbox.full_office_ready
                       ? `已连接 ${coreV2.science_sandbox.python_bin_label}，6 项科学计算与 Office 成品引擎全部就绪。`
-                      : coreV2.science_sandbox.available
-                        ? `已连接 ${coreV2.science_sandbox.python_bin_label}，缺 ${coreV2.science_sandbox.missing_packages?.join("、") || "部分依赖"}，可点击「补齐缺失依赖」自动安装固定白名单包。`
-                        : "未检测到完整本地科学环境，点击「一键安装沙箱」将自动在 ~/.edupi/science-venv 安装 6 项白名单依赖。"}
+                      : coreV2.science_sandbox.python_bin_label === "EDUPI_PYTHON_BIN"
+                        ? `当前已通过 EDUPI_PYTHON_BIN 指定自定义环境，缺 ${coreV2.science_sandbox.missing_packages?.join("、") || "部分依赖"}；请在对应环境中安装，或取消该环境变量以改用内置沙箱。`
+                        : coreV2.science_sandbox.available
+                          ? `已连接 ${coreV2.science_sandbox.python_bin_label}，缺 ${coreV2.science_sandbox.missing_packages?.join("、") || "部分依赖"}，可点击「补齐缺失依赖」自动安装固定白名单包。`
+                          : "未检测到完整本地科学环境，点击「一键安装沙箱」将自动在 ~/.edupi/science-venv 安装 6 项白名单依赖。"}
                 </p>
                 {coreV2?.science_sandbox?.packages ? (
                   <div className="edupi-autonomy-card__pills" aria-label="本地科学算法与文档依赖状态">

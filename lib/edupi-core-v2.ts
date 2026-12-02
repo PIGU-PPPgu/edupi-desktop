@@ -152,6 +152,7 @@ export interface DesktopScienceSandboxStatus {
 export interface DesktopScienceSandboxInstallResult {
   ok: boolean;
   in_progress?: boolean;
+  override_conflict?: boolean;
   venv_dir_label: string;
   installed_packages: readonly DesktopScienceSandboxPackageName[];
   sandbox?: DesktopScienceSandboxStatus;
@@ -1382,10 +1383,34 @@ export function planDesktopAnticipatoryDeliveries(params: {
 
 let cachedSandboxStatus: { value: DesktopScienceSandboxStatus; expiresAt: number } | null = null;
 
+function sameExecutablePath(a: string, b: string): boolean {
+  // Resolve directory symlinks (e.g. macOS /tmp -> /private/tmp) WITHOUT dereferencing
+  // the executable basename itself, because a Python venv's bin/python3 is a symlink to
+  // the base interpreter and Python relies on the unresolved symlink path to locate pyvenv.cfg.
+  const normalizePythonPath = (p: string): string => {
+    const abs = path.resolve(p);
+    try {
+      return path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs));
+    } catch {
+      return abs;
+    }
+  };
+  return normalizePythonPath(a) === normalizePythonPath(b);
+}
+
+function defaultManagedVenvPython(): string {
+  return path.join(os.homedir(), ".edupi", "science-venv", "bin", "python3");
+}
+
 function resolvePythonCandidate(): { bin: string; label: string } {
+  const venvPy = defaultManagedVenvPython();
   const custom = process.env.EDUPI_PYTHON_BIN?.trim();
-  if (custom && fs.existsSync(custom)) return { bin: custom, label: "EDUPI_PYTHON_BIN" };
-  const venvPy = path.join(os.homedir(), ".edupi", "science-venv", "bin", "python3");
+  if (custom && fs.existsSync(custom)) {
+    return {
+      bin: custom,
+      label: sameExecutablePath(custom, venvPy) ? "~/.edupi/science-venv" : "EDUPI_PYTHON_BIN",
+    };
+  }
   if (fs.existsSync(venvPy)) return { bin: venvPy, label: "~/.edupi/science-venv" };
   return { bin: "python3", label: "system-python3" };
 }
@@ -1401,12 +1426,9 @@ function sandboxEnv(): NodeJS.ProcessEnv {
   } as unknown as NodeJS.ProcessEnv;
 }
 
-export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScienceSandboxStatus {
-  if (!forceRefresh && cachedSandboxStatus && Date.now() < cachedSandboxStatus.expiresAt) {
-    return cachedSandboxStatus.value;
-  }
+function probePythonCandidate(candidate: { bin: string; label: string }): DesktopScienceSandboxStatus {
   const checkedAt = new Date().toISOString();
-  const { bin, label } = resolvePythonCandidate();
+  const { bin, label } = candidate;
   const probeScript = [
     "import importlib.metadata as md, importlib.util as iu, json",
     "def pkg_ver(mod_name, dist_name):",
@@ -1464,7 +1486,7 @@ export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScience
   if (!packages.pptx) missing_packages.push("python-pptx");
 
   const full_office_ready = available && missing_packages.length === 0;
-  const status: DesktopScienceSandboxStatus = {
+  return {
     checked_at: checkedAt,
     available,
     full_office_ready,
@@ -1472,7 +1494,14 @@ export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScience
     missing_packages,
     packages,
   };
-  cachedSandboxStatus = { value: status, expiresAt: Date.now() + (full_office_ready ? 60_000 : 5_000) };
+}
+
+export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScienceSandboxStatus {
+  if (!forceRefresh && cachedSandboxStatus && Date.now() < cachedSandboxStatus.expiresAt) {
+    return cachedSandboxStatus.value;
+  }
+  const status = probePythonCandidate(resolvePythonCandidate());
+  cachedSandboxStatus = { value: status, expiresAt: Date.now() + (status.full_office_ready ? 60_000 : 5_000) };
   return status;
 }
 
@@ -1499,16 +1528,28 @@ function sandboxInstallEnv(): NodeJS.ProcessEnv {
   return base as unknown as NodeJS.ProcessEnv;
 }
 
-function resolveBasePythonForVenv(): string {
+function resolveBasePythonCandidates(): string[] {
+  const found: string[] = [];
   for (const candidate of [
     "/opt/homebrew/bin/python3",
+    "/opt/homebrew/bin/python3.13",
+    "/opt/homebrew/bin/python3.12",
+    "/opt/homebrew/bin/python3.11",
+    "/opt/homebrew/bin/python3.10",
     "/usr/local/bin/python3",
+    "/usr/local/bin/python3.13",
+    "/usr/local/bin/python3.12",
+    "/usr/local/bin/python3.11",
+    "/usr/local/bin/python3.10",
     "/usr/bin/python3",
   ]) {
-    if (fs.existsSync(candidate)) return candidate;
+    if (fs.existsSync(candidate)) found.push(candidate);
   }
-  return "python3";
+  return found.length > 0 ? found : ["python3"];
 }
+
+const PYTHON_310_CHECK_SCRIPT =
+  "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}'); sys.exit(0 if sys.version_info >= (3, 10) else 2)";
 
 function defaultExecFileAsync(
   file: string,
@@ -1570,26 +1611,60 @@ export async function installDesktopScienceSandbox(options?: {
       : path.join(os.homedir(), ".edupi", "science-venv");
     const venvPython = path.join(venvDir, "bin", "python3");
     const run = options?.runExecFile ?? defaultExecFileAsync;
-    const probe = options?.probeFn ?? probeDesktopScienceSandbox;
     const env = sandboxInstallEnv();
-    const basePython = options?.basePythonBin || resolveBasePythonForVenv();
 
-    // 1. Verify Python >= 3.10 before creating/updating venv
-    const verCheck = await run(
-      basePython,
-      ["-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}'); sys.exit(0 if sys.version_info >= (3, 10) else 2)"],
-      { timeout: 15_000, env },
-    ).catch((err) => {
-      throw new Error(`未检测到 Python 3.10+ 运行环境，请先安装 Python 3（${err instanceof Error ? err.message : "unknown"}）`);
-    });
-    if (!/^\d+\.\d+/.test(verCheck.stdout.trim())) {
-      throw new Error("无法识别本机 Python 3 版本");
+    // 0. If EDUPI_PYTHON_BIN overrides the managed venv with a different interpreter,
+    // refuse before mutating ~/.edupi/science-venv so installation and verification
+    // never target mismatched interpreters (and we never mutate external environments).
+    const customPython = process.env.EDUPI_PYTHON_BIN?.trim();
+    if (customPython && fs.existsSync(customPython) && !sameExecutablePath(customPython, venvPython)) {
+      cachedSandboxStatus = null;
+      const current = options?.probeFn ? options.probeFn(true) : probeDesktopScienceSandbox(true);
+      return {
+        ok: false,
+        override_conflict: true,
+        venv_dir_label: venvLabel,
+        installed_packages: [...DESKTOP_SCIENCE_SANDBOX_WHITELIST_PACKAGES],
+        sandbox: current,
+        error: "当前已通过 EDUPI_PYTHON_BIN 指定自定义 Python 解释器，一键安装不会修改外部环境；请在该环境中安装缺失依赖，或取消 EDUPI_PYTHON_BIN 后改用内置沙箱 ~/.edupi/science-venv。",
+        external_send: false,
+      };
     }
 
-    // 2. Create isolated venv if not already present
-    if (!fs.existsSync(venvPython)) {
+    // 1. If the managed science venv already exists, validate its Python >= 3.10 directly
+    // so dependency repair succeeds even when the host base interpreter is older or unavailable.
+    let reuseExistingVenv = false;
+    if (fs.existsSync(venvPython)) {
+      try {
+        const venvVer = await run(venvPython, ["-c", PYTHON_310_CHECK_SCRIPT], { timeout: 15_000, env });
+        reuseExistingVenv = /^\d+\.\d+/.test(venvVer.stdout.trim());
+      } catch {
+        reuseExistingVenv = false;
+      }
+    }
+
+    // 2. Only require a Python 3.10+ base interpreter when creating (or recreating) the venv.
+    if (!reuseExistingVenv) {
+      const candidates = options?.basePythonBin ? [options.basePythonBin] : resolveBasePythonCandidates();
+      let selectedBase: string | null = null;
+      let lastErr: unknown = null;
+      for (const candidate of candidates) {
+        try {
+          const verCheck = await run(candidate, ["-c", PYTHON_310_CHECK_SCRIPT], { timeout: 15_000, env });
+          if (/^\d+\.\d+/.test(verCheck.stdout.trim())) {
+            selectedBase = candidate;
+            break;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!selectedBase) {
+        throw new Error(`未检测到 Python 3.10+ 运行环境，请先安装 Python 3（${lastErr instanceof Error ? lastErr.message : "unknown"}）`);
+      }
       fs.mkdirSync(path.dirname(venvDir), { recursive: true });
-      await run(basePython, ["-m", "venv", venvDir], { timeout: 120_000, env });
+      const venvArgs = fs.existsSync(venvDir) ? ["-m", "venv", "--clear", venvDir] : ["-m", "venv", venvDir];
+      await run(selectedBase, venvArgs, { timeout: 120_000, env });
     }
 
     // 3. Install strictly whitelisted packages only (no caller-controlled args)
@@ -1607,10 +1682,18 @@ export async function installDesktopScienceSandbox(options?: {
       { timeout: 300_000, env },
     );
 
-    // 4. Force-refresh sandbox probe and verify readiness
+    // 4. Force-refresh probe against the exact interpreter that received the installation
     cachedSandboxStatus = null;
-    const refreshed = probe(true);
-    if (!refreshed.available) {
+    const refreshed = options?.probeFn
+      ? options.probeFn(true)
+      : probePythonCandidate({ bin: venvPython, label: venvLabel });
+    if (!options?.venvDir) {
+      cachedSandboxStatus = {
+        value: refreshed,
+        expiresAt: Date.now() + (refreshed.full_office_ready ? 60_000 : 5_000),
+      };
+    }
+    if (!refreshed.full_office_ready) {
       return {
         ok: false,
         venv_dir_label: venvLabel,

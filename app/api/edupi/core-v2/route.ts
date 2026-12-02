@@ -219,11 +219,15 @@ export async function POST(request: Request) {
           {
             ok: false,
             in_progress: Boolean(installResult.in_progress),
+            override_conflict: Boolean(installResult.override_conflict),
             error: installResult.error || "安装本地科学计算沙箱失败",
             sandbox: installResult.sandbox ?? null,
             external_send: false,
           },
-          { status: installResult.in_progress ? 409 : 503, headers: AUTONOMY_NO_STORE_HEADERS },
+          {
+            status: installResult.in_progress || installResult.override_conflict ? 409 : 503,
+            headers: AUTONOMY_NO_STORE_HEADERS,
+          },
         );
       }
       const context = await collectDesktopCoreV2EducationContext({ signal: request.signal });
