@@ -1551,6 +1551,9 @@ function resolveBasePythonCandidates(): string[] {
 const PYTHON_310_CHECK_SCRIPT =
   "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}'); sys.exit(0 if sys.version_info >= (3, 10) else 2)";
 
+const VENV_READY_CHECK_SCRIPT =
+  "import importlib.util as iu, sys; ok_ver = sys.version_info >= (3, 10); has_pip = (iu.find_spec('pip') is not None and iu.find_spec('pip.__main__') is not None); print(f'{sys.version_info[0]}.{sys.version_info[1]}:{\"pip\" if has_pip else \"no-pip\"}'); sys.exit(0 if ok_ver else 2)";
+
 function defaultExecFileAsync(
   file: string,
   args: readonly string[],
@@ -1631,13 +1634,21 @@ export async function installDesktopScienceSandbox(options?: {
       };
     }
 
-    // 1. If the managed science venv already exists, validate its Python >= 3.10 directly
-    // so dependency repair succeeds even when the host base interpreter is older or unavailable.
+    // 1. If the managed science venv already exists, validate both Python >= 3.10 and pip
+    // availability directly so dependency repair succeeds even when the host base interpreter
+    // is older or unavailable, while recovering from interrupted venv creation lacking pip.
     let reuseExistingVenv = false;
     if (fs.existsSync(venvPython)) {
       try {
-        const venvVer = await run(venvPython, ["-c", PYTHON_310_CHECK_SCRIPT], { timeout: 15_000, env });
-        reuseExistingVenv = /^\d+\.\d+/.test(venvVer.stdout.trim());
+        const venvCheck = await run(venvPython, ["-c", VENV_READY_CHECK_SCRIPT], { timeout: 15_000, env });
+        const statusLine = venvCheck.stdout.trim();
+        if (/^\d+\.\d+:pip$/.test(statusLine)) {
+          reuseExistingVenv = true;
+        } else if (/^\d+\.\d+:no-pip$/.test(statusLine)) {
+          await run(venvPython, ["-m", "ensurepip", "--upgrade"], { timeout: 120_000, env });
+          const recheck = await run(venvPython, ["-c", VENV_READY_CHECK_SCRIPT], { timeout: 15_000, env });
+          reuseExistingVenv = /^\d+\.\d+:pip$/.test(recheck.stdout.trim());
+        }
       } catch {
         reuseExistingVenv = false;
       }
