@@ -5,6 +5,7 @@ import { captureEducationWriteScope, stateScopeKey } from "@/lib/edupi-cloud-req
 import { AUTONOMY_NO_STORE_HEADERS } from "@/lib/edupi-core-autonomy";
 import {
   buildDesktopCoreV2Snapshot,
+  installDesktopScienceSandbox,
   saveDesktopAnticipatoryPrefs,
 } from "@/lib/edupi-core-v2";
 import {
@@ -205,6 +206,52 @@ export async function POST(request: Request) {
       );
     } catch (error) {
       return coreV2ErrorResponse(error, "探测本地科学计算沙箱失败");
+    }
+  }
+
+  if (action === "install_science_sandbox") {
+    try {
+      const ensureSameScope = await assertLocalCoreV2Scope(request, "安装本地科学计算沙箱");
+      const installResult = await installDesktopScienceSandbox();
+      await ensureSameScope();
+      if (!installResult.ok) {
+        return NextResponse.json(
+          {
+            ok: false,
+            in_progress: Boolean(installResult.in_progress),
+            override_conflict: Boolean(installResult.override_conflict),
+            error: installResult.error || "安装本地科学计算沙箱失败",
+            sandbox: installResult.sandbox ?? null,
+            external_send: false,
+          },
+          {
+            status: installResult.in_progress || installResult.override_conflict ? 409 : 503,
+            headers: AUTONOMY_NO_STORE_HEADERS,
+          },
+        );
+      }
+      const context = await collectDesktopCoreV2EducationContext({ signal: request.signal });
+      const snapshot = buildDesktopCoreV2Snapshot({
+        events: context.events,
+        workspaceSummary: context.workspaceSummary,
+        educationSnapshotConnected: context.connected,
+        dataRoot: context.dataRoot,
+        codeRoot: context.roots?.runtime.root ?? null,
+        forceProbeRefresh: true,
+      });
+      return NextResponse.json(
+        {
+          ...snapshot,
+          sandbox_install: {
+            ok: true,
+            venv_dir_label: installResult.venv_dir_label,
+            installed_packages: installResult.installed_packages,
+          },
+        },
+        { headers: AUTONOMY_NO_STORE_HEADERS },
+      );
+    } catch (error) {
+      return coreV2ErrorResponse(error, "安装本地科学计算沙箱失败");
     }
   }
 

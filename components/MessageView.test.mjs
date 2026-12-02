@@ -237,3 +237,33 @@ test("renders Core v2 microkernel tool calls with Chinese labels and concise act
   assert.match(html, /title="edu_verify_and_repair"[^>]*>自动核验与校准<\/span>/);
   assert.match(html, /student_reports/);
 });
+
+test("renders Wave 2 Core v2 math & Office sub-actions with Chinese preview summaries", () => {
+  const message = {
+    role: "assistant",
+    provider: "test",
+    model: "test",
+    content: [
+      { type: "toolCall", toolCallId: "m1", toolName: "edu_math_verify", input: { action: "solve_system", equations: ["2*x+y=7", "x-y=2"] } },
+      { type: "toolCall", toolCallId: "m2", toolName: "edu_math_verify", input: { action: "solve_inequality", inequality: "3*x - 1 <= 8" } },
+      { type: "toolCall", toolCallId: "m3", toolName: "edu_math_verify", input: { action: "verify_step_chain", steps: ["x^2-4=0", "(x-2)(x+2)=0"] } },
+      { type: "toolCall", toolCallId: "m4", toolName: "edu_artifact_deliver", input: { action: "render_xlsx_workbook", output_path: "/tmp/seating.xlsx" } },
+      { type: "toolCall", toolCallId: "m5", toolName: "edu_artifact_deliver", input: { action: "render_pptx_deck", output_path: "/tmp/parent.pptx" } },
+      { type: "toolCall", toolCallId: "m6", toolName: "edu_artifact_deliver", input: { action: "verify_artifact", file_path: "/tmp/parent.pptx" } },
+    ],
+  };
+  const html = renderMessage(message, {
+    toolResults: new Map(
+      ["m1", "m2", "m3", "m4", "m5", "m6"].map((id) => [
+        id,
+        { role: "toolResult", toolCallId: id, content: [{ type: "text", text: "{\"ok\":true}" }], isError: false },
+      ]),
+    ),
+  });
+  assert.match(html, /解方程组 · 2\*x\+y=7; x-y=2/);
+  assert.match(html, /解不等式 · 3\*x - 1 &lt;= 8/);
+  assert.match(html, /分步推演验算 · 2 步/);
+  assert.match(html, /生成 Excel 表格 · seating\.xlsx/);
+  assert.match(html, /生成 PPT 课件 · parent\.pptx/);
+  assert.match(html, /独立回读验真 · parent\.pptx/);
+});

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -29,11 +29,11 @@ export interface CoreV2ToolMeta {
 
 export const CORE_V2_MICROKERNEL_TOOLS: readonly CoreV2ToolMeta[] = [
   { id: "edu_context_load", label: "按需载入教学规范", summary: "完整加载匹配的 47 项教学技能协议与班级上下文，减少提示词噪音" },
-  { id: "edu_math_verify", label: "理科验算与课时核查", summary: "符号求解方程、核对等价性及试卷分值/课时总计" },
+  { id: "edu_math_verify", label: "理科验算与课时核查", summary: "符号求解方程/方程组/不等式、分步推演抓错及试卷分值/课时总计" },
   { id: "edu_class_diagnose", label: "学情认知诊断", summary: "追踪知识点掌握度、定位前置薄弱链与班级增值分析" },
   { id: "edu_class_optimize", label: "排座与均衡分组", summary: "按身高、视力与避让约束求解 0 违约排座与均衡分组" },
   { id: "edu_verify_and_repair", label: "自动核验与校准", summary: "核查防串档、数据幻觉、评语雷同度与不当措辞并限轮返工" },
-  { id: "edu_artifact_deliver", label: "文档渲染与提前备稿", summary: "生成并读回核验真实 Word/Excel 成品，仅本地待审绝不外发" },
+  { id: "edu_artifact_deliver", label: "文档渲染与提前备稿", summary: "生成并独立回读核验真实 Word/Excel/PPT 成品，仅本地待审绝不外发" },
   { id: "edu_web_research", label: "合规教研检索", summary: "多级联网搜寻官源课标与教研资料并保留溯源引用" },
   { id: "edu_memory_and_rsi", label: "记忆溯源与习惯演进", summary: "只读证据链回忆与知情同意下的本地习惯技能检索" },
 ] as const;
@@ -122,17 +122,42 @@ export interface DesktopAnticipatoryPrefs {
   scenario_switches: Record<DesktopAnticipatoryScenarioId, boolean>;
 }
 
+export const DESKTOP_SCIENCE_SANDBOX_WHITELIST_PACKAGES = [
+  "sympy",
+  "scipy",
+  "ortools",
+  "python-docx",
+  "openpyxl",
+  "python-pptx",
+] as const;
+
+export type DesktopScienceSandboxPackageName = (typeof DESKTOP_SCIENCE_SANDBOX_WHITELIST_PACKAGES)[number];
+
 export interface DesktopScienceSandboxStatus {
   checked_at: string;
   available: boolean;
+  full_office_ready: boolean;
   python_bin_label: string;
+  missing_packages: DesktopScienceSandboxPackageName[];
   packages: {
     sympy: string | null;
     ortools: boolean;
     scipy: string | null;
     docx: string | null;
     openpyxl: string | null;
+    pptx: string | null;
   };
+}
+
+export interface DesktopScienceSandboxInstallResult {
+  ok: boolean;
+  in_progress?: boolean;
+  override_conflict?: boolean;
+  venv_dir_label: string;
+  installed_packages: readonly DesktopScienceSandboxPackageName[];
+  sandbox?: DesktopScienceSandboxStatus;
+  error?: string;
+  external_send: false;
 }
 
 export interface DesktopAnticipatoryTeachingScope {
@@ -1358,10 +1383,34 @@ export function planDesktopAnticipatoryDeliveries(params: {
 
 let cachedSandboxStatus: { value: DesktopScienceSandboxStatus; expiresAt: number } | null = null;
 
+function sameExecutablePath(a: string, b: string): boolean {
+  // Resolve directory symlinks (e.g. macOS /tmp -> /private/tmp) WITHOUT dereferencing
+  // the executable basename itself, because a Python venv's bin/python3 is a symlink to
+  // the base interpreter and Python relies on the unresolved symlink path to locate pyvenv.cfg.
+  const normalizePythonPath = (p: string): string => {
+    const abs = path.resolve(p);
+    try {
+      return path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs));
+    } catch {
+      return abs;
+    }
+  };
+  return normalizePythonPath(a) === normalizePythonPath(b);
+}
+
+function defaultManagedVenvPython(): string {
+  return path.join(os.homedir(), ".edupi", "science-venv", "bin", "python3");
+}
+
 function resolvePythonCandidate(): { bin: string; label: string } {
+  const venvPy = defaultManagedVenvPython();
   const custom = process.env.EDUPI_PYTHON_BIN?.trim();
-  if (custom && fs.existsSync(custom)) return { bin: custom, label: "EDUPI_PYTHON_BIN" };
-  const venvPy = path.join(os.homedir(), ".edupi", "science-venv", "bin", "python3");
+  if (custom && fs.existsSync(custom)) {
+    return {
+      bin: custom,
+      label: sameExecutablePath(custom, venvPy) ? "~/.edupi/science-venv" : "EDUPI_PYTHON_BIN",
+    };
+  }
   if (fs.existsSync(venvPy)) return { bin: venvPy, label: "~/.edupi/science-venv" };
   return { bin: "python3", label: "system-python3" };
 }
@@ -1377,12 +1426,9 @@ function sandboxEnv(): NodeJS.ProcessEnv {
   } as unknown as NodeJS.ProcessEnv;
 }
 
-export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScienceSandboxStatus {
-  if (!forceRefresh && cachedSandboxStatus && Date.now() < cachedSandboxStatus.expiresAt) {
-    return cachedSandboxStatus.value;
-  }
+function probePythonCandidate(candidate: { bin: string; label: string }): DesktopScienceSandboxStatus {
   const checkedAt = new Date().toISOString();
-  const { bin, label } = resolvePythonCandidate();
+  const { bin, label } = candidate;
   const probeScript = [
     "import importlib.metadata as md, importlib.util as iu, json",
     "def pkg_ver(mod_name, dist_name):",
@@ -1397,7 +1443,7 @@ export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScience
     "    return iu.find_spec(mod_name) is not None",
     "  except Exception:",
     "    return False",
-    "print(json.dumps({'sympy': pkg_ver('sympy', 'sympy'), 'ortools': has_mod('ortools.sat.python.cp_model'), 'scipy': pkg_ver('scipy', 'scipy'), 'docx': pkg_ver('docx', 'python-docx'), 'openpyxl': pkg_ver('openpyxl', 'openpyxl')}))",
+    "print(json.dumps({'sympy': pkg_ver('sympy', 'sympy'), 'ortools': has_mod('ortools.sat.python.cp_model'), 'scipy': pkg_ver('scipy', 'scipy'), 'docx': pkg_ver('docx', 'python-docx'), 'openpyxl': pkg_ver('openpyxl', 'openpyxl'), 'pptx': pkg_ver('pptx', 'python-pptx')}))",
   ].join("\n");
 
   let packages: DesktopScienceSandboxStatus["packages"] = {
@@ -1406,6 +1452,7 @@ export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScience
     scipy: null,
     docx: null,
     openpyxl: null,
+    pptx: null,
   };
   let available = false;
 
@@ -1423,20 +1470,269 @@ export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScience
       scipy: typeof parsed.scipy === "string" ? parsed.scipy : null,
       docx: typeof parsed.docx === "string" ? parsed.docx : null,
       openpyxl: typeof parsed.openpyxl === "string" ? parsed.openpyxl : null,
+      pptx: typeof parsed.pptx === "string" ? parsed.pptx : null,
     };
     available = Boolean(packages.sympy && packages.ortools && packages.docx);
   } catch {
     available = false;
   }
 
-  const status: DesktopScienceSandboxStatus = {
+  const missing_packages: DesktopScienceSandboxPackageName[] = [];
+  if (!packages.sympy) missing_packages.push("sympy");
+  if (!packages.scipy) missing_packages.push("scipy");
+  if (!packages.ortools) missing_packages.push("ortools");
+  if (!packages.docx) missing_packages.push("python-docx");
+  if (!packages.openpyxl) missing_packages.push("openpyxl");
+  if (!packages.pptx) missing_packages.push("python-pptx");
+
+  const full_office_ready = available && missing_packages.length === 0;
+  return {
     checked_at: checkedAt,
     available,
+    full_office_ready,
     python_bin_label: label,
+    missing_packages,
     packages,
   };
-  cachedSandboxStatus = { value: status, expiresAt: Date.now() + (available ? 60_000 : 5_000) };
+}
+
+export function probeDesktopScienceSandbox(forceRefresh = false): DesktopScienceSandboxStatus {
+  if (!forceRefresh && cachedSandboxStatus && Date.now() < cachedSandboxStatus.expiresAt) {
+    return cachedSandboxStatus.value;
+  }
+  const status = probePythonCandidate(resolvePythonCandidate());
+  cachedSandboxStatus = { value: status, expiresAt: Date.now() + (status.full_office_ready ? 60_000 : 5_000) };
   return status;
+}
+
+const sandboxGlobal = globalThis as typeof globalThis & { __edupiScienceSandboxInstalling?: boolean };
+
+function sandboxInstallEnv(): NodeJS.ProcessEnv {
+  const base = sandboxEnv() as Record<string, string | undefined>;
+  const proxyKeys = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+  ] as const;
+  for (const key of proxyKeys) {
+    const val = process.env[key]?.trim();
+    if (val) base[key] = val;
+  }
+  base.PIP_DISABLE_PIP_VERSION_CHECK = "1";
+  base.PIP_NO_INPUT = "1";
+  return base as unknown as NodeJS.ProcessEnv;
+}
+
+function resolveBasePythonCandidates(): string[] {
+  const found: string[] = [];
+  for (const candidate of [
+    "/opt/homebrew/bin/python3",
+    "/opt/homebrew/bin/python3.13",
+    "/opt/homebrew/bin/python3.12",
+    "/opt/homebrew/bin/python3.11",
+    "/opt/homebrew/bin/python3.10",
+    "/usr/local/bin/python3",
+    "/usr/local/bin/python3.13",
+    "/usr/local/bin/python3.12",
+    "/usr/local/bin/python3.11",
+    "/usr/local/bin/python3.10",
+    "/usr/bin/python3",
+  ]) {
+    if (fs.existsSync(candidate)) found.push(candidate);
+  }
+  return found.length > 0 ? found : ["python3"];
+}
+
+const PYTHON_310_CHECK_SCRIPT =
+  "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}'); sys.exit(0 if sys.version_info >= (3, 10) else 2)";
+
+const VENV_READY_CHECK_SCRIPT =
+  "import importlib.util as iu, sys; ok_ver = sys.version_info >= (3, 10); has_pip = (iu.find_spec('pip') is not None and iu.find_spec('pip.__main__') is not None); print(f'{sys.version_info[0]}.{sys.version_info[1]}:{\"pip\" if has_pip else \"no-pip\"}'); sys.exit(0 if ok_ver else 2)";
+
+function defaultExecFileAsync(
+  file: string,
+  args: readonly string[],
+  options: { timeout: number; env: NodeJS.ProcessEnv },
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      file,
+      [...args],
+      {
+        encoding: "utf8",
+        timeout: options.timeout,
+        maxBuffer: 2 * 1024 * 1024,
+        env: options.env,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = (stderr || stdout || error.message || "执行失败").trim().slice(-400);
+          reject(new Error(detail));
+          return;
+        }
+        resolve({ stdout: String(stdout || ""), stderr: String(stderr || "") });
+      },
+    );
+  });
+}
+
+/**
+ * Controlled local-only installer for the fixed EduPi Python science & Office sandbox
+ * (~/.edupi/science-venv). Strictly enforces:
+ * - fixed immutable whitelist of 6 packages (no user-supplied package names or pip flags),
+ * - fixed target venv directory under HOME (overridable only via test DI),
+ * - single-flight concurrency lock preventing overlapping pip/venv mutations,
+ * - execFile without shell interpolation + credential-scrubbed environment.
+ */
+export async function installDesktopScienceSandbox(options?: {
+  venvDir?: string;
+  basePythonBin?: string;
+  runExecFile?: typeof defaultExecFileAsync;
+  probeFn?: (forceRefresh?: boolean) => DesktopScienceSandboxStatus;
+}): Promise<DesktopScienceSandboxInstallResult> {
+  const venvLabel = "~/.edupi/science-venv";
+  if (sandboxGlobal.__edupiScienceSandboxInstalling) {
+    return {
+      ok: false,
+      in_progress: true,
+      venv_dir_label: venvLabel,
+      installed_packages: [...DESKTOP_SCIENCE_SANDBOX_WHITELIST_PACKAGES],
+      error: "本地科学算法沙箱正在安装中，请稍候完成后再刷新。",
+      external_send: false,
+    };
+  }
+
+  sandboxGlobal.__edupiScienceSandboxInstalling = true;
+  try {
+    const venvDir = options?.venvDir
+      ? path.resolve(options.venvDir)
+      : path.join(os.homedir(), ".edupi", "science-venv");
+    const venvPython = path.join(venvDir, "bin", "python3");
+    const run = options?.runExecFile ?? defaultExecFileAsync;
+    const env = sandboxInstallEnv();
+
+    // 0. If EDUPI_PYTHON_BIN overrides the managed venv with a different interpreter,
+    // refuse before mutating ~/.edupi/science-venv so installation and verification
+    // never target mismatched interpreters (and we never mutate external environments).
+    const customPython = process.env.EDUPI_PYTHON_BIN?.trim();
+    if (customPython && fs.existsSync(customPython) && !sameExecutablePath(customPython, venvPython)) {
+      cachedSandboxStatus = null;
+      const current = options?.probeFn ? options.probeFn(true) : probeDesktopScienceSandbox(true);
+      return {
+        ok: false,
+        override_conflict: true,
+        venv_dir_label: venvLabel,
+        installed_packages: [...DESKTOP_SCIENCE_SANDBOX_WHITELIST_PACKAGES],
+        sandbox: current,
+        error: "当前已通过 EDUPI_PYTHON_BIN 指定自定义 Python 解释器，一键安装不会修改外部环境；请在该环境中安装缺失依赖，或取消 EDUPI_PYTHON_BIN 后改用内置沙箱 ~/.edupi/science-venv。",
+        external_send: false,
+      };
+    }
+
+    // 1. If the managed science venv already exists, validate both Python >= 3.10 and pip
+    // availability directly so dependency repair succeeds even when the host base interpreter
+    // is older or unavailable, while recovering from interrupted venv creation lacking pip.
+    let reuseExistingVenv = false;
+    if (fs.existsSync(venvPython)) {
+      try {
+        const venvCheck = await run(venvPython, ["-c", VENV_READY_CHECK_SCRIPT], { timeout: 15_000, env });
+        const statusLine = venvCheck.stdout.trim();
+        if (/^\d+\.\d+:pip$/.test(statusLine)) {
+          reuseExistingVenv = true;
+        } else if (/^\d+\.\d+:no-pip$/.test(statusLine)) {
+          await run(venvPython, ["-m", "ensurepip", "--upgrade"], { timeout: 120_000, env });
+          const recheck = await run(venvPython, ["-c", VENV_READY_CHECK_SCRIPT], { timeout: 15_000, env });
+          reuseExistingVenv = /^\d+\.\d+:pip$/.test(recheck.stdout.trim());
+        }
+      } catch {
+        reuseExistingVenv = false;
+      }
+    }
+
+    // 2. Only require a Python 3.10+ base interpreter when creating (or recreating) the venv.
+    if (!reuseExistingVenv) {
+      const candidates = options?.basePythonBin ? [options.basePythonBin] : resolveBasePythonCandidates();
+      let selectedBase: string | null = null;
+      let lastErr: unknown = null;
+      for (const candidate of candidates) {
+        try {
+          const verCheck = await run(candidate, ["-c", PYTHON_310_CHECK_SCRIPT], { timeout: 15_000, env });
+          if (/^\d+\.\d+/.test(verCheck.stdout.trim())) {
+            selectedBase = candidate;
+            break;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!selectedBase) {
+        throw new Error(`未检测到 Python 3.10+ 运行环境，请先安装 Python 3（${lastErr instanceof Error ? lastErr.message : "unknown"}）`);
+      }
+      fs.mkdirSync(path.dirname(venvDir), { recursive: true });
+      const venvArgs = fs.existsSync(venvDir) ? ["-m", "venv", "--clear", venvDir] : ["-m", "venv", venvDir];
+      await run(selectedBase, venvArgs, { timeout: 120_000, env });
+    }
+
+    // 3. Install strictly whitelisted packages only (no caller-controlled args)
+    await run(
+      venvPython,
+      [
+        "-m",
+        "pip",
+        "install",
+        "--upgrade",
+        "--no-input",
+        "--disable-pip-version-check",
+        ...DESKTOP_SCIENCE_SANDBOX_WHITELIST_PACKAGES,
+      ],
+      { timeout: 300_000, env },
+    );
+
+    // 4. Force-refresh probe against the exact interpreter that received the installation
+    cachedSandboxStatus = null;
+    const refreshed = options?.probeFn
+      ? options.probeFn(true)
+      : probePythonCandidate({ bin: venvPython, label: venvLabel });
+    if (!options?.venvDir) {
+      cachedSandboxStatus = {
+        value: refreshed,
+        expiresAt: Date.now() + (refreshed.full_office_ready ? 60_000 : 5_000),
+      };
+    }
+    if (!refreshed.full_office_ready) {
+      return {
+        ok: false,
+        venv_dir_label: venvLabel,
+        installed_packages: [...DESKTOP_SCIENCE_SANDBOX_WHITELIST_PACKAGES],
+        sandbox: refreshed,
+        error: `依赖安装后仍有缺失：${refreshed.missing_packages.join("、") || "未知组件"}`,
+        external_send: false,
+      };
+    }
+
+    return {
+      ok: true,
+      venv_dir_label: venvLabel,
+      installed_packages: [...DESKTOP_SCIENCE_SANDBOX_WHITELIST_PACKAGES],
+      sandbox: refreshed,
+      external_send: false,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      venv_dir_label: venvLabel,
+      installed_packages: [...DESKTOP_SCIENCE_SANDBOX_WHITELIST_PACKAGES],
+      error: error instanceof Error ? error.message : "安装本地科学算法沙箱失败",
+      external_send: false,
+    };
+  } finally {
+    sandboxGlobal.__edupiScienceSandboxInstalling = false;
+  }
 }
 
 /**
