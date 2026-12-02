@@ -402,6 +402,14 @@ await test("8. Pure-TS deterministic balanced groups solver & verifier achieve l
   assert.equal(badGroups.verified, false);
   assert.ok(badGroups.violations.some((v) => v.code === "group_size_imbalance"));
   assert.ok(badGroups.violations.some((v) => v.code === "forbidden_pair_same_group"));
+
+  // Regression: mixed explicit & omitted group_index must not collide group identity
+  const mixedLabelGroups = verifyCloudBalancedGroups({
+    students: [{ id: "a", score: 90 }, { id: "b", score: 80 }],
+    groups: [{ group_index: 2, member_ids: ["a"] }, { member_ids: ["b"] }],
+    forbidden_pairs: [["a", "b"]],
+  });
+  assert.equal(mixedLabelGroups.verified, true, `Mixed group labels falsely conflicted: ${JSON.stringify(mixedLabelGroups)}`);
 });
 
 console.log(JSON.stringify({ status: "passed", suite: "m55_core_v2_mobile_sync", passed, failed: 0, external_send: false }));

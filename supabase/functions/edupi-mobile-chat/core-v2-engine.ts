@@ -1703,12 +1703,14 @@ export function verifyCloudBalancedGroups(params: {
 
   const violations: DeterministicIssue[] = [];
   const studentGroup = new Map<string, number>();
+  const groupLabels: number[] = [];
   const groupStats: Array<{ group_index: number; size: number; mean_score: number | null }> = [];
   const sizes: number[] = [];
   const means: number[] = [];
 
   groups.forEach((grp, idx) => {
     const gIndex = typeof grp.group_index === "number" ? grp.group_index : idx + 1;
+    groupLabels.push(gIndex);
     const ids = Array.isArray(grp.member_ids)
       ? grp.member_ids.map((x) => String(x || "").trim()).filter(Boolean)
       : Array.isArray(grp.members)
@@ -1725,7 +1727,7 @@ export function verifyCloudBalancedGroups(params: {
         violations.push({ code: "duplicate_student_group", student_id: sid, group_index: gIndex, message: `学生 ${st.name || sid} 被重复分进多个小组。` });
         continue;
       }
-      studentGroup.set(sid, gIndex);
+      studentGroup.set(sid, idx);
       if (typeof st.score === "number" && Number.isFinite(st.score)) scores.push(st.score);
     }
     const mean = scores.length > 0 ? round2(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
@@ -1758,12 +1760,13 @@ export function verifyCloudBalancedGroups(params: {
     if (ga !== undefined && ga === gb) {
       const nameA = studentMap.get(a)?.name || a;
       const nameB = studentMap.get(b)?.name || b;
+      const displayLabel = groupLabels[ga] ?? ga + 1;
       violations.push({
         code: "forbidden_pair_same_group",
         student_a: a,
         student_b: b,
-        group_index: ga,
-        message: `避让约束违约：${nameA} 与 ${nameB} 被分在同一组（第 ${ga} 组）。`,
+        group_index: displayLabel,
+        message: `避让约束违约：${nameA} 与 ${nameB} 被分在同一组（第 ${displayLabel} 组）。`,
       });
     }
   }
