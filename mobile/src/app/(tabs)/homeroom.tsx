@@ -59,6 +59,7 @@ import {
   useReducedMotion,
   useToast,
 } from '@/ui';
+import { subscribeAppControlEvents } from '@/state/appControl';
 import { getTodayIso } from '@/utils/date';
 
 export default function HomeroomScreen() {
@@ -137,6 +138,41 @@ export default function HomeroomScreen() {
   const [obsOpen, setObsOpen] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
   const [teachingNotesOpen, setTeachingNotesOpen] = useState(false);
+
+  useEffect(() => {
+    return subscribeAppControlEvents((ev) => {
+      if (ev.type !== 'close_sheet') return;
+      const t = ev.sheet;
+      if (t === 'all' || t === 'current') {
+        setAccountOpen(false);
+        setConnectOpen(false);
+        setRoleSheetOpen(false);
+        setAttendanceOpen(false);
+        setBehaviorOpen(false);
+        setQuickNoteOpen(false);
+        setHomeworkOpen(false);
+        setSeatingOpen(false);
+        setGradesOpen(false);
+        setDutyOpen(false);
+        setPeOpen(false);
+        setPraiseOpen(false);
+        setShopOpen(false);
+        setNoticeLibOpen(false);
+        setCreateRiskOpen(false);
+        setGrowthReportOpen(false);
+        setClassReportOpen(false);
+        setObsOpen(false);
+        setTaskOpen(false);
+        setTeachingNotesOpen(false);
+        return;
+      }
+      if (t === 'account') setAccountOpen(false);
+      if (t === 'wslh_connect') setConnectOpen(false);
+      if (t === 'class_role') setRoleSheetOpen(false);
+      if (t === 'observation_create') setObsOpen(false);
+      if (t === 'task_create') setTaskOpen(false);
+    });
+  }, []);
 
   const attendanceSubmitted = useMemo(
     () => (Array.isArray(attQuery.data) ? attQuery.data : []).some((r) => r.submitted === true),

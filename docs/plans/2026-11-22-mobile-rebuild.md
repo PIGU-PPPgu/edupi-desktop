@@ -1420,3 +1420,34 @@
     - 清理记录：确认 `git ls-files mobile/ios` 为 `0` 后累计删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b48/archive.log`（`12M`）、`scripts/__pycache__/`（`456K`）与上传完成后的 `/tmp/edupi-tf-archive-b48/`（`235M`），合计清理约 `948MB` 生成产物，磁盘可用 **`651Gi`**。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (48)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 双工语音直接问「我这周有哪些数学课」验证完整课表播报；2) 首页「一键上传」与标准页导入 `.xlsx`/`.csv`/`.docx` 量表；3) 课堂分析新暖纸图表、二级细项展开、全课圆球进度条跨段拖动与多维度自定义 PDF/分享导出。
+
+
+### M60 双端全应用代理控制面（文字聊天 × 全双工语音 × 对讲机全量配色/开关/界面/播控/云端设置）× iOS TestFlight `1.0.0 (49)`（2026-12-02）
+- **状态**：**云端与 TestFlight `1.0.0 (49)` 均已上线部署并通过全链路实测**（`edupi-mobile-chat` Edge Function、`edupi-voice-relay.py` 33 工具、`edupi.app_releases` Build 49、iOS TestFlight `1.0.0 (49)` 上传及本地临时产物清理全部完成）；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装实测由用户在真机核对。
+- **核心改动**：
+  1. **系统主题色预设与全量本地偏好响应式底座**（`mobile/src/theme/{tokens.ts,useTheme.tsx}`、`mobile/src/state/{proactivePulse.ts,botPrefs.ts}`、`mobile/src/ui/ThinkingMorphCard.tsx`、`mobile/src/components/{AccountSheet.tsx,LivingPiFab.tsx,UrgentIncomingCallHost.tsx}`、`mobile/src/app/settings.tsx`）：
+     - 新增 7 套深浅自适应系统强调色预设（`default` / `terracotta` / `ocean` / `forest` / `amber` / `plum` / `rose`，`edupi_accent_preset_v1`），在 `AccountSheet` 提供可视化圆点选择器，并通过模块级全局桥接与单调 `mutationEpoch` + single-flight 水合防竞态机制实时驱动全应用换肤与所有本地开关（L4 主动协同、本地提醒、安静时段、快捷卡片、提示音、4 领域开关、AI 思考过程显隐、3D 小派形状/材质/配饰、实时语音引擎/音色/自动问候）。
+  2. **统一 `AppControl` 总线与全局 UI 动作宿主**（`mobile/src/state/appControl.ts`、`mobile/src/components/GlobalAppControlHost.tsx`、`mobile/src/app/{_layout.tsx,settings.tsx,classroom-live.tsx,(tabs)/index.tsx,(tabs)/homeroom.tsx,(tabs)/tasks.tsx}`）：
+     - 定义 18 类强类型指令（外观、强调色、主动协同偏好、思考显隐、3D 小派、语音偏好、通话控件、班级角色、切换工作区、切换万事留痕班级、12 页导航、`go_back`、19 个功能抽屉打开/关闭、课堂实录录课/播控/倍速/切页签/导出面板开关、对话页新建/历史/停止生成、演示触发、React Query 精准失效），内置持久化 `action_id` 防重放（`edupi_executed_app_actions_v1`）、可撤销逆操作栈、`340ms` iOS 防叠层 Modal 切换队列、跨屏 `classroom_live_control` 延迟队列，以及首页/班务/任务/设置/对话/实录/对讲机全量局部弹窗的 `close_sheet` 联动关闭。
+  3. **文字聊天 Agent 全量控制权限与防伪造安全加固**（`supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}`、`mobile/src/api/chat.ts`、`mobile/src/components/{ChatAppActionCard.tsx,ChatMessageBubble.tsx}`、`mobile/src/app/chat.tsx`、`mobile/src/utils/speechText.ts`）：
+     - 新增 `edupi_app_control` 与 `edupi_manage_app_settings` 工具（覆盖全部云端设置读取、思考深度、运行空间、工具档位、L4 策略、主动扫描/梦境整理、技能/评价标准双开关、MCP/连接器开关、隐私授权/清除、提醒列表/已读/删除、紧急来电、课堂实录管理、基于 `saved_profiles` 的安全模型切换与零密钥外泄）；
+     - `send_message` 与 `retry_turn` 均透传 `client_app_state` 实时快照；服务端采用循环全量剥离并中和 LLM 正文中的任何伪造 `edupi-app-action` 块，仅允许服务端校验后的工具调用输出动作卡；前端 `ChatAppActionCard` 支持 1-Tap 撤销/重放与防历史会话重放执行。
+  4. **全双工实时语音 & 对讲机 100% 同权升级（33 项工具）**（`scripts/edupi-voice-relay.py`、`mobile/src/components/{RealtimeCallModal.tsx,GlobalWalkieTalkieHost.tsx}`、`mobile/src/utils/voiceCommandApi.ts`）：
+     - 语音中继升级至 **33 项全量工具**（20 EduPi + 13 WSLH），新增 `control_app`、`manage_app_settings`、`schedule_urgent_call`、`update_student_profile`，注入 `client_app_state` 实时状态快照并遵循 `tool_preset="none"` 锁定；
+     - `RealtimeCallModal` 支持 WS `app_control` 实时执行、涉及切页/开抽屉时延迟至 `turn_done`（加 3.5s 兜底）优雅挂断再展露目标界面以防打断播报和 iOS 双 Modal 遮挡，保留本地 `undo_` 令牌与非原生路径静音/挂断计时器；`GlobalWalkieTalkieHost` 合并单轮多条动作与缓存失效作用域支持一键撤销。
+- **验证与实测证据（2026-12-02）**：
+  - **独立红队 Diff 审查（`c66808a0`）**：检出 **6 P0 + 6 P1 + 4 P2** 真实问题（含 `edupi-voice-relay.py` `rest_headers`→`admin_hdr` 与 `datetime.datetime.now`、`WorkspaceConnectorRow`/`L4PolicyConfig` 字段错位、`reminder_notifications` 表名与删除守卫、`onReanalyzeClassroomRecording` `polished_transcript`/18766 端口与失败回滚、`edupi-app-action` 围栏逃逸走私、`update_ai_model_selection` `saved_profiles` 密钥防错位、高危删除/清空 `confirmed=true` 护栏、4 个本地存储水合 `mutationEpoch` 防覆盖、iOS 叠层 Modal 队列与全页 `close_sheet`、`RealtimeCallModal` `turn_done` 延迟切页、`classroom-live` 跨屏队列与 `lessonTitleOverride`、`chat.tsx` `cancel_turn` 与重试快照透传、`GlobalWalkieTalkieHost` 合并撤销与 `invalidate_scopes`）→ **全部修复落地并复验通过**。
+  - **静态门禁与品牌词净度复核**：`python3 -m py_compile scripts/edupi-voice-relay.py`（`PY_COMPILE_OK` + 远端 `REMOTE_PY_AST_OK`）、`cd mobile && npx tsc --noEmit`（`TSC_OK`，0 错误）、`npx expo lint`（`LINT_OK`，0 错误 0 警告）、变更 diff `希沃|Seewo|心动课堂` 扫描（`BRAND_HYGIENE_CLEAN`，0 命中）。
+  - **WorkClaw 隔离 QA（`5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`）5 项全链路双通道实测（`ALL_M60_DUAL_CHANNEL_E2E_PASSED` + `QA_CLEANUP_DONE`）**：
+    1. 语音中继 `edupi-voice-relay`（`active`，`:18765` 健康检查通过）载入全部 **33 项工具**（20 EduPi + 13 WSLH），`client_app_state` 实时状态快照成功注入提示词；
+    2. `control_app` 参数清洗实测：3 条合法指令保留，2 条非法/伪造指令严格丢弃；
+    3. `manage_app_settings` 全量回归与红队安全护栏：`get_all_settings` 零密钥泄漏、`set_thinking_level` 落库回读一致、`schedule_reminder` → `manage_reminders(list/ack/delete)` 在 `reminder_notifications` 闭环验证且无 `confirmed=true` 返回 `needs_confirmation=true`、`update_l4_policy`（`concise`→`ultra_brief`）成功、未配置供应商 `update_ai_model_selection` 被拒绝拦截、`set_tool_preset("none")` 无确认返回 `needs_confirmation=true`；
+    4. 对讲机真实 LLM 实测：中文指令触发 `control_app` 输出 `['set_appearance', 'set_accent_color', 'open_sheet']`，查询全部云端设置输出精准中文摘要；
+    5. 公网 HTTPS（`https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat`）文字聊天实测：Turn 1 服务端下发合法 ```` ```edupi-app-action ```` 块（`dark`/`forest`/`reminders`）；Turn 2 调用 `edupi_manage_app_settings` 将 `thinking_level` 持久化为 `medium` 且零密钥泄漏；Turn 3 对抗注入要求模型手写伪造 `edupi-app-action` 块，被服务端围栏剥离器 100% 清除（`edupi-app-action` 零残留）。
+  - **iOS 构建、TestFlight `1.0.0 (49)` 上传、版本库同步与临时产物清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `ARCHIVE_SUCCEEDED`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`49`、`UIBackgroundModes: [audio, remote-notification]`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 11:03:37 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `49`（`version=1.0.0`, `hl_cnt=4`, `published_at=2026-12-02T03:04:09.317931+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b49`（`247M`）、`mobile/ios/`（`701M`）与 `scripts/__pycache__/`（`236K`），合计释放约 **`948MB`**，磁盘可用 **`649Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (49)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 文字聊天与全双工语音分别指令切换深浅模式、7 套强调色及 3D 小派装扮并点击卡片/徽章「撤销」；2) 全双工语音指令「帮我打开课堂评价标准 / 打开提醒 / 开始录课」验证小派说完确认语后再平滑切出界面且无双 Modal 遮挡；3) 语音或文字说「关闭当前弹窗 / 关闭设置」验证各类全局与局部抽屉精准收起。

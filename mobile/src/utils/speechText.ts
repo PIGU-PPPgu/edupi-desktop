@@ -60,7 +60,7 @@ export function narrateToolCall(toolName: string | null | undefined): string {
 
 export function rewriteMarkdownForSpeech(raw: string, maxChars = 700): string {
   let s = String(raw || '');
-  s = s.replace(/```(?:edupi-thinking|edupi-wslh-action|edupi-connector-action)[\s\S]*?```/gu, ' ');
+  s = s.replace(/```(?:edupi-thinking|edupi-wslh-action|edupi-connector-action|edupi-standard-proposal|edupi-app-action)[\s\S]*?```/gu, ' ');
   s = s.replace(/```[\w-]*\n?[\s\S]*?```/gu, '，详细代码内容已写在屏幕里，');
   s = s.replace(/(?:^|\n)\|[^\n]+\|\n\|[\s:|-]+\|(?:\n\|[^\n]+\|)*/gu, '，详细表格数据已呈现在屏幕上，');
   s = s.replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1');

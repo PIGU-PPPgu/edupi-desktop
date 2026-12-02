@@ -66,10 +66,19 @@ import {
   stopActiveAudioPlayback,
 } from '@/utils/audioPlayback';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
+import { extractAppActionBlocks } from '@/components/ChatAppActionCard';
+import {
+  collectAppControlSnapshot,
+  executeAppControlCommands,
+  hasExecutedAppAction,
+  markAppActionExecuted,
+  subscribeAppControlEvents,
+} from '@/state/appControl';
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import { subscribeThinkingDisplayMode } from '@/ui/ThinkingMorphCard';
 import {
   BreathingDot,
   Button,
@@ -369,16 +378,111 @@ export default function ChatModalScreen() {
     getThinkingDisplayModeSync(),
   );
   const [replayNonces, setReplayNonces] = useState<Record<string, number>>({});
+  const [appActionUndoTokens, setAppActionUndoTokens] = useState<Record<string, string>>({});
+  const sentTurnMessageIdsRef = useRef<Set<string>>(new Set());
+  const messagesRef = useRef<MobileChatMessage[]>(messages);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     let active = true;
+    const unsub = subscribeThinkingDisplayMode((mode) => {
+      if (active) setThinkingDisplayMode(mode);
+    });
     void loadThinkingDisplayMode().then((saved) => {
       if (active) setThinkingDisplayMode(saved);
     });
     return () => {
       active = false;
+      unsub();
     };
   }, []);
+
+  // Auto-execute newly completed edupi-app-action commands once (zero replay on historical sessions!)
+  useEffect(() => {
+    const freshToRun: { actionId: string; summary: string; commands: Parameters<typeof executeAppControlCommands>[0] }[] = [];
+    for (const msg of messages) {
+      if (msg.role !== 'assistant' || msg.status !== 'completed') continue;
+      if (!sentTurnMessageIdsRef.current.has(msg.message_id)) continue;
+      if (!msg.content || !msg.content.includes('edupi-app-action')) continue;
+      const { actions } = extractAppActionBlocks(msg.content);
+      for (const act of actions) {
+        if (hasExecutedAppAction(act.action_id)) continue;
+        markAppActionExecuted(act.action_id);
+        freshToRun.push({
+          actionId: act.action_id,
+          summary: act.summary,
+          commands: act.commands,
+        });
+      }
+    }
+    if (freshToRun.length === 0) return;
+    void (async () => {
+      for (const item of freshToRun) {
+        const res = await executeAppControlCommands(item.commands, {
+          actionId: item.actionId,
+          summary: item.summary,
+        });
+        if (res.undoToken) {
+          setAppActionUndoTokens((prev) => ({
+            ...prev,
+            [item.actionId]: res.undoToken!,
+          }));
+        }
+      }
+    })();
+  }, [messages]);
+
+  // Allow Voice / Text Agent to control Chat screen drawers & close local modals cleanly
+  useEffect(() => {
+    return subscribeAppControlEvents((ev) => {
+      if (ev.type === 'close_sheet') {
+        const t = ev.sheet;
+        if (t === 'all' || t === 'current') {
+          setHistoryOpen(false);
+          setSkillPickerOpen(false);
+          setAttachMenuOpen(false);
+          setSpaceMenuOpen(false);
+          setThinkingSliderOpen(false);
+          setRenamingSession(null);
+        }
+        if (t === 'all' || t === 'current' || t === 'ai_config') setModelConfigOpen(false);
+        if (t === 'all' || t === 'current' || t === 'harness_skills') setHarnessOpen(false);
+        if (t === 'all' || t === 'current' || t === 'wslh_connect') setWslhConnectOpen(false);
+        if (t === 'all' || t === 'current' || t === 'connectors') setConnectorsOpen(false);
+        return;
+      }
+      if (ev.type !== 'chat') return;
+      if (ev.command.action === 'open_history') {
+        setHistoryOpen(true);
+      } else if (ev.command.action === 'close_history') {
+        setHistoryOpen(false);
+      } else if (ev.command.action === 'new_session') {
+        setActiveSessionId(null);
+        setMessages([]);
+        setHistoryOpen(false);
+      } else if (ev.command.action === 'cancel_turn') {
+        const pending = [...messagesRef.current]
+          .reverse()
+          .find((m) => m.role === 'assistant' && (m.status === 'streaming' || m.status === 'queued'));
+        if (pending && workspaceId) {
+          void cancelMobileChatTurn(workspaceId, pending.message_id)
+            .then(() => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.message_id === pending.message_id ? { ...m, status: 'cancelled' } : m,
+                ),
+              );
+              showToast('已停止生成', 'info');
+            })
+            .catch(() => {
+              showToast('取消失败', 'error');
+            });
+        }
+      }
+    });
+  }, [showToast, workspaceId]);
 
   const handleToggleThinkingDisplay = useCallback(() => {
     triggerSelectionHaptic();
@@ -1021,7 +1125,11 @@ export default function ChatModalScreen() {
           steerMessageId: opts.steerMessageId || undefined,
           attachments: atts.map(({ id: _id, previewUri: _uri, ...rest }) => rest),
           wslhSessionToken: wslh.getSessionToken(),
+          clientAppState: collectAppControlSnapshot() as unknown as Record<string, unknown>,
         });
+        if (res.assistant_message?.message_id) {
+          sentTurnMessageIdsRef.current.add(res.assistant_message.message_id);
+        }
         setActiveSessionId(res.session.session_id);
         setRuntime(res.runtime);
         setMessages((prev) => {
@@ -1389,7 +1497,13 @@ export default function ChatModalScreen() {
     try {
       pollGenRef.current += 1;
       lastRealtimeAtRef.current = 0;
-      await retryMobileChatTurn(workspaceId, messageId, wslh.getSessionToken());
+      sentTurnMessageIdsRef.current.add(messageId);
+      await retryMobileChatTurn(
+        workspaceId,
+        messageId,
+        wslh.getSessionToken(),
+        collectAppControlSnapshot() as unknown as Record<string, unknown>,
+      );
       setMessages((prev) =>
         prev.map((m) =>
           m.message_id === messageId
@@ -1935,6 +2049,7 @@ export default function ChatModalScreen() {
                 isSavingMemory={savingMemoryMsgId === msg.message_id}
                 replayNonce={replayNonces[msg.message_id] ?? 0}
                 thinkingDisplayMode={thinkingDisplayMode}
+                appActionUndoTokens={appActionUndoTokens}
                 runtime={runtime}
                 executionTarget={executionTarget}
                 onCancel={stableBubbleActions.onCancel}

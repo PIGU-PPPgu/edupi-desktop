@@ -69,6 +69,12 @@ import {
 import { ClassroomAnalyticsCharts } from '@/components/ClassroomAnalyticsCharts';
 import { ClassroomMindMap } from '@/components/ClassroomMindMap';
 import { ClassroomStandardsSheet } from '@/components/ClassroomStandardsSheet';
+import {
+  drainPendingClassroomCommands,
+  queuePendingClassroomCommand,
+  subscribeAppControlEvents,
+  type AppControlCommand,
+} from '@/state/appControl';
 import { isLikelyNetworkError } from '@/state/offlineQueue';
 import {
   queryKeys,
@@ -226,7 +232,12 @@ export default function ClassroomLiveScreen() {
   const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
-  const params = useLocalSearchParams<{ recordingId?: string; localSessionId?: string }>();
+  const params = useLocalSearchParams<{
+    recordingId?: string;
+    localSessionId?: string;
+    lessonTitle?: string;
+    autoStart?: string;
+  }>();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { workspaceId } = useSession();
@@ -328,7 +339,8 @@ export default function ClassroomLiveScreen() {
   const scrubLatestSecRef = useRef(0);
   const seekToGlobalSecRef = useRef<(globalSec: number) => void>(() => {});
   const prevStatusByKeyRef = useRef<Record<string, string>>({});
-  const handledRouteParamRef = useRef<string>('');
+  const handledDeepLinkRef = useRef<string>('');
+  const handledAutoStartRef = useRef<string>('');
   const selectedSessionKeyRef = useRef<string | null>(null);
   const inFlightUploadsRef = useRef<Set<string>>(new Set());
 
@@ -682,12 +694,12 @@ export default function ClassroomLiveScreen() {
     const rid = typeof params.recordingId === 'string' ? params.recordingId : '';
     const lsid = typeof params.localSessionId === 'string' ? params.localSessionId : '';
     const sig = `${rid}:${lsid}`;
-    if ((!rid && !lsid) || handledRouteParamRef.current === sig) return;
+    if ((!rid && !lsid) || handledDeepLinkRef.current === sig) return;
     const match = mergedRecordings.find(
       (r) => (rid && r.recordingId === rid) || (lsid && r.localSessionId === lsid),
     );
     if (match || lsid) {
-      handledRouteParamRef.current = sig;
+      handledDeepLinkRef.current = sig;
       const t = setTimeout(() => {
         void openRecordingDetail({
           localSessionId: match?.localSessionId || lsid || rid,
@@ -1267,7 +1279,11 @@ export default function ClassroomLiveScreen() {
     };
   }, [className, lessonTitle, phase]);
 
-  const handleStartClass = async () => {
+  const handleStartClass = async (lessonTitleOverride?: string) => {
+    const effectiveTitle = (lessonTitleOverride?.trim() || lessonTitle.trim() || '本节课堂实录');
+    if (lessonTitleOverride?.trim()) {
+      setLessonTitle(effectiveTitle);
+    }
     stopAudioPlayer();
     triggerMediumHaptic();
     const perm = await requestRecordingPermissionsAsync();
@@ -1299,7 +1315,7 @@ export default function ClassroomLiveScreen() {
       return;
     }
     setClassroomLiveMetadata(
-      lessonTitle.trim() || '本节课堂实录',
+      effectiveTitle,
       subject.trim(),
       className.trim(),
     );
@@ -1309,7 +1325,7 @@ export default function ClassroomLiveScreen() {
       sessionId: sessionIdRef.current,
       activityKind: 'ai_task',
       status: 'running',
-      taskTitle: `${className} · ${lessonTitle}`,
+      taskTitle: `${className} · ${effectiveTitle}`,
       stepText: '息屏稳态实录已启动 · 锁屏或切出页面不断录',
       runnerLabel: '息屏实录',
       progress: 0.05,
@@ -1432,6 +1448,192 @@ export default function ClassroomLiveScreen() {
       ],
     );
   };
+
+  // Keep latest handlers in a ref so the AppControl bus can drive classroom-live smoothly
+  const appControlHandlersRef = useRef({
+    phase,
+    isPlaying,
+    mergedRecordings,
+    openRecordingDetail,
+    handleTogglePlayPause,
+    handleStartClass,
+    handleFinishClass,
+  });
+  useEffect(() => {
+    appControlHandlersRef.current = {
+      phase,
+      isPlaying,
+      mergedRecordings,
+      openRecordingDetail,
+      handleTogglePlayPause,
+      handleStartClass,
+      handleFinishClass,
+    };
+  });
+
+  // Handle ?autoStart=1 deep-link from Voice / Text Agent (isolated ref so list updates never cancel)
+  useEffect(() => {
+    const autoStart = params.autoStart === '1';
+    if (!autoStart) return;
+    const titleHint = typeof params.lessonTitle === 'string' ? params.lessonTitle.trim() : '';
+    const sig = `auto:${titleHint}`;
+    if (handledAutoStartRef.current === sig) return;
+    handledAutoStartRef.current = sig;
+    const t = setTimeout(() => {
+      if (appControlHandlersRef.current.phase !== 'live') {
+        void appControlHandlersRef.current.handleStartClass(titleHint || undefined);
+      }
+    }, 260);
+    return () => clearTimeout(t);
+  }, [params.autoStart, params.lessonTitle]);
+
+  // Handle ?lessonTitle=... (without autoStart) to open a matching recording
+  useEffect(() => {
+    if (params.autoStart === '1') return;
+    const titleHint = typeof params.lessonTitle === 'string' ? params.lessonTitle.trim() : '';
+    if (!titleHint || mergedRecordings.length === 0) return;
+    const sig = `title:${titleHint}`;
+    if (handledDeepLinkRef.current === sig) return;
+    const q = titleHint.toLowerCase();
+    const match = mergedRecordings.find((r) =>
+      `${r.lessonTitle} ${r.subject} ${r.className}`.toLowerCase().includes(q),
+    );
+    if (match) {
+      handledDeepLinkRef.current = sig;
+      const t = setTimeout(() => {
+        void openRecordingDetail({
+          localSessionId: match.localSessionId,
+          recordingId: match.recordingId,
+        });
+      }, 0);
+      return () => clearTimeout(t);
+    }
+  }, [mergedRecordings, openRecordingDetail, params.autoStart, params.lessonTitle]);
+
+  const executeClassroomCommand = useCallback(
+    (cmd: Extract<AppControlCommand, { op: 'classroom_live_control' }>): boolean => {
+      const h = appControlHandlersRef.current;
+      switch (cmd.action) {
+        case 'start_recording':
+          if (h.phase !== 'live') {
+            void h.handleStartClass(cmd.lessonTitle?.trim() || undefined);
+          }
+          return true;
+        case 'stop_recording':
+          if (h.phase === 'live') h.handleFinishClass();
+          return true;
+        case 'open_recording': {
+          if (h.mergedRecordings.length === 0) {
+            return false; // wait until recordings load
+          }
+          const rid = cmd.recordingId?.trim();
+          const q = cmd.lessonTitle?.trim().toLowerCase();
+          const match = h.mergedRecordings.find(
+            (r) =>
+              (rid && (r.recordingId === rid || r.localSessionId === rid)) ||
+              (q && `${r.lessonTitle} ${r.subject} ${r.className}`.toLowerCase().includes(q)),
+          );
+          const target = match ?? h.mergedRecordings[0];
+          if (target) {
+            void h.openRecordingDetail({
+              localSessionId: target.localSessionId,
+              recordingId: target.recordingId,
+            });
+          }
+          return true;
+        }
+        case 'open_export':
+          if (h.phase !== 'detail') return false;
+          setShareSheetOpen(true);
+          return true;
+        case 'close_export':
+          setShareSheetOpen(false);
+          return true;
+        case 'play':
+          if (h.phase !== 'detail') return false;
+          if (!h.isPlaying) h.handleTogglePlayPause();
+          return true;
+        case 'pause':
+          if (h.isPlaying) h.handleTogglePlayPause();
+          return true;
+        case 'seek_sec':
+          if (h.phase !== 'detail') return false;
+          if (typeof cmd.seconds === 'number' && Number.isFinite(cmd.seconds)) {
+            seekToGlobalSecRef.current(Math.max(0, cmd.seconds));
+          }
+          return true;
+        case 'set_rate':
+          if (typeof cmd.rate === 'number' && Number.isFinite(cmd.rate)) {
+            const clamped = Math.max(0.75, Math.min(2.0, cmd.rate));
+            playbackSpeedRef.current = clamped;
+            setPlaybackSpeed(clamped);
+            try {
+              playerRef.current?.setPlaybackRate(clamped);
+            } catch {
+              // ignore if player not yet loaded
+            }
+          }
+          return true;
+        case 'switch_tab':
+          if (cmd.tab === 'analytics') {
+            setDetailTab('analysis');
+          } else if (
+            cmd.tab === 'summary' ||
+            cmd.tab === 'mindmap' ||
+            cmd.tab === 'transcript'
+          ) {
+            setDetailTab(cmd.tab);
+          }
+          return true;
+      }
+    },
+    [],
+  );
+
+  // Drain any cross-screen queued classroom_live_control commands once recordings/detail are ready
+  useEffect(() => {
+    const queued = drainPendingClassroomCommands();
+    if (queued.length === 0) return;
+    const t = setTimeout(() => {
+      const deferred: Extract<AppControlCommand, { op: 'classroom_live_control' }>[] = [];
+      for (const cmd of queued) {
+        // Avoid duplicating start_recording if route param already started it
+        if (cmd.action === 'start_recording' && appControlHandlersRef.current.phase === 'live') {
+          continue;
+        }
+        const ran = executeClassroomCommand(cmd);
+        if (!ran) deferred.push(cmd);
+      }
+      for (const d of deferred) {
+        queuePendingClassroomCommand(d);
+      }
+    }, 60);
+    return () => clearTimeout(t);
+  }, [executeClassroomCommand, mergedRecordings.length, phase]);
+
+  // Subscribe to full-app agent commands (recording, playback, tabs, export & modal dismissal)
+  useEffect(() => {
+    return subscribeAppControlEvents((ev) => {
+      if (ev.type === 'close_sheet') {
+        const t = ev.sheet;
+        if (t === 'all' || t === 'current' || t === 'classroom_standards') {
+          setStandardsSheetOpen(false);
+        }
+        if (t === 'all' || t === 'current') {
+          setShareSheetOpen(false);
+          setMoreSheetOpen(false);
+          setRenameModalOpen(false);
+          setMetaModalOpen(false);
+        }
+        return;
+      }
+      if (ev.type !== 'classroom_live') return;
+      const ran = executeClassroomCommand(ev.command);
+      if (!ran) {
+        queuePendingClassroomCommand(ev.command);
+      }
+    });
+  }, [executeClassroomCommand]);
 
   const handleAdaptationAction = useCallback(
     (dim: ClassroomAdaptiveDimension, op: 'adopt' | 'dismiss') => {

@@ -1,12 +1,17 @@
 import React, { useState } from 'react';
-import { Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 
 import { SUPABASE_URL, type ExecutionTarget } from '@/api';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { useHarnessQuery, useSetExecutionTargetMutation } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
-import { type EduPiAppearancePreference, useTheme } from '@/theme';
+import {
+  ACCENT_PRESET_OPTIONS,
+  type EduPiAccentPreset,
+  type EduPiAppearancePreference,
+  useTheme,
+} from '@/theme';
 import {
   Avatar,
   Card,
@@ -18,6 +23,7 @@ import {
   Sheet,
   SymbolIcon,
   triggerErrorHaptic,
+  triggerLightHaptic,
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
@@ -28,7 +34,16 @@ interface AccountSheetProps {
 }
 
 export function AccountSheet({ visible, onClose }: AccountSheetProps) {
-  const { colors, appearancePreference, setAppearancePreference, spacing, typography } = useTheme();
+  const {
+    colors,
+    isDark,
+    appearancePreference,
+    setAppearancePreference,
+    accentPreset,
+    setAccentPreset,
+    spacing,
+    typography,
+  } = useTheme();
   const { showToast } = useToast();
   const {
     accountLabel,
@@ -183,17 +198,71 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
       </View>
 
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="外观" />
-        <Card padding="sm">
+        <SectionHeader title="外观与系统配色" />
+        <Card padding="sm" style={{ gap: spacing.sm }}>
           <SegmentedControl<EduPiAppearancePreference>
             value={appearancePreference}
-            onChange={(next) => setAppearancePreference(next)}
+            onChange={(next) => {
+              triggerLightHaptic();
+              setAppearancePreference(next);
+            }}
             options={[
               { value: 'system', label: '跟随系统' },
               { value: 'light', label: '浅色' },
               { value: 'dark', label: '深色' },
             ]}
           />
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+              系统主题强调色
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {ACCENT_PRESET_OPTIONS.map((opt) => {
+                const selected = accentPreset === opt.id;
+                const swatch = isDark ? opt.swatchDark : opt.swatchLight;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setAccentPreset(opt.id as EduPiAccentPreset);
+                      showToast(`已切换系统主题色：${opt.label}`, 'success');
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: selected ? swatch : colors.separator,
+                      backgroundColor: selected ? colors.accentSoft : colors.surfaceSoft,
+                    }}>
+                    <View
+                      style={{
+                        width: 12,
+                        height: 12,
+                        borderRadius: 6,
+                        backgroundColor: swatch,
+                      }}
+                    />
+                    <Text
+                      style={[
+                        typography.caption1,
+                        {
+                          color: selected ? colors.text : colors.textMuted,
+                          fontWeight: selected ? '700' : '500',
+                        },
+                      ]}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
         </Card>
       </View>
 

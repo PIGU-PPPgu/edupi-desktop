@@ -553,6 +553,7 @@ def verify_user_and_load_briefing_sync(
     screen_context: str = "",
     wslh_linked: bool = False,
     wslh_class_name: str = "",
+    client_app_state: dict | None = None,
 ) -> tuple[str, str]:
     anon = cfg.get("SUPABASE_ANON_KEY", "")
     svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -682,6 +683,15 @@ def verify_user_and_load_briefing_sync(
         if wslh_linked
         else "【万事留痕班务】当前未绑定会话。"
     )
+    app_state_line = ""
+    if isinstance(client_app_state, dict) and client_app_state:
+        try:
+            app_state_line = (
+                "【当前手机 App 实时状态快照】"
+                + json.dumps(client_app_state, ensure_ascii=False)[:1400]
+            )
+        except Exception:
+            app_state_line = ""
     instructions = "\n".join(
         line
         for line in [
@@ -693,9 +703,13 @@ def verify_user_and_load_briefing_sync(
             f"【进行中任务】{'；'.join(open_tasks) if open_tasks else '暂无'}。",
             wslh_line,
             ctx_line,
+            app_state_line,
             "实时语音全权限执行规则：",
             "1. 始终用自然、温暖、精炼的中文普通话口语回答（15-55 字，1-3 句话），不念 Markdown 符号或长列表。",
-            "2. 你拥有工作区完整 Agent 工具权限：凡涉及查整周/某天课表与校历（list_or_add_schedule）、建/改任务、设提醒、查学生或班级名单（lookup_student）、记观察、查材料库（read_materials）、查课堂实录与评分（read_classroom_recordings）、查校本评价标准（list_classroom_standards）、查教学记忆与反思（read_memories_and_facts）、查智学网学情与成绩（query_zhixue_analytics）、实时联网快搜（web_search_quick），以及万事留痕全套班务查询与记录工具时，务必先调用工具拿真实数据再回答，绝不凭空说「查不到」或「没权限」。",
+            "2. 你拥有整个 EduPi App 的完整实时控制与数据读写权限：",
+            "   - **界面、开关、配色与播控直控（control_app）**：凡涉及切换深色/浅色/跟随系统、7 套系统主题色（default/terracotta/ocean/forest/amber/plum/rose）、开关主动协助/系统通知/夜间静默/首页节奏卡/提醒音/AI思考过程、更换小派 3D 形象/材质/耳机/帽子/眼镜/领结、切换语音引擎/音色、切换通话静音/字幕、设置教师班级身份、切换工作区或万事留痕班级、**打开或关闭任意页面/弹窗抽屉/返回上一页**、控制课堂实录启停录音/播放/暂停/跳转秒数/倍速/切页签/开关导出面板、或演示灵动岛/模拟来电，**立刻调用 control_app 实时执行**，绝不要推脱让老师自己点设置。",
+            "   - **全部云端系统设置（manage_app_settings）**：可随时查看全部云端设置，并切换运行空间（auto/cloud/desktop）、深度思考档位、工具集预设、L4 主动策略（静默时间/沟通风格/首聊定版式/交付直出模式）、Core 预判备稿开关、启停任意 Skill/课堂评价标准（双开关）/MCP/连接器、隐私统计、提醒已读或删除、取消预约来电、课堂实录改名或免重转写重评、触发 L4 巡检/梦境整理；不可逆删除或清空操作先口头确认后再传 confirmed=true；绝不泄露任何密钥。",
+            "   - **全量教学与班务数据工具**：查整周/某天课表与校历（list_or_add_schedule）、建/改任务、设提醒、预约紧急来电（schedule_urgent_call）、查/新建/修订学生档案（lookup_student / update_student_profile）、记观察、查材料库、查课堂实录与校本评价标准、查教学记忆、查智学网学情、实时联网快搜（web_search_quick）及万事留痕全套工具，一律先调工具拿真实数据再答，绝不凭空说「查不到」或「没权限」。",
             "3. 【严禁空口承诺】只要老师要求制作任何文件或深度材料——包括 Word (.docx)、PPT 课件 (.pptx)、Excel 表格 (.xlsx)、LaTeX/PDF 试卷、AI 配图/函数图/统计图、完整教案、随堂小测、长周报——你必须先真正调用 dispatch_heavy_task 工具挂载到后台（绝不能不调用工具就口头说已挂载！），调用成功后再用一句口语回复「好的，已挂载到后台制作，挂断后在对话里就能直接查看下载」。",
             "4. 绝对禁止自动对外发送家长微信/群通知/飞书/钉钉消息：如老师要求发群通知或联系家长，告知「对外通知涉及家长群发，已转入对话确认卡片请您核对后发送」或调用 dispatch_heavy_task 起草确认卡。",
             "5. 当老师明确说再见、拜拜、先挂了、挂电话、挂断、结束通话或示意本次通话结束时，立即调用 end_call 工具（如同一句话里同时交代了做文件任务，请先调 dispatch_heavy_task 再调 end_call！），然后说一句简短温暖的告别。",
@@ -908,6 +922,153 @@ REALTIME_OPENAI_TOOLS = [
     },
     {
         "type": "function",
+        "name": "control_app",
+        "description": "毫秒级直接控制手机端 EduPi 整个 App 的任何界面、页面跳转、打开/关闭任意弹窗抽屉、返回上一页、切换深浅模式与 7 套系统主题色、调整全部本地开关（主动协助/系统通知/夜间静默/首页节奏卡/提醒音/思考过程显隐/教师班级身份）、定制小派 3D 形象与语音音色、控制通话静音/字幕/挂断、控制课堂实录启停录音/打开指定课/播放暂停/跳转秒数/倍速/切页签/开关导出面板、切换工作区或万事留痕班级、触发灵动岛或来电演示。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string", "description": "简短中文说明本次控制动作（如「已切深色模式并打开课堂实录」）"},
+                "commands": {
+                    "type": "array",
+                    "description": "按顺序在手机端立即执行的控制命令数组（1-6 条）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "op": {
+                                "type": "string",
+                                "enum": [
+                                    "set_appearance",
+                                    "set_accent_color",
+                                    "set_proactive_pref",
+                                    "set_thinking_display",
+                                    "set_bot_appearance",
+                                    "set_voice_prefs",
+                                    "set_call_controls",
+                                    "set_class_role",
+                                    "switch_workspace",
+                                    "switch_wslh_class",
+                                    "navigate",
+                                    "go_back",
+                                    "open_sheet",
+                                    "close_sheet",
+                                    "classroom_live_control",
+                                    "chat_control",
+                                    "trigger_demo",
+                                    "invalidate_queries",
+                                ],
+                            },
+                            "mode": {"type": "string", "description": "set_appearance: system/light/dark；set_thinking_display: show/hide"},
+                            "preset": {"type": "string", "description": "set_accent_color: default/terracotta/ocean/forest/amber/plum/rose"},
+                            "patch": {"type": "object", "description": "set_proactive_pref / set_bot_appearance / set_voice_prefs / set_call_controls 的具体字段字典"},
+                            "target": {"type": "string", "description": "navigate 目标页：home/classes/homeroom/tasks/workbench/chat/classroom_live/schedule/settings/zhixue/question_bank/student"},
+                            "sheet": {"type": "string", "description": "open_sheet 或 close_sheet 目标（quick_snap/global_search/classroom_standards/ai_config/delivery_policy/harness_skills/core_capabilities/connectors/reminders/urgent_call/account/wslh_connect/changelog/onboarding/realtime_call/calendar_import/task_create/observation_create/class_role，close_sheet 还支持 current/all）"},
+                            "params": {"type": "object", "description": "可选导航或抽屉参数"},
+                            "action": {"type": "string", "description": "classroom_live_control 或 chat_control 子动作"},
+                            "recordingId": {"type": "string"},
+                            "lessonTitle": {"type": "string"},
+                            "seconds": {"type": "number"},
+                            "rate": {"type": "number"},
+                            "tab": {"type": "string", "enum": ["summary", "analytics", "mindmap", "transcript"]},
+                            "classKey": {"type": "string"},
+                            "role": {"type": "string", "enum": ["homeroom_and_subject", "homeroom_only", "subject_only"]},
+                            "subjectLabel": {"type": "string"},
+                            "resetAuto": {"type": "boolean"},
+                            "workspaceId": {"type": "string"},
+                            "classIdOrName": {"type": "string"},
+                            "demo": {"type": "string", "enum": ["live_activity", "urgent_call_instant"]},
+                            "scopes": {"type": "array", "items": {"type": "string"}},
+                        },
+                        "required": ["op"],
+                    },
+                },
+            },
+            "required": ["summary", "commands"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "manage_app_settings",
+        "description": "读取或修改 EduPi 全部云端系统设置：查看全部设置状态、切换运行空间（auto/cloud/desktop）、深度思考档位（off/low/medium/high）、工具集预设（full/teaching_only/none）、L4 主动策略、Core 预判备稿开关与每日上限、触发 L4 巡检或梦境整理、启停任意 Skill / 课堂评价标准（双开关）/ MCP / 中国生态连接器、隐私统计开关、管理提醒已读/删除、取消预约来电、课堂实录改名或免重转写重评、安全切换已配置模型（绝不泄露密钥；不可逆删除/清空需口头确认后传 confirmed=true）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": [
+                        "get_all_settings",
+                        "set_execution_target",
+                        "set_thinking_level",
+                        "set_tool_preset",
+                        "update_l4_policy",
+                        "update_anticipatory_prefs",
+                        "trigger_l4_scan",
+                        "trigger_l4_dream",
+                        "toggle_skill",
+                        "toggle_classroom_standard",
+                        "delete_classroom_standard",
+                        "toggle_mcp_server",
+                        "toggle_connector",
+                        "set_privacy_consent",
+                        "manage_reminders",
+                        "manage_urgent_calls",
+                        "manage_classroom_recording",
+                        "update_ai_model_selection",
+                    ],
+                },
+                "execution_target": {"type": "string", "enum": ["auto", "cloud", "desktop"]},
+                "thinking_level": {"type": "string", "enum": ["off", "low", "medium", "high"]},
+                "tool_preset": {"type": "string", "enum": ["full", "teaching_only", "none"]},
+                "enabled": {"type": "boolean"},
+                "apply_to_classroom": {"type": "boolean"},
+                "quiet_hours_enabled": {"type": "boolean"},
+                "communication_style": {"type": "string", "enum": ["ultra_brief", "concise", "balanced", "detailed"]},
+                "require_style_before_auto_deliver": {"type": "boolean"},
+                "domains": {"type": "object"},
+                "deliverable_type": {"type": "string"},
+                "delivery_mode": {"type": "string", "enum": ["auto_deliver", "ask_first", "remind_only"]},
+                "output_format": {"type": "string"},
+                "daily_max_runs": {"type": "number"},
+                "scenario_switches": {"type": "object"},
+                "target_id_or_name": {"type": "string"},
+                "sub_action": {"type": "string"},
+                "new_title": {"type": "string"},
+                "provider": {"type": "string"},
+                "model_id": {"type": "string"},
+                "confirmed": {"type": "boolean"},
+            },
+            "required": ["operation"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "schedule_urgent_call",
+        "description": "预约或立即发起一通小派紧急来电（仿微信语音呼入提醒老师处理要事）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "来电标题（如「提醒收实验报告」）"},
+                "briefing": {"type": "string", "description": "接听后小派要口头汇报的具体内容"},
+                "delay_seconds": {"type": "integer", "description": "多少秒后呼入（如 300 表示 5 分钟后；0 表示立即）"},
+            },
+            "required": ["title"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "update_student_profile",
+        "description": "新建学生档案或补充更新已有学生的班级、学情备注或家校沟通要点。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "学生姓名"},
+                "class_name": {"type": "string", "description": "可选班级名"},
+                "notes": {"type": "string", "description": "可选档案备注或家校沟通要点"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "type": "function",
         "name": "end_call",
         "description": "当老师说再见、拜拜、挂电话、先挂了、挂断或结束通话时，立即调用此工具结束当前语音通话，随后说一句简短温暖的道别即可自动挂断。",
         "parameters": {
@@ -1070,6 +1231,10 @@ TOOL_ZH_LABELS = {
     "list_classroom_standards": "查看校本评价标准",
     "query_zhixue_analytics": "查询智学网学情",
     "web_search_quick": "实时联网检索",
+    "control_app": "控制 App 界面与设置",
+    "manage_app_settings": "读写系统设置",
+    "schedule_urgent_call": "预约紧急来电",
+    "update_student_profile": "更新学生档案",
     "dispatch_heavy_task": "后台挂载执行",
     "end_call": "挂断通话",
     "wslh_class_brief": "读取今日班情",
@@ -1294,6 +1459,194 @@ def execute_undo_sync(cfg: dict, token: str, workspace_id: str, undo_token: str)
 
     UNDO_STORE.pop(undo_token, None)
     return {"ok": True, "undone_label": entry.get("label") or "最近操作"}
+
+
+def _sanitize_voice_app_commands(raw_cmds) -> list[dict]:
+    if not isinstance(raw_cmds, list):
+        return []
+    valid_accents = {"default", "terracotta", "ocean", "forest", "amber", "plum", "rose"}
+    valid_shapes = {
+        "clover", "cat", "cloud", "flower", "star", "ghost", "blob", "circle", "drop",
+        "square", "droid", "mech", "alien", "hexagon", "triangle", "pill", "pebble", "puddle",
+    }
+    valid_shadings = {"fabric", "plastic", "crisp", "smooth", "flat"}
+    valid_hats = {"none", "beret", "beanie", "cap", "crown"}
+    valid_glasses = {"none", "round", "square", "shades"}
+    valid_providers = {"openai-mini", "openai-pro", "qwen"}
+    valid_navs = {
+        "home", "classes", "homeroom", "tasks", "workbench", "chat",
+        "classroom_live", "schedule", "settings", "zhixue", "question_bank", "student",
+    }
+    valid_sheets = {
+        "quick_snap", "global_search", "classroom_standards", "ai_config", "delivery_policy",
+        "harness_skills", "core_capabilities", "connectors", "reminders", "urgent_call",
+        "account", "wslh_connect", "changelog", "onboarding", "realtime_call",
+        "calendar_import", "task_create", "observation_create", "class_role",
+    }
+    valid_cls_acts = {
+        "start_recording", "stop_recording", "open_recording", "open_export", "close_export",
+        "play", "pause", "seek_sec", "set_rate", "switch_tab",
+    }
+    valid_chat_acts = {"new_session", "open_history", "close_history", "cancel_turn"}
+
+    out: list[dict] = []
+    for raw in raw_cmds[:8]:
+        if not isinstance(raw, dict):
+            continue
+        op = str(raw.get("op") or "").strip()
+        if op == "set_appearance":
+            mode = str(raw.get("mode") or "").strip()
+            if mode in ("system", "light", "dark"):
+                out.append({"op": op, "mode": mode})
+        elif op == "set_accent_color":
+            preset = str(raw.get("preset") or "").strip()
+            if preset in valid_accents:
+                out.append({"op": op, "preset": preset})
+        elif op == "set_thinking_display":
+            mode = str(raw.get("mode") or "").strip()
+            if mode in ("show", "hide"):
+                out.append({"op": op, "mode": mode})
+        elif op == "set_proactive_pref":
+            p = raw.get("patch") if isinstance(raw.get("patch"), dict) else {}
+            cp: dict = {}
+            for k in ("enabled", "localAlertsEnabled", "quietHoursEnabled", "showQuickCloseCard"):
+                if isinstance(p.get(k), bool):
+                    cp[k] = p[k]
+            if p.get("soundMode") in ("edupi", "default", "silent"):
+                cp["soundMode"] = p["soundMode"]
+            if isinstance(p.get("domains"), dict):
+                cd = {
+                    dk: dv
+                    for dk, dv in p["domains"].items()
+                    if dk in ("lesson_prep", "attendance_duty", "risk_followup", "fact_review")
+                    and isinstance(dv, bool)
+                }
+                if cd:
+                    cp["domains"] = cd
+            if cp:
+                out.append({"op": op, "patch": cp})
+        elif op == "set_bot_appearance":
+            p = raw.get("patch") if isinstance(raw.get("patch"), dict) else {}
+            cp = {}
+            if isinstance(p.get("shape"), str) and p["shape"] in valid_shapes:
+                cp["shape"] = p["shape"]
+            if isinstance(p.get("shading"), str) and p["shading"] in valid_shadings:
+                cp["shading"] = p["shading"]
+            if isinstance(p.get("headphones"), bool):
+                cp["headphones"] = p["headphones"]
+            if isinstance(p.get("hat"), str) and p["hat"] in valid_hats:
+                cp["hat"] = p["hat"]
+            if isinstance(p.get("glasses"), str) and p["glasses"] in valid_glasses:
+                cp["glasses"] = p["glasses"]
+            if isinstance(p.get("bowTie"), bool):
+                cp["bowTie"] = p["bowTie"]
+            if cp:
+                out.append({"op": op, "patch": cp})
+        elif op == "set_voice_prefs":
+            p = raw.get("patch") if isinstance(raw.get("patch"), dict) else {}
+            cp = {}
+            if isinstance(p.get("provider"), str) and p["provider"] in valid_providers:
+                cp["provider"] = p["provider"]
+            if isinstance(p.get("voice"), str) and p["voice"].strip():
+                cp["voice"] = p["voice"].strip()[:40]
+            if isinstance(p.get("autoGreeting"), bool):
+                cp["autoGreeting"] = p["autoGreeting"]
+            if cp:
+                out.append({"op": op, "patch": cp})
+        elif op == "set_call_controls":
+            p = raw.get("patch") if isinstance(raw.get("patch"), dict) else {}
+            cp = {
+                k: p[k]
+                for k in ("muted", "showCaptions", "poke", "settingsOpen", "textInputOpen", "endCall")
+                if isinstance(p.get(k), bool)
+            }
+            if cp:
+                out.append({"op": op, "patch": cp})
+        elif op == "set_class_role":
+            role_val = str(raw.get("role") or "").strip()
+            reset_auto = raw.get("resetAuto") is True
+            if reset_auto or role_val in ("homeroom_and_subject", "homeroom_only", "subject_only"):
+                item: dict = {"op": op}
+                if raw.get("classKey"):
+                    item["classKey"] = str(raw["classKey"]).strip()[:80]
+                if reset_auto:
+                    item["resetAuto"] = True
+                else:
+                    item["role"] = role_val
+                if raw.get("subjectLabel"):
+                    item["subjectLabel"] = str(raw["subjectLabel"]).strip()[:40]
+                out.append(item)
+        elif op == "switch_workspace":
+            wid = str(raw.get("workspaceId") or "").strip()[:120]
+            if wid:
+                out.append({"op": op, "workspaceId": wid})
+        elif op == "switch_wslh_class":
+            cid = str(raw.get("classIdOrName") or "").strip()[:80]
+            if cid:
+                out.append({"op": op, "classIdOrName": cid})
+        elif op == "navigate":
+            target = str(raw.get("target") or "").strip()
+            if target in valid_navs:
+                item = {"op": op, "target": target}
+                if isinstance(raw.get("params"), dict):
+                    clean_p = {
+                        str(k).strip()[:40]: str(v).strip()[:200]
+                        for k, v in list(raw["params"].items())[:8]
+                        if str(k).strip() and str(v).strip()
+                    }
+                    if clean_p:
+                        item["params"] = clean_p
+                out.append(item)
+        elif op == "go_back":
+            out.append({"op": op})
+        elif op == "open_sheet":
+            sheet = str(raw.get("sheet") or "").strip()
+            if sheet in valid_sheets:
+                item = {"op": op, "sheet": sheet}
+                if isinstance(raw.get("params"), dict):
+                    clean_p = {
+                        str(k).strip()[:40]: str(v).strip()[:160]
+                        for k, v in list(raw["params"].items())[:6]
+                        if str(k).strip() and str(v).strip()
+                    }
+                    if clean_p:
+                        item["params"] = clean_p
+                out.append(item)
+        elif op == "close_sheet":
+            sheet = str(raw.get("sheet") or "all").strip()
+            if sheet in ("all", "current") or sheet in valid_sheets:
+                out.append({"op": op, "sheet": sheet})
+        elif op == "classroom_live_control":
+            act = str(raw.get("action") or "").strip()
+            if act in valid_cls_acts:
+                item = {"op": op, "action": act}
+                if raw.get("recordingId"):
+                    item["recordingId"] = str(raw["recordingId"]).strip()[:120]
+                if raw.get("lessonTitle"):
+                    item["lessonTitle"] = str(raw["lessonTitle"]).strip()[:120]
+                if isinstance(raw.get("seconds"), (int, float)):
+                    item["seconds"] = max(0, int(round(raw["seconds"])))
+                if isinstance(raw.get("rate"), (int, float)):
+                    item["rate"] = max(0.75, min(2.0, float(raw["rate"])))
+                if raw.get("tab") in ("summary", "analytics", "mindmap", "transcript"):
+                    item["tab"] = raw["tab"]
+                out.append(item)
+        elif op == "chat_control":
+            act = str(raw.get("action") or "").strip()
+            if act in valid_chat_acts:
+                out.append({"op": op, "action": act})
+        elif op == "trigger_demo":
+            demo = str(raw.get("demo") or "").strip()
+            if demo in ("live_activity", "urgent_call_instant"):
+                out.append({"op": op, "demo": demo})
+        elif op == "invalidate_queries":
+            scopes = (
+                [str(s).strip()[:40] for s in raw["scopes"][:8] if str(s).strip()]
+                if isinstance(raw.get("scopes"), list)
+                else ["all"]
+            )
+            out.append({"op": op, "scopes": scopes or ["all"]})
+    return out
 
 
 def execute_voice_tool_sync(
@@ -1808,6 +2161,620 @@ def execute_voice_tool_sync(
                 "undo_label": f"已记入记忆 · {content[:14]}",
                 "ms": int((time.time() - t0) * 1000),
             }
+
+        if fn_name == "control_app":
+            cmds = _sanitize_voice_app_commands(args.get("commands"))
+            if not cmds:
+                return {"ok": False, "error": "缺少有效的应用控制命令"}
+            summary = str(args.get("summary") or "已执行应用控制").strip()[:90]
+            action_id = f"vact_{uuid.uuid4().hex[:10]}"
+            end_call_hit = any(
+                c.get("op") == "set_call_controls"
+                and isinstance(c.get("patch"), dict)
+                and c["patch"].get("endCall") is True
+                for c in cmds
+            )
+            return {
+                "ok": True,
+                "title": summary,
+                "end_call": end_call_hit,
+                "app_control": {
+                    "action_id": action_id,
+                    "summary": summary,
+                    "commands": cmds,
+                },
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "manage_app_settings":
+            op = str(args.get("operation") or "").strip()
+            q_lower = str(args.get("target_id_or_name") or "").strip().lower()
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            edge_headers = {
+                "apikey": anon or svc,
+                "Authorization": f"Bearer {token}",
+                "x-edupi-workspace-id": workspace_id,
+                "Content-Type": "application/json",
+            }
+
+            if op == "get_all_settings":
+                ai_rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_ai_settings?workspace_id=eq.{q_ws}&select=provider,model_id,thinking_level,execution_target,tool_preset,updated_at&limit=1",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                skills_rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_skills?workspace_id=eq.{q_ws}&select=skill_id,name,skill_kind,enabled,apply_to_classroom&order=updated_at.desc&limit=40",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                mcp_rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_mcp_servers?workspace_id=eq.{q_ws}&select=server_id,name,transport,enabled&limit=25",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                conn_rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_connectors?workspace_id=eq.{q_ws}&select=connector_id,display_name,enabled,last_status&limit=20",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                l4_res = {}
+                priv_res = {}
+                try:
+                    l4_res = _http_json(
+                        f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=l4_cockpit",
+                        headers=edge_headers,
+                        timeout=6.0,
+                    ) or {}
+                except Exception:
+                    pass
+                try:
+                    priv_res = _http_json(
+                        f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=core_usage_privacy",
+                        headers=edge_headers,
+                        timeout=5.0,
+                    ) or {}
+                except Exception:
+                    pass
+                return {
+                    "ok": True,
+                    "ai_settings": (ai_rows[0] if ai_rows else {"provider": "server_default", "thinking_level": "off", "execution_target": "auto", "tool_preset": "full"}),
+                    "l4_policy": l4_res.get("policy") if isinstance(l4_res, dict) else None,
+                    "privacy": priv_res.get("privacy") if isinstance(priv_res, dict) else None,
+                    "skills": [s for s in skills_rows if s.get("skill_kind") != "classroom_standard"],
+                    "classroom_standards": [s for s in skills_rows if s.get("skill_kind") == "classroom_standard"],
+                    "mcp_servers": mcp_rows,
+                    "connectors": conn_rows,
+                    "ms": int((time.time() - t0) * 1000),
+                }
+
+            if op == "set_execution_target":
+                target = str(args.get("execution_target") or "").strip()
+                if target not in ("auto", "cloud", "desktop"):
+                    return {"ok": False, "error": "execution_target 仅支持 auto/cloud/desktop"}
+                _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body={"action": "set_execution_target", "execution_target": target},
+                    method="POST",
+                    timeout=6.0,
+                )
+                return {"ok": True, "execution_target": target, "title": f"运行空间·{target}", "invalidate_scopes": ["harness", "ai_config"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "set_thinking_level":
+                level = str(args.get("thinking_level") or "").strip()
+                if level not in ("off", "low", "medium", "high"):
+                    return {"ok": False, "error": "thinking_level 仅支持 off/low/medium/high"}
+                _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body={"action": "set_thinking_level", "thinking_level": level},
+                    method="POST",
+                    timeout=6.0,
+                )
+                return {"ok": True, "thinking_level": level, "title": f"思考深度·{level}", "invalidate_scopes": ["harness", "ai_config"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "set_tool_preset":
+                preset = str(args.get("tool_preset") or "").strip()
+                if preset not in ("full", "teaching_only", "none"):
+                    return {"ok": False, "error": "tool_preset 仅支持 full/teaching_only/none"}
+                if preset == "none" and args.get("confirmed") is not True:
+                    return {
+                        "ok": False,
+                        "needs_confirmation": True,
+                        "error": "将工具集切为 none 会关闭全部云端工具，请先向老师确认后再传 confirmed=true。",
+                    }
+                _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body={"action": "set_tool_preset", "tool_preset": preset},
+                    method="POST",
+                    timeout=6.0,
+                )
+                return {"ok": True, "tool_preset": preset, "title": f"工具档位·{preset}", "invalidate_scopes": ["harness"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "update_l4_policy":
+                body_p: dict = {"action": "save_l4_policy"}
+                if isinstance(args.get("enabled"), bool):
+                    body_p["enabled"] = args["enabled"]
+                if isinstance(args.get("quiet_hours_enabled"), bool):
+                    body_p["quiet_hours_enabled"] = args["quiet_hours_enabled"]
+                raw_style = str(args.get("communication_style") or "").strip()
+                if raw_style in ("ultra_brief", "concise"):
+                    body_p["communication_style"] = "ultra_brief"
+                elif raw_style in ("balanced", "detailed"):
+                    body_p["communication_style"] = raw_style
+                if isinstance(args.get("require_style_before_auto_deliver"), bool):
+                    body_p["require_style_before_auto_deliver"] = args["require_style_before_auto_deliver"]
+                elif isinstance(args.get("require_style_interview"), bool):
+                    body_p["require_style_before_auto_deliver"] = args["require_style_interview"]
+                if isinstance(args.get("domains"), dict):
+                    body_p["domains"] = args["domains"]
+                res_p = _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body=body_p,
+                    method="POST",
+                    timeout=8.0,
+                )
+                if args.get("deliverable_type"):
+                    _http_json(
+                        f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                        headers=edge_headers,
+                        body={
+                            "action": "save_deliverable_spec",
+                            "deliverable_type": args.get("deliverable_type"),
+                            **({"delivery_mode": args.get("delivery_mode")} if args.get("delivery_mode") else {}),
+                            **({"output_format": args.get("output_format")} if args.get("output_format") else {}),
+                        },
+                        method="POST",
+                        timeout=8.0,
+                    )
+                return {"ok": True, "l4_policy": res_p, "title": "更新主动策略", "invalidate_scopes": ["l4"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "update_anticipatory_prefs":
+                prefs_patch: dict = {}
+                if isinstance(args.get("enabled"), bool):
+                    prefs_patch["enabled"] = args["enabled"]
+                if isinstance(args.get("daily_max_runs"), (int, float)):
+                    prefs_patch["daily_max_runs"] = max(0, min(10, int(round(args["daily_max_runs"]))))
+                if isinstance(args.get("scenario_switches"), dict):
+                    prefs_patch["scenario_switches"] = args["scenario_switches"]
+                res_a = _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body={"action": "core_v2_anticipatory_prefs", "prefs": prefs_patch},
+                    method="POST",
+                    timeout=8.0,
+                )
+                return {"ok": True, "anticipatory": res_a, "title": "更新预判备稿", "invalidate_scopes": ["l4"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "trigger_l4_scan":
+                res_s = _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body={"action": "run_l4_proactive_scan"},
+                    method="POST",
+                    timeout=15.0,
+                )
+                return {"ok": True, "scan": res_s, "title": "主动巡检完成", "invalidate_scopes": ["l4"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "trigger_l4_dream":
+                res_d = _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body={"action": "run_l4_dream"},
+                    method="POST",
+                    timeout=15.0,
+                )
+                return {"ok": True, "dream": res_d, "title": "梦境整理完成", "invalidate_scopes": ["l4"], "ms": int((time.time() - t0) * 1000)}
+
+            if op in ("toggle_skill", "toggle_classroom_standard", "delete_classroom_standard"):
+                if not q_lower:
+                    return {"ok": False, "error": "缺少目标技能或标准名称"}
+                if op == "delete_classroom_standard" and args.get("confirmed") is not True:
+                    return {
+                        "ok": False,
+                        "needs_confirmation": True,
+                        "error": f"删除评价标准「{args.get('target_id_or_name')}」不可逆，请先向老师口头确认后再传 confirmed=true。",
+                    }
+                kind_q = "&skill_kind=eq.classroom_standard" if op != "toggle_skill" else ""
+                rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_skills?workspace_id=eq.{q_ws}{kind_q}&select=skill_id,name,enabled,apply_to_classroom&limit=60",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                match = next(
+                    (
+                        r for r in rows
+                        if str(r.get("skill_id") or "").lower() == q_lower
+                        or q_lower in str(r.get("name") or "").lower()
+                    ),
+                    None,
+                )
+                if not match:
+                    return {"ok": False, "error": f"未找到「{args.get('target_id_or_name')}」"}
+                sid_m = str(match["skill_id"])
+                if op == "delete_classroom_standard":
+                    if sid_m.startswith("builtin-"):
+                        return {"ok": False, "error": "内置技能不可删除"}
+                    _http_json(
+                        f"{SUPABASE_LOCAL}/rest/v1/workspace_skills?workspace_id=eq.{q_ws}&skill_id=eq.{urllib.parse.quote(sid_m)}",
+                        headers=admin_hdr,
+                        method="DELETE",
+                        timeout=5.0,
+                    )
+                    return {"ok": True, "deleted_skill_id": sid_m, "name": match.get("name"), "invalidate_scopes": ["standards", "harness"], "ms": int((time.time() - t0) * 1000)}
+                patch_s: dict = {"updated_at": now_iso}
+                if isinstance(args.get("enabled"), bool):
+                    patch_s["enabled"] = args["enabled"]
+                if isinstance(args.get("apply_to_classroom"), bool):
+                    patch_s["apply_to_classroom"] = args["apply_to_classroom"]
+                _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_skills?workspace_id=eq.{q_ws}&skill_id=eq.{urllib.parse.quote(sid_m)}",
+                    headers=admin_hdr,
+                    body=patch_s,
+                    method="PATCH",
+                    timeout=5.0,
+                )
+                return {"ok": True, "skill_id": sid_m, "name": match.get("name"), **patch_s, "invalidate_scopes": ["standards", "harness"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "toggle_mcp_server":
+                if not q_lower or not isinstance(args.get("enabled"), bool):
+                    return {"ok": False, "error": "缺少 MCP 名称或 enabled"}
+                rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_mcp_servers?workspace_id=eq.{q_ws}&select=server_id,name&limit=30",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                match = next(
+                    (r for r in rows if str(r.get("server_id") or "").lower() == q_lower or q_lower in str(r.get("name") or "").lower()),
+                    None,
+                )
+                if not match:
+                    return {"ok": False, "error": f"未找到 MCP「{args.get('target_id_or_name')}」"}
+                _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_mcp_servers?workspace_id=eq.{q_ws}&server_id=eq.{urllib.parse.quote(str(match['server_id']))}",
+                    headers=admin_hdr,
+                    body={"enabled": args["enabled"], "updated_at": now_iso},
+                    method="PATCH",
+                    timeout=5.0,
+                )
+                return {"ok": True, "server_id": match["server_id"], "name": match.get("name"), "enabled": args["enabled"], "invalidate_scopes": ["harness"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "toggle_connector":
+                if not q_lower or not isinstance(args.get("enabled"), bool):
+                    return {"ok": False, "error": "缺少连接器名称或 enabled"}
+                rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_connectors?workspace_id=eq.{q_ws}&select=connector_id,display_name,enabled&limit=30",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                match = next(
+                    (
+                        r for r in rows
+                        if q_lower in str(r.get("connector_id") or "").lower()
+                        or q_lower in str(r.get("display_name") or "").lower()
+                    ),
+                    None,
+                )
+                if not match:
+                    return {"ok": False, "error": f"未找到已配置连接器「{args.get('target_id_or_name')}」"}
+                _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_connectors?workspace_id=eq.{q_ws}&connector_id=eq.{urllib.parse.quote(str(match['connector_id']))}",
+                    headers=admin_hdr,
+                    body={"enabled": args["enabled"], "updated_at": now_iso},
+                    method="PATCH",
+                    timeout=5.0,
+                )
+                return {"ok": True, "connector_id": match["connector_id"], "display_name": match.get("display_name"), "enabled": args["enabled"], "invalidate_scopes": ["connectors"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "set_privacy_consent":
+                if not isinstance(args.get("enabled"), bool):
+                    return {"ok": False, "error": "缺少 enabled 布尔值"}
+                if not args["enabled"]:
+                    if args.get("confirmed") is not True:
+                        return {
+                            "ok": False,
+                            "needs_confirmation": True,
+                            "error": "关闭统计会同时清空已有本地统计记录，请先向老师确认后再传 confirmed=true。",
+                        }
+                    res_e = _http_json(
+                        f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                        headers=edge_headers,
+                        body={"action": "core_usage_erase"},
+                        method="POST",
+                        timeout=8.0,
+                    )
+                    return {"ok": True, "privacy": res_e, "title": "已关闭统计并清空", "invalidate_scopes": ["all"], "ms": int((time.time() - t0) * 1000)}
+                res_c = _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body={"action": "core_usage_consent", "enabled": True, "scope": "local_only"},
+                    method="POST",
+                    timeout=8.0,
+                )
+                return {"ok": True, "privacy": res_c, "title": "已开启本地统计", "invalidate_scopes": ["all"], "ms": int((time.time() - t0) * 1000)}
+
+            if op == "manage_reminders":
+                sub = str(args.get("sub_action") or "list").strip()
+                if sub == "list":
+                    rows = _http_json(
+                        f"{SUPABASE_LOCAL}/rest/v1/reminder_notifications?workspace_id=eq.{q_ws}&select=reminder_id,title,due_at,acknowledged_at&order=due_at.asc&limit=15",
+                        headers=admin_hdr,
+                        timeout=5.0,
+                    ) or []
+                    return {"ok": True, "reminders": rows, "ms": int((time.time() - t0) * 1000)}
+                if sub == "ack_all":
+                    _http_json(
+                        f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                        headers=edge_headers,
+                        body={"action": "ack_all_reminders"},
+                        method="POST",
+                        timeout=6.0,
+                    )
+                    return {"ok": True, "acknowledged_all": True, "title": "全部提醒已读", "invalidate_scopes": ["reminders"], "ms": int((time.time() - t0) * 1000)}
+                if sub in ("ack", "delete"):
+                    if not q_lower:
+                        return {"ok": False, "error": "请明确提供要操作的提醒标题或 ID"}
+                    if sub == "delete" and args.get("confirmed") is not True:
+                        return {
+                            "ok": False,
+                            "needs_confirmation": True,
+                            "error": f"删除提醒「{args.get('target_id_or_name')}」不可逆，请先向老师确认后再传 confirmed=true。",
+                        }
+                    rows = _http_json(
+                        f"{SUPABASE_LOCAL}/rest/v1/reminder_notifications?workspace_id=eq.{q_ws}&select=reminder_id,title&limit=25",
+                        headers=admin_hdr,
+                        timeout=5.0,
+                    ) or []
+                    match = next(
+                        (r for r in rows if str(r.get("reminder_id") or "").lower() == q_lower or q_lower in str(r.get("title") or "").lower()),
+                        None,
+                    )
+                    if not match:
+                        return {"ok": False, "error": f"未找到提醒「{args.get('target_id_or_name')}」"}
+                    _http_json(
+                        f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                        headers=edge_headers,
+                        body={"action": "delete_reminder" if sub == "delete" else "ack_reminder", "reminder_id": match["reminder_id"]},
+                        method="POST",
+                        timeout=6.0,
+                    )
+                    return {"ok": True, "sub_action": sub, "title": match.get("title"), "invalidate_scopes": ["reminders"], "ms": int((time.time() - t0) * 1000)}
+                return {"ok": False, "error": "sub_action 仅支持 list/ack/ack_all/delete"}
+
+            if op == "manage_urgent_calls":
+                sub = str(args.get("sub_action") or "list").strip()
+                rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/urgent_calls?workspace_id=eq.{q_ws}&select=call_id,title,status,scheduled_for&order=created_at.desc&limit=15",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                if sub == "list":
+                    return {"ok": True, "urgent_calls": rows, "ms": int((time.time() - t0) * 1000)}
+                if sub == "cancel":
+                    active = [r for r in rows if r.get("status") in ("scheduled", "snoozed", "ringing")]
+                    match = next(
+                        (r for r in active if not q_lower or str(r.get("call_id") or "").lower() == q_lower or q_lower in str(r.get("title") or "").lower()),
+                        None,
+                    )
+                    if not match:
+                        return {"ok": False, "error": "当前没有待呼入的紧急来电可取消"}
+                    _http_json(
+                        f"{SUPABASE_LOCAL}/rest/v1/urgent_calls?workspace_id=eq.{q_ws}&call_id=eq.{urllib.parse.quote(str(match['call_id']))}",
+                        headers=admin_hdr,
+                        body={"status": "cancelled", "updated_at": now_iso},
+                        method="PATCH",
+                        timeout=5.0,
+                    )
+                    return {"ok": True, "cancelled_call_id": match["call_id"], "title": match.get("title"), "invalidate_scopes": ["all"], "ms": int((time.time() - t0) * 1000)}
+                return {"ok": False, "error": "sub_action 仅支持 list/cancel"}
+
+            if op == "manage_classroom_recording":
+                sub = str(args.get("sub_action") or "").strip()
+                if sub == "delete" and not q_lower:
+                    return {"ok": False, "error": "删除课堂实录必须明确提供课题名称或 recording_id"}
+                rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/classroom_recordings?workspace_id=eq.{q_ws}&deleted_at=is.null&select=recording_id,lesson_title,subject,class_name,review_status&order=recorded_at.desc&limit=20",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                match = next(
+                    (
+                        r for r in rows
+                        if not q_lower
+                        or str(r.get("recording_id") or "").lower() == q_lower
+                        or q_lower in f"{r.get('lesson_title') or ''} {r.get('subject') or ''} {r.get('class_name') or ''}".lower()
+                    ),
+                    None,
+                )
+                if not match:
+                    return {"ok": False, "error": "未找到对应的课堂实录"}
+                rid = str(match["recording_id"])
+                if sub == "rename":
+                    nt = str(args.get("new_title") or "").strip()[:120]
+                    if not nt:
+                        return {"ok": False, "error": "请提供新课题名称"}
+                    _http_json(
+                        f"{SUPABASE_LOCAL}/rest/v1/classroom_recordings?workspace_id=eq.{q_ws}&recording_id=eq.{urllib.parse.quote(rid)}",
+                        headers=admin_hdr,
+                        body={"lesson_title": nt, "updated_at": now_iso},
+                        method="PATCH",
+                        timeout=5.0,
+                    )
+                    return {"ok": True, "recording_id": rid, "title": nt, "invalidate_scopes": ["recordings"], "ms": int((time.time() - t0) * 1000)}
+                if sub == "reanalyze":
+                    res_re = _http_json(
+                        f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                        headers=edge_headers,
+                        body={"action": "classroom_start_background_job", "recording_id": rid, "force_asr": False},
+                        method="POST",
+                        timeout=15.0,
+                    )
+                    return {"ok": True, "recording_id": rid, "title": f"重评·{match.get('lesson_title')}", "job": res_re, "invalidate_scopes": ["recordings"], "ms": int((time.time() - t0) * 1000)}
+                if sub == "delete":
+                    if args.get("confirmed") is not True:
+                        return {
+                            "ok": False,
+                            "needs_confirmation": True,
+                            "error": f"删除课堂实录「{match.get('lesson_title')}」不可逆，请先向老师确认后再传 confirmed=true。",
+                        }
+                    _http_json(
+                        f"{SUPABASE_LOCAL}/rest/v1/classroom_recordings?workspace_id=eq.{q_ws}&recording_id=eq.{urllib.parse.quote(rid)}",
+                        headers=admin_hdr,
+                        body={"deleted_at": now_iso, "updated_at": now_iso},
+                        method="PATCH",
+                        timeout=5.0,
+                    )
+                    return {"ok": True, "deleted_recording_id": rid, "title": match.get("lesson_title"), "invalidate_scopes": ["recordings"], "ms": int((time.time() - t0) * 1000)}
+                return {"ok": False, "error": "sub_action 仅支持 rename/reanalyze/delete"}
+
+            if op == "update_ai_model_selection":
+                mid = str(args.get("model_id") or "").strip()[:80]
+                req_prov = str(args.get("provider") or "").strip()[:40]
+                if not mid and not req_prov:
+                    return {"ok": False, "error": "请提供 model_id 或已配置过的 provider（密钥不可通过语音读写）"}
+                existing_rows = _http_json(
+                    f"{SUPABASE_LOCAL}/rest/v1/workspace_ai_settings?workspace_id=eq.{q_ws}&select=provider,base_url,model_id,api_key,saved_profiles,updated_at&limit=1",
+                    headers=admin_hdr,
+                    timeout=5.0,
+                ) or []
+                ex = existing_rows[0] if existing_rows else {}
+                cur_prov = str(ex.get("provider") or "").strip()
+                profiles = dict(ex.get("saved_profiles")) if isinstance(ex.get("saved_profiles"), dict) else {}
+                if req_prov and req_prov != cur_prov:
+                    tprof = profiles.get(req_prov)
+                    if not isinstance(tprof, dict) or not tprof.get("api_key") or not tprof.get("base_url"):
+                        return {
+                            "ok": False,
+                            "error": f"尚未在设置页为「{req_prov}」保存完整密钥配置，请先在「云端 AI 模型与密钥」页配置",
+                            "saved_providers": list(profiles.keys()),
+                        }
+                    if cur_prov and ex.get("api_key") and not (isinstance(profiles.get(cur_prov), dict) and profiles[cur_prov].get("api_key")):
+                        profiles[cur_prov] = {
+                            "base_url": ex.get("base_url"),
+                            "model_id": ex.get("model_id"),
+                            "api_key": ex.get("api_key"),
+                            "updated_at": ex.get("updated_at") or now_iso,
+                        }
+                    next_mid = mid or str(tprof.get("model_id") or ex.get("model_id") or "").strip()
+                    patch_m: dict = {
+                        "workspace_id": workspace_id,
+                        "provider": req_prov,
+                        "base_url": str(tprof["base_url"]),
+                        "api_key": str(tprof["api_key"]),
+                        "saved_profiles": profiles,
+                        "updated_by": user_id,
+                        "updated_at": now_iso,
+                    }
+                    if next_mid:
+                        patch_m["model_id"] = next_mid
+                    _http_json(
+                        f"{SUPABASE_LOCAL}/rest/v1/workspace_ai_settings?on_conflict=workspace_id",
+                        headers={**admin_hdr, "Prefer": "resolution=merge-duplicates,return=minimal"},
+                        body=patch_m,
+                        method="POST",
+                        timeout=5.0,
+                    )
+                    return {"ok": True, "provider": req_prov, "model_id": next_mid or None, "title": f"切换模型·{next_mid or req_prov}", "invalidate_scopes": ["ai_config"], "ms": int((time.time() - t0) * 1000)}
+                if mid:
+                    _http_json(
+                        f"{SUPABASE_LOCAL}/rest/v1/workspace_ai_settings?on_conflict=workspace_id",
+                        headers={**admin_hdr, "Prefer": "resolution=merge-duplicates,return=minimal"},
+                        body={"workspace_id": workspace_id, "model_id": mid, "updated_by": user_id, "updated_at": now_iso},
+                        method="POST",
+                        timeout=5.0,
+                    )
+                return {"ok": True, "provider": cur_prov or None, "model_id": mid or ex.get("model_id"), "title": f"切换模型·{mid or cur_prov}", "invalidate_scopes": ["ai_config"], "ms": int((time.time() - t0) * 1000)}
+
+            return {"ok": False, "error": f"不支持的设置操作：{op}"}
+
+        if fn_name == "schedule_urgent_call":
+            title = str(args.get("title") or "").strip()[:100]
+            if not title:
+                return {"ok": False, "error": "缺少来电标题"}
+            briefing = str(args.get("briefing") or f"老师您好，您预约的紧急来电「{title}」时间到了。").strip()[:400]
+            try:
+                delay_sec = max(0, min(86400, int(args.get("delay_seconds") or 0)))
+            except (TypeError, ValueError):
+                delay_sec = 0
+            edge_headers = {
+                "apikey": anon or svc,
+                "Authorization": f"Bearer {token}",
+                "x-edupi-workspace-id": workspace_id,
+                "Content-Type": "application/json",
+            }
+            res_u = _http_json(
+                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                headers=edge_headers,
+                body={
+                    "action": "trigger_urgent_call",
+                    "title": title,
+                    "briefing": briefing,
+                    "urgency": "urgent",
+                    "category": "manual",
+                    "delay_seconds": delay_sec,
+                },
+                method="POST",
+                timeout=8.0,
+            )
+            return {"ok": True, "call": (res_u or {}).get("call"), "title": title, "delay_seconds": delay_sec, "invalidate_scopes": ["all"], "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "update_student_profile":
+            st_name = str(args.get("name") or "").strip()[:60]
+            if not st_name:
+                return {"ok": False, "error": "缺少学生姓名"}
+            cls_name = str(args.get("class_name") or "").strip()[:60]
+            notes = str(args.get("notes") or "").strip()[:600]
+            edge_headers = {
+                "apikey": anon or svc,
+                "Authorization": f"Bearer {token}",
+                "x-edupi-workspace-id": workspace_id,
+                "Content-Type": "application/json",
+            }
+            safe_q = re.sub(r"[(),.*%\\\"']", "", st_name)
+            existing = _http_json(
+                f"{SUPABASE_LOCAL}/rest/v1/student_profiles?workspace_id=eq.{q_ws}&deleted_at=is.null&name=ilike.*{urllib.parse.quote(safe_q)}*&select=student_id,name,class_name,profile&limit=3",
+                headers=admin_hdr,
+                timeout=5.0,
+            ) or []
+            note_entry = (
+                {"date": bj_today, "note": notes, "source": "voice"}
+                if notes
+                else None
+            )
+            if existing:
+                st0 = existing[0]
+                prof0 = st0.get("profile") if isinstance(st0.get("profile"), dict) else {}
+                prev_notes = list(prof0.get("parent_notes") or []) if isinstance(prof0.get("parent_notes"), list) else []
+                next_notes = prev_notes + ([note_entry] if note_entry else [])
+                _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body={
+                        "action": "update_student_profile",
+                        "student_id": st0["student_id"],
+                        **({"class_name": cls_name} if cls_name else {}),
+                        **({"parent_notes": next_notes} if note_entry else {}),
+                    },
+                    method="POST",
+                    timeout=6.0,
+                )
+                return {"ok": True, "updated": True, "student": st0["name"], "invalidate_scopes": ["students"], "ms": int((time.time() - t0) * 1000)}
+            _http_json(
+                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                headers=edge_headers,
+                body={
+                    "action": "create_student_profile",
+                    "name": st_name,
+                    **({"class_name": cls_name} if cls_name else {}),
+                    **({"parent_notes": [note_entry]} if note_entry else {}),
+                },
+                method="POST",
+                timeout=6.0,
+            )
+            return {"ok": True, "created": True, "student": st_name, "invalidate_scopes": ["students"], "ms": int((time.time() - t0) * 1000)}
 
         if fn_name == "end_call":
             reason = str(args.get("reason") or "老师结束通话").strip()[:80]
@@ -2650,6 +3617,29 @@ def _format_chat_tools(raw_tools: list[dict]) -> list[dict]:
     return out
 
 
+def _get_workspace_tool_preset_sync(cfg: dict, workspace_id: str) -> str:
+    svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    if not svc or not workspace_id:
+        return "full"
+    try:
+        rows = _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/workspace_ai_settings?workspace_id=eq.{urllib.parse.quote(workspace_id)}&select=tool_preset&limit=1",
+            headers={
+                "apikey": svc,
+                "Authorization": f"Bearer {svc}",
+                "Accept-Profile": "edupi",
+            },
+            timeout=3.0,
+        ) or []
+        if rows and isinstance(rows[0], dict):
+            preset = str(rows[0].get("tool_preset") or "full").strip()
+            if preset in ("full", "teaching_only", "none"):
+                return preset
+    except Exception:
+        pass
+    return "full"
+
+
 def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
     t_all = time.time()
     token = str(req_body.get("token") or "")
@@ -2659,6 +3649,7 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
     wslh_class_id = str(req_body.get("wslh_class_id") or "").strip()
     wslh_class_name = str(req_body.get("wslh_class_name") or "").strip()
     screen_context = str(req_body.get("screen_context") or "").strip()
+    client_app_state = req_body.get("client_app_state") if isinstance(req_body.get("client_app_state"), dict) else None
     audio_b64 = str(req_body.get("audio_b64") or "").strip()
     audio_format = str(req_body.get("audio_format") or "m4a").strip()
     direct_text = str(req_body.get("text") or "").strip()
@@ -2670,6 +3661,7 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
         screen_context=screen_context,
         wslh_linked=bool(wslh_token),
         wslh_class_name=wslh_class_name,
+        client_app_state=client_app_state,
     )
 
     ms_asr = 0
@@ -2689,31 +3681,38 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
     if not api_key:
         return {"ok": False, "error": "云端未配置指令路由模型密钥"}
 
-    active_tools = list(REALTIME_OPENAI_TOOLS) + (list(WSLH_VOICE_TOOLS) if wslh_token else [])
+    tool_preset = _get_workspace_tool_preset_sync(cfg, workspace_id)
+    if tool_preset == "none":
+        active_tools = []
+    else:
+        active_tools = list(REALTIME_OPENAI_TOOLS) + (list(WSLH_VOICE_TOOLS) if wslh_token else [])
     chat_tools = _format_chat_tools(active_tools)
 
     t_llm = time.time()
+    llm_body: dict = {
+        "model": "gpt-4.1-mini",
+        "temperature": 0.1,
+        "max_tokens": 512,
+        "messages": [
+            {
+                "role": "system",
+                "content": briefing
+                + "\n你当前处于「对讲机极速执行模式」：如果老师的这句话需要建任务、改任务、设提醒、查学生/记观察、查/加日程、记教学记忆、查班情、记行为分/表扬/留痕/跟进、控制 App 开关/配色/界面、或派后台起草，请直接调用对应工具（支持一次调多个）；如果只是简单问答，直接用 1 句 35 字以内中文回答。绝不自动发家长群/微信通知。",
+            },
+            {"role": "user", "content": transcript},
+        ],
+    }
+    if chat_tools:
+        llm_body["tools"] = chat_tools
+        llm_body["tool_choice"] = "auto"
+
     llm_res = _http_json(
         "https://api.openai.com/v1/chat/completions",
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         },
-        body={
-            "model": "gpt-4.1-mini",
-            "temperature": 0.1,
-            "max_tokens": 220,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": briefing
-                    + "\n你当前处于「对讲机极速执行模式」：如果老师的这句话需要建任务、改任务、设提醒、查学生/记观察、查/加日程、记教学记忆、查班情、记行为分/表扬/留痕/跟进、或派后台起草，请直接调用对应工具（支持一次调多个）；如果只是简单问答，直接用 1 句 35 字以内中文回答。绝不自动发家长群/微信通知。",
-                },
-                {"role": "user", "content": transcript},
-            ],
-            "tools": chat_tools,
-            "tool_choice": "auto",
-        },
+        body=llm_body,
         method="POST",
         timeout=12.0,
     ) or {}
@@ -2764,6 +3763,8 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
                 "undo_token": res.get("undo_token"),
                 "ms": res.get("ms", 0),
                 "error": None if ok else res.get("error"),
+                **({"app_control": res["app_control"]} if ok and isinstance(res.get("app_control"), dict) else {}),
+                **({"invalidate_scopes": res["invalidate_scopes"]} if ok and isinstance(res.get("invalidate_scopes"), list) else {}),
             }
         )
         if ok and fn_name == "wslh_class_brief":
@@ -2784,6 +3785,17 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
                 read_summaries.append(f"{s0.get('name')}（{s0.get('class_name') or '在册'}）近 {len(s0.get('recent_events') or [])} 条观察记录")
             else:
                 read_summaries.append("未找到匹配学生档案")
+        elif ok and fn_name == "manage_app_settings" and isinstance(res.get("ai_settings"), dict):
+            ais = res.get("ai_settings") or {}
+            t_lvl = ais.get("thinking_level", "off")
+            e_tgt = ais.get("execution_target", "auto")
+            t_pre = ais.get("tool_preset", "full")
+            sk_n = len(res.get("skills") or [])
+            std_n = len(res.get("classroom_standards") or [])
+            rem_n = res.get("pending_reminders_count", 0)
+            read_summaries.append(
+                f"当前运行空间 {e_tgt}、思考深度 {t_lvl}、工具档位 {t_pre}，已配置 {sk_n} 项技能、{std_n} 套课堂标准，待办提醒 {rem_n} 条"
+            )
 
     ms_tools = int((time.time() - t_tools) * 1000)
 
@@ -2987,6 +3999,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         wslh_class_id = str(auth_req.get("wslh_class_id") or "").strip()
         wslh_class_name = str(auth_req.get("wslh_class_name") or "").strip()
         screen_context = str(auth_req.get("screen_context") or "").strip()
+        client_app_state = auth_req.get("client_app_state") if isinstance(auth_req.get("client_app_state"), dict) else None
         opening_briefing = str(auth_req.get("opening_briefing") or "").strip()[:1200]
         urgent_title = str(auth_req.get("urgent_title") or "").strip()[:120]
         if opening_briefing:
@@ -3019,6 +4032,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     screen_context,
                     bool(wslh_token),
                     wslh_class_name,
+                    client_app_state,
                 ),
                 open_upstream_ws(upstream_url, upstream_key, timeout=10.0),
             )
@@ -3050,7 +4064,11 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             )
 
         # Send provider-specific session.update with fast server_vad + native EduPi & Wslh Realtime Tools!
-        active_realtime_tools = list(REALTIME_OPENAI_TOOLS) + (list(WSLH_VOICE_TOOLS) if wslh_token else [])
+        ws_tool_preset = await loop.run_in_executor(None, _get_workspace_tool_preset_sync, cfg, workspace_id)
+        if ws_tool_preset == "none":
+            active_realtime_tools = [t for t in REALTIME_OPENAI_TOOLS if t.get("name") == "end_call"]
+        else:
+            active_realtime_tools = list(REALTIME_OPENAI_TOOLS) + (list(WSLH_VOICE_TOOLS) if wslh_token else [])
         if kind == "openai":
             session_payload = {
                 "type": "session.update",
@@ -3443,6 +4461,29 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                                     "session_id": bound_sid,
                                     "background_running": fn_name == "dispatch_heavy_task",
                                     "title": tool_res.get("title"),
+                                },
+                                lock=c_lock,
+                            )
+                        if tool_res.get("ok") and isinstance(tool_res.get("app_control"), dict):
+                            ac_obj = tool_res["app_control"]
+                            await ws_send_json(
+                                c_writer,
+                                {
+                                    "type": "app_control",
+                                    "action_id": ac_obj.get("action_id"),
+                                    "summary": ac_obj.get("summary") or "已执行应用控制",
+                                    "commands": ac_obj.get("commands") or [],
+                                },
+                                lock=c_lock,
+                            )
+                        elif tool_res.get("ok") and isinstance(tool_res.get("invalidate_scopes"), list):
+                            await ws_send_json(
+                                c_writer,
+                                {
+                                    "type": "app_control",
+                                    "action_id": f"vinv_{uuid.uuid4().hex[:8]}",
+                                    "summary": "",
+                                    "commands": [{"op": "invalidate_queries", "scopes": tool_res["invalidate_scopes"]}],
                                 },
                                 lock=c_lock,
                             )

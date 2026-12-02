@@ -4,7 +4,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -35,6 +35,7 @@ import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { UrgentCallSettingsSheet } from '@/components/UrgentCallSettingsSheet';
 import { ReleaseChangelogSheet } from '@/components/WhatsNewModal';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
+import { subscribeAppControlEvents } from '@/state/appControl';
 import {
   useAiModelConfigQuery,
   useChatSessionsQuery,
@@ -47,7 +48,7 @@ import {
 } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
-import { useTheme } from '@/theme';
+import { ACCENT_PRESET_OPTIONS, useTheme } from '@/theme';
 import {
   GroupedList,
   Row,
@@ -60,7 +61,7 @@ import {
 import { CURRENT_APP_BUILD, CURRENT_APP_VERSION } from '@/utils/releaseNotes';
 
 export default function SettingsScreen() {
-  const { colors, spacing, typography } = useTheme();
+  const { colors, spacing, typography, appearancePreference, accentPreset } = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
@@ -110,6 +111,36 @@ export default function SettingsScreen() {
   const [urgentCallOpen, setUrgentCallOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+
+  // Allow voice/text agent to close any locally opened Settings modal cleanly
+  useEffect(() => {
+    return subscribeAppControlEvents((ev) => {
+      if (ev.type !== 'close_sheet') return;
+      const t = ev.sheet;
+      if (t === 'all' || t === 'current' || t === 'account') setAccountOpen(false);
+      if (t === 'all' || t === 'current' || t === 'wslh_connect') setWslhConnectOpen(false);
+      if (t === 'all' || t === 'current' || t === 'connectors') setConnectorsOpen(false);
+      if (t === 'all' || t === 'current' || t === 'ai_config') setAiConfigOpen(false);
+      if (t === 'all' || t === 'current' || t === 'harness_skills') setHarnessOpen(false);
+      if (t === 'all' || t === 'current' || t === 'core_capabilities') setCoreCapOpen(false);
+      if (t === 'all' || t === 'current') setBetaAdminOpen(false);
+      if (t === 'all' || t === 'current' || t === 'changelog') setChangelogOpen(false);
+      if (t === 'all' || t === 'current' || t === 'delivery_policy') setDeliveryPolicyOpen(false);
+      if (t === 'all' || t === 'current' || t === 'urgent_call') setUrgentCallOpen(false);
+      if (t === 'all' || t === 'current' || t === 'reminders') setRemindersOpen(false);
+      if (t === 'all' || t === 'current' || t === 'onboarding') setOnboardingOpen(false);
+    });
+  }, []);
+
+  const appearanceSummary = `${
+    appearancePreference === 'dark'
+      ? '深色'
+      : appearancePreference === 'light'
+        ? '浅色'
+        : '跟随系统'
+  } · ${
+    ACCENT_PRESET_OPTIONS.find((opt) => opt.id === accentPreset)?.label || '默认'
+  }`;
 
   const isOwnerAccount = Boolean(aiConfigQuery.data?.quota?.is_owner);
   const harness = harnessQuery.data;
@@ -352,8 +383,16 @@ export default function SettingsScreen() {
 
         {/* Group 4: Workspace, Beta Admin & About */}
         <View style={{ gap: spacing.xs }}>
-          <SectionHeader title="空间与关于" />
+          <SectionHeader title="外观、空间与关于" />
           <GroupedList variant="flat">
+            <Row
+              title="外观模式与系统主题色"
+              subtitle="切换深色 / 浅色 / 跟随系统与 7 套主题强调色（支持语音与聊天直控）"
+              icon="paintpalette"
+              value={appearanceSummary}
+              chevron
+              onPress={() => setAccountOpen(true)}
+            />
             <Row
               title="运行空间与账户管理"
               subtitle={`${runtimePillLabel} · ${accountLabel || '账户设置'}`}

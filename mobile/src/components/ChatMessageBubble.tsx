@@ -10,6 +10,7 @@ import type {
   ExecutionTarget,
   MobileChatMessage,
 } from '@/api';
+import { ChatAppActionCard, extractAppActionBlocks } from '@/components/ChatAppActionCard';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import {
   ChatStandardProposalGroup,
@@ -70,6 +71,8 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_core_capability_package: '执行专业教学方案',
   edupi_core_reflection_and_parent: '复盘与家校发送检查',
   edupi_propose_classroom_standard: '提炼校本评价标准',
+  edupi_app_control: '控制 App 界面与设置',
+  edupi_manage_app_settings: '读写系统设置',
   zhixue_read_analytics: '分析智学网学情',
 };
 
@@ -92,6 +95,7 @@ export interface ChatMessageBubbleProps {
   isSavingMemory: boolean;
   replayNonce: number;
   thinkingDisplayMode: ThinkingDisplayMode;
+  appActionUndoTokens?: Record<string, string>;
   runtime: ChatRuntimeSummary;
   executionTarget: ExecutionTarget;
   onCancel: (messageId: string) => void;
@@ -117,6 +121,7 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   isSavingMemory,
   replayNonce,
   thinkingDisplayMode,
+  appActionUndoTokens,
   runtime,
   executionTarget,
   onCancel,
@@ -141,13 +146,15 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
     const connRes = extractConnectorActionsFromMarkdown(wslhRes.cleanMarkdown);
     const filesRes = extractFilesFromMarkdown(connRes.cleanMarkdown);
     const stdRes = extractClassroomStandardProposalsFromMarkdown(filesRes.cleanMarkdown);
+    const appActRes = extractAppActionBlocks(stdRes.cleanMarkdown);
     return {
       thinking: thinkingRes.thinking,
       actions: wslhRes.actions,
       connectorActions: connRes.actions,
       generatedFiles: filesRes.files,
       standardProposals: stdRes.proposals,
-      cleanAnswerMarkdown: stdRes.cleanMarkdown,
+      appActions: appActRes.actions,
+      cleanAnswerMarkdown: appActRes.cleanMarkdown,
     };
   }, [msg.content, msg.role]);
 
@@ -178,6 +185,7 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   const connectorActions = parsed?.connectorActions ?? [];
   const generatedFiles = parsed?.generatedFiles ?? [];
   const standardProposals = parsed?.standardProposals ?? [];
+  const appActions = parsed?.appActions ?? [];
   const activeToolRunning = Boolean(msg.tool_name && msg.tool_status === 'running');
 
   const effectiveThinking: ParsedThinkingBlock | null =
@@ -240,9 +248,17 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
       actions.length > 0 ||
       connectorActions.length > 0 ||
       generatedFiles.length > 0 ||
-      standardProposals.length > 0 ? (
+      standardProposals.length > 0 ||
+      appActions.length > 0 ? (
         <View style={{ gap: spacing.xs }}>
           {cleanAnswerMarkdown ? <MarkdownText content={cleanAnswerMarkdown} /> : null}
+          {appActions.map((act) => (
+            <ChatAppActionCard
+              key={act.action_id}
+              action={act}
+              undoToken={appActionUndoTokens?.[act.action_id] ?? null}
+            />
+          ))}
           {generatedFiles.length > 0 ? (
             <ChatFileCardGroup files={generatedFiles} workspaceId={workspaceId} />
           ) : null}

@@ -36,24 +36,57 @@ export interface ParsedThinkingBlock {
 const VALID_SHAPES: readonly ThinkingShape[] = ['magnifier', 'cube', 'bricks', 'arm', 'gift'];
 const DISPLAY_MODE_KEY = 'edupi_chat_thinking_display_mode';
 let cachedDisplayMode: ThinkingDisplayMode | null = null;
+let displayModeHydrated = false;
+let displayModeMutationEpoch = 0;
+let displayModeHydratePromise: Promise<ThinkingDisplayMode> | null = null;
+const displayModeListeners = new Set<(mode: ThinkingDisplayMode) => void>();
+
+export function subscribeThinkingDisplayMode(
+  listener: (mode: ThinkingDisplayMode) => void,
+): () => void {
+  displayModeListeners.add(listener);
+  return () => {
+    displayModeListeners.delete(listener);
+  };
+}
 
 export function getThinkingDisplayModeSync(): ThinkingDisplayMode {
   return cachedDisplayMode ?? 'show';
 }
 
 export async function loadThinkingDisplayMode(): Promise<ThinkingDisplayMode> {
-  if (cachedDisplayMode) return cachedDisplayMode;
-  try {
-    const saved = await SecureStore.getItemAsync(DISPLAY_MODE_KEY);
-    cachedDisplayMode = saved === 'hide' ? 'hide' : 'show';
-    return cachedDisplayMode;
-  } catch {
-    return 'show';
-  }
+  if (displayModeHydrated && cachedDisplayMode) return cachedDisplayMode;
+  if (displayModeHydratePromise) return displayModeHydratePromise;
+  const startEpoch = displayModeMutationEpoch;
+  displayModeHydratePromise = (async () => {
+    try {
+      const saved = await SecureStore.getItemAsync(DISPLAY_MODE_KEY);
+      if (displayModeMutationEpoch === startEpoch) {
+        cachedDisplayMode = saved === 'hide' ? 'hide' : 'show';
+      }
+      displayModeHydrated = true;
+      return cachedDisplayMode ?? 'show';
+    } catch {
+      displayModeHydrated = true;
+      return cachedDisplayMode ?? 'show';
+    } finally {
+      displayModeHydratePromise = null;
+    }
+  })();
+  return displayModeHydratePromise;
 }
 
 export function saveThinkingDisplayMode(mode: ThinkingDisplayMode): void {
+  displayModeMutationEpoch += 1;
+  displayModeHydrated = true;
   cachedDisplayMode = mode;
+  for (const fn of displayModeListeners) {
+    try {
+      fn(mode);
+    } catch {
+      // ignore
+    }
+  }
   void SecureStore.setItemAsync(DISPLAY_MODE_KEY, mode).catch(() => {});
 }
 

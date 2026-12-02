@@ -28,7 +28,6 @@ import {
   useAudioStream,
   type AudioStreamBuffer,
 } from 'expo-audio';
-import * as SecureStore from 'expo-secure-store';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -46,6 +45,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getSupabaseClient } from '@/api';
 import { SUPABASE_URL } from '@/api/config';
 import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
+import {
+  collectAppControlSnapshot,
+  executeAppControlCommands,
+  subscribeAppControlEvents,
+  undoAppControlAction,
+  updateLiveCallControlState,
+  type AppControlCommand,
+} from '@/state/appControl';
+import {
+  hydrateBotPrefs,
+  subscribeBotPrefs,
+  updateBotPrefsGlobal,
+} from '@/state/botPrefs';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -80,8 +92,6 @@ import {
   StreamingWavQueuePlayer,
 } from '@/utils/streamingAudioPlayer';
 import { undoVoiceAction } from '@/utils/voiceCommandApi';
-
-const BOT_PREF_KEY = 'edupi_bot_avatar_pref_v2';
 
 export interface RealtimeCallModalProps {
   visible: boolean;
@@ -129,6 +139,9 @@ interface RelayServerMessage {
   background_running?: boolean;
   title?: string;
   reason?: string;
+  action_id?: string;
+  summary?: string;
+  commands?: AppControlCommand[];
 }
 
 export function RealtimeCallModal({
@@ -208,6 +221,14 @@ export function RealtimeCallModal({
   const autoHangupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hangingUpRef = useRef(false);
   const handleHangUpRef = useRef<() => Promise<void>>(async () => {});
+  const startLiveMicRef = useRef<() => Promise<void>>(async () => {});
+  const stopLiveMicRef = useRef<() => void>(() => {});
+  const pendingRevealActionRef = useRef<{
+    cmds: AppControlCommand[];
+    actionId?: string;
+    summary?: string;
+  } | null>(null);
+  const pendingRevealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     onMessagesUpdatedRef.current = onMessagesUpdated;
@@ -261,50 +282,95 @@ export function RealtimeCallModal({
     callStateRef.current = callState;
   }, [callState]);
 
-  // Restore persisted Bot appearance + preferred Realtime provider/voice/greeting before first dial
+  // Restore & stay live-synced with shared Bot appearance + Realtime provider/voice/greeting store
   useEffect(() => {
-    prefsReadyRef.current = SecureStore.getItemAsync(BOT_PREF_KEY)
-      .then((raw) => {
-        if (!raw) return;
-        const parsed = JSON.parse(raw) as Partial<
-          BotAvatarAppearance & {
-            provider?: RealtimeProviderId;
-            voice?: string;
-            autoGreeting?: boolean;
-            chimeDefaultV2?: boolean;
-          }
-        >;
-        setAppearance((prev) => ({
-          ...prev,
-          ...(parsed.shape ? { shape: parsed.shape } : {}),
-          ...(parsed.shading ? { shading: parsed.shading } : {}),
-          ...(typeof parsed.headphones === 'boolean' ? { headphones: parsed.headphones } : {}),
-          ...(parsed.hat ? { hat: parsed.hat } : {}),
-          ...(parsed.glasses ? { glasses: parsed.glasses } : {}),
-          ...(typeof parsed.bowTie === 'boolean' ? { bowTie: parsed.bowTie } : {}),
-        }));
-        const nextProv: RealtimeProviderId =
-          parsed.provider === 'openai-mini' ||
-          parsed.provider === 'openai-pro' ||
-          parsed.provider === 'qwen'
-            ? parsed.provider
-            : 'openai-mini';
-        const nextVoice = resolveVoiceForProvider(nextProv, parsed.voice);
-        providerRef.current = nextProv;
-        voiceRef.current = nextVoice;
-        setProvider(nextProv);
-        setVoice(nextVoice);
-        // Only honor spoken autoGreeting if explicitly opted-in after the gentle-chime default upgrade
-        if (parsed.chimeDefaultV2 && typeof parsed.autoGreeting === 'boolean') {
-          autoGreetingRef.current = parsed.autoGreeting;
-          setAutoGreeting(parsed.autoGreeting);
-        } else {
-          autoGreetingRef.current = false;
-          setAutoGreeting(false);
-        }
-      })
+    const applyLoaded = (loaded: {
+      shape: BotAvatarAppearance['shape'];
+      shading: BotAvatarAppearance['shading'];
+      headphones: boolean;
+      hat: BotAvatarAppearance['hat'];
+      glasses: BotAvatarAppearance['glasses'];
+      bowTie: boolean;
+      provider: RealtimeProviderId;
+      voice: string;
+      autoGreeting: boolean;
+    }) => {
+      setAppearance({
+        shape: loaded.shape,
+        shading: loaded.shading,
+        headphones: loaded.headphones,
+        hat: loaded.hat,
+        glasses: loaded.glasses,
+        bowTie: loaded.bowTie,
+      });
+      providerRef.current = loaded.provider;
+      voiceRef.current = loaded.voice;
+      autoGreetingRef.current = loaded.autoGreeting;
+      setProvider(loaded.provider);
+      setVoice(loaded.voice);
+      setAutoGreeting(loaded.autoGreeting);
+    };
+    const unsub = subscribeBotPrefs(applyLoaded);
+    prefsReadyRef.current = hydrateBotPrefs()
+      .then(applyLoaded)
       .catch(() => {});
+    return unsub;
   }, []);
+
+  // Keep global AppControl live call state synced & respond to call-level agent controls
+  useEffect(() => {
+    updateLiveCallControlState({
+      active: visible,
+      muted,
+      show_captions: showCaptions,
+      settings_open: settingsOpen,
+      text_input_open: textInputOpen,
+    });
+  }, [muted, settingsOpen, showCaptions, textInputOpen, visible]);
+
+  useEffect(() => {
+    if (!visible) return undefined;
+    return subscribeAppControlEvents((ev) => {
+      if (ev.type === 'close_sheet') {
+        if (ev.sheet === 'realtime_call') {
+          void handleHangUpRef.current();
+          return;
+        }
+        if (ev.sheet === 'all' || ev.sheet === 'current') {
+          setSettingsOpen(false);
+          setTextInputOpen(false);
+        }
+        return;
+      }
+      if (ev.type !== 'call_controls') return;
+      const p = ev.patch;
+      if (typeof p.showCaptions === 'boolean') setShowCaptions(p.showCaptions);
+      if (typeof p.settingsOpen === 'boolean') setSettingsOpen(p.settingsOpen);
+      if (typeof p.textInputOpen === 'boolean') setTextInputOpen(p.textInputOpen);
+      if (p.poke) setPokeToken((n) => n + 1);
+      if (typeof p.muted === 'boolean') {
+        mutedRef.current = p.muted;
+        setMuted(p.muted);
+        if (usingNativeDuplexRef.current) {
+          setNativeDuplexMicMuted(p.muted);
+        } else if (p.muted) {
+          stopLiveMicRef.current();
+        } else {
+          void startLiveMicRef.current();
+        }
+      }
+      if (p.endCall) {
+        pendingAutoHangupRef.current = true;
+        if (autoHangupTimerRef.current) clearTimeout(autoHangupTimerRef.current);
+        autoHangupTimerRef.current = setTimeout(() => {
+          if (pendingAutoHangupRef.current && visibleRef.current) {
+            pendingAutoHangupRef.current = false;
+            void handleHangUpRef.current();
+          }
+        }, 4500);
+      }
+    });
+  }, [visible]);
 
   const persistPrefs = useCallback(
     (
@@ -313,16 +379,12 @@ export function RealtimeCallModal({
       nextVoice: string,
       nextAutoGreeting = autoGreetingRef.current,
     ) => {
-      void SecureStore.setItemAsync(
-        BOT_PREF_KEY,
-        JSON.stringify({
-          ...nextApp,
-          provider: nextProv,
-          voice: nextVoice,
-          autoGreeting: nextAutoGreeting,
-          chimeDefaultV2: true,
-        }),
-      ).catch(() => {});
+      void updateBotPrefsGlobal({
+        ...nextApp,
+        provider: nextProv,
+        voice: nextVoice,
+        autoGreeting: nextAutoGreeting,
+      });
     },
     [],
   );
@@ -413,6 +475,11 @@ export function RealtimeCallModal({
       setErrorNote(err instanceof Error ? err.message : '麦克风启动失败，可点底部打字说');
     }
   }, [micStream, stopLiveMic]);
+
+  useEffect(() => {
+    startLiveMicRef.current = startLiveMic;
+    stopLiveMicRef.current = stopLiveMic;
+  }, [startLiveMic, stopLiveMic]);
 
   // Subscribe to native hardware-AEC duplex mic & playback events
   useEffect(() => {
@@ -526,6 +593,11 @@ export function RealtimeCallModal({
         clearTimeout(autoHangupTimerRef.current);
         autoHangupTimerRef.current = null;
       }
+      if (pendingRevealTimerRef.current) {
+        clearTimeout(pendingRevealTimerRef.current);
+        pendingRevealTimerRef.current = null;
+      }
+      pendingRevealActionRef.current = null;
       stopLiveMic();
       if (usingNativeDuplexRef.current) {
         usingNativeDuplexRef.current = false;
@@ -639,6 +711,7 @@ export function RealtimeCallModal({
                     }
                   : {}),
                 ...(screenContextRef.current ? { screen_context: screenContextRef.current } : {}),
+                client_app_state: collectAppControlSnapshot(),
                 ...(openingBriefingRef.current
                   ? {
                       opening_briefing: openingBriefingRef.current,
@@ -804,14 +877,105 @@ export function RealtimeCallModal({
               break;
             }
 
+            case 'app_control': {
+              const cmds = Array.isArray(msg.commands) ? msg.commands : [];
+              if (cmds.length === 0) break;
+              const needsRevealApp = cmds.some(
+                (c) =>
+                  c.op === 'navigate' ||
+                  c.op === 'go_back' ||
+                  c.op === 'trigger_demo' ||
+                  (c.op === 'open_sheet' && c.sheet !== 'realtime_call') ||
+                  (c.op === 'classroom_live_control' &&
+                    (c.action === 'start_recording' ||
+                      c.action === 'open_recording' ||
+                      c.action === 'open_export')),
+              );
+              const flushDeferredReveal = () => {
+                const queued = pendingRevealActionRef.current;
+                if (!queued) return;
+                pendingRevealActionRef.current = null;
+                if (pendingRevealTimerRef.current) {
+                  clearTimeout(pendingRevealTimerRef.current);
+                  pendingRevealTimerRef.current = null;
+                }
+                void handleHangUpRef.current().finally(() => {
+                  setTimeout(() => {
+                    void executeAppControlCommands(queued.cmds, {
+                      actionId: queued.actionId,
+                      summary: queued.summary,
+                      silentToast: false,
+                    });
+                  }, 340);
+                });
+              };
+              if (needsRevealApp) {
+                // Defer dismissing the full-screen call modal until turn_done (or 3.5s safety fallback)
+                // so the assistant finishes confirming verbally & persists the voice turn cleanly.
+                const prev = pendingRevealActionRef.current;
+                pendingRevealActionRef.current = prev
+                  ? {
+                      cmds: [...prev.cmds, ...cmds],
+                      actionId: prev.actionId || msg.action_id,
+                      summary: msg.summary || prev.summary,
+                    }
+                  : {
+                      cmds: [...cmds],
+                      actionId: msg.action_id,
+                      summary: msg.summary || undefined,
+                    };
+                if (msg.summary) {
+                  setPokeToken((p) => p + 1);
+                  triggerSuccessHaptic();
+                  setToolBadge({
+                    label: msg.summary,
+                    ok: true,
+                    running: false,
+                    undoToken: null,
+                    undoing: false,
+                  });
+                }
+                if (pendingRevealTimerRef.current) clearTimeout(pendingRevealTimerRef.current);
+                pendingRevealTimerRef.current = setTimeout(() => {
+                  flushDeferredReveal();
+                }, 3500);
+              } else {
+                void executeAppControlCommands(cmds, {
+                  actionId: msg.action_id,
+                  summary: msg.summary || undefined,
+                  silentToast: true,
+                }).then((res) => {
+                  if (!mountedRef.current || !visibleRef.current) return;
+                  if (msg.summary) {
+                    setPokeToken((p) => p + 1);
+                    triggerSuccessHaptic();
+                    setToolBadge({
+                      label: msg.summary,
+                      ok: true,
+                      running: false,
+                      undoToken: res.undoToken,
+                      undoing: false,
+                    });
+                  }
+                });
+              }
+              break;
+            }
+
             case 'tool_event': {
               if (msg.label) {
-                setToolBadge({
-                  label: msg.label,
-                  ok: msg.ok !== false,
-                  running: msg.status === 'running',
-                  undoToken: msg.undo_token ?? null,
-                  undoing: false,
+                setToolBadge((prev) => {
+                  const keepLocalUndo =
+                    msg.status === 'done' &&
+                    !msg.undo_token &&
+                    prev?.undoToken?.startsWith('undo_');
+                  return {
+                    label: msg.label || prev?.label || '',
+                    ok: msg.ok !== false,
+                    running: msg.status === 'running',
+                    undoToken: keepLocalUndo ? prev!.undoToken : (msg.undo_token ?? null),
+                    undoing: false,
+                  };
                 });
                 if (msg.status === 'done' && msg.ok !== false) {
                   triggerSuccessHaptic();
@@ -914,6 +1078,25 @@ export function RealtimeCallModal({
                 playerRef.current?.markStreamEnded();
               }
               onMessagesUpdatedRef.current?.(msg.session_id || sessionIdRef.current);
+              if (pendingRevealActionRef.current) {
+                const queued = pendingRevealActionRef.current;
+                pendingRevealActionRef.current = null;
+                if (pendingRevealTimerRef.current) {
+                  clearTimeout(pendingRevealTimerRef.current);
+                  pendingRevealTimerRef.current = null;
+                }
+                setTimeout(() => {
+                  void handleHangUpRef.current().finally(() => {
+                    setTimeout(() => {
+                      void executeAppControlCommands(queued.cmds, {
+                        actionId: queued.actionId,
+                        summary: queued.summary,
+                        silentToast: false,
+                      });
+                    }, 340);
+                  });
+                }, 480);
+              }
               break;
             }
 
@@ -1029,7 +1212,23 @@ export function RealtimeCallModal({
   };
 
   const handleUndoToolAction = async () => {
-    if (!toolBadge?.undoToken || !workspaceId || toolBadge.undoing) return;
+    if (!toolBadge?.undoToken || toolBadge.undoing) return;
+    if (toolBadge.undoToken.startsWith('undo_')) {
+      setToolBadge((prev) => (prev ? { ...prev, undoing: true } : prev));
+      try {
+        const ok = await undoAppControlAction(toolBadge.undoToken);
+        if (ok) {
+          triggerSuccessHaptic();
+          setToolBadge({ label: '已撤销刚才的应用控制', ok: true, running: false, undoToken: null });
+        } else {
+          setToolBadge((prev) => (prev ? { ...prev, undoing: false } : prev));
+        }
+      } catch {
+        setToolBadge((prev) => (prev ? { ...prev, undoing: false } : prev));
+      }
+      return;
+    }
+    if (!workspaceId) return;
     setToolBadge((prev) => (prev ? { ...prev, undoing: true } : prev));
     try {
       const supabase = getSupabaseClient();

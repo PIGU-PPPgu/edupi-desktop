@@ -88,36 +88,85 @@ export interface ProactivePulseItem {
   nextWakeupAt?: string | null;
 }
 
-export async function readProactivePrefs(): Promise<ProactiveAutonomyPrefs> {
-  try {
-    const raw = await SecureStore.getItemAsync(PREFS_STORAGE_KEY);
-    if (!raw) return DEFAULT_PROACTIVE_PREFS;
-    const parsed = JSON.parse(raw) as Partial<ProactiveAutonomyPrefs>;
-    return {
-      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
-      localAlertsEnabled:
-        typeof parsed.localAlertsEnabled === 'boolean' ? parsed.localAlertsEnabled : true,
-      quietHoursEnabled:
-        typeof parsed.quietHoursEnabled === 'boolean' ? parsed.quietHoursEnabled : true,
-      showQuickCloseCard:
-        typeof parsed.showQuickCloseCard === 'boolean' ? parsed.showQuickCloseCard : true,
-      soundMode:
-        parsed.soundMode === 'default' || parsed.soundMode === 'silent' || parsed.soundMode === 'edupi'
-          ? parsed.soundMode
-          : 'edupi',
-      domains: {
-        lesson_prep: parsed.domains?.lesson_prep ?? true,
-        attendance_duty: parsed.domains?.attendance_duty ?? true,
-        risk_followup: parsed.domains?.risk_followup ?? true,
-        fact_review: parsed.domains?.fact_review ?? true,
-      },
-    };
-  } catch {
-    return DEFAULT_PROACTIVE_PREFS;
+let cachedProactivePrefs: ProactiveAutonomyPrefs = DEFAULT_PROACTIVE_PREFS;
+let proactivePrefsHydrated = false;
+let proactiveMutationEpoch = 0;
+let proactiveHydratePromise: Promise<ProactiveAutonomyPrefs> | null = null;
+const proactiveListeners = new Set<(next: ProactiveAutonomyPrefs) => void>();
+
+function notifyProactiveListeners() {
+  for (const fn of proactiveListeners) {
+    try {
+      fn(cachedProactivePrefs);
+    } catch {
+      // ignore
+    }
   }
 }
 
+export function getProactivePrefsSync(): ProactiveAutonomyPrefs {
+  return cachedProactivePrefs;
+}
+
+export function subscribeProactivePrefs(
+  listener: (next: ProactiveAutonomyPrefs) => void,
+): () => void {
+  proactiveListeners.add(listener);
+  return () => {
+    proactiveListeners.delete(listener);
+  };
+}
+
+export async function readProactivePrefs(): Promise<ProactiveAutonomyPrefs> {
+  if (proactivePrefsHydrated) return cachedProactivePrefs;
+  if (proactiveHydratePromise) return proactiveHydratePromise;
+  const startEpoch = proactiveMutationEpoch;
+  proactiveHydratePromise = (async () => {
+    try {
+      const raw = await SecureStore.getItemAsync(PREFS_STORAGE_KEY);
+      if (!raw || proactiveMutationEpoch !== startEpoch) {
+        proactivePrefsHydrated = true;
+        return cachedProactivePrefs;
+      }
+      const parsed = JSON.parse(raw) as Partial<ProactiveAutonomyPrefs>;
+      const resolved: ProactiveAutonomyPrefs = {
+        enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+        localAlertsEnabled:
+          typeof parsed.localAlertsEnabled === 'boolean' ? parsed.localAlertsEnabled : true,
+        quietHoursEnabled:
+          typeof parsed.quietHoursEnabled === 'boolean' ? parsed.quietHoursEnabled : true,
+        showQuickCloseCard:
+          typeof parsed.showQuickCloseCard === 'boolean' ? parsed.showQuickCloseCard : true,
+        soundMode:
+          parsed.soundMode === 'default' || parsed.soundMode === 'silent' || parsed.soundMode === 'edupi'
+            ? parsed.soundMode
+            : 'edupi',
+        domains: {
+          lesson_prep: parsed.domains?.lesson_prep ?? true,
+          attendance_duty: parsed.domains?.attendance_duty ?? true,
+          risk_followup: parsed.domains?.risk_followup ?? true,
+          fact_review: parsed.domains?.fact_review ?? true,
+        },
+      };
+      cachedProactivePrefs = resolved;
+      proactivePrefsHydrated = true;
+      notifyProactiveListeners();
+      return resolved;
+    } catch {
+      proactivePrefsHydrated = true;
+      return cachedProactivePrefs;
+    } finally {
+      proactiveHydratePromise = null;
+    }
+  })();
+  return proactiveHydratePromise;
+}
+
 export async function saveProactivePrefs(next: ProactiveAutonomyPrefs): Promise<void> {
+  proactiveMutationEpoch += 1;
+  cachedProactivePrefs = next;
+  proactivePrefsHydrated = true;
+  notifyProactiveListeners();
   try {
     await SecureStore.setItemAsync(PREFS_STORAGE_KEY, JSON.stringify(next));
   } catch {
@@ -125,26 +174,62 @@ export async function saveProactivePrefs(next: ProactiveAutonomyPrefs): Promise<
   }
 }
 
+export async function updateProactivePrefsGlobal(
+  patch: Partial<Omit<ProactiveAutonomyPrefs, 'domains'>> & {
+    domains?: Partial<Record<ProactiveDomain, boolean>>;
+  },
+): Promise<ProactiveAutonomyPrefs> {
+  if (!proactivePrefsHydrated) {
+    await readProactivePrefs();
+  }
+  const base = cachedProactivePrefs;
+  const next: ProactiveAutonomyPrefs = {
+    ...base,
+    ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
+    ...(typeof patch.localAlertsEnabled === 'boolean'
+      ? { localAlertsEnabled: patch.localAlertsEnabled }
+      : {}),
+    ...(typeof patch.quietHoursEnabled === 'boolean'
+      ? { quietHoursEnabled: patch.quietHoursEnabled }
+      : {}),
+    ...(typeof patch.showQuickCloseCard === 'boolean'
+      ? { showQuickCloseCard: patch.showQuickCloseCard }
+      : {}),
+    ...(patch.soundMode === 'default' || patch.soundMode === 'silent' || patch.soundMode === 'edupi'
+      ? { soundMode: patch.soundMode }
+      : {}),
+    domains: {
+      ...base.domains,
+      ...(patch.domains ?? {}),
+    },
+  };
+  await saveProactivePrefs(next);
+  return next;
+}
+
 export function useProactivePrefs() {
-  const [prefs, setPrefs] = useState<ProactiveAutonomyPrefs>(DEFAULT_PROACTIVE_PREFS);
+  const [prefs, setPrefs] = useState<ProactiveAutonomyPrefs>(() => cachedProactivePrefs);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
 
   useEffect(() => {
     let active = true;
-    void readProactivePrefs().then((stored) => {
-      if (active) setPrefs(stored);
+    const unsub = subscribeProactivePrefs((next) => {
+      if (active) setPrefs(next);
     });
+    if (!proactivePrefsHydrated) {
+      void readProactivePrefs().then((stored) => {
+        if (active) setPrefs(stored);
+      });
+    }
     return () => {
       active = false;
+      unsub();
     };
   }, []);
 
   const updatePrefs = useCallback((updater: (prev: ProactiveAutonomyPrefs) => ProactiveAutonomyPrefs) => {
-    setPrefs((prev) => {
-      const next = updater(prev);
-      void saveProactivePrefs(next);
-      return next;
-    });
+    const next = updater(cachedProactivePrefs);
+    void saveProactivePrefs(next);
   }, []);
 
   const dismissLocal = useCallback((id: string) => {

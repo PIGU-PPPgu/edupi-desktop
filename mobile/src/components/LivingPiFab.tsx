@@ -3,19 +3,13 @@
 // customized appearance in `edupi_bot_avatar_pref_v2`), capped at 20fps and auto-paused in background
 // for silky 120Hz scrolling + zero thermal overhead, wrapped in 5-state ambient breathing halos.
 
-import * as SecureStore from 'expo-secure-store';
 import React, { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
 import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
+import { hydrateBotPrefs, useBotPrefs } from '@/state/botPrefs';
 import { FloatingAiBot, type FloatingBotStatusMode } from '@/ui/FloatingAiBot';
-import {
-  DEFAULT_BOT_APPEARANCE,
-  type BotAvatarAppearance,
-  type BotCallState,
-} from '@/utils/botCallState';
-
-const BOT_PREF_KEY = 'edupi_bot_avatar_pref_v2';
+import { type BotCallState } from '@/utils/botCallState';
 
 export interface LivingPiFabProps {
   onPress: () => void;
@@ -58,28 +52,16 @@ export function LivingPiFab({
   bottomOffset,
   topOffset,
 }: LivingPiFabProps) {
-  const [appearance, setAppearance] = useState<BotAvatarAppearance>(DEFAULT_BOT_APPEARANCE);
+  const appearance = useBotPrefs();
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
 
   useEffect(() => {
-    let alive = true;
-    const loadPref = () => {
-      void SecureStore.getItemAsync(BOT_PREF_KEY)
-        .then((raw) => {
-          if (!alive || !raw) return;
-          const parsed = JSON.parse(raw) as Partial<BotAvatarAppearance>;
-          setAppearance({ ...DEFAULT_BOT_APPEARANCE, ...parsed });
-        })
-        .catch(() => {});
-    };
-    loadPref();
     const sub = AppState.addEventListener('change', (next) => {
       const isAct = next === 'active';
       setAppActive(isAct);
-      if (isAct) loadPref();
+      if (isAct) void hydrateBotPrefs();
     });
     return () => {
-      alive = false;
       sub.remove();
     };
   }, []);

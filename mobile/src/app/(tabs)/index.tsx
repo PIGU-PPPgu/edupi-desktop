@@ -56,6 +56,7 @@ import { WslhDutySheet } from '@/components/WslhDutyAndPeSheets';
 import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import { WslhRiskDetailSheet } from '@/components/WslhRiskAndNoticeSheets';
+import { subscribeAppControlEvents } from '@/state/appControl';
 import { useResolvedClassRole } from '@/state/classRole';
 import { useOfflineHomeroomQueue } from '@/state/offlineQueue';
 import {
@@ -326,6 +327,51 @@ export default function HomeScreen() {
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [dutyOpen, setDutyOpen] = useState(false);
   const [selectedRiskId, setSelectedRiskId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeAppControlEvents((ev) => {
+      if (ev.type !== 'close_sheet') return;
+      const t = ev.sheet;
+      if (t === 'all' || t === 'current') {
+        setAccountOpen(false);
+        setGlobalSearchOpen(false);
+        setQuickSnapOpen(false);
+        setOutboxSheetOpen(false);
+        setAiConfigOpen(false);
+        setOnboardingWelcomeOpen(false);
+        setWslhConnectOpen(false);
+        setRemindersOpen(false);
+        setQuickCaptureOpen(false);
+        setTaskCreateOpen(false);
+        setObsCreateOpen(false);
+        setGraphOpen(false);
+        setFactsOpen(false);
+        setProactiveSettingsOpen(false);
+        setDeliveryPolicyOpen(false);
+        setTeachingNotesOpen(false);
+        setAttendanceOpen(false);
+        setHomeworkOpen(false);
+        setBehaviorOpen(false);
+        setQuickNoteOpen(false);
+        setDutyOpen(false);
+        setSelectedTaskId(null);
+        setSelectedDraftPulse(null);
+        setRhythmArtifact(null);
+        setSelectedRiskId(null);
+        return;
+      }
+      if (t === 'account') setAccountOpen(false);
+      if (t === 'global_search') setGlobalSearchOpen(false);
+      if (t === 'quick_snap') setQuickSnapOpen(false);
+      if (t === 'ai_config') setAiConfigOpen(false);
+      if (t === 'onboarding') setOnboardingWelcomeOpen(false);
+      if (t === 'wslh_connect') setWslhConnectOpen(false);
+      if (t === 'reminders') setRemindersOpen(false);
+      if (t === 'task_create') setTaskCreateOpen(false);
+      if (t === 'observation_create') setObsCreateOpen(false);
+      if (t === 'delivery_policy') setDeliveryPolicyOpen(false);
+    });
+  }, []);
 
   const selectedTask = useMemo(
     () => (selectedTaskId ? tasks.find((t) => t.task_id === selectedTaskId) ?? null : null),

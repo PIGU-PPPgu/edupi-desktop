@@ -534,6 +534,7 @@ export async function sendMobileChatMessage(
     steerMessageId?: string | null;
     attachments?: ChatAttachmentPayload[];
     wslhSessionToken?: string | null;
+    clientAppState?: Record<string, unknown> | null;
   },
 ): Promise<{
   session: MobileChatSession;
@@ -559,6 +560,7 @@ export async function sendMobileChatMessage(
       ...(params.attachments && params.attachments.length > 0
         ? { attachments: params.attachments }
         : {}),
+      ...(params.clientAppState ? { client_app_state: params.clientAppState } : {}),
       request_id: reqId,
     },
   });
@@ -698,6 +700,7 @@ export async function retryMobileChatTurn(
   workspaceId: string,
   messageId: string,
   wslhSessionToken?: string | null,
+  clientAppState?: Record<string, unknown> | null,
 ) {
   return chatFetch<{ ok: boolean; retried: boolean; message_id: string }>(workspaceId, {
     method: 'POST',
@@ -705,6 +708,7 @@ export async function retryMobileChatTurn(
     body: {
       action: 'retry_turn',
       message_id: messageId,
+      ...(clientAppState ? { client_app_state: clientAppState } : {}),
     },
   });
 }

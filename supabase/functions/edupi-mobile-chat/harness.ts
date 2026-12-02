@@ -16,11 +16,18 @@ import {
   findMatchingCoreSkills,
 } from "./core-catalog.ts";
 import {
+  eraseCoreUsageData,
   mutateCoreReflection,
   mutateParentConfirmation,
+  readCoreUsagePrivacy,
   runCoreMemoryRecall,
   runOrMutateCorePreparation,
+  setCoreUsageConsent,
 } from "./core-parity.ts";
+import {
+  readL4Policy,
+  saveL4Policy,
+} from "./l4-engine.ts";
 import {
   decryptSecret,
   resolveWorkspaceQuotaPolicy,
@@ -509,6 +516,8 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_get_deliverable_policy", label: "查看主动交付权限与版式偏好记忆", scope: "cloud" },
   { name: "edupi_save_deliverable_spec", label: "记住教学交付版式/风格偏好与自动交付权限", scope: "cloud" },
   { name: "edupi_propose_classroom_standard", label: "识别校本/集团课堂评价标准并提案转为专属 Skill", scope: "cloud" },
+  { name: "edupi_app_control", label: "全应用界面、开关、主题配色、小派形象与播控实时控制", scope: "cloud" },
+  { name: "edupi_manage_app_settings", label: "读写全部云端设置（运行空间/思考深度/L4策略/技能/标准/连接器/隐私/提醒/实录）", scope: "cloud" },
   { name: "edupi_subconscious_note", label: "记录 L4 潜意识弱信号", scope: "cloud" },
   { name: "edupi_subconscious_review", label: "审阅 L4 潜意识洞察", scope: "cloud" },
   { name: "edupi_connectors_list", label: "查看已接入中国生态连接器", scope: "cloud" },
@@ -1805,6 +1814,169 @@ export function buildCloudToolsForTurn(params: {
           },
         },
       },
+      {
+        type: "function",
+        function: {
+          name: "edupi_app_control",
+          description:
+            "直接控制整个 EduPi 手机 App 的任何界面、页面跳转、打开/关闭任意弹窗抽屉、返回上一页、切换深浅模式与 7 套系统主题色、调整全部本地开关（主动协助/系统通知/夜间静默/首页节奏卡/提醒音/4大主动域/AI思考过程显隐/教师班级身份覆写）、定制小派 3D 形象与语音音色引擎、控制通话静音/字幕/挂断、控制课堂实录启停录音/打开指定课/播放暂停/跳转秒数/倍速/切页签/开关导出面板、切换对话历史抽屉/新对话、切换工作区或万事留痕班级、触发灵动岛或来电演示。只要老师想操作 App 里的任何开关或打开关闭某个界面，直接调用本工具立即执行，绝不要让老师自己去找菜单。",
+          parameters: {
+            type: "object",
+            properties: {
+              summary: {
+                type: "string",
+                description: "一句简短中文说明本次对 App 执行的控制动作（如「已切深色模式并打开课堂实录」）",
+              },
+              commands: {
+                type: "array",
+                description: "按顺序在手机端立即执行的控制命令数组（1-6 条）",
+                items: {
+                  type: "object",
+                  properties: {
+                    op: {
+                      type: "string",
+                      enum: [
+                        "set_appearance",
+                        "set_accent_color",
+                        "set_proactive_pref",
+                        "set_thinking_display",
+                        "set_bot_appearance",
+                        "set_voice_prefs",
+                        "set_call_controls",
+                        "set_class_role",
+                        "switch_workspace",
+                        "switch_wslh_class",
+                        "navigate",
+                        "go_back",
+                        "open_sheet",
+                        "close_sheet",
+                        "classroom_live_control",
+                        "chat_control",
+                        "trigger_demo",
+                        "invalidate_queries",
+                      ],
+                    },
+                    mode: {
+                      type: "string",
+                      description: "set_appearance: system/light/dark；set_thinking_display: show/hide",
+                    },
+                    preset: {
+                      type: "string",
+                      description: "set_accent_color: default/terracotta/ocean/forest/amber/plum/rose",
+                    },
+                    patch: {
+                      type: "object",
+                      description:
+                        "set_proactive_pref({enabled,localAlertsEnabled,quietHoursEnabled,showQuickCloseCard,soundMode:'edupi'|'default'|'silent',domains:{lesson_prep,attendance_duty,risk_followup,fact_review}})；set_bot_appearance({shape,shading,headphones,hat,glasses,bowTie})；set_voice_prefs({provider:'openai-mini'|'openai-pro'|'qwen',voice,autoGreeting})；set_call_controls({muted,showCaptions,poke,settingsOpen,textInputOpen,endCall})",
+                    },
+                    target: {
+                      type: "string",
+                      description:
+                        "navigate 目标页：home/classes/homeroom/tasks/workbench/chat/classroom_live/schedule/settings/zhixue/question_bank/student",
+                    },
+                    sheet: {
+                      type: "string",
+                      description:
+                        "open_sheet 或 close_sheet 目标：quick_snap(一键上传)/global_search/classroom_standards/ai_config/delivery_policy/harness_skills/core_capabilities/connectors/reminders/urgent_call/account/wslh_connect/changelog/onboarding/realtime_call(全双工语音通话)/calendar_import/task_create/observation_create/class_role；close_sheet 还支持 current/all",
+                    },
+                    params: {
+                      type: "object",
+                      description: "可选导航或抽屉参数，如 {studentId, recordingId, lessonTitle, autoStart:'1', scene:'standard'|'board'|'material'|'homework'|'calendar', prompt}",
+                    },
+                    action: {
+                      type: "string",
+                      description:
+                        "classroom_live_control: start_recording/stop_recording/open_recording/open_export/close_export/play/pause/seek_sec/set_rate/switch_tab；chat_control: new_session/open_history/close_history/cancel_turn",
+                    },
+                    recordingId: { type: "string" },
+                    lessonTitle: { type: "string" },
+                    seconds: { type: "number" },
+                    rate: { type: "number" },
+                    tab: { type: "string", enum: ["summary", "analytics", "mindmap", "transcript"] },
+                    classKey: { type: "string" },
+                    role: { type: "string", enum: ["homeroom_and_subject", "homeroom_only", "subject_only"] },
+                    subjectLabel: { type: "string" },
+                    resetAuto: { type: "boolean" },
+                    workspaceId: { type: "string" },
+                    classIdOrName: { type: "string" },
+                    demo: { type: "string", enum: ["live_activity", "urgent_call_instant"] },
+                    scopes: { type: "array", items: { type: "string" } },
+                  },
+                  required: ["op"],
+                },
+              },
+            },
+            required: ["summary", "commands"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_manage_app_settings",
+          description:
+            "读取或修改 EduPi 全部云端系统设置与开关：包括查看全量设置快照、切换 AI 运行空间（auto/cloud/desktop）、深度思考档位（off/low/medium/high）、工具集预设（full/teaching_only/none）、L4 主动策略（总开关/静默时段/沟通风格/首聊定版式/各品类交付模式）、Core 预判备稿开关与每日上限、立即触发 L4 巡检或梦境整理、启停任意教学 Skill / 课堂评价标准（双开关）/ HTTP MCP / 中国生态连接器、切换隐私统计开关、管理提醒已读或删除、取消预约紧急来电、重命名或免重转写重评课堂实录、安全切换已配置的 AI 模型（绝不读取或暴露明文 API Key）。不可逆删除或清空操作须在老师明确确认后传 confirmed=true。",
+          parameters: {
+            type: "object",
+            properties: {
+              operation: {
+                type: "string",
+                enum: [
+                  "get_all_settings",
+                  "set_execution_target",
+                  "set_thinking_level",
+                  "set_tool_preset",
+                  "update_l4_policy",
+                  "update_anticipatory_prefs",
+                  "trigger_l4_scan",
+                  "trigger_l4_dream",
+                  "toggle_skill",
+                  "toggle_classroom_standard",
+                  "delete_classroom_standard",
+                  "toggle_mcp_server",
+                  "toggle_connector",
+                  "set_privacy_consent",
+                  "manage_reminders",
+                  "manage_urgent_calls",
+                  "manage_classroom_recording",
+                  "update_ai_model_selection",
+                ],
+              },
+              execution_target: { type: "string", enum: ["auto", "cloud", "desktop"] },
+              thinking_level: { type: "string", enum: ["off", "low", "medium", "high"] },
+              tool_preset: { type: "string", enum: ["full", "teaching_only", "none"] },
+              enabled: { type: "boolean" },
+              apply_to_classroom: { type: "boolean" },
+              quiet_hours_enabled: { type: "boolean" },
+              communication_style: { type: "string", enum: ["ultra_brief", "concise", "balanced", "detailed"] },
+              require_style_before_auto_deliver: { type: "boolean" },
+              domains: { type: "object", description: "L4 域开关（g1_prep/g2_followup/g3_admin/g4_reflection/g5_parent）" },
+              deliverable_type: { type: "string" },
+              delivery_mode: { type: "string", enum: ["auto_deliver", "ask_first", "remind_only"] },
+              output_format: { type: "string" },
+              daily_max_runs: { type: "number" },
+              scenario_switches: { type: "object" },
+              target_id_or_name: {
+                type: "string",
+                description: "要操作的技能、评价标准、MCP 服务器、连接器、提醒、紧急来电或课堂实录的 ID 或名称关键词",
+              },
+              sub_action: {
+                type: "string",
+                description:
+                  "manage_reminders: list/ack/ack_all/delete；manage_urgent_calls: list/cancel；manage_classroom_recording: rename/reanalyze/delete",
+              },
+              new_title: { type: "string", description: "重命名课堂实录的新标题" },
+              provider: { type: "string", description: "切换已配置模型时的 provider 标识" },
+              model_id: { type: "string", description: "切换已配置模型时的 model_id" },
+              confirmed: {
+                type: "boolean",
+                description: "高危不可逆操作（删除标准/删除实录/清空隐私记录）需老师明确确认后才置 true",
+              },
+            },
+            required: ["operation"],
+          },
+        },
+      },
     ];
 
   // Mount 12 万事留痕 (Headteacher-helper) homeroom tools whenever an ephemeral session token is supplied
@@ -1864,6 +2036,11 @@ export async function executeHarnessTool(params: {
     task_id: string | null;
   }) => Promise<number>;
   onScheduleUrgentCallTimer?: (callId: string, delayMs: number) => void;
+  onRunL4Scan?: () => Promise<Record<string, unknown>>;
+  onRunL4Dream?: () => Promise<Record<string, unknown>>;
+  onReanalyzeClassroomRecording?: (recordingId: string) => Promise<Record<string, unknown>>;
+  onReadAnticipatoryPrefs?: () => Promise<Record<string, unknown>>;
+  onSaveAnticipatoryPrefs?: (patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
   name: string;
   argsRaw: string;
 }): Promise<string> {
@@ -3433,6 +3610,856 @@ export async function executeHarnessTool(params: {
       instruction:
         "已生成校本课堂评价标准确认卡片（系统会自动将可点击卡片附在回复末尾）！请只用 2 句自然口语告诉老师你已识别出该标准的核心维度与细项指标，询问是否将其沉淀为本校专属 Skill（审教案、生成教案与课堂实录逐细项分析同步生效），无需手写 JSON。",
     });
+  }
+
+  if (name === "edupi_app_control") {
+    const cleanText = (v: unknown, maxLen: number) =>
+      String(v ?? "").replace(/```+/gu, "'''").trim().slice(0, maxLen);
+
+    const VALID_ACCENTS = new Set(["default", "terracotta", "ocean", "forest", "amber", "plum", "rose"]);
+    const VALID_SHAPES = new Set([
+      "clover", "cat", "cloud", "flower", "star", "ghost", "blob", "circle", "drop",
+      "square", "droid", "mech", "alien", "hexagon", "triangle", "pill", "pebble", "puddle",
+    ]);
+    const VALID_SHADINGS = new Set(["fabric", "plastic", "crisp", "smooth", "flat"]);
+    const VALID_HATS = new Set(["none", "beret", "beanie", "cap", "crown"]);
+    const VALID_GLASSES = new Set(["none", "round", "square", "shades"]);
+    const VALID_PROVIDERS = new Set(["openai-mini", "openai-pro", "qwen"]);
+    const VALID_NAV_TARGETS = new Set([
+      "home", "classes", "homeroom", "tasks", "workbench", "chat",
+      "classroom_live", "schedule", "settings", "zhixue", "question_bank", "student",
+    ]);
+    const VALID_SHEETS = new Set([
+      "quick_snap", "global_search", "classroom_standards", "ai_config", "delivery_policy",
+      "harness_skills", "core_capabilities", "connectors", "reminders", "urgent_call",
+      "account", "wslh_connect", "changelog", "onboarding", "realtime_call",
+      "calendar_import", "task_create", "observation_create", "class_role",
+    ]);
+    const VALID_CLASSROOM_ACTIONS = new Set([
+      "start_recording", "stop_recording", "open_recording", "open_export", "close_export",
+      "play", "pause", "seek_sec", "set_rate", "switch_tab",
+    ]);
+    const VALID_CHAT_ACTIONS = new Set(["new_session", "open_history", "close_history", "cancel_turn"]);
+
+    const rawCmds = Array.isArray(args.commands) ? args.commands : [];
+    const normalized: Record<string, unknown>[] = [];
+    for (const raw of rawCmds.slice(0, 8)) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const c = raw as Record<string, unknown>;
+      const op = String(c.op || "").trim();
+      if (op === "set_appearance") {
+        const mode = String(c.mode || "").trim();
+        if (mode === "system" || mode === "light" || mode === "dark") {
+          normalized.push({ op, mode });
+        }
+      } else if (op === "set_accent_color") {
+        const preset = String(c.preset || "").trim();
+        if (VALID_ACCENTS.has(preset)) {
+          normalized.push({ op, preset });
+        }
+      } else if (op === "set_thinking_display") {
+        const mode = String(c.mode || "").trim();
+        if (mode === "show" || mode === "hide") {
+          normalized.push({ op, mode });
+        }
+      } else if (op === "set_proactive_pref") {
+        const p = (c.patch && typeof c.patch === "object" && !Array.isArray(c.patch)
+          ? c.patch
+          : {}) as Record<string, unknown>;
+        const cleanPatch: Record<string, unknown> = {};
+        if (typeof p.enabled === "boolean") cleanPatch.enabled = p.enabled;
+        if (typeof p.localAlertsEnabled === "boolean") cleanPatch.localAlertsEnabled = p.localAlertsEnabled;
+        if (typeof p.quietHoursEnabled === "boolean") cleanPatch.quietHoursEnabled = p.quietHoursEnabled;
+        if (typeof p.showQuickCloseCard === "boolean") cleanPatch.showQuickCloseCard = p.showQuickCloseCard;
+        if (p.soundMode === "edupi" || p.soundMode === "default" || p.soundMode === "silent") {
+          cleanPatch.soundMode = p.soundMode;
+        }
+        if (p.domains && typeof p.domains === "object" && !Array.isArray(p.domains)) {
+          const domObj = p.domains as Record<string, unknown>;
+          const cleanDom: Record<string, boolean> = {};
+          for (const k of ["lesson_prep", "attendance_duty", "risk_followup", "fact_review"]) {
+            if (typeof domObj[k] === "boolean") cleanDom[k] = domObj[k] as boolean;
+          }
+          if (Object.keys(cleanDom).length > 0) cleanPatch.domains = cleanDom;
+        }
+        if (Object.keys(cleanPatch).length > 0) {
+          normalized.push({ op, patch: cleanPatch });
+        }
+      } else if (op === "set_bot_appearance") {
+        const p = (c.patch && typeof c.patch === "object" && !Array.isArray(c.patch)
+          ? c.patch
+          : {}) as Record<string, unknown>;
+        const cleanPatch: Record<string, unknown> = {};
+        if (typeof p.shape === "string" && VALID_SHAPES.has(p.shape)) cleanPatch.shape = p.shape;
+        if (typeof p.shading === "string" && VALID_SHADINGS.has(p.shading)) cleanPatch.shading = p.shading;
+        if (typeof p.headphones === "boolean") cleanPatch.headphones = p.headphones;
+        if (typeof p.hat === "string" && VALID_HATS.has(p.hat)) cleanPatch.hat = p.hat;
+        if (typeof p.glasses === "string" && VALID_GLASSES.has(p.glasses)) cleanPatch.glasses = p.glasses;
+        if (typeof p.bowTie === "boolean") cleanPatch.bowTie = p.bowTie;
+        if (Object.keys(cleanPatch).length > 0) {
+          normalized.push({ op, patch: cleanPatch });
+        }
+      } else if (op === "set_voice_prefs") {
+        const p = (c.patch && typeof c.patch === "object" && !Array.isArray(c.patch)
+          ? c.patch
+          : {}) as Record<string, unknown>;
+        const cleanPatch: Record<string, unknown> = {};
+        if (typeof p.provider === "string" && VALID_PROVIDERS.has(p.provider)) cleanPatch.provider = p.provider;
+        if (typeof p.voice === "string" && p.voice.trim()) cleanPatch.voice = cleanText(p.voice, 40);
+        if (typeof p.autoGreeting === "boolean") cleanPatch.autoGreeting = p.autoGreeting;
+        if (Object.keys(cleanPatch).length > 0) {
+          normalized.push({ op, patch: cleanPatch });
+        }
+      } else if (op === "set_call_controls") {
+        const p = (c.patch && typeof c.patch === "object" && !Array.isArray(c.patch)
+          ? c.patch
+          : {}) as Record<string, unknown>;
+        const cleanPatch: Record<string, unknown> = {};
+        for (const k of ["muted", "showCaptions", "poke", "settingsOpen", "textInputOpen", "endCall"]) {
+          if (typeof p[k] === "boolean") cleanPatch[k] = p[k];
+        }
+        if (Object.keys(cleanPatch).length > 0) {
+          normalized.push({ op, patch: cleanPatch });
+        }
+      } else if (op === "set_class_role") {
+        const roleVal = String(c.role || "").trim();
+        const resetAuto = c.resetAuto === true;
+        if (
+          resetAuto ||
+          roleVal === "homeroom_and_subject" ||
+          roleVal === "homeroom_only" ||
+          roleVal === "subject_only"
+        ) {
+          normalized.push({
+            op,
+            ...(c.classKey ? { classKey: cleanText(c.classKey, 80) } : {}),
+            ...(resetAuto ? { resetAuto: true } : { role: roleVal }),
+            ...(c.subjectLabel ? { subjectLabel: cleanText(c.subjectLabel, 40) } : {}),
+          });
+        }
+      } else if (op === "switch_workspace") {
+        const wid = cleanText(c.workspaceId, 120);
+        if (wid) normalized.push({ op, workspaceId: wid });
+      } else if (op === "switch_wslh_class") {
+        const cid = cleanText(c.classIdOrName, 80);
+        if (cid) normalized.push({ op, classIdOrName: cid });
+      } else if (op === "navigate") {
+        const target = String(c.target || "").trim();
+        if (VALID_NAV_TARGETS.has(target)) {
+          const paramsOut: Record<string, string> = {};
+          if (c.params && typeof c.params === "object" && !Array.isArray(c.params)) {
+            for (const [k, v] of Object.entries(c.params as Record<string, unknown>).slice(0, 8)) {
+              const ck = cleanText(k, 40);
+              const cv = cleanText(v, 240);
+              if (ck && cv) paramsOut[ck] = cv;
+            }
+          }
+          normalized.push({
+            op,
+            target,
+            ...(Object.keys(paramsOut).length > 0 ? { params: paramsOut } : {}),
+          });
+        }
+      } else if (op === "go_back") {
+        normalized.push({ op });
+      } else if (op === "open_sheet") {
+        const sheet = String(c.sheet || "").trim();
+        if (VALID_SHEETS.has(sheet)) {
+          const paramsOut: Record<string, string> = {};
+          if (c.params && typeof c.params === "object" && !Array.isArray(c.params)) {
+            for (const [k, v] of Object.entries(c.params as Record<string, unknown>).slice(0, 6)) {
+              const ck = cleanText(k, 40);
+              const cv = cleanText(v, 160);
+              if (ck && cv) paramsOut[ck] = cv;
+            }
+          }
+          normalized.push({
+            op,
+            sheet,
+            ...(Object.keys(paramsOut).length > 0 ? { params: paramsOut } : {}),
+          });
+        }
+      } else if (op === "close_sheet") {
+        const sheet = String(c.sheet || "all").trim();
+        if (sheet === "all" || sheet === "current" || VALID_SHEETS.has(sheet)) {
+          normalized.push({ op, sheet });
+        }
+      } else if (op === "classroom_live_control") {
+        const act = String(c.action || "").trim();
+        if (VALID_CLASSROOM_ACTIONS.has(act)) {
+          normalized.push({
+            op,
+            action: act,
+            ...(c.recordingId ? { recordingId: cleanText(c.recordingId, 120) } : {}),
+            ...(c.lessonTitle ? { lessonTitle: cleanText(c.lessonTitle, 120) } : {}),
+            ...(typeof c.seconds === "number" && Number.isFinite(c.seconds)
+              ? { seconds: Math.max(0, Math.round(c.seconds)) }
+              : {}),
+            ...(typeof c.rate === "number" && Number.isFinite(c.rate)
+              ? { rate: Math.max(0.75, Math.min(2.0, Number(c.rate))) }
+              : {}),
+            ...(c.tab === "summary" || c.tab === "analytics" || c.tab === "mindmap" || c.tab === "transcript"
+              ? { tab: c.tab }
+              : {}),
+          });
+        }
+      } else if (op === "chat_control") {
+        const act = String(c.action || "").trim();
+        if (VALID_CHAT_ACTIONS.has(act)) {
+          normalized.push({ op, action: act });
+        }
+      } else if (op === "trigger_demo") {
+        const demo = String(c.demo || "").trim();
+        if (demo === "live_activity" || demo === "urgent_call_instant") {
+          normalized.push({ op, demo });
+        }
+      } else if (op === "invalidate_queries") {
+        const scopes = Array.isArray(c.scopes)
+          ? c.scopes.map((s) => cleanText(s, 40)).filter(Boolean).slice(0, 8)
+          : ["all"];
+        normalized.push({ op, scopes });
+      }
+    }
+
+    if (normalized.length === 0) {
+      return JSON.stringify({ ok: false, error: "未提供有效的应用控制命令，请检查 op 与枚举参数。" });
+    }
+
+    const summary = cleanText(args.summary, 100) || "已执行应用控制指令";
+    const actionId = `act_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
+    const envelope = {
+      action_id: actionId,
+      summary,
+      commands: normalized,
+    };
+    const markdownCard = [
+      "```edupi-app-action",
+      JSON.stringify(envelope),
+      "```",
+    ].join("\n");
+
+    return JSON.stringify({
+      ok: true,
+      action_id: actionId,
+      summary,
+      command_count: normalized.length,
+      markdown_card: markdownCard,
+      instruction:
+        "客户端控制指令已生成并会在手机端自动立即执行（系统会自动把回执卡片附在回复末尾）。请用 1 句简洁自然的话告知老师已完成操作，不要手写 JSON。",
+    });
+  }
+
+  if (name === "edupi_manage_app_settings") {
+    const operation = String(args.operation || "").trim();
+    const nowIso = new Date().toISOString();
+    const qLower = String(args.target_id_or_name || "").trim().toLowerCase();
+
+    if (operation === "get_all_settings") {
+      const [
+        aiSettingsRes,
+        skillsRes,
+        mcpRes,
+        connectors,
+        l4Policy,
+        privacy,
+        anticipatory,
+        remindersRes,
+        urgentRes,
+        recRes,
+      ] = await Promise.all([
+        adminDb
+          .from("workspace_ai_settings")
+          .select("provider, model_id, thinking_level, execution_target, tool_preset, updated_at")
+          .eq("workspace_id", workspaceId)
+          .maybeSingle(),
+        adminDb
+          .from("workspace_skills")
+          .select("skill_id, name, skill_kind, enabled, apply_to_classroom")
+          .eq("workspace_id", workspaceId)
+          .order("updated_at", { ascending: false })
+          .limit(40),
+        adminDb
+          .from("workspace_mcp_servers")
+          .select("server_id, name, transport, enabled")
+          .eq("workspace_id", workspaceId)
+          .limit(30),
+        listWorkspaceConnectors(adminDb, workspaceId).catch(() => []),
+        readL4Policy(adminDb, workspaceId),
+        readCoreUsagePrivacy(adminDb, workspaceId).catch(() => ({ privacy: { consent_enabled: false } })),
+        params.onReadAnticipatoryPrefs ? params.onReadAnticipatoryPrefs().catch(() => null) : Promise.resolve(null),
+        adminDb
+          .from("reminder_notifications")
+          .select("reminder_id, title, due_at, acknowledged_at")
+          .eq("workspace_id", workspaceId)
+          .is("acknowledged_at", null)
+          .order("due_at", { ascending: true })
+          .limit(10),
+        adminDb
+          .from("urgent_calls")
+          .select("call_id, title, status, scheduled_for")
+          .eq("workspace_id", workspaceId)
+          .in("status", ["scheduled", "ringing", "snoozed"])
+          .order("scheduled_for", { ascending: true })
+          .limit(10),
+        adminDb
+          .from("classroom_recordings")
+          .select("recording_id, lesson_title, subject, class_name, review_status, recorded_at")
+          .eq("workspace_id", workspaceId)
+          .is("deleted_at", null)
+          .order("recorded_at", { ascending: false })
+          .limit(10),
+      ]);
+
+      const skills = (skillsRes.data || []) as Array<Record<string, unknown>>;
+      return JSON.stringify({
+        ok: true,
+        ai_settings: aiSettingsRes.data || {
+          provider: "server_default",
+          model_id: "default",
+          thinking_level: "off",
+          execution_target: "auto",
+          tool_preset: "full",
+        },
+        l4_policy: l4Policy,
+        anticipatory_prefs: anticipatory,
+        privacy,
+        skills: skills.filter((s) => s.skill_kind !== "classroom_standard"),
+        classroom_standards: skills.filter((s) => s.skill_kind === "classroom_standard"),
+        mcp_servers: mcpRes.data || [],
+        connectors: (connectors || []).map((c) => ({
+          connector_id: c.connector_id,
+          display_name: c.display_name,
+          enabled: c.enabled,
+          last_status: c.last_status,
+        })),
+        pending_reminders: remindersRes.data || [],
+        upcoming_urgent_calls: urgentRes.data || [],
+        recent_classroom_recordings: recRes.data || [],
+      });
+    }
+
+    if (operation === "set_execution_target") {
+      const target = String(args.execution_target || "").trim();
+      if (target !== "auto" && target !== "cloud" && target !== "desktop") {
+        return JSON.stringify({ ok: false, error: "execution_target 仅支持 auto / cloud / desktop" });
+      }
+      const { error } = await adminDb.from("workspace_ai_settings").upsert(
+        { workspace_id: workspaceId, execution_target: target, updated_by: actorId, updated_at: nowIso },
+        { onConflict: "workspace_id" },
+      );
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      return JSON.stringify({ ok: true, execution_target: target, invalidate_scopes: ["harness", "ai_config"] });
+    }
+
+    if (operation === "set_thinking_level") {
+      const level = String(args.thinking_level || "").trim();
+      if (level !== "off" && level !== "low" && level !== "medium" && level !== "high") {
+        return JSON.stringify({ ok: false, error: "thinking_level 仅支持 off / low / medium / high" });
+      }
+      const { error } = await adminDb.from("workspace_ai_settings").upsert(
+        { workspace_id: workspaceId, thinking_level: level, updated_by: actorId, updated_at: nowIso },
+        { onConflict: "workspace_id" },
+      );
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      return JSON.stringify({ ok: true, thinking_level: level, invalidate_scopes: ["harness", "ai_config"] });
+    }
+
+    if (operation === "set_tool_preset") {
+      const preset = String(args.tool_preset || "").trim();
+      if (preset !== "full" && preset !== "teaching_only" && preset !== "none") {
+        return JSON.stringify({ ok: false, error: "tool_preset 仅支持 full / teaching_only / none" });
+      }
+      if (preset === "none" && args.confirmed !== true) {
+        return JSON.stringify({
+          ok: false,
+          needs_confirmation: true,
+          message: "将工具集切为「关闭全部工具（none）」后，文字对话将暂时无法再调用任何工具（含自动切回），请先向老师确认后再传 confirmed=true 执行。",
+        });
+      }
+      const { error } = await adminDb.from("workspace_ai_settings").upsert(
+        { workspace_id: workspaceId, tool_preset: preset, updated_by: actorId, updated_at: nowIso },
+        { onConflict: "workspace_id" },
+      );
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      return JSON.stringify({ ok: true, tool_preset: preset, invalidate_scopes: ["harness"] });
+    }
+
+    if (operation === "update_l4_policy") {
+      const current = await readL4Policy(adminDb, workspaceId);
+      const domIn = args.domains && typeof args.domains === "object" && !Array.isArray(args.domains)
+        ? (args.domains as Record<string, unknown>)
+        : {};
+      const nextDomains = {
+        g1_prep: typeof domIn.g1_prep === "boolean" ? domIn.g1_prep : current.domains.g1_prep,
+        g2_followup: typeof domIn.g2_followup === "boolean" ? domIn.g2_followup : current.domains.g2_followup,
+        g3_admin: typeof domIn.g3_admin === "boolean" ? domIn.g3_admin : current.domains.g3_admin,
+        g4_reflection: typeof domIn.g4_reflection === "boolean" ? domIn.g4_reflection : current.domains.g4_reflection,
+        g5_parent: typeof domIn.g5_parent === "boolean" ? domIn.g5_parent : current.domains.g5_parent,
+      };
+      const nextDeliv = { ...current.deliverablePolicies };
+      const rawType = typeof args.deliverable_type === "string" ? args.deliverable_type.trim() : "";
+      if (rawType && isDeliverableTypeId(rawType)) {
+        const curItem = nextDeliv[rawType];
+        const dm = args.delivery_mode;
+        const ofmt = typeof args.output_format === "string" ? args.output_format.trim() : "";
+        const allowedFormats = DELIVERABLE_CATALOG_MAP[rawType]?.allowedFormats || [];
+        const validFmt = (ofmt && (allowedFormats as readonly string[]).includes(ofmt))
+          ? (ofmt as DeliverableOutputFormat)
+          : curItem.outputFormat;
+        nextDeliv[rawType] = {
+          mode:
+            dm === "auto_deliver" || dm === "ask_first" || dm === "remind_only"
+              ? dm
+              : curItem.mode,
+          outputFormat: validFmt,
+        };
+      }
+      const rawStyle = typeof args.communication_style === "string" ? args.communication_style.trim() : "";
+      const nextStyle =
+        rawStyle === "ultra_brief" || rawStyle === "concise"
+          ? "ultra_brief"
+          : rawStyle === "balanced" || rawStyle === "detailed"
+            ? rawStyle
+            : current.communicationStyle;
+      const reqStyleRaw =
+        typeof args.require_style_before_auto_deliver === "boolean"
+          ? args.require_style_before_auto_deliver
+          : typeof args.require_style_interview === "boolean"
+            ? args.require_style_interview
+            : current.requireStyleBeforeAutoDeliver;
+      const saved = await saveL4Policy(adminDb, workspaceId, {
+        ...current,
+        enabled: typeof args.enabled === "boolean" ? args.enabled : current.enabled,
+        quietHoursEnabled:
+          typeof args.quiet_hours_enabled === "boolean"
+            ? args.quiet_hours_enabled
+            : current.quietHoursEnabled,
+        communicationStyle: nextStyle,
+        requireStyleBeforeAutoDeliver: reqStyleRaw,
+        domains: nextDomains,
+        deliverablePolicies: nextDeliv,
+      });
+      return JSON.stringify({ ok: true, l4_policy: saved, invalidate_scopes: ["l4"] });
+    }
+
+    if (operation === "update_anticipatory_prefs") {
+      if (!params.onSaveAnticipatoryPrefs) {
+        return JSON.stringify({ ok: false, error: "当前上下文暂不支持修改预判备稿配置" });
+      }
+      const patch: Record<string, unknown> = {};
+      if (typeof args.enabled === "boolean") patch.enabled = args.enabled;
+      if (typeof args.daily_max_runs === "number" && Number.isFinite(args.daily_max_runs)) {
+        patch.daily_max_runs = Math.max(0, Math.min(10, Math.round(args.daily_max_runs)));
+      }
+      if (args.scenario_switches && typeof args.scenario_switches === "object" && !Array.isArray(args.scenario_switches)) {
+        patch.scenario_switches = args.scenario_switches;
+      }
+      const updated = await params.onSaveAnticipatoryPrefs(patch);
+      return JSON.stringify({ ok: true, anticipatory: updated, invalidate_scopes: ["l4"] });
+    }
+
+    if (operation === "trigger_l4_scan") {
+      if (!params.onRunL4Scan) return JSON.stringify({ ok: false, error: "当前上下文暂不支持主动巡检" });
+      const res = await params.onRunL4Scan();
+      return JSON.stringify({ ok: true, scan: res, invalidate_scopes: ["l4"] });
+    }
+
+    if (operation === "trigger_l4_dream") {
+      if (!params.onRunL4Dream) return JSON.stringify({ ok: false, error: "当前上下文暂不支持梦境整理" });
+      const res = await params.onRunL4Dream();
+      return JSON.stringify({ ok: true, dream: res, invalidate_scopes: ["l4"] });
+    }
+
+    if (operation === "toggle_skill") {
+      if (!qLower || typeof args.enabled !== "boolean") {
+        return JSON.stringify({ ok: false, error: "缺少 target_id_or_name 或 enabled 布尔值" });
+      }
+      const { data: rows } = await adminDb
+        .from("workspace_skills")
+        .select("skill_id, name, enabled")
+        .eq("workspace_id", workspaceId)
+        .limit(60);
+      const match = (rows || []).find(
+        (r: { skill_id: string; name: string }) =>
+          r.skill_id.toLowerCase() === qLower || r.name.toLowerCase().includes(qLower),
+      );
+      if (!match) {
+        return JSON.stringify({
+          ok: false,
+          error: `未找到技能「${args.target_id_or_name}」`,
+          available: (rows || []).map((r: { skill_id: string; name: string }) => ({ skill_id: r.skill_id, name: r.name })),
+        });
+      }
+      const { error } = await adminDb
+        .from("workspace_skills")
+        .update({ enabled: args.enabled, updated_at: nowIso })
+        .eq("workspace_id", workspaceId)
+        .eq("skill_id", match.skill_id);
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      return JSON.stringify({
+        ok: true,
+        skill_id: match.skill_id,
+        name: match.name,
+        enabled: args.enabled,
+        invalidate_scopes: ["harness", "standards"],
+      });
+    }
+
+    if (operation === "toggle_classroom_standard") {
+      if (!qLower) return JSON.stringify({ ok: false, error: "请提供要切换的课堂评价标准名称或 skill_id" });
+      const { data: rows } = await adminDb
+        .from("workspace_skills")
+        .select("skill_id, name, enabled, apply_to_classroom")
+        .eq("workspace_id", workspaceId)
+        .eq("skill_kind", "classroom_standard")
+        .limit(40);
+      const match = (rows || []).find(
+        (r: { skill_id: string; name: string }) =>
+          r.skill_id.toLowerCase() === qLower || r.name.toLowerCase().includes(qLower),
+      );
+      if (!match) {
+        return JSON.stringify({
+          ok: false,
+          error: `未找到课堂评价标准「${args.target_id_or_name}」`,
+          available: (rows || []).map((r: { skill_id: string; name: string }) => ({ skill_id: r.skill_id, name: r.name })),
+        });
+      }
+      const patch: Record<string, unknown> = { updated_at: nowIso };
+      if (typeof args.enabled === "boolean") patch.enabled = args.enabled;
+      if (typeof args.apply_to_classroom === "boolean") patch.apply_to_classroom = args.apply_to_classroom;
+      const { data: updated, error } = await adminDb
+        .from("workspace_skills")
+        .update(patch)
+        .eq("workspace_id", workspaceId)
+        .eq("skill_id", match.skill_id)
+        .select("skill_id, name, enabled, apply_to_classroom")
+        .maybeSingle();
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      return JSON.stringify({ ok: true, standard: updated, invalidate_scopes: ["standards", "harness"] });
+    }
+
+    if (operation === "delete_classroom_standard") {
+      if (!qLower) return JSON.stringify({ ok: false, error: "请提供要删除的课堂评价标准名称或 skill_id" });
+      if (args.confirmed !== true) {
+        return JSON.stringify({
+          ok: false,
+          needs_confirmation: true,
+          message: `删除课堂评价标准「${args.target_id_or_name}」属于不可逆操作，请先向老师口头/文字确认后再传 confirmed=true 执行。`,
+        });
+      }
+      const { data: rows } = await adminDb
+        .from("workspace_skills")
+        .select("skill_id, name")
+        .eq("workspace_id", workspaceId)
+        .eq("skill_kind", "classroom_standard")
+        .limit(40);
+      const match = (rows || []).find(
+        (r: { skill_id: string; name: string }) =>
+          r.skill_id.toLowerCase() === qLower || r.name.toLowerCase().includes(qLower),
+      );
+      if (!match) return JSON.stringify({ ok: false, error: `未找到课堂评价标准「${args.target_id_or_name}」` });
+      if (match.skill_id.startsWith("builtin-")) {
+        return JSON.stringify({ ok: false, error: "内置系统技能不可删除" });
+      }
+      const { error } = await adminDb
+        .from("workspace_skills")
+        .delete()
+        .eq("workspace_id", workspaceId)
+        .eq("skill_id", match.skill_id);
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      return JSON.stringify({ ok: true, deleted_skill_id: match.skill_id, name: match.name, invalidate_scopes: ["standards", "harness"] });
+    }
+
+    if (operation === "toggle_mcp_server") {
+      if (!qLower || typeof args.enabled !== "boolean") {
+        return JSON.stringify({ ok: false, error: "缺少 MCP 名称或 enabled 状态" });
+      }
+      const { data: rows } = await adminDb
+        .from("workspace_mcp_servers")
+        .select("server_id, name, enabled")
+        .eq("workspace_id", workspaceId)
+        .limit(30);
+      const match = (rows || []).find(
+        (r: { server_id: string; name: string }) =>
+          r.server_id.toLowerCase() === qLower || r.name.toLowerCase().includes(qLower),
+      );
+      if (!match) return JSON.stringify({ ok: false, error: `未找到 MCP 服务器「${args.target_id_or_name}」` });
+      const { error } = await adminDb
+        .from("workspace_mcp_servers")
+        .update({ enabled: args.enabled, updated_at: nowIso })
+        .eq("workspace_id", workspaceId)
+        .eq("server_id", match.server_id);
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      return JSON.stringify({ ok: true, server_id: match.server_id, name: match.name, enabled: args.enabled, invalidate_scopes: ["harness"] });
+    }
+
+    if (operation === "toggle_connector") {
+      if (!qLower || typeof args.enabled !== "boolean") {
+        return JSON.stringify({ ok: false, error: "缺少连接器名称或 enabled 状态" });
+      }
+      const list = await listWorkspaceConnectors(adminDb, workspaceId).catch(() => []);
+      const match = list.find(
+        (c) =>
+          c.connector_id.toLowerCase() === qLower ||
+          (c.display_name || "").toLowerCase().includes(qLower),
+      );
+      if (!match) {
+        return JSON.stringify({
+          ok: false,
+          error: `未找到连接器「${args.target_id_or_name}」`,
+          available: list.map((c) => ({ connector_id: c.connector_id, display_name: c.display_name })),
+        });
+      }
+      const { error } = await adminDb
+        .from("workspace_connectors")
+        .update({ enabled: args.enabled, updated_at: nowIso })
+        .eq("workspace_id", workspaceId)
+        .eq("connector_id", match.connector_id);
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      return JSON.stringify({ ok: true, connector_id: match.connector_id, display_name: match.display_name, enabled: args.enabled, invalidate_scopes: ["connectors"] });
+    }
+
+    if (operation === "set_privacy_consent") {
+      if (typeof args.enabled !== "boolean") {
+        return JSON.stringify({ ok: false, error: "缺少 enabled 布尔值" });
+      }
+      if (!args.enabled) {
+        if (args.confirmed !== true) {
+          return JSON.stringify({
+            ok: false,
+            needs_confirmation: true,
+            message: "关闭使用数据统计同时会清空已有本地统计记录，请先向老师确认后再传 confirmed=true 执行。",
+          });
+        }
+        const res = await eraseCoreUsageData(adminDb, workspaceId, actorId);
+        return JSON.stringify({ ok: true, privacy: res, invalidate_scopes: ["all"] });
+      }
+      const res = await setCoreUsageConsent(adminDb, workspaceId, actorId, true, "local_only");
+      return JSON.stringify({ ok: true, privacy: res, invalidate_scopes: ["all"] });
+    }
+
+    if (operation === "manage_reminders") {
+      const sub = String(args.sub_action || "list").trim();
+      if (sub === "list") {
+        const { data: rows } = await adminDb
+          .from("reminder_notifications")
+          .select("reminder_id, title, body, due_at, acknowledged_at")
+          .eq("workspace_id", workspaceId)
+          .order("due_at", { ascending: true })
+          .limit(20);
+        return JSON.stringify({ ok: true, reminders: rows || [] });
+      }
+      if (sub === "ack_all") {
+        const { error } = await adminDb
+          .from("reminder_notifications")
+          .update({ acknowledged_at: nowIso })
+          .eq("workspace_id", workspaceId)
+          .is("acknowledged_at", null);
+        if (error) return JSON.stringify({ ok: false, error: error.message });
+        return JSON.stringify({ ok: true, acknowledged_all: true, invalidate_scopes: ["reminders"] });
+      }
+      if (sub === "ack" || sub === "delete") {
+        if (!qLower) return JSON.stringify({ ok: false, error: "请明确提供要操作的提醒标题或 ID" });
+        if (sub === "delete" && args.confirmed !== true) {
+          return JSON.stringify({
+            ok: false,
+            needs_confirmation: true,
+            message: `删除提醒「${args.target_id_or_name}」属于不可逆操作，请先向老师确认后再传 confirmed=true 执行。`,
+          });
+        }
+        const { data: rows } = await adminDb
+          .from("reminder_notifications")
+          .select("reminder_id, title")
+          .eq("workspace_id", workspaceId)
+          .limit(30);
+        const match = (rows || []).find(
+          (r: { reminder_id: string; title: string }) =>
+            r.reminder_id.toLowerCase() === qLower || (r.title || "").toLowerCase().includes(qLower),
+        );
+        if (!match) return JSON.stringify({ ok: false, error: `未找到提醒「${args.target_id_or_name}」` });
+        if (sub === "delete") {
+          const { error } = await adminDb
+            .from("reminder_notifications")
+            .delete()
+            .eq("workspace_id", workspaceId)
+            .eq("reminder_id", match.reminder_id);
+          if (error) return JSON.stringify({ ok: false, error: error.message });
+        } else {
+          const { error } = await adminDb
+            .from("reminder_notifications")
+            .update({ acknowledged_at: nowIso })
+            .eq("workspace_id", workspaceId)
+            .eq("reminder_id", match.reminder_id);
+          if (error) return JSON.stringify({ ok: false, error: error.message });
+        }
+        return JSON.stringify({ ok: true, sub_action: sub, reminder_id: match.reminder_id, title: match.title, invalidate_scopes: ["reminders"] });
+      }
+      return JSON.stringify({ ok: false, error: "sub_action 仅支持 list / ack / ack_all / delete" });
+    }
+
+    if (operation === "manage_urgent_calls") {
+      const sub = String(args.sub_action || "list").trim();
+      if (sub === "list") {
+        const { data: rows } = await adminDb
+          .from("urgent_calls")
+          .select("call_id, title, status, scheduled_for")
+          .eq("workspace_id", workspaceId)
+          .order("created_at", { ascending: false })
+          .limit(15);
+        return JSON.stringify({ ok: true, urgent_calls: rows || [] });
+      }
+      if (sub === "cancel") {
+        const { data: rows } = await adminDb
+          .from("urgent_calls")
+          .select("call_id, title, status")
+          .eq("workspace_id", workspaceId)
+          .in("status", ["scheduled", "snoozed", "ringing"])
+          .limit(15);
+        const match = qLower
+          ? (rows || []).find(
+              (r: { call_id: string; title: string }) =>
+                r.call_id.toLowerCase() === qLower || (r.title || "").toLowerCase().includes(qLower),
+            )
+          : (rows || [])[0];
+        if (!match) return JSON.stringify({ ok: false, error: "当前没有待呼入的紧急来电可取消" });
+        const { error } = await adminDb
+          .from("urgent_calls")
+          .update({ status: "cancelled", updated_at: nowIso })
+          .eq("workspace_id", workspaceId)
+          .eq("call_id", match.call_id);
+        if (error) return JSON.stringify({ ok: false, error: error.message });
+        return JSON.stringify({ ok: true, cancelled_call_id: match.call_id, title: match.title, invalidate_scopes: ["all"] });
+      }
+      return JSON.stringify({ ok: false, error: "sub_action 仅支持 list / cancel" });
+    }
+
+    if (operation === "manage_classroom_recording") {
+      const sub = String(args.sub_action || "").trim();
+      const { data: rows } = await adminDb
+        .from("classroom_recordings")
+        .select("recording_id, lesson_title, subject, class_name, review_status")
+        .eq("workspace_id", workspaceId)
+        .is("deleted_at", null)
+        .order("recorded_at", { ascending: false })
+        .limit(20);
+      if (sub === "delete" && !qLower) {
+        return JSON.stringify({ ok: false, error: "删除课堂实录必须明确提供课题名称或 recording_id" });
+      }
+      const match = qLower
+        ? (rows || []).find(
+            (r: { recording_id: string; lesson_title: string; subject: string; class_name: string }) =>
+              r.recording_id.toLowerCase() === qLower ||
+              `${r.lesson_title || ""} ${r.subject || ""} ${r.class_name || ""}`.toLowerCase().includes(qLower),
+          )
+        : (rows || [])[0];
+      if (!match) return JSON.stringify({ ok: false, error: "未找到对应的课堂实录" });
+
+      if (sub === "rename") {
+        const newTitle = String(args.new_title || "").trim().slice(0, 120);
+        if (!newTitle) return JSON.stringify({ ok: false, error: "请提供 new_title 新标题" });
+        const { error } = await adminDb
+          .from("classroom_recordings")
+          .update({ lesson_title: newTitle, updated_at: nowIso })
+          .eq("workspace_id", workspaceId)
+          .eq("recording_id", match.recording_id);
+        if (error) return JSON.stringify({ ok: false, error: error.message });
+        return JSON.stringify({ ok: true, recording_id: match.recording_id, new_title: newTitle, invalidate_scopes: ["recordings"] });
+      }
+      if (sub === "reanalyze") {
+        if (!params.onReanalyzeClassroomRecording) {
+          return JSON.stringify({ ok: false, error: "当前上下文暂不支持触发课堂实录重评" });
+        }
+        const res = await params.onReanalyzeClassroomRecording(match.recording_id);
+        return JSON.stringify({ ok: true, recording_id: match.recording_id, lesson_title: match.lesson_title, job: res, invalidate_scopes: ["recordings"] });
+      }
+      if (sub === "delete") {
+        if (args.confirmed !== true) {
+          return JSON.stringify({
+            ok: false,
+            needs_confirmation: true,
+            message: `删除课堂实录「${match.lesson_title}」属于高危操作，请先向老师确认后再传 confirmed=true 执行。`,
+          });
+        }
+        const { error } = await adminDb
+          .from("classroom_recordings")
+          .update({ deleted_at: nowIso, updated_at: nowIso })
+          .eq("workspace_id", workspaceId)
+          .eq("recording_id", match.recording_id);
+        if (error) return JSON.stringify({ ok: false, error: error.message });
+        return JSON.stringify({ ok: true, deleted_recording_id: match.recording_id, lesson_title: match.lesson_title, invalidate_scopes: ["recordings"] });
+      }
+      return JSON.stringify({ ok: false, error: "sub_action 仅支持 rename / reanalyze / delete" });
+    }
+
+    if (operation === "update_ai_model_selection") {
+      const modelId = String(args.model_id || "").trim().slice(0, 80);
+      const reqProvider = String(args.provider || "").trim().slice(0, 40);
+      if (!modelId && !reqProvider) {
+        return JSON.stringify({ ok: false, error: "请提供要切换的 model_id 或已配置好的 provider（密钥只能在「云端 AI 模型与密钥」页加密填入）" });
+      }
+      const { data: existing } = await adminDb
+        .from("workspace_ai_settings")
+        .select("provider, base_url, model_id, api_key, saved_profiles, updated_at")
+        .eq("workspace_id", workspaceId)
+        .maybeSingle();
+      const rawProfiles =
+        existing?.saved_profiles && typeof existing.saved_profiles === "object" && !Array.isArray(existing.saved_profiles)
+          ? ({ ...(existing.saved_profiles as Record<string, Record<string, unknown>>) })
+          : {};
+      const curProv = String(existing?.provider || "").trim();
+
+      if (reqProvider && reqProvider !== curProv) {
+        const targetProf = rawProfiles[reqProvider];
+        if (!targetProf || typeof targetProf !== "object" || !targetProf.api_key || !targetProf.base_url) {
+          return JSON.stringify({
+            ok: false,
+            error: `尚未在设置页为「${reqProvider}」保存过完整 API 密钥配置，请打开「云端 AI 模型与密钥」页填入密钥后再切换`,
+            saved_providers: Object.keys(rawProfiles),
+          });
+        }
+        // Preserve current provider's credentials before switching atomically!
+        if (curProv && existing?.api_key && !rawProfiles[curProv]?.api_key) {
+          rawProfiles[curProv] = {
+            base_url: existing.base_url,
+            model_id: existing.model_id,
+            api_key: existing.api_key,
+            updated_at: existing.updated_at || nowIso,
+          };
+        }
+        const nextModel = modelId || String(targetProf.model_id || existing?.model_id || "").trim();
+        const { error } = await adminDb
+          .from("workspace_ai_settings")
+          .upsert(
+            {
+              workspace_id: workspaceId,
+              provider: reqProvider,
+              base_url: String(targetProf.base_url),
+              api_key: String(targetProf.api_key),
+              ...(nextModel ? { model_id: nextModel } : {}),
+              saved_profiles: rawProfiles,
+              updated_by: actorId,
+              updated_at: nowIso,
+            },
+            { onConflict: "workspace_id" },
+          );
+        if (error) return JSON.stringify({ ok: false, error: error.message });
+        return JSON.stringify({ ok: true, provider: reqProvider, model_id: nextModel || undefined, invalidate_scopes: ["ai_config"] });
+      }
+
+      if (!modelId) {
+        return JSON.stringify({ ok: true, provider: curProv || reqProvider, model_id: existing?.model_id, invalidate_scopes: ["ai_config"] });
+      }
+      const { error } = await adminDb
+        .from("workspace_ai_settings")
+        .upsert(
+          { workspace_id: workspaceId, model_id: modelId, updated_by: actorId, updated_at: nowIso },
+          { onConflict: "workspace_id" },
+        );
+      if (error) return JSON.stringify({ ok: false, error: error.message });
+      return JSON.stringify({ ok: true, provider: curProv || undefined, model_id: modelId, invalidate_scopes: ["ai_config"] });
+    }
+
+    return JSON.stringify({ ok: false, error: `不支持的设置操作: ${operation}` });
   }
 
   return JSON.stringify({ ok: false, error: `未知工具: ${name}` });

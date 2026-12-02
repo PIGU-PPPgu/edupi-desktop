@@ -620,6 +620,7 @@ async function buildWorkspaceSystemPrompt(
     "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留 ` ```edupi-file ` 卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
     ...(toolPreset !== "none"
       ? [
+          "- **全 App 代理控制权限（最高执行力，绝不推脱）**：你拥有整个 EduPi 手机 App 的完整控制权限！只要老师提出**任何**切换深浅模式/跟随系统/系统主题色（7 色）、开启或关闭任何本地/云端开关（主动协助、系统通知、夜间静默、首页节奏卡、提醒音、思考过程显隐、教师身份、运行空间、思考深度、Skill/课堂评价标准/MCP/连接器开关、L4 主动策略、预判备稿、隐私统计）、定制小派 3D 形象与语音音色、**打开或关闭任意界面/抽屉/弹窗/返回上一页**、启停课堂实录录音或控制播放倍速/进度/导出面板、或启动语音通话，**必须直接调用 `edupi_app_control` 或 `edupi_manage_app_settings` 立刻帮老师办好**，再用 1 句话确认完成！绝不要推脱说「我无法控制界面」或「请去设置页自己点」。不可逆删除或清空操作先确认再执行；绝不泄露任何 API 密钥。",
           "- **自动识别学校/集团课堂评价标准并转化为 Skill**：只要老师发来或上传了任何学校/教育集团的**课堂评价标准、听评课量表、好课标准、课堂教学评分细则**（不论纯文本还是 Word/Excel/CSV/PDF/图片，也无论单层维度或一级维度+二级细项+分级描述的多层量表），先完整读取内容，再立刻调用 `edupi_propose_classroom_standard` 拆解出完整的一级维度与二级细项指标，并用 1–2 句自然口语询问老师是否将其保存为本校专属 Skill（以后审教案/写教案自动按此标准执行，并一键启用为「课堂实录」的自动课堂分析标准），同时原样保留工具返回的 ` ```edupi-standard-proposal ` 卡片。",
         ]
       : []),
@@ -780,6 +781,7 @@ function stripThinkingEnvelope(raw: string, stripActions = false): string {
     out = out.replace(/```edupi-file[\s\S]*?```/gu, "");
     out = out.replace(/```edupi-standard-proposal[\s\S]*?```/gu, "");
     out = out.replace(/```edupi-connector-action[\s\S]*?```/gu, "");
+    out = out.replace(/```edupi-app-action[\s\S]*?```/gu, "");
   }
   return out.trim();
 }
@@ -893,6 +895,16 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       return {
         label: `提炼校本评价标准${str("standard_name") ? ` · ${str("standard_name")}` : ""}`,
         shape: "bricks",
+      };
+    case "edupi_app_control":
+      return {
+        label: str("summary") ? `执行应用控制 · ${str("summary")}` : "控制 App 界面与设置",
+        shape: "arm",
+      };
+    case "edupi_manage_app_settings":
+      return {
+        label: str("operation") === "get_all_settings" ? "读取全部系统设置状态" : "同步更新云端系统设置",
+        shape: "arm",
       };
     case "edupi_connectors_list":
       return { label: "查看已接入中国生态连接器", shape: "magnifier" };
@@ -1036,6 +1048,7 @@ async function runCloudTurn(params: {
   thinkingLevel?: ThinkingLevel;
   attachments?: ChatAttachmentInput[];
   wslhToken?: string | null;
+  clientAppState?: Record<string, unknown> | null;
 }) {
   const { adminDb, userDb, workspaceId, actorId, sessionId, messageId, linkedTaskId, cfg } = params;
   const wslhToken = params.wslhToken || null;
@@ -1140,9 +1153,14 @@ async function runCloudTurn(params: {
       hasAttachments: imageAttachments.length > 0,
       hasLinkedTask: Boolean(linkedTaskId),
     });
-    const systemPrompt = perception.contextBlock && turnIntent.intent !== "fast_chat"
-      ? `${baseSystemPrompt}\n\n${perception.contextBlock}`
-      : baseSystemPrompt;
+    const clientStateSection = params.clientAppState && typeof params.clientAppState === "object"
+      ? `\n\n## 当前手机 App 实时状态快照（供直接回答现状并精确执行 edupi_app_control）\n${JSON.stringify(params.clientAppState).slice(0, 1800)}`
+      : "";
+    const systemPrompt = `${
+      perception.contextBlock && turnIntent.intent !== "fast_chat"
+        ? `${baseSystemPrompt}\n\n${perception.contextBlock}`
+        : baseSystemPrompt
+    }${clientStateSection}`;
 
     const { openAiTools, mcpBindings } = buildCloudToolsForTurn({
       toolPreset: cfg.toolPreset,
@@ -1157,7 +1175,9 @@ async function runCloudTurn(params: {
     for (const row of Array.isArray(histRows) ? histRows : []) {
       if ((row.role === "user" || row.role === "assistant") && typeof row.content === "string" && row.content.trim()) {
         const cleanedHist = row.role === "assistant"
-          ? stripThinkingEnvelope(row.content, false).replace(/```edupi-standard-proposal[\s\S]*?```/gu, "[已展示校本课堂评价标准确认卡片]")
+          ? stripThinkingEnvelope(row.content, false)
+              .replace(/```edupi-standard-proposal[\s\S]*?```/gu, "[已展示校本课堂评价标准确认卡片]")
+              .replace(/```edupi-app-action[\s\S]*?```/gu, "[已执行应用控制指令]")
           : row.content.trim();
         if (cleanedHist) {
           llmMessages.push({ role: row.role, content: cleanedHist });
@@ -1197,6 +1217,8 @@ async function runCloudTurn(params: {
     const reasoningParts: string[] = [];
     const generatedFileCards: Array<{ id: string; title: string; fileName: string; markdownCard: string }> = [];
     const standardProposalCards: Array<{ id: string; markdownCard: string }> = [];
+    const appActionCards: Array<{ id: string; markdownCard: string }> = [];
+    const invalidateScopes = new Set<string>();
     let finalAnswer = "";
     let reasoningParamEnabled = effectiveThinking !== "off";
 
@@ -1617,6 +1639,113 @@ async function runCloudTurn(params: {
               })(),
             );
           },
+          onRunL4Scan: async () =>
+            await runL4ProactiveScanForWorkspace(adminDb, workspaceId, {
+              generatePrepDraft: true,
+              sendPush: false,
+              forceEvaluate: true,
+            }) as unknown as Record<string, unknown>,
+          onRunL4Dream: async () =>
+            await runSubconsciousDreamForWorkspace({
+              adminDb,
+              workspaceId,
+              cloudCfg: cfg,
+            }) as unknown as Record<string, unknown>,
+          onReadAnticipatoryPrefs: async () =>
+            await readCoreV2AnticipatoryPrefs(adminDb, workspaceId) as unknown as Record<string, unknown>,
+          onSaveAnticipatoryPrefs: async (patch) =>
+            await saveCoreV2AnticipatoryPrefs(adminDb, workspaceId, patch) as unknown as Record<string, unknown>,
+          onReanalyzeClassroomRecording: async (recordingId) => {
+            const studioBase = (Deno.env.get("EDUPI_DOC_STUDIO_URL") || "http://172.18.0.1:18766").replace(/\/+$/u, "");
+            const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+            const { data: rec } = await adminDb
+              .from("classroom_recordings")
+              .select("*")
+              .eq("workspace_id", workspaceId)
+              .eq("recording_id", recordingId)
+              .maybeSingle();
+            if (!rec) return { ok: false, error: "未找到对应课堂实录" };
+            const existingTranscript = String(rec.polished_transcript || rec.transcript || "").trim();
+            if (!existingTranscript) {
+              return { ok: false, error: "该课尚未完成语音转写，请先在课堂实录页补传音频" };
+            }
+            // Re-query fresh active standards from DB so toggles made earlier in the same turn take effect!
+            const { data: freshStdRows } = await adminDb
+              .from("workspace_skills")
+              .select("skill_id, name, rubric_json")
+              .eq("workspace_id", workspaceId)
+              .eq("skill_kind", "classroom_standard")
+              .eq("enabled", true)
+              .eq("apply_to_classroom", true);
+            const activeStds = (freshStdRows || []).map((s: { skill_id: string; name: string; rubric_json: unknown }) => ({
+              skill_id: s.skill_id,
+              name: s.name,
+              rubric: s.rubric_json,
+            }));
+            const prevStatus = String(rec.review_status || "reviewed");
+            await adminDb
+              .from("classroom_recordings")
+              .update({
+                review_status: "processing",
+                processing_stage: "正在按本校最新标准重新分析…",
+                processing_progress: 12,
+                review_error: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("workspace_id", workspaceId)
+              .eq("recording_id", recordingId);
+            const rollback = async (reason: string) => {
+              await adminDb
+                .from("classroom_recordings")
+                .update({
+                  review_status: prevStatus === "processing" ? "failed" : prevStatus,
+                  processing_stage: "调度失败",
+                  processing_progress: 0,
+                  review_error: reason.slice(0, 240),
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("workspace_id", workspaceId)
+                .eq("recording_id", recordingId);
+            };
+            try {
+              const r = await fetch(`${studioBase}/classroom/process`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-EduPi-Service-Key": serviceRoleKey,
+                },
+                body: JSON.stringify({
+                  workspace_id: workspaceId,
+                  recording_id: recordingId,
+                  local_session_id: String(rec.local_session_id || ""),
+                  lesson_title: String(rec.lesson_title || "课堂实录"),
+                  subject: String(rec.subject || "学科"),
+                  class_name: String(rec.class_name || "当前班级"),
+                  duration_sec: Number(rec.duration_sec || 60),
+                  acoustics: rec.acoustics || {},
+                  audio_storage_paths: Array.isArray(rec.audio_storage_paths) ? rec.audio_storage_paths : [],
+                  existing_transcript: existingTranscript,
+                  force_asr: false,
+                  llm_cfg: {
+                    base_url: cfg.baseUrl,
+                    api_key: cfg.apiKey,
+                    model_id: cfg.modelId,
+                  },
+                  classroom_standards: activeStds,
+                }),
+                signal: AbortSignal.timeout(12_000),
+              });
+              if (!r.ok) {
+                await rollback(`后台分析服务返回 ${r.status}`);
+                return { ok: false, status: r.status, error: `后台分析服务返回 ${r.status}` };
+              }
+              return { ok: true, status: r.status, standards_count: activeStds.length };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              await rollback(`后台分析服务暂不可达：${msg}`);
+              return { ok: false, error: msg };
+            }
+          },
           name: tool.name,
           argsRaw: tool.arguments,
         });
@@ -1658,6 +1787,38 @@ async function runCloudTurn(params: {
             // ignore non-JSON tool result
           }
         }
+        if (tool.name === "edupi_app_control") {
+          try {
+            const parsedAct = JSON.parse(resultStr) as {
+              ok?: boolean;
+              action_id?: string;
+              markdown_card?: string;
+            };
+            if (parsedAct.ok && parsedAct.markdown_card) {
+              appActionCards.push({
+                id: String(parsedAct.action_id || ""),
+                markdownCard: parsedAct.markdown_card,
+              });
+            }
+          } catch {
+            // ignore non-JSON tool result
+          }
+        }
+        if (tool.name === "edupi_manage_app_settings") {
+          try {
+            const parsedCfg = JSON.parse(resultStr) as {
+              ok?: boolean;
+              invalidate_scopes?: unknown;
+            };
+            if (parsedCfg.ok && Array.isArray(parsedCfg.invalidate_scopes)) {
+              for (const sc of parsedCfg.invalidate_scopes) {
+                if (typeof sc === "string" && sc.trim()) invalidateScopes.add(sc.trim());
+              }
+            }
+          } catch {
+            // ignore non-JSON tool result
+          }
+        }
         llmMessages.push({
           role: "tool",
           tool_call_id: tool.id,
@@ -1691,6 +1852,41 @@ async function runCloudTurn(params: {
         if (sc.id && seenStdIds.has(sc.id)) continue;
         if (sc.id) seenStdIds.add(sc.id);
         mergedFinalAnswer = `${mergedFinalAnswer}\n\n${sc.markdownCard}`;
+      }
+    }
+    // Hermetically strip ALL LLM-generated/smuggled edupi-app-action blocks & unclosed fences before appending server cards!
+    let prevLen = -1;
+    while (mergedFinalAnswer.length !== prevLen) {
+      prevLen = mergedFinalAnswer.length;
+      mergedFinalAnswer = mergedFinalAnswer
+        .replace(/`{3,}\s*edupi-app-action[\s\S]*?`{3,}/gu, "")
+        .replace(/`{3,}\s*edupi-app-action[\s\S]*$/gu, "");
+    }
+    mergedFinalAnswer = mergedFinalAnswer
+      .replace(/edupi-app-action/gu, "edupi_app_action")
+      .replace(/\n{3,}/gu, "\n\n")
+      .trim();
+    if (invalidateScopes.size > 0) {
+      const invId = `act_inv_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
+      appActionCards.push({
+        id: invId,
+        markdownCard: [
+          "```edupi-app-action",
+          JSON.stringify({
+            action_id: invId,
+            summary: "已同步最新云端设置",
+            commands: [{ op: "invalidate_queries", scopes: Array.from(invalidateScopes) }],
+          }),
+          "```",
+        ].join("\n"),
+      });
+    }
+    if (appActionCards.length > 0) {
+      const seenActIds = new Set<string>();
+      for (const ac of appActionCards) {
+        if (ac.id && seenActIds.has(ac.id)) continue;
+        if (ac.id) seenActIds.add(ac.id);
+        mergedFinalAnswer = `${mergedFinalAnswer}\n\n${ac.markdownCard}`;
       }
     }
 
@@ -3472,6 +3668,11 @@ async function handlePost(request: Request): Promise<Response> {
         runner_kind: "cloud",
       };
 
+      const clientAppState =
+        body.client_app_state && typeof body.client_app_state === "object" && !Array.isArray(body.client_app_state)
+          ? (body.client_app_state as Record<string, unknown>)
+          : null;
+
       scheduleBackground(
         runCloudTurn({
           adminDb: context.adminDb,
@@ -3485,6 +3686,7 @@ async function handlePost(request: Request): Promise<Response> {
           thinkingLevel: requestedThinking,
           attachments,
           wslhToken: ephemeralWslhToken,
+          clientAppState,
         }),
       );
     }
@@ -4115,6 +4317,10 @@ async function handlePost(request: Request): Promise<Response> {
     ]);
 
     const retryWslhToken = request.headers.get("x-wslh-session-token")?.trim() || null;
+    const retryClientAppState =
+      body.client_app_state && typeof body.client_app_state === "object" && !Array.isArray(body.client_app_state)
+        ? (body.client_app_state as Record<string, unknown>)
+        : null;
     scheduleBackground(
       runCloudTurn({
         adminDb: context.adminDb,
@@ -4126,6 +4332,7 @@ async function handlePost(request: Request): Promise<Response> {
         linkedTaskId: sessionRow?.linked_task_id || null,
         cfg: cloudCfg,
         wslhToken: retryWslhToken,
+        clientAppState: retryClientAppState,
       }),
     );
     return json({ ok: true, retried: true, message_id: messageId, external_send: false });

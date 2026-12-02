@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type ArtifactRecord, type MobileTask, type TaskStage } from '@/api';
@@ -32,6 +32,7 @@ import {
   usePullToRefresh,
   useUpdateTaskMutation,
 } from '@/state/queries';
+import { subscribeAppControlEvents } from '@/state/appControl';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
@@ -145,6 +146,28 @@ export default function WorkspaceBoardScreen() {
   const [selectedFollowup, setSelectedFollowup] = useState<WslhFollowUp | null>(null);
   const [followupNote, setFollowupNote] = useState('');
   const [followupMethod, setFollowupMethod] = useState<WslhFollowUpMethod>('phone');
+
+  useEffect(() => {
+    return subscribeAppControlEvents((ev) => {
+      if (ev.type !== 'close_sheet') return;
+      const t = ev.sheet;
+      if (t === 'all' || t === 'current') {
+        setSelectedTaskId(null);
+        setSelectedArtifact(null);
+        setCreateOpen(false);
+        setAccountOpen(false);
+        setHomeworkOpen(false);
+        setSelectedRiskId(null);
+        setCreateRiskOpen(false);
+        setSelectedWslhTaskId(null);
+        setNoticeLibraryOpen(false);
+        setSelectedFollowup(null);
+        return;
+      }
+      if (t === 'account') setAccountOpen(false);
+      if (t === 'task_create') setCreateOpen(false);
+    });
+  }, []);
 
   const activeSection: WorkspaceSection =
     !wslh.linked && section === 'homeroom' ? 'tasks' : section;

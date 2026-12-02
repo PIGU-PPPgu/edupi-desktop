@@ -38,9 +38,9 @@ import {
   type UrgentCallRecord,
   type UrgentCallUrgency,
 } from '@/api';
-import * as SecureStore from 'expo-secure-store';
 import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
 import { RealtimeCallModal } from '@/components/RealtimeCallModal';
+import { useBotPrefs } from '@/state/botPrefs';
 import { useSession } from '@/state/session';
 import {
   SymbolIcon,
@@ -50,10 +50,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
-import { DEFAULT_BOT_APPEARANCE, type BotAvatarAppearance } from '@/utils/botCallState';
 import { URGENT_CALL_ACTION_SNOOZE } from '@/utils/notifications';
-
-const BOT_PREF_KEY = 'edupi_bot_avatar_pref_v2';
 
 const RINGTONE_ASSET = require('../../assets/sounds/edupi-ringtone.wav');
 
@@ -153,23 +150,7 @@ export function UrgentIncomingCallHost() {
   const [incomingCall, setIncomingCall] = useState<UrgentCallRecord | null>(null);
   const [activeVoiceCall, setActiveVoiceCall] = useState<UrgentCallRecord | null>(null);
   const [busyAction, setBusyAction] = useState<'answer' | 'decline' | 'snooze' | null>(null);
-  const [botAppearance, setBotAppearance] = useState<BotAvatarAppearance>(DEFAULT_BOT_APPEARANCE);
-
-  // Sync user's customized living BotAvatar appearance whenever an urgent call rings
-  useEffect(() => {
-    if (!incomingCall) return;
-    let cancelled = false;
-    void SecureStore.getItemAsync(BOT_PREF_KEY)
-      .then((raw) => {
-        if (!raw || cancelled) return;
-        const parsed = JSON.parse(raw) as Partial<BotAvatarAppearance>;
-        setBotAppearance((prev) => ({ ...prev, ...parsed }));
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [incomingCall]);
+  const botAppearance = useBotPrefs();
 
   const ringPlayerRef = useRef<AudioPlayer | null>(null);
   const hapticTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);

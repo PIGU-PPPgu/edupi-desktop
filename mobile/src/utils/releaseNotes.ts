@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 48;
+  return 49;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 49,
+    version: '1.0.0',
+    date: '2026-12-02',
+    title: '全 App 代理控制权限打通：语音与文字直控配色、开关、界面与播控',
+    summary: '文字聊天、全双工实时语音与按住说话对讲机全面获得整个 EduPi 的细粒度感知与控制权限：新增 7 套深浅自适应系统强调色，可一句话切换外观与所有本地/云端开关、定制小派 3D 形象与语音引擎、精准打开或关闭任意页面与功能抽屉、操控课堂录音与播控，全部支持一键撤销与防重放。',
+    highlights: [
+      {
+        icon: 'paintpalette.fill',
+        title: '深浅模式 + 7 套系统主题强调色，随时语音或文字换肤',
+        desc: '新增默认暖陶、海洋蓝、森林绿、琥珀金、梅子紫、玫瑰红等 7 套深浅自适应系统配色，可随时让小派切换或通过个人设置手动点选，立即全局生效并支持一键撤销。',
+      },
+      {
+        icon: 'switch.2',
+        title: '全量本地与云端细粒度开关直控，双通道 100% 互通',
+        desc: '无论是安静时段、主动协同四领域、思考过程显隐、小派 3D 配饰与音色，还是云端思考深度、运行空间、工具档位、技能/校本评价标准双开关、提醒与模型配置切换，文字与全双工语音均可精准查询与修改。',
+      },
+      {
+        icon: 'rectangle.stack.fill',
+        title: '细粒度到每个界面的打开与关闭，支持多级动作队列与安全护栏',
+        desc: '一句指令即可直达 12 个页面、打开或关闭 19 个功能抽屉与任意弹窗，还能启动/停止课堂录课、切分析页签、调倍速与打开导出面板；删除与清空类高危操作均内置二次确认护栏，绝不泄露任何密钥。',
+      },
+      {
+        icon: 'waveform.badge.mic',
+        title: '全双工语音升级 33 项全能工具，说完再平滑切界面不打断播报',
+        desc: '全双工语音与按住说话对讲机同步获得完整 App 控制与实时状态感知；涉及跳页或开抽屉时先等小派说完确认语再优雅切入目标界面，杜绝 iOS 双层弹窗遮挡。',
+      },
+    ],
+  },
   {
     build_number: 48,
     version: '1.0.0',

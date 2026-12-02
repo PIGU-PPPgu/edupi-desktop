@@ -1,4 +1,5 @@
 import { SUPABASE_URL } from '@/api/config';
+import type { AppControlActionEnvelope } from '@/state/appControl';
 
 export interface VoiceCommandAction {
   tool: string;
@@ -7,6 +8,8 @@ export interface VoiceCommandAction {
   undo_token?: string | null;
   ms?: number;
   error?: string | null;
+  app_control?: AppControlActionEnvelope | null;
+  invalidate_scopes?: string[] | null;
 }
 
 export interface WalkieTalkieCommandResponse {
@@ -44,6 +47,7 @@ export async function sendWalkieTalkieCommand(params: {
   wslhClassId?: string | null;
   wslhClassName?: string | null;
   screenContext?: string;
+  clientAppState?: Record<string, unknown> | null;
   audioB64?: string;
   audioFormat?: 'm4a' | 'wav' | 'pcm16';
   text?: string;
@@ -62,6 +66,7 @@ export async function sendWalkieTalkieCommand(params: {
         ...(params.wslhClassId ? { wslh_class_id: params.wslhClassId } : {}),
         ...(params.wslhClassName ? { wslh_class_name: params.wslhClassName } : {}),
         ...(params.screenContext ? { screen_context: params.screenContext } : {}),
+        ...(params.clientAppState ? { client_app_state: params.clientAppState } : {}),
         ...(params.audioB64 ? { audio_b64: params.audioB64, audio_format: params.audioFormat || 'm4a' } : {}),
         ...(params.text ? { text: params.text } : {}),
       }),

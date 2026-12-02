@@ -2,6 +2,201 @@ import { Platform } from 'react-native';
 
 export type EduPiAppearancePreference = 'system' | 'light' | 'dark';
 
+export type EduPiAccentPreset =
+  | 'default'
+  | 'terracotta'
+  | 'ocean'
+  | 'forest'
+  | 'amber'
+  | 'plum'
+  | 'rose';
+
+export interface EduPiAccentOption {
+  id: EduPiAccentPreset;
+  label: string;
+  swatchLight: string;
+  swatchDark: string;
+  light: {
+    accent: string;
+    accentHover: string;
+    accentContrast: string;
+    accentSoft: string;
+    accentBorder: string;
+  };
+  dark: {
+    accent: string;
+    accentHover: string;
+    accentContrast: string;
+    accentSoft: string;
+    accentBorder: string;
+  };
+}
+
+export const ACCENT_PRESET_OPTIONS: readonly EduPiAccentOption[] = [
+  {
+    id: 'default',
+    label: '默认',
+    swatchLight: '#D9541E',
+    swatchDark: '#2F6BFF',
+    light: {
+      accent: '#D9541E',
+      accentHover: '#BF4616',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(217, 84, 30, 0.10)',
+      accentBorder: 'rgba(217, 84, 30, 0.26)',
+    },
+    dark: {
+      accent: '#2F6BFF',
+      accentHover: '#4A80FF',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(47, 107, 255, 0.15)',
+      accentBorder: 'rgba(47, 107, 255, 0.34)',
+    },
+  },
+  {
+    id: 'terracotta',
+    label: '陶土橙',
+    swatchLight: '#D9541E',
+    swatchDark: '#F07340',
+    light: {
+      accent: '#D9541E',
+      accentHover: '#BF4616',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(217, 84, 30, 0.10)',
+      accentBorder: 'rgba(217, 84, 30, 0.28)',
+    },
+    dark: {
+      accent: '#F07340',
+      accentHover: '#FF8A5B',
+      accentContrast: '#141413',
+      accentSoft: 'rgba(240, 115, 64, 0.16)',
+      accentBorder: 'rgba(240, 115, 64, 0.36)',
+    },
+  },
+  {
+    id: 'ocean',
+    label: '海洋蓝',
+    swatchLight: '#1D63ED',
+    swatchDark: '#4A8BFF',
+    light: {
+      accent: '#1D63ED',
+      accentHover: '#154FC4',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(29, 99, 237, 0.10)',
+      accentBorder: 'rgba(29, 99, 237, 0.26)',
+    },
+    dark: {
+      accent: '#4A8BFF',
+      accentHover: '#6AA0FF',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(74, 139, 255, 0.16)',
+      accentBorder: 'rgba(74, 139, 255, 0.36)',
+    },
+  },
+  {
+    id: 'forest',
+    label: '松林绿',
+    swatchLight: '#2E6F4E',
+    swatchDark: '#52B788',
+    light: {
+      accent: '#2E6F4E',
+      accentHover: '#23583D',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(46, 111, 78, 0.11)',
+      accentBorder: 'rgba(46, 111, 78, 0.28)',
+    },
+    dark: {
+      accent: '#52B788',
+      accentHover: '#6EC89E',
+      accentContrast: '#141413',
+      accentSoft: 'rgba(82, 183, 136, 0.16)',
+      accentBorder: 'rgba(82, 183, 136, 0.36)',
+    },
+  },
+  {
+    id: 'amber',
+    label: '琥珀金',
+    swatchLight: '#B45309',
+    swatchDark: '#E5A93C',
+    light: {
+      accent: '#B45309',
+      accentHover: '#92400E',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(180, 83, 9, 0.11)',
+      accentBorder: 'rgba(180, 83, 9, 0.28)',
+    },
+    dark: {
+      accent: '#E5A93C',
+      accentHover: '#F0BE62',
+      accentContrast: '#141413',
+      accentSoft: 'rgba(229, 169, 60, 0.16)',
+      accentBorder: 'rgba(229, 169, 60, 0.36)',
+    },
+  },
+  {
+    id: 'plum',
+    label: '丁香紫',
+    swatchLight: '#7C3AED',
+    swatchDark: '#A78BFA',
+    light: {
+      accent: '#7C3AED',
+      accentHover: '#6D28D9',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(124, 58, 237, 0.10)',
+      accentBorder: 'rgba(124, 58, 237, 0.28)',
+    },
+    dark: {
+      accent: '#A78BFA',
+      accentHover: '#C4B5FD',
+      accentContrast: '#141413',
+      accentSoft: 'rgba(167, 139, 250, 0.16)',
+      accentBorder: 'rgba(167, 139, 250, 0.36)',
+    },
+  },
+  {
+    id: 'rose',
+    label: '蔷薇红',
+    swatchLight: '#C8325B',
+    swatchDark: '#F472B6',
+    light: {
+      accent: '#C8325B',
+      accentHover: '#A82448',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(200, 50, 91, 0.10)',
+      accentBorder: 'rgba(200, 50, 91, 0.28)',
+    },
+    dark: {
+      accent: '#F472B6',
+      accentHover: '#F9A8D4',
+      accentContrast: '#141413',
+      accentSoft: 'rgba(244, 114, 182, 0.16)',
+      accentBorder: 'rgba(244, 114, 182, 0.36)',
+    },
+  },
+];
+
+export function isValidAccentPreset(raw: unknown): raw is EduPiAccentPreset {
+  return (
+    typeof raw === 'string' &&
+    ACCENT_PRESET_OPTIONS.some((opt) => opt.id === raw)
+  );
+}
+
+export function resolvePaletteWithAccent(
+  base: EduPiPalette,
+  isDark: boolean,
+  accentPreset: EduPiAccentPreset,
+): EduPiPalette {
+  if (accentPreset === 'default') return base;
+  const opt = ACCENT_PRESET_OPTIONS.find((item) => item.id === accentPreset);
+  if (!opt) return base;
+  const tint = isDark ? opt.dark : opt.light;
+  return {
+    ...base,
+    ...tint,
+  };
+}
+
 export interface SemanticTone {
   bg: string;
   fg: string;

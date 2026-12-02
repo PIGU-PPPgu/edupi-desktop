@@ -33,6 +33,13 @@ import {
   useRemindersQuery,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
+import {
+  collectAppControlSnapshot,
+  executeAppControlCommands,
+  subscribeAppControlEvents,
+  undoAppControlAction,
+  type AppControlCommand,
+} from '@/state/appControl';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
@@ -202,6 +209,14 @@ export function GlobalWalkieTalkieHost() {
     () => (remindersQuery.data ?? []).filter((r) => !r.acknowledged_at),
     [remindersQuery.data],
   );
+
+  useEffect(() => {
+    return subscribeAppControlEvents((ev) => {
+      if (ev.type === 'close_sheet' && (ev.sheet === 'all' || ev.sheet === 'current')) {
+        setBotAlertSheetOpen(false);
+      }
+    });
+  }, []);
 
   const dismissCompletedGlow = useCallback(() => {
     setCompletedBanner(null);
@@ -545,6 +560,7 @@ export function GlobalWalkieTalkieHost() {
           wslhClassId: wslh.linked ? wslh.activeClassId : null,
           wslhClassName: wslh.linked ? wslh.activeClassName : null,
           screenContext: describePathname(pathname),
+          clientAppState: collectAppControlSnapshot() as unknown as Record<string, unknown>,
           audioB64,
           audioFormat: 'm4a',
         });
@@ -557,6 +573,44 @@ export function GlobalWalkieTalkieHost() {
         }
 
         const actions = Array.isArray(res.actions) ? res.actions : [];
+        let localUndoToken: string | null = null;
+        let localUndoLabel: string | null = null;
+        const mergedAppCmds: AppControlCommand[] = [];
+        const mergedLabels: string[] = [];
+        const mergedScopes = new Set<string>();
+        let firstActionId: string | undefined;
+        for (const act of actions) {
+          if (!act.ok) continue;
+          if (act.app_control && Array.isArray(act.app_control.commands)) {
+            if (!firstActionId && act.app_control.action_id) {
+              firstActionId = act.app_control.action_id;
+            }
+            mergedAppCmds.push(...act.app_control.commands);
+            if (act.app_control.summary || act.label) {
+              mergedLabels.push(act.app_control.summary || act.label);
+            }
+          }
+          if (Array.isArray(act.invalidate_scopes)) {
+            for (const sc of act.invalidate_scopes) {
+              if (typeof sc === 'string' && sc.trim()) mergedScopes.add(sc.trim());
+            }
+          }
+        }
+        if (mergedScopes.size > 0) {
+          mergedAppCmds.push({ op: 'invalidate_queries', scopes: Array.from(mergedScopes) });
+        }
+        if (mergedAppCmds.length > 0) {
+          const combinedSummary = mergedLabels.join('；') || res.spoken_summary || '已执行操作';
+          const execRes = await executeAppControlCommands(mergedAppCmds, {
+            actionId: firstActionId,
+            summary: combinedSummary,
+            silentToast: true,
+          });
+          if (execRes.undoToken) {
+            localUndoToken = execRes.undoToken;
+            localUndoLabel = combinedSummary;
+          }
+        }
         const reversible = actions.find((a) => a.ok && a.undo_token);
         if (actions.some((a) => a.ok)) {
           invalidateAllWorkspaceData();
@@ -567,13 +621,13 @@ export function GlobalWalkieTalkieHost() {
           transcript: res.transcript || '',
           summary: res.spoken_summary || '已处理',
           actions,
-          undoToken: reversible?.undo_token ?? null,
-          undoLabel: reversible?.label ?? null,
+          undoToken: localUndoToken ?? reversible?.undo_token ?? null,
+          undoLabel: localUndoLabel ?? reversible?.label ?? null,
           msTotal: res.ms_total ?? 0,
           ok: true,
         });
         setPhase('result');
-        scheduleResultAutoDismiss(reversible ? 6200 : 4800);
+        scheduleResultAutoDismiss(localUndoToken || reversible ? 6200 : 4800);
       } catch (err) {
         if (isLikelyNetworkError(err) && workspaceId && uri) {
           const durableUri = persistFileForOutbox(uri, `walkie-${Date.now()}.m4a`);
@@ -610,7 +664,25 @@ export function GlobalWalkieTalkieHost() {
   );
 
   const handleUndo = useCallback(async () => {
-    if (!result?.undoToken || !workspaceId || undoing) return;
+    if (!result?.undoToken || undoing) return;
+    if (result.undoToken.startsWith('undo_')) {
+      setUndoing(true);
+      clearDismissTimer();
+      try {
+        const ok = await undoAppControlAction(result.undoToken);
+        if (ok) {
+          triggerSuccessHaptic();
+          setPhase('idle');
+          setResult(null);
+        } else {
+          showToast('该项应用设置变更已无法撤销', 'info');
+        }
+      } finally {
+        setUndoing(false);
+      }
+      return;
+    }
+    if (!workspaceId) return;
     setUndoing(true);
     clearDismissTimer();
     try {

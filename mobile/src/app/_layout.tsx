@@ -26,6 +26,7 @@ import {
   requestUrgentCallDeepLinkAnswer,
   UrgentIncomingCallHost,
 } from '@/components/UrgentIncomingCallHost';
+import { GlobalAppControlHost } from '@/components/GlobalAppControlHost';
 import { WhatsNewAutoHost } from '@/components/WhatsNewModal';
 import { queryKeys } from '@/state/queries';
 import { SessionProvider, useSession } from '@/state/session';
@@ -454,6 +455,7 @@ function RootNavigator() {
       </Stack>
 
       {phase === 'ready' ? <UrgentIncomingCallHost /> : null}
+      {phase === 'ready' ? <GlobalAppControlHost /> : null}
       {phase === 'ready' ? <WhatsNewAutoHost /> : null}
 
       {showLaunchVeil ? (
