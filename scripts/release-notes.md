@@ -1,9 +1,11 @@
-EduPi Desktop 0.3.127，适用于 Apple Silicon Mac。
+EduPi Desktop 0.3.128，适用于 Apple Silicon Mac。
 
-全面升级至 EduPi Core v2（ADR-072）：桌面会话默认加载单一极简微内核 `./extensions/edupi_kernel.ts`（统一 Context Compiler + 8 个正交高杠杆教学/班务工具，聊天卡片、执行流程与后台进度全面中文化，上下文噪音下降 85%+，完整无截断加载 47+ 项教学技能协议）。
+EduPi Core v2 第二波能力升级：核心成品引擎补齐真实 `.xlsx`（座位表/分组表/成绩公式与公式防注入）与 16:9 `.pptx`（封面/要点/双栏/表格与讲者备注）生成，新增独立 `verify_artifact` 回读验真，形成 Word / Excel / PPT 真三件套闭环。
 
-新增「Core v2 内核与提前备好」控制面：支持本地精准算力沙箱状态探测（SymPy / OR-Tools / SciPy / python-docx / openpyxl）、按校历 T-1 至 T-7 天分场景提前备稿开关与每日预算熔断、后台真实出稿与产物校验回挂至任务及校历抽屉，全程严格遵守 `external_send=false` 与 `fact_write=false`。
+中小学数学与资料精度增强：SymPy 数学验算扩展支持方程组求解、不等式解集校验与分步推演逐行抓错（保留定义域与增根漏根检查），并修复 R04 中文全角冒号原文回切边界。
 
-同步完成双栈依赖安全加固：npm 锁定 `cross-spawn@7.1.2`（修复 `GHSA-ghv9-86vm-4v8m`），Rust 升级 `cookie@0.18.3`（修复 `RUSTSEC-2026-0594`）。
+桌面端体验升级：「Core v2 内核与提前备好」控制面新增 6 套件（SymPy / OR-Tools / SciPy / Word / Excel / PPT）状态展示与固定白名单一键安装/补齐本地科学沙箱（支持缺失 `pip` 自愈、防并发冲突与外部 `EDUPI_PYTHON_BIN` 隔离保护），同步中文化全部新增数学验算与 Excel/PPT 生成动作标签。
 
-固定 Core `8e7bc17011e3a6748c4075ad310ad7b71fd8cc75`。Windows 构建及验收继续按用户要求暂停。
+依赖安全加固：npm 锁定 `ws@8.23.1` 与 `minimatch@11.0.10`，全仓高危漏洞清零。
+
+固定 Core `c1ff2ed4e01081e0c189458e43c8b8a3cd21f9b1`。Windows 构建及验收继续按用户要求暂停。
