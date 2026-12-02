@@ -42,10 +42,12 @@ import {
   EmptyState,
   GroupedList,
   IconButton,
+  ListFoldFooter,
   MarkdownText,
   Pill,
   Row,
   Screen,
+  SearchField,
   SectionHeader,
   SegmentedControl,
   Sheet,
@@ -55,6 +57,7 @@ import {
   triggerLightHaptic,
   triggerSelectionHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
@@ -129,6 +132,7 @@ export default function WorkspaceBoardScreen() {
 
   const [section, setSection] = useState<WorkspaceSection>('tasks');
   const [filter, setFilter] = useState<FilterStage>('all');
+  const [artifactSearch, setArtifactSearch] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactRecord | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -182,7 +186,7 @@ export default function WorkspaceBoardScreen() {
   );
 
   const todayIso = getTodayIso();
-  const artifacts = artifactsQuery.data ?? [];
+  const artifacts = useMemo(() => artifactsQuery.data ?? [], [artifactsQuery.data]);
   const homeworks = useMemo(() => {
     const raw = Array.isArray(homeworkQuery.data) ? homeworkQuery.data : [];
     return sortDatedItemsByProximity(raw, (hw) => hw.deadline || hw.date, {
@@ -229,6 +233,32 @@ export default function WorkspaceBoardScreen() {
     if (filter === 'all') return tasks;
     return tasks.filter((task) => task.stage === filter);
   }, [filter, tasks]);
+
+  const filteredArtifacts = useMemo(() => {
+    const q = artifactSearch.trim().toLowerCase();
+    if (!q) return artifacts;
+    return artifacts.filter(
+      (art) =>
+        art.title.toLowerCase().includes(q) ||
+        (art.relative_path || '').toLowerCase().includes(q) ||
+        (art.origin || '').toLowerCase().includes(q),
+    );
+  }, [artifactSearch, artifacts]);
+
+  const paginatedTasks = usePaginatedList(visibleTasks, {
+    initialSize: 8,
+    pageSize: 8,
+    resetKey: filter,
+  });
+  const paginatedFollowups = usePaginatedList(wslhFollowups, {
+    initialSize: 6,
+    pageSize: 6,
+  });
+  const paginatedArtifacts = usePaginatedList(filteredArtifacts, {
+    initialSize: 8,
+    pageSize: 8,
+    resetKey: artifactSearch.trim(),
+  });
 
   const handleAdvanceTask = async (task: MobileTask) => {
     if (moveMutation.isPending) return;
@@ -537,83 +567,98 @@ export default function WorkspaceBoardScreen() {
                 <SkeletonCard lines={2} />
               </View>
             ) : visibleTasks.length > 0 ? (
-              <GroupedList variant="flat">
-                {visibleTasks.map((task) => {
-                  const meta = stageMeta(task.stage);
-                  const isDone = task.stage === 'done';
-                  const relDay = !isDone ? formatRelativeDayBadge(task.due_date, todayIso) : null;
-                  const subtitle = [
-                    task.due_date
-                      ? `${formatShortDate(task.due_date)} 截止${relDay ? `（${relDay}）` : ''}`
-                      : null,
-                    task.note,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ');
+              <View>
+                <GroupedList variant="flat">
+                  {paginatedTasks.visibleItems.map((task) => {
+                    const meta = stageMeta(task.stage);
+                    const isDone = task.stage === 'done';
+                    const relDay = !isDone ? formatRelativeDayBadge(task.due_date, todayIso) : null;
+                    const subtitle = [
+                      task.due_date
+                        ? `${formatShortDate(task.due_date)} 截止${relDay ? `（${relDay}）` : ''}`
+                        : null,
+                      task.note,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
 
-                  return (
-                    <Row
-                      key={task.task_id}
-                      title={task.title}
-                      subtitle={subtitle || undefined}
-                      subtitleLines={1}
-                      strikethrough={isDone}
-                      muted={isDone}
-                      leading={
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`推进任务 ${task.title}`}
-                          hitSlop={10}
-                          onPress={() => void handleAdvanceTask(task)}
-                          style={[
-                            styles.checkbox,
-                            {
-                              borderColor: isDone
-                                ? colors.text
-                                : task.stage === 'review'
-                                  ? colors.accent
-                                  : task.stage === 'progress'
-                                    ? colors.text
-                                    : colors.borderStrong,
-                              backgroundColor: isDone ? colors.text : 'transparent',
-                            },
-                          ]}>
-                          {isDone ? (
-                            <SymbolIcon
-                              name="checkmark"
-                              size={10}
-                              color={colors.canvas}
-                              weight="bold"
-                            />
-                          ) : task.stage === 'review' || task.stage === 'progress' ? (
-                            <View
-                              style={[
-                                styles.checkboxDot,
-                                {
-                                  backgroundColor:
-                                    task.stage === 'review' ? colors.accent : colors.text,
-                                },
-                              ]}
-                            />
-                          ) : null}
-                        </Pressable>
-                      }
-                      trailing={<Pill label={meta.label} tone={meta.tone} />}
-                      onPress={() => setSelectedTaskId(task.task_id)}
-                      swipeActionLabel={nextStageActionLabel(task.stage)}
-                      swipeActionIcon={task.stage === 'review' ? 'checkmark' : 'arrow.right'}
-                      swipeActionTone="success"
-                      onSwipeAction={() => void handleAdvanceTask(task)}
-                      rightSwipeActionLabel="顺延1天"
-                      rightSwipeActionIcon="clock.arrow.circlepath"
-                      rightSwipeActionTone="warning"
-                      onRightSwipeAction={
-                        isDone ? undefined : () => void handleSnoozeTaskOneDay(task)
-                      }
-                    />
-                  );
-                })}
-              </GroupedList>
+                    return (
+                      <Row
+                        key={task.task_id}
+                        title={task.title}
+                        subtitle={subtitle || undefined}
+                        subtitleLines={1}
+                        strikethrough={isDone}
+                        muted={isDone}
+                        leading={
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`推进任务 ${task.title}`}
+                            hitSlop={10}
+                            onPress={() => void handleAdvanceTask(task)}
+                            style={[
+                              styles.checkbox,
+                              {
+                                borderColor: isDone
+                                  ? colors.text
+                                  : task.stage === 'review'
+                                    ? colors.accent
+                                    : task.stage === 'progress'
+                                      ? colors.text
+                                      : colors.borderStrong,
+                                backgroundColor: isDone ? colors.text : 'transparent',
+                              },
+                            ]}>
+                            {isDone ? (
+                              <SymbolIcon
+                                name="checkmark"
+                                size={10}
+                                color={colors.canvas}
+                                weight="bold"
+                              />
+                            ) : task.stage === 'review' || task.stage === 'progress' ? (
+                              <View
+                                style={[
+                                  styles.checkboxDot,
+                                  {
+                                    backgroundColor:
+                                      task.stage === 'review' ? colors.accent : colors.text,
+                                  },
+                                ]}
+                              />
+                            ) : null}
+                          </Pressable>
+                        }
+                        trailing={<Pill label={meta.label} tone={meta.tone} />}
+                        onPress={() => setSelectedTaskId(task.task_id)}
+                        swipeActionLabel={nextStageActionLabel(task.stage)}
+                        swipeActionIcon={task.stage === 'review' ? 'checkmark' : 'arrow.right'}
+                        swipeActionTone="success"
+                        onSwipeAction={() => void handleAdvanceTask(task)}
+                        rightSwipeActionLabel="顺延1天"
+                        rightSwipeActionIcon="clock.arrow.circlepath"
+                        rightSwipeActionTone="warning"
+                        onRightSwipeAction={
+                          isDone ? undefined : () => void handleSnoozeTaskOneDay(task)
+                        }
+                      />
+                    );
+                  })}
+                </GroupedList>
+                <ListFoldFooter
+                  visibleCount={paginatedTasks.visibleCount}
+                  totalCount={paginatedTasks.totalCount}
+                  initialSize={paginatedTasks.initialSize}
+                  nextStep={paginatedTasks.nextStep}
+                  hasMore={paginatedTasks.hasMore}
+                  canCollapse={paginatedTasks.canCollapse}
+                  currentPage={paginatedTasks.currentPage}
+                  totalPages={paginatedTasks.totalPages}
+                  unitLabel="项任务"
+                  onLoadMore={paginatedTasks.loadMore}
+                  onCollapse={paginatedTasks.collapse}
+                />
+              </View>
             ) : (
               <EmptyState
                 icon="checkmark.square"
@@ -726,25 +771,40 @@ export default function WorkspaceBoardScreen() {
             {wslhFollowupsQuery.isLoading ? (
               <SkeletonCard lines={2} />
             ) : wslhFollowups.length > 0 ? (
-              <GroupedList variant="flat">
-                {wslhFollowups.map((item) => (
-                  <Row
-                    key={item._id || item.id}
-                    title={item.studentName}
-                    subtitle={item.reason}
-                    subtitleLines={2}
-                    icon="phone.badge.checkmark"
-                    iconTone="neutral"
-                    trailing={<Pill label="待跟进" tone={item.priority === 'high' ? 'accent' : 'neutral'} />}
-                    chevron
-                    onPress={() => {
-                      setFollowupNote('');
-                      setFollowupMethod('phone');
-                      setSelectedFollowup(item);
-                    }}
-                  />
-                ))}
-              </GroupedList>
+              <View>
+                <GroupedList variant="flat">
+                  {paginatedFollowups.visibleItems.map((item) => (
+                    <Row
+                      key={item._id || item.id}
+                      title={item.studentName}
+                      subtitle={item.reason}
+                      subtitleLines={2}
+                      icon="phone.badge.checkmark"
+                      iconTone="neutral"
+                      trailing={<Pill label="待跟进" tone={item.priority === 'high' ? 'accent' : 'neutral'} />}
+                      chevron
+                      onPress={() => {
+                        setFollowupNote('');
+                        setFollowupMethod('phone');
+                        setSelectedFollowup(item);
+                      }}
+                    />
+                  ))}
+                </GroupedList>
+                <ListFoldFooter
+                  visibleCount={paginatedFollowups.visibleCount}
+                  totalCount={paginatedFollowups.totalCount}
+                  initialSize={paginatedFollowups.initialSize}
+                  nextStep={paginatedFollowups.nextStep}
+                  hasMore={paginatedFollowups.hasMore}
+                  canCollapse={paginatedFollowups.canCollapse}
+                  currentPage={paginatedFollowups.currentPage}
+                  totalPages={paginatedFollowups.totalPages}
+                  unitLabel="条跟进"
+                  onLoadMore={paginatedFollowups.loadMore}
+                  onCollapse={paginatedFollowups.collapse}
+                />
+              </View>
             ) : (
               <EmptyState icon="checkmark.circle" title="暂无待跟进事项" />
             )}
@@ -756,26 +816,58 @@ export default function WorkspaceBoardScreen() {
           <SkeletonCard lines={2} />
         </View>
       ) : artifacts.length > 0 ? (
-        <GroupedList variant="flat">
-          {artifacts.map((art) => {
-            const binFile = artifactToGeneratedFile(art);
-            const visual = binFile ? getFileKindVisual(binFile.file_kind) : null;
-            return (
-              <Row
-                key={art.artifact_id}
-                title={art.title}
-                subtitle={art.relative_path || `v${art.revision} · ${art.origin}`}
-                icon={(visual?.icon || 'doc.richtext') as never}
-                trailing={visual ? <Pill label={visual.badge} tone="neutral" /> : undefined}
-                chevron
-                onPress={() => {
-                  triggerLightHaptic();
-                  setSelectedArtifact(art);
-                }}
+        <View style={{ gap: spacing.sm }}>
+          {artifacts.length > 6 ? (
+            <SearchField
+              value={artifactSearch}
+              onChangeText={setArtifactSearch}
+              placeholder="搜索教学产物标题或文件名…"
+            />
+          ) : null}
+          {paginatedArtifacts.visibleItems.length > 0 ? (
+            <View>
+              <GroupedList variant="flat">
+                {paginatedArtifacts.visibleItems.map((art) => {
+                  const binFile = artifactToGeneratedFile(art);
+                  const visual = binFile ? getFileKindVisual(binFile.file_kind) : null;
+                  return (
+                    <Row
+                      key={art.artifact_id}
+                      title={art.title}
+                      subtitle={art.relative_path || `v${art.revision} · ${art.origin}`}
+                      icon={(visual?.icon || 'doc.richtext') as never}
+                      trailing={visual ? <Pill label={visual.badge} tone="neutral" /> : undefined}
+                      chevron
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setSelectedArtifact(art);
+                      }}
+                    />
+                  );
+                })}
+              </GroupedList>
+              <ListFoldFooter
+                visibleCount={paginatedArtifacts.visibleCount}
+                totalCount={paginatedArtifacts.totalCount}
+                initialSize={paginatedArtifacts.initialSize}
+                nextStep={paginatedArtifacts.nextStep}
+                hasMore={paginatedArtifacts.hasMore}
+                canCollapse={paginatedArtifacts.canCollapse}
+                currentPage={paginatedArtifacts.currentPage}
+                totalPages={paginatedArtifacts.totalPages}
+                unitLabel="份产物"
+                onLoadMore={paginatedArtifacts.loadMore}
+                onCollapse={paginatedArtifacts.collapse}
               />
-            );
-          })}
-        </GroupedList>
+            </View>
+          ) : (
+            <EmptyState
+              icon="doc.richtext"
+              title="未找到匹配的教学产物"
+              message="尝试换一个关键词，或清空搜索查看全部教学产物。"
+            />
+          )}
+        </View>
       ) : (
         <EmptyState
           icon="doc.richtext"

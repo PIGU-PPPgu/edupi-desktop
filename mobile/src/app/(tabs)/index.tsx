@@ -88,6 +88,7 @@ import {
   EmptyState,
   GroupedList,
   IconButton,
+  ListFoldFooter,
   MarkdownText,
   Pill,
   RollingNumber,
@@ -99,6 +100,7 @@ import {
   SymbolIcon,
   triggerLightHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
@@ -539,7 +541,14 @@ export default function HomeScreen() {
     void getNotificationDiagnostics(proactivePrefs.soundMode).then(setNotifDiag);
   }, [proactivePrefs.soundMode, proactiveSettingsOpen]);
 
-  const recentSessions = (sessionsQuery.data?.sessions ?? []).slice(0, 4);
+  const allRecentSessions = useMemo(
+    () => sessionsQuery.data?.sessions ?? [],
+    [sessionsQuery.data?.sessions],
+  );
+  const paginatedRecentSessions = usePaginatedList(allRecentSessions, {
+    initialSize: 4,
+    pageSize: 6,
+  });
   const recentGeneratedFiles = useMemo<GeneratedFileCardItem[]>(() => {
     const out: GeneratedFileCardItem[] = [];
     for (const art of artifactsQuery.data ?? []) {
@@ -1492,27 +1501,42 @@ export default function HomeScreen() {
                 actionLabel="新建对话"
                 onAction={() => openChat()}
               />
-              {recentSessions.length > 0 ? (
-                <GroupedList variant="flat">
-                  {recentSessions.map((s) => (
-                    <Row
-                      key={s.session_id}
-                      title={s.title}
-                      subtitle={plainPreview(s.last_message_preview)}
-                      subtitleLines={1}
-                      icon="bubble.left.and.bubble.right"
-                      trailing={
-                        s.is_running || s.status === 'running' ? (
-                          <Pill label="进行中" tone="accent" pulseDot />
-                        ) : s.source_kind === 'desktop' ? (
-                          <Pill label="电脑端" tone="neutral" />
-                        ) : undefined
-                      }
-                      chevron
-                      onPress={() => openChat({ sessionId: s.session_id })}
-                    />
-                  ))}
-                </GroupedList>
+              {paginatedRecentSessions.visibleItems.length > 0 ? (
+                <View>
+                  <GroupedList variant="flat">
+                    {paginatedRecentSessions.visibleItems.map((s) => (
+                      <Row
+                        key={s.session_id}
+                        title={s.title}
+                        subtitle={plainPreview(s.last_message_preview)}
+                        subtitleLines={1}
+                        icon="bubble.left.and.bubble.right"
+                        trailing={
+                          s.is_running || s.status === 'running' ? (
+                            <Pill label="进行中" tone="accent" pulseDot />
+                          ) : s.source_kind === 'desktop' ? (
+                            <Pill label="电脑端" tone="neutral" />
+                          ) : undefined
+                        }
+                        chevron
+                        onPress={() => openChat({ sessionId: s.session_id })}
+                      />
+                    ))}
+                  </GroupedList>
+                  <ListFoldFooter
+                    visibleCount={paginatedRecentSessions.visibleCount}
+                    totalCount={paginatedRecentSessions.totalCount}
+                    initialSize={paginatedRecentSessions.initialSize}
+                    nextStep={paginatedRecentSessions.nextStep}
+                    hasMore={paginatedRecentSessions.hasMore}
+                    canCollapse={paginatedRecentSessions.canCollapse}
+                    currentPage={paginatedRecentSessions.currentPage}
+                    totalPages={paginatedRecentSessions.totalPages}
+                    unitLabel="条对话"
+                    onLoadMore={paginatedRecentSessions.loadMore}
+                    onCollapse={paginatedRecentSessions.collapse}
+                  />
+                </View>
               ) : (
                 <EmptyState
                   icon="text.bubble"

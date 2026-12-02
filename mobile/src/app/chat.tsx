@@ -88,9 +88,11 @@ import {
   EmptyState,
   GroupedList,
   IconButton,
+  ListFoldFooter,
   Pill,
   ReasoningEffortSlider,
   Row,
+  SearchField,
   SectionHeader,
   Sheet,
   SymbolIcon,
@@ -103,6 +105,7 @@ import {
   triggerSelectionHaptic,
   triggerSuccessHaptic,
   useKeyboardOverlap,
+  usePaginatedList,
   useReducedMotion,
   useToast,
   type ThinkingDisplayMode,
@@ -326,6 +329,21 @@ export default function ChatModalScreen() {
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionParam);
   const [sessions, setSessions] = useState<MobileChatSession[]>([]);
+  const [historySearch, setHistorySearch] = useState('');
+  const filteredSessions = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        (s.last_message_preview || '').toLowerCase().includes(q),
+    );
+  }, [historySearch, sessions]);
+  const paginatedSessions = usePaginatedList(filteredSessions, {
+    initialSize: 8,
+    pageSize: 8,
+    resetKey: historySearch.trim(),
+  });
   const [messages, setMessages] = useState<MobileChatMessage[]>([]);
   const [runtime, setRuntime] = useState<ChatRuntimeSummary>({
     desktop_online: false,
@@ -740,6 +758,7 @@ export default function ChatModalScreen() {
                     ? `[${srcTag}文档「${fileName}」未检测到可选中文本（疑似图片扫描件），建议截屏或拍照后发送图片给小派识别。]`
                     : extracted.slice(0, 14_000),
                   size_bytes: fileSize || undefined,
+                  ...(parsed.source_storage_path ? { source_storage_path: parsed.source_storage_path } : {}),
                   ...(isScannedOrEmpty ? {} : { parsedChars: parsed.char_count }),
                 },
               ]);
@@ -1454,6 +1473,7 @@ export default function ChatModalScreen() {
 
         let textContent: string | undefined;
         let parsedChars: number | undefined;
+        let sourceStoragePath: string | undefined;
         if (isReadableTextFile(name, mime)) {
           let needsCloudDecode = false;
           try {
@@ -1475,6 +1495,9 @@ export default function ChatModalScreen() {
               const b64 = await new ExpoFile(asset.uri).base64();
               const parsed = await parseUploadedAttachment(workspaceId, name, b64);
               const extracted = (parsed.extracted_text || '').trim();
+              if (parsed.source_storage_path) {
+                sourceStoragePath = parsed.source_storage_path;
+              }
               if (parsed.char_count > 0 && extracted) {
                 textContent = extracted.slice(0, 14_000);
                 parsedChars = parsed.char_count;
@@ -1493,6 +1516,9 @@ export default function ChatModalScreen() {
               const b64 = await new ExpoFile(asset.uri).base64();
               const parsed = await parseUploadedAttachment(workspaceId, name, b64);
               const extracted = (parsed.extracted_text || '').trim();
+              if (parsed.source_storage_path) {
+                sourceStoragePath = parsed.source_storage_path;
+              }
               const isScannedOrEmpty =
                 !extracted ||
                 parsed.char_count <= 0 ||
@@ -1521,6 +1547,7 @@ export default function ChatModalScreen() {
           mime_type: mime,
           text_content: textContent,
           size_bytes: asset.size,
+          ...(sourceStoragePath ? { source_storage_path: sourceStoragePath } : {}),
           ...(parsedChars ? { parsedChars } : {}),
         });
       }
@@ -2641,8 +2668,11 @@ export default function ChatModalScreen() {
 
       <Sheet
         visible={historyOpen}
-        title="对话历史（云端同步）"
-        onClose={() => setHistoryOpen(false)}
+        title={`对话历史（${sessions.length}）`}
+        onClose={() => {
+          setHistoryOpen(false);
+          setHistorySearch('');
+        }}
         trailingLabel={syncingHistory ? '同步中…' : '刷新同步'}
         trailingDisabled={syncingHistory}
         onTrailingPress={() => void refreshSessions()}>
@@ -2652,15 +2682,23 @@ export default function ChatModalScreen() {
             icon="plus"
             onPress={() => {
               setHistoryOpen(false);
+              setHistorySearch('');
               setActiveSessionId(null);
               setMessages([]);
               setQueuedTurns([]);
             }}
             fullWidth
           />
-          {sessions.length > 0 ? (
+          {sessions.length > 6 ? (
+            <SearchField
+              value={historySearch}
+              onChangeText={setHistorySearch}
+              placeholder="搜索历史对话标题或内容摘要…"
+            />
+          ) : null}
+          {paginatedSessions.visibleItems.length > 0 ? (
             <View style={{ gap: 2 }}>
-              {sessions.map((s) => (
+              {paginatedSessions.visibleItems.map((s) => (
                 <View
                   key={s.session_id}
                   style={[styles.historyRow, { borderBottomColor: colors.separator }]}>
@@ -2668,6 +2706,7 @@ export default function ChatModalScreen() {
                     accessibilityRole="button"
                     onPress={() => {
                       setHistoryOpen(false);
+                      setHistorySearch('');
                       setActiveSessionId(s.session_id);
                     }}
                     style={styles.historyMain}>
@@ -2713,12 +2752,29 @@ export default function ChatModalScreen() {
                   </View>
                 </View>
               ))}
+              <ListFoldFooter
+                visibleCount={paginatedSessions.visibleCount}
+                totalCount={paginatedSessions.totalCount}
+                initialSize={paginatedSessions.initialSize}
+                nextStep={paginatedSessions.nextStep}
+                hasMore={paginatedSessions.hasMore}
+                canCollapse={paginatedSessions.canCollapse}
+                currentPage={paginatedSessions.currentPage}
+                totalPages={paginatedSessions.totalPages}
+                unitLabel="条对话"
+                onLoadMore={paginatedSessions.loadMore}
+                onCollapse={paginatedSessions.collapse}
+              />
             </View>
           ) : (
             <EmptyState
               icon="bubble.left.and.bubble.right"
-              title="暂无历史对话"
-              message="手机端与电脑端云模式下的对话会自动同步到这里。"
+              title={historySearch.trim() ? '未匹配到相关对话' : '暂无历史对话'}
+              message={
+                historySearch.trim()
+                  ? '换个关键词试试，或清空搜索查看全部历史对话。'
+                  : '手机端与电脑端云模式下的对话会自动同步到这里。'
+              }
             />
           )}
         </View>

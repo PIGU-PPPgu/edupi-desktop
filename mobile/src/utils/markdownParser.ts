@@ -592,7 +592,10 @@ export function parseUserMessageAttachments(rawContent: string): ParsedUserMessa
   for (let i = 0; i < blockHits.length; i += 1) {
     const hit = blockHits[i];
     const nextStart = i + 1 < blockHits.length ? blockHits[i + 1].matchStart : tail.length;
-    const extracted = tail.slice(hit.contentStart, nextStart).trim();
+    const extracted = tail
+      .slice(hit.contentStart, nextStart)
+      .replace(/^\[原文件存储路径:[^\n]+\]\r?\n?/gm, '')
+      .trim();
     let target = byName.get(hit.name);
     if (!target) {
       target = {

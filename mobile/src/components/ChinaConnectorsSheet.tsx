@@ -195,15 +195,222 @@ export function ChinaConnectorsSheet({ visible, onClose }: ChinaConnectorsSheetP
     }
   };
 
+  const closeMainOrSub = () => {
+    if (editing) {
+      setEditing(null);
+      return;
+    }
+    if (quickSendTarget) {
+      setQuickSendTarget(null);
+      return;
+    }
+    onClose();
+  };
+
+  const sheetTitle = editing
+    ? `配置 ${editing.name}`
+    : quickSendTarget
+      ? `发送到 ${quickSendTarget.name}`
+      : '中国生态连接器';
+
   return (
-    <>
-      <Sheet
-        visible={visible}
-        title="中国生态连接器"
-        onClose={onClose}
-        trailingLabel={connectorsQuery.isRefetching ? '刷新中…' : '刷新'}
-        trailingDisabled={connectorsQuery.isRefetching}
-        onTrailingPress={() => void connectorsQuery.refetch()}>
+    <Sheet
+      visible={visible}
+      title={sheetTitle}
+      onClose={closeMainOrSub}
+      trailingLabel={
+        editing || quickSendTarget
+          ? '返回列表'
+          : connectorsQuery.isRefetching
+            ? '刷新中…'
+            : '刷新'
+      }
+      trailingDisabled={!editing && !quickSendTarget && connectorsQuery.isRefetching}
+      onTrailingPress={() => {
+        if (editing) {
+          setEditing(null);
+        } else if (quickSendTarget) {
+          setQuickSendTarget(null);
+        } else {
+          void connectorsQuery.refetch();
+        }
+      }}>
+      {editing ? (
+        <View style={{ gap: spacing.md }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setEditing(null);
+            }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' }}>
+            <SymbolIcon name="chevron.left" size={14} color={colors.accent} weight="semibold" />
+            <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
+              返回连接器列表
+            </Text>
+          </Pressable>
+
+          <Card variant="soft" padding="sm">
+            <View style={{ gap: 6 }}>
+              <Text style={[typography.footnote, { color: colors.textMuted, lineHeight: 20 }]}>
+                {editing.setup_hint}
+              </Text>
+              <Pressable
+                accessibilityRole="link"
+                onPress={() => void Linking.openURL(editing.doc_url).catch(() => {})}>
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                  查看官方获取凭证文档 →
+                </Text>
+              </Pressable>
+            </View>
+          </Card>
+
+          {editing.fields.map((field) => {
+            const existingMasked = editing.masked_fields[field.key];
+            const alreadySavedSecret = field.secret && editing.has_fields[field.key];
+            return (
+              <View key={field.key} style={{ gap: 6 }}>
+                <View style={styles.fieldLabelRow}>
+                  <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                    {field.label}
+                    {field.required ? ' *' : ''}
+                  </Text>
+                  {alreadySavedSecret ? (
+                    <Text style={[typography.caption2, { color: colors.success }]}>
+                      已保存 ({existingMasked})，留空保持不变
+                    </Text>
+                  ) : null}
+                </View>
+                <TextInput
+                  value={fieldValues[field.key] ?? ''}
+                  onChangeText={(txt) =>
+                    setFieldValues((prev) => ({ ...prev, [field.key]: txt }))
+                  }
+                  placeholder={alreadySavedSecret ? '输入新密钥以覆盖，留空则保留原配置' : field.placeholder}
+                  placeholderTextColor={colors.textDim}
+                  secureTextEntry={field.secret}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={[
+                    styles.textInput,
+                    {
+                      color: colors.text,
+                      backgroundColor: colors.surface,
+                      borderColor: colors.borderStrong,
+                      borderRadius: radii.md,
+                    },
+                  ]}
+                />
+                {field.helper ? (
+                  <Text style={[typography.caption2, { color: colors.textDim }]}>
+                    {field.helper}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
+
+          {editing.auth_mode === 'webhook' ? (
+            <View style={[styles.toggleRow, { borderTopColor: colors.separator }]}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                  保存时顺便发送一条验证消息
+                </Text>
+                <Text style={[typography.caption2, { color: colors.textDim }]}>
+                  关闭则只做格式校验，不会打扰群成员
+                </Text>
+              </View>
+              <Switch
+                value={sendTestOnSave}
+                onValueChange={setSendTestOnSave}
+                trackColor={{ true: colors.accent, false: colors.borderStrong }}
+              />
+            </View>
+          ) : null}
+
+          <View style={{ gap: spacing.xs, marginTop: 4 }}>
+            <Button
+              title={upsertMutation.isPending ? '保存并校验中…' : '保存并测试连通'}
+              icon="checkmark.circle.fill"
+              loading={upsertMutation.isPending}
+              onPress={() => void handleSaveConnector()}
+              fullWidth
+              size="lg"
+            />
+            {editing.configured ? (
+              <Button
+                title="清除此连接器凭证"
+                variant="destructive"
+                loading={deleteMutation.isPending}
+                onPress={() => handleDeleteConnector(editing)}
+                fullWidth
+              />
+            ) : null}
+          </View>
+        </View>
+      ) : quickSendTarget ? (
+        <View style={{ gap: spacing.md }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setQuickSendTarget(null);
+            }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' }}>
+            <SymbolIcon name="chevron.left" size={14} color={colors.accent} weight="semibold" />
+            <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
+              返回连接器列表
+            </Text>
+          </Pressable>
+
+          {quickSendTarget.connector_id !== 'flomo' ? (
+            <TextInput
+              value={quickTitle}
+              onChangeText={setQuickTitle}
+              placeholder="标题（例如：七年级3班今日作业与提醒）"
+              placeholderTextColor={colors.textDim}
+              style={[
+                styles.textInput,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surface,
+                  borderColor: colors.borderStrong,
+                  borderRadius: radii.md,
+                },
+              ]}
+            />
+          ) : null}
+          <TextInput
+            value={quickBody}
+            onChangeText={setQuickBody}
+            multiline
+            placeholder={
+              quickSendTarget.connector_id === 'flomo'
+                ? '输入课堂灵感、学生观察或课后反思（自动追加 #EduPi）…'
+                : '输入要发送的通知内容（支持 Markdown）…'
+            }
+            placeholderTextColor={colors.textDim}
+            style={[
+              styles.textInput,
+              styles.multilineInput,
+              {
+                color: colors.text,
+                backgroundColor: colors.surface,
+                borderColor: colors.borderStrong,
+                borderRadius: radii.md,
+              },
+            ]}
+          />
+          <Button
+            title={sendMutation.isPending ? '发送中…' : `确认发送到 ${quickSendTarget.name}`}
+            icon="paperplane.fill"
+            loading={sendMutation.isPending}
+            onPress={() => void handleQuickSend()}
+            fullWidth
+            size="lg"
+          />
+        </View>
+      ) : (
         <View style={{ gap: spacing.lg }}>
           {/* Compact Status Summary Banner */}
           <Card variant="soft" padding="sm">
@@ -480,173 +687,8 @@ export function ChinaConnectorsSheet({ visible, onClose }: ChinaConnectorsSheetP
             </View>
           ) : null}
         </View>
-      </Sheet>
-
-      {/* Connector Credential Configuration Sub-Sheet */}
-      <Sheet
-        visible={Boolean(editing)}
-        title={editing ? `配置 ${editing.name}` : '配置连接器'}
-        onClose={() => setEditing(null)}>
-        {editing ? (
-          <View style={{ gap: spacing.md }}>
-            <Card variant="soft" padding="sm">
-              <View style={{ gap: 6 }}>
-                <Text style={[typography.footnote, { color: colors.textMuted, lineHeight: 20 }]}>
-                  {editing.setup_hint}
-                </Text>
-                <Pressable
-                  accessibilityRole="link"
-                  onPress={() => void Linking.openURL(editing.doc_url).catch(() => {})}>
-                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                    查看官方获取凭证文档 →
-                  </Text>
-                </Pressable>
-              </View>
-            </Card>
-
-            {editing.fields.map((field) => {
-              const existingMasked = editing.masked_fields[field.key];
-              const alreadySavedSecret = field.secret && editing.has_fields[field.key];
-              return (
-                <View key={field.key} style={{ gap: 6 }}>
-                  <View style={styles.fieldLabelRow}>
-                    <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                      {field.label}
-                      {field.required ? ' *' : ''}
-                    </Text>
-                    {alreadySavedSecret ? (
-                      <Text style={[typography.caption2, { color: colors.success }]}>
-                        已保存 ({existingMasked})，留空保持不变
-                      </Text>
-                    ) : null}
-                  </View>
-                  <TextInput
-                    value={fieldValues[field.key] ?? ''}
-                    onChangeText={(txt) =>
-                      setFieldValues((prev) => ({ ...prev, [field.key]: txt }))
-                    }
-                    placeholder={alreadySavedSecret ? '输入新密钥以覆盖，留空则保留原配置' : field.placeholder}
-                    placeholderTextColor={colors.textDim}
-                    secureTextEntry={field.secret}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    style={[
-                      styles.textInput,
-                      {
-                        color: colors.text,
-                        backgroundColor: colors.surface,
-                        borderColor: colors.borderStrong,
-                        borderRadius: radii.md,
-                      },
-                    ]}
-                  />
-                  {field.helper ? (
-                    <Text style={[typography.caption2, { color: colors.textDim }]}>
-                      {field.helper}
-                    </Text>
-                  ) : null}
-                </View>
-              );
-            })}
-
-            {editing.auth_mode === 'webhook' ? (
-              <View style={[styles.toggleRow, { borderTopColor: colors.separator }]}>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                    保存时顺便发送一条验证消息
-                  </Text>
-                  <Text style={[typography.caption2, { color: colors.textDim }]}>
-                    关闭则只做格式校验，不会打扰群成员
-                  </Text>
-                </View>
-                <Switch
-                  value={sendTestOnSave}
-                  onValueChange={setSendTestOnSave}
-                  trackColor={{ true: colors.accent, false: colors.borderStrong }}
-                />
-              </View>
-            ) : null}
-
-            <View style={{ gap: spacing.xs, marginTop: 4 }}>
-              <Button
-                title={upsertMutation.isPending ? '保存并校验中…' : '保存并测试连通'}
-                icon="checkmark.circle.fill"
-                loading={upsertMutation.isPending}
-                onPress={() => void handleSaveConnector()}
-                fullWidth
-                size="lg"
-              />
-              {editing.configured ? (
-                <Button
-                  title="清除此连接器凭证"
-                  variant="destructive"
-                  loading={deleteMutation.isPending}
-                  onPress={() => handleDeleteConnector(editing)}
-                  fullWidth
-                />
-              ) : null}
-            </View>
-          </View>
-        ) : null}
-      </Sheet>
-
-      {/* Quick Send Composer Sub-Sheet (Feishu/DingTalk/WeCom/flomo/Yuque) */}
-      <Sheet
-        visible={Boolean(quickSendTarget)}
-        title={quickSendTarget ? `发送到 ${quickSendTarget.name}` : '快速发送'}
-        onClose={() => setQuickSendTarget(null)}>
-        {quickSendTarget ? (
-          <View style={{ gap: spacing.md }}>
-            {quickSendTarget.connector_id !== 'flomo' ? (
-              <TextInput
-                value={quickTitle}
-                onChangeText={setQuickTitle}
-                placeholder="标题（例如：七年级3班今日作业与提醒）"
-                placeholderTextColor={colors.textDim}
-                style={[
-                  styles.textInput,
-                  {
-                    color: colors.text,
-                    backgroundColor: colors.surface,
-                    borderColor: colors.borderStrong,
-                    borderRadius: radii.md,
-                  },
-                ]}
-              />
-            ) : null}
-            <TextInput
-              value={quickBody}
-              onChangeText={setQuickBody}
-              multiline
-              placeholder={
-                quickSendTarget.connector_id === 'flomo'
-                  ? '输入课堂灵感、学生观察或课后反思（自动追加 #EduPi）…'
-                  : '输入要发送的通知内容（支持 Markdown）…'
-              }
-              placeholderTextColor={colors.textDim}
-              style={[
-                styles.textInput,
-                styles.multilineInput,
-                {
-                  color: colors.text,
-                  backgroundColor: colors.surface,
-                  borderColor: colors.borderStrong,
-                  borderRadius: radii.md,
-                },
-              ]}
-            />
-            <Button
-              title={sendMutation.isPending ? '发送中…' : `确认发送到 ${quickSendTarget.name}`}
-              icon="paperplane.fill"
-              loading={sendMutation.isPending}
-              onPress={() => void handleQuickSend()}
-              fullWidth
-              size="lg"
-            />
-          </View>
-        ) : null}
-      </Sheet>
-    </>
+      )}
+    </Sheet>
   );
 }
 

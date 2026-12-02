@@ -37,6 +37,7 @@ import {
   SegmentedControl,
   Sheet,
   SkeletonCard,
+  SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSuccessHaptic,
@@ -264,15 +265,239 @@ export function HarnessSkillsMcpSheet({
     ]);
   };
 
+  const activeSubView = inspectSkill ? 'inspect' : addSkillOpen ? 'addSkill' : addMcpOpen ? 'addMcp' : 'main';
+  const clearSubViews = () => {
+    setInspectSkill(null);
+    setAddSkillOpen(false);
+    setAddMcpOpen(false);
+  };
+
+  const sheetTitle =
+    activeSubView === 'inspect'
+      ? inspectSkill?.name || 'Skill 详情'
+      : activeSubView === 'addSkill'
+        ? '新建教学 Skill'
+        : activeSubView === 'addMcp'
+          ? '接入 HTTPS MCP 服务'
+          : 'Agent Harness · Skills 与 MCP';
+
+  const sheetTrailingLabel =
+    activeSubView === 'inspect'
+      ? '返回列表'
+      : activeSubView === 'addSkill'
+        ? upsertSkillMutation.isPending
+          ? '保存中…'
+          : '保存'
+        : activeSubView === 'addMcp'
+          ? upsertMcpMutation.isPending
+            ? '探测中…'
+            : '保存'
+          : harnessQuery.isRefetching
+            ? '刷新中…'
+            : '刷新';
+
+  const sheetTrailingDisabled =
+    activeSubView === 'addSkill'
+      ? upsertSkillMutation.isPending
+      : activeSubView === 'addMcp'
+        ? upsertMcpMutation.isPending
+        : activeSubView === 'main' && harnessQuery.isRefetching;
+
   return (
-    <>
-      <Sheet
-        visible={visible}
-        title="Agent Harness · Skills 与 MCP"
-        onClose={onClose}
-        trailingLabel={harnessQuery.isRefetching ? '刷新中…' : '刷新'}
-        trailingDisabled={harnessQuery.isRefetching}
-        onTrailingPress={() => void harnessQuery.refetch()}>
+    <Sheet
+      visible={visible}
+      title={sheetTitle}
+      onClose={() => {
+        if (activeSubView !== 'main') {
+          clearSubViews();
+        } else {
+          onClose();
+        }
+      }}
+      trailingLabel={sheetTrailingLabel}
+      trailingDisabled={sheetTrailingDisabled}
+      onTrailingPress={() => {
+        if (activeSubView === 'inspect') {
+          setInspectSkill(null);
+        } else if (activeSubView === 'addSkill') {
+          void handleSaveSkill();
+        } else if (activeSubView === 'addMcp') {
+          void handleAddMcp();
+        } else {
+          void harnessQuery.refetch();
+        }
+      }}>
+      {activeSubView === 'inspect' && inspectSkill ? (
+        <View style={{ gap: spacing.md }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setInspectSkill(null);
+            }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' }}>
+            <SymbolIcon name="chevron.left" size={14} color={colors.accent} weight="semibold" />
+            <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
+              返回列表
+            </Text>
+          </Pressable>
+          {inspectSkill.description ? (
+            <Text style={[typography.footnote, { color: colors.textMuted }]}>
+              {inspectSkill.description}
+            </Text>
+          ) : null}
+          <Card>
+            <MarkdownText content={inspectSkill.content} />
+          </Card>
+          {inspectSkill.source !== 'builtin' ? (
+            <Button
+              title="删除此技能"
+              variant="destructive"
+              icon="trash"
+              onPress={() => handleDeleteSkill(inspectSkill)}
+              fullWidth
+            />
+          ) : null}
+        </View>
+      ) : activeSubView === 'addSkill' ? (
+        <View style={{ gap: spacing.md }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setAddSkillOpen(false);
+            }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' }}>
+            <SymbolIcon name="chevron.left" size={14} color={colors.accent} weight="semibold" />
+            <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
+              返回技能列表
+            </Text>
+          </Pressable>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>技能名称</Text>
+            <TextInput
+              value={skillName}
+              onChangeText={setSkillName}
+              placeholder="例如：数学压轴题分步讲评规范"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.input,
+                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>触发场景简介</Text>
+            <TextInput
+              value={skillDesc}
+              onChangeText={setSkillDesc}
+              placeholder="什么时候让 AI 自动加载此 Skill"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.input,
+                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>SKILL.md 规范正文</Text>
+            <TextInput
+              value={skillContent}
+              onChangeText={setSkillContent}
+              multiline
+              textAlignVertical="top"
+              placeholder="写出步骤要求、输出结构与检查清单…"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.textArea,
+                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            />
+          </View>
+          <Button
+            title={upsertSkillMutation.isPending ? '正在保存…' : '保存 Skill'}
+            loading={upsertSkillMutation.isPending}
+            onPress={() => void handleSaveSkill()}
+            fullWidth
+            size="lg"
+          />
+        </View>
+      ) : activeSubView === 'addMcp' ? (
+        <View style={{ gap: spacing.md }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setAddMcpOpen(false);
+            }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' }}>
+            <SymbolIcon name="chevron.left" size={14} color={colors.accent} weight="semibold" />
+            <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
+              返回 MCP 列表
+            </Text>
+          </Pressable>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>服务名称</Text>
+            <TextInput
+              value={mcpName}
+              onChangeText={setMcpName}
+              placeholder="例如：教研题库 MCP"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.input,
+                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>MCP Endpoint URL</Text>
+            <TextInput
+              value={mcpUrl}
+              onChangeText={setMcpUrl}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              placeholder="https://example.com/mcp"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.input,
+                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>
+              Bearer Token（可选，仅安全保存在服务端）
+            </Text>
+            <TextInput
+              value={mcpToken}
+              onChangeText={setMcpToken}
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+              placeholder="若服务无需鉴权请留空"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.input,
+                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            />
+          </View>
+          <Button
+            title={upsertMcpMutation.isPending ? '正在接入并探测工具…' : '保存并探测工具'}
+            loading={upsertMcpMutation.isPending}
+            onPress={() => void handleAddMcp()}
+            fullWidth
+            size="lg"
+          />
+        </View>
+      ) : (
         <View style={{ gap: spacing.lg }}>
           <SegmentedControl<'tools' | 'skills' | 'core47' | 'mcp'>
             value={tab}
@@ -672,168 +897,8 @@ export function HarnessSkillsMcpSheet({
             </View>
           ) : null}
         </View>
-      </Sheet>
-
-      {/* Inspect Skill Markdown Sheet */}
-      <Sheet
-        visible={Boolean(inspectSkill)}
-        title={inspectSkill?.name || 'Skill 详情'}
-        onClose={() => setInspectSkill(null)}>
-        {inspectSkill ? (
-          <View style={{ gap: spacing.md }}>
-            {inspectSkill.description ? (
-              <Text style={[typography.footnote, { color: colors.textMuted }]}>
-                {inspectSkill.description}
-              </Text>
-            ) : null}
-            <Card>
-              <MarkdownText content={inspectSkill.content} />
-            </Card>
-            {inspectSkill.source !== 'builtin' ? (
-              <Button
-                title="删除此技能"
-                variant="destructive"
-                icon="trash"
-                onPress={() => handleDeleteSkill(inspectSkill)}
-                fullWidth
-              />
-            ) : null}
-          </View>
-        ) : null}
-      </Sheet>
-
-      {/* Add Custom Skill Sheet */}
-      <Sheet
-        visible={addSkillOpen}
-        title="新建教学 Skill"
-        onClose={() => setAddSkillOpen(false)}
-        trailingLabel={upsertSkillMutation.isPending ? '保存中…' : '保存'}
-        trailingDisabled={upsertSkillMutation.isPending}
-        onTrailingPress={() => void handleSaveSkill()}>
-        <View style={{ gap: spacing.md }}>
-          <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textDim }]}>技能名称</Text>
-            <TextInput
-              value={skillName}
-              onChangeText={setSkillName}
-              placeholder="例如：数学压轴题分步讲评规范"
-              placeholderTextColor={colors.textDim}
-              style={[
-                typography.body,
-                styles.input,
-                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
-              ]}
-            />
-          </View>
-          <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textDim }]}>触发场景简介</Text>
-            <TextInput
-              value={skillDesc}
-              onChangeText={setSkillDesc}
-              placeholder="什么时候让 AI 自动加载此 Skill"
-              placeholderTextColor={colors.textDim}
-              style={[
-                typography.body,
-                styles.input,
-                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
-              ]}
-            />
-          </View>
-          <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textDim }]}>SKILL.md 规范正文</Text>
-            <TextInput
-              value={skillContent}
-              onChangeText={setSkillContent}
-              multiline
-              textAlignVertical="top"
-              placeholder="写出步骤要求、输出结构与检查清单…"
-              placeholderTextColor={colors.textDim}
-              style={[
-                typography.body,
-                styles.textArea,
-                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
-              ]}
-            />
-          </View>
-          <Button
-            title={upsertSkillMutation.isPending ? '正在保存…' : '保存 Skill'}
-            loading={upsertSkillMutation.isPending}
-            onPress={() => void handleSaveSkill()}
-            fullWidth
-            size="lg"
-          />
-        </View>
-      </Sheet>
-
-      {/* Add Custom MCP Sheet */}
-      <Sheet
-        visible={addMcpOpen}
-        title="接入 HTTPS MCP 服务"
-        onClose={() => setAddMcpOpen(false)}
-        trailingLabel={upsertMcpMutation.isPending ? '探测中…' : '保存'}
-        trailingDisabled={upsertMcpMutation.isPending}
-        onTrailingPress={() => void handleAddMcp()}>
-        <View style={{ gap: spacing.md }}>
-          <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textDim }]}>服务名称</Text>
-            <TextInput
-              value={mcpName}
-              onChangeText={setMcpName}
-              placeholder="例如：教研题库 MCP"
-              placeholderTextColor={colors.textDim}
-              style={[
-                typography.body,
-                styles.input,
-                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
-              ]}
-            />
-          </View>
-          <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textDim }]}>MCP Endpoint URL</Text>
-            <TextInput
-              value={mcpUrl}
-              onChangeText={setMcpUrl}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              placeholder="https://example.com/mcp"
-              placeholderTextColor={colors.textDim}
-              style={[
-                typography.body,
-                styles.input,
-                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
-              ]}
-            />
-          </View>
-          <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textDim }]}>
-              Bearer Token（可选，仅安全保存在服务端）
-            </Text>
-            <TextInput
-              value={mcpToken}
-              onChangeText={setMcpToken}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-              placeholder="若服务无需鉴权请留空"
-              placeholderTextColor={colors.textDim}
-              style={[
-                typography.body,
-                styles.input,
-                { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border },
-              ]}
-            />
-          </View>
-          <Button
-            title={upsertMcpMutation.isPending ? '正在接入并探测工具…' : '保存并探测工具'}
-            loading={upsertMcpMutation.isPending}
-            onPress={() => void handleAddMcp()}
-            fullWidth
-            size="lg"
-          />
-        </View>
-      </Sheet>
-    </>
+      )}
+    </Sheet>
   );
 }
 

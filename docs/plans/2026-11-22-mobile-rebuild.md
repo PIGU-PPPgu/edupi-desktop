@@ -1564,3 +1564,32 @@
     - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b53`（`236M`）与 `mobile/ios/`（`701M`），共释放 **`937MB`**，当前磁盘可用 **`641Gi`**。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (53)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 打开刚才发送 `吴林璋_2026年初中数学试卷.docx` 的历史对话，确认万字正文自动收纳为紧凑 `WORD` 卡片、下方仅显示你的提问；2) 轻点卡片确认可按需展开/收起小窗预览；3) 新发一份带文件消息确认 0ms 乐观气泡到落库气泡全程一致无刷屏。
+
+
+### M66 原版 Word 原位无损精排 (`edupi_edit_docx`) × 全端 11 处长列表折叠分页 × 智学网最新扫描/全学期月份 × 中国生态连接器等 4 处嵌套 Sheet 修复 × 国内语音中继节点 × iOS TestFlight `1.0.0 (54)`（2026-12-03）
+- **状态**：**云端 `edupi-doc-studio` 与 `edupi-mobile-chat` 部署、实时含 OMML 公式/插图 `.docx` 原位修改 E2E、`cn-voice-relay` 冒烟、Mobile 全量静态检查、TestFlight `1.0.0 (54)` 上传、`edupi.app_releases` Build 54 同步及 937MB 本地构建产物清理全部完成**；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装复测由用户核对，以及国内语音中继脚本待用户按需部署到国内节点并填入 `CN_VOICE_PROXY_URL` 启用。
+- **核心改动**：
+  1. **原版 `.docx` 二进制持久化 + 云端 OOXML 原位无损排版引擎**（`scripts/edupi-doc-studio.py`、`supabase/functions/edupi-mobile-chat/{index.ts,harness.ts}`、`mobile/src/api/chat.ts`、`mobile/src/app/chat.tsx`、`mobile/src/utils/markdownParser.ts`、`mobile/src/components/ChatMessageBubble.tsx`）：
+     - `/parse/document` 收到 `.docx`/`.pptx`/`.xlsx`/`.pdf` 时将原版二进制持久化到工作区 Storage（`{ws}/chat-uploads/...`）并返回 `source_storage_path`，随消息以 `[原文件存储路径: ...]` 静默入库（前端气泡预览自动剥离此标签，保持紧凑 `WORD` 卡片）。
+     - 新增 `POST /edit/docx` 与 `edupi_edit_docx` 工具，直接在原 `.docx` OOXML 上原位修改，100% 保留 MathType OLE / OMML `<m:oMath>` 公式与几何插图；支持去解答题/全部/附录答案、自动插入规范答题留白（含 `解：` 前缀）、一键拆分为「学生卷 + 教师解析卷」双卡片、调题间距/行距/页边距/字号、A3/B4 双栏试卷排版及无损文本替换，并更新系统路由规则禁止在 Python 沙箱空转重打。
+  2. **修复中国生态连接器及 3 处同类 iOS 嵌套 `<Sheet>` 失效 Bug**（`mobile/src/components/{ChinaConnectorsSheet,HarnessSkillsMcpSheet,TaskDetailSheet,WslhHomeworkSheet}.tsx`）：
+     - 全量排查消除同时挂载多个平级 `<Sheet>`（iOS UIKit 静默丢弃第二层 `<Modal>`），4 处均重构为单 `<Sheet>` 内联子视图切换（带 `← 返回列表` 顶栏），飞书/钉钉/企微/flomo/语雀/高德等连接器卡片、Skills/MCP 详情与新增、任务产物预览及作业登记创建均一点即开。
+  3. **智学网全学期月份 + 跨月最新扫描作业抓取**（`supabase/functions/edupi-mobile-chat/{zhixue.ts,harness.ts}`、`mobile/src/api/chat.ts`、`mobile/src/app/zhixue.tsx`、`mobile/src/components/ZhixueConnectSheet.tsx`）：
+     - 后端 `zhixue.ts` 支持 `recent`（最新扫描，跨月捕获 9/10 月出题但近期才做才扫描的作业）、`term`（本学期全部）及任意 `YYYY-MM`（出题时间或最新扫描/更新时间命中当月均纳入），扩大抓取页数至 `maxPages=15` 并合并 `orderBy=2`（发布倒序）与 `orderBy=1`（更新/扫描倒序），探测页数由 `1` 增至 `6`。
+     - 前端移除「仅近两个月」硬编码，改为 **`最新扫描（含早先出题）` · `本学期全部` · 近 6 个自然月 + 云端探测全学期 `available_months`**。
+  4. **全 App 11 处无上限长列表统一接入分页折叠与搜索**（`mobile/src/ui/ListFoldFooter.tsx`、`mobile/src/ui/index.ts`、`chat.tsx`、`(tabs)/{index,tasks,classes}.tsx`、`zhixue.tsx`、`classroom-live.tsx`、`Space{Materials,Memories,Facts,Classroom,Insights}Sheet.tsx`、`ReminderInboxSheet.tsx`）：
+     - 抽离零副作用派生状态 Hook `usePaginatedList` 与 `<ListFoldFooter />`（显示 `第 X/Y 页 · 已显示 N/M` + `展开更多` + `收起`），并为 AI 对话历史与教学产物补齐关键词搜索。
+  5. **国内语音中继路由预埋 + 阿里云 FC 轻量代理脚本**（`supabase/functions/edupi-mobile-chat/voice.ts`、`scripts/edupi-doc-studio.py`、`scripts/cn-voice-relay/{server.py,README.md}`）：
+     - 接入 `CN_VOICE_PROXY_URL` + `CN_VOICE_PROXY_TOKEN`（自动优先走国内节点，异常自动回退直连/OpenAI 零中断），交付零第三方依赖 Python 国内中继服务（支持阿里云 FC 3.0 广州/上海/杭州或国内轻量机 3 分钟部署）。
+- **验证与实测证据（2026-12-03）**：
+  - **静态门禁、语法与品牌净度**：`python3 -m py_compile scripts/edupi-doc-studio.py scripts/cn-voice-relay/server.py`（`PY_OK`）、`cd mobile && npx tsc --noEmit`（`TSC_OK`，0 错误）、`npm run lint`（`LINT_OK`，0 错误 0 警告）、`BRAND_CLEAN`（0 命中）。
+  - **WorkClaw 实部署与实时 E2E**：
+    - 部署 `edupi-doc-studio.py` 并重启 `edupi-doc-studio`（`/health` HTTP 200），同步 `edupi-mobile-chat` 并重启 `supabase_edge_runtime_edupi-desktop`（实时接口 HTTP 401 `unauthorized` 正常响应无启动错误）；
+    - 使用含真实 OMML `<m:oMath>` 公式（2 处）与内嵌 PNG 几何图（1 张）的模拟菁优网 `.docx` 跑云端实测：`PARSE_OK ms=203` 返回 `source_storage_path` → `EDIT_ESSAY_ONLY_OK ms=183`（`formulas_before=2 -> formulas_after=2`, `images_before=1 -> images_after=1`, `removed_paragraphs=7`, `inserted_blank_paragraphs=8`, 选择题答案保留、解答题答案与点评清零、`解：`×2 插入）→ `EDIT_SPLIT_OK ms=168 cards=2`（`ALL_M66_DOCX_LOSSLESS_E2E_PASSED`），全部测试文件与数据库测试行已清除；
+    - 本地启动 `scripts/cn-voice-relay/server.py` 实测 `/health` 返回 HTTP 200、无鉴权头调 `/v1/tts` 返回 HTTP 401（`CN_VOICE_RELAY_SMOKE_OK`）。
+  - **iOS Release 编译、TestFlight `1.0.0 (54)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）+ `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-03 01:00:36 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `54`（`version=1.0.0`, `published_at=2026-12-02 17:01:56.014598+00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b54`（`236M`）、`mobile/ios/`（`701M`）与 `scripts/__pycache__/`，共释放 **`937MB`**，当前磁盘可用 **`641Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (54)` 后，在实体 iPhone 上覆盖安装实测：1) 发原版 `.docx` 试卷并要求「调大题间距、去掉解答题答案并加留白」或「拆成学生卷和教师卷」，确认秒回可下载 `.docx` 卡片且原公式插图 100% 完好；2) 打开对话历史、教学产物、材料库、任务与学生页核对分页折叠与搜索体验；3) 打开智学网直连选「最新扫描」或 9/10 月份抓数核对最新扫描的早先出题作业；4) 打开「中国生态连接器」任意卡片确认顺滑进入配置页；5) 如需启用阿里云语音国内极速节点，按 `scripts/cn-voice-relay/README.md` 部署后在 WorkClaw 填入 `CN_VOICE_PROXY_URL` 与 `CN_VOICE_PROXY_TOKEN`。

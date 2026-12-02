@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 53;
+  return 54;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,35 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 54,
+    version: '1.0.0',
+    date: '2026-12-03',
+    title: 'Word 原卷原位无损精排 × 全端长列表折叠分页 × 智学网最新扫描 × 连接器修复',
+    summary: '上传菁优网或自编原版 .docx 试卷后，小派可直接原位无损排版（100% 保留数学公式与几何插图，0.2 秒去掉解答题答案、插入答题留白或一键拆成学生卷+教师解析卷）；全 App 对话历史、教学产物、材料库、任务与学生等 11 处长列表统一支持分页折叠；智学网支持跨月抓最新扫描与全学期任意月份；中国生态连接器与 Skills/MCP 弹窗全面修复。',
+    highlights: [
+      {
+        icon: 'doc.badge.gearshape.fill',
+        title: '原版 Word 原位无损排版（保留公式与插图）',
+        desc: '发来原版 .docx 要求调题间距、去解答题答案、加答题留白或拆学生卷/教师卷时，云端 OOXML 引擎直接原位精排并秒回可下载 Word 卡片。',
+      },
+      {
+        icon: 'list.bullet.indent',
+        title: '全 App 11 处长列表统一折叠分页与搜索',
+        desc: 'AI 聊天历史、教学产物、任务清单、材料库、长期记忆、课堂实录、提醒与班级名册默认按页展示，支持关键词快搜、展开更多与一键收起。',
+      },
+      {
+        icon: 'chart.bar.doc.horizontal.fill',
+        title: '智学网支持「最新扫描」与全学期任意月份',
+        desc: '不再局限于最近两个月，9/10 月出好的作业即使近期才做才扫描也能立即抓到，同时支持本学期全部与任意历史月份切换。',
+      },
+      {
+        icon: 'link.circle.fill',
+        title: '修复中国生态连接器及 3 处 iOS 弹窗点不开问题',
+        desc: '飞书、钉钉、企微、flomo、语雀、高德等连接器卡片及技能/任务产物/作业登记子视图全部改为单层顺滑切换，一点即开。',
+      },
+    ],
+  },
   {
     build_number: 53,
     version: '1.0.0',

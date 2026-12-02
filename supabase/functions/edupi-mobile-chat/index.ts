@@ -187,6 +187,7 @@ interface ChatAttachmentInput {
   data_url?: string;
   text_content?: string;
   size_bytes?: number;
+  source_storage_path?: string;
 }
 
 interface CloudLlmConfig {
@@ -233,6 +234,11 @@ function sanitizeAttachments(raw: unknown): ChatAttachmentInput[] {
       typeof obj.text_content === "string" && obj.text_content.trim()
         ? obj.text_content.slice(0, 14_000)
         : undefined;
+    const rawStoragePath = typeof obj.source_storage_path === "string" ? obj.source_storage_path.trim() : "";
+    const sourceStoragePath =
+      rawStoragePath && rawStoragePath.length <= 320 && !rawStoragePath.includes("..") && !rawStoragePath.startsWith("/")
+        ? rawStoragePath
+        : undefined;
     out.push({
       kind,
       name,
@@ -240,6 +246,7 @@ function sanitizeAttachments(raw: unknown): ChatAttachmentInput[] {
       ...(dataUrl ? { data_url: dataUrl } : {}),
       ...(textContent ? { text_content: textContent } : {}),
       ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
+      ...(sourceStoragePath ? { source_storage_path: sourceStoragePath } : {}),
     });
   }
   return out;
@@ -629,7 +636,7 @@ async function buildWorkspaceSystemPrompt(
     "",
     toolPreset === "none"
       ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
-      : "你可直接调用全部云端教学与文件工具（查课表/学生/智学网/菁优网与21世纪教育题库/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / LaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；制作文件时直接调用对应生成工具并保留 ` ```edupi-file ` 卡片（不推脱给电脑端）。",
+      : "你可直接调用全部云端教学与文件工具（查课表/学生/智学网/菁优网与21世纪教育题库/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，原位无损修改老师上传的原版 Word `.docx`（`edupi_edit_docx`，100% 保留公式与插图），直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / LaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；**只要老师上传了 `.docx` 原件（历史消息含 `[原文件存储路径: ...]`）并要求调整间距/去掉解答题或全部答案/增加答题留白/改页边距或A3双栏/拆学生卷教师卷/重新排版 Word，必须直接调用 `edupi_edit_docx` 原位修改并保留返回的 ` ```edupi-file ` 卡片，严禁用 `edupi_python_compute` 折腾或从零重打丢掉公式插图！** 制作文件时直接调用对应生成工具并保留 ` ```edupi-file ` 卡片（不推脱给电脑端）。",
   ];
 
   if (specPromptBlock) {
@@ -804,6 +811,8 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       };
     case "edupi_generate_word":
       return { label: `排版 Word 文档${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+    case "edupi_edit_docx":
+      return { label: `原位无损精排 Word${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
     case "edupi_generate_ppt":
       return { label: `制作 16:9 PPT 课件${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
     case "edupi_generate_excel":
@@ -3603,8 +3612,16 @@ async function handlePost(request: Request): Promise<Response> {
       );
       contentParts.push(`\n📎 附件：${badges.join(" · ")}`);
       for (const att of attachments) {
-        if (att.text_content) {
-          contentParts.push(`\n--- 附件内容：${att.name} ---\n${att.text_content.slice(0, 14_000)}`);
+        const safePath =
+          att.source_storage_path &&
+          att.source_storage_path.startsWith(`${context.workspaceId}/`) &&
+          !att.source_storage_path.includes("..")
+            ? att.source_storage_path
+            : null;
+        if (att.text_content || safePath) {
+          const pathMeta = safePath ? `[原文件存储路径: ${safePath}]\n` : "";
+          const bodySnippet = att.text_content ? att.text_content.slice(0, 13_800) : "";
+          contentParts.push(`\n--- 附件内容：${att.name} ---\n${pathMeta}${bodySnippet}`);
         }
       }
     }

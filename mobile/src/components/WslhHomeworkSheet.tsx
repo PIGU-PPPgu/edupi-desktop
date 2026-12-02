@@ -20,6 +20,7 @@ import {
   SearchField,
   Sheet,
   SkeletonCard,
+  SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSelectionHaptic,
@@ -361,33 +362,112 @@ export function WslhHomeworkSheet({
             : '点卡即自动保存';
 
   return (
-    <>
-      <Sheet
-        visible={visible}
-        title={
-          selectedId && activeRecord
+    <Sheet
+      visible={visible}
+      title={
+        createOpen
+          ? '新建作业登记'
+          : selectedId && activeRecord
             ? activeRecord.title
             : `作业登记${activeClassName ? ` · ${activeClassName}` : ''}`
+      }
+      onClose={() => {
+        if (createOpen) {
+          setCreateOpen(false);
+          return;
         }
-        onClose={() => {
+        flushIfPending();
+        setSelectedId(null);
+        setOverrides({});
+        setSaveState('idle');
+        onClose();
+      }}
+      trailingLabel={
+        createOpen
+          ? createMutation.isPending
+            ? '创建中…'
+            : '创建'
+          : selectedId
+            ? '返回列表'
+            : '新建'
+      }
+      trailingDisabled={createOpen && createMutation.isPending}
+      onTrailingPress={() => {
+        if (createOpen) {
+          void handleCreate();
+        } else if (selectedId) {
           flushIfPending();
           setSelectedId(null);
           setOverrides({});
           setSaveState('idle');
-          onClose();
-        }}
-        trailingLabel={selectedId ? '返回列表' : '新建'}
-        onTrailingPress={() => {
-          if (selectedId) {
-            flushIfPending();
-            setSelectedId(null);
-            setOverrides({});
-            setSaveState('idle');
-            versionRef.current = undefined;
-          } else {
-            setCreateOpen(true);
-          }
-        }}>
+          versionRef.current = undefined;
+        } else {
+          setCreateOpen(true);
+        }
+      }}>
+      {createOpen ? (
+        <View style={{ gap: spacing.md }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setCreateOpen(false);
+            }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' }}>
+            <SymbolIcon name="chevron.left" size={14} color={colors.accent} weight="semibold" />
+            <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
+              返回作业列表
+            </Text>
+          </Pressable>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>作业名称</Text>
+            <TextInput
+              value={title}
+              onChangeText={setTitle}
+              placeholder="例如：第 3 章 整式的加减 课后练习"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.input,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>学科（可选）</Text>
+            <TextInput
+              value={subject}
+              onChangeText={setSubject}
+              placeholder="例如：数学"
+              placeholderTextColor={colors.textDim}
+              style={[
+                typography.body,
+                styles.input,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}
+            />
+          </View>
+          <Button
+            title={createMutation.isPending ? '正在创建…' : '创建并进入登记'}
+            loading={createMutation.isPending}
+            disabled={!title.trim() || createMutation.isPending}
+            onPress={() => void handleCreate()}
+            fullWidth
+            size="lg"
+          />
+        </View>
+      ) : (
+        <>
         {selectedId ? (
           detailQuery.isLoading ? (
             <SkeletonCard lines={4} />
@@ -638,65 +718,9 @@ export function WslhHomeworkSheet({
             onAction={() => setCreateOpen(true)}
           />
         )}
-      </Sheet>
-
-      <Sheet
-        visible={createOpen}
-        title="新建作业登记"
-        onClose={() => setCreateOpen(false)}
-        trailingLabel={createMutation.isPending ? '创建中…' : '创建'}
-        trailingDisabled={createMutation.isPending}
-        onTrailingPress={() => void handleCreate()}>
-        <View style={{ gap: spacing.md }}>
-          <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textDim }]}>作业名称</Text>
-            <TextInput
-              value={title}
-              onChangeText={setTitle}
-              placeholder="例如：第 3 章 整式的加减 课后练习"
-              placeholderTextColor={colors.textDim}
-              style={[
-                typography.body,
-                styles.input,
-                {
-                  color: colors.text,
-                  backgroundColor: colors.surfaceSoft,
-                  borderColor: colors.border,
-                  borderRadius: radii.md,
-                },
-              ]}
-            />
-          </View>
-          <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textDim }]}>学科（可选）</Text>
-            <TextInput
-              value={subject}
-              onChangeText={setSubject}
-              placeholder="例如：数学"
-              placeholderTextColor={colors.textDim}
-              style={[
-                typography.body,
-                styles.input,
-                {
-                  color: colors.text,
-                  backgroundColor: colors.surfaceSoft,
-                  borderColor: colors.border,
-                  borderRadius: radii.md,
-                },
-              ]}
-            />
-          </View>
-          <Button
-            title={createMutation.isPending ? '正在创建…' : '创建并进入登记'}
-            loading={createMutation.isPending}
-            disabled={!title.trim() || createMutation.isPending}
-            onPress={() => void handleCreate()}
-            fullWidth
-            size="lg"
-          />
-        </View>
-      </Sheet>
-    </>
+        </>
+      )}
+    </Sheet>
   );
 }
 

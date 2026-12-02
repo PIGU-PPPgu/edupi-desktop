@@ -10,6 +10,7 @@ export * from './EmptyState';
 export * from './FloatingAiBot';
 export * from './GroupedList';
 export * from './haptics';
+export * from './ListFoldFooter';
 export * from './MarkdownText';
 export * from './MetaballQuickMenu';
 export * from './motionHooks';

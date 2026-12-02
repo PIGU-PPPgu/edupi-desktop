@@ -61,6 +61,8 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_web_search: '联网检索信息',
   edupi_fetch_webpage: '提取网页正文',
   edupi_generate_docx: '排版 Word 文档',
+  edupi_generate_word: '排版 Word 文档',
+  edupi_edit_docx: '原位精排 Word 文档',
   edupi_generate_pptx: '制作 PPT 课件',
   edupi_generate_xlsx: '生成 Excel 表格',
   edupi_generate_pdf_latex: '编译 LaTeX PDF',

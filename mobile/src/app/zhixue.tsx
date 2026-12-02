@@ -51,6 +51,7 @@ import {
   Button,
   Card,
   EmptyState,
+  ListFoldFooter,
   Pill,
   SectionHeader,
   SkeletonCard,
@@ -59,6 +60,7 @@ import {
   triggerLightHaptic,
   triggerSelectionHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
@@ -87,18 +89,41 @@ const DESKTOP_SAFARI_UA =
 
 type WebLoginTab = 'qr' | 'account' | 'raw';
 
-function getMonthChoices(): { value: string; label: string }[] {
+function formatZhixueScopeLabel(scope: string): string {
+  if (scope === 'recent') return '最新扫描';
+  if (scope === 'term') return '本学期全部';
+  return scope;
+}
+
+function getMonthChoices(availableMonths?: string[]): { value: string; label: string }[] {
   const now = new Date();
   const curY = now.getFullYear();
   const curM = now.getMonth() + 1;
-  const prevDate = new Date(curY, curM - 2, 1);
-  const prevY = prevDate.getFullYear();
-  const prevM = prevDate.getMonth() + 1;
   const curStr = `${curY}-${String(curM).padStart(2, '0')}`;
-  const prevStr = `${prevY}-${String(prevM).padStart(2, '0')}`;
+  const prevDate = new Date(curY, curM - 2, 1);
+  const prevStr = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+
+  // Include recent 6 calendar months + any earlier/additional months discovered on Zhixue (covers Sep/Oct/Nov/Dec full term)
+  const monthSet = new Set<string>();
+  for (let offset = 0; offset < 6; offset += 1) {
+    const d = new Date(curY, curM - 1 - offset, 1);
+    monthSet.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }
+  if (Array.isArray(availableMonths)) {
+    for (const m of availableMonths) {
+      if (typeof m === 'string' && /^\d{4}-\d{2}$/.test(m.trim())) {
+        monthSet.add(m.trim());
+      }
+    }
+  }
+  const sortedMonths = [...monthSet].sort((a, b) => b.localeCompare(a));
   return [
-    { value: curStr, label: `本月 (${curStr})` },
-    { value: prevStr, label: `上月 (${prevStr})` },
+    { value: 'recent', label: '最新扫描（含早先出题）' },
+    { value: 'term', label: '本学期全部' },
+    ...sortedMonths.map((m) => ({
+      value: m,
+      label: m === curStr ? `本月 (${m})` : m === prevStr ? `上月 (${m})` : m,
+    })),
   ];
 }
 
@@ -491,7 +516,10 @@ export default function ZhixueScreen() {
   const [manualToken, setManualToken] = useState('');
   const [manualCookie, setManualCookie] = useState('');
 
-  const monthChoices = useMemo(() => getMonthChoices(), []);
+  const monthChoices = useMemo(
+    () => getMonthChoices(status?.available_months),
+    [status?.available_months],
+  );
 
   const syncWidgetWithSnapshots = useCallback((data: ZhixueStatusPayload) => {
     const latest = data.snapshots[0];
@@ -947,11 +975,12 @@ export default function ZhixueScreen() {
     setSyncing(true);
     triggerLightHaptic();
     const syncSid = `zhixue-sync-${month}`;
+    const scopeLabel = formatZhixueScopeLabel(month);
     startOrUpdateAiLiveActivity({
       sessionId: syncSid,
       activityKind: 'zhixue_sync',
       status: 'running',
-      taskTitle: `抓取智学网 ${month} 学情`,
+      taskTitle: `抓取智学网 ${scopeLabel} 学情`,
       stepText: className.trim() ? `正在同步 ${className.trim()} 作业与成绩…` : '正在拉取班级作业报告…',
       runnerLabel: '云端',
       progress: 0.4,
@@ -1073,6 +1102,7 @@ export default function ZhixueScreen() {
   const subjects = status?.subjects?.length ? status.subjects : DEFAULT_SUBJECTS;
   const phases = status?.phases?.length ? status.phases : DEFAULT_PHASES;
   const snapshots = status?.snapshots ?? [];
+  const paginatedSnapshots = usePaginatedList(snapshots, { initialSize: 4, pageSize: 4 });
   const connected = Boolean(status?.connected);
 
   // =========================================================================
@@ -1763,7 +1793,9 @@ export default function ZhixueScreen() {
                   </View>
 
                   <View style={{ gap: 4 }}>
-                    <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>月份</Text>
+                    <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                      抓取范围（支持跨月捕获最新扫描与全学期任意月份）
+                    </Text>
                     <View style={styles.chipWrap}>
                       {monthChoices.map((m) => {
                         const active = month === m.value;
@@ -1795,7 +1827,11 @@ export default function ZhixueScreen() {
                   </View>
 
                   <Button
-                    title={syncing ? '正在云端直抓智学网数据…' : `立即抓取 ${month} 作业与成绩`}
+                    title={
+                      syncing
+                        ? '正在云端直抓智学网数据…'
+                        : `立即抓取 · ${formatZhixueScopeLabel(month)}`
+                    }
                     icon="arrow.triangle.2.circlepath"
                     variant="primary"
                     size="md"
@@ -1819,13 +1855,13 @@ export default function ZhixueScreen() {
                 />
               ) : (
                 <View style={{ gap: spacing.sm }}>
-                  {snapshots.map((snap) => (
+                  {paginatedSnapshots.visibleItems.map((snap) => (
                     <Card key={snap.snapshot_key} variant="elevated" padding="md">
                       <View style={{ gap: spacing.sm }}>
                         <View style={styles.rowBetween}>
                           <View style={{ flex: 1 }}>
                             <Text style={[typography.headline, { color: colors.text }]}>
-                              {snap.class_name} · {snap.subject_name}（{snap.month}）
+                              {snap.class_name} · {snap.subject_name}（{formatZhixueScopeLabel(snap.month)}）
                             </Text>
                             <Text style={[typography.caption2, { color: colors.textDim }]}>
                               {snap.source === 'desktop' ? '电脑端自动同步' : '云端直连抓取'} · {snap.reports_count}{' '}
@@ -1965,6 +2001,19 @@ export default function ZhixueScreen() {
                       </View>
                     </Card>
                   ))}
+                  <ListFoldFooter
+                    visibleCount={paginatedSnapshots.visibleCount}
+                    totalCount={paginatedSnapshots.totalCount}
+                    initialSize={paginatedSnapshots.initialSize}
+                    nextStep={paginatedSnapshots.nextStep}
+                    hasMore={paginatedSnapshots.hasMore}
+                    canCollapse={paginatedSnapshots.canCollapse}
+                    currentPage={paginatedSnapshots.currentPage}
+                    totalPages={paginatedSnapshots.totalPages}
+                    unitLabel="份快照"
+                    onLoadMore={paginatedSnapshots.loadMore}
+                    onCollapse={paginatedSnapshots.collapse}
+                  />
                 </View>
               )}
             </View>

@@ -19,6 +19,7 @@ import {
   Card,
   EmptyState,
   GroupedList,
+  ListFoldFooter,
   Pill,
   RollingNumber,
   Row,
@@ -27,6 +28,7 @@ import {
   Sheet,
   SkeletonCard,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
@@ -357,6 +359,11 @@ export function SpaceClassroomSheet({ visible, onClose }: SpaceClassroomSheetPro
   const dashboard = useDashboardQuery();
   const listQuery = useClassroomObjectsQuery(domain, visible);
   const records = listQuery.data ?? [];
+  const paginatedRecords = usePaginatedList(records, {
+    initialSize: 8,
+    pageSize: 8,
+    resetKey: domain,
+  });
   const students = useMemo(() => dashboard.data?.students ?? [], [dashboard.data?.students]);
   const primaryClass = useMemo(() => {
     const counts = new Map<string, number>();
@@ -692,24 +699,39 @@ export function SpaceClassroomSheet({ visible, onClose }: SpaceClassroomSheetPro
               <SkeletonCard lines={2} />
             </View>
           ) : records.length > 0 ? (
-            <GroupedList variant="flat">
-              {records.map((item) => (
-                <Row
-                  key={item.id}
-                  title={item.title}
-                  subtitle={[item.class_name, `v${item.revision}`, item.task_id ? '已发布' : null].filter(Boolean).join(' · ')}
-                  icon={
-                    domain === 'grades'
-                      ? 'chart.bar.xaxis'
-                      : domain === 'seating'
-                        ? 'square.grid.3x3'
-                        : 'list.bullet.clipboard'
-                  }
-                  chevron
-                  onPress={() => void openDetail(item.id)}
-                />
-              ))}
-            </GroupedList>
+            <View>
+              <GroupedList variant="flat">
+                {paginatedRecords.visibleItems.map((item) => (
+                  <Row
+                    key={item.id}
+                    title={item.title}
+                    subtitle={[item.class_name, `v${item.revision}`, item.task_id ? '已发布' : null].filter(Boolean).join(' · ')}
+                    icon={
+                      domain === 'grades'
+                        ? 'chart.bar.xaxis'
+                        : domain === 'seating'
+                          ? 'square.grid.3x3'
+                          : 'list.bullet.clipboard'
+                    }
+                    chevron
+                    onPress={() => void openDetail(item.id)}
+                  />
+                ))}
+              </GroupedList>
+              <ListFoldFooter
+                visibleCount={paginatedRecords.visibleCount}
+                totalCount={paginatedRecords.totalCount}
+                initialSize={paginatedRecords.initialSize}
+                nextStep={paginatedRecords.nextStep}
+                hasMore={paginatedRecords.hasMore}
+                canCollapse={paginatedRecords.canCollapse}
+                currentPage={paginatedRecords.currentPage}
+                totalPages={paginatedRecords.totalPages}
+                unitLabel="条记录"
+                onLoadMore={paginatedRecords.loadMore}
+                onCollapse={paginatedRecords.collapse}
+              />
+            </View>
           ) : (
             <EmptyState
               icon="square.grid.2x2"

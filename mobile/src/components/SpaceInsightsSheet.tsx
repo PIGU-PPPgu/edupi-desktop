@@ -10,11 +10,13 @@ import {
   Button,
   Card,
   EmptyState,
+  ListFoldFooter,
   Pill,
   SegmentedControl,
   Sheet,
   SymbolIcon,
   triggerLightHaptic,
+  usePaginatedList,
 } from '@/ui';
 
 interface SpaceInsightsSheetProps {
@@ -130,6 +132,7 @@ export function SpaceInsightsSheet({ visible, onClose }: SpaceInsightsSheetProps
   }, [students]);
 
   const list = view === 'attention' ? summary.attention : summary.top;
+  const paginatedList = usePaginatedList(list, { initialSize: 6, pageSize: 6, resetKey: view });
 
   return (
     <Sheet visible={visible} title="班级洞察与成长对比" onClose={onClose}>
@@ -218,7 +221,7 @@ export function SpaceInsightsSheet({ visible, onClose }: SpaceInsightsSheetProps
           />
 
           <View>
-            {list.map((m) => (
+            {paginatedList.visibleItems.map((m) => (
               <Pressable
                 key={m.student.student_id}
                 accessibilityRole="button"
@@ -259,6 +262,19 @@ export function SpaceInsightsSheet({ visible, onClose }: SpaceInsightsSheetProps
                 <SymbolIcon name="chevron.right" size={11} color={colors.textDim} />
               </Pressable>
             ))}
+            <ListFoldFooter
+              visibleCount={paginatedList.visibleCount}
+              totalCount={paginatedList.totalCount}
+              initialSize={paginatedList.initialSize}
+              nextStep={paginatedList.nextStep}
+              hasMore={paginatedList.hasMore}
+              canCollapse={paginatedList.canCollapse}
+              currentPage={paginatedList.currentPage}
+              totalPages={paginatedList.totalPages}
+              unitLabel="名学生"
+              onLoadMore={paginatedList.loadMore}
+              onCollapse={paginatedList.collapse}
+            />
           </View>
 
           <Button

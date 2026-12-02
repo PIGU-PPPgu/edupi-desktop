@@ -47,6 +47,7 @@ import {
   EmptyState,
   IconButton,
   LargeTitleNavBar,
+  ListFoldFooter,
   Pill,
   SearchField,
   SkeletonCard,
@@ -55,6 +56,7 @@ import {
   triggerLightHaptic,
   triggerSelectionHaptic,
   useLargeTitleScroll,
+  usePaginatedList,
 } from '@/ui';
 
 type StudentFilterMode = 'all' | 'focus' | 'unified' | 'tagged';
@@ -212,6 +214,12 @@ export default function ClassesScreen() {
     unifiedRows,
     wslh.linked,
   ]);
+
+  const paginatedStudents = usePaginatedList(filteredStudents, {
+    initialSize: 15,
+    pageSize: 15,
+    resetKey: `${effectiveSelectedClass}|${filterMode}|${sortMode}|${search.trim()}`,
+  });
 
   const cycleSort = () => {
     triggerSelectionHaptic();
@@ -604,7 +612,7 @@ export default function ClassesScreen() {
   return (
     <View style={[styles.root, { backgroundColor: colors.canvasPlain }]}>
       <RNAnimated.FlatList
-        data={isLoading ? [] : filteredStudents}
+        data={isLoading ? [] : paginatedStudents.visibleItems}
         keyExtractor={(item) => item.routeId}
         onScroll={onScroll}
         scrollEventThrottle={16}
@@ -613,6 +621,25 @@ export default function ClassesScreen() {
         showsVerticalScrollIndicator={false}
         initialNumToRender={16}
         maxToRenderPerBatch={16}
+        ListFooterComponent={
+          !isLoading && paginatedStudents.totalCount > paginatedStudents.initialSize ? (
+            <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.xs }}>
+              <ListFoldFooter
+                visibleCount={paginatedStudents.visibleCount}
+                totalCount={paginatedStudents.totalCount}
+                initialSize={paginatedStudents.initialSize}
+                nextStep={paginatedStudents.nextStep}
+                hasMore={paginatedStudents.hasMore}
+                canCollapse={paginatedStudents.canCollapse}
+                currentPage={paginatedStudents.currentPage}
+                totalPages={paginatedStudents.totalPages}
+                unitLabel="名学生"
+                onLoadMore={paginatedStudents.loadMore}
+                onCollapse={paginatedStudents.collapse}
+              />
+            </View>
+          ) : undefined
+        }
         windowSize={7}
         removeClippedSubviews={Platform.OS === 'android'}
         refreshControl={

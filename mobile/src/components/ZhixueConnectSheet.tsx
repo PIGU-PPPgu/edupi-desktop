@@ -68,18 +68,40 @@ const DEFAULT_PHASES = [
   { code: '05', name: '高中' },
 ];
 
-function getMonthChoices(): { value: string; label: string }[] {
+function formatZhixueScopeLabel(scope: string): string {
+  if (scope === 'recent') return '最新扫描';
+  if (scope === 'term') return '本学期全部';
+  return scope;
+}
+
+function getMonthChoices(availableMonths?: string[]): { value: string; label: string }[] {
   const now = new Date();
   const curY = now.getFullYear();
   const curM = now.getMonth() + 1;
-  const prevDate = new Date(curY, curM - 2, 1);
-  const prevY = prevDate.getFullYear();
-  const prevM = prevDate.getMonth() + 1;
   const curStr = `${curY}-${String(curM).padStart(2, '0')}`;
-  const prevStr = `${prevY}-${String(prevM).padStart(2, '0')}`;
+  const prevDate = new Date(curY, curM - 2, 1);
+  const prevStr = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+
+  const monthSet = new Set<string>();
+  for (let offset = 0; offset < 6; offset += 1) {
+    const d = new Date(curY, curM - 1 - offset, 1);
+    monthSet.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }
+  if (Array.isArray(availableMonths)) {
+    for (const m of availableMonths) {
+      if (typeof m === 'string' && /^\d{4}-\d{2}$/.test(m.trim())) {
+        monthSet.add(m.trim());
+      }
+    }
+  }
+  const sortedMonths = [...monthSet].sort((a, b) => b.localeCompare(a));
   return [
-    { value: curStr, label: `本月 (${curStr})` },
-    { value: prevStr, label: `上月 (${prevStr})` },
+    { value: 'recent', label: '最新扫描（含早先出题）' },
+    { value: 'term', label: '本学期全部' },
+    ...sortedMonths.map((m) => ({
+      value: m,
+      label: m === curStr ? `本月 (${m})` : m === prevStr ? `上月 (${m})` : m,
+    })),
   ];
 }
 
@@ -171,7 +193,10 @@ export function ZhixueConnectSheet({ visible, onClose }: ZhixueConnectSheetProps
   const [manualToken, setManualToken] = useState('');
   const [manualCookie, setManualCookie] = useState('');
 
-  const monthChoices = useMemo(() => getMonthChoices(), []);
+  const monthChoices = useMemo(
+    () => getMonthChoices(status?.available_months),
+    [status?.available_months],
+  );
 
   const loadStatus = useCallback(async () => {
     if (!workspaceId) return;
@@ -651,12 +676,12 @@ export function ZhixueConnectSheet({ visible, onClose }: ZhixueConnectSheetProps
                     </View>
                   </View>
 
-                  {/* Month Picker */}
+                  {/* Month / Scope Picker */}
                   <View style={{ gap: 6 }}>
                     <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-                      同步月份
+                      抓取范围（支持跨月捕获最新扫描与全学期月份）
                     </Text>
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                       {monthChoices.map((mc) => {
                         const active = month === mc.value;
                         return (
@@ -669,7 +694,6 @@ export function ZhixueConnectSheet({ visible, onClose }: ZhixueConnectSheetProps
                             style={[
                               styles.chip,
                               {
-                                flex: 1,
                                 alignItems: 'center',
                                 backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
                                 borderColor: active ? colors.accent : colors.border,
@@ -690,7 +714,7 @@ export function ZhixueConnectSheet({ visible, onClose }: ZhixueConnectSheetProps
                   </View>
 
                   <Button
-                    title={syncing ? '云端抓取解析中…' : `立即云端抓取 ${month} 学情`}
+                    title={syncing ? '云端抓取解析中…' : `立即云端抓取 · ${formatZhixueScopeLabel(month)}`}
                     icon="arrow.triangle.2.circlepath"
                     loading={syncing}
                     disabled={syncing || !status?.connected}
@@ -718,7 +742,7 @@ export function ZhixueConnectSheet({ visible, onClose }: ZhixueConnectSheetProps
                       <View style={{ gap: 8 }}>
                         <View style={styles.rowBetween}>
                           <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700', flex: 1 }]}>
-                            {snap.class_name} · {snap.subject_name} ({snap.month})
+                            {snap.class_name} · {snap.subject_name} ({formatZhixueScopeLabel(snap.month)})
                           </Text>
                           <Pill
                             label={snap.source === 'desktop' ? '桌面同步' : '云端直抓'}

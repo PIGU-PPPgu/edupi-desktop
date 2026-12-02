@@ -98,8 +98,11 @@ export async function generateZhixueMonthlyReportPack(params: {
   // Auto-sync the requested month if not yet cached and cloud credentials exist
   let snap = snaps[0] || null;
   if (!snap && (creds.token || creds.cookieHeader)) {
-    const bjMonth = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 7);
-    const targetMonth = params.month && /^\d{4}-\d{2}$/u.test(params.month) ? params.month : bjMonth;
+    const rawMonth = (params.month || "").trim();
+    const targetMonth =
+      rawMonth === "recent" || rawMonth === "term" || /^\d{4}-\d{2}$/u.test(rawMonth)
+        ? rawMonth
+        : "recent";
     try {
       const synced = await syncZhixueMonthFromCloud({
         creds,
@@ -354,13 +357,13 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
   },
   {
     skill_id: "builtin-word-exam-design",
-    name: "Word 教案/试卷/正式通知排版",
-    description: "使用 edupi_generate_word 生成 A4 规范排版的真实 .docx 文件，支持标题栏、分值标注、表格、独立分页参考答案与解析。",
-    content: `# Word (.docx) 专业文档制作规范
-1. 当老师要求「做成 Word / 导出 docx / 出卷子 / 写正式教案文档 / 发家长通知文档」时，务必调用 \`edupi_generate_word\` 生成真实 .docx 文件。
-2. 试卷/随堂测务必设置 \`include_exam_header: true\`（自动加入班级/姓名/学号/得分栏），题干标清分值，并把完整核对过的答案与解析放入 \`answer_key\` 字段（自动另起一页）。
-3. 教案类善用 \`sections\` 与 Markdown 表格组织「教学环节 | 时间 | 教师活动 | 学生活动」。
-4. 工具返回后，务必在回复中原样保留 \`edupi-file\` 卡片代码块。`,
+    name: "Word 教案/试卷/正式通知排版与原件精修",
+    description: "支持使用 edupi_edit_docx 原位无损修改老师上传的原版 .docx（100% 保留 MathType/OMML 公式与插图，一键去答案/调间距/留白/拆学生教师卷），以及使用 edupi_generate_word 从零新建精排 A4 .docx。",
+    content: `# Word (.docx) 专业文档制作与原件无损精修规范
+1. **修改老师已上传的原版 .docx（最高优先级）**：若对话上下文包含 \`[原文件存储路径: ...]\` 且老师要求「重新排版 / 调题间距 / 去掉解答题或全部答案 / 增加答题留白 / 改页边距 / 拆学生卷教师卷 / A3或B4双栏」，**必须直接调用 \`edupi_edit_docx\`** 在原 OOXML 上原位修改，100% 保留原卷公式与插图，2 秒产出真实 \`.docx\`！严禁调用 Python 沙箱重试或从零重打丢掉公式。
+2. 当老师要求从零「做成 Word / 导出 docx / 出新卷子 / 写正式教案文档 / 发家长通知文档」时，调用 \`edupi_generate_word\` 生成真实 \`.docx\` 文件。
+3. 试卷/随堂测新建时设置 \`include_exam_header: true\`，并把核对过的答案与解析放入 \`answer_key\` 字段（自动另起一页）。
+4. 工具返回后，务必在回复中原样保留全部 \`edupi-file\` 卡片代码块。`,
   },
   {
     skill_id: "builtin-ppt-courseware",
@@ -477,6 +480,7 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
 
 export const CLOUD_TOOL_CATALOG = [
   { name: "read_skill", label: "加载教学技能 (Skill)", scope: "cloud" },
+  { name: "edupi_edit_docx", label: "原位无损精排 Word (.docx)", scope: "cloud" },
   { name: "edupi_generate_word", label: "生成 Word 文档 (.docx)", scope: "cloud" },
   { name: "edupi_generate_ppt", label: "制作 PPT 课件 (.pptx)", scope: "cloud" },
   { name: "edupi_generate_excel", label: "制作 Excel 公式表 (.xlsx)", scope: "cloud" },
@@ -1187,6 +1191,84 @@ export function buildCloudToolsForTurn(params: {
       {
         type: "function",
         function: {
+          name: "edupi_edit_docx",
+          description: "对老师上传或材料库中的原版 Word (.docx) 执行 OOXML 原位无损修改（100% 保留 MathType/OMML 数学公式、几何插图与原样式），2 秒输出可下载的新 .docx 卡片。支持：去掉解答题/全部答案、自动在解答题后插入规范答题留白、一键拆分为「学生卷 + 教师解析卷」、调整题间距/行距/页边距/字号、A3/B4 双栏排版及局部文本替换。凡老师对已上传 .docx 要求重排版/调间距/去答案时必须优先使用本工具，严禁用 Python 沙箱尝试改 Word！",
+          parameters: {
+            type: "object",
+            properties: {
+              source_storage_path: {
+                type: "string",
+                description: "原版 .docx 的云端存储路径（直接复制历史附件中的 [原文件存储路径: ...] 内容）",
+              },
+              material_id: {
+                type: "string",
+                description: "可选：若修改材料库中的已有 .docx，传 material_id 即可（与 source_storage_path 二选一）",
+              },
+              title: { type: "string", description: "输出文件标题（如「初一数学一元一次方程测验卷」）" },
+              remove_answers: {
+                type: "string",
+                enum: ["none", "essay_only", "all", "appendix"],
+                description: "去答案策略：essay_only=仅去掉解答题/计算题/证明题答案（保留选填答案）；all=去掉全卷内嵌答案与末尾参考答案解析；appendix=仅去掉末尾参考答案解析部分；none=保留答案",
+              },
+              answer_blank_lines: {
+                type: "integer",
+                description: "在每道解答题/计算题后自动插入的答题留白行数（推荐 4-8；0 表示不插入）",
+              },
+              blank_lines_scope: {
+                type: "string",
+                enum: ["essay", "all"],
+                description: "留白生效范围：essay=仅解答题/计算题（默认）；all=全部编号题目",
+              },
+              add_solve_prefix: {
+                type: "boolean",
+                description: "是否在解答题首行留白前自动添加「解：」（默认 answer_blank_lines>=3 时为 true）",
+              },
+              question_spacing_pt: {
+                type: "number",
+                description: "题与题之间的段前间距（磅，推荐 12-18，让题干清爽拉开距离）",
+              },
+              line_spacing: {
+                type: "number",
+                description: "正文行距倍数（如 1.35 或 1.5）",
+              },
+              margin_cm: {
+                type: "number",
+                description: "统一页边距（厘米，如 1.8 或 2.0）",
+              },
+              page_layout: {
+                type: "string",
+                enum: ["keep", "a4_portrait", "a3_two_col", "b4_two_col"],
+                description: "纸张与分栏：keep=保持原纸张；a4_portrait=标准A4竖版；a3_two_col=A3横向双栏试卷；b4_two_col=B4横向双栏试卷",
+              },
+              font_size_pt: {
+                type: "number",
+                description: "可选：统一正文字号（磅，如 10.5 表示五号）",
+              },
+              split_student_teacher: {
+                type: "boolean",
+                description: "设为 true 时一次产出两份文件：无答案留白「学生卷」+ 含完整答案「教师解析卷」",
+              },
+              replacements: {
+                type: "array",
+                description: "可选：无损局部文本替换列表（不触碰公式与图片）",
+                items: {
+                  type: "object",
+                  properties: {
+                    find: { type: "string" },
+                    replace: { type: "string" },
+                  },
+                  required: ["find", "replace"],
+                },
+              },
+              subject: { type: "string" },
+              class_name: { type: "string" },
+            },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "edupi_generate_word",
           description: "在云端直接生成精排 A4 Word (.docx) 文件（教案、试卷、练习单、家长通知书等）并上传材料库，返回可下载与一键发微信的 edupi-file 卡片。",
           parameters: {
@@ -1465,11 +1547,14 @@ export function buildCloudToolsForTurn(params: {
         type: "function",
         function: {
           name: "zhixue_sync_now",
-          description: "通过已授权的智学网云端会话，立即以纯 HTTP 拉取指定月份（YYYY-MM）的班级作业/考试报告与全班学生得分率并持久化到云端。",
+          description: "通过已授权的智学网云端会话，立即以纯 HTTP 拉取班级作业/考试报告与全班学生得分率并持久化到云端。支持 recent（最新扫描/有提交的全部作业，含 9/10 月出题但近期才扫描的作业，默认推荐）、term（本学期全部）或任意 YYYY-MM 月份。",
           parameters: {
             type: "object",
             properties: {
-              month: { type: "string", description: "目标月份 YYYY-MM，留空默认当前自然月" },
+              month: {
+                type: "string",
+                description: "同步范围：recent=最新扫描（默认，跨月捕获刚扫描的旧题作业）；term=本学期全部；或指定月份 YYYY-MM（如 2026-09、2026-10）",
+              },
               class_name: { type: "string", description: "可选覆盖班级名称" },
               subject_code: { type: "string", description: "可选学科代码（01语文/02数学/03英语/04物理/05化学等）" },
               phase_code: { type: "string", description: "可选学段代码（03小学/04初中/05高中）" },
@@ -2906,6 +2991,7 @@ export async function executeHarnessTool(params: {
 
   // 17. Cloud Document & Multimodal Studio (Word / PPT / Excel / LaTeX PDF / Image & Charts / Diagrams / Audio / Bundle)
   if (
+    name === "edupi_edit_docx" ||
     name === "edupi_generate_word" ||
     name === "edupi_generate_ppt" ||
     name === "edupi_generate_excel" ||
@@ -2916,6 +3002,7 @@ export async function executeHarnessTool(params: {
     name === "edupi_bundle_files"
   ) {
     const endpointMap: Record<string, string> = {
+      edupi_edit_docx: "/edit/docx",
       edupi_generate_word: "/generate/docx",
       edupi_generate_ppt: "/generate/pptx",
       edupi_generate_excel: "/generate/xlsx",
@@ -3083,10 +3170,11 @@ export async function executeHarnessTool(params: {
 
   // 19. Zhixue Dual-Path Academic Analytics Tools (Cloud Pure-HTTP + Desktop Push)
   if (name === "zhixue_sync_now") {
-    const bjMonth = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 7);
-    const month = typeof args.month === "string" && /^\d{4}-\d{2}$/u.test(args.month.trim())
-      ? args.month.trim()
-      : bjMonth;
+    const rawM = typeof args.month === "string" ? args.month.trim() : "";
+    const month =
+      rawM === "recent" || rawM === "term" || /^\d{4}-\d{2}$/u.test(rawM)
+        ? rawM
+        : "recent";
     const { data: conn } = await adminDb
       .from("workspace_connectors")
       .select("credentials_json,meta_json,enabled")

@@ -91,6 +91,7 @@ import {
   BreathingDot,
   Button,
   Card,
+  ListFoldFooter,
   Pill,
   SectionHeader,
   Sheet,
@@ -99,6 +100,7 @@ import {
   triggerLightHaptic,
   triggerMediumHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 import {
@@ -1700,16 +1702,22 @@ export default function ClassroomLiveScreen() {
     });
   }, [activeFilter, mergedRecordings, searchQuery]);
 
+  const paginatedRecordings = usePaginatedList(filteredRecordings, {
+    initialSize: 8,
+    pageSize: 8,
+    resetKey: `${activeFilter}|${searchQuery.trim()}`,
+  });
+
   const groupedSections = useMemo(() => {
     const map = new Map<string, MergedClassroomRecording[]>();
-    for (const item of filteredRecordings) {
+    for (const item of paginatedRecordings.visibleItems) {
       const bucket = dateBucketLabel(item.recordedAtMs, todayAnchorMs || item.recordedAtMs);
       const list = map.get(bucket) ?? [];
       list.push(item);
       map.set(bucket, list);
     }
     return Array.from(map.entries()).map(([title, items]) => ({ title, items }));
-  }, [filteredRecordings, todayAnchorMs]);
+  }, [paginatedRecordings.visibleItems, todayAnchorMs]);
 
   // Derived Detail View Values
   const activeSliceInfo = playableSlices[activePlaySliceIdx] ?? null;
@@ -2191,7 +2199,8 @@ export default function ClassroomLiveScreen() {
 
             {/* Grouped High-Density Recording Rows */}
             {groupedSections.length > 0 ? (
-              groupedSections.map((sec) => (
+              <>
+              {groupedSections.map((sec) => (
                 <View key={sec.title} style={{ gap: 6 }}>
                   <Text style={[typography.caption1, styles.groupHeader, { color: colors.textDim }]}>
                     {sec.title}
@@ -2346,8 +2355,21 @@ export default function ClassroomLiveScreen() {
                     })}
                   </View>
                 </View>
-              ))
-            ) : recordingsQuery.isLoading ? (
+              ))}
+              <ListFoldFooter
+                visibleCount={paginatedRecordings.visibleCount}
+                totalCount={paginatedRecordings.totalCount}
+                initialSize={paginatedRecordings.initialSize}
+                nextStep={paginatedRecordings.nextStep}
+                hasMore={paginatedRecordings.hasMore}
+                canCollapse={paginatedRecordings.canCollapse}
+                currentPage={paginatedRecordings.currentPage}
+                totalPages={paginatedRecordings.totalPages}
+                unitLabel="节实录"
+                onLoadMore={paginatedRecordings.loadMore}
+                onCollapse={paginatedRecordings.collapse}
+              />
+            </>) : recordingsQuery.isLoading ? (
               <View style={styles.emptyBox}>
                 <ActivityIndicator size="small" color={colors.accent} />
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>

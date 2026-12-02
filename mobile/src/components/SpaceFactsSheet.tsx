@@ -24,12 +24,14 @@ import {
   Button,
   Card,
   EmptyState,
+  ListFoldFooter,
   Pill,
   SegmentedControl,
   Sheet,
   SkeletonCard,
   triggerErrorHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 
@@ -157,6 +159,16 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
 
   const visibleList: EducationFactRecord[] =
     scope === 'candidate' ? candidates : scope === 'accepted' ? accepted : deletedList;
+  const paginatedFacts = usePaginatedList(visibleList, {
+    initialSize: 8,
+    pageSize: 8,
+    resetKey: scope,
+  });
+  const paginatedCoreItems = usePaginatedList(coreItems, {
+    initialSize: 8,
+    pageSize: 8,
+    resetKey: scope,
+  });
 
   const handleReview = async (
     fact: EducationFactRecord,
@@ -337,7 +349,7 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
               </Card>
             ) : coreItems.length > 0 ? (
               <View style={{ gap: spacing.sm }}>
-                {coreItems.map((item) => {
+                {paginatedCoreItems.visibleItems.map((item) => {
                   const itemKey = `${item.command_type}:${item.target_id}`;
                   return (
                     <Card key={itemKey}>
@@ -383,6 +395,19 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
                     </Card>
                   );
                 })}
+                <ListFoldFooter
+                  visibleCount={paginatedCoreItems.visibleCount}
+                  totalCount={paginatedCoreItems.totalCount}
+                  initialSize={paginatedCoreItems.initialSize}
+                  nextStep={paginatedCoreItems.nextStep}
+                  hasMore={paginatedCoreItems.hasMore}
+                  canCollapse={paginatedCoreItems.canCollapse}
+                  currentPage={paginatedCoreItems.currentPage}
+                  totalPages={paginatedCoreItems.totalPages}
+                  unitLabel="条审核"
+                  onLoadMore={paginatedCoreItems.loadMore}
+                  onCollapse={paginatedCoreItems.collapse}
+                />
               </View>
             ) : (
               <EmptyState icon="checkmark.shield" title="全部 6 类 Core 审核项均已清零" />
@@ -414,7 +439,7 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
                     </Card>
                   ))
                 : null}
-              {visibleList.map((fact) => (
+              {paginatedFacts.visibleItems.map((fact) => (
                 <Card key={fact.fact_id}>
                   <View style={{ gap: spacing.xs }}>
                     <View style={styles.factHeader}>
@@ -471,6 +496,19 @@ export function SpaceFactsSheet({ visible, onClose }: SpaceFactsSheetProps) {
                   </View>
                 </Card>
               ))}
+              <ListFoldFooter
+                visibleCount={paginatedFacts.visibleCount}
+                totalCount={paginatedFacts.totalCount}
+                initialSize={paginatedFacts.initialSize}
+                nextStep={paginatedFacts.nextStep}
+                hasMore={paginatedFacts.hasMore}
+                canCollapse={paginatedFacts.canCollapse}
+                currentPage={paginatedFacts.currentPage}
+                totalPages={paginatedFacts.totalPages}
+                unitLabel="条记录"
+                onLoadMore={paginatedFacts.loadMore}
+                onCollapse={paginatedFacts.collapse}
+              />
             </View>
           ) : (
             <EmptyState

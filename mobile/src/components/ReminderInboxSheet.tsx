@@ -12,6 +12,7 @@ import {
 import { useTheme } from '@/theme';
 import {
   EmptyState,
+  ListFoldFooter,
   Pill,
   Sheet,
   SkeletonCard,
@@ -19,6 +20,7 @@ import {
   SymbolIcon,
   triggerLightHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 import { formatShortDate, sortDatedItemsByProximity } from '@/utils/date';
@@ -48,6 +50,8 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
     (r) => r.due_at || r.created_at,
     { getTitle: (r) => r.title },
   );
+  const paginatedPending = usePaginatedList(pending, { initialSize: 6, pageSize: 6 });
+  const paginatedHandled = usePaginatedList(handled, { initialSize: 6, pageSize: 6 });
 
   const handleToggleAck = async (reminderId: string, nextAck: boolean) => {
     try {
@@ -149,7 +153,7 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                   </Text>
                 </Pressable>
               </View>
-              {pending.map((item) => (
+              {paginatedPending.visibleItems.map((item) => (
                 <SwipeableRow
                   key={item.reminder_id}
                   leftSwipeAction={{
@@ -219,6 +223,19 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                 </View>
                 </SwipeableRow>
               ))}
+              <ListFoldFooter
+                visibleCount={paginatedPending.visibleCount}
+                totalCount={paginatedPending.totalCount}
+                initialSize={paginatedPending.initialSize}
+                nextStep={paginatedPending.nextStep}
+                hasMore={paginatedPending.hasMore}
+                canCollapse={paginatedPending.canCollapse}
+                currentPage={paginatedPending.currentPage}
+                totalPages={paginatedPending.totalPages}
+                unitLabel="条提醒"
+                onLoadMore={paginatedPending.loadMore}
+                onCollapse={paginatedPending.collapse}
+              />
             </View>
           ) : null}
 
@@ -227,7 +244,7 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
               <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
                 已处理（{handled.length}）
               </Text>
-              {handled.map((item) => (
+              {paginatedHandled.visibleItems.map((item) => (
                 <View
                   key={item.reminder_id}
                   style={[styles.cardRow, { borderBottomColor: colors.separator, opacity: 0.72 }]}>
@@ -248,6 +265,19 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                   </View>
                 </View>
               ))}
+              <ListFoldFooter
+                visibleCount={paginatedHandled.visibleCount}
+                totalCount={paginatedHandled.totalCount}
+                initialSize={paginatedHandled.initialSize}
+                nextStep={paginatedHandled.nextStep}
+                hasMore={paginatedHandled.hasMore}
+                canCollapse={paginatedHandled.canCollapse}
+                currentPage={paginatedHandled.currentPage}
+                totalPages={paginatedHandled.totalPages}
+                unitLabel="条已处理"
+                onLoadMore={paginatedHandled.loadMore}
+                onCollapse={paginatedHandled.collapse}
+              />
             </View>
           ) : null}
         </View>

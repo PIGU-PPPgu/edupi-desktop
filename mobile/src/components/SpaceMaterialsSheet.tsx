@@ -22,12 +22,14 @@ import {
   Card,
   EmptyState,
   GroupedList,
+  ListFoldFooter,
   Pill,
   Row,
   Sheet,
   SkeletonCard,
   triggerErrorHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 import { getFileKindVisual, materialToGeneratedFile } from '@/utils/chatFileBlocks';
@@ -161,6 +163,7 @@ export function SpaceMaterialsSheet({ visible, onClose }: SpaceMaterialsSheetPro
   };
 
   const materials = materialsQuery.data ?? [];
+  const paginatedMaterials = usePaginatedList(materials, { initialSize: 8, pageSize: 8 });
   const editingFileCard = editing ? materialToGeneratedFile(editing) : null;
 
   return (
@@ -321,33 +324,48 @@ export function SpaceMaterialsSheet({ visible, onClose }: SpaceMaterialsSheetPro
               <SkeletonCard lines={2} />
             </View>
           ) : materials.length > 0 ? (
-            <GroupedList variant="flat">
-              {materials.map((mat) => {
-                const fileCard = materialToGeneratedFile(mat);
-                const visual = fileCard ? getFileKindVisual(fileCard.file_kind) : null;
-                return (
-                  <Row
-                    key={mat.material_id}
-                    title={mat.title}
-                    subtitle={
-                      [mat.subject, mat.class_id, `v${mat.metadata_revision}`]
-                        .filter(Boolean)
-                        .join(' · ') || undefined
-                    }
-                    icon={(visual?.icon || 'doc.text') as never}
-                    trailing={
-                      visual ? (
-                        <Pill label={visual.badge} tone="accent" />
-                      ) : mat.kind ? (
-                        <Pill label={mat.kind} tone="neutral" />
-                      ) : undefined
-                    }
-                    chevron
-                    onPress={() => openEditor(mat)}
-                  />
-                );
-              })}
-            </GroupedList>
+            <View>
+              <GroupedList variant="flat">
+                {paginatedMaterials.visibleItems.map((mat) => {
+                  const fileCard = materialToGeneratedFile(mat);
+                  const visual = fileCard ? getFileKindVisual(fileCard.file_kind) : null;
+                  return (
+                    <Row
+                      key={mat.material_id}
+                      title={mat.title}
+                      subtitle={
+                        [mat.subject, mat.class_id, `v${mat.metadata_revision}`]
+                          .filter(Boolean)
+                          .join(' · ') || undefined
+                      }
+                      icon={(visual?.icon || 'doc.text') as never}
+                      trailing={
+                        visual ? (
+                          <Pill label={visual.badge} tone="accent" />
+                        ) : mat.kind ? (
+                          <Pill label={mat.kind} tone="neutral" />
+                        ) : undefined
+                      }
+                      chevron
+                      onPress={() => openEditor(mat)}
+                    />
+                  );
+                })}
+              </GroupedList>
+              <ListFoldFooter
+                visibleCount={paginatedMaterials.visibleCount}
+                totalCount={paginatedMaterials.totalCount}
+                initialSize={paginatedMaterials.initialSize}
+                nextStep={paginatedMaterials.nextStep}
+                hasMore={paginatedMaterials.hasMore}
+                canCollapse={paginatedMaterials.canCollapse}
+                currentPage={paginatedMaterials.currentPage}
+                totalPages={paginatedMaterials.totalPages}
+                unitLabel="份材料"
+                onLoadMore={paginatedMaterials.loadMore}
+                onCollapse={paginatedMaterials.collapse}
+              />
+            </View>
           ) : (
             <EmptyState
               icon="folder"

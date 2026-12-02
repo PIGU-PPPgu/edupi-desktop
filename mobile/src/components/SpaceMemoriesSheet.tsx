@@ -8,6 +8,7 @@ import {
   Button,
   EmptyState,
   GroupedList,
+  ListFoldFooter,
   Pill,
   Row,
   Sheet,
@@ -15,6 +16,7 @@ import {
   triggerErrorHaptic,
   triggerSelectionHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 
@@ -70,6 +72,7 @@ export function SpaceMemoriesSheet({ visible, onClose }: SpaceMemoriesSheetProps
   };
 
   const memories = memoriesQuery.data ?? [];
+  const paginatedMemories = usePaginatedList(memories, { initialSize: 8, pageSize: 8 });
 
   return (
     <Sheet
@@ -162,26 +165,41 @@ export function SpaceMemoriesSheet({ visible, onClose }: SpaceMemoriesSheetProps
               <SkeletonCard lines={2} />
             </View>
           ) : memories.length > 0 ? (
-            <GroupedList variant="flat">
-              {memories.map((mem) => (
-                <Row
-                  key={mem.memory_id}
-                  title={mem.content}
-                  subtitle={`v${mem.revision}`}
-                  icon="brain.head.profile"
-                  trailing={
-                    <Pill
-                      label={
-                        CATEGORIES.find((c) => c.key === mem.category)?.label || mem.category
-                      }
-                      tone="neutral"
-                    />
-                  }
-                  chevron
-                  onPress={() => startEdit(mem)}
-                />
-              ))}
-            </GroupedList>
+            <View>
+              <GroupedList variant="flat">
+                {paginatedMemories.visibleItems.map((mem) => (
+                  <Row
+                    key={mem.memory_id}
+                    title={mem.content}
+                    subtitle={`v${mem.revision}`}
+                    icon="brain.head.profile"
+                    trailing={
+                      <Pill
+                        label={
+                          CATEGORIES.find((c) => c.key === mem.category)?.label || mem.category
+                        }
+                        tone="neutral"
+                      />
+                    }
+                    chevron
+                    onPress={() => startEdit(mem)}
+                  />
+                ))}
+              </GroupedList>
+              <ListFoldFooter
+                visibleCount={paginatedMemories.visibleCount}
+                totalCount={paginatedMemories.totalCount}
+                initialSize={paginatedMemories.initialSize}
+                nextStep={paginatedMemories.nextStep}
+                hasMore={paginatedMemories.hasMore}
+                canCollapse={paginatedMemories.canCollapse}
+                currentPage={paginatedMemories.currentPage}
+                totalPages={paginatedMemories.totalPages}
+                unitLabel="条记忆"
+                onLoadMore={paginatedMemories.loadMore}
+                onCollapse={paginatedMemories.collapse}
+              />
+            </View>
           ) : (
             <EmptyState
               icon="brain.head.profile"

@@ -143,9 +143,17 @@ export async function transcribeWithOpenAiFast(
   throw lastErr ?? new Error("OpenAI ASR failed");
 }
 
+export function resolveCnVoiceProxyConfig(): { url: string; token: string } | null {
+  const url = (Deno.env.get("CN_VOICE_PROXY_URL")?.trim() || "").replace(/\/+$/, "");
+  if (!url || !/^https?:\/\//iu.test(url)) return null;
+  const token = Deno.env.get("CN_VOICE_PROXY_TOKEN")?.trim() || "";
+  return { url, token };
+}
+
 /**
  * Fallback compressed-audio transcription via Qwen / DashScope OpenAI-compatible chat endpoint
  * (`input_audio` with native `mp4`/`m4a` base64 — works even when OpenAI is unreachable).
+ * Automatically routes through Mainland China relay (`CN_VOICE_PROXY_URL`) when configured.
  */
 export async function transcribeCompressedWithQwenHttp(
   audioBase64: string,
@@ -161,34 +169,63 @@ export async function transcribeCompressedWithQwenHttp(
   const mime = compressed?.mime || "audio/wav";
   const model = (Deno.env.get("QWEN_AUDIO_ASR_MODEL")?.trim() || "qwen3-asr-flash");
 
+  const reqPayload = {
+    model,
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "input_audio",
+            input_audio: {
+              data: `data:${mime};base64,${cleanB64}`,
+              format: fmt,
+            },
+          },
+          {
+            type: "text",
+            text: "请逐字准确转写这段中国中小学课堂录音的中文原话，不要总结、不要润色、不要添加多余说明；如果没有清晰语音则直接返回空字符串。",
+          },
+        ],
+      },
+    ],
+    temperature: 0,
+  };
+
+  // Prefer Mainland China voice relay when configured (cuts cross-border RTT from Singapore)
+  const cnProxy = resolveCnVoiceProxyConfig();
+  if (cnProxy) {
+    try {
+      const proxyResp = await fetch(`${cnProxy.url}/v1/asr`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(cnProxy.token ? { "X-EduPi-Relay-Token": cnProxy.token } : {}),
+        },
+        body: JSON.stringify({
+          upstream_url: `${baseUrl}/chat/completions`,
+          api_key: apiKey,
+          payload: reqPayload,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (proxyResp.ok) {
+        const data = (await proxyResp.json()) as { choices?: Array<{ message?: { content?: string } }>; transcript?: string };
+        const t = String(data.transcript ?? data.choices?.[0]?.message?.content ?? "").trim();
+        return { transcript: t, model: `${model}@cn-relay` };
+      }
+    } catch {
+      // Fall through cleanly to direct Qwen endpoint
+    }
+  }
+
   const resp = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      model,
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "input_audio",
-              input_audio: {
-                data: `data:${mime};base64,${cleanB64}`,
-                format: fmt,
-              },
-            },
-            {
-              type: "text",
-              text: "请逐字准确转写这段中国中小学课堂录音的中文原话，不要总结、不要润色、不要添加多余说明；如果没有清晰语音则直接返回空字符串。",
-            },
-          ],
-        },
-      ],
-      temperature: 0,
-    }),
+    body: JSON.stringify(reqPayload),
     signal: AbortSignal.timeout(26_000),
   });
   if (!resp.ok) {
@@ -739,6 +776,46 @@ export async function synthesizeQwenTtsMp3(
 ): Promise<{ audio_base64: string; mime: string; spoken_text: string; model: string; voice: string; bytes: number }> {
   const spoken = opts?.skipRewrite ? rawText.trim().slice(0, 900) : rewriteMarkdownForSpeech(rawText);
   const voicePair = resolveVoicePair(opts?.voice, cfg.ttsVoice);
+  const effectiveRate = opts?.rate && opts.rate >= 0.7 && opts.rate <= 1.5 ? opts.rate : 1.04;
+
+  // Fast Mainland China node relay (e.g. Alibaba FC in Guangzhou/Shanghai/Hangzhou) — drops RTT from ~10s to ~1.5s!
+  const cnProxy = resolveCnVoiceProxyConfig();
+  if (cnProxy) {
+    try {
+      const resp = await fetch(`${cnProxy.url}/v1/tts`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(cnProxy.token ? { "X-EduPi-Relay-Token": cnProxy.token } : {}),
+        },
+        body: JSON.stringify({
+          text: spoken,
+          voice: voicePair.ttsId,
+          model: cfg.ttsModel,
+          rate: effectiveRate,
+          ws_url: cfg.ttsWsUrl,
+          api_key: cfg.apiKey,
+        }),
+        signal: AbortSignal.timeout(14_000),
+      });
+      if (resp.ok) {
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        if (buf.byteLength > 256) {
+          return {
+            audio_base64: bytesToBase64(buf),
+            mime: "audio/mpeg",
+            spoken_text: spoken,
+            model: `${cfg.ttsModel}@cn-relay`,
+            voice: voicePair.ttsId,
+            bytes: buf.byteLength,
+          };
+        }
+      }
+    } catch {
+      // Automatically fall back to direct Alibaba Cloud WS if Mainland relay is momentarily unavailable
+    }
+  }
+
   const ws = await openAuthedTlsWebSocket(cfg.ttsWsUrl, cfg.apiKey, 10_000);
   const dec = new TextDecoder();
   const taskId = `edupi-tts-${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;

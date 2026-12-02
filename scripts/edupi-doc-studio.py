@@ -62,10 +62,12 @@ from matplotlib.path import Path as MplPath
 import numpy as np
 from bs4 import BeautifulSoup
 from docx import Document as DocxDocument
+from docx.enum.section import WD_ORIENT
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.shared import Cm as DocxCm
 from docx.shared import Inches as DocxInches
 from docx.shared import Pt as DocxPt
 from docx.shared import RGBColor as DocxRGB
@@ -674,6 +676,588 @@ def build_docx_bytes(body: dict[str, Any]) -> tuple[bytes, str]:
     doc.save(buf)
     summary = f"Word 文档 · {len(sections) or 1} 部分" + ("（含独立参考答案页）" if answer_key else "")
     return buf.getvalue(), summary
+
+
+# ============================================================================
+# 1b. Lossless In-Place OOXML Word (.docx) Editor (Preserves MathType/OMML/Images)
+# ============================================================================
+
+_DOCX_APPENDIX_HEADING_RE = re.compile(
+    r"^\s*(?:(?:一|二|三|四|五|六|七|八|九|十)+[\.．、\s]*)?"
+    r"(?:参考答案与试题解析|参考答案与解析|参考答案及解析|答案与试题解析|答案与解析|试题解析|参考答案|答案部分)\s*$"
+)
+_DOCX_MAJOR_SECTION_RE = re.compile(
+    r"^\s*[一二三四五六七八九十]+[\.．、\s]+(.+)$"
+)
+_DOCX_ESSAY_SECTION_KW = re.compile(
+    r"(解答|计算|证明|应用|综合|探究|简答|作图|阅读|实验|问答|论述|分析说明|大题|写作|作文)"
+)
+_DOCX_OBJECTIVE_SECTION_KW = re.compile(
+    r"(选择|填空|判断|单项|多项|口算|默写|连线)"
+)
+_DOCX_QUESTION_START_RE = re.compile(
+    r"^\s*(?:\(?\d{1,3}\)?[\.．、\)）]|第\s*\d{1,3}\s*题)"
+)
+_DOCX_OPTION_LINE_RE = re.compile(r"^\s*[A-Ha-h][\.．、\)）]")
+_DOCX_INLINE_ANSWER_START_RE = re.compile(
+    r"^\s*(?:"
+    r"【\s*(?:答案|参考答案|解答|解析|分析|点评|考点|专题|思路点拨|详解|试题解析|方法归纳)\s*】"
+    r"|(?:参考)?(?:答案|解析|解答|分析|点评|考点|专题)\s*[:：]"
+    r"|(?:解|证明|答)\s*[:：]"
+    r")"
+)
+_DOCX_TRAILING_INLINE_ANS_RE = re.compile(
+    r"(?:【\s*(?:答案|参考答案)\s*】.*|[（(]\s*(?:参考)?答案\s*[:：][^）)]*[）)])\s*$"
+)
+
+
+def persist_uploaded_source_file(
+    cfg: dict[str, str],
+    workspace_id: str,
+    file_name: str,
+    ext: str,
+    raw_bytes: bytes,
+) -> str | None:
+    svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    if not svc or not workspace_id or not re.match(r"^[0-9a-fA-F-]{36}$", workspace_id):
+        return None
+    clean_ext = re.sub(r"[^a-z0-9]", "", (ext or "").lower())[:10]
+    if clean_ext not in ("docx", "pptx", "xlsx", "pdf"):
+        return None
+    mime_map = {
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pdf": "application/pdf",
+    }
+    object_key = f"{workspace_id}/chat-uploads/{uuid.uuid4().hex[:14]}.{clean_ext}"
+    upload_url = f"{SUPABASE_LOCAL}/storage/v1/object/{STORAGE_BUCKET}/{object_key}"
+    _http_req(
+        upload_url,
+        headers={
+            "apikey": svc,
+            "Authorization": f"Bearer {svc}",
+            "Content-Type": mime_map[clean_ext],
+            "x-upsert": "true",
+        },
+        data=raw_bytes,
+        method="POST",
+        timeout=20.0,
+    )
+    return object_key
+
+
+def _count_docx_media_and_math(doc: DocxDocument) -> tuple[int, int]:
+    body = doc.element.body
+    formulas = len(body.xpath(".//*[local-name()='oMath' or local-name()='oMathPara' or local-name()='object']"))
+    images = len(body.xpath(".//*[local-name()='drawing' or local-name()='pict']"))
+    return formulas, images
+
+
+def _paragraph_has_rich_object(p_el) -> bool:
+    return bool(
+        p_el.xpath(".//*[local-name()='oMath' or local-name()='oMathPara' or local-name()='drawing' or local-name()='pict' or local-name()='object']")
+    )
+
+
+def _insert_blank_paragraph_after(p_el, text_prefix: str = "", line_pt: float = 20.0, font_size_pt: float = 10.5):
+    new_p = OxmlElement("w:p")
+    pPr = OxmlElement("w:pPr")
+    spacing = OxmlElement("w:spacing")
+    spacing.set(qn("w:before"), "0")
+    spacing.set(qn("w:after"), str(int(round(max(4.0, line_pt * 0.35) * 20))))
+    spacing.set(qn("w:line"), str(int(round(line_pt * 20))))
+    spacing.set(qn("w:lineRule"), "atLeast")
+    pPr.append(spacing)
+    new_p.append(pPr)
+    if text_prefix:
+        r = OxmlElement("w:r")
+        rPr = OxmlElement("w:rPr")
+        rFonts = OxmlElement("w:rFonts")
+        rFonts.set(qn("w:eastAsia"), "宋体")
+        rFonts.set(qn("w:ascii"), "Times New Roman")
+        rFonts.set(qn("w:hAnsi"), "Times New Roman")
+        rPr.append(rFonts)
+        sz = OxmlElement("w:sz")
+        sz.set(qn("w:val"), str(int(round(font_size_pt * 2))))
+        szCs = OxmlElement("w:szCs")
+        szCs.set(qn("w:val"), str(int(round(font_size_pt * 2))))
+        rPr.append(sz)
+        rPr.append(szCs)
+        r.append(rPr)
+        t = OxmlElement("w:t")
+        t.text = text_prefix
+        r.append(t)
+        new_p.append(r)
+    p_el.addnext(new_p)
+    return new_p
+
+
+def _set_section_columns(section, num_cols: int, sep: bool = True, space_twips: int = 425):
+    sectPr = section._sectPr
+    cols = sectPr.find(qn("w:cols"))
+    if cols is None:
+        cols = OxmlElement("w:cols")
+        sectPr.append(cols)
+    cols.set(qn("w:num"), str(max(1, int(num_cols))))
+    cols.set(qn("w:space"), str(space_twips))
+    if num_cols > 1 and sep:
+        cols.set(qn("w:sep"), "1")
+    elif qn("w:sep") in cols.attrib:
+        del cols.attrib[qn("w:sep")]
+
+
+def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+    doc = DocxDocument(io.BytesIO(raw_bytes))
+    formulas_before, images_before = _count_docx_media_and_math(doc)
+
+    remove_answers = str(opts.get("remove_answers") or "none").strip().lower()
+    if remove_answers not in ("none", "essay_only", "all", "appendix"):
+        remove_answers = "none"
+
+    try:
+        answer_blank_lines = max(0, min(16, int(opts.get("answer_blank_lines") or 0)))
+    except Exception:
+        answer_blank_lines = 0
+    blank_lines_scope = str(opts.get("blank_lines_scope") or "essay").strip().lower()
+    add_solve_prefix = bool(opts.get("add_solve_prefix", answer_blank_lines >= 3))
+
+    def _opt_float(key: str, lo: float, hi: float) -> float | None:
+        v = opts.get(key)
+        if v is None or v == "":
+            return None
+        try:
+            f = float(v)
+            return max(lo, min(hi, f))
+        except Exception:
+            return None
+
+    question_spacing_pt = _opt_float("question_spacing_pt", 0.0, 48.0)
+    line_spacing = _opt_float("line_spacing", 1.0, 2.8)
+    paragraph_after_pt = _opt_float("paragraph_after_pt", 0.0, 36.0)
+    paragraph_before_pt = _opt_float("paragraph_before_pt", 0.0, 36.0)
+    font_size_pt = _opt_float("font_size_pt", 8.0, 22.0)
+    page_layout = str(opts.get("page_layout") or "keep").strip().lower()
+
+    removed_paragraphs = 0
+    stripped_inline_answers = 0
+    inserted_blank_paragraphs = 0
+    replaced_hits = 0
+
+    # 1. Surgical answer stripping (preserving all remaining OOXML elements untouched)
+    if remove_answers != "none":
+        in_appendix = False
+        section_is_essay = False
+        appendix_section_is_essay = False
+        in_answer_block = False
+        appendix_heading_el = None
+        appendix_kept_count = 0
+        to_remove: list[Any] = []
+
+        for p in list(doc.paragraphs):
+            txt = (p.text or "").strip()
+            has_rich = _paragraph_has_rich_object(p._p)
+
+            if _DOCX_APPENDIX_HEADING_RE.match(txt):
+                in_appendix = True
+                in_answer_block = False
+                appendix_section_is_essay = False
+                appendix_heading_el = p._p
+                if remove_answers in ("all", "appendix"):
+                    to_remove.append(p._p)
+                continue
+
+            if in_appendix:
+                if remove_answers in ("all", "appendix"):
+                    to_remove.append(p._p)
+                    continue
+                if remove_answers == "essay_only":
+                    sec_m = _DOCX_MAJOR_SECTION_RE.match(txt)
+                    if sec_m:
+                        sec_title = sec_m.group(1)
+                        if _DOCX_ESSAY_SECTION_KW.search(sec_title):
+                            appendix_section_is_essay = True
+                            to_remove.append(p._p)
+                            continue
+                        elif _DOCX_OBJECTIVE_SECTION_KW.search(sec_title):
+                            appendix_section_is_essay = False
+                            appendix_kept_count += 1
+                            continue
+                    if appendix_section_is_essay:
+                        to_remove.append(p._p)
+                    else:
+                        if txt or has_rich:
+                            appendix_kept_count += 1
+                continue
+
+            # Main body before appendix
+            sec_m = _DOCX_MAJOR_SECTION_RE.match(txt)
+            if sec_m:
+                in_answer_block = False
+                sec_title = sec_m.group(1)
+                if _DOCX_ESSAY_SECTION_KW.search(sec_title):
+                    section_is_essay = True
+                elif _DOCX_OBJECTIVE_SECTION_KW.search(sec_title):
+                    section_is_essay = False
+                continue
+
+            if _DOCX_QUESTION_START_RE.match(txt):
+                in_answer_block = False
+                # Optional trailing inline answer on the question stem line when stripping all answers
+                if remove_answers == "all" and _DOCX_TRAILING_INLINE_ANS_RE.search(txt) and not has_rich:
+                    for run in p.runs:
+                        if run.text and _DOCX_TRAILING_INLINE_ANS_RE.search(run.text):
+                            run.text = _DOCX_TRAILING_INLINE_ANS_RE.sub("", run.text)
+                            stripped_inline_answers += 1
+                continue
+
+            if _DOCX_OPTION_LINE_RE.match(txt):
+                in_answer_block = False
+                continue
+
+            should_strip_inline = (
+                remove_answers == "all"
+                or (remove_answers == "essay_only" and section_is_essay)
+            )
+            if should_strip_inline:
+                if _DOCX_INLINE_ANSWER_START_RE.match(txt):
+                    in_answer_block = True
+                    to_remove.append(p._p)
+                    continue
+                if in_answer_block:
+                    # Keep blank separator paragraphs out of infinite swallow if next question arrives;
+                    # remove continuation derivation lines belonging to the answer block.
+                    to_remove.append(p._p)
+                    continue
+
+        if remove_answers == "essay_only" and appendix_heading_el is not None and appendix_kept_count == 0:
+            to_remove.append(appendix_heading_el)
+
+        seen_ids: set[int] = set()
+        for el in to_remove:
+            eid = id(el)
+            if eid in seen_ids:
+                continue
+            seen_ids.add(eid)
+            parent = el.getparent()
+            if parent is not None:
+                parent.remove(el)
+                removed_paragraphs += 1
+
+    # 2. Safe run-level text replacements (never disturbs formulas or images)
+    raw_repls = opts.get("replacements")
+    if isinstance(raw_repls, list):
+        clean_repls: list[tuple[str, str]] = []
+        for item in raw_repls[:25]:
+            if isinstance(item, dict):
+                f_str = str(item.get("find") or "")
+                r_str = str(item.get("replace") or "")
+                if f_str:
+                    clean_repls.append((f_str, r_str))
+        if clean_repls:
+            for p in doc.paragraphs:
+                for f_str, r_str in clean_repls:
+                    if f_str not in (p.text or ""):
+                        continue
+                    run_hit = False
+                    for run in p.runs:
+                        if run.text and f_str in run.text:
+                            run.text = run.text.replace(f_str, r_str)
+                            replaced_hits += 1
+                            run_hit = True
+                    if not run_hit and not _paragraph_has_rich_object(p._p) and p.runs:
+                        full_txt = p.text.replace(f_str, r_str)
+                        p.runs[0].text = full_txt
+                        for extra_r in p.runs[1:]:
+                            extra_r.text = ""
+                        replaced_hits += 1
+
+    # 3. Auto-insert structured writing space after 解答题 / 计算题 (or all questions)
+    if answer_blank_lines > 0:
+        paras = list(doc.paragraphs)
+        in_appendix = False
+        section_is_essay = False
+        essay_question_ends: list[tuple[Any, int, bool]] = []  # (anchor_p_el, existing_blanks, has_solve)
+        current_q_last_el = None
+        current_q_has_solve = False
+        trailing_blanks = 0
+
+        def _flush_q():
+            nonlocal current_q_last_el, current_q_has_solve, trailing_blanks
+            if current_q_last_el is not None:
+                essay_question_ends.append((current_q_last_el, trailing_blanks, current_q_has_solve))
+                current_q_last_el = None
+                current_q_has_solve = False
+                trailing_blanks = 0
+
+        for p in paras:
+            txt = (p.text or "").strip()
+            has_rich = _paragraph_has_rich_object(p._p)
+            if _DOCX_APPENDIX_HEADING_RE.match(txt):
+                _flush_q()
+                in_appendix = True
+                break
+            if in_appendix:
+                break
+
+            sec_m = _DOCX_MAJOR_SECTION_RE.match(txt)
+            if sec_m:
+                _flush_q()
+                sec_title = sec_m.group(1)
+                if _DOCX_ESSAY_SECTION_KW.search(sec_title):
+                    section_is_essay = True
+                elif _DOCX_OBJECTIVE_SECTION_KW.search(sec_title):
+                    section_is_essay = False
+                continue
+
+            in_target_scope = section_is_essay or blank_lines_scope == "all"
+            if _DOCX_QUESTION_START_RE.match(txt):
+                _flush_q()
+                if in_target_scope:
+                    current_q_last_el = p._p
+                    current_q_has_solve = bool(re.search(r"^\s*解\s*[:：]", txt))
+                    trailing_blanks = 0
+                continue
+
+            if current_q_last_el is not None:
+                if not txt and not has_rich:
+                    trailing_blanks += 1
+                else:
+                    current_q_last_el = p._p
+                    if re.match(r"^\s*解\s*[:：]\s*$", txt):
+                        current_q_has_solve = True
+                    trailing_blanks = 0
+        _flush_q()
+
+        for anchor_el, existing_blanks, has_solve in essay_question_ends:
+            need = max(0, answer_blank_lines - existing_blanks)
+            if need <= 0:
+                continue
+            cursor = anchor_el
+            for idx in range(need):
+                prefix = "解：" if (idx == 0 and add_solve_prefix and not has_solve and existing_blanks == 0) else ""
+                cursor = _insert_blank_paragraph_after(cursor, text_prefix=prefix, line_pt=20.0)
+                inserted_blank_paragraphs += 1
+
+    # 4. Typography & spacing adjustments (question separation, line height, font size)
+    if any(x is not None for x in (question_spacing_pt, line_spacing, paragraph_after_pt, paragraph_before_pt, font_size_pt)):
+        prev_was_section = False
+        in_appendix = False
+        for p in doc.paragraphs:
+            txt = (p.text or "").strip()
+            has_rich = _paragraph_has_rich_object(p._p)
+            if not txt and not has_rich:
+                continue
+            if _DOCX_APPENDIX_HEADING_RE.match(txt):
+                in_appendix = True
+                prev_was_section = True
+                continue
+            is_section = bool(_DOCX_MAJOR_SECTION_RE.match(txt))
+            is_q_start = bool(_DOCX_QUESTION_START_RE.match(txt))
+            is_option = bool(_DOCX_OPTION_LINE_RE.match(txt))
+
+            pf = p.paragraph_format
+            if line_spacing is not None:
+                pf.line_spacing = line_spacing
+            if question_spacing_pt is not None and not in_appendix:
+                if is_section:
+                    pf.space_before = DocxPt(max(10.0, question_spacing_pt))
+                    pf.space_after = DocxPt(6.0)
+                elif is_q_start:
+                    pf.space_before = DocxPt(max(4.0, question_spacing_pt * (0.5 if prev_was_section else 1.0)))
+                    pf.space_after = DocxPt(max(4.0, question_spacing_pt * 0.35))
+                elif is_option:
+                    pf.space_before = DocxPt(2.0)
+                    pf.space_after = DocxPt(max(4.0, question_spacing_pt * 0.4))
+                else:
+                    pf.space_after = DocxPt(max(4.0, question_spacing_pt * 0.35))
+            if paragraph_before_pt is not None:
+                pf.space_before = DocxPt(paragraph_before_pt)
+            if paragraph_after_pt is not None:
+                pf.space_after = DocxPt(paragraph_after_pt)
+
+            if font_size_pt is not None and not is_section:
+                for run in p.runs:
+                    if run.text:
+                        run.font.size = DocxPt(font_size_pt)
+
+            prev_was_section = is_section
+
+    # 5. Page margins & optional exam page layout (A4 portrait / A3 2-col / B4 2-col)
+    margin_opt = opts.get("margin_cm")
+    for sec in doc.sections:
+        if page_layout == "a4_portrait":
+            sec.orientation = WD_ORIENT.PORTRAIT
+            sec.page_width = DocxCm(21.0)
+            sec.page_height = DocxCm(29.7)
+            _set_section_columns(sec, 1, sep=False)
+        elif page_layout == "a3_two_col":
+            sec.orientation = WD_ORIENT.LANDSCAPE
+            sec.page_width = DocxCm(42.0)
+            sec.page_height = DocxCm(29.7)
+            _set_section_columns(sec, 2, sep=True, space_twips=567)
+        elif page_layout == "b4_two_col":
+            sec.orientation = WD_ORIENT.LANDSCAPE
+            sec.page_width = DocxCm(36.4)
+            sec.page_height = DocxCm(25.7)
+            _set_section_columns(sec, 2, sep=True, space_twips=480)
+
+        if isinstance(margin_opt, (int, float)):
+            m = max(0.8, min(4.0, float(margin_opt)))
+            sec.top_margin = DocxCm(m)
+            sec.bottom_margin = DocxCm(m)
+            sec.left_margin = DocxCm(m)
+            sec.right_margin = DocxCm(m)
+        elif isinstance(margin_opt, dict):
+            for side, attr in (("top", "top_margin"), ("bottom", "bottom_margin"), ("left", "left_margin"), ("right", "right_margin")):
+                val = margin_opt.get(side)
+                if isinstance(val, (int, float)):
+                    setattr(sec, attr, DocxCm(max(0.8, min(4.0, float(val)))))
+
+    formulas_after, images_after = _count_docx_media_and_math(doc)
+    out_buf = io.BytesIO()
+    doc.save(out_buf)
+    stats = {
+        "formulas_before": formulas_before,
+        "formulas_after": formulas_after,
+        "images_before": images_before,
+        "images_after": images_after,
+        "removed_paragraphs": removed_paragraphs,
+        "stripped_inline_answers": stripped_inline_answers,
+        "inserted_blank_paragraphs": inserted_blank_paragraphs,
+        "replaced_hits": replaced_hits,
+    }
+    return out_buf.getvalue(), stats
+
+
+def edit_docx_in_place(cfg: dict[str, str], ws_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    spath = str(body.get("source_storage_path") or body.get("storage_path") or "").strip()
+    mat_id = str(body.get("material_id") or "").strip()
+    resolved_name = ""
+    if spath:
+        raw_doc = _download_storage_object(cfg, ws_id, spath)
+        resolved_name = os.path.basename(spath)
+    elif mat_id:
+        spath, resolved_name = _lookup_material_storage(cfg, ws_id, mat_id)
+        raw_doc = _download_storage_object(cfg, ws_id, spath)
+    else:
+        raise ValueError("需提供 source_storage_path 或 material_id（请从对话附件的 [原文件存储路径: ...] 传入）")
+
+    if not raw_doc.startswith(b"PK\x03\x04"):
+        raise ValueError("源文档不是有效的 .docx 格式，无法执行 OOXML 原位修改")
+
+    base_title = str(body.get("title") or "").strip()
+    if not base_title:
+        stem = os.path.splitext(resolved_name)[0] if resolved_name else "重排试卷"
+        base_title = stem if not re.match(r"^[0-9a-f]{12,}$", stem) else "重排 Word 文档"
+    base_title = base_title[:100]
+
+    session_id = str(body.get("session_id") or "").strip() or None
+    task_id = str(body.get("task_id") or "").strip() or None
+    subject = str(body.get("subject") or "").strip() or None
+    class_name = str(body.get("class_name") or "").strip() or None
+    mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+    split_mode = bool(body.get("split_student_teacher"))
+    if split_mode:
+        stu_opts = dict(body)
+        if str(stu_opts.get("remove_answers") or "none").strip().lower() == "none":
+            stu_opts["remove_answers"] = "all"
+        if not stu_opts.get("answer_blank_lines"):
+            stu_opts["answer_blank_lines"] = 5
+        stu_bytes, stu_stats = _apply_docx_edits(raw_doc, stu_opts)
+        stu_title = f"{base_title}（学生卷）"
+        stu_summary = (
+            f"原位无损精排学生卷 · 保留 {stu_stats['formulas_after']} 处公式/{stu_stats['images_after']} 张图"
+            + (f" · 去答案 {stu_stats['removed_paragraphs']} 段" if stu_stats["removed_paragraphs"] else "")
+            + (f" · 留白 {stu_stats['inserted_blank_paragraphs']} 行" if stu_stats["inserted_blank_paragraphs"] else "")
+        )
+        stu_res = upload_and_record_asset(
+            cfg,
+            workspace_id=ws_id,
+            session_id=session_id,
+            task_id=task_id,
+            title=stu_title,
+            file_name=safe_display_filename(stu_title, "docx"),
+            ext="docx",
+            mime_type=mime,
+            file_kind="word",
+            material_kind="assessment",
+            content_bytes=stu_bytes,
+            summary=stu_summary,
+            subject=subject,
+            class_name=class_name,
+            extra_meta={"edit_stats": stu_stats, "source_storage_path": spath},
+        )
+
+        tea_opts = dict(body)
+        tea_opts["remove_answers"] = "none"
+        tea_opts["answer_blank_lines"] = 0
+        tea_bytes, tea_stats = _apply_docx_edits(raw_doc, tea_opts)
+        tea_title = f"{base_title}（教师解析卷）"
+        tea_summary = (
+            f"原位无损精排教师解析卷 · 保留全部 {tea_stats['formulas_after']} 处公式/{tea_stats['images_after']} 张图与参考答案"
+        )
+        tea_res = upload_and_record_asset(
+            cfg,
+            workspace_id=ws_id,
+            session_id=session_id,
+            task_id=task_id,
+            title=tea_title,
+            file_name=safe_display_filename(tea_title, "docx"),
+            ext="docx",
+            mime_type=mime,
+            file_kind="word",
+            material_kind="assessment",
+            content_bytes=tea_bytes,
+            summary=tea_summary,
+            subject=subject,
+            class_name=class_name,
+            extra_meta={"edit_stats": tea_stats, "source_storage_path": spath},
+        )
+
+        combined_cards = "\n\n".join(
+            [str(stu_res.get("markdown_card") or ""), str(tea_res.get("markdown_card") or "")]
+        ).strip()
+        return {
+            **stu_res,
+            "markdown_card": combined_cards,
+            "student_file": stu_res,
+            "teacher_file": tea_res,
+            "edit_stats": stu_stats,
+            "teacher_edit_stats": tea_stats,
+        }
+
+    edited_bytes, stats = _apply_docx_edits(raw_doc, body)
+    out_title = f"{base_title}（重排版）" if not any(k in base_title for k in ("重排", "学生卷", "精排", "修改版", "无答案")) else base_title
+    summary_parts = [f"原位无损精排 Word · 保留 {stats['formulas_after']} 处公式与 {stats['images_after']} 张插图"]
+    if stats["removed_paragraphs"] > 0:
+        summary_parts.append(f"清理答案 {stats['removed_paragraphs']} 段")
+    if stats["inserted_blank_paragraphs"] > 0:
+        summary_parts.append(f"插入答题留白 {stats['inserted_blank_paragraphs']} 行")
+    if stats["replaced_hits"] > 0:
+        summary_parts.append(f"替换 {stats['replaced_hits']} 处")
+    summary = " · ".join(summary_parts)
+
+    res = upload_and_record_asset(
+        cfg,
+        workspace_id=ws_id,
+        session_id=session_id,
+        task_id=task_id,
+        title=out_title,
+        file_name=safe_display_filename(str(body.get("file_name") or out_title), "docx"),
+        ext="docx",
+        mime_type=mime,
+        file_kind="word",
+        material_kind=str(body.get("material_kind") or "assessment"),
+        content_bytes=edited_bytes,
+        summary=summary,
+        subject=subject,
+        class_name=class_name,
+        extra_meta={"edit_stats": stats, "source_storage_path": spath},
+    )
+    res["edit_stats"] = stats
+    return res
 
 
 # ============================================================================
@@ -2355,12 +2939,24 @@ def _strip_id3v2(mp3_bytes: bytes) -> bytes:
 
 
 def build_audio_mp3_bytes(cfg: dict[str, str], body: dict[str, Any]) -> tuple[bytes, str]:
-    api_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip()
-    if not api_key:
+    cn_proxy_url = cfg.get("CN_VOICE_PROXY_URL", "").strip().rstrip("/")
+    cn_proxy_token = cfg.get("CN_VOICE_PROXY_TOKEN", "").strip()
+    qwen_key = cfg.get("QWEN_AUDIO_API_KEY", "").strip()
+    qwen_ws_url = cfg.get("QWEN_AUDIO_TTS_WS_URL", "wss://token-plan.maas.qianwenaiapi.com/api-ws/v1/inference").strip()
+    qwen_model = cfg.get("QWEN_AUDIO_TTS_MODEL", "qwen-audio-3.0-tts-plus").strip()
+    req_provider = str(body.get("provider") or "").strip().lower()
+    raw_voice_in = str(body.get("voice") or "").strip().lower()
+    prefer_cn_relay = bool(cn_proxy_url and qwen_key) and (
+        req_provider in ("aliyun", "qwen", "cn")
+        or raw_voice_in.startswith("longan")
+    )
+
+    api_key = str(body.get("custom_openai_api_key") or "").strip() or cfg.get("OPENAI_REALTIME_API_KEY", "").strip()
+    if not api_key and not prefer_cn_relay:
         raise RuntimeError("云端尚未配置音频合成密钥 (OPENAI_REALTIME_API_KEY)")
 
-    default_voice = str(body.get("voice") or "coral").strip().lower()
-    if default_voice not in VALID_TTS_VOICES:
+    default_voice = raw_voice_in or "coral"
+    if not default_voice.startswith("longan") and default_voice not in VALID_TTS_VOICES:
         default_voice = "coral"
     default_speed = float(body.get("speed") or 1.0)
     default_speed = max(0.7, min(1.3, default_speed))
@@ -2372,7 +2968,7 @@ def build_audio_mp3_bytes(cfg: dict[str, str], body: dict[str, Any]) -> tuple[by
         for seg in raw_segments[:12]:
             if isinstance(seg, dict) and str(seg.get("text") or "").strip():
                 v = str(seg.get("voice") or default_voice).strip().lower()
-                if v not in VALID_TTS_VOICES:
+                if not v.startswith("longan") and v not in VALID_TTS_VOICES:
                     v = default_voice
                 sp_val = max(0.7, min(1.3, float(seg.get("speed") or default_speed)))
                 segments.append({"text": str(seg["text"]).strip()[:2000], "voice": v, "speed": sp_val})
@@ -2390,32 +2986,61 @@ def build_audio_mp3_bytes(cfg: dict[str, str], body: dict[str, Any]) -> tuple[by
     for idx, seg in enumerate(segments):
         last_err = None
         seg_bytes = None
-        for model_id in ("gpt-4o-mini-tts", "tts-1"):
+        if prefer_cn_relay or (cn_proxy_url and qwen_key and seg["voice"].startswith("longan")):
             try:
-                payload: dict[str, Any] = {
-                    "model": model_id,
-                    "input": seg["text"],
-                    "voice": seg["voice"],
-                    "response_format": "mp3",
-                    "speed": seg["speed"],
-                }
-                if model_id == "gpt-4o-mini-tts" and instructions:
-                    payload["instructions"] = instructions
+                cn_headers = {"Content-Type": "application/json"}
+                if cn_proxy_token:
+                    cn_headers["X-EduPi-Relay-Token"] = cn_proxy_token
+                cn_voice = seg["voice"] if seg["voice"].startswith("longan") else "longanqian"
                 seg_bytes = _http_req(
-                    "https://api.openai.com/v1/audio/speech",
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    f"{cn_proxy_url}/v1/tts",
+                    headers=cn_headers,
+                    data=json.dumps(
+                        {
+                            "text": seg["text"],
+                            "voice": cn_voice,
+                            "model": qwen_model,
+                            "rate": seg["speed"],
+                            "ws_url": qwen_ws_url,
+                            "api_key": qwen_key,
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
                     method="POST",
-                    timeout=45.0,
+                    timeout=20.0,
                 )
-                used_model = model_id
-                break
+                used_model = f"{qwen_model}@cn-relay"
             except Exception as exc:
                 last_err = exc
-                log.warning("TTS model %s failed: %s", model_id, exc)
+                log.warning("CN voice relay failed, falling back to OpenAI TTS: %s", exc)
+        if not seg_bytes and api_key:
+            oai_voice = seg["voice"] if seg["voice"] in VALID_TTS_VOICES else "coral"
+            for model_id in ("gpt-4o-mini-tts", "tts-1"):
+                try:
+                    payload: dict[str, Any] = {
+                        "model": model_id,
+                        "input": seg["text"],
+                        "voice": oai_voice,
+                        "response_format": "mp3",
+                        "speed": seg["speed"],
+                    }
+                    if model_id == "gpt-4o-mini-tts" and instructions:
+                        payload["instructions"] = instructions
+                    seg_bytes = _http_req(
+                        "https://api.openai.com/v1/audio/speech",
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                        method="POST",
+                        timeout=45.0,
+                    )
+                    used_model = model_id
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    log.warning("TTS model %s failed: %s", model_id, exc)
         if not seg_bytes:
             raise RuntimeError(f"语音合成失败：{last_err}")
         chunks.append(seg_bytes if idx == 0 else _strip_id3v2(seg_bytes))
@@ -4318,8 +4943,29 @@ def make_handler(cfg: dict[str, str]):
                         self._send_json(400, {"ok": False, "error": "需提供 content_base64、storage_path 或 material_id"})
                         return
                     parsed = parse_document_bytes(fname, raw_doc)
+                    # Persist original uploaded binary (especially .docx) into workspace Storage
+                    # so follow-up turns can perform lossless OOXML in-place editing (`edupi_edit_docx`).
+                    if b64 and ws_id and len(raw_doc) <= 12 * 1024 * 1024:
+                        try:
+                            persisted_key = persist_uploaded_source_file(
+                                cfg,
+                                ws_id,
+                                fname,
+                                str(parsed.get("format") or os.path.splitext(fname)[1].lstrip(".")),
+                                raw_doc,
+                            )
+                            if persisted_key:
+                                parsed["source_storage_path"] = persisted_key
+                        except Exception as persist_exc:
+                            log.warning("Persist uploaded source binary failed (%s): %s", fname, persist_exc)
                     parsed["ms"] = int((time.time() - t0) * 1000)
                     self._send_json(200, parsed)
+                    return
+
+                if path == "/edit/docx":
+                    edit_res = edit_docx_in_place(cfg, ws_id, body)
+                    edit_res["ms"] = int((time.time() - t0) * 1000)
+                    self._send_json(200, edit_res)
                     return
 
                 if path == "/compute/python":

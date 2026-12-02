@@ -20,7 +20,9 @@ import {
   Pill,
   Row,
   Sheet,
+  SymbolIcon,
   triggerErrorHaptic,
+  triggerLightHaptic,
   triggerSelectionHaptic,
   triggerSuccessHaptic,
   useToast,
@@ -209,22 +211,116 @@ export function TaskDetailSheet({ task, onClose }: TaskDetailSheetProps) {
   const viewingArtifactFile = viewingArtifact ? artifactToGeneratedFile(viewingArtifact) : null;
 
   return (
-    <>
-      <Sheet
-        visible={Boolean(task)}
-        title={editing ? '编辑任务' : '任务详情'}
-        onClose={onClose}
-        trailingLabel={editing ? (updateMutation.isPending ? '保存中…' : '保存') : '编辑'}
-        trailingDisabled={updateMutation.isPending}
-        onTrailingPress={() => {
-          if (editing) {
-            void handleSaveEdit();
+    <Sheet
+      visible={Boolean(task)}
+      title={
+        viewingArtifact
+          ? viewingArtifact.title || '教学产物'
+          : editing
+            ? '编辑任务'
+            : '任务详情'
+      }
+      onClose={() => {
+        if (viewingArtifact) {
+          setViewingArtifact(null);
+        } else {
+          onClose();
+        }
+      }}
+      trailingLabel={
+        viewingArtifact
+          ? viewingArtifactFile
+            ? '返回'
+            : '纯文本'
+          : editing
+            ? updateMutation.isPending
+              ? '保存中…'
+              : '保存'
+            : '编辑'
+      }
+      trailingDisabled={!viewingArtifact && updateMutation.isPending}
+      onTrailingPress={() => {
+        if (viewingArtifact) {
+          if (viewingArtifactFile) {
+            setViewingArtifact(null);
           } else {
-            beginEdit();
+            void Share.share({ message: artifactPreviewText(viewingArtifact) });
           }
-        }}>
-        {task ? (
-          editing ? (
+        } else if (editing) {
+          void handleSaveEdit();
+        } else {
+          beginEdit();
+        }
+      }}>
+      {viewingArtifact ? (
+        <View style={{ gap: spacing.md }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setViewingArtifact(null);
+            }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' }}>
+            <SymbolIcon name="chevron.left" size={14} color={colors.accent} weight="semibold" />
+            <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
+              返回任务详情
+            </Text>
+          </Pressable>
+          {viewingArtifactFile ? (
+            <View style={{ gap: spacing.md }}>
+              <ChatFileCardGroup files={[viewingArtifactFile]} workspaceId={workspaceId} />
+              {artifactReadableNotes(viewingArtifact) ? (
+                <Card>
+                  <MarkdownText content={artifactReadableNotes(viewingArtifact)} />
+                </Card>
+              ) : null}
+            </View>
+          ) : (
+            <View style={{ gap: spacing.md }}>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}
+                    icon="square.and.arrow.up"
+                    loading={exportingPdf}
+                    onPress={() => {
+                      if (exportingPdf) return;
+                      setExportingPdf(true);
+                      void exportArtifactPdfAndShare({
+                        title: viewingArtifact.title,
+                        markdown: artifactPreviewText(viewingArtifact),
+                      })
+                        .then(() => triggerSuccessHaptic())
+                        .catch((err) =>
+                          showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
+                        )
+                        .finally(() => setExportingPdf(false));
+                    }}
+                    fullWidth
+                  />
+                </View>
+                <Button
+                  title="打印"
+                  icon="printer"
+                  variant="secondary"
+                  onPress={() => {
+                    void printArtifactDocument({
+                      title: viewingArtifact.title,
+                      markdown: artifactPreviewText(viewingArtifact),
+                    }).catch((err) =>
+                      showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
+                    );
+                  }}
+                />
+              </View>
+              <Card>
+                <MarkdownText content={artifactPreviewText(viewingArtifact)} />
+              </Card>
+            </View>
+          )}
+        </View>
+      ) : task ? (
+        editing ? (
             <View style={{ gap: spacing.md }}>
               <View style={{ gap: 6 }}>
                 <Text style={[typography.caption1, { color: colors.textDim }]}>任务标题</Text>
@@ -448,78 +544,7 @@ export function TaskDetailSheet({ task, onClose }: TaskDetailSheetProps) {
             </View>
           )
         ) : null}
-      </Sheet>
-
-      <Sheet
-        visible={Boolean(viewingArtifact)}
-        title={viewingArtifact?.title || '教学产物'}
-        onClose={() => setViewingArtifact(null)}
-        trailingLabel={viewingArtifactFile ? undefined : '纯文本'}
-        onTrailingPress={
-          viewingArtifactFile
-            ? undefined
-            : () => {
-                if (viewingArtifact) {
-                  void Share.share({ message: artifactPreviewText(viewingArtifact) });
-                }
-              }
-        }>
-        {viewingArtifact ? (
-          viewingArtifactFile ? (
-            <View style={{ gap: spacing.md }}>
-              <ChatFileCardGroup files={[viewingArtifactFile]} workspaceId={workspaceId} />
-              {artifactReadableNotes(viewingArtifact) ? (
-                <Card>
-                  <MarkdownText content={artifactReadableNotes(viewingArtifact)} />
-                </Card>
-              ) : null}
-            </View>
-          ) : (
-            <View style={{ gap: spacing.md }}>
-              <View style={{ flexDirection: 'row', gap: 10 }}>
-                <View style={{ flex: 1 }}>
-                  <Button
-                    title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}
-                    icon="square.and.arrow.up"
-                    loading={exportingPdf}
-                    onPress={() => {
-                      if (exportingPdf) return;
-                      setExportingPdf(true);
-                      void exportArtifactPdfAndShare({
-                        title: viewingArtifact.title,
-                        markdown: artifactPreviewText(viewingArtifact),
-                      })
-                        .then(() => triggerSuccessHaptic())
-                        .catch((err) =>
-                          showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
-                        )
-                        .finally(() => setExportingPdf(false));
-                    }}
-                    fullWidth
-                  />
-                </View>
-                <Button
-                  title="打印"
-                  icon="printer"
-                  variant="secondary"
-                  onPress={() => {
-                    void printArtifactDocument({
-                      title: viewingArtifact.title,
-                      markdown: artifactPreviewText(viewingArtifact),
-                    }).catch((err) =>
-                      showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
-                    );
-                  }}
-                />
-              </View>
-              <Card>
-                <MarkdownText content={artifactPreviewText(viewingArtifact)} />
-              </Card>
-            </View>
-          )
-        ) : null}
-      </Sheet>
-    </>
+    </Sheet>
   );
 }
 

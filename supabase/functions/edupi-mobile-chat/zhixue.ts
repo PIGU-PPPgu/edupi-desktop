@@ -200,7 +200,7 @@ export function normalizeExternalZhixueSnapshot(
   const phaseCode = String(cfg.phaseCode || raw.phaseCode || raw.phase_code || "04").trim();
 
   if (!className) throw new Error("智学网快照缺少 className");
-  if (!/^\d{4}-\d{2}$/u.test(month)) throw new Error("智学网快照月份格式需为 YYYY-MM");
+  if (!isValidZhixueMonthScope(month)) throw new Error("智学网快照月份格式需为 YYYY-MM、recent 或 term");
 
   const rawReports = Array.isArray(raw.reports) ? raw.reports : [];
   const reports: ZhixueReportSummary[] = rawReports.slice(0, 120).map((item) => {
@@ -549,12 +549,20 @@ export class ZhixueClassMismatchError extends Error {
 
 const ZHIXUE_REPORT_PAGE_SIZE = 20;
 
+export function isValidZhixueMonthScope(month: string): boolean {
+  const m = String(month || "").trim();
+  return m === "recent" || m === "term" || /^\d{4}-\d{2}$/u.test(m);
+}
+
 export function computeZhixueAcademicTerm(month: string): {
   academicYear: number;
   termName: string;
   fallbackYears: number[];
 } {
-  const [year, monthNum] = month.split("-").map(Number);
+  const effectiveMonth = /^\d{4}-\d{2}$/u.test(month)
+    ? month
+    : new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 7);
+  const [year, monthNum] = effectiveMonth.split("-").map(Number);
   const safeYear = Number.isFinite(year) ? year : new Date().getUTCFullYear();
   const safeMonth = Number.isFinite(monthNum) ? monthNum : 9;
   const termName = safeMonth >= 9 || safeMonth <= 2 ? "第一学期" : "第二学期";
@@ -564,17 +572,79 @@ export function computeZhixueAcademicTerm(month: string): {
   return { academicYear, termName, fallbackYears };
 }
 
+export function parseZhixueTimestampMs(rawValue: unknown): number {
+  if (typeof rawValue === "number" && Number.isFinite(rawValue)) {
+    if (rawValue > 1e11) return rawValue;
+    if (rawValue > 1e9) return rawValue * 1000;
+    return 0;
+  }
+  const raw = String(rawValue || "").trim();
+  if (!raw) return 0;
+  if (/^\d{10,13}$/u.test(raw)) {
+    const n = Number(raw);
+    return raw.length === 10 ? n * 1000 : n;
+  }
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/u.test(raw)
+    ? raw.replace(/\s+/u, "T") + "+08:00"
+    : raw;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 export function toZhixueBeijingMonth(rawDeployTime: unknown): string {
+  const ms = parseZhixueTimestampMs(rawDeployTime);
+  if (ms > 0) {
+    return new Date(ms + 8 * 3600_000).toISOString().slice(0, 7);
+  }
   const raw = String(rawDeployTime || "").trim();
   if (!raw) return "";
-  if (raw.includes("T") && (raw.endsWith("Z") || /[+-]\d{2}:?\d{2}$/u.test(raw))) {
-    const ms = Date.parse(raw);
-    if (Number.isFinite(ms)) {
-      return new Date(ms + 8 * 3600_000).toISOString().slice(0, 7);
+  const m = raw.match(/^(\d{4}-\d{2})/u);
+  return m ? m[1] : "";
+}
+
+const ZHIXUE_ACTIVITY_TIME_KEYS = [
+  "lastScanTime",
+  "scanTime",
+  "lastSubmitTime",
+  "latestSubmitTime",
+  "markingTime",
+  "lastMarkingTime",
+  "correctTime",
+  "reportTime",
+  "finishTime",
+  "updateTime",
+  "modifyTime",
+  "homeworkUpdateTime",
+  "endTime",
+  "homeworkDeployTime",
+  "createTime",
+] as const;
+
+export function extractZhixueReportActivity(
+  rep: Record<string, unknown>,
+  classRep?: Record<string, unknown>,
+): {
+  deployMs: number;
+  deployMonth: string;
+  activityMs: number;
+  activityMonth: string;
+  activityIso: string | null;
+} {
+  const deployMs = parseZhixueTimestampMs(rep.homeworkDeployTime ?? rep.createTime);
+  const deployMonth = toZhixueBeijingMonth(rep.homeworkDeployTime ?? rep.createTime);
+  let bestMs = deployMs;
+  const sources = classRep ? [classRep, rep] : [rep];
+  for (const src of sources) {
+    for (const k of ZHIXUE_ACTIVITY_TIME_KEYS) {
+      const ms = parseZhixueTimestampMs(src[k]);
+      if (ms > bestMs) bestMs = ms;
     }
   }
-  const m = raw.match(/^(\d{4}-\d{2})/u);
-  return m ? m[1] : raw.slice(0, 7);
+  const activityMonth = bestMs > 0
+    ? new Date(bestMs + 8 * 3600_000).toISOString().slice(0, 7)
+    : deployMonth;
+  const activityIso = bestMs > 0 ? new Date(bestMs).toISOString() : null;
+  return { deployMs, deployMonth, activityMs: bestMs, activityMonth, activityIso };
 }
 
 export function computeZhixueTotalPages(
@@ -743,13 +813,16 @@ function collectDiscoveredClassesAndMonths(reports: Array<Record<string, unknown
   const classMap = new Map<string, ZhixueDiscoveredClass>();
   const monthSet = new Set<string>();
   for (const rep of reports) {
-    const m = toZhixueBeijingMonth(rep.homeworkDeployTime);
-    if (/^\d{4}-\d{2}$/u.test(m)) monthSet.add(m);
+    const act = extractZhixueReportActivity(rep);
+    if (/^\d{4}-\d{2}$/u.test(act.deployMonth)) monthSet.add(act.deployMonth);
+    if (/^\d{4}-\d{2}$/u.test(act.activityMonth)) monthSet.add(act.activityMonth);
     const repGrade = typeof rep.gradeCode === "string" && rep.gradeCode.trim() ? rep.gradeCode.trim() : null;
     const list = Array.isArray(rep.classReportList) ? rep.classReportList : [];
     for (const item of list) {
       if (!item || typeof item !== "object") continue;
       const c = item as Record<string, unknown>;
+      const clsAct = extractZhixueReportActivity(rep, c);
+      if (/^\d{4}-\d{2}$/u.test(clsAct.activityMonth)) monthSet.add(clsAct.activityMonth);
       const cid = String(c.classId || "").trim();
       const cname = String(c.className || "").trim();
       if (cid && cname && !classMap.has(cid)) {
@@ -785,7 +858,7 @@ async function fetchZhixueTeacherReportList(opts: {
 }> {
   const listUrl = "https://gece.zhixue.com/api-platform-report/report/list/teacher";
   const { academicYear, termName, fallbackYears } = computeZhixueAcademicTerm(opts.month);
-  const maxPages = opts.maxPages ?? 10;
+  const maxPages = opts.maxPages ?? 15;
 
   const basePayload = {
     title: "",
@@ -841,6 +914,38 @@ async function fetchZhixueTeacherReportList(opts: {
     }
   }
 
+  // Secondary sort pass (orderBy: 1 = recent update/scan activity on Zhixue) so homework created
+  // in September/October but newly scanned in December is always captured even on very large lists.
+  if (reports.length > 0 && maxPages >= 3) {
+    const byHwId = new Map<string, Record<string, unknown>>();
+    for (const r of reports) {
+      const hid = String(r.homeworkId || "").trim();
+      if (hid) byHwId.set(hid, r);
+    }
+    try {
+      for (let p = 1; p <= 3; p += 1) {
+        const altRes = await zhixuePostJson(
+          listUrl,
+          { ...winningQuery, orderBy: 1, order: "desc", page: p },
+          opts.token,
+          opts.cookieHeader,
+        );
+        const altContent = Array.isArray(altRes.content) ? (altRes.content as Array<Record<string, unknown>>) : [];
+        if (altContent.length === 0) break;
+        for (const item of altContent) {
+          const hid = String(item.homeworkId || "").trim();
+          if (hid && !byHwId.has(hid)) {
+            byHwId.set(hid, item);
+            reports.push(item);
+          }
+        }
+        if (altContent.length < ZHIXUE_REPORT_PAGE_SIZE) break;
+      }
+    } catch {
+      // Non-fatal: primary orderBy=2 list already covers up to 300 reports in this term
+    }
+  }
+
   const { discoveredClasses, availableMonths } = collectDiscoveredClassesAndMonths(reports);
   const sample0 = reports[0] || {};
   const resolvedSchoolId = String(sample0.schoolId || opts.schoolId || "").trim();
@@ -877,7 +982,7 @@ export async function probeZhixueClassesHttp(params: {
     subjectCode: (params.subjectCode || "02").trim(),
     gradeCode: "",
     month: params.month || bjMonth,
-    maxPages: 1,
+    maxPages: 6,
   });
   return {
     discoveredClasses: res.discoveredClasses,
@@ -905,8 +1010,8 @@ export async function syncZhixueMonthFromCloud(params: {
   gradeCode: string;
 }> {
   const { creds, month } = params;
-  if (!/^\d{4}-\d{2}$/u.test(month)) {
-    throw new Error("月份格式需为 YYYY-MM（例如 2026-11）");
+  if (!isValidZhixueMonthScope(month)) {
+    throw new Error("同步范围需为 recent（最新扫描）、term（本学期全部）或 YYYY-MM（例如 2026-10）");
   }
   const verify = await verifyZhixueCredentialsHttp({
     token: creds.token,
@@ -933,7 +1038,7 @@ export async function syncZhixueMonthFromCloud(params: {
     subjectCode,
     gradeCode,
     month,
-    maxPages: 10,
+    maxPages: 15,
   });
 
   const { reports, discoveredClasses, availableMonths } = fetched;
@@ -972,15 +1077,46 @@ export async function syncZhixueMonthFromCloud(params: {
     }) as Record<string, unknown> | undefined;
   };
 
-  const targetReports = reports.filter(
-    (rep) => toZhixueBeijingMonth(rep.homeworkDeployTime) === month && Boolean(findClassRep(rep)),
-  );
+  const classMatchedReports = reports
+    .map((rep) => {
+      const classRep = findClassRep(rep);
+      if (!classRep) return null;
+      const activity = extractZhixueReportActivity(rep, classRep);
+      const submitNum = toNumeric(classRep.submitNum) ?? 0;
+      return { rep, classRep, activity, submitNum };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  let targetEntries: typeof classMatchedReports;
+  if (month === "recent") {
+    // Capture ALL recently scanned/submitted homework across the entire semester — including papers
+    // deployed back in Sep/Oct that were only taken & scanned recently!
+    const withSubmissions = classMatchedReports.filter((x) => x.submitNum > 0);
+    const pool = withSubmissions.length > 0 ? withSubmissions : classMatchedReports;
+    targetEntries = [...pool]
+      .sort((a, b) => (b.activity.activityMs || b.activity.deployMs) - (a.activity.activityMs || a.activity.deployMs))
+      .slice(0, 25);
+  } else if (month === "term") {
+    targetEntries = [...classMatchedReports]
+      .sort((a, b) => {
+        const aHas = a.submitNum > 0 ? 1 : 0;
+        const bHas = b.submitNum > 0 ? 1 : 0;
+        if (aHas !== bHas) return bHas - aHas;
+        return (b.activity.activityMs || b.activity.deployMs) - (a.activity.activityMs || a.activity.deployMs);
+      })
+      .slice(0, 35);
+  } else {
+    // Match by EITHER deploy month OR recent scan/update activity month!
+    targetEntries = classMatchedReports
+      .filter((x) => x.activity.deployMonth === month || x.activity.activityMonth === month)
+      .sort((a, b) => (b.activity.activityMs || b.activity.deployMs) - (a.activity.activityMs || a.activity.deployMs));
+  }
+
+  const targetReports = targetEntries.map((x) => x.rep);
 
   if (targetReports.length === 0) {
     const classMonths = [...new Set(
-      reports
-        .filter((rep) => Boolean(findClassRep(rep)))
-        .map((rep) => toZhixueBeijingMonth(rep.homeworkDeployTime))
+      classMatchedReports.flatMap((x) => [x.activity.deployMonth, x.activity.activityMonth])
         .filter((m) => /^\d{4}-\d{2}$/u.test(m)),
     )].sort((a, b) => b.localeCompare(a));
     return {

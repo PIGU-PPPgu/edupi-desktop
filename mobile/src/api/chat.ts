@@ -16,6 +16,7 @@ export interface ChatAttachmentPayload {
   data_url?: string;
   text_content?: string;
   size_bytes?: number;
+  source_storage_path?: string;
 }
 
 export interface ChatRuntimeSummary {
@@ -1732,6 +1733,7 @@ export async function parseUploadedAttachment(
     char_count: number;
     truncated: boolean;
     extracted_text: string;
+    source_storage_path?: string;
   }>(workspaceId, {
     method: 'POST',
     timeoutMs: 30_000,
@@ -1817,6 +1819,7 @@ export interface ZhixueStatusPayload {
   last_sync_summary: string | null;
   desktop_last_synced_at: string | null;
   available_classes: { classId: string; className: string }[];
+  available_months?: string[];
   config: {
     class_name: string;
     class_id: string;
