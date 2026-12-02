@@ -6,10 +6,10 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "c1ff2ed4e01081e0c189458e43c8b8a3cd21f9b1",
+    "core_commit": "6ba6ce76c07c06483c586b06d04debbb2fdeb7f3",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:6dfba196f7374dff7b7ec8aab0f8876f6cac621ba3eadd764ed50a42ed56d0bf",
-    "runtime_component_manifest_hash": "sha256:63146a7c03e65283d74d996eb85d463681537715d81635f6c683e72181358b54",
+    "component_manifest_hash": "sha256:a0709b8526a24738bedc75a0fa25f19303d4690df5830dde414dc1ed37a5b0f6",
+    "runtime_component_manifest_hash": "sha256:75c1988c6457c0d386d2d886711482ecf75a8e7266768448fd865bb55323a01d",
     "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
@@ -296,7 +296,8 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/483",
     "https://github.com/PIGU-PPPgu/edupi/pull/484",
     "https://github.com/PIGU-PPPgu/edupi/pull/485",
-    "https://github.com/PIGU-PPPgu/edupi/pull/486"
+    "https://github.com/PIGU-PPPgu/edupi/pull/486",
+    "https://github.com/PIGU-PPPgu/edupi/pull/487"
   ],
-  "change_note": "Pins merged Core v2 Wave 2 main c1ff2ed4 (PR #486 on top of PR #485/#484/#483): full Office 3-piece delivery (real .docx/.xlsx/.pptx + independent verify_artifact with strict Excel formula grammar & PPTX speaker-notes readback), K12 SymPy equation systems/inequalities/step-by-step domain-preserving verifier, R04 1:1 full-width punctuation verbatim slice fix, python-pptx sandbox bootstrap, and ws@8.23.1 security override (external_send=false)."
+  "change_note": "Pins merged Core v2 Wave 2 main 6ba6ce76 (PR #487 on top of PR #486/#485/#484/#483): complete packaged Desktop kernel closure (static imports for all 8 tools, workers/edupi_science_worker.py, non-numbered STEM skills & _shared/VOICE_ANCHOR.md, fixed edu_web_research shared crawler/searchClient and read-only 4 MiB RSI snapshots), full Office 3-piece delivery (.docx/.xlsx/.pptx + verify_artifact), K12 SymPy verification, R04 fix, and ws@8.23.1 override (external_send=false)."
 }
