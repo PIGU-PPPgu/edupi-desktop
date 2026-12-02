@@ -8,4 +8,4 @@ EduPi Core v2 第二波能力升级：核心成品引擎补齐真实 `.xlsx`（�
 
 依赖安全加固：npm 锁定 `ws@8.23.1` 与 `minimatch@11.0.10`，全仓高危漏洞清零。
 
-固定 Core `c1ff2ed4e01081e0c189458e43c8b8a3cd21f9b1`。Windows 构建及验收继续按用户要求暂停。
+固定 Core `6ba6ce76c07c06483c586b06d04debbb2fdeb7f3`。Windows 构建及验收继续按用户要求暂停。
