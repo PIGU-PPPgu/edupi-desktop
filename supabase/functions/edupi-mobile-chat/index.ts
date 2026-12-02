@@ -36,8 +36,12 @@ import {
   normalizeCloudAnticipatoryPrefs,
   planCloudAnticipatoryDeliveries,
   runCloudBktDiagnosis,
+  solveCloudBalancedGroups,
+  solveCloudSeatingChart,
+  verifyCloudBalancedGroups,
   verifyCloudExamBudget,
   verifyCloudParentMessage,
+  verifyCloudSeatingChart,
   verifyCloudStudentReports,
   type AnticipatorySourceEvent,
   type CloudAnticipatoryPrefs,
@@ -6765,6 +6769,96 @@ async function handlePost(request: Request): Promise<Response> {
           prerequisites: payloadObj.prerequisites && typeof payloadObj.prerequisites === "object"
             ? (payloadObj.prerequisites as Record<string, string[]>)
             : undefined,
+        }),
+      );
+    }
+    if (kind === "seating_verify" || kind === "seating_solve") {
+      const students = Array.isArray(payloadObj.students)
+        ? (payloadObj.students as Array<Record<string, unknown>>).map((s) => ({
+            id: String(s.id || s.student_id || ""),
+            name: typeof s.name === "string" ? s.name : undefined,
+            height_cm: typeof s.height_cm === "number" ? s.height_cm : undefined,
+            needs_front_row: Boolean(s.needs_front_row),
+            front_row: Boolean(s.front_row),
+            max_row: typeof s.max_row === "number" ? s.max_row : undefined,
+          }))
+        : [];
+      const forbiddenPairs = Array.isArray(payloadObj.forbidden_pairs)
+        ? (payloadObj.forbidden_pairs as unknown[])
+            .filter((p): p is [unknown, unknown] => Array.isArray(p) && p.length >= 2)
+            .map(([a, b]) => [String(a || ""), String(b || "")] as [string, string])
+        : undefined;
+      if (kind === "seating_solve") {
+        return json(
+          solveCloudSeatingChart({
+            rows: Number(payloadObj.rows || 0),
+            cols: Number(payloadObj.cols || 0),
+            students,
+            forbidden_pairs: forbiddenPairs,
+            front_row_max_index: typeof payloadObj.front_row_max_index === "number" ? payloadObj.front_row_max_index : undefined,
+          }),
+        );
+      }
+      const assignments = Array.isArray(payloadObj.assignments)
+        ? (payloadObj.assignments as Array<Record<string, unknown>>).map((a) => ({
+            student_id: String(a.student_id || a.id || ""),
+            name: typeof a.name === "string" ? a.name : undefined,
+            row: Number(a.row),
+            col: Number(a.col),
+          }))
+        : [];
+      return json(
+        verifyCloudSeatingChart({
+          rows: Number(payloadObj.rows || 0),
+          cols: Number(payloadObj.cols || 0),
+          students,
+          assignments,
+          forbidden_pairs: forbiddenPairs,
+          front_row_max_index: typeof payloadObj.front_row_max_index === "number" ? payloadObj.front_row_max_index : undefined,
+        }),
+      );
+    }
+    if (kind === "groups_verify" || kind === "groups_solve") {
+      const students = Array.isArray(payloadObj.students)
+        ? (payloadObj.students as Array<Record<string, unknown>>).map((s) => ({
+            id: String(s.id || s.student_id || ""),
+            name: typeof s.name === "string" ? s.name : undefined,
+            score: typeof s.score === "number" ? s.score : undefined,
+            gender: typeof s.gender === "string" ? s.gender : undefined,
+          }))
+        : [];
+      const forbiddenPairs = Array.isArray(payloadObj.forbidden_pairs)
+        ? (payloadObj.forbidden_pairs as unknown[])
+            .filter((p): p is [unknown, unknown] => Array.isArray(p) && p.length >= 2)
+            .map(([a, b]) => [String(a || ""), String(b || "")] as [string, string])
+        : undefined;
+      if (kind === "groups_solve") {
+        return json(
+          solveCloudBalancedGroups({
+            students,
+            group_count: Number(payloadObj.group_count || 0),
+            forbidden_pairs: forbiddenPairs,
+          }),
+        );
+      }
+      const groups = Array.isArray(payloadObj.groups)
+        ? (payloadObj.groups as Array<Record<string, unknown>>).map((g) => ({
+            group_index: typeof g.group_index === "number" ? g.group_index : undefined,
+            member_ids: Array.isArray(g.member_ids) ? g.member_ids.map((x) => String(x || "")) : undefined,
+            members: Array.isArray(g.members)
+              ? (g.members as Array<Record<string, unknown>>).map((m) => ({
+                  student_id: typeof m.student_id === "string" ? m.student_id : undefined,
+                  id: typeof m.id === "string" ? m.id : undefined,
+                }))
+              : undefined,
+          }))
+        : [];
+      return json(
+        verifyCloudBalancedGroups({
+          students,
+          groups,
+          forbidden_pairs: forbiddenPairs,
+          max_size_diff: typeof payloadObj.max_size_diff === "number" ? payloadObj.max_size_diff : undefined,
         }),
       );
     }

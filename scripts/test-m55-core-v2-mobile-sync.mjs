@@ -38,6 +38,10 @@ const {
   verifyCloudExamBudget,
   verifyCloudParentMessage,
   verifyCloudStudentReports,
+  verifyCloudSeatingChart,
+  solveCloudSeatingChart,
+  verifyCloudBalancedGroups,
+  solveCloudBalancedGroups,
   evaluateCloudGvrTurn,
   buildCloudGvrRepairPrompt,
   planCloudAnticipatoryDeliveries,
@@ -244,6 +248,8 @@ await test("6. Edge & Mobile UI wiring + M48 zero-jargon / hairline / redline gu
   assert.match(idxSrc, /mode === "core_v2_anticipatory"/);
   assert.match(idxSrc, /action === "core_v2_anticipatory_prefs"/);
   assert.match(idxSrc, /action === "core_v2_verify"/);
+  assert.match(idxSrc, /kind === "seating_verify" \|\| kind === "seating_solve"/);
+  assert.match(idxSrc, /kind === "groups_verify" \|\| kind === "groups_solve"/);
 
   const apiSrc = fs.readFileSync(path.join(MOBILE, "api/chat.ts"), "utf8");
   assert.match(apiSrc, /fetchCoreV2Anticipatory/);
@@ -264,6 +270,146 @@ await test("6. Edge & Mobile UI wiring + M48 zero-jargon / hairline / redline gu
     assert.ok(!src.includes("hairlineWidth * 1.5"), `${label} must not use hairlineWidth * 1.5`);
     assert.ok(!/OR-Tools|SymPy|BKT|GVR|T-7/.test(src), `${label} must keep teacher UI free of raw engineering jargon`);
   }
+});
+
+await test("7. Pure-TS deterministic seating CSP solver & verifier enforce front-row, 4-neighbor separation, and infeasibility detection", () => {
+  const students = [
+    { id: "s1", name: "林清禾", height_cm: 152, needs_front_row: true },
+    { id: "s2", name: "陈屿舟", height_cm: 171 },
+    { id: "s3", name: "周明远", height_cm: 165 },
+    { id: "s4", name: "许知微", height_cm: 154, needs_front_row: true },
+    { id: "s5", name: "苏墨涵", height_cm: 162 },
+    { id: "s6", name: "陆景川", height_cm: 176 },
+    { id: "s7", name: "沈星遥", height_cm: 158 },
+    { id: "s8", name: "顾承泽", height_cm: 169 },
+    { id: "s9", name: "温舒窈", height_cm: 160 },
+  ];
+  const forbiddenPairs = [["s1", "s4"], ["s2", "s6"], ["s3", "s8"], ["s5", "s9"]];
+  const solved = solveCloudSeatingChart({
+    rows: 3,
+    cols: 3,
+    students,
+    forbidden_pairs: forbiddenPairs,
+    front_row_max_index: 0,
+  });
+  assert.equal(solved.ok, true);
+  assert.equal(solved.feasible, true);
+  assert.equal(solved.verified, true);
+  assert.equal(solved.hard_violation_count, 0);
+  assert.equal(solved.assignments.length, 9);
+  assert.equal(solved.external_send, false);
+
+  // Confirm verifier catches injected violations (front-row + adjacent forbidden pair)
+  const badCheck = verifyCloudSeatingChart({
+    rows: 2,
+    cols: 2,
+    students: [
+      { id: "a", name: "甲", needs_front_row: true },
+      { id: "b", name: "乙" },
+    ],
+    assignments: [
+      { student_id: "a", row: 1, col: 0 },
+      { student_id: "b", row: 1, col: 1 },
+    ],
+    forbidden_pairs: [["a", "b"]],
+    front_row_max_index: 0,
+  });
+  assert.equal(badCheck.verified, false);
+  assert.ok(badCheck.violations.some((v) => v.code === "front_row_violation"));
+  assert.ok(badCheck.violations.some((v) => v.code === "forbidden_adjacent_pair"));
+
+  // Confirm front-row capacity overflow returns feasible: false cleanly
+  const infeasible = solveCloudSeatingChart({
+    rows: 2,
+    cols: 2,
+    students: [
+      { id: "a", needs_front_row: true },
+      { id: "b", needs_front_row: true },
+      { id: "c", needs_front_row: true },
+    ],
+    front_row_max_index: 0,
+  });
+  assert.equal(infeasible.ok, true);
+  assert.equal(infeasible.feasible, false);
+  assert.equal(infeasible.reason, "front_row_capacity_exceeded");
+
+  // Regression: explicit max_row and needs_front_row must intersect (stricter bound wins)
+  const intersectedInfeasible = solveCloudSeatingChart({
+    rows: 3,
+    cols: 1,
+    students: [
+      { id: "a", needs_front_row: true, max_row: 2 },
+      { id: "b", needs_front_row: true, max_row: 2 },
+    ],
+    front_row_max_index: 0,
+  });
+  assert.equal(intersectedInfeasible.feasible, false);
+  assert.equal(intersectedInfeasible.reason, "front_row_capacity_exceeded");
+  const intersectedVerify = verifyCloudSeatingChart({
+    rows: 3,
+    cols: 1,
+    students: [{ id: "a", needs_front_row: true, max_row: 2 }],
+    assignments: [{ student_id: "a", row: 1, col: 0 }],
+    front_row_max_index: 0,
+  });
+  assert.equal(intersectedVerify.verified, false);
+  assert.ok(intersectedVerify.violations.some((v) => v.code === "front_row_violation"));
+});
+
+await test("8. Pure-TS deterministic balanced groups solver & verifier achieve low score spread with 0 forbidden conflicts", () => {
+  const students = [
+    { id: "s1", name: "林清禾", score: 96 },
+    { id: "s2", name: "陈屿舟", score: 94 },
+    { id: "s3", name: "周明远", score: 91 },
+    { id: "s4", name: "许知微", score: 87 },
+    { id: "s5", name: "苏墨涵", score: 85 },
+    { id: "s6", name: "陆景川", score: 82 },
+    { id: "s7", name: "沈星遥", score: 78 },
+    { id: "s8", name: "顾承泽", score: 76 },
+    { id: "s9", name: "温舒窈", score: 73 },
+    { id: "s10", name: "江临风", score: 70 },
+    { id: "s11", name: "谢明昭", score: 66 },
+    { id: "s12", name: "宋清晏", score: 62 },
+  ];
+  const solved = solveCloudBalancedGroups({
+    students,
+    group_count: 3,
+    forbidden_pairs: [["s1", "s2"], ["s11", "s12"], ["s4", "s5"]],
+  });
+  assert.equal(solved.ok, true);
+  assert.equal(solved.feasible, true);
+  assert.equal(solved.verified, true);
+  assert.equal(solved.groups.length, 3);
+  assert.ok(solved.mean_score_spread <= 1.0, `Expected mean_score_spread <= 1.0, got ${solved.mean_score_spread}`);
+  assert.equal(solved.external_send, false);
+
+  // K3 mutually forbidden triangle cannot fit in 2 groups
+  const impossible = solveCloudBalancedGroups({
+    students: [{ id: "a", score: 90 }, { id: "b", score: 85 }, { id: "c", score: 80 }],
+    group_count: 2,
+    forbidden_pairs: [["a", "b"], ["b", "c"], ["a", "c"]],
+  });
+  assert.equal(impossible.ok, true);
+  assert.equal(impossible.feasible, false);
+  assert.equal(impossible.reason, "constraints_unsatisfiable");
+
+  // Verifier catches forbidden pair in same group + size imbalance
+  const badGroups = verifyCloudBalancedGroups({
+    students: [{ id: "a", score: 90 }, { id: "b", score: 80 }, { id: "c", score: 70 }],
+    groups: [{ group_index: 1, member_ids: ["a", "b", "c"] }, { group_index: 2, member_ids: [] }],
+    forbidden_pairs: [["a", "b"]],
+  });
+  assert.equal(badGroups.verified, false);
+  assert.ok(badGroups.violations.some((v) => v.code === "group_size_imbalance"));
+  assert.ok(badGroups.violations.some((v) => v.code === "forbidden_pair_same_group"));
+
+  // Regression: mixed explicit & omitted group_index must not collide group identity
+  const mixedLabelGroups = verifyCloudBalancedGroups({
+    students: [{ id: "a", score: 90 }, { id: "b", score: 80 }],
+    groups: [{ group_index: 2, member_ids: ["a"] }, { member_ids: ["b"] }],
+    forbidden_pairs: [["a", "b"]],
+  });
+  assert.equal(mixedLabelGroups.verified, true, `Mixed group labels falsely conflicted: ${JSON.stringify(mixedLabelGroups)}`);
 });
 
 console.log(JSON.stringify({ status: "passed", suite: "m55_core_v2_mobile_sync", passed, failed: 0, external_send: false }));

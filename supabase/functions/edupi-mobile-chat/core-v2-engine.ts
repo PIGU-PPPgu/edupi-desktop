@@ -3,7 +3,7 @@
 //
 // Provides:
 //   1. Intent-aware Context Compiler + IDF-weighted full-guide 47-skill routing
-//   2. Pure-TS Deterministic Pedagogical Engines (BKT diagnosis, exam budget, report/parent verifier)
+//   2. Pure-TS Deterministic Pedagogical Engines (BKT diagnosis, exam budget, report/parent verifier, CSP seating & balanced groups solver/verifier)
 //   3. Dual-Speed Adaptive GVR Post-Check & Targeted Repair Prompting
 //   4. Calendar T-1..T-7 Anticipatory Delivery Horizon Planner (with budget circuit breaker & switches)
 
@@ -1175,6 +1175,883 @@ export function planCloudAnticipatoryDeliveries(params: {
     scheduled,
     budget_deferred,
     skipped,
+    external_send: false as const,
+  };
+}
+
+// ============================================================================
+// 5. PURE-TS DETERMINISTIC SEATING & BALANCED GROUPING VERIFIER + CSP SOLVER
+// ============================================================================
+
+export interface CloudSeatingStudent {
+  id: string;
+  name?: string;
+  height_cm?: number;
+  needs_front_row?: boolean;
+  front_row?: boolean;
+  max_row?: number;
+}
+
+export interface CloudSeatingAssignment {
+  student_id: string;
+  name?: string;
+  row: number;
+  col: number;
+  front_row?: boolean;
+}
+
+function normalizeForbiddenPairs(
+  pairs: ReadonlyArray<readonly [string, string]> | undefined,
+  validIds: ReadonlySet<string>,
+): { adj: Map<string, Set<string>>; uniquePairs: Array<[string, string]> } {
+  const adj = new Map<string, Set<string>>();
+  for (const id of validIds) adj.set(id, new Set());
+  const seen = new Set<string>();
+  const uniquePairs: Array<[string, string]> = [];
+  for (const pair of pairs || []) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const a = String(pair[0] || "").trim();
+    const b = String(pair[1] || "").trim();
+    if (!a || !b || a === b || !validIds.has(a) || !validIds.has(b)) continue;
+    const key = a < b ? `${a}\0${b}` : `${b}\0${a}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniquePairs.push(a < b ? [a, b] : [b, a]);
+    adj.get(a)?.add(b);
+    adj.get(b)?.add(a);
+  }
+  return { adj, uniquePairs };
+}
+
+function resolveMaxAllowedRow(
+  student: CloudSeatingStudent,
+  rows: number,
+  frontRowMaxIndex: number,
+): number {
+  let limit = rows - 1;
+  if (typeof student.max_row === "number" && Number.isFinite(student.max_row)) {
+    limit = Math.min(limit, Math.max(0, Math.floor(student.max_row)));
+  }
+  if (student.needs_front_row || student.front_row) {
+    limit = Math.min(limit, Math.max(0, frontRowMaxIndex));
+  }
+  return limit;
+}
+
+export function verifyCloudSeatingChart(params: {
+  rows: number;
+  cols: number;
+  students: CloudSeatingStudent[];
+  assignments: CloudSeatingAssignment[];
+  forbidden_pairs?: Array<[string, string]>;
+  front_row_max_index?: number;
+}) {
+  const rows = Math.max(1, Math.min(30, Math.floor(Number(params.rows || 0))));
+  const cols = Math.max(1, Math.min(30, Math.floor(Number(params.cols || 0))));
+  const frontRowMaxIndex =
+    typeof params.front_row_max_index === "number" && Number.isFinite(params.front_row_max_index)
+      ? Math.max(0, Math.min(rows - 1, Math.floor(params.front_row_max_index)))
+      : Math.min(1, rows - 1);
+
+  const students = Array.isArray(params.students) ? params.students : [];
+  const assignments = Array.isArray(params.assignments) ? params.assignments : [];
+  const studentMap = new Map<string, CloudSeatingStudent>();
+  for (const s of students) {
+    const id = String(s.id || "").trim();
+    if (id && !studentMap.has(id)) studentMap.set(id, { ...s, id });
+  }
+  const validIds = new Set(studentMap.keys());
+  const { uniquePairs } = normalizeForbiddenPairs(params.forbidden_pairs, validIds);
+
+  const violations: DeterministicIssue[] = [];
+  const seatOwner = new Map<string, string>();
+  const studentPos = new Map<string, { row: number; col: number }>();
+
+  for (const a of assignments) {
+    const sid = String(a.student_id || "").trim();
+    const r = Number(a.row);
+    const c = Number(a.col);
+    const st = studentMap.get(sid);
+    if (!st) {
+      violations.push({ code: "unknown_student_id", student_id: sid, message: `座位表中出现名册外学生 ID: ${sid}` });
+      continue;
+    }
+    if (studentPos.has(sid)) {
+      violations.push({ code: "duplicate_student_assignment", student_id: sid, message: `学生 ${st.name || sid} 被重复安排了多个座位。` });
+      continue;
+    }
+    if (!Number.isInteger(r) || !Number.isInteger(c) || r < 0 || r >= rows || c < 0 || c >= cols) {
+      violations.push({ code: "seat_out_of_bounds", student_id: sid, row: r, col: c, message: `学生 ${st.name || sid} 的座位 (${r}, ${c}) 超出 ${rows}×${cols} 教室范围。` });
+      continue;
+    }
+    const seatKey = `${r},${c}`;
+    const existing = seatOwner.get(seatKey);
+    if (existing) {
+      violations.push({
+        code: "seat_collision",
+        row: r,
+        col: c,
+        student_a: existing,
+        student_b: sid,
+        message: `座位冲突：第 ${r + 1} 排第 ${c + 1} 列同时安排了两位学生。`,
+      });
+      continue;
+    }
+    seatOwner.set(seatKey, sid);
+    studentPos.set(sid, { row: r, col: c });
+
+    const maxRow = resolveMaxAllowedRow(st, rows, frontRowMaxIndex);
+    if (r > maxRow) {
+      violations.push({
+        code: "front_row_violation",
+        student_id: sid,
+        student_name: st.name || sid,
+        row: r,
+        max_row: maxRow,
+        message: `前排约束违约：${st.name || sid} 需安排在第 1–${maxRow + 1} 排，当前排在第 ${r + 1} 排。`,
+      });
+    }
+  }
+
+  for (const [sid, st] of studentMap.entries()) {
+    if (!studentPos.has(sid)) {
+      violations.push({ code: "missing_student_assignment", student_id: sid, message: `遗漏学生 ${st.name || sid} 的座位安排。` });
+    }
+  }
+
+  for (const [a, b] of uniquePairs) {
+    const pa = studentPos.get(a);
+    const pb = studentPos.get(b);
+    if (!pa || !pb) continue;
+    const manhattan = Math.abs(pa.row - pb.row) + Math.abs(pa.col - pb.col);
+    if (manhattan === 1) {
+      const nameA = studentMap.get(a)?.name || a;
+      const nameB = studentMap.get(b)?.name || b;
+      violations.push({
+        code: "forbidden_adjacent_pair",
+        student_a: a,
+        student_b: b,
+        message: `避让约束违约：${nameA} 与 ${nameB} 被排在了相邻座位。`,
+      });
+    }
+  }
+
+  // Soft height monotonicity metric: count pairs where a student strictly > 6cm taller sits directly in front
+  let heightInversions = 0;
+  for (let r = 0; r < rows - 1; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      const frontId = seatOwner.get(`${r},${c}`);
+      const backId = seatOwner.get(`${r + 1},${c}`);
+      if (!frontId || !backId) continue;
+      const hf = studentMap.get(frontId)?.height_cm;
+      const hb = studentMap.get(backId)?.height_cm;
+      if (typeof hf === "number" && typeof hb === "number" && Number.isFinite(hf) && Number.isFinite(hb) && hf > hb + 6) {
+        heightInversions += 1;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    engine: "cloud_seating_verifier",
+    verified: violations.length === 0,
+    rows,
+    cols,
+    student_count: studentMap.size,
+    hard_violation_count: violations.length,
+    height_inversions: heightInversions,
+    violations,
+    external_send: false as const,
+  };
+}
+
+export function solveCloudSeatingChart(params: {
+  rows: number;
+  cols: number;
+  students: CloudSeatingStudent[];
+  forbidden_pairs?: Array<[string, string]>;
+  front_row_max_index?: number;
+  max_backtrack_nodes?: number;
+}) {
+  const rows = Math.max(1, Math.min(30, Math.floor(Number(params.rows || 0))));
+  const cols = Math.max(1, Math.min(30, Math.floor(Number(params.cols || 0))));
+  const frontRowMaxIndex =
+    typeof params.front_row_max_index === "number" && Number.isFinite(params.front_row_max_index)
+      ? Math.max(0, Math.min(rows - 1, Math.floor(params.front_row_max_index)))
+      : Math.min(1, rows - 1);
+  const maxNodes = Math.max(500, Math.min(50_000, Math.floor(Number(params.max_backtrack_nodes || 12_000))));
+
+  const rawStudents = Array.isArray(params.students) ? params.students : [];
+  const seen = new Set<string>();
+  const students: Array<CloudSeatingStudent & { maxAllowedRow: number }> = [];
+  for (const s of rawStudents) {
+    const id = String(s.id || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    students.push({
+      ...s,
+      id,
+      maxAllowedRow: resolveMaxAllowedRow(s, rows, frontRowMaxIndex),
+    });
+  }
+
+  if (students.length === 0) {
+    return {
+      ok: true,
+      engine: "cloud_csp_seating_solver",
+      feasible: true,
+      verified: true,
+      rows,
+      cols,
+      hard_violation_count: 0,
+      height_inversions: 0,
+      assignments: [] as CloudSeatingAssignment[],
+      external_send: false as const,
+    };
+  }
+
+  if (students.length > rows * cols) {
+    return {
+      ok: true,
+      engine: "cloud_csp_seating_solver",
+      feasible: false,
+      verified: false,
+      rows,
+      cols,
+      reason: "insufficient_seats",
+      message: `学生人数（${students.length}）超过教室总座位数（${rows * cols}）。`,
+      assignments: [] as CloudSeatingAssignment[],
+      external_send: false as const,
+    };
+  }
+
+  // Necessary prefix-row capacity check
+  for (let r = 0; r < rows; r += 1) {
+    const countUpToR = students.filter((s) => s.maxAllowedRow <= r).length;
+    if (countUpToR > (r + 1) * cols) {
+      return {
+        ok: true,
+        engine: "cloud_csp_seating_solver",
+        feasible: false,
+        verified: false,
+        rows,
+        cols,
+        reason: "front_row_capacity_exceeded",
+        message: `前 ${r + 1} 排最多容纳 ${(r + 1) * cols} 人，但当前有 ${countUpToR} 位学生要求坐前 ${r + 1} 排。`,
+        assignments: [] as CloudSeatingAssignment[],
+        external_send: false as const,
+      };
+    }
+  }
+
+  const validIds = new Set(students.map((s) => s.id));
+  const { adj } = normalizeForbiddenPairs(params.forbidden_pairs, validIds);
+
+  // Height rank for soft front-to-back ordering
+  const heightSorted = [...students].sort((a, b) => {
+    const ha = typeof a.height_cm === "number" && Number.isFinite(a.height_cm) ? a.height_cm : 160;
+    const hb = typeof b.height_cm === "number" && Number.isFinite(b.height_cm) ? b.height_cm : 160;
+    return ha - hb || a.id.localeCompare(b.id);
+  });
+  const idealRowById = new Map<string, number>();
+  heightSorted.forEach((s, idx) => {
+    const naturalRow = Math.min(rows - 1, Math.floor(idx / cols));
+    idealRowById.set(s.id, Math.min(naturalRow, s.maxAllowedRow));
+  });
+
+  // Order variables by Most-Constrained-First (MRV): tightest row bound -> highest forbidden degree -> height -> id
+  const ordered = [...students].sort((a, b) => {
+    if (a.maxAllowedRow !== b.maxAllowedRow) return a.maxAllowedRow - b.maxAllowedRow;
+    const degDiff = (adj.get(b.id)?.size || 0) - (adj.get(a.id)?.size || 0);
+    if (degDiff !== 0) return degDiff;
+    const ha = typeof a.height_cm === "number" && Number.isFinite(a.height_cm) ? a.height_cm : 160;
+    const hb = typeof b.height_cm === "number" && Number.isFinite(b.height_cm) ? b.height_cm : 160;
+    if (ha !== hb) return ha - hb;
+    return a.id.localeCompare(b.id);
+  });
+
+  const orderedIndexById = new Map(ordered.map((s, idx) => [s.id, idx]));
+  const totalSeats = rows * cols;
+  const seatOccupiedBy = new Int32Array(totalSeats).fill(-1);
+  const placedSeat = new Int32Array(ordered.length).fill(-1);
+
+  const neighborSeats: number[][] = Array.from({ length: totalSeats }, (_, idx) => {
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    const list: number[] = [];
+    if (r > 0) list.push((r - 1) * cols + c);
+    if (r + 1 < rows) list.push((r + 1) * cols + c);
+    if (c > 0) list.push(r * cols + (c - 1));
+    if (c + 1 < cols) list.push(r * cols + (c + 1));
+    return list;
+  });
+
+  const forbiddenIndices: number[][] = ordered.map((s) =>
+    Array.from(adj.get(s.id) || [])
+      .map((nbId) => orderedIndexById.get(nbId))
+      .filter((v): v is number => v !== undefined),
+  );
+
+  // Precompute preferred seat order for each student
+  const candidateSeatsByVar: number[][] = ordered.map((s) => {
+    const idealRow = idealRowById.get(s.id) ?? 0;
+    const seats: number[] = [];
+    for (let r = 0; r <= s.maxAllowedRow; r += 1) {
+      for (let c = 0; c < cols; c += 1) seats.push(r * cols + c);
+    }
+    seats.sort((s1, s2) => {
+      const r1 = Math.floor(s1 / cols);
+      const r2 = Math.floor(s2 / cols);
+      const d1 = Math.abs(r1 - idealRow);
+      const d2 = Math.abs(r2 - idealRow);
+      if (d1 !== d2) return d1 - d2;
+      if (r1 !== r2) return r1 - r2;
+      return (s1 % cols) - (s2 % cols);
+    });
+    return seats;
+  });
+
+  const canPlaceAt = (varIdx: number, seatIdx: number): boolean => {
+    if (seatOccupiedBy[seatIdx] !== -1) return false;
+    const r = Math.floor(seatIdx / cols);
+    if (r > ordered[varIdx].maxAllowedRow) return false;
+    for (const nbSeat of neighborSeats[seatIdx]) {
+      const owner = seatOccupiedBy[nbSeat];
+      if (owner !== -1 && forbiddenIndices[varIdx].includes(owner)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  let visitedNodes = 0;
+  let solved = false;
+
+  const backtrack = (varIdx: number): boolean => {
+    if (varIdx === ordered.length) {
+      solved = true;
+      return true;
+    }
+    if (visitedNodes >= maxNodes) return false;
+    visitedNodes += 1;
+
+    for (const seatIdx of candidateSeatsByVar[varIdx]) {
+      if (!canPlaceAt(varIdx, seatIdx)) continue;
+      seatOccupiedBy[seatIdx] = varIdx;
+      placedSeat[varIdx] = seatIdx;
+
+      // Forward check: every unplaced forbidden neighbor must still have >= 1 legal seat
+      let forwardOk = true;
+      for (const nbVar of forbiddenIndices[varIdx]) {
+        if (placedSeat[nbVar] !== -1) continue;
+        let hasLegal = false;
+        for (const cand of candidateSeatsByVar[nbVar]) {
+          if (canPlaceAt(nbVar, cand)) {
+            hasLegal = true;
+            break;
+          }
+        }
+        if (!hasLegal) {
+          forwardOk = false;
+          break;
+        }
+      }
+
+      if (forwardOk && backtrack(varIdx + 1)) return true;
+
+      seatOccupiedBy[seatIdx] = -1;
+      placedSeat[varIdx] = -1;
+    }
+    return false;
+  };
+
+  backtrack(0);
+
+  if (!solved) {
+    return {
+      ok: true,
+      engine: "cloud_csp_seating_solver",
+      feasible: false,
+      verified: false,
+      rows,
+      cols,
+      reason: visitedNodes >= maxNodes ? "search_budget_exhausted" : "constraints_unsatisfiable",
+      message: "当前前排与避让约束组合在给定教室行列下无可行 0 违约解，建议放宽部分避让或调整排数。",
+      assignments: [] as CloudSeatingAssignment[],
+      external_send: false as const,
+    };
+  }
+
+  // Post-placement deterministic 2-swap height refinement (never breaks any hard constraint)
+  const calcHeightPenalty = (): number => {
+    let pen = 0;
+    for (let r = 0; r < rows - 1; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const u = seatOccupiedBy[r * cols + c];
+        const v = seatOccupiedBy[(r + 1) * cols + c];
+        if (u === -1 || v === -1) continue;
+        const hu = ordered[u].height_cm;
+        const hv = ordered[v].height_cm;
+        if (typeof hu === "number" && typeof hv === "number" && Number.isFinite(hu) && Number.isFinite(hv) && hu > hv + 6) {
+          pen += hu - hv;
+        }
+      }
+    }
+    return pen;
+  };
+
+  let bestPenalty = calcHeightPenalty();
+  for (let pass = 0; pass < 6 && bestPenalty > 0; pass += 1) {
+    let improved = false;
+    for (let i = 0; i < ordered.length; i += 1) {
+      for (let j = i + 1; j < ordered.length; j += 1) {
+        const si = placedSeat[i];
+        const sj = placedSeat[j];
+        const ri = Math.floor(si / cols);
+        const rj = Math.floor(sj / cols);
+        if (rj > ordered[i].maxAllowedRow || ri > ordered[j].maxAllowedRow) continue;
+        // Temporarily swap
+        seatOccupiedBy[si] = j;
+        seatOccupiedBy[sj] = i;
+        placedSeat[i] = sj;
+        placedSeat[j] = si;
+        const hardOk =
+          !neighborSeats[sj].some((ns) => seatOccupiedBy[ns] !== -1 && forbiddenIndices[i].includes(seatOccupiedBy[ns])) &&
+          !neighborSeats[si].some((ns) => seatOccupiedBy[ns] !== -1 && forbiddenIndices[j].includes(seatOccupiedBy[ns]));
+        const nextPenalty = hardOk ? calcHeightPenalty() : Number.POSITIVE_INFINITY;
+        if (hardOk && nextPenalty < bestPenalty) {
+          bestPenalty = nextPenalty;
+          improved = true;
+        } else {
+          seatOccupiedBy[si] = i;
+          seatOccupiedBy[sj] = j;
+          placedSeat[i] = si;
+          placedSeat[j] = sj;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+
+  const assignments: CloudSeatingAssignment[] = ordered
+    .map((s, idx) => {
+      const seatIdx = placedSeat[idx];
+      const r = Math.floor(seatIdx / cols);
+      const c = seatIdx % cols;
+      return {
+        student_id: s.id,
+        name: s.name || s.id,
+        row: r,
+        col: c,
+        front_row: Boolean(s.needs_front_row || s.front_row || s.maxAllowedRow <= frontRowMaxIndex),
+      };
+    })
+    .sort((a, b) => a.row - b.row || a.col - b.col);
+
+  const check = verifyCloudSeatingChart({
+    rows,
+    cols,
+    students: params.students,
+    assignments,
+    forbidden_pairs: params.forbidden_pairs,
+    front_row_max_index: frontRowMaxIndex,
+  });
+
+  return {
+    ok: true,
+    engine: "cloud_csp_seating_solver",
+    feasible: check.verified,
+    verified: check.verified,
+    rows,
+    cols,
+    hard_violation_count: check.hard_violation_count,
+    height_inversions: check.height_inversions,
+    assignments,
+    violations: check.violations,
+    external_send: false as const,
+  };
+}
+
+export interface CloudGroupStudent {
+  id: string;
+  name?: string;
+  score?: number;
+  gender?: string;
+}
+
+export function verifyCloudBalancedGroups(params: {
+  students: CloudGroupStudent[];
+  groups: Array<{
+    group_index?: number;
+    member_ids?: string[];
+    members?: Array<{ student_id?: string; id?: string }>;
+  }>;
+  forbidden_pairs?: Array<[string, string]>;
+  max_size_diff?: number;
+}) {
+  const students = Array.isArray(params.students) ? params.students : [];
+  const groups = Array.isArray(params.groups) ? params.groups : [];
+  const maxSizeDiff = Math.max(0, Math.floor(Number(params.max_size_diff ?? 1)));
+
+  const studentMap = new Map<string, CloudGroupStudent>();
+  for (const s of students) {
+    const id = String(s.id || "").trim();
+    if (id && !studentMap.has(id)) studentMap.set(id, { ...s, id });
+  }
+  const validIds = new Set(studentMap.keys());
+  const { uniquePairs } = normalizeForbiddenPairs(params.forbidden_pairs, validIds);
+
+  const violations: DeterministicIssue[] = [];
+  const studentGroup = new Map<string, number>();
+  const groupLabels: number[] = [];
+  const groupStats: Array<{ group_index: number; size: number; mean_score: number | null }> = [];
+  const sizes: number[] = [];
+  const means: number[] = [];
+
+  groups.forEach((grp, idx) => {
+    const gIndex = typeof grp.group_index === "number" ? grp.group_index : idx + 1;
+    groupLabels.push(gIndex);
+    const ids = Array.isArray(grp.member_ids)
+      ? grp.member_ids.map((x) => String(x || "").trim()).filter(Boolean)
+      : Array.isArray(grp.members)
+        ? grp.members.map((m) => String(m.student_id || m.id || "").trim()).filter(Boolean)
+        : [];
+    const scores: number[] = [];
+    for (const sid of ids) {
+      const st = studentMap.get(sid);
+      if (!st) {
+        violations.push({ code: "unknown_student_id", student_id: sid, group_index: gIndex, message: `第 ${gIndex} 组包含名册外学生 ID: ${sid}` });
+        continue;
+      }
+      if (studentGroup.has(sid)) {
+        violations.push({ code: "duplicate_student_group", student_id: sid, group_index: gIndex, message: `学生 ${st.name || sid} 被重复分进多个小组。` });
+        continue;
+      }
+      studentGroup.set(sid, idx);
+      if (typeof st.score === "number" && Number.isFinite(st.score)) scores.push(st.score);
+    }
+    const mean = scores.length > 0 ? round2(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
+    if (mean !== null) means.push(mean);
+    sizes.push(ids.length);
+    groupStats.push({ group_index: gIndex, size: ids.length, mean_score: mean });
+  });
+
+  for (const [sid, st] of studentMap.entries()) {
+    if (!studentGroup.has(sid)) {
+      violations.push({ code: "missing_student_group", student_id: sid, message: `遗漏学生 ${st.name || sid}，未分配到任何小组。` });
+    }
+  }
+
+  if (sizes.length >= 2) {
+    const diff = Math.max(...sizes) - Math.min(...sizes);
+    if (diff > maxSizeDiff) {
+      violations.push({
+        code: "group_size_imbalance",
+        max_size: Math.max(...sizes),
+        min_size: Math.min(...sizes),
+        message: `各小组人数不均衡（最大 ${Math.max(...sizes)} 人，最小 ${Math.min(...sizes)} 人，允许差值 ≤ ${maxSizeDiff}）。`,
+      });
+    }
+  }
+
+  for (const [a, b] of uniquePairs) {
+    const ga = studentGroup.get(a);
+    const gb = studentGroup.get(b);
+    if (ga !== undefined && ga === gb) {
+      const nameA = studentMap.get(a)?.name || a;
+      const nameB = studentMap.get(b)?.name || b;
+      const displayLabel = groupLabels[ga] ?? ga + 1;
+      violations.push({
+        code: "forbidden_pair_same_group",
+        student_a: a,
+        student_b: b,
+        group_index: displayLabel,
+        message: `避让约束违约：${nameA} 与 ${nameB} 被分在同一组（第 ${displayLabel} 组）。`,
+      });
+    }
+  }
+
+  const meanScoreSpread = means.length >= 2 ? round2(Math.max(...means) - Math.min(...means)) : 0;
+
+  return {
+    ok: true,
+    engine: "cloud_groups_verifier",
+    verified: violations.length === 0,
+    student_count: studentMap.size,
+    group_count: groups.length,
+    mean_score_spread: meanScoreSpread,
+    group_stats: groupStats,
+    violations,
+    external_send: false as const,
+  };
+}
+
+export function solveCloudBalancedGroups(params: {
+  students: CloudGroupStudent[];
+  group_count: number;
+  forbidden_pairs?: Array<[string, string]>;
+  max_backtrack_nodes?: number;
+}) {
+  const rawStudents = Array.isArray(params.students) ? params.students : [];
+  const seen = new Set<string>();
+  const students: CloudGroupStudent[] = [];
+  for (const s of rawStudents) {
+    const id = String(s.id || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    students.push({ ...s, id });
+  }
+
+  const groupCount = Math.floor(Number(params.group_count || 0));
+  if (students.length === 0 || groupCount < 1 || groupCount > students.length) {
+    return {
+      ok: true,
+      engine: "cloud_balanced_groups_solver",
+      feasible: false,
+      verified: false,
+      group_count: groupCount,
+      reason: "invalid_group_count",
+      message: `分组数（${groupCount}）必须在 1 到学生人数（${students.length}）之间。`,
+      groups: [],
+      external_send: false as const,
+    };
+  }
+
+  const validIds = new Set(students.map((s) => s.id));
+  const { adj } = normalizeForbiddenPairs(params.forbidden_pairs, validIds);
+  const maxNodes = Math.max(500, Math.min(40_000, Math.floor(Number(params.max_backtrack_nodes || 12_000))));
+
+  const baseSize = Math.floor(students.length / groupCount);
+  const extraCount = students.length % groupCount;
+  const targetSizes = Array.from({ length: groupCount }, (_, g) => baseSize + (g < extraCount ? 1 : 0));
+
+  const scoredStudents = students.filter((s) => typeof s.score === "number" && Number.isFinite(s.score));
+  const globalMean =
+    scoredStudents.length > 0
+      ? scoredStudents.reduce((acc, s) => acc + Number(s.score || 0), 0) / scoredStudents.length
+      : 0;
+
+  // Order most-constrained students first, breaking ties by descending score & deterministic ID
+  const ordered = [...students].sort((a, b) => {
+    const degDiff = (adj.get(b.id)?.size || 0) - (adj.get(a.id)?.size || 0);
+    if (degDiff !== 0) return degDiff;
+    const sa = typeof a.score === "number" && Number.isFinite(a.score) ? a.score : globalMean;
+    const sb = typeof b.score === "number" && Number.isFinite(b.score) ? b.score : globalMean;
+    if (sb !== sa) return sb - sa;
+    return a.id.localeCompare(b.id);
+  });
+
+  const idxById = new Map(ordered.map((s, idx) => [s.id, idx]));
+  const forbiddenIdx: number[][] = ordered.map((s) =>
+    Array.from(adj.get(s.id) || [])
+      .map((nbId) => idxById.get(nbId))
+      .filter((v): v is number => v !== undefined),
+  );
+
+  const assignment = new Int32Array(ordered.length).fill(-1);
+  const groupCounts = new Int32Array(groupCount);
+  const groupScoreSums = new Float64Array(groupCount);
+  const groupScoredCounts = new Int32Array(groupCount);
+  let visitedNodes = 0;
+
+  const canAssignToGroup = (sIdx: number, gIdx: number): boolean => {
+    if (groupCounts[gIdx] >= targetSizes[gIdx]) return false;
+    for (const nb of forbiddenIdx[sIdx]) {
+      if (assignment[nb] === gIdx) return false;
+    }
+    return true;
+  };
+
+  const backtrack = (sIdx: number): boolean => {
+    if (sIdx === ordered.length) return true;
+    if (visitedNodes >= maxNodes) return false;
+    visitedNodes += 1;
+
+    const st = ordered[sIdx];
+    const hasScore = typeof st.score === "number" && Number.isFinite(st.score);
+    const sc = hasScore ? Number(st.score) : globalMean;
+
+    // Order eligible groups to keep running group means balanced around globalMean
+    const candidateGroups: number[] = [];
+    for (let g = 0; g < groupCount; g += 1) {
+      if (canAssignToGroup(sIdx, g)) candidateGroups.push(g);
+    }
+    candidateGroups.sort((g1, g2) => {
+      const m1 = (groupScoreSums[g1] + sc) / (groupScoredCounts[g1] + 1);
+      const m2 = (groupScoreSums[g2] + sc) / (groupScoredCounts[g2] + 1);
+      const d1 = Math.abs(m1 - globalMean);
+      const d2 = Math.abs(m2 - globalMean);
+      if (Math.abs(d1 - d2) > 1e-9) return d1 - d2;
+      if (groupCounts[g1] !== groupCounts[g2]) return groupCounts[g1] - groupCounts[g2];
+      return g1 - g2;
+    });
+
+    for (const g of candidateGroups) {
+      assignment[sIdx] = g;
+      groupCounts[g] += 1;
+      if (hasScore) {
+        groupScoreSums[g] += sc;
+        groupScoredCounts[g] += 1;
+      }
+
+      if (backtrack(sIdx + 1)) return true;
+
+      assignment[sIdx] = -1;
+      groupCounts[g] -= 1;
+      if (hasScore) {
+        groupScoreSums[g] -= sc;
+        groupScoredCounts[g] -= 1;
+      }
+    }
+    return false;
+  };
+
+  const found = backtrack(0);
+  if (!found) {
+    return {
+      ok: true,
+      engine: "cloud_balanced_groups_solver",
+      feasible: false,
+      verified: false,
+      group_count: groupCount,
+      reason: visitedNodes >= maxNodes ? "search_budget_exhausted" : "constraints_unsatisfiable",
+      message: `在 ${groupCount} 个小组下无法同时满足全部避让与人数均衡约束。`,
+      groups: [],
+      external_send: false as const,
+    };
+  }
+
+  // Phase 2: Deterministic 2-opt swap search minimizing (mean_score_spread, mean_variance) with 0 forbidden conflicts
+  const evalBalance = (): { spread: number; variance: number } => {
+    let minM = Number.POSITIVE_INFINITY;
+    let maxM = Number.NEGATIVE_INFINITY;
+    let varSum = 0;
+    let active = 0;
+    for (let g = 0; g < groupCount; g += 1) {
+      if (groupScoredCounts[g] === 0) continue;
+      const m = groupScoreSums[g] / groupScoredCounts[g];
+      if (m < minM) minM = m;
+      if (m > maxM) maxM = m;
+      varSum += (m - globalMean) ** 2;
+      active += 1;
+    }
+    if (active < 2) return { spread: 0, variance: 0 };
+    return { spread: maxM - minM, variance: varSum / active };
+  };
+
+  let bestMetric = evalBalance();
+  for (let iter = 0; iter < 150 && bestMetric.spread > 1e-6; iter += 1) {
+    let bestSwap: { i: number; j: number; metric: { spread: number; variance: number } } | null = null;
+    for (let i = 0; i < ordered.length; i += 1) {
+      const gi = assignment[i];
+      const siHas = typeof ordered[i].score === "number" && Number.isFinite(ordered[i].score);
+      const siVal = siHas ? Number(ordered[i].score) : 0;
+      for (let j = i + 1; j < ordered.length; j += 1) {
+        const gj = assignment[j];
+        if (gi === gj) continue;
+        // Check zero forbidden conflicts after swapping i <-> j
+        if (forbiddenIdx[i].some((nb) => nb !== j && assignment[nb] === gj)) continue;
+        if (forbiddenIdx[j].some((nb) => nb !== i && assignment[nb] === gi)) continue;
+
+        const sjHas = typeof ordered[j].score === "number" && Number.isFinite(ordered[j].score);
+        const sjVal = sjHas ? Number(ordered[j].score) : 0;
+        if (!siHas && !sjHas) continue;
+
+        // Apply tentative swap
+        if (siHas) {
+          groupScoreSums[gi] -= siVal;
+          groupScoredCounts[gi] -= 1;
+          groupScoreSums[gj] += siVal;
+          groupScoredCounts[gj] += 1;
+        }
+        if (sjHas) {
+          groupScoreSums[gj] -= sjVal;
+          groupScoredCounts[gj] -= 1;
+          groupScoreSums[gi] += sjVal;
+          groupScoredCounts[gi] += 1;
+        }
+        const candMetric = evalBalance();
+        // Revert tentative swap
+        if (siHas) {
+          groupScoreSums[gi] += siVal;
+          groupScoredCounts[gi] += 1;
+          groupScoreSums[gj] -= siVal;
+          groupScoredCounts[gj] -= 1;
+        }
+        if (sjHas) {
+          groupScoreSums[gj] += sjVal;
+          groupScoredCounts[gj] += 1;
+          groupScoreSums[gi] -= sjVal;
+          groupScoredCounts[gi] -= 1;
+        }
+
+        const better =
+          candMetric.spread + 1e-9 < (bestSwap ? bestSwap.metric.spread : bestMetric.spread) ||
+          (Math.abs(candMetric.spread - (bestSwap ? bestSwap.metric.spread : bestMetric.spread)) <= 1e-9 &&
+            candMetric.variance + 1e-9 < (bestSwap ? bestSwap.metric.variance : bestMetric.variance));
+        if (better) {
+          bestSwap = { i, j, metric: candMetric };
+        }
+      }
+    }
+    if (!bestSwap) break;
+    const { i, j } = bestSwap;
+    const gi = assignment[i];
+    const gj = assignment[j];
+    const siHas = typeof ordered[i].score === "number" && Number.isFinite(ordered[i].score);
+    const sjHas = typeof ordered[j].score === "number" && Number.isFinite(ordered[j].score);
+    if (siHas) {
+      const v = Number(ordered[i].score);
+      groupScoreSums[gi] -= v;
+      groupScoredCounts[gi] -= 1;
+      groupScoreSums[gj] += v;
+      groupScoredCounts[gj] += 1;
+    }
+    if (sjHas) {
+      const v = Number(ordered[j].score);
+      groupScoreSums[gj] -= v;
+      groupScoredCounts[gj] -= 1;
+      groupScoreSums[gi] += v;
+      groupScoredCounts[gi] += 1;
+    }
+    assignment[i] = gj;
+    assignment[j] = gi;
+    bestMetric = bestSwap.metric;
+  }
+
+  const builtGroups = Array.from({ length: groupCount }, (_, g) => {
+    const members = ordered
+      .filter((_, idx) => assignment[idx] === g)
+      .sort((a, b) => (Number(b.score ?? -Infinity) - Number(a.score ?? -Infinity)) || a.id.localeCompare(b.id))
+      .map((s) => ({
+        student_id: s.id,
+        name: s.name || s.id,
+        score: typeof s.score === "number" && Number.isFinite(s.score) ? s.score : null,
+      }));
+    const sc = members.map((m) => m.score).filter((v): v is number => v !== null);
+    return {
+      group_index: g + 1,
+      size: members.length,
+      mean_score: sc.length > 0 ? round2(sc.reduce((a, b) => a + b, 0) / sc.length) : null,
+      members,
+    };
+  });
+
+  const check = verifyCloudBalancedGroups({
+    students: params.students,
+    groups: builtGroups,
+    forbidden_pairs: params.forbidden_pairs,
+  });
+
+  return {
+    ok: true,
+    engine: "cloud_balanced_groups_solver",
+    feasible: check.verified,
+    verified: check.verified,
+    group_count: groupCount,
+    mean_score_spread: check.mean_score_spread,
+    groups: builtGroups,
+    violations: check.violations,
     external_send: false as const,
   };
 }
