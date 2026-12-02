@@ -6,10 +6,10 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "8e7bc17011e3a6748c4075ad310ad7b71fd8cc75",
+    "core_commit": "c1ff2ed4e01081e0c189458e43c8b8a3cd21f9b1",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:77620d231afc4d30af23fc004691a73352be7dd45ebc2d7efe4651dd8fd0f069",
-    "runtime_component_manifest_hash": "sha256:fee8bf7ab5b453976fbc643a9ebbac22e9e2c785308c5e3d378ff185714931be",
+    "component_manifest_hash": "sha256:6dfba196f7374dff7b7ec8aab0f8876f6cac621ba3eadd764ed50a42ed56d0bf",
+    "runtime_component_manifest_hash": "sha256:63146a7c03e65283d74d996eb85d463681537715d81635f6c683e72181358b54",
     "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
@@ -293,7 +293,10 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/480",
     "https://github.com/PIGU-PPPgu/edupi/pull/482",
     "https://github.com/PIGU-PPPgu/edupi/pull/481",
-    "https://github.com/PIGU-PPPgu/edupi/pull/483"
+    "https://github.com/PIGU-PPPgu/edupi/pull/483",
+    "https://github.com/PIGU-PPPgu/edupi/pull/484",
+    "https://github.com/PIGU-PPPgu/edupi/pull/485",
+    "https://github.com/PIGU-PPPgu/edupi/pull/486"
   ],
-  "change_note": "Pins merged Core v2 main 8e7bc170 (PR #484 cross-spawn@7.1.2 security fix on top of PR #483 e635ef58): ADR-072 clean-sweep single Pi microkernel (./extensions/edupi_kernel.ts, 1 unified Context Compiler + 8 orthogonal tools), zero-mutation IDF full-guide 47-skill registry, isolated Python science sandbox (SymPy/OR-Tools/python-docx), dual-speed GVR verification & repair, and calendar T-1..T-7 anticipatory local artifact delivery (external_send=false)."
+  "change_note": "Pins merged Core v2 Wave 2 main c1ff2ed4 (PR #486 on top of PR #485/#484/#483): full Office 3-piece delivery (real .docx/.xlsx/.pptx + independent verify_artifact with strict Excel formula grammar & PPTX speaker-notes readback), K12 SymPy equation systems/inequalities/step-by-step domain-preserving verifier, R04 1:1 full-width punctuation verbatim slice fix, python-pptx sandbox bootstrap, and ws@8.23.1 security override (external_send=false)."
 }
