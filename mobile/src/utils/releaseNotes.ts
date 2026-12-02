@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 52;
+  return 53;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 53,
+    version: '1.0.0',
+    date: '2026-12-02',
+    title: '聊天气泡附件卡片化升级：告别万字文档刷屏，轻点可按需预览原文',
+    summary: '发送 Word/PDF/PPT/Excel 试卷或课件后，用户气泡不再把上万字解析正文整段摊开刷屏，而是自动收纳为轻巧的文件卡片（显示格式徽章、文件名与已解析字数），下方只保留你输入的那句话，同时完整保留小派多轮改题记忆；历史已发消息同步生效。',
+    highlights: [
+      {
+        icon: 'doc.text.fill',
+        title: '紧凑文件卡片取代整篇文档刷屏',
+        desc: '自动识别并折叠「附件内容」提取正文，气泡顶部呈现清晰的 WORD/PDF/PPT/EXCEL/图片 卡片与解析字数，对话清爽直观。',
+      },
+      {
+        icon: 'chevron.down.circle.fill',
+        title: '默认折叠、点按展开小窗核对原文',
+        desc: '需要确认文件提取内容时，轻点文件卡片即可在紧凑滚动框内预览正文，再次点击收起，不打断浏览节奏。',
+      },
+      {
+        icon: 'sparkles',
+        title: '多轮追问上下文完整无损 + 历史消息自动美化',
+        desc: '小派依然掌握完整试卷正文方便持续改题、调间距与出变式，且此前已发送的带附件历史记录打开即自动折叠为卡片。',
+      },
+    ],
+  },
   {
     build_number: 52,
     version: '1.0.0',

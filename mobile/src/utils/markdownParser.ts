@@ -501,3 +501,114 @@ export function extractQuestionBankLinks(markdown: string): QuestionBankExtracte
   }
   return results.slice(0, 4);
 }
+
+export interface ParsedUserAttachment {
+  kind: 'image' | 'file';
+  name: string;
+  badge: string;
+  extractedText?: string;
+  charCount: number;
+}
+
+export interface ParsedUserMessage {
+  text: string;
+  attachments: ParsedUserAttachment[];
+}
+
+function resolveAttachmentBadge(kind: 'image' | 'file', name: string): string {
+  if (kind === 'image') return '图片';
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.docx') || lower.endsWith('.doc')) return 'WORD';
+  if (lower.endsWith('.pdf')) return 'PDF';
+  if (lower.endsWith('.pptx') || lower.endsWith('.ppt')) return 'PPT';
+  if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) return 'EXCEL';
+  if (lower.endsWith('.zip') || lower.endsWith('.rar')) return 'ZIP';
+  return '文档';
+}
+
+/**
+ * Separates user prompt text from persisted attachment headers (`📎 附件：...`) and extracted
+ * document blocks (`--- 附件内容：filename ---`) so user chat bubbles render compact file cards
+ * instead of dumping 10,000+ characters of parsed document text into the conversation thread.
+ */
+export function parseUserMessageAttachments(rawContent: string): ParsedUserMessage {
+  const raw = rawContent || '';
+  if (!raw.includes('📎 附件：') && !raw.includes('--- 附件内容：')) {
+    return { text: raw, attachments: [] };
+  }
+
+  const badgeMatch = /\n*📎 附件：/.exec(raw);
+  const blockMatch = /\n*--- 附件内容：[^\n]+ ---/.exec(raw);
+  const candidates = [badgeMatch?.index, blockMatch?.index].filter(
+    (v): v is number => typeof v === 'number' && v >= 0,
+  );
+  if (candidates.length === 0) {
+    return { text: raw, attachments: [] };
+  }
+
+  const cutIdx = Math.min(...candidates);
+  const userText = raw.slice(0, cutIdx).trim();
+  const tail = raw.slice(cutIdx);
+
+  const attachments: ParsedUserAttachment[] = [];
+  const byName = new Map<string, ParsedUserAttachment>();
+
+  // 1. Parse header summary line: `📎 附件：🖼 a.jpg · 📄 b.docx`
+  const headerLineMatch = /📎 附件：([^\n]+)/.exec(tail);
+  if (headerLineMatch) {
+    const items = headerLineMatch[1]
+      .split(/\s+·\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const item of items) {
+      const isImg = item.startsWith('🖼');
+      const cleanName = item.replace(/^(?:🖼|📄)\s*/u, '').trim() || '附件';
+      const kind: 'image' | 'file' = isImg ? 'image' : 'file';
+      const entry: ParsedUserAttachment = {
+        kind,
+        name: cleanName,
+        badge: resolveAttachmentBadge(kind, cleanName),
+        charCount: 0,
+      };
+      attachments.push(entry);
+      if (!byName.has(cleanName)) {
+        byName.set(cleanName, entry);
+      }
+    }
+  }
+
+  // 2. Parse extracted text blocks: `--- 附件内容：<name> ---\n<content>`
+  const blockRe = /--- 附件内容：([^\n]+?) ---\r?\n?/g;
+  const blockHits: { name: string; contentStart: number; matchStart: number }[] = [];
+  let bm: RegExpExecArray | null;
+  while ((bm = blockRe.exec(tail)) !== null) {
+    blockHits.push({
+      name: bm[1].trim(),
+      contentStart: bm.index + bm[0].length,
+      matchStart: bm.index,
+    });
+  }
+
+  for (let i = 0; i < blockHits.length; i += 1) {
+    const hit = blockHits[i];
+    const nextStart = i + 1 < blockHits.length ? blockHits[i + 1].matchStart : tail.length;
+    const extracted = tail.slice(hit.contentStart, nextStart).trim();
+    let target = byName.get(hit.name);
+    if (!target) {
+      target = {
+        kind: 'file',
+        name: hit.name || '附件',
+        badge: resolveAttachmentBadge('file', hit.name),
+        charCount: 0,
+      };
+      attachments.push(target);
+      byName.set(hit.name, target);
+    }
+    if (extracted) {
+      target.extractedText = extracted;
+      target.charCount = extracted.length;
+    }
+  }
+
+  return { text: userText, attachments };
+}

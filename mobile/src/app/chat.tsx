@@ -1113,6 +1113,11 @@ export default function ChatModalScreen() {
         setDraft('');
         setAttachments([]);
       }
+      const optAttBadges = atts.map((a) => `${a.kind === 'image' ? '🖼' : '📄'} ${a.name}`);
+      const optUserContent = [
+        content || (atts.length > 0 ? `请查看并分析我上传的 ${atts.length} 份附件。` : ''),
+        ...(optAttBadges.length > 0 ? [`\n📎 附件：${optAttBadges.join(' · ')}`] : []),
+      ].join('\n');
       setMessages((prev) => {
         const updatedPrev = opts.steerMessageId
           ? prev.map((m) =>
@@ -1125,7 +1130,7 @@ export default function ChatModalScreen() {
             message_id: optUserId,
             session_id: activeSessionId || 'pending',
             role: 'user',
-            content: content || (atts.length > 0 ? `[附件：${atts.map((a) => a.name).join('、')}]` : ''),
+            content: optUserContent,
             status: 'completed',
             runner_kind: null,
             runner_id: null,

@@ -1544,3 +1544,23 @@
     - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b52`（`236M`）与 `mobile/ios/`（`701M`），共释放 **`937MB`**，当前磁盘可用 **`644Gi`**。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (52)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 打开之前包含菁优网组卷链接的聊天记录，确认回复正文下方自动出现「菁优网组卷：北师大版七上第五章《一元一次方程》 · 打开 →」大卡片；2) 分别点击内联链接与直达卡片，确认顺滑全屏弹出内置浏览器并自动加载 `https://www.jyeoo.com/...`；3) 登录一次后点官网下载按钮，核对底部三键快捷坞并点「带回对话给小派」回到原对话自动解析试卷。
+
+
+### M65 用户聊天气泡附件折叠卡片化（告别万字文档正文刷屏）× iOS TestFlight `1.0.0 (53)`（2026-12-02）
+- **状态**：**前端附件拆离解析、折叠文件卡片、乐观发送对齐、TestFlight `1.0.0 (53)` 上传、`edupi.app_releases` Build 53 同步及 937MB 本地构建产物清理全部完成**；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装复测由用户核对。
+- **问题根因**：
+  - 服务端 `edupi-mobile-chat/index.ts` 为保留多轮上下文，将上传文档解析出的全文以 `📎 附件：...` + `--- 附件内容：<文件名> ---` 拼入 `chat_messages.content`（实测 20:41 用户发送 `吴林璋_2026年初中数学试卷.docx` 达 10,169 字）；
+  - 前端 `ChatMessageBubble.tsx` 原样渲染整段 `msg.content`，导致上万字提取正文全部摊开在用户聊天气泡里刷屏。
+- **核心改动**：
+  1. **用户消息附件纯解析器**（`mobile/src/utils/markdownParser.ts`）：新增 `parseUserMessageAttachments()`，无损拆离用户真实提问文本、附件格式徽章（`WORD/PDF/PPT/EXCEL/ZIP/图片/文档`）、文件名、解析字数与提取正文，兼容单/多附件混合及所有历史记录，不改动数据库结构且完整保留多轮 AI 记忆。
+  2. **紧凑折叠附件卡片与 0ms 乐观发送一致**（`mobile/src/components/ChatMessageBubble.tsx`、`mobile/src/app/chat.tsx`）：用户气泡顶部渲染精简文件卡片（默认折叠提取正文，轻点可展开 200pt 滚动小窗核对原文），下方仅显示老师自己的提问；同步对齐 `chat.tsx` 0ms 乐观发送用户气泡格式，发送前后无缝衔接无跳动。
+  3. **Build 53 配置与发布日志**（`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：升级 `buildNumber: "53"` 并补充 Build 53 说明。
+- **验证与实测证据（2026-12-02）**：
+  - **静态门禁、单测与品牌净度**：`cd mobile && npx tsc --noEmit`（0 错误）、`npx expo lint`（0 错误 0 警告）、使用 20:41 真实试卷消息结构及图片+多文档混合消息跑 `parseUserMessageAttachments` 单测通过（`M65_USER_ATTACHMENT_TESTS_PASSED`）、`BRAND_HYGIENE_OK`（0 命中）。
+  - **iOS Release 编译、TestFlight `1.0.0 (53)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`53`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 20:58:11 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `53`（`version=1.0.0`, `hl_cnt=3`, `published_at=2026-12-02T12:58:45.327591+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b53`（`236M`）与 `mobile/ios/`（`701M`），共释放 **`937MB`**，当前磁盘可用 **`641Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (53)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 打开刚才发送 `吴林璋_2026年初中数学试卷.docx` 的历史对话，确认万字正文自动收纳为紧凑 `WORD` 卡片、下方仅显示你的提问；2) 轻点卡片确认可按需展开/收起小窗预览；3) 新发一份带文件消息确认 0ms 乐观气泡到落库气泡全程一致无刷屏。

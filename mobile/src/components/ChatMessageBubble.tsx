@@ -3,7 +3,7 @@
 //   or streaming tokens on the latest turn NEVER re-parses or re-renders older bubbles!
 // - Adds 1-tap "存记忆" action alongside Copy / Speak / Regenerate / Fork / Share / Export Word-PPT-PDF.
 import React, { useMemo, useState } from 'react';
-import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 
 import type {
   ChatRuntimeSummary,
@@ -43,7 +43,10 @@ import {
 } from '@/ui';
 import { extractFilesFromMarkdown } from '@/utils/chatFileBlocks';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
-import { extractQuestionBankLinks } from '@/utils/markdownParser';
+import {
+  extractQuestionBankLinks,
+  parseUserMessageAttachments,
+} from '@/utils/markdownParser';
 
 const TOOL_LABELS: Record<string, string> = {
   read_students: '查询学生档案',
@@ -140,6 +143,12 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   const { colors, radii, spacing, typography } = useTheme();
   const reducedMotion = useReducedMotion();
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
+  const [expandedUserAttIdx, setExpandedUserAttIdx] = useState<number | null>(null);
+
+  const userParsed = useMemo(() => {
+    if (msg.role !== 'user') return null;
+    return parseUserMessageAttachments(msg.content || '');
+  }, [msg.content, msg.role]);
 
   const parsed = useMemo(() => {
     if (msg.role === 'user') return null;
@@ -163,20 +172,121 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   }, [msg.content, msg.role]);
 
   if (msg.role === 'user') {
+    const userAttachments = userParsed?.attachments ?? [];
+    const userDisplayText = userParsed?.text ?? (msg.content || '');
     return (
       <View style={styles.userRow}>
-        <View
-          style={[
-            styles.userBubble,
-            {
-              backgroundColor: colors.surfaceSoft,
-              borderColor: colors.border,
-              borderRadius: radii.lg,
-            },
-          ]}>
-          <Text selectable style={[typography.body, { color: colors.text }]}>
-            {msg.content}
-          </Text>
+        <View style={styles.userColumn}>
+          {userAttachments.length > 0 ? (
+            <View style={styles.userAttachmentStack}>
+              {userAttachments.map((att, idx) => {
+                const canPreview = Boolean(att.extractedText);
+                const isExpanded = canPreview && expandedUserAttIdx === idx;
+                return (
+                  <View
+                    key={`${att.name}-${idx}`}
+                    style={[
+                      styles.userAttCard,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <Pressable
+                      disabled={!canPreview}
+                      accessibilityRole={canPreview ? 'button' : undefined}
+                      onPress={() => {
+                        if (!canPreview) return;
+                        triggerLightHaptic();
+                        configureSpringLayout(reducedMotion);
+                        setExpandedUserAttIdx((prev) => (prev === idx ? null : idx));
+                      }}
+                      style={({ pressed }) => [
+                        styles.userAttHeader,
+                        { opacity: canPreview && pressed ? 0.7 : 1 },
+                      ]}>
+                      <View
+                        style={[
+                          styles.userAttBadge,
+                          { backgroundColor: colors.accentSoft, borderRadius: radii.sm },
+                        ]}>
+                        <Text style={[styles.userAttBadgeText, { color: colors.accent }]}>
+                          {att.badge}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, gap: 1 }}>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            typography.footnote,
+                            { color: colors.text, fontWeight: '600' },
+                          ]}>
+                          {att.name}
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          style={[typography.caption2, { color: colors.textMuted }]}>
+                          {canPreview
+                            ? `已解析 ${att.charCount.toLocaleString()} 字 · ${isExpanded ? '收起原文' : '点按查看原文'}`
+                            : att.kind === 'image'
+                              ? '图片附件'
+                              : '文件附件'}
+                        </Text>
+                      </View>
+                      {canPreview ? (
+                        <SymbolIcon
+                          name={isExpanded ? 'chevron.up' : 'chevron.down'}
+                          size={12}
+                          color={colors.textMuted}
+                        />
+                      ) : null}
+                    </Pressable>
+
+                    {isExpanded && att.extractedText ? (
+                      <View
+                        style={[
+                          styles.userAttPreviewWrap,
+                          { borderTopColor: colors.separator },
+                        ]}>
+                        <ScrollView
+                          nestedScrollEnabled
+                          showsVerticalScrollIndicator
+                          style={styles.userAttPreviewScroll}>
+                          <Text
+                            selectable
+                            style={[
+                              typography.caption1,
+                              { color: colors.textMuted, lineHeight: 18 },
+                            ]}>
+                            {att.extractedText.length > 4000
+                              ? `${att.extractedText.slice(0, 4000)}\n\n……（共 ${att.charCount.toLocaleString()} 字，已完整发给小派）`
+                              : att.extractedText}
+                          </Text>
+                        </ScrollView>
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+
+          {userDisplayText ? (
+            <View
+              style={[
+                styles.userBubble,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.lg,
+                },
+              ]}>
+              <Text selectable style={[typography.body, { color: colors.text }]}>
+                {userDisplayText}
+              </Text>
+            </View>
+          ) : null}
         </View>
       </View>
     );
@@ -560,8 +670,45 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'flex-end',
   },
+  userColumn: {
+    maxWidth: '88%',
+    alignItems: 'flex-end',
+    gap: 6,
+  },
+  userAttachmentStack: {
+    width: '100%',
+    gap: 6,
+  },
+  userAttCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    minWidth: 210,
+  },
+  userAttHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  userAttBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+  },
+  userAttBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  userAttPreviewWrap: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  userAttPreviewScroll: {
+    maxHeight: 200,
+  },
   userBubble: {
-    maxWidth: '84%',
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderWidth: StyleSheet.hairlineWidth,
