@@ -1503,3 +1503,23 @@
     - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b51`（`236M`）与 `mobile/ios/`（`701M`），共释放 **`937MB`**，当前磁盘可用 **`647Gi`**。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (51)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 在「设置 → 题库与教学资源」点菁优网「打开网页」或直接点对话中小派返回的菁优 `PaperUrl`，登录一次菁优账号后关闭再重开验证本机自动记住登录态；2) 在网页中点击官方「下载」按钮，核对底部弹出下载完成快捷坞与正确中文文件名；3) 依次点击「带回对话给小派」（确认自动提取试卷文本入输入框附件）、「存材料库」（确认材料库可见）与「打印/分享」（确认唤起系统分享/隔空打印）。
+
+
+### M63 实时语音「防误打断盾 × 自适应 VPIO-AGC 底噪门限 × 静音自动判停」云端热修复（2026-12-02）
+- **状态**：**已上线 WorkClaw 生产环境并通过公网 WSS 三组真实声学 E2E 实测**（现装 iPhone App 无需重装 TestFlight 即刻生效）；待用户在实体 iPhone 真实通话复测体验。
+- **根因实证（2026-12-02 17:50 实机通话日志 + OpenAI 握手实测）**：
+  1. 现网 `edupi-voice-relay.py` 发给 OpenAI `gpt-realtime-mini` 的 `session.update` 未开启降噪（`noise_reduction: null`），且 `server_vad.threshold = 0.52` 过于敏感、无播放期抗回声门限，导致 iPhone 外放起音 573ms 内即自打断（`17:50:56.898 Turn 2 cancelled upstream (barge-in)`、`17:52:23.914 Turn 4`）；
+  2. iPhone `.voiceChat` 硬件 VPIO 停嘴后自动运行 AGC 将环境底噪拉高，在 `noise_reduction: null` + 低阈值下使 OpenAI `server_vad` 迟迟无法连续回落触发 `speech_stopped`，导致界面停留在「说完即回」需老师手动点击（发送 `commit`）。
+- **核心改动（`scripts/edupi-voice-relay.py`）**：
+  1. **开启 OpenAI 原生 `far_field` 降噪并重调 VAD**：实测验证 `gpt-realtime-mini` 接受 `audio.input.noise_reduction: {"type": "far_field"}`（`strength=1.0`），同步调整 OpenAI `server_vad` 为 `threshold: 0.65 / prefix_padding_ms: 300 / silence_duration_ms: 580`，Qwen 同步调优至 `0.60 / 300ms / 650ms`。
+  2. **新增 `VoiceAcousticGate` 两态声学控制引擎与结构化 VAD 诊断日志**：
+     - **播音防误打断盾**：按实际下发音频字节时长精准计算手机扬声器在播截止时间（含 350ms 声学尾音余量），播音期对低能量残余回声/呼吸/单帧尖刺输出静音帧防误打断；当老师持续清晰人声达到 200–300ms（起音 550ms 内为 400ms）时解锁真打断，立刻回放 300ms 环形缓存防吞首字并向手机即时下发 `vad_start` 静音扬声器；
+     - **自适应 VPIO-AGC 底噪软门限 + 1.4s 静音自动 `commit` 看门狗**：基于近 0.8s 声学平坦度（`p90/p20 < 1.60`）区分稳态空调/AGC 底噪与起伏人声，说话期 100% 原音透传并保留 300ms 句尾拖音余量，停嘴后平滑淡出为纯静音促使 OpenAI 秒级发 `speech_stopped`；若上游仍停滞 1.4s 则由看门狗自动补发 `vad_stop` + `input_audio_buffer.commit` + `response.create` 兜底。
+- **验证与实测证据（2026-12-02）**：
+  - **静态与本地声学单测**：`python3 -m py_compile scripts/edupi-voice-relay.py` 通过、`BRAND_HYGIENE_OK`（0 命中）、4 项 `VoiceAcousticGate` 单测通过（`M63_ACOUSTIC_GATE_UNIT_TESTS_PASSED`：播音期 0.035 回声+0.09 尖刺 0 误打断、300ms 持续人声完整补发 3 帧首字、轻声 0.025 原音透传、突发 0.024 AGC 底噪 1.2s 自动锁底静音）。
+  - **WorkClaw 线上部署与隔离 QA（`ws=30b06b1a`）公网 `wss://edupi.intelliclass.online/voice-realtime` 三组实测（`ALL_M63_PUBLIC_WSS_ACOUSTIC_E2E_PASSED` + `QA_M63_CLEANUP_DONE`）**：
+    1. **免手点自动判停（真实中文语音 + 持续 `rms=0.022` 模拟 AGC 底噪、全程零 `commit`）**：`vad_start=True`、`vad_stop_delay=1.12s`（`floor=0.008→0.020` 自动锁底）、`reply_audio=True`、`turn_done=True`（准确识别并回复「好的，我明白了，今天是周三。」）；
+    2. **播音期防误打断（播报 1 到 8 期间持续注入 `0.032` 残余回声 + `100ms` `0.095` 尖刺）**：`false_barge=False`（0 误打断）、完整播完 10 个音频分片；
+    3. **持续人声真打断（播报 1 到 15 期间注入 `0.13` 真实中文人声）**：日志确认 `Barge-in unlocked rms=0.135 floor=0.022 prebuf=2`，`vad_start_delay=0.71s` 干净打断。
+- **未验证条件（明确边界）**：
+  - 待用户在实体 iPhone 实际外放/耳机通话复测，核对真实说话节奏、轻声结尾与中途插话手感是否自然（如希望插话再灵敏或判停再快/再慢，可在云端微调参数秒级热更）。

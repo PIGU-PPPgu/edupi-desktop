@@ -19,10 +19,12 @@ Architecture highlights:
 import array
 import asyncio
 import base64
+from collections import deque
 import datetime
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -176,6 +178,241 @@ def upsample_pcm16_16k_to_24k(pcm16_bytes: bytes) -> bytes:
         out.append(src[i])
         out.append(src[i])
     return out.tobytes()
+
+
+def compute_pcm16_rms(pcm_bytes: bytes) -> float:
+    """Fast normalized RMS energy [0.0, 1.0] for signed 16-bit LE mono PCM."""
+    usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if usable < 2:
+        return 0.0
+    samples = array.array("h")
+    samples.frombytes(pcm_bytes[:usable])
+    step = 2 if len(samples) >= 320 else 1
+    acc = 0.0
+    cnt = 0
+    for s in samples[::step]:
+        acc += s * s
+        cnt += 1
+    if cnt <= 0:
+        return 0.0
+    return math.sqrt(acc / cnt) / 32768.0
+
+
+def scale_pcm16(pcm_bytes: bytes, gain: float) -> bytes:
+    """Linearly attenuates signed 16-bit LE mono PCM (0.0 -> digital silence)."""
+    usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if usable <= 0:
+        return b""
+    if gain <= 0.001:
+        return b"\x00" * usable
+    if gain >= 0.999:
+        return pcm_bytes[:usable]
+    src = array.array("h")
+    src.frombytes(pcm_bytes[:usable])
+    out = array.array("h", (max(-32768, min(32767, int(s * gain))) for s in src))
+    return out.tobytes()
+
+
+class VoiceAcousticGate:
+    """
+    Two-state per-call acoustic front-end (M63):
+      1. Anti-False-Barge-In Shield while the phone speaker is audibly playing AI speech:
+         Tracks estimated playback duration on the client speaker (NOT just upstream `response_active`)
+         and suppresses residual speaker echo / short noise spikes with digital silence while keeping
+         a 300ms raw ring buffer. Once the user speaks continuously (250-300ms, or 200ms loud),
+         flushes the buffered raw speech cleanly so barge-in works with zero clipped first word.
+      2. Adaptive VPIO-AGC Noise-Floor Soft Gate + Auto-Commit Watchdog while listening:
+         Tracks room background noise floor (using flatness ratio p90/p20 < 1.85 so steady AC/AGC hum
+         adapts without drifting during modulated speech). Passes 100% raw audio during speech plus a
+         300ms hangover tail, then fades quiet room hum to digital silence so upstream `server_vad`
+         fires `speech_stopped` deterministically in ~0.9s. Includes a 1.4s quiet auto-commit watchdog.
+    """
+
+    def __init__(self, ws_tag: str = ""):
+        self.ws_tag = ws_tag
+        self.noise_floor_rms: float = 0.008
+        self.recent_rms: deque[float] = deque(maxlen=25)
+        self.ai_speech_start_at: float = 0.0
+        self.ai_playback_end_at: float = 0.0
+        self.barge_unlocked: bool = False
+        self.barge_streak: int = 0
+        self.barge_prebuf: deque[bytes] = deque(maxlen=3)
+        self.hangover_chunks: int = 0
+        self.fade_out_pending: bool = False
+        self.vad_speaking: bool = False
+        self.vad_started_at: float = 0.0
+        self.speech_chunks_in_vad: int = 0
+        self.quiet_chunks_in_vad: int = 0
+        self.total_chunks: int = 0
+
+    def note_ai_audio_sent(self, duration_sec: float, now: float | None = None) -> None:
+        if duration_sec <= 0:
+            return
+        t = time.monotonic() if now is None else now
+        if t >= self.ai_playback_end_at:
+            self.ai_speech_start_at = t
+        self.ai_playback_end_at = max(t, self.ai_playback_end_at) + duration_sec
+        self.barge_unlocked = False
+        self.barge_streak = 0
+        self.barge_prebuf.clear()
+
+    def is_ai_audible(self, now: float | None = None) -> bool:
+        if self.barge_unlocked:
+            return False
+        t = time.monotonic() if now is None else now
+        return t < (self.ai_playback_end_at + 0.35)
+
+    def on_barge_in_or_interrupt(self) -> None:
+        self.ai_playback_end_at = 0.0
+        self.ai_speech_start_at = 0.0
+        self.barge_unlocked = True
+        self.barge_streak = 0
+        self.barge_prebuf.clear()
+        self.vad_speaking = False
+        self.speech_chunks_in_vad = 0
+        self.quiet_chunks_in_vad = 0
+
+    def on_response_created(self) -> None:
+        self.vad_speaking = False
+        self.speech_chunks_in_vad = 0
+        self.quiet_chunks_in_vad = 0
+
+    def on_response_cancelled(self) -> None:
+        self.ai_playback_end_at = 0.0
+        self.ai_speech_start_at = 0.0
+        self.barge_unlocked = True
+        self.barge_streak = 0
+        self.barge_prebuf.clear()
+
+    def on_vad_start(self, now: float | None = None) -> None:
+        t = time.monotonic() if now is None else now
+        self.vad_speaking = True
+        self.vad_started_at = t
+        self.speech_chunks_in_vad = max(1, self.speech_chunks_in_vad)
+        self.quiet_chunks_in_vad = 0
+
+    def on_vad_stop(self) -> int:
+        dur_ms = int((time.monotonic() - self.vad_started_at) * 1000) if self.vad_started_at > 0 else 0
+        self.vad_speaking = False
+        self.vad_started_at = 0.0
+        self.speech_chunks_in_vad = 0
+        self.quiet_chunks_in_vad = 0
+        return dur_ms
+
+    def _update_noise_floor(self, rms: float, is_quiet_candidate: bool) -> None:
+        self.recent_rms.append(rms)
+        if rms < self.noise_floor_rms:
+            self.noise_floor_rms = max(0.003, self.noise_floor_rms * 0.88 + rms * 0.12)
+            return
+        if is_quiet_candidate and rms <= 0.038:
+            self.noise_floor_rms = min(0.038, self.noise_floor_rms * 0.94 + rms * 0.06)
+        if len(self.recent_rms) >= 6:
+            recent_short = list(self.recent_rms)[-8:]
+            ordered = sorted(recent_short)
+            n = len(ordered)
+            p20 = ordered[n // 5]
+            p90 = ordered[min(n - 1, (n * 9) // 10)]
+            flatness = p90 / max(p20, 0.001)
+            # Only adapt upward when last ~0.8s is acoustically flat (steady AC/fan/VPIO-AGC hum, NOT speech)
+            if flatness < 1.60 and p20 > self.noise_floor_rms and p20 <= 0.042:
+                alpha = 0.25 if self.total_chunks <= 15 else 0.20
+                self.noise_floor_rms = min(0.042, self.noise_floor_rms * (1.0 - alpha) + p20 * alpha)
+
+    def process_chunk(
+        self,
+        raw16: bytes,
+        response_active: bool,
+        now: float | None = None,
+    ) -> tuple[list[bytes], bool, bool, float]:
+        """
+        Processes one 100ms 16kHz PCM16 mic chunk.
+        Returns: (pcm16_chunks_to_send, triggered_barge_in, should_watchdog_commit, rms)
+        """
+        t = time.monotonic() if now is None else now
+        usable = len(raw16) - (len(raw16) % 2)
+        if usable <= 0:
+            return ([], False, False, 0.0)
+        chunk = raw16[:usable]
+        self.total_chunks += 1
+        rms = compute_pcm16_rms(chunk)
+        silence = b"\x00" * usable
+
+        # State 1: Anti-False-Barge-In Shield while iPhone speaker is audibly playing AI voice
+        if self.is_ai_audible(t):
+            barge_thresh = max(0.052, self.noise_floor_rms * 3.5)
+            loud_thresh = max(0.115, self.noise_floor_rms * 6.0)
+            in_onset = (t - self.ai_speech_start_at) < 0.55
+            needed_chunks = 4 if in_onset else 3
+            if rms >= barge_thresh:
+                self.barge_streak += 1
+                self.barge_prebuf.append(chunk)
+                fast_loud_trigger = (not in_onset) and rms >= loud_thresh and self.barge_streak >= 2
+                if self.barge_streak >= needed_chunks or fast_loud_trigger:
+                    flushed = list(self.barge_prebuf)
+                    self.barge_unlocked = True
+                    self.ai_playback_end_at = 0.0
+                    self.barge_streak = 0
+                    self.barge_prebuf.clear()
+                    self.hangover_chunks = 3
+                    self.fade_out_pending = True
+                    self.speech_chunks_in_vad = len(flushed)
+                    self.quiet_chunks_in_vad = 0
+                    return (flushed, True, False, rms)
+                return ([silence], False, False, rms)
+            self.barge_streak = 0
+            self.barge_prebuf.clear()
+            return ([silence], False, False, rms)
+
+        # State 2: Listening — Adaptive VPIO-AGC Soft Noise Gate + Silence Auto-Commit Watchdog
+        speech_thresh = max(0.014, self.noise_floor_rms * 2.2)
+        quiet_thresh = max(0.010, self.noise_floor_rms * 1.55)
+
+        if rms >= speech_thresh:
+            self._update_noise_floor(rms, is_quiet_candidate=False)
+            self.hangover_chunks = 3  # 300ms untouched tail preserves soft Chinese endings
+            self.fade_out_pending = True
+            self.speech_chunks_in_vad += 1
+            self.quiet_chunks_in_vad = 0
+            return ([chunk], False, False, rms)
+
+        # Quiet or hangover region
+        if rms <= quiet_thresh:
+            self._update_noise_floor(rms, is_quiet_candidate=True)
+        else:
+            self._update_noise_floor(rms, is_quiet_candidate=False)
+
+        if self.hangover_chunks > 0:
+            self.hangover_chunks -= 1
+            if self.vad_speaking:
+                self.quiet_chunks_in_vad += 1
+            return ([chunk], False, False, rms)
+
+        if rms > quiet_thresh:
+            # Mid-band soft murmur (between quiet_thresh and speech_thresh): pass gently while not stalling VAD
+            if self.vad_speaking:
+                self.quiet_chunks_in_vad += 1
+            out_chunk = scale_pcm16(chunk, 0.35)
+        elif self.fade_out_pending:
+            self.fade_out_pending = False
+            if self.vad_speaking:
+                self.quiet_chunks_in_vad += 1
+            out_chunk = scale_pcm16(chunk, 0.15)
+        else:
+            if self.vad_speaking:
+                self.quiet_chunks_in_vad += 1
+            out_chunk = silence
+
+        should_commit = (
+            self.vad_speaking
+            and not response_active
+            and self.speech_chunks_in_vad >= 2
+            and self.quiet_chunks_in_vad >= 14  # 1.4s continuous quiet watchdog
+        )
+        if should_commit:
+            self.vad_speaking = False
+            self.speech_chunks_in_vad = 0
+            self.quiet_chunks_in_vad = 0
+        return ([out_chunk], False, should_commit, rms)
 
 
 def resolve_provider_and_voice(cfg: dict, req_provider: str | None, req_voice: str | None) -> tuple[str, str, str]:
@@ -4081,12 +4318,13 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     "audio": {
                         "input": {
                             "format": {"type": "audio/pcm", "rate": 24000},
+                            "noise_reduction": {"type": "far_field"},
                             "transcription": {"model": "gpt-4o-mini-transcribe", "language": "zh"},
                             "turn_detection": {
                                 "type": "server_vad",
-                                "threshold": 0.52,
-                                "prefix_padding_ms": 260,
-                                "silence_duration_ms": 480,
+                                "threshold": 0.65,
+                                "prefix_padding_ms": 300,
+                                "silence_duration_ms": 580,
                                 "create_response": True,
                                 "interrupt_response": True,
                             },
@@ -4109,9 +4347,9 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     "output_audio_format": "pcm16",
                     "turn_detection": {
                         "type": "server_vad",
-                        "threshold": 0.48,
-                        "prefix_padding_ms": 280,
-                        "silence_duration_ms": 520,
+                        "threshold": 0.60,
+                        "prefix_padding_ms": 300,
+                        "silence_duration_ms": 650,
                     },
                     "input_audio_transcription": {"model": "fun-asr"},
                 },
@@ -4164,7 +4402,15 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             },
             lock=c_lock,
         )
+        stop_event = asyncio.Event()
+        acoustic_gate = VoiceAcousticGate(ws_tag=workspace_id[:8])
         for idx, chunk_b64 in enumerate(greeting_chunks):
+            try:
+                wav_len = len(base64.b64decode(chunk_b64))
+                if wav_len > 44:
+                    acoustic_gate.note_ai_audio_sent((wav_len - 44) / 32000.0)
+            except Exception:
+                pass
             await ws_send_json(
                 c_writer,
                 {
@@ -4189,7 +4435,6 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             skip_greeting,
         )
 
-        stop_event = asyncio.Event()
         turn_state = {
             "turn_id": 0,
             "session_id": session_id,
@@ -4250,6 +4495,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 return
             raw_pcm = bytes(buf)
             buf.clear()
+            acoustic_gate.note_ai_audio_sent(len(raw_pcm) / 48000.0)
             if final and len(raw_pcm) > 48_000:
                 # Split smoothly into <=36KB 16kHz WAV chunks (ideal for Qwen sentence-buffered flush!)
                 chunks = split_pcm16_to_wav_b64_chunks(raw_pcm, sample_rate=24000)
@@ -4306,19 +4552,63 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 if t == "audio":
                     b64 = data.get("pcm16_b64")
                     if b64:
-                        if kind == "openai":
+                        try:
                             raw16 = base64.b64decode(b64)
-                            raw24 = upsample_pcm16_16k_to_24k(raw16)
-                            b64_out = base64.b64encode(raw24).decode("ascii")
-                        else:
-                            b64_out = b64
-                        await ws_send_json(
-                            u_writer,
-                            {"type": "input_audio_buffer.append", "audio": b64_out},
-                            mask_client=True,
-                            lock=u_lock,
+                        except Exception:
+                            continue
+                        chunks_to_send, triggered_barge, should_commit, rms = acoustic_gate.process_chunk(
+                            raw16,
+                            response_active=bool(turn_state["response_active"]),
                         )
+                        if triggered_barge:
+                            log.info(
+                                "Barge-in unlocked ws=%s rms=%.3f floor=%.3f prebuf=%d",
+                                workspace_id[:8],
+                                rms,
+                                acoustic_gate.noise_floor_rms,
+                                len(chunks_to_send),
+                            )
+                            # Immediately mute phone speaker so remaining barge-in speech is echo-free
+                            await ws_send_json(c_writer, {"type": "vad_start"}, lock=c_lock)
+                        for pcm16_out in chunks_to_send:
+                            if kind == "openai":
+                                if pcm16_out and any(pcm16_out):
+                                    raw24 = upsample_pcm16_16k_to_24k(pcm16_out)
+                                else:
+                                    raw24 = b"\x00" * ((len(pcm16_out) // 2) * 3)
+                                b64_out = base64.b64encode(raw24).decode("ascii")
+                            else:
+                                b64_out = base64.b64encode(pcm16_out).decode("ascii")
+                            await ws_send_json(
+                                u_writer,
+                                {"type": "input_audio_buffer.append", "audio": b64_out},
+                                mask_client=True,
+                                lock=u_lock,
+                            )
+                        if should_commit:
+                            log.info(
+                                "VAD quiet watchdog auto-commit ws=%s floor=%.3f",
+                                workspace_id[:8],
+                                acoustic_gate.noise_floor_rms,
+                            )
+                            await ws_send_json(c_writer, {"type": "vad_stop"}, lock=c_lock)
+                            await ws_send_json(
+                                u_writer,
+                                {"type": "input_audio_buffer.commit"},
+                                mask_client=True,
+                                lock=u_lock,
+                            )
+                            if kind == "openai":
+                                await ws_send_json(u_writer, {"type": "response.create"}, mask_client=True, lock=u_lock)
+                            else:
+                                await ws_send_json(
+                                    u_writer,
+                                    {"type": "response.create", "response": {"modalities": ["text", "audio"]}},
+                                    mask_client=True,
+                                    lock=u_lock,
+                                )
                 elif t == "commit":
+                    acoustic_gate.on_vad_stop()
                     await ws_send_json(u_writer, {"type": "input_audio_buffer.commit"}, mask_client=True, lock=u_lock)
                     if kind == "openai":
                         await ws_send_json(u_writer, {"type": "response.create"}, mask_client=True, lock=u_lock)
@@ -4330,6 +4620,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                             lock=u_lock,
                         )
                 elif t == "interrupt":
+                    acoustic_gate.on_barge_in_or_interrupt()
                     turn_state["pcm_buf"].clear()
                     turn_state["turn_id"] += 1
                     turn_state["chunk_seq"] = 0
@@ -4399,8 +4690,22 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     continue
                 t = ev.get("type", "")
                 if t == "input_audio_buffer.speech_started":
+                    acoustic_gate.on_vad_start()
+                    log.info(
+                        "VAD speech_started ws=%s floor=%.3f ai_audible=%s",
+                        workspace_id[:8],
+                        acoustic_gate.noise_floor_rms,
+                        acoustic_gate.is_ai_audible(),
+                    )
                     await ws_send_json(c_writer, {"type": "vad_start"}, lock=c_lock)
                 elif t == "input_audio_buffer.speech_stopped":
+                    dur_ms = acoustic_gate.on_vad_stop()
+                    log.info(
+                        "VAD speech_stopped ws=%s dur_ms=%d floor=%.3f",
+                        workspace_id[:8],
+                        dur_ms,
+                        acoustic_gate.noise_floor_rms,
+                    )
                     await ws_send_json(c_writer, {"type": "vad_stop"}, lock=c_lock)
                 elif t == "conversation.item.input_audio_transcription.completed":
                     tr = str(ev.get("transcript") or "").strip()
@@ -4408,6 +4713,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         turn_state["user_transcript"] = tr
                         await ws_send_json(c_writer, {"type": "user_transcript", "text": tr}, lock=c_lock)
                 elif t == "response.created":
+                    acoustic_gate.on_response_created()
                     turn_state["turn_id"] += 1
                     turn_state["chunk_seq"] = 0
                     turn_state["pcm_buf"].clear()
@@ -4556,6 +4862,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     resp_obj = ev.get("response") or {}
                     resp_status = str(resp_obj.get("status") or "completed")
                     if resp_status == "cancelled":
+                        acoustic_gate.on_response_cancelled()
                         turn_state["pcm_buf"].clear()
                         turn_state["assistant_text"].clear()
                         turn_state["pending_tool_calls"] = 0
