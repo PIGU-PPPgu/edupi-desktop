@@ -366,7 +366,7 @@ export function parseInlineTokens(rawText: string): InlineToken[] {
   const text = prettifyMathText(rawText);
   const tokens: InlineToken[] = [];
   const pattern =
-    /(`[^`\n]+`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*)/g;
+    /(`[^`\n]+`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>()[\]"'，。；！？、）】》]+|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -379,6 +379,13 @@ export function parseInlineTokens(rawText: string): InlineToken[] {
       tokens.push({ kind: 'code', text: token.slice(1, -1) });
     } else if (match[2] && match[3]) {
       tokens.push({ kind: 'link', label: match[2], url: match[3] });
+    } else if (token.startsWith('http://') || token.startsWith('https://')) {
+      const cleanUrl = token.replace(/[.,;:!?]+$/, '');
+      const trailing = token.slice(cleanUrl.length);
+      tokens.push({ kind: 'link', label: cleanUrl, url: cleanUrl });
+      if (trailing) {
+        tokens.push({ kind: 'text', text: trailing });
+      }
     } else if (token.startsWith('***') && token.endsWith('***')) {
       tokens.push({ kind: 'bold_italic', text: token.slice(3, -3) });
     } else if (token.startsWith('**') && token.endsWith('**')) {

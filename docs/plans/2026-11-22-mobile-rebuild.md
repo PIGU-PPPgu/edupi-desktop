@@ -1478,3 +1478,28 @@
     - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b50`（`247M`）与 `mobile/ios/`（`701M`），共释放 **`948MB`**，当前磁盘可用 **`648Gi`**。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (50)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 打开「设置 → 题库与教学资源」对 21 世纪教育点一次「检测连接」同步完整工具 `inputSchema`；2) 在手机前台对话直接问「用 21 世纪教育搜一份七年级一元一次方程教案」验证手机本机国内网络秒级代调并回传结果；3) 再次让小派调用菁优网 `create_paper` 组卷验证 110 秒长超时不再误报「信号中断」。
+
+
+### M62 App 内置持久态题库浏览器（一次登录记态 + 原生 Cookie 感知下载接管 + 三键回流 EduPi）× iOS TestFlight `1.0.0 (51)`（2026-12-02）
+- **状态**：**iOS 原生下载模块、内置持久化浏览器、链接拦截回流、TestFlight `1.0.0 (51)` 上传、`edupi.app_releases` Build 51 同步及本地临时产物清理全部完成**（100% 本机用户可见手动操作合规架构：零服务端无头爬虫、零自动点击、零伪造 OAuth、零改动题库 MCP）；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装实测由用户在真机核对。
+- **核心改动**：
+  1. **iOS 原生 Cookie 感知文件下载器与跨子域重定向代理**（`mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift`、`mobile/modules/edupi-duplex-audio/index.ts`）：
+     - 新增 `downloadFileWithWebViewCookies(url, referer, suggestedName)` 与私有 `WebViewCookieRedirectDelegate: URLSessionTaskDelegate`：从 `WKWebsiteDataStore.default().httpCookieStore` 读取全部本机登录 Cookie（含 `HttpOnly`），在初始请求及每一跳 `willPerformHTTPRedirection` 中按域名/路径/安全属性精准附加并合并重定向下发的 `Set-Cookie`，携带 `User-Agent`/`Referer` 下载二进制文件至 `<Caches>/edupi-browser-downloads/<uid>/`（60MB 上限），拦截 `text/html` 登录跳转页，自动解码 RFC 5987（`filename*=UTF-8''...`）与 ISO-8859-1 包装的 UTF-8/GBK 中文文件名并防路径穿越；
+     - 新增 `saveBase64FileToCache(base64, fileName, mimeType)`（40MB 上限），承接网页端 `blob:`/`data:` 客户端导出文件。
+  2. **App 内置持久态题库浏览器与下载完成三键快捷坞**（`mobile/src/components/InAppBrowserSheet.tsx`、`mobile/src/app/question-bank.tsx`）：
+     - 全屏 `InAppBrowserSheet` 内嵌持久化 `WKWebView`（`sharedCookiesEnabled`、`domStorageEnabled`、`cacheEnabled`、`allowsBackForwardNavigationGestures`），支持前/后退、HTTPS 域名显示、一键「转发微信登录二维码」辅助扫码、`onFileDownload` + `onOpenWindow` / 直链二进制扩展名拦截与轻量 `blob:`/`data:` 点击转发；
+     - 下载完成后自动弹出底部操作坞，提供一键 **「带回对话给小派」**、**「存材料库」**（调 `uploadAndIntakeMaterial` 入库并刷新 React Query 缓存）、**「打印/分享」**（调系统 iOS Share Sheet / AirPrint / 微信转发）；
+     - 同步在 `/question-bank` 已连接题库卡片新增 **「打开网页」** 快捷按钮，方便老师提前一次登录记住状态或随时打开网页端。
+  3. **对话链接（含裸 URL）自动路由与试卷回流自动解析**（`mobile/src/state/appControl.ts`、`mobile/src/components/GlobalAppControlHost.tsx`、`mobile/src/ui/MarkdownText.tsx`、`mobile/src/utils/markdownParser.ts`、`mobile/src/app/chat.tsx`）：
+     - `markdownParser.ts` 补齐裸 `https?://...` URL 自动识别（自动剥离句尾标点、跳过行内代码），`MarkdownText.tsx` 对 `jyeoo.com` / `21cnjy.com`（含子域）链接自动唤起 `GlobalAppControlHost` 挂载的 keyed `<InAppBrowserSheet>`；
+     - `chat.tsx` 将本地文件解析逻辑抽离为 `ingestIncomingLocalFile` 并订阅 `chat_attach_file` 事件与待消费队列（支持跨页自动跳转 `/chat`），下载的 `.docx`/`.pdf`/`.pptx`/`.xlsx` 试卷带回对话后自动触发云端正文深度提取，可直接让小派改题、出变式或补解析。
+- **验证与实测证据（2026-12-02）**：
+  - **静态门禁、单测与净度扫描**：`cd mobile && npx tsc --noEmit`（0 错误）、`npx expo lint`（0 错误 0 警告）、裸 URL / Markdown 链接 / 行内代码防误判单测（`M62_MARKDOWN_AUTOLINK_TESTS_PASSED`）、diff 品牌词扫描 `BRAND_HYGIENE_OK`（0 命中）。
+  - **iOS Release 编译、arm64 Swift 符号验真、TestFlight `1.0.0 (51)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install`（133 Pods）→ 核验 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`51`、`UIBackgroundModes: [audio, remote-notification]`、`LSApplicationQueriesSchemes: [weixin, weixinULAPI]`；
+    - `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `ARCHIVE_OK`；实测 `strings EduPi.app/EduPi` 确认 arm64 正式二进制包含 `downloadFileWithWebViewCookies`、`saveBase64FileToCache`、`WebViewCookieRedirectDelegate`（`SWIFT_SYMBOLS_OK`）；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 16:29:53 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `51`（`version=1.0.0`, `hl_cnt=3`, `published_at=2026-12-02T08:35:19.663244+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b51`（`236M`）与 `mobile/ios/`（`701M`），共释放 **`937MB`**，当前磁盘可用 **`647Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (51)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 在「设置 → 题库与教学资源」点菁优网「打开网页」或直接点对话中小派返回的菁优 `PaperUrl`，登录一次菁优账号后关闭再重开验证本机自动记住登录态；2) 在网页中点击官方「下载」按钮，核对底部弹出下载完成快捷坞与正确中文文件名；3) 依次点击「带回对话给小派」（确认自动提取试卷文本入输入框附件）、「存材料库」（确认材料库可见）与「打印/分享」（确认唤起系统分享/隔空打印）。

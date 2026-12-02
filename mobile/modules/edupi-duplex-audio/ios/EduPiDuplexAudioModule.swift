@@ -885,6 +885,151 @@ public class EduPiDuplexAudioModule: Module {
       }
     }
 
+    // MARK: - M62 Native Cookie-Aware WebView File Downloader (for User-Initiated Downloads in In-App Browser)
+
+    AsyncFunction("downloadFileWithWebViewCookies") { (rawUrl: String, referer: String, suggestedName: String, promise: Promise) in
+      let trimmedUrl = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let url = URL(string: trimmedUrl),
+            let scheme = url.scheme?.lowercased(),
+            (scheme == "https" || scheme == "http") else {
+        promise.resolve(["ok": false, "error": "仅支持下载 http/https 文件链接"])
+        return
+      }
+
+      DispatchQueue.main.async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        store.getAllCookies { cookies in
+          let mobileSafariUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+          let delegate = WebViewCookieRedirectDelegate(cookies: cookies, userAgent: mobileSafariUA)
+          let cfg = URLSessionConfiguration.ephemeral
+          cfg.httpShouldSetCookies = false
+          cfg.timeoutIntervalForRequest = 30
+          cfg.timeoutIntervalForResource = 75
+
+          var req = URLRequest(url: url)
+          req.httpMethod = "GET"
+          req.setValue(mobileSafariUA, forHTTPHeaderField: "User-Agent")
+          let cleanRef = referer.trimmingCharacters(in: .whitespacesAndNewlines)
+          if let refUrl = URL(string: cleanRef),
+             let refScheme = refUrl.scheme?.lowercased(),
+             (refScheme == "https" || refScheme == "http") {
+            req.setValue(cleanRef, forHTTPHeaderField: "Referer")
+          }
+          delegate.applyCookies(to: &req)
+
+          let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+          let task = session.downloadTask(with: req) { tempUrl, response, error in
+            defer { session.finishTasksAndInvalidate() }
+            if let error = error {
+              promise.resolve(["ok": false, "error": "下载失败：\(error.localizedDescription)"])
+              return
+            }
+            guard let tempUrl = tempUrl, let httpResp = response as? HTTPURLResponse else {
+              promise.resolve(["ok": false, "error": "未收到有效下载响应"])
+              return
+            }
+            if httpResp.statusCode < 200 || httpResp.statusCode >= 300 {
+              promise.resolve(["ok": false, "error": "下载被拒绝（HTTP \(httpResp.statusCode)），请确认已在当前页面登录"])
+              return
+            }
+
+            let rawContentType = (httpResp.value(forHTTPHeaderField: "Content-Type") ?? httpResp.mimeType ?? "application/octet-stream")
+            let mimeType = rawContentType.split(separator: ";").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? "application/octet-stream"
+            if mimeType == "text/html" || mimeType == "application/xhtml+xml" {
+              promise.resolve(["ok": false, "error": "当前链接返回的是网页而非文件，请先在页面中完成登录或确认后重试"])
+              return
+            }
+
+            // Parse RFC 5987 filename*=UTF-8''... or standard filename="..."
+            let disposition = httpResp.value(forHTTPHeaderField: "Content-Disposition") ?? ""
+            var parsedName = Self.extractFilenameFromContentDisposition(disposition)
+            if parsedName.isEmpty, let sug = httpResp.suggestedFilename, !sug.isEmpty, sug.lowercased() != "unknown" {
+              parsedName = sug
+            }
+            if parsedName.isEmpty {
+              parsedName = suggestedName.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if parsedName.isEmpty {
+              parsedName = url.lastPathComponent
+            }
+            parsedName = Self.sanitizeDownloadFilename(parsedName, mimeType: mimeType)
+
+            do {
+              let attrs = try FileManager.default.attributesOfItem(atPath: tempUrl.path)
+              let sizeBytes = (attrs[.size] as? NSNumber)?.intValue ?? 0
+              if sizeBytes <= 0 {
+                promise.resolve(["ok": false, "error": "下载的文件为空"])
+                return
+              }
+              if sizeBytes > 60 * 1024 * 1024 {
+                promise.resolve(["ok": false, "error": "文件超过 60MB 上限，请改用 Safari 下载"])
+                return
+              }
+              guard let cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+                promise.resolve(["ok": false, "error": "无法访问本地缓存目录"])
+                return
+              }
+              let folder = cacheRoot
+                .appendingPathComponent("edupi-browser-downloads", isDirectory: true)
+                .appendingPathComponent(String(UUID().uuidString.prefix(10)), isDirectory: true)
+              try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+              let destUrl = folder.appendingPathComponent(parsedName)
+              try? FileManager.default.removeItem(at: destUrl)
+              try FileManager.default.moveItem(at: tempUrl, to: destUrl)
+              promise.resolve([
+                "ok": true,
+                "uri": destUrl.absoluteString,
+                "fileName": parsedName,
+                "mimeType": mimeType,
+                "sizeBytes": sizeBytes,
+              ])
+            } catch {
+              promise.resolve(["ok": false, "error": "保存下载文件失败：\(error.localizedDescription)"])
+            }
+          }
+          task.resume()
+        }
+      }
+    }
+
+    AsyncFunction("saveBase64FileToCache") { (rawBase64: String, rawFileName: String, rawMimeType: String, promise: Promise) in
+      var b64 = rawBase64.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let commaIdx = b64.firstIndex(of: ","), b64.prefix(80).contains("base64") {
+        b64 = String(b64[b64.index(after: commaIdx)...])
+      }
+      guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty else {
+        promise.resolve(["ok": false, "error": "文件内容无效"])
+        return
+      }
+      if data.count > 40 * 1024 * 1024 {
+        promise.resolve(["ok": false, "error": "文件过大（超过 40MB）"])
+        return
+      }
+      let mime = rawMimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let cleanName = Self.sanitizeDownloadFilename(rawFileName, mimeType: mime.isEmpty ? "application/octet-stream" : mime)
+      do {
+        guard let cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+          promise.resolve(["ok": false, "error": "无法访问本地缓存目录"])
+          return
+        }
+        let folder = cacheRoot
+          .appendingPathComponent("edupi-browser-downloads", isDirectory: true)
+          .appendingPathComponent(String(UUID().uuidString.prefix(10)), isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destUrl = folder.appendingPathComponent(cleanName)
+        try data.write(to: destUrl, options: .atomic)
+        promise.resolve([
+          "ok": true,
+          "uri": destUrl.absoluteString,
+          "fileName": cleanName,
+          "mimeType": mime.isEmpty ? "application/octet-stream" : mime,
+          "sizeBytes": data.count,
+        ])
+      } catch {
+        promise.resolve(["ok": false, "error": "写入缓存文件失败：\(error.localizedDescription)"])
+      }
+    }
+
     // MARK: - Native 1-Tap Save Base64 PNG/JPG to iOS Photos Library (for Zhixue QR & AI Diagrams)
 
     AsyncFunction("saveBase64ImageToPhotos") { (rawInput: String, promise: Promise) in
@@ -2442,5 +2587,152 @@ public class EduPiDuplexAudioModule: Module {
       "recoveryCount": recoveries,
       "lastError": lastErr,
     ]
+  }
+
+  private static func extractFilenameFromContentDisposition(_ header: String) -> String {
+    guard !header.isEmpty else { return "" }
+    // 1. RFC 5987: filename*=UTF-8''%E4%B8%AD%E6%96%87.docx
+    if let range = header.range(of: #"filename\*\s*=\s*(?:UTF-8|utf-8)?''([^;]+)"#, options: .regularExpression) {
+      let matched = String(header[range])
+      if let sep = matched.range(of: "''") {
+        let encoded = String(matched[sep.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " \"'\r\n"))
+        if let decoded = encoded.removingPercentEncoding, !decoded.isEmpty {
+          return decoded
+        }
+      }
+    }
+    // 2. Quoted or unquoted filename="..."
+    if let range = header.range(of: #"filename\s*=\s*("[^"]+"|[^;]+)"#, options: .regularExpression) {
+      let matched = String(header[range])
+      if let eq = matched.firstIndex(of: "=") {
+        let rawVal = String(matched[matched.index(after: eq)...]).trimmingCharacters(in: CharacterSet(charactersIn: " \"'\r\n"))
+        if let decoded = rawVal.removingPercentEncoding, !decoded.isEmpty {
+          return decoded
+        }
+        // Handle ISO-8859-1 transported UTF-8/GBK bytes common on Chinese web servers
+        if let latinData = rawVal.data(using: .isoLatin1) {
+          if let utf8 = String(data: latinData, encoding: .utf8), !utf8.isEmpty {
+            return utf8
+          }
+          let gbkEnc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+          if let gbk = String(data: latinData, encoding: gbkEnc), !gbk.isEmpty {
+            return gbk
+          }
+        }
+        if !rawVal.isEmpty { return rawVal }
+      }
+    }
+    return ""
+  }
+
+  private static func sanitizeDownloadFilename(_ raw: String, mimeType: String) -> String {
+    let cleaned = raw
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "\\", with: "_")
+      .replacingOccurrences(of: "..", with: "_")
+      .replacingOccurrences(of: ":", with: "_")
+    var name = cleaned.isEmpty ? "试卷下载_\(Int(Date().timeIntervalSince1970))" : cleaned
+    if name.count > 120 {
+      let ext = (name as NSString).pathExtension
+      let stem = String(((name as NSString).deletingPathExtension).prefix(100))
+      name = ext.isEmpty ? stem : "\(stem).\(ext)"
+    }
+    let currentExt = (name as NSString).pathExtension.lowercased()
+    if currentExt.isEmpty {
+      let inferredExt: String
+      if mimeType.contains("wordprocessingml") {
+        inferredExt = "docx"
+      } else if mimeType.contains("msword") {
+        inferredExt = "doc"
+      } else if mimeType.contains("pdf") {
+        inferredExt = "pdf"
+      } else if mimeType.contains("presentationml") {
+        inferredExt = "pptx"
+      } else if mimeType.contains("spreadsheetml") {
+        inferredExt = "xlsx"
+      } else if mimeType.contains("zip") {
+        inferredExt = "zip"
+      } else if mimeType.contains("png") {
+        inferredExt = "png"
+      } else if mimeType.contains("jpeg") || mimeType.contains("jpg") {
+        inferredExt = "jpg"
+      } else {
+        inferredExt = "docx"
+      }
+      name = "\(name).\(inferredExt)"
+    }
+    return name
+  }
+}
+
+private final class WebViewCookieRedirectDelegate: NSObject, URLSessionTaskDelegate {
+  private var cookies: [HTTPCookie]
+  private let userAgent: String
+
+  init(cookies: [HTTPCookie], userAgent: String) {
+    self.cookies = cookies
+    self.userAgent = userAgent
+    super.init()
+  }
+
+  func applyCookies(to request: inout URLRequest) {
+    guard let url = request.url, let host = url.host?.lowercased() else { return }
+    let path = url.path.isEmpty ? "/" : url.path
+    let isSecure = url.scheme?.lowercased() == "https"
+    let now = Date()
+
+    let matching = cookies.filter { cookie in
+      if let exp = cookie.expiresDate, exp < now { return false }
+      if cookie.isSecure && !isSecure { return false }
+      let cDomain = cookie.domain.lowercased()
+      let domainMatches: Bool
+      if cDomain.hasPrefix(".") {
+        let bare = String(cDomain.dropFirst())
+        domainMatches = host == bare || host.hasSuffix(cDomain)
+      } else {
+        domainMatches = host == cDomain || host.hasSuffix("." + cDomain)
+      }
+      if !domainMatches { return false }
+      let cPath = cookie.path.isEmpty ? "/" : cookie.path
+      if cPath == "/" { return true }
+      let normalized = cPath.hasSuffix("/") ? cPath : cPath + "/"
+      return path == cPath || path.hasPrefix(normalized)
+    }
+
+    if !matching.isEmpty {
+      let headers = HTTPCookie.requestHeaderFields(with: matching)
+      for (k, v) in headers {
+        request.setValue(v, forHTTPHeaderField: k)
+      }
+    }
+    if request.value(forHTTPHeaderField: "User-Agent") == nil {
+      request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+    }
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    if let respUrl = response.url {
+      var stringHeaders: [String: String] = [:]
+      for (k, v) in response.allHeaderFields {
+        if let ks = k as? String, let vs = v as? String {
+          stringHeaders[ks] = vs
+        }
+      }
+      let fresh = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: respUrl)
+      for c in fresh {
+        cookies.removeAll { $0.name == c.name && $0.domain.lowercased() == c.domain.lowercased() && $0.path == c.path }
+        cookies.append(c)
+      }
+    }
+    var nextReq = request
+    applyCookies(to: &nextReq)
+    completionHandler(nextReq)
   }
 }

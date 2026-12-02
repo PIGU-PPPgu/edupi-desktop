@@ -9,6 +9,7 @@ import {
   type TextStyle,
 } from 'react-native';
 
+import { openInAppBrowserGlobal, shouldOpenInInAppBrowser } from '@/state/appControl';
 import { fontFamilies, useTheme } from '@/theme';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
 import {
@@ -61,6 +62,12 @@ function InlineSpans({
               key={idx}
               onPress={() => {
                 triggerLightHaptic();
+                if (
+                  shouldOpenInInAppBrowser(tok.url) &&
+                  openInAppBrowserGlobal(tok.url, tok.label)
+                ) {
+                  return;
+                }
                 void Linking.openURL(tok.url).catch(() => {});
               }}
               style={[styles.linkText, { color: linkColor }]}>

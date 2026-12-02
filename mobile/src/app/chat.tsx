@@ -69,6 +69,7 @@ import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
 import { extractAppActionBlocks } from '@/components/ChatAppActionCard';
 import {
   collectAppControlSnapshot,
+  consumePendingChatAttachFile,
   executeAppControlCommands,
   hasExecutedAppAction,
   markAppActionExecuted,
@@ -645,21 +646,11 @@ export default function ChatModalScreen() {
 
   const handledSharedUriRef = useRef<string | null>(null);
 
-  // Auto-attach incoming image/file shared from WeChat/Files via iOS Share Extension
-  useEffect(() => {
-    const uri = typeof params.sharedUri === 'string' ? params.sharedUri.trim() : '';
-    if (!uri || !workspaceId || handledSharedUriRef.current === uri) return;
-    handledSharedUriRef.current = uri;
-    const fileName =
-      typeof params.sharedName === 'string' && params.sharedName.trim()
-        ? params.sharedName.trim()
-        : 'shared-attachment';
-    const mime =
-      typeof params.sharedMime === 'string' && params.sharedMime.trim()
-        ? params.sharedMime.trim()
-        : 'application/octet-stream';
-
-    void (async () => {
+  const ingestIncomingLocalFile = useCallback(
+    async (input: { uri: string; fileName: string; mime: string; sourceLabel?: string }) => {
+      if (!workspaceId || !input.uri) return;
+      const { uri, fileName, mime } = input;
+      const srcTag = input.sourceLabel || '分享';
       try {
         const f = new ExpoFile(uri);
         const isImg = mime.startsWith('image/') || /\.(jpg|jpeg|png|heic|webp)$/i.test(fileName);
@@ -678,7 +669,7 @@ export default function ChatModalScreen() {
                 : 'image/jpeg';
           const dataUrl = `data:${finalMime};base64,${b64}`;
           if (dataUrl.length > 4_400_000) {
-            showToast(`分享图片「${fileName}」过大（超过 4.4MB），请改从相册选取压缩导入`, 'warning');
+            showToast(`${srcTag}图片「${fileName}」过大（超过 4.4MB），请改从相册选取压缩导入`, 'warning');
             return;
           }
           setAttachments((prev) => [
@@ -692,7 +683,7 @@ export default function ChatModalScreen() {
               previewUri: uri,
             },
           ]);
-          showToast(`已载入分享图片「${fileName}」`, 'info');
+          showToast(`已载入${srcTag}图片「${fileName}」`, 'info');
           return;
         }
         if (isReadableTextFile(fileName, mime)) {
@@ -722,7 +713,7 @@ export default function ChatModalScreen() {
               text_content: textContent.slice(0, 14_000),
             },
           ]);
-          showToast(`已载入分享文档「${fileName}」`, 'info');
+          showToast(`已载入${srcTag}文档「${fileName}」`, 'info');
           return;
         }
         if (isParsableBinaryDocument(fileName, mime)) {
@@ -746,7 +737,7 @@ export default function ChatModalScreen() {
                   name: fileName,
                   mime_type: mime,
                   text_content: isScannedOrEmpty
-                    ? `[分享文档「${fileName}」未检测到可选中文本（疑似图片扫描件），建议截屏或拍照后发送图片给小派识别。]`
+                    ? `[${srcTag}文档「${fileName}」未检测到可选中文本（疑似图片扫描件），建议截屏或拍照后发送图片给小派识别。]`
                     : extracted.slice(0, 14_000),
                   size_bytes: fileSize || undefined,
                   ...(isScannedOrEmpty ? {} : { parsedChars: parsed.char_count }),
@@ -755,7 +746,7 @@ export default function ChatModalScreen() {
               showToast(
                 isScannedOrEmpty
                   ? `「${fileName}」疑似纯图片扫描件，建议截屏发图片给小派识别`
-                  : `已解析「${fileName}」（${parsed.char_count} 字）`,
+                  : `已解析「${fileName}」（${parsed.char_count} 字），可直接让小派改题或出变式`,
                 isScannedOrEmpty ? 'warning' : 'success',
               );
               return;
@@ -768,7 +759,7 @@ export default function ChatModalScreen() {
                   kind: 'file',
                   name: fileName,
                   mime_type: mime,
-                  text_content: `[外部应用分享的文档：${fileName} (${mime})；云端直解析失败：${msg}]`,
+                  text_content: `[${srcTag}的文档：${fileName} (${mime})；云端直解析失败：${msg}]`,
                 },
               ]);
               showToast(`已附加「${fileName}」（未能直提取正文）`, 'warning');
@@ -785,15 +776,63 @@ export default function ChatModalScreen() {
             kind: 'file',
             name: fileName,
             mime_type: mime,
-            text_content: `[外部应用分享的附件：${fileName} (${mime})]`,
+            text_content: `[${srcTag}的附件：${fileName} (${mime})]`,
           },
         ]);
         showToast(`已附加「${fileName}」`, 'info');
       } catch {
-        showToast('已接收分享提示，但附件读取受限', 'warning');
+        showToast(`已接收${srcTag}文件，但本地读取受限`, 'warning');
       }
-    })();
-  }, [params.sharedMime, params.sharedName, params.sharedUri, showToast, workspaceId]);
+    },
+    [showToast, workspaceId],
+  );
+
+  // Auto-attach incoming image/file shared from WeChat/Files via iOS Share Extension
+  useEffect(() => {
+    const uri = typeof params.sharedUri === 'string' ? params.sharedUri.trim() : '';
+    if (!uri || !workspaceId || handledSharedUriRef.current === uri) return;
+    handledSharedUriRef.current = uri;
+    const fileName =
+      typeof params.sharedName === 'string' && params.sharedName.trim()
+        ? params.sharedName.trim()
+        : 'shared-attachment';
+    const mime =
+      typeof params.sharedMime === 'string' && params.sharedMime.trim()
+        ? params.sharedMime.trim()
+        : 'application/octet-stream';
+
+    void ingestIncomingLocalFile({ uri, fileName, mime, sourceLabel: '分享' });
+  }, [ingestIncomingLocalFile, params.sharedMime, params.sharedName, params.sharedUri, workspaceId]);
+
+  // M62: Receive downloaded paper/resource files sent back from InAppBrowserSheet
+  useEffect(() => {
+    if (!workspaceId) return;
+    const drainTimer = setTimeout(() => {
+      const pending = consumePendingChatAttachFile();
+      if (pending) {
+        void ingestIncomingLocalFile({
+          uri: pending.uri,
+          fileName: pending.fileName,
+          mime: pending.mimeType,
+          sourceLabel: '题库下载',
+        });
+      }
+    }, 0);
+    const unsub = subscribeAppControlEvents((ev) => {
+      if (ev.type !== 'chat_attach_file') return;
+      const target = consumePendingChatAttachFile() ?? ev.file;
+      void ingestIncomingLocalFile({
+        uri: target.uri,
+        fileName: target.fileName,
+        mime: target.mimeType,
+        sourceLabel: '题库下载',
+      });
+    });
+    return () => {
+      clearTimeout(drainTimer);
+      unsub();
+    };
+  }, [ingestIncomingLocalFile, workspaceId]);
 
   // Smoothly scroll conversation into view whenever the software keyboard rises
   useEffect(() => {

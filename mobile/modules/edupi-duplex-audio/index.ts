@@ -190,6 +190,16 @@ interface NativeEduPiDuplexAudio {
   callLiveActivity(payload: Record<string, unknown>): LiveActivityResult;
   readWebCookies(domainFilter: string): Promise<NativeWebCookie[]>;
   saveBase64ImageToPhotos(base64OrDataUrl: string): Promise<{ ok: boolean; error?: string }>;
+  downloadFileWithWebViewCookies(
+    url: string,
+    referer: string,
+    suggestedName: string,
+  ): Promise<NativeBrowserDownloadResult>;
+  saveBase64FileToCache(
+    base64: string,
+    fileName: string,
+    mimeType: string,
+  ): Promise<NativeBrowserDownloadResult>;
   zhixueCreateNativeQr(): Promise<ZhixueNativeQrCreateResult>;
   zhixuePollNativeQr(deviceId: string, codeId: string): Promise<ZhixueNativeQrPollResult>;
   startClassroomMonitor(sessionId: string, enableOnDeviceSpeech: boolean): Promise<ClassroomStartResult>;
@@ -573,6 +583,45 @@ export function listAllLocalClassroomSessions(): LocalClassroomSessionRecord[] {
     return Array.isArray(rows) ? rows : [];
   } catch {
     return listRecoverableClassroomSessions();
+  }
+}
+
+export interface NativeBrowserDownloadResult {
+  ok: boolean;
+  uri?: string;
+  fileName?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  error?: string;
+}
+
+export async function downloadFileWithWebViewCookies(
+  url: string,
+  referer = '',
+  suggestedName = '',
+): Promise<NativeBrowserDownloadResult> {
+  if (!nativeModule || typeof nativeModule.downloadFileWithWebViewCookies !== 'function') {
+    return { ok: false, error: '当前版本暂不支持原生 Cookie 下载，请先更新测试包' };
+  }
+  try {
+    return await nativeModule.downloadFileWithWebViewCookies(url, referer, suggestedName);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '原生下载失败' };
+  }
+}
+
+export async function saveBase64FileToCache(
+  base64: string,
+  fileName: string,
+  mimeType = 'application/octet-stream',
+): Promise<NativeBrowserDownloadResult> {
+  if (!nativeModule || typeof nativeModule.saveBase64FileToCache !== 'function') {
+    return { ok: false, error: '当前版本暂不支持缓存写入' };
+  }
+  try {
+    return await nativeModule.saveBase64FileToCache(base64, fileName, mimeType);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '保存文件失败' };
   }
 }
 

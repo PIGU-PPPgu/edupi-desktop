@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 50;
+  return 51;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 51,
+    version: '1.0.0',
+    date: '2026-12-02',
+    title: 'App 内置持久态题库浏览器：一次登录记住状态，试卷下载一键回流 EduPi',
+    summary: '点击对话中菁优网（PaperUrl）或 21 世纪教育资源链接时，直接在本机内置持久化浏览器打开：登录一次后本机长期记住登录态，老师亲自点网页官方下载按钮后，App 原生携带 Cookie 接管下载文件，并弹出快捷坞一键「带回对话给小派」改题出变式、「存材料库」归档或「打印/分享」。',
+    highlights: [
+      {
+        icon: 'safari.fill',
+        title: '一次登录本机记态，直达菁优 PaperUrl 与 21 世纪资源页',
+        desc: '对话中的菁优网与 21 世纪教育链接（含纯网址与 Markdown 链接）自动在 App 内置持久化 WKWebView 打开，登录态与 Cookie 仅保存在本机安全容器内，后续打开免重复登录，还内置「存登录码」辅助微信扫码登录。',
+      },
+      {
+        icon: 'arrow.down.doc.fill',
+        title: '原生 Cookie 感知下载接管 + 中文文件名自动还原',
+        desc: '老师点击网页下载按钮时，iOS 原生模块携带当前 WKWebView 全部登录 Cookie（含跨子域跳转与 blob/data 客户端导出）将 Word/PDF/PPT 试卷下载到本地缓存，自动还原 RFC 5987 与 GBK 中文文件名。',
+      },
+      {
+        icon: 'bubbles.and.sparkles.fill',
+        title: '下载完成三键快捷坞：回对话 / 存材料库 / 打印分享',
+        desc: '下载完毕立即弹出操作坞，可一键把试卷带回当前对话并自动深度提取全文让小派继续改题、出变式或配答案，也可一键归档到材料库或调起系统隔空打印与微信分享。',
+      },
+    ],
+  },
   {
     build_number: 50,
     version: '1.0.0',

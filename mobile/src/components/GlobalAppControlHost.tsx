@@ -28,6 +28,10 @@ import { ClassroomStandardsSheet } from '@/components/ClassroomStandardsSheet';
 import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
+import {
+  InAppBrowserSheet,
+  type InAppDownloadedFile,
+} from '@/components/InAppBrowserSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { OnboardingWelcomeModal } from '@/components/OnboardingGuide';
 import { ProactiveDeliveryPolicySheet } from '@/components/ProactiveDeliveryPolicySheet';
@@ -42,8 +46,10 @@ import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import {
   broadcastCloseLocalSheets,
+  emitChatAttachFile,
   hydrateExecutedAppActions,
   registerAppControlRuntime,
+  registerInAppBrowserHandler,
   type AppNavTarget,
   type AppSheetTarget,
 } from '@/state/appControl';
@@ -124,6 +130,11 @@ export function GlobalAppControlHost() {
 
   const [activeSheet, setActiveSheet] = useState<AppSheetTarget | null>(null);
   const [sheetParams, setSheetParams] = useState<Record<string, string>>({});
+  const [browserTarget, setBrowserTarget] = useState<{
+    url: string;
+    title?: string;
+    nonce: number;
+  } | null>(null);
 
   const needAiOrPolicy =
     activeSheet === 'delivery_policy' || activeSheet === 'onboarding';
@@ -161,7 +172,11 @@ export function GlobalAppControlHost() {
 
   useEffect(() => {
     void hydrateExecutedAppActions();
+    const unregBrowser = registerInAppBrowserHandler((url, title) => {
+      setBrowserTarget({ url, title, nonce: Date.now() });
+    });
     return () => {
+      unregBrowser();
       if (sheetTransitionTimerRef.current) {
         clearTimeout(sheetTransitionTimerRef.current);
         sheetTransitionTimerRef.current = null;
@@ -173,6 +188,9 @@ export function GlobalAppControlHost() {
     if (sheetTransitionTimerRef.current) {
       clearTimeout(sheetTransitionTimerRef.current);
       sheetTransitionTimerRef.current = null;
+    }
+    if (!sheet || sheet === 'all' || sheet === 'current') {
+      setBrowserTarget(null);
     }
     setActiveSheet((prev) => {
       if (!prev) return null;
@@ -510,6 +528,16 @@ export function GlobalAppControlHost() {
   const quickSnapScene = (sheetParams.scene as QuickSnapScene | undefined) || 'board';
   const isOwnerAccount = Boolean(aiConfigQuery.data?.quota?.is_owner);
 
+  const handleBrowserFileToChat = useCallback(
+    (file: InAppDownloadedFile) => {
+      emitChatAttachFile(file);
+      if (!stateRef.current.pathname.includes('/chat')) {
+        navigateToTarget('chat');
+      }
+    },
+    [navigateToTarget],
+  );
+
   return (
     <>
       <QuickSnapSheet
@@ -639,6 +667,16 @@ export function GlobalAppControlHost() {
           sessionId={sheetParams.sessionId || null}
           screenContext={pathname || '/'}
           onClose={() => closeActiveSheet('realtime_call')}
+        />
+      ) : null}
+      {browserTarget ? (
+        <InAppBrowserSheet
+          key={browserTarget.nonce}
+          visible
+          url={browserTarget.url}
+          initialTitle={browserTarget.title}
+          onClose={() => setBrowserTarget(null)}
+          onSendFileToChat={handleBrowserFileToChat}
         />
       ) : null}
     </>

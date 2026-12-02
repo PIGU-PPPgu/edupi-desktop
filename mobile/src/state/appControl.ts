@@ -211,21 +211,73 @@ export interface AppControlRuntimeBridge {
   showActionToast?: (summary: string, undoToken?: string | null) => void;
 }
 
+export interface InAppBrowserFilePayload {
+  uri: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes?: number;
+}
+
 export type AppControlScreenEvent =
   | { type: 'call_controls'; patch: Extract<AppControlCommand, { op: 'set_call_controls' }>['patch'] }
   | { type: 'classroom_live'; command: Extract<AppControlCommand, { op: 'classroom_live_control' }> }
   | { type: 'chat'; command: Extract<AppControlCommand, { op: 'chat_control' }> }
+  | { type: 'chat_attach_file'; file: InAppBrowserFilePayload }
   | { type: 'close_sheet'; sheet: AppSheetTarget | 'current' | 'all' };
 
 type ScreenEventListener = (ev: AppControlScreenEvent) => void;
+type InAppBrowserHandler = (url: string, title?: string) => void;
 
 const EXECUTED_ACTIONS_KEY = 'edupi_executed_app_actions_v1';
 const MAX_EXECUTED_ACTIONS = 80;
+const IN_APP_BROWSER_DOMAIN_SUFFIXES = ['jyeoo.com', '21cnjy.com'];
 
 let runtimeBridge: AppControlRuntimeBridge | null = null;
+let inAppBrowserHandler: InAppBrowserHandler | null = null;
+let pendingChatAttachFile: InAppBrowserFilePayload | null = null;
 const screenListeners = new Set<ScreenEventListener>();
 const executedActionIds = new Set<string>();
 let executedLoaded = false;
+
+export function shouldOpenInInAppBrowser(rawUrl: string): boolean {
+  const clean = rawUrl.trim();
+  if (!/^https?:\/\//i.test(clean)) return false;
+  try {
+    const host = new URL(clean).hostname.toLowerCase();
+    return IN_APP_BROWSER_DOMAIN_SUFFIXES.some(
+      (domain) => host === domain || host.endsWith(`.${domain}`),
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function registerInAppBrowserHandler(handler: InAppBrowserHandler): () => void {
+  inAppBrowserHandler = handler;
+  return () => {
+    if (inAppBrowserHandler === handler) {
+      inAppBrowserHandler = null;
+    }
+  };
+}
+
+export function openInAppBrowserGlobal(url: string, title?: string): boolean {
+  const clean = url.trim();
+  if (!/^https?:\/\//i.test(clean) || !inAppBrowserHandler) return false;
+  inAppBrowserHandler(clean, title?.trim() || undefined);
+  return true;
+}
+
+export function emitChatAttachFile(file: InAppBrowserFilePayload): void {
+  pendingChatAttachFile = file;
+  emitScreenEvent({ type: 'chat_attach_file', file });
+}
+
+export function consumePendingChatAttachFile(): InAppBrowserFilePayload | null {
+  const next = pendingChatAttachFile;
+  pendingChatAttachFile = null;
+  return next;
+}
 
 type ClassroomLiveCmd = Extract<AppControlCommand, { op: 'classroom_live_control' }>;
 let pendingClassroomCommands: ClassroomLiveCmd[] = [];

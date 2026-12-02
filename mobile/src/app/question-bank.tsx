@@ -37,6 +37,7 @@ import {
   type QuestionBankProviderStatus,
 } from '@/api';
 import { triggerDeviceMcpBridgeDrain } from '@/components/GlobalAppControlHost';
+import { openInAppBrowserGlobal } from '@/state/appControl';
 import {
   exchangeDirectOAuthFromDevice,
   probeMcpToolsDirectFromDevice,
@@ -843,6 +844,19 @@ export default function QuestionBankScreen() {
                         onPress={() => void handleTest(item)}
                       />
                     </View>
+                    <Button
+                      title="打开网页"
+                      icon="safari"
+                      variant="secondary"
+                      size="md"
+                      disabled={busy}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        const homeUrl =
+                          item.id === 'jyeoo' ? 'https://www.jyeoo.com/' : 'https://www.21cnjy.com/';
+                        openInAppBrowserGlobal(homeUrl, item.short_name);
+                      }}
+                    />
                     <Button
                       title="断开"
                       variant="secondary"
