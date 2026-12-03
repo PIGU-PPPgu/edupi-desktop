@@ -30,6 +30,7 @@ export interface L5SuspendPayload {
   preparedCount: number;
   interceptedCount: number;
   readyPackDocxPath: string | null;
+  readyPackMarkdownPath?: string | null;
   docxVerified: boolean;
   readySummary: string[];
   studentOutlineBulletCounts: Record<string, number>;
@@ -80,6 +81,11 @@ export interface L5EngineInboxSnapshot {
   ok: boolean;
   connected: boolean;
   mode?: string;
+  modelInfo?: {
+    mode: string;
+    cheapModelId: string;
+    strongModelId: string;
+  };
   inFlight?: boolean;
   lastCycleAt?: string | null;
   pendingApprovals: L5PendingApprovalItem[];
@@ -92,6 +98,8 @@ export interface L5EngineInboxSnapshot {
       status?: string;
       preparedCount?: number;
       interceptedCount?: number;
+      readyPackDocxPath?: string | null;
+      readyPackMarkdownPath?: string | null;
       interceptedItems?: Array<{ id: string; title: string; reason: string }>;
       studentOutlineBulletCounts?: Record<string, number>;
     } | null;
@@ -118,7 +126,9 @@ export interface L5EngineInboxSnapshot {
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
-export function resolveL5EngineBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveL5EngineBaseUrl(
+  env: Record<string, string | undefined> = process.env
+): string {
   const raw = (env.EDUPI_L5_ENGINE_URL || "http://127.0.0.1:30361").trim();
   const parsed = new URL(raw);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -207,6 +217,56 @@ export async function fetchL5EngineTrace(
     return { ok: res.ok && Boolean(data.ok), trace: data.trace, error: data.error };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "trace_unavailable" };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+export const L5_ARTIFACT_FILENAME_RE = /^[a-zA-Z0-9._-]+\.(docx|md)$/;
+
+export async function fetchL5EngineArtifact(
+  fileName: string,
+  options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string } = {}
+): Promise<{
+  ok: boolean;
+  status: number;
+  bytes?: Uint8Array;
+  contentType?: string;
+  fileName?: string;
+  error?: string;
+}> {
+  const clean = fileName.trim();
+  if (!L5_ARTIFACT_FILENAME_RE.test(clean) || clean.includes("..")) {
+    return { ok: false, status: 400, error: "invalid_artifact_filename" };
+  }
+  const baseUrl = options.baseUrl || resolveL5EngineBaseUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 10_000);
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const res = await fetch(`${baseUrl}/artifacts/${encodeURIComponent(clean)}`, {
+      method: "GET",
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: "artifact_not_found" };
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const contentType =
+      res.headers.get("content-type") ||
+      (clean.endsWith(".docx")
+        ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        : "text/markdown; charset=utf-8");
+    return { ok: true, status: 200, bytes, contentType, fileName: clean };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      error: err instanceof Error ? err.message : "artifact_unavailable",
+    };
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);

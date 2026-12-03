@@ -32,6 +32,7 @@ function sampleInbox(overrides = {}) {
           preparedCount: 1,
           interceptedCount: 2,
           readyPackDocxPath: "/tmp/l5-pack/家长会沟通包.docx",
+          readyPackMarkdownPath: "/tmp/l5-pack/edupi-l5-ready-pack-r1.md",
           docxVerified: true,
           readySummary: [
             "已备好高一（3）班期中后家长会分生沟通提纲（含 3 名重点学生）",
@@ -106,6 +107,8 @@ test("EduPiL5ReadyInbox renders pending card, learned prefs, perception badge, a
   assert.match(html, /提纲 3\/3\/3 条/);
   assert.match(html, /¥0\.0505/);
   assert.match(html, /家长会沟通包\.docx/);
+  assert.match(html, />预览成品</);
+  assert.match(html, /下载 Word/);
   assert.match(html, />采纳</);
   assert.match(html, />修改意见</);
   assert.match(html, />忽略</);

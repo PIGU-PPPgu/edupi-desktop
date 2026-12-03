@@ -2981,3 +2981,51 @@ html.dark .edupi-agent-action-toast {
   color: var(--ep-muted);
   font-size: 9px;
 }
+
+.edupi-l5-ready__artifacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.edupi-l5-ready__artifact-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--ep-border);
+  border-radius: 5px;
+  background: var(--ep-surface);
+  color: var(--ep-blue);
+  font-size: 10px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.edupi-l5-ready__artifact-btn:hover {
+  border-color: color-mix(in srgb, var(--ep-blue) 40%, var(--ep-border));
+  background: color-mix(in srgb, var(--ep-blue) 6%, var(--ep-surface));
+}
+
+.edupi-l5-ready__preview {
+  margin: 0;
+  max-height: 210px;
+  overflow: auto;
+  padding: 8px 9px;
+  border: 1px solid var(--ep-border);
+  border-radius: 6px;
+  background: var(--ep-surface);
+  color: var(--ep-text);
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.edupi-l5-ready__idle-wrap {
+  display: grid;
+  gap: 6px;
+}

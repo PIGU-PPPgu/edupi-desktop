@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
 import { AUTONOMY_NO_STORE_HEADERS } from "@/lib/edupi-core-autonomy";
+import { ensureEduPiL5DaemonBaseUrl } from "@/lib/edupi-l5-daemon-supervisor";
 import {
+  emptyOfflineL5Inbox,
+  fetchL5EngineArtifact,
   fetchL5EngineInbox,
   fetchL5EngineTrace,
+  L5_ARTIFACT_FILENAME_RE,
   postL5EngineAction,
 } from "@/lib/edupi-l5-engine-client";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -33,17 +37,53 @@ export async function GET(request: Request) {
   }
 
   try {
+    const baseUrl = await ensureEduPiL5DaemonBaseUrl();
+    if (!baseUrl) {
+      return NextResponse.json(emptyOfflineL5Inbox(), { headers: AUTONOMY_NO_STORE_HEADERS });
+    }
+
     const url = new URL(request.url);
+    const artifactName = optString(url.searchParams.get("artifact"), 180);
+    if (artifactName) {
+      if (!L5_ARTIFACT_FILENAME_RE.test(artifactName) || artifactName.includes("..")) {
+        return NextResponse.json(
+          { ok: false, error: "无效的成品文件名", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const artifact = await fetchL5EngineArtifact(artifactName, {
+        signal: request.signal,
+        baseUrl,
+      });
+      if (!artifact.ok || !artifact.bytes) {
+        return NextResponse.json(
+          { ok: false, error: artifact.error || "成品文件不存在", external_send: false, fact_write: false },
+          { status: artifact.status || 404, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const download = url.searchParams.get("download") === "1";
+      const headers = new Headers(AUTONOMY_NO_STORE_HEADERS);
+      headers.set("Content-Type", artifact.contentType || "application/octet-stream");
+      headers.set("X-Content-Type-Options", "nosniff");
+      if (download) {
+        headers.set(
+          "Content-Disposition",
+          `attachment; filename="${artifact.fileName || artifactName}"`
+        );
+      }
+      return new NextResponse(Buffer.from(artifact.bytes), { status: 200, headers });
+    }
+
     const traceId = optString(url.searchParams.get("traceId"), 120);
     if (traceId) {
-      const traceRes = await fetchL5EngineTrace(traceId, { signal: request.signal });
+      const traceRes = await fetchL5EngineTrace(traceId, { signal: request.signal, baseUrl });
       return NextResponse.json(
         { ...traceRes, external_send: false, fact_write: false },
         { status: traceRes.ok ? 200 : 404, headers: AUTONOMY_NO_STORE_HEADERS }
       );
     }
 
-    const inbox = await fetchL5EngineInbox({ signal: request.signal });
+    const inbox = await fetchL5EngineInbox({ signal: request.signal, baseUrl });
     return NextResponse.json(inbox, { headers: AUTONOMY_NO_STORE_HEADERS });
   } catch (err) {
     return NextResponse.json(
@@ -93,6 +133,14 @@ export async function POST(request: Request) {
   const action = optString(body.action, 40);
 
   try {
+    const baseUrl = await ensureEduPiL5DaemonBaseUrl();
+    if (!baseUrl) {
+      return NextResponse.json(
+        { ok: false, error: "L5 引擎服务暂不可用", external_send: false, fact_write: false },
+        { status: 503, headers: AUTONOMY_NO_STORE_HEADERS }
+      );
+    }
+
     if (action === "approve") {
       const runId = optString(body.runId, 160);
       const decision = optString(body.decision, 24);
@@ -117,7 +165,7 @@ export async function POST(request: Request) {
           feedback,
           ...(dismissedCategory ? { dismissedCategory } : {}),
         },
-        { signal: request.signal }
+        { signal: request.signal, baseUrl }
       );
       return NextResponse.json(result.body, {
         status: result.status,
@@ -132,7 +180,7 @@ export async function POST(request: Request) {
       if (runTag) payload.runTag = runTag;
       if (nowIso) payload.nowIso = nowIso;
       if (typeof body.renderDocx === "boolean") payload.renderDocx = body.renderDocx;
-      const result = await postL5EngineAction("/cycle", payload, { signal: request.signal });
+      const result = await postL5EngineAction("/cycle", payload, { signal: request.signal, baseUrl });
       return NextResponse.json(result.body, {
         status: result.status,
         headers: AUTONOMY_NO_STORE_HEADERS,
@@ -160,7 +208,7 @@ export async function POST(request: Request) {
       const result = await postL5EngineAction(
         "/perception/ingest",
         { event: rawEvent },
-        { signal: request.signal }
+        { signal: request.signal, baseUrl }
       );
       return NextResponse.json(result.body, {
         status: result.status,

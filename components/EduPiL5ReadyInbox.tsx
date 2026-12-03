@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { downloadUrlAsFile, openPathNative } from "@/lib/desktop-native";
+import { isTauriDesktop } from "@/lib/desktop-updater";
 import type {
   L5EngineInboxSnapshot,
   L5LearnedPreferences,
@@ -72,6 +74,9 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
   const [traceSpans, setTraceSpans] = useState<Record<string, L5TraceSpan[]>>({});
   const [traceLoading, setTraceLoading] = useState(false);
+  const [previewFile, setPreviewFile] = useState<string | null>(null);
+  const [previewCache, setPreviewCache] = useState<Record<string, string>>({});
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   useEffect(() => {
     if (inbox) setLocalInbox(inbox);
@@ -183,6 +188,49 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
     }
   };
 
+  const togglePreviewArtifact = async (filePath: string) => {
+    const fileName = basenameOf(filePath);
+    if (previewFile === fileName) {
+      setPreviewFile(null);
+      return;
+    }
+    setPreviewFile(fileName);
+    if (previewCache[fileName]) return;
+    setPreviewLoading(true);
+    setError("");
+    try {
+      const response = await fetch(
+        `/api/edupi/l5-engine?artifact=${encodeURIComponent(fileName)}`,
+        { cache: "no-store" }
+      );
+      if (!response.ok) throw new Error("成品预览加载失败");
+      const text = await response.text();
+      setPreviewCache((prev) => ({ ...prev, [fileName]: text }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "成品预览加载失败");
+      setPreviewFile(null);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const openOrDownloadDocx = async (docxPath: string) => {
+    const fileName = basenameOf(docxPath);
+    setError("");
+    try {
+      if (isTauriDesktop()) {
+        await openPathNative(docxPath);
+      } else {
+        await downloadUrlAsFile(
+          `/api/edupi/l5-engine?artifact=${encodeURIComponent(fileName)}&download=1`,
+          fileName
+        );
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "打开 Word 成品失败");
+    }
+  };
+
   return (
     <section className="edupi-proactive-hub__group edupi-l5-ready" aria-label="已为你备好（L5）">
       <div className="edupi-l5-ready__head">
@@ -193,6 +241,11 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
           ) : null}
           {externalCount > 0 ? (
             <span className="edupi-l5-ready__pill">外部感知 {externalCount}</span>
+          ) : null}
+          {current.modelInfo?.mode === "openai_compatible" && current.modelInfo.strongModelId ? (
+            <span className="edupi-l5-ready__pill" title="已自动复用当前配置的模型">
+              {current.modelInfo.strongModelId}
+            </span>
           ) : null}
         </div>
         <button
@@ -254,12 +307,43 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
                   ) : null}
                   {bulletLabel ? <span>{bulletLabel}</span> : null}
                   {costLabel ? <span>{costLabel}</span> : null}
-                  {payload?.readyPackDocxPath ? (
-                    <span title={payload.readyPackDocxPath}>
-                      {basenameOf(payload.readyPackDocxPath)}
-                    </span>
-                  ) : null}
                 </div>
+
+                {payload?.readyPackMarkdownPath || payload?.readyPackDocxPath ? (
+                  <div className="edupi-l5-ready__artifacts">
+                    {payload.readyPackMarkdownPath ? (
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__artifact-btn"
+                        aria-expanded={previewFile === basenameOf(payload.readyPackMarkdownPath)}
+                        onClick={() => void togglePreviewArtifact(payload.readyPackMarkdownPath!)}
+                      >
+                        {previewFile === basenameOf(payload.readyPackMarkdownPath)
+                          ? "收起成品"
+                          : "预览成品"}
+                      </button>
+                    ) : null}
+                    {payload.readyPackDocxPath ? (
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__artifact-btn"
+                        title={payload.readyPackDocxPath}
+                        onClick={() => void openOrDownloadDocx(payload.readyPackDocxPath!)}
+                      >
+                        {isTauriDesktop() ? "打开 Word" : "下载 Word"}（{basenameOf(payload.readyPackDocxPath)}）
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {payload?.readyPackMarkdownPath &&
+                previewFile === basenameOf(payload.readyPackMarkdownPath) ? (
+                  <pre className="edupi-l5-ready__preview" aria-label="成品内容预览">
+                    {previewLoading && !previewCache[previewFile]
+                      ? "正在加载成品…"
+                      : previewCache[previewFile] || ""}
+                  </pre>
+                ) : null}
 
                 <div className="edupi-l5-ready__actions">
                   <button
@@ -336,11 +420,47 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
           })}
         </div>
       ) : (
-        <p className="edupi-l5-ready__idle">
-          {latestCompleted?.output
-            ? `已处理最近备货（准备 ${latestCompleted.output.preparedCount ?? 0} 项 · 拦截 ${latestCompleted.output.interceptedCount ?? 0} 条）`
-            : "暂无待确认备货"}
-        </p>
+        <div className="edupi-l5-ready__idle-wrap">
+          <p className="edupi-l5-ready__idle">
+            {latestCompleted?.output
+              ? `已处理最近备货（准备 ${latestCompleted.output.preparedCount ?? 0} 项 · 拦截 ${latestCompleted.output.interceptedCount ?? 0} 条）`
+              : "暂无待确认备货"}
+          </p>
+          {latestCompleted?.output?.readyPackMarkdownPath || latestCompleted?.output?.readyPackDocxPath ? (
+            <div className="edupi-l5-ready__artifacts">
+              {latestCompleted.output.readyPackMarkdownPath ? (
+                <button
+                  type="button"
+                  className="edupi-l5-ready__artifact-btn"
+                  aria-expanded={previewFile === basenameOf(latestCompleted.output.readyPackMarkdownPath)}
+                  onClick={() => void togglePreviewArtifact(latestCompleted.output!.readyPackMarkdownPath!)}
+                >
+                  {previewFile === basenameOf(latestCompleted.output.readyPackMarkdownPath)
+                    ? "收起成品"
+                    : "查看最近成品"}
+                </button>
+              ) : null}
+              {latestCompleted.output.readyPackDocxPath ? (
+                <button
+                  type="button"
+                  className="edupi-l5-ready__artifact-btn"
+                  title={latestCompleted.output.readyPackDocxPath}
+                  onClick={() => void openOrDownloadDocx(latestCompleted.output!.readyPackDocxPath!)}
+                >
+                  {isTauriDesktop() ? "打开 Word" : "下载 Word"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {latestCompleted?.output?.readyPackMarkdownPath &&
+          previewFile === basenameOf(latestCompleted.output.readyPackMarkdownPath) ? (
+            <pre className="edupi-l5-ready__preview" aria-label="成品内容预览">
+              {previewLoading && !previewCache[previewFile]
+                ? "正在加载成品…"
+                : previewCache[previewFile] || ""}
+            </pre>
+          ) : null}
+        </div>
       )}
 
       {traces.length > 0 ? (
