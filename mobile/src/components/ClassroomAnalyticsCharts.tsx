@@ -393,8 +393,8 @@ export function ClassroomAnalyticsCharts({
                             {
                               backgroundColor: colors.surfaceSoft,
                               borderRadius: radii.md,
-                              borderLeftWidth: 3,
-                              borderLeftColor: toneColor,
+                              borderWidth: StyleSheet.hairlineWidth,
+                              borderColor: colors.border,
                             },
                           ]}>
                           <Pressable
