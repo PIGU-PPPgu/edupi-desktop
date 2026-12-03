@@ -1,11 +1,9 @@
-EduPi Desktop 0.3.128，适用于 Apple Silicon Mac。
+EduPi Desktop 0.3.129，适用于 Apple Silicon Mac。
 
-EduPi Core v2 第二波能力升级：核心成品引擎补齐真实 `.xlsx`（座位表/分组表/成绩公式与公式防注入）与 16:9 `.pptx`（封面/要点/双栏/表格与讲者备注）生成，新增独立 `verify_artifact` 回读验真，形成 Word / Excel / PPT 真三件套闭环。
+EduPi Core L5 主动就绪引擎上线（ADR-073 / ADR-074）：核心仓完成六包模块化架构升级，新增零原生依赖（`node:sqlite` + 纯 JS OOXML）Mastra L5 主动就绪引擎，支持校历与外部感知信号联合预判、周五下午测验静默抑制、自动偏好学习及结构化 Markdown + Word（`.docx`）就绪包产出，全程严格遵守 `external_send=false` 与 `fact_write=false`。
 
-中小学数学与资料精度增强：SymPy 数学验算扩展支持方程组求解、不等式解集校验与分步推演逐行抓错（保留定义域与增根漏根检查），并修复 R04 中文全角冒号原文回切边界。
+桌面端「已为你备好（L5）」闭环升级：支持随应用自动托管并热重启本地回环 L5 守护进程（按 `openai-completions` 协议安全复用教师双档模型配置并排除自定义 header/非兼容协议），内置待确认卡片、成品预览与 Word 安全打开/鉴权下载、偏好标签展示及执行 Trace 面板。
 
-桌面端体验升级：「Core v2 内核与提前备好」控制面新增 6 套件（SymPy / OR-Tools / SciPy / Word / Excel / PPT）状态展示与固定白名单一键安装/补齐本地科学沙箱（支持缺失 `pip` 自愈、防并发冲突与外部 `EDUPI_PYTHON_BIN` 隔离保护），同步中文化全部新增数学验算与 Excel/PPT 生成动作标签。
+打包与安全加固：正式安装包内置单文件纯 JS `l5_daemon_host.bundle.mjs` 并在 staged 门禁阶段执行实机冒烟校验；全链路双层令牌鉴权与 4 轮独立对抗审查清零 P0/P1，npm 高危漏洞保持为 0。
 
-依赖安全加固：npm 锁定 `ws@8.23.1` 与 `minimatch@11.0.10`，全仓高危漏洞清零。
-
-固定 Core `2f89375c2a099f6d69c7175b62a817bf46a85f4d`（含 ADR-073 六包模块化架构与 ADR-074 Mastra L5 主动就绪引擎常驻闭环）。Windows 构建及验收继续按用户要求暂停。
+固定 Core `2f89375c2a099f6d69c7175b62a817bf46a85f4d`。Windows 构建及验收继续按用户要求暂停。
