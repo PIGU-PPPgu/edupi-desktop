@@ -449,22 +449,36 @@ export function GlobalAppControlHost() {
     }
   }, []);
 
-  const scheduleMcpDrainBurst = useCallback(() => {
-    for (const t of mcpBurstTimersRef.current) clearTimeout(t);
-    mcpBurstTimersRef.current = [];
-    const delays = [0, 450, 1200, 2400, 4200, 6500, 9500, 13000, 17500, 22500];
-    for (const ms of delays) {
-      const id = setTimeout(() => {
-        void drainPendingDeviceMcpCalls();
-      }, ms);
-      mcpBurstTimersRef.current.push(id);
-    }
-  }, [drainPendingDeviceMcpCalls]);
+  const seenMcpStreamingIdsRef = useRef<Set<string>>(new Set());
+  const lastMcpBurstAtRef = useRef(0);
+
+  const scheduleMcpDrainBurst = useCallback(
+    (mode: 'urgent' | 'gentle' = 'urgent') => {
+      const now = Date.now();
+      if (mode === 'urgent' && now - lastMcpBurstAtRef.current < 1500 && mcpBurstTimersRef.current.length > 0) {
+        return;
+      }
+      lastMcpBurstAtRef.current = now;
+      for (const t of mcpBurstTimersRef.current) clearTimeout(t);
+      mcpBurstTimersRef.current = [];
+      const delays =
+        mode === 'urgent'
+          ? [0, 700, 2000, 4200, 7500, 12000, 18000]
+          : [1800, 6000, 13000];
+      for (const ms of delays) {
+        const id = setTimeout(() => {
+          void drainPendingDeviceMcpCalls();
+        }, ms);
+        mcpBurstTimersRef.current.push(id);
+      }
+    },
+    [drainPendingDeviceMcpCalls],
+  );
 
   useEffect(() => {
-    activeDeviceMcpDrainTrigger = scheduleMcpDrainBurst;
+    activeDeviceMcpDrainTrigger = () => scheduleMcpDrainBurst('urgent');
     return () => {
-      if (activeDeviceMcpDrainTrigger === scheduleMcpDrainBurst) {
+      if (activeDeviceMcpDrainTrigger) {
         activeDeviceMcpDrainTrigger = null;
       }
     };
@@ -484,15 +498,25 @@ export function GlobalAppControlHost() {
           filter: `workspace_id=eq.${workspaceId}`,
         },
         (payload) => {
-          const row = payload.new as { role?: string; status?: string; tool_name?: string | null } | undefined;
+          const row = payload.new as
+            | { message_id?: string; role?: string; status?: string; tool_name?: string | null }
+            | undefined;
           if (!row) return;
-          if (
-            row.tool_name === 'cn21jy_edu_resource' ||
-            row.tool_name === 'jyeoo_question_bank' ||
-            (row.role === 'assistant' && row.status === 'streaming')
+          if (row.tool_name === 'cn21jy_edu_resource' || row.tool_name === 'jyeoo_question_bank') {
+            scheduleMcpDrainBurst('urgent');
+          } else if (row.role === 'assistant' && row.status === 'streaming') {
+            // Only kick off ONE gentle background probe per assistant turn (never on every streaming chunk!)
+            const mid = row.message_id || 'active';
+            if (!seenMcpStreamingIdsRef.current.has(mid)) {
+              if (seenMcpStreamingIdsRef.current.size > 40) seenMcpStreamingIdsRef.current.clear();
+              seenMcpStreamingIdsRef.current.add(mid);
+              scheduleMcpDrainBurst('gentle');
+            }
+          } else if (
+            row.role === 'assistant' &&
+            (row.status === 'completed' || row.status === 'error' || row.status === 'failed' || row.status === 'cancelled')
           ) {
-            scheduleMcpDrainBurst();
-          } else if (row.role === 'assistant' && (row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled')) {
+            if (row.message_id) seenMcpStreamingIdsRef.current.delete(row.message_id);
             for (const t of mcpBurstTimersRef.current) clearTimeout(t);
             mcpBurstTimersRef.current = [];
           }

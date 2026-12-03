@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 54;
+  return 55;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 55,
+    version: '1.0.0',
+    date: '2026-12-03',
+    title: '根治长篇 Word 生成卡死 × 实时生成字数心跳 × 僵尸状态自动恢复',
+    summary: '彻底修复长时间生成长试卷或教案 Word 时界面发烫卡死与中途断流的问题：端侧消除每秒高频轮询与灵动岛重复刷写风暴，云端单轮流式上限放宽至 3.5 分钟并支持每 1.8 秒实时汇报已生成字数，中途随时可点停止，异常断线 2 分钟自动兜底恢复。',
+    highlights: [
+      {
+        icon: 'bolt.shield.fill',
+        title: '消除长生成期间 iPhone 卡顿与请求风暴',
+        desc: '全局后台状态与灵动岛/小组件同步全面节流去重，不再在流式生成时每秒触发十余次网络请求与原生桥接写入，手机全程丝滑。',
+      },
+      {
+        icon: 'text.badge.checkmark',
+        title: '长篇 Word / PPT / PDF 实时字数进度心跳',
+        desc: '云端放宽长文档生成上限至 3.5 分钟并新增 45 秒静默看门狗，生成万字试卷期间在气泡和灵动岛实时展示已生成字数进度。',
+      },
+      {
+        icon: 'arrow.clockwise.circle.fill',
+        title: '断流自动恢复 + 已生成文件卡片保底',
+        desc: '若遇极端网络波动导致云端中断，系统自动解除卡死状态并提示重试；且旧会话不再误调原位改卷浪费轮次，直接高效出卷。',
+      },
+    ],
+  },
   {
     build_number: 54,
     version: '1.0.0',

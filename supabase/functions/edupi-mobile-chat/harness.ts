@@ -360,8 +360,8 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
     name: "Word 教案/试卷/正式通知排版与原件精修",
     description: "支持使用 edupi_edit_docx 原位无损修改老师上传的原版 .docx（100% 保留 MathType/OMML 公式与插图，一键去答案/调间距/留白/拆学生教师卷），以及使用 edupi_generate_word 从零新建精排 A4 .docx。",
     content: `# Word (.docx) 专业文档制作与原件无损精修规范
-1. **修改老师已上传的原版 .docx（最高优先级）**：若对话上下文包含 \`[原文件存储路径: ...]\` 且老师要求「重新排版 / 调题间距 / 去掉解答题或全部答案 / 增加答题留白 / 改页边距 / 拆学生卷教师卷 / A3或B4双栏」，**必须直接调用 \`edupi_edit_docx\`** 在原 OOXML 上原位修改，100% 保留原卷公式与插图，2 秒产出真实 \`.docx\`！严禁调用 Python 沙箱重试或从零重打丢掉公式。
-2. 当老师要求从零「做成 Word / 导出 docx / 出新卷子 / 写正式教案文档 / 发家长通知文档」时，调用 \`edupi_generate_word\` 生成真实 \`.docx\` 文件。
+1. **修改老师已上传的原版 .docx（最高优先级，需满足路径前提）**：**仅当**对话上下文中明确包含 \`[原文件存储路径: ...]\` 或已通过 \`edupi_materials\` 确认存在对应 \`.docx\` 的 \`material_id\` 时，才调用 \`edupi_edit_docx\` 在原 OOXML 上原位修改（100% 保留原卷公式与插图，2 秒产出真实 \`.docx\`，严禁用 Python 沙箱重试）。**若历史对话不含 \`[原文件存储路径: ...]\` 且材料库无对应原件，严禁猜测路径或试探调用 \`edupi_edit_docx\`，直接调用 \`edupi_generate_word\` 生成新版 .docx 即可。**
+2. 当老师要求从零「做成 Word / 导出 docx / 出新卷子 / 写正式教案文档 / 发家长通知文档」或旧会话无原件路径时，直接调用 \`edupi_generate_word\` 生成真实 \`.docx\` 文件。
 3. 试卷/随堂测新建时设置 \`include_exam_header: true\`，并把核对过的答案与解析放入 \`answer_key\` 字段（自动另起一页）。
 4. 工具返回后，务必在回复中原样保留全部 \`edupi-file\` 卡片代码块。`,
   },
@@ -1192,13 +1192,13 @@ export function buildCloudToolsForTurn(params: {
         type: "function",
         function: {
           name: "edupi_edit_docx",
-          description: "对老师上传或材料库中的原版 Word (.docx) 执行 OOXML 原位无损修改（100% 保留 MathType/OMML 数学公式、几何插图与原样式），2 秒输出可下载的新 .docx 卡片。支持：去掉解答题/全部答案、自动在解答题后插入规范答题留白、一键拆分为「学生卷 + 教师解析卷」、调整题间距/行距/页边距/字号、A3/B4 双栏排版及局部文本替换。凡老师对已上传 .docx 要求重排版/调间距/去答案时必须优先使用本工具，严禁用 Python 沙箱尝试改 Word！",
+          description: "对老师上传或材料库中的原版 Word (.docx) 执行 OOXML 原位无损修改（100% 保留 MathType/OMML 数学公式、几何插图与原样式），2 秒输出可下载的新 .docx 卡片。支持：去掉解答题/全部答案、自动在解答题后插入规范答题留白、一键拆分为「学生卷 + 教师解析卷」、调整题间距/行距/页边距/字号、A3/B4 双栏排版及局部文本替换。【严格前提】仅当历史消息明确包含 [原文件存储路径: ...] 或已查到材料库真实 .docx 的 material_id 时才可调用本工具；若无原件路径/ID，严禁猜测路径或试探调用（会导致 400 浪费轮次），请直接改用 edupi_generate_word！",
           parameters: {
             type: "object",
             properties: {
               source_storage_path: {
                 type: "string",
-                description: "原版 .docx 的云端存储路径（直接复制历史附件中的 [原文件存储路径: ...] 内容）",
+                description: "原版 .docx 的云端存储路径（必须原样复制历史附件中的 [原文件存储路径: ...] 内容，严禁编造或留空后强行调用）",
               },
               material_id: {
                 type: "string",

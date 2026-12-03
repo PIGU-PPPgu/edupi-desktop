@@ -1000,8 +1000,10 @@ export default function ChatModalScreen() {
   }, [hasPendingTurn]);
 
   // REAL iOS Dynamic Island & Lock Screen Live Activity sync directly from active chat turn!
+  // Deduplicated by signature so streaming chunks do NOT spam Swift ActivityKit IPC or App Group disk writes.
   const lastLiveMsgIdRef = useRef<string | null>(null);
   const lastLiveSessionIdRef = useRef<string | null>(null);
+  const lastLiveSigRef = useRef<string>('');
   useEffect(() => {
     const activeSessTitle =
       sessions.find((s) => s.session_id === activeSessionId)?.title ||
@@ -1011,11 +1013,17 @@ export default function ChatModalScreen() {
     if (activePendingMessage && activeSessionId) {
       lastLiveMsgIdRef.current = activePendingMessage.message_id;
       lastLiveSessionIdRef.current = activeSessionId;
+      const liveToolProgress =
+        activePendingMessage.tool_status && activePendingMessage.tool_status !== 'running'
+          ? activePendingMessage.tool_status
+          : null;
       const toolLabel =
-        activePendingMessage.tool_name && TOOL_LABELS[activePendingMessage.tool_name]
+        liveToolProgress ||
+        (activePendingMessage.tool_name && TOOL_LABELS[activePendingMessage.tool_name]
           ? TOOL_LABELS[activePendingMessage.tool_name]
-          : activePendingMessage.tool_status ||
-            (activePendingMessage.status === 'queued' ? '已入队等待执行…' : '正在思考与生成…');
+          : activePendingMessage.status === 'queued'
+            ? '已入队等待执行…'
+            : '正在思考与生成…');
       const runnerLabel = activePendingMessage.runner_kind === 'desktop' ? '电脑端' : '云端';
       const progress =
         activePendingMessage.status === 'queued'
@@ -1025,26 +1033,31 @@ export default function ChatModalScreen() {
             : activePendingMessage.content.length > 60
               ? 0.82
               : 0.45;
-      const startedMs = Date.parse(activePendingMessage.created_at || '');
-      startOrUpdateAiLiveActivity({
-        sessionId: activeSessionId,
-        activityKind: activePendingMessage.tool_name?.startsWith('zhixue_') ? 'zhixue_sync' : 'ai_task',
-        status: activePendingMessage.status === 'queued' ? 'queued' : 'running',
-        taskTitle: activeSessTitle,
-        stepText: toolLabel,
-        runnerLabel,
-        progress,
-        startedAtEpoch: Number.isFinite(startedMs) ? startedMs / 1000 : Date.now() / 1000,
-      });
-      patchEduPiWidgetSnapshot({
-        aiRunningTitle: activeSessTitle,
-        aiRunningStep: toolLabel,
-        aiRunningSessionId: activeSessionId,
-      });
+      const liveSig = `${activeSessionId}|${activePendingMessage.message_id}|${activePendingMessage.status}|${toolLabel}|${progress}`;
+      if (liveSig !== lastLiveSigRef.current) {
+        lastLiveSigRef.current = liveSig;
+        const startedMs = Date.parse(activePendingMessage.created_at || '');
+        startOrUpdateAiLiveActivity({
+          sessionId: activeSessionId,
+          activityKind: activePendingMessage.tool_name?.startsWith('zhixue_') ? 'zhixue_sync' : 'ai_task',
+          status: activePendingMessage.status === 'queued' ? 'queued' : 'running',
+          taskTitle: activeSessTitle,
+          stepText: toolLabel,
+          runnerLabel,
+          progress,
+          startedAtEpoch: Number.isFinite(startedMs) ? startedMs / 1000 : Date.now() / 1000,
+        });
+        patchEduPiWidgetSnapshot({
+          aiRunningTitle: activeSessTitle,
+          aiRunningStep: toolLabel,
+          aiRunningSessionId: activeSessionId,
+        });
+      }
       return;
     }
 
     if (lastLiveMsgIdRef.current) {
+      lastLiveSigRef.current = '';
       const finishedMsg = messages.find((m) => m.message_id === lastLiveMsgIdRef.current);
       const sid = lastLiveSessionIdRef.current || activeSessionId || '';
       lastLiveMsgIdRef.current = null;

@@ -636,7 +636,7 @@ async function buildWorkspaceSystemPrompt(
     "",
     toolPreset === "none"
       ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
-      : "你可直接调用全部云端教学与文件工具（查课表/学生/智学网/菁优网与21世纪教育题库/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，原位无损修改老师上传的原版 Word `.docx`（`edupi_edit_docx`，100% 保留公式与插图），直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / LaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；**只要老师上传了 `.docx` 原件（历史消息含 `[原文件存储路径: ...]`）并要求调整间距/去掉解答题或全部答案/增加答题留白/改页边距或A3双栏/拆学生卷教师卷/重新排版 Word，必须直接调用 `edupi_edit_docx` 原位修改并保留返回的 ` ```edupi-file ` 卡片，严禁用 `edupi_python_compute` 折腾或从零重打丢掉公式插图！** 制作文件时直接调用对应生成工具并保留 ` ```edupi-file ` 卡片（不推脱给电脑端）。",
+      : "你可直接调用全部云端教学与文件工具（查课表/学生/智学网/菁优网与21世纪教育题库/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，原位无损修改老师上传的原版 Word `.docx`（`edupi_edit_docx`，100% 保留公式与插图），直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / LaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；**仅当历史消息明确含 `[原文件存储路径: ...]` 或已查到材料库真实 `.docx` 的 `material_id` 时**，老师要求调整间距/去掉解答题或全部答案/增加答题留白/改页边距或A3双栏/拆学生卷教师卷/重新排版 Word，必须直接调用 `edupi_edit_docx` 原位修改并保留返回的 ` ```edupi-file ` 卡片（严禁用 `edupi_python_compute` 折腾）；若无原件路径或 `material_id`，严禁猜测路径试探调用 `edupi_edit_docx`，直接调用 `edupi_generate_word` 生成新版 Word！制作文件时直接调用对应生成工具并保留 ` ```edupi-file ` 卡片（不推脱给电脑端）。",
   ];
 
   if (specPromptBlock) {
@@ -1337,7 +1337,7 @@ async function runCloudTurn(params: {
     const wantsFastStudioModel =
       Boolean(cfg.fallbackModelId) &&
       (originalLastUserText.includes("[语音后台派单]") ||
-        /(PPT|ppt|课件|教案|试卷|真题|组卷|搜卷|题库|菁优|21世纪|二一|jyeoo|21cnjy|Word|docx|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|智学网|zhixue_|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
+        /(PPT|ppt|课件|教案|试卷|真题|组卷|搜卷|题库|菁优|21世纪|二一|jyeoo|21cnjy|Word|word|docx|排版|重排|学生卷|教师卷|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|智学网|zhixue_|edupi_edit_docx|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
           originalLastUserText,
         ));
     let stickyFallbackModel: string | null = wantsFastStudioModel ? (cfg.fallbackModelId ?? null) : null;
@@ -1371,9 +1371,25 @@ async function runCloudTurn(params: {
             signal: controller.signal,
           });
           clearTimeout(headerTimer);
-          // Once headers arrive, give SSE streaming a generous 75s ceiling for large Word/PPT/PDF tool payloads
-          const streamTimer = setTimeout(() => controller.abort("stream_timeout"), 75_000);
-          return { response: resp, clearStreamTimer: () => clearTimeout(streamTimer) };
+          // Once headers arrive: allow up to 210s total for long Word/PPT/PDF payloads,
+          // paired with a 45s idle-chunk watchdog that aborts promptly if upstream truly stalls.
+          const streamTimer = setTimeout(() => controller.abort("stream_timeout"), 210_000);
+          let idleTimer: ReturnType<typeof setTimeout> | null = setTimeout(
+            () => controller.abort("idle_timeout"),
+            45_000,
+          );
+          const resetIdleTimer = () => {
+            if (idleTimer !== null) clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => controller.abort("idle_timeout"), 45_000);
+          };
+          const clearAllTimers = () => {
+            clearTimeout(streamTimer);
+            if (idleTimer !== null) {
+              clearTimeout(idleTimer);
+              idleTimer = null;
+            }
+          };
+          return { response: resp, clearStreamTimer: clearAllTimers, resetIdleTimer };
         } catch (err) {
           clearTimeout(headerTimer);
           throw err;
@@ -1382,11 +1398,13 @@ async function runCloudTurn(params: {
 
       let response: Response;
       let clearStreamTimer: () => void = () => {};
+      let resetIdleTimer: () => void = () => {};
       try {
         // Keep primary free-tier header timeout tight (14s) when fast fallback (coding-l1 ~2.2s) is available
         const firstTry = await sendCompletion(true, activeModelId, hasFallbackModel ? 14_000 : 50_000);
         response = firstTry.response;
         clearStreamTimer = firstTry.clearStreamTimer;
+        resetIdleTimer = firstTry.resetIdleTimer;
       } catch (primaryErr) {
         if (hasFallbackModel && cfg.fallbackModelId) {
           activeModelId = cfg.fallbackModelId;
@@ -1394,6 +1412,7 @@ async function runCloudTurn(params: {
           const fbTry = await sendCompletion(true, activeModelId, 45_000);
           response = fbTry.response;
           clearStreamTimer = fbTry.clearStreamTimer;
+          resetIdleTimer = fbTry.resetIdleTimer;
         } else {
           throw primaryErr;
         }
@@ -1405,6 +1424,7 @@ async function runCloudTurn(params: {
         const fbTry = await sendCompletion(true, activeModelId, 45_000);
         response = fbTry.response;
         clearStreamTimer = fbTry.clearStreamTimer;
+        resetIdleTimer = fbTry.resetIdleTimer;
       }
       if (!response.ok && (response.status === 400 || response.status === 422)) {
         // Automatic graceful fallback: strip reasoning extras or vision blocks if upstream model rejects them
@@ -1414,6 +1434,7 @@ async function runCloudTurn(params: {
           const retry1 = await sendCompletion(false, activeModelId);
           response = retry1.response;
           clearStreamTimer = retry1.clearStreamTimer;
+          resetIdleTimer = retry1.resetIdleTimer;
         }
         if (!response.ok && (response.status === 400 || response.status === 422) && multimodalActive && lastUserIdx >= 0) {
           clearStreamTimer();
@@ -1441,6 +1462,7 @@ async function runCloudTurn(params: {
           const retry2 = await sendCompletion(false, activeModelId);
           response = retry2.response;
           clearStreamTimer = retry2.clearStreamTimer;
+          resetIdleTimer = retry2.resetIdleTimer;
         }
       }
 
@@ -1457,13 +1479,29 @@ async function runCloudTurn(params: {
       let roundReasoning = "";
       let reasoningStepMarked = false;
       let answerStepMarked = false;
+      let toolArgsStepEntry: ThinkingStepEntry | null = null;
       let lastFlushAt = Date.now();
       const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+
+      const formatToolArgsProgress = (toolName: string, argChars: number): string => {
+        const formatted = argChars.toLocaleString("en-US");
+        if (toolName === "edupi_generate_word") return `正在编写 Word 文档内容（已生成 ${formatted} 字符）…`;
+        if (toolName === "edupi_edit_docx") return `正在准备 Word 原位排版指令（已生成 ${formatted} 字符）…`;
+        if (toolName === "edupi_generate_ppt") return `正在编写 PPT 课件页面（已生成 ${formatted} 字符）…`;
+        if (toolName === "edupi_generate_pdf_latex") return `正在编写 LaTeX/PDF 正文（已生成 ${formatted} 字符）…`;
+        if (toolName === "edupi_generate_excel") return `正在构建 Excel 表格与公式（已生成 ${formatted} 字符）…`;
+        if (toolName === "edupi_generate_diagram") return `正在编排结构化图示内容（已生成 ${formatted} 字符）…`;
+        if (toolName === "edupi_generate_audio") return `正在整理语音脚本（已生成 ${formatted} 字符）…`;
+        return `正在准备工具内容（已生成 ${formatted} 字符）…`;
+      };
 
       try {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          if (value && value.byteLength > 0) {
+            resetIdleTimer();
+          }
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split("\n");
           buffer = lines.pop() || "";
@@ -1498,7 +1536,7 @@ async function runCloudTurn(params: {
                   }
                   pushThinkingStep(round === 0 ? "梳理思路与核对依据" : "综合工具结果进行推演", "cube");
                 }
-                if (Date.now() - lastFlushAt >= 320) {
+                if (Date.now() - lastFlushAt >= 700) {
                   lastFlushAt = Date.now();
                   if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
                     await reader.cancel().catch(() => {});
@@ -1526,7 +1564,7 @@ async function runCloudTurn(params: {
                     answerStepMarked = true;
                     pushThinkingStep("整理最终回复", "gift");
                   }
-                  if (trimmedLen >= 8 && Date.now() - lastFlushAt >= 260) {
+                  if (trimmedLen >= 8 && Date.now() - lastFlushAt >= 650) {
                     lastFlushAt = Date.now();
                     if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
                       await reader.cancel().catch(() => {});
@@ -1556,6 +1594,40 @@ async function runCloudTurn(params: {
                   if (tc.function?.name) existing.name += tc.function.name;
                   if (tc.function?.arguments) existing.arguments += tc.function.arguments;
                   toolCallsByIndex.set(idx, existing);
+                }
+                // Live heartbeat every 1.8s while streaming large tool arguments (e.g. long Word/PPT/PDF markdown)
+                // so the iPhone UI shows real progress, Cancel stays responsive, and updated_at never goes stale!
+                if (toolCallsByIndex.size > 0 && Date.now() - lastFlushAt >= 1800) {
+                  lastFlushAt = Date.now();
+                  if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
+                    await reader.cancel().catch(() => {});
+                    return;
+                  }
+                  let totalArgChars = 0;
+                  let primaryToolName = "";
+                  for (const entry of toolCallsByIndex.values()) {
+                    totalArgChars += entry.arguments.length;
+                    if (!primaryToolName && entry.name) primaryToolName = entry.name;
+                  }
+                  if (primaryToolName && totalArgChars >= 24) {
+                    const progressLabel = formatToolArgsProgress(primaryToolName, totalArgChars);
+                    if (toolArgsStepEntry && thinkingSteps.includes(toolArgsStepEntry)) {
+                      toolArgsStepEntry.label = progressLabel.slice(0, 64);
+                      toolArgsStepEntry.status = "active";
+                    } else {
+                      pushThinkingStep(progressLabel, "cube");
+                      toolArgsStepEntry = thinkingSteps[thinkingSteps.length - 1] ?? null;
+                    }
+                    await flush(
+                      "streaming",
+                      composeMessageContent({
+                        state: "thinking",
+                        answerText: "",
+                        liveReasoning: roundReasoning,
+                      }),
+                      { toolName: primaryToolName, toolStatus: progressLabel },
+                    );
+                  }
                 }
               }
             } catch {
@@ -1631,7 +1703,19 @@ async function runCloudTurn(params: {
           composeMessageContent({ state: "thinking", answerText: "" }),
           { toolName: tool.name, toolStatus: "running" },
         );
-        const resultStr = await executeHarnessTool({
+        // Keep updated_at alive every 25s during long-running cloud tools (e.g. multi-PDF report packs / AI image)
+        // so the 120s stale-streaming watchdog never false-positives on active work.
+        const toolHeartbeatTimer = setInterval(() => {
+          void adminDb
+            .from("chat_messages")
+            .update({ updated_at: new Date().toISOString() })
+            .eq("workspace_id", workspaceId)
+            .eq("message_id", messageId)
+            .eq("status", "streaming");
+        }, 25_000);
+        let resultStr = "";
+        try {
+          resultStr = await executeHarnessTool({
           adminDb,
           userDb,
           workspaceId,
@@ -1760,7 +1844,14 @@ async function runCloudTurn(params: {
           name: tool.name,
           argsRaw: tool.arguments,
         });
-        if (tool.name.startsWith("edupi_generate_") || tool.name === "edupi_bundle_files") {
+        } finally {
+          clearInterval(toolHeartbeatTimer);
+        }
+        if (
+          tool.name.startsWith("edupi_generate_") ||
+          tool.name === "edupi_bundle_files" ||
+          tool.name === "edupi_edit_docx"
+        ) {
           try {
             const parsedRes = JSON.parse(resultStr) as {
               ok?: boolean;
@@ -1768,14 +1859,33 @@ async function runCloudTurn(params: {
               title?: string;
               file_name?: string;
               markdown_card?: string;
+              files?: Array<{
+                artifact_id?: string;
+                title?: string;
+                file_name?: string;
+                markdown_card?: string;
+              }>;
             };
-            if (parsedRes.ok && parsedRes.markdown_card) {
-              generatedFileCards.push({
-                id: String(parsedRes.artifact_id || ""),
-                title: String(parsedRes.title || "教学文件"),
-                fileName: String(parsedRes.file_name || "文件"),
-                markdownCard: parsedRes.markdown_card,
-              });
+            if (parsedRes.ok) {
+              if (Array.isArray(parsedRes.files) && parsedRes.files.length > 0) {
+                for (const item of parsedRes.files) {
+                  if (item?.markdown_card) {
+                    generatedFileCards.push({
+                      id: String(item.artifact_id || ""),
+                      title: String(item.title || parsedRes.title || "教学文件"),
+                      fileName: String(item.file_name || "文件"),
+                      markdownCard: item.markdown_card,
+                    });
+                  }
+                }
+              } else if (parsedRes.markdown_card) {
+                generatedFileCards.push({
+                  id: String(parsedRes.artifact_id || ""),
+                  title: String(parsedRes.title || "教学文件"),
+                  fileName: String(parsedRes.file_name || "文件"),
+                  markdownCard: parsedRes.markdown_card,
+                });
+              }
             }
           } catch {
             // ignore non-JSON tool result
@@ -1925,7 +2035,35 @@ async function runCloudTurn(params: {
       });
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "云端 AI 生成失败，请稍后重试。";
+    const rawMsg =
+      typeof err === "string"
+        ? err
+        : err instanceof Error
+          ? err.message
+          : String(err || "");
+    const lower = rawMsg.toLowerCase();
+    let msg = rawMsg || "云端 AI 生成失败，请稍后重试。";
+    if (lower.includes("stream_timeout")) {
+      msg = "本次生成内容较长，超过单轮 3.5 分钟上限；建议拆分生成，或直接上传原版 .docx 走 0.2 秒原位精排。";
+    } else if (lower.includes("idle_timeout")) {
+      msg = "上游模型超过 45 秒未返回新数据，已自动中止以防卡死，请点击重试。";
+    } else if (lower.includes("header_timeout") || lower.includes("aborted") || lower.includes("abort")) {
+      msg = "云端模型响应超时，请稍后点击重试。";
+    }
+    // If files were already generated before a follow-up summary round timed out, deliver them cleanly instead of losing work!
+    if (generatedFileCards.length > 0) {
+      let salvaged = "文件已生成完成（收尾摘要因模型超时自动省略），点击下方卡片即可预览、下载或转发：";
+      for (const card of generatedFileCards) {
+        if (!card.id || !salvaged.includes(card.id)) {
+          salvaged = `${salvaged}\n\n${card.markdownCard}`;
+        }
+      }
+      await flush(
+        "completed",
+        composeMessageContent({ state: "complete", answerText: salvaged }),
+      );
+      return;
+    }
     await flush("error", "", { errorMessage: msg.slice(0, 900) });
   }
 }
@@ -2073,6 +2211,55 @@ async function buildCoreV2AnticipatoryView(adminDb: AdminDb, workspaceId: string
   };
 }
 
+async function reapStaleStreamingMessages(
+  adminDb: AdminDb,
+  workspaceId: string,
+  sessionId?: string | null,
+): Promise<void> {
+  // Active cloud turns heartbeat every 0.65s–1.8s during SSE and every 25s during long tool runs.
+  // Any `streaming` assistant row (or `cloud` queued row) untouched for >120s means its isolate died unexpectedly.
+  const staleCutoff = new Date(Date.now() - 120_000).toISOString();
+  const nowIso = new Date().toISOString();
+  let query = adminDb
+    .from("chat_messages")
+    .select("message_id,session_id")
+    .eq("workspace_id", workspaceId)
+    .eq("role", "assistant")
+    .eq("status", "streaming")
+    .lt("updated_at", staleCutoff)
+    .limit(12);
+  if (sessionId) {
+    query = query.eq("session_id", sessionId);
+  }
+  const { data: staleRows } = await query;
+  if (!Array.isArray(staleRows) || staleRows.length === 0) return;
+  const staleIds = staleRows.map((r) => String(r.message_id || "")).filter(Boolean);
+  const staleSids = Array.from(
+    new Set(staleRows.map((r) => String(r.session_id || "")).filter(Boolean)),
+  );
+  if (staleIds.length === 0) return;
+  await adminDb
+    .from("chat_messages")
+    .update({
+      status: "error",
+      tool_name: null,
+      tool_status: null,
+      error_message:
+        "生成耗时过长或云端连接中断，已自动恢复，请点击重试（若修改已有 Word，可直接上传原版 .docx 走 0.2 秒原位精排）。",
+      updated_at: nowIso,
+    })
+    .eq("workspace_id", workspaceId)
+    .eq("status", "streaming")
+    .in("message_id", staleIds);
+  if (staleSids.length > 0) {
+    await adminDb
+      .from("chat_sessions")
+      .update({ status: "idle", updated_at: nowIso })
+      .eq("workspace_id", workspaceId)
+      .in("session_id", staleSids);
+  }
+}
+
 async function handleGet(request: Request): Promise<Response> {
   const context = await requireWorkspaceAdmin(request);
   const params = new URL(request.url).searchParams;
@@ -2081,6 +2268,7 @@ async function handleGet(request: Request): Promise<Response> {
   const taskId = text(params.get("task_id"), 160);
 
   if (mode === "active_runs") {
+    await reapStaleStreamingMessages(context.adminDb, context.workspaceId);
     const activeCutoff = new Date(Date.now() - 15 * 60_000).toISOString();
     const recentDoneCutoff = new Date(Date.now() - 25_000).toISOString();
     const [{ data: activeMsgs }, { data: recentDoneMsgs }] = await Promise.all([
@@ -2692,6 +2880,7 @@ async function handleGet(request: Request): Promise<Response> {
   const runtime = await getRuntimeSummary(context.adminDb, context.workspaceId);
 
   if (sessionId) {
+    await reapStaleStreamingMessages(context.adminDb, context.workspaceId, sessionId);
     const { data: session, error: sErr } = await context.adminDb
       .from("chat_sessions")
       .select("*")
@@ -2721,6 +2910,7 @@ async function handleGet(request: Request): Promise<Response> {
       .maybeSingle();
     let messages: unknown[] = [];
     if (session?.session_id) {
+      await reapStaleStreamingMessages(context.adminDb, context.workspaceId, session.session_id);
       const { data: msgs } = await context.adminDb
         .from("chat_messages")
         .select("*")
@@ -2733,6 +2923,7 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, session: session || null, messages, runtime, external_send: false });
   }
 
+  await reapStaleStreamingMessages(context.adminDb, context.workspaceId);
   const activeCutoff = new Date(Date.now() - 15 * 60_000).toISOString();
   const [{ data: sessions, error }, { data: runningMsgs }] = await Promise.all([
     context.adminDb

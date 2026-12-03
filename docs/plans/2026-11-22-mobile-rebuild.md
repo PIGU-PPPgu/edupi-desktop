@@ -1593,3 +1593,35 @@
     - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b54`（`236M`）、`mobile/ios/`（`701M`）与 `scripts/__pycache__/`，共释放 **`937MB`**，当前磁盘可用 **`641Gi`**。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (54)` 后，在实体 iPhone 上覆盖安装实测：1) 发原版 `.docx` 试卷并要求「调大题间距、去掉解答题答案并加留白」或「拆成学生卷和教师卷」，确认秒回可下载 `.docx` 卡片且原公式插图 100% 完好；2) 打开对话历史、教学产物、材料库、任务与学生页核对分页折叠与搜索体验；3) 打开智学网直连选「最新扫描」或 9/10 月份抓数核对最新扫描的早先出题作业；4) 打开「中国生态连接器」任意卡片确认顺滑进入配置页；5) 如需启用阿里云语音国内极速节点，按 `scripts/cn-voice-relay/README.md` 部署后在 WorkClaw 填入 `CN_VOICE_PROXY_URL` 与 `CN_VOICE_PROXY_TOKEN`。
+
+
+### M67 根治长篇 Word 生成卡死（端侧 Realtime 请求与原生桥接风暴止血 × 云端 210s 长流与 1.8s 字数心跳 × 120s 僵尸自动恢复）× iOS TestFlight `1.0.0 (55)`（2026-12-03）
+- **状态**：**端侧节流去重、云端 `edupi-mobile-chat` 部署、WorkClaw 隔离 QA 僵尸恢复与 57s 长篇 12 题 Word 实时心跳 E2E（`ALL_M67_CLOUD_E2E_PASSED`）、TestFlight `1.0.0 (55)` 上传、`edupi.app_releases` Build 55 同步及 950 MB 本地构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装复测。
+- **取证根因（2026-12-03 01:32–01:33 +08 线上 Kong 访问日志与源码核查）**：
+  1. **iPhone 端 Realtime 请求风暴 + ActivityKit/App Group 高频刷写风暴**：云端流式生成每 `260ms` 落库一次，根挂载的 `GlobalWalkieTalkieHost` 与 `GlobalAppControlHost` 未对 `streaming` 态 Realtime 推送做节流去重，导致 58 秒 Word 生成期间单台 iPhone 轰炸 WorkClaw 超 300 次 HTTP 请求（6–9 次/秒 `active_runs` + `claim_device_mcp_call`），并每秒触发 8–10 次 Swift `ActivityKit` IPC 与 App Group 磁盘写入，造成主线程/JS 线程锁死；
+  2. **云端 75 秒硬超时 + 工具参数流式期间零心跳**：`index.ts` 原 75s 绝对流超时会直接腰斩长试卷/长教案生成；LLM 流式输出 `edupi_generate_word` 超长 JSON 参数的 35–75 秒内既不刷库也不检测取消，页面与 `updated_at` 宛如彻底卡死；且旧会话缺少 `[原文件存储路径: ...]` 时模型试探调用 `edupi_edit_docx` 触发 HTTP 400 白费一轮。
+- **核心改动**：
+  1. **端侧请求风暴止血与原生桥接去重**（`mobile/src/components/{GlobalWalkieTalkieHost,GlobalAppControlHost,ChatMessageBubble}.tsx`、`mobile/src/app/chat.tsx`）：
+     - `GlobalWalkieTalkieHost` 合并重复定时器（仅保留 `5000ms` 兜底对账），为 `streaming`/`queued` Realtime 事件加 `2.8s` 节流与 in-flight 并发合并（终态 `completed/error/cancelled` 立即强制刷新），增加 `lastRunsSigRef` 与 `lastLiveSigRef` 签名去重消除无效重渲染与原生 ActivityKit/Widget 重复刷写，且灵动岛/横幅支持直接展示实时字数进度；
+     - `GlobalAppControlHost` 停止在每次 `260ms` 流式块上 0ms 狂刷 `claim_device_mcp_call`，改为按 `message_id` 去重（仅题库工具紧急爆发、常规任务每条消息至多温和检查一次）；
+     - `chat.tsx` 与 `ChatMessageBubble.tsx` 增加 LiveActivity/Widget 签名去重并兼容动态 `tool_status` 实时生成字数文案。
+  2. **云端长流防断、1.8s 实时字数心跳、卡片保底与僵尸恢复**（`supabase/functions/edupi-mobile-chat/{index.ts,harness.ts}`）：
+     - 将单轮 SSE 流式总上限从 `75s` 放宽至 **`210s`（3.5 分钟）** 并叠加 **`45s` 空闲字节看门狗**；将常规推理/正文落库间隔由 `320ms/260ms` 节流至 **`700ms/650ms`**；
+     - 在 `delta.tool_calls` 参数流式阶段每 **`1.8s`** 推送一次实时字数心跳（如 `正在编写 Word 文档内容（已生成 3,847 字符）…`）并同步检测用户「停止」取消标记；长耗时工具执行期间每 `25s` 刷新 `updated_at` 保活；
+     - 补齐 `edupi_edit_docx`（含单卷与学生/教师双卷）进 `generatedFileCards` 保底逻辑，并在异常收尾前优先抢救已生成文件卡片；
+     - 新增 `reapStaleStreamingMessages()`，在 `active_runs`、单会话读取与会话列表入口自动将超过 **`120s`** 零心跳的僵尸 `streaming` 行恢复为 `error` 并释放会话为 `idle`；
+     - 在 `harness.ts` 与系统提示词明确 `edupi_edit_docx` 严格路径前提，无原件路径直接调 `edupi_generate_word` 不浪费轮次，并将 Word 排版/重排意图纳入快速模型路由。
+  3. **Build 55 配置与更新日志**（`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：升级 `buildNumber: "55"` 并新增 Build 55 更新说明。
+- **验证与实测证据（2026-12-03）**：
+  - **静态门禁与品牌净度**：`cd mobile && npx tsc --noEmit`（0 错误）、`npm run lint`（0 错误 0 警告）、品牌词扫描 `BRAND_HYGIENE_CLEAN`（0 命中）。
+  - **WorkClaw 实部署与实时端到端验证（隔离账号 `qa-m63-93af6af4@edupi.local`，测后级联删除全部会话/消息/产物/Storage 并还原配额）**：
+    - `rsync --delete` 同步 `edupi-mobile-chat` 并重启 `supabase_edge_runtime_edupi-desktop`，`http://127.0.0.1:55321/functions/v1/edupi-mobile-chat` 返回 `HTTP 401`（`3ms`），零启动报错；
+    - **`[PASS-1]` 僵尸恢复看门狗**：注入 3 分钟前无心跳的 `streaming` 助手行 + `running` 会话 → 调用 `GET ?session_id=...` 自动回收为 `status=error`（含中文自动恢复提示）且 `chat_sessions.status=idle`；
+    - **`[PASS-2]` 57.0s 真实 12 题长篇 Word 生成 E2E**：捕获 **8 次实时字数心跳**（`366 → 868 → 1,388 → 1,840 → 2,268 → 2,754 → 3,258 → 3,847 字符`）、全流程仅 33 次平稳落库，最终 `status=completed`，下载并校验生成的 `初一数学（上）一元一次方程综合测试卷.docx` 为完整有效 OOXML ZIP（`40,810 B`，`word/document.xml = 47,105 chars`），输出 `ALL_M67_CLOUD_E2E_PASSED`。
+  - **iOS Release 编译、TestFlight `1.0.0 (55)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`；核验归档 `Info.plist`：`1.0.0` / `55`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-03 09:13:45 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `55`（`version=1.0.0`, `published_at=2026-12-03 01:15:40.547775+00`）；
+    - 清理记录：核验 `git ls-files mobile/ios = 0` 后彻底删除 `mobile/ios/`（`702 MB`）与 `/tmp/edupi-tf-archive-b55`（`248 MB`），共释放 **`950 MB`**，根分区当前可用 **`637 GiB`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (55)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 直接要求小派生成一份完整 15 题以上长篇 Word 试卷，观察气泡与灵动岛实时跳动「已生成 N 字符」且全程滚动/点击「停止」流畅不卡顿；2) 重新上传一份原版 `.docx` 试卷测试原位精排，核对 0.2 秒返回可下载卡片且原公式插图完整。

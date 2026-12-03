@@ -105,6 +105,7 @@ interface ResultState {
 }
 
 const BG_TOOL_LABELS: Record<string, string> = {
+  edupi_edit_docx: '正在无损精排 Word 文档',
   edupi_generate_word: '正在生成 Word 文档',
   edupi_generate_ppt: '正在制作 PPT 课件',
   edupi_generate_excel: '正在制作 Excel 表格',
@@ -123,6 +124,9 @@ const BG_TOOL_LABELS: Record<string, string> = {
 };
 
 function describeBackgroundRun(run: ActiveBackgroundRun): string {
+  if (run.tool_status && run.tool_status !== 'running') {
+    return run.tool_status;
+  }
   if (run.tool_name && BG_TOOL_LABELS[run.tool_name]) {
     return BG_TOOL_LABELS[run.tool_name];
   }
@@ -273,12 +277,42 @@ export function GlobalWalkieTalkieHost() {
   const recordingStartedAtRef = useRef(0);
   const activeHoldRef = useRef(false);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshInFlightRef = useRef(false);
+  const refreshPendingForceRef = useRef(false);
+  const lastRefreshAtRef = useRef(0);
+  const refreshThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastRunsSigRef = useRef('');
+  const lastLiveSigRef = useRef('');
+  const refreshActiveRunsRef = useRef<(force?: boolean) => Promise<void>>(async () => {});
 
-  const refreshActiveRuns = useCallback(async () => {
+  const refreshActiveRuns = useCallback(async (force = false) => {
     if (!workspaceId) return;
+    const now = Date.now();
+    if (refreshInFlightRef.current) {
+      if (force) refreshPendingForceRef.current = true;
+      return;
+    }
+    if (!force && now - lastRefreshAtRef.current < 2800) {
+      if (!refreshThrottleTimerRef.current) {
+        const waitMs = Math.max(400, 2800 - (now - lastRefreshAtRef.current));
+        refreshThrottleTimerRef.current = setTimeout(() => {
+          refreshThrottleTimerRef.current = null;
+          void refreshActiveRunsRef.current(false);
+        }, waitMs);
+      }
+      return;
+    }
+    refreshInFlightRef.current = true;
+    lastRefreshAtRef.current = now;
     try {
       const res = await fetchActiveChatRuns(workspaceId);
-      setActiveRuns(res.runs);
+      const nextRunsSig = res.runs
+        .map((r) => `${r.message_id}|${r.status}|${r.tool_name || ''}|${r.tool_status || ''}`)
+        .join(';;');
+      if (nextRunsSig !== lastRunsSigRef.current) {
+        lastRunsSigRef.current = nextRunsSig;
+        setActiveRuns(res.runs);
+      }
 
       const nextIds = new Set(res.runs.map((r) => r.message_id));
       const hadActive = prevActiveIdsRef.current.size > 0;
@@ -290,28 +324,34 @@ export function GlobalWalkieTalkieHost() {
       prevActiveIdsRef.current = nextIds;
 
       // Sync REAL iOS Dynamic Island & Lock Screen Live Activity + AI Studio Home Widget!
+      // Deduplicated by signature so unchanged ticks NEVER spam ActivityKit IPC or App Group disk I/O.
       const leadRun = res.runs[0] ?? null;
       if (leadRun) {
         const stepText = describeBackgroundRun(leadRun);
         const runnerLabel = leadRun.runner_kind === 'desktop' ? '电脑端' : '云端';
         const progress = leadRun.status === 'queued' ? 0.18 : leadRun.tool_name ? 0.66 : 0.44;
-        const startedMs = Date.parse(leadRun.started_at || '');
-        startOrUpdateAiLiveActivity({
-          sessionId: leadRun.session_id,
-          activityKind: leadRun.tool_name?.startsWith('zhixue_') ? 'zhixue_sync' : 'ai_task',
-          status: leadRun.status === 'queued' ? 'queued' : 'running',
-          taskTitle: leadRun.session_title || '小派后台任务',
-          stepText,
-          runnerLabel,
-          progress,
-          startedAtEpoch: Number.isFinite(startedMs) ? startedMs / 1000 : Date.now() / 1000,
-        });
-        patchEduPiWidgetSnapshot({
-          aiRunningTitle: leadRun.session_title || '小派后台任务',
-          aiRunningStep: stepText,
-          aiRunningSessionId: leadRun.session_id,
-        });
+        const liveSig = `${leadRun.session_id}|${leadRun.message_id}|${leadRun.status}|${stepText}|${progress}`;
+        if (liveSig !== lastLiveSigRef.current) {
+          lastLiveSigRef.current = liveSig;
+          const startedMs = Date.parse(leadRun.started_at || '');
+          startOrUpdateAiLiveActivity({
+            sessionId: leadRun.session_id,
+            activityKind: leadRun.tool_name?.startsWith('zhixue_') ? 'zhixue_sync' : 'ai_task',
+            status: leadRun.status === 'queued' ? 'queued' : 'running',
+            taskTitle: leadRun.session_title || '小派后台任务',
+            stepText,
+            runnerLabel,
+            progress,
+            startedAtEpoch: Number.isFinite(startedMs) ? startedMs / 1000 : Date.now() / 1000,
+          });
+          patchEduPiWidgetSnapshot({
+            aiRunningTitle: leadRun.session_title || '小派后台任务',
+            aiRunningStep: stepText,
+            aiRunningSessionId: leadRun.session_id,
+          });
+        }
       } else if (finishedFromTracked) {
+        lastLiveSigRef.current = '';
         seenDoneIdsRef.current.add(finishedFromTracked.message_id);
         triggerSuccessHaptic();
         setCompletedBanner(finishedFromTracked);
@@ -348,6 +388,7 @@ export function GlobalWalkieTalkieHost() {
         void queryClient.invalidateQueries({ queryKey: ['chat-sessions'] });
         void queryClient.invalidateQueries({ queryKey: ['artifacts'] });
       } else if (hadActive) {
+        lastLiveSigRef.current = '';
         if (!getClassroomLiveMonitorState()?.running) {
           endAllAiLiveActivities();
         }
@@ -359,23 +400,24 @@ export function GlobalWalkieTalkieHost() {
       }
     } catch {
       // ignore transient network errors
+    } finally {
+      refreshInFlightRef.current = false;
+      if (refreshPendingForceRef.current) {
+        refreshPendingForceRef.current = false;
+        void refreshActiveRunsRef.current(true);
+      }
     }
   }, [queryClient, workspaceId]);
 
-  // Active-run 2.5s polling safety net so Dynamic Island steps & completion never stall
   useEffect(() => {
-    if (!workspaceId || activeRuns.length === 0) return;
-    const poll = setInterval(() => {
-      void refreshActiveRuns();
-    }, 2500);
-    return () => clearInterval(poll);
-  }, [activeRuns.length, refreshActiveRuns, workspaceId]);
+    refreshActiveRunsRef.current = refreshActiveRuns;
+  }, [refreshActiveRuns]);
 
-  // Realtime subscription to workspace chat_messages + foreground refresh
+  // Realtime subscription to workspace chat_messages + foreground refresh (throttled for streaming!)
   useEffect(() => {
     if (!workspaceId) return;
     const initTimer = setTimeout(() => {
-      void refreshActiveRuns();
+      void refreshActiveRuns(true);
     }, 0);
     const supabase = getSupabaseClient();
     const channel = supabase
@@ -390,19 +432,27 @@ export function GlobalWalkieTalkieHost() {
         },
         (payload) => {
           const row = payload.new as { role?: string; status?: string } | undefined;
-          if (row?.role === 'assistant') {
-            void refreshActiveRuns();
-          }
+          if (row?.role !== 'assistant') return;
+          const isTerminal =
+            row.status === 'completed' ||
+            row.status === 'error' ||
+            row.status === 'failed' ||
+            row.status === 'cancelled';
+          void refreshActiveRuns(isTerminal);
         },
       )
       .subscribe();
 
     const appSub = AppState.addEventListener('change', (st) => {
-      if (st === 'active') void refreshActiveRuns();
+      if (st === 'active') void refreshActiveRuns(true);
     });
 
     return () => {
       clearTimeout(initTimer);
+      if (refreshThrottleTimerRef.current) {
+        clearTimeout(refreshThrottleTimerRef.current);
+        refreshThrottleTimerRef.current = null;
+      }
       void supabase.removeChannel(channel);
       appSub.remove();
       if (completedTimerRef.current) clearTimeout(completedTimerRef.current);
@@ -410,11 +460,11 @@ export function GlobalWalkieTalkieHost() {
     };
   }, [refreshActiveRuns, workspaceId]);
 
-  // Live 1s elapsed counter + 4s reconciliation poll ONLY while at least one background task is running
+  // Single 1s elapsed counter + single 5s reconciliation poll ONLY while at least one background task is running
   useEffect(() => {
     if (activeRuns.length === 0) return;
     const tickId = setInterval(() => setNowTick(Date.now()), 1000);
-    const pollId = setInterval(() => void refreshActiveRuns(), 4000);
+    const pollId = setInterval(() => void refreshActiveRuns(false), 5000);
     return () => {
       clearInterval(tickId);
       clearInterval(pollId);

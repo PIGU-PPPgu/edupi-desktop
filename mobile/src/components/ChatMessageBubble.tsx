@@ -303,7 +303,9 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   const standardProposals = parsed?.standardProposals ?? [];
   const appActions = parsed?.appActions ?? [];
   const questionBankLinks = parsed?.questionBankLinks ?? [];
-  const activeToolRunning = Boolean(msg.tool_name && msg.tool_status === 'running');
+  const activeToolRunning = Boolean(
+    msg.tool_name && (msg.tool_status === 'running' || (isPending && Boolean(msg.tool_status))),
+  );
 
   const effectiveThinking: ParsedThinkingBlock | null =
     parsed?.thinking ??
@@ -313,7 +315,12 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
           elapsedMs: 0,
           steps: [
             {
-              label: toolLabel ? `正在${toolLabel}` : '理解问题与读取工作区上下文',
+              label:
+                msg.tool_status && msg.tool_status !== 'running'
+                  ? msg.tool_status
+                  : toolLabel
+                    ? `正在${toolLabel}`
+                    : '理解问题与读取工作区上下文',
               shape: toolLabel ? 'bricks' : 'magnifier',
               status: 'active',
             },
