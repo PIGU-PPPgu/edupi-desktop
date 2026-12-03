@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 56;
+  return 57;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,20 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 57,
+    version: '1.0.0',
+    date: '2026-12-03',
+    title: '课堂分析校本标准卡片视觉精修：移除侧边彩色竖条',
+    summary: '移除了课堂分析中校本标准维度卡片左侧的 3px 彩色竖条，统一升级为四周对称极细描边卡片，视觉更克制耐看。',
+    highlights: [
+      {
+        icon: 'rectangle.roundedtop',
+        title: '校本标准维度卡片去侧边色条',
+        desc: '改用四周统一极细描边与柔和表面，仅通过得分、等级徽标和细进度条清晰呈现评估状态。',
+      },
+    ],
+  },
   {
     build_number: 56,
     version: '1.0.0',

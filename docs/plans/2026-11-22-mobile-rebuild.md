@@ -1654,3 +1654,9 @@
     - 同步入库 WorkClaw `edupi.app_releases` Build `56`，并确认 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b56`。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (56)`（通常 5–15 分钟）后，在实体 iPhone 覆盖安装实测：1) 在原有 26+ 条长会话里点输入框麦克风口述并停止，确认文字自动填入输入框并聚焦，点击发送后气泡稳定显示且 AI 立即读到最新指令响应；2) 在信号切换/弱网下发送消息确认不吞气泡。
+
+
+### M69 课堂分析校本标准卡片去侧边色条 × iOS TestFlight `1.0.0 (57)`（2026-12-03）
+- **状态**：**样式精修（`b22fe757`）、TestFlight `1.0.0 (57)` 上传、`edupi.app_releases` Build 57 同步及本地临时构建产物清理全部完成**；待实体 iPhone 覆盖安装复测视觉效果。
+- **改动**：移除 `mobile/src/components/ClassroomAnalyticsCharts.tsx` 校本标准维度卡片的 `borderLeftWidth: 3 / borderLeftColor: toneColor`，替换为四周统一 `StyleSheet.hairlineWidth + colors.border` 极细描边；升级 `mobile/app.json` (`buildNumber: "57"`) 与 `mobile/src/utils/releaseNotes.ts`。
+- **实测与发布证据**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告；`xcodebuild archive`（核验 `1.0.0 / 57`）+ `-exportArchive` → **`Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-03 12:33:46 +08:00`）；已同步 WorkClaw `edupi.app_releases` Build `57`，核验 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b57`。
