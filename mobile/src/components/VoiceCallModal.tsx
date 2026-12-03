@@ -372,6 +372,8 @@ export function VoiceCallModal({
         activeSessionRef.current = sid;
         onSessionChanged?.(sid);
       }
+      // Immediately surface the newly sent spoken turn in the underlying chat list
+      onMessagesUpdated?.();
       const targetMsgId = sent.assistant_message.message_id;
       let lastNarratedTool = '';
       let narratedOnce = false;

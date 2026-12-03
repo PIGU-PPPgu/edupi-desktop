@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 55;
+  return 56;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 56,
+    version: '1.0.0',
+    date: '2026-12-03',
+    title: '修复长对话 24+ 条丢新消息 × 语音转写落框聚焦 × 弱网发送防吞气泡',
+    summary: '彻底修复长对话超过 24 条后 AI 读不到最新提问的云端截断问题；加固聊天输入框麦克风语音转写自动落框与聚焦、新增云端 HTTP 语音识别兜底；弱网发送中断时先核对服务端是否已入库，杜绝「聊天框没显示但已发到服务器」现象，同时消除轮询并发堆积与 404 报错。',
+    highlights: [
+      {
+        icon: 'text.bubble.fill',
+        title: '长对话永远完整记住你的最新提问',
+        desc: '云端历史上下文与消息拉取改为倒序取最新并正序回放，超过 24 条或 200 条的长会话再也不会截断丢掉新消息，早期万字旧附件自动瘦身提速。',
+      },
+      {
+        icon: 'mic.badge.plus',
+        title: '输入框语音转文字稳定落框 + 云端多路兜底',
+        desc: '麦克风转写完成直接安全追加到输入框并自动拉起焦点，音频会话及时释放；云端新增千问 HTTP 语音转写兜底，大幅降低 502 转写失败率。',
+      },
+      {
+        icon: 'wifi.exclamationmark',
+        title: '弱网发后核对防吞气泡 + 轮询去重防堆积',
+        desc: '网络抖动导致发送超时时先自动核对服务端是否已成功接收并同步展示气泡，不再误删聊天记录；深度语音通话发出后亦立即同步主聊天框。',
+      },
+    ],
+  },
   {
     build_number: 55,
     version: '1.0.0',

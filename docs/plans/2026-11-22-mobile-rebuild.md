@@ -1625,3 +1625,32 @@
     - 清理记录：核验 `git ls-files mobile/ios = 0` 后彻底删除 `mobile/ios/`（`702 MB`）与 `/tmp/edupi-tf-archive-b55`（`248 MB`），共释放 **`950 MB`**，根分区当前可用 **`637 GiB`**。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (55)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 直接要求小派生成一份完整 15 题以上长篇 Word 试卷，观察气泡与灵动岛实时跳动「已生成 N 字符」且全程滚动/点击「停止」流畅不卡顿；2) 重新上传一份原版 `.docx` 试卷测试原位精排，核对 0.2 秒返回可下载卡片且原公式插图完整。
+
+
+### M68 根治长对话超 24 条丢最新消息 × 输入框语音转文字稳定落框聚焦 × 弱网发送防吞气泡 × iOS TestFlight `1.0.0 (56)`（2026-12-03）
+- **状态**：**云端 `edupi-mobile-chat` 部署、WorkClaw 隔离 QA 26+ 条与 205 条长会话 E2E（`ALL_M68_CLOUD_E2E_PASSED`）、Mobile 端侧语音落框/弱网核对/轮询锁修复、TestFlight `1.0.0 (56)` 上传、`edupi.app_releases` Build 56 同步及本地临时构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装复测。
+- **取证根因（2026-12-03 10:45–10:47 +08 线上 Kong 日志与数据库核查）**：
+  1. **云端历史正序截断丢弃最新用户消息**：`index.ts:1123` 拉取对话上下文使用 `.order("seq", { ascending: true }).limit(24)`（正序取最老 24 条），当真实会话 `chat-25ee9442...` 累计至 26 条时，刚发出的第 25 条语音转写消息（`seq=338`）被直接截断丢弃，AI 读到的是上一轮旧消息且 `seq=339` 卡在空 `streaming`；`GET ?session_id=` / `GET ?task_id=`（`limit(200)`）存在同类正序截断隐患。
+  2. **弱网中断回滚吞气泡 + 临时 `opt-` ID 报 404 + 轮询堆积**：`10:46:36–39` 现场记录 1 次 `499` 客户端中断、2 次 `404 (67B)`（拿未落库 `opt-a-...` 调重试/取消）、1 次 `502 (75B)`（`voice_asr_failed`）及 1 秒内 8 次堆积 `GET ?session_id=`；客户端在弱网超时直接回滚乐观气泡，导致「聊天框没显示但服务器已落库」。
+  3. **输入框麦克风语音转写落框与深度通话回拉缺口**：`handleToggleComposerVoice` 异步转写使用旧闭包 `draft`、未自动聚焦输入框、未释放音频会话且吞掉了 `voice_asr` 502 真实错误；`VoiceCallModal` 发消息后未立即刷新且关闭时未补拉主聊天框。
+- **核心改动**：
+  1. **云端倒序取最新 + 早期附件瘦身 + `voice_asr` HTTP 兜底**（`supabase/functions/edupi-mobile-chat/index.ts`）：
+     - `runCloudTurn`（`limit(24)`）与 `GET ?session_id=` / `GET ?task_id=`（`limit(200)`）统一改为 `.order("seq", { ascending: false })` 再 `.reverse()`，确保始终保留最新消息且严格时间正序；
+     - 超过 3 条之前的早期轮次若含 >2600 字附件正文自动折叠中间段并 100% 保留 `[原文件存储路径: ...]`；
+     - `voice_asr` 在 OpenAI 之后新增 `transcribeCompressedWithQwenHttp`（`qwen3-asr-flash` HTTP + 国内代理路由）兜底再回退 WS。
+  2. **端侧语音落框、弱网发后核对与轮询并发门闩**（`mobile/src/app/chat.tsx`、`mobile/src/components/VoiceCallModal.tsx`）：
+     - `chat.tsx` 新增 `draftRef`、`appendDraft` 与 `inputRef`，转写完安全追加草稿并自动 `inputRef.current?.focus()`，`finally` 释放 `releaseCallAudioSession()`，`loadDraft` 不覆盖刚口述内容，`voice_asr` 失败直接提示真实错误；
+     - `dispatchTurn` 在 `catch` 回滚乐观气泡前先拉一次服务端消息核对近 90 秒匹配用户消息，已入库则直接合并展示防吞气泡；
+     - 拦截 `opt-` 临时 ID 不发往服务端 `retry_turn` / `cancel_turn`；为 `1800ms` 轮询增加 `pollInFlightRef` 并发门闩；`VoiceCallModal` 发消息后立即回调 `onMessagesUpdated` 且关闭时补拉最新消息。
+  3. **Build 56 发布配置**（`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：升级 `buildNumber: "56"` 并补充更新说明。
+- **验证与实测证据（2026-12-03）**：
+  - **静态门禁与品牌净度**：`cd mobile && npx tsc --noEmit`（0 错误）、`npm run lint`（0 错误 0 警告）、品牌词扫描 `STATIC_AND_BRAND_OK`（0 命中）。
+  - **WorkClaw 实部署与实时 E2E（隔离账号 `qa-m63-93af6af4@edupi.local`，测后全量清理并还原配额）**：
+    - `rsync --delete` 部署 `edupi-mobile-chat` 并重启 `supabase_edge_runtime_edupi-desktop`，`http://127.0.0.1:55321/functions/v1/edupi-mobile-chat` 健康响应 `HTTP 401`；
+    - **`[PASS-1]` 26+ 条长会话实测**：预置 26 条历史消息（含超长万字旧附件与 `[原文件存储路径: ...]`）后发出第 27 条真实指令，AI 在 `8.7s` 内准确读取并回复 `98765`；
+    - **`[PASS-2]` 205 条超长会话 `GET` 实测**：严格按正序返回最新 200 条（`MSG_INDEX_6 .. MSG_INDEX_205`），输出 `ALL_M68_CLOUD_E2E_PASSED`。
+  - **iOS Release 编译、TestFlight `1.0.0 (56)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（核验 `1.0.0 / 56`）+ `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-03 11:10:16 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `56`，并确认 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b56`。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (56)`（通常 5–15 分钟）后，在实体 iPhone 覆盖安装实测：1) 在原有 26+ 条长会话里点输入框麦克风口述并停止，确认文字自动填入输入框并聚焦，点击发送后气泡稳定显示且 AI 立即读到最新指令响应；2) 在信号切换/弱网下发送消息确认不吞气泡。

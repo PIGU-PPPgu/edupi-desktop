@@ -1113,14 +1113,14 @@ async function runCloudTurn(params: {
     const enabledSkills = allSkills.filter((s) => s.enabled);
     const enabledMcpServers = allMcpServers.filter((m) => m.enabled);
 
-    const [{ data: histRows }, { data: rosterRows }] = await Promise.all([
+    const [{ data: rawHistRows }, { data: rosterRows }] = await Promise.all([
       adminDb
         .from("chat_messages")
-        .select("role,content,status")
+        .select("role,content,status,seq")
         .eq("workspace_id", workspaceId)
         .eq("session_id", sessionId)
         .neq("message_id", messageId)
-        .order("seq", { ascending: true })
+        .order("seq", { ascending: false })
         .limit(24),
       adminDb
         .from("student_profiles")
@@ -1129,8 +1129,11 @@ async function runCloudTurn(params: {
         .is("deleted_at", null)
         .limit(120),
     ]);
+    // Reverse DESC->ASC so we ALWAYS keep the MOST RECENT 24 messages in chronological order
+    // (fixes >24-message sessions dropping the brand-new user turn!)
+    const histRows = Array.isArray(rawHistRows) ? [...rawHistRows].reverse() : [];
 
-    const latestUserRow = [...(Array.isArray(histRows) ? histRows : [])]
+    const latestUserRow = [...histRows]
       .reverse()
       .find((r) => r.role === "user" && typeof r.content === "string" && r.content.trim());
     const latestUserTextForCompile = latestUserRow ? String(latestUserRow.content) : "";
@@ -1183,13 +1186,24 @@ async function runCloudTurn(params: {
     const llmMessages: Array<Record<string, unknown>> = [
       { role: "system", content: systemPrompt },
     ];
-    for (const row of Array.isArray(histRows) ? histRows : []) {
+    for (let hIdx = 0; hIdx < histRows.length; hIdx += 1) {
+      const row = histRows[hIdx];
       if ((row.role === "user" || row.role === "assistant") && typeof row.content === "string" && row.content.trim()) {
-        const cleanedHist = row.role === "assistant"
+        let cleanedHist = row.role === "assistant"
           ? stripThinkingEnvelope(row.content, false)
               .replace(/```edupi-standard-proposal[\s\S]*?```/gu, "[已展示校本课堂评价标准确认卡片]")
               .replace(/```edupi-app-action[\s\S]*?```/gu, "[已执行应用控制指令]")
           : row.content.trim();
+        // Compact oversized attachment bodies (>2600 chars) in older turns (>3 messages ago)
+        // while 100% preserving [原文件存储路径: ...] so edupi_edit_docx still works without bloating latency.
+        const isOlderTurn = hIdx < histRows.length - 3;
+        if (isOlderTurn && row.role === "user" && cleanedHist.length > 2600 && cleanedHist.includes("--- 附件内容：")) {
+          const storagePaths = Array.from(cleanedHist.matchAll(/\[原文件存储路径:\s*[^\]]+\]/gu)).map((m) => m[0]);
+          const markerIdx = cleanedHist.indexOf("--- 附件内容：");
+          const headPart = cleanedHist.slice(0, Math.min(markerIdx + 360, 1400)).trim();
+          const pathBlock = storagePaths.length > 0 ? `\n${storagePaths.join("\n")}` : "";
+          cleanedHist = `${headPart}${pathBlock}\n[早期轮次附件长正文已自动折叠，共 ${cleanedHist.length} 字；如需查看全文或原位改卷可直接使用上述路径或工具]`;
+        }
         if (cleanedHist) {
           llmMessages.push({ role: row.role, content: cleanedHist });
         }
@@ -2889,15 +2903,16 @@ async function handleGet(request: Request): Promise<Response> {
       .is("deleted_at", null)
       .maybeSingle();
     if (sErr) throw new ApiError(503, "chat_unavailable", "对话读取失败");
-    const { data: messages, error: mErr } = await context.adminDb
+    const { data: rawMessages, error: mErr } = await context.adminDb
       .from("chat_messages")
       .select("*")
       .eq("workspace_id", context.workspaceId)
       .eq("session_id", sessionId)
-      .order("seq", { ascending: true })
+      .order("seq", { ascending: false })
       .limit(200);
     if (mErr) throw new ApiError(503, "chat_unavailable", "消息读取失败");
-    return json({ ok: true, session: session || null, messages: messages || [], runtime, external_send: false });
+    const messages = Array.isArray(rawMessages) ? [...rawMessages].reverse() : [];
+    return json({ ok: true, session: session || null, messages, runtime, external_send: false });
   }
 
   if (taskId) {
@@ -2916,9 +2931,9 @@ async function handleGet(request: Request): Promise<Response> {
         .select("*")
         .eq("workspace_id", context.workspaceId)
         .eq("session_id", session.session_id)
-        .order("seq", { ascending: true })
+        .order("seq", { ascending: false })
         .limit(200);
-      messages = msgs || [];
+      messages = Array.isArray(msgs) ? [...msgs].reverse() : [];
     }
     return json({ ok: true, session: session || null, messages, runtime, external_send: false });
   }
@@ -5894,8 +5909,25 @@ async function handlePost(request: Request): Promise<Response> {
             });
           }
         } catch {
-          // Fall back cleanly to Alibaba Cloud Qwen Fun-ASR
+          // Fall back cleanly to Alibaba Cloud Qwen HTTP ASR, then Qwen Realtime WS
         }
+      }
+      // Reliable HTTP ASR fallback (qwen3-asr-flash, supports WAV/M4A & CN_VOICE_PROXY_URL)
+      try {
+        const httpAsr = await transcribeCompressedWithQwenHttp(
+          audioBase64,
+          authz.using_custom_key && authz.effective_kind === "qwen" ? authz.custom_api_key : null,
+        );
+        if (httpAsr && httpAsr.transcript) {
+          return json({
+            ok: true,
+            transcript: httpAsr.transcript,
+            model: httpAsr.model,
+            external_send: false,
+          });
+        }
+      } catch {
+        // Fall back to Qwen Realtime WebSocket ASR
       }
       if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置云端语音识别服务");
       const result = await runQwenRealtimeAudio(qcfg, {

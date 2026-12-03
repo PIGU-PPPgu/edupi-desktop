@@ -63,6 +63,7 @@ import {
   playBase64Audio,
   prepareCallAudioSession,
   readRecordingUriAsBase64,
+  releaseCallAudioSession,
   stopActiveAudioPlayback,
 } from '@/utils/audioPlayback';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
@@ -616,12 +617,16 @@ export default function ChatModalScreen() {
   }, [activeSessionId, linkedTaskId, workspaceId]);
 
   const [draft, setDraftState] = useState(() => initialPrompt || getDraftSync(draftScopeKey));
+  const draftRef = useRef(draft);
+  const draftScopeRef = useRef(draftScopeKey);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const rootRef = useRef<React.ComponentRef<typeof View>>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const prevPendingRef = useRef(false);
   const drainingQueueRef = useRef(false);
   const lastRealtimeAtRef = useRef(0);
   const pollGenRef = useRef(0);
+  const pollInFlightRef = useRef(false);
   const latestVoiceSessionIdRef = useRef<string | null>(initialSessionParam);
   const keyboardOverlap = useKeyboardOverlap(rootRef);
 
@@ -641,6 +646,20 @@ export default function ChatModalScreen() {
 
   const setDraft = useCallback(
     (next: string) => {
+      draftRef.current = next;
+      setDraftState(next);
+      saveDraft(draftScopeKey, next);
+    },
+    [draftScopeKey],
+  );
+
+  const appendDraft = useCallback(
+    (chunk: string) => {
+      const clean = chunk.trim();
+      if (!clean) return;
+      const base = draftRef.current.trim();
+      const next = base ? `${base}\n${clean}` : clean;
+      draftRef.current = next;
       setDraftState(next);
       saveDraft(draftScopeKey, next);
     },
@@ -648,14 +667,19 @@ export default function ChatModalScreen() {
   );
 
   useEffect(() => {
+    const scopeChanged = draftScopeRef.current !== draftScopeKey;
+    draftScopeRef.current = draftScopeKey;
     if (initialPrompt && !getDraftSync(draftScopeKey)) {
       return;
     }
     let mounted = true;
-    void loadDraft(draftScopeKey).then((saved) => {
-      if (mounted) {
-        setDraftState(saved);
-      }
+    const scopeSnap = draftScopeKey;
+    void loadDraft(scopeSnap).then((saved) => {
+      if (!mounted || draftScopeRef.current !== scopeSnap) return;
+      // Never clobber text the user just dictated/typed while async SecureStore load was in flight
+      if (!scopeChanged && draftRef.current.trim().length > 0 && saved.length === 0) return;
+      draftRef.current = saved;
+      setDraftState(saved);
     });
     return () => {
       mounted = false;
@@ -962,8 +986,10 @@ export default function ChatModalScreen() {
     if (!workspaceId || !activeSessionId || !hasPendingTurn) return;
     const sessionSnap = activeSessionId;
     const interval = setInterval(() => {
-      // Skip redundant HTTP poll right after a fresh Realtime push to prevent dual-source race
+      // Skip redundant HTTP poll right after a fresh Realtime push or while a previous poll is still in flight
       if (Date.now() - lastRealtimeAtRef.current < 1000) return;
+      if (pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
       const gen = pollGenRef.current;
       void fetchChatMessages(workspaceId, { sessionId: sessionSnap })
         .then((res) => {
@@ -977,8 +1003,11 @@ export default function ChatModalScreen() {
               : res.runtime,
           );
         })
-        .catch(() => {});
-    }, 1500);
+        .catch(() => {})
+        .finally(() => {
+          pollInFlightRef.current = false;
+        });
+    }, 1800);
     return () => clearInterval(interval);
   }, [activeSessionId, hasPendingTurn, workspaceId]);
 
@@ -1223,21 +1252,53 @@ export default function ChatModalScreen() {
           showToast('已排队等待电脑端上线，也可点击消息中的「立即云端执行」', 'info');
         }
       } catch (err) {
-        // Roll back optimistic bubbles & restore draft so zero user text is lost
-        setMessages((prev) =>
-          prev.filter((m) => m.message_id !== optUserId && m.message_id !== optAssistantId),
-        );
-        if (prevDraft !== null) setDraft(prevDraft);
-        if (prevAtts !== null) setAttachments(prevAtts);
-        triggerErrorHaptic();
-        const errMsg = err instanceof Error ? err.message : '发送失败，草稿已保留';
-        if (errMsg.includes('API Key') || errMsg.includes('byok_required')) {
-          Alert.alert('需先配置您的模型 API Key', errMsg, [
-            { text: '稍后', style: 'cancel' },
-            { text: '去配置 Key', onPress: () => setModelConfigOpen(true) },
-          ]);
-        } else {
-          showToast(errMsg, 'error');
+        // Before rolling back optimistic bubbles on a flaky network/timeout error, check whether the server
+        // actually committed our message — prevents the "disappeared from chat UI but arrived on server" ghost state!
+        let reconciledFromServer = false;
+        if (activeSessionId && workspaceId) {
+          try {
+            const verifyRes = await fetchChatMessages(workspaceId, { sessionId: activeSessionId });
+            const matchedUser = [...verifyRes.messages]
+              .reverse()
+              .find(
+                (m) =>
+                  m.role === 'user' &&
+                  m.content.trim().startsWith(content.slice(0, 60)) &&
+                  Date.now() - Date.parse(m.created_at || '') < 90_000,
+              );
+            if (matchedUser) {
+              reconciledFromServer = true;
+              setRuntime(verifyRes.runtime);
+              setMessages((prev) => {
+                const withoutOpt = prev.filter(
+                  (m) => m.message_id !== optUserId && m.message_id !== optAssistantId,
+                );
+                return mergeMonotonicMessages(withoutOpt, verifyRes.messages);
+              });
+              triggerSuccessHaptic();
+              showToast('网络波动后已自动找回并同步刚才的消息', 'info');
+            }
+          } catch {
+            // Truly offline — fall through to normal rollback
+          }
+        }
+        if (!reconciledFromServer) {
+          // Roll back optimistic bubbles & restore draft so zero user text is lost
+          setMessages((prev) =>
+            prev.filter((m) => m.message_id !== optUserId && m.message_id !== optAssistantId),
+          );
+          if (prevDraft !== null) setDraft(prevDraft);
+          if (prevAtts !== null) setAttachments(prevAtts);
+          triggerErrorHaptic();
+          const errMsg = err instanceof Error ? err.message : '发送失败，草稿已保留';
+          if (errMsg.includes('API Key') || errMsg.includes('byok_required')) {
+            Alert.alert('需先配置您的模型 API Key', errMsg, [
+              { text: '稍后', style: 'cancel' },
+              { text: '去配置 Key', onPress: () => setModelConfigOpen(true) },
+            ]);
+          } else {
+            showToast(errMsg, 'error');
+          }
         }
       } finally {
         setSending(false);
@@ -1578,6 +1639,10 @@ export default function ChatModalScreen() {
 
   const handleRetry = async (messageId: string) => {
     if (!workspaceId) return;
+    if (messageId.startsWith('opt-')) {
+      showToast('正在等待服务端确认上一条消息，请稍候片刻', 'info');
+      return;
+    }
     try {
       pollGenRef.current += 1;
       lastRealtimeAtRef.current = 0;
@@ -1611,6 +1676,13 @@ export default function ChatModalScreen() {
 
   const handleCancel = async (messageId: string) => {
     if (!workspaceId) return;
+    if (messageId.startsWith('opt-')) {
+      setMessages((prev) =>
+        prev.map((m) => (m.message_id === messageId ? { ...m, status: 'cancelled' } : m)),
+      );
+      showToast('已停止生成', 'info');
+      return;
+    }
     try {
       await cancelMobileChatTurn(workspaceId, messageId);
       setMessages((prev) =>
@@ -1764,24 +1836,32 @@ export default function ChatModalScreen() {
         setVoiceProcessing(true);
         try {
           const base64 = await readRecordingUriAsBase64(uri);
-          // Primary fast path: Alibaba Cloud Qwen Fun-ASR (works for ALL teachers, no Wslh required!)
+          let primaryAsrErr: string | null = null;
+          // Primary fast path: Cloud ASR (OpenAI fast -> Qwen HTTP -> Qwen WS, works for ALL teachers!)
           if (workspaceId) {
             try {
               const asr = await transcribeVoiceAsr(workspaceId, base64);
               const transcript = (asr.transcript || '').trim();
               if (transcript) {
-                setDraft(draft ? `${draft}\n${transcript}` : transcript);
+                appendDraft(transcript);
+                setTimeout(() => inputRef.current?.focus(), 60);
                 triggerSuccessHaptic();
-                showToast('Qwen 语音已转写并填入输入框', 'success');
+                showToast('语音已转写并填入输入框，确认后点发送', 'success');
                 return;
               }
-            } catch {
+            } catch (asrErr) {
+              primaryAsrErr = asrErr instanceof Error ? asrErr.message : '云端语音转写服务暂不可用';
               // Fallback to Wslh recording pipeline if linked
             }
           }
           if (!wslh.linked) {
             triggerLightHaptic();
-            showToast('未识别到清晰语音，请贴近麦克风重试或点右上角电话图标开启实时通话', 'info');
+            showToast(
+              primaryAsrErr
+                ? `语音转写失败：${primaryAsrErr}，请稍后重试`
+                : '未识别到清晰语音，请贴近麦克风重试或点右上角电话图标开启实时通话',
+              primaryAsrErr ? 'error' : 'info',
+            );
             return;
           }
           const title = `AI 对话口述 ${new Date().toTimeString().slice(0, 5)}`;
@@ -1811,12 +1891,14 @@ export default function ChatModalScreen() {
             }
           }
           if (transcript) {
-            setDraft(draft ? `${draft}\n${transcript}` : transcript);
+            appendDraft(transcript);
+            setTimeout(() => inputRef.current?.focus(), 60);
             triggerSuccessHaptic();
-            showToast('语音已转写并填入输入框', 'success');
+            showToast('语音已转写并填入输入框，确认后点发送', 'success');
           } else {
             const fallback = `[已上传语音口述「${title}」至万事留痕录音库，请结合录音库内容帮我整理要点]`;
-            setDraft(draft ? `${draft}\n${fallback}` : fallback);
+            appendDraft(fallback);
+            setTimeout(() => inputRef.current?.focus(), 60);
             triggerSuccessHaptic();
             showToast('录音已上传录音库（云端转写处理中）', 'info');
           }
@@ -1825,6 +1907,7 @@ export default function ChatModalScreen() {
           showToast(err instanceof Error ? err.message : '语音识别失败', 'error');
         } finally {
           setVoiceProcessing(false);
+          void releaseCallAudioSession();
         }
         return;
       }
@@ -2497,6 +2580,7 @@ export default function ChatModalScreen() {
               onPress={() => void handleToggleComposerVoice()}
             />
             <TextInput
+              ref={inputRef}
               value={draft}
               onChangeText={setDraft}
               placeholder={
@@ -2973,7 +3057,15 @@ export default function ChatModalScreen() {
           void refreshSessions();
         }}
         onSwitchToRealtimeCall={() => setCallMode('realtime')}
-        onClose={() => setCallMode('closed')}
+        onClose={() => {
+          setCallMode('closed');
+          if (workspaceId && activeSessionId) {
+            void fetchChatMessages(workspaceId, { sessionId: activeSessionId }).then((loaded) => {
+              setMessages((prev) => mergeMonotonicMessages(prev, loaded.messages));
+            });
+          }
+          void refreshSessions();
+        }}
       />
     </View>
   );
