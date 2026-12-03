@@ -294,7 +294,11 @@ function triggerBrowserDownload(url: string, fileName?: string): void {
  * Web: trigger a normal browser download.
  * Returns false when the user cancels the save dialog.
  */
-export async function downloadUrlAsFile(url: string, defaultFileName: string): Promise<boolean> {
+export async function downloadUrlAsFile(
+  url: string,
+  defaultFileName: string,
+  options?: { headers?: HeadersInit },
+): Promise<boolean> {
   if (!isTauriDesktop()) {
     triggerBrowserDownload(url, defaultFileName);
     return true;
@@ -303,7 +307,7 @@ export async function downloadUrlAsFile(url: string, defaultFileName: string): P
   const destPath = await selectSavePathNative({ defaultPath: defaultFileName });
   if (!destPath) return false;
 
-  const response = await fetch(url);
+  const response = await fetch(url, options?.headers ? { headers: options.headers } : undefined);
   if (!response.ok) {
     const text = await response.text().catch(() => "");
     throw new Error(text || `Download failed (HTTP ${response.status})`);

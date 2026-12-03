@@ -6,10 +6,10 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "6ba6ce76c07c06483c586b06d04debbb2fdeb7f3",
+    "core_commit": "2f89375c2a099f6d69c7175b62a817bf46a85f4d",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:a0709b8526a24738bedc75a0fa25f19303d4690df5830dde414dc1ed37a5b0f6",
-    "runtime_component_manifest_hash": "sha256:75c1988c6457c0d386d2d886711482ecf75a8e7266768448fd865bb55323a01d",
+    "component_manifest_hash": "sha256:3c83ab5a085ba4dbd772f2af38c3fe17029aab368c207fac1a3e30b83860816f",
+    "runtime_component_manifest_hash": "sha256:7d59314a5a8ef0c9af546e6f04f9daf55342084ab365b6f0d5b243b6bdb58dfb",
     "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
@@ -297,7 +297,10 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/484",
     "https://github.com/PIGU-PPPgu/edupi/pull/485",
     "https://github.com/PIGU-PPPgu/edupi/pull/486",
-    "https://github.com/PIGU-PPPgu/edupi/pull/487"
+    "https://github.com/PIGU-PPPgu/edupi/pull/487",
+    "https://github.com/PIGU-PPPgu/edupi/pull/488",
+    "https://github.com/PIGU-PPPgu/edupi/pull/489",
+    "https://github.com/PIGU-PPPgu/edupi/pull/490"
   ],
-  "change_note": "Pins merged Core v2 Wave 2 main 6ba6ce76 (PR #487 on top of PR #486/#485/#484/#483): complete packaged Desktop kernel closure (static imports for all 8 tools, workers/edupi_science_worker.py, non-numbered STEM skills & _shared/VOICE_ANCHOR.md, fixed edu_web_research shared crawler/searchClient and read-only 4 MiB RSI snapshots), full Office 3-piece delivery (.docx/.xlsx/.pptx + verify_artifact), K12 SymPy verification, R04 fix, and ws@8.23.1 override (external_send=false)."
+  "change_note": "Pins merged Core main 2f89375c (PR #490 on top of PR #489/#488/#487): ADR-073 6-package modular architecture, ADR-074 Mastra + zero-native node:sqlite L5 engine package, Phase 2 external perception feed, resident loopback daemon, Friday lookahead suppression, pure-JS Markdown+Word (.docx) ready packs with safe /artifacts readback, and 4-round adversarial hardening (external_send=false)."
 }

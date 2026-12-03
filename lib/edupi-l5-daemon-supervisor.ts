@@ -1,0 +1,613 @@
+/**
+ * Formal-release supervisor for EduPi Core L5 Engine Daemon (`packages/l5-engine`).
+ *
+ * Hardened guarantees (post-adversarial audit):
+ * - Packaging parity: prefers bundled single-file `resources/server/l5-engine/l5_daemon_host.bundle.mjs`
+ *   in packaged `EduPi.app`, falling back to `packages/l5-engine/src/l5_daemon_host.ts` in dev.
+ * - Per-process auth: mints a 32-byte random `EDUPI_L5_AUTH_TOKEN` passed strictly via child env
+ *   (never CLI argv) so no untrusted webpage or local process can call or read the loopback daemon.
+ * - Protocol-safe 2-tier model routing & hot reload: strictly verifies `openai-completions` /
+ *   `openai-responses` before enabling LLM mode (never sends OpenAI payloads to Anthropic/Google!),
+ *   selects a lighter/cheaper model from the same provider for cheap cruise scans when available,
+ *   and automatically restarts the child daemon when the teacher updates models or API keys.
+ * - Process resilience: continuously drains `stderr` (preventing 64 KB pipe deadlocks), forwards
+ *   corporate/school proxy & custom CA env vars, and cleans up on `exit`, `SIGINT`, and `SIGTERM`.
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { resolveL5EngineBaseUrl } from "./edupi-l5-engine-client";
+import { readRuntimeModelConfiguration } from "./edupi-runtime-model-config";
+import { isTeachingModelIneligible, MODEL_SETUP_PRESETS } from "./model-setup-presets";
+
+const STARTUP_TIMEOUT_MS = 10_000;
+// Core model_router uses @ai-sdk/openai-compatible (/chat/completions) exclusively;
+// never send openai-responses / anthropic-messages / google-generative-ai endpoints to it.
+const OPENAI_COMPAT_APIS = new Set(["openai-completions"]);
+const CHEAP_MODEL_HINT_RE = /(?:^|[-/_])(l1|mini|flash|lite|nano|haiku|turbo|small|fast|air|7b|8b|14b)(?:$|[-/_])/i;
+const NON_CHAT_MODEL_RE = /(?:^|[-/_])(embed|embedding|embeddings|rerank|whisper|tts|audio|image|dall-e|moderation|transcribe|realtime)(?:$|[-/_])/i;
+const ENV_VAR_NAME_RE = /^[A-Z][A-Z0-9_]{2,}$/;
+const FORWARDED_OS_AND_PROXY_ENV_KEYS = [
+  // Windows & cross-platform OS runtime variables (os.homedir / os.tmpdir / TLS / child spawning)
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "LOCALAPPDATA",
+  "APPDATA",
+  "TEMP",
+  "TMP",
+  "SystemRoot",
+  "ComSpec",
+  "PI_CODING_AGENT_DIR",
+  // School/corporate proxy & custom CA trust bundles
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "https_proxy",
+  "http_proxy",
+  "all_proxy",
+  "no_proxy",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+] as const;
+
+export type L5DaemonResolution =
+  | { mode: "external_url"; baseUrl: string; authToken?: string }
+  | { mode: "supervised"; entrypoint: string; stateDir: string; dataRoot?: string }
+  | { mode: "unavailable"; reason: string };
+
+export interface ActiveL5DaemonTarget {
+  baseUrl: string;
+  authToken?: string;
+}
+
+interface SupervisedEntry {
+  key: string;
+  configFingerprint: string;
+  authToken: string;
+  startup: Promise<ActiveL5DaemonTarget | null>;
+  target?: ActiveL5DaemonTarget;
+  child?: ChildProcess;
+  stderrTail: string;
+}
+
+const shared = globalThis as typeof globalThis & {
+  __edupiL5DaemonEntries?: Map<string, SupervisedEntry>;
+  __edupiL5DaemonLocks?: Map<string, Promise<ActiveL5DaemonTarget | null>>;
+  __edupiL5DaemonExitHook?: boolean;
+};
+
+const entries = (shared.__edupiL5DaemonEntries ||= new Map<string, SupervisedEntry>());
+const startLocks = (shared.__edupiL5DaemonLocks ||= new Map<string, Promise<ActiveL5DaemonTarget | null>>());
+
+function terminateAllSync(): void {
+  for (const entry of entries.values()) {
+    try {
+      entry.child?.kill("SIGTERM");
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
+
+if (!shared.__edupiL5DaemonExitHook) {
+  shared.__edupiL5DaemonExitHook = true;
+  process.once("exit", terminateAllSync);
+  process.once("SIGINT", terminateAllSync);
+  process.once("SIGTERM", terminateAllSync);
+}
+
+function isSafeRegularFile(filePath: string): boolean {
+  try {
+    const stat = fs.lstatSync(filePath);
+    return !stat.isSymbolicLink() && stat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+function readJsonFileSafe(filePath: string): Record<string, unknown> | null {
+  try {
+    const stat = fs.lstatSync(filePath);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 1_500_000) return null;
+    const raw = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasUnsupportedCustomConfig(value: unknown): boolean {
+  return value != null && (typeof value !== "object" || Object.keys(value as Record<string, unknown>).length > 0);
+}
+
+function isChatTextModelCandidate(
+  m: Record<string, unknown>,
+  providerApi?: string,
+  modelOverrides?: Record<string, unknown> | null
+): boolean {
+  if (typeof m?.id !== "string" || !m.id.trim()) return false;
+  const modelId = m.id.trim();
+  if (NON_CHAT_MODEL_RE.test(modelId)) return false;
+  if (typeof m.type === "string" && m.type.trim() && m.type.trim().toLowerCase() !== "chat") {
+    return false;
+  }
+  if (Array.isArray(m.input) && m.input.length > 0 && !m.input.includes("text")) {
+    return false;
+  }
+  const effectiveApi =
+    typeof m.api === "string" && m.api.trim()
+      ? m.api.trim()
+      : typeof providerApi === "string"
+        ? providerApi.trim()
+        : "";
+  if (effectiveApi && !OPENAI_COMPAT_APIS.has(effectiveApi)) {
+    return false;
+  }
+  if (hasUnsupportedCustomConfig(m.headers)) {
+    return false;
+  }
+  if (modelOverrides && hasUnsupportedCustomConfig(modelOverrides[modelId])) {
+    return false;
+  }
+  return true;
+}
+
+export function pickTwoTierModelsForProvider(params: {
+  strongModelId: string;
+  providerModels: Array<Record<string, unknown>>;
+  providerApi?: string;
+  modelOverrides?: Record<string, unknown> | null;
+}): { cheapModelId: string; strongModelId: string } {
+  const strongModelId = params.strongModelId;
+  const candidates = params.providerModels.filter((m) =>
+    isChatTextModelCandidate(m, params.providerApi, params.modelOverrides)
+  );
+  if (candidates.length <= 1) {
+    return { cheapModelId: strongModelId, strongModelId };
+  }
+
+  // 1. Prefer explicitly priced lowest-input-cost model if pricing metadata exists
+  const priced = candidates
+    .map((m) => {
+      const cost = m.cost && typeof m.cost === "object" ? (m.cost as Record<string, unknown>) : null;
+      const inputCost = Number(cost?.input);
+      return { id: String(m.id).trim(), inputCost };
+    })
+    .filter((m) => Number.isFinite(m.inputCost) && m.inputCost >= 0)
+    .sort((a, b) => a.inputCost - b.inputCost);
+  if (priced.length > 0) {
+    return { cheapModelId: priced[0].id, strongModelId };
+  }
+
+  // 2. Otherwise prefer a model whose ID indicates a fast/cheap tier (l1/mini/flash/lite/small)
+  const hintMatch = candidates.find((m) => CHEAP_MODEL_HINT_RE.test(String(m.id)));
+  if (hintMatch) {
+    return { cheapModelId: String(hintMatch.id).trim(), strongModelId };
+  }
+
+  return { cheapModelId: strongModelId, strongModelId };
+}
+
+export function resolveAutoSupervisedL5Config(
+  env: Record<string, string | undefined> = process.env,
+  cwd: string = process.cwd()
+): L5DaemonResolution {
+  const explicitUrl = (env.EDUPI_L5_ENGINE_URL || "").trim();
+  if (explicitUrl) {
+    const token = (env.EDUPI_L5_AUTH_TOKEN || "").trim();
+    return {
+      mode: "external_url",
+      baseUrl: resolveL5EngineBaseUrl(env),
+      ...(token ? { authToken: token } : {}),
+    };
+  }
+
+  const stateRoot = (env.PI_DESKTOP_STATE_DIR || "").trim();
+  if (!stateRoot || !path.isAbsolute(stateRoot)) {
+    return { mode: "unavailable", reason: "desktop_state_dir_unconfigured" };
+  }
+
+  const coreRoot = (env.EDUPI_L5_CORE_ROOT || env.EDUPI_CORE_ROOT || "").trim();
+  const candidates: string[] = [
+    path.join(cwd, "l5-engine", "l5_daemon_host.bundle.mjs"),
+    ...(coreRoot && path.isAbsolute(coreRoot)
+      ? [
+          path.join(coreRoot, "packages", "l5-engine", "l5_daemon_host.bundle.mjs"),
+          path.join(coreRoot, "packages", "l5-engine", "src", "l5_daemon_host.ts"),
+        ]
+      : []),
+  ];
+
+  const entrypoint = candidates.find((candidate) => isSafeRegularFile(candidate));
+  if (!entrypoint) {
+    return { mode: "unavailable", reason: "l5_engine_not_in_core" };
+  }
+
+  const dataRootRaw = (env.EDUPI_DATA_ROOT || "").trim();
+  const dataRoot = dataRootRaw && path.isAbsolute(dataRootRaw) ? dataRootRaw : undefined;
+
+  return {
+    mode: "supervised",
+    entrypoint,
+    stateDir: path.join(stateRoot, "l5-engine"),
+    dataRoot,
+  };
+}
+
+export async function resolveTeacherL5ModelEnv(params: {
+  dataRoot?: string;
+  env?: Record<string, string | undefined>;
+  agentDir?: string;
+}): Promise<Record<string, string>> {
+  const env = params.env ?? process.env;
+  if (env.EDUPI_L5_MODEL_BASE_URL && env.EDUPI_L5_MODEL_API_KEY) {
+    return {
+      EDUPI_L5_MODEL_BASE_URL: env.EDUPI_L5_MODEL_BASE_URL,
+      EDUPI_L5_MODEL_API_KEY: env.EDUPI_L5_MODEL_API_KEY,
+      ...(env.EDUPI_L5_ALLOW_LOOPBACK ? { EDUPI_L5_ALLOW_LOOPBACK: env.EDUPI_L5_ALLOW_LOOPBACK } : {}),
+      ...(env.EDUPI_L5_CHEAP_MODEL ? { EDUPI_L5_CHEAP_MODEL: env.EDUPI_L5_CHEAP_MODEL } : {}),
+      ...(env.EDUPI_L5_STRONG_MODEL ? { EDUPI_L5_STRONG_MODEL: env.EDUPI_L5_STRONG_MODEL } : {}),
+    };
+  }
+
+  if (env.EDUPI_L5_DISABLE_AUTO_MODEL === "1") {
+    return {};
+  }
+
+  const agentDir = params.agentDir || getAgentDir();
+  const modelsDoc = readJsonFileSafe(path.join(agentDir, "models.json"));
+  const providersMap =
+    modelsDoc?.providers && typeof modelsDoc.providers === "object" && !Array.isArray(modelsDoc.providers)
+      ? (modelsDoc.providers as Record<string, Record<string, unknown>>)
+      : {};
+
+  try {
+    const projectRoot = params.dataRoot || process.cwd();
+    const cfg = await readRuntimeModelConfiguration({
+      projectRoot,
+      agentDir,
+      signal: AbortSignal.timeout(1_500),
+      allowLoopback: true,
+    });
+    const api = typeof cfg.model.api === "string" ? cfg.model.api.trim() : "";
+    const provider = typeof cfg.model.provider === "string" ? cfg.model.provider.trim() : "";
+    const baseUrl = typeof cfg.model.baseUrl === "string" ? cfg.model.baseUrl.trim() : "";
+    const modelId = typeof cfg.model.id === "string" ? cfg.model.id.trim() : "";
+
+    // CRITICAL: Never pass non-OpenAI-compatible providers (Anthropic/Google) to @ai-sdk/openai-compatible
+    if (OPENAI_COMPAT_APIS.has(api) && baseUrl && modelId && cfg.apiKey) {
+      const providerDef = providersMap[provider];
+      const providerModels = Array.isArray(providerDef?.models)
+        ? (providerDef.models as Array<Record<string, unknown>>)
+        : [];
+      const providerApi = typeof providerDef?.api === "string" ? providerDef.api.trim() : api;
+      const modelOverrides =
+        providerDef?.modelOverrides &&
+        typeof providerDef.modelOverrides === "object" &&
+        !Array.isArray(providerDef.modelOverrides)
+          ? (providerDef.modelOverrides as Record<string, unknown>)
+          : null;
+      const tiers = pickTwoTierModelsForProvider({
+        strongModelId: modelId,
+        providerModels,
+        providerApi,
+        modelOverrides,
+      });
+      return {
+        EDUPI_L5_MODEL_BASE_URL: baseUrl,
+        EDUPI_L5_MODEL_API_KEY: cfg.apiKey,
+        EDUPI_L5_ALLOW_LOOPBACK: cfg.allowLoopback ? "true" : "false",
+        EDUPI_L5_CHEAP_MODEL: env.EDUPI_L5_CHEAP_MODEL || tiers.cheapModelId,
+        EDUPI_L5_STRONG_MODEL: env.EDUPI_L5_STRONG_MODEL || tiers.strongModelId,
+      };
+    }
+  } catch {
+    // Fall through cleanly to secondary OpenAI-compatible check or deterministic_local
+  }
+
+  // Fallback 1: check any OpenAI-completions provider in models.json + auth.json
+  const authDoc = readJsonFileSafe(path.join(agentDir, "auth.json")) || {};
+  const resolveStoredApiKey = (providerName: string, defKey: unknown): string => {
+    const storedAuth = authDoc[providerName] as { type?: string; key?: string } | undefined;
+    if (
+      storedAuth?.type === "api_key" &&
+      typeof storedAuth.key === "string" &&
+      storedAuth.key.trim() &&
+      !storedAuth.key.startsWith("!")
+    ) {
+      return storedAuth.key.trim();
+    }
+    if (typeof defKey === "string" && defKey.trim() && !defKey.startsWith("!")) {
+      const trimmed = defKey.trim();
+      // Pi models.json allows env-var name references like "OPENAI_API_KEY"; never send variable names literally
+      if (ENV_VAR_NAME_RE.test(trimmed)) {
+        return (env[trimmed] || "").trim();
+      }
+      return trimmed;
+    }
+    return "";
+  };
+
+  for (const [providerName, def] of Object.entries(providersMap)) {
+    if (!def || typeof def !== "object") continue;
+    const api = typeof def.api === "string" ? def.api.trim() : "";
+    const baseUrl = typeof def.baseUrl === "string" ? def.baseUrl.trim() : "";
+    if (!OPENAI_COMPAT_APIS.has(api) || !baseUrl) continue;
+    if (isTeachingModelIneligible(providerName, baseUrl)) continue;
+    // Match readRuntimeModelConfiguration(): skip OAuth or custom-header providers
+    // because the L5 daemon env forwards only baseUrl, API key, and model IDs.
+    if (def.oauth || hasUnsupportedCustomConfig(def.headers)) continue;
+    const apiKey = resolveStoredApiKey(providerName, def.apiKey);
+    if (!apiKey) continue;
+    const modelOverrides =
+      def.modelOverrides && typeof def.modelOverrides === "object" && !Array.isArray(def.modelOverrides)
+        ? (def.modelOverrides as Record<string, unknown>)
+        : null;
+    const providerModels = Array.isArray(def.models)
+      ? (def.models as Array<Record<string, unknown>>).filter((m) =>
+          isChatTextModelCandidate(m, api, modelOverrides)
+        )
+      : [];
+    const firstId = providerModels[0]?.id;
+    if (typeof firstId !== "string" || !firstId.trim()) continue;
+    const tiers = pickTwoTierModelsForProvider({
+      strongModelId: firstId.trim(),
+      providerModels,
+      providerApi: api,
+      modelOverrides,
+    });
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(baseUrl);
+    } catch {
+      continue;
+    }
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") continue;
+    if (parsedUrl.username || parsedUrl.password || parsedUrl.hash) continue;
+    const isLoopback = ["localhost", "127.0.0.1", "::1"].includes(
+      parsedUrl.hostname.replace(/^\[|\]$/g, "").toLowerCase()
+    );
+    // Core's validateL5ModelEndpointUrl strictly forbids non-loopback plaintext http://;
+    // skip LAN/remote http:// endpoints cleanly instead of crashing the supervised daemon.
+    if (parsedUrl.protocol === "http:" && !isLoopback) continue;
+    return {
+      EDUPI_L5_MODEL_BASE_URL: baseUrl,
+      EDUPI_L5_MODEL_API_KEY: apiKey,
+      EDUPI_L5_ALLOW_LOOPBACK: isLoopback ? "true" : "false",
+      EDUPI_L5_CHEAP_MODEL: env.EDUPI_L5_CHEAP_MODEL || tiers.cheapModelId,
+      EDUPI_L5_STRONG_MODEL: env.EDUPI_L5_STRONG_MODEL || tiers.strongModelId,
+    };
+  }
+
+  // Fallback 2: built-in OpenAI-completions setup presets configured solely via auth.json
+  for (const preset of MODEL_SETUP_PRESETS) {
+    if (!OPENAI_COMPAT_APIS.has(preset.api)) continue;
+    if (isTeachingModelIneligible(preset.id, preset.baseUrl)) continue;
+    const apiKey = resolveStoredApiKey(preset.id, undefined);
+    if (!apiKey || preset.modelHints.length === 0) continue;
+    const presetModels = preset.modelHints.map((id) => ({ id }));
+    const strongId = preset.modelHints[preset.modelHints.length - 1] || preset.modelHints[0];
+    const tiers = pickTwoTierModelsForProvider({ strongModelId: strongId, providerModels: presetModels });
+    return {
+      EDUPI_L5_MODEL_BASE_URL: preset.baseUrl,
+      EDUPI_L5_MODEL_API_KEY: apiKey,
+      EDUPI_L5_ALLOW_LOOPBACK: "false",
+      EDUPI_L5_CHEAP_MODEL: env.EDUPI_L5_CHEAP_MODEL || tiers.cheapModelId,
+      EDUPI_L5_STRONG_MODEL: env.EDUPI_L5_STRONG_MODEL || tiers.strongModelId,
+    };
+  }
+
+  return {};
+}
+
+function fingerprintModelEnv(modelEnv: Record<string, string>): string {
+  return crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify([
+        modelEnv.EDUPI_L5_MODEL_BASE_URL || "",
+        modelEnv.EDUPI_L5_MODEL_API_KEY || "",
+        modelEnv.EDUPI_L5_CHEAP_MODEL || "",
+        modelEnv.EDUPI_L5_STRONG_MODEL || "",
+        modelEnv.EDUPI_L5_ALLOW_LOOPBACK || "",
+      ])
+    )
+    .digest("hex");
+}
+
+function stopChildProcess(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode !== null || child.killed) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      resolve();
+    }, 2_000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
+async function spawnSupervisedDaemon(
+  cfg: Extract<L5DaemonResolution, { mode: "supervised" }>,
+  entry: SupervisedEntry,
+  modelEnv: Record<string, string>,
+  env: Record<string, string | undefined>
+): Promise<ActiveL5DaemonTarget | null> {
+  const args = [
+    "--disable-warning=ExperimentalWarning",
+    cfg.entrypoint,
+    "--serve",
+    "--port",
+    "0",
+    "--state-dir",
+    cfg.stateDir,
+    ...(cfg.dataRoot ? ["--data-root", cfg.dataRoot] : []),
+  ];
+
+  const childEnv: NodeJS.ProcessEnv = {
+    PATH: env.PATH,
+    HOME: env.HOME,
+    TMPDIR: env.TMPDIR,
+    LANG: env.LANG,
+    NODE_ENV: env.NODE_ENV as NodeJS.ProcessEnv["NODE_ENV"],
+    EDUPI_L5_AUTH_TOKEN: entry.authToken,
+    ...modelEnv,
+  };
+  let hasProxyEnv = false;
+  for (const key of FORWARDED_OS_AND_PROXY_ENV_KEYS) {
+    if (env[key]) {
+      childEnv[key] = env[key];
+      if (/proxy$/i.test(key)) hasProxyEnv = true;
+    }
+  }
+  if (hasProxyEnv && !childEnv.NODE_USE_ENV_PROXY) {
+    // Enable Node 22.21+ built-in fetch() proxy support when school/corporate proxy env vars exist
+    childEnv.NODE_USE_ENV_PROXY = "1";
+  }
+
+  return await new Promise<ActiveL5DaemonTarget | null>((resolve) => {
+    let settled = false;
+    let buffer = "";
+
+    const child = spawn(process.execPath, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: childEnv,
+    });
+    entry.child = child;
+
+    // Continuously drain stderr so the 64 KB OS pipe buffer can never deadlock the child
+    child.stderr?.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      entry.stderrTail = `${entry.stderrTail}${text}`.slice(-4096);
+    });
+
+    const finish = (target: ActiveL5DaemonTarget | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (target) {
+        entry.target = target;
+      } else {
+        if (entries.get(entry.key) === entry) entries.delete(entry.key);
+        void stopChildProcess(child);
+      }
+      resolve(target);
+    };
+
+    const timer = setTimeout(() => finish(null), STARTUP_TIMEOUT_MS);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      // Always drain stdout so the pipe can never stall; discard lines once listening.
+      if (settled) return;
+      buffer += chunk.toString("utf8");
+      if (buffer.length > 65_536) buffer = buffer.slice(-16_384);
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("{")) continue;
+        try {
+          const msg = JSON.parse(trimmed) as { status?: string; service?: string; url?: string };
+          if (msg.status === "listening" && msg.service === "edupi-l5-engine" && msg.url) {
+            const safeUrl = resolveL5EngineBaseUrl({ EDUPI_L5_ENGINE_URL: msg.url });
+            buffer = "";
+            finish({ baseUrl: safeUrl, authToken: entry.authToken });
+            return;
+          }
+        } catch {
+          // ignore non-JSON stdout lines
+        }
+      }
+    });
+
+    child.once("error", () => finish(null));
+    child.once("exit", () => {
+      if (entries.get(entry.key) === entry) entries.delete(entry.key);
+      finish(null);
+    });
+  });
+}
+
+export async function ensureEduPiL5DaemonTarget(
+  env: Record<string, string | undefined> = process.env
+): Promise<ActiveL5DaemonTarget | null> {
+  const resolved = resolveAutoSupervisedL5Config(env);
+  if (resolved.mode === "external_url") {
+    return { baseUrl: resolved.baseUrl, authToken: resolved.authToken };
+  }
+  if (resolved.mode === "unavailable") return null;
+
+  const key = `${resolved.entrypoint}|${resolved.stateDir}|${resolved.dataRoot || ""}`;
+  const inFlightLock = startLocks.get(key);
+  if (inFlightLock) {
+    return await inFlightLock;
+  }
+
+  const startPromise = (async (): Promise<ActiveL5DaemonTarget | null> => {
+    const modelEnv = await resolveTeacherL5ModelEnv({ dataRoot: resolved.dataRoot, env });
+    const configFingerprint = fingerprintModelEnv(modelEnv);
+    const existing = entries.get(key);
+    if (existing) {
+      if (existing.configFingerprint === configFingerprint) {
+        return await existing.startup;
+      }
+      // Model config or API key changed -> hot-restart supervised daemon cleanly
+      entries.delete(key);
+      await stopChildProcess(existing.child);
+    }
+
+    const authToken = crypto.randomBytes(32).toString("hex");
+    const entry: SupervisedEntry = {
+      key,
+      configFingerprint,
+      authToken,
+      startup: Promise.resolve(null),
+      stderrTail: "",
+    };
+    entries.set(key, entry);
+    entry.startup = spawnSupervisedDaemon(resolved, entry, modelEnv, env);
+    return await entry.startup;
+  })();
+
+  startLocks.set(key, startPromise);
+  try {
+    return await startPromise;
+  } finally {
+    if (startLocks.get(key) === startPromise) {
+      startLocks.delete(key);
+    }
+  }
+}
+
+export async function ensureEduPiL5DaemonBaseUrl(
+  env: Record<string, string | undefined> = process.env
+): Promise<string | null> {
+  const target = await ensureEduPiL5DaemonTarget(env);
+  return target?.baseUrl ?? null;
+}
+
+export async function closeAllEduPiL5Daemons(): Promise<void> {
+  const list = [...entries.values()];
+  entries.clear();
+  await Promise.allSettled(list.map((entry) => stopChildProcess(entry.child)));
+}

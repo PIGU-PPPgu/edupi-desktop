@@ -36,6 +36,7 @@ function loadedHub(producer) {
     if (name === "@/lib/edupi-foreground") return foreground;
     if (name === "./EduPiForeground") return { EduPiListPreview: rows, EduPiPagedRows: rows,
       useEduPiForegroundPolicy: () => ({ today: "2026-10-08", recentDays: 7, pinnedTaskIds: [], dismissedStaleTaskIds: [] }) };
+    if (name === "./EduPiL5ReadyInbox") return { EduPiL5ReadyInbox: () => null, fetchL5InboxAuthorized: async () => null };
     throw new Error(`Unexpected Hub import ${name}`);
   } });
   return renderToStaticMarkup(exports.EduPiProactiveHub({ open: true, onOpenChange() {}, onAction() {}, onTarget() {}, onOpenReminders() {} }));

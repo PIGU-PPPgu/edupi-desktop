@@ -33,6 +33,7 @@ for (const required of [
   nodeBinary,
   stagedCoreRoot,
   path.join(stagedServerDir, "mobile-gateway.cjs"),
+  path.join(stagedServerDir, "l5-engine/l5_daemon_host.bundle.mjs"),
   path.join(stagedServerDir, "node_modules/next/package.json"),
   path.join(stagedServerDir, "node_modules/next/dist/server/lib/start-server.js"),
 ]) assert.equal(fs.existsSync(required), true, `missing staged resource: ${required}`);
