@@ -8,7 +8,9 @@ import { readEduPiKernel, type EduPiKernelRun, type EduPiKernelState } from "@/l
 import { kernelRunAction, kernelRunDetail, kernelRunTitle, type KernelRunAction, type KernelRunDisplayInput } from "@/lib/edupi-kernel-display";
 import type { Reminder } from "@/lib/edupi-reminder-store";
 import { compareForegroundReminders, dateOnly, isForegroundDate, isReminderForeground, isTaskForeground, shanghaiDate, type ForegroundContext, type ForegroundPolicy } from "@/lib/edupi-foreground";
+import type { L5EngineInboxSnapshot } from "@/lib/edupi-l5-engine-client";
 import { EduPiListPreview, EduPiPagedRows, useEduPiForegroundPolicy } from "./EduPiForeground";
+import { EduPiL5ReadyInbox } from "./EduPiL5ReadyInbox";
 
 const EMPTY_KERNEL: EduPiKernelState = { status: "empty", updatedAt: null, running: 0, runs: [] };
 const STATUS_LABELS: Record<EduPiKernelRun["status"], string> = {
@@ -93,7 +95,10 @@ export function EduPiProactiveHub({
   const [busy, setBusy] = useState<string | null>(null);
   const [l5SurfaceItems, setL5SurfaceItems] = useState<L5SurfaceItem[]>([]);
   const [l5Predictions, setL5Predictions] = useState<Array<{ prediction_id: string; workspace_item_id: string; status: string }>>([]);
+  const [l5EngineInbox, setL5EngineInbox] = useState<L5EngineInboxSnapshot | null>(null);
   const visibleL5Items = Array.isArray(l5SurfaceItems) ? l5SurfaceItems : [];
+  const connectedL5Inbox = l5EngineInbox && typeof l5EngineInbox === "object" && l5EngineInbox.connected ? l5EngineInbox : null;
+  const l5EnginePendingCount = Array.isArray(connectedL5Inbox?.pendingApprovals) ? connectedL5Inbox.pendingApprovals.length : 0;
   const rootRef = useRef<HTMLDivElement>(null);
   const hasLoadedRef = useRef(false);
   const panelRef = useModalDismiss<HTMLElement>(() => onOpenChange(false), open);
@@ -101,11 +106,12 @@ export function EduPiProactiveHub({
   const load = useCallback(async (signal?: AbortSignal, showLoading = false) => {
     if (showLoading && !hasLoadedRef.current) setLoading(true);
     try {
-      const [nextKernel, reminderResult, workspaceResult, l5Result] = await Promise.all([
+      const [nextKernel, reminderResult, workspaceResult, l5Result, l5EngineResult] = await Promise.all([
         readEduPiKernel(signal),
         fetch("/api/edupi/reminders", { cache: "no-store", signal }).then(async (response) => response.ok ? await response.json() as { items?: Reminder[] } : null).catch(() => null),
         fetch("/api/edupi/workspace", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as { data?: EducationContract } : null).catch(() => null),
         fetch("/api/edupi/l5-workspace", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as L5HubPayload : null).catch(() => null),
+        fetch("/api/edupi/l5-engine", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as L5EngineInboxSnapshot : null).catch(() => null),
       ]);
       if (signal?.aborted) return;
       hasLoadedRef.current = true;
@@ -117,7 +123,8 @@ export function EduPiProactiveHub({
         : [];
       setL5SurfaceItems(surfaced);
       setL5Predictions(Array.isArray(l5Result?.predictions) ? l5Result.predictions : []);
-      setError(nextKernel.status === "unavailable" && !reminderResult ? "主动协作状态暂不可用" : "");
+      setL5EngineInbox(l5EngineResult);
+      setError(nextKernel.status === "unavailable" && !reminderResult && !l5EngineResult?.connected ? "主动协作状态暂不可用" : "");
     } catch (cause) {
       if (signal?.aborted || (cause instanceof DOMException && cause.name === "AbortError")) return;
       setError("主动协作状态暂不可用");
@@ -152,7 +159,7 @@ export function EduPiProactiveHub({
   const unreadReminderCount = useMemo(() => pendingReminders.filter((item) => !item.read).length, [pendingReminders]);
   const allRuns = useMemo(() => kernel.runs.slice().sort((left, right) => Number(right.status === "running" || right.status === "awaiting_delivery") - Number(left.status === "running" || left.status === "awaiting_delivery") || right.updatedAt.localeCompare(left.updatedAt)), [kernel.runs]);
   const runs = useMemo(() => allRuns.filter(run => isProactiveRunForeground(run, policy, data || {})), [allRuns, policy, data]);
-  const badge = proactiveBadgeCount(kernel, reminders, policy, data || {});
+  const badge = proactiveBadgeCount(kernel, reminders, policy, data || {}) + l5EnginePendingCount;
   const triggerLabel = badge > 0 ? `主动协作，${badge} 项动态` : "主动协作";
 
   const markAllRead = async () => {
@@ -242,6 +249,7 @@ export function EduPiProactiveHub({
         {loading ? <p className="edupi-proactive-hub__empty" role="status">正在读取…</p> : null}
         {!loading && listMode === "reminders" ? <EduPiPagedRows rows={pendingReminders} memoryKey="proactive:reminders" renderRow={renderReminder} /> : null}
         {!loading && (listMode === "runs" || listMode === "history") ? <EduPiPagedRows rows={listMode === "history" ? allRuns : runs} memoryKey={`proactive:${listMode}`} renderRow={renderRun} /> : null}
+        {!loading && !listMode ? <EduPiL5ReadyInbox open={open} inbox={connectedL5Inbox} onInboxChange={setL5EngineInbox} /> : null}
         {!loading && !listMode && visibleL5Items.length > 0 ? (
           <section className="edupi-proactive-hub__group">
             <h3>主动感知建议</h3>
@@ -260,7 +268,7 @@ export function EduPiProactiveHub({
         ) : null}
         {!loading && !listMode && pendingReminders.length > 0 ? <section className="edupi-proactive-hub__group"><h3>待处理</h3><EduPiListPreview rows={pendingReminders} renderRow={renderReminder} onShowAll={() => setListMode("reminders")} /></section> : null}
         {!loading && !listMode && runs.length > 0 ? <section className="edupi-proactive-hub__group"><h3>运行事项</h3><EduPiListPreview rows={runs} renderRow={renderRun} onShowAll={() => setListMode("runs")} /></section> : null}
-        {!loading && !listMode && visibleL5Items.length === 0 && pendingReminders.length === 0 && runs.length === 0 && !error ? <p className="edupi-proactive-hub__empty">暂无主动动态</p> : null}
+        {!loading && !listMode && !connectedL5Inbox && visibleL5Items.length === 0 && pendingReminders.length === 0 && runs.length === 0 && !error ? <p className="edupi-proactive-hub__empty">暂无主动动态</p> : null}
       </div>
       <footer><button type="button" aria-label="打开全部提醒" title="打开全部提醒" onClick={() => { onOpenChange(false); onOpenReminders(); }}><BellIcon /></button>{unreadReminderCount > 0 ? <button type="button" className="edupi-proactive-hub__read-all" disabled={Boolean(busy)} onClick={() => void markAllRead()}>{busy === "read_all" ? "处理中…" : "全部已读"}</button> : null}<button type="button" onClick={() => setListMode("history")}>历史 <span>{allRuns.length}</span></button><button type="button" aria-label="刷新主动协作" title="刷新" disabled={loading} onClick={() => void load(undefined, false)}><span aria-hidden="true">↻</span></button></footer>
     </section> : null}
