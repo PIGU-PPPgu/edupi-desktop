@@ -4,7 +4,8 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const { GET, POST, isL5EngineApiRequestAllowed } = await jiti.import("./route.ts");
+const { GET, POST } = await jiti.import("./route.ts");
+const { isL5EngineApiRequestAllowed } = await jiti.import("../../../../lib/edupi-l5-api-auth.ts");
 const { resolveL5EngineBaseUrl } = await jiti.import("../../../../lib/edupi-l5-engine-client.ts");
 
 function makeRequest(url, init = {}) {
