@@ -2,9 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
-import { DESKTOP_API_TOKEN_ENV } from "@/lib/desktop-api";
-import { isDesktopApiRequestAllowed } from "@/lib/desktop-api-auth";
 import { AUTONOMY_NO_STORE_HEADERS } from "@/lib/edupi-core-autonomy";
+import { isL5EngineApiRequestAllowed } from "@/lib/edupi-l5-api-auth";
 import {
   ensureEduPiL5DaemonTarget,
   resolveAutoSupervisedL5Config,
@@ -18,7 +17,7 @@ import {
   postL5EngineAction,
   type L5EngineInboxSnapshot,
 } from "@/lib/edupi-l5-engine-client";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { hasJsonContentType } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
 
@@ -34,32 +33,6 @@ function optString(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed ? trimmed.slice(0, maxLen) : undefined;
-}
-
-/**
- * Authorize L5 Engine API requests strictly:
- * - In packaged Desktop builds (`PI_DESKTOP_API_TOKEN` configured), require valid
- *   per-process `X-Pi-Desktop-Token` + loopback Host + same-origin checks.
- * - In local browser dev mode (no desktop token), require `isApiRequestAllowed`
- *   AND strict loopback-only Host & request URL hostname (blocking LAN IPs).
- */
-export function isL5EngineApiRequestAllowed(request: Request): boolean {
-  const desktopToken = process.env[DESKTOP_API_TOKEN_ENV];
-  if (desktopToken !== undefined) {
-    return isDesktopApiRequestAllowed(request, desktopToken);
-  }
-  if (!isApiRequestAllowed(request)) return false;
-  const host = request.headers.get("host");
-  if (!host) return false;
-  try {
-    const hostname = new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    const requestHostname = new URL(request.url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    return [hostname, requestHostname].every(
-      (value) => value === "localhost" || value === "127.0.0.1" || value === "::1"
-    );
-  } catch {
-    return false;
-  }
 }
 
 function buildContentDispositionAttachment(fileName: string): string {
