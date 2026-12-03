@@ -145,6 +145,16 @@ import {
   saveL4Policy,
 } from "./l4-engine.ts";
 import { runSameTurnPerceptionAndContext } from "./l4-perception.ts";
+import {
+  applyL5DeliverableAction,
+  buildAndProduceL5MorningDesk,
+  getL5MorningDeskState,
+  ingestL5Signals,
+  readL5DeskSettings,
+  saveL5DeskSettings,
+  type L5DeliverableStatus,
+  type L5SignalInput,
+} from "./l5-morning-desk.ts";
 import { discoverRemoteMcpTools, validateRemoteMcpUrl } from "./mcp.ts";
 import {
   QWEN_VOICES,
@@ -2492,6 +2502,45 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, standards: rows || [], external_send: false });
   }
 
+  if (mode === "l5_morning_desk") {
+    const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+    const signUrlFn = async (storagePath: string): Promise<string | null> => {
+      try {
+        const { data: signed } = await context.adminClient.storage
+          .from("edupi-materials")
+          .createSignedUrl(storagePath, 60 * 60 * 12);
+        if (!signed?.signedUrl) return null;
+        const parsed = new URL(signed.signedUrl);
+        return `${publicBase}${parsed.pathname}${parsed.search}`;
+      } catch {
+        return null;
+      }
+    };
+    const briefDate = text(params.get("date"), 16) || undefined;
+    let state = await getL5MorningDeskState({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      briefDate,
+      signUrlFn,
+    });
+    // First-open fast snapshot (no slow LLM call): guarantee today's timeline & source summary exist immediately!
+    if (!state.brief && !briefDate) {
+      const built = await buildAndProduceL5MorningDesk({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        cloudCfg: null,
+        signUrlFn,
+        produceFiles: false,
+        sendPush: false,
+      });
+      state = {
+        ...state,
+        brief: built.brief,
+      };
+    }
+    return json({ ok: true, ...state, external_send: false });
+  }
+
   if (mode === "doc_templates") {
     const { data: rows, error: tplErr } = await context.adminDb
       .from("workspace_skills")
@@ -3901,6 +3950,132 @@ async function handleServiceClassroomJobNotify(
   return json({ ok: true, status, artifact_id: artifactId, push_delivered: delivered, external_send: false });
 }
 
+async function handleServiceL5CronTick(
+  request: Request,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
+  const authHeader = request.headers.get("authorization") || "";
+  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const headerKey = (request.headers.get("x-edupi-service-key") || "").trim();
+  const valid = Boolean(
+    serviceRoleKey &&
+      supabaseUrl &&
+      ((bearerToken && bearerToken === serviceRoleKey) || (headerKey && headerKey === serviceRoleKey)),
+  );
+  if (!valid) {
+    throw new ApiError(401, "unauthorized", "L5 定时调度鉴权无效");
+  }
+
+  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
+  });
+  const adminDb = adminClient.schema("edupi");
+  const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+  const signUrlFn = async (storagePath: string): Promise<string | null> => {
+    try {
+      const { data: signed } = await adminClient.storage
+        .from("edupi-materials")
+        .createSignedUrl(storagePath, 60 * 60 * 12);
+      if (!signed?.signedUrl) return null;
+      const parsed = new URL(signed.signedUrl);
+      return `${publicBase}${parsed.pathname}${parsed.search}`;
+    } catch {
+      return null;
+    }
+  };
+
+  const force = body.force === true;
+  const forcePush = body.force_push === true;
+  const targetWs = text(body.workspace_id, 80);
+  const bj = getBeijingNowParts();
+  const nowHm = `${String(bj.hour).padStart(2, "0")}:${String(bj.minute).padStart(2, "0")}`;
+
+  const workspaceIds = new Set<string>();
+  if (targetWs) {
+    workspaceIds.add(targetWs);
+  } else {
+    const { data: enabledRows } = await adminDb
+      .from("l5_desk_settings")
+      .select("workspace_id")
+      .eq("enabled", true)
+      .limit(40);
+    for (const r of enabledRows || []) {
+      if (typeof r.workspace_id === "string") workspaceIds.add(r.workspace_id);
+    }
+    const { data: ownerRows } = await adminDb
+      .from("workspace_beta_quotas")
+      .select("workspace_id")
+      .in("billing_tier", ["owner", "beta_sponsored"])
+      .limit(20);
+    for (const r of ownerRows || []) {
+      if (typeof r.workspace_id === "string") workspaceIds.add(r.workspace_id);
+    }
+  }
+
+  const qwenKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
+  const visionCfg = qwenKey
+    ? {
+        baseUrl: (
+          Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() ||
+          "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+        ).replace(/\/+$/u, ""),
+        apiKey: qwenKey,
+        modelId: Deno.env.get("QWEN_VISION_MODEL")?.trim() || "qwen3.8-max",
+      }
+    : null;
+
+  const results: Array<Record<string, unknown>> = [];
+  for (const wsId of workspaceIds) {
+    try {
+      const settings = await readL5DeskSettings(adminDb, wsId);
+      if (!settings.enabled && !force) continue;
+      const inPreproduceWindow = nowHm >= settings.preproduce_time && nowHm <= "09:00";
+      const inMorningPushWindow = nowHm >= settings.morning_push_time && nowHm <= "09:30";
+      const { count: pendingUrgent } = await adminDb
+        .from("l5_signal_inbox")
+        .select("signal_id", { count: "exact", head: true })
+        .eq("workspace_id", wsId)
+        .eq("status", "pending")
+        .gte("priority", 75);
+
+      const shouldProduce = force || inPreproduceWindow || (Number(pendingUrgent || 0) > 0 && bj.hour >= 6 && bj.hour <= 21);
+      const shouldPush = forcePush || inMorningPushWindow;
+      if (!shouldProduce && !shouldPush) {
+        results.push({ workspace_id: wsId, skipped: true, reason: `outside_window(${nowHm})` });
+        continue;
+      }
+
+      const cloudCfg = await resolveCloudLlmConfig(adminDb, wsId, null);
+      const out = await buildAndProduceL5MorningDesk({
+        adminDb,
+        workspaceId: wsId,
+        cloudCfg,
+        visionCfg: cloudCfg?.source === "server_default" ? visionCfg : null,
+        signUrlFn,
+        produceFiles: shouldProduce && Boolean(cloudCfg),
+        sendPush: shouldPush,
+        sendPushFn: (title, msgBody, data) => sendExpoPushBestEffort(adminDb, wsId, title, msgBody, data),
+      });
+      results.push({
+        workspace_id: wsId,
+        headline: out.brief.headline,
+        deliverables: out.brief.deliverables.length,
+        produced_now: out.produced_now,
+        pushed_devices: out.pushed_devices,
+      });
+    } catch (wsErr) {
+      results.push({
+        workspace_id: wsId,
+        error: wsErr instanceof Error ? wsErr.message.slice(0, 180) : String(wsErr),
+      });
+    }
+  }
+
+  return json({ ok: true, beijing_time: nowHm, processed: results.length, results });
+}
+
 async function handlePost(request: Request): Promise<Response> {
   const body = await readJson(request, 12 * 1024 * 1024);
   const preAction = text(body.action, 48);
@@ -3918,6 +4093,9 @@ async function handlePost(request: Request): Promise<Response> {
   }
   if (preAction === "classroom_job_notify") {
     return await handleServiceClassroomJobNotify(request, body);
+  }
+  if (preAction === "l5_cron_tick") {
+    return await handleServiceL5CronTick(request, body);
   }
   const context = await requireWorkspaceAdmin(request);
   const action = preAction;
@@ -8270,6 +8448,169 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(404, "not_found", "未找到对应的校本课堂评价标准");
     }
     return json({ ok: true, standard: updated, external_send: false });
+  }
+
+  // M72: L5 Morning Ready Desk Actions (Ingest / Build & Produce / Deliverable Action / Settings)
+  if (action === "l5_ingest_signals") {
+    const rawSignals: L5SignalInput[] = [];
+    if (Array.isArray(body.signals)) {
+      for (const s of body.signals.slice(0, 40)) {
+        if (s && typeof s === "object") {
+          rawSignals.push(s as L5SignalInput);
+        }
+      }
+    }
+    const noticeText = typeof body.notice_text === "string" ? body.notice_text.trim().slice(0, 6000) : "";
+    if (noticeText) {
+      const firstLine = noticeText.split(/\r?\n/u).map((x) => x.trim()).find((x) => x.length >= 4) || noticeText.slice(0, 48);
+      rawSignals.push({
+        source_kind: (body.source_kind === "dingtalk" || body.source_kind === "desktop_folder" ? body.source_kind : "manual_clip"),
+        title: text(body.title, 100) || firstLine.slice(0, 60),
+        summary: noticeText.slice(0, 400),
+        due_date: text(body.due_date, 16) || null,
+        due_time: text(body.due_time, 10) || null,
+        raw_context: { full_notice: noticeText },
+      });
+    }
+    if (rawSignals.length === 0) {
+      throw new ApiError(400, "invalid_request", "请提供 signals 数组或 notice_text 通知正文");
+    }
+    const markSrc = body.mark_source_synced === "dingtalk" || body.mark_source_synced === "desktop_folder" || body.mark_source_synced === "both"
+      ? body.mark_source_synced
+      : undefined;
+    const ing = await ingestL5Signals({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      signals: rawSignals,
+      markSourceSynced: markSrc,
+    });
+    // Optional immediate background production when requested
+    if (body.auto_produce === true && ing.accepted > 0) {
+      const cloudCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
+      const qwenKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
+      const visionCfg = qwenKey && cloudCfg?.source === "server_default"
+        ? {
+            baseUrl: (Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() || "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1").replace(/\/+$/u, ""),
+            apiKey: qwenKey,
+            modelId: Deno.env.get("QWEN_VISION_MODEL")?.trim() || "qwen3.8-max",
+          }
+        : null;
+      const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+      const signUrlFn = async (storagePath: string): Promise<string | null> => {
+        try {
+          const { data: signed } = await context.adminClient.storage
+            .from("edupi-materials")
+            .createSignedUrl(storagePath, 60 * 60 * 12);
+          if (!signed?.signedUrl) return null;
+          const parsed = new URL(signed.signedUrl);
+          return `${publicBase}${parsed.pathname}${parsed.search}`;
+        } catch {
+          return null;
+        }
+      };
+      scheduleBackground(
+        buildAndProduceL5MorningDesk({
+          adminDb: context.adminDb,
+          workspaceId: context.workspaceId,
+          cloudCfg,
+          visionCfg,
+          signUrlFn,
+          produceFiles: Boolean(cloudCfg),
+          sendPush: false,
+        }).then(() => undefined).catch((e) => console.warn("[l5_ingest_signals] bg produce failed:", e)),
+      );
+    }
+    return json({ ok: true, ...ing, external_send: false });
+  }
+
+  if (action === "l5_run_morning_build") {
+    const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+    const signUrlFn = async (storagePath: string): Promise<string | null> => {
+      try {
+        const { data: signed } = await context.adminClient.storage
+          .from("edupi-materials")
+          .createSignedUrl(storagePath, 60 * 60 * 12);
+        if (!signed?.signedUrl) return null;
+        const parsed = new URL(signed.signedUrl);
+        return `${publicBase}${parsed.pathname}${parsed.search}`;
+      } catch {
+        return null;
+      }
+    };
+    const produceFiles = body.produce_files !== false;
+    const cloudCfg = produceFiles
+      ? await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email)
+      : null;
+    const qwenKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
+    const visionCfg = qwenKey && cloudCfg?.source === "server_default"
+      ? {
+          baseUrl: (Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() || "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1").replace(/\/+$/u, ""),
+          apiKey: qwenKey,
+          modelId: Deno.env.get("QWEN_VISION_MODEL")?.trim() || "qwen3.8-max",
+        }
+      : null;
+    const maxFiles = typeof body.max_files === "number" ? Math.min(4, Math.max(1, Math.round(body.max_files))) : undefined;
+    const out = await buildAndProduceL5MorningDesk({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      cloudCfg,
+      visionCfg,
+      signUrlFn,
+      produceFiles,
+      maxFilesOverride: maxFiles,
+      forceRebuild: body.force_rebuild === true,
+      sendPush: body.send_push === true,
+      sendPushFn: (title, msgBody, data) =>
+        sendExpoPushBestEffort(context.adminDb, context.workspaceId, title, msgBody, data),
+    });
+    return json({ ok: true, ...out, external_send: false });
+  }
+
+  if (action === "l5_deliverable_action") {
+    const itemId = text(body.item_id, 120);
+    const act = text(body.status_action ?? body.deliverable_action, 32) as L5DeliverableStatus | null;
+    if (!itemId || !act || !["ready", "downloaded", "tweaking", "submitted", "skipped"].includes(act)) {
+      throw new ApiError(400, "invalid_request", "缺少合法的 item_id 或 status_action");
+    }
+    const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+    const signUrlFn = async (storagePath: string): Promise<string | null> => {
+      try {
+        const { data: signed } = await context.adminClient.storage
+          .from("edupi-materials")
+          .createSignedUrl(storagePath, 60 * 60 * 12);
+        if (!signed?.signedUrl) return null;
+        const parsed = new URL(signed.signedUrl);
+        return `${publicBase}${parsed.pathname}${parsed.search}`;
+      } catch {
+        return null;
+      }
+    };
+    const res = await applyL5DeliverableAction({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      itemId,
+      action: act,
+      briefDate: text(body.brief_date, 16) || undefined,
+      signUrlFn,
+    });
+    if (!res.ok) {
+      throw new ApiError(404, "not_found", "未找到对应今日成品条目");
+    }
+    return json({ ...res, external_send: false });
+  }
+
+  if (action === "l5_update_settings") {
+    const saved = await saveL5DeskSettings(context.adminDb, context.workspaceId, {
+      ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+      ...(typeof body.morning_push_time === "string" ? { morning_push_time: body.morning_push_time } : {}),
+      ...(typeof body.preproduce_time === "string" ? { preproduce_time: body.preproduce_time } : {}),
+      ...(typeof body.daily_max_files === "number" ? { daily_max_files: body.daily_max_files } : {}),
+      ...(typeof body.strict_no_noise === "boolean" ? { strict_no_noise: body.strict_no_noise } : {}),
+      ...(body.sources_enabled && typeof body.sources_enabled === "object"
+        ? { sources_enabled: body.sources_enabled as Record<string, boolean> }
+        : {}),
+    });
+    return json({ ok: true, settings: saved, external_send: false });
   }
 
   if (action === "doc_template_save") {

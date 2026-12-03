@@ -1162,6 +1162,33 @@ def _repair_latex_json_string(raw: str) -> str:
     return "".join(out)
 
 
+def _try_parse_llm_json(raw_text: str) -> dict[str, Any]:
+    raw = (raw_text or "").strip()
+    raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\s*```$", "", raw).strip()
+    s_idx = raw.find("{")
+    e_idx = raw.rfind("}")
+    if s_idx >= 0 and e_idx > s_idx:
+        raw = raw[s_idx : e_idx + 1]
+    no_trailing = re.sub(r",\s*([}\]])", r"\1", raw)
+    candidates = [
+        _repair_latex_json_string(no_trailing),
+        _repair_latex_json_string(raw),
+        no_trailing,
+        raw,
+    ]
+    last_err: Exception | None = None
+    for cand in candidates:
+        try:
+            parsed = json.loads(cand, strict=False)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError as exc:
+            last_err = exc
+    assert last_err is not None
+    raise last_err
+
+
 def _call_llm_json(
     llm_cfg: dict[str, Any],
     system_prompt: str,
@@ -1176,51 +1203,63 @@ def _call_llm_json(
     if not base_url or not api_key or not model_id:
         raise ValueError("缺少云端模型配置（base_url / api_key / model_id）")
 
-    payload: dict[str, Any] = {
-        "model": model_id,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_content},
-        ],
-    }
-    if "qwen" in model_id.lower() or "qianwen" in base_url.lower() or "dashscope" in base_url.lower():
-        payload["enable_thinking"] = False
+    last_json_err: Exception | None = None
+    for attempt in range(2):
+        sys_msg = (
+            system_prompt
+            if attempt == 0
+            else (
+                system_prompt
+                + "\n\n【严格 JSON 校验补正】你上一次输出存在 JSON 语法错误。请只输出单个合法 JSON 对象：中文引号一律用「」或“”，禁止在字符串值内使用未转义的英文双引号 \"，所有 LaTeX 反斜杠必须双写为 \\\\，严禁尾逗号或 Markdown 代码围栏。"
+            )
+        )
+        payload: dict[str, Any] = {
+            "model": model_id,
+            "temperature": temperature if attempt == 0 else min(temperature, 0.12),
+            "max_tokens": max_tokens,
+            "messages": [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": user_content},
+            ],
+        }
+        if "qwen" in model_id.lower() or "qianwen" in base_url.lower() or "dashscope" in base_url.lower():
+            payload["enable_thinking"] = False
 
-    req = urllib.request.Request(
-        f"{base_url}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "EduPi-Cloud-Runtime/2.0",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as herr:
-        err_body = ""
+        req = urllib.request.Request(
+            f"{base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "EduPi-Cloud-Runtime/2.0",
+                "Authorization": f"Bearer {api_key}",
+            },
+            method="POST",
+        )
         try:
-            err_body = herr.read().decode("utf-8", errors="ignore")[:240]
-        except Exception:
-            pass
-        raise RuntimeError(f"LLM HTTP {herr.code} ({model_id}): {err_body}") from herr
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as herr:
+            err_body = ""
+            try:
+                err_body = herr.read().decode("utf-8", errors="ignore")[:240]
+            except Exception:
+                pass
+            if herr.code in (502, 503, 504) and attempt == 0:
+                log.warning("LLM HTTP %s (%s) on attempt 1, retrying once", herr.code, model_id)
+                time.sleep(1.5)
+                continue
+            raise RuntimeError(f"LLM HTTP {herr.code} ({model_id}): {err_body}") from herr
 
-    raw = str(data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
-    raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
-    raw = re.sub(r"\s*```$", "", raw).strip()
-    s_idx = raw.find("{")
-    e_idx = raw.rfind("}")
-    if s_idx >= 0 and e_idx > s_idx:
-        raw = raw[s_idx : e_idx + 1]
-    repaired = _repair_latex_json_string(raw)
-    try:
-        return json.loads(repaired)
-    except json.JSONDecodeError:
-        return json.loads(raw)
+        raw = str(data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+        try:
+            return _try_parse_llm_json(raw)
+        except json.JSONDecodeError as jerr:
+            last_json_err = jerr
+            if attempt == 0:
+                log.warning("LLM JSON parse failed on attempt 1 (%s), retrying once with strict JSON reminder", jerr)
+                continue
+            raise
+    raise last_json_err or RuntimeError("LLM JSON 解析失败")
 
 
 def _run_sympy_batch_verify(

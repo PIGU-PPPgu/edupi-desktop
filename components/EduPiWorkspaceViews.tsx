@@ -26,6 +26,7 @@ import { EduPiTeachingWorkspace } from "./EduPiTeachingWorkspace";
 import { EduPiTodayWork } from "./EduPiTodayWork";
 import { EduPiSurfaceIcon } from "./EduPiSurfaceIcon";
 import { EduPiHomeLaunchpad } from "./EduPiHomeLaunchpad";
+import { EduPiL5MorningDesk } from "./EduPiL5MorningDesk";
 import { EduPiWorkspaceBoard } from "./EduPiWorkspaceBoard";
 import { EduPiPlanMergeSuggestions } from "./EduPiPlanMergeSuggestions";
 import type { MaterialStagingDescriptor } from "@/lib/edupi-material-staging-client";
@@ -115,7 +116,7 @@ function SectionHeader({ title, meta, action, onAction, icon }: { title: string;
   return <header className="edupi-page-section__header"><div>{icon ? <EduPiSurfaceIcon kind={icon} /> : null}<h2>{title}</h2>{meta ? <span>{meta}</span> : null}</div>{action && onAction ? <button type="button" onClick={onAction}>{action}</button> : null}</header>;
 }
 
-export function DashboardView({ data, context, kernelState, onEducation, onTaskDetail, onNavigate, onNewConversation, onOpenContext, onOpenQuickEntry, onOpenFile, onCalendarSelection, selectedObjectId, onObject }: Pick<Props, "data" | "context" | "kernelState" | "runningAgentCount" | "onEducation" | "onTaskDetail" | "onNavigate" | "onNewConversation" | "onOpenContext" | "onOpenQuickEntry" | "onOpenFile" | "onStartAgent" | "onCalendarSelection" | "selectedObjectId" | "onObject">) {
+export function DashboardView({ data, context, kernelState, onEducation, onTaskDetail, onNavigate, onNewConversation, onOpenContext, onOpenQuickEntry, onOpenFile, onStartAgent, onCalendarSelection, selectedObjectId, onObject }: Pick<Props, "data" | "context" | "kernelState" | "runningAgentCount" | "onEducation" | "onTaskDetail" | "onNavigate" | "onNewConversation" | "onOpenContext" | "onOpenQuickEntry" | "onOpenFile" | "onStartAgent" | "onCalendarSelection" | "selectedObjectId" | "onObject">) {
   const policy = useEduPiForegroundPolicy();
   const today = policy.today;
   const homeTasks = projectTaskBoard(data.tasks, data.taskSessions, data.workCandidates, "", { ...policy, ...data })
@@ -146,6 +147,7 @@ export function DashboardView({ data, context, kernelState, onEducation, onTaskD
       <div className="edupi-dashboard-heading__identity"><h1>首页</h1><time dateTime={today}>{new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long", timeZone: "Asia/Shanghai" }).format(new Date(`${today}T12:00:00+08:00`))}</time></div>
       <div className="edupi-dashboard-heading__actions"><button type="button" className="native-button edupi-command-trigger" onClick={onOpenQuickEntry} aria-label="搜索任务与日程" title="搜索任务与日程"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg><span>搜索任务与日程</span></button><button type="button" className="edupi-home-context-trigger" onClick={onOpenContext} aria-label="教学上下文" title="教学上下文">{context?.name?.trim().slice(0, 1) || "师"}</button><button type="button" className="native-button native-button-primary is-primary" onClick={onNewConversation}><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>新建对话</button></div>
     </header>
+    <EduPiL5MorningDesk onStartAgent={onStartAgent} onNavigate={onNavigate} />
     <EduPiHomeLaunchpad tasks={homeTasks} tasksAvailable={data.dataSources.tasks.status !== "unavailable"} scopeLabel={[context?.grade, context?.subject].filter(Boolean).join(" · ")} onNavigate={onNavigate} onOpenTask={onTaskDetail} />
     <div className="edupi-today-layout">
       <div className="edupi-today-main">

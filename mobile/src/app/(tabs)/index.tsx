@@ -8,6 +8,7 @@ import {
   type CommunicationStyleMode,
   type DeliverablePolicyMap,
   type DeliverableTypeId,
+  fetchL5MorningDesk,
   fetchZhixueStatus,
   type L4PolicyConfig,
   runServerL4ProactiveScan,
@@ -29,6 +30,7 @@ import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
+import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import {
   GettingStartedCard,
@@ -178,6 +180,13 @@ export default function HomeScreen() {
     queryFn: () => fetchZhixueStatus(workspaceId!),
     enabled: Boolean(workspaceId),
     staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const l5DeskQuery = useQuery({
+    queryKey: ['l5-morning-desk', workspaceId],
+    queryFn: () => fetchL5MorningDesk(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 60_000,
     retry: false,
   });
   const saveL4PolicyMutation = useSaveL4PolicyMutation();
@@ -904,6 +913,7 @@ export default function HomeScreen() {
       remindersQuery.refetch(),
       factsQuery.refetch(),
       l4CockpitQuery.refetch(),
+      l5DeskQuery.refetch(),
       artifactsQuery.refetch(),
       ...(wslh.linked
         ? [
@@ -1051,6 +1061,18 @@ export default function HomeScreen() {
           </View>
         ) : (
           <ContentReveal style={{ gap: spacing.lg }}>
+            {/* #0 M72 True L5 Morning Ready Desk (First-Glance Centerpiece: Today Hard Timeline + Ready Real Files) */}
+            <L5MorningDeskSection
+              workspaceId={workspaceId}
+              brief={l5DeskQuery.data?.brief ?? null}
+              settings={l5DeskQuery.data?.settings ?? null}
+              pendingSignalCount={l5DeskQuery.data?.pending_signals?.filter((s) => s.status === 'pending').length ?? 0}
+              loading={l5DeskQuery.isLoading}
+              onRefresh={async () => {
+                await Promise.all([l5DeskQuery.refetch(), artifactsQuery.refetch()]);
+              }}
+              onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
+            />
             {onboardingLoaded && !onboardingState.checklistDismissed ? (
               <GettingStartedCard
                 progress={onboardingProgress}

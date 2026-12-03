@@ -93,3 +93,47 @@ html.dark .edupi-home-boards .edupi-home-art, html.dark .edupi-home-start .edupi
   .edupi-home-launchpad button, .edupi-home-art > svg, .edupi-home-recent__arrow, .edupi-home-boards button > span:last-child { transition: none !important; }
   .edupi-home-launchpad button:hover, .edupi-home-launchpad button:hover svg, .edupi-home-launchpad button:active, .edupi-home-launchpad button:active svg, .edupi-home-boards button:hover > span:last-child { transform: none !important; }
 }
+
+/* M72: Desktop L5 Morning Ready Desk (symmetric hairline borders, zero left color stripes) */
+.edupi-l5-desk { display: grid; gap: 14px; margin-top: 18px; padding: 18px 20px; border: 1px solid var(--ep-border); border-radius: 14px; background: var(--ep-surface); }
+.edupi-l5-desk__header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.edupi-l5-desk__title-wrap { display: grid; gap: 6px; min-width: 0; }
+.edupi-l5-desk__kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11px; color: var(--ep-muted); }
+.edupi-l5-desk__kicker > span:first-child { font-weight: 600; color: var(--ep-text); letter-spacing: .02em; }
+.edupi-l5-desk__sources { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.edupi-l5-desk__sources em { font-style: normal; padding: 2px 7px; border: 1px solid var(--ep-border); border-radius: 999px; font-size: 11px; color: var(--ep-muted); }
+.edupi-l5-desk__sources em.is-on { color: var(--ep-text); background: var(--ep-surface-soft); }
+.edupi-l5-desk__title-wrap h2 { margin: 0; font-size: 17px; font-weight: 620; letter-spacing: -.02em; color: var(--ep-text); }
+.edupi-l5-desk__toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.edupi-l5-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 0 11px; border: 1px solid var(--ep-border); border-radius: 8px; background: var(--ep-surface); color: var(--ep-text); font-size: 12px; font-weight: 500; cursor: pointer; }
+.edupi-l5-btn:hover:not(:disabled) { background: var(--ep-surface-soft); }
+.edupi-l5-btn:disabled { opacity: .5; cursor: not-allowed; }
+.edupi-l5-btn.is-primary { border-color: var(--ep-text); background: var(--ep-text); color: var(--ep-surface); }
+.edupi-l5-btn.is-ghost { border-color: transparent; background: transparent; color: var(--ep-muted); }
+.edupi-l5-desk__notice { padding: 8px 12px; border: 1px solid var(--ep-border); border-radius: 9px; background: var(--ep-surface-soft); font-size: 12px; color: var(--ep-text); }
+.edupi-l5-desk__cloud-hint { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--ep-border); border-radius: 10px; font-size: 12px; color: var(--ep-muted); }
+.edupi-l5-desk__drawer { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--ep-border); border-radius: 10px; background: var(--ep-surface-soft); }
+.edupi-l5-desk__drawer textarea, .edupi-l5-desk__drawer input { width: 100%; padding: 8px 10px; border: 1px solid var(--ep-border); border-radius: 8px; background: var(--ep-surface); color: var(--ep-text); font: inherit; font-size: 12px; }
+.edupi-l5-field { display: grid; gap: 4px; font-size: 11px; color: var(--ep-muted); }
+.edupi-l5-desk__drawer-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.edupi-l5-timeline { display: flex; flex-wrap: wrap; gap: 8px; }
+.edupi-l5-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--ep-border); border-radius: 999px; background: var(--ep-surface-soft); font-size: 12px; color: var(--ep-text); }
+.edupi-l5-pill b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.edupi-l5-pill small { color: var(--ep-muted); font-size: 11px; }
+.edupi-l5-pill.is-urgent { border-color: var(--ep-text); }
+.edupi-l5-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+.edupi-l5-card { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--ep-border); border-radius: 12px; background: var(--ep-surface); }
+.edupi-l5-card.is-done { opacity: .72; }
+.edupi-l5-card__meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
+.edupi-l5-tag { color: var(--ep-text); font-weight: 600; }
+.edupi-l5-engine { padding: 2px 7px; border: 1px solid var(--ep-border); border-radius: 6px; color: var(--ep-muted); }
+.edupi-l5-card__title { margin: 0; font-size: 14px; font-weight: 600; color: var(--ep-text); word-break: break-word; }
+.edupi-l5-card__why { margin: 0; font-size: 12px; color: var(--ep-muted); line-height: 1.45; }
+.edupi-l5-card__proof { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--ep-muted); }
+.edupi-l5-card__proof strong { color: var(--ep-text); }
+.edupi-l5-card__actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+.edupi-l5-alerts { display: grid; gap: 8px; }
+.edupi-l5-alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--ep-border); border-radius: 10px; background: var(--ep-surface-soft); }
+.edupi-l5-alert-row > div { display: grid; gap: 2px; min-width: 0; }
+.edupi-l5-alert-row strong { font-size: 12px; color: var(--ep-text); }
+.edupi-l5-alert-row span { font-size: 11px; color: var(--ep-muted); }

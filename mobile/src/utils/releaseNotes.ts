@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 59;
+  return 60;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 60,
+    version: '1.0.0',
+    date: '2026-12-04',
+    title: '真 L5 晨间交付引擎 × 双端「今日到岗交付台」上线',
+    summary: '打通钉钉、固定周课表、智学网与桌面文件夹四大真实来源；每天上班前云端无人值守预产可下载真文件（真 XeLaTeX PDF / Word 原生 OMML / Excel），硬过滤一切废话提醒；首页直达今日硬重点时间轴与成品交付栈，支持「下载/传电脑」与「一句话微调」并排秒办。',
+    highlights: [
+      {
+        icon: 'sunrise.fill',
+        title: '首页全新置顶「今日到岗交付台」',
+        desc: '一开手机先看今日硬重点时间轴与小派已在后台做好的真文件成品，不展示废话寒暄与空提醒。',
+      },
+      {
+        icon: 'square.and.arrow.up',
+        title: '并排双动作：「下载 / 传电脑」+「一句话微调」',
+        desc: '点一下直接隔空投送 AirDrop 或发微信文件传输助手到本地微调；或点「一句话微调」带原文件秒进对话改稿。',
+      },
+      {
+        icon: 'doc.on.clipboard',
+        title: '钉钉截稿通知 1 秒剪贴板托管 + 每日 06:15 无人值守预产',
+        desc: '从钉钉复制群通知切回 App 自动识别截稿时间并后台出成品；WorkClaw 定时调度器每日上班前静默备好文件并准点单次硬重点推送。',
+      },
+    ],
+  },
   {
     build_number: 59,
     version: '1.0.0',

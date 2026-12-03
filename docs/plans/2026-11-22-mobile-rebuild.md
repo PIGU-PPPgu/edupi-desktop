@@ -1721,3 +1721,39 @@
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (59)` 后，在实体 iPhone 覆盖安装实测：1) 在聊天直接发送作业/学案需求，肉眼观察实时呼吸跳动的 4-Agent 接力卡片流转与完成后自动折叠为单行接力条；2) 打开下载的真 XeLaTeX PDF 确认印刷效果，并实测「输出 Word 原生公式版」在 WPS / Word 中可双击编辑公式；3) 在「文档模板库」切换 `XeLaTeX PDF` / `Word 原生公式` 与 `A4` / `A3 双栏`。
 
+
+### M72 真 L5 晨间交付引擎 × 双端「今日到岗交付台」（钉钉 + 固定周课表 + 智学网 + 桌面文件夹）× iOS TestFlight `1.0.0 (60)`（2026-12-04）
+- **状态**：**云端 L5 数据表与 RLS/GRANT 迁移、6 个云端 L5 接口、WorkClaw 无人值守定时调度器（`edupi-l5-morning.timer`）、桌面端钉钉 `dws` CLI + 本地监控目录桥接与「今日到岗交付台」、移动端置顶「今日到岗交付台」+ 剪贴板 1 秒托管、双端并排 C 模式（下载/传电脑微调 + 一句话微调）、隔离 QA 完整 6 项云端真文件端到端验收（`ALL_M72_CLOUD_FINAL_CHECKS_PASSED`）、TestFlight `1.0.0 (60)` 上传、`edupi.app_releases` Build 60 同步与本地构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装验收，并在本地桌面端页面实操核对。
+- **核心改动**：
+  1. **云端 L5 数据表与去废话真文件预产引擎（`supabase/migrations/20261204010000_m72_l5_morning_desk.sql`、`supabase/functions/edupi-mobile-chat/l5-morning-desk.ts`）**：
+     - 新增 `edupi.l5_signal_inbox`、`edupi.l5_morning_briefs`、`edupi.l5_desk_settings`（含 RLS、`GRANT ... TO authenticated, service_role` 与 `NOTIFY pgrst, 'reload schema'`）；
+     - 聚合四大真实来源（钉钉 / 固定周课表 / 智学网最新学情快照 / 桌面监控文件夹）并内置严格降噪门禁 `evaluateHighSignalFilter`（拦截寒暄、空提醒与组合应答如「收到！谢谢老师」「点赞 +1」「早上好」），所有标题与推送零废话；
+     - 并发真文件预产（`Promise.all`）：学案/作业/试卷/错题重练走 4-Agent `/workflow/teaching-doc`（真 XeLaTeX PDF + SymPy 验算 + 视觉质检），`submit_file` 类教研反思/工作方案/汇报 Word 走结构化 Markdown 起草 + `/generate/docx` 快通道（纯黑白校本印刷 + 原生可编辑 `<m:oMath>` OMML 公式，带主/备模型容错），表格走 `/generate/xlsx`；所有下载链接动态签发为 `https://edupi.intelliclass.online/storage/v1/object/sign/edupi-materials/...`。
+  2. **4-Agent JSON 容错与重试加固（`scripts/edupi_latex_workflow.py`）**：
+     - `_call_llm_json` 新增尾逗号清理、`strict=False` 容错、`JSONDecodeError` 降温自动重试 1 次，以及上游 `HTTP 502/503/504` 瞬断自动重试 1 次。
+  3. **云端路由与 WorkClaw 定时调度（`supabase/functions/edupi-mobile-chat/index.ts`、`scripts/edupi-l5-morning-worker.py`）**：
+     - 接入 `GET ?mode=l5_morning_desk`（首开无快照时自动 fast snapshot；修复并验证 `params.get("date")`）、`POST l5_ingest_signals`、`POST l5_run_morning_build`、`POST l5_deliverable_action`、`POST l5_update_settings` 与服务密钥 `POST l5_cron_tick`；
+     - WorkClaw 部署 `/usr/local/bin/edupi-l5-morning-worker.py`，启用 `edupi-l5-morning.service` + `edupi-l5-morning.timer`（`OnCalendar=*:0/15`）；为老师主工作区（`03993cf6-eb11-4039-a161-09060a5a2d85`）幂等开启默认调度配置（`enabled=true`, `06:15` 预产, `07:20` 单次硬重点推送, `daily_max_files=3`, `strict_no_noise=true`，零虚构数据）。
+  4. **桌面端钉钉 `dws` & 文件夹感知 + 本地交付台（`lib/edupi-l5-bridge.ts`、`lib/edupi-l5-bridge.test.mjs`、`app/api/edupi/l5-desk/route.ts`、`components/EduPiL5MorningDesk.tsx`、`components/EduPiWorkspaceViews.tsx`、`app/edupi-home-launchpad.css`）**：
+     - 复用本机已认证钉钉 CLI（`/Users/iguppp/.local/bin/dws`，自动过滤已完成待办 `finalStatusStage === 2`）与可配置监控文件夹（默认 `~/Desktop/每天补充作业`、`~/Downloads/📋 工作文档`、`~/Desktop`，排除输出目录 `~/Desktop/EduPi 今日待微调` 与 `~$*`）；
+     - 原子下载成品到 `~/Desktop/EduPi 今日待微调/<YYYY-MM-DD>/<file>`（含路径穿越防护），支持一键 macOS `open` 打开微调或 Finder 定位，并排提供「一句话微调」直进对话与标记已交/跳过；四周对称极细边框、零侧边色条。
+  5. **移动端置顶「今日到岗交付台」与 Build `60`（`mobile/src/api/l5Desk.ts`、`mobile/src/api/index.ts`、`mobile/src/components/L5MorningDeskSection.tsx`、`mobile/src/app/(tabs)/index.tsx`、`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）**：
+     - 首页最顶部挂载对称细边框「今日到岗交付台」（零侧边色条）：钉钉/群通知剪贴板自动识别托管横幅（`expo-clipboard` + `AppState`）、四源实时状态条、今日硬重点横向时间轴、成品交付栈并排 **「下载 / 传电脑」**（`downloadFileToCacheWithRefresh` + `expo-sharing`）与 **「一句话微调」**（携带 `[原文件存储路径: ...]` 跳入对话）、手动粘贴通知弹窗与晨间时间设置弹窗；升级 Build `60`。
+- **实测与发布证据（2026-12-04）**：
+  - **静态、单测与品牌门禁**：
+    - `python3 -m py_compile scripts/edupi_latex_workflow.py` 通过；
+    - 桌面端 `node --test lib/edupi-l5-bridge.test.mjs components/EduPiHomeLaunchpad.test.mjs` → **9/9 PASS**（`fail 0`）；`tsc --noEmit` 新增 M72 文件 **0 错误**（仅原有未改文件 8 条历史报错）；
+    - 本机实探：`LIVE_DWS_PROBE` 认证为 `吴林璋`（道远学校），扫描 20 条待办 + 20 份最近文档，滤除已完成/噪声后命中 3 份真实学校文档；`LIVE_FOLDER_PROBE` 扫描 16 个目录 / 232 个文件，0 报错；
+    - 移动端 `cd mobile && npx tsc --noEmit && npx expo lint` → **0 错误 0 警告**（`M72_MOBILE_STATIC_OK`）；品牌词扫描 **0 命中**（`M72_BRAND_HYGIENE_OK`）。
+  - **WorkClaw 隔离 QA 完整 6 项云端端到端实测（工作区 `30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`，测后全量清理 `l5_*`/`materials`/存储对象并删除临时配额行）**：
+    - **Check 1（去废话入库）**：提交 2 条真实信号 + 3 条废话（「收到！谢谢老师」「点赞 +1」「早上好！祝各位老师工作愉快，记得多喝水」）→ **`accepted: 2, filtered_noise: 3`**，精准解析截稿 `2026-12-04 17:00` 并自动分流 `word_docx` / `latex_pdf`；
+    - **Check 2（并发无人值守真文件预产，总耗时 `59.8s`）**：`produced_now: 2`，`headline: "今日 1 项截稿 · 2 份成品已做好待微调"`（零寒暄/竞品词）；
+      - Word 公文 `七年级期中数学备课组教研反思总结（今日_17_00_前提交教务处）.docx`（`37,856B`）：公网 HTTPS 签名下载成功，OOXML 校验 `entries=17`、`document.xml=12,754 chars`、内嵌 **`omml_count=3`** 处原生 `<m:oMath>` 公式；
+      - XeLaTeX PDF `七年级上册_有理数混合运算与绝对值_每日补充作业.pdf`（`53,624B`，**4 页**）：**`SymPy 21/21`** 全题验算通过、**`视觉评分 85/100`**，公网 HTTPS 签名下载成功，`pdffonts` 核验内嵌 `NotoSerifCJK` + `LMRoman12-Bold` + `LMRoman10-Regular` + `CMSY10` + `CMMI10`；
+    - **Check 3（公网 HTTPS 读回与状态闭环）**：经 `https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat` 实测 `GET ?mode=l5_morning_desk` 首开自动快照、`date` 参数查询、`l5_deliverable_action(tweaking)` 返回 `[原文件存储路径: ...]`、`l5_deliverable_action(submitted)` 持久化为 `deliverable.status=submitted` 且联动 `l5_signal_inbox.status=done`、`l5_update_settings` 读写回显全部通过；
+    - **Check 4（定时调度）**：`POST l5_cron_tick`（`X-EduPi-Service-Key`）返回 `ok: true`（准确按北京时间 `01:59` 判窗跳过 3 个工作区）；`/usr/local/bin/edupi-l5-morning-worker.py` AST 校验通过；`edupi-l5-morning.timer` 状态 **`active`**（`02:00:00 CST` 已实触发，下次 `02:15:00 CST`）；
+    - **Check 5 & 6**：老师主工作区 `l5_desk_settings` 启用（`03993cf6-...|true|06:15|07:20|3|true`）；`edupi.app_releases` Build **`60`** 已同步。
+  - **iOS TestFlight `1.0.0 (60)` 发布与清理**：`expo prebuild --platform ios --clean --no-install` + `pod install` + 核验 `INFO_PLIST_VERSION=1.0.0 (60)` + `xcodebuild archive` + `-exportArchive` → **`Progress 100%: Upload succeeded.` / `Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-04 01:38:22 +08:00`）；核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`702MB`）与 `/tmp/edupi-tf-archive-b60`（`236MB`），共释放 **`938MB`**（磁盘余 **`627Gi`**）。
+- **未验证条件（明确边界）**：
+  - 实体 iPhone：待 Apple TestFlight 处理完成 `1.0.0 (60)` 后覆盖安装，实测首页置顶「今日到岗交付台」、复制一条钉钉截稿通知切回 App 自动弹出托管横幅、点「下载 / 传电脑」隔空投送 AirDrop 或微信传输，以及点「一句话微调」带原文件跳入对话改稿；
+  - 桌面端实机 UI：待启动本地 `npm run dev` 在浏览器/桌面端页面点一次「同步钉钉与文件夹」与「存到本地并打开微调」，肉眼核对 `~/Desktop/EduPi 今日待微调/` 落盘效果与卡片对称细边框样式。
