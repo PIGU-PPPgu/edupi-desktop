@@ -124,13 +124,37 @@ function readJsonFileSafe(filePath: string): Record<string, unknown> | null {
   }
 }
 
-function isChatTextModelCandidate(m: Record<string, unknown>): boolean {
+function hasUnsupportedCustomConfig(value: unknown): boolean {
+  return value != null && (typeof value !== "object" || Object.keys(value as Record<string, unknown>).length > 0);
+}
+
+function isChatTextModelCandidate(
+  m: Record<string, unknown>,
+  providerApi?: string,
+  modelOverrides?: Record<string, unknown> | null
+): boolean {
   if (typeof m?.id !== "string" || !m.id.trim()) return false;
-  if (NON_CHAT_MODEL_RE.test(m.id.trim())) return false;
+  const modelId = m.id.trim();
+  if (NON_CHAT_MODEL_RE.test(modelId)) return false;
   if (typeof m.type === "string" && m.type.trim() && m.type.trim().toLowerCase() !== "chat") {
     return false;
   }
   if (Array.isArray(m.input) && m.input.length > 0 && !m.input.includes("text")) {
+    return false;
+  }
+  const effectiveApi =
+    typeof m.api === "string" && m.api.trim()
+      ? m.api.trim()
+      : typeof providerApi === "string"
+        ? providerApi.trim()
+        : "";
+  if (effectiveApi && !OPENAI_COMPAT_APIS.has(effectiveApi)) {
+    return false;
+  }
+  if (hasUnsupportedCustomConfig(m.headers)) {
+    return false;
+  }
+  if (modelOverrides && hasUnsupportedCustomConfig(modelOverrides[modelId])) {
     return false;
   }
   return true;
@@ -139,9 +163,13 @@ function isChatTextModelCandidate(m: Record<string, unknown>): boolean {
 export function pickTwoTierModelsForProvider(params: {
   strongModelId: string;
   providerModels: Array<Record<string, unknown>>;
+  providerApi?: string;
+  modelOverrides?: Record<string, unknown> | null;
 }): { cheapModelId: string; strongModelId: string } {
   const strongModelId = params.strongModelId;
-  const candidates = params.providerModels.filter(isChatTextModelCandidate);
+  const candidates = params.providerModels.filter((m) =>
+    isChatTextModelCandidate(m, params.providerApi, params.modelOverrides)
+  );
   if (candidates.length <= 1) {
     return { cheapModelId: strongModelId, strongModelId };
   }
@@ -260,7 +288,19 @@ export async function resolveTeacherL5ModelEnv(params: {
       const providerModels = Array.isArray(providerDef?.models)
         ? (providerDef.models as Array<Record<string, unknown>>)
         : [];
-      const tiers = pickTwoTierModelsForProvider({ strongModelId: modelId, providerModels });
+      const providerApi = typeof providerDef?.api === "string" ? providerDef.api.trim() : api;
+      const modelOverrides =
+        providerDef?.modelOverrides &&
+        typeof providerDef.modelOverrides === "object" &&
+        !Array.isArray(providerDef.modelOverrides)
+          ? (providerDef.modelOverrides as Record<string, unknown>)
+          : null;
+      const tiers = pickTwoTierModelsForProvider({
+        strongModelId: modelId,
+        providerModels,
+        providerApi,
+        modelOverrides,
+      });
       return {
         EDUPI_L5_MODEL_BASE_URL: baseUrl,
         EDUPI_L5_MODEL_API_KEY: cfg.apiKey,
@@ -302,14 +342,28 @@ export async function resolveTeacherL5ModelEnv(params: {
     const baseUrl = typeof def.baseUrl === "string" ? def.baseUrl.trim() : "";
     if (!OPENAI_COMPAT_APIS.has(api) || !baseUrl) continue;
     if (isTeachingModelIneligible(providerName, baseUrl)) continue;
+    // Match readRuntimeModelConfiguration(): skip OAuth or custom-header providers
+    // because the L5 daemon env forwards only baseUrl, API key, and model IDs.
+    if (def.oauth || hasUnsupportedCustomConfig(def.headers)) continue;
     const apiKey = resolveStoredApiKey(providerName, def.apiKey);
     if (!apiKey) continue;
+    const modelOverrides =
+      def.modelOverrides && typeof def.modelOverrides === "object" && !Array.isArray(def.modelOverrides)
+        ? (def.modelOverrides as Record<string, unknown>)
+        : null;
     const providerModels = Array.isArray(def.models)
-      ? (def.models as Array<Record<string, unknown>>).filter(isChatTextModelCandidate)
+      ? (def.models as Array<Record<string, unknown>>).filter((m) =>
+          isChatTextModelCandidate(m, api, modelOverrides)
+        )
       : [];
     const firstId = providerModels[0]?.id;
     if (typeof firstId !== "string" || !firstId.trim()) continue;
-    const tiers = pickTwoTierModelsForProvider({ strongModelId: firstId.trim(), providerModels });
+    const tiers = pickTwoTierModelsForProvider({
+      strongModelId: firstId.trim(),
+      providerModels,
+      providerApi: api,
+      modelOverrides,
+    });
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(baseUrl);

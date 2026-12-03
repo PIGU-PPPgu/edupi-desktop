@@ -12,6 +12,7 @@ const {
   formatL5LearnedPreferenceLabels,
   formatSpanDurationMs,
   isSafeReadyPackDocxPath,
+  resolveReadyPackDocxAction,
 } = await jiti.import("./EduPiL5ReadyInbox.tsx");
 
 function sampleInbox(overrides = {}) {
@@ -176,4 +177,28 @@ test("isSafeReadyPackDocxPath strictly restricts native open_path to ready-packs
   assert.equal(isSafeReadyPackDocxPath("/tmp/ready-packs/../escape.docx"), false);
   assert.equal(isSafeReadyPackDocxPath("relative/ready-packs/pack.docx"), false);
   assert.equal(isSafeReadyPackDocxPath("/tmp/ready-packs/pack.docx\0.txt"), false);
+
+  // Desktop external-daemon basename falls back to authenticated download while unsafe paths stay rejected
+  assert.deepEqual(
+    resolveReadyPackDocxAction("/Users/teacher/state/l5-engine/ready-packs/家长会沟通包.docx", true),
+    {
+      mode: "native_open",
+      path: "/Users/teacher/state/l5-engine/ready-packs/家长会沟通包.docx",
+      fileName: "家长会沟通包.docx",
+    }
+  );
+  assert.deepEqual(resolveReadyPackDocxAction("家长会沟通包.docx", true), {
+    mode: "authenticated_download",
+    fileName: "家长会沟通包.docx",
+  });
+  assert.deepEqual(resolveReadyPackDocxAction("家长会沟通包.docx", false), {
+    mode: "authenticated_download",
+    fileName: "家长会沟通包.docx",
+  });
+  assert.deepEqual(resolveReadyPackDocxAction("/tmp/other-dir/pack.docx", true), {
+    mode: "reject",
+  });
+  assert.deepEqual(resolveReadyPackDocxAction("../escape.docx", true), {
+    mode: "reject",
+  });
 });

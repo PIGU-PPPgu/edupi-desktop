@@ -83,6 +83,38 @@ export function isSafeReadyPackDocxPath(filePath: string): boolean {
   return fileName.endsWith(".docx") && L5_ARTIFACT_FILENAME_RE.test(fileName);
 }
 
+/**
+ * Safe basename check for external-daemon mode (`EDUPI_L5_ENGINE_URL`) where
+ * the server deliberately strips directory prefixes and returns only a filename.
+ */
+export function isSafeReadyPackDocxBasename(filePath: string): boolean {
+  if (typeof filePath !== "string") return false;
+  const trimmed = filePath.trim();
+  if (!trimmed || trimmed.includes("\0") || trimmed.includes("/") || trimmed.includes("\\")) {
+    return false;
+  }
+  return trimmed.endsWith(".docx") && L5_ARTIFACT_FILENAME_RE.test(trimmed);
+}
+
+export function resolveReadyPackDocxAction(
+  filePath: string,
+  isDesktop: boolean
+): { mode: "native_open"; path: string; fileName: string } | { mode: "authenticated_download"; fileName: string } | { mode: "reject" } {
+  if (typeof filePath !== "string") return { mode: "reject" };
+  const trimmed = filePath.trim();
+  if (!trimmed) return { mode: "reject" };
+  if (isSafeReadyPackDocxPath(trimmed)) {
+    const fileName = basenameOf(trimmed);
+    return isDesktop
+      ? { mode: "native_open", path: trimmed, fileName }
+      : { mode: "authenticated_download", fileName };
+  }
+  if (isSafeReadyPackDocxBasename(trimmed)) {
+    return { mode: "authenticated_download", fileName: trimmed };
+  }
+  return { mode: "reject" };
+}
+
 /** Authorized L5 inbox fetch usable from both browser dev and packaged Tauri Desktop. */
 export async function fetchL5InboxAuthorized(
   signal?: AbortSignal
@@ -253,18 +285,20 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
   };
 
   const openOrDownloadDocx = async (docxPath: string) => {
-    const fileName = basenameOf(docxPath);
     setError("");
     try {
-      if (isTauriDesktop()) {
-        if (!isSafeReadyPackDocxPath(docxPath)) {
-          throw new Error("成品文件路径未通过安全校验");
-        }
-        await openPathNative(docxPath);
+      const action = resolveReadyPackDocxAction(docxPath, isTauriDesktop());
+      if (action.mode === "reject") {
+        throw new Error("成品文件路径未通过安全校验");
+      }
+      if (action.mode === "native_open") {
+        await openPathNative(action.path);
       } else {
+        const headers = isTauriDesktop() ? await privateModelApiHeaders() : undefined;
         await downloadUrlAsFile(
-          `/api/edupi/l5-engine?artifact=${encodeURIComponent(fileName)}&download=1`,
-          fileName
+          `/api/edupi/l5-engine?artifact=${encodeURIComponent(action.fileName)}&download=1`,
+          action.fileName,
+          headers ? { headers } : undefined
         );
       }
     } catch (cause) {
@@ -371,7 +405,9 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
                         title={payload.readyPackDocxPath}
                         onClick={() => void openOrDownloadDocx(payload.readyPackDocxPath!)}
                       >
-                        {isTauriDesktop() ? "打开 Word" : "下载 Word"}（{basenameOf(payload.readyPackDocxPath)}）
+                        {resolveReadyPackDocxAction(payload.readyPackDocxPath, isTauriDesktop()).mode === "native_open"
+                          ? "打开 Word"
+                          : "下载 Word"}（{basenameOf(payload.readyPackDocxPath)}）
                       </button>
                     ) : null}
                   </div>
