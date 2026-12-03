@@ -459,6 +459,12 @@ function RootNavigator() {
             headerShown: false,
           }}
         />
+        <Stack.Screen
+          name="templates"
+          options={{
+            headerShown: false,
+          }}
+        />
       </Stack>
 
       {phase === 'ready' ? <UrgentIncomingCallHost /> : null}

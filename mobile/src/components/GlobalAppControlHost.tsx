@@ -94,6 +94,8 @@ function resolveRouteForTarget(
       return '/zhixue' as Href;
     case 'question_bank':
       return '/question-bank' as Href;
+    case 'templates':
+      return '/templates' as Href;
     case 'student': {
       const sid = (params?.studentId || params?.id || '').trim();
       if (sid) {

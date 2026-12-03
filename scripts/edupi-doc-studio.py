@@ -422,16 +422,26 @@ def upload_and_record_asset(
 # 1. Word (.docx) Generator
 # ============================================================================
 
-def _set_docx_run_font(run, font_name: str = "Microsoft YaHei", size_pt: float | None = None, bold: bool = False, color: tuple[int, int, int] | None = None):
-    run.font.name = font_name
+def _set_docx_run_font(
+    run,
+    font_name: str = "宋体",
+    size_pt: float | None = None,
+    bold: bool = False,
+    color: tuple[int, int, int] | None = None,
+    ascii_font: str | None = None,
+):
+    ea_font = font_name or "宋体"
+    lat_font = ascii_font or ("Times New Roman" if ea_font in ("宋体", "新宋体", "SimSun", "NSimSun", "仿宋", "楷体", "Noto Serif CJK SC") else ea_font)
+    run.font.name = lat_font
     rPr = run._element.get_or_add_rPr()
     rFonts = rPr.find(qn("w:rFonts"))
     if rFonts is None:
         rFonts = OxmlElement("w:rFonts")
         rPr.insert(0, rFonts)
-    rFonts.set(qn("w:eastAsia"), font_name)
-    rFonts.set(qn("w:ascii"), font_name)
-    rFonts.set(qn("w:hAnsi"), font_name)
+    rFonts.set(qn("w:eastAsia"), ea_font)
+    rFonts.set(qn("w:ascii"), lat_font)
+    rFonts.set(qn("w:hAnsi"), lat_font)
+    rFonts.set(qn("w:cs"), lat_font)
     if size_pt is not None:
         run.font.size = DocxPt(size_pt)
     if bold:
@@ -449,21 +459,605 @@ def _shade_docx_cell(cell, fill_hex: str):
     tcPr.append(shd)
 
 
-def _add_docx_formatted_runs(p, text: str, size_pt: float = 10.5, base_color: tuple[int, int, int] = (34, 40, 49)):
+def _add_docx_page_number_footer(section, east_asia_font: str = "宋体", ascii_font: str = "Times New Roman"):
+    fp = section.footer.paragraphs[0]
+    fp.text = ""
+    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    fp.paragraph_format.space_before = DocxPt(0)
+    fp.paragraph_format.space_after = DocxPt(0)
+
+    def _append_field(field_name: str):
+        r_begin = fp.add_run()
+        _set_docx_run_font(r_begin, east_asia_font, size_pt=9.0, color=(0, 0, 0), ascii_font=ascii_font)
+        fld_begin = OxmlElement("w:fldChar")
+        fld_begin.set(qn("w:fldCharType"), "begin")
+        r_begin._element.append(fld_begin)
+
+        r_instr = fp.add_run()
+        _set_docx_run_font(r_instr, east_asia_font, size_pt=9.0, color=(0, 0, 0), ascii_font=ascii_font)
+        instr = OxmlElement("w:instrText")
+        instr.set(qn("xml:space"), "preserve")
+        instr.text = f" {field_name} "
+        r_instr._element.append(instr)
+
+        r_sep = fp.add_run()
+        _set_docx_run_font(r_sep, east_asia_font, size_pt=9.0, color=(0, 0, 0), ascii_font=ascii_font)
+        fld_sep = OxmlElement("w:fldChar")
+        fld_sep.set(qn("w:fldCharType"), "separate")
+        r_sep._element.append(fld_sep)
+
+        r_val = fp.add_run("1")
+        _set_docx_run_font(r_val, east_asia_font, size_pt=9.0, color=(0, 0, 0), ascii_font=ascii_font)
+
+        r_end = fp.add_run()
+        _set_docx_run_font(r_end, east_asia_font, size_pt=9.0, color=(0, 0, 0), ascii_font=ascii_font)
+        fld_end = OxmlElement("w:fldChar")
+        fld_end.set(qn("w:fldCharType"), "end")
+        r_end._element.append(fld_end)
+
+    r1 = fp.add_run("第 ")
+    _set_docx_run_font(r1, east_asia_font, size_pt=9.0, color=(0, 0, 0), ascii_font=ascii_font)
+    _append_field("PAGE")
+    r2 = fp.add_run(" 页 共 ")
+    _set_docx_run_font(r2, east_asia_font, size_pt=9.0, color=(0, 0, 0), ascii_font=ascii_font)
+    _append_field("NUMPAGES")
+    r3 = fp.add_run(" 页")
+    _set_docx_run_font(r3, east_asia_font, size_pt=9.0, color=(0, 0, 0), ascii_font=ascii_font)
+
+
+DOCX_STYLE_PRESETS: dict[str, dict[str, Any]] = {
+    "school_bw_print": {
+        "preset": "school_bw_print",
+        "color_mode": "bw_print",
+        "font_east_asia": "宋体",
+        "font_ascii": "Times New Roman",
+        "body_size_pt": 10.5,
+        "title_size_pt": 15.0,
+        "subtitle_size_pt": 10.5,
+        "h1_size_pt": 13.5,
+        "h2_size_pt": 12.0,
+        "h3_size_pt": 10.5,
+        "line_spacing": 1.45,
+        "paragraph_before_pt": 0.0,
+        "paragraph_after_pt": 0.0,
+        "h2_before_pt": 6.0,
+        "h2_after_pt": 2.0,
+        "h3_before_pt": 3.0,
+        "h3_after_pt": 0.0,
+        "margins_cm": {"top": 2.0, "bottom": 2.0, "left": 2.0, "right": 2.0},
+        "page_layout": "a4_portrait",
+        "header_style": "single_line_compact",
+        "show_watermark_header": False,
+        "header_text": "",
+        "show_page_number_footer": False,
+        "no_essay_underlines": True,
+        "preserve_blank_lines": True,
+        "question_blank_lines": 0,
+        "calc_blank_lines": 5,
+        "essay_blank_lines": 6,
+        "challenge_blank_lines": 10,
+        "add_solve_prefix": False,
+    },
+    "homework_compact": {
+        "preset": "homework_compact",
+        "color_mode": "bw_print",
+        "font_east_asia": "新宋体",
+        "font_ascii": "Times New Roman",
+        "body_size_pt": 10.5,
+        "title_size_pt": 14.0,
+        "subtitle_size_pt": 10.5,
+        "h1_size_pt": 12.0,
+        "h2_size_pt": 11.0,
+        "h3_size_pt": 10.5,
+        "line_spacing": 1.5,
+        "paragraph_before_pt": 0.0,
+        "paragraph_after_pt": 0.0,
+        "h2_before_pt": 4.0,
+        "h2_after_pt": 0.0,
+        "h3_before_pt": 2.0,
+        "h3_after_pt": 0.0,
+        "margins_cm": {"top": 1.27, "bottom": 1.27, "left": 1.27, "right": 1.27},
+        "page_layout": "a4_portrait",
+        "header_style": "single_line_compact",
+        "show_watermark_header": False,
+        "header_text": "",
+        "show_page_number_footer": False,
+        "no_essay_underlines": True,
+        "preserve_blank_lines": True,
+        "question_blank_lines": 0,
+        "calc_blank_lines": 5,
+        "essay_blank_lines": 6,
+        "challenge_blank_lines": 9,
+        "add_solve_prefix": False,
+    },
+    "homework_challenge": {
+        "preset": "homework_challenge",
+        "color_mode": "bw_print",
+        "font_east_asia": "新宋体",
+        "font_ascii": "Times New Roman",
+        "body_size_pt": 10.5,
+        "title_size_pt": 14.0,
+        "subtitle_size_pt": 10.5,
+        "h1_size_pt": 12.0,
+        "h2_size_pt": 11.5,
+        "h3_size_pt": 10.5,
+        "line_spacing": 1.5,
+        "paragraph_before_pt": 0.0,
+        "paragraph_after_pt": 0.0,
+        "h2_before_pt": 4.0,
+        "h2_after_pt": 0.0,
+        "h3_before_pt": 2.0,
+        "h3_after_pt": 0.0,
+        "margins_cm": {"top": 2.5, "bottom": 2.5, "left": 2.0, "right": 2.0},
+        "page_layout": "a4_portrait",
+        "header_style": "single_line_compact",
+        "show_watermark_header": False,
+        "header_text": "",
+        "show_page_number_footer": False,
+        "no_essay_underlines": True,
+        "preserve_blank_lines": True,
+        "question_blank_lines": 0,
+        "calc_blank_lines": 6,
+        "essay_blank_lines": 8,
+        "challenge_blank_lines": 12,
+        "add_solve_prefix": False,
+    },
+    "study_guide_lesson": {
+        "preset": "study_guide_lesson",
+        "color_mode": "bw_print",
+        "font_east_asia": "宋体",
+        "font_ascii": "Times New Roman",
+        "body_size_pt": 10.5,
+        "title_size_pt": 15.0,
+        "subtitle_size_pt": 12.0,
+        "h1_size_pt": 13.5,
+        "h2_size_pt": 12.0,
+        "h3_size_pt": 10.5,
+        "line_spacing": 1.45,
+        "paragraph_before_pt": 0.0,
+        "paragraph_after_pt": 0.0,
+        "h2_before_pt": 6.0,
+        "h2_after_pt": 2.0,
+        "h3_before_pt": 3.0,
+        "h3_after_pt": 0.0,
+        "margins_cm": {"top": 2.0, "bottom": 2.0, "left": 2.0, "right": 2.0},
+        "page_layout": "a4_portrait",
+        "header_style": "two_line_lesson",
+        "show_watermark_header": False,
+        "header_text": "",
+        "show_page_number_footer": False,
+        "no_essay_underlines": True,
+        "preserve_blank_lines": True,
+        "question_blank_lines": 0,
+        "calc_blank_lines": 4,
+        "essay_blank_lines": 6,
+        "challenge_blank_lines": 10,
+        "add_solve_prefix": False,
+    },
+    "exam_formal": {
+        "preset": "exam_formal",
+        "color_mode": "bw_print",
+        "font_east_asia": "新宋体",
+        "font_ascii": "Times New Roman",
+        "body_size_pt": 10.5,
+        "title_size_pt": 15.5,
+        "subtitle_size_pt": 10.5,
+        "h1_size_pt": 13.5,
+        "h2_size_pt": 12.0,
+        "h3_size_pt": 10.5,
+        "line_spacing": 1.45,
+        "paragraph_before_pt": 0.0,
+        "paragraph_after_pt": 0.0,
+        "h2_before_pt": 6.0,
+        "h2_after_pt": 2.0,
+        "h3_before_pt": 3.0,
+        "h3_after_pt": 0.0,
+        "margins_cm": {"top": 2.54, "bottom": 2.54, "left": 1.91, "right": 1.91},
+        "page_layout": "a4_portrait",
+        "header_style": "single_line_compact",
+        "show_watermark_header": False,
+        "header_text": "",
+        "show_page_number_footer": True,
+        "no_essay_underlines": True,
+        "preserve_blank_lines": True,
+        "question_blank_lines": 0,
+        "calc_blank_lines": 5,
+        "essay_blank_lines": 10,
+        "challenge_blank_lines": 16,
+        "add_solve_prefix": False,
+    },
+    "project_study_guide": {
+        "preset": "project_study_guide",
+        "color_mode": "bw_print",
+        "font_east_asia": "宋体",
+        "font_ascii": "Times New Roman",
+        "body_size_pt": 10.5,
+        "title_size_pt": 20.0,
+        "subtitle_size_pt": 11.5,
+        "h1_size_pt": 15.0,
+        "h2_size_pt": 13.0,
+        "h3_size_pt": 11.0,
+        "line_spacing": 1.4,
+        "paragraph_before_pt": 0.0,
+        "paragraph_after_pt": 2.0,
+        "h2_before_pt": 8.0,
+        "h2_after_pt": 3.0,
+        "h3_before_pt": 4.0,
+        "h3_after_pt": 1.0,
+        "margins_cm": {"top": 2.0, "bottom": 2.0, "left": 2.0, "right": 2.0},
+        "page_layout": "a4_portrait",
+        "header_style": "centered_title",
+        "show_watermark_header": False,
+        "header_text": "",
+        "show_page_number_footer": True,
+        "no_essay_underlines": True,
+        "preserve_blank_lines": True,
+        "question_blank_lines": 0,
+        "calc_blank_lines": 3,
+        "essay_blank_lines": 5,
+        "challenge_blank_lines": 6,
+        "add_solve_prefix": False,
+    },
+    "research_formal": {
+        "preset": "research_formal",
+        "color_mode": "bw_print",
+        "font_east_asia": "宋体",
+        "font_ascii": "Times New Roman",
+        "body_size_pt": 10.5,
+        "title_size_pt": 16.0,
+        "subtitle_size_pt": 11.0,
+        "h1_size_pt": 14.0,
+        "h2_size_pt": 12.0,
+        "h3_size_pt": 10.5,
+        "line_spacing": 1.33,
+        "paragraph_before_pt": 0.0,
+        "paragraph_after_pt": 2.0,
+        "h2_before_pt": 8.0,
+        "h2_after_pt": 3.0,
+        "h3_before_pt": 4.0,
+        "h3_after_pt": 1.0,
+        "margins_cm": {"top": 2.05, "bottom": 2.05, "left": 2.3, "right": 2.3},
+        "page_layout": "a4_portrait",
+        "header_style": "centered_title",
+        "show_watermark_header": False,
+        "header_text": "",
+        "show_page_number_footer": True,
+        "no_essay_underlines": True,
+        "preserve_blank_lines": True,
+        "question_blank_lines": 0,
+        "calc_blank_lines": 0,
+        "essay_blank_lines": 0,
+        "challenge_blank_lines": 0,
+        "add_solve_prefix": False,
+    },
+    "editorial_color": {
+        "preset": "editorial_color",
+        "color_mode": "editorial",
+        "font_east_asia": "Microsoft YaHei",
+        "font_ascii": "Microsoft YaHei",
+        "body_size_pt": 10.5,
+        "title_size_pt": 18.0,
+        "subtitle_size_pt": 11.0,
+        "h1_size_pt": 15.0,
+        "h2_size_pt": 13.0,
+        "h3_size_pt": 11.5,
+        "line_spacing": 1.35,
+        "paragraph_before_pt": 1.5,
+        "paragraph_after_pt": 4.0,
+        "h2_before_pt": 10.0,
+        "h2_after_pt": 4.0,
+        "h3_before_pt": 7.0,
+        "h3_after_pt": 2.5,
+        "margins_cm": {"top": 2.16, "bottom": 2.16, "left": 2.29, "right": 2.29},
+        "page_layout": "a4_portrait",
+        "header_style": "centered_title",
+        "show_watermark_header": False,
+        "header_text": "",
+        "show_page_number_footer": False,
+        "no_essay_underlines": True,
+        "preserve_blank_lines": True,
+        "question_blank_lines": 0,
+        "calc_blank_lines": 4,
+        "essay_blank_lines": 5,
+        "challenge_blank_lines": 8,
+        "add_solve_prefix": False,
+    },
+}
+
+_BLANK_MARKER_RE = re.compile(
+    r"^(?:"
+    r"\[\[\s*(?:留白|空行|空白行?|blank|space)\s*[:：]?\s*(\d{1,2})?\s*\]\]"
+    r"|\[\s*(?:留白|空行|空白行?|blank)\s*[:：]\s*(\d{1,2})\s*\]"
+    r"|<!--\s*(?:blank|space|留白|空行)\s*[:：]?\s*(\d{1,2})\s*-->"
+    r"|[（(]\s*(?:此处)?(?:留白|空|预留)\s*(\d{1,2})\s*行(?:作答|答题|空白)?\s*[）)]"
+    r")$",
+    re.IGNORECASE,
+)
+_PAGEBREAK_MARKER_RE = re.compile(
+    r"^(?:\[\[\s*(?:分页|换页|pagebreak|page_break)\s*\]\]|\\pagebreak|={3,}\s*分页\s*={3,})$",
+    re.IGNORECASE,
+)
+_STANDALONE_UNDERLINE_RE = re.compile(
+    r"^(?:"
+    r"[_\＿—－\-─━…·\.=~=\s]*[_\＿—─━]{5,}[_\＿—－\-─━…·\.=~=\s]*"
+    r"|(?:解|答|证明|作答|解答|答题区?|过程|写在这里|我的思考|分析)\s*[:：]\s*[_\＿—－\-─━\s]{4,}"
+    r"|(?:\[\s*答题区\s*\]|【\s*答题区\s*】|[（(]\s*(?:请在此处作答|预留作答空间|此处作答|学生作答区)\s*[）)])"
+    r")$"
+)
+_DOCX_CALC_SECTION_KW = re.compile(r"(计算|解方程|化简|直接写出得数|竖式|脱式|口算与计算|解不等式)")
+_DOCX_CHALLENGE_SECTION_KW = re.compile(r"(培优|压轴|拓展|挑战|提高|思考交流|综合探究|能力提升|选做|附加题)")
+_DOCX_STUDY_GUIDE_BLOCK_RE = re.compile(
+    r"^\s*(?:【\s*(?:例题?\s*\d*|变式\s*\d*|合作探究\s*\d*|自主探究\s*\d*|思考交流|探究\s*\d*|练习\s*\d*|巩固练习|迁移应用|拓展提升)\s*】)"
+)
+_DOCX_CHALLENGE_STEM_KW = re.compile(r"(动点|压轴|分类讨论|尺规作图|画图|作图|探究|是否存在|请说明理由)")
+_DOCX_CALC_STEM_KW = re.compile(r"(?:^|\s|[\.．、])(?:计算|解方程|解下列方程|先化简|化简求值|解不等式|求下列|分解因式)")
+_DOCX_SUBPART_3_RE = re.compile(r"^\s*[（(]\s*[3-9]\s*[）)]")
+
+
+def _safe_clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
+    if val is None or val == "":
+        return default
+    try:
+        return max(lo, min(hi, float(val)))
+    except Exception:
+        return default
+
+
+def _safe_clamp_int(val: Any, lo: int, hi: int, default: int) -> int:
+    if val is None or val == "":
+        return default
+    try:
+        return max(lo, min(hi, int(round(float(val)))))
+    except Exception:
+        return default
+
+
+def _resolve_docx_style_spec(body: dict[str, Any]) -> dict[str, Any]:
+    raw_spec = body.get("template_spec") if isinstance(body.get("template_spec"), dict) else {}
+    preset_key = str(
+        body.get("style_preset")
+        or raw_spec.get("preset")
+        or raw_spec.get("style_preset")
+        or ""
+    ).strip().lower()
+    if preset_key not in DOCX_STYLE_PRESETS:
+        if str(body.get("color_mode") or raw_spec.get("color_mode") or "").strip().lower() == "editorial":
+            preset_key = "editorial_color"
+        else:
+            mkind = str(body.get("material_kind") or "").strip().lower()
+            title_l = str(body.get("title") or "").lower()
+            if any(k in title_l for k in ("期末", "期中", "模拟卷", "单元测试", "月考", "检测卷")):
+                preset_key = "exam_formal"
+            elif any(k in title_l for k in ("培优", "压轴")):
+                preset_key = "homework_challenge"
+            elif any(k in title_l for k in ("学案", "导学案", "探究单")):
+                preset_key = "study_guide_lesson"
+            elif any(k in title_l for k in ("作业", "练习", "分层", "小测", "计算")):
+                preset_key = "homework_compact"
+            elif any(k in title_l for k in ("校本", "课题", "纲要", "教研", "汇报", "总结")):
+                preset_key = "research_formal"
+            elif mkind in ("assessment", "worksheet") or body.get("include_exam_header"):
+                preset_key = "school_bw_print"
+            else:
+                preset_key = "school_bw_print"
+
+    base = dict(DOCX_STYLE_PRESETS[preset_key])
+    base["margins_cm"] = dict(DOCX_STYLE_PRESETS[preset_key]["margins_cm"])
+
+    def _pick(key: str, default: Any = None) -> Any:
+        if key in body and body[key] is not None and body[key] != "":
+            return body[key]
+        if key in raw_spec and raw_spec[key] is not None and raw_spec[key] != "":
+            return raw_spec[key]
+        return default
+
+    color_mode = str(_pick("color_mode", base["color_mode"])).strip().lower()
+    base["color_mode"] = "editorial" if color_mode == "editorial" else "bw_print"
+
+    ea = str(_pick("font_east_asia", base["font_east_asia"])).strip()
+    if ea:
+        base["font_east_asia"] = ea[:40]
+    asc = str(_pick("font_ascii", base["font_ascii"])).strip()
+    if asc:
+        base["font_ascii"] = asc[:40]
+
+    base["body_size_pt"] = _safe_clamp_float(_pick("body_size_pt"), 8.0, 18.0, base["body_size_pt"])
+    base["title_size_pt"] = _safe_clamp_float(_pick("title_size_pt"), 11.0, 28.0, base["title_size_pt"])
+    base["subtitle_size_pt"] = _safe_clamp_float(_pick("subtitle_size_pt"), 9.0, 18.0, base["subtitle_size_pt"])
+    base["h1_size_pt"] = _safe_clamp_float(_pick("h1_size_pt"), 10.5, 22.0, base["h1_size_pt"])
+    base["h2_size_pt"] = _safe_clamp_float(_pick("h2_size_pt"), 10.0, 18.0, base["h2_size_pt"])
+    base["h3_size_pt"] = _safe_clamp_float(_pick("h3_size_pt"), 9.5, 16.0, base["h3_size_pt"])
+    base["line_spacing"] = _safe_clamp_float(_pick("line_spacing"), 1.0, 2.6, base["line_spacing"])
+    base["paragraph_before_pt"] = _safe_clamp_float(_pick("paragraph_before_pt"), 0.0, 24.0, base["paragraph_before_pt"])
+    base["paragraph_after_pt"] = _safe_clamp_float(_pick("paragraph_after_pt"), 0.0, 24.0, base["paragraph_after_pt"])
+    base["h2_before_pt"] = _safe_clamp_float(_pick("h2_before_pt"), 0.0, 24.0, base["h2_before_pt"])
+    base["h2_after_pt"] = _safe_clamp_float(_pick("h2_after_pt"), 0.0, 18.0, base["h2_after_pt"])
+    base["h3_before_pt"] = _safe_clamp_float(_pick("h3_before_pt"), 0.0, 18.0, base["h3_before_pt"])
+    base["h3_after_pt"] = _safe_clamp_float(_pick("h3_after_pt"), 0.0, 12.0, base["h3_after_pt"])
+
+    # If caller sets question_spacing_pt=0 explicitly, zero out body paragraph spacing
+    if _pick("question_spacing_pt") is not None:
+        qs = _safe_clamp_float(_pick("question_spacing_pt"), 0.0, 36.0, 0.0)
+        if qs == 0.0:
+            base["paragraph_before_pt"] = 0.0
+            base["paragraph_after_pt"] = 0.0
+
+    raw_margins = _pick("margins_cm") or _pick("margin_cm")
+    if isinstance(raw_margins, (int, float)):
+        mv = _safe_clamp_float(raw_margins, 0.8, 4.0, 2.0)
+        base["margins_cm"] = {"top": mv, "bottom": mv, "left": mv, "right": mv}
+    elif isinstance(raw_margins, dict):
+        for side in ("top", "bottom", "left", "right"):
+            if side in raw_margins:
+                base["margins_cm"][side] = _safe_clamp_float(raw_margins.get(side), 0.8, 4.0, base["margins_cm"][side])
+
+    layout = str(_pick("page_layout", base["page_layout"])).strip().lower()
+    if layout in ("a4_portrait", "a3_two_col", "b4_two_col"):
+        base["page_layout"] = layout
+
+    hs = str(_pick("header_style", base["header_style"])).strip().lower()
+    if hs in ("single_line_compact", "two_line_lesson", "exam_full", "centered_title", "none"):
+        base["header_style"] = hs
+
+    if _pick("show_watermark_header") is not None:
+        base["show_watermark_header"] = bool(_pick("show_watermark_header"))
+    base["header_text"] = str(_pick("header_text", base["header_text"]) or "").strip()[:80]
+    if _pick("show_page_number_footer") is not None:
+        base["show_page_number_footer"] = bool(_pick("show_page_number_footer"))
+    if _pick("no_essay_underlines") is not None:
+        base["no_essay_underlines"] = bool(_pick("no_essay_underlines"))
+    if _pick("preserve_blank_lines") is not None:
+        base["preserve_blank_lines"] = bool(_pick("preserve_blank_lines"))
+
+    base["question_blank_lines"] = _safe_clamp_int(_pick("question_blank_lines"), 0, 12, base["question_blank_lines"])
+    # Support legacy alias answer_blank_lines if essay_blank_lines wasn't explicitly set
+    explicit_essay = _pick("essay_blank_lines")
+    if explicit_essay is None and _pick("answer_blank_lines") is not None:
+        explicit_essay = _pick("answer_blank_lines")
+    base["calc_blank_lines"] = _safe_clamp_int(_pick("calc_blank_lines"), 0, 20, base["calc_blank_lines"])
+    base["essay_blank_lines"] = _safe_clamp_int(explicit_essay, 0, 24, base["essay_blank_lines"])
+    base["challenge_blank_lines"] = _safe_clamp_int(_pick("challenge_blank_lines"), 0, 28, base["challenge_blank_lines"])
+
+    # Strict default: NO auto `解：` prefix unless explicitly enabled!
+    if _pick("add_solve_prefix") is not None:
+        base["add_solve_prefix"] = bool(_pick("add_solve_prefix"))
+    else:
+        base["add_solve_prefix"] = False
+
+    if base["color_mode"] == "editorial":
+        base["ink_color"] = (34, 40, 49)
+        base["title_color"] = (28, 36, 48)
+        base["h1_color"] = (28, 36, 48)
+        base["h2_color"] = (194, 89, 56)
+        base["h3_color"] = (30, 58, 95)
+        base["muted_color"] = (90, 98, 110)
+        base["table_header_bg"] = "1E3A5F"
+        base["table_header_color"] = (255, 255, 255)
+        base["table_alt_bg"] = "F7F8FA"
+    else:
+        base["ink_color"] = (0, 0, 0)
+        base["title_color"] = (0, 0, 0)
+        base["h1_color"] = (0, 0, 0)
+        base["h2_color"] = (0, 0, 0)
+        base["h3_color"] = (0, 0, 0)
+        base["muted_color"] = (0, 0, 0)
+        base["table_header_bg"] = "F2F2F2"
+        base["table_header_color"] = (0, 0, 0)
+        base["table_alt_bg"] = "FFFFFF"
+
+    return base
+
+
+def _add_pure_blank_paragraph(doc: DocxDocument, spec: dict[str, Any], text_prefix: str = ""):
+    p = doc.add_paragraph()
+    p.paragraph_format.space_before = DocxPt(0)
+    p.paragraph_format.space_after = DocxPt(0)
+    p.paragraph_format.line_spacing = spec["line_spacing"]
+    if text_prefix:
+        r = p.add_run(text_prefix)
+        _set_docx_run_font(
+            r,
+            font_name=spec["font_east_asia"],
+            size_pt=spec["body_size_pt"],
+            color=spec["ink_color"],
+            ascii_font=spec["font_ascii"],
+        )
+    else:
+        # Set paragraph mark rPr so Word/WPS gives exact body-height Enter blank lines
+        pPr = p._p.get_or_add_pPr()
+        rPr = OxmlElement("w:rPr")
+        rFonts = OxmlElement("w:rFonts")
+        rFonts.set(qn("w:eastAsia"), spec["font_east_asia"])
+        rFonts.set(qn("w:ascii"), spec["font_ascii"])
+        rFonts.set(qn("w:hAnsi"), spec["font_ascii"])
+        rPr.append(rFonts)
+        sz_val = str(int(round(spec["body_size_pt"] * 2)))
+        sz = OxmlElement("w:sz")
+        sz.set(qn("w:val"), sz_val)
+        szCs = OxmlElement("w:szCs")
+        szCs.set(qn("w:val"), sz_val)
+        rPr.append(sz)
+        rPr.append(szCs)
+        pPr.append(rPr)
+    return p
+
+
+def _clean_docx_inline_math(text: str) -> str:
+    """Convert raw inline LaTeX ($3x+5=2x+9$, \\times, \\frac{a}{b}, etc.) into clean readable Word math text."""
+    if not text or ("$" not in text and "\\" not in text):
+        return text
+
+    def _convert_expr(expr: str) -> str:
+        s = expr.strip()
+        # Basic \frac{a}{b} -> a/b (single level)
+        s = re.sub(r"\\d?frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1)/(\2)", s)
+        repls = [
+            (r"\times", "×"),
+            (r"\cdot", "·"),
+            (r"\div", "÷"),
+            (r"\pm", "±"),
+            (r"\leq", "≤"),
+            (r"\le", "≤"),
+            (r"\geq", "≥"),
+            (r"\ge", "≥"),
+            (r"\neq", "≠"),
+            (r"\ne", "≠"),
+            (r"\approx", "≈"),
+            (r"\angle", "∠"),
+            (r"\triangle", "△"),
+            (r"\perp", "⊥"),
+            (r"\parallel", "∥"),
+            (r"\pi", "π"),
+            (r"^\circ", "°"),
+            (r"\circ", "°"),
+            (r"\because", "∵"),
+            (r"\therefore", "∴"),
+            (r"\sqrt", "√"),
+            (r"\left", ""),
+            (r"\right", ""),
+        ]
+        for k, v in repls:
+            s = s.replace(k, v)
+        s = re.sub(r"\\text\{([^{}]*)\}", r"\1", s)
+        return s
+
+    out = re.sub(r"\$\$([^$]+)\$\$", lambda m: _convert_expr(m.group(1)), text)
+    out = re.sub(r"\$([^$\n]+)\$", lambda m: _convert_expr(m.group(1)), out)
+    return out
+
+
+def _add_docx_formatted_runs(
+    p,
+    text: str,
+    size_pt: float = 10.5,
+    base_color: tuple[int, int, int] = (0, 0, 0),
+    font_name: str = "宋体",
+    ascii_font: str | None = "Times New Roman",
+):
+    cleaned = _clean_docx_inline_math(text)
     # Parse **bold** inline segments cleanly
-    parts = re.split(r"(\*\*[^*]+\*\*)", text)
+    parts = re.split(r"(\*\*[^*]+\*\*)", cleaned)
     for part in parts:
         if not part:
             continue
         if part.startswith("**") and part.endswith("**") and len(part) > 4:
             run = p.add_run(part[2:-2])
-            _set_docx_run_font(run, size_pt=size_pt, bold=True, color=base_color)
+            _set_docx_run_font(run, font_name=font_name, size_pt=size_pt, bold=True, color=base_color, ascii_font=ascii_font)
         else:
             run = p.add_run(part)
-            _set_docx_run_font(run, size_pt=size_pt, bold=False, color=base_color)
+            _set_docx_run_font(run, font_name=font_name, size_pt=size_pt, bold=False, color=base_color, ascii_font=ascii_font)
 
 
-def _add_docx_table(doc: DocxDocument, headers: list[str], rows: list[list[str]]):
+def _add_docx_table(doc: DocxDocument, headers: list[str], rows: list[list[str]], spec: dict[str, Any] | None = None):
+    st = spec or DOCX_STYLE_PRESETS["school_bw_print"]
+    ink = st.get("ink_color", (0, 0, 0))
+    hdr_bg = st.get("table_header_bg", "F2F2F2")
+    hdr_fg = st.get("table_header_color", (0, 0, 0))
+    alt_bg = st.get("table_alt_bg", "FFFFFF")
+    ea_font = st.get("font_east_asia", "宋体")
+    asc_font = st.get("font_ascii", "Times New Roman")
+    body_sz = max(9.0, float(st.get("body_size_pt", 10.5)) - 0.5)
+
     cols = max(len(headers), max((len(r) for r in rows), default=0))
     if cols <= 0:
         return
@@ -477,40 +1071,140 @@ def _add_docx_table(doc: DocxDocument, headers: list[str], rows: list[list[str]]
             val = str(headers[c]) if c < len(headers) else ""
             hdr_cells[c].text = ""
             p = hdr_cells[c].paragraphs[0]
-            p.paragraph_format.space_before = DocxPt(3)
-            p.paragraph_format.space_after = DocxPt(3)
+            p.paragraph_format.space_before = DocxPt(2.5)
+            p.paragraph_format.space_after = DocxPt(2.5)
             run = p.add_run(val)
-            _set_docx_run_font(run, size_pt=10, bold=True, color=(255, 255, 255))
-            _shade_docx_cell(hdr_cells[c], "1E3A5F")
+            _set_docx_run_font(run, font_name=ea_font, size_pt=body_sz, bold=True, color=hdr_fg, ascii_font=asc_font)
+            if hdr_bg and hdr_bg != "FFFFFF":
+                _shade_docx_cell(hdr_cells[c], hdr_bg)
         row_idx = 1
     for idx, r in enumerate(rows):
         cells = tbl.rows[row_idx + idx].cells
-        bg = "F7F8FA" if idx % 2 == 1 else "FFFFFF"
+        bg = alt_bg if idx % 2 == 1 else "FFFFFF"
         for c in range(cols):
             val = str(r[c]) if c < len(r) else ""
             cells[c].text = ""
             p = cells[c].paragraphs[0]
-            p.paragraph_format.space_before = DocxPt(2.5)
-            p.paragraph_format.space_after = DocxPt(2.5)
-            _add_docx_formatted_runs(p, val, size_pt=9.5)
-            _shade_docx_cell(cells[c], bg)
-    doc.add_paragraph().paragraph_format.space_after = DocxPt(4)
+            p.paragraph_format.space_before = DocxPt(2.0)
+            p.paragraph_format.space_after = DocxPt(2.0)
+            _add_docx_formatted_runs(p, val, size_pt=body_sz, base_color=ink, font_name=ea_font, ascii_font=asc_font)
+            if bg and bg != "FFFFFF":
+                _shade_docx_cell(cells[c], bg)
+    gap_p = doc.add_paragraph()
+    gap_p.paragraph_format.space_before = DocxPt(0)
+    gap_p.paragraph_format.space_after = DocxPt(0 if st.get("color_mode") == "bw_print" else 4)
 
 
-def _render_markdown_into_docx(doc: DocxDocument, md_text: str):
+def _render_markdown_into_docx(
+    doc: DocxDocument,
+    md_text: str,
+    spec: dict[str, Any] | None = None,
+    is_answer_key: bool = False,
+    stats: dict[str, int] | None = None,
+):
+    st = spec or _resolve_docx_style_spec({})
+    ea_font = st["font_east_asia"]
+    asc_font = st["font_ascii"]
+    body_sz = st["body_size_pt"]
+    ink = st["ink_color"]
+    line_sp = st["line_spacing"]
+    p_before = st["paragraph_before_pt"]
+    p_after = st["paragraph_after_pt"]
+    no_underlines = bool(st.get("no_essay_underlines", True)) and not is_answer_key
+    preserve_blanks = bool(st.get("preserve_blank_lines", True)) and not is_answer_key
+
     lines = (md_text or "").replace("\r\n", "\n").split("\n")
     i = 0
+    last_kind = "start"  # start | heading | content | blank | table | break
     while i < len(lines):
         raw = lines[i]
         s = raw.strip()
+
+        # 1. Consecutive blank lines — preserve intentional blank lines instead of silently dropping!
         if not s:
-            i += 1
+            blank_run = 0
+            while i < len(lines) and not lines[i].strip():
+                blank_run += 1
+                i += 1
+            if not preserve_blanks or last_kind in ("start", "break"):
+                continue
+            next_s = lines[i].strip() if i < len(lines) else ""
+            next_is_heading = next_s.startswith("#") or bool(_PAGEBREAK_MARKER_RE.match(next_s))
+            if blank_run >= 2:
+                emit_n = min(25, blank_run)
+                for _ in range(emit_n):
+                    _add_pure_blank_paragraph(doc, st)
+                    if stats is not None:
+                        stats["preserved_blank_lines"] = stats.get("preserved_blank_lines", 0) + 1
+                last_kind = "blank"
+            elif blank_run == 1 and last_kind == "content" and next_s and not next_is_heading:
+                # Keep a single blank line only when explicit question_blank_lines isn't rewriting gaps
+                # and previous line wasn't a Markdown list/table separator
+                if not next_s.startswith("|") and not re.match(r"^[-*•]\s+", next_s):
+                    if st.get("question_blank_lines", 0) == 0 and st.get("color_mode") == "bw_print":
+                        # Standard markdown puts 1 newline between paragraphs; do NOT spam blank lines
+                        # between choice options (A./B./C./D.) or right before sub-options.
+                        prev_txt = (doc.paragraphs[-1].text or "").strip() if doc.paragraphs else ""
+                        if not _DOCX_OPTION_LINE_RE.match(next_s) and not _DOCX_MAJOR_SECTION_RE.match(prev_txt):
+                            if _DOCX_QUESTION_START_RE.match(next_s) and not _DOCX_OPTION_LINE_RE.match(prev_txt):
+                                pass  # Handled cleanly by _ensure_docx_blank_lines
             continue
-        if s in ("---", "***", "___"):
+
+        # 2. Explicit page-break markers
+        if _PAGEBREAK_MARKER_RE.match(s):
             doc.add_page_break()
+            last_kind = "break"
             i += 1
             continue
-        # Markdown table detection
+
+        # 3. Explicit blank-line markers: [[留白:6]], [[空行:8]], [blank:5], （留白6行）
+        bm = _BLANK_MARKER_RE.match(s)
+        if bm:
+            n_str = next((g for g in bm.groups() if g), None)
+            n_lines = _safe_clamp_int(n_str, 1, 25, max(4, st.get("essay_blank_lines", 6)))
+            if not is_answer_key:
+                for _ in range(n_lines):
+                    _add_pure_blank_paragraph(doc, st)
+                    if stats is not None:
+                        stats["marker_blank_lines"] = stats.get("marker_blank_lines", 0) + 1
+                last_kind = "blank"
+            i += 1
+            continue
+
+        # 4. Horizontal rule --- / *** / ___: NEVER accidentally split a worksheet into pages!
+        if s in ("---", "***", "___") or re.match(r"^[-*_]{3,}\s*$", s):
+            if no_underlines and "_" in s and len(s) >= 5:
+                _add_pure_blank_paragraph(doc, st)
+                if stats is not None:
+                    stats["stripped_underlines"] = stats.get("stripped_underlines", 0) + 1
+                last_kind = "blank"
+            elif st.get("color_mode") == "editorial" and s == "---":
+                _add_pure_blank_paragraph(doc, st)
+                last_kind = "blank"
+            i += 1
+            continue
+
+        # 5. Strip standalone essay answer horizontal underlines -> real pure <w:p/> blank paragraphs!
+        if no_underlines and _STANDALONE_UNDERLINE_RE.match(s):
+            prefix = ""
+            if st.get("add_solve_prefix") and re.match(r"^(?:解|证明|答)\s*[:：]", s):
+                m_pre = re.match(r"^(解|证明|答)\s*[:：]", s)
+                prefix = f"{m_pre.group(1)}：" if m_pre else ""
+            _add_pure_blank_paragraph(doc, st, text_prefix=prefix)
+            if stats is not None:
+                stats["stripped_underlines"] = stats.get("stripped_underlines", 0) + 1
+            last_kind = "blank"
+            i += 1
+            continue
+
+        # 6. Strip stray standalone `解：` when add_solve_prefix is False
+        if no_underlines and not st.get("add_solve_prefix") and re.match(r"^\s*解\s*[:：]\s*$", s):
+            _add_pure_blank_paragraph(doc, st)
+            last_kind = "blank"
+            i += 1
+            continue
+
+        # 7. Markdown table detection
         if s.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:\-|]+\|$", lines[i + 1].strip()):
             hdr = [c.strip() for c in s.strip("|").split("|")]
             i += 2
@@ -518,57 +1212,278 @@ def _render_markdown_into_docx(doc: DocxDocument, md_text: str):
             while i < len(lines) and lines[i].strip().startswith("|"):
                 tbl_rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
                 i += 1
-            _add_docx_table(doc, hdr, tbl_rows)
+            _add_docx_table(doc, hdr, tbl_rows, spec=st)
+            last_kind = "table"
             continue
+
         if s.startswith("### "):
             p = doc.add_paragraph()
-            p.paragraph_format.space_before = DocxPt(8)
-            p.paragraph_format.space_after = DocxPt(3)
+            p.paragraph_format.space_before = DocxPt(st["h3_before_pt"])
+            p.paragraph_format.space_after = DocxPt(st["h3_after_pt"])
+            p.paragraph_format.line_spacing = line_sp
             run = p.add_run(s[4:].strip())
-            _set_docx_run_font(run, size_pt=12, bold=True, color=(30, 58, 95))
+            _set_docx_run_font(run, font_name=ea_font, size_pt=st["h3_size_pt"], bold=True, color=st["h3_color"], ascii_font=asc_font)
+            last_kind = "heading"
             i += 1
             continue
         if s.startswith("## "):
             p = doc.add_paragraph()
-            p.paragraph_format.space_before = DocxPt(12)
-            p.paragraph_format.space_after = DocxPt(4)
+            p.paragraph_format.space_before = DocxPt(st["h2_before_pt"])
+            p.paragraph_format.space_after = DocxPt(st["h2_after_pt"])
+            p.paragraph_format.line_spacing = line_sp
             run = p.add_run(s[3:].strip())
-            _set_docx_run_font(run, size_pt=13.5, bold=True, color=(194, 89, 56))
+            _set_docx_run_font(run, font_name=ea_font, size_pt=st["h2_size_pt"], bold=True, color=st["h2_color"], ascii_font=asc_font)
+            last_kind = "heading"
             i += 1
             continue
         if s.startswith("# "):
             p = doc.add_paragraph()
-            p.paragraph_format.space_before = DocxPt(14)
-            p.paragraph_format.space_after = DocxPt(6)
+            p.paragraph_format.space_before = DocxPt(st["h2_before_pt"] + 2.0)
+            p.paragraph_format.space_after = DocxPt(st["h2_after_pt"] + 1.0)
+            p.paragraph_format.line_spacing = line_sp
             run = p.add_run(s[2:].strip())
-            _set_docx_run_font(run, size_pt=15.5, bold=True, color=(28, 36, 48))
+            _set_docx_run_font(run, font_name=ea_font, size_pt=st["h1_size_pt"], bold=True, color=st["h1_color"], ascii_font=asc_font)
+            last_kind = "heading"
             i += 1
             continue
         if s.startswith("> "):
             p = doc.add_paragraph()
-            p.paragraph_format.left_indent = DocxInches(0.25)
-            p.paragraph_format.space_before = DocxPt(3)
-            p.paragraph_format.space_after = DocxPt(4)
-            _add_docx_formatted_runs(p, s[2:].strip(), size_pt=10, base_color=(90, 98, 110))
+            p.paragraph_format.left_indent = DocxInches(0.2)
+            p.paragraph_format.space_before = DocxPt(p_before)
+            p.paragraph_format.space_after = DocxPt(p_after)
+            p.paragraph_format.line_spacing = line_sp
+            _add_docx_formatted_runs(p, s[2:].strip(), size_pt=max(9.5, body_sz - 0.5), base_color=st["muted_color"], font_name=ea_font, ascii_font=asc_font)
+            last_kind = "content"
             i += 1
             continue
         if re.match(r"^[-*•]\s+", s):
             p = doc.add_paragraph(style="List Bullet")
-            p.paragraph_format.space_before = DocxPt(1.5)
-            p.paragraph_format.space_after = DocxPt(2.5)
-            _add_docx_formatted_runs(p, re.sub(r"^[-*•]\s+", "", s), size_pt=10.5)
+            p.paragraph_format.space_before = DocxPt(p_before)
+            p.paragraph_format.space_after = DocxPt(p_after)
+            p.paragraph_format.line_spacing = line_sp
+            _add_docx_formatted_runs(p, re.sub(r"^[-*•]\s+", "", s), size_pt=body_sz, base_color=ink, font_name=ea_font, ascii_font=asc_font)
+            last_kind = "content"
             i += 1
             continue
-        p = doc.add_paragraph()
-        p.paragraph_format.space_before = DocxPt(1.5)
-        p.paragraph_format.space_after = DocxPt(4)
-        p.paragraph_format.line_spacing = 1.35
-        _add_docx_formatted_runs(p, s, size_pt=10.5)
+
+        # Also clean inline trailing marker like `...。（留白8行）` or `...[[留白:8]]`
+        inline_blanks = 0
+        m_inline = re.search(
+            r"\s*(?:\[\[\s*(?:留白|空行|blank)\s*[:：]?\s*(\d{1,2})\s*\]\]|[（(]\s*(?:留白|空)\s*(\d{1,2})\s*行\s*[）)])\s*$",
+            s,
+            re.IGNORECASE,
+        )
+        if m_inline and not is_answer_key:
+            n_val = m_inline.group(1) or m_inline.group(2)
+            inline_blanks = _safe_clamp_int(n_val, 1, 25, 0)
+            s = s[: m_inline.start()].rstrip()
+
+        if s:
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = DocxPt(p_before)
+            p.paragraph_format.space_after = DocxPt(p_after)
+            p.paragraph_format.line_spacing = line_sp
+            _add_docx_formatted_runs(p, s, size_pt=body_sz, base_color=ink, font_name=ea_font, ascii_font=asc_font)
+            last_kind = "content"
+        if inline_blanks > 0:
+            for _ in range(inline_blanks):
+                _add_pure_blank_paragraph(doc, st)
+                if stats is not None:
+                    stats["marker_blank_lines"] = stats.get("marker_blank_lines", 0) + 1
+            last_kind = "blank"
         i += 1
 
 
+def _ensure_docx_question_blank_lines(
+    doc: DocxDocument,
+    spec: dict[str, Any],
+    stop_before_el: Any = None,
+) -> int:
+    q_blanks = int(spec.get("question_blank_lines") or 0)
+    calc_blanks = int(spec.get("calc_blank_lines") or 0)
+    essay_blanks = int(spec.get("essay_blank_lines") or 0)
+    challenge_blanks = int(spec.get("challenge_blank_lines") or 0)
+    if max(q_blanks, calc_blanks, essay_blanks, challenge_blanks) <= 0:
+        return 0
+
+    add_solve = bool(spec.get("add_solve_prefix", False))
+    ea_font = spec["font_east_asia"]
+    asc_font = spec["font_ascii"]
+    body_sz = float(spec["body_size_pt"])
+    line_sp = float(spec["line_spacing"])
+
+    section_mode = "auto"  # auto | objective | calc | essay | challenge
+    records: list[tuple[Any, int, int, bool]] = []  # (anchor_el, existing_blanks, target_blanks, has_solve)
+
+    cur_anchor = None
+    cur_stem = ""
+    cur_has_options = False
+    cur_has_subpart3 = False
+    cur_has_fill_blank = False
+    cur_has_solve = False
+    cur_existing = 0
+    cur_is_study_block = False
+
+    def _compute_target() -> int:
+        if cur_has_options:
+            return q_blanks
+        if section_mode == "objective":
+            return q_blanks
+        if cur_has_fill_blank and section_mode == "auto" and not cur_is_study_block and not _DOCX_CALC_STEM_KW.search(cur_stem):
+            return q_blanks
+        if section_mode == "challenge" or cur_has_subpart3 or _DOCX_CHALLENGE_STEM_KW.search(cur_stem):
+            return max(q_blanks, challenge_blanks)
+        if section_mode == "calc" or _DOCX_CALC_STEM_KW.search(cur_stem):
+            return max(q_blanks, calc_blanks)
+        if section_mode == "essay" or cur_is_study_block:
+            return max(q_blanks, essay_blanks)
+        return q_blanks
+
+    def _flush():
+        nonlocal cur_anchor, cur_stem, cur_has_options, cur_has_subpart3, cur_has_fill_blank, cur_has_solve, cur_existing, cur_is_study_block
+        if cur_anchor is not None:
+            tgt = _compute_target()
+            if tgt > 0:
+                records.append((cur_anchor, cur_existing, tgt, cur_has_solve))
+        cur_anchor = None
+        cur_stem = ""
+        cur_has_options = False
+        cur_has_subpart3 = False
+        cur_has_fill_blank = False
+        cur_has_solve = False
+        cur_existing = 0
+        cur_is_study_block = False
+
+    for p in list(doc.paragraphs):
+        if stop_before_el is not None and p._p is stop_before_el:
+            break
+        txt = (p.text or "").strip()
+        has_rich = _paragraph_has_rich_object(p._p)
+        if _DOCX_APPENDIX_HEADING_RE.match(txt):
+            break
+
+        # Skip header/title block lines before any section or question
+        sec_m = _DOCX_MAJOR_SECTION_RE.match(txt)
+        is_lesson_stage = bool(re.match(r"^\s*第[一二三四五六七八九十]+环节", txt))
+        if sec_m or is_lesson_stage:
+            _flush()
+            stitle = sec_m.group(1) if sec_m else txt
+            if _DOCX_OBJECTIVE_SECTION_KW.search(stitle):
+                section_mode = "objective"
+            elif _DOCX_CHALLENGE_SECTION_KW.search(stitle):
+                section_mode = "challenge"
+            elif _DOCX_CALC_SECTION_KW.search(stitle):
+                section_mode = "calc"
+            elif _DOCX_ESSAY_SECTION_KW.search(stitle) or any(k in stitle for k in ("例题", "随堂练习", "探究新知", "分层练习", "基础过关", "巩固")):
+                section_mode = "essay"
+            else:
+                section_mode = "auto"
+            continue
+
+        # Detect study-guide blocks like 【例题1】 / 【合作探究】
+        if _DOCX_STUDY_GUIDE_BLOCK_RE.match(txt):
+            _flush()
+            cur_anchor = p._p
+            cur_stem = txt
+            cur_is_study_block = True
+            cur_existing = 0
+            continue
+
+        # Ignore top-level (1) (2) subparts as standalone question resets; only reset on main numbered questions `1.` `1、` `第1题`
+        is_subpart = bool(re.match(r"^\s*[（(]\s*\d{1,2}\s*[）)]", txt))
+        is_main_q = bool(re.match(r"^\s*(?:\d{1,3}[\.．、\)）]|第\s*\d{1,3}\s*题)", txt)) and not is_subpart
+        if is_main_q:
+            _flush()
+            cur_anchor = p._p
+            cur_stem = txt
+            cur_has_fill_blank = bool(re.search(r"_{3,}|＿{3,}|（\s{2,}）|\(\s{2,}\)", txt))
+            cur_has_solve = bool(re.search(r"^\s*解\s*[:：]", txt))
+            cur_existing = 0
+            continue
+
+        if cur_anchor is not None:
+            if not txt and not has_rich:
+                cur_existing += 1
+            else:
+                # If a table sits immediately after this paragraph and before next content, still fine
+                cur_anchor = p._p
+                cur_existing = 0
+                if _DOCX_OPTION_LINE_RE.match(txt):
+                    cur_has_options = True
+                if _DOCX_SUBPART_3_RE.match(txt):
+                    cur_has_subpart3 = True
+                if re.match(r"^\s*解\s*[:：]\s*$", txt):
+                    cur_has_solve = True
+                if len(cur_stem) < 120:
+                    cur_stem += " " + txt
+
+    _flush()
+
+    inserted = 0
+    for anchor_el, existing, target, has_solve in records:
+        need = max(0, target - existing)
+        if need <= 0:
+            continue
+        # Insert after any already-existing trailing empty paragraphs so ordering stays clean
+        cursor = anchor_el
+        for _ in range(existing):
+            nxt = cursor.getnext()
+            if nxt is not None and nxt.tag == qn("w:p"):
+                cursor = nxt
+            else:
+                break
+        for idx in range(need):
+            prefix = "解：" if (idx == 0 and add_solve and not has_solve and existing == 0) else ""
+            new_p = OxmlElement("w:p")
+            pPr = OxmlElement("w:pPr")
+            sp = OxmlElement("w:spacing")
+            sp.set(qn("w:before"), "0")
+            sp.set(qn("w:after"), "0")
+            sp.set(qn("w:line"), str(int(round(line_sp * 240))))
+            sp.set(qn("w:lineRule"), "auto")
+            pPr.append(sp)
+            rPr_p = OxmlElement("w:rPr")
+            rFonts_p = OxmlElement("w:rFonts")
+            rFonts_p.set(qn("w:eastAsia"), ea_font)
+            rFonts_p.set(qn("w:ascii"), asc_font)
+            rFonts_p.set(qn("w:hAnsi"), asc_font)
+            rPr_p.append(rFonts_p)
+            sz_val = str(int(round(body_sz * 2)))
+            sz_el = OxmlElement("w:sz")
+            sz_el.set(qn("w:val"), sz_val)
+            szcs_el = OxmlElement("w:szCs")
+            szcs_el.set(qn("w:val"), sz_val)
+            rPr_p.append(sz_el)
+            rPr_p.append(szcs_el)
+            pPr.append(rPr_p)
+            new_p.append(pPr)
+            if prefix:
+                r = OxmlElement("w:r")
+                rPr = OxmlElement("w:rPr")
+                rf = OxmlElement("w:rFonts")
+                rf.set(qn("w:eastAsia"), ea_font)
+                rf.set(qn("w:ascii"), asc_font)
+                rf.set(qn("w:hAnsi"), asc_font)
+                rPr.append(rf)
+                sz = OxmlElement("w:sz")
+                sz.set(qn("w:val"), sz_val)
+                szcs = OxmlElement("w:szCs")
+                szcs.set(qn("w:val"), sz_val)
+                rPr.append(sz)
+                rPr.append(szcs)
+                r.append(rPr)
+                t = OxmlElement("w:t")
+                t.text = prefix
+                r.append(t)
+                new_p.append(r)
+            cursor.addnext(new_p)
+            cursor = new_p
+            inserted += 1
+    return inserted
+
+
 def build_docx_bytes(body: dict[str, Any]) -> tuple[bytes, str]:
-    title = str(body.get("title") or "EduPi 教学文档").strip()
+    title = str(body.get("title") or "教学文档").strip()
     subtitle = str(body.get("subtitle") or "").strip()
     meta_line = str(body.get("meta_line") or "").strip()
     include_exam_header = bool(body.get("include_exam_header", False))
@@ -577,50 +1492,152 @@ def build_docx_bytes(body: dict[str, Any]) -> tuple[bytes, str]:
     tables = body.get("tables") if isinstance(body.get("tables"), list) else []
     answer_key = str(body.get("answer_key") or "").strip()
 
+    spec = _resolve_docx_style_spec(body)
+    ea_font = spec["font_east_asia"]
+    asc_font = spec["font_ascii"]
+    body_sz = spec["body_size_pt"]
+    ink = spec["ink_color"]
+    render_stats: dict[str, int] = {}
+
     doc = DocxDocument()
+    # Set Normal style baseline so Word/WPS defaults match teacher's print layout
+    try:
+        normal_style = doc.styles["Normal"]
+        normal_style.font.name = asc_font
+        normal_style.font.size = DocxPt(body_sz)
+        normal_style.paragraph_format.space_before = DocxPt(0)
+        normal_style.paragraph_format.space_after = DocxPt(0)
+        normal_style.paragraph_format.line_spacing = spec["line_spacing"]
+        ns_rpr = normal_style.element.get_or_add_rPr()
+        ns_rf = ns_rpr.find(qn("w:rFonts"))
+        if ns_rf is None:
+            ns_rf = OxmlElement("w:rFonts")
+            ns_rpr.insert(0, ns_rf)
+        ns_rf.set(qn("w:eastAsia"), ea_font)
+        ns_rf.set(qn("w:ascii"), asc_font)
+        ns_rf.set(qn("w:hAnsi"), asc_font)
+    except Exception:
+        pass
+
+    margins = spec["margins_cm"]
+    page_layout = spec["page_layout"]
     for sec in doc.sections:
-        sec.page_width = DocxInches(8.27)   # A4
-        sec.page_height = DocxInches(11.69)
-        sec.top_margin = DocxInches(0.85)
-        sec.bottom_margin = DocxInches(0.85)
-        sec.left_margin = DocxInches(0.9)
-        sec.right_margin = DocxInches(0.9)
-        hdr = sec.header.paragraphs[0]
-        hdr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        hrun = hdr.add_run(f"EduPi 教学工作台 · {title[:36]}")
-        _set_docx_run_font(hrun, size_pt=8.5, color=(140, 145, 155))
+        if page_layout == "a3_two_col":
+            sec.orientation = WD_ORIENT.LANDSCAPE
+            sec.page_width = DocxCm(42.0)
+            sec.page_height = DocxCm(29.7)
+            _set_section_columns(sec, 2, sep=True, space_twips=567)
+        elif page_layout == "b4_two_col":
+            sec.orientation = WD_ORIENT.LANDSCAPE
+            sec.page_width = DocxCm(36.4)
+            sec.page_height = DocxCm(25.7)
+            _set_section_columns(sec, 2, sep=True, space_twips=480)
+        else:
+            sec.orientation = WD_ORIENT.PORTRAIT
+            sec.page_width = DocxCm(21.0)
+            sec.page_height = DocxCm(29.7)
+            _set_section_columns(sec, 1, sep=False)
 
-    # Title Block
-    tp = doc.add_paragraph()
-    tp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    tp.paragraph_format.space_before = DocxPt(2)
-    tp.paragraph_format.space_after = DocxPt(4)
-    trun = tp.add_run(title)
-    _set_docx_run_font(trun, size_pt=19, bold=True, color=(28, 36, 48))
+        sec.top_margin = DocxCm(margins["top"])
+        sec.bottom_margin = DocxCm(margins["bottom"])
+        sec.left_margin = DocxCm(margins["left"])
+        sec.right_margin = DocxCm(margins["right"])
 
-    if subtitle:
-        sp = doc.add_paragraph()
-        sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        sp.paragraph_format.space_after = DocxPt(6)
-        srun = sp.add_run(subtitle)
-        _set_docx_run_font(srun, size_pt=11, color=(100, 108, 120))
+        if spec["header_text"]:
+            hdr = sec.header.paragraphs[0]
+            hdr.text = ""
+            hdr.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            hrun = hdr.add_run(spec["header_text"])
+            _set_docx_run_font(hrun, font_name=ea_font, size_pt=9.0, color=ink, ascii_font=asc_font)
+        elif spec["show_watermark_header"]:
+            hdr = sec.header.paragraphs[0]
+            hdr.text = ""
+            hdr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            hrun = hdr.add_run(f"EduPi 教学工作台 · {title[:36]}")
+            _set_docx_run_font(hrun, font_name=ea_font, size_pt=8.5, color=(140, 145, 155), ascii_font=asc_font)
+        if spec["show_page_number_footer"]:
+            _add_docx_page_number_footer(sec, east_asia_font=ea_font, ascii_font=asc_font)
 
-    if meta_line:
-        mp = doc.add_paragraph()
-        mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        mp.paragraph_format.space_after = DocxPt(8)
-        mrun = mp.add_run(meta_line)
-        _set_docx_run_font(mrun, size_pt=9.5, color=(120, 126, 136))
-
-    if include_exam_header:
-        ep = doc.add_paragraph()
-        ep.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        ep.paragraph_format.space_after = DocxPt(10)
-        erun = ep.add_run("班级：____________    姓名：____________    学号：________    得分：________")
-        _set_docx_run_font(erun, size_pt=10.5, bold=True, color=(40, 45, 55))
+    # Title Block matching teacher's real school templates
+    header_style = spec["header_style"]
+    if header_style == "single_line_compact" and (include_exam_header or spec["preset"] in ("homework_compact", "homework_challenge", "exam_formal")):
+        tp = doc.add_paragraph()
+        tp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        tp.paragraph_format.space_before = DocxPt(0)
+        tp.paragraph_format.space_after = DocxPt(4)
+        tp.paragraph_format.line_spacing = spec["line_spacing"]
+        trun = tp.add_run(title)
+        _set_docx_run_font(trun, font_name=ea_font, size_pt=spec["title_size_pt"], bold=True, color=spec["title_color"], ascii_font=asc_font)
+        irun = tp.add_run("    班级                姓名              ")
+        _set_docx_run_font(irun, font_name=ea_font, size_pt=body_sz, bold=False, color=ink, ascii_font=asc_font)
+        if subtitle:
+            sp = doc.add_paragraph()
+            sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            sp.paragraph_format.space_before = DocxPt(0)
+            sp.paragraph_format.space_after = DocxPt(2)
+            _set_docx_run_font(sp.add_run(subtitle), font_name=ea_font, size_pt=spec["subtitle_size_pt"], color=spec["muted_color"], ascii_font=asc_font)
+        if meta_line and not ("姓名" in meta_line or "班级" in meta_line):
+            mp = doc.add_paragraph()
+            mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            mp.paragraph_format.space_before = DocxPt(0)
+            mp.paragraph_format.space_after = DocxPt(4)
+            _set_docx_run_font(mp.add_run(meta_line), font_name=ea_font, size_pt=9.5, color=spec["muted_color"], ascii_font=asc_font)
+    elif header_style == "two_line_lesson":
+        if subtitle:
+            sp = doc.add_paragraph()
+            sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            sp.paragraph_format.space_before = DocxPt(0)
+            sp.paragraph_format.space_after = DocxPt(2)
+            _set_docx_run_font(sp.add_run(subtitle), font_name=ea_font, size_pt=spec["subtitle_size_pt"], bold=True, color=spec["title_color"], ascii_font=asc_font)
+        tp = doc.add_paragraph()
+        tp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        tp.paragraph_format.space_before = DocxPt(0)
+        tp.paragraph_format.space_after = DocxPt(4)
+        _set_docx_run_font(tp.add_run(title), font_name=ea_font, size_pt=spec["title_size_pt"], bold=True, color=spec["title_color"], ascii_font=asc_font)
+        if meta_line and not ("姓名" in meta_line or "班级" in meta_line):
+            mp = doc.add_paragraph()
+            mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            mp.paragraph_format.space_before = DocxPt(0)
+            mp.paragraph_format.space_after = DocxPt(4)
+            _set_docx_run_font(mp.add_run(meta_line), font_name=ea_font, size_pt=9.5, color=spec["muted_color"], ascii_font=asc_font)
+        elif include_exam_header:
+            ep = doc.add_paragraph()
+            ep.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            ep.paragraph_format.space_before = DocxPt(0)
+            ep.paragraph_format.space_after = DocxPt(4)
+            _set_docx_run_font(ep.add_run("班级                姓名              "), font_name=ea_font, size_pt=body_sz, color=ink, ascii_font=asc_font)
+    elif header_style != "none":
+        tp = doc.add_paragraph()
+        tp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        tp.paragraph_format.space_before = DocxPt(0 if spec["color_mode"] == "bw_print" else 2)
+        tp.paragraph_format.space_after = DocxPt(4)
+        _set_docx_run_font(tp.add_run(title), font_name=ea_font, size_pt=spec["title_size_pt"], bold=True, color=spec["title_color"], ascii_font=asc_font)
+        if subtitle:
+            sp = doc.add_paragraph()
+            sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            sp.paragraph_format.space_before = DocxPt(0)
+            sp.paragraph_format.space_after = DocxPt(4)
+            _set_docx_run_font(sp.add_run(subtitle), font_name=ea_font, size_pt=spec["subtitle_size_pt"], color=spec["muted_color"], ascii_font=asc_font)
+        if meta_line:
+            mp = doc.add_paragraph()
+            mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            mp.paragraph_format.space_before = DocxPt(0)
+            mp.paragraph_format.space_after = DocxPt(6)
+            _set_docx_run_font(mp.add_run(meta_line), font_name=ea_font, size_pt=9.5, color=spec["muted_color"], ascii_font=asc_font)
+        if include_exam_header or header_style == "exam_full":
+            ep = doc.add_paragraph()
+            ep.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            ep.paragraph_format.space_before = DocxPt(0)
+            ep.paragraph_format.space_after = DocxPt(6)
+            ep_text = (
+                "班级：__________    姓名：__________    学号：________    得分：________"
+                if header_style == "exam_full"
+                else "班级                姓名              "
+            )
+            _set_docx_run_font(ep.add_run(ep_text), font_name=ea_font, size_pt=body_sz, color=ink, ascii_font=asc_font)
 
     if markdown_body:
-        _render_markdown_into_docx(doc, markdown_body)
+        _render_markdown_into_docx(doc, markdown_body, spec=spec, is_answer_key=False, stats=render_stats)
 
     for sec_obj in sections:
         if not isinstance(sec_obj, dict):
@@ -628,25 +1645,28 @@ def build_docx_bytes(body: dict[str, Any]) -> tuple[bytes, str]:
         heading = str(sec_obj.get("heading") or "").strip()
         if heading:
             hp = doc.add_paragraph()
-            hp.paragraph_format.space_before = DocxPt(11)
-            hp.paragraph_format.space_after = DocxPt(4)
+            hp.paragraph_format.space_before = DocxPt(spec["h2_before_pt"])
+            hp.paragraph_format.space_after = DocxPt(spec["h2_after_pt"])
+            hp.paragraph_format.line_spacing = spec["line_spacing"]
             hrun = hp.add_run(heading)
-            _set_docx_run_font(hrun, size_pt=13.5, bold=True, color=(194, 89, 56))
+            _set_docx_run_font(hrun, font_name=ea_font, size_pt=spec["h2_size_pt"], bold=True, color=spec["h2_color"], ascii_font=asc_font)
         sec_body = str(sec_obj.get("body") or sec_obj.get("content") or "").strip()
         if sec_body:
-            _render_markdown_into_docx(doc, sec_body)
+            _render_markdown_into_docx(doc, sec_body, spec=spec, is_answer_key=False, stats=render_stats)
         bullets = sec_obj.get("bullets") if isinstance(sec_obj.get("bullets"), list) else []
         for b in bullets:
             bp = doc.add_paragraph(style="List Bullet")
-            bp.paragraph_format.space_before = DocxPt(1.5)
-            bp.paragraph_format.space_after = DocxPt(2.5)
-            _add_docx_formatted_runs(bp, str(b), size_pt=10.5)
+            bp.paragraph_format.space_before = DocxPt(spec["paragraph_before_pt"])
+            bp.paragraph_format.space_after = DocxPt(spec["paragraph_after_pt"])
+            bp.paragraph_format.line_spacing = spec["line_spacing"]
+            _add_docx_formatted_runs(bp, str(b), size_pt=body_sz, base_color=ink, font_name=ea_font, ascii_font=asc_font)
         sec_tbl = sec_obj.get("table")
         if isinstance(sec_tbl, dict):
             _add_docx_table(
                 doc,
                 [str(x) for x in (sec_tbl.get("headers") or [])],
                 [[str(c) for c in row] for row in (sec_tbl.get("rows") or []) if isinstance(row, list)],
+                spec=spec,
             )
 
     for tbl_obj in tables:
@@ -655,26 +1675,45 @@ def build_docx_bytes(body: dict[str, Any]) -> tuple[bytes, str]:
         t_title = str(tbl_obj.get("title") or "").strip()
         if t_title:
             tp2 = doc.add_paragraph()
-            tp2.paragraph_format.space_before = DocxPt(8)
-            tp2.paragraph_format.space_after = DocxPt(3)
-            _set_docx_run_font(tp2.add_run(t_title), size_pt=11.5, bold=True, color=(30, 58, 95))
+            tp2.paragraph_format.space_before = DocxPt(spec["h3_before_pt"] + 2.0)
+            tp2.paragraph_format.space_after = DocxPt(spec["h3_after_pt"] + 1.0)
+            _set_docx_run_font(tp2.add_run(t_title), font_name=ea_font, size_pt=spec["h3_size_pt"], bold=True, color=spec["h3_color"], ascii_font=asc_font)
         _add_docx_table(
             doc,
             [str(x) for x in (tbl_obj.get("headers") or [])],
             [[str(c) for c in row] for row in (tbl_obj.get("rows") or []) if isinstance(row, list)],
+            spec=spec,
         )
+
+    # Guarantee real empty <w:p/> blank lines for essay/calc/challenge questions (before appending answer key)
+    auto_blanks = _ensure_docx_question_blank_lines(doc, spec)
+    total_blanks = (
+        auto_blanks
+        + render_stats.get("marker_blank_lines", 0)
+        + render_stats.get("preserved_blank_lines", 0)
+        + render_stats.get("stripped_underlines", 0)
+    )
 
     if answer_key:
         doc.add_page_break()
         ap = doc.add_paragraph()
         ap.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        ap.paragraph_format.space_after = DocxPt(8)
-        _set_docx_run_font(ap.add_run("参考答案与解析"), size_pt=16, bold=True, color=(30, 58, 95))
-        _render_markdown_into_docx(doc, answer_key)
+        ap.paragraph_format.space_before = DocxPt(0)
+        ap.paragraph_format.space_after = DocxPt(6)
+        _set_docx_run_font(ap.add_run("参考答案与解析"), font_name=ea_font, size_pt=spec["title_size_pt"], bold=True, color=spec["title_color"], ascii_font=asc_font)
+        _render_markdown_into_docx(doc, answer_key, spec=spec, is_answer_key=True)
 
     buf = io.BytesIO()
     doc.save(buf)
-    summary = f"Word 文档 · {len(sections) or 1} 部分" + ("（含独立参考答案页）" if answer_key else "")
+    mode_tag = "黑白印刷" if spec["color_mode"] == "bw_print" else "彩版"
+    parts = [f"Word 文档（{mode_tag}）"]
+    if total_blanks > 0:
+        parts.append(f"真实留白 {total_blanks} 空行")
+    if render_stats.get("stripped_underlines", 0) > 0:
+        parts.append(f"已去横线 {render_stats['stripped_underlines']} 处")
+    if answer_key:
+        parts.append("含独立参考答案页")
+    summary = " · ".join(parts)
     return buf.getvalue(), summary
 
 
@@ -760,28 +1799,54 @@ def _paragraph_has_rich_object(p_el) -> bool:
     )
 
 
-def _insert_blank_paragraph_after(p_el, text_prefix: str = "", line_pt: float = 20.0, font_size_pt: float = 10.5):
+def _insert_blank_paragraph_after(
+    p_el,
+    text_prefix: str = "",
+    line_pt: float = 20.0,
+    font_size_pt: float = 10.5,
+    line_spacing: float = 1.45,
+    east_asia_font: str = "宋体",
+    ascii_font: str = "Times New Roman",
+):
     new_p = OxmlElement("w:p")
     pPr = OxmlElement("w:pPr")
     spacing = OxmlElement("w:spacing")
     spacing.set(qn("w:before"), "0")
-    spacing.set(qn("w:after"), str(int(round(max(4.0, line_pt * 0.35) * 20))))
-    spacing.set(qn("w:line"), str(int(round(line_pt * 20))))
-    spacing.set(qn("w:lineRule"), "atLeast")
+    spacing.set(qn("w:after"), "0")
+    if line_spacing and line_spacing > 0:
+        spacing.set(qn("w:line"), str(int(round(line_spacing * 240))))
+        spacing.set(qn("w:lineRule"), "auto")
+    else:
+        spacing.set(qn("w:line"), str(int(round(line_pt * 20))))
+        spacing.set(qn("w:lineRule"), "atLeast")
     pPr.append(spacing)
+    sz_val = str(int(round(font_size_pt * 2)))
+    p_rpr = OxmlElement("w:rPr")
+    p_rf = OxmlElement("w:rFonts")
+    p_rf.set(qn("w:eastAsia"), east_asia_font)
+    p_rf.set(qn("w:ascii"), ascii_font)
+    p_rf.set(qn("w:hAnsi"), ascii_font)
+    p_rpr.append(p_rf)
+    p_sz = OxmlElement("w:sz")
+    p_sz.set(qn("w:val"), sz_val)
+    p_szcs = OxmlElement("w:szCs")
+    p_szcs.set(qn("w:val"), sz_val)
+    p_rpr.append(p_sz)
+    p_rpr.append(p_szcs)
+    pPr.append(p_rpr)
     new_p.append(pPr)
     if text_prefix:
         r = OxmlElement("w:r")
         rPr = OxmlElement("w:rPr")
         rFonts = OxmlElement("w:rFonts")
-        rFonts.set(qn("w:eastAsia"), "宋体")
-        rFonts.set(qn("w:ascii"), "Times New Roman")
-        rFonts.set(qn("w:hAnsi"), "Times New Roman")
+        rFonts.set(qn("w:eastAsia"), east_asia_font)
+        rFonts.set(qn("w:ascii"), ascii_font)
+        rFonts.set(qn("w:hAnsi"), ascii_font)
         rPr.append(rFonts)
         sz = OxmlElement("w:sz")
-        sz.set(qn("w:val"), str(int(round(font_size_pt * 2))))
+        sz.set(qn("w:val"), sz_val)
         szCs = OxmlElement("w:szCs")
-        szCs.set(qn("w:val"), str(int(round(font_size_pt * 2))))
+        szCs.set(qn("w:val"), sz_val)
         rPr.append(sz)
         rPr.append(szCs)
         r.append(rPr)
@@ -816,11 +1881,19 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
         remove_answers = "none"
 
     try:
-        answer_blank_lines = max(0, min(16, int(opts.get("answer_blank_lines") or 0)))
+        answer_blank_lines = max(0, min(20, int(opts.get("answer_blank_lines") or 0)))
     except Exception:
         answer_blank_lines = 0
+    try:
+        question_blank_lines = max(0, min(12, int(opts.get("question_blank_lines") or 0)))
+    except Exception:
+        question_blank_lines = 0
     blank_lines_scope = str(opts.get("blank_lines_scope") or "essay").strip().lower()
-    add_solve_prefix = bool(opts.get("add_solve_prefix", answer_blank_lines >= 3))
+    # Default FALSE per teacher preference: pure blank lines without auto `解：`
+    add_solve_prefix = bool(opts.get("add_solve_prefix", False))
+    strip_essay_underlines = bool(opts.get("strip_essay_underlines", False))
+    remove_watermark_header = bool(opts.get("remove_watermark_header", False))
+    bw_print = bool(opts.get("bw_print", False))
 
     def _opt_float(key: str, lo: float, hi: float) -> float | None:
         v = opts.get(key)
@@ -841,6 +1914,7 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
 
     removed_paragraphs = 0
     stripped_inline_answers = 0
+    stripped_underlines = 0
     inserted_blank_paragraphs = 0
     replaced_hits = 0
 
@@ -925,8 +1999,6 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
                     to_remove.append(p._p)
                     continue
                 if in_answer_block:
-                    # Keep blank separator paragraphs out of infinite swallow if next question arrives;
-                    # remove continuation derivation lines belonging to the answer block.
                     to_remove.append(p._p)
                     continue
 
@@ -943,6 +2015,23 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
             if parent is not None:
                 parent.remove(el)
                 removed_paragraphs += 1
+
+    # 1b. Optional standalone horizontal-line stripping -> pure empty <w:p/> blank paragraphs
+    if strip_essay_underlines:
+        in_appendix = False
+        for p in list(doc.paragraphs):
+            txt = (p.text or "").strip()
+            if _DOCX_APPENDIX_HEADING_RE.match(txt):
+                in_appendix = True
+                continue
+            if in_appendix or _paragraph_has_rich_object(p._p):
+                continue
+            if _STANDALONE_UNDERLINE_RE.match(txt):
+                for run in p.runs:
+                    run.text = ""
+                p.paragraph_format.space_before = DocxPt(0)
+                p.paragraph_format.space_after = DocxPt(0)
+                stripped_underlines += 1
 
     # 2. Safe run-level text replacements (never disturbs formulas or images)
     raw_repls = opts.get("replacements")
@@ -972,22 +2061,28 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
                             extra_r.text = ""
                         replaced_hits += 1
 
-    # 3. Auto-insert structured writing space after 解答题 / 计算题 (or all questions)
-    if answer_blank_lines > 0:
+    # 3. Auto-insert structured writing space after 解答题 / 计算题 AND/OR between every question
+    if answer_blank_lines > 0 or question_blank_lines > 0:
         paras = list(doc.paragraphs)
         in_appendix = False
         section_is_essay = False
-        essay_question_ends: list[tuple[Any, int, bool]] = []  # (anchor_p_el, existing_blanks, has_solve)
+        question_ends: list[tuple[Any, int, int, bool]] = []  # (anchor_p_el, existing_blanks, target_blanks, has_solve)
         current_q_last_el = None
         current_q_has_solve = False
+        current_q_is_essay = False
         trailing_blanks = 0
 
         def _flush_q():
-            nonlocal current_q_last_el, current_q_has_solve, trailing_blanks
+            nonlocal current_q_last_el, current_q_has_solve, current_q_is_essay, trailing_blanks
             if current_q_last_el is not None:
-                essay_question_ends.append((current_q_last_el, trailing_blanks, current_q_has_solve))
+                tgt = question_blank_lines
+                if answer_blank_lines > 0 and (current_q_is_essay or blank_lines_scope == "all"):
+                    tgt = max(tgt, answer_blank_lines)
+                if tgt > 0:
+                    question_ends.append((current_q_last_el, trailing_blanks, tgt, current_q_has_solve))
                 current_q_last_el = None
                 current_q_has_solve = False
+                current_q_is_essay = False
                 trailing_blanks = 0
 
         for p in paras:
@@ -1004,19 +2099,19 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
             if sec_m:
                 _flush_q()
                 sec_title = sec_m.group(1)
-                if _DOCX_ESSAY_SECTION_KW.search(sec_title):
+                if _DOCX_ESSAY_SECTION_KW.search(sec_title) or _DOCX_CALC_SECTION_KW.search(sec_title):
                     section_is_essay = True
                 elif _DOCX_OBJECTIVE_SECTION_KW.search(sec_title):
                     section_is_essay = False
                 continue
 
-            in_target_scope = section_is_essay or blank_lines_scope == "all"
-            if _DOCX_QUESTION_START_RE.match(txt):
+            is_subpart = bool(re.match(r"^\s*[（(]\s*\d{1,2}\s*[）)]", txt))
+            if _DOCX_QUESTION_START_RE.match(txt) and not is_subpart:
                 _flush_q()
-                if in_target_scope:
-                    current_q_last_el = p._p
-                    current_q_has_solve = bool(re.search(r"^\s*解\s*[:：]", txt))
-                    trailing_blanks = 0
+                current_q_last_el = p._p
+                current_q_is_essay = section_is_essay or bool(_DOCX_CALC_STEM_KW.search(txt))
+                current_q_has_solve = bool(re.search(r"^\s*解\s*[:：]", txt))
+                trailing_blanks = 0
                 continue
 
             if current_q_last_el is not None:
@@ -1024,29 +2119,45 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
                     trailing_blanks += 1
                 else:
                     current_q_last_el = p._p
+                    if _DOCX_OPTION_LINE_RE.match(txt):
+                        current_q_is_essay = False
                     if re.match(r"^\s*解\s*[:：]\s*$", txt):
                         current_q_has_solve = True
                     trailing_blanks = 0
         _flush_q()
 
-        for anchor_el, existing_blanks, has_solve in essay_question_ends:
-            need = max(0, answer_blank_lines - existing_blanks)
+        for anchor_el, existing_blanks, target_blanks, has_solve in question_ends:
+            need = max(0, target_blanks - existing_blanks)
             if need <= 0:
                 continue
             cursor = anchor_el
+            for _ in range(existing_blanks):
+                nxt = cursor.getnext()
+                if nxt is not None and nxt.tag == qn("w:p"):
+                    cursor = nxt
+                else:
+                    break
             for idx in range(need):
-                prefix = "解：" if (idx == 0 and add_solve_prefix and not has_solve and existing_blanks == 0) else ""
-                cursor = _insert_blank_paragraph_after(cursor, text_prefix=prefix, line_pt=20.0)
+                prefix = "解：" if (idx == 0 and add_solve_prefix and not has_solve and existing_blanks == 0 and target_blanks >= 3) else ""
+                cursor = _insert_blank_paragraph_after(
+                    cursor,
+                    text_prefix=prefix,
+                    line_spacing=line_spacing or 1.45,
+                    font_size_pt=font_size_pt or 10.5,
+                )
                 inserted_blank_paragraphs += 1
 
-    # 4. Typography & spacing adjustments (question separation, line height, font size)
-    if any(x is not None for x in (question_spacing_pt, line_spacing, paragraph_after_pt, paragraph_before_pt, font_size_pt)):
+    # 4. Typography & spacing adjustments (question separation, line height, font size, B&W print)
+    if any(x is not None for x in (question_spacing_pt, line_spacing, paragraph_after_pt, paragraph_before_pt, font_size_pt)) or bw_print:
         prev_was_section = False
         in_appendix = False
         for p in doc.paragraphs:
             txt = (p.text or "").strip()
             has_rich = _paragraph_has_rich_object(p._p)
             if not txt and not has_rich:
+                if question_spacing_pt == 0.0:
+                    p.paragraph_format.space_before = DocxPt(0)
+                    p.paragraph_format.space_after = DocxPt(0)
                 continue
             if _DOCX_APPENDIX_HEADING_RE.match(txt):
                 in_appendix = True
@@ -1060,17 +2171,21 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
             if line_spacing is not None:
                 pf.line_spacing = line_spacing
             if question_spacing_pt is not None and not in_appendix:
-                if is_section:
-                    pf.space_before = DocxPt(max(10.0, question_spacing_pt))
-                    pf.space_after = DocxPt(6.0)
+                if question_spacing_pt <= 0.0:
+                    # Honor exact 0pt when teacher requests zero extra paragraph spacing!
+                    pf.space_before = DocxPt(4.0 if is_section else 0.0)
+                    pf.space_after = DocxPt(0.0)
+                elif is_section:
+                    pf.space_before = DocxPt(max(8.0, question_spacing_pt))
+                    pf.space_after = DocxPt(4.0)
                 elif is_q_start:
-                    pf.space_before = DocxPt(max(4.0, question_spacing_pt * (0.5 if prev_was_section else 1.0)))
-                    pf.space_after = DocxPt(max(4.0, question_spacing_pt * 0.35))
+                    pf.space_before = DocxPt(question_spacing_pt * (0.5 if prev_was_section else 1.0))
+                    pf.space_after = DocxPt(question_spacing_pt * 0.35)
                 elif is_option:
-                    pf.space_before = DocxPt(2.0)
-                    pf.space_after = DocxPt(max(4.0, question_spacing_pt * 0.4))
+                    pf.space_before = DocxPt(0.0)
+                    pf.space_after = DocxPt(question_spacing_pt * 0.35)
                 else:
-                    pf.space_after = DocxPt(max(4.0, question_spacing_pt * 0.35))
+                    pf.space_after = DocxPt(question_spacing_pt * 0.35)
             if paragraph_before_pt is not None:
                 pf.space_before = DocxPt(paragraph_before_pt)
             if paragraph_after_pt is not None:
@@ -1080,12 +2195,20 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
                 for run in p.runs:
                     if run.text:
                         run.font.size = DocxPt(font_size_pt)
+            if bw_print:
+                for run in p.runs:
+                    if run.text:
+                        run.font.color.rgb = DocxRGB(0, 0, 0)
 
             prev_was_section = is_section
 
-    # 5. Page margins & optional exam page layout (A4 portrait / A3 2-col / B4 2-col)
+    # 5. Page margins, optional watermark removal & exam page layout
     margin_opt = opts.get("margin_cm")
     for sec in doc.sections:
+        if remove_watermark_header:
+            for hp in sec.header.paragraphs:
+                if "EduPi" in (hp.text or "") or "教学工作台" in (hp.text or ""):
+                    hp.text = ""
         if page_layout == "a4_portrait":
             sec.orientation = WD_ORIENT.PORTRAIT
             sec.page_width = DocxCm(21.0)
@@ -1124,10 +2247,277 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
         "images_after": images_after,
         "removed_paragraphs": removed_paragraphs,
         "stripped_inline_answers": stripped_inline_answers,
+        "stripped_underlines": stripped_underlines,
         "inserted_blank_paragraphs": inserted_blank_paragraphs,
         "replaced_hits": replaced_hits,
     }
     return out_buf.getvalue(), stats
+
+
+def analyze_docx_template_bytes(raw_bytes: bytes, file_name: str = "template.docx") -> dict[str, Any]:
+    """Extract real OOXML typography, margins, blank-line runs, header style, and outline from a teacher's .docx."""
+    if not raw_bytes.startswith(b"PK\x03\x04"):
+        raise ValueError("仅支持标准 .docx 文件解析版式参数")
+    doc = DocxDocument(io.BytesIO(raw_bytes))
+    formulas_cnt, images_cnt = _count_docx_media_and_math(doc)
+
+    # 1. Section page size, margins, columns, header/footer
+    width_cm, height_cm = 21.0, 29.7
+    margins = {"top": 2.0, "bottom": 2.0, "left": 2.0, "right": 2.0}
+    columns = 1
+    orientation = "portrait"
+    header_text = ""
+    has_page_num_footer = False
+
+    if doc.sections:
+        sec = doc.sections[0]
+        try:
+            width_cm = round(sec.page_width.cm, 2)
+            height_cm = round(sec.page_height.cm, 2)
+            margins = {
+                "top": round(sec.top_margin.cm, 2),
+                "bottom": round(sec.bottom_margin.cm, 2),
+                "left": round(sec.left_margin.cm, 2),
+                "right": round(sec.right_margin.cm, 2),
+            }
+            orientation = "landscape" if width_cm > height_cm else "portrait"
+        except Exception:
+            pass
+        cols_el = sec._sectPr.find(qn("w:cols"))
+        if cols_el is not None and cols_el.get(qn("w:num")):
+            try:
+                columns = max(1, int(cols_el.get(qn("w:num"))))
+            except Exception:
+                columns = 1
+        try:
+            header_text = " ".join((p.text or "").strip() for p in sec.header.paragraphs if (p.text or "").strip())[:100]
+        except Exception:
+            header_text = ""
+        try:
+            footer_xml = sec.footer._element.xml
+            has_page_num_footer = ("PAGE" in footer_xml) or ("页" in "".join((p.text or "") for p in sec.footer.paragraphs))
+        except Exception:
+            has_page_num_footer = False
+
+    if width_cm >= 38.0 and columns >= 2:
+        page_layout = "a3_two_col"
+        page_size = "A3"
+    elif width_cm >= 33.0 and columns >= 2:
+        page_layout = "b4_two_col"
+        page_size = "B4"
+    else:
+        page_layout = "a4_portrait"
+        page_size = "A4"
+
+    # 2. Fonts, sizes, colors, spacing, blank runs, underlines, outline
+    ea_counts: dict[str, int] = {}
+    asc_counts: dict[str, int] = {}
+    sz_counts: dict[float, int] = {}
+    line_counts: dict[float, int] = {}
+    before_vals: list[float] = []
+    after_vals: list[float] = []
+    colored_runs = 0
+    total_runs = 0
+    blank_runs: list[int] = []
+    cur_blank = 0
+    standalone_underlines = 0
+    has_solve_prefix = False
+    outline: list[str] = []
+    excerpt_lines: list[str] = []
+    title_size_pt: float | None = None
+    first_nonempty_lines: list[str] = []
+
+    for idx, p in enumerate(doc.paragraphs):
+        txt = (p.text or "").strip()
+        has_rich = _paragraph_has_rich_object(p._p)
+        if not txt and not has_rich:
+            cur_blank += 1
+            continue
+        if cur_blank > 0:
+            blank_runs.append(cur_blank)
+            cur_blank = 0
+
+        if len(first_nonempty_lines) < 5:
+            first_nonempty_lines.append(txt)
+        if len("\n".join(excerpt_lines)) < 2200:
+            excerpt_lines.append(txt[:260])
+
+        if re.match(r"^\s*解\s*[:：]", txt):
+            has_solve_prefix = True
+        if _STANDALONE_UNDERLINE_RE.match(txt):
+            standalone_underlines += 1
+
+        # Outline candidates
+        if (
+            idx < 3
+            or _DOCX_MAJOR_SECTION_RE.match(txt)
+            or re.match(r"^\s*第[一二三四五六七八九十]+环节", txt)
+            or _DOCX_STUDY_GUIDE_BLOCK_RE.match(txt)
+            or (len(txt) <= 36 and any(k in txt for k in ("学习目标", "教学目标", "重难点", "随堂练习", "课后作业", "课堂小结", "课程定位", "学情分析")))
+        ):
+            if len(outline) < 24 and txt not in outline:
+                outline.append(txt[:80])
+
+        # Spacing metrics
+        pPr = p._p.find(qn("w:pPr"))
+        if pPr is not None:
+            sp = pPr.find(qn("w:spacing"))
+            if sp is not None:
+                if sp.get(qn("w:before")):
+                    try:
+                        before_vals.append(round(int(sp.get(qn("w:before"))) / 20.0, 1))
+                    except Exception:
+                        pass
+                if sp.get(qn("w:after")):
+                    try:
+                        after_vals.append(round(int(sp.get(qn("w:after"))) / 20.0, 1))
+                    except Exception:
+                        pass
+                if sp.get(qn("w:line")) and sp.get(qn("w:lineRule"), "auto") == "auto":
+                    try:
+                        lv = round(int(sp.get(qn("w:line"))) / 240.0, 2)
+                        if 1.0 <= lv <= 2.6:
+                            line_counts[lv] = line_counts.get(lv, 0) + 1
+                    except Exception:
+                        pass
+
+        # Run typography metrics
+        for run in p.runs:
+            rtxt = (run.text or "").strip()
+            if not rtxt:
+                continue
+            total_runs += 1
+            rPr = run._element.find(qn("w:rPr"))
+            if rPr is not None:
+                rf = rPr.find(qn("w:rFonts"))
+                if rf is not None:
+                    ea = rf.get(qn("w:eastAsia"))
+                    asc = rf.get(qn("w:ascii")) or rf.get(qn("w:hAnsi"))
+                    if ea:
+                        ea_counts[ea] = ea_counts.get(ea, 0) + len(rtxt)
+                    if asc:
+                        asc_counts[asc] = asc_counts.get(asc, 0) + len(rtxt)
+                sz = rPr.find(qn("w:sz"))
+                if sz is not None and sz.get(qn("w:val")):
+                    try:
+                        pt = round(int(sz.get(qn("w:val"))) / 2.0, 1)
+                        if idx == 0 and title_size_pt is None:
+                            title_size_pt = pt
+                        sz_counts[pt] = sz_counts.get(pt, 0) + len(rtxt)
+                    except Exception:
+                        pass
+                col = rPr.find(qn("w:color"))
+                if col is not None:
+                    cval = (col.get(qn("w:val")) or "").upper()
+                    if cval and cval not in ("AUTO", "000000", "111111", "222222", "333333", "1C2430"):
+                        colored_runs += 1
+    if cur_blank > 0:
+        blank_runs.append(cur_blank)
+
+    font_ea = max(ea_counts.items(), key=lambda kv: kv[1])[0] if ea_counts else "宋体"
+    font_asc = max(asc_counts.items(), key=lambda kv: kv[1])[0] if asc_counts else "Times New Roman"
+    body_size_pt = max(sz_counts.items(), key=lambda kv: kv[1])[0] if sz_counts else 10.5
+    line_spacing = max(line_counts.items(), key=lambda kv: kv[1])[0] if line_counts else 1.45
+    p_before = round(sum(before_vals) / len(before_vals), 1) if before_vals else 0.0
+    p_after = round(sum(after_vals) / len(after_vals), 1) if after_vals else 0.0
+    if p_before < 1.0:
+        p_before = 0.0
+    if p_after < 1.0:
+        p_after = 0.0
+
+    color_mode = "editorial" if (total_runs > 0 and (colored_runs / total_runs) >= 0.15) else "bw_print"
+    big_blanks = [b for b in blank_runs if b >= 2]
+    sorted_blanks = sorted(big_blanks)
+    median_blanks = sorted_blanks[len(sorted_blanks) // 2] if sorted_blanks else 0
+    max_blank = max(blank_runs) if blank_runs else 0
+
+    first_line = first_nonempty_lines[0] if first_nonempty_lines else ""
+    if ("班级" in first_line and "姓名" in first_line):
+        header_style = "single_line_compact"
+    elif any("第" in ln and "课时" in ln for ln in first_nonempty_lines[:2]):
+        header_style = "two_line_lesson"
+    elif any("学号" in ln and "得分" in ln for ln in first_nonempty_lines[:3]):
+        header_style = "exam_full"
+    else:
+        header_style = "centered_title"
+
+    fname_and_top = (file_name + " " + " ".join(first_nonempty_lines[:3])).lower()
+    if any(k in fname_and_top for k in ("期末", "期中", "模拟卷", "单元测试", "月考", "检测卷", "试卷")):
+        suggested_category = "exam"
+    elif any(k in fname_and_top for k in ("学案", "导学案", "探究单", "实践学案")):
+        suggested_category = "study_guide"
+    elif any(k in fname_and_top for k in ("教案", "教学设计")):
+        suggested_category = "lesson_plan"
+    elif any(k in fname_and_top for k in ("校本", "课题", "教研", "纲要", "汇报", "总结")):
+        suggested_category = "research"
+    elif any(k in fname_and_top for k in ("通知", "家长会", "告家长书")):
+        suggested_category = "notice"
+    else:
+        suggested_category = "homework"
+
+    calc_blanks = max(4, min(10, median_blanks)) if median_blanks >= 2 else (0 if suggested_category in ("research", "notice", "lesson_plan") else 5)
+    essay_blanks = max(5, min(14, median_blanks + 1)) if median_blanks >= 2 else (0 if suggested_category in ("research", "notice", "lesson_plan") else 6)
+    challenge_blanks = max(essay_blanks + 2, min(20, max_blank)) if max_blank >= 4 else (0 if suggested_category in ("research", "notice", "lesson_plan") else 10)
+
+    recommended_spec = {
+        "preset": "school_bw_print" if color_mode == "bw_print" else "editorial_color",
+        "color_mode": color_mode,
+        "page_layout": page_layout,
+        "margins_cm": margins,
+        "font_east_asia": font_ea,
+        "font_ascii": font_asc,
+        "body_size_pt": body_size_pt,
+        "title_size_pt": title_size_pt or max(14.0, body_size_pt + 3.5),
+        "line_spacing": line_spacing,
+        "paragraph_before_pt": p_before,
+        "paragraph_after_pt": p_after,
+        "header_style": header_style,
+        "show_watermark_header": False,
+        "header_text": header_text if header_text and "EduPi" not in header_text else "",
+        "show_page_number_footer": has_page_num_footer,
+        "no_essay_underlines": standalone_underlines <= 1,
+        "preserve_blank_lines": True,
+        "question_blank_lines": 0,
+        "calc_blank_lines": calc_blanks,
+        "essay_blank_lines": essay_blanks,
+        "challenge_blank_lines": challenge_blanks,
+        "add_solve_prefix": False,
+    }
+
+    return {
+        "ok": True,
+        "file_name": file_name,
+        "page_size": page_size,
+        "orientation": orientation,
+        "width_cm": width_cm,
+        "height_cm": height_cm,
+        "columns": columns,
+        "margins_cm": margins,
+        "font_east_asia": font_ea,
+        "font_ascii": font_asc,
+        "body_size_pt": body_size_pt,
+        "title_size_pt": title_size_pt or 15.0,
+        "line_spacing": line_spacing,
+        "paragraph_before_pt": p_before,
+        "paragraph_after_pt": p_after,
+        "color_mode": color_mode,
+        "header_style": header_style,
+        "header_text": header_text,
+        "has_page_number_footer": has_page_num_footer,
+        "blank_runs": blank_runs[:40],
+        "max_blank_run": max_blank,
+        "median_essay_blanks": median_blanks,
+        "standalone_underline_lines": standalone_underlines,
+        "has_solve_prefix": has_solve_prefix,
+        "table_count": len(doc.tables),
+        "formula_count": formulas_cnt,
+        "image_count": images_cnt,
+        "paragraph_count": len(doc.paragraphs),
+        "outline_headings": outline,
+        "sample_excerpt": "\n".join(excerpt_lines)[:2200],
+        "suggested_category": suggested_category,
+        "recommended_template_spec": recommended_spec,
+    }
 
 
 def edit_docx_in_place(cfg: dict[str, str], ws_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -4890,6 +6280,7 @@ def make_handler(cfg: dict[str, str]):
                             "chart_png",
                             "ai_image_png",
                             "parse_document",
+                            "analyze_docx_template",
                             "python_compute",
                             "fetch_webpage",
                             "diagram_png",
@@ -4966,6 +6357,35 @@ def make_handler(cfg: dict[str, str]):
                     edit_res = edit_docx_in_place(cfg, ws_id, body)
                     edit_res["ms"] = int((time.time() - t0) * 1000)
                     self._send_json(200, edit_res)
+                    return
+
+                if path == "/analyze/docx-template":
+                    b64 = str(body.get("content_base64") or "").strip()
+                    fname = str(body.get("file_name") or "template.docx").strip()
+                    if b64:
+                        raw_doc = base64.b64decode(b64)
+                    elif body.get("storage_path"):
+                        spath = str(body["storage_path"]).strip()
+                        raw_doc = _download_storage_object(cfg, ws_id, spath)
+                        if fname == "template.docx":
+                            fname = os.path.basename(spath)
+                    elif body.get("material_id"):
+                        spath, resolved_name = _lookup_material_storage(cfg, ws_id, str(body["material_id"]).strip())
+                        raw_doc = _download_storage_object(cfg, ws_id, spath)
+                        fname = resolved_name
+                    else:
+                        self._send_json(400, {"ok": False, "error": "需提供 content_base64、storage_path 或 material_id"})
+                        return
+                    analyzed = analyze_docx_template_bytes(raw_doc, fname)
+                    if b64 and ws_id and len(raw_doc) <= 12 * 1024 * 1024:
+                        try:
+                            persisted_key = persist_uploaded_source_file(cfg, ws_id, fname, "docx", raw_doc)
+                            if persisted_key:
+                                analyzed["source_storage_path"] = persisted_key
+                        except Exception as persist_exc:
+                            log.warning("Persist template docx failed (%s): %s", fname, persist_exc)
+                    analyzed["ms"] = int((time.time() - t0) * 1000)
+                    self._send_json(200, analyzed)
                     return
 
                 if path == "/compute/python":

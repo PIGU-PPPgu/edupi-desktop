@@ -24,6 +24,7 @@ import { WslhNoticeLibrarySheet } from '@/components/WslhRiskAndNoticeSheets';
 import {
   useClassroomProfileQuery,
   useDashboardData,
+  useDocumentTemplatesQuery,
   useFactsQuery,
   useMaterialsQuery,
   useMemoriesQuery,
@@ -66,6 +67,7 @@ export default function ArchiveScreen() {
   const memoriesQuery = useMemoriesQuery(true);
   const factsQuery = useFactsQuery(true);
   const classroomProfileQuery = useClassroomProfileQuery(true);
+  const docTemplatesQuery = useDocumentTemplatesQuery(true);
   const zhixueQuery = useQuery({
     queryKey: ['zhixue-status', workspaceId],
     queryFn: () => fetchZhixueStatus(workspaceId!),
@@ -93,6 +95,7 @@ export default function ArchiveScreen() {
       memoriesQuery.refetch(),
       factsQuery.refetch(),
       classroomProfileQuery.refetch(),
+      docTemplatesQuery.refetch(),
       zhixueQuery.refetch(),
       ...(wslh.linked
         ? [wslhRecordingsQuery.refetch(), wslhNoticesQuery.refetch()]
@@ -100,6 +103,7 @@ export default function ArchiveScreen() {
     ]);
   }, [
     classroomProfileQuery,
+    docTemplatesQuery,
     factsQuery,
     materialsQuery,
     memoriesQuery,
@@ -113,6 +117,7 @@ export default function ArchiveScreen() {
 
   const materialsCount = materialsQuery.data?.length ?? 0;
   const memoriesCount = memoriesQuery.data?.length ?? 0;
+  const templatesCount = (docTemplatesQuery.data ?? []).filter((t) => t.enabled).length;
   const recordingsCount = wslhRecordingsQuery.data?.items?.length ?? 0;
   const noticesCount = wslhNoticesQuery.data?.length ?? 0;
   const pendingFactsCount = (factsQuery.data ?? []).filter(
@@ -378,6 +383,17 @@ export default function ArchiveScreen() {
       <View style={{ gap: spacing.xs }}>
         <SectionHeader title="更多教学档案" />
         <GroupedList variant="flat">
+          <Row
+            title="文档模板库"
+            subtitle="学案 · 分层作业 · 试卷 · 校本教研（纯空行印刷）"
+            icon="doc.richtext"
+            value={templatesCount > 0 ? `${templatesCount} 套启用` : '去配置'}
+            chevron
+            onPress={() => {
+              triggerLightHaptic();
+              router.push('/templates' as Href);
+            }}
+          />
           <Row
             title="教学重点与周复盘"
             subtitle="本周教学主线与 30 秒课后随记"

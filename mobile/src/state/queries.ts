@@ -26,6 +26,7 @@ import {
   fetchClassroomRecordings,
   fetchClassroomStandards,
   fetchDeletedEducationFacts,
+  fetchDocumentTemplates,
   fetchEducationFacts,
   fetchHarnessState,
   fetchL4Cockpit,
@@ -135,6 +136,8 @@ export const queryKeys = {
     ['classroom-recordings', workspaceId] as const,
   classroomStandards: (workspaceId: string | null) =>
     ['classroom-standards', workspaceId] as const,
+  documentTemplates: (workspaceId: string | null) =>
+    ['document-templates', workspaceId] as const,
 };
 
 export function useDashboardQuery() {
@@ -1299,6 +1302,19 @@ export function useClassroomStandardsQuery(enabled = true) {
     queryFn: () => {
       if (!workspaceId) throw new Error('尚未选择工作区。');
       return fetchClassroomStandards(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useDocumentTemplatesQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.documentTemplates(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchDocumentTemplates(workspaceId);
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
     staleTime: 60_000,

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 57;
+  return 58;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 58,
+    version: '1.0.0',
+    date: '2026-12-03',
+    title: 'Word 纯黑白纯空行印刷引擎 × 分类「文档模板库」上线',
+    summary: '彻底根治生成 Word 吞空行、解答题画横线、自带水印和花哨彩色标题问题；默认学校纯黑白印刷、纯空行留白且不加「解：」；新增独立分类「文档模板库」页面，支持一键上传 Word 原件自动提取页边距与空行数并设为本类默认。',
+    highlights: [
+      {
+        icon: 'doc.richtext',
+        title: '纯黑白学校印刷风 + 解答题纯空行零横线',
+        desc: '云端排版引擎原生保留空行并支持 [[留白:N]]，自动剥离解答题独立横线转为真实空段落，默认不加「解：」、不加水印页眉，改稿支持题间空行与精确 0pt 段距。',
+      },
+      {
+        icon: 'square.grid.2x2',
+        title: '独立分类「文档模板库」与自动提炼',
+        desc: '按学案、作业、试卷、教案、校本教研、通知 6 大分类管理专属模板；上传任意 .docx 原件自动读取实测页边距、字体与留白行数，一键设为本类默认。',
+      },
+      {
+        icon: 'sparkles',
+        title: '默认模板自动生效 + 一键带模板出稿',
+        desc: '启用并设为默认后，和小派正常对话出学案、分层作业或模拟卷会自动锁定版式参数，无需反复重复沟通；也可在模板卡片上一键跳转聊天出稿。',
+      },
+    ],
+  },
   {
     build_number: 57,
     version: '1.0.0',

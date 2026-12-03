@@ -52,7 +52,8 @@ export type AppNavTarget =
   | 'settings'
   | 'zhixue'
   | 'question_bank'
-  | 'student';
+  | 'student'
+  | 'templates';
 
 export type AppSheetTarget =
   | 'quick_snap'

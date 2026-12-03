@@ -1,5 +1,6 @@
 // Quick Chat Skill & Capability Package Picker (M43)
 // Surfaces all 47 real Core teaching skills + 4 official Core capability packages directly inside Chat composer!
+import { type Href, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -41,6 +42,7 @@ export function ChatSkillPickerSheet({
   onClose,
   onSelectPrompt,
 }: ChatSkillPickerSheetProps) {
+  const router = useRouter();
   const { workspaceId } = useSession();
   const { colors, radii, spacing, typography } = useTheme();
 
@@ -123,6 +125,40 @@ export function ChatSkillPickerSheet({
   return (
     <Sheet visible={visible} onClose={onClose} title="Core 技能与能力包速选" scrollable>
       <View style={{ gap: spacing.sm, paddingBottom: spacing.xl }}>
+        {/* Direct jump to categorized Document Template Library */}
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            triggerLightHaptic();
+            onClose();
+            router.push('/templates' as Href);
+          }}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: colors.border,
+            borderRadius: radii.md,
+            backgroundColor: colors.surface,
+            gap: 8,
+          }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+            <SymbolIcon name="doc.richtext" size={16} color={colors.accent} />
+            <View style={{ flex: 1 }}>
+              <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                我的文档模板库（学案 / 作业 / 试卷）
+              </Text>
+              <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                纯黑白印刷、纯空行留白与默认模板管理
+              </Text>
+            </View>
+          </View>
+          <SymbolIcon name="chevron.right" size={13} color={colors.textDim} />
+        </Pressable>
+
         {/* Search Input */}
         <View
           style={[

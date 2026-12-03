@@ -1660,3 +1660,34 @@
 - **状态**：**样式精修（`b22fe757`）、TestFlight `1.0.0 (57)` 上传、`edupi.app_releases` Build 57 同步及本地临时构建产物清理全部完成**；待实体 iPhone 覆盖安装复测视觉效果。
 - **改动**：移除 `mobile/src/components/ClassroomAnalyticsCharts.tsx` 校本标准维度卡片的 `borderLeftWidth: 3 / borderLeftColor: toneColor`，替换为四周统一 `StyleSheet.hairlineWidth + colors.border` 极细描边；升级 `mobile/app.json` (`buildNumber: "57"`) 与 `mobile/src/utils/releaseNotes.ts`。
 - **实测与发布证据**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告；`xcodebuild archive`（核验 `1.0.0 / 57`）+ `-exportArchive` → **`Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-03 12:33:46 +08:00`）；已同步 WorkClaw `edupi.app_releases` Build `57`，核验 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b57`。
+
+
+### M70 Word 纯黑白纯空行印刷引擎 × 本机 6 套实测教学模板 Skill 化 × 独立分类「文档模板库」页面 × iOS TestFlight `1.0.0 (58)`（2026-12-03）
+- **状态**：**云端 Word 排版引擎加固、Postgres 迁移、`edupi-mobile-chat` 部署、老师本机 6 套实测 `.docx` 模板上线 WorkClaw、隔离 QA 全链路 OOXML 实测（`ALL_M70_CLOUD_E2E_PASSED`）、移动端 `/templates` 分类模板库页面及入口挂载、TestFlight `1.0.0 (58)` 上传、`edupi.app_releases` Build 58 同步与临时构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装验收。
+- **取证根因**：
+  1. `scripts/edupi-doc-studio.py` 的 `_render_markdown_into_docx` 原先 `if not s: continue` 静默丢弃所有空行，`---` 误转为分页符，`build_docx_bytes` 硬编码橙色/藏蓝彩色标题、`"EduPi 教学工作台"` 页眉水印、`0.85×0.9in` 宽边距与额外段距；
+  2. `_apply_docx_edits` 缺少每题题间空行参数 `question_blank_lines`，将 `question_spacing_pt=0` 错误钳位为 `max(4.0, 0.0) = 4.0pt`，且默认 `add_solve_prefix = (answer_blank_lines >= 3)` 强行加「解：」；
+  3. 实测老师本机 12+ 份真实学案、分层作业、培优作业、期末模拟卷与校本材料：100% 为纯黑白印刷、宋体/新宋体五号 10.5pt、`0pt` 段前后距、无水印页眉、解答题零横线、全部采用真实空段落 `<w:p/>` 留白且不加「解：」。
+- **核心改动**：
+  1. **云端 Word 排版引擎（`scripts/edupi-doc-studio.py`）**：
+     - 默认切换为 `school_bw_print` 纯黑白学校印刷预设（含 `homework_compact`、`homework_challenge`、`study_guide_lesson`、`exam_formal`、`project_study_guide`、`research_formal`），无水印页眉、`0pt` 段前后距、原生保留真实空行、支持 `[[留白:N]]` / `[[分页]]`、在 `no_essay_underlines=true` 时自动将解答题独立横线转为纯 `<w:p/>` 空段落、默认 `add_solve_prefix=false`、自动清洗内联 `$...$` 原始 LaTeX 符号并去重重复姓名栏；
+     - `_apply_docx_edits` 新增 `question_blank_lines`、`strip_essay_underlines`、`remove_watermark_header`、`bw_print`，修复 `question_spacing_pt=0` 钳位并默认不加「解：」；
+     - 新增 `POST /analyze/docx-template` 自动提取任意 `.docx` 的页边距、字体字号、行距、真实空行分布、独立横线数、章节大纲与推荐 `template_spec`。
+  2. **数据库迁移与云端模板 Skill 闭环（`supabase/migrations/20261203150000_m70_document_template_skills.sql`、`harness.ts`、`index.ts`）**：
+     - 扩展 `edupi.workspace_skills` 允许 `skill_kind = 'document_template'`，新增 `template_category`、`is_default_template`、`template_spec_json`、`source_storage_path` 及完备 CHECK 约束与索引；
+     - 新增 `GET ?mode=doc_templates` 及 `doc_template_save`（同分类默认互斥）、`doc_template_toggle`、`doc_template_delete`、`doc_template_extract` 接口；
+     - 系统提示词注入「纯黑白纯空行严禁横线、不加解：」铁律及启用中的文档模板；`edupi_generate_word` 执行层自动匹配并机器强约束套用本类默认 `template_spec`。
+  3. **上线 6 套实测本机教学模板 Skill（工作区 `03993cf6-eb11-4039-a161-09060a5a2d85`）**：
+     - 课时学案（北师大版数学标准，学案默认）、每日同步/分层补充作业（A/B/C层，作业默认）、培优/压轴补充作业、单元测试/期末模拟卷（试卷默认）、假期实践/项目式数学学案、校本课程纲要/教研课题材料（校本教研默认）。
+  4. **移动端独立分类「文档模板库」与入口联动（`mobile/src/app/templates.tsx`、`_layout.tsx`、`workbench.tsx`、`ChatSkillPickerSheet.tsx`、`appControl.ts`、`GlobalAppControlHost.tsx`、`api/chat.ts`、`state/queries.ts`、`app.json`、`releaseNotes.ts`）**：
+     - 全对称细边框卡片（无侧边色条），6 大分类筛选 + 分页折叠 + 启用开关 + 设为本类默认 + 手机单手步进调留白行数 + 一键上传 `.docx`/`.pdf`/截图/文本自动提炼模板 + 一键跳转聊天带模板出稿；在「积累」页和聊天技能栏挂载入口；升级 Build `58`。
+- **实测与发布证据（2026-12-03）**：
+  - **静态与品牌门禁**：`py_compile` 通过；`cd mobile && npx tsc --noEmit`（0 错误）、`npx expo lint`（0 错误 0 警告）；品牌词扫描 `BRAND_HYGIENE_CLEAN`（0 命中）。
+  - **WorkClaw 隔离 QA 全链路实测（`ALL_M70_CLOUD_E2E_PASSED`，测后全量清理并还原配额）**：
+    - `/generate/docx`：实产 `.docx` 核验 `margins=(1.27, 1.27)`、`colored_runs=0`、`hdr_txt=''`、`standalone_underlines=0`、`solve_lines=0`、`nonzero_body_after=0`、`blank_runs=[5, 6, 10]`；
+    - `/edit/docx`：`question_spacing_pt=0, question_blank_lines=1` 实产 `blank_runs=[1, 1, 5, 6, 10]` 且 `nonzero_body_after=0`、`solve_lines=0`；
+    - `/analyze/docx-template`、`doc_template_extract`、`doc_template_save` 同类默认互斥切换均通过；
+    - **真实对话出 Word 实测**：QA 会话 `seq=580` 耗时 `12.8s` 产出 `七年级一元一次方程每日练习.docx`（`37,357B`），OOXML 二进制核验自动命中默认模板 `margins=(1.27, 1.27)`、`colored_runs=0`、`standalone_underlines=0`、`solve_lines=0`、`hdr_txt=''`、`blank_runs=[5, 5, 7]`；随后热部署内联 `$...$` 清洗（`CLEAN_MATH_CHECK` 通过）并清理测试记录。
+  - **iOS TestFlight `1.0.0 (58)` 发布与清理**：`expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（`VERIFIED_INFO_PLIST: 1.0.0 (58)`）+ `-exportArchive` → **`Progress 100%: Upload succeeded.` / `Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-03 16:19:37 +08:00`）；已同步 `edupi.app_releases` Build `58` 并核验 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b58`。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (58)` 后，在实体 iPhone 覆盖安装实测：1) 进入「积累 → 文档模板库」查看 6 套已预置模板、切换分类与默认模板、点「按此模板出稿」跳转聊天；2) 在聊天直接说「出一份今天的 B 层数学作业 Word」下载打开确认纯黑白、纯空行留白、零横线且不加「解：」。

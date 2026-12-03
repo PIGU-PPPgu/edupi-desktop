@@ -3767,6 +3767,191 @@ export async function toggleClassroomStandard(
   });
 }
 
+export type DocTemplateCategory =
+  | 'study_guide'
+  | 'homework'
+  | 'exam'
+  | 'lesson_plan'
+  | 'research'
+  | 'notice';
+
+export interface DocumentTemplateSpec {
+  preset?: string;
+  color_mode?: 'bw_print' | 'editorial';
+  page_layout?: 'a4_portrait' | 'a3_two_col' | 'b4_two_col';
+  margins_cm?: { top: number; bottom: number; left: number; right: number };
+  font_east_asia?: string;
+  font_ascii?: string;
+  body_size_pt?: number;
+  title_size_pt?: number;
+  line_spacing?: number;
+  paragraph_before_pt?: number;
+  paragraph_after_pt?: number;
+  header_style?: 'single_line_compact' | 'two_line_lesson' | 'exam_full' | 'centered_title' | 'none';
+  show_watermark_header?: boolean;
+  header_text?: string;
+  show_page_number_footer?: boolean;
+  no_essay_underlines?: boolean;
+  preserve_blank_lines?: boolean;
+  question_blank_lines?: number;
+  calc_blank_lines?: number;
+  essay_blank_lines?: number;
+  challenge_blank_lines?: number;
+  add_solve_prefix?: boolean;
+  outline_headings?: string[];
+  source_file_name?: string;
+}
+
+export interface DocumentTemplateSkill {
+  skill_id: string;
+  name: string;
+  description: string;
+  content: string;
+  source: string;
+  enabled: boolean;
+  skill_kind: 'document_template';
+  template_category: DocTemplateCategory;
+  is_default_template: boolean;
+  template_spec_json: DocumentTemplateSpec;
+  source_storage_path?: string;
+  updated_at?: string;
+}
+
+export interface DocumentTemplateProposal {
+  suggested_skill_id: string;
+  name: string;
+  category: DocTemplateCategory;
+  description: string;
+  template_spec: DocumentTemplateSpec;
+  custom_rules?: string;
+  content: string;
+  source_storage_path?: string;
+  analysis_metrics?: {
+    page_size?: string;
+    margins_cm?: { top: number; bottom: number; left: number; right: number };
+    font_east_asia?: string;
+    body_size_pt?: number;
+    line_spacing?: number;
+    blank_runs?: number[];
+    standalone_underline_lines?: number;
+    table_count?: number;
+    formula_count?: number;
+    image_count?: number;
+  } | null;
+}
+
+export async function fetchDocumentTemplates(
+  workspaceId: string,
+): Promise<DocumentTemplateSkill[]> {
+  const res = await chatFetch<{ ok: boolean; templates?: DocumentTemplateSkill[] }>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'doc_templates' },
+    timeoutMs: 20_000,
+  });
+  return Array.isArray(res.templates) ? res.templates : [];
+}
+
+export async function extractDocumentTemplate(
+  workspaceId: string,
+  params: {
+    name?: string;
+    category?: DocTemplateCategory;
+    rawText?: string;
+    imageBase64?: string;
+    fileBase64?: string;
+    fileName?: string;
+    storagePath?: string;
+  },
+): Promise<DocumentTemplateProposal> {
+  const res = await chatFetch<{ ok: boolean; proposal: DocumentTemplateProposal }>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 65_000,
+    body: {
+      action: 'doc_template_extract',
+      ...(params.name ? { name: params.name } : {}),
+      ...(params.category ? { category: params.category } : {}),
+      ...(params.rawText ? { raw_text: params.rawText } : {}),
+      ...(params.imageBase64 ? { image_base64: params.imageBase64 } : {}),
+      ...(params.fileBase64 ? { file_base64: params.fileBase64 } : {}),
+      ...(params.fileName ? { file_name: params.fileName } : {}),
+      ...(params.storagePath ? { storage_path: params.storagePath } : {}),
+    },
+  });
+  return res.proposal;
+}
+
+export async function saveDocumentTemplateSkill(
+  workspaceId: string,
+  params: {
+    skillId?: string;
+    name: string;
+    category: DocTemplateCategory;
+    description?: string;
+    templateSpec: DocumentTemplateSpec;
+    customRules?: string;
+    content?: string;
+    enabled?: boolean;
+    isDefaultTemplate?: boolean;
+    sourceStoragePath?: string;
+  },
+): Promise<DocumentTemplateSkill> {
+  const res = await chatFetch<{ ok: boolean; template: DocumentTemplateSkill }>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 25_000,
+    body: {
+      action: 'doc_template_save',
+      ...(params.skillId ? { skill_id: params.skillId } : {}),
+      name: params.name,
+      category: params.category,
+      ...(params.description !== undefined ? { description: params.description } : {}),
+      template_spec: params.templateSpec,
+      ...(params.customRules !== undefined ? { custom_rules: params.customRules } : {}),
+      ...(params.content ? { content: params.content } : {}),
+      enabled: params.enabled !== false,
+      is_default_template: params.isDefaultTemplate === true,
+      ...(params.sourceStoragePath ? { source_storage_path: params.sourceStoragePath } : {}),
+    },
+  });
+  return res.template;
+}
+
+export async function toggleDocumentTemplate(
+  workspaceId: string,
+  params: {
+    skillId: string;
+    enabled?: boolean;
+    isDefaultTemplate?: boolean;
+  },
+): Promise<DocumentTemplateSkill> {
+  const res = await chatFetch<{ ok: boolean; template: DocumentTemplateSkill }>(workspaceId, {
+    method: 'POST',
+    timeoutMs: 20_000,
+    body: {
+      action: 'doc_template_toggle',
+      skill_id: params.skillId,
+      ...(typeof params.enabled === 'boolean' ? { enabled: params.enabled } : {}),
+      ...(typeof params.isDefaultTemplate === 'boolean'
+        ? { is_default_template: params.isDefaultTemplate }
+        : {}),
+    },
+  });
+  return res.template;
+}
+
+export async function deleteDocumentTemplate(
+  workspaceId: string,
+  skillId: string,
+): Promise<{ ok: boolean }> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 20_000,
+    body: {
+      action: 'doc_template_delete',
+      skill_id: skillId,
+    },
+  });
+}
+
 export async function deleteClassroomStandard(
   workspaceId: string,
   skillId: string,

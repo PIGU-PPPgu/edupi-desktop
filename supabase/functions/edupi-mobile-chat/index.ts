@@ -104,17 +104,26 @@ import {
   buildClassroomStandardSkillId,
   buildClassroomStandardSkillMarkdown,
   buildCloudToolsForTurn,
+  buildDocumentTemplateSkillId,
+  buildDocumentTemplateSkillMarkdown,
+  callDocStudio,
   CLOUD_TOOL_CATALOG,
   DESKTOP_ONLY_TOOLS,
+  DOC_TEMPLATE_CATEGORIES,
   ensureBuiltinSkills,
   executeHarnessTool,
   generateZhixueMonthlyReportPack,
+  inferDocTemplateCategoryFromText,
   listWorkspaceMcpServers,
+  normalizeDocTemplateCategory,
+  normalizeDocumentTemplateSpec,
   normalizeRubricDimensions,
   parseRubricWeight,
   WSLH_TOOL_CATALOG,
   type ClassroomStandardDimension,
   type ClassroomStandardRubric,
+  type DocTemplateCategory,
+  type DocumentTemplateSpec,
   type WorkspaceMcpServerRow,
   type WorkspaceSkillRow,
 } from "./harness.ts";
@@ -627,6 +636,7 @@ async function buildWorkspaceSystemPrompt(
     lengthRule,
     "- **沟通偏好一次最多问 2–3 个带选项的短问题**：比如聊 PPT 版式、学案结构、小练题量时，直接给 A/B/C 短选项让老师回一句就能定；老师说完或聊天中随口提到习惯（如「以后小练只要 3 题」「PPT 字少一点」），立刻调用 `edupi_save_deliverable_spec` 记住，并用 1 句大白话确认「记下了：……」。",
     "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留 ` ```edupi-file ` 卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
+    "- **Word 学案/作业/试卷铁律（严格照老师的真实印刷习惯）**：① 解答题、计算题、应用题、证明题 **严禁画横线（禁止 `________` / `————`）**，一律使用真实空行留白（正文写 `[[留白:6]]` / `[[留白:10]]` / `[[留白:16]]` 或传 `calc_blank_lines` / `essay_blank_lines` / `challenge_blank_lines`）；② **默认纯空行、不自动加「解：」**（仅老师明说要加时才设 `add_solve_prefix: true`）；③ 老师说「不要段落间距，只要空白行」时传 `question_spacing_pt: 0` + `question_blank_lines: 1`（或指定行数）；④ 默认纯黑白学校印刷风（宋体/新宋体五号 10.5pt、0pt 段距、无水印页眉），不擅自套用花哨彩色标题。",
     ...(toolPreset !== "none"
       ? [
           "- **全 App 代理控制权限（最高执行力，绝不推脱）**：你拥有整个 EduPi 手机 App 的完整控制权限！只要老师提出**任何**切换深浅模式/跟随系统/系统主题色（7 色）、开启或关闭任何本地/云端开关（主动协助、系统通知、夜间静默、首页节奏卡、提醒音、思考过程显隐、教师身份、运行空间、思考深度、Skill/课堂评价标准/MCP/连接器开关、L4 主动策略、预判备稿、隐私统计）、定制小派 3D 形象与语音音色、**打开或关闭任意界面/抽屉/弹窗/返回上一页**、启停课堂实录录音或控制播放倍速/进度/导出面板、或启动语音通话，**必须直接调用 `edupi_app_control` 或 `edupi_manage_app_settings` 立刻帮老师办好**，再用 1 句话确认完成！绝不要推脱说「我无法控制界面」或「请去设置页自己点」。不可逆删除或清空操作先确认再执行；绝不泄露任何 API 密钥。",
@@ -680,6 +690,27 @@ async function buildWorkspaceSystemPrompt(
       if (subTotal > 0 && toolPreset !== "none") {
         lines.push("  （注：审教案或老师追问细项分时，请逐一给出各二级细项得分与对应表现等级；需完整等级细则可调 `read_skill` 读取）");
       }
+    }
+  }
+
+  const activeDocTemplates = enabledSkills.filter((s) => s.skill_kind === "document_template");
+  if (activeDocTemplates.length > 0) {
+    lines.push(
+      "",
+      "## 老师已启用的分类文档模板 Skill（出 Word 学案/作业/试卷/教案/校本材料时直接照做，不必重复沟通）",
+      "- 调用 `edupi_generate_word` 时，优先传匹配的 `template_id` 或 `template_category`（即使省略，引擎也会自动套用本类默认模板的页边距、字号、纯黑白与留白空行数）。",
+    );
+    for (const tpl of activeDocTemplates.slice(0, 12)) {
+      const catMeta = DOC_TEMPLATE_CATEGORIES.find((c) => c.id === tpl.template_category);
+      const spec = normalizeDocumentTemplateSpec(tpl.template_spec_json);
+      const m = spec.margins_cm || { top: 2.0, bottom: 2.0, left: 2.0, right: 2.0 };
+      const marginLabel = m.top === m.left ? `${m.top}cm` : `${m.top}/${m.left}cm`;
+      const outlineHint = Array.isArray(spec.outline_headings) && spec.outline_headings.length > 0
+        ? `；骨架：${spec.outline_headings.slice(0, 5).join(" → ")}`
+        : "";
+      lines.push(
+        `- **${tpl.name}**（\`template_id=${tpl.skill_id}\` · 分类：${catMeta?.shortLabel || tpl.template_category || "作业"}${tpl.is_default_template ? " · 本类默认" : ""}）：${spec.color_mode === "editorial" ? "彩版" : "纯黑白"} ${spec.font_east_asia}${spec.body_size_pt}pt · 边距${marginLabel} · 计算${spec.calc_blank_lines}行/解答${spec.essay_blank_lines}行/压轴${spec.challenge_blank_lines}行 · ${spec.no_essay_underlines !== false ? "禁横线纯空行" : "可含横线"} · ${spec.add_solve_prefix ? "含解：" : "不加解："}${outlineHint}${tpl.description ? `。${tpl.description.slice(0, 90)}` : ""}`,
+      );
     }
   }
 
@@ -2372,6 +2403,28 @@ async function handleGet(request: Request): Promise<Response> {
       throw new ApiError(500, "db_error", `加载校本课堂评价标准失败：${stdErr.message}`);
     }
     return json({ ok: true, standards: rows || [], external_send: false });
+  }
+
+  if (mode === "doc_templates") {
+    const { data: rows, error: tplErr } = await context.adminDb
+      .from("workspace_skills")
+      .select(
+        "skill_id, name, description, content, source, enabled, skill_kind, template_category, is_default_template, template_spec_json, source_storage_path, updated_at",
+      )
+      .eq("workspace_id", context.workspaceId)
+      .eq("skill_kind", "document_template")
+      .order("is_default_template", { ascending: false })
+      .order("updated_at", { ascending: false })
+      .limit(80);
+    if (tplErr) {
+      throw new ApiError(500, "db_error", `加载文档模板库失败：${tplErr.message}`);
+    }
+    return json({
+      ok: true,
+      templates: rows || [],
+      categories: DOC_TEMPLATE_CATEGORIES,
+      external_send: false,
+    });
   }
 
   if (mode === "classroom_recordings") {
@@ -8130,6 +8183,366 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(404, "not_found", "未找到对应的校本课堂评价标准");
     }
     return json({ ok: true, standard: updated, external_send: false });
+  }
+
+  if (action === "doc_template_save") {
+    const name = text(body.name, 80);
+    if (!name) {
+      throw new ApiError(400, "invalid_request", "缺少模板名称");
+    }
+    const category: DocTemplateCategory = normalizeDocTemplateCategory(body.category ?? body.template_category);
+    const description = text(body.description, 320) || "";
+    const spec: DocumentTemplateSpec = normalizeDocumentTemplateSpec(body.template_spec ?? body.template_spec_json);
+    const customRules = typeof body.custom_rules === "string" ? body.custom_rules.trim().slice(0, 6000) : "";
+    const rawMd = typeof body.content === "string" ? body.content.trim().slice(0, 24_000) : "";
+    const content = rawMd.length >= 40
+      ? rawMd
+      : buildDocumentTemplateSkillMarkdown({ name, category, description, spec, customRules });
+
+    const reqSkillId = text(body.skill_id, 120) || "";
+    if (reqSkillId.startsWith("builtin-") || reqSkillId.startsWith("std-")) {
+      throw new ApiError(400, "reserved_skill_id", "不可覆盖系统内置技能或课堂评价标准，请使用独立的文档模板 ID");
+    }
+    const safeSkillId = reqSkillId && reqSkillId.startsWith("tpl-")
+      ? reqSkillId
+      : buildDocumentTemplateSkillId(name);
+    const isDefault = body.is_default_template === true;
+    const enabled = isDefault ? true : body.enabled !== false;
+    const sourceStoragePath = text(body.source_storage_path, 300) || "";
+
+    if (isDefault) {
+      await context.adminDb
+        .from("workspace_skills")
+        .update({ is_default_template: false, updated_at: new Date().toISOString() })
+        .eq("workspace_id", context.workspaceId)
+        .eq("skill_kind", "document_template")
+        .eq("template_category", category)
+        .neq("skill_id", safeSkillId);
+    }
+
+    const { data: saved, error: saveErr } = await context.adminDb
+      .from("workspace_skills")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          skill_id: safeSkillId,
+          name,
+          description: description || `${DOC_TEMPLATE_CATEGORIES.find((c) => c.id === category)?.label || "文档"}专属排版模板`,
+          content,
+          source: "custom",
+          enabled,
+          skill_kind: "document_template",
+          apply_to_classroom: false,
+          rubric_json: {},
+          template_category: category,
+          is_default_template: isDefault,
+          template_spec_json: spec,
+          source_storage_path: sourceStoragePath,
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,skill_id" },
+      )
+      .select(
+        "skill_id, name, description, content, source, enabled, skill_kind, template_category, is_default_template, template_spec_json, source_storage_path, updated_at",
+      )
+      .single();
+
+    if (saveErr) {
+      throw new ApiError(500, "db_error", `保存文档模板失败：${saveErr.message}`);
+    }
+    return json({ ok: true, template: saved, external_send: false });
+  }
+
+  if (action === "doc_template_toggle") {
+    const skillId = text(body.skill_id, 120);
+    if (!skillId) {
+      throw new ApiError(400, "invalid_request", "缺少 skill_id");
+    }
+    const { data: existing, error: exErr } = await context.adminDb
+      .from("workspace_skills")
+      .select("skill_id, template_category, enabled, is_default_template")
+      .eq("workspace_id", context.workspaceId)
+      .eq("skill_id", skillId)
+      .eq("skill_kind", "document_template")
+      .maybeSingle();
+    if (exErr) {
+      throw new ApiError(500, "db_error", `读取模板失败：${exErr.message}`);
+    }
+    if (!existing) {
+      throw new ApiError(404, "not_found", "未找到对应的文档模板");
+    }
+
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (typeof body.enabled === "boolean") {
+      patch.enabled = body.enabled;
+      if (!body.enabled) {
+        patch.is_default_template = false;
+      }
+    }
+    if (typeof body.is_default_template === "boolean") {
+      patch.is_default_template = body.is_default_template;
+      if (body.is_default_template) {
+        patch.enabled = true;
+        await context.adminDb
+          .from("workspace_skills")
+          .update({ is_default_template: false, updated_at: new Date().toISOString() })
+          .eq("workspace_id", context.workspaceId)
+          .eq("skill_kind", "document_template")
+          .eq("template_category", existing.template_category)
+          .neq("skill_id", skillId);
+      }
+    }
+
+    const { data: updated, error: updErr } = await context.adminDb
+      .from("workspace_skills")
+      .update(patch)
+      .eq("workspace_id", context.workspaceId)
+      .eq("skill_id", skillId)
+      .eq("skill_kind", "document_template")
+      .select(
+        "skill_id, name, description, content, enabled, skill_kind, template_category, is_default_template, template_spec_json, source_storage_path, updated_at",
+      )
+      .single();
+    if (updErr) {
+      throw new ApiError(500, "db_error", `更新模板状态失败：${updErr.message}`);
+    }
+    return json({ ok: true, template: updated, external_send: false });
+  }
+
+  if (action === "doc_template_delete") {
+    const skillId = text(body.skill_id, 120);
+    if (!skillId) {
+      throw new ApiError(400, "invalid_request", "缺少 skill_id");
+    }
+    const { error: delErr } = await context.adminDb
+      .from("workspace_skills")
+      .delete()
+      .eq("workspace_id", context.workspaceId)
+      .eq("skill_id", skillId)
+      .eq("skill_kind", "document_template");
+    if (delErr) {
+      throw new ApiError(500, "db_error", `删除文档模板失败：${delErr.message}`);
+    }
+    return json({ ok: true, deleted: true, skill_id: skillId, external_send: false });
+  }
+
+  if (action === "doc_template_extract") {
+    const rawFileB64 = typeof body.file_base64 === "string"
+      ? body.file_base64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "")
+      : "";
+    const fileName = text(body.file_name, 160) || "模板原件.docx";
+    const hintName = text(body.name, 80) || "";
+    const hintCat = body.category ? normalizeDocTemplateCategory(body.category) : null;
+    let rawText = typeof body.raw_text === "string" ? body.raw_text.trim().slice(0, 14_000) : "";
+    let imageDataUrl = typeof body.image_base64 === "string" && body.image_base64.trim().length > 32
+      ? (body.image_base64.trim().startsWith("data:")
+          ? body.image_base64.trim()
+          : `data:image/jpeg;base64,${body.image_base64.replace(/\s+/g, "")}`)
+      : "";
+    const lower = fileName.toLowerCase();
+
+    if (!rawFileB64 && !rawText && !imageDataUrl && !body.storage_path) {
+      throw new ApiError(400, "invalid_request", "请上传 .docx/.pdf/图片文件，或粘贴一段模板要求/样稿文本");
+    }
+    if (rawFileB64.length > 16 * 1024 * 1024) {
+      throw new ApiError(413, "file_too_large", "文件体积超过 10MB 上限，请压缩后上传");
+    }
+    if (lower.endsWith(".doc")) {
+      throw new ApiError(400, "unsupported_legacy_doc", "暂不支持旧版 .doc 格式，请先在 Word/WPS 中另存为 .docx 再上传");
+    }
+
+    let docxMetrics: Record<string, unknown> | null = null;
+    let sourceStoragePath = typeof body.storage_path === "string" ? body.storage_path.trim() : "";
+
+    // 1. Direct OOXML structural analysis for .docx (100% real margins/fonts/blank-runs/outline!)
+    if (lower.endsWith(".docx") && (rawFileB64.length > 16 || sourceStoragePath)) {
+      const analyzed = await callDocStudio(
+        "/analyze/docx-template",
+        {
+          workspace_id: context.workspaceId,
+          file_name: fileName,
+          ...(rawFileB64 ? { content_base64: rawFileB64 } : { storage_path: sourceStoragePath }),
+        },
+        25_000,
+      );
+      if (analyzed.ok === false) {
+        throw new ApiError(400, "docx_analyze_failed", String(analyzed.error || "解析 .docx 模板失败"));
+      }
+      docxMetrics = analyzed;
+      if (typeof analyzed.source_storage_path === "string" && analyzed.source_storage_path) {
+        sourceStoragePath = analyzed.source_storage_path;
+      }
+      if (!rawText && typeof analyzed.sample_excerpt === "string") {
+        rawText = analyzed.sample_excerpt;
+      }
+    } else if (rawFileB64.length > 16) {
+      if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp")) {
+        const mime = lower.endsWith(".png") ? "image/png" : lower.endsWith(".webp") ? "image/webp" : "image/jpeg";
+        imageDataUrl = `data:${mime};base64,${rawFileB64}`;
+      } else {
+        const parsed = await callDocStudio(
+          "/parse/document",
+          {
+            workspace_id: context.workspaceId,
+            content_base64: rawFileB64,
+            file_name: fileName,
+          },
+          25_000,
+        );
+        if (parsed.ok !== false) {
+          rawText = String(parsed.extracted_text || parsed.text || parsed.content || "").trim().slice(0, 12_000);
+          if (typeof parsed.source_storage_path === "string" && parsed.source_storage_path) {
+            sourceStoragePath = parsed.source_storage_path;
+          }
+        }
+      }
+    }
+
+    // 2. Build deterministic baseline spec from OOXML analysis (or text heuristic)
+    const baseSpecRaw =
+      docxMetrics?.recommended_template_spec && typeof docxMetrics.recommended_template_spec === "object"
+        ? (docxMetrics.recommended_template_spec as Record<string, unknown>)
+        : {};
+    let spec: DocumentTemplateSpec = normalizeDocumentTemplateSpec({
+      ...baseSpecRaw,
+      outline_headings: Array.isArray(docxMetrics?.outline_headings) ? docxMetrics.outline_headings : undefined,
+      source_file_name: fileName,
+    });
+    let resolvedCategory: DocTemplateCategory =
+      hintCat ||
+      (typeof docxMetrics?.suggested_category === "string"
+        ? normalizeDocTemplateCategory(docxMetrics.suggested_category)
+        : inferDocTemplateCategoryFromText(hintName || fileName, rawText));
+    let resolvedName =
+      hintName ||
+      fileName.replace(/\.[^.]+$/u, "").replace(/[_-]+/gu, " ").trim().slice(0, 60) ||
+      `${DOC_TEMPLATE_CATEGORIES.find((c) => c.id === resolvedCategory)?.shortLabel || "文档"}模板`;
+    let resolvedDesc = docxMetrics
+      ? `由原件「${fileName}」自动提炼：${spec.color_mode === "bw_print" ? "纯黑白印刷" : "彩色排版"}，${spec.font_east_asia} ${spec.body_size_pt}pt，${spec.no_essay_underlines !== false ? "纯空行留白无横线" : "保留横线"}。`
+      : `基于${imageDataUrl ? "模板截图" : "样稿文本"}提炼的专属排版模板。`;
+    let customRules = "";
+
+    // 3. Optional fast LLM polish for template name, description, outline & writing habits (non-blocking fallback for .docx!)
+    const quota = await resolveWorkspaceQuotaPolicy(context.adminDb, context.workspaceId, context.user.email);
+    const primaryCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
+    const fallbackCfg = quota.allow_server_default_llm ? getServerDefaultLlm() : null;
+    const llmCfg = primaryCfg || fallbackCfg;
+    if (llmCfg && (rawText || imageDataUrl)) {
+      try {
+        const promptText = `请根据老师提供的教学文档样本，提炼可复用的 Word 文档模板配置，输出严格 JSON（不要 markdown 代码块）：
+{
+  "name": "简洁易懂的模板名（≤20字）",
+  "category": "study_guide | homework | exam | lesson_plan | research | notice",
+  "description": "1句话说明适用场景与最核心的版式习惯（≤70字）",
+  "outline_headings": ["章节或模块1", "章节或模块2"],
+  "custom_rules": "3-5条简短中文写作与排版习惯（如题量分布、难度梯度、留白与命名规范）",
+  "calc_blank_lines": 5,
+  "essay_blank_lines": 6,
+  "challenge_blank_lines": 10
+}
+注意：若样本为真实中学数学学案/作业/试卷，默认纯黑白印刷、解答题纯空行不画横线、不自动加「解：」。
+${docxMetrics ? `【实测 OOXML 参数】页边距=${JSON.stringify(docxMetrics.margins_cm)} 字体=${docxMetrics.font_east_asia} ${docxMetrics.body_size_pt}pt 留白空行段=${JSON.stringify(docxMetrics.blank_runs)} 独立横线数=${docxMetrics.standalone_underline_lines} 识别大纲=${JSON.stringify(docxMetrics.outline_headings)}` : ""}
+${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
+
+        const userContent = imageDataUrl && !rawText
+          ? [
+              { type: "text", text: promptText },
+              { type: "image_url", image_url: { url: imageDataUrl } },
+            ]
+          : promptText;
+        const llmResp = await fetch(`${llmCfg.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${llmCfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: llmCfg.modelId,
+            temperature: 0.15,
+            max_tokens: 1200,
+            messages: [
+              { role: "system", content: "你只输出严格合法的 JSON 对象，不要输出任何额外文字。" },
+              { role: "user", content: userContent },
+            ],
+          }),
+          signal: AbortSignal.timeout(22_000),
+        });
+        if (llmResp.ok) {
+          const j = (await llmResp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          let txtOut = String(j?.choices?.[0]?.message?.content || "").trim();
+          txtOut = txtOut.replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "").trim();
+          const sIdx = txtOut.indexOf("{");
+          const eIdx = txtOut.lastIndexOf("}");
+          if (sIdx >= 0 && eIdx > sIdx) {
+            const parsed = JSON.parse(txtOut.slice(sIdx, eIdx + 1)) as Record<string, unknown>;
+            if (!hintName && typeof parsed.name === "string" && parsed.name.trim()) {
+              resolvedName = parsed.name.trim().slice(0, 60);
+            }
+            if (!hintCat && typeof parsed.category === "string") {
+              resolvedCategory = normalizeDocTemplateCategory(parsed.category);
+            }
+            if (typeof parsed.description === "string" && parsed.description.trim()) {
+              resolvedDesc = parsed.description.trim().slice(0, 200);
+            }
+            if (typeof parsed.custom_rules === "string" && parsed.custom_rules.trim()) {
+              customRules = parsed.custom_rules.trim().slice(0, 2000);
+            }
+            if (Array.isArray(parsed.outline_headings) && parsed.outline_headings.length > 0 && (!spec.outline_headings || spec.outline_headings.length === 0)) {
+              spec.outline_headings = parsed.outline_headings.map((x) => String(x || "").trim().slice(0, 80)).filter(Boolean).slice(0, 18);
+            }
+            if (!docxMetrics) {
+              spec = normalizeDocumentTemplateSpec({
+                ...spec,
+                ...(parsed.calc_blank_lines !== undefined ? { calc_blank_lines: parsed.calc_blank_lines } : {}),
+                ...(parsed.essay_blank_lines !== undefined ? { essay_blank_lines: parsed.essay_blank_lines } : {}),
+                ...(parsed.challenge_blank_lines !== undefined ? { challenge_blank_lines: parsed.challenge_blank_lines } : {}),
+              });
+            }
+          }
+        }
+      } catch (llmErr) {
+        console.warn("[doc_template_extract] optional LLM polish skipped:", llmErr);
+      }
+    }
+
+    const suggestedSkillId = buildDocumentTemplateSkillId(resolvedName);
+    const skillMarkdown = buildDocumentTemplateSkillMarkdown({
+      name: resolvedName,
+      category: resolvedCategory,
+      description: resolvedDesc,
+      spec,
+      customRules,
+    });
+
+    return json({
+      ok: true,
+      proposal: {
+        suggested_skill_id: suggestedSkillId,
+        name: resolvedName,
+        category: resolvedCategory,
+        description: resolvedDesc,
+        template_spec: spec,
+        custom_rules: customRules,
+        content: skillMarkdown,
+        source_storage_path: sourceStoragePath,
+        analysis_metrics: docxMetrics
+          ? {
+              page_size: docxMetrics.page_size,
+              margins_cm: docxMetrics.margins_cm,
+              font_east_asia: docxMetrics.font_east_asia,
+              body_size_pt: docxMetrics.body_size_pt,
+              line_spacing: docxMetrics.line_spacing,
+              blank_runs: docxMetrics.blank_runs,
+              standalone_underline_lines: docxMetrics.standalone_underline_lines,
+              table_count: docxMetrics.table_count,
+              formula_count: docxMetrics.formula_count,
+              image_count: docxMetrics.image_count,
+            }
+          : null,
+      },
+      external_send: false,
+    });
   }
 
   if (action === "classroom_upload_slice") {

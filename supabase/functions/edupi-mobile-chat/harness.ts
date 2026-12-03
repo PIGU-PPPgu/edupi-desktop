@@ -357,13 +357,17 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
   },
   {
     skill_id: "builtin-word-exam-design",
-    name: "Word 教案/试卷/正式通知排版与原件精修",
-    description: "支持使用 edupi_edit_docx 原位无损修改老师上传的原版 .docx（100% 保留 MathType/OMML 公式与插图，一键去答案/调间距/留白/拆学生教师卷），以及使用 edupi_generate_word 从零新建精排 A4 .docx。",
-    content: `# Word (.docx) 专业文档制作与原件无损精修规范
-1. **修改老师已上传的原版 .docx（最高优先级，需满足路径前提）**：**仅当**对话上下文中明确包含 \`[原文件存储路径: ...]\` 或已通过 \`edupi_materials\` 确认存在对应 \`.docx\` 的 \`material_id\` 时，才调用 \`edupi_edit_docx\` 在原 OOXML 上原位修改（100% 保留原卷公式与插图，2 秒产出真实 \`.docx\`，严禁用 Python 沙箱重试）。**若历史对话不含 \`[原文件存储路径: ...]\` 且材料库无对应原件，严禁猜测路径或试探调用 \`edupi_edit_docx\`，直接调用 \`edupi_generate_word\` 生成新版 .docx 即可。**
-2. 当老师要求从零「做成 Word / 导出 docx / 出新卷子 / 写正式教案文档 / 发家长通知文档」或旧会话无原件路径时，直接调用 \`edupi_generate_word\` 生成真实 \`.docx\` 文件。
-3. 试卷/随堂测新建时设置 \`include_exam_header: true\`，并把核对过的答案与解析放入 \`answer_key\` 字段（自动另起一页）。
-4. 工具返回后，务必在回复中原样保留全部 \`edupi-file\` 卡片代码块。`,
+    name: "Word 学案/作业/试卷黑白印刷排版与原件精修",
+    description: "按真实中小学黑白印刷标准生成 A4 Word (.docx)：解答题纯空行留白、严禁画横线、不加「解：」、自动套用老师已设定的文档模板；支持 edupi_edit_docx 原位无损修改原版 .docx（100% 保留公式与插图）。",
+    content: `# Word (.docx) 学校黑白印刷排版与原件无损精修规范
+1. **解答题留白铁律（最高优先级）**：
+   - 解答题、计算题、应用题、证明题、作图题 **严禁画横线（禁止 ________ / ————）**，必须留出真实空行（在正文中可用 \`[[留白:6]]\` / \`[[留白:10]]\` / \`[[留白:16]]\` 精确控制，或传 \`calc_blank_lines\` / \`essay_blank_lines\` / \`challenge_blank_lines\`）。
+   - **默认纯空行，严禁自动加「解：」**（仅当老师明确说要加「解：」时才设 \`add_solve_prefix: true\`）。
+   - 若老师说「题目之间不要段落间距，直接空白行就行」：改原件调用 \`edupi_edit_docx(question_spacing_pt=0, question_blank_lines=1)\`，新出稿调用 \`edupi_generate_word(question_spacing_pt=0, question_blank_lines=1)\`。
+2. **默认纯黑白学校印刷风**：宋体/新宋体五号（10.5pt）+ Times New Roman，段前后距 0pt，无水印页眉，不套用花哨彩色标题；只有老师明确要求彩版或海报风时才设 \`color_mode="editorial"\`。
+3. **自动套用老师的分类模板**：若老师工作区已启用某类默认文档模板（学案/作业/试卷/教案/校本教研），请按模板章节骨架组织正文并在 \`edupi_generate_word\` 中传对应 \`template_category\` 或 \`template_id\`，云端排版引擎会自动锁定页边距、字体与留白行数。
+4. **修改已上传原版 .docx**：**仅当**对话上下文含 \`[原文件存储路径: ...]\` 或材料库存在真实 \`.docx\` 的 \`material_id\` 时才调用 \`edupi_edit_docx\`（支持去答案、题间空行 \`question_blank_lines\`、解答题留白 \`answer_blank_lines\`、去横线 \`strip_essay_underlines\`、去水印、转黑白、拆学生/教师卷）；无原件路径时直接调 \`edupi_generate_word\`。
+5. 试卷/作业新建时设 \`include_exam_header: true\`（自动排版为紧凑单行「标题 班级 姓名」），核对过的答案与解析放入 \`answer_key\`（自动另起一页）。工具返回后必须原样保留全部 \`edupi-file\` 卡片代码块。`,
   },
   {
     skill_id: "builtin-ppt-courseware",
@@ -735,6 +739,245 @@ export function buildClassroomStandardSkillMarkdown(rubric: ClassroomStandardRub
   return lines.join("\n");
 }
 
+export type DocTemplateCategory =
+  | "study_guide"
+  | "homework"
+  | "exam"
+  | "lesson_plan"
+  | "research"
+  | "notice";
+
+export const DOC_TEMPLATE_CATEGORIES: ReadonlyArray<{
+  id: DocTemplateCategory;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  { id: "study_guide", label: "学案 / 导学案", shortLabel: "学案", description: "课时学案、合作探究、假期实践学案" },
+  { id: "homework", label: "日常 / 分层作业", shortLabel: "作业", description: "同步练习、A/B/C 分层补充作业、培优作业" },
+  { id: "exam", label: "试卷 / 小测", shortLabel: "试卷", description: "单元测试、期中期末模拟卷、随堂小测" },
+  { id: "lesson_plan", label: "教案 / 教学设计", shortLabel: "教案", description: "40 分钟教学设计、公开课教案与板书" },
+  { id: "research", label: "校本 / 教研材料", shortLabel: "校本教研", description: "校本课程纲要、课题申报、教研汇报" },
+  { id: "notice", label: "家校 / 通知文档", shortLabel: "通知", description: "告家长书、活动回执、正式书面通知" },
+];
+
+export interface DocumentTemplateSpec {
+  preset?: string;
+  color_mode?: "bw_print" | "editorial";
+  page_layout?: "a4_portrait" | "a3_two_col" | "b4_two_col";
+  margins_cm?: { top: number; bottom: number; left: number; right: number };
+  font_east_asia?: string;
+  font_ascii?: string;
+  body_size_pt?: number;
+  title_size_pt?: number;
+  line_spacing?: number;
+  paragraph_before_pt?: number;
+  paragraph_after_pt?: number;
+  header_style?: "single_line_compact" | "two_line_lesson" | "exam_full" | "centered_title" | "none";
+  show_watermark_header?: boolean;
+  header_text?: string;
+  show_page_number_footer?: boolean;
+  no_essay_underlines?: boolean;
+  preserve_blank_lines?: boolean;
+  question_blank_lines?: number;
+  calc_blank_lines?: number;
+  essay_blank_lines?: number;
+  challenge_blank_lines?: number;
+  add_solve_prefix?: boolean;
+  outline_headings?: string[];
+  source_file_name?: string;
+}
+
+export function normalizeDocTemplateCategory(raw: unknown): DocTemplateCategory {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "study_guide" || s === "学案" || s === "导学案") return "study_guide";
+  if (s === "homework" || s === "作业" || s === "分层作业" || s === "补充作业") return "homework";
+  if (s === "exam" || s === "试卷" || s === "小测" || s === "测验") return "exam";
+  if (s === "lesson_plan" || s === "教案" || s === "教学设计") return "lesson_plan";
+  if (s === "research" || s === "校本" || s === "教研" || s === "校本教研") return "research";
+  if (s === "notice" || s === "通知" || s === "家校") return "notice";
+  return "homework";
+}
+
+export function normalizeDocumentTemplateSpec(raw: unknown): DocumentTemplateSpec {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const clampNum = (v: unknown, lo: number, hi: number, fallback: number): number => {
+    const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(lo, Math.min(hi, Math.round(n * 100) / 100));
+  };
+  const clampInt = (v: unknown, lo: number, hi: number, fallback: number): number => {
+    const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(lo, Math.min(hi, Math.round(n)));
+  };
+
+  const rawMargins = obj.margins_cm && typeof obj.margins_cm === "object"
+    ? (obj.margins_cm as Record<string, unknown>)
+    : null;
+  const singleMargin = typeof obj.margin_cm === "number" ? clampNum(obj.margin_cm, 0.8, 4.0, 2.0) : null;
+  const margins_cm = {
+    top: clampNum(rawMargins?.top ?? singleMargin, 0.8, 4.0, 2.0),
+    bottom: clampNum(rawMargins?.bottom ?? singleMargin, 0.8, 4.0, 2.0),
+    left: clampNum(rawMargins?.left ?? singleMargin, 0.8, 4.0, 2.0),
+    right: clampNum(rawMargins?.right ?? singleMargin, 0.8, 4.0, 2.0),
+  };
+
+  const rawLayout = String(obj.page_layout || "a4_portrait").trim().toLowerCase();
+  const page_layout: DocumentTemplateSpec["page_layout"] =
+    rawLayout === "a3_two_col" || rawLayout === "b4_two_col" ? rawLayout : "a4_portrait";
+
+  const rawColor = String(obj.color_mode || "bw_print").trim().toLowerCase();
+  const color_mode: DocumentTemplateSpec["color_mode"] = rawColor === "editorial" ? "editorial" : "bw_print";
+
+  const rawHeader = String(obj.header_style || "single_line_compact").trim().toLowerCase();
+  const header_style: DocumentTemplateSpec["header_style"] =
+    rawHeader === "two_line_lesson" ||
+    rawHeader === "exam_full" ||
+    rawHeader === "centered_title" ||
+    rawHeader === "none"
+      ? rawHeader
+      : "single_line_compact";
+
+  const outline_headings = Array.isArray(obj.outline_headings)
+    ? obj.outline_headings.map((x) => String(x || "").trim().slice(0, 80)).filter(Boolean).slice(0, 24)
+    : undefined;
+
+  return {
+    preset: typeof obj.preset === "string" && obj.preset.trim() ? obj.preset.trim().slice(0, 40) : "school_bw_print",
+    color_mode,
+    page_layout,
+    margins_cm,
+    font_east_asia: typeof obj.font_east_asia === "string" && obj.font_east_asia.trim()
+      ? obj.font_east_asia.trim().slice(0, 40)
+      : "宋体",
+    font_ascii: typeof obj.font_ascii === "string" && obj.font_ascii.trim()
+      ? obj.font_ascii.trim().slice(0, 40)
+      : "Times New Roman",
+    body_size_pt: clampNum(obj.body_size_pt, 8.0, 18.0, 10.5),
+    title_size_pt: clampNum(obj.title_size_pt, 11.0, 26.0, 15.0),
+    line_spacing: clampNum(obj.line_spacing, 1.0, 2.6, 1.45),
+    paragraph_before_pt: clampNum(obj.paragraph_before_pt, 0.0, 24.0, 0.0),
+    paragraph_after_pt: clampNum(obj.paragraph_after_pt, 0.0, 24.0, 0.0),
+    header_style,
+    show_watermark_header: obj.show_watermark_header === true,
+    header_text: typeof obj.header_text === "string" ? obj.header_text.trim().slice(0, 80) : "",
+    show_page_number_footer: obj.show_page_number_footer === true,
+    no_essay_underlines: obj.no_essay_underlines !== false,
+    preserve_blank_lines: obj.preserve_blank_lines !== false,
+    question_blank_lines: clampInt(obj.question_blank_lines, 0, 12, 0),
+    calc_blank_lines: clampInt(obj.calc_blank_lines, 0, 20, 5),
+    essay_blank_lines: clampInt(obj.essay_blank_lines, 0, 24, 6),
+    challenge_blank_lines: clampInt(obj.challenge_blank_lines, 0, 28, 10),
+    add_solve_prefix: obj.add_solve_prefix === true,
+    ...(outline_headings && outline_headings.length > 0 ? { outline_headings } : {}),
+    ...(typeof obj.source_file_name === "string" && obj.source_file_name.trim()
+      ? { source_file_name: obj.source_file_name.trim().slice(0, 120) }
+      : {}),
+  };
+}
+
+export function buildDocumentTemplateSkillId(templateName: string): string {
+  const norm = templateName.trim().replace(/\s+/gu, "");
+  const slugBase = norm.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 20);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (const ch of norm) {
+    const cp = ch.codePointAt(0) ?? 0;
+    h1 = Math.imul(h1 ^ cp, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((cp << 5) | (cp >>> 3)), 0x85ebca6b) >>> 0;
+  }
+  const hashPart = `${h1.toString(36).slice(0, 5)}${h2.toString(36).slice(0, 5)}`;
+  return `tpl-${slugBase ? `${slugBase}-` : ""}${hashPart}`;
+}
+
+export function buildDocumentTemplateSkillMarkdown(params: {
+  name: string;
+  category: DocTemplateCategory;
+  description?: string;
+  spec: DocumentTemplateSpec;
+  customRules?: string;
+}): string {
+  const catLabel = DOC_TEMPLATE_CATEGORIES.find((c) => c.id === params.category)?.label || params.category;
+  const s = params.spec;
+  const m = s.margins_cm || { top: 2.0, bottom: 2.0, left: 2.0, right: 2.0 };
+  const marginText = m.top === m.bottom && m.left === m.right && m.top === m.left
+    ? `${m.top}cm`
+    : `上下 ${m.top}cm / 左右 ${m.left}cm`;
+  const lines: string[] = [
+    `# ${params.name}（${catLabel}模板）`,
+    "",
+    params.description?.trim() || `老师专属的「${catLabel}」Word 排版与结构模板，调用 edupi_generate_word 时会自动套用下方版式参数。`,
+    "",
+    "## 机器强约束版式参数（由云端 Word 引擎强制执行）",
+    `- 纸张与色彩：${s.page_layout === "a3_two_col" ? "A3 横向双栏" : s.page_layout === "b4_two_col" ? "B4 横向双栏" : "A4 竖版单栏"} · ${s.color_mode === "editorial" ? "彩色排布" : "纯黑白印刷"} · 页边距 ${marginText}`,
+    `- 字体与行距：${s.font_east_asia || "宋体"} ${s.body_size_pt || 10.5}pt + ${s.font_ascii || "Times New Roman"}，${s.line_spacing || 1.45} 倍行距，段前 ${s.paragraph_before_pt ?? 0}pt / 段后 ${s.paragraph_after_pt ?? 0}pt`,
+    `- 留白规则：${s.no_essay_underlines !== false ? "**严禁解答题画横线**，一律纯空行留白" : "保留必要横线"}；${s.add_solve_prefix ? "解答题首行带「解：」" : "**不自动加「解：」**"}；题间空行 ${s.question_blank_lines ?? 0} 行 / 计算 ${s.calc_blank_lines ?? 5} 行 / 解答 ${s.essay_blank_lines ?? 6} 行 / 压轴 ${s.challenge_blank_lines ?? 10} 行`,
+    `- 页眉页脚：${s.header_text ? `页眉「${s.header_text}」` : "无水印页眉"} · ${s.show_page_number_footer ? "页脚「第 X 页 共 Y 页」" : "无页码页脚"}`,
+  ];
+  if (Array.isArray(s.outline_headings) && s.outline_headings.length > 0) {
+    lines.push("", "## 推荐章节与版块骨架");
+    s.outline_headings.slice(0, 12).forEach((h, i) => {
+      lines.push(`${i + 1}. ${h}`);
+    });
+  }
+  if (params.customRules?.trim()) {
+    lines.push("", "## 老师补充要求", params.customRules.trim());
+  }
+  return lines.join("\n");
+}
+
+export function inferDocTemplateCategoryFromText(title: string, content = "", materialKind = ""): DocTemplateCategory {
+  const hay = `${title} ${content.slice(0, 400)} ${materialKind}`.toLowerCase();
+  if (/(期末|期中|模拟卷|单元测试|月考|检测卷|试卷|考卷)/u.test(hay)) return "exam";
+  if (/(课时学案|导学案|实践学案|建模学案|学案|探究单)/u.test(hay)) return "study_guide";
+  if (/(教案|教学设计|说课稿)/u.test(hay)) return "lesson_plan";
+  if (/(校本|课题|教研|课程纲要|工作总结|汇报材料)/u.test(hay)) return "research";
+  if (/(告家长书|家长会通知|书面通知|活动回执)/u.test(hay)) return "notice";
+  return "homework";
+}
+
+export function resolveMatchingDocumentTemplate(params: {
+  templates: WorkspaceSkillRow[];
+  explicitTemplateId?: string;
+  explicitCategory?: string;
+  title?: string;
+  content?: string;
+  materialKind?: string;
+}): WorkspaceSkillRow | null {
+  const active = params.templates.filter((t) => t.skill_kind === "document_template" && t.enabled !== false);
+  if (active.length === 0) return null;
+
+  const expId = (params.explicitTemplateId || "").trim();
+  if (expId) {
+    const byId = active.find((t) => t.skill_id === expId || t.name === expId || t.name.includes(expId));
+    if (byId) return byId;
+  }
+
+  const title = (params.title || "").trim();
+  // Specific sub-template keyword hits before generic category default (e.g. "培优" or "假期实践")
+  if (title) {
+    if (/(培优|压轴)/u.test(title)) {
+      const special = active.find((t) => /(培优|压轴)/u.test(t.name));
+      if (special) return special;
+    }
+    if (/(假期|实践|项目式|建模)/u.test(title)) {
+      const special = active.find((t) => /(假期|实践|项目式|建模)/u.test(t.name));
+      if (special) return special;
+    }
+  }
+
+  const cat: DocTemplateCategory = params.explicitCategory
+    ? normalizeDocTemplateCategory(params.explicitCategory)
+    : inferDocTemplateCategoryFromText(title, params.content || "", params.materialKind || "");
+
+  const inCat = active.filter((t) => t.template_category === cat);
+  if (inCat.length > 0) {
+    return inCat.find((t) => t.is_default_template) || inCat[0];
+  }
+  return active.find((t) => t.is_default_template) || null;
+}
+
 export interface WorkspaceSkillRow {
   skill_id: string;
   name: string;
@@ -742,9 +985,13 @@ export interface WorkspaceSkillRow {
   content: string;
   source: string;
   enabled: boolean;
-  skill_kind?: "general" | "classroom_standard";
+  skill_kind?: "general" | "classroom_standard" | "document_template";
   apply_to_classroom?: boolean;
   rubric_json?: ClassroomStandardRubric | Record<string, unknown>;
+  template_category?: DocTemplateCategory | "";
+  is_default_template?: boolean;
+  template_spec_json?: DocumentTemplateSpec | Record<string, unknown>;
+  source_storage_path?: string;
   updated_at?: string;
 }
 
@@ -765,7 +1012,8 @@ export interface WorkspaceMcpServerRow {
 type AdminDb = any;
 
 export async function ensureBuiltinSkills(adminDb: AdminDb, workspaceId: string): Promise<WorkspaceSkillRow[]> {
-  let selCols = "skill_id,name,description,content,source,enabled,skill_kind,apply_to_classroom,rubric_json,updated_at";
+  let selCols =
+    "skill_id,name,description,content,source,enabled,skill_kind,apply_to_classroom,rubric_json,template_category,is_default_template,template_spec_json,source_storage_path,updated_at";
   let { data, error } = await adminDb
     .from("workspace_skills")
     .select(selCols)
@@ -773,7 +1021,17 @@ export async function ensureBuiltinSkills(adminDb: AdminDb, workspaceId: string)
     .order("updated_at", { ascending: false });
 
   if (error) {
-    // Graceful fallback if PostgREST schema cache lags behind a migration
+    selCols = "skill_id,name,description,content,source,enabled,skill_kind,apply_to_classroom,rubric_json,updated_at";
+    const fb1 = await adminDb
+      .from("workspace_skills")
+      .select(selCols)
+      .eq("workspace_id", workspaceId)
+      .order("updated_at", { ascending: false });
+    data = fb1.data;
+    error = fb1.error;
+  }
+  if (error) {
+    // Graceful fallback if PostgREST schema cache lags behind migrations
     selCols = "skill_id,name,description,content,source,enabled,updated_at";
     const fb = await adminDb
       .from("workspace_skills")
@@ -1212,20 +1470,36 @@ export function buildCloudToolsForTurn(params: {
               },
               answer_blank_lines: {
                 type: "integer",
-                description: "在每道解答题/计算题后自动插入的答题留白行数（推荐 4-8；0 表示不插入）",
+                description: "在每道解答题/计算题后自动插入的纯空白行数（推荐 4-16；0 表示不插入）",
+              },
+              question_blank_lines: {
+                type: "integer",
+                description: "在每一道编号题目后（含选择/填空题）统一插入的真实空白行数（老师说「题目之间不要间距，直接空白行」时传 1 或 2 并配合 question_spacing_pt: 0）",
               },
               blank_lines_scope: {
                 type: "string",
                 enum: ["essay", "all"],
-                description: "留白生效范围：essay=仅解答题/计算题（默认）；all=全部编号题目",
+                description: "answer_blank_lines 生效范围：essay=仅解答题/计算题（默认）；all=全部编号题目",
               },
               add_solve_prefix: {
                 type: "boolean",
-                description: "是否在解答题首行留白前自动添加「解：」（默认 answer_blank_lines>=3 时为 true）",
+                description: "是否在解答题首行留白前添加「解：」（默认 false，即纯空行不加「解：」）",
+              },
+              strip_essay_underlines: {
+                type: "boolean",
+                description: "设为 true 时自动把解答题中的独立横线（________）替换成真实空白行（保留填空题题干中的横线）",
+              },
+              remove_watermark_header: {
+                type: "boolean",
+                description: "设为 true 时清除页眉中的 EduPi 水印字样",
+              },
+              bw_print: {
+                type: "boolean",
+                description: "设为 true 时统一转为纯黑白印刷文字颜色",
               },
               question_spacing_pt: {
                 type: "number",
-                description: "题与题之间的段前间距（磅，推荐 12-18，让题干清爽拉开距离）",
+                description: "题与题之间的段前段后间距（磅；传 0 表示严格 0pt 无额外段距，改用空白行分隔）",
               },
               line_spacing: {
                 type: "number",
@@ -1270,16 +1544,56 @@ export function buildCloudToolsForTurn(params: {
         type: "function",
         function: {
           name: "edupi_generate_word",
-          description: "在云端直接生成精排 A4 Word (.docx) 文件（教案、试卷、练习单、家长通知书等）并上传材料库，返回可下载与一键发微信的 edupi-file 卡片。",
+          description: "在云端直接生成学校黑白印刷级 Word (.docx) 文件（课时学案、分层作业、单元测试卷、教案、校本材料等）并自动套用老师已启用的分类文档模板。默认纯黑白、宋体/新宋体五号 10.5pt、0pt 段距、无水印页眉、解答题纯空行留白（严禁画横线、默认不加「解：」）。返回可下载与一键发微信的 edupi-file 卡片。",
           parameters: {
             type: "object",
             properties: {
               title: { type: "string", description: "文档主标题" },
-              subtitle: { type: "string", description: "可选副标题（如年级/学科/课时）" },
+              subtitle: { type: "string", description: "可选副标题（如章名/年级/学科/课时）" },
               meta_line: { type: "string", description: "可选元信息栏" },
-              include_exam_header: { type: "boolean", description: "试卷/随堂测设为 true，自动加入班级姓名得分栏" },
-              content_markdown: { type: "string", description: "完整 Markdown 正文（支持标题、列表、表格、加粗）" },
+              include_exam_header: { type: "boolean", description: "作业/试卷/随堂测设为 true，自动在顶部加入紧凑「班级 姓名」栏" },
+              content_markdown: {
+                type: "string",
+                description: "完整 Markdown 正文（支持标题、列表、表格、加粗；可用 [[留白:6]] / [[留白:10]] / [[留白:16]] 精确插入真实空行，用 [[分页]] 换页；解答题严禁画 ________ 横线，也不要手写「解：」）",
+              },
               answer_key: { type: "string", description: "可选参考答案与解析（自动另起一页排版）" },
+              template_id: { type: "string", description: "可选：指定老师文档模板库中的 skill_id（如 tpl-...）或模板名称" },
+              template_category: {
+                type: "string",
+                enum: ["study_guide", "homework", "exam", "lesson_plan", "research", "notice"],
+                description: "可选：文档分类，自动套用该类已启用的默认模板",
+              },
+              style_preset: {
+                type: "string",
+                enum: [
+                  "school_bw_print",
+                  "homework_compact",
+                  "homework_challenge",
+                  "study_guide_lesson",
+                  "exam_formal",
+                  "project_study_guide",
+                  "research_formal",
+                  "editorial_color",
+                ],
+                description: "可选：版式预设（默认按老师启用模板或 school_bw_print 黑白印刷）",
+              },
+              color_mode: {
+                type: "string",
+                enum: ["bw_print", "editorial"],
+                description: "可选：bw_print=纯黑白印刷（默认）；editorial=彩色排布",
+              },
+              question_blank_lines: {
+                type: "integer",
+                description: "可选：每道题之间的统一空白行数（如老师说「不要间距只要空白行」时传 1 或 2，并配合 question_spacing_pt: 0）",
+              },
+              calc_blank_lines: { type: "integer", description: "可选：计算/解方程题默认留白空行数（通常 4-8）" },
+              essay_blank_lines: { type: "integer", description: "可选：解答/应用/探究题默认留白空行数（通常 6-12）" },
+              challenge_blank_lines: { type: "integer", description: "可选：压轴/作图/多问综合题默认留白空行数（通常 10-18）" },
+              question_spacing_pt: { type: "number", description: "可选：段落额外间距（默认 0pt，纯空行分隔）" },
+              no_essay_underlines: { type: "boolean", description: "默认 true：强制剥离解答题独立横线并转为纯空行" },
+              add_solve_prefix: { type: "boolean", description: "默认 false：纯空行留白，不自动添加「解：」" },
+              margin_cm: { type: "number", description: "可选：统一页边距（厘米，如 1.27 或 2.0）" },
+              page_layout: { type: "string", enum: ["a4_portrait", "a3_two_col", "b4_two_col"] },
               subject: { type: "string", description: "可选学科" },
               class_name: { type: "string", description: "可选班级" },
             },
@@ -3044,21 +3358,77 @@ export async function executeHarnessTool(params: {
         });
       }
     }
+    let appliedTemplate: { skill_id: string; name: string; category: string } | null = null;
+    const studioPayload: Record<string, unknown> = {
+      ...args,
+      workspace_id: workspaceId,
+      session_id: sessionId,
+      task_id: linkedTaskId,
+      ...(customOpenAiApiKey ? { custom_openai_api_key: customOpenAiApiKey } : {}),
+    };
+
+    if (name === "edupi_generate_word") {
+      try {
+        const { data: tplRows } = await adminDb
+          .from("workspace_skills")
+          .select("skill_id,name,description,content,source,enabled,skill_kind,template_category,is_default_template,template_spec_json,source_storage_path,updated_at")
+          .eq("workspace_id", workspaceId)
+          .eq("skill_kind", "document_template")
+          .eq("enabled", true)
+          .order("is_default_template", { ascending: false })
+          .order("updated_at", { ascending: false })
+          .limit(30);
+        const activeTemplates = Array.isArray(tplRows) ? (tplRows as WorkspaceSkillRow[]) : [];
+        const matched = resolveMatchingDocumentTemplate({
+          templates: activeTemplates,
+          explicitTemplateId: typeof args.template_id === "string" ? args.template_id : undefined,
+          explicitCategory: typeof args.template_category === "string" ? args.template_category : undefined,
+          title: typeof args.title === "string" ? args.title : "",
+          content: typeof args.content_markdown === "string" ? args.content_markdown : "",
+          materialKind: typeof args.material_kind === "string" ? args.material_kind : "",
+        });
+        if (matched) {
+          const normalizedSpec = normalizeDocumentTemplateSpec(matched.template_spec_json);
+          studioPayload.template_spec = normalizedSpec;
+          if (!studioPayload.style_preset && normalizedSpec.preset) {
+            studioPayload.style_preset = normalizedSpec.preset;
+          }
+          if (
+            studioPayload.include_exam_header === undefined &&
+            (matched.template_category === "homework" || matched.template_category === "exam")
+          ) {
+            studioPayload.include_exam_header = true;
+          }
+          appliedTemplate = {
+            skill_id: matched.skill_id,
+            name: matched.name,
+            category: String(matched.template_category || "homework"),
+          };
+        }
+      } catch (tplErr) {
+        console.warn("[edupi_generate_word] load active document templates skipped:", tplErr);
+      }
+      // Always honor teacher defaults unless explicitly overridden by tool arguments
+      if (studioPayload.no_essay_underlines === undefined) {
+        studioPayload.no_essay_underlines = true;
+      }
+      if (studioPayload.add_solve_prefix === undefined) {
+        studioPayload.add_solve_prefix = false;
+      }
+    }
+
     const res = await callDocStudio(
       endpointMap[name],
-      {
-        ...args,
-        workspace_id: workspaceId,
-        session_id: sessionId,
-        task_id: linkedTaskId,
-        ...(customOpenAiApiKey ? { custom_openai_api_key: customOpenAiApiKey } : {}),
-      },
+      studioPayload,
       name === "edupi_generate_image" && args.mode === "ai"
         ? 70_000
         : name === "edupi_generate_audio"
           ? 60_000
           : 45_000,
     );
+    if (appliedTemplate && res && typeof res === "object") {
+      res.applied_template = appliedTemplate;
+    }
     return JSON.stringify(res);
   }
 
@@ -3722,7 +4092,7 @@ export async function executeHarnessTool(params: {
     const VALID_PROVIDERS = new Set(["openai-mini", "openai-pro", "qwen"]);
     const VALID_NAV_TARGETS = new Set([
       "home", "classes", "homeroom", "tasks", "workbench", "chat",
-      "classroom_live", "schedule", "settings", "zhixue", "question_bank", "student",
+      "classroom_live", "schedule", "settings", "zhixue", "question_bank", "student", "templates",
     ]);
     const VALID_SHEETS = new Set([
       "quick_snap", "global_search", "classroom_standards", "ai_config", "delivery_policy",
