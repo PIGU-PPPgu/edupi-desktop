@@ -60,6 +60,7 @@ for (const requiredCoreV2 of [
   "skills/edu-chem-reaction/SKILL.md",
   "skills/auto-exam-anxiety-response/SKILL.md",
   "skills/_shared/VOICE_ANCHOR.md",
+  "packages/l5-engine/dist/l5-daemon-bundle.mjs",
 ]) {
   assert.equal(
     fs.existsSync(path.join(stagedCoreRoot, requiredCoreV2)),
