@@ -3777,6 +3777,7 @@ export type DocTemplateCategory =
 
 export interface DocumentTemplateSpec {
   preset?: string;
+  output_format?: 'latex_pdf' | 'word_docx';
   color_mode?: 'bw_print' | 'editorial';
   page_layout?: 'a4_portrait' | 'a3_two_col' | 'b4_two_col';
   margins_cm?: { top: number; bottom: number; left: number; right: number };

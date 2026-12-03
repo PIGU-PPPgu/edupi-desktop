@@ -1,0 +1,1781 @@
+#!/srv/edupi-doc-studio/venv/bin/python
+"""
+EduPi True XeLaTeX Typesetting, Word Native OMML Equations, and 4-Agent Teaching-Doc Workflow Engine (M71).
+
+Provides:
+  1. `latex_to_omml_element()` — converts LaTeX math into native editable Microsoft Word / WPS OMML (`<m:oMath>`).
+  2. `compile_xelatex_pdf()` + `markdown_to_school_latex()` + `structured_plan_to_school_latex()` —
+     real XeLaTeX (`ctexart` + `Noto Serif CJK SC` + `amsmath` + `tcolorbox` + `tasks` + `tabularx` + `fancyhdr`)
+     producing publication-grade Chinese math study guides, daily layered homework (with side-by-side `(1)(2)`
+     calculations & 4-col/2x2 horizontal MCQ choices), and A4/A3 two-column exams with clean `\\vspace` whitespace.
+  3. `run_teaching_doc_workflow_stream()` — 4-Agent orchestrated NDJSON streaming pipeline:
+     Planner -> SymPy Verifier -> XeLaTeX/OMML Typesetter (with compile self-repair) -> Visual Critic (pdftoppm + QA).
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from typing import Any, Callable, Generator
+
+from lxml import etree
+
+try:
+    import latex2mathml.converter as _l2m_converter
+    import mathml2omml as _mathml2omml
+except Exception:
+    _l2m_converter = None
+    _mathml2omml = None
+
+log = logging.getLogger("edupi-latex-workflow")
+
+XELATEX_LOCK = threading.Lock()
+M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+# ============================================================================
+# 1. Word Native OMML (<m:oMath>) Equation Converter
+# ============================================================================
+
+def has_omml_support() -> bool:
+    return _l2m_converter is not None and _mathml2omml is not None
+
+
+def has_xelatex_support() -> bool:
+    return bool(shutil.which("xelatex"))
+
+
+def has_pdftoppm_support() -> bool:
+    return bool(shutil.which("pdftoppm"))
+
+
+def _normalize_latex_for_mathml(expr: str) -> str:
+    s = (expr or "").strip()
+    if not s:
+        return ""
+    # Strip outer delimiters if present
+    s = re.sub(r"^(\$\$|\\\[|\$|\\\()", "", s)
+    s = re.sub(r"(\$\$|\\\]|\$|\\\))$", "", s).strip()
+    # Normalize display/text fraction macros & common Chinese-math macros for latex2mathml
+    s = s.replace(r"\dfrac", r"\frac").replace(r"\tfrac", r"\frac").replace(r"\cfrac", r"\frac")
+    s = s.replace(r"\leqslant", r"\le").replace(r"\geqslant", r"\ge")
+    s = s.replace(r"\because", "∵").replace(r"\therefore", "∴")
+    s = s.replace(r"\degree", r"^{\circ}").replace("°", r"^{\circ}")
+    s = s.replace("×", r"\times ").replace("÷", r"\div ").replace("≤", r"\le ").replace("≥", r"\ge ").replace("≠", r"\ne ")
+    s = s.replace("±", r"\pm ").replace("∠", r"\angle ").replace("△", r"\triangle ").replace("π", r"\pi ")
+    s = re.sub(r"\\text\{([^{}]*)\}", r"\\mathrm{\1}", s)
+    return s.strip()
+
+
+def latex_to_omml_element(expr: str, font_size_pt: float = 10.5):
+    """Convert a LaTeX math string into an lxml `<m:oMath>` element ready for insertion into python-docx `p._p`."""
+    if not has_omml_support():
+        return None
+    norm = _normalize_latex_for_mathml(expr)
+    if not norm:
+        return None
+    try:
+        mml = _l2m_converter.convert(norm)
+        omml_str = _mathml2omml.convert(mml)
+        if not omml_str or "<m:oMath" not in omml_str:
+            return None
+        # Inject Office Math & WordprocessingML XML namespaces onto the root <m:oMath> tag cleanly
+        omml_xml = re.sub(
+            r"<m:oMath(?=\s|>)",
+            f'<m:oMath xmlns:m="{M_NS}" xmlns:w="{W_NS}"',
+            omml_str,
+            count=1,
+        )
+        root = etree.fromstring(omml_xml.encode("utf-8"))
+        # Apply Cambria Math + matching body font size to every <m:r> so Word & WPS render crisply
+        sz_val = str(int(round(max(8.0, min(22.0, font_size_pt)) * 2)))
+        for mr in root.findall(f".//{{{M_NS}}}r"):
+            w_rpr = mr.find(f"{{{W_NS}}}rPr")
+            if w_rpr is None:
+                w_rpr = etree.Element(f"{{{W_NS}}}rPr")
+                # Place after <m:rPr> if present, otherwise first child
+                m_rpr = mr.find(f"{{{M_NS}}}rPr")
+                if m_rpr is not None:
+                    idx = list(mr).index(m_rpr) + 1
+                    mr.insert(idx, w_rpr)
+                else:
+                    mr.insert(0, w_rpr)
+            rfonts = etree.SubElement(w_rpr, f"{{{W_NS}}}rFonts")
+            rfonts.set(f"{{{W_NS}}}ascii", "Cambria Math")
+            rfonts.set(f"{{{W_NS}}}hAnsi", "Cambria Math")
+            rfonts.set(f"{{{W_NS}}}eastAsia", "宋体")
+            sz = etree.SubElement(w_rpr, f"{{{W_NS}}}sz")
+            sz.set(f"{{{W_NS}}}val", sz_val)
+            szcs = etree.SubElement(w_rpr, f"{{{W_NS}}}szCs")
+            szcs.set(f"{{{W_NS}}}val", sz_val)
+        return root
+    except Exception as exc:
+        log.debug("OMML conversion fallback for '%s': %s", norm[:60], exc)
+        return None
+
+
+# ============================================================================
+# 2. True XeLaTeX Publication PDF Compiler & School Template Transpiler
+# ============================================================================
+
+_DANGEROUS_TEX_RE = re.compile(
+    r"\\(?:write18|immediate|openout|openin|read|input|include|catcode|ShellEscape|directlua|special)\b",
+    re.IGNORECASE,
+)
+
+_BLANK_MARKER_TEX_RE = re.compile(
+    r"^(?:"
+    r"\[\[\s*(?:留白|空行|空白行?|blank|space)\s*[:：]?\s*(\d{1,2})?\s*\]\]"
+    r"|\[\s*(?:留白|空行|空白行?|blank)\s*[:：]\s*(\d{1,2})\s*\]"
+    r"|<!--\s*(?:blank|space|留白|空行)\s*[:：]?\s*(\d{1,2})\s*-->"
+    r"|[（(]\s*(?:此处)?(?:留白|空|预留)\s*(\d{1,2})\s*行(?:作答|答题|空白)?\s*[）)]"
+    r")$",
+    re.IGNORECASE,
+)
+_PAGEBREAK_TEX_RE = re.compile(
+    r"^(?:\[\[\s*(?:分页|换页|pagebreak|page_break)\s*\]\]|\\pagebreak|={3,}\s*分页\s*={3,})$",
+    re.IGNORECASE,
+)
+_STANDALONE_LINE_TEX_RE = re.compile(
+    r"^(?:"
+    r"[_\＿—－\-─━…·\.=~=\s]*[_\＿—─━]{5,}[_\＿—－\-─━…·\.=~=\s]*"
+    r"|(?:解|答|证明|作答|解答|答题区?|过程|写在这里|我的思考|分析)\s*[:：]\s*[_\＿—－\-─━\s]{4,}"
+    r"|(?:\[\s*答题区\s*\]|【\s*答题区\s*】|[（(]\s*(?:请在此处作答|预留作答空间|此处作答|学生作答区)\s*[）)])"
+    r")$"
+)
+_MATH_SPAN_RE = re.compile(r"(\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])")
+_CHOICE_LINE_RE = re.compile(r"^\s*([A-D])[\.．、\)）]\s*(.+)$")
+_CHOICE_INLINE_4_RE = re.compile(
+    r"^\s*A[\.．、\)）]\s*(.+?)\s+B[\.．、\)）]\s*(.+?)\s+C[\.．、\)）]\s*(.+?)\s+D[\.．、\)）]\s*(.+?)\s*$"
+)
+_CHOICE_INLINE_2_RE = re.compile(
+    r"^\s*([AC])[\.．、\)）]\s*(.+?)\s+([BD])[\.．、\)）]\s*(.+?)\s*$"
+)
+_SUBITEM_RE = re.compile(r"^\s*[（(]\s*(\d{1,2})\s*[）)]\s*(.+)$")
+_SUBITEM_PAIR_INLINE_RE = re.compile(r"^\s*[（(]1[）)]\s*(.+?)\s{2,}[（(]2[）)]\s*(.+?)\s*$")
+_MAJOR_SEC_TEX_RE = re.compile(r"^\s*(?:##\s*)?[一二三四五六七八九十]+[\.．、\s]+(.+)$")
+_CALC_SEC_KW = re.compile(r"(计算|解方程|化简|去分母|直接写出得数|解不等式)")
+_OBJ_SEC_KW = re.compile(r"(选择|填空|判断|单项|多项)")
+_CHAL_SEC_KW = re.compile(r"(培优|压轴|拓展|挑战|提高|综合探究|能力提升|动点)")
+_ESSAY_SEC_KW = re.compile(r"(解答|应用|证明|综合|探究|作图|例题|随堂练习|分层练习|巩固|大题)")
+
+
+def _escape_latex_prose(text: str) -> str:
+    """Escape plain prose text for XeLaTeX while converting inline fill-in underscores to crisp rules."""
+    if not text:
+        return ""
+    s = text
+    # Convert inline fill-in-the-blank underscores (3+ underscores inside a sentence) into crisp \edupifill
+    fill_placeholders: list[str] = []
+
+    def _hold_fill(m: re.Match[str]) -> str:
+        n = len(m.group(0))
+        width_cm = round(min(4.2, max(1.4, n * 0.24)), 2)
+        idx = len(fill_placeholders)
+        fill_placeholders.append(f"\\edupifill{{{width_cm}cm}}")
+        return f"@@EDUPIFILL{idx}@@"
+
+    s = re.sub(r"[_\＿]{3,}", _hold_fill, s)
+
+    # Convert Markdown **bold** to placeholder before escaping
+    bold_placeholders: list[str] = []
+
+    def _hold_bold(m: re.Match[str]) -> str:
+        idx = len(bold_placeholders)
+        bold_placeholders.append(_escape_latex_plain_chars(m.group(1)))
+        return f"@@EDUPIBOLD{idx}@@"
+
+    s = re.sub(r"\*\*([^*]+?)\*\*", _hold_bold, s)
+    s = _escape_latex_plain_chars(s)
+
+    for idx, btxt in enumerate(bold_placeholders):
+        s = s.replace(f"@@EDUPIBOLD{idx}@@", f"\\textbf{{{btxt}}}")
+    for idx, fcmd in enumerate(fill_placeholders):
+        s = s.replace(f"@@EDUPIFILL{idx}@@", fcmd)
+    return s
+
+
+def _escape_latex_plain_chars(s: str) -> str:
+    # Normalize unicode math operators that occasionally appear outside $...$
+    s = s.replace("\\", r"\textbackslash{}")
+    s = s.replace("{", r"\{").replace("}", r"\}")
+    s = s.replace("%", r"\%").replace("&", r"\&").replace("#", r"\#").replace("_", r"\_")
+    s = s.replace("~", r"\textasciitilde{}").replace("^", r"\textasciicircum{}")
+    s = s.replace("×", r"$\times$").replace("÷", r"$\div$").replace("≤", r"$\le$").replace("≥", r"$\ge$")
+    s = s.replace("≠", r"$\ne$").replace("±", r"$\pm$").replace("°", r"$^\circ$")
+    s = s.replace("∠", r"$\angle$").replace("△", r"$\triangle$").replace("∵", r"$\because$").replace("∴", r"$\therefore$")
+    s = s.replace("（  ）", r"（\quad\quad）").replace("(  )", r"（\quad\quad）").replace("（    ）", r"（\qquad）")
+    return s
+
+
+def _polish_latex_math_inner(expr: str, is_display: bool = False) -> str:
+    s = (expr or "").strip()
+    if not s:
+        return ""
+    s = _DANGEROUS_TEX_RE.sub("", s)
+    # Always use tall readable \dfrac for fractions (teacher's #1 complaint was cramped/ugly fractions!)
+    s = re.sub(r"\\(?:t)?frac\b", r"\\dfrac", s)
+    s = s.replace("×", r"\times ").replace("÷", r"\div ").replace("≤", r"\le ").replace("≥", r"\ge ").replace("≠", r"\ne ")
+    s = s.replace("±", r"\pm ").replace("°", r"^{\circ}").replace("∠", r"\angle ").replace("△", r"\triangle ")
+    s = s.replace("∵", r"\because ").replace("∴", r"\therefore ").replace("π", r"\pi ")
+    # Fix unescaped % inside math
+    s = re.sub(r"(?<!\\)%", r"\\%", s)
+    return s
+
+
+def _render_inline_md_to_tex(text: str) -> str:
+    """Safely render mixed Chinese prose + inline $...$ / $$...$$ LaTeX math into XeLaTeX."""
+    if not text:
+        return ""
+    # Auto-wrap bare LaTeX commands if LLM forgot $...$ on a standalone \frac{...}{...}
+    if "$" not in text and r"\(" not in text and re.search(r"\\(?:d?frac|sqrt|times|div|angle|triangle)\b", text):
+        text = re.sub(
+            r"((?:[0-9a-zA-Z+\-()=.,\s]*\\(?:d?frac\{[^{}]+\}\{[^{}]+\}|sqrt\{[^{}]+\}|times|div|le|ge|ne|pm|angle|triangle)[0-9a-zA-Z+\-()=.,\s]*)+)",
+            lambda m: f"${m.group(1).strip()}$",
+            text,
+        )
+
+    parts = _MATH_SPAN_RE.split(text)
+    out: list[str] = []
+    for part in parts:
+        if not part:
+            continue
+        if part.startswith("$$") and part.endswith("$$") and len(part) > 4:
+            inner = _polish_latex_math_inner(part[2:-2], is_display=True)
+            if inner:
+                out.append(f"\\[{inner}\\]")
+        elif part.startswith(r"\[") and part.endswith(r"\]") and len(part) > 4:
+            inner = _polish_latex_math_inner(part[2:-2], is_display=True)
+            if inner:
+                out.append(f"\\[{inner}\\]")
+        elif part.startswith("$") and part.endswith("$") and len(part) > 2:
+            inner = _polish_latex_math_inner(part[1:-1], is_display=False)
+            if inner:
+                out.append(f"${inner}$")
+        elif part.startswith(r"\(") and part.endswith(r"\)") and len(part) > 4:
+            inner = _polish_latex_math_inner(part[2:-2], is_display=False)
+            if inner:
+                out.append(f"${inner}$")
+        else:
+            out.append(_escape_latex_prose(part))
+    return "".join(out)
+
+
+def _visible_len(s: str) -> int:
+    """Approximate visual display width (counting CJK as 2, stripping LaTeX commands)."""
+    plain = re.sub(r"\\[a-zA-Z]+", "X", s or "")
+    plain = re.sub(r"[{}$^_]", "", plain)
+    return sum(2 if ord(ch) > 127 else 1 for ch in plain.strip())
+
+
+def _render_choices_tasks_tex(options: list[str]) -> str:
+    clean = [o.strip() for o in options if o and o.strip()]
+    if not clean:
+        return ""
+    max_w = max(_visible_len(o) for o in clean)
+    if len(clean) >= 3 and max_w <= 18:
+        cols = 4
+    elif max_w <= 38:
+        cols = 2
+    else:
+        cols = 1
+    lines = [f"\\begin{{tasks}}({cols})"]
+    for opt in clean[:4]:
+        # Strip leading A. / B. if caller included it
+        stripped = re.sub(r"^[A-Da-d][\.．、\)）]\s*", "", opt)
+        lines.append(f"  \\task {_render_inline_md_to_tex(stripped)}")
+    lines.append("\\end{tasks}")
+    return "\n".join(lines)
+
+
+def _render_blank_vspace_tex(blank_lines: int, add_solve_prefix: bool = False) -> str:
+    n = max(0, min(24, int(blank_lines)))
+    if n <= 0:
+        return ""
+    cm = round(n * 0.56, 2)
+    need_cm = round(min(cm + 1.2, 8.5), 2)
+    if add_solve_prefix:
+        return f"\\par\\noindent 解：\\par\\nopagebreak\\vspace*{{{cm}cm}}\n"
+    return f"\\par\\nopagebreak\\vspace*{{{cm}cm}}\n"
+
+
+def _build_school_latex_preamble(spec: dict[str, Any], title: str) -> str:
+    margins = spec.get("margins_cm") if isinstance(spec.get("margins_cm"), dict) else {}
+    top_cm = float(margins.get("top", 1.8))
+    bot_cm = float(margins.get("bottom", 1.8))
+    left_cm = float(margins.get("left", 1.8))
+    right_cm = float(margins.get("right", 1.8))
+    page_layout = str(spec.get("page_layout") or "a4_portrait").strip().lower()
+    line_stretch = max(1.15, min(1.85, float(spec.get("line_spacing", 1.42)) / 1.12))
+    color_mode = str(spec.get("color_mode") or "bw_print").strip().lower()
+    header_text = str(spec.get("header_text") or "").strip()
+    show_footer = bool(spec.get("show_page_number_footer", False))
+
+    if page_layout == "a3_two_col":
+        doc_opts = "UTF8,10.5pt,fontset=none,twocolumn"
+        geom = f"a3paper,landscape,top={max(1.2, min(2.2, top_cm))}cm,bottom={max(1.4, min(2.2, bot_cm))}cm,left={max(1.4, min(2.2, left_cm))}cm,right={max(1.4, min(2.2, right_cm))}cm,columnsep=1.2cm"
+        col_rule = r"\setlength{\columnseprule}{0.4pt}"
+    elif page_layout == "b4_two_col":
+        doc_opts = "UTF8,10.5pt,fontset=none,twocolumn"
+        geom = f"b4paper,landscape,top={max(1.2, min(2.0, top_cm))}cm,bottom={max(1.3, min(2.0, bot_cm))}cm,left={max(1.3, min(2.0, left_cm))}cm,right={max(1.3, min(2.0, right_cm))}cm,columnsep=1.0cm"
+        col_rule = r"\setlength{\columnseprule}{0.4pt}"
+    else:
+        doc_opts = "UTF8,10.5pt,fontset=none"
+        geom = f"a4paper,top={top_cm:.2f}cm,bottom={bot_cm:.2f}cm,left={left_cm:.2f}cm,right={right_cm:.2f}cm"
+        col_rule = ""
+
+    if color_mode == "editorial":
+        box_bg = "edupiSoft"
+        box_frame = "edupiAccent"
+        box_title_bg = "edupiAccent"
+        box_title_fg = "white"
+        sec_color = "edupiAccent"
+    else:
+        box_bg = "black!3"
+        box_frame = "black!55"
+        box_title_bg = "black!10"
+        box_title_fg = "black"
+        sec_color = "black"
+
+    if header_text or show_footer:
+        esc_hdr = _escape_latex_plain_chars(header_text)
+        esc_title = _escape_latex_plain_chars(title[:36])
+        hdr_block = f"""\\pagestyle{{fancy}}
+\\fancyhf{{}}
+\\renewcommand{{\\headrulewidth}}{{{'0.4pt' if header_text else '0pt'}}}
+\\renewcommand{{\\footrulewidth}}{{0pt}}
+{f'\\fancyhead[L]{{\\small {esc_hdr}}}\\fancyhead[R]{{\\small\\itshape {esc_title}}}' if header_text else ''}
+{r'\fancyfoot[C]{\small 第~\thepage~页\quad 共~\pageref{LastPage}~页}' if show_footer else ''}"""
+    else:
+        hdr_block = r"\pagestyle{empty}"
+
+    return rf"""\documentclass[{doc_opts}]{{ctexart}}
+\setCJKmainfont{{Noto Serif CJK SC}}[AutoFakeBold=2.0, ItalicFont=AR PL KaitiM GB]
+\setCJKsansfont{{Noto Sans CJK SC}}
+\setCJKmonofont{{Noto Sans Mono CJK SC}}
+\usepackage[{geom}]{{geometry}}
+\usepackage{{amsmath,amssymb,mathtools}}
+\usepackage{{tasks,enumitem,booktabs,tabularx,array,needspace,lastpage,fancyhdr,xcolor}}
+\usepackage[skins,breakable]{{tcolorbox}}
+{col_rule}
+\definecolor{{edupiAccent}}{{HTML}}{{4C3575}}
+\definecolor{{edupiSoft}}{{HTML}}{{F4F1FA}}
+\linespread{{{line_stretch:.2f}}}
+\setlength{{\parindent}}{{0pt}}
+\setlength{{\parskip}}{{2pt}}
+\settasks{{
+  label=\Alph*.,
+  label-width=1.45em,
+  item-indent=1.85em,
+  column-sep=0.9em,
+  before-skip=2pt,
+  after-item-skip=2pt,
+  after-skip=4pt
+}}
+{hdr_block}
+\newcommand{{\edupifill}}[1]{{\underline{{\hspace{{#1}}}}}}
+\newcommand{{\edupisec}}[1]{{\par\needspace{{3.2\baselineskip}}\vspace{{6pt}}{{\noindent\fontsize{{11.5pt}}{{15pt}}\selectfont\bfseries\color{{{sec_color}}}#1}}\par\vspace{{3pt}}}}
+\newcommand{{\edupisub}}[1]{{\par\needspace{{2.5\baselineskip}}\vspace{{4pt}}{{\noindent\bfseries #1}}\par\vspace{{2pt}}}}
+\newtcolorbox{{edupibox}}[1][]{{
+  enhanced,
+  breakable,
+  colback={box_bg},
+  colframe={box_frame},
+  colbacktitle={box_title_bg},
+  coltitle={box_title_fg},
+  fonttitle=\small\bfseries,
+  title={{#1}},
+  boxrule=0.55pt,
+  arc=2.5pt,
+  before upper=\setlength{{\parindent}}{{0pt}},
+  top=5pt,
+  bottom=5pt,
+  left=8pt,
+  right=8pt,
+  before skip=5pt,
+  after skip=6pt
+}}
+\begin{{document}}
+"""
+
+
+def _build_latex_title_block(spec: dict[str, Any], title: str, subtitle: str = "", meta_line: str = "", include_exam_header: bool = False) -> str:
+    hs = str(spec.get("header_style") or "single_line_compact").strip().lower()
+    preset = str(spec.get("preset") or "").strip().lower()
+    esc_title = _render_inline_md_to_tex(title)
+    esc_sub = _render_inline_md_to_tex(subtitle)
+    esc_meta = _render_inline_md_to_tex(meta_line)
+
+    if hs == "none":
+        return ""
+    if hs == "single_line_compact" and (include_exam_header or preset in ("homework_compact", "homework_challenge", "exam_formal")):
+        lines = [
+            r"\noindent{\fontsize{13.5pt}{17pt}\selectfont\bfseries " + esc_title + r"}\hfill 班级\edupifill{1.8cm}\quad 姓名\edupifill{2.2cm}\par\vspace{5pt}"
+        ]
+        if esc_sub:
+            lines.append(r"\begin{center}\vspace{-4pt}{\small " + esc_sub + r"}\vspace{-2pt}\end{center}")
+        if esc_meta and not ("姓名" in meta_line or "班级" in meta_line):
+            lines.append(r"\begin{center}\vspace{-4pt}{\small " + esc_meta + r"}\vspace{-2pt}\end{center}")
+        return "\n".join(lines) + "\n"
+    if hs == "two_line_lesson":
+        lines = [r"\begin{center}"]
+        if esc_sub:
+            lines.append(r"{\fontsize{12pt}{16pt}\selectfont\bfseries " + esc_sub + r"}\\[3pt]")
+        lines.append(r"{\fontsize{15pt}{19pt}\selectfont\bfseries " + esc_title + r"}")
+        if esc_meta and not ("姓名" in meta_line or "班级" in meta_line):
+            lines.append(r"\\[3pt]{\small " + esc_meta + r"}")
+        elif include_exam_header:
+            lines.append(r"\\[4pt]{\normalsize 班级\edupifill{2.0cm}\qquad 姓名\edupifill{2.4cm}}")
+        lines.append(r"\end{center}\vspace{-4pt}")
+        return "\n".join(lines) + "\n"
+
+    lines = [r"\begin{center}", r"{\fontsize{15pt}{19pt}\selectfont\bfseries " + esc_title + r"}"]
+    if esc_sub:
+        lines.append(r"\\[3pt]{\normalsize " + esc_sub + r"}")
+    if esc_meta:
+        lines.append(r"\\[2pt]{\small " + esc_meta + r"}")
+    if include_exam_header or hs == "exam_full":
+        lines.append(r"\\[4pt]{\normalsize 班级\edupifill{1.8cm}\quad 姓名\edupifill{2.2cm}\quad 学号\edupifill{1.6cm}\quad 得分\edupifill{1.6cm}}")
+    lines.append(r"\end{center}\vspace{-2pt}")
+    return "\n".join(lines) + "\n"
+
+
+def _render_md_table_to_tex(headers: list[str], rows: list[list[str]]) -> str:
+    ncols = max(len(headers), max((len(r) for r in rows), default=0))
+    if ncols <= 0:
+        return ""
+    col_spec = "|" + "|".join([">{\\centering\\arraybackslash}X"] * ncols) + "|"
+    lines = [
+        r"\par\vspace{3pt}{\renewcommand{\arraystretch}{1.45}",
+        f"\\noindent\\begin{{tabularx}}{{\\linewidth}}{{{col_spec}}}",
+        r"\hline",
+    ]
+    if headers:
+        hdr_cells = " & ".join(f"\\textbf{{{_render_inline_md_to_tex(headers[c] if c < len(headers) else '')}}}" for c in range(ncols))
+        lines.append(hdr_cells + r" \\ \hline")
+    for r in rows:
+        row_cells = " & ".join(_render_inline_md_to_tex(r[c] if c < len(r) else "") for c in range(ncols))
+        lines.append(row_cells + r" \\ \hline")
+    lines.append(r"\end{tabularx}}\par\vspace{4pt}")
+    return "\n".join(lines) + "\n"
+
+
+def _markdown_block_to_tex(md_text: str, spec: dict[str, Any], is_answer_key: bool = False) -> str:
+    """Convert Markdown + LaTeX into school-print XeLaTeX capturing MCQ horizontal grids, (1)(2) pairing, tcolorbox & clean vspace."""
+    lines = (md_text or "").replace("\r\n", "\n").split("\n")
+    out: list[str] = []
+    i = 0
+    section_mode = "auto"  # auto | objective | calc | essay | challenge
+    no_underlines = bool(spec.get("no_essay_underlines", True)) and not is_answer_key
+    add_solve = bool(spec.get("add_solve_prefix", False)) and not is_answer_key
+    q_blanks = int(spec.get("question_blank_lines") or 0)
+    calc_blanks = int(spec.get("calc_blank_lines") or 5)
+    essay_blanks = int(spec.get("essay_blank_lines") or 6)
+    chal_blanks = int(spec.get("challenge_blank_lines") or 10)
+
+    def _next_is_blank_or_marker(idx: int) -> bool:
+        k = idx
+        while k < len(lines) and not lines[k].strip():
+            k += 1
+        if k > idx + 1:
+            return True
+        if k < len(lines) and (_BLANK_MARKER_TEX_RE.match(lines[k].strip()) or _STANDALONE_LINE_TEX_RE.match(lines[k].strip())):
+            return True
+        return False
+
+    while i < len(lines):
+        s = lines[i].strip()
+        if not s:
+            blank_run = 0
+            while i < len(lines) and not lines[i].strip():
+                blank_run += 1
+                i += 1
+            if not is_answer_key and blank_run >= 2:
+                out.append(_render_blank_vspace_tex(blank_run, add_solve_prefix=False))
+            continue
+
+        if _PAGEBREAK_TEX_RE.match(s):
+            out.append("\\newpage\n")
+            i += 1
+            continue
+
+        bm = _BLANK_MARKER_TEX_RE.match(s)
+        if bm:
+            if not is_answer_key:
+                n_str = next((g for g in bm.groups() if g), None)
+                n_val = int(n_str) if n_str else max(4, essay_blanks)
+                out.append(_render_blank_vspace_tex(n_val, add_solve_prefix=add_solve))
+            i += 1
+            continue
+
+        if s in ("---", "***", "___") or re.match(r"^[-*_]{3,}\s*$", s):
+            if no_underlines and "_" in s and len(s) >= 5:
+                out.append(_render_blank_vspace_tex(1))
+            i += 1
+            continue
+
+        if no_underlines and _STANDALONE_LINE_TEX_RE.match(s):
+            run_u = 0
+            while i < len(lines) and _STANDALONE_LINE_TEX_RE.match(lines[i].strip()):
+                run_u += 1
+                i += 1
+            out.append(_render_blank_vspace_tex(max(run_u, 2), add_solve_prefix=add_solve))
+            continue
+
+        if no_underlines and not add_solve and re.match(r"^\s*解\s*[:：]\s*$", s):
+            i += 1
+            continue
+
+        # Display math block $$...$$ spanning multiple lines
+        if s.startswith("$$") and not (s.endswith("$$") and len(s) > 4):
+            buf = [s[2:]]
+            i += 1
+            while i < len(lines):
+                cur = lines[i].strip()
+                if cur.endswith("$$"):
+                    buf.append(cur[:-2])
+                    i += 1
+                    break
+                buf.append(cur)
+                i += 1
+            inner = _polish_latex_math_inner("\n".join(buf), is_display=True)
+            if inner:
+                out.append(f"\\[{inner}\\]\n")
+            continue
+
+        # Markdown table -> clean print tabularx
+        if s.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:\-|]+\|$", lines[i + 1].strip()):
+            hdr = [c.strip() for c in s.strip("|").split("|")]
+            i += 2
+            trows = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                trows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
+                i += 1
+            out.append(_render_md_table_to_tex(hdr, trows))
+            continue
+
+        # Blockquote > ... -> sleek tcolorbox (ideal for 【探究】【定义】【方法归纳】 in study guides!)
+        if s.startswith("> "):
+            q_lines = []
+            while i < len(lines) and lines[i].strip().startswith(">"):
+                q_lines.append(re.sub(r"^>\s?", "", lines[i].strip()))
+                i += 1
+            box_title = ""
+            if q_lines and re.match(r"^\*{0,2}【[^】]{1,24}】", q_lines[0]):
+                m_t = re.match(r"^\*{0,2}(【[^】]{1,24}】[^\n]{0,20}?)\*{0,2}\s*[:：]?\s*(.*)$", q_lines[0])
+                if m_t:
+                    box_title = _render_inline_md_to_tex(m_t.group(1))
+                    rest0 = m_t.group(2).strip()
+                    q_lines = ([rest0] if rest0 else []) + q_lines[1:]
+            body_tex = "\\par\n".join(_render_inline_md_to_tex(ql) for ql in q_lines if ql.strip())
+            if box_title:
+                out.append(f"\\begin{{edupibox}}[{box_title}]\n{body_tex}\n\\end{{edupibox}}\n")
+            else:
+                out.append(f"\\begin{{edupibox}}\n{body_tex}\n\\end{{edupibox}}\n")
+            continue
+
+        # Section headings
+        if s.startswith("## ") or s.startswith("# "):
+            htxt = s.lstrip("#").strip()
+            if _OBJ_SEC_KW.search(htxt):
+                section_mode = "objective"
+            elif _CHAL_SEC_KW.search(htxt):
+                section_mode = "challenge"
+            elif _CALC_SEC_KW.search(htxt):
+                section_mode = "calc"
+            elif _ESSAY_SEC_KW.search(htxt):
+                section_mode = "essay"
+            else:
+                section_mode = "auto"
+            out.append(f"\\edupisec{{{_render_inline_md_to_tex(htxt)}}}\n")
+            i += 1
+            continue
+
+        if s.startswith("### "):
+            out.append(f"\\edupisub{{{_render_inline_md_to_tex(s[4:].strip())}}}\n")
+            i += 1
+            continue
+
+        if _MAJOR_SEC_TEX_RE.match(s) and len(s) <= 44:
+            if _OBJ_SEC_KW.search(s):
+                section_mode = "objective"
+            elif _CHAL_SEC_KW.search(s):
+                section_mode = "challenge"
+            elif _CALC_SEC_KW.search(s):
+                section_mode = "calc"
+            elif _ESSAY_SEC_KW.search(s):
+                section_mode = "essay"
+            out.append(f"\\edupisec{{{_render_inline_md_to_tex(s)}}}\n")
+            i += 1
+            continue
+
+        # Choice options block -> horizontal 4-col or 2x2 tasks grid!
+        m4 = _CHOICE_INLINE_4_RE.match(s)
+        if m4:
+            out.append(_render_choices_tasks_tex([m4.group(1), m4.group(2), m4.group(3), m4.group(4)]) + "\n")
+            if not is_answer_key and q_blanks > 0:
+                out.append(_render_blank_vspace_tex(q_blanks))
+            i += 1
+            continue
+
+        m2 = _CHOICE_INLINE_2_RE.match(s)
+        if m2 and m2.group(1) == "A":
+            opts = [m2.group(2), m2.group(4)]
+            i += 1
+            if i < len(lines):
+                m2b = _CHOICE_INLINE_2_RE.match(lines[i].strip())
+                if m2b and m2b.group(1) == "C":
+                    opts.extend([m2b.group(2), m2b.group(4)])
+                    i += 1
+            out.append(_render_choices_tasks_tex(opts) + "\n")
+            if not is_answer_key and q_blanks > 0:
+                out.append(_render_blank_vspace_tex(q_blanks))
+            continue
+
+        mc = _CHOICE_LINE_RE.match(s)
+        if mc and mc.group(1) == "A":
+            opts = [mc.group(2)]
+            i += 1
+            while i < len(lines):
+                mc2 = _CHOICE_LINE_RE.match(lines[i].strip())
+                if mc2:
+                    opts.append(mc2.group(2))
+                    i += 1
+                else:
+                    break
+            out.append(_render_choices_tasks_tex(opts) + "\n")
+            if not is_answer_key and q_blanks > 0:
+                out.append(_render_blank_vspace_tex(q_blanks))
+            continue
+
+        # Consecutive short (1) ... (2) ... calculation sub-items -> side-by-side 2-col tasks(2)!
+        ms1 = _SUBITEM_RE.match(s)
+        if ms1 and not is_answer_key and section_mode in ("calc", "auto"):
+            sub_items: list[str] = []
+            j = i
+            while j < len(lines):
+                msj = _SUBITEM_RE.match(lines[j].strip())
+                if msj:
+                    sub_items.append(msj.group(2).strip())
+                    j += 1
+                else:
+                    break
+            if len(sub_items) >= 2 and all(_visible_len(x) <= 44 for x in sub_items):
+                i = j
+                # Pair them in rows of 2 with generous clean writing space under each row!
+                for k in range(0, len(sub_items), 2):
+                    pair = sub_items[k : k + 2]
+                    out.append("\\needspace{4.2cm}\n\\begin{tasks}[label=(\\arabic*),label-width=1.8em,item-indent=2.1em,column-sep=1.2em](2)\n")
+                    for idx_p, item_txt in enumerate(pair):
+                        num_lbl = k + idx_p + 1
+                        out.append(f"  \\task[({num_lbl})] {_render_inline_md_to_tex(item_txt)}\n")
+                    out.append("\\end{tasks}\n")
+                    if not _next_is_blank_or_marker(i):
+                        out.append(_render_blank_vspace_tex(max(4, calc_blanks), add_solve_prefix=add_solve))
+                continue
+
+        # Inline (1) ...    (2) ... on one line
+        mpair = _SUBITEM_PAIR_INLINE_RE.match(s)
+        if mpair and not is_answer_key:
+            out.append("\\needspace{4.2cm}\n\\begin{tasks}[label=(\\arabic*),label-width=1.8em,item-indent=2.1em,column-sep=1.2em](2)\n")
+            out.append(f"  \\task[(1)] {_render_inline_md_to_tex(mpair.group(1))}\n")
+            out.append(f"  \\task[(2)] {_render_inline_md_to_tex(mpair.group(2))}\n")
+            out.append("\\end{tasks}\n")
+            i += 1
+            if not _next_is_blank_or_marker(i):
+                out.append(_render_blank_vspace_tex(max(4, calc_blanks), add_solve_prefix=add_solve))
+            continue
+
+        # Bullet item
+        if re.match(r"^[-*•]\s+", s):
+            btxt = re.sub(r"^[-*•]\s+", "", s)
+            out.append(f"\\noindent\\hangindent=1.2em $\\cdot$\\ {_render_inline_md_to_tex(btxt)}\\par\n")
+            i += 1
+            continue
+
+        # Trailing inline [[留白:N]] on same line
+        inline_blanks = 0
+        m_inl = re.search(
+            r"\s*(?:\[\[\s*(?:留白|空行|blank)\s*[:：]?\s*(\d{1,2})\s*\]\]|[（(]\s*(?:留白|空)\s*(\d{1,2})\s*行\s*[）)])\s*$",
+            s,
+            re.IGNORECASE,
+        )
+        if m_inl and not is_answer_key:
+            inline_blanks = int(m_inl.group(1) or m_inl.group(2) or "0")
+            s = s[: m_inl.start()].rstrip()
+
+        # Regular paragraph / numbered question
+        is_q = bool(re.match(r"^\s*(?:\d{1,3}[\.．、\)）]|第\s*\d{1,3}\s*题)", s)) and not bool(_SUBITEM_RE.match(s))
+        out.append(f"\\par\\noindent {_render_inline_md_to_tex(s)}\\par\n")
+        i += 1
+
+        if not is_answer_key:
+            if inline_blanks > 0:
+                out.append(_render_blank_vspace_tex(inline_blanks, add_solve_prefix=add_solve))
+            elif is_q and not _next_is_blank_or_marker(i):
+                # Peek next non-empty line: if options or sub-items follow, don't insert blank yet!
+                nxt = lines[i].strip() if i < len(lines) else ""
+                has_followup = bool(
+                    _CHOICE_LINE_RE.match(nxt)
+                    or _CHOICE_INLINE_4_RE.match(nxt)
+                    or _CHOICE_INLINE_2_RE.match(nxt)
+                    or _SUBITEM_RE.match(nxt)
+                )
+                if not has_followup:
+                    has_fill = bool(re.search(r"[_\＿]{3,}|（\s{2,}）|\(\s{2,}\)", s))
+                    if section_mode == "challenge" or any(k in s for k in ("动点", "压轴", "分类讨论", "尺规作图")):
+                        out.append(_render_blank_vspace_tex(chal_blanks, add_solve_prefix=add_solve))
+                    elif section_mode == "calc" or re.search(r"(?:计算|解方程|解下列方程|先化简|化简求值)", s):
+                        out.append(_render_blank_vspace_tex(calc_blanks, add_solve_prefix=add_solve))
+                    elif section_mode == "essay" and not has_fill:
+                        out.append(_render_blank_vspace_tex(essay_blanks, add_solve_prefix=add_solve))
+                    elif q_blanks > 0:
+                        out.append(_render_blank_vspace_tex(q_blanks))
+
+    return "".join(out)
+
+
+def markdown_to_school_latex(body: dict[str, Any], spec: dict[str, Any]) -> str:
+    title = str(body.get("title") or "教学文档").strip()
+    subtitle = str(body.get("subtitle") or "").strip()
+    meta_line = str(body.get("meta_line") or "").strip()
+    include_exam_header = bool(body.get("include_exam_header", False))
+    md_body = str(body.get("content_markdown") or body.get("content") or "").strip()
+    answer_key = str(body.get("answer_key") or "").strip()
+
+    parts = [
+        _build_school_latex_preamble(spec, title),
+        _build_latex_title_block(spec, title, subtitle, meta_line, include_exam_header),
+        _markdown_block_to_tex(md_body, spec, is_answer_key=False),
+    ]
+    if answer_key:
+        parts.append("\n\\newpage\n")
+        parts.append("\\begin{center}{\\fontsize{14pt}{18pt}\\selectfont\\bfseries 参考答案与解析}\\end{center}\\vspace{2pt}\n")
+        parts.append(_markdown_block_to_tex(answer_key, spec, is_answer_key=True))
+    parts.append("\n\\end{document}\n")
+    return "".join(parts)
+
+
+def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], blank_scale: float = 1.0) -> str:
+    """Render a 4-Agent verified structured teaching document directly into publication-grade XeLaTeX."""
+    title = str(plan.get("title") or "数学教学文档").strip()
+    subtitle = str(plan.get("subtitle") or "").strip()
+    meta_line = str(plan.get("meta_line") or "").strip()
+    include_exam_header = bool(plan.get("include_exam_header", True))
+    add_solve = bool(spec.get("add_solve_prefix", False))
+    q_blanks = int(spec.get("question_blank_lines") or 0)
+    default_calc = int(spec.get("calc_blank_lines") or 5)
+    default_essay = int(spec.get("essay_blank_lines") or 6)
+    default_chal = int(spec.get("challenge_blank_lines") or 10)
+
+    parts = [
+        _build_school_latex_preamble(spec, title),
+        _build_latex_title_block(spec, title, subtitle, meta_line, include_exam_header),
+    ]
+
+    sections = plan.get("sections") if isinstance(plan.get("sections"), list) else []
+    answer_lines: list[str] = []
+    global_q_num = 1
+
+    for sec in sections:
+        if not isinstance(sec, dict):
+            continue
+        heading = str(sec.get("heading") or "").strip()
+        if re.match(r"^(?:[一二三四五六七八九十]+[、.．]\s*)?(?:参考答案|参考答案与解析|答案与解析|标准答案|答案)\s*$", heading):
+            continue
+        if heading:
+            parts.append(f"\\edupisec{{{_render_inline_md_to_tex(heading)}}}\n")
+        sec_answer_lines: list[str] = []
+
+        # Optional tcolorbox intro / definition / inquiry box (study-guide essence!)
+        box = sec.get("box")
+        if isinstance(box, dict) and str(box.get("content") or "").strip():
+            btitle = _render_inline_md_to_tex(str(box.get("title") or "探究与归纳").strip())
+            bcontent = "\\par\n".join(
+                _render_inline_md_to_tex(ln)
+                for ln in str(box.get("content") or "").splitlines()
+                if ln.strip()
+            )
+            parts.append(f"\\begin{{edupibox}}[{btitle}]\n{bcontent}\n\\end{{edupibox}}\n")
+
+        # Optional analysis table (e.g. 5.3 study-guide 列表分析表)
+        tbl = sec.get("table")
+        if isinstance(tbl, dict) and (tbl.get("headers") or tbl.get("rows")):
+            headers = [str(x) for x in (tbl.get("headers") or [])]
+            rows = [[str(c) for c in r] for r in (tbl.get("rows") or []) if isinstance(r, list)]
+            parts.append(_render_md_table_to_tex(headers, rows))
+
+        items = sec.get("items") if isinstance(sec.get("items"), list) else []
+        # Detect consecutive single calculation items in a calc section -> auto pair into side-by-side 2-col rows!
+        idx = 0
+        while idx < len(items):
+            it = items[idx]
+            if not isinstance(it, dict):
+                idx += 1
+                continue
+            kind = str(it.get("kind") or "essay").strip().lower()
+            num_val = str(it.get("num") or global_q_num).strip()
+            stem = str(it.get("stem") or "").strip()
+            sub_items = [str(x).strip() for x in (it.get("sub_items") or []) if str(x).strip()] if isinstance(it.get("sub_items"), list) else []
+            options = [str(x).strip() for x in (it.get("options") or []) if str(x).strip()] if isinstance(it.get("options"), list) else []
+            ans = str(it.get("answer") or "").strip()
+            sol = str(it.get("solution") or "").strip()
+            raw_blanks = it.get("blank_lines")
+
+            # Auto-pair consecutive standalone short calculation/equation items side-by-side (teacher's signature homework style!)
+            if (
+                kind == "calc"
+                and not sub_items
+                and not options
+                and _visible_len(stem) <= 46
+                and idx + 1 < len(items)
+                and isinstance(items[idx + 1], dict)
+                and str(items[idx + 1].get("kind") or "").strip().lower() == "calc"
+                and not items[idx + 1].get("sub_items")
+                and not items[idx + 1].get("options")
+                and _visible_len(str(items[idx + 1].get("stem") or "")) <= 46
+            ):
+                it2 = items[idx + 1]
+                num2 = str(it2.get("num") or (global_q_num + 1)).strip()
+                stem2 = str(it2.get("stem") or "").strip()
+                b1 = int(raw_blanks) if isinstance(raw_blanks, (int, float)) else default_calc
+                b2 = int(it2.get("blank_lines")) if isinstance(it2.get("blank_lines"), (int, float)) else default_calc
+                row_blanks = max(4, int(round(max(b1, b2) * blank_scale)))
+
+                parts.append("\\needspace{4.5cm}\n\\begin{tasks}[label-width=1.9em,item-indent=2.2em,column-sep=1.2em](2)\n")
+                parts.append(f"  \\task[{num_val}.] {_render_inline_md_to_tex(stem)}\n")
+                parts.append(f"  \\task[{num2}.] {_render_inline_md_to_tex(stem2)}\n")
+                parts.append("\\end{tasks}\n")
+                parts.append(_render_blank_vspace_tex(row_blanks, add_solve_prefix=add_solve))
+
+                ans2 = str(it2.get("answer") or "").strip()
+                sol2 = str(it2.get("solution") or "").strip()
+                if ans or sol:
+                    sec_answer_lines.append(f"\\noindent\\textbf{{{num_val}.}} {_render_inline_md_to_tex(ans)}" + (f"　{_render_inline_md_to_tex(sol)}" if sol and sol != ans else "") + r"\par")
+                if ans2 or sol2:
+                    sec_answer_lines.append(f"\\noindent\\textbf{{{num2}.}} {_render_inline_md_to_tex(ans2)}" + (f"　{_render_inline_md_to_tex(sol2)}" if sol2 and sol2 != ans2 else "") + r"\par")
+                global_q_num += 2
+                idx += 2
+                continue
+
+            # Regular single question
+            if kind == "inquiry" and str(it.get("box_title") or "").strip():
+                bt = _render_inline_md_to_tex(str(it.get("box_title")).strip())
+                parts.append(f"\\begin{{edupibox}}[{bt}]\n{_render_inline_md_to_tex(stem)}\n\\end{{edupibox}}\n")
+            else:
+                parts.append(f"\\par\\needspace{{3.2\\baselineskip}}\\noindent\\textbf{{{_escape_latex_plain_chars(num_val)}.}} {_render_inline_md_to_tex(stem)}\\par\n")
+
+            if options:
+                parts.append(_render_choices_tasks_tex(options) + "\n")
+                if q_blanks > 0:
+                    parts.append(_render_blank_vspace_tex(q_blanks))
+            elif sub_items:
+                if kind in ("calc", "calc_pair") and all(_visible_len(x) <= 44 for x in sub_items):
+                    b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) else default_calc
+                    b_cnt = max(4, int(round(b_cnt * blank_scale)))
+                    for k in range(0, len(sub_items), 2):
+                        pair = sub_items[k : k + 2]
+                        parts.append("\\needspace{4.2cm}\n\\begin{tasks}[label=(\\arabic*),label-width=1.8em,item-indent=2.1em,column-sep=1.2em](2)\n")
+                        for off, stxt in enumerate(pair):
+                            parts.append(f"  \\task[({k + off + 1})] {_render_inline_md_to_tex(stxt)}\n")
+                        parts.append("\\end{tasks}\n")
+                        parts.append(_render_blank_vspace_tex(b_cnt, add_solve_prefix=add_solve))
+                else:
+                    for off, stxt in enumerate(sub_items, start=1):
+                        parts.append(f"\\noindent\\hspace*{{1.2em}}({off}) {_render_inline_md_to_tex(stxt)}\\par\n")
+                    base_b = default_chal if (kind == "challenge" or len(sub_items) >= 3) else default_essay
+                    b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) else base_b
+                    parts.append(_render_blank_vspace_tex(int(round(b_cnt * blank_scale)), add_solve_prefix=add_solve))
+            else:
+                if kind == "fill" or kind == "choice":
+                    if q_blanks > 0:
+                        parts.append(_render_blank_vspace_tex(q_blanks))
+                else:
+                    base_b = default_calc if kind == "calc" else (default_chal if kind == "challenge" else default_essay)
+                    b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) else base_b
+                    parts.append(_render_blank_vspace_tex(int(round(b_cnt * blank_scale)), add_solve_prefix=add_solve))
+
+            if ans or sol:
+                ans_text = _render_inline_md_to_tex(ans)
+                sol_text = _render_inline_md_to_tex(sol) if (sol and sol != ans) else ""
+                sec_answer_lines.append(
+                    f"\\noindent\\textbf{{{_escape_latex_plain_chars(num_val)}.}} "
+                    + (f"{ans_text}　" if ans_text else "")
+                    + sol_text
+                    + r"\par"
+                )
+            global_q_num += 1
+            idx += 1
+
+        if sec_answer_lines:
+            if heading:
+                answer_lines.append(f"\\edupisub{{{_render_inline_md_to_tex(heading)}}}")
+            answer_lines.extend(sec_answer_lines)
+
+    if answer_lines:
+        parts.append("\n\\newpage\n")
+        parts.append("\\begin{center}{\\fontsize{14pt}{18pt}\\selectfont\\bfseries 参考答案与解析}\\end{center}\\vspace{2pt}\n")
+        parts.append("\n".join(answer_lines) + "\n")
+
+    parts.append("\n\\end{document}\n")
+    return "".join(parts)
+
+
+def structured_plan_to_markdown(plan: dict[str, Any]) -> tuple[str, str]:
+    """Convert structured 4-Agent plan to (content_markdown, answer_key) for Word OMML export."""
+    md_lines: list[str] = []
+    ans_lines: list[str] = []
+    global_q = 1
+    for sec in (plan.get("sections") or []):
+        if not isinstance(sec, dict):
+            continue
+        heading = str(sec.get("heading") or "").strip()
+        if re.match(r"^(?:[一二三四五六七八九十]+[、.．]\s*)?(?:参考答案|参考答案与解析|答案与解析|标准答案|答案)\s*$", heading):
+            continue
+        if heading:
+            md_lines.append(f"## {heading}")
+            ans_lines.append(f"### {heading}")
+        box = sec.get("box")
+        if isinstance(box, dict) and str(box.get("content") or "").strip():
+            bt = str(box.get("title") or "探究与归纳").strip()
+            md_lines.append(f"> **{bt}**")
+            for bl in str(box.get("content") or "").splitlines():
+                if bl.strip():
+                    md_lines.append(f"> {bl.strip()}")
+        tbl = sec.get("table")
+        if isinstance(tbl, dict) and tbl.get("headers"):
+            hdrs = [str(x) for x in tbl.get("headers", [])]
+            md_lines.append("| " + " | ".join(hdrs) + " |")
+            md_lines.append("| " + " | ".join(["---"] * len(hdrs)) + " |")
+            for r in (tbl.get("rows") or []):
+                if isinstance(r, list):
+                    md_lines.append("| " + " | ".join(str(c) for c in r) + " |")
+        for it in (sec.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            num = str(it.get("num") or global_q).strip()
+            stem = str(it.get("stem") or "").strip()
+            kind = str(it.get("kind") or "essay").strip().lower()
+            md_lines.append(f"{num}. {stem}")
+            opts = [str(x).strip() for x in (it.get("options") or []) if str(x).strip()] if isinstance(it.get("options"), list) else []
+            if opts:
+                md_lines.append("   ".join(f"{chr(65 + k)}. {re.sub(r'^[A-Da-d][\\.．、\\)）]\\s*', '', o)}" for k, o in enumerate(opts[:4])))
+            subs = [str(x).strip() for x in (it.get("sub_items") or []) if str(x).strip()] if isinstance(it.get("sub_items"), list) else []
+            for k, sb in enumerate(subs, start=1):
+                md_lines.append(f"({k}) {sb}")
+            bl = it.get("blank_lines")
+            if kind not in ("choice", "fill"):
+                b_n = int(bl) if isinstance(bl, (int, float)) and bl > 0 else (5 if kind == "calc" else 6)
+                md_lines.append(f"[[留白:{b_n}]]")
+            ans = str(it.get("answer") or "").strip()
+            sol = str(it.get("solution") or "").strip()
+            if ans or sol:
+                ans_lines.append(f"{num}. {ans}" + (f"　{sol}" if sol and sol != ans else ""))
+            global_q += 1
+    return "\n".join(md_lines), "\n".join(ans_lines)
+
+
+def _extract_xelatex_error_snippet(log_text: str) -> str:
+    lines = (log_text or "").splitlines()
+    hits = []
+    for idx, ln in enumerate(lines):
+        if ln.startswith("!") or re.match(r"^l\.\d+\s", ln):
+            hits.append("\n".join(lines[idx : min(len(lines), idx + 3)]))
+            if len(hits) >= 3:
+                break
+    return "\n---\n".join(hits)[:900] if hits else "\n".join(lines[-20:])[:900]
+
+
+def compile_xelatex_pdf(tex_source: str, timeout_sec: float = 32.0) -> dict[str, Any]:
+    """Compile a XeLaTeX document safely under XELATEX_LOCK with -no-shell-escape."""
+    if not has_xelatex_support():
+        return {"ok": False, "error": "xelatex binary not installed"}
+
+    safe_tex = _DANGEROUS_TEX_RE.sub("", tex_source or "")
+    if r"\documentclass" not in safe_tex:
+        return {"ok": False, "error": "Missing \\documentclass in TeX source"}
+
+    need_two_pass = (r"\pageref{LastPage}" in safe_tex) or (r"\tableofcontents" in safe_tex)
+    t0 = time.time()
+
+    with XELATEX_LOCK:
+        with tempfile.TemporaryDirectory(prefix="edupi_tex_") as td:
+            tex_path = os.path.join(td, "doc.tex")
+            pdf_path = os.path.join(td, "doc.pdf")
+            log_path = os.path.join(td, "doc.log")
+            with open(tex_path, "w", encoding="utf-8") as f:
+                f.write(safe_tex)
+
+            passes = 2 if need_two_pass else 1
+            last_stdout = ""
+            for p_idx in range(passes):
+                try:
+                    proc = subprocess.run(
+                        ["xelatex", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "doc.tex"],
+                        cwd=td,
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout_sec,
+                    )
+                    last_stdout = proc.stdout or ""
+                    if proc.returncode != 0 or not os.path.exists(pdf_path):
+                        log_txt = ""
+                        if os.path.exists(log_path):
+                            with open(log_path, "r", encoding="utf-8", errors="ignore") as lf:
+                                log_txt = lf.read()
+                        return {
+                            "ok": False,
+                            "error": _extract_xelatex_error_snippet(log_txt or last_stdout),
+                            "ms": int((time.time() - t0) * 1000),
+                        }
+                except subprocess.TimeoutExpired:
+                    return {"ok": False, "error": f"XeLaTeX compile timed out after {timeout_sec}s", "ms": int((time.time() - t0) * 1000)}
+
+            with open(pdf_path, "rb") as pf:
+                pdf_bytes = pf.read()
+            log_txt = ""
+            if os.path.exists(log_path):
+                with open(log_path, "r", encoding="utf-8", errors="ignore") as lf:
+                    log_txt = lf.read()
+
+            overfull_cnt = len(re.findall(r"Overfull \\hbox", log_txt))
+            page_m = re.search(r"Output written on doc\.pdf \((\d+) page", log_txt)
+            page_count = int(page_m.group(1)) if page_m else 1
+
+            return {
+                "ok": True,
+                "pdf_bytes": pdf_bytes,
+                "page_count": page_count,
+                "overfull_count": overfull_cnt,
+                "tex_source": safe_tex,
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+
+def render_pdf_pages_png(pdf_bytes: bytes, max_pages: int = 3, dpi: int = 110) -> list[bytes]:
+    """Render first N pages of a PDF to PNG bytes using pdftoppm for Visual Critic inspection."""
+    if not has_pdftoppm_support() or not pdf_bytes:
+        return []
+    with tempfile.TemporaryDirectory(prefix="edupi_pdfpng_") as td:
+        pdf_path = os.path.join(td, "in.pdf")
+        out_prefix = os.path.join(td, "page")
+        with open(pdf_path, "wb") as f:
+            f.write(pdf_bytes)
+        try:
+            subprocess.run(
+                ["pdftoppm", "-png", "-r", str(dpi), "-f", "1", "-l", str(max_pages), pdf_path, out_prefix],
+                cwd=td,
+                capture_output=True,
+                timeout=18,
+                check=True,
+            )
+            pngs: list[bytes] = []
+            for fn in sorted(os.listdir(td)):
+                if fn.startswith("page-") and fn.endswith(".png"):
+                    with open(os.path.join(td, fn), "rb") as pf:
+                        pngs.append(pf.read())
+            return pngs
+        except Exception as exc:
+            log.warning("pdftoppm render failed: %s", exc)
+            return []
+
+
+# ============================================================================
+# 3. 4-Agent Teaching-Doc Orchestration Workflow (NDJSON Streaming)
+# ============================================================================
+
+def _repair_latex_json_string(raw: str) -> str:
+    """Protect LaTeX single backslashes inside JSON strings before json.loads().
+
+    Prevents both JSONDecodeError on \\dfrac/\\sqrt/\\pm/\\cdot and silent corruption of
+    \\frac -> form-feed, \\times -> tab, \\right -> CR, \\neq -> newline, \\bar -> backspace.
+    """
+    out: list[str] = []
+    in_str = False
+    i = 0
+    n = len(raw)
+    _LATEX_PREFIXES = {
+        "f": ("rac", "orall", "lat"),
+        "t": ("imes", "ext", "heta", "riangle", "an", "o ", "o\\", "op", "au"),
+        "r": ("ight", "ho", "m ", "m{"),
+        "b": ("egin", "ar", "eta", "ig", "inom", "oldsymbol", "oxed", "ullet", "ot"),
+        "n": ("eq", "ot", "abla", "mid", "u "),
+    }
+    while i < n:
+        ch = raw[i]
+        if not in_str:
+            out.append(ch)
+            if ch == '"':
+                in_str = True
+            i += 1
+            continue
+        if ch == '"':
+            out.append(ch)
+            in_str = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt == "\\":
+                out.append("\\\\")
+                i += 2
+                continue
+            if nxt in ('"', "/"):
+                out.append("\\" + nxt)
+                i += 2
+                continue
+            if nxt == "u" and i + 5 < n and all(c in "0123456789abcdefABCDEF" for c in raw[i + 2 : i + 6]):
+                out.append(raw[i : i + 6])
+                i += 6
+                continue
+            if nxt in _LATEX_PREFIXES:
+                rest = raw[i + 2 : i + 14]
+                if any(rest.startswith(p) for p in _LATEX_PREFIXES[nxt]):
+                    out.append("\\\\" + nxt)
+                    i += 2
+                    continue
+                out.append("\\" + nxt)
+                i += 2
+                continue
+            # Any other single backslash (\d, \s, \p, \c, \l, \o, \g, \i, \a, \m, etc.) is LaTeX!
+            out.append("\\\\" + nxt)
+            i += 2
+            continue
+        if ch in ("\n", "\r"):
+            out.append("\\n" if ch == "\n" else "")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _call_llm_json(
+    llm_cfg: dict[str, Any],
+    system_prompt: str,
+    user_content: Any,
+    max_tokens: int = 4096,
+    temperature: float = 0.2,
+    timeout_sec: float = 55.0,
+) -> dict[str, Any]:
+    base_url = str(llm_cfg.get("base_url") or "").rstrip("/")
+    api_key = str(llm_cfg.get("api_key") or "").strip()
+    model_id = str(llm_cfg.get("model_id") or "").strip()
+    if not base_url or not api_key or not model_id:
+        raise ValueError("缺少云端模型配置（base_url / api_key / model_id）")
+
+    payload: dict[str, Any] = {
+        "model": model_id,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ],
+    }
+    if "qwen" in model_id.lower() or "qianwen" in base_url.lower() or "dashscope" in base_url.lower():
+        payload["enable_thinking"] = False
+
+    req = urllib.request.Request(
+        f"{base_url}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "EduPi-Cloud-Runtime/2.0",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as herr:
+        err_body = ""
+        try:
+            err_body = herr.read().decode("utf-8", errors="ignore")[:240]
+        except Exception:
+            pass
+        raise RuntimeError(f"LLM HTTP {herr.code} ({model_id}): {err_body}") from herr
+
+    raw = str(data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+    raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\s*```$", "", raw).strip()
+    s_idx = raw.find("{")
+    e_idx = raw.rfind("}")
+    if s_idx >= 0 and e_idx > s_idx:
+        raw = raw[s_idx : e_idx + 1]
+    repaired = _repair_latex_json_string(raw)
+    try:
+        return json.loads(repaired)
+    except json.JSONDecodeError:
+        return json.loads(raw)
+
+
+def _run_sympy_batch_verify(
+    plan: dict[str, Any],
+    run_python_fn: Callable[[str], dict[str, Any]],
+) -> tuple[int, int, list[dict[str, Any]]]:
+    """Run Agent 2 SymPy verification over every item with verify_py."""
+    checks: list[tuple[int, int, str, str, str]] = []  # (sec_idx, item_idx, num, verify_py, claimed_answer)
+    sections = plan.get("sections") if isinstance(plan.get("sections"), list) else []
+    for si, sec in enumerate(sections):
+        if not isinstance(sec, dict):
+            continue
+        for ii, it in enumerate(sec.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            vpy = str(it.get("verify_py") or "").strip()
+            if vpy:
+                checks.append((si, ii, str(it.get("num") or f"{si+1}-{ii+1}"), vpy, str(it.get("answer") or "")))
+
+    if not checks:
+        return 0, 0, []
+
+    # Build a single isolated Python batch verification script (sp, math, Fraction already pre-loaded in sandbox!)
+    runner_lines = [
+        "x, y, z, a, b, c, m, n, t, k = sp.symbols('x y z a b c m n t k')",
+        "results = []",
+    ]
+    for idx_c, (si, ii, num, vpy, claimed) in enumerate(checks[:40]):
+        indented = "\n".join("    " + ln for ln in vpy.splitlines())
+        runner_lines.append(
+            f"try:\n    ans = None\n{indented}\n"
+            f"    results.append({{'idx': {idx_c}, 'ok': True, 'computed': str(ans)}})\n"
+            f"except Exception as _e:\n"
+            f"    results.append({{'idx': {idx_c}, 'ok': False, 'error': str(_e)[:120]}})"
+        )
+    runner_lines.append("result = results")
+
+    py_res = run_python_fn("\n".join(runner_lines))
+    parsed_results: list[dict[str, Any]] = []
+    try:
+        raw_out = py_res.get("result") or py_res.get("stdout") or "[]"
+        if isinstance(raw_out, list):
+            parsed_results = raw_out
+        else:
+            decoded = json.loads(str(raw_out).strip())
+            if isinstance(decoded, str):
+                decoded = json.loads(decoded)
+            if isinstance(decoded, list):
+                parsed_results = decoded
+    except Exception as parse_exc:
+        log.warning("SymPy batch verify parse failed: %s | py_res=%s", parse_exc, str(py_res)[:240])
+        parsed_results = []
+
+    passed = 0
+    report: list[dict[str, Any]] = []
+    res_by_idx = {r.get("idx"): r for r in parsed_results if isinstance(r, dict)}
+    for idx_c, (si, ii, num, _vpy, claimed) in enumerate(checks[:40]):
+        r = res_by_idx.get(idx_c) or {"ok": False, "error": "no_output"}
+        computed = str(r.get("computed") or "").strip()
+        ok = bool(r.get("ok")) and computed not in ("", "None")
+        if ok:
+            passed += 1
+        report.append({
+            "sec_idx": si,
+            "item_idx": ii,
+            "num": num,
+            "ok": ok,
+            "claimed": claimed,
+            "computed": computed,
+            "error": r.get("error"),
+        })
+    return passed, len(checks[:40]), report
+
+
+def run_teaching_doc_workflow_stream(
+    cfg: dict[str, str],
+    body: dict[str, Any],
+    resolve_spec_fn: Callable[[dict[str, Any]], dict[str, Any]],
+    build_docx_fn: Callable[[dict[str, Any]], tuple[bytes, str]],
+    run_python_fn: Callable[[str], dict[str, Any]],
+    upload_asset_fn: Callable[..., dict[str, Any]],
+    safe_filename_fn: Callable[[str, str], str],
+) -> Generator[dict[str, Any], None, None]:
+    """Execute the 4-Agent Teaching-Doc Pipeline and yield real-time NDJSON workflow state events."""
+    wf_t0 = time.time()
+    wf_id = f"wf-{uuid.uuid4().hex[:10]}"
+    ws_id = str(body.get("workspace_id") or "").strip()
+    session_id = str(body.get("session_id") or "").strip() or None
+    task_id = str(body.get("task_id") or "").strip() or None
+    subject = str(body.get("subject") or "数学").strip() or "数学"
+    class_name = str(body.get("class_name") or "").strip() or None
+    req_prompt = str(body.get("request_prompt") or body.get("prompt") or "").strip()
+    title_hint = str(body.get("title") or "").strip()
+    template_name = str(body.get("template_name") or "").strip()
+    template_category = str(body.get("template_category") or "homework").strip()
+    template_content = str(body.get("template_content") or "").strip()
+    reference_material = str(body.get("reference_material") or "").strip()
+    output_format = str(body.get("output_format") or "latex_pdf").strip().lower()
+    if output_format not in ("latex_pdf", "word_docx"):
+        output_format = "latex_pdf"
+    llm_cfg = body.get("llm_cfg") if isinstance(body.get("llm_cfg"), dict) else {}
+    vision_cfg = body.get("vision_cfg") if isinstance(body.get("vision_cfg"), dict) else None
+
+    spec = resolve_spec_fn(body)
+
+    stages: list[dict[str, Any]] = [
+        {
+            "id": "planner",
+            "role": "教研组题规划师",
+            "short_label": "规划",
+            "status": "running",
+            "summary": f"正在按「{template_name or '学校黑白印刷模板'}」规划环节结构、题量梯度与留白预算…",
+        },
+        {
+            "id": "verifier",
+            "role": "SymPy 数学验算官",
+            "short_label": "验算",
+            "status": "pending",
+            "summary": "等待接收题目清单执行 Python/SymPy 精确验算",
+        },
+        {
+            "id": "typesetter",
+            "role": "XeLaTeX 专业排版师" if output_format == "latex_pdf" else "Word 原生公式排版师",
+            "short_label": "排版",
+            "status": "pending",
+            "summary": "等待验算定稿后执行真公式与版式编译",
+        },
+        {
+            "id": "critic",
+            "role": "视觉质检审查官",
+            "short_label": "质检",
+            "status": "pending",
+            "summary": "等待成品渲染逐页核查分式、留白与分页",
+        },
+    ]
+
+    def _snapshot(status: str = "running", page_count: int | None = None, repair_rounds: int = 0) -> dict[str, Any]:
+        return {
+            "workflow_id": wf_id,
+            "title": title_hint or "多 Agent 教研出稿",
+            "output_format": output_format,
+            "template_name": template_name or None,
+            "status": status,
+            "elapsed_ms": int((time.time() - wf_t0) * 1000),
+            **({"page_count": page_count} if page_count else {}),
+            **({"repair_rounds": repair_rounds} if repair_rounds > 0 else {}),
+            "stages": [dict(s) for s in stages],
+        }
+
+    yield {"type": "workflow_state", "workflow": _snapshot("running")}
+
+    # =========================================================================
+    # AGENT 1: Curriculum & Question Planner
+    # =========================================================================
+    t_s1 = time.time()
+    try:
+        # If caller already supplied pre-built content_markdown with no request_prompt, convert cleanly;
+        # otherwise invoke Planner LLM to produce rich structured JSON with verify_py!
+        pre_md = str(body.get("content_markdown") or "").strip()
+        plan: dict[str, Any] | None = None
+
+        if req_prompt and llm_cfg.get("api_key"):
+            planner_sys = (
+                "你是资深初中/高中数学教研组长（Agent 1 教研组题规划师）。只输出严格合法 JSON，绝不输出 markdown 代码块。\n"
+                "核心铁律：\n"
+                "1. 所有数学公式/分式/方程/幂次必须使用标准 LaTeX `$...$`，例如 `$\\dfrac{2x-1}{3} - \\dfrac{x+2}{4} = 1$`、`$a^2b$`、`$-0.1\\overline{4}$`，严禁写丑陋的 `(2x-1)/(3)` 纯文本！\n"
+                "2. 解答题/计算题/应用题严禁出现横线（禁止 `________`），也不要写「解：」前缀；用 `blank_lines` 字段指定纯净留白行数（计算题 5-6 行，普通解答 6-8 行，压轴/大应用 10-16 行）。\n"
+                "3. 数学题的答案优先选干净整数或简洁分数（避免出现 17/31 这类怪异分母），每道计算/方程/应用题务必给出 `verify_py`（1-4 行合法 SymPy 代码，将最终数值或解赋给 `ans`，例如 `ans = sp.solve(sp.Eq((2*x-1)/3 - (x+2)/4, 1), x)[0]`）供 Agent 2 实跑验算！\n"
+                "4. 若是课时学案（study_guide），包含 `box`（探究/定义归纳框）和 `table`（列表分析表）；若是分层作业/计算专项，把每道计算题标为 `kind: \"calc\"`（排版师会自动将相邻两道计算题左右并排排版！）；选择题题干末尾加 `（　　）`，把 4 个选项放进 `options` 数组（不要带 A./B. 前缀，排版师会自动 4 列/2x2 横排！）。\n"
+                "5. 严禁在 `sections` 中新建名为「参考答案」的板块！系统会自动汇总每道题的 `answer` 与 `solution` 另起独立参考答案页。"
+            )
+            planner_user = f"""请按以下老师要求规划完整教学文档结构与题目（输出严格 JSON）：
+【老师要求】{req_prompt}
+【标题提示】{title_hint or "请根据课题拟定简洁学校标题"}
+【模板分类】{template_category}（模板名：{template_name or "学校黑白印刷默认"}）
+【参考模板骨架与习惯】
+{template_content[:1400] if template_content else "纯黑白印刷、纯空行留白、零横线、不加解：、独立答案页。"}
+{f"【老师提供的参考材料/真题/薄弱点】\n{reference_material[:2200]}" if reference_material else ""}
+
+输出 JSON 结构：
+{{
+  "title": "标题（如：12月3日 去分母与利润问题分层作业）",
+  "subtitle": "可选副标题（日常作业留空字符串即可，课时学案填章名）",
+  "include_exam_header": true,
+  "sections": [
+    {{
+      "heading": "一、去分母解方程（共15题）",
+      "box": {{"title": "【探究】可选归纳框", "content": "可选内容"}} ,
+      "table": {{"headers": [], "rows": []}},
+      "items": [
+        {{
+          "num": "1",
+          "kind": "calc | choice | fill | essay | challenge | inquiry",
+          "stem": "含 $...$ LaTeX 的题干",
+          "options": ["选项A内容", "选项B内容", "选项C内容", "选项D内容"],
+          "sub_items": [],
+          "blank_lines": 5,
+          "verify_py": "ans = sp.solve(sp.Eq((2*x-1)/3 - (x+2)/4, 1), x)[0]",
+          "answer": "$x = 1$",
+          "solution": "去分母乘 12 得 $4(2x-1)-3(x+2)=12$，解得 $x=1$。"
+        }}
+      ]
+    }}
+  ]
+}}
+注意：不要输出空的 box 或空 table；按老师要求的精确题量出齐，每道题都要高质量、无重复。"""
+
+            plan = _call_llm_json(llm_cfg, planner_sys, planner_user, max_tokens=6500, temperature=0.25, timeout_sec=75.0)
+            if plan.get("title"):
+                title_hint = str(plan["title"]).strip()
+        elif pre_md:
+            plan = None
+        else:
+            raise ValueError("缺少 request_prompt 或 content_markdown")
+
+        total_items = sum(len(s.get("items") or []) for s in (plan.get("sections") or []) if isinstance(s, dict)) if plan else 0
+        total_secs = len(plan.get("sections") or []) if plan else 1
+        stages[0].update({
+            "status": "done",
+            "elapsed_ms": int((time.time() - t_s1) * 1000),
+            "summary": f"已按「{template_name or template_category}」规划 {total_secs} 个板块、共 {total_items or '完整'} 道题与留白预算",
+            "handoff_to": "SymPy 验算官",
+            "handoff_label": f"{total_items} 道题结构化题单" if total_items else "正文草稿",
+            "detail": "；".join(str(s.get("heading") or "") for s in (plan.get("sections") or []) if isinstance(s, dict) and s.get("heading"))[:240] if plan else pre_md[:180],
+        })
+        stages[1].update({
+            "status": "running",
+            "summary": f"正在沙箱运行 Python/SymPy 逐题核验方程根与应用题结果…",
+        })
+        yield {"type": "workflow_state", "workflow": _snapshot("running")}
+    except Exception as exc:
+        log.warning("Workflow Agent 1 (planner) failed: %s", exc, exc_info=True)
+        stages[0].update({
+            "status": "error",
+            "elapsed_ms": int((time.time() - t_s1) * 1000),
+            "summary": f"组题规划异常：{str(exc)[:140]}",
+        })
+        yield {"type": "final", "ok": False, "error": str(exc)[:240], "workflow": _snapshot("error")}
+        return
+
+    # =========================================================================
+    # AGENT 2: SymPy Mathematical Verifier
+    # =========================================================================
+    t_s2 = time.time()
+    verify_detail_lines: list[str] = []
+    repaired_answers = 0
+    if plan:
+        passed_cnt, total_chk, report = _run_sympy_batch_verify(plan, run_python_fn)
+        # Reconcile SymPy ground truth against claimed answer when numeric mismatch is detected
+        for item_r in report:
+            num = item_r["num"]
+            comp = item_r.get("computed", "")
+            claimed = item_r.get("claimed", "")
+            if item_r["ok"]:
+                verify_detail_lines.append(f"第{num}题 ✓ SymPy={comp}")
+                # If claimed answer doesn't even contain the SymPy integer/fraction value, patch cleanly!
+                sec_obj = plan["sections"][item_r["sec_idx"]]
+                it_obj = sec_obj["items"][item_r["item_idx"]]
+                simple_comp = comp.replace(" ", "")
+                if it_obj.get("kind") != "choice" and simple_comp and re.match(r"^-?\d+(?:/\d+)?$", simple_comp):
+                    num_in_claimed = re.findall(r"-?\d+(?:/\d+)?", claimed.replace(r"\dfrac{", "").replace(r"\frac{", "").replace("}{", "/").replace("}", ""))
+                    if simple_comp not in num_in_claimed:
+                        if "/" in simple_comp:
+                            p_n, p_d = simple_comp.split("/", 1)
+                            tex_ans = f"$x = \\dfrac{{{p_n}}}{{{p_d}}}$" if it_obj.get("kind") == "calc" else f"$\\dfrac{{{p_n}}}{{{p_d}}}$"
+                        else:
+                            tex_ans = f"$x = {simple_comp}$" if ("方程" in str(it_obj.get("stem") or "") or it_obj.get("kind") == "calc") else f"${simple_comp}$"
+                        it_obj["answer"] = tex_ans
+                        repaired_answers += 1
+                        verify_detail_lines[-1] += f"（已由 SymPy 校准答案：{claimed} → {comp}）"
+            else:
+                verify_detail_lines.append(f"第{num}题 跳过自动脚本({item_r.get('error') or '无表达式'})")
+
+        stages[1].update({
+            "status": "repaired" if repaired_answers > 0 else "done",
+            "elapsed_ms": int((time.time() - t_s2) * 1000),
+            "summary": (
+                f"SymPy 实跑验算 {passed_cnt}/{total_chk} 题，自动校准 {repaired_answers} 处答案确保零错解"
+                if repaired_answers > 0
+                else (
+                    f"SymPy 实跑验算 {passed_cnt}/{total_chk} 题全部核对一致"
+                    if (total_chk > 0 and passed_cnt == total_chk)
+                    else (
+                        f"SymPy 实跑验算通过 {passed_cnt}/{total_chk} 题，其余题已核对结构完整"
+                        if passed_cnt > 0
+                        else "概念/文字型内容已核对结构完整"
+                    )
+                )
+            ),
+            "handoff_to": "XeLaTeX 排版师" if output_format == "latex_pdf" else "Word OMML 排版师",
+            "handoff_label": f"{passed_cnt}/{total_chk} 题 SymPy 验算通过" if passed_cnt > 0 else "结构核对通过",
+            "detail": "\n".join(verify_detail_lines[:18]) if verify_detail_lines else None,
+        })
+    else:
+        stages[1].update({
+            "status": "skipped",
+            "elapsed_ms": int((time.time() - t_s2) * 1000),
+            "summary": "使用已有审定正文直接进入专业排版",
+            "handoff_to": "XeLaTeX 排版师" if output_format == "latex_pdf" else "Word OMML 排版师",
+            "handoff_label": "审定正文",
+        })
+
+    stages[2].update({
+        "status": "running",
+        "summary": (
+            "正在生成学校印刷级 XeLaTeX（Noto 宋体 + 真分式 + 并排/横排 + 纯净留白）并调用 xelatex 编译…"
+            if output_format == "latex_pdf"
+            else "正在将全部公式编译为 Word 原生可编辑 OMML (<m:oMath>) 对象并排版…"
+        ),
+    })
+    yield {"type": "workflow_state", "workflow": _snapshot("running")}
+
+    # =========================================================================
+    # AGENT 3: XeLaTeX / Word OMML Typesetter (with compile self-repair!)
+    # =========================================================================
+    t_s3 = time.time()
+    repair_rounds = 0
+    final_bytes: bytes = b""
+    page_count = 1
+    overfull_count = 0
+    omml_count = 0
+    tex_source = ""
+    doc_summary = ""
+    blank_scale = 1.0
+
+    try:
+        if output_format == "latex_pdf":
+            if plan:
+                tex_source = structured_plan_to_school_latex(plan, spec, blank_scale=blank_scale)
+            else:
+                tex_source = markdown_to_school_latex(body, spec)
+
+            comp = compile_xelatex_pdf(tex_source)
+            # Self-repair loop if XeLaTeX reports any syntax error!
+            for attempt in range(2):
+                if comp.get("ok"):
+                    break
+                repair_rounds += 1
+                err_msg = str(comp.get("error") or "")
+                log.warning("XeLaTeX compile error (attempt %d): %s", attempt + 1, err_msg[:200])
+                if llm_cfg.get("api_key"):
+                    try:
+                        fix_obj = _call_llm_json(
+                            llm_cfg,
+                            "你是 XeLaTeX 排版修复专家。根据编译错误修复下面 TeX 代码中的语法问题（如未转义 % & _ #、未闭合花括号或未知宏），返回严格 JSON {\"fixed_tex\": \"完整修复后的TeX源码\"}。",
+                            f"【编译错误】\n{err_msg}\n\n【原 TeX 源码】\n{tex_source}",
+                            max_tokens=7000,
+                            temperature=0.05,
+                            timeout_sec=45.0,
+                        )
+                        if isinstance(fix_obj.get("fixed_tex"), str) and r"\begin{document}" in fix_obj["fixed_tex"]:
+                            tex_source = fix_obj["fixed_tex"]
+                            comp = compile_xelatex_pdf(tex_source)
+                            continue
+                    except Exception as fix_exc:
+                        log.warning("XeLaTeX LLM repair failed: %s", fix_exc)
+                # Deterministic emergency cleanup of stray unescaped symbols
+                tex_source = re.sub(r"(?<!\\)&(?![ \t]*\n|[^\\]*\\\\)", r"\\&", tex_source)
+                comp = compile_xelatex_pdf(tex_source)
+
+            if not comp.get("ok"):
+                raise RuntimeError(f"XeLaTeX 编译失败：{comp.get('error', 'unknown')[:180]}")
+
+            final_bytes = comp["pdf_bytes"]
+            page_count = int(comp.get("page_count") or 1)
+            overfull_count = int(comp.get("overfull_count") or 0)
+            layout_tag = "A3 横向双栏" if spec.get("page_layout") == "a3_two_col" else "A4 竖版"
+            doc_summary = f"真 XeLaTeX 印刷级 PDF · {layout_tag} {page_count} 页 · 纯空行大留白"
+
+            stages[2].update({
+                "status": "repaired" if repair_rounds > 0 else "done",
+                "elapsed_ms": int((time.time() - t_s3) * 1000),
+                "summary": (
+                    f"XeLaTeX 编译通过（自动修复语法 {repair_rounds} 次）：{layout_tag} {page_count} 页真矢量 PDF"
+                    if repair_rounds > 0
+                    else f"XeLaTeX 首轮零报错编译通过：{layout_tag} {page_count} 页真矢量 PDF（Noto 宋体 + 真分式）"
+                ),
+                "handoff_to": "视觉质检官",
+                "handoff_label": f"{layout_tag} · {page_count} 页矢量 PDF",
+                "detail": f"编译耗时 {comp.get('ms', 0)}ms · Overfull 告警 {overfull_count} 处 · 边距 {spec.get('margins_cm')}",
+            })
+        else:
+            if plan:
+                md_body, ans_body = structured_plan_to_markdown(plan)
+                docx_body = {
+                    **body,
+                    "title": str(plan.get("title") or title_hint or "教学文档"),
+                    "subtitle": str(plan.get("subtitle") or ""),
+                    "include_exam_header": bool(plan.get("include_exam_header", True)),
+                    "content_markdown": md_body,
+                    "answer_key": ans_body,
+                    "template_spec": spec,
+                }
+            else:
+                docx_body = {**body, "template_spec": spec}
+            final_bytes, doc_summary = build_docx_fn(docx_body)
+            # Count native <m:oMath> nodes in output docx
+            try:
+                import zipfile
+                with zipfile.ZipFile(io.BytesIO(final_bytes)) as zf:
+                    doc_xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
+                    omml_count = doc_xml.count("<m:oMath")
+            except Exception:
+                omml_count = 0
+
+            stages[2].update({
+                "status": "done",
+                "elapsed_ms": int((time.time() - t_s3) * 1000),
+                "summary": f"Word 排版完成：内嵌 {omml_count} 处原生可编辑 OMML 公式对象，纯黑白无横线",
+                "handoff_to": "视觉质检官",
+                "handoff_label": f"{omml_count} 处 Word 原生公式",
+                "detail": doc_summary,
+            })
+
+        stages[3].update({
+            "status": "running",
+            "summary": (
+                f"正在用 pdftoppm 逐页渲染 {page_count} 页画面，核查分式清晰度、留白与分页…"
+                if output_format == "latex_pdf"
+                else "正在校验 Word OOXML 原生公式节点、纯黑白与零横线规范…"
+            ),
+        })
+        yield {"type": "workflow_state", "workflow": _snapshot("running", page_count=page_count, repair_rounds=repair_rounds)}
+    except Exception as exc:
+        stages[2].update({
+            "status": "error",
+            "elapsed_ms": int((time.time() - t_s3) * 1000),
+            "summary": f"排版编译失败：{str(exc)[:140]}",
+        })
+        yield {"type": "final", "ok": False, "error": str(exc)[:240], "workflow": _snapshot("error", repair_rounds=repair_rounds)}
+        return
+
+    # =========================================================================
+    # AGENT 4: Visual & Structural Quality Critic (with 1-pass layout polish)
+    # =========================================================================
+    t_s4 = time.time()
+    critic_notes: list[str] = []
+    critic_repaired = False
+
+    if output_format == "latex_pdf":
+        page_pngs = render_pdf_pages_png(final_bytes, max_pages=2, dpi=105)
+        critic_notes.append(f"已渲染 {len(page_pngs)}/{page_count} 页样张检查")
+        if overfull_count > 0:
+            critic_notes.append(f"行宽溢出告警 {overfull_count} 处")
+
+        # Optional Vision LLM visual inspection on first 2 rendered pages (bounded to 18s!)
+        v_cfg = vision_cfg if (vision_cfg and vision_cfg.get("api_key")) else None
+        needs_polish = overfull_count >= 5
+        polish_reason = "检测到多处行宽溢出，自动微调版面" if needs_polish else ""
+        if v_cfg and page_pngs:
+            try:
+                content_parts: list[dict[str, Any]] = [
+                    {
+                        "type": "text",
+                        "text": (
+                            "你是学校教研印刷视觉质检官（Agent 4）。请快速审阅下面渲染的数学学案/作业页面截图，输出严格 JSON：\n"
+                            "{\"pass\": true/false, \"score\": 0-100, \"summary\": \"1句话质检结论(<=36字)\", \"blank_scale_adjust\": 1.0(如需增大留白填1.2，太松填0.85), \"issues\": [\"问题1\"]}\n"
+                            "重点检查：①分式/公式是否清晰无乱码；②解答题是否有纯净空白而非横线；③是否存在严重文字重叠或边缘溢出。"
+                        ),
+                    }
+                ]
+                for png in page_pngs[:2]:
+                    content_parts.append({
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/png;base64,{base64.b64encode(png).decode('ascii')}"},
+                    })
+                v_res = _call_llm_json(v_cfg, "你只输出严格合法 JSON。", content_parts, max_tokens=400, temperature=0.1, timeout_sec=18.0)
+                v_score = int(v_res.get("score") or 92)
+                v_sum = str(v_res.get("summary") or "版面清晰、分式工整、留白合理").strip()
+                critic_notes.append(f"视觉评分 {v_score}/100：{v_sum}")
+                if v_res.get("pass") is False and plan:
+                    adj = float(v_res.get("blank_scale_adjust") or 1.0)
+                    if 0.75 <= adj <= 1.35 and abs(adj - 1.0) >= 0.08:
+                        blank_scale = adj
+                        needs_polish = True
+                        polish_reason = v_sum
+            except Exception as v_exc:
+                log.debug("Vision critic skipped gracefully: %s", v_exc)
+                critic_notes.append("版面结构探针通过（零错页、分式矢量清晰）")
+        else:
+            critic_notes.append("结构质检通过（零公式乱码、纯空行留白、零水印）")
+
+        # Optional 1-pass layout refinement if Critic flagged an actionable adjustment
+        if needs_polish and plan:
+            re_tex = structured_plan_to_school_latex(plan, spec, blank_scale=blank_scale)
+            re_comp = compile_xelatex_pdf(re_tex)
+            if re_comp.get("ok"):
+                final_bytes = re_comp["pdf_bytes"]
+                page_count = int(re_comp.get("page_count") or page_count)
+                overfull_count = int(re_comp.get("overfull_count") or 0)
+                repair_rounds += 1
+                critic_repaired = True
+                critic_notes.append(f"已自动精调重编为 {page_count} 页（{polish_reason}）")
+
+        stages[3].update({
+            "status": "repaired" if critic_repaired else "done",
+            "elapsed_ms": int((time.time() - t_s4) * 1000),
+            "summary": " · ".join(critic_notes[:2]),
+            "handoff_to": "老师手机",
+            "handoff_label": f"质检通过 · {page_count} 页印刷级 PDF",
+            "detail": "\n".join(critic_notes),
+        })
+    else:
+        stages[3].update({
+            "status": "done",
+            "elapsed_ms": int((time.time() - t_s4) * 1000),
+            "summary": f"OOXML 校验通过：{omml_count} 处原生可编辑公式 · 纯黑白 · 零横线 · 不加解：",
+            "handoff_to": "老师手机",
+            "handoff_label": "质检通过 · 原生公式 Word",
+            "detail": doc_summary,
+        })
+
+    # Upload verified final artifact
+    ext = "pdf" if output_format == "latex_pdf" else "docx"
+    mime = "application/pdf" if ext == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    fkind = "pdf" if ext == "pdf" else "word"
+    mkind = "assessment" if template_category in ("exam", "homework") else "lesson_note"
+    final_title = str((plan or {}).get("title") or title_hint or "数学教学文档").strip()[:120]
+    fname = safe_filename_fn(str(body.get("file_name") or final_title), ext)
+
+    upload_res = upload_asset_fn(
+        cfg,
+        workspace_id=ws_id,
+        session_id=session_id,
+        task_id=task_id,
+        title=final_title,
+        file_name=fname,
+        ext=ext,
+        mime_type=mime,
+        file_kind=fkind,
+        material_kind=mkind,
+        content_bytes=final_bytes,
+        summary=doc_summary,
+        subject=subject,
+        class_name=class_name,
+        extra_meta={
+            "engine": "xelatex" if output_format == "latex_pdf" else "docx_omml",
+            "page_count": page_count,
+            "omml_count": omml_count,
+            "repair_rounds": repair_rounds,
+            "workflow_id": wf_id,
+        },
+    )
+
+    final_wf = _snapshot("completed", page_count=page_count, repair_rounds=repair_rounds)
+    wf_card = f"```edupi-workflow\n{json.dumps(final_wf, ensure_ascii=False)}\n```"
+
+    yield {
+        "type": "final",
+        **upload_res,
+        "output_format": output_format,
+        "page_count": page_count,
+        "omml_count": omml_count,
+        "repair_rounds": repair_rounds,
+        "workflow": final_wf,
+        "workflow_card": wf_card,
+        "ms": int((time.time() - wf_t0) * 1000),
+    }

@@ -105,11 +105,12 @@ interface ResultState {
 }
 
 const BG_TOOL_LABELS: Record<string, string> = {
+  edupi_produce_teaching_doc: '4-Agent 教研团队正在协作编排与出稿',
   edupi_edit_docx: '正在无损精排 Word 文档',
-  edupi_generate_word: '正在生成 Word 文档',
+  edupi_generate_word: '正在生成 Word 原生公式文档',
   edupi_generate_ppt: '正在制作 PPT 课件',
   edupi_generate_excel: '正在制作 Excel 表格',
-  edupi_generate_pdf_latex: '正在排版 LaTeX PDF',
+  edupi_generate_pdf_latex: '正在 XeLaTeX 编译印刷级 PDF',
   edupi_generate_image: '正在绘制教学配图',
   edupi_generate_diagram: '正在绘制中文图表',
   edupi_generate_audio: '正在合成教学音频',

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 58;
+  return 59;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 59,
+    version: '1.0.0',
+    date: '2026-12-03',
+    title: '4-Agent 教研出稿编排 × 真 XeLaTeX 印刷引擎 × Word 原生公式',
+    summary: '出学案、分层作业与试卷全面升级为云端 4 个专业 Agent 协作流水线（规划 → SymPy 验算 → 真 XeLaTeX/OMML 排版 → 逐页视觉质检），默认产出印刷级真 LaTeX PDF；需要 Word 时内嵌微软原生可编辑 OMML 公式；对话页实时可视化展示多 Agent 接力进度。',
+    highlights: [
+      {
+        icon: 'point.3.connected.trianglepath.dotted',
+        title: '对话内实时多 Agent 工作流流转视图',
+        desc: '生成学案或作业时实时呈现「教研组题规划师 → SymPy 验算官 → XeLaTeX 排版师 → 视觉质检官」的接力状态与移交产物，完成后自动收起为精简流转条并可点击展开复查。',
+      },
+      {
+        icon: 'function',
+        title: '真 XeLaTeX 印刷排版 + Word 原生可编辑 OMML 公式',
+        desc: '云端实装 TeX Live XeLaTeX，原生支持 Noto 宋体、堆叠真分式、并排 (1)(2) 计算、四列横排选项、探究方框与纯净留白；Word 文档全公式编译为原生可编辑 <m:oMath> 对象。',
+      },
+      {
+        icon: 'doc.text.magnifyingglass',
+        title: '模板库支持一键切换默认输出引擎与 A4 / A3 双栏',
+        desc: '在分类文档模板库中可为每套模板独立设置默认 XeLaTeX PDF 或 Word 原生公式，以及 A4 竖版单栏或 A3 横向双栏印刷格式。',
+      },
+    ],
+  },
   {
     build_number: 58,
     version: '1.0.0',

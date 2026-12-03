@@ -162,10 +162,12 @@ const QUICK_SKILL_CHIPS: readonly { label: string; icon: string; prompt: string 
 
 const TOOL_LABELS: Record<string, string> = {
   read_skill: '加载教学 Skill',
-  edupi_generate_word: '生成 Word (.docx)',
+  edupi_produce_teaching_doc: '4-Agent 教研协作与真 LaTeX 出稿',
+  edupi_generate_word: '生成 Word 原生公式文档 (.docx)',
+  edupi_edit_docx: '原位无损精排 Word',
   edupi_generate_ppt: '制作 PPT 课件 (.pptx)',
   edupi_generate_excel: '生成 Excel 公式表 (.xlsx)',
-  edupi_generate_pdf_latex: 'LaTeX 排版 PDF',
+  edupi_generate_pdf_latex: '真 XeLaTeX 排版 PDF',
   edupi_generate_image: '生成教学配图/图表',
   edupi_parse_document: '深度解析文档',
   edupi_python_compute: 'Python 精确验算',

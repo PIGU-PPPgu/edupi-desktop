@@ -180,6 +180,7 @@ function createDefaultSpec(category: DocTemplateCategory): DocumentTemplateSpec 
 function formatSpecTags(spec?: DocumentTemplateSpec): string[] {
   const s = spec || {};
   const tags: string[] = [];
+  tags.push(s.output_format === 'word_docx' ? 'Word 原生公式' : 'XeLaTeX PDF');
   const pageTag =
     s.page_layout === 'a3_two_col'
       ? 'A3 双栏'
@@ -569,7 +570,9 @@ export default function DocumentTemplatesScreen() {
   const handleUseTemplateInChat = (tpl: DocumentTemplateSkill) => {
     triggerLightHaptic();
     const catName = CATEGORY_LABELS[tpl.template_category] || '文档';
-    const prompt = `请严格按我的「${tpl.name}」（template_id=${tpl.skill_id}）模板生成一份${catName} Word 文件（纯黑白、纯空行留白、不画横线、不加解：）。课题/内容：`;
+    const isWord = tpl.template_spec_json?.output_format === 'word_docx';
+    const fmtLabel = isWord ? '可编辑 Word（原生 OMML 公式）' : '真 XeLaTeX 印刷级 PDF';
+    const prompt = `请启动 4-Agent 教研出稿工作流，严格按我的「${tpl.name}」（template_id=${tpl.skill_id}）模板生成一份${catName}（默认 ${fmtLabel}，纯空行大留白、不画横线、不加解：）。课题/要求：`;
     router.push({ pathname: '/chat', params: { prompt } } as Href);
   };
 
@@ -977,6 +980,86 @@ export default function DocumentTemplatesScreen() {
                           },
                         ]}>
                         {cat.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={{ gap: spacing.xs }}>
+              <Text style={[typography.footnote, { color: colors.textMuted, fontWeight: '600' }]}>
+                默认产出引擎与纸张
+              </Text>
+              <View style={styles.catGrid}>
+                {(
+                  [
+                    { id: 'latex_pdf', label: 'XeLaTeX PDF（推荐印刷）' },
+                    { id: 'word_docx', label: 'Word 原生公式（可编辑）' },
+                  ] as const
+                ).map((fmt) => {
+                  const active = (formSpec.output_format || 'latex_pdf') === fmt.id;
+                  return (
+                    <Pressable
+                      key={fmt.id}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        setFormSpec((prev) => ({ ...prev, output_format: fmt.id }));
+                      }}
+                      style={[
+                        styles.catChip,
+                        {
+                          borderRadius: radii.pill,
+                          backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                          borderColor: active ? colors.accent : colors.border,
+                        },
+                      ]}>
+                      <Text
+                        style={[
+                          typography.caption1,
+                          {
+                            color: active ? colors.accent : colors.text,
+                            fontWeight: active ? '600' : '500',
+                          },
+                        ]}>
+                        {fmt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {(
+                  [
+                    { id: 'a4_portrait', label: 'A4 竖版单栏' },
+                    { id: 'a3_two_col', label: 'A3 横向双栏' },
+                  ] as const
+                ).map((lay) => {
+                  const active = (formSpec.page_layout || 'a4_portrait') === lay.id;
+                  return (
+                    <Pressable
+                      key={lay.id}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        setFormSpec((prev) => ({ ...prev, page_layout: lay.id }));
+                      }}
+                      style={[
+                        styles.catChip,
+                        {
+                          borderRadius: radii.pill,
+                          backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                          borderColor: active ? colors.accent : colors.border,
+                        },
+                      ]}>
+                      <Text
+                        style={[
+                          typography.caption1,
+                          {
+                            color: active ? colors.accent : colors.text,
+                            fontWeight: active ? '600' : '500',
+                          },
+                        ]}>
+                        {lay.label}
                       </Text>
                     </Pressable>
                   );

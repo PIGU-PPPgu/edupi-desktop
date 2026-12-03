@@ -51,6 +51,12 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+# Ensure sibling module `edupi_latex_workflow.py` is importable from /usr/local/bin or scripts/
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+import edupi_latex_workflow as _latex_wf
+
 # Force headless Agg backend before importing pyplot
 import matplotlib
 
@@ -1026,6 +1032,9 @@ def _clean_docx_inline_math(text: str) -> str:
     return out
 
 
+_DOCX_MATH_SPLIT_RE = re.compile(r"(\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])")
+
+
 def _add_docx_formatted_runs(
     p,
     text: str,
@@ -1034,18 +1043,41 @@ def _add_docx_formatted_runs(
     font_name: str = "宋体",
     ascii_font: str | None = "Times New Roman",
 ):
-    cleaned = _clean_docx_inline_math(text)
-    # Parse **bold** inline segments cleanly
-    parts = re.split(r"(\*\*[^*]+\*\*)", cleaned)
-    for part in parts:
-        if not part:
+    raw_text = str(text or "")
+    if not raw_text:
+        return
+    # Split out LaTeX math spans and compile each into native Word OMML (<m:oMath>) equations!
+    tokens = _DOCX_MATH_SPLIT_RE.split(raw_text)
+    for tok in tokens:
+        if not tok:
             continue
-        if part.startswith("**") and part.endswith("**") and len(part) > 4:
-            run = p.add_run(part[2:-2])
-            _set_docx_run_font(run, font_name=font_name, size_pt=size_pt, bold=True, color=base_color, ascii_font=ascii_font)
-        else:
-            run = p.add_run(part)
+        is_math = (
+            (tok.startswith("$$") and tok.endswith("$$") and len(tok) > 4)
+            or (tok.startswith("$") and tok.endswith("$") and len(tok) > 2)
+            or (tok.startswith(r"\(") and tok.endswith(r"\)") and len(tok) > 4)
+            or (tok.startswith(r"\[") and tok.endswith(r"\]") and len(tok) > 4)
+        )
+        if is_math:
+            omml_el = _latex_wf.latex_to_omml_element(tok, font_size_pt=size_pt)
+            if omml_el is not None:
+                p._p.append(omml_el)
+                continue
+            fallback_txt = _clean_docx_inline_math(tok)
+            run = p.add_run(fallback_txt)
             _set_docx_run_font(run, font_name=font_name, size_pt=size_pt, bold=False, color=base_color, ascii_font=ascii_font)
+            continue
+
+        cleaned = _clean_docx_inline_math(tok)
+        parts = re.split(r"(\*\*[^*]+\*\*)", cleaned)
+        for part in parts:
+            if not part:
+                continue
+            if part.startswith("**") and part.endswith("**") and len(part) > 4:
+                run = p.add_run(part[2:-2])
+                _set_docx_run_font(run, font_name=font_name, size_pt=size_pt, bold=True, color=base_color, ascii_font=ascii_font)
+            else:
+                run = p.add_run(part)
+                _set_docx_run_font(run, font_name=font_name, size_pt=size_pt, bold=False, color=base_color, ascii_font=ascii_font)
 
 
 def _add_docx_table(doc: DocxDocument, headers: list[str], rows: list[list[str]], spec: dict[str, Any] | None = None):
@@ -3170,12 +3202,39 @@ def _md_inline_to_rl(text: str) -> tuple[str, list[str]]:
 
 
 def build_pdf_bytes(body: dict[str, Any]) -> tuple[bytes, str]:
-    title = str(body.get("title") or "EduPi 教学讲义").strip()
+    title = str(body.get("title") or "教学文档").strip()
     subtitle = str(body.get("subtitle") or "").strip()
     meta_line = str(body.get("meta_line") or "").strip()
     include_exam_header = bool(body.get("include_exam_header", False))
     markdown_body = str(body.get("content_markdown") or body.get("content") or "").strip()
     answer_key = str(body.get("answer_key") or "").strip()
+    raw_latex_source = str(body.get("latex_source") or "").strip()
+
+    # Primary Path (M71): True XeLaTeX publication compiler (ctex + Noto Serif CJK SC + amsmath + tcolorbox + tasks)!
+    if str(body.get("engine") or "").strip().lower() != "reportlab" and _latex_wf.has_xelatex_support():
+        try:
+            spec = _resolve_docx_style_spec(body)
+            if raw_latex_source:
+                if r"\documentclass" in raw_latex_source:
+                    tex_src = raw_latex_source
+                else:
+                    tex_src = (
+                        _latex_wf._build_school_latex_preamble(spec, title)
+                        + _latex_wf._build_latex_title_block(spec, title, subtitle, meta_line, include_exam_header)
+                        + raw_latex_source
+                        + "\n\\end{document}\n"
+                    )
+            else:
+                tex_src = _latex_wf.markdown_to_school_latex(body, spec)
+            comp = _latex_wf.compile_xelatex_pdf(tex_src)
+            if comp.get("ok") and comp.get("pdf_bytes"):
+                pg = int(comp.get("page_count") or 1)
+                layout_tag = "A3 横向双栏" if spec.get("page_layout") == "a3_two_col" else "A4 印刷版"
+                summary = f"真 XeLaTeX PDF · {layout_tag} · 共 {pg} 页" + (" · 含独立答案页" if answer_key else "")
+                return comp["pdf_bytes"], summary
+            log.warning("XeLaTeX compile failed in /generate/pdf, falling back to ReportLab: %s", str(comp.get("error") or "")[:240])
+        except Exception as tex_exc:
+            log.warning("XeLaTeX pipeline exception, falling back to ReportLab: %s", tex_exc)
 
     font = CJK_FONT_NAME if CJK_FONT_NAME in pdfmetrics.getRegisteredFontNames() else "Helvetica"
     st_title = ParagraphStyle("EduTitle", fontName=font, fontSize=18, leading=24, alignment=TA_CENTER, textColor=rl_colors.HexColor("#1C2430"), spaceAfter=4)
@@ -3895,6 +3954,7 @@ SAFE_BUILTINS = {
     "print": print, "range": range, "repr": repr, "reversed": reversed,
     "round": round, "set": set, "slice": slice, "sorted": sorted, "str": str,
     "sum": sum, "tuple": tuple, "zip": zip, "True": True, "False": False, "None": None,
+    "Exception": Exception, "ValueError": ValueError, "TypeError": TypeError, "ZeroDivisionError": ZeroDivisionError,
 }
 ALLOWED_MODS = {
     "math": math, "statistics": statistics, "fractions": fractions, "decimal": decimal,
@@ -6271,12 +6331,18 @@ def make_handler(cfg: dict[str, str]):
                         "ok": True,
                         "service": "edupi-doc-studio",
                         "cjk_font": os.path.exists(WQY_FONT_PATH),
+                        "xelatex_ready": _latex_wf.has_xelatex_support(),
+                        "omml_ready": _latex_wf.has_omml_support(),
+                        "pdftoppm_ready": _latex_wf.has_pdftoppm_support(),
                         "ai_image_ready": bool(cfg.get("OPENAI_REALTIME_API_KEY")),
                         "capabilities": [
                             "docx",
+                            "docx_omml",
                             "pptx",
                             "xlsx",
                             "pdf_latex",
+                            "xelatex_pdf",
+                            "teaching_doc_workflow",
                             "chart_png",
                             "ai_image_png",
                             "parse_document",
@@ -6425,6 +6491,26 @@ def make_handler(cfg: dict[str, str]):
                             "asr_model": "gpt-4o-mini-transcribe",
                         },
                     )
+                    return
+
+                if path == "/workflow/teaching-doc":
+                    # Stream real-time NDJSON events across the 4-Agent Pipeline so mobile shows live handoffs!
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    for ev in _latex_wf.run_teaching_doc_workflow_stream(
+                        cfg=cfg,
+                        body=body,
+                        resolve_spec_fn=_resolve_docx_style_spec,
+                        build_docx_fn=build_docx_bytes,
+                        run_python_fn=run_sandboxed_python,
+                        upload_asset_fn=upload_and_record_asset,
+                        safe_filename_fn=safe_display_filename,
+                    ):
+                        line = (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
+                        self.wfile.write(line)
+                        self.wfile.flush()
                     return
 
                 # --- Asset generation endpoints (upload to Storage + DB + signed URL) ---

@@ -635,8 +635,8 @@ async function buildWorkspaceSystemPrompt(
     "- **严禁工程与系统黑话**：绝不要出现 Harness、Agent、L4、work_case、evidence_ids、JSON、工具函数名、工作区上下文、潜意识弱信号等开发术语。",
     lengthRule,
     "- **沟通偏好一次最多问 2–3 个带选项的短问题**：比如聊 PPT 版式、学案结构、小练题量时，直接给 A/B/C 短选项让老师回一句就能定；老师说完或聊天中随口提到习惯（如「以后小练只要 3 题」「PPT 字少一点」），立刻调用 `edupi_save_deliverable_spec` 记住，并用 1 句大白话确认「记下了：……」。",
-    "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留 ` ```edupi-file ` 卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
-    "- **Word 学案/作业/试卷铁律（严格照老师的真实印刷习惯）**：① 解答题、计算题、应用题、证明题 **严禁画横线（禁止 `________` / `————`）**，一律使用真实空行留白（正文写 `[[留白:6]]` / `[[留白:10]]` / `[[留白:16]]` 或传 `calc_blank_lines` / `essay_blank_lines` / `challenge_blank_lines`）；② **默认纯空行、不自动加「解：」**（仅老师明说要加时才设 `add_solve_prefix: true`）；③ 老师说「不要段落间距，只要空白行」时传 `question_spacing_pt: 0` + `question_blank_lines: 1`（或指定行数）；④ 默认纯黑白学校印刷风（宋体/新宋体五号 10.5pt、0pt 段距、无水印页眉），不擅自套用花哨彩色标题。",
+    "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
+    "- **学案/作业/试卷 4-Agent 默认 LaTeX 出稿铁律（严格照老师的真实印刷精华）**：① 只要老师要**制作/出题/生成学案、导学案、每日分层作业、计算专项、单元试卷、培优题单或练习卷**，**直接一步调用 `edupi_produce_teaching_doc`（`output_format: \"latex_pdf\"`）即可，无需事先手动调用 `edupi_python_compute`**（流水线内已内置 4 个专业 Agent：教研组题规划师 → SymPy 数学验算官自动逐题实跑验算 → 真 XeLaTeX 排版师 → 视觉质检审查官，直接产出真分式、并排计算、横排选项、探究框与纯空行大留白印刷级 PDF！）。若需借用真实原题，先调 `jyeoo_question_bank` 检索，再把精选题目塞进 `edupi_produce_teaching_doc` 的 `reference_material` 参数。② **仅当老师明确要求可编辑 Word（`.docx`）或属于校本教研记录**时，才传 `output_format: \"word_docx\"`（云端会自动把全部 `$...$` 公式编成 Microsoft Word 原生可编辑 `<m:oMath>` 公式）。③ 无论 PDF 还是 Word：解答/计算/应用/证明题 **严禁画横线（禁止 `________` / `————`）**，一律使用纯净留白；**默认不自动加「解：」**（仅老师明说要加时才设 `add_solve_prefix: true`）；默认纯黑白学校印刷风（宋体/Noto Serif CJK SC、无水印页眉）。",
     ...(toolPreset !== "none"
       ? [
           "- **全 App 代理控制权限（最高执行力，绝不推脱）**：你拥有整个 EduPi 手机 App 的完整控制权限！只要老师提出**任何**切换深浅模式/跟随系统/系统主题色（7 色）、开启或关闭任何本地/云端开关（主动协助、系统通知、夜间静默、首页节奏卡、提醒音、思考过程显隐、教师身份、运行空间、思考深度、Skill/课堂评价标准/MCP/连接器开关、L4 主动策略、预判备稿、隐私统计）、定制小派 3D 形象与语音音色、**打开或关闭任意界面/抽屉/弹窗/返回上一页**、启停课堂实录录音或控制播放倍速/进度/导出面板、或启动语音通话，**必须直接调用 `edupi_app_control` 或 `edupi_manage_app_settings` 立刻帮老师办好**，再用 1 句话确认完成！绝不要推脱说「我无法控制界面」或「请去设置页自己点」。不可逆删除或清空操作先确认再执行；绝不泄露任何 API 密钥。",
@@ -646,7 +646,7 @@ async function buildWorkspaceSystemPrompt(
     "",
     toolPreset === "none"
       ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
-      : "你可直接调用全部云端教学与文件工具（查课表/学生/智学网/菁优网与21世纪教育题库/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，原位无损修改老师上传的原版 Word `.docx`（`edupi_edit_docx`，100% 保留公式与插图），直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / LaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；**仅当历史消息明确含 `[原文件存储路径: ...]` 或已查到材料库真实 `.docx` 的 `material_id` 时**，老师要求调整间距/去掉解答题或全部答案/增加答题留白/改页边距或A3双栏/拆学生卷教师卷/重新排版 Word，必须直接调用 `edupi_edit_docx` 原位修改并保留返回的 ` ```edupi-file ` 卡片（严禁用 `edupi_python_compute` 折腾）；若无原件路径或 `material_id`，严禁猜测路径试探调用 `edupi_edit_docx`，直接调用 `edupi_generate_word` 生成新版 Word！制作文件时直接调用对应生成工具并保留 ` ```edupi-file ` 卡片（不推脱给电脑端）。",
+      : "你可直接调用全部云端教学与文件工具（**首选 `edupi_produce_teaching_doc` 4-Agent 教研出稿流水线：默认真 XeLaTeX 印刷级 PDF，Word 自动嵌入原生 OMML 公式**；查课表/学生/智学网/菁优网与21世纪教育题库/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，原位无损修改老师上传的原版 Word `.docx`（`edupi_edit_docx`，100% 保留公式与插图），直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / 真 XeLaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；**仅当历史消息明确含 `[原文件存储路径: ...]` 或已查到材料库真实 `.docx` 的 `material_id` 时**，老师要求调整间距/去掉解答题或全部答案/增加答题留白/改页边距或A3双栏/拆学生卷教师卷/重新排版原版 Word，才调用 `edupi_edit_docx` 原位修改并保留返回的 ` ```edupi-file ` 卡片（严禁用 `edupi_python_compute` 折腾）；若无原件路径或 `material_id`，严禁猜测路径试探调用 `edupi_edit_docx`，直接调用 `edupi_produce_teaching_doc`（默认 `latex_pdf`，要 Word 传 `word_docx`）制作成品！制作文件时直接调用对应生成工具并保留文件卡片（不推脱给电脑端）。",
   ];
 
   if (specPromptBlock) {
@@ -697,19 +697,21 @@ async function buildWorkspaceSystemPrompt(
   if (activeDocTemplates.length > 0) {
     lines.push(
       "",
-      "## 老师已启用的分类文档模板 Skill（出 Word 学案/作业/试卷/教案/校本材料时直接照做，不必重复沟通）",
-      "- 调用 `edupi_generate_word` 时，优先传匹配的 `template_id` 或 `template_category`（即使省略，引擎也会自动套用本类默认模板的页边距、字号、纯黑白与留白空行数）。",
+      "## 老师已启用的分类文档模板 Skill（出学案/作业/试卷/教案/校本材料时直接照做，不必重复沟通）",
+      "- 调用 `edupi_produce_teaching_doc`（默认真 XeLaTeX PDF）或 `edupi_generate_word` / `edupi_generate_pdf_latex` 时，优先传匹配的 `template_id` 或 `template_category`（即使省略，引擎也会自动套用本类默认模板的输出格式、纸张栏数、页边距、字号、纯黑白与留白空行数）。",
     );
     for (const tpl of activeDocTemplates.slice(0, 12)) {
       const catMeta = DOC_TEMPLATE_CATEGORIES.find((c) => c.id === tpl.template_category);
       const spec = normalizeDocumentTemplateSpec(tpl.template_spec_json);
       const m = spec.margins_cm || { top: 2.0, bottom: 2.0, left: 2.0, right: 2.0 };
       const marginLabel = m.top === m.left ? `${m.top}cm` : `${m.top}/${m.left}cm`;
+      const fmtLabel = spec.output_format === "word_docx" ? "Word 原生公式" : "XeLaTeX PDF";
+      const pageLabel = spec.page_layout === "a3_two_col" ? "A3双栏" : "A4竖版";
       const outlineHint = Array.isArray(spec.outline_headings) && spec.outline_headings.length > 0
         ? `；骨架：${spec.outline_headings.slice(0, 5).join(" → ")}`
         : "";
       lines.push(
-        `- **${tpl.name}**（\`template_id=${tpl.skill_id}\` · 分类：${catMeta?.shortLabel || tpl.template_category || "作业"}${tpl.is_default_template ? " · 本类默认" : ""}）：${spec.color_mode === "editorial" ? "彩版" : "纯黑白"} ${spec.font_east_asia}${spec.body_size_pt}pt · 边距${marginLabel} · 计算${spec.calc_blank_lines}行/解答${spec.essay_blank_lines}行/压轴${spec.challenge_blank_lines}行 · ${spec.no_essay_underlines !== false ? "禁横线纯空行" : "可含横线"} · ${spec.add_solve_prefix ? "含解：" : "不加解："}${outlineHint}${tpl.description ? `。${tpl.description.slice(0, 90)}` : ""}`,
+        `- **${tpl.name}**（\`template_id=${tpl.skill_id}\` · 分类：${catMeta?.shortLabel || tpl.template_category || "作业"}${tpl.is_default_template ? " · 本类默认" : ""}）：默认 ${fmtLabel} · ${pageLabel} · ${spec.color_mode === "editorial" ? "彩版" : "纯黑白"} ${spec.font_east_asia}${spec.body_size_pt}pt · 边距${marginLabel} · 计算${spec.calc_blank_lines}行/解答${spec.essay_blank_lines}行/压轴${spec.challenge_blank_lines}行 · ${spec.no_essay_underlines !== false ? "禁横线纯空行" : "可含横线"} · ${spec.add_solve_prefix ? "含解：" : "不加解："}${outlineHint}${tpl.description ? `。${tpl.description.slice(0, 90)}` : ""}`,
       );
     }
   }
@@ -818,6 +820,7 @@ function stripThinkingEnvelope(raw: string, stripActions = false): string {
   out = out.replace(/^> \*\*(?:思考摘要|深度思考中…)\*\*\n(?:>.*\n?)*/u, "");
   if (stripActions) {
     out = out.replace(/```edupi-action[\s\S]*?```/gu, "");
+    out = out.replace(/```edupi-workflow[\s\S]*?```/gu, "");
     out = out.replace(/```edupi-file[\s\S]*?```/gu, "");
     out = out.replace(/```edupi-standard-proposal[\s\S]*?```/gu, "");
     out = out.replace(/```edupi-connector-action[\s\S]*?```/gu, "");
@@ -840,8 +843,13 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
         label: `加载教学技能${str("skill_id_or_name") ? ` · ${str("skill_id_or_name")}` : ""}`,
         shape: "magnifier",
       };
+    case "edupi_produce_teaching_doc":
+      return {
+        label: `4-Agent 协作出稿${str("title") ? ` · ${str("title")}` : ""}`,
+        shape: "arm",
+      };
     case "edupi_generate_word":
-      return { label: `排版 Word 文档${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+      return { label: `排版 Word 原生公式文档${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
     case "edupi_edit_docx":
       return { label: `原位无损精排 Word${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
     case "edupi_generate_ppt":
@@ -849,7 +857,7 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
     case "edupi_generate_excel":
       return { label: `生成 Excel 公式表${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
     case "edupi_generate_pdf_latex":
-      return { label: `LaTeX 排版 A4 PDF${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+      return { label: `真 XeLaTeX 排版 PDF${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
     case "edupi_generate_image":
       return {
         label: str("mode") === "ai"
@@ -1222,6 +1230,7 @@ async function runCloudTurn(params: {
       if ((row.role === "user" || row.role === "assistant") && typeof row.content === "string" && row.content.trim()) {
         let cleanedHist = row.role === "assistant"
           ? stripThinkingEnvelope(row.content, false)
+              .replace(/```edupi-workflow[\s\S]*?```/gu, "[已展示 4-Agent 教研协作流转记录]")
               .replace(/```edupi-standard-proposal[\s\S]*?```/gu, "[已展示校本课堂评价标准确认卡片]")
               .replace(/```edupi-app-action[\s\S]*?```/gu, "[已执行应用控制指令]")
           : row.content.trim();
@@ -1272,6 +1281,8 @@ async function runCloudTurn(params: {
     const thinkingSteps: ThinkingStepEntry[] = [];
     const reasoningParts: string[] = [];
     const generatedFileCards: Array<{ id: string; title: string; fileName: string; markdownCard: string }> = [];
+    const generatedWorkflowCards: Array<{ id: string; markdownCard: string }> = [];
+    let liveWorkflowCard = "";
     const standardProposalCards: Array<{ id: string; markdownCard: string }> = [];
     const appActionCards: Array<{ id: string; markdownCard: string }> = [];
     const invalidateScopes = new Set<string>();
@@ -1382,7 +1393,7 @@ async function runCloudTurn(params: {
     const wantsFastStudioModel =
       Boolean(cfg.fallbackModelId) &&
       (originalLastUserText.includes("[语音后台派单]") ||
-        /(PPT|ppt|课件|教案|试卷|真题|组卷|搜卷|题库|菁优|21世纪|二一|jyeoo|21cnjy|Word|word|docx|排版|重排|学生卷|教师卷|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|智学网|zhixue_|edupi_edit_docx|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
+        /(PPT|ppt|课件|教案|学案|导学案|作业|练习|题单|试卷|真题|组卷|搜卷|题库|菁优|21世纪|二一|jyeoo|21cnjy|Word|word|docx|排版|重排|学生卷|教师卷|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|智学网|zhixue_|edupi_produce_teaching_doc|edupi_edit_docx|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
           originalLastUserText,
         ));
     let stickyFallbackModel: string | null = wantsFastStudioModel ? (cfg.fallbackModelId ?? null) : null;
@@ -1530,10 +1541,11 @@ async function runCloudTurn(params: {
 
       const formatToolArgsProgress = (toolName: string, argChars: number): string => {
         const formatted = argChars.toLocaleString("en-US");
+        if (toolName === "edupi_produce_teaching_doc") return `正在向 4-Agent 教研团队派发编排需求（已整理 ${formatted} 字符）…`;
         if (toolName === "edupi_generate_word") return `正在编写 Word 文档内容（已生成 ${formatted} 字符）…`;
         if (toolName === "edupi_edit_docx") return `正在准备 Word 原位排版指令（已生成 ${formatted} 字符）…`;
         if (toolName === "edupi_generate_ppt") return `正在编写 PPT 课件页面（已生成 ${formatted} 字符）…`;
-        if (toolName === "edupi_generate_pdf_latex") return `正在编写 LaTeX/PDF 正文（已生成 ${formatted} 字符）…`;
+        if (toolName === "edupi_generate_pdf_latex") return `正在编写 XeLaTeX/PDF 正文（已生成 ${formatted} 字符）…`;
         if (toolName === "edupi_generate_excel") return `正在构建 Excel 表格与公式（已生成 ${formatted} 字符）…`;
         if (toolName === "edupi_generate_diagram") return `正在编排结构化图示内容（已生成 ${formatted} 字符）…`;
         if (toolName === "edupi_generate_audio") return `正在整理语音脚本（已生成 ${formatted} 字符）…`;
@@ -1620,7 +1632,7 @@ async function runCloudTurn(params: {
                       "streaming",
                       composeMessageContent({
                         state: hasThinking && trimmedLen >= 16 ? "complete" : "thinking",
-                        answerText: roundContent,
+                        answerText: liveWorkflowCard ? `${liveWorkflowCard}\n\n${roundContent}` : roundContent,
                         liveReasoning: roundReasoning,
                       }),
                     );
@@ -1759,6 +1771,20 @@ async function runCloudTurn(params: {
             .eq("status", "streaming");
         }, 25_000);
         let resultStr = "";
+        const qwenVisKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
+        const studioVisionCfg =
+          qwenVisKey && cfg.source === "server_default"
+            ? {
+                baseUrl: (
+                  Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() ||
+                  "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+                ).replace(/\/+$/u, ""),
+                apiKey: qwenVisKey,
+                modelId: Deno.env.get("QWEN_VISION_MODEL")?.trim() || "qwen3.8-max",
+              }
+            : null;
+        let lastWfFlushAt = 0;
+        let lastWfStageSig = "";
         try {
           resultStr = await executeHarnessTool({
           adminDb,
@@ -1770,6 +1796,45 @@ async function runCloudTurn(params: {
           enabledSkills,
           mcpBindings,
           wslhToken,
+          llmCfg: {
+            baseUrl: cfg.baseUrl,
+            apiKey: cfg.apiKey,
+            modelId: activeModelId || cfg.fallbackModelId || cfg.modelId,
+          },
+          visionCfg: studioVisionCfg,
+          onWorkflowUpdate: async (workflow) => {
+            const wfStages = Array.isArray(workflow.stages)
+              ? (workflow.stages as Array<Record<string, unknown>>)
+              : [];
+            const stageSig = wfStages
+              .map((s) => `${String(s.id || "")}:${String(s.status || "")}`)
+              .join("|");
+            const nowMs = Date.now();
+            if (stageSig === lastWfStageSig && nowMs - lastWfFlushAt < 350) return;
+            lastWfStageSig = stageSig;
+            lastWfFlushAt = nowMs;
+            liveWorkflowCard = `\`\`\`edupi-workflow\n${JSON.stringify(workflow)}\n\`\`\``;
+            const activeStage =
+              wfStages.find((s) => s.status === "running") ||
+              [...wfStages].reverse().find((s) => s.status === "done" || s.status === "repaired");
+            const liveToolStatus = activeStage
+              ? `${String(activeStage.role || "协作中")}：${String(activeStage.summary || "").slice(0, 42)}`
+              : "4-Agent 教研团队协作中…";
+            if (activeStage?.role) {
+              pushThinkingStep(
+                `${String(activeStage.role)}${activeStage.short_label ? ` · ${String(activeStage.short_label)}` : ""}`,
+                "arm",
+              );
+            }
+            await flush(
+              "streaming",
+              composeMessageContent({
+                state: "thinking",
+                answerText: liveWorkflowCard,
+              }),
+              { toolName: tool.name, toolStatus: liveToolStatus },
+            );
+          },
           onUrgentCallPush: (call) => dispatchUrgentCallPush(adminDb, workspaceId, call),
           onScheduleUrgentCallTimer: (callId, delayMs) => {
             scheduleBackground(
@@ -1893,6 +1958,7 @@ async function runCloudTurn(params: {
           clearInterval(toolHeartbeatTimer);
         }
         if (
+          tool.name === "edupi_produce_teaching_doc" ||
           tool.name.startsWith("edupi_generate_") ||
           tool.name === "edupi_bundle_files" ||
           tool.name === "edupi_edit_docx"
@@ -1904,6 +1970,8 @@ async function runCloudTurn(params: {
               title?: string;
               file_name?: string;
               markdown_card?: string;
+              workflow_card?: string;
+              workflow?: { workflow_id?: string };
               files?: Array<{
                 artifact_id?: string;
                 title?: string;
@@ -1911,6 +1979,13 @@ async function runCloudTurn(params: {
                 markdown_card?: string;
               }>;
             };
+            if (parsedRes.workflow_card) {
+              liveWorkflowCard = parsedRes.workflow_card;
+              generatedWorkflowCards.push({
+                id: String(parsedRes.workflow?.workflow_id || `wf_${Date.now().toString(36)}`),
+                markdownCard: parsedRes.workflow_card,
+              });
+            }
             if (parsedRes.ok) {
               if (Array.isArray(parsedRes.files) && parsedRes.files.length > 0) {
                 for (const item of parsedRes.files) {
@@ -1993,15 +2068,27 @@ async function runCloudTurn(params: {
       }
       await flush(
         "streaming",
-        composeMessageContent({ state: "thinking", answerText: "" }),
+        composeMessageContent({ state: "thinking", answerText: liveWorkflowCard }),
         { toolName: null, toolStatus: null },
       );
     }
 
     if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
 
-    // Guarantee every generated file/image card & tamper-proof standard proposal card is embedded cleanly
+    // Guarantee every generated workflow card, file/image card & tamper-proof standard proposal card is embedded cleanly
     let mergedFinalAnswer = finalAnswer || (generatedFileCards.length > 0 ? "已为您生成以下文件，点击即可预览、下载或转发给同事/家长：" : "已完成处理，暂无额外补充内容。");
+    if (generatedWorkflowCards.length > 0) {
+      mergedFinalAnswer = mergedFinalAnswer
+        .replace(/```edupi-workflow[\s\S]*?```/gu, "")
+        .replace(/\n{3,}/gu, "\n\n")
+        .trim();
+      const seenWfIds = new Set<string>();
+      for (const wc of generatedWorkflowCards) {
+        if (wc.id && seenWfIds.has(wc.id)) continue;
+        if (wc.id) seenWfIds.add(wc.id);
+        mergedFinalAnswer = `${mergedFinalAnswer}\n\n${wc.markdownCard}`;
+      }
+    }
     for (const card of generatedFileCards) {
       if (card.id && !mergedFinalAnswer.includes(card.id)) {
         mergedFinalAnswer = `${mergedFinalAnswer}\n\n${card.markdownCard}`;

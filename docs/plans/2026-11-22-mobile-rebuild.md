@@ -1691,3 +1691,33 @@
   - **iOS TestFlight `1.0.0 (58)` 发布与清理**：`expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（`VERIFIED_INFO_PLIST: 1.0.0 (58)`）+ `-exportArchive` → **`Progress 100%: Upload succeeded.` / `Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-03 16:19:37 +08:00`）；已同步 `edupi.app_releases` Build `58` 并核验 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b58`。
 - **未验证条件（明确边界）**：
   - 待 Apple TestFlight 处理完成 `1.0.0 (58)` 后，在实体 iPhone 覆盖安装实测：1) 进入「积累 → 文档模板库」查看 6 套已预置模板、切换分类与默认模板、点「按此模板出稿」跳转聊天；2) 在聊天直接说「出一份今天的 B 层数学作业 Word」下载打开确认纯黑白、纯空行留白、零横线且不加「解：」。
+
+
+### M71 4-Agent 教研出稿编排工作流 × 真 XeLaTeX 印刷引擎 × Word 原生 OMML 公式 × 前端工作流可视化 × iOS TestFlight `1.0.0 (59)`（2026-12-03 – 2026-12-04）
+- **状态**：**WorkClaw 真 XeLaTeX / pdftoppm / OMML 底座安装、双排版引擎与 4-Agent NDJSON 流式编排上线、`edupi-mobile-chat` 默认路由与实时流转刷库部署、老师工作区 6 套模板默认输出格式升级、隔离 QA 全链路实测与 9 张真实 PDF 渲染图逐页肉眼验收、移动端 `ChatWorkflowPipelineCard` 与 `/templates` 格式/纸张切换静态零告警、TestFlight `1.0.0 (59)` 上传、`edupi.app_releases` Build 59 同步及临时构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装实测。
+- **取证与设计根因**：
+  1. 实检老师本机真实 PDF（`数学科组学案最终版_2_1.pdf`、`1月15日B层数学作业.pdf`、`2026.01.04 数学 A 层补充练习.pdf`）确认：学校真实印刷精华是 **真 XeLaTeX（`ctexart` + Noto 宋体 + `amsmath` `\dfrac` 堆叠真分式 + `tasks(2)` 左右并排 `(1)(2)` 计算题 + `tasks(4)`/`(2)` 横排选择题 + `tcolorbox` 圆角探究归纳框 + `tabularx` 列表分析表 + `\vspace` 纯净大留白，A4 竖版 / A3 横向双栏）**；
+  2. WorkClaw 原无 LaTeX 二进制与 OMML 库，PDF 依赖 ReportLab + ASCII `(a)/(b)`，Word 将公式降级为纯文本 `(2x-1)/(3)`；且单次大模型对话同时负责组题、算答案与长篇排版易出错解与版式崩坏。
+- **核心改动**：
+  1. **WorkClaw 编译与公式底座**：安装 `texlive-xetex`（TeX Live 2025）、`texlive-lang-chinese`、`texlive-science`、`texlive-latex-recommended`、`texlive-latex-extra`、`fonts-noto-cjk`（`Noto Serif/Sans CJK SC`、`AR PL KaitiM GB`）、`poppler-utils`（`pdftoppm`）及 `/srv/edupi-doc-studio/venv` 内 `latex2mathml` + `mathml2omml`（实测 `/health`：`xelatex_ready: true, omml_ready: true, pdftoppm_ready: true`，磁盘余 `26GB`）。
+  2. **双排版引擎与 4-Agent 流式流水线（`scripts/edupi_latex_workflow.py`、`scripts/edupi-doc-studio.py`）**：
+     - 真 XeLaTeX 编译器（`-no-shell-escape` 沙箱 + `XELATEX_LOCK` 互斥 + LaTeX JSON 反斜杠防破坏修复 + 最多 2 轮编译错误自修复），涵盖并排计算、4 列/2×2 横排选择题、`edupibox` 圆角探究框、三线列表分析表、纯空行大留白（禁横线、不加 `解：`）、自动过滤多余答案小节与独立参考答案页；
+     - Word 原生 OMML 公式引擎：升级 `_add_docx_formatted_runs` 将全部 `$...$` / `$$...$$` 编译为可编辑微软 Word/WPS `<m:oMath>` 节点；
+     - `POST /workflow/teaching-doc` NDJSON 流式 4-Agent 编排：**Agent 1 教研组题规划师** → **Agent 2 SymPy 数学验算官**（修补沙箱 `SAFE_BUILTINS` 与单次 JSON 返回，实跑逐题核验并自动校准非选择题数值错解）→ **Agent 3 XeLaTeX / Word OMML 排版师** → **Agent 4 视觉质检审查官**（`pdftoppm` 逐页转图 + Qwen Vision `qwen3.8-max` 视觉评分与 1 轮版面精调）。
+  3. **云端默认路由、实时流转刷库与 6 套模板升级（`supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}` + Postgres）**：
+     - 注册 `edupi_produce_teaching_doc` 为学案/作业/试卷首选默认工具（默认 `output_format="latex_pdf"`，无需前置重复调用 `edupi_python_compute`；明说 Word 或校本教研时走 `word_docx` 原生 OMML）；
+     - `callDocStudioStream` + `onWorkflowUpdate` 将 4 个 Agent 的实时状态与 `edupi-workflow` 卡片流式刷入 `chat_messages`，防篡改服务端托管合并 `edupi-workflow` 与 `edupi-file` 卡片；
+     - 升级老师工作区（`03993cf6-eb11-4039-a161-09060a5a2d85`）6 套预置文档模板：5 套学案/作业/试卷设为默认 `latex_pdf` 并注入真 XeLaTeX 排版精华细则，`tpl-research-school-based` 设为默认 `word_docx`。
+  4. **移动端多 Agent 流水线可视化与模板格式开关（`mobile/src/components/ChatWorkflowPipelineCard.tsx`、`ChatMessageBubble.tsx`、`app/templates.tsx`、`api/chat.ts`、`app/chat.tsx`、`GlobalWalkieTalkieHost.tsx`、`app.json`、`releaseNotes.ts`）**：
+     - 新增 `ChatWorkflowPipelineCard`（四周对称极细描边、零侧边色条）：运行中自动展开，展示呼吸态活跃节点、4 节点接力时间线与 `移交 <下一Agent>：<产物>` 徽章，支持点击单节点查看验算/质检详情；完成后自动折叠为单行接力条；
+     - 模板库新增 `XeLaTeX PDF（推荐印刷）` / `Word 原生公式（可编辑）` 与 `A4 竖版单栏` / `A3 横向双栏` 切换；升级 Build `59`。
+- **实测与发布证据（2026-12-03 – 2026-12-04）**：
+  - **静态与品牌门禁**：`python3 -m py_compile scripts/edupi_latex_workflow.py scripts/edupi-doc-studio.py` 通过；`cd mobile && npx tsc --noEmit && npx expo lint` → **0 错误 0 警告**；品牌词扫描 `BRAND_HYGIENE_OK`（0 命中）。
+  - **WorkClaw 隔离 QA 全链路实测（测后均已还原 `workspace_beta_quotas` 并清空测试会话/消息/存储对象）**：
+    - **Test A（真实手机对话 4-Agent 作业 PDF，`60.9s`）**：实时捕获 4 个 Agent 连续阶段切换（`live_wf_polls=45`），产出 3 页真矢量 PDF（`36,309B`，`pdffonts` 核验内嵌 `NotoSerifCJK` + `CMMI10`/`CMR10`/`CMSY10` + `LMRoman`），Vision 质检评分 **`98/100`**；肉眼检视 3 页 PNG 确认 6 道去分母计算题左右两两并排、真堆叠分式清晰、纯白留白零横线无 `解：`、独立答案页完整；
+    - **Test B Pass #2（5.3 课时学案 4-Agent PDF，`32.8s`）**：SymPy 沙箱实跑验算 **`6/6` 题全部通过**，XeLaTeX 首轮零报错出 3 页 PDF，Vision 质检评分 **`98/100`**；肉眼复核 3 页 PNG 确认圆角探究方框、三列表分析表、四列横排选择题（带括号）、两道去分母计算并排、两道利润应用题大留白且无多余答案节；
+    - **Test C（Word 原生 OMML `.docx`）**：实产 `.docx` 二进制解析核验 **`omml_count=7`**（`<m:oMath>` 原生公式节点）、`ascii_hack=False`、`underline=False`、`solve_prefix=False`、`colored_runs=0`、`blank_paras=22`。
+  - **iOS TestFlight `1.0.0 (59)` 发布与清理**：`expo prebuild --platform ios --clean --no-install` + `pod install` + 核验 `INFO_PLIST_VERSION=1.0.0 (59)` + `xcodebuild archive` + `-exportArchive` → **`Progress 100%: Upload succeeded.` / `Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-03 23:49:28 +08:00`）；已同步 `edupi.app_releases` Build `59`，核验 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/`（`701MB`）与 `/tmp/edupi-tf-archive-b59`（`236MB`），共释放 **`937MB`**（余 `632GiB`）。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (59)` 后，在实体 iPhone 覆盖安装实测：1) 在聊天直接发送作业/学案需求，肉眼观察实时呼吸跳动的 4-Agent 接力卡片流转与完成后自动折叠为单行接力条；2) 打开下载的真 XeLaTeX PDF 确认印刷效果，并实测「输出 Word 原生公式版」在 WPS / Word 中可双击编辑公式；3) 在「文档模板库」切换 `XeLaTeX PDF` / `Word 原生公式` 与 `A4` / `A3 双栏`。
+

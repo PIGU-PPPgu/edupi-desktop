@@ -13,6 +13,10 @@ import type {
 import { ChatAppActionCard, extractAppActionBlocks } from '@/components/ChatAppActionCard';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import {
+  ChatWorkflowPipelineCard,
+  extractWorkflowBlocksFromMarkdown,
+} from '@/components/ChatWorkflowPipelineCard';
+import {
   ChatStandardProposalGroup,
   extractClassroomStandardProposalsFromMarkdown,
 } from '@/components/ChatStandardProposalCard';
@@ -65,7 +69,8 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_edit_docx: '原位精排 Word 文档',
   edupi_generate_pptx: '制作 PPT 课件',
   edupi_generate_xlsx: '生成 Excel 表格',
-  edupi_generate_pdf_latex: '编译 LaTeX PDF',
+  edupi_generate_pdf_latex: '编译真 LaTeX PDF',
+  edupi_produce_teaching_doc: '启动 4-Agent 教研出稿流',
   edupi_generate_image: '生成教学配图/图表',
   edupi_generate_audio: '合成教学音频',
   edupi_generate_diagram: '绘制教学图示',
@@ -155,7 +160,8 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   const parsed = useMemo(() => {
     if (msg.role === 'user') return null;
     const thinkingRes = extractThinkingFromMarkdown(msg.content || '');
-    const wslhRes = extractWslhActionsFromMarkdown(thinkingRes.cleanMarkdown);
+    const wfRes = extractWorkflowBlocksFromMarkdown(thinkingRes.cleanMarkdown);
+    const wslhRes = extractWslhActionsFromMarkdown(wfRes.cleanMarkdown);
     const connRes = extractConnectorActionsFromMarkdown(wslhRes.cleanMarkdown);
     const filesRes = extractFilesFromMarkdown(connRes.cleanMarkdown);
     const stdRes = extractClassroomStandardProposalsFromMarkdown(filesRes.cleanMarkdown);
@@ -163,6 +169,7 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
     const questionBankLinks = extractQuestionBankLinks(appActRes.cleanMarkdown);
     return {
       thinking: thinkingRes.thinking,
+      workflows: wfRes.workflows,
       actions: wslhRes.actions,
       connectorActions: connRes.actions,
       generatedFiles: filesRes.files,
@@ -297,6 +304,7 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   const isPending = msg.status === 'queued' || msg.status === 'streaming';
   const toolLabel = formatToolLabel(msg.tool_name);
   const cleanAnswerMarkdown = parsed?.cleanAnswerMarkdown || '';
+  const workflows = parsed?.workflows ?? [];
   const actions = parsed?.actions ?? [];
   const connectorActions = parsed?.connectorActions ?? [];
   const generatedFiles = parsed?.generatedFiles ?? [];
@@ -366,6 +374,18 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
           displayMode={thinkingDisplayMode}
           replayNonce={replayNonce}
         />
+      ) : null}
+
+      {workflows.length > 0 ? (
+        <View style={{ gap: spacing.xs }}>
+          {workflows.map((wf) => (
+            <ChatWorkflowPipelineCard
+              key={wf.workflow_id}
+              workflow={wf}
+              isLive={isPending}
+            />
+          ))}
+        </View>
       ) : null}
 
       {cleanAnswerMarkdown ||

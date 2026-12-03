@@ -309,6 +309,83 @@ export async function callDocStudio(
   }
 }
 
+export async function callDocStudioStream(
+  endpointPath: string,
+  payload: Record<string, unknown>,
+  onEvent?: (ev: Record<string, unknown>) => Promise<void> | void,
+  timeoutMs = 175_000,
+): Promise<Record<string, unknown>> {
+  const baseUrl = (Deno.env.get("EDUPI_DOC_STUDIO_URL")?.trim() || DEFAULT_DOC_STUDIO_URL).replace(/\/+$/u, "");
+  const svcKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+  if (!svcKey) {
+    return { ok: false, error: "云端文档工坊鉴权密钥未配置" };
+  }
+  try {
+    const resp = await fetch(`${baseUrl}${endpointPath}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-EduPi-Service-Key": svcKey,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!resp.ok || !resp.body) {
+      const errTxt = await resp.text().catch(() => "");
+      return { ok: false, error: `多 Agent 出稿流水线返回 HTTP ${resp.status}${errTxt ? `: ${errTxt.slice(0, 180)}` : ""}` };
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let finalObj: Record<string, unknown> | null = null;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        try {
+          const ev = JSON.parse(line) as Record<string, unknown>;
+          if (ev.type === "final") {
+            finalObj = ev;
+          } else if (onEvent) {
+            await onEvent(ev);
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    }
+    if (buf.trim()) {
+      try {
+        const ev = JSON.parse(buf.trim()) as Record<string, unknown>;
+        if (ev.type === "final") finalObj = ev;
+      } catch {
+        // ignore
+      }
+    }
+    if (!finalObj) {
+      return { ok: false, error: "多 Agent 工作流流式连接中断，未返回最终产物" };
+    }
+    if (finalObj.ok === false) {
+      return { ok: false, error: String(finalObj.error || "多 Agent 工作流执行失败"), workflow: finalObj.workflow };
+    }
+    return {
+      ...finalObj,
+      instruction:
+        "多 Agent 教研工作流已完成并生成真实文件！请用 2-3 句简明大白话说明亮点（如已验算题量、真矢量排版与留白），系统会自动附上工作流进度卡片与文件下载卡片。",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? `多 Agent 出稿服务连接失败：${err.message}` : "多 Agent 出稿服务连接失败",
+    };
+  }
+}
+
 export interface BuiltinSkillSeed {
   skill_id: string;
   name: string;
@@ -391,13 +468,16 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
   },
   {
     skill_id: "builtin-latex-pdf-typesetting",
-    name: "LaTeX 数学公式与 A4 专业 PDF 排版",
-    description: "使用 edupi_generate_pdf_latex 生成含中文高清排版与 300-DPI LaTeX 数学/物理公式渲染的 A4 印刷级 .pdf 文件。",
-    content: `# LaTeX 公式与 A4 PDF 专业排版规范
-1. 当老师需要数理化试卷、公式推导讲义、可直接打印的 A4 PDF 或明确提到「LaTeX / PDF 排版」时，调用 \`edupi_generate_pdf_latex\`。
-2. 复杂分式、根号、方程组、微积分等公式使用独立块级 \`$$ ... $$\`（例如 \`$$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$\`），行内变量使用 \`$x^2 + 2x - 3 = 0$\`。
-3. 严禁出现未经核对的数学推导或算术错误；解答与解析放入 \`answer_key\` 自动分页。
-4. 工具返回后，务必原样保留 \`edupi-file\` 卡片代码块。`,
+    name: "真 XeLaTeX 数学学案/作业/试卷印刷排版与 4-Agent 编排",
+    description: "学案、分层作业、单元测试卷默认调用 edupi_produce_teaching_doc 启动 4-Agent 教研流水线（规划→SymPy验算→真 XeLaTeX 编译→视觉质检），产出 Noto 宋体 + 真上下叠排分式 + (1)(2)并排 + 选择题横排 + 探究框 + 纯净大留白印刷级 PDF。",
+    content: `# 真 XeLaTeX 印刷排版与 4-Agent 教研工作流规范（学案/作业/试卷默认首选）
+1. **默认工作流路由**：凡老师要求制作**课时学案、导学案、每日/分层补充作业、计算专项、单元测试卷、期中期末模拟卷**（除非老师明确要求「给我 Word 可编辑版」），优先直接调用 \`edupi_produce_teaching_doc\`（\`output_format="latex_pdf"\`），由云端 4 个专业 Agent 自动接力完成：
+   - Agent 1 教研组题规划师（按老师模板骨架排梯度、并排计算与留白预算）
+   - Agent 2 SymPy 数学验算官（沙箱实跑逐题核对方程根与应用题结果）
+   - Agent 3 真 XeLaTeX 排版师（\`ctex\` + \`Noto Serif CJK SC\` 宋体 + \`\\dfrac\` 真分式 + \`(1)(2)\` 并排 + 选择题 4 列/2×2 横排 + \`tcolorbox\` 探究框 + 纯净 \`\\vspace\` 留白，支持 A4 单栏 / A3 双栏）
+   - Agent 4 视觉质检审查官（\`pdftoppm\` 逐页转图核查并自动修复溢出/断页）
+2. **联动真实题库**：若老师指定「从菁优网搜题/不要自己编」，先调 \`jyeoo_question_bank\` 拿到真题，再将真题放入 \`edupi_produce_teaching_doc\` 的 \`reference_material\` 中交由 4-Agent 验算与真 XeLaTeX 精排。
+3. **仅在老师明确要 Word（.docx）可编辑版时**：调用 \`edupi_produce_teaching_doc(output_format="word_docx")\` 或 \`edupi_generate_word\`，云端会自动将所有 \`$...$\` 编译为 Word/WPS 原生可双击编辑的 OMML 公式对象（\`<m:oMath>\`）。`,
   },
   {
     skill_id: "builtin-visual-illustration",
@@ -484,6 +564,7 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
 
 export const CLOUD_TOOL_CATALOG = [
   { name: "read_skill", label: "加载教学技能 (Skill)", scope: "cloud" },
+  { name: "edupi_produce_teaching_doc", label: "4-Agent 教研出稿工作流（真 XeLaTeX PDF / Word 原生公式）", scope: "cloud" },
   { name: "edupi_edit_docx", label: "原位无损精排 Word (.docx)", scope: "cloud" },
   { name: "edupi_generate_word", label: "生成 Word 文档 (.docx)", scope: "cloud" },
   { name: "edupi_generate_ppt", label: "制作 PPT 课件 (.pptx)", scope: "cloud" },
@@ -763,6 +844,7 @@ export const DOC_TEMPLATE_CATEGORIES: ReadonlyArray<{
 
 export interface DocumentTemplateSpec {
   preset?: string;
+  output_format?: "latex_pdf" | "word_docx";
   color_mode?: "bw_print" | "editorial";
   page_layout?: "a4_portrait" | "a3_two_col" | "b4_two_col";
   margins_cm?: { top: number; bottom: number; left: number; right: number };
@@ -830,6 +912,10 @@ export function normalizeDocumentTemplateSpec(raw: unknown): DocumentTemplateSpe
   const rawColor = String(obj.color_mode || "bw_print").trim().toLowerCase();
   const color_mode: DocumentTemplateSpec["color_mode"] = rawColor === "editorial" ? "editorial" : "bw_print";
 
+  const rawOutputFmt = String(obj.output_format || "").trim().toLowerCase();
+  const output_format: DocumentTemplateSpec["output_format"] | undefined =
+    rawOutputFmt === "word_docx" ? "word_docx" : rawOutputFmt === "latex_pdf" ? "latex_pdf" : undefined;
+
   const rawHeader = String(obj.header_style || "single_line_compact").trim().toLowerCase();
   const header_style: DocumentTemplateSpec["header_style"] =
     rawHeader === "two_line_lesson" ||
@@ -845,6 +931,7 @@ export function normalizeDocumentTemplateSpec(raw: unknown): DocumentTemplateSpe
 
   return {
     preset: typeof obj.preset === "string" && obj.preset.trim() ? obj.preset.trim().slice(0, 40) : "school_bw_print",
+    ...(output_format ? { output_format } : {}),
     color_mode,
     page_layout,
     margins_cm,
@@ -1685,17 +1772,79 @@ export function buildCloudToolsForTurn(params: {
       {
         type: "function",
         function: {
+          name: "edupi_produce_teaching_doc",
+          description:
+            "【4-Agent 教研出稿总控流水线（首选工具）】当老师要求制作学案、导学案、每日分层作业、计算专项、单元试卷、培优题单或教研材料时默认调用本工具。云端 4 个专业 Agent 自动接力协作：Agent 1 教研组题规划师（按老师分类模板与参考真题规划结构/公式/留白）→ Agent 2 SymPy 数学验算官（沙箱实跑逐题核验答案，零错解）→ Agent 3 真 XeLaTeX 排版师（Noto 宋体+\\dfrac 真分式+(1)(2)并排+选项横排+tcolorbox探究框+纯空行零横线，A4/A3 双栏，报错自修复）或 Word 原生 OMML 公式排版师 → Agent 4 视觉质检审查官（pdftoppm 逐页渲染审图与精调），前端实时展示多 Agent 协作接力进度。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "文档主标题（如「12月3日 去分母与利润问题分层作业」「5.3 一元一次方程的应用课时学案」）" },
+              request_prompt: {
+                type: "string",
+                description: "给 4-Agent 团队的完整教研与出题需求：明确年级、课题、精确题型与题量、难度梯度（基础/中档/培优）、是否含探究框/分析表、留白与版式要求。",
+              },
+              output_format: {
+                type: "string",
+                enum: ["latex_pdf", "word_docx"],
+                description: "默认 latex_pdf（真 XeLaTeX 印刷级 PDF，公式与排版最佳）；仅当老师明确要求可编辑 Word 文档或属于校本教研记录时传 word_docx（内嵌 Word 原生可编辑 OMML 公式）。",
+              },
+              template_id: {
+                type: "string",
+                description: "可选，匹配老师已启用的分类模板 skill_id（省略时系统按分类与标题自动套用默认模板）。",
+              },
+              template_category: {
+                type: "string",
+                enum: ["study_guide", "homework", "exam", "lesson_plan", "research"],
+                description: "文档分类：study_guide=课时学案/导学案，homework=分层作业/计算专项，exam=单元测/期末卷，lesson_plan=教案，research=校本教研。",
+              },
+              page_layout: {
+                type: "string",
+                enum: ["a4_portrait", "a3_two_col"],
+                description: "可选纸张版式：a4_portrait（A4 竖版单栏，默认）或 a3_two_col（A3 横向双栏正式试卷/大作业）。",
+              },
+              reference_material: {
+                type: "string",
+                description: "可选参考素材：如刚从菁优网/21世纪教育题库搜到的真实原题、智学网薄弱知识点或老师粘贴的例题素材，供 Agent 1 直接吸收改编。",
+              },
+              content_markdown: {
+                type: "string",
+                description: "可选，若本轮已有完整审定好的 Markdown/LaTeX 正文，可直接传入交由排版与质检 Agent 编译。",
+              },
+              calc_blank_lines: { type: "integer", description: "可选，覆盖计算/解方程题每组纯净留白行数（默认 5-6 行）" },
+              essay_blank_lines: { type: "integer", description: "可选，覆盖解答/应用题留白行数（默认 6-10 行）" },
+              challenge_blank_lines: { type: "integer", description: "可选，覆盖压轴/探究题留白行数（默认 12-16 行）" },
+              question_blank_lines: { type: "integer", description: "可选，题间固定空行数" },
+              add_solve_prefix: { type: "boolean", description: "默认 false（纯净留白不加「解：」）；仅老师明说要加时传 true" },
+              subject: { type: "string" },
+              class_name: { type: "string" },
+            },
+            required: ["title", "request_prompt"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "edupi_generate_pdf_latex",
-          description: "在云端生成高清中文 A4 PDF (.pdf) 文件，原生支持 300-DPI LaTeX 数学/物理公式排版（$$...$$ 与 $...$）、表格、试卷页眉与分页参考答案。",
+          description: "快速单步真 XeLaTeX 排版 PDF (.pdf) 文件（ctexart + Noto 宋体 + amsmath \\dfrac 真分式 + tasks 并排/横排 + tcolorbox 探究框 + 纯空行大留白），支持 A4 竖版与 A3 横向双栏。常规出题/学案/作业请优先使用 4-Agent 流水线 edupi_produce_teaching_doc。",
           parameters: {
             type: "object",
             properties: {
               title: { type: "string", description: "PDF 主标题" },
               subtitle: { type: "string", description: "可选副标题" },
               meta_line: { type: "string", description: "可选时间/满分/命题说明" },
-              include_exam_header: { type: "boolean", description: "试卷设为 true 加入班级姓名得分栏" },
-              content_markdown: { type: "string", description: "含 LaTeX 公式（$$...$$ / $...$）的完整 Markdown 正文" },
+              include_exam_header: { type: "boolean", description: "试卷/作业设为 true 加入班级姓名学号得分栏" },
+              content_markdown: { type: "string", description: "含 LaTeX 公式（$$...$$ / $...$）的完整 Markdown 正文（解答题严禁横线，可用 [[留白:8]] 控制空行）" },
+              latex_source: { type: "string", description: "可选，直接提供完整合法的 XeLaTeX 文档源码" },
               answer_key: { type: "string", description: "可选参考答案与详细推导（自动另起一页）" },
+              template_id: { type: "string", description: "可选，套用老师分类模板 skill_id" },
+              template_category: { type: "string", enum: ["study_guide", "homework", "exam", "lesson_plan", "research"] },
+              page_layout: { type: "string", enum: ["a4_portrait", "a3_two_col"], description: "纸张版式：a4_portrait 或 a3_two_col" },
+              calc_blank_lines: { type: "integer" },
+              essay_blank_lines: { type: "integer" },
+              challenge_blank_lines: { type: "integer" },
+              question_blank_lines: { type: "integer" },
+              add_solve_prefix: { type: "boolean", description: "默认 false（不自动加「解：」）" },
               subject: { type: "string" },
               class_name: { type: "string" },
             },
@@ -2440,6 +2589,9 @@ export async function executeHarnessTool(params: {
   onReanalyzeClassroomRecording?: (recordingId: string) => Promise<Record<string, unknown>>;
   onReadAnticipatoryPrefs?: () => Promise<Record<string, unknown>>;
   onSaveAnticipatoryPrefs?: (patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  llmCfg?: { baseUrl: string; apiKey: string; modelId: string };
+  visionCfg?: { baseUrl: string; apiKey: string; modelId: string } | null;
+  onWorkflowUpdate?: (workflow: Record<string, unknown>) => Promise<void> | void;
   name: string;
   argsRaw: string;
 }): Promise<string> {
@@ -3303,6 +3455,115 @@ export async function executeHarnessTool(params: {
     });
   }
 
+  // 16b. 4-Agent Teaching-Doc Production Pipeline (Planner -> SymPy Verifier -> XeLaTeX/Word OMML Typesetter -> Visual Critic)
+  if (name === "edupi_produce_teaching_doc") {
+    let appliedTemplate: { skill_id: string; name: string; category: string } | null = null;
+    let normalizedSpec = normalizeDocumentTemplateSpec(undefined);
+    let matchedContent = "";
+    let resolvedCategory = typeof args.template_category === "string" ? args.template_category.trim() : "";
+
+    try {
+      const { data: tplRows } = await adminDb
+        .from("workspace_skills")
+        .select("skill_id,name,description,content,source,enabled,skill_kind,template_category,is_default_template,template_spec_json,source_storage_path,updated_at")
+        .eq("workspace_id", workspaceId)
+        .eq("skill_kind", "document_template")
+        .eq("enabled", true)
+        .order("is_default_template", { ascending: false })
+        .order("updated_at", { ascending: false })
+        .limit(30);
+      const activeTemplates = Array.isArray(tplRows) ? (tplRows as WorkspaceSkillRow[]) : [];
+      const matched = resolveMatchingDocumentTemplate({
+        templates: activeTemplates,
+        explicitTemplateId: typeof args.template_id === "string" ? args.template_id : undefined,
+        explicitCategory: resolvedCategory || undefined,
+        title: typeof args.title === "string" ? args.title : "",
+        content: [
+          typeof args.request_prompt === "string" ? args.request_prompt : "",
+          typeof args.content_markdown === "string" ? args.content_markdown : "",
+        ].join("\n"),
+        materialKind: typeof args.material_kind === "string" ? args.material_kind : "",
+      });
+      if (matched) {
+        normalizedSpec = normalizeDocumentTemplateSpec(matched.template_spec_json);
+        matchedContent = String(matched.content || "").trim();
+        resolvedCategory = resolvedCategory || String(matched.template_category || "homework");
+        appliedTemplate = {
+          skill_id: matched.skill_id,
+          name: matched.name,
+          category: resolvedCategory,
+        };
+      }
+    } catch (tplErr) {
+      console.warn("[edupi_produce_teaching_doc] load active document templates skipped:", tplErr);
+    }
+
+    if (args.page_layout === "a3_two_col" || args.page_layout === "a4_portrait") {
+      normalizedSpec = { ...normalizedSpec, page_layout: args.page_layout };
+    }
+    const explicitFmt = args.output_format === "latex_pdf" || args.output_format === "word_docx"
+      ? args.output_format
+      : undefined;
+    const outputFormat: "latex_pdf" | "word_docx" =
+      explicitFmt ||
+      (normalizedSpec.output_format === "word_docx" || normalizedSpec.output_format === "latex_pdf"
+        ? normalizedSpec.output_format
+        : resolvedCategory === "research"
+          ? "word_docx"
+          : "latex_pdf");
+
+    const workflowPayload: Record<string, unknown> = {
+      ...args,
+      workspace_id: workspaceId,
+      session_id: sessionId,
+      task_id: linkedTaskId,
+      output_format: outputFormat,
+      template_spec: normalizedSpec,
+      template_name: appliedTemplate?.name || "",
+      template_category: resolvedCategory || "homework",
+      template_content: matchedContent,
+      no_essay_underlines: args.no_essay_underlines === undefined ? true : Boolean(args.no_essay_underlines),
+      add_solve_prefix: args.add_solve_prefix === undefined ? false : Boolean(args.add_solve_prefix),
+      ...(params.llmCfg?.apiKey
+        ? {
+            llm_cfg: {
+              base_url: params.llmCfg.baseUrl,
+              api_key: params.llmCfg.apiKey,
+              model_id: params.llmCfg.modelId,
+            },
+          }
+        : {}),
+      ...(params.visionCfg?.apiKey
+        ? {
+            vision_cfg: {
+              base_url: params.visionCfg.baseUrl,
+              api_key: params.visionCfg.apiKey,
+              model_id: params.visionCfg.modelId,
+            },
+          }
+        : {}),
+    };
+
+    const res = await callDocStudioStream(
+      "/workflow/teaching-doc",
+      workflowPayload,
+      async (ev) => {
+        if (ev.type === "workflow_state" && ev.workflow && typeof ev.workflow === "object" && params.onWorkflowUpdate) {
+          await params.onWorkflowUpdate(ev.workflow as Record<string, unknown>);
+        }
+      },
+      175_000,
+    );
+    if (appliedTemplate && res && typeof res === "object") {
+      res.applied_template = appliedTemplate;
+    }
+    if (res && typeof res === "object" && res.ok) {
+      res.instruction =
+        "4-Agent 教研协作与真排版已完成！请只用 2–3 句大白话交代成品要点（如题量、SymPy 验算结果、版式/留白亮点），严禁复述或改动 edupi-workflow / edupi-file 代码块（系统会自动安全嵌入卡片）。";
+    }
+    return JSON.stringify(res);
+  }
+
   // 17. Cloud Document & Multimodal Studio (Word / PPT / Excel / LaTeX PDF / Image & Charts / Diagrams / Audio / Bundle)
   if (
     name === "edupi_edit_docx" ||
@@ -3367,7 +3628,7 @@ export async function executeHarnessTool(params: {
       ...(customOpenAiApiKey ? { custom_openai_api_key: customOpenAiApiKey } : {}),
     };
 
-    if (name === "edupi_generate_word") {
+    if (name === "edupi_generate_word" || name === "edupi_generate_pdf_latex") {
       try {
         const { data: tplRows } = await adminDb
           .from("workspace_skills")
@@ -3388,7 +3649,10 @@ export async function executeHarnessTool(params: {
           materialKind: typeof args.material_kind === "string" ? args.material_kind : "",
         });
         if (matched) {
-          const normalizedSpec = normalizeDocumentTemplateSpec(matched.template_spec_json);
+          let normalizedSpec = normalizeDocumentTemplateSpec(matched.template_spec_json);
+          if (args.page_layout === "a3_two_col" || args.page_layout === "a4_portrait") {
+            normalizedSpec = { ...normalizedSpec, page_layout: args.page_layout };
+          }
           studioPayload.template_spec = normalizedSpec;
           if (!studioPayload.style_preset && normalizedSpec.preset) {
             studioPayload.style_preset = normalizedSpec.preset;
@@ -3406,7 +3670,7 @@ export async function executeHarnessTool(params: {
           };
         }
       } catch (tplErr) {
-        console.warn("[edupi_generate_word] load active document templates skipped:", tplErr);
+        console.warn(`[${name}] load active document templates skipped:`, tplErr);
       }
       // Always honor teacher defaults unless explicitly overridden by tool arguments
       if (studioPayload.no_essay_underlines === undefined) {
