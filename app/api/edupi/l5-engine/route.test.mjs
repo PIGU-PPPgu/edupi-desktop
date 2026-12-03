@@ -4,7 +4,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const { GET, POST } = await jiti.import("./route.ts");
+const { GET, POST, isL5EngineApiRequestAllowed } = await jiti.import("./route.ts");
 const { resolveL5EngineBaseUrl } = await jiti.import("../../../../lib/edupi-l5-engine-client.ts");
 
 function makeRequest(url, init = {}) {
@@ -23,6 +23,10 @@ test("resolveL5EngineBaseUrl enforces loopback-only URLs", () => {
     resolveL5EngineBaseUrl({ EDUPI_L5_ENGINE_URL: "http://127.0.0.1:30361/" }),
     "http://127.0.0.1:30361"
   );
+  assert.equal(
+    resolveL5EngineBaseUrl({ EDUPI_L5_ENGINE_URL: "http://[::1]:30361/" }),
+    "http://[::1]:30361"
+  );
   assert.throws(
     () => resolveL5EngineBaseUrl({ EDUPI_L5_ENGINE_URL: "https://evil.example.com" }),
     /loopback_only/
@@ -33,8 +37,65 @@ test("resolveL5EngineBaseUrl enforces loopback-only URLs", () => {
   );
 });
 
+test("isL5EngineApiRequestAllowed enforces desktop token in packaged mode and blocks LAN/cross-site in dev", () => {
+  const prev = process.env.PI_DESKTOP_API_TOKEN;
+  try {
+    // Dev mode (no desktop token): loopback allowed, LAN IP & cross-site blocked
+    delete process.env.PI_DESKTOP_API_TOKEN;
+    assert.equal(
+      isL5EngineApiRequestAllowed(makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine")),
+      true
+    );
+    assert.equal(
+      isL5EngineApiRequestAllowed(
+        new Request("http://192.168.1.50:30141/api/edupi/l5-engine", {
+          headers: { host: "192.168.1.50:30141", origin: "http://192.168.1.50:30141" },
+        })
+      ),
+      false
+    );
+    assert.equal(
+      isL5EngineApiRequestAllowed(
+        makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+          headers: { "sec-fetch-site": "cross-site" },
+        })
+      ),
+      false
+    );
+
+    // Packaged Desktop mode (PI_DESKTOP_API_TOKEN present): requires matching X-Pi-Desktop-Token
+    const desktopToken = "a".repeat(64);
+    process.env.PI_DESKTOP_API_TOKEN = desktopToken;
+    assert.equal(
+      isL5EngineApiRequestAllowed(makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine")),
+      false
+    );
+    assert.equal(
+      isL5EngineApiRequestAllowed(
+        makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+          headers: { "x-pi-desktop-token": "wrong-token" },
+        })
+      ),
+      false
+    );
+    assert.equal(
+      isL5EngineApiRequestAllowed(
+        makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+          headers: { "x-pi-desktop-token": desktopToken },
+        })
+      ),
+      true
+    );
+  } finally {
+    if (prev === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prev;
+  }
+});
+
 test("GET gracefully returns offline snapshot when L5 daemon is unreachable", async () => {
-  const prev = process.env.EDUPI_L5_ENGINE_URL;
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevToken = process.env.PI_DESKTOP_API_TOKEN;
+  delete process.env.PI_DESKTOP_API_TOKEN;
   process.env.EDUPI_L5_ENGINE_URL = "http://127.0.0.1:1";
   try {
     const res = await GET(makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine"));
@@ -45,18 +106,32 @@ test("GET gracefully returns offline snapshot when L5 daemon is unreachable", as
     assert.equal(body.external_send, false);
     assert.equal(body.fact_write, false);
   } finally {
-    if (prev === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
-    else process.env.EDUPI_L5_ENGINE_URL = prev;
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevToken;
   }
 });
 
-test("GET and POST proxy cleanly to loopback L5 daemon and enforce input validation", async () => {
+test("GET and POST forward daemon auth token, enforce desktop token, and handle Unicode RFC 5987 artifact downloads", async () => {
   const received = [];
+  const daemonToken = "b".repeat(64);
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const bodyText = Buffer.concat(chunks).toString("utf8");
-    received.push({ method: req.method, url: req.url, body: bodyText ? JSON.parse(bodyText) : null });
+    received.push({
+      method: req.method,
+      url: req.url,
+      daemonToken: req.headers["x-edupi-l5-token"],
+      body: bodyText ? JSON.parse(bodyText) : null,
+    });
+
+    if (req.headers["x-edupi-l5-token"] !== daemonToken) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "unauthorized" }));
+      return;
+    }
 
     if (req.url === "/inbox") {
       res.writeHead(200, { "content-type": "application/json" });
@@ -64,10 +139,41 @@ test("GET and POST proxy cleanly to loopback L5 daemon and enforce input validat
         JSON.stringify({
           ok: true,
           mode: "deterministic_local",
-          pendingApprovals: [{ runId: "run-1", status: "suspended", createdAt: "2026-12-03T01:00:00Z", updatedAt: "2026-12-03T01:00:00Z", suspendPayload: { preparedCount: 2, interceptedCount: 3, readySummary: ["已备好家长会材料"], external_send: false, fact_write: false } }],
+          pendingApprovals: [
+            {
+              runId: "run-1",
+              status: "suspended",
+              createdAt: "2026-12-03T01:00:00Z",
+              updatedAt: "2026-12-03T01:00:00Z",
+              suspendPayload: {
+                preparedCount: 2,
+                interceptedCount: 3,
+                primaryCategory: "parent_meeting",
+                readySummary: ["已备好家长会材料"],
+                readyPackDocxPath: "/tmp/l5-engine/ready-packs/家长会沟通包.docx",
+                external_send: false,
+                fact_write: false,
+              },
+            },
+          ],
           recentCompleted: [],
-          learnedPreferences: { maxParentOutlineBullets: 3, suppressExamSuggestionsFridayAfternoon: true, dismissedCategories: [], recentFeedbackNotes: [] },
-          recentTraces: [{ traceId: "tr-1", spanId: "sp-1", name: "workflow run", spanType: "workflow_run", status: "success", startedAt: "2026-12-03T01:00:00Z", endedAt: "2026-12-03T01:00:01Z" }],
+          learnedPreferences: {
+            maxParentOutlineBullets: 3,
+            suppressExamSuggestionsFridayAfternoon: true,
+            dismissedCategories: [],
+            recentFeedbackNotes: [],
+          },
+          recentTraces: [
+            {
+              traceId: "tr-1",
+              spanId: "sp-1",
+              name: "workflow run",
+              spanType: "workflow_run",
+              status: "success",
+              startedAt: "2026-12-03T01:00:00Z",
+              endedAt: "2026-12-03T01:00:01Z",
+            },
+          ],
           external_send: false,
           fact_write: false,
         })
@@ -76,12 +182,47 @@ test("GET and POST proxy cleanly to loopback L5 daemon and enforce input validat
     }
     if (req.url === "/traces/tr-1") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, trace: { traceId: "tr-1", spans: [{ traceId: "tr-1", spanId: "sp-1", name: "workflow run", spanType: "workflow_run", startedAt: "2026-12-03T01:00:00Z" }] } }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          trace: {
+            traceId: "tr-1",
+            spans: [
+              {
+                traceId: "tr-1",
+                spanId: "sp-1",
+                name: "workflow run",
+                spanType: "workflow_run",
+                startedAt: "2026-12-03T01:00:00Z",
+              },
+            ],
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === `/artifacts/${encodeURIComponent("家长会沟通包.docx")}`) {
+      res.writeHead(200, {
+        "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
+      res.end(Buffer.from("PK\x03\x04mock-docx"));
       return;
     }
     if (req.url === "/approve") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, runId: "run-1", status: "success", learnedPreferences: { maxParentOutlineBullets: 3, suppressExamSuggestionsFridayAfternoon: true, dismissedCategories: [], recentFeedbackNotes: ["精简3条要点"] } }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          runId: "run-1",
+          status: "success",
+          learnedPreferences: {
+            maxParentOutlineBullets: 3,
+            suppressExamSuggestionsFridayAfternoon: true,
+            dismissedCategories: ["parent_meeting"],
+            recentFeedbackNotes: ["精简3条要点"],
+          },
+        })
+      );
       return;
     }
     res.writeHead(404);
@@ -90,38 +231,75 @@ test("GET and POST proxy cleanly to loopback L5 daemon and enforce input validat
 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = server.address().port;
-  const prev = process.env.EDUPI_L5_ENGINE_URL;
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  const desktopToken = "c".repeat(64);
   process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = daemonToken;
+  process.env.PI_DESKTOP_API_TOKEN = desktopToken;
+
+  const authHeaders = { "x-pi-desktop-token": desktopToken };
 
   try {
-    const inboxRes = await GET(makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine"));
+    // Missing desktop token -> 403
+    const unauthRes = await GET(makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine"));
+    assert.equal(unauthRes.status, 403);
+
+    const inboxRes = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", { headers: authHeaders })
+    );
     const inbox = await inboxRes.json();
     assert.equal(inboxRes.status, 200);
     assert.equal(inbox.connected, true);
     assert.equal(inbox.pendingApprovals.length, 1);
     assert.equal(inbox.external_send, false);
+    assert.equal(received.at(-1).daemonToken, daemonToken);
 
-    const traceRes = await GET(makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine?traceId=tr-1"));
+    const traceRes = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine?traceId=tr-1", {
+        headers: authHeaders,
+      })
+    );
     const traceBody = await traceRes.json();
     assert.equal(traceRes.status, 200);
     assert.equal(traceBody.trace.spans.length, 1);
+
+    // Unicode Chinese .docx filename downloads cleanly with RFC 5987 Content-Disposition
+    const dlRes = await GET(
+      makeRequest(
+        `http://127.0.0.1:30141/api/edupi/l5-engine?artifact=${encodeURIComponent("家长会沟通包.docx")}&download=1`,
+        { headers: authHeaders }
+      )
+    );
+    assert.equal(dlRes.status, 200);
+    const cd = dlRes.headers.get("content-disposition") || "";
+    assert.match(cd, /filename="edupi-l5-ready-pack\.docx"/);
+    assert.match(cd, /filename\*=UTF-8''/);
+    assert.equal(dlRes.headers.get("x-content-type-options"), "nosniff");
 
     // Reject invalid decision
     const badRes = await POST(
       makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { ...authHeaders, "content-type": "application/json" },
         body: JSON.stringify({ action: "approve", runId: "run-1", decision: "send_now" }),
       })
     );
     assert.equal(badRes.status, 400);
 
-    // Valid modify decision
+    // Valid dismiss decision forwards dismissedCategory
     const okRes = await POST(
       makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "approve", runId: "run-1", decision: "modify", feedback: "精简3条要点" }),
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "approve",
+          runId: "run-1",
+          decision: "dismiss",
+          feedback: "",
+          dismissedCategory: "parent_meeting",
+        }),
       })
     );
     const okBody = await okRes.json();
@@ -129,10 +307,14 @@ test("GET and POST proxy cleanly to loopback L5 daemon and enforce input validat
     assert.equal(okBody.ok, true);
     assert.equal(okBody.external_send, false);
     assert.equal(received.at(-1).url, "/approve");
-    assert.equal(received.at(-1).body.feedback, "精简3条要点");
+    assert.equal(received.at(-1).body.dismissedCategory, "parent_meeting");
   } finally {
-    if (prev === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
-    else process.env.EDUPI_L5_ENGINE_URL = prev;
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
     await new Promise((resolve) => server.close(resolve));
   }
 });

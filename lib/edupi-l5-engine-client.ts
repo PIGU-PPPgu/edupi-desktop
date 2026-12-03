@@ -27,6 +27,7 @@ export interface L5TokenSummary {
 export interface L5SuspendPayload {
   workflowNotice: string;
   teacherId: string;
+  primaryCategory?: string | null;
   preparedCount: number;
   interceptedCount: number;
   readyPackDocxPath: string | null;
@@ -134,7 +135,8 @@ export function resolveL5EngineBaseUrl(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("l5_engine_url_invalid_protocol");
   }
-  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+  const normalizedHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!LOOPBACK_HOSTS.has(normalizedHost)) {
     throw new Error("l5_engine_url_loopback_only");
   }
   if (parsed.username || parsed.password || parsed.hash) {
@@ -161,10 +163,18 @@ export function emptyOfflineL5Inbox(): L5EngineInboxSnapshot {
   };
 }
 
+function daemonAuthHeaders(authToken?: string, extra?: Record<string, string>): Record<string, string> {
+  return {
+    ...(extra ?? {}),
+    ...(authToken ? { "x-edupi-l5-token": authToken } : {}),
+  };
+}
+
 export async function fetchL5EngineInbox(options: {
   signal?: AbortSignal;
   timeoutMs?: number;
   baseUrl?: string;
+  authToken?: string;
 } = {}): Promise<L5EngineInboxSnapshot> {
   const baseUrl = options.baseUrl || resolveL5EngineBaseUrl();
   const controller = new AbortController();
@@ -174,6 +184,7 @@ export async function fetchL5EngineInbox(options: {
   try {
     const res = await fetch(`${baseUrl}/inbox`, {
       method: "GET",
+      headers: daemonAuthHeaders(options.authToken),
       signal: controller.signal,
       cache: "no-store",
     });
@@ -200,7 +211,7 @@ export async function fetchL5EngineInbox(options: {
 
 export async function fetchL5EngineTrace(
   traceId: string,
-  options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string } = {}
+  options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string; authToken?: string } = {}
 ): Promise<{ ok: boolean; trace?: { traceId: string; spans: L5TraceSpan[] }; error?: string }> {
   const baseUrl = options.baseUrl || resolveL5EngineBaseUrl();
   const controller = new AbortController();
@@ -210,6 +221,7 @@ export async function fetchL5EngineTrace(
   try {
     const res = await fetch(`${baseUrl}/traces/${encodeURIComponent(traceId)}`, {
       method: "GET",
+      headers: daemonAuthHeaders(options.authToken),
       signal: controller.signal,
       cache: "no-store",
     });
@@ -223,11 +235,11 @@ export async function fetchL5EngineTrace(
   }
 }
 
-export const L5_ARTIFACT_FILENAME_RE = /^[a-zA-Z0-9._-]+\.(docx|md)$/;
+export const L5_ARTIFACT_FILENAME_RE = /^[\p{L}\p{N}._-]+\.(docx|md)$/u;
 
 export async function fetchL5EngineArtifact(
   fileName: string,
-  options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string } = {}
+  options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string; authToken?: string } = {}
 ): Promise<{
   ok: boolean;
   status: number;
@@ -248,6 +260,7 @@ export async function fetchL5EngineArtifact(
   try {
     const res = await fetch(`${baseUrl}/artifacts/${encodeURIComponent(clean)}`, {
       method: "GET",
+      headers: daemonAuthHeaders(options.authToken),
       signal: controller.signal,
       cache: "no-store",
     });
@@ -276,7 +289,7 @@ export async function fetchL5EngineArtifact(
 export async function postL5EngineAction(
   pathname: "/cycle" | "/approve" | "/perception/ingest",
   payload: Record<string, unknown>,
-  options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string } = {}
+  options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string; authToken?: string } = {}
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const baseUrl = options.baseUrl || resolveL5EngineBaseUrl();
   const controller = new AbortController();
@@ -286,7 +299,7 @@ export async function postL5EngineAction(
   try {
     const res = await fetch(`${baseUrl}${pathname}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: daemonAuthHeaders(options.authToken, { "content-type": "application/json" }),
       body: JSON.stringify(payload),
       signal: controller.signal,
       cache: "no-store",

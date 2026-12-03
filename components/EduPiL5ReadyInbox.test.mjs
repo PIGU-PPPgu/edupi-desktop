@@ -11,6 +11,7 @@ const {
   formatL5CostLabel,
   formatL5LearnedPreferenceLabels,
   formatSpanDurationMs,
+  isSafeReadyPackDocxPath,
 } = await jiti.import("./EduPiL5ReadyInbox.tsx");
 
 function sampleInbox(overrides = {}) {
@@ -31,8 +32,8 @@ function sampleInbox(overrides = {}) {
           teacherId: "teacher-lin",
           preparedCount: 1,
           interceptedCount: 2,
-          readyPackDocxPath: "/tmp/l5-pack/家长会沟通包.docx",
-          readyPackMarkdownPath: "/tmp/l5-pack/edupi-l5-ready-pack-r1.md",
+          readyPackDocxPath: "/tmp/l5-engine/ready-packs/家长会沟通包.docx",
+          readyPackMarkdownPath: "/tmp/l5-engine/ready-packs/edupi-l5-ready-pack-r1.md",
           docxVerified: true,
           readySummary: [
             "已备好高一（3）班期中后家长会分生沟通提纲（含 3 名重点学生）",
@@ -158,4 +159,21 @@ test("L5 display helpers format preferences, costs, bullets, and durations clean
     formatSpanDurationMs("2026-12-03T04:00:00.000Z", "2026-12-03T04:00:02.500Z"),
     "2.5s"
   );
+});
+
+test("isSafeReadyPackDocxPath strictly restricts native open_path to ready-packs .docx artifacts", () => {
+  assert.equal(
+    isSafeReadyPackDocxPath("/Users/teacher/state/l5-engine/ready-packs/家长会沟通包.docx"),
+    true
+  );
+  assert.equal(
+    isSafeReadyPackDocxPath("C:\\Users\\teacher\\l5-engine\\ready-packs\\pack-1.docx"),
+    true
+  );
+  assert.equal(isSafeReadyPackDocxPath("/Applications/Calculator.app"), false);
+  assert.equal(isSafeReadyPackDocxPath("/tmp/ready-packs/evil.command"), false);
+  assert.equal(isSafeReadyPackDocxPath("/tmp/other-dir/pack.docx"), false);
+  assert.equal(isSafeReadyPackDocxPath("/tmp/ready-packs/../escape.docx"), false);
+  assert.equal(isSafeReadyPackDocxPath("relative/ready-packs/pack.docx"), false);
+  assert.equal(isSafeReadyPackDocxPath("/tmp/ready-packs/pack.docx\0.txt"), false);
 });

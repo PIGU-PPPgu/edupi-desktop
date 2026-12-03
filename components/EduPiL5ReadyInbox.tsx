@@ -1,14 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { downloadUrlAsFile, openPathNative } from "@/lib/desktop-native";
+import { downloadUrlAsFile, openPathNative, privateModelApiHeaders } from "@/lib/desktop-native";
 import { isTauriDesktop } from "@/lib/desktop-updater";
-import type {
-  L5EngineInboxSnapshot,
-  L5LearnedPreferences,
-  L5PendingApprovalItem,
-  L5TokenSummary,
-  L5TraceSpan,
+import {
+  emptyOfflineL5Inbox,
+  L5_ARTIFACT_FILENAME_RE,
+  type L5EngineInboxSnapshot,
+  type L5LearnedPreferences,
+  type L5PendingApprovalItem,
+  type L5TokenSummary,
+  type L5TraceSpan,
 } from "@/lib/edupi-l5-engine-client";
 
 export interface EduPiL5ReadyInboxProps {
@@ -64,6 +66,40 @@ function basenameOf(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
+/**
+ * Guard native OS launch (`open_path`) so a compromised/malformed payload can
+ * never trigger execution of arbitrary `.app`/`.command`/executable paths.
+ */
+export function isSafeReadyPackDocxPath(filePath: string): boolean {
+  if (typeof filePath !== "string") return false;
+  const trimmed = filePath.trim();
+  if (!trimmed || trimmed.includes("\0")) return false;
+  if (!/^(\/|[A-Za-z]:[\\/])/.test(trimmed)) return false;
+  const segments = trimmed.split(/[/\\]/).filter(Boolean);
+  if (segments.length < 2 || segments.includes("..") || segments.includes(".")) return false;
+  const fileName = segments[segments.length - 1] || "";
+  const parentDir = segments[segments.length - 2] || "";
+  if (parentDir !== "ready-packs") return false;
+  return fileName.endsWith(".docx") && L5_ARTIFACT_FILENAME_RE.test(fileName);
+}
+
+/** Authorized L5 inbox fetch usable from both browser dev and packaged Tauri Desktop. */
+export async function fetchL5InboxAuthorized(
+  signal?: AbortSignal
+): Promise<L5EngineInboxSnapshot | null> {
+  try {
+    const headers = await privateModelApiHeaders();
+    const response = await fetch("/api/edupi/l5-engine", {
+      cache: "no-store",
+      headers,
+      signal,
+    });
+    return response.ok ? ((await response.json()) as L5EngineInboxSnapshot) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyInboxProps) {
   const [localInbox, setLocalInbox] = useState<L5EngineInboxSnapshot | null>(inbox);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -79,19 +115,14 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
   const [previewLoading, setPreviewLoading] = useState(false);
 
   useEffect(() => {
-    if (inbox) setLocalInbox(inbox);
+    setLocalInbox(inbox);
   }, [inbox]);
 
   const refreshInbox = useCallback(async () => {
-    try {
-      const response = await fetch("/api/edupi/l5-engine", { cache: "no-store" });
-      if (!response.ok) return;
-      const fresh = (await response.json()) as L5EngineInboxSnapshot;
-      setLocalInbox(fresh);
-      onInboxChange?.(fresh);
-    } catch {
-      // Keep current state when local daemon temporarily disconnects
-    }
+    const fresh = await fetchL5InboxAuthorized();
+    const next = fresh && fresh.connected ? fresh : emptyOfflineL5Inbox();
+    setLocalInbox(next);
+    onInboxChange?.(next);
   }, [onInboxChange]);
 
   useEffect(() => {
@@ -116,14 +147,17 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
     setBusyKey(`decision:${item.runId}:${decision}`);
     setError("");
     try {
+      const dismissedCategory =
+        decision === "dismiss" ? item.suspendPayload?.primaryCategory || undefined : undefined;
       const response = await fetch("/api/edupi/l5-engine", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           action: "approve",
           runId: item.runId,
           decision,
           feedback: feedback.trim(),
+          ...(dismissedCategory ? { dismissedCategory } : {}),
         }),
       });
       const result = (await response.json()) as { ok?: boolean; error?: string };
@@ -148,7 +182,7 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
     try {
       const response = await fetch("/api/edupi/l5-engine", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ action: "run_cycle" }),
       });
       const result = (await response.json()) as { ok?: boolean; error?: string };
@@ -174,6 +208,7 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
     try {
       const response = await fetch(`/api/edupi/l5-engine?traceId=${encodeURIComponent(traceId)}`, {
         cache: "no-store",
+        headers: await privateModelApiHeaders(),
       });
       if (!response.ok) return;
       const data = (await response.json()) as {
@@ -201,7 +236,10 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
     try {
       const response = await fetch(
         `/api/edupi/l5-engine?artifact=${encodeURIComponent(fileName)}`,
-        { cache: "no-store" }
+        {
+          cache: "no-store",
+          headers: await privateModelApiHeaders(),
+        }
       );
       if (!response.ok) throw new Error("成品预览加载失败");
       const text = await response.text();
@@ -219,6 +257,9 @@ export function EduPiL5ReadyInbox({ open, inbox, onInboxChange }: EduPiL5ReadyIn
     setError("");
     try {
       if (isTauriDesktop()) {
+        if (!isSafeReadyPackDocxPath(docxPath)) {
+          throw new Error("成品文件路径未通过安全校验");
+        }
         await openPathNative(docxPath);
       } else {
         await downloadUrlAsFile(

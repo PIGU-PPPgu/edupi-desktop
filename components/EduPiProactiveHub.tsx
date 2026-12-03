@@ -10,7 +10,7 @@ import type { Reminder } from "@/lib/edupi-reminder-store";
 import { compareForegroundReminders, dateOnly, isForegroundDate, isReminderForeground, isTaskForeground, shanghaiDate, type ForegroundContext, type ForegroundPolicy } from "@/lib/edupi-foreground";
 import type { L5EngineInboxSnapshot } from "@/lib/edupi-l5-engine-client";
 import { EduPiListPreview, EduPiPagedRows, useEduPiForegroundPolicy } from "./EduPiForeground";
-import { EduPiL5ReadyInbox } from "./EduPiL5ReadyInbox";
+import { EduPiL5ReadyInbox, fetchL5InboxAuthorized } from "./EduPiL5ReadyInbox";
 
 const EMPTY_KERNEL: EduPiKernelState = { status: "empty", updatedAt: null, running: 0, runs: [] };
 const STATUS_LABELS: Record<EduPiKernelRun["status"], string> = {
@@ -111,7 +111,7 @@ export function EduPiProactiveHub({
         fetch("/api/edupi/reminders", { cache: "no-store", signal }).then(async (response) => response.ok ? await response.json() as { items?: Reminder[] } : null).catch(() => null),
         fetch("/api/edupi/workspace", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as { data?: EducationContract } : null).catch(() => null),
         fetch("/api/edupi/l5-workspace", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as L5HubPayload : null).catch(() => null),
-        fetch("/api/edupi/l5-engine", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as L5EngineInboxSnapshot : null).catch(() => null),
+        fetchL5InboxAuthorized(signal),
       ]);
       if (signal?.aborted) return;
       hasLoadedRef.current = true;

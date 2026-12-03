@@ -1,7 +1,14 @@
+import fs from "node:fs";
+import path from "node:path";
 import { NextResponse } from "next/server";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
+import { DESKTOP_API_TOKEN_ENV } from "@/lib/desktop-api";
+import { isDesktopApiRequestAllowed } from "@/lib/desktop-api-auth";
 import { AUTONOMY_NO_STORE_HEADERS } from "@/lib/edupi-core-autonomy";
-import { ensureEduPiL5DaemonBaseUrl } from "@/lib/edupi-l5-daemon-supervisor";
+import {
+  ensureEduPiL5DaemonTarget,
+  resolveAutoSupervisedL5Config,
+} from "@/lib/edupi-l5-daemon-supervisor";
 import {
   emptyOfflineL5Inbox,
   fetchL5EngineArtifact,
@@ -9,6 +16,7 @@ import {
   fetchL5EngineTrace,
   L5_ARTIFACT_FILENAME_RE,
   postL5EngineAction,
+  type L5EngineInboxSnapshot,
 } from "@/lib/edupi-l5-engine-client";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
@@ -28,8 +36,124 @@ function optString(value: unknown, maxLen: number): string | undefined {
   return trimmed ? trimmed.slice(0, maxLen) : undefined;
 }
 
+/**
+ * Authorize L5 Engine API requests strictly:
+ * - In packaged Desktop builds (`PI_DESKTOP_API_TOKEN` configured), require valid
+ *   per-process `X-Pi-Desktop-Token` + loopback Host + same-origin checks.
+ * - In local browser dev mode (no desktop token), require `isApiRequestAllowed`
+ *   AND strict loopback-only Host & request URL hostname (blocking LAN IPs).
+ */
+export function isL5EngineApiRequestAllowed(request: Request): boolean {
+  const desktopToken = process.env[DESKTOP_API_TOKEN_ENV];
+  if (desktopToken !== undefined) {
+    return isDesktopApiRequestAllowed(request, desktopToken);
+  }
+  if (!isApiRequestAllowed(request)) return false;
+  const host = request.headers.get("host");
+  if (!host) return false;
+  try {
+    const hostname = new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const requestHostname = new URL(request.url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return [hostname, requestHostname].every(
+      (value) => value === "localhost" || value === "127.0.0.1" || value === "::1"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function buildContentDispositionAttachment(fileName: string): string {
+  const ext = fileName.endsWith(".md") ? "md" : "docx";
+  const asciiFallback = /^[\x20-\x7e]+$/.test(fileName) && !/["\\;]/.test(fileName)
+    ? fileName
+    : `edupi-l5-ready-pack.${ext}`;
+  const encoded = encodeURIComponent(fileName).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
+function sanitizeArtifactPath(
+  candidate: string | null | undefined,
+  expectedExt: ".docx" | ".md",
+  allowedReadyPacksDir: string | null
+): string | null {
+  if (typeof candidate !== "string") return null;
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed.includes("\0")) return null;
+  const base = path.basename(trimmed);
+  if (!L5_ARTIFACT_FILENAME_RE.test(base) || !base.endsWith(expectedExt) || base.includes("..")) {
+    return null;
+  }
+  if (allowedReadyPacksDir) {
+    const resolvedDir = path.resolve(allowedReadyPacksDir);
+    const resolvedTarget = path.resolve(trimmed);
+    if (path.dirname(resolvedTarget) !== resolvedDir) return null;
+    try {
+      const stat = fs.lstatSync(resolvedTarget);
+      if (stat.isSymbolicLink() || !stat.isFile()) return null;
+    } catch {
+      return null;
+    }
+    return resolvedTarget;
+  }
+  // In non-supervised external_url mode, return basename only so browser download works via
+  // `/api/edupi/l5-engine?artifact=...` while Tauri `open_path` refuses arbitrary external paths.
+  return base;
+}
+
+function sanitizeInboxArtifacts(
+  inbox: L5EngineInboxSnapshot,
+  allowedReadyPacksDir: string | null
+): L5EngineInboxSnapshot {
+  return {
+    ...inbox,
+    pendingApprovals: inbox.pendingApprovals.map((item) =>
+      item.suspendPayload
+        ? {
+            ...item,
+            suspendPayload: {
+              ...item.suspendPayload,
+              readyPackDocxPath: sanitizeArtifactPath(
+                item.suspendPayload.readyPackDocxPath,
+                ".docx",
+                allowedReadyPacksDir
+              ),
+              readyPackMarkdownPath: sanitizeArtifactPath(
+                item.suspendPayload.readyPackMarkdownPath,
+                ".md",
+                allowedReadyPacksDir
+              ),
+            },
+          }
+        : item
+    ),
+    recentCompleted: inbox.recentCompleted.map((item) =>
+      item.output
+        ? {
+            ...item,
+            output: {
+              ...item.output,
+              readyPackDocxPath: sanitizeArtifactPath(
+                item.output.readyPackDocxPath,
+                ".docx",
+                allowedReadyPacksDir
+              ),
+              readyPackMarkdownPath: sanitizeArtifactPath(
+                item.output.readyPackMarkdownPath,
+                ".md",
+                allowedReadyPacksDir
+              ),
+            },
+          }
+        : item
+    ),
+  };
+}
+
 export async function GET(request: Request) {
-  if (!isApiRequestAllowed(request)) {
+  if (!isL5EngineApiRequestAllowed(request)) {
     return NextResponse.json(
       { ok: false, error: "禁止访问", external_send: false, fact_write: false },
       { status: 403, headers: AUTONOMY_NO_STORE_HEADERS }
@@ -37,10 +161,15 @@ export async function GET(request: Request) {
   }
 
   try {
-    const baseUrl = await ensureEduPiL5DaemonBaseUrl();
-    if (!baseUrl) {
+    const target = await ensureEduPiL5DaemonTarget();
+    if (!target) {
       return NextResponse.json(emptyOfflineL5Inbox(), { headers: AUTONOMY_NO_STORE_HEADERS });
     }
+    const clientOpts = {
+      signal: request.signal,
+      baseUrl: target.baseUrl,
+      authToken: target.authToken,
+    };
 
     const url = new URL(request.url);
     const artifactName = optString(url.searchParams.get("artifact"), 180);
@@ -51,10 +180,7 @@ export async function GET(request: Request) {
           { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
         );
       }
-      const artifact = await fetchL5EngineArtifact(artifactName, {
-        signal: request.signal,
-        baseUrl,
-      });
+      const artifact = await fetchL5EngineArtifact(artifactName, clientOpts);
       if (!artifact.ok || !artifact.bytes) {
         return NextResponse.json(
           { ok: false, error: artifact.error || "成品文件不存在", external_send: false, fact_write: false },
@@ -68,7 +194,7 @@ export async function GET(request: Request) {
       if (download) {
         headers.set(
           "Content-Disposition",
-          `attachment; filename="${artifact.fileName || artifactName}"`
+          buildContentDispositionAttachment(artifact.fileName || artifactName)
         );
       }
       return new NextResponse(Buffer.from(artifact.bytes), { status: 200, headers });
@@ -76,15 +202,20 @@ export async function GET(request: Request) {
 
     const traceId = optString(url.searchParams.get("traceId"), 120);
     if (traceId) {
-      const traceRes = await fetchL5EngineTrace(traceId, { signal: request.signal, baseUrl });
+      const traceRes = await fetchL5EngineTrace(traceId, clientOpts);
       return NextResponse.json(
         { ...traceRes, external_send: false, fact_write: false },
         { status: traceRes.ok ? 200 : 404, headers: AUTONOMY_NO_STORE_HEADERS }
       );
     }
 
-    const inbox = await fetchL5EngineInbox({ signal: request.signal, baseUrl });
-    return NextResponse.json(inbox, { headers: AUTONOMY_NO_STORE_HEADERS });
+    const resolved = resolveAutoSupervisedL5Config();
+    const allowedReadyPacksDir =
+      resolved.mode === "supervised" ? path.join(resolved.stateDir, "ready-packs") : null;
+    const inbox = await fetchL5EngineInbox(clientOpts);
+    return NextResponse.json(sanitizeInboxArtifacts(inbox, allowedReadyPacksDir), {
+      headers: AUTONOMY_NO_STORE_HEADERS,
+    });
   } catch (err) {
     return NextResponse.json(
       {
@@ -100,7 +231,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!isApiRequestAllowed(request)) {
+  if (!isL5EngineApiRequestAllowed(request)) {
     return NextResponse.json(
       { ok: false, error: "禁止访问", external_send: false, fact_write: false },
       { status: 403, headers: AUTONOMY_NO_STORE_HEADERS }
@@ -133,13 +264,18 @@ export async function POST(request: Request) {
   const action = optString(body.action, 40);
 
   try {
-    const baseUrl = await ensureEduPiL5DaemonBaseUrl();
-    if (!baseUrl) {
+    const target = await ensureEduPiL5DaemonTarget();
+    if (!target) {
       return NextResponse.json(
         { ok: false, error: "L5 引擎服务暂不可用", external_send: false, fact_write: false },
         { status: 503, headers: AUTONOMY_NO_STORE_HEADERS }
       );
     }
+    const clientOpts = {
+      signal: request.signal,
+      baseUrl: target.baseUrl,
+      authToken: target.authToken,
+    };
 
     if (action === "approve") {
       const runId = optString(body.runId, 160);
@@ -165,7 +301,7 @@ export async function POST(request: Request) {
           feedback,
           ...(dismissedCategory ? { dismissedCategory } : {}),
         },
-        { signal: request.signal, baseUrl }
+        clientOpts
       );
       return NextResponse.json(result.body, {
         status: result.status,
@@ -180,7 +316,7 @@ export async function POST(request: Request) {
       if (runTag) payload.runTag = runTag;
       if (nowIso) payload.nowIso = nowIso;
       if (typeof body.renderDocx === "boolean") payload.renderDocx = body.renderDocx;
-      const result = await postL5EngineAction("/cycle", payload, { signal: request.signal, baseUrl });
+      const result = await postL5EngineAction("/cycle", payload, clientOpts);
       return NextResponse.json(result.body, {
         status: result.status,
         headers: AUTONOMY_NO_STORE_HEADERS,
@@ -208,7 +344,7 @@ export async function POST(request: Request) {
       const result = await postL5EngineAction(
         "/perception/ingest",
         { event: rawEvent },
-        { signal: request.signal, baseUrl }
+        clientOpts
       );
       return NextResponse.json(result.body, {
         status: result.status,
