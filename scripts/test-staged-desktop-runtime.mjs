@@ -42,6 +42,31 @@ const occurrenceSchema = path.join(stagedCoreRoot, occurrenceIdentity.schema_pat
 const occurrenceHash = path.join(stagedCoreRoot, "contracts/edupi-schedule-occurrence-v1.2-hash.json");
 const runtimeSchemaHash = path.join(stagedCoreRoot, "contracts/edupi-core-runtime-v1-hash.json");
 for (const required of [occurrenceSchema, occurrenceHash, runtimeSchemaHash]) assert.equal(fs.existsSync(required), true, `missing staged Core contract: ${required}`);
+for (const requiredCoreV2 of [
+  "extensions/edupi_kernel.ts",
+  "workers/edupi_science_worker.py",
+  "scripts/edupi_context_compiler.mjs",
+  "scripts/skill_protocol_registry.mjs",
+  "scripts/edu_pedagogical_algorithms.mjs",
+  "scripts/python_science_sandbox.mjs",
+  "scripts/edu_gvr_engine.mjs",
+  "scripts/anticipatory_delivery_engine.mjs",
+  "scripts/web_search_providers.mjs",
+  "scripts/web_crawler.mjs",
+  "scripts/web_content_extractor.mjs",
+  "scripts/web_deep_research.mjs",
+  "skills/edu-analytic-geometry/SKILL.md",
+  "skills/edu-solid-geometry/SKILL.md",
+  "skills/edu-chem-reaction/SKILL.md",
+  "skills/auto-exam-anxiety-response/SKILL.md",
+  "skills/_shared/VOICE_ANCHOR.md",
+]) {
+  assert.equal(
+    fs.existsSync(path.join(stagedCoreRoot, requiredCoreV2)),
+    true,
+    `missing staged Core v2 runtime asset: ${requiredCoreV2}`,
+  );
+}
 assert.deepEqual(JSON.parse(fs.readFileSync(occurrenceSchema, "utf8")), JSON.parse(fs.readFileSync(path.join(root, occurrenceIdentity.schema_path), "utf8")));
 assert.equal(JSON.parse(fs.readFileSync(occurrenceHash, "utf8")).schema_hash, occurrenceIdentity.schema_hash);
 assert.equal(JSON.parse(fs.readFileSync(runtimeSchemaHash, "utf8")).schema_hash, compat.core_runtime.runtime_schema_hash);
