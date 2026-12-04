@@ -14,6 +14,7 @@ const {
   formatL5CostLabel,
   formatL5LearnedPreferenceLabels,
   formatL5ModelStatusBadge,
+  formatL5PerceptionBadge,
   formatSpanDurationMs,
   isSafeReadyPackDocxPath,
   notifyUnseenL5PendingRuns,
@@ -498,4 +499,50 @@ test("L5 native notification dedupe respects LRU cap, quiet hours, in-flight rel
   );
   assert.equal(groupedCount, 2);
   assert.deepEqual(calls.at(-1).l5Ready, { runId: "l5-inbox" });
+});
+
+test("formatL5PerceptionBadge breaks down Zhixue live/memory + IM + portal + web-intel with 14-day staleness", () => {
+  assert.equal(formatL5PerceptionBadge(null), null);
+  const badge = formatL5PerceptionBadge({
+    coreCalendarCount: 1,
+    coreStudentCount: 42,
+    externalInboxTotal: 3,
+    externalBySource: { im_message: 2, academic_portal_notice: 1 },
+    webIntelAlertsMerged: 1,
+    zhixueLiveSnapshotStudents: 42,
+    zhixueLiveAlertsMerged: 4,
+    zhixueLiveSyncedAt: "2026-10-14",
+    zhixueLiveStale: true,
+    zhixueMemoryAlertsMerged: 2,
+    zhixueMemoryAsOf: "2026-10-14",
+    zhixueMemoryStale: true,
+  });
+  assert.equal(badge?.total, 10);
+  assert.equal(badge?.label, "外部感知 10");
+  assert.equal(badge?.hasStale, true);
+  assert.match(badge?.title || "", /智学实时 4（快照 2026-10-14，已超14天）/);
+  assert.match(badge?.title || "", /智学记忆 2（截至 2026-10-14，已超14天）/);
+  assert.match(badge?.title || "", /消息\/IM 2/);
+  assert.match(badge?.title || "", /教务\/材料 1/);
+  assert.match(badge?.title || "", /教研动态 1/);
+
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        perceptionSummary: {
+          coreCalendarCount: 1,
+          coreStudentCount: 42,
+          externalInboxTotal: 2,
+          externalBySource: { im_message: 1, academic_portal_notice: 1 },
+          webIntelAlertsMerged: 0,
+          zhixueLiveAlertsMerged: 3,
+          zhixueLiveSyncedAt: "2026-10-14",
+          zhixueLiveStale: true,
+        },
+      }),
+    })
+  );
+  assert.match(html, /外部感知 5/);
+  assert.match(html, /智学实时 3（快照 2026-10-14，已超14天）/);
 });

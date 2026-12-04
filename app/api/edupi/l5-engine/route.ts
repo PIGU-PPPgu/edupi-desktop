@@ -262,7 +262,7 @@ export async function POST(request: Request) {
 
   let body: Record<string, unknown>;
   try {
-    const parsed = await parseJsonWithinLimit(request, 64 * 1024);
+    const parsed = await parseJsonWithinLimit(request, 256 * 1024);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return NextResponse.json(
         { ok: false, error: "无效的请求体", external_send: false, fact_write: false },
@@ -450,6 +450,54 @@ export async function POST(request: Request) {
     }
 
     if (action === "ingest_perception") {
+      const triggerCruise =
+        typeof body.triggerCruise === "boolean" ? body.triggerCruise : undefined;
+      if (Array.isArray(body.events)) {
+        if (body.events.length === 0 || body.events.length > 50) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "批量外部感知事件数量需在 1～50 条之间",
+              external_send: false,
+              fact_write: false,
+            },
+            { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+        const validEvents: Array<Record<string, unknown>> = [];
+        for (const item of body.events) {
+          const ev =
+            item && typeof item === "object" && !Array.isArray(item)
+              ? (item as Record<string, unknown>)
+              : null;
+          const evSource = ev ? optString(ev.source, 48) : undefined;
+          const evContent = ev ? optString(ev.content, 2000) : undefined;
+          if (!ev || !evSource || !ALLOWED_PERCEPTION_SOURCES.has(evSource) || !evContent) {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: "批量感知事件中包含无效条目（需合法 source + content）",
+                external_send: false,
+                fact_write: false,
+              },
+              { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+            );
+          }
+          validEvents.push(ev);
+        }
+        const result = await postL5EngineAction(
+          "/perception/ingest",
+          {
+            events: validEvents,
+            ...(triggerCruise !== undefined ? { triggerCruise } : {}),
+          },
+          clientOpts
+        );
+        return NextResponse.json(result.body, {
+          status: result.status,
+          headers: AUTONOMY_NO_STORE_HEADERS,
+        });
+      }
       const rawEvent =
         body.event && typeof body.event === "object" && !Array.isArray(body.event)
           ? (body.event as Record<string, unknown>)
@@ -469,7 +517,10 @@ export async function POST(request: Request) {
       }
       const result = await postL5EngineAction(
         "/perception/ingest",
-        { event: rawEvent },
+        {
+          event: rawEvent,
+          ...(triggerCruise !== undefined ? { triggerCruise } : {}),
+        },
         clientOpts
       );
       return NextResponse.json(result.body, {

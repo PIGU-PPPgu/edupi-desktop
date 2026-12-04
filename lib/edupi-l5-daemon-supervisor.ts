@@ -751,6 +751,106 @@ export async function ensureEduPiL5DaemonTarget(
   }
 }
 
+export const L5_DAEMON_ENDPOINT_FILE = "daemon-endpoint.json";
+const NOFOLLOW_FLAG = fs.constants.O_NOFOLLOW ?? 0;
+
+export function getEduPiL5EndpointFilePath(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  if (env.EDUPI_L5_DISABLE_IM_FORWARD === "1") return null;
+  const stateRoot = (env.PI_DESKTOP_STATE_DIR || "").trim();
+  if (!stateRoot || !path.isAbsolute(stateRoot)) return null;
+  return path.join(path.resolve(stateRoot), "l5-engine", L5_DAEMON_ENDPOINT_FILE);
+}
+
+function readLiveEndpointFileTarget(filePath: string): ActiveL5DaemonTarget | null {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | NOFOLLOW_FLAG);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > 8192) return null;
+    const raw = JSON.parse(fs.readFileSync(fd, "utf8")) as {
+      pid?: unknown;
+      url?: unknown;
+      token?: unknown;
+    };
+    if (typeof raw?.url !== "string" || !raw.url.trim()) return null;
+    const parsedUrl = new URL(raw.url.trim());
+    if (parsedUrl.search || parsedUrl.pathname !== "/") return null;
+    const baseUrl = resolveL5EngineBaseUrl({ EDUPI_L5_ENGINE_URL: raw.url });
+    if (!Number.isInteger(raw?.pid) || Number(raw.pid) <= 0) return null;
+    try {
+      process.kill(Number(raw.pid), 0);
+    } catch {
+      // Treat ESRCH and EPERM (PID reused by another OS user) as not alive
+      return null;
+    }
+    const authToken = typeof raw?.token === "string" && raw.token.trim() ? raw.token.trim() : undefined;
+    return { baseUrl, ...(authToken ? { authToken } : {}) };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * Returns an already-active L5 daemon target without cold-spawning a new child process.
+ * Used by non-blocking local perception emitters so primary routes and unrelated unit tests
+ * never pay startup latency or launch orphaned daemons.
+ */
+export async function getActiveEduPiL5DaemonTarget(
+  env: Record<string, string | undefined> = process.env,
+  options: { awaitStartupMs?: number } = {}
+): Promise<ActiveL5DaemonTarget | null> {
+  const explicitUrl = (env.EDUPI_L5_ENGINE_URL || "").trim();
+  if (explicitUrl) {
+    try {
+      const token = (env.EDUPI_L5_AUTH_TOKEN || "").trim();
+      return {
+        baseUrl: resolveL5EngineBaseUrl(env),
+        ...(token ? { authToken: token } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const resolved = resolveAutoSupervisedL5Config(env);
+  if (resolved.mode === "supervised") {
+    const key = `${resolved.entrypoint}|${resolved.stateDir}|${resolved.dataRoot || ""}`;
+    const existing = entries.get(key);
+    if (existing?.target && existing.child && !existing.child.killed && existing.child.exitCode === null) {
+      return existing.target;
+    }
+    const pending = existing?.startup ?? startLocks.get(key);
+    const waitMs = options.awaitStartupMs ?? 0;
+    if (pending && waitMs > 0) {
+      const settled = await Promise.race([
+        pending.catch(() => null),
+        new Promise<null>((resolve) => {
+          const timer = setTimeout(() => resolve(null), waitMs);
+          timer.unref?.();
+        }),
+      ]);
+      if (settled) return settled;
+    }
+    return readLiveEndpointFileTarget(path.join(resolved.stateDir, L5_DAEMON_ENDPOINT_FILE));
+  }
+
+  const epFile = (env.EDUPI_L5_ENDPOINT_FILE || "").trim();
+  if (epFile && path.isAbsolute(epFile)) {
+    return readLiveEndpointFileTarget(epFile);
+  }
+  return null;
+}
+
 export async function ensureEduPiL5DaemonBaseUrl(
   env: Record<string, string | undefined> = process.env
 ): Promise<string | null> {

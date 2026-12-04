@@ -6,6 +6,10 @@ import {
   coreAutonomyErrorResponse,
 } from "@/lib/edupi-core-autonomy";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import {
+  buildWebIntelPromotePerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const dynamic = "force-dynamic";
 
@@ -160,6 +164,21 @@ export async function POST(request: Request) {
       }
       if (typeof body.note === "string") payload.note = body.note.trim().slice(0, 2000) || null;
       const result = await callCoreAutonomyRpc("web_intel_promote", payload, { signal: request.signal });
+      const resObj = result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+      if (resObj?.ok !== false) {
+        void emitL5PerceptionEvents([
+          buildWebIntelPromotePerceptionEvent({
+            itemId,
+            target,
+            note: typeof payload.note === "string" ? payload.note : null,
+            scope:
+              payload.scope && typeof payload.scope === "object"
+                ? (payload.scope as { class_id?: string | null; subject?: string | null })
+                : null,
+            result,
+          }),
+        ]).catch(() => {});
+      }
       return NextResponse.json(result, { headers: AUTONOMY_NO_STORE_HEADERS });
     }
 

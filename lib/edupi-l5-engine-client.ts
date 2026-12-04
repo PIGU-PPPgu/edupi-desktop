@@ -123,6 +123,13 @@ export interface L5EngineInboxSnapshot {
     externalInboxTotal: number;
     externalBySource: Record<string, number>;
     webIntelAlertsMerged: number;
+    zhixueLiveSnapshotStudents?: number;
+    zhixueLiveAlertsMerged?: number;
+    zhixueLiveSyncedAt?: string | null;
+    zhixueLiveStale?: boolean;
+    zhixueMemoryAlertsMerged?: number;
+    zhixueMemoryAsOf?: string | null;
+    zhixueMemoryStale?: boolean;
   };
   recentTraces: L5TraceSummary[];
   sqliteStats?: {

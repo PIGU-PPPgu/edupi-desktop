@@ -135,6 +135,59 @@ export function buildL5ContinueInChatPrompt(input: {
   return lines.join("\n");
 }
 
+export function formatL5PerceptionBadge(
+  summary: L5EngineInboxSnapshot["perceptionSummary"] | null | undefined
+): { total: number; label: string; title: string; hasStale: boolean } | null {
+  if (!summary || typeof summary !== "object") return null;
+  const nonNegInt = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  const inboxTotal = nonNegInt(summary.externalInboxTotal);
+  const zxLive = nonNegInt(summary.zhixueLiveAlertsMerged);
+  const zxMem = nonNegInt(summary.zhixueMemoryAlertsMerged);
+  const webMerged = nonNegInt(summary.webIntelAlertsMerged);
+  const total = inboxTotal + zxLive + zxMem + webMerged;
+  if (total <= 0) return null;
+
+  const bySource = summary.externalBySource || {};
+  const parts: string[] = [];
+  if (zxLive > 0) {
+    const syncedAt = typeof summary.zhixueLiveSyncedAt === "string" ? summary.zhixueLiveSyncedAt.trim() : "";
+    const meta = syncedAt
+      ? `（快照 ${syncedAt}${summary.zhixueLiveStale ? "，已超14天" : ""}）`
+      : summary.zhixueLiveStale
+        ? "（已超14天）"
+        : "";
+    parts.push(`智学实时 ${zxLive}${meta}`);
+  }
+  if (zxMem > 0) {
+    const asOf = typeof summary.zhixueMemoryAsOf === "string" ? summary.zhixueMemoryAsOf.trim() : "";
+    const meta = asOf
+      ? `（截至 ${asOf}${summary.zhixueMemoryStale ? "，已超14天" : ""}）`
+      : summary.zhixueMemoryStale
+        ? "（已超14天）"
+        : "";
+    parts.push(`智学记忆 ${zxMem}${meta}`);
+  }
+  const zxInbox = nonNegInt(bySource.zhixue_score_alert);
+  if (zxInbox > 0) parts.push(`成绩/同步 ${zxInbox}`);
+  const imInbox = nonNegInt(bySource.im_message);
+  if (imInbox > 0) parts.push(`消息/IM ${imInbox}`);
+  const portalInbox = nonNegInt(bySource.academic_portal_notice);
+  if (portalInbox > 0) parts.push(`教务/材料 ${portalInbox}`);
+  const webTotal = webMerged + nonNegInt(bySource.web_intel_alert);
+  if (webTotal > 0) parts.push(`教研动态 ${webTotal}`);
+
+  const label = `外部感知 ${total}`;
+  return {
+    total,
+    label,
+    title: parts.length > 0 ? parts.join(" · ") : label,
+    hasStale: Boolean(
+      (zxLive > 0 && summary.zhixueLiveStale) || (zxMem > 0 && summary.zhixueMemoryStale)
+    ),
+  };
+}
+
 export function collectUnnotifiedL5PendingRuns(
   pending: readonly L5PendingApprovalItem[],
   seenRunIds: readonly string[]
@@ -484,7 +537,7 @@ export function EduPiL5ReadyInbox({
 
   const prefLabels = formatL5LearnedPreferenceLabels(current.learnedPreferences);
   const modelBadge = formatL5ModelStatusBadge(current.modelInfo);
-  const externalCount = current.perceptionSummary?.externalInboxTotal ?? 0;
+  const perceptionBadge = formatL5PerceptionBadge(current.perceptionSummary);
   const pending = connectedPending;
   const traces = Array.isArray(current.recentTraces) ? current.recentTraces : [];
   const latestCompleted = Array.isArray(current.recentCompleted) ? current.recentCompleted[0] : null;
@@ -713,8 +766,13 @@ export function EduPiL5ReadyInbox({
           {pending.length > 0 ? (
             <span className="edupi-l5-ready__pill is-pending">待确认 {pending.length}</span>
           ) : null}
-          {externalCount > 0 ? (
-            <span className="edupi-l5-ready__pill">外部感知 {externalCount}</span>
+          {perceptionBadge ? (
+            <span
+              className={`edupi-l5-ready__pill${perceptionBadge.hasStale ? " is-fallback" : ""}`}
+              title={perceptionBadge.title}
+            >
+              {perceptionBadge.label}
+            </span>
           ) : null}
           {modelBadge ? (
             <span

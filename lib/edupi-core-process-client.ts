@@ -147,7 +147,14 @@ function allowedEnvironment(runtime: ResolvedEduPiCore, dataRoot: ResolvedEduPiD
     EDUPI_LOCK_DIR: dataRoot.lockDir,
     EDUPI_CORE_COMMIT: runtime.coreCommit,
     ...coreRuntimeCanaryEnvironment(process.platform, process.env),
-    ...(configuredStateDir && isAbsolute(configuredStateDir) ? { PI_DESKTOP_STATE_DIR: resolve(configuredStateDir) } : {}),
+    ...(configuredStateDir && isAbsolute(configuredStateDir)
+      ? {
+          PI_DESKTOP_STATE_DIR: resolve(configuredStateDir),
+          ...(process.env.EDUPI_L5_DISABLE_IM_FORWARD !== "1"
+            ? { EDUPI_L5_ENDPOINT_FILE: resolve(configuredStateDir, "l5-engine", "daemon-endpoint.json") }
+            : {}),
+        }
+      : {}),
   };
 }
 
