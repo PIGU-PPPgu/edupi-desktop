@@ -15,6 +15,7 @@ import {
   CORE_TEACHING_SKILLS,
   findMatchingCoreSkills,
 } from "./core-catalog.ts";
+import { resolveWorkspaceSkill } from "./core-v2-engine.ts";
 import {
   eraseCoreUsageData,
   mutateCoreReflection,
@@ -599,6 +600,7 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
 
 export const CLOUD_TOOL_CATALOG = [
   { name: "read_skill", label: "加载教学技能 (Skill)", scope: "cloud" },
+  { name: "edupi_compile_latex", label: "专属 LaTeX 模板双编 PDF（学生版/教师版）", scope: "cloud" },
   { name: "edupi_produce_teaching_doc", label: "4-Agent 教研出稿工作流（真 XeLaTeX PDF / Word 原生公式）", scope: "cloud" },
   { name: "edupi_edit_docx", label: "原位无损精排 Word (.docx)", scope: "cloud" },
   { name: "search_bucket_knowledge", label: "云空间全文与公式检索", scope: "cloud" },
@@ -1922,6 +1924,51 @@ export function buildCloudToolsForTurn(params: {
       {
         type: "function",
         function: {
+          name: "edupi_compile_latex",
+          description:
+            "【专属个人 LaTeX 模板直编工具（对应 edu-latex-studio 与 lesson-plan-generator 的云端 build_tex.py）】直接编译完整 XeLaTeX (.tex) 源码，云端已预装 edupi-common.sty、edupi-exam.cls（A4 单栏 / A3 双栏密封线）、edupi-handout.cls（导学案探究框/分层徽章/作图网格）、edupi-lessonplan.cls（左右板书教案）以及 exam-zh、tcolorbox、tikz、siunitx、tabularray 与 Noto 中文字体（禁用 fontawesome5）。支持同一份源码一键双编「学生版 PDF + 教师解析版 PDF」与黑白省墨/墨蓝教研切换；自动执行两轮 xelatex 收敛页码与密封线，若语法报错自动尝试修复并返回精准行号。",
+          parameters: {
+            type: "object",
+            properties: {
+              title: {
+                type: "string",
+                description: "输出文件标题前缀（如「5.3 一元一次方程去分母随堂小测」「1.2.2 数轴导学案」）",
+              },
+              latex_source: {
+                type: "string",
+                description:
+                  "完整合法的 XeLaTeX 文档源码（必须含 \\documentclass{edupi-exam|edupi-handout|edupi-lessonplan|ctexart} 与 \\begin{document}...\\end{document}；严禁包含 \\write18 / \\input 外部路径 / fontawesome5）。",
+              },
+              mode: {
+                type: "string",
+                enum: ["both", "student", "teacher", "raw"],
+                description:
+                  "编译模式：both=同源一键双编学生版+教师解析版 PDF（edupi-exam/handout 推荐）；student=仅学生版；teacher=仅教师解析版；raw=原样单份编译（edupi-lessonplan 教案自动按 raw 编译）。",
+              },
+              mono: {
+                type: "boolean",
+                description: "true=强制黑白省墨速印版（\\EduPiForceMono）；false=强制墨蓝教研印刷版（\\EduPiForceColor）；不传则遵循 .tex 自身选项。",
+              },
+              paper: {
+                type: "string",
+                enum: ["a4", "a3"],
+                description: "可选（仅 edupi-exam）：强制覆盖纸张版式，a4=纵向单栏，a3=横向双栏+密封线。",
+              },
+              subject: { type: "string", description: "学科（如「数学」）" },
+              class_name: { type: "string", description: "班级（如「703班」）" },
+              material_kind: {
+                type: "string",
+                enum: ["assessment", "lesson_note", "handout", "homework", "other"],
+                description: "可选材料分类",
+              },
+            },
+            required: ["title", "latex_source"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "edupi_generate_image",
           description: "在云端生成高清图片 (.png)：mode='chart' 绘制精确数学函数图像（如二次函数/三角函数）或学情柱状/折线/饼图；mode='ai' 使用多模态 AI 生成教学插画、概念示意图或班级活动海报。",
           parameters: {
@@ -2701,20 +2748,33 @@ export async function executeHarnessTool(params: {
     }
   }
 
-  // 2. Progressive-Disclosure Skill Loader
+  // 2. Progressive-Disclosure Skill Loader (supports stripping sync-/builtin- prefix & fuzzy match)
   if (name === "read_skill") {
-    const q = String(args.skill_id_or_name || "").trim().toLowerCase();
-    const matched = enabledSkills.find(
-      (s) => s.skill_id.toLowerCase() === q || s.name.toLowerCase().includes(q),
-    );
+    const q = String(args.skill_id_or_name || "").trim();
+    const matched = resolveWorkspaceSkill(enabledSkills, q);
     if (!matched) {
+      const sortedAvail = [...enabledSkills].sort((a, b) => {
+        const rank = (src?: string) => (src === "custom" ? 3 : src === "desktop_sync" ? 2 : 1);
+        return rank(b.source) - rank(a.source);
+      });
       return JSON.stringify({
         ok: false,
-        error: "未找到对应技能",
-        available: enabledSkills.map((s) => ({ skill_id: s.skill_id, name: s.name })),
+        error: `未找到对应技能「${q}」`,
+        available: sortedAvail.map((s) => ({
+          skill_id: s.skill_id,
+          source: s.source,
+          name: s.name,
+        })),
       });
     }
-    return JSON.stringify({ ok: true, skill_id: matched.skill_id, name: matched.name, content: matched.content });
+    return JSON.stringify({
+      ok: true,
+      skill_id: matched.skill_id,
+      source: matched.source,
+      name: matched.name,
+      description: matched.description,
+      content: matched.content,
+    });
   }
 
   // 3. Lookup Student
@@ -3672,6 +3732,46 @@ export async function executeHarnessTool(params: {
       hits,
       external_send: false,
     });
+  }
+
+  // 16b. Direct Personal LaTeX Class Compiler (edupi-exam / edupi-handout / edupi-lessonplan dual PDF)
+  if (name === "edupi_compile_latex") {
+    const texSrc = typeof args.latex_source === "string" ? args.latex_source.trim() : "";
+    const titleArg = typeof args.title === "string" && args.title.trim() ? args.title.trim() : "LaTeX 教学文档";
+    if (!texSrc || !texSrc.includes("\\documentclass")) {
+      return JSON.stringify({
+        ok: false,
+        error: "latex_source 必须是包含 \\documentclass 与 \\begin{document} 的完整 XeLaTeX 源码。",
+      });
+    }
+    const payload: Record<string, unknown> = {
+      workspace_id: workspaceId,
+      session_id: sessionId,
+      task_id: linkedTaskId,
+      title: titleArg,
+      latex_source: texSrc,
+      ...(typeof args.mode === "string" ? { mode: args.mode } : {}),
+      ...(typeof args.mono === "boolean" ? { mono: args.mono } : {}),
+      ...(args.paper === "a3" || args.paper === "a4" ? { paper: args.paper } : {}),
+      ...(typeof args.subject === "string" ? { subject: args.subject } : {}),
+      ...(typeof args.class_name === "string" ? { class_name: args.class_name } : {}),
+      ...(typeof args.material_kind === "string" ? { material_kind: args.material_kind } : {}),
+      ...(params.llmCfg?.apiKey
+        ? {
+            llm_cfg: {
+              base_url: params.llmCfg.baseUrl,
+              api_key: params.llmCfg.apiKey,
+              model_id: params.llmCfg.modelId,
+            },
+          }
+        : {}),
+    };
+    const res = await callDocStudio("/compile/latex", payload, 145_000);
+    if (res && typeof res === "object" && res.ok) {
+      res.instruction =
+        "专属 LaTeX 模板 PDF 已编译完成。请用 2–3 句平实的话说明产出版本（学生版/教师解析版/教案）、页数、配色（黑白/墨蓝）及溢框/时长核查情况；严禁改动或删减返回的 edupi-file 卡片，严禁输出本地 build_tex.py 命令行。";
+    }
+    return JSON.stringify(res);
   }
 
   // 17. Cloud Document & Multimodal Studio (Word / PPT / Excel / LaTeX PDF / Image & Charts / Diagrams / Audio / Bundle)

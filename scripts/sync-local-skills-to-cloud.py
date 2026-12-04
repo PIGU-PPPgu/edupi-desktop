@@ -180,7 +180,32 @@ SKILL_SOURCES: list[tuple[str, str, list[str]]] = [
 BANNED_BRAND_RE = re.compile(r"希沃|Seewo|seewo|心动课堂")
 
 
-def parse_skill_md(path: Path, fallback_title: str) -> tuple[str, str, str]:
+CLOUD_EXECUTION_NOTES: dict[str, str] = {
+    "sync-edu-latex-studio": (
+        "## 云端 / 手机端执行映射（优先遵守）\n"
+        "- 云端环境没有本地 shell，**严禁让老师手动运行 `build_tex.py` 命令**。\n"
+        "- 云端已预装全套模板类：`edupi-common.sty`、`edupi-exam.cls`、`edupi-handout.cls`、`edupi-lessonplan.cls`（含 `exam-zh`、`tcolorbox`、`tikz`、`ctex`、`siunitx`、`multicol`、`tabularray` 与 Noto 中文字体；**勿使用 `fontawesome5`**）。\n"
+        "- **直接使用工具 `edupi_compile_latex`** 编译你编写的完整 `.tex` 源码：\n"
+        "  - `mode`: `\"student\"`（学生版）/ `\"teacher\"`（教师解析版）/ `\"both\"`（同源一键双编两份 PDF，默认推荐）/ `\"raw\"`\n"
+        "  - `mono`: `true`（黑白省墨速印版）/ `false`（墨蓝教研印刷版）\n"
+        "  - `paper`: `\"a4\"`（单栏小测/作业）/ `\"a3\"`（横向双栏+密封线正式卷）\n"
+        "- 数学题答案必须先用 `edupi_python_compute`（SymPy）验算后再写入 `.tex`；选择题不要插入解答题大留白（用 `\\paren[B]` + `\\begin{choices}` 或紧凑横排）。\n"
+        "- 如老师只需快速从文字/原卷整理出单份黑白 PDF，也可调用 `edupi_produce_teaching_doc(output_format=\"latex_pdf\")`。\n---\n\n"
+    ),
+    "sync-lesson-plan-generator": (
+        "## 云端 / 手机端执行映射（优先遵守）\n"
+        "- 云端已预装 `edupi-lessonplan.cls` 与 `edupi-common.sty`，**严禁输出本地 `lesson_tools.py` 命令行让老师手敲**。\n"
+        "- 制作印刷级规范教案 PDF 时，直接编写 `\\documentclass{edupi-lessonplan}` 完整 `.tex` 源码，并调用 **`edupi_compile_latex(mode=\"raw\", mono=...)`** 编译出 PDF（云端会自动做两轮 XeLaTeX 收敛与各环节课时分钟数核对）。\n"
+        "- 若同时需要配套导学案，再编写 `\\documentclass{edupi-handout}` 并调用 `edupi_compile_latex(mode=\"both\")` 输出学生版 + 教师版 PDF。\n---\n\n"
+    ),
+    "sync-homework-grader": (
+        "## 云端 / 手机端执行映射（优先遵守）\n"
+        "- 数学验算直接调 `edupi_python_compute`（SymPy）；生成针对性补救/错题重练卷时，优先编写 `\\documentclass[a4]{edupi-exam}` 调用 **`edupi_compile_latex(mode=\"both\", mono=true)`** 或 `edupi_produce_teaching_doc(output_format=\"latex_pdf\")`。\n---\n\n"
+    ),
+}
+
+
+def parse_skill_md(path: Path, fallback_title: str, skill_id: str = "") -> tuple[str, str, str]:
     raw = path.read_text(encoding="utf-8", errors="replace").strip()
     desc = ""
     body = raw
@@ -198,8 +223,10 @@ def parse_skill_md(path: Path, fallback_title: str) -> tuple[str, str, str]:
                 desc = m_line.group(1).strip().strip('"').strip("'")
 
     # Strip any forbidden competitor brand words if present
-    clean_desc = BANNED_BRAND_RE.sub("", desc).strip()[:280]
-    clean_body = BANNED_BRAND_RE.sub("", body).strip()[:16000]
+    # Keep up to 480 chars so trailing "触发词：..." is never truncated off!
+    clean_desc = BANNED_BRAND_RE.sub("", desc).strip()[:480]
+    cloud_note = CLOUD_EXECUTION_NOTES.get(skill_id, "")
+    clean_body = (cloud_note + BANNED_BRAND_RE.sub("", body).strip()[:14500])[:16000]
     return fallback_title, clean_desc, clean_body
 
 
@@ -228,7 +255,7 @@ def main() -> int:
         if not resolved:
             print(f"[SKIP] {skill_id}: not found in {paths}", file=sys.stderr)
             continue
-        name, desc, content = parse_skill_md(resolved, title)
+        name, desc, content = parse_skill_md(resolved, title, skill_id=skill_id)
         records.append({
             "skill_id": skill_id,
             "name": name,

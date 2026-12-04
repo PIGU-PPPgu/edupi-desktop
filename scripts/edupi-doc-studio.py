@@ -6899,6 +6899,112 @@ def make_handler(cfg: dict[str, str]):
                         self.wfile.flush()
                     return
 
+                if path == "/compile/latex":
+                    tex_src = str(body.get("latex_source") or "").strip()
+                    mode_arg = str(body.get("mode") or "").strip().lower() or None
+                    mono_arg = body.get("mono") if isinstance(body.get("mono"), bool) else None
+                    paper_arg = str(body.get("paper") or "").strip().lower() or None
+                    llm_cfg_arg = body.get("llm_cfg") if isinstance(body.get("llm_cfg"), dict) else None
+                    base_title = str(body.get("title") or "LaTeX 教学文档").strip()
+                    comp_res = _latex_wf.compile_latex_studio_variants(
+                        tex_src,
+                        mode=mode_arg,
+                        mono=mono_arg,
+                        paper=paper_arg,
+                        timeout_sec=48.0,
+                        llm_cfg=llm_cfg_arg,
+                    )
+                    if not comp_res.get("ok"):
+                        self._send_json(
+                            200,
+                            {
+                                "ok": False,
+                                "error": comp_res.get("error") or "XeLaTeX 编译失败",
+                                "failed_variant": comp_res.get("failed_variant"),
+                                "doc_class": comp_res.get("doc_class") or "generic",
+                                "mode": comp_res.get("mode"),
+                                "repaired": bool(comp_res.get("repaired")),
+                                "lesson_check": comp_res.get("lesson_check"),
+                                "ms": int((time.time() - t0) * 1000),
+                            },
+                        )
+                        return
+
+                    doc_cls = str(comp_res.get("doc_class") or "generic")
+                    default_mkind = (
+                        "assessment"
+                        if doc_cls == "edupi-exam"
+                        else ("lesson_note" if doc_cls == "edupi-lessonplan" else "worksheet")
+                    )
+                    mkind = str(body.get("material_kind") or default_mkind).strip() or default_mkind
+                    color_tag = "黑白印刷" if mono_arg is True else ("墨蓝彩版" if mono_arg is False else "模板默认配色")
+                    uploaded_files: list[dict[str, Any]] = []
+                    for var in comp_res.get("variants") or []:
+                        v_label = str(var.get("label") or "").strip()
+                        v_title = f"{base_title}（{v_label}）" if v_label else base_title
+                        v_fname = safe_display_filename(v_title, "pdf")
+                        v_bytes = var["pdf_bytes"]
+                        v_pages = int(var.get("page_count") or 1)
+                        v_overfull = int(var.get("overfull_count") or 0)
+                        v_summary = f"专属 LaTeX（{doc_cls}）· {v_label or '成品'} · {v_pages} 页 · {color_tag}"
+                        up = upload_and_record_asset(
+                            cfg,
+                            workspace_id=ws_id,
+                            session_id=session_id,
+                            task_id=task_id,
+                            title=v_title,
+                            file_name=v_fname,
+                            ext="pdf",
+                            mime_type="application/pdf",
+                            file_kind="pdf",
+                            material_kind=mkind,
+                            content_bytes=v_bytes,
+                            summary=v_summary,
+                            subject=subject,
+                            class_name=class_name,
+                        )
+                        uploaded_files.append({
+                            "key": var.get("key") or "raw",
+                            "label": v_label or "成品",
+                            "artifact_id": up.get("artifact_id"),
+                            "material_id": up.get("material_id"),
+                            "title": v_title,
+                            "file_name": up.get("file_name") or v_fname,
+                            "size_bytes": len(v_bytes),
+                            "page_count": v_pages,
+                            "overfull_count": v_overfull,
+                            "signed_url": up.get("signed_url"),
+                            "storage_path": up.get("storage_path"),
+                            "markdown_card": up.get("markdown_card") or "",
+                        })
+                    total_ms = int((time.time() - t0) * 1000)
+                    first_f = uploaded_files[0] if uploaded_files else {}
+                    log.info(
+                        "Compiled LaTeX (%s, mode=%s, %d file(s), repaired=%s, %dms) ws=%s",
+                        doc_cls, comp_res.get("mode"), len(uploaded_files), comp_res.get("repaired"), total_ms, ws_id[:8],
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "doc_class": doc_cls,
+                            "mode": comp_res.get("mode"),
+                            "mono": mono_arg,
+                            "paper": paper_arg,
+                            "repaired": bool(comp_res.get("repaired")),
+                            "lesson_check": comp_res.get("lesson_check"),
+                            "files": uploaded_files,
+                            "artifact_id": first_f.get("artifact_id"),
+                            "material_id": first_f.get("material_id"),
+                            "file_name": first_f.get("file_name"),
+                            "signed_url": first_f.get("signed_url"),
+                            "storage_path": first_f.get("storage_path"),
+                            "markdown_card": "\n\n".join(f["markdown_card"] for f in uploaded_files if f.get("markdown_card")),
+                            "ms": total_ms,
+                        },
+                    )
+                    return
+
                 # --- Asset generation endpoints (upload to Storage + DB + signed URL) ---
                 if path == "/generate/docx":
                     raw_bytes, summary = build_docx_bytes(body)

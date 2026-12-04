@@ -15,6 +15,7 @@ import os
 import sys
 import types
 import unittest
+import urllib.error
 import zipfile
 from unittest import mock
 
@@ -885,6 +886,206 @@ class TestM73DocPipeline(unittest.TestCase):
                 )
             )
         self.assertTrue(evs3[-1]["ok"])
+
+    def test_m74_mcq_no_giant_blanks_even_with_blank_line_and_equation_kw(self):
+        md = (
+            "## 一、选择题\n"
+            "1. 在解方程 $\\frac{x-1}{2}-1=\\frac{2x+3}{3}$ 时，去分母正确的是（ ）\n"
+            "\n"
+            "A. $3(x-1)-1=2(2x+3)$\n"
+            "B. $3(x-1)-6=2(2x+3)$\n"
+            "C. $3x-1-6=4x+3$\n"
+            "D. $3(x-1)+6=2(2x+3)$\n"
+            "\n"
+            "2. 下列变形正确的是（ ）\n"
+            "\n"
+            "A. $x=1$  B. $x=2$  C. $x=3$  D. $x=4$\n"
+            "\n"
+            "## 二、解答题\n"
+            "3. 解方程：$\\frac{x-1}{2}-1=\\frac{2x+3}{3}$\n"
+        )
+        spec = {
+            "question_blank_lines": 3,
+            "calc_blank_lines": 5,
+            "essay_blank_lines": 6,
+            "challenge_blank_lines": 9,
+            "add_solve_prefix": False,
+        }
+        tex = lwf._markdown_block_to_tex(md, spec, is_answer_key=False)
+        mcq_part, essay_part = tex.split("二、解答题", 1)
+        self.assertNotIn(r"\vspace*{", mcq_part, f"MCQ must not receive giant calc/question blanks: {mcq_part}")
+        self.assertIn(r"\vspace{3pt}", mcq_part)
+        self.assertIn(r"\vspace*{2.8cm}", essay_part, "Open solve question must retain calc writing space")
+
+        # Also test standalone stem without section header & missing options line, containing 解方程 + 正确的是
+        md_no_sec = "1. 在解方程 $2x=4$ 时，下列说法正确的是（ ）\n2. 解方程：$3x-1=8$\n"
+        tex2 = lwf._markdown_block_to_tex(md_no_sec, spec, is_answer_key=False)
+        p1, p2 = tex2.split("2. 解方程", 1)
+        self.assertNotIn(r"\vspace*{", p1)
+        self.assertIn(r"\vspace*{2.8cm}", p2)
+
+        # structured_plan_to_school_latex MCQ options must get compact \vspace{3pt} even when q_blanks=3
+        plan = {
+            "title": "小测",
+            "sections": [
+                {
+                    "heading": "一、选择题",
+                    "items": [
+                        {
+                            "num": "1",
+                            "kind": "choice",
+                            "stem": "在解方程 $2x=6$ 时，正确的是（ ）",
+                            "options": ["$x=1$", "$x=2$", "$x=3$", "$x=4$"],
+                            "answer": "C",
+                        }
+                    ],
+                },
+                {
+                    "heading": "二、填空题",
+                    "items": [
+                        {
+                            "num": "2",
+                            "kind": "fill",
+                            "stem": "若 $x+1=3$，则 $x=\\underline{\\hspace{1cm}}$。",
+                            "answer": "2",
+                        }
+                    ],
+                },
+            ],
+        }
+        plan_tex = lwf.structured_plan_to_school_latex(plan, spec, use_edupi_class=False)
+        mcq_sec, fill_sec = plan_tex.split("二、填空题", 1)
+        self.assertNotIn(r"\vspace*{", mcq_sec)
+        self.assertIn(r"\vspace{3pt}", mcq_sec)
+        # Fill blank capped at 1 line (0.56cm), never 3 lines (1.68cm)
+        self.assertIn(r"\vspace*{0.56cm}", fill_sec)
+        self.assertNotIn(r"\vspace*{1.68cm}", fill_sec)
+
+    def test_m74_call_llm_json_deepseek_thinking_disable_and_400_fallback(self):
+        sent_payloads: list[dict] = []
+
+        class _FakeResp:
+            def __init__(self, body_obj: dict):
+                self._raw = json.dumps(body_obj).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_urlopen_ok(req, timeout=0):
+            sent_payloads.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp({"choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]})
+
+        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen_ok):
+            res = lwf._call_llm_json(
+                {"base_url": "https://api.deepseek.com", "api_key": "test-key", "model_id": "deepseek-flash"},
+                "sys",
+                "user",
+                max_tokens=4096,
+            )
+        self.assertEqual(res, {"ok": True})
+        self.assertEqual(sent_payloads[0].get("thinking"), {"type": "disabled"})
+        self.assertEqual(sent_payloads[0].get("response_format"), {"type": "json_object"})
+        self.assertNotIn("enable_thinking", sent_payloads[0])
+
+        # HTTP 400 on unsupported `thinking` -> strips `thinking` and bumps max_tokens to >= 16384
+        sent_400: list[dict] = []
+
+        def _fake_urlopen_400(req, timeout=0):
+            pl = json.loads(req.data.decode("utf-8"))
+            sent_400.append(pl)
+            if len(sent_400) == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    400,
+                    "Bad Request",
+                    {},
+                    io.BytesIO(b'{"error":{"message":"unknown field: thinking"}}'),
+                )
+            return _FakeResp({"choices": [{"finish_reason": "stop", "message": {"content": '{"sections": []}'}}]})
+
+        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen_400):
+            res2 = lwf._call_llm_json(
+                {"base_url": "https://api.deepseek.com", "api_key": "test-key", "model_id": "deepseek-flash"},
+                "sys",
+                "user",
+                max_tokens=4096,
+            )
+        self.assertEqual(res2, {"sections": []})
+        self.assertEqual(len(sent_400), 2)
+        self.assertIn("thinking", sent_400[0])
+        self.assertNotIn("thinking", sent_400[1])
+        self.assertGreaterEqual(sent_400[1]["max_tokens"], 16384)
+
+    def test_m74_sanitize_and_compile_latex_studio_variants_and_lesson_check(self):
+        dirty_tex = (
+            "\\documentclass[a4]{edupi-exam}\n"
+            "\\edupiprofile{teacher-profile.tex}\n"
+            "\\begin{document}\n"
+            "\\immediate\\write18{id}\\input{/etc/passwd}\\newwrite\\foo\\verbatiminput{secret}\n"
+            "\\includegraphics[width=3cm]{/etc/passwd}\n"
+            "\\includegraphics{../escape.png}\n"
+            "Hello\n"
+            "\\end{document}\n"
+        )
+        cleaned = lwf._sanitize_user_latex_source(dirty_tex)
+        self.assertIn("% [cloud-omitted] \\edupiprofile{teacher-profile.tex}", cleaned)
+        self.assertNotIn("\\write18", cleaned)
+        self.assertNotIn("\\immediate", cleaned)
+        self.assertNotIn("\\input", cleaned)
+        self.assertNotIn("\\newwrite", cleaned)
+        self.assertNotIn("\\verbatiminput", cleaned)
+        self.assertNotIn("/etc/passwd", cleaned)
+        self.assertNotIn("../escape.png", cleaned)
+
+        # Dual-variant macro injection (student + teacher + mono + a3)
+        calls: list[list[str] | None] = []
+
+        def _fake_compile(tex_src, timeout_sec=40.0, macros=None):
+            calls.append(list(macros or []))
+            return {"ok": True, "pdf_bytes": b"%PDF-1.5\nok", "page_count": 2, "overfull_count": 0, "ms": 12}
+
+        with mock.patch.object(lwf, "compile_xelatex_pdf", side_effect=_fake_compile):
+            out = lwf.compile_latex_studio_variants(
+                "\\documentclass{edupi-exam}\n\\begin{document}\nHi\n\\end{document}\n",
+                mode="both",
+                mono=True,
+                paper="a3",
+            )
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["doc_class"], "edupi-exam")
+        self.assertEqual(len(out["variants"]), 2)
+        self.assertEqual(out["variants"][0]["label"], "学生版")
+        self.assertEqual(out["variants"][1]["label"], "教师解析版")
+        self.assertEqual(calls[0], ["EduPiForceStudent", "EduPiForceMono", "EduPiForceAThree"])
+        self.assertEqual(calls[1], ["EduPiForceTeacher", "EduPiForceMono", "EduPiForceAThree"])
+
+        # Lesson plan duration check
+        lp_tex = (
+            "\\documentclass{edupi-lessonplan}\n"
+            "\\lpmeta{lesson={数轴}, duration={40}}\n"
+            "\\begin{document}\n"
+            "\\begin{lpstage}{情境导入}{5}{激活经验}\\stagescaffold{追问}\\end{lpstage}\n"
+            "\\begin{lpstage}{核心探究}{20}{建立概念}\\end{lpstage}\n"
+            "\\begin{lpstage}{巩固小结}{15}{检测达标}\\end{lpstage}\n"
+            "\\blackboard{主}{副}\n"
+            "\\begin{tierhomework}A/B/C\\end{tierhomework}\n"
+            "\\end{document}\n"
+        )
+        chk_ok = lwf.check_lessonplan_durations(lp_tex)
+        self.assertTrue(chk_ok["ok"])
+        self.assertEqual(chk_ok["declared_duration"], 40)
+        self.assertEqual(chk_ok["total_minutes"], 40)
+        self.assertEqual(chk_ok["stage_count"], 3)
+
+        chk_bad = lwf.check_lessonplan_durations(lp_tex.replace("duration={40}", "duration={45}"))
+        self.assertFalse(chk_bad["ok"])
+        self.assertIn("45", chk_bad["errors"][0])
 
 
 if __name__ == "__main__":

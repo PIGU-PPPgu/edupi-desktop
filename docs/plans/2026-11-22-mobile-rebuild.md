@@ -1916,6 +1916,33 @@
   4. **修复 `20:09:15` `/parse/document` 下载超时 HTTP `500`**：`scripts/edupi-doc-studio.py` `_download_storage_object()` 超时从 `20s` 提至 `35s` 并增加 1 次瞬时故障自动重试（退避 `1.5s`）。
 - **验证证据**：Python `test_m73_doc_pipeline.py` `14/14` 通过；Node `contract-alignment.test.mjs` `10/10` + `m73-l4-and-space.test.mjs` `3/3` 通过；线上 `GET /rest/v1/work_cases`（`service_role`）返回 `HTTP 200`；线上 `POST /workflow/teaching-doc` 空正文返回 `ok=False` 拦截；`doc-studio` `/health` 返回 `200`。
 
+### M74 云端热修：同步 Skill 自动注入 × `read_skill` 去前缀 × `edupi_compile_latex` 双编工具 × `deepseek-flash` 防思考耗尽 × 选择题留白修复（无需重打 iOS 包，2026-12-05）
+- **状态**：**已上线待真机对话验收**（纯云端热修已部署至 WorkClaw，19 个本地 Skill 已重同步，`edupi-lessonplan.cls` 已补齐至 `/srv/edupi-doc-studio/latex-templates/`，立即对 TestFlight `1.0.0 (64)` 生效）。
+- **根因与修复**：
+  1. **解除 Skill 互斥吞没并支持自动注入**（`supabase/functions/edupi-mobile-chat/core-v2-engine.ts`、`index.ts`、`scripts/sync-local-skills-to-cloud.py`）：
+     - 取消 `compileWorkspaceContextSlices()` 中核心内置 Skill 与工作区 Skill 的互斥 `else if`；新增 `extractSkillTriggerTags()` 内联 `触发词：...` 解析、`rankWorkspaceSkillsForTurn()`（含 `edu-latex-studio`、`lesson-plan-generator`、`homework-grader` 等领域正则与 `custom > desktop_sync > builtin` 权重），自动注入 Top 2 命中的自定义/同步 Skill（总预算 `9500` 字符、单条 `≤5800` 字符），目录优先展示全部 `custom`/`desktop_sync` 技能（上限 `38` 行），不再被 17 条 `builtin-*` 挤掉。
+     - `sync-local-skills-to-cloud.py` 将 `description` 截断上限由 `280` 扩至 `480` 字符保留末尾 `触发词：...`，并在 `sync-edu-latex-studio`、`sync-lesson-plan-generator`、`sync-homework-grader` 正文**开头前置** `CLOUD_EXECUTION_NOTES`（避免单条 `5800` 字截断切掉 `edupi_compile_latex` 映射与 `fontawesome5` 禁用说明）。
+  2. **修复 `read_skill` 前缀不匹配 404**（`core-v2-engine.ts`、`harness.ts`）：新增 `resolveWorkspaceSkill()`，支持省略 `sync-`/`builtin-`/`custom-`/`tpl-`/`std-` 前缀、去符号归一化、名称/触发词/描述匹配，优先返回 `custom > desktop_sync > builtin`。
+  3. **新增云端 `edupi_compile_latex` 双编工具与 `edupi-lessonplan.cls` 模板**（`scripts/latex_templates/edupi-lessonplan.cls`、`scripts/edupi_latex_workflow.py`、`scripts/edupi-doc-studio.py`、`harness.ts`、`index.ts`）：
+     - 同步对话 `0fc22d19` 产出的 `edupi-lessonplan.cls`（`11,044B`）；保留仓库已有 Linux 字体与 Unicode 数学符兜底版的 `edupi-common.sty`、`edupi-exam.cls`、`edupi-handout.cls`。
+     - 加固 `_DANGEROUS_TEX_RE` 与 `_DANGEROUS_TEX_ARG_RE`（连同花括号参数移除 `\input`/`\include`/`\write18`/`\verbatiminput` 等），安全注释本地 `\edupiprofile{...}`，拦截绝对路径与 `..` 路径的 `\includegraphics`，并在 `compile_xelatex_pdf()` 启用 `openin_any=p` / `openout_any=p`、`-no-shell-escape`、白名单覆写宏（`EduPiForceStudent/Teacher/Mono/Color/AThree/AFour`）与 `edupi-lessonplan` 两轮收敛。
+     - 新增 `check_lessonplan_durations()`（校验 `\lpmeta{duration}` 与 `\begin{lpstage}` 合计分钟数）与 `compile_latex_studio_variants()`（`edupi-exam`/`edupi-handout` 默认同源双编 `学生版` + `教师解析版` PDF，首版编译失败时执行 1 轮 LLM 语法修复），暴露 `POST /compile/latex` 并在 `harness.ts`/`index.ts` 注册 `edupi_compile_latex` 与提示词指引。
+  4. **修复 `deepseek-flash` 思考链耗尽 `max_tokens` 与选择题大留白**（`scripts/edupi_latex_workflow.py`）：
+     - 针对 `01:06`/`01:15`/`01:16` 线上 `raw_len=0, reasoning_len=9166..11842, finish=length`，在 `_call_llm_json()` 中为 `deepseek`（非 `reasoner`）、`glm`/`doubao`/`moonshot`/`kimi` 传入 `thinking: {"type": "disabled"}` 与 `response_format: {"type": "json_object"}`；遇 HTTP `400` 时按报错剥离不支持字段并将 `max_tokens` 提至 `≥16384` 自动重试；遇 `finish=length` 且空正文时自动翻倍扩容至最高 `16384`。
+     - `_markdown_block_to_tex()` 跨过最多 2 个空行预读后续选项/小题，新增 `_MCQ_STEM_HINT_RE` 防止「在解方程……时，正确的是（ ）」误插 5 行计算留白，选择题选项后统一改用紧凑 `\vspace{3pt}`；`structured_plan_to_school_latex()` 同步收紧选择题为 `\vspace{3pt}`、填空题封顶 1 行；`markdown_to_school_latex()` 改用 `edupi-exam.cls`/`edupi-handout.cls`（失败自动回退 `ctexart`）。
+- **验证证据（2026-12-05）**：
+  - 本地静态与单测：Python AST 与 `scripts/test_m73_doc_pipeline.py` **`17/17`** 通过；Node **`23/23`** 通过（`m73-l4-and-space.test.mjs` `5/5`、`classroomStudioLogic.test.mjs` `8/8`、`supabase/contract-alignment.test.mjs` `10/10`）；3 个 Edge Function TypeScript 语法转译 `3/3` 通过；密钥/品牌词扫描 `SCAN_HITS=0`。
+  - WorkClaw 部署与同步：`edupi-doc-studio.service` `active`（`/health` `200`）；`supabase_edge_runtime_edupi-desktop` 运行正常，`OPTIONS /functions/v1/edupi-mobile-chat` 返回 `200` 且日志无错误；`19` 个 Skill 重同步完成，DB 实查 `sync-edu-latex-studio`（`desc=346`, `触发词@251`, `edupi_compile_latex@286`, `len=6411`）、`sync-lesson-plan-generator`（`desc=262`, `触发词@192`, `edupi_compile_latex@192`, `len=2719`）、`sync-homework-grader`（`desc=286`, `触发词@228`, `edupi_compile_latex@122`, `len=2055`）。
+  - 4 套 `0fc22d19` 真样例 WorkClaw 实编（全部一次通过、`overfull=0`、`openin_any/openout_any=p`）：
+    - `quiz-weekly-a4.tex`（`edupi-exam`, `both`, `mono=True`）：`student 1p / 66,197B / 6140ms`，`teacher 1p / 77,621B / 5271ms`
+    - `exam-rational-numbers-a3.tex`（`edupi-exam`, `both`）：`student 2p / 146,518B / 5916ms`，`teacher 2p / 199,295B / 6238ms`
+    - `handout-number-line.tex`（`edupi-handout`, `both`）：`student 3p / 213,887B / 4471ms`，`teacher 3p / 252,590B / 4850ms`
+    - `lessonplan-number-line.tex`（`edupi-lessonplan`, `raw`）：`3p / 285,807B / 4815ms`，`lesson_check(ok=True, dur=40, sum=40, stages=5)`
+  - QA 端到端 HTTP `POST /compile/latex`（隔离工作区 `30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`）：`200 OK`（`15,553ms`），产出 2 份有效 `%PDF-` 文件并均含 `edupi-file` 卡片；下载验包后已删除 `edupi.artifacts`（`2→0`）、`edupi.materials`（`2→0`）及 `storage.objects`（`2→0`），`REMAINING_QA_ROWS=0`；`markdown_to_school_latex` 套 `edupi-exam.cls` 实编通过（`1p / 28,187B / ov=0 / 5598ms`）。
+- **未验证条件（明确边界）**：
+  - 未直接解密主工作区加密的 DeepSeek API 密钥发起外部实网请求（系统兜底 `magpie` `group/coding-free` 探测超时）；已通过 DeepSeek 官方文档与单测验证 `thinking: {"type": "disabled"}` + `response_format: {"type": "json_object"}` 及 HTTP `400` 回退扩容逻辑。需在 Build 64 对话中实际发送 1 次试卷重排/教案请求确认端到端体验。
+
+
 
 
 

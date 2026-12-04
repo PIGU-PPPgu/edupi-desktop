@@ -18,6 +18,12 @@ import {
   undoHomeworkPointsBatch,
 } from "./l4-homework-chain.ts";
 import { checkZeroNameLeak } from "./classroom-studios.ts";
+import {
+  compileWorkspaceContextSlices,
+  extractSkillTriggerTags,
+  rankWorkspaceSkillsForTurn,
+  resolveWorkspaceSkill,
+} from "./core-v2-engine.ts";
 
 // Helper mirroring harness.ts `userExplicitlyRequestedWordOutput` (imported lazily without Deno runtime deps)
 function userExplicitlyRequestedWordOutput(latestUserText) {
@@ -226,4 +232,113 @@ test("Agent Bucket Spaces: Chinese compound search without spaces, trash exclusi
   assert.equal(counters.duplicate_file_count, 1);
   assert.equal(counters.active_file_count, 1);
   assert.equal(counters.trashed_file_count, 1);
+});
+
+test("M74 Skill resolution: prefix stripping, inline 触发词 extraction, custom > desktop_sync > builtin", () => {
+  const skills = [
+    {
+      skill_id: "builtin-latex-studio",
+      name: "内置排版",
+      description: "内置简略说明",
+      source: "builtin",
+    },
+    {
+      skill_id: "sync-edu-latex-studio",
+      name: "学案与试卷 LaTeX 排版工作室",
+      description: "专属排版。触发词：A3双栏, 密封线, 学生版教师版, edupi-exam",
+      source: "desktop_sync",
+      content: "## 规范\n" + "使用 edupi-exam / edupi-handout 编译双版 PDF。".repeat(6),
+    },
+    {
+      skill_id: "sync-lesson-plan-generator",
+      name: "实战教案生成器",
+      description: "基于 edupi-lessonplan.cls。触发词：教学设计, 板书设计, 说课稿",
+      source: "desktop_sync",
+      content: "## 教案规范\n" + "使用 lpstage 记录每环节分钟数并核对总时长。".repeat(6),
+    },
+  ];
+
+  // Inline Chinese 触发词 parsing
+  const tags = extractSkillTriggerTags(skills[1]);
+  assert.ok(tags.includes("A3双栏"));
+  assert.ok(tags.includes("密封线"));
+  assert.ok(tags.includes("edupi-exam"));
+
+  // Short slug without `sync-` resolves directly to sync-edu-latex-studio
+  assert.equal(resolveWorkspaceSkill(skills, "edu-latex-studio")?.skill_id, "sync-edu-latex-studio");
+  assert.equal(resolveWorkspaceSkill(skills, "edulatexstudio")?.skill_id, "sync-edu-latex-studio");
+  assert.equal(resolveWorkspaceSkill(skills, "lesson-plan-generator")?.skill_id, "sync-lesson-plan-generator");
+  assert.equal(resolveWorkspaceSkill(skills, "sync-edu-latex-studio")?.skill_id, "sync-edu-latex-studio");
+
+  // Priority: custom > desktop_sync > builtin on identical stripped slug
+  const withCollision = [
+    { skill_id: "builtin-edu-latex-studio", name: "Built-in", description: "", source: "builtin" },
+    { skill_id: "sync-edu-latex-studio", name: "Synced", description: "", source: "desktop_sync" },
+  ];
+  assert.equal(resolveWorkspaceSkill(withCollision, "edu-latex-studio")?.skill_id, "sync-edu-latex-studio");
+  withCollision.push({ skill_id: "custom-edu-latex-studio", name: "Custom", description: "", source: "custom" });
+  assert.equal(resolveWorkspaceSkill(withCollision, "edu-latex-studio")?.skill_id, "custom-edu-latex-studio");
+});
+
+test("M74 Skill auto-injection: never hidden by matched Core skill and never crowded out by 17 builtins", () => {
+  const builtins = Array.from({ length: 17 }, (_, i) => ({
+    skill_id: `builtin-stub-${String(i + 1).padStart(2, "0")}`,
+    name: `内置占位 ${i + 1}`,
+    description: "内置基础模板",
+    source: "builtin",
+  }));
+  const synced = Array.from({ length: 19 }, (_, i) => ({
+    skill_id: i === 0 ? "sync-edu-latex-studio" : `sync-edu-skill-${String(i + 1).padStart(2, "0")}`,
+    name: i === 0 ? "学案与试卷 LaTeX 排版工作室" : `同步教学技能 ${i + 1}`,
+    description:
+      i === 0
+        ? "生成学生版与教师解析版双 PDF。触发词：A3双栏, 组卷, 导学案, 重排"
+        : `专属同步技能 ${i + 1}。触发词：专属词${i + 1}`,
+    source: "desktop_sync",
+    content:
+      i === 0
+        ? "# edu-latex-studio\n请使用 edupi-exam.cls 并调用 edupi_compile_latex 编译学生版和教师解析版双 PDF。".repeat(3)
+        : "",
+  }));
+
+  const ranked = rankWorkspaceSkillsForTurn([...builtins, ...synced], "帮我把这份试卷用 latex 重排成 A3双栏 学生版和教师版");
+  assert.equal(ranked.autoInject.length, 1);
+  assert.equal(ranked.autoInject[0].skill.skill_id, "sync-edu-latex-studio");
+  // All 19 desktop_sync skills must sit ahead of all 17 builtins
+  assert.equal(ranked.orderedCatalog.slice(0, 19).every((s) => s.source === "desktop_sync"), true);
+
+  // Even when a Core built-in skill matches strongly, synced edu-latex-studio MUST STILL auto-inject!
+  const compiled = compileWorkspaceContextSlices({
+    userText: "帮我把这份一元一次方程试卷用 latex 重排成导学案学生版和教师版",
+    hasAttachments: false,
+    linkedTaskLine: null,
+    studentCount: 40,
+    classSummaryText: "703班(40)",
+    timetableLines: [],
+    taskLines: [],
+    calendarLines: [],
+    memoryLines: [],
+    eventLines: [],
+    attentionStudents: [],
+    workspaceSkills: [...builtins, ...synced],
+    activeHttpMcps: [],
+    coreSkills: [
+      {
+        id: "core-math-exam",
+        slug: "math-exam",
+        name: "核心数学出卷规范",
+        category: "math",
+        description: "试卷重排与一元一次方程导学案出卷规范",
+        trigger_tags: ["试卷", "一元一次方程", "重排", "导学案"],
+        guide: "核心数学内置规范正文。",
+      },
+    ],
+    toolPreset: "full",
+  });
+  const block = compiled.lines.join("\n");
+  assert.ok(compiled.matched_core_skills.length > 0, "Core built-in skill matched");
+  assert.ok(block.includes("核心数学内置规范正文"), "Core matched skill still present");
+  assert.ok(block.includes("已自动激活的专属教学 Skill"), "Synced skill section must NOT be skipped");
+  assert.ok(block.includes("sync-edu-latex-studio"), "sync-edu-latex-studio auto-injected");
+  assert.ok(block.includes("sync-edu-skill-19"), "19th synced skill must NOT be sliced off by 17 builtins");
 });

@@ -200,7 +200,201 @@ export function extractSkillTriggerTags(skill: SkillLikeWithTags | null | undefi
   };
   pushAll(skill.trigger_tags);
   pushAll(skill.triggers);
+  // Also parse inline Chinese "触发词：a, b, c" appended in SKILL.md frontmatter descriptions
+  const descRaw = String(skill.description || skill.summary || "");
+  const inlineM = descRaw.match(/触发词\s*[:：]\s*([^\n。]+)/u);
+  if (inlineM && inlineM[1]) {
+    for (const part of inlineM[1].split(/[,，、;；/|]+/u)) {
+      const val = part.trim().replace(/[.。]+$/u, "");
+      if (val.length >= 2) {
+        const key = val.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          tags.push(val);
+        }
+      }
+    }
+  }
   return tags;
+}
+
+export interface WorkspaceSkillRuntimeItem {
+  skill_id: string;
+  name: string;
+  description: string;
+  source?: string;
+  content?: string;
+  skill_kind?: string;
+  trigger_tags?: readonly string[];
+  triggers?: readonly string[];
+}
+
+const SYNC_SKILL_DOMAIN_PATTERNS: ReadonlyArray<{ slug: string; re: RegExp }> = [
+  {
+    slug: "edu-latex-studio",
+    re: /(?:latex|\.tex|学案|导学案|试卷|小测|小练|周测|月考|期中|期末|单元测试|随堂测|分层作业|补充作业|同步练习|练习卷|错题重练|重排|组卷|出卷|出题|学生版|教师版|解析版|a3\s*双栏|密封线|印刷版|留白)/iu,
+  },
+  {
+    slug: "lesson-plan-generator",
+    re: /(?:教案|教学设计|课时计划|新授课设计|复习课设计|讲评课设计|大单元备课|板书设计|说课稿|公开课|edupi-lessonplan)/iu,
+  },
+  {
+    slug: "homework-grader",
+    re: /(?:批改|阅卷|判卷|错因|补救练|改作业)/iu,
+  },
+  {
+    slug: "edu-analytic-geometry",
+    re: /(?:解析几何|圆锥曲线|椭圆|双曲线|抛物线|直线与圆|坐标系配图|函数图像)/iu,
+  },
+  {
+    slug: "edu-solid-geometry",
+    re: /(?:立体几何|三视图|展开图|棱柱|棱锥|圆锥|圆柱|空间几何|截面)/iu,
+  },
+  {
+    slug: "edu-chem-reaction",
+    re: /(?:化学方程式|化学反应|实验装置|酸碱盐|氧化还原|化学式)/iu,
+  },
+  {
+    slug: "handdrawn-25d",
+    re: /(?:2\.5d|手绘.*动画|动点.*动画|互动课件|数轴.*动点)/iu,
+  },
+  {
+    slug: "wedulab-craft",
+    re: /(?:wedulab|3d.*交互|交互实验|webgl|着色器)/iu,
+  },
+  {
+    slug: "docx-section-split",
+    re: /(?:按章节拆分|拆分.*word|拆分.*docx|分节导出)/iu,
+  },
+  {
+    slug: "zhixue-monthly-report",
+    re: /(?:智学网月报|月度学情|月考报告)/iu,
+  },
+  {
+    slug: "school-group-exam-analysis",
+    re: /(?:联考|年级.*分析|集团.*考试|校际对比)/iu,
+  },
+];
+
+function stripSkillPrefix(id: string): string {
+  return String(id || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:sync|builtin|custom|tpl|std)[-_]+/u, "");
+}
+
+function skillSourceRank(source?: string): number {
+  const s = String(source || "").trim().toLowerCase();
+  if (s === "custom") return 3;
+  if (s === "desktop_sync") return 2;
+  return 1;
+}
+
+/**
+ * Resolve a workspace skill by exact ID, prefix-stripped ID (`edu-latex-studio` -> `sync-edu-latex-studio`),
+ * normalized slug, name, or description/trigger match. Always prefers `custom` > `desktop_sync` > `builtin`.
+ */
+export function resolveWorkspaceSkill<T extends WorkspaceSkillRuntimeItem>(
+  skills: readonly T[],
+  rawQuery: string,
+): T | undefined {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  if (!q || skills.length === 0) return undefined;
+  const qStripped = stripSkillPrefix(q);
+  const qNorm = qStripped.replace(/[\s\-_]+/gu, "");
+  const ordered = [...skills].sort((a, b) => skillSourceRank(b.source) - skillSourceRank(a.source));
+
+  return (
+    ordered.find((s) => s.skill_id.toLowerCase() === q) ||
+    ordered.find((s) => stripSkillPrefix(s.skill_id) === qStripped && qStripped.length > 0) ||
+    ordered.find((s) => stripSkillPrefix(s.skill_id).replace(/[\s\-_]+/gu, "") === qNorm && qNorm.length >= 2) ||
+    ordered.find((s) => s.name.toLowerCase() === q) ||
+    ordered.find((s) => s.name.toLowerCase().includes(q) || s.skill_id.toLowerCase().includes(q)) ||
+    ordered.find((s) => {
+      const tags = extractSkillTriggerTags(s);
+      return tags.some((t) => {
+        const tl = t.toLowerCase();
+        return tl === q || tl.includes(q) || (tl.length >= 2 && q.includes(tl));
+      });
+    }) ||
+    ordered.find((s) => String(s.description || "").toLowerCase().includes(q))
+  );
+}
+
+/**
+ * Rank workspace skills for the current turn, returning auto-injectable user/synced skills
+ * alongside the full priority-ordered catalog (`custom` > `desktop_sync` > `builtin`).
+ */
+export function rankWorkspaceSkillsForTurn<T extends WorkspaceSkillRuntimeItem>(
+  skills: readonly T[],
+  userText: string,
+  options?: { maxAutoInject?: number; minAutoScore?: number },
+): {
+  autoInject: Array<{ skill: T; score: number }>;
+  orderedCatalog: T[];
+} {
+  const cleanQuery = String(userText || "").trim().toLowerCase();
+  const qGrams = cleanQuery ? extractBigrams(cleanQuery) : new Set<string>();
+  const generalSkills = skills.filter(
+    (s) => !s.skill_kind || s.skill_kind === "general",
+  );
+  const scored = generalSkills.map((s) => {
+    const srcRank = skillSourceRank(s.source);
+    const slug = stripSkillPrefix(s.skill_id);
+    const tags = extractSkillTriggerTags(s);
+    let score = 0;
+
+    if (cleanQuery) {
+      if (slug.length >= 3 && cleanQuery.includes(slug)) score += 12;
+      if (s.skill_id.toLowerCase().length >= 3 && cleanQuery.includes(s.skill_id.toLowerCase())) score += 12;
+      for (const t of tags) {
+        const tl = t.toLowerCase();
+        if (tl.length >= 2 && cleanQuery.includes(tl)) score += 6.5;
+      }
+      for (const pat of SYNC_SKILL_DOMAIN_PATTERNS) {
+        if (slug === pat.slug && pat.re.test(cleanQuery)) {
+          score += 7.0;
+          break;
+        }
+      }
+      const titleGrams = extractBigrams(`${s.name} ${tags.join(" ")}`);
+      const descGrams = extractBigrams(s.description || "");
+      let overlap = 0;
+      for (const g of qGrams) {
+        if (titleGrams.has(g)) overlap += 1.4;
+        else if (descGrams.has(g)) overlap += 0.45;
+      }
+      score += Math.min(8, overlap);
+    }
+
+    // Prioritize teacher's own custom & desktop_sync skills over brief builtin stubs
+    const weighted = score * (srcRank === 3 ? 1.6 : srcRank === 2 ? 1.5 : 0.85);
+    return { skill: s, score: weighted, rawScore: score, srcRank };
+  });
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.srcRank !== a.srcRank) return b.srcRank - a.srcRank;
+    return a.skill.skill_id.localeCompare(b.skill.skill_id);
+  });
+
+  const maxAuto = options?.maxAutoInject ?? 2;
+  const minAuto = options?.minAutoScore ?? 5.5;
+  const autoInject = scored
+    .filter(
+      (x) =>
+        x.srcRank >= 2 &&
+        x.rawScore >= minAuto &&
+        String(x.skill.content || "").trim().length >= 80,
+    )
+    .slice(0, maxAuto)
+    .map((x) => ({ skill: x.skill, score: round4(x.score) }));
+
+  // Keep ALL custom & desktop_sync skills visible in the catalog (never crowded out by builtin-*!)
+  const userOwned = scored.filter((x) => x.srcRank >= 2).map((x) => x.skill);
+  const builtins = scored.filter((x) => x.srcRank === 1).map((x) => x.skill);
+  const orderedCatalog = [...userOwned, ...builtins];
+  return { autoInject, orderedCatalog };
 }
 
 export function filterSkillsByCanonicalQuery<T extends SkillLikeWithTags>(
@@ -317,7 +511,7 @@ export interface CompileWorkspaceContextInput {
   memoryLines: string[];
   eventLines: string[];
   attentionStudents: string[];
-  workspaceSkills: Array<{ skill_id: string; name: string; description: string }>;
+  workspaceSkills: WorkspaceSkillRuntimeItem[];
   activeHttpMcps: Array<{ name: string; toolCount: number }>;
   coreSkills: readonly CoreSkillSpec[];
   toolPreset: "full" | "teaching_only" | "none";
@@ -454,18 +648,48 @@ export function compileWorkspaceContextSlices(
     for (const sk of matched) {
       lines.push(`### ${sk.name}（${sk.category}）`, sk.guide.trim());
     }
-  } else if (input.toolPreset !== "none" && input.workspaceSkills.length > 0) {
-    const qMatched = filterSkillsByCanonicalQuery(input.workspaceSkills, input.userText, 19);
-    const seenIds = new Set(qMatched.map((s) => s.skill_id));
-    const ordered = [
-      ...qMatched,
-      ...input.workspaceSkills.filter((s) => !seenIds.has(s.skill_id)),
-    ].slice(0, 19);
-    lines.push(
-      "",
-      "## 可用教学技能（匹配任务时可先调用 read_skill 读取完整规范）",
-      ...ordered.map((s) => `- \`${s.skill_id}\` **${s.name}**: ${s.description}`),
+  }
+
+  // Always consider teacher's synced & custom workspace skills (NEVER skip when Core builtins match!)
+  if (input.toolPreset !== "none" && input.workspaceSkills.length > 0) {
+    const { autoInject, orderedCatalog } = rankWorkspaceSkillsForTurn(
+      input.workspaceSkills,
+      input.userText,
+      { maxAutoInject: 2, minAutoScore: 5.5 },
     );
+    const injectedIds = new Set<string>();
+    if (autoInject.length > 0) {
+      lines.push("", "## 已自动激活的专属教学 Skill（按规范执行；云端无本地 shell，请直接调对应云端工具）");
+      let budget = 9500;
+      for (const { skill } of autoInject) {
+        const body = String(skill.content || "").trim();
+        if (!body || budget < 600) continue;
+        const sliceLen = Math.min(body.length, Math.min(5800, budget));
+        const bodyOut =
+          sliceLen < body.length
+            ? `${body.slice(0, sliceLen)}\n（完整原文可调 read_skill("${skill.skill_id}") 查看）`
+            : body;
+        lines.push(`### ${skill.name}（\`${skill.skill_id}\`）`, bodyOut);
+        injectedIds.add(skill.skill_id);
+        budget -= sliceLen;
+      }
+    }
+
+    const catalogLines = orderedCatalog
+      .filter((s) => !injectedIds.has(s.skill_id))
+      .slice(0, 38)
+      .map((s) => {
+        const tag = s.source === "desktop_sync" ? "[已同步] " : s.source === "custom" ? "[自定义] " : "";
+        const shortDesc = String(s.description || "").replace(/\s+/gu, " ").trim().slice(0, 110);
+        return `- \`${s.skill_id}\` ${tag}**${s.name}**: ${shortDesc}`;
+      });
+    if (catalogLines.length > 0) {
+      lines.push(
+        "",
+        "## 可用工作区教学 Skill（需要详细规范时调 `read_skill`，支持省略 `sync-` 前缀）",
+        ...catalogLines,
+      );
+    }
   }
 
   if (input.toolPreset === "full" && input.activeHttpMcps.length > 0) {

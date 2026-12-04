@@ -970,9 +970,119 @@ def extract_paragraph_text_with_latex(p_el) -> str:
 # ============================================================================
 
 _DANGEROUS_TEX_RE = re.compile(
-    r"\\(?:write18|immediate|openout|openin|read|input|include|catcode|ShellEscape|directlua|special)\b",
+    r"\\(?:write18|immediate|openout|openin|newwrite|newread|closeout|closein|read|input|include|inputminted|verbatiminput|lstinputlisting|catcode|ShellEscape|directlua|special)\b",
     re.IGNORECASE,
 )
+
+_ALLOWED_OVERRIDE_MACROS = frozenset({
+    "EduPiForceStudent",
+    "EduPiForceTeacher",
+    "EduPiForceMono",
+    "EduPiForceColor",
+    "EduPiForceAThree",
+    "EduPiForceAFour",
+})
+
+_LP_BANNED_CLICHES = (
+    "培养学生的核心素养",
+    "提高学生的数学素养",
+    "培养学生热爱数学的情感",
+    "激发学生学习数学的兴趣",
+    "深刻理解",
+    "充分体会",
+    "希望孩子越来越好",
+    "共同努力",
+)
+
+_DANGEROUS_TEX_ARG_RE = re.compile(
+    r"\\(?:write18|input|include|verbatiminput|lstinputlisting|inputminted|directlua|ShellEscape|special)"
+    r"(?:\s*\[[^\]]*\])?(?:\s*\{[^{}]*\})+",
+    re.IGNORECASE,
+)
+_UNSAFE_INCLUDEGRAPHICS_RE = re.compile(
+    r"\\includegraphics(?:\[[^\]]*\])?\{\s*(?:[/~]|[A-Za-z]:|[^}]*\.\.[/\\])[^}]*\}",
+)
+_EDUPI_PROFILE_CMD_RE = re.compile(r"\\edupiprofile\{[^{}]*\}")
+_DOC_CLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\{([^}]+)\}")
+
+
+def _sanitize_user_latex_source(tex_source: str) -> str:
+    """Strip dangerous TeX primitives, local profile inputs, and traversal includegraphics paths."""
+    src = (tex_source or "").strip()
+    if not src:
+        return ""
+    # Local teacher-profile.tex does not exist on cloud sandbox; comment it out safely.
+    src = _EDUPI_PROFILE_CMD_RE.sub(lambda m: f"% [cloud-omitted] {m.group(0)}", src)
+    # Block absolute / home / parent-traversal image paths.
+    src = _UNSAFE_INCLUDEGRAPHICS_RE.sub("% [cloud-blocked includegraphics path]", src)
+    # Strip dangerous TeX commands together with their arguments before bare-primitive fallback.
+    src = _DANGEROUS_TEX_ARG_RE.sub("", src)
+    src = _DANGEROUS_TEX_RE.sub("", src)
+    return src
+
+
+def _detect_latex_doc_class(tex_source: str) -> str:
+    m = _DOC_CLASS_RE.search(tex_source or "")
+    cls_name = m.group(1).strip() if m else ""
+    if cls_name in ("edupi-exam", "edupi-handout", "edupi-lessonplan"):
+        return cls_name
+    return "generic"
+
+
+def check_lessonplan_durations(tex_source: str) -> dict[str, Any]:
+    """Advisory hygiene & duration-sum check for `edupi-lessonplan.cls` documents."""
+    text = tex_source or ""
+    meta: dict[str, str] = {}
+    idx = text.find(r"\lpmeta{")
+    if idx >= 0:
+        start = idx + len(r"\lpmeta{")
+        depth = 1
+        pos = start
+        while pos < len(text) and depth > 0:
+            if text[pos] == "{":
+                depth += 1
+            elif text[pos] == "}":
+                depth -= 1
+            pos += 1
+        body = text[start : max(start, pos - 1)]
+        for km in re.finditer(r"(\w+)\s*=\s*(?:\{([^{}]*)\}|([^,\n}]+))", body):
+            meta[km.group(1).strip()] = (km.group(2) if km.group(2) is not None else km.group(3)).strip()
+
+    stages: list[dict[str, Any]] = []
+    for m in re.finditer(r"\\begin\{lpstage\}\{([^{}]+)\}\{(\d+)\}\{([^{}]*)\}", text):
+        stages.append({"name": m.group(1).strip(), "minutes": int(m.group(2)), "intent": m.group(3).strip()})
+
+    dur_raw = meta.get("duration", "")
+    dur_m = re.search(r"\d+", dur_raw)
+    declared_duration = int(dur_m.group(0)) if dur_m else None
+    total_minutes = sum(s["minutes"] for s in stages)
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not stages:
+        errors.append("未检测到 \\begin{lpstage}{环节名}{分钟}{意图} 教学环节")
+    elif declared_duration is not None and total_minutes != declared_duration:
+        detail = " + ".join(f"{s['name']}({s['minutes']})" for s in stages)
+        errors.append(f"课时时长不匹配：卷头 {declared_duration} 分钟，环节合计 {total_minutes} 分钟（{detail}）")
+    if r"\stagescaffold" not in text:
+        warnings.append("未检测到预设错答与追问支架（\\stagescaffold）")
+    if r"\blackboard" not in text:
+        warnings.append("未检测到左右主副板板书（\\blackboard）")
+    if "tierhomework" not in text:
+        warnings.append("未检测到分层课后任务（tierhomework）")
+    cliches = [c for c in _LP_BANNED_CLICHES if c in text]
+    for c in cliches:
+        warnings.append(f"含空泛套话「{c}」")
+
+    return {
+        "ok": len(errors) == 0,
+        "declared_duration": declared_duration,
+        "total_minutes": total_minutes,
+        "stage_count": len(stages),
+        "stages": stages,
+        "errors": errors,
+        "warnings": warnings,
+    }
 
 _BLANK_MARKER_TEX_RE = re.compile(
     r"^(?:"
@@ -1007,6 +1117,10 @@ _SUBITEM_PAIR_INLINE_RE = re.compile(r"^\s*[（(]1[）)]\s*(.+?)\s{2,}[（(]2[�
 _MAJOR_SEC_TEX_RE = re.compile(r"^\s*(?:##\s*)?[一二三四五六七八九十]+[\.．、\s]+(.+)$")
 _CALC_SEC_KW = re.compile(r"(计算|解方程|化简|去分母|直接写出得数|解不等式)")
 _OBJ_SEC_KW = re.compile(r"(选择|填空|判断|单项|多项)")
+_MCQ_STEM_HINT_RE = re.compile(
+    r"(?:正确的是|错误的是|不正确的是|变形正确的是|说法正确的是|符合题意的是|"
+    r"下列.{0,12}(?:正确|错误|一致|相同)|[（(][\s\u3000]*[）)]\s*$)"
+)
 _CHAL_SEC_KW = re.compile(r"(培优|压轴|拓展|挑战|提高|综合探究|能力提升|动点)")
 _ESSAY_SEC_KW = re.compile(r"(解答|应用|证明|综合|探究|作图|例题|随堂练习|分层练习|巩固|大题)")
 
@@ -1464,8 +1578,8 @@ def _markdown_block_to_tex(md_text: str, spec: dict[str, Any], is_answer_key: bo
         m4 = _CHOICE_INLINE_4_RE.match(s)
         if m4:
             out.append(_render_choices_tasks_tex([m4.group(1), m4.group(2), m4.group(3), m4.group(4)]) + "\n")
-            if not is_answer_key and q_blanks > 0:
-                out.append(_render_blank_vspace_tex(q_blanks))
+            if not is_answer_key:
+                out.append("\\vspace{3pt}\n")
             i += 1
             continue
 
@@ -1473,14 +1587,15 @@ def _markdown_block_to_tex(md_text: str, spec: dict[str, Any], is_answer_key: bo
         if m2 and m2.group(1) == "A":
             opts = [m2.group(2), m2.group(4)]
             i += 1
-            if i < len(lines):
-                m2b = _CHOICE_INLINE_2_RE.match(lines[i].strip())
+            j2 = i + 1 if (i < len(lines) and not lines[i].strip()) else i
+            if j2 < len(lines):
+                m2b = _CHOICE_INLINE_2_RE.match(lines[j2].strip())
                 if m2b and m2b.group(1) == "C":
                     opts.extend([m2b.group(2), m2b.group(4)])
-                    i += 1
+                    i = j2 + 1
             out.append(_render_choices_tasks_tex(opts) + "\n")
-            if not is_answer_key and q_blanks > 0:
-                out.append(_render_blank_vspace_tex(q_blanks))
+            if not is_answer_key:
+                out.append("\\vspace{3pt}\n")
             continue
 
         mc = _CHOICE_LINE_RE.match(s)
@@ -1488,15 +1603,18 @@ def _markdown_block_to_tex(md_text: str, spec: dict[str, Any], is_answer_key: bo
             opts = [mc.group(2)]
             i += 1
             while i < len(lines):
-                mc2 = _CHOICE_LINE_RE.match(lines[i].strip())
-                if mc2:
+                jc = i + 1 if (not lines[i].strip()) else i
+                if jc >= len(lines):
+                    break
+                mc2 = _CHOICE_LINE_RE.match(lines[jc].strip())
+                if mc2 and mc2.group(1) != "A":
                     opts.append(mc2.group(2))
-                    i += 1
+                    i = jc + 1
                 else:
                     break
             out.append(_render_choices_tasks_tex(opts) + "\n")
-            if not is_answer_key and q_blanks > 0:
-                out.append(_render_blank_vspace_tex(q_blanks))
+            if not is_answer_key:
+                out.append("\\vspace{3pt}\n")
             continue
 
         # Consecutive short (1) ... (2) ... calculation sub-items -> side-by-side 2-col tasks(2)!
@@ -1564,8 +1682,13 @@ def _markdown_block_to_tex(md_text: str, spec: dict[str, Any], is_answer_key: bo
             if inline_blanks > 0:
                 out.append(_render_blank_vspace_tex(inline_blanks, add_solve_prefix=add_solve))
             elif is_q and not _next_is_blank_or_marker(i):
-                # Peek next non-empty line: if options or sub-items follow, don't insert blank yet!
-                nxt = lines[i].strip() if i < len(lines) else ""
+                # Peek past up to 2 blank lines: if options or sub-items follow, don't insert blank!
+                peek = i
+                skipped_empty = 0
+                while peek < len(lines) and not lines[peek].strip() and skipped_empty < 2:
+                    peek += 1
+                    skipped_empty += 1
+                nxt = lines[peek].strip() if peek < len(lines) else ""
                 has_followup = bool(
                     _CHOICE_LINE_RE.match(nxt)
                     or _CHOICE_INLINE_4_RE.match(nxt)
@@ -1574,7 +1697,13 @@ def _markdown_block_to_tex(md_text: str, spec: dict[str, Any], is_answer_key: bo
                 )
                 if not has_followup:
                     has_fill = bool(re.search(r"[_\＿]{3,}|（\s{2,}）|\(\s{2,}\)", s))
-                    if section_mode == "challenge" or any(k in s for k in ("动点", "压轴", "分类讨论", "尺规作图")):
+                    is_obj_stem = (section_mode == "objective") or bool(_MCQ_STEM_HINT_RE.search(s))
+                    if is_obj_stem:
+                        if has_fill and q_blanks > 0:
+                            out.append(_render_blank_vspace_tex(min(1, q_blanks)))
+                        else:
+                            out.append("\\vspace{3pt}\n")
+                    elif section_mode == "challenge" or any(k in s for k in ("动点", "压轴", "分类讨论", "尺规作图")):
                         out.append(_render_blank_vspace_tex(chal_blanks, add_solve_prefix=add_solve))
                     elif section_mode == "calc" or re.search(r"(?:计算|解方程|解下列方程|先化简|化简求值)", s):
                         out.append(_render_blank_vspace_tex(calc_blanks, add_solve_prefix=add_solve))
@@ -1586,22 +1715,38 @@ def _markdown_block_to_tex(md_text: str, spec: dict[str, Any], is_answer_key: bo
     return "".join(out)
 
 
-def markdown_to_school_latex(body: dict[str, Any], spec: dict[str, Any]) -> str:
+def markdown_to_school_latex(
+    body: dict[str, Any],
+    spec: dict[str, Any],
+    use_edupi_class: bool = True,
+    template_category: str = "",
+) -> str:
     title = str(body.get("title") or "教学文档").strip()
     subtitle = str(body.get("subtitle") or "").strip()
     meta_line = str(body.get("meta_line") or "").strip()
     include_exam_header = bool(body.get("include_exam_header", False))
     md_body = str(body.get("content_markdown") or body.get("content") or "").strip()
     answer_key = str(body.get("answer_key") or "").strip()
+    tpl_cat = template_category or str(body.get("template_category") or "").strip()
 
-    parts = [
-        _build_school_latex_preamble(spec, title),
-        _build_latex_title_block(spec, title, subtitle, meta_line, include_exam_header),
-        _markdown_block_to_tex(md_body, spec, is_answer_key=False),
-    ]
+    class_mode = "legacy"
+    if use_edupi_class and _find_edupi_latex_template_dir():
+        head_tex, class_mode = _build_edupi_class_header(
+            spec, title, subtitle, meta_line, include_exam_header, template_category=tpl_cat
+        )
+        parts = [head_tex, _markdown_block_to_tex(md_body, spec, is_answer_key=False)]
+    else:
+        parts = [
+            _build_school_latex_preamble(spec, title),
+            _build_latex_title_block(spec, title, subtitle, meta_line, include_exam_header),
+            _markdown_block_to_tex(md_body, spec, is_answer_key=False),
+        ]
     if answer_key:
         parts.append("\n\\newpage\n")
-        parts.append("\\begin{center}{\\fontsize{14pt}{18pt}\\selectfont\\bfseries 参考答案与解析}\\end{center}\\vspace{2pt}\n")
+        if class_mode in ("exam", "handout"):
+            parts.append("\\begin{center}{\\zihao{-3}\\sffamily\\bfseries\\color{EduPrimary}参考答案与解析}\\end{center}\\vspace{2pt}{\\color{EduRule}\\hrule height 0.6pt}\\vspace{6pt}\n")
+        else:
+            parts.append("\\begin{center}{\\fontsize{14pt}{18pt}\\selectfont\\bfseries 参考答案与解析}\\end{center}\\vspace{2pt}\n")
         parts.append(_markdown_block_to_tex(answer_key, spec, is_answer_key=True))
     parts.append("\n\\end{document}\n")
     return "".join(parts)
@@ -1713,6 +1858,7 @@ def _build_edupi_class_header(
 \newcommand{\edupisub}[1]{%
   \par\vspace{5pt}\needspace{2\baselineskip}\noindent{\sffamily\bfseries\color{EduPrimary}#1}\par\vspace{2pt}%
 }
+\providecommand{\edupifill}[1]{\underline{\hspace*{#1}}}
 \setlength{\parskip}{0pt}
 \setlength{\parindent}{0pt}
 """
@@ -1735,6 +1881,7 @@ def _build_edupi_class_header(
             f"  studentbar = {'true' if include_exam_header else 'false'},\n"
             f"}}\n"
             f"{shared_helpers}\n"
+            f"\\providecommand{{\\edupisec}}[1]{{\\handoutsec{{#1}}}}\n"
             f"\\begin{{document}}\n"
             f"\\makehandouthead\n"
         )
@@ -1772,6 +1919,7 @@ def _build_edupi_class_header(
         f"}}\n"
         f"{geom_override}"
         f"{shared_helpers}\n"
+        f"\\providecommand{{\\edupisec}}[1]{{\\exampart{{#1}}{{}}}}\n"
         f"\\linespread{{{max(1.18, min(1.48, float(spec.get('line_spacing') or 1.38) * 0.92)):.2f}}}\\selectfont\n"
         f"\\begin{{document}}\n"
         f"\\makeexamhead\n"
@@ -1923,8 +2071,7 @@ def structured_plan_to_school_latex(
 
             if options:
                 parts.append(_render_choices_tasks_tex(options) + "\n")
-                if q_blanks > 0:
-                    parts.append(_render_blank_vspace_tex(q_blanks))
+                parts.append("\\vspace{3pt}\n")
             elif sub_items:
                 if kind in ("calc", "calc_pair") and all(_visible_len(x) <= 44 for x in sub_items):
                     b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) and raw_blanks > 0 else default_calc
@@ -1943,9 +2090,11 @@ def structured_plan_to_school_latex(
                     b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) and raw_blanks > 0 else base_b
                     parts.append(_render_blank_vspace_tex(max(4, int(round(b_cnt * blank_scale))), add_solve_prefix=add_solve))
             else:
-                if kind == "fill" or kind == "choice":
+                if kind == "choice":
+                    parts.append("\\vspace{3pt}\n")
+                elif kind == "fill":
                     if q_blanks > 0:
-                        parts.append(_render_blank_vspace_tex(q_blanks))
+                        parts.append(_render_blank_vspace_tex(min(1, q_blanks)))
                 else:
                     base_b = default_calc if kind == "calc" else (default_chal if kind == "challenge" else default_essay)
                     b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) and raw_blanks >= 3 else base_b
@@ -2032,8 +2181,8 @@ def structured_plan_to_markdown(plan: dict[str, Any], spec: dict[str, Any] | Non
                 base_b = default_calc if kind == "calc" else (default_chal if kind == "challenge" else default_essay)
                 b_n = int(bl) if isinstance(bl, (int, float)) and bl >= 3 else base_b
                 md_lines.append(f"[[留白:{b_n}]]")
-            elif q_blanks > 0:
-                md_lines.append(f"[[留白:{q_blanks}]]")
+            elif kind == "fill" and q_blanks > 0:
+                md_lines.append(f"[[留白:{min(1, q_blanks)}]]")
             ans = str(it.get("answer") or "").strip()
             sol = str(it.get("solution") or "").strip()
             if ans or sol:
@@ -2057,22 +2206,35 @@ def _extract_xelatex_error_snippet(log_text: str) -> str:
     return "\n---\n".join(hits)[:900] if hits else "\n".join(lines[-20:])[:900]
 
 
-def compile_xelatex_pdf(tex_source: str, timeout_sec: float = 32.0) -> dict[str, Any]:
+def compile_xelatex_pdf(
+    tex_source: str,
+    timeout_sec: float = 40.0,
+    macros: list[str] | None = None,
+) -> dict[str, Any]:
     """Compile a XeLaTeX document safely under XELATEX_LOCK with -no-shell-escape."""
     if not has_xelatex_support():
         return {"ok": False, "error": "xelatex binary not installed"}
 
-    safe_tex = _DANGEROUS_TEX_RE.sub("", tex_source or "")
+    safe_tex = _sanitize_user_latex_source(tex_source or "")
     if r"\documentclass" not in safe_tex:
         return {"ok": False, "error": "Missing \\documentclass in TeX source"}
+
+    active_macros = [m for m in (macros or []) if m in _ALLOWED_OVERRIDE_MACROS]
+    if active_macros:
+        macro_prefix = "".join(f"\\def\\{m}{{1}}\n" for m in active_macros)
+        dc_idx = safe_tex.find(r"\documentclass")
+        safe_tex = safe_tex[:dc_idx] + macro_prefix + safe_tex[dc_idx:]
 
     need_two_pass = (
         (r"\pageref{LastPage}" in safe_tex)
         or (r"\tableofcontents" in safe_tex)
         or ("{edupi-exam}" in safe_tex)
         or ("{edupi-handout}" in safe_tex)
+        or ("{edupi-lessonplan}" in safe_tex)
     )
     run_env = os.environ.copy()
+    run_env["openin_any"] = "p"
+    run_env["openout_any"] = "p"
     tpl_dir = _find_edupi_latex_template_dir()
     if tpl_dir:
         prev_ti = run_env.get("TEXINPUTS", "")
@@ -2132,6 +2294,134 @@ def compile_xelatex_pdf(tex_source: str, timeout_sec: float = 32.0) -> dict[str,
                 "tex_source": safe_tex,
                 "ms": int((time.time() - t0) * 1000),
             }
+
+
+def compile_latex_studio_variants(
+    tex_source: str,
+    *,
+    mode: str | None = None,
+    mono: bool | None = None,
+    paper: str | None = None,
+    timeout_sec: float = 48.0,
+    llm_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compile personal `edupi-exam` / `edupi-handout` / `edupi-lessonplan` (or generic) XeLaTeX into 1–2 PDF variants."""
+    t0 = time.time()
+    src = (tex_source or "").strip()
+    doc_class = _detect_latex_doc_class(src)
+    if not src or r"\documentclass" not in src or r"\begin{document}" not in src:
+        return {
+            "ok": False,
+            "error": "LaTeX 源码必须包含 \\documentclass 与 \\begin{document}",
+            "doc_class": doc_class,
+            "repaired": False,
+            "ms": int((time.time() - t0) * 1000),
+        }
+
+    lesson_check = check_lessonplan_durations(src) if doc_class == "edupi-lessonplan" else None
+
+    base_macros: list[str] = []
+    if doc_class in ("edupi-exam", "edupi-handout", "edupi-lessonplan"):
+        if mono is True:
+            base_macros.append("EduPiForceMono")
+        elif mono is False:
+            base_macros.append("EduPiForceColor")
+    if doc_class == "edupi-exam":
+        p_norm = (paper or "").strip().lower()
+        if p_norm == "a3":
+            base_macros.append("EduPiForceAThree")
+        elif p_norm == "a4":
+            base_macros.append("EduPiForceAFour")
+
+    if doc_class in ("edupi-exam", "edupi-handout"):
+        eff_mode = (mode or "both").strip().lower()
+        if eff_mode not in ("both", "student", "teacher", "raw"):
+            eff_mode = "both"
+        if eff_mode == "both":
+            variant_specs = [
+                ("student", "学生版", ["EduPiForceStudent", *base_macros]),
+                ("teacher", "教师解析版", ["EduPiForceTeacher", *base_macros]),
+            ]
+        elif eff_mode == "student":
+            variant_specs = [("student", "学生版", ["EduPiForceStudent", *base_macros])]
+        elif eff_mode == "teacher":
+            variant_specs = [("teacher", "教师解析版", ["EduPiForceTeacher", *base_macros])]
+        else:
+            variant_specs = [("raw", "", list(base_macros))]
+    else:
+        eff_mode = "raw"
+        variant_specs = [("raw", "", list(base_macros))]
+
+    current_tex = src
+    repaired = False
+    variants_out: list[dict[str, Any]] = []
+
+    for idx, (v_key, v_label, v_macros) in enumerate(variant_specs):
+        comp = compile_xelatex_pdf(current_tex, timeout_sec=timeout_sec, macros=v_macros)
+        if not comp.get("ok") and idx == 0 and isinstance(llm_cfg, dict) and str(llm_cfg.get("api_key") or "").strip():
+            err_msg = str(comp.get("error") or "")
+            log.warning("compile_latex_studio_variants(%s) first compile failed, attempting 1-pass LLM repair: %s", doc_class, err_msg[:200])
+            try:
+                fix_obj = _call_llm_json(
+                    llm_cfg,
+                    (
+                        "你是 XeLaTeX 排版修复专家。根据编译错误修复 TeX 语法问题（例如未转义 % & _ #、花括号不闭合、未知宏、误用未安装的 fontawesome5）。"
+                        "必须保留原 \\documentclass 与全部题目/教学内容，禁止删除环境或引入 \\input/\\write18/fontawesome5。"
+                        "只返回严格 JSON：{\"fixed_tex\": \"完整修复后的 XeLaTeX 源码\"}。"
+                    ),
+                    f"【编译错误】\n{err_msg}\n\n【原 TeX 源码】\n{current_tex}",
+                    max_tokens=8192,
+                    temperature=0.05,
+                    timeout_sec=50.0,
+                )
+                fixed = fix_obj.get("fixed_tex") if isinstance(fix_obj, dict) else None
+                if isinstance(fixed, str) and r"\documentclass" in fixed and r"\begin{document}" in fixed:
+                    retry_comp = compile_xelatex_pdf(fixed, timeout_sec=timeout_sec, macros=v_macros)
+                    if retry_comp.get("ok"):
+                        current_tex = fixed
+                        comp = retry_comp
+                        repaired = True
+                        if doc_class == "edupi-lessonplan":
+                            lesson_check = check_lessonplan_durations(current_tex)
+            except Exception as exc:
+                log.warning("compile_latex_studio_variants LLM repair failed: %s", exc)
+
+        if not comp.get("ok"):
+            err_txt = str(comp.get("error") or "XeLaTeX compile failed")
+            if "fontawesome" in err_txt.lower():
+                err_txt += "\n[提示] 云端 TeX Live 未安装 fontawesome5，请移除该宏包并改用 TikZ 或 Unicode 符号。"
+            return {
+                "ok": False,
+                "error": err_txt,
+                "failed_variant": v_key,
+                "doc_class": doc_class,
+                "mode": eff_mode,
+                "repaired": repaired,
+                "lesson_check": lesson_check,
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        variants_out.append({
+            "key": v_key,
+            "label": v_label,
+            "macros": v_macros,
+            "pdf_bytes": comp["pdf_bytes"],
+            "page_count": int(comp.get("page_count") or 1),
+            "overfull_count": int(comp.get("overfull_count") or 0),
+            "ms": int(comp.get("ms") or 0),
+        })
+
+    return {
+        "ok": True,
+        "doc_class": doc_class,
+        "mode": eff_mode,
+        "mono": mono,
+        "paper": paper,
+        "repaired": repaired,
+        "lesson_check": lesson_check,
+        "variants": variants_out,
+        "ms": int((time.time() - t0) * 1000),
+    }
 
 
 def render_pdf_pages_png(pdf_bytes: bytes, max_pages: int = 3, dpi: int = 110) -> list[bytes]:
@@ -2273,11 +2563,24 @@ def _call_llm_json(
     if not base_url or not api_key or not model_id:
         raise ValueError("缺少云端模型配置（base_url / api_key / model_id）")
 
+    model_l = model_id.lower()
+    base_l = base_url.lower()
+    use_qwen_disable = ("qwen" in model_l) or ("qianwen" in base_l) or ("dashscope" in base_l)
+    use_thinking_obj_disable = (
+        (("deepseek" in model_l or "deepseek" in base_l) and ("reasoner" not in model_l))
+        or any(k in model_l or k in base_l for k in ("glm", "doubao", "volces", "ark", "moonshot", "kimi"))
+    )
+    allow_thinking_ctrl = use_qwen_disable or use_thinking_obj_disable
+    allow_response_format = True
+    cur_max_tokens = int(max_tokens)
+    json_failures = 0
+    transient_retries = 0
     last_json_err: Exception | None = None
-    for attempt in range(2):
+
+    for attempt in range(4):
         sys_msg = (
             system_prompt
-            if attempt == 0
+            if json_failures == 0
             else (
                 system_prompt
                 + "\n\n【严格 JSON 校验补正】你上一次输出存在 JSON 语法错误。请只输出单个合法 JSON 对象：中文引号一律用「」或“”，禁止在字符串值内使用未转义的英文双引号 \"，所有 LaTeX 反斜杠必须双写为 \\\\，严禁尾逗号或 Markdown 代码围栏。"
@@ -2285,15 +2588,20 @@ def _call_llm_json(
         )
         payload: dict[str, Any] = {
             "model": model_id,
-            "temperature": temperature if attempt == 0 else min(temperature, 0.12),
-            "max_tokens": max_tokens,
+            "temperature": temperature if json_failures == 0 else min(temperature, 0.12),
+            "max_tokens": cur_max_tokens,
             "messages": [
                 {"role": "system", "content": sys_msg},
                 {"role": "user", "content": user_content},
             ],
         }
-        if "qwen" in model_id.lower() or "qianwen" in base_url.lower() or "dashscope" in base_url.lower():
-            payload["enable_thinking"] = False
+        if allow_response_format:
+            payload["response_format"] = {"type": "json_object"}
+        if allow_thinking_ctrl:
+            if use_qwen_disable:
+                payload["enable_thinking"] = False
+            elif use_thinking_obj_disable:
+                payload["thinking"] = {"type": "disabled"}
 
         req = urllib.request.Request(
             f"{base_url}/chat/completions",
@@ -2314,8 +2622,26 @@ def _call_llm_json(
                 err_body = herr.read().decode("utf-8", errors="ignore")[:240]
             except Exception:
                 pass
-            if herr.code in (502, 503, 504) and attempt == 0:
-                log.warning("LLM HTTP %s (%s) on attempt 1, retrying once", herr.code, model_id)
+            if herr.code == 400 and (allow_thinking_ctrl or allow_response_format) and attempt < 3:
+                err_l = err_body.lower()
+                if allow_response_format and "response_format" in err_l and "thinking" not in err_l:
+                    allow_response_format = False
+                elif allow_thinking_ctrl and "thinking" in err_l and "response_format" not in err_l:
+                    allow_thinking_ctrl = False
+                    cur_max_tokens = max(cur_max_tokens, 16384)
+                else:
+                    if allow_thinking_ctrl:
+                        cur_max_tokens = max(cur_max_tokens, 16384)
+                    allow_thinking_ctrl = False
+                    allow_response_format = False
+                log.warning(
+                    "LLM HTTP 400 (%s); retrying with thinking_ctrl=%s response_format=%s max_tokens=%d: %s",
+                    model_id, allow_thinking_ctrl, allow_response_format, cur_max_tokens, err_body[:160],
+                )
+                continue
+            if herr.code in (502, 503, 504) and transient_retries == 0 and attempt < 3:
+                transient_retries += 1
+                log.warning("LLM HTTP %s (%s), retrying once", herr.code, model_id)
                 time.sleep(1.5)
                 continue
             raise RuntimeError(f"LLM HTTP {herr.code} ({model_id}): {err_body}") from herr
@@ -2348,13 +2674,17 @@ def _call_llm_json(
             return _try_parse_llm_json(raw)
         except json.JSONDecodeError as jerr:
             last_json_err = jerr
-            if attempt == 0:
+            json_failures += 1
+            if json_failures == 1 and attempt < 3:
                 log.warning(
                     "LLM JSON parse failed on attempt 1 (%s, raw_len=%d, reasoning_len=%d, finish=%s), retrying once",
                     jerr, len(raw), len(reasoning_raw), finish_reason,
                 )
-                if finish_reason == "length" and max_tokens < 8192:
-                    max_tokens = min(8192, max_tokens + 2048)
+                if finish_reason == "length":
+                    if len(raw) == 0 and len(reasoning_raw) > 0:
+                        cur_max_tokens = min(16384, max(cur_max_tokens * 2, 12000))
+                    elif cur_max_tokens < 16384:
+                        cur_max_tokens = min(16384, max(cur_max_tokens + 2048, 8192))
                 continue
             raise
     raise last_json_err or RuntimeError("LLM JSON 解析失败")
@@ -3497,9 +3827,11 @@ def run_teaching_doc_workflow_stream(
                 tex_source = structured_plan_to_school_latex(
                     plan, spec, blank_scale=blank_scale, use_edupi_class=True, template_category=tpl_cat
                 )
-                used_personal_cls = ("{edupi-exam}" in tex_source) or ("{edupi-handout}" in tex_source)
             else:
-                tex_source = markdown_to_school_latex(body, spec)
+                tex_source = markdown_to_school_latex(
+                    body, spec, use_edupi_class=True, template_category=tpl_cat
+                )
+            used_personal_cls = ("{edupi-exam}" in tex_source) or ("{edupi-handout}" in tex_source)
 
             if _tex_body_content_len(tex_source) < 4:
                 raise RuntimeError("排版正文为空，已拦截空白 PDF 输出，请补充题目内容后重试。")
@@ -3533,11 +3865,16 @@ def run_teaching_doc_workflow_stream(
                 comp = compile_xelatex_pdf(tex_source)
 
             # Bulletproof fallback to standalone ctexart preamble if personal cls fails to compile
-            if not comp.get("ok") and plan and used_personal_cls:
+            if not comp.get("ok") and used_personal_cls:
                 log.warning("Personal edupi cls compile failed, falling back to standalone preamble: %s", str(comp.get("error") or "")[:180])
-                tex_source = structured_plan_to_school_latex(
-                    plan, spec, blank_scale=blank_scale, use_edupi_class=False, template_category=tpl_cat
-                )
+                if plan:
+                    tex_source = structured_plan_to_school_latex(
+                        plan, spec, blank_scale=blank_scale, use_edupi_class=False, template_category=tpl_cat
+                    )
+                else:
+                    tex_source = markdown_to_school_latex(
+                        body, spec, use_edupi_class=False, template_category=tpl_cat
+                    )
                 comp = compile_xelatex_pdf(tex_source)
                 if comp.get("ok"):
                     repair_rounds += 1
