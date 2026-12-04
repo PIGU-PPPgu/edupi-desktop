@@ -446,3 +446,182 @@ test("GET and POST forward daemon auth token, enforce desktop token, and handle 
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("Wave C: POST manage_preference validates inputs and forwards upsert/delete/restore_category to daemon /preferences", async () => {
+  const received = [];
+  const daemonToken = "c".repeat(64);
+  const desktopToken = "d".repeat(64);
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null;
+    received.push({
+      method: req.method,
+      url: req.url,
+      token: req.headers["x-edupi-l5-token"],
+      body,
+    });
+    if (req.method === "POST" && req.url === "/preferences") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          learnedPreferences: {
+            maxParentOutlineBullets: null,
+            suppressExamSuggestionsFridayAfternoon: false,
+            dismissedCategories: [],
+            recentFeedbackNotes: [],
+          },
+          styleProfile: {
+            tone: "warm_encouraging",
+            structureStyle: "balanced",
+            maxParentOutlineBullets: null,
+            maxDmReplyChars: 120,
+            forbiddenPhrases: ["冲刺"],
+            preferredAngles: [],
+            suppressExamSuggestionsFridayAfternoon: false,
+            dismissedCategories: [],
+          },
+          styleMemories: [],
+          external_send: false,
+          fact_write: false,
+        })
+      );
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false, error: "not_found" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = daemonToken;
+  process.env.PI_DESKTOP_API_TOKEN = desktopToken;
+  const authHeaders = {
+    "x-pi-desktop-token": desktopToken,
+    "content-type": "application/json",
+  };
+  const sendPref = (payload) =>
+    POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ action: "manage_preference", ...payload }),
+      })
+    );
+
+  try {
+    // Invalid inputs rejected locally with 400 (never hitting daemon)
+    assert.equal((await sendPref({ operation: "reset_all" })).status, 400);
+    assert.equal((await sendPref({ operation: "upsert", kind: "unknown" })).status, 400);
+    assert.equal(
+      (await sendPref({ operation: "upsert", kind: "feedback_note", note: "短" })).status,
+      400
+    );
+    assert.equal(
+      (await sendPref({ operation: "upsert", kind: "feedback_note", note: "有效备注", scope: "bad_scope" })).status,
+      400
+    );
+    assert.equal(
+      (await sendPref({ operation: "upsert", kind: "max_dm_reply_chars", value: 20 })).status,
+      400
+    );
+    assert.equal(
+      (await sendPref({ operation: "upsert", kind: "max_parent_outline_bullets", value: 12 })).status,
+      400
+    );
+    assert.equal(
+      (await sendPref({ operation: "upsert", kind: "tone", value: "angry" })).status,
+      400
+    );
+    assert.equal((await sendPref({ operation: "delete" })).status, 400);
+    assert.equal((await sendPref({ operation: "delete", memoryId: -1 })).status, 400);
+    assert.equal((await sendPref({ operation: "delete", memoryId: true })).status, 400);
+    assert.equal((await sendPref({ operation: "delete", memoryId: [1] })).status, 400);
+    assert.equal(
+      (await sendPref({ operation: "delete", prefKey: "raw_feedback_note" })).status,
+      400
+    );
+    assert.equal(
+      (await sendPref({ operation: "delete", prefKey: "tone_style", prefValue: 123 })).status,
+      400
+    );
+    assert.equal((await sendPref({ operation: "delete", prefValue: "orphan" })).status, 400);
+    assert.equal(
+      (await sendPref({ operation: "upsert", kind: "max_parent_outline_bullets", value: true })).status,
+      400
+    );
+    assert.equal(
+      (await sendPref({ operation: "upsert", kind: "max_dm_reply_chars", value: [120] })).status,
+      400
+    );
+    assert.equal(
+      (await sendPref({ operation: "delete", prefKey: "forbidden_phrase" })).status,
+      400
+    );
+    assert.equal(
+      (await sendPref({ operation: "restore_category", category: "nonexistent" })).status,
+      400
+    );
+    assert.equal(received.length, 0, "Invalid requests must not reach daemon");
+
+    // Valid upsert
+    const upRes = await sendPref({
+      operation: "upsert",
+      kind: "feedback_note",
+      scope: "parent_dm_reply",
+      note: "私信请更温和，控制在120字以内，不要写「冲刺」",
+    });
+    const upJson = await upRes.json();
+    assert.equal(upRes.status, 200);
+    assert.equal(upJson.external_send, false);
+    assert.equal(upJson.fact_write, false);
+    assert.equal(received.at(-1).url, "/preferences");
+    assert.equal(received.at(-1).token, daemonToken);
+    assert.deepEqual(received.at(-1).body, {
+      action: "upsert",
+      kind: "feedback_note",
+      value: "私信请更温和，控制在120字以内，不要写「冲刺」",
+      scope: "parent_dm_reply",
+      note: "私信请更温和，控制在120字以内，不要写「冲刺」",
+    });
+
+    // Valid delete
+    const delRes = await sendPref({
+      operation: "delete",
+      memoryId: 7,
+      prefKey: "forbidden_phrase",
+      prefValue: "冲刺",
+    });
+    assert.equal(delRes.status, 200);
+    assert.deepEqual(received.at(-1).body, {
+      action: "delete",
+      memoryId: 7,
+      prefKey: "forbidden_phrase",
+      prefValue: "冲刺",
+    });
+
+    // Valid restore_category
+    const rstRes = await sendPref({
+      operation: "restore_category",
+      category: "weekly_class_brief",
+    });
+    assert.equal(rstRes.status, 200);
+    assert.deepEqual(received.at(-1).body, {
+      action: "restore_category",
+      category: "weekly_class_brief",
+    });
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

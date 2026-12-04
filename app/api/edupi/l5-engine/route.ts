@@ -36,6 +36,67 @@ const ALLOWED_PERCEPTION_SOURCES = new Set([
   "im_message",
   "web_intel_alert",
 ]);
+const ALLOWED_DELIVERABLE_CATEGORIES = new Set([
+  "parent_meeting_pack",
+  "admin_followup_table",
+  "exam_prep_review",
+  "lesson_prep",
+  "parent_dm_reply",
+  "weekly_class_brief",
+]);
+const ALLOWED_MEMORY_SCOPES = new Set(["global", ...ALLOWED_DELIVERABLE_CATEGORIES]);
+const ALLOWED_PREF_KINDS = new Set([
+  "feedback_note",
+  "tone",
+  "structure_style",
+  "max_parent_outline_bullets",
+  "max_dm_reply_chars",
+  "forbidden_phrase",
+  "preferred_angle",
+  "suppress_exam_suggestions_friday_afternoon",
+]);
+const ALLOWED_TONES = new Set([
+  "balanced",
+  "warm_encouraging",
+  "direct_concise",
+  "structured_formal",
+]);
+const ALLOWED_STRUCTURE_STYLES = new Set([
+  "balanced",
+  "conclusion_first",
+  "evidence_first",
+  "action_checklist",
+]);
+const ALLOWED_PREF_DELETE_KEYS = new Set([
+  "forbidden_phrase",
+  "preferred_angle",
+  "tone_style",
+  "structure_style",
+  "max_parent_outline_bullets",
+  "max_dm_reply_chars",
+  "suppress_exam_suggestions_friday_afternoon",
+  "dismissed_category",
+  "raw_feedback_note",
+]);
+const VALUE_REQUIRED_DELETE_KEYS = new Set([
+  "forbidden_phrase",
+  "preferred_angle",
+  "dismissed_category",
+  "raw_feedback_note",
+]);
+
+function parseStrictSafeInt(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+}
 
 function optString(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -447,6 +508,178 @@ export async function POST(request: Request) {
         status: result.status,
         headers: AUTONOMY_NO_STORE_HEADERS,
       });
+    }
+
+    if (action === "manage_preference") {
+      const operation = optString(body.operation, 32);
+      const badReq = (error: string) =>
+        NextResponse.json(
+          { ok: false, error, external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+
+      if (operation === "upsert") {
+        const kind = optString(body.kind, 64);
+        if (!kind || !ALLOWED_PREF_KINDS.has(kind)) {
+          return badReq("不支持的偏好类型");
+        }
+        if (body.scope !== undefined && body.scope !== null && typeof body.scope !== "string") {
+          return badReq("不支持的偏好作用域");
+        }
+        const scope = optString(body.scope, 48);
+        if (scope && !ALLOWED_MEMORY_SCOPES.has(scope)) {
+          return badReq("不支持的偏好作用域");
+        }
+        if (body.note !== undefined && body.note !== null && typeof body.note !== "string") {
+          return badReq("偏好备注必须为文本");
+        }
+        const rawNote = typeof body.note === "string" ? body.note.trim() : "";
+        if (rawNote.length > 400) {
+          return badReq("偏好备注长度不能超过 400 字");
+        }
+        let value: string | number | boolean | null | undefined;
+        if (kind === "feedback_note") {
+          if (!rawNote && body.value !== undefined && typeof body.value !== "string") {
+            return badReq("请输入 2～400 字的偏好说明");
+          }
+          const text = rawNote || (typeof body.value === "string" ? body.value.trim() : "");
+          if (text.length < 2 || text.length > 400) {
+            return badReq("请输入 2～400 字的偏好说明");
+          }
+          value = text;
+        } else if (kind === "tone") {
+          const t = optString(body.value, 40);
+          if (!t || !ALLOWED_TONES.has(t)) return badReq("无效的语气偏好");
+          value = t;
+        } else if (kind === "structure_style") {
+          const s = optString(body.value, 40);
+          if (!s || !ALLOWED_STRUCTURE_STYLES.has(s)) return badReq("无效的结构偏好");
+          value = s;
+        } else if (kind === "max_parent_outline_bullets") {
+          if (body.value === null || body.value === "") {
+            value = null;
+          } else {
+            const n = parseStrictSafeInt(body.value);
+            if (n === null || n < 1 || n > 10) {
+              return badReq("分生提纲要点上限需为 1～10 的整数");
+            }
+            value = n;
+          }
+        } else if (kind === "max_dm_reply_chars") {
+          if (body.value === null || body.value === "") {
+            value = null;
+          } else {
+            const n = parseStrictSafeInt(body.value);
+            if (n === null || n < 60 || n > 500) {
+              return badReq("私信回复字数上限需为 60～500 的整数");
+            }
+            value = n;
+          }
+        } else if (kind === "forbidden_phrase") {
+          const phrase = typeof body.value === "string" ? body.value.trim() : "";
+          if (phrase.length < 2 || phrase.length > 24) {
+            return badReq("禁用词长度需为 2～24 字");
+          }
+          value = phrase;
+        } else if (kind === "preferred_angle") {
+          const angle = typeof body.value === "string" ? body.value.trim() : "";
+          if (angle.length < 2 || angle.length > 60) {
+            return badReq("常用切入点长度需为 2～60 字");
+          }
+          value = angle;
+        } else if (kind === "suppress_exam_suggestions_friday_afternoon") {
+          if (typeof body.value !== "boolean") {
+            return badReq("周五下午测验静默开关需为布尔值");
+          }
+          value = body.value;
+        }
+
+        const result = await postL5EngineAction(
+          "/preferences",
+          {
+            action: "upsert",
+            kind,
+            ...(value !== undefined ? { value } : {}),
+            ...(scope ? { scope } : {}),
+            ...(rawNote ? { note: rawNote } : {}),
+          },
+          clientOpts
+        );
+        return NextResponse.json(result.body, {
+          status: result.status,
+          headers: AUTONOMY_NO_STORE_HEADERS,
+        });
+      }
+
+      if (operation === "delete") {
+        const hasMemoryId = body.memoryId !== undefined && body.memoryId !== null;
+        if (body.prefKey !== undefined && body.prefKey !== null && typeof body.prefKey !== "string") {
+          return badReq("无效的偏好键");
+        }
+        if (
+          body.prefValue !== undefined &&
+          body.prefValue !== null &&
+          typeof body.prefValue !== "string"
+        ) {
+          return badReq("偏好值必须为文本");
+        }
+        const prefKey = optString(body.prefKey, 64);
+        const prefValue = optString(body.prefValue, 400);
+        if (prefValue && !prefKey) {
+          return badReq("指定偏好值时必须提供偏好键");
+        }
+        if (!hasMemoryId && !prefKey) {
+          return badReq("需要指定待删除的记忆 ID 或偏好项");
+        }
+        let memoryId: number | undefined;
+        if (hasMemoryId) {
+          const parsedId = parseStrictSafeInt(body.memoryId);
+          if (parsedId === null || parsedId <= 0) {
+            return badReq("无效的记忆 ID");
+          }
+          memoryId = parsedId;
+        }
+        if (prefKey) {
+          if (!ALLOWED_PREF_DELETE_KEYS.has(prefKey)) {
+            return badReq("不支持删除该偏好键");
+          }
+          if (VALUE_REQUIRED_DELETE_KEYS.has(prefKey) && !prefValue) {
+            return badReq("删除该偏好项时必须提供具体值");
+          }
+        }
+        const result = await postL5EngineAction(
+          "/preferences",
+          {
+            action: "delete",
+            ...(memoryId !== undefined ? { memoryId } : {}),
+            ...(prefKey ? { prefKey } : {}),
+            ...(prefValue ? { prefValue } : {}),
+          },
+          clientOpts
+        );
+        return NextResponse.json(result.body, {
+          status: result.status,
+          headers: AUTONOMY_NO_STORE_HEADERS,
+        });
+      }
+
+      if (operation === "restore_category") {
+        const category = optString(body.category, 48);
+        if (!category || !ALLOWED_DELIVERABLE_CATEGORIES.has(category)) {
+          return badReq("无效的待恢复类别");
+        }
+        const result = await postL5EngineAction(
+          "/preferences",
+          { action: "restore_category", category },
+          clientOpts
+        );
+        return NextResponse.json(result.body, {
+          status: result.status,
+          headers: AUTONOMY_NO_STORE_HEADERS,
+        });
+      }
+
+      return badReq("不支持的偏好操作（upsert/delete/restore_category）");
     }
 
     if (action === "ingest_perception") {

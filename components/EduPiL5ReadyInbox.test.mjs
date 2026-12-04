@@ -8,13 +8,17 @@ const jiti = createJiti(import.meta.url, { tsconfigPaths: true, jsx: { runtime: 
 const {
   buildL5ContinueInChatPrompt,
   collectUnnotifiedL5PendingRuns,
+  countL5StyleMemoryItems,
   EduPiL5ReadyInbox,
   extractDueDateFromSummary,
   formatL5BulletSummary,
   formatL5CostLabel,
+  formatL5DeliverableCategoryLabel,
   formatL5LearnedPreferenceLabels,
   formatL5ModelStatusBadge,
   formatL5PerceptionBadge,
+  formatL5StructureLabel,
+  formatL5ToneLabel,
   formatSpanDurationMs,
   isSafeReadyPackDocxPath,
   notifyUnseenL5PendingRuns,
@@ -545,4 +549,141 @@ test("formatL5PerceptionBadge breaks down Zhixue live/memory + IM + portal + web
   );
   assert.match(html, /外部感知 5/);
   assert.match(html, /智学实时 3（快照 2026-10-14，已超14天）/);
+});
+
+test("Wave C: formats all 6 deliverable categories, tone/structure labels, copyable draft buttons, and default-collapsed style memory toggle", () => {
+  assert.equal(formatL5DeliverableCategoryLabel("parent_meeting_pack"), "家长会包");
+  assert.equal(formatL5DeliverableCategoryLabel("admin_followup_table"), "教务帮扶表");
+  assert.equal(formatL5DeliverableCategoryLabel("exam_prep_review"), "考前复习单");
+  assert.equal(formatL5DeliverableCategoryLabel("lesson_prep"), "课前备课单");
+  assert.equal(formatL5DeliverableCategoryLabel("parent_dm_reply"), "私信草稿");
+  assert.equal(formatL5DeliverableCategoryLabel("weekly_class_brief"), "班级周报");
+  assert.equal(formatL5DeliverableCategoryLabel("custom_cat"), "custom_cat");
+  // Prototype-chain safety
+  assert.equal(formatL5DeliverableCategoryLabel("constructor"), "constructor");
+  assert.equal(formatL5ToneLabel("toString"), null);
+  assert.equal(formatL5StructureLabel("valueOf"), null);
+
+  assert.equal(formatL5ToneLabel("warm_encouraging"), "温和鼓励");
+  assert.equal(formatL5ToneLabel("direct_concise"), "直接精炼");
+  assert.equal(formatL5ToneLabel("structured_formal"), "书面规范");
+  assert.equal(formatL5ToneLabel("balanced"), null);
+
+  assert.equal(formatL5StructureLabel("conclusion_first"), "结论前置");
+  assert.equal(formatL5StructureLabel("evidence_first"), "数据先行");
+  assert.equal(formatL5StructureLabel("action_checklist"), "行动清单");
+  assert.equal(formatL5StructureLabel("balanced"), null);
+
+  const profile = {
+    tone: "warm_encouraging",
+    structureStyle: "conclusion_first",
+    maxParentOutlineBullets: 3,
+    maxDmReplyChars: 120,
+    forbiddenPhrases: ["冲刺"],
+    preferredAngles: ["多结合生活案例"],
+    suppressExamSuggestionsFridayAfternoon: false,
+    dismissedCategories: ["weekly_class_brief"],
+  };
+  const memories = [
+    {
+      id: 7,
+      teacherId: "teacher-lin",
+      scope: "parent_dm_reply",
+      polarity: "prefer",
+      summary: "私信回复请更温和，不要写「冲刺」",
+      sourceFeedback: "私信回复请更温和，不要写「冲刺」",
+      decision: "manual",
+      hitCount: 2,
+      createdAt: "2026-12-04T00:00:00.000Z",
+      updatedAt: "2026-12-04T00:00:00.000Z",
+    },
+    {
+      id: 8,
+      teacherId: "teacher-lin",
+      scope: "lesson_prep",
+      polarity: "prefer",
+      summary: "备课多结合生活案例",
+      sourceFeedback: "备课多结合生活案例",
+      decision: "modify",
+      hitCount: 1,
+      createdAt: "2026-12-04T00:00:00.000Z",
+      updatedAt: "2026-12-04T00:00:00.000Z",
+    },
+  ];
+  assert.equal(countL5StyleMemoryItems(profile, memories), 2);
+  assert.equal(countL5StyleMemoryItems(profile, []), 7);
+
+  // Single copyable draft renders concise "复制草稿" + category pills + collapsed memory toggle
+  const singleHtml = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        styleProfile: profile,
+        styleMemories: memories,
+        pendingApprovals: [
+          {
+            ...sampleInbox().pendingApprovals[0],
+            suspendPayload: {
+              ...sampleInbox().pendingApprovals[0].suspendPayload,
+              deliverableTypes: ["parent_meeting_pack", "parent_dm_reply"],
+              copyableDrafts: [
+                {
+                  id: "dm-1",
+                  category: "parent_dm_reply",
+                  label: "回复 林晓雨家长",
+                  recipientHint: "林晓雨妈妈",
+                  text: "林晓雨家长您好，请假已收到。",
+                  external_send: false,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    })
+  );
+  assert.match(singleHtml, /偏好记忆 2/);
+  assert.match(singleHtml, /aria-expanded="false"/);
+  assert.doesNotMatch(singleHtml, /aria-label="新增风格偏好"/);
+  assert.match(singleHtml, />家长会包</);
+  assert.match(singleHtml, />私信草稿</);
+  assert.match(singleHtml, />复制草稿</);
+  assert.match(singleHtml, /仅复制到剪贴板，绝未自动发送/);
+
+  // Multiple copyable drafts render distinct labeled copy buttons
+  const multiHtml = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        pendingApprovals: [
+          {
+            ...sampleInbox().pendingApprovals[0],
+            suspendPayload: {
+              ...sampleInbox().pendingApprovals[0].suspendPayload,
+              deliverableTypes: ["parent_dm_reply", "weekly_class_brief"],
+              copyableDrafts: [
+                {
+                  id: "dm-1",
+                  category: "parent_dm_reply",
+                  label: "回复 林晓雨家长",
+                  text: "收到请假。",
+                  external_send: false,
+                },
+                {
+                  id: "weekly-1",
+                  category: "weekly_class_brief",
+                  label: "初三周报",
+                  text: "各位家长好，本周脱敏小结。",
+                  external_send: false,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    })
+  );
+  assert.match(multiHtml, />班级周报</);
+  assert.match(multiHtml, /复制 · 回复 林晓雨家长/);
+  assert.match(multiHtml, /复制 · 初三周报/);
 });
