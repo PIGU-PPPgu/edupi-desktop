@@ -17,6 +17,7 @@ const {
   formatSpanDurationMs,
   isSafeReadyPackDocxPath,
   notifyUnseenL5PendingRuns,
+  pollL5BackgroundNotificationsOnce,
   rememberNotifiedL5RunIds,
   resolveReadyPackDocxAction,
 } = await jiti.import("./EduPiL5ReadyInbox.tsx");
@@ -299,7 +300,7 @@ test("buildL5ContinueInChatPrompt and extractDueDateFromSummary build clean non-
   assert.equal(extractDueDateFromSummary(["无日期"]), null);
 });
 
-test("L5 native notification dedupe respects LRU cap, quiet hours, and concurrent poll races", async () => {
+test("L5 native notification dedupe respects LRU cap, quiet hours, in-flight release on skipped/failed, and background polling", async () => {
   const pending = [
     sampleInbox().pendingApprovals[0],
     { ...sampleInbox().pendingApprovals[0], runId: "l5-run-001" }, // duplicate in same payload
@@ -326,15 +327,46 @@ test("L5 native notification dedupe respects LRU cap, quiet hours, and concurren
         calls.push(opts);
         return "attempted";
       },
-      sessionSeen: new Set(),
+      inFlight: new Set(),
     }),
     0
   );
   assert.equal(calls.length, 0);
   assert.deepEqual(persisted, []);
 
-  // Concurrent calls for the same unseen run send strictly one OS notification
-  const sharedSession = new Set();
+  // Focused-then-background: "skipped" and "failed" release in-flight reservation so subsequent background poll delivers once
+  const sharedInFlight = new Set();
+  assert.equal(
+    await notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async () => "skipped",
+      inFlight: sharedInFlight,
+    }),
+    0
+  );
+  assert.equal(sharedInFlight.size, 0);
+  assert.deepEqual(persisted, []);
+
+  assert.equal(
+    await notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async () => "failed",
+      inFlight: sharedInFlight,
+    }),
+    0
+  );
+  assert.equal(sharedInFlight.size, 0);
+  assert.deepEqual(persisted, []);
+
+  // Concurrent calls for the same unseen run while backgrounded send strictly one OS notification
   const [n1, n2] = await Promise.all([
     notifyUnseenL5PendingRuns(sampleInbox(), {
       isDesktop: () => true,
@@ -347,7 +379,7 @@ test("L5 native notification dedupe respects LRU cap, quiet hours, and concurren
         calls.push(opts);
         return "attempted";
       },
-      sessionSeen: sharedSession,
+      inFlight: sharedInFlight,
     }),
     notifyUnseenL5PendingRuns(sampleInbox(), {
       isDesktop: () => true,
@@ -359,15 +391,16 @@ test("L5 native notification dedupe respects LRU cap, quiet hours, and concurren
         calls.push(opts);
         return "attempted";
       },
-      sessionSeen: sharedSession,
+      inFlight: sharedInFlight,
     }),
   ]);
   assert.equal(n1 + n2, 1);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].title, "EduPi 已为你备好");
   assert.deepEqual(persisted, ["l5-run-001"]);
+  assert.equal(sharedInFlight.size, 0);
 
-  // Subsequent restart (fresh sessionSeen) still skips persisted runId
+  // Subsequent restart (fresh inFlight) still skips persisted runId
   assert.equal(
     await notifyUnseenL5PendingRuns(sampleInbox(), {
       isDesktop: () => true,
@@ -379,9 +412,64 @@ test("L5 native notification dedupe respects LRU cap, quiet hours, and concurren
         calls.push(opts);
         return "attempted";
       },
-      sessionSeen: new Set(),
+      inFlight: new Set(),
     }),
     0
   );
   assert.equal(calls.length, 1);
+
+  // Background poller skips fetch when focused, and discovers + delivers when hidden/backgrounded
+  let fetchCount = 0;
+  let deliveredCount = 0;
+  assert.equal(
+    await pollL5BackgroundNotificationsOnce({
+      isDesktop: () => true,
+      notificationsEnabled: () => true,
+      isBackgrounded: () => false,
+      fetchInbox: async () => {
+        fetchCount++;
+        return sampleInbox();
+      },
+      notifyInbox: async () => {
+        deliveredCount++;
+        return 1;
+      },
+    }),
+    0
+  );
+  assert.equal(fetchCount, 0);
+
+  assert.equal(
+    await pollL5BackgroundNotificationsOnce({
+      isDesktop: () => true,
+      notificationsEnabled: () => true,
+      isBackgrounded: () => true,
+      fetchInbox: async () => {
+        fetchCount++;
+        return sampleInbox({
+          pendingApprovals: [{ ...sampleInbox().pendingApprovals[0], runId: "l5-run-bg-1" }],
+        });
+      },
+      notifyInbox: async (snap) => {
+        const sent = await notifyUnseenL5PendingRuns(snap, {
+          isDesktop: () => true,
+          readSeen: () => persisted,
+          writeSeen: (ids) => {
+            persisted = ids;
+          },
+          notify: async (opts) => {
+            calls.push(opts);
+            return "attempted";
+          },
+          inFlight: new Set(),
+        });
+        deliveredCount += sent;
+        return sent;
+      },
+    }),
+    1
+  );
+  assert.equal(fetchCount, 1);
+  assert.equal(deliveredCount, 1);
+  assert.deepEqual(persisted, ["l5-run-001", "l5-run-bg-1"]);
 });

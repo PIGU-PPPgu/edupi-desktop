@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { APP_PREF_KEYS, getPrefJson, setPrefJson } from "@/lib/app-prefs";
 import { downloadUrlAsFile, openPathNative, privateModelApiHeaders } from "@/lib/desktop-native";
-import { notifyDesktop } from "@/lib/desktop-notify";
+import { desktopNotificationsEnabled, notifyDesktop } from "@/lib/desktop-notify";
 import { isTauriDesktop } from "@/lib/desktop-updater";
 import {
   emptyOfflineL5Inbox,
@@ -24,7 +24,7 @@ export interface EduPiL5ReadyInboxProps {
 }
 
 const MAX_NOTIFIED_L5_RUN_IDS = 100;
-const sessionAttemptedL5NotifIds = new Set<string>();
+const inFlightL5NotifIds = new Set<string>();
 
 const L5_PROTOCOL_LABELS: Record<string, string> = {
   "openai-completions": "OpenAI 兼容",
@@ -183,7 +183,6 @@ export function markL5PendingRunsSeen(pending: readonly L5PendingApprovalItem[])
     .map((item) => (typeof item?.runId === "string" ? item.runId.trim() : ""))
     .filter(Boolean);
   if (ids.length === 0) return;
-  for (const id of ids) sessionAttemptedL5NotifIds.add(id);
   const existing = readPersistedNotifiedL5RunIds();
   const next = rememberNotifiedL5RunIds(existing, ids);
   if (next.length !== existing.length || next.some((id, idx) => id !== existing[idx])) {
@@ -198,7 +197,7 @@ export async function notifyUnseenL5PendingRuns(
     readSeen?: () => string[];
     writeSeen?: (ids: string[]) => void;
     notify?: typeof notifyDesktop;
-    sessionSeen?: Set<string>;
+    inFlight?: Set<string>;
   }
 ): Promise<number> {
   if (!inbox || !inbox.connected || inbox.quietHoursActive) return 0;
@@ -211,14 +210,14 @@ export async function notifyUnseenL5PendingRuns(
   const writeSeen =
     deps?.writeSeen ?? ((ids: string[]) => setPrefJson(APP_PREF_KEYS.edupiL5NotifiedRunIds, ids));
   const send = deps?.notify ?? notifyDesktop;
-  const sessionSeen = deps?.sessionSeen ?? sessionAttemptedL5NotifIds;
+  const inFlight = deps?.inFlight ?? inFlightL5NotifIds;
 
   const persisted = readSeen();
-  const unseen = collectUnnotifiedL5PendingRuns(pending, [...persisted, ...sessionSeen]);
+  const unseen = collectUnnotifiedL5PendingRuns(pending, [...persisted, ...inFlight]);
   if (unseen.length === 0) return 0;
 
   const unseenIds = unseen.map((item) => item.runId.trim());
-  for (const id of unseenIds) sessionSeen.add(id);
+  for (const id of unseenIds) inFlight.add(id);
 
   let body: string;
   if (unseen.length === 1) {
@@ -233,15 +232,92 @@ export async function notifyUnseenL5PendingRuns(
     body = `已备好 ${unseen.length} 项待确认材料，点击查看`;
   }
 
-  const outcome = await send({
-    title: "EduPi 已为你备好",
-    body,
-  });
-  if (outcome === "attempted") {
-    writeSeen(rememberNotifiedL5RunIds(persisted, unseenIds));
-    return unseen.length;
+  try {
+    const outcome = await send({
+      title: "EduPi 已为你备好",
+      body,
+    });
+    if (outcome === "attempted") {
+      writeSeen(rememberNotifiedL5RunIds(readSeen(), unseenIds));
+      return unseen.length;
+    }
+    return 0;
+  } finally {
+    for (const id of unseenIds) inFlight.delete(id);
   }
-  return 0;
+}
+
+export async function pollL5BackgroundNotificationsOnce(deps?: {
+  signal?: AbortSignal;
+  isDesktop?: () => boolean;
+  notificationsEnabled?: () => boolean;
+  isBackgrounded?: () => boolean;
+  fetchInbox?: (signal?: AbortSignal) => Promise<L5EngineInboxSnapshot | null>;
+  notifyInbox?: (inbox: L5EngineInboxSnapshot) => Promise<number>;
+}): Promise<number> {
+  const checkDesktop = deps?.isDesktop ?? isTauriDesktop;
+  const checkEnabled = deps?.notificationsEnabled ?? desktopNotificationsEnabled;
+  const checkBackgrounded =
+    deps?.isBackgrounded ??
+    (() =>
+      typeof document !== "undefined" &&
+      (document.visibilityState === "hidden" || !document.hasFocus()));
+  if (!checkDesktop() || !checkEnabled() || !checkBackgrounded()) return 0;
+  const loadInbox = deps?.fetchInbox ?? fetchL5InboxAuthorized;
+  const snapshot = await loadInbox(deps?.signal);
+  if (deps?.signal?.aborted || !snapshot?.connected) return 0;
+  if (!checkEnabled() || !checkBackgrounded()) return 0;
+  const deliver = deps?.notifyInbox ?? notifyUnseenL5PendingRuns;
+  return await deliver(snapshot);
+}
+
+/**
+ * Keep L5 native notification discovery running at the AppShell root even when
+ * the WebView is hidden/minimized or the chat proactive hub is unmounted.
+ */
+export function useEduPiL5BackgroundNotifications(intervalMs = 30_000): void {
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+
+    const scheduleNext = () => {
+      if (controller.signal.aborted) return;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => void runPoll(), intervalMs);
+    };
+
+    const runPoll = async () => {
+      if (controller.signal.aborted || running) return;
+      running = true;
+      try {
+        await pollL5BackgroundNotificationsOnce({ signal: controller.signal });
+      } catch {
+        // Non-fatal: the persistent inbox remains available on foreground return.
+      } finally {
+        running = false;
+        scheduleNext();
+      }
+    };
+
+    const onBackgroundTransition = () => {
+      if (document.visibilityState === "hidden" || !document.hasFocus()) {
+        void runPoll();
+      }
+    };
+
+    window.addEventListener("blur", onBackgroundTransition);
+    document.addEventListener("visibilitychange", onBackgroundTransition);
+    scheduleNext();
+
+    return () => {
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+      window.removeEventListener("blur", onBackgroundTransition);
+      document.removeEventListener("visibilitychange", onBackgroundTransition);
+    };
+  }, [intervalMs]);
 }
 
 export function formatL5LearnedPreferenceLabels(

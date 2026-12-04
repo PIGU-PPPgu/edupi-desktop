@@ -14,6 +14,7 @@ import { SessionSidebar } from "./SessionSidebar";
 import { EduPiAdminPanel, type AdminSectionId } from "./EduPiAdminPanel";
 import { EduPiEducationPanel } from "./EduPiEducationPanel";
 import { EduPiReminderInbox } from "./EduPiReminderInbox";
+import { useEduPiL5BackgroundNotifications } from "./EduPiL5ReadyInbox";
 import { EduPiFirstRunGuide } from "./EduPiFirstRunGuide";
 import { EduPiCloudSync } from "./EduPiCloudSync";
 import { EDUPI_EDUCATION_SCOPE_CHANGED } from "@/lib/edupi-cloud-events";
@@ -1188,6 +1189,7 @@ export function AppShell() {
     catch { inbox(); }
   }, [continueReminder, router]);
   useEduPiReminderNotifications(openReminderNotification);
+  useEduPiL5BackgroundNotifications();
 
   const handleProjectFilesImported = useCallback(() => {
     setExplorerRefreshKey((k) => k + 1);
