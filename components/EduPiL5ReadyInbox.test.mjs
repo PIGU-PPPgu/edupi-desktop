@@ -397,6 +397,7 @@ test("L5 native notification dedupe respects LRU cap, quiet hours, in-flight rel
   assert.equal(n1 + n2, 1);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].title, "EduPi 已为你备好");
+  assert.deepEqual(calls[0].l5Ready, { runId: "l5-run-001" });
   assert.deepEqual(persisted, ["l5-run-001"]);
   assert.equal(sharedInFlight.size, 0);
 
@@ -471,5 +472,30 @@ test("L5 native notification dedupe respects LRU cap, quiet hours, in-flight rel
   );
   assert.equal(fetchCount, 1);
   assert.equal(deliveredCount, 1);
+  assert.deepEqual(calls.at(-1).l5Ready, { runId: "l5-run-bg-1" });
   assert.deepEqual(persisted, ["l5-run-001", "l5-run-bg-1"]);
+
+  // Multi-run grouped notification targets the general "l5-inbox" route
+  const groupedCount = await notifyUnseenL5PendingRuns(
+    sampleInbox({
+      pendingApprovals: [
+        { ...sampleInbox().pendingApprovals[0], runId: "l5-run-multi-a" },
+        { ...sampleInbox().pendingApprovals[0], runId: "l5-run-multi-b" },
+      ],
+    }),
+    {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        calls.push(opts);
+        return "attempted";
+      },
+      inFlight: new Set(),
+    }
+  );
+  assert.equal(groupedCount, 2);
+  assert.deepEqual(calls.at(-1).l5Ready, { runId: "l5-inbox" });
 });

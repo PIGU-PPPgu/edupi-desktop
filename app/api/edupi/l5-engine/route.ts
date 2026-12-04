@@ -24,6 +24,7 @@ import {
   taskBoardContentHash,
   type TaskBoardCommand,
 } from "@/lib/edupi-task-board-command";
+import { registerApprovedL5TaskArtifacts } from "@/lib/edupi-l5-task-link";
 import { hasJsonContentType } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
@@ -402,10 +403,23 @@ export async function POST(request: Request) {
             const cmdRes = await issueTaskBoardCommand(command, {
               envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
             });
+            const artifactReg = await registerApprovedL5TaskArtifacts({
+              taskId,
+              clientUuid,
+              artifactNames: [docxName, mdName].filter(Boolean),
+              clientOpts,
+            }).catch((regErr) => ({
+              artifacts: [],
+              warnings: [regErr instanceof Error ? regErr.message : "产物关联暂不可用"],
+            }));
             responseBody.linkedTask = {
               taskId,
               title: rawTitle,
               replayed: Boolean(cmdRes.replayed),
+              artifacts: artifactReg.artifacts,
+              ...(artifactReg.warnings.length > 0
+                ? { artifactWarning: artifactReg.warnings.join("；") }
+                : {}),
             };
           }
         } catch (linkErr) {

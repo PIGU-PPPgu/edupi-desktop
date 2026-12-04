@@ -3036,6 +3036,7 @@ pub fn run() {
         .manage(computer_use::ComputerUseState::new())
         .invoke_handler(tauri::generate_handler![
             reminder_notification::send_reminder_notification,
+            reminder_notification::send_l5_ready_notification,
             reminder_notification::get_notification_permission_status,
             reminder_notification::take_pending_reminder_open,
             get_desktop_api_token,

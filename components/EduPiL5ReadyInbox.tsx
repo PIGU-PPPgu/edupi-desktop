@@ -236,6 +236,7 @@ export async function notifyUnseenL5PendingRuns(
     const outcome = await send({
       title: "EduPi 已为你备好",
       body,
+      l5Ready: { runId: unseen.length === 1 ? unseenIds[0] : "l5-inbox" },
     });
     if (outcome === "attempted") {
       writeSeen(rememberNotifiedL5RunIds(readSeen(), unseenIds));
@@ -536,7 +537,13 @@ export function EduPiL5ReadyInbox({
           suspendPayload?: { revision?: number } | null;
         } | null;
         rewriteError?: string | null;
-        linkedTask?: { taskId?: string; title?: string; replayed?: boolean } | null;
+        linkedTask?: {
+          taskId?: string;
+          title?: string;
+          replayed?: boolean;
+          artifacts?: Array<{ artifactId: string; title: string; relativePath: string }>;
+          artifactWarning?: string;
+        } | null;
         linkedTaskError?: string | null;
       };
       if (!response.ok || !result.ok) {
@@ -565,9 +572,19 @@ export function EduPiL5ReadyInbox({
         }
       } else if (decision === "approve") {
         if (result.linkedTask?.taskId) {
+          const linkedCount = Array.isArray(result.linkedTask.artifacts)
+            ? result.linkedTask.artifacts.length
+            : 0;
+          const baseText = result.linkedTask.replayed
+            ? "已采纳（任务已关联）"
+            : linkedCount > 0
+              ? `已采纳并同步任务（已关联 ${linkedCount} 份成品）`
+              : "已采纳并同步任务";
           setStatusNote({
-            text: result.linkedTask.replayed ? "已采纳（任务已关联）" : "已采纳并同步任务",
-            tone: "ok",
+            text: result.linkedTask.artifactWarning
+              ? `${baseText}；部分成品关联失败`
+              : baseText,
+            tone: result.linkedTask.artifactWarning ? "warn" : "ok",
             taskId: result.linkedTask.taskId,
           });
         } else if (result.linkedTaskError) {
