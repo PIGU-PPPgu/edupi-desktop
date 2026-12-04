@@ -34,6 +34,11 @@ import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
 import { AnimatedParticleLaunch, ToastProvider } from '@/ui';
 import { ensureNotificationSetup } from '@/utils/notifications';
+import {
+  installGlobalJsErrorHandler,
+  reportClientError,
+  setClientErrorContext,
+} from '@/utils/clientErrorReporter';
 import { registerClassroomReviewUploader } from '@/utils/offlineOutbox';
 import {
   attachQueryCachePersistence,
@@ -121,6 +126,7 @@ registerClassroomReviewUploader(async (workspaceId, payload) => {
 });
 
 void SplashScreen.preventAutoHideAsync();
+installGlobalJsErrorHandler();
 
 export const unstable_settings = {
   anchor: '(tabs)',
@@ -128,16 +134,30 @@ export const unstable_settings = {
 
 interface ErrorBoundaryState {
   error: Error | null;
+  reportId: string | null;
 }
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
 > {
-  state: ErrorBoundaryState = { error: null };
+  state: ErrorBoundaryState = { error: null, reportId: null };
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return { error };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    void reportClientError({
+      error,
+      source: 'error_boundary',
+      componentStack: info?.componentStack ?? '',
+      isFatal: true,
+    }).then((reportId) => {
+      if (reportId && this.state.error === error) {
+        this.setState({ reportId });
+      }
+    });
   }
 
   render() {
@@ -148,9 +168,14 @@ class AppErrorBoundary extends React.Component<
           <Text style={styles.boundaryMessage} numberOfLines={4}>
             {this.state.error.message || '请点击下方按钮重新加载。'}
           </Text>
+          {this.state.reportId ? (
+            <Text style={styles.boundaryCode} selectable>
+              错误编号：{this.state.reportId}
+            </Text>
+          ) : null}
           <Pressable
             accessibilityRole="button"
-            onPress={() => this.setState({ error: null })}
+            onPress={() => this.setState({ error: null, reportId: null })}
             style={styles.boundaryBtn}>
             <Text style={styles.boundaryBtnText}>重新加载</Text>
           </Pressable>
@@ -166,6 +191,11 @@ function RootNavigator() {
   const { colors, isDark } = useTheme();
   const segments = useSegments();
   const router = useRouter();
+
+  const routePath = segments.length > 0 ? `/${segments.join('/')}` : '/';
+  useEffect(() => {
+    setClientErrorContext({ workspaceId, routePath });
+  }, [workspaceId, routePath]);
 
   const inLogin = segments[0] === 'login';
   const [launchDismissed, setLaunchDismissed] = useState(false);
@@ -561,6 +591,11 @@ const styles = StyleSheet.create({
   boundaryMessage: {
     fontSize: 14,
     color: '#5A564E',
+    textAlign: 'center',
+  },
+  boundaryCode: {
+    fontSize: 12,
+    color: '#8A8479',
     textAlign: 'center',
   },
   boundaryBtn: {

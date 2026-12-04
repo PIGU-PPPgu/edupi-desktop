@@ -24,6 +24,11 @@ import {
   rankWorkspaceSkillsForTurn,
   resolveWorkspaceSkill,
 } from "./core-v2-engine.ts";
+import {
+  buildClientErrorFingerprint,
+  normalizeClientErrorPayload,
+  scrubClientErrorText,
+} from "./client-errors.ts";
 
 // Helper mirroring harness.ts `userExplicitlyRequestedWordOutput` (imported lazily without Deno runtime deps)
 function userExplicitlyRequestedWordOutput(latestUserText) {
@@ -341,4 +346,50 @@ test("M74 Skill auto-injection: never hidden by matched Core skill and never cro
   assert.ok(block.includes("已自动激活的专属教学 Skill"), "Synced skill section must NOT be skipped");
   assert.ok(block.includes("sync-edu-latex-studio"), "sync-edu-latex-studio auto-injected");
   assert.ok(block.includes("sync-edu-skill-19"), "19th synced skill must NOT be sliced off by 17 builtins");
+});
+
+test("M75 Client error telemetry: secret scrubbing, UUID-stable fingerprinting, and validation", () => {
+  const raw =
+    "Failed fetch https://x.example/a?token=supersecret123&apikey=abc with Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sigval123 and sk-abcdefghijklmnopqrstuvwxyz";
+  const cleaned = scrubClientErrorText(raw, 400);
+  assert.equal(cleaned.includes("supersecret123"), false);
+  assert.equal(cleaned.includes("eyJhbGciOi"), false);
+  assert.equal(cleaned.includes("sk-abcdef"), false);
+  assert.ok(cleaned.includes("token=<redacted>"));
+  assert.ok(cleaned.includes("Bearer <redacted>"));
+  assert.ok(cleaned.includes("sk-<redacted>"));
+
+  const fp1 = buildClientErrorFingerprint({
+    source: "error_boundary",
+    errorName: "TypeError",
+    errorMessage: "Cannot read chat 03993cf6-eb11-4039-a161-09060a5a2d85 at item 123456",
+    routePath: "/chat",
+    topFrame: "in ChatFileCard",
+  });
+  const fp2 = buildClientErrorFingerprint({
+    source: "error_boundary",
+    errorName: "TypeError",
+    errorMessage: "Cannot read chat 30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a at item 998877",
+    routePath: "/chat",
+    topFrame: "in ChatFileCard",
+  });
+  assert.equal(fp1, fp2);
+  assert.ok(fp1.startsWith("fp_"));
+
+  assert.equal(normalizeClientErrorPayload({ error_message: "   " }), null);
+  const norm = normalizeClientErrorPayload({
+    source: "global_js",
+    error_name: "RangeError",
+    error_message: "Invalid time value Bearer secret_tok_999",
+    route_path: "/(tabs)/homeroom",
+    platform: "iOS",
+    app_version: "1.0.0",
+    build_number: "64",
+    is_fatal: true,
+  });
+  assert.ok(norm);
+  assert.equal(norm.source, "global_js");
+  assert.equal(norm.platform, "ios");
+  assert.equal(norm.is_fatal, true);
+  assert.equal(norm.error_message.includes("secret_tok_999"), false);
 });

@@ -1087,6 +1087,103 @@ class TestM73DocPipeline(unittest.TestCase):
         self.assertFalse(chk_bad["ok"])
         self.assertIn("45", chk_bad["errors"][0])
 
+    def test_m75_local_perception_feeder_parsers_and_recursion(self):
+        import sqlite3
+        import tempfile
+        import time as _time
+
+        fp = os.path.join(SCRIPTS_DIR, "edupi-local-perception-feeder.py")
+        sp = importlib.util.spec_from_file_location("edupi_perception_feeder", fp)
+        pf = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(pf)
+
+        # 1. Epoch ms / s / ISO date parsing
+        d_ms, s_ms = pf.parse_epoch_or_iso_date(1764864000000)
+        self.assertIsNotNone(d_ms)
+        self.assertIsNotNone(s_ms)
+        d_iso, _ = pf.parse_epoch_or_iso_date("2026-12-06T09:00:00+08:00")
+        self.assertEqual(d_iso, "2026-12-06")
+
+        # 2. DingTalk todo parser: active uncompleted + recent overdue kept, stale overdue skipped
+        now_ts = 1796400000.0
+        my_tasks = {
+            "data": {
+                "todos": [
+                    {"taskId": "t1", "subject": "提交七年级数学周测卷", "dueTime": int((now_ts + 86400) * 1000), "priority": 40},
+                ]
+            }
+        }
+        overdue = {
+            "data": {
+                "overdue": [
+                    {"taskId": "t2", "subject": "近3天逾期教研汇总", "dueTime": int((now_ts - 3 * 86400) * 1000), "priority": 30},
+                    {"taskId": "t3", "subject": "60天前历史逾期", "dueTime": int((now_ts - 60 * 86400) * 1000), "priority": 20},
+                    {"taskId": "t1", "subject": "重复ID", "dueTime": int((now_ts - 86400) * 1000), "priority": 20},
+                ]
+            }
+        }
+        sigs, stats = pf.parse_dingtalk_todo_payload(my_tasks, overdue, now_ts=now_ts, overdue_window_days=14)
+        refs = [s["source_ref"] for s in sigs]
+        self.assertIn("dws_todo:t1", refs)
+        self.assertIn("dws_todo:t2", refs)
+        self.assertNotIn("dws_todo:t3", refs, "Stale >14d overdue must be skipped for noise control")
+        self.assertEqual(stats["active_uncompleted"], 1)
+        self.assertEqual(stats["overdue_recent"], 1)
+        self.assertEqual(stats["overdue_stale_skipped"], 1)
+
+        # 3. Calendar parser skips cancelled events
+        cal = {
+            "result": {
+                "events": [
+                    {"id": "e1", "summary": "七年级数学集体备课", "start": {"dateTime": "2026-12-07T14:00:00+08:00"}, "status": "confirmed"},
+                    {"id": "e2", "summary": "已取消会议", "start": {"dateTime": "2026-12-07T16:00:00+08:00"}, "status": "cancelled"},
+                ]
+            }
+        }
+        csigs = pf.parse_dingtalk_calendar_payload(cal)
+        self.assertEqual(len(csigs), 1)
+        self.assertEqual(csigs[0]["source_ref"], "dws_cal:e1")
+
+        # 4. Bounded recursive desktop scan picks nested .tex/.docx and prunes node_modules & deep >max_depth
+        with tempfile.TemporaryDirectory() as td:
+            sub = os.path.join(td, "数学备课", "第五章")
+            os.makedirs(sub)
+            with open(os.path.join(sub, "一元一次方程导学案.tex"), "w", encoding="utf-8") as f:
+                f.write("\\documentclass{edupi-handout}\n")
+            nm = os.path.join(td, "node_modules")
+            os.makedirs(nm)
+            with open(os.path.join(nm, "试卷.docx"), "w", encoding="utf-8") as f:
+                f.write("ignored")
+            too_deep = os.path.join(td, "a", "b", "c", "d")
+            os.makedirs(too_deep)
+            with open(os.path.join(too_deep, "期末试卷.pdf"), "w", encoding="utf-8") as f:
+                f.write("too deep")
+            found = pf.scan_desktop_dirs([td], days=7, max_depth=3)
+            self.assertEqual(len(found), 1)
+            self.assertIn("一元一次方程导学案", found[0]["title"])
+
+            # 5. Read-only Desktop L5 SQLite bridge
+            dbp = os.path.join(td, "l5.db")
+            conn = sqlite3.connect(dbp)
+            conn.execute(
+                "CREATE TABLE edupi_mastra_workflow_snapshots (workflow_name TEXT, run_id TEXT, status TEXT, updated_at TEXT)"
+            )
+            now_iso = pf.datetime.datetime.now(tz=pf.CST_TZ).isoformat()
+            conn.execute(
+                "INSERT INTO edupi_mastra_workflow_snapshots VALUES ('morning-brief', 'run_abc', 'suspended', ?)",
+                (now_iso,),
+            )
+            conn.execute(
+                "INSERT INTO edupi_mastra_workflow_snapshots VALUES ('old-job', 'run_done', 'completed', ?)",
+                (now_iso,),
+            )
+            conn.commit()
+            conn.close()
+            ok_l5, l5_sigs = pf.scan_desktop_l5_db(dbp, days=7)
+            self.assertTrue(ok_l5)
+            self.assertEqual(len(l5_sigs), 1)
+            self.assertEqual(l5_sigs[0]["source_ref"], "l5wf:run_abc")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

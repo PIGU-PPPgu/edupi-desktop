@@ -1942,6 +1942,33 @@
 - **未验证条件（明确边界）**：
   - 未直接解密主工作区加密的 DeepSeek API 密钥发起外部实网请求（系统兜底 `magpie` `group/coding-free` 探测超时）；已通过 DeepSeek 官方文档与单测验证 `thinking: {"type": "disabled"}` + `response_format: {"type": "json_object"}` 及 HTTP `400` 回退扩容逻辑。需在 Build 64 对话中实际发送 1 次试卷重排/教案请求确认端到端体验。
 
+### M75：持续感知定时同步（钉钉待办/日程 + 递归桌面 + 桌面 L5 只读桥接）× 云空间 15 分钟增量索引 × `AppErrorBoundary` 崩溃日志上报 × 主干冲突审计（2026-12-05）
+- **状态**：**云端迁移/接口/定时器与本机 LaunchAgent 已上线生效；手机端崩溃上报客户端代码已合入本分支待随 Build 65 发布**。
+- **核心改动**：
+  1. **本机多源持续感知与 LaunchAgent**（`scripts/edupi-local-perception-feeder.py`、`~/Library/LaunchAgents/com.edupi.perception-feeder.plist`）：
+     - 修复原脚本错用 `dws todo list --status uncompleted --json`（`rc=3`）导致 `last_dingtalk_sync_at` 长期为空的问题，改为调用真实 `dws` v1.0.67 子命令：`dws todo +get-my-tasks --status false --role-types executor,creator,participant --size 20 --format json`、`dws todo +overdue --format json`（仅保留近 14 天逾期，跳过超 14 天陈旧项防噪）及 `dws calendar event list`（未来 7 天日程，跳过 `cancelled`）。
+     - `scan_desktop_dirs()` 升级为有界递归（默认 `max_depth=3`，新增 `.tex` 支持，跳过 `.git`/`node_modules`/`.Trash`/`Library`/`Pods`/`venv`/临时与截屏文件）；`ssh` 写入增加 `BatchMode=yes` 与 `timeout=30`。
+     - 新增只读桌面 Core L5 SQLite 桥接 `scan_desktop_l5_db()`（`file:...?mode=ro` 读取 `~/.edupi/l5-engine/state/edupi-l5-engine.db` 挂起/待确认工作流，零写入）与可选 `--emit-l4-chains`（不覆盖 `resolved`/`dismissed` 记录；默认不开启以保持「作业联动」专注作业）。
+     - 安装并启用 `com.edupi.perception-feeder`（每 `1800s` 自动运行，日志仅打印聚合计数写入 `~/Library/Logs/edupi-perception-feeder.log`）。首次 `launchctl kickstart` 捕获后台 `/opt/anaconda3/bin/python3` 访问 `~/Desktop` 受 macOS TCC 权限阻塞（`PID 34580` 无子进程挂起），已清理该进程并将自动后台目录改为无 TCC 阻断的 `~/.edupi/output`（保留 `--with-dingtalk --with-desktop-l5`）；`~/Desktop` / `~/Documents` / `~/Downloads` 可在终端手动同步（已实跑写入 `12` 份）或在系统设置授权后加入 plist。
+  2. **云空间自动增量索引定时器**（WorkClaw `/etc/systemd/system/edupi-bucket-indexer.{service,timer}`）：
+     - 启用每 15 分钟增量执行 `/srv/edupi-doc-studio/edupi-bucket-indexer.py --workspace 03993cf6-eb11-4039-a161-09060a5a2d85`（复用 `sha256 + size_bytes` 跳过逻辑，`Persistent=true`，`TimeoutStartSec=120`）。
+  3. **`AppErrorBoundary` + 全局 JS 异常崩溃上报**（`supabase/migrations/20261205030000_edupi_mobile_client_errors.sql`、`supabase/functions/edupi-mobile-chat/client-errors.ts`、`index.ts`、`mobile/src/utils/clientErrorReporter.ts`、`mobile/src/app/_layout.tsx`）：
+     - 新增增量迁移 `edupi.mobile_client_errors`（外键 `REFERENCES edupi.workspaces(id)`，不改动既有已部署迁移字节），配置 RLS（`edupi.is_workspace_member(workspace_id)`）与 `authenticated`/`service_role` 授权。
+     - `edupi-mobile-chat` 新增 `POST action="report_client_error"`（脱敏 Bearer/JWT/`sk-`/URL 令牌，按 UUID/长数字归一化指纹 24h 内聚合 `occurrence_count`）与 `GET ?mode=client_errors&limit=...`（首测捕获 `url.searchParams` 导致 503，已修正为 `params.get("limit")` 并重部署验证通过）。
+     - 手机端新增 `clientErrorReporter.ts`（30s 客户端去重、令牌脱敏、5s 超时静默上报、全局 `ErrorUtils` 监听），`AppErrorBoundary.componentDidCatch` 接入上报并在兜底页显示可复制的短「错误编号」。
+  4. **`origin/main`（Wave C Core `895a1480` / `v0.3.130` `c11a0ccf`）只读合并冲突审计**：
+     - `origin/main...HEAD` 分叉 `67 / 127`；只读 `git merge-tree --write-tree --name-only origin/main HEAD` 仅 **1 个文件冲突**：`components/EduPiWorkspaceViews.tsx`（`app/edupi-home-launchpad.css` 与 `supabase/contract-alignment.test.mjs` 可自动合并）。因主仓 `codex/desktop-ui-motion-20261028` 正被并发对话修改，本轮未触碰主仓也未执行合并。
+- **验证证据（2026-12-05）**：
+  - 本地检查：Python `test_m73_doc_pipeline.py` **`18/18`** 通过；Node **`24/24`** 通过（`m73-l4-and-space.test.mjs` `6/6`、`classroomStudioLogic.test.mjs` `8/8`、`supabase/contract-alignment.test.mjs` `10/10`）；Edge TS 语法转译通过；`mobile` `npx tsc --noEmit` `0` 错误、`eslint _layout.tsx clientErrorReporter.ts --max-warnings 0` `0` 错误 `0` 警告；密钥/品牌词扫描 `SCAN_HITS=0`。
+  - WorkClaw 实测：`edupi.mobile_client_errors` 迁移与 PostgREST `HTTP 200`；`edupi-bucket-indexer.timer` `active`，首跑抓到 2 份新增文件（`indexed=2, skipped=56`，总 `58` 份 / `14,485,354 B`，CPU `573ms`）；官方 GoTrue 临时隔离 QA 账号 E2E 验证 `POST report_client_error` 双次不同 UUID/密钥请求聚合成 1 条（`occ=2`、`Bearer <redacted>` / `sk-<redacted>`）+ `GET ?mode=client_errors` 读回一致，测后删除记录与临时账号（`REMAINING_QA_ROWS=0`）。
+  - 本机感知与 LaunchAgent 实测：终端连续两次实跑含 `~/Desktop ~/Documents ~/Downloads` 幂等（`inbox=22`：`desktop=12` + `dingtalk=10`，其中 `active_uncompleted=20`、`overdue_recent=2`、跳过 `27` 条超 14 天旧逾期、`calendar_upcoming=0`、`l5_ok=True`）；`plutil -lint` `OK`，修正 TCC 后 `launchctl kickstart` `6s` 完成（`last exit code = 0`、`NO_HUNG_FEEDER_PROC`、`dingtalk_ok=True`、`l5_ok=True`、`inbox=22`、`last_desktop_sync_at` 与 `last_dingtalk_sync_at` 刷新至 `2026-12-05 03:06 CST`）。
+- **未验证条件（明确边界）**：
+  - 手机端 `AppErrorBoundary` 客户端上报代码需随下一次 TestFlight 包（Build 65）安装后生效（本轮未提前打 Xcode 包）。
+  - 后台 `launchd` 自动扫描 `~/Desktop` / `~/Documents` / `~/Downloads` 需先在 macOS 系统设置授予 Python「文件与文件夹」权限后再加入 plist。
+  - `edupi-cos-backup.timer` 预计于 `2026-12-05 03:30:52 CST` 执行首次定时备份。
+  - `codex/mobile-rebuild-20261122` 合并 `origin/main` 需在实机验收及主仓并发改动提交后解决 `components/EduPiWorkspaceViews.tsx` 冲突。
+
+
 
 
 

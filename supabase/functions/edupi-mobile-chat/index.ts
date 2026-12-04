@@ -39,6 +39,7 @@ import {
   workspaceSpaceId,
   type BucketIndexedFile,
 } from "./bucket-spaces.ts";
+import { normalizeClientErrorPayload } from "./client-errors.ts";
 import {
   appendHomeworkEvidenceToComments,
   applyHomeworkPointsBatch,
@@ -3276,6 +3277,23 @@ async function handleGet(request: Request): Promise<Response> {
 
   if (mode === "app_release") {
     return json(await getLatestAppRelease(context.adminDb));
+  }
+
+  if (mode === "client_errors") {
+    const rawLimit = Number(params.get("limit") || "30");
+    const lim = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.trunc(rawLimit))) : 30;
+    const { data, error } = await context.adminDb
+      .from("mobile_client_errors")
+      .select(
+        "report_id,source,fingerprint,error_name,error_message,component_stack,stack_trace,route_path,app_version,build_number,platform,os_version,is_fatal,occurrence_count,first_seen_at,last_seen_at",
+      )
+      .eq("workspace_id", context.workspaceId)
+      .order("last_seen_at", { ascending: false })
+      .limit(lim);
+    if (error) {
+      throw new ApiError(503, "client_errors_unavailable", `客户端错误日志读取失败：${error.message}`);
+    }
+    return json({ ok: true, count: (data || []).length, errors: data || [] });
   }
 
   if (mode === "beta_admin") {
@@ -11010,6 +11028,83 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       .single();
     if (sErr) throw new ApiError(500, "db_error", `写入外部感知事件失败：${sErr.message}`);
     return json({ ok: true, chain: saved, external_send: false });
+  }
+
+  // Mobile client crash telemetry (M75): sanitized, fingerprint-deduplicated within 24h window
+  if (action === "report_client_error") {
+    const norm = normalizeClientErrorPayload(body);
+    if (!norm) {
+      throw new ApiError(400, "missing_error_message", "缺少 error_message");
+    }
+    const nowIso = new Date().toISOString();
+    const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const { data: existing } = await context.adminDb
+      .from("mobile_client_errors")
+      .select("report_id,occurrence_count")
+      .eq("workspace_id", context.workspaceId)
+      .eq("fingerprint", norm.fingerprint)
+      .gte("last_seen_at", cutoffIso)
+      .order("last_seen_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (existing?.report_id) {
+      const nextCount = Math.max(1, Number(existing.occurrence_count || 1)) + 1;
+      const { error: uErr } = await context.adminDb
+        .from("mobile_client_errors")
+        .update({
+          occurrence_count: nextCount,
+          last_seen_at: nowIso,
+          app_version: norm.app_version || undefined,
+          build_number: norm.build_number || undefined,
+          os_version: norm.os_version || undefined,
+        })
+        .eq("report_id", existing.report_id);
+      if (uErr) {
+        throw new ApiError(500, "db_error", `更新错误记录失败：${uErr.message}`);
+      }
+      return json({
+        ok: true,
+        report_id: existing.report_id,
+        fingerprint: norm.fingerprint,
+        deduplicated: true,
+        occurrence_count: nextCount,
+      });
+    }
+
+    const reportId = `err_${norm.fingerprint.slice(3, 11)}_${Date.now().toString(36).slice(-4)}`;
+    const { error: iErr } = await context.adminDb
+      .from("mobile_client_errors")
+      .insert({
+        report_id: reportId,
+        workspace_id: context.workspaceId,
+        user_id: context.user.id || null,
+        source: norm.source,
+        fingerprint: norm.fingerprint,
+        error_name: norm.error_name,
+        error_message: norm.error_message,
+        component_stack: norm.component_stack,
+        stack_trace: norm.stack_trace,
+        route_path: norm.route_path,
+        app_version: norm.app_version,
+        build_number: norm.build_number,
+        platform: norm.platform,
+        os_version: norm.os_version,
+        is_fatal: norm.is_fatal,
+        occurrence_count: 1,
+        first_seen_at: nowIso,
+        last_seen_at: nowIso,
+      });
+    if (iErr) {
+      throw new ApiError(500, "db_error", `写入错误记录失败：${iErr.message}`);
+    }
+    return json({
+      ok: true,
+      report_id: reportId,
+      fingerprint: norm.fingerprint,
+      deduplicated: false,
+      occurrence_count: 1,
+    });
   }
 
   if (action === "bucket_trash_object" || action === "bucket_restore_object") {
