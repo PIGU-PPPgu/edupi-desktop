@@ -317,14 +317,15 @@ export function buildClassroomGradesPerceptionEvents(
       .filter((item): item is { name: string; val: number; max: number } => item !== null);
     if (numericScores.length === 0 && (before === null || after === null)) continue;
 
-    // Core comparePairs always reports percent_delta on the 0..100 percentage-point scale.
-    const dropRatio = hasMaxScoreChanged
-      ? percentDelta !== null
+    // Core comparePairs always reports percent_delta on the 0..100 percentage-point scale over
+    // the common compared subjects, so prefer it whenever available (covers both MAX_SCORE_CHANGED
+    // and newly added subjects absent from the baseline).
+    const dropRatio =
+      percentDelta !== null
         ? -percentDelta / 100
-        : 0
-      : delta !== null && totalMax > 0
-        ? -delta / totalMax
-        : 0;
+        : !hasMaxScoreChanged && delta !== null && totalMax > 0
+          ? -delta / totalMax
+          : 0;
     const isDrop = hasMaxScoreChanged
       ? dropRatio >= 0.1
       : delta !== null && (delta <= -10 || dropRatio >= 0.1);
