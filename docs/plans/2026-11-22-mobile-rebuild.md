@@ -1868,8 +1868,8 @@
   - App Store Connect 端 `1.0.0 (63)` 已完成上传并进入苹果服务端处理阶段，需等待苹果处理完毕后方可安装。
   - 703 班家长会汇总快照截至 `2026-10-14`（已超 14 天），页面已显式标黄提示，开会前需重新同步最新学情。
 
-### M73 菁优 Word 解析与默认 PDF × iOS 预览返回键 × 真验算质检 × Agent Bucket Space × 智学网 L4 联动（TestFlight `1.0.0 (64)` 已归档待上传，2026-12-04）
-- **状态**：**云端迁移、接口部署、`/usr/local/bin/` 文档服务同步、Agent Bucket Space 索引与每日备份定时器、隔离测试空间端到端验收、真实 48 公式回归及 Release `.xcarchive` 归档均已完成；TestFlight `exportArchive` 因本机 Xcode Team `BY3XZG2839` Apple 账号会话过期暂为外部阻塞（`edupi.app_releases` Build `64` 暂未写入，待上传成功后写入）**。
+### M73 菁优 Word 解析与默认 PDF × iOS 预览返回键 × 真验算质检 × Agent Bucket Space × 智学网 L4 联动（TestFlight `1.0.0 (64)`，2026-12-04）
+- **状态**：**云端迁移、接口部署、`/usr/local/bin/` 文档服务同步、Agent Bucket Space 索引与每日备份定时器、隔离测试空间端到端验收、真实 48 公式回归、TestFlight `1.0.0 (64)` 上传及 `edupi.app_releases` Build `64` 登记均已完成（待 iPhone 实机安装验收）**。
 - **改动清单**：
   1. **Word 公式提取、QuickLook 兼容与默认 LaTeX PDF 路由**（`scripts/edupi_latex_workflow.py`、`scripts/edupi-doc-studio.py`、`supabase/functions/edupi-mobile-chat/harness.ts`）：
      - 新增 `omml_to_latex()` 与 `extract_paragraph_text_with_latex()`（兼容标准 `<w:p><m:oMath>` 与菁优网/WPS/Aspose 导出的 **`<w:r><m:oMath>`** 嵌套结构，只读 `<mc:Choice>` 跳过 `<mc:Fallback>`），接入 `parse_document_bytes()` 并返回 `formula_count`。
@@ -1902,14 +1902,10 @@
   - 线上隔离 QA（`30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`，全虚构姓名）实测 `M73_QA_E2E_ALL_PASSED`：检测→积分入账/幂等/撤销/反馈权重→评语沉淀→零姓名家长会刷新→`reminder_notifications` 真实落库→外部感知写入→云空间搜索/回收站/恢复/配额调整全过，测后 `REMAINING_QA_ROWS=0`。
   - 主工作区只读/待确认核对：生成最近 3 次真实 `703班` 作业联动（均为待确认项，未自动修改班务数据）；云空间检索 `去分母` 命中 `18` 条；本机感知刷新 `last_desktop_sync_at = 2026-12-04 20:33:15 CST`；L4 定时扫描活跃工作区 `3/32`。
   - 隐私与安全扫描（30 个变更文件对照线上 52 名真实学生名册）：`real_name_hits=0`、`diff_secrets=0`、`untracked_secrets=[]`、`brand_hits=[]`、`jargon_hits=[]`。
-  - iOS 构建与清理：`expo prebuild` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / `1.0.0 (64)`）→ **`** ARCHIVE SUCCEEDED **`**；已删除 `mobile/ios/` 释放 **`701M`**（磁盘可用 `603Gi`）。
-- **待清理临时保留产物**：
-  - 路径：`/tmp/edupi-tf-archive-b64`（`237M`，含 `EduPi.xcarchive` 与 `ExportOptions.plist`）
-  - 用途：用户在 Xcode 重新登录 Team `BY3XZG2839` 后直接执行 `xcodebuild -exportArchive` 上传 TestFlight `1.0.0 (64)`（免 3 分钟重编）。
-  - 清理条件：TestFlight 上传成功并写入 `edupi.app_releases` Build `64` 后立即 `rm -rf /tmp/edupi-tf-archive-b64`。
-- **外部阻塞与未验证条件**：
-  - **外部阻塞**：`xcodebuild -exportArchive` 返回 `Failed to Use Accounts`（`BY3XZG2839` 的 Xcode Apple 账号会话已过期，与 Build 5/9/14 一致），需用户在 Xcode → Settings → Accounts 重新登录后上传。
-  - 实体 iPhone 安装 Build `64` 后的 QuickLook 常显「返回/分享」栏、「作业联动」与「云空间」触控与深浅色、真实上传菁优 `.docx` 后默认 PDF 端到端链路，以及次日腾讯云 `SMH-*` 试用期账单核对均待后续确认。
+  - iOS 构建、上传与清理：`expo prebuild` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / `1.0.0 (64)`）→ **`** ARCHIVE SUCCEEDED **`**；用户重新登录 Xcode Team `BY3XZG2839` 后执行 `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`TESTFLIGHT_B64_UPLOAD_OK 2026-12-04 21:54:27 +0800`）；已写入 `edupi.app_releases` Build `64`；已核对 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701M`）与 `/tmp/edupi-tf-archive-b64/`（`236M`），累计释放 **`937M`**（磁盘可用 `602Gi`）。
+- **未验证条件（明确边界）**：
+  - App Store Connect 端 `1.0.0 (64)` 已上传并进入苹果服务端处理阶段，需等待处理完毕后安装。
+  - 实体 iPhone 安装 Build `64` 后的原生 QuickLook 常显「返回/分享」栏、「作业联动」与「云空间」触控与深浅色、真实上传菁优 `.docx` 后默认 PDF 端到端链路，以及次日腾讯云 `SMH-*` 试用期账单核对均待后续确认。
 
 
 
