@@ -564,7 +564,11 @@ test("Wave C: POST manage_preference validates inputs and forwards upsert/delete
       400
     );
     assert.equal(
-      (await sendPref({ operation: "restore_category", category: "nonexistent" })).status,
+      (await sendPref({ operation: "restore_category", category: "bad category!" })).status,
+      400
+    );
+    assert.equal(
+      (await sendPref({ operation: "restore_category", category: "../escape" })).status,
       400
     );
     assert.equal(received.length, 0, "Invalid requests must not reach daemon");
@@ -605,7 +609,7 @@ test("Wave C: POST manage_preference validates inputs and forwards upsert/delete
       prefValue: "冲刺",
     });
 
-    // Valid restore_category
+    // Valid restore_category (both canonical Wave C and legacy persisted category identifiers)
     const rstRes = await sendPref({
       operation: "restore_category",
       category: "weekly_class_brief",
@@ -614,6 +618,15 @@ test("Wave C: POST manage_preference validates inputs and forwards upsert/delete
     assert.deepEqual(received.at(-1).body, {
       action: "restore_category",
       category: "weekly_class_brief",
+    });
+    const rstLegacyRes = await sendPref({
+      operation: "restore_category",
+      category: "parent_meeting",
+    });
+    assert.equal(rstLegacyRes.status, 200);
+    assert.deepEqual(received.at(-1).body, {
+      action: "restore_category",
+      category: "parent_meeting",
     });
   } finally {
     if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;

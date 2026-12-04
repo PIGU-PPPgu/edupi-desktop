@@ -664,8 +664,10 @@ export async function POST(request: Request) {
       }
 
       if (operation === "restore_category") {
-        const category = optString(body.category, 48);
-        if (!category || !ALLOWED_DELIVERABLE_CATEGORIES.has(category)) {
+        // Allow both canonical Wave C categories and previously persisted legacy identifiers
+        // (e.g. "parent_meeting", "exam_prep"); daemon validates against known + stored dismissals.
+        const category = optString(body.category, 80);
+        if (!category || !/^[a-zA-Z0-9_:-]{1,80}$/.test(category)) {
           return badReq("无效的待恢复类别");
         }
         const result = await postL5EngineAction(
