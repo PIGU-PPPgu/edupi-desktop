@@ -24,10 +24,54 @@ export interface L5TokenSummary {
   byTier?: Record<string, L5TokenTierStats>;
 }
 
+export type L5DeliverableCategory =
+  | "parent_meeting_pack"
+  | "admin_followup_table"
+  | "exam_prep_review"
+  | "lesson_prep"
+  | "parent_dm_reply"
+  | "weekly_class_brief";
+
+export interface L5CopyableDraftItem {
+  id: string;
+  category: string;
+  label: string;
+  recipientHint?: string;
+  text: string;
+  external_send: false;
+}
+
+export interface L5TeacherStyleProfile {
+  tone: string;
+  structureStyle: string;
+  maxParentOutlineBullets: number | null;
+  maxDmReplyChars: number | null;
+  forbiddenPhrases: string[];
+  preferredAngles: string[];
+  suppressExamSuggestionsFridayAfternoon: boolean;
+  dismissedCategories: string[];
+}
+
+export interface L5StyleMemoryItem {
+  id: number;
+  teacherId: string;
+  scope: string;
+  polarity: "prefer" | "avoid" | "rule";
+  summary: string;
+  sourceFeedback: string;
+  decision: string;
+  hitCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface L5SuspendPayload {
   workflowNotice: string;
   teacherId: string;
   primaryCategory?: string | null;
+  deliverableTypes?: string[];
+  copyableDrafts?: L5CopyableDraftItem[];
+  appliedStyleMemoryIds?: number[];
   revision?: number;
   parentRunId?: string | null;
   revisionFeedback?: string | null;
@@ -104,6 +148,9 @@ export interface L5EngineInboxSnapshot {
     updatedAt: string;
     output?: {
       status?: string;
+      deliverableTypes?: string[];
+      copyableDrafts?: L5CopyableDraftItem[];
+      appliedStyleMemoryIds?: number[];
       revision?: number;
       parentRunId?: string | null;
       revisionFeedback?: string | null;
@@ -117,6 +164,8 @@ export interface L5EngineInboxSnapshot {
     } | null;
   }>;
   learnedPreferences: L5LearnedPreferences;
+  styleProfile?: L5TeacherStyleProfile;
+  styleMemories?: L5StyleMemoryItem[];
   perceptionSummary?: {
     coreCalendarCount: number;
     coreStudentCount: number;
@@ -138,6 +187,7 @@ export interface L5EngineInboxSnapshot {
     messages: number;
     spans: number;
     teacherPreferences: number;
+    styleMemories?: number;
   };
   external_send: false;
   fact_write: false;
@@ -216,6 +266,10 @@ export async function fetchL5EngineInbox(options: {
       pendingApprovals: Array.isArray(data.pendingApprovals) ? data.pendingApprovals : [],
       recentCompleted: Array.isArray(data.recentCompleted) ? data.recentCompleted : [],
       recentTraces: Array.isArray(data.recentTraces) ? data.recentTraces : [],
+      ...(data.styleProfile && typeof data.styleProfile === "object"
+        ? { styleProfile: data.styleProfile }
+        : {}),
+      ...(Array.isArray(data.styleMemories) ? { styleMemories: data.styleMemories } : {}),
       external_send: false,
       fact_write: false,
     };
@@ -305,7 +359,7 @@ export async function fetchL5EngineArtifact(
 }
 
 export async function postL5EngineAction(
-  pathname: "/cycle" | "/approve" | "/perception/ingest",
+  pathname: "/cycle" | "/approve" | "/preferences" | "/perception/ingest",
   payload: Record<string, unknown>,
   options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string; authToken?: string } = {}
 ): Promise<{ status: number; body: Record<string, unknown> }> {

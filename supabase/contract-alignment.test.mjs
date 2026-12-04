@@ -28,7 +28,7 @@ const mobileAPI = await readFile(new URL("../ios/EduPi/EduPiRemoteAPI.swift", im
 const config = await readFile(new URL("./config.toml", import.meta.url), "utf8");
 
 const cloudCoreCommit = "3ce22b1e08804aa36dccf59d76a8e61b15f2c462";
-const localCoreCommit = "f3e4adf656638f35ea40b3768fad3cbca24484ac";
+const localCoreCommit = "895a148032c197404ff0649ec2112559c1710812";
 const cloudBridgeSchema = "sha256:2749b1208b47bf475bd30d266b5ca1b213aa78c6c8b4dcd53059c524400565c8";
 const localBridgeSchema = "sha256:4d406ea05466f525d68e9a5c2e8f21b05a1013346fff5962a3ccc0ea61398b1d";
 const occurrenceIdentity = {
