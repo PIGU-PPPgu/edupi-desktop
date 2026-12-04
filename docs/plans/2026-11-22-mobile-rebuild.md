@@ -1795,3 +1795,27 @@
   - 实体 iPhone：待 TestFlight 处理完成 `1.0.0 (62)` 后覆盖安装，实测首页点开历史 PDF/Word 预览与下载卡片、对话回复顶部已调工具标签、以及连接菁优网/21世纪教育后发起一次随堂小练对话；
   - 桌面端实机界面：待启动 `npm run dev` 在浏览器核对更新后的首页短标签显示。
 
+### M72.3 云端文件存储迁移至腾讯云 COS 上海桶（`6564-edupi-d8geoqfscac30a9f4-1304959796`）（2026-12-04）
+- **状态**：**已切换上线并完成公网 HTTPS 全流程实测（零前端改动、零密钥入库）**；原本地 Docker 卷 `supabase_storage_edupi-desktop` 以**只读**挂载保留作即时回退备份。
+- **目标桶与最小权限授权**：
+  - 桶名：`6564-edupi-d8geoqfscac30a9f4-1304959796`（地域 `ap-shanghai`，Endpoint `https://cos.ap-shanghai.myqcloud.com`，虚拟主机模式 `forcePathStyle=false`，私有读写）。
+  - 自定义策略：`edupi-cos-shanghai-rw`（仅限该单桶对象读写/分片/复制/删除，无删桶或修改桶策略权限）。
+  - 专用子账号：`edupi-cos-storage`（仅开启编程访问，不开控制台登录，密钥前缀 `AKID8A0c***`），密钥直接写入服务器 `/srv/edupi-supabase/.cos.env`（`chmod 600`），未在聊天或仓库留存明文。
+  - 单桶隔离实测：访问同账号 `openclaw-1304959796`（`ap-singapore`）返回 HTTP **`403`**。
+- **服务端配置与兼容补丁（WorkClaw）**：
+  - `/srv/edupi-supabase/cos-md5-shim.cjs`（只读挂载 `/app/cos-md5-shim.cjs`）：为 `@aws-sdk/client-s3@^3.948.0` 的 `DeleteObjectsCommand` 自动补充 `Content-MD5` 并移除冲突的 `x-amz-checksum-*`，修复腾讯云 COS 批量删除返回 `400 Missing required header: Content-MD5` 的问题；
+  - `/srv/edupi-supabase/apply-cos-storage.sh`（`0750`）与 `/etc/systemd/system/edupi-supabase.service.d/cos-storage.conf`（`ExecStartPost`）：在 `edupi-supabase.service` 启动/重启后自动应用 COS 配置，原本地卷挂载为 `/mnt:ro` 防止误写；
+  - 一键回退脚本：`/srv/edupi-supabase/rollback-file-storage.sh`（需同时移除 `cos-storage.conf` 并 `systemctl daemon-reload` 以防重启后切回 COS）。
+- **迁移与实测证据（2026-12-04）**：
+  - 全量迁移：`SYNC_ALL_VERIFIED_OK` — `74/74` 个历史文件上传至 `stub/edupi-materials/<name>/<version>`，逐个核验 `Content-MD5` 与列桶 `ETag`/字节数，`14,923,281` 字节、`0` 偏差、`0` 失败（耗时 `53.8s`）；
+  - 切换就绪：`APPLY_COS_STORAGE_OK backend=s3 ready_in=26s`，容器健康状态 `healthy`；
+  - 历史真实文件公网 HTTPS 签名下载（与只读本地卷比对 SHA256）：`4222d9de-asset.docx`（`38,660B`，`sha_match=true`）、`803fbc5a-asset.pdf`（`42,386B`，`638ms`，`sha_match=true`）、`18d73b71-asset.pdf`（`40,303B`，`609ms`，`sha_match=true`）；
+  - 新文件上传与读回（隔离测试工作区 `30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`）：`LIVE_UPLOAD_OK status=200`（`1,393ms`）、本地只读备份 `disk_check=ABSENT`、`LIVE_SIGNED_DL_OK`（`223ms`，`sha_match=true`）；
+  - `edupi-doc-studio` 生成 Word 入桶：`DOC_STUDIO_COS_OK`（`36,798B`，公网签名下载为有效 `.docx`）；
+  - 真实批量删除接口：`LIVE_BATCH_DELETE_OK status=200 deleted_count=2`；测后清理数据库测试记录，复核 **`db=74` / `cos=74|14923281`**、`ZERO_S3_ERRORS`。
+- **计费与后续提醒（未验证项）**：
+  - **次日账单核对**：`6564-edupi-d8geoqfscac30a9f4-1304959796` 归属「云开发桶」，明日起（腾讯云用量统计延迟约 2 小时 / 资源包次日展示）请在「费用中心 / 资源包管理」确认 S3 读写是否走 `SMH-*` 智能体桶 3 个月试用包抵扣；注意原中国大陆通用标准 COS 资源包于 **`2026-12-04 23:59:59`** 到期；若发现走按量计费，可随时切换到新加坡同地域标准 COS（已购 `100GB` 中国香港和海外通用存储包，`2027-02-25` 到期，走内网免跨境流量费）；
+  - **重启演练未执行**：已核验 `systemctl show edupi-supabase.service -p ExecStartPost` 加载了 `apply-cos-storage.sh`，为避免中断线上服务未重启整套 Supabase 栈；
+  - **本地卷保留**：待连续稳定运行数日并确认账单无异常后，再评估是否释放原本地卷（`14.2MB`）。
+
+
