@@ -247,14 +247,79 @@ def _extract_asset_preview_text(ext: str, content_bytes: bytes, max_chars: int =
                     return cleaned[:max_chars]
         elif e == "docx":
             import xml.etree.ElementTree as ET
+
+            def _local(tag: str) -> str:
+                return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+            def _fmt_part(s: str) -> str:
+                st = s.strip()
+                return st if re.fullmatch(r"[A-Za-z0-9π]+", st) else f"({st})"
+
+            def _walk_docx_text(el) -> str:
+                ln = _local(el.tag)
+                # Skip mc:Fallback so formulas inside mc:AlternateContent are never duplicated
+                if ln == "Fallback":
+                    return ""
+                if ln == "t":
+                    return el.text or ""
+                if ln == "tab":
+                    return "  "
+                if ln in ("br", "cr"):
+                    return "\n"
+                if ln == "f":
+                    num_s = ""
+                    den_s = ""
+                    for ch in el:
+                        cln = _local(ch.tag)
+                        if cln == "num":
+                            num_s = _walk_docx_text(ch)
+                        elif cln == "den":
+                            den_s = _walk_docx_text(ch)
+                    if num_s or den_s:
+                        return f"{_fmt_part(num_s)}/{_fmt_part(den_s)}"
+                    return ""
+                if ln == "rad":
+                    deg_s = ""
+                    body_s = ""
+                    for ch in el:
+                        cln = _local(ch.tag)
+                        if cln == "deg":
+                            deg_s = _walk_docx_text(ch).strip()
+                        elif cln == "e":
+                            body_s = _walk_docx_text(ch).strip()
+                    p = f"{deg_s}√" if deg_s else "√"
+                    return f"{p}{body_s}" if re.fullmatch(r"[A-Za-z0-9]+", body_s) else f"{p}({body_s})"
+                if ln == "sSup":
+                    base_s = ""
+                    sup_s = ""
+                    for ch in el:
+                        cln = _local(ch.tag)
+                        if cln == "e":
+                            base_s = _walk_docx_text(ch)
+                        elif cln == "sup":
+                            sup_s = _walk_docx_text(ch).strip()
+                    if sup_s == "°":
+                        return f"{base_s}°"
+                    return f"{base_s}^{sup_s}" if len(sup_s) <= 1 else f"{base_s}^({sup_s})"
+                if ln == "sSub":
+                    base_s = ""
+                    sub_s = ""
+                    for ch in el:
+                        cln = _local(ch.tag)
+                        if cln == "e":
+                            base_s = _walk_docx_text(ch)
+                        elif cln == "sub":
+                            sub_s = _walk_docx_text(ch).strip()
+                    return f"{base_s}_{sub_s}"
+                return "".join(_walk_docx_text(ch) for ch in el)
+
             with zipfile.ZipFile(io.BytesIO(content_bytes)) as zf:
                 if "word/document.xml" in zf.namelist():
                     root = ET.fromstring(zf.read("word/document.xml"))
                     paras: list[str] = []
                     for p_el in root.iter():
-                        if p_el.tag.endswith("}p"):
-                            chunks = [t_el.text for t_el in p_el.iter() if t_el.tag.endswith("}t") and t_el.text]
-                            line = "".join(chunks).strip()
+                        if _local(p_el.tag) == "p":
+                            line = _walk_docx_text(p_el).strip()
                             if line:
                                 paras.append(line)
                     cleaned = "\n\n".join(paras)
@@ -1100,9 +1165,48 @@ def _add_docx_formatted_runs(
         if is_math:
             omml_el = _latex_wf.latex_to_omml_element(tok, font_size_pt=size_pt)
             if omml_el is not None:
-                p._p.append(omml_el)
+                # Build mc:Fallback so Apple QuickLook (iOS/macOS/WeChat) displays formulas instead of blank holes
+                fb_run_el = None
+                try:
+                    if _latex_wf.needs_visual_math_fallback(tok):
+                        png_info = _latex_wf.latex_to_fallback_png(tok, font_size_pt=size_pt, dpi=240)
+                        if png_info is not None:
+                            png_bytes, w_pt, h_pt, depth_pt = png_info
+                            tmp_run = p.add_run()
+                            tmp_run.add_picture(io.BytesIO(png_bytes), width=DocxPt(w_pt), height=DocxPt(h_pt))
+                            fb_run_el = tmp_run._r
+                            p._p.remove(fb_run_el)
+                            # Shift inline formula image down by its typographic descender depth (half-points)
+                            shift_hp = -int(round(max(0.0, depth_pt) * 2.0))
+                            if shift_hp != 0:
+                                rpr = fb_run_el.find(qn("w:rPr"))
+                                if rpr is None:
+                                    rpr = OxmlElement("w:rPr")
+                                    fb_run_el.insert(0, rpr)
+                                pos_el = OxmlElement("w:position")
+                                pos_el.set(qn("w:val"), str(shift_hp))
+                                rpr.append(pos_el)
+                except Exception:
+                    fb_run_el = None
+
+                if fb_run_el is None:
+                    readable = _latex_wf.latex_to_readable_text(tok) or _clean_docx_inline_math(tok)
+                    tmp_run = p.add_run(readable)
+                    _set_docx_run_font(
+                        tmp_run,
+                        font_name=font_name,
+                        size_pt=size_pt,
+                        bold=False,
+                        color=base_color,
+                        ascii_font="Cambria Math",
+                    )
+                    tmp_run.italic = bool(re.search(r"[A-Za-z]", readable))
+                    fb_run_el = tmp_run._r
+                    p._p.remove(fb_run_el)
+
+                p._p.append(_latex_wf.wrap_omml_with_fallback(omml_el, fb_run_el))
                 continue
-            fallback_txt = _clean_docx_inline_math(tok)
+            fallback_txt = _latex_wf.latex_to_readable_text(tok) or _clean_docx_inline_math(tok)
             run = p.add_run(fallback_txt)
             _set_docx_run_font(run, font_name=font_name, size_pt=size_pt, bold=False, color=base_color, ascii_font=ascii_font)
             continue
@@ -1293,6 +1397,7 @@ def _render_markdown_into_docx(
             p.paragraph_format.space_before = DocxPt(st["h3_before_pt"])
             p.paragraph_format.space_after = DocxPt(st["h3_after_pt"])
             p.paragraph_format.line_spacing = line_sp
+            p.paragraph_format.keep_with_next = True
             run = p.add_run(s[4:].strip())
             _set_docx_run_font(run, font_name=ea_font, size_pt=st["h3_size_pt"], bold=True, color=st["h3_color"], ascii_font=asc_font)
             last_kind = "heading"
@@ -1303,6 +1408,7 @@ def _render_markdown_into_docx(
             p.paragraph_format.space_before = DocxPt(st["h2_before_pt"])
             p.paragraph_format.space_after = DocxPt(st["h2_after_pt"])
             p.paragraph_format.line_spacing = line_sp
+            p.paragraph_format.keep_with_next = True
             run = p.add_run(s[3:].strip())
             _set_docx_run_font(run, font_name=ea_font, size_pt=st["h2_size_pt"], bold=True, color=st["h2_color"], ascii_font=asc_font)
             last_kind = "heading"
@@ -1313,6 +1419,7 @@ def _render_markdown_into_docx(
             p.paragraph_format.space_before = DocxPt(st["h2_before_pt"] + 2.0)
             p.paragraph_format.space_after = DocxPt(st["h2_after_pt"] + 1.0)
             p.paragraph_format.line_spacing = line_sp
+            p.paragraph_format.keep_with_next = True
             run = p.add_run(s[2:].strip())
             _set_docx_run_font(run, font_name=ea_font, size_pt=st["h1_size_pt"], bold=True, color=st["h1_color"], ascii_font=asc_font)
             last_kind = "heading"

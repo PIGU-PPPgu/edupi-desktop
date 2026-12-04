@@ -1,0 +1,322 @@
+% ============================================================================
+% edupi-common.sty — Shared typography, color themes, Chinese math macros,
+% and junior-high TikZ geometry/number-line helpers for EduPi LaTeX Studio
+% Engine: XeLaTeX (TeX Live 2020+, tested on TeX Live 2024 / macOS)
+% ============================================================================
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{edupi-common}[2026/12/03 v1.0 EduPi LaTeX Studio Shared Engine]
+
+\RequirePackage{xparse}
+\RequirePackage{etoolbox}
+\RequirePackage{xcolor}
+\RequirePackage{colortbl}
+\RequirePackage{amsmath}
+\RequirePackage{graphicx}
+\RequirePackage{booktabs}
+\RequirePackage{array}
+\RequirePackage{multirow}
+\RequirePackage{tabularx}
+\RequirePackage{siunitx}
+\RequirePackage{newunicodechar}
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta, calc, decorations.pathreplacing, patterns, positioning, angles, quotes}
+
+% ----------------------------------------------------------------------------
+% 1. Theme Palette (color = 教研墨蓝印刷风, mono = 黑白省墨速印风)
+% ----------------------------------------------------------------------------
+\newif\ifedupimono
+\edupimonofalse
+
+\newcommand{\edupiApplyColorTheme}{%
+  \ifedupimono
+    \definecolor{EduPrimary}{HTML}{111111}
+    \definecolor{EduAccent}{HTML}{444444}
+    \definecolor{EduTint}{HTML}{F4F4F4}
+    \definecolor{EduTintStrong}{HTML}{E6E6E6}
+    \definecolor{EduWarm}{HTML}{222222}
+    \definecolor{EduWarmTint}{HTML}{F7F7F7}
+    \definecolor{EduAnswer}{HTML}{000000}
+    \definecolor{EduAnswerTint}{HTML}{F3F3F3}
+    \definecolor{EduRule}{HTML}{BBBBBB}
+    \definecolor{EduGrid}{HTML}{D8D8D8}
+    \definecolor{EduMuted}{HTML}{4A4A4A}
+    \definecolor{EduBadgeText}{HTML}{FFFFFF}
+  \else
+    \definecolor{EduPrimary}{HTML}{1B4965}     % 深海墨蓝（正文级高对比，黑白打印亦清晰）
+    \definecolor{EduAccent}{HTML}{2E7D9B}      % 青瓷教研蓝（分割线与图标点缀）
+    \definecolor{EduTint}{HTML}{F3F8FB}        % 极浅雾蓝底（低耗墨）
+    \definecolor{EduTintStrong}{HTML}{E1EFF6}  % 浅蓝表头/标签底
+    \definecolor{EduWarm}{HTML}{9A3412}        % 沉稳赭橙（易错提醒/思维拓展）
+    \definecolor{EduWarmTint}{HTML}{FFFBEB}    % 极浅暖米底
+    \definecolor{EduAnswer}{HTML}{B91C1C}      % 批注朱红（教师解析版专属）
+    \definecolor{EduAnswerTint}{HTML}{FEF2F2}  % 极浅朱砂底
+    \definecolor{EduRule}{HTML}{CBD5E1}        % 清雅表格灰线
+    \definecolor{EduGrid}{HTML}{D9E2EC}        % 作图区淡灰网格
+    \definecolor{EduMuted}{HTML}{475569}       % 冷静石板灰（页眉页脚与辅助提示）
+    \definecolor{EduBadgeText}{HTML}{FFFFFF}
+  \fi
+}
+\edupiApplyColorTheme
+
+\newcommand{\edupiSetMono}{%
+  \edupimonotrue
+  \edupiApplyColorTheme
+}
+\newcommand{\edupiSetColor}{%
+  \edupimonofalse
+  \edupiApplyColorTheme
+}
+
+% ----------------------------------------------------------------------------
+% 2. Reliable CJK + Latin + Math Font Setup (macOS + TeX Live Fandol fallback)
+% ----------------------------------------------------------------------------
+\newcommand{\edupiSetupFonts}{%
+  % Latin text font: crisp Times-grade academic publishing serif
+  \IfFontExistsTF{STIXTwoText-Regular.otf}{%
+    \setmainfont{STIXTwoText}[
+      Extension      = .otf,
+      UprightFont    = *-Regular,
+      BoldFont       = *-Bold,
+      ItalicFont     = *-Italic,
+      BoldItalicFont = *-BoldItalic,
+    ]%
+  }{%
+    \IfFontExistsTF{texgyretermes-regular.otf}{%
+      \setmainfont{texgyretermes}[
+        Extension      = .otf,
+        UprightFont    = *-regular,
+        BoldFont       = *-bold,
+        ItalicFont     = *-italic,
+        BoldItalicFont = *-bolditalic,
+      ]%
+    }{%
+      \IfFontExistsTF{Times New Roman}{\setmainfont{Times New Roman}}{}%
+    }%
+  }%
+  % CJK fonts: prefer rich macOS Songti/Heiti with TeX Live FandolKai/FandolFang
+  % Note: avoid mixing a system font name with a TeX Live .otf filename in ItalicFont,
+  % because XeTeX uses CoreText lookup for options of a system font.
+  \IfFontExistsTF{Songti SC}{%
+    \setCJKmainfont{Songti SC}[
+      UprightFont   = * Regular,
+      BoldFont      = * Bold,
+      AutoFakeSlant = 0.15,
+    ]%
+    \setCJKsansfont{Heiti SC}[AutoFakeBold=1.5]%
+    \setCJKfamilyfont{zhsong}{Songti SC}[UprightFont=* Regular, BoldFont=* Bold]%
+  }{%
+    \setCJKmainfont{FandolSong-Regular.otf}[
+      BoldFont   = FandolSong-Bold.otf,
+      ItalicFont = FandolKai-Regular.otf,
+    ]%
+    \setCJKsansfont{FandolHei-Regular.otf}[BoldFont = FandolHei-Bold.otf]%
+    \setCJKfamilyfont{zhsong}{FandolSong-Regular.otf}[BoldFont = FandolSong-Bold.otf]%
+  }%
+  \IfFontExistsTF{Heiti SC}{%
+    \setCJKfamilyfont{zhhei}{Heiti SC}[AutoFakeBold=1.5]%
+  }{%
+    \setCJKfamilyfont{zhhei}{FandolHei-Regular.otf}[BoldFont = FandolHei-Bold.otf]%
+  }%
+  \setCJKfamilyfont{zhkai}{FandolKai-Regular.otf}%
+  \setCJKfamilyfont{zhfs}{FandolFang-Regular.otf}%
+  \setCJKmonofont{FandolFang-Regular.otf}%
+  % Standard Chinese font-family shorthands (always safe under fontset=none)
+  \ProvideDocumentCommand{\songti}{}{\CJKfamily{zhsong}}%
+  \ProvideDocumentCommand{\heiti}{}{\CJKfamily{zhhei}}%
+  \ProvideDocumentCommand{\kaishu}{}{\CJKfamily{zhkai}}%
+  \ProvideDocumentCommand{\fangsong}{}{\CJKfamily{zhfs}}%
+}
+
+\newcommand{\edupiSetupMathFont}{%
+  \IfFontExistsTF{STIXTwoMath-Regular.otf}{%
+    \setmathfont{STIXTwoMath-Regular.otf}%
+  }{%
+    \IfFontExistsTF{XITSMath-Regular.otf}{%
+      \setmathfont{XITSMath-Regular.otf}%
+    }{%
+      \IfFontExistsTF{latinmodern-math.otf}{%
+        \setmathfont{latinmodern-math.otf}%
+      }{}%
+    }%
+  }%
+}
+
+% ----------------------------------------------------------------------------
+% 3. Chinese Middle/High School Math Typography Conventions
+% ----------------------------------------------------------------------------
+% Standard Chinese slanted inequalities (国标斜杠小于等于/大于等于)
+\AtBeginDocument{%
+  \ifdef{\leqslant}{\let\le\leqslant\let\leq\leqslant}{}%
+  \ifdef{\geqslant}{\let\ge\geqslant\let\geq\geqslant}{}%
+  % Protect bare Unicode math arrows/relations in Chinese prose from missing-glyph boxes
+  \newunicodechar{→}{\ensuremath{\to}}%
+  \newunicodechar{←}{\ensuremath{\leftarrow}}%
+  \newunicodechar{↔}{\ensuremath{\leftrightarrow}}%
+  \newunicodechar{⇒}{\ensuremath{\Rightarrow}}%
+  \newunicodechar{⇔}{\ensuremath{\Leftrightarrow}}%
+  \newunicodechar{≤}{\ensuremath{\leqslant}}%
+  \newunicodechar{≥}{\ensuremath{\geqslant}}%
+  \newunicodechar{≠}{\ensuremath{\neq}}%
+  \newunicodechar{≈}{\ensuremath{\approx}}%
+  \newunicodechar{−}{\ensuremath{-}}%
+  \newunicodechar{×}{\ensuremath{\times}}%
+  \newunicodechar{÷}{\ensuremath{\div}}%
+  \newunicodechar{±}{\ensuremath{\pm}}%
+  \newunicodechar{°}{\ensuremath{^{\circ}}}%
+  \newunicodechar{∵}{\ensuremath{\because}}%
+  \newunicodechar{∴}{\ensuremath{\therefore}}%
+  \newunicodechar{∠}{\ensuremath{\angle}}%
+  \newunicodechar{△}{\ensuremath{\triangle}}%
+  \newunicodechar{⊥}{\ensuremath{\perp}}%
+  \newunicodechar{∥}{\ensuremath{\parallel}}%
+  % Clean spacing around siunitx numbers and units
+  \sisetup{
+    detect-all,
+    inter-unit-product = \ensuremath{{}\cdot{}},
+    per-mode = symbol,
+  }%
+}
+
+% Common math & physics shorthand (use \ProvideDocumentCommand to stay clash-free with exam-zh)
+\ProvideDocumentCommand{\du}{}{\ensuremath{^\circ}}
+\ProvideDocumentCommand{\degC}{}{\ensuremath{\,^\circ\mathrm{C}}}
+\ProvideDocumentCommand{\unit}{m}{\ensuremath{\,\mathrm{#1}}}
+\ProvideDocumentCommand{\tri}{}{\ensuremath{\triangle}}
+\ProvideDocumentCommand{\Rt}{}{\ensuremath{\mathrm{Rt}\triangle}}
+\ProvideDocumentCommand{\abs}{m}{\ensuremath{\left|#1\right|}}
+\ProvideDocumentCommand{\fracd}{mm}{\ensuremath{\dfrac{#1}{#2}}}
+\ProvideDocumentCommand{\coord}{mm}{\ensuremath{\left(#1,\,#2\right)}}
+\ProvideDocumentCommand{\vecAB}{m}{\ensuremath{\overrightarrow{#1}}}
+\ProvideDocumentCommand{\arcAB}{m}{\ensuremath{\overset{\frown}{#1}}}
+\ProvideDocumentCommand{\romand}{}{\ensuremath{\mathrm{d}}}
+\ProvideDocumentCommand{\checkbox}{}{%
+  \tikz[baseline=-0.2ex]\draw[line width=0.55pt, draw=EduPrimary!85, rounded corners=0.8pt] (0,0) rectangle (0.72em,0.72em);\,%
+}
+\ProvideDocumentCommand{\checkedbox}{}{%
+  \tikz[baseline=-0.2ex]{%
+    \draw[line width=0.55pt, draw=EduPrimary!85, rounded corners=0.8pt] (0,0) rectangle (0.72em,0.72em);
+    \draw[line width=0.75pt, draw=EduPrimary] (0.14em,0.34em) -- (0.32em,0.14em) -- (0.62em,0.58em);
+  }\,%
+}
+
+% Parallel-and-equal symbol (平行且等于) — fallback if not already provided by exam-zh
+\ProvideDocumentCommand{\paralleleq}{}{%
+  \mathrel{\text{\tikz[baseline=-0.35ex, scale=0.14]{%
+    \draw[line width=0.55pt] (0,0) -- (1.4,0);
+    \draw[line width=0.55pt] (0,0.55) -- (1.4,0.55);
+    \draw[line width=0.55pt] (0.25,0.85) -- (0.75,2.2);
+    \draw[line width=0.55pt] (0.75,0.85) -- (1.25,2.2);
+  }}}%
+}
+
+% Upright punctuation & clean Chinese emphasis helper
+\ProvideDocumentCommand{\keyterm}{m}{\textbf{\color{EduPrimary}#1}}
+\ProvideDocumentCommand{\warnterm}{m}{\textbf{\color{EduWarm}#1}}
+
+% ----------------------------------------------------------------------------
+% 4. TikZ Junior-High Math Drawing Helpers
+% ----------------------------------------------------------------------------
+% 4.1 Standard Number Line (数轴):
+% Usage:
+%   \begin{edupiNumberLine}[unit=1.15cm]{-5}{5}
+%     \nlpoint{-3}{A}                  % solid dot at -3, label A above
+%     \nlpoint[open]{1.5}{B}           % hollow dot at 1.5, label B above
+%     \nlpoint[below=$-\frac{3}{2}$]{-1.5}{C}
+%     \nldist{-3}{0}{3}                % distance brace/arc between -3 and 0
+%   \end{edupiNumberLine}
+\tikzset{
+  edupi axis/.style={-{Stealth[length=2.4mm, width=1.6mm]}, line width=0.8pt, draw=black!88},
+  edupi tick/.style={line width=0.65pt, draw=black!82},
+  edupi grid/.style={line width=0.35pt, draw=EduGrid},
+  edupi dot/.style={circle, fill=EduPrimary, inner sep=1.7pt},
+  edupi opendot/.style={circle, draw=EduPrimary, fill=white, line width=0.85pt, inner sep=1.7pt},
+}
+
+\NewDocumentEnvironment{edupiNumberLine}{O{1.05cm} m m O{1}}{%
+  % #1 = x-unit length (default 1.05cm), #2 = xmin, #3 = xmax, #4 = tick step (default 1)
+  \begin{tikzpicture}[x=#1, y=1cm, font=\small]
+    \pgfmathsetmacro{\nlMin}{#2}
+    \pgfmathsetmacro{\nlMax}{#3}
+    \pgfmathsetmacro{\nlStep}{#4}
+    \pgfmathtruncatemacro{\nlCount}{int(floor((#3 - #2)/#4))}
+    \pgfmathsetmacro{\nlLeft}{\nlMin - 0.65 * \nlStep}
+    \pgfmathsetmacro{\nlRight}{\nlMax + 0.85 * \nlStep}
+    % Main axis with arrow
+    \draw[edupi axis] (\nlLeft, 0) -- (\nlRight, 0);
+    % Ticks and labels with safe integer index loop (never hangs on macro step)
+    \foreach \i in {0,...,\nlCount} {%
+      \pgfmathtruncatemacro{\xint}{#2 + \i * #4}
+      \draw[edupi tick] (\xint, 0) -- (\xint, 0.14);
+      \node[below=3pt, inner sep=1pt] at (\xint, 0) {$\xint$};
+    }%
+}{%
+  \end{tikzpicture}%
+}
+
+% Point marker on number line: \nlpoint[open|solid]{x}{label}[color]
+\NewDocumentCommand{\nlpoint}{O{solid} m m O{EduPrimary}}{%
+  \ifstrequal{#1}{open}{%
+    \node[circle, draw=#4, fill=white, line width=0.85pt, inner sep=1.8pt] (nlpt-#3) at (#2, 0) {};
+  }{%
+    \node[circle, fill=#4, inner sep=1.8pt] (nlpt-#3) at (#2, 0) {};
+  }%
+  \ifstrempty{#3}{}{%
+    \node[above=4pt, font=\small\bfseries, text=#4] at (#2, 0) {$#3$};
+  }%
+}
+
+% Distance brace above/below number line: \nldist[above|below]{x1}{x2}{label}
+\NewDocumentCommand{\nldist}{O{above} m m m}{%
+  \ifstrequal{#1}{below}{%
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}, line width=0.65pt, draw=EduAccent]
+      (#2, -0.58) -- (#3, -0.58) node[midway, below=5pt, font=\footnotesize, text=EduPrimary] {#4};
+  }{%
+    \draw[decorate, decoration={brace, amplitude=4pt}, line width=0.65pt, draw=EduAccent]
+      (#2, 0.52) -- (#3, 0.52) node[midway, above=4pt, font=\footnotesize, text=EduPrimary] {#4};
+  }%
+}
+
+% 4.2 Cartesian Coordinate Plane (平面直角坐标系):
+% Usage:
+%   \begin{edupiCoordPlane}[0.7cm]{-4}{4}{-3}{4}
+%     \draw[EduPrimary, thick] (-3,-1) -- (3,2);
+%   \end{edupiCoordPlane}
+\newenvironment{edupiCoordPlane}[5][0.65cm]{%
+  % #1 = unit, #2 = xmin, #3 = xmax, #4 = ymin, #5 = ymax
+  \begin{tikzpicture}[x=#1, y=#1, font=\footnotesize]
+    \draw[edupi grid] (#2, #4) grid (#3, #5);
+    \draw[edupi axis] (#2 - 0.5, 0) -- (#3 + 0.7, 0) node[right=1pt] {$x$};
+    \draw[edupi axis] (0, #4 - 0.5) -- (0, #5 + 0.7) node[above=1pt] {$y$};
+    \node[below left=1pt] at (0, 0) {$O$};
+    \foreach \x in {#2,...,#3} {\ifnum\x=0\else\node[below=1pt] at (\x, 0) {$\x$};\fi}
+    \foreach \y in {#4,...,#5} {\ifnum\y=0\else\node[left=1pt] at (0, \y) {$\y$};\fi}
+}{%
+  \end{tikzpicture}%
+}
+
+% 4.3 Printable Grid / Blank Drawing Box (作图/探究留白区)
+% Usage: \edupiDrawBox[height=3.8cm][grid]{请在下框中画出你的数轴设计图}
+\NewDocumentCommand{\edupiDrawBox}{O{3.6cm} O{grid} m}{%
+  \par\medskip\noindent
+  \begin{tikzpicture}
+    \pgfmathsetlengthmacro{\boxW}{\linewidth - 0.8pt}
+    \pgfmathsetlengthmacro{\boxH}{#1}
+    \ifstrequal{#2}{grid}{%
+      \begin{scope}
+        \clip[rounded corners=3pt] (0,0) rectangle (\boxW, \boxH);
+        \draw[step=5mm, draw=EduGrid, line width=0.35pt] (0,0) grid (\boxW, \boxH);
+      \end{scope}
+    }{}%
+    \draw[rounded corners=3pt, draw=EduAccent!75, line width=0.75pt, dashed]
+      (0,0) rectangle (\boxW, \boxH);
+    \ifstrempty{#3}{}{%
+      \node[anchor=north west, fill=white, fill opacity=0.88, text opacity=1,
+            inner xsep=5pt, inner ysep=2pt, rounded corners=2pt,
+            font=\footnotesize\sffamily, text=EduMuted]
+        at (6pt, \boxH - 5pt) {#3};
+    }%
+  \end{tikzpicture}%
+  \par\medskip
+}
+
+\endinput

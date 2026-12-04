@@ -1042,7 +1042,12 @@ export function resolveMatchingDocumentTemplate(params: {
   }
 
   const title = (params.title || "").trim();
-  // Specific sub-template keyword hits before generic category default (e.g. "培优" or "假期实践")
+  const hayBrief = `${title} ${(params.content || "").slice(0, 260)} ${(params.materialKind || "")}`;
+  // Specific sub-template keyword hits before generic category default (e.g. "随堂小练", "培优", "假期实践")
+  if (/(随堂小练|课前\s*\d*\s*分钟|随堂小测|小练|小测|出口条|限时练|堂清|过关测|周测)/u.test(hayBrief)) {
+    const special = active.find((t) => t.skill_id === "tpl-mini-quiz" || /(小练|小测|出口条|周测|限时)/u.test(t.name));
+    if (special) return special;
+  }
   if (title) {
     if (/(培优|压轴)/u.test(title)) {
       const special = active.find((t) => /(培优|压轴)/u.test(t.name));
@@ -2258,8 +2263,8 @@ export function buildCloudToolsForTurn(params: {
               },
               output_format: {
                 type: "string",
-                enum: ["docx", "pptx", "markdown"],
-                description: "首选成品形态（PPT 用 pptx，学案/教案/小练/行政可用 docx 或 markdown）",
+                enum: ["pdf", "docx", "pptx", "markdown"],
+                description: "首选成品形态（学案/教案/随堂小练默认 pdf，PPT 用 pptx，行政文档或明确要求可编辑时用 docx）",
               },
               style_theme: {
                 type: "string",
@@ -2592,6 +2597,7 @@ export async function executeHarnessTool(params: {
   llmCfg?: { baseUrl: string; apiKey: string; modelId: string };
   visionCfg?: { baseUrl: string; apiKey: string; modelId: string } | null;
   onWorkflowUpdate?: (workflow: Record<string, unknown>) => Promise<void> | void;
+  latestUserText?: string;
   name: string;
   argsRaw: string;
 }): Promise<string> {
@@ -3504,13 +3510,24 @@ export async function executeHarnessTool(params: {
     const explicitFmt = args.output_format === "latex_pdf" || args.output_format === "word_docx"
       ? args.output_format
       : undefined;
-    const outputFormat: "latex_pdf" | "word_docx" =
-      explicitFmt ||
-      (normalizedSpec.output_format === "word_docx" || normalizedSpec.output_format === "latex_pdf"
+    const templateDefaultFmt: "latex_pdf" | "word_docx" =
+      normalizedSpec.output_format === "word_docx" || normalizedSpec.output_format === "latex_pdf"
         ? normalizedSpec.output_format
         : resolvedCategory === "research"
           ? "word_docx"
-          : "latex_pdf");
+          : "latex_pdf";
+    const userMsgRaw = String(params.latestUserText || "");
+    const userRejectedWord = /(?:不要|别用|不用|别出|別出|换成\s*pdf|转\s*pdf|改\s*pdf)[\s，,。]{0,4}(?:word|docx)?/iu.test(userMsgRaw) &&
+      /(?:不要|别用|不用|别出|別出)\s*(?:word|docx)/iu.test(userMsgRaw);
+    const userAskedForWord = !userRejectedWord &&
+      /(?:word|\.docx\b|\bdocx\b|可编辑(?:版|文档)?)/iu.test(userMsgRaw);
+    let outputFormat: "latex_pdf" | "word_docx" = explicitFmt || templateDefaultFmt;
+    // Guard: when the matched template defaults to PDF (all math handouts/quizzes/homework/exams),
+    // never let a stale preference or model habit silently downgrade to Word unless the teacher asked for Word.
+    if (outputFormat === "word_docx" && templateDefaultFmt === "latex_pdf" && userMsgRaw.trim().length > 0 && !userAskedForWord) {
+      console.log("[edupi_produce_teaching_doc] enforced template latex_pdf (user did not explicitly ask for Word)");
+      outputFormat = "latex_pdf";
+    }
 
     const workflowPayload: Record<string, unknown> = {
       ...args,
@@ -3559,7 +3576,7 @@ export async function executeHarnessTool(params: {
     }
     if (res && typeof res === "object" && res.ok) {
       res.instruction =
-        "4-Agent 教研协作与真排版已完成！请只用 2–3 句大白话交代成品要点（如题量、SymPy 验算结果、版式/留白亮点），严禁复述或改动 edupi-workflow / edupi-file 代码块（系统会自动安全嵌入卡片）。";
+        "文档已完成排版与答案核对。请只用 2–3 句平实的话说明题量、题源、答案核对结果与版式要点（严禁出现技术词或套话，严禁复述或改动 edupi-workflow / edupi-file 代码块）。";
     }
     return JSON.stringify(res);
   }
@@ -4219,7 +4236,7 @@ export async function executeHarnessTool(params: {
     }
     const meta = DELIVERABLE_CATALOG_MAP[rawType];
     const outputFormat: DeliverableOutputFormat | undefined =
-      (args.output_format === "docx" || args.output_format === "pptx" || args.output_format === "markdown") &&
+      (args.output_format === "pdf" || args.output_format === "docx" || args.output_format === "pptx" || args.output_format === "markdown") &&
       meta.allowedFormats.includes(args.output_format)
         ? args.output_format
         : undefined;

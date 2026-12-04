@@ -16,7 +16,7 @@ export type DeliverableTypeId =
   | "parent_message";
 
 export type DeliverableDeliveryMode = "auto_deliver" | "ask_first" | "remind_only";
-export type DeliverableOutputFormat = "markdown" | "docx" | "pptx";
+export type DeliverableOutputFormat = "pdf" | "markdown" | "docx" | "pptx";
 export type CommunicationStyleMode = "ultra_brief" | "balanced" | "detailed";
 
 export interface DeliverablePolicyItem {
@@ -49,9 +49,9 @@ export const DELIVERABLE_CATALOG: readonly DeliverableCatalogMeta[] = [
     label: "导学案 / 学案",
     shortDesc: "课前预习、课堂探究、分层训练与独立答案页",
     l4Domain: "g1_prep",
-    allowedFormats: ["docx", "markdown"],
+    allowedFormats: ["pdf", "docx", "markdown"],
     defaultMode: "auto_deliver",
-    defaultFormat: "docx",
+    defaultFormat: "pdf",
     supportsStyleInterview: true,
   },
   {
@@ -61,9 +61,9 @@ export const DELIVERABLE_CATALOG: readonly DeliverableCatalogMeta[] = [
     label: "教案 / 教学设计",
     shortDesc: "重难点、40 分钟环节时长、提问追问与板书设计",
     l4Domain: "g1_prep",
-    allowedFormats: ["docx", "markdown"],
+    allowedFormats: ["pdf", "docx", "markdown"],
     defaultMode: "auto_deliver",
-    defaultFormat: "docx",
+    defaultFormat: "pdf",
     supportsStyleInterview: true,
   },
   {
@@ -73,9 +73,9 @@ export const DELIVERABLE_CATALOG: readonly DeliverableCatalogMeta[] = [
     label: "随堂小练 / 出口条",
     shortDesc: "3–5 题分层小测、核对版参考答案与易错点标注",
     l4Domain: "g1_prep",
-    allowedFormats: ["docx", "markdown"],
+    allowedFormats: ["pdf", "docx", "markdown"],
     defaultMode: "auto_deliver",
-    defaultFormat: "docx",
+    defaultFormat: "pdf",
     supportsStyleInterview: true,
   },
   {
@@ -97,7 +97,7 @@ export const DELIVERABLE_CATALOG: readonly DeliverableCatalogMeta[] = [
     label: "学生跟进与错题单",
     shortDesc: "针对薄弱点自动整理观察复核要点与微练习单",
     l4Domain: "g2_followup",
-    allowedFormats: ["markdown", "docx"],
+    allowedFormats: ["pdf", "markdown", "docx"],
     defaultMode: "auto_deliver",
     defaultFormat: "markdown",
     supportsStyleInterview: true,
@@ -188,12 +188,12 @@ export function normalizeDeliverablePolicies(
         mode = entry.mode;
       }
       if (
-        (entry.outputFormat === "markdown" || entry.outputFormat === "docx" || entry.outputFormat === "pptx") &&
+        (entry.outputFormat === "pdf" || entry.outputFormat === "markdown" || entry.outputFormat === "docx" || entry.outputFormat === "pptx") &&
         meta.allowedFormats.includes(entry.outputFormat)
       ) {
         outputFormat = entry.outputFormat;
       } else if (
-        (entry.output_format === "markdown" || entry.output_format === "docx" || entry.output_format === "pptx") &&
+        (entry.output_format === "pdf" || entry.output_format === "markdown" || entry.output_format === "docx" || entry.output_format === "pptx") &&
         meta.allowedFormats.includes(entry.output_format)
       ) {
         outputFormat = entry.output_format;
@@ -247,11 +247,13 @@ export function buildSpecSummaryLine(spec: {
     forest_chalk: "黑板森绿板书风",
   };
   const fmtLabel =
-    spec.output_format === "pptx"
-      ? "出 .pptx 课件"
-      : spec.output_format === "docx"
-        ? "出 A4 Word"
-        : "出 Markdown";
+    spec.output_format === "pdf"
+      ? "出印刷版 PDF（默认）"
+      : spec.output_format === "pptx"
+        ? "出 .pptx 课件"
+        : spec.output_format === "docx"
+          ? "出 A4 Word"
+          : "出 Markdown";
   const parts: string[] = [];
   if (spec.style_theme) {
     parts.push(themeLabelMap[spec.style_theme] || spec.style_theme);
@@ -292,7 +294,7 @@ export async function listDeliverableStyleSpecs(
     const mem = (row?.memory && typeof row.memory === "object" ? row.memory : {}) as Record<string, unknown>;
     const configured = Boolean(row && (mem.configured === true || String(row.content || "").trim().length > 0));
     const fmt =
-      (mem.output_format === "markdown" || mem.output_format === "docx" || mem.output_format === "pptx") &&
+      (mem.output_format === "pdf" || mem.output_format === "markdown" || mem.output_format === "docx" || mem.output_format === "pptx") &&
       meta.allowedFormats.includes(mem.output_format)
         ? mem.output_format
         : meta.defaultFormat;
@@ -366,7 +368,7 @@ export async function saveDeliverableStyleSpec(params: {
   const outputFormat: DeliverableOutputFormat =
     params.outputFormat && meta.allowedFormats.includes(params.outputFormat)
       ? params.outputFormat
-      : (prevMem.output_format === "markdown" || prevMem.output_format === "docx" || prevMem.output_format === "pptx") &&
+      : (prevMem.output_format === "pdf" || prevMem.output_format === "markdown" || prevMem.output_format === "docx" || prevMem.output_format === "pptx") &&
           meta.allowedFormats.includes(prevMem.output_format)
         ? prevMem.output_format
         : meta.defaultFormat;

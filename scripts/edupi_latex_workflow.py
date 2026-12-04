@@ -28,6 +28,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from functools import lru_cache
 from typing import Any, Callable, Generator
 
 from lxml import etree
@@ -44,6 +45,13 @@ log = logging.getLogger("edupi-latex-workflow")
 XELATEX_LOCK = threading.Lock()
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
+_MATHTEXT_LOCK = threading.Lock()
+_STRUCTURAL_MATH_RE = re.compile(
+    r"\\(?:d?frac|tfrac|cfrac|sqrt|sum|int|prod|lim|binom|overline|underline|widehat|widetilde|vec|overrightarrow|begin|over|stackrel|overset|underset)\b"
+    r"|[\^_]\{[^{}]{2,}\}"
+)
 
 # ============================================================================
 # 1. Word Native OMML (<m:oMath>) Equation Converter
@@ -79,8 +87,44 @@ def _normalize_latex_for_mathml(expr: str) -> str:
     return s.strip()
 
 
+def _unwrap_redundant_omml_boxes(root) -> None:
+    """Strip bare `<m:box><m:e>...</m:e></m:box>` wrappers produced by mathml2omml so OMML matches MS Word."""
+    box_tag = f"{{{M_NS}}}box"
+    box_pr_tag = f"{{{M_NS}}}boxPr"
+    e_tag = f"{{{M_NS}}}e"
+    for _ in range(12):
+        changed = False
+        for box in list(root.findall(f".//{box_tag}")):
+            parent = box.getparent()
+            if parent is None:
+                continue
+            if box.find(box_pr_tag) is not None:
+                continue
+            children = list(box)
+            if len(children) == 1 and children[0].tag == e_tag:
+                e_el = children[0]
+                idx = list(parent).index(box)
+                for offset, sub in enumerate(list(e_el)):
+                    e_el.remove(sub)
+                    parent.insert(idx + offset, sub)
+                parent.remove(box)
+                changed = True
+        if not changed:
+            break
+    # Ensure every <m:f> carries <m:fPr><m:type m:val="bar"/></m:fPr> like native Word equations
+    f_tag = f"{{{M_NS}}}f"
+    fpr_tag = f"{{{M_NS}}}fPr"
+    type_tag = f"{{{M_NS}}}type"
+    for f_el in root.findall(f".//{f_tag}"):
+        if f_el.find(fpr_tag) is None:
+            fpr = etree.Element(fpr_tag)
+            t_el = etree.SubElement(fpr, type_tag)
+            t_el.set(f"{{{M_NS}}}val", "bar")
+            f_el.insert(0, fpr)
+
+
 def latex_to_omml_element(expr: str, font_size_pt: float = 10.5):
-    """Convert a LaTeX math string into an lxml `<m:oMath>` element ready for insertion into python-docx `p._p`."""
+    """Convert a LaTeX math string into a clean lxml `<m:oMath>` element matching native MS Word OMML."""
     if not has_omml_support():
         return None
     norm = _normalize_latex_for_mathml(expr)
@@ -99,6 +143,7 @@ def latex_to_omml_element(expr: str, font_size_pt: float = 10.5):
             count=1,
         )
         root = etree.fromstring(omml_xml.encode("utf-8"))
+        _unwrap_redundant_omml_boxes(root)
         # Apply Cambria Math + matching body font size to every <m:r> so Word & WPS render crisply
         sz_val = str(int(round(max(8.0, min(22.0, font_size_pt)) * 2)))
         for mr in root.findall(f".//{{{M_NS}}}r"):
@@ -124,6 +169,214 @@ def latex_to_omml_element(expr: str, font_size_pt: float = 10.5):
     except Exception as exc:
         log.debug("OMML conversion fallback for '%s': %s", norm[:60], exc)
         return None
+
+
+_SUP_MAP = str.maketrans("0123456789+-=()n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ")
+_SUB_MAP = str.maketrans("0123456789+-=()", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎")
+
+
+def _extract_braced(s: str, pos: int) -> tuple[str, int]:
+    """Read `{...}` starting at `pos` handling nested braces."""
+    if pos >= len(s) or s[pos] != "{":
+        return (s[pos : pos + 1], pos + 1) if pos < len(s) else ("", pos)
+    depth = 0
+    start = pos + 1
+    i = pos
+    while i < len(s):
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return s[start:i], i + 1
+        i += 1
+    return s[start:], len(s)
+
+
+def _fmt_frac_part(part: str) -> str:
+    p = part.strip()
+    if re.fullmatch(r"[A-Za-z0-9π]+", p):
+        return p
+    return f"({p})"
+
+
+def latex_to_readable_text(expr: str) -> str:
+    """Recursively convert LaTeX math into crisp readable Unicode text (for QuickLook & plain-text previews)."""
+    s = _normalize_latex_for_mathml(expr)
+    if not s:
+        return ""
+
+    # Recursively expand \frac{num}{den}
+    for _ in range(8):
+        m = re.search(r"\\(?:d?frac|tfrac|cfrac)\s*", s)
+        if not m:
+            break
+        num, p1 = _extract_braced(s, m.end())
+        while p1 < len(s) and s[p1].isspace():
+            p1 += 1
+        den, p2 = _extract_braced(s, p1)
+        rep = f"{_fmt_frac_part(num)}/{_fmt_frac_part(den)}"
+        s = s[: m.start()] + rep + s[p2:]
+
+    # Expand \sqrt[n]{x} and \sqrt{x}
+    for _ in range(6):
+        m = re.search(r"\\sqrt(?:\[([^\]]+)\])?\s*", s)
+        if not m:
+            break
+        rad_deg = (m.group(1) or "").strip()
+        inner, p1 = _extract_braced(s, m.end())
+        prefix = f"{rad_deg.translate(_SUP_MAP)}√" if rad_deg else "√"
+        rep = f"{prefix}{inner}" if re.fullmatch(r"[A-Za-z0-9]+", inner.strip()) else f"{prefix}({inner.strip()})"
+        s = s[: m.start()] + rep + s[p1:]
+
+    s = re.sub(r"\\(?:mathrm|text|textbf|mathbf|mathit|operatorname)\{([^{}]*)\}", r"\1", s)
+    s = re.sub(r"\\(?:left|right|big|Big|bigg|Bigg)\b", "", s)
+    for k, v in (
+        (r"\times", "×"),
+        (r"\cdot", "·"),
+        (r"\div", "÷"),
+        (r"\pm", "±"),
+        (r"\mp", "∓"),
+        (r"\leqslant", "≤"),
+        (r"\leq", "≤"),
+        (r"\le", "≤"),
+        (r"\geqslant", "≥"),
+        (r"\geq", "≥"),
+        (r"\ge", "≥"),
+        (r"\neq", "≠"),
+        (r"\ne", "≠"),
+        (r"\approx", "≈"),
+        (r"\equiv", "≡"),
+        (r"\angle", "∠"),
+        (r"\triangle", "△"),
+        (r"\perp", "⊥"),
+        (r"\parallel", "∥"),
+        (r"\pi", "π"),
+        (r"\alpha", "α"),
+        (r"\beta", "β"),
+        (r"\gamma", "γ"),
+        (r"\theta", "θ"),
+        (r"\because", "∵"),
+        (r"\therefore", "∴"),
+        (r"\infty", "∞"),
+        (r"\to", "→"),
+        (r"\rightarrow", "→"),
+        (r"\Rightarrow", "⇒"),
+        (r"\Leftrightarrow", "⇔"),
+        (r"\circ", "°"),
+        (r"\quad", " "),
+        (r"\qquad", "  "),
+        (r"\,", " "),
+        (r"\;", " "),
+        (r"\:", " "),
+        (r"\!", ""),
+        (r"\%", "%"),
+        (r"\{", "{"),
+        (r"\}", "}"),
+    ):
+        s = s.replace(k, v)
+
+    s = re.sub(r"\^\{?°\}?", "°", s)
+
+    def _sup_repl(m):
+        inner = m.group(1) or m.group(2) or ""
+        if inner and all(ch in "0123456789+-=()n" for ch in inner):
+            return inner.translate(_SUP_MAP)
+        return f"^{inner}" if len(inner) == 1 else f"^({inner})"
+
+    def _sub_repl(m):
+        inner = m.group(1) or m.group(2) or ""
+        if inner and all(ch in "0123456789+-=()" for ch in inner):
+            return inner.translate(_SUB_MAP)
+        return f"_{inner}"
+
+    s = re.sub(r"\^(?:\{([^{}]+)\}|([A-Za-z0-9]))", _sup_repl, s)
+    s = re.sub(r"_(?:\{([^{}]+)\}|([A-Za-z0-9]))", _sub_repl, s)
+    s = s.replace("{", "").replace("}", "")
+    s = re.sub(r"\s*-\s*", "−", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def needs_visual_math_fallback(expr: str) -> bool:
+    """True when a LaTeX expression has 2D structure (fractions/roots/multi-char powers) worth PNG fallback."""
+    norm = _normalize_latex_for_mathml(expr)
+    return bool(norm and _STRUCTURAL_MATH_RE.search(norm))
+
+
+@lru_cache(maxsize=256)
+def latex_to_fallback_png(expr: str, font_size_pt: float = 10.5, dpi: int = 240) -> tuple[bytes, float, float, float] | None:
+    """Render a 2D LaTeX formula into a crisp transparent PNG for Word `<mc:Fallback>` (Apple QuickLook / WeChat).
+
+    Returns `(png_bytes, width_pt, height_pt, depth_pt)` or `None` if unavailable/unsupported.
+    """
+    norm = _normalize_latex_for_mathml(expr)
+    if not norm:
+        return None
+    # Skip expressions with CJK characters inside math (matplotlib cm font lacks CJK glyphs)
+    if re.search(r"[\u4e00-\u9fff]", norm):
+        return None
+    # Keep matplotlib mathtext happy with display-style fractions & basic macros
+    mt = norm.replace(r"\because", r"\cdot").replace(r"\therefore", r"\cdot")
+    mt = mt.replace("−", "-")
+    mt = re.sub(r"\\(?:qquad|quad)", r"\\ ", mt)
+    try:
+        with _MATHTEXT_LOCK:
+            import matplotlib
+            matplotlib.use("Agg")
+            from matplotlib import mathtext, rcParams
+            from matplotlib.font_manager import FontProperties
+            from PIL import Image
+
+            rcParams["mathtext.fontset"] = "cm"
+            rcParams["mathtext.default"] = "it"
+            buf = io.BytesIO()
+            scale = 1.24 if r"\frac" in mt else 1.06
+            prop = FontProperties(size=max(9.0, min(22.0, float(font_size_pt) * scale)))
+            # matplotlib math_to_image returns baseline depth in pixels!
+            depth_px = mathtext.math_to_image(f"${mt}$", buf, dpi=dpi, format="png", prop=prop, color="#000000")
+            raw_png = buf.getvalue()
+            if not raw_png:
+                return None
+            im = Image.open(io.BytesIO(raw_png)).convert("RGBA")
+            w_px, h_px = im.size
+            if w_px <= 0 or h_px <= 0 or w_px > 2600 or h_px > 900:
+                return None
+            # Convert white background (if opaque) to true transparent alpha
+            px = im.getdata()
+            bg = px[0]
+            if bg[3] == 255 and bg[0] > 245 and bg[1] > 245 and bg[2] > 245:
+                new_px = []
+                for r, g, b, a in px:
+                    lum = (r + g + b) // 3
+                    alpha = max(0, min(255, 255 - lum))
+                    new_px.append((0, 0, 0, alpha))
+                im.putdata(new_px)
+                out_buf = io.BytesIO()
+                im.save(out_buf, format="PNG", optimize=True)
+                raw_png = out_buf.getvalue()
+            px_to_pt = 72.0 / float(dpi)
+            w_pt = w_px * px_to_pt
+            h_pt = h_px * px_to_pt
+            # Shift fraction images down slightly so the fraction bar aligns with the CJK x-height midline
+            extra_drop = 1.6 if r"\frac" in mt else 0.0
+            depth_pt = float(depth_px or 0.0) * px_to_pt + extra_drop
+            return (raw_png, w_pt, h_pt, depth_pt)
+    except Exception as exc:
+        log.debug("mathtext PNG fallback skipped for '%s': %s", norm[:50], exc)
+        return None
+
+
+def wrap_omml_with_fallback(omml_el, fallback_run_el):
+    """Wrap `<m:oMath>` in OOXML `<mc:AlternateContent>` so Word/WPS/LibreOffice keep native editable equations
+    while Apple QuickLook / iOS / WeChat preview renders `<mc:Fallback>` cleanly instead of blank whitespace."""
+    alt = etree.Element(f"{{{MC_NS}}}AlternateContent", nsmap={"mc": MC_NS, "w14": W14_NS})
+    choice = etree.SubElement(alt, f"{{{MC_NS}}}Choice")
+    choice.set("Requires", "w14")
+    choice.append(omml_el)
+    fb = etree.SubElement(alt, f"{{{MC_NS}}}Fallback")
+    fb.append(fallback_run_el)
+    return alt
 
 
 # ============================================================================
@@ -768,8 +1021,190 @@ def markdown_to_school_latex(body: dict[str, Any], spec: dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], blank_scale: float = 1.0) -> str:
-    """Render a 4-Agent verified structured teaching document directly into publication-grade XeLaTeX."""
+_FILL_SLOT_RE = re.compile(r"_{2,}|＿{2,}|（\s{1,}）|\(\s{1,}\)|\\fillin|\\hblank|\\underline\{\s*\\hspace")
+_OPEN_SOLVE_STEM_RE = re.compile(
+    r"(?:解方程|解不等式|解下列|解这个方程|先化简.{0,8}求值|化简并求值|化简求值|计算\s*[:：]|"
+    r"求(?:原方程|该方程|此方程|方程|.{0,12}?)(?:正确的解|的解|的值|的取值范围|的度数|的面积|的周长|的长度|的长|坐标|解析式|代数式)|"
+    r"求证|证明|说明理由|是否正确|请改正|写出.{0,6}过程|错解|漏乘|列方程解)"
+)
+
+
+def _effective_question_kind(
+    raw_kind: str,
+    stem: str,
+    options: list[str] | None = None,
+    sub_items: list[str] | None = None,
+) -> str:
+    """Prevent open-ended solve/diagnostic questions from being misclassified as blank-less `fill`."""
+    k = (raw_kind or "essay").strip().lower()
+    if options:
+        return "choice"
+    if sub_items and k in ("choice", "fill"):
+        return "essay"
+    st = (stem or "").strip()
+    if k in ("fill", "choice") and st and not _FILL_SLOT_RE.search(st):
+        if _OPEN_SOLVE_STEM_RE.search(st):
+            return "calc" if re.match(r"^(?:（[^）]{1,8}）|\([^)]{1,8}\))?\s*(?:解方程|计算|化简)\s*[:：]", st) else "essay"
+    return k
+
+
+def _find_edupi_latex_template_dir() -> str:
+    """Locate directory containing the teacher's personal edupi-exam.cls / edupi-handout.cls / edupi-common.sty."""
+    candidates = [
+        os.environ.get("EDUPI_LATEX_TEMPLATES_DIR", "").strip(),
+        "/srv/edupi-doc-studio/latex-templates",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "latex_templates"),
+        os.path.expanduser("~/.agents/skills/edu-latex-studio/templates"),
+    ]
+    for c in candidates:
+        if (
+            c
+            and os.path.isfile(os.path.join(c, "edupi-common.sty"))
+            and os.path.isfile(os.path.join(c, "edupi-exam.cls"))
+            and os.path.isfile(os.path.join(c, "edupi-handout.cls"))
+        ):
+            return c
+    return ""
+
+
+def _parse_exam_meta_fields(title: str, subtitle: str, meta_line: str) -> dict[str, str]:
+    hay = f"{title} {subtitle} {meta_line}"
+    dur_m = re.search(r"(?:限时|建议用时|考试时间|时间)\s*[:：]?\s*(\d{1,3})\s*分钟", hay)
+    score_m = re.search(r"(?:满分|总分)\s*[:：]?\s*(\d{1,3})\s*分", hay)
+    grade_m = re.search(r"([七八九一二三四五六高初][年级上下册]{1,4})", hay)
+    edition_m = re.search(r"(北师大版|人教版|苏科版|浙教版|沪科版|华师大版|湘教版|冀教版)", hay)
+    chap_m = re.search(r"(第[一二三四五六七八九十\d]+章[^\s·　|，,]{0,18})", hay)
+    date_m = re.search(r"(\d{4}[-年/.]\d{1,2}[-月/.]\d{1,2}日?|\d{1,2}月\d{1,2}日)", hay)
+    return {
+        "duration": dur_m.group(1) if dur_m else "",
+        "totalscore": score_m.group(1) if score_m else "",
+        "grade": grade_m.group(1) if grade_m else "",
+        "edition": edition_m.group(1) if edition_m else "",
+        "chapter": chap_m.group(1) if chap_m else "",
+        "date": date_m.group(1) if date_m else "",
+    }
+
+
+def _build_edupi_class_header(
+    spec: dict[str, Any],
+    title: str,
+    subtitle: str,
+    meta_line: str,
+    include_exam_header: bool,
+    template_category: str = "",
+) -> tuple[str, str]:
+    """Build preamble + masthead using the teacher's personal `edupi-handout.cls` or `edupi-exam.cls`.
+
+    Returns `(preamble_and_head_tex, mode)` where `mode` is `'handout'` or `'exam'`.
+    """
+    preset = str(spec.get("preset") or "").strip().lower()
+    cat = (template_category or "").strip().lower()
+    is_handout = (cat == "study_guide") or preset in ("study_guide_lesson", "project_study_guide")
+    is_a3 = str(spec.get("page_layout") or "a4_portrait").strip().lower() == "a3_two_col"
+    color_opt = "color" if str(spec.get("color_mode") or "bw_print").strip().lower() == "editorial" else "mono"
+    mf = _parse_exam_meta_fields(title, subtitle, meta_line)
+    t_tex = _escape_latex_plain_chars(title)
+    sub_tex = _escape_latex_plain_chars(subtitle or meta_line)
+    grade_tex = _escape_latex_plain_chars(mf["grade"])
+    edition_tex = _escape_latex_plain_chars(mf["edition"])
+    chapter_tex = _escape_latex_plain_chars(mf["chapter"])
+    date_tex = _escape_latex_plain_chars(mf["date"])
+
+    # Clean box & subheading aliases using EduPi class theme colors (respects mono/color automatically)
+    shared_helpers = r"""
+\newtcolorbox{edupibox}[1][探究与归纳]{%
+  enhanced, breakable,
+  colback=EduTint, colframe=EduRule,
+  boxrule=0.5pt, leftrule=2.5pt,
+  borderline west={2.5pt}{0pt}{EduPrimary},
+  arc=1.5pt, left=7pt, right=7pt, top=5pt, bottom=5pt,
+  before skip=5pt, after skip=6pt,
+  fonttitle=\sffamily\bfseries\small,
+  coltitle=EduPrimary,
+  attach title to upper={\par\vspace{2pt}},
+  title={#1},
+}
+\newcommand{\edupisub}[1]{%
+  \par\vspace{5pt}\needspace{2\baselineskip}\noindent{\sffamily\bfseries\color{EduPrimary}#1}\par\vspace{2pt}%
+}
+\setlength{\parskip}{0pt}
+\setlength{\parindent}{0pt}
+"""
+
+    if is_handout:
+        lesson_code = "项目式学案" if preset == "project_study_guide" else "导学案"
+        preamble = (
+            f"\\documentclass[student,{color_opt}]{{edupi-handout}}\n"
+            f"\\edupisetup{{\n"
+            f"  school     = {{}},\n"
+            f"  term       = {{}},\n"
+            f"  grade      = {{{grade_tex}}},\n"
+            f"  subject    = {{数学}},\n"
+            f"  edition    = {{{edition_tex}}},\n"
+            f"  chapter    = {{{chapter_tex or sub_tex}}},\n"
+            f"  lesson     = {{{t_tex}}},\n"
+            f"  lessoncode = {{{lesson_code}}},\n"
+            f"  author     = {{}},\n"
+            f"  date       = {{{date_tex}}},\n"
+            f"  studentbar = {'true' if include_exam_header else 'false'},\n"
+            f"}}\n"
+            f"{shared_helpers}\n"
+            f"\\begin{{document}}\n"
+            f"\\makehandouthead\n"
+        )
+        return preamble, "handout"
+
+    # Exam / Mini-quiz / Homework via edupi-exam.cls (A3 2-col w/ sealline OR A4 single-col w/ student bar)
+    size_opt = "a3" if is_a3 else "a4"
+    seal_opt = "sealline" if is_a3 else "nosealline"
+    show_notice = "true" if (cat == "exam" or preset == "exam_formal") and is_a3 else "false"
+    margins = spec.get("margins_cm") if isinstance(spec.get("margins_cm"), dict) else {}
+    top_cm = float(margins.get("top") or (1.7 if not is_a3 else 1.6))
+    bot_cm = float(margins.get("bottom") or (1.7 if not is_a3 else 1.6))
+    left_cm = float(margins.get("left") or (1.8 if not is_a3 else 1.6))
+    right_cm = float(margins.get("right") or (1.8 if not is_a3 else 1.6))
+    geom_override = (
+        ""
+        if is_a3
+        else f"\\AtBeginDocument{{\\newgeometry{{paper=a4paper,top={max(1.2, min(2.6, top_cm)):.2f}cm,bottom={max(1.2, min(2.6, bot_cm)):.2f}cm,left={max(1.2, min(2.5, left_cm)):.2f}cm,right={max(1.2, min(2.5, right_cm)):.2f}cm,headheight=12pt,footskip=9mm}}}}\n"
+    )
+    preamble = (
+        f"\\documentclass[{size_opt},student,{color_opt},{seal_opt}]{{edupi-exam}}\n"
+        f"\\usepackage{{tasks}}\n"
+        f"\\usepackage{{needspace}}\n"
+        f"\\settasks{{label=\\Alph*.,label-width=1.4em,item-indent=1.6em,column-sep=1.0em,after-item-skip=2pt,before-skip=2pt,after-skip=3pt}}\n"
+        f"\\exammeta{{\n"
+        f"  school     = {{}},\n"
+        f"  term       = {{}},\n"
+        f"  title      = {{{t_tex}}},\n"
+        f"  subtitle   = {{{sub_tex}}},\n"
+        f"  grade      = {{{grade_tex}}},\n"
+        f"  subject    = {{数学}},\n"
+        f"  duration   = {{{_escape_latex_plain_chars(mf['duration'])}}},\n"
+        f"  totalscore = {{{_escape_latex_plain_chars(mf['totalscore'])}}},\n"
+        f"  shownotice = {show_notice},\n"
+        f"}}\n"
+        f"{geom_override}"
+        f"{shared_helpers}\n"
+        f"\\linespread{{{max(1.18, min(1.48, float(spec.get('line_spacing') or 1.38) * 0.92)):.2f}}}\\selectfont\n"
+        f"\\begin{{document}}\n"
+        f"\\makeexamhead\n"
+    )
+    return preamble, "exam"
+
+
+def structured_plan_to_school_latex(
+    plan: dict[str, Any],
+    spec: dict[str, Any],
+    blank_scale: float = 1.0,
+    use_edupi_class: bool = True,
+    template_category: str = "",
+) -> str:
+    """Render a verified structured teaching document directly into publication-grade XeLaTeX.
+
+    Prefers the teacher's personal `edupi-handout.cls` / `edupi-exam.cls` when installed,
+    and cleanly supports `use_edupi_class=False` as a zero-dependency `ctexart` fallback.
+    """
     title = str(plan.get("title") or "数学教学文档").strip()
     subtitle = str(plan.get("subtitle") or "").strip()
     meta_line = str(plan.get("meta_line") or "").strip()
@@ -780,14 +1215,22 @@ def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], 
     default_essay = int(spec.get("essay_blank_lines") or 6)
     default_chal = int(spec.get("challenge_blank_lines") or 10)
 
-    parts = [
-        _build_school_latex_preamble(spec, title),
-        _build_latex_title_block(spec, title, subtitle, meta_line, include_exam_header),
-    ]
+    class_mode = "legacy"
+    if use_edupi_class and _find_edupi_latex_template_dir():
+        head_tex, class_mode = _build_edupi_class_header(
+            spec, title, subtitle, meta_line, include_exam_header, template_category=template_category
+        )
+        parts = [head_tex]
+    else:
+        parts = [
+            _build_school_latex_preamble(spec, title),
+            _build_latex_title_block(spec, title, subtitle, meta_line, include_exam_header),
+        ]
 
     sections = plan.get("sections") if isinstance(plan.get("sections"), list) else []
     answer_lines: list[str] = []
     global_q_num = 1
+    sec_badge_idx = 0
 
     for sec in sections:
         if not isinstance(sec, dict):
@@ -796,7 +1239,17 @@ def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], 
         if re.match(r"^(?:[一二三四五六七八九十]+[、.．]\s*)?(?:参考答案|参考答案与解析|答案与解析|标准答案|答案)\s*$", heading):
             continue
         if heading:
-            parts.append(f"\\edupisec{{{_render_inline_md_to_tex(heading)}}}\n")
+            sec_badge_idx += 1
+            if class_mode == "handout":
+                parts.append(f"\\handoutsec[{sec_badge_idx:02d}]{{{_render_inline_md_to_tex(heading)}}}\n")
+            elif class_mode == "exam":
+                hm = re.match(r"^([^（(]{1,28}?)\s*[（(]([^）)]{1,48})[）)]\s*$", heading)
+                if hm:
+                    parts.append(f"\\exampart{{{_render_inline_md_to_tex(hm.group(1).strip())}}}{{{_render_inline_md_to_tex(hm.group(2).strip())}}}\n")
+                else:
+                    parts.append(f"\\exampart{{{_render_inline_md_to_tex(heading)}}}{{}}\n")
+            else:
+                parts.append(f"\\edupisec{{{_render_inline_md_to_tex(heading)}}}\n")
         sec_answer_lines: list[str] = []
 
         # Optional tcolorbox intro / definition / inquiry box (study-guide essence!)
@@ -825,11 +1278,11 @@ def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], 
             if not isinstance(it, dict):
                 idx += 1
                 continue
-            kind = str(it.get("kind") or "essay").strip().lower()
             num_val = str(it.get("num") or global_q_num).strip()
             stem = str(it.get("stem") or "").strip()
             sub_items = [str(x).strip() for x in (it.get("sub_items") or []) if str(x).strip()] if isinstance(it.get("sub_items"), list) else []
             options = [str(x).strip() for x in (it.get("options") or []) if str(x).strip()] if isinstance(it.get("options"), list) else []
+            kind = _effective_question_kind(str(it.get("kind") or "essay"), stem, options, sub_items)
             ans = str(it.get("answer") or "").strip()
             sol = str(it.get("solution") or "").strip()
             raw_blanks = it.get("blank_lines")
@@ -842,7 +1295,12 @@ def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], 
                 and _visible_len(stem) <= 46
                 and idx + 1 < len(items)
                 and isinstance(items[idx + 1], dict)
-                and str(items[idx + 1].get("kind") or "").strip().lower() == "calc"
+                and _effective_question_kind(
+                    str(items[idx + 1].get("kind") or ""),
+                    str(items[idx + 1].get("stem") or ""),
+                    items[idx + 1].get("options") if isinstance(items[idx + 1].get("options"), list) else None,
+                    items[idx + 1].get("sub_items") if isinstance(items[idx + 1].get("sub_items"), list) else None,
+                ) == "calc"
                 and not items[idx + 1].get("sub_items")
                 and not items[idx + 1].get("options")
                 and _visible_len(str(items[idx + 1].get("stem") or "")) <= 46
@@ -850,8 +1308,8 @@ def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], 
                 it2 = items[idx + 1]
                 num2 = str(it2.get("num") or (global_q_num + 1)).strip()
                 stem2 = str(it2.get("stem") or "").strip()
-                b1 = int(raw_blanks) if isinstance(raw_blanks, (int, float)) else default_calc
-                b2 = int(it2.get("blank_lines")) if isinstance(it2.get("blank_lines"), (int, float)) else default_calc
+                b1 = int(raw_blanks) if isinstance(raw_blanks, (int, float)) and raw_blanks > 0 else default_calc
+                b2 = int(it2.get("blank_lines")) if isinstance(it2.get("blank_lines"), (int, float)) and it2.get("blank_lines") > 0 else default_calc
                 row_blanks = max(4, int(round(max(b1, b2) * blank_scale)))
 
                 parts.append("\\needspace{4.5cm}\n\\begin{tasks}[label-width=1.9em,item-indent=2.2em,column-sep=1.2em](2)\n")
@@ -883,7 +1341,7 @@ def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], 
                     parts.append(_render_blank_vspace_tex(q_blanks))
             elif sub_items:
                 if kind in ("calc", "calc_pair") and all(_visible_len(x) <= 44 for x in sub_items):
-                    b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) else default_calc
+                    b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) and raw_blanks > 0 else default_calc
                     b_cnt = max(4, int(round(b_cnt * blank_scale)))
                     for k in range(0, len(sub_items), 2):
                         pair = sub_items[k : k + 2]
@@ -896,16 +1354,16 @@ def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], 
                     for off, stxt in enumerate(sub_items, start=1):
                         parts.append(f"\\noindent\\hspace*{{1.2em}}({off}) {_render_inline_md_to_tex(stxt)}\\par\n")
                     base_b = default_chal if (kind == "challenge" or len(sub_items) >= 3) else default_essay
-                    b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) else base_b
-                    parts.append(_render_blank_vspace_tex(int(round(b_cnt * blank_scale)), add_solve_prefix=add_solve))
+                    b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) and raw_blanks > 0 else base_b
+                    parts.append(_render_blank_vspace_tex(max(4, int(round(b_cnt * blank_scale))), add_solve_prefix=add_solve))
             else:
                 if kind == "fill" or kind == "choice":
                     if q_blanks > 0:
                         parts.append(_render_blank_vspace_tex(q_blanks))
                 else:
                     base_b = default_calc if kind == "calc" else (default_chal if kind == "challenge" else default_essay)
-                    b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) else base_b
-                    parts.append(_render_blank_vspace_tex(int(round(b_cnt * blank_scale)), add_solve_prefix=add_solve))
+                    b_cnt = int(raw_blanks) if isinstance(raw_blanks, (int, float)) and raw_blanks >= 3 else base_b
+                    parts.append(_render_blank_vspace_tex(max(4, int(round(b_cnt * blank_scale))), add_solve_prefix=add_solve))
 
             if ans or sol:
                 ans_text = _render_inline_md_to_tex(ans)
@@ -926,18 +1384,26 @@ def structured_plan_to_school_latex(plan: dict[str, Any], spec: dict[str, Any], 
 
     if answer_lines:
         parts.append("\n\\newpage\n")
-        parts.append("\\begin{center}{\\fontsize{14pt}{18pt}\\selectfont\\bfseries 参考答案与解析}\\end{center}\\vspace{2pt}\n")
+        if class_mode in ("exam", "handout"):
+            parts.append("\\begin{center}{\\zihao{-3}\\sffamily\\bfseries\\color{EduPrimary}参考答案与解析}\\end{center}\\vspace{2pt}{\\color{EduRule}\\hrule height 0.6pt}\\vspace{6pt}\n")
+        else:
+            parts.append("\\begin{center}{\\fontsize{14pt}{18pt}\\selectfont\\bfseries 参考答案与解析}\\end{center}\\vspace{2pt}\n")
         parts.append("\n".join(answer_lines) + "\n")
 
     parts.append("\n\\end{document}\n")
     return "".join(parts)
 
 
-def structured_plan_to_markdown(plan: dict[str, Any]) -> tuple[str, str]:
-    """Convert structured 4-Agent plan to (content_markdown, answer_key) for Word OMML export."""
+def structured_plan_to_markdown(plan: dict[str, Any], spec: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Convert structured plan to (content_markdown, answer_key) for Word export."""
     md_lines: list[str] = []
     ans_lines: list[str] = []
     global_q = 1
+    sp = spec if isinstance(spec, dict) else {}
+    default_calc = int(sp.get("calc_blank_lines") or 5)
+    default_essay = int(sp.get("essay_blank_lines") or 6)
+    default_chal = int(sp.get("challenge_blank_lines") or 9)
+    q_blanks = int(sp.get("question_blank_lines") or 0)
     for sec in (plan.get("sections") or []):
         if not isinstance(sec, dict):
             continue
@@ -946,7 +1412,7 @@ def structured_plan_to_markdown(plan: dict[str, Any]) -> tuple[str, str]:
             continue
         if heading:
             md_lines.append(f"## {heading}")
-            ans_lines.append(f"### {heading}")
+        sec_ans_lines: list[str] = []
         box = sec.get("box")
         if isinstance(box, dict) and str(box.get("content") or "").strip():
             bt = str(box.get("title") or "探究与归纳").strip()
@@ -967,23 +1433,30 @@ def structured_plan_to_markdown(plan: dict[str, Any]) -> tuple[str, str]:
                 continue
             num = str(it.get("num") or global_q).strip()
             stem = str(it.get("stem") or "").strip()
-            kind = str(it.get("kind") or "essay").strip().lower()
-            md_lines.append(f"{num}. {stem}")
             opts = [str(x).strip() for x in (it.get("options") or []) if str(x).strip()] if isinstance(it.get("options"), list) else []
+            subs = [str(x).strip() for x in (it.get("sub_items") or []) if str(x).strip()] if isinstance(it.get("sub_items"), list) else []
+            kind = _effective_question_kind(str(it.get("kind") or "essay"), stem, opts, subs)
+            md_lines.append(f"{num}. {stem}")
             if opts:
                 md_lines.append("   ".join(f"{chr(65 + k)}. {re.sub(r'^[A-Da-d][\\.．、\\)）]\\s*', '', o)}" for k, o in enumerate(opts[:4])))
-            subs = [str(x).strip() for x in (it.get("sub_items") or []) if str(x).strip()] if isinstance(it.get("sub_items"), list) else []
             for k, sb in enumerate(subs, start=1):
                 md_lines.append(f"({k}) {sb}")
             bl = it.get("blank_lines")
             if kind not in ("choice", "fill"):
-                b_n = int(bl) if isinstance(bl, (int, float)) and bl > 0 else (5 if kind == "calc" else 6)
+                base_b = default_calc if kind == "calc" else (default_chal if kind == "challenge" else default_essay)
+                b_n = int(bl) if isinstance(bl, (int, float)) and bl >= 3 else base_b
                 md_lines.append(f"[[留白:{b_n}]]")
+            elif q_blanks > 0:
+                md_lines.append(f"[[留白:{q_blanks}]]")
             ans = str(it.get("answer") or "").strip()
             sol = str(it.get("solution") or "").strip()
             if ans or sol:
-                ans_lines.append(f"{num}. {ans}" + (f"　{sol}" if sol and sol != ans else ""))
+                sec_ans_lines.append(f"{num}. {ans}" + (f"　{sol}" if sol and sol != ans else ""))
             global_q += 1
+        if sec_ans_lines:
+            if heading:
+                ans_lines.append(f"### {heading}")
+            ans_lines.extend(sec_ans_lines)
     return "\n".join(md_lines), "\n".join(ans_lines)
 
 
@@ -1007,7 +1480,17 @@ def compile_xelatex_pdf(tex_source: str, timeout_sec: float = 32.0) -> dict[str,
     if r"\documentclass" not in safe_tex:
         return {"ok": False, "error": "Missing \\documentclass in TeX source"}
 
-    need_two_pass = (r"\pageref{LastPage}" in safe_tex) or (r"\tableofcontents" in safe_tex)
+    need_two_pass = (
+        (r"\pageref{LastPage}" in safe_tex)
+        or (r"\tableofcontents" in safe_tex)
+        or ("{edupi-exam}" in safe_tex)
+        or ("{edupi-handout}" in safe_tex)
+    )
+    run_env = os.environ.copy()
+    tpl_dir = _find_edupi_latex_template_dir()
+    if tpl_dir:
+        prev_ti = run_env.get("TEXINPUTS", "")
+        run_env["TEXINPUTS"] = f"{tpl_dir}:{prev_ti}" if prev_ti else f"{tpl_dir}:"
     t0 = time.time()
 
     with XELATEX_LOCK:
@@ -1025,6 +1508,7 @@ def compile_xelatex_pdf(tex_source: str, timeout_sec: float = 32.0) -> dict[str,
                     proc = subprocess.run(
                         ["xelatex", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "doc.tex"],
                         cwd=td,
+                        env=run_env,
                         capture_output=True,
                         text=True,
                         timeout=timeout_sec,
@@ -1587,8 +2071,13 @@ def run_teaching_doc_workflow_stream(
 
     try:
         if output_format == "latex_pdf":
+            tpl_cat = str(body.get("template_category") or "").strip()
+            used_personal_cls = False
             if plan:
-                tex_source = structured_plan_to_school_latex(plan, spec, blank_scale=blank_scale)
+                tex_source = structured_plan_to_school_latex(
+                    plan, spec, blank_scale=blank_scale, use_edupi_class=True, template_category=tpl_cat
+                )
+                used_personal_cls = ("{edupi-exam}" in tex_source) or ("{edupi-handout}" in tex_source)
             else:
                 tex_source = markdown_to_school_latex(body, spec)
 
@@ -1620,6 +2109,16 @@ def run_teaching_doc_workflow_stream(
                 tex_source = re.sub(r"(?<!\\)&(?![ \t]*\n|[^\\]*\\\\)", r"\\&", tex_source)
                 comp = compile_xelatex_pdf(tex_source)
 
+            # Bulletproof fallback to standalone ctexart preamble if personal cls fails to compile
+            if not comp.get("ok") and plan and used_personal_cls:
+                log.warning("Personal edupi cls compile failed, falling back to standalone preamble: %s", str(comp.get("error") or "")[:180])
+                tex_source = structured_plan_to_school_latex(
+                    plan, spec, blank_scale=blank_scale, use_edupi_class=False, template_category=tpl_cat
+                )
+                comp = compile_xelatex_pdf(tex_source)
+                if comp.get("ok"):
+                    repair_rounds += 1
+
             if not comp.get("ok"):
                 raise RuntimeError(f"XeLaTeX 编译失败：{comp.get('error', 'unknown')[:180]}")
 
@@ -1643,7 +2142,7 @@ def run_teaching_doc_workflow_stream(
             })
         else:
             if plan:
-                md_body, ans_body = structured_plan_to_markdown(plan)
+                md_body, ans_body = structured_plan_to_markdown(plan, spec=spec)
                 docx_body = {
                     **body,
                     "title": str(plan.get("title") or title_hint or "教学文档"),
@@ -1679,7 +2178,7 @@ def run_teaching_doc_workflow_stream(
             "summary": (
                 f"正在逐页检查 {page_count} 页的公式、留白与分页…"
                 if output_format == "latex_pdf"
-                else "正在校验 Word OOXML 原生公式节点、纯黑白与零横线规范…"
+                else "正在检查 Word 公式、纯黑白与留白规范…"
             ),
         })
         yield {"type": "workflow_state", "workflow": _snapshot("running", page_count=page_count, repair_rounds=repair_rounds)}
@@ -1744,7 +2243,13 @@ def run_teaching_doc_workflow_stream(
 
         # Optional 1-pass layout refinement if Critic flagged an actionable adjustment
         if needs_polish and plan:
-            re_tex = structured_plan_to_school_latex(plan, spec, blank_scale=blank_scale)
+            re_tex = structured_plan_to_school_latex(
+                plan,
+                spec,
+                blank_scale=blank_scale,
+                use_edupi_class=used_personal_cls,
+                template_category=tpl_cat,
+            )
             re_comp = compile_xelatex_pdf(re_tex)
             if re_comp.get("ok"):
                 final_bytes = re_comp["pdf_bytes"]

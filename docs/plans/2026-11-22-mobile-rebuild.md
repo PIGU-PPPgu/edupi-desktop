@@ -1818,4 +1818,25 @@
   - **重启演练未执行**：已核验 `systemctl show edupi-supabase.service -p ExecStartPost` 加载了 `apply-cos-storage.sh`，为避免中断线上服务未重启整套 Supabase 栈；
   - **本地卷保留**：待连续稳定运行数日并确认账单无异常后，再评估是否释放原本地卷（`14.2MB`）。
 
+### M72.4 接入专属 LaTeX 模板类 × 默认 PDF 硬保护 × 修复 Word 公式 QuickLook 预览空白 × 留白与空标题修复（2026-12-04）
+- **状态**：**纯云端修复已全部部署上线并完成双引擎视觉验收（无需新 TestFlight 审核，手机端与桌面端立即生效）**。
+- **取证与根因（针对 `2026-12-04 11:12:15` 生成的 `846c24fc-asset.docx`）**：
+  1. **Word 公式在手机/Mac 预览为空白洞**：`846c24fc-asset.docx` 实含 `59` 处原生 `<m:oMath>`（LibreOffice 渲染竖排分数正常），但 Apple QuickLook（iPhone / iPad / Mac 空格 / 微信默认预览引擎）原生不渲染 `<m:oMath>`，导致全部公式显示为空白（`1. 解方程： 。`）；同时 App 内文本预览 `_extract_asset_preview_text` 漏了分数线，将分式拼成了 `x+12−2x−13=1`。
+  2. **默认绕过 PDF 出了 Word**：主工作区旧记忆 `deliverable-spec-mini_quiz`（`12-03 13:45`）写死了 `output_format: "docx"` 与 `每题下方留3—4行答题直写线`；`deliverable-policy.ts` 允许格式列表缺少 `pdf` 且默认 `docx`；`harness.ts` 允许模型在老师未提 Word 时覆盖模板默认的 `latex_pdf`。
+  3. **未按专属模板排版与版面漏洞**：云端缺少 `tpl-mini-quiz`（回退套成了 `每日同步 / 分层补充作业`）；专属模板类 `edupi-handout.cls` / `edupi-exam.cls` / `edupi-common.sty` 尚未部署到 WorkClaw；第 3 题（`求原方程正确的解`）被误标为 `fill` 仅留 `1` 个空行；答案页末尾残留空标题 `易错点提示（自查）`。
+- **修复内容**：
+  1. **默认 PDF 路由与硬保护**（`deliverable-policy.ts`、`harness.ts`、`index.ts` + DB）：扩展支持 `pdf` 并设为 `study_guide` / `lesson_plan` / `mini_quiz` 默认格式；`executeHarnessTool` 传入 `latestUserText`，若模板默认为 `latex_pdf` 且老师本轮原话未明确要求 `Word / docx / 可编辑`，强制走 `latex_pdf`；更新主工作区 `deliverable-spec-mini_quiz`（保留题间 0 间距空一行、计算大留白、独立答案页，改为默认 `pdf` 与 5–7 行纯空行零横线）；新增 `tpl-mini-quiz`（`随堂小练 / 课前5分钟小测（A4 单栏黑白）`）并补齐关键词自动匹配。
+  2. **部署并接入专属 LaTeX 模板类**（新增 `scripts/latex_templates/{edupi-common.sty,edupi-exam.cls,edupi-handout.cls}` → `/srv/edupi-doc-studio/latex-templates/`，`scripts/edupi_latex_workflow.py`）：服务器安装精简包 `texlive-plain-generic`（`ulem.sty`）、`fonts-stix`（`STIXTwoText` / `STIXTwoMath-Regular.otf`）与 `fonts-oflb-asana-math`（`Asana-Math.otf`），空分值/时长自动隐藏，Unicode 数学符号补全保护；`compile_xelatex_pdf` 自动注入 `TEXINPUTS` 与双遍编译，保留编译失败自动回退至独立 `ctexart` 模板。默认黑白省墨（`mono`）。
+  3. **Word 双层公式兼容与文本预览修复**（`scripts/edupi_latex_workflow.py`、`scripts/edupi-doc-studio.py`）：清理 `mathml2omml` 冗余 `<m:box><m:e>` 嵌套并补齐 `<m:fPr><m:type m:val="bar"/>`；用 OOXML 标准 `<mc:AlternateContent>` 包裹每处公式——`<mc:Choice Requires="w14">` 保留 Word / WPS / LibreOffice 原生可双击编辑的 `<m:oMath>`，`<mc:Fallback>` 对分式/根式等二维公式嵌入 `matplotlib` 240DPI 透明内联 PNG（含 `<w:position>` 基线对齐），对简单变量/方程嵌入斜体 `Cambria Math` 文本；修复 `_extract_asset_preview_text` 跳过 `mc:Fallback` 且将 `<m:f>` 正确格式化为 `(分子)/(分母)`，并回填 `art-gen-f2162d067b0c`。
+  4. **版面细节修复**：新增 `_effective_question_kind()` 防止“求……的解 / 求……的值 / 解方程 / 证明”等开放题被误判为无留白 `fill`；`structured_plan_to_markdown` 剔除无题目的答案页空标题；Word 标题增加 `keep_with_next = True` 防止孤立在页底。
+- **实编译与视觉验收证据（2026-12-04）**：
+  - `TEST1_QUIZ_A4_OK`（`edupi-exam.cls` A4 黑白）：`2` 页、`70,238B`、`overfull=0`、`6.36s`；截图确认学生信息栏、`1/2` 题并排、故意标错 `fill` 的第 3 题留足大空白；
+  - `TEST2_HANDOUT_A4_OK`（`edupi-handout.cls` A4 黑白）：`2` 页、`58,612B`、`overfull=0`、`4.19s`；截图确认双横线抬头、`01/02` 徽章与四列横排选择题；
+  - `TEST3_EXAM_A3_OK`（`edupi-exam.cls` A3 双栏黑白）：`1` 页双栏、`89,495B`、`overfull=0`、`5.77s`；截图确认左侧装订密封线、中缝栏线、无答案页空标题；
+  - `TEST4_DOCX_V2_OK`：`53,563B`、`525ms`、`oMath=40`、`altContent=40`、`mBox=0`、`fPrBar=11`、`pngFallbacks=7`；**Apple QuickLook 截图确认 40 处公式（含 7 处竖排分式）全部清晰可见、零空白洞；LibreOffice 截图确认仍按原生 `<m:oMath>` 渲染**；正文预览为 `(x+1)/2−(2x−1)/3=1` 且无重复；
+  - `EDGE_HTTP=401`（Edge runtime 正常加载无语法报错）；`art-gen-f2162d067b0c` 正文预览回填 `UPDATE 1`。
+- **未验证条件（明确边界）**：
+  - 实体 iPhone TestFlight 内点击新生成的 `.docx`（iOS `QLPreviewController`）与新生成的默认 PDF，以及桌面 Microsoft Word / WPS 双击编辑 `<mc:Choice>` 内 `<m:oMath>` 的实机手感（本次已用 macOS `qlmanage` + LibreOffice 双引擎视觉验证）。
+
+
 
