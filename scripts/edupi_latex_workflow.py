@@ -1368,38 +1368,38 @@ def run_teaching_doc_workflow_stream(
     stages: list[dict[str, Any]] = [
         {
             "id": "planner",
-            "role": "教研组题规划师",
-            "short_label": "规划",
+            "role": "整理题目",
+            "short_label": "出题",
             "status": "running",
-            "summary": f"正在按「{template_name or '学校黑白印刷模板'}」规划环节结构、题量梯度与留白预算…",
+            "summary": f"正在按「{template_name or '学校黑白模板'}」整理板块、题量和留白…",
         },
         {
             "id": "verifier",
-            "role": "SymPy 数学验算官",
-            "short_label": "验算",
+            "role": "核对答案",
+            "short_label": "核对",
             "status": "pending",
-            "summary": "等待接收题目清单执行 Python/SymPy 精确验算",
+            "summary": "等题目整理好后逐题核对答案",
         },
         {
             "id": "typesetter",
-            "role": "XeLaTeX 专业排版师" if output_format == "latex_pdf" else "Word 原生公式排版师",
+            "role": "排版制卷" if output_format == "latex_pdf" else "Word 排版",
             "short_label": "排版",
             "status": "pending",
-            "summary": "等待验算定稿后执行真公式与版式编译",
+            "summary": "等答案核对完成后开始排版",
         },
         {
             "id": "critic",
-            "role": "视觉质检审查官",
-            "short_label": "质检",
+            "role": "检查版面",
+            "short_label": "检查",
             "status": "pending",
-            "summary": "等待成品渲染逐页核查分式、留白与分页",
+            "summary": "等排版完成后逐页检查公式、留白和分页",
         },
     ]
 
     def _snapshot(status: str = "running", page_count: int | None = None, repair_rounds: int = 0) -> dict[str, Any]:
         return {
             "workflow_id": wf_id,
-            "title": title_hint or "多 Agent 教研出稿",
+            "title": title_hint or "制作教学文档",
             "output_format": output_format,
             "template_name": template_name or None,
             "status": status,
@@ -1480,14 +1480,14 @@ def run_teaching_doc_workflow_stream(
         stages[0].update({
             "status": "done",
             "elapsed_ms": int((time.time() - t_s1) * 1000),
-            "summary": f"已按「{template_name or template_category}」规划 {total_secs} 个板块、共 {total_items or '完整'} 道题与留白预算",
-            "handoff_to": "SymPy 验算官",
-            "handoff_label": f"{total_items} 道题结构化题单" if total_items else "正文草稿",
+            "summary": f"已按「{template_name or template_category}」整理 {total_secs} 个板块、共 {total_items or '完整'} 道题",
+            "handoff_to": "核对答案",
+            "handoff_label": f"{total_items} 道题" if total_items else "正文草稿",
             "detail": "；".join(str(s.get("heading") or "") for s in (plan.get("sections") or []) if isinstance(s, dict) and s.get("heading"))[:240] if plan else pre_md[:180],
         })
         stages[1].update({
             "status": "running",
-            "summary": f"正在沙箱运行 Python/SymPy 逐题核验方程根与应用题结果…",
+            "summary": "正在逐题核对计算与应用题答案…",
         })
         yield {"type": "workflow_state", "workflow": _snapshot("running")}
     except Exception as exc:
@@ -1514,7 +1514,7 @@ def run_teaching_doc_workflow_stream(
             comp = item_r.get("computed", "")
             claimed = item_r.get("claimed", "")
             if item_r["ok"]:
-                verify_detail_lines.append(f"第{num}题 ✓ SymPy={comp}")
+                verify_detail_lines.append(f"第{num}题 ✓ 答案={comp}")
                 # If claimed answer doesn't even contain the SymPy integer/fraction value, patch cleanly!
                 sec_obj = plan["sections"][item_r["sec_idx"]]
                 it_obj = sec_obj["items"][item_r["item_idx"]]
@@ -1529,7 +1529,7 @@ def run_teaching_doc_workflow_stream(
                             tex_ans = f"$x = {simple_comp}$" if ("方程" in str(it_obj.get("stem") or "") or it_obj.get("kind") == "calc") else f"${simple_comp}$"
                         it_obj["answer"] = tex_ans
                         repaired_answers += 1
-                        verify_detail_lines[-1] += f"（已由 SymPy 校准答案：{claimed} → {comp}）"
+                        verify_detail_lines[-1] += f"（已自动修正答案：{claimed} → {comp}）"
             else:
                 verify_detail_lines.append(f"第{num}题 跳过自动脚本({item_r.get('error') or '无表达式'})")
 
@@ -1537,37 +1537,37 @@ def run_teaching_doc_workflow_stream(
             "status": "repaired" if repaired_answers > 0 else "done",
             "elapsed_ms": int((time.time() - t_s2) * 1000),
             "summary": (
-                f"SymPy 实跑验算 {passed_cnt}/{total_chk} 题，自动校准 {repaired_answers} 处答案确保零错解"
+                f"已核对 {passed_cnt}/{total_chk} 题，自动修正了 {repaired_answers} 处答案"
                 if repaired_answers > 0
                 else (
-                    f"SymPy 实跑验算 {passed_cnt}/{total_chk} 题全部核对一致"
+                    f"已核对 {passed_cnt}/{total_chk} 题，答案全部一致"
                     if (total_chk > 0 and passed_cnt == total_chk)
                     else (
-                        f"SymPy 实跑验算通过 {passed_cnt}/{total_chk} 题，其余题已核对结构完整"
+                        f"已核对 {passed_cnt}/{total_chk} 题，其余题结构完整"
                         if passed_cnt > 0
-                        else "概念/文字型内容已核对结构完整"
+                        else "文字内容已检查完整"
                     )
                 )
             ),
-            "handoff_to": "XeLaTeX 排版师" if output_format == "latex_pdf" else "Word OMML 排版师",
-            "handoff_label": f"{passed_cnt}/{total_chk} 题 SymPy 验算通过" if passed_cnt > 0 else "结构核对通过",
+            "handoff_to": "排版制卷" if output_format == "latex_pdf" else "Word 排版",
+            "handoff_label": f"{passed_cnt}/{total_chk} 题核对通过" if passed_cnt > 0 else "检查通过",
             "detail": "\n".join(verify_detail_lines[:18]) if verify_detail_lines else None,
         })
     else:
         stages[1].update({
             "status": "skipped",
             "elapsed_ms": int((time.time() - t_s2) * 1000),
-            "summary": "使用已有审定正文直接进入专业排版",
-            "handoff_to": "XeLaTeX 排版师" if output_format == "latex_pdf" else "Word OMML 排版师",
-            "handoff_label": "审定正文",
+            "summary": "使用已有正文直接进入排版",
+            "handoff_to": "排版制卷" if output_format == "latex_pdf" else "Word 排版",
+            "handoff_label": "已有正文",
         })
 
     stages[2].update({
         "status": "running",
         "summary": (
-            "正在生成学校印刷级 XeLaTeX（Noto 宋体 + 真分式 + 并排/横排 + 纯净留白）并调用 xelatex 编译…"
+            "正在按学校黑白格式排版（宋体、标准分式、大留白无横线）…"
             if output_format == "latex_pdf"
-            else "正在将全部公式编译为 Word 原生可编辑 OMML (<m:oMath>) 对象并排版…"
+            else "正在整理 Word 文档与可编辑公式…"
         ),
     })
     yield {"type": "workflow_state", "workflow": _snapshot("running")}
@@ -1627,19 +1627,19 @@ def run_teaching_doc_workflow_stream(
             page_count = int(comp.get("page_count") or 1)
             overfull_count = int(comp.get("overfull_count") or 0)
             layout_tag = "A3 横向双栏" if spec.get("page_layout") == "a3_two_col" else "A4 竖版"
-            doc_summary = f"真 XeLaTeX 印刷级 PDF · {layout_tag} {page_count} 页 · 纯空行大留白"
+            doc_summary = f"印刷版 PDF · {layout_tag} {page_count} 页 · 纯黑白留白"
 
             stages[2].update({
                 "status": "repaired" if repair_rounds > 0 else "done",
                 "elapsed_ms": int((time.time() - t_s3) * 1000),
                 "summary": (
-                    f"XeLaTeX 编译通过（自动修复语法 {repair_rounds} 次）：{layout_tag} {page_count} 页真矢量 PDF"
+                    f"排版完成（自动微调 {repair_rounds} 次）：{layout_tag} {page_count} 页 PDF"
                     if repair_rounds > 0
-                    else f"XeLaTeX 首轮零报错编译通过：{layout_tag} {page_count} 页真矢量 PDF（Noto 宋体 + 真分式）"
+                    else f"排版完成：{layout_tag} {page_count} 页印刷版 PDF"
                 ),
-                "handoff_to": "视觉质检官",
-                "handoff_label": f"{layout_tag} · {page_count} 页矢量 PDF",
-                "detail": f"编译耗时 {comp.get('ms', 0)}ms · Overfull 告警 {overfull_count} 处 · 边距 {spec.get('margins_cm')}",
+                "handoff_to": "检查版面",
+                "handoff_label": f"{layout_tag} · {page_count} 页 PDF",
+                "detail": f"共 {page_count} 页 · 边距 {spec.get('margins_cm')}",
             })
         else:
             if plan:
@@ -1668,16 +1668,16 @@ def run_teaching_doc_workflow_stream(
             stages[2].update({
                 "status": "done",
                 "elapsed_ms": int((time.time() - t_s3) * 1000),
-                "summary": f"Word 排版完成：内嵌 {omml_count} 处原生可编辑 OMML 公式对象，纯黑白无横线",
-                "handoff_to": "视觉质检官",
-                "handoff_label": f"{omml_count} 处 Word 原生公式",
+                "summary": f"Word 排版完成：含 {omml_count} 处可编辑公式，纯黑白无横线",
+                "handoff_to": "检查版面",
+                "handoff_label": f"{omml_count} 处可编辑公式",
                 "detail": doc_summary,
             })
 
         stages[3].update({
             "status": "running",
             "summary": (
-                f"正在用 pdftoppm 逐页渲染 {page_count} 页画面，核查分式清晰度、留白与分页…"
+                f"正在逐页检查 {page_count} 页的公式、留白与分页…"
                 if output_format == "latex_pdf"
                 else "正在校验 Word OOXML 原生公式节点、纯黑白与零横线规范…"
             ),
@@ -1758,17 +1758,17 @@ def run_teaching_doc_workflow_stream(
             "status": "repaired" if critic_repaired else "done",
             "elapsed_ms": int((time.time() - t_s4) * 1000),
             "summary": " · ".join(critic_notes[:2]),
-            "handoff_to": "老师手机",
-            "handoff_label": f"质检通过 · {page_count} 页印刷级 PDF",
+            "handoff_to": "已完成",
+            "handoff_label": f"已检查 · {page_count} 页 PDF",
             "detail": "\n".join(critic_notes),
         })
     else:
         stages[3].update({
             "status": "done",
             "elapsed_ms": int((time.time() - t_s4) * 1000),
-            "summary": f"OOXML 校验通过：{omml_count} 处原生可编辑公式 · 纯黑白 · 零横线 · 不加解：",
-            "handoff_to": "老师手机",
-            "handoff_label": "质检通过 · 原生公式 Word",
+            "summary": f"检查通过：{omml_count} 处可编辑公式 · 纯黑白 · 留白无横线",
+            "handoff_to": "已完成",
+            "handoff_label": "已检查 · Word 文档",
             "detail": doc_summary,
         })
 

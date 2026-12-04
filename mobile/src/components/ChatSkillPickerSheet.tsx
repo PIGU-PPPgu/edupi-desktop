@@ -331,7 +331,7 @@ export function ChatSkillPickerSheet({
                   <Text style={[typography.callout, { color: colors.text, fontWeight: '600', flex: 1 }]}>
                     {pkg.title}
                   </Text>
-                  <Pill label="不自动外发" tone="accent" size="sm" />
+                  <Pill label="先存草稿" tone="accent" size="sm" />
                 </View>
                 <Text style={[typography.caption1, { color: colors.textMuted, marginTop: 4, lineHeight: 18 }]}>
                   交付物：{(pkg.deliverables || []).map((d) => d.title).join(' · ') || '结构化草稿与缺口清单'}

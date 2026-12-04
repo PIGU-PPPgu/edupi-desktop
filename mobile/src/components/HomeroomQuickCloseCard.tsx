@@ -238,7 +238,7 @@ export function HomeroomQuickCloseCard({
             <View style={styles.titleRow}>
               <SymbolIcon name="book.closed.fill" size={15} color={colors.text} />
               <Text style={[typography.headline, { color: colors.text }]}>
-                {subjectLabel}课堂 3 步闭环
+                {subjectLabel}课堂 3 步检查
               </Text>
             </View>
             <Pressable hitSlop={8} onPress={onOpenRolePicker}>
@@ -333,7 +333,7 @@ export function HomeroomQuickCloseCard({
               color={colors.text}
             />
             <Text style={[typography.headline, { color: colors.text }]}>
-              {mode === 'morning' ? '早读 30 秒快刷' : '放学 60 秒收口'}
+              {mode === 'morning' ? '早读 30 秒快记' : '放学 60 秒整理'}
             </Text>
           </View>
           <View style={styles.modePills}>
@@ -374,7 +374,7 @@ export function HomeroomQuickCloseCard({
           <Pill
             label={
               completedSteps >= totalSteps
-                ? '本时段已全部收口'
+                ? '这一项都整理完了'
                 : `进度 ${completedSteps} / ${totalSteps}`
             }
             tone={completedSteps >= totalSteps ? 'neutral' : 'accent'}
@@ -560,7 +560,7 @@ export function HomeroomQuickCloseCard({
                   </Text>
                 </View>
                 <Button
-                  title="一键收口"
+                  title="一键完成"
                   size="sm"
                   variant="secondary"
                   onPress={() =>

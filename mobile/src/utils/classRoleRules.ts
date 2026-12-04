@@ -30,7 +30,7 @@ export const CLASS_ROLE_OPTIONS: readonly ClassRoleOptionMeta[] = [
     role: 'homeroom_subject',
     label: '班主任兼科任',
     shortLabel: '班主任',
-    subtitle: '保留早读/放学收口、全班考勤值日，并联动本学科作业与课前备课',
+    subtitle: '保留早读/放学整理、全班考勤值日，并联动本学科作业与课前备课',
     supportsSubject: true,
     capabilities: { canManageHomeroom: true, canTeachSubject: true },
   },

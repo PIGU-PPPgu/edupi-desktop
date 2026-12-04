@@ -635,7 +635,7 @@ export function ProactivePulseSection({
           ]}>
           <SymbolIcon name="checkmark.circle" size={14} color={colors.success} />
           <Text style={[typography.footnote, { color: colors.textMuted, flex: 1 }]}>
-            今日暂无紧急事项，小派静默守护中
+            今天暂时没有紧急的事
           </Text>
         </View>
       )}
@@ -714,7 +714,7 @@ const CLOUD_DOMAIN_ROWS: readonly {
   { key: 'g2_followup', title: '学生跟进洞察', subtitle: '聚合反复错因、缺交与课堂观察' },
   { key: 'g3_admin', title: '行政与校历截止', subtitle: '72 小时内校历节点与待办任务预警' },
   { key: 'g4_reflection', title: '课后复盘提醒', subtitle: '放学前沉淀 30 秒课堂卡点与微调建议' },
-  { key: 'g5_parent', title: '家校沟通草稿', subtitle: '仅生成供老师审阅的温和草稿，绝不外发' },
+  { key: 'g5_parent', title: '家校沟通草稿', subtitle: '先写成草稿给你看，不会直接发出去' },
 ];
 
 const LOCAL_DOMAIN_ROWS: readonly { key: ProactiveDomain; title: string; subtitle: string }[] = [
@@ -780,15 +780,15 @@ export function ProactiveAutonomySheet({
     budget && budget.max > 0 ? Math.min(1, Math.max(0, budget.used / budget.max)) : 0;
 
   return (
-    <Sheet visible={visible} title="主动交付与提醒设置" onClose={onClose}>
+    <Sheet visible={visible} title="自动帮忙与提醒设置" onClose={onClose}>
       <View style={{ gap: spacing.lg }}>
         {/* M46 Top Hero: Categorized Proactive Delivery & Plain-Speech Style */}
         <View style={{ gap: spacing.xs }}>
-          <SectionHeader title="主动交付授权与说话风格" />
+          <SectionHeader title="提前帮忙与说话风格" />
           <GroupedList variant="flat">
             {onOpenDeliveryPolicy ? (
               <Row
-                title="分类交付权限与版式记忆"
+                title="各类文件的帮忙方式与排版习惯"
                 subtitle={`学案/教案/小练/PPT 分级授权 · ${deliverySummary.autoCount} 项直出 · ${deliverySummary.configuredCount} 项已定版式`}
                 icon="slider.horizontal.3"
                 iconTone="neutral"
@@ -869,7 +869,7 @@ export function ProactiveAutonomySheet({
                 {notificationDiag?.permissionStatus === 'granted'
                   ? notificationDiag.nextFireTitle
                     ? `下一条：${notificationDiag.nextFireAtLabel ? `${notificationDiag.nextFireAtLabel} · ` : ''}${notificationDiag.nextFireTitle}`
-                    : '已就绪：将按课前 15 分钟、到期任务与每日收口响铃提醒。'
+                    : '已开启：会在课前 15 分钟、临近截止和放学前提醒你。'
                   : '完成授权后，EduPi 将支持锁屏横幅、角标与专属提示音。'}
               </Text>
 
@@ -939,7 +939,7 @@ export function ProactiveAutonomySheet({
         {/* 1. Core Switches */}
         <GroupedList
           variant="flat"
-          footer="安全风险永远绕过静默直达提醒；所有家校草稿与档案改写严守人工审阅，绝不自动外发。">
+          footer="紧急安全情况会直接提醒；家长消息和学生记录都会先存草稿，由你确认后再用。">
           <Row
             title="开启主动协助"
             subtitle="工作日定时关注课程与班务，夜间 22:30 自动整理观察摘要"
@@ -958,7 +958,7 @@ export function ProactiveAutonomySheet({
           />
           <Row
             title="动态节点与系统通知"
-            subtitle="按下次唤醒时间精确调度 iOS 提醒 · 含 08:10 考勤与 17:20 收口"
+            subtitle="按课表与待办准点提醒 · 含 08:10 考勤与 17:20 放学整理"
             trailing={
               <Switch
                 value={prefs.localAlertsEnabled}
@@ -971,7 +971,7 @@ export function ProactiveAutonomySheet({
             }
           />
           <Row
-            title="夜间静默时段"
+            title="夜间免打扰时段"
             subtitle="21:30 – 07:00 停止非安全类主动打扰"
             trailing={
               <Switch
@@ -1031,7 +1031,7 @@ export function ProactiveAutonomySheet({
             <View style={{ gap: 6 }}>
               <View style={styles.budgetHeader}>
                 <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                  今日自主思考与提前交付草稿
+                  今天提前备好的草稿与提醒
                 </Text>
                 <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
                   {budget.max >= 999 ? `已执行 ${budget.used} 次 · 不设上限` : `${budget.used} / ${budget.max} 次`}

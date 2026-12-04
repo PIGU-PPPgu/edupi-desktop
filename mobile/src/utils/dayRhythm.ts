@@ -227,8 +227,8 @@ export function computeDayRhythm(params: {
 
   return {
     phase,
-    phaseBadge: '放学收口',
-    headline: closeoutPieces.length > 0 ? '今日事项待收口' : '今日教学班务已清空',
+    phaseBadge: '放学整理',
+    headline: closeoutPieces.length > 0 ? '今天还有事没收尾' : '今天的事情都办完了',
     subline:
       closeoutPieces.length > 0
         ? `${closeoutPieces.join(' · ')} · 一键梳理明日提醒`
@@ -238,10 +238,10 @@ export function computeDayRhythm(params: {
     classRemainingMinutes: null,
     matchedArtifactId: null,
     matchedArtifactTitle: null,
-    primaryCtaLabel: '一键今日收口',
+    primaryCtaLabel: '整理今天',
     primaryCtaAction: 'open_closeout',
-    primaryCtaPrompt: `请帮我做今天的教学与班务放学收口${params.className ? `（${params.className}）` : ''}：1) 总结今日未完任务并建议顺延优先级；2) 梳理需要给家长发消息或明日跟进的学生；3) 给出明天早间 3 条必做提醒。`,
-    nextClassTitle: params.pendingTasks[0]?.title || '今日收口完成',
-    nextClassSub: closeoutPieces.join(' · ') || '明天继续加油',
+    primaryCtaPrompt: `帮我整理一下今天的教学和班务${params.className ? `（${params.className}）` : ''}：1) 总结还没办完的事并排一下先后；2) 列出需要联系家长或明天继续跟进的学生；3) 给出明早 3 条重点提醒。`,
+    nextClassTitle: params.pendingTasks[0]?.title || '今天都整理好了',
+    nextClassSub: closeoutPieces.join(' · ') || '今天辛苦了',
   };
 }

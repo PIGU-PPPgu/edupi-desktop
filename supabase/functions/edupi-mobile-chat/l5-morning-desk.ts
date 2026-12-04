@@ -153,10 +153,10 @@ const HARD_ACTION_KEYWORDS =
 
 const SOURCE_BADGES: Record<L5SourceKind, string> = {
   dingtalk: "钉钉",
-  timetable: "周课表",
+  timetable: "课表",
   zhixue: "智学网",
-  desktop_folder: "桌面文件夹",
-  manual_clip: "通知托管",
+  desktop_folder: "电脑文件夹",
+  manual_clip: "手动记下",
 };
 
 const PERIOD_CLOCKS: Record<number, string> = {
@@ -290,11 +290,11 @@ export function evaluateHighSignalFilter(
   const combined = `${title} ${summary}`.trim();
 
   if (title.length < 3) {
-    return { pass: false, reason: "标题过短无有效信息", priority: 0 };
+    return { pass: false, reason: "内容太短，暂时没有具体事项", priority: 0 };
   }
   for (const pat of NOISE_PATTERNS) {
     if (pat.test(title) || (summary.length > 0 && summary.length < 40 && pat.test(summary))) {
-      return { pass: false, reason: "命中废话/寒暄/空提醒黑名单", priority: 0 };
+      return { pass: false, reason: "这条是普通问候，已自动略过", priority: 0 };
     }
   }
 
@@ -306,10 +306,10 @@ export function evaluateHighSignalFilter(
   const isZhixue = sig.source_kind === "zhixue";
 
   if (!hasHardDeadline && !hasActionWord && !isManualClip && !isTimetable && !isZhixue) {
-    return { pass: false, reason: "无明确截稿时间、无具体文件/教学动作，过滤降噪", priority: 0 };
+    return { pass: false, reason: "没有明确的截止时间或文件要求，已自动略过", priority: 0 };
   }
   if (daysLeft !== null && daysLeft < -3) {
-    return { pass: false, reason: "已过期超过 3 天的历史事项", priority: 0 };
+    return { pass: false, reason: "已过期超过 3 天", priority: 0 };
   }
 
   let priority = typeof sig.priority === "number" ? sig.priority : 65;
@@ -318,7 +318,7 @@ export function evaluateHighSignalFilter(
   else if (daysLeft === -1) priority = Math.max(priority, 92);
   else if (hasActionWord) priority = Math.max(priority, 74);
 
-  return { pass: true, reason: "高价值可执行信号", priority: Math.min(100, Math.max(10, priority)) };
+  return { pass: true, reason: "需要处理", priority: Math.min(100, Math.max(10, priority)) };
 }
 
 async function draftStructuredProseMarkdown(params: {
@@ -710,6 +710,12 @@ interface ProductionCandidate {
   tweak_hint: string;
 }
 
+function formatClassLabel(raw: string | null | undefined, fallback = "703班"): string {
+  const s = (raw || "").trim();
+  if (!s) return fallback;
+  return s.endsWith("班") ? s : `${s}班`;
+}
+
 function summarizeZhixueContext(snapshots: Array<Record<string, unknown>>): {
   syncedAt: string | null;
   weakPoints: string[];
@@ -721,19 +727,32 @@ function summarizeZhixueContext(snapshots: Array<Record<string, unknown>>): {
     return { syncedAt: null, weakPoints: [], summaryText: "", latestClassName: null, avgRate: null };
   }
   const latest = snapshots[0];
-  const clsName = typeof latest.class_name === "string" ? latest.class_name : null;
+  const clsName = typeof latest.class_name === "string" ? latest.class_name.trim() || null : null;
   const avgRate = typeof latest.avg_score_rate === "number" ? latest.avg_score_rate : null;
   const weakRaw = Array.isArray(latest.weak_points_json) ? latest.weak_points_json : [];
   const weakPoints: string[] = [];
-  for (const w of weakRaw.slice(0, 6)) {
+  const seen = new Set<string>();
+  for (const w of weakRaw.slice(0, 8)) {
     if (typeof w === "string" && w.trim()) {
-      weakPoints.push(w.trim());
+      const k = w.trim();
+      if (!seen.has(k)) {
+        seen.add(k);
+        weakPoints.push(k);
+      }
     } else if (w && typeof w === "object") {
       const obj = w as Record<string, unknown>;
-      const nm = String(obj.name || obj.topic || obj.knowledge_name || obj.title || "").trim();
-      const rate = obj.error_rate ?? obj.score_rate ?? obj.mastery_rate;
-      if (nm) {
-        weakPoints.push(rate !== undefined ? `${nm}(${rate})` : nm);
+      const nm = String(obj.title || obj.knowledge_name || obj.name || obj.topic || "").trim();
+      const errRate = obj.errorRate ?? obj.error_rate;
+      const scoreRate = obj.avgScoreRate ?? obj.score_rate ?? obj.mastery_rate;
+      if (nm && !seen.has(nm)) {
+        seen.add(nm);
+        if (typeof errRate === "number" && Number.isFinite(errRate)) {
+          weakPoints.push(`${nm}（错误率${Math.round(errRate)}%）`);
+        } else if (typeof scoreRate === "number" && Number.isFinite(scoreRate)) {
+          weakPoints.push(`${nm}（得分率${Math.round(scoreRate <= 1 ? scoreRate * 100 : scoreRate)}%）`);
+        } else {
+          weakPoints.push(nm);
+        }
       }
     }
   }
@@ -1020,61 +1039,61 @@ export async function buildAndProduceL5MorningDesk(params: {
     if (activeSlots.length > 0) {
       const slot = activeSlots[0];
       const clock = PERIOD_CLOCKS[slot.period] || `第${slot.period}节`;
-      const cls = slot.className || zhixue.latestClassName || "703";
+      const clsLabel = formatClassLabel(slot.className || zhixue.latestClassName, "703班");
       const topicHint = recentUserHints.find((h) => /(?:一元一次方程|去分母|利润|行程|几何|角|线段|整式|有理数|学案|作业)/u.test(h)) || "";
-      const draftTitle = `${todayIso.slice(5).replace("-", "月")}日 ${cls}班 ${slot.subject}分层巩固作业`;
+      const draftTitle = `${todayIso.slice(5).replace("-", "月")}日 ${clsLabel} ${slot.subject}分层巩固作业`;
       pushCandidate({
-        dedupe_key: `tt:${targetDayLabel === "明日" ? tomorrowIso : todayIso}:${cls}:${slot.subject}`,
+        dedupe_key: `tt:${targetDayLabel === "明日" ? tomorrowIso : todayIso}:${clsLabel}:${slot.subject}`,
         signal_id: null,
         source_kind: "timetable",
         urgency_tag: `${targetDayLabel} ${clock} 第${slot.period}节`,
         priority: 84,
         title: draftTitle,
         why_now: zhixue.weakPoints.length > 0
-          ? `${cls}班第${slot.period}节${slot.subject}，已结合智学网薄弱点出题`
-          : `${cls}班第${slot.period}节${slot.subject}课前分层练习，可直接送印`,
+          ? `${clsLabel}第${slot.period}节${slot.subject}，已结合智学网薄弱点出题`
+          : `${clsLabel}第${slot.period}节${slot.subject}课前分层练习，可直接打印`,
         action_kind: "class_prep",
         deliverable_format: "latex_pdf",
         template_category: "homework",
         request_prompt: [
-          `为 ${cls} 班 ${targetDayLabel}第 ${slot.period} 节${slot.subject}课制作一份可直接印刷的每日分层作业（6 道基础计算/核心题 + 2 道综合应用题，含独立参考答案页）。`,
+          `为 ${clsLabel} ${targetDayLabel}第 ${slot.period} 节${slot.subject}课制作一份可直接印刷的每日分层作业（6 道基础计算/核心题 + 2 道综合应用题，含独立参考答案页）。`,
           zhixue.summaryText ? `结合智学网真实学情数据：${zhixue.summaryText}` : "",
           topicHint ? `结合老师最近关注的课题进度：${topicHint}` : "紧扣七年级上册一元一次方程（去分母/移项/利润与行程应用）核心考点。",
-          "严格按真 XeLaTeX 印刷规范：计算题左右并排、真堆叠分式、纯空行大留白、零横线、不加解：。",
+          "严格按学校黑白印刷规范：计算题左右并排、标准分式、解答题留空行、不画横线、不加解：。",
         ].filter(Boolean).join("\n"),
         reference_material: zhixue.summaryText,
         subject: slot.subject,
-        class_name: cls,
-        tweak_hint: `微调这份《${draftTitle}》：`,
+        class_name: clsLabel,
+        tweak_hint: `帮我改一下这份《${draftTitle}》：`,
       });
     }
   }
 
-  // Source 3: Zhixuewang Latest Weak Points Targeted Remediation Sheet
+  // Source 3: Zhixuewang Latest Weak Points Remediation Sheet
   if (settings.sources_enabled.zhixue && zhixue.weakPoints.length > 0) {
-    const cls = zhixue.latestClassName || "703";
-    const topWeak = zhixue.weakPoints.slice(0, 3).join("、");
-    const draftTitle = `${cls}班 智学网薄弱点靶向重练卷`;
+    const clsLabel = formatClassLabel(zhixue.latestClassName, "703班");
+    const topWeak = zhixue.weakPoints.slice(0, 3).map((w) => w.replace(/（.*?）/gu, "")).join("、");
+    const draftTitle = `${clsLabel} 智学网错题重练卷`;
     pushCandidate({
-      dedupe_key: `zx:${(zhixue.syncedAt || todayIso).slice(0, 10)}:${cls}`,
+      dedupe_key: `zx:${(zhixue.syncedAt || todayIso).slice(0, 10)}:${clsLabel}`,
       signal_id: null,
       source_kind: "zhixue",
-      urgency_tag: "智学网最新薄弱点",
+      urgency_tag: "近期易错点",
       priority: 78,
       title: draftTitle,
-      why_now: stripFluff(`针对近期高频失分点：${topWeak}`, 48),
+      why_now: stripFluff(`针对近期易错点：${topWeak}`, 48),
       action_kind: "exam_review",
       deliverable_format: "latex_pdf",
       template_category: "homework",
       request_prompt: [
-        `根据智学网最新学情快照，为 ${cls} 班制作一份 6 题靶向错题重练卷（4 道计算/基础变式 + 2 道易错应用题，带独立参考答案页）。`,
+        `根据智学网最新学情，为 ${clsLabel} 制作一份 6 题错题重练卷（4 道计算/基础变式 + 2 道易错应用题，带独立参考答案页）。`,
         `【智学网真实数据】${zhixue.summaryText}`,
-        "按老师学校黑白印刷规范排版：真堆叠分式、纯空行留白、零横线、不加解：。",
+        "按老师学校黑白印刷规范排版：标准分式、解答题留空行、不画横线、不加解：。",
       ].join("\n"),
       reference_material: zhixue.summaryText,
       subject: "数学",
-      class_name: cls,
-      tweak_hint: `微调这份《${draftTitle}》：`,
+      class_name: clsLabel,
+      tweak_hint: `帮我改一下这份《${draftTitle}》：`,
     });
   }
 
@@ -1153,7 +1172,7 @@ export async function buildAndProduceL5MorningDesk(params: {
             },
             35_000,
           );
-          wfSummary = "Excel 自动生成 · 已填入最新班级学情框架";
+          wfSummary = "Excel 表格 · 已填入最新班级数据";
         } else if (cand.deliverable_format === "word_docx" && cand.action_kind === "submit_file") {
           engineUsed = "docx_omml";
           fileKind = "word";
@@ -1180,7 +1199,7 @@ export async function buildAndProduceL5MorningDesk(params: {
             },
             45_000,
           );
-          wfSummary = "Word 校本黑白印刷版 · 原生 OMML 公式 · 已按 85% 完成度起草待微调";
+          wfSummary = "黑白 Word 初稿 · 公式可直接修改";
         } else {
           const outFmt: "latex_pdf" | "word_docx" =
             cand.deliverable_format === "word_docx" ? "word_docx" : "latex_pdf";
@@ -1227,17 +1246,17 @@ export async function buildAndProduceL5MorningDesk(params: {
           const criSt = wfObj?.stages?.find((s) => s.id === "critic");
           const bits: string[] = [];
           if (outFmt === "latex_pdf") {
-            bits.push("真 XeLaTeX");
+            bits.push("印刷版 PDF");
           } else {
-            bits.push(`Word 原生公式 ${Number(studioRes.omml_count || 0)} 处`);
+            const cnt = Number(studioRes.omml_count || 0);
+            bits.push(cnt > 0 ? `Word 可编辑公式 ${cnt} 处` : "可编辑 Word");
           }
           if (verSt?.summary) {
             const m = verSt.summary.match(/\d+\/\d+/u);
-            if (m) bits.push(`SymPy ${m[0]}`);
+            if (m) bits.push(`答案已核对 ${m[0]}`);
           }
           if (criSt?.summary) {
-            const ms = criSt.summary.match(/视觉评分\s*\d+\/100/u);
-            if (ms) bits.push(ms[0]);
+            bits.push("版面已检查");
           }
           wfSummary = bits.join(" · ");
         }
@@ -1262,7 +1281,7 @@ export async function buildAndProduceL5MorningDesk(params: {
             size_bytes: Number(studioRes.size_bytes || 0),
             page_count: typeof studioRes.page_count === "number" ? studioRes.page_count : null,
             engine: engineUsed,
-            workflow_summary: wfSummary || (fileKind === "pdf" ? "真 XeLaTeX 印刷级 PDF" : "Word 原生公式"),
+            workflow_summary: wfSummary || (fileKind === "pdf" ? "印刷版 PDF" : "可编辑 Word"),
             status: "ready",
             tweak_hint: cand.tweak_hint,
             updated_at: new Date().toISOString(),
@@ -1322,7 +1341,7 @@ export async function buildAndProduceL5MorningDesk(params: {
         urgency_tag: cand.urgency_tag,
         title: cand.title.slice(0, 44),
         fact: cand.why_now,
-        action_label: "马上出成品",
+        action_label: "现在生成",
         action_prompt: cand.request_prompt,
       });
     }
@@ -1336,15 +1355,15 @@ export async function buildAndProduceL5MorningDesk(params: {
   const classCount = todayTimetableSlots.length;
   let headline = "";
   if (activeReady.length > 0 && urgentCount > 0) {
-    headline = `今日 ${urgentCount} 项截稿 · ${activeReady.length} 份成品已做好待微调`;
+    headline = `今天有 ${urgentCount} 件事要交，${activeReady.length} 份文件已备好`;
   } else if (activeReady.length > 0) {
-    headline = `已备好 ${activeReady.length} 份今日文件，下载微调即用`;
+    headline = `今天 ${activeReady.length} 份文件已备好，改改就能用`;
   } else if (urgentCount > 0) {
-    headline = `今日 ${urgentCount} 项硬截稿待出稿`;
+    headline = `今天有 ${urgentCount} 件事要交`;
   } else if (classCount > 0) {
-    headline = `今日 ${classCount} 节课 · 暂无紧急截稿文件`;
+    headline = `今天 ${classCount} 节课，暂时没有急着交的文件`;
   } else {
-    headline = "今日暂无硬截稿，可随时贴入钉钉通知托管";
+    headline = "今天暂时没有急着交的文件";
   }
 
   const sourcesSummary = {
@@ -1369,8 +1388,8 @@ export async function buildAndProduceL5MorningDesk(params: {
     (activeReady.length > 0 || urgentCount > 0)
   ) {
     const pushTitle = activeReady.length > 0
-      ? `今日 ${activeReady.length} 份文件已做好，点击下载微调`
-      : `今日 ${urgentCount} 项截稿待处理`;
+      ? `今天 ${activeReady.length} 份文件已备好`
+      : `今天有 ${urgentCount} 件事要交`;
     const bodyLines = activeReady.length > 0
       ? activeReady.slice(0, 2).map((d, i) => `${i === 0 ? "①" : "②"} ${d.urgency_tag}《${d.file_name}》`).join(" ")
       : timeline.filter((t) => t.kind === "deadline").slice(0, 2).map((t) => `${t.time_label} ${t.title}`).join("；");
@@ -1492,12 +1511,12 @@ export async function applyL5DeliverableAction(params: {
   }
 
   const tweakPrompt = [
-    `请帮我微调今天早上已经备好的《${foundItem.file_name}》：`,
+    `帮我改一下今天备好的《${foundItem.file_name}》：`,
     `[原文件存储路径: ${foundItem.storage_path}]`,
     foundItem.material_id ? `[材料ID: ${foundItem.material_id}]` : "",
     foundItem.file_kind === "word"
-      ? "（请优先使用 edupi_edit_docx 原位修改保留原生公式与版式，或按我的要求重新生成最新版）"
-      : "（请按我的微调意见用真 XeLaTeX 排版重新生成最新版 PDF，如需改成 Word 原生公式版直接切换）",
+      ? "（请在原 Word 文档里直接修改，保留原来的公式和排版）"
+      : "（请按我的意见修改后重新生成新版 PDF，如果我需要 Word 版也可以直接转）",
   ].filter(Boolean).join("\n");
 
   return {

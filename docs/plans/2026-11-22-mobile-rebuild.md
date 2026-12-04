@@ -1757,3 +1757,19 @@
 - **未验证条件（明确边界）**：
   - 实体 iPhone：待 Apple TestFlight 处理完成 `1.0.0 (60)` 后覆盖安装，实测首页置顶「今日到岗交付台」、复制一条钉钉截稿通知切回 App 自动弹出托管横幅、点「下载 / 传电脑」隔空投送 AirDrop 或微信传输，以及点「一句话微调」带原文件跳入对话改稿；
   - 桌面端实机 UI：待启动本地 `npm run dev` 在浏览器/桌面端页面点一次「同步钉钉与文件夹」与「存到本地并打开微调」，肉眼核对 `~/Desktop/EduPi 今日待微调/` 落盘效果与卡片对称细边框样式。
+
+### M72.1 全站文案去技术词/AI味 × 修复早间定时推送密钥读取 × 智学网知识点提取修复 × iOS TestFlight `1.0.0 (61)`（2026-12-04）
+- **状态**：**全站用户可见文案替换（手机端 / 桌面端 / 云端 / 更新日志）、WorkClaw 早间定时服务修复并实跑成功推送、智学网知识点字段顺序与班级名去重修复、TestFlight `1.0.0 (61)` 上传、`edupi.app_releases` Build 59/60/61 同步及本地构建产物清理全部完成**；待 Apple TestFlight 处理完成 `1.0.0 (61)` 后在实体 iPhone 覆盖安装核对界面。
+- **取证与修复**：
+  1. **早间定时推送故障（`scripts/edupi-l5-morning-worker.py`）**：今早 06:00–08:15 每次触发均报错 `ERROR: missing SUPABASE_SERVICE_ROLE_KEY`（服务器无 `/srv/edupi-supabase/.env`）。已改为对齐 `edupi-headless-pi-daemon.py`，自动从 `docker inspect supabase_edge_runtime_edupi-desktop` 与 `docker port supabase_kong_edupi-desktop` 读取密钥与端口；部署后 `sudo systemctl start edupi-l5-morning.service` 实跑退出码 **`0`**（`08:21:24 CST`，`HTTP 200`，为工作区 `03993cf6-eb11-4039-a161-09060a5a2d85` 真实备好 `1` 份 3 页 PDF 错题重练卷并向已绑定设备实发 `1` 条推送，`pushed_devices: 1`）。
+  2. **全站文案替换为老师日常用语**：
+     - 手机端（`L5MorningDeskSection.tsx`、`index.tsx`、`settings.tsx`、`templates.tsx`、`chat.tsx`、`dayRhythm.ts`、`notifications.ts`、`classRoleRules.ts`、`HomeroomQuickCloseCard.tsx`、`ProactivePulseSection.tsx`、`ProactiveDeliveryPolicySheet.tsx`、`CoreCapabilitiesSheet.tsx`、`ChatWorkflowPipelineCard.tsx`、`ChatMessageBubble.tsx`、`GlobalWalkieTalkieHost.tsx`、`TeachingPrioritiesAndReflectionSheet.tsx`、`CalendarImportSheet.tsx`、`ChatSkillPickerSheet.tsx`、`releaseNotes.ts`、`app.json`）：将「今日到岗交付台 / 放学收口 / 复盘口径 / 预产 / 托管 / 硬截稿 / 硬重点 / L5 / L4 / 4-Agent / XeLaTeX / OMML / SymPy / 微内核 / 产物库 / 绝不自动外发」等全部改为「今日安排 / 放学整理 / 整理习惯 / 提前备好 / 印刷版 PDF / Word 文档 / 核对答案 / 先存草稿，你确认后再发」等自然说法，同时清理 `CoreCapabilitiesSheet.tsx` 3 个未用变量；
+     - 桌面端（`components/EduPiL5MorningDesk.tsx`）同步替换为日常说法；
+     - 云端（`l5-morning-desk.ts`、`edupi_latex_workflow.py` 及 `edupi.app_releases` Build 59/60/61）同步更新为自然中文。
+  3. **真实学情卡片细节修复（`l5-morning-desk.ts`）**：`summarizeZhixueContext` 原先先读 `topic`（均分率副标题）导致覆盖真实知识点名 `title`，现改为优先读 `title` 并去重附带错误率；新增 `formatClassLabel` 防止 `3班` 拼成 `3班班`；已同步刷新今天（`2026-12-04`）已生成卡片的显示文案（未重置 `pushed_at`，不重复推送）。
+- **验证与清理证据（2026-12-04）**：
+  - 词表扫描：`MOBILE_JARGON_CLEAN`、`DESKTOP_JARGON_CLEAN`、`PY_AST_OK`；
+  - 移动端：`npx tsc --noEmit && npx expo lint --max-warnings 0` → **0 错误 0 警告**（`MOBILE_ZERO_WARNINGS_OK`）；
+  - 桌面端：`node --test lib/edupi-l5-bridge.test.mjs components/EduPiHomeLaunchpad.test.mjs` → **9/9 PASS**（`fail 0`）；
+  - 云端实跑：`edupi-l5-morning.service` 退出码 `0`，`2026-12-04` 生成 `3班_智学网错题重练卷.pdf`（`40,303B`，3 页，`答案已核对 6/6`）并实发推送 `pushed_devices=1`；
+  - TestFlight `1.0.0 (61)` 上传成功（`Uploaded EduPi` / `** EXPORT SUCCEEDED **`，`08:28:03 +08:00`），同步 `edupi.app_releases` Build 61，并清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b61`。

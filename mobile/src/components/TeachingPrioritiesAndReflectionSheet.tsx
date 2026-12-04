@@ -100,7 +100,7 @@ export function TeachingPrioritiesAndReflectionSheet({
       setNote('');
       invalidateAll();
       triggerSuccessHaptic();
-      showToast('已记录本周教学重点，L4 主动备课将自动参考', 'success');
+      showToast('已记下本周教学重点，备课时会自动参考', 'success');
     } catch (err) {
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '保存失败', 'error');

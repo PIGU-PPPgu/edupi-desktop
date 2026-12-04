@@ -57,7 +57,7 @@ export function extractWorkflowBlocksFromMarkdown(raw: string): {
         if (parsed && Array.isArray(parsed.stages) && parsed.stages.length > 0) {
           workflows.push({
             workflow_id: String(parsed.workflow_id || `wf-${workflows.length + 1}`),
-            title: String(parsed.title || '多 Agent 教研协作流'),
+            title: String(parsed.title || '正在制作文件'),
             output_format: parsed.output_format === 'word_docx' ? 'word_docx' : 'latex_pdf',
             template_name: parsed.template_name ? String(parsed.template_name) : undefined,
             status:
@@ -153,7 +153,7 @@ export function ChatWorkflowPipelineCard({
     (s) => s.status === 'done' || s.status === 'repaired',
   ).length;
   const activeStage = workflow.stages.find((s) => s.status === 'running');
-  const formatBadge = workflow.output_format === 'word_docx' ? 'Word 原生公式' : 'XeLaTeX PDF';
+  const formatBadge = workflow.output_format === 'word_docx' ? 'Word 文档' : '印刷版 PDF';
 
   return (
     <View
@@ -168,7 +168,7 @@ export function ChatWorkflowPipelineCard({
       {/* Header row */}
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={expanded ? '收起多 Agent 工作流' : '展开多 Agent 工作流'}
+        accessibilityLabel={expanded ? '收起制作步骤' : '展开制作步骤'}
         onPress={() => {
           triggerLightHaptic();
           configureSpringLayout(reducedMotion);
@@ -193,8 +193,8 @@ export function ChatWorkflowPipelineCard({
                 {running
                   ? activeStage
                     ? `${activeStage.role}工作中…`
-                    : '多 Agent 协同出稿中…'
-                  : `多 Agent 协同完成 · ${doneCount}/${workflow.stages.length} 环节`}
+                    : '正在准备文件…'
+                  : `已完成 · ${doneCount}/${workflow.stages.length} 步`}
               </Text>
               <Pill label={formatBadge} tone={running ? 'accent' : 'neutral'} />
             </View>

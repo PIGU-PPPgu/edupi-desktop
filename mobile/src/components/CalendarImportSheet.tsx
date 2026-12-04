@@ -523,7 +523,7 @@ export function CalendarImportSheet({
                   </Text>
                   {item.candidate.deliverable_artifact_hint && !isSkip ? (
                     <Text style={{ color: colors.accent, fontSize: typography.caption1.fontSize }} numberOfLines={2}>
-                      L4 预产初稿：{item.candidate.deliverable_artifact_hint}
+                      提前准备初稿：{item.candidate.deliverable_artifact_hint}
                     </Text>
                   ) : null}
                 </Pressable>
@@ -553,7 +553,7 @@ export function CalendarImportSheet({
             <View style={[styles.switchRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.separator, paddingTop: 8 }]}>
               <View style={{ flex: 1 }}>
                 <Text style={{ color: colors.text, fontSize: typography.footnote.fontSize, fontWeight: '600' }}>
-                  立即触发 L4 后台提前起草 80% 初稿
+                  现在就提前写好初稿
                 </Text>
                 <Text style={{ color: colors.textMuted, fontSize: typography.caption2.fontSize }}>
                   已进入提前窗口的事项立刻生成初稿放进产物箱

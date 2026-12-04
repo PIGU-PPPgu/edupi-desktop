@@ -77,9 +77,9 @@ interface L5DeskResponse {
 }
 
 function formatEngineBadge(item: L5ReadyDeliverable): string {
-  if (item.engine === "xelatex" || item.file_kind === "pdf") return "XeLaTeX PDF";
-  if (item.engine === "docx_omml" || item.file_kind === "word") return "Word 原生公式";
-  if (item.file_kind === "excel") return "Excel 公式表";
+  if (item.engine === "xelatex" || item.file_kind === "pdf") return "印刷版 PDF";
+  if (item.engine === "docx_omml" || item.file_kind === "word") return "Word 文档";
+  if (item.file_kind === "excel") return "Excel 表格";
   return "PPT 课件";
 }
 
@@ -146,7 +146,7 @@ export function EduPiL5MorningDesk({
         const fdCnt = res.desktopFolders?.collected ?? 0;
         const filt = res.cloudIngest?.filtered_noise ?? 0;
         setNotice(
-          `同步完成：钉钉 ${dtCnt} 条 · 桌面文件夹 ${fdCnt} 份${filt > 0 ? `（已滤掉 ${filt} 条废话）` : ""}`,
+          `同步完成：钉钉 ${dtCnt} 条 · 电脑文件夹 ${fdCnt} 份${filt > 0 ? `（已跳过 ${filt} 条无关消息）` : ""}`,
         );
         await loadDesk();
       }
@@ -157,7 +157,7 @@ export function EduPiL5MorningDesk({
 
   const handleRunBuild = async () => {
     setBusyAction("build");
-    setNotice("正在云端调用 4-Agent 预产今日成品文件…");
+    setNotice("正在准备今天的文件…");
     try {
       const resp = await fetch("/api/edupi/l5-desk", {
         method: "POST",
@@ -166,12 +166,12 @@ export function EduPiL5MorningDesk({
       });
       const res = (await resp.json()) as { ok?: boolean; produced_now?: number; error?: string };
       if (!resp.ok || !res.ok) {
-        setNotice(res.error || "预产失败");
+        setNotice(res.error || "准备文件失败");
       } else {
         setNotice(
           res.produced_now && res.produced_now > 0
-            ? `已新备好 ${res.produced_now} 份可下载真文件，直接点击打开微调`
-            : "今日成品已是最新状态",
+            ? `已新备好 ${res.produced_now} 份文件，点一下就能打开修改`
+            : "今天的文件已经是最新",
         );
         await loadDesk();
       }
@@ -193,13 +193,13 @@ export function EduPiL5MorningDesk({
       });
       const res = (await resp.json()) as { ok?: boolean; accepted?: number; filtered_noise?: number; error?: string };
       if (!resp.ok || !res.ok) {
-        setNotice(res.error || "托管失败");
+        setNotice(res.error || "保存失败");
       } else if ((res.accepted ?? 0) === 0) {
-        setNotice("这条内容未识别到具体截稿或文件要求，已按去废话规则跳过");
+        setNotice("这条里没有具体的截止时间或文件要求，已跳过");
       } else {
         setClipText("");
         setClipOpen(false);
-        setNotice("已托管给小派，云端正在后台自动生成成品文件（稍后刷新即见）");
+        setNotice("已记下，正在帮你准备文件，稍后刷新就能看到");
         await loadDesk();
       }
     } finally {
@@ -313,11 +313,11 @@ export function EduPiL5MorningDesk({
   const dtAuth = data?.localBridge?.dingtalkAuth;
 
   return (
-    <section className="edupi-l5-desk" aria-label="今日到岗交付台">
+    <section className="edupi-l5-desk" aria-label="今日安排">
       <header className="edupi-l5-desk__header">
         <div className="edupi-l5-desk__title-wrap">
           <div className="edupi-l5-desk__kicker">
-            <span>L5 到岗交付台</span>
+            <span>今日安排</span>
             <span className="edupi-l5-desk__sources">
               <em className={dtAuth?.authenticated ? "is-on" : ""}>
                 钉钉{dtAuth?.userName ? `(${dtAuth.userName})` : ""}
@@ -329,12 +329,12 @@ export function EduPiL5MorningDesk({
                 智学网
               </em>
               <em className={(data?.localBridge?.config?.watchedFolders?.length ?? 0) > 0 ? "is-on" : ""}>
-                桌面目录({data?.localBridge?.config?.watchedFolders?.length ?? 0})
+                电脑文件夹({data?.localBridge?.config?.watchedFolders?.length ?? 0})
               </em>
             </span>
           </div>
           <h2>
-            {brief?.headline || (loading ? "正在读取今日到岗交付台…" : "同步钉钉与桌面文件夹，提前备好今日文件")}
+            {brief?.headline || (loading ? "正在查看今天的课表和通知…" : "同步钉钉和电脑文件夹，提前备好今天的文件")}
           </h2>
         </div>
 
@@ -344,14 +344,14 @@ export function EduPiL5MorningDesk({
             className="edupi-l5-btn"
             disabled={busyAction !== null}
             onClick={() => void handleSyncSources(false)}>
-            {busyAction === "sync" ? "同步中…" : "同步钉钉与目录"}
+            {busyAction === "sync" ? "同步中…" : "同步钉钉与文件夹"}
           </button>
           <button
             type="button"
             className="edupi-l5-btn is-primary"
             disabled={busyAction !== null || !data?.cloudConnected}
             onClick={() => void handleRunBuild()}>
-            {busyAction === "build" ? "4-Agent 预产中…" : "立即预产今日文件"}
+            {busyAction === "build" ? "准备中…" : "马上备好今日文件"}
           </button>
           <button
             type="button"
@@ -385,7 +385,7 @@ export function EduPiL5MorningDesk({
             rows={3}
             value={clipText}
             onChange={(e) => setClipText(e.target.value)}
-            placeholder="粘贴钉钉群截稿通知（如：请各位数学老师周五17:00前提交七年级阶段质量分析表），小派自动解析截稿时间并在后台做好成品…"
+            placeholder="把钉钉群里的交表或总结通知粘贴进来（例如：请各位数学老师周五 17:00 前提交七年级阶段质量分析表），小派会记下截止时间并提前做好初稿…"
           />
           <div className="edupi-l5-desk__drawer-actions">
             <button type="button" className="edupi-l5-btn" onClick={() => setClipOpen(false)}>取消</button>
@@ -394,7 +394,7 @@ export function EduPiL5MorningDesk({
               className="edupi-l5-btn is-primary"
               disabled={!clipText.trim() || busyAction === "clip"}
               onClick={() => void handleSubmitClip()}>
-              {busyAction === "clip" ? "托管中…" : "托管并自动出成品"}
+              {busyAction === "clip" ? "处理中…" : "交给小派先做好"}
             </button>
           </div>
         </div>
@@ -424,7 +424,7 @@ export function EduPiL5MorningDesk({
       ) : null}
 
       {(brief?.timeline?.length ?? 0) > 0 ? (
-        <div className="edupi-l5-timeline" aria-label="今日硬重点时间轴">
+        <div className="edupi-l5-timeline" aria-label="今日日程">
           {brief!.timeline.slice(0, 8).map((slot) => (
             <span key={slot.id} className={`edupi-l5-pill${slot.kind === "deadline" ? " is-urgent" : ""}`}>
               <b>{slot.time_label}</b>

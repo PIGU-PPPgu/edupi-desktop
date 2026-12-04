@@ -151,7 +151,7 @@ const QUICK_SKILL_CHIPS: readonly { label: string; icon: string; prompt: string 
   {
     label: 'Python 验算',
     icon: 'function',
-    prompt: '请调用 edupi_python_compute 用 SymPy/NumPy 帮我精确验算题目或统计本次班级成绩均分、标准差与分档率。',
+    prompt: '帮我精确验算题目答案，或者统计这次班级成绩的均分、波动情况和各分数段人数。',
   },
   {
     label: '智学网诊断',
@@ -162,12 +162,12 @@ const QUICK_SKILL_CHIPS: readonly { label: string; icon: string; prompt: string 
 
 const TOOL_LABELS: Record<string, string> = {
   read_skill: '加载教学 Skill',
-  edupi_produce_teaching_doc: '4-Agent 教研协作与真 LaTeX 出稿',
+  edupi_produce_teaching_doc: '整理并排版教学文档',
   edupi_generate_word: '生成 Word 原生公式文档 (.docx)',
   edupi_edit_docx: '原位无损精排 Word',
   edupi_generate_ppt: '制作 PPT 课件 (.pptx)',
   edupi_generate_excel: '生成 Excel 公式表 (.xlsx)',
-  edupi_generate_pdf_latex: '真 XeLaTeX 排版 PDF',
+  edupi_generate_pdf_latex: '排版印刷版 PDF',
   edupi_generate_image: '生成教学配图/图表',
   edupi_parse_document: '深度解析文档',
   edupi_python_compute: 'Python 精确验算',

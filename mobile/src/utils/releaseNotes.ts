@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 60;
+  return 61;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -45,26 +45,45 @@ export interface ReleaseNoteEntry {
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
   {
+    build_number: 61,
+    version: '1.0.0',
+    date: '2026-12-04',
+    title: '全站文案更自然顺口，并修复早间自动提醒',
+    summary: '删掉了界面里各种生硬的技术词和 AI 话术，改成老师日常顺手的说法；同时修好了服务器早上 06:15 提前备文件和 07:20 推送提醒的故障。',
+    highlights: [
+      {
+        icon: 'text.bubble',
+        title: '界面全部换成日常说法',
+        desc: '首页改为「今日安排」，把原本生硬的按钮和提示都换成了老师日常顺手的说法。',
+      },
+      {
+        icon: 'bell.badge.fill',
+        title: '修复早间自动备文件与提醒推送',
+        desc: '修好定时服务读取密钥的问题，之后每天上班前都会自动按课表、智学网和钉钉备好文件并准点发一条重点提醒。',
+      },
+    ],
+  },
+  {
     build_number: 60,
     version: '1.0.0',
     date: '2026-12-04',
-    title: '真 L5 晨间交付引擎 × 双端「今日到岗交付台」上线',
-    summary: '打通钉钉、固定周课表、智学网与桌面文件夹四大真实来源；每天上班前云端无人值守预产可下载真文件（真 XeLaTeX PDF / Word 原生 OMML / Excel），硬过滤一切废话提醒；首页直达今日硬重点时间轴与成品交付栈，支持「下载/传电脑」与「一句话微调」并排秒办。',
+    title: '首页上线「今日安排」，上班前提前备好文件',
+    summary: '整合钉钉、固定周课表、智学网和电脑文件夹，每天上班前自动把今天要用的作业、学案或总结做好初稿；只提醒要紧事，支持一键下载传电脑或一句话修改。',
     highlights: [
       {
         icon: 'sunrise.fill',
-        title: '首页全新置顶「今日到岗交付台」',
-        desc: '一开手机先看今日硬重点时间轴与小派已在后台做好的真文件成品，不展示废话寒暄与空提醒。',
+        title: '打开就看今天的事和备好的文件',
+        desc: '首页最上方直接列出今天的课和截止事项，以及已经备好的 PDF/Word 文件，不发没用的客套话。',
       },
       {
         icon: 'square.and.arrow.up',
-        title: '并排双动作：「下载 / 传电脑」+「一句话微调」',
-        desc: '点一下直接隔空投送 AirDrop 或发微信文件传输助手到本地微调；或点「一句话微调」带原文件秒进对话改稿。',
+        title: '下载传电脑 / 一句话微调',
+        desc: '点一下直接隔空投送 AirDrop 或发微信文件传输助手到电脑修改；也可以直接点「一句话微调」让小派接着改。',
       },
       {
         icon: 'doc.on.clipboard',
-        title: '钉钉截稿通知 1 秒剪贴板托管 + 每日 06:15 无人值守预产',
-        desc: '从钉钉复制群通知切回 App 自动识别截稿时间并后台出成品；WorkClaw 定时调度器每日上班前静默备好文件并准点单次硬重点推送。',
+        title: '复制钉钉通知就能自动安排',
+        desc: '从钉钉复制群里的交表通知切回 App，会自动识别截止时间并提前做好初稿。',
       },
     ],
   },
@@ -72,23 +91,23 @@ export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
     build_number: 59,
     version: '1.0.0',
     date: '2026-12-03',
-    title: '4-Agent 教研出稿编排 × 真 XeLaTeX 印刷引擎 × Word 原生公式',
-    summary: '出学案、分层作业与试卷全面升级为云端 4 个专业 Agent 协作流水线（规划 → SymPy 验算 → 真 XeLaTeX/OMML 排版 → 逐页视觉质检），默认产出印刷级真 LaTeX PDF；需要 Word 时内嵌微软原生可编辑 OMML 公式；对话页实时可视化展示多 Agent 接力进度。',
+    title: '学案和作业排版升级，自动核对答案',
+    summary: '做学案、分层作业和试卷时，会自动分步完成整理题目、核对答案、黑白排版和逐页检查；默认生成打印清晰的 PDF，也可以切换成公式可双击修改的 Word 文档。',
     highlights: [
       {
         icon: 'point.3.connected.trianglepath.dotted',
-        title: '对话内实时多 Agent 工作流流转视图',
-        desc: '生成学案或作业时实时呈现「教研组题规划师 → SymPy 验算官 → XeLaTeX 排版师 → 视觉质检官」的接力状态与移交产物，完成后自动收起为精简流转条并可点击展开复查。',
+        title: '对话里实时查看制作进度',
+        desc: '生成作业或学案时可以看到「整理题目 → 核对答案 → 排版 → 检查版面」的进度，做好后自动收起。',
       },
       {
         icon: 'function',
-        title: '真 XeLaTeX 印刷排版 + Word 原生可编辑 OMML 公式',
-        desc: '云端实装 TeX Live XeLaTeX，原生支持 Noto 宋体、堆叠真分式、并排 (1)(2) 计算、四列横排选项、探究方框与纯净留白；Word 文档全公式编译为原生可编辑 <m:oMath> 对象。',
+        title: '打印清晰的 PDF + 公式可改的 Word',
+        desc: '默认按学校黑白格式排版（宋体、标准分式、计算题并排、大留白无横线）；需要 Word 时公式都能直接双击编辑。',
       },
       {
         icon: 'doc.text.magnifyingglass',
-        title: '模板库支持一键切换默认输出引擎与 A4 / A3 双栏',
-        desc: '在分类文档模板库中可为每套模板独立设置默认 XeLaTeX PDF 或 Word 原生公式，以及 A4 竖版单栏或 A3 横向双栏印刷格式。',
+        title: '模板库支持切换格式与 A4 / A3 双栏',
+        desc: '每套模板都可以单独设置默认用印刷版 PDF 还是 Word 文档，以及 A4 竖版或 A3 横向双栏。',
       },
     ],
   },

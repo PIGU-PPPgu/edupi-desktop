@@ -157,13 +157,13 @@ export const LOCAL_DELIVERABLE_DEFS: readonly LocalDeliverableDef[] = [
     type: 'parent_message',
     tab: 'admin_parent',
     label: '家长沟通草稿',
-    shortDesc: '仅提前写好草稿待审，绝不自动外发家长',
+    shortDesc: '先帮你写好草稿，你确认后再发给家长',
     allowedFormats: ['markdown'],
     defaultMode: 'ask_first',
     defaultFormat: 'markdown',
     draftOnlyGuard: true,
     sectionPresets: ['先肯定1个具体亮点', '客观说需配合的小事', '温和礼貌收尾'],
-    rulePresets: ['150字内微信一口气读完', '口吻像熟人说人话', '绝不自动外发'],
+    rulePresets: ['150字内微信一口气读完', '口吻像熟人说人话', '只存草稿让我自己发'],
     chatStarter:
       '我们来定一下【家长沟通草稿】的语气偏好吧：请最多问我 2 个带选项的短问题（偏亲切家常还是克制专业、大概控制多少字），聊完直接记成长期记忆。',
   },
@@ -171,7 +171,7 @@ export const LOCAL_DELIVERABLE_DEFS: readonly LocalDeliverableDef[] = [
 
 export function buildDeliverableChatPrompt(type: DeliverableTypeId, contextHint?: string): string {
   const def = LOCAL_DELIVERABLE_DEFS.find((d) => d.type === type);
-  const base = def?.chatStarter || '我们来定一下这项教学交付物的版式与风格偏好吧，请最多问我 2-3 个带选项的短问题，聊完记成长期记忆。';
+  const base = def?.chatStarter || '我们来定一下这类文件的排版和风格习惯吧，请最多问我 2-3 个带选项的短问题，聊完帮我记住。';
   return contextHint ? `${base}\n（当前参考：${contextHint}）` : base;
 }
 
@@ -330,7 +330,7 @@ export function ProactiveDeliveryPolicySheet({
     <Sheet
       visible={visible}
       onClose={onClose}
-      title="主动交付权限与版式记忆">
+      title="自动帮忙权限与排版习惯">
       <View style={{ gap: spacing.md }}>
         <Text style={[typography.caption1, { color: colors.textMuted }]}>
           当前 {autoCount} 项允许直接做好 · {configuredCount} 项已记住你的版式
@@ -363,7 +363,7 @@ export function ProactiveDeliveryPolicySheet({
         <GroupedList variant="flat">
           <Row
             title="未定版式前，先沟通一次"
-            subtitle="没聊过版式的品类会先问你 30 秒，记住后再静默直出成品"
+            subtitle="没聊过排版的文件会先问你几句，记住以后直接按你的习惯做好"
             trailing={
               <Switch
                 value={requireStyle}
@@ -693,7 +693,7 @@ export function ProactiveDeliveryPolicySheet({
                       <View style={styles.guardRow}>
                         <SymbolIcon name="lock.shield" size={12} color={colors.textDim} />
                         <Text style={[typography.caption2, { color: colors.textDim }]}>
-                          安全底线：家校消息绝不自动外发，仅生成草稿供你复核。
+                          家长消息只会先存成草稿，不会替你直接发出去。
                         </Text>
                       </View>
                     ) : null}
@@ -708,7 +708,7 @@ export function ProactiveDeliveryPolicySheet({
           <View style={{ gap: 8 }}>
             <SectionHeader title="校历提前备好（提前 1–7 天）" />
             <Text style={[typography.caption2, { color: colors.textMuted, marginTop: -4 }]}>
-              临近重要教学节点静默备好待审成品，先自动核对防串档，绝不自动外发。
+              临近上课或截止时间会自动备好草稿，发给家长前都会先让你看。
             </Text>
             <Card variant="soft" padding="md">
               <View style={{ gap: 10 }}>

@@ -67,9 +67,6 @@ export function CoreCapabilitiesSheet({
 
   // Packages & Preparation queue
   const [packages, setPackages] = useState<CoreCapabilityPackageItem[]>([]);
-  const [coreCommit, setCoreCommit] = useState<string>('8e7bc170');
-  const [totalExtensions, setTotalExtensions] = useState<number>(1);
-  const [microkernelToolCount, setMicrokernelToolCount] = useState<number>(8);
   const [autonomousEngines, setAutonomousEngines] = useState<CoreAutonomousEngineItem[]>([]);
   const [desktopOnline, setDesktopOnline] = useState<boolean>(false);
   const [anticipatory, setAnticipatory] = useState<CoreV2AnticipatoryPayload | null>(null);
@@ -120,11 +117,6 @@ export function CoreCapabilitiesSheet({
         fetchCoreV2Anticipatory(workspaceId).catch(() => null),
       ]);
       setPackages(catRes.capabilities || []);
-      if (catRes.core_commit) setCoreCommit(catRes.core_commit.slice(0, 8));
-      if (typeof catRes.total_extensions === 'number') setTotalExtensions(catRes.total_extensions);
-      if (catRes.core_v2_architecture?.microkernel_tools?.length) {
-        setMicrokernelToolCount(catRes.core_v2_architecture.microkernel_tools.length);
-      }
       setAutonomousEngines(autoRes?.engines || catRes.autonomous_engines || []);
       setDesktopOnline(Boolean(autoRes?.desktop_online));
       if (antiRes) setAnticipatory(antiRes);
@@ -256,7 +248,7 @@ export function CoreCapabilitiesSheet({
       if (op === 'confirm_recipient') {
         await copyTextToClipboard(c.message_draft);
         triggerSuccessHaptic();
-        showToast('收件人已核对并复制草稿（系统不自动外发）', 'success');
+        showToast('收件人已核对，草稿已复制', 'success');
       } else {
         triggerLightHaptic();
         showToast('已取消该条家长确认卡', 'info');
@@ -345,7 +337,7 @@ export function CoreCapabilitiesSheet({
             <Card variant="soft" padding="md">
               <View style={{ gap: spacing.xs }}>
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                  Core v2 ({coreCommit}) · 极简微内核（{totalExtensions} 核心扩展 / {microkernelToolCount} 工具）· {packages.length || 5} 大能力包，全部仅产出内部待审草稿，绝不自动外发
+                  共 {packages.length || 5} 组常用教学工具（所有内容都先存为草稿，不会自动替你发出去）
                 </Text>
                 {autonomousEngines.length > 0 ? (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
@@ -642,7 +634,7 @@ export function CoreCapabilitiesSheet({
             <Card variant="soft" padding="md">
               <View style={{ gap: spacing.xs }}>
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                  Core 防错发约束：起草家长消息必须先锁定学生与收件人，经老师显式核对后才允许复制使用（绝不自动外发）。
+                  写家长消息前会先核对学生和收件人，确认后再复制发送。
                 </Text>
                 <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: 4 }}>
                   <TextInput

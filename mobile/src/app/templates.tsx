@@ -180,7 +180,7 @@ function createDefaultSpec(category: DocTemplateCategory): DocumentTemplateSpec 
 function formatSpecTags(spec?: DocumentTemplateSpec): string[] {
   const s = spec || {};
   const tags: string[] = [];
-  tags.push(s.output_format === 'word_docx' ? 'Word 原生公式' : 'XeLaTeX PDF');
+  tags.push(s.output_format === 'word_docx' ? 'Word 文档' : '印刷版 PDF');
   const pageTag =
     s.page_layout === 'a3_two_col'
       ? 'A3 双栏'
@@ -571,8 +571,8 @@ export default function DocumentTemplatesScreen() {
     triggerLightHaptic();
     const catName = CATEGORY_LABELS[tpl.template_category] || '文档';
     const isWord = tpl.template_spec_json?.output_format === 'word_docx';
-    const fmtLabel = isWord ? '可编辑 Word（原生 OMML 公式）' : '真 XeLaTeX 印刷级 PDF';
-    const prompt = `请启动 4-Agent 教研出稿工作流，严格按我的「${tpl.name}」（template_id=${tpl.skill_id}）模板生成一份${catName}（默认 ${fmtLabel}，纯空行大留白、不画横线、不加解：）。课题/要求：`;
+    const fmtLabel = isWord ? '可编辑 Word（公式可双击修改）' : '印刷版 PDF';
+    const prompt = `请按我的「${tpl.name}」（template_id=${tpl.skill_id}）模板做一份${catName}（默认 ${fmtLabel}，解答题留空行、不画横线、不加解：）。课题/要求：`;
     router.push({ pathname: '/chat', params: { prompt } } as Href);
   };
 
@@ -989,13 +989,13 @@ export default function DocumentTemplatesScreen() {
 
             <View style={{ gap: spacing.xs }}>
               <Text style={[typography.footnote, { color: colors.textMuted, fontWeight: '600' }]}>
-                默认产出引擎与纸张
+                默认文件格式与纸张
               </Text>
               <View style={styles.catGrid}>
                 {(
                   [
-                    { id: 'latex_pdf', label: 'XeLaTeX PDF（推荐印刷）' },
-                    { id: 'word_docx', label: 'Word 原生公式（可编辑）' },
+                    { id: 'latex_pdf', label: '印刷版 PDF（推荐打印）' },
+                    { id: 'word_docx', label: 'Word 文档（可双击改公式）' },
                   ] as const
                 ).map((fmt) => {
                   const active = (formSpec.output_format || 'latex_pdf') === fmt.id;

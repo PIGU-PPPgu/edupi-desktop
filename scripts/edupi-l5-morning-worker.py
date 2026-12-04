@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -35,13 +36,61 @@ def _load_env_file(path: str) -> dict[str, str]:
     return out
 
 
+def _read_docker_edge_env() -> tuple[dict[str, str], str]:
+    """Read service credentials & Kong port from local Supabase containers (matches headless-pi)."""
+    env: dict[str, str] = {}
+    kong_port = "55321"
+    try:
+        out = subprocess.check_output(
+            ["docker", "port", "supabase_kong_edupi-desktop", "8000/tcp"],
+            text=True,
+            timeout=5,
+        ).strip()
+        if out:
+            kong_port = out.splitlines()[0].rsplit(":", 1)[-1]
+    except Exception:
+        pass
+    try:
+        raw_env = subprocess.check_output(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{range .Config.Env}}{{println .}}{{end}}",
+                "supabase_edge_runtime_edupi-desktop",
+            ],
+            text=True,
+            timeout=5,
+        )
+        for line in raw_env.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip()
+    except Exception:
+        pass
+    return env, f"http://127.0.0.1:{kong_port}"
+
+
 def main() -> int:
-    env = {}
+    env: dict[str, str] = {}
     for p in ("/srv/edupi-supabase/.env", "/etc/edupi-doc-studio.env"):
         env.update(_load_env_file(p))
-    svc_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or env.get("SUPABASE_SERVICE_ROLE_KEY") or env.get("SERVICE_ROLE_KEY") or ""
-    anon_key = os.environ.get("SUPABASE_ANON_KEY") or env.get("SUPABASE_ANON_KEY") or env.get("ANON_KEY") or svc_key
-    kong_url = (os.environ.get("EDUPI_SUPABASE_INTERNAL_URL") or "http://127.0.0.1:55321").rstrip("/")
+    docker_env, detected_kong = _read_docker_edge_env()
+    for k, v in docker_env.items():
+        env.setdefault(k, v)
+    svc_key = (
+        os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+        or env.get("SUPABASE_SERVICE_ROLE_KEY")
+        or env.get("SERVICE_ROLE_KEY")
+        or ""
+    )
+    anon_key = (
+        os.environ.get("SUPABASE_ANON_KEY")
+        or env.get("SUPABASE_ANON_KEY")
+        or env.get("ANON_KEY")
+        or svc_key
+    )
+    kong_url = (os.environ.get("EDUPI_SUPABASE_INTERNAL_URL") or detected_kong).rstrip("/")
     if not svc_key:
         print("[l5-worker] ERROR: missing SUPABASE_SERVICE_ROLE_KEY", file=sys.stderr)
         return 1

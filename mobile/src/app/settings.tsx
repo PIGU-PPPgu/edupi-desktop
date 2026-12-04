@@ -234,7 +234,7 @@ export default function SettingsScreen() {
         }}>
         {/* Group 1: AI & Teaching Automation */}
         <View style={{ gap: spacing.xs }}>
-          <SectionHeader title="AI 助手与主动交付" />
+          <SectionHeader title="小派助手与自动帮忙" />
           <GroupedList variant="flat">
             <Row
               title="云端 AI 模型与密钥"
@@ -248,7 +248,7 @@ export default function SettingsScreen() {
               onPress={() => setAiConfigOpen(true)}
             />
             <Row
-              title="主动交付权限与版式记忆"
+              title="自动帮忙权限与排版习惯"
               subtitle={`${deliverySummary.autoCount} 项直出 · ${deliverySummary.configuredCount} 项已定版式 · ${styleLabel}`}
               icon="slider.horizontal.3"
               value={`${deliverySummary.autoCount} 项直出`}
@@ -264,7 +264,7 @@ export default function SettingsScreen() {
             />
             <Row
               title="教学规范与家校发送检查"
-              subtitle="档案溯源 · 家校防错发 · 复盘口径"
+              subtitle="记录来源 · 发前确认 · 整理习惯"
               icon="checkmark.shield"
               chevron
               onPress={() => setCoreCapOpen(true)}
@@ -471,7 +471,7 @@ export default function SettingsScreen() {
             .mutateAsync(patch)
             .then(() => {
               triggerSuccessHaptic();
-              showToast('已同步主动交付策略', 'success');
+              showToast('已保存助手偏好', 'success');
             })
             .catch(() => showToast('同步策略失败，请稍后重试', 'error'));
         }}

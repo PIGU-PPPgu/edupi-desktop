@@ -772,7 +772,7 @@ export default function HomeScreen() {
       .mutateAsync(patch)
       .then(() => {
         triggerSuccessHaptic();
-        showToast('已同步主动交付策略', 'success');
+        showToast('已保存助手偏好', 'success');
       })
       .catch(() => {
         showToast('同步策略失败，请稍后重试', 'error');
@@ -846,7 +846,7 @@ export default function HomeScreen() {
       }
       triggerSuccessHaptic();
       if (prepDraftCreated) {
-        showToast('巡检完成，已在后台备好草案并存入教学产物', 'success');
+        showToast('已整理好今天的草稿，存放在资料库里', 'success');
       } else if (serverSurfaced > 0 || serverCreated > 0) {
         showToast(`巡检完成，发现 ${Math.max(serverSurfaced, serverCreated)} 条今日建议`, 'success');
       } else {
@@ -1509,7 +1509,7 @@ export default function HomeScreen() {
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader
                   title="最近生成的文档"
-                  actionLabel="全部产物"
+                  actionLabel="全部文件"
                   onAction={() => router.push('/(tabs)/tasks' as Href)}
                 />
                 <ChatFileCardGroup files={recentGeneratedFiles} workspaceId={workspaceId} />
@@ -1736,7 +1736,7 @@ export default function HomeScreen() {
           <View style={{ gap: spacing.md }}>
             <Card variant="soft" padding="sm">
               <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                由小派在后台预先起草 · 仅保存在工作区产物库，绝不自动外发给家长或学生。
+                小派已先帮你写好草稿，只存放在这里，发给家长前会由你自己确认。
               </Text>
             </Card>
             {extractArtifactMarkdown(selectedDraftArtifact) ? (
@@ -1847,7 +1847,7 @@ export default function HomeScreen() {
       {/* Matched Next-Class Prep Artifact Preview Sheet (with PDF / WeChat Share / AirPrint) */}
       <Sheet
         visible={Boolean(rhythmArtifact)}
-        title={rhythmArtifact?.title || '备课产物'}
+        title={rhythmArtifact?.title || '备课文件'}
         onClose={() => setRhythmArtifact(null)}
         trailingLabel="纯文本"
         onTrailingPress={() => {

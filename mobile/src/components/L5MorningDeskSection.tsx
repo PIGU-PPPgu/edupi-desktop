@@ -43,9 +43,9 @@ const CLIP_NOTICE_RE =
 const CLIP_NOISE_RE = /(?:祝您|祝各位|早安|晚安|注意保暖|记得喝水)/u;
 
 function formatEngineLabel(item: L5ReadyDeliverable): string {
-  if (item.engine === 'xelatex' || item.file_kind === 'pdf') return 'XeLaTeX PDF';
-  if (item.engine === 'docx_omml' || item.file_kind === 'word') return 'Word 原生公式';
-  if (item.file_kind === 'excel') return 'Excel 公式表';
+  if (item.engine === 'xelatex' || item.file_kind === 'pdf') return '印刷版 PDF';
+  if (item.engine === 'docx_omml' || item.file_kind === 'word') return 'Word 文档';
+  if (item.file_kind === 'excel') return 'Excel 表格';
   return 'PPT 课件';
 }
 
@@ -146,14 +146,14 @@ export function L5MorningDeskSection({
       }
       if (res.accepted > 0) {
         triggerSuccessHaptic();
-        showToast('已托管给小派，云端正在自动出成品（稍后下拉刷新即见）', 'success');
+        showToast('已记下，正在帮你准备文件，稍后下拉刷新即可', 'success');
         await onRefresh();
       } else {
-        showToast('未识别到具体截稿或文件需求，已自动过滤废话', 'info');
+        showToast('这条里没有具体的截止时间或文件要求，已跳过', 'info');
       }
     } catch (err) {
       triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '托管失败，请稍后重试', 'error');
+      showToast(err instanceof Error ? err.message : '保存失败，请稍后重试', 'error');
     } finally {
       setBusyKey(null);
     }
@@ -167,14 +167,14 @@ export function L5MorningDeskSection({
       const res = await runL5MorningBuild(workspaceId);
       triggerSuccessHaptic();
       if (res.produced_now > 0) {
-        showToast(`已备好 ${res.produced_now} 份可下载成品文件`, 'success');
+        showToast(`已备好 ${res.produced_now} 份文件`, 'success');
       } else {
-        showToast('今日成品与硬重点日程已是最新', 'info');
+        showToast('今天的文件和日程已经是最新', 'info');
       }
       await onRefresh();
     } catch (err) {
       triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '预产失败，请稍后重试', 'error');
+      showToast(err instanceof Error ? err.message : '准备文件失败，请稍后重试', 'error');
     } finally {
       setBusyKey(null);
     }
@@ -248,7 +248,7 @@ export function L5MorningDeskSection({
         briefDate: brief?.brief_date,
       });
       triggerSuccessHaptic();
-      showToast(statusAction === 'submitted' ? '已标为已交' : '已从今日交付台移出', 'info');
+      showToast(statusAction === 'submitted' ? '已标为已交' : '已移出今日列表', 'info');
       await onRefresh();
     } catch {
       showToast('更新失败，请重试', 'error');
@@ -290,7 +290,7 @@ export function L5MorningDeskSection({
           ]}>
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
-              检测到钉钉/群截稿通知
+              检测到一条群通知
             </Text>
             <Text numberOfLines={2} style={[typography.footnote, { color: colors.text }]}>
               {clipCandidate.replace(/\s+/g, ' ')}
@@ -306,7 +306,7 @@ export function L5MorningDeskSection({
                 { backgroundColor: colors.accent, borderRadius: radii.sm },
               ]}>
               <Text style={[typography.caption1, { color: colors.accentContrast, fontWeight: '600' }]}>
-                {busyKey === 'clip' ? '托管中…' : '自动出成品'}
+                {busyKey === 'clip' ? '处理中…' : '提前做好'}
               </Text>
             </Pressable>
             <Pressable
@@ -328,22 +328,22 @@ export function L5MorningDeskSection({
           <View style={styles.topHeader}>
             <View style={{ flex: 1, gap: 3 }}>
               <View style={styles.kickerRow}>
-                <Pill label="今日到岗交付台" tone="accent" />
+                <Pill label="今日安排" tone="accent" />
                 {pendingSignalCount > 0 ? (
-                  <Pill label={`${pendingSignalCount} 条待预产`} tone="neutral" />
+                  <Pill label={`${pendingSignalCount} 项待准备`} tone="neutral" />
                 ) : null}
               </View>
               <Text
                 numberOfLines={2}
                 style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
                 {brief?.headline ||
-                  (loading ? '正在汇总钉钉、课表、智学网与桌面目录…' : '今日硬重点与预产成品')}
+                  (loading ? '正在查看今天的课表和通知…' : '今天的安排和备好的文件')}
               </Text>
             </View>
             <View style={styles.headerIcons}>
               <IconButton
                 icon="doc.on.clipboard"
-                accessibilityLabel="贴入钉钉通知托管"
+                accessibilityLabel="贴入钉钉通知"
                 variant="ghost"
                 size={30}
                 onPress={() => {
@@ -353,7 +353,7 @@ export function L5MorningDeskSection({
               />
               <IconButton
                 icon="slider.horizontal.3"
-                accessibilityLabel="晨间交付设置"
+                accessibilityLabel="早间提醒设置"
                 variant="ghost"
                 size={30}
                 onPress={() => {
@@ -592,7 +592,7 @@ export function L5MorningDeskSection({
                 { borderColor: colors.border, borderRadius: radii.md },
               ]}>
               <Text style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
-                今日成品尚未生成。点右侧按钮立即按课表/智学网/钉钉预产真文件，或明早 {settings?.morning_push_time || '07:20'} 自动送达。
+                今天还没有备好的文件，点下方按钮可以现在生成，或者明早 {settings?.morning_push_time || '07:20'} 自动提醒你。
               </Text>
             </View>
           )}
@@ -650,7 +650,7 @@ export function L5MorningDeskSection({
                 <SymbolIcon name="sparkles" size={13} color={colors.accent} />
               )}
               <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                {busyKey === 'build' ? '正在 4-Agent 预产…' : '立即预产今日文件'}
+                {busyKey === 'build' ? '正在准备文件…' : '马上备好今日文件'}
               </Text>
             </Pressable>
             <Pressable
@@ -676,10 +676,10 @@ export function L5MorningDeskSection({
       <Sheet
         visible={clipSheetOpen}
         onClose={() => setClipSheetOpen(false)}
-        title="贴入钉钉 / 学校截稿通知">
+        title="贴入钉钉或学校通知">
         <View style={{ gap: spacing.md }}>
           <Text style={[typography.footnote, { color: colors.textMuted }]}>
-            复制钉钉群里的交表、质量分析或听课通知粘贴到下方，小派自动提取截稿时间、过滤废话并在后台做好真文件。
+            把群里的交表、总结或听课通知粘贴进来，小派会自动记下截止时间并提前做好初稿。
           </Text>
           <TextInput
             multiline
@@ -699,7 +699,7 @@ export function L5MorningDeskSection({
             ]}
           />
           <Button
-            title={busyKey === 'clip' ? '正在托管与预产…' : '托管给小派并后台出成品'}
+            title={busyKey === 'clip' ? '正在处理…' : '交给小派先做好'}
             variant="primary"
             fullWidth
             disabled={!clipDraft.trim() || busyKey === 'clip'}
@@ -708,19 +708,19 @@ export function L5MorningDeskSection({
         </View>
       </Sheet>
 
-      {/* L5 Morning Desk Settings Modal */}
+      {/* Morning Desk Settings Modal */}
       <Sheet
         visible={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        title="晨间 L5 交付设置">
+        title="早间提醒设置">
         <View style={{ gap: spacing.md }}>
           <View style={styles.settingRow}>
             <View style={{ flex: 1 }}>
               <Text style={[typography.body, { color: colors.text, fontWeight: '600' }]}>
-                上班前自动预产真文件
+                上班前自动备好文件
               </Text>
               <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                每天 06:15 云端静默生成，到岗直接微调
+                每天 06:15 提前做好，到了学校改改就能用
               </Text>
             </View>
             <Switch
@@ -731,7 +731,7 @@ export function L5MorningDeskSection({
 
           <View style={{ gap: 6 }}>
             <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-              晨间硬重点推送时间（无成品/无截稿不打扰）
+              早上提醒时间（没急事不打扰）
             </Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               {['07:00', '07:20', '07:45'].map((hm) => {
@@ -763,7 +763,7 @@ export function L5MorningDeskSection({
 
           <View style={{ gap: 6 }}>
             <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-              每日自动预产上限（控成本防泛滥）
+              每天最多提前准备几份
             </Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               {[1, 2, 3].map((cnt) => {
@@ -795,14 +795,14 @@ export function L5MorningDeskSection({
 
           <View style={{ gap: 8 }}>
             <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-              已接入的四大信号源
+              信息来源
             </Text>
             {(
               [
                 ['dingtalk', '钉钉待办 / 日程 / 通知'],
                 ['timetable', '固定周课表'],
-                ['zhixue', '智学网最新薄弱点'],
-                ['desktop_folder', '电脑桌面监控文件夹'],
+                ['zhixue', '智学网错题与薄弱点'],
+                ['desktop_folder', '电脑桌面文件夹'],
               ] as const
             ).map(([k, label]) => (
               <View key={k} style={styles.settingRow}>
