@@ -2320,16 +2320,139 @@ def _call_llm_json(
                 continue
             raise RuntimeError(f"LLM HTTP {herr.code} ({model_id}): {err_body}") from herr
 
-        raw = str(data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+        choice0 = (data.get("choices") or [{}])[0] if isinstance(data, dict) else {}
+        msg0 = choice0.get("message") if isinstance(choice0, dict) else {}
+        if not isinstance(msg0, dict):
+            msg0 = {}
+        raw_content = msg0.get("content")
+        if isinstance(raw_content, list):
+            raw = "".join(
+                str(part.get("text") or "") if isinstance(part, dict) else str(part or "")
+                for part in raw_content
+            ).strip()
+        else:
+            raw = str(raw_content or "").strip()
+        reasoning_raw = str(msg0.get("reasoning_content") or "").strip()
+        finish_reason = str(choice0.get("finish_reason") or "") if isinstance(choice0, dict) else ""
+        if not raw and reasoning_raw:
+            try:
+                salvaged = _try_parse_llm_json(reasoning_raw)
+                if isinstance(salvaged, dict) and any(
+                    k in salvaged for k in ("sections", "layers", "parts", "items", "questions", "fixed_tex", "pass")
+                ):
+                    log.warning("LLM content empty (finish=%s); salvaged structured JSON from reasoning_content", finish_reason)
+                    return salvaged
+            except Exception:
+                pass
         try:
             return _try_parse_llm_json(raw)
         except json.JSONDecodeError as jerr:
             last_json_err = jerr
             if attempt == 0:
-                log.warning("LLM JSON parse failed on attempt 1 (%s), retrying once with strict JSON reminder", jerr)
+                log.warning(
+                    "LLM JSON parse failed on attempt 1 (%s, raw_len=%d, reasoning_len=%d, finish=%s), retrying once",
+                    jerr, len(raw), len(reasoning_raw), finish_reason,
+                )
+                if finish_reason == "length" and max_tokens < 8192:
+                    max_tokens = min(8192, max_tokens + 2048)
                 continue
             raise
     raise last_json_err or RuntimeError("LLM JSON 解析失败")
+
+
+def _normalize_plan_sections(plan: Any) -> dict[str, Any]:
+    """Normalize alternate planner JSON shapes (layers/parts/groups/questions) into canonical sections[].items[]."""
+    if not isinstance(plan, dict):
+        return {"sections": []}
+    out = dict(plan)
+    raw_secs = out.get("sections")
+    if not isinstance(raw_secs, list) or len(raw_secs) == 0:
+        for alt_key in ("layers", "parts", "groups", "modules", "blocks"):
+            cand = out.get(alt_key)
+            if isinstance(cand, list) and len(cand) > 0:
+                raw_secs = cand
+                break
+    if (not isinstance(raw_secs, list) or len(raw_secs) == 0):
+        for top_items_key in ("items", "questions", "problems", "exercises"):
+            cand_items = out.get(top_items_key)
+            if isinstance(cand_items, list) and len(cand_items) > 0:
+                raw_secs = [{"heading": str(out.get("section_heading") or "一、练习题"), "items": cand_items}]
+                break
+
+    norm_secs: list[dict[str, Any]] = []
+    if isinstance(raw_secs, list):
+        for sec in raw_secs:
+            if not isinstance(sec, dict):
+                continue
+            sc = dict(sec)
+            if not sc.get("heading"):
+                sc["heading"] = str(sc.get("title") or sc.get("name") or sc.get("layer") or "").strip()
+            items = sc.get("items")
+            if not isinstance(items, list) or len(items) == 0:
+                for ik in ("questions", "problems", "exercises"):
+                    ci = sc.get(ik)
+                    if isinstance(ci, list) and len(ci) > 0:
+                        items = ci
+                        break
+            clean_items: list[dict[str, Any]] = []
+            if isinstance(items, list):
+                for it in items:
+                    if isinstance(it, dict):
+                        stem = str(it.get("stem") or it.get("question") or it.get("content") or it.get("text") or "").strip()
+                        subs = [x for x in (it.get("sub_items") or []) if str(x or "").strip()] if isinstance(it.get("sub_items"), list) else []
+                        if stem or subs:
+                            it_c = dict(it)
+                            if not it_c.get("stem") and stem:
+                                it_c["stem"] = stem
+                            clean_items.append(it_c)
+                    elif isinstance(it, str) and it.strip():
+                        clean_items.append({"kind": "essay", "stem": it.strip(), "blank_lines": 5})
+            sc["items"] = clean_items
+            box = sc.get("box")
+            has_box = isinstance(box, dict) and bool(str(box.get("content") or "").strip())
+            tbl = sc.get("table")
+            has_tbl = isinstance(tbl, dict) and isinstance(tbl.get("rows"), list) and len(tbl["rows"]) > 0
+            has_text = bool(str(sc.get("content") or sc.get("intro") or "").strip())
+            if clean_items or has_box or has_tbl or has_text:
+                norm_secs.append(sc)
+    out["sections"] = norm_secs
+    return out
+
+
+def _count_plan_content(plan: dict[str, Any] | None) -> tuple[int, int, int]:
+    """Return (section_count, item_count, non_item_block_count) for a normalized plan."""
+    if not isinstance(plan, dict):
+        return 0, 0, 0
+    secs = [s for s in (plan.get("sections") or []) if isinstance(s, dict)]
+    items = 0
+    extras = 0
+    for s in secs:
+        items += len([it for it in (s.get("items") or []) if isinstance(it, dict)])
+        box = s.get("box")
+        if isinstance(box, dict) and str(box.get("content") or "").strip():
+            extras += 1
+        tbl = s.get("table")
+        if isinstance(tbl, dict) and isinstance(tbl.get("rows"), list) and len(tbl["rows"]) > 0:
+            extras += 1
+        if str(s.get("content") or s.get("intro") or "").strip():
+            extras += 1
+    return len(secs), items, extras
+
+
+def _tex_body_content_len(tex_source: str) -> int:
+    """Estimate visible body characters after \\begin{document}, excluding title/exam header boilerplate."""
+    if not tex_source:
+        return 0
+    m = re.search(r"\\begin\{document\}([\s\S]*?)\\end\{document\}", tex_source)
+    body = m.group(1) if m else tex_source
+    body = re.sub(r"(?<!\\)%[^\n]*", "", body)
+    # Remove common masthead macros emitted even when 0 questions exist
+    body = re.sub(r"\\(?:maketitle|EduPiExamHead|EduPiHandoutHead|thispagestyle|pagestyle|newpage|clearpage|vspace\*?|hspace\*?|noindent|par|medskip|bigskip|smallskip)\b(?:\[[^\]]*\])?(?:\{[^{}]*\})*", "", body)
+    body = re.sub(r"\\begin\{center\}[\s\S]{0,400}?\\end\{center\}", "", body, count=1)
+    body = re.sub(r"班级\s*[：:＿_ ]*|姓名\s*[：:＿_ ]*|学号\s*[：:＿_ ]*|得分\s*[：:＿_ ]*|日期\s*[：:＿_ ]*|时长\s*[：:＿_ ]*", "", body)
+    body = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?", "", body)
+    body = re.sub(r"[\s{}\[\]~\\&$^_]+", "", body)
+    return len(body)
 
 
 _SYMPY_VERIFY_PRELUDE = """def edupi_solutions_equivalent(sol_d, claim_m, var_names, syms):
@@ -3104,7 +3227,7 @@ def run_teaching_doc_workflow_stream(
     task_id = str(body.get("task_id") or "").strip() or None
     subject = str(body.get("subject") or "数学").strip() or "数学"
     class_name = str(body.get("class_name") or "").strip() or None
-    req_prompt = str(body.get("request_prompt") or body.get("prompt") or "").strip()
+    req_prompt = str(body.get("request_prompt") or body.get("prompt") or body.get("requirements") or "").strip()
     title_hint = str(body.get("title") or "").strip()
     template_name = str(body.get("template_name") or "").strip()
     template_category = str(body.get("template_category") or "homework").strip()
@@ -3190,7 +3313,8 @@ def run_teaching_doc_workflow_stream(
 【模板分类】{template_category}（模板名：{template_name or "学校黑白印刷默认"}）
 【参考模板骨架与习惯】
 {template_content[:1400] if template_content else "纯黑白印刷、纯空行留白、零横线、不加解：、独立答案页。"}
-{f"【老师提供的参考材料/真题/薄弱点】\n{reference_material[:2200]}" if reference_material else ""}
+{f"【老师提供的参考材料/真题/薄弱点】\n{reference_material[:16000]}" if reference_material else ""}
+{f"【已整理的完整正文/题目草稿（请全部忠实转为下方 JSON sections，严禁返回空 sections）】\n{pre_md[:16000]}" if pre_md else ""}
 
 输出 JSON 结构：
 {{
@@ -3220,23 +3344,55 @@ def run_teaching_doc_workflow_stream(
 }}
 注意：不要输出空的 box 或空 table；按老师要求的精确题量出齐，每道题都要高质量、无重复。"""
 
-            plan = _call_llm_json(llm_cfg, planner_sys, planner_user, max_tokens=6500, temperature=0.25, timeout_sec=75.0)
-            if plan.get("title"):
-                title_hint = str(plan["title"]).strip()
-        elif pre_md:
+            try:
+                raw_plan = _call_llm_json(llm_cfg, planner_sys, planner_user, max_tokens=6500, temperature=0.25, timeout_sec=75.0)
+                plan = _normalize_plan_sections(raw_plan)
+                _s_cnt, _i_cnt, _e_cnt = _count_plan_content(plan)
+                if _s_cnt == 0 or (_i_cnt == 0 and _e_cnt == 0):
+                    log.warning("Workflow Agent 1 returned empty sections (keys=%s); retrying once", list(raw_plan.keys()) if isinstance(raw_plan, dict) else "?")
+                    retry_prompt = (
+                        planner_user
+                        + "\n\n【强制要求】你上一次返回的 `sections` 为空（0 板块、0 题）。本次必须在 `sections` 数组中输出至少 1 个非空板块且包含具体题目 `items`（含 `stem`、`answer`），严禁返回空数组！"
+                    )
+                    raw_plan_2 = _call_llm_json(llm_cfg, planner_sys, retry_prompt, max_tokens=7200, temperature=0.2, timeout_sec=75.0)
+                    plan = _normalize_plan_sections(raw_plan_2)
+                    _s_cnt, _i_cnt, _e_cnt = _count_plan_content(plan)
+                if _s_cnt == 0 or (_i_cnt == 0 and _e_cnt == 0):
+                    if len(re.sub(r"\s+", "", pre_md)) >= 40:
+                        log.warning("Workflow Agent 1 still returned 0 sections; falling back to pre-built content_markdown (%d chars)", len(pre_md))
+                        plan = None
+                    else:
+                        raise RuntimeError("组题规划未生成任何题目或正文板块（sections 为空），已拦截空白文件输出，请重试。")
+                elif plan.get("title"):
+                    title_hint = str(plan["title"]).strip()
+            except Exception as plan_exc:
+                if len(re.sub(r"\s+", "", pre_md)) >= 40:
+                    log.warning("Workflow Agent 1 failed (%s); falling back to pre-built content_markdown (%d chars)", plan_exc, len(pre_md))
+                    plan = None
+                else:
+                    raise
+        elif len(re.sub(r"\s+", "", pre_md)) >= 4:
             plan = None
         else:
-            raise ValueError("缺少 request_prompt 或 content_markdown")
+            raise ValueError("缺少有效的 request_prompt 或 content_markdown（正文为空，已拦截空白文件）")
 
-        total_items = sum(len(s.get("items") or []) for s in (plan.get("sections") or []) if isinstance(s, dict)) if plan else 0
-        total_secs = len(plan.get("sections") or []) if plan else 1
+        total_secs, total_items, total_extras = _count_plan_content(plan)
+        if plan is not None:
+            qty_desc = f"{total_items} 道题" if total_items > 0 else f"{total_extras} 处正文块"
+            s0_summary = f"已按「{template_name or template_category}」整理 {total_secs} 个板块、共 {qty_desc}"
+            s0_handoff = qty_desc
+            s0_detail = "；".join(str(s.get("heading") or "") for s in (plan.get("sections") or []) if isinstance(s, dict) and s.get("heading"))[:240]
+        else:
+            s0_summary = f"已载入完整正文草稿（{len(pre_md)} 字符），直接按「{template_name or template_category}」排版"
+            s0_handoff = "正文草稿"
+            s0_detail = pre_md[:180]
         stages[0].update({
             "status": "done",
             "elapsed_ms": int((time.time() - t_s1) * 1000),
-            "summary": f"已按「{template_name or template_category}」整理 {total_secs} 个板块、共 {total_items or '完整'} 道题",
+            "summary": s0_summary,
             "handoff_to": "核对答案",
-            "handoff_label": f"{total_items} 道题" if total_items else "正文草稿",
-            "detail": "；".join(str(s.get("heading") or "") for s in (plan.get("sections") or []) if isinstance(s, dict) and s.get("heading"))[:240] if plan else pre_md[:180],
+            "handoff_label": s0_handoff,
+            "detail": s0_detail,
         })
         stages[1].update({
             "status": "running",
@@ -3344,6 +3500,9 @@ def run_teaching_doc_workflow_stream(
                 used_personal_cls = ("{edupi-exam}" in tex_source) or ("{edupi-handout}" in tex_source)
             else:
                 tex_source = markdown_to_school_latex(body, spec)
+
+            if _tex_body_content_len(tex_source) < 4:
+                raise RuntimeError("排版正文为空，已拦截空白 PDF 输出，请补充题目内容后重试。")
 
             comp = compile_xelatex_pdf(tex_source)
             # Self-repair loop if XeLaTeX reports any syntax error!

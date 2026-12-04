@@ -3713,7 +3713,12 @@ export async function executeHarnessTool(params: {
             { workspace_id: workspaceId, storage_path: storagePath, max_chars: 28000 },
             35_000,
           );
-          const extractedText = typeof parsed?.text === "string" ? parsed.text.trim() : "";
+          const extractedText =
+            typeof parsed?.extracted_text === "string"
+              ? parsed.extracted_text.trim()
+              : typeof parsed?.text === "string"
+                ? parsed.text.trim()
+                : "";
           if (extractedText.length >= 40) {
             console.log(
               `[edupi_edit_docx -> latex_pdf redirect] parsed ${extractedText.length} chars (formulas=${parsed?.formula_count ?? "?"}), routing to /workflow/teaching-doc`,
@@ -3752,6 +3757,8 @@ export async function executeHarnessTool(params: {
                 topic: typeof args.title === "string" && args.title.trim() ? args.title.trim() : "原卷重排",
                 output_format: "latex_pdf",
                 reference_material: extractedText.slice(0, 22000),
+                request_prompt:
+                  "严格忠实保留上传原卷中的每一道真实题目与所有 LaTeX 数学公式，禁止擅自编造替换新题；按老师专属黑白印刷模板重新排版，解答/计算题留足纯空行、不画横线、默认不加「解：」，答案与解析统一放在独立答案页。",
                 requirements:
                   "严格忠实保留上传原卷中的每一道真实题目与所有 LaTeX 数学公式，禁止擅自编造替换新题；按老师专属黑白印刷模板重新排版，解答/计算题留足纯空行、不画横线、默认不加「解：」，答案与解析统一放在独立答案页。",
                 template_spec: { ...normalizedSpec, output_format: "latex_pdf" },

@@ -10889,6 +10889,7 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
           output_format: "latex_pdf",
           template_category: "homework",
           reference_material: refText,
+          request_prompt: `围绕今日智学网作业「${facts.homework_title}」薄弱点（${topics.join("、") || "基础巩固"}）出 6 道分层变式巩固题（基础 3 + 巩固 2 + 提升 1），每道计算/方程题务必给出可验算的 verify_py，纯黑白 A4 印刷风，解答题留 5–7 行纯空行不画横线，默认不加「解：」，答案另起一页。`,
           requirements: `围绕今日智学网作业「${facts.homework_title}」薄弱点（${topics.join("、") || "基础巩固"}）出 6 道分层变式巩固题（基础 3 + 巩固 2 + 提升 1），每道计算/方程题务必给出可验算的 verify_py，纯黑白 A4 印刷风，解答题留 5–7 行纯空行不画横线，默认不加「解：」，答案另起一页。`,
           no_essay_underlines: true,
           add_solve_prefix: false,

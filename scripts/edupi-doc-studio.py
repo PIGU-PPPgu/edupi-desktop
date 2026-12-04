@@ -3945,12 +3945,27 @@ def _download_storage_object(cfg: dict[str, str], workspace_id: str, storage_pat
     if not workspace_id or not clean.startswith(f"{workspace_id}/") or ".." in clean:
         raise ValueError("非法的存储路径或跨工作区访问被拒绝")
     url = f"{SUPABASE_LOCAL}/storage/v1/object/{STORAGE_BUCKET}/{urllib.parse.quote(clean, safe='/')}"
-    return _http_req(
-        url,
-        headers={"apikey": svc, "Authorization": f"Bearer {svc}"},
-        method="GET",
-        timeout=20.0,
-    )
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            return _http_req(
+                url,
+                headers={"apikey": svc, "Authorization": f"Bearer {svc}"},
+                method="GET",
+                timeout=35.0,
+            )
+        except Exception as exc:
+            last_exc = exc
+            is_retryable = isinstance(exc, (TimeoutError, urllib.error.URLError)) or (
+                isinstance(exc, urllib.error.HTTPError) and exc.code in (408, 429, 500, 502, 503, 504)
+            )
+            if attempt == 0 and is_retryable:
+                log.warning("Storage download retry (attempt 2) for %s after: %s", os.path.basename(clean), exc)
+                time.sleep(1.5)
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
 
 
 def _lookup_material_storage(cfg: dict[str, str], workspace_id: str, material_id: str) -> tuple[str, str]:

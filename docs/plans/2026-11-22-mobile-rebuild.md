@@ -1907,6 +1907,16 @@
   - App Store Connect 端 `1.0.0 (64)` 已上传并进入苹果服务端处理阶段，需等待处理完毕后安装。
   - 实体 iPhone 安装 Build `64` 后的原生 QuickLook 常显「返回/分享」栏、「作业联动」与「云空间」触控与深浅色、真实上传菁优 `.docx` 后默认 PDF 端到端链路，以及次日腾讯云 `SMH-*` 试用期账单核对均待后续确认。
 
+### M73.1 云端热修：空白 PDF 拦截 × 重定向字段修正 × `work_cases` 403 授权 × 存储下载重试（无需重打 iOS 包，2026-12-04）
+- **状态**：**云端迁移、接口部署、`/usr/local/bin/` 同步与线上冒烟验证已完成，立即对 TestFlight `1.0.0 (64)` 生效**。
+- **排查与修复**：
+  1. **修复 `20:07`/`20:10` 两份空白 PDF（`57`/`73` 字符）**：`scripts/edupi_latex_workflow.py` 在同时收到 `request_prompt` 与 `content_markdown` 时曾忽略正文调用 planner；当 planner 返回 `{"sections": []}` 或空响应报错时，仍将空 dict 判真并编译出仅含标题页脚的 1 页空白 PDF。现已新增 `_normalize_plan_sections()`（兼容 `layers`/`parts`/`groups`/`questions`）、`_count_plan_content()`、`_tex_body_content_len()` 空白体拦截、`pre_md` 自动注入与失败/空结果回退、`reference_material` 上限由 `2200` 扩至 `16000` 字符、读取 `requirements` 字段，以及 `_call_llm_json()` 支持列表型 `content` 与 `reasoning_content` 结构化兜底。
+  2. **修复 `edupi_edit_docx -> latex_pdf` 重定向字段**：`supabase/functions/edupi-mobile-chat/harness.ts` 改为读取 `/parse/document` 实际返回的 `extracted_text`（兼容回退 `text`），并补传 `request_prompt`；`index.ts` `generate_variant_pdf` 同步补传 `request_prompt`。
+  3. **修复 `edupi.work_cases` 连续 HTTP `403`（2 小时 `73` GET + `29` POST）**：新增增量迁移 `supabase/migrations/20261204220500_edupi_work_cases_service_role_grant.sql`（不改动既有迁移字节），授予 `service_role` 对 `edupi.work_cases` 与 `edupi.work_case_transitions` 的读写权限。
+  4. **修复 `20:09:15` `/parse/document` 下载超时 HTTP `500`**：`scripts/edupi-doc-studio.py` `_download_storage_object()` 超时从 `20s` 提至 `35s` 并增加 1 次瞬时故障自动重试（退避 `1.5s`）。
+- **验证证据**：Python `test_m73_doc_pipeline.py` `14/14` 通过；Node `contract-alignment.test.mjs` `10/10` + `m73-l4-and-space.test.mjs` `3/3` 通过；线上 `GET /rest/v1/work_cases`（`service_role`）返回 `HTTP 200`；线上 `POST /workflow/teaching-doc` 空正文返回 `ok=False` 拦截；`doc-studio` `/health` 返回 `200`。
+
+
 
 
 

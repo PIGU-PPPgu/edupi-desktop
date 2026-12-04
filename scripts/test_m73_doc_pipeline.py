@@ -785,6 +785,107 @@ class TestM73DocPipeline(unittest.TestCase):
         re_ext = lwf.extract_paragraph_text_with_latex(doc2.paragraphs[0]._p)
         self.assertEqual(re_ext.count(r"\frac{x-1}{2}"), 1)
 
+    def test_blank_pdf_guard_rescues_pre_md_and_blocks_empty_shell(self):
+        """M73.1: empty planner sections must rescue pre_md when present, and abort (no upload) when absent."""
+        # 1. Normalize alternate LLM shapes (layers / questions)
+        norm = lwf._normalize_plan_sections({
+            "title": "分层练习",
+            "layers": [{"name": "A层基础", "questions": [{"question": "解方程 $2x-1=5$", "answer": "$x=3$"}]}],
+        })
+        secs, items, extras = lwf._count_plan_content(norm)
+        self.assertEqual((secs, items, extras), (1, 1, 0))
+        self.assertEqual(norm["sections"][0]["heading"], "A层基础")
+        self.assertEqual(norm["sections"][0]["items"][0]["stem"], "解方程 $2x-1=5$")
+
+        # 2. Empty planner sections + NO pre_md -> hard abort, upload NEVER called
+        uploaded_calls = []
+        with mock.patch.object(lwf, "_call_llm_json", return_value={"title": "空作业", "sections": []}):
+            evs = list(
+                lwf.run_teaching_doc_workflow_stream(
+                    cfg={},
+                    body={
+                        "workspace_id": "ws-test",
+                        "title": "空作业",
+                        "requirements": "出 6 道方程题",
+                        "output_format": "latex_pdf",
+                        "llm_cfg": {"base_url": "http://127.0.0.1", "api_key": "k", "model_id": "m"},
+                    },
+                    resolve_spec_fn=lambda _b: {"no_essay_underlines": True},
+                    build_docx_fn=lambda _b: (b"", "x"),
+                    run_python_fn=lambda _c: {"ok": True, "result": "[]"},
+                    upload_asset_fn=lambda _cfg, **kw: uploaded_calls.append(kw) or {"ok": True},
+                    safe_filename_fn=lambda name, ext: f"{name}.{ext}",
+                )
+            )
+        self.assertFalse(evs[-1]["ok"])
+        self.assertEqual(evs[-1]["workflow"]["status"], "error")
+        self.assertIn("空白", evs[-1]["error"])
+        self.assertEqual(len(uploaded_calls), 0)
+
+        # 3. Empty planner sections + rich pre_md -> rescues pre_md instead of compiling blank shell
+        captured_tex = []
+        rich_md = "## A 层基础\n1. 解方程：$\\dfrac{x-1}{2} - \\dfrac{2+3x}{3} = 1$\n2. 若关于 $x$ 的方程 $2x+m=7$ 的解为 $x=2$，求 $m$ 的值。\n"
+        with (
+            mock.patch.object(lwf, "_call_llm_json", return_value={"title": "12月7日作业", "sections": []}),
+            mock.patch.object(
+                lwf,
+                "compile_xelatex_pdf",
+                side_effect=lambda tex: (captured_tex.append(tex), {"ok": True, "pdf_bytes": b"%PDF-1.5\n" + b"0" * 600, "page_count": 1, "overfull_count": 0})[1],
+            ),
+            mock.patch.object(lwf, "render_pdf_pages_png", return_value=[]),
+        ):
+            evs2 = list(
+                lwf.run_teaching_doc_workflow_stream(
+                    cfg={},
+                    body={
+                        "workspace_id": "ws-test",
+                        "title": "12月7日作业",
+                        "request_prompt": "按 A/B/C 层排版",
+                        "content_markdown": rich_md,
+                        "output_format": "latex_pdf",
+                        "llm_cfg": {"base_url": "http://127.0.0.1", "api_key": "k", "model_id": "m"},
+                    },
+                    resolve_spec_fn=lambda _b: {"no_essay_underlines": True},
+                    build_docx_fn=lambda _b: (b"", "x"),
+                    run_python_fn=lambda _c: {"ok": True, "result": "[]"},
+                    upload_asset_fn=lambda _cfg, **kw: {"ok": True, "artifact_id": "a1", "storage_path": "ws/a1.pdf"},
+                    safe_filename_fn=lambda name, ext: f"{name}.{ext}",
+                )
+            )
+        self.assertTrue(evs2[-1]["ok"])
+        self.assertTrue(captured_tex and "2x+m=7" in captured_tex[0])
+        self.assertNotIn("0 个板块", evs2[-1]["workflow"]["stages"][0]["summary"])
+
+        # 4. Planner exception (e.g. empty JSON response) + rich pre_md -> rescues pre_md
+        with (
+            mock.patch.object(lwf, "_call_llm_json", side_effect=json.JSONDecodeError("Expecting value", "", 0)),
+            mock.patch.object(
+                lwf,
+                "compile_xelatex_pdf",
+                return_value={"ok": True, "pdf_bytes": b"%PDF-1.5\n" + b"0" * 600, "page_count": 1, "overfull_count": 0},
+            ),
+            mock.patch.object(lwf, "render_pdf_pages_png", return_value=[]),
+        ):
+            evs3 = list(
+                lwf.run_teaching_doc_workflow_stream(
+                    cfg={},
+                    body={
+                        "workspace_id": "ws-test",
+                        "title": "12月7日作业",
+                        "request_prompt": "按模板排版",
+                        "content_markdown": rich_md,
+                        "output_format": "latex_pdf",
+                        "llm_cfg": {"base_url": "http://127.0.0.1", "api_key": "k", "model_id": "m"},
+                    },
+                    resolve_spec_fn=lambda _b: {"no_essay_underlines": True},
+                    build_docx_fn=lambda _b: (b"", "x"),
+                    run_python_fn=lambda _c: {"ok": True, "result": "[]"},
+                    upload_asset_fn=lambda _cfg, **kw: {"ok": True, "artifact_id": "a2", "storage_path": "ws/a2.pdf"},
+                    safe_filename_fn=lambda name, ext: f"{name}.{ext}",
+                )
+            )
+        self.assertTrue(evs3[-1]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
