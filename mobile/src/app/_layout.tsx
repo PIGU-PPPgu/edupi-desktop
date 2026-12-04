@@ -471,6 +471,18 @@ function RootNavigator() {
             headerShown: false,
           }}
         />
+        <Stack.Screen
+          name="homework-action"
+          options={{
+            headerShown: false,
+          }}
+        />
+        <Stack.Screen
+          name="cloud-space"
+          options={{
+            headerShown: false,
+          }}
+        />
       </Stack>
 
       {phase === 'ready' ? <UrgentIncomingCallHost /> : null}

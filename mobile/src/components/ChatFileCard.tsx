@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { saveBase64ImageToPhotos } from 'edupi-duplex-audio';
+import { previewLocalFile, saveBase64ImageToPhotos } from 'edupi-duplex-audio';
 import { signMaterialFile } from '@/api';
 import { useTheme } from '@/theme';
 import {
@@ -155,23 +155,26 @@ function ChatFileCardItemView({
     triggerLightHaptic();
     setBusyMode('preview');
     try {
-      const { localFile, localUri, refreshedUrl } = await downloadFileToCacheWithRefresh(
+      const { localUri, refreshedUrl } = await downloadFileToCacheWithRefresh(
         file,
         workspaceId,
       );
       if (refreshedUrl) setPreviewUrl(refreshedUrl);
 
-      // Native iOS QLPreviewController renders Word / PPT / Excel / PDF / PNG natively inside the app
-      const canPreview = await ExpoFile.canPreview(localFile).catch(() => false);
-      if (canPreview) {
+      // Native iOS QLPreviewController wrapped in a locked navigation bar so the back button stays visible
+      let previewed = false;
+      try {
         triggerSuccessHaptic();
-        await ExpoFile.preview(localFile, { title: file.file_name });
+        previewed = await previewLocalFile(localUri, file.file_name);
+      } catch {
+        previewed = false;
+      }
+      if (previewed) {
         return;
       }
-      // Graceful fallback to iOS Share/QuickLook sheet if QuickLook cannot preview this UTI
+      // Graceful fallback to system Share sheet on non-iOS, older native binaries, or unsupported file types
       const canShare = await Sharing.isAvailableAsync();
       if (canShare) {
-        triggerSuccessHaptic();
         await Sharing.shareAsync(localUri, {
           mimeType: file.mime_type,
           UTI: visual.uti,

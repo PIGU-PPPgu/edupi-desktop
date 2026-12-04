@@ -735,6 +735,26 @@ export default function HomeroomScreen() {
                         router.push({ pathname: '/classroom-studio', params: { tab: 'meeting' } } as unknown as Href);
                       }}
                     />
+                    <Row
+                      title="作业联动"
+                      subtitle="缺交与待订正 · 联动积分、变式卷与提醒草稿"
+                      icon="arrow.triangle.branch"
+                      chevron
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push('/homework-action' as Href);
+                      }}
+                    />
+                    <Row
+                      title="云空间"
+                      subtitle="配额统计 · 去重 · 全文与公式检索 · 回收站"
+                      icon="icloud"
+                      chevron
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push('/cloud-space' as Href);
+                      }}
+                    />
                   </GroupedList>
                 </View>
 
@@ -927,6 +947,26 @@ export default function HomeroomScreen() {
                   onPress={() => {
                     triggerLightHaptic();
                     router.push({ pathname: '/classroom-studio', params: { tab: 'meeting' } } as unknown as Href);
+                  }}
+                />
+                <Row
+                  title="作业联动"
+                  subtitle="缺交与待订正 · 联动积分、变式卷与提醒草稿"
+                  icon="arrow.triangle.branch"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    router.push('/homework-action' as Href);
+                  }}
+                />
+                <Row
+                  title="云空间"
+                  subtitle="配额统计 · 去重 · 全文与公式检索 · 回收站"
+                  icon="icloud"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    router.push('/cloud-space' as Href);
                   }}
                 />
               </GroupedList>

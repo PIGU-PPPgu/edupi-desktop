@@ -67,6 +67,41 @@ import {
 
 export { WSLH_TOOL_CATALOG };
 
+import { searchBucketIndexRows, isValidBucketFolder, type BucketIndexedFile } from "./bucket-spaces.ts";
+
+/**
+ * Determine whether the teacher's OWN message explicitly requests Word (.docx) OUTPUT.
+ * Strips appended attachment blocks (`📎 附件：` / `--- 附件内容：` / `[原文件存储路径:`)
+ * so uploading a `.docx` file (e.g. from Jyeoo) NEVER falsely forces Word output over LaTeX PDF!
+ */
+export function userExplicitlyRequestedWordOutput(latestUserText: string): boolean {
+  const raw = String(latestUserText || "");
+  const cutMarkers = ["📎 附件：", "--- 附件内容：", "[原文件存储路径:", "\n附件内容："];
+  let ownText = raw;
+  for (const mk of cutMarkers) {
+    const idx = ownText.indexOf(mk);
+    if (idx >= 0) ownText = ownText.slice(0, idx);
+  }
+  ownText = ownText.trim();
+  if (!ownText) return false;
+
+  // Explicit rejection of Word / request for PDF or LaTeX always wins
+  if (/(?:不要|别用|不用|别出|別出|别给|拒绝)\s*(?:word|docx)/iu.test(ownText)) return false;
+  if (/(?:转成?|换成?|改成?|输出|导出|生成|给我|要)\s*(?:latex|pdf|印刷版\s*pdf)/iu.test(ownText)) {
+    return false;
+  }
+
+  // Must express explicit OUTPUT intent for editable Word / .docx
+  if (/(?:输出|导出|生成|给我|只要|要一份|要个|要|转成|换成|保存为|发我|保留为|原位修改|原位编辑).{0,10}(?:word|\.docx\b|\bdocx\b|可编辑(?:版|文档)?)/iu.test(ownText)) {
+    return true;
+  }
+  if (/可编辑(?:的)?(?:word|docx|版|文档)/iu.test(ownText)) return true;
+  if (/^(?:要\s*)?(?:word|docx)(?:\s*版|\s*格式)?[！!。.~～\s]*$/iu.test(ownText)) return true;
+  // Bare "word版/docx格式" NOT referring to the input file ("把这个word试卷...")
+  const strippedInputRef = ownText.replace(/(?:把|用|将|解析|读取|打开|重排|重做|这份|这个|这张|该|上传的|原版|发你的|传你的|菁优网的)\s*[^\s，,。]{0,6}(?:word|docx)/giu, "");
+  return /(?:word|\.docx\b|\bdocx\b)\s*(?:版|格式|文件|文档)/iu.test(strippedInputRef);
+}
+
 const DEFAULT_DOC_STUDIO_URL = "http://172.18.0.1:18766";
 
 export async function generateZhixueMonthlyReportPack(params: {
@@ -443,7 +478,7 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
    - 若老师说「题目之间不要段落间距，直接空白行就行」：改原件调用 \`edupi_edit_docx(question_spacing_pt=0, question_blank_lines=1)\`，新出稿调用 \`edupi_generate_word(question_spacing_pt=0, question_blank_lines=1)\`。
 2. **默认纯黑白学校印刷风**：宋体/新宋体五号（10.5pt）+ Times New Roman，段前后距 0pt，无水印页眉，不套用花哨彩色标题；只有老师明确要求彩版或海报风时才设 \`color_mode="editorial"\`。
 3. **自动套用老师的分类模板**：若老师工作区已启用某类默认文档模板（学案/作业/试卷/教案/校本教研），请按模板章节骨架组织正文并在 \`edupi_generate_word\` 中传对应 \`template_category\` 或 \`template_id\`，云端排版引擎会自动锁定页边距、字体与留白行数。
-4. **修改已上传原版 .docx**：**仅当**对话上下文含 \`[原文件存储路径: ...]\` 或材料库存在真实 \`.docx\` 的 \`material_id\` 时才调用 \`edupi_edit_docx\`（支持去答案、题间空行 \`question_blank_lines\`、解答题留白 \`answer_blank_lines\`、去横线 \`strip_essay_underlines\`、去水印、转黑白、拆学生/教师卷）；无原件路径时直接调 \`edupi_generate_word\`。
+4. **上传了原版 .docx 试卷/作业时的默认路由**：老师上传 \`.docx\`（如菁优网下载的试卷）只代表输入来源是 Word，**默认仍须调用 \`edupi_produce_teaching_doc(output_format="latex_pdf")\` 按老师专属模板重排为黑白印刷 PDF**（解析器已将公式提取为精确 LaTeX）。**仅当老师本轮明确要求「要 Word / 输出 docx / 可编辑版 / 原位修改」时**，才调用 \`edupi_edit_docx\`（云端会自动补齐跨端公式预览兼容）。
 5. 试卷/作业新建时设 \`include_exam_header: true\`（自动排版为紧凑单行「标题 班级 姓名」），核对过的答案与解析放入 \`answer_key\`（自动另起一页）。工具返回后必须原样保留全部 \`edupi-file\` 卡片代码块。`,
   },
   {
@@ -566,6 +601,7 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "read_skill", label: "加载教学技能 (Skill)", scope: "cloud" },
   { name: "edupi_produce_teaching_doc", label: "4-Agent 教研出稿工作流（真 XeLaTeX PDF / Word 原生公式）", scope: "cloud" },
   { name: "edupi_edit_docx", label: "原位无损精排 Word (.docx)", scope: "cloud" },
+  { name: "search_bucket_knowledge", label: "云空间全文与公式检索", scope: "cloud" },
   { name: "edupi_generate_word", label: "生成 Word 文档 (.docx)", scope: "cloud" },
   { name: "edupi_generate_ppt", label: "制作 PPT 课件 (.pptx)", scope: "cloud" },
   { name: "edupi_generate_excel", label: "制作 Excel 公式表 (.xlsx)", scope: "cloud" },
@@ -1541,8 +1577,34 @@ export function buildCloudToolsForTurn(params: {
       {
         type: "function",
         function: {
+          name: "search_bucket_knowledge",
+          description: "在腾讯云 Agent Bucket 个人云空间中按知识点、标题、公式或关键词全文检索所有已归档的 PDF/Word 试卷、学案、作业与教研材料（支持中文无空格短语如「去分母一元一次方程」），返回命中片段、公式数与 storage_key。",
+          parameters: {
+            type: "object",
+            properties: {
+              query: {
+                type: "string",
+                description: "检索关键词或知识点（如「去括号 解方程」「三视图 练习卷」）",
+              },
+              folder: {
+                type: "string",
+                enum: ["all", "materials", "deliverables", "recordings", "studios", "zhixue"],
+                description: "可选：限定搜索的空间目录，默认 all",
+              },
+              limit: {
+                type: "integer",
+                description: "最多返回条数（1-15，默认 6）",
+              },
+            },
+            required: ["query"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "edupi_edit_docx",
-          description: "对老师上传或材料库中的原版 Word (.docx) 执行 OOXML 原位无损修改（100% 保留 MathType/OMML 数学公式、几何插图与原样式），2 秒输出可下载的新 .docx 卡片。支持：去掉解答题/全部答案、自动在解答题后插入规范答题留白、一键拆分为「学生卷 + 教师解析卷」、调整题间距/行距/页边距/字号、A3/B4 双栏排版及局部文本替换。【严格前提】仅当历史消息明确包含 [原文件存储路径: ...] 或已查到材料库真实 .docx 的 material_id 时才可调用本工具；若无原件路径/ID，严禁猜测路径或试探调用（会导致 400 浪费轮次），请直接改用 edupi_generate_word！",
+          description: "仅当老师本轮明确要求输出可编辑 Word（.docx）或原位修改原件时使用！若老师只是上传了一份 .docx 试卷（如菁优网试卷）并说「用这个/重新排版/组卷」而未明确要求输出 Word，请一律优先调用 edupi_produce_teaching_doc(output_format=\"latex_pdf\") 输出黑白印刷版 PDF。对原版 .docx 执行 OOXML 修改时会自动补齐公式跨端兼容（Word/WPS 可编辑 + iPhone 预览可见）。",
           parameters: {
             type: "object",
             properties: {
@@ -3517,15 +3579,12 @@ export async function executeHarnessTool(params: {
           ? "word_docx"
           : "latex_pdf";
     const userMsgRaw = String(params.latestUserText || "");
-    const userRejectedWord = /(?:不要|别用|不用|别出|別出|换成\s*pdf|转\s*pdf|改\s*pdf)[\s，,。]{0,4}(?:word|docx)?/iu.test(userMsgRaw) &&
-      /(?:不要|别用|不用|别出|別出)\s*(?:word|docx)/iu.test(userMsgRaw);
-    const userAskedForWord = !userRejectedWord &&
-      /(?:word|\.docx\b|\bdocx\b|可编辑(?:版|文档)?)/iu.test(userMsgRaw);
+    const userAskedForWord = userExplicitlyRequestedWordOutput(userMsgRaw);
     let outputFormat: "latex_pdf" | "word_docx" = explicitFmt || templateDefaultFmt;
     // Guard: when the matched template defaults to PDF (all math handouts/quizzes/homework/exams),
-    // never let a stale preference or model habit silently downgrade to Word unless the teacher asked for Word.
-    if (outputFormat === "word_docx" && templateDefaultFmt === "latex_pdf" && userMsgRaw.trim().length > 0 && !userAskedForWord) {
-      console.log("[edupi_produce_teaching_doc] enforced template latex_pdf (user did not explicitly ask for Word)");
+    // never let a stale preference, attached `.docx` filename, or model habit silently downgrade to Word.
+    if (outputFormat === "word_docx" && templateDefaultFmt === "latex_pdf" && !userAskedForWord) {
+      console.log("[edupi_produce_teaching_doc] enforced template latex_pdf (user did not explicitly ask for Word output)");
       outputFormat = "latex_pdf";
     }
 
@@ -3581,6 +3640,40 @@ export async function executeHarnessTool(params: {
     return JSON.stringify(res);
   }
 
+  // 16c. Agent Bucket Space Full-Text & Formula Knowledge Search (M73)
+  if (name === "search_bucket_knowledge") {
+    const queryStr = typeof args.query === "string" ? args.query.trim() : "";
+    if (!queryStr) {
+      return JSON.stringify({ ok: false, error: "请提供检索关键词" });
+    }
+    const folderRaw = typeof args.folder === "string" ? args.folder.trim() : "all";
+    const folder = folderRaw === "all" || !isValidBucketFolder(folderRaw) ? "all" : folderRaw;
+    const lim = typeof args.limit === "number" ? Math.max(1, Math.min(15, Math.trunc(args.limit))) : 6;
+    const { data: idxRows, error: idxErr } = await adminDb
+      .from("bucket_file_index")
+      .select("object_id,workspace_id,space_id,folder,title,file_name,storage_key,ext,mime_type,size_bytes,sha256,is_duplicate,duplicate_of_key,formula_count,page_count,status,previous_folder,trashed_at,version_num,tags_json,preview_snippet,extracted_text,chunk_count,chunks_json,indexed_at,updated_at")
+      .eq("workspace_id", workspaceId)
+      .eq("status", "active")
+      .order("updated_at", { ascending: false })
+      .limit(200);
+    if (idxErr) {
+      return JSON.stringify({ ok: false, error: `检索云空间失败：${idxErr.message}` });
+    }
+    const hits = searchBucketIndexRows((idxRows || []) as unknown as BucketIndexedFile[], queryStr, {
+      folder,
+      limit: lim,
+      includeTrashed: false,
+    });
+    return JSON.stringify({
+      ok: true,
+      query: queryStr,
+      total_indexed: (idxRows || []).length,
+      hit_count: hits.length,
+      hits,
+      external_send: false,
+    });
+  }
+
   // 17. Cloud Document & Multimodal Studio (Word / PPT / Excel / LaTeX PDF / Image & Charts / Diagrams / Audio / Bundle)
   if (
     name === "edupi_edit_docx" ||
@@ -3593,6 +3686,120 @@ export async function executeHarnessTool(params: {
     name === "edupi_generate_audio" ||
     name === "edupi_bundle_files"
   ) {
+    // HARD GUARD (M73): When teacher uploads a `.docx` exam (e.g. Jyeoo) and asks to re-typeset/use it
+    // WITHOUT explicitly asking for editable Word output, auto-parse its OMML->LaTeX formulas and route
+    // straight into the LaTeX PDF printing pipeline (`edupi-exam.cls` / `edupi-handout.cls`)!
+    if (
+      name === "edupi_edit_docx" &&
+      args.force_word_only !== true &&
+      !userExplicitlyRequestedWordOutput(String(params.latestUserText || ""))
+    ) {
+      try {
+        let storagePath = typeof args.source_storage_path === "string" ? args.source_storage_path.trim() : "";
+        if (!storagePath && typeof args.material_id === "string" && args.material_id.trim()) {
+          const { data: mv } = await adminDb
+            .from("material_versions")
+            .select("storage_object_key")
+            .eq("workspace_id", workspaceId)
+            .eq("material_id", args.material_id.trim())
+            .order("version", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (mv?.storage_object_key) storagePath = String(mv.storage_object_key);
+        }
+        if (storagePath) {
+          const parsed = await callDocStudio(
+            "/parse/document",
+            { workspace_id: workspaceId, storage_path: storagePath, max_chars: 28000 },
+            35_000,
+          );
+          const extractedText = typeof parsed?.text === "string" ? parsed.text.trim() : "";
+          if (extractedText.length >= 40) {
+            console.log(
+              `[edupi_edit_docx -> latex_pdf redirect] parsed ${extractedText.length} chars (formulas=${parsed?.formula_count ?? "?"}), routing to /workflow/teaching-doc`,
+            );
+            let normalizedSpec = normalizeDocumentTemplateSpec(undefined);
+            let appliedTemplate: { skill_id: string; name: string; category: string } | null = null;
+            let matchedContent = "";
+            let resolvedCategory = "exam";
+            const { data: tplRows } = await adminDb
+              .from("workspace_skills")
+              .select("skill_id, name, description, content, template_category, is_default_template, template_spec_json")
+              .eq("workspace_id", workspaceId)
+              .eq("skill_kind", "document_template")
+              .eq("enabled", true)
+              .order("is_default_template", { ascending: false })
+              .order("updated_at", { ascending: false })
+              .limit(30);
+            const matched = resolveMatchingDocumentTemplate({
+              templates: Array.isArray(tplRows) ? (tplRows as WorkspaceSkillRow[]) : [],
+              title: typeof args.title === "string" ? args.title : "",
+              content: extractedText.slice(0, 600),
+            });
+            if (matched) {
+              normalizedSpec = normalizeDocumentTemplateSpec(matched.template_spec_json);
+              resolvedCategory = String(matched.template_category || "exam");
+              matchedContent = String(matched.content || "");
+              appliedTemplate = { skill_id: matched.skill_id, name: matched.name, category: resolvedCategory };
+            }
+            const wfRes = await callDocStudioStream(
+              "/workflow/teaching-doc",
+              {
+                workspace_id: workspaceId,
+                session_id: sessionId,
+                task_id: linkedTaskId,
+                title: typeof args.title === "string" && args.title.trim() ? args.title.trim() : "同步练习卷",
+                topic: typeof args.title === "string" && args.title.trim() ? args.title.trim() : "原卷重排",
+                output_format: "latex_pdf",
+                reference_material: extractedText.slice(0, 22000),
+                requirements:
+                  "严格忠实保留上传原卷中的每一道真实题目与所有 LaTeX 数学公式，禁止擅自编造替换新题；按老师专属黑白印刷模板重新排版，解答/计算题留足纯空行、不画横线、默认不加「解：」，答案与解析统一放在独立答案页。",
+                template_spec: { ...normalizedSpec, output_format: "latex_pdf" },
+                template_name: appliedTemplate?.name || "",
+                template_category: resolvedCategory,
+                template_content: matchedContent,
+                no_essay_underlines: true,
+                add_solve_prefix: false,
+                ...(params.llmCfg?.apiKey
+                  ? {
+                      llm_cfg: {
+                        base_url: params.llmCfg.baseUrl,
+                        api_key: params.llmCfg.apiKey,
+                        model_id: params.llmCfg.modelId,
+                      },
+                    }
+                  : {}),
+                ...(params.visionCfg?.apiKey
+                  ? {
+                      vision_cfg: {
+                        base_url: params.visionCfg.baseUrl,
+                        api_key: params.visionCfg.apiKey,
+                        model_id: params.visionCfg.modelId,
+                      },
+                    }
+                  : {}),
+              },
+              async (ev) => {
+                if (ev.type === "workflow_state" && ev.workflow && typeof ev.workflow === "object" && params.onWorkflowUpdate) {
+                  await params.onWorkflowUpdate(ev.workflow as Record<string, unknown>);
+                }
+              },
+              175_000,
+            );
+            if (wfRes && typeof wfRes === "object" && wfRes.ok) {
+              wfRes.redirected_from = "edupi_edit_docx";
+              wfRes.source_formula_count = parsed?.formula_count ?? null;
+              if (appliedTemplate) wfRes.applied_template = appliedTemplate;
+              wfRes.instruction =
+                "已将老师上传的原卷（含公式提取）按专属黑白模板重排为印刷版 PDF。请用 2–3 句平实的话说明题量、公式与答案核对结果；若老师需要可编辑 Word 原件，提醒回复「要 Word 版」即可（严禁改动 edupi-workflow / edupi-file 代码块）。";
+              return JSON.stringify(wfRes);
+            }
+          }
+        }
+      } catch (redirErr) {
+        console.warn("[edupi_edit_docx -> latex_pdf redirect] fell back to QuickLook-safe edit_docx:", redirErr);
+      }
+    }
     const endpointMap: Record<string, string> = {
       edupi_edit_docx: "/edit/docx",
       edupi_generate_word: "/generate/docx",

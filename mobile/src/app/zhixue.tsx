@@ -6,6 +6,7 @@
 //     (`saveBase64ImageToPhotos`) -> scan from Photos in 智学网教师端 App -> return to EduPi auto-connects!
 //   - Dual-Layer Capture: JS `getToken` + Native Swift `WKWebsiteDataStore.default().httpCookieStore` (HttpOnly cookies!).
 import { type Href, useRouter } from 'expo-router';
+import * as WebBrowser from 'expo-web-browser';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -13,7 +14,6 @@ import {
   AppState,
   Image,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   Pressable,
   RefreshControl,
@@ -1942,7 +1942,15 @@ export default function ZhixueScreen() {
                                       accessibilityRole="button"
                                       onPress={() => {
                                         triggerLightHaptic();
-                                        void Linking.openURL(pack.class_report_pdf!.signed_url!);
+                                        void WebBrowser.openBrowserAsync(
+                                          pack.class_report_pdf!.signed_url!,
+                                          {
+                                            presentationStyle:
+                                              WebBrowser.WebBrowserPresentationStyle.FULL_SCREEN,
+                                            dismissButtonStyle: 'close',
+                                            controlsColor: colors.accent,
+                                          },
+                                        );
                                       }}
                                       style={[
                                         styles.chip,
@@ -1958,7 +1966,15 @@ export default function ZhixueScreen() {
                                       accessibilityRole="button"
                                       onPress={() => {
                                         triggerLightHaptic();
-                                        void Linking.openURL(pack.student_pack_pdf!.signed_url!);
+                                        void WebBrowser.openBrowserAsync(
+                                          pack.student_pack_pdf!.signed_url!,
+                                          {
+                                            presentationStyle:
+                                              WebBrowser.WebBrowserPresentationStyle.FULL_SCREEN,
+                                            dismissButtonStyle: 'close',
+                                            controlsColor: colors.accent,
+                                          },
+                                        );
                                       }}
                                       style={[
                                         styles.chip,
@@ -1974,7 +1990,15 @@ export default function ZhixueScreen() {
                                       accessibilityRole="button"
                                       onPress={() => {
                                         triggerLightHaptic();
-                                        void Linking.openURL(pack.bundle_zip!.signed_url!);
+                                        void WebBrowser.openBrowserAsync(
+                                          pack.bundle_zip!.signed_url!,
+                                          {
+                                            presentationStyle:
+                                              WebBrowser.WebBrowserPresentationStyle.FULL_SCREEN,
+                                            dismissButtonStyle: 'close',
+                                            controlsColor: colors.accent,
+                                          },
+                                        );
                                       }}
                                       style={[
                                         styles.chip,

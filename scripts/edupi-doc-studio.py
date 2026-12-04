@@ -1140,6 +1140,228 @@ def _clean_docx_inline_math(text: str) -> str:
 _DOCX_MATH_SPLIT_RE = re.compile(r"(\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])")
 
 
+def _build_omml_fallback_run(
+    p,
+    latex_expr: str,
+    size_pt: float = 10.5,
+    base_color: tuple[int, int, int] = (0, 0, 0),
+    font_name: str = "宋体",
+):
+    """Build `<w:r>` fallback for `<mc:Fallback>` (240DPI transparent PNG for 2D math, else italic Cambria Math)."""
+    fb_run_el = None
+    try:
+        if _latex_wf.needs_visual_math_fallback(latex_expr):
+            png_info = _latex_wf.latex_to_fallback_png(latex_expr, font_size_pt=size_pt, dpi=240)
+            if png_info is not None:
+                png_bytes, w_pt, h_pt, depth_pt = png_info
+                tmp_run = p.add_run()
+                tmp_run.add_picture(io.BytesIO(png_bytes), width=DocxPt(w_pt), height=DocxPt(h_pt))
+                fb_run_el = tmp_run._r
+                p._p.remove(fb_run_el)
+                # Shift inline formula image down by its typographic descender depth (half-points)
+                shift_hp = -int(round(max(0.0, depth_pt) * 2.0))
+                if shift_hp != 0:
+                    rpr = fb_run_el.find(qn("w:rPr"))
+                    if rpr is None:
+                        rpr = OxmlElement("w:rPr")
+                        fb_run_el.insert(0, rpr)
+                    pos_el = OxmlElement("w:position")
+                    pos_el.set(qn("w:val"), str(shift_hp))
+                    rpr.append(pos_el)
+    except Exception:
+        fb_run_el = None
+
+    if fb_run_el is None:
+        readable = _latex_wf.latex_to_readable_text(latex_expr) or _clean_docx_inline_math(latex_expr)
+        tmp_run = p.add_run(readable)
+        _set_docx_run_font(
+            tmp_run,
+            font_name=font_name,
+            size_pt=size_pt,
+            bold=False,
+            color=base_color,
+            ascii_font="Cambria Math",
+        )
+        tmp_run.italic = bool(re.search(r"[A-Za-z]", readable))
+        fb_run_el = tmp_run._r
+        p._p.remove(fb_run_el)
+    return fb_run_el
+
+
+def _has_xml_ancestor_local(el, local_name: str) -> bool:
+    cur = el.getparent()
+    while cur is not None:
+        tag = cur.tag if isinstance(cur.tag, str) else ""
+        if tag.rsplit("}", 1)[-1] == local_name:
+            return True
+        cur = cur.getparent()
+    return False
+
+
+def _infer_omml_font_size_pt(target_el, p_el, default_pt: float = 10.5) -> float:
+    for node in (target_el, p_el):
+        try:
+            for sz in node.xpath(".//*[local-name()='sz']"):
+                val = sz.get(qn("w:val")) or sz.get("val")
+                if val:
+                    pt = int(val) / 2.0
+                    if 6.0 <= pt <= 36.0:
+                        return pt
+        except Exception:
+            continue
+    return default_pt
+
+
+def _iter_docx_paragraphs_all(doc: DocxDocument):
+    """Yield every unique Paragraph across document body, nested tables, and defined headers/footers."""
+    seen_p: set = set()
+
+    def _walk(container):
+        for p in getattr(container, "paragraphs", ()):
+            if p._p not in seen_p:
+                seen_p.add(p._p)
+                yield p
+        for tbl in getattr(container, "tables", ()):
+            seen_tc: set = set()
+            for row in tbl.rows:
+                for cell in row.cells:
+                    if cell._tc in seen_tc:
+                        continue
+                    seen_tc.add(cell._tc)
+                    yield from _walk(cell)
+
+    yield from _walk(doc)
+    for sec in doc.sections:
+        for hf_attr in (
+            "header",
+            "footer",
+            "first_page_header",
+            "first_page_footer",
+            "even_page_header",
+            "even_page_footer",
+        ):
+            try:
+                hf = getattr(sec, hf_attr, None)
+                if hf is None:
+                    continue
+                # Avoid materializing empty header/footer XML parts on sections with no definition
+                if getattr(hf, "is_linked_to_previous", False):
+                    continue
+                yield from _walk(hf)
+            except Exception:
+                continue
+
+
+def ensure_docx_omml_quicklook_compat(
+    doc: DocxDocument,
+    default_size_pt: float = 10.5,
+    default_font: str = "宋体",
+    default_color: tuple[int, int, int] = (0, 0, 0),
+) -> int:
+    """Wrap every bare `<m:oMath>` / `<m:oMathPara>` in `<mc:AlternateContent>` with a QuickLook fallback run.
+
+    Idempotent: skips any OMML node that already has an `<mc:AlternateContent>` ancestor.
+    Handles paragraphs in body, tables (including nested), and headers/footers.
+    Returns the number of equations wrapped.
+    """
+    wrapped_count = 0
+    for p in _iter_docx_paragraphs_all(doc):
+        p_el = p._p
+        # 1. Wrap bare display <m:oMathPara> elements first so child <m:oMath> stay valid inside <mc:Choice>
+        omath_paras = [
+            el for el in p_el.xpath(".//*[local-name()='oMathPara']")
+            if not _has_xml_ancestor_local(el, "AlternateContent")
+            and not _has_xml_ancestor_local(el, "oMathPara")
+            and not _has_xml_ancestor_local(el, "oMath")
+            and el.xpath(".//*[local-name()='oMath']")
+        ]
+        # 2. Then wrap standalone inline <m:oMath> elements not inside <m:oMathPara>
+        inline_omaths = [
+            el for el in p_el.xpath(".//*[local-name()='oMath']")
+            if not _has_xml_ancestor_local(el, "AlternateContent")
+            and not _has_xml_ancestor_local(el, "oMathPara")
+            and not _has_xml_ancestor_local(el, "oMath")
+        ]
+        for target_el in (*omath_paras, *inline_omaths):
+            parent = target_el.getparent()
+            if parent is None or _has_xml_ancestor_local(target_el, "AlternateContent"):
+                continue
+            try:
+                if target_el.tag.rsplit("}", 1)[-1] == "oMathPara":
+                    for sub_m in target_el.xpath(".//*[local-name()='oMath']"):
+                        _latex_wf._unwrap_redundant_omml_boxes(sub_m)
+                else:
+                    _latex_wf._unwrap_redundant_omml_boxes(target_el)
+                latex_expr = _latex_wf.omml_to_latex(target_el)
+                fb_input = latex_expr if latex_expr else "".join(target_el.itertext()).strip()
+                sz_pt = _infer_omml_font_size_pt(target_el, p_el, default_pt=default_size_pt)
+                fb_run_el = _build_omml_fallback_run(
+                    p,
+                    fb_input,
+                    size_pt=sz_pt,
+                    base_color=default_color,
+                    font_name=default_font,
+                )
+                parent = target_el.getparent()
+                if parent is None:
+                    continue
+                parent_local = parent.tag.rsplit("}", 1)[-1]
+                if parent_local == "r" and parent.getparent() is not None:
+                    # Jyeoo / WPS / Aspose nest <m:oMath> inside <w:r>; hoist <mc:AlternateContent>
+                    # to <w:p> level (splitting <w:r> if sibling text runs exist) so <w:r> is never nested.
+                    from copy import deepcopy as _dc
+                    from lxml import etree as _et
+                    r_el = parent
+                    gp = r_el.getparent()
+                    r_children = list(r_el)
+                    t_pos = r_children.index(target_el)
+                    rpr_el = next((c for c in r_children if c.tag.rsplit("}", 1)[-1] == "rPr"), None)
+                    before_nodes = [c for c in r_children[:t_pos] if c is not rpr_el]
+                    after_nodes = [c for c in r_children[t_pos + 1:] if c is not rpr_el]
+                    r_idx = list(gp).index(r_el)
+                    try:
+                        alt_el = _latex_wf.wrap_omml_with_fallback(target_el, fb_run_el)
+                        gp.remove(r_el)
+                        ins_at = r_idx
+                        if before_nodes:
+                            b_run = _et.Element(r_el.tag, r_el.attrib)
+                            if rpr_el is not None:
+                                b_run.append(_dc(rpr_el))
+                            for bn in before_nodes:
+                                b_run.append(bn)
+                            gp.insert(ins_at, b_run)
+                            ins_at += 1
+                        gp.insert(ins_at, alt_el)
+                        ins_at += 1
+                        if after_nodes:
+                            a_run = _et.Element(r_el.tag, r_el.attrib)
+                            if rpr_el is not None:
+                                a_run.append(_dc(rpr_el))
+                            for an in after_nodes:
+                                a_run.append(an)
+                            gp.insert(ins_at, a_run)
+                        wrapped_count += 1
+                    except Exception:
+                        if target_el.getparent() is None:
+                            r_el.insert(t_pos, target_el)
+                        if r_el.getparent() is None:
+                            gp.insert(r_idx, r_el)
+                        raise
+                else:
+                    idx = list(parent).index(target_el)
+                    try:
+                        alt_el = _latex_wf.wrap_omml_with_fallback(target_el, fb_run_el)
+                        parent.insert(idx, alt_el)
+                        wrapped_count += 1
+                    except Exception:
+                        if target_el.getparent() is None:
+                            parent.insert(idx, target_el)
+                        raise
+            except Exception as exc:
+                log.debug("OMML QuickLook fallback wrap skipped for equation: %s", exc)
+    return wrapped_count
+
+
 def _add_docx_formatted_runs(
     p,
     text: str,
@@ -1166,44 +1388,13 @@ def _add_docx_formatted_runs(
             omml_el = _latex_wf.latex_to_omml_element(tok, font_size_pt=size_pt)
             if omml_el is not None:
                 # Build mc:Fallback so Apple QuickLook (iOS/macOS/WeChat) displays formulas instead of blank holes
-                fb_run_el = None
-                try:
-                    if _latex_wf.needs_visual_math_fallback(tok):
-                        png_info = _latex_wf.latex_to_fallback_png(tok, font_size_pt=size_pt, dpi=240)
-                        if png_info is not None:
-                            png_bytes, w_pt, h_pt, depth_pt = png_info
-                            tmp_run = p.add_run()
-                            tmp_run.add_picture(io.BytesIO(png_bytes), width=DocxPt(w_pt), height=DocxPt(h_pt))
-                            fb_run_el = tmp_run._r
-                            p._p.remove(fb_run_el)
-                            # Shift inline formula image down by its typographic descender depth (half-points)
-                            shift_hp = -int(round(max(0.0, depth_pt) * 2.0))
-                            if shift_hp != 0:
-                                rpr = fb_run_el.find(qn("w:rPr"))
-                                if rpr is None:
-                                    rpr = OxmlElement("w:rPr")
-                                    fb_run_el.insert(0, rpr)
-                                pos_el = OxmlElement("w:position")
-                                pos_el.set(qn("w:val"), str(shift_hp))
-                                rpr.append(pos_el)
-                except Exception:
-                    fb_run_el = None
-
-                if fb_run_el is None:
-                    readable = _latex_wf.latex_to_readable_text(tok) or _clean_docx_inline_math(tok)
-                    tmp_run = p.add_run(readable)
-                    _set_docx_run_font(
-                        tmp_run,
-                        font_name=font_name,
-                        size_pt=size_pt,
-                        bold=False,
-                        color=base_color,
-                        ascii_font="Cambria Math",
-                    )
-                    tmp_run.italic = bool(re.search(r"[A-Za-z]", readable))
-                    fb_run_el = tmp_run._r
-                    p._p.remove(fb_run_el)
-
+                fb_run_el = _build_omml_fallback_run(
+                    p,
+                    tok,
+                    size_pt=size_pt,
+                    base_color=base_color,
+                    font_name=font_name,
+                )
                 p._p.append(_latex_wf.wrap_omml_with_fallback(omml_el, fb_run_el))
                 continue
             fallback_txt = _latex_wf.latex_to_readable_text(tok) or _clean_docx_inline_math(tok)
@@ -2417,6 +2608,10 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
                     setattr(sec, attr, DocxCm(max(0.8, min(4.0, float(val)))))
 
     formulas_after, images_after = _count_docx_media_and_math(doc)
+    wrapped_omml_fallbacks = ensure_docx_omml_quicklook_compat(
+        doc,
+        default_size_pt=font_size_pt or 10.5,
+    )
     out_buf = io.BytesIO()
     doc.save(out_buf)
     stats = {
@@ -2424,6 +2619,7 @@ def _apply_docx_edits(raw_bytes: bytes, opts: dict[str, Any]) -> tuple[bytes, di
         "formulas_after": formulas_after,
         "images_before": images_before,
         "images_after": images_after,
+        "wrapped_omml_fallbacks": wrapped_omml_fallbacks,
         "removed_paragraphs": removed_paragraphs,
         "stripped_inline_answers": stripped_inline_answers,
         "stripped_underlines": stripped_underlines,
@@ -3811,12 +4007,32 @@ def parse_document_bytes(file_name: str, raw_bytes: bytes) -> dict[str, Any]:
 
     parts: list[str] = []
     units_count = 1
+    formula_count = 0
     fmt = ext or "text"
 
     if ext == "docx":
+        def _extract_docx_para(p_obj) -> str:
+            try:
+                return _latex_wf.extract_paragraph_text_with_latex(p_obj._p).strip()
+            except Exception:
+                return (p_obj.text or "").strip()
+
+        def _count_para_omath(p_el) -> int:
+            try:
+                return len(
+                    p_el.xpath(
+                        ".//*[local-name()='oMath'"
+                        " and not(ancestor::*[local-name()='Fallback'])"
+                        " and not(ancestor::*[local-name()='oMath'])]"
+                    )
+                )
+            except Exception:
+                return 0
+
         doc = DocxDocument(io.BytesIO(raw_bytes))
         for p in doc.paragraphs:
-            t = p.text.strip()
+            formula_count += _count_para_omath(p._p)
+            t = _extract_docx_para(p)
             if t:
                 style_name = (p.style.name or "").lower() if p.style else ""
                 if "heading 1" in style_name:
@@ -3837,7 +4053,14 @@ def parse_document_bytes(file_name: str, raw_bytes: bytes) -> dict[str, Any]:
                     if c._tc is prev_tc:
                         continue
                     prev_tc = c._tc
-                    cells.append(c.text.strip().replace("\n", " "))
+                    cell_lines: list[str] = []
+                    for cp in c.paragraphs:
+                        formula_count += _count_para_omath(cp._p)
+                        ct = _extract_docx_para(cp)
+                        if ct:
+                            cell_lines.append(ct)
+                    cell_txt = " ".join(cell_lines) if cell_lines else c.text.strip()
+                    cells.append(cell_txt.replace("\n", " ").strip())
                 if not any(cells):
                     continue
                 rows_md.append("| " + " | ".join(cells) + " |")
@@ -3996,6 +4219,7 @@ def parse_document_bytes(file_name: str, raw_bytes: bytes) -> dict[str, Any]:
         "file_name": file_name,
         "format": fmt,
         "units_count": units_count,
+        "formula_count": formula_count,
         "char_count": len(full_text),
         "truncated": truncated,
         "extracted_text": full_text[:max_chars] if full_text else "（未能从该文件提取到可读文本，可能是纯扫描图片 PDF）",

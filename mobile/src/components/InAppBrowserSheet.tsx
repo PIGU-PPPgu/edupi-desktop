@@ -15,6 +15,7 @@ import {
   ActivityIndicator,
   Linking,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -389,8 +390,10 @@ export function InAppBrowserView({
 
   if (!sourceUrl) return null;
 
+  const headerTopInset = Platform.OS === 'ios' ? Math.max(insets.top, 44) : insets.top;
+
   return (
-    <View style={[styles.root, { backgroundColor: colors.canvas, paddingTop: insets.top }]}>
+    <View style={[styles.root, { backgroundColor: colors.canvas, paddingTop: headerTopInset }]}>
         {/* Top Browser Chrome */}
         <View
           style={[

@@ -190,6 +190,7 @@ interface NativeEduPiDuplexAudio {
   callLiveActivity(payload: Record<string, unknown>): LiveActivityResult;
   readWebCookies(domainFilter: string): Promise<NativeWebCookie[]>;
   saveBase64ImageToPhotos(base64OrDataUrl: string): Promise<{ ok: boolean; error?: string }>;
+  previewLocalFile(uri: string, title?: string): Promise<boolean>;
   downloadFileWithWebViewCookies(
     url: string,
     referer: string,
@@ -622,6 +623,21 @@ export async function saveBase64FileToCache(
     return await nativeModule.saveBase64FileToCache(base64, fileName, mimeType);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : '保存文件失败' };
+  }
+}
+
+export async function previewLocalFile(uri: string, title?: string): Promise<boolean> {
+  if (
+    Platform.OS !== 'ios' ||
+    !nativeModule ||
+    typeof nativeModule.previewLocalFile !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    return Boolean(await nativeModule.previewLocalFile(uri, title));
+  } catch {
+    return false;
   }
 }
 

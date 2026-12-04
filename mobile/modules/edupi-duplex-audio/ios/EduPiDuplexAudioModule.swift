@@ -4,6 +4,7 @@ import CoreImage
 import ExpoModulesCore
 import Foundation
 import Photos
+import QuickLook
 import Speech
 import UIKit
 import WebKit
@@ -636,6 +637,9 @@ public class EduPiDuplexAudioModule: Module {
       self.classroomQueue.sync {
         _ = self.stopClassroomLocked()
       }
+      DispatchQueue.main.async {
+        EduPiQuickLookPresenter.dismissActiveIfNeeded()
+      }
     }
 
     Function("isAvailable") { () -> Bool in
@@ -1069,6 +1073,14 @@ public class EduPiDuplexAudioModule: Module {
             promise.resolve(["ok": false, "error": "未开启相册写入权限"])
           }
         }
+      }
+    }
+
+    // MARK: - Native QuickLook File Preview with Locked Navigation Bar
+
+    AsyncFunction("previewLocalFile") { (uri: String, title: String?, promise: Promise) in
+      DispatchQueue.main.async {
+        EduPiQuickLookPresenter.present(rawUri: uri, title: title, promise: promise)
       }
     }
   }
@@ -2734,5 +2746,335 @@ private final class WebViewCookieRedirectDelegate: NSObject, URLSessionTaskDeleg
     var nextReq = request
     applyCookies(to: &nextReq)
     completionHandler(nextReq)
+  }
+}
+
+// MARK: - Native QuickLook Presenter (Always-Visible Top Return & Share Bar)
+
+private final class EduPiPreviewItem: NSObject, QLPreviewItem {
+  let previewItemURL: URL?
+  let previewItemTitle: String?
+
+  init(url: URL, title: String) {
+    self.previewItemURL = url
+    self.previewItemTitle = title
+    super.init()
+  }
+}
+
+private final class LockedNavBarNavigationController: UINavigationController {
+  weak var pinnedRootController: UIViewController?
+  var pinnedLeftBarButtonItem: UIBarButtonItem?
+  var pinnedRightBarButtonItem: UIBarButtonItem?
+
+  override var isNavigationBarHidden: Bool {
+    get { return false }
+    set { super.setNavigationBarHidden(false, animated: false) }
+  }
+
+  override func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
+    super.setNavigationBarHidden(false, animated: false)
+    navigationBar.isHidden = false
+    navigationBar.alpha = 1.0
+    ensurePinnedButtons()
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    super.setNavigationBarHidden(false, animated: false)
+    navigationBar.isHidden = false
+    navigationBar.alpha = 1.0
+    ensurePinnedButtons()
+  }
+
+  override func viewWillLayoutSubviews() {
+    super.viewWillLayoutSubviews()
+    if navigationBar.isHidden || navigationBar.alpha < 1.0 {
+      super.setNavigationBarHidden(false, animated: false)
+      navigationBar.isHidden = false
+      navigationBar.alpha = 1.0
+    }
+    ensurePinnedButtons()
+  }
+
+  func ensurePinnedButtons() {
+    guard let root = pinnedRootController, topViewController === root else { return }
+    root.navigationItem.hidesBackButton = true
+    if let left = pinnedLeftBarButtonItem, root.navigationItem.leftBarButtonItem !== left {
+      root.navigationItem.leftBarButtonItem = left
+    }
+    if let right = pinnedRightBarButtonItem, root.navigationItem.rightBarButtonItem !== right {
+      root.navigationItem.rightBarButtonItem = right
+    }
+  }
+}
+
+private final class EduPiQuickLookPresenter: NSObject,
+  QLPreviewControllerDataSource,
+  QLPreviewControllerDelegate,
+  UIAdaptivePresentationControllerDelegate
+{
+  private static var activePresenter: EduPiQuickLookPresenter?
+
+  private let fileURL: URL
+  private let titleText: String
+  private let previewItem: EduPiPreviewItem
+  private let promise: Promise
+  private weak var navController: LockedNavBarNavigationController?
+  private var shareBarButtonItem: UIBarButtonItem?
+  private var didFinish = false
+
+  private init(fileURL: URL, titleText: String, promise: Promise) {
+    self.fileURL = fileURL
+    self.titleText = titleText
+    self.previewItem = EduPiPreviewItem(url: fileURL, title: titleText)
+    self.promise = promise
+    super.init()
+  }
+
+  static func dismissActiveIfNeeded() {
+    guard let existing = activePresenter else { return }
+    if let nav = existing.navController, nav.presentingViewController != nil {
+      nav.dismiss(animated: false) {
+        existing.finish(with: true)
+      }
+    } else {
+      existing.finish(with: true)
+    }
+  }
+
+  static func present(rawUri: String, title: String?, promise: Promise) {
+    guard let fileURL = resolveFileURL(from: rawUri),
+          FileManager.default.fileExists(atPath: fileURL.path) else {
+      promise.resolve(false)
+      return
+    }
+
+    let trimmedTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedTitle = !trimmedTitle.isEmpty
+      ? trimmedTitle
+      : (!fileURL.lastPathComponent.isEmpty ? fileURL.lastPathComponent : "预览")
+
+    let candidateItem = EduPiPreviewItem(url: fileURL, title: resolvedTitle)
+    guard QLPreviewController.canPreview(candidateItem) else {
+      promise.resolve(false)
+      return
+    }
+
+    let startPresentation = {
+      guard let hostVC = topMostViewController() else {
+        promise.resolve(false)
+        return
+      }
+      let presenter = EduPiQuickLookPresenter(
+        fileURL: fileURL,
+        titleText: resolvedTitle,
+        promise: promise
+      )
+      activePresenter = presenter
+      presenter.presentFrom(hostVC)
+    }
+
+    if let existing = activePresenter {
+      if let existingNav = existing.navController, existingNav.presentingViewController != nil {
+        existingNav.dismiss(animated: false) {
+          existing.finish(with: true)
+          startPresentation()
+        }
+        return
+      }
+      existing.finish(with: true)
+    }
+
+    startPresentation()
+  }
+
+  private static func resolveFileURL(from rawUri: String) -> URL? {
+    let trimmed = rawUri.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if trimmed.lowercased().hasPrefix("file://") {
+      if let parsed = URL(string: trimmed), parsed.isFileURL {
+        return parsed
+      }
+      let stripped = String(trimmed.dropFirst("file://".count))
+      let decoded = stripped.removingPercentEncoding ?? stripped
+      return URL(fileURLWithPath: decoded)
+    }
+    return URL(fileURLWithPath: trimmed)
+  }
+
+  private static func topMostViewController() -> UIViewController? {
+    let windowScenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+    let preferredScene =
+      windowScenes.first(where: { $0.activationState == .foregroundActive }) ??
+      windowScenes.first(where: { $0.activationState == .foregroundInactive }) ??
+      windowScenes.first
+    guard let scene = preferredScene else { return nil }
+    let visibleNormalWindows = scene.windows.filter {
+      !$0.isHidden && $0.alpha > 0 && $0.rootViewController != nil && $0.windowLevel == .normal
+    }
+    let keyWindow =
+      visibleNormalWindows.first(where: { $0.isKeyWindow }) ??
+      visibleNormalWindows.last
+    guard var top = keyWindow?.rootViewController else { return nil }
+    while let presented = top.presentedViewController, !presented.isBeingDismissed {
+      top = presented
+    }
+    return top
+  }
+
+  private func presentFrom(_ hostVC: UIViewController) {
+    let ql = QLPreviewController()
+    ql.dataSource = self
+    ql.delegate = self
+    ql.title = titleText
+    ql.currentPreviewItemIndex = 0
+    ql.navigationItem.title = titleText
+    ql.navigationItem.hidesBackButton = true
+
+    let closeButton = UIBarButtonItem(
+      title: "返回",
+      style: .done,
+      target: self,
+      action: #selector(handleClose)
+    )
+    closeButton.accessibilityLabel = "返回"
+
+    let shareButton = UIBarButtonItem(
+      barButtonSystemItem: .action,
+      target: self,
+      action: #selector(handleShare)
+    )
+    shareButton.accessibilityLabel = "分享"
+    self.shareBarButtonItem = shareButton
+
+    ql.navigationItem.leftBarButtonItem = closeButton
+    ql.navigationItem.rightBarButtonItem = shareButton
+
+    let nav = LockedNavBarNavigationController(rootViewController: ql)
+    nav.pinnedRootController = ql
+    nav.pinnedLeftBarButtonItem = closeButton
+    nav.pinnedRightBarButtonItem = shareButton
+
+    let appearance = UINavigationBarAppearance()
+    appearance.configureWithOpaqueBackground()
+    appearance.backgroundColor = UIColor.systemBackground
+    appearance.titleTextAttributes = [.foregroundColor: UIColor.label]
+    appearance.buttonAppearance.normal.titleTextAttributes = [.foregroundColor: UIColor.label]
+    appearance.doneButtonAppearance.normal.titleTextAttributes = [.foregroundColor: UIColor.label]
+
+    let navBar = nav.navigationBar
+    navBar.standardAppearance = appearance
+    navBar.scrollEdgeAppearance = appearance
+    navBar.compactAppearance = appearance
+    if #available(iOS 15.0, *) {
+      navBar.compactScrollEdgeAppearance = appearance
+    }
+    navBar.isTranslucent = false
+    navBar.tintColor = UIColor.label
+    navBar.barTintColor = UIColor.systemBackground
+    nav.setNavigationBarHidden(false, animated: false)
+
+    nav.modalPresentationStyle = .fullScreen
+    nav.presentationController?.delegate = self
+    self.navController = nav
+
+    performPresent(nav, on: hostVC)
+  }
+
+  private func performPresent(_ nav: LockedNavBarNavigationController, on hostVC: UIViewController) {
+    if hostVC.presentedViewController?.isBeingDismissed == true {
+      if let coordinator = hostVC.transitionCoordinator {
+        coordinator.animate(alongsideTransition: nil) { [weak self, weak hostVC] _ in
+          guard let self = self else { return }
+          guard let hostVC = hostVC, hostVC.presentedViewController == nil else {
+            self.finish(with: false)
+            return
+          }
+          self.performPresent(nav, on: hostVC)
+        }
+      } else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak hostVC] in
+          guard let self = self else { return }
+          guard let hostVC = hostVC, hostVC.presentedViewController == nil else {
+            self.finish(with: false)
+            return
+          }
+          self.performPresent(nav, on: hostVC)
+        }
+      }
+      return
+    }
+    guard hostVC.presentedViewController == nil, hostVC.viewIfLoaded?.window != nil else {
+      finish(with: false)
+      return
+    }
+    hostVC.present(nav, animated: true) { [weak nav] in
+      nav?.setNavigationBarHidden(false, animated: false)
+      nav?.ensurePinnedButtons()
+    }
+  }
+
+  @objc private func handleClose() {
+    guard let nav = navController else {
+      finish(with: true)
+      return
+    }
+    if nav.presentingViewController != nil {
+      nav.dismiss(animated: true) { [weak self] in
+        self?.finish(with: true)
+      }
+    } else {
+      finish(with: true)
+    }
+  }
+
+  @objc private func handleShare() {
+    guard let nav = navController else { return }
+    let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+    if let popover = activity.popoverPresentationController {
+      if let barButton = shareBarButtonItem {
+        popover.barButtonItem = barButton
+      } else {
+        popover.sourceView = nav.view
+        popover.sourceRect = CGRect(x: nav.view.bounds.midX, y: 64, width: 1, height: 1)
+        popover.permittedArrowDirections = .up
+      }
+    }
+    nav.present(activity, animated: true)
+  }
+
+  private func finish(with result: Bool) {
+    guard !didFinish else { return }
+    didFinish = true
+    navController = nil
+    shareBarButtonItem = nil
+    if Self.activePresenter === self {
+      Self.activePresenter = nil
+    }
+    promise.resolve(result)
+  }
+
+  // MARK: QLPreviewControllerDataSource
+
+  func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
+    return 1
+  }
+
+  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+    return previewItem
+  }
+
+  // MARK: QLPreviewControllerDelegate
+
+  func previewControllerDidDismiss(_ controller: QLPreviewController) {
+    finish(with: true)
+  }
+
+  // MARK: UIAdaptivePresentationControllerDelegate
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    finish(with: true)
   }
 }

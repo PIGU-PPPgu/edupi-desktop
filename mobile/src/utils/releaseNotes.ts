@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 63;
+  return 64;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 64,
+    version: '1.0.0',
+    date: '2026-12-04',
+    title: '新增「作业联动」与「云空间」，修复文件预览与试卷公式问题',
+    summary:
+      '修复文件预览缺少返回按钮的问题；修复上传 Word 试卷公式丢失与未默认输出印刷版 PDF 的问题；新增「作业联动」与「云空间」两个独立页面。',
+    highlights: [
+      {
+        icon: 'eye',
+        title: '文件预览常显返回与分享按钮',
+        desc: '修复原生文件预览全屏后无返回按钮的问题，顶部常驻返回与系统分享入口。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: '修复 Word 试卷公式丢失与默认 PDF 输出',
+        desc: '上传 Word 试卷时完整保留数学公式，出卷与巩固练习默认按黑白留白版式输出印刷版 PDF。',
+      },
+      {
+        icon: 'arrow.triangle.branch',
+        title: '新增「作业联动」页',
+        desc: '扫完智学网自动抓取缺交与待订正名单，支持一键联动班级积分（可撤销）、生成变式卷 PDF、复制家长一对一提醒草稿、追加评语证据与刷新家长会零姓名快照。',
+      },
+      {
+        icon: 'icloud',
+        title: '新增「云空间」页',
+        desc: '统一查看空间配额与重复文件节省统计，支持题目、知识点、公式与文件名全文检索，以及回收站恢复与自动备份状态查看。',
+      },
+    ],
+  },
   {
     build_number: 63,
     version: '1.0.0',

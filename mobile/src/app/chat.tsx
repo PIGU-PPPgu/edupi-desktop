@@ -1992,7 +1992,13 @@ export default function ChatModalScreen() {
           accessibilityLabel="关闭对话"
           variant="surface"
           size={30}
-          onPress={() => router.back()}
+          onPress={() => {
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace('/(tabs)' as Href);
+            }
+          }}
         />
         <Text
           numberOfLines={1}

@@ -33,6 +33,28 @@ import {
   type ClassroomStudioRow,
 } from "./classroom-studios.ts";
 import {
+  isValidBucketFolder,
+  recomputeSpaceCounters,
+  searchBucketIndexRows,
+  workspaceSpaceId,
+  type BucketIndexedFile,
+} from "./bucket-spaces.ts";
+import {
+  appendHomeworkEvidenceToComments,
+  applyHomeworkPointsBatch,
+  buildHomeworkActionProposals,
+  buildZeroNameMeetingSummaryFromZhixue,
+  computeNextFeedbackWeight,
+  extractZhixueHomeworkFacts,
+  resolveStudioClassName,
+  sortReportsNewestFirst,
+  undoHomeworkPointsBatch,
+  type HomeworkProposalItem,
+  type HomeworkScanFacts,
+  type ProposalKind,
+  type ZhixueSnapshotInput,
+} from "./l4-homework-chain.ts";
+import {
   CHINA_CONNECTOR_CATALOG,
   DESKTOP_EXTENDED_CONNECTORS,
   getConnectorSpec,
@@ -125,6 +147,7 @@ import {
   buildDocumentTemplateSkillId,
   buildDocumentTemplateSkillMarkdown,
   callDocStudio,
+  callDocStudioStream,
   CLOUD_TOOL_CATALOG,
   DESKTOP_ONLY_TOOLS,
   DOC_TEMPLATE_CATEGORIES,
@@ -899,7 +922,9 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
     case "edupi_fetch_webpage":
       return { label: "抓取网页全文正文", shape: "magnifier" };
     case "edupi_parse_document":
-      return { label: "解析读取文档正文与表格", shape: "magnifier" };
+      return { label: "解析读取文档正文与公式", shape: "magnifier" };
+    case "search_bucket_knowledge":
+      return { label: `检索云空间资料${str("query") ? ` · ${str("query")}` : ""}`, shape: "magnifier" };
     case "edupi_python_compute":
       return { label: "核对答案与数据", shape: "cube" };
     case "edupi_generate_diagram":
@@ -2549,6 +2574,172 @@ async function handleGet(request: Request): Promise<Response> {
     });
   }
 
+  if (mode === "l4_chains") {
+    const statusFilter = text(params.get("status"), 24) || "all";
+    let q = context.adminDb
+      .from("l4_action_chains")
+      .select("chain_id,trigger_kind,source_ref,class_name,subject_name,title,summary,status,priority,facts_json,proposals_json,next_followup_at,notified_at,resolved_at,created_at,updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .order("updated_at", { ascending: false })
+      .limit(30);
+    if (statusFilter === "active") {
+      q = q.in("status", ["detected", "notified", "in_progress", "follow_up_due"]);
+    } else if (statusFilter === "resolved") {
+      q = q.in("status", ["resolved", "dismissed"]);
+    }
+    const [chainsRes, weightsRes, zxRes, inboxRes, deskSetRes] = await Promise.all([
+      q,
+      context.adminDb
+        .from("l4_feedback_weights")
+        .select("proposal_kind,accepted_count,skipped_count,undone_count,weight")
+        .eq("workspace_id", context.workspaceId),
+      context.adminDb
+        .from("zhixue_snapshots")
+        .select("updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .order("updated_at", { ascending: false })
+        .limit(1),
+      context.adminDb
+        .from("l5_signal_inbox")
+        .select("signal_id", { count: "exact", head: true })
+        .eq("workspace_id", context.workspaceId)
+        .eq("status", "pending"),
+      context.adminDb
+        .from("l5_desk_settings")
+        .select("last_desktop_sync_at,last_dingtalk_sync_at")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+    ]);
+    if (chainsRes.error) {
+      throw new ApiError(500, "db_error", `加载作业联动失败：${chainsRes.error.message}`);
+    }
+    const weights: Record<string, { accepted_count: number; skipped_count: number; undone_count: number; weight: number }> = {};
+    for (const w of (weightsRes.data || []) as Array<{ proposal_kind: string; accepted_count: number; skipped_count: number; undone_count: number; weight: number }>) {
+      weights[w.proposal_kind] = {
+        accepted_count: Number(w.accepted_count || 0),
+        skipped_count: Number(w.skipped_count || 0),
+        undone_count: Number(w.undone_count || 0),
+        weight: Number(w.weight || 1),
+      };
+    }
+    return json({
+      ok: true,
+      chains: chainsRes.data || [],
+      weights,
+      latest_zhixue_sync: zxRes.data?.[0]?.updated_at || null,
+      perception: {
+        inbox_count: Number(inboxRes.count || 0),
+        last_desktop_sync_at: deskSetRes.data?.last_desktop_sync_at || null,
+        last_dingtalk_sync_at: deskSetRes.data?.last_dingtalk_sync_at || null,
+      },
+      external_send: false,
+    });
+  }
+
+  if (mode === "bucket_space") {
+    const folderRaw = text(params.get("folder"), 24) || "all";
+    const folder = folderRaw === "all" || !isValidBucketFolder(folderRaw) ? "all" : folderRaw;
+    const queryStr = text(params.get("q"), 120) || "";
+    const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+
+    const signKey = async (storageKey: string): Promise<string | null> => {
+      try {
+        const { data: signed } = await context.adminClient.storage
+          .from("edupi-materials")
+          .createSignedUrl(storageKey, 60 * 60 * 6);
+        if (!signed?.signedUrl) return null;
+        const parsed = new URL(signed.signedUrl);
+        return `${publicBase}${parsed.pathname}${parsed.search}`;
+      } catch {
+        return null;
+      }
+    };
+
+    const [spaceRes, rowsRes] = await Promise.all([
+      context.adminDb
+        .from("bucket_spaces")
+        .select("*")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+      context.adminDb
+        .from("bucket_file_index")
+        .select(
+          queryStr
+            ? "object_id,workspace_id,space_id,folder,title,file_name,storage_key,ext,mime_type,size_bytes,sha256,is_duplicate,duplicate_of_key,formula_count,page_count,status,previous_folder,trashed_at,version_num,tags_json,preview_snippet,extracted_text,chunk_count,chunks_json,indexed_at,updated_at"
+            : "object_id,workspace_id,space_id,folder,title,file_name,storage_key,ext,mime_type,size_bytes,sha256,is_duplicate,duplicate_of_key,formula_count,page_count,status,previous_folder,trashed_at,version_num,tags_json,preview_snippet,chunk_count,indexed_at,updated_at",
+        )
+        .eq("workspace_id", context.workspaceId)
+        .order("updated_at", { ascending: false })
+        .limit(250),
+    ]);
+    if (rowsRes.error) {
+      throw new ApiError(500, "db_error", `加载云空间失败：${rowsRes.error.message}`);
+    }
+    const allRows = (rowsRes.data || []) as unknown as BucketIndexedFile[];
+    const counters = recomputeSpaceCounters(allRows);
+    const spaceObj = spaceRes.data
+      ? {
+          ...spaceRes.data,
+          used_bytes: counters.used_bytes,
+          unique_bytes: counters.unique_bytes,
+          dedupe_saved_bytes: counters.dedupe_saved_bytes,
+          active_file_count: counters.active_file_count,
+          trashed_file_count: counters.trashed_file_count,
+          duplicate_file_count: counters.duplicate_file_count,
+        }
+      : {
+          workspace_id: context.workspaceId,
+          space_id: workspaceSpaceId(context.workspaceId),
+          bucket_name: "6564-edupi-d8geoqfscac30a9f4-1304959796",
+          region: "ap-shanghai",
+          quota_bytes: 10 * 1024 * 1024 * 1024,
+          ...counters,
+          native_space_dir_ready: false,
+          native_quota_api_supported: false,
+          last_indexed_at: null,
+          last_backup_at: null,
+          last_backup_key: null,
+          last_backup_bytes: null,
+          last_studio_snapshot_at: null,
+        };
+
+    let hits = null;
+    if (queryStr) {
+      const rawHits = searchBucketIndexRows(allRows, queryStr, {
+        folder,
+        limit: 18,
+        includeTrashed: folder === "trash",
+      });
+      hits = await Promise.all(
+        rawHits.map(async (h) => ({ ...h, signed_url: await signKey(h.storage_key) })),
+      );
+    }
+
+    const filteredRows = allRows
+      .filter((r) => {
+        if (folder === "trash") return r.status === "trashed" || r.folder === "trash";
+        if (r.status === "trashed") return false;
+        return folder === "all" || r.folder === folder;
+      })
+      .slice(0, 60);
+
+    const filesWithUrl = await Promise.all(
+      filteredRows.map(async (r) => {
+        const { extracted_text: _et, chunks_json: _cj, ...clean } = r;
+        return { ...clean, signed_url: await signKey(r.storage_key) };
+      }),
+    );
+
+    return json({
+      ok: true,
+      space: spaceObj,
+      folder_counts: counters.folder_counts,
+      files: filesWithUrl,
+      hits,
+      external_send: false,
+    });
+  }
+
   if (mode === "classroom_standards") {
     const { data: rows, error: stdErr } = await context.adminDb
       .from("workspace_skills")
@@ -3496,6 +3687,133 @@ async function runL4ProactiveScanForWorkspace(
   });
 }
 
+async function syncZhixueHomeworkChainsForWorkspace(
+  adminDb: AdminDb,
+  workspaceId: string,
+  options?: { maxReports?: number; sendPush?: boolean; refreshExisting?: boolean },
+): Promise<{ createdCount: number; totalChains: number; latestTitle: string | null }> {
+  const maxReports = Math.max(1, Math.min(8, options?.maxReports ?? 3));
+  const [snapRes, studioRes, weightRes, existingRes] = await Promise.all([
+    adminDb
+      .from("zhixue_snapshots")
+      .select("snapshot_key,class_name,subject_name,synced_at,reports_json,students_json,weak_points_json,updated_at")
+      .eq("workspace_id", workspaceId)
+      .order("updated_at", { ascending: false })
+      .limit(5),
+    adminDb
+      .from("classroom_studios")
+      .select("class_name,kind,state_json")
+      .eq("workspace_id", workspaceId)
+      .in("kind", ["points", "seating", "comments"]),
+    adminDb
+      .from("l4_feedback_weights")
+      .select("proposal_kind,weight")
+      .eq("workspace_id", workspaceId),
+    adminDb
+      .from("l4_action_chains")
+      .select("chain_id,source_ref,status")
+      .eq("workspace_id", workspaceId)
+      .eq("trigger_kind", "zhixue_homework_scan"),
+  ]);
+
+  const snaps = (snapRes.data || []) as unknown as ZhixueSnapshotInput[];
+  if (snaps.length === 0) {
+    return { createdCount: 0, totalChains: (existingRes.data || []).length, latestTitle: null };
+  }
+
+  const studioRows = (studioRes.data || []) as Array<{ class_name: string; kind: string; state_json?: Record<string, unknown> }>;
+  const availableClasses = Array.from(new Set(studioRows.map((r) => String(r.class_name || "").trim()).filter(Boolean)));
+  const weightsMap: Record<string, number> = {};
+  for (const w of (weightRes.data || []) as Array<{ proposal_kind: string; weight: number }>) {
+    weightsMap[w.proposal_kind] = Number(w.weight || 1.0);
+  }
+  const existingRefs = new Set(
+    (existingRes.data || []).map((r) => String((r as { source_ref?: string }).source_ref || "")),
+  );
+
+  // Pick richest snapshot per class (prefer `recent` or largest reports_json)
+  const primarySnap =
+    snaps.find((s) => String(s.snapshot_key || "").endsWith("::recent") && Array.isArray(s.reports_json) && s.reports_json.length > 0) ||
+    snaps.find((s) => Array.isArray(s.reports_json) && s.reports_json.length > 0);
+  if (!primarySnap) {
+    return { createdCount: 0, totalChains: existingRefs.size, latestTitle: null };
+  }
+
+  const resolvedClass = resolveStudioClassName(String(primarySnap.class_name || ""), availableClasses);
+  const ptsStudio = studioRows.find((r) => r.class_name === resolvedClass && r.kind === "points");
+  const fallbackRoster = Array.isArray(ptsStudio?.state_json?.students)
+    ? (ptsStudio!.state_json!.students as Array<{ name?: string }>).map((s) => String(s.name || "").trim()).filter(Boolean)
+    : [];
+
+  const sortedReps = sortReportsNewestFirst(primarySnap.reports_json || []).slice(0, maxReports);
+  let createdCount = 0;
+  let latestTitle: string | null = null;
+  const newlyCreatedPushes: Array<{ title: string; body: string; chainId: string }> = [];
+
+  for (const rep of sortedReps) {
+    const srcRef = `zhixue_hw:${rep.homeworkId}`;
+    if (existingRefs.has(srcRef) && !options?.refreshExisting) continue;
+    const facts = extractZhixueHomeworkFacts(primarySnap, {
+      targetHomeworkId: rep.homeworkId,
+      fallbackRosterNames: fallbackRoster,
+      resolvedClassName: resolvedClass,
+    });
+    if (!facts) continue;
+    const proposals = buildHomeworkActionProposals(facts, weightsMap);
+    const chainId = `l4c_zx_${rep.homeworkId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
+    const topWeak = facts.weak_topics.slice(0, 2).map((t) => t.topic).join("、");
+    const summaryParts = [
+      `已交 ${facts.submitted_count}/${facts.total_count}（${facts.submit_rate}%）`,
+      facts.missing_count > 0 ? `${facts.missing_count} 人未交` : "全员已交",
+      facts.retry_students.length > 0 ? `${facts.retry_students.length} 人待订正` : null,
+      facts.excellent_students.length > 0 ? `${facts.excellent_students.length} 人优秀` : null,
+      topWeak ? `薄弱：${topWeak}` : null,
+    ].filter(Boolean);
+    const title = `${resolvedClass}「${facts.homework_title}」已扫描`;
+    const summary = summaryParts.join(" · ");
+    const priority = Math.min(98, 72 + (facts.missing_count > 0 ? 12 : 0) + (facts.retry_students.length >= 5 ? 10 : 4));
+
+    if (!existingRefs.has(srcRef)) {
+      const { error: insErr } = await adminDb.from("l4_action_chains").insert({
+        chain_id: chainId,
+        workspace_id: workspaceId,
+        trigger_kind: "zhixue_homework_scan",
+        source_ref: srcRef,
+        class_name: resolvedClass,
+        subject_name: facts.subject_name,
+        title,
+        summary,
+        status: options?.sendPush ? "notified" : "detected",
+        priority,
+        facts_json: facts,
+        proposals_json: proposals,
+        notified_at: options?.sendPush ? new Date().toISOString() : null,
+        updated_at: new Date().toISOString(),
+      });
+      if (!insErr) {
+        createdCount += 1;
+        existingRefs.add(srcRef);
+        if (!latestTitle) latestTitle = title;
+        newlyCreatedPushes.push({
+          title,
+          body: `${summary}（含 ${proposals.length} 项联动待确认）`,
+          chainId,
+        });
+      }
+    }
+  }
+
+  if (options?.sendPush && newlyCreatedPushes.length > 0) {
+    const top = newlyCreatedPushes[0];
+    await sendExpoPushBestEffort(adminDb, workspaceId, top.title, top.body, {
+      route: "/homework-action",
+      chain_id: top.chainId,
+    });
+  }
+
+  return { createdCount, totalChains: existingRefs.size, latestTitle };
+}
+
 async function handleServiceCronL4Scan(
   request: Request,
   body: Record<string, unknown>,
@@ -3526,14 +3844,20 @@ async function handleServiceCronL4Scan(
       .map((r) => String(r.id || ""))
       .filter(Boolean);
   } else {
-    const { data: wsRows } = await adminDb
-      .from("workspaces")
-      .select("id")
-      .order("updated_at", { ascending: false })
-      .limit(30);
-    workspaceIds = (Array.isArray(wsRows) ? wsRows : [])
-      .map((r) => String(r.id || ""))
-      .filter(Boolean);
+    // Only scan active workspaces (having push tokens, Zhixue snapshots, or L5 desk settings)
+    // to avoid wasting hourly compute on empty synthetic/QA test workspaces.
+    const [tokRes, zxRes, deskRes] = await Promise.all([
+      adminDb.from("mobile_push_tokens").select("workspace_id").eq("enabled", true).limit(30),
+      adminDb.from("zhixue_snapshots").select("workspace_id").limit(30),
+      adminDb.from("l5_desk_settings").select("workspace_id").eq("enabled", true).limit(30),
+    ]);
+    const activeSet = new Set<string>();
+    for (const rows of [tokRes.data, zxRes.data, deskRes.data]) {
+      for (const r of (rows || []) as Array<{ workspace_id?: string }>) {
+        if (r.workspace_id) activeSet.add(String(r.workspace_id));
+      }
+    }
+    workspaceIds = Array.from(activeSet).slice(0, 20);
   }
 
   const cronMode = body.mode === "dream" ? "dream" : "hourly";
@@ -3558,7 +3882,17 @@ async function handleServiceCronL4Scan(
       generatePrepDraft,
       sendPush,
     });
-    results.push({ mode: "hourly", ...res });
+    let zxChainCreated = 0;
+    try {
+      const zc = await syncZhixueHomeworkChainsForWorkspace(adminDb, wsId, {
+        maxReports: 2,
+        sendPush,
+      });
+      zxChainCreated = zc.createdCount;
+    } catch {
+      // non-fatal
+    }
+    results.push({ mode: "hourly", zhixue_chains_created: zxChainCreated, ...res });
     totalCreated += res.created_reminders;
     if (res.prep_draft_created) totalPrepDrafts += 1;
 
@@ -6963,11 +7297,21 @@ async function handlePost(request: Request): Promise<Response> {
         })
         .eq("workspace_id", context.workspaceId)
         .eq("connector_id", "zhixue");
+      let autoChains = { createdCount: 0, totalChains: 0, latestTitle: null as string | null };
+      try {
+        autoChains = await syncZhixueHomeworkChainsForWorkspace(context.adminDb, context.workspaceId, {
+          maxReports: 3,
+          sendPush: true,
+        });
+      } catch {
+        // non-fatal
+      }
       return json({
         ok: true,
         snapshot: buildZhixueClassAnalytics(saved),
         available_classes: synced.discoveredClasses,
         available_months: synced.availableMonths,
+        l4_chains_created: autoChains.createdCount,
         ...(emptyHint ? { notice: `${saved.class_name} ${saved.month} 暂无已发布作业${emptyHint}` } : {}),
         external_send: false,
       });
@@ -10150,6 +10494,592 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       }
       throw err;
     }
+  }
+
+  // ---- M73 L4 Event-Driven Homework Action Chains & Agent Bucket Space Actions ----
+  if (action === "l4_detect_zhixue_chains") {
+    const maxReports = typeof body.max_reports === "number" ? Math.trunc(body.max_reports) : 3;
+    const sendPush = body.send_push === true;
+    const syncRes = await syncZhixueHomeworkChainsForWorkspace(context.adminDb, context.workspaceId, {
+      maxReports,
+      sendPush,
+    });
+    const { data: chains } = await context.adminDb
+      .from("l4_action_chains")
+      .select("chain_id,trigger_kind,source_ref,class_name,subject_name,title,summary,status,priority,facts_json,proposals_json,next_followup_at,notified_at,resolved_at,created_at,updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .order("updated_at", { ascending: false })
+      .limit(30);
+    return json({
+      ok: true,
+      created_count: syncRes.createdCount,
+      total_chains: syncRes.totalChains,
+      latest_title: syncRes.latestTitle,
+      chains: chains || [],
+      external_send: false,
+    });
+  }
+
+  if (
+    action === "l4_execute_proposal" ||
+    action === "l4_undo_proposal" ||
+    action === "l4_skip_proposal" ||
+    action === "l4_update_chain_status"
+  ) {
+    const chainId = text(body.chain_id, 80);
+    if (!chainId) throw new ApiError(400, "missing_chain_id", "请指定联动记录 ID");
+    const { data: chainRow, error: cErr } = await context.adminDb
+      .from("l4_action_chains")
+      .select("*")
+      .eq("workspace_id", context.workspaceId)
+      .eq("chain_id", chainId)
+      .maybeSingle();
+    if (cErr) throw new ApiError(500, "db_error", `读取联动记录失败：${cErr.message}`);
+    if (!chainRow) throw new ApiError(404, "chain_not_found", "未找到该条作业联动记录");
+
+    const recordFeedback = async (proposalKind: string, outcome: "accepted" | "skipped" | "undone") => {
+      const { data: prev } = await context.adminDb
+        .from("l4_feedback_weights")
+        .select("accepted_count,skipped_count,undone_count,weight")
+        .eq("workspace_id", context.workspaceId)
+        .eq("proposal_kind", proposalKind)
+        .maybeSingle();
+      const nextWeight = computeNextFeedbackWeight(Number(prev?.weight ?? 1.0), outcome);
+      await context.adminDb.from("l4_feedback_weights").upsert(
+        {
+          workspace_id: context.workspaceId,
+          proposal_kind: proposalKind,
+          accepted_count: Number(prev?.accepted_count || 0) + (outcome === "accepted" ? 1 : 0),
+          skipped_count: Number(prev?.skipped_count || 0) + (outcome === "skipped" ? 1 : 0),
+          undone_count: Number(prev?.undone_count || 0) + (outcome === "undone" ? 1 : 0),
+          weight: nextWeight,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,proposal_kind" },
+      );
+    };
+
+    if (action === "l4_update_chain_status") {
+      const nextStatus = text(body.status, 32);
+      const valid = new Set(["in_progress", "follow_up_due", "resolved", "dismissed"]);
+      if (!nextStatus || !valid.has(nextStatus)) {
+        throw new ApiError(400, "invalid_status", "不支持的状态值");
+      }
+      const nextFollow =
+        typeof body.next_followup_at === "string" && body.next_followup_at.trim()
+          ? body.next_followup_at.trim()
+          : nextStatus === "follow_up_due"
+            ? new Date(Date.now() + 14 * 3_600_000).toISOString()
+            : null;
+      const { data: updated, error: uErr } = await context.adminDb
+        .from("l4_action_chains")
+        .update({
+          status: nextStatus,
+          next_followup_at: nextFollow,
+          resolved_at: nextStatus === "resolved" ? new Date().toISOString() : null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("chain_id", chainId)
+        .select("*")
+        .single();
+      if (uErr) throw new ApiError(500, "db_error", `更新状态失败：${uErr.message}`);
+      return json({ ok: true, chain: updated, external_send: false });
+    }
+
+    const proposalId = text(body.proposal_id, 48) as ProposalKind;
+    const proposals = Array.isArray(chainRow.proposals_json)
+      ? (JSON.parse(JSON.stringify(chainRow.proposals_json)) as HomeworkProposalItem[])
+      : [];
+    const prop = proposals.find((p) => p.id === proposalId);
+    if (!prop) throw new ApiError(404, "proposal_not_found", "未找到该联动项");
+
+    const facts = (chainRow.facts_json || {}) as HomeworkScanFacts;
+    const className = String(chainRow.class_name || facts.class_name || "").trim();
+
+    if (action === "l4_skip_proposal") {
+      prop.status = "skipped";
+      prop.applied_at = new Date().toISOString();
+      await recordFeedback(proposalId, "skipped");
+      const { data: updated } = await context.adminDb
+        .from("l4_action_chains")
+        .update({ proposals_json: proposals, updated_at: new Date().toISOString() })
+        .eq("workspace_id", context.workspaceId)
+        .eq("chain_id", chainId)
+        .select("*")
+        .single();
+      return json({ ok: true, chain: updated, external_send: false });
+    }
+
+    if (action === "l4_undo_proposal") {
+      if (proposalId !== "sync_points") {
+        throw new ApiError(400, "undo_unsupported", "当前仅支持撤销积分联动入账");
+      }
+      const batchId = `hw:${facts.homework_id || chainId}`;
+      const { data: ptsRow } = await context.adminDb
+        .from("classroom_studios")
+        .select("*")
+        .eq("workspace_id", context.workspaceId)
+        .eq("class_name", className)
+        .eq("kind", "points")
+        .maybeSingle();
+      if (!ptsRow) throw new ApiError(404, "studio_not_found", `未找到 ${className} 积分表`);
+      const { state: nextPts, revertedCount } = undoHomeworkPointsBatch(
+        (ptsRow.state_json || {}) as Record<string, unknown>,
+        batchId,
+      );
+      if (revertedCount > 0) {
+        await context.adminDb
+          .from("classroom_studios")
+          .update({
+            revision: Number(ptsRow.revision || 1) + 1,
+            state_json: nextPts,
+            updated_by: context.user.id,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("workspace_id", context.workspaceId)
+          .eq("studio_id", ptsRow.studio_id);
+      }
+      prop.status = "undone";
+      prop.result = { reverted_count: revertedCount, undone_at: new Date().toISOString() };
+      await recordFeedback(proposalId, "undone");
+      const { data: updated } = await context.adminDb
+        .from("l4_action_chains")
+        .update({ proposals_json: proposals, updated_at: new Date().toISOString() })
+        .eq("workspace_id", context.workspaceId)
+        .eq("chain_id", chainId)
+        .select("*")
+        .single();
+      return json({ ok: true, chain: updated, reverted_count: revertedCount, external_send: false });
+    }
+
+    // action === "l4_execute_proposal"
+    const opts = (body.options && typeof body.options === "object" ? body.options : {}) as Record<string, unknown>;
+    let execResult: Record<string, unknown> = {};
+    let fileCardOut: string | null = null;
+
+    if (proposalId === "sync_points") {
+      const batchId = `hw:${facts.homework_id || chainId}`;
+      const { data: ptsRow } = await context.adminDb
+        .from("classroom_studios")
+        .select("*")
+        .eq("workspace_id", context.workspaceId)
+        .eq("class_name", className)
+        .eq("kind", "points")
+        .maybeSingle();
+      let studioRow = ptsRow as ClassroomStudioRow | null;
+      if (!studioRow) {
+        const allNames = [
+          ...(facts.excellent_students || []),
+          ...(facts.ok_students || []),
+          ...(facts.focus_students || []),
+          ...(facts.retry_students || []),
+          ...(facts.missing_students || []),
+        ].map((s) => s.name);
+        const initState = buildDefaultStudioFromRoster(className, "points", allNames);
+        const { data: created, error: insErr } = await context.adminDb
+          .from("classroom_studios")
+          .insert({
+            workspace_id: context.workspaceId,
+            studio_id: makeStudioId(className, "points"),
+            class_name: className,
+            kind: "points",
+            schema_version: 1,
+            revision: 1,
+            source: "l4_homework_chain",
+            snapshot_as_of: facts.snapshot_date || new Date().toISOString().slice(0, 10),
+            state_json: initState,
+            updated_by: context.user.id,
+          })
+          .select("*")
+          .single();
+        if (insErr) throw new ApiError(500, "db_error", `初始化积分表失败：${insErr.message}`);
+        studioRow = created as ClassroomStudioRow;
+      }
+      const applied = applyHomeworkPointsBatch(studioRow.state_json || {}, {
+        batchId,
+        homeworkTitle: facts.homework_title || String(chainRow.title),
+        facts,
+        excellentDelta: typeof opts.excellent_delta === "number" ? opts.excellent_delta : 2,
+        onTimeDelta: typeof opts.on_time_delta === "number" ? opts.on_time_delta : 1,
+        missingDelta: typeof opts.missing_delta === "number" ? opts.missing_delta : -1,
+        includeOnTime: opts.include_on_time === true,
+        excludedNames: Array.isArray(opts.excluded_names)
+          ? opts.excluded_names.map((x) => String(x || ""))
+          : [],
+      });
+      if (applied.appliedCount > 0) {
+        const { error: uErr } = await context.adminDb
+          .from("classroom_studios")
+          .update({
+            revision: Number(studioRow.revision || 1) + 1,
+            state_json: applied.state,
+            updated_by: context.user.id,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("workspace_id", context.workspaceId)
+          .eq("studio_id", studioRow.studio_id);
+        if (uErr) throw new ApiError(500, "db_error", `写入积分失败：${uErr.message}`);
+      }
+      execResult = {
+        batch_id: batchId,
+        applied_count: applied.appliedCount,
+        unmatched_count: applied.unmatchedCount,
+        summary: applied.summaryLine,
+      };
+    } else if (proposalId === "append_comment_evidence") {
+      const { data: cmRow } = await context.adminDb
+        .from("classroom_studios")
+        .select("*")
+        .eq("workspace_id", context.workspaceId)
+        .eq("class_name", className)
+        .eq("kind", "comments")
+        .maybeSingle();
+      if (!cmRow) {
+        throw new ApiError(404, "studio_not_found", `未找到 ${className} 评语素材库，请先在班务工具初始化`);
+      }
+      const { state: nextCm, updatedStudents } = appendHomeworkEvidenceToComments(
+        (cmRow.state_json || {}) as Record<string, unknown>,
+        facts,
+      );
+      if (updatedStudents > 0) {
+        await context.adminDb
+          .from("classroom_studios")
+          .update({
+            revision: Number(cmRow.revision || 1) + 1,
+            state_json: nextCm,
+            updated_by: context.user.id,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("workspace_id", context.workspaceId)
+          .eq("studio_id", cmRow.studio_id);
+      }
+      execResult = { updated_students: updatedStudents, summary: `已沉淀 ${updatedStudents} 名学生本次作业证据` };
+    } else if (proposalId === "refresh_meeting_snapshot") {
+      const [snapsRes, prevPmRes, profRes] = await Promise.all([
+        context.adminDb
+          .from("zhixue_snapshots")
+          .select("snapshot_key,class_name,subject_name,synced_at,reports_json,students_json,weak_points_json")
+          .eq("workspace_id", context.workspaceId)
+          .order("updated_at", { ascending: false })
+          .limit(3),
+        context.adminDb
+          .from("classroom_studios")
+          .select("*")
+          .eq("workspace_id", context.workspaceId)
+          .eq("class_name", className)
+          .eq("kind", "parent_meeting")
+          .maybeSingle(),
+        context.adminDb
+          .from("student_profiles")
+          .select("name")
+          .eq("workspace_id", context.workspaceId)
+          .is("deleted_at", null)
+          .limit(500),
+      ]);
+      const snap = ((snapsRes.data || []) as unknown as ZhixueSnapshotInput[]).find(
+        (s) => Array.isArray(s.reports_json) && s.reports_json.length > 0,
+      );
+      if (!snap) throw new ApiError(404, "snapshot_not_found", "暂无可用的智学网快照");
+      const allNames = Array.from(
+        new Set([
+          ...((profRes.data || []) as Array<{ name?: string }>).map((r) => String(r.name || "").trim()),
+          ...(snap.students_json || []).map((s) => String(s.name || "").trim()),
+        ].filter((n) => n.length >= 2)),
+      );
+      const nextPm = buildZeroNameMeetingSummaryFromZhixue(
+        snap,
+        className,
+        allNames,
+        (prevPmRes.data?.state_json as Record<string, unknown> | undefined) || null,
+      );
+      const nextSnapDate = String(nextPm.snapshotAsOf || new Date().toISOString().slice(0, 10));
+      const nextRev = prevPmRes.data ? Number(prevPmRes.data.revision || 1) + 1 : 1;
+      await context.adminDb.from("classroom_studios").upsert(
+        {
+          workspace_id: context.workspaceId,
+          studio_id: makeStudioId(className, "parent_meeting"),
+          class_name: className,
+          kind: "parent_meeting",
+          schema_version: 1,
+          revision: nextRev,
+          source: "zhixue_l4_refresh",
+          snapshot_as_of: nextSnapDate,
+          state_json: nextPm,
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,class_name,kind" },
+      );
+      execResult = {
+        snapshot_as_of: nextSnapDate,
+        valid_hw: nextPm.validHw,
+        submit_rate: nextPm.submitRate,
+        zero_name_verified: true,
+        summary: `家长会汇总已刷新至 ${nextSnapDate}（零姓名校验通过）`,
+      };
+    } else if (proposalId === "create_followup_task") {
+      const shanghaiTomorrow = new Date(Date.now() + (24 + 8) * 3_600_000).toISOString().slice(0, 10);
+      const taskTitle = `跟进 ${className}「${facts.homework_title || "作业"}」未交 ${facts.missing_count || 0} 人 / 待订正 ${(facts.retry_students || []).length} 人`;
+      const remindAt = `${shanghaiTomorrow}T07:45:00+08:00`;
+      const dedupeKey = `l4-hw-followup:${chainId}`;
+      const remId = `rem-l4-${chainId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}`;
+      const { data: remRow, error: remErr } = await context.adminDb
+        .from("reminder_notifications")
+        .upsert(
+          {
+            workspace_id: context.workspaceId,
+            reminder_id: remId,
+            task_id: null,
+            session_id: null,
+            title: taskTitle,
+            body: `${facts.missing_count || 0} 人未交，${(facts.retry_students || []).length} 人得分率低于 60%，课前复核。`,
+            due_at: remindAt,
+            dedupe_key: dedupeKey,
+          },
+          { onConflict: "workspace_id,dedupe_key" },
+        )
+        .select("reminder_id,due_at")
+        .single();
+      if (remErr) {
+        throw new ApiError(500, "db_error", `写入复核提醒失败：${remErr.message}`);
+      }
+      execResult = {
+        reminder_id: remRow?.reminder_id || remId,
+        due_date: shanghaiTomorrow,
+        remind_at: remindAt,
+        title: taskTitle,
+        summary: `已安排 ${shanghaiTomorrow} 07:45 课前复核提醒`,
+      };
+    } else if (proposalId === "parent_drafts") {
+      execResult = {
+        draft_count: Array.isArray(prop.payload?.drafts) ? prop.payload.drafts.length : 0,
+        external_send: false,
+        summary: "草稿已标记查看（仅复制使用，不自动发送）",
+      };
+    } else if (proposalId === "generate_variant_pdf") {
+      const llmCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
+      if (!llmCfg?.apiKey) {
+        throw new ApiError(402, "byok_required", "请先在设置中配置模型 API Key 后再生成变式巩固卷 PDF");
+      }
+      const topics = Array.isArray(prop.payload?.topics)
+        ? (prop.payload.topics as string[]).filter(Boolean)
+        : (facts.weak_topics || []).slice(0, 3).map((t) => t.topic);
+      const docTitle = `${className}「${facts.homework_title || "今日作业"}」错题变式巩固小练`;
+      // Also pull up to 3 relevant archived snippets from Agent Bucket knowledge index as real reference material!
+      const topicQuery = topics.join(" ") || facts.homework_title || "一元一次方程";
+      const { data: bRows } = await context.adminDb
+        .from("bucket_file_index")
+        .select("object_id,workspace_id,space_id,folder,title,file_name,storage_key,ext,mime_type,size_bytes,sha256,is_duplicate,duplicate_of_key,formula_count,page_count,status,previous_folder,trashed_at,version_num,tags_json,preview_snippet,extracted_text,chunk_count,chunks_json,indexed_at,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .eq("status", "active")
+        .limit(80);
+      const refHits = searchBucketIndexRows((bRows || []) as unknown as BucketIndexedFile[], topicQuery, { limit: 2 });
+      const refText = refHits
+        .map((h) => `【云空间参考原卷：${h.title}】\n${h.matched_snippet}`)
+        .join("\n\n");
+      const wfRes = await callDocStudioStream(
+        "/workflow/teaching-doc",
+        {
+          workspace_id: context.workspaceId,
+          title: docTitle,
+          topic: topicQuery,
+          subject: facts.subject_name || "数学",
+          class_name: className,
+          output_format: "latex_pdf",
+          template_category: "homework",
+          reference_material: refText,
+          requirements: `围绕今日智学网作业「${facts.homework_title}」薄弱点（${topics.join("、") || "基础巩固"}）出 6 道分层变式巩固题（基础 3 + 巩固 2 + 提升 1），每道计算/方程题务必给出可验算的 verify_py，纯黑白 A4 印刷风，解答题留 5–7 行纯空行不画横线，默认不加「解：」，答案另起一页。`,
+          no_essay_underlines: true,
+          add_solve_prefix: false,
+          llm_cfg: {
+            base_url: llmCfg.baseUrl,
+            api_key: llmCfg.apiKey,
+            model_id: llmCfg.modelId,
+          },
+        },
+        undefined,
+        175_000,
+      );
+      if (!wfRes || wfRes.ok !== true) {
+        throw new ApiError(502, "doc_generate_failed", String(wfRes?.error || "生成变式巩固卷 PDF 失败"));
+      }
+      const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
+      let signedUrl: string | null = typeof wfRes.download_url === "string" ? wfRes.download_url : null;
+      const objKey = typeof wfRes.storage_path === "string" ? wfRes.storage_path : null;
+      if (objKey) {
+        const { data: sg } = await context.adminClient.storage
+          .from("edupi-materials")
+          .createSignedUrl(objKey, 60 * 60 * 12);
+        if (sg?.signedUrl) {
+          const parsed = new URL(sg.signedUrl);
+          signedUrl = `${publicBase}${parsed.pathname}${parsed.search}`;
+        }
+      }
+      fileCardOut = typeof wfRes.file_card === "string" ? wfRes.file_card : null;
+      execResult = {
+        artifact_id: wfRes.artifact_id || null,
+        storage_path: objKey,
+        file_name: wfRes.file_name || `${docTitle}.pdf`,
+        page_count: wfRes.page_count || 1,
+        signed_url: signedUrl,
+        summary: `已生成 ${wfRes.page_count || 1} 页黑白印刷 PDF`,
+      };
+    }
+
+    prop.status = "applied";
+    prop.result = execResult;
+    prop.applied_at = new Date().toISOString();
+    await recordFeedback(proposalId, "accepted");
+
+    const nextChainStatus =
+      proposalId === "create_followup_task"
+        ? "follow_up_due"
+        : chainRow.status === "detected" || chainRow.status === "notified"
+          ? "in_progress"
+          : chainRow.status;
+
+    const { data: updated, error: upErr } = await context.adminDb
+      .from("l4_action_chains")
+      .update({
+        status: nextChainStatus,
+        proposals_json: proposals,
+        next_followup_at:
+          proposalId === "create_followup_task" && typeof execResult.remind_at === "string"
+            ? execResult.remind_at
+            : chainRow.next_followup_at,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", context.workspaceId)
+      .eq("chain_id", chainId)
+      .select("*")
+      .single();
+    if (upErr) throw new ApiError(500, "db_error", `保存联动结果失败：${upErr.message}`);
+
+    return json({
+      ok: true,
+      chain: updated,
+      result: execResult,
+      file_card: fileCardOut,
+      external_send: false,
+    });
+  }
+
+  // Clean bridge endpoint allowing Desktop folder watcher, DingTalk feeder, or sibling Core l5-engine to push events
+  if (action === "l4_ingest_external_event") {
+    const trigRaw = text(body.trigger_kind, 32) || "desktop_file";
+    const validTrigs = new Set(["dingtalk_deadline", "desktop_file", "weak_signal_streak", "pre_class_prep"]);
+    const triggerKind = validTrigs.has(trigRaw) ? trigRaw : "desktop_file";
+    const sourceRef = text(body.source_ref, 120);
+    const title = text(body.title, 140);
+    if (!sourceRef || !title) {
+      throw new ApiError(400, "missing_fields", "缺少 source_ref 或 title");
+    }
+    const summary = text(body.summary, 320) || "";
+    const className = text(body.class_name, 48) || "";
+    const chainId = `l4c_ext_${sourceRef.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20)}_${Date.now().toString(36).slice(-4)}`;
+    const { data: saved, error: sErr } = await context.adminDb
+      .from("l4_action_chains")
+      .upsert(
+        {
+          chain_id: chainId,
+          workspace_id: context.workspaceId,
+          trigger_kind: triggerKind,
+          source_ref: sourceRef,
+          class_name: className,
+          title,
+          summary,
+          status: "detected",
+          priority: typeof body.priority === "number" ? Math.max(0, Math.min(100, Math.trunc(body.priority))) : 75,
+          facts_json: body.facts_json && typeof body.facts_json === "object" ? body.facts_json : {},
+          proposals_json: Array.isArray(body.proposals_json) ? body.proposals_json : [],
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,trigger_kind,source_ref" },
+      )
+      .select("*")
+      .single();
+    if (sErr) throw new ApiError(500, "db_error", `写入外部感知事件失败：${sErr.message}`);
+    return json({ ok: true, chain: saved, external_send: false });
+  }
+
+  if (action === "bucket_trash_object" || action === "bucket_restore_object") {
+    const objectId = text(body.object_id, 80);
+    if (!objectId) throw new ApiError(400, "missing_object_id", "请指定文件 ID");
+    const { data: row, error: rErr } = await context.adminDb
+      .from("bucket_file_index")
+      .select("*")
+      .eq("workspace_id", context.workspaceId)
+      .eq("object_id", objectId)
+      .maybeSingle();
+    if (rErr) throw new ApiError(500, "db_error", `查询文件失败：${rErr.message}`);
+    if (!row) throw new ApiError(404, "object_not_found", "未找到该文件索引");
+
+    const toTrash = action === "bucket_trash_object";
+    const nextFolder = toTrash
+      ? "trash"
+      : isValidBucketFolder(row.previous_folder) && row.previous_folder !== "trash"
+        ? row.previous_folder
+        : "materials";
+    const { data: updated, error: uErr } = await context.adminDb
+      .from("bucket_file_index")
+      .update({
+        status: toTrash ? "trashed" : "active",
+        previous_folder: toTrash ? (row.folder !== "trash" ? row.folder : row.previous_folder) : null,
+        folder: nextFolder,
+        trashed_at: toTrash ? new Date().toISOString() : null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", context.workspaceId)
+      .eq("object_id", objectId)
+      .select("object_id,workspace_id,space_id,folder,title,file_name,storage_key,ext,mime_type,size_bytes,sha256,is_duplicate,duplicate_of_key,formula_count,page_count,status,previous_folder,trashed_at,version_num,tags_json,preview_snippet,chunk_count,indexed_at,updated_at")
+      .single();
+    if (uErr) throw new ApiError(500, "db_error", `更新文件状态失败：${uErr.message}`);
+
+    const { data: allRows } = await context.adminDb
+      .from("bucket_file_index")
+      .select("size_bytes,sha256,status,folder")
+      .eq("workspace_id", context.workspaceId);
+    const counters = recomputeSpaceCounters((allRows || []) as unknown as BucketIndexedFile[]);
+    const { data: sp } = await context.adminDb
+      .from("bucket_spaces")
+      .update({
+        used_bytes: counters.used_bytes,
+        unique_bytes: counters.unique_bytes,
+        dedupe_saved_bytes: counters.dedupe_saved_bytes,
+        active_file_count: counters.active_file_count,
+        trashed_file_count: counters.trashed_file_count,
+        duplicate_file_count: counters.duplicate_file_count,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", context.workspaceId)
+      .select("*")
+      .maybeSingle();
+
+    return json({ ok: true, file: updated, space: sp || null, external_send: false });
+  }
+
+  if (action === "bucket_update_quota") {
+    const quotaGb = Number(body.quota_gb);
+    if (!Number.isFinite(quotaGb) || quotaGb < 1 || quotaGb > 500) {
+      throw new ApiError(400, "invalid_quota", "空间配额须在 1–500 GB 之间");
+    }
+    const quotaBytes = Math.round(quotaGb * 1024 * 1024 * 1024);
+    const { data: sp, error: qErr } = await context.adminDb
+      .from("bucket_spaces")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          space_id: workspaceSpaceId(context.workspaceId),
+          quota_bytes: quotaBytes,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id" },
+      )
+      .select("*")
+      .single();
+    if (qErr) throw new ApiError(500, "db_error", `更新配额失败：${qErr.message}`);
+    return json({ ok: true, space: sp, external_send: false });
   }
 
   throw new ApiError(400, "invalid_request", "不支持的对话操作");

@@ -116,11 +116,16 @@ def _unwrap_redundant_omml_boxes(root) -> None:
     fpr_tag = f"{{{M_NS}}}fPr"
     type_tag = f"{{{M_NS}}}type"
     for f_el in root.findall(f".//{f_tag}"):
-        if f_el.find(fpr_tag) is None:
+        fpr = f_el.find(fpr_tag)
+        if fpr is None:
             fpr = etree.Element(fpr_tag)
             t_el = etree.SubElement(fpr, type_tag)
             t_el.set(f"{{{M_NS}}}val", "bar")
             f_el.insert(0, fpr)
+        elif fpr.find(type_tag) is None:
+            t_el = etree.Element(type_tag)
+            t_el.set(f"{{{M_NS}}}val", "bar")
+            fpr.insert(0, t_el)
 
 
 def latex_to_omml_element(expr: str, font_size_pt: float = 10.5):
@@ -377,6 +382,587 @@ def wrap_omml_with_fallback(omml_el, fallback_run_el):
     fb = etree.SubElement(alt, f"{{{MC_NS}}}Fallback")
     fb.append(fallback_run_el)
     return alt
+
+
+# ---------------------------------------------------------------------------
+# 1b. Exact Word OMML (<m:oMath> / <m:oMathPara>) -> LaTeX Converter
+# ---------------------------------------------------------------------------
+
+_OMML_UNICODE_MAP: dict[str, str] = {
+    "×": r"\times",
+    "÷": r"\div",
+    "≤": r"\le",
+    "⩽": r"\le",
+    "≥": r"\ge",
+    "⩾": r"\ge",
+    "≠": r"\ne",
+    "±": r"\pm",
+    "∓": r"\mp",
+    "·": r"\cdot",
+    "⋅": r"\cdot",
+    "∙": r"\cdot",
+    "∞": r"\infty",
+    "π": r"\pi",
+    "°": r"^\circ",
+    "∠": r"\angle",
+    "△": r"\triangle",
+    "⊥": r"\perp",
+    "∥": r"\parallel",
+    "≈": r"\approx",
+    "∵": r"\because",
+    "∴": r"\therefore",
+    "−": "-",
+    "≡": r"\equiv",
+    "∈": r"\in",
+    "∉": r"\notin",
+    "⊂": r"\subset",
+    "⊆": r"\subseteq",
+    "∪": r"\cup",
+    "∩": r"\cap",
+    "∅": r"\emptyset",
+    "→": r"\to",
+    "⇒": r"\Rightarrow",
+    "⇔": r"\Leftrightarrow",
+    "α": r"\alpha",
+    "β": r"\beta",
+    "γ": r"\gamma",
+    "θ": r"\theta",
+    "λ": r"\lambda",
+    "μ": r"\mu",
+    "Δ": r"\Delta",
+    "Σ": r"\Sigma",
+    "Ω": r"\Omega",
+    "{": r"\{",
+    "}": r"\}",
+    "%": r"\%",
+    "\u2061": "",
+    "\u2062": "",
+    "\u2063": "",
+    "\u2064": "",
+    "\u200b": "",
+    "\ufeff": "",
+    "\u00a0": " ",
+}
+
+_OMML_DELIM_MAP: dict[str, str] = {
+    "(": "(",
+    ")": ")",
+    "[": "[",
+    "]": "]",
+    "{": r"\{",
+    "}": r"\}",
+    "|": "|",
+    "∣": "|",
+    "‖": r"\|",
+    "∥": r"\|",
+    "⟨": r"\langle",
+    "⟩": r"\rangle",
+    "〈": r"\langle",
+    "〉": r"\rangle",
+    "⌊": r"\lfloor",
+    "⌋": r"\rfloor",
+    "⌈": r"\lceil",
+    "⌉": r"\rceil",
+    "": "",
+}
+
+_OMML_NARY_MAP: dict[str, str] = {
+    "∑": r"\sum",
+    "∫": r"\int",
+    "∬": r"\iint",
+    "∭": r"\iiint",
+    "∮": r"\oint",
+    "∏": r"\prod",
+    "∐": r"\coprod",
+    "⋃": r"\bigcup",
+    "⋂": r"\bigcap",
+    "⋁": r"\bigvee",
+    "⋀": r"\bigwedge",
+}
+
+_OMML_ACC_MAP: dict[str, str] = {
+    "\u0302": r"\hat",
+    "^": r"\hat",
+    "ˆ": r"\hat",
+    "\u0304": r"\bar",
+    "\u0305": r"\bar",
+    "¯": r"\bar",
+    "ˉ": r"\bar",
+    "\u20d7": r"\vec",
+    "\u20d1": r"\vec",
+    "→": r"\vec",
+    "\u0307": r"\dot",
+    "˙": r"\dot",
+    ".": r"\dot",
+    "\u0308": r"\ddot",
+    "¨": r"\ddot",
+    "\u0303": r"\tilde",
+    "~": r"\tilde",
+    "˜": r"\tilde",
+    "\u0306": r"\breve",
+    "˘": r"\breve",
+    "\u030c": r"\check",
+    "ˇ": r"\check",
+    "\u0301": r"\acute",
+    "´": r"\acute",
+    "\u0300": r"\grave",
+    "`": r"\grave",
+}
+
+_OMML_FUNC_RE = re.compile(
+    r"^(arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|cot|sec|csc|log|ln|lg|exp|lim|max|min|sup|inf|det|gcd|arg|deg|mod)(?![A-Za-z])"
+)
+_CTRL_WORD_END_RE = re.compile(r"\\[A-Za-z]+$")
+
+
+def _local_tag(el) -> str:
+    tag = getattr(el, "tag", None)
+    if not isinstance(tag, str):
+        return ""
+    return tag.rsplit("}", 1)[-1]
+
+
+def _find_child(el, local_name: str):
+    for ch in el:
+        if _local_tag(ch) == local_name:
+            return ch
+    return None
+
+
+def _find_children(el, local_name: str) -> list:
+    return [ch for ch in el if _local_tag(ch) == local_name]
+
+
+def _omml_get_val(el) -> str | None:
+    if el is None:
+        return None
+    val = el.get(f"{{{M_NS}}}val")
+    if val is None:
+        val = el.get(f"{{{W_NS}}}val")
+    if val is None:
+        val = el.get("val")
+    return val
+
+
+def _omml_chr_prop(pr_el, prop_name: str, default: str) -> tuple[str, bool]:
+    """Return `(value, was_present)` preserving explicit empty string `m:val=""`."""
+    if pr_el is None:
+        return default, False
+    ch = _find_child(pr_el, prop_name)
+    if ch is None:
+        return default, False
+    val = _omml_get_val(ch)
+    return ("" if val is None else val), True
+
+
+def _omml_bool_prop(pr_el, prop_name: str, default: bool = False) -> bool:
+    if pr_el is None:
+        return default
+    ch = _find_child(pr_el, prop_name)
+    if ch is None:
+        return default
+    val = _omml_get_val(ch)
+    if val is None:
+        return True
+    return str(val).strip().lower() in ("1", "on", "true", "yes")
+
+
+def _join_latex_tokens(parts: list[str]) -> str:
+    out = ""
+    for part in parts:
+        if not part:
+            continue
+        if out and _CTRL_WORD_END_RE.search(out) and part[0].isalnum():
+            out += " " + part
+        else:
+            out += part
+    return out
+
+
+def _map_omml_text(raw: str) -> str:
+    if not raw:
+        return ""
+    pieces = [_OMML_UNICODE_MAP.get(ch, ch) for ch in raw]
+    return _join_latex_tokens(pieces)
+
+
+def _omml_is_balanced_group(s: str) -> bool:
+    if len(s) < 2:
+        return False
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    open_ch = s[0]
+    close_ch = pairs.get(open_ch)
+    if close_ch is None or s[-1] != close_ch:
+        return False
+    depth = 0
+    for i, ch in enumerate(s):
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0 and i < len(s) - 1:
+                return False
+    return depth == 0
+
+
+def _omml_wrap_script_base(base: str) -> str:
+    b = base.strip()
+    if not b:
+        return ""
+    if len(b) == 1 or _omml_is_balanced_group(b):
+        return b
+    if re.fullmatch(r"\\[A-Za-z]+|[A-Za-z0-9]+", b):
+        return b
+    if b.startswith("|") and b.endswith("|") and b.count("|") == 2:
+        return b
+    return f"{{{b}}}"
+
+
+def _omml_unwrap_box_children(el) -> list:
+    """Return non-property children, unwrapping transparent `<m:box><m:e>...</m:e></m:box>` wrappers."""
+    items = [ch for ch in el if _local_tag(ch) and not _local_tag(ch).endswith("Pr")]
+    while len(items) == 1 and _local_tag(items[0]) == "box":
+        inner_e = _find_child(items[0], "e")
+        if inner_e is None:
+            break
+        items = [ch for ch in inner_e if _local_tag(ch) and not _local_tag(ch).endswith("Pr")]
+    return items
+
+
+def _render_omml_matrix_rows(mat_el) -> str:
+    rows: list[str] = []
+    for mr in _find_children(mat_el, "mr"):
+        cells = [_render_omml_children(c).strip() for c in _find_children(mr, "e")]
+        rows.append(" & ".join(cells))
+    return " \\\\ ".join(rows)
+
+
+def _render_omml_eqarr_rows(eqarr_el) -> str:
+    rows = [_render_omml_children(r).strip() for r in _find_children(eqarr_el, "e")]
+    rows = [r for r in rows if r != ""]
+    return " \\\\ ".join(rows)
+
+
+def _render_omml_children(el) -> str:
+    parts: list[str] = []
+    for ch in el:
+        tag = _local_tag(ch)
+        if not tag or tag.endswith("Pr"):
+            continue
+        rendered = _render_omml_node(ch)
+        if rendered:
+            parts.append(rendered)
+    return _join_latex_tokens(parts)
+
+
+def _render_omml_node(el) -> str:
+    tag = _local_tag(el)
+    if not tag or tag.endswith("Pr"):
+        return ""
+
+    if tag == "AlternateContent":
+        choice = _find_child(el, "Choice")
+        return _render_omml_children(choice) if choice is not None else ""
+
+    if tag == "Fallback":
+        return ""
+
+    if tag == "oMathPara":
+        omaths = [_render_omml_node(ch).strip() for ch in _find_children(el, "oMath")]
+        omaths = [x for x in omaths if x]
+        return " \\\\ ".join(omaths)
+
+    if tag in ("oMath", "e", "num", "den", "deg", "sub", "sup", "fName", "lim"):
+        return _render_omml_children(el)
+
+    if tag == "r":
+        # Collect <m:t> / <w:t> runs inside <m:r>, ignoring <m:rPr>/<w:rPr>
+        t_parts: list[str] = []
+        for ch in el:
+            ctag = _local_tag(ch)
+            if ctag == "t" and ch.text:
+                t_parts.append(_map_omml_text(ch.text))
+            elif ctag == "AlternateContent":
+                choice = _find_child(ch, "Choice")
+                if choice is not None:
+                    t_parts.append(_render_omml_children(choice))
+        return _join_latex_tokens(t_parts)
+
+    if tag == "t":
+        return _map_omml_text(el.text or "")
+
+    if tag == "f":
+        fpr = _find_child(el, "fPr")
+        f_type, _ = _omml_chr_prop(fpr, "type", "bar")
+        num_el = _find_child(el, "num")
+        den_el = _find_child(el, "den")
+        num = _render_omml_children(num_el).strip() if num_el is not None else ""
+        den = _render_omml_children(den_el).strip() if den_el is not None else ""
+        if f_type.lower() == "nobar":
+            return f"\\genfrac{{}}{{}}{{0pt}}{{}}{{{num}}}{{{den}}}"
+        return f"\\frac{{{num}}}{{{den}}}"
+
+    if tag == "rad":
+        rad_pr = _find_child(el, "radPr")
+        deg_hide = _omml_bool_prop(rad_pr, "degHide", False)
+        deg_el = _find_child(el, "deg")
+        e_el = _find_child(el, "e")
+        deg = "" if (deg_hide or deg_el is None) else _render_omml_children(deg_el).strip()
+        body = _render_omml_children(e_el).strip() if e_el is not None else ""
+        return f"\\sqrt[{deg}]{{{body}}}" if deg else f"\\sqrt{{{body}}}"
+
+    if tag == "sSup":
+        e_el = _find_child(el, "e")
+        sup_el = _find_child(el, "sup")
+        base = _omml_wrap_script_base(_render_omml_children(e_el) if e_el is not None else "")
+        sup = _render_omml_children(sup_el).strip() if sup_el is not None else ""
+        return f"{base}^{{{sup}}}"
+
+    if tag == "sSub":
+        e_el = _find_child(el, "e")
+        sub_el = _find_child(el, "sub")
+        base = _omml_wrap_script_base(_render_omml_children(e_el) if e_el is not None else "")
+        sub = _render_omml_children(sub_el).strip() if sub_el is not None else ""
+        return f"{base}_{{{sub}}}"
+
+    if tag == "sSubSup":
+        e_el = _find_child(el, "e")
+        sub_el = _find_child(el, "sub")
+        sup_el = _find_child(el, "sup")
+        base = _omml_wrap_script_base(_render_omml_children(e_el) if e_el is not None else "")
+        sub = _render_omml_children(sub_el).strip() if sub_el is not None else ""
+        sup = _render_omml_children(sup_el).strip() if sup_el is not None else ""
+        return f"{base}_{{{sub}}}^{{{sup}}}"
+
+    if tag == "sPre":
+        e_el = _find_child(el, "e")
+        sub_el = _find_child(el, "sub")
+        sup_el = _find_child(el, "sup")
+        base = _render_omml_children(e_el).strip() if e_el is not None else ""
+        sub = _render_omml_children(sub_el).strip() if sub_el is not None else ""
+        sup = _render_omml_children(sup_el).strip() if sup_el is not None else ""
+        return f"{{}}_{{{sub}}}^{{{sup}}}{base}"
+
+    if tag == "d":
+        d_pr = _find_child(el, "dPr")
+        beg, _ = _omml_chr_prop(d_pr, "begChr", "(")
+        end, end_present = _omml_chr_prop(d_pr, "endChr", ")")
+        sep, _ = _omml_chr_prop(d_pr, "sepChr", "|")
+        e_nodes = _find_children(el, "e")
+        if len(e_nodes) == 1:
+            inner_nodes = _omml_unwrap_box_children(e_nodes[0])
+            if len(inner_nodes) == 1:
+                inner_tag = _local_tag(inner_nodes[0])
+                if beg == "{" and (end.strip() == "" or not end_present) and inner_tag in ("eqArr", "m"):
+                    rows_tex = (
+                        _render_omml_eqarr_rows(inner_nodes[0])
+                        if inner_tag == "eqArr"
+                        else _render_omml_matrix_rows(inner_nodes[0])
+                    )
+                    return f"\\begin{{cases}}{rows_tex}\\end{{cases}}"
+                if inner_tag == "m":
+                    env_map = {
+                        ("(", ")"): "pmatrix",
+                        ("[", "]"): "bmatrix",
+                        ("|", "|"): "vmatrix",
+                        ("{", "}"): "Bmatrix",
+                    }
+                    env = env_map.get((beg, end))
+                    if env:
+                        return f"\\begin{{{env}}}{_render_omml_matrix_rows(inner_nodes[0])}\\end{{{env}}}"
+        sep_tex = _OMML_DELIM_MAP.get(sep, _map_omml_text(sep))
+        inner = sep_tex.join(_render_omml_children(en).strip() for en in e_nodes)
+        beg_tex = _OMML_DELIM_MAP.get(beg, _map_omml_text(beg))
+        end_tex = _OMML_DELIM_MAP.get(end, _map_omml_text(end))
+        if not beg_tex and not end_tex:
+            return inner
+        if beg_tex and not end_tex:
+            return _join_latex_tokens([r"\left" + beg_tex, inner, r"\right."])
+        if end_tex and not beg_tex:
+            return _join_latex_tokens([r"\left.", inner, r"\right" + end_tex])
+        return _join_latex_tokens([beg_tex, inner, end_tex])
+
+    if tag == "eqArr":
+        return _render_omml_eqarr_rows(el)
+
+    if tag == "m":
+        return f"\\begin{{matrix}}{_render_omml_matrix_rows(el)}\\end{{matrix}}"
+
+    if tag == "nary":
+        n_pr = _find_child(el, "naryPr")
+        chr_val, _ = _omml_chr_prop(n_pr, "chr", "∫")
+        op = _OMML_NARY_MAP.get(chr_val, _map_omml_text(chr_val) or r"\int")
+        sub_hide = _omml_bool_prop(n_pr, "subHide", False)
+        sup_hide = _omml_bool_prop(n_pr, "supHide", False)
+        sub_el = _find_child(el, "sub")
+        sup_el = _find_child(el, "sup")
+        e_el = _find_child(el, "e")
+        sub = "" if (sub_hide or sub_el is None) else _render_omml_children(sub_el).strip()
+        sup = "" if (sup_hide or sup_el is None) else _render_omml_children(sup_el).strip()
+        body = _render_omml_children(e_el).strip() if e_el is not None else ""
+        head = op
+        if sub:
+            head += f"_{{{sub}}}"
+        if sup:
+            head += f"^{{{sup}}}"
+        return f"{head} {body}" if body else head
+
+    if tag == "acc":
+        acc_pr = _find_child(el, "accPr")
+        chr_val, _ = _omml_chr_prop(acc_pr, "chr", "\u0302")
+        cmd = _OMML_ACC_MAP.get(chr_val, r"\hat")
+        e_el = _find_child(el, "e")
+        body = _render_omml_children(e_el).strip() if e_el is not None else ""
+        return f"{cmd}{{{body}}}"
+
+    if tag == "bar":
+        bar_pr = _find_child(el, "barPr")
+        pos, _ = _omml_chr_prop(bar_pr, "pos", "top")
+        e_el = _find_child(el, "e")
+        body = _render_omml_children(e_el).strip() if e_el is not None else ""
+        cmd = r"\underline" if pos.lower() == "bot" else r"\overline"
+        return f"{cmd}{{{body}}}"
+
+    if tag == "func":
+        fn_el = _find_child(el, "fName")
+        e_el = _find_child(el, "e")
+        fname = _render_omml_children(fn_el).strip() if fn_el is not None else ""
+        arg = _render_omml_children(e_el).strip() if e_el is not None else ""
+        if fname and not fname.startswith("\\") and _OMML_FUNC_RE.match(fname):
+            fname = "\\" + fname
+        if not arg:
+            return fname
+        if arg[0] in "([{":
+            return f"{fname}{arg}"
+        return f"{fname} {arg}"
+
+    if tag == "limLow":
+        e_el = _find_child(el, "e")
+        lim_el = _find_child(el, "lim")
+        base = _render_omml_children(e_el).strip() if e_el is not None else ""
+        lim = _render_omml_children(lim_el).strip() if lim_el is not None else ""
+        if base and not base.startswith("\\") and _OMML_FUNC_RE.match(base):
+            base = "\\" + base
+        return f"{base}_{{{lim}}}" if lim else base
+
+    if tag == "limUpp":
+        e_el = _find_child(el, "e")
+        lim_el = _find_child(el, "lim")
+        base = _render_omml_children(e_el).strip() if e_el is not None else ""
+        lim = _render_omml_children(lim_el).strip() if lim_el is not None else ""
+        return f"\\overset{{{lim}}}{{{base}}}" if lim else base
+
+    if tag == "groupChr":
+        g_pr = _find_child(el, "groupChrPr")
+        chr_val, _ = _omml_chr_prop(g_pr, "chr", "⏟")
+        pos, _ = _omml_chr_prop(g_pr, "pos", "bot")
+        e_el = _find_child(el, "e")
+        body = _render_omml_children(e_el).strip() if e_el is not None else ""
+        if chr_val in ("⏞", "︷"):
+            return f"\\overbrace{{{body}}}"
+        if chr_val in ("⏟", "︸"):
+            return f"\\underbrace{{{body}}}"
+        if chr_val == "→":
+            return f"\\overrightarrow{{{body}}}"
+        if pos.lower() == "top":
+            return f"\\overline{{{body}}}"
+        return body
+
+    if tag == "box":
+        e_el = _find_child(el, "e")
+        return _render_omml_children(e_el) if e_el is not None else _render_omml_children(el)
+
+    if tag == "borderBox":
+        e_el = _find_child(el, "e")
+        body = _render_omml_children(e_el).strip() if e_el is not None else _render_omml_children(el).strip()
+        return f"\\boxed{{{body}}}" if body else ""
+
+    if tag == "phant":
+        p_pr = _find_child(el, "phantPr")
+        if p_pr is not None and _find_child(p_pr, "show") is not None and not _omml_bool_prop(p_pr, "show", True):
+            return ""
+        e_el = _find_child(el, "e")
+        return _render_omml_children(e_el) if e_el is not None else ""
+
+    return _render_omml_children(el)
+
+
+def omml_to_latex(el) -> str:
+    """Convert an lxml `<m:oMath>` or `<m:oMathPara>` element into a clean LaTeX string (without outer `$`)."""
+    if el is None:
+        return ""
+    raw = _render_omml_node(el)
+    cleaned = re.sub(r"[ \t]{2,}", " ", raw).strip()
+    return cleaned
+
+
+def _append_para_piece(pieces: list[str], piece: str) -> None:
+    if not piece:
+        return
+    # Prevent two adjacent inline formulas `$a$` + `$b$` from collapsing into `$a$$b$`
+    if pieces and pieces[-1].endswith("$") and piece.startswith("$"):
+        pieces.append(" ")
+    pieces.append(piece)
+
+
+def _walk_paragraph_nodes(container, pieces: list[str]) -> None:
+    for ch in container:
+        tag = _local_tag(ch)
+        if not tag:
+            continue
+        if tag in ("pPr", "rPr", "del", "moveFrom", "bookmarkStart", "bookmarkEnd", "proofErr", "commentRangeStart", "commentRangeEnd", "Fallback"):
+            continue
+        if tag == "AlternateContent":
+            # Read ONLY <mc:Choice>; explicitly skip <mc:Fallback> to avoid duplicating formulas!
+            choice = _find_child(ch, "Choice")
+            if choice is not None:
+                _walk_paragraph_nodes(choice, pieces)
+            continue
+        if tag in ("oMath", "oMathPara"):
+            ltx = omml_to_latex(ch)
+            if ltx:
+                _append_para_piece(pieces, f"${ltx}$")
+            continue
+        if tag == "r":
+            for rch in ch:
+                rtag = _local_tag(rch)
+                if rtag == "t" and rch.text:
+                    _append_para_piece(pieces, rch.text)
+                elif rtag == "tab":
+                    _append_para_piece(pieces, "\t")
+                elif rtag in ("br", "cr"):
+                    _append_para_piece(pieces, "\n")
+                elif rtag == "noBreakHyphen":
+                    _append_para_piece(pieces, "-")
+                elif rtag in ("oMath", "oMathPara"):
+                    # Jyeoo / WPS / Aspose exports frequently nest <m:oMath> inside <w:r>.
+                    ltx = omml_to_latex(rch)
+                    if ltx:
+                        _append_para_piece(pieces, f"${ltx}$")
+                elif rtag == "AlternateContent":
+                    choice = _find_child(rch, "Choice")
+                    if choice is not None:
+                        _walk_paragraph_nodes(choice, pieces)
+            continue
+        if tag in ("hyperlink", "ins", "moveTo", "smartTag", "fldSimple", "sdtContent", "customXml"):
+            _walk_paragraph_nodes(ch, pieces)
+            continue
+        if tag == "sdt":
+            sdt_content = _find_child(ch, "sdtContent")
+            if sdt_content is not None:
+                _walk_paragraph_nodes(sdt_content, pieces)
+            continue
+
+
+def extract_paragraph_text_with_latex(p_el) -> str:
+    """Walk a WordprocessingML `<w:p>` element in document order, preserving `<w:r>`/`<w:hyperlink>` text
+    and converting `<m:oMath>`/`<m:oMathPara>` to inline `$latex$`. Reads ONLY `<mc:Choice>` inside
+    `<mc:AlternateContent>` so `<mc:Fallback>` never duplicates formulas."""
+    if p_el is None:
+        return ""
+    pieces: list[str] = []
+    _walk_paragraph_nodes(p_el, pieces)
+    return "".join(pieces)
 
 
 # ============================================================================
@@ -1562,7 +2148,7 @@ def render_pdf_pages_png(pdf_bytes: bytes, max_pages: int = 3, dpi: int = 110) -
                 ["pdftoppm", "-png", "-r", str(dpi), "-f", "1", "-l", str(max_pages), pdf_path, out_prefix],
                 cwd=td,
                 capture_output=True,
-                timeout=18,
+                timeout=25,
                 check=True,
             )
             pngs: list[bytes] = []
@@ -1746,6 +2332,688 @@ def _call_llm_json(
     raise last_json_err or RuntimeError("LLM JSON 解析失败")
 
 
+_SYMPY_VERIFY_PRELUDE = """def edupi_solutions_equivalent(sol_d, claim_m, var_names, syms):
+    loc = {vn: s_obj for vn, s_obj in zip(var_names, syms)}
+    sd = {s_obj: sp.sympify(sol_d[s_obj] if s_obj in sol_d else sol_d[vn], loc) for vn, s_obj in zip(var_names, syms)}
+    cm = {vn: sp.sympify(claim_m[vn] if vn in claim_m else claim_m[s_obj], loc) for vn, s_obj in zip(var_names, syms)}
+    if all(sp.simplify(sd[s_obj] - cm[vn]) == 0 for vn, s_obj in zip(var_names, syms)):
+        return True
+    sol_free = set().union(*(v.free_symbols for v in sd.values()))
+    claim_free = set().union(*(v.free_symbols for v in cm.values()))
+    if not sol_free or len(sol_free) != len(claim_free):
+        return False
+    if not all(s.name in cm for s in sol_free) or not all(s in sd for s in claim_free):
+        return False
+    c_for_s = {s: cm[s.name] for s in sol_free}
+    s_for_c = {s: sd[s] for s in claim_free}
+    fwd_ok = all(sp.simplify(sd[s_obj].subs(c_for_s) - cm[vn]) == 0 for vn, s_obj in zip(var_names, syms))
+    bwd_ok = all(sp.simplify(cm[vn].subs(s_for_c) - sd[s_obj]) == 0 for vn, s_obj in zip(var_names, syms))
+    return bool(fwd_ok and bwd_ok)
+
+def edupi_norm_nonzero_factors(exprs, free_syms):
+    out = set()
+    for expr in exprs:
+        e = sp.sympify(expr)
+        try:
+            num, _ = sp.fraction(sp.together(sp.simplify(e)))
+            if not num.free_symbols:
+                continue
+            _, factors = sp.factor_list(num)
+            for fac, _mult in factors:
+                if not fac.free_symbols:
+                    continue
+                try:
+                    out.add(str(sp.Poly(fac, *free_syms).monic().as_expr()))
+                except Exception:
+                    out.add(str(sp.simplify(fac)))
+        except Exception:
+            if e.free_symbols:
+                out.add(str(sp.simplify(e)))
+    return frozenset(out)"""
+
+
+def edupi_solutions_equivalent(sol_d: dict, claim_m: dict, var_names: list[str] | tuple[str, ...], syms: list | tuple) -> bool:
+    """Mutual inverse reparameterization check for parametric system solutions (ported from EduPi Core 56b31cab)."""
+    import sympy as sp
+
+    loc = {vn: s_obj for vn, s_obj in zip(var_names, syms)}
+    sd = {s_obj: sp.sympify(sol_d[s_obj] if s_obj in sol_d else sol_d[vn], loc) for vn, s_obj in zip(var_names, syms)}
+    cm = {vn: sp.sympify(claim_m[vn] if vn in claim_m else claim_m[s_obj], loc) for vn, s_obj in zip(var_names, syms)}
+    if all(sp.simplify(sd[s_obj] - cm[vn]) == 0 for vn, s_obj in zip(var_names, syms)):
+        return True
+    sol_free = set().union(*(v.free_symbols for v in sd.values()))
+    claim_free = set().union(*(v.free_symbols for v in cm.values()))
+    if not sol_free or len(sol_free) != len(claim_free):
+        return False
+    if not all(s.name in cm for s in sol_free) or not all(s in sd for s in claim_free):
+        return False
+    c_for_s = {s: cm[s.name] for s in sol_free}
+    s_for_c = {s: sd[s] for s in claim_free}
+    fwd_ok = all(sp.simplify(sd[s_obj].subs(c_for_s) - cm[vn]) == 0 for vn, s_obj in zip(var_names, syms))
+    bwd_ok = all(sp.simplify(cm[vn].subs(s_for_c) - sd[s_obj]) == 0 for vn, s_obj in zip(var_names, syms))
+    return bool(fwd_ok and bwd_ok)
+
+
+def edupi_norm_nonzero_factors(exprs, free_syms) -> frozenset[str]:
+    """Normalize non-constant polynomial factors modulo nonzero scalars (ported from EduPi Core 7aa7846e)."""
+    import sympy as sp
+
+    out: set[str] = set()
+    for expr in exprs:
+        e = sp.sympify(expr)
+        try:
+            num, _ = sp.fraction(sp.together(sp.simplify(e)))
+            if not num.free_symbols:
+                continue
+            _, factors = sp.factor_list(num)
+            for fac, _mult in factors:
+                if not fac.free_symbols:
+                    continue
+                try:
+                    out.add(str(sp.Poly(fac, *free_syms).monic().as_expr()))
+                except Exception:
+                    out.add(str(sp.simplify(fac)))
+        except Exception:
+            if e.free_symbols:
+                out.add(str(sp.simplify(e)))
+    return frozenset(out)
+
+
+def _try_import_sympy():
+    try:
+        import sympy as sp
+        return sp
+    except Exception:
+        return None
+
+
+def _latex_atom_to_sympy_str(raw: str) -> str:
+    """Convert common inline math LaTeX into a SymPy-parseable expression string."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    s = s.replace("$$", "").replace("$", "").replace(r"\(", "").replace(r"\)", "").replace(r"\[", "").replace(r"\]", "")
+    s = s.replace("−", "-").replace("×", "*").replace("·", "*").replace("÷", "/")
+    s = re.sub(r"^\s*(?:参考答案|答案|答|原式|解)\s*[:：]\s*", "", s)
+    s = re.sub(r"^\s*[A-Za-z](?:_\{?\d+\}?)?\s*=\s*", "", s)
+    s = re.sub(r"\\(?:left|right|big|Big|bigg|Bigg|quad|qquad|,|;|:|!)\b", "", s)
+    s = re.sub(r"\\[,;:!]", "", s)
+    s = s.replace(r"\cdot", "*").replace(r"\times", "*").replace(r"\div", "/").replace(r"\pi", "pi")
+    s = s.replace(r"\infty", "oo")
+    s = re.sub(r"\\(?:mathrm|text|mathbf|mathit)\{([^{}]*)\}", r"\1", s)
+    # Expand \frac / \dfrac / \tfrac recursively
+    for _ in range(8):
+        m = re.search(r"\\(?:d?frac|tfrac|cfrac)\s*", s)
+        if not m:
+            break
+        num, p1 = _extract_braced(s, m.end())
+        while p1 < len(s) and s[p1].isspace():
+            p1 += 1
+        den, p2 = _extract_braced(s, p1)
+        s = s[: m.start()] + f"(({num})/({den}))" + s[p2:]
+    # Expand \sqrt[n]{x} and \sqrt{x}
+    for _ in range(6):
+        m = re.search(r"\\sqrt(?:\[([^\]]+)\])?\s*", s)
+        if not m:
+            break
+        deg = (m.group(1) or "").strip()
+        inner, p1 = _extract_braced(s, m.end())
+        rep = f"(({inner})**(1/({deg})))" if deg else f"sqrt({inner})"
+        s = s[: m.start()] + rep + s[p1:]
+    # Convert ^{...} and ^x to **(...)
+    for _ in range(8):
+        m = re.search(r"\^\s*\{", s)
+        if not m:
+            break
+        exp_part, p1 = _extract_braced(s, m.end() - 1)
+        s = s[: m.start()] + f"**({exp_part})" + s[p1:]
+    s = re.sub(r"\^\s*(-?[A-Za-z0-9])", r"**(\1)", s)
+    s = re.sub(r"\\(sin|cos|tan|cot|sec|csc|log|ln|exp|abs)\b", r"\1", s)
+    s = s.replace(r"\{", "{").replace(r"\}", "}")
+    s = s.replace("{", "(").replace("}", ")")
+    # Insert implicit multiplication: 2x -> 2*x, 2( -> 2*(, )( -> )*(, )x -> )*x, x( -> x*( (non-func)
+    s = re.sub(r"(\d)\s*([A-Za-z(])", r"\1*\2", s)
+    s = re.sub(r"\)\s*\(", ")*(", s)
+    s = re.sub(r"\)\s*([A-Za-z0-9])", r")*\1", s)
+    s = re.sub(r"\b(?!sqrt|sin|cos|tan|cot|sec|csc|log|ln|exp|abs|pi|oo)([A-Za-z])\s*\(", r"\1*(", s)
+    return s.strip()
+
+
+def _parse_fraction_str(raw: str):
+    from fractions import Fraction
+
+    s = _latex_atom_to_sympy_str(raw).replace(" ", "")
+    if not s:
+        return None
+    # Strip redundant outer parens & unary minus outside balanced parens (e.g. `-(2)`, `-((3)/(4))`)
+    sign_mult = 1
+    for _ in range(8):
+        if s.startswith("+"):
+            s = s[1:]
+        elif s.startswith("-") and len(s) > 2 and _omml_is_balanced_group(s[1:]) and s[1] == "(" and s[-1] == ")":
+            sign_mult *= -1
+            s = s[2:-1]
+        elif _omml_is_balanced_group(s) and s.startswith("(") and s.endswith(")"):
+            s = s[1:-1]
+        else:
+            break
+    m_frac = re.fullmatch(r"(-?)\(?(-?\d+)\)?/\(?(-?\d+)\)?", s)
+    if m_frac:
+        sign = -sign_mult if m_frac.group(1) == "-" else sign_mult
+        num, den = int(m_frac.group(2)), int(m_frac.group(3))
+        if den == 0:
+            return None
+        return Fraction(sign * num, den)
+    if re.fullmatch(r"-?\d+(?:\.\d+)?", s):
+        try:
+            return sign_mult * Fraction(s)
+        except Exception:
+            return None
+    return None
+
+
+def _parse_sympy_expr_safe(raw: str):
+    sp = _try_import_sympy()
+    if sp is None:
+        return None
+    s = _latex_atom_to_sympy_str(raw)
+    if not s or re.search(r"[\u4e00-\u9fff\\=<>]", s):
+        return None
+    try:
+        expr = sp.sympify(s)
+        if isinstance(expr, (sp.Basic, int, float)):
+            return sp.sympify(expr)
+    except Exception:
+        return None
+    return None
+
+
+def _exprs_equal(raw_a: str, raw_b: str) -> bool | None:
+    """Return True/False when both atoms parse deterministically, else None."""
+    fa = _parse_fraction_str(raw_a)
+    fb = _parse_fraction_str(raw_b)
+    if fa is not None and fb is not None:
+        return fa == fb
+    sp = _try_import_sympy()
+    if sp is not None:
+        ea = _parse_sympy_expr_safe(raw_a)
+        eb = _parse_sympy_expr_safe(raw_b)
+        if ea is not None and eb is not None:
+            try:
+                return bool(sp.simplify(ea - eb) == 0)
+            except Exception:
+                return None
+    return None
+
+
+def _split_multi_roots(raw: str) -> list[str] | None:
+    """Parse list/set/comma/semicolon-separated multiple roots (e.g. `[-2, 3]`, `{-2, 3}`, `x_1=-2, x_2=3`)."""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    s_clean = s.replace("$$", "").replace("$", "").strip()
+    m_pm = re.fullmatch(r"(?:[A-Za-z]\s*=\s*)?(?:\\pm|±)\s*(.+)", s_clean)
+    if m_pm and m_pm.group(1).strip():
+        atom = m_pm.group(1).strip()
+        return [f"-({atom})", atom]
+    s_clean = re.sub(r"^\s*FiniteSet\((.*)\)\s*$", r"\1", s_clean)
+    s_clean = s_clean.replace(r"\{", "{").replace(r"\}", "}")
+    has_container = (
+        (s_clean.startswith("[") and s_clean.endswith("]"))
+        or (s_clean.startswith("{") and s_clean.endswith("}"))
+    )
+    if has_container:
+        inner = s_clean[1:-1].strip()
+        # Exclude dict solutions like `{x: 2, y: 3}`
+        if ":" in inner:
+            return None
+        if not inner:
+            return []
+        parts = [p.strip() for p in re.split(r"[,，;；、]", inner) if p.strip()]
+        return parts
+    if re.search(r"[,，;；、]|\s*(?:或|和)\s*", s_clean):
+        parts = [p.strip() for p in re.split(r"(?:[,，;；、]|\\;|\\quad|\s+(?:或|和|and|or)\s+|[或和])", s_clean) if p.strip()]
+        if len(parts) >= 2:
+            return parts
+    return None
+
+
+def _root_sets_equal(roots_a: list[str], roots_b: list[str]) -> bool | None:
+    if len(roots_a) != len(roots_b):
+        return False
+    used = [False] * len(roots_b)
+    for ra in roots_a:
+        matched = False
+        saw_unknown = False
+        for j, rb in enumerate(roots_b):
+            if used[j]:
+                continue
+            eq = _exprs_equal(ra, rb)
+            if eq is True:
+                used[j] = True
+                matched = True
+                break
+            if eq is None:
+                saw_unknown = True
+        if not matched:
+            return None if saw_unknown else False
+    return True
+
+
+def _format_scalar_latex(raw: str) -> str:
+    fr = _parse_fraction_str(raw)
+    if fr is not None:
+        if fr.denominator == 1:
+            return str(fr.numerator)
+        if fr.numerator < 0:
+            return f"-\\dfrac{{{-fr.numerator}}}{{{fr.denominator}}}"
+        return f"\\dfrac{{{fr.numerator}}}{{{fr.denominator}}}"
+    sp = _try_import_sympy()
+    if sp is not None:
+        ex = _parse_sympy_expr_safe(raw)
+        if ex is not None:
+            return sp.latex(ex).replace(r"\frac", r"\dfrac")
+    return raw.strip()
+
+
+def _parse_dict_solution(raw: str) -> dict[str, str] | None:
+    s = (raw or "").strip().replace("$", "")
+    m = re.fullmatch(r"\{\s*(.+)\s*\}", s)
+    if m and ":" in m.group(1):
+        out: dict[str, str] = {}
+        for part in m.group(1).split(","):
+            if ":" not in part:
+                return None
+            k, v = part.split(":", 1)
+            k_clean = k.strip().strip("'\"")
+            if not re.fullmatch(r"[A-Za-z]\w*", k_clean):
+                return None
+            out[k_clean] = v.strip()
+        return out or None
+    # Parse `x = 1 - y, y = y` or `x = 2, y = -1`
+    pairs = re.findall(r"([A-Za-z])\s*=\s*([^,，;；]+)", s)
+    if len(pairs) >= 2:
+        return {k.strip(): v.strip() for k, v in pairs}
+    return None
+
+
+def _extract_claimed_fractions(claimed: str) -> list:
+    from fractions import Fraction
+
+    s = (claimed or "").replace("−", "-")
+    for _ in range(8):
+        m = re.search(r"(-?)\s*\\(?:d?frac|tfrac|cfrac)\s*", s)
+        if not m:
+            break
+        num, p1 = _extract_braced(s, m.end())
+        while p1 < len(s) and s[p1].isspace():
+            p1 += 1
+        den, p2 = _extract_braced(s, p1)
+        s = s[: m.start()] + f" {m.group(1)}{num.strip()}/{den.strip()} " + s[p2:]
+    out = []
+    for tok in re.findall(r"-?\d+(?:/-?\d+|\.\d+)?", s):
+        try:
+            if "/" in tok:
+                n_s, d_s = tok.split("/", 1)
+                if int(d_s) != 0:
+                    out.append(Fraction(int(n_s), int(d_s)))
+            else:
+                out.append(Fraction(tok))
+        except Exception:
+            continue
+    return out
+
+
+def reconcile_sympy_answer(it_obj: dict[str, Any], computed: str) -> tuple[str, str | None]:
+    """Compare SymPy `computed` result against `it_obj['answer']` (and `options` for choice questions).
+
+    Returns `(status, note)` where status is one of:
+      - `"matched"`: claimed answer matches computed ground truth
+      - `"repaired"`: `it_obj["answer"]` was updated in-place to match computed ground truth
+      - `"option_mismatch"`: choice question computed answer matches NO option (requires manual review)
+      - `"unchecked"`: computed output format could not be safely auto-reconciled
+    """
+    comp = str(computed or "").strip()
+    claimed = str(it_obj.get("answer") or "").strip()
+    kind = str(it_obj.get("kind") or "").strip().lower()
+    stem = str(it_obj.get("stem") or "")
+    if not comp or comp == "None":
+        return "unchecked", None
+
+    # 1. Choice questions (A / B / C / D)
+    if kind == "choice":
+        m_claim = re.search(r"\b([A-D])\b", claimed.upper())
+        claimed_letter = m_claim.group(1) if m_claim else ""
+        comp_upper = comp.strip("'\"").strip().upper()
+        if comp_upper in ("A", "B", "C", "D"):
+            if claimed_letter == comp_upper:
+                return "matched", None
+            it_obj["answer"] = comp_upper
+            return "repaired", f"已自动修正答案：{claimed or '空'} → {comp_upper}"
+        options = it_obj.get("options") if isinstance(it_obj.get("options"), list) else []
+        if options:
+            letters = [chr(ord("A") + i) for i in range(min(len(options), 6))]
+            comp_roots = _split_multi_roots(comp)
+            matched_letters: list[str] = []
+            for letter, opt_raw in zip(letters, options):
+                opt_clean = re.sub(r"^\s*[A-F][\.．、\)）]\s*", "", str(opt_raw or "").strip())
+                eq = None
+                if comp_roots is not None:
+                    opt_roots = _split_multi_roots(opt_clean)
+                    if opt_roots is not None:
+                        eq = _root_sets_equal(comp_roots, opt_roots)
+                    elif len(comp_roots) == 1:
+                        eq = _exprs_equal(comp_roots[0], opt_clean)
+                else:
+                    eq = _exprs_equal(comp, opt_clean)
+                if eq is True:
+                    matched_letters.append(letter)
+            if len(matched_letters) == 1:
+                hit = matched_letters[0]
+                if claimed_letter == hit:
+                    return "matched", None
+                it_obj["answer"] = hit
+                return "repaired", f"已自动修正答案：{claimed or '空'} → {hit}（计算值={comp}）"
+            if len(matched_letters) == 0:
+                return "option_mismatch", f"计算结果 {comp} 未匹配任何选项（待人工复核）"
+        return "unchecked", None
+
+    # 2. Dict / parametric system solutions (e.g. `{x: 1 - y, y: y}` vs `x = x, y = 1 - x`)
+    comp_dict = _parse_dict_solution(comp)
+    if comp_dict is not None:
+        sp = _try_import_sympy()
+        claim_dict = _parse_dict_solution(claimed)
+        if sp is not None and claim_dict is not None and set(comp_dict.keys()) == set(claim_dict.keys()):
+            vnames = sorted(comp_dict.keys())
+            syms = [sp.Symbol(v) for v in vnames]
+            try:
+                sol_map = {s: _latex_atom_to_sympy_str(comp_dict[v]) for v, s in zip(vnames, syms)}
+                clm_map = {v: _latex_atom_to_sympy_str(claim_dict[v]) for v in vnames}
+                if edupi_solutions_equivalent(sol_map, clm_map, vnames, syms):
+                    return "matched", None
+                tex_pairs = r",\; ".join(f"{v} = {_format_scalar_latex(comp_dict[v])}" for v in vnames)
+                it_obj["answer"] = f"${tex_pairs}$"
+                return "repaired", f"已自动修正答案：{claimed} → {comp}"
+            except Exception:
+                return "unchecked", None
+        return "unchecked", None
+
+    # 3. Multiple roots (e.g. `[-2, 3]`, `{-2, 3}`, `-2, 3`, `-2; 3`)
+    comp_roots = _split_multi_roots(comp)
+    if comp_roots is not None:
+        if len(comp_roots) == 1:
+            comp = comp_roots[0]
+        elif len(comp_roots) >= 2:
+            claim_roots = _split_multi_roots(claimed)
+            if claim_roots is not None:
+                eq_set = _root_sets_equal(comp_roots, claim_roots)
+                if eq_set is True:
+                    return "matched", None
+                if eq_set is False:
+                    is_eq_q = kind == "calc" or ("方程" in stem) or bool(re.search(r"x\s*(?:_\{?1\}?)?\s*=", claimed))
+                    if is_eq_q:
+                        tex_roots = r",\; ".join(f"x_{{{i+1}}} = {_format_scalar_latex(r)}" for i, r in enumerate(comp_roots))
+                    else:
+                        tex_roots = r",\; ".join(_format_scalar_latex(r) for r in comp_roots)
+                    it_obj["answer"] = f"${tex_roots}$"
+                    return "repaired", f"已自动修正答案：{claimed} → {comp}"
+                return "unchecked", None
+            # Claimed only gave a single root when SymPy found multiple roots
+            if _parse_fraction_str(claimed) is not None or _parse_sympy_expr_safe(claimed) is not None:
+                is_eq_q = kind == "calc" or ("方程" in stem) or bool(re.search(r"x\s*=", claimed))
+                if is_eq_q:
+                    tex_roots = r",\; ".join(f"x_{{{i+1}}} = {_format_scalar_latex(r)}" for i, r in enumerate(comp_roots))
+                else:
+                    tex_roots = r",\; ".join(_format_scalar_latex(r) for r in comp_roots)
+                it_obj["answer"] = f"${tex_roots}$"
+                return "repaired", f"已自动修正答案：{claimed} → {comp}"
+            return "unchecked", None
+
+    # 4. Single int / fraction
+    comp_frac = _parse_fraction_str(comp)
+    if comp_frac is not None:
+        claimed_fracs = _extract_claimed_fractions(claimed)
+        if comp_frac in claimed_fracs:
+            return "matched", None
+        if not it_obj.get("sub_items"):
+            tex_val = _format_scalar_latex(comp)
+            needs_x = (kind == "calc" and ("=" in stem or "方程" in stem)) or ("方程" in stem) or bool(re.search(r"\bx\s*=", claimed))
+            tex_ans = f"$x = {tex_val}$" if needs_x else f"${tex_val}$"
+            it_obj["answer"] = tex_ans
+            return "repaired", f"已自动修正答案：{claimed or '空'} → {comp}"
+        return "unchecked", None
+
+    # 5. Symbolic expression equivalence via sp.simplify
+    sp = _try_import_sympy()
+    if sp is not None:
+        comp_expr = _parse_sympy_expr_safe(comp)
+        claim_expr = _parse_sympy_expr_safe(claimed)
+        if comp_expr is not None and claim_expr is not None:
+            try:
+                if sp.simplify(comp_expr - claim_expr) == 0:
+                    return "matched", None
+                m_pref = re.match(r"^\s*\$?\s*([A-Za-z]\s*=\s*)", claimed)
+                pref = m_pref.group(1) if m_pref else ""
+                tex_val = sp.latex(comp_expr).replace(r"\frac", r"\dfrac")
+                it_obj["answer"] = f"${pref}{tex_val}$"
+                return "repaired", f"已自动修正答案：{claimed} → {comp}"
+            except Exception:
+                return "unchecked", None
+
+    return "unchecked", None
+
+
+def build_verifier_summary(
+    total_items: int,
+    total_chk: int,
+    passed_cnt: int,
+    failed_cnt: int,
+    repaired_answers: int,
+) -> tuple[str, str]:
+    """Produce honest verifier summary & handoff labels without overclaiming unverified items."""
+    total_items = max(0, int(total_items))
+    total_chk = max(0, int(total_chk))
+    passed_cnt = max(0, min(int(passed_cnt), total_items if total_items > 0 else int(passed_cnt)))
+    failed_cnt = max(0, int(failed_cnt))
+    repaired_answers = max(0, int(repaired_answers))
+    unverified_count = max(0, total_items - passed_cnt)
+    missing_script_cnt = max(0, total_items - total_chk)
+
+    if total_items == 0:
+        return "未检测到可验算题目（待人工复核）", "0 题待复核"
+
+    if unverified_count == 0 and failed_cnt == 0:
+        if repaired_answers > 0:
+            return f"已自动验算 {passed_cnt}/{total_items} 题，自动修正 {repaired_answers} 处", f"{passed_cnt}/{total_items} 题已验算"
+        return f"已自动验算 {passed_cnt}/{total_items} 题，全部验算一致", f"{passed_cnt}/{total_items} 题已验算"
+
+    parts = [f"已自动验算 {passed_cnt}/{total_items} 题"]
+    if repaired_answers > 0:
+        parts.append(f"自动修正 {repaired_answers} 处")
+    if missing_script_cnt > 0 and failed_cnt > 0:
+        parts.append(f"另有 {missing_script_cnt} 题未提供验算脚本、{failed_cnt} 题验算未通过（待人工复核）")
+    elif missing_script_cnt > 0:
+        parts.append(f"另有 {missing_script_cnt} 题未提供验算脚本（待人工复核）")
+    else:
+        parts.append(f"另有 {max(failed_cnt, unverified_count)} 题验算未通过（待人工复核）")
+
+    handoff = f"{passed_cnt}/{total_items} 题已验算" if passed_cnt > 0 else f"0/{total_items} 题待复核"
+    return "，".join(parts), handoff
+
+
+_LEAKED_UNDERLINE_RE = re.compile(r"(?:_{6,}|＿{6,})")
+_HEADER_FILL_LINE_RE = re.compile(r"^\s*(?:班级|姓名|学号|得分|日期|考号)\s*[:：]")
+_LEAKED_DOLLAR_RE = re.compile(r"\$\$[^$]+\$\$|\$(?:[^$\n]*[\\^_=+\-*/A-Za-z][^$\n]*)\$")
+_LEAKED_LATEX_MACRO_RE = re.compile(r"\\(?:d?frac|tfrac|cfrac|sqrt|times|div|begin|end)\b")
+_TEX_ERR_LEAK_RE = re.compile(r"(?:!\s*Undefined control sequence|!\s*LaTeX Error|!\s*Missing \$ inserted)")
+
+
+def inspect_pdf_quality(
+    pdf_bytes: bytes,
+    tex_source: str = "",
+    overfull_count: int = 0,
+    no_essay_underlines: bool = True,
+) -> dict[str, Any]:
+    """Run deterministic structural quality checks on a compiled PDF and its TeX source."""
+    is_empty = (not pdf_bytes) or len(pdf_bytes) < 200 or (not pdf_bytes.startswith(b"%PDF-"))
+    ov = max(0, int(overfull_count or 0))
+    leaked_underlines = 0
+    error_leaks = 0
+    issues: list[str] = []
+
+    if is_empty:
+        issues.append("生成的 PDF 为空或文件头异常")
+
+    body_tex = tex_source or ""
+    if r"\begin{document}" in body_tex:
+        body_tex = body_tex.split(r"\begin{document}", 1)[1]
+    if r"\end{document}" in body_tex:
+        body_tex = body_tex.split(r"\end{document}", 1)[0]
+
+    for ln in body_tex.splitlines():
+        stripped = re.sub(r"(?<!\\)%.*$", "", ln)
+        if not stripped.strip():
+            continue
+        if no_essay_underlines and not _HEADER_FILL_LINE_RE.match(stripped):
+            leaked_underlines += len(_LEAKED_UNDERLINE_RE.findall(stripped))
+        if _TEX_ERR_LEAK_RE.search(stripped):
+            error_leaks += 1
+
+    # Also inspect rendered PDF text when pypdf is installed
+    rendered_text_checked = False
+    if not is_empty:
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(pdf_bytes))
+            rendered_text_checked = True
+            for page in reader.pages[:12]:
+                ptxt = page.extract_text() or ""
+                if _TEX_ERR_LEAK_RE.search(ptxt):
+                    error_leaks += 1
+                if no_essay_underlines and leaked_underlines == 0:
+                    for rln in ptxt.splitlines():
+                        if not _HEADER_FILL_LINE_RE.match(rln):
+                            leaked_underlines += len(_LEAKED_UNDERLINE_RE.findall(rln))
+        except Exception:
+            pass
+
+    if ov > 0:
+        issues.append(f"行宽溢出告警 {ov} 处")
+    if leaked_underlines > 0:
+        issues.append(f"检出原始横线 ________ {leaked_underlines} 处")
+    if error_leaks > 0:
+        issues.append(f"检出未转义/编译错误文本 {error_leaks} 处")
+
+    return {
+        "ok": (not is_empty) and ov == 0 and leaked_underlines == 0 and error_leaks == 0,
+        "is_empty": is_empty,
+        "overfull_count": ov,
+        "leaked_underlines": leaked_underlines,
+        "error_leaks": error_leaks,
+        "rendered_text_checked": rendered_text_checked,
+        "issues": issues,
+    }
+
+
+def inspect_docx_quality(docx_bytes: bytes, no_essay_underlines: bool = True) -> dict[str, Any]:
+    """Unzip a `.docx` archive and deterministically verify OMML wrapping and leaked raw LaTeX/underlines."""
+    import zipfile
+
+    if not docx_bytes or not docx_bytes.startswith(b"PK\x03\x04"):
+        return {
+            "ok": False,
+            "is_empty": True,
+            "total_omath": 0,
+            "wrapped_alt_content": 0,
+            "bare_omath": 0,
+            "leaked_dollar_math": 0,
+            "leaked_latex_macros": 0,
+            "leaked_underlines": 0,
+            "issues": ["生成的 Word 文档为空或不是有效的 .docx 压缩包"],
+        }
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+            doc_xml = zf.read("word/document.xml")
+        root = etree.fromstring(doc_xml)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "is_empty": True,
+            "total_omath": 0,
+            "wrapped_alt_content": 0,
+            "bare_omath": 0,
+            "leaked_dollar_math": 0,
+            "leaked_latex_macros": 0,
+            "leaked_underlines": 0,
+            "issues": [f"Word XML 解析失败：{str(exc)[:80]}"],
+        }
+
+    def _in_ancestor(el, local_name: str) -> bool:
+        cur = el.getparent()
+        while cur is not None:
+            if _local_tag(cur) == local_name:
+                return True
+            cur = cur.getparent()
+        return False
+
+    omaths = [
+        el for el in root.iter()
+        if _local_tag(el) == "oMath" and not _in_ancestor(el, "Fallback") and not _in_ancestor(el, "oMath")
+    ]
+    total_omath = len(omaths)
+    bare_omath = sum(1 for el in omaths if not _in_ancestor(el, "AlternateContent"))
+    wrapped_alt = sum(
+        1
+        for el in root.iter()
+        if _local_tag(el) == "AlternateContent"
+        and any(_local_tag(sub) == "oMath" for ch in el if _local_tag(ch) == "Choice" for sub in ch.iter())
+    )
+
+    leaked_dollar_math = 0
+    leaked_latex_macros = 0
+    leaked_underlines = 0
+    for p_el in root.iter():
+        if _local_tag(p_el) != "p":
+            continue
+        wt_parts: list[str] = []
+        for sub in p_el.iter():
+            if _local_tag(sub) == "t" and sub.tag == f"{{{W_NS}}}t" and sub.text:
+                if _in_ancestor(sub, "Fallback") or _in_ancestor(sub, "oMath"):
+                    continue
+                wt_parts.append(sub.text)
+        ptxt = "".join(wt_parts)
+        if not ptxt:
+            continue
+        leaked_dollar_math += len(_LEAKED_DOLLAR_RE.findall(ptxt))
+        leaked_latex_macros += len(_LEAKED_LATEX_MACRO_RE.findall(ptxt))
+        if no_essay_underlines and not _HEADER_FILL_LINE_RE.match(ptxt):
+            leaked_underlines += len(_LEAKED_UNDERLINE_RE.findall(ptxt))
+
+    issues: list[str] = []
+    if bare_omath > 0:
+        issues.append(f"未包裹兼容层的裸公式 <m:oMath> {bare_omath} 处")
+    if leaked_dollar_math > 0:
+        issues.append(f"泄漏原始 $...$ 定界符 {leaked_dollar_math} 处")
+    if leaked_latex_macros > 0:
+        issues.append(f"泄漏原始 LaTeX 命令 {leaked_latex_macros} 处")
+    if leaked_underlines > 0:
+        issues.append(f"检出原始横线 ________ {leaked_underlines} 处")
+
+    return {
+        "ok": len(issues) == 0,
+        "is_empty": False,
+        "total_omath": total_omath,
+        "wrapped_alt_content": wrapped_alt,
+        "bare_omath": bare_omath,
+        "leaked_dollar_math": leaked_dollar_math,
+        "leaked_latex_macros": leaked_latex_macros,
+        "leaked_underlines": leaked_underlines,
+        "issues": issues,
+    }
+
+
 def _run_sympy_batch_verify(
     plan: dict[str, Any],
     run_python_fn: Callable[[str], dict[str, Any]],
@@ -1768,6 +3036,7 @@ def _run_sympy_batch_verify(
 
     # Build a single isolated Python batch verification script (sp, math, Fraction already pre-loaded in sandbox!)
     runner_lines = [
+        _SYMPY_VERIFY_PRELUDE,
         "x, y, z, a, b, c, m, n, t, k = sp.symbols('x y z a b c m n t k')",
         "results = []",
     ]
@@ -1992,50 +3261,45 @@ def run_teaching_doc_workflow_stream(
     repaired_answers = 0
     if plan:
         passed_cnt, total_chk, report = _run_sympy_batch_verify(plan, run_python_fn)
-        # Reconcile SymPy ground truth against claimed answer when numeric mismatch is detected
+        failed_cnt = max(0, total_chk - passed_cnt)
+        # Reconcile SymPy ground truth against claimed answers (scalars, fractions, multi-roots, symbolic, choices)
         for item_r in report:
             num = item_r["num"]
             comp = item_r.get("computed", "")
-            claimed = item_r.get("claimed", "")
             if item_r["ok"]:
-                verify_detail_lines.append(f"第{num}题 ✓ 答案={comp}")
-                # If claimed answer doesn't even contain the SymPy integer/fraction value, patch cleanly!
                 sec_obj = plan["sections"][item_r["sec_idx"]]
                 it_obj = sec_obj["items"][item_r["item_idx"]]
-                simple_comp = comp.replace(" ", "")
-                if it_obj.get("kind") != "choice" and simple_comp and re.match(r"^-?\d+(?:/\d+)?$", simple_comp):
-                    num_in_claimed = re.findall(r"-?\d+(?:/\d+)?", claimed.replace(r"\dfrac{", "").replace(r"\frac{", "").replace("}{", "/").replace("}", ""))
-                    if simple_comp not in num_in_claimed:
-                        if "/" in simple_comp:
-                            p_n, p_d = simple_comp.split("/", 1)
-                            tex_ans = f"$x = \\dfrac{{{p_n}}}{{{p_d}}}$" if it_obj.get("kind") == "calc" else f"$\\dfrac{{{p_n}}}{{{p_d}}}$"
-                        else:
-                            tex_ans = f"$x = {simple_comp}$" if ("方程" in str(it_obj.get("stem") or "") or it_obj.get("kind") == "calc") else f"${simple_comp}$"
-                        it_obj["answer"] = tex_ans
-                        repaired_answers += 1
-                        verify_detail_lines[-1] += f"（已自动修正答案：{claimed} → {comp}）"
+                rec_status, rec_note = reconcile_sympy_answer(it_obj, comp)
+                if rec_status == "repaired":
+                    repaired_answers += 1
+                    verify_detail_lines.append(f"第{num}题 ✓ 答案={comp}（{rec_note}）")
+                elif rec_status == "option_mismatch":
+                    passed_cnt = max(0, passed_cnt - 1)
+                    failed_cnt += 1
+                    verify_detail_lines.append(f"第{num}题 ⚠ {rec_note}")
+                else:
+                    verify_detail_lines.append(f"第{num}题 ✓ 答案={comp}")
             else:
-                verify_detail_lines.append(f"第{num}题 跳过自动脚本({item_r.get('error') or '无表达式'})")
+                verify_detail_lines.append(f"第{num}题 ✗ 验算脚本异常({item_r.get('error') or '无输出'})")
+
+        unverified_count = max(0, total_items - passed_cnt)
+        v_summary, v_handoff = build_verifier_summary(
+            total_items=total_items,
+            total_chk=total_chk,
+            passed_cnt=passed_cnt,
+            failed_cnt=failed_cnt,
+            repaired_answers=repaired_answers,
+        )
+        if unverified_count > 0:
+            verify_detail_lines.append(f"统计：共 {total_items} 题，已自动验算 {passed_cnt} 题，未验算/待复核 {unverified_count} 题")
 
         stages[1].update({
             "status": "repaired" if repaired_answers > 0 else "done",
             "elapsed_ms": int((time.time() - t_s2) * 1000),
-            "summary": (
-                f"已核对 {passed_cnt}/{total_chk} 题，自动修正了 {repaired_answers} 处答案"
-                if repaired_answers > 0
-                else (
-                    f"已核对 {passed_cnt}/{total_chk} 题，答案全部一致"
-                    if (total_chk > 0 and passed_cnt == total_chk)
-                    else (
-                        f"已核对 {passed_cnt}/{total_chk} 题，其余题结构完整"
-                        if passed_cnt > 0
-                        else "文字内容已检查完整"
-                    )
-                )
-            ),
+            "summary": v_summary,
             "handoff_to": "排版制卷" if output_format == "latex_pdf" else "Word 排版",
-            "handoff_label": f"{passed_cnt}/{total_chk} 题核对通过" if passed_cnt > 0 else "检查通过",
-            "detail": "\n".join(verify_detail_lines[:18]) if verify_detail_lines else None,
+            "handoff_label": v_handoff,
+            "detail": "\n".join(verify_detail_lines[:24]) if verify_detail_lines else None,
         })
     else:
         stages[1].update({
@@ -2155,12 +3419,10 @@ def run_teaching_doc_workflow_stream(
             else:
                 docx_body = {**body, "template_spec": spec}
             final_bytes, doc_summary = build_docx_fn(docx_body)
-            # Count native <m:oMath> nodes in output docx
+            # Count native <m:oMath> nodes in output docx accurately (excluding <m:oMathPara>)
             try:
-                import zipfile
-                with zipfile.ZipFile(io.BytesIO(final_bytes)) as zf:
-                    doc_xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
-                    omml_count = doc_xml.count("<m:oMath")
+                docx_pre_qa = inspect_docx_quality(final_bytes, no_essay_underlines=bool(spec.get("no_essay_underlines", True)))
+                omml_count = int(docx_pre_qa.get("total_omath") or 0)
             except Exception:
                 omml_count = 0
 
@@ -2197,84 +3459,181 @@ def run_teaching_doc_workflow_stream(
     t_s4 = time.time()
     critic_notes: list[str] = []
     critic_repaired = False
+    no_underlines_flag = bool(spec.get("no_essay_underlines", True))
 
     if output_format == "latex_pdf":
-        page_pngs = render_pdf_pages_png(final_bytes, max_pages=2, dpi=105)
-        critic_notes.append(f"已渲染 {len(page_pngs)}/{page_count} 页样张检查")
-        if overfull_count > 0:
-            critic_notes.append(f"行宽溢出告警 {overfull_count} 处")
+        pdf_qa = inspect_pdf_quality(
+            final_bytes,
+            tex_source=tex_source,
+            overfull_count=overfull_count,
+            no_essay_underlines=no_underlines_flag,
+        )
+        page_pngs = render_pdf_pages_png(final_bytes, max_pages=6, dpi=105)
+        if page_pngs:
+            critic_notes.append(f"已渲染 {len(page_pngs)}/{page_count} 页样张")
+        if pdf_qa["issues"]:
+            critic_notes.extend(pdf_qa["issues"])
 
-        # Optional Vision LLM visual inspection on first 2 rendered pages (bounded to 18s!)
+        # Optional Vision LLM visual inspection on up to 6 rendered pages (bounded to 24s!)
         v_cfg = vision_cfg if (vision_cfg and vision_cfg.get("api_key")) else None
-        needs_polish = overfull_count >= 5
-        polish_reason = "检测到多处行宽溢出，自动微调版面" if needs_polish else ""
+        v_pass: bool | None = None
+        v_issues: list[str] = []
+        needs_blank_adjust = False
+        polish_reasons: list[str] = []
+
         if v_cfg and page_pngs:
             try:
                 content_parts: list[dict[str, Any]] = [
                     {
                         "type": "text",
                         "text": (
-                            "你是学校教研印刷视觉质检官（Agent 4）。请快速审阅下面渲染的数学学案/作业页面截图，输出严格 JSON：\n"
+                            "你是学校教研印刷视觉质检官（Agent 4）。请审阅下面渲染的数学学案/作业页面截图，输出严格 JSON：\n"
                             "{\"pass\": true/false, \"score\": 0-100, \"summary\": \"1句话质检结论(<=36字)\", \"blank_scale_adjust\": 1.0(如需增大留白填1.2，太松填0.85), \"issues\": [\"问题1\"]}\n"
-                            "重点检查：①分式/公式是否清晰无乱码；②解答题是否有纯净空白而非横线；③是否存在严重文字重叠或边缘溢出。"
+                            "重点检查：①分式/公式是否清晰无乱码；②解答题是否有纯净空白而非横线；③是否存在文字重叠、边缘溢出或孤立标题。"
                         ),
                     }
                 ]
-                for png in page_pngs[:2]:
+                for png in page_pngs[:6]:
                     content_parts.append({
                         "type": "image_url",
                         "image_url": {"url": f"data:image/png;base64,{base64.b64encode(png).decode('ascii')}"},
                     })
-                v_res = _call_llm_json(v_cfg, "你只输出严格合法 JSON。", content_parts, max_tokens=400, temperature=0.1, timeout_sec=18.0)
-                v_score = int(v_res.get("score") or 92)
-                v_sum = str(v_res.get("summary") or "版面清晰、分式工整、留白合理").strip()
-                critic_notes.append(f"视觉评分 {v_score}/100：{v_sum}")
-                if v_res.get("pass") is False and plan:
+                v_res = _call_llm_json(v_cfg, "你只输出严格合法 JSON。", content_parts, max_tokens=500, temperature=0.1, timeout_sec=24.0)
+                v_score = int(v_res.get("score") or 0)
+                v_sum = str(v_res.get("summary") or "").strip()
+                v_pass = v_res.get("pass") if isinstance(v_res.get("pass"), bool) else None
+                raw_issues = v_res.get("issues") if isinstance(v_res.get("issues"), list) else []
+                v_issues = [str(x).strip() for x in raw_issues if str(x).strip()]
+                score_txt = f"视觉评分 {v_score}/100" if v_score > 0 else "视觉审图完成"
+                critic_notes.append(f"{score_txt}：{v_sum}" if v_sum else score_txt)
+                if v_pass is False:
                     adj = float(v_res.get("blank_scale_adjust") or 1.0)
-                    if 0.75 <= adj <= 1.35 and abs(adj - 1.0) >= 0.08:
+                    if plan and 0.75 <= adj <= 1.35 and abs(adj - 1.0) >= 0.08:
                         blank_scale = adj
-                        needs_polish = True
-                        polish_reason = v_sum
+                        needs_blank_adjust = True
+                        polish_reasons.append(f"留白比例调整为 {adj:.2f}")
+                    if v_issues:
+                        polish_reasons.extend(v_issues[:4])
+                    elif v_sum:
+                        polish_reasons.append(v_sum)
             except Exception as v_exc:
+                err_low = str(v_exc).lower()
+                is_timeout = isinstance(v_exc, TimeoutError) or ("timed out" in err_low) or ("timeout" in err_low)
                 log.debug("Vision critic skipped gracefully: %s", v_exc)
-                critic_notes.append("版面结构探针通过（零错页、分式矢量清晰）")
+                if is_timeout:
+                    critic_notes.append("视觉审图超时，仅完成结构核查")
+                else:
+                    critic_notes.append("视觉审图失败，仅完成结构核查")
         else:
-            critic_notes.append("结构质检通过（零公式乱码、纯空行留白、零水印）")
+            critic_notes.append("已完成结构与公式核查（未启用视觉审图）")
 
-        # Optional 1-pass layout refinement if Critic flagged an actionable adjustment
-        if needs_polish and plan:
-            re_tex = structured_plan_to_school_latex(
-                plan,
-                spec,
-                blank_scale=blank_scale,
-                use_edupi_class=used_personal_cls,
-                template_category=tpl_cat,
-            )
-            re_comp = compile_xelatex_pdf(re_tex)
-            if re_comp.get("ok"):
-                final_bytes = re_comp["pdf_bytes"]
-                page_count = int(re_comp.get("page_count") or page_count)
-                overfull_count = int(re_comp.get("overfull_count") or 0)
-                repair_rounds += 1
-                critic_repaired = True
-                critic_notes.append(f"已自动精调重编为 {page_count} 页（{polish_reason}）")
+        needs_tex_repair = (
+            (overfull_count >= 2)
+            or (v_pass is False and bool(v_issues))
+            or (pdf_qa["leaked_underlines"] > 0)
+        )
+        if overfull_count >= 2:
+            polish_reasons.append(f"行宽溢出 {overfull_count} 处")
+        if pdf_qa["leaked_underlines"] > 0:
+            polish_reasons.append(f"检出原始横线 {pdf_qa['leaked_underlines']} 处")
 
+        # Optional 1-pass layout & TeX source repair (safely falling back to compiled PDF on any failure)
+        if needs_blank_adjust or needs_tex_repair:
+            base_tex = tex_source
+            if needs_blank_adjust and plan:
+                base_tex = structured_plan_to_school_latex(
+                    plan,
+                    spec,
+                    blank_scale=blank_scale,
+                    use_edupi_class=used_personal_cls,
+                    template_category=tpl_cat,
+                )
+
+            repaired_applied = False
+            if needs_tex_repair and llm_cfg.get("api_key") and base_tex:
+                try:
+                    issue_lines = "\n".join(f"- {r}" for r in polish_reasons if r)
+                    fix_obj = _call_llm_json(
+                        llm_cfg,
+                        (
+                            "你是 XeLaTeX 教研排版精修专家。请针对下面列出的版面问题对 TeX 源码做最小化修复"
+                            "（如适当断行避免 Overfull \\hbox、将长公式拆分或改用 \\allowbreak、清除解答题原始下划线 `________` 改为空白 \\vspace），"
+                            "严禁增删题目或改动数学数值与答案！返回严格 JSON {\"fixed_tex\": \"完整修复后的TeX源码\"}。"
+                        ),
+                        f"【待修复问题】\n{issue_lines}\n\n【当前 TeX 源码】\n{base_tex}",
+                        max_tokens=7200,
+                        temperature=0.05,
+                        timeout_sec=45.0,
+                    )
+                    cand_tex = fix_obj.get("fixed_tex") if isinstance(fix_obj, dict) else None
+                    if isinstance(cand_tex, str) and r"\begin{document}" in cand_tex:
+                        re_comp = compile_xelatex_pdf(cand_tex)
+                        if re_comp.get("ok") and re_comp.get("pdf_bytes"):
+                            new_ov = int(re_comp.get("overfull_count") or 0)
+                            # Accept if Vision flagged issues, underlines were targeted, or overfull didn't worsen
+                            if (v_pass is False) or (pdf_qa["leaked_underlines"] > 0) or (new_ov <= overfull_count):
+                                final_bytes = re_comp["pdf_bytes"]
+                                tex_source = cand_tex
+                                page_count = int(re_comp.get("page_count") or page_count)
+                                overfull_count = new_ov
+                                repair_rounds += 1
+                                critic_repaired = True
+                                repaired_applied = True
+                                reason_txt = "；".join(polish_reasons[:2]) or "版面精修"
+                                critic_notes.append(f"已完成 1 轮 TeX 源码精修并重编为 {page_count} 页（{reason_txt}）")
+                except Exception as rep_exc:
+                    log.warning("Critic LLM TeX repair failed, keeping compiled PDF: %s", rep_exc)
+
+            if not repaired_applied and needs_blank_adjust and plan:
+                re_comp = compile_xelatex_pdf(base_tex)
+                if re_comp.get("ok") and re_comp.get("pdf_bytes"):
+                    final_bytes = re_comp["pdf_bytes"]
+                    tex_source = base_tex
+                    page_count = int(re_comp.get("page_count") or page_count)
+                    overfull_count = int(re_comp.get("overfull_count") or 0)
+                    repair_rounds += 1
+                    critic_repaired = True
+                    repaired_applied = True
+                    critic_notes.append(f"已调整留白重编为 {page_count} 页（blank_scale={blank_scale:.2f}）")
+
+            if not repaired_applied and (needs_tex_repair or needs_blank_adjust):
+                critic_notes.append("自动版面修复未生效，已保留原编译 PDF")
+
+        # Keep the honest vision/structure status visible in summary
+        primary_notes = [n for n in critic_notes if any(k in n for k in ("视觉", "结构与公式核查", "溢出", "横线", "精修", "留白"))]
+        summary_text = " · ".join((primary_notes or critic_notes)[:2])
         stages[3].update({
             "status": "repaired" if critic_repaired else "done",
             "elapsed_ms": int((time.time() - t_s4) * 1000),
-            "summary": " · ".join(critic_notes[:2]),
+            "summary": summary_text,
             "handoff_to": "已完成",
-            "handoff_label": f"已检查 · {page_count} 页 PDF",
+            "handoff_label": f"已核查 · {page_count} 页 PDF",
             "detail": "\n".join(critic_notes),
         })
     else:
+        docx_qa = inspect_docx_quality(final_bytes, no_essay_underlines=no_underlines_flag)
+        omml_count = int(docx_qa.get("total_omath") or 0)
+        docx_notes = [
+            f"公式统计：共 {docx_qa['total_omath']} 处 <m:oMath>（已包裹 <mc:AlternateContent> {docx_qa['wrapped_alt_content']} 处，裸公式 {docx_qa['bare_omath']} 处）",
+            f"泄漏核查：原始 $...$ {docx_qa['leaked_dollar_math']} 处 · 原始 LaTeX 命令 {docx_qa['leaked_latex_macros']} 处 · 原始横线 {docx_qa['leaked_underlines']} 处",
+            "已完成结构与公式核查（未启用视觉审图）",
+        ]
+        if docx_qa["issues"]:
+            docx_summary = (
+                f"已完成结构与公式核查（未启用视觉审图）· 发现 {len(docx_qa['issues'])} 项告警："
+                + "；".join(docx_qa["issues"][:2])
+            )
+        else:
+            docx_summary = (
+                f"已完成结构与公式核查（未启用视觉审图）：{docx_qa['total_omath']} 处公式已兼容包裹，无原始 LaTeX/横线泄漏"
+            )
         stages[3].update({
             "status": "done",
             "elapsed_ms": int((time.time() - t_s4) * 1000),
-            "summary": f"检查通过：{omml_count} 处可编辑公式 · 纯黑白 · 留白无横线",
+            "summary": docx_summary,
             "handoff_to": "已完成",
-            "handoff_label": "已检查 · Word 文档",
-            "detail": doc_summary,
+            "handoff_label": "已核查 · Word 文档",
+            "detail": "\n".join(docx_notes + ([doc_summary] if doc_summary else [])),
         })
 
     # Upload verified final artifact

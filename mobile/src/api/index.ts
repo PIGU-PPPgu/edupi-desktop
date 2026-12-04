@@ -3,6 +3,7 @@ export * from './classroomStudios';
 export * from './client';
 export * from './config';
 export * from './contracts';
+export * from './l4AndSpace';
 export * from './l5Desk';
 export * from './secureStorage';
 export * from './supabase';

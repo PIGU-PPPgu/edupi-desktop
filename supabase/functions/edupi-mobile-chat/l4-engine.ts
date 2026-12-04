@@ -857,27 +857,30 @@ export async function runCoreL4ScanForWorkspace(params: {
       const artId = `g3-task-l4-${stableHash(`${t.task_id}:${t.due_date}`).slice(0, 10)}`;
       const existingArt = artifacts.find((a: { artifact_id?: string }) => a.artifact_id === artId);
       const isAdvanceDelivery = lead.is_deliverable && hoursUntil > 0;
-      const adminPol = policy.deliverablePolicies.admin_report;
+      const isQuizTask = /(小测|随堂小练|小练|练习卷|巩固练|单元测试|试卷)/u.test(String(t.title || ""));
+      const taskDeliverableType = isQuizTask ? "mini_quiz" : "admin_report";
+      const adminPol = isQuizTask ? policy.deliverablePolicies.mini_quiz : policy.deliverablePolicies.admin_report;
+      const taskOutFmt = isQuizTask ? "pdf" : adminPol.outputFormat;
       candidates.push({
         caseKey: `g3_admin:task:${t.task_id}`,
-        domain: "g3_admin",
-        deliverableType: "admin_report",
-        outputFormat: adminPol.outputFormat,
+        domain: isQuizTask ? "g1_lesson" : "g3_admin",
+        deliverableType: taskDeliverableType,
+        outputFormat: taskOutFmt,
         title: existingArt
-          ? `已备好初稿 · ${t.title}`
+          ? `初稿已就绪 · ${t.title}`
           : hoursUntil <= 0
             ? `到期任务 · ${t.title}`
             : isAdvanceDelivery
-              ? `提前备稿 · ${t.title}（剩 ${daysLeft} 天）`
+              ? `待提前准备 · ${t.title}（剩 ${daysLeft} 天）`
               : `即将截止 · ${t.title}`,
         summary: existingArt
-          ? `已提前写好「${lead.deliverable_artifact_hint || t.title}」80% 初稿，点开微调就能交。`
+          ? `已生成「${lead.deliverable_artifact_hint || t.title}」初稿，可打开核对。`
           : isAdvanceDelivery
-            ? `${t.due_date} 截止，可提前帮你起草「${lead.deliverable_artifact_hint || t.title}」。`
-            : String(t.note || `截止 ${t.due_date}，建议尽快推进。`).slice(0, 100),
+            ? `${t.due_date} 截止 · 「${lead.deliverable_artifact_hint || t.title}」`
+            : String(t.note || `截止 ${t.due_date}`).slice(0, 100),
         question: existingArt
-          ? "初稿好了，现在打开看看吗？"
-          : "要我先帮你起草个 80% 初稿吗？",
+          ? "打开查看初稿？"
+          : "需要现在生成初稿吗？",
         hoursUntilDue: hoursUntil,
         nextWakeupAt: hoursUntil > 12 ? new Date(Math.max(nowMs + 4 * 3_600_000, dueMs - 24 * 3_600_000)).toISOString() : new Date(nowMs + 2 * 3_600_000).toISOString(),
         evidenceIds: [String(t.task_id)],
@@ -889,8 +892,8 @@ export async function runCoreL4ScanForWorkspace(params: {
         draftPromptContext: lead.is_deliverable
           ? JSON.stringify({
               artifactId: artId,
-              deliverableType: "admin_report",
-              outputFormat: adminPol.outputFormat,
+              deliverableType: taskDeliverableType,
+              outputFormat: taskOutFmt,
               deliverableName: String(t.title || ""),
               deadlineDate: String(t.due_date),
               daysLeft,
@@ -950,20 +953,20 @@ export async function runCoreL4ScanForWorkspace(params: {
         deliverableType: "admin_report",
         outputFormat: adminPolCal.outputFormat,
         title: existingArt
-          ? `已备好初稿 · ${name}`
+          ? `初稿已就绪 · ${name}`
           : isDeliverable
-            ? `提前备稿 · ${name}（剩 ${daysLeft} 天）`
+            ? `待提前准备 · ${name}（剩 ${daysLeft} 天）`
             : `校历提醒 · ${name}`,
         summary: existingArt
-          ? `${dateStr} 到期 · 已写好「${artifactHint || name}」80% 初稿，点开微调就能交。`
+          ? `${dateStr} 到期 · 已生成「${artifactHint || name}」初稿，可打开核对。`
           : isDeliverable
-            ? `${dateStr} 截止 · 可提前帮你起草「${artifactHint || name}」。`
+            ? `${dateStr} 截止 · 「${artifactHint || name}」`
             : `${dateStr}（约 ${Math.max(1, Math.round(hoursUntil))} 小时后）${notes ? ` · ${notes.slice(0, 56)}` : ""}`,
         question: existingArt
-          ? "初稿好了，现在打开定稿吗？"
+          ? "打开查看初稿？"
           : isDeliverable
-            ? "要我先帮你起草 80% 初稿吗？"
-            : "需要提前备通知或材料吗？",
+            ? "需要现在生成初稿吗？"
+            : "需要准备相关材料吗？",
         hoursUntilDue: hoursUntil,
         nextWakeupAt: new Date(Math.max(nowMs + 3_600_000, evMs - Math.max(12, Math.min(48, leadDays * 8)) * 3_600_000)).toISOString(),
         evidenceIds: [cal.inputId],
@@ -1517,7 +1520,7 @@ export async function runCoreL4ScanForWorkspace(params: {
               if (item.candidate.domain === "g3_admin") {
                 const delivName = String(ctxObj.deliverableName || item.candidate.title);
                 displayTitle = `已备好${fmtTag} · ${delivName}`;
-                displaySummary = `距截止剩 ${String(ctxObj.daysLeft ?? "")} 天，已提前做好 80% ${fmtTag}，点开微调就能交。`;
+                displaySummary = `距截止剩 ${String(ctxObj.daysLeft ?? "")} 天，已生成 ${fmtTag} 初稿。`;
               } else if (item.candidate.domain === "g1_prep" && delivType) {
                 const meta = DELIVERABLE_CATALOG_MAP[delivType];
                 displayTitle = `已做好${meta.label} · ${slotLabel}`;

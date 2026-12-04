@@ -1,0 +1,790 @@
+#!/usr/bin/env python3
+"""Unit tests for M73 Word OMML <-> LaTeX, QuickLook compat wrapping, SymPy verifier & Step 4 Critic.
+
+Uses strictly synthetic mathematical equations (zero real student names or private data).
+Run with: `python3 -B scripts/test_m73_doc_pipeline.py`
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import io
+import json
+import os
+import sys
+import types
+import unittest
+import zipfile
+from unittest import mock
+
+from docx import Document as DocxDocument
+from lxml import etree
+
+SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+import edupi_latex_workflow as lwf  # noqa: E402
+
+M_NS = lwf.M_NS
+W_NS = lwf.W_NS
+MC_NS = lwf.MC_NS
+
+try:
+    import sympy as sp  # noqa: E402
+except Exception:
+    sp = None
+
+
+def _load_doc_studio_module():
+    """Import `scripts/edupi-doc-studio.py` via importlib, stubbing only optional PDF-only packages if absent."""
+    mod_name = "edupi_doc_studio_under_test"
+    if mod_name in sys.modules:
+        return sys.modules[mod_name]
+
+    stubbed: list[str] = []
+    if importlib.util.find_spec("pypdf") is None:
+        fake_pypdf = types.ModuleType("pypdf")
+        fake_pypdf.PdfReader = object
+        fake_pypdf.PdfWriter = object
+        sys.modules["pypdf"] = fake_pypdf
+        stubbed.append("pypdf")
+
+    if importlib.util.find_spec("reportlab") is None:
+        rl_names = [
+            "reportlab",
+            "reportlab.lib",
+            "reportlab.lib.colors",
+            "reportlab.lib.enums",
+            "reportlab.lib.pagesizes",
+            "reportlab.lib.styles",
+            "reportlab.lib.units",
+            "reportlab.pdfbase",
+            "reportlab.pdfbase.pdfmetrics",
+            "reportlab.pdfbase.ttfonts",
+            "reportlab.platypus",
+        ]
+        for name in rl_names:
+            sys.modules[name] = types.ModuleType(name)
+            stubbed.append(name)
+        sys.modules["reportlab.lib.enums"].TA_CENTER = 1
+        sys.modules["reportlab.lib.enums"].TA_LEFT = 0
+        sys.modules["reportlab.lib.pagesizes"].A4 = (595.0, 842.0)
+        sys.modules["reportlab.lib.styles"].ParagraphStyle = object
+        sys.modules["reportlab.lib.units"].mm = 2.8346
+        sys.modules["reportlab.pdfbase.ttfonts"].TTFont = object
+        for attr in ("Image", "PageBreak", "Paragraph", "SimpleDocTemplate", "Spacer", "Table", "TableStyle"):
+            setattr(sys.modules["reportlab.platypus"], attr, object)
+
+    spec = importlib.util.spec_from_file_location(mod_name, os.path.join(SCRIPTS_DIR, "edupi-doc-studio.py"))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+doc_studio = _load_doc_studio_module()
+
+
+def _xml(fragment: str):
+    wrapped = (
+        f'<root xmlns:m="{M_NS}" xmlns:w="{W_NS}" xmlns:mc="{MC_NS}" '
+        f'xmlns:w14="{lwf.W14_NS}">{fragment}</root>'
+    )
+    return etree.fromstring(wrapped.encode("utf-8"))[0]
+
+
+def _build_synthetic_jyeoo_docx() -> bytes:
+    """Build a synthetic Word document mimicking Jyeoo bare `<m:oMath>` equations across body, table, and header."""
+    doc = DocxDocument()
+
+    # Header with bare OMML
+    hdr = doc.sections[0].header
+    hdr.is_linked_to_previous = False
+    hp = hdr.paragraphs[0]
+    hp.add_run("单元测试 ")
+    hp._p.append(_xml("<m:oMath><m:r><m:t>a+b</m:t></m:r></m:oMath>"))
+
+    # Body paragraph 1: fraction wrapped in redundant <m:box> and missing <m:fPr>
+    p1 = doc.add_paragraph()
+    p1.add_run("1. 解方程：")
+    p1._p.append(
+        _xml(
+            "<m:oMath>"
+            "<m:box><m:e>"
+            "<m:f><m:num><m:r><m:t>2x−1</m:t></m:r></m:num><m:den><m:r><m:t>3</m:t></m:r></m:den></m:f>"
+            "</m:e></m:box>"
+            "<m:r><m:t>=1</m:t></m:r>"
+            "</m:oMath>"
+        )
+    )
+    p1.add_run("。")
+
+    # Body paragraph 2: simple inline math (should take italic Cambria Math fallback, not PNG)
+    p2 = doc.add_paragraph()
+    p2.add_run("2. 若 ")
+    p2._p.append(_xml("<m:oMath><m:r><m:t>x+1=5</m:t></m:r></m:oMath>"))
+    p2.add_run("，求值。")
+
+    # Body paragraph 3: display <m:oMathPara> with system of equations
+    p3 = doc.add_paragraph()
+    p3._p.append(
+        _xml(
+            "<m:oMathPara><m:oMath>"
+            "<m:d>"
+            '<m:dPr><m:begChr m:val="{"/><m:endChr m:val=""/></m:dPr>'
+            "<m:e><m:eqArr>"
+            "<m:e><m:r><m:t>x+y=5</m:t></m:r></m:e>"
+            "<m:e><m:r><m:t>2x−y=1</m:t></m:r></m:e>"
+            "</m:eqArr></m:e>"
+            "</m:d>"
+            "</m:oMath></m:oMathPara>"
+        )
+    )
+
+    # Table with bare <m:oMath> radical + horizontally merged header cell
+    tbl = doc.add_table(rows=2, cols=2)
+    merged = tbl.cell(0, 0).merge(tbl.cell(0, 1))
+    merged.text = "基础计算表"
+    c_left = tbl.cell(1, 0)
+    c_left.text = "题号 A"
+    c_right = tbl.cell(1, 1)
+    c_right.text = ""
+    cp = c_right.paragraphs[0]
+    cp.add_run("化简 ")
+    cp._p.append(
+        _xml(
+            "<m:oMath>"
+            "<m:rad><m:radPr><m:degHide m:val='1'/></m:radPr><m:e>"
+            "<m:f><m:num><m:r><m:t>9</m:t></m:r></m:num><m:den><m:r><m:t>4</m:t></m:r></m:den></m:f>"
+            "</m:e></m:rad>"
+            "</m:oMath>"
+        )
+    )
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+class TestM73DocPipeline(unittest.TestCase):
+    def test_ast_clean_both_scripts(self):
+        for fn in ("edupi_latex_workflow.py", "edupi-doc-studio.py"):
+            path = os.path.join(SCRIPTS_DIR, fn)
+            with open(path, "r", encoding="utf-8") as f:
+                ast.parse(f.read(), filename=fn)
+
+    def test_omml_to_latex_constructs(self):
+        # Simple fraction
+        el_frac = _xml(
+            "<m:oMath><m:f>"
+            "<m:num><m:r><m:t>2x−1</m:t></m:r></m:num>"
+            "<m:den><m:r><m:t>3</m:t></m:r></m:den>"
+            "</m:f></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_frac), r"\frac{2x-1}{3}")
+
+        # Nested fraction
+        el_nested = _xml(
+            "<m:oMath><m:f>"
+            "<m:num><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f><m:r><m:t>+x</m:t></m:r></m:num>"
+            "<m:den><m:r><m:t>3</m:t></m:r></m:den>"
+            "</m:f></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_nested), r"\frac{\frac{1}{2}+x}{3}")
+
+        # Radicals (hidden degree & explicit degree)
+        el_sqrt = _xml(
+            "<m:oMath><m:rad><m:radPr><m:degHide m:val='1'/></m:radPr>"
+            "<m:deg><m:r><m:t>2</m:t></m:r></m:deg>"
+            "<m:e><m:r><m:t>x+1</m:t></m:r></m:e></m:rad></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_sqrt), r"\sqrt{x+1}")
+
+        el_cbrt = _xml(
+            "<m:oMath><m:rad>"
+            "<m:deg><m:r><m:t>3</m:t></m:r></m:deg>"
+            "<m:e><m:r><m:t>8x</m:t></m:r></m:e></m:rad></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_cbrt), r"\sqrt[3]{8x}")
+
+        # Scripts: sSup, sSub, sSubSup
+        el_sup = _xml("<m:oMath><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath>")
+        self.assertEqual(lwf.omml_to_latex(el_sup), "x^{2}")
+
+        el_sub = _xml("<m:oMath><m:sSub><m:e><m:r><m:t>a</m:t></m:r></m:e><m:sub><m:r><m:t>n+1</m:t></m:r></m:sub></m:sSub></m:oMath>")
+        self.assertEqual(lwf.omml_to_latex(el_sub), "a_{n+1}")
+
+        el_subsup = _xml(
+            "<m:oMath><m:sSubSup>"
+            "<m:e><m:r><m:t>x</m:t></m:r></m:e>"
+            "<m:sub><m:r><m:t>1</m:t></m:r></m:sub>"
+            "<m:sup><m:r><m:t>2</m:t></m:r></m:sup>"
+            "</m:sSubSup></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_subsup), "x_{1}^{2}")
+
+        # Delimiters (default parens, custom sepChr, abs)
+        el_delim = _xml("<m:oMath><m:d><m:e><m:r><m:t>x+1</m:t></m:r></m:e></m:d></m:oMath>")
+        self.assertEqual(lwf.omml_to_latex(el_delim), "(x+1)")
+
+        el_sep = _xml(
+            "<m:oMath><m:d>"
+            '<m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/><m:sepChr m:val=","/></m:dPr>'
+            "<m:e><m:r><m:t>a</m:t></m:r></m:e>"
+            "<m:e><m:r><m:t>b</m:t></m:r></m:e>"
+            "</m:d></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_sep), "[a,b]")
+
+        # System of equations via <m:d>{ + <m:eqArr>
+        el_sys = _xml(
+            "<m:oMath><m:d>"
+            '<m:dPr><m:begChr m:val="{"/><m:endChr m:val=""/></m:dPr>'
+            "<m:e><m:eqArr>"
+            "<m:e><m:r><m:t>x+y=5</m:t></m:r></m:e>"
+            "<m:e><m:r><m:t>2x−y=1</m:t></m:r></m:e>"
+            "</m:eqArr></m:e>"
+            "</m:d></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_sys), r"\begin{cases}x+y=5 \\ 2x-y=1\end{cases}")
+
+        # Standalone <m:eqArr> & <m:m>
+        el_eqarr = _xml(
+            "<m:oMath><m:eqArr>"
+            "<m:e><m:r><m:t>x=2</m:t></m:r></m:e>"
+            "<m:e><m:r><m:t>y=3</m:t></m:r></m:e>"
+            "</m:eqArr></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_eqarr), r"x=2 \\ y=3")
+
+        el_mat = _xml(
+            "<m:oMath><m:d><m:e><m:m>"
+            "<m:mr><m:e><m:r><m:t>1</m:t></m:r></m:e><m:e><m:r><m:t>2</m:t></m:r></m:e></m:mr>"
+            "<m:mr><m:e><m:r><m:t>3</m:t></m:r></m:e><m:e><m:r><m:t>4</m:t></m:r></m:e></m:mr>"
+            "</m:m></m:e></m:d></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_mat), r"\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}")
+
+        # nary, acc, bar, func, box
+        el_sum = _xml(
+            "<m:oMath><m:nary>"
+            '<m:naryPr><m:chr m:val="∑"/></m:naryPr>'
+            "<m:sub><m:r><m:t>i=1</m:t></m:r></m:sub>"
+            "<m:sup><m:r><m:t>n</m:t></m:r></m:sup>"
+            "<m:e><m:r><m:t>i</m:t></m:r></m:e>"
+            "</m:nary></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_sum), r"\sum_{i=1}^{n} i")
+
+        el_acc_bar = _xml(
+            "<m:oMath>"
+            '<m:acc><m:accPr><m:chr m:val="\u0304"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>'
+            "<m:r><m:t>+</m:t></m:r>"
+            '<m:acc><m:accPr><m:chr m:val="\u0302"/></m:accPr><m:e><m:r><m:t>y</m:t></m:r></m:e></m:acc>'
+            "<m:r><m:t>+</m:t></m:r>"
+            '<m:acc><m:accPr><m:chr m:val="\u20d7"/></m:accPr><m:e><m:r><m:t>a</m:t></m:r></m:e></m:acc>'
+            "<m:r><m:t>+</m:t></m:r>"
+            '<m:acc><m:accPr><m:chr m:val="\u0307"/></m:accPr><m:e><m:r><m:t>z</m:t></m:r></m:e></m:acc>'
+            "</m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_acc_bar), r"\bar{x}+\hat{y}+\vec{a}+\dot{z}")
+
+        el_bars = _xml(
+            "<m:oMath>"
+            '<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e><m:r><m:t>AB</m:t></m:r></m:e></m:bar>'
+            "<m:r><m:t>,</m:t></m:r>"
+            '<m:bar><m:barPr><m:pos m:val="bot"/></m:barPr><m:e><m:r><m:t>CD</m:t></m:r></m:e></m:bar>'
+            "</m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_bars), r"\overline{AB},\underline{CD}")
+
+        el_func = _xml(
+            "<m:oMath><m:func>"
+            "<m:fName><m:r><m:t>sin</m:t></m:r></m:fName>"
+            "<m:e><m:r><m:t>x</m:t></m:r></m:e>"
+            "</m:func></m:oMath>"
+        )
+        self.assertEqual(lwf.omml_to_latex(el_func), r"\sin x")
+
+        # Unicode operator mapping
+        el_uni = _xml("<m:oMath><m:r><m:t>∵a×b÷c≤d≥e≠f±g∓h·∞+π+90°∠A△B⊥C∥D≈1∴2−1</m:t></m:r></m:oMath>")
+        ltx_uni = lwf.omml_to_latex(el_uni)
+        for token in (
+            r"\because",
+            r"\times",
+            r"\div",
+            r"\le",
+            r"\ge",
+            r"\ne",
+            r"\pm",
+            r"\mp",
+            r"\cdot",
+            r"\infty",
+            r"\pi",
+            r"^\circ",
+            r"\angle",
+            r"\triangle",
+            r"\perp",
+            r"\parallel",
+            r"\approx",
+            r"\therefore",
+            "2-1",
+        ):
+            self.assertIn(token, ltx_uni)
+
+    def test_extract_paragraph_order_and_skip_fallback(self):
+        p_el = _xml(
+            "<w:p>"
+            "<w:r><w:t>见</w:t></w:r>"
+            "<w:hyperlink><w:r><w:t>例1</w:t></w:r></w:hyperlink>"
+            "<w:r><w:t>：</w:t></w:r>"
+            "<mc:AlternateContent>"
+            '<mc:Choice Requires="w14"><m:oMath><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></mc:Choice>'
+            "<mc:Fallback><w:r><w:t>SHOULD_NOT_APPEAR</w:t></w:r></mc:Fallback>"
+            "</mc:AlternateContent>"
+            "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>"
+            "<w:r><w:t>完成</w:t></w:r>"
+            "</w:p>"
+        )
+        txt = lwf.extract_paragraph_text_with_latex(p_el)
+        self.assertEqual(txt, r"见例1：$\frac{1}{2}$ $x$完成")
+        self.assertNotIn("SHOULD_NOT_APPEAR", txt)
+
+    def test_parse_document_bytes_extracts_bare_omml(self):
+        raw = _build_synthetic_jyeoo_docx()
+        # Sanity check: raw python-docx drops OMML
+        raw_doc = DocxDocument(io.BytesIO(raw))
+        self.assertEqual(raw_doc.paragraphs[0].text.strip(), "1. 解方程：。")
+
+        parsed = doc_studio.parse_document_bytes("synthetic_exam.docx", raw)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["formula_count"], 4)  # 3 in body + 1 in table cell
+        text = parsed["extracted_text"]
+        self.assertIn(r"$\frac{2x-1}{3}=1$", text)
+        self.assertIn("$x+1=5$", text)
+        self.assertIn(r"$\begin{cases}x+y=5 \\ 2x-y=1\end{cases}$", text)
+        self.assertIn(r"$\sqrt{\frac{9}{4}}$", text)
+
+    def test_ensure_docx_omml_quicklook_compat_idempotent_and_no_dup_parse(self):
+        raw = _build_synthetic_jyeoo_docx()
+        doc = DocxDocument(io.BytesIO(raw))
+
+        wrapped_1 = doc_studio.ensure_docx_omml_quicklook_compat(doc)
+        self.assertEqual(wrapped_1, 5)  # 3 body + 1 table + 1 header
+
+        # Idempotent re-run must wrap 0 additional elements and never double-wrap
+        wrapped_2 = doc_studio.ensure_docx_omml_quicklook_compat(doc)
+        self.assertEqual(wrapped_2, 0)
+
+        out_buf = io.BytesIO()
+        doc.save(out_buf)
+        wrapped_bytes = out_buf.getvalue()
+
+        # Verify zero bare <m:oMath> in BOTH document.xml and header1.xml, no nested AlternateContent,
+        # and <m:fPr><m:type m:val="bar"/> added + redundant <m:box> unwrapped
+        qa = lwf.inspect_docx_quality(wrapped_bytes)
+        self.assertTrue(qa["ok"], f"Unexpected docx QA issues: {qa}")
+        self.assertEqual(qa["total_omath"], 4)
+        self.assertEqual(qa["wrapped_alt_content"], 4)
+        self.assertEqual(qa["bare_omath"], 0)
+
+        with zipfile.ZipFile(io.BytesIO(wrapped_bytes)) as zf:
+            doc_root = etree.fromstring(zf.read("word/document.xml"))
+            self.assertEqual(len(doc_root.xpath(".//*[local-name()='box']")), 0)
+            for f_el in doc_root.xpath(".//*[local-name()='f']"):
+                t_els = f_el.xpath("./*[local-name()='fPr']/*[local-name()='type']")
+                self.assertTrue(t_els, "Missing <m:fPr><m:type/> on <m:f>")
+                self.assertEqual(t_els[0].get(f"{{{M_NS}}}val"), "bar")
+            # No nested AlternateContent
+            nested_ac = doc_root.xpath(".//*[local-name()='AlternateContent']//*[local-name()='AlternateContent']")
+            self.assertEqual(len(nested_ac), 0)
+            # 2D fraction & radical produced embedded transparent PNG fallbacks; simple equation got Cambria Math
+            media_pngs = [n for n in zf.namelist() if n.startswith("word/media/") and n.endswith(".png")]
+            self.assertGreaterEqual(len(media_pngs), 2)
+            fb_drawings = doc_root.xpath(".//*[local-name()='Fallback']//*[local-name()='drawing']")
+            self.assertGreaterEqual(len(fb_drawings), 2)
+            # Empty <m:fPr/> also receives <m:type m:val="bar"/>
+            empty_fpr_el = _xml("<m:oMath><m:f><m:fPr/><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>3</m:t></m:r></m:den></m:f></m:oMath>")
+            lwf._unwrap_redundant_omml_boxes(empty_fpr_el)
+            self.assertEqual(empty_fpr_el.xpath(".//*[local-name()='fPr']/*[local-name()='type']")[0].get(f"{{{M_NS}}}val"), "bar")
+            # Header also wrapped with 0 bare oMath
+            hdr_names = [n for n in zf.namelist() if n.startswith("word/header") and n.endswith(".xml")]
+            self.assertTrue(hdr_names)
+            for hn in hdr_names:
+                h_root = etree.fromstring(zf.read(hn))
+                bare_h = h_root.xpath(".//*[local-name()='oMath' and not(ancestor::*[local-name()='AlternateContent'])]")
+                self.assertEqual(len(bare_h), 0)
+
+        # Parsing wrapped docx must NOT duplicate formulas from <mc:Fallback>!
+        parsed_before = doc_studio.parse_document_bytes("before.docx", raw)
+        parsed_after = doc_studio.parse_document_bytes("after.docx", wrapped_bytes)
+        self.assertEqual(parsed_after["extracted_text"], parsed_before["extracted_text"])
+        self.assertEqual(parsed_after["formula_count"], parsed_before["formula_count"])
+
+        # End-to-end `_apply_docx_edits` (called by `edit_docx_in_place`) wraps all bare OMML
+        edited_bytes, stats = doc_studio._apply_docx_edits(raw, {"remove_answers": "none"})
+        self.assertEqual(stats["wrapped_omml_fallbacks"], 5)
+        self.assertEqual(lwf.inspect_docx_quality(edited_bytes)["bare_omath"], 0)
+
+    def test_sandbox_ast_allows_verify_prelude(self):
+        doc_studio._validate_sandbox_ast(lwf._SYMPY_VERIFY_PRELUDE)
+
+    @unittest.skipIf(sp is None, "sympy not installed in this Python interpreter")
+    def test_sympy_core_helpers_and_batch_verify(self):
+        x, y = sp.symbols("x y")
+        # 56b31cab: mutual inverse reparameterization
+        sol_y_free = {x: 1 - y, y: y}
+        self.assertTrue(lwf.edupi_solutions_equivalent(sol_y_free, {"x": x, "y": 1 - x}, ["x", "y"], [x, y]))
+        self.assertTrue(lwf.edupi_solutions_equivalent(sol_y_free, {"x": 1 - y, "y": y}, ["x", "y"], [x, y]))
+        self.assertFalse(lwf.edupi_solutions_equivalent(sol_y_free, {"x": 0, "y": 1}, ["x", "y"], [x, y]))
+        self.assertFalse(lwf.edupi_solutions_equivalent(sol_y_free, {"x": x, "y": 2 - x}, ["x", "y"], [x, y]))
+
+        # 7aa7846e: monic nonzero polynomial factors modulo scalar multiples
+        self.assertEqual(
+            lwf.edupi_norm_nonzero_factors([2 * y], (x, y)),
+            lwf.edupi_norm_nonzero_factors([-5 * y ** 2], (x, y)),
+        )
+        self.assertEqual(
+            lwf.edupi_norm_nonzero_factors([3 * x - 6 * y], (x, y)),
+            lwf.edupi_norm_nonzero_factors([6 * y - 3 * x], (x, y)),
+        )
+        self.assertEqual(lwf.edupi_norm_nonzero_factors([7], (x, y)), frozenset())
+        self.assertNotEqual(
+            lwf.edupi_norm_nonzero_factors([x * y], (x, y)),
+            lwf.edupi_norm_nonzero_factors([x], (x, y)),
+        )
+
+        # Verify _run_sympy_batch_verify preloads both helpers and passes sandbox AST validation
+        def _fake_sandbox(code: str):
+            doc_studio._validate_sandbox_ast(code)
+            env = {"sp": sp}
+            exec(compile(code, "<test-sandbox>", "exec"), env, env)
+            return {"ok": True, "result": json.dumps(env.get("result"))}
+
+        plan = {
+            "sections": [
+                {
+                    "heading": "一、测试",
+                    "items": [
+                        {
+                            "num": "1",
+                            "kind": "calc",
+                            "verify_py": "ans = edupi_solutions_equivalent({x: 1-y, y: y}, {'x': x, 'y': 1-x}, ['x','y'], [x,y])",
+                            "answer": "True",
+                        },
+                        {
+                            "num": "2",
+                            "kind": "calc",
+                            "verify_py": "ans = (edupi_norm_nonzero_factors([2*y], (x, y)) == edupi_norm_nonzero_factors([-3*y], (x, y)))",
+                            "answer": "True",
+                        },
+                    ],
+                }
+            ]
+        }
+        passed, total, rep = lwf._run_sympy_batch_verify(plan, _fake_sandbox)
+        self.assertEqual((passed, total), (2, 2))
+        self.assertEqual([r["computed"] for r in rep], ["True", "True"])
+
+    def test_reconcile_sympy_answer_variants(self):
+        # Single negative fraction repair
+        it1 = {"kind": "calc", "stem": "解方程", "answer": r"$x = \dfrac{3}{4}$"}
+        st1, _ = lwf.reconcile_sympy_answer(it1, "-3/4")
+        self.assertEqual(st1, "repaired")
+        self.assertEqual(it1["answer"], r"$x = -\dfrac{3}{4}$")
+
+        # Single negative fraction match
+        it1_ok = {"kind": "calc", "stem": "解方程", "answer": r"$x = -\dfrac{3}{4}$"}
+        self.assertEqual(lwf.reconcile_sympy_answer(it1_ok, "-3/4")[0], "matched")
+
+        # Multiple roots match (different order & separators)
+        it_mr_ok = {"kind": "calc", "stem": "解方程", "answer": "$x_1 = 3, x_2 = -2$"}
+        self.assertEqual(lwf.reconcile_sympy_answer(it_mr_ok, "[-2, 3]")[0], "matched")
+        it_mr_semi = {"kind": "fill", "stem": "求根", "answer": "3; -2"}
+        self.assertEqual(lwf.reconcile_sympy_answer(it_mr_semi, "{-2, 3}")[0], "matched")
+        it_mr_pm = {"kind": "calc", "stem": "解方程", "answer": r"$x = \pm 2$"}
+        self.assertEqual(lwf.reconcile_sympy_answer(it_mr_pm, "[-2, 2]")[0], "matched")
+
+        # Multiple roots repair when claimed is wrong
+        it_mr_bad = {"kind": "calc", "stem": "解方程", "answer": "$x_1 = 2, x_2 = -3$"}
+        st_mr, _ = lwf.reconcile_sympy_answer(it_mr_bad, "[-2, 3]")
+        self.assertEqual(st_mr, "repaired")
+        self.assertIn("-2", it_mr_bad["answer"])
+        self.assertIn("3", it_mr_bad["answer"])
+
+        # Choice question matching & repair & mismatch
+        it_ch_fix = {"kind": "choice", "options": ["1", "2", r"$\dfrac{3}{2}$", "4"], "answer": "A"}
+        st_cf, _ = lwf.reconcile_sympy_answer(it_ch_fix, "3/2")
+        self.assertEqual(st_cf, "repaired")
+        self.assertEqual(it_ch_fix["answer"], "C")
+
+        it_ch_miss = {"kind": "choice", "options": ["1", "2", "3", "4"], "answer": "B"}
+        st_cm, _ = lwf.reconcile_sympy_answer(it_ch_miss, "99")
+        self.assertEqual(st_cm, "option_mismatch")
+        self.assertEqual(it_ch_miss["answer"], "B")
+
+        if sp is not None:
+            # Symbolic equivalence & repair
+            it_sym_ok = {"kind": "fill", "stem": "化简", "answer": "$1 + 2x$"}
+            self.assertEqual(lwf.reconcile_sympy_answer(it_sym_ok, "2*x + 1")[0], "matched")
+
+            it_sym_bad = {"kind": "fill", "stem": "化简", "answer": "$2x + 5$"}
+            st_sb, _ = lwf.reconcile_sympy_answer(it_sym_bad, "2*x + 1")
+            self.assertEqual(st_sb, "repaired")
+            self.assertIn("2 x + 1", it_sym_bad["answer"])
+
+            # Parametric dict equivalence
+            it_par = {"kind": "essay", "stem": "解方程组", "answer": "$x = x, y = 1 - x$"}
+            self.assertEqual(lwf.reconcile_sympy_answer(it_par, "{x: 1 - y, y: y}")[0], "matched")
+
+    def test_honest_verifier_summary_text(self):
+        forbidden = ("答案全部一致", "其余题结构完整", "文字内容已检查完整")
+        s_partial, h_partial = lwf.build_verifier_summary(total_items=5, total_chk=3, passed_cnt=3, failed_cnt=0, repaired_answers=0)
+        self.assertEqual(s_partial, "已自动验算 3/5 题，另有 2 题未提供验算脚本（待人工复核）")
+        self.assertEqual(h_partial, "3/5 题已验算")
+        for bad in forbidden:
+            self.assertNotIn(bad, s_partial)
+
+        s_zero, h_zero = lwf.build_verifier_summary(total_items=4, total_chk=0, passed_cnt=0, failed_cnt=0, repaired_answers=0)
+        self.assertEqual(s_zero, "已自动验算 0/4 题，另有 4 题未提供验算脚本（待人工复核）")
+        self.assertEqual(h_zero, "0/4 题待复核")
+        for bad in forbidden:
+            self.assertNotIn(bad, s_zero)
+
+        s_rep, _ = lwf.build_verifier_summary(total_items=5, total_chk=4, passed_cnt=3, failed_cnt=1, repaired_answers=2)
+        self.assertIn("自动修正 2 处", s_rep)
+        self.assertIn("待人工复核", s_rep)
+        for bad in forbidden:
+            self.assertNotIn(bad, s_rep)
+
+        s_all, _ = lwf.build_verifier_summary(total_items=5, total_chk=5, passed_cnt=5, failed_cnt=0, repaired_answers=0)
+        self.assertEqual(s_all, "已自动验算 5/5 题，全部验算一致")
+
+    def test_deterministic_pdf_and_docx_quality_inspectors(self):
+        fake_pdf = b"%PDF-1.5\n" + b"0" * 300
+        tex_bad = r"\begin{document}" + "\n姓名：________\n1. 解答：________\n" + r"\end{document}"
+        qa_pdf = lwf.inspect_pdf_quality(fake_pdf, tex_source=tex_bad, overfull_count=2, no_essay_underlines=True)
+        self.assertFalse(qa_pdf["ok"])
+        self.assertEqual(qa_pdf["overfull_count"], 2)
+        self.assertEqual(qa_pdf["leaked_underlines"], 1)  # header line excluded, body line caught
+
+        qa_empty = lwf.inspect_pdf_quality(b"", tex_source="", overfull_count=0)
+        self.assertTrue(qa_empty["is_empty"])
+        self.assertFalse(qa_empty["ok"])
+
+        # Dirty docx with bare oMath, leaked $...$, \dfrac, and ________
+        bad_doc = DocxDocument()
+        p = bad_doc.add_paragraph(r"计算 $x+1$ 和 \dfrac{1}{2} ________")
+        p._p.append(_xml("<m:oMath><m:r><m:t>y=2</m:t></m:r></m:oMath>"))
+        buf = io.BytesIO()
+        bad_doc.save(buf)
+        qa_docx = lwf.inspect_docx_quality(buf.getvalue(), no_essay_underlines=True)
+        self.assertFalse(qa_docx["ok"])
+        self.assertEqual(qa_docx["total_omath"], 1)
+        self.assertEqual(qa_docx["bare_omath"], 1)
+        self.assertGreaterEqual(qa_docx["leaked_dollar_math"], 1)
+        self.assertGreaterEqual(qa_docx["leaked_latex_macros"], 1)
+        self.assertEqual(qa_docx["leaked_underlines"], 1)
+
+    def test_step4_critic_max_pages_honest_vision_and_overfull_repair(self):
+        fake_pdf_v1 = b"%PDF-1.5\n" + b"A" * 300
+        fake_pdf_v2 = b"%PDF-1.5\n" + b"B" * 300
+        captured_max_pages: list[int] = []
+        compile_calls = {"n": 0}
+
+        def _fake_compile(_tex: str):
+            compile_calls["n"] += 1
+            if compile_calls["n"] == 1:
+                return {"ok": True, "pdf_bytes": fake_pdf_v1, "page_count": 4, "overfull_count": 2}
+            return {"ok": True, "pdf_bytes": fake_pdf_v2, "page_count": 4, "overfull_count": 0}
+
+        def _fake_render(_pdf: bytes, max_pages: int = 3, dpi: int = 110):
+            captured_max_pages.append(max_pages)
+            return [b"\x89PNG\r\n\x1a\nfake"] * 4
+
+        def _fake_llm(cfg, sys_prompt, user_content, **_kw):
+            if cfg.get("role") == "vision":
+                raise TimeoutError("request timed out")
+            return {"fixed_tex": r"\documentclass{ctexart}\begin{document}repaired\end{document}"}
+
+        uploaded: dict = {}
+
+        def _fake_upload(_cfg, **kw):
+            uploaded.update(kw)
+            return {"ok": True, "asset_id": "test-asset"}
+
+        body = {
+            "workspace_id": "ws-test",
+            "title": "合成数学练习",
+            "content_markdown": "1. 计算 $1+1$",
+            "output_format": "latex_pdf",
+            "llm_cfg": {"api_key": "test-key", "role": "text"},
+            "vision_cfg": {"api_key": "test-vkey", "role": "vision"},
+        }
+        with (
+            mock.patch.object(lwf, "compile_xelatex_pdf", side_effect=_fake_compile),
+            mock.patch.object(lwf, "render_pdf_pages_png", side_effect=_fake_render),
+            mock.patch.object(lwf, "_call_llm_json", side_effect=_fake_llm),
+        ):
+            events = list(
+                lwf.run_teaching_doc_workflow_stream(
+                    cfg={},
+                    body=body,
+                    resolve_spec_fn=lambda _b: {"page_layout": "a4_portrait", "margins_cm": {"top": 2}, "no_essay_underlines": True},
+                    build_docx_fn=lambda _b: (b"", ""),
+                    run_python_fn=lambda _c: {"ok": True, "result": "[]"},
+                    upload_asset_fn=_fake_upload,
+                    safe_filename_fn=lambda name, ext: f"{name}.{ext}",
+                )
+            )
+
+        self.assertEqual(captured_max_pages, [6])
+        final_ev = events[-1]
+        critic_stage = final_ev["workflow"]["stages"][3]
+        self.assertEqual(critic_stage["status"], "repaired")
+        self.assertIn("视觉审图超时，仅完成结构核查", critic_stage["detail"])
+        self.assertNotIn("视觉质检通过", critic_stage["summary"])
+        self.assertEqual(uploaded["content_bytes"], fake_pdf_v2)
+
+    def test_step4_critic_no_vision_fallback_and_word_qa(self):
+        fake_pdf_orig = b"%PDF-1.5\n" + b"X" * 300
+        uploaded_pdf: dict = {}
+
+        # Case 1: no vision_cfg + overfull=2 where LLM repair throws -> keeps original PDF honestly
+        with (
+            mock.patch.object(lwf, "compile_xelatex_pdf", return_value={"ok": True, "pdf_bytes": fake_pdf_orig, "page_count": 2, "overfull_count": 2}),
+            mock.patch.object(lwf, "render_pdf_pages_png", return_value=[b"\x89PNG\r\n\x1a\n"] * 2),
+            mock.patch.object(lwf, "_call_llm_json", side_effect=RuntimeError("llm down")),
+        ):
+            events = list(
+                lwf.run_teaching_doc_workflow_stream(
+                    cfg={},
+                    body={
+                        "workspace_id": "ws-test",
+                        "title": "回退测试",
+                        "content_markdown": "1. 计算 $2+2$",
+                        "output_format": "latex_pdf",
+                        "llm_cfg": {"api_key": "k"},
+                    },
+                    resolve_spec_fn=lambda _b: {"page_layout": "a4_portrait", "margins_cm": {"top": 2}, "no_essay_underlines": True},
+                    build_docx_fn=lambda _b: (b"", ""),
+                    run_python_fn=lambda _c: {"ok": True, "result": "[]"},
+                    upload_asset_fn=lambda _cfg, **kw: uploaded_pdf.update(kw) or {"ok": True},
+                    safe_filename_fn=lambda name, ext: f"{name}.{ext}",
+                )
+            )
+        cs = events[-1]["workflow"]["stages"][3]
+        self.assertEqual(cs["status"], "done")
+        self.assertIn("已完成结构与公式核查（未启用视觉审图）", cs["detail"])
+        self.assertNotIn("视觉质检通过", cs["summary"])
+        self.assertEqual(uploaded_pdf["content_bytes"], fake_pdf_orig)
+
+        # Case 2: Vision Critic pass=False with issues (even with overfull=0) triggers LLM TeX repair
+        fake_pdf_fixed = b"%PDF-1.5\n" + b"Y" * 300
+        comp_seq = iter([
+            {"ok": True, "pdf_bytes": fake_pdf_orig, "page_count": 2, "overfull_count": 0},
+            {"ok": True, "pdf_bytes": fake_pdf_fixed, "page_count": 2, "overfull_count": 0},
+        ])
+        uploaded_v: dict = {}
+
+        def _fake_llm_v(cfg, _sys, _usr, **_kw):
+            if cfg.get("role") == "vision":
+                return {"pass": False, "score": 68, "summary": "第2页长公式靠边", "blank_scale_adjust": 1.0, "issues": ["第2页公式溢出右边距"]}
+            return {"fixed_tex": r"\documentclass{ctexart}\begin{document}fixed\end{document}"}
+
+        with (
+            mock.patch.object(lwf, "compile_xelatex_pdf", side_effect=lambda _t: next(comp_seq)),
+            mock.patch.object(lwf, "render_pdf_pages_png", return_value=[b"\x89PNG\r\n\x1a\n"] * 2),
+            mock.patch.object(lwf, "_call_llm_json", side_effect=_fake_llm_v),
+        ):
+            ev_v = list(
+                lwf.run_teaching_doc_workflow_stream(
+                    cfg={},
+                    body={
+                        "workspace_id": "ws-test",
+                        "title": "视觉精修测试",
+                        "content_markdown": "1. 计算 $3+3$",
+                        "output_format": "latex_pdf",
+                        "llm_cfg": {"api_key": "k", "role": "text"},
+                        "vision_cfg": {"api_key": "vk", "role": "vision"},
+                    },
+                    resolve_spec_fn=lambda _b: {"page_layout": "a4_portrait", "margins_cm": {"top": 2}, "no_essay_underlines": True},
+                    build_docx_fn=lambda _b: (b"", ""),
+                    run_python_fn=lambda _c: {"ok": True, "result": "[]"},
+                    upload_asset_fn=lambda _cfg, **kw: uploaded_v.update(kw) or {"ok": True},
+                    safe_filename_fn=lambda name, ext: f"{name}.{ext}",
+                )
+            )
+        self.assertEqual(ev_v[-1]["workflow"]["stages"][3]["status"], "repaired")
+        self.assertEqual(uploaded_v["content_bytes"], fake_pdf_fixed)
+
+        # Case 3: Word output reports exact bare/wrapped counts honestly
+        raw_jyeoo = _build_synthetic_jyeoo_docx()
+        ev_w = list(
+            lwf.run_teaching_doc_workflow_stream(
+                cfg={},
+                body={
+                    "workspace_id": "ws-test",
+                    "title": "Word质检测试",
+                    "content_markdown": "1. 测试",
+                    "output_format": "word_docx",
+                },
+                resolve_spec_fn=lambda _b: {"no_essay_underlines": True},
+                build_docx_fn=lambda _b: (raw_jyeoo, "合成测试文档"),
+                run_python_fn=lambda _c: {"ok": True, "result": "[]"},
+                upload_asset_fn=lambda _cfg, **kw: {"ok": True},
+                safe_filename_fn=lambda name, ext: f"{name}.{ext}",
+            )
+        )
+        ws = ev_w[-1]["workflow"]["stages"][3]
+        self.assertIn("裸公式 4 处", ws["detail"])
+        self.assertIn("未启用视觉审图", ws["summary"])
+        self.assertNotIn("检查通过", ws["summary"])
+
+    def test_jyeoo_nested_omath_inside_w_r(self):
+        """Real Jyeoo .docx exports nest <m:oMath> inside <w:r>; ensure extraction & non-nested QuickLook wrap."""
+        from lxml import etree as _et
+        import docx as _docx
+        import io as _io
+
+        doc = _docx.Document()
+        p = doc.add_paragraph()
+        p._p.append(
+            _et.fromstring(
+                '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+                ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+                '<w:t>解方程</w:t>'
+                '<m:oMath><m:f><m:num><m:r><m:t>x-1</m:t></m:r></m:num>'
+                '<m:den><m:r><m:t>2</m:t></m:r></m:den></m:f><m:r><m:t>=1</m:t></m:r></m:oMath>'
+                '<w:t>的解为</w:t>'
+                '</w:r>'
+            )
+        )
+        extracted = lwf.extract_paragraph_text_with_latex(p._p)
+        self.assertIn(r"$\frac{x-1}{2}=1$", extracted)
+        self.assertIn("解方程", extracted)
+        self.assertIn("的解为", extracted)
+
+        ds = _load_doc_studio_module()
+        wrapped = ds.ensure_docx_omml_quicklook_compat(doc)
+        self.assertEqual(wrapped, 1)
+        # Ensure zero nested <w:r> inside <w:r>
+        nested_runs = p._p.xpath(".//*[local-name()='r']//*[local-name()='r' and namespace-uri()='http://schemas.openxmlformats.org/wordprocessingml/2006/main']")
+        self.assertEqual(len(nested_runs), 0)
+        buf = _io.BytesIO()
+        doc.save(buf)
+        q = lwf.inspect_docx_quality(buf.getvalue())
+        self.assertEqual(q["total_omath"], 1)
+        self.assertEqual(q["bare_omath"], 0)
+        self.assertEqual(q["wrapped_alt_content"], 1)
+        # Re-extract after wrap must preserve text without duplicating formula
+        doc2 = _docx.Document(_io.BytesIO(buf.getvalue()))
+        re_ext = lwf.extract_paragraph_text_with_latex(doc2.paragraphs[0]._p)
+        self.assertEqual(re_ext.count(r"\frac{x-1}{2}"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

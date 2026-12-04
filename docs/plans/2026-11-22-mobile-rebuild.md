@@ -1868,6 +1868,50 @@
   - App Store Connect 端 `1.0.0 (63)` 已完成上传并进入苹果服务端处理阶段，需等待苹果处理完毕后方可安装。
   - 703 班家长会汇总快照截至 `2026-10-14`（已超 14 天），页面已显式标黄提示，开会前需重新同步最新学情。
 
+### M73 菁优 Word 解析与默认 PDF × iOS 预览返回键 × 真验算质检 × Agent Bucket Space × 智学网 L4 联动（TestFlight `1.0.0 (64)` 已归档待上传，2026-12-04）
+- **状态**：**云端迁移、接口部署、`/usr/local/bin/` 文档服务同步、Agent Bucket Space 索引与每日备份定时器、隔离测试空间端到端验收、真实 48 公式回归及 Release `.xcarchive` 归档均已完成；TestFlight `exportArchive` 因本机 Xcode Team `BY3XZG2839` Apple 账号会话过期暂为外部阻塞（`edupi.app_releases` Build `64` 暂未写入，待上传成功后写入）**。
+- **改动清单**：
+  1. **Word 公式提取、QuickLook 兼容与默认 LaTeX PDF 路由**（`scripts/edupi_latex_workflow.py`、`scripts/edupi-doc-studio.py`、`supabase/functions/edupi-mobile-chat/harness.ts`）：
+     - 新增 `omml_to_latex()` 与 `extract_paragraph_text_with_latex()`（兼容标准 `<w:p><m:oMath>` 与菁优网/WPS/Aspose 导出的 **`<w:r><m:oMath>`** 嵌套结构，只读 `<mc:Choice>` 跳过 `<mc:Fallback>`），接入 `parse_document_bytes()` 并返回 `formula_count`。
+     - 新增 `ensure_docx_omml_quicklook_compat()` 接入 `_apply_docx_edits()`：幂等包裹裸 `<m:oMath>`/`<m:oMathPara>` 为 `<mc:AlternateContent>`（240DPI 透明 PNG / Cambria Math 兜底）；遇到 `<w:r><m:oMath>` 时自动拆 run 并提升到 `<w:p>` 层，避免非法 `<w:r>` 嵌套。
+     - `harness.ts` 新增 `userExplicitlyRequestedWordOutput()`（先剥离附件名与正文标记，避免把上传 `.docx` 文件名误判为输出 Word 需求）；未显式要求可编辑 Word 时，`edupi_edit_docx` 在运行时自动解析公式并重定向到 `/workflow/teaching-doc` 输出 `latex_pdf`（使用教师 `edupi-exam.cls`/`edupi-handout.cls`）。
+     - 修复部署路径漂移：确认 `edupi-doc-studio.service` 真实入口为 `/usr/local/bin/edupi-doc-studio.py`，已同步两份脚本至 `/usr/local/bin/` 并在 `/srv/edupi-doc-studio/` 建立软链。
+  2. **iOS 文件预览无返回键修复**（`mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudio.{podspec,Module.swift}`、`index.ts`、`ChatFileCard.tsx`、`zhixue.tsx`、`GlobalAppControlHost.tsx`、`InAppBrowserSheet.tsx`、`chat.tsx`）：
+     - 引入原生 `QuickLook` 框架，新增 `LockedNavBarNavigationController`（拦截隐藏导航栏行为）与 `EduPiQuickLookPresenter`（不透明顶栏、左侧常显「返回」、右侧系统分享含 iPad popover、覆于最顶层 `UIViewController` 之上），导出 `previewLocalFile(uri, title)`。
+     - 全仓移除裸 `ExpoFile.preview()`（改用 `previewLocalFile` + `Sharing.shareAsync` 兜底）；`zhixue.tsx` 3 处 PDF/ZIP 外部 Safari 跳转改为全屏 `WebBrowser.openBrowserAsync(..., dismissButtonStyle: 'close')`；修复 `GlobalAppControlHost` 弹窗叠层、`InAppBrowserSheet` iOS 最小安全区 `44pt` 与 `chat.tsx` 返回兜底。
+  3. **多步骤真验算与真版面质检**（`scripts/edupi_latex_workflow.py`、`scripts/test_m73_doc_pipeline.py`）：
+     - 移植核心仓 `56b31cab`/`7aa7846e` 的 `edupi_solutions_equivalent()` 与 `edupi_norm_nonzero_factors()`；`reconcile_sympy_answer()` 支持分数/负分数、多根/集合/`\pm`、含参解、符号化简与选择题选项核对。
+     - `build_verifier_summary()` 诚实汇报未验算题数，不再对跳过/缺脚本题目伪造「答案全部一致」。
+     - Step 4 Critic 升级至最多 6 页 PDF 渲染、新增确定性 PDF/Word 质量检查（`overfull`、残留 `$...$` / LaTeX 命令 / 裸 `<m:oMath>` / 下划线泄漏）、在 `overfull >= 2` 或审图不通过时触发 1 轮 TeX 源码修复并保留原 PDF 回退，未启用或超时时诚实标注原因。
+  4. **腾讯云 Agent Bucket Space 全量启用与每日备份**（`supabase/migrations/20261204203000_edupi_l4_chains_and_bucket_spaces.sql`、`bucket-spaces.ts`、`scripts/edupi-bucket-indexer.py`、`scripts/edupi-cos-backup.sh`）：
+     - 在 `6564-edupi-d8geoqfscac30a9f4-1304959796`（`ap-shanghai`）建立 9 个原生顶层 Space 目录（`edupi-ws-03993cf6/{materials,deliverables,recordings,studios,zhixue,trash}/` + `backups/postgres/`）；记录 `native_space_dir_ready=true, native_quota_api_supported=false`（腾讯云增强 `?space-quota` 接口返回 `400 InvalidArgument`，配额改由 `edupi.bucket_spaces` 管理）。
+     - 6 并发索引器入库 SHA-256 去重、OMML→LaTeX 全文与 PDF 文本（清洗 `\x00` 控制字符）、分块与主题标签；支持 `search_bucket_knowledge` 对话检索工具、软删除回收站/恢复、配额调整及班务 JSON 版本快照归档。
+     - 部署并启用 `edupi-cos-backup.timer`（每日 `03:30 CST / 19:30 UTC`，14 天保留），完成首次 `pg_dump --schema=edupi | gzip -9` 上云测试。
+  5. **智学网作业扫描 L4 自动联动与感知流**（`l4-homework-chain.ts`、`l4-engine.ts`、`index.ts`、`scripts/edupi-local-perception-feeder.py`）：
+     - `zhixue_sync` 与每小时定时巡检自动解析最新作业扫描快照：兼容班级别名（`3班`↔`703班`↔`七(3)班`，防止跨年级误匹配 `703`↔`803`）、拆分未交/待订正（`<60%`）/需巩固（`60–74%`）/优秀（`≥85%`）、剔除 `作图-` 薄弱点、识别最近 5 次连续缺交/低分预警（`≥2` 次）。
+     - 生成 6 项按教师反馈权重排序（`edupi.l4_feedback_weights`）的联动项：`sync_points`（按 `batch_id` 幂等入账与一键撤销）、`generate_variant_pdf`（拉取云空间参考片段生成黑白印刷 PDF）、`parent_drafts`（单人无串名草稿，`external_send=false`）、`append_comment_evidence`、`refresh_meeting_snapshot`（强制零姓名校验）、`create_followup_task`（写入真实 `edupi.reminder_notifications`，对接既有 APNs 提醒定时器，次日 `07:45 CST`）。
+     - 每小时 L4 扫描过滤至活跃工作区（`3/32`，跳过 `29` 个空测试空间）；清理 `l4-engine.ts` 残留「80% 初稿，点开微调就能交」话术，修正小测/练习卷误归类为 `admin_report (docx)` 的问题；新增 `l4_ingest_external_event` 外部感知桥接接口与本机桌面/钉钉感知脚本 `scripts/edupi-local-perception-feeder.py`。
+  6. **手机端原生界面**（`mobile/src/api/l4AndSpace.ts`、`homework-action.tsx`、`cloud-space.tsx`、`_layout.tsx`、`homeroom.tsx`、`workbench.tsx`、`app.json` Build `64`、`releaseNotes.ts`）：
+     - 新增「作业联动」与「云空间」原生页面，挂接至班主任页（已绑定/未绑定双状态）与工作台页，统一使用 `previewLocalFile` 预览文件；全页保持纯事实克制文案（零内部黑话与营销话术）。
+- **验证证据（2026-12-04）**：
+  - Node 单元测试 `49/49` 通过（含 `m73-l4-and-space.test.mjs` `3/3`、`contract-alignment.test.mjs` `10/10`、`classroomStudioLogic.test.mjs` `8/8` 等）。
+  - Python 单元测试 `13/13` 通过（`/opt/anaconda3/bin/python3 -B scripts/test_m73_doc_pipeline.py`，含 `<w:r><m:oMath>` 嵌套专项测试）；`edupi-bucket-indexer.py`、`edupi-local-perception-feeder.py` AST 通过；`edupi-cos-backup.sh` `bash -n` 通过。
+  - 手机端与原生检查：`swiftc -parse`、`ruby -c`、iOS Simulator SDK `swiftc -typecheck`、`npx tsc --noEmit`、`npx expo lint --max-warnings 0` 全部 `0` 错误 `0` 警告。
+  - 真实 19:09 菁优 `.docx`（`art-gen-31189fc66d07`，`16,780B`，只读内存回归）：`POST /parse/document` 返回 `formula_count=48`、`dollar_pairs=48`、`char_count` `1219 → 2365`；`ensure_docx_omml_quicklook_compat` 包装 `48/48`（`bare=0`、`nested_w_r=0`、内嵌 `40` 张透明 PNG、二次幂等返回 `0`、重解析字符完全一致）；`edupi-exam.cls` XeLaTeX 编译 `35,740B`（`overfull=0`）。
+  - Agent Bucket 实跑：9 个 COS Space 目录 `ok=True`；`56` 个有效对象（`13.70 MB`、`749` 公式，其中 `13` 份 `.docx` 含 LaTeX `\frac` 全文）已入库；`5` 份班务快照已上传；`edupi-cos-backup.timer` `active`，首次备份 `backups/postgres/edupi-2026-12-04.sql.gz`（`1,512,659 B`，`sha12=b16a4c147bbc`）成功。
+  - 线上隔离 QA（`30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`，全虚构姓名）实测 `M73_QA_E2E_ALL_PASSED`：检测→积分入账/幂等/撤销/反馈权重→评语沉淀→零姓名家长会刷新→`reminder_notifications` 真实落库→外部感知写入→云空间搜索/回收站/恢复/配额调整全过，测后 `REMAINING_QA_ROWS=0`。
+  - 主工作区只读/待确认核对：生成最近 3 次真实 `703班` 作业联动（均为待确认项，未自动修改班务数据）；云空间检索 `去分母` 命中 `18` 条；本机感知刷新 `last_desktop_sync_at = 2026-12-04 20:33:15 CST`；L4 定时扫描活跃工作区 `3/32`。
+  - 隐私与安全扫描（30 个变更文件对照线上 52 名真实学生名册）：`real_name_hits=0`、`diff_secrets=0`、`untracked_secrets=[]`、`brand_hits=[]`、`jargon_hits=[]`。
+  - iOS 构建与清理：`expo prebuild` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / `1.0.0 (64)`）→ **`** ARCHIVE SUCCEEDED **`**；已删除 `mobile/ios/` 释放 **`701M`**（磁盘可用 `603Gi`）。
+- **待清理临时保留产物**：
+  - 路径：`/tmp/edupi-tf-archive-b64`（`237M`，含 `EduPi.xcarchive` 与 `ExportOptions.plist`）
+  - 用途：用户在 Xcode 重新登录 Team `BY3XZG2839` 后直接执行 `xcodebuild -exportArchive` 上传 TestFlight `1.0.0 (64)`（免 3 分钟重编）。
+  - 清理条件：TestFlight 上传成功并写入 `edupi.app_releases` Build `64` 后立即 `rm -rf /tmp/edupi-tf-archive-b64`。
+- **外部阻塞与未验证条件**：
+  - **外部阻塞**：`xcodebuild -exportArchive` 返回 `Failed to Use Accounts`（`BY3XZG2839` 的 Xcode Apple 账号会话已过期，与 Build 5/9/14 一致），需用户在 Xcode → Settings → Accounts 重新登录后上传。
+  - 实体 iPhone 安装 Build `64` 后的 QuickLook 常显「返回/分享」栏、「作业联动」与「云空间」触控与深浅色、真实上传菁优 `.docx` 后默认 PDF 端到端链路，以及次日腾讯云 `SMH-*` 试用期账单核对均待后续确认。
+
+
 
 
 

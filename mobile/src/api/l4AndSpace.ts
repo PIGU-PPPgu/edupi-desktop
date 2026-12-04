@@ -1,0 +1,504 @@
+import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config';
+import { EduPiApiError } from './contracts';
+import { getSupabaseClient } from './supabase';
+
+export type L4TriggerKind =
+  | 'zhixue_homework_scan'
+  | 'dingtalk_deadline'
+  | 'desktop_file'
+  | 'weak_signal_streak'
+  | 'pre_class_prep';
+
+export type L4ChainStatus =
+  | 'detected'
+  | 'notified'
+  | 'in_progress'
+  | 'follow_up_due'
+  | 'resolved'
+  | 'dismissed';
+
+export type L4ProposalId =
+  | 'sync_points'
+  | 'generate_variant_pdf'
+  | 'parent_drafts'
+  | 'append_comment_evidence'
+  | 'refresh_meeting_snapshot'
+  | 'create_followup_task';
+
+export type L4ProposalStatus = 'pending' | 'applied' | 'skipped' | 'undone';
+
+export interface TieredStudentItem {
+  name: string;
+  studentId?: string;
+  score?: number | null;
+  scoreRate?: number | null;
+  tier: string;
+  action: string;
+}
+
+export interface HomeworkWeakTopicItem {
+  topic: string;
+  avgScoreRate: number | null;
+  errorRate: number | null;
+  lowCount: number;
+}
+
+export interface HomeworkStreakAlertItem {
+  name: string;
+  kind: 'consecutive_missing' | 'consecutive_low';
+  count: number;
+  recentTitles: string[];
+  suggestion: string;
+}
+
+export interface HomeworkParentDraftItem {
+  name: string;
+  kind: 'missing' | 'retry';
+  text: string;
+}
+
+export interface L4ActionChainFacts {
+  homework_id?: string;
+  homework_title?: string;
+  deployed_at?: string;
+  class_name?: string;
+  subject_name?: string;
+  total_count?: number;
+  submitted_count?: number;
+  missing_count?: number;
+  submit_rate?: number;
+  avg_score?: number | null;
+  avg_score_rate?: number | null;
+  missing_students?: TieredStudentItem[];
+  retry_students?: TieredStudentItem[];
+  focus_students?: TieredStudentItem[];
+  excellent_students?: TieredStudentItem[];
+  ok_students?: TieredStudentItem[];
+  weak_topics?: HomeworkWeakTopicItem[];
+  streak_alerts?: HomeworkStreakAlertItem[];
+  snapshot_date?: string;
+}
+
+export interface L4ActionProposal {
+  id: L4ProposalId;
+  title: string;
+  summary: string;
+  status: L4ProposalStatus;
+  weight: number;
+  external_send: false;
+  payload: Record<string, unknown>;
+  result?: Record<string, unknown> | null;
+  applied_at?: string | null;
+}
+
+export interface L4ActionChain {
+  chain_id: string;
+  trigger_kind: L4TriggerKind;
+  source_ref: string;
+  class_name: string;
+  subject_name: string;
+  title: string;
+  summary: string;
+  status: L4ChainStatus;
+  priority: number;
+  facts_json: L4ActionChainFacts;
+  proposals_json: L4ActionProposal[];
+  next_followup_at?: string | null;
+  resolved_at?: string | null;
+  updated_at: string;
+}
+
+export interface L4ProposalWeight {
+  accepted_count: number;
+  skipped_count: number;
+  undone_count: number;
+  weight: number;
+}
+
+export interface L4PerceptionSummary {
+  inbox_count: number;
+  last_desktop_sync_at: string | null;
+  last_dingtalk_sync_at: string | null;
+}
+
+export interface L4ChainsResponse {
+  ok: true;
+  chains: L4ActionChain[];
+  weights: Record<string, L4ProposalWeight>;
+  latest_zhixue_sync: string | null;
+  perception: L4PerceptionSummary;
+  external_send: false;
+}
+
+export interface L4DetectChainsResponse {
+  ok: true;
+  created_count: number;
+  total_chains: number;
+  chains: L4ActionChain[];
+  external_send: false;
+}
+
+export interface L4ExecuteProposalOptions {
+  include_on_time?: boolean;
+  excellent_delta?: number;
+  on_time_delta?: number;
+  missing_delta?: number;
+  excluded_names?: string[];
+}
+
+export interface L4ExecuteProposalResponse {
+  ok: true;
+  chain: L4ActionChain;
+  result: Record<string, unknown>;
+  file_card?: string | null;
+  external_send: false;
+}
+
+export interface L4UndoProposalResponse {
+  ok: true;
+  chain: L4ActionChain;
+  reverted_count: number;
+  external_send: false;
+}
+
+export interface L4ChainUpdateResponse {
+  ok: true;
+  chain: L4ActionChain;
+  external_send: false;
+}
+
+export type BucketFolderFilter =
+  | 'all'
+  | 'materials'
+  | 'deliverables'
+  | 'recordings'
+  | 'studios'
+  | 'zhixue'
+  | 'trash'
+  | 'backups';
+
+export interface BucketSpaceSummary {
+  space_id: string;
+  bucket_name: string;
+  region: string;
+  quota_bytes: number;
+  used_bytes: number;
+  unique_bytes: number;
+  dedupe_saved_bytes: number;
+  active_file_count: number;
+  trashed_file_count: number;
+  duplicate_file_count: number;
+  native_space_dir_ready: boolean;
+  last_indexed_at: string | null;
+  last_backup_at: string | null;
+  last_backup_key: string | null;
+  last_backup_bytes: number | null;
+  last_studio_snapshot_at: string | null;
+}
+
+export interface BucketFileItem {
+  object_id: string;
+  space_id: string;
+  folder: string;
+  title: string;
+  file_name: string;
+  storage_key: string;
+  ext: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  is_duplicate: boolean;
+  duplicate_of_key: string | null;
+  formula_count: number;
+  page_count: number | null;
+  status: 'active' | 'trashed';
+  previous_folder: string | null;
+  trashed_at: string | null;
+  version_num: number;
+  tags_json: string[];
+  preview_snippet: string;
+  chunk_count: number;
+  indexed_at: string;
+  updated_at: string;
+  signed_url?: string | null;
+}
+
+export interface BucketSearchHit {
+  object_id: string;
+  title: string;
+  file_name: string;
+  folder: string;
+  storage_key: string;
+  ext: string;
+  mime_type: string;
+  size_bytes: number;
+  formula_count: number;
+  tags: string[];
+  score: number;
+  matched_snippet: string;
+  updated_at: string;
+  signed_url?: string | null;
+}
+
+export interface BucketSpaceResponse {
+  ok: true;
+  space: BucketSpaceSummary | null;
+  folder_counts: Record<string, number>;
+  files: BucketFileItem[];
+  hits: BucketSearchHit[] | null;
+  external_send: false;
+}
+
+export interface BucketObjectMutationResponse {
+  ok: true;
+  file: BucketFileItem;
+  space: BucketSpaceSummary | null;
+  external_send: false;
+}
+
+export interface BucketQuotaResponse {
+  ok: true;
+  space: BucketSpaceSummary;
+  external_send: false;
+}
+
+async function getAccessToken(forceRefresh = false): Promise<string> {
+  const supabase = getSupabaseClient();
+  if (forceRefresh) {
+    const { data, error } = await supabase.auth.refreshSession();
+    if (error || !data.session?.access_token) {
+      throw new EduPiApiError('unauthorized', '登录已过期，请重新登录。', 401);
+    }
+    return data.session.access_token;
+  }
+  const { data, error } = await supabase.auth.getSession();
+  if (error || !data.session?.access_token) {
+    throw new EduPiApiError('unauthorized', '登录状态无效，请重新登录。', 401);
+  }
+  return data.session.access_token;
+}
+
+async function requestMobileEdge<T>(params: {
+  method: 'GET' | 'POST';
+  workspaceId: string;
+  query?: string;
+  body?: Record<string, unknown>;
+  timeoutMs?: number;
+}): Promise<T> {
+  const url = `${SUPABASE_URL}/functions/v1/edupi-mobile-chat${params.query ? `?${params.query}` : ''}`;
+  const runOnce = async (token: string) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 20_000);
+    try {
+      const resp = await fetch(url, {
+        method: params.method,
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${token}`,
+          'x-edupi-workspace-id': params.workspaceId,
+          ...(params.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(params.method === 'POST' ? { body: JSON.stringify(params.body || {}) } : {}),
+      });
+      const txt = await resp.text();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = txt ? (JSON.parse(txt) as Record<string, unknown>) : {};
+      } catch {
+        parsed = {};
+      }
+      return { resp, parsed };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new EduPiApiError('timeout', '请求超时，请稍后重试。', 504);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let token = await getAccessToken(false);
+  let { resp, parsed } = await runOnce(token);
+  if (resp.status === 401) {
+    token = await getAccessToken(true);
+    const retry = await runOnce(token);
+    resp = retry.resp;
+    parsed = retry.parsed;
+  }
+  if (!resp.ok) {
+    throw new EduPiApiError(
+      String(parsed.code || parsed.error || 'request_failed'),
+      String(parsed.message || parsed.error || `请求失败（HTTP ${resp.status}）`),
+      resp.status,
+    );
+  }
+  return parsed as T;
+}
+
+export function fetchHomeworkActionChains(
+  workspaceId: string,
+  status: 'all' | 'active' | 'resolved' = 'active',
+): Promise<L4ChainsResponse> {
+  const qs = new URLSearchParams({ mode: 'l4_chains' });
+  if (status) qs.set('status', status);
+  return requestMobileEdge<L4ChainsResponse>({
+    method: 'GET',
+    workspaceId,
+    query: qs.toString(),
+  });
+}
+
+export function detectZhixueHomeworkChains(
+  workspaceId: string,
+  maxReports?: number,
+): Promise<L4DetectChainsResponse> {
+  return requestMobileEdge<L4DetectChainsResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 45_000,
+    body: {
+      action: 'l4_detect_zhixue_chains',
+      ...(typeof maxReports === 'number' ? { max_reports: maxReports } : {}),
+    },
+  });
+}
+
+export function executeHomeworkProposal(
+  workspaceId: string,
+  params: {
+    chainId: string;
+    proposalId: L4ProposalId;
+    options?: L4ExecuteProposalOptions;
+  },
+): Promise<L4ExecuteProposalResponse> {
+  return requestMobileEdge<L4ExecuteProposalResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: params.proposalId === 'generate_variant_pdf' ? 180_000 : 30_000,
+    body: {
+      action: 'l4_execute_proposal',
+      chain_id: params.chainId,
+      proposal_id: params.proposalId,
+      ...(params.options ? { options: params.options } : {}),
+    },
+  });
+}
+
+export function undoHomeworkProposal(
+  workspaceId: string,
+  params: {
+    chainId: string;
+    proposalId?: 'sync_points';
+  },
+): Promise<L4UndoProposalResponse> {
+  return requestMobileEdge<L4UndoProposalResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'l4_undo_proposal',
+      chain_id: params.chainId,
+      proposal_id: params.proposalId ?? 'sync_points',
+    },
+  });
+}
+
+export function skipHomeworkProposal(
+  workspaceId: string,
+  params: {
+    chainId: string;
+    proposalId: L4ProposalId;
+  },
+): Promise<L4ChainUpdateResponse> {
+  return requestMobileEdge<L4ChainUpdateResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'l4_skip_proposal',
+      chain_id: params.chainId,
+      proposal_id: params.proposalId,
+    },
+  });
+}
+
+export function updateHomeworkChainStatus(
+  workspaceId: string,
+  params: {
+    chainId: string;
+    status: 'in_progress' | 'follow_up_due' | 'resolved' | 'dismissed';
+    nextFollowupAt?: string | null;
+  },
+): Promise<L4ChainUpdateResponse> {
+  return requestMobileEdge<L4ChainUpdateResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'l4_update_chain_status',
+      chain_id: params.chainId,
+      status: params.status,
+      ...(params.nextFollowupAt !== undefined ? { next_followup_at: params.nextFollowupAt } : {}),
+    },
+  });
+}
+
+export function fetchBucketSpace(
+  workspaceId: string,
+  params?: {
+    folder?: BucketFolderFilter;
+    q?: string;
+  },
+): Promise<BucketSpaceResponse> {
+  const qs = new URLSearchParams({ mode: 'bucket_space' });
+  if (params?.folder) qs.set('folder', params.folder);
+  const trimmedQ = params?.q?.trim();
+  if (trimmedQ) qs.set('q', trimmedQ);
+  return requestMobileEdge<BucketSpaceResponse>({
+    method: 'GET',
+    workspaceId,
+    query: qs.toString(),
+  });
+}
+
+export function trashBucketObject(
+  workspaceId: string,
+  objectId: string,
+): Promise<BucketObjectMutationResponse> {
+  return requestMobileEdge<BucketObjectMutationResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'bucket_trash_object',
+      object_id: objectId,
+    },
+  });
+}
+
+export function restoreBucketObject(
+  workspaceId: string,
+  objectId: string,
+): Promise<BucketObjectMutationResponse> {
+  return requestMobileEdge<BucketObjectMutationResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'bucket_restore_object',
+      object_id: objectId,
+    },
+  });
+}
+
+export function updateBucketQuota(
+  workspaceId: string,
+  quotaGb: number,
+): Promise<BucketQuotaResponse> {
+  return requestMobileEdge<BucketQuotaResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'bucket_update_quota',
+      quota_gb: quotaGb,
+    },
+  });
+}

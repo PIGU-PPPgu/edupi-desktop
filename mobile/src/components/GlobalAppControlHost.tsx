@@ -161,25 +161,47 @@ export function GlobalAppControlHost() {
   }, [activeSheet, pathname, workspaceId, workspaces, wslh]);
 
   const sheetTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const browserPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     void hydrateExecutedAppActions();
     const unregBrowser = registerInAppBrowserHandler((url, title) => {
+      if (sheetTransitionTimerRef.current) {
+        clearTimeout(sheetTransitionTimerRef.current);
+        sheetTransitionTimerRef.current = null;
+      }
+      if (browserPushTimerRef.current) {
+        clearTimeout(browserPushTimerRef.current);
+        browserPushTimerRef.current = null;
+      }
       const fromChat = stateRef.current.pathname.includes('/chat') ? '1' : '0';
-      router.push({
-        pathname: '/in-app-browser',
-        params: {
-          url,
-          title: title || '',
-          fromChat,
-        },
-      } as unknown as Href);
+      setActiveSheet(null);
+      broadcastCloseLocalSheets('all');
+      browserPushTimerRef.current = setTimeout(() => {
+        browserPushTimerRef.current = null;
+        if (!mountedRef.current) return;
+        router.push({
+          pathname: '/in-app-browser',
+          params: {
+            url,
+            title: title || '',
+            fromChat,
+          },
+        } as unknown as Href);
+      }, 120);
     });
     return () => {
+      mountedRef.current = false;
       unregBrowser();
       if (sheetTransitionTimerRef.current) {
         clearTimeout(sheetTransitionTimerRef.current);
         sheetTransitionTimerRef.current = null;
+      }
+      if (browserPushTimerRef.current) {
+        clearTimeout(browserPushTimerRef.current);
+        browserPushTimerRef.current = null;
       }
     };
   }, [router]);
