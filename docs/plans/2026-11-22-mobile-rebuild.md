@@ -1838,5 +1838,36 @@
 - **未验证条件（明确边界）**：
   - 实体 iPhone TestFlight 内点击新生成的 `.docx`（iOS `QLPreviewController`）与新生成的默认 PDF，以及桌面 Microsoft Word / WPS 双击编辑 `<mc:Choice>` 内 `<m:oMath>` 的实机手感（本次已用 macOS `qlmanage` + LibreOffice 双引擎视觉验证）。
 
+### M72.5 同步全部 19 项教学技能 × 核心仓与契约对齐 × 手机端 5 项原生班务工具（TestFlight `1.0.0 (63)`，2026-12-04）
+- **状态**：**云端迁移、接口部署、703 班数据上云、隔离测试空间端到端验收及 TestFlight `1.0.0 (63)` 上传均已完成（待 iPhone 实机安装验收）**。
+- **改动清单**：
+  1. **A · 同步全部 19 项本地教育技能到云端**（`scripts/sync-local-skills-to-cloud.py`）：补齐其余 11 项技能（`duty-roster`、`points-reward-system`、`parent-meeting-outline`、`student-comments`、`school-group-exam-analysis`、`docx-section-split-1.0.0`、`handdrawn-25d`、`wedulab-craft-1.0.0`、`edu-analytic-geometry`、`edu-solid-geometry`、`edu-chem-reaction`），全部写入主工作区 `edupi.workspace_skills`（`source = 'desktop_sync'`、`enabled = true`，共 `19` 条）。
+  2. **B · 对齐核心仓近期修复与契约测试**（`supabase/functions/edupi-mobile-chat/core-catalog.ts`、`core-v2-engine.ts`、`contracts/edupi-cloud-writer-v1.json`、`supabase/contract-alignment.test.mjs`）：
+     - 云端技能匹配移植核心仓 `e8ac86ad` 的标准 `trigger_tags` + 兼容 `triggers` 提取与中文无空格查询双向匹配，并将可用工作区技能展示上限提升至 `19` 项；版本元信息对齐 `5e912e61`（`ADR-073` 6 包结构）。
+     - 修复 `supabase/contract-alignment.test.mjs` 指向已删除 Swift 文件的 `ENOENT`，改为校验 Expo RN `mobile/src/api/contracts.ts`（`edupi-mobile-dashboard-v1` 哈希 `sha256:454a9b7b...` 保持不变）。
+     - 排查并修复 `contracts/edupi-cloud-writer-v1.json` 在早期提交中被误改为本地核心哈希 `4d406ea0` / `fc89b3bc` 的问题，恢复与线上 `edupi.contract_versions`、入库校验函数及手机端 `client.ts` 一致的 `2749b120` / `3ce22b1e`。
+  3. **C · 云端班务数据层与 703 班数据同步**（`supabase/migrations/20261204170000_edupi_classroom_studios.sql`、`supabase/functions/edupi-mobile-chat/classroom-studios.ts`、`index.ts`、`scripts/sync-classroom-studios-to-cloud.py`）：
+     - 新增独立表 `edupi.classroom_studios`（支持 `points` / `duty` / `seating` / `comments` / `parent_meeting` 5 类，行级权限隔离、乐观版本号防并发覆盖）。
+     - 实现并部署读写、撤销、调班、换座、锁座、讲台方向切换、评语校验保存及从班级名册初始化接口；家长会写入强制执行零姓名校验（命中任何学生姓名返回 HTTP `422 privacy_name_leak`）。
+     - 通过 `scripts/sync-classroom-studios-to-cloud.py` 将 703 班本地 5 份 JSON 安全同步至主工作区（零姓名日志输出；家长会通过 `0/52` 零姓名校验；默认 `revision > 1` 时跳过覆盖以保护手机端实时修改）。
+  4. **C · 手机端 5 项原生班务工具**（`mobile/src/utils/classroomStudioLogic.ts`、`classroomStudioLogic.test.mjs`、`mobile/src/api/classroomStudios.ts`、`mobile/src/components/ClassroomStudioViews.tsx`、`mobile/src/app/classroom-studio.tsx`、`homeroom.tsx`、`workbench.tsx`、`_layout.tsx`、`app.json`、`releaseNotes.ts`）：
+     - **班级积分**：个人与全组快捷 `+1/+2/-1`、规则标签、撤销上一步、奖品兑换（**仅扣可用余额，不减累计荣誉分**）、**小组均分公平榜**、个人榜默认仅显前 15 名。
+     - **值日轮岗**：今日/下一班值日卡片、一键打卡完成、点按两天互换调班并重算总次数差与周五差、日期备注编辑。
+     - **座位编排**：竖屏两列分组卡片、讲台上下切换、默认隐藏 1–4 分层编号与个人名次、点按学生按**双方新邻座净收益**显示绿/红框建议与 Top 5 理由、锁座保护。
+     - **评语审校**：按定稿状态与素材丰度（`充足`/`适中`/`偏少`）筛选、可折叠原始成长证据、实时标签红线词/错名串档/全班二字词 Jaccard 查重（阈值 `0.42`）、一键复制（`external_send = false` 草稿态）。
+     - **家长会提词**：零姓名汇总标识、快照超 14 天显式提醒（703 班截至 `2026-10-14`）、2×2 指标卡/分数段/薄弱点/高频错题 + 可调字号大字口语提词器。
+     - 班主任页（已绑定与未绑定万事留痕两种状态）与工作台页均已挂接入口。
+- **验证证据（2026-12-04）**：
+  - 单元测试 `46/46` 全部通过（`0` 失败、`0` 跳过）：`lib/edupi-l5-bridge.test.mjs`、`components/EduPiHomeLaunchpad.test.mjs`、`lib/edupi-cloud-intake.test.mjs`、`lib/edupi-cloud-writer-contract.test.mjs`、`supabase/contract-alignment.test.mjs`（`10/10`）、`mobile/src/utils/classroomStudioLogic.test.mjs`（`8/8`，全部使用虚构姓名）。
+  - 手机端静态检查：`npx tsc --noEmit` `0` 错误、`npx expo lint --max-warnings 0` `0` 错误 `0` 警告；Python 同步脚本 AST 校验通过。
+  - 隐私与安全扫描（20 个变更文件对照 52 名真实学生名册）：真实姓名命中 `0`、密钥命中 `0`、禁用品牌词命中 `0`。
+  - 线上隔离测试空间（`30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`）实测 `QA_E2E_ALL_PASSED`：5 类写入读回、家长会零姓名拦截（`422`）、过期快照标记、积分全组加分/兑换仅扣余额/并发冲突（`409`）/撤销、值日打卡与调班公平重算、锁座拦截（`409`）与解锁换座、评语串名拦截（`422`）与二字词查重、核心目录 `5e912e61`（`ADR-073`）；测后清理 `remaining_qa_rows=0`；主工作区只读核对 `owner_studios=5`、`owner_desktop_sync_skills=19`。
+  - TestFlight `1.0.0 (63)`：`TESTFLIGHT_B63_UPLOAD_OK 2026-12-04 17:38:05 +0800`；已核对 `git ls-files mobile/ios = 0` 后删除 `mobile/ios`（`701M`）与 `/tmp/edupi-tf-archive-b63`（`236M`），共释放 **`937M`**（磁盘剩余 `609Gi`）。
+- **未验证条件（明确边界）**：
+  - iPhone 实体机通过 TestFlight 安装 `1.0.0 (63)` 后，五个标签页的触控手感、横竖屏/安全区边距、深浅色切换及真机剪贴板复制尚未实机点验。
+  - App Store Connect 端 `1.0.0 (63)` 已完成上传并进入苹果服务端处理阶段，需等待苹果处理完毕后方可安装。
+  - 703 班家长会汇总快照截至 `2026-10-14`（已超 14 天），页面已显式标黄提示，开会前需重新同步最新学情。
+
+
 
 

@@ -683,6 +683,62 @@ export default function HomeroomScreen() {
                 </View>
 
                 <View style={{ gap: spacing.xs }}>
+                  <SectionHeader title="班务工具" />
+                  <GroupedList variant="flat">
+                    <Row
+                      title="班级积分"
+                      subtitle="小组均分排行 · 撤销 · 兑换仅扣可用余额"
+                      icon="star.circle"
+                      chevron
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push({ pathname: '/classroom-studio', params: { tab: 'points' } } as unknown as Href);
+                      }}
+                    />
+                    <Row
+                      title="值日轮岗"
+                      subtitle="打卡完成 · 点按互换调班 · 次数差统计"
+                      icon="checklist"
+                      chevron
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push({ pathname: '/classroom-studio', params: { tab: 'duty' } } as unknown as Href);
+                      }}
+                    />
+                    <Row
+                      title="座位编排"
+                      subtitle="点按查看新邻座换座建议 · 默认隐藏分层与名次"
+                      icon="rectangle.grid.3x2"
+                      chevron
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push({ pathname: '/classroom-studio', params: { tab: 'seating' } } as unknown as Href);
+                      }}
+                    />
+                    <Row
+                      title="评语审校"
+                      subtitle="对照成长记录编辑 · 错名/查重实时校验 · 一键复制"
+                      icon="doc.text"
+                      chevron
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push({ pathname: '/classroom-studio', params: { tab: 'comments' } } as unknown as Href);
+                      }}
+                    />
+                    <Row
+                      title="家长会提词"
+                      subtitle="零姓名班级汇总 · 过期数据提醒 · 大字提词模式"
+                      icon="person.3"
+                      chevron
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push({ pathname: '/classroom-studio', params: { tab: 'meeting' } } as unknown as Href);
+                      }}
+                    />
+                  </GroupedList>
+                </View>
+
+                <View style={{ gap: spacing.xs }}>
                   <SectionHeader
                     title="更多班务与家校工具"
                     actionLabel={showExtraHomeroomTools ? '收起' : '展开'}
@@ -819,6 +875,62 @@ export default function HomeroomScreen() {
                 />
               </View>
             </Card>
+
+            <View style={{ gap: spacing.xs }}>
+              <SectionHeader title="班务工具" />
+              <GroupedList variant="flat">
+                <Row
+                  title="班级积分"
+                  subtitle="小组均分排行 · 撤销 · 兑换仅扣可用余额"
+                  icon="star.circle"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    router.push({ pathname: '/classroom-studio', params: { tab: 'points' } } as unknown as Href);
+                  }}
+                />
+                <Row
+                  title="值日轮岗"
+                  subtitle="打卡完成 · 点按互换调班 · 次数差统计"
+                  icon="checklist"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    router.push({ pathname: '/classroom-studio', params: { tab: 'duty' } } as unknown as Href);
+                  }}
+                />
+                <Row
+                  title="座位编排"
+                  subtitle="点按查看新邻座换座建议 · 默认隐藏分层与名次"
+                  icon="rectangle.grid.3x2"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    router.push({ pathname: '/classroom-studio', params: { tab: 'seating' } } as unknown as Href);
+                  }}
+                />
+                <Row
+                  title="评语审校"
+                  subtitle="对照成长记录编辑 · 错名/查重实时校验 · 一键复制"
+                  icon="doc.text"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    router.push({ pathname: '/classroom-studio', params: { tab: 'comments' } } as unknown as Href);
+                  }}
+                />
+                <Row
+                  title="家长会提词"
+                  subtitle="零姓名班级汇总 · 过期数据提醒 · 大字提词模式"
+                  icon="person.3"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    router.push({ pathname: '/classroom-studio', params: { tab: 'meeting' } } as unknown as Href);
+                  }}
+                />
+              </GroupedList>
+            </View>
 
             <View style={{ gap: spacing.xs }}>
               <SectionHeader title="EduPi 快捷记录" />

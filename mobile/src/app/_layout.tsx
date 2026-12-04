@@ -465,6 +465,12 @@ function RootNavigator() {
             headerShown: false,
           }}
         />
+        <Stack.Screen
+          name="classroom-studio"
+          options={{
+            headerShown: false,
+          }}
+        />
       </Stack>
 
       {phase === 'ready' ? <UrgentIncomingCallHost /> : null}

@@ -15,6 +15,24 @@ import {
   type ParsedCalendarCandidate,
 } from "./calendar-pipeline.ts";
 import {
+  buildDefaultStudioFromRoster,
+  checkZeroNameLeak,
+  computeSnapshotStaleness,
+  isStudioKind,
+  makeStudioId,
+  mutatePointsState,
+  redeemPointsReward,
+  saveStudentCommentState,
+  StudioLogicError,
+  swapDutySlots,
+  swapSeatingPositions,
+  toggleDutySlot,
+  undoPointsLastLog,
+  VALID_STUDIO_KINDS,
+  type ClassroomStudioKind,
+  type ClassroomStudioRow,
+} from "./classroom-studios.ts";
+import {
   CHINA_CONNECTOR_CATALOG,
   DESKTOP_EXTENDED_CONNECTORS,
   getConnectorSpec,
@@ -2488,6 +2506,47 @@ async function handleGet(request: Request): Promise<Response> {
   if (mode === "classroom_profile") {
     const profile = await loadClassroomTeacherProfile(context.adminDb, context.workspaceId);
     return json({ ok: true, profile, external_send: false });
+  }
+
+  if (mode === "classroom_studios") {
+    const classFilter = text(params.get("class_name"), 64);
+    const kindFilter = text(params.get("kind"), 32);
+    if (kindFilter && !isStudioKind(kindFilter)) {
+      throw new ApiError(400, "invalid_kind", "不支持的班务工具类型");
+    }
+    const { data: allRows, error: listErr } = await context.adminDb
+      .from("classroom_studios")
+      .select("studio_id, class_name, kind, schema_version, revision, source, snapshot_as_of, state_json, updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .order("class_name", { ascending: true })
+      .order("kind", { ascending: true });
+    if (listErr) {
+      throw new ApiError(500, "db_error", `加载班务工具数据失败：${listErr.message}`);
+    }
+    const rows = (allRows || []) as Array<ClassroomStudioRow>;
+    const classes = Array.from(new Set(rows.map((r) => String(r.class_name || "").trim()).filter(Boolean)));
+    const activeClass = classFilter || classes[0] || "";
+    const filtered = rows
+      .filter((r) => (!activeClass || r.class_name === activeClass) && (!kindFilter || r.kind === kindFilter))
+      .map((r) => ({
+        studio_id: r.studio_id,
+        class_name: r.class_name,
+        kind: r.kind,
+        schema_version: r.schema_version,
+        revision: r.revision,
+        source: r.source,
+        snapshot_as_of: r.snapshot_as_of,
+        staleness: r.kind === "parent_meeting" ? computeSnapshotStaleness(r.snapshot_as_of) : null,
+        state_json: r.state_json,
+        updated_at: r.updated_at,
+      }));
+    return json({
+      ok: true,
+      classes,
+      active_class: activeClass,
+      studios: filtered,
+      external_send: false,
+    });
   }
 
   if (mode === "classroom_standards") {
@@ -9723,6 +9782,374 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       privacy: "teacher_internal",
       external_send: false,
     });
+  }
+
+  // ---- M72.5 Native Classroom Studios (points / duty / seating / comments / parent_meeting) ----
+  const isClassroomStudioAction =
+    action === "classroom_studio_upsert" ||
+    action === "classroom_studio_init_from_roster" ||
+    action === "classroom_points_mutate" ||
+    action === "classroom_points_redeem" ||
+    action === "classroom_points_undo" ||
+    action === "classroom_duty_toggle" ||
+    action === "classroom_duty_swap" ||
+    action === "classroom_seating_swap" ||
+    action === "classroom_seating_toggle_lock" ||
+    action === "classroom_seating_set_podium" ||
+    action === "classroom_comment_save";
+
+  if (isClassroomStudioAction) {
+    const collectWorkspaceStudentNames = async (targetClassName?: string): Promise<string[]> => {
+      const names = new Set<string>();
+      const { data: profRows } = await context.adminDb
+        .from("student_profiles")
+        .select("name, class_name")
+        .eq("workspace_id", context.workspaceId)
+        .is("deleted_at", null)
+        .limit(800);
+      for (const row of (profRows || []) as Array<{ name?: string; class_name?: string }>) {
+        const n = String(row.name || "").trim();
+        if (n.length >= 2) names.add(n);
+      }
+      let q = context.adminDb
+        .from("classroom_studios")
+        .select("kind, state_json")
+        .eq("workspace_id", context.workspaceId)
+        .in("kind", ["points", "seating", "comments", "duty"]);
+      if (targetClassName) q = q.eq("class_name", targetClassName);
+      const { data: stRows } = await q.limit(40);
+      for (const row of (stRows || []) as Array<{ kind?: string; state_json?: Record<string, unknown> }>) {
+        const st = row.state_json || {};
+        const arr = Array.isArray(st.students) ? st.students : [];
+        for (const item of arr) {
+          if (item && typeof item === "object") {
+            const n = String((item as Record<string, unknown>).name || "").trim();
+            if (n.length >= 2) names.add(n);
+          }
+        }
+        if (row.kind === "duty" && Array.isArray(st.slots)) {
+          for (const sl of st.slots) {
+            if (sl && typeof sl === "object" && Array.isArray((sl as Record<string, unknown>).assignments)) {
+              for (const a of (sl as Record<string, unknown>).assignments as Array<Record<string, unknown>>) {
+                const n = String(a?.name || "").trim();
+                if (n.length >= 2) names.add(n);
+              }
+            }
+          }
+        }
+      }
+      return Array.from(names);
+    };
+
+    const loadAndMutateStudio = async (
+      kind: ClassroomStudioKind,
+      className: string,
+      mutator: (state: Record<string, unknown>) => {
+        state: Record<string, unknown>;
+        extra?: Record<string, unknown>;
+      },
+    ) => {
+      const { data: existing, error: readErr } = await context.adminDb
+        .from("classroom_studios")
+        .select("*")
+        .eq("workspace_id", context.workspaceId)
+        .eq("class_name", className)
+        .eq("kind", kind)
+        .maybeSingle();
+      if (readErr) throw new ApiError(500, "db_error", `读取班务数据失败：${readErr.message}`);
+      if (!existing) throw new ApiError(404, "studio_not_found", `未找到 ${className} 的该项班务数据`);
+      const row = existing as ClassroomStudioRow;
+      const expectedRev = typeof body.expected_revision === "number" ? Math.trunc(body.expected_revision) : null;
+      if (expectedRev !== null && row.revision !== expectedRev) {
+        return json(
+          {
+            ok: false,
+            error: "revision_conflict",
+            code: "revision_conflict",
+            message: "云端数据已有更新，请刷新后重试",
+            current_revision: row.revision,
+            external_send: false,
+          },
+          409,
+        );
+      }
+      const { state: nextState, extra } = mutator(row.state_json || {});
+      const { data: updated, error: updErr } = await context.adminDb
+        .from("classroom_studios")
+        .update({
+          revision: row.revision + 1,
+          state_json: nextState,
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("studio_id", row.studio_id)
+        .eq("revision", row.revision)
+        .select("studio_id, class_name, kind, schema_version, revision, source, snapshot_as_of, state_json, updated_at")
+        .maybeSingle();
+      if (updErr) throw new ApiError(500, "db_error", `保存班务数据失败：${updErr.message}`);
+      if (!updated) {
+        return json(
+          {
+            ok: false,
+            error: "revision_conflict",
+            code: "revision_conflict",
+            message: "检测到并发修改，请刷新后重试",
+            external_send: false,
+          },
+          409,
+        );
+      }
+      return json({
+        ok: true,
+        studio: updated,
+        ...(extra || {}),
+        external_send: false,
+      });
+    };
+
+    try {
+      const className = text(body.class_name, 64);
+      if (!className) {
+        throw new ApiError(400, "missing_class_name", "请指定班级名称");
+      }
+
+      if (action === "classroom_studio_upsert") {
+        if (!isStudioKind(body.kind)) {
+          throw new ApiError(400, "invalid_kind", "不支持的班务工具类型");
+        }
+        const kind = body.kind;
+        const stateJson = body.state_json;
+        if (!stateJson || typeof stateJson !== "object" || Array.isArray(stateJson)) {
+          throw new ApiError(400, "invalid_state", "班务数据格式无效");
+        }
+        const rawBytes = new TextEncoder().encode(JSON.stringify(stateJson)).length;
+        if (rawBytes > 2 * 1024 * 1024) {
+          throw new ApiError(413, "payload_too_large", "单份班务数据不能超过 2 MB");
+        }
+        if (kind === "parent_meeting") {
+          const knownNames = await collectWorkspaceStudentNames();
+          const gate = checkZeroNameLeak(stateJson, knownNames);
+          if (!gate.ok) {
+            return json(
+              {
+                ok: false,
+                error: "privacy_name_leak",
+                code: "privacy_name_leak",
+                message: `家长会数据检测到 ${gate.leakedCount} 处学生姓名，已拦截保存`,
+                leaked_count: gate.leakedCount,
+                external_send: false,
+              },
+              422,
+            );
+          }
+        }
+        const schemaVersion = typeof body.schema_version === "number"
+          ? Math.max(1, Math.min(10, Math.trunc(body.schema_version)))
+          : kind === "seating"
+            ? 2
+            : 1;
+        const stateRec = stateJson as Record<string, unknown>;
+        const snapRaw = text(body.snapshot_as_of, 32) ||
+          text(stateRec.snapshotAsOf, 32) ||
+          text(stateRec.generatedAt, 32) ||
+          null;
+        const source = text(body.source, 32) || "mobile_app";
+        const studioId = makeStudioId(className, kind);
+
+        const { data: existing } = await context.adminDb
+          .from("classroom_studios")
+          .select("revision")
+          .eq("workspace_id", context.workspaceId)
+          .eq("class_name", className)
+          .eq("kind", kind)
+          .maybeSingle();
+        const nextRev = existing ? Number(existing.revision || 1) + 1 : 1;
+
+        const { data: saved, error: saveErr } = await context.adminDb
+          .from("classroom_studios")
+          .upsert(
+            {
+              workspace_id: context.workspaceId,
+              studio_id: studioId,
+              class_name: className,
+              kind,
+              schema_version: schemaVersion,
+              revision: nextRev,
+              source,
+              snapshot_as_of: snapRaw,
+              state_json: stateRec,
+              updated_by: context.user.id,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "workspace_id,class_name,kind" },
+          )
+          .select("studio_id, class_name, kind, schema_version, revision, source, snapshot_as_of, state_json, updated_at")
+          .single();
+        if (saveErr) throw new ApiError(500, "db_error", `写入班务数据失败：${saveErr.message}`);
+        return json({
+          ok: true,
+          studio: {
+            ...saved,
+            staleness: kind === "parent_meeting" ? computeSnapshotStaleness(saved.snapshot_as_of) : null,
+          },
+          external_send: false,
+        });
+      }
+
+      if (action === "classroom_studio_init_from_roster") {
+        const { data: rosterRows, error: rErr } = await context.adminDb
+          .from("student_profiles")
+          .select("name")
+          .eq("workspace_id", context.workspaceId)
+          .eq("class_name", className)
+          .is("deleted_at", null)
+          .order("name", { ascending: true })
+          .limit(120);
+        if (rErr) throw new ApiError(500, "db_error", `读取班级名册失败：${rErr.message}`);
+        const names = (rosterRows || [])
+          .map((r) => String((r as { name?: string }).name || "").trim())
+          .filter(Boolean);
+        if (names.length === 0) {
+          throw new ApiError(400, "empty_roster", `未找到 ${className} 的学生名单`);
+        }
+        const kindsToInit = Array.isArray(body.kinds)
+          ? body.kinds.filter((k): k is ClassroomStudioKind => isStudioKind(k))
+          : [...VALID_STUDIO_KINDS];
+        const createdKinds: string[] = [];
+        for (const kind of kindsToInit) {
+          const { data: exists } = await context.adminDb
+            .from("classroom_studios")
+            .select("studio_id")
+            .eq("workspace_id", context.workspaceId)
+            .eq("class_name", className)
+            .eq("kind", kind)
+            .maybeSingle();
+          if (exists) continue;
+          const st = buildDefaultStudioFromRoster(className, kind, names);
+          const { error: insErr } = await context.adminDb.from("classroom_studios").insert({
+            workspace_id: context.workspaceId,
+            studio_id: makeStudioId(className, kind),
+            class_name: className,
+            kind,
+            schema_version: kind === "seating" ? 2 : 1,
+            revision: 1,
+            source: "edupi_roster",
+            snapshot_as_of: new Date().toISOString().slice(0, 10),
+            state_json: st,
+            updated_by: context.user.id,
+          });
+          if (insErr) throw new ApiError(500, "db_error", `初始化 ${kind} 失败：${insErr.message}`);
+          createdKinds.push(kind);
+        }
+        return json({ ok: true, class_name: className, created_kinds: createdKinds, student_count: names.length, external_send: false });
+      }
+
+      if (action === "classroom_points_mutate") {
+        const scope = body.scope === "group" ? "group" : "student";
+        const target = text(body.target, 64) || "";
+        const targets = Array.isArray(body.targets)
+          ? body.targets.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 80)
+          : undefined;
+        const delta = Number(body.delta);
+        const reason = text(body.reason, 80) || "";
+        return await loadAndMutateStudio("points", className, (st) => ({
+          state: mutatePointsState(st, { scope, target, targets, delta, reason }),
+        }));
+      }
+
+      if (action === "classroom_points_redeem") {
+        const studentName = text(body.student_name, 64) || "";
+        const rewardId = text(body.reward_id, 64) || undefined;
+        const rewardName = text(body.reward_name, 64) || undefined;
+        const cost = typeof body.cost === "number" ? body.cost : undefined;
+        return await loadAndMutateStudio("points", className, (st) => ({
+          state: redeemPointsReward(st, { studentName, rewardId, rewardName, cost }),
+        }));
+      }
+
+      if (action === "classroom_points_undo") {
+        const logId = text(body.log_id, 80) || undefined;
+        return await loadAndMutateStudio("points", className, (st) => {
+          const { state: next, undone } = undoPointsLastLog(st, logId);
+          return { state: next, extra: { undone } };
+        });
+      }
+
+      if (action === "classroom_duty_toggle") {
+        const slotIndex = Number(body.slot_index);
+        const done = typeof body.done === "boolean" ? body.done : undefined;
+        const note = typeof body.note === "string" ? body.note : undefined;
+        return await loadAndMutateStudio("duty", className, (st) => ({
+          state: toggleDutySlot(st, { slotIndex, done, note }),
+        }));
+      }
+
+      if (action === "classroom_duty_swap") {
+        const indexA = Number(body.index_a);
+        const indexB = Number(body.index_b);
+        const reason = text(body.reason, 60) || undefined;
+        return await loadAndMutateStudio("duty", className, (st) => ({
+          state: swapDutySlots(st, { indexA, indexB, reason }),
+        }));
+      }
+
+      if (action === "classroom_seating_swap") {
+        const srcGi = Number(body.src_gi);
+        const srcPos = Number(body.src_pos);
+        const dstGi = Number(body.dst_gi);
+        const dstPos = Number(body.dst_pos);
+        const forceLocked = body.force_locked === true;
+        return await loadAndMutateStudio("seating", className, (st) => ({
+          state: swapSeatingPositions(st, { srcGi, srcPos, dstGi, dstPos, forceLocked }),
+        }));
+      }
+
+      if (action === "classroom_seating_toggle_lock") {
+        const studentName = text(body.student_name, 64) || "";
+        if (!studentName) throw new ApiError(400, "missing_student", "请指定学生姓名");
+        return await loadAndMutateStudio("seating", className, (st) => {
+          const next = JSON.parse(JSON.stringify(st)) as Record<string, unknown>;
+          const locked = new Set(Array.isArray(next.lockedNames) ? next.lockedNames.map((n) => String(n)) : []);
+          if (locked.has(studentName)) locked.delete(studentName);
+          else locked.add(studentName);
+          next.lockedNames = Array.from(locked);
+          return { state: next, extra: { locked: locked.has(studentName) } };
+        });
+      }
+
+      if (action === "classroom_seating_set_podium") {
+        const podiumPos = body.podium_pos === "top" ? "top" : "bottom";
+        return await loadAndMutateStudio("seating", className, (st) => ({
+          state: { ...st, podiumPos },
+        }));
+      }
+
+      if (action === "classroom_comment_save") {
+        const studentName = text(body.student_name, 64) || "";
+        const comment = typeof body.comment === "string" ? body.comment : undefined;
+        const approved = typeof body.approved === "boolean" ? body.approved : undefined;
+        return await loadAndMutateStudio("comments", className, (st) => {
+          const { state: next, lint } = saveStudentCommentState(st, { studentName, comment, approved });
+          return { state: next, extra: { lint } };
+        });
+      }
+    } catch (err) {
+      if (err instanceof StudioLogicError) {
+        return json(
+          {
+            ok: false,
+            error: err.code,
+            code: err.code,
+            message: err.message,
+            ...(err.details || {}),
+            external_send: false,
+          },
+          err.status,
+        );
+      }
+      throw err;
+    }
   }
 
   throw new ApiError(400, "invalid_request", "不支持的对话操作");

@@ -1,4 +1,4 @@
-// EduPi Core v2 Cloud Engine (ADR-072 Parity for WorkClaw Supabase Edge & Mobile)
+// EduPi Core v2 Cloud Engine (ADR-073 / 5e912e61 Parity for WorkClaw Supabase Edge & Mobile)
 // Zero external dependencies — runs identically in Deno Edge Runtime and Node.js tests.
 //
 // Provides:
@@ -81,7 +81,7 @@ export function classifyMobileChatIntent(
     };
   }
 
-  if (/(家长|发微信给|微信沟通|家校|家长会发言|家访|跟.*妈妈说|跟.*爸爸说)/u.test(text)) {
+  if (/(家长|发微信给|微信沟通|家校|家长会|家访|跟.*妈妈说|跟.*爸爸说)/u.test(text)) {
     return {
       intent: "parent_communication",
       gvr_mode: "gvr_verified",
@@ -90,7 +90,7 @@ export function classifyMobileChatIntent(
     };
   }
 
-  if (/(排座|座位表|座位图|分组|学习小组|同桌|值日排班)/u.test(text)) {
+  if (/(排座|座位表|座位图|分组|学习小组|同桌|值日|轮岗|班级积分|积分兑换)/u.test(text)) {
     return {
       intent: "class_optimize",
       gvr_mode: "gvr_verified",
@@ -168,32 +168,104 @@ export interface MatchedCoreSkill {
   guide: string;
 }
 
+export interface SkillLikeWithTags {
+  skill_id?: string;
+  id?: string;
+  title?: string;
+  name?: string;
+  summary?: string;
+  description?: string;
+  intent_domain?: string;
+  trigger_tags?: readonly unknown[];
+  triggers?: readonly unknown[];
+}
+
+/**
+ * Extract canonical `trigger_tags` plus legacy `triggers` aliases (ported from Core e8ac86ad).
+ */
+export function extractSkillTriggerTags(skill: SkillLikeWithTags | null | undefined): string[] {
+  if (!skill || typeof skill !== "object") return [];
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  const pushAll = (raw: readonly unknown[] | undefined) => {
+    if (!Array.isArray(raw)) return;
+    for (const item of raw) {
+      const val = String(item || "").trim();
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tags.push(val);
+    }
+  };
+  pushAll(skill.trigger_tags);
+  pushAll(skill.triggers);
+  return tags;
+}
+
+export function filterSkillsByCanonicalQuery<T extends SkillLikeWithTags>(
+  skills: readonly T[],
+  query: string,
+  limit = 8,
+): T[] {
+  const cleanQuery = String(query || "").trim().toLowerCase();
+  if (!cleanQuery) return skills.slice(0, limit);
+  const tokens = cleanQuery
+    .split(/[\s,，、；;。！？!?\n]+/u)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) tokens.push(cleanQuery);
+  return skills
+    .filter((s) => {
+      const tags = extractSkillTriggerTags(s);
+      const hay = [
+        s.skill_id || s.id || "",
+        s.title || "",
+        s.name || "",
+        s.summary || "",
+        s.description || "",
+        s.intent_domain || "",
+        ...tags,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (tokens.some((tok) => hay.includes(tok))) return true;
+      return tags.some((t) => {
+        const tl = t.toLowerCase();
+        return tl.length >= 2 && cleanQuery.includes(tl);
+      });
+    })
+    .slice(0, limit);
+}
+
 export function matchCoreSkillsIdf(
   query: string,
   skills: readonly CoreSkillSpec[],
   topK = 2,
 ): MatchedCoreSkill[] {
   if (!query.trim() || skills.length === 0 || topK <= 0) return [];
+  const qLower = query.toLowerCase();
   const qGrams = extractBigrams(query);
   if (qGrams.size === 0) return [];
 
   const docFreq = new Map<string, number>();
   const skillIndex = skills.map((sk) => {
-    const titleGrams = extractBigrams(`${sk.name} ${sk.category} ${sk.slug}`);
+    const tags = extractSkillTriggerTags(sk);
+    const titleGrams = extractBigrams(`${sk.name} ${sk.category} ${sk.slug} ${tags.join(" ")}`);
     const bodyDesc = sk.description && sk.description.trim() !== ">-" ? sk.description : "";
     const bodyGrams = extractBigrams(`${bodyDesc} ${String(sk.guide || "").slice(0, 360)}`);
     const allGrams = new Set<string>([...titleGrams, ...bodyGrams]);
     for (const g of allGrams) {
       docFreq.set(g, (docFreq.get(g) || 0) + 1);
     }
-    return { titleGrams, bodyGrams };
+    return { titleGrams, bodyGrams, tags };
   });
 
   const N = skills.length;
   const scored: MatchedCoreSkill[] = [];
   for (let i = 0; i < skills.length; i += 1) {
     const sk = skills[i];
-    const { titleGrams, bodyGrams } = skillIndex[i];
+    const { titleGrams, bodyGrams, tags } = skillIndex[i];
     let score = 0;
     for (const qg of qGrams) {
       const inTitle = titleGrams.has(qg);
@@ -207,8 +279,15 @@ export function matchCoreSkillsIdf(
     // Direct title token boost (strip "场景 03｜" prefix)
     const cleanTitle = sk.name.replace(/^场景\s*\d+[｜|]\s*/, "").toLowerCase();
     for (const seg of cleanTitle.split(/[\s/／、|｜]+/).filter((s) => s.length >= 2)) {
-      if (query.toLowerCase().includes(seg)) {
+      if (qLower.includes(seg)) {
         score += 5.0;
+      }
+    }
+    // Canonical trigger_tags direct hit boost (Core e8ac86ad parity)
+    for (const tag of tags) {
+      const tl = tag.toLowerCase();
+      if (tl.length >= 2 && qLower.includes(tl)) {
+        score += 3.5;
       }
     }
     if (score >= 2.8) {
@@ -287,7 +366,7 @@ export function compileWorkspaceContextSlices(
   if (input.toolPreset !== "none" && input.workspaceSkills.length > 0) {
     baselineLines.push(
       "## 可用教学技能",
-      ...input.workspaceSkills.slice(0, 16).map((s) => `- \`${s.skill_id}\` **${s.name}**: ${s.description}`),
+      ...input.workspaceSkills.slice(0, 24).map((s) => `- \`${s.skill_id}\` **${s.name}**: ${s.description}`),
     );
   }
   if (input.toolPreset === "full" && input.activeHttpMcps.length > 0) {
@@ -376,10 +455,16 @@ export function compileWorkspaceContextSlices(
       lines.push(`### ${sk.name}（${sk.category}）`, sk.guide.trim());
     }
   } else if (input.toolPreset !== "none" && input.workspaceSkills.length > 0) {
+    const qMatched = filterSkillsByCanonicalQuery(input.workspaceSkills, input.userText, 19);
+    const seenIds = new Set(qMatched.map((s) => s.skill_id));
+    const ordered = [
+      ...qMatched,
+      ...input.workspaceSkills.filter((s) => !seenIds.has(s.skill_id)),
+    ].slice(0, 19);
     lines.push(
       "",
       "## 可用教学技能（匹配任务时可先调用 read_skill 读取完整规范）",
-      ...input.workspaceSkills.slice(0, 10).map((s) => `- \`${s.skill_id}\` **${s.name}**: ${s.description}`),
+      ...ordered.map((s) => `- \`${s.skill_id}\` **${s.name}**: ${s.description}`),
     );
   }
 

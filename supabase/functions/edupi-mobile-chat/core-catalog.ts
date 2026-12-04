@@ -1,14 +1,22 @@
-// Auto-extracted from pinned EduPi Core v2 commit 8e7bc17011e3a6748c4075ad310ad7b71fd8cc75
-// (PIGU-PPPgu/edupi main PR #484 cross-spawn@7.1.2 security pin + PR #483 ADR-072 Pi Microkernel + Pedagogical Algorithms + Dual-Speed GVR + Anticipatory Delivery)
-// Contains all 47 Core teaching skills, 5 official Core capability packages, 1 microkernel (8 tools), and 5 Core engines.
+// Auto-extracted from pinned EduPi Core v2 commit 5e912e6165c0f8b4ee73e0d55f42392c27744706
+// (PIGU-PPPgu/edupi main PR #488 ADR-073 6-package modular architecture + PR #487 canonical trigger_tags & bounded strict reads + PR #486 multivariable math verifiers + PR #483 ADR-072 Pi Microkernel)
+// Contains all 47 Core teaching skills, 5 official Core capability packages, 1 microkernel (8 tools), 6 modular packages, and 5 Core engines.
 
-export const PINNED_CORE_COMMIT = "8e7bc17011e3a6748c4075ad310ad7b71fd8cc75";
+export const PINNED_CORE_COMMIT = "5e912e6165c0f8b4ee73e0d55f42392c27744706";
 export const CORE_RUNTIME_EXTENSIONS_COUNT = 1;
 
 export const CORE_V2_ARCHITECTURE = {
-  adr: "ADR-072",
+  adr: "ADR-073",
   microkernel_extension: "./extensions/edupi_kernel.ts",
   configured_extensions: 1,
+  modular_packages: [
+    "agent-protocol",
+    "kernel",
+    "l5-workspace",
+    "pedagogy",
+    "swarm-rsi",
+    "web-intel",
+  ] as const,
   microkernel_tools: [
     "edu_context_load",
     "edu_math_verify",
@@ -21,6 +29,7 @@ export const CORE_V2_ARCHITECTURE = {
   ],
   context_hooks: 1,
   skill_protocol_mode: "full_untruncated_idf",
+  canonical_trigger_tags: true,
   gvr_dual_speed: true,
   anticipatory_lead_days_range: [1, 7] as const,
   external_send: false as const,
@@ -102,6 +111,8 @@ export interface CoreSkillSpec {
   category: string;
   description: string;
   guide: string;
+  trigger_tags?: readonly string[];
+  triggers?: readonly string[];
 }
 
 export interface CoreCapabilityPackageSpec {

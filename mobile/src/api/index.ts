@@ -1,4 +1,5 @@
 export * from './chat';
+export * from './classroomStudios';
 export * from './client';
 export * from './config';
 export * from './contracts';

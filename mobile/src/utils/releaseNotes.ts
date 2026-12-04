@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 62;
+  return 63;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 63,
+    version: '1.0.0',
+    date: '2026-12-04',
+    title: '新增 5 项手机端班务工具，同步全部 19 项教学规范',
+    summary: '手机端新增积分、值日、排座、评语审校与家长会提词 5 项班务工具（已同步 703 班数据）；云端补齐其余 11 项教学技能至 19 项；同步修复印刷版 PDF 默认输出与 Word 公式在系统预览中的显示问题。',
+    highlights: [
+      {
+        icon: 'star.circle',
+        title: '班级积分与值日轮岗',
+        desc: '支持个人与全组快捷加减分、撤销、奖品兑换（只扣可用余额，不减累计荣誉分）及小组均分排行；值日支持一键打卡与点按调班互换。',
+      },
+      {
+        icon: 'rectangle.grid.3x2',
+        title: '座位编排与评语审校',
+        desc: '点按学生按双方新邻座净收益显示绿/红框建议，默认隐藏 1–4 分层与名次；评语审校支持对照成长记录、实时错名/标签词/查重校验与一键复制。',
+      },
+      {
+        icon: 'person.3',
+        title: '家长会零姓名提词器与 19 项技能',
+        desc: '家长会页面强制不含学生姓名，自动标注超过 14 天的旧数据并提供大字提词模式；云端已启用全部 19 项本地教学技能。',
+      },
+    ],
+  },
   {
     build_number: 62,
     version: '1.0.0',

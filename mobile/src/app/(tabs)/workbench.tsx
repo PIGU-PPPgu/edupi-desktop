@@ -384,6 +384,16 @@ export default function ArchiveScreen() {
         <SectionHeader title="更多教学档案" />
         <GroupedList variant="flat">
           <Row
+            title="班务工具"
+            subtitle="积分 · 值日 · 排座 · 评语审校 · 家长会提词"
+            icon="person.3"
+            chevron
+            onPress={() => {
+              triggerLightHaptic();
+              router.push('/classroom-studio' as Href);
+            }}
+          />
+          <Row
             title="文档模板库"
             subtitle="学案 · 分层作业 · 试卷 · 校本教研（纯空行印刷）"
             icon="doc.richtext"

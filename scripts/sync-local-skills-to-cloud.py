@@ -85,6 +85,96 @@ SKILL_SOURCES: list[tuple[str, str, list[str]]] = [
             "~/.pi/agent/skills/smart-seat-grouping/SKILL.md",
         ],
     ),
+    (
+        "sync-duty-roster",
+        "值日与小组轮岗排班",
+        [
+            "~/.agents/skills/duty-roster/SKILL.md",
+            "~/.pi/agent/skills/duty-roster/SKILL.md",
+        ],
+    ),
+    (
+        "sync-points-reward-system",
+        "班级积分量化管理",
+        [
+            "~/.agents/skills/points-reward-system/SKILL.md",
+            "~/.pi/agent/skills/points-reward-system/SKILL.md",
+        ],
+    ),
+    (
+        "sync-parent-meeting-outline",
+        "家长会演示与逐字稿",
+        [
+            "~/.agents/skills/parent-meeting-outline/SKILL.md",
+            "~/.pi/agent/skills/parent-meeting-outline/SKILL.md",
+        ],
+    ),
+    (
+        "sync-student-comments",
+        "学生期末与阶段评语",
+        [
+            "~/.agents/skills/student-comments/SKILL.md",
+            "~/.pi/agent/skills/student-comments/SKILL.md",
+        ],
+    ),
+    (
+        "sync-school-group-exam-analysis",
+        "校级与教研组联考分析",
+        [
+            "~/.agents/skills/school-group-exam-analysis/SKILL.md",
+            "~/.pi/agent/skills/school-group-exam-analysis/SKILL.md",
+        ],
+    ),
+    (
+        "sync-docx-section-split",
+        "Word 文档按章节拆分",
+        [
+            "~/.agents/skills/docx-section-split-1.0.0/SKILL.md",
+            "~/.agents/skills/docx-section-split/SKILL.md",
+            "~/.pi/agent/skills/docx-section-split/SKILL.md",
+        ],
+    ),
+    (
+        "sync-handdrawn-25d",
+        "手绘 2.5D 互动数学课件",
+        [
+            "~/.agents/skills/handdrawn-25d/SKILL.md",
+            "~/.pi/agent/skills/handdrawn-25d/SKILL.md",
+        ],
+    ),
+    (
+        "sync-wedulab-craft",
+        "高精度 3D/2D 交互教学资源",
+        [
+            "~/.agents/skills/wedulab-craft-1.0.0/SKILL.md",
+            "~/.agents/skills/wedulab-craft/SKILL.md",
+            "~/.pi/agent/skills/wedulab-craft/SKILL.md",
+        ],
+    ),
+    (
+        "sync-edu-analytic-geometry",
+        "解析几何配图与解题规范",
+        [
+            "~/.agents/skills/edu-analytic-geometry/SKILL.md",
+            "~/.pi/agent/skills/edu-analytic-geometry/SKILL.md",
+        ],
+    ),
+    (
+        "sync-edu-solid-geometry",
+        "立体几何配图与解题规范",
+        [
+            "~/.agents/skills/edu-solid-geometry/SKILL.md",
+            "~/.pi/agent/skills/edu-solid-geometry/SKILL.md",
+        ],
+    ),
+    (
+        "sync-edu-chem-reaction",
+        "化学反应与实验图示规范",
+        [
+            "~/.agents/skills/edu-chem-reaction/SKILL.md",
+            "~/.pi/agent/skills/edu-chem-reaction/SKILL.md",
+        ],
+    ),
 ]
 
 BANNED_BRAND_RE = re.compile(r"希沃|Seewo|seewo|心动课堂")
