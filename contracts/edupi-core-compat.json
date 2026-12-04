@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "f3e4adf656638f35ea40b3768fad3cbca24484ac",
+    "core_commit": "895a148032c197404ff0649ec2112559c1710812",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:250939a63f78c9779ebb8c3758dd9f2208466e16f852151e4ace733fcfb02f86",
     "runtime_component_manifest_hash": "sha256:ae749a690af9c9943fc472519f0ab26ce4a4c755343479adbcb7b692f047ddcf",
@@ -302,5 +302,5 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/489",
     "https://github.com/PIGU-PPPgu/edupi/pull/490"
   ],
-  "change_note": "Pins merged Core main f3e4adf6 (PR #492 on top of PR #491 Wave A): Wave B real external perception fusion (read-only Zhixue sync-snapshot.json, zhixue_insights.json & zhixue_store.json with 14-day staleness tagging, bonus-credit ratio detection, atomic same-full-score raw pair guard, labelless tombstone join, and duplicate-snapshot namesake isolation), idempotent payload-fingerprinted dedupe + 1..50 batch ingest + quiet-hours-aware 5s debounced post-flight-deferred cruise, 0o600 daemon-endpoint.json discovery with instanceId hot-restart safety, zero-write Feishu/DingTalk loopback inbound IM forwarding (message.raw parent_dm + redirect:error + secret redaction), and updated writer matrix (679 findings) / component manifests (external_send=false, fact_write=false)."
+  "change_note": "Pins merged Core main 895a1480 (PR #493 on top of PR #492 Wave B): Wave C 6-category teacher deliverable engine (adding exam_prep_review, lesson_prep, parent_dm_reply, weekly_class_brief with pure-JS OOXML <w:tbl> tables and per-section zero-name readback), offline Chinese bigram + concept BM25 semantic style memory & TeacherStyleProfile CRUD (POST /preferences with linked memory_id cascade/rewrite across delete, scalar reset/override, and feedback supersede; clause- & negation-aware facet extraction; per-category memory retrieval), hardened fail-closed deterministic GVR (typed separate evidence buckets for class aggregates, individual scores, directional score/rank deltas, and top/bottom/ordinal ranks; superstring-safe tombstone checks; sanitized fixed Markdown/DOCX chrome and DM toneLabel), and writer matrix updated to 678 findings (both component manifests unchanged; external_send=false, fact_write=false)."
 }
