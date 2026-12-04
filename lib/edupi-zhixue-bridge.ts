@@ -18,6 +18,29 @@ import { dirname, resolve } from "node:path";
 import { Type } from "typebox";
 import { defineTool, type AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { isZhixueFlowId, type ZhixueFlowStatus, type ZhixueLoginPhase, type ZhixueReceipt, type ZhixueSyncPhase } from "./edupi-zhixue-status";
+import {
+  buildZhixueSyncCompletedPerceptionEvent,
+  emitL5PerceptionEvents,
+} from "./edupi-l5-perception-emitter";
+
+function emitZhixueSyncOkToL5(syncState: SyncState | null | undefined): void {
+  if (!syncState || syncState.status !== "ok" || !syncState.flowId) return;
+  const className =
+    syncState.config && typeof syncState.config.className === "string"
+      ? syncState.config.className
+      : undefined;
+  void emitL5PerceptionEvents([
+    buildZhixueSyncCompletedPerceptionEvent({
+      flowId: syncState.flowId,
+      className,
+      month: syncState.month,
+      syncedAt: syncState.finishedAt || syncState.updatedAt,
+      studentCount: syncState.counts?.students,
+      reportCount: syncState.counts?.reports,
+      completeness: syncState.completeness,
+    }),
+  ]).catch(() => {});
+}
 
 type LoginState = {
   version: 1;
@@ -443,6 +466,7 @@ export function createEduPiZhixueTools(projectRoot: string, workerPath: string, 
       const configValue = readJson(paths.config);
       const config = validSyncConfig(configValue) ? configValue : null;
       const syncState = syncForLogin(paths, state.flowId);
+      emitZhixueSyncOkToL5(syncState);
       return textResult(syncText(syncState, config), {
         ...statusDetails(paths, state, syncPhase(syncState, config !== null)),
         sync: syncState,
@@ -548,6 +572,10 @@ export function createEduPiZhixueTools(projectRoot: string, workerPath: string, 
       child.once("exit", () => {
         releaseLockForFlow(paths.syncLock, syncFlowId);
         releaseLockForFlow(paths.browserLock, syncFlowId);
+        const latestSync = readJson(paths.syncState) as SyncState | null;
+        if (latestSync && latestSync.flowId === syncFlowId && latestSync.status === "ok") {
+          emitZhixueSyncOkToL5(latestSync);
+        }
         writeSyncFailure(paths, syncFlowId, "同步进程异常退出，请重试。");
       });
       child.unref();

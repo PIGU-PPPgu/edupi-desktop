@@ -209,6 +209,34 @@ test("GET and POST forward daemon auth token, enforce desktop token, and handle 
       res.end(Buffer.from("PK\x03\x04mock-docx"));
       return;
     }
+    if (req.url === "/perception/ingest") {
+      const parsedBody = bodyText ? JSON.parse(bodyText) : {};
+      res.writeHead(200, { "content-type": "application/json" });
+      if (Array.isArray(parsedBody.events)) {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            accepted: parsedBody.events.length,
+            deduplicated: 0,
+            cruiseScheduled: parsedBody.triggerCruise !== false,
+            external_send: false,
+            fact_write: false,
+          })
+        );
+      } else {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            eventId: parsedBody.event?.eventId || "ev-1",
+            deduplicated: false,
+            cruiseScheduled: parsedBody.triggerCruise !== false,
+            external_send: false,
+            fact_write: false,
+          })
+        );
+      }
+      return;
+    }
     if (req.url === "/approve") {
       const parsedBody = bodyText ? JSON.parse(bodyText) : {};
       res.writeHead(200, { "content-type": "application/json" });
@@ -365,6 +393,49 @@ test("GET and POST forward daemon auth token, enforce desktop token, and handle 
       modBody.rewrittenRun?.suspendPayload?.readyPackMarkdownPath,
       "家长会沟通包-v2.md"
     );
+
+    // Wave B: batch ingest validation (empty / invalid item / valid batch + triggerCruise)
+    const emptyBatchRes = await POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ action: "ingest_perception", events: [] }),
+      })
+    );
+    assert.equal(emptyBatchRes.status, 400);
+
+    const badItemBatchRes = await POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "ingest_perception",
+          events: [{ source: "unknown_source", content: "x" }],
+        }),
+      })
+    );
+    assert.equal(badItemBatchRes.status, 400);
+
+    const okBatchRes = await POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "ingest_perception",
+          triggerCruise: false,
+          events: [
+            { eventId: "b-1", source: "im_message", content: "钉钉通知" },
+            { eventId: "b-2", source: "web_intel_alert", content: "教研动态" },
+          ],
+        }),
+      })
+    );
+    const okBatchBody = await okBatchRes.json();
+    assert.equal(okBatchRes.status, 200);
+    assert.equal(okBatchBody.accepted, 2);
+    assert.equal(okBatchBody.cruiseScheduled, false);
+    assert.equal(received.at(-1).body.events.length, 2);
+    assert.equal(received.at(-1).body.triggerCruise, false);
   } finally {
     if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
     else process.env.EDUPI_L5_ENGINE_URL = prevUrl;

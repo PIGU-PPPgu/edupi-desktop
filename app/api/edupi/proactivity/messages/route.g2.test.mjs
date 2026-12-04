@@ -26,6 +26,10 @@ function fixture({g1=true,g2=true,isolated=true,g2Active=true,failG1=false,regis
       confirmEduPiAmbientMessageBinding:(sessionId,messageId,messageRef)=>confirmed.push({sessionId,messageId,messageRef}),
       markEduPiAmbientMessageWithdrawn:()=>{},
     },
+    "@/lib/edupi-l5-perception-emitter":{
+      buildAmbientMessagePerceptionEvent:()=>null,
+      emitL5PerceptionEvents:async()=>({emitted:0,skipped:true}),
+    },
     "@/lib/edupi-ambient-message-runtime":{EduPiAmbientMessageError:AmbientError,captureAndApplyAmbientMessage:async(_host,input,callbacks)=>{
       captured.push(input);
       if(failG1&&input.domain==="teaching_preparation")throw new AmbientError("proactivity_grant_unavailable");

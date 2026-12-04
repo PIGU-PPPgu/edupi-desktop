@@ -213,6 +213,11 @@ async function materialRouteFixture(kind, proposal, oldSource = false, lessonPro
     "@/lib/edupi-cloud-intake": { cloudMaterialIntakeIdentity: () => ({
       requestId: "material-request", idempotencyKey: "sha256-material-request",
     }) },
+    "@/lib/edupi-l5-perception-emitter": {
+      buildMaterialIntakePerceptionEvent: () => null,
+      buildCalendarOrTimetableIntakePerceptionEvents: () => [],
+      emitL5PerceptionEvents: async () => ({ emitted: 0, skipped: true }),
+    },
     "@/lib/edupi-calendar-sources": { CalendarSourceError: class extends Error {} },
     "@/lib/edupi-calendar-file-sync": { calendarRecognitionFingerprint: () => { throw new Error("unexpected fingerprint"); }, syncCalendarFile: async () => {
       assert.equal(oldSource, true, "new intake must not call the old automatic calendar import");
