@@ -14,6 +14,7 @@ import { SessionSidebar } from "./SessionSidebar";
 import { EduPiAdminPanel, type AdminSectionId } from "./EduPiAdminPanel";
 import { EduPiEducationPanel } from "./EduPiEducationPanel";
 import { EduPiReminderInbox } from "./EduPiReminderInbox";
+import { useEduPiL5BackgroundNotifications } from "./EduPiL5ReadyInbox";
 import { EduPiFirstRunGuide } from "./EduPiFirstRunGuide";
 import { EduPiCloudSync } from "./EduPiCloudSync";
 import { EDUPI_EDUCATION_SCOPE_CHANGED } from "@/lib/edupi-cloud-events";
@@ -1181,13 +1182,15 @@ export function AppShell() {
   }, []);
   useEduPiCompletionMonitor({ onRefresh: handleEducationProjectionChanged, notifications: false });
   const openReminderNotification = useCallback(async (target: import("@/lib/desktop-native").ReminderNotificationTarget | null) => {
+    if (target?.kind === "l5_ready") { openEduPiProactive(); return; }
     const inbox = () => router.replace("/?edupi=1&module=home&view=chat&reminders=1", { scroll: false });
     const taskId = reminderContinuationTaskId(target);
     if (!taskId) { inbox(); return; }
     try { await continueReminder(taskId); }
     catch { inbox(); }
-  }, [continueReminder, router]);
+  }, [continueReminder, openEduPiProactive, router]);
   useEduPiReminderNotifications(openReminderNotification);
+  useEduPiL5BackgroundNotifications();
 
   const handleProjectFilesImported = useCallback(() => {
     setExplorerRefreshKey((k) => k + 1);

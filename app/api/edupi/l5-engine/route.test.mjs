@@ -210,12 +210,28 @@ test("GET and POST forward daemon auth token, enforce desktop token, and handle 
       return;
     }
     if (req.url === "/approve") {
+      const parsedBody = bodyText ? JSON.parse(bodyText) : {};
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
           ok: true,
           runId: "run-1",
           status: "success",
+          ...(parsedBody.decision === "modify" && parsedBody.rewrite
+            ? {
+                rewrittenRun: {
+                  runId: "run-2",
+                  status: "suspended",
+                  suspendPayload: {
+                    revision: 2,
+                    parentRunId: "run-1",
+                    revisionFeedback: parsedBody.feedback,
+                    readyPackDocxPath: "/etc/evil/家长会沟通包-v2.docx",
+                    readyPackMarkdownPath: "/tmp/external/ready-packs/家长会沟通包-v2.md",
+                  },
+                },
+              }
+            : {}),
           learnedPreferences: {
             maxParentOutlineBullets: 3,
             suppressExamSuggestionsFridayAfternoon: true,
@@ -309,6 +325,46 @@ test("GET and POST forward daemon auth token, enforce desktop token, and handle 
     assert.equal(okBody.external_send, false);
     assert.equal(received.at(-1).url, "/approve");
     assert.equal(received.at(-1).body.dismissedCategory, "parent_meeting");
+
+    // GET ?wake=1 lightweight daemon startup wake (no /inbox fetch required)
+    const countBeforeWake = received.length;
+    const wakeRes = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine?wake=1", { headers: authHeaders })
+    );
+    const wakeBody = await wakeRes.json();
+    assert.equal(wakeRes.status, 200);
+    assert.equal(wakeBody.ok, true);
+    assert.equal(wakeBody.woke, true);
+    assert.equal(wakeBody.connected, true);
+    assert.equal(received.length, countBeforeWake);
+
+    // POST approve with decision=modify forwards rewrite=true and strips directory prefix on external rewrittenRun paths
+    const modRes = await POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "approve",
+          runId: "run-1",
+          decision: "modify",
+          feedback: "语气更温和，精简3条",
+          rewrite: true,
+        }),
+      })
+    );
+    const modBody = await modRes.json();
+    assert.equal(modRes.status, 200);
+    assert.equal(modBody.ok, true);
+    assert.equal(received.at(-1).body.rewrite, true);
+    assert.equal(modBody.rewrittenRun?.suspendPayload?.revision, 2);
+    assert.equal(
+      modBody.rewrittenRun?.suspendPayload?.readyPackDocxPath,
+      "家长会沟通包-v2.docx"
+    );
+    assert.equal(
+      modBody.rewrittenRun?.suspendPayload?.readyPackMarkdownPath,
+      "家长会沟通包-v2.md"
+    );
   } finally {
     if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
     else process.env.EDUPI_L5_ENGINE_URL = prevUrl;

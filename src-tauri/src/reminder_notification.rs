@@ -26,6 +26,8 @@ use tauri::{AppHandle, Emitter, Manager, Url};
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 const NATIVE_SEND_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const L5_SEND_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 struct ValidationServer {
     port: u16,
@@ -324,9 +326,24 @@ fn valid_target(target: &Target) -> bool {
             .map_or(true, super::reminder_notification_gate::valid_uuid)
 }
 
+fn valid_l5_run_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn valid_l5_target(target: &Target) -> bool {
+    target.kind == "l5_ready"
+        && target.reminder_id == "l5-ready"
+        && valid_l5_run_id(&target.task_id)
+        && target.attempt_id.is_none()
+}
+
 #[cfg(target_os = "macos")]
 fn encode_persisted_target(identifier: &str, target: &Target) -> Option<String> {
-    if identifier.is_empty() || identifier.len() > 128 || !valid_target(target) {
+    if identifier.is_empty() || identifier.len() > 128 || (!valid_target(target) && !valid_l5_target(target)) {
         return None;
     }
     let encoded = serde_json::to_string(&PersistedTarget {
@@ -346,7 +363,7 @@ fn decode_persisted_target(identifier: &str, encoded: &str) -> Option<Target> {
     let persisted: PersistedTarget = serde_json::from_str(encoded).ok()?;
     (persisted.version == 1
         && persisted.notification_id == identifier
-        && valid_target(&persisted.target))
+        && (valid_target(&persisted.target) || valid_l5_target(&persisted.target)))
     .then_some(persisted.target)
 }
 
@@ -734,9 +751,134 @@ fn send_reminder_notification_blocking(
     }
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct L5ReadyNotification {
+    title: String,
+    body: String,
+    #[serde(default)]
+    run_id: Option<String>,
+}
+
+fn build_l5_ready_request(request: L5ReadyNotification) -> Result<ReminderNotification, String> {
+    if request.title.is_empty() || request.title.len() > 512 || request.body.len() > 2048 {
+        return Err("invalid_notification".into());
+    }
+    let target_run = match request.run_id.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => {
+            if !valid_l5_run_id(value) {
+                return Err("invalid_notification".into());
+            }
+            value.to_string()
+        }
+        _ => "l5-inbox".to_string(),
+    };
+    Ok(ReminderNotification {
+        title: request.title,
+        body: request.body,
+        target: Some(Target {
+            reminder_id: "l5-ready".to_string(),
+            task_id: target_run,
+            kind: "l5_ready".to_string(),
+            attempt_id: None,
+        }),
+        claims: vec![Claim {
+            id: "l5-ready".to_string(),
+            attempt_id: String::new(),
+            attempted_at: String::new(),
+        }],
+    })
+}
+
+/// Deliver a target-aware native OS notification for L5 ready packs without
+/// relaxing `send_reminder_notification`'s claim-proof gate. Clicking the
+/// notification activates the main window and emits `edupi://reminder-open`
+/// with `kind: "l5_ready"`.
+#[tauri::command]
+pub async fn send_l5_ready_notification(
+    app: AppHandle,
+    request: L5ReadyNotification,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || send_l5_ready_notification_blocking(app, request))
+        .await
+        .map_err(|_| "notification_send_unknown".to_string())?
+}
+
+fn send_l5_ready_notification_blocking(
+    app: AppHandle,
+    request: L5ReadyNotification,
+) -> Result<(), String> {
+    let internal = build_l5_ready_request(request)?;
+    #[cfg(target_os = "macos")]
+    if !tauri::is_dev() {
+        request_authorization(&app)?;
+    }
+
+    let waiting = acquire_waiting()?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let result = deliver(&app, &internal);
+        drop(waiting);
+        return result;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("edupi-l5-notification".into())
+            .spawn(move || {
+                let _waiting = waiting;
+                let _ = sender.send(deliver(&app, &internal));
+            })
+            .map_err(|_| "notification_failed".to_string())?;
+        return submission_response(receiver.recv_timeout(L5_SEND_ACK_TIMEOUT))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("edupi-l5-notification".into())
+            .spawn(move || {
+                let _ = deliver_linux_confirmed(&app, &internal, &sender, waiting);
+            })
+            .map_err(|_| "notification_failed".to_string())?;
+        submission_response(receiver.recv_timeout(L5_SEND_ACK_TIMEOUT))?
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l5_ready_target_is_isolated_from_reminder_validation() {
+        let req = build_l5_ready_request(L5ReadyNotification {
+            title: "EduPi 已为你备好".into(),
+            body: "已备好高一(3)班家长会沟通提纲".into(),
+            run_id: Some("l5-cycle-123".into()),
+        })
+        .expect("valid l5 notification");
+        let target = req.target.as_ref().expect("target");
+        assert!(valid_l5_target(target));
+        assert!(!valid_target(target), "reminder channel must reject l5_ready targets");
+        assert!(!valid(&req), "reminder proof path must reject synthetic l5 requests");
+        #[cfg(target_os = "macos")]
+        {
+            let encoded = encode_persisted_target("edupi-l5-ready-1", target).expect("encoded");
+            let decoded = decode_persisted_target("edupi-l5-ready-1", &encoded).expect("decoded");
+            assert_eq!(decoded.kind, "l5_ready");
+            assert_eq!(decoded.task_id, "l5-cycle-123");
+        }
+        assert!(build_l5_ready_request(L5ReadyNotification {
+            title: "EduPi".into(),
+            body: "bad".into(),
+            run_id: Some("../escape".into()),
+        })
+        .is_err());
+    }
 
     #[test]
     fn legacy_claim_without_attempt_identity_cannot_begin_an_os_send() {

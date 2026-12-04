@@ -1,6 +1,6 @@
 import { isTauriDesktop } from "@/lib/desktop-updater";
 import { APP_PREF_KEYS, getPrefBool } from "@/lib/app-prefs";
-import { isCancelledReminderNotificationError, isDeferredReminderNotificationError, isUnknownReminderNotificationError, sendReminderNotificationNative, type NativeReminderNotification } from "@/lib/desktop-native";
+import { isCancelledReminderNotificationError, isDeferredReminderNotificationError, isUnknownReminderNotificationError, sendL5ReadyNotificationNative, sendReminderNotificationNative, type NativeReminderNotification } from "@/lib/desktop-native";
 
 export function desktopNotificationsEnabled(): boolean {
   return getPrefBool(APP_PREF_KEYS.notifyOnComplete, true);
@@ -24,6 +24,7 @@ export async function notifyDesktop(options: {
   title: string;
   body: string;
   reminder?: Pick<NativeReminderNotification, "target" | "claims">;
+  l5Ready?: { runId?: string | null };
   isCurrent?: () => boolean | Promise<boolean>;
 }): Promise<"attempted" | "skipped" | "failed" | "cancelled" | "unknown"> {
   if (!isTauriDesktop() || !desktopNotificationsEnabled()) return "skipped";
@@ -57,8 +58,9 @@ export async function notifyDesktop(options: {
     if (options.reminder) {
       if (options.isCurrent && !await options.isCurrent()) return "cancelled";
       await sendReminderNotificationNative({ title: options.title, body: options.body, ...options.reminder }, options.isCurrent);
-    }
-    else {
+    } else if (options.l5Ready) {
+      await sendL5ReadyNotificationNative({ title: options.title, body: options.body, runId: options.l5Ready.runId });
+    } else {
       const { sendNotification } = await import("@tauri-apps/plugin-notification");
       sendNotification({ title: options.title, body: options.body });
     }

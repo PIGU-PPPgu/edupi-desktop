@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
+import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { AUTONOMY_NO_STORE_HEADERS } from "@/lib/edupi-core-autonomy";
 import { isL5EngineApiRequestAllowed } from "@/lib/edupi-l5-api-auth";
 import {
@@ -17,6 +19,12 @@ import {
   postL5EngineAction,
   type L5EngineInboxSnapshot,
 } from "@/lib/edupi-l5-engine-client";
+import {
+  issueTaskBoardCommand,
+  taskBoardContentHash,
+  type TaskBoardCommand,
+} from "@/lib/edupi-task-board-command";
+import { registerApprovedL5TaskArtifacts } from "@/lib/edupi-l5-task-link";
 import { hasJsonContentType } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
@@ -125,6 +133,29 @@ function sanitizeInboxArtifacts(
   };
 }
 
+function deterministicUuidForL5Run(runId: string): string {
+  const bytes = crypto.createHash("sha256").update(`edupi-l5-approve:${runId}`).digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4 shape
+  bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+function sanitizeOptionalDate(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const parsed = new Date(`${trimmed}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === trimmed
+    ? trimmed
+    : null;
+}
+
+function allowedReadyPacksDirForCurrentConfig(): string | null {
+  const resolved = resolveAutoSupervisedL5Config();
+  return resolved.mode === "supervised" ? path.join(resolved.stateDir, "ready-packs") : null;
+}
+
 export async function GET(request: Request) {
   if (!isL5EngineApiRequestAllowed(request)) {
     return NextResponse.json(
@@ -134,7 +165,20 @@ export async function GET(request: Request) {
   }
 
   try {
+    const url = new URL(request.url);
     const target = await ensureEduPiL5DaemonTarget();
+    if (url.searchParams.get("wake") === "1") {
+      return NextResponse.json(
+        {
+          ok: true,
+          woke: true,
+          connected: Boolean(target),
+          external_send: false,
+          fact_write: false,
+        },
+        { headers: AUTONOMY_NO_STORE_HEADERS }
+      );
+    }
     if (!target) {
       return NextResponse.json(emptyOfflineL5Inbox(), { headers: AUTONOMY_NO_STORE_HEADERS });
     }
@@ -144,7 +188,6 @@ export async function GET(request: Request) {
       authToken: target.authToken,
     };
 
-    const url = new URL(request.url);
     const artifactName = optString(url.searchParams.get("artifact"), 180);
     if (artifactName) {
       if (!L5_ARTIFACT_FILENAME_RE.test(artifactName) || artifactName.includes("..")) {
@@ -266,6 +309,8 @@ export async function POST(request: Request) {
       }
       const feedback = optString(body.feedback, 1000) ?? "";
       const dismissedCategory = optString(body.dismissedCategory, 80);
+      const rewrite = typeof body.rewrite === "boolean" ? body.rewrite : undefined;
+      const renderDocx = typeof body.renderDocx === "boolean" ? body.renderDocx : undefined;
       const result = await postL5EngineAction(
         "/approve",
         {
@@ -273,10 +318,118 @@ export async function POST(request: Request) {
           decision,
           feedback,
           ...(dismissedCategory ? { dismissedCategory } : {}),
+          ...(rewrite !== undefined ? { rewrite } : {}),
+          ...(renderDocx !== undefined ? { renderDocx } : {}),
         },
         clientOpts
       );
-      return NextResponse.json(result.body, {
+      const allowedDir = allowedReadyPacksDirForCurrentConfig();
+      const responseBody: Record<string, unknown> = { ...result.body };
+      const rewritten =
+        responseBody.rewrittenRun &&
+        typeof responseBody.rewrittenRun === "object" &&
+        !Array.isArray(responseBody.rewrittenRun)
+          ? (responseBody.rewrittenRun as Record<string, unknown>)
+          : null;
+      if (rewritten?.suspendPayload && typeof rewritten.suspendPayload === "object") {
+        const sp = rewritten.suspendPayload as Record<string, unknown>;
+        responseBody.rewrittenRun = {
+          ...rewritten,
+          suspendPayload: {
+            ...sp,
+            readyPackDocxPath: sanitizeArtifactPath(
+              sp.readyPackDocxPath as string | null | undefined,
+              ".docx",
+              allowedDir
+            ),
+            readyPackMarkdownPath: sanitizeArtifactPath(
+              sp.readyPackMarkdownPath as string | null | undefined,
+              ".md",
+              allowedDir
+            ),
+          },
+        };
+      }
+
+      // Optional workspace commit on teacher approval: strictly routed through Desktop's
+      // authoritative local Core single-writer task command (L5 daemon itself stays fact_write=false).
+      if (decision === "approve" && result.status === 200 && body.createTask === true) {
+        try {
+          const scope = await captureEducationWriteScope(request);
+          if (scope.mode === "cloud") {
+            responseBody.linkedTask = null;
+            responseBody.linkedTaskError = "云端工作区暂不自动回挂本地 L5 成品任务";
+          } else {
+            const clientUuid = deterministicUuidForL5Run(runId);
+            const taskId = `teacher-task-${clientUuid}`;
+            const rawTitle = optString(body.taskTitle, 200) || "已采纳的 L5 主动备货材料";
+            const dueDate = sanitizeOptionalDate(body.dueDate);
+            const outObj =
+              responseBody.output && typeof responseBody.output === "object"
+                ? (responseBody.output as Record<string, unknown>)
+                : null;
+            const docxName =
+              typeof outObj?.readyPackDocxPath === "string"
+                ? path.basename(outObj.readyPackDocxPath)
+                : "";
+            const mdName =
+              typeof outObj?.readyPackMarkdownPath === "string"
+                ? path.basename(outObj.readyPackMarkdownPath)
+                : "";
+            const noteParts = [
+              `来源：L5 主动就绪收件箱采纳（runId: ${runId}，external_send=false）`,
+              ...(docxName ? [`Word 成品：${docxName}`] : []),
+              ...(mdName ? [`Markdown 预览：${mdName}`] : []),
+              ...(optString(body.taskNote, 500) ? [optString(body.taskNote, 500)!] : []),
+            ];
+            const task = {
+              task_id: taskId,
+              title: rawTitle,
+              due_date: dueDate,
+              note: noteParts.join("\n").slice(0, 1000),
+              preparation_source: null,
+            };
+            const sourceId = `desktop-task-create-${clientUuid}`;
+            const command = {
+              command_type: "create_task",
+              source: {
+                source_id: sourceId,
+                source_kind: "teacher_message",
+                source_hash: taskBoardContentHash(task),
+                evidence_ids: [`evidence-${sourceId}`],
+              },
+              task,
+            } as TaskBoardCommand;
+            const cmdRes = await issueTaskBoardCommand(command, {
+              envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
+            });
+            const artifactReg = await registerApprovedL5TaskArtifacts({
+              taskId,
+              clientUuid,
+              artifactNames: [docxName, mdName].filter(Boolean),
+              clientOpts,
+            }).catch((regErr) => ({
+              artifacts: [],
+              warnings: [regErr instanceof Error ? regErr.message : "产物关联暂不可用"],
+            }));
+            responseBody.linkedTask = {
+              taskId,
+              title: rawTitle,
+              replayed: Boolean(cmdRes.replayed),
+              artifacts: artifactReg.artifacts,
+              ...(artifactReg.warnings.length > 0
+                ? { artifactWarning: artifactReg.warnings.join("；") }
+                : {}),
+            };
+          }
+        } catch (linkErr) {
+          responseBody.linkedTask = null;
+          responseBody.linkedTaskError =
+            linkErr instanceof Error ? linkErr.message : "任务回挂暂不可用";
+        }
+      }
+
+      return NextResponse.json(responseBody, {
         status: result.status,
         headers: AUTONOMY_NO_STORE_HEADERS,
       });

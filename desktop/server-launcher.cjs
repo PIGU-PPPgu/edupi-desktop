@@ -110,6 +110,34 @@ async function wakePackagedCoreAtStartup(environment = process.env, fetcher = fe
   return "cancelled";
 }
 
+async function wakePackagedL5AtStartup(environment = process.env, fetcher = fetch, options = {}) {
+  if (!shouldWakeCoreAtPackagedStart(environment)) return "skipped";
+  if (environment.EDUPI_L5_DISABLE_STARTUP_WAKE === "1") return "skipped";
+  const { signal, timeoutMs = 15_000 } = options;
+  if (signal?.aborted) return "cancelled";
+  const origin = `http://127.0.0.1:${environment.PORT}`;
+  const headers = {
+    origin,
+    "sec-fetch-site": "same-origin",
+  };
+  if (typeof environment.PI_DESKTOP_API_TOKEN === "string" && environment.PI_DESKTOP_API_TOKEN) {
+    headers["x-pi-desktop-token"] = environment.PI_DESKTOP_API_TOKEN;
+  }
+  try {
+    const response = await fetcher(`${origin}/api/edupi/l5-engine?wake=1`, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) return "unavailable";
+    const body = await response.json().catch(() => null);
+    return body?.connected ? "ready" : "unavailable";
+  } catch {
+    return signal?.aborted ? "cancelled" : "unavailable";
+  }
+}
+
 if (require.main === module) {
   // This build artifact contains only the public URL and public anon key.
   const publicCloudConfigPath = path.join(__dirname, "cloud-public-config.cjs");
@@ -155,7 +183,11 @@ if (require.main === module) {
       }
     },
   }).then((status) => {
-    if (status !== "ready" && status !== "skipped") console.warn("[edupi runtime] packaged startup wake", status);
+    if (status === "ready") {
+      void wakePackagedL5AtStartup(process.env, fetch).catch(() => {});
+    } else if (status !== "skipped") {
+      console.warn("[edupi runtime] packaged startup wake", status);
+    }
   });
 
   if (process.env.EDUPI_MOBILE_BRIDGE_ENABLED === "1") {
@@ -173,4 +205,9 @@ if (require.main === module) {
   }
 }
 
-module.exports = { resolveEduPiLaunchRoots, shouldWakeCoreAtPackagedStart, wakePackagedCoreAtStartup };
+module.exports = {
+  resolveEduPiLaunchRoots,
+  shouldWakeCoreAtPackagedStart,
+  wakePackagedCoreAtStartup,
+  wakePackagedL5AtStartup,
+};

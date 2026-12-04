@@ -28,6 +28,9 @@ export interface L5SuspendPayload {
   workflowNotice: string;
   teacherId: string;
   primaryCategory?: string | null;
+  revision?: number;
+  parentRunId?: string | null;
+  revisionFeedback?: string | null;
   preparedCount: number;
   interceptedCount: number;
   readyPackDocxPath: string | null;
@@ -84,9 +87,13 @@ export interface L5EngineInboxSnapshot {
   mode?: string;
   modelInfo?: {
     mode: string;
+    apiProtocol?: string;
     cheapModelId: string;
     strongModelId: string;
+    hasCustomHeaders?: boolean;
+    fallbackReason?: string;
   };
+  quietHoursActive?: boolean;
   inFlight?: boolean;
   lastCycleAt?: string | null;
   pendingApprovals: L5PendingApprovalItem[];
@@ -97,10 +104,14 @@ export interface L5EngineInboxSnapshot {
     updatedAt: string;
     output?: {
       status?: string;
+      revision?: number;
+      parentRunId?: string | null;
+      revisionFeedback?: string | null;
       preparedCount?: number;
       interceptedCount?: number;
       readyPackDocxPath?: string | null;
       readyPackMarkdownPath?: string | null;
+      docxVerified?: boolean;
       interceptedItems?: Array<{ id: string; title: string; reason: string }>;
       studentOutlineBulletCounts?: Record<string, number>;
     } | null;

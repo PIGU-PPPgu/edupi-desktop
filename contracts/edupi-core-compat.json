@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "2f89375c2a099f6d69c7175b62a817bf46a85f4d",
+    "core_commit": "73661d23cb569aaf60e249e4e095472ee5e0ff90",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:3c83ab5a085ba4dbd772f2af38c3fe17029aab368c207fac1a3e30b83860816f",
     "runtime_component_manifest_hash": "sha256:7d59314a5a8ef0c9af546e6f04f9daf55342084ab365b6f0d5b243b6bdb58dfb",
@@ -302,5 +302,5 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/489",
     "https://github.com/PIGU-PPPgu/edupi/pull/490"
   ],
-  "change_note": "Pins merged Core main 2f89375c (PR #490 on top of PR #489/#488/#487): ADR-073 6-package modular architecture, ADR-074 Mastra + zero-native node:sqlite L5 engine package, Phase 2 external perception feed, resident loopback daemon, Friday lookahead suppression, pure-JS Markdown+Word (.docx) ready packs with safe /artifacts readback, and 4-round adversarial hardening (external_send=false)."
+  "change_note": "Pins merged Core main 73661d23 (PR #491 on top of PR #490/#489/#488/#487): Wave A 4-protocol LanguageModelV4 router (openai-completions/openai-responses/anthropic-messages/google-generative-ai, Gemini thoughtsTokenCount ledger accounting, sanitized custom headers), atomic inFlight-locked instant modify-rewrite producing GVR-verified vN .md/.docx packs, honest modelInfo/fallbackReason & Shanghai quietHoursActive, startup grace cruise, and prior ADR-073/ADR-074 L5 engine hardening (external_send=false)."
 }
