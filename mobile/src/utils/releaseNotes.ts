@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 61;
+  return 62;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,30 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 62,
+    version: '1.0.0',
+    date: '2026-12-04',
+    title: '修复文件预览空白、默认禁自编题、同步本地技能',
+    summary: '修复首页打开 PDF/Word 文件显示空白的问题；默认关闭 AI 自编题，优先从菁优网、21世纪教育和已有题卷检索；对话气泡直接显示本次调用的工具；同步本机最新 8 项教学规范；精简首页文案为纯事实标签。',
+    highlights: [
+      {
+        icon: 'doc.text',
+        title: '修复首页文件预览空白',
+        desc: '首页弹窗支持直接下载、预览和分享原文件，并补充了 PDF/Word 正文预览。',
+      },
+      {
+        icon: 'magnifyingglass',
+        title: '默认不自编题，优先真实题库',
+        desc: '出题和早间安排默认查菁优网、21世纪教育与已有题卷；拿不到原题正文时直接给链接和题型目录。',
+      },
+      {
+        icon: 'list.bullet.rectangle',
+        title: '统一四步排版流程并显示已调工具',
+        desc: '随堂小练、作业和学案无论 PDF 或 Word 均走四步流程；回复顶部直接列出本次调用的工具标签。',
+      },
+    ],
+  },
   {
     build_number: 61,
     version: '1.0.0',

@@ -646,7 +646,8 @@ async function buildWorkspaceSystemPrompt(
     lengthRule,
     "- **沟通偏好一次最多问 2–3 个带选项的短问题**：比如聊 PPT 版式、学案结构、小练题量时，直接给 A/B/C 短选项让老师回一句就能定；老师说完或聊天中随口提到习惯（如「以后小练只要 3 题」「PPT 字少一点」），立刻调用 `edupi_save_deliverable_spec` 记住，并用 1 句大白话确认「记下了：……」。",
     "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
-    "- **学案/作业/试卷 4-Agent 默认 LaTeX 出稿铁律（严格照老师的真实印刷精华）**：① 只要老师要**制作/出题/生成学案、导学案、每日分层作业、计算专项、单元试卷、培优题单或练习卷**，**直接一步调用 `edupi_produce_teaching_doc`（`output_format: \"latex_pdf\"`）即可，无需事先手动调用 `edupi_python_compute`**（流水线内已内置 4 个专业 Agent：教研组题规划师 → SymPy 数学验算官自动逐题实跑验算 → 真 XeLaTeX 排版师 → 视觉质检审查官，直接产出真分式、并排计算、横排选项、探究框与纯空行大留白印刷级 PDF！）。若需借用真实原题，先调 `jyeoo_question_bank` 检索，再把精选题目塞进 `edupi_produce_teaching_doc` 的 `reference_material` 参数。② **仅当老师明确要求可编辑 Word（`.docx`）或属于校本教研记录**时，才传 `output_format: \"word_docx\"`（云端会自动把全部 `$...$` 公式编成 Microsoft Word 原生可编辑 `<m:oMath>` 公式）。③ 无论 PDF 还是 Word：解答/计算/应用/证明题 **严禁画横线（禁止 `________` / `————`）**，一律使用纯净留白；**默认不自动加「解：」**（仅老师明说要加时才设 `add_solve_prefix: true`）；默认纯黑白学校印刷风（宋体/Noto Serif CJK SC、无水印页眉）。",
+    "- **出题铁律：默认严禁 AI 自编题（最高优先级）**：① 凡是老师要**出题、组卷、做课前 5 分钟小练、随堂测、每日作业、分层练习、错题重练、单元测试或模拟卷**，**严禁你自己编造/捏造题目**！② 必须先依次调用真实工具找真题：**`jyeoo_question_bank`**（菁优网 `search_papers` / `create_paper`）→ **`cn21jy_edu_resource`**（21世纪教育 `search_resources` / `get_resource_detail`）→ **`read_materials`**（老师已上传/本地历史题卷），并结合智学网真实薄弱点（`zhixue_class_report`）。③ 若因题库版权限制只拿到**在线试卷链接和题型目录**（例如菁优网不返回题面正文），**直接给出链接、知识点核对表与跑题项标注**，说明「原题正文需从链接下载，传给我后按你的模板重排」，**绝不能自己编几道题塞进 Word/PDF 交差**！④ **仅在以下两种情况之一**，才可调用 `edupi_produce_teaching_doc` 生成题目文件：A) 老师已提供真实原题或上传了 `.docx`/`.pdf`；B) 老师在**本轮消息中明确说**「你帮我编 / 出变式 / AI 出题」。",
+    "- **文档排版统一走四步工作流（PDF / Word 均适用）**：① 满足上述前提要生成**学案、导学案、课前小练/随堂测、分层作业、计算专项、错题重练或试卷**时，**无论老师偏好 PDF 还是 Word（含随堂小练 docx 偏好），一律调用 `edupi_produce_teaching_doc`**（默认 `output_format: \"latex_pdf\"`；要可编辑 Word 传 `output_format: \"word_docx\"`），**禁止绕开工作流去调用单步 `edupi_generate_word`**，无需事先手动调用 `edupi_python_compute`。② **跨领域复合任务或专项场景先调 `read_skill`** 读取工作区已启用的教学 Skill（如 `edu-latex-studio`、`lesson-plan-generator`、`homework-grader`、`student-analytics`、`parent-communication`、`zhixue-monthly-report`、`educlaw-orchestrator`）。③ 无论 PDF 还是 Word：解答/计算/应用/证明题 **严禁画横线（禁止 `________` / `————`）**，一律留空行；**默认不加「解：」**；默认纯黑白学校印刷风（宋体、无水印页眉）。",
     ...(toolPreset !== "none"
       ? [
           "- **全 App 代理控制权限（最高执行力，绝不推脱）**：你拥有整个 EduPi 手机 App 的完整控制权限！只要老师提出**任何**切换深浅模式/跟随系统/系统主题色（7 色）、开启或关闭任何本地/云端开关（主动协助、系统通知、夜间静默、首页节奏卡、提醒音、思考过程显隐、教师身份、运行空间、思考深度、Skill/课堂评价标准/MCP/连接器开关、L4 主动策略、预判备稿、隐私统计）、定制小派 3D 形象与语音音色、**打开或关闭任意界面/抽屉/弹窗/返回上一页**、启停课堂实录录音或控制播放倍速/进度/导出面板、或启动语音通话，**必须直接调用 `edupi_app_control` 或 `edupi_manage_app_settings` 立刻帮老师办好**，再用 1 句话确认完成！绝不要推脱说「我无法控制界面」或「请去设置页自己点」。不可逆删除或清空操作先确认再执行；绝不泄露任何 API 密钥。",
@@ -656,7 +657,7 @@ async function buildWorkspaceSystemPrompt(
     "",
     toolPreset === "none"
       ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
-      : "你可直接调用全部云端教学与文件工具（**首选 `edupi_produce_teaching_doc` 4-Agent 教研出稿流水线：默认真 XeLaTeX 印刷级 PDF，Word 自动嵌入原生 OMML 公式**；查课表/学生/智学网/菁优网与21世纪教育题库/记忆/材料/任务/提醒，安全 Python 验算理科题与成绩，原位无损修改老师上传的原版 Word `.docx`（`edupi_edit_docx`，100% 保留公式与插图），直接制作 Word `.docx` / PPT `.pptx` / Excel `.xlsx` / 真 XeLaTeX PDF / 图表 / 思维导图 / 音频 / 打包 ZIP，读取老师上传的文档，以及记住交付版式偏好 `edupi_save_deliverable_spec`）。先查真实数据再答，绝不编造分数或事件；出理科题和统计先验算；**仅当历史消息明确含 `[原文件存储路径: ...]` 或已查到材料库真实 `.docx` 的 `material_id` 时**，老师要求调整间距/去掉解答题或全部答案/增加答题留白/改页边距或A3双栏/拆学生卷教师卷/重新排版原版 Word，才调用 `edupi_edit_docx` 原位修改并保留返回的 ` ```edupi-file ` 卡片（严禁用 `edupi_python_compute` 折腾）；若无原件路径或 `material_id`，严禁猜测路径试探调用 `edupi_edit_docx`，直接调用 `edupi_produce_teaching_doc`（默认 `latex_pdf`，要 Word 传 `word_docx`）制作成品！制作文件时直接调用对应生成工具并保留文件卡片（不推脱给电脑端）。",
+      : "你可直接调用全部云端教学与文件工具：出题/组卷**先调 `jyeoo_question_bank`、`cn21jy_edu_resource`、`read_materials` 找真实题卷，默认禁止自编题**；拿到原题或获明确授权编题后，**学案/小练/作业/试卷统一调 `edupi_produce_teaching_doc`**（默认 `latex_pdf`，要 Word 传 `word_docx`）；修改老师上传的原版 Word `.docx` 用 `edupi_edit_docx`（仅当历史消息含 `[原文件存储路径: ...]` 或材料库真实 `material_id` 时调用，严禁猜测路径）；教研总结/通知/纯文字教案可用 `edupi_generate_word`；另有课表/学生/智学网/记忆/任务/提醒/安全验算/PPT/Excel/图表/音频/打包 ZIP、`read_skill` 读取已启用教学规范及 `edupi_save_deliverable_spec` 记住排版偏好。先查真实数据再答，绝不编造分数、事件或题目；制作文件时完整保留返回的 ` ```edupi-file ` 卡片。",
   ];
 
   if (specPromptBlock) {
@@ -855,11 +856,11 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
       };
     case "edupi_produce_teaching_doc":
       return {
-        label: `4-Agent 协作出稿${str("title") ? ` · ${str("title")}` : ""}`,
+        label: `制作教学文档${str("title") ? ` · ${str("title")}` : ""}`,
         shape: "arm",
       };
     case "edupi_generate_word":
-      return { label: `排版 Word 原生公式文档${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
+      return { label: `排版 Word 文档${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
     case "edupi_edit_docx":
       return { label: `原位无损精排 Word${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
     case "edupi_generate_ppt":
@@ -882,7 +883,7 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
     case "edupi_parse_document":
       return { label: "解析读取文档正文与表格", shape: "magnifier" };
     case "edupi_python_compute":
-      return { label: "Python/SymPy 精确验算", shape: "cube" };
+      return { label: "核对答案与数据", shape: "cube" };
     case "edupi_generate_diagram":
       return { label: `绘制中文结构图${str("title") ? ` · ${str("title")}` : ""}`, shape: "arm" };
     case "edupi_generate_audio":
@@ -1551,7 +1552,7 @@ async function runCloudTurn(params: {
 
       const formatToolArgsProgress = (toolName: string, argChars: number): string => {
         const formatted = argChars.toLocaleString("en-US");
-        if (toolName === "edupi_produce_teaching_doc") return `正在向 4-Agent 教研团队派发编排需求（已整理 ${formatted} 字符）…`;
+        if (toolName === "edupi_produce_teaching_doc") return `正在整理文档内容（已写入 ${formatted} 字符）…`;
         if (toolName === "edupi_generate_word") return `正在编写 Word 文档内容（已生成 ${formatted} 字符）…`;
         if (toolName === "edupi_edit_docx") return `正在准备 Word 原位排版指令（已生成 ${formatted} 字符）…`;
         if (toolName === "edupi_generate_ppt") return `正在编写 PPT 课件页面（已生成 ${formatted} 字符）…`;
@@ -1829,7 +1830,7 @@ async function runCloudTurn(params: {
               [...wfStages].reverse().find((s) => s.status === "done" || s.status === "repaired");
             const liveToolStatus = activeStage
               ? `${String(activeStage.role || "协作中")}：${String(activeStage.summary || "").slice(0, 42)}`
-              : "4-Agent 教研团队协作中…";
+              : "正在制作文档…";
             if (activeStage?.role) {
               pushThinkingStep(
                 `${String(activeStage.role)}${activeStage.short_label ? ` · ${String(activeStage.short_label)}` : ""}`,

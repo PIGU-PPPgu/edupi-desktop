@@ -170,8 +170,8 @@ export function EduPiL5MorningDesk({
       } else {
         setNotice(
           res.produced_now && res.produced_now > 0
-            ? `已新备好 ${res.produced_now} 份文件，点一下就能打开修改`
-            : "今天的文件已经是最新",
+            ? `已生成 ${res.produced_now} 份文件`
+            : "已是最新",
         );
         await loadDesk();
       }
@@ -195,11 +195,11 @@ export function EduPiL5MorningDesk({
       if (!resp.ok || !res.ok) {
         setNotice(res.error || "保存失败");
       } else if ((res.accepted ?? 0) === 0) {
-        setNotice("这条里没有具体的截止时间或文件要求，已跳过");
+        setNotice("未识别到截止时间或文件要求");
       } else {
         setClipText("");
         setClipOpen(false);
-        setNotice("已记下，正在帮你准备文件，稍后刷新就能看到");
+        setNotice("已添加");
         await loadDesk();
       }
     } finally {
@@ -334,7 +334,7 @@ export function EduPiL5MorningDesk({
             </span>
           </div>
           <h2>
-            {brief?.headline || (loading ? "正在查看今天的课表和通知…" : "同步钉钉和电脑文件夹，提前备好今天的文件")}
+            {brief?.headline || (loading ? "加载中…" : "今日无待交")}
           </h2>
         </div>
 
@@ -344,14 +344,14 @@ export function EduPiL5MorningDesk({
             className="edupi-l5-btn"
             disabled={busyAction !== null}
             onClick={() => void handleSyncSources(false)}>
-            {busyAction === "sync" ? "同步中…" : "同步钉钉与文件夹"}
+            {busyAction === "sync" ? "同步中…" : "同步来源"}
           </button>
           <button
             type="button"
             className="edupi-l5-btn is-primary"
             disabled={busyAction !== null || !data?.cloudConnected}
             onClick={() => void handleRunBuild()}>
-            {busyAction === "build" ? "准备中…" : "马上备好今日文件"}
+            {busyAction === "build" ? "刷新中…" : "刷新今日文件"}
           </button>
           <button
             type="button"
@@ -385,7 +385,7 @@ export function EduPiL5MorningDesk({
             rows={3}
             value={clipText}
             onChange={(e) => setClipText(e.target.value)}
-            placeholder="把钉钉群里的交表或总结通知粘贴进来（例如：请各位数学老师周五 17:00 前提交七年级阶段质量分析表），小派会记下截止时间并提前做好初稿…"
+            placeholder="粘贴钉钉群或学校通知，自动识别截止时间"
           />
           <div className="edupi-l5-desk__drawer-actions">
             <button type="button" className="edupi-l5-btn" onClick={() => setClipOpen(false)}>取消</button>
@@ -394,7 +394,7 @@ export function EduPiL5MorningDesk({
               className="edupi-l5-btn is-primary"
               disabled={!clipText.trim() || busyAction === "clip"}
               onClick={() => void handleSubmitClip()}>
-              {busyAction === "clip" ? "处理中…" : "交给小派先做好"}
+              {busyAction === "clip" ? "添加中…" : "添加"}
             </button>
           </div>
         </div>
@@ -457,14 +457,14 @@ export function EduPiL5MorningDesk({
                   className="edupi-l5-btn is-primary"
                   disabled={busyAction === `dl:${item.item_id}` || !item.download_url}
                   onClick={() => void handleDownloadLocal(item, false)}>
-                  {busyAction === `dl:${item.item_id}` ? "下载中…" : "存到本地并打开微调"}
+                  {busyAction === `dl:${item.item_id}` ? "下载中…" : "下载并打开"}
                 </button>
                 <button
                   type="button"
                   className="edupi-l5-btn"
                   disabled={busyAction === `tweak:${item.item_id}`}
                   onClick={() => void handleTweakInChat(item)}>
-                  一句话微调
+                  修改
                 </button>
                 <button
                   type="button"

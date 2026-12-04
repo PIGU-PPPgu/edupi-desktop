@@ -1631,7 +1631,7 @@ export function buildCloudToolsForTurn(params: {
         type: "function",
         function: {
           name: "edupi_generate_word",
-          description: "在云端直接生成学校黑白印刷级 Word (.docx) 文件（课时学案、分层作业、单元测试卷、教案、校本材料等）并自动套用老师已启用的分类文档模板。默认纯黑白、宋体/新宋体五号 10.5pt、0pt 段距、无水印页眉、解答题纯空行留白（严禁画横线、默认不加「解：」）。返回可下载与一键发微信的 edupi-file 卡片。",
+          description: "仅用于教研总结、工作方案、通知、纯文字教案等非出题类 Word (.docx) 文件（默认纯黑白、宋体五号 10.5pt、0pt 段距、无水印页眉）。【重要】凡制作课前小练/随堂测、作业、学案、错题重练或试卷，必须改用 edupi_produce_teaching_doc（Word 传 output_format='word_docx'）；且未拿到真题原卷或未经老师明确要求时，严禁自编题。",
           parameters: {
             type: "object",
             properties: {

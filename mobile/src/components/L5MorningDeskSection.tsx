@@ -146,10 +146,10 @@ export function L5MorningDeskSection({
       }
       if (res.accepted > 0) {
         triggerSuccessHaptic();
-        showToast('已记下，正在帮你准备文件，稍后下拉刷新即可', 'success');
+        showToast('已添加', 'success');
         await onRefresh();
       } else {
-        showToast('这条里没有具体的截止时间或文件要求，已跳过', 'info');
+        showToast('未识别到截止时间或文件要求', 'info');
       }
     } catch (err) {
       triggerErrorHaptic();
@@ -167,9 +167,9 @@ export function L5MorningDeskSection({
       const res = await runL5MorningBuild(workspaceId);
       triggerSuccessHaptic();
       if (res.produced_now > 0) {
-        showToast(`已备好 ${res.produced_now} 份文件`, 'success');
+        showToast(`已生成 ${res.produced_now} 份文件`, 'success');
       } else {
-        showToast('今天的文件和日程已经是最新', 'info');
+        showToast('已是最新', 'info');
       }
       await onRefresh();
     } catch (err) {
@@ -306,7 +306,7 @@ export function L5MorningDeskSection({
                 { backgroundColor: colors.accent, borderRadius: radii.sm },
               ]}>
               <Text style={[typography.caption1, { color: colors.accentContrast, fontWeight: '600' }]}>
-                {busyKey === 'clip' ? '处理中…' : '提前做好'}
+                {busyKey === 'clip' ? '添加中…' : '添加'}
               </Text>
             </Pressable>
             <Pressable
@@ -336,8 +336,7 @@ export function L5MorningDeskSection({
               <Text
                 numberOfLines={2}
                 style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
-                {brief?.headline ||
-                  (loading ? '正在查看今天的课表和通知…' : '今天的安排和备好的文件')}
+                {brief?.headline || (loading ? '加载中…' : '今日无待交')}
               </Text>
             </View>
             <View style={styles.headerIcons}>
@@ -577,7 +576,7 @@ export function L5MorningDeskSection({
                         ]}>
                         <SymbolIcon name="wand.and.stars" size={13} color={colors.text} />
                         <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                          一句话微调
+                          修改
                         </Text>
                       </Pressable>
                     </View>
@@ -592,7 +591,7 @@ export function L5MorningDeskSection({
                 { borderColor: colors.border, borderRadius: radii.md },
               ]}>
               <Text style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
-                今天还没有备好的文件，点下方按钮可以现在生成，或者明早 {settings?.morning_push_time || '07:20'} 自动提醒你。
+                暂无待交文件
               </Text>
             </View>
           )}
@@ -650,7 +649,7 @@ export function L5MorningDeskSection({
                 <SymbolIcon name="sparkles" size={13} color={colors.accent} />
               )}
               <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                {busyKey === 'build' ? '正在准备文件…' : '马上备好今日文件'}
+                {busyKey === 'build' ? '刷新中…' : '刷新今日文件'}
               </Text>
             </Pressable>
             <Pressable
@@ -665,7 +664,7 @@ export function L5MorningDeskSection({
               ]}>
               <SymbolIcon name="plus.circle" size={13} color={colors.textMuted} />
               <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                贴入钉钉通知
+                添加通知
               </Text>
             </Pressable>
           </View>
@@ -676,17 +675,17 @@ export function L5MorningDeskSection({
       <Sheet
         visible={clipSheetOpen}
         onClose={() => setClipSheetOpen(false)}
-        title="贴入钉钉或学校通知">
+        title="添加通知">
         <View style={{ gap: spacing.md }}>
           <Text style={[typography.footnote, { color: colors.textMuted }]}>
-            把群里的交表、总结或听课通知粘贴进来，小派会自动记下截止时间并提前做好初稿。
+            粘贴钉钉或学校通知，自动识别截止时间。
           </Text>
           <TextInput
             multiline
             numberOfLines={4}
             value={clipDraft}
             onChangeText={setClipDraft}
-            placeholder="例如：请各位数学老师明天 17:00 前提交七年级阶段质量分析表…"
+            placeholder="例如：请各位数学老师明天 17:00 前提交七年级阶段质量分析表"
             placeholderTextColor={colors.textDim}
             style={[
               styles.clipInput,
@@ -699,7 +698,7 @@ export function L5MorningDeskSection({
             ]}
           />
           <Button
-            title={busyKey === 'clip' ? '正在处理…' : '交给小派先做好'}
+            title={busyKey === 'clip' ? '添加中…' : '添加'}
             variant="primary"
             fullWidth
             disabled={!clipDraft.trim() || busyKey === 'clip'}
@@ -712,15 +711,15 @@ export function L5MorningDeskSection({
       <Sheet
         visible={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        title="早间提醒设置">
+        title="早间设置">
         <View style={{ gap: spacing.md }}>
           <View style={styles.settingRow}>
             <View style={{ flex: 1 }}>
               <Text style={[typography.body, { color: colors.text, fontWeight: '600' }]}>
-                上班前自动备好文件
+                早间自动整理
               </Text>
               <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                每天 06:15 提前做好，到了学校改改就能用
+                06:15 汇总课表、学情与待交文档（不自编题目）
               </Text>
             </View>
             <Switch
@@ -731,7 +730,7 @@ export function L5MorningDeskSection({
 
           <View style={{ gap: 6 }}>
             <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-              早上提醒时间（没急事不打扰）
+              提醒时间
             </Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               {['07:00', '07:20', '07:45'].map((hm) => {

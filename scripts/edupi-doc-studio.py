@@ -227,6 +227,44 @@ def _http_req(
         raise RuntimeError(f"HTTP {e.code} {url}: {err_body}") from e
 
 
+def _extract_asset_preview_text(ext: str, content_bytes: bytes, max_chars: int = 3600) -> str:
+    """Best-effort plain-text preview for generated PDF/DOCX artifacts so text viewers are never blank."""
+    e = (ext or "").lower().lstrip(".")
+    try:
+        if e == "pdf" and content_bytes[:4] == b"%PDF":
+            proc = subprocess.run(
+                ["pdftotext", "-layout", "-", "-"],
+                input=content_bytes,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=4.0,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                txt = proc.stdout.decode("utf-8", errors="ignore")
+                lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in txt.splitlines()]
+                cleaned = "\n".join(ln for ln in lines if ln)
+                if cleaned:
+                    return cleaned[:max_chars]
+        elif e == "docx":
+            import xml.etree.ElementTree as ET
+            with zipfile.ZipFile(io.BytesIO(content_bytes)) as zf:
+                if "word/document.xml" in zf.namelist():
+                    root = ET.fromstring(zf.read("word/document.xml"))
+                    paras: list[str] = []
+                    for p_el in root.iter():
+                        if p_el.tag.endswith("}p"):
+                            chunks = [t_el.text for t_el in p_el.iter() if t_el.tag.endswith("}t") and t_el.text]
+                            line = "".join(chunks).strip()
+                            if line:
+                                paras.append(line)
+                    cleaned = "\n\n".join(paras)
+                    if cleaned:
+                        return cleaned[:max_chars]
+    except Exception:
+        pass
+    return ""
+
+
 def upload_and_record_asset(
     cfg: dict[str, str],
     *,
@@ -309,6 +347,7 @@ def upload_and_record_asset(
         "Prefer": "return=minimal",
     }
 
+    preview_text = _extract_asset_preview_text(ext, content_bytes)
     meta_payload = {
         "file_name": file_name,
         "mime_type": mime_type,
@@ -319,6 +358,7 @@ def upload_and_record_asset(
         "storage_bucket": STORAGE_BUCKET,
         "storage_path": object_key,
         "summary": summary[:400],
+        **({"preview_text": preview_text} if preview_text else {}),
         "generated_by": "edupi_doc_studio",
         "generated_at": now_iso,
         **(extra_meta or {}),

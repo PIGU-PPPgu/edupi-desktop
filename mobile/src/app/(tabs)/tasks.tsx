@@ -102,6 +102,7 @@ function artifactReadableNotes(item: ArtifactRecord): string {
   const obj = item.artifact || {};
   if (typeof obj.content === 'string' && obj.content.trim()) return obj.content.trim();
   if (typeof obj.markdown === 'string' && obj.markdown.trim()) return obj.markdown.trim();
+  if (typeof obj.preview_text === 'string' && obj.preview_text.trim()) return obj.preview_text.trim();
   if (typeof obj.summary === 'string' && obj.summary.trim()) return obj.summary.trim();
   return '';
 }
@@ -993,7 +994,7 @@ export default function WorkspaceBoardScreen() {
 
       <Sheet
         visible={Boolean(selectedArtifact)}
-        title={selectedArtifact?.title || '教学产物'}
+        title={selectedArtifact?.title || '文件'}
         onClose={() => setSelectedArtifact(null)}
         trailingLabel={selectedArtifactFile ? undefined : '纯文本'}
         onTrailingPress={

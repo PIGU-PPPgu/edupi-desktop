@@ -1773,3 +1773,25 @@
   - 桌面端：`node --test lib/edupi-l5-bridge.test.mjs components/EduPiHomeLaunchpad.test.mjs` → **9/9 PASS**（`fail 0`）；
   - 云端实跑：`edupi-l5-morning.service` 退出码 `0`，`2026-12-04` 生成 `3班_智学网错题重练卷.pdf`（`40,303B`，3 页，`答案已核对 6/6`）并实发推送 `pushed_devices=1`；
   - TestFlight `1.0.0 (61)` 上传成功（`Uploaded EduPi` / `** EXPORT SUCCEEDED **`，`08:28:03 +08:00`），同步 `edupi.app_releases` Build 61，并清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b61`。
+
+### M72.2 修复文件预览空白 × 默认禁自编题 × 统一四步排版与已调工具标签 × 同步 8 项本地教学规范 × 纯事实文案 × iOS TestFlight `1.0.0 (62)`（2026-12-04）
+- **状态**：**已实现并上传 TestFlight `1.0.0 (62)`（`2026-12-04 10:34:44 +08:00`），云端服务、历史正文回填、8 项教学规范同步、隔离实测、`edupi.app_releases` Build 62 同步与本地构建清理全部完成**；对象存储（OSS/COS）迁移按确认延后至下一轮提供存储桶配置后执行；待实体 iPhone 覆盖安装 Build 62 核对界面与交互。
+- **改动摘要**：
+  1. **修复首页文件预览空白与白页导出**（`mobile/src/app/(tabs)/index.tsx`、`tasks.tsx`、`TaskDetailSheet.tsx`、`scripts/edupi-doc-studio.py`）：`selectedDraftPulse` 与 `rhythmArtifact` 弹窗接入 `artifactToGeneratedFile` + `ChatFileCardGroup`，直接支持原文件下载、预览与分享；`edupi-doc-studio.py` 新增 `_extract_asset_preview_text()` 提取 PDF/Word 可读正文写入 `preview_text`（最多 3,600 字），并回填主工作区近 25 份文件中的 **20/25** 份 PDF/Word（其余 5 份非 PDF/Word），同时修正 `art-gen-e1a52fa4026c` 标题中的 `3班班` 笔误。今日 3 份文件实测长度：`art-gen-e1a52fa4026c`（`preview_len=952`）、`art-gen-88783f2c6729`（`preview_len=1176`）、`art-gen-cdbe545b6f67`（`preview_len=646`）。
+  2. **默认禁止 AI 自编题**（`supabase/functions/edupi-mobile-chat/index.ts`、`harness.ts`、`l5-morning-desk.ts`）：写入最高优先级规则，默认必须依次检索 `jyeoo_question_bank` → `cn21jy_edu_resource` → `read_materials`；若因题库版权边界仅返回链接与题型目录，则直接返回链接与表格等待确认，仅当老师提供原题素材或明确要求「帮我编 / AI 出题 / 出变式」时才生成新题；早间课表与智学网提醒改为纯事实「找真题」条目，并新增 `canAutoProduce()` 阻止仅凭桌面文件名（`reference_material.length < 260`）自动编题（已刷新主工作区 `2026-12-04` 快照并保留 `pushed_at`，未重复推送：`2 节课 | files=0 | alerts=2 | slots=2`）。
+  3. **统一四步排版流程与回复顶部已调工具标签**（`index.ts`、`mobile/src/components/ChatMessageBubble.tsx`）：随堂小练、作业、学案、试卷无论 PDF 或 Word 均统一走 `edupi_produce_teaching_doc`，`edupi_generate_word` 仅保留纯文字公文/通知/文字教案；聊天气泡折叠步骤卡片下方直接展示细边框已调工具标签（过滤泛化占位步骤）。
+  4. **同步 8 项本地新版教学规范到云端**（新增 `scripts/sync-local-skills-to-cloud.py`）：去除 YAML 头与禁用词后幂等写入 `edupi.workspace_skills`（`source='desktop_sync'`），主工作区 `03993cf6-eb11-4039-a161-09060a5a2d85` 已成功写入 8 项（`sync-edu-latex-studio`、`sync-educlaw-orchestrator`、`sync-homework-grader`、`sync-lesson-plan-generator`、`sync-parent-communication`、`sync-smart-seat-grouping`、`sync-student-analytics`、`sync-zhixue-monthly-report`）。
+  5. **精简界面文案为纯事实短标签**（`l5-morning-desk.ts`、`mobile/src/components/L5MorningDeskSection.tsx`、`components/EduPiL5MorningDesk.tsx`、`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：删除「改改就能用」「交给小派先做好」「马上备好今日文件」「没急事不打扰」等句式，替换为 `今日安排`、`刷新今日文件`、`添加通知`、`下载 / 传电脑`、`修改`、`暂无待交文件` 等短标签；版本号升至 Build `62`。
+  6. **存储现状核查（OSS/COS 延后）**：WorkClaw 系统盘 `49GB`（已用 `22GB`，可用 `26GB`）；`supabase_storage_edupi-desktop` 挂载 `/mnt` 当前仅 `73` 个文件 / `15.2MB`，原生支持 `STORAGE_BACKEND=s3`（兼容阿里云 OSS / 腾讯云 COS），后续切换无需改动前端。
+- **验证与清理证据（2026-12-04）**：
+  - 静态与单测：桌面端单测 **`9/9 PASS`**（`DESKTOP_TESTS_9_9_OK`）；`scripts/edupi-doc-studio.py` 语法检查通过（`DOC_STUDIO_AST_OK`）；移动端 `npx tsc --noEmit && npx expo lint --max-warnings 0` → **0 错误 0 警告**（`MOBILE_B62_STATIC_OK`）。
+  - 云端部署与隔离实测（测试工作区 `30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`，测后全部清理）：
+    - 新建 Word `/generate/docx` → **`CHECK_NEW_DOCX_PREVIEW_OK`**（`artifact_id=art-gen-0fd057a19215`，`preview_len=53`）；
+    - 仅含文件名的桌面作业信号 → **`CHECK_NO_AUTO_FABRICATE_MORNING: 0 今日无待交`**（未自动编题）；
+    - 真实对话「做一个课前5分钟的去分母方程小练给我」→ **`REAL_NO_FABRICATION_CHAT_PASS`**（耗时 `16s`，`status=completed`，`has_file=False`，步骤 `['检索菁优网题库', '检索21世纪教育资源', '整理最终回复']`，未自编任何题目，直接给出 A/B/C 选项）。
+  - TestFlight `1.0.0 (62)` 上传成功（`INFO_PLIST_VERSION=1.0.0 (62)` → `Progress 100%: Upload succeeded.` / `Uploaded EduPi` / `** EXPORT SUCCEEDED **`，`2026-12-04 10:34:44 +08:00`），同步 `edupi.app_releases` Build `62`。
+  - 本地清理：确认 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`702MB`）与 `/tmp/edupi-tf-archive-b62`（`236MB`），共释放 **`938MB`**（磁盘可用由 `604Gi` 增至 `605Gi`）。
+- **未验证条件（明确边界）**：
+  - 实体 iPhone：待 TestFlight 处理完成 `1.0.0 (62)` 后覆盖安装，实测首页点开历史 PDF/Word 预览与下载卡片、对话回复顶部已调工具标签、以及连接菁优网/21世纪教育后发起一次随堂小练对话；
+  - 桌面端实机界面：待启动 `npm run dev` 在浏览器核对更新后的首页短标签显示。
+

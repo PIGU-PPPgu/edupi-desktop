@@ -61,32 +61,60 @@ const TOOL_LABELS: Record<string, string> = {
   create_task: '创建教学任务',
   create_observation: '记录课堂观察',
   save_memory: '保存教学记忆',
-  read_skill: '加载教学 Skill',
-  edupi_web_search: '联网检索信息',
-  edupi_fetch_webpage: '提取网页正文',
-  edupi_generate_docx: '排版 Word 文档',
-  edupi_generate_word: '排版 Word 文档',
-  edupi_edit_docx: '原位精排 Word 文档',
-  edupi_generate_pptx: '制作 PPT 课件',
-  edupi_generate_xlsx: '生成 Excel 表格',
-  edupi_generate_pdf_latex: '编译真 LaTeX PDF',
-  edupi_produce_teaching_doc: '正在制作教学文档',
-  edupi_generate_image: '生成教学配图/图表',
-  edupi_generate_audio: '合成教学音频',
-  edupi_generate_diagram: '绘制教学图示',
-  edupi_python_compute: '正在核对答案与数据',
-  edupi_bundle_files: '打包备课资料',
-  edupi_parse_document: '解析上传文档',
-  edupi_schedule_urgent_call: '预约紧急来电',
-  edupi_core_skills: '加载教学方案',
-  edupi_core_memory_recall: '教学档案溯源',
-  edupi_core_capability_package: '执行专业教学方案',
-  edupi_core_reflection_and_parent: '复盘与家校发送检查',
-  edupi_propose_classroom_standard: '提炼校本评价标准',
-  edupi_app_control: '控制 App 界面与设置',
-  edupi_manage_app_settings: '读写系统设置',
-  zhixue_read_analytics: '分析智学网学情',
+  read_skill: '读取教学规范',
+  jyeoo_question_bank: '菁优网题库',
+  cn21jy_edu_resource: '21世纪教育',
+  zhixue_class_report: '智学网学情',
+  edupi_web_search: '联网检索',
+  edupi_fetch_webpage: '读取网页',
+  edupi_generate_docx: 'Word 排版',
+  edupi_generate_word: 'Word 排版',
+  edupi_edit_docx: '修改原 Word',
+  edupi_generate_pptx: '制作 PPT',
+  edupi_generate_xlsx: '生成 Excel',
+  edupi_generate_pdf_latex: 'PDF 排版',
+  edupi_produce_teaching_doc: '四步文档排版',
+  edupi_generate_image: '生成配图',
+  edupi_generate_audio: '合成音频',
+  edupi_generate_diagram: '绘制图示',
+  edupi_python_compute: '核对答案与数据',
+  edupi_bundle_files: '打包文件',
+  edupi_parse_document: '解析文档',
+  edupi_schedule_urgent_call: '预约提醒电话',
+  edupi_core_skills: '教学方案',
+  edupi_core_memory_recall: '查找历史记录',
+  edupi_core_capability_package: '教学工具',
+  edupi_core_reflection_and_parent: '课后记录与草稿检查',
+  edupi_propose_classroom_standard: '提炼评价标准',
+  edupi_app_control: '调整界面',
+  edupi_manage_app_settings: '读写设置',
+  zhixue_read_analytics: '智学网学情',
 };
+
+const THINKING_FILLER_RE =
+  /^(?:理解问题|梳理思路|综合工具结果|整理最终回复|正在编写|正在整理文档内容|正在思考|准备回复)/u;
+
+function extractExecutedToolTags(thinking: ParsedThinkingBlock | null): string[] {
+  if (!thinking?.steps?.length) return [];
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const step of thinking.steps) {
+    const raw = (step.label || '').trim();
+    if (!raw || THINKING_FILLER_RE.test(raw)) continue;
+    const short = raw
+      .replace(/Python\/SymPy\s*精确验算/gu, '核对答案')
+      .replace(/排版 Word 原生公式文档/gu, 'Word 排版')
+      .replace(/4-Agent 协作出稿/gu, '四步文档排版')
+      .replace(/\s*·\s*.+$/u, '')
+      .trim()
+      .slice(0, 18);
+    if (!short || seen.has(short)) continue;
+    seen.add(short);
+    tags.push(short);
+    if (tags.length >= 4) break;
+  }
+  return tags;
+}
 
 function formatToolLabel(toolName: string | null | undefined): string | null {
   if (!toolName) return null;
@@ -375,6 +403,31 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
           replayNonce={replayNonce}
         />
       ) : null}
+
+      {!isPending && effectiveThinking
+        ? (() => {
+            const usedTools = extractExecutedToolTags(effectiveThinking);
+            if (usedTools.length === 0) return null;
+            return (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: -2 }}>
+                {usedTools.map((tag) => (
+                  <View
+                    key={tag}
+                    style={{
+                      paddingHorizontal: 7,
+                      paddingVertical: 2,
+                      borderRadius: radii.sm,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: colors.border,
+                      backgroundColor: colors.surfaceSoft,
+                    }}>
+                    <Text style={[typography.caption2, { color: colors.textMuted }]}>{tag}</Text>
+                  </View>
+                ))}
+              </View>
+            );
+          })()
+        : null}
 
       {workflows.length > 0 ? (
         <View style={{ gap: spacing.xs }}>

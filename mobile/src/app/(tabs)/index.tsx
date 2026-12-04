@@ -136,6 +136,7 @@ function extractArtifactMarkdown(item: ArtifactRecord | null | undefined): strin
   const obj = item.artifact || {};
   if (typeof obj.content === 'string' && obj.content.trim()) return obj.content.trim();
   if (typeof obj.markdown === 'string' && obj.markdown.trim()) return obj.markdown.trim();
+  if (typeof obj.preview_text === 'string' && obj.preview_text.trim()) return obj.preview_text.trim();
   if (typeof obj.summary === 'string' && obj.summary.trim()) return obj.summary.trim();
   return '';
 }
@@ -1730,22 +1731,35 @@ export default function HomeScreen() {
       {/* L4 Background Auto-Draft Review Sheet */}
       <Sheet
         visible={Boolean(selectedDraftPulse)}
-        title={selectedDraftArtifact?.title || selectedDraftPulse?.title || '后台草稿审阅'}
+        title={selectedDraftArtifact?.title || selectedDraftPulse?.title || '草稿'}
         onClose={() => setSelectedDraftPulse(null)}>
         {selectedDraftPulse ? (
           <View style={{ gap: spacing.md }}>
             <Card variant="soft" padding="sm">
               <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                小派已先帮你写好草稿，只存放在这里，发给家长前会由你自己确认。
+                草稿 · 仅本地可见，确认后再发
               </Text>
             </Card>
-            {extractArtifactMarkdown(selectedDraftArtifact) ? (
-              <MarkdownText content={extractArtifactMarkdown(selectedDraftArtifact)} />
-            ) : (
-              <Text style={[typography.body, { color: colors.textMuted }]}>
-                {selectedDraftPulse.detail}
-              </Text>
-            )}
+            {(() => {
+              const draftFile = selectedDraftArtifact
+                ? artifactToGeneratedFile(selectedDraftArtifact)
+                : null;
+              const draftMd = extractArtifactMarkdown(selectedDraftArtifact);
+              return (
+                <>
+                  {draftFile ? (
+                    <ChatFileCardGroup files={[draftFile]} workspaceId={workspaceId} />
+                  ) : null}
+                  {draftMd ? (
+                    <MarkdownText content={draftMd} />
+                  ) : !draftFile ? (
+                    <Text style={[typography.body, { color: colors.textMuted }]}>
+                      {selectedDraftPulse.detail}
+                    </Text>
+                  ) : null}
+                </>
+              );
+            })()}
             <View style={{ gap: spacing.xs }}>
               <Button
                 title="采纳并在对话中细调"
@@ -1844,64 +1858,85 @@ export default function HomeScreen() {
         ) : null}
       </Sheet>
 
-      {/* Matched Next-Class Prep Artifact Preview Sheet (with PDF / WeChat Share / AirPrint) */}
-      <Sheet
-        visible={Boolean(rhythmArtifact)}
-        title={rhythmArtifact?.title || '备课文件'}
-        onClose={() => setRhythmArtifact(null)}
-        trailingLabel="纯文本"
-        onTrailingPress={() => {
-          if (rhythmArtifact) {
-            void Share.share({
-              title: rhythmArtifact.title,
-              message: `${rhythmArtifact.title}\n\n${extractArtifactMarkdown(rhythmArtifact)}`,
-            });
-          }
-        }}>
-        {rhythmArtifact ? (
-          <View style={{ gap: spacing.md }}>
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title={exportingPdf ? '生成 PDF…' : '导出 PDF / 发微信'}
-                  icon="square.and.arrow.up"
-                  loading={exportingPdf}
-                  onPress={() => {
-                    if (exportingPdf) return;
-                    setExportingPdf(true);
-                    void exportArtifactPdfAndShare({
-                      title: rhythmArtifact.title,
-                      markdown: extractArtifactMarkdown(rhythmArtifact),
-                    })
-                      .then(() => triggerSuccessHaptic())
-                      .catch((err) =>
-                        showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
-                      )
-                      .finally(() => setExportingPdf(false));
-                  }}
-                  fullWidth
-                />
-              </View>
-              <Button
-                title="打印"
-                icon="printer"
-                variant="secondary"
-                onPress={() => {
-                  void printArtifactDocument({
-                    title: rhythmArtifact.title,
-                    markdown: extractArtifactMarkdown(rhythmArtifact),
-                  }).catch((err) =>
-                    showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
-                  );
-                }}
-              />
-            </View>
-            <Card>
-              <MarkdownText content={extractArtifactMarkdown(rhythmArtifact) || '暂无正文内容'} />
-            </Card>
-          </View>
-        ) : null}
-      </Sheet>
+      {/* Matched Next-Class Prep Artifact Preview Sheet */}
+      {(() => {
+        const rhythmFile = rhythmArtifact ? artifactToGeneratedFile(rhythmArtifact) : null;
+        const rhythmMd = extractArtifactMarkdown(rhythmArtifact);
+        return (
+          <Sheet
+            visible={Boolean(rhythmArtifact)}
+            title={rhythmArtifact?.title || '文件'}
+            onClose={() => setRhythmArtifact(null)}
+            trailingLabel={rhythmFile || !rhythmMd ? undefined : '纯文本'}
+            onTrailingPress={
+              rhythmFile || !rhythmMd
+                ? undefined
+                : () => {
+                    if (rhythmArtifact) {
+                      void Share.share({
+                        title: rhythmArtifact.title,
+                        message: `${rhythmArtifact.title}\n\n${rhythmMd}`,
+                      });
+                    }
+                  }
+            }>
+            {rhythmArtifact ? (
+              rhythmFile ? (
+                <View style={{ gap: spacing.md }}>
+                  <ChatFileCardGroup files={[rhythmFile]} workspaceId={workspaceId} />
+                  {rhythmMd ? (
+                    <Card>
+                      <MarkdownText content={rhythmMd} />
+                    </Card>
+                  ) : null}
+                </View>
+              ) : (
+                <View style={{ gap: spacing.md }}>
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Button
+                        title={exportingPdf ? '生成 PDF…' : '导出 PDF / 分享'}
+                        icon="square.and.arrow.up"
+                        loading={exportingPdf}
+                        onPress={() => {
+                          if (exportingPdf) return;
+                          setExportingPdf(true);
+                          void exportArtifactPdfAndShare({
+                            title: rhythmArtifact.title,
+                            markdown: rhythmMd,
+                          })
+                            .then(() => triggerSuccessHaptic())
+                            .catch((err) =>
+                              showToast(err instanceof Error ? err.message : 'PDF 导出失败', 'error'),
+                            )
+                            .finally(() => setExportingPdf(false));
+                        }}
+                        fullWidth
+                      />
+                    </View>
+                    <Button
+                      title="打印"
+                      icon="printer"
+                      variant="secondary"
+                      onPress={() => {
+                        void printArtifactDocument({
+                          title: rhythmArtifact.title,
+                          markdown: rhythmMd,
+                        }).catch((err) =>
+                          showToast(err instanceof Error ? err.message : '打印调用失败', 'error'),
+                        );
+                      }}
+                    />
+                  </View>
+                  <Card>
+                    <MarkdownText content={rhythmMd || '暂无正文'} />
+                  </Card>
+                </View>
+              )
+            ) : null}
+          </Sheet>
+        );
+      })()}
 
       <QuickSnapSheet
         visible={quickSnapOpen}

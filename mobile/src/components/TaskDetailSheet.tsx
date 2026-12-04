@@ -67,7 +67,7 @@ export function nextStageActionLabel(current: string): string {
 
 function artifactReadableNotes(artifact: ArtifactRecord): string {
   const obj = artifact.artifact || {};
-  for (const key of ['content', 'markdown', 'body', 'summary', 'text']) {
+  for (const key of ['content', 'markdown', 'preview_text', 'body', 'summary', 'text']) {
     const val = obj[key];
     if (typeof val === 'string' && val.trim()) return val.trim();
   }

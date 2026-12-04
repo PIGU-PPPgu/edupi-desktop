@@ -1030,7 +1030,30 @@ export async function buildAndProduceL5MorningDesk(params: {
     });
   }
 
-  // Source 2: Fixed Weekly Timetable (Today's main subject class, or tomorrow morning's if after 17:00)
+  // Source 2 & 3: Timetable & Zhixuewang (STRICT NO-AI-FABRICATED-QUESTIONS POLICY)
+  // Never auto-invent math exercises unattended! Surface crisp real-question-bank lookup alerts instead.
+  const questionBankAlerts: L5HighValueAlert[] = [];
+  if (settings.sources_enabled.zhixue && zhixue.weakPoints.length > 0) {
+    const clsLabel = formatClassLabel(zhixue.latestClassName, "703班");
+    const topWeak = zhixue.weakPoints.slice(0, 3).map((w) => w.replace(/（.*?）/gu, "")).join("、");
+    questionBankAlerts.push({
+      id: `l5alert-zx-${stableKeyHash(`${todayIso}:${clsLabel}`)}`,
+      source_kind: "zhixue",
+      source_badge: "智学网",
+      urgency_tag: "近期易错点",
+      title: `${clsLabel}：${topWeak}`.slice(0, 44),
+      fact: zhixue.summaryText.slice(0, 56) || `近期易错点：${topWeak}`,
+      action_label: "找真题",
+      action_prompt: [
+        `请针对 ${clsLabel} 智学网近期易错点（${topWeak}），只从真实题库找卷（不要自己编题）：`,
+        "1. 调用菁优网（jyeoo_question_bank）检索或组卷；",
+        "2. 调用 21世纪教育（cn21jy_edu_resource）检索配套试卷或练习；",
+        "3. 查看我的资料库（read_materials）里有没有现成原卷。",
+        "如果拿不到题面正文，直接给我链接和题型目录，等我下载原卷再排版。",
+      ].join("\n"),
+    });
+  }
+
   if (settings.sources_enabled.timetable) {
     const activeSlots = (bj.hour >= 17 && tomorrowTimetableSlots.length > 0 ? tomorrowTimetableSlots : todayTimetableSlots)
       .filter((s) => !/^(?:自习|延时|班会|体育|午休)/u.test(s.subject))
@@ -1040,61 +1063,22 @@ export async function buildAndProduceL5MorningDesk(params: {
       const slot = activeSlots[0];
       const clock = PERIOD_CLOCKS[slot.period] || `第${slot.period}节`;
       const clsLabel = formatClassLabel(slot.className || zhixue.latestClassName, "703班");
-      const topicHint = recentUserHints.find((h) => /(?:一元一次方程|去分母|利润|行程|几何|角|线段|整式|有理数|学案|作业)/u.test(h)) || "";
-      const draftTitle = `${todayIso.slice(5).replace("-", "月")}日 ${clsLabel} ${slot.subject}分层巩固作业`;
-      pushCandidate({
-        dedupe_key: `tt:${targetDayLabel === "明日" ? tomorrowIso : todayIso}:${clsLabel}:${slot.subject}`,
-        signal_id: null,
+      const topWeak = zhixue.weakPoints.slice(0, 2).map((w) => w.replace(/（.*?）/gu, "")).join("、");
+      questionBankAlerts.push({
+        id: `l5alert-tt-${stableKeyHash(`${todayIso}:${clsLabel}:${slot.period}`)}`,
         source_kind: "timetable",
-        urgency_tag: `${targetDayLabel} ${clock} 第${slot.period}节`,
-        priority: 84,
-        title: draftTitle,
-        why_now: zhixue.weakPoints.length > 0
-          ? `${clsLabel}第${slot.period}节${slot.subject}，已结合智学网薄弱点出题`
-          : `${clsLabel}第${slot.period}节${slot.subject}课前分层练习，可直接打印`,
-        action_kind: "class_prep",
-        deliverable_format: "latex_pdf",
-        template_category: "homework",
-        request_prompt: [
-          `为 ${clsLabel} ${targetDayLabel}第 ${slot.period} 节${slot.subject}课制作一份可直接印刷的每日分层作业（6 道基础计算/核心题 + 2 道综合应用题，含独立参考答案页）。`,
-          zhixue.summaryText ? `结合智学网真实学情数据：${zhixue.summaryText}` : "",
-          topicHint ? `结合老师最近关注的课题进度：${topicHint}` : "紧扣七年级上册一元一次方程（去分母/移项/利润与行程应用）核心考点。",
-          "严格按学校黑白印刷规范：计算题左右并排、标准分式、解答题留空行、不画横线、不加解：。",
+        source_badge: "课表",
+        urgency_tag: `${targetDayLabel} ${clock}`,
+        title: `${clsLabel} 第${slot.period}节 ${slot.subject}`,
+        fact: topWeak ? `近期易错：${topWeak}` : `${targetDayLabel}第${slot.period}节${slot.subject}`,
+        action_label: "找真题",
+        action_prompt: [
+          `帮我为${targetDayLabel}第 ${slot.period} 节 ${clsLabel} ${slot.subject}课查找真实配套题卷（不要自己编题）：`,
+          topWeak ? `重点围绕智学网近期易错点：${topWeak}。` : "",
+          "先查菁优网（jyeoo_question_bank）、21世纪教育（cn21jy_edu_resource）和我已上传的资料库（read_materials），给出真卷链接和题型核对即可。",
         ].filter(Boolean).join("\n"),
-        reference_material: zhixue.summaryText,
-        subject: slot.subject,
-        class_name: clsLabel,
-        tweak_hint: `帮我改一下这份《${draftTitle}》：`,
       });
     }
-  }
-
-  // Source 3: Zhixuewang Latest Weak Points Remediation Sheet
-  if (settings.sources_enabled.zhixue && zhixue.weakPoints.length > 0) {
-    const clsLabel = formatClassLabel(zhixue.latestClassName, "703班");
-    const topWeak = zhixue.weakPoints.slice(0, 3).map((w) => w.replace(/（.*?）/gu, "")).join("、");
-    const draftTitle = `${clsLabel} 智学网错题重练卷`;
-    pushCandidate({
-      dedupe_key: `zx:${(zhixue.syncedAt || todayIso).slice(0, 10)}:${clsLabel}`,
-      signal_id: null,
-      source_kind: "zhixue",
-      urgency_tag: "近期易错点",
-      priority: 78,
-      title: draftTitle,
-      why_now: stripFluff(`针对近期易错点：${topWeak}`, 48),
-      action_kind: "exam_review",
-      deliverable_format: "latex_pdf",
-      template_category: "homework",
-      request_prompt: [
-        `根据智学网最新学情，为 ${clsLabel} 制作一份 6 题错题重练卷（4 道计算/基础变式 + 2 道易错应用题，带独立参考答案页）。`,
-        `【智学网真实数据】${zhixue.summaryText}`,
-        "按老师学校黑白印刷规范排版：标准分式、解答题留空行、不画横线、不加解：。",
-      ].join("\n"),
-      reference_material: zhixue.summaryText,
-      subject: "数学",
-      class_name: clsLabel,
-      tweak_hint: `帮我改一下这份《${draftTitle}》：`,
-    });
   }
 
   candidates.sort((a, b) => b.priority - a.priority);
@@ -1117,10 +1101,17 @@ export async function buildAndProduceL5MorningDesk(params: {
   );
   let producedNow = 0;
 
+  const canAutoProduce = (cand: ProductionCandidate): boolean => {
+    if (cand.action_kind === "submit_file" || cand.deliverable_format === "xlsx") return true;
+    if (/(?:编题|出变式|AI\s*出|帮我编)/u.test(cand.request_prompt)) return true;
+    // Only auto-typeset worksheets/exams when real source question text exists (never invent from bare filename!)
+    return cand.reference_material.length >= 260 && !cand.reference_material.startsWith("{\"folder\":");
+  };
+
   if (params.produceFiles !== false && cloudCfg?.apiKey) {
     const slotsLeft = Math.max(0, maxFiles - finalDeliverables.length);
     const toProduce = candidates
-      .filter((cand) => !existingByKey.has(cand.dedupe_key))
+      .filter((cand) => !existingByKey.has(cand.dedupe_key) && canAutoProduce(cand))
       .slice(0, slotsLeft);
 
     const produceOne = async (cand: (typeof toProduce)[number]): Promise<L5ReadyDeliverable | null> => {
@@ -1199,7 +1190,7 @@ export async function buildAndProduceL5MorningDesk(params: {
             },
             45_000,
           );
-          wfSummary = "黑白 Word 初稿 · 公式可直接修改";
+          wfSummary = "Word · 黑白 · 公式可编辑";
         } else {
           const outFmt: "latex_pdf" | "word_docx" =
             cand.deliverable_format === "word_docx" ? "word_docx" : "latex_pdf";
@@ -1332,8 +1323,7 @@ export async function buildAndProduceL5MorningDesk(params: {
   for (const cand of candidates) {
     if (alerts.length >= 3) break;
     if (existingByKey.has(cand.dedupe_key)) continue; // Already turned into a ready file!
-    // Only surface as an alert if it's genuinely urgent (deadline <= 1d or Zhixue weak point)
-    if (cand.priority >= 80 || cand.source_kind === "zhixue") {
+    if (cand.priority >= 80) {
       alerts.push({
         id: `l5alert-${stableKeyHash(cand.dedupe_key)}`,
         source_kind: cand.source_kind,
@@ -1341,30 +1331,27 @@ export async function buildAndProduceL5MorningDesk(params: {
         urgency_tag: cand.urgency_tag,
         title: cand.title.slice(0, 44),
         fact: cand.why_now,
-        action_label: "现在生成",
+        action_label: "生成",
         action_prompt: cand.request_prompt,
       });
     }
   }
+  for (const qb of questionBankAlerts) {
+    if (alerts.length >= 3) break;
+    alerts.push(qb);
+  }
 
   // -------------------------------------------------------------------------
-  // E. Crisp Zero-Fluff Headline & Persist Brief
+  // E. Pure-Fact Minimal Headline & Persist Brief (Zero AI-Salesman Copy!)
   // -------------------------------------------------------------------------
   const activeReady = finalDeliverables.filter((d) => d.status !== "skipped");
   const urgentCount = timeline.filter((t) => t.kind === "deadline").length;
   const classCount = todayTimetableSlots.length;
-  let headline = "";
-  if (activeReady.length > 0 && urgentCount > 0) {
-    headline = `今天有 ${urgentCount} 件事要交，${activeReady.length} 份文件已备好`;
-  } else if (activeReady.length > 0) {
-    headline = `今天 ${activeReady.length} 份文件已备好，改改就能用`;
-  } else if (urgentCount > 0) {
-    headline = `今天有 ${urgentCount} 件事要交`;
-  } else if (classCount > 0) {
-    headline = `今天 ${classCount} 节课，暂时没有急着交的文件`;
-  } else {
-    headline = "今天暂时没有急着交的文件";
-  }
+  const headlineParts: string[] = [];
+  if (classCount > 0) headlineParts.push(`${classCount} 节课`);
+  if (urgentCount > 0) headlineParts.push(`${urgentCount} 项待交`);
+  if (activeReady.length > 0) headlineParts.push(`${activeReady.length} 份文件`);
+  const headline = headlineParts.length > 0 ? headlineParts.join(" · ") : "今日无待交";
 
   const sourcesSummary = {
     dingtalk_signals: signals.filter((s) => s.source_kind === "dingtalk").length,
@@ -1388,8 +1375,8 @@ export async function buildAndProduceL5MorningDesk(params: {
     (activeReady.length > 0 || urgentCount > 0)
   ) {
     const pushTitle = activeReady.length > 0
-      ? `今天 ${activeReady.length} 份文件已备好`
-      : `今天有 ${urgentCount} 件事要交`;
+      ? `${activeReady.length} 份今日文件`
+      : `${urgentCount} 项今日待交`;
     const bodyLines = activeReady.length > 0
       ? activeReady.slice(0, 2).map((d, i) => `${i === 0 ? "①" : "②"} ${d.urgency_tag}《${d.file_name}》`).join(" ")
       : timeline.filter((t) => t.kind === "deadline").slice(0, 2).map((t) => `${t.time_label} ${t.title}`).join("；");
