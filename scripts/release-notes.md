@@ -6,4 +6,4 @@ EduPi Core L5 主动就绪引擎上线（ADR-073 / ADR-074）：核心仓完成�
 
 打包与安全加固：正式安装包内置单文件纯 JS `l5_daemon_host.bundle.mjs` 并在 staged 门禁阶段执行实机冒烟校验；全链路双层令牌鉴权与 4 轮独立对抗审查清零 P0/P1，npm 高危漏洞保持为 0。
 
-固定 Core `73661d23cb569aaf60e249e4e095472ee5e0ff90`。Windows 构建及验收继续按用户要求暂停。
+固定 Core `f3e4adf656638f35ea40b3768fad3cbca24484ac`。Windows 构建及验收继续按用户要求暂停。
