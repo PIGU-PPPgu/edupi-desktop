@@ -24,9 +24,36 @@ import { readRuntimeModelConfiguration } from "./edupi-runtime-model-config";
 import { isTeachingModelIneligible, MODEL_SETUP_PRESETS } from "./model-setup-presets";
 
 const STARTUP_TIMEOUT_MS = 10_000;
-// Core model_router uses @ai-sdk/openai-compatible (/chat/completions) exclusively;
-// never send openai-responses / anthropic-messages / google-generative-ai endpoints to it.
-const OPENAI_COMPAT_APIS = new Set(["openai-completions"]);
+// Wave A: Core model_router natively supports all 4 EduPi isolated model protocols
+// (openai-completions, openai-responses, anthropic-messages, google-generative-ai).
+const SUPPORTED_L5_APIS = new Set([
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "google-generative-ai",
+]);
+const FORBIDDEN_CUSTOM_HEADER_NAMES = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "upgrade",
+  "cookie",
+  "set-cookie",
+  "origin",
+  "referer",
+  "content-type",
+  "authorization",
+  "x-api-key",
+  "x-goog-api-key",
+]);
+const VALID_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/;
+const MAX_CUSTOM_HEADERS = 16;
+const MAX_CUSTOM_HEADER_VALUE_LEN = 2048;
 const CHEAP_MODEL_HINT_RE = /(?:^|[-/_])(l1|mini|flash|lite|nano|haiku|turbo|small|fast|air|7b|8b|14b)(?:$|[-/_])/i;
 const NON_CHAT_MODEL_RE = /(?:^|[-/_])(embed|embedding|embeddings|rerank|whisper|tts|audio|image|dall-e|moderation|transcribe|realtime)(?:$|[-/_])/i;
 const ENV_VAR_NAME_RE = /^[A-Z][A-Z0-9_]{2,}$/;
@@ -128,10 +155,39 @@ function hasUnsupportedCustomConfig(value: unknown): boolean {
   return value != null && (typeof value !== "object" || Object.keys(value as Record<string, unknown>).length > 0);
 }
 
+/**
+ * Validate and extract custom provider/model headers safe to forward to the
+ * loopback L5 daemon. Returns `null` if a caller requires a forbidden/malformed
+ * header (e.g., custom Authorization/Cookie/Host or CRLF), so we fail closed
+ * instead of silently dropping a required auth header.
+ */
+export function extractForwardableL5Headers(
+  ...sources: Array<unknown>
+): Record<string, string> | null {
+  const merged: Record<string, string> = {};
+  for (const src of sources) {
+    if (src == null) continue;
+    if (typeof src !== "object" || Array.isArray(src)) return null;
+    for (const [rawKey, rawVal] of Object.entries(src as Record<string, unknown>)) {
+      const name = rawKey.trim();
+      if (!name || !VALID_HEADER_NAME_RE.test(name)) return null;
+      if (FORBIDDEN_CUSTOM_HEADER_NAMES.has(name.toLowerCase())) return null;
+      if (typeof rawVal !== "string" || /[\r\n\0]/.test(rawVal)) return null;
+      const value = rawVal.trim();
+      if (!value || value.length > MAX_CUSTOM_HEADER_VALUE_LEN) return null;
+      merged[name] = value;
+      if (Object.keys(merged).length > MAX_CUSTOM_HEADERS) return null;
+    }
+  }
+  return merged;
+}
+
 function isChatTextModelCandidate(
   m: Record<string, unknown>,
   providerApi?: string,
-  modelOverrides?: Record<string, unknown> | null
+  modelOverrides?: Record<string, unknown> | null,
+  requiredApi?: string,
+  allowModelHeaders = false
 ): boolean {
   if (typeof m?.id !== "string" || !m.id.trim()) return false;
   const modelId = m.id.trim();
@@ -148,10 +204,16 @@ function isChatTextModelCandidate(
       : typeof providerApi === "string"
         ? providerApi.trim()
         : "";
-  if (effectiveApi && !OPENAI_COMPAT_APIS.has(effectiveApi)) {
+  if (effectiveApi && !SUPPORTED_L5_APIS.has(effectiveApi)) {
     return false;
   }
-  if (hasUnsupportedCustomConfig(m.headers)) {
+  if (requiredApi && effectiveApi && effectiveApi !== requiredApi) {
+    return false;
+  }
+  if (!allowModelHeaders && hasUnsupportedCustomConfig(m.headers)) {
+    return false;
+  }
+  if (allowModelHeaders && extractForwardableL5Headers(m.headers) === null) {
     return false;
   }
   if (modelOverrides && hasUnsupportedCustomConfig(modelOverrides[modelId])) {
@@ -164,11 +226,13 @@ export function pickTwoTierModelsForProvider(params: {
   strongModelId: string;
   providerModels: Array<Record<string, unknown>>;
   providerApi?: string;
+  requiredApi?: string;
   modelOverrides?: Record<string, unknown> | null;
 }): { cheapModelId: string; strongModelId: string } {
   const strongModelId = params.strongModelId;
+  const effectiveRequiredApi = params.requiredApi || params.providerApi;
   const candidates = params.providerModels.filter((m) =>
-    isChatTextModelCandidate(m, params.providerApi, params.modelOverrides)
+    isChatTextModelCandidate(m, params.providerApi, params.modelOverrides, effectiveRequiredApi, false)
   );
   if (candidates.length <= 1) {
     return { cheapModelId: strongModelId, strongModelId };
@@ -252,6 +316,10 @@ export async function resolveTeacherL5ModelEnv(params: {
     return {
       EDUPI_L5_MODEL_BASE_URL: env.EDUPI_L5_MODEL_BASE_URL,
       EDUPI_L5_MODEL_API_KEY: env.EDUPI_L5_MODEL_API_KEY,
+      ...(env.EDUPI_L5_MODEL_API ? { EDUPI_L5_MODEL_API: env.EDUPI_L5_MODEL_API } : {}),
+      ...(env.EDUPI_L5_MODEL_HEADERS_JSON
+        ? { EDUPI_L5_MODEL_HEADERS_JSON: env.EDUPI_L5_MODEL_HEADERS_JSON }
+        : {}),
       ...(env.EDUPI_L5_ALLOW_LOOPBACK ? { EDUPI_L5_ALLOW_LOOPBACK: env.EDUPI_L5_ALLOW_LOOPBACK } : {}),
       ...(env.EDUPI_L5_CHEAP_MODEL ? { EDUPI_L5_CHEAP_MODEL: env.EDUPI_L5_CHEAP_MODEL } : {}),
       ...(env.EDUPI_L5_STRONG_MODEL ? { EDUPI_L5_STRONG_MODEL: env.EDUPI_L5_STRONG_MODEL } : {}),
@@ -259,11 +327,16 @@ export async function resolveTeacherL5ModelEnv(params: {
   }
 
   if (env.EDUPI_L5_DISABLE_AUTO_MODEL === "1") {
-    return {};
+    return { EDUPI_L5_FALLBACK_REASON: "disabled_by_env" };
   }
 
   const agentDir = params.agentDir || getAgentDir();
   const modelsDoc = readJsonFileSafe(path.join(agentDir, "models.json"));
+  const settingsDoc = readJsonFileSafe(path.join(agentDir, "settings.json"));
+  const defaultProviderName =
+    typeof settingsDoc?.defaultProvider === "string" ? settingsDoc.defaultProvider.trim() : "";
+  const defaultModelName =
+    typeof settingsDoc?.defaultModel === "string" ? settingsDoc.defaultModel.trim() : "";
   const providersMap =
     modelsDoc?.providers && typeof modelsDoc.providers === "object" && !Array.isArray(modelsDoc.providers)
       ? (modelsDoc.providers as Record<string, Record<string, unknown>>)
@@ -282,8 +355,7 @@ export async function resolveTeacherL5ModelEnv(params: {
     const baseUrl = typeof cfg.model.baseUrl === "string" ? cfg.model.baseUrl.trim() : "";
     const modelId = typeof cfg.model.id === "string" ? cfg.model.id.trim() : "";
 
-    // CRITICAL: Never pass non-OpenAI-compatible providers (Anthropic/Google) to @ai-sdk/openai-compatible
-    if (OPENAI_COMPAT_APIS.has(api) && baseUrl && modelId && cfg.apiKey) {
+    if (SUPPORTED_L5_APIS.has(api) && baseUrl && modelId && cfg.apiKey) {
       const providerDef = providersMap[provider];
       const providerModels = Array.isArray(providerDef?.models)
         ? (providerDef.models as Array<Record<string, unknown>>)
@@ -299,9 +371,11 @@ export async function resolveTeacherL5ModelEnv(params: {
         strongModelId: modelId,
         providerModels,
         providerApi,
+        requiredApi: api,
         modelOverrides,
       });
       return {
+        EDUPI_L5_MODEL_API: api,
         EDUPI_L5_MODEL_BASE_URL: baseUrl,
         EDUPI_L5_MODEL_API_KEY: cfg.apiKey,
         EDUPI_L5_ALLOW_LOOPBACK: cfg.allowLoopback ? "true" : "false",
@@ -310,10 +384,10 @@ export async function resolveTeacherL5ModelEnv(params: {
       };
     }
   } catch {
-    // Fall through cleanly to secondary OpenAI-compatible check or deterministic_local
+    // Fall through cleanly to models.json + auth.json fallback (also covers safe custom headers)
   }
 
-  // Fallback 1: check any OpenAI-completions provider in models.json + auth.json
+  // Fallback 1: check configured providers in models.json + auth.json (defaultProvider first)
   const authDoc = readJsonFileSafe(path.join(agentDir, "auth.json")) || {};
   const resolveStoredApiKey = (providerName: string, defKey: unknown): string => {
     const storedAuth = authDoc[providerName] as { type?: string; key?: string } | undefined;
@@ -336,67 +410,127 @@ export async function resolveTeacherL5ModelEnv(params: {
     return "";
   };
 
-  for (const [providerName, def] of Object.entries(providersMap)) {
+  let sawOAuth = false;
+  let sawUnsupportedHeaders = false;
+  let sawInsecureOrUnsupported = false;
+  const providerEntries = Object.entries(providersMap).sort(([a], [b]) => {
+    if (a === defaultProviderName) return -1;
+    if (b === defaultProviderName) return 1;
+    return 0;
+  });
+
+  for (const [providerName, def] of providerEntries) {
     if (!def || typeof def !== "object") continue;
-    const api = typeof def.api === "string" ? def.api.trim() : "";
+    const providerApi = typeof def.api === "string" ? def.api.trim() : "";
     const baseUrl = typeof def.baseUrl === "string" ? def.baseUrl.trim() : "";
-    if (!OPENAI_COMPAT_APIS.has(api) || !baseUrl) continue;
+    if (!baseUrl) continue;
     if (isTeachingModelIneligible(providerName, baseUrl)) continue;
-    // Match readRuntimeModelConfiguration(): skip OAuth or custom-header providers
-    // because the L5 daemon env forwards only baseUrl, API key, and model IDs.
-    if (def.oauth || hasUnsupportedCustomConfig(def.headers)) continue;
+    const storedAuth = authDoc[providerName] as { type?: string } | undefined;
+    if (def.oauth || storedAuth?.type === "oauth") {
+      sawOAuth = true;
+      continue;
+    }
+    const providerHeaders = extractForwardableL5Headers(def.headers);
+    if (providerHeaders === null) {
+      sawUnsupportedHeaders = true;
+      continue;
+    }
     const apiKey = resolveStoredApiKey(providerName, def.apiKey);
     if (!apiKey) continue;
     const modelOverrides =
       def.modelOverrides && typeof def.modelOverrides === "object" && !Array.isArray(def.modelOverrides)
         ? (def.modelOverrides as Record<string, unknown>)
         : null;
-    const providerModels = Array.isArray(def.models)
-      ? (def.models as Array<Record<string, unknown>>).filter((m) =>
-          isChatTextModelCandidate(m, api, modelOverrides)
-        )
+    const rawModels = Array.isArray(def.models)
+      ? (def.models as Array<Record<string, unknown>>)
       : [];
-    const firstId = providerModels[0]?.id;
-    if (typeof firstId !== "string" || !firstId.trim()) continue;
-    const tiers = pickTwoTierModelsForProvider({
-      strongModelId: firstId.trim(),
-      providerModels,
-      providerApi: api,
-      modelOverrides,
-    });
+    const eligibleModels = rawModels.filter((m) =>
+      isChatTextModelCandidate(m, providerApi, modelOverrides, undefined, true)
+    );
+    const preferredModel =
+      (providerName === defaultProviderName && defaultModelName
+        ? eligibleModels.find((m) => String(m.id).trim() === defaultModelName)
+        : undefined) ?? eligibleModels[0];
+    if (!preferredModel) {
+      sawInsecureOrUnsupported = true;
+      continue;
+    }
+    const strongId = String(preferredModel.id).trim();
+    const effectiveApi =
+      typeof preferredModel.api === "string" && preferredModel.api.trim()
+        ? preferredModel.api.trim()
+        : providerApi;
+    if (!SUPPORTED_L5_APIS.has(effectiveApi)) {
+      sawInsecureOrUnsupported = true;
+      continue;
+    }
+    const mergedHeaders = extractForwardableL5Headers(def.headers, preferredModel.headers);
+    if (mergedHeaders === null) {
+      sawUnsupportedHeaders = true;
+      continue;
+    }
+    const tiers = hasUnsupportedCustomConfig(preferredModel.headers)
+      ? { cheapModelId: strongId, strongModelId: strongId }
+      : pickTwoTierModelsForProvider({
+          strongModelId: strongId,
+          providerModels: rawModels,
+          providerApi,
+          requiredApi: effectiveApi,
+          modelOverrides,
+        });
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(baseUrl);
     } catch {
+      sawInsecureOrUnsupported = true;
       continue;
     }
-    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") continue;
-    if (parsedUrl.username || parsedUrl.password || parsedUrl.hash) continue;
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      sawInsecureOrUnsupported = true;
+      continue;
+    }
+    if (parsedUrl.username || parsedUrl.password || parsedUrl.hash) {
+      sawInsecureOrUnsupported = true;
+      continue;
+    }
     const isLoopback = ["localhost", "127.0.0.1", "::1"].includes(
       parsedUrl.hostname.replace(/^\[|\]$/g, "").toLowerCase()
     );
     // Core's validateL5ModelEndpointUrl strictly forbids non-loopback plaintext http://;
     // skip LAN/remote http:// endpoints cleanly instead of crashing the supervised daemon.
-    if (parsedUrl.protocol === "http:" && !isLoopback) continue;
+    if (parsedUrl.protocol === "http:" && !isLoopback) {
+      sawInsecureOrUnsupported = true;
+      continue;
+    }
     return {
+      EDUPI_L5_MODEL_API: effectiveApi,
       EDUPI_L5_MODEL_BASE_URL: baseUrl,
       EDUPI_L5_MODEL_API_KEY: apiKey,
+      ...(Object.keys(mergedHeaders).length > 0
+        ? { EDUPI_L5_MODEL_HEADERS_JSON: JSON.stringify(mergedHeaders) }
+        : {}),
       EDUPI_L5_ALLOW_LOOPBACK: isLoopback ? "true" : "false",
       EDUPI_L5_CHEAP_MODEL: env.EDUPI_L5_CHEAP_MODEL || tiers.cheapModelId,
       EDUPI_L5_STRONG_MODEL: env.EDUPI_L5_STRONG_MODEL || tiers.strongModelId,
     };
   }
 
-  // Fallback 2: built-in OpenAI-completions setup presets configured solely via auth.json
+  // Fallback 2: built-in setup presets across all 4 supported APIs configured solely via auth.json
   for (const preset of MODEL_SETUP_PRESETS) {
-    if (!OPENAI_COMPAT_APIS.has(preset.api)) continue;
+    if (!SUPPORTED_L5_APIS.has(preset.api)) continue;
     if (isTeachingModelIneligible(preset.id, preset.baseUrl)) continue;
     const apiKey = resolveStoredApiKey(preset.id, undefined);
     if (!apiKey || preset.modelHints.length === 0) continue;
     const presetModels = preset.modelHints.map((id) => ({ id }));
     const strongId = preset.modelHints[preset.modelHints.length - 1] || preset.modelHints[0];
-    const tiers = pickTwoTierModelsForProvider({ strongModelId: strongId, providerModels: presetModels });
+    const tiers = pickTwoTierModelsForProvider({
+      strongModelId: strongId,
+      providerModels: presetModels,
+      providerApi: preset.api,
+      requiredApi: preset.api,
+    });
     return {
+      EDUPI_L5_MODEL_API: preset.api,
       EDUPI_L5_MODEL_BASE_URL: preset.baseUrl,
       EDUPI_L5_MODEL_API_KEY: apiKey,
       EDUPI_L5_ALLOW_LOOPBACK: "false",
@@ -405,7 +539,22 @@ export async function resolveTeacherL5ModelEnv(params: {
     };
   }
 
-  return {};
+  const hasAnyOAuthAuth = Object.values(authDoc).some(
+    (entry) =>
+      entry != null &&
+      typeof entry === "object" &&
+      (entry as { type?: unknown }).type === "oauth"
+  );
+  const fallbackReason = sawOAuth
+    ? "oauth_provider_not_supported"
+    : sawUnsupportedHeaders
+      ? "unsupported_custom_headers"
+      : sawInsecureOrUnsupported
+        ? "endpoint_or_protocol_ineligible"
+        : hasAnyOAuthAuth
+          ? "oauth_provider_not_supported"
+          : "no_configured_model_key";
+  return { EDUPI_L5_FALLBACK_REASON: fallbackReason };
 }
 
 function fingerprintModelEnv(modelEnv: Record<string, string>): string {
@@ -413,11 +562,14 @@ function fingerprintModelEnv(modelEnv: Record<string, string>): string {
     .createHash("sha256")
     .update(
       JSON.stringify([
+        modelEnv.EDUPI_L5_MODEL_API || "",
         modelEnv.EDUPI_L5_MODEL_BASE_URL || "",
         modelEnv.EDUPI_L5_MODEL_API_KEY || "",
+        modelEnv.EDUPI_L5_MODEL_HEADERS_JSON || "",
         modelEnv.EDUPI_L5_CHEAP_MODEL || "",
         modelEnv.EDUPI_L5_STRONG_MODEL || "",
         modelEnv.EDUPI_L5_ALLOW_LOOPBACK || "",
+        modelEnv.EDUPI_L5_FALLBACK_REASON || "",
       ])
     )
     .digest("hex");

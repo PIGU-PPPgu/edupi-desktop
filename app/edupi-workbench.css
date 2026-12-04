@@ -2693,6 +2693,52 @@ html.dark .edupi-agent-action-toast {
   color: var(--ep-orange);
 }
 
+.edupi-l5-ready__pill.is-fallback {
+  border-color: color-mix(in srgb, var(--ep-orange) 28%, var(--ep-border));
+  background: color-mix(in srgb, var(--ep-orange) 6%, var(--ep-surface));
+  color: var(--ep-muted);
+}
+
+.edupi-l5-ready__pill.is-rev {
+  border-color: color-mix(in srgb, var(--ep-blue) 30%, var(--ep-border));
+  color: var(--ep-blue);
+}
+
+.edupi-l5-ready__status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--ep-green) 28%, var(--ep-border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ep-green) 6%, var(--ep-surface));
+  color: var(--ep-text);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.edupi-l5-ready__status.is-warn {
+  border-color: color-mix(in srgb, var(--ep-orange) 30%, var(--ep-border));
+  background: color-mix(in srgb, var(--ep-orange) 6%, var(--ep-surface));
+}
+
+.edupi-l5-ready__status-link {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ep-blue);
+  font-size: 10.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.edupi-l5-ready__status-link:hover {
+  text-decoration: underline;
+}
+
 .edupi-l5-ready__cycle-btn {
   height: 22px;
   padding: 0 8px;
@@ -2783,6 +2829,7 @@ html.dark .edupi-agent-action-toast {
 
 .edupi-l5-ready__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }

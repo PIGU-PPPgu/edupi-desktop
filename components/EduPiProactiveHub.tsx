@@ -10,7 +10,7 @@ import type { Reminder } from "@/lib/edupi-reminder-store";
 import { compareForegroundReminders, dateOnly, isForegroundDate, isReminderForeground, isTaskForeground, shanghaiDate, type ForegroundContext, type ForegroundPolicy } from "@/lib/edupi-foreground";
 import type { L5EngineInboxSnapshot } from "@/lib/edupi-l5-engine-client";
 import { EduPiListPreview, EduPiPagedRows, useEduPiForegroundPolicy } from "./EduPiForeground";
-import { EduPiL5ReadyInbox, fetchL5InboxAuthorized } from "./EduPiL5ReadyInbox";
+import { EduPiL5ReadyInbox, fetchL5InboxAuthorized, notifyUnseenL5PendingRuns } from "./EduPiL5ReadyInbox";
 
 const EMPTY_KERNEL: EduPiKernelState = { status: "empty", updatedAt: null, running: 0, runs: [] };
 const STATUS_LABELS: Record<EduPiKernelRun["status"], string> = {
@@ -77,12 +77,14 @@ export function EduPiProactiveHub({
   onAction,
   onTarget,
   onOpenReminders,
+  onContinueInChat,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAction: (action: DesktopControlInput) => boolean | Promise<boolean>;
   onTarget: (target: KernelRunAction["target"]) => void | Promise<void>;
   onOpenReminders: () => void;
+  onContinueInChat?: (prompt: string) => void;
 }) {
   const policy = useEduPiForegroundPolicy();
   const [kernel, setKernel] = useState<EduPiKernelState>(EMPTY_KERNEL);
@@ -124,6 +126,9 @@ export function EduPiProactiveHub({
       setL5SurfaceItems(surfaced);
       setL5Predictions(Array.isArray(l5Result?.predictions) ? l5Result.predictions : []);
       setL5EngineInbox(l5EngineResult);
+      if (l5EngineResult?.connected) {
+        void notifyUnseenL5PendingRuns(l5EngineResult);
+      }
       setError(nextKernel.status === "unavailable" && !reminderResult && !l5EngineResult?.connected ? "主动协作状态暂不可用" : "");
     } catch (cause) {
       if (signal?.aborted || (cause instanceof DOMException && cause.name === "AbortError")) return;
@@ -249,7 +254,25 @@ export function EduPiProactiveHub({
         {loading ? <p className="edupi-proactive-hub__empty" role="status">正在读取…</p> : null}
         {!loading && listMode === "reminders" ? <EduPiPagedRows rows={pendingReminders} memoryKey="proactive:reminders" renderRow={renderReminder} /> : null}
         {!loading && (listMode === "runs" || listMode === "history") ? <EduPiPagedRows rows={listMode === "history" ? allRuns : runs} memoryKey={`proactive:${listMode}`} renderRow={renderRun} /> : null}
-        {!loading && !listMode ? <EduPiL5ReadyInbox open={open} inbox={connectedL5Inbox} onInboxChange={setL5EngineInbox} /> : null}
+        {!loading && !listMode ? (
+          <EduPiL5ReadyInbox
+            open={open}
+            inbox={connectedL5Inbox}
+            onInboxChange={setL5EngineInbox}
+            onContinueInChat={
+              onContinueInChat
+                ? (prompt) => {
+                    onContinueInChat(prompt);
+                    onOpenChange(false);
+                  }
+                : undefined
+            }
+            onOpenTask={(taskId) => {
+              void onAction({ action: "open_task", taskId });
+              onOpenChange(false);
+            }}
+          />
+        ) : null}
         {!loading && !listMode && visibleL5Items.length > 0 ? (
           <section className="edupi-proactive-hub__group">
             <h3>主动感知建议</h3>

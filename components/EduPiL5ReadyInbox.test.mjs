@@ -6,12 +6,18 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true, jsx: { runtime: "automatic" } });
 const {
+  buildL5ContinueInChatPrompt,
+  collectUnnotifiedL5PendingRuns,
   EduPiL5ReadyInbox,
+  extractDueDateFromSummary,
   formatL5BulletSummary,
   formatL5CostLabel,
   formatL5LearnedPreferenceLabels,
+  formatL5ModelStatusBadge,
   formatSpanDurationMs,
   isSafeReadyPackDocxPath,
+  notifyUnseenL5PendingRuns,
+  rememberNotifiedL5RunIds,
   resolveReadyPackDocxAction,
 } = await jiti.import("./EduPiL5ReadyInbox.tsx");
 
@@ -201,4 +207,181 @@ test("isSafeReadyPackDocxPath strictly restricts native open_path to ready-packs
   assert.deepEqual(resolveReadyPackDocxAction("../escape.docx", true), {
     mode: "reject",
   });
+});
+
+test("formatL5ModelStatusBadge honestly renders reused model protocol vs fallback reason", () => {
+  assert.equal(formatL5ModelStatusBadge(null), null);
+  assert.deepEqual(
+    formatL5ModelStatusBadge({
+      mode: "openai_compatible",
+      apiProtocol: "anthropic-messages",
+      cheapModelId: "claude-haiku-4-5",
+      strongModelId: "claude-sonnet-4-5",
+      hasCustomHeaders: true,
+    }),
+    {
+      label: "claude-sonnet-4-5",
+      title: "已自动复用模型（Anthropic · 含安全自定义头）",
+      isFallback: false,
+    }
+  );
+  const fallback = formatL5ModelStatusBadge({
+    mode: "deterministic_local",
+    cheapModelId: "local",
+    strongModelId: "local",
+    fallbackReason: "oauth_provider_not_supported",
+  });
+  assert.equal(fallback?.label, "规则兜底");
+  assert.equal(fallback?.isFallback, true);
+  assert.match(fallback?.title || "", /OAuth/);
+
+  const headerFallback = formatL5ModelStatusBadge({
+    mode: "deterministic_local",
+    cheapModelId: "local",
+    strongModelId: "local",
+    fallbackReason: "unsupported_custom_headers",
+  });
+  assert.match(headerFallback?.title || "", /受限自定义请求头/);
+});
+
+test("EduPiL5ReadyInbox renders fallback badge, quiet-hours pill, revision v2 badge, and continue-in-chat button", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      onContinueInChat() {},
+      inbox: sampleInbox({
+        quietHoursActive: true,
+        modelInfo: {
+          mode: "deterministic_local",
+          cheapModelId: "local",
+          strongModelId: "local",
+          fallbackReason: "no_configured_model_key",
+        },
+        pendingApprovals: [
+          {
+            ...sampleInbox().pendingApprovals[0],
+            runId: "l5-run-002",
+            suspendPayload: {
+              ...sampleInbox().pendingApprovals[0].suspendPayload,
+              revision: 2,
+              parentRunId: "l5-run-001",
+              revisionFeedback: "语气更温和，精简为3条",
+            },
+          },
+        ],
+      }),
+    })
+  );
+  assert.match(html, />规则兜底</);
+  assert.match(html, /未检测到可用 API 密钥/);
+  assert.match(html, />安静时段</);
+  assert.match(html, />v2</);
+  assert.match(html, /语气更温和，精简为3条/);
+  assert.match(html, />带入对话</);
+});
+
+test("buildL5ContinueInChatPrompt and extractDueDateFromSummary build clean non-auto-sent drafts", () => {
+  const prompt = buildL5ContinueInChatPrompt({
+    summaryLines: ["高一（3）班家长会提纲（2026-12-09）", "含 3 名重点学生"],
+    revision: 2,
+    revisionFeedback: "语气更温和",
+    docxPath: "/tmp/state/ready-packs/家长会沟通包-v2.docx",
+    markdownPath: "家长会沟通包-v2.md",
+  });
+  assert.match(prompt, /v2/);
+  assert.match(prompt, /高一（3）班家长会提纲/);
+  assert.match(prompt, /上轮修改意见：语气更温和/);
+  assert.match(prompt, /\/tmp\/state\/ready-packs\/家长会沟通包-v2\.docx/);
+  assert.match(prompt, /Markdown 预览：家长会沟通包-v2\.md$/m);
+
+  assert.equal(extractDueDateFromSummary(["2026-12-09 家长会"]), "2026-12-09");
+  assert.equal(extractDueDateFromSummary(["2026-02-30 无效日期"]), null);
+  assert.equal(extractDueDateFromSummary(["无日期"]), null);
+});
+
+test("L5 native notification dedupe respects LRU cap, quiet hours, and concurrent poll races", async () => {
+  const pending = [
+    sampleInbox().pendingApprovals[0],
+    { ...sampleInbox().pendingApprovals[0], runId: "l5-run-001" }, // duplicate in same payload
+    { ...sampleInbox().pendingApprovals[0], runId: "l5-run-002" },
+  ];
+  assert.deepEqual(
+    collectUnnotifiedL5PendingRuns(pending, ["l5-run-001"]).map((i) => i.runId),
+    ["l5-run-002"]
+  );
+  assert.deepEqual(rememberNotifiedL5RunIds(["a", "b", "c"], ["b", "d"], 3), ["c", "b", "d"]);
+
+  // Quiet hours suppress OS notifications without marking seen
+  let persisted = [];
+  const calls = [];
+  const quietInbox = sampleInbox({ quietHoursActive: true });
+  assert.equal(
+    await notifyUnseenL5PendingRuns(quietInbox, {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        calls.push(opts);
+        return "attempted";
+      },
+      sessionSeen: new Set(),
+    }),
+    0
+  );
+  assert.equal(calls.length, 0);
+  assert.deepEqual(persisted, []);
+
+  // Concurrent calls for the same unseen run send strictly one OS notification
+  const sharedSession = new Set();
+  const [n1, n2] = await Promise.all([
+    notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        await new Promise((r) => setTimeout(r, 15));
+        calls.push(opts);
+        return "attempted";
+      },
+      sessionSeen: sharedSession,
+    }),
+    notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        calls.push(opts);
+        return "attempted";
+      },
+      sessionSeen: sharedSession,
+    }),
+  ]);
+  assert.equal(n1 + n2, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].title, "EduPi 已为你备好");
+  assert.deepEqual(persisted, ["l5-run-001"]);
+
+  // Subsequent restart (fresh sessionSeen) still skips persisted runId
+  assert.equal(
+    await notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        calls.push(opts);
+        return "attempted";
+      },
+      sessionSeen: new Set(),
+    }),
+    0
+  );
+  assert.equal(calls.length, 1);
 });

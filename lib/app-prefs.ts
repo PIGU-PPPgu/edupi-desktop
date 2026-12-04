@@ -30,6 +30,7 @@ export const APP_PREF_KEYS = {
   edupiListPositions: "edupi-list-positions",
   edupiWorkflowExpanded: "edupi-workflow-expanded",
   edupiReflectionPendingOperation: "edupi-reflection-pending-operation-v1",
+  edupiL5NotifiedRunIds: "edupi-l5-notified-run-ids-v1",
 } as const;
 
 export type AppPrefKey = (typeof APP_PREF_KEYS)[keyof typeof APP_PREF_KEYS];

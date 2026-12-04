@@ -1124,7 +1124,17 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
       {onEduPiAction ? <EduPiRuntimeFlow sessionId={session?.id} running={sessionBusy} toolRunning={bashRunning} compacting={isCompacting} messages={messages} entryIds={entryIds} activeTools={agentPhase?.kind === "running_tools" ? agentPhase.tools.map(tool => tool.name) : []} /> : null}
       {reminderTitle ? <div role="status" style={{ padding: "8px 12px", color: "var(--text-muted)" }}>{reminderTitle}</div> : null}
       {onEduPiAction && onEduPiProactiveTarget && onOpenEduPiReminders ? <div className="edupi-chat-utilities">
-        <EduPiProactiveHub open={openEduPiUtility === "proactive"} onOpenChange={(next) => setOpenEduPiUtility(next ? "proactive" : null)} onAction={onEduPiAction} onTarget={onEduPiProactiveTarget} onOpenReminders={onOpenEduPiReminders} />
+        <EduPiProactiveHub
+          open={openEduPiUtility === "proactive"}
+          onOpenChange={(next) => setOpenEduPiUtility(next ? "proactive" : null)}
+          onAction={onEduPiAction}
+          onTarget={onEduPiProactiveTarget}
+          onOpenReminders={onOpenEduPiReminders}
+          onContinueInChat={(prompt) => {
+            chatInputRef?.current?.offerTeacherDraft(prompt);
+            chatInputRef?.current?.focus();
+          }}
+        />
         {(session?.id || sessionIdRef.current) && messageCwd ? <EduPiConversationFiles sessionId={(session?.id || sessionIdRef.current)!} cwd={messageCwd} onOpen={onOpenFile} open={openEduPiUtility === "files"} onOpenChange={(next) => setOpenEduPiUtility(next ? "files" : null)} /> : null}
       </div> : null}
       {isDragOver && (
