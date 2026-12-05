@@ -63,7 +63,16 @@ const L5_AUTO_TASK_ALLOWED_SET = new Set<string>(L5_AUTO_TASK_ALLOWED_CATEGORIES
 
 export function formatL5AutonomyTierLabel(tier: string | null | undefined): string {
   if (!tier) return "预备草稿";
-  return L5_AUTONOMY_TIER_LABELS[tier as L5AutonomyTier] || tier;
+  return Object.hasOwn(L5_AUTONOMY_TIER_LABELS, tier)
+    ? L5_AUTONOMY_TIER_LABELS[tier as L5AutonomyTier]
+    : tier;
+}
+
+export function parseStrictPositiveBudgetInt(raw: string): number | null {
+  const s = String(raw ?? "").trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) ? n : null;
 }
 
 export function isL5CategoryAutoTaskAllowed(category: string | null | undefined): boolean {
@@ -108,9 +117,17 @@ export function formatL5ChainSummaryLine(chain: L5AffairChain | null | undefined
 export function formatL5BudgetSummaryBadge(
   budget: L5BudgetStatus | null | undefined
 ): { label: string; title: string; isWarn: boolean } | null {
-  if (!budget || typeof budget !== "object") return null;
+  if (!budget || typeof budget !== "object" || Array.isArray(budget)) return null;
+  const cfg = budget.config;
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return null;
+  const dailyUsed = Number.isFinite(budget.dailyTokensUsed) ? Math.max(0, Math.round(budget.dailyTokensUsed)) : 0;
+  const dailyCap = Number.isFinite(cfg.dailyTokenCap) ? Math.max(1, Math.round(cfg.dailyTokenCap)) : 0;
+  const monthlyUsed = Number.isFinite(budget.monthlyTokensUsed) ? Math.max(0, Math.round(budget.monthlyTokensUsed)) : 0;
+  const monthlyCap = Number.isFinite(cfg.monthlyTokenCap) ? Math.max(1, Math.round(cfg.monthlyTokenCap)) : 0;
+  if (dailyCap <= 0 || monthlyCap <= 0) return null;
   const dailyPct = Number.isFinite(budget.dailyUsagePct) ? Math.round(budget.dailyUsagePct) : 0;
-  const title = `日 ${budget.dailyTokensUsed.toLocaleString()}/${budget.config.dailyTokenCap.toLocaleString()} · 月 ${budget.monthlyTokensUsed.toLocaleString()}/${budget.config.monthlyTokenCap.toLocaleString()}`;
+  const degradePct = Number.isFinite(cfg.degradeToCheapAtPct) ? cfg.degradeToCheapAtPct : 80;
+  const title = `日 ${dailyUsed.toLocaleString()}/${dailyCap.toLocaleString()} · 月 ${monthlyUsed.toLocaleString()}/${monthlyCap.toLocaleString()}`;
   if (budget.budgetCircuitOpen) {
     return { label: "预算熔断", title: `${title} · 已切换本地规则`, isWarn: true };
   }
@@ -118,7 +135,7 @@ export function formatL5BudgetSummaryBadge(
     return { label: "已降级轻量", title: `${title} · 强模型已自动降级`, isWarn: true };
   }
   if (dailyPct > 0) {
-    return { label: `日预算 ${dailyPct}%`, title, isWarn: dailyPct >= budget.config.degradeToCheapAtPct };
+    return { label: `日预算 ${dailyPct}%`, title, isWarn: dailyPct >= degradePct };
   }
   return null;
 }
@@ -802,7 +819,15 @@ export function EduPiL5ReadyInbox({
   const traces = Array.isArray(current.recentTraces) ? current.recentTraces : [];
   const latestCompleted = Array.isArray(current.recentCompleted) ? current.recentCompleted[0] : null;
   const autonomyPolicies = Array.isArray(current.autonomyPolicies) ? current.autonomyPolicies : [];
-  const budgetStatus = current.budgetStatus ?? null;
+  const budgetStatus =
+    current.budgetStatus &&
+    typeof current.budgetStatus === "object" &&
+    !Array.isArray(current.budgetStatus) &&
+    current.budgetStatus.config &&
+    typeof current.budgetStatus.config === "object" &&
+    !Array.isArray(current.budgetStatus.config)
+      ? current.budgetStatus
+      : null;
   const budgetBadge = formatL5BudgetSummaryBadge(budgetStatus);
   const activeChains = Array.isArray(current.activeChains) ? current.activeChains : [];
   const skillProposals = Array.isArray(current.skillProposals) ? current.skillProposals : [];
@@ -813,8 +838,10 @@ export function EduPiL5ReadyInbox({
     body: Record<string, unknown>,
     successText: string
   ): Promise<boolean> => {
+    if (busyKey) return false;
     setBusyKey(key);
     setError("");
+    setStatusNote(null);
     try {
       const response = await fetch("/api/edupi/l5-engine", {
         method: "POST",
@@ -1184,14 +1211,18 @@ export function EduPiL5ReadyInbox({
             aria-expanded={autonomyOpen}
             title={budgetBadge?.title}
             onClick={() => {
-              setAutonomyOpen((prev) => {
-                const next = !prev;
-                if (next && budgetStatus) {
-                  setDailyCapInput(String(budgetStatus.config.dailyTokenCap));
-                  setMonthlyCapInput(String(budgetStatus.config.monthlyTokenCap));
-                }
-                return next;
-              });
+              const next = !autonomyOpen;
+              setAutonomyOpen(next);
+              if (next && budgetStatus) {
+                const dCap = Number.isFinite(budgetStatus.config.dailyTokenCap)
+                  ? Math.round(budgetStatus.config.dailyTokenCap)
+                  : 120000;
+                const mCap = Number.isFinite(budgetStatus.config.monthlyTokenCap)
+                  ? Math.round(budgetStatus.config.monthlyTokenCap)
+                  : 1500000;
+                setDailyCapInput(String(dCap));
+                setMonthlyCapInput(String(mCap));
+              }
             }}
           >
             {budgetBadge?.isWarn ? `自治与预算 · ${budgetBadge.label}` : "自治与预算"}{" "}
@@ -1446,12 +1477,14 @@ export function EduPiL5ReadyInbox({
       {autonomyOpen ? (
         <div className="edupi-l5-ready__pref-drawer" aria-label="分级自治与 Token 预算">
           {autonomyPolicies.length > 0 ? (
-            <ul className="edupi-l5-ready__pref-list">
+            <ul className="edupi-l5-ready__mem-list">
               {autonomyPolicies.map((pol) => {
                 const canAuto = isL5CategoryAutoTaskAllowed(pol.category);
                 return (
-                  <li key={pol.category}>
-                    <span>{formatL5DeliverableCategoryLabel(pol.category)}</span>
+                  <li key={pol.category} className="edupi-l5-ready__mem-row">
+                    <span className="edupi-l5-ready__mem-text">
+                      {formatL5DeliverableCategoryLabel(pol.category)}
+                    </span>
                     <select
                       aria-label={`${formatL5DeliverableCategoryLabel(pol.category)}自治档位`}
                       value={pol.tier}
@@ -1479,31 +1512,17 @@ export function EduPiL5ReadyInbox({
           ) : null}
 
           {budgetStatus ? (
-            <form
-              className="edupi-l5-ready__pref-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const daily = Number.parseInt(dailyCapInput, 10);
-                const monthly = Number.parseInt(monthlyCapInput, 10);
-                if (!Number.isSafeInteger(daily) || !Number.isSafeInteger(monthly)) {
-                  setError("请输入有效的整数 Token 上限");
-                  return;
-                }
-                void postWaveEAction(
-                  "budget:save",
-                  { action: "update_budget", dailyTokenCap: daily, monthlyTokenCap: monthly },
-                  "已更新 Token 预算上限"
-                );
-              }}
-            >
-              <div className="edupi-l5-ready__meta" style={{ width: "100%" }}>
+            <>
+              <div className="edupi-l5-ready__meta">
                 <span>
-                  日 {budgetStatus.dailyTokensUsed.toLocaleString()}/
-                  {budgetStatus.config.dailyTokenCap.toLocaleString()} ({budgetStatus.dailyUsagePct}%)
+                  日 {(Number.isFinite(budgetStatus.dailyTokensUsed) ? Math.round(budgetStatus.dailyTokensUsed) : 0).toLocaleString()}/
+                  {(Number.isFinite(budgetStatus.config.dailyTokenCap) ? Math.round(budgetStatus.config.dailyTokenCap) : 0).toLocaleString()} (
+                  {Number.isFinite(budgetStatus.dailyUsagePct) ? budgetStatus.dailyUsagePct : 0}%)
                 </span>
                 <span>
-                  月 {budgetStatus.monthlyTokensUsed.toLocaleString()}/
-                  {budgetStatus.config.monthlyTokenCap.toLocaleString()} ({budgetStatus.monthlyUsagePct}%)
+                  月 {(Number.isFinite(budgetStatus.monthlyTokensUsed) ? Math.round(budgetStatus.monthlyTokensUsed) : 0).toLocaleString()}/
+                  {(Number.isFinite(budgetStatus.config.monthlyTokenCap) ? Math.round(budgetStatus.config.monthlyTokenCap) : 0).toLocaleString()} (
+                  {Number.isFinite(budgetStatus.monthlyUsagePct) ? budgetStatus.monthlyUsagePct : 0}%)
                 </span>
                 <span className={budgetStatus.budgetCircuitOpen ? "is-warn" : "is-ok"}>
                   {budgetStatus.budgetCircuitOpen
@@ -1513,41 +1532,72 @@ export function EduPiL5ReadyInbox({
                       : "正常"}
                 </span>
               </div>
-              <input
-                type="number"
-                min={1000}
-                max={50000000}
-                aria-label="每日 Token 上限"
-                value={dailyCapInput}
-                disabled={Boolean(busyKey)}
-                onChange={(event) => setDailyCapInput(event.target.value)}
-                placeholder="日上限"
-              />
-              <input
-                type="number"
-                min={1000}
-                max={500000000}
-                aria-label="每月 Token 上限"
-                value={monthlyCapInput}
-                disabled={Boolean(busyKey)}
-                onChange={(event) => setMonthlyCapInput(event.target.value)}
-                placeholder="月上限"
-              />
-              <button
-                type="submit"
-                className="edupi-l5-ready__cycle-btn"
-                disabled={Boolean(busyKey)}
+              <form
+                className="edupi-l5-ready__pref-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const daily = parseStrictPositiveBudgetInt(dailyCapInput);
+                  const monthly = parseStrictPositiveBudgetInt(monthlyCapInput);
+                  if (
+                    daily === null ||
+                    monthly === null ||
+                    daily < 1000 ||
+                    daily > 50_000_000 ||
+                    monthly < 1000 ||
+                    monthly > 500_000_000
+                  ) {
+                    setError("请输入有效的纯整数 Token 上限（日 ≥ 1000，月 ≥ 1000）");
+                    return;
+                  }
+                  if (monthly < daily) {
+                    setError("月度 Token 上限不能低于每日上限");
+                    return;
+                  }
+                  void postWaveEAction(
+                    "budget:save",
+                    { action: "update_budget", dailyTokenCap: daily, monthlyTokenCap: monthly },
+                    "已更新 Token 预算上限"
+                  );
+                }}
               >
-                {busyKey === "budget:save" ? "保存中…" : "保存预算"}
-              </button>
-            </form>
+                <input
+                  type="number"
+                  step={1}
+                  min={1000}
+                  max={50000000}
+                  aria-label="每日 Token 上限"
+                  value={dailyCapInput}
+                  disabled={Boolean(busyKey)}
+                  onChange={(event) => setDailyCapInput(event.target.value)}
+                  placeholder="日上限"
+                />
+                <input
+                  type="number"
+                  step={1}
+                  min={1000}
+                  max={500000000}
+                  aria-label="每月 Token 上限"
+                  value={monthlyCapInput}
+                  disabled={Boolean(busyKey)}
+                  onChange={(event) => setMonthlyCapInput(event.target.value)}
+                  placeholder="月上限"
+                />
+                <button
+                  type="submit"
+                  className="edupi-l5-ready__cycle-btn"
+                  disabled={Boolean(busyKey)}
+                >
+                  {busyKey === "budget:save" ? "保存中…" : "保存预算"}
+                </button>
+              </form>
+            </>
           ) : null}
 
           {activeChains.length > 0 ? (
-            <ul className="edupi-l5-ready__pref-list" aria-label="跨周事务链">
+            <ul className="edupi-l5-ready__mem-list" aria-label="跨周事务链">
               {activeChains.slice(0, 6).map((ch) => (
-                <li key={ch.chainId}>
-                  <span>{formatL5ChainSummaryLine(ch)}</span>
+                <li key={ch.chainId} className="edupi-l5-ready__mem-row">
+                  <span className="edupi-l5-ready__mem-text">{formatL5ChainSummaryLine(ch)}</span>
                   <div className="edupi-l5-ready__artifacts">
                     {ch.nextUpcomingStage ? (
                       <>
@@ -1639,11 +1689,15 @@ export function EduPiL5ReadyInbox({
           </div>
 
           {skillProposals.length > 0 ? (
-            <ul className="edupi-l5-ready__pref-list">
+            <ul className="edupi-l5-ready__mem-list">
               {skillProposals.slice(0, 12).map((prop) => {
                 const isExpanded = expandedSkillId === prop.proposalId;
                 return (
-                  <li key={prop.proposalId} style={{ flexDirection: "column", alignItems: "stretch" }}>
+                  <li
+                    key={prop.proposalId}
+                    className="edupi-l5-ready__mem-row"
+                    style={{ display: "flex", flexDirection: "column", alignItems: "stretch" }}
+                  >
                     <div className="edupi-l5-ready__meta">
                       <strong>{prop.title}</strong>
                       <span className={prop.status === "approved" ? "is-ok" : undefined}>
@@ -2127,9 +2181,10 @@ export function EduPiL5ReadyInbox({
           {latestCompleted?.output?.readyPackMarkdownPath ||
           latestCompleted?.output?.readyPackDocxPath ||
           latestCompleted?.output?.readyPackPptxPath ||
-          latestCompleted?.output?.readyPackXlsxPath ? (
+          latestCompleted?.output?.readyPackXlsxPath ||
+          latestCompleted?.runId ? (
             <div className="edupi-l5-ready__artifacts">
-              {latestCompleted.output.readyPackMarkdownPath ? (
+              {latestCompleted.output?.readyPackMarkdownPath ? (
                 <button
                   type="button"
                   className="edupi-l5-ready__artifact-btn"
@@ -2141,7 +2196,7 @@ export function EduPiL5ReadyInbox({
                     : "查看最近成品"}
                 </button>
               ) : null}
-              {latestCompleted.output.readyPackDocxPath ? (
+              {latestCompleted.output?.readyPackDocxPath ? (
                 <button
                   type="button"
                   className="edupi-l5-ready__artifact-btn"
@@ -2159,7 +2214,7 @@ export function EduPiL5ReadyInbox({
                     : "下载 Word"}
                 </button>
               ) : null}
-              {latestCompleted.output.readyPackPptxPath ? (
+              {latestCompleted.output?.readyPackPptxPath ? (
                 <button
                   type="button"
                   className="edupi-l5-ready__artifact-btn"
@@ -2177,7 +2232,7 @@ export function EduPiL5ReadyInbox({
                     : "下载 PPT"}
                 </button>
               ) : null}
-              {latestCompleted.output.readyPackXlsxPath ? (
+              {latestCompleted.output?.readyPackXlsxPath ? (
                 <button
                   type="button"
                   className="edupi-l5-ready__artifact-btn"
@@ -2195,7 +2250,11 @@ export function EduPiL5ReadyInbox({
                     : "下载 Excel"}
                 </button>
               ) : null}
-              {onContinueInChat ? (
+              {onContinueInChat &&
+              (latestCompleted.output?.readyPackMarkdownPath ||
+                latestCompleted.output?.readyPackDocxPath ||
+                latestCompleted.output?.readyPackPptxPath ||
+                latestCompleted.output?.readyPackXlsxPath) ? (
                 <button
                   type="button"
                   className="edupi-l5-ready__artifact-btn"

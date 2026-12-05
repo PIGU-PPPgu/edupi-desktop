@@ -28,6 +28,7 @@ const {
   isL5CategoryAutoTaskAllowed,
   isSafeReadyPackDocxPath,
   notifyUnseenL5PendingRuns,
+  parseStrictPositiveBudgetInt,
   pollL5BackgroundNotificationsOnce,
   rememberNotifiedL5RunIds,
   resolveReadyPackDocxAction,
@@ -817,6 +818,17 @@ test("Wave E: formats autonomy tier/guardrail, budget badge, chain line, critic 
   assert.equal(formatL5AutonomyTierLabel("suggest_only"), "仅建议");
   assert.equal(formatL5AutonomyTierLabel("prepare_draft"), "预备草稿");
   assert.equal(formatL5AutonomyTierLabel("auto_task_low_risk"), "自动建任务(低风险)");
+  assert.equal(formatL5AutonomyTierLabel("constructor"), "constructor");
+
+  // Strict integer parsing rejects partial-string truncation (decimals, exponents, trailing text)
+  assert.equal(parseStrictPositiveBudgetInt("10000"), 10000);
+  assert.equal(parseStrictPositiveBudgetInt(" 15000 "), 15000);
+  assert.equal(parseStrictPositiveBudgetInt("1000abc"), null);
+  assert.equal(parseStrictPositiveBudgetInt("10000.9"), null);
+  assert.equal(parseStrictPositiveBudgetInt("1e5"), null);
+  assert.equal(parseStrictPositiveBudgetInt("-5000"), null);
+  assert.equal(formatL5BudgetSummaryBadge([]), null);
+  assert.equal(formatL5BudgetSummaryBadge({}), null);
 
   assert.equal(isL5CategoryAutoTaskAllowed("weekly_class_brief"), true);
   assert.equal(isL5CategoryAutoTaskAllowed("lesson_prep"), true);

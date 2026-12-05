@@ -499,16 +499,18 @@ export async function fetchL5EngineInbox(options: {
       pendingApprovals: Array.isArray(data.pendingApprovals) ? data.pendingApprovals : [],
       recentCompleted: Array.isArray(data.recentCompleted) ? data.recentCompleted : [],
       recentTraces: Array.isArray(data.recentTraces) ? data.recentTraces : [],
-      ...(data.styleProfile && typeof data.styleProfile === "object"
-        ? { styleProfile: data.styleProfile }
-        : {}),
-      ...(Array.isArray(data.styleMemories) ? { styleMemories: data.styleMemories } : {}),
-      ...(Array.isArray(data.autonomyPolicies) ? { autonomyPolicies: data.autonomyPolicies } : {}),
-      ...(data.budgetStatus && typeof data.budgetStatus === "object"
-        ? { budgetStatus: data.budgetStatus }
-        : {}),
-      ...(Array.isArray(data.activeChains) ? { activeChains: data.activeChains } : {}),
-      ...(Array.isArray(data.skillProposals) ? { skillProposals: data.skillProposals } : {}),
+      styleProfile:
+        data.styleProfile && typeof data.styleProfile === "object" && !Array.isArray(data.styleProfile)
+          ? data.styleProfile
+          : undefined,
+      styleMemories: Array.isArray(data.styleMemories) ? data.styleMemories : undefined,
+      autonomyPolicies: Array.isArray(data.autonomyPolicies) ? data.autonomyPolicies : undefined,
+      budgetStatus:
+        data.budgetStatus && typeof data.budgetStatus === "object" && !Array.isArray(data.budgetStatus)
+          ? data.budgetStatus
+          : undefined,
+      activeChains: Array.isArray(data.activeChains) ? data.activeChains : undefined,
+      skillProposals: Array.isArray(data.skillProposals) ? data.skillProposals : undefined,
       external_send: false,
       fact_write: false,
     };
@@ -642,11 +644,27 @@ export type L5EnginePostPathname =
   | "/replay"
   | "/skills";
 
+const ALLOWED_L5_POST_PATHNAMES = new Set<string>([
+  "/cycle",
+  "/approve",
+  "/preferences",
+  "/preferences/distill",
+  "/perception/ingest",
+  "/autonomy",
+  "/budget",
+  "/chains",
+  "/replay",
+  "/skills",
+]);
+
 export async function postL5EngineAction(
   pathname: L5EnginePostPathname,
   payload: Record<string, unknown>,
   options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string; authToken?: string } = {}
 ): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!ALLOWED_L5_POST_PATHNAMES.has(pathname)) {
+    throw new Error("l5_engine_invalid_pathname");
+  }
   const baseUrl = options.baseUrl || resolveL5EngineBaseUrl();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 120_000);

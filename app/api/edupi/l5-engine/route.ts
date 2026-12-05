@@ -124,25 +124,50 @@ function sanitizeSuspendPayloadArtifacts(
 }
 
 function isServerVerifiedAutoTaskEligible(sp: Record<string, unknown>): boolean {
+  if (sp.external_send !== false || sp.fact_write !== false) return false;
   const elig =
     sp.autoTaskEligibility &&
     typeof sp.autoTaskEligibility === "object" &&
     !Array.isArray(sp.autoTaskEligibility)
       ? (sp.autoTaskEligibility as Record<string, unknown>)
       : null;
-  if (!elig || elig.eligible !== true || elig.external_send !== false) return false;
+  if (
+    !elig ||
+    elig.eligible !== true ||
+    elig.external_send !== false ||
+    elig.fact_write !== false
+  ) {
+    return false;
+  }
   if (sp.gvrVerified !== true) return false;
-  const cats = Array.isArray(sp.deliverableTypes)
-    ? sp.deliverableTypes.filter((c): c is string => typeof c === "string")
-    : [];
-  if (cats.length === 0 || !cats.every((c) => ALLOWED_AUTO_TASK_CATEGORIES.has(c))) return false;
+  if (!Array.isArray(sp.deliverableTypes) || sp.deliverableTypes.length === 0) return false;
+  for (const cat of sp.deliverableTypes) {
+    if (typeof cat !== "string" || !ALLOWED_AUTO_TASK_CATEGORIES.has(cat)) return false;
+  }
+  if (!Array.isArray(elig.categories) || elig.categories.length === 0) return false;
+  for (const cat of elig.categories) {
+    if (typeof cat !== "string" || !ALLOWED_AUTO_TASK_CATEGORIES.has(cat)) return false;
+  }
+  if (sp.primaryCategory !== undefined && sp.primaryCategory !== null) {
+    if (typeof sp.primaryCategory !== "string" || !ALLOWED_AUTO_TASK_CATEGORIES.has(sp.primaryCategory)) {
+      return false;
+    }
+  }
+  if (sp.copyableDrafts !== undefined) {
+    if (!Array.isArray(sp.copyableDrafts)) return false;
+    for (const draft of sp.copyableDrafts) {
+      if (!draft || typeof draft !== "object" || Array.isArray(draft)) return false;
+      const dCat = (draft as Record<string, unknown>).category;
+      if (typeof dCat !== "string" || !ALLOWED_AUTO_TASK_CATEGORIES.has(dCat)) return false;
+    }
+  }
   const math =
     sp.mathVerification &&
     typeof sp.mathVerification === "object" &&
     !Array.isArray(sp.mathVerification)
       ? (sp.mathVerification as Record<string, unknown>)
       : null;
-  if (math && (math.ok === false || (typeof math.mismatchCount === "number" && math.mismatchCount > 0))) {
+  if (!math || math.ok !== true || math.mismatchCount !== 0) {
     return false;
   }
   const review =
@@ -151,7 +176,9 @@ function isServerVerifiedAutoTaskEligible(sp: Record<string, unknown>): boolean 
     !Array.isArray(sp.reviewReport)
       ? (sp.reviewReport as Record<string, unknown>)
       : null;
-  if (review && review.verdict === "block") return false;
+  if (!review || (review.verdict !== "pass" && review.verdict !== "revise_suggested")) {
+    return false;
+  }
   return true;
 }
 const ALLOWED_PREF_KINDS = new Set([
@@ -480,6 +507,8 @@ export async function GET(request: Request) {
       sanitizedInbox.skillProposals = sanitizeSkillProposalsForResponse(
         sanitizedInbox.skillProposals
       ) as L5EngineInboxSnapshot["skillProposals"];
+    } else if (sanitizedInbox.skillProposals !== undefined) {
+      sanitizedInbox.skillProposals = undefined;
     }
     return NextResponse.json(sanitizedInbox, {
       headers: AUTONOMY_NO_STORE_HEADERS,
@@ -797,6 +826,7 @@ export async function POST(request: Request) {
         if (
           body.autoCommitLowRiskTask === true &&
           result.status === 200 &&
+          cycleBody.ok === true &&
           cycleBody.status === "suspended" &&
           typeof cycleBody.runId === "string" &&
           cycleBody.runId.trim().length > 0 &&
@@ -868,7 +898,8 @@ export async function POST(request: Request) {
                 dueDate,
                 undoable: true,
                 idempotent: true,
-                created: Boolean((cmdRes as { ok?: boolean })?.ok ?? true),
+                created: !cmdRes.replayed,
+                replayed: Boolean(cmdRes.replayed),
                 artifacts: artifactReg.artifacts,
                 warnings: artifactReg.warnings,
                 external_send: false,
