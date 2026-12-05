@@ -12,6 +12,7 @@ import {
   type L5CopyableDraftItem,
   type L5EngineInboxSnapshot,
   type L5LearnedPreferences,
+  type L5MathVerificationReport,
   type L5PendingApprovalItem,
   type L5StyleMemoryItem,
   type L5TeacherStyleProfile,
@@ -82,7 +83,10 @@ export function extractDueDateFromSummary(lines: readonly string[]): string | nu
   return null;
 }
 
-function isSafeReadyPackArtifactPath(filePath: string, ext: ".docx" | ".md"): boolean {
+function isSafeReadyPackArtifactPath(
+  filePath: string,
+  ext: ".docx" | ".pptx" | ".xlsx" | ".md"
+): boolean {
   if (typeof filePath !== "string") return false;
   const trimmed = filePath.trim();
   if (!trimmed || trimmed.includes("\0")) return false;
@@ -92,7 +96,42 @@ function isSafeReadyPackArtifactPath(filePath: string, ext: ".docx" | ".md"): bo
   const fileName = segments[segments.length - 1] || "";
   const parentDir = segments[segments.length - 2] || "";
   if (parentDir !== "ready-packs") return false;
-  return fileName.endsWith(ext) && L5_ARTIFACT_FILENAME_RE.test(fileName);
+  return fileName.toLowerCase().endsWith(ext) && L5_ARTIFACT_FILENAME_RE.test(fileName);
+}
+
+export function formatL5MathVerificationBadge(
+  report: L5MathVerificationReport | null | undefined
+): { label: string; title: string; isWarn: boolean } | null {
+  if (!report || typeof report !== "object") return null;
+  const checked =
+    typeof report.checkedCount === "number" && Number.isFinite(report.checkedCount)
+      ? Math.max(0, Math.floor(report.checkedCount))
+      : 0;
+  if (checked === 0 || report.mode === "skipped_no_math") return null;
+  const verified =
+    typeof report.verifiedCount === "number" && Number.isFinite(report.verifiedCount)
+      ? Math.max(0, Math.floor(report.verifiedCount))
+      : 0;
+  const mismatches =
+    typeof report.mismatchCount === "number" && Number.isFinite(report.mismatchCount)
+      ? Math.max(0, Math.floor(report.mismatchCount))
+      : 0;
+  const engineLabel =
+    report.mode === "sympy_sandbox"
+      ? `SymPy${report.sympyVersion ? ` ${report.sympyVersion}` : ""}`
+      : "精确计算";
+  if (!report.ok || mismatches > 0) {
+    return {
+      label: `验算待复核（异常 ${mismatches}）`,
+      title: `${engineLabel} · 通过 ${verified}/${checked}，异常 ${mismatches}`,
+      isWarn: true,
+    };
+  }
+  return {
+    label: `验算通过 ${verified}/${checked}`,
+    title: `${engineLabel} · 全部 ${checked} 条公式/方程验算一致`,
+    isWarn: false,
+  };
 }
 
 export function buildL5ContinueInChatPrompt(input: {
@@ -101,6 +140,8 @@ export function buildL5ContinueInChatPrompt(input: {
   revision?: number | null;
   revisionFeedback?: string | null;
   docxPath?: string | null;
+  pptxPath?: string | null;
+  xlsxPath?: string | null;
   markdownPath?: string | null;
 }): string {
   const rev = typeof input.revision === "number" && input.revision > 1 ? Math.floor(input.revision) : 1;
@@ -125,6 +166,22 @@ export function buildL5ContinueInChatPrompt(input: {
       isSafeReadyPackArtifactPath(raw, ".docx")
         ? `Word 成品：${basenameOf(raw)}（${raw}）`
         : `Word 成品：${basenameOf(raw)}`
+    );
+  }
+  if (input.pptxPath && input.pptxPath.trim()) {
+    const raw = input.pptxPath.trim();
+    lines.push(
+      isSafeReadyPackArtifactPath(raw, ".pptx")
+        ? `PPT 演示稿：${basenameOf(raw)}（${raw}）`
+        : `PPT 演示稿：${basenameOf(raw)}`
+    );
+  }
+  if (input.xlsxPath && input.xlsxPath.trim()) {
+    const raw = input.xlsxPath.trim();
+    lines.push(
+      isSafeReadyPackArtifactPath(raw, ".xlsx")
+        ? `Excel 公式表：${basenameOf(raw)}（${raw}）`
+        : `Excel 公式表：${basenameOf(raw)}`
     );
   }
   if (input.markdownPath && input.markdownPath.trim()) {
@@ -508,21 +565,46 @@ export function isSafeReadyPackDocxBasename(filePath: string): boolean {
   return trimmed.endsWith(".docx") && L5_ARTIFACT_FILENAME_RE.test(trimmed);
 }
 
-export function resolveReadyPackDocxAction(
+export function resolveReadyPackOfficeAction(
   filePath: string,
-  isDesktop: boolean
-): { mode: "native_open"; path: string; fileName: string } | { mode: "authenticated_download"; fileName: string } | { mode: "reject" } {
+  isDesktop: boolean,
+  ext: ".docx" | ".pptx" | ".xlsx"
+):
+  | { mode: "native_open"; path: string; fileName: string }
+  | { mode: "authenticated_download"; fileName: string }
+  | { mode: "reject" } {
   if (typeof filePath !== "string") return { mode: "reject" };
   const trimmed = filePath.trim();
-  if (!trimmed) return { mode: "reject" };
-  if (isSafeReadyPackDocxPath(trimmed)) {
+  if (!trimmed || trimmed.includes("\0") || trimmed.includes("..")) return { mode: "reject" };
+  if (isSafeReadyPackArtifactPath(trimmed, ext)) {
     const fileName = basenameOf(trimmed);
     return isDesktop
       ? { mode: "native_open", path: trimmed, fileName }
       : { mode: "authenticated_download", fileName };
   }
-  if (isSafeReadyPackDocxBasename(trimmed)) {
+  if (
+    !trimmed.includes("/") &&
+    !trimmed.includes("\\") &&
+    trimmed.toLowerCase().endsWith(ext) &&
+    L5_ARTIFACT_FILENAME_RE.test(trimmed)
+  ) {
     return { mode: "authenticated_download", fileName: trimmed };
+  }
+  return { mode: "reject" };
+}
+
+export function resolveReadyPackDocxAction(
+  filePath: string,
+  isDesktop: boolean
+):
+  | { mode: "native_open"; path: string; fileName: string }
+  | { mode: "authenticated_download"; fileName: string }
+  | { mode: "reject" } {
+  if (isSafeReadyPackDocxPath(filePath)) {
+    return resolveReadyPackOfficeAction(filePath, isDesktop, ".docx");
+  }
+  if (isSafeReadyPackDocxBasename(filePath)) {
+    return resolveReadyPackOfficeAction(filePath, isDesktop, ".docx");
   }
   return { mode: "reject" };
 }
@@ -887,10 +969,14 @@ export function EduPiL5ReadyInbox({
     }
   };
 
-  const openOrDownloadDocx = async (docxPath: string) => {
+  const openOrDownloadOffice = async (
+    filePath: string,
+    ext: ".docx" | ".pptx" | ".xlsx",
+    label: string
+  ) => {
     setError("");
     try {
-      const action = resolveReadyPackDocxAction(docxPath, isTauriDesktop());
+      const action = resolveReadyPackOfficeAction(filePath, isTauriDesktop(), ext);
       if (action.mode === "reject") {
         throw new Error("成品文件路径未通过安全校验");
       }
@@ -905,7 +991,7 @@ export function EduPiL5ReadyInbox({
         );
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "打开 Word 成品失败");
+      setError(cause instanceof Error ? cause.message : `打开 ${label} 成品失败`);
     }
   };
 
@@ -1238,6 +1324,17 @@ export function EduPiL5ReadyInbox({
                 : [payload?.workflowNotice || "已备好待确认事项"];
             const costLabel = formatL5CostLabel(payload?.tokenSummary);
             const bulletLabel = formatL5BulletSummary(payload?.studentOutlineBulletCounts);
+            const mathBadge = formatL5MathVerificationBadge(payload?.mathVerification);
+            const appliedSkills = Array.isArray(payload?.appliedSkills)
+              ? payload.appliedSkills
+                  .filter((s) => s && typeof s.id === "string" && typeof s.title === "string")
+                  .slice(0, 3)
+              : [];
+            const questionBankHints = Array.isArray(payload?.questionBankHints)
+              ? payload.questionBankHints
+                  .filter((h) => h && typeof h.topic === "string" && typeof h.title === "string")
+                  .slice(0, 6)
+              : [];
             const isEditing = editingRunId === item.runId;
             const isItemBusy = Boolean(busyKey);
 
@@ -1303,12 +1400,45 @@ export function EduPiL5ReadyInbox({
                       {payload.gvrVerified ? "防串档已核验" : "待复核"}
                     </span>
                   ) : null}
+                  {mathBadge ? (
+                    <span
+                      className={mathBadge.isWarn ? "is-warn" : "is-ok"}
+                      title={mathBadge.title}
+                    >
+                      {mathBadge.label}
+                    </span>
+                  ) : null}
+                  {questionBankHints.length > 0 ? (
+                    <span
+                      title={questionBankHints
+                        .map((h) => `[${h.providerId === "21cnjy" ? "21世纪教育" : "菁优网"}] ${h.topic}：${h.title}`)
+                        .join("\n")}
+                    >
+                      题库参考 {questionBankHints.length}
+                    </span>
+                  ) : null}
                   {bulletLabel ? <span>{bulletLabel}</span> : null}
                   {costLabel ? <span>{costLabel}</span> : null}
                 </div>
 
+                {appliedSkills.length > 0 ? (
+                  <div className="edupi-l5-ready__cats" aria-label="命中教学技能">
+                    {appliedSkills.map((sk) => (
+                      <span
+                        key={`${item.runId}-sk-${sk.id}`}
+                        className="edupi-l5-ready__cat"
+                        title={`${sk.source === "teacher_crystallized" ? "教师沉淀" : "内置技能"} · ${sk.id}`}
+                      >
+                        {sk.title}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
                 {payload?.readyPackMarkdownPath ||
                 payload?.readyPackDocxPath ||
+                payload?.readyPackPptxPath ||
+                payload?.readyPackXlsxPath ||
                 copyableDrafts.length > 0 ? (
                   <div className="edupi-l5-ready__artifacts">
                     {payload?.readyPackMarkdownPath ? (
@@ -1328,11 +1458,41 @@ export function EduPiL5ReadyInbox({
                         type="button"
                         className="edupi-l5-ready__artifact-btn"
                         title={payload.readyPackDocxPath}
-                        onClick={() => void openOrDownloadDocx(payload.readyPackDocxPath!)}
+                        onClick={() => void openOrDownloadOffice(payload.readyPackDocxPath!, ".docx", "Word")}
                       >
-                        {resolveReadyPackDocxAction(payload.readyPackDocxPath, isTauriDesktop()).mode === "native_open"
+                        {resolveReadyPackOfficeAction(payload.readyPackDocxPath, isTauriDesktop(), ".docx").mode === "native_open"
                           ? "打开 Word"
-                          : "下载 Word"}（{basenameOf(payload.readyPackDocxPath)}）
+                          : "下载 Word"}
+                      </button>
+                    ) : null}
+                    {payload?.readyPackPptxPath ? (
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__artifact-btn"
+                        title={payload.readyPackPptxPath}
+                        onClick={() => void openOrDownloadOffice(payload.readyPackPptxPath!, ".pptx", "PPT")}
+                      >
+                        {resolveReadyPackOfficeAction(payload.readyPackPptxPath, isTauriDesktop(), ".pptx").mode === "native_open"
+                          ? "打开 PPT"
+                          : "下载 PPT"}
+                        {typeof payload.pptxSlideCount === "number" && payload.pptxSlideCount > 0
+                          ? `（${payload.pptxSlideCount}页）`
+                          : ""}
+                      </button>
+                    ) : null}
+                    {payload?.readyPackXlsxPath ? (
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__artifact-btn"
+                        title={payload.readyPackXlsxPath}
+                        onClick={() => void openOrDownloadOffice(payload.readyPackXlsxPath!, ".xlsx", "Excel")}
+                      >
+                        {resolveReadyPackOfficeAction(payload.readyPackXlsxPath, isTauriDesktop(), ".xlsx").mode === "native_open"
+                          ? "打开 Excel"
+                          : "下载 Excel"}
+                        {typeof payload.xlsxFormulaCount === "number" && payload.xlsxFormulaCount > 0
+                          ? `（${payload.xlsxFormulaCount}公式）`
+                          : ""}
                       </button>
                     ) : null}
                     {copyableDrafts.map((draft, draftIdx) => {
@@ -1400,6 +1560,8 @@ export function EduPiL5ReadyInbox({
                             revision: payload?.revision,
                             revisionFeedback: payload?.revisionFeedback,
                             docxPath: payload?.readyPackDocxPath,
+                            pptxPath: payload?.readyPackPptxPath,
+                            xlsxPath: payload?.readyPackXlsxPath,
                             markdownPath: payload?.readyPackMarkdownPath,
                           })
                         )
@@ -1473,7 +1635,9 @@ export function EduPiL5ReadyInbox({
               : "暂无待确认备货"}
           </p>
           {latestCompleted?.output?.readyPackMarkdownPath ||
-          latestCompleted?.output?.readyPackDocxPath ? (
+          latestCompleted?.output?.readyPackDocxPath ||
+          latestCompleted?.output?.readyPackPptxPath ||
+          latestCompleted?.output?.readyPackXlsxPath ? (
             <div className="edupi-l5-ready__artifacts">
               {latestCompleted.output.readyPackMarkdownPath ? (
                 <button
@@ -1492,14 +1656,53 @@ export function EduPiL5ReadyInbox({
                   type="button"
                   className="edupi-l5-ready__artifact-btn"
                   title={latestCompleted.output.readyPackDocxPath}
-                  onClick={() => void openOrDownloadDocx(latestCompleted.output!.readyPackDocxPath!)}
+                  onClick={() =>
+                    void openOrDownloadOffice(latestCompleted.output!.readyPackDocxPath!, ".docx", "Word")
+                  }
                 >
-                  {resolveReadyPackDocxAction(
+                  {resolveReadyPackOfficeAction(
                     latestCompleted.output.readyPackDocxPath,
-                    isTauriDesktop()
+                    isTauriDesktop(),
+                    ".docx"
                   ).mode === "native_open"
                     ? "打开 Word"
                     : "下载 Word"}
+                </button>
+              ) : null}
+              {latestCompleted.output.readyPackPptxPath ? (
+                <button
+                  type="button"
+                  className="edupi-l5-ready__artifact-btn"
+                  title={latestCompleted.output.readyPackPptxPath}
+                  onClick={() =>
+                    void openOrDownloadOffice(latestCompleted.output!.readyPackPptxPath!, ".pptx", "PPT")
+                  }
+                >
+                  {resolveReadyPackOfficeAction(
+                    latestCompleted.output.readyPackPptxPath,
+                    isTauriDesktop(),
+                    ".pptx"
+                  ).mode === "native_open"
+                    ? "打开 PPT"
+                    : "下载 PPT"}
+                </button>
+              ) : null}
+              {latestCompleted.output.readyPackXlsxPath ? (
+                <button
+                  type="button"
+                  className="edupi-l5-ready__artifact-btn"
+                  title={latestCompleted.output.readyPackXlsxPath}
+                  onClick={() =>
+                    void openOrDownloadOffice(latestCompleted.output!.readyPackXlsxPath!, ".xlsx", "Excel")
+                  }
+                >
+                  {resolveReadyPackOfficeAction(
+                    latestCompleted.output.readyPackXlsxPath,
+                    isTauriDesktop(),
+                    ".xlsx"
+                  ).mode === "native_open"
+                    ? "打开 Excel"
+                    : "下载 Excel"}
                 </button>
               ) : null}
               {onContinueInChat ? (
@@ -1513,6 +1716,8 @@ export function EduPiL5ReadyInbox({
                         revision: latestCompleted.output?.revision,
                         revisionFeedback: latestCompleted.output?.revisionFeedback,
                         docxPath: latestCompleted.output?.readyPackDocxPath,
+                        pptxPath: latestCompleted.output?.readyPackPptxPath,
+                        xlsxPath: latestCompleted.output?.readyPackXlsxPath,
                         markdownPath: latestCompleted.output?.readyPackMarkdownPath,
                       })
                     )

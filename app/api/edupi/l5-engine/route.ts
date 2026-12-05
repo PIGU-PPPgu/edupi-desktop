@@ -7,6 +7,7 @@ import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { AUTONOMY_NO_STORE_HEADERS } from "@/lib/edupi-core-autonomy";
 import { isL5EngineApiRequestAllowed } from "@/lib/edupi-l5-api-auth";
 import {
+  buildSanitizedL5QuestionBankContext,
   ensureEduPiL5DaemonTarget,
   resolveAutoSupervisedL5Config,
 } from "@/lib/edupi-l5-daemon-supervisor";
@@ -16,8 +17,13 @@ import {
   fetchL5EngineInbox,
   fetchL5EngineTrace,
   L5_ARTIFACT_FILENAME_RE,
+  l5ArtifactContentType,
   postL5EngineAction,
   type L5EngineInboxSnapshot,
+  type L5QuestionBankContext,
+  type L5QuestionBankHint,
+  type L5QuestionBankProviderId,
+  type L5QuestionBankProviderStatus,
 } from "@/lib/edupi-l5-engine-client";
 import {
   issueTaskBoardCommand,
@@ -104,8 +110,64 @@ function optString(value: unknown, maxLen: number): string | undefined {
   return trimmed ? trimmed.slice(0, maxLen) : undefined;
 }
 
+const ALLOWED_QB_PROVIDER_IDS = new Set<L5QuestionBankProviderId>(["jyeoo", "yoyoai", "21cnjy"]);
+
+function sanitizeQuestionBankContextInput(raw: unknown): L5QuestionBankContext | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const providers: L5QuestionBankProviderStatus[] = [];
+  if (obj.providers !== undefined) {
+    if (!Array.isArray(obj.providers) || obj.providers.length > 4) return null;
+    for (const item of obj.providers) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const p = item as Record<string, unknown>;
+      const id = typeof p.id === "string" ? p.id.trim() : "";
+      if (!ALLOWED_QB_PROVIDER_IDS.has(id as L5QuestionBankProviderId)) return null;
+      if (typeof p.label !== "string" || !p.label.trim() || p.label.trim().length > 48) return null;
+      if (typeof p.connected !== "boolean") return null;
+      const statusText = optString(p.statusText, 80);
+      providers.push({
+        id: id as L5QuestionBankProviderId,
+        label: p.label.trim(),
+        connected: p.connected,
+        ...(statusText ? { statusText } : {}),
+      });
+    }
+  }
+  const candidateHints: L5QuestionBankHint[] = [];
+  if (obj.candidateHints !== undefined) {
+    if (!Array.isArray(obj.candidateHints) || obj.candidateHints.length > 12) return null;
+    for (const item of obj.candidateHints) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const h = item as Record<string, unknown>;
+      const providerId = typeof h.providerId === "string" ? h.providerId.trim() : "";
+      if (!ALLOWED_QB_PROVIDER_IDS.has(providerId as L5QuestionBankProviderId)) return null;
+      const topic = typeof h.topic === "string" ? h.topic.trim() : "";
+      const title = typeof h.title === "string" ? h.title.trim() : "";
+      if (!topic || topic.length > 64 || !title || title.length > 160) return null;
+      const difficulty = optString(h.difficulty, 32);
+      const sourceId = optString(h.sourceId, 64);
+      candidateHints.push({
+        providerId: providerId as L5QuestionBankProviderId,
+        topic,
+        title,
+        ...(difficulty ? { difficulty } : {}),
+        ...(sourceId ? { sourceId } : {}),
+      });
+    }
+  }
+  return { providers, candidateHints };
+}
+
 function buildContentDispositionAttachment(fileName: string): string {
-  const ext = fileName.endsWith(".md") ? "md" : "docx";
+  const lower = fileName.toLowerCase();
+  const ext = lower.endsWith(".md")
+    ? "md"
+    : lower.endsWith(".pptx")
+      ? "pptx"
+      : lower.endsWith(".xlsx")
+        ? "xlsx"
+        : "docx";
   const asciiFallback = /^[\x20-\x7e]+$/.test(fileName) && !/["\\;]/.test(fileName)
     ? fileName
     : `edupi-l5-ready-pack.${ext}`;
@@ -118,7 +180,7 @@ function buildContentDispositionAttachment(fileName: string): string {
 
 function sanitizeArtifactPath(
   candidate: string | null | undefined,
-  expectedExt: ".docx" | ".md",
+  expectedExt: ".docx" | ".pptx" | ".xlsx" | ".md",
   allowedReadyPacksDir: string | null
 ): string | null {
   if (typeof candidate !== "string") return null;
@@ -162,6 +224,16 @@ function sanitizeInboxArtifacts(
                 ".docx",
                 allowedReadyPacksDir
               ),
+              readyPackPptxPath: sanitizeArtifactPath(
+                item.suspendPayload.readyPackPptxPath,
+                ".pptx",
+                allowedReadyPacksDir
+              ),
+              readyPackXlsxPath: sanitizeArtifactPath(
+                item.suspendPayload.readyPackXlsxPath,
+                ".xlsx",
+                allowedReadyPacksDir
+              ),
               readyPackMarkdownPath: sanitizeArtifactPath(
                 item.suspendPayload.readyPackMarkdownPath,
                 ".md",
@@ -180,6 +252,16 @@ function sanitizeInboxArtifacts(
               readyPackDocxPath: sanitizeArtifactPath(
                 item.output.readyPackDocxPath,
                 ".docx",
+                allowedReadyPacksDir
+              ),
+              readyPackPptxPath: sanitizeArtifactPath(
+                item.output.readyPackPptxPath,
+                ".pptx",
+                allowedReadyPacksDir
+              ),
+              readyPackXlsxPath: sanitizeArtifactPath(
+                item.output.readyPackXlsxPath,
+                ".xlsx",
                 allowedReadyPacksDir
               ),
               readyPackMarkdownPath: sanitizeArtifactPath(
@@ -266,7 +348,7 @@ export async function GET(request: Request) {
       }
       const download = url.searchParams.get("download") === "1";
       const headers = new Headers(AUTONOMY_NO_STORE_HEADERS);
-      headers.set("Content-Type", artifact.contentType || "application/octet-stream");
+      headers.set("Content-Type", l5ArtifactContentType(artifact.fileName || artifactName));
       headers.set("X-Content-Type-Options", "nosniff");
       if (download) {
         headers.set(
@@ -403,12 +485,64 @@ export async function POST(request: Request) {
               ".docx",
               allowedDir
             ),
+            readyPackPptxPath: sanitizeArtifactPath(
+              sp.readyPackPptxPath as string | null | undefined,
+              ".pptx",
+              allowedDir
+            ),
+            readyPackXlsxPath: sanitizeArtifactPath(
+              sp.readyPackXlsxPath as string | null | undefined,
+              ".xlsx",
+              allowedDir
+            ),
             readyPackMarkdownPath: sanitizeArtifactPath(
               sp.readyPackMarkdownPath as string | null | undefined,
               ".md",
               allowedDir
             ),
           },
+        };
+      }
+      if (responseBody.output && typeof responseBody.output === "object" && !Array.isArray(responseBody.output)) {
+        const outRec = responseBody.output as Record<string, unknown>;
+        responseBody.output = {
+          ...outRec,
+          ...(outRec.readyPackDocxPath !== undefined
+            ? {
+                readyPackDocxPath: sanitizeArtifactPath(
+                  outRec.readyPackDocxPath as string | null | undefined,
+                  ".docx",
+                  allowedDir
+                ),
+              }
+            : {}),
+          ...(outRec.readyPackPptxPath !== undefined
+            ? {
+                readyPackPptxPath: sanitizeArtifactPath(
+                  outRec.readyPackPptxPath as string | null | undefined,
+                  ".pptx",
+                  allowedDir
+                ),
+              }
+            : {}),
+          ...(outRec.readyPackXlsxPath !== undefined
+            ? {
+                readyPackXlsxPath: sanitizeArtifactPath(
+                  outRec.readyPackXlsxPath as string | null | undefined,
+                  ".xlsx",
+                  allowedDir
+                ),
+              }
+            : {}),
+          ...(outRec.readyPackMarkdownPath !== undefined
+            ? {
+                readyPackMarkdownPath: sanitizeArtifactPath(
+                  outRec.readyPackMarkdownPath as string | null | undefined,
+                  ".md",
+                  allowedDir
+                ),
+              }
+            : {}),
         };
       }
 
@@ -433,6 +567,14 @@ export async function POST(request: Request) {
               typeof outObj?.readyPackDocxPath === "string"
                 ? path.basename(outObj.readyPackDocxPath)
                 : "";
+            const pptxName =
+              typeof outObj?.readyPackPptxPath === "string"
+                ? path.basename(outObj.readyPackPptxPath)
+                : "";
+            const xlsxName =
+              typeof outObj?.readyPackXlsxPath === "string"
+                ? path.basename(outObj.readyPackXlsxPath)
+                : "";
             const mdName =
               typeof outObj?.readyPackMarkdownPath === "string"
                 ? path.basename(outObj.readyPackMarkdownPath)
@@ -440,6 +582,8 @@ export async function POST(request: Request) {
             const noteParts = [
               `来源：L5 主动就绪收件箱采纳（runId: ${runId}，external_send=false）`,
               ...(docxName ? [`Word 成品：${docxName}`] : []),
+              ...(pptxName ? [`PPT 演示稿：${pptxName}`] : []),
+              ...(xlsxName ? [`Excel 公式表：${xlsxName}`] : []),
               ...(mdName ? [`Markdown 预览：${mdName}`] : []),
               ...(optString(body.taskNote, 500) ? [optString(body.taskNote, 500)!] : []),
             ];
@@ -467,7 +611,7 @@ export async function POST(request: Request) {
             const artifactReg = await registerApprovedL5TaskArtifacts({
               taskId,
               clientUuid,
-              artifactNames: [docxName, mdName].filter(Boolean),
+              artifactNames: [docxName, pptxName, xlsxName, mdName].filter(Boolean),
               clientOpts,
             }).catch((regErr) => ({
               artifacts: [],
@@ -503,8 +647,63 @@ export async function POST(request: Request) {
       if (runTag) payload.runTag = runTag;
       if (nowIso) payload.nowIso = nowIso;
       if (typeof body.renderDocx === "boolean") payload.renderDocx = body.renderDocx;
+      if (body.questionBankContext !== undefined) {
+        const sanitizedQb = sanitizeQuestionBankContextInput(body.questionBankContext);
+        if (!sanitizedQb) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "无效的题库只读上下文（仅允许 jyeoo/yoyoai/21cnjy 且不含密钥）",
+              external_send: false,
+              fact_write: false,
+            },
+            { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+        payload.questionBankContext = sanitizedQb;
+      } else {
+        const resolvedCfg = resolveAutoSupervisedL5Config();
+        if (resolvedCfg.mode === "supervised" && resolvedCfg.dataRoot) {
+          const autoQb = buildSanitizedL5QuestionBankContext(resolvedCfg.dataRoot);
+          if (autoQb && autoQb.providers.some((p) => p.connected)) {
+            payload.questionBankContext = autoQb;
+          }
+        }
+      }
       const result = await postL5EngineAction("/cycle", payload, clientOpts);
-      return NextResponse.json(result.body, {
+      const allowedDir = allowedReadyPacksDirForCurrentConfig();
+      const cycleBody: Record<string, unknown> = { ...result.body };
+      if (
+        cycleBody.suspendPayload &&
+        typeof cycleBody.suspendPayload === "object" &&
+        !Array.isArray(cycleBody.suspendPayload)
+      ) {
+        const sp = cycleBody.suspendPayload as Record<string, unknown>;
+        cycleBody.suspendPayload = {
+          ...sp,
+          readyPackDocxPath: sanitizeArtifactPath(
+            sp.readyPackDocxPath as string | null | undefined,
+            ".docx",
+            allowedDir
+          ),
+          readyPackPptxPath: sanitizeArtifactPath(
+            sp.readyPackPptxPath as string | null | undefined,
+            ".pptx",
+            allowedDir
+          ),
+          readyPackXlsxPath: sanitizeArtifactPath(
+            sp.readyPackXlsxPath as string | null | undefined,
+            ".xlsx",
+            allowedDir
+          ),
+          readyPackMarkdownPath: sanitizeArtifactPath(
+            sp.readyPackMarkdownPath as string | null | undefined,
+            ".md",
+            allowedDir
+          ),
+        };
+      }
+      return NextResponse.json(cycleBody, {
         status: result.status,
         headers: AUTONOMY_NO_STORE_HEADERS,
       });

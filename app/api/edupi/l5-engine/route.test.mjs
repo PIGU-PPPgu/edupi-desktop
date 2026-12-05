@@ -638,3 +638,190 @@ test("Wave C: POST manage_preference validates inputs and forwards upsert/delete
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("Wave D: serves .pptx/.xlsx with strict PK magic & OOXML MIME, sanitizes artifact paths, and validates zero-secret questionBankContext", async () => {
+  const received = [];
+  const pkHeader = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const rawBody = Buffer.concat(chunks).toString("utf8");
+      received.push({ method: req.method, url: req.url, body: rawBody ? JSON.parse(rawBody) : null });
+      if (req.url === "/inbox") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            pendingApprovals: [
+              {
+                runId: "wd-r1",
+                status: "suspended",
+                createdAt: "2026-12-05T00:00:00Z",
+                updatedAt: "2026-12-05T00:00:00Z",
+                suspendPayload: {
+                  workflowNotice: "备货完成",
+                  teacherId: "t1",
+                  preparedCount: 1,
+                  interceptedCount: 0,
+                  readyPackDocxPath: "/evil/outside/pack.docx",
+                  readyPackPptxPath: "/evil/outside/deck.pptx",
+                  readyPackXlsxPath: "/evil/outside/sheet.xlsx",
+                  readyPackMarkdownPath: "/evil/outside/pack.md",
+                  docxVerified: true,
+                  pptxVerified: true,
+                  xlsxVerified: true,
+                  pptxSlideCount: 5,
+                  xlsxFormulaCount: 14,
+                  readySummary: ["已备好"],
+                  studentOutlineBulletCounts: {},
+                  gvrVerified: true,
+                  external_send: false,
+                  fact_write: false,
+                },
+              },
+            ],
+            recentCompleted: [],
+            recentTraces: [],
+            skillCatalogSummary: { totalCount: 47, builtinCount: 47, crystallizedCount: 0 },
+            external_send: false,
+            fact_write: false,
+          })
+        );
+        return;
+      }
+      if (req.url === "/artifacts/deck.pptx" || req.url === "/artifacts/sheet.xlsx") {
+        // Deliberately send hostile upstream content-type to verify Desktop forces canonical OOXML MIME
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end(pkHeader);
+        return;
+      }
+      if (req.url === "/artifacts/forged.pptx" || req.url === "/artifacts/forged.xlsx") {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end(Buffer.from("<html>not a zip</html>"));
+        return;
+      }
+      if (req.url === "/cycle") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            runId: "wd-c1",
+            status: "suspended",
+            suspendPayload: {
+              readyPackPptxPath: "/tmp/external/out.pptx",
+              readyPackXlsxPath: "/tmp/external/out.xlsx",
+              readyPackDocxPath: "/tmp/external/out.docx",
+              readyPackMarkdownPath: "/tmp/external/out.md",
+            },
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = "wd-tok-0123456789abcdef";
+  process.env.PI_DESKTOP_API_TOKEN = "desktop-wave-d-token-0123456789abcdef";
+  const authHeaders = { "x-pi-desktop-token": "desktop-wave-d-token-0123456789abcdef" };
+
+  try {
+    // 1. Inbox strips directory prefixes on .pptx/.xlsx in external_url mode
+    const inboxRes = await GET(makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", { headers: authHeaders }));
+    assert.equal(inboxRes.status, 200);
+    const inbox = await inboxRes.json();
+    assert.equal(inbox.pendingApprovals[0].suspendPayload.readyPackPptxPath, "deck.pptx");
+    assert.equal(inbox.pendingApprovals[0].suspendPayload.readyPackXlsxPath, "sheet.xlsx");
+    assert.equal(inbox.skillCatalogSummary.builtinCount, 47);
+
+    // 2. Canonical OOXML MIME forced (ignores hostile text/html) + nosniff + attachment filename
+    const pptxRes = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine?artifact=deck.pptx&download=1", { headers: authHeaders })
+    );
+    assert.equal(pptxRes.status, 200);
+    assert.equal(
+      pptxRes.headers.get("content-type"),
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    );
+    assert.equal(pptxRes.headers.get("x-content-type-options"), "nosniff");
+    assert.match(pptxRes.headers.get("content-disposition") || "", /deck\.pptx/);
+
+    const xlsxRes = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine?artifact=sheet.xlsx&download=1", { headers: authHeaders })
+    );
+    assert.equal(xlsxRes.status, 200);
+    assert.equal(
+      xlsxRes.headers.get("content-type"),
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+
+    // 3. Forged non-ZIP .pptx / .xlsx rejected fail-closed with 502
+    const forgedPptx = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine?artifact=forged.pptx", { headers: authHeaders })
+    );
+    assert.equal(forgedPptx.status, 502);
+    const forgedXlsx = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine?artifact=forged.xlsx", { headers: authHeaders })
+    );
+    assert.equal(forgedXlsx.status, 502);
+
+    // 4. Invalid questionBankContext returns 400 (unknown provider or empty topic)
+    for (const badCtx of [
+      { providers: [{ id: "evil_bank", label: "x", connected: true }] },
+      { providers: [], candidateHints: [{ providerId: "jyeoo", topic: "   ", title: "t" }] },
+    ]) {
+      const r = await POST(
+        makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+          method: "POST",
+          headers: { ...authHeaders, "content-type": "application/json" },
+          body: JSON.stringify({ action: "run_cycle", questionBankContext: badCtx }),
+        })
+      );
+      assert.equal(r.status, 400);
+    }
+
+    // 5. Valid questionBankContext strips unknown secret keys (accessToken/apiKey) before forwarding to daemon
+    const okCyc = await POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "run_cycle",
+          questionBankContext: {
+            providers: [
+              { id: "jyeoo", label: "菁优网", connected: true, accessToken: "SECRET_SHOULD_DROP", apiKey: "DROP" },
+            ],
+            candidateHints: [
+              { providerId: "jyeoo", topic: "二次函数", title: "顶点式配方法", difficulty: "中等", secret: "DROP" },
+            ],
+          },
+        }),
+      })
+    );
+    assert.equal(okCyc.status, 200);
+    const okCycBody = await okCyc.json();
+    assert.equal(okCycBody.suspendPayload.readyPackPptxPath, "out.pptx");
+    assert.equal(okCycBody.suspendPayload.readyPackXlsxPath, "out.xlsx");
+    const forwarded = received.find((r) => r.url === "/cycle")?.body;
+    assert.equal(JSON.stringify(forwarded).includes("SECRET_SHOULD_DROP"), false);
+    assert.equal(JSON.stringify(forwarded).includes("DROP"), false);
+    assert.equal(forwarded.questionBankContext.providers[0].id, "jyeoo");
+    assert.equal(forwarded.questionBankContext.candidateHints[0].topic, "二次函数");
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
