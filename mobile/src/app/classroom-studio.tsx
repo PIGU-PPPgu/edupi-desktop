@@ -6,6 +6,11 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import {
   fetchClassroomStudios,
   initClassroomStudiosFromRoster,
+  pushClassroomMentorEvidenceToComments,
+  recordClassroomMentorCheckin,
+  setClassroomMentorRoles,
+  syncClassroomMentorGroups,
+  undoClassroomMentorCheckin,
   type ClassroomStudioRecord,
   type ClassroomStudiosResponse,
   type TypedStudioMap,
@@ -17,14 +22,23 @@ import {
   PointsStudioView,
   SeatingStudioView,
 } from '@/components/ClassroomStudioViews';
+import { MentorPairStudioView } from '@/components/MentorPairStudioView';
+import { SeatingPeekDock, type SeatingDockPayload } from '@/components/SeatingPeekDock';
+import { WslhDutySheet } from '@/components/WslhDutyAndPeSheets';
+import { WslhGrowthReportSheet } from '@/components/WslhGrowthAndReportSheets';
+import { WslhShopAndScanSheet } from '@/components/WslhPraiseAndShopSheets';
+import { WslhSeatingSheet } from '@/components/WslhSeatingAndGradesSheets';
 import { useDashboardQuery } from '@/state/queries';
 import { useSession } from '@/state/session';
+import { useWorkspaceUiConfig } from '@/state/workspaceUiConfig';
+import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import {
   Button,
   EmptyState,
   IconButton,
   Screen,
+  SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSelectionHaptic,
@@ -35,30 +49,35 @@ import type {
   ClassroomStudioKind,
   CommentsStudioState,
   DutyStudioState,
+  MentorPairStudioState,
   ParentMeetingState,
   PointsStudioState,
   SeatingStudioState,
 } from '@/utils/classroomStudioLogic';
 
-const TABS: readonly { id: ClassroomStudioKind; label: string }[] = [
-  { id: 'points', label: '积分' },
-  { id: 'duty', label: '值日' },
-  { id: 'seating', label: '排座' },
-  { id: 'comments', label: '评语' },
-  { id: 'parent_meeting', label: '家长会' },
-];
-
 function parseInitialTab(raw: unknown): ClassroomStudioKind {
   const s = String(raw || '').trim().toLowerCase();
   if (s === 'duty' || s === 'seating' || s === 'comments' || s === 'points') return s;
   if (s === 'meeting' || s === 'parent_meeting') return 'parent_meeting';
+  if (s === 'mentor' || s === 'mentor_pair') return 'mentor_pair';
   return 'points';
 }
+
+const TAB_TITLES: Record<ClassroomStudioKind, string> = {
+  points: '积分与商城',
+  duty: '值日轮岗',
+  seating: '座位编排',
+  mentor_pair: '师徒提问',
+  comments: '评语与成长档案',
+  parent_meeting: '家长会提词',
+};
 
 export default function ClassroomStudioScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ tab?: string; className?: string }>();
   const { workspaceId } = useSession();
+  const uiCfg = useWorkspaceUiConfig();
+  const wslh = useWslhSession();
   const { colors, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const queryClient = useQueryClient();
@@ -79,6 +98,33 @@ export default function ClassroomStudioScreen() {
     params.className ? String(params.className) : undefined,
   );
   const [initializing, setInitializing] = useState(false);
+  const [mentorBusy, setMentorBusy] = useState(false);
+  const [seatingDock, setSeatingDock] = useState<SeatingDockPayload | null>(null);
+
+  // Unified WSLH live sheet bridges (single entry point per function!)
+  const [wslhShopOpen, setWslhShopOpen] = useState(false);
+  const [wslhDutyOpen, setWslhDutyOpen] = useState(false);
+  const [wslhSeatingOpen, setWslhSeatingOpen] = useState(false);
+  const [wslhGrowthOpen, setWslhGrowthOpen] = useState(false);
+
+  const showMentorTab =
+    uiCfg.config.enabled_modules.mentor_pair === true || activeTab === 'mentor_pair';
+
+  const visibleTabs = useMemo(() => {
+    const base: { id: ClassroomStudioKind; label: string }[] = [
+      { id: 'points', label: '积分' },
+      { id: 'duty', label: '值日' },
+      { id: 'seating', label: '排座' },
+    ];
+    if (showMentorTab) {
+      base.push({ id: 'mentor_pair', label: '师徒' });
+    }
+    base.push({ id: 'comments', label: '评语' });
+    if (uiCfg.config.enabled_modules.parent_meeting !== false || activeTab === 'parent_meeting') {
+      base.push({ id: 'parent_meeting', label: '家长会' });
+    }
+    return base;
+  }, [showMentorTab, uiCfg.config.enabled_modules.parent_meeting, activeTab]);
 
   const dashboard = useDashboardQuery();
   const rosterClasses = useMemo(() => {
@@ -115,12 +161,15 @@ export default function ClassroomStudioScreen() {
         out.comments = rec as unknown as ClassroomStudioRecord<CommentsStudioState>;
       } else if (rec.kind === 'parent_meeting') {
         out.parent_meeting = rec as unknown as ClassroomStudioRecord<ParentMeetingState>;
+      } else if (rec.kind === 'mentor_pair') {
+        out.mentor_pair = rec as unknown as ClassroomStudioRecord<MentorPairStudioState>;
       }
     }
     return out;
   }, [studiosQuery.data?.studios]);
 
-  const activeClass = selectedClass || studiosQuery.data?.active_class || rosterClasses[0] || '';
+  const activeClass =
+    selectedClass || studiosQuery.data?.active_class || wslh.activeClassName || rosterClasses[0] || '';
   const allClasses = useMemo(() => {
     const set = new Set<string>([...(studiosQuery.data?.classes ?? []), ...rosterClasses]);
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
@@ -166,169 +215,368 @@ export default function ClassroomStudioScreen() {
     }
   };
 
+  const handleMentorSync = async () => {
+    if (!workspaceId || !activeClass || mentorBusy) return;
+    setMentorBusy(true);
+    try {
+      const res = await syncClassroomMentorGroups(workspaceId, { className: activeClass });
+      handlePatchRecord(res.studio);
+      triggerSuccessHaptic();
+      showToast(`已同步 ${res.studio.state_json.pairs?.length ?? 0} 个小组`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '同步小组失败', 'error');
+    } finally {
+      setMentorBusy(false);
+    }
+  };
+
+  const handleMentorSaveRoles = async (
+    groupIndex: number,
+    mentors: string[],
+    apprentices: string[],
+  ) => {
+    if (!workspaceId || !activeClass || mentorBusy) return;
+    setMentorBusy(true);
+    try {
+      const res = await setClassroomMentorRoles(workspaceId, {
+        className: activeClass,
+        groupIndex,
+        mentors,
+        apprentices,
+        expectedRevision: studioMap.mentor_pair?.revision,
+      });
+      handlePatchRecord(res.studio);
+      triggerSuccessHaptic();
+      showToast('已更新师徒角色', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '保存角色失败', 'error');
+    } finally {
+      setMentorBusy(false);
+    }
+  };
+
+  const handleMentorCheckin = async (payload: {
+    groupIndex: number;
+    rubricId: string;
+    label: string;
+    actor: 'mentor' | 'apprentice' | 'both';
+    actorName: string;
+    partnerName?: string;
+    topic?: string;
+    delta?: number;
+    syncPoints: boolean;
+  }) => {
+    if (!workspaceId || !activeClass || mentorBusy) return;
+    setMentorBusy(true);
+    try {
+      const res = await recordClassroomMentorCheckin(workspaceId, {
+        className: activeClass,
+        ...payload,
+        expectedRevision: studioMap.mentor_pair?.revision,
+      });
+      handlePatchRecord(res.studio);
+      if (res.points_synced) void studiosQuery.refetch();
+      triggerSuccessHaptic();
+      showToast(
+        res.points_synced
+          ? `已记 ${payload.actorName} · ${payload.label}（已同步积分）`
+          : `已记 ${payload.actorName} · ${payload.label}`,
+        'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '记录失败', 'error');
+    } finally {
+      setMentorBusy(false);
+    }
+  };
+
+  const handleMentorUndo = async (logId: string) => {
+    if (!workspaceId || !activeClass || mentorBusy) return;
+    setMentorBusy(true);
+    try {
+      const res = await undoClassroomMentorCheckin(workspaceId, {
+        className: activeClass,
+        logId,
+        syncPoints: true,
+        expectedRevision: studioMap.mentor_pair?.revision,
+      });
+      handlePatchRecord(res.studio);
+      if (res.undone.pointsLogId) void studiosQuery.refetch();
+      triggerLightHaptic();
+      showToast('已撤销该条师徒记录', 'info');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '撤销失败', 'error');
+    } finally {
+      setMentorBusy(false);
+    }
+  };
+
+  const handleMentorPushComments = async () => {
+    if (!workspaceId || !activeClass || mentorBusy) return;
+    setMentorBusy(true);
+    try {
+      const res = await pushClassroomMentorEvidenceToComments(workspaceId, {
+        className: activeClass,
+      });
+      handlePatchRecord(res.studio);
+      triggerSuccessHaptic();
+      showToast(
+        res.touched_students > 0
+          ? `已同步 ${res.touched_students} 名学生的师徒记录到评语素材`
+          : '评语素材已是最新，无新增条目',
+        'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '同步到评语失败', 'error');
+    } finally {
+      setMentorBusy(false);
+    }
+  };
+
   const hasAnyStudio = (studiosQuery.data?.studios?.length ?? 0) > 0;
 
+  const wslhBridge = wslh.linked
+    ? activeTab === 'points'
+      ? { label: '万事留痕商城/扫码', onPress: () => setWslhShopOpen(true) }
+      : activeTab === 'duty'
+        ? { label: '万事留痕今日验收', onPress: () => setWslhDutyOpen(true) }
+        : activeTab === 'seating'
+          ? { label: '万事留痕座位表', onPress: () => setWslhSeatingOpen(true) }
+          : activeTab === 'comments'
+            ? { label: '学期成长档案', onPress: () => setWslhGrowthOpen(true) }
+            : null
+    : null;
+
   return (
-    <Screen
-      title="班务工具"
-      eyebrow={activeClass ? `${activeClass} · 积分 / 值日 / 排座 / 评语 / 家长会` : '班级日常工具'}
-      background="plain"
-      refreshing={studiosQuery.isRefetching}
-      onRefresh={handleRefresh}
-      headerLeft={
-        <IconButton
-          icon="chevron.left"
-          accessibilityLabel="返回"
-          variant="ghost"
-          size={34}
-          onPress={() => {
-            triggerLightHaptic();
-            router.back();
-          }}
-        />
-      }>
-      <View style={{ gap: spacing.sm, paddingBottom: spacing.xl }}>
-        {/* Class picker when multiple classes exist */}
-        {allClasses.length > 1 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 6 }}>
-            {allClasses.map((cls) => {
-              const on = cls === activeClass;
+    <View style={{ flex: 1 }}>
+      <Screen
+        title={TAB_TITLES[activeTab]}
+        eyebrow={activeClass || '班级日常'}
+        background="plain"
+        refreshing={studiosQuery.isRefetching}
+        onRefresh={handleRefresh}
+        headerLeft={
+          <IconButton
+            icon="chevron.left"
+            accessibilityLabel="返回"
+            variant="ghost"
+            size={34}
+            onPress={() => {
+              triggerLightHaptic();
+              router.back();
+            }}
+          />
+        }
+        headerRight={
+          wslhBridge ? (
+            <Pressable
+              onPress={() => {
+                triggerLightHaptic();
+                wslhBridge.onPress();
+              }}
+              style={[
+                styles.bridgeBtn,
+                { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
+              ]}>
+              <SymbolIcon name="arrow.triangle.2.circlepath" size={11} color={colors.accent} />
+              <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                {wslhBridge.label}
+              </Text>
+            </Pressable>
+          ) : undefined
+        }>
+        <View style={{ gap: spacing.sm, paddingBottom: spacing.xl }}>
+          {/* Class picker when multiple classes exist */}
+          {allClasses.length > 1 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 6 }}>
+              {allClasses.map((cls) => {
+                const on = cls === activeClass;
+                return (
+                  <Pressable
+                    key={cls}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setSelectedClass(cls);
+                    }}
+                    style={[
+                      styles.classChip,
+                      {
+                        backgroundColor: on ? colors.surfaceSoft : colors.surface,
+                        borderColor: on ? colors.borderStrong : colors.border,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption1,
+                        { color: on ? colors.text : colors.textMuted, fontWeight: on ? '600' : '400' },
+                      ]}>
+                      {cls}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
+
+          {/* Studio Tab Bar */}
+          <View
+            style={[
+              styles.tabBar,
+              { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
+            ]}>
+            {visibleTabs.map((t) => {
+              const active = activeTab === t.id;
               return (
                 <Pressable
-                  key={cls}
+                  key={t.id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
                   onPress={() => {
                     triggerSelectionHaptic();
-                    setSelectedClass(cls);
+                    if (t.id !== 'seating') setSeatingDock(null);
+                    setActiveTab(t.id);
                   }}
                   style={[
-                    styles.classChip,
-                    {
-                      backgroundColor: on ? colors.surfaceSoft : colors.surface,
-                      borderColor: on ? colors.borderStrong : colors.border,
-                    },
+                    styles.tabItem,
+                    active
+                      ? { backgroundColor: colors.surface, borderColor: colors.border }
+                      : { borderColor: 'transparent' },
                   ]}>
                   <Text
+                    numberOfLines={1}
                     style={[
                       typography.caption1,
-                      { color: on ? colors.text : colors.textMuted, fontWeight: on ? '600' : '400' },
+                      {
+                        color: active ? colors.text : colors.textMuted,
+                        fontWeight: active ? '600' : '500',
+                        fontSize: visibleTabs.length >= 6 ? 11.5 : 12.5,
+                      },
                     ]}>
-                    {cls}
+                    {t.label}
                   </Text>
                 </Pressable>
               );
             })}
-          </ScrollView>
-        ) : null}
-
-        {/* 5-Tab Bar */}
-        <View
-          style={[
-            styles.tabBar,
-            { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
-          ]}>
-          {TABS.map((t) => {
-            const active = activeTab === t.id;
-            return (
-              <Pressable
-                key={t.id}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                onPress={() => {
-                  triggerSelectionHaptic();
-                  setActiveTab(t.id);
-                }}
-                style={[
-                  styles.tabItem,
-                  active
-                    ? { backgroundColor: colors.surface, borderColor: colors.border }
-                    : { borderColor: 'transparent' },
-                ]}>
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    typography.caption1,
-                    {
-                      color: active ? colors.text : colors.textMuted,
-                      fontWeight: active ? '600' : '500',
-                    },
-                  ]}>
-                  {t.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {studiosQuery.isLoading ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator color={colors.textMuted} />
           </View>
-        ) : studiosQuery.isError ? (
-          <EmptyState
-            icon="exclamationmark.triangle"
-            title="加载失败"
-            message={
-              studiosQuery.error instanceof Error ? studiosQuery.error.message : '请下拉刷新重试'
-            }
-            actionLabel="重试"
-            onAction={handleRefresh}
-          />
-        ) : !hasAnyStudio ? (
-          <View style={{ gap: 12 }}>
+
+          {studiosQuery.isLoading ? (
+            <View style={styles.centerBox}>
+              <ActivityIndicator color={colors.textMuted} />
+            </View>
+          ) : studiosQuery.isError ? (
             <EmptyState
-              icon="square.grid.2x2"
-              title={activeClass ? `${activeClass} 暂无班务数据` : '暂无班务数据'}
-              message="可从现有班级名册直接创建，或从电脑端同步排座与积分表。"
+              icon="exclamationmark.triangle"
+              title="加载失败"
+              message={
+                studiosQuery.error instanceof Error ? studiosQuery.error.message : '请下拉刷新重试'
+              }
+              actionLabel="重试"
+              onAction={handleRefresh}
             />
-            {activeClass && rosterClasses.includes(activeClass) ? (
-              <Button
-                title={initializing ? '正在创建...' : `从 ${activeClass} 名册创建`}
-                variant="primary"
-                disabled={initializing}
-                onPress={() => void handleInitFromRoster(activeClass)}
+          ) : !hasAnyStudio && activeTab !== 'mentor_pair' ? (
+            <View style={{ gap: 12 }}>
+              <EmptyState
+                icon="square.grid.2x2"
+                title={activeClass ? `${activeClass} 暂无班务数据` : '暂无班务数据'}
+                message="可从现有班级名册创建，座位表会在你确认列数与组数后再排布。"
               />
-            ) : null}
-          </View>
-        ) : !workspaceId ? null : activeTab === 'points' ? (
-          <PointsStudioView
-            workspaceId={workspaceId}
-            record={studioMap.points}
-            onUpdated={handlePatchRecord}
-            onConflictRefresh={handleRefresh}
+              {activeClass && rosterClasses.includes(activeClass) ? (
+                <Button
+                  title={initializing ? '正在创建...' : `从 ${activeClass} 名册创建`}
+                  variant="primary"
+                  disabled={initializing}
+                  onPress={() => void handleInitFromRoster(activeClass)}
+                />
+              ) : null}
+            </View>
+          ) : !workspaceId ? null : activeTab === 'points' ? (
+            <PointsStudioView
+              workspaceId={workspaceId}
+              record={studioMap.points}
+              onUpdated={handlePatchRecord}
+              onConflictRefresh={handleRefresh}
+            />
+          ) : activeTab === 'duty' ? (
+            <DutyStudioView
+              workspaceId={workspaceId}
+              record={studioMap.duty}
+              onUpdated={handlePatchRecord}
+              onConflictRefresh={handleRefresh}
+            />
+          ) : activeTab === 'seating' ? (
+            <SeatingStudioView
+              workspaceId={workspaceId}
+              record={studioMap.seating}
+              onUpdated={handlePatchRecord}
+              onConflictRefresh={handleRefresh}
+              onDockChange={setSeatingDock}
+            />
+          ) : activeTab === 'mentor_pair' ? (
+            <MentorPairStudioView
+              className={activeClass || '当前班级'}
+              state={studioMap.mentor_pair?.state_json ?? null}
+              rubric={uiCfg.config.mentor_rubric}
+              busy={mentorBusy}
+              onSyncFromSeating={handleMentorSync}
+              onSaveRoles={handleMentorSaveRoles}
+              onRecordCheckin={handleMentorCheckin}
+              onUndoLog={handleMentorUndo}
+              onPushToComments={handleMentorPushComments}
+            />
+          ) : activeTab === 'comments' ? (
+            <CommentsStudioView
+              workspaceId={workspaceId}
+              record={studioMap.comments}
+              onUpdated={handlePatchRecord}
+              onConflictRefresh={handleRefresh}
+            />
+          ) : (
+            <ParentMeetingView record={studioMap.parent_meeting} />
+          )}
+        </View>
+      </Screen>
+
+      {/* Non-blocking bottom collapsible peek sheet for Seating swap suggestions */}
+      {activeTab === 'seating' ? <SeatingPeekDock payload={seatingDock} /> : null}
+
+      {/* Unified WSLH live sheet bridges */}
+      {wslh.linked ? (
+        <>
+          <WslhShopAndScanSheet
+            visible={wslhShopOpen}
+            initialTab="orders"
+            onClose={() => setWslhShopOpen(false)}
           />
-        ) : activeTab === 'duty' ? (
-          <DutyStudioView
-            workspaceId={workspaceId}
-            record={studioMap.duty}
-            onUpdated={handlePatchRecord}
-            onConflictRefresh={handleRefresh}
+          <WslhDutySheet visible={wslhDutyOpen} onClose={() => setWslhDutyOpen(false)} />
+          <WslhSeatingSheet visible={wslhSeatingOpen} onClose={() => setWslhSeatingOpen(false)} />
+          <WslhGrowthReportSheet
+            visible={wslhGrowthOpen}
+            onClose={() => setWslhGrowthOpen(false)}
           />
-        ) : activeTab === 'seating' ? (
-          <SeatingStudioView
-            workspaceId={workspaceId}
-            record={studioMap.seating}
-            onUpdated={handlePatchRecord}
-            onConflictRefresh={handleRefresh}
-          />
-        ) : activeTab === 'comments' ? (
-          <CommentsStudioView
-            workspaceId={workspaceId}
-            record={studioMap.comments}
-            onUpdated={handlePatchRecord}
-            onConflictRefresh={handleRefresh}
-          />
-        ) : (
-          <ParentMeetingView record={studioMap.parent_meeting} />
-        )}
-      </View>
-    </Screen>
+        </>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  bridgeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   classChip: {
     paddingHorizontal: 12,
     paddingVertical: 6,

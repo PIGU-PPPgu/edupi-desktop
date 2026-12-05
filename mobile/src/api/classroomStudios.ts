@@ -6,6 +6,8 @@ import type {
   CommentLintResult,
   CommentsStudioState,
   DutyStudioState,
+  MentorCheckinLog,
+  MentorPairStudioState,
   ParentMeetingState,
   PointsStudioState,
   SeatingStudioState,
@@ -344,6 +346,237 @@ export function setClassroomSeatPodium(
   });
 }
 
+export function configureClassroomSeatingLayout(
+  workspaceId: string,
+  params: {
+    className: string;
+    layoutMode: 'group' | 'desk';
+    colsPerRow: number;
+    groupSize: number;
+    groupCount?: number;
+    podiumPos?: 'top' | 'bottom';
+    mode: 'preserve' | 'balanced' | 'clear';
+    markConfirmed?: boolean;
+    expectedRevision?: number;
+  },
+): Promise<{ ok: true; studio: ClassroomStudioRecord<SeatingStudioState> }> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'classroom_seating_configure_layout',
+      class_name: params.className,
+      layout_mode: params.layoutMode,
+      cols_per_row: params.colsPerRow,
+      group_size: params.groupSize,
+      group_count: params.groupCount,
+      podium_pos: params.podiumPos,
+      mode: params.mode,
+      mark_confirmed: params.markConfirmed,
+      expected_revision: params.expectedRevision,
+    },
+  });
+}
+
+export function confirmClassroomSeating(
+  workspaceId: string,
+  params: { className: string; confirmed?: boolean; expectedRevision?: number },
+): Promise<{ ok: true; studio: ClassroomStudioRecord<SeatingStudioState> }> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'classroom_seating_confirm',
+      class_name: params.className,
+      confirmed: params.confirmed !== false,
+      expected_revision: params.expectedRevision,
+    },
+  });
+}
+
+export function assignClassroomSeat(
+  workspaceId: string,
+  params: {
+    className: string;
+    studentIndex: number;
+    dstGi: number;
+    dstPos: number;
+    expectedRevision?: number;
+  },
+): Promise<{ ok: true; studio: ClassroomStudioRecord<SeatingStudioState> }> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'classroom_seating_assign',
+      class_name: params.className,
+      student_index: params.studentIndex,
+      dst_gi: params.dstGi,
+      dst_pos: params.dstPos,
+      expected_revision: params.expectedRevision,
+    },
+  });
+}
+
+export function syncClassroomMentorGroups(
+  workspaceId: string,
+  params: { className: string },
+): Promise<{ ok: true; studio: ClassroomStudioRecord<MentorPairStudioState> }> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'classroom_mentor_sync_groups',
+      class_name: params.className,
+    },
+  });
+}
+
+export function setClassroomMentorRoles(
+  workspaceId: string,
+  params: {
+    className: string;
+    groupIndex: number;
+    mentors: string[];
+    apprentices?: string[];
+    expectedRevision?: number;
+  },
+): Promise<{ ok: true; studio: ClassroomStudioRecord<MentorPairStudioState> }> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'classroom_mentor_set_roles',
+      class_name: params.className,
+      group_index: params.groupIndex,
+      mentors: params.mentors,
+      apprentices: params.apprentices,
+      expected_revision: params.expectedRevision,
+    },
+  });
+}
+
+export function recordClassroomMentorCheckin(
+  workspaceId: string,
+  params: {
+    className: string;
+    groupIndex: number;
+    rubricId: string;
+    label: string;
+    actor?: 'mentor' | 'apprentice' | 'both';
+    actorName: string;
+    partnerName?: string;
+    topic?: string;
+    delta?: number;
+    syncPoints?: boolean;
+    expectedRevision?: number;
+  },
+): Promise<{
+  ok: true;
+  entry: MentorCheckinLog;
+  points_synced: boolean;
+  studio: ClassroomStudioRecord<MentorPairStudioState>;
+}> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'classroom_mentor_checkin',
+      class_name: params.className,
+      group_index: params.groupIndex,
+      rubric_id: params.rubricId,
+      label: params.label,
+      actor: params.actor,
+      actor_name: params.actorName,
+      partner_name: params.partnerName,
+      topic: params.topic,
+      delta: params.delta,
+      sync_points: params.syncPoints === true,
+      expected_revision: params.expectedRevision,
+    },
+  });
+}
+
+export function undoClassroomMentorCheckin(
+  workspaceId: string,
+  params: {
+    className: string;
+    logId?: string;
+    syncPoints?: boolean;
+    expectedRevision?: number;
+  },
+): Promise<{
+  ok: true;
+  undone: MentorCheckinLog;
+  studio: ClassroomStudioRecord<MentorPairStudioState>;
+}> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'classroom_mentor_undo',
+      class_name: params.className,
+      log_id: params.logId,
+      sync_points: params.syncPoints !== false,
+      expected_revision: params.expectedRevision,
+    },
+  });
+}
+
+export function pushClassroomMentorEvidenceToComments(
+  workspaceId: string,
+  params: { className: string },
+): Promise<{
+  ok: true;
+  appended_count: number;
+  touched_students: number;
+  studio: ClassroomStudioRecord<CommentsStudioState>;
+}> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'classroom_mentor_push_comments',
+      class_name: params.className,
+    },
+  });
+}
+
+export function generateClassroomCommentsAi(
+  workspaceId: string,
+  params: {
+    className: string;
+    studentName?: string;
+    studentNames?: string[];
+    tone?: 'warm' | 'strict';
+    length?: 'short' | 'standard';
+    force?: boolean;
+    extraHint?: string;
+  },
+): Promise<{
+  ok: true;
+  studio: ClassroomStudioRecord<CommentsStudioState>;
+  generated: { name: string; comment: string; low_evidence: boolean; lint: CommentLintResult | null }[];
+  skipped_approved: string[];
+  low_evidence_names: string[];
+}> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 65_000,
+    body: {
+      action: 'classroom_comment_ai_generate',
+      class_name: params.className,
+      student_name: params.studentName,
+      student_names: params.studentNames,
+      tone: params.tone ?? 'warm',
+      length: params.length ?? 'standard',
+      force: params.force === true,
+      extra_hint: params.extraHint,
+    },
+  });
+}
+
 export function saveClassroomComment(
   workspaceId: string,
   params: {
@@ -378,4 +611,5 @@ export type TypedStudioMap = {
   seating?: ClassroomStudioRecord<SeatingStudioState>;
   comments?: ClassroomStudioRecord<CommentsStudioState>;
   parent_meeting?: ClassroomStudioRecord<ParentMeetingState>;
+  mentor_pair?: ClassroomStudioRecord<MentorPairStudioState>;
 };

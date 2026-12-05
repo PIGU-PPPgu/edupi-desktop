@@ -7,7 +7,42 @@ export type ClassroomStudioKind =
   | 'duty'
   | 'seating'
   | 'comments'
-  | 'parent_meeting';
+  | 'parent_meeting'
+  | 'mentor_pair';
+
+export interface MentorPairGroup {
+  groupIndex: number;
+  groupLabel: string;
+  members: string[];
+  mentors: string[];
+  apprentices: string[];
+}
+
+export interface MentorCheckinLog {
+  id: string;
+  date: string;
+  time: string;
+  groupIndex: number;
+  groupLabel: string;
+  rubricId: string;
+  label: string;
+  actor: 'mentor' | 'apprentice' | 'both' | string;
+  actorName: string;
+  partnerName?: string;
+  topic?: string;
+  delta?: number;
+  pointsLogId?: string;
+}
+
+export interface MentorPairStudioState {
+  version?: number;
+  generatedAt?: string;
+  className?: string;
+  source?: string;
+  syncedFromSeatingAt?: string | null;
+  pairs: MentorPairGroup[];
+  logs: MentorCheckinLog[];
+}
 
 export interface PointsStudent {
   name: string;
@@ -130,6 +165,13 @@ export interface SeatingStudioState {
   version?: number;
   generatedAt?: string;
   className?: string;
+  source?: string;
+  configured?: boolean;
+  confirmed?: boolean;
+  confirmedAt?: string | null;
+  layoutMode?: 'group' | 'desk' | string;
+  groupSize?: number;
+  groupSizes?: number[];
   podiumPos?: 'top' | 'bottom' | string;
   colsPerRow?: number;
   groupCount?: number;
@@ -212,6 +254,8 @@ export interface CommentStudent {
   progress?: string;
   comment: string;
   approved: boolean;
+  aiGeneratedAt?: string;
+  lowEvidence?: boolean;
   evidence?: CommentEvidence;
   richness?: '充足' | '适中' | '偏少' | string;
   source?: string;
@@ -477,7 +521,7 @@ export function evaluateSeatingArrangement(
       if (si === null || si === undefined) continue;
       const st = students[si];
       if (!st) continue;
-      if (i < 4 && st.slot && st.slot !== DESIRED_SLOTS[i]) penalty += 6.0;
+      if (g.length === 4 && i < 4 && st.slot && st.slot !== DESIRED_SLOTS[i]) penalty += 6.0;
       if (st.frontPriority && rowNo > 0) {
         penalty += 18.0;
         frontViolations.push({
@@ -542,6 +586,16 @@ export function evaluateSeatingArrangement(
   const nonEmpty = groups
     .map((g) => (g || []).filter((x): x is number => x !== null && x !== undefined && Boolean(students[x])))
     .filter((g) => g.length > 0);
+  if (nonEmpty.length === 0) {
+    return {
+      penalty: 0,
+      balanceScore: 0,
+      avoidViolations: [],
+      frontViolations: [],
+      buddyHits: 0,
+      conflictStudentNames,
+    };
+  }
   if (nonEmpty.length >= 2) {
     for (const attr of ['selfControl', 'talkative', 'emotionStable'] as const) {
       const means = nonEmpty.map(

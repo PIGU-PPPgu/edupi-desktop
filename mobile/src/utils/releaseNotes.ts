@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 65;
+  return 66;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,41 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 66,
+    version: '1.0.0',
+    date: '2026-12-05',
+    title: '全站去重与真页码翻页，排座底部折叠框、沙箱定制、师徒提问与 AI 评语/成长档案上线',
+    summary:
+      '清理班级、班务、积累重复入口，全 App 列表统一改为上一页/页码/下一页；重做排座支持 2–6 列自定义布局与底部可上拉折叠抽屉；新增按工作区隔离的界面自定义与小派全局控制、可选「师徒提问」记录、AI 单人/批量写评语、万事留痕学生成长档案整合，以及新出题自动避开 30 天内已练旧卷。',
+    highlights: [
+      {
+        icon: 'rectangle.grid.3x2',
+        title: '排座重做：底部折叠框与 2–6 列自定义布局',
+        desc: '点选学生不再弹出全屏遮挡弹窗，绿/红框换座建议保持可见，底部小条支持上拉展开 Top 5 理由与内联确认；支持小组围坐/排桌、2–6 列、1/2/4/5/6/8 人、保留原序迁移、待入座池，新班需先定布局再排座，同步座位会先提示确认。',
+      },
+      {
+        icon: 'slider.horizontal.3',
+        title: '全站入口去重、真页码翻页与沙箱自定义',
+        desc: '座位归入「班级」，积分/值日/作业联动/评语/家长会归入「班务」，云空间归入「积累」；所有列表改为真实页码翻页；「每日高频」支持自定义显示数量（2–8）、顺序与可选模块，也可直接让小派调整。',
+      },
+      {
+        icon: 'person.2',
+        title: '可选定制模块：小组「师徒提问」记录',
+        desc: '复用座位分组设置小师傅与小徒弟，一键记录师傅帮扶、徒弟提问（可填题号）与师傅查作业，支持可选联动积分（撤销同步回退）与写入评语素材；新加入教师默认关闭。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: 'AI 自动写评语与万事留痕成长档案整合',
+        desc: '评语支持单人/批量 AI 生成（每批 5 人、自动跳过已定稿）、换种句式与证据偏少提示；学生档案页新增「档案」页签，汇聚 6 维完整度、5 类成长时间线、师徒记录与一键导出 PDF，学期成长档案支持预检、新建与整班/单生 PDF 下载。',
+      },
+      {
+        icon: 'sparkles',
+        title: '出题避开近期已练旧题',
+        desc: '新建作业/周测/随堂测优先从题库检索新题，云空间检索自动标注 30 天内已发练习卷与日期，仅做查重排除而不静默复用旧卷。',
+      },
+    ],
+  },
   {
     build_number: 65,
     version: '1.0.0',

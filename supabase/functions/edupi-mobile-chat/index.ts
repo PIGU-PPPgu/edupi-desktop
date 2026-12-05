@@ -15,23 +15,36 @@ import {
   type ParsedCalendarCandidate,
 } from "./calendar-pipeline.ts";
 import {
+  appendMentorEvidenceToComments,
+  applyAiGeneratedCommentDraft,
+  assignSeatStudent,
   buildDefaultStudioFromRoster,
   checkZeroNameLeak,
   computeSnapshotStaleness,
+  confirmSeatingState,
   isStudioKind,
   makeStudioId,
   mutatePointsState,
+  reconfigureSeatingLayout,
+  recordMentorCheckin,
   redeemPointsReward,
   saveStudentCommentState,
+  setMentorGroupRoles,
   StudioLogicError,
   swapDutySlots,
   swapSeatingPositions,
+  syncMentorGroupsFromSeating,
   toggleDutySlot,
+  undoMentorCheckin,
   undoPointsLastLog,
   VALID_STUDIO_KINDS,
   type ClassroomStudioKind,
   type ClassroomStudioRow,
 } from "./classroom-studios.ts";
+import {
+  mergeWorkspaceUiConfig,
+  normalizeWorkspaceUiConfig,
+} from "./workspace-ui-config.ts";
 import {
   isValidBucketFolder,
   recomputeSpaceCounters,
@@ -688,11 +701,11 @@ async function buildWorkspaceSystemPrompt(
     lengthRule,
     "- **沟通偏好一次最多问 2–3 个带选项的短问题**：比如聊 PPT 版式、学案结构、小练题量时，直接给 A/B/C 短选项让老师回一句就能定；老师说完或聊天中随口提到习惯（如「以后小练只要 3 题」「PPT 字少一点」），立刻调用 `edupi_save_deliverable_spec` 记住，并用 1 句大白话确认「记下了：……」。",
     "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
-    "- **出题铁律：默认严禁 AI 自编题（最高优先级）**：① 凡是老师要**出题、组卷、做课前 5 分钟小练、随堂测、每日作业、分层练习、错题重练、单元测试或模拟卷**，**严禁你自己编造/捏造题目**！② 必须先依次调用真实工具找真题：**`jyeoo_question_bank`**（菁优网 `search_papers` / `create_paper`）→ **`cn21jy_edu_resource`**（21世纪教育 `search_resources` / `get_resource_detail`）→ **`read_materials`**（老师已上传/本地历史题卷），并结合智学网真实薄弱点（`zhixue_class_report`）。③ 若因题库版权限制只拿到**在线试卷链接和题型目录**（例如菁优网不返回题面正文），**直接给出链接、知识点核对表与跑题项标注**，说明「原题正文需从链接下载，传给我后按你的模板重排」，**绝不能自己编几道题塞进 Word/PDF 交差**！④ **仅在以下两种情况之一**，才可调用 `edupi_produce_teaching_doc` 生成题目文件：A) 老师已提供真实原题或上传了 `.docx`/`.pdf`；B) 老师在**本轮消息中明确说**「你帮我编 / 出变式 / AI 出题」。",
+    "- **出题铁律：默认严禁 AI 自编题 + 严格避开已练旧题（最高优先级）**：① 凡是老师要**出题、组卷、做课前 5 分钟小练、随堂测、每日作业、分层练习、错题重练、单元测试或模拟卷**，**严禁你自己编造/捏造题目**！② **必须先区分两类意图**：\n      - **A) 新作业 / 新周测 / 新随堂测 / 新课前小练 / 巩固拓展新题**：**先调 `search_bucket_knowledge` 仅作近 30 天查重避坑**（识别 `deliverables` 中已发给学生练过的旧卷与原题），**随后必须优先调 `jyeoo_question_bank`（菁优网 `search_papers`/`create_paper`）→ `cn21jy_edu_resource`（21世纪教育）找未练过的新真题**，结合智学网真实薄弱点（`zhixue_class_report`）。**严禁因为本地/云空间已有旧试卷就直接偷懒复出已练过的原题！** 若确实需要复用云空间/材料库旧题，必须逐题标注「曾在 YYYY-MM-DD《XXX》练过」并先征得老师同意。\n      - **B) 原卷重排 / 讲评复习 / 错题重练 / 老师刚上传的文件**：直接读取老师上传或 `read_materials` / `search_bucket_knowledge` 中的已有原卷（错题重练优先挑智学网低分率/未掌握题）。\n      ③ 若因题库版权限制在菁优网只拿到**在线试卷链接和题型目录**（不返回题面正文），**直接给出新卷链接、知识点核对表与跑题项标注**，说明「新题原卷需从链接下载，传给我后按你的模板重排」，**绝不能拿已练旧题顶替，更不能自己编题交差**！④ **仅在以下两种情况之一**，才可调用 `edupi_produce_teaching_doc` 或 `edupi_compile_latex` 生成题目文件：1) 老师已提供真实原题/上传 `.docx`/`.pdf`（或明确同意复用指定旧卷）；2) 老师在**本轮消息中明确说**「你帮我编 / 出变式 / AI 出题」。",
     "- **文档排版统一走专属 LaTeX 引擎（默认印刷版 PDF）**：① 满足上述前提要生成**学案、导学案、课前小练/随堂测、分层作业、计算专项、错题重练或试卷**时，**默认输出黑白印刷 PDF**：\n      - 若需要**快速重排文字/上传的 `.docx` 并走自动验算+审稿**，调用 **`edupi_produce_teaching_doc`**（默认 `output_format: \"latex_pdf\"`；仅当老师本轮明确要求「要 Word / docx / 可编辑版」时才传 `output_format: \"word_docx\"`，禁止绕开工作流去调用单步 `edupi_generate_word`）。\n      - 若按已激活的 `edu-latex-studio`（`edupi-exam` / `edupi-handout`）或 `lesson-plan-generator`（`edupi-lessonplan`）编写了**完整自定义 XeLaTeX 源码**（例如需要同时输出**学生版 + 教师解析版双 PDF**、A3 双栏密封线、TikZ `\\edupiNumberLine`、`learninggoals`/`explorebox`/`examblueprint`、左右双栏板书教案），**直接调用 `edupi_compile_latex` 编译成真 PDF 卡片**（严禁让老师在本地终端跑 `build_tex.py` 或 `lesson_tools.py`，严禁使用未安装的 `fontawesome5`）。\n      ② **专项场景先调 `read_skill`** 读取工作区已启用的教学 Skill（直接传短名即可，如 `edu-latex-studio`、`lesson-plan-generator`、`homework-grader`、`student-analytics`、`parent-communication`、`zhixue-monthly-report`，无需加 `sync-` 前缀）。③ 无论 PDF 还是 Word：解答/计算/应用/证明题 **严禁画横线（禁止 `________` / `————`）**，一律留空行；**选择题不留大段解答空白**；**默认不加「解：」**；默认纯黑白学校印刷风（无水印页眉）。",
     ...(toolPreset !== "none"
       ? [
-          "- **全 App 代理控制权限（最高执行力，绝不推脱）**：你拥有整个 EduPi 手机 App 的完整控制权限！只要老师提出**任何**切换深浅模式/跟随系统/系统主题色（7 色）、开启或关闭任何本地/云端开关（主动协助、系统通知、夜间静默、首页节奏卡、提醒音、思考过程显隐、教师身份、运行空间、思考深度、Skill/课堂评价标准/MCP/连接器开关、L4 主动策略、预判备稿、隐私统计）、定制小派 3D 形象与语音音色、**打开或关闭任意界面/抽屉/弹窗/返回上一页**、启停课堂实录录音或控制播放倍速/进度/导出面板、或启动语音通话，**必须直接调用 `edupi_app_control` 或 `edupi_manage_app_settings` 立刻帮老师办好**，再用 1 句话确认完成！绝不要推脱说「我无法控制界面」或「请去设置页自己点」。不可逆删除或清空操作先确认再执行；绝不泄露任何 API 密钥。",
+          "- **全 App 代理与独立沙箱定制权限（最高执行力，绝不推脱）**：每个教师工作区都是独立沙箱，你拥有当前沙箱内整个 EduPi 手机 App 的完整控制与界面定制权限！只要老师提出**任何**切换深浅模式/跟随系统/系统主题色（7 色）、开启或关闭本地/云端开关（主动协助、系统通知、夜间静默、首页节奏卡、提醒音、思考过程显隐、教师身份、运行空间、思考深度、Skill/课堂评价标准/MCP/连接器开关、L4 主动策略、预判备稿、隐私统计）、**自定义班务/班级高频模块顺序与数量（2–8 个）、隐藏或恢复区块、开关专属定制模块（如师徒提问 `mentor_pair` / 家长会 / 作业联动）、自定义师徒提问记录维度、调整座位表大列数（2–6 列）/每组人数/围坐或排桌布局**、定制小派 3D 形象与语音音色、**打开或关闭任意界面/抽屉（含 `classroom_studio` 座位/积分/值日/评语/家长会/师徒、`homework_action` 作业联动、`cloud_space` 云空间、`homeroom_customize` 自定义面板）/返回上一页**、启停课堂实录录音或控制播放倍速/进度/导出面板、或启动语音通话，**必须直接调用 `edupi_app_control` 或 `edupi_manage_app_settings` 立刻帮老师办好**，再用 1 句话确认完成！不可逆删除或清空座位先确认再执行；绝不泄露任何 API 密钥。",
           "- **自动识别学校/集团课堂评价标准并转化为 Skill**：只要老师发来或上传了任何学校/教育集团的**课堂评价标准、听评课量表、好课标准、课堂教学评分细则**（不论纯文本还是 Word/Excel/CSV/PDF/图片，也无论单层维度或一级维度+二级细项+分级描述的多层量表），先完整读取内容，再立刻调用 `edupi_propose_classroom_standard` 拆解出完整的一级维度与二级细项指标，并用 1–2 句自然口语询问老师是否将其保存为本校专属 Skill（以后审教案/写教案自动按此标准执行，并一键启用为「课堂实录」的自动课堂分析标准），同时原样保留工具返回的 ` ```edupi-standard-proposal ` 卡片。",
         ]
       : []),
@@ -3277,6 +3290,30 @@ async function handleGet(request: Request): Promise<Response> {
 
   if (mode === "app_release") {
     return json(await getLatestAppRelease(context.adminDb));
+  }
+
+  if (mode === "workspace_ui_config") {
+    const isOwner = isOwnerIdentity(context.workspaceId, context.user.email);
+    const { data, error } = await context.adminDb
+      .from("workspace_ui_config")
+      .select("config_json, revision, updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .maybeSingle();
+    if (error && !String(error.message || "").includes("does not exist")) {
+      throw new ApiError(503, "ui_config_unavailable", `工作区界面配置读取失败：${error.message}`);
+    }
+    const config = normalizeWorkspaceUiConfig(data?.config_json, {
+      workspaceId: context.workspaceId,
+      isOwner,
+    });
+    return json({
+      ok: true,
+      workspace_id: context.workspaceId,
+      revision: Number(data?.revision || 0),
+      updated_at: data?.updated_at || null,
+      config,
+      external_send: false,
+    });
   }
 
   if (mode === "client_errors") {
@@ -10154,7 +10191,59 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
     });
   }
 
-  // ---- M72.5 Native Classroom Studios (points / duty / seating / comments / parent_meeting) ----
+  // ---- M77 Per-workspace Sandbox UI Customization ----
+  if (action === "workspace_ui_config_update") {
+    const isOwner = isOwnerIdentity(context.workspaceId, context.user.email);
+    const reset = body.reset === true;
+    const patch =
+      body.patch && typeof body.patch === "object" && !Array.isArray(body.patch)
+        ? (body.patch as Record<string, unknown>)
+        : body.config && typeof body.config === "object" && !Array.isArray(body.config)
+          ? (body.config as Record<string, unknown>)
+          : body;
+    const { data: existing } = await context.adminDb
+      .from("workspace_ui_config")
+      .select("config_json, revision")
+      .eq("workspace_id", context.workspaceId)
+      .maybeSingle();
+    const nextConfig = mergeWorkspaceUiConfig(existing?.config_json, patch, {
+      workspaceId: context.workspaceId,
+      isOwner,
+      reset,
+    });
+    const nextRev = Number(existing?.revision || 0) + 1;
+    const nowIso = new Date().toISOString();
+    const { data: saved, error: saveErr } = await context.adminDb
+      .from("workspace_ui_config")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          config_json: nextConfig,
+          revision: nextRev,
+          updated_by: context.user.id,
+          updated_at: nowIso,
+        },
+        { onConflict: "workspace_id" },
+      )
+      .select("config_json, revision, updated_at")
+      .single();
+    if (saveErr) {
+      throw new ApiError(500, "ui_config_save_failed", `保存工作区界面配置失败：${saveErr.message}`);
+    }
+    return json({
+      ok: true,
+      workspace_id: context.workspaceId,
+      revision: Number(saved?.revision || nextRev),
+      updated_at: saved?.updated_at || nowIso,
+      config: normalizeWorkspaceUiConfig(saved?.config_json ?? nextConfig, {
+        workspaceId: context.workspaceId,
+        isOwner,
+      }),
+      external_send: false,
+    });
+  }
+
+  // ---- M72.5 / M77 Native Classroom Studios (points / duty / seating / comments / parent_meeting / mentor_pair) ----
   const isClassroomStudioAction =
     action === "classroom_studio_upsert" ||
     action === "classroom_studio_init_from_roster" ||
@@ -10166,7 +10255,16 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
     action === "classroom_seating_swap" ||
     action === "classroom_seating_toggle_lock" ||
     action === "classroom_seating_set_podium" ||
-    action === "classroom_comment_save";
+    action === "classroom_seating_configure_layout" ||
+    action === "classroom_seating_confirm" ||
+    action === "classroom_seating_assign" ||
+    action === "classroom_comment_save" ||
+    action === "classroom_comment_ai_generate" ||
+    action === "classroom_mentor_sync_groups" ||
+    action === "classroom_mentor_set_roles" ||
+    action === "classroom_mentor_checkin" ||
+    action === "classroom_mentor_undo" ||
+    action === "classroom_mentor_push_comments";
 
   if (isClassroomStudioAction) {
     const collectWorkspaceStudentNames = async (targetClassName?: string): Promise<string[]> => {
@@ -10495,6 +10593,252 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
         }));
       }
 
+      if (action === "classroom_seating_configure_layout") {
+        const layoutMode = body.layout_mode === "desk" ? "desk" : "group";
+        const colsPerRow = typeof body.cols_per_row === "number" ? body.cols_per_row : undefined;
+        const groupSize = typeof body.group_size === "number" ? body.group_size : undefined;
+        const groupCount = typeof body.group_count === "number" ? body.group_count : undefined;
+        const podiumPos = body.podium_pos === "top" || body.podium_pos === "bottom" ? body.podium_pos : undefined;
+        const mode = body.mode === "clear" || body.mode === "balanced" ? body.mode : "preserve";
+        const markConfirmed = body.mark_confirmed !== false;
+        return await loadAndMutateStudio("seating", className, (st) => ({
+          state: reconfigureSeatingLayout(st, {
+            layoutMode,
+            colsPerRow,
+            groupSize,
+            groupCount,
+            podiumPos,
+            mode,
+            markConfirmed,
+          }),
+        }));
+      }
+
+      if (action === "classroom_seating_confirm") {
+        const confirmed = body.confirmed !== false;
+        return await loadAndMutateStudio("seating", className, (st) => ({
+          state: confirmSeatingState(st, { confirmed }),
+        }));
+      }
+
+      if (action === "classroom_seating_assign") {
+        const studentIndex = Number(body.student_index);
+        const dstGi = Number(body.dst_gi);
+        const dstPos = Number(body.dst_pos);
+        return await loadAndMutateStudio("seating", className, (st) => ({
+          state: assignSeatStudent(st, { studentIndex, dstGi, dstPos }),
+        }));
+      }
+
+      if (action === "classroom_mentor_sync_groups") {
+        const [{ data: seatRow }, { data: mentorRow }] = await Promise.all([
+          context.adminDb
+            .from("classroom_studios")
+            .select("state_json")
+            .eq("workspace_id", context.workspaceId)
+            .eq("class_name", className)
+            .eq("kind", "seating")
+            .maybeSingle(),
+          context.adminDb
+            .from("classroom_studios")
+            .select("studio_id, revision, state_json")
+            .eq("workspace_id", context.workspaceId)
+            .eq("class_name", className)
+            .eq("kind", "mentor_pair")
+            .maybeSingle(),
+        ]);
+
+        let nextState: Record<string, unknown>;
+        const seatJson = seatRow?.state_json as Record<string, unknown> | undefined;
+        if (seatJson && Array.isArray(seatJson.groups) && seatJson.groups.length > 0) {
+          nextState = syncMentorGroupsFromSeating(
+            (mentorRow?.state_json as Record<string, unknown>) || { className, version: 1, pairs: [], logs: [] },
+            seatJson,
+          );
+        } else {
+          const { data: rosterRows } = await context.adminDb
+            .from("student_profiles")
+            .select("name")
+            .eq("workspace_id", context.workspaceId)
+            .eq("class_name", className)
+            .is("deleted_at", null)
+            .order("name", { ascending: true })
+            .limit(120);
+          const names = (rosterRows || [])
+            .map((r) => String((r as { name?: string }).name || "").trim())
+            .filter(Boolean);
+          if (names.length === 0) {
+            throw new ApiError(400, "empty_seating_and_roster", `请先完成 ${className} 座位分组或导入学生名单`);
+          }
+          nextState = buildDefaultStudioFromRoster(className, "mentor_pair", names);
+          if (mentorRow?.state_json && Array.isArray((mentorRow.state_json as Record<string, unknown>).logs)) {
+            nextState.logs = (mentorRow.state_json as Record<string, unknown>).logs;
+          }
+        }
+        const nextRev = mentorRow ? Number(mentorRow.revision || 1) + 1 : 1;
+        const { data: saved, error: saveErr } = await context.adminDb
+          .from("classroom_studios")
+          .upsert(
+            {
+              workspace_id: context.workspaceId,
+              studio_id: mentorRow?.studio_id || makeStudioId(className, "mentor_pair"),
+              class_name: className,
+              kind: "mentor_pair",
+              schema_version: 1,
+              revision: nextRev,
+              source: "seating_sync",
+              snapshot_as_of: new Date().toISOString().slice(0, 10),
+              state_json: nextState,
+              updated_by: context.user.id,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "workspace_id,class_name,kind" },
+          )
+          .select("studio_id, class_name, kind, schema_version, revision, source, snapshot_as_of, state_json, updated_at")
+          .single();
+        if (saveErr) throw new ApiError(500, "db_error", `同步师徒小组失败：${saveErr.message}`);
+        return json({ ok: true, studio: saved, external_send: false });
+      }
+
+      if (action === "classroom_mentor_set_roles") {
+        const groupIndex = Number(body.group_index);
+        const mentors = Array.isArray(body.mentors)
+          ? body.mentors.map((n) => String(n || "").trim()).filter(Boolean).slice(0, 12)
+          : [];
+        const apprentices = Array.isArray(body.apprentices)
+          ? body.apprentices.map((n) => String(n || "").trim()).filter(Boolean).slice(0, 12)
+          : undefined;
+        return await loadAndMutateStudio("mentor_pair", className, (st) => ({
+          state: setMentorGroupRoles(st, { groupIndex, mentors, apprentices }),
+        }));
+      }
+
+      if (action === "classroom_mentor_checkin") {
+        const groupIndex = Number(body.group_index);
+        const rubricId = text(body.rubric_id, 32) || "help";
+        const label = text(body.label, 32) || "师徒互助";
+        const actor = body.actor === "mentor" || body.actor === "apprentice" ? body.actor : "both";
+        const actorName = text(body.actor_name, 40) || "";
+        const partnerName = text(body.partner_name, 40) || undefined;
+        const topic = text(body.topic, 120) || undefined;
+        const delta = typeof body.delta === "number" && Number.isFinite(body.delta) ? Math.round(body.delta) : 1;
+        const syncPoints = body.sync_points === true && delta !== 0;
+
+        let pointsLogId: string | undefined;
+        let pointsSynced = false;
+        if (syncPoints && actorName) {
+          const { data: ptRow } = await context.adminDb
+            .from("classroom_studios")
+            .select("studio_id, revision, state_json")
+            .eq("workspace_id", context.workspaceId)
+            .eq("class_name", className)
+            .eq("kind", "points")
+            .maybeSingle();
+          if (ptRow?.state_json) {
+            try {
+              const reasonText = topic ? `师徒·${label}：${topic.slice(0, 32)}` : `师徒·${label}`;
+              const nextPt = mutatePointsState(ptRow.state_json as Record<string, unknown>, {
+                scope: "student",
+                target: actorName,
+                delta,
+                reason: reasonText,
+              });
+              const topLog = Array.isArray(nextPt.logs) ? (nextPt.logs[0] as { id?: string } | undefined) : undefined;
+              const { error: ptErr } = await context.adminDb
+                .from("classroom_studios")
+                .update({
+                  revision: Number(ptRow.revision || 1) + 1,
+                  state_json: nextPt,
+                  updated_by: context.user.id,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("workspace_id", context.workspaceId)
+                .eq("studio_id", ptRow.studio_id)
+                .eq("revision", ptRow.revision);
+              if (!ptErr) {
+                pointsLogId = topLog?.id;
+                pointsSynced = true;
+              }
+            } catch {
+              // Student missing from points roster — still record mentor check-in cleanly
+            }
+          }
+        }
+
+        return await loadAndMutateStudio("mentor_pair", className, (st) => {
+          const { state: next, entry } = recordMentorCheckin(st, {
+            groupIndex,
+            rubricId,
+            label,
+            actor,
+            actorName,
+            partnerName,
+            topic,
+            delta: syncPoints ? delta : undefined,
+            pointsLogId,
+          });
+          return { state: next, extra: { entry, points_synced: pointsSynced } };
+        });
+      }
+
+      if (action === "classroom_mentor_undo") {
+        const logId = text(body.log_id, 80) || undefined;
+        let linkedPointsLogId: string | undefined;
+        const resp = await loadAndMutateStudio("mentor_pair", className, (st) => {
+          const { state: next, undone } = undoMentorCheckin(st, logId);
+          linkedPointsLogId = undone.pointsLogId;
+          return { state: next, extra: { undone } };
+        });
+        if (resp.status === 200 && linkedPointsLogId && body.sync_points !== false) {
+          const { data: ptRow } = await context.adminDb
+            .from("classroom_studios")
+            .select("studio_id, revision, state_json")
+            .eq("workspace_id", context.workspaceId)
+            .eq("class_name", className)
+            .eq("kind", "points")
+            .maybeSingle();
+          if (ptRow?.state_json) {
+            try {
+              const { state: nextPt } = undoPointsLastLog(ptRow.state_json as Record<string, unknown>, linkedPointsLogId);
+              await context.adminDb
+                .from("classroom_studios")
+                .update({
+                  revision: Number(ptRow.revision || 1) + 1,
+                  state_json: nextPt,
+                  updated_by: context.user.id,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("workspace_id", context.workspaceId)
+                .eq("studio_id", ptRow.studio_id)
+                .eq("revision", ptRow.revision);
+            } catch {
+              // Ignore if points log was already undone separately
+            }
+          }
+        }
+        return resp;
+      }
+
+      if (action === "classroom_mentor_push_comments") {
+        const { data: mentorRow } = await context.adminDb
+          .from("classroom_studios")
+          .select("state_json")
+          .eq("workspace_id", context.workspaceId)
+          .eq("class_name", className)
+          .eq("kind", "mentor_pair")
+          .maybeSingle();
+        if (!mentorRow?.state_json) {
+          throw new ApiError(404, "studio_not_found", `未找到 ${className} 的师徒提问记录`);
+        }
+        return await loadAndMutateStudio("comments", className, (commentState) => {
+          const res = appendMentorEvidenceToComments(commentState, mentorRow.state_json as Record<string, unknown>);
+          return {
+            state: res.state,
+            extra: { appended_count: res.appendedCount, touched_students: res.touchedStudents },
+          };
+        });
+      }
+
       if (action === "classroom_comment_save") {
         const studentName = text(body.student_name, 64) || "";
         const comment = typeof body.comment === "string" ? body.comment : undefined;
@@ -10502,6 +10846,334 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
         return await loadAndMutateStudio("comments", className, (st) => {
           const { state: next, lint } = saveStudentCommentState(st, { studentName, comment, approved });
           return { state: next, extra: { lint } };
+        });
+      }
+
+      if (action === "classroom_comment_ai_generate") {
+        const requestedNames = Array.isArray(body.student_names)
+          ? body.student_names.map((n) => String(n || "").trim()).filter(Boolean).slice(0, 10)
+          : text(body.student_name, 64)
+            ? [text(body.student_name, 64)]
+            : [];
+        if (requestedNames.length === 0) {
+          throw new ApiError(400, "missing_student", "请指定至少 1 名学生（单批最多 10 名）");
+        }
+        const tone = body.tone === "strict" ? "strict" : "warm";
+        const lengthMode = body.length === "short" ? "short" : "standard";
+        const force = body.force === true;
+        const extraHint = text(body.extra_hint, 120) || "";
+        const targetRange = lengthMode === "short" ? "85–110 字" : "120–155 字";
+
+        const [
+          { data: commentRow, error: cErr },
+          { data: ptRow },
+          { data: mentorRow },
+          { data: evRows },
+          { data: skillRow },
+        ] = await Promise.all([
+          context.adminDb
+            .from("classroom_studios")
+            .select("*")
+            .eq("workspace_id", context.workspaceId)
+            .eq("class_name", className)
+            .eq("kind", "comments")
+            .maybeSingle(),
+          context.adminDb
+            .from("classroom_studios")
+            .select("state_json")
+            .eq("workspace_id", context.workspaceId)
+            .eq("class_name", className)
+            .eq("kind", "points")
+            .maybeSingle(),
+          context.adminDb
+            .from("classroom_studios")
+            .select("state_json")
+            .eq("workspace_id", context.workspaceId)
+            .eq("class_name", className)
+            .eq("kind", "mentor_pair")
+            .maybeSingle(),
+          context.adminDb
+            .from("student_events")
+            .select("kind, summary, topic, observed_on, student_labels")
+            .eq("workspace_id", context.workspaceId)
+            .is("deleted_at", null)
+            .order("observed_on", { ascending: false })
+            .limit(120),
+          context.adminDb
+            .from("workspace_skills")
+            .select("content")
+            .eq("workspace_id", context.workspaceId)
+            .eq("enabled", true)
+            .ilike("skill_id", "%student-comments%")
+            .limit(1)
+            .maybeSingle(),
+        ]);
+
+        if (cErr) throw new ApiError(500, "db_error", `读取评语工作室失败：${cErr.message}`);
+        if (!commentRow) throw new ApiError(404, "studio_not_found", `未找到 ${className} 的评语数据`);
+
+        const row = commentRow as ClassroomStudioRow;
+        const stateObj = (row.state_json || {}) as Record<string, unknown>;
+        const allStudents = Array.isArray(stateObj.students)
+          ? (stateObj.students as Array<Record<string, unknown>>)
+          : [];
+
+        const skippedApproved: string[] = [];
+        const targetsToGen: Array<{ name: string; record: Record<string, unknown>; lowEvidence: boolean; packet: Record<string, unknown> }> = [];
+
+        const ptStudents = Array.isArray((ptRow?.state_json as Record<string, unknown> | undefined)?.students)
+          ? ((ptRow!.state_json as Record<string, unknown>).students as Array<Record<string, unknown>>)
+          : [];
+        const mentorLogs = Array.isArray((mentorRow?.state_json as Record<string, unknown> | undefined)?.logs)
+          ? ((mentorRow!.state_json as Record<string, unknown>).logs as Array<Record<string, unknown>>)
+          : [];
+        const dbEvents = (evRows || []) as Array<{
+          kind?: string;
+          summary?: string;
+          topic?: string;
+          observed_on?: string;
+          student_labels?: unknown;
+        }>;
+
+        for (const name of requestedNames) {
+          const rec = allStudents.find((s) => String(s.name || "").trim() === name);
+          if (!rec) continue;
+          if (rec.approved === true && !force) {
+            skippedApproved.push(name);
+            continue;
+          }
+          const ev = (rec.evidence && typeof rec.evidence === "object" ? rec.evidence : {}) as Record<string, unknown>;
+          const traits = Array.isArray(ev.traits) ? ev.traits.slice(0, 6) : [];
+          const events = Array.isArray(ev.events) ? ev.events.slice(0, 8) : [];
+          const insights = Array.isArray(ev.insights) ? ev.insights.slice(0, 4) : [];
+          const trajectory = Array.isArray(ev.trajectory) ? ev.trajectory.slice(0, 4) : [];
+          const strengths = Array.isArray(rec.strengths) ? rec.strengths.slice(0, 4) : [];
+          const improvements = Array.isArray(rec.improvements) ? rec.improvements.slice(0, 4) : [];
+          const extraEv = dbEvents
+            .filter((e) => {
+              if (!e.summary) return false;
+              const labels = Array.isArray(e.student_labels) ? e.student_labels.map((x) => String(x || "")) : [];
+              return labels.some((l) => l.includes(name)) || String(e.summary).includes(name);
+            })
+            .slice(0, 6)
+            .map((e) => `${String(e.observed_on || "").slice(0, 10)} ${String(e.summary || "").slice(0, 80)}`);
+          const ptRec = ptStudents.find((p) => String(p.name || "").trim() === name);
+          const mLogs = mentorLogs
+            .filter((m) => String(m.actorName || "") === name || String(m.partnerName || "") === name)
+            .slice(0, 5)
+            .map((m) => `${String(m.label || "")}${m.topic ? `(${String(m.topic).slice(0, 24)})` : ""}`);
+
+          const factCount =
+            traits.length +
+            events.length +
+            insights.length +
+            trajectory.length +
+            strengths.length +
+            improvements.length +
+            extraEv.length +
+            mLogs.length +
+            (Number(ptRec?.total || 0) !== 0 ? 1 : 0);
+
+          targetsToGen.push({
+            name,
+            record: rec,
+            lowEvidence: factCount < 2,
+            packet: {
+              name,
+              strengths,
+              improvements,
+              progress: String(rec.progress || "").slice(0, 120),
+              traits,
+              events: [...events, ...extraEv].slice(0, 10),
+              insights,
+              trajectory,
+              points_total: ptRec ? Number(ptRec.total || 0) : null,
+              mentor_pair_records: mLogs,
+              previous_draft: String(rec.comment || "").slice(0, 200) || null,
+              low_evidence: factCount < 2,
+            },
+          });
+        }
+
+        if (targetsToGen.length === 0) {
+          return json({
+            ok: true,
+            studio: row,
+            generated: [],
+            skipped_approved: skippedApproved,
+            low_evidence_names: [],
+            external_send: false,
+          });
+        }
+
+        const llmCfg = await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email);
+        if (!llmCfg || !llmCfg.apiKey) {
+          throw new ApiError(503, "llm_not_configured", "请先在「设置 → AI 模型与密钥」配置可用模型后再生成评语");
+        }
+
+        const skillGuide = String((skillRow as { content?: string } | null)?.content || "").slice(0, 1100);
+        const toneInstruction =
+          tone === "strict"
+            ? "语气严谨务实、克制鼓励，指出具体可改进动作，不夸大。"
+            : "语气温暖平实、像班主任面对面写给学生与家长的话，有具体画面感。";
+        const systemPrompt = [
+          "你是经验丰富的中学班主任，负责根据真实在校证据撰写个性化学生评语。",
+          toneInstruction,
+          `硬性要求：`,
+          `1. 每条评语严格控制在 ${targetRange}（中文字符数）。`,
+          `2. 严禁出现任何其他同学姓名（防串档）。`,
+          `3. 严禁标签化/伤害性词语（笨、懒惰、差生、学渣、拖后腿、屡教不改、垫底等）。`,
+          `4. 严禁套话与万能结尾（未来可期、再接再厉、更上一层楼、希望孩子越来越好、相信在老师和家长的共同努力下、如有任何问题欢迎随时联系、继续加油吧、表现优秀+态度认真叠词）。`,
+          `5. 多名学生同时生成时，每条句式、开头、收尾必须明显不同，避免 2-gram 雷同。`,
+          `6. 若某学生 low_evidence=true（证据偏少），严禁编造未提供的考试分数、奖项、职务或具体事件，只平实概括已有信息，并留出班主任补充空间。`,
+          extraHint ? `7. 班主任本次补充要求：${extraHint}` : "",
+          skillGuide ? `\n参考校本评语风格指南（节选）：\n${skillGuide}` : "",
+          `\n必须严格输出 JSON 对象：{"comments":[{"name":"学生姓名","comment":"评语正文"}]}，不要输出 Markdown 代码块或多余解释。`,
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const userPrompt = JSON.stringify(
+          {
+            class_name: className,
+            term: String(stateObj.term || "当前学期"),
+            students: targetsToGen.map((t) => t.packet),
+          },
+          null,
+          0,
+        );
+
+        const isDeepSeek =
+          llmCfg.baseUrl.toLowerCase().includes("deepseek") || llmCfg.modelId.toLowerCase().includes("deepseek");
+        const callLlm = async (structured: boolean): Promise<Response> => {
+          const payload: Record<string, unknown> = {
+            model: llmCfg.modelId,
+            messages: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: userPrompt },
+            ],
+            temperature: extraHint ? 0.85 : 0.72,
+            max_tokens: structured ? Math.max(2200, targetsToGen.length * 420) : Math.max(4096, targetsToGen.length * 600),
+          };
+          if (structured) {
+            payload.response_format = { type: "json_object" };
+            if (isDeepSeek) payload.thinking = { type: "disabled" };
+          }
+          return await fetch(`${llmCfg.baseUrl}/chat/completions`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "User-Agent": "EduPi-Cloud-Runtime/2.0",
+              Authorization: `Bearer ${llmCfg.apiKey}`,
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(55_000),
+          });
+        };
+
+        let llmResp = await callLlm(true);
+        if (llmResp.status === 400) {
+          llmResp = await callLlm(false);
+        }
+        if (!llmResp.ok) {
+          const errTxt = await llmResp.text().catch(() => "");
+          throw new ApiError(502, "comment_llm_failed", `AI 生成评语失败 (HTTP ${llmResp.status}): ${errTxt.slice(0, 120)}`);
+        }
+        const llmData = (await llmResp.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const rawText = String(llmData.choices?.[0]?.message?.content || "").trim();
+        const cleaned = rawText
+          .replace(/^```(?:json)?\s*/i, "")
+          .replace(/\s*```$/i, "")
+          .trim();
+
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(cleaned) as Record<string, unknown>;
+        } catch {
+          const start = cleaned.indexOf("{");
+          const end = cleaned.lastIndexOf("}");
+          if (start >= 0 && end > start) {
+            parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+          }
+        }
+        if (!parsed) {
+          throw new ApiError(502, "comment_llm_invalid_json", "AI 返回格式异常，请重试");
+        }
+
+        const outMap = new Map<string, string>();
+        if (Array.isArray(parsed.comments)) {
+          for (const item of parsed.comments) {
+            if (!item || typeof item !== "object") continue;
+            const rec = item as Record<string, unknown>;
+            const n = String(rec.name || "").trim();
+            const c = String(rec.comment || "").trim();
+            if (n && c) outMap.set(n, c);
+          }
+        } else if (typeof parsed.comment === "string" && targetsToGen.length === 1) {
+          outMap.set(targetsToGen[0].name, parsed.comment.trim());
+        }
+
+        let nextState = stateObj;
+        const generated: Array<{ name: string; comment: string; low_evidence: boolean; lint: unknown }> = [];
+        const lowEvidenceNames: string[] = [];
+        for (const t of targetsToGen) {
+          const genText = outMap.get(t.name);
+          if (!genText) continue;
+          const res = applyAiGeneratedCommentDraft(nextState, {
+            studentName: t.name,
+            comment: genText,
+            force,
+            lowEvidence: t.lowEvidence,
+          });
+          nextState = res.state;
+          if (!res.skippedApproved) {
+            if (t.lowEvidence) lowEvidenceNames.push(t.name);
+            generated.push({
+              name: t.name,
+              comment: genText,
+              low_evidence: t.lowEvidence,
+              lint: res.lint,
+            });
+          } else {
+            skippedApproved.push(t.name);
+          }
+        }
+
+        const { data: updated, error: updErr } = await context.adminDb
+          .from("classroom_studios")
+          .update({
+            revision: row.revision + 1,
+            state_json: nextState,
+            updated_by: context.user.id,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("workspace_id", context.workspaceId)
+          .eq("studio_id", row.studio_id)
+          .eq("revision", row.revision)
+          .select("studio_id, class_name, kind, schema_version, revision, source, snapshot_as_of, state_json, updated_at")
+          .maybeSingle();
+        if (updErr) throw new ApiError(500, "db_error", `保存 AI 评语草稿失败：${updErr.message}`);
+        if (!updated) {
+          return json(
+            {
+              ok: false,
+              error: "revision_conflict",
+              code: "revision_conflict",
+              message: "评语数据已有并发更新，请刷新后重试",
+              external_send: false,
+            },
+            409,
+          );
+        }
+        return json({
+          ok: true,
+          studio: updated,
+          generated,
+          skipped_approved: skippedApproved,
+          low_evidence_names: lowEvidenceNames,
+          external_send: false,
         });
       }
     } catch (err) {

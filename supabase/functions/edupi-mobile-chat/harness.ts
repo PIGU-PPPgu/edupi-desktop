@@ -1,5 +1,16 @@
 // EduPi Cloud Agent Harness: Built-in Skills (16), 35 EduPi Workspace, Document/Multimodal Studio, Urgent Call, Zhixue & China Connector Tools, 20 Wslh Homeroom Tools, and Remote MCP Bridge
 import {
+  buildDefaultStudioFromRoster,
+  makeStudioId,
+  reconfigureSeatingLayout,
+} from "./classroom-studios.ts";
+import {
+  mergeWorkspaceUiConfig,
+  normalizeWorkspaceUiConfig,
+  VALID_HOMEROOM_TILE_IDS,
+  type SandboxModuleKey,
+} from "./workspace-ui-config.ts";
+import {
   classifyDeliverableLeadTime,
   diffMergeCalendarEvents,
   normalizeCalendarType,
@@ -1580,7 +1591,7 @@ export function buildCloudToolsForTurn(params: {
         type: "function",
         function: {
           name: "search_bucket_knowledge",
-          description: "在腾讯云 Agent Bucket 个人云空间中按知识点、标题、公式或关键词全文检索所有已归档的 PDF/Word 试卷、学案、作业与教研材料（支持中文无空格短语如「去分母一元一次方程」），返回命中片段、公式数与 storage_key。",
+          description: "在腾讯云 Agent Bucket 个人云空间中按知识点、标题、公式或关键词全文检索所有已归档的 PDF/Word 试卷、学案、作业与教研材料（支持中文无空格短语如「去分母一元一次方程」），返回命中片段、公式数、日期与是否属于已发旧卷（deliverables）。注意：出「新作业/新测验」时仅用本工具查重避开近 30 天已练原题，新题请优先调 jyeoo_question_bank / cn21jy_edu_resource 检索。",
           parameters: {
             type: "object",
             properties: {
@@ -2534,12 +2545,12 @@ export function buildCloudToolsForTurn(params: {
                     target: {
                       type: "string",
                       description:
-                        "navigate 目标页：home/classes/homeroom/tasks/workbench/chat/classroom_live/schedule/settings/zhixue/question_bank/student",
+                        "navigate 目标页：home/classes/homeroom/tasks/workbench/chat/classroom_live/schedule/settings/zhixue/question_bank/student/templates/classroom_studio(支持params:{tab:'points'|'duty'|'seating'|'comments'|'parent_meeting'|'mentor',className})/homework_action/cloud_space/mentor_pair",
                     },
                     sheet: {
                       type: "string",
                       description:
-                        "open_sheet 或 close_sheet 目标：quick_snap(一键上传)/global_search/classroom_standards/ai_config/delivery_policy/harness_skills/core_capabilities/connectors/reminders/urgent_call/account/wslh_connect/changelog/onboarding/realtime_call(全双工语音通话)/calendar_import/task_create/observation_create/class_role；close_sheet 还支持 current/all",
+                        "open_sheet 或 close_sheet 目标：quick_snap(一键上传)/global_search/classroom_standards/ai_config/delivery_policy/harness_skills/core_capabilities/connectors/reminders/urgent_call/account/wslh_connect/changelog/onboarding/realtime_call(全双工语音通话)/calendar_import/task_create/observation_create/class_role/homeroom_customize(班务高频与沙箱模块自定义)；close_sheet 还支持 current/all",
                     },
                     params: {
                       type: "object",
@@ -2577,7 +2588,7 @@ export function buildCloudToolsForTurn(params: {
         function: {
           name: "edupi_manage_app_settings",
           description:
-            "读取或修改 EduPi 全部云端系统设置与开关：包括查看全量设置快照、切换 AI 运行空间（auto/cloud/desktop）、深度思考档位（off/low/medium/high）、工具集预设（full/teaching_only/none）、L4 主动策略（总开关/静默时段/沟通风格/首聊定版式/各品类交付模式）、Core 预判备稿开关与每日上限、立即触发 L4 巡检或梦境整理、启停任意教学 Skill / 课堂评价标准（双开关）/ HTTP MCP / 中国生态连接器、切换隐私统计开关、管理提醒已读或删除、取消预约紧急来电、重命名或免重转写重评课堂实录、安全切换已配置的 AI 模型（绝不读取或暴露明文 API Key）。不可逆删除或清空操作须在老师明确确认后传 confirmed=true。",
+            "读取或修改 EduPi 全部云端系统设置、开关与当前工作区独立沙箱 UI 定制（多教师互相隔离）：包括查看全量设置快照、自定义班务/班级高频模块顺序与数量(2-8)、隐藏/显示区块、开关专属定制模块（如师徒提问 mentor_pair / 家长会 / 作业联动）、自定义师徒记录维度、调整班级座位表列数/每组人数/围坐或排桌布局、切换 AI 运行空间（auto/cloud/desktop）、深度思考档位（off/low/medium/high）、工具集预设（full/teaching_only/none）、L4 主动策略、Core 预判备稿开关与每日上限、立即触发 L4 巡检或梦境整理、启停任意教学 Skill / 课堂评价标准 / HTTP MCP / 连接器、切换隐私统计开关、管理提醒与紧急来电、课堂实录管理、安全切换已配置的 AI 模型（绝不读取或暴露明文 API Key）。不可逆删除或清空操作须在老师明确确认后传 confirmed=true。",
           parameters: {
             type: "object",
             properties: {
@@ -2585,6 +2596,12 @@ export function buildCloudToolsForTurn(params: {
                 type: "string",
                 enum: [
                   "get_all_settings",
+                  "get_ui_config",
+                  "customize_homeroom_tiles",
+                  "toggle_sandbox_module",
+                  "update_mentor_rubric",
+                  "reset_ui_config",
+                  "configure_seating_layout",
                   "set_execution_target",
                   "set_thinking_level",
                   "set_tool_preset",
@@ -2603,6 +2620,47 @@ export function buildCloudToolsForTurn(params: {
                   "manage_classroom_recording",
                   "update_ai_model_selection",
                 ],
+              },
+              homeroom_quick_tiles: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "班务高频快捷入口顺序（可选：checkin/points/praise/duty/homework/mentor_pair/comments/parent_meeting/seating/observation/notice/pe_attendance）",
+              },
+              homeroom_quick_limit: {
+                type: "number",
+                description: "班务高频显示数量（2-8）",
+              },
+              classes_quick_tiles: {
+                type: "array",
+                items: { type: "string" },
+                description: "班级快捷入口顺序（seating/graph/grades/observation）",
+              },
+              hidden_sections: {
+                type: "array",
+                items: { type: "string" },
+                description: "需要折叠隐藏的区块 key 列表",
+              },
+              module_key: {
+                type: "string",
+                enum: ["mentor_pair", "parent_meeting", "homework_action"],
+                description: "toggle_sandbox_module 目标模块",
+              },
+              mentor_rubric: {
+                type: "array",
+                description: "自定义师徒提问记录维度数组 [{id?, label, actor:'mentor'|'apprentice'|'both', delta, needNote?}]",
+                items: { type: "object" },
+              },
+              class_name: { type: "string", description: "configure_seating_layout 目标班级名（如 703班）" },
+              layout_mode: { type: "string", enum: ["group", "desk"], description: "座位模式：group(小组围坐) / desk(排桌)" },
+              cols_per_row: { type: "number", description: "每排大列数（2-6）" },
+              group_size: { type: "number", description: "每组/每桌人数（1/2/4/5/6/8）" },
+              group_count: { type: "number", description: "可选组数/桌数上限（不丢学生）" },
+              podium_pos: { type: "string", enum: ["top", "bottom"], description: "讲台位置（top/bottom）" },
+              apply_mode: {
+                type: "string",
+                enum: ["preserve", "balanced", "clear"],
+                description: "迁移方式：preserve(保留原序迁移)/balanced(按规则均衡重排)/clear(清空座位，需 confirmed=true)",
               },
               execution_target: { type: "string", enum: ["auto", "cloud", "desktop"] },
               thinking_level: { type: "string", enum: ["off", "low", "medium", "high"] },
@@ -3724,12 +3782,41 @@ export async function executeHarnessTool(params: {
       limit: lim,
       includeTrashed: false,
     });
+    const nowMs = Date.now();
+    const enrichedHits = hits.map((h) => {
+      const updatedIso = String(h.updated_at || "");
+      const usedDate = updatedIso.slice(0, 10) || "未知日期";
+      const parsedMs = updatedIso ? Date.parse(updatedIso) : NaN;
+      const ageDays = Number.isFinite(parsedMs) ? Math.max(0, Math.floor((nowMs - parsedMs) / 86_400_000)) : null;
+      const isIssuedDeliverable = h.folder === "deliverables";
+      const looksLikePractice = /(?:作业|小测|小练|周测|月考|试卷|练习|巩固|变式|重练)/u.test(
+        `${h.title || ""} ${h.file_name || ""}`,
+      );
+      const isRecentPractice = (isIssuedDeliverable || looksLikePractice) && (ageDays === null || ageDays <= 30);
+      return {
+        ...h,
+        used_date: usedDate,
+        age_days: ageDays,
+        usage_status: isIssuedDeliverable ? "already_issued_practice" : looksLikePractice ? "archived_practice_doc" : "reference_library",
+        ...(isRecentPractice
+          ? {
+              practice_warning: `可能已于 ${usedDate} 练过或下发（目录：${h.folder}）。若出新作业/新测验，请优先调 jyeoo_question_bank / cn21jy_edu_resource 找新题并避开此卷原题；若确需复用须注明日期并征得老师确认。`,
+            }
+          : {}),
+      };
+    });
+    const recentIssuedCount = enrichedHits.filter((h) => Boolean((h as { practice_warning?: string }).practice_warning)).length;
     return JSON.stringify({
       ok: true,
       query: queryStr,
       total_indexed: (idxRows || []).length,
-      hit_count: hits.length,
-      hits,
+      hit_count: enrichedHits.length,
+      recent_practice_hit_count: recentIssuedCount,
+      dedupe_guidance:
+        recentIssuedCount > 0
+          ? "命中近期已产出/练习过的题卷。出新作业或新测验时请把这些文件当「已练排除名单」，优先去菁优网/21世纪教育检索新题；仅在做原卷重排、错题重练、讲评或老师明确同意时复用旧题。"
+          : "未命中近期已发练习卷；如出新题仍优先检索菁优网/21世纪教育。",
+      hits: enrichedHits,
       external_send: false,
     });
   }
@@ -4688,12 +4775,13 @@ export async function executeHarnessTool(params: {
     const VALID_NAV_TARGETS = new Set([
       "home", "classes", "homeroom", "tasks", "workbench", "chat",
       "classroom_live", "schedule", "settings", "zhixue", "question_bank", "student", "templates",
+      "classroom_studio", "homework_action", "cloud_space", "mentor_pair",
     ]);
     const VALID_SHEETS = new Set([
       "quick_snap", "global_search", "classroom_standards", "ai_config", "delivery_policy",
       "harness_skills", "core_capabilities", "connectors", "reminders", "urgent_call",
       "account", "wslh_connect", "changelog", "onboarding", "realtime_call",
-      "calendar_import", "task_create", "observation_create", "class_role",
+      "calendar_import", "task_create", "observation_create", "class_role", "homeroom_customize",
     ]);
     const VALID_CLASSROOM_ACTIONS = new Set([
       "start_recording", "stop_recording", "open_recording", "open_export", "close_export",
@@ -4926,6 +5014,7 @@ export async function executeHarnessTool(params: {
         remindersRes,
         urgentRes,
         recRes,
+        uiCfgRes,
       ] = await Promise.all([
         adminDb
           .from("workspace_ai_settings")
@@ -4968,11 +5057,17 @@ export async function executeHarnessTool(params: {
           .is("deleted_at", null)
           .order("recorded_at", { ascending: false })
           .limit(10),
+        adminDb
+          .from("workspace_ui_config")
+          .select("config_json, revision, updated_at")
+          .eq("workspace_id", workspaceId)
+          .maybeSingle(),
       ]);
 
       const skills = (skillsRes.data || []) as Array<Record<string, unknown>>;
       return JSON.stringify({
         ok: true,
+        workspace_ui_config: normalizeWorkspaceUiConfig(uiCfgRes.data?.config_json, { workspaceId }),
         ai_settings: aiSettingsRes.data || {
           provider: "server_default",
           model_id: "default",
@@ -4995,6 +5090,188 @@ export async function executeHarnessTool(params: {
         pending_reminders: remindersRes.data || [],
         upcoming_urgent_calls: urgentRes.data || [],
         recent_classroom_recordings: recRes.data || [],
+      });
+    }
+
+    const readCurrentUiCfg = async () => {
+      const { data } = await adminDb
+        .from("workspace_ui_config")
+        .select("config_json, revision, updated_at")
+        .eq("workspace_id", workspaceId)
+        .maybeSingle();
+      return {
+        revision: Number(data?.revision || 0),
+        config: normalizeWorkspaceUiConfig(data?.config_json, { workspaceId }),
+      };
+    };
+
+    const writeUiCfg = async (patch: Record<string, unknown>, reset = false) => {
+      const cur = await readCurrentUiCfg();
+      const next = mergeWorkspaceUiConfig(cur.config, patch, { workspaceId, reset });
+      const nextRev = cur.revision + 1;
+      const { error } = await adminDb.from("workspace_ui_config").upsert(
+        {
+          workspace_id: workspaceId,
+          config_json: next,
+          revision: nextRev,
+          updated_by: actorId,
+          updated_at: nowIso,
+        },
+        { onConflict: "workspace_id" },
+      );
+      if (error) return { ok: false as const, error: error.message };
+      return { ok: true as const, config: next, revision: nextRev };
+    };
+
+    if (operation === "get_ui_config") {
+      const cur = await readCurrentUiCfg();
+      return JSON.stringify({
+        ok: true,
+        workspace_id: workspaceId,
+        revision: cur.revision,
+        config: cur.config,
+        valid_homeroom_tiles: VALID_HOMEROOM_TILE_IDS,
+      });
+    }
+
+    if (operation === "customize_homeroom_tiles") {
+      const patch: Record<string, unknown> = {};
+      if (Array.isArray(args.homeroom_quick_tiles)) patch.homeroom_quick_tiles = args.homeroom_quick_tiles;
+      if (typeof args.homeroom_quick_limit === "number") patch.homeroom_quick_limit = args.homeroom_quick_limit;
+      if (Array.isArray(args.classes_quick_tiles)) patch.classes_quick_tiles = args.classes_quick_tiles;
+      if (Array.isArray(args.hidden_sections)) patch.hidden_sections = args.hidden_sections;
+      const res = await writeUiCfg(patch);
+      if (!res.ok) return JSON.stringify(res);
+      return JSON.stringify({
+        ok: true,
+        revision: res.revision,
+        config: res.config,
+        invalidate_scopes: ["workspace_ui_config"],
+      });
+    }
+
+    if (operation === "toggle_sandbox_module") {
+      const key = String(args.module_key || "").trim() as SandboxModuleKey;
+      if (key !== "mentor_pair" && key !== "parent_meeting" && key !== "homework_action") {
+        return JSON.stringify({ ok: false, error: "module_key 仅支持 mentor_pair / parent_meeting / homework_action" });
+      }
+      if (typeof args.enabled !== "boolean") {
+        return JSON.stringify({ ok: false, error: "请提供 boolean 类型的 enabled 参数" });
+      }
+      const res = await writeUiCfg({ enabled_modules: { [key]: args.enabled } });
+      if (!res.ok) return JSON.stringify(res);
+      return JSON.stringify({
+        ok: true,
+        module_key: key,
+        enabled: args.enabled,
+        revision: res.revision,
+        config: res.config,
+        invalidate_scopes: ["workspace_ui_config", "classroom_studios"],
+      });
+    }
+
+    if (operation === "update_mentor_rubric") {
+      if (!Array.isArray(args.mentor_rubric) || args.mentor_rubric.length === 0) {
+        return JSON.stringify({ ok: false, error: "mentor_rubric 需为至少包含 1 项的数组" });
+      }
+      const res = await writeUiCfg({ mentor_rubric: args.mentor_rubric });
+      if (!res.ok) return JSON.stringify(res);
+      return JSON.stringify({
+        ok: true,
+        revision: res.revision,
+        mentor_rubric: res.config.mentor_rubric,
+        invalidate_scopes: ["workspace_ui_config"],
+      });
+    }
+
+    if (operation === "reset_ui_config") {
+      const res = await writeUiCfg({}, true);
+      if (!res.ok) return JSON.stringify(res);
+      return JSON.stringify({
+        ok: true,
+        revision: res.revision,
+        config: res.config,
+        invalidate_scopes: ["workspace_ui_config"],
+      });
+    }
+
+    if (operation === "configure_seating_layout") {
+      const className = String(args.class_name || "").trim().slice(0, 64);
+      if (!className) {
+        return JSON.stringify({ ok: false, error: "请提供目标班级名称 class_name（如 703班）" });
+      }
+      const applyMode =
+        args.apply_mode === "clear" || args.apply_mode === "balanced" ? args.apply_mode : "preserve";
+      if (applyMode === "clear" && args.confirmed !== true) {
+        return JSON.stringify({
+          ok: false,
+          requires_confirmation: true,
+          error: "清空现有座位排布属于高影响操作，请先向老师确认后再传 confirmed=true",
+        });
+      }
+      const { data: existingRow } = await adminDb
+        .from("classroom_studios")
+        .select("studio_id, revision, state_json")
+        .eq("workspace_id", workspaceId)
+        .eq("class_name", className)
+        .eq("kind", "seating")
+        .maybeSingle();
+
+      let baseState: Record<string, unknown>;
+      let prevRev = 0;
+      if (existingRow?.state_json && typeof existingRow.state_json === "object") {
+        baseState = existingRow.state_json as Record<string, unknown>;
+        prevRev = Number(existingRow.revision || 1);
+      } else {
+        const { data: rosterRows } = await adminDb
+          .from("student_profiles")
+          .select("name")
+          .eq("workspace_id", workspaceId)
+          .eq("class_name", className)
+          .is("deleted_at", null)
+          .order("name", { ascending: true })
+          .limit(120);
+        const names = (rosterRows || [])
+          .map((r) => String((r as { name?: string }).name || "").trim())
+          .filter(Boolean);
+        baseState = buildDefaultStudioFromRoster(className, "seating", names);
+      }
+      const nextState = reconfigureSeatingLayout(baseState, {
+        layoutMode: args.layout_mode === "desk" ? "desk" : "group",
+        colsPerRow: typeof args.cols_per_row === "number" ? args.cols_per_row : undefined,
+        groupSize: typeof args.group_size === "number" ? args.group_size : undefined,
+        groupCount: typeof args.group_count === "number" ? args.group_count : undefined,
+        podiumPos: args.podium_pos === "top" || args.podium_pos === "bottom" ? args.podium_pos : undefined,
+        mode: applyMode,
+        markConfirmed: true,
+      });
+      const { error: saveErr } = await adminDb.from("classroom_studios").upsert(
+        {
+          workspace_id: workspaceId,
+          studio_id: existingRow?.studio_id || makeStudioId(className, "seating"),
+          class_name: className,
+          kind: "seating",
+          schema_version: 2,
+          revision: prevRev + 1,
+          source: String(nextState.source || "manual_layout"),
+          snapshot_as_of: nowIso.slice(0, 10),
+          state_json: nextState,
+          updated_by: actorId,
+          updated_at: nowIso,
+        },
+        { onConflict: "workspace_id,class_name,kind" },
+      );
+      if (saveErr) return JSON.stringify({ ok: false, error: saveErr.message });
+      return JSON.stringify({
+        ok: true,
+        class_name: className,
+        layout_mode: nextState.layoutMode,
+        cols_per_row: nextState.colsPerRow,
+        group_size: nextState.groupSize,
+        group_count: nextState.groupCount,
+        podium_pos: nextState.podiumPos,
+        apply_mode: applyMode,
+        invalidate_scopes: ["classroom_studios"],
       });
     }
 

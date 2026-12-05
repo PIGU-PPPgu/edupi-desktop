@@ -11,13 +11,23 @@ export interface PaginatedListResult<T> {
   totalCount: number;
   visibleCount: number;
   initialSize: number;
+  pageSize: number;
+  startIndex: number;
+  endIndex: number;
   remainingCount: number;
   nextStep: number;
   hasMore: boolean;
   canCollapse: boolean;
+  hasPrev: boolean;
+  hasNext: boolean;
   currentPage: number;
   totalPages: number;
+  goToPage: (page: number) => void;
+  nextPage: () => void;
+  prevPage: () => void;
+  /** Backwards-compatible alias mapped to `nextPage()` so all lists use real page turns. */
   loadMore: () => void;
+  /** Backwards-compatible alias mapped to `prevPage()` so all lists use real page turns. */
   collapse: () => void;
 }
 
@@ -31,140 +41,244 @@ export function usePaginatedList<T>(
 ): PaginatedListResult<T> {
   const initialSize = Math.max(1, options?.initialSize ?? options?.pageSize ?? 8);
   const pageSize = Math.max(1, options?.pageSize ?? initialSize);
-  const scopeKey = `${initialSize}:${String(options?.resetKey ?? '')}`;
+  const scopeKey = `${initialSize}:${pageSize}:${String(options?.resetKey ?? '')}`;
 
-  const [state, setState] = useState<{ key: string; limit: number }>({
+  const [state, setState] = useState<{ key: string; page: number }>({
     key: scopeKey,
-    limit: initialSize,
+    page: 1,
   });
-  const limit = state.key === scopeKey ? state.limit : initialSize;
 
   const totalCount = items.length;
-  const effectiveCount = Math.min(limit, totalCount);
-  const visibleItems = useMemo(
-    () => items.slice(0, effectiveCount),
-    [effectiveCount, items],
-  );
-  const remainingCount = Math.max(0, totalCount - effectiveCount);
-  const hasMore = remainingCount > 0;
-  const canCollapse = totalCount > initialSize && effectiveCount > initialSize;
-  const nextStep = Math.min(pageSize, remainingCount);
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
-  const currentPage = Math.min(totalPages, Math.max(1, Math.ceil(effectiveCount / pageSize)));
+  const rawPage = state.key === scopeKey ? state.page : 1;
+  const currentPage = Math.min(totalPages, Math.max(1, rawPage));
 
-  const loadMore = useCallback(() => {
-    triggerLightHaptic();
-    setState((prev) => ({
-      key: scopeKey,
-      limit: (prev.key === scopeKey ? prev.limit : initialSize) + pageSize,
-    }));
-  }, [initialSize, pageSize, scopeKey]);
+  const startOffset = (currentPage - 1) * pageSize;
+  const endOffset = Math.min(totalCount, startOffset + pageSize);
+  const visibleItems = useMemo(
+    () => items.slice(startOffset, endOffset),
+    [endOffset, items, startOffset],
+  );
 
-  const collapse = useCallback(() => {
+  const hasPrev = currentPage > 1;
+  const hasNext = currentPage < totalPages;
+  const remainingCount = Math.max(0, totalCount - endOffset);
+  const nextStep = Math.min(pageSize, remainingCount);
+
+  const goToPage = useCallback(
+    (target: number) => {
+      const clamped = Math.min(totalPages, Math.max(1, Math.trunc(target)));
+      if (clamped === currentPage) return;
+      triggerLightHaptic();
+      setState({ key: scopeKey, page: clamped });
+    },
+    [currentPage, scopeKey, totalPages],
+  );
+
+  const nextPage = useCallback(() => {
+    if (currentPage >= totalPages) return;
     triggerLightHaptic();
-    setState({ key: scopeKey, limit: initialSize });
-  }, [initialSize, scopeKey]);
+    setState({ key: scopeKey, page: currentPage + 1 });
+  }, [currentPage, scopeKey, totalPages]);
+
+  const prevPage = useCallback(() => {
+    if (currentPage <= 1) return;
+    triggerLightHaptic();
+    setState({ key: scopeKey, page: currentPage - 1 });
+  }, [currentPage, scopeKey]);
 
   return {
     visibleItems,
     totalCount,
-    visibleCount: effectiveCount,
-    initialSize,
+    visibleCount: visibleItems.length,
+    initialSize: pageSize,
+    pageSize,
+    startIndex: totalCount === 0 ? 0 : startOffset + 1,
+    endIndex: endOffset,
     remainingCount,
     nextStep,
-    hasMore,
-    canCollapse,
+    hasMore: hasNext,
+    canCollapse: hasPrev,
+    hasPrev,
+    hasNext,
     currentPage,
     totalPages,
-    loadMore,
-    collapse,
+    goToPage,
+    nextPage,
+    prevPage,
+    loadMore: nextPage,
+    collapse: prevPage,
   };
 }
 
+function buildCompactPages(currentPage: number, totalPages: number): (number | 'ellipsis')[] {
+  if (totalPages <= 5) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  if (currentPage <= 2) return [1, 2, 3, 'ellipsis', totalPages];
+  if (currentPage >= totalPages - 1) return [1, 'ellipsis', totalPages - 2, totalPages - 1, totalPages];
+  return [1, 'ellipsis', currentPage, 'ellipsis', totalPages];
+}
+
 interface ListFoldFooterProps {
-  visibleCount: number;
+  visibleCount?: number;
   totalCount: number;
   initialSize: number;
-  nextStep: number;
-  hasMore: boolean;
-  canCollapse: boolean;
+  nextStep?: number;
+  hasMore?: boolean;
+  canCollapse?: boolean;
   currentPage?: number;
   totalPages?: number;
   unitLabel?: string;
-  onLoadMore: () => void;
-  onCollapse: () => void;
+  onLoadMore?: () => void;
+  onCollapse?: () => void;
+  onPageChange?: (page: number) => void;
 }
 
 export function ListFoldFooter({
-  visibleCount,
   totalCount,
   initialSize,
-  nextStep,
   hasMore,
   canCollapse,
-  currentPage,
-  totalPages,
+  currentPage: propCurrentPage,
+  totalPages: propTotalPages,
   unitLabel = '条',
   onLoadMore,
   onCollapse,
+  onPageChange,
 }: ListFoldFooterProps) {
   const { colors, radii, typography } = useTheme();
 
-  if (totalCount <= initialSize) {
+  const pageSize = Math.max(1, initialSize || 8);
+  const totalPages = Math.max(1, propTotalPages ?? Math.ceil(totalCount / pageSize));
+  if (totalCount <= pageSize || totalPages <= 1) {
     return null;
   }
 
-  const pageHint =
-    totalPages && totalPages > 1 && currentPage
-      ? `第 ${currentPage}/${totalPages} 页 · `
-      : '';
+  const currentPage = Math.min(totalPages, Math.max(1, propCurrentPage ?? 1));
+  const hasPrev = canCollapse ?? currentPage > 1;
+  const hasNext = hasMore ?? currentPage < totalPages;
+  const startNum = (currentPage - 1) * pageSize + 1;
+  const endNum = Math.min(totalCount, currentPage * pageSize);
+
+  const handlePrev = () => {
+    if (!hasPrev) return;
+    if (onPageChange) onPageChange(currentPage - 1);
+    else onCollapse?.();
+  };
+
+  const handleNext = () => {
+    if (!hasNext) return;
+    if (onPageChange) onPageChange(currentPage + 1);
+    else onLoadMore?.();
+  };
+
+  const pageTokens = onPageChange ? buildCompactPages(currentPage, totalPages) : null;
 
   return (
     <View style={[styles.wrap, { borderTopColor: colors.separator }]}>
       <Text style={[typography.caption1, { color: colors.textDim }]} numberOfLines={1}>
-        {pageHint}已显示 {visibleCount}/{totalCount} {unitLabel}
+        {startNum}–{endNum} / 共 {totalCount} {unitLabel}
       </Text>
       <View style={styles.actions}>
-        {canCollapse ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="收起列表"
-            onPress={onCollapse}
-            style={({ pressed }) => [
-              styles.pill,
-              {
-                backgroundColor: colors.surfaceSoft,
-                borderColor: colors.border,
-                borderRadius: radii.pill,
-                opacity: pressed ? 0.72 : 1,
-              },
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="上一页"
+          disabled={!hasPrev}
+          onPress={handlePrev}
+          style={({ pressed }) => [
+            styles.navBtn,
+            {
+              backgroundColor: colors.surfaceSoft,
+              borderColor: colors.border,
+              borderRadius: radii.pill,
+              opacity: !hasPrev ? 0.36 : pressed ? 0.72 : 1,
+            },
+          ]}>
+          <SymbolIcon name="chevron.left" size={11} color={colors.textMuted} weight="semibold" />
+          <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+            上一页
+          </Text>
+        </Pressable>
+
+        {pageTokens ? (
+          <View style={styles.pageNumbers}>
+            {pageTokens.map((tok, idx) =>
+              tok === 'ellipsis' ? (
+                <Text
+                  key={`e-${idx}`}
+                  style={[typography.caption2, { color: colors.textDim, paddingHorizontal: 2 }]}>
+                  …
+                </Text>
+              ) : (
+                <Pressable
+                  key={tok}
+                  accessibilityRole="button"
+                  accessibilityLabel={`第 ${tok} 页`}
+                  onPress={() => onPageChange?.(tok)}
+                  style={({ pressed }) => [
+                    styles.pageChip,
+                    {
+                      borderRadius: radii.pill,
+                      backgroundColor: tok === currentPage ? colors.accent : 'transparent',
+                      borderColor: tok === currentPage ? colors.accent : colors.border,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}>
+                  <Text
+                    style={[
+                      typography.caption2,
+                      {
+                        color: tok === currentPage ? '#FFFFFF' : colors.textMuted,
+                        fontWeight: tok === currentPage ? '700' : '500',
+                      },
+                    ]}>
+                    {tok}
+                  </Text>
+                </Pressable>
+              ),
+            )}
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.pageBadge,
+              { backgroundColor: colors.surfaceSoft, borderColor: colors.border, borderRadius: radii.pill },
             ]}>
-            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-              收起
+            <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+              {currentPage} / {totalPages}
             </Text>
-            <SymbolIcon name="chevron.up" size={11} color={colors.textMuted} weight="semibold" />
-          </Pressable>
-        ) : null}
-        {hasMore ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`展开更多 ${nextStep} ${unitLabel}`}
-            onPress={onLoadMore}
-            style={({ pressed }) => [
-              styles.pill,
-              {
-                backgroundColor: colors.accentSoft,
-                borderColor: colors.accent,
-                borderRadius: radii.pill,
-                opacity: pressed ? 0.78 : 1,
-              },
+          </View>
+        )}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="下一页"
+          disabled={!hasNext}
+          onPress={handleNext}
+          style={({ pressed }) => [
+            styles.navBtn,
+            {
+              backgroundColor: hasNext ? colors.accentSoft : colors.surfaceSoft,
+              borderColor: hasNext ? colors.accent : colors.border,
+              borderRadius: radii.pill,
+              opacity: !hasNext ? 0.36 : pressed ? 0.78 : 1,
+            },
+          ]}>
+          <Text
+            style={[
+              typography.caption1,
+              { color: hasNext ? colors.accent : colors.textMuted, fontWeight: '700' },
             ]}>
-            <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
-              展开更多 (+{nextStep})
-            </Text>
-            <SymbolIcon name="chevron.down" size={11} color={colors.accent} weight="semibold" />
-          </Pressable>
-        ) : null}
+            下一页
+          </Text>
+          <SymbolIcon
+            name="chevron.right"
+            size={11}
+            color={hasNext ? colors.accent : colors.textMuted}
+            weight="semibold"
+          />
+        </Pressable>
       </View>
     </View>
   );
@@ -175,6 +289,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
     gap: 8,
     paddingTop: 10,
     paddingBottom: 2,
@@ -184,14 +299,35 @@ const styles = StyleSheet.create({
   actions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
   },
-  pill: {
+  navBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
+    gap: 3,
+    paddingHorizontal: 9,
     paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  pageBadge: {
+    minWidth: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  pageNumbers: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  pageChip: {
+    minWidth: 24,
+    height: 24,
+    paddingHorizontal: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth,
   },
 });

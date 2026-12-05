@@ -57,11 +57,12 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { StudentGrowthArchivePanel } from '@/components/StudentGrowthArchivePanel';
 import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import { buildParentDraftPrompt } from '@/utils/copyTemplates';
 import { formatShortDate, getTodayIso } from '@/utils/date';
 
-type DossierTab = 'homeroom' | 'events' | 'graph' | 'trajectory' | 'parent';
+type DossierTab = 'homeroom' | 'archive' | 'events' | 'graph' | 'trajectory' | 'parent';
 
 function computeStudentZhixueSignal(
   zhixueData: Awaited<ReturnType<typeof fetchZhixueStatus>> | undefined,
@@ -773,6 +774,7 @@ export default function StudentDossierScreen() {
                 onChange={setSection}
                 options={[
                   { value: 'homeroom', label: '班务' },
+                  { value: 'archive', label: '档案' },
                   {
                     value: 'events',
                     label: '观察',
@@ -787,13 +789,36 @@ export default function StudentDossierScreen() {
                 value={activeSection}
                 onChange={setSection}
                 options={[
+                  { value: 'archive', label: '档案' },
                   { value: 'events', label: '观察', badge: edupiEvents.length },
                   { value: 'graph', label: '图谱' },
-                  { value: 'trajectory', label: '轨迹', badge: trajectory.length },
-                  { value: 'parent', label: '家校', badge: parentNotes.length },
+                  { value: 'parent', label: '家校', badge: parentNotes.length + trajectory.length },
                 ]}
               />
             )}
+
+            {/* Unified Student Growth Archive Tab (M77: WSLH preflight + 5-cat timeline + AI comment + mentor + PDF) */}
+            {activeSection === 'archive' ? (
+              <StudentGrowthArchivePanel
+                workspaceId={workspaceId}
+                studentName={displayName}
+                className={displayClass || undefined}
+                wslhStudentId={wslhStudentId}
+                wslhBundle={wslhBundle}
+                edupiTraits={
+                  Array.isArray(edupiStudent?.profile?.traits)
+                    ? edupiStudent.profile.traits.map((t) => String(t))
+                    : []
+                }
+                edupiEvents={edupiEvents.map((e) => ({
+                  date: e.observed_on || undefined,
+                  summary: e.summary || undefined,
+                  kind: e.kind || undefined,
+                }))}
+                trajectory={trajectory}
+                parentNotes={parentNotes}
+              />
+            ) : null}
 
             {/* Homeroom Overview Tab (Wslh SSOT) */}
             {activeSection === 'homeroom' && hasWslh ? (

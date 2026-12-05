@@ -28,6 +28,7 @@ import { ClassroomStandardsSheet } from '@/components/ClassroomStandardsSheet';
 import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
+import { HomeroomCustomizeSheet } from '@/components/HomeroomCustomizeSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { OnboardingWelcomeModal } from '@/components/OnboardingGuide';
 import { ProactiveDeliveryPolicySheet } from '@/components/ProactiveDeliveryPolicySheet';
@@ -58,6 +59,7 @@ import {
   useSaveL4PolicyMutation,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
+import { useWorkspaceUiConfig, workspaceUiConfigQueryKey } from '@/state/workspaceUiConfig';
 import { useWslhSession } from '@/state/wslhSession';
 import { triggerSuccessHaptic, useToast } from '@/ui';
 
@@ -96,6 +98,26 @@ function resolveRouteForTarget(
       return '/question-bank' as Href;
     case 'templates':
       return '/templates' as Href;
+    case 'classroom_studio':
+      return {
+        pathname: '/classroom-studio',
+        params: params ?? {},
+      } as unknown as Href;
+    case 'mentor_pair':
+      return {
+        pathname: '/classroom-studio',
+        params: { ...(params ?? {}), tab: 'mentor' },
+      } as unknown as Href;
+    case 'homework_action':
+      return {
+        pathname: '/homework-action',
+        params: params ?? {},
+      } as unknown as Href;
+    case 'cloud_space':
+      return {
+        pathname: '/cloud-space',
+        params: params ?? {},
+      } as unknown as Href;
     case 'student': {
       const sid = (params?.studentId || params?.id || '').trim();
       if (sid) {
@@ -122,6 +144,7 @@ export function GlobalAppControlHost() {
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { workspaceId, workspaces, selectWorkspace } = useSession();
+  const uiCfg = useWorkspaceUiConfig();
   const wslh = useWslhSession();
   const { students, timetable, upcomingCalendar } = useDashboardData();
 
@@ -383,6 +406,10 @@ export function GlobalAppControlHost() {
           void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(wsId) });
         } else if (sc === 'ai_config' && wsId) {
           void queryClient.invalidateQueries({ queryKey: queryKeys.aiModelConfig(wsId) });
+        } else if (sc === 'workspace_ui_config' && wsId) {
+          void queryClient.invalidateQueries({ queryKey: workspaceUiConfigQueryKey(wsId) });
+        } else if (sc === 'classroom_studios' && wsId) {
+          void queryClient.invalidateQueries({ queryKey: ['classroom-studios', wsId] });
         } else {
           void queryClient.invalidateQueries();
         }
@@ -656,6 +683,14 @@ export function GlobalAppControlHost() {
           showToast('已恢复自动识别身份', 'info');
         }}
         onClose={() => closeActiveSheet('class_role')}
+      />
+      <HomeroomCustomizeSheet
+        visible={activeSheet === 'homeroom_customize'}
+        config={uiCfg.config}
+        saving={uiCfg.isSaving}
+        onSave={uiCfg.savePatch}
+        onReset={uiCfg.resetConfig}
+        onClose={() => closeActiveSheet('homeroom_customize')}
       />
       <ProactiveDeliveryPolicySheet
         visible={activeSheet === 'delivery_policy'}

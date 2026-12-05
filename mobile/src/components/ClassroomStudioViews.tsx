@@ -1,6 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Pressable,
   ScrollView,
@@ -12,6 +13,10 @@ import {
 } from 'react-native';
 
 import {
+  assignClassroomSeat,
+  configureClassroomSeatingLayout,
+  confirmClassroomSeating,
+  generateClassroomCommentsAi,
   mutateClassroomPoints,
   redeemClassroomPoints,
   saveClassroomComment,
@@ -24,10 +29,12 @@ import {
   undoClassroomPoints,
   type ClassroomStudioRecord,
 } from '@/api';
+import type { SeatingDockPayload } from '@/components/SeatingPeekDock';
 import { useTheme } from '@/theme';
 import {
   Button,
   EmptyState,
+  ListFoldFooter,
   Pill,
   SearchField,
   Sheet,
@@ -36,6 +43,7 @@ import {
   triggerLightHaptic,
   triggerSelectionHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 import {
@@ -1325,21 +1333,28 @@ interface SeatingViewProps {
   record?: ClassroomStudioRecord<SeatingStudioState>;
   onUpdated: (next: ClassroomStudioRecord<SeatingStudioState>) => void;
   onConflictRefresh: () => void;
+  onDockChange?: (payload: SeatingDockPayload | null) => void;
 }
+
+const SEAT_COL_OPTIONS = [2, 3, 4, 5, 6] as const;
+const SEAT_GROUP_SIZE_OPTIONS = [1, 2, 4, 5, 6, 8] as const;
 
 export function SeatingStudioView({
   workspaceId,
   record,
   onUpdated,
   onConflictRefresh,
+  onDockChange,
 }: SeatingViewProps) {
   const { colors, spacing, typography, radii: radius } = useTheme();
   const { showToast } = useToast();
   // Default HIDE 1–4 slot numbers & personal ranks (public projection safe)
   const [showSlots, setShowSlots] = useState(false);
   const [selected, setSelected] = useState<SeatCoord | null>(null);
-  const [detailSheetOpen, setDetailSheetOpen] = useState(false);
   const [previewSwap, setPreviewSwap] = useState<SwapCandidateEval | null>(null);
+  const [pendingUnseatedIdx, setPendingUnseatedIdx] = useState<number | null>(null);
+  const [compactFit, setCompactFit] = useState(false);
+  const [layoutSheetOpen, setLayoutSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const state = record?.state_json;
@@ -1347,6 +1362,46 @@ export function SeatingStudioView({
   const groups = useMemo(() => state?.groups ?? [], [state?.groups]);
   const lockedSet = useMemo(() => new Set(state?.lockedNames ?? []), [state?.lockedNames]);
   const podiumPos: 'top' | 'bottom' = state?.podiumPos === 'top' ? 'top' : 'bottom';
+  const activeCols = Math.max(2, Math.min(6, Math.round(Number(state?.colsPerRow || 4))));
+  const activeGroupSize = Math.max(
+    1,
+    Math.round(Number(state?.groupSize || groups[0]?.length || 4)),
+  );
+  const activeLayoutMode: 'group' | 'desk' = state?.layoutMode === 'desk' ? 'desk' : 'group';
+
+  // Layout editor / first-time wizard draft state
+  const [draftMode, setDraftMode] = useState<'group' | 'desk'>(activeLayoutMode);
+  const [draftCols, setDraftCols] = useState<number>(activeCols);
+  const [draftGroupSize, setDraftGroupSize] = useState<number>(activeGroupSize);
+  const [draftPodium, setDraftPodium] = useState<'top' | 'bottom'>(podiumPos);
+  const [draftGroupCount, setDraftGroupCount] = useState<number>(
+    Math.max(1, groups.length || Math.ceil(students.length / Math.max(1, activeGroupSize))),
+  );
+
+  const openLayoutEditor = () => {
+    setDraftMode(activeLayoutMode);
+    setDraftCols(activeCols);
+    setDraftGroupSize(activeGroupSize);
+    setDraftPodium(podiumPos);
+    setDraftGroupCount(
+      Math.max(1, groups.length || Math.ceil(students.length / Math.max(1, activeGroupSize))),
+    );
+    setLayoutSheetOpen(true);
+  };
+
+  const unassignedIndices = useMemo(() => {
+    const seated = new Set<number>();
+    for (const g of groups) {
+      for (const si of g || []) {
+        if (typeof si === 'number') seated.add(si);
+      }
+    }
+    const out: number[] = [];
+    for (let i = 0; i < students.length; i += 1) {
+      if (!seated.has(i)) out.push(i);
+    }
+    return out;
+  }, [groups, students.length]);
 
   const liveEval = useMemo(() => {
     if (!state) return null;
@@ -1355,24 +1410,72 @@ export function SeatingStudioView({
       students,
       state.avoidPairs,
       state.buddyPairs,
-      state.colsPerRow ?? 4,
+      activeCols,
     );
-  }, [state, groups, students]);
+  }, [state, groups, students, activeCols]);
 
   const ranked = useMemo(() => {
     if (!state || !selected) return null;
     return rankSwapCandidatesForSeat(state, selected, { exposeSlots: showSlots });
   }, [state, selected, showSlots]);
 
-  if (!record || !state || !liveEval) {
-    return (
-      <EmptyState
-        icon="rectangle.grid.3x2"
-        title="暂无座位编排数据"
-        message="请先同步本班排座数据或从名册初始化。"
-      />
-    );
-  }
+  const selectedSi = selected ? groups[selected.gi]?.[selected.pos] : null;
+  const selectedStudent =
+    selectedSi !== null && selectedSi !== undefined ? students[selectedSi] ?? null : null;
+
+  const actionsRef = useRef({
+    toggleLock: (_name: string) => {},
+    executeSwap: (_ev: SwapCandidateEval) => {},
+    unseatStudent: (_si: number) => {},
+  });
+
+  useEffect(() => {
+    if (!onDockChange) return;
+    if (!selected || !selectedStudent || !state || !ranked) {
+      onDockChange(null);
+      return;
+    }
+    onDockChange({
+      selected,
+      selectedStudent,
+      groupLabel: `${activeLayoutMode === 'desk' ? '第 ' : '第 '}${selected.gi + 1} ${activeLayoutMode === 'desk' ? '桌' : '组'}`,
+      locked: lockedSet.has(selectedStudent.name),
+      showSlots,
+      avoidPairs: state.avoidPairs ?? [],
+      bestCandidates: ranked.best,
+      previewSwap,
+      busy,
+      onToggleLock: () => actionsRef.current.toggleLock(selectedStudent.name),
+      onPickCandidate: (cand) => setPreviewSwap(cand),
+      onConfirmSwap: (cand) => actionsRef.current.executeSwap(cand),
+      onCancelPreview: () => setPreviewSwap(null),
+      onUnseat: () => {
+        if (typeof selectedSi === 'number') actionsRef.current.unseatStudent(selectedSi);
+      },
+      onClose: () => {
+        setSelected(null);
+        setPreviewSwap(null);
+      },
+    });
+  }, [
+    onDockChange,
+    selected,
+    selectedSi,
+    selectedStudent,
+    state,
+    ranked,
+    activeLayoutMode,
+    lockedSet,
+    showSlots,
+    previewSwap,
+    busy,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      onDockChange?.(null);
+    };
+  }, [onDockChange]);
 
   const handleApiError = (err: unknown) => {
     triggerErrorHaptic();
@@ -1384,12 +1487,8 @@ export function SeatingStudioView({
     showToast(err instanceof Error ? err.message : '操作失败', 'error');
   };
 
-  const selectedSi = selected ? groups[selected.gi]?.[selected.pos] : null;
-  const selectedStudent =
-    selectedSi !== null && selectedSi !== undefined ? students[selectedSi] ?? null : null;
-
   const executeSwap = async (ev: SwapCandidateEval) => {
-    if (busy) return;
+    if (!record || busy) return;
     if (ev.locked) {
       showToast('所选座位已锁定，请先解锁', 'info');
       return;
@@ -1406,7 +1505,6 @@ export function SeatingStudioView({
       });
       onUpdated(res.studio);
       setPreviewSwap(null);
-      setDetailSheetOpen(false);
       setSelected(null);
       triggerSuccessHaptic();
       showToast(`已互换 ${ev.srcName} ↔ ${ev.dstName}`, 'success');
@@ -1417,8 +1515,60 @@ export function SeatingStudioView({
     }
   };
 
+  const moveSeatToEmpty = async (src: SeatCoord, dst: SeatCoord, srcName: string) => {
+    if (!record || busy) return;
+    setBusy(true);
+    try {
+      const res = await swapClassroomSeats(workspaceId, {
+        className: record.class_name,
+        srcGi: src.gi,
+        srcPos: src.pos,
+        dstGi: dst.gi,
+        dstPos: dst.pos,
+        expectedRevision: record.revision,
+      });
+      onUpdated(res.studio);
+      setPreviewSwap(null);
+      setSelected(null);
+      triggerSuccessHaptic();
+      showToast(`已将 ${srcName} 移至第 ${dst.gi + 1} ${activeLayoutMode === 'desk' ? '桌' : '组'}`, 'success');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const assignStudentToSlot = async (studentIndex: number, dstGi: number, dstPos: number) => {
+    if (!record || busy) return;
+    setBusy(true);
+    try {
+      const res = await assignClassroomSeat(workspaceId, {
+        className: record.class_name,
+        studentIndex,
+        dstGi,
+        dstPos,
+        expectedRevision: record.revision,
+      });
+      onUpdated(res.studio);
+      setPendingUnseatedIdx(null);
+      if (dstGi < 0) {
+        setSelected(null);
+        setPreviewSwap(null);
+        showToast(`已将 ${students[studentIndex]?.name ?? '学生'} 移至待入座`, 'info');
+      } else {
+        triggerSuccessHaptic();
+        showToast(`已安排 ${students[studentIndex]?.name ?? '学生'} 入座`, 'success');
+      }
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const toggleLock = async (studentName: string) => {
-    if (busy) return;
+    if (!record || busy) return;
     setBusy(true);
     try {
       const res = await toggleClassroomSeatLock(workspaceId, {
@@ -1435,6 +1585,24 @@ export function SeatingStudioView({
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    actionsRef.current = {
+      toggleLock: (name) => void toggleLock(name),
+      executeSwap: (ev) => void executeSwap(ev),
+      unseatStudent: (si) => void assignStudentToSlot(si, -1, -1),
+    };
+  });
+
+  if (!record || !state || !liveEval) {
+    return (
+      <EmptyState
+        icon="rectangle.grid.3x2"
+        title="暂无座位编排数据"
+        message="请先从班级名册初始化，再按实际列数与组数排座。"
+      />
+    );
+  }
 
   const flipPodium = async () => {
     if (busy) return;
@@ -1455,12 +1623,315 @@ export function SeatingStudioView({
     }
   };
 
-  const orderedGroupIndices = groups.map((_, i) => i);
-  if (podiumPos === 'bottom') orderedGroupIndices.reverse();
-  const groupPairs: number[][] = [];
-  for (let i = 0; i < orderedGroupIndices.length; i += 2) {
-    groupPairs.push(orderedGroupIndices.slice(i, i + 2));
+  const applyLayout = async (mode: 'preserve' | 'balanced' | 'clear') => {
+    if (busy) return;
+    const run = async () => {
+      setBusy(true);
+      try {
+        const res = await configureClassroomSeatingLayout(workspaceId, {
+          className: record.class_name,
+          layoutMode: draftMode,
+          colsPerRow: draftCols,
+          groupSize: draftGroupSize,
+          groupCount: draftGroupCount,
+          podiumPos: draftPodium,
+          mode,
+          markConfirmed: true,
+          expectedRevision: record.revision,
+        });
+        onUpdated(res.studio);
+        setSelected(null);
+        setPreviewSwap(null);
+        setPendingUnseatedIdx(null);
+        setLayoutSheetOpen(false);
+        triggerSuccessHaptic();
+        showToast(
+          mode === 'clear'
+            ? `已建 ${draftCols} 列空位，可点选学生入座`
+            : mode === 'balanced'
+              ? `已按 ${draftCols} 列 × ${draftGroupSize} 人均衡排座`
+              : `已按 ${draftCols} 列 × ${draftGroupSize} 人迁移布局`,
+          'success',
+        );
+      } catch (err) {
+        handleApiError(err);
+      } finally {
+        setBusy(false);
+      }
+    };
+    if (mode === 'clear' && groups.length > 0 && unassignedIndices.length < students.length) {
+      Alert.alert(
+        '确认清空现有座位？',
+        '所有学生会移回「待入座」列表，不会删除学生名单。',
+        [
+          { text: '取消', style: 'cancel' },
+          { text: '清空重排', style: 'destructive', onPress: () => void run() },
+        ],
+      );
+      return;
+    }
+    await run();
+  };
+
+  const handleConfirmExisting = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await confirmClassroomSeating(workspaceId, {
+        className: record.class_name,
+        confirmed: true,
+        expectedRevision: record.revision,
+      });
+      onUpdated(res.studio);
+      triggerSuccessHaptic();
+      showToast('已确认采用当前座位表', 'success');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const minGroupsNeeded = Math.max(1, Math.ceil(students.length / Math.max(1, draftGroupSize)));
+  const renderLayoutControls = () => (
+    <View style={{ gap: 14 }}>
+      <View style={{ gap: 6 }}>
+        <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+          排布模式
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(
+            [
+              { id: 'group', label: '小组围坐' },
+              { id: 'desk', label: '排桌模式' },
+            ] as const
+          ).map((m) => {
+            const on = draftMode === m.id;
+            return (
+              <Pressable
+                key={m.id}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setDraftMode(m.id);
+                  if (m.id === 'desk' && draftGroupSize > 2) {
+                    setDraftGroupSize(2);
+                    setDraftGroupCount(Math.max(1, Math.ceil(students.length / 2)));
+                  } else if (m.id === 'group' && draftGroupSize < 4) {
+                    setDraftGroupSize(4);
+                    setDraftGroupCount(Math.max(1, Math.ceil(students.length / 4)));
+                  }
+                }}
+                style={[
+                  styles.chipBtn,
+                  {
+                    flex: 1,
+                    alignItems: 'center',
+                    paddingVertical: 9,
+                    backgroundColor: on ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor: on ? colors.accent : colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    typography.subheadline,
+                    { color: on ? colors.accent : colors.text, fontWeight: on ? '600' : '400' },
+                  ]}>
+                  {m.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View style={{ gap: 6 }}>
+        <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+          每排大列数（当前 {draftCols} 列）
+        </Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {SEAT_COL_OPTIONS.map((c) => {
+            const on = draftCols === c;
+            return (
+              <Pressable
+                key={c}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setDraftCols(c);
+                }}
+                style={[
+                  styles.chipBtn,
+                  {
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    backgroundColor: on ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor: on ? colors.accent : colors.border,
+                  },
+                ]}>
+                <Text style={[typography.caption1, { color: on ? colors.accent : colors.text, fontWeight: on ? '600' : '400' }]}>
+                  {c} 列
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View style={{ gap: 6 }}>
+        <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+          每{draftMode === 'desk' ? '桌' : '组'}人数
+        </Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {SEAT_GROUP_SIZE_OPTIONS.map((sz) => {
+            const on = draftGroupSize === sz;
+            return (
+              <Pressable
+                key={sz}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setDraftGroupSize(sz);
+                  setDraftGroupCount(Math.max(1, Math.ceil(students.length / sz)));
+                }}
+                style={[
+                  styles.chipBtn,
+                  {
+                    paddingHorizontal: 13,
+                    paddingVertical: 7,
+                    backgroundColor: on ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor: on ? colors.accent : colors.border,
+                  },
+                ]}>
+                <Text style={[typography.caption1, { color: on ? colors.accent : colors.text, fontWeight: on ? '600' : '400' }]}>
+                  {sz} 人
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View style={styles.cardRow}>
+        <View style={{ gap: 2 }}>
+          <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+            {draftMode === 'desk' ? '总桌数' : '总组数'}（全班 {students.length} 人至少 {minGroupsNeeded}）
+          </Text>
+          <Text style={[typography.caption2, { color: colors.textDim }]}>
+            约 {Math.ceil(Math.max(draftGroupCount, 1) / draftCols)} 排 × {draftCols} 列
+          </Text>
+        </View>
+        <View style={styles.inlineRow}>
+          <Pressable
+            onPress={() => setDraftGroupCount((n) => Math.max(1, n - 1))}
+            style={[styles.inlineBtn, { backgroundColor: colors.surfaceSoft, borderColor: colors.border }]}>
+            <Text style={[typography.subheadline, { color: colors.text }]}>−</Text>
+          </Pressable>
+          <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600', minWidth: 28, textAlign: 'center' }]}>
+            {draftGroupCount}
+          </Text>
+          <Pressable
+            onPress={() => setDraftGroupCount((n) => Math.min(80, n + 1))}
+            style={[styles.inlineBtn, { backgroundColor: colors.surfaceSoft, borderColor: colors.border }]}>
+            <Text style={[typography.subheadline, { color: colors.text }]}>+</Text>
+          </Pressable>
+        </View>
+      </View>
+
+      <View style={styles.cardRow}>
+        <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+          讲台方向
+        </Text>
+        <View style={styles.inlineRow}>
+          {(
+            [
+              { id: 'bottom', label: '讲台在下' },
+              { id: 'top', label: '讲台在上' },
+            ] as const
+          ).map((p) => {
+            const on = draftPodium === p.id;
+            return (
+              <Pressable
+                key={p.id}
+                onPress={() => setDraftPodium(p.id)}
+                style={[
+                  styles.chipBtn,
+                  {
+                    backgroundColor: on ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor: on ? colors.accent : colors.border,
+                  },
+                ]}>
+                <Text style={[typography.caption2, { color: on ? colors.accent : colors.text }]}>
+                  {p.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    </View>
+  );
+
+  // First-time / unconfigured seating wizard — NEVER arranges seats without asking!
+  if (groups.length === 0) {
+    return (
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.lg, gap: 16, padding: 16 },
+        ]}>
+        <View style={{ gap: 4 }}>
+          <Text style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
+            先设置教室座位布局
+          </Text>
+          <Text style={[typography.caption1, { color: colors.textMuted }]}>
+            {record.class_name} 共 {students.length} 名学生。确认列数与每组人数后再生成座位，不会未经允许自动排座。
+          </Text>
+        </View>
+        {renderLayoutControls()}
+        <View style={{ gap: 8 }}>
+          <Button
+            title={busy ? '生成中…' : '按规则均衡生成座位'}
+            variant="primary"
+            disabled={busy}
+            onPress={() => void applyLayout('balanced')}
+            fullWidth
+          />
+          <Button
+            title="先建空位，手动安排"
+            variant="secondary"
+            disabled={busy}
+            onPress={() => void applyLayout('clear')}
+            fullWidth
+          />
+        </View>
+      </View>
+    );
   }
+
+  // Partition groups into TRUE `activeCols` rows (2–6 columns, never hardcoded 2!)
+  const groupRows: number[][] = [];
+  for (let i = 0; i < groups.length; i += activeCols) {
+    const row: number[] = [];
+    for (let c = 0; c < activeCols && i + c < groups.length; c += 1) {
+      row.push(i + c);
+    }
+    groupRows.push(row);
+  }
+  // Keep row 0 closest to podium while preserving left-to-right column order
+  if (podiumPos === 'bottom') groupRows.reverse();
+
+  const useHorizontalScroll = activeCols >= 3 && !compactFit;
+  const unitLabel = activeLayoutMode === 'desk' ? '桌' : '组';
+  const showConfirmBanner = state.confirmed !== true;
+  const sourceLabel =
+    record.source === 'local_sync'
+      ? '本地同步'
+      : record.source === 'edupi_roster'
+        ? '名册导入'
+        : '已有排布';
+  const dateHint = record.snapshot_as_of
+    ? `（${record.snapshot_as_of}）`
+    : record.updated_at
+      ? `（${record.updated_at.slice(0, 10)}）`
+      : '';
 
   const podiumBar = (
     <View
@@ -1469,50 +1940,289 @@ export function SeatingStudioView({
         { backgroundColor: colors.surfaceSoft, borderColor: colors.borderStrong },
       ]}>
       <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-        讲台（前排方向）
+        讲台（前排方向 · {activeCols} 列 × {groups.length} {unitLabel}）
       </Text>
     </View>
   );
 
+  const gridCardWidth = activeGroupSize === 1 ? 104 : 154;
+
+  const gridContent = (
+    <View style={{ gap: 8, minWidth: useHorizontalScroll ? activeCols * gridCardWidth + (activeCols - 1) * 8 : undefined }}>
+      {groupRows.map((rowIndices, rIdx) => (
+        <View key={rIdx} style={{ flexDirection: 'row', gap: 8 }}>
+          {rowIndices.map((gi) => {
+            const g = groups[gi] || [];
+            const cellWidth = g.length <= 1 ? '100%' : '48%';
+            return (
+              <View
+                key={gi}
+                style={[
+                  styles.seatGroupCard,
+                  {
+                    width: useHorizontalScroll ? gridCardWidth : undefined,
+                    flex: useHorizontalScroll ? 0 : 1,
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                    borderRadius: radius.md,
+                    padding: compactFit && activeCols >= 4 ? 5 : 8,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    typography.caption2,
+                    { color: colors.textDim, fontWeight: '600', marginBottom: 5, fontSize: compactFit && activeCols >= 4 ? 10 : 11 },
+                  ]}>
+                  第 {gi + 1} {unitLabel}
+                </Text>
+                <View style={styles.seatGrid}>
+                  {g.map((si, pos) => {
+                    const st = si !== null && si !== undefined ? students[si] : null;
+                    if (!st) {
+                      const canPlace = pendingUnseatedIdx !== null || Boolean(selected && selectedStudent);
+                      return (
+                        <Pressable
+                          key={pos}
+                          disabled={!canPlace || busy}
+                          onPress={() => {
+                            if (pendingUnseatedIdx !== null) {
+                              void assignStudentToSlot(pendingUnseatedIdx, gi, pos);
+                            } else if (selected && selectedStudent) {
+                              void moveSeatToEmpty(selected, { gi, pos }, selectedStudent.name);
+                            }
+                          }}
+                          style={[
+                            styles.seatCell,
+                            {
+                              width: cellWidth,
+                              backgroundColor: canPlace ? colors.accentSoft : colors.canvas,
+                              borderColor: canPlace ? colors.accent : colors.separator,
+                              borderWidth: canPlace ? 1 : StyleSheet.hairlineWidth,
+                              paddingVertical: compactFit && activeCols >= 4 ? 5 : 7,
+                            },
+                          ]}>
+                          <Text style={[typography.caption2, { color: canPlace ? colors.accent : colors.textDim, fontSize: compactFit && activeCols >= 4 ? 9.5 : 11 }]}>
+                            {canPlace ? '入座' : '空座'}
+                          </Text>
+                        </Pressable>
+                      );
+                    }
+                    const isSel = selected?.gi === gi && selected?.pos === pos;
+                    const isPreviewDst = previewSwap?.dst.gi === gi && previewSwap?.dst.pos === pos;
+                    const isLocked = lockedSet.has(st.name);
+                    const isConflict = liveEval.conflictStudentNames.has(st.name);
+                    const ev = ranked?.byCoordKey.get(`${gi}:${pos}`);
+
+                    let cellBorder = colors.border;
+                    let cellBg = colors.surfaceElevated;
+                    if (isSel || isPreviewDst) {
+                      cellBorder = colors.accent;
+                      cellBg = colors.accentSoft;
+                    } else if (ev?.tone === 'good' && !ev.locked) {
+                      cellBorder = colors.success;
+                      cellBg = colors.successSoft;
+                    } else if (ev?.tone === 'bad') {
+                      cellBorder = colors.danger;
+                      cellBg = colors.dangerSoft;
+                    } else if (isConflict) {
+                      cellBorder = colors.danger;
+                    }
+
+                    return (
+                      <Pressable
+                        key={pos}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${st.name}，第${gi + 1}${unitLabel}`}
+                        onPress={() => {
+                          triggerLightHaptic();
+                          if (pendingUnseatedIdx !== null) {
+                            void assignStudentToSlot(pendingUnseatedIdx, gi, pos);
+                            return;
+                          }
+                          if (!selected) {
+                            // Non-blocking: highlight green/red boxes + peek bottom dock!
+                            setSelected({ gi, pos });
+                            setPreviewSwap(null);
+                            return;
+                          }
+                          if (isSel) {
+                            setSelected(null);
+                            setPreviewSwap(null);
+                            return;
+                          }
+                          const swapEval =
+                            ev ??
+                            evaluateSeatingSwap(state, selected, { gi, pos }, liveEval, {
+                              exposeSlots: showSlots,
+                            });
+                          if (swapEval) setPreviewSwap(swapEval);
+                        }}
+                        style={[
+                          styles.seatCell,
+                          {
+                            width: cellWidth,
+                            borderColor: cellBorder,
+                            borderWidth: isSel || isPreviewDst ? 2 : ev && ev.tone !== 'neutral' ? 1.5 : 1,
+                            backgroundColor: cellBg,
+                            paddingHorizontal: compactFit && activeCols >= 4 ? 2 : 6,
+                            paddingVertical: compactFit && activeCols >= 4 ? 5 : 7,
+                          },
+                        ]}>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            typography.caption1,
+                            {
+                              color: isSel || isPreviewDst ? colors.accent : colors.text,
+                              fontWeight: '600',
+                              fontSize: compactFit && activeCols >= 4 ? 10 : 12.5,
+                            },
+                          ]}>
+                          {isLocked ? '🔒' : ''}
+                          {st.name}
+                        </Text>
+                        {ev && !isSel ? (
+                          <Text
+                            style={{
+                              fontSize: compactFit && activeCols >= 4 ? 8.5 : 10,
+                              fontWeight: '600',
+                              color:
+                                ev.tone === 'good'
+                                  ? colors.success
+                                  : ev.tone === 'bad'
+                                    ? colors.danger
+                                    : colors.textDim,
+                            }}>
+                            {ev.deltaBalance > 0
+                              ? `+${ev.deltaBalance}`
+                              : ev.deltaBalance === 0
+                                ? '持平'
+                                : `${ev.deltaBalance}`}
+                          </Text>
+                        ) : showSlots && st.slot ? (
+                          <Text style={{ fontSize: 10, color: colors.textDim }}>
+                            {st.slot}号{st.rank ? `·#${st.rank}` : ''}
+                          </Text>
+                        ) : st.frontPriority ? (
+                          <Text style={{ fontSize: 10, color: colors.warning }}>前排</Text>
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          })}
+          {!useHorizontalScroll && rowIndices.length < activeCols
+            ? Array.from({ length: activeCols - rowIndices.length }).map((_, k) => (
+                <View key={`pad-${k}`} style={{ flex: 1 }} />
+              ))
+            : null}
+        </View>
+      ))}
+    </View>
+  );
+
   return (
-    <View style={{ gap: spacing.sm }}>
+    <View style={{ gap: spacing.sm, paddingBottom: selected ? 136 : 16 }}>
+      {/* Source & confirmation strip for imported / unconfirmed seating */}
+      {showConfirmBanner ? (
+        <View
+          style={[
+            styles.stripCard,
+            {
+              backgroundColor: colors.warningSoft,
+              borderColor: colors.warning,
+              borderRadius: radius.md,
+              flexWrap: 'wrap',
+              gap: 8,
+            },
+          ]}>
+          <Text style={[typography.caption1, { color: colors.text, flex: 1, minWidth: 160 }]}>
+            当前座位来自{sourceLabel}
+            {dateHint} · 尚未确认
+          </Text>
+          <View style={styles.inlineRow}>
+            <Pressable
+              disabled={busy}
+              onPress={() => void handleConfirmExisting()}
+              style={[styles.inlineBtn, { backgroundColor: colors.accent, borderColor: colors.accent }]}>
+              <Text style={[typography.caption2, { color: '#FFFFFF', fontWeight: '600' }]}>确认采用</Text>
+            </Pressable>
+            <Pressable
+              disabled={busy}
+              onPress={openLayoutEditor}
+              style={[styles.inlineBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              <Text style={[typography.caption2, { color: colors.text }]}>重新设置</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
       {/* Metrics & Controls */}
       <View
         style={[
           styles.stripCard,
-          { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.md },
+          { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.md, flexWrap: 'wrap', gap: 6 },
         ]}>
-        <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flex: 1, minWidth: 150, gap: 2 }}>
           <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-            平衡度 {liveEval.balanceScore} · 避让冲突 {liveEval.avoidViolations.length}
+            平衡度 {liveEval.balanceScore} · 冲突 {liveEval.avoidViolations.length} · {activeCols}列
           </Text>
           <Text style={[typography.caption2, { color: colors.textMuted }]}>
-            轻点学生按新邻座净收益显示绿/红框建议
+            点选学生直接看绿/红框换座建议，底部可上拉详情
           </Text>
         </View>
-        <Pressable
-          disabled={busy}
-          onPress={() => void flipPodium()}
-          style={[
-            styles.inlineBtn,
-            { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
-          ]}>
-          <SymbolIcon name="arrow.up.arrow.down" size={12} color={colors.text} />
-          <Text style={[typography.caption2, { color: colors.text }]}>
-            讲台在{podiumPos === 'top' ? '上' : '下'}
-          </Text>
-        </Pressable>
+        <View style={styles.inlineRow}>
+          <Pressable
+            disabled={busy}
+            onPress={openLayoutEditor}
+            style={[
+              styles.inlineBtn,
+              { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
+            ]}>
+            <SymbolIcon name="slider.horizontal.3" size={12} color={colors.text} />
+            <Text style={[typography.caption2, { color: colors.text }]}>布局设置</Text>
+          </Pressable>
+          <Pressable
+            disabled={busy}
+            onPress={() => void flipPodium()}
+            style={[
+              styles.inlineBtn,
+              { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
+            ]}>
+            <SymbolIcon name="arrow.up.arrow.down" size={12} color={colors.text} />
+            <Text style={[typography.caption2, { color: colors.text }]}>
+              讲台在{podiumPos === 'top' ? '上' : '下'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
-      {/* Privacy toggle: Hide 1–4 slot numbers by default */}
+      {/* Privacy toggle + fit toggle */}
       <View
         style={[
           styles.stripCard,
           { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.md },
         ]}>
         <Text style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
-          仅教师查看：显示 1–4 分层与名次（投屏建议关闭）
+          显示分层与名次（投屏建议关闭）
         </Text>
+        {activeCols >= 3 ? (
+          <Pressable
+            onPress={() => {
+              triggerSelectionHaptic();
+              setCompactFit((v) => !v);
+            }}
+            style={[
+              styles.inlineBtn,
+              { backgroundColor: colors.surfaceSoft, borderColor: colors.border, marginRight: 6 },
+            ]}>
+            <Text style={[typography.caption2, { color: colors.text }]}>
+              {compactFit ? '横向放大' : '全览适应'}
+            </Text>
+          </Pressable>
+        ) : null}
         <Switch
           value={showSlots}
           onValueChange={(v) => {
@@ -1523,315 +2233,94 @@ export function SeatingStudioView({
         />
       </View>
 
-      {/* Active selection bar */}
-      {selected && selectedStudent ? (
+      {/* Unassigned students pool (after clear or unseat) */}
+      {unassignedIndices.length > 0 ? (
         <View
           style={[
-            styles.stripCard,
-            {
-              backgroundColor: colors.accentSoft,
-              borderColor: colors.accentBorder,
-              borderRadius: radius.md,
-            },
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.md, gap: 6 },
           ]}>
-          <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600', flex: 1 }]}>
-            已选：{selectedStudent.name}（第 {selected.gi + 1} 组）· 点任一座位预览互换
+          <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+            待入座（{unassignedIndices.length} 人）· 点学生再点空座入座
           </Text>
-          <Pressable
-            onPress={() => setDetailSheetOpen(true)}
-            style={[styles.inlineBtn, { backgroundColor: colors.surface, borderColor: colors.accentBorder }]}>
-            <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
-              推荐
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              setSelected(null);
-              setPreviewSwap(null);
-            }}
-            style={[styles.inlineBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <Text style={[typography.caption2, { color: colors.textMuted }]}>取消</Text>
-          </Pressable>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+            {unassignedIndices.map((si) => {
+              const st = students[si];
+              if (!st) return null;
+              const picked = pendingUnseatedIdx === si;
+              return (
+                <Pressable
+                  key={si}
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    setSelected(null);
+                    setPreviewSwap(null);
+                    setPendingUnseatedIdx(picked ? null : si);
+                  }}
+                  style={[
+                    styles.chipBtn,
+                    {
+                      backgroundColor: picked ? colors.accent : colors.surfaceSoft,
+                      borderColor: picked ? colors.accent : colors.border,
+                    },
+                  ]}>
+                  <Text
+                    style={[
+                      typography.caption1,
+                      { color: picked ? '#FFFFFF' : colors.text, fontWeight: picked ? '600' : '400' },
+                    ]}>
+                    {st.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
         </View>
       ) : null}
 
       {podiumPos === 'top' ? podiumBar : null}
 
-      {/* Portrait 2-column compact group grid */}
-      <View style={{ gap: 8 }}>
-        {groupPairs.map((pair, rIdx) => (
-          <View key={rIdx} style={{ flexDirection: 'row', gap: 8 }}>
-            {pair.map((gi) => {
-              const g = groups[gi] || [];
-              return (
-                <View
-                  key={gi}
-                  style={[
-                    styles.seatGroupCard,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.border,
-                      borderRadius: radius.md,
-                    },
-                  ]}>
-                  <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600', marginBottom: 6 }]}>
-                    第 {gi + 1} 组
-                  </Text>
-                  <View style={styles.seatGrid}>
-                    {g.map((si, pos) => {
-                      const st = si !== null && si !== undefined ? students[si] : null;
-                      if (!st) {
-                        return (
-                          <View
-                            key={pos}
-                            style={[
-                              styles.seatCell,
-                              { backgroundColor: colors.canvas, borderColor: colors.separator },
-                            ]}>
-                            <Text style={[typography.caption2, { color: colors.textDim }]}>空座</Text>
-                          </View>
-                        );
-                      }
-                      const isSel = selected?.gi === gi && selected?.pos === pos;
-                      const isLocked = lockedSet.has(st.name);
-                      const isConflict = liveEval.conflictStudentNames.has(st.name);
-                      const ev = ranked?.byCoordKey.get(`${gi}:${pos}`);
-
-                      let cellBorder = colors.border;
-                      let cellBg = colors.surfaceElevated;
-                      if (isSel) {
-                        cellBorder = colors.accent;
-                        cellBg = colors.accentSoft;
-                      } else if (ev?.tone === 'good' && !ev.locked) {
-                        cellBorder = colors.success;
-                        cellBg = colors.successSoft;
-                      } else if (ev?.tone === 'bad') {
-                        cellBorder = colors.danger;
-                        cellBg = colors.dangerSoft;
-                      } else if (isConflict) {
-                        cellBorder = colors.danger;
-                      }
-
-                      return (
-                        <Pressable
-                          key={pos}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${st.name}，第${gi + 1}组`}
-                          onPress={() => {
-                            triggerLightHaptic();
-                            if (!selected) {
-                              setSelected({ gi, pos });
-                              setDetailSheetOpen(true);
-                              return;
-                            }
-                            if (isSel) {
-                              setDetailSheetOpen(true);
-                              return;
-                            }
-                            const swapEval =
-                              ev ??
-                              evaluateSeatingSwap(state, selected, { gi, pos }, liveEval, {
-                                exposeSlots: showSlots,
-                              });
-                            if (swapEval) setPreviewSwap(swapEval);
-                          }}
-                          style={[
-                            styles.seatCell,
-                            {
-                              borderColor: cellBorder,
-                              borderWidth: isSel || (ev && ev.tone !== 'neutral') ? 1.5 : 1,
-                              backgroundColor: cellBg,
-                            },
-                          ]}>
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              typography.caption1,
-                              {
-                                color: isSel ? colors.accent : colors.text,
-                                fontWeight: '600',
-                                fontSize: 12.5,
-                              },
-                            ]}>
-                            {isLocked ? '🔒' : ''}
-                            {st.name}
-                          </Text>
-                          {ev && !isSel ? (
-                            <Text
-                              style={{
-                                fontSize: 10,
-                                fontWeight: '600',
-                                color:
-                                  ev.tone === 'good'
-                                    ? colors.success
-                                    : ev.tone === 'bad'
-                                      ? colors.danger
-                                      : colors.textDim,
-                              }}>
-                              {ev.deltaBalance > 0
-                                ? `+${ev.deltaBalance}`
-                                : ev.deltaBalance === 0
-                                  ? '持平'
-                                  : `${ev.deltaBalance}`}
-                            </Text>
-                          ) : showSlots && st.slot ? (
-                            <Text style={{ fontSize: 10, color: colors.textDim }}>
-                              {st.slot}号{st.rank ? `·#${st.rank}` : ''}
-                            </Text>
-                          ) : st.frontPriority ? (
-                            <Text style={{ fontSize: 10, color: colors.warning }}>前排</Text>
-                          ) : null}
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-              );
-            })}
-            {pair.length === 1 ? <View style={{ flex: 1 }} /> : null}
-          </View>
-        ))}
-      </View>
+      {useHorizontalScroll ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ paddingBottom: 4 }}>
+          {gridContent}
+        </ScrollView>
+      ) : (
+        gridContent
+      )}
 
       {podiumPos === 'bottom' ? podiumBar : null}
 
-      {/* Detail & Top swap suggestions Sheet */}
+      {/* Layout Settings Sheet */}
       <Sheet
-        visible={detailSheetOpen && Boolean(selectedStudent) && Boolean(selected)}
-        title={selectedStudent && selected ? `${selectedStudent.name} · 第 ${selected.gi + 1} 组` : '座位详情'}
-        trailingLabel={
-          selectedStudent ? (lockedSet.has(selectedStudent.name) ? '解锁' : '锁定') : undefined
-        }
-        trailingDisabled={busy}
-        onTrailingPress={() => {
-          if (selectedStudent) void toggleLock(selectedStudent.name);
-        }}
-        onClose={() => setDetailSheetOpen(false)}>
-        {selectedStudent && ranked ? (
-          <View style={{ gap: 14 }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {selectedStudent.biasDir ? (
-                <Pill label={selectedStudent.biasDir} tone="neutral" />
-              ) : null}
-              {selectedStudent.frontPriority ? (
-                <Pill label={`前排照顾${selectedStudent.frontReason ? `：${selectedStudent.frontReason}` : ''}`} tone="warning" />
-              ) : null}
-              {showSlots && selectedStudent.slot ? (
-                <Pill label={`${selectedStudent.slot} 号段`} tone="neutral" />
-              ) : null}
-              {showSlots && selectedStudent.rank ? (
-                <Pill label={`名次 #${selectedStudent.rank}`} tone="neutral" />
-              ) : null}
-              {lockedSet.has(selectedStudent.name) ? (
-                <Pill label="已锁定" tone="accent" />
-              ) : null}
-            </View>
-
-            {selectedStudent.note ? (
-              <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                备注：{selectedStudent.note}
-              </Text>
-            ) : null}
-
-            {/* Active avoid pairs involving this student */}
-            {(state.avoidPairs || [])
-              .filter(
-                (p) =>
-                  p.active !== false &&
-                  (p.a === selectedStudent.name || p.b === selectedStudent.name),
-              )
-              .map((p, i) => (
-                <View
-                  key={i}
-                  style={[
-                    styles.banner,
-                    { backgroundColor: colors.dangerSoft, borderColor: colors.danger, borderRadius: 8 },
-                  ]}>
-                  <Text style={[typography.caption1, { color: colors.danger }]}>
-                    避让提醒：{p.a} / {p.b}
-                    {p.reason ? `（${p.reason}）` : ''}
-                  </Text>
-                </View>
-              ))}
-
-            <View style={{ gap: 8 }}>
-              <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                推荐互换（按双方新邻座净收益排序）
-              </Text>
-              {ranked.best.map((cand) => (
-                <Pressable
-                  key={`${cand.dst.gi}:${cand.dst.pos}`}
-                  disabled={busy}
-                  onPress={() => {
-                    setDetailSheetOpen(false);
-                    setPreviewSwap(cand);
-                  }}
-                  style={[
-                    styles.card,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: cand.tone === 'good' ? colors.success : colors.border,
-                      borderRadius: radius.sm,
-                      gap: 4,
-                    },
-                  ]}>
-                  <View style={styles.cardRow}>
-                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                      {cand.dstName}（第 {cand.dst.gi + 1} 组）
-                    </Text>
-                    <Pill
-                      label={`平衡度 ${cand.deltaBalance >= 0 ? `+${cand.deltaBalance}` : cand.deltaBalance}`}
-                      tone={cand.tone === 'good' ? 'success' : 'neutral'}
-                    />
-                  </View>
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                    {cand.reasons.join(' · ')}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-        ) : null}
-      </Sheet>
-
-      {/* Swap confirmation preview Sheet */}
-      <Sheet
-        visible={Boolean(previewSwap)}
-        title={previewSwap ? `互换预览：${previewSwap.srcName} ↔ ${previewSwap.dstName}` : '互换预览'}
-        onClose={() => setPreviewSwap(null)}>
-        {previewSwap ? (
-          <View style={{ gap: 14 }}>
-            <View style={styles.inlineRow}>
-              <Pill
-                label={`换后平衡度 ${previewSwap.afterBalanceScore}（${previewSwap.deltaBalance >= 0 ? `+${previewSwap.deltaBalance}` : previewSwap.deltaBalance}）`}
-                tone={
-                  previewSwap.tone === 'good'
-                    ? 'success'
-                    : previewSwap.tone === 'bad'
-                      ? 'danger'
-                      : 'neutral'
-                }
-              />
-              {previewSwap.locked ? <Pill label="含锁定座位" tone="warning" /> : null}
-            </View>
-            <View style={{ gap: 6 }}>
-              <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                新邻座评估理由（Top {previewSwap.reasons.length}）
-              </Text>
-              {previewSwap.reasons.map((r, i) => (
-                <Text key={i} style={[typography.body, { color: colors.text, fontSize: 14 }]}>
-                  · {r}
-                </Text>
-              ))}
-            </View>
+        visible={layoutSheetOpen}
+        title="教室座位布局设置"
+        onClose={() => setLayoutSheetOpen(false)}>
+        <View style={{ gap: 16 }}>
+          {renderLayoutControls()}
+          <View style={{ gap: 8 }}>
             <Button
-              title={previewSwap.locked ? '座位已锁定，无法互换' : '确认互换座位'}
-              variant={previewSwap.isHardBad ? 'secondary' : 'primary'}
-              disabled={previewSwap.locked || busy}
-              onPress={() => void executeSwap(previewSwap)}
+              title={busy ? '处理中…' : '保留原序迁移（不丢学生）'}
+              variant="primary"
+              disabled={busy}
+              onPress={() => void applyLayout('preserve')}
+              fullWidth
+            />
+            <Button
+              title="按规则均衡重排"
+              variant="secondary"
+              disabled={busy}
+              onPress={() => void applyLayout('balanced')}
+              fullWidth
+            />
+            <Button
+              title="清空座位手动排"
+              variant="secondary"
+              disabled={busy}
+              onPress={() => void applyLayout('clear')}
+              fullWidth
             />
           </View>
-        ) : null}
+        </View>
       </Sheet>
     </View>
   );
@@ -1862,6 +2351,11 @@ export function CommentsStudioView({
   const [editingName, setEditingName] = useState<string | null>(null);
   const [draftText, setDraftText] = useState('');
   const [showEvidence, setShowEvidence] = useState(true);
+  const [tone, setTone] = useState<'warm' | 'strict'>('warm');
+  const [lengthMode, setLengthMode] = useState<'short' | 'standard'>('standard');
+  const [aiBusyName, setAiBusyName] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const batchCancelRef = useRef(false);
   const [busy, setBusy] = useState(false);
 
   const state = record?.state_json;
@@ -1883,6 +2377,12 @@ export function CommentsStudioView({
       return true;
     });
   }, [students, statusFilter, richFilter, search]);
+
+  const pagedComments = usePaginatedList(filtered, {
+    initialSize: 12,
+    pageSize: 12,
+    resetKey: `${record?.class_name ?? ''}-${statusFilter}-${richFilter}-${search}`,
+  });
 
   const editingStudent: CommentStudent | null = useMemo(
     () => (editingName ? students.find((s) => s.name === editingName) ?? null : null),
@@ -1943,6 +2443,126 @@ export function CommentsStudioView({
     }
   };
 
+  const handleAiGenerateOne = async (studentName: string, rephrase = false) => {
+    if (aiBusyName || batchProgress || busy) return;
+    const target = students.find((s) => s.name === studentName);
+    if (target?.approved) {
+      Alert.alert(
+        '该生评语已定稿',
+        '重新生成会替换当前文本并将状态改为待定稿，确认继续吗？',
+        [
+          { text: '取消', style: 'cancel' },
+          { text: '重新生成', onPress: () => void runAiOne(studentName, rephrase, true) },
+        ],
+      );
+      return;
+    }
+    await runAiOne(studentName, rephrase, false);
+  };
+
+  const runAiOne = async (studentName: string, rephrase: boolean, force: boolean) => {
+    setAiBusyName(studentName);
+    try {
+      const res = await generateClassroomCommentsAi(workspaceId, {
+        className: record.class_name,
+        studentName,
+        tone,
+        length: lengthMode,
+        force,
+        extraHint: rephrase ? '请换一种开头和句式重新表达，避免与上一稿重复' : undefined,
+      });
+      onUpdated(res.studio);
+      const hit = res.generated.find((g) => g.name === studentName);
+      if (hit) {
+        setDraftText(hit.comment);
+        triggerSuccessHaptic();
+        showToast(
+          hit.low_evidence ? '已生成草稿（该生证据偏少，请核对补充）' : '已生成 AI 评语草稿',
+          hit.low_evidence ? 'info' : 'success',
+        );
+      } else {
+        showToast('未返回新评语，请重试', 'info');
+      }
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : 'AI 生成评语失败', 'error');
+    } finally {
+      setAiBusyName(null);
+    }
+  };
+
+  const runBatchAi = async (targetNames: string[]) => {
+    if (targetNames.length === 0 || batchProgress || aiBusyName) return;
+    batchCancelRef.current = false;
+    setBatchProgress({ done: 0, total: targetNames.length });
+    let generatedTotal = 0;
+    try {
+      const chunkSize = 5;
+      for (let i = 0; i < targetNames.length; i += chunkSize) {
+        if (batchCancelRef.current) break;
+        const slice = targetNames.slice(i, i + chunkSize);
+        const res = await generateClassroomCommentsAi(workspaceId, {
+          className: record.class_name,
+          studentNames: slice,
+          tone,
+          length: lengthMode,
+          force: false,
+        });
+        onUpdated(res.studio);
+        generatedTotal += res.generated.length;
+        setBatchProgress({ done: Math.min(i + slice.length, targetNames.length), total: targetNames.length });
+      }
+      triggerSuccessHaptic();
+      showToast(
+        batchCancelRef.current
+          ? `已停止，本次生成 ${generatedTotal} 条草稿`
+          : `已生成 ${generatedTotal} 条评语草稿（已定稿自动跳过）`,
+        'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(
+        `已生成 ${generatedTotal} 条，后续失败：${err instanceof Error ? err.message : '请重试'}`,
+        'error',
+      );
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  const handleBatchAiTrigger = () => {
+    const emptyPending = students
+      .filter((s) => !s.approved && String(s.comment || '').trim().length === 0)
+      .map((s) => s.name);
+    const allPending = students.filter((s) => !s.approved).map((s) => s.name);
+    if (allPending.length === 0) {
+      showToast('全班评语均已定稿', 'info');
+      return;
+    }
+    if (emptyPending.length > 0) {
+      Alert.alert(
+        '批量 AI 写评语',
+        `将分批生成（每批 5 人），绝不覆盖已定稿评语。当前 ${emptyPending.length} 人空白，共 ${allPending.length} 人未定稿。`,
+        [
+          { text: '取消', style: 'cancel' },
+          { text: `仅生成空白（${emptyPending.length}人）`, onPress: () => void runBatchAi(emptyPending) },
+          ...(allPending.length > emptyPending.length
+            ? [{ text: `全部待定稿（${allPending.length}人）`, onPress: () => void runBatchAi(allPending) }]
+            : []),
+        ],
+      );
+    } else {
+      Alert.alert(
+        '重生成未定稿评语？',
+        `当前所有未定稿学生（${allPending.length} 人）已有草稿，是否重新生成？已定稿评语不会被覆盖。`,
+        [
+          { text: '取消', style: 'cancel' },
+          { text: `重生成 ${allPending.length} 人`, onPress: () => void runBatchAi(allPending) },
+        ],
+      );
+    }
+  };
+
   const evGroups = editingStudent?.evidence
     ? ([
         ['特征', editingStudent.evidence.traits],
@@ -1959,12 +2579,92 @@ export function CommentsStudioView({
       <View
         style={[
           styles.stripCard,
-          { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.md },
+          { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.md, flexWrap: 'wrap', gap: 8 },
         ]}>
-        <Text style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
-          已定稿 {approvedCount}/{students.length} · 已起草 {draftedCount} · 仅草稿审校，不自动外发
+        <Text style={[typography.caption1, { color: colors.textMuted, flex: 1, minWidth: 160 }]}>
+          已定稿 {approvedCount}/{students.length} · 已起草 {draftedCount} · 仅草稿，不外发
         </Text>
+        {batchProgress ? (
+          <Pressable
+            onPress={() => {
+              batchCancelRef.current = true;
+            }}
+            style={[styles.inlineBtn, { backgroundColor: colors.dangerSoft, borderColor: colors.danger }]}>
+            <ActivityIndicator size="small" color={colors.danger} />
+            <Text style={[typography.caption2, { color: colors.danger, fontWeight: '600' }]}>
+              {batchProgress.done}/{batchProgress.total} · 停止
+            </Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            disabled={busy || Boolean(aiBusyName)}
+            onPress={handleBatchAiTrigger}
+            style={[styles.inlineBtn, { backgroundColor: colors.accentSoft, borderColor: colors.accentBorder }]}>
+            <SymbolIcon name="sparkles" size={12} color={colors.accent} />
+            <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+              批量 AI 生成
+            </Text>
+          </Pressable>
+        )}
       </View>
+
+      {/* Tone & Length selectors for AI comments */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+        {(
+          [
+            { id: 'warm', label: '语气：温暖平实' },
+            { id: 'strict', label: '语气：严谨鼓励' },
+          ] as const
+        ).map((t) => {
+          const on = tone === t.id;
+          return (
+            <Pressable
+              key={t.id}
+              onPress={() => {
+                triggerSelectionHaptic();
+                setTone(t.id);
+              }}
+              style={[
+                styles.chipBtn,
+                {
+                  backgroundColor: on ? colors.accentSoft : colors.surface,
+                  borderColor: on ? colors.accentBorder : colors.border,
+                },
+              ]}>
+              <Text style={[typography.caption2, { color: on ? colors.accent : colors.textMuted, fontWeight: on ? '600' : '400' }]}>
+                {t.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+        {(
+          [
+            { id: 'short', label: '简短 ~95字' },
+            { id: 'standard', label: '标准 ~140字' },
+          ] as const
+        ).map((l) => {
+          const on = lengthMode === l.id;
+          return (
+            <Pressable
+              key={l.id}
+              onPress={() => {
+                triggerSelectionHaptic();
+                setLengthMode(l.id);
+              }}
+              style={[
+                styles.chipBtn,
+                {
+                  backgroundColor: on ? colors.surfaceSoft : colors.surface,
+                  borderColor: on ? colors.borderStrong : colors.border,
+                },
+              ]}>
+              <Text style={[typography.caption2, { color: on ? colors.text : colors.textMuted, fontWeight: on ? '600' : '400' }]}>
+                {l.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
 
       <SearchField value={search} onChangeText={setSearch} placeholder="搜学生姓名" />
 
@@ -2047,60 +2747,79 @@ export function CommentsStudioView({
             没有符合条件的学生
           </Text>
         ) : (
-          filtered.map((st, idx) => {
-            const len = String(st.comment || '').replace(/\s+/g, '').length;
-            const richTone =
-              st.richness === '充足' ? 'success' : st.richness === '适中' ? 'neutral' : 'warning';
-            return (
-              <Pressable
-                key={st.name}
-                onPress={() => {
-                  triggerLightHaptic();
-                  setEditingName(st.name);
-                  setDraftText(st.comment || '');
-                }}
-                style={[
-                  styles.memberRow,
-                  {
-                    paddingVertical: 10,
-                    borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: colors.separator,
-                  },
-                ]}>
-                <View style={{ flex: 1, gap: 3 }}>
-                  <View style={styles.inlineRow}>
-                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                      {st.name}
+          <>
+            {pagedComments.visibleItems.map((st, idx) => {
+              const len = String(st.comment || '').replace(/\s+/g, '').length;
+              const richTone =
+                st.richness === '充足' ? 'success' : st.richness === '适中' ? 'neutral' : 'warning';
+              return (
+                <Pressable
+                  key={st.name}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setEditingName(st.name);
+                    setDraftText(st.comment || '');
+                  }}
+                  style={[
+                    styles.memberRow,
+                    {
+                      paddingVertical: 10,
+                      borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                      borderTopColor: colors.separator,
+                    },
+                  ]}>
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <View style={styles.inlineRow}>
+                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                        {st.name}
+                      </Text>
+                      {st.richness ? <Pill label={st.richness} tone={richTone} /> : null}
+                      {st.lowEvidence ? <Pill label="证据偏少" tone="warning" /> : null}
+                      {st.approved ? <Pill label="已定稿" tone="success" /> : null}
+                    </View>
+                    <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                      {len > 0 ? st.comment : '待撰写评语'}
                     </Text>
-                    {st.richness ? <Pill label={st.richness} tone={richTone} /> : null}
-                    {st.approved ? <Pill label="已定稿" tone="success" /> : null}
                   </View>
-                  <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
-                    {len > 0 ? st.comment : '待撰写评语'}
-                  </Text>
-                </View>
-                {len > 0 ? (
-                  <Pressable
-                    accessibilityLabel={`复制 ${st.name} 评语`}
-                    hitSlop={8}
-                    onPress={() => void copyComment(st.name, st.comment)}
-                    style={[
-                      styles.deltaPillSm,
-                      {
-                        backgroundColor: colors.surfaceSoft,
-                        borderColor: colors.border,
-                        paddingHorizontal: 8,
-                        marginLeft: 8,
-                      },
-                    ]}>
-                    <Text style={[typography.caption2, { color: colors.text }]}>复制</Text>
-                  </Pressable>
-                ) : (
-                  <SymbolIcon name="chevron.right" size={12} color={colors.textDim} />
-                )}
-              </Pressable>
-            );
-          })
+                  {len > 0 ? (
+                    <Pressable
+                      accessibilityLabel={`复制 ${st.name} 评语`}
+                      hitSlop={8}
+                      onPress={() => void copyComment(st.name, st.comment)}
+                      style={[
+                        styles.deltaPillSm,
+                        {
+                          backgroundColor: colors.surfaceSoft,
+                          borderColor: colors.border,
+                          paddingHorizontal: 8,
+                          marginLeft: 8,
+                        },
+                      ]}>
+                      <Text style={[typography.caption2, { color: colors.text }]}>复制</Text>
+                    </Pressable>
+                  ) : (
+                    <SymbolIcon name="chevron.right" size={12} color={colors.textDim} />
+                  )}
+                </Pressable>
+              );
+            })}
+            <View style={{ paddingHorizontal: 10, paddingVertical: 6 }}>
+              <ListFoldFooter
+                totalCount={pagedComments.totalCount}
+                visibleCount={pagedComments.visibleCount}
+                initialSize={pagedComments.initialSize}
+                nextStep={pagedComments.nextStep}
+                hasMore={pagedComments.hasMore}
+                canCollapse={pagedComments.canCollapse}
+                currentPage={pagedComments.currentPage}
+                totalPages={pagedComments.totalPages}
+                unitLabel="人"
+                onLoadMore={pagedComments.nextPage}
+                onCollapse={pagedComments.prevPage}
+                onPageChange={pagedComments.goToPage}
+              />
+            </View>
+          </>
         )}
       </View>
 
@@ -2170,10 +2889,35 @@ export function CommentsStudioView({
             {/* Draft editor */}
             <View style={{ gap: 6 }}>
               <View style={styles.cardRow}>
-                <Text style={[typography.caption1, { color: colors.textMuted }]}>评语正文（建议 70–165 字）</Text>
-                <Text style={[typography.caption2, { color: colors.textDim }]}>
-                  {liveLint.length} 字
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                  评语正文（{liveLint.length} 字）
                 </Text>
+                <Pressable
+                  disabled={busy || Boolean(aiBusyName) || Boolean(batchProgress)}
+                  onPress={() =>
+                    void handleAiGenerateOne(editingStudent.name, draftText.trim().length > 0)
+                  }
+                  style={[
+                    styles.inlineBtn,
+                    {
+                      backgroundColor: colors.accentSoft,
+                      borderColor: colors.accentBorder,
+                      opacity: busy || Boolean(aiBusyName) || Boolean(batchProgress) ? 0.5 : 1,
+                    },
+                  ]}>
+                  {aiBusyName === editingStudent.name ? (
+                    <ActivityIndicator size="small" color={colors.accent} />
+                  ) : (
+                    <SymbolIcon name="sparkles" size={12} color={colors.accent} />
+                  )}
+                  <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                    {aiBusyName === editingStudent.name
+                      ? '生成中…'
+                      : draftText.trim().length > 0
+                        ? '换种句式'
+                        : 'AI 写评语'}
+                  </Text>
+                </Pressable>
               </View>
               <TextInput
                 value={draftText}

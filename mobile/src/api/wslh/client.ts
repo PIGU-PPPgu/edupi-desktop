@@ -15,6 +15,9 @@ import type {
   WslhFollowUp,
   WslhFollowUpMethod,
   WslhGradeImport,
+  WslhGrowthDownloadResult,
+  WslhGrowthPreflightResult,
+  WslhGrowthReportFileItem,
   WslhGrowthReportJob,
   WslhGrowthReviewContent,
   WslhGrowthReviewItem,
@@ -47,7 +50,9 @@ import type {
   WslhStudent,
   WslhStudentProfileBundle,
   WslhStudentTaskStatus,
+  WslhStudentTimelineResponse,
   WslhTaskType,
+  WslhTimelineFilter,
 } from './types';
 
 export const WSLH_BASE_URL = (
@@ -1142,8 +1147,22 @@ export const wslhApi = {
       }),
   },
 
-  // === Build 12: Native Growth Reports & Class Development Reports ===
+  // === Build 12 / M77: Native Growth Reports & Student Timeline ===
   growthReport: {
+    preflight: (params?: { classId?: string; termId?: string }) =>
+      callWslhCore<WslhGrowthPreflightResult>('growthReport.preflight', {
+        ...(params?.classId ? { classId: params.classId } : {}),
+        ...(params?.termId ? { termId: params.termId } : {}),
+      }),
+    create: (params: { classId?: string; className?: string; termId?: string; requestToken?: string }) =>
+      callWslhCore<WslhGrowthReportJob>('growthReport.create', params),
+    process: (params: { classId?: string; jobId: string; resume?: boolean }) =>
+      callWslhCore<WslhGrowthReportJob>('growthReport.process', params),
+    cancel: (jobId: string, classId?: string) =>
+      callWslhCore<WslhGrowthReportJob>('growthReport.cancel', {
+        jobId,
+        ...(classId ? { classId } : {}),
+      }),
     list: async (classId?: string): Promise<WslhGrowthReportJob[]> => {
       const res = await callWslhCore<
         WslhGrowthReportJob[] | { items?: WslhGrowthReportJob[]; nextCursor?: string }
@@ -1183,10 +1202,50 @@ export const wslhApi = {
         aiRequiresIndividualReview?: number;
         confirmedCount?: number;
       }>('growthReport.review.batchConfirm', params),
+    draft: (jobId: string, classId?: string) =>
+      callWslhCore<WslhGrowthDownloadResult>('growthReport.draft', {
+        jobId,
+        ...(classId ? { classId } : {}),
+      }),
     publish: (jobId: string, classId?: string) =>
       callWslhCore<WslhGrowthReportJob>('growthReport.publish', {
         jobId,
         ...(classId ? { classId } : {}),
+      }),
+    files: async (jobId: string, classId?: string): Promise<WslhGrowthReportFileItem[]> => {
+      const res = await callWslhCore<
+        WslhGrowthReportFileItem[] | { items?: WslhGrowthReportFileItem[] }
+      >('growthReport.files', {
+        jobId,
+        ...(classId ? { classId } : {}),
+      });
+      return Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+    },
+    download: (params: {
+      classId?: string;
+      jobId: string;
+      kind?: 'combined' | 'bundle' | 'student' | 'draft';
+      studentId?: string;
+    }) => callWslhCore<WslhGrowthDownloadResult>('growthReport.download', params),
+    markDeliveryInvoked: (params: { classId?: string; jobId: string; studentId: string }) =>
+      callWslhCore<{ success?: boolean }>('growthReport.delivery.markInvoked', params),
+    confirmDeliverySent: (params: { classId?: string; jobId: string; studentId: string }) =>
+      callWslhCore<{ success?: boolean }>('growthReport.delivery.confirmSent', params),
+  },
+
+  studentTimeline: {
+    list: (params: {
+      classId?: string;
+      studentId: string;
+      termId?: string;
+      filter?: WslhTimelineFilter;
+      cursor?: string;
+      limit?: number;
+    }) =>
+      callWslhCore<WslhStudentTimelineResponse>('studentTimeline.list', {
+        ...params,
+        filter: params.filter ?? 'all',
+        limit: params.limit ?? 30,
       }),
   },
 

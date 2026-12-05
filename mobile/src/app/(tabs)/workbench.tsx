@@ -119,7 +119,6 @@ export default function ArchiveScreen() {
   const memoriesCount = memoriesQuery.data?.length ?? 0;
   const templatesCount = (docTemplatesQuery.data ?? []).filter((t) => t.enabled).length;
   const recordingsCount = wslhRecordingsQuery.data?.items?.length ?? 0;
-  const noticesCount = wslhNoticesQuery.data?.length ?? 0;
   const pendingFactsCount = (factsQuery.data ?? []).filter(
     (f) => f.status === 'candidate' || f.status === 'held',
   ).length;
@@ -384,26 +383,6 @@ export default function ArchiveScreen() {
         <SectionHeader title="更多教学档案" />
         <GroupedList variant="flat">
           <Row
-            title="班务工具"
-            subtitle="积分 · 值日 · 排座 · 评语审校 · 家长会提词"
-            icon="person.3"
-            chevron
-            onPress={() => {
-              triggerLightHaptic();
-              router.push('/classroom-studio' as Href);
-            }}
-          />
-          <Row
-            title="作业联动"
-            subtitle="缺交与待订正 · 联动积分、变式卷与提醒草稿"
-            icon="arrow.triangle.branch"
-            chevron
-            onPress={() => {
-              triggerLightHaptic();
-              router.push('/homework-action' as Href);
-            }}
-          />
-          <Row
             title="云空间"
             subtitle="配额统计 · 去重 · 全文与公式检索 · 回收站"
             icon="icloud"
@@ -438,32 +417,15 @@ export default function ArchiveScreen() {
             chevron
             onPress={() => setInsightsOpen(true)}
           />
-          <Row
-            title="班级方案"
-            subtitle="成绩分析 · 座位表 · 值日安排"
-            icon="square.grid.2x2"
-            chevron
-            onPress={() => setClassroomOpen(true)}
-          />
           {wslh.linked ? (
-            <>
-              <Row
-                title="谈话录音库"
-                subtitle="家校谈话录音与文字转写"
-                icon="waveform"
-                value={recordingsCount > 0 ? `${recordingsCount} 条` : undefined}
-                chevron
-                onPress={() => setRecordingsOpen(true)}
-              />
-              <Row
-                title="通知模板库"
-                subtitle="常用家长通知模板"
-                icon="megaphone"
-                value={noticesCount > 0 ? `${noticesCount} 份` : undefined}
-                chevron
-                onPress={() => setNoticeLibraryOpen(true)}
-              />
-            </>
+            <Row
+              title="谈话录音库"
+              subtitle="家校谈话录音与文字转写"
+              icon="waveform"
+              value={recordingsCount > 0 ? `${recordingsCount} 条` : undefined}
+              chevron
+              onPress={() => setRecordingsOpen(true)}
+            />
           ) : null}
         </GroupedList>
       </View>
