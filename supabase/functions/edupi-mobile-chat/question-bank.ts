@@ -3,7 +3,7 @@
 // Credentials are persisted per workspace in `edupi.workspace_connectors` (`connector_id = "jyeoo" | "21cnjy"`).
 
 // deno-lint-ignore no-explicit-any
-type AdminDb = any;
+type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export type QuestionBankProviderId = "jyeoo" | "21cnjy";
 

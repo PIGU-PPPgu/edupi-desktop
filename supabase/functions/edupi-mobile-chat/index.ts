@@ -7125,8 +7125,8 @@ async function handlePost(request: Request): Promise<Response> {
     let schoolId = text(body.school_id, 160) || "";
     let schoolName: string | null = null;
     let teacherName: string | null = null;
-    let lastStatus = "ok";
-    let lastError: string | null = null;
+    const lastStatus = "ok";
+    const lastError: string | null = null;
 
     if (verifyFlag) {
       const check = await verifyZhixueCredentialsHttp({ token: rawToken, cookieHeader: rawCookie });

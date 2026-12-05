@@ -3,7 +3,7 @@
 // NEVER force rigid upfront templates or 7-section rubrics on Day 1!
 
 // deno-lint-ignore no-explicit-any
-type AdminDb = any;
+type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export type ClassroomAdaptationStage = "observing" | "adapting" | "tailored";
 

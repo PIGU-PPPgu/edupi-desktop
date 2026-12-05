@@ -4,7 +4,7 @@
 // Zero secrets leaked to clients or LLM prompts.
 
 // deno-lint-ignore no-explicit-any
-type AdminDb = any;
+type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export const ZHIXUE_SUBJECTS: readonly { code: string; name: string }[] = [
   { code: "01", name: "语文" },
