@@ -8,4 +8,4 @@ L5 主动就绪引擎全协议与交互闭环升级（Wave A）：补齐 `openai
 
 依赖安全加固：升级 `dompurify` 至 `3.5.1`（修复高危 `GHSA-hrxw-jjj6-2g2j` 与中危 `GHSA-qm7q-q8h9-jg8q`），更新已撤回的 Rust `pin-project-lite` 锁版本；npm 与 Rust 审计均清零。
 
-固定 Core `3d728404c719a37ea4ef7652a1e050b41541757b`。Windows 构建及验收继续按用户要求暂停。
+固定 Core `72e0df3e365ddc8c9c7283e1a33df3caec13c0a4`。Windows 构建及验收继续按用户要求暂停。

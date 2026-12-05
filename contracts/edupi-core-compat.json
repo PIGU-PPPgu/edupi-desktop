@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "3d728404c719a37ea4ef7652a1e050b41541757b",
+    "core_commit": "72e0df3e365ddc8c9c7283e1a33df3caec13c0a4",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:250939a63f78c9779ebb8c3758dd9f2208466e16f852151e4ace733fcfb02f86",
     "runtime_component_manifest_hash": "sha256:ae749a690af9c9943fc472519f0ab26ce4a4c755343479adbcb7b692f047ddcf",
@@ -302,5 +302,5 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/489",
     "https://github.com/PIGU-PPPgu/edupi/pull/490"
   ],
-  "change_note": "Pins merged Core main 3d728404 (PR #494 on top of PR #493 Wave C): Wave D pure-JS 16:9 .pptx (<a:tbl> & speaker notes) and real-formula .xlsx (strict function whitelist & formula-injection neutralization) generators with @xmldom/xmldom DOM readback and per-slide/note/sheet zero-student-name gates, dual-layer math verifier (deterministic arithmetic + isolated SymPy sandbox, supporting thousands separators), read-only 48-skill catalog & question-bank MCP bridge, and office pack builders (writer matrix 679 findings; both component manifests unchanged; zero new npm deps; external_send=false, fact_write=false)."
+  "change_note": "Pins merged Core main 72e0df3e (PR #495 on top of PR #494 Wave D): Wave E multi-week affair chains (exam_arc, parent_meeting_arc, weekly_rhythm with past-anchor refresh & exact per-anchor binding), 4-tier graduated autonomy (auto_task_low_risk hard-forbidden for parent_dm_reply/parent_meeting_pack/admin_followup_table), persistent Asia/Shanghai daily/monthly Token budget circuit breaker (with openai-responses reasoning-token accounting & CJK estimation), 3-role Drafter->Verifier->Critic review, cross-teacher-isolated checkpoint replay, and approval-gated zero-PII SKILL.md crystallization with per-teacher allowlist isolation & checklist prompt cues (writer matrix 679 findings, +0 delta; both component manifests unchanged; zero new npm deps; external_send=false, fact_write=false)."
 }

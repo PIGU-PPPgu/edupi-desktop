@@ -7,22 +7,30 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true, jsx: { runtime: "automatic" } });
 const {
   buildL5ContinueInChatPrompt,
+  buildL5RunCycleRequestBody,
   collectUnnotifiedL5PendingRuns,
   countL5StyleMemoryItems,
   EduPiL5ReadyInbox,
   extractDueDateFromSummary,
+  formatL5AutonomyTierLabel,
+  formatL5BudgetSummaryBadge,
   formatL5BulletSummary,
+  formatL5ChainSummaryLine,
   formatL5CostLabel,
+  formatL5CycleStatusNote,
   formatL5DeliverableCategoryLabel,
   formatL5LearnedPreferenceLabels,
   formatL5MathVerificationBadge,
   formatL5ModelStatusBadge,
   formatL5PerceptionBadge,
+  formatL5ReviewVerdictBadge,
   formatL5StructureLabel,
   formatL5ToneLabel,
   formatSpanDurationMs,
+  isL5CategoryAutoTaskAllowed,
   isSafeReadyPackDocxPath,
   notifyUnseenL5PendingRuns,
+  parseStrictPositiveBudgetInt,
   pollL5BackgroundNotificationsOnce,
   rememberNotifiedL5RunIds,
   resolveReadyPackDocxAction,
@@ -805,4 +813,278 @@ test("Wave D: renders PPT/Excel artifact buttons, honest math verification badge
   assert.match(html, /验算通过 3\/3/);
   assert.match(html, /家长会提纲设计/);
   assert.match(html, /题库参考 1/);
+});
+
+test("Wave E: formats autonomy tier/guardrail, budget badge, chain line, critic verdict, default-collapsed drawers & replay button", () => {
+  assert.equal(formatL5AutonomyTierLabel("off"), "关闭");
+  assert.equal(formatL5AutonomyTierLabel("suggest_only"), "仅建议");
+  assert.equal(formatL5AutonomyTierLabel("prepare_draft"), "预备草稿");
+  assert.equal(formatL5AutonomyTierLabel("auto_task_low_risk"), "自动建任务(低风险)");
+  assert.equal(formatL5AutonomyTierLabel("constructor"), "constructor");
+
+  // Strict integer parsing rejects partial-string truncation (decimals, exponents, trailing text)
+  assert.equal(parseStrictPositiveBudgetInt("10000"), 10000);
+  assert.equal(parseStrictPositiveBudgetInt(" 15000 "), 15000);
+  assert.equal(parseStrictPositiveBudgetInt("1000abc"), null);
+  assert.equal(parseStrictPositiveBudgetInt("10000.9"), null);
+  assert.equal(parseStrictPositiveBudgetInt("1e5"), null);
+  assert.equal(parseStrictPositiveBudgetInt("-5000"), null);
+  assert.equal(formatL5BudgetSummaryBadge([]), null);
+  assert.equal(formatL5BudgetSummaryBadge({}), null);
+
+  assert.equal(isL5CategoryAutoTaskAllowed("weekly_class_brief"), true);
+  assert.equal(isL5CategoryAutoTaskAllowed("lesson_prep"), true);
+  assert.equal(isL5CategoryAutoTaskAllowed("exam_prep_review"), true);
+  assert.equal(isL5CategoryAutoTaskAllowed("parent_dm_reply"), false);
+  assert.equal(isL5CategoryAutoTaskAllowed("parent_meeting_pack"), false);
+  assert.equal(isL5CategoryAutoTaskAllowed("admin_followup_table"), false);
+
+  assert.equal(
+    formatL5ReviewVerdictBadge({
+      roles: ["drafter", "verifier", "critic"],
+      mode: "deterministic",
+      verdict: "pass",
+      score: 100,
+      findings: [],
+      repairApplied: true,
+      repairRounds: 1,
+      summary: "ok",
+      external_send: false,
+      fact_write: false,
+    })?.label,
+    "审校通过·已去重"
+  );
+  assert.equal(
+    formatL5ReviewVerdictBadge({
+      roles: ["drafter", "verifier", "critic"],
+      mode: "deterministic",
+      verdict: "block",
+      score: 65,
+      findings: [],
+      repairApplied: false,
+      repairRounds: 0,
+      summary: "blocked",
+      external_send: false,
+      fact_write: false,
+    })?.isWarn,
+    true
+  );
+
+  const chainLine = formatL5ChainSummaryLine({
+    chainId: "c1",
+    teacherId: "t1",
+    arcType: "exam_arc",
+    title: "函数单元测验",
+    anchorDate: "2026-12-12",
+    status: "active",
+    stages: [],
+    completedStages: 1,
+    totalStages: 4,
+    nextUpcomingStage: {
+      stageKey: "post_review",
+      label: "考后讲评",
+      category: "exam_prep_review",
+      offsetDays: 2,
+      targetDate: "2026-12-14",
+      status: "pending",
+      updatedAt: "2026-12-05T00:00:00Z",
+    },
+    createdAt: "2026-12-05T00:00:00Z",
+    updatedAt: "2026-12-05T00:00:00Z",
+  });
+  assert.equal(chainLine, "函数单元测验 1/4 · 下一步：考后讲评（2026-12-14）");
+
+  const circuitBadge = formatL5BudgetSummaryBadge({
+    teacherId: "t1",
+    shanghaiDay: "2026-12-05",
+    shanghaiMonth: "2026-12",
+    config: { dailyTokenCap: 10000, monthlyTokenCap: 100000, dailyStrongCallCap: 10, degradeToCheapAtPct: 80 },
+    dailyTokensUsed: 10000,
+    dailyRemainingTokens: 0,
+    dailyUsagePct: 100,
+    monthlyTokensUsed: 10000,
+    monthlyRemainingTokens: 90000,
+    monthlyUsagePct: 10,
+    dailyStrongCallsUsed: 2,
+    dailyStrongCallsRemaining: 8,
+    dailyCostRmb: 0.05,
+    monthlyCostRmb: 0.05,
+    effectiveAction: "deterministic_local",
+    budgetCircuitOpen: true,
+    degradedToCheap: false,
+    reason: "daily_token_cap_exceeded",
+    external_send: false,
+    fact_write: false,
+  });
+  assert.equal(circuitBadge?.label, "预算熔断");
+  assert.equal(circuitBadge?.isWarn, true);
+
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        autonomyPolicies: [
+          { category: "weekly_class_brief", tier: "prepare_draft", autoTaskAllowed: true, note: "", updatedAt: null },
+        ],
+        budgetStatus: {
+          teacherId: "t1",
+          shanghaiDay: "2026-12-05",
+          shanghaiMonth: "2026-12",
+          config: { dailyTokenCap: 10000, monthlyTokenCap: 100000, dailyStrongCallCap: 10, degradeToCheapAtPct: 80 },
+          dailyTokensUsed: 10000,
+          dailyRemainingTokens: 0,
+          dailyUsagePct: 100,
+          monthlyTokensUsed: 10000,
+          monthlyRemainingTokens: 90000,
+          monthlyUsagePct: 10,
+          dailyStrongCallsUsed: 1,
+          dailyStrongCallsRemaining: 9,
+          dailyCostRmb: 0.01,
+          monthlyCostRmb: 0.01,
+          effectiveAction: "deterministic_local",
+          budgetCircuitOpen: true,
+          degradedToCheap: false,
+          reason: "daily_token_cap_exceeded",
+          external_send: false,
+          fact_write: false,
+        },
+        skillProposals: [
+          {
+            proposalId: "sp-1",
+            teacherId: "t1",
+            slug: "teacher-wk-1",
+            title: "周报精炼规范",
+            category: "weekly_class_brief",
+            description: "d",
+            skillMarkdown: "---\nname: x\n---",
+            evidenceSummary: "e",
+            sourceMemoryIds: [1],
+            sourceKind: "feedback_cluster",
+            status: "proposed",
+            activeFilePath: null,
+            piiCheckPassed: true,
+            createdAt: "2026-12-05T00:00:00Z",
+            updatedAt: "2026-12-05T00:00:00Z",
+          },
+        ],
+        pendingApprovals: [
+          {
+            ...sampleInbox().pendingApprovals[0],
+            suspendPayload: {
+              ...sampleInbox().pendingApprovals[0].suspendPayload,
+              autonomyMode: "suggest_only",
+              budgetCircuitOpen: true,
+              replayedFromRunId: "l5-run-000",
+              reviewReport: {
+                roles: ["drafter", "verifier", "critic"],
+                mode: "deterministic",
+                verdict: "revise_suggested",
+                score: 90,
+                findings: [],
+                repairApplied: false,
+                repairRounds: 0,
+                summary: "建议补充具体动作",
+                external_send: false,
+                fact_write: false,
+              },
+              linkedChains: [
+                {
+                  chainId: "c1",
+                  teacherId: "t1",
+                  arcType: "exam_arc",
+                  title: "函数单元测验",
+                  anchorDate: "2026-12-12",
+                  status: "active",
+                  stages: [],
+                  completedStages: 1,
+                  totalStages: 4,
+                  nextUpcomingStage: {
+                    stageKey: "post_review",
+                    label: "考后讲评",
+                    category: "exam_prep_review",
+                    offsetDays: 2,
+                    targetDate: "2026-12-14",
+                    status: "pending",
+                    updatedAt: "2026-12-05T00:00:00Z",
+                  },
+                  createdAt: "2026-12-05T00:00:00Z",
+                  updatedAt: "2026-12-05T00:00:00Z",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    })
+  );
+  // Both new drawers are collapsed by default!
+  assert.match(html, /自治与预算 · 预算熔断/);
+  assert.match(html, /技能沉淀 1/);
+  assert.doesNotMatch(html, /aria-label="分级自治与 Token 预算"/);
+  assert.doesNotMatch(html, /aria-label="教学技能自沉淀审批"/);
+  // Card compact 1-line badges & replay button
+  assert.match(html, />建议微调</);
+  assert.match(html, />仅建议</);
+  assert.match(html, />预算熔断</);
+  assert.match(html, />重放</);
+  assert.match(html, /函数单元测验 1\/4 · 下一步：考后讲评（2026-12-14）/);
+
+  // Auto-task opt-in wiring & status note formatting (forbids private/parent/admin even if forged)
+  assert.deepEqual(buildL5RunCycleRequestBody([]), { action: "run_cycle" });
+  assert.deepEqual(
+    buildL5RunCycleRequestBody([
+      { category: "weekly_class_brief", tier: "prepare_draft" },
+      { category: "parent_dm_reply", tier: "auto_task_low_risk" },
+      { category: "parent_meeting_pack", tier: "auto_task_low_risk" },
+      { category: "admin_followup_table", tier: "auto_task_low_risk" },
+    ]),
+    { action: "run_cycle" }
+  );
+  assert.deepEqual(
+    buildL5RunCycleRequestBody([
+      { category: "weekly_class_brief", tier: "auto_task_low_risk" },
+    ]),
+    { action: "run_cycle", autoCommitLowRiskTask: true }
+  );
+  assert.deepEqual(formatL5CycleStatusNote({}), null);
+  assert.deepEqual(
+    formatL5CycleStatusNote({
+      autoCommittedTask: { taskId: "teacher-task-1", replayed: false, artifacts: [{}, {}], warnings: [] },
+    }),
+    {
+      text: "预判完成，已自动建任务（已关联 2 份成品，可撤销）",
+      tone: "ok",
+      taskId: "teacher-task-1",
+    }
+  );
+  assert.deepEqual(
+    formatL5CycleStatusNote({
+      autoCommittedTask: { taskId: "teacher-task-2", replayed: false, artifacts: [], warnings: ["missing"] },
+    }),
+    {
+      text: "预判完成，已自动建任务（可撤销）；部分成品关联失败",
+      tone: "warn",
+      taskId: "teacher-task-2",
+    }
+  );
+  assert.deepEqual(
+    formatL5CycleStatusNote({
+      autoCommittedTask: { taskId: "teacher-task-3", replayed: true, artifacts: [], warnings: [] },
+    }),
+    {
+      text: "预判完成（低风险任务已关联）",
+      tone: "ok",
+      taskId: "teacher-task-3",
+    }
+  );
+  assert.deepEqual(
+    formatL5CycleStatusNote({
+      autoCommittedTask: null,
+      autoCommittedTaskError: "云端工作区不自动创建本地 L5 任务",
+    }),
+    {
+      text: "预判完成（自动建任务失败：云端工作区不自动创建本地 L5 任务）",
+      tone: "warn",
+    }
+  );
 });

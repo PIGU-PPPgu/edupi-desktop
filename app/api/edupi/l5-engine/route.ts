@@ -17,6 +17,7 @@ import {
   fetchL5EngineInbox,
   fetchL5EngineTrace,
   L5_ARTIFACT_FILENAME_RE,
+  L5_AUTO_TASK_ALLOWED_CATEGORIES,
   l5ArtifactContentType,
   postL5EngineAction,
   type L5EngineInboxSnapshot,
@@ -51,6 +52,135 @@ const ALLOWED_DELIVERABLE_CATEGORIES = new Set([
   "weekly_class_brief",
 ]);
 const ALLOWED_MEMORY_SCOPES = new Set(["global", ...ALLOWED_DELIVERABLE_CATEGORIES]);
+const ALLOWED_AUTONOMY_TIERS = new Set([
+  "off",
+  "suggest_only",
+  "prepare_draft",
+  "auto_task_low_risk",
+]);
+const ALLOWED_AUTO_TASK_CATEGORIES = new Set<string>(L5_AUTO_TASK_ALLOWED_CATEGORIES);
+const ALLOWED_CHAIN_OPERATIONS = new Set([
+  "skip_stage",
+  "complete_stage",
+  "reset_stage",
+  "suppress_chain",
+]);
+const ALLOWED_SKILL_OPERATIONS = new Set([
+  "propose",
+  "approve",
+  "reject",
+  "disable",
+  "delete",
+]);
+const SAFE_SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+
+function sanitizeSkillProposalsForResponse(raw: unknown): unknown {
+  if (!Array.isArray(raw)) return raw;
+  return raw.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const rec = item as Record<string, unknown>;
+    const slug = typeof rec.slug === "string" && SAFE_SKILL_SLUG_RE.test(rec.slug) ? rec.slug : null;
+    const active =
+      rec.status === "approved" && typeof rec.activeFilePath === "string" && rec.activeFilePath.trim() && slug
+        ? `${slug}/SKILL.md`
+        : null;
+    return { ...rec, activeFilePath: active };
+  });
+}
+
+function sanitizeSingleSkillProposalForResponse(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const arr = sanitizeSkillProposalsForResponse([raw]) as unknown[];
+  return arr[0];
+}
+
+function sanitizeSuspendPayloadArtifacts(
+  sp: Record<string, unknown>,
+  allowedDir: string | null
+): Record<string, unknown> {
+  return {
+    ...sp,
+    readyPackDocxPath: sanitizeArtifactPath(
+      sp.readyPackDocxPath as string | null | undefined,
+      ".docx",
+      allowedDir
+    ),
+    readyPackPptxPath: sanitizeArtifactPath(
+      sp.readyPackPptxPath as string | null | undefined,
+      ".pptx",
+      allowedDir
+    ),
+    readyPackXlsxPath: sanitizeArtifactPath(
+      sp.readyPackXlsxPath as string | null | undefined,
+      ".xlsx",
+      allowedDir
+    ),
+    readyPackMarkdownPath: sanitizeArtifactPath(
+      sp.readyPackMarkdownPath as string | null | undefined,
+      ".md",
+      allowedDir
+    ),
+  };
+}
+
+function isServerVerifiedAutoTaskEligible(sp: Record<string, unknown>): boolean {
+  if (sp.external_send !== false || sp.fact_write !== false) return false;
+  const elig =
+    sp.autoTaskEligibility &&
+    typeof sp.autoTaskEligibility === "object" &&
+    !Array.isArray(sp.autoTaskEligibility)
+      ? (sp.autoTaskEligibility as Record<string, unknown>)
+      : null;
+  if (
+    !elig ||
+    elig.eligible !== true ||
+    elig.external_send !== false ||
+    elig.fact_write !== false
+  ) {
+    return false;
+  }
+  if (sp.gvrVerified !== true) return false;
+  if (!Array.isArray(sp.deliverableTypes) || sp.deliverableTypes.length === 0) return false;
+  for (const cat of sp.deliverableTypes) {
+    if (typeof cat !== "string" || !ALLOWED_AUTO_TASK_CATEGORIES.has(cat)) return false;
+  }
+  if (!Array.isArray(elig.categories) || elig.categories.length === 0) return false;
+  for (const cat of elig.categories) {
+    if (typeof cat !== "string" || !ALLOWED_AUTO_TASK_CATEGORIES.has(cat)) return false;
+  }
+  if (sp.primaryCategory !== undefined && sp.primaryCategory !== null) {
+    if (typeof sp.primaryCategory !== "string" || !ALLOWED_AUTO_TASK_CATEGORIES.has(sp.primaryCategory)) {
+      return false;
+    }
+  }
+  if (sp.copyableDrafts !== undefined) {
+    if (!Array.isArray(sp.copyableDrafts)) return false;
+    for (const draft of sp.copyableDrafts) {
+      if (!draft || typeof draft !== "object" || Array.isArray(draft)) return false;
+      const dCat = (draft as Record<string, unknown>).category;
+      if (typeof dCat !== "string" || !ALLOWED_AUTO_TASK_CATEGORIES.has(dCat)) return false;
+    }
+  }
+  const math =
+    sp.mathVerification &&
+    typeof sp.mathVerification === "object" &&
+    !Array.isArray(sp.mathVerification)
+      ? (sp.mathVerification as Record<string, unknown>)
+      : null;
+  if (!math || math.ok !== true || math.mismatchCount !== 0) {
+    return false;
+  }
+  const review =
+    sp.reviewReport &&
+    typeof sp.reviewReport === "object" &&
+    !Array.isArray(sp.reviewReport)
+      ? (sp.reviewReport as Record<string, unknown>)
+      : null;
+  if (!review || (review.verdict !== "pass" && review.verdict !== "revise_suggested")) {
+    return false;
+  }
+  return true;
+}
 const ALLOWED_PREF_KINDS = new Set([
   "feedback_note",
   "tone",
@@ -372,7 +502,15 @@ export async function GET(request: Request) {
     const allowedReadyPacksDir =
       resolved.mode === "supervised" ? path.join(resolved.stateDir, "ready-packs") : null;
     const inbox = await fetchL5EngineInbox(clientOpts);
-    return NextResponse.json(sanitizeInboxArtifacts(inbox, allowedReadyPacksDir), {
+    const sanitizedInbox = sanitizeInboxArtifacts(inbox, allowedReadyPacksDir);
+    if (Array.isArray(sanitizedInbox.skillProposals)) {
+      sanitizedInbox.skillProposals = sanitizeSkillProposalsForResponse(
+        sanitizedInbox.skillProposals
+      ) as L5EngineInboxSnapshot["skillProposals"];
+    } else if (sanitizedInbox.skillProposals !== undefined) {
+      sanitizedInbox.skillProposals = undefined;
+    }
+    return NextResponse.json(sanitizedInbox, {
       headers: AUTONOMY_NO_STORE_HEADERS,
     });
   } catch (err) {
@@ -678,30 +816,101 @@ export async function POST(request: Request) {
         typeof cycleBody.suspendPayload === "object" &&
         !Array.isArray(cycleBody.suspendPayload)
       ) {
-        const sp = cycleBody.suspendPayload as Record<string, unknown>;
-        cycleBody.suspendPayload = {
-          ...sp,
-          readyPackDocxPath: sanitizeArtifactPath(
-            sp.readyPackDocxPath as string | null | undefined,
-            ".docx",
-            allowedDir
-          ),
-          readyPackPptxPath: sanitizeArtifactPath(
-            sp.readyPackPptxPath as string | null | undefined,
-            ".pptx",
-            allowedDir
-          ),
-          readyPackXlsxPath: sanitizeArtifactPath(
-            sp.readyPackXlsxPath as string | null | undefined,
-            ".xlsx",
-            allowedDir
-          ),
-          readyPackMarkdownPath: sanitizeArtifactPath(
-            sp.readyPackMarkdownPath as string | null | undefined,
-            ".md",
-            allowedDir
-          ),
-        };
+        const sanitizedSp = sanitizeSuspendPayloadArtifacts(
+          cycleBody.suspendPayload as Record<string, unknown>,
+          allowedDir
+        );
+        cycleBody.suspendPayload = sanitizedSp;
+
+        // Opt-in low-risk local auto-task commit (strictly undoable local single-writer, NEVER cloud, NEVER external_send).
+        if (
+          body.autoCommitLowRiskTask === true &&
+          result.status === 200 &&
+          cycleBody.ok === true &&
+          cycleBody.status === "suspended" &&
+          typeof cycleBody.runId === "string" &&
+          cycleBody.runId.trim().length > 0 &&
+          isServerVerifiedAutoTaskEligible(sanitizedSp)
+        ) {
+          try {
+            const scope = await captureEducationWriteScope(request);
+            if (scope.mode === "cloud") {
+              cycleBody.autoCommittedTask = null;
+              cycleBody.autoCommittedTaskError = "云端工作区不自动创建本地 L5 任务";
+            } else {
+              const autoRunId = cycleBody.runId.trim();
+              const clientUuid = deterministicUuidForL5Run(autoRunId);
+              const taskId = `teacher-task-${clientUuid}`;
+              const summaryLines = Array.isArray(sanitizedSp.readySummary)
+                ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
+                : [];
+              const firstLine = (summaryLines[0] || "L5 低风险主动备货待办").replace(/^\[[^\]]+\]\s*/, "").trim();
+              const title = optString(firstLine, 160) || "L5 低风险主动备货待办";
+              const dueMatch = summaryLines.join(" ").match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+              const dueDate = dueMatch ? sanitizeOptionalDate(dueMatch[1]) : null;
+              const artifactNames = [
+                sanitizedSp.readyPackDocxPath,
+                sanitizedSp.readyPackPptxPath,
+                sanitizedSp.readyPackXlsxPath,
+                sanitizedSp.readyPackMarkdownPath,
+              ]
+                .filter((p): p is string => typeof p === "string" && p.length > 0)
+                .map((p) => path.basename(p));
+              const note = [
+                `来源：L5 低风险自动建任务（可撤销，runId: ${autoRunId}，external_send=false）`,
+                ...(artifactNames.length > 0 ? [`已核验成品：${artifactNames.join(" / ")}`] : []),
+              ]
+                .join("\n")
+                .slice(0, 1000);
+              const task = {
+                task_id: taskId,
+                title,
+                due_date: dueDate,
+                note,
+                preparation_source: null,
+              };
+              const sourceId = `desktop-task-create-${clientUuid}`;
+              const command = {
+                command_type: "create_task",
+                source: {
+                  source_id: sourceId,
+                  source_kind: "teacher_message",
+                  source_hash: taskBoardContentHash(task),
+                  evidence_ids: [`evidence-${sourceId}`],
+                },
+                task,
+              } as TaskBoardCommand;
+              const cmdRes = await issueTaskBoardCommand(command, {
+                envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
+              });
+              const artifactReg = await registerApprovedL5TaskArtifacts({
+                taskId,
+                clientUuid,
+                artifactNames,
+                clientOpts,
+              }).catch((regErr) => ({
+                artifacts: [],
+                warnings: [regErr instanceof Error ? regErr.message : "产物关联暂不可用"],
+              }));
+              cycleBody.autoCommittedTask = {
+                taskId,
+                title,
+                dueDate,
+                undoable: true,
+                idempotent: true,
+                created: !cmdRes.replayed,
+                replayed: Boolean(cmdRes.replayed),
+                artifacts: artifactReg.artifacts,
+                warnings: artifactReg.warnings,
+                external_send: false,
+              };
+            }
+          } catch (autoErr) {
+            cycleBody.autoCommittedTask = null;
+            cycleBody.autoCommittedTaskError =
+              autoErr instanceof Error ? autoErr.message : "低风险自动建任务暂不可用";
+          }
+        }
       }
       return NextResponse.json(cycleBody, {
         status: result.status,
@@ -958,6 +1167,287 @@ export async function POST(request: Request) {
         clientOpts
       );
       return NextResponse.json(result.body, {
+        status: result.status,
+        headers: AUTONOMY_NO_STORE_HEADERS,
+      });
+    }
+
+    if (action === "set_autonomy") {
+      const category = optString(body.category, 64);
+      const tier = optString(body.tier, 32);
+      const note = optString(body.note, 240);
+      if (!category || !ALLOWED_DELIVERABLE_CATEGORIES.has(category)) {
+        return NextResponse.json(
+          { ok: false, error: "无效的备货类别", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (!tier || !ALLOWED_AUTONOMY_TIERS.has(tier)) {
+        return NextResponse.json(
+          { ok: false, error: "无效的自治档位", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (tier === "auto_task_low_risk" && !ALLOWED_AUTO_TASK_CATEGORIES.has(category)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "该类别涉及家长沟通或教务上报，严禁开启低风险自动建任务",
+            external_send: false,
+            fact_write: false,
+          },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const result = await postL5EngineAction(
+        "/autonomy",
+        { category, tier, ...(note ? { note } : {}) },
+        clientOpts
+      );
+      return NextResponse.json(result.body, {
+        status: result.status,
+        headers: AUTONOMY_NO_STORE_HEADERS,
+      });
+    }
+
+    if (action === "update_budget") {
+      const patch: Record<string, number> = {};
+      const bounds: Array<[string, number, number]> = [
+        ["dailyTokenCap", 1000, 50_000_000],
+        ["monthlyTokenCap", 1000, 500_000_000],
+        ["dailyStrongCallCap", 0, 5000],
+        ["degradeToCheapAtPct", 10, 100],
+      ];
+      for (const [key, min, max] of bounds) {
+        if (body[key] === undefined) continue;
+        const n = parseStrictSafeInt(body[key]);
+        if (n === null || n < min || n > max) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: `预算参数 ${key} 需为 ${min}～${max} 之间的整数`,
+              external_send: false,
+              fact_write: false,
+            },
+            { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+        patch[key] = n;
+      }
+      if (Object.keys(patch).length === 0) {
+        return NextResponse.json(
+          { ok: false, error: "至少需要提供一个预算配置项", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (
+        patch.dailyTokenCap !== undefined &&
+        patch.monthlyTokenCap !== undefined &&
+        patch.monthlyTokenCap < patch.dailyTokenCap
+      ) {
+        return NextResponse.json(
+          { ok: false, error: "月度 Token 上限不能低于每日上限", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const result = await postL5EngineAction("/budget", patch, clientOpts);
+      return NextResponse.json(result.body, {
+        status: result.status,
+        headers: AUTONOMY_NO_STORE_HEADERS,
+      });
+    }
+
+    if (action === "manage_chain") {
+      const operation = optString(body.operation, 32);
+      const chainId = optString(body.chainId, 160);
+      const stageKey = optString(body.stageKey, 80);
+      if (!chainId || !operation || !ALLOWED_CHAIN_OPERATIONS.has(operation)) {
+        return NextResponse.json(
+          { ok: false, error: "需要有效的 chainId 与操作类型", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (operation !== "suppress_chain" && !stageKey) {
+        return NextResponse.json(
+          { ok: false, error: "阶段操作需要提供 stageKey", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const result = await postL5EngineAction(
+        "/chains",
+        { action: operation, chainId, ...(stageKey ? { stageKey } : {}) },
+        clientOpts
+      );
+      return NextResponse.json(result.body, {
+        status: result.status,
+        headers: AUTONOMY_NO_STORE_HEADERS,
+      });
+    }
+
+    if (action === "replay_run") {
+      const sourceRunId = optString(body.sourceRunId, 160);
+      if (!sourceRunId) {
+        return NextResponse.json(
+          { ok: false, error: "需要有效的 sourceRunId", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const replayPayload: Record<string, unknown> = { sourceRunId };
+      const runId = optString(body.runId, 120);
+      const revisionFeedback = optString(body.revisionFeedback, 800);
+      if (runId) replayPayload.runId = runId;
+      if (revisionFeedback) replayPayload.revisionFeedback = revisionFeedback;
+      if (typeof body.renderDocx === "boolean") replayPayload.renderDocx = body.renderDocx;
+      if (body.questionBankContext !== undefined) {
+        const sanitizedQb = sanitizeQuestionBankContextInput(body.questionBankContext);
+        if (!sanitizedQb) {
+          return NextResponse.json(
+            { ok: false, error: "无效的题库只读上下文", external_send: false, fact_write: false },
+            { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+        replayPayload.questionBankContext = sanitizedQb;
+      }
+      const result = await postL5EngineAction("/replay", replayPayload, clientOpts);
+      const allowedDir = allowedReadyPacksDirForCurrentConfig();
+      const replayBody: Record<string, unknown> = { ...result.body };
+      if (
+        replayBody.suspendPayload &&
+        typeof replayBody.suspendPayload === "object" &&
+        !Array.isArray(replayBody.suspendPayload)
+      ) {
+        replayBody.suspendPayload = sanitizeSuspendPayloadArtifacts(
+          replayBody.suspendPayload as Record<string, unknown>,
+          allowedDir
+        );
+      }
+      return NextResponse.json(replayBody, {
+        status: result.status,
+        headers: AUTONOMY_NO_STORE_HEADERS,
+      });
+    }
+
+    if (action === "manage_skill") {
+      const operation = optString(body.operation, 24);
+      if (!operation || !ALLOWED_SKILL_OPERATIONS.has(operation)) {
+        return NextResponse.json(
+          { ok: false, error: "不支持的技能操作类型", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const payload: Record<string, unknown> = { action: operation };
+      if (operation === "propose") {
+        if (body.category !== undefined && body.category !== null && typeof body.category !== "string") {
+          return NextResponse.json(
+            { ok: false, error: "无效的技能作用域类别", external_send: false, fact_write: false },
+            { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+        const rawCat = typeof body.category === "string" && body.category.trim() ? optString(body.category, 64) : undefined;
+        if (rawCat !== undefined && !ALLOWED_MEMORY_SCOPES.has(rawCat)) {
+          return NextResponse.json(
+            { ok: false, error: "无效的技能作用域类别", external_send: false, fact_write: false },
+            { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+        if (rawCat) payload.category = rawCat;
+        const title = optString(body.title, 80);
+        const description = optString(body.description, 240);
+        if (title) payload.title = title;
+        if (description) payload.description = description;
+        if (body.rules !== undefined) {
+          if (!Array.isArray(body.rules) || body.rules.length === 0 || body.rules.length > 12) {
+            return NextResponse.json(
+              { ok: false, error: "规则条目需为 1～12 条文本", external_send: false, fact_write: false },
+              { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+            );
+          }
+          const rules = body.rules
+            .map((r) => optString(r, 240))
+            .filter((r): r is string => Boolean(r && r.length >= 2));
+          if (rules.length === 0) {
+            return NextResponse.json(
+              { ok: false, error: "至少需要 1 条有效规则文本", external_send: false, fact_write: false },
+              { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+            );
+          }
+          payload.rules = rules;
+        }
+      } else {
+        const proposalId = optString(body.proposalId, 120);
+        if (!proposalId) {
+          return NextResponse.json(
+            { ok: false, error: "需要有效的 proposalId", external_send: false, fact_write: false },
+            { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+        payload.proposalId = proposalId;
+      }
+      const result = await postL5EngineAction("/skills", payload, clientOpts);
+      const skillBody: Record<string, unknown> = { ...result.body };
+      if (skillBody.proposal !== undefined) {
+        skillBody.proposal = sanitizeSingleSkillProposalForResponse(skillBody.proposal);
+      }
+      if (Array.isArray(skillBody.proposals)) {
+        skillBody.proposals = sanitizeSkillProposalsForResponse(skillBody.proposals);
+      }
+      if (Array.isArray(skillBody.createdProposals)) {
+        skillBody.createdProposals = sanitizeSkillProposalsForResponse(skillBody.createdProposals);
+      }
+      return NextResponse.json(skillBody, {
+        status: result.status,
+        headers: AUTONOMY_NO_STORE_HEADERS,
+      });
+    }
+
+    if (action === "distill_preferences") {
+      if (!Array.isArray(body.cues) || body.cues.length === 0 || body.cues.length > 20) {
+        return NextResponse.json(
+          { ok: false, error: "习惯线索需为 1～20 条文本", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const cues = body.cues
+        .map((c) => optString(c, 400))
+        .filter((c): c is string => Boolean(c && c.length >= 2));
+      if (cues.length === 0) {
+        return NextResponse.json(
+          { ok: false, error: "未检测到有效习惯线索文本", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (body.category !== undefined && body.category !== null && typeof body.category !== "string") {
+        return NextResponse.json(
+          { ok: false, error: "无效的蒸馏作用域类别", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const rawCat = typeof body.category === "string" && body.category.trim() ? optString(body.category, 64) : undefined;
+      if (rawCat !== undefined && !ALLOWED_MEMORY_SCOPES.has(rawCat)) {
+        return NextResponse.json(
+          { ok: false, error: "无效的蒸馏作用域类别", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const title = optString(body.title, 80);
+      const result = await postL5EngineAction(
+        "/preferences/distill",
+        {
+          cues,
+          ...(rawCat ? { category: rawCat } : {}),
+          ...(body.createProposal === true ? { createProposal: true } : {}),
+          ...(title ? { title } : {}),
+        },
+        clientOpts
+      );
+      const distillBody: Record<string, unknown> = { ...result.body };
+      if (distillBody.proposal !== undefined) {
+        distillBody.proposal = sanitizeSingleSkillProposalForResponse(distillBody.proposal);
+      }
+      if (Array.isArray(distillBody.proposals)) {
+        distillBody.proposals = sanitizeSkillProposalsForResponse(distillBody.proposals);
+      }
+      return NextResponse.json(distillBody, {
         status: result.status,
         headers: AUTONOMY_NO_STORE_HEADERS,
       });
