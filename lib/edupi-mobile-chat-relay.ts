@@ -135,8 +135,8 @@ async function executeClaimedTurn(
 
   try {
     const localSessionId = relay.sessionMap.get(claimed.session_id) || claimed.session_id;
-    const wrapper = await startRpcSession(localSessionId, process.cwd());
-    relay.sessionMap.set(claimed.session_id, wrapper.sessionId);
+    const { session: wrapper, realSessionId } = await startRpcSession(localSessionId, "", process.cwd());
+    relay.sessionMap.set(claimed.session_id, realSessionId);
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;

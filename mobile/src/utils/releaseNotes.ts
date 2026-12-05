@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 64;
+  return 65;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 65,
+    version: '1.0.0',
+    date: '2026-12-05',
+    title: '新增页面异常自动上报编号，同步专属 LaTeX 双版 PDF 与自动索引',
+    summary:
+      '页面遇到渲染异常时自动脱敏上报错误堆栈并显示短错误编号；配合云端更新，19 项已同步教学规范自动生效，支持一键编译学生版与教师解析版双 PDF、规范教案与紧凑选择题版式。',
+    highlights: [
+      {
+        icon: 'exclamationmark.shield',
+        title: '页面异常自动上报与错误编号',
+        desc: '遇到「页面遇到了一点小问题」或全局 JS 异常时自动脱敏上报堆栈并按指纹去重，界面展示可复制的短错误编号，方便直接定位具体组件行。',
+      },
+      {
+        icon: 'doc.on.doc',
+        title: '专属 LaTeX 模板同源双版 PDF',
+        desc: '云端 19 项教学规范不再被内置规则隐藏，支持直接编译 edupi-exam、edupi-handout（学生版 + 教师解析版双 PDF）与 edupi-lessonplan（自动核对课时分钟数）。',
+      },
+      {
+        icon: 'list.bullet.rectangle',
+        title: '修复选择题留白过大与模型空响应',
+        desc: '选择题不再误插大段解答空白，填空题留白收紧；优化 DeepSeek 结构化规划输出与空白 PDF 拦截。',
+      },
+      {
+        icon: 'arrow.triangle.2.circlepath',
+        title: '云空间自动增量索引与每日备份',
+        desc: '新生成或上传的 PDF/Word 每 15 分钟自动纳入检索，每日凌晨自动加密备份到云存储，本机钉钉待办/日程定时同步。',
+      },
+    ],
+  },
   {
     build_number: 64,
     version: '1.0.0',
