@@ -2011,6 +2011,29 @@
 - **未验证条件（明确边界）**：
   - `1.0.0 (66)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 安装实测：`classroom_comment_ai_generate` 真实模型评语输出质量、万事留痕线上 `studentTimeline.list` / `growthReport.preflight` 接口联调、排座底部折叠框手势与 2–6 列交互，以及自定义「每日高频」与小派全局沙箱控制。
 
+### M78：内测准入检查与跨租户 RLS 实测（P1）× 主干同步与 Dependabot 依赖修复（P2）（2026-12-05）
+- **状态**：**已实现待合并（`codex/mobile-rebuild-20261122` 基于 `origin/main` `7c13a8a4`）；WorkClaw RLS 加固迁移与 5 个单次内测邀请码已上线，双教师冷启动与跨租户隔离 6/6 实测通过并清零临时 QA 数据，两端 `npm audit` 归零且本地回归测试通过；待 PR 合入 `main` 后确认 GitHub Dependabot 重扫结果**。
+- **改动与操作清单**：
+  1. **全表 RLS 审计与加固（`supabase/migrations/20261205233000_edupi_harden_provision_rls.sql`）**：
+     - 审计 WorkClaw `edupi` schema 全部 `80` 张表：`anon` 权限全部为空；初始 `79/80` 已开 RLS，唯一缺口为服务端专用表 `edupi.workspace_provision_requests`。`pg_policies` 中仅公开只读元数据表 `app_releases`、`contract_versions` 使用 `USING (true)`，其余租户表均按 `edupi.is_workspace_member(workspace_id)`、`workspace_members` 成员关系或 `account_id = auth.uid()` 隔离。私有存储桶 `edupi-materials`（`public = false`）4 条策略（`SELECT`/`INSERT`/`UPDATE`/`DELETE`）均限定 `authenticated` + `workspace_members`。
+     - 新增增量迁移对 `edupi.workspace_provision_requests` 开启 RLS、回收 `PUBLIC`/`anon`/`authenticated` 全部权限并仅授予 `service_role`，已在 WorkClaw 上线，达成 **`80/80`（100%）全表 RLS 开启**。
+  2. **历史工作区盘点（只读未删）**：共 `32` 行，含 `1` 个真实主工作区（`03993cf6`，`52` 学生、`5` 工作室、`41` 材料、`50` 对话）、`1` 个可复用 QA 工作区（`30b06b1a`，`0` 学生、`10` 材料），以及 `30` 个 `2026-11-22`–`2026-12-01` 历史测试工作区（`24` `@edupi.test`、`5` `@edupi.local`、`1` `@example.invalid`，无真实外部教师邮箱），等待用户明确确认后再决定是否清理。
+  3. **内测邀请码与上手卡（`docs/guides/beta-teacher-quickstart.md`）**：
+     - 在 WorkClaw `edupi.beta_invite_codes` 新建 **5 个单次个人邀请码**（标签 `首批内测-教师1`–`首批内测-教师5`，`max_uses=1`、`used_count=0`、`voice_trial_limit=3`、`require_byok=true`、`is_active=true`、`expires_at=2027-01-19`，原始码仅在对话内交付、不写入 Git）；连同 `1` 个既有 `max_uses=10` 邀请码（`2026-12-30` 到期）共 `6` 条有效记录。
+     - 新增 3 分钟 TestFlight 内测上手卡 `docs/guides/beta-teacher-quickstart.md`。
+  4. **主干同步**：快进合并 `origin/main` 至 `7c13a8a4`（`38` 文件、`0` 冲突，含 Wave D `#545`、Wave E `#547`、macOS Desktop `v0.3.131` `#549`/`#550` 与 Dependabot `#542`/`#543`）；`supabase/functions/edupi-mobile-chat/` 仅含 `10` 处 `let→const` 清理，无行为变更。
+  5. **Dependabot 漏洞排查与精确修复（`package.json`、`package-lock.json`、`mobile/package.json`、`mobile/package-lock.json`）**：
+     - 核查 GitHub Dependabot 告警：原 `critical` `#54`、`high` `#57`/`#58`（`cross-spawn`）及 `#56`（`node-forge`）已由主干 PR `#542`/`#543` 于 `2026-12-05T13:28Z` 关闭；剩余 `4` 条开放告警均为 `minimatch`（`#60` root low、`#59` mobile low、`#53`/`#55` mobile medium）。
+     - 在 root `package.json` 补充 `"minimatch@11.0.9": "11.0.10"`，在 `mobile/package.json` 新增 `overrides`（`"minimatch@10.2.6": "11.0.10"`、`"minimatch@11.0.9": "11.0.10"`），精确更新两份 lockfile 中的 `minimatch` 条目至 `11.0.10`（`mobile/package-lock.json` 仅变动 `9` 行，保留全部 Metro/Babel peer 依赖）。
+- **验证证据（2026-12-05）**：
+  - **WorkClaw 双教师冷启动与跨租户 RLS 实测（`http://127.0.0.1:55321`，6/6 通过）**：使用临时 `max_uses=2` 邀请码 + 真实 `POST redeem_invite_code` + 官方 GoTrue 密码登录：① `PASS_0_RLS_COVERAGE` `80/80`；② `PASS_1_INVITE_REDEEM_AND_CAP` 教师 A/B 各自创建独立工作区，第 3 次兑换返回 `HTTP 400`；③ `PASS_2_COLD_START_UX` `mentor_pair=false`、`homeroom_quick_limit=6`，管理接口 `beta_admin`/`beta_invite_codes`/`beta_create_invite_code` 均返回 `HTTP 403`，`GET ?mode=ai_config` 返回 `has_custom_key=false`、`server_default_available=false`、`allow_server_default_llm=false`、`encrypted_at_rest=true`（`AES-256-GCM`）、`require_byok=true`、`voice_trial_remaining=3` 且无 `sk-` 泄漏；④ `PASS_3_ROSTER_AND_SANDBOX` 导入 `801班` 6 名合成学生后排座默认 `configured=false, groups=[]`，配置 `desk` `3×2` `balanced` 后落座 `6/6` 且 `confirmed=true`，教师 A 修改 `homeroom_quick_limit=3` 与 `mentor_pair=true` 不影响教师 B（保持 `6` / `false`）；⑤ `PASS_4_EDGE_CROSS_TENANT_BLOCKED` 伪造 `x-edupi-workspace-id` 访问教师 B 与主工作区 `03993cf6` 的 4 个 Edge 端点全部 `HTTP 403`（`8/8` 拦截）；⑥ `PASS_5_POSTGREST_AND_STORAGE_RLS` 直连 PostgREST JWT 查询 `10` 张租户表返回 `0` 条跨租户行、`7` 张敏感/管理表对 `authenticated`/`anon` 均 `401/403`、`anon` 读租户表被拒、跨租户 `INSERT`/`PATCH` `workspace_ui_config` 被拒（主工作区 `revision=1` 不变）、`storage.object/list` 查询 `03993cf6/` 为空/被拒。测后清理临时账号、工作区、兑换记录与临时邀请码（`REMAINING_QA_ROWS=0`）。
+  - **依赖一致性与安全审计**：root 与 `mobile` `npm ci --dry-run` 均通过；`mobile` 实跑 `npm ci --ignore-scripts --no-audit --no-fund`（`839` 包）通过；两端 `npm audit --json` 均为 `0`（`info/low/moderate/high/critical = 0`）；两份 lockfile 零残留 `minimatch >= 7` 非 `11.0.10` 条目；Node 成功加载 `minimatch@11.0.10`（含 `@typescript-eslint/typescript-estree` 嵌套版本）、`@expo/fingerprint`、`@react-native/babel-preset`、`@react-native/metro-config`。
+  - **静态检查与回归测试**：`mobile` `npx tsc --noEmit` `0` 错误，`npx eslint --max-warnings 0`（`classroom-studio.tsx`、`ListFoldFooter.tsx`、`SeatingPeekDock.tsx`、`HomeroomCustomizeSheet.tsx`）`0` 错误 `0` 警告；核心 Node 测试 **`30/30`** 通过（`supabase/contract-alignment.test.mjs` `10/10` 含已部署迁移字节未改、`m77-sandbox-and-studios.test.mjs` `5/5`、`m73-l4-and-space.test.mjs` `6/6`、`classroomStudioLogic.test.mjs` `8/8`、`ios-cloud-contract.test.mjs` `1/1`）；合入 Wave E Node 测试 `route.test.mjs` `7/7`、`EduPiL5ReadyInbox.test.mjs` `13/13`、`edupi-l5-daemon-supervisor.test.mjs` `5` 通过 / `1` 跳过（未提供 `EDUPI_L5_TEST_CORE_ROOT`）；Python `test_m73_doc_pipeline.py` `17` 通过 / `1` 跳过（本地无 TeX）；密钥与邀请码扫描（排除占位符 `EDUPI-XXXXXX`）`0` 命中。
+- **未验证条件（明确边界）**：
+  - 本次未重新打包或上传 TestFlight，继续使用已上传的 `1.0.0 (66)`；实体 iPhone 实测仍待安装后进行。
+  - Dependabot `#53`/`#55`/`#59`/`#60` 的自动关闭状态待本次 PR 合入 `main` 后由 GitHub 重扫确认。
+  - 31 个历史测试/QA 工作区保持未删状态，待用户确认后再处理。
+
 
 
 
