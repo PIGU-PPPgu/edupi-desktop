@@ -3,7 +3,11 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { shouldWakeCoreAtPackagedStart, wakePackagedCoreAtStartup } = require("./server-launcher.cjs");
+const {
+  shouldWakeCoreAtPackagedStart,
+  wakePackagedCoreAtStartup,
+  wakePackagedL5AtStartup,
+} = require("./server-launcher.cjs");
 
 const packaged = {
   NODE_ENV: "production",
@@ -166,4 +170,37 @@ test("readiness retry cancels a pending real sleep promptly", async () => {
   setTimeout(() => controller.abort(), 20);
   assert.equal(await pending, "cancelled");
   assert.ok(Date.now() - startedAt < 500);
+});
+
+test("wakePackagedL5AtStartup sends authenticated ?wake=1, respects opt-out, and degrades non-fatally", async () => {
+  const seen = [];
+  const token = "d".repeat(64);
+  const resReady = await wakePackagedL5AtStartup(
+    { ...packaged, PI_DESKTOP_API_TOKEN: token },
+    async (url, init) => {
+      seen.push({ url, method: init?.method, headers: init?.headers });
+      return Response.json({ ok: true, woke: true, connected: true });
+    }
+  );
+  assert.equal(resReady, "ready");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, "http://127.0.0.1:38472/api/edupi/l5-engine?wake=1");
+  assert.equal(seen[0].method, "GET");
+  assert.equal(seen[0].headers["x-pi-desktop-token"], token);
+  assert.equal(seen[0].headers.origin, "http://127.0.0.1:38472");
+  assert.equal(seen[0].headers["sec-fetch-site"], "same-origin");
+
+  let calledWhenDisabled = false;
+  const resSkipped = await wakePackagedL5AtStartup(
+    { ...packaged, EDUPI_L5_DISABLE_STARTUP_WAKE: "1" },
+    async () => {
+      calledWhenDisabled = true;
+      return Response.json({ ok: true, connected: true });
+    }
+  );
+  assert.equal(resSkipped, "skipped");
+  assert.equal(calledWhenDisabled, false);
+
+  const resDown = await wakePackagedL5AtStartup(packaged, async () => new Response(null, { status: 503 }));
+  assert.equal(resDown, "unavailable");
 });

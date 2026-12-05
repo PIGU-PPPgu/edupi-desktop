@@ -27,15 +27,48 @@ export function projectManagedWorkflow(run: PublicDynamicWorkflowRun): WorkflowV
 
 const MAX_PHASES = 12;
 const MAX_STEPS = 48;
+
+export const CORE_V2_TOOL_LABELS: Readonly<Record<string, string>> = {
+  edu_context_load: "按需载入教学规范",
+  edu_math_verify: "理科验算与课时核查",
+  edu_class_diagnose: "学情认知诊断",
+  edu_class_optimize: "排座与均衡分组",
+  edu_verify_and_repair: "自动核验与校准",
+  edu_artifact_deliver: "文档渲染与提前备稿",
+  edu_web_research: "合规教研检索",
+  edu_memory_and_rsi: "记忆溯源与习惯演进",
+};
+
 const TOOL_NAMES: Record<string, string> = {
   read: "读取", find: "查找", grep: "检索", ls: "浏览文件", bash: "运行命令",
   edit: "修改文件", write: "写入文件", edupi_make_document: "生成文档",
   edupi_make_ppt: "生成课件", edupi_create_task: "创建任务", edupi_update_task: "更新任务",
   edupi_prepare_task: "课前准备", memory_recall: "查阅记忆", memory_write: "记录记忆",
+  ...CORE_V2_TOOL_LABELS,
 };
 
-export function workflowToolName(name: string): string {
-  return TOOL_NAMES[name] ?? name.replace(/^edupi_/u, "").replaceAll("_", " ").slice(0, 48);
+export const CORE_V2_ACTION_LABELS: Readonly<Record<string, string>> = {
+  solve_equation: "解方程",
+  solve_system: "解方程组",
+  solve_inequality: "解不等式",
+  verify_step_chain: "分步推演验算",
+  check_equivalence: "代数等价核对",
+  check_exam_paper: "核对试卷分值与课时",
+  render_docx_report: "生成 Word 文档",
+  render_xlsx_workbook: "生成 Excel 表格",
+  render_pptx_deck: "生成 PPT 课件",
+  verify_artifact: "回读验真成品",
+  plan_anticipatory: "扫描校历提前备好",
+  solve_seating: "约束求解排座",
+  solve_groups: "均衡学习分组",
+  diagnose_mastery: "认知诊断薄弱链",
+};
+
+export function workflowToolName(name: string, input?: Record<string, unknown> | null): string {
+  const base = TOOL_NAMES[name] ?? name.replace(/^edupi_/u, "").replaceAll("_", " ").slice(0, 48);
+  const rawAction = input && typeof input.action === "string" ? input.action.trim() : "";
+  const actionLabel = rawAction ? CORE_V2_ACTION_LABELS[rawAction] : undefined;
+  return actionLabel && name in CORE_V2_TOOL_LABELS ? `${base} · ${actionLabel}` : base;
 }
 
 function toolCalls(message: AgentMessage): ToolCallContent[] {
@@ -88,7 +121,7 @@ export function projectWorkflowView(messages: readonly AgentMessage[], busy: boo
       if (status === "running") phaseRunning = true;
       if (status === "failed") phaseFailed = true;
       if (status === "interrupted") phaseInterrupted = true;
-      steps.push({ id: call.toolCallId, name: workflowToolName(call.toolName), toolName: call.toolName, status });
+      steps.push({ id: call.toolCallId, name: workflowToolName(call.toolName, call.input), toolName: call.toolName, status });
       if (steps.length > MAX_STEPS) steps.shift();
     }
     phases.push({ id: `wave-${index}`, name: calls.length === 1 ? steps[0].name : `${calls.length} 项操作`,

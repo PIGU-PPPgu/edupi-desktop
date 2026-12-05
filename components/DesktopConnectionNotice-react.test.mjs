@@ -59,6 +59,7 @@ async function fixture(t, { fullShell = false, enabled = true, desktop = true, i
     "@/lib/edupi-education-client": { readEduPiWorkspace: async () => ({ data: { workspace: "/synthetic-workspace" } }) },
     "./desktop": { WindowControls: Empty, useDesktopChrome: () => ({ isMacOS: false, dragRegionProps: {} }) },
     "./EduPiForeground": { EduPiForegroundProvider: ({ children }) => children },
+    "./EduPiL5ReadyInbox": { useEduPiL5BackgroundNotifications: noop },
     "./UpdateReminder": { UpdateReminder: ({ onOpenSettings }) => React.createElement("button", { onClick: onOpenSettings }, "Open settings") },
     // The settings shell now hosts preference pages through this slot. The
     // actual AppSettings component still owns the diagnostic action below.

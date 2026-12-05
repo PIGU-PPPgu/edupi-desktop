@@ -6,11 +6,11 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "fc89b3bc899a55b0fdad61b8f37e238d950f37c6",
+    "core_commit": "895a148032c197404ff0649ec2112559c1710812",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:9e2011b079292f9adb8be6ebfea670cbae8d9f04f5414f81121db542b26082a6",
-    "runtime_component_manifest_hash": "sha256:c872f949b8e79d65fc87d778744fb87345186bb6af62b97a6d42df53b27768be",
-    "runtime_schema_hash": "sha256:815da174d88273e2d8df1039fce600eff7999455c2a30af8ebdcfe1627fe1e2d"
+    "component_manifest_hash": "sha256:250939a63f78c9779ebb8c3758dd9f2208466e16f852151e4ace733fcfb02f86",
+    "runtime_component_manifest_hash": "sha256:ae749a690af9c9943fc472519f0ab26ce4a4c755343479adbcb7b692f047ddcf",
+    "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
     {
@@ -283,7 +283,24 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/462",
     "https://github.com/PIGU-PPPgu/edupi/pull/472",
     "https://github.com/PIGU-PPPgu/edupi-desktop/pull/508",
-    "https://github.com/PIGU-PPPgu/edupi/pull/473"
+    "https://github.com/PIGU-PPPgu/edupi/pull/473",
+    "https://github.com/PIGU-PPPgu/edupi/pull/474",
+    "https://github.com/PIGU-PPPgu/edupi/pull/475",
+    "https://github.com/PIGU-PPPgu/edupi/pull/476",
+    "https://github.com/PIGU-PPPgu/edupi/pull/477",
+    "https://github.com/PIGU-PPPgu/edupi/pull/478",
+    "https://github.com/PIGU-PPPgu/edupi/pull/479",
+    "https://github.com/PIGU-PPPgu/edupi/pull/480",
+    "https://github.com/PIGU-PPPgu/edupi/pull/482",
+    "https://github.com/PIGU-PPPgu/edupi/pull/481",
+    "https://github.com/PIGU-PPPgu/edupi/pull/483",
+    "https://github.com/PIGU-PPPgu/edupi/pull/484",
+    "https://github.com/PIGU-PPPgu/edupi/pull/485",
+    "https://github.com/PIGU-PPPgu/edupi/pull/486",
+    "https://github.com/PIGU-PPPgu/edupi/pull/487",
+    "https://github.com/PIGU-PPPgu/edupi/pull/488",
+    "https://github.com/PIGU-PPPgu/edupi/pull/489",
+    "https://github.com/PIGU-PPPgu/edupi/pull/490"
   ],
-  "change_note": "Pins merged Core fc89b3bc with the tested b60d4b29 tree: canonical recall answers, complete no-model receipt revalidation, built-in classroom grade/seating/duty services, and local account configuration. Normal R04 semantic release remains closed; signed installation and public rollout are separate acceptance gates. Published117/Core98 assets are unchanged."
+  "change_note": "Pins merged Core main 895a1480 (PR #493 on top of PR #492 Wave B): Wave C 6-category teacher deliverable engine (adding exam_prep_review, lesson_prep, parent_dm_reply, weekly_class_brief with pure-JS OOXML <w:tbl> tables and per-section zero-name readback), offline Chinese bigram + concept BM25 semantic style memory & TeacherStyleProfile CRUD (POST /preferences with linked memory_id cascade/rewrite across delete, scalar reset/override, and feedback supersede; clause- & negation-aware facet extraction; per-category memory retrieval), hardened fail-closed deterministic GVR (typed separate evidence buckets for class aggregates, individual scores, directional score/rank deltas, and top/bottom/ordinal ranks; superstring-safe tombstone checks; sanitized fixed Markdown/DOCX chrome and DM toneLabel), and writer matrix updated to 678 findings (both component manifests unchanged; external_send=false, fact_write=false)."
 }

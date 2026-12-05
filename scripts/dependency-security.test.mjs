@@ -341,7 +341,7 @@ test("Mermaid's resolved KaTeX API renders fractions, roots and matrices in both
 
 test("the complete lockfile excludes affected runtime and glob dependency versions", async () => {
   const lock = JSON.parse(await readFile(new URL("../package-lock.json", import.meta.url), "utf8"));
-  const patched = { next: ">=16.4.1", undici: ">=8.12.2", nodemailer: ">=10.1.4", "brace-expansion": "^1.1.21 || ^3.0.9 || >=5.0.12", dompurify: ">=3.4.17", sharp: ">=0.35.5", hono: ">=4.13.11", "ip-address": ">=10.7.4", zod: ">=4.6.6", "@modelcontextprotocol/client": ">=2.3.0", "@modelcontextprotocol/server": ">=2.3.0" };
+  const patched = { next: ">=16.4.1", undici: ">=8.12.2", nodemailer: ">=10.1.4", "brace-expansion": "^1.1.21 || ^3.0.9 || >=5.0.12", dompurify: ">=3.5.1", sharp: ">=0.35.5", hono: ">=4.13.11", "ip-address": ">=10.7.4", zod: ">=4.6.6", "@modelcontextprotocol/client": ">=2.3.0", "@modelcontextprotocol/server": ">=2.3.0" };
   for (const [location, entry] of Object.entries(lock.packages)) {
     const name = location.split("node_modules/").at(-1);
     assert.notEqual(name, "braces", `${location} restores the unpatched dependency`);
@@ -598,6 +598,12 @@ test("Pi 1.0.2 is pinned consistently and resolves secure packages without insta
   assert.ok(semver.gte(sdkRequire("undici/package.json").version, "8.12.2"));
   assert.ok(semver.gte(sdkRequire("brace-expansion/package.json").version, "5.0.12"));
   assert.ok(semver.gte(sdkRequire("minimatch/package.json").version, "10.2.6"));
+  assert.ok(semver.gte(sdkRequire("cross-spawn/package.json").version, "7.1.2"));
+  const crossSpawnEntries = Object.entries(lock.packages).filter(([location]) => location.endsWith("/cross-spawn"));
+  assert.ok(crossSpawnEntries.length > 0);
+  for (const [location, entry] of crossSpawnEntries) {
+    assert.ok(semver.gte(entry.version, "7.1.2"), `${location} resolved vulnerable cross-spawn@${entry.version}`);
+  }
   const sdk = await import("@earendil-works/pi-coding-agent");
   assert.equal(typeof sdk.createAgentSessionRuntime, "function");
   assert.equal(typeof sdk.createAgentSessionFromServices, "function");

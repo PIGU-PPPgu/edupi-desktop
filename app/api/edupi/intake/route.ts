@@ -12,6 +12,11 @@ import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { readVerifiedStagedMaterial } from "@/lib/edupi-material-recognition";
 import { contentHash } from "@/lib/edupi-education-intake";
 import { cloudMaterialIntakeIdentity } from "@/lib/edupi-cloud-intake";
+import {
+  buildCalendarOrTimetableIntakePerceptionEvents,
+  buildMaterialIntakePerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -154,16 +159,33 @@ export async function POST(request: Request) {
       const material = materialInput(body);
       const result = await withMaterialRecognitionLock(material.descriptor.staging_id, () => intakeRecognizedMaterial(material));
       const receipt = result.receipts[0] ?? null;
-      if (receipt && ["accepted", "modified"].includes(String(receipt.status))) settleStagedMaterial(material.descriptor.staging_id, "accepted_receipt");
+      if (receipt && ["accepted", "modified"].includes(String(receipt.status))) {
+        settleStagedMaterial(material.descriptor.staging_id, "accepted_receipt");
+        void emitL5PerceptionEvents([
+          buildMaterialIntakePerceptionEvent({
+            stagingId: material.descriptor.staging_id,
+            title: material.title,
+            kind: material.materialKind,
+            subject: material.subject,
+            classId: material.classId,
+            receipt: record(receipt),
+            lessonProposal: record(result.materialLessonProposal),
+          }),
+        ]).catch(() => {});
+      }
       return NextResponse.json({ receipt, receipts: result.receipts, recognition: result.recognition,
         scheduleNeedsReview: result.scheduleNeedsReview, materialReceivedOnly: true,
         ...(result.materialScheduleProposal ? { materialScheduleProposal: result.materialScheduleProposal } : {}),
         ...(result.materialLessonProposal ? { materialLessonProposal: result.materialLessonProposal } : {}), staged: listStagedMaterials() });
     }
-    const command = body.kind === "calendar" ? parseCalendarIntakeCommand(body)
-      : body.kind === "timetable" ? parseTimetableIntakeCommand(body)
+    const kind = body.kind === "calendar" ? "calendar"
+      : body.kind === "timetable" ? "timetable"
         : (() => { throw new EducationIntakeError("invalid_envelope", "不支持的教育导入类型。"); })();
+    const command = kind === "calendar" ? parseCalendarIntakeCommand(body) : parseTimetableIntakeCommand(body);
     const result = await issueEducationIntake(command);
+    void emitL5PerceptionEvents(
+      buildCalendarOrTimetableIntakePerceptionEvents({ kind, command, receipt: result.receipt })
+    ).catch(() => {});
     return NextResponse.json({ receipt: result.receipt });
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) return NextResponse.json({ error: "Education intake request is too large" }, { status: 413 });

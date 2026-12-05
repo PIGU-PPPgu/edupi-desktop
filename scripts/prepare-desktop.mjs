@@ -11,6 +11,7 @@ import { piPackageDirNames } from "./pi-packages.mjs";
 import { removeUnusedMuslNativePackages } from "./packaged-sharp.mjs";
 import { copyPackageClosure, copyPreparationDependencies } from "./preparation-runtime.mjs";
 import { copyRuntimeModelHostFiles } from "./runtime-model-host-files.mjs";
+import { stageL5EngineBundle, verifyStagedL5EngineBundle } from "./l5-engine-bundle-stage.mjs";
 import { cleanupStandaloneTraceLeak, planStandaloneTraceLeakCleanup } from "./desktop-trace-leak.mjs";
 import { verifyConsoleAssets } from "./verify-openconnector-console-assets.mjs";
 
@@ -362,8 +363,15 @@ if (overlong.length > 0) {
 const { binaryPath: nodeBinary, triple } = await bundleNodeRuntime();
 const coreBundle = await buildPackagedCoreBundle({ coreRoot: process.env.EDUPI_CORE_ROOT, desktopRoot: rootDir });
 await copyRuntimeModelHostFiles(coreBundle.sourceRoot, serverResourcesDir);
+const l5Bundle = await stageL5EngineBundle(coreBundle.sourceRoot, serverResourcesDir);
+if (l5Bundle.staged) {
+  await verifyStagedL5EngineBundle(serverResourcesDir, nodeBinary);
+}
 await verifyDesktopServerRuntime(serverResourcesDir);
 
 console.log(`Desktop server staged at ${serverResourcesDir}`);
 console.log(`Node runtime staged at ${nodeBinary} (${triple})`);
 console.log(`Core runtime staged at ${coreBundle.destinationRoot} (${coreBundle.files} files, ${coreBundle.coreCommit})`);
+if (l5Bundle.staged) {
+  console.log(`L5 engine bundle staged at ${l5Bundle.outfile} (${l5Bundle.bytes} bytes, ${l5Bundle.sha256})`);
+}

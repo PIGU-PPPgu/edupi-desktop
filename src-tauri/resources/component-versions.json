@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "appVersion": "0.3.125",
+  "appVersion": "0.3.130",
   "components": [
     {
       "id": "pi-agent-desktop",
       "repository": "PIGU-PPPgu/edupi-desktop",
-      "version": "0.3.125"
+      "version": "0.3.130"
     },
     {
       "id": "pi",

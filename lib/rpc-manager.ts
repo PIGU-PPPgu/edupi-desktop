@@ -41,6 +41,7 @@ import { createEduPiQrTool, createEduPiShowImageTool } from "./edupi-visual-tool
 import { createZhixueLoginGuard } from "./edupi-login-guard";
 import { createEduPiMutationGuard } from "./edupi-mutation-guard";
 import { createEduPiZhixueTools } from "./edupi-zhixue-bridge";
+import { createEduPiQuestionBankTools } from "./edupi-question-bank-tools";
 import { createWorkflowReadTools } from "./edupi-workflow-read-tools";
 import { matchingCapturedUserEntry, workflowChildPromptAllowed } from "./edupi-workflow-admission";
 import { parseComputerUseBridgeResult, type ComputerUseBridgeResult, type ComputerUseInput } from "./edupi-computer-use";
@@ -1707,6 +1708,10 @@ export async function startRpcSession(
         console.warn("EduPi teacher context is unavailable for this session");
       }
       const safeMode = isSafeModeEnabled();
+      if (!process.env.EDUPI_DESKTOP_RSI_URL?.trim()) {
+        const port = process.env.PORT?.trim() || "30141";
+        process.env.EDUPI_DESKTOP_RSI_URL = `http://127.0.0.1:${port}/api/edupi/rsi`;
+      }
       const educationSkillPath = sessionIsEduPiDataRoot ? prepareEducationResources(EDUPI_ROOT, EDUPI_CODE_ROOT, { copySkills: !safeMode }) : undefined;
       const builtinSkillPaths = safeMode && educationSkillPath ? builtinEducationSkillPaths() : [];
       const resourceOptions = {
@@ -1790,7 +1795,7 @@ export async function startRpcSession(
               || (existsSync(resolve(EDUPI_CODE_ROOT, "desktop", "zhixue-sync-worker.mjs"))
                 ? resolve(EDUPI_CODE_ROOT, "desktop", "zhixue-sync-worker.mjs")
                 : resolve(process.cwd(), "desktop", "zhixue-sync-worker.mjs")),
-          )] : []),
+          ), ...createEduPiQuestionBankTools(EDUPI_ROOT)] : []),
           ...(sessionIsEduPiCoreRoot && !sessionIsEduPiDataRoot ? [...createEduPiCalendarTools({ projectRoot: EDUPI_CODE_ROOT }), createStudentEventTool(EDUPI_CODE_ROOT), createMemoryWriteTool(EDUPI_CODE_ROOT), createMemoryForgetTool(EDUPI_CODE_ROOT), createEduPiTaskTool({ projectRoot: EDUPI_CODE_ROOT }), createEduPiClassroomTool({ projectRoot: EDUPI_CODE_ROOT }), createEduPiUpdateTaskTool({ projectRoot: EDUPI_CODE_ROOT })] : []),
         ],
       });

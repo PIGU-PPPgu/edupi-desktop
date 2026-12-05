@@ -60,12 +60,93 @@ export function prepareEducationResources(dataRoot = EDUPI_ROOT, codeRoot = EDUP
   process.env.EDUPI_CONFIG_DIR ||= existsSync(resolve(dataRoot, "config")) ? resolve(dataRoot, "config") : resolve(codeRoot, "config");
   return skillsDir;
 }
-const extensionPaths = allowedEducationExtensions(EDUPI_CODE_ROOT, [
+export const CORE_V2_MICROKERNEL_EXTENSION = "edupi_kernel.ts";
+export const CORE_V2_MICROKERNEL_EXTENSION_RELATIVE_PATH = "./extensions/edupi_kernel.ts";
+
+const LEGACY_EDUCATION_EXTENSIONS = [
   "auto_extract.ts", "calendar.ts", "consciousness.ts", "diagnosis.ts", "education_article.ts",
   "evolution_engine.ts", "execution_engine.ts", "layers.ts", "memory.ts", "onboarding.ts",
-  "parent_profiles.ts", "perception_l4.ts", "profiles.ts", "skill_router.ts", "subagent_consult.ts",
-  "subconscious.ts", "subject_knowledge.ts", "timetable.ts",
-]);
+  "parent_profiles.ts", "perception_l4.ts", "profiles.ts", "rsi_evolution.ts", "skill_router.ts",
+  "subagent_consult.ts", "subconscious.ts", "subject_knowledge.ts", "timetable.ts", "web_intelligence.ts",
+];
+
+function canonicalPath(filePath: string): string {
+  return existsSync(filePath) ? realpathSync(filePath) : resolve(filePath);
+}
+
+function configuredEducationExtensionNames(codeRoot: string): string[] | null {
+  const pkgFile = resolve(codeRoot, "package.json");
+  if (!existsSync(pkgFile)) return null;
+  try {
+    const pkg = JSON.parse(readFileSync(pkgFile, "utf8")) as { pi?: { extensions?: unknown } };
+    if (!Array.isArray(pkg?.pi?.extensions)) return null;
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of pkg.pi.extensions) {
+      if (typeof raw !== "string") continue;
+      const normalized = raw.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+      const match = /^extensions\/([^/]+)$/.exec(normalized);
+      if (!match) continue;
+      const name = match[1];
+      if (!name || name === "." || name === ".." || seen.has(name)) continue;
+      seen.add(name);
+      names.push(name);
+    }
+    return names.length > 0 ? names : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveEducationExtensionPaths(codeRoot = EDUPI_CODE_ROOT): string[] {
+  const configured = configuredEducationExtensionNames(codeRoot);
+  if (configured) return allowedEducationExtensions(codeRoot, configured);
+  const allowed = resourceFiles(codeRoot);
+  if (allowed) {
+    return allowedEducationExtensions(codeRoot, [CORE_V2_MICROKERNEL_EXTENSION, ...LEGACY_EDUCATION_EXTENSIONS]);
+  }
+  const extensionsDir = resolve(codeRoot, "extensions");
+  if (existsSync(extensionsDir) && !existsSync(resolve(extensionsDir, CORE_V2_MICROKERNEL_EXTENSION))) {
+    return allowedEducationExtensions(codeRoot, LEGACY_EDUCATION_EXTENSIONS);
+  }
+  return allowedEducationExtensions(codeRoot, [CORE_V2_MICROKERNEL_EXTENSION]);
+}
+
+export interface EducationMicrokernelRegistration {
+  code_root: string;
+  extension: string | null;
+  resolved_path: string | null;
+  registered_in_sessions: boolean;
+  extension_file_exists: boolean;
+  configured_extensions: number;
+  extension_paths: string[];
+}
+
+export function inspectEducationMicrokernel(codeRoot?: string | null): EducationMicrokernelRegistration {
+  const targetCodeRoot = codeRoot
+    ? resolve(codeRoot)
+    : process.env.EDUPI_CORE_ROOT
+      ? resolve(process.env.EDUPI_CORE_ROOT)
+      : EDUPI_CODE_ROOT;
+  const resolvedPaths = resolveEducationExtensionPaths(targetCodeRoot);
+  const memoryExtension = canonicalPath(resolve(targetCodeRoot, "extensions/memory.ts"));
+  const sessionPaths = resolvedPaths.filter(file => canonicalPath(file) !== memoryExtension);
+  const kernelPath = resolve(targetCodeRoot, "extensions", CORE_V2_MICROKERNEL_EXTENSION);
+  const canonicalKernelPath = canonicalPath(kernelPath);
+  const registeredInSessions = sessionPaths.some(file => canonicalPath(file) === canonicalKernelPath);
+  const extensionFileExists = registeredInSessions && existsSync(kernelPath);
+  return {
+    code_root: targetCodeRoot,
+    extension: registeredInSessions && extensionFileExists ? CORE_V2_MICROKERNEL_EXTENSION_RELATIVE_PATH : null,
+    resolved_path: registeredInSessions ? kernelPath : null,
+    registered_in_sessions: registeredInSessions,
+    extension_file_exists: extensionFileExists,
+    configured_extensions: extensionFileExists ? sessionPaths.filter(file => existsSync(file)).length : 0,
+    extension_paths: sessionPaths,
+  };
+}
+
+const extensionPaths = resolveEducationExtensionPaths(EDUPI_CODE_ROOT);
 
 export function createEduPiResourceLoader({ cwd, agentDir }: { cwd: string; agentDir: string }) {
   return new DefaultResourceLoader({ cwd, agentDir, additionalExtensionPaths: extensionPaths });

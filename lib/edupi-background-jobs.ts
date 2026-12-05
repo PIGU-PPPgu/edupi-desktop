@@ -18,6 +18,14 @@ const toolProgress: Record<string, string> = {
   bash: "正在执行处理步骤",
   edupi_make_ppt: "正在生成课件",
   edupi_make_document: "正在生成文档",
+  edu_context_load: "正在载入教学规范",
+  edu_math_verify: "正在符号验算（方程/方程组/不等式/分步推演）",
+  edu_class_diagnose: "正在诊断学情与薄弱链",
+  edu_class_optimize: "正在求解排座与均衡分组",
+  edu_verify_and_repair: "正在自动核验与校准",
+  edu_artifact_deliver: "正在渲染并独立验真 Word/Excel/PPT 成品",
+  edu_web_research: "正在合规检索官源教研",
+  edu_memory_and_rsi: "正在查阅记忆与习惯技能",
 };
 
 export async function backgroundJobRequest(action?: string, fields: Record<string, unknown> = {}) {
@@ -84,6 +92,9 @@ export async function pumpBackgroundJobs() {
             }
             if (files.length) await backgroundJobRequest("complete", { job_id: job.job_id, artifacts: files.map(file => ({ artifact_id: file.artifact_id, kind: file.relative_path.split(".").at(-1), relative_path: file.relative_path })) });
             else await backgroundJobRequest("fail", { job_id: job.job_id });
+            void import("./edupi-core-v2-runtime")
+              .then((mod) => mod.reconcilePendingDesktopCoreV2Dispatches())
+              .catch(() => {});
           } finally { active.delete(job.job_id); void pumpBackgroundJobs().catch(() => {}); }
         };
         const timeout = setTimeout(() => { void session.send({ type: "abort" }); void finish(false).catch(() => {}); }, 20 * 60_000);

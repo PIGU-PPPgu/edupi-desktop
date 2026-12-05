@@ -175,10 +175,39 @@ async function usesPlanningV2(coreRoot, dataRoot) {
   return true;
 }
 
+function validEnabledToggle(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return false;
+  const keys = Reflect.ownKeys(value);
+  return keys.length === 1 && keys[0] === "enabled" && typeof value.enabled === "boolean";
+}
+
+function validL5WorkspaceOption(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return false;
+  const keys = Reflect.ownKeys(value);
+  if (!keys.includes("enabled") || typeof value.enabled !== "boolean") return false;
+  if (keys.some(key => key !== "enabled" && key !== "attentionPolicy")) return false;
+  if (value.attentionPolicy !== undefined) {
+    const policy = value.attentionPolicy;
+    if (!policy || typeof policy !== "object" || Array.isArray(policy)
+      || ![Object.prototype, null].includes(Object.getPrototypeOf(policy))) return false;
+    const allowed = new Set(["maxSurfaceNowPerDay", "quietHoursStart", "quietHoursEnd", "timezoneOffsetMinutes"]);
+    for (const key of Reflect.ownKeys(policy)) {
+      if (typeof key !== "string" || !allowed.has(key) || !Number.isInteger(policy[key])) return false;
+    }
+  }
+  return true;
+}
+
 export async function startCoreRuntimeHost({ coreRoot, options }, channel = process) {
   const hasModelScope = options?.g1Scope !== undefined || options?.g2Scope !== undefined;
-  if (!options || Object.keys(options).some(key => !["dataRoot", "token", "supervisorSessionId", "coreCommit", "componentManifestHash", "port", "ambientPlanning", "ownerControlToken", "ownerMessageRegistration", "g1Scope", "g2Scope", "g3Bindings", "teacherTemplates", "sourceAdministrativeGoals", "sourceParentQuestionGoals", "sourceReflectionGoals", "recallAnswers"].includes(key))
+  if (!options || Object.keys(options).some(key => !["dataRoot", "token", "supervisorSessionId", "coreCommit", "componentManifestHash", "port", "ambientPlanning", "ownerControlToken", "ownerMessageRegistration", "g1Scope", "g2Scope", "g3Bindings", "teacherTemplates", "sourceAdministrativeGoals", "sourceParentQuestionGoals", "sourceReflectionGoals", "recallAnswers", "autonomousProfileMode", "webIntel", "l5Workspace", "rsiEngine"].includes(key))
     || (options.ambientPlanning !== undefined && typeof options.ambientPlanning !== "boolean")
+    || (options.autonomousProfileMode !== undefined && !["declarative_profile", "legacy_explicit"].includes(options.autonomousProfileMode))
+    || (options.webIntel !== undefined && !validEnabledToggle(options.webIntel))
+    || (options.l5Workspace !== undefined && !validL5WorkspaceOption(options.l5Workspace))
+    || (options.rsiEngine !== undefined && !validEnabledToggle(options.rsiEngine))
     || (options.ownerMessageRegistration !== undefined && (options.ownerMessageRegistration !== true
       || options.ambientPlanning !== true || typeof options.ownerControlToken !== "string"))
     || (options.sourceAdministrativeGoals !== undefined && options.sourceAdministrativeGoals !== true)

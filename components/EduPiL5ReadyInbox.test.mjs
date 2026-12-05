@@ -1,0 +1,689 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url, { tsconfigPaths: true, jsx: { runtime: "automatic" } });
+const {
+  buildL5ContinueInChatPrompt,
+  collectUnnotifiedL5PendingRuns,
+  countL5StyleMemoryItems,
+  EduPiL5ReadyInbox,
+  extractDueDateFromSummary,
+  formatL5BulletSummary,
+  formatL5CostLabel,
+  formatL5DeliverableCategoryLabel,
+  formatL5LearnedPreferenceLabels,
+  formatL5ModelStatusBadge,
+  formatL5PerceptionBadge,
+  formatL5StructureLabel,
+  formatL5ToneLabel,
+  formatSpanDurationMs,
+  isSafeReadyPackDocxPath,
+  notifyUnseenL5PendingRuns,
+  pollL5BackgroundNotificationsOnce,
+  rememberNotifiedL5RunIds,
+  resolveReadyPackDocxAction,
+} = await jiti.import("./EduPiL5ReadyInbox.tsx");
+
+function sampleInbox(overrides = {}) {
+  return {
+    ok: true,
+    connected: true,
+    mode: "deterministic",
+    inFlight: false,
+    lastCycleAt: "2026-12-03T04:00:00.000Z",
+    pendingApprovals: [
+      {
+        runId: "l5-run-001",
+        status: "suspended",
+        createdAt: "2026-12-03T04:00:00.000Z",
+        updatedAt: "2026-12-03T04:00:02.000Z",
+        suspendPayload: {
+          workflowNotice: "已备好高一（3）班家长会沟通提纲",
+          teacherId: "teacher-lin",
+          preparedCount: 1,
+          interceptedCount: 2,
+          readyPackDocxPath: "/tmp/l5-engine/ready-packs/家长会沟通包.docx",
+          readyPackMarkdownPath: "/tmp/l5-engine/ready-packs/edupi-l5-ready-pack-r1.md",
+          docxVerified: true,
+          readySummary: [
+            "已备好高一（3）班期中后家长会分生沟通提纲（含 3 名重点学生）",
+            "已拦截 2 条低价值/周五放学前测验建议",
+          ],
+          studentOutlineBulletCounts: { S01: 3, S03: 3, S04: 3 },
+          gvrVerified: true,
+          tokenSummary: { totalCostRmb: 0.0505, totalTokens: 8200, withinBudget: true },
+          external_send: false,
+          fact_write: false,
+        },
+      },
+    ],
+    recentCompleted: [],
+    learnedPreferences: {
+      maxParentOutlineBullets: 3,
+      suppressExamSuggestionsFridayAfternoon: true,
+      dismissedCategories: [],
+      recentFeedbackNotes: ["提纲精简到3条"],
+    },
+    perceptionSummary: {
+      coreCalendarCount: 2,
+      coreStudentCount: 4,
+      externalInboxTotal: 2,
+      externalBySource: { zhixue_score_alert: 1, academic_portal_notice: 1 },
+      webIntelAlertsMerged: 0,
+    },
+    recentTraces: [
+      {
+        traceId: "trace-abc-001",
+        spanId: "span-root-001",
+        name: "workflow:edupi-l5-anticipatory-cycle",
+        spanType: "workflow_run",
+        status: "success",
+        startedAt: "2026-12-03T04:00:00.000Z",
+        endedAt: "2026-12-03T04:00:01.400Z",
+      },
+    ],
+    external_send: false,
+    fact_write: false,
+    ...overrides,
+  };
+}
+
+test("EduPiL5ReadyInbox hides silently when daemon is disconnected", () => {
+  const htmlNull = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, { open: true, inbox: null })
+  );
+  assert.equal(htmlNull, "");
+
+  const htmlOffline = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({ connected: false }),
+    })
+  );
+  assert.equal(htmlOffline, "");
+});
+
+test("EduPiL5ReadyInbox renders pending card, learned prefs, perception badge, and Trace toggle", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, { open: true, inbox: sampleInbox() })
+  );
+  assert.match(html, /已为你备好（L5）/);
+  assert.match(html, /待确认 1/);
+  assert.match(html, /外部感知 2/);
+  assert.match(html, /要点 ≤ 3 条/);
+  assert.match(html, /周五下午免推测验/);
+  assert.match(html, /已备好高一（3）班期中后家长会分生沟通提纲/);
+  assert.match(html, /拦截 2 条噪音/);
+  assert.match(html, /防串档已核验/);
+  assert.match(html, /提纲 3\/3\/3 条/);
+  assert.match(html, /¥0\.0505/);
+  assert.match(html, /家长会沟通包\.docx/);
+  assert.match(html, />预览成品</);
+  assert.match(html, /下载 Word/);
+  assert.match(html, />采纳</);
+  assert.match(html, />修改意见</);
+  assert.match(html, />忽略</);
+  assert.match(html, /Trace \(1\)/);
+});
+
+test("EduPiL5ReadyInbox renders idle state when connected with zero pending approvals", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        pendingApprovals: [],
+        recentCompleted: [
+          {
+            runId: "done-1",
+            status: "success",
+            createdAt: "2026-12-03T04:00:00.000Z",
+            updatedAt: "2026-12-03T04:01:00.000Z",
+            output: { preparedCount: 1, interceptedCount: 2 },
+          },
+        ],
+      }),
+    })
+  );
+  assert.match(html, /已处理最近备货（准备 1 项 · 拦截 2 条）/);
+  assert.doesNotMatch(html, /待确认 /);
+});
+
+test("L5 display helpers format preferences, costs, bullets, and durations cleanly", () => {
+  assert.deepEqual(
+    formatL5LearnedPreferenceLabels({
+      maxParentOutlineBullets: 3,
+      suppressExamSuggestionsFridayAfternoon: true,
+      dismissedCategories: ["exam_prep"],
+      recentFeedbackNotes: [],
+    }),
+    ["要点 ≤ 3 条", "周五下午免推测验", "已忽略 exam_prep"]
+  );
+  assert.equal(formatL5CostLabel({ totalCostRmb: 0 }), null);
+  assert.equal(formatL5CostLabel({ totalCostRmb: 0.0505 }), "¥0.0505");
+  assert.equal(formatL5BulletSummary({ S01: 5, S03: 5, S04: 5 }), "提纲 5/5/5 条");
+  assert.equal(
+    formatSpanDurationMs("2026-12-03T04:00:00.000Z", "2026-12-03T04:00:00.350Z"),
+    "350ms"
+  );
+  assert.equal(
+    formatSpanDurationMs("2026-12-03T04:00:00.000Z", "2026-12-03T04:00:02.500Z"),
+    "2.5s"
+  );
+});
+
+test("isSafeReadyPackDocxPath strictly restricts native open_path to ready-packs .docx artifacts", () => {
+  assert.equal(
+    isSafeReadyPackDocxPath("/Users/teacher/state/l5-engine/ready-packs/家长会沟通包.docx"),
+    true
+  );
+  assert.equal(
+    isSafeReadyPackDocxPath("C:\\Users\\teacher\\l5-engine\\ready-packs\\pack-1.docx"),
+    true
+  );
+  assert.equal(isSafeReadyPackDocxPath("/Applications/Calculator.app"), false);
+  assert.equal(isSafeReadyPackDocxPath("/tmp/ready-packs/evil.command"), false);
+  assert.equal(isSafeReadyPackDocxPath("/tmp/other-dir/pack.docx"), false);
+  assert.equal(isSafeReadyPackDocxPath("/tmp/ready-packs/../escape.docx"), false);
+  assert.equal(isSafeReadyPackDocxPath("relative/ready-packs/pack.docx"), false);
+  assert.equal(isSafeReadyPackDocxPath("/tmp/ready-packs/pack.docx\0.txt"), false);
+
+  // Desktop external-daemon basename falls back to authenticated download while unsafe paths stay rejected
+  assert.deepEqual(
+    resolveReadyPackDocxAction("/Users/teacher/state/l5-engine/ready-packs/家长会沟通包.docx", true),
+    {
+      mode: "native_open",
+      path: "/Users/teacher/state/l5-engine/ready-packs/家长会沟通包.docx",
+      fileName: "家长会沟通包.docx",
+    }
+  );
+  assert.deepEqual(resolveReadyPackDocxAction("家长会沟通包.docx", true), {
+    mode: "authenticated_download",
+    fileName: "家长会沟通包.docx",
+  });
+  assert.deepEqual(resolveReadyPackDocxAction("家长会沟通包.docx", false), {
+    mode: "authenticated_download",
+    fileName: "家长会沟通包.docx",
+  });
+  assert.deepEqual(resolveReadyPackDocxAction("/tmp/other-dir/pack.docx", true), {
+    mode: "reject",
+  });
+  assert.deepEqual(resolveReadyPackDocxAction("../escape.docx", true), {
+    mode: "reject",
+  });
+});
+
+test("formatL5ModelStatusBadge honestly renders reused model protocol vs fallback reason", () => {
+  assert.equal(formatL5ModelStatusBadge(null), null);
+  assert.deepEqual(
+    formatL5ModelStatusBadge({
+      mode: "openai_compatible",
+      apiProtocol: "anthropic-messages",
+      cheapModelId: "claude-haiku-4-5",
+      strongModelId: "claude-sonnet-4-5",
+      hasCustomHeaders: true,
+    }),
+    {
+      label: "claude-sonnet-4-5",
+      title: "已自动复用模型（Anthropic · 含安全自定义头）",
+      isFallback: false,
+    }
+  );
+  const fallback = formatL5ModelStatusBadge({
+    mode: "deterministic_local",
+    cheapModelId: "local",
+    strongModelId: "local",
+    fallbackReason: "oauth_provider_not_supported",
+  });
+  assert.equal(fallback?.label, "规则兜底");
+  assert.equal(fallback?.isFallback, true);
+  assert.match(fallback?.title || "", /OAuth/);
+
+  const headerFallback = formatL5ModelStatusBadge({
+    mode: "deterministic_local",
+    cheapModelId: "local",
+    strongModelId: "local",
+    fallbackReason: "unsupported_custom_headers",
+  });
+  assert.match(headerFallback?.title || "", /受限自定义请求头/);
+});
+
+test("EduPiL5ReadyInbox renders fallback badge, quiet-hours pill, revision v2 badge, and continue-in-chat button", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      onContinueInChat() {},
+      inbox: sampleInbox({
+        quietHoursActive: true,
+        modelInfo: {
+          mode: "deterministic_local",
+          cheapModelId: "local",
+          strongModelId: "local",
+          fallbackReason: "no_configured_model_key",
+        },
+        pendingApprovals: [
+          {
+            ...sampleInbox().pendingApprovals[0],
+            runId: "l5-run-002",
+            suspendPayload: {
+              ...sampleInbox().pendingApprovals[0].suspendPayload,
+              revision: 2,
+              parentRunId: "l5-run-001",
+              revisionFeedback: "语气更温和，精简为3条",
+            },
+          },
+        ],
+      }),
+    })
+  );
+  assert.match(html, />规则兜底</);
+  assert.match(html, /未检测到可用 API 密钥/);
+  assert.match(html, />安静时段</);
+  assert.match(html, />v2</);
+  assert.match(html, /语气更温和，精简为3条/);
+  assert.match(html, />带入对话</);
+});
+
+test("buildL5ContinueInChatPrompt and extractDueDateFromSummary build clean non-auto-sent drafts", () => {
+  const prompt = buildL5ContinueInChatPrompt({
+    summaryLines: ["高一（3）班家长会提纲（2026-12-09）", "含 3 名重点学生"],
+    revision: 2,
+    revisionFeedback: "语气更温和",
+    docxPath: "/tmp/state/ready-packs/家长会沟通包-v2.docx",
+    markdownPath: "家长会沟通包-v2.md",
+  });
+  assert.match(prompt, /v2/);
+  assert.match(prompt, /高一（3）班家长会提纲/);
+  assert.match(prompt, /上轮修改意见：语气更温和/);
+  assert.match(prompt, /\/tmp\/state\/ready-packs\/家长会沟通包-v2\.docx/);
+  assert.match(prompt, /Markdown 预览：家长会沟通包-v2\.md$/m);
+
+  assert.equal(extractDueDateFromSummary(["2026-12-09 家长会"]), "2026-12-09");
+  assert.equal(extractDueDateFromSummary(["2026-02-30 无效日期"]), null);
+  assert.equal(extractDueDateFromSummary(["无日期"]), null);
+});
+
+test("L5 native notification dedupe respects LRU cap, quiet hours, in-flight release on skipped/failed, and background polling", async () => {
+  const pending = [
+    sampleInbox().pendingApprovals[0],
+    { ...sampleInbox().pendingApprovals[0], runId: "l5-run-001" }, // duplicate in same payload
+    { ...sampleInbox().pendingApprovals[0], runId: "l5-run-002" },
+  ];
+  assert.deepEqual(
+    collectUnnotifiedL5PendingRuns(pending, ["l5-run-001"]).map((i) => i.runId),
+    ["l5-run-002"]
+  );
+  assert.deepEqual(rememberNotifiedL5RunIds(["a", "b", "c"], ["b", "d"], 3), ["c", "b", "d"]);
+
+  // Quiet hours suppress OS notifications without marking seen
+  let persisted = [];
+  const calls = [];
+  const quietInbox = sampleInbox({ quietHoursActive: true });
+  assert.equal(
+    await notifyUnseenL5PendingRuns(quietInbox, {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        calls.push(opts);
+        return "attempted";
+      },
+      inFlight: new Set(),
+    }),
+    0
+  );
+  assert.equal(calls.length, 0);
+  assert.deepEqual(persisted, []);
+
+  // Focused-then-background: "skipped" and "failed" release in-flight reservation so subsequent background poll delivers once
+  const sharedInFlight = new Set();
+  assert.equal(
+    await notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async () => "skipped",
+      inFlight: sharedInFlight,
+    }),
+    0
+  );
+  assert.equal(sharedInFlight.size, 0);
+  assert.deepEqual(persisted, []);
+
+  assert.equal(
+    await notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async () => "failed",
+      inFlight: sharedInFlight,
+    }),
+    0
+  );
+  assert.equal(sharedInFlight.size, 0);
+  assert.deepEqual(persisted, []);
+
+  // Concurrent calls for the same unseen run while backgrounded send strictly one OS notification
+  const [n1, n2] = await Promise.all([
+    notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        await new Promise((r) => setTimeout(r, 15));
+        calls.push(opts);
+        return "attempted";
+      },
+      inFlight: sharedInFlight,
+    }),
+    notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        calls.push(opts);
+        return "attempted";
+      },
+      inFlight: sharedInFlight,
+    }),
+  ]);
+  assert.equal(n1 + n2, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].title, "EduPi 已为你备好");
+  assert.deepEqual(calls[0].l5Ready, { runId: "l5-run-001" });
+  assert.deepEqual(persisted, ["l5-run-001"]);
+  assert.equal(sharedInFlight.size, 0);
+
+  // Subsequent restart (fresh inFlight) still skips persisted runId
+  assert.equal(
+    await notifyUnseenL5PendingRuns(sampleInbox(), {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        calls.push(opts);
+        return "attempted";
+      },
+      inFlight: new Set(),
+    }),
+    0
+  );
+  assert.equal(calls.length, 1);
+
+  // Background poller skips fetch when focused, and discovers + delivers when hidden/backgrounded
+  let fetchCount = 0;
+  let deliveredCount = 0;
+  assert.equal(
+    await pollL5BackgroundNotificationsOnce({
+      isDesktop: () => true,
+      notificationsEnabled: () => true,
+      isBackgrounded: () => false,
+      fetchInbox: async () => {
+        fetchCount++;
+        return sampleInbox();
+      },
+      notifyInbox: async () => {
+        deliveredCount++;
+        return 1;
+      },
+    }),
+    0
+  );
+  assert.equal(fetchCount, 0);
+
+  assert.equal(
+    await pollL5BackgroundNotificationsOnce({
+      isDesktop: () => true,
+      notificationsEnabled: () => true,
+      isBackgrounded: () => true,
+      fetchInbox: async () => {
+        fetchCount++;
+        return sampleInbox({
+          pendingApprovals: [{ ...sampleInbox().pendingApprovals[0], runId: "l5-run-bg-1" }],
+        });
+      },
+      notifyInbox: async (snap) => {
+        const sent = await notifyUnseenL5PendingRuns(snap, {
+          isDesktop: () => true,
+          readSeen: () => persisted,
+          writeSeen: (ids) => {
+            persisted = ids;
+          },
+          notify: async (opts) => {
+            calls.push(opts);
+            return "attempted";
+          },
+          inFlight: new Set(),
+        });
+        deliveredCount += sent;
+        return sent;
+      },
+    }),
+    1
+  );
+  assert.equal(fetchCount, 1);
+  assert.equal(deliveredCount, 1);
+  assert.deepEqual(calls.at(-1).l5Ready, { runId: "l5-run-bg-1" });
+  assert.deepEqual(persisted, ["l5-run-001", "l5-run-bg-1"]);
+
+  // Multi-run grouped notification targets the general "l5-inbox" route
+  const groupedCount = await notifyUnseenL5PendingRuns(
+    sampleInbox({
+      pendingApprovals: [
+        { ...sampleInbox().pendingApprovals[0], runId: "l5-run-multi-a" },
+        { ...sampleInbox().pendingApprovals[0], runId: "l5-run-multi-b" },
+      ],
+    }),
+    {
+      isDesktop: () => true,
+      readSeen: () => persisted,
+      writeSeen: (ids) => {
+        persisted = ids;
+      },
+      notify: async (opts) => {
+        calls.push(opts);
+        return "attempted";
+      },
+      inFlight: new Set(),
+    }
+  );
+  assert.equal(groupedCount, 2);
+  assert.deepEqual(calls.at(-1).l5Ready, { runId: "l5-inbox" });
+});
+
+test("formatL5PerceptionBadge breaks down Zhixue live/memory + IM + portal + web-intel with 14-day staleness", () => {
+  assert.equal(formatL5PerceptionBadge(null), null);
+  const badge = formatL5PerceptionBadge({
+    coreCalendarCount: 1,
+    coreStudentCount: 42,
+    externalInboxTotal: 3,
+    externalBySource: { im_message: 2, academic_portal_notice: 1 },
+    webIntelAlertsMerged: 1,
+    zhixueLiveSnapshotStudents: 42,
+    zhixueLiveAlertsMerged: 4,
+    zhixueLiveSyncedAt: "2026-10-14",
+    zhixueLiveStale: true,
+    zhixueMemoryAlertsMerged: 2,
+    zhixueMemoryAsOf: "2026-10-14",
+    zhixueMemoryStale: true,
+  });
+  assert.equal(badge?.total, 10);
+  assert.equal(badge?.label, "外部感知 10");
+  assert.equal(badge?.hasStale, true);
+  assert.match(badge?.title || "", /智学实时 4（快照 2026-10-14，已超14天）/);
+  assert.match(badge?.title || "", /智学记忆 2（截至 2026-10-14，已超14天）/);
+  assert.match(badge?.title || "", /消息\/IM 2/);
+  assert.match(badge?.title || "", /教务\/材料 1/);
+  assert.match(badge?.title || "", /教研动态 1/);
+
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        perceptionSummary: {
+          coreCalendarCount: 1,
+          coreStudentCount: 42,
+          externalInboxTotal: 2,
+          externalBySource: { im_message: 1, academic_portal_notice: 1 },
+          webIntelAlertsMerged: 0,
+          zhixueLiveAlertsMerged: 3,
+          zhixueLiveSyncedAt: "2026-10-14",
+          zhixueLiveStale: true,
+        },
+      }),
+    })
+  );
+  assert.match(html, /外部感知 5/);
+  assert.match(html, /智学实时 3（快照 2026-10-14，已超14天）/);
+});
+
+test("Wave C: formats all 6 deliverable categories, tone/structure labels, copyable draft buttons, and default-collapsed style memory toggle", () => {
+  assert.equal(formatL5DeliverableCategoryLabel("parent_meeting_pack"), "家长会包");
+  assert.equal(formatL5DeliverableCategoryLabel("admin_followup_table"), "教务帮扶表");
+  assert.equal(formatL5DeliverableCategoryLabel("exam_prep_review"), "考前复习单");
+  assert.equal(formatL5DeliverableCategoryLabel("lesson_prep"), "课前备课单");
+  assert.equal(formatL5DeliverableCategoryLabel("parent_dm_reply"), "私信草稿");
+  assert.equal(formatL5DeliverableCategoryLabel("weekly_class_brief"), "班级周报");
+  assert.equal(formatL5DeliverableCategoryLabel("custom_cat"), "custom_cat");
+  // Prototype-chain safety
+  assert.equal(formatL5DeliverableCategoryLabel("constructor"), "constructor");
+  assert.equal(formatL5ToneLabel("toString"), null);
+  assert.equal(formatL5StructureLabel("valueOf"), null);
+
+  assert.equal(formatL5ToneLabel("warm_encouraging"), "温和鼓励");
+  assert.equal(formatL5ToneLabel("direct_concise"), "直接精炼");
+  assert.equal(formatL5ToneLabel("structured_formal"), "书面规范");
+  assert.equal(formatL5ToneLabel("balanced"), null);
+
+  assert.equal(formatL5StructureLabel("conclusion_first"), "结论前置");
+  assert.equal(formatL5StructureLabel("evidence_first"), "数据先行");
+  assert.equal(formatL5StructureLabel("action_checklist"), "行动清单");
+  assert.equal(formatL5StructureLabel("balanced"), null);
+
+  const profile = {
+    tone: "warm_encouraging",
+    structureStyle: "conclusion_first",
+    maxParentOutlineBullets: 3,
+    maxDmReplyChars: 120,
+    forbiddenPhrases: ["冲刺"],
+    preferredAngles: ["多结合生活案例"],
+    suppressExamSuggestionsFridayAfternoon: false,
+    dismissedCategories: ["weekly_class_brief"],
+  };
+  const memories = [
+    {
+      id: 7,
+      teacherId: "teacher-lin",
+      scope: "parent_dm_reply",
+      polarity: "prefer",
+      summary: "私信回复请更温和，不要写「冲刺」",
+      sourceFeedback: "私信回复请更温和，不要写「冲刺」",
+      decision: "manual",
+      hitCount: 2,
+      createdAt: "2026-12-04T00:00:00.000Z",
+      updatedAt: "2026-12-04T00:00:00.000Z",
+    },
+    {
+      id: 8,
+      teacherId: "teacher-lin",
+      scope: "lesson_prep",
+      polarity: "prefer",
+      summary: "备课多结合生活案例",
+      sourceFeedback: "备课多结合生活案例",
+      decision: "modify",
+      hitCount: 1,
+      createdAt: "2026-12-04T00:00:00.000Z",
+      updatedAt: "2026-12-04T00:00:00.000Z",
+    },
+  ];
+  assert.equal(countL5StyleMemoryItems(profile, memories), 2);
+  assert.equal(countL5StyleMemoryItems(profile, []), 7);
+
+  // Single copyable draft renders concise "复制草稿" + category pills + collapsed memory toggle
+  const singleHtml = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        styleProfile: profile,
+        styleMemories: memories,
+        pendingApprovals: [
+          {
+            ...sampleInbox().pendingApprovals[0],
+            suspendPayload: {
+              ...sampleInbox().pendingApprovals[0].suspendPayload,
+              deliverableTypes: ["parent_meeting_pack", "parent_dm_reply"],
+              copyableDrafts: [
+                {
+                  id: "dm-1",
+                  category: "parent_dm_reply",
+                  label: "回复 林晓雨家长",
+                  recipientHint: "林晓雨妈妈",
+                  text: "林晓雨家长您好，请假已收到。",
+                  external_send: false,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    })
+  );
+  assert.match(singleHtml, /偏好记忆 2/);
+  assert.match(singleHtml, /aria-expanded="false"/);
+  assert.doesNotMatch(singleHtml, /aria-label="新增风格偏好"/);
+  assert.match(singleHtml, />家长会包</);
+  assert.match(singleHtml, />私信草稿</);
+  assert.match(singleHtml, />复制草稿</);
+  assert.match(singleHtml, /仅复制到剪贴板，绝未自动发送/);
+
+  // Multiple copyable drafts render distinct labeled copy buttons
+  const multiHtml = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        pendingApprovals: [
+          {
+            ...sampleInbox().pendingApprovals[0],
+            suspendPayload: {
+              ...sampleInbox().pendingApprovals[0].suspendPayload,
+              deliverableTypes: ["parent_dm_reply", "weekly_class_brief"],
+              copyableDrafts: [
+                {
+                  id: "dm-1",
+                  category: "parent_dm_reply",
+                  label: "回复 林晓雨家长",
+                  text: "收到请假。",
+                  external_send: false,
+                },
+                {
+                  id: "weekly-1",
+                  category: "weekly_class_brief",
+                  label: "初三周报",
+                  text: "各位家长好，本周脱敏小结。",
+                  external_send: false,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    })
+  );
+  assert.match(multiHtml, />班级周报</);
+  assert.match(multiHtml, /复制 · 回复 林晓雨家长/);
+  assert.match(multiHtml, /复制 · 初三周报/);
+});

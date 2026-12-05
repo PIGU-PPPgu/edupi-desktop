@@ -29,6 +29,8 @@ import { CalendarFormTimeError, calendarFormTime, calendarTimeLabel, calendarTim
 import { calendarReferenceDate, calendarSortDate, compareForegroundDates, isForegroundDate, shanghaiDate } from "@/lib/edupi-foreground";
 import { EduPiListPreview, EduPiPagedRows, useEduPiForegroundPolicy } from "./EduPiForeground";
 import { SegmentedControl } from "./AffectSegmentedControl";
+import { EduPiTaskArtifacts } from "./EduPiTaskArtifacts";
+import { calendarPreparedArtifacts } from "@/lib/edupi-task-artifacts";
 
 type Props = {
   data: EducationContract;
@@ -38,6 +40,7 @@ type Props = {
   selection: CalendarItemSelection | null;
   onSelect: (selection: CalendarItemSelection | null) => void;
   onTaskDetail: (task: TeacherTask) => void;
+  onOpenFile?: (path: string) => void;
   onImportCalendar: (event: CalendarIntakeInput) => Promise<CalendarIntakeOutcome | void>;
   onImportTimetable: (slot: { slotId: string | null; dayOfWeek: number; period: number; subject: string; classId: string | null; className: string | null; startTime: string | null; timeZone: string | null; kind: "class" | "routine"; notes: string | null }) => Promise<void>;
   onDeleteEntity: (kind: EducationEntityDeleteKind, id: string, label: string) => Promise<boolean>;
@@ -258,15 +261,20 @@ function isNonTaskSelection(selection: CalendarItemSelection): selection is NonT
   return selection.kind === "calendar" || selection.kind === "timetable";
 }
 
-function CalendarDetailDrawer({ data, selection, onClose, onEdit, onDelete, deleteBusy = false, editor, openerRef }: { data: EducationContract; selection: NonTaskCalendarSelection; onClose: () => void; onEdit?: () => void; onDelete?: () => void; deleteBusy?: boolean; editor?: ReactNode; openerRef?: { current: Element | null } }) {
+function CalendarDetailDrawer({ data, selection, onClose, onEdit, onDelete, onOpenFile, deleteBusy = false, editor, openerRef }: { data: EducationContract; selection: NonTaskCalendarSelection; onClose: () => void; onEdit?: () => void; onDelete?: () => void; onOpenFile?: (path: string) => void; deleteBusy?: boolean; editor?: ReactNode; openerRef?: { current: Element | null } }) {
   useEffect(() => { if (openerRef) openerRef.current = document.activeElement; }, [openerRef]);
   const drawerRef = useModalDismiss<HTMLElement>(onClose);
   const rows: Array<{ label: string; value: string }> = [];
   let title = selection.title;
   const history = selection.sourceId ? intakeOperationHistory(data, selection.kind === "calendar" ? "import_calendar" : "import_timetable", selection.sourceId) : [];
+  let preparedFiles: ReturnType<typeof calendarPreparedArtifacts> = [];
   if (selection.kind === "calendar") {
     const item = data.calendar.find((event) => event.id === selection.sourceId || (!event.id && event.name === selection.title && event.date === selection.date));
     title = item?.name || title;
+    preparedFiles = calendarPreparedArtifacts(
+      { id: item?.id ?? selection.sourceId ?? null, name: item?.name ?? selection.title, date: item?.date ?? selection.date },
+      data,
+    );
     for (const [label, value] of [
       ["日期", item?.date || selection.date],
       ["结束", item?.endDate],
@@ -294,7 +302,7 @@ function CalendarDetailDrawer({ data, selection, onClose, onEdit, onDelete, dele
       ["备注", visibleTimetableNote(item.notes) || selection.detail],
     ] as Array<[string, unknown]>) { const text = rawText(value); if (text) rows.push({ label, value: text }); }
   }
-  return <aside ref={drawerRef} className="edupi-calendar-detail" role="dialog" aria-modal="true" aria-label={`${title}详情`}><header><div><h2>{title}</h2></div><div className="edupi-calendar-detail__actions">{onEdit && !editor ? <EduPiIconButton type="button" icon="edit" label="编辑" className="is-edit" data-calendar-edit-trigger onClick={onEdit}/> : null}{onDelete && !editor ? <EduPiIconButton type="button" icon="delete" label={deleteBusy ? "正在删除" : "删除"} className="is-delete" data-calendar-delete-trigger busy={deleteBusy} disabled={deleteBusy} onClick={onDelete}/> : null}<EduPiIconButton type="button" icon="close" label="关闭详情" data-autofocus onClick={onClose}/></div></header>{editor ? <div className="edupi-calendar-detail__editor">{editor}</div> : <><dl>{rows.map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl><EduPiOperationHistory rows={history} /></>}</aside>;
+  return <aside ref={drawerRef} className="edupi-calendar-detail" role="dialog" aria-modal="true" aria-label={`${title}详情`}><header><div><h2>{title}</h2></div><div className="edupi-calendar-detail__actions">{onEdit && !editor ? <EduPiIconButton type="button" icon="edit" label="编辑" className="is-edit" data-calendar-edit-trigger onClick={onEdit}/> : null}{onDelete && !editor ? <EduPiIconButton type="button" icon="delete" label={deleteBusy ? "正在删除" : "删除"} className="is-delete" data-calendar-delete-trigger busy={deleteBusy} disabled={deleteBusy} onClick={onDelete}/> : null}<EduPiIconButton type="button" icon="close" label="关闭详情" data-autofocus onClick={onClose}/></div></header>{editor ? <div className="edupi-calendar-detail__editor">{editor}</div> : <><dl>{rows.map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>{preparedFiles.length > 0 && onOpenFile ? <section className="edupi-calendar-detail__artifacts" aria-label="已备好的材料"><h3>已备好的材料</h3><EduPiTaskArtifacts artifacts={preparedFiles} onOpenFile={onOpenFile} /></section> : null}<EduPiOperationHistory rows={history} /></>}</aside>;
 }
 
 function IntakeComposer({ mode, anchorDate, calendarEvent, timetableSlot, busy, embedded = false, onClose, onImportCalendar, onImportTimetable }: {
@@ -422,7 +430,7 @@ function IntakeComposer({ mode, anchorDate, calendarEvent, timetableSlot, busy, 
   </>}<label className="is-wide"><span>备注</span><textarea name="notes" rows={3} maxLength={1000} placeholder="可不填" defaultValue={mode === "calendar" ? calendarEvent?.notes || "" : visibleTimetableNote(timetableSlot?.notes) || ""} /></label></fieldset><footer>{error ? <span role="alert">{error}</span> : <span /> }<button type="button" onClick={close}>取消</button><button type="submit" className="is-primary" disabled={locked}>{locked ? "保存中…" : editingCalendar || editingTimetable ? "保存更改" : "写入 EduPi"}</button></footer></form></section>;
 }
 
-export function EduPiCalendarWorkspace({ data, query, onUpload, intakeBusy, selection, onSelect: onSelectItem, onTaskDetail, onImportCalendar, onImportTimetable, onDeleteEntity, selectedObjectId, onObject }: Props) {
+export function EduPiCalendarWorkspace({ data, query, onUpload, intakeBusy, selection, onSelect: onSelectItem, onTaskDetail, onOpenFile, onImportCalendar, onImportTimetable, onDeleteEntity, selectedObjectId, onObject }: Props) {
   const policy = useEduPiForegroundPolicy();
   const [localList, setLocalList] = useState(false);
   const sourceHistory = Boolean(selectedObjectId?.startsWith("calendar:history"));
@@ -753,7 +761,7 @@ export function EduPiCalendarWorkspace({ data, query, onUpload, intakeBusy, sele
       {!sourceEvents ? <PendingInbox projection={projection} selection={selection} onSelect={onSelect} onTaskDetail={openTaskDetail} /> : null}
       </>}
       {query ? <p className="edupi-calendar-query-note" role="status">正在筛选：{query}{itemCount === 0 ? " · 没有匹配项" : ""}</p> : null}
-      {selection && isNonTaskSelection(selection) ? <CalendarDetailDrawer data={data} selection={selection} onClose={closeDetail} editor={drawerEditor} openerRef={detailOpener} onEdit={selection.kind === "calendar" && calendarWriteReady && data.calendar.some((event) => event.id === selection.sourceId) ? editSelectedCalendar : selection.kind === "timetable" && timetableWriteReady && data.timetable.map(rawRecord).some((slot) => rawText(slot.slot_id ?? slot.id) === selection.sourceId) ? editSelectedTimetable : undefined} onDelete={canDeleteSelection ? () => void deleteSelected() : undefined} deleteBusy={deleteBusy} /> : null}
+      {selection && isNonTaskSelection(selection) ? <CalendarDetailDrawer data={data} selection={selection} onClose={closeDetail} onOpenFile={onOpenFile} editor={drawerEditor} openerRef={detailOpener} onEdit={selection.kind === "calendar" && calendarWriteReady && data.calendar.some((event) => event.id === selection.sourceId) ? editSelectedCalendar : selection.kind === "timetable" && timetableWriteReady && data.timetable.map(rawRecord).some((slot) => rawText(slot.slot_id ?? slot.id) === selection.sourceId) ? editSelectedTimetable : undefined} onDelete={canDeleteSelection ? () => void deleteSelected() : undefined} deleteBusy={deleteBusy} /> : null}
     </main>
   );
 }

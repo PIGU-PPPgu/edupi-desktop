@@ -1,0 +1,1591 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { APP_PREF_KEYS, getPrefJson, setPrefJson } from "@/lib/app-prefs";
+import { copyText } from "@/lib/clipboard";
+import { downloadUrlAsFile, openPathNative, privateModelApiHeaders } from "@/lib/desktop-native";
+import { desktopNotificationsEnabled, notifyDesktop } from "@/lib/desktop-notify";
+import { isTauriDesktop } from "@/lib/desktop-updater";
+import {
+  emptyOfflineL5Inbox,
+  L5_ARTIFACT_FILENAME_RE,
+  type L5CopyableDraftItem,
+  type L5EngineInboxSnapshot,
+  type L5LearnedPreferences,
+  type L5PendingApprovalItem,
+  type L5StyleMemoryItem,
+  type L5TeacherStyleProfile,
+  type L5TokenSummary,
+  type L5TraceSpan,
+} from "@/lib/edupi-l5-engine-client";
+
+export interface EduPiL5ReadyInboxProps {
+  open: boolean;
+  inbox: L5EngineInboxSnapshot | null;
+  onInboxChange?: (next: L5EngineInboxSnapshot) => void;
+  onContinueInChat?: (prompt: string) => void;
+  onOpenTask?: (taskId: string) => void;
+}
+
+const MAX_NOTIFIED_L5_RUN_IDS = 100;
+const inFlightL5NotifIds = new Set<string>();
+
+const L5_PROTOCOL_LABELS: Record<string, string> = {
+  "openai-completions": "OpenAI 兼容",
+  "openai-responses": "OpenAI Responses",
+  "anthropic-messages": "Anthropic",
+  "google-generative-ai": "Gemini",
+};
+
+const L5_FALLBACK_REASON_LABELS: Record<string, string> = {
+  disabled_by_env: "已通过环境变量关闭自动复用模型，当前使用本地规则兜底",
+  oauth_provider_not_supported: "当前模型为 OAuth 登录，后台暂不支持自动复用，已降级为本地规则兜底",
+  unsupported_custom_headers: "当前模型包含受限自定义请求头，已安全降级为本地规则兜底",
+  endpoint_or_protocol_ineligible: "当前模型协议或非 HTTPS 端点不满足复用条件，已降级为本地规则兜底",
+  no_configured_model_key: "未检测到可用 API 密钥，当前使用本地规则兜底",
+};
+
+export function formatL5ModelStatusBadge(
+  modelInfo: L5EngineInboxSnapshot["modelInfo"] | null | undefined
+): { label: string; title: string; isFallback: boolean } | null {
+  if (!modelInfo || typeof modelInfo !== "object") return null;
+  if (modelInfo.mode === "openai_compatible" && modelInfo.strongModelId) {
+    const protoLabel = modelInfo.apiProtocol
+      ? L5_PROTOCOL_LABELS[modelInfo.apiProtocol] || modelInfo.apiProtocol
+      : "已配置模型";
+    const headerNote = modelInfo.hasCustomHeaders ? " · 含安全自定义头" : "";
+    return {
+      label: modelInfo.strongModelId,
+      title: `已自动复用模型（${protoLabel}${headerNote}）`,
+      isFallback: false,
+    };
+  }
+  const reasonKey = typeof modelInfo.fallbackReason === "string" ? modelInfo.fallbackReason : "";
+  return {
+    label: "规则兜底",
+    title: L5_FALLBACK_REASON_LABELS[reasonKey] || "当前未启用云端模型，使用本地规则兜底",
+    isFallback: true,
+  };
+}
+
+export function extractDueDateFromSummary(lines: readonly string[]): string | null {
+  for (const line of lines) {
+    if (typeof line !== "string") continue;
+    const match = line.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+    if (!match) continue;
+    const candidate = match[1];
+    const parsed = new Date(`${candidate}T00:00:00.000Z`);
+    if (!Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === candidate) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function isSafeReadyPackArtifactPath(filePath: string, ext: ".docx" | ".md"): boolean {
+  if (typeof filePath !== "string") return false;
+  const trimmed = filePath.trim();
+  if (!trimmed || trimmed.includes("\0")) return false;
+  if (!/^(\/|[A-Za-z]:[\\/])/.test(trimmed)) return false;
+  const segments = trimmed.split(/[/\\]/).filter(Boolean);
+  if (segments.length < 2 || segments.includes("..") || segments.includes(".")) return false;
+  const fileName = segments[segments.length - 1] || "";
+  const parentDir = segments[segments.length - 2] || "";
+  if (parentDir !== "ready-packs") return false;
+  return fileName.endsWith(ext) && L5_ARTIFACT_FILENAME_RE.test(fileName);
+}
+
+export function buildL5ContinueInChatPrompt(input: {
+  title?: string | null;
+  summaryLines?: readonly string[];
+  revision?: number | null;
+  revisionFeedback?: string | null;
+  docxPath?: string | null;
+  markdownPath?: string | null;
+}): string {
+  const rev = typeof input.revision === "number" && input.revision > 1 ? Math.floor(input.revision) : 1;
+  const lines: string[] = [
+    `请基于 L5 备货成品继续处理${rev > 1 ? `（v${rev}）` : ""}：`,
+  ];
+  const cleanSummary = (input.summaryLines || [])
+    .map((line) => (typeof line === "string" ? line.trim() : ""))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (cleanSummary.length > 0) {
+    for (const item of cleanSummary) lines.push(`- ${item}`);
+  } else if (input.title && input.title.trim()) {
+    lines.push(`- ${input.title.trim()}`);
+  }
+  if (input.revisionFeedback && input.revisionFeedback.trim()) {
+    lines.push(`上轮修改意见：${input.revisionFeedback.trim()}`);
+  }
+  if (input.docxPath && input.docxPath.trim()) {
+    const raw = input.docxPath.trim();
+    lines.push(
+      isSafeReadyPackArtifactPath(raw, ".docx")
+        ? `Word 成品：${basenameOf(raw)}（${raw}）`
+        : `Word 成品：${basenameOf(raw)}`
+    );
+  }
+  if (input.markdownPath && input.markdownPath.trim()) {
+    const raw = input.markdownPath.trim();
+    lines.push(
+      isSafeReadyPackArtifactPath(raw, ".md")
+        ? `Markdown 预览：${basenameOf(raw)}（${raw}）`
+        : `Markdown 预览：${basenameOf(raw)}`
+    );
+  }
+  lines.push("请先列出最需要调整的重点，再按我的意见修改。");
+  return lines.join("\n");
+}
+
+export function formatL5PerceptionBadge(
+  summary: L5EngineInboxSnapshot["perceptionSummary"] | null | undefined
+): { total: number; label: string; title: string; hasStale: boolean } | null {
+  if (!summary || typeof summary !== "object") return null;
+  const nonNegInt = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  const inboxTotal = nonNegInt(summary.externalInboxTotal);
+  const zxLive = nonNegInt(summary.zhixueLiveAlertsMerged);
+  const zxMem = nonNegInt(summary.zhixueMemoryAlertsMerged);
+  const webMerged = nonNegInt(summary.webIntelAlertsMerged);
+  const total = inboxTotal + zxLive + zxMem + webMerged;
+  if (total <= 0) return null;
+
+  const bySource = summary.externalBySource || {};
+  const parts: string[] = [];
+  if (zxLive > 0) {
+    const syncedAt = typeof summary.zhixueLiveSyncedAt === "string" ? summary.zhixueLiveSyncedAt.trim() : "";
+    const meta = syncedAt
+      ? `（快照 ${syncedAt}${summary.zhixueLiveStale ? "，已超14天" : ""}）`
+      : summary.zhixueLiveStale
+        ? "（已超14天）"
+        : "";
+    parts.push(`智学实时 ${zxLive}${meta}`);
+  }
+  if (zxMem > 0) {
+    const asOf = typeof summary.zhixueMemoryAsOf === "string" ? summary.zhixueMemoryAsOf.trim() : "";
+    const meta = asOf
+      ? `（截至 ${asOf}${summary.zhixueMemoryStale ? "，已超14天" : ""}）`
+      : summary.zhixueMemoryStale
+        ? "（已超14天）"
+        : "";
+    parts.push(`智学记忆 ${zxMem}${meta}`);
+  }
+  const zxInbox = nonNegInt(bySource.zhixue_score_alert);
+  if (zxInbox > 0) parts.push(`成绩/同步 ${zxInbox}`);
+  const imInbox = nonNegInt(bySource.im_message);
+  if (imInbox > 0) parts.push(`消息/IM ${imInbox}`);
+  const portalInbox = nonNegInt(bySource.academic_portal_notice);
+  if (portalInbox > 0) parts.push(`教务/材料 ${portalInbox}`);
+  const webTotal = webMerged + nonNegInt(bySource.web_intel_alert);
+  if (webTotal > 0) parts.push(`教研动态 ${webTotal}`);
+
+  const label = `外部感知 ${total}`;
+  return {
+    total,
+    label,
+    title: parts.length > 0 ? parts.join(" · ") : label,
+    hasStale: Boolean(
+      (zxLive > 0 && summary.zhixueLiveStale) || (zxMem > 0 && summary.zhixueMemoryStale)
+    ),
+  };
+}
+
+export function collectUnnotifiedL5PendingRuns(
+  pending: readonly L5PendingApprovalItem[],
+  seenRunIds: readonly string[]
+): L5PendingApprovalItem[] {
+  const seen = new Set(seenRunIds.filter((id) => typeof id === "string" && id.trim().length > 0));
+  const unseen: L5PendingApprovalItem[] = [];
+  for (const item of pending) {
+    const id = typeof item?.runId === "string" ? item.runId.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    unseen.push(item);
+  }
+  return unseen;
+}
+
+export function rememberNotifiedL5RunIds(
+  seenRunIds: readonly string[],
+  addedIds: readonly string[],
+  max = MAX_NOTIFIED_L5_RUN_IDS
+): string[] {
+  const ordered: string[] = [];
+  const index = new Set<string>();
+  for (const raw of [...seenRunIds, ...addedIds]) {
+    const id = typeof raw === "string" ? raw.trim() : "";
+    if (!id) continue;
+    if (index.has(id)) {
+      const existingAt = ordered.indexOf(id);
+      if (existingAt >= 0) ordered.splice(existingAt, 1);
+    }
+    index.add(id);
+    ordered.push(id);
+  }
+  const limit = Math.max(1, Math.floor(max));
+  return ordered.length > limit ? ordered.slice(ordered.length - limit) : ordered;
+}
+
+function readPersistedNotifiedL5RunIds(): string[] {
+  const stored = getPrefJson<unknown>(APP_PREF_KEYS.edupiL5NotifiedRunIds);
+  if (!Array.isArray(stored)) return [];
+  return stored.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+}
+
+export function markL5PendingRunsSeen(pending: readonly L5PendingApprovalItem[]): void {
+  if (!Array.isArray(pending) || pending.length === 0) return;
+  const ids = pending
+    .map((item) => (typeof item?.runId === "string" ? item.runId.trim() : ""))
+    .filter(Boolean);
+  if (ids.length === 0) return;
+  const existing = readPersistedNotifiedL5RunIds();
+  const next = rememberNotifiedL5RunIds(existing, ids);
+  if (next.length !== existing.length || next.some((id, idx) => id !== existing[idx])) {
+    setPrefJson(APP_PREF_KEYS.edupiL5NotifiedRunIds, next);
+  }
+}
+
+export async function notifyUnseenL5PendingRuns(
+  inbox: L5EngineInboxSnapshot | null | undefined,
+  deps?: {
+    isDesktop?: () => boolean;
+    readSeen?: () => string[];
+    writeSeen?: (ids: string[]) => void;
+    notify?: typeof notifyDesktop;
+    inFlight?: Set<string>;
+  }
+): Promise<number> {
+  if (!inbox || !inbox.connected || inbox.quietHoursActive) return 0;
+  const pending = Array.isArray(inbox.pendingApprovals) ? inbox.pendingApprovals : [];
+  if (pending.length === 0) return 0;
+  const checkDesktop = deps?.isDesktop ?? isTauriDesktop;
+  if (!checkDesktop()) return 0;
+
+  const readSeen = deps?.readSeen ?? readPersistedNotifiedL5RunIds;
+  const writeSeen =
+    deps?.writeSeen ?? ((ids: string[]) => setPrefJson(APP_PREF_KEYS.edupiL5NotifiedRunIds, ids));
+  const send = deps?.notify ?? notifyDesktop;
+  const inFlight = deps?.inFlight ?? inFlightL5NotifIds;
+
+  const persisted = readSeen();
+  const unseen = collectUnnotifiedL5PendingRuns(pending, [...persisted, ...inFlight]);
+  if (unseen.length === 0) return 0;
+
+  const unseenIds = unseen.map((item) => item.runId.trim());
+  for (const id of unseenIds) inFlight.add(id);
+
+  let body: string;
+  if (unseen.length === 1) {
+    const payload = unseen[0].suspendPayload;
+    const rev = payload?.revision && payload.revision > 1 ? `v${payload.revision} · ` : "";
+    const lead =
+      (Array.isArray(payload?.readySummary) && payload.readySummary[0]?.trim()) ||
+      payload?.workflowNotice?.trim() ||
+      "有 1 项主动备货等待确认";
+    body = `${rev}${lead}`.slice(0, 90);
+  } else {
+    body = `已备好 ${unseen.length} 项待确认材料，点击查看`;
+  }
+
+  try {
+    const outcome = await send({
+      title: "EduPi 已为你备好",
+      body,
+      l5Ready: { runId: unseen.length === 1 ? unseenIds[0] : "l5-inbox" },
+    });
+    if (outcome === "attempted") {
+      writeSeen(rememberNotifiedL5RunIds(readSeen(), unseenIds));
+      return unseen.length;
+    }
+    return 0;
+  } finally {
+    for (const id of unseenIds) inFlight.delete(id);
+  }
+}
+
+export async function pollL5BackgroundNotificationsOnce(deps?: {
+  signal?: AbortSignal;
+  isDesktop?: () => boolean;
+  notificationsEnabled?: () => boolean;
+  isBackgrounded?: () => boolean;
+  fetchInbox?: (signal?: AbortSignal) => Promise<L5EngineInboxSnapshot | null>;
+  notifyInbox?: (inbox: L5EngineInboxSnapshot) => Promise<number>;
+}): Promise<number> {
+  const checkDesktop = deps?.isDesktop ?? isTauriDesktop;
+  const checkEnabled = deps?.notificationsEnabled ?? desktopNotificationsEnabled;
+  const checkBackgrounded =
+    deps?.isBackgrounded ??
+    (() =>
+      typeof document !== "undefined" &&
+      (document.visibilityState === "hidden" || !document.hasFocus()));
+  if (!checkDesktop() || !checkEnabled() || !checkBackgrounded()) return 0;
+  const loadInbox = deps?.fetchInbox ?? fetchL5InboxAuthorized;
+  const snapshot = await loadInbox(deps?.signal);
+  if (deps?.signal?.aborted || !snapshot?.connected) return 0;
+  if (!checkEnabled() || !checkBackgrounded()) return 0;
+  const deliver = deps?.notifyInbox ?? notifyUnseenL5PendingRuns;
+  return await deliver(snapshot);
+}
+
+/**
+ * Keep L5 native notification discovery running at the AppShell root even when
+ * the WebView is hidden/minimized or the chat proactive hub is unmounted.
+ */
+export function useEduPiL5BackgroundNotifications(intervalMs = 30_000): void {
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+
+    const scheduleNext = () => {
+      if (controller.signal.aborted) return;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => void runPoll(), intervalMs);
+    };
+
+    const runPoll = async () => {
+      if (controller.signal.aborted || running) return;
+      running = true;
+      try {
+        await pollL5BackgroundNotificationsOnce({ signal: controller.signal });
+      } catch {
+        // Non-fatal: the persistent inbox remains available on foreground return.
+      } finally {
+        running = false;
+        scheduleNext();
+      }
+    };
+
+    const onBackgroundTransition = () => {
+      if (document.visibilityState === "hidden" || !document.hasFocus()) {
+        void runPoll();
+      }
+    };
+
+    window.addEventListener("blur", onBackgroundTransition);
+    document.addEventListener("visibilitychange", onBackgroundTransition);
+    scheduleNext();
+
+    return () => {
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+      window.removeEventListener("blur", onBackgroundTransition);
+      document.removeEventListener("visibilitychange", onBackgroundTransition);
+    };
+  }, [intervalMs]);
+}
+
+const L5_DELIVERABLE_CATEGORY_LABELS: Record<string, string> = {
+  parent_meeting_pack: "家长会包",
+  admin_followup_table: "教务帮扶表",
+  exam_prep_review: "考前复习单",
+  lesson_prep: "课前备课单",
+  parent_dm_reply: "私信草稿",
+  weekly_class_brief: "班级周报",
+};
+
+const L5_TONE_LABELS: Record<string, string> = {
+  warm_encouraging: "温和鼓励",
+  direct_concise: "直接精炼",
+  structured_formal: "书面规范",
+};
+
+const L5_STRUCTURE_LABELS: Record<string, string> = {
+  conclusion_first: "结论前置",
+  evidence_first: "数据先行",
+  action_checklist: "行动清单",
+};
+
+export function formatL5DeliverableCategoryLabel(category: string): string {
+  const key = typeof category === "string" ? category.trim() : "";
+  return Object.hasOwn(L5_DELIVERABLE_CATEGORY_LABELS, key)
+    ? L5_DELIVERABLE_CATEGORY_LABELS[key]
+    : key;
+}
+
+export function formatL5ToneLabel(tone?: string | null): string | null {
+  if (typeof tone !== "string") return null;
+  const key = tone.trim();
+  return Object.hasOwn(L5_TONE_LABELS, key) ? L5_TONE_LABELS[key] : null;
+}
+
+export function formatL5StructureLabel(style?: string | null): string | null {
+  if (typeof style !== "string") return null;
+  const key = style.trim();
+  return Object.hasOwn(L5_STRUCTURE_LABELS, key) ? L5_STRUCTURE_LABELS[key] : null;
+}
+
+export function countL5StyleMemoryItems(
+  profile: L5TeacherStyleProfile | null | undefined,
+  memories: readonly L5StyleMemoryItem[] | null | undefined,
+  prefs?: L5LearnedPreferences | null
+): number {
+  const memCount = Array.isArray(memories) ? memories.length : 0;
+  let ruleCount = 0;
+  if (profile) {
+    if (formatL5ToneLabel(profile.tone)) ruleCount += 1;
+    if (formatL5StructureLabel(profile.structureStyle)) ruleCount += 1;
+    if (typeof profile.maxParentOutlineBullets === "number") ruleCount += 1;
+    if (typeof profile.maxDmReplyChars === "number") ruleCount += 1;
+    if (profile.suppressExamSuggestionsFridayAfternoon) ruleCount += 1;
+    ruleCount += Array.isArray(profile.forbiddenPhrases) ? profile.forbiddenPhrases.length : 0;
+    ruleCount += Array.isArray(profile.preferredAngles) ? profile.preferredAngles.length : 0;
+    ruleCount += Array.isArray(profile.dismissedCategories) ? profile.dismissedCategories.length : 0;
+  } else if (prefs) {
+    ruleCount += formatL5LearnedPreferenceLabels(prefs).length;
+  }
+  return memCount > 0 ? memCount : ruleCount;
+}
+
+export function formatL5LearnedPreferenceLabels(
+  prefs: L5LearnedPreferences | null | undefined
+): string[] {
+  if (!prefs) return [];
+  const labels: string[] = [];
+  if (typeof prefs.maxParentOutlineBullets === "number" && prefs.maxParentOutlineBullets > 0) {
+    labels.push(`要点 ≤ ${prefs.maxParentOutlineBullets} 条`);
+  }
+  if (prefs.suppressExamSuggestionsFridayAfternoon) {
+    labels.push("周五下午免推测验");
+  }
+  if (Array.isArray(prefs.dismissedCategories)) {
+    for (const cat of prefs.dismissedCategories.slice(0, 3)) {
+      if (cat && typeof cat === "string") labels.push(`已忽略 ${cat}`);
+    }
+  }
+  return labels;
+}
+
+export function formatL5CostLabel(summary?: L5TokenSummary): string | null {
+  if (!summary || typeof summary.totalCostRmb !== "number" || summary.totalCostRmb <= 0) {
+    return null;
+  }
+  return `¥${summary.totalCostRmb.toFixed(4)}`;
+}
+
+export function formatL5BulletSummary(counts?: Record<string, number>): string | null {
+  if (!counts || typeof counts !== "object") return null;
+  const values = Object.values(counts).filter((n) => typeof n === "number" && n > 0);
+  if (values.length === 0) return null;
+  return `提纲 ${values.join("/")} 条`;
+}
+
+export function formatSpanDurationMs(startedAt: string, endedAt?: string | null): string {
+  if (!startedAt || !endedAt) return "—";
+  const start = Date.parse(startedAt);
+  const end = Date.parse(endedAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "—";
+  const ms = end - start;
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+}
+
+function basenameOf(filePath: string): string {
+  const parts = filePath.split(/[/\\]/).filter(Boolean);
+  return parts[parts.length - 1] || filePath;
+}
+
+/**
+ * Guard native OS launch (`open_path`) so a compromised/malformed payload can
+ * never trigger execution of arbitrary `.app`/`.command`/executable paths.
+ */
+export function isSafeReadyPackDocxPath(filePath: string): boolean {
+  return isSafeReadyPackArtifactPath(filePath, ".docx");
+}
+
+/**
+ * Safe basename check for external-daemon mode (`EDUPI_L5_ENGINE_URL`) where
+ * the server deliberately strips directory prefixes and returns only a filename.
+ */
+export function isSafeReadyPackDocxBasename(filePath: string): boolean {
+  if (typeof filePath !== "string") return false;
+  const trimmed = filePath.trim();
+  if (!trimmed || trimmed.includes("\0") || trimmed.includes("/") || trimmed.includes("\\")) {
+    return false;
+  }
+  return trimmed.endsWith(".docx") && L5_ARTIFACT_FILENAME_RE.test(trimmed);
+}
+
+export function resolveReadyPackDocxAction(
+  filePath: string,
+  isDesktop: boolean
+): { mode: "native_open"; path: string; fileName: string } | { mode: "authenticated_download"; fileName: string } | { mode: "reject" } {
+  if (typeof filePath !== "string") return { mode: "reject" };
+  const trimmed = filePath.trim();
+  if (!trimmed) return { mode: "reject" };
+  if (isSafeReadyPackDocxPath(trimmed)) {
+    const fileName = basenameOf(trimmed);
+    return isDesktop
+      ? { mode: "native_open", path: trimmed, fileName }
+      : { mode: "authenticated_download", fileName };
+  }
+  if (isSafeReadyPackDocxBasename(trimmed)) {
+    return { mode: "authenticated_download", fileName: trimmed };
+  }
+  return { mode: "reject" };
+}
+
+/** Authorized L5 inbox fetch usable from both browser dev and packaged Tauri Desktop. */
+export async function fetchL5InboxAuthorized(
+  signal?: AbortSignal
+): Promise<L5EngineInboxSnapshot | null> {
+  try {
+    const headers = await privateModelApiHeaders();
+    const response = await fetch("/api/edupi/l5-engine", {
+      cache: "no-store",
+      headers,
+      signal,
+    });
+    return response.ok ? ((await response.json()) as L5EngineInboxSnapshot) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function EduPiL5ReadyInbox({
+  open,
+  inbox,
+  onInboxChange,
+  onContinueInChat,
+  onOpenTask,
+}: EduPiL5ReadyInboxProps) {
+  const [localInbox, setLocalInbox] = useState<L5EngineInboxSnapshot | null>(inbox);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [statusNote, setStatusNote] = useState<{
+    text: string;
+    tone: "ok" | "warn";
+    taskId?: string;
+  } | null>(null);
+  const [editingRunId, setEditingRunId] = useState<string | null>(null);
+  const [feedbackText, setFeedbackText] = useState("");
+  const [traceOpen, setTraceOpen] = useState(false);
+  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
+  const [traceSpans, setTraceSpans] = useState<Record<string, L5TraceSpan[]>>({});
+  const [traceLoading, setTraceLoading] = useState(false);
+  const [previewFile, setPreviewFile] = useState<string | null>(null);
+  const [previewCache, setPreviewCache] = useState<Record<string, string>>({});
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [newPrefNote, setNewPrefNote] = useState("");
+  const [copiedDraftKey, setCopiedDraftKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestInboxRef = useRef<L5EngineInboxSnapshot | null>(inbox);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setLocalInbox(inbox);
+  }, [inbox]);
+
+  const refreshInbox = useCallback(async () => {
+    const fresh = await fetchL5InboxAuthorized();
+    const next = fresh && fresh.connected ? fresh : emptyOfflineL5Inbox();
+    setLocalInbox(next);
+    onInboxChange?.(next);
+  }, [onInboxChange]);
+
+  useEffect(() => {
+    if (!open || inbox) return;
+    void refreshInbox();
+  }, [open, inbox, refreshInbox]);
+
+  const current = localInbox ?? inbox;
+  useEffect(() => {
+    latestInboxRef.current = current;
+  }, [current]);
+  const connectedPending = useMemo(
+    () =>
+      current && current.connected && Array.isArray(current.pendingApprovals)
+        ? current.pendingApprovals
+        : [],
+    [current]
+  );
+
+  useEffect(() => {
+    if (!open || connectedPending.length === 0) return;
+    markL5PendingRunsSeen(connectedPending);
+  }, [open, connectedPending]);
+
+  if (!current || !current.connected) return null;
+
+  const prefLabels = formatL5LearnedPreferenceLabels(current.learnedPreferences);
+  const styleProfile = current.styleProfile;
+  const styleMemories = Array.isArray(current.styleMemories) ? current.styleMemories : [];
+  const styleMemoryCount = countL5StyleMemoryItems(
+    styleProfile,
+    styleMemories,
+    current.learnedPreferences
+  );
+  const toneLabel = formatL5ToneLabel(styleProfile?.tone);
+  const structureLabel = formatL5StructureLabel(styleProfile?.structureStyle);
+  const modelBadge = formatL5ModelStatusBadge(current.modelInfo);
+  const perceptionBadge = formatL5PerceptionBadge(current.perceptionSummary);
+  const pending = connectedPending;
+  const traces = Array.isArray(current.recentTraces) ? current.recentTraces : [];
+  const latestCompleted = Array.isArray(current.recentCompleted) ? current.recentCompleted[0] : null;
+
+  const submitDecision = async (
+    item: L5PendingApprovalItem,
+    decision: "approve" | "modify" | "dismiss",
+    feedback = ""
+  ) => {
+    setBusyKey(`decision:${item.runId}:${decision}`);
+    setError("");
+    setStatusNote(null);
+    try {
+      const payload = item.suspendPayload;
+      const summaryLines =
+        payload && Array.isArray(payload.readySummary) && payload.readySummary.length > 0
+          ? payload.readySummary
+          : [payload?.workflowNotice || "已采纳的 L5 主动备货材料"];
+      const dismissedCategory =
+        decision === "dismiss" ? payload?.primaryCategory || undefined : undefined;
+      const dueDate = decision === "approve" ? extractDueDateFromSummary(summaryLines) : null;
+      const taskTitle =
+        decision === "approve"
+          ? (summaryLines[0] || payload?.workflowNotice || "已采纳的 L5 主动备货材料").slice(0, 120)
+          : undefined;
+      const response = await fetch("/api/edupi/l5-engine", {
+        method: "POST",
+        headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          action: "approve",
+          runId: item.runId,
+          decision,
+          feedback: feedback.trim(),
+          ...(dismissedCategory ? { dismissedCategory } : {}),
+          ...(decision === "modify" ? { rewrite: true } : {}),
+          ...(decision === "approve"
+            ? {
+                createTask: true,
+                ...(taskTitle ? { taskTitle } : {}),
+                ...(dueDate ? { dueDate } : {}),
+              }
+            : {}),
+        }),
+      });
+      const result = (await response.json()) as {
+        ok?: boolean;
+        error?: string;
+        rewrittenRun?: {
+          runId?: string;
+          suspendPayload?: { revision?: number } | null;
+        } | null;
+        rewriteError?: string | null;
+        linkedTask?: {
+          taskId?: string;
+          title?: string;
+          replayed?: boolean;
+          artifacts?: Array<{ artifactId: string; title: string; relativePath: string }>;
+          artifactWarning?: string;
+        } | null;
+        linkedTaskError?: string | null;
+      };
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error || "提交审批失败");
+      }
+      if (editingRunId === item.runId) {
+        setEditingRunId(null);
+        setFeedbackText("");
+      }
+      if (decision === "modify") {
+        if (result.rewrittenRun) {
+          setPreviewFile(null);
+          setPreviewCache({});
+          const rev = result.rewrittenRun.suspendPayload?.revision;
+          setStatusNote({
+            text: typeof rev === "number" && rev > 1 ? `已按意见重写为 v${rev}` : "已按意见生成新版成品",
+            tone: "ok",
+          });
+        } else if (result.rewriteError) {
+          setStatusNote({
+            text: `已记住偏好，自动重写失败：${result.rewriteError}`,
+            tone: "warn",
+          });
+        } else {
+          setStatusNote({ text: "已记住修改偏好", tone: "ok" });
+        }
+      } else if (decision === "approve") {
+        if (result.linkedTask?.taskId) {
+          const linkedCount = Array.isArray(result.linkedTask.artifacts)
+            ? result.linkedTask.artifacts.length
+            : 0;
+          const baseText = result.linkedTask.replayed
+            ? "已采纳（任务已关联）"
+            : linkedCount > 0
+              ? `已采纳并同步任务（已关联 ${linkedCount} 份成品）`
+              : "已采纳并同步任务";
+          setStatusNote({
+            text: result.linkedTask.artifactWarning
+              ? `${baseText}；部分成品关联失败`
+              : baseText,
+            tone: result.linkedTask.artifactWarning ? "warn" : "ok",
+            taskId: result.linkedTask.taskId,
+          });
+        } else if (result.linkedTaskError) {
+          setStatusNote({
+            text: `已采纳（任务未同步：${result.linkedTaskError}）`,
+            tone: "warn",
+          });
+        } else {
+          setStatusNote({ text: "已采纳", tone: "ok" });
+        }
+      } else {
+        setStatusNote({ text: "已忽略", tone: "ok" });
+      }
+      await refreshInbox();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "提交审批失败");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const triggerCycle = async () => {
+    setBusyKey("cycle");
+    setError("");
+    setStatusNote(null);
+    try {
+      const response = await fetch("/api/edupi/l5-engine", {
+        method: "POST",
+        headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ action: "run_cycle" }),
+      });
+      const result = (await response.json()) as { ok?: boolean; error?: string };
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error || "预判执行失败");
+      }
+      await refreshInbox();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "预判执行失败");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const inspectTrace = async (traceId: string) => {
+    if (selectedTraceId === traceId) {
+      setSelectedTraceId(null);
+      return;
+    }
+    setSelectedTraceId(traceId);
+    if (traceSpans[traceId]) return;
+    setTraceLoading(true);
+    try {
+      const response = await fetch(`/api/edupi/l5-engine?traceId=${encodeURIComponent(traceId)}`, {
+        cache: "no-store",
+        headers: await privateModelApiHeaders(),
+      });
+      if (!response.ok) return;
+      const data = (await response.json()) as {
+        ok?: boolean;
+        trace?: { traceId: string; spans: L5TraceSpan[] };
+      };
+      if (data.ok && Array.isArray(data.trace?.spans)) {
+        setTraceSpans((prev) => ({ ...prev, [traceId]: data.trace!.spans }));
+      }
+    } finally {
+      setTraceLoading(false);
+    }
+  };
+
+  const togglePreviewArtifact = async (filePath: string) => {
+    const fileName = basenameOf(filePath);
+    if (previewFile === fileName) {
+      setPreviewFile(null);
+      return;
+    }
+    setPreviewFile(fileName);
+    if (previewCache[fileName]) return;
+    setPreviewLoading(true);
+    setError("");
+    try {
+      const response = await fetch(
+        `/api/edupi/l5-engine?artifact=${encodeURIComponent(fileName)}`,
+        {
+          cache: "no-store",
+          headers: await privateModelApiHeaders(),
+        }
+      );
+      if (!response.ok) throw new Error("成品预览加载失败");
+      const text = await response.text();
+      setPreviewCache((prev) => ({ ...prev, [fileName]: text }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "成品预览加载失败");
+      setPreviewFile(null);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const managePreference = async (
+    key: string,
+    payload: Record<string, unknown>,
+    successText: string
+  ) => {
+    setBusyKey(key);
+    setError("");
+    try {
+      const response = await fetch("/api/edupi/l5-engine", {
+        method: "POST",
+        headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ action: "manage_preference", ...payload }),
+      });
+      const result = (await response.json()) as {
+        ok?: boolean;
+        error?: string;
+        learnedPreferences?: L5LearnedPreferences;
+        styleProfile?: L5TeacherStyleProfile;
+        styleMemories?: L5StyleMemoryItem[];
+      };
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error || "更新偏好失败");
+      }
+      setStatusNote({ text: successText, tone: "ok" });
+      if (result.learnedPreferences || result.styleProfile || Array.isArray(result.styleMemories)) {
+        const base = latestInboxRef.current ?? current;
+        const next: L5EngineInboxSnapshot = {
+          ...base,
+          ...(result.learnedPreferences ? { learnedPreferences: result.learnedPreferences } : {}),
+          ...(result.styleProfile ? { styleProfile: result.styleProfile } : {}),
+          ...(Array.isArray(result.styleMemories) ? { styleMemories: result.styleMemories } : {}),
+        };
+        latestInboxRef.current = next;
+        setLocalInbox(next);
+        onInboxChange?.(next);
+      } else {
+        await refreshInbox();
+      }
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "更新偏好失败");
+      return false;
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const copyDraftLocally = async (runId: string, draft: L5CopyableDraftItem) => {
+    setError("");
+    const scopedKey = `${runId}:${draft.id}`;
+    try {
+      await copyText(draft.text);
+      setCopiedDraftKey(scopedKey);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedDraftKey((prev) => (prev === scopedKey ? null : prev));
+      }, 2000);
+    } catch {
+      setError("复制草稿失败，请展开成品预览手动复制");
+    }
+  };
+
+  const openOrDownloadDocx = async (docxPath: string) => {
+    setError("");
+    try {
+      const action = resolveReadyPackDocxAction(docxPath, isTauriDesktop());
+      if (action.mode === "reject") {
+        throw new Error("成品文件路径未通过安全校验");
+      }
+      if (action.mode === "native_open") {
+        await openPathNative(action.path);
+      } else {
+        const headers = isTauriDesktop() ? await privateModelApiHeaders() : undefined;
+        await downloadUrlAsFile(
+          `/api/edupi/l5-engine?artifact=${encodeURIComponent(action.fileName)}&download=1`,
+          action.fileName,
+          headers ? { headers } : undefined
+        );
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "打开 Word 成品失败");
+    }
+  };
+
+  return (
+    <section className="edupi-proactive-hub__group edupi-l5-ready" aria-label="已为你备好（L5）">
+      <div className="edupi-l5-ready__head">
+        <div className="edupi-l5-ready__title">
+          <h3>已为你备好（L5）</h3>
+          {pending.length > 0 ? (
+            <span className="edupi-l5-ready__pill is-pending">待确认 {pending.length}</span>
+          ) : null}
+          {perceptionBadge ? (
+            <span
+              className={`edupi-l5-ready__pill${perceptionBadge.hasStale ? " is-fallback" : ""}`}
+              title={perceptionBadge.title}
+            >
+              {perceptionBadge.label}
+            </span>
+          ) : null}
+          {modelBadge ? (
+            <span
+              className={`edupi-l5-ready__pill${modelBadge.isFallback ? " is-fallback" : ""}`}
+              title={modelBadge.title}
+            >
+              {modelBadge.label}
+            </span>
+          ) : null}
+          {current.quietHoursActive ? (
+            <span
+              className="edupi-l5-ready__pill"
+              title="21:30–07:00 安静时段：暂停系统弹窗提醒，仍可手动查看或预判"
+            >
+              安静时段
+            </span>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          className="edupi-l5-ready__cycle-btn"
+          disabled={Boolean(busyKey)}
+          aria-label="运行 L5 预判"
+          onClick={() => void triggerCycle()}
+        >
+          {busyKey === "cycle" ? "预判中…" : "预判"}
+        </button>
+      </div>
+
+      <div className="edupi-l5-ready__prefs" aria-label="已记住的偏好">
+        {prefLabels.map((label) => (
+          <span key={label} className="edupi-l5-ready__pref">
+            {label}
+          </span>
+        ))}
+        <button
+          type="button"
+          className="edupi-l5-ready__pref-toggle"
+          aria-expanded={prefsOpen}
+          onClick={() => setPrefsOpen((prev) => !prev)}
+        >
+          {styleMemoryCount > 0 ? `偏好记忆 ${styleMemoryCount}` : "偏好记忆"}{" "}
+          <span aria-hidden="true">{prefsOpen ? "▴" : "▾"}</span>
+        </button>
+      </div>
+
+      {prefsOpen ? (
+        <div className="edupi-l5-ready__pref-drawer" aria-label="偏好与风格记忆管理">
+          <div className="edupi-l5-ready__pref-tags">
+            {toneLabel ? (
+              <span className="edupi-l5-ready__pref">
+                语气：{toneLabel}
+                <button
+                  type="button"
+                  aria-label="移除语气偏好"
+                  disabled={Boolean(busyKey)}
+                  onClick={() =>
+                    void managePreference(
+                      "pref:del:tone",
+                      { operation: "delete", prefKey: "tone_style" },
+                      "已重置语气偏好"
+                    )
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ) : null}
+            {structureLabel ? (
+              <span className="edupi-l5-ready__pref">
+                结构：{structureLabel}
+                <button
+                  type="button"
+                  aria-label="移除结构偏好"
+                  disabled={Boolean(busyKey)}
+                  onClick={() =>
+                    void managePreference(
+                      "pref:del:structure",
+                      { operation: "delete", prefKey: "structure_style" },
+                      "已重置结构偏好"
+                    )
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ) : null}
+            {typeof (styleProfile?.maxParentOutlineBullets ??
+              current.learnedPreferences.maxParentOutlineBullets) === "number" ? (
+              <span className="edupi-l5-ready__pref">
+                提纲 ≤{" "}
+                {styleProfile?.maxParentOutlineBullets ??
+                  current.learnedPreferences.maxParentOutlineBullets}{" "}
+                条
+                <button
+                  type="button"
+                  aria-label="移除提纲条数上限"
+                  disabled={Boolean(busyKey)}
+                  onClick={() =>
+                    void managePreference(
+                      "pref:del:bullets",
+                      { operation: "delete", prefKey: "max_parent_outline_bullets" },
+                      "已移除提纲条数上限"
+                    )
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ) : null}
+            {typeof styleProfile?.maxDmReplyChars === "number" ? (
+              <span className="edupi-l5-ready__pref">
+                私信 ≤ {styleProfile.maxDmReplyChars} 字
+                <button
+                  type="button"
+                  aria-label="移除私信字数上限"
+                  disabled={Boolean(busyKey)}
+                  onClick={() =>
+                    void managePreference(
+                      "pref:del:dmchars",
+                      { operation: "delete", prefKey: "max_dm_reply_chars" },
+                      "已移除私信字数上限"
+                    )
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ) : null}
+            {(styleProfile?.suppressExamSuggestionsFridayAfternoon ??
+              current.learnedPreferences.suppressExamSuggestionsFridayAfternoon) ? (
+              <span className="edupi-l5-ready__pref">
+                周五下午免推测验
+                <button
+                  type="button"
+                  aria-label="移除周五下午静默"
+                  disabled={Boolean(busyKey)}
+                  onClick={() =>
+                    void managePreference(
+                      "pref:del:fri",
+                      {
+                        operation: "delete",
+                        prefKey: "suppress_exam_suggestions_friday_afternoon",
+                      },
+                      "已取消周五下午测验静默"
+                    )
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ) : null}
+            {(styleProfile?.forbiddenPhrases || []).map((phrase) => (
+              <span key={`forbid-${phrase}`} className="edupi-l5-ready__pref is-avoid">
+                禁用「{phrase}」
+                <button
+                  type="button"
+                  aria-label={`移除禁用词 ${phrase}`}
+                  disabled={Boolean(busyKey)}
+                  onClick={() =>
+                    void managePreference(
+                      `pref:del:forbid:${phrase}`,
+                      { operation: "delete", prefKey: "forbidden_phrase", prefValue: phrase },
+                      `已移除禁用词「${phrase}」`
+                    )
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            {(styleProfile?.preferredAngles || []).map((angle) => (
+              <span key={`angle-${angle}`} className="edupi-l5-ready__pref">
+                {angle}
+                <button
+                  type="button"
+                  aria-label={`移除偏好切入点 ${angle}`}
+                  disabled={Boolean(busyKey)}
+                  onClick={() =>
+                    void managePreference(
+                      `pref:del:angle:${angle}`,
+                      { operation: "delete", prefKey: "preferred_angle", prefValue: angle },
+                      `已移除「${angle}」`
+                    )
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            {(
+              styleProfile?.dismissedCategories ??
+              current.learnedPreferences.dismissedCategories ??
+              []
+            ).map((cat) => (
+              <span key={`dismissed-${cat}`} className="edupi-l5-ready__pref is-muted">
+                已屏蔽：{formatL5DeliverableCategoryLabel(cat)}
+                <button
+                  type="button"
+                  className="edupi-l5-ready__pref-restore"
+                  disabled={Boolean(busyKey)}
+                  onClick={() =>
+                    void managePreference(
+                      `pref:restore:${cat}`,
+                      { operation: "restore_category", category: cat },
+                      `已恢复「${formatL5DeliverableCategoryLabel(cat)}」`
+                    )
+                  }
+                >
+                  恢复
+                </button>
+              </span>
+            ))}
+          </div>
+
+          {styleMemories.length > 0 ? (
+            <ul className="edupi-l5-ready__mem-list">
+              {styleMemories.slice(0, 12).map((mem) => (
+                <li key={mem.id} className="edupi-l5-ready__mem-row">
+                  <span className="edupi-l5-ready__mem-scope">
+                    {mem.scope === "global" ? "全局" : formatL5DeliverableCategoryLabel(mem.scope)}
+                  </span>
+                  <span className="edupi-l5-ready__mem-text">{mem.summary}</span>
+                  {mem.hitCount > 1 ? (
+                    <small className="edupi-l5-ready__mem-hit">×{mem.hitCount}</small>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="edupi-l5-ready__mem-del"
+                    disabled={Boolean(busyKey)}
+                    onClick={() =>
+                      void managePreference(
+                        `pref:forget:${mem.id}`,
+                        { operation: "delete", memoryId: mem.id },
+                        "已忘记该条偏好记忆"
+                      )
+                    }
+                  >
+                    忘记
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          <form
+            className="edupi-l5-ready__pref-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const clean = newPrefNote.trim();
+              if (clean.length < 2) return;
+              void managePreference(
+                "pref:add",
+                { operation: "upsert", kind: "feedback_note", note: clean },
+                "已记住风格偏好"
+              ).then((ok) => {
+                if (ok) setNewPrefNote("");
+              });
+            }}
+          >
+            <input
+              type="text"
+              aria-label="新增风格偏好"
+              maxLength={400}
+              value={newPrefNote}
+              disabled={Boolean(busyKey)}
+              placeholder="例如：私信更温和，控制在120字以内，不要写「冲刺」"
+              onChange={(event) => setNewPrefNote(event.target.value)}
+            />
+            <button
+              type="submit"
+              className="edupi-l5-ready__cycle-btn"
+              disabled={Boolean(busyKey) || newPrefNote.trim().length < 2}
+            >
+              {busyKey === "pref:add" ? "保存中…" : "记住"}
+            </button>
+          </form>
+        </div>
+      ) : null}
+
+      {error ? (
+        <p className="edupi-proactive-hub__message" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {statusNote ? (
+        <div
+          className={`edupi-l5-ready__status${statusNote.tone === "warn" ? " is-warn" : ""}`}
+          role="status"
+        >
+          <span>{statusNote.text}</span>
+          {statusNote.taskId && onOpenTask ? (
+            <button
+              type="button"
+              className="edupi-l5-ready__status-link"
+              onClick={() => onOpenTask(statusNote.taskId!)}
+            >
+              查看任务
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {pending.length > 0 ? (
+        <div className="edupi-l5-ready__list">
+          {pending.map((item) => {
+            const payload = item.suspendPayload;
+            const summaryLines =
+              payload && Array.isArray(payload.readySummary) && payload.readySummary.length > 0
+                ? payload.readySummary
+                : [payload?.workflowNotice || "已备好待确认事项"];
+            const costLabel = formatL5CostLabel(payload?.tokenSummary);
+            const bulletLabel = formatL5BulletSummary(payload?.studentOutlineBulletCounts);
+            const isEditing = editingRunId === item.runId;
+            const isItemBusy = Boolean(busyKey);
+
+            const deliverableTypes = Array.isArray(payload?.deliverableTypes)
+              ? Array.from(
+                  new Set(
+                    payload.deliverableTypes.filter(
+                      (cat): cat is string => typeof cat === "string" && cat.trim().length > 0
+                    )
+                  )
+                ).slice(0, 6)
+              : [];
+            const copyableDrafts = Array.isArray(payload?.copyableDrafts)
+              ? payload.copyableDrafts
+                  .filter(
+                    (d): d is L5CopyableDraftItem =>
+                      Boolean(d) &&
+                      typeof d.id === "string" &&
+                      d.id.length > 0 &&
+                      typeof d.label === "string" &&
+                      typeof d.text === "string" &&
+                      d.text.length > 0
+                  )
+                  .slice(0, 6)
+              : [];
+
+            return (
+              <article key={item.runId} className="edupi-l5-ready__card" data-run-id={item.runId}>
+                {deliverableTypes.length > 0 ? (
+                  <div className="edupi-l5-ready__cats" aria-label="交付物类别">
+                    {deliverableTypes.map((cat) => (
+                      <span key={`${item.runId}-cat-${cat}`} className="edupi-l5-ready__cat">
+                        {formatL5DeliverableCategoryLabel(cat)}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
+                <ul className="edupi-l5-ready__summary">
+                  {summaryLines.slice(0, 4).map((line, index) => (
+                    <li key={`${item.runId}-sum-${index}`}>{line}</li>
+                  ))}
+                </ul>
+
+                <div className="edupi-l5-ready__meta">
+                  {payload && typeof payload.revision === "number" && payload.revision > 1 ? (
+                    <span
+                      className="edupi-l5-ready__pill is-rev"
+                      title={
+                        payload.revisionFeedback
+                          ? `已按意见重写：${payload.revisionFeedback}`
+                          : `第 ${payload.revision} 版成品`
+                      }
+                    >
+                      v{payload.revision}
+                    </span>
+                  ) : null}
+                  {payload && payload.interceptedCount > 0 ? (
+                    <span>拦截 {payload.interceptedCount} 条噪音</span>
+                  ) : null}
+                  {payload ? (
+                    <span className={payload.gvrVerified ? "is-ok" : "is-warn"}>
+                      {payload.gvrVerified ? "防串档已核验" : "待复核"}
+                    </span>
+                  ) : null}
+                  {bulletLabel ? <span>{bulletLabel}</span> : null}
+                  {costLabel ? <span>{costLabel}</span> : null}
+                </div>
+
+                {payload?.readyPackMarkdownPath ||
+                payload?.readyPackDocxPath ||
+                copyableDrafts.length > 0 ? (
+                  <div className="edupi-l5-ready__artifacts">
+                    {payload?.readyPackMarkdownPath ? (
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__artifact-btn"
+                        aria-expanded={previewFile === basenameOf(payload.readyPackMarkdownPath)}
+                        onClick={() => void togglePreviewArtifact(payload.readyPackMarkdownPath!)}
+                      >
+                        {previewFile === basenameOf(payload.readyPackMarkdownPath)
+                          ? "收起成品"
+                          : "预览成品"}
+                      </button>
+                    ) : null}
+                    {payload?.readyPackDocxPath ? (
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__artifact-btn"
+                        title={payload.readyPackDocxPath}
+                        onClick={() => void openOrDownloadDocx(payload.readyPackDocxPath!)}
+                      >
+                        {resolveReadyPackDocxAction(payload.readyPackDocxPath, isTauriDesktop()).mode === "native_open"
+                          ? "打开 Word"
+                          : "下载 Word"}（{basenameOf(payload.readyPackDocxPath)}）
+                      </button>
+                    ) : null}
+                    {copyableDrafts.map((draft, draftIdx) => {
+                      const scopedKey = `${item.runId}:${draft.id}`;
+                      const safeLabel = (draft.label || "草稿").trim() || "草稿";
+                      return (
+                        <button
+                          key={`${item.runId}-draft-${draft.id}-${draftIdx}`}
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          title={`${safeLabel}（仅复制到剪贴板，绝未自动发送）`}
+                          onClick={() => void copyDraftLocally(item.runId, draft)}
+                        >
+                          {copiedDraftKey === scopedKey
+                            ? "已复制"
+                            : copyableDrafts.length === 1
+                              ? "复制草稿"
+                              : `复制 · ${Array.from(safeLabel).slice(0, 14).join("")}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                {payload?.readyPackMarkdownPath &&
+                previewFile === basenameOf(payload.readyPackMarkdownPath) ? (
+                  <pre className="edupi-l5-ready__preview" aria-label="成品内容预览">
+                    {previewLoading && !previewCache[previewFile]
+                      ? "正在加载成品…"
+                      : previewCache[previewFile] || ""}
+                  </pre>
+                ) : null}
+
+                <div className="edupi-l5-ready__actions">
+                  <button
+                    type="button"
+                    className="edupi-l5-ready__btn is-primary"
+                    disabled={isItemBusy}
+                    onClick={() => void submitDecision(item, "approve")}
+                  >
+                    {busyKey === `decision:${item.runId}:approve` ? "处理中…" : "采纳"}
+                  </button>
+                  <button
+                    type="button"
+                    className="edupi-l5-ready__btn"
+                    disabled={isItemBusy}
+                    aria-expanded={isEditing}
+                    onClick={() => {
+                      setEditingRunId(isEditing ? null : item.runId);
+                      setFeedbackText("");
+                    }}
+                  >
+                    修改意见
+                  </button>
+                  {onContinueInChat ? (
+                    <button
+                      type="button"
+                      className="edupi-l5-ready__btn"
+                      disabled={isItemBusy}
+                      onClick={() =>
+                        onContinueInChat(
+                          buildL5ContinueInChatPrompt({
+                            title: payload?.workflowNotice,
+                            summaryLines,
+                            revision: payload?.revision,
+                            revisionFeedback: payload?.revisionFeedback,
+                            docxPath: payload?.readyPackDocxPath,
+                            markdownPath: payload?.readyPackMarkdownPath,
+                          })
+                        )
+                      }
+                    >
+                      带入对话
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="edupi-l5-ready__btn is-ghost"
+                    disabled={isItemBusy}
+                    onClick={() => void submitDecision(item, "dismiss")}
+                  >
+                    忽略
+                  </button>
+                </div>
+
+                {isEditing ? (
+                  <form
+                    className="edupi-l5-ready__modify"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (!feedbackText.trim()) return;
+                      void submitDecision(item, "modify", feedbackText);
+                    }}
+                  >
+                    <textarea
+                      aria-label="修改意见"
+                      rows={2}
+                      value={feedbackText}
+                      placeholder="例如：语气更温和，提纲精简成3条"
+                      disabled={isItemBusy}
+                      onChange={(event) => setFeedbackText(event.target.value)}
+                    />
+                    <div className="edupi-l5-ready__modify-actions">
+                      <button
+                        type="submit"
+                        className="edupi-l5-ready__btn is-primary"
+                        disabled={isItemBusy || !feedbackText.trim()}
+                      >
+                        {busyKey === `decision:${item.runId}:modify` ? "重写中…" : "提交并重写"}
+                      </button>
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__btn is-ghost"
+                        disabled={isItemBusy}
+                        onClick={() => {
+                          setEditingRunId(null);
+                          setFeedbackText("");
+                        }}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </form>
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="edupi-l5-ready__idle-wrap">
+          <p className="edupi-l5-ready__idle">
+            {latestCompleted?.output
+              ? `已处理最近备货（准备 ${latestCompleted.output.preparedCount ?? 0} 项 · 拦截 ${latestCompleted.output.interceptedCount ?? 0} 条${
+                  typeof latestCompleted.output.revision === "number" && latestCompleted.output.revision > 1
+                    ? ` · v${latestCompleted.output.revision}`
+                    : ""
+                }）`
+              : "暂无待确认备货"}
+          </p>
+          {latestCompleted?.output?.readyPackMarkdownPath ||
+          latestCompleted?.output?.readyPackDocxPath ? (
+            <div className="edupi-l5-ready__artifacts">
+              {latestCompleted.output.readyPackMarkdownPath ? (
+                <button
+                  type="button"
+                  className="edupi-l5-ready__artifact-btn"
+                  aria-expanded={previewFile === basenameOf(latestCompleted.output.readyPackMarkdownPath)}
+                  onClick={() => void togglePreviewArtifact(latestCompleted.output!.readyPackMarkdownPath!)}
+                >
+                  {previewFile === basenameOf(latestCompleted.output.readyPackMarkdownPath)
+                    ? "收起成品"
+                    : "查看最近成品"}
+                </button>
+              ) : null}
+              {latestCompleted.output.readyPackDocxPath ? (
+                <button
+                  type="button"
+                  className="edupi-l5-ready__artifact-btn"
+                  title={latestCompleted.output.readyPackDocxPath}
+                  onClick={() => void openOrDownloadDocx(latestCompleted.output!.readyPackDocxPath!)}
+                >
+                  {resolveReadyPackDocxAction(
+                    latestCompleted.output.readyPackDocxPath,
+                    isTauriDesktop()
+                  ).mode === "native_open"
+                    ? "打开 Word"
+                    : "下载 Word"}
+                </button>
+              ) : null}
+              {onContinueInChat ? (
+                <button
+                  type="button"
+                  className="edupi-l5-ready__artifact-btn"
+                  onClick={() =>
+                    onContinueInChat(
+                      buildL5ContinueInChatPrompt({
+                        title: `最近已处理的 L5 备货成品（准备 ${latestCompleted.output?.preparedCount ?? 0} 项）`,
+                        revision: latestCompleted.output?.revision,
+                        revisionFeedback: latestCompleted.output?.revisionFeedback,
+                        docxPath: latestCompleted.output?.readyPackDocxPath,
+                        markdownPath: latestCompleted.output?.readyPackMarkdownPath,
+                      })
+                    )
+                  }
+                >
+                  带入对话
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {latestCompleted?.output?.readyPackMarkdownPath &&
+          previewFile === basenameOf(latestCompleted.output.readyPackMarkdownPath) ? (
+            <pre className="edupi-l5-ready__preview" aria-label="成品内容预览">
+              {previewLoading && !previewCache[previewFile]
+                ? "正在加载成品…"
+                : previewCache[previewFile] || ""}
+            </pre>
+          ) : null}
+        </div>
+      )}
+
+      {traces.length > 0 ? (
+        <div className="edupi-l5-ready__trace">
+          <button
+            type="button"
+            className="edupi-l5-ready__trace-toggle"
+            aria-expanded={traceOpen}
+            onClick={() => setTraceOpen((prev) => !prev)}
+          >
+            <span>Trace ({traces.length})</span>
+            <span aria-hidden="true">{traceOpen ? "▴" : "▾"}</span>
+          </button>
+
+          {traceOpen ? (
+            <div className="edupi-l5-ready__trace-list">
+              {traces.slice(0, 5).map((trace) => {
+                const isSelected = selectedTraceId === trace.traceId;
+                const spans = traceSpans[trace.traceId];
+                return (
+                  <div key={trace.traceId} className="edupi-l5-ready__trace-item">
+                    <button
+                      type="button"
+                      className={`edupi-l5-ready__trace-row${isSelected ? " is-active" : ""}`}
+                      onClick={() => void inspectTrace(trace.traceId)}
+                    >
+                      <i className={trace.status === "error" ? "is-error" : "is-ok"} aria-hidden="true" />
+                      <strong>{trace.name}</strong>
+                      <small>{formatSpanDurationMs(trace.startedAt, trace.endedAt)}</small>
+                    </button>
+                    {isSelected ? (
+                      <div className="edupi-l5-ready__spans">
+                        {traceLoading && !spans ? (
+                          <small>正在加载 Span…</small>
+                        ) : spans && spans.length > 0 ? (
+                          spans.slice(0, 12).map((span) => (
+                            <div key={span.spanId} className="edupi-l5-ready__span">
+                              <code>{span.spanType}</code>
+                              <span>{span.name}</span>
+                              <small>{formatSpanDurationMs(span.startedAt, span.endedAt)}</small>
+                            </div>
+                          ))
+                        ) : (
+                          <small>暂无 Span 明细</small>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}

@@ -294,7 +294,11 @@ function triggerBrowserDownload(url: string, fileName?: string): void {
  * Web: trigger a normal browser download.
  * Returns false when the user cancels the save dialog.
  */
-export async function downloadUrlAsFile(url: string, defaultFileName: string): Promise<boolean> {
+export async function downloadUrlAsFile(
+  url: string,
+  defaultFileName: string,
+  options?: { headers?: HeadersInit },
+): Promise<boolean> {
   if (!isTauriDesktop()) {
     triggerBrowserDownload(url, defaultFileName);
     return true;
@@ -303,7 +307,7 @@ export async function downloadUrlAsFile(url: string, defaultFileName: string): P
   const destPath = await selectSavePathNative({ defaultPath: defaultFileName });
   if (!destPath) return false;
 
-  const response = await fetch(url);
+  const response = await fetch(url, options?.headers ? { headers: options.headers } : undefined);
   if (!response.ok) {
     const text = await response.text().catch(() => "");
     throw new Error(text || `Download failed (HTTP ${response.status})`);
@@ -426,7 +430,7 @@ export async function getNotificationPermissionStatusNative(): Promise<Notificat
   return invoke<NotificationPermissionStatus>("get_notification_permission_status");
 }
 
-export type ReminderNotificationTarget = { reminderId: string; taskId: string; kind: "ready" | "failed" | "due" | "brief"; attemptId?: string };
+export type ReminderNotificationTarget = { reminderId: string; taskId: string; kind: "ready" | "failed" | "due" | "brief" | "l5_ready"; attemptId?: string };
 export type ReminderNotificationClaim = { id: string; attemptId: string; attemptedAt: string };
 export type NativeReminderNotification = { title: string; body: string; target: ReminderNotificationTarget | null; claims: ReminderNotificationClaim[] };
 const DEFERRED_REMINDER_NOTIFICATION_ERRORS = new Set(["notification_permission_denied", "notification_permission_timeout", "notification_permission_unavailable", "notification_busy"]);
@@ -504,6 +508,29 @@ export async function sendReminderNotificationNative(request: NativeReminderNoti
     // A rejected invoke may have reached the native sender before the reply
     // was lost. Never turn transport uncertainty into an automatic retry.
     throw nativeReminderError("notification_send_unknown", "系统通知结果待核对，请在提醒中查看");
+  }
+}
+
+export async function sendL5ReadyNotificationNative(request: {
+  title: string;
+  body: string;
+  runId?: string | null;
+}): Promise<void> {
+  if (!isTauriDesktop()) throw new Error("请在桌面应用中使用通知");
+  const { invoke } = await import("@tauri-apps/api/core");
+  try {
+    await invoke("send_l5_ready_notification", {
+      request: {
+        title: request.title,
+        body: request.body,
+        ...(request.runId ? { runId: request.runId } : {}),
+      },
+    });
+  } catch (error) {
+    const code = error instanceof Error ? error.message : String(error);
+    if (DEFERRED_REMINDER_NOTIFICATION_ERRORS.has(code)) throw nativeReminderError(code, "通知暂未发送，请检查系统通知设置");
+    if (code === "notification_failed") throw nativeReminderError(code, "通知发送失败，请检查系统通知设置");
+    throw nativeReminderError("notification_send_unknown", "系统通知结果待核对，请在主动协作中查看");
   }
 }
 

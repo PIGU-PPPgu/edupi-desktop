@@ -130,6 +130,7 @@ export async function GET(request: Request) {
       queue: runtime.queue,
       capabilities: runtime.capabilities,
       scheduler: runtime.scheduler,
+      autonomousLoops: runtime.autonomous_loops ?? null,
     } : { status: "unavailable", reason: runtimeReason, supportedCommands, supportedProjections },
     compatibility: {
       expected: expectedCompatibility,

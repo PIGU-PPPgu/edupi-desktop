@@ -6,6 +6,10 @@ import type { ClassroomRequest } from "@/lib/edupi-classroom-types";
 import { createEduPiCloudClient, EduPiCloudError } from "@/lib/edupi-cloud-client";
 import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { cloudClassroomService } from "@/lib/edupi-cloud-classroom";
+import {
+  buildClassroomGradesPerceptionEvents,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,7 +30,13 @@ export async function POST(request: Request) {
       const result = await cloudClassroomService(body, client, selected.scope!, request.signal);
       return NextResponse.json(result, { status: result.queued === true ? 202 : 200 });
     }
-    return NextResponse.json(await classroomService(body, request.signal));
+    const reply = await classroomService(body, request.signal);
+    if (body.domain === "grades" && (body.action === "save" || body.action === "publish") && reply.record) {
+      void emitL5PerceptionEvents(
+        buildClassroomGradesPerceptionEvents(reply.record, body.action)
+      ).catch(() => {});
+    }
+    return NextResponse.json(reply);
   } catch (error) {
     if (error instanceof EduPiCloudError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });

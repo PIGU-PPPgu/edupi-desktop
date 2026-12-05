@@ -12,7 +12,9 @@ import { EntityDeleteError, issueEntityDelete, issueEntityRestore, parseEntityDe
 import { projectTeacherContextSnapshot } from "./edupi-onboarding-server";
 import type { TeacherContextSnapshot } from "./edupi-onboarding-types";
 import { activeBridgeIdentity } from "./edupi-bridge-manifest";
-import { readEduPiEducationSnapshot } from "./edupi-core-snapshot";
+import { readEduPiEducationSnapshot, resolveEduPiBridgeRoots } from "./edupi-core-snapshot";
+import { readDesktopAnticipatoryLedger } from "./edupi-core-v2";
+import { reconcilePendingDesktopCoreV2Dispatches } from "./edupi-core-v2-runtime";
 import { bindTaskSessionFile, readTaskSessionFile, taskSessionFile } from "./edupi-task-session-store";
 import { projectTaskSessionBindings } from "./edupi-task-sessions";
 import { getLiveSessionSnapshots, getRpcSession, getRunningRpcSessionIds } from "./rpc-manager";
@@ -87,12 +89,44 @@ export async function projectEducationContract(snapshot: EducationSnapshot): Pro
     supportedCommands: activeBridgeIdentity().contract.supported_commands,
     entityDeleteEnabled: true,
   });
-  const generated = await workspaceResourcesRequest().catch(() => null);
+  let generated = await workspaceResourcesRequest().catch(() => null);
+  let anticipatoryLedger = readDesktopAnticipatoryLedger(undefined, snapshot.dataRoot.root);
+  if (anticipatoryLedger.pending_dispatches.length > 0) {
+    const reconciled = await reconcilePendingDesktopCoreV2Dispatches({
+      roots: resolveEduPiBridgeRoots(),
+      contract,
+      artifacts: generated?.artifacts ?? null,
+    }).catch(() => null);
+    if (reconciled) {
+      anticipatoryLedger = reconciled.ledger;
+      if (reconciled.promotedCount > 0) {
+        generated = await workspaceResourcesRequest().catch(() => generated);
+      }
+    }
+  }
   let deletionSummary: ReturnType<typeof parseEntityDeletionSummary> | null = null;
   try { if (generated) deletionSummary = parseEntityDeletionSummary(generated); } catch { /* Keep resources visible while the deletion summary is unavailable. */ }
   const studentNames = new Map<string,number>();
   const studentMetadata = new Map(generated?.studentMetadata.map((student) => [student.student_id, student]) || []);
   for (const student of generated?.studentMetadata || []) studentNames.set(student.name,(studentNames.get(student.name) || 0) + 1);
+  const artifactById = new Map((generated?.artifacts || []).map((art) => [art.artifact_id, art]));
+  const artifactByPath = new Map((generated?.artifacts || []).map((art) => [art.relative_path, art]));
+  const calendarPreparedArtifacts = anticipatoryLedger.deliveries
+    .filter((delivery) => Boolean(delivery.verified_readback && delivery.relative_path && (delivery.source_event_id || !delivery.task_id)))
+    .map((delivery) => {
+      const live = artifactById.get(delivery.artifact_id) || artifactByPath.get(delivery.relative_path);
+      return {
+        artifact_id: live?.artifact_id || delivery.artifact_id,
+        title: live?.title || delivery.title,
+        relative_path: live?.relative_path || delivery.relative_path,
+        source_event_id: delivery.source_event_id,
+        source_event_name: delivery.title,
+        due_date: delivery.due_date,
+        available: Boolean(live && live.available !== false),
+        size_bytes: live?.size_bytes ?? delivery.size_bytes,
+        generated_at: delivery.generated_at,
+      };
+    });
   return {
     ...contract,
     students: contract.students.map((student) => {
@@ -101,6 +135,7 @@ export async function projectEducationContract(snapshot: EducationSnapshot): Pro
     }),
     studentNameCounts: Object.fromEntries(studentNames),
     generatedArtifacts: generated?.artifacts || [],
+    calendarPreparedArtifacts,
     teacherMaterials: generated?.teacherMaterials || [],
     workspaceResourcesUnavailable: generated === null,
     generatedArtifactsUnavailable: generated === null || generated.artifacts === null,

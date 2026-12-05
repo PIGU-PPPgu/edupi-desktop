@@ -15,7 +15,7 @@ import { assertTeacherTemplateStorage } from "./edupi-teacher-template-storage";
 import { EDUPI_CAPABILITY_DOMAINS, readEduPiProactivityActivation, type EduPiCapabilityDomain, type EduPiProactivityActivation } from "./edupi-proactivity-config";
 import { canStartEduPiCapabilityDrafts, canStartEduPiProactivity, canStartEduPiStudentFollowup, coreRuntimeCanaryEnvironment } from "./safe-mode";
 
-export type EduPiRuntimeHandle = { readonly recallAnswersActive?: boolean; readonly dataRootFingerprint?: string; call(operation: string, payload: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>; callOwnerControl(operation: string, payload: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>; callBridge(request: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>; close(): Promise<void> };
+export type EduPiRuntimeHandle = { readonly recallAnswersActive?: boolean; readonly dataRootFingerprint?: string; call(operation: string, payload: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<Record<string, unknown>>; callOwnerControl(operation: string, payload: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>; callBridge(request: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>; close(): Promise<void> };
 export function eduPiBridgeRequestBudget(request: unknown): { processingMs: number; transportMs: number } {
   const frame = request && typeof request === "object" && !Array.isArray(request) ? request as Record<string, unknown> : null;
   const envelope = frame?.envelope && typeof frame.envelope === "object" ? frame.envelope as Record<string, unknown> : null;
@@ -228,7 +228,7 @@ async function start(runtime: ResolvedEduPiCore, dataRoot: ResolvedEduPiDataRoot
   const recallAnswers = recallAnswersRequested && ambientPlanning && !probing && Boolean(ownerControlToken);
   const child = fork(bootstrap, [], {
     cwd: runtime.root, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
-    env: { PATH: process.env.PATH, LANG: process.env.LANG || "en_US.UTF-8", TZ: process.env.TZ || "Asia/Shanghai", NODE_ENV: process.env.NODE_ENV || "production", EDUPI_PROJECT_ROOT: dataRoot.root, EDUPI_HOME: path.join(dataRoot.root, ".edupi"), EDUPI_MEMORY_DIR: dataRoot.memoryDir, EDUPI_OUTPUT_DIR: dataRoot.outputDir, EDUPI_LOCK_DIR: dataRoot.lockDir, EDUPI_CORE_COMMIT: runtime.coreCommit, EDUPI_CORE_PARENT_PID: String(process.pid), ...(configuredStateDir && path.isAbsolute(configuredStateDir) ? { PI_DESKTOP_STATE_DIR: path.resolve(configuredStateDir) } : {}), ...coreRuntimeCanaryEnvironment(process.platform, process.env) },
+    env: { PATH: process.env.PATH, LANG: process.env.LANG || "en_US.UTF-8", TZ: process.env.TZ || "Asia/Shanghai", NODE_ENV: process.env.NODE_ENV || "production", EDUPI_PROJECT_ROOT: dataRoot.root, EDUPI_HOME: path.join(dataRoot.root, ".edupi"), EDUPI_MEMORY_DIR: dataRoot.memoryDir, EDUPI_OUTPUT_DIR: dataRoot.outputDir, EDUPI_LOCK_DIR: dataRoot.lockDir, EDUPI_CORE_COMMIT: runtime.coreCommit, EDUPI_CORE_PARENT_PID: String(process.pid), ...(configuredStateDir && path.isAbsolute(configuredStateDir) ? { PI_DESKTOP_STATE_DIR: path.resolve(configuredStateDir), ...(process.env.EDUPI_L5_DISABLE_IM_FORWARD !== "1" ? { EDUPI_L5_ENDPOINT_FILE: path.resolve(configuredStateDir, "l5-engine", "daemon-endpoint.json") } : {}) } : {}), ...coreRuntimeCanaryEnvironment(process.platform, process.env) },
   });
   entry.kill = () => { child.kill("SIGKILL"); };
   const modelHost = attachRuntimeModelHost(child, createRuntimeModelHost({ coreRoot: runtime.root, projectRoot: dataRoot.root,
@@ -316,6 +316,20 @@ async function start(runtime: ResolvedEduPiCore, dataRoot: ResolvedEduPiDataRoot
         ...(!probing && sourceAdministrativeGoals ? { sourceAdministrativeGoals: true } : {}),
         ...(!probing && sourceParentQuestionGoals ? { sourceParentQuestionGoals: true } : {}),
         ...(!probing && sourceReflectionGoals ? { sourceReflectionGoals: true } : {}),
+        ...(!probing ? {
+          autonomousProfileMode: "declarative_profile",
+          webIntel: { enabled: true },
+          l5Workspace: {
+            enabled: true,
+            attentionPolicy: {
+              maxSurfaceNowPerDay: 6,
+              quietHoursStart: 22,
+              quietHoursEnd: 7,
+              timezoneOffsetMinutes: 480,
+            },
+          },
+          rsiEngine: { enabled: true },
+        } : {}),
       } }, error => { if (error) failed(); });
     });
   } catch (error) { await close(); throw unavailable(startupFailureCode(error)); }
@@ -407,7 +421,13 @@ async function start(runtime: ResolvedEduPiCore, dataRoot: ResolvedEduPiDataRoot
         { dataRoot: dataRoot.root, rootRef: verifiedRootRef, signal }) : null;
       return callRuntime(kind === "read" ? "bridge_read" : "bridge_call", { bridge_frame: JSON.stringify(request) }, signal, owner !== null, budget.transportMs);
     },
-    call: (operation, payload, signal) => callRuntime(operation, payload, signal, false),
+    call: (operation, payload, signal, timeoutMs) => callRuntime(
+      operation,
+      payload,
+      signal,
+      false,
+      timeoutMs ?? (operation === "web_intel_collect" || operation === "rsi_cycle_run" ? 45_000 : 15_000),
+    ),
     callOwnerControl: (operation, payload, signal) => callRuntime(operation, payload, signal, true),
   };
 }

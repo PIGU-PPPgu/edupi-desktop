@@ -1,4 +1,4 @@
-import type { EducationWorkCase, TeacherTask } from "./edupi-education-contract";
+import type { EducationContract, EducationWorkCase, TeacherTask } from "./edupi-education-contract";
 import type { GeneratedArtifact } from "./edupi-generated-artifacts";
 import { taskArtifactFile, taskContentReady } from "./edupi-workbench.ts";
 
@@ -80,6 +80,73 @@ export function taskPreparedArtifacts(
     if (relativePath) {
       const normalizedPath = `${root}/${relativePath}`;
       add({ id: normalizedPath, title: fileTitle(null, normalizedPath), path: normalizedPath, available: true, readOnly: false }, false);
+    }
+  }
+  return artifacts;
+}
+
+/** Resolve verified artifacts belonging directly to a calendar event or its linked preparation tasks. */
+export function calendarPreparedArtifacts(
+  event: { id: string | null; name?: string | null; date?: string | null },
+  data: Pick<EducationContract, "workspace" | "tasks" | "workCases" | "generatedArtifacts" | "calendarPreparedArtifacts">,
+): PreparedTaskArtifact[] {
+  const root = (data.workspace || "").trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  if (!root || root.includes("\0")) return [];
+  const artifacts: PreparedTaskArtifact[] = [];
+  const byId = new Map<string, PreparedTaskArtifact>();
+  const byPath = new Map<string, PreparedTaskArtifact>();
+  const add = (artifact: PreparedTaskArtifact) => {
+    const existing = byId.get(artifact.id) || byPath.get(artifact.path);
+    if (existing) {
+      existing.available = existing.available && artifact.available;
+      existing.readOnly = existing.readOnly || artifact.readOnly;
+      byId.set(artifact.id, existing);
+      byPath.set(artifact.path, existing);
+      return;
+    }
+    artifacts.push(artifact);
+    byId.set(artifact.id, artifact);
+    byPath.set(artifact.path, artifact);
+  };
+
+  const isSyntheticCalendarId = (value: string | null | undefined): boolean =>
+    Boolean(value && /^cal-\d{4}-\d{2}-\d{2}-(?:\d+|[a-f0-9]{12})$/.test(value));
+
+  for (const file of data.calendarPreparedArtifacts || []) {
+    const hasStableSourceId = Boolean(file.source_event_id && !isSyntheticCalendarId(file.source_event_id));
+    const matchesById = Boolean(event.id && hasStableSourceId && file.source_event_id === event.id);
+    const eventTitle = file.source_event_name || file.title;
+    const matchesByNameDate = Boolean(!event.id && !hasStableSourceId && event.name && event.date && eventTitle === event.name && file.due_date === event.date);
+    if (!matchesById && !matchesByNameDate) continue;
+    const relativePath = relativeFilePath(file.relative_path);
+    if (!relativePath) continue;
+    const fullPath = `${root}/${relativePath}`;
+    add({
+      id: file.artifact_id || fullPath,
+      title: fileTitle(file.title, fullPath),
+      path: fullPath,
+      available: file.available !== false,
+      readOnly: false,
+    });
+  }
+
+  const normalizedEventName = (event.name || "").trim();
+  const workCaseByTaskId = new Map((data.workCases || []).map((wc) => [wc.taskId, wc]));
+  for (const task of data.tasks || []) {
+    const linkedById = Boolean(event.id && task.sourceEventId === event.id);
+    const taskLinkedDate = task.sourceEventDate || task.dueDate;
+    const taskLinkedName = (task.sourceEventName || "").trim();
+    const linkedByNameDate = Boolean(
+      !event.id
+      && !task.sourceEventId
+      && normalizedEventName
+      && event.date
+      && taskLinkedName === normalizedEventName
+      && taskLinkedDate === event.date,
+    );
+    if (!linkedById && !linkedByNameDate) continue;
+    for (const item of taskPreparedArtifacts(task, task.id ? workCaseByTaskId.get(task.id) : null, data.generatedArtifacts, root)) {
+      add(item);
     }
   }
   return artifacts;

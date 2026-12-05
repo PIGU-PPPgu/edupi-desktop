@@ -89,7 +89,7 @@ async function mount(t, name = "EduPiAdminPanel", extra = {}) {
     "@/lib/edupi-runtime-health": { coreExecutionReadinessLabel: () => "" },
     "@/lib/edupi-runtime-client": {}, "@/lib/edupi-kernel-display": {}, "@/lib/edupi-entity-delete-client": {},
   };
-  for (const component of ["EduPiSettingsIcon", "EduPiBrandMark", "EduPiCoreCompatibility", "EduPiDeletedEntities", "JevSettingsCard", "OpenConnectorAdminPanel"]) {
+  for (const component of ["EduPiSettingsIcon", "EduPiBrandMark", "EduPiCoreCompatibility", "EduPiDeletedEntities", "JevSettingsCard", "OpenConnectorAdminPanel", "EduPiQuestionBankCard", "EduPiCoreAutonomyPanel"]) {
     modules[`./${component}`] = { [component]: () => null };
   }
   const load = key => {

@@ -12,6 +12,10 @@ import { ensureEduPiRuntime } from "@/lib/edupi-runtime-supervisor";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { withEduPiAmbientSessionLock } from "@/lib/edupi-ambient-session-lock";
 import { canStartEduPiCapabilityDrafts, canStartEduPiProactivity, canStartEduPiStudentFollowup } from "@/lib/safe-mode";
+import {
+  buildAmbientMessagePerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -120,6 +124,18 @@ export async function POST(request: Request) {
       }
       const result = results.find(item => ["applied", "cancelled", "corrected", "queued", "replayed"].includes(item.status))
         ?? results.find(item => item.status !== "unavailable") ?? results[0];
+      if (result && ["applied", "queued", "corrected"].includes(result.status)) {
+        void emitL5PerceptionEvents([
+          buildAmbientMessagePerceptionEvent({
+            sessionId,
+            messageId,
+            text,
+            status: result.status,
+            domain: typeof result.domain === "string" ? result.domain : undefined,
+            occurredAt,
+          }),
+        ]).catch(() => {});
+      }
       return NextResponse.json({ ...result, ...(results.length > 1 ? { domainResults: results } : {}) },
         { status: result.status !== "unavailable" ? 200 : result.code === "proactivity_grant_unavailable" ? 409 : 503 });
     });
