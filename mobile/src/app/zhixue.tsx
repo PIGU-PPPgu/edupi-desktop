@@ -1371,8 +1371,9 @@ export default function ZhixueScreen() {
           originWhitelist={['https://*', 'http://*']}
           mixedContentMode="compatibility"
           userAgent={DESKTOP_SAFARI_UA}
-          sharedCookiesEnabled
-          thirdPartyCookiesEnabled
+          incognito
+          sharedCookiesEnabled={false}
+          thirdPartyCookiesEnabled={false}
           javaScriptEnabled
           domStorageEnabled
           scalesPageToFit

@@ -595,8 +595,9 @@ export default function QuestionBankScreen() {
             source={{ uri: oauthFlow.authorizeUrl }}
             javaScriptEnabled
             domStorageEnabled
-            sharedCookiesEnabled
-            thirdPartyCookiesEnabled
+            incognito
+            sharedCookiesEnabled={false}
+            thirdPartyCookiesEnabled={false}
             injectedJavaScript={QR_DETECTOR_INJECTED_JS}
             injectedJavaScriptForMainFrameOnly={false}
             onLoadStart={(e) => {

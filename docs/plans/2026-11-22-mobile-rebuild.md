@@ -2031,8 +2031,41 @@
   - **静态检查与回归测试**：`mobile` `npx tsc --noEmit` `0` 错误，`npx eslint --max-warnings 0`（`classroom-studio.tsx`、`ListFoldFooter.tsx`、`SeatingPeekDock.tsx`、`HomeroomCustomizeSheet.tsx`）`0` 错误 `0` 警告；核心 Node 测试 **`30/30`** 通过（`supabase/contract-alignment.test.mjs` `10/10` 含已部署迁移字节未改、`m77-sandbox-and-studios.test.mjs` `5/5`、`m73-l4-and-space.test.mjs` `6/6`、`classroomStudioLogic.test.mjs` `8/8`、`ios-cloud-contract.test.mjs` `1/1`）；合入 Wave E Node 测试 `route.test.mjs` `7/7`、`EduPiL5ReadyInbox.test.mjs` `13/13`、`edupi-l5-daemon-supervisor.test.mjs` `5` 通过 / `1` 跳过（未提供 `EDUPI_L5_TEST_CORE_ROOT`）；Python `test_m73_doc_pipeline.py` `17` 通过 / `1` 跳过（本地无 TeX）；密钥与邀请码扫描（排除占位符 `EDUPI-XXXXXX`）`0` 命中。
 - **未验证条件（明确边界）**：
   - 本次未重新打包或上传 TestFlight，继续使用已上传的 `1.0.0 (66)`；实体 iPhone 实测仍待安装后进行。
-  - Dependabot `#53`/`#55`/`#59`/`#60` 的自动关闭状态待本次 PR 合入 `main` 后由 GitHub 重扫确认。
-  - 31 个历史测试/QA 工作区保持未删状态，待用户确认后再处理。
+  - Dependabot `#53`/`#55`/`#59`/`#60` 的自动关闭状态待本次 PR 合入 `main` 后由 GitHub 重扫确认（注：PR `#551` 合入 `ee1cdbc4` 后已实测 `open_count=0`，`#53`/`#55`/`#59`/`#60` 均已自动标记为 `fixed`）。
+  - 31 个历史测试/QA 工作区保持未删状态，待用户确认后再处理（注：用户确认后已清理 29 个纯自动化测试工作区、29 个对应账号及 14 个测试/孤儿存储对象，保留 `03993cf6` 主工作区、`a571e8b3` `apple-review` 审核演示账号与 `30b06b1a` QA 工作区）。
+
+### M79：全链路用户隔离与安全加固（服务端 1 + 客户端 2）（2026-12-06）
+- **状态**：**服务端全部修复（DB 迁移、Edge Function、`edupi-doc-studio` 降权与沙箱、`edupi-voice-relay`）已部署上线 WorkClaw 并通过 13/13 线上红队攻防复测；客户端同机退出与切号隔离修复已通过 `tsc`/`eslint` 静态检查待下次 TestFlight 打包安装实测**。
+- **改动清单**：
+  1. **数据库加固迁移（`supabase/migrations/20261206030000_edupi_m79_isolation_hardening.sql`）**：
+     - 回收 `authenticated`/`anon`/`PUBLIC` 对 `bucket_file_index`、`bucket_spaces`、`l5_morning_briefs`、`l5_signal_inbox`、`l4_action_chains` 的 `INSERT/UPDATE/DELETE` 权限（保留基于 RLS 的 `SELECT`）。
+     - 为 `edupi.bucket_file_index` 增加 `CHECK` 约束 `bucket_file_index_storage_key_scoped`（强制 `${workspace_id}/%` 前缀，禁止 `..`、`\` 与 `%2e`/`%2f`/`%5c`）。
+     - 补齐 `edupi.workspace_connectors` 权威幂等建表与 RLS/收权迁移，并对全部服务端敏感表执行幂等 `REVOKE ALL`。
+     - 新增仅 `service_role` 可执行的原子语音扣次函数 `edupi.consume_voice_trial_call`（`SELECT ... FOR UPDATE` 消除并发竞态）。
+     - 新增 `edupi_workspaces_limit_secondary_trial` 触发器：同一账号通过 `create_workspace` 创建的第 2 个及以上工作区自动写入 `voice_trial_limit=0, voice_daily_limit=0`。
+  2. **Edge Function 隔离与 BYOK 加固（`supabase/functions/edupi-mobile-chat/`）**：
+     - 新增公共校验模块 `security-guards.ts` 与单测 `m79-isolation-hardening.test.mjs`（5 项）。
+     - `index.ts`（37 处）与 `l5-morning-desk.ts`：全部 9 处 `createSignedUrl` 统一收敛至 `createWorkspaceScopedSignedUrl`（两轮 URL 解码防 `%2e%2e`/`%252e%252e` 穿越 + 严格 UUID 前缀校验）；`l5_cron_tick` 改为在 `workspaceIds` 循环内按单工作区生成签名函数；`doc_template_save`/`extract` 补齐路径前缀校验；`mobile_client_errors` 更新补 `.eq("workspace_id", ...)` 与 UUID 后缀。
+     - `index.ts` 与 `mcp.ts`：封禁 `http://`、本机、RFC1918、Docker 网桥、CGNAT、`169.254.169.254`、IPv6 私有地址、单标签容器名与整数/十六进制 IP；`test_ai_config` 复用 `serverDefault` 密钥时锁定默认 `base_url`（`base_url_locked`），复用已存工作区 Key 或 `save_ai_config` 更换域名时必须重填 `api_key`（`reenter_api_key_required`）；`safePublicHttpsFetch` 使用 `redirect: "manual"` + DNS 解析校验 + 跨源重定向剥离 `Authorization`。
+     - `crypto-quota.ts`、`voice.ts`、`harness.ts`、`index.ts`：`authorizeAndConsumeVoiceCall` 增加 `allow_server_fallback` 显式字段并改为调用 `consume_voice_trial_call` 原子扣次；修复 `voice_tts`/`voice_asr`/`voice_realtime_turn`/`classroom_start_background_job`/`classroom_transcribe_slice`/`classroom_post_review`/`onReanalyzeClassroomRecording` 的跨 provider 假 Key 回退与未扣次漏洞；`parse_calendar_import` 仅在 `cloudCfg.source === "server_default"` 时启用 `qwenVisionConfig`；`harness.ts` 归一化 `mode` 大小写、显式传递 `allow_server_media_key` / `custom_qwen_api_key`、Edge 侧前置校验文档/打包路径并清理 `lookup_student` `.or()` 特殊字符。
+     - `register_push_token`：启用绑定时自动停用同一物理 `device_token` 在其他 `(workspace_id, account_id)` 下的旧记录，支持 `enabled: false` 注销。
+     - `bucket_update_quota` 限制仅管理员主账号可用；`redeem_invite_code` 增加按 IP 滑动窗口限流（429）、阻断保留 owner 邮箱自助注册、统一无效/过期/用尽报错防枚举、默认新码升级为 8 位随机段；全部 `serviceRoleKey` 校验改用 `constantTimeEqual`。
+  3. **宿主机守护进程加固与降权（`scripts/edupi-doc-studio.py`、`scripts/edupi-voice-relay.py`）**：
+     - `edupi-doc-studio.py`：`run_sandboxed_python` 实施 5 层隔离（AST 禁用私有属性与 IO/`parse_expr` + `numpy`/`sympy` 白名单模块代理与无 `eval` 的纯数学 AST `sympify` + 预热常用求解器 + `sys.addaudithook` 禁止 `open`/`exec`/`compile`/`os.*`/`subprocess.*`/`socket.*` + Linux 内核 `RLIMIT_CPU=5`、`RLIMIT_FSIZE=0`、`RLIMIT_NOFILE=0`、`RLIMIT_NPROC=0`）；绘图/TTS/课堂转写均改为 `allow_server_*` 默认 `False` 严格按需放行；支持 systemd `LoadCredential`。
+     - 线上 `edupi-doc-studio.service` 已降权至专用系统用户 **`edupi-studio`**（`uid=994`，无 `sudo`、无 `docker` 组），最小化密钥文件 `/etc/edupi-doc-studio.env` 权限 `0600 root:root`（不含 `APNS_KEY_P8`、COS 备份密钥、`SUPABASE_DB_URL`、`EDUPI_KEY_ENCRYPTION_SECRET`），并开启 `NoNewPrivileges`、`PrivateTmp`、`PrivateDevices`、`ProtectHome`、`ProtectSystem=strict`、`ReadOnlyPaths=/srv/edupi-doc-studio`、`InaccessiblePaths=/srv/edupi-supabase /root /home`、`CapabilityBoundingSet=`。
+     - `edupi-voice-relay.py`：`workspace_members` 校验补齐 `revoked_at=is.null`；WebSocket 与 `/command` 均改为先验 JWT/成员并调 `internal_voice_authorize` 原子扣次，**通过后**再建上游 Realtime Socket，严格按返回 `custom_api_key` / `allow_server_fallback` 路由；`web_search_quick` 仅允许 owner 或自有 OpenAI Key。
+  4. **手机端同机退出与切号隔离（`mobile/src/`）**：
+     - `wslh/storage.ts` 与 `wslhSession.tsx`：万事留痕 Keychain 凭证改为按 EduPi `userId` 分域存储（含既有单用户平滑迁移），监听 EduPi 登录态退出或切号时同步失效内存 Token、注销万事留痕 APNs 推送并清空凭证与 `['wslh']` 缓存。
+     - `queryCachePersist.ts`：落盘缓存标记 `userId`、未登录时禁止回写磁盘、新增 `resetEduPiWidgetSnapshot()`。
+     - 新增 `utils/deviceSessionCleanup.ts` 并接入 `session.tsx`（`signOut` / `SIGNED_OUT` / `signIn` / `bootstrap`）：退出前限时 1.8s 注销 APNs/Expo 推送 Token（`enabled: false`），退出与切号时清空落盘 Query 缓存、万事留痕凭证、离线班务队列（`offlineQueue.ts`）、离线发件箱与媒体目录（`offlineOutbox.ts`，且 `useOfflineOutbox(null)` 返回 `[]`）、未分域偏好、本地预览/音频缓存文件并重置 iOS 小组件快照。
+     - `zhixue.tsx` 与 `question-bank.tsx`：登录 WebView 启用 `incognito` 且关闭 `sharedCookiesEnabled`/`thirdPartyCookiesEnabled`，避免同机跨账号继承第三方 Cookie。
+- **验证证据（2026-12-06）**：
+  - **本地静态检查与单测**：Node **`35/35`**（含新增 `m79-isolation-hardening.test.mjs` `5/5` 与 `contract-alignment.test.mjs` `10/10` 已部署迁移零改动）；Python `test_m73_doc_pipeline.py` `17` 通过 / `1` 跳过（含 `test_sandbox_ast_allows_verify_prelude`）；Mobile `npx tsc --noEmit` `0` 错误、10 个改动/新增文件 `npx eslint --max-warnings 0` `0` 错误 `0` 警告。
+  - **WorkClaw 线上 13/13 红队攻防复测**：`edupi-studio` 进程降权与 `.cos.env`/`/etc/edupi-doc-studio.env`/`docker`/`sudo` 全拒绝；`edupi-studio` 下 XeLaTeX 编译正常（`5409B` PDF）；Python 沙箱 **12/12 逃逸攻击拦截、8/8 数学与统计验算通过**；`doc-studio` 绘图/配音 `allow_server_media_key=false` 返回 `400`；5 张表客户端直写返回 `401/403`、`storage_key` `CHECK` 约束生效、投毒 L5 简报 `download_url=null`、`sign_material_file` 跨租户与 `%2e%2e` 返回 `400`；SSRF 与 `test_ai_config`/`save_ai_config`（含 `beta_sponsored`）换域窃密全部 `400`；并发 4 路语音试用扣次（限额 2）精确 `2` 过 `2` 拒；用尽后 `voice_tts`（`402`）、`voice-relay /command`（`401`）与 WS 握手均在上游建连前拒绝；跨 provider 假 OpenAI 语音 Key 调 Qwen 返回 `402`（`byok_voice_provider_mismatch`）；已吊销成员调 `voice-relay` 返回 `401`；同 `device_token` 换号注册自动停用旧账号并支持 `enabled: false` 注销；`bucket_update_quota` 返回 `403`、次级工作区自动 `0,0` 试用额度；邀请码保留 owner 邮箱拦截且不存在/用尽报错完全一致；主工作区基线 `52/15/5/41/50`、`71` 存储对象、`80/80` RLS、`6` 条有效邀请码完好，临时 QA 数据清零（`REMAINING_QA_ROWS=0`），`/tmp/m79-bak` 已删除。
+- **未验证条件（明确边界）**：
+  - 服务端全部补丁已上线生效；手机端退出与同机切号清理（C5/M5）已合入代码库，需待下一次 TestFlight 打包（Build 67）并在实体 iPhone 安装切号实测生效。
+  - `workspace_connectors` / `workspace_mcp_servers` 第三方连接器凭据目前对客户端无直连权限（`REVOKE ALL`），字段级 AES-256-GCM 静态加密留作后续增量优化。
+  - `edupi-bucket-indexer.service` 当前仍仅索引主工作区 `03993cf6`（功能性限制，非越权）；宿主机 `55321`/`55322` 的公网可达性依赖云厂商安全组策略。
 
 
 

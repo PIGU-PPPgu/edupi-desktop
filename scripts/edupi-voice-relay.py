@@ -783,6 +783,59 @@ def _http_json(url: str, headers: dict, body: dict | None = None, method: str | 
         return json.loads(raw) if raw else None
 
 
+def authorize_voice_quota_sync(
+    cfg: dict,
+    token: str,
+    workspace_id: str,
+    provider_id: str,
+    kind: str,
+    consume_quota: bool = True,
+) -> dict:
+    """M79: Authorizes & atomically deducts voice trial quota via edupi-mobile-chat (fails closed)."""
+    svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    anon = (cfg.get("SUPABASE_ANON_KEY", "") or svc).strip()
+    if not token or not workspace_id or not svc:
+        raise PermissionError("语音鉴权参数缺失")
+    try:
+        resp = _http_json(
+            f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+            headers={
+                "apikey": anon,
+                "Authorization": f"Bearer {token}",
+                "x-edupi-workspace-id": workspace_id,
+                "x-edupi-service-key": svc,
+                "Content-Type": "application/json",
+            },
+            body={
+                "action": "internal_voice_authorize",
+                "provider": provider_id,
+                "kind": kind,
+                "consume_quota": bool(consume_quota),
+            },
+            method="POST",
+            timeout=8.0,
+        )
+    except urllib.error.HTTPError as herr:
+        detail = ""
+        try:
+            raw = herr.read().decode("utf-8", errors="ignore")
+            parsed = json.loads(raw)
+            detail = str(parsed.get("error") or parsed.get("message") or "")
+        except Exception:
+            pass
+        raise PermissionError(detail or f"语音配额校验拒绝 (HTTP {herr.code})") from herr
+    except Exception as exc:
+        raise PermissionError(f"语音配额校验服务暂不可用，请稍后重试") from exc
+
+    if not isinstance(resp, dict) or resp.get("allowed") is not True:
+        msg = (
+            (resp.get("error") or resp.get("reason") if isinstance(resp, dict) else None)
+            or "您的内测免费实时语音体验已用完，请在「模型与密钥」中填写您自己的语音 API Key"
+        )
+        raise PermissionError(str(msg))
+    return resp
+
+
 def verify_user_and_load_briefing_sync(
     cfg: dict,
     token: str,
@@ -813,7 +866,7 @@ def verify_user_and_load_briefing_sync(
         "Content-Profile": "edupi",
     }
     members = _http_json(
-        f"{SUPABASE_LOCAL}/rest/v1/workspace_members?select=workspace_id,role&workspace_id=eq.{urllib.parse.quote(workspace_id)}&account_id=eq.{urllib.parse.quote(user_id)}&limit=1",
+        f"{SUPABASE_LOCAL}/rest/v1/workspace_members?select=workspace_id,role&workspace_id=eq.{urllib.parse.quote(workspace_id)}&account_id=eq.{urllib.parse.quote(user_id)}&revoked_at=is.null&limit=1",
         headers=rest_headers,
         timeout=6.0,
     )
@@ -1896,6 +1949,7 @@ def execute_voice_tool_sync(
     raw_args: str,
     wslh_token: str = "",
     wslh_class_id: str = "",
+    voice_auth: dict | None = None,
 ) -> dict:
     t0 = time.time()
     svc = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -3455,7 +3509,13 @@ def execute_voice_tool_sync(
             q_str = str(args.get("query") or "").strip()[:200]
             if not q_str:
                 return {"ok": False, "error": "缺少检索关键词"}
-            oa_key = (cfg.get("OPENAI_REALTIME_API_KEY") or os.environ.get("OPENAI_REALTIME_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+            va = voice_auth if isinstance(voice_auth, dict) else {}
+            if va.get("using_custom_key") and va.get("effective_kind") == "openai" and va.get("custom_api_key"):
+                oa_key = str(va["custom_api_key"]).strip()
+            elif va.get("is_owner") is True:
+                oa_key = (cfg.get("OPENAI_REALTIME_API_KEY") or os.environ.get("OPENAI_REALTIME_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+            else:
+                return {"ok": False, "code": "byok_required", "error": "内测版实时语音联网检索需自备 OpenAI API Key"}
             if not oa_key:
                 return {"ok": False, "error": "当前语音服务未配置实时联网检索密钥"}
             oa_res = _http_json(
@@ -3797,10 +3857,19 @@ def persist_voice_turn_sync(
 # Ultra-Fast Walkie-Talkie HTTP Command Engine (~1.5s ASR + Tool Router + DB!)
 # ============================================================================
 
-def transcribe_audio_openai_sync(cfg: dict, audio_b64: str, audio_format: str = "m4a") -> str:
-    api_key = cfg.get("OPENAI_REALTIME_API_KEY", "")
+def transcribe_audio_openai_sync(
+    cfg: dict,
+    audio_b64: str,
+    audio_format: str = "m4a",
+    api_key_override: str | None = None,
+    allow_server_fallback: bool = False,
+) -> str:
+    api_key = (
+        (api_key_override or "").strip()
+        or (cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if allow_server_fallback else "")
+    )
     if not api_key:
-        raise RuntimeError("云端未配置快速语音转写密钥")
+        raise RuntimeError("对讲机语音转写需自备 OpenAI API Key 或剩余体验次数")
     raw = base64.b64decode(audio_b64)
     fmt = (audio_format or "m4a").lower().strip()
     if fmt == "pcm16":
@@ -3901,22 +3970,41 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
         client_app_state=client_app_state,
     )
 
+    voice_auth = authorize_voice_quota_sync(
+        cfg,
+        token,
+        workspace_id,
+        provider_id="openai",
+        kind="openai",
+        consume_quota=True,
+    )
+    if voice_auth.get("using_custom_key") and voice_auth.get("effective_kind") == "openai" and voice_auth.get("custom_api_key"):
+        api_key = str(voice_auth["custom_api_key"]).strip()
+    elif voice_auth.get("allow_server_fallback") is True:
+        api_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip()
+    else:
+        return {"ok": False, "code": "byok_required", "error": "对讲机极速指令需自备 OpenAI API Key"}
+    if not api_key:
+        return {"ok": False, "error": "云端未配置指令路由模型密钥"}
+
     ms_asr = 0
     if direct_text:
         transcript = direct_text[:600]
     elif audio_b64:
         t_asr = time.time()
-        transcript = transcribe_audio_openai_sync(cfg, audio_b64, audio_format=audio_format)
+        transcript = transcribe_audio_openai_sync(
+            cfg,
+            audio_b64,
+            audio_format=audio_format,
+            api_key_override=api_key,
+            allow_server_fallback=False,
+        )
         ms_asr = int((time.time() - t_asr) * 1000)
     else:
         return {"ok": False, "error": "未收到语音或指令内容"}
 
     if not transcript:
         return {"ok": False, "error": "没听清楚，请按住重新说一句"}
-
-    api_key = cfg.get("OPENAI_REALTIME_API_KEY", "")
-    if not api_key:
-        return {"ok": False, "error": "云端未配置指令路由模型密钥"}
 
     tool_preset = _get_workspace_tool_preset_sync(cfg, workspace_id)
     if tool_preset == "none":
@@ -3979,6 +4067,7 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
             raw_args,
             wslh_token=wslh_token,
             wslh_class_id=wslh_class_id,
+            voice_auth=voice_auth,
         )
         if res.get("ok") and res.get("session_id"):
             dispatched_sid = str(res["session_id"])
@@ -4244,38 +4333,66 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         provider_id, kind, voice = resolve_provider_and_voice(
             cfg, auth_req.get("provider"), auth_req.get("voice")
         )
+
+        # M79: Strictly authenticate JWT + workspace membership + atomic voice quota BEFORE dialing any upstream socket!
+        loop = asyncio.get_running_loop()
+        try:
+            user_id, instructions = await loop.run_in_executor(
+                None,
+                verify_user_and_load_briefing_sync,
+                cfg,
+                token,
+                workspace_id,
+                screen_context,
+                bool(wslh_token),
+                wslh_class_name,
+                client_app_state,
+            )
+            voice_auth = await loop.run_in_executor(
+                None,
+                authorize_voice_quota_sync,
+                cfg,
+                token,
+                workspace_id,
+                provider_id,
+                kind,
+                True,
+            )
+        except PermissionError as pe:
+            await ws_send_json(c_writer, {"type": "error", "code": "voice_quota_or_auth", "message": str(pe)}, lock=c_lock)
+            return
+        except Exception as exc:
+            log.warning("Voice auth check error (%s): %s", peer, exc)
+            await ws_send_json(c_writer, {"type": "error", "message": "语音鉴权失败，请重新登录"}, lock=c_lock)
+            return
+
+        eff_kind = str(voice_auth.get("effective_kind") or kind)
+        if voice_auth.get("using_custom_key") and eff_kind in ("openai", "qwen") and eff_kind != kind:
+            provider_id, kind, voice = resolve_provider_and_voice(
+                cfg,
+                "qwen-realtime" if eff_kind == "qwen" else "openai-mini",
+                auth_req.get("voice"),
+            )
         model_id = PROVIDERS[provider_id]["model"]
 
+        if voice_auth.get("using_custom_key"):
+            upstream_key = str(voice_auth.get("custom_api_key") or "").strip()
+        elif voice_auth.get("allow_server_fallback") is True:
+            upstream_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if kind == "openai" else cfg.get("QWEN_AUDIO_API_KEY", "").strip()
+        else:
+            upstream_key = ""
+
         if kind == "openai":
-            upstream_key = cfg.get("OPENAI_REALTIME_API_KEY", "")
             upstream_url = f"wss://api.openai.com/v1/realtime?model={urllib.parse.quote(model_id)}"
         else:
-            upstream_key = cfg.get("QWEN_AUDIO_API_KEY", "")
             upstream_url = f"{cfg['QWEN_AUDIO_REALTIME_WS_URL']}?model={urllib.parse.quote(cfg['QWEN_AUDIO_REALTIME_MODEL'])}"
 
         if not upstream_key:
-            await ws_send_json(c_writer, {"type": "error", "message": "云端尚未配置所选语音模型密钥"})
+            await ws_send_json(c_writer, {"type": "error", "code": "byok_required", "message": "请先在「模型与密钥」中配置对应的语音 API Key"}, lock=c_lock)
             return
 
-        loop = asyncio.get_running_loop()
         try:
-            (user_id, instructions), (u_reader, u_writer) = await asyncio.gather(
-                loop.run_in_executor(
-                    None,
-                    verify_user_and_load_briefing_sync,
-                    cfg,
-                    token,
-                    workspace_id,
-                    screen_context,
-                    bool(wslh_token),
-                    wslh_class_name,
-                    client_app_state,
-                ),
-                open_upstream_ws(upstream_url, upstream_key, timeout=10.0),
-            )
-        except PermissionError as pe:
-            await ws_send_json(c_writer, {"type": "error", "message": str(pe)}, lock=c_lock)
-            return
+            u_reader, u_writer = await open_upstream_ws(upstream_url, upstream_key, timeout=10.0)
         except Exception as exc:
             log.error("Upstream connect error (%s %s): %s", provider_id, peer, exc)
             await ws_send_json(c_writer, {"type": "error", "message": f"实时语音通道连接失败：{exc}"}, lock=c_lock)
@@ -4746,6 +4863,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                             raw_args,
                             wslh_token,
                             wslh_class_id,
+                            voice_auth,
                         )
                         log.info(
                             "Voice tool done ws=%s fn=%s ok=%s ms=%s sid=%s",

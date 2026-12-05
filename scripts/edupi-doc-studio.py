@@ -148,14 +148,43 @@ def init_cjk_fonts() -> bool:
 
 def load_runtime_config() -> dict[str, str]:
     cfg: dict[str, str] = {}
-    if os.path.exists(ENV_FILE):
-        with open(ENV_FILE, "r", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if not s or s.startswith("#") or "=" not in s:
-                    continue
-                k, v = s.split("=", 1)
-                cfg[k.strip()] = v.strip().strip('"').strip("'")
+    cred_dir = (os.environ.get("CREDENTIALS_DIRECTORY") or "").strip()
+    candidate_files: list[str] = []
+    if cred_dir:
+        candidate_files.append(os.path.join(cred_dir, "studio_env"))
+    candidate_files.append(ENV_FILE)
+    for fpath in candidate_files:
+        if fpath and os.path.exists(fpath):
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    for line in f:
+                        s = line.strip()
+                        if not s or s.startswith("#") or "=" not in s:
+                            continue
+                        k, v = s.split("=", 1)
+                        cfg.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+            except OSError as exc:
+                log.warning("Could not read env file %s: %s", fpath, exc)
+    for env_key in (
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "SUPABASE_ANON_KEY",
+        "OPENAI_REALTIME_API_KEY",
+        "QWEN_AUDIO_API_KEY",
+        "QWEN_AUDIO_BASE_URL",
+        "QWEN_AUDIO_TTS_MODEL",
+        "QWEN_AUDIO_TTS_VOICE",
+        "QWEN_AUDIO_TTS_WS_URL",
+        "CN_VOICE_PROXY_URL",
+        "CN_VOICE_PROXY_TOKEN",
+        "EDUPI_CLOUD_LLM_API_KEY",
+        "EDUPI_CLOUD_LLM_BASE_URL",
+        "EDUPI_CLOUD_LLM_MODEL",
+        "EDUPI_CLOUD_LLM_FALLBACK_MODEL",
+        "EDUPI_CLOUD_LLM_PROVIDER",
+    ):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            cfg.setdefault(env_key, val)
     if not cfg.get("SUPABASE_SERVICE_ROLE_KEY"):
         try:
             raw = subprocess.check_output(
@@ -3892,9 +3921,11 @@ def build_chart_png_bytes(body: dict[str, Any]) -> tuple[bytes, str]:
 
 
 def build_ai_image_png_bytes(cfg: dict[str, str], body: dict[str, Any]) -> tuple[bytes, str]:
-    api_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip()
+    custom_key = str(body.get("custom_openai_api_key") or "").strip()
+    allow_server = bool(body.get("allow_server_media_key", False))
+    api_key = custom_key or (cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if allow_server else "")
     if not api_key:
-        raise RuntimeError("云端尚未配置 AI 绘图密钥 (OPENAI_REALTIME_API_KEY)")
+        raise ValueError("内测版 AI 绘图需自备 OpenAI/生图 API Key（函数图表与流程图免费可用）")
     prompt = str(body.get("prompt") or body.get("title") or "").strip()
     if not prompt:
         raise ValueError("缺少图片生成提示词 prompt")
@@ -4295,6 +4326,33 @@ FORBIDDEN_PY_NAMES = {
     "__globals__",
     "__loader__",
     "__spec__",
+    # M79: block string-eval & file-IO surfaces on numpy/sympy/str
+    # (note: `sp.sympify` / `sp.S` are replaced inside the runner with an eval-free math AST parser
+    #  so _SYMPY_VERIFY_PRELUDE keeps working without exposing CPython eval)
+    "parse_expr",
+    "parse_latex",
+    "parse_mathematica",
+    "parse_maxima",
+    "lambdify",
+    "fromfile",
+    "tofile",
+    "fromregex",
+    "load",
+    "loadtxt",
+    "genfromtxt",
+    "save",
+    "savetxt",
+    "savez",
+    "savez_compressed",
+    "memmap",
+    "DataSource",
+    "ctypeslib",
+    "f2py",
+    "distutils",
+    "testing",
+    "utilities",
+    "external",
+    "format_map",
 }
 
 
@@ -4312,29 +4370,203 @@ def _validate_sandbox_ast(code: str):
             root_mod = (node.module or "").split(".")[0]
             if root_mod not in ALLOWED_PY_MODULES:
                 raise ValueError(f"安全沙箱禁止导入模块：{root_mod}")
-        elif isinstance(node, ast.Name) and node.id in FORBIDDEN_PY_NAMES:
+            for alias in node.names:
+                if alias.name == "*" or alias.name.startswith("_") or alias.name in FORBIDDEN_PY_NAMES:
+                    raise ValueError(f"安全沙箱禁止导入成员：{alias.name}")
+        elif isinstance(node, ast.Name) and (node.id.startswith("__") or node.id in FORBIDDEN_PY_NAMES):
             raise ValueError(f"安全沙箱禁止使用标识符：{node.id}")
-        elif isinstance(node, ast.Attribute) and (node.attr.startswith("__") or node.attr in FORBIDDEN_PY_NAMES):
+        elif isinstance(node, ast.Attribute) and (
+            node.attr.startswith("_")
+            or node.attr in FORBIDDEN_PY_NAMES
+            or node.attr == "format"
+        ):
             raise ValueError(f"安全沙箱禁止访问属性：{node.attr}")
 
 
 SANDBOX_RUNNER_SCRIPT = r"""
-import collections, datetime, decimal, fractions, io, itertools, json, math, random, re, resource, statistics, sys
-import numpy as np
-import sympy as sp
+import ast as _ast, collections, datetime, decimal, fractions, io, itertools, json, math, random, re, resource, statistics, sys, types
+import numpy as _np
+import sympy as _sp
 
+# Pre-warm common sympy solvers & monomial codegen before dropping file descriptors & locking compile/exec
 try:
-    resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+    _wx, _wy, _wz = _sp.symbols("_wx _wy _wz")
+    _sp.solve(_wx**2 - 1, _wx)
+    _sp.solve([_wx + _wy - 3, _wx - _wy - 1], [_wx, _wy])
+    _sp.simplify(2 * _wx + _sp.sqrt(9) / 3 - 1)
+    _sp.simplify(_sp.sin(_wx)**2 + _sp.cos(_wx)**2)
+    _sp.diff(_wx**3, _wx)
+    _sp.integrate(_wx**2, _wx)
+    _sp.factor(_wx**2 - 4)
+    _sp.factor_list(_wx**2 - 1)
+    _sp.fraction(_sp.together(1 / _wx + 1 / (_wx + 1)))
+    _sp.Poly(_wx**2 + _wy + _wz, _wx, _wy, _wz)
+    _sp.Matrix([[1, 2], [3, 4]]).det()
+    _np.linalg.solve(_np.array([[2.0, 1.0], [1.0, 3.0]]), _np.array([1.0, 2.0]))
+    _np.percentile(_np.array([1.0, 2.0, 3.0]), 50)
+    _np.std(_np.array([1.0, 2.0, 3.0]))
+    _np.corrcoef(_np.array([1.0, 2.0]), _np.array([2.0, 4.0]))
+    _np.polyfit(_np.array([1.0, 2.0, 3.0]), _np.array([2.0, 4.0, 6.0]), 1)
+    del _wx, _wy, _wz
 except Exception:
     pass
 
 payload = json.loads(sys.stdin.read())
 code = payload.get("code", "")
 
+_BLOCKED_NP = {
+    "load", "loads", "loadtxt", "genfromtxt", "fromfile", "fromregex", "frompyfunc",
+    "save", "savetxt", "savez", "savez_compressed", "tofile", "memmap", "DataSource",
+    "ctypeslib", "testing", "test", "f2py", "distutils", "recfromcsv", "recfromtxt",
+    "show_config", "show_runtime", "get_include", "os", "sys", "io", "lib",
+}
+_safe_np_dict = {}
+for _k in (
+    "array", "asarray", "arange", "linspace", "logspace", "zeros", "ones", "full", "eye", "diag", "empty",
+    "sum", "prod", "mean", "median", "average", "std", "var", "min", "max", "argmin", "argmax", "ptp",
+    "percentile", "quantile", "histogram", "bincount", "unique", "sort", "argsort", "where", "clip",
+    "abs", "sqrt", "cbrt", "exp", "log", "log2", "log10", "power", "mod", "floor", "ceil", "round", "rint",
+    "sin", "cos", "tan", "arcsin", "arccos", "arctan", "arctan2", "degrees", "radians", "hypot",
+    "dot", "matmul", "cross", "inner", "outer", "transpose", "reshape", "ravel", "concatenate", "stack",
+    "vstack", "hstack", "corrcoef", "cov", "polyfit", "polyval", "roots", "interp", "trapezoid", "trapz",
+    "isclose", "allclose", "isnan", "isinf", "isfinite", "nanmean", "nanmedian", "nanstd", "nanvar", "nansum",
+    "count_nonzero", "cumsum", "cumprod", "diff", "pi", "e", "inf", "nan", "float64", "int64", "bool_",
+):
+    if hasattr(_np, _k) and _k not in _BLOCKED_NP:
+        _safe_np_dict[_k] = getattr(_np, _k)
+_safe_np_dict["linalg"] = types.SimpleNamespace(**{
+    _k: getattr(_np.linalg, _k)
+    for _k in ("solve", "inv", "det", "eig", "eigvals", "norm", "matrix_rank", "lstsq", "svd", "qr", "cholesky")
+    if hasattr(_np.linalg, _k)
+})
+safe_np = types.SimpleNamespace(**_safe_np_dict)
+
+_in_ast_parse = [False]
+_SAFE_MATH_FUNCS = {
+    "sqrt": _sp.sqrt, "cbrt": _sp.cbrt, "root": _sp.root, "Abs": _sp.Abs, "abs": _sp.Abs,
+    "sin": _sp.sin, "cos": _sp.cos, "tan": _sp.tan, "cot": _sp.cot, "sec": _sp.sec, "csc": _sp.csc,
+    "asin": _sp.asin, "acos": _sp.acos, "atan": _sp.atan, "atan2": _sp.atan2,
+    "sinh": _sp.sinh, "cosh": _sp.cosh, "tanh": _sp.tanh,
+    "exp": _sp.exp, "log": _sp.log, "ln": _sp.log,
+    "Rational": _sp.Rational, "Integer": _sp.Integer, "Float": _sp.Float,
+    "floor": _sp.floor, "ceiling": _sp.ceiling, "factorial": _sp.factorial,
+    "binomial": _sp.binomial, "gcd": _sp.gcd, "lcm": _sp.lcm,
+    "Max": _sp.Max, "Min": _sp.Min, "Mod": _sp.Mod, "Pow": _sp.Pow,
+}
+_SAFE_MATH_CONSTS = {
+    "pi": _sp.pi, "E": _sp.E, "I": _sp.I, "oo": _sp.oo, "zoo": _sp.zoo, "nan": _sp.nan,
+}
+_SYM_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,20}$")
+
+def _safe_sympify(val, locals_map=None, *_extra, **_kw):
+    if isinstance(val, _sp.Basic):
+        return val
+    if isinstance(val, (int, float, complex, bool)):
+        return _sp.sympify(val)
+    if isinstance(val, fractions.Fraction):
+        return _sp.Rational(val.numerator, val.denominator)
+    if isinstance(val, decimal.Decimal):
+        return _sp.Float(str(val))
+    if isinstance(val, (list, tuple)):
+        return [_safe_sympify(x, locals_map) for x in val]
+    if not isinstance(val, str):
+        raise ValueError("安全沙箱 sympify() 仅支持数值、符号对象或纯数学表达式字符串")
+    s = val.strip()
+    if not s or len(s) > 400:
+        raise ValueError("数学表达式长度超出限制")
+    if "__" in s:
+        raise ValueError("安全沙箱禁止在表达式中使用双下划线标识符")
+    s_norm = s.replace("^", "**")
+    _in_ast_parse[0] = True
+    try:
+        tree = _ast.parse(s_norm, mode="eval")
+    finally:
+        _in_ast_parse[0] = False
+    loc = locals_map if isinstance(locals_map, dict) else {}
+
+    def _walk(node, depth=0):
+        if depth > 40:
+            raise ValueError("数学表达式嵌套过深")
+        if isinstance(node, _ast.Expression):
+            return _walk(node.body, depth + 1)
+        if isinstance(node, _ast.Constant) and isinstance(node.value, (int, float, complex)) and not isinstance(node.value, bool):
+            return _sp.Integer(node.value) if isinstance(node.value, int) else _sp.sympify(node.value)
+        if isinstance(node, _ast.UnaryOp):
+            operand = _walk(node.operand, depth + 1)
+            if isinstance(node.op, _ast.UAdd):
+                return +operand
+            if isinstance(node.op, _ast.USub):
+                return -operand
+            raise ValueError("不支持的一元运算符")
+        if isinstance(node, _ast.BinOp):
+            left = _walk(node.left, depth + 1)
+            right = _walk(node.right, depth + 1)
+            if isinstance(node.op, _ast.Add):
+                return left + right
+            if isinstance(node.op, _ast.Sub):
+                return left - right
+            if isinstance(node.op, _ast.Mult):
+                return left * right
+            if isinstance(node.op, _ast.Div):
+                return _sp.Rational(int(left), int(right)) if isinstance(left, _sp.Integer) and isinstance(right, _sp.Integer) and int(right) != 0 else left / right
+            if isinstance(node.op, _ast.Pow):
+                if right.is_number and right.is_real:
+                    try:
+                        if abs(float(right)) > 1000:
+                            raise ValueError("指数过大")
+                    except (TypeError, OverflowError):
+                        raise ValueError("指数过大")
+                return left ** right
+            raise ValueError("不支持的二元运算符")
+        if isinstance(node, _ast.Name):
+            nm = node.id
+            if nm in loc:
+                lv = loc[nm]
+                if isinstance(lv, (_sp.Basic, int, float, complex)) and not isinstance(lv, bool):
+                    return lv if isinstance(lv, _sp.Basic) else _sp.sympify(lv)
+                raise ValueError(f"非法局部符号类型: {nm}")
+            if nm in _SAFE_MATH_CONSTS:
+                return _SAFE_MATH_CONSTS[nm]
+            if _SYM_NAME_RE.match(nm) and not nm.startswith("_"):
+                return _sp.Symbol(nm)
+            raise ValueError(f"安全沙箱禁止符号名: {nm}")
+        if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name) and not node.keywords:
+            fn_name = node.func.id
+            if fn_name not in _SAFE_MATH_FUNCS:
+                raise ValueError(f"安全沙箱禁止在表达式中调用函数: {fn_name}")
+            if len(node.args) > 8:
+                raise ValueError("函数参数过多")
+            return _SAFE_MATH_FUNCS[fn_name](*[_walk(a, depth + 1) for a in node.args])
+        raise ValueError(f"安全沙箱拒绝非数学语法节点: {type(node).__name__}")
+
+    return _walk(tree)
+
+_safe_sp_dict = {"S": _safe_sympify, "sympify": _safe_sympify}
+for _k in (
+    "Symbol", "symbols", "Integer", "Float", "Rational", "Number", "Eq", "Ne", "Lt", "Le", "Gt", "Ge",
+    "And", "Or", "Not", "solve", "solveset", "linsolve", "nonlinsolve", "nsolve", "simplify", "expand",
+    "factor", "factor_list", "fraction", "collect", "cancel", "apart", "together", "trigsimp", "powsimp", "radsimp", "ratsimp",
+    "diff", "integrate", "limit", "series", "summation", "product", "Matrix", "det", "eye", "zeros", "ones",
+    "sqrt", "cbrt", "root", "Abs", "sign", "floor", "ceiling", "Mod", "Pow", "exp", "log", "ln",
+    "sin", "cos", "tan", "cot", "sec", "csc", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+    "pi", "E", "I", "oo", "zoo", "nan", "Reals", "Complexes", "Integers", "Naturals", "Interval", "FiniteSet",
+    "binomial", "factorial", "gcd", "lcm", "igcd", "ilcm", "isprime", "factorint", "divisors", "primefactors",
+    "Poly", "degree", "roots", "real_roots", "nroots", "discriminant", "latex", "pretty", "N", "Max", "Min",
+    "Piecewise", "Function", "dsolve", "Derivative", "Integral", "Sum", "Product",
+):
+    if hasattr(_sp, _k):
+        _safe_sp_dict[_k] = getattr(_sp, _k)
+safe_sp = types.SimpleNamespace(**_safe_sp_dict)
+
+def _safe_format(value, spec=""):
+    if not isinstance(value, (int, float, complex, bool, str, decimal.Decimal, fractions.Fraction)):
+        raise TypeError("安全沙箱 format() 仅支持基础数值与字符串")
+    return format(value, str(spec)[:32])
+
 SAFE_BUILTINS = {
     "abs": abs, "all": all, "any": any, "bin": bin, "bool": bool, "chr": chr,
     "complex": complex, "dict": dict, "divmod": divmod, "enumerate": enumerate,
-    "filter": filter, "float": float, "format": format, "frozenset": frozenset,
+    "filter": filter, "float": float, "format": _safe_format, "frozenset": frozenset,
     "hex": hex, "int": int, "isinstance": isinstance, "len": len, "list": list,
     "map": map, "max": max, "min": min, "oct": oct, "ord": ord, "pow": pow,
     "print": print, "range": range, "repr": repr, "reversed": reversed,
@@ -4345,7 +4577,7 @@ SAFE_BUILTINS = {
 ALLOWED_MODS = {
     "math": math, "statistics": statistics, "fractions": fractions, "decimal": decimal,
     "itertools": itertools, "collections": collections, "datetime": datetime, "json": json,
-    "re": re, "random": random, "numpy": np, "sympy": sp,
+    "re": re, "random": random, "numpy": safe_np, "sympy": safe_sp,
 }
 def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
     root = name.split(".")[0]
@@ -4360,15 +4592,72 @@ env = {
     "Fraction": fractions.Fraction, "Decimal": decimal.Decimal,
     "itertools": itertools, "collections": collections, "datetime": datetime,
     "json": json, "re": re, "random": random,
-    "np": np, "numpy": np, "sp": sp, "sympy": sp,
+    "np": safe_np, "numpy": safe_np, "sp": safe_sp, "sympy": safe_sp,
 }
+
+_compiled = compile(code, "<edupi-sandbox>", "exec")
+_exec_armed = [True]
+_SAFE_INTERNAL_IMPORT_ROOTS = {
+    "math", "statistics", "fractions", "decimal", "itertools", "collections", "datetime",
+    "json", "re", "random", "numpy", "sympy", "mpmath", "operator", "functools", "numbers",
+    "copy", "bisect", "heapq", "warnings", "string", "unicodedata",
+}
+_BLOCKED_AUDIT_PREFIXES = (
+    "os.", "posix.", "nt.", "subprocess.", "socket.", "urllib.", "http.", "ftplib.", "smtplib.",
+    "ctypes.", "cffi.", "fcntl.", "mmap.", "shutil.", "tempfile.", "glob.", "pathlib.",
+    "sqlite3.", "marshal.", "pickle.", "gc.", "signal.", "syslog.", "pty.", "resource.",
+    "webbrowser.", "winreg.", "sys._getframe", "sys._current_frames",
+    "sys.settrace", "sys.setprofile", "sys.addaudithook", "sys.excepthook",
+    "code.__new__", "function.__new__", "dlopen",
+)
+def _audit_hook(event, args):
+    if event == "open":
+        raise PermissionError("安全沙箱禁止打开文件")
+    if event == "import":
+        mod_name = str(args[0] or "") if args else ""
+        root_name = mod_name.split(".")[0]
+        if root_name in _SAFE_INTERNAL_IMPORT_ROOTS and (mod_name in sys.modules or root_name in ("numpy", "sympy", "mpmath")):
+            return
+        raise PermissionError(f"安全沙箱禁止导入模块: {mod_name}")
+    if event == "exec":
+        if _exec_armed[0] and args and args[0] is _compiled:
+            _exec_armed[0] = False
+            return
+        raise PermissionError("安全沙箱禁止动态 exec")
+    if event == "compile":
+        if _in_ast_parse[0]:
+            return
+        raise PermissionError("安全沙箱禁止动态 compile")
+    if event == "object.__getattr__":
+        if len(args) >= 2 and isinstance(args[1], str) and args[1].startswith("__"):
+            raise PermissionError("安全沙箱禁止访问内部属性")
+        return
+    for pfx in _BLOCKED_AUDIT_PREFIXES:
+        if event == pfx or event.startswith(pfx):
+            raise PermissionError(f"安全沙箱拦截敏感操作: {event}")
+
+# Kernel-enforced isolation BEFORE executing user code: no new file descriptors, no sockets, no file writes, no fork
+for _lim_name, _lim_val in (
+    ("RLIMIT_CPU", (5, 5)),
+    ("RLIMIT_FSIZE", (0, 0)),
+    ("RLIMIT_NOFILE", (0, 0)),
+    ("RLIMIT_NPROC", (0, 0)),
+):
+    _lim = getattr(resource, _lim_name, None)
+    if _lim is not None:
+        try:
+            resource.setrlimit(_lim, _lim_val)
+        except Exception:
+            pass
+
+sys.addaudithook(_audit_hook)
 
 buf = io.StringIO()
 orig_stdout = sys.stdout
 sys.stdout = buf
 err_msg = None
 try:
-    exec(compile(code, "<edupi-sandbox>", "exec"), env, env)
+    exec(_compiled, env, env)
 except Exception as exc:
     err_msg = f"{type(exc).__name__}: {exc}"
 finally:
@@ -4404,7 +4693,14 @@ def run_sandboxed_python(code: str) -> dict[str, Any]:
         text=True,
         timeout=6.0,
         cwd=tempfile.gettempdir(),
-        env={"PATH": "/usr/bin:/bin", "PYTHONNOUSERSITE": "1"},
+        env={
+            "PATH": "/usr/bin:/bin",
+            "PYTHONNOUSERSITE": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+        },
     )
     elapsed_ms = int((time.time() - t0) * 1000)
     raw_out = (proc.stdout or "").strip()
@@ -4775,9 +5071,11 @@ def _strip_id3v2(mp3_bytes: bytes) -> bytes:
 
 
 def build_audio_mp3_bytes(cfg: dict[str, str], body: dict[str, Any]) -> tuple[bytes, str]:
+    allow_server = bool(body.get("allow_server_media_key", False))
     cn_proxy_url = cfg.get("CN_VOICE_PROXY_URL", "").strip().rstrip("/")
     cn_proxy_token = cfg.get("CN_VOICE_PROXY_TOKEN", "").strip()
-    qwen_key = cfg.get("QWEN_AUDIO_API_KEY", "").strip()
+    custom_qwen_key = str(body.get("custom_qwen_api_key") or "").strip()
+    qwen_key = custom_qwen_key or (cfg.get("QWEN_AUDIO_API_KEY", "").strip() if allow_server else "")
     qwen_ws_url = cfg.get("QWEN_AUDIO_TTS_WS_URL", "wss://token-plan.maas.qianwenaiapi.com/api-ws/v1/inference").strip()
     qwen_model = cfg.get("QWEN_AUDIO_TTS_MODEL", "qwen-audio-3.0-tts-plus").strip()
     req_provider = str(body.get("provider") or "").strip().lower()
@@ -4787,9 +5085,10 @@ def build_audio_mp3_bytes(cfg: dict[str, str], body: dict[str, Any]) -> tuple[by
         or raw_voice_in.startswith("longan")
     )
 
-    api_key = str(body.get("custom_openai_api_key") or "").strip() or cfg.get("OPENAI_REALTIME_API_KEY", "").strip()
+    custom_openai_key = str(body.get("custom_openai_api_key") or "").strip()
+    api_key = custom_openai_key or (cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if allow_server else "")
     if not api_key and not prefer_cn_relay:
-        raise RuntimeError("云端尚未配置音频合成密钥 (OPENAI_REALTIME_API_KEY)")
+        raise ValueError("内测版 AI 配音需自备 OpenAI 或阿里云通义语音 API Key")
 
     default_voice = raw_voice_in or "coral"
     if not default_voice.startswith("longan") and default_voice not in VALID_TTS_VOICES:
@@ -5074,13 +5373,17 @@ def _transcribe_slice_bytes(
     ext: str = "m4a",
     openai_key_override: str | None = None,
     qwen_key_override: str | None = None,
+    allow_server_fallback: bool = False,
 ) -> tuple[str, str, str]:
     """Returns (transcript, model_used, last_error)."""
     if len(audio_bytes) < 512:
         return "", "", "切片字节过小"
     mime = "audio/mp4" if ext != "caf" else "audio/x-caf"
     fname = f"slice.{ext}"
-    openai_key = (openai_key_override or cfg.get("OPENAI_REALTIME_API_KEY") or "").strip()
+    openai_key = (
+        (openai_key_override or "").strip()
+        or (cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if allow_server_fallback else "")
+    )
     last_err = ""
 
     if openai_key:
@@ -5116,8 +5419,11 @@ def _transcribe_slice_bytes(
                 last_err = f"{model}: {str(exc)[:140]}"
                 log.warning("OpenAI slice ASR (%s) failed: %s", model, last_err)
 
-    # Fallback: Qwen HTTP audio completion
-    qwen_key = (qwen_key_override or cfg.get("QWEN_AUDIO_API_KEY") or "").strip()
+    # Fallback: Qwen HTTP audio completion (only with explicit custom Qwen key or allow_server_fallback)
+    qwen_key = (
+        (qwen_key_override or "").strip()
+        or (cfg.get("QWEN_AUDIO_API_KEY", "").strip() if allow_server_fallback else "")
+    )
     qwen_base = (cfg.get("QWEN_AUDIO_BASE_URL") or "").strip().rstrip("/")
     if qwen_key and qwen_base:
         try:
@@ -5547,6 +5853,7 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
     fallback_llm_cfg = payload.get("fallback_llm_cfg") if isinstance(payload.get("fallback_llm_cfg"), dict) else None
     asr_key_override = str(payload.get("asr_api_key_override") or "").strip() or None
     asr_kind_override = str(payload.get("asr_kind_override") or "").strip().lower()
+    allow_server_asr_key = bool(payload.get("allow_server_asr_key", False))
     teacher_profile = payload.get("teacher_profile") if isinstance(payload.get("teacher_profile"), dict) else {}
     classroom_standards = payload.get("classroom_standards") if isinstance(payload.get("classroom_standards"), list) else []
 
@@ -5566,6 +5873,8 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
         )
 
         if needs_asr:
+            if not asr_key_override and not allow_server_asr_key:
+                raise RuntimeError("云端课堂转写需自备 OpenAI 或阿里云通义语音 API Key")
             total = len(ordered_slices)
             _patch_classroom_recording(
                 cfg,
@@ -5599,6 +5908,7 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
                         ext=ext,
                         openai_key_override=asr_key_override if asr_kind_override == "openai" else None,
                         qwen_key_override=asr_key_override if asr_kind_override == "qwen" else None,
+                        allow_server_fallback=allow_server_asr_key,
                     )
                     if not txt:
                         txt, model_name, err_txt = _transcribe_slice_bytes(
@@ -5607,6 +5917,7 @@ def _run_classroom_background_job(cfg: dict[str, str], payload: dict[str, Any]) 
                             ext=ext,
                             openai_key_override=asr_key_override if asr_kind_override == "openai" else None,
                             qwen_key_override=asr_key_override if asr_kind_override == "qwen" else None,
+                            allow_server_fallback=allow_server_asr_key,
                         )
                     with done_lock:
                         if txt:

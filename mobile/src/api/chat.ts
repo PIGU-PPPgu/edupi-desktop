@@ -1291,6 +1291,7 @@ export async function registerMobilePushToken(
     deviceToken: string;
     platform: 'ios' | 'android';
     tokenType?: 'expo' | 'apns' | 'fcm';
+    enabled?: boolean;
   },
 ) {
   return chatFetch<{ ok: boolean; registered: boolean }>(workspaceId, {
@@ -1300,6 +1301,7 @@ export async function registerMobilePushToken(
       device_token: params.deviceToken,
       platform: params.platform,
       token_type: params.tokenType || 'expo',
+      ...(params.enabled === false ? { enabled: false } : {}),
     },
   });
 }

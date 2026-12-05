@@ -4,6 +4,7 @@ import {
   makeStudioId,
   reconfigureSeatingLayout,
 } from "./classroom-studios.ts";
+import { isSafeWorkspaceStorageKey } from "./security-guards.ts";
 import {
   mergeWorkspaceUiConfig,
   normalizeWorkspaceUiConfig,
@@ -2837,7 +2838,8 @@ export async function executeHarnessTool(params: {
 
   // 3. Lookup Student
   if (name === "lookup_student") {
-    const q = String(args.query || "").trim();
+    const qRaw = String(args.query || "").trim();
+    const q = qRaw.replace(/[,()"'\\]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 60);
     if (!q) return JSON.stringify({ ok: false, error: "缺少查询关键词" });
     const { data } = await adminDb
       .from("student_profiles")
@@ -3883,6 +3885,9 @@ export async function executeHarnessTool(params: {
     ) {
       try {
         let storagePath = typeof args.source_storage_path === "string" ? args.source_storage_path.trim() : "";
+        if (storagePath && !isSafeWorkspaceStorageKey(workspaceId, storagePath)) {
+          return JSON.stringify({ ok: false, error: "非法的源文件路径（禁止跨工作区访问）" });
+        }
         if (!storagePath && typeof args.material_id === "string" && args.material_id.trim()) {
           const { data: mv } = await adminDb
             .from("material_versions")
@@ -4005,45 +4010,106 @@ export async function executeHarnessTool(params: {
       edupi_generate_audio: "/generate/audio",
       edupi_bundle_files: "/bundle/files",
     };
+    // Enforce Edge-side workspace storage path guards before invoking doc-studio
+    if (name === "edupi_edit_docx") {
+      const rawSrc = typeof args.source_storage_path === "string" ? args.source_storage_path.trim() : "";
+      const rawAlt = typeof args.storage_path === "string" ? args.storage_path.trim() : "";
+      if ((rawSrc && !isSafeWorkspaceStorageKey(workspaceId, rawSrc)) || (rawAlt && !isSafeWorkspaceStorageKey(workspaceId, rawAlt))) {
+        return JSON.stringify({ ok: false, error: "非法的文档存储路径（禁止跨工作区访问）" });
+      }
+    }
+    if (name === "edupi_bundle_files" && Array.isArray(args.storage_paths)) {
+      for (const sp of args.storage_paths) {
+        if (typeof sp === "string" && sp.trim() && !isSafeWorkspaceStorageKey(workspaceId, sp)) {
+          return JSON.stringify({ ok: false, error: "待打包列表包含非法存储路径（禁止跨工作区访问）" });
+        }
+      }
+    }
     // Enforce BYOK bill-guard on AI image & TTS audio for non-owner workspaces (charts/word/ppt/excel/pdf/diagram remain free!)
+    const normalizedImageMode = String(args.mode || "chart").trim().toLowerCase();
     let customOpenAiApiKey: string | undefined = undefined;
+    let customQwenApiKey: string | undefined = undefined;
+    let allowServerMediaKey = false;
+    let enforcedAudioProvider: string | undefined = undefined;
     const usesPaidOpenAiMedia =
-      (name === "edupi_generate_image" && args.mode === "ai") ||
+      (name === "edupi_generate_image" && normalizedImageMode === "ai") ||
       name === "edupi_generate_audio";
     if (usesPaidOpenAiMedia) {
       const quota = await resolveWorkspaceQuotaPolicy(adminDb, workspaceId);
       const { data: aiRow } = await adminDb
         .from("workspace_ai_settings")
-        .select("image_api_key,voice_openai_api_key,saved_profiles")
+        .select("image_api_key,voice_openai_api_key,voice_qwen_api_key,saved_profiles")
         .eq("workspace_id", workspaceId)
         .maybeSingle();
       const savedProfs = aiRow?.saved_profiles && typeof aiRow.saved_profiles === "object"
         ? (aiRow.saved_profiles as Record<string, { api_key?: string }>)
         : {};
-      const ownImgKey =
+      const ownOpenAiKey =
         (await decryptSecret(aiRow?.image_api_key)) ||
         (await decryptSecret(aiRow?.voice_openai_api_key)) ||
         (await decryptSecret(savedProfs.openai?.api_key));
-      if (ownImgKey) {
-        customOpenAiApiKey = ownImgKey;
-      } else if (!quota.is_owner && !quota.allow_server_default_image) {
-        return JSON.stringify({
-          ok: false,
-          code: "byok_required",
-          error:
-            name === "edupi_generate_image"
-              ? "内测版 AI 绘图需自备 OpenAI/生图 API Key（函数图表 mode='chart'、流程图、Word/PPT/Excel/PDF 均完全免费可用）。请在「积累 → AI 模型与密钥」中填入您的生图 Key。"
-              : "内测版 AI 配音需自备 OpenAI API Key。请在「积累 → AI 模型与密钥」中填入您的语音/OpenAI Key。",
-        });
+      const ownQwenKey =
+        (await decryptSecret(aiRow?.voice_qwen_api_key)) ||
+        (await decryptSecret(savedProfs.qwen?.api_key));
+
+      if (name === "edupi_generate_image") {
+        if (ownOpenAiKey) {
+          customOpenAiApiKey = ownOpenAiKey;
+          allowServerMediaKey = false;
+        } else if (quota.is_owner || quota.allow_server_default_image) {
+          allowServerMediaKey = true;
+        } else {
+          return JSON.stringify({
+            ok: false,
+            code: "byok_required",
+            error: "内测版 AI 绘图需自备 OpenAI/生图 API Key（函数图表 mode='chart'、流程图、Word/PPT/Excel/PDF 均完全免费可用）。请在「积累 → AI 模型与密钥」中填入您的生图 Key。",
+          });
+        }
+      } else {
+        // edupi_generate_audio
+        const reqProv = String(args.provider || "").trim().toLowerCase();
+        const reqVoice = String(args.voice || "").trim().toLowerCase();
+        const wantsQwen = reqProv === "qwen" || reqVoice.startsWith("longan");
+        if (quota.is_owner) {
+          allowServerMediaKey = true;
+          if (ownOpenAiKey) customOpenAiApiKey = ownOpenAiKey;
+          if (ownQwenKey) customQwenApiKey = ownQwenKey;
+        } else if (wantsQwen && ownQwenKey) {
+          customQwenApiKey = ownQwenKey;
+          enforcedAudioProvider = "qwen";
+          allowServerMediaKey = false;
+        } else if (!wantsQwen && ownOpenAiKey) {
+          customOpenAiApiKey = ownOpenAiKey;
+          enforcedAudioProvider = "openai";
+          allowServerMediaKey = false;
+        } else if (ownQwenKey && !wantsQwen) {
+          customQwenApiKey = ownQwenKey;
+          enforcedAudioProvider = "qwen";
+          allowServerMediaKey = false;
+        } else if (ownOpenAiKey && wantsQwen) {
+          customOpenAiApiKey = ownOpenAiKey;
+          enforcedAudioProvider = "openai";
+          allowServerMediaKey = false;
+        } else {
+          return JSON.stringify({
+            ok: false,
+            code: "byok_required",
+            error: "内测版 AI 配音需自备 OpenAI 或阿里云通义语音 API Key。请在「积累 → AI 模型与密钥」中填入您的语音 Key。",
+          });
+        }
       }
     }
     let appliedTemplate: { skill_id: string; name: string; category: string } | null = null;
     const studioPayload: Record<string, unknown> = {
       ...args,
+      ...(name === "edupi_generate_image" ? { mode: normalizedImageMode } : {}),
+      ...(enforcedAudioProvider ? { provider: enforcedAudioProvider } : {}),
       workspace_id: workspaceId,
       session_id: sessionId,
       task_id: linkedTaskId,
+      allow_server_media_key: allowServerMediaKey,
       ...(customOpenAiApiKey ? { custom_openai_api_key: customOpenAiApiKey } : {}),
+      ...(customQwenApiKey ? { custom_qwen_api_key: customQwenApiKey } : {}),
     };
 
     if (name === "edupi_generate_word" || name === "edupi_generate_pdf_latex") {
@@ -4102,7 +4168,7 @@ export async function executeHarnessTool(params: {
     const res = await callDocStudio(
       endpointMap[name],
       studioPayload,
-      name === "edupi_generate_image" && args.mode === "ai"
+      name === "edupi_generate_image" && normalizedImageMode === "ai"
         ? 70_000
         : name === "edupi_generate_audio"
           ? 60_000
@@ -4116,12 +4182,16 @@ export async function executeHarnessTool(params: {
 
   // 17b. Full-Format Document Parser, Sandboxed Python Compute & Webpage Full-Text Reader
   if (name === "edupi_parse_document") {
+    const rawSp = typeof args.storage_path === "string" ? args.storage_path.trim() : "";
+    if (rawSp && !isSafeWorkspaceStorageKey(workspaceId, rawSp)) {
+      return JSON.stringify({ ok: false, error: "非法的文档存储路径（禁止跨工作区访问）" });
+    }
     const res = await callDocStudio(
       "/parse/document",
       {
         workspace_id: workspaceId,
         material_id: typeof args.material_id === "string" ? args.material_id.trim() : undefined,
-        storage_path: typeof args.storage_path === "string" ? args.storage_path.trim() : undefined,
+        storage_path: rawSp || undefined,
       },
       25_000,
     );

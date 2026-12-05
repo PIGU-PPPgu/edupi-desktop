@@ -20,6 +20,15 @@ import {
   signOutAccount,
   type WorkspaceRecord,
 } from '@/api';
+import {
+  clearDeviceSessionData,
+  unregisterDevicePushTokensBestEffort,
+} from '@/utils/deviceSessionCleanup';
+import {
+  clearPersistedQueryCache,
+  getHydratedQueryCacheUserId,
+  setPersistedQueryCacheUserId,
+} from '@/utils/queryCachePersist';
 
 export type AuthPhase = 'restoring' | 'unauthenticated' | 'ready';
 
@@ -119,10 +128,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           setPhase('unauthenticated');
           return;
         }
+        const hydratedOwner = getHydratedQueryCacheUserId();
+        if (hydratedOwner && hydratedOwner !== current.user.id) {
+          clearPersistedQueryCache();
+          queryClient.clear();
+        }
+        setPersistedQueryCacheUserId(current.user.id);
         await loadWorkspacesForSession(current, epoch);
       } catch {
         if (!mounted || epochRef.current !== epoch) return;
         setSession(null);
+        setPersistedQueryCacheUserId(null);
         setPhase('unauthenticated');
       }
     };
@@ -133,7 +149,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       if (!mounted) return;
       if (event === 'SIGNED_OUT' || !nextSession) {
         epochRef.current += 1;
-        setSession(null);
+        setSession((prev) => {
+          void clearDeviceSessionData({ userId: prev?.user.id ?? null });
+          return null;
+        });
         setWorkspaces([]);
         setWorkspaceId(null);
         setWorkspaceError(null);
@@ -142,6 +161,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        setPersistedQueryCacheUserId(nextSession.user.id);
         setSession(nextSession);
       }
     });
@@ -155,29 +175,40 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const signIn = useCallback(
     async (account: string, password: string) => {
       const epoch = ++epochRef.current;
+      const prevUserId = session?.user.id ?? getHydratedQueryCacheUserId();
       const nextSession = await signInWithPassword(account, password);
       if (epochRef.current !== epoch) return;
+      if (prevUserId && prevUserId !== nextSession.user.id) {
+        await clearDeviceSessionData({ userId: prevUserId }).catch(() => {});
+      } else {
+        clearPersistedQueryCache();
+      }
       queryClient.clear();
+      setPersistedQueryCacheUserId(nextSession.user.id);
       setSession(nextSession);
       await loadWorkspacesForSession(nextSession, epoch);
     },
-    [loadWorkspacesForSession, queryClient],
+    [loadWorkspacesForSession, queryClient, session?.user.id],
   );
 
   const signOut = useCallback(async () => {
-    const userId = session?.user.id;
+    const userId = session?.user.id ?? null;
+    const activeWsId = workspaceId;
     epochRef.current += 1;
+    // Deactivate device push token while JWT is still valid (capped at 1.8s)
+    await unregisterDevicePushTokensBestEffort(activeWsId).catch(() => {});
     await signOutAccount();
     if (userId) {
       await setSavedWorkspaceId(userId, null).catch(() => {});
     }
+    await clearDeviceSessionData({ userId }).catch(() => {});
     queryClient.clear();
     setSession(null);
     setWorkspaces([]);
     setWorkspaceId(null);
     setWorkspaceError(null);
     setPhase('unauthenticated');
-  }, [queryClient, session]);
+  }, [queryClient, session, workspaceId]);
 
   const selectWorkspace = useCallback(
     async (nextWorkspaceId: string) => {

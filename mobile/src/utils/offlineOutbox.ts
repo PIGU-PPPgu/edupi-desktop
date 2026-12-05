@@ -411,16 +411,41 @@ export async function flushOfflineOutbox(workspaceId?: string | null): Promise<{
   }
 }
 
+export function clearAllOfflineOutboxData(): void {
+  cachedItems = [];
+  try {
+    const file = getOutboxFile();
+    if (file && file.exists) {
+      file.delete();
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const dir = new Directory(Paths.document, OUTBOX_MEDIA_DIR);
+    if (dir.exists) {
+      dir.delete();
+    }
+  } catch {
+    // ignore
+  }
+  notify();
+}
+
 export function useOfflineOutbox(workspaceId: string | null) {
   const [items, setItems] = useState<OfflineOutboxAction[]>(() =>
-    loadOfflineOutboxSync().filter((x) => !workspaceId || x.workspaceId === workspaceId),
+    workspaceId ? loadOfflineOutboxSync().filter((x) => x.workspaceId === workspaceId) : [],
   );
   const [syncing, setSyncing] = useState(false);
 
   useEffect(() => {
     const syncLocal = () => {
+      if (!workspaceId) {
+        setItems([]);
+        return;
+      }
       const all = loadOfflineOutboxSync();
-      setItems(workspaceId ? all.filter((x) => x.workspaceId === workspaceId) : all);
+      setItems(all.filter((x) => x.workspaceId === workspaceId));
     };
     syncLocal();
     listeners.add(syncLocal);

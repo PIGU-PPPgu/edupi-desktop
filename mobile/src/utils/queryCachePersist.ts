@@ -32,7 +32,19 @@ interface PersistedQueryEntry {
 interface PersistedCachePayload {
   version: 1;
   savedAt: number;
+  userId?: string | null;
   entries: PersistedQueryEntry[];
+}
+
+let activeCacheUserId: string | null = null;
+let hydratedCacheUserId: string | null = null;
+
+export function setPersistedQueryCacheUserId(userId: string | null): void {
+  activeCacheUserId = userId && userId.trim() ? userId.trim() : null;
+}
+
+export function getHydratedQueryCacheUserId(): string | null {
+  return hydratedCacheUserId;
 }
 
 function getCacheFile(): File | null {
@@ -61,6 +73,7 @@ export function hydrateQueryCacheSync(queryClient: QueryClient): number {
     if (!raw) return 0;
     const parsed = JSON.parse(raw) as Partial<PersistedCachePayload>;
     if (parsed.version !== 1 || !Array.isArray(parsed.entries)) return 0;
+    hydratedCacheUserId = typeof parsed.userId === 'string' && parsed.userId.trim() ? parsed.userId.trim() : null;
     const now = Date.now();
     let restored = 0;
     for (const entry of parsed.entries) {
@@ -91,6 +104,9 @@ export function attachQueryCachePersistence(queryClient: QueryClient): () => voi
   const flushNow = () => {
     const file = getCacheFile();
     if (!file) return;
+    if (!activeCacheUserId) {
+      return;
+    }
     try {
       const now = Date.now();
       const entries: PersistedQueryEntry[] = [];
@@ -110,9 +126,11 @@ export function attachQueryCachePersistence(queryClient: QueryClient): () => voi
           dataUpdatedAt: q.state.dataUpdatedAt,
         });
       }
+      if (entries.length === 0) return;
       const payload: PersistedCachePayload = {
         version: 1,
         savedAt: now,
+        userId: activeCacheUserId,
         entries: entries.slice(0, 48),
       };
       file.write(JSON.stringify(payload));
@@ -140,6 +158,7 @@ export function attachQueryCachePersistence(queryClient: QueryClient): () => voi
 }
 
 export function clearPersistedQueryCache(): void {
+  hydratedCacheUserId = null;
   try {
     const file = getCacheFile();
     if (file && file.exists) {
@@ -213,4 +232,23 @@ export function patchEduPiWidgetSnapshot(patch: Partial<EduPiWidgetSnapshot>): b
     updatedAt: new Date().toISOString(),
   };
   return writeEduPiWidgetSnapshot(cachedWidgetSnapshot as unknown as Record<string, unknown>);
+}
+
+export function resetEduPiWidgetSnapshot(): boolean {
+  cachedWidgetSnapshot = {
+    updatedAt: new Date().toISOString(),
+    phaseLabel: '今日节奏',
+    className: 'EduPi 教学空间',
+    nextClassTitle: '打开 EduPi 查看课表',
+    nextClassSub: '轻点直达首页或实时语音',
+    topTaskTitle: '登录后同步待办与课表',
+    pendingTaskCount: 0,
+    absentToday: 0,
+    attentionCount: 0,
+  };
+  try {
+    return writeEduPiWidgetSnapshot(cachedWidgetSnapshot as unknown as Record<string, unknown>);
+  } catch {
+    return false;
+  }
 }

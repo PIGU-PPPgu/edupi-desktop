@@ -74,13 +74,14 @@ function detectCompressedAudioContainer(raw: Uint8Array): { mime: string; ext: s
 export async function transcribeWithOpenAiFast(
   audioBase64: string,
   apiKeyOverride?: string | null,
-  options?: { timeoutMs?: number },
+  options?: { timeoutMs?: number; allowServerFallback?: boolean },
 ): Promise<{
   transcript: string;
   model: string;
   audio_stats: { source_sample_rate: number; source_channels: number; duration_ms: number; rms: number };
 } | null> {
-  const apiKey = (apiKeyOverride || "").trim() || resolveOpenAiVoiceKey();
+  const allowFallback = options?.allowServerFallback !== false;
+  const apiKey = (apiKeyOverride || "").trim() || (allowFallback ? resolveOpenAiVoiceKey() : "");
   if (!apiKey) return null;
   const rawBytes = base64ToBytes(audioBase64);
   if (rawBytes.length < 128) return { transcript: "", model: "gpt-4o-mini-transcribe", audio_stats: { source_sample_rate: 16000, source_channels: 1, duration_ms: 0, rms: 0 } };
@@ -158,8 +159,10 @@ export function resolveCnVoiceProxyConfig(): { url: string; token: string } | nu
 export async function transcribeCompressedWithQwenHttp(
   audioBase64: string,
   apiKeyOverride?: string | null,
+  options?: { allowServerFallback?: boolean },
 ): Promise<{ transcript: string; model: string } | null> {
-  const apiKey = (apiKeyOverride || "").trim() || (Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "");
+  const allowFallback = options?.allowServerFallback !== false;
+  const apiKey = (apiKeyOverride || "").trim() || (allowFallback ? (Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "") : "");
   const baseUrl = (Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() || "").replace(/\/+$/, "");
   if (!apiKey || !baseUrl) return null;
   const cleanB64 = audioBase64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "");
@@ -243,7 +246,7 @@ export async function transcribeCompressedWithQwenHttp(
  */
 export async function synthesizeWithOpenAiFast(
   rawText: string,
-  opts?: { voice?: string; skipRewrite?: boolean; apiKeyOverride?: string | null },
+  opts?: { voice?: string; skipRewrite?: boolean; apiKeyOverride?: string | null; allowServerFallback?: boolean },
 ): Promise<{
   audio_base64: string;
   mime: string;
@@ -252,7 +255,8 @@ export async function synthesizeWithOpenAiFast(
   voice: string;
   bytes: number;
 } | null> {
-  const apiKey = (opts?.apiKeyOverride || "").trim() || resolveOpenAiVoiceKey();
+  const allowFallback = opts?.allowServerFallback !== false;
+  const apiKey = (opts?.apiKeyOverride || "").trim() || (allowFallback ? resolveOpenAiVoiceKey() : "");
   if (!apiKey) return null;
   const spokenText = opts?.skipRewrite ? rawText.trim().slice(0, 900) : rewriteMarkdownForSpeech(rawText, 900);
   if (!spokenText) throw new Error("朗读文本为空");
