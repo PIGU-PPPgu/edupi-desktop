@@ -61,8 +61,14 @@ export const wslhKeys = {
   mobileReminders: (classId: string) => ['wslh', 'mobile-reminders', classId] as const,
   fileUrls: (key: string) => ['wslh', 'file-urls', key] as const,
   growthReports: (classId: string) => ['wslh', 'growth-reports', classId] as const,
+  growthPreflight: (classId: string, termId?: string) =>
+    ['wslh', 'growth-preflight', classId, termId || 'current'] as const,
   growthReviews: (classId: string, jobId: string) =>
     ['wslh', 'growth-reviews', classId, jobId] as const,
+  growthFiles: (classId: string, jobId: string) =>
+    ['wslh', 'growth-files', classId, jobId] as const,
+  studentTimeline: (classId: string, studentId: string, filter: string) =>
+    ['wslh', 'student-timeline', classId, studentId, filter] as const,
   classReports: (classId: string) => ['wslh', 'class-reports', classId] as const,
 };
 
@@ -1115,6 +1121,89 @@ export function useWslhPublishGrowthReportMutation() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: wslhKeys.growthReports(activeClassId) });
     },
+  });
+}
+
+export function useWslhGrowthPreflightQuery(enabled = false, termId?: string) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.growthPreflight(activeClassId, termId),
+    queryFn: () => wslhApi.growthReport.preflight({ classId: activeClassId, termId }),
+    enabled: linked && Boolean(activeClassId) && enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useWslhGrowthFilesQuery(jobId: string | null, enabled = false) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.growthFiles(activeClassId, jobId || ''),
+    queryFn: () => wslhApi.growthReport.files(jobId!, activeClassId),
+    enabled: linked && Boolean(activeClassId) && Boolean(jobId) && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useWslhCreateGrowthReportMutation() {
+  const { activeClassId, activeClassName } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params?: { termId?: string }) =>
+      wslhApi.growthReport.create({
+        classId: activeClassId,
+        className: activeClassName || undefined,
+        termId: params?.termId,
+        requestToken: `edupi_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: wslhKeys.growthReports(activeClassId) });
+    },
+  });
+}
+
+export function useWslhProcessGrowthReportMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { jobId: string; resume?: boolean }) =>
+      wslhApi.growthReport.process({ classId: activeClassId, ...params }),
+    onSuccess: async (_data, vars) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: wslhKeys.growthReports(activeClassId) }),
+        qc.invalidateQueries({ queryKey: wslhKeys.growthReviews(activeClassId, vars.jobId) }),
+      ]);
+    },
+  });
+}
+
+export function useWslhCancelGrowthReportMutation() {
+  const { activeClassId } = useWslhSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (jobId: string) => wslhApi.growthReport.cancel(jobId, activeClassId),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: wslhKeys.growthReports(activeClassId) });
+    },
+  });
+}
+
+export function useWslhStudentTimelineQuery(
+  studentId: string | null,
+  filter: 'all' | 'positive' | 'attendance_participation' | 'class_participation' | 'risk_support' = 'all',
+  enabled = true,
+) {
+  const { linked, activeClassId } = useWslhSession();
+  return useQuery({
+    queryKey: wslhKeys.studentTimeline(activeClassId, studentId || '', filter),
+    queryFn: () =>
+      wslhApi.studentTimeline.list({
+        classId: activeClassId,
+        studentId: studentId!,
+        filter,
+        limit: 50,
+      }),
+    enabled: linked && Boolean(activeClassId) && Boolean(studentId) && enabled,
+    staleTime: 60_000,
   });
 }
 

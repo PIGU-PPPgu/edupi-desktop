@@ -53,7 +53,11 @@ export type AppNavTarget =
   | 'zhixue'
   | 'question_bank'
   | 'student'
-  | 'templates';
+  | 'templates'
+  | 'classroom_studio'
+  | 'homework_action'
+  | 'cloud_space'
+  | 'mentor_pair';
 
 export type AppSheetTarget =
   | 'quick_snap'
@@ -74,7 +78,8 @@ export type AppSheetTarget =
   | 'calendar_import'
   | 'task_create'
   | 'observation_create'
-  | 'class_role';
+  | 'class_role'
+  | 'homeroom_customize';
 
 export type AppControlCommand =
   | { op: 'set_appearance'; mode: EduPiAppearancePreference }

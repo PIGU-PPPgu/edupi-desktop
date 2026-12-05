@@ -1986,6 +1986,35 @@
 - **未验证条件（明确边界）**：
   - `1.0.0 (65)` 已上传 App Store Connect 并进入处理阶段，需待苹果处理完成后在实体 iPhone 更新安装并验证页面异常编号上报、预览返回键、M74 专属 LaTeX 双版 PDF 编译与选择题版式。
 
+### M77：全站去重 × 真页码翻页 × 排座重做 × 多教师沙箱定制与师徒提问 × AI 评语/成长档案 × 出题避重（2026-12-05）
+- **状态**：**代码已实现、本地测试与静态检查全绿、WorkClaw 数据库迁移与 Edge Function 已上线并通过 GoTrue 临时 QA 账号 6/6 E2E 实测、`EduPi 1.0.0 (66)` iOS Release 归档与签名校验通过；TestFlight 上传处于外部阻塞（Xcode `BY3XZG2839` App Store Connect 登录态需重新认证，故暂未提前写入 `edupi.app_releases`）；待用户完成 Xcode 账号重新登录后上传并在实体 iPhone 实测**。
+- **改动清单**：
+  1. **出题避开近期已练旧题**：`supabase/functions/edupi-mobile-chat/index.ts` 出题规则拆分「新作业/周测/随堂测」（先检索云空间仅做 30 天查重排除，优先菁优网/21 世纪教育取新题，禁止静默复用旧卷）与「原卷重排/讲评复习」；`harness.ts` `search_bucket_knowledge` 返回每条命中附带 `used_date`、`age_days`、`usage_status`（`already_issued_practice` | `archived_practice_doc` | `reference_library`）、`practice_warning` 与 `dedupe_guidance`。
+  2. **全局真页码翻页**：重写 `mobile/src/ui/ListFoldFooter.tsx`，`usePaginatedList` 由累计展开改为真实切片 `slice(startOffset, endOffset)`，展示 `a–b / 共 N 条` + `上一页` / 可点击紧凑页码 / `下一页`，覆盖全 App 16+ 列表，清零列表「展开更多」。
+  3. **三大 Tab 全站去重**：
+     - 「班级」`mobile/src/app/(tabs)/classes.tsx`：保留唯一 `座位编排` 入口 + `关系图谱`、`成绩学情`、`记录观察`，名单接入可点击页码。
+     - 「班务」`mobile/src/app/(tabs)/homeroom.tsx`：删除重复「班务工具」整块、重复座位/值日/云空间行，统一单入口列表（`积分与商城` / `值日轮岗` / `作业联动` / 可选 `师徒提问` / `评语与成长档案` / `家长会提词`），顶部「每日高频」接入工作区自定义抽屉；`classroom-studio.tsx` 头部提供上下文桥接按钮直达万事留痕原生表。
+     - 「积累」`mobile/src/app/(tabs)/workbench.tsx`：移除重复的 `班务工具`、`作业联动`、`班级方案` 与 `通知模板库`，保留唯一 `云空间` 入口。
+  4. **排座深度重做**：
+     - `classroom-studios.ts`：`buildDefaultStudioFromRoster(..., "seating")` 默认 `configured: false, confirmed: false, groups: [], source: "unconfigured"`，绝不未经允许自动排座；新增 `reconfigureSeatingLayout`（支持 `group`/`desk`、2–6 列、`1/2/4/5/6/8` 人、`preserve`/`balanced`/`clear`，迁移零丢生）、`confirmSeatingState`、`assignSeatStudent`。
+     - `mobile/src/components/SeatingPeekDock.tsx` + `ClassroomStudioViews.tsx`：移除点击学生立即弹出全屏 Modal（绿/红框换座建议保持全程可见），改为底部非遮挡可上下拖拽折叠条（收起态显示最佳推荐，展开态显示 Top 5 理由与内联确认）；移除 `i += 2` 2 列硬编码，按真实 `colsPerRow` 渲染并支持横向滚动/全览适应切换；新增未确认来源提示条（如 `703班` `local_sync`）与待入座池。
+  5. **多教师独立沙箱 UI 定制与小派全局控制**：新增增量迁移 `supabase/migrations/20261205120000_edupi_workspace_ui_config.sql`（RLS `is_workspace_member(workspace_id)`，仅主工作区 `03993cf6-eb11-4039-a161-09060a5a2d85` 种子开启 `mentor_pair: true`，新教师工作区默认 `false`）、`workspace-ui-config.ts`、`GET ?mode=workspace_ui_config` / `POST workspace_ui_config_update`、`HomeroomCustomizeSheet.tsx`；扩展 `edupi_app_control` 4 个缺失路由（`classroom_studio`/`homework_action`/`cloud_space`/`mentor_pair`）与 `homeroom_customize` 抽屉，扩展 `edupi_manage_app_settings` 6 项沙箱工具（`get_ui_config`/`customize_homeroom_tiles`/`toggle_sandbox_module`/`update_mentor_rubric`/`reset_ui_config`/`configure_seating_layout`），通过 `invalidate_scopes` 实时刷新客户端。
+  6. **专属定制模块：小组「师徒提问」记录**：扩展 `edupi.classroom_studios` `kind` 约束支持 `'mentor_pair'`；新增 `MentorPairStudioView.tsx` 及后端同步座位分组、师徒角色切换、多维打卡（默认 `师傅帮扶`/`徒弟提问(可填题号)`/`师傅查作业`，支持自定义）、可选联动积分（撤销同步回退）、幂等写入评语证据与真页码流水。
+  7. **AI 自动写评语 + 万事留痕学生成长档案整合**：
+     - 后端新增 `classroom_comment_ai_generate`（单人/批量 ≤10，绝不覆盖 `approved: true`，汇聚 `student_events(kind,summary,topic,observed_on,student_labels)` / 积分 / 师徒记录 / 校本评语 Skill，支持 DeepSeek `thinking: { type: "disabled" }` + HTTP 400 回退 + 实时红线/错名/2-gram 查重 + 证据偏少提示）；`CommentsStudioView` 新增语气/字数切换、单人 `AI 写评语`/`换种句式`、每批 5 人可中止批量生成与分页。
+     - 依据实仓 `代码备份/Headteacher-helper` 补齐 `wslh/{types,client,queries}.ts` 缺失接口：`growthReport.preflight/create/process/cancel/draft/files/download/delivery.markInvoked/delivery.confirmSent` 与 `studentTimeline.list`（5 类时间线）；升级 `WslhGrowthAndReportSheets.tsx` 支持 6 维预检、新建/继续/取消生成、草稿与整班/单生 PDF 下载、标记已发送与分页；新增 `StudentGrowthArchivePanel.tsx` 挂载至 `student/[id].tsx`「档案」Tab 并支持一键导出 A4 成长档案 PDF。
+- **验证证据（2026-12-05）**：
+  - **本地静态检查与单测**：`mobile` `npx tsc --noEmit` **`0`** 错误；22 个改动/新增文件 `npx eslint --max-warnings 0` **`0`** 错误 **`0`** 警告；Node **`29/29`** 通过（`m77-sandbox-and-studios.test.mjs` `5/5`、`m73-l4-and-space.test.mjs` `6/6`、`classroomStudioLogic.test.mjs` `8/8`、`supabase/contract-alignment.test.mjs` `10/10` 含已部署迁移字节零改动）；Python `test_m73_doc_pipeline.py` `18` 项运行（`17` 通过、`1` 项本地无 TeX 跳过）；文案黑名单与密钥扫描 `0` 命中。
+  - **WorkClaw 线上部署与 GoTrue 实测**：已应用 `20261205120000_edupi_workspace_ui_config.sql` 并重启 `supabase_edge_runtime_edupi-desktop`；主工作区种子读回 `1|true|6`；通过官方 GoTrue 临时隔离 QA 账号在 QA 工作区 `30b06b1a` 实测 **6/6 通过**：① 外部工作区默认 `mentor_pair=false, limit=6`；② 自定义配置写入并重读持久化（`rev=1`）；③ 排座 `3` 列 × `4` 人迁移 `8/8` 不丢生且 `confirmed=true`；④ 师徒同步 `2` 组 → 设角色 → 打卡同步积分 `+2` → 推评语证据幂等 `2→0` → 撤销积分回退 `0`；⑤ 重置恢复 `mentor_pair=false`；⑥ 主工作区 `1|true` 未受影响。测后彻底清理临时账号与 QA 行（`REMAINING_QA_ROWS=0`）。
+  - **iOS arm64 Release 归档与签名校验**：`expo prebuild --clean` + `pod install`（34s）+ `xcodebuild archive`（Team `BY3XZG2839`）→ `ARCHIVE_SUCCEEDED`；`EduPi.app`、`EduPiShare.appex`、`EduPiWidget.appex` 均为 `1.0.0 (66)`（`237M`）；`codesign --verify --deep --strict` 通过；`main.jsbundle` 命中全部 6 项关键标识（`workspace_ui_config`、`classroom_mentor_checkin`、`classroom_comment_ai_generate`、`classroom_seating_configure_layout`、`studentTimeline.list`、`growthReport.preflight`）。
+- **暂留待上传产物登记（满足条件后删除）**：
+  - 路径：`/tmp/edupi-tf-archive-b66/EduPi.xcarchive`（`237M`）与 `/tmp/edupi-tf-archive-b66/ExportOptions.plist`。
+  - 用途：已通过严格签名校验的 `EduPi 1.0.0 (66)` Release 归档，待用户在 Xcode 重新登录 `BY3XZG2839` 后直接执行 `xcodebuild -exportArchive` 上传 TestFlight，无需重新编译。
+  - 清理条件：TestFlight 上传成功并登记 `edupi.app_releases` 后立即执行 `rm -rf /tmp/edupi-tf-archive-b66`。
+- **未验证条件与外部阻塞**：
+  - **外部阻塞**：`xcodebuild -exportArchive` 返回 `IDEDistributionErrorDomain Code=2: App Store Connect access for "BY3XZG2839" is required`（Keychain 已解锁，代理与直连重试均一致），需用户在 Xcode → Settings → Accounts 重新登录 Apple ID 后上传 `1.0.0 (66)` 并写入 `edupi.app_releases`。
+  - `classroom_comment_ai_generate` 真实大模型端到端输出质量（因未持有测试 LLM Key 的隔离 QA 账号）、万事留痕线上 `studentTimeline.list`/`growthReport.preflight` 真机联调，以及排座底部折叠框手势与 2–6 列布局均待安装 `1.0.0 (66)` 后在实体 iPhone 实测验收。
+
 
 
 

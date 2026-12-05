@@ -5,6 +5,7 @@
 //   - seating        (seating_plan.json v2)       -- Seat Studio v2 formula + lock check + true swap
 //   - comments       (evidence_cards.json v1)     -- redline / cross-name / 2-gram Jaccard lint
 //   - parent_meeting (meeting_summary_data.json)  -- strict zero-name hard gate + stale warning
+//   - mentor_pair    (mentor_pair.json v1)         -- per-group mentor/apprentice role + check-in log
 //
 // Zero external dependencies; safe in Deno Edge Runtime and Node.js tests.
 
@@ -13,7 +14,8 @@ export type ClassroomStudioKind =
   | "duty"
   | "seating"
   | "comments"
-  | "parent_meeting";
+  | "parent_meeting"
+  | "mentor_pair";
 
 export const VALID_STUDIO_KINDS: readonly ClassroomStudioKind[] = [
   "points",
@@ -21,6 +23,7 @@ export const VALID_STUDIO_KINDS: readonly ClassroomStudioKind[] = [
   "seating",
   "comments",
   "parent_meeting",
+  "mentor_pair",
 ];
 
 export interface ClassroomStudioRow {
@@ -553,7 +556,7 @@ export function computeSeatingMetrics(state: Record<string, unknown>): {
       if (si === null || si === undefined) continue;
       const st = students[si];
       if (!st) continue;
-      if (i < 4 && st.slot && st.slot !== DESIRED_SLOTS[i]) penalty += 6.0;
+      if (g.length === 4 && i < 4 && st.slot && st.slot !== DESIRED_SLOTS[i]) penalty += 6.0;
       if (st.frontPriority && rowNo > 0) {
         penalty += 18.0;
         frontCount += 1;
@@ -599,6 +602,16 @@ export function computeSeatingMetrics(state: Record<string, unknown>): {
   const nonEmpty = groups
     .map((g) => (g || []).filter((x): x is number => x !== null && x !== undefined && Boolean(students[x])))
     .filter((g) => g.length > 0);
+
+  if (nonEmpty.length === 0) {
+    return {
+      penalty: 0,
+      balanceScore: 0,
+      avoidViolations: 0,
+      frontMissed: 0,
+      balanceSD: {},
+    };
+  }
 
   const balanceSD: Record<string, number> = {};
   if (nonEmpty.length >= 2) {
@@ -673,6 +686,179 @@ export function swapSeatingPositions(
   groups[srcGi][srcPos] = sBIdx ?? null;
   groups[dstGi][dstPos] = sAIdx ?? null;
   state.groups = groups;
+  state.initialMetrics = computeSeatingMetrics(state);
+  return state;
+}
+
+const ALLOWED_SEAT_GROUP_SIZES = new Set([1, 2, 4, 5, 6, 8]);
+
+export function reconfigureSeatingLayout(
+  rawState: Record<string, unknown>,
+  params: {
+    layoutMode?: "group" | "desk";
+    colsPerRow?: number;
+    groupSize?: number;
+    groupCount?: number;
+    podiumPos?: "top" | "bottom";
+    mode?: "preserve" | "balanced" | "clear";
+    markConfirmed?: boolean;
+  },
+): Record<string, unknown> {
+  const state = cloneJson(rawState);
+  const students = Array.isArray(state.students) ? (state.students as SeatStudent[]) : [];
+  const oldGroups = Array.isArray(state.groups) ? (state.groups as Array<Array<number | null>>) : [];
+
+  const layoutMode: "group" | "desk" = params.layoutMode === "desk" ? "desk" : "group";
+  const colsRaw = Number(params.colsPerRow ?? state.colsPerRow ?? 4);
+  const colsPerRow = Number.isFinite(colsRaw) ? Math.max(2, Math.min(6, Math.round(colsRaw))) : 4;
+
+  const fallbackSize = layoutMode === "desk" ? 2 : 4;
+  const reqSize = Math.round(Number(params.groupSize ?? state.groupSize ?? fallbackSize));
+  const groupSize = ALLOWED_SEAT_GROUP_SIZES.has(reqSize) ? reqSize : fallbackSize;
+
+  const mode: "preserve" | "balanced" | "clear" =
+    params.mode === "clear" || params.mode === "balanced" ? params.mode : "preserve";
+
+  const minGroupsForRoster = Math.max(1, Math.ceil(students.length / groupSize));
+  const reqCount = Math.round(Number(params.groupCount ?? 0));
+  const baseCount = Number.isFinite(reqCount) && reqCount >= 1 ? Math.min(80, reqCount) : minGroupsForRoster;
+  const groupCount = mode === "clear" ? Math.max(1, baseCount) : Math.max(baseCount, minGroupsForRoster);
+
+  const nextGroups: Array<Array<number | null>> = Array.from({ length: groupCount }, () =>
+    Array.from({ length: groupSize }, () => null),
+  );
+
+  if (mode === "preserve") {
+    const ordered: number[] = [];
+    const seen = new Set<number>();
+    for (const g of oldGroups) {
+      if (!Array.isArray(g)) continue;
+      for (const si of g) {
+        if (typeof si === "number" && Number.isInteger(si) && si >= 0 && si < students.length && !seen.has(si)) {
+          seen.add(si);
+          ordered.push(si);
+        }
+      }
+    }
+    for (let i = 0; i < students.length; i += 1) {
+      if (!seen.has(i)) ordered.push(i);
+    }
+    for (let k = 0; k < ordered.length; k += 1) {
+      const gi = Math.floor(k / groupSize);
+      const pos = k % groupSize;
+      if (gi < nextGroups.length) nextGroups[gi][pos] = ordered[k];
+    }
+  } else if (mode === "balanced") {
+    const allIdx = students.map((_, i) => i);
+    const front = allIdx.filter((i) => Boolean(students[i]?.frontPriority));
+    const rest = allIdx.filter((i) => !students[i]?.frontPriority);
+    const rankScore = (i: number): number => {
+      const st = students[i] as Record<string, unknown> | undefined;
+      const tot = Number(st?.total ?? 0);
+      if (tot > 0) return tot;
+      return Number(st?.selfControl ?? 0.5) * 100 - Number(st?.talkative ?? 0.5) * 20;
+    };
+    rest.sort((a, b) => rankScore(b) - rankScore(a));
+    front.sort((a, b) => rankScore(b) - rankScore(a));
+
+    const firstRowGroups = Math.min(colsPerRow, groupCount);
+    let fCursor = 0;
+    for (const si of front) {
+      let placed = false;
+      for (let attempt = 0; attempt < groupCount; attempt += 1) {
+        const gi = attempt < firstRowGroups ? (fCursor + attempt) % firstRowGroups : attempt;
+        const pos = nextGroups[gi].indexOf(null);
+        if (pos >= 0) {
+          nextGroups[gi][pos] = si;
+          fCursor = (gi + 1) % Math.max(1, firstRowGroups);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) rest.unshift(si);
+    }
+
+    // Snake draft remaining students across groups for balanced strength/self-control
+    let round = 0;
+    let rIdx = 0;
+    while (rIdx < rest.length) {
+      const order = Array.from({ length: groupCount }, (_, i) => (round % 2 === 0 ? i : groupCount - 1 - i));
+      let placedAny = false;
+      for (const gi of order) {
+        if (rIdx >= rest.length) break;
+        const pos = nextGroups[gi].indexOf(null);
+        if (pos >= 0) {
+          nextGroups[gi][pos] = rest[rIdx];
+          rIdx += 1;
+          placedAny = true;
+        }
+      }
+      if (!placedAny) break;
+      round += 1;
+    }
+  }
+
+  state.layoutMode = layoutMode;
+  state.colsPerRow = colsPerRow;
+  state.groupSize = groupSize;
+  state.groupCount = groupCount;
+  state.groupSizes = nextGroups.map((g) => g.length);
+  if (params.podiumPos === "top" || params.podiumPos === "bottom") {
+    state.podiumPos = params.podiumPos;
+  } else if (state.podiumPos !== "top" && state.podiumPos !== "bottom") {
+    state.podiumPos = "bottom";
+  }
+  state.groups = nextGroups;
+  state.configured = true;
+  state.confirmed = params.markConfirmed !== false;
+  state.confirmedAt = state.confirmed ? nowIsoLocal() : null;
+  if (mode === "clear") state.source = "manual_layout";
+  else if (mode === "balanced") state.source = "auto_balanced";
+  else if (!state.source || state.source === "unconfigured") state.source = "manual_layout";
+  state.initialMetrics = computeSeatingMetrics(state);
+  return state;
+}
+
+export function confirmSeatingState(
+  rawState: Record<string, unknown>,
+  params: { confirmed: boolean },
+): Record<string, unknown> {
+  const state = cloneJson(rawState);
+  state.confirmed = Boolean(params.confirmed);
+  state.confirmedAt = state.confirmed ? nowIsoLocal() : null;
+  if (Array.isArray(state.groups) && state.groups.length > 0) {
+    state.configured = true;
+  }
+  return state;
+}
+
+export function assignSeatStudent(
+  rawState: Record<string, unknown>,
+  params: { studentIndex: number; dstGi: number; dstPos: number },
+): Record<string, unknown> {
+  const state = cloneJson(rawState);
+  const students = Array.isArray(state.students) ? (state.students as SeatStudent[]) : [];
+  const groups = Array.isArray(state.groups) ? (state.groups as Array<Array<number | null>>) : [];
+  const si = Math.trunc(Number(params.studentIndex));
+  if (!Number.isInteger(si) || si < 0 || si >= students.length) {
+    throw new StudioLogicError(400, "invalid_student", "学生序号超出范围");
+  }
+  // Remove student from any prior seat
+  for (let gi = 0; gi < groups.length; gi += 1) {
+    for (let pos = 0; pos < groups[gi].length; pos += 1) {
+      if (groups[gi][pos] === si) groups[gi][pos] = null;
+    }
+  }
+  const dstGi = Math.trunc(Number(params.dstGi));
+  const dstPos = Math.trunc(Number(params.dstPos));
+  if (dstGi >= 0 && dstPos >= 0) {
+    if (dstGi >= groups.length || dstPos >= groups[dstGi].length) {
+      throw new StudioLogicError(400, "invalid_seat", "目标座位坐标超出范围");
+    }
+    groups[dstGi][dstPos] = si;
+  }
+  state.groups = groups;
+  state.configured = groups.length > 0;
   state.initialMetrics = computeSeatingMetrics(state);
   return state;
 }
@@ -840,6 +1026,278 @@ export function saveStudentCommentState(
   return { state, lint };
 }
 
+export function applyAiGeneratedCommentDraft(
+  rawState: Record<string, unknown>,
+  params: { studentName: string; comment: string; force?: boolean; lowEvidence?: boolean },
+): { state: Record<string, unknown>; lint: CommentLintItem | null; skippedApproved: boolean } {
+  const state = cloneJson(rawState);
+  const students = Array.isArray(state.students)
+    ? (state.students as Array<CommentStudentRecord & Record<string, unknown>>)
+    : [];
+  const targetName = String(params.studentName || "").trim();
+  const student = students.find((s) => String(s.name || "").trim() === targetName);
+  if (!student) {
+    throw new StudioLogicError(404, "student_not_found", `未在评语名册中找到 ${targetName}`);
+  }
+  if (student.approved === true && params.force !== true) {
+    return { state, lint: null, skippedApproved: true };
+  }
+  const cleanComment = String(params.comment || "").trim().slice(0, 1000);
+  if (!cleanComment) {
+    throw new StudioLogicError(400, "empty_ai_comment", "AI 生成评语为空");
+  }
+  student.comment = cleanComment;
+  student.approved = false;
+  student.aiGeneratedAt = nowIsoLocal();
+  if (typeof params.lowEvidence === "boolean") {
+    student.lowEvidence = params.lowEvidence;
+  }
+  const lint = lintSingleStudentComment(students, targetName, cleanComment);
+  state.students = students;
+  return { state, lint, skippedApproved: false };
+}
+
+// ---------------------------------------------------------------------------
+// 5B. MENTOR-APPRENTICE STUDIO (mentor_pair v1) — Sandbox-optional customization
+// ---------------------------------------------------------------------------
+
+export interface MentorPairGroup {
+  groupIndex: number;
+  groupLabel: string;
+  members: string[];
+  mentors: string[];
+  apprentices: string[];
+}
+
+export interface MentorCheckinLog {
+  id: string;
+  date: string;
+  time: string;
+  groupIndex: number;
+  groupLabel: string;
+  rubricId: string;
+  label: string;
+  actor: "mentor" | "apprentice" | "both";
+  actorName: string;
+  partnerName?: string;
+  topic?: string;
+  delta?: number;
+  pointsLogId?: string;
+}
+
+export function syncMentorGroupsFromSeating(
+  rawMentorState: Record<string, unknown>,
+  seatingState: Record<string, unknown>,
+): Record<string, unknown> {
+  const state = cloneJson(rawMentorState || {});
+  const students = Array.isArray(seatingState.students) ? (seatingState.students as SeatStudent[]) : [];
+  const seatGroups = Array.isArray(seatingState.groups)
+    ? (seatingState.groups as Array<Array<number | null>>)
+    : [];
+
+  const prevPairs = Array.isArray(state.pairs) ? (state.pairs as MentorPairGroup[]) : [];
+  const prevMentors = new Set<string>();
+  for (const p of prevPairs) {
+    if (Array.isArray(p.mentors)) {
+      for (const m of p.mentors) prevMentors.add(String(m || "").trim());
+    }
+  }
+
+  const nextPairs: MentorPairGroup[] = [];
+  for (let gi = 0; gi < seatGroups.length; gi += 1) {
+    const g = seatGroups[gi] || [];
+    const members: string[] = [];
+    for (const si of g) {
+      if (typeof si === "number" && students[si]?.name) {
+        const n = String(students[si].name).trim();
+        if (n && !members.includes(n)) members.push(n);
+      }
+    }
+    if (members.length === 0) continue;
+    const mentors = members.filter((n) => prevMentors.has(n));
+    const apprentices = members.filter((n) => !prevMentors.has(n));
+    nextPairs.push({
+      groupIndex: gi,
+      groupLabel: `第 ${gi + 1} 组`,
+      members,
+      mentors,
+      apprentices,
+    });
+  }
+
+  state.version = 1;
+  state.className = String(state.className || seatingState.className || "");
+  state.syncedFromSeatingAt = nowIsoLocal();
+  state.pairs = nextPairs;
+  if (!Array.isArray(state.logs)) state.logs = [];
+  return state;
+}
+
+export function setMentorGroupRoles(
+  rawState: Record<string, unknown>,
+  params: { groupIndex: number; mentors: string[]; apprentices?: string[] },
+): Record<string, unknown> {
+  const state = cloneJson(rawState);
+  const pairs = Array.isArray(state.pairs) ? (state.pairs as MentorPairGroup[]) : [];
+  const target = pairs.find((p) => Number(p.groupIndex) === Math.trunc(Number(params.groupIndex)));
+  if (!target) {
+    throw new StudioLogicError(404, "group_not_found", "未找到对应小组，请先从座位表同步小组");
+  }
+  const memberSet = new Set(Array.isArray(target.members) ? target.members : []);
+  const mentors = Array.from(
+    new Set(
+      (Array.isArray(params.mentors) ? params.mentors : [])
+        .map((n) => String(n || "").trim())
+        .filter((n) => n && (memberSet.size === 0 || memberSet.has(n))),
+    ),
+  );
+  const mentorSet = new Set(mentors);
+  const baseMembers = Array.from(new Set([...(target.members || []), ...mentors, ...(params.apprentices || [])]))
+    .map((n) => String(n || "").trim())
+    .filter(Boolean);
+  target.members = baseMembers;
+  target.mentors = mentors;
+  target.apprentices = baseMembers.filter((n) => !mentorSet.has(n));
+  state.pairs = pairs;
+  return state;
+}
+
+export function recordMentorCheckin(
+  rawState: Record<string, unknown>,
+  params: {
+    groupIndex: number;
+    rubricId: string;
+    label: string;
+    actor?: "mentor" | "apprentice" | "both";
+    actorName: string;
+    partnerName?: string;
+    topic?: string;
+    delta?: number;
+    pointsLogId?: string;
+  },
+): { state: Record<string, unknown>; entry: MentorCheckinLog } {
+  const state = cloneJson(rawState);
+  const pairs = Array.isArray(state.pairs) ? (state.pairs as MentorPairGroup[]) : [];
+  const logs = Array.isArray(state.logs) ? (state.logs as MentorCheckinLog[]) : [];
+
+  const gi = Math.trunc(Number(params.groupIndex));
+  const grp = pairs.find((p) => Number(p.groupIndex) === gi);
+  const actorName = String(params.actorName || "").trim().slice(0, 40);
+  if (!actorName) {
+    throw new StudioLogicError(400, "missing_actor", "请选择记录对象（师傅或徒弟）");
+  }
+  const label = String(params.label || "").trim().slice(0, 32);
+  const rubricId = String(params.rubricId || "custom").trim().slice(0, 32);
+  if (!label) {
+    throw new StudioLogicError(400, "missing_label", "请指定记录维度");
+  }
+  const now = nowIsoLocal();
+  const entry: MentorCheckinLog = {
+    id: `mlog_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    date: now.slice(0, 10),
+    time: now,
+    groupIndex: gi,
+    groupLabel: grp?.groupLabel || `第 ${gi + 1} 组`,
+    rubricId,
+    label,
+    actor: params.actor === "mentor" || params.actor === "apprentice" ? params.actor : "both",
+    actorName,
+    ...(params.partnerName && String(params.partnerName).trim()
+      ? { partnerName: String(params.partnerName).trim().slice(0, 40) }
+      : {}),
+    ...(params.topic && String(params.topic).trim()
+      ? { topic: String(params.topic).trim().slice(0, 120) }
+      : {}),
+    ...(typeof params.delta === "number" && Number.isFinite(params.delta)
+      ? { delta: Math.round(params.delta) }
+      : {}),
+    ...(params.pointsLogId ? { pointsLogId: String(params.pointsLogId).slice(0, 80) } : {}),
+  };
+  logs.unshift(entry);
+  state.logs = logs.slice(0, 600);
+  return { state, entry };
+}
+
+export function undoMentorCheckin(
+  rawState: Record<string, unknown>,
+  logId?: string,
+): { state: Record<string, unknown>; undone: MentorCheckinLog } {
+  const state = cloneJson(rawState);
+  const logs = Array.isArray(state.logs) ? (state.logs as MentorCheckinLog[]) : [];
+  if (logs.length === 0) {
+    throw new StudioLogicError(400, "empty_logs", "暂无可撤销的师徒记录");
+  }
+  const idx = logId ? logs.findIndex((l) => l.id === logId) : 0;
+  if (idx < 0) {
+    throw new StudioLogicError(404, "log_not_found", "未找到该条师徒记录");
+  }
+  const [undone] = logs.splice(idx, 1);
+  state.logs = logs;
+  return { state, undone };
+}
+
+export function appendMentorEvidenceToComments(
+  rawCommentsState: Record<string, unknown>,
+  rawMentorState: Record<string, unknown>,
+): { state: Record<string, unknown>; appendedCount: number; touchedStudents: number } {
+  const commentsState = cloneJson(rawCommentsState);
+  const students = Array.isArray(commentsState.students)
+    ? (commentsState.students as Array<Record<string, unknown>>)
+    : [];
+  const logs = Array.isArray(rawMentorState.logs) ? (rawMentorState.logs as MentorCheckinLog[]) : [];
+
+  const byStudent = new Map<string, Map<string, { count: number; topics: string[] }>>();
+  const addStat = (name: string, label: string, topic?: string) => {
+    const clean = String(name || "").trim();
+    if (!clean) return;
+    if (!byStudent.has(clean)) byStudent.set(clean, new Map());
+    const m = byStudent.get(clean)!;
+    const prev = m.get(label) || { count: 0, topics: [] };
+    prev.count += 1;
+    if (topic && prev.topics.length < 3 && !prev.topics.includes(topic)) {
+      prev.topics.push(topic);
+    }
+    m.set(label, prev);
+  };
+  for (const log of logs) {
+    addStat(log.actorName, log.label, log.topic);
+    if (log.partnerName && log.partnerName !== log.actorName) {
+      addStat(log.partnerName, `结对参与·${log.label}`, log.topic);
+    }
+  }
+
+  let appendedCount = 0;
+  let touchedStudents = 0;
+  for (const st of students) {
+    const name = String(st.name || "").trim();
+    const statMap = byStudent.get(name);
+    if (!statMap || statMap.size === 0) continue;
+    const parts: string[] = [];
+    for (const [label, info] of statMap.entries()) {
+      const topicHint = info.topics.length > 0 ? `（如：${info.topics.slice(0, 2).join("、")}）` : "";
+      parts.push(`${label} ${info.count} 次${topicHint}`);
+    }
+    const bullet = `[师徒记录] ${parts.join("；")}`;
+    const ev = (st.evidence && typeof st.evidence === "object" && !Array.isArray(st.evidence)
+      ? st.evidence
+      : {}) as Record<string, unknown>;
+    const events = Array.isArray(ev.events) ? ev.events.map((x) => String(x)) : [];
+    const filtered = events.filter((e) => !e.startsWith("[师徒记录] "));
+    if (!events.includes(bullet)) {
+      filtered.unshift(bullet);
+      ev.events = filtered.slice(0, 40);
+      st.evidence = ev;
+      if (st.richness === "偏少" && filtered.length >= 2) {
+        st.richness = "适中";
+      }
+      appendedCount += 1;
+      touchedStudents += 1;
+    }
+  }
+  commentsState.students = students;
+  return { state: commentsState, appendedCount, touchedStudents };
+}
+
 // ---------------------------------------------------------------------------
 // 6. ROSTER BOOTSTRAP (for classes without imported local JSON)
 // ---------------------------------------------------------------------------
@@ -925,18 +1383,21 @@ export function buildDefaultStudioFromRoster(
   }
 
   if (kind === "seating") {
-    const groups: Array<Array<number | null>> = Array.from({ length: groupCount }, () => [null, null, null, null]);
-    names.forEach((_, i) => {
-      groups[Math.floor(i / 4)][i % 4] = i;
-    });
+    // Do NOT silently assign students to seats before the teacher chooses layout (cols/rows/group size).
     const baseState: Record<string, unknown> = {
       version: 2,
       generatedAt: today,
       className,
+      source: "unconfigured",
+      configured: false,
+      confirmed: false,
+      layoutMode: "group",
       theme: "light",
       podiumPos: "bottom",
       colsPerRow: 4,
-      groupCount,
+      groupSize: 4,
+      groupCount: 0,
+      groupSizes: [],
       groupCapacityMode: "balanced",
       students: names.map((name, i) => ({
         name,
@@ -956,13 +1417,37 @@ export function buildDefaultStudioFromRoster(
         total: 0,
         rank: i + 1,
       })),
-      groups,
+      groups: [],
       lockedNames: [],
       avoidPairs: [],
       buddyPairs: [],
     };
     baseState.initialMetrics = computeSeatingMetrics(baseState);
     return baseState;
+  }
+
+  if (kind === "mentor_pair") {
+    const pairs: MentorPairGroup[] = [];
+    for (let gi = 0; gi < groupCount; gi += 1) {
+      const members = names.slice(gi * 4, gi * 4 + 4);
+      if (members.length === 0) continue;
+      pairs.push({
+        groupIndex: gi,
+        groupLabel: `第 ${gi + 1} 组`,
+        members,
+        mentors: [],
+        apprentices: [...members],
+      });
+    }
+    return {
+      version: 1,
+      generatedAt: today,
+      className,
+      source: "edupi_roster",
+      syncedFromSeatingAt: null,
+      pairs,
+      logs: [],
+    };
   }
 
   if (kind === "comments") {

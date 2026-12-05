@@ -787,3 +787,82 @@ export interface WslhClassReportItem {
   createdAt?: number | string;
   updatedAt?: number | string;
 }
+
+export interface WslhGrowthPreflightStudent {
+  studentId: string;
+  studentName: string;
+  studentNo?: string | number;
+  completeness: number;
+  level: 'complete' | 'suggested' | 'sparse' | string;
+  presentDimensions?: string[];
+  missingDimensions?: string[];
+  dimensionScores?: Record<string, number>;
+  recordCount?: number;
+  activeRiskCount?: number;
+  openFollowupCount?: number;
+}
+
+export interface WslhGrowthPreflightResult {
+  term?: { termId?: string; name?: string; label?: string };
+  warningOnly?: boolean;
+  summary: {
+    total: number;
+    complete: number;
+    suggested: number;
+    sparse: number;
+  };
+  students: WslhGrowthPreflightStudent[];
+}
+
+export interface WslhGrowthReportFileItem {
+  studentId: string;
+  studentName: string;
+  studentNo?: string | number;
+  pageIndex?: number;
+  filename?: string;
+  fileSize?: number;
+  shareInvokeCount?: number;
+  teacherConfirmedSentAt?: string | number | null;
+}
+
+export interface WslhGrowthDownloadResult {
+  fileId?: string;
+  url: string;
+  filename?: string;
+  pageCount?: number;
+  fileSize?: number;
+  fileHash?: string;
+}
+
+export type WslhTimelineFilter =
+  | 'all'
+  | 'positive'
+  | 'attendance_participation'
+  | 'class_participation'
+  | 'risk_support';
+
+export interface WslhStudentTimelineItem {
+  id?: string;
+  _id?: string;
+  category?: string;
+  type?: string;
+  kind?: string;
+  title?: string;
+  summary?: string;
+  content?: string;
+  detail?: string;
+  date?: string;
+  occurredAt?: string | number;
+  createdAt?: string | number;
+  scoreDelta?: number;
+  tags?: string[];
+}
+
+export interface WslhStudentTimelineResponse {
+  student?: { studentId?: string; name?: string };
+  term?: { termId?: string; name?: string; label?: string };
+  total?: number;
+  items: WslhStudentTimelineItem[];
+  nextCursor?: string | null;
+  hasMore?: boolean;
+}

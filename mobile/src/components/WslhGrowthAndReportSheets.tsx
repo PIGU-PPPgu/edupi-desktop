@@ -1,12 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { wslhApi } from '@/api/wslh/client';
 import {
   useWslhBatchConfirmGrowthReviewsMutation,
+  useWslhCancelGrowthReportMutation,
   useWslhClassReportsQuery,
   useWslhConfirmGrowthReviewMutation,
+  useWslhCreateGrowthReportMutation,
+  useWslhGrowthFilesQuery,
+  useWslhGrowthPreflightQuery,
   useWslhGrowthReportsQuery,
   useWslhGrowthReviewsQuery,
+  useWslhProcessGrowthReportMutation,
   useWslhPublishGrowthReportMutation,
   useWslhUpdateGrowthReviewMutation,
 } from '@/api/wslh/queries';
@@ -22,6 +28,7 @@ import {
   Card,
   EmptyState,
   GroupedList,
+  ListFoldFooter,
   MarkdownText,
   Pill,
   RollingNumber,
@@ -34,6 +41,7 @@ import {
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSuccessHaptic,
+  usePaginatedList,
   useToast,
 } from '@/ui';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
@@ -79,9 +87,12 @@ export function WslhGrowthReportSheet({
 }) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
-  const { activeClassName } = useWslhSession();
+  const { activeClassId, activeClassName } = useWslhSession();
 
   const [selectedJob, setSelectedJob] = useState<WslhGrowthReportJob | null>(null);
+  const [preflightOpen, setPreflightOpen] = useState(false);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [sentIds, setSentIds] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'pending'>('all');
   const [editingItem, setEditingItem] = useState<WslhGrowthReviewItem | null>(null);
@@ -90,9 +101,15 @@ export function WslhGrowthReportSheet({
   const [editNextSteps, setEditNextSteps] = useState('');
 
   const jobsQuery = useWslhGrowthReportsQuery(visible);
+  const preflightQuery = useWslhGrowthPreflightQuery(visible && preflightOpen);
   const activeJobId = selectedJob?.jobId || null;
+  const isJobReady = selectedJob?.status === 'published' || selectedJob?.status === 'ready';
   const reviewsQuery = useWslhGrowthReviewsQuery(activeJobId, visible && Boolean(activeJobId));
+  const filesQuery = useWslhGrowthFilesQuery(activeJobId, visible && Boolean(activeJobId) && isJobReady);
 
+  const createJobMutation = useWslhCreateGrowthReportMutation();
+  const processJobMutation = useWslhProcessGrowthReportMutation();
+  const cancelJobMutation = useWslhCancelGrowthReportMutation();
   const updateReviewMutation = useWslhUpdateGrowthReviewMutation(activeJobId || '');
   const confirmReviewMutation = useWslhConfirmGrowthReviewMutation(activeJobId || '');
   const batchConfirmMutation = useWslhBatchConfirmGrowthReviewsMutation(activeJobId || '');
@@ -121,6 +138,92 @@ export function WslhGrowthReportSheet({
       return r.studentName.toLowerCase().includes(q) || String(r.studentNo ?? '').includes(q);
     });
   }, [filterMode, reviews, search]);
+
+  const pagedReviews = usePaginatedList(filteredReviews, {
+    initialSize: 10,
+    pageSize: 10,
+    resetKey: `${activeJobId || ''}-${filterMode}-${search}`,
+  });
+
+  const filesByStudentId = useMemo(() => {
+    const m = new Map<string, { sent: boolean; filename?: string }>();
+    for (const f of filesQuery.data ?? []) {
+      m.set(f.studentId, {
+        sent: Boolean(f.teacherConfirmedSentAt) || Boolean(sentIds[f.studentId]),
+        filename: f.filename,
+      });
+    }
+    return m;
+  }, [filesQuery.data, sentIds]);
+
+  const handleCreateAndProcessJob = async () => {
+    if (createJobMutation.isPending || processJobMutation.isPending) return;
+    try {
+      const created = await createJobMutation.mutateAsync(undefined);
+      setSelectedJob(created);
+      triggerSuccessHaptic();
+      showToast('已创建成长档案任务，开始汇聚记录…', 'info');
+      const processed = await processJobMutation.mutateAsync({ jobId: created.jobId });
+      setSelectedJob(processed);
+      showToast('档案初稿已生成，请逐生核对', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '创建成长档案失败', 'error');
+    }
+  };
+
+  const handleOpenPdf = async (
+    kind: 'draft' | 'combined' | 'bundle' | 'student',
+    studentId?: string,
+  ) => {
+    if (!activeJobId || downloadingKey) return;
+    const key = `${kind}:${studentId || 'all'}`;
+    setDownloadingKey(key);
+    try {
+      const res =
+        kind === 'draft'
+          ? await wslhApi.growthReport.draft(activeJobId, activeClassId)
+          : await wslhApi.growthReport.download({
+              classId: activeClassId,
+              jobId: activeJobId,
+              kind,
+              studentId,
+            });
+      if (!res?.url) {
+        showToast('暂未获取到可下载链接，请稍后重试', 'warning');
+        return;
+      }
+      if (kind === 'student' && studentId) {
+        void wslhApi.growthReport
+          .markDeliveryInvoked({ classId: activeClassId, jobId: activeJobId, studentId })
+          .catch(() => {});
+      }
+      await Linking.openURL(res.url);
+      triggerSuccessHaptic();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '获取 PDF 失败', 'error');
+    } finally {
+      setDownloadingKey(null);
+    }
+  };
+
+  const handleMarkSent = async (studentId: string, studentName: string) => {
+    if (!activeJobId) return;
+    try {
+      await wslhApi.growthReport.confirmDeliverySent({
+        classId: activeClassId,
+        jobId: activeJobId,
+        studentId,
+      });
+      setSentIds((prev) => ({ ...prev, [studentId]: true }));
+      triggerSuccessHaptic();
+      showToast(`已标记「${studentName}」档案已发送`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '标记失败', 'error');
+    }
+  };
 
   const openEditReview = (item: WslhGrowthReviewItem) => {
     setEditingItem(item);
@@ -281,33 +384,108 @@ export function WslhGrowthReportSheet({
               </View>
             </View>
 
-            {/* Primary Batch Action or Publish Action */}
-            {selectedJob.status === 'published' ? (
-              <Card variant="tinted">
+            {/* Primary Batch Action, Processing, PDF Export or Publish Action */}
+            {isJobReady ? (
+              <Card variant="tinted" style={{ gap: 8 }}>
                 <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                  本批次成长档案已发布。仍可点击下方任意学生一键复制家长反馈文案。
+                  本批次成长档案已就绪，可直接导出整班 PDF / ZIP 或逐生下载发送。
                 </Text>
+                <View style={styles.inlineBtns}>
+                  <Button
+                    title={downloadingKey === 'combined:all' ? '获取中…' : '整班 PDF'}
+                    icon="doc.richtext"
+                    size="sm"
+                    disabled={Boolean(downloadingKey)}
+                    onPress={() => void handleOpenPdf('combined')}
+                  />
+                  <Button
+                    title={downloadingKey === 'bundle:all' ? '获取中…' : '打包 ZIP'}
+                    icon="archivebox"
+                    size="sm"
+                    variant="secondary"
+                    disabled={Boolean(downloadingKey)}
+                    onPress={() => void handleOpenPdf('bundle')}
+                  />
+                </View>
+              </Card>
+            ) : selectedJob.status === 'queued' ||
+              selectedJob.status === 'snapshotting' ||
+              selectedJob.status === 'rendering' ||
+              selectedJob.status === 'failed' ? (
+              <Card variant="tinted" style={{ gap: 8 }}>
+                <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                  当前状态：{selectedJob.status}
+                  {typeof selectedJob.progress === 'number' ? `（${Math.round(selectedJob.progress)}%）` : ''}
+                </Text>
+                <View style={styles.inlineBtns}>
+                  <Button
+                    title={processJobMutation.isPending ? '处理中…' : '继续生成'}
+                    size="sm"
+                    disabled={processJobMutation.isPending}
+                    onPress={() =>
+                      void processJobMutation
+                        .mutateAsync({ jobId: selectedJob.jobId, resume: true })
+                        .then((next) => setSelectedJob(next))
+                        .catch((err) => showToast(err instanceof Error ? err.message : '继续生成失败', 'error'))
+                    }
+                  />
+                  <Button
+                    title="取消任务"
+                    size="sm"
+                    variant="secondary"
+                    disabled={cancelJobMutation.isPending}
+                    onPress={() =>
+                      void cancelJobMutation
+                        .mutateAsync(selectedJob.jobId)
+                        .then(() => {
+                          showToast('已取消任务', 'info');
+                          setSelectedJob(null);
+                        })
+                        .catch((err) => showToast(err instanceof Error ? err.message : '取消失败', 'error'))
+                    }
+                  />
+                </View>
               </Card>
             ) : stats.pending === 0 && stats.total > 0 ? (
-              <TactilePushButton
-                title={publishMutation.isPending ? '正在发布…' : '全员已确认 · 发布成长档案'}
-                icon="paperplane.fill"
-                loading={publishMutation.isPending}
-                onPress={handlePublishJob}
-              />
+              <View style={{ gap: 8 }}>
+                <TactilePushButton
+                  title={publishMutation.isPending ? '正在发布…' : '全员已确认 · 发布成长档案'}
+                  icon="paperplane.fill"
+                  loading={publishMutation.isPending}
+                  onPress={handlePublishJob}
+                />
+                <Button
+                  title={downloadingKey === 'draft:all' ? '生成草稿中…' : '预览水印草稿 PDF'}
+                  icon="doc.text"
+                  size="sm"
+                  variant="secondary"
+                  disabled={Boolean(downloadingKey)}
+                  onPress={() => void handleOpenPdf('draft')}
+                />
+              </View>
             ) : stats.pending > 0 ? (
-              <TactilePushButton
-                title={
-                  batchConfirmMutation.isPending
-                    ? '正在批量确认…'
-                    : stats.aiPending > 0
-                      ? `批量确认规则评语（${stats.aiPending} 份 AI 评语需逐条核对）`
-                      : `一键批量确认待核对评语（${stats.pending} 份）`
-                }
-                icon="checkmark.seal"
-                loading={batchConfirmMutation.isPending}
-                onPress={() => void handleBatchConfirm()}
-              />
+              <View style={{ gap: 8 }}>
+                <TactilePushButton
+                  title={
+                    batchConfirmMutation.isPending
+                      ? '正在批量确认…'
+                      : stats.aiPending > 0
+                        ? `批量确认规则评语（${stats.aiPending} 份 AI 评语需逐条核对）`
+                        : `一键批量确认待核对评语（${stats.pending} 份）`
+                  }
+                  icon="checkmark.seal"
+                  loading={batchConfirmMutation.isPending}
+                  onPress={() => void handleBatchConfirm()}
+                />
+                <Button
+                  title={downloadingKey === 'draft:all' ? '生成草稿中…' : '预览草稿 PDF'}
+                  icon="doc.text"
+                  size="sm"
+                  variant="secondary"
+                  disabled={Boolean(downloadingKey)}
+                  onPress={() => void handleOpenPdf('draft')}
+                />
+              </View>
             ) : null}
 
             <View style={styles.filterBar}>
@@ -345,9 +523,10 @@ export function WslhGrowthReportSheet({
               <SkeletonCard lines={4} />
             ) : filteredReviews.length > 0 ? (
               <View style={{ gap: spacing.sm }}>
-                {filteredReviews.map((item) => {
+                {pagedReviews.visibleItems.map((item) => {
                   const meta = reviewStatusMeta(item.status);
                   const isAi = item.originalEvaluation?.source === 'ai';
+                  const fileInfo = filesByStudentId.get(item.studentId);
                   return (
                     <Card key={item.studentId}>
                       <View style={{ gap: 8 }}>
@@ -357,6 +536,7 @@ export function WslhGrowthReportSheet({
                             {item.studentNo ? `  #${item.studentNo}` : ''}
                           </Text>
                           {isAi ? <Pill label="AI 生成" tone="neutral" /> : null}
+                          {fileInfo?.sent ? <Pill label="已发送" tone="success" /> : null}
                           <Pill
                             label={meta.label}
                             tone={meta.tone}
@@ -398,7 +578,7 @@ export function WslhGrowthReportSheet({
                             onPress={() => openEditReview(item)}
                           />
                           <Button
-                            title="复制发家长"
+                            title="复制文案"
                             icon="doc.on.doc"
                             size="sm"
                             variant="secondary"
@@ -416,11 +596,46 @@ export function WslhGrowthReportSheet({
                               });
                             }}
                           />
+                          {isJobReady ? (
+                            <>
+                              <Button
+                                title={
+                                  downloadingKey === `student:${item.studentId}` ? '获取…' : '单生 PDF'
+                                }
+                                size="sm"
+                                variant="secondary"
+                                disabled={Boolean(downloadingKey)}
+                                onPress={() => void handleOpenPdf('student', item.studentId)}
+                              />
+                              {!fileInfo?.sent ? (
+                                <Button
+                                  title="标记已发"
+                                  size="sm"
+                                  variant="secondary"
+                                  onPress={() => void handleMarkSent(item.studentId, item.studentName)}
+                                />
+                              ) : null}
+                            </>
+                          ) : null}
                         </View>
                       </View>
                     </Card>
                   );
                 })}
+                <ListFoldFooter
+                  totalCount={pagedReviews.totalCount}
+                  visibleCount={pagedReviews.visibleCount}
+                  initialSize={pagedReviews.initialSize}
+                  nextStep={pagedReviews.nextStep}
+                  hasMore={pagedReviews.hasMore}
+                  canCollapse={pagedReviews.canCollapse}
+                  currentPage={pagedReviews.currentPage}
+                  totalPages={pagedReviews.totalPages}
+                  unitLabel="份"
+                  onLoadMore={pagedReviews.nextPage}
+                  onCollapse={pagedReviews.prevPage}
+                  onPageChange={pagedReviews.goToPage}
+                />
               </View>
             ) : (
               <EmptyState icon="checkmark.seal" title="当前筛选下暂无评语" />
@@ -431,51 +646,101 @@ export function WslhGrowthReportSheet({
             <SkeletonCard lines={2} />
             <SkeletonCard lines={2} />
           </View>
-        ) : jobs.length > 0 ? (
-          <View style={{ gap: spacing.xs }}>
-            <SectionHeader title="学期成长档案批次" />
-            <GroupedList variant="flat" footer="点开任意批次可逐生审阅、修订、批量确认与发布。">
-              {jobs.map((job) => {
-                const jid = job.jobId;
-                const confirmed = job.confirmedCount ?? 0;
-                const total = job.studentCount ?? 0;
-                const isPublished = job.status === 'published';
-                const dateStr = job.createdAt ? String(job.createdAt).slice(0, 10) : null;
-                return (
-                  <Row
-                    key={jid}
-                    title={job.title || '学期成长档案'}
-                    subtitle={[
-                      total > 0 ? `已确认 ${confirmed}/${total} 人` : null,
-                      dateStr,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                    icon="doc.richtext"
-                    iconTone={isPublished ? 'neutral' : 'accent'}
-                    trailing={
-                      <Pill
-                        label={isPublished ? '已发布' : '待审阅'}
-                        tone={isPublished ? 'neutral' : 'accent'}
-                        dot={!isPublished}
-                      />
-                    }
-                    chevron
-                    onPress={() => {
-                      triggerLightHaptic();
-                      setSelectedJob(job);
-                    }}
-                  />
-                );
-              })}
-            </GroupedList>
-          </View>
         ) : (
-          <EmptyState
-            icon="doc.richtext"
-            title="暂无成长档案批次"
-            message="在万事留痕小程序发起成长档案生成任务后，这里可直接逐生审阅与一键发布。"
-          />
+          <View style={{ gap: spacing.md }}>
+            <View style={styles.inlineBtns}>
+              <Button
+                title={
+                  createJobMutation.isPending || processJobMutation.isPending
+                    ? '正在生成…'
+                    : '新建成长档案'
+                }
+                icon="plus"
+                size="sm"
+                disabled={createJobMutation.isPending || processJobMutation.isPending}
+                onPress={() => void handleCreateAndProcessJob()}
+              />
+              <Button
+                title={preflightOpen ? '收起完整度预检' : '6 维素材预检'}
+                icon="checklist"
+                size="sm"
+                variant="secondary"
+                onPress={() => {
+                  triggerLightHaptic();
+                  setPreflightOpen((v) => !v);
+                }}
+              />
+            </View>
+
+            {preflightOpen ? (
+              preflightQuery.isLoading ? (
+                <SkeletonCard lines={2} />
+              ) : preflightQuery.data ? (
+                <Card variant="tinted" style={{ gap: 6 }}>
+                  <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                    {preflightQuery.data.term?.label || preflightQuery.data.term?.name || '本学期'} · 素材预检（共{' '}
+                    {preflightQuery.data.summary.total} 人）
+                  </Text>
+                  <View style={styles.inlineBtns}>
+                    <Pill label={`完整 ${preflightQuery.data.summary.complete}`} tone="success" />
+                    <Pill label={`建议补充 ${preflightQuery.data.summary.suggested}`} tone="neutral" />
+                    <Pill label={`偏少 ${preflightQuery.data.summary.sparse}`} tone="warning" />
+                  </View>
+                </Card>
+              ) : (
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                  暂未获取到预检数据
+                </Text>
+              )
+            ) : null}
+
+            {jobs.length > 0 ? (
+              <View style={{ gap: spacing.xs }}>
+                <SectionHeader title="学期成长档案批次" />
+                <GroupedList variant="flat" footer="点开任意批次可逐生审阅、修订、批量确认、发布与导出 PDF。">
+                  {jobs.map((job) => {
+                    const jid = job.jobId;
+                    const confirmed = job.confirmedCount ?? 0;
+                    const total = job.studentCount ?? 0;
+                    const isPublished = job.status === 'published' || job.status === 'ready';
+                    const dateStr = job.createdAt ? String(job.createdAt).slice(0, 10) : null;
+                    return (
+                      <Row
+                        key={jid}
+                        title={job.title || '学期成长档案'}
+                        subtitle={[
+                          total > 0 ? `已确认 ${confirmed}/${total} 人` : null,
+                          dateStr,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                        icon="doc.richtext"
+                        iconTone={isPublished ? 'neutral' : 'accent'}
+                        trailing={
+                          <Pill
+                            label={isPublished ? '已就绪' : job.status === 'failed' ? '失败' : '待审阅'}
+                            tone={isPublished ? 'neutral' : 'accent'}
+                            dot={!isPublished}
+                          />
+                        }
+                        chevron
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setSelectedJob(job);
+                        }}
+                      />
+                    );
+                  })}
+                </GroupedList>
+              </View>
+            ) : (
+              <EmptyState
+                icon="doc.richtext"
+                title="暂无成长档案批次"
+                message="点击上方「新建成长档案」即可汇聚本班记录生成学期档案，或先做 6 维素材预检。"
+              />
+            )}
+          </View>
         )}
       </Sheet>
 

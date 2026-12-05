@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { type Href, useRouter } from 'expo-router';
 import { type SFSymbol } from 'expo-symbols';
 import React, { useMemo, useState } from 'react';
 import {
@@ -232,70 +232,48 @@ export default function ClassesScreen() {
 
   const sortLabel = sortMode === 'points' ? '按积分' : sortMode === 'name' ? '按姓名' : '按学号';
 
+  const activeClassParam = wslh.activeClassName ? { className: wslh.activeClassName } : {};
   const classroomViews: {
     key: string;
     label: string;
     icon: SFSymbol;
     accent?: boolean;
     onPress: () => void;
-  }[] = wslh.linked
-    ? [
-        {
-          key: 'seating',
-          label: '座位表',
-          icon: 'rectangle.grid.3x2',
-          onPress: () => setSeatingOpen(true),
-        },
-        {
-          key: 'grades',
-          label: '成绩学情',
-          icon: 'chart.bar.xaxis',
-          accent: true,
-          onPress: () => setGradesOpen(true),
-        },
-        {
-          key: 'duty',
-          label: '值日周历',
-          icon: 'checklist',
-          onPress: () => setDutyOpen(true),
-        },
-        {
-          key: 'graph',
-          label: '关系图谱',
-          icon: 'point.3.connected.trianglepath.dotted',
-          onPress: () => setGraphOpen(true),
-        },
-      ]
-    : [
-        {
-          key: 'graph',
-          label: '关系图谱',
-          icon: 'point.3.connected.trianglepath.dotted',
-          accent: true,
-          onPress: () => setGraphOpen(true),
-        },
-        {
-          key: 'grades',
-          label: '成绩学情',
-          icon: 'chart.bar.xaxis',
-          onPress: () => setGradesOpen(true),
-        },
-        {
-          key: 'classroom',
-          label: '班级方案',
-          icon: 'square.grid.2x2',
-          onPress: () => setClassroomOpen(true),
-        },
-        {
-          key: 'obs',
-          label: '记录观察',
-          icon: 'note.text.badge.plus',
-          onPress: () => {
-            setObsTargetStudent(null);
-            setObsOpen(true);
-          },
-        },
-      ];
+  }[] = [
+    {
+      key: 'seating',
+      label: '座位编排',
+      icon: 'rectangle.grid.3x2',
+      onPress: () => {
+        router.push({
+          pathname: '/classroom-studio',
+          params: { tab: 'seating', ...activeClassParam },
+        } as unknown as Href);
+      },
+    },
+    {
+      key: 'graph',
+      label: '关系图谱',
+      icon: 'point.3.connected.trianglepath.dotted',
+      onPress: () => setGraphOpen(true),
+    },
+    {
+      key: 'grades',
+      label: '成绩学情',
+      icon: 'chart.bar.xaxis',
+      accent: true,
+      onPress: () => setGradesOpen(true),
+    },
+    {
+      key: 'obs',
+      label: '记录观察',
+      icon: 'note.text.badge.plus',
+      onPress: () => {
+        setObsTargetStudent(null);
+        setObsOpen(true);
+      },
+    },
+  ];
 
   const listHeader = (
     <View style={{ gap: spacing.sm, marginBottom: spacing.sm }}>
@@ -636,6 +614,7 @@ export default function ClassesScreen() {
                 unitLabel="名学生"
                 onLoadMore={paginatedStudents.loadMore}
                 onCollapse={paginatedStudents.collapse}
+                onPageChange={paginatedStudents.goToPage}
               />
             </View>
           ) : undefined
