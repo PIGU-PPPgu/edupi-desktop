@@ -1150,7 +1150,7 @@ export interface WorkspaceMcpServerRow {
 }
 
 // deno-lint-ignore no-explicit-any
-type AdminDb = any;
+type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export async function ensureBuiltinSkills(adminDb: AdminDb, workspaceId: string): Promise<WorkspaceSkillRow[]> {
   let selCols =

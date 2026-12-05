@@ -3,7 +3,7 @@
 // `scripts/ambient_safety_policy.mjs`, and `scripts/student_followup_planner.mjs`.
 
 // deno-lint-ignore no-explicit-any
-export type AdminDb = any;
+export type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export type L4PerceptionRuleKind =
   | "safety_alert"

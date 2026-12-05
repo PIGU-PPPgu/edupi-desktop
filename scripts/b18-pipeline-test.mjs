@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-const WORKTREE = "/Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122";
+const WORKTREE = process.env.EDUPI_WORKTREE_ROOT || path.resolve(import.meta.dirname, "..");
 
 // Load pure modules via dynamic TS-stripped / direct node execution (Node 24 supports strip-types!)
 const {

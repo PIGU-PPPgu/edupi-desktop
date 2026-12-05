@@ -21,7 +21,7 @@ import {
 } from "./core-catalog.ts";
 
 // deno-lint-ignore no-explicit-any
-type AdminDb = any;
+type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Row = Record<string, unknown>;
 
 function safeStr(v: unknown, max = 400): string {

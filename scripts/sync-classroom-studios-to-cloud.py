@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import os
 import secrets
 import subprocess
 import sys
@@ -27,7 +28,10 @@ from typing import Any
 
 DEFAULT_OWNER_WS = "03993cf6-eb11-4039-a161-09060a5a2d85"
 DEFAULT_SSH_HOST = "ubuntu@43.134.4.108"
-DEFAULT_STUDIO_DIR = "/Users/iguppp/.openclaw/workspace/edupi/.edupi/output/703-studio-2026-12-04"
+DEFAULT_STUDIO_DIR = os.environ.get(
+    "EDUPI_STUDIO_DIR",
+    str(Path.home() / "edupi-output" / "703-studio-2026-12-04"),
+)
 
 FILE_SPECS: list[tuple[str, str, int]] = [
     ("points_state.json", "points", 1),

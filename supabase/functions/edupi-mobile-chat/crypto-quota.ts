@@ -3,7 +3,7 @@
 // while guaranteeing ZERO restriction on the owner's account/workspace.
 
 // deno-lint-ignore no-explicit-any
-type AdminDb = any;
+type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Row = Record<string, unknown>;
 
 const ENC_PREFIX = "enc:v1:";
