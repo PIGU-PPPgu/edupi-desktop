@@ -20,6 +20,7 @@ const STARTUP_ERROR_CODES = Object.freeze({
   layout_mismatch: "runtime_root_invalid",
   writer_admission_root_mismatch: "runtime_root_invalid",
   writer_admission_path_invalid: "runtime_root_invalid",
+  ambient_planning_store_state_invalid: "runtime_root_invalid",
 });
 
 export function classifyCoreRuntimeStartupError(error) {
