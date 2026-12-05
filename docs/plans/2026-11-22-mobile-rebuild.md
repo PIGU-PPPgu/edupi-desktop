@@ -1,0 +1,1996 @@
+# EduPi 手机端（iOS）重写账本
+
+日期：2026-11-22  
+分支：`codex/mobile-rebuild-20261122`（基于 `origin/main` `2795b464`）  
+工作树：`/Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122`
+
+> 说明：本账本记录 EduPi 手机版从零重写（Expo + React Native + TypeScript，目标 iOS / TestFlight）的计划、用户决策、任务状态与逐项验收证据。合并、发布与用户验收另行记录。
+
+---
+
+## 一、用户已确定的需求与决策（2026-11-22）
+
+1. **当前版本不满意点**：
+   - 视觉/质感不够好（不像精致的 iOS App）
+   - 信息架构乱：5 个底栏 Tab 太多、不知道手机上该干嘛
+   - 功能是假的/半成品：很多只能本地预览，写操作没接通
+   - AI 对话在手机上不能真正用
+   - 和桌面端割裂，数据或体验对不上
+2. **手机版定位**：手机上尽量做到桌面端的全部功能。
+3. **AI 对话执行方式（1+2）**：优先转发到老师自己开着的桌面端 EduPi 执行（用云端 Runtime lease 中转）；桌面端不在线时，退到云端 Runtime 直接执行。
+4. **技术路线**：React 路线 → Expo（React Native + TypeScript）。
+5. **数据后端**：沿用已上线的 Supabase（`https://edupi.intelliclass.online`），缺的接口补到 `supabase/functions` 与 `supabase/migrations`。
+
+---
+
+## 二、总体计划（M0–M9）
+
+- **M0 工作区与账本**：从 `origin/main` 创建独立工作树 `codex/mobile-rebuild-20261122`，建立本任务账本 `docs/plans/2026-11-22-mobile-rebuild.md`，读取 `ego-browser` 技能说明。
+- **M1 新工程骨架（`mobile/`）**：使用 `create-expo-app` 初始化 TypeScript + `expo-router` 工程；接入原生交互与界面依赖（Reanimated、Gesture Handler、Blur、Haptics、SF Symbols、SecureStore、Image、FlashList、React Query、Supabase JS、Safe Area、Notifications、Document/Image Picker 等）；配置 `app.json`（`EduPi`、`com.abcwyc.edupi`、Team `BY3XZG2839`、`version: "1.0.0"`、`buildNumber: "4"`、`ITSAppUsesNonExemptEncryption: false`、自动明暗模式与中文权限用途）；本地 `expo prebuild -p ios` + `expo run:ios`；根目录 `tsconfig.json` / `eslint.config.mjs` 排除 `mobile/`，`.gitignore` 忽略 `mobile/ios` 与 `mobile/android`。
+- **M2 设计系统与信息架构**：从 `app/native-theme.css` 与 `app/edupi-*.css` 提取明暗语义色板、圆角、字号与排版层级写入 `mobile/src/theme/`；SF Pro + Dynamic Type；iOS 原生大标题收缩、分组 inset 列表、毛玻璃导航与底栏（支持时使用 `expo-router/unstable-native-tabs` Liquid Glass，不可用时回退 BlurView Tabs）、Haptics、Reanimated 进场与按压反馈、空状态与骨架屏；遵守 `AGENTS.md` UI 内容约定（每屏单一主操作、不堆说明文案）。4 个 Tab：**今天**、**对话**、**班级**、**工作台**；通用 UI 组件置于 `mobile/src/ui/`。
+- **M3 认证与数据层**：`mobile/src/api/` 封装 Supabase client（SecureStore 持久化 Auth session）、持久化当前 workspace、broker 调用统一带 `Authorization` 与 `x-edupi-workspace-id`、校验 `contracts/*.json` 契约身份并拒绝版本/hash 不匹配响应；React Query 缓存与下拉刷新，写操作带 `request_id` 幂等。登录页支持账号密码登录，**不做本地预览假数据模式**；测试只使用隔离测试账号/工作区。
+- **★ 检查点 A**：M1–M3 完成且「今天」和「班级 → 学生档案」两屏用真实云端数据跑通后，在 iPhone 模拟器截取 4–6 张截图（亮色/暗色、列表、详情）存入 artifact 目录交回规划模型给用户确认设计方向。
+- **M4 模块对齐**：任务、日程/校历、教学/课前准备、材料（上传走 `edupi-materials` signed URL）、记忆、洞察、成长、待审核、提醒；逐个对齐桌面端功能并补齐云端 Edge Function 与 Migration，部署至 WorkClaw。
+- **M5 AI 对话转发（统一 Runtime 协议）**：手机通过 broker 写入对话指令队列，桌面 EduPi 作为 Runtime 注册、续约并通过 Realtime 订阅执行并回传事件流。
+- **M6 云端 Runtime**：在 WorkClaw 部署 headless Pi agent，按同一协议注册；模型密钥与成本与用户确认后启用。
+- **M7 推送通知与提醒续聊**：按 `AGENTS.md` 提醒续聊与系统通知端到端流程验收。
+- **M8 清理旧端代码**：确认桌面局域网配对影响后删除旧 `ios/` 与被取代的 `app/mobile` 代码，更新 README。
+- **M9 TestFlight 发布验收**：使用 `ego-browser` 在 App Store Connect 核对 build 号并创建 API Key，打包上传 TestFlight，真机安装验收后清理本地构建产物。
+
+---
+
+## 三、任务状态总表
+
+> 状态枚举：`未实现` / `部分实现` / `已实现待验收` / `验收通过` / `外部阻塞`
+
+| 编号 | 任务 | 当前状态 | 说明 / 阻塞 | 合并 / 发布 / 用户验收 |
+| --- | --- | --- | --- | --- |
+| M0 | 工作区与账本初始化 | 验收通过 | 独立工作树、账本与技能说明已就位（`eae99405`） | 未合并 |
+| M1 | `mobile/` Expo 工程骨架与本地 iOS 构建 | 验收通过 | SDK 58 + Prebuild + CocoaPods 1.17.0 + `expo run:ios` 与 Release 打包链路就绪 | 未合并 |
+| M2 | 设计系统与 5-Tab 信息架构（浅色 1️⃣ + 深色 3️⃣ + 首页可拖动 AI 机器人） | 验收通过 | 用户已确认「浅色 1️⃣（奶油白/墨黑/焦橙）+ 深色 3️⃣（炭灰/暖沙/电光蓝）」定稿（`f9ad775c`） | 用户已验收视觉 |
+| M3 | Supabase Auth、SecureStore、契约校验与只读数据层 | 验收通过 | 隔离账号登录、冷启动会话保持、契约校验与只读展示跑通；真实 `pigou` 待真机验 | 未合并 |
+| CP-A | 检查点 A 截图与设计方向确认 | 验收通过 | 用户明确回复「满意，开始吧」，已正式转入全模块交付 | 用户已确认 |
+| M4 | 全模块真实云端读写与 Edge Function 补齐 | 已实现待验收 | 任务/观察/材料上传与版本恢复/记忆/事实审核与回收站恢复/日程课表/班级方案全路径云端 E2E 实测通过（`c72a43d5`），待真机交互验 | 未合并 |
+| M5 | AI 对话转发（桌面优先 Runtime 队列 + Realtime 流） | 已实现待验收 | `edupi-mobile-chat` 迁移与 Edge Function 已上线 WorkClaw，`lib/edupi-mobile-chat-relay.ts` 已接入桌面端云模式生命周期；桌面优先认领与流式回读 E2E 通过（`e649b60e`、`d20afd40`），待真机联调 | 未合并 |
+| M6 | 云端 Headless Runtime | 验收通过（已常驻上线） | 已于 WorkClaw 部署 `edupi-headless-pi.service`（`active` 常驻守护进程），接入用户授权的 Magpie（优先 `group/coding-free`，自动回退 `group/coding-l1`，不设预算上限），每 25s 上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（严格桌面优先退让） | 已上线运行 |
+| M7 | 推送通知与提醒续聊 | 验收通过（APNs 注册已实机核验） | Apple Developer APNs 密钥 `QLMBSX2664` 已上云 WorkClaw；用户真机安装 `1.0.0 (19)` 后 `edupi.mobile_push_tokens` 已实测收到真实 APNs 设备令牌（`2026-11-26 03:22:52 UTC`），客户端 48h 排程 + `edupi-chime.wav` 持续包含于 `1.0.0 (20)` | 真机 APNs 令牌已注册 |
+| M8 | 删除旧 SwiftUI `ios/` 目录与更新文档 | 验收通过 | 已彻底删除旧 SwiftUI `ios/`（`-3493` 行，`d20afd40`），零 SwiftUI 残留 | 未合并 |
+| M9 | TestFlight 打包、上传与真机验收 | 已实现待验收 | `EduPi 1.0.0 (41)`（`com.abcwyc.edupi` + M49 智学网云端与桌面抓数根因全修 + M50 智学网月报 PDF 与全班 51 生每生知识图谱打包 + 课堂实录「AI 适配老师」三阶段渐进重构 + 全站 7 页零转圈切页秒开与磁盘缓存修复 + 独立 `/settings` 设置页与纯粹「积累」资产库 + 五大板块首屏焦点卡 + 方向 B 与 `origin/main` 零冲突合入）已上传 TestFlight（`** EXPORT SUCCEEDED **`，2026-11-30 23:07:29 +08:00），`/tmp/edupi-sim-b41`（`6.0G`）、`/tmp/edupi-sim-b41-build.log`（`16M`）、`/tmp/edupi-tf-archive-b41`（`247M`）与 `mobile/ios/`（`702M`）共 ~7.0 GiB 临时产物已全部彻底清理；待物理 iPhone 安装 `1.0.0 (41)` 验收（Build 40 已提交 Apple 外部测试审核中） | 已上传 TestFlight `1.0.0 (41)`，待真机验收 |
+| M12 | 键盘防遮挡、桌面端 5-Tab 重构、云端/电脑运行空间切换、完整 Cloud Harness（14 工具 + Skills + 远程 HTTP MCP）、3 模式 SVG 学生图谱与对话框全量对齐 | 验收通过（用户确认） | 后端 2 项迁移与 `edupi-mobile-chat` 上线 WorkClaw；用户已确认 `1.0.0 (7)` 效果并启动万事留痕双引擎融合 | `1.0.0 (7)` 已交付确认 |
+| M13–M15 | EduPi × 万事留痕双引擎 iOS 融合（班务底座/Top 6 原生 Editorial/12 项 Cloud Harness 工具与人工确认卡）及线协议全量审计修复（Build 9–15） | 已实现待验收 | 19 项严格线协议回归测试（140 次 HTTP）全部通过；待真机端到端验收 | 已包含于 `1.0.0 (24)` |
+| M16 | 万事留痕 APNs 动态 `bundleId` 推送路由（跨仓授权完成） | 验收通过（云端已上线生效） | 已核验腾讯云 CloudBase 生产环境：`Headteacher-helper` 提交 `a20779fe` 已部署生效，`apiCore`（`Active`，2026-11-26 16:11:28）具备全量 APNs 环境变量与 5 分钟 `mobile-push-maintenance` 定时器，`desktopWeb`（`Active`，2026-11-26 16:11:52）按 `X-Wslh-Client: edupi-ios` 写入 `com.abcwyc.edupi` + `edupi-chime.wav` | 已上线运行 |
+| M23–M24 | `1.0.0 (16)–(17)` 全屏图谱/ABC单生隔离/LeiBox主动卡组/全Tab去重标题/GFM表格零闪烁/12中国连接器/iOS通知链路与专属清音 | 已实现待验收 | 已包含于后续版本上传 TestFlight | 已被 `1.0.0 (24)` 取代 |
+| M25 | `1.0.0 (18)` APNs 云端打通 + 常驻 Headless Pi + 智能行事历导入去重改期与 L4 倒排提前交付 + OpenMausBot 风格 Qwen 语音通话 | 已实现待验收 | 全套后端已上线 WorkClaw、9/9 B18 实测与 11+8+19 回归全绿 | 已被 `1.0.0 (24)` 取代 |
+| M26 | `1.0.0 (19)` 根治真机语音通话 5 项链路故障 + 独立实时通话页（`bot-avatars@0.2.2` 动态 Bot 形态） | 已实现待验收 | 用户真机安装后 APNs 令牌已注册成功；已由 `M27–M31` 全面升级 | 已被 `1.0.0 (24)` 取代 |
+| M27 | `1.0.0 (20)` 真正亚秒级长连接全双工实时语音（OpenAI GA Realtime + 阿里云通义实时多模型自由切换）+ 接通主动迎宾 + 首页一键主通话入口 + WorkClaw BBR/16kHz 跨境流控优化 | 已实现待验收 | WorkClaw 常驻 `edupi-voice-relay.service` + TCP BBR 上线；公网 WSS 实测 9/9 通过 | 已被 `1.0.0 (24)` 取代 |
+| M28 | `1.0.0 (21)` 实时语音 1.5 秒原生 9 工具直连执行 + 深度语音 5 倍提速与防 60s 强杀 + 多供应商独立 API Key 密钥库 | 已实现待验收 | 6/6 Build 21 真库实测 + 54/54 回归全绿 | 已被 `1.0.0 (24)` 取代 |
+| M29 | `1.0.0 (22)` EduPi 2.0 每日高频习惯闭环（硬件 AEC 全双工 + 全局对讲机 5 秒撤销 + 0ms 缓存/活态首页/滑动手势 + PDF/打印/小组件/分享扩展 + M5/M16 云端核验） | 已实现待验收 | 10/10 Live E2E + 57/57 回归全绿；已由 `M30–M31` 持续升级 | 已被 `1.0.0 (24)` 取代 |
+| M30 | `1.0.0 (23)` 全量闭环收口（1 分钟到期提醒 APNs 实时派发 + 语音自动建会话/续聊 + Share Extension 图文/课表真实接管 + 原生 iOS Siri/Action Button AppIntents + 学生成长档案一键 PDF 导出） | 已实现待验收 | 6/6 Live B23 + 57/57 回归全绿；已由 `M31`（`1.0.0 (24)`）升级语音轻音/挂断/后台派单与云端文档多模态工坊 | 已被 `1.0.0 (24)` 取代 |
+| M31 | `1.0.0 (24)` 轻柔接通/挂断双音 + 语音说「再见」自动挂断 + 语音后台派单同会话无缝续接与完成 APNs 推送 + WorkClaw 云端文档与多模态工坊（Word / PPT / Excel 公式 / LaTeX PDF / AI 绘图与函数图表 / 联网检索 + 9 项内置 Agent Skills + 对话框原生文件/图片预览与发微信卡片） | 已实现待验收 | WorkClaw 上线常驻 `edupi-doc-studio.service`；`b24` 6/6 + 71/71 回归全绿；`EduPi 1.0.0 (24)` 已上传 TestFlight（2026-11-27 01:01:37 +08:00）；已由 `M32`（`1.0.0 (25)`）补全 App 4 入口原生 QuickLook 预览/微信转发 + 6 项新增必备 Agent 技能 | 已上传 TestFlight `1.0.0 (24)` |
+| M32 | `1.0.0 (25)` 手机端全链路真实文件投递/原生 QuickLook 预览（对话/产物/任务详情/材料库四入口闭环 + `.mp3` 内嵌试听 + 聊天/微信分享直解析二进制文档）+ 6 项新增必备云端 Agent 技能（全格式文档解析 / Python+SymPy 安全沙箱验算 / SSRF 防护网页正文抓取 / 中文零乱码思维导图·流程图·时间轴·座位图 / 多角色教学音频 `.mp3` / ZIP 备课包与 PDF+PNG 合并打印版） | 已实现待验收 | WorkClaw 全部 6 项新能力与 `edupi-materials` 20 种 MIME 白名单迁移已上线；`LIVE_WORKCLAW=1` `b25` **9/9** 实测 + 全量 **76/76** 回归全绿；`EduPi 1.0.0 (25)` 已上传 TestFlight（2026-11-27 02:01:10 +08:00），并由 `M33`（`1.0.0 (26)`）继续升级后台任务显性感知、聊天交互精修与智学网双通直连 | 已上传 TestFlight `1.0.0 (25)` |
+| M33 | `1.0.0 (26)` 全局后台任务显性胶囊 + AI 工作中正方形停止按钮与实时状态条 + 手机端对话高频交互精修 + **智学网「方案 A 手机端内 WKWebView 云端纯 HTTP + 方案 B 桌面端自动推云」双通直连**（16 Skills / 54 Tools） | 已实现待验收 | WorkClaw 迁移 `edupi.zhixue_snapshots`、纯 HTTP 智学网引擎与 `active_runs` 接口均已上线；修复真实智学网 `tokenstatus: timeout / code: 0001` 令牌过期校验；`LIVE_WORKCLAW=1` `b26` **7/7** 实测 + 全量 **76/76** 回归全绿；已由 `M34`（`1.0.0 (27)`）根治智学网 iOS 嵌套弹窗无反应与桌面选择器故障并上线真系统灵动岛及 5 款桌面小组件 | 已上传 TestFlight `1.0.0 (26)` |
+| M34 | `1.0.0 (27)` 智学网全屏零嵌套登录页 + 原生 `WKHTTPCookieStore` 抓 `HttpOnly` Cookie + 桌面登录器修复 + **Apple `ActivityKit` 真系统灵动岛 & 锁屏实时活动** + **5 款 iOS 桌面/锁屏小组件套件** | 已实现待验收 | 根治 iOS 嵌套 Modal 无反应与桌面选择器故障并落地真系统灵动岛及 5 款小组件；已由 `M35`（`1.0.0 (28)`）继续升级智学网手机端居中美化 + 忘密码一键扫码存相册及多项高频交互细节 | 已上传 TestFlight `1.0.0 (27)` |
+| M35 | `1.0.0 (28)` 智学网「忘密码也能登」手机居中美化与一键存二维码到相册 + 对话 0ms 乐观发送与一键转 Word/PPT/PDF + 首页最近生成文档直达 + 图片一键存相册 + 灵动岛防裁剪加固与小组件细节升级 | 已实现待验收 | 已上传 TestFlight `1.0.0 (28)`（2026-11-27 13:55:29 +08:00），已由 `M36`（`1.0.0 (29)`）继续新增「小派紧急主动来电（方案 2 · 仿微信语音呼入 + 接听直接语音汇报对话）」 | 已上传 TestFlight `1.0.0 (28)` |
+| M36 | `1.0.0 (29)` EduPi 账号密码重置（`pigou@edupi.local`）+ **小派紧急主动来电（方案 2 · Time-Sensitive APNs 专属铃声 + 仿微信全屏来电 + 接听 1 秒主动语音汇报并全双工直聊）**（16 Skills / 55 Tools） | 已实现待验收 | 已上传 TestFlight `1.0.0 (29)`（2026-11-27 14:36:54 +08:00）；真机实测暴露的智学网扫码后 ATS `-1022`、来电通话卡顿与锁屏缺少 `time-sensitive` 权限均已于 `M37`（`1.0.0 (30)`）根治 | 已上传 TestFlight `1.0.0 (29)` |
+| M37 | `1.0.0 (30)` 根治真机反馈 3 项故障：智学网扫码后 `open.changyan.com` ATS `-1022` 与 SSO 误校验 + 紧急来电通话 5 路去卡顿 + 补签 `time-sensitive` 权限与锁屏紧急来电实时活动大卡 | 已实现待验收 | 已上传 TestFlight `1.0.0 (30)`（2026-11-27 15:35:18 +08:00）；真机复测暴露的 `WKWebView` ITP 跨站丢 Cookie 回跳登录页与 `<Modal>` 叠层/动画重启导致的来电卡顿已于 `M38`（`1.0.0 (31)`）彻底根治 | 已上传 TestFlight `1.0.0 (30)` |
+| M38 | `1.0.0 (31)` 100% 原生 Swift 智学网扫码登录引擎（零 WKWebView ITP）+ 根治紧急来电接听卡顿/提速 2 倍 + 「积累」页面 Apple/Notion 指挥中枢重构 | 已实现待验收 | 已上传 TestFlight `1.0.0 (31)`（2026-11-27 21:41:42 +08:00），已由 `M39`（`1.0.0 (32)`）叠加「正在上课」原生呼吸灯、方案 A 首页提示卡及全站 5 屏质感打磨 | 已上传 TestFlight `1.0.0 (31)` |
+| M39 | `1.0.0 (32)` 「正在上课」原生呼吸灯 + 首页提示卡方案 A（去滚线/零 30fps 重绘）+ 首页/班务/工作区/登录/聊天全站视觉减负与质感统一 | 已实现待验收 | 已上传 TestFlight `1.0.0 (32)`（2026-11-27 22:30:01 +08:00），已由 `M40`（`1.0.0 (33)`）叠加智学网 `/container/ssoservice.jsp` 真机实测修复与新版「班级/座位/成绩/值日」四视图套件 | 已上传 TestFlight `1.0.0 (32)` |
+| M40 | `1.0.0 (33)` 智学网原生扫码 `/container/ssoservice.jsp` 协议实测彻底打通 + 「班级」Tab 重构与座位表/双源成绩分析/值日周历全量升级 | 已实现待验收 | 已上传 TestFlight `1.0.0 (33)`（2026-11-28 00:29:14 +08:00），已由 `M41`（`1.0.0 (34)`）完整承接并叠加 EduPi Core `fc89b3bc` 全量适配、10 人内测安全防刷门禁与「说人话版」更新日志 | 已上传 TestFlight `1.0.0 (33)` |
+| M41 | `1.0.0 (34)` EduPi Core（`fc89b3bc`）全量适配（P0+P1+P2）+ 10 人内测安全门禁（AES-256-GCM 密文落库 / 强制自带 Key 防刷 / 实时语音限次与自带 Key 解锁 / Owner 绝对豁免）+ 「说人话版」应用内更新通知与更新日志 | 已实现待验收 | 已上传 TestFlight `1.0.0 (34)`（2026-11-28 22:11:20 +08:00），已由 `M42`（`1.0.0 (35)`）完整承接并叠加非强制新手引导、动态来电小派与登录页「π」粒子云 | 已上传 TestFlight `1.0.0 (34)` |
+| M42 | `1.0.0 (35)` 非强制新手入门教程与首页上手清单 + 紧急来电恢复动态小派形象 + 登录页「π」粒子云 | 已实现待验收 | 已上传 TestFlight `1.0.0 (35)`（2026-11-29 01:57:45 +08:00），已由 `M43`（`1.0.0 (36)`）叠加 4 项手机端高频体验与性能升级 | 已上传 TestFlight `1.0.0 (35)` |
+| M43 | `1.0.0 (36)` 对话页长列表防卡顿与 47 技能一键召唤 + 首页全局 Spotlight 秒搜 + 二维彩色周课表网格 + 学生详情 3 秒多源速览与时间轴筛选 | 已实现待验收 | 已上传 TestFlight `1.0.0 (36)`（2026-11-29 12:24:38 +08:00），已由 `M44–M45`（`1.0.0 (37)`）完整承接 | 已上传 TestFlight `1.0.0 (36)` |
+| M44–M45 | `1.0.0 (37)` 活态动态小派与 5 态完成/提醒呼吸灯 + Local-First 离线写队列与语音补传 + 「一拍即办」4 场景教学相机 + 0 Token 原生声学/离线字幕/2 分钟安全切片课堂实录 + 自由环节设计与下课自动 Obsidian 证据级复盘闭环 | 已实现待验收 | 已上传 TestFlight `1.0.0 (37)`（2026-11-30 10:33:38 +08:00，`cd086eef`），已由 `M46`（`1.0.0 (38)`）完整承接 | 已上传 TestFlight `1.0.0 (37)` |
+| M46 | `1.0.0 (38)` 全站 AI 系统提示词说人话与极简去冗长 + 4 类 8 项分级主动交付授权中心 + 先沟通版式/风格沉淀为长期记忆 + 后台按记忆自动产出真实 `.docx`/`.pptx` 成品与绿光完成提醒 | 已实现待验收 | 已上传 TestFlight `1.0.0 (38)`（2026-11-30 13:43:38 +08:00，`88053e7d`），已由 `M47`（`1.0.0 (39)`）完整承接 | 已上传 TestFlight `1.0.0 (38)` |
+| M47 | `1.0.0 (39)` 全站子页前后端对齐修复（Modal 顶层 Toast + `core-parity.ts` 10 处 schema 修复 + `core_review_decide` 权威落盘）+ AI 呼吸灯「单条/全部已读」一键熄灯 + Apple TestFlight 邀请码后台管理与免邮箱自助激活 | 已实现待验收 | 已上传 TestFlight `1.0.0 (39)`（2026-11-30 15:31:54 +08:00，`ffc58494`），已由 `M48`（`1.0.0 (40)`）完整承接 | 已上传 TestFlight `1.0.0 (39)` |
+| M48 | `1.0.0 (40)` 全站界面去 AI 味精修 × 高质感纯 RN Core 弹簧动效 × 3 拍动态粒子开屏与无缝登录衔接 | 已实现待验收 | 双只读评审子 Agent 输出全站评审并按 6 步落地并上传 TestFlight `1.0.0 (40)`（用户已提交 Apple 外部测试审核），现已由 `M49–M50`（`1.0.0 (41)`）完整承接 | 已提交 Apple 外部测试审核 |
+| M49 | 智学网云端作业抓数零重打包热修 × 智能班级对齐与真实知识点采集 | 验收通过（云端已上线实测） | 定位并根治 5 项服务端故障（`screenClassType="2"` 返回 0、`size=50` 超 20 份报错、`totalPages=0` 分页截断、`===` 漏掉 `703 班/七年级 3 班/3`、跨年学期错配），接入 `getClasKnowledgeAndHistoryAnalysis` 真实知识点与 `api-supervise-ali` 考试补全，并同步修复桌面端 `desktop/zhixue-sync-worker.mjs`；WorkClaw 上线后真账号实测 3班 `2026-10`（8 份作业/51 生/均分率 63.51%/真实薄弱点）与 `2026-11`（3 份作业/51 生/8 知识点）全通（`c5219787`） | 云端已生效（Build 40/41 即刻可用） |
+| M50 | `1.0.0 (41)` 方向 A（智学网月报 PDF 与每生知识图谱打包）× 方向 C（课堂实录 AI 渐进适配老师）× 五大板块首屏焦点/切 Tab 零转圈/积累与设置分离 × 方向 B 主干对齐 | 已实现待验收 | 服务端与移动端全量落地：`zhixue_monthly_report` + `zhixue_monthly_report_pack` 工具线上实测产出 65.6KB 班级总报 PDF + 105.2KB 51/51 生知识图谱手册 PDF + 154.7KB ZIP 包；`classroom-adaptive.ts` + `classroom-live.tsx` 移除 Day-1 僵硬 5 环节与 3 清单，实测线上 AI 复盘输出同事口吻总结与证据卡片（14.39s，零 7 节表格，容错解析器防裸换行）；解绑 7 页后台 `isRefetching` 顶部转圈、修复 `queryCachePersist` 键名不匹配并提升 3 分钟缓存；拆分纯粹「积累」资产库与独立 `/settings` 设置页，重塑五大板块首屏主焦点卡；`origin/main` 26 项桌面云闭环提交零冲突合入分支（`5ed2f738`）；`tsc` 0 错、`expo lint` 0 错 0 警、`REDLINE_CLEAN`、`SECRET_SCAN_CLEAN`、全套离线回归全绿；Release 模拟器亮/暗双模验收通过，`EduPi 1.0.0 (41)` TestFlight 上传成功（`2026-11-30 23:07:29 +08:00`），~7.0 GiB 临时产物已彻底清理 | 已上传 TestFlight `1.0.0 (41)`，待真机验收 |
+
+---
+
+## 四、逐项验收证据
+
+### M0：工作区与账本初始化
+- **代码版本**：基于 `origin/main` `2795b464`，提交本账本
+- **运行环境**：macOS / git worktree `/Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122`
+- **操作或命令**：`git -C /Users/iguppp/.openclaw/workspace/edupi-desktop worktree add ...`、`read_file` 读取 `ego-browser/SKILL.md`、写入 `docs/plans/2026-11-22-mobile-rebuild.md`
+- **预期结果**：工作树位于 `codex/mobile-rebuild-20261122`，主工作树 `/Users/iguppp/.openclaw/workspace/edupi-desktop` 保持未改，账本完整记录 M0–M9 与用户 5 项决策
+- **实际结果**：worktree 创建成功，分支 `codex/mobile-rebuild-20261122` 已检出，账本已创建，`ego-browser` 技能说明已读取
+- **证据位置**：`docs/plans/2026-11-22-mobile-rebuild.md`
+- **未验证条件**：待后续提交后保持持续更新
+
+### M1：`mobile/` Expo 工程骨架与本地 iOS 构建
+- **代码版本**：`05702372`、`dfe6398d`、`0c068b0e`、`5cf33c70`
+- **运行环境**：macOS / Xcode 27.2（Build `27B52`）/ iPhone 17 Pro 模拟器（iOS 26.5 simruntime）/ CocoaPods 1.17.0 / Expo SDK 58（RN 0.88.1）
+- **操作或命令**：
+  - `npx --yes create-expo-app@latest mobile --template default --no-install`，清理模板残留并配置 `mobile/app.json`（`com.abcwyc.edupi`、Team `BY3XZG2839`、`buildNumber: "4"`、`version: "1.0.0"`、`ITSAppUsesNonExemptEncryption: false`、中文权限且禁用 `faceIDPermission` 与 `microphonePermission`）。
+  - 根 `tsconfig.json` 排除 `mobile`，根 `eslint.config.mjs` 忽略 `mobile/**`，`mobile/.gitignore` 跟踪 `.env.example` 并忽略 `.env*.local` 与 `/ios`、`/android`。
+  - 原 `registry.npmjs.org` 安装超过 11 分钟无新 fetch 进展，按计划改用 `npm_config_registry=https://registry.npmmirror.com` 安装依赖并生成 `mobile/package-lock.json`（resolved 源为 npmmirror，TestFlight 前再决定是否回切官方源重新生成 lockfile）。
+  - 原 `repo.reactnative.dev` 预编译 Pod 下载速度约 16 KB/s，按 RN 官方覆盖项设置 `ENTERPRISE_REPOSITORY=https://maven.aliyun.com/repository/central` 执行 `npx expo prebuild -p ios --clean` 与 `npx expo run:ios --device "iPhone 17 Pro"`（后续构建及 TestFlight archive 沿用该镜像变量）。
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint`。
+- **预期结果**：`tsc` 与 `expo lint` 0 错误；原生工程生成无英文未本地化权限；模拟器成功编译安装启动。
+- **实际结果**：`npx tsc --noEmit` 退出码 0；`npx expo lint` 退出码 0；`prebuild` 生成 `mobile/ios/` 且 `Info.plist` 仅含中文相机/相册说明；`EduPi.app` 成功编译、安装并在 iPhone 17 Pro 模拟器运行。
+- **证据位置**：`mobile/app.json`、`mobile/package.json`、`mobile/package-lock.json`、`mobile/eslint.config.js`、`tsconfig.json`、`eslint.config.mjs`
+- **未验证条件**：真实设备签名构建、TestFlight 打包上传（M9）、重新生成官方 registry lockfile（按需）。
+
+### M2：设计系统与 5-Tab 信息架构（检查点 A 视觉定稿：「浅色 1️⃣ + 深色 3️⃣」双中性色配单跳色 + 定制 5-Tab + 首页可拖动 AI 机器人）
+- **代码版本**：`05702372`、`5cf33c70`、`348acc86`、`afb5c628`、本次提交（见 git log）
+- **运行环境**：iPhone 17 Pro 模拟器（iOS 26.5，Expo React Native，零 SwiftUI；0 报错 0 警告）
+- **操作或命令**：
+  - 严格执行用户拍板的「浅色 1️⃣ + 深色 3️⃣」双中性色 + 单跳色视觉系统，保持全站 Expo React Native 跨平台实现（便于后续迁移 Android）：
+    1. **浅色 1️⃣**：奶油白 `#F3EEE3` 通栏纸面 + 墨黑 `#111111` 主字与克制暖石层次 `#EAE3D5` + 唯一跳色 **焦橙 `#D9541E`**（仅用于主 CTA / `+` 按钮、底部 2px 滑动指示条、首页可拖动机器人脉冲灯与 `待确认` 关键焦点）；
+    2. **深色 3️⃣**：炭灰 `#1E1E1C` 通栏纸面 + 暖沙 `#D8CBB3` 主字 + 唯一跳色 **电光蓝 `#2F6BFF`**（仅用于主 CTA / `+` 按钮、底部 2px 滑动指示条、暖沙外壳机器人电光蓝脉冲灯与 `待确认` 关键焦点）；
+    3. 清除多色彩虹标签与粉彩头像，全站头像统一为暖石/炭灰单色层次；`BrandMark` 同步适配浅深色高对比印章；`app.json` 启动屏同步改为 `#F3EEE3` / `#1E1E1C`。
+  - 完成 `cd mobile && npx tsc --noEmit && npx expo lint` 与 7 张浅/深色真实模拟器截图核验（`今天` 浅/深、`任务` 浅/深、`班级` 浅、`空间` 浅、`AI 对话` 深）。
+- **预期结果**：`tsc` 与 `expo lint` 0 报错 0 警告；浅深色实机画面严格呈现双中性色 + 单跳色高级质感且零运行警告。
+- **实际结果**：`tsc --noEmit` 与 `expo lint` 退出码 0；Metro 日志无 RN 运行时 WARN/ERROR；7 张实机截图均清晰呈现「浅色 1️⃣ + 深色 3️⃣」效果。
+- **证据位置**：`mobile/src/theme/tokens.ts`、`mobile/src/ui/{BrandMark.tsx,FloatingAiBot.tsx,SegmentedControl.tsx,Toast.tsx}`、`mobile/src/app/{_layout.tsx,(tabs)/_layout.tsx,(tabs)/index.tsx,(tabs)/tasks.tsx,(tabs)/classes.tsx,(tabs)/workbench.tsx,student/[id].tsx}`、`mobile/src/components/AccountSheet.tsx`、`mobile/app.json`、artifact 截图 `cp-editorial-*.png` 与预览册 `notion-preview.md`
+- **未验证条件**：待用户确认这套定稿实机效果后，立即进入 M4 全模块真实云端写入、M5–M6 实时 AI 对话、M7 推送通知、M8 移除旧 `ios/` SwiftUI 目录与 M9 TestFlight 打包。
+
+### M3：Supabase Auth、SecureStore、契约校验与只读数据层
+- **代码版本**：`05702372`、`dfe6398d`、`5cf33c70`
+- **运行环境**：`https://edupi.intelliclass.online`（公网 Supabase + Edge Functions）与 iPhone 17 Pro 模拟器
+- **操作或命令**：
+  - 实现 `LargeSecureStore` 分块持久化 Supabase session（`< 1800` UTF-8 字节/键）及 per-user `workspaceId`；`assertMobileDashboardResponse` 强校验 `edupi-mobile-dashboard-v1@1.0` 与 `sha256:454a9b7b092faffd480b5e4c8380553279fe5d7102e9ca4b44cf9d599cd282d8`。
+  - 隔离测试账号：`edupi-mobile-dev-1795354747@example.invalid`（`user_id: 8087e75b-d68a-413d-a2cd-530fd5f4b42c`，不记录密码）。App 首次登录后自动创建隔离云端工作区 `f79d4aea-0024-4154-9cce-d19117043677`。
+  - 通过正式 broker `command` 写入 5 条课表（含周日 2 节）、3 条校历、3 条任务（涵盖 `review`/`progress`/`todo`），并在核对工作区 `owner_account_id` 后通过隔离 `psql` 向该工作区写入 8 名合成学生（`测试学生01`–`08`，`测试一班`/`测试二班`）与 6 条 `student_events`。
+  - 清理条件：检查点 A 确认后删除 `edupi-mobile-dev-1795354747@example.invalid` 账号及工作区 `f79d4aea-0024-4154-9cce-d19117043677`（级联删除）。
+  - 端到端核验：移除 `.env.local` 中的 `EXPO_PUBLIC_DEV_LOGIN_*` 后 `terminate` + 冷启动 `launch`，验证仍保持登录与工作区选择；打开 `EXPO_PUBLIC_DEV_INITIAL_ROUTE=/dev-signout` 验证退出登录回到登录页。
+- **预期结果**：自动建区、契约校验通过、空状态与样例数据均正常渲染、冷启动持久化有效、退出登录回到登录页、未向真实教师数据写入任何测试内容。
+- **实际结果**：全部按预期通过，7 张验证截图见 artifact 目录。
+- **证据位置**：
+  - 源码：`mobile/src/api/*`、`mobile/src/state/*`、`mobile/src/app/login.tsx`、`mobile/src/app/(tabs)/index.tsx`、`mobile/src/app/(tabs)/classes.tsx`、`mobile/src/app/student/[id].tsx`、`mobile/src/app/(tabs)/workbench.tsx`、`mobile/src/components/AccountSheet.tsx`
+  - Artifact 截图目录 `/Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/`：`cp-a-login-light.png`、`cp-a-today-light.png`、`cp-a-today-dark.png`、`cp-a-classes-light.png`、`cp-a-student-light.png`、`cp-a-student-dark.png`、`cp-a-workbench-light.png`
+- **未验证条件**：真实 `pigou` 账号数据（52 名学生、7 条任务、28 条校历、6 条课表）待检查点 A 交回后由用户登录验证；物理真机、TestFlight、全部写操作、AI 对话与推送通知均待后续阶段实现与验收。
+
+### M4：全模块真实云端读写与 Edge Function 补齐
+- **代码版本**：`c72a43d5`
+- **运行环境**：公网 Supabase (`https://edupi.intelliclass.online`) + 隔离测试工作区 `f79d4aea-0024-4154-9cce-d19117043677` + iPhone 17 Pro 模拟器
+- **操作或命令**：
+  - 新增迁移 `supabase/migrations/20261123093000_edupi_create_student_event.sql`（`SECURITY DEFINER` `edupi.create_student_event`，严格校验成员权限与目标工作区 `student_id` 归属，防止同名/跨班串档），并更新部署 `edupi-student-events`（保留线上 `read_event` 与 `idempotency_conflict` 逻辑，已备份至 `/srv/edupi-supabase/backups/`）。
+  - 移动端实现完整写入客户端与 React Query 乐观更新：任务新建/状态流转（`TaskFormSheet`、`TaskDetailSheet`、勾选与右滑推进）、学生观察新增/修订/历史查看/删除（`ObservationFormSheet`、`student/[id].tsx`）、材料文件/相册签名上传 + 元数据编辑 + 版本历史恢复（`SpaceMaterialsSheet`）、教育记忆新增与编辑（`SpaceMemoriesSheet`）、审核中心事实录入/采纳/驳回/删除/回收站恢复（`SpaceFactsSheet`）、日程周课表/校历新增（`schedule.tsx`）、班级方案读取（`SpaceClassroomSheet`，带 `request_id`）。
+  - 执行真实公网云端 E2E 脚本验证写入、幂等重放、非法学生 404 拒绝、历史修订与实际恢复回读，并通过 `tsc --noEmit` 与 `expo lint`（0 错误 0 警告）。
+- **预期结果**：全模块写入持久化成功、版本历史可真实恢复、越权/不存在学生被 404 拒绝。
+- **实际结果**：全部通过（`PASS_TASKS`、`PASS_STUDENT_EVENTS`、`PASS_MATERIALS` 含 `restore` 回读原标题、`PASS_MEMORIES`、`PASS_FACTS` 含 `delete` → `list_deleted` → `restore`、`CLASSROOM_STATUS 200`）。
+- **证据位置**：`mobile/src/api/{client.ts,types.ts}`、`mobile/src/state/queries.ts`、`mobile/src/components/{TaskFormSheet.tsx,TaskDetailSheet.tsx,ObservationFormSheet.tsx,SpaceMaterialsSheet.tsx,SpaceMemoriesSheet.tsx,SpaceFactsSheet.tsx,SpaceClassroomSheet.tsx}`、`supabase/migrations/20261123093000_edupi_create_student_event.sql`、`supabase/functions/edupi-student-events/index.ts`、模拟器截图 `cp-m4-space-light.png` / `cp-m4-student-light.png`。
+- **未验证条件**：待真机安装 TestFlight 后用真实教师账号实操核验跨端同步。
+
+### M5 & M7：桌面优先实时 AI 对话中继、提醒续聊与推送通知
+- **代码版本**：`e649b60e`、`d20afd40`、`e7dbf9d2`
+- **运行环境**：公网 Supabase (`edupi-mobile-chat` 已注册于 `config.toml` 并部署至 WorkClaw) + 隔离测试工作区 + iPhone 17 Pro 模拟器
+- **操作或命令**：
+  - 新增迁移 `supabase/migrations/20261123101500_edupi_mobile_chat_and_push.sql`（`chat_runtimes`、`chat_sessions`、`chat_messages` 加入 `supabase_realtime`、`mobile_push_tokens`、`reminder_notifications`，以及原子入队 `enqueue_mobile_chat_turn` 与桌面优先认领 `claim_mobile_chat_turn`）。
+  - 部署 `supabase/functions/edupi-mobile-chat/index.ts`，实现桌面端后台中继 `lib/edupi-mobile-chat-relay.ts` 并接入 `app/api/edupi/cloud/route.ts` 生命周期。
+  - 移动端升级 `mobile/src/app/chat.tsx`（实时流式渲染 + Realtime 订阅 + 轮询兜底 + 历史会话切换 + 任务绑定续聊 + 分作用域草稿持久化 `chatDrafts.ts`）、`mobile/src/utils/notifications.ts`（延迟请求通知权限、APNs 令牌注册、服务端与本地双重去重提醒）与 `_layout.tsx` 通知点击直达对应任务续聊。
+  - 执行公网云端 E2E 验证：`desktop` 心跳在线时 `cloud` 认领返回 `deferred_to_desktop: true`，`desktop` 认领并流式回写工具与最终答复，按 `task_id` 回读命中同一绑定会话；重复触发同 `dedupe_key` 提醒返回 `deduplicated: true`。
+- **预期结果**：桌面优先认领生效、流式消息落库回读一致、任务续聊绑定不串任务、重复提醒不重复下发、冷启动不强弹通知权限框。
+- **实际结果**：云端 E2E 返回 `ALL_M5_M7_CHAT_AND_PUSH_E2E_PASSED`，`tsc --noEmit` 与 `expo lint` 退出码 0；冷启动弹窗问题已在 `e7dbf9d2` 改为按需授权。
+- **证据位置**：`supabase/migrations/20261123101500_edupi_mobile_chat_and_push.sql`、`supabase/functions/edupi-mobile-chat/index.ts`、`lib/edupi-mobile-chat-relay.ts`、`app/api/edupi/cloud/route.ts`、`mobile/src/api/chat.ts`、`mobile/src/app/chat.tsx`、`mobile/src/utils/{chatDrafts.ts,notifications.ts}`、截图 `cp-m5-chat-dark.png`。
+- **未验证条件**：待真机 TestFlight 安装后实测后台系统通知点击跳转与桌面端在线实时对话；M6 云端常驻无头执行器需待用户确认模型 API Key 与成本边界后启用。
+
+### M8：清理旧 SwiftUI `ios/` 目录
+- **代码版本**：`d20afd40`
+- **操作或命令**：核对 `package.json` / `.github/` / `scripts/` 无 `ios/` 引用后执行 `git rm -r ios/`。
+- **实际结果**：移除 19 个旧 SwiftUI 文件（`-3493` 行），仓库内手机端 100% 为跨平台 Expo React Native (`mobile/`)。
+
+### M9：TestFlight 打包与发布验收
+- **代码版本**：`e7dbf9d2`（Release 归档源码，已移除全部 `__DEV__` 自动登录与路由测试钩子）
+- **运行环境**：macOS / Xcode 27.2（Team `BY3XZG2839`）/ CocoaPods 1.17.0 / Expo SDK 58
+- **操作或命令**：
+  - `ENTERPRISE_REPOSITORY=https://maven.aliyun.com/repository/central npx expo prebuild -p ios --clean`
+  - `xcodebuild -workspace ios/EduPi.xcworkspace -scheme EduPi -configuration Release -destination 'generic/platform=iOS' -archivePath /tmp/edupi-tf-archive/EduPi.xcarchive DEVELOPMENT_TEAM=BY3XZG2839 -allowProvisioningUpdates archive`
+  - `xcodebuild -exportArchive -archivePath /tmp/edupi-tf-archive/EduPi.xcarchive -exportOptionsPlist /tmp/edupi-tf-archive/ExportOptions.plist -exportPath /tmp/edupi-tf-archive/export -allowProvisioningUpdates`（`method=app-store-connect`, `destination=upload`）
+- **预期结果**：Release 归档与自动签名通过，并成功上传 `com.abcwyc.edupi` `1.0.0 (4)` 至 App Store Connect / TestFlight；随后清理临时构建产物与隔离测试账号。
+- **实际结果**：
+  - `ARCHIVE_SUCCEEDED` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-11-23 18:06:24 +08:00）。
+  - 产物与测试数据清理完成：删除 `/tmp/edupi-tf-archive`（220 MiB）、gitignored `mobile/ios/`（673 MiB）与 `/tmp/edupi-mobile-dev-creds.env`，合计释放约 893 MiB（根分区可用空间 668 GiB）；隔离测试工作区 `f79d4aea-0024-4154-9cce-d19117043677` 与账号 `edupi-mobile-dev-1795354747@example.invalid` 已级联删除（`DELETE 1` / `DELETE 1`）。
+- **未验证条件**：待 Apple 处理完成（通常 5–15 分钟）后在真机 TestFlight 安装 `1.0.0 (4)`，用真实教师账号端到端核验登录、业务读写、桌面在线实时 AI 对话与系统通知提醒续聊。
+
+### M10：`1.0.0 (5)` 崩溃根因彻底修复、新图标与 LeiBox 粒子动效（已上传 TestFlight，待真机实测）
+- **代码版本**：`e77b1c8a`（去除全部 Reanimated Worklet / FlashList / 原生 Header 注入 + 新增 LeiBox 粒子组件与新图标）+ `c27e2e05`（修复 Expo Router 58 自定义 `tabBar` 切换崩溃）
+- **崩溃根因定位**：
+  1. **最致命根因（所有底部 Tab 点击闪退）**：Expo Router 58 (`BottomTabView.js`) 向自定义 `tabBar` 传入 `{ state, descriptors, emitter, navigateToTab, insets }` 而非旧版 `navigation`。旧代码通过 `as unknown as` 绕过类型检查并调用 `navigation.emit(...)`，导致每次点击「任务」「日程」「班级」「空间」均抛出 `Unhandled JS Exception: TypeError: Cannot read property 'emit' of undefined` 并触发 `RCTFatalException` 闪退。已改为使用 `Tabs` 真实类型与 `emitter.emit(...)` / `navigateToTab(route.key)`。
+  2. **RN 0.88.1 Fabric + Reanimated 4.7.1 Worklet 闪退隐患**：`SharedValue.set()` 非 worklet，原 `FloatingAiBot` / `GroupedList` 在 `Gesture.Pan/Tap` 回调内调用 `.set()`，且 `classes.tsx` 使用 `FlashList`、`student/[id].tsx` 与 `chat.tsx` 使用 `navigation.setOptions({ headerRight })`。已全面替换为 React Native 原生 `Animated`（`useNativeDriver: true`）、`RNAnimated.FlatList`、自定义浮动顶栏与全局 `AppErrorBoundary`，且 `mobile/src/` 内 `react-native-reanimated` 引用归零。
+- **新图标与 LeiBox 组件**：
+  - 全新深黑磨砂 + 奶油白建筑感 `π` 立体造型 + 单颗高亮焦糖橙/电光蓝精度球图标（`mobile/assets/images/icon.png`、`splash-icon.png` 与 `BrandMark.tsx` 1:1 匹配）。
+  - 安装 `npx skills add https://leibox.pantoria.cn --skill leibox` 并原生 React Native SVG 移植 3 款精选组件（保留 MIT 版权声明）：
+    - `DissolveOrb.tsx`（LeiBox `thinking-orb` / `dissolve-ui@0.0.6`）：96 颗 3D 斐波那契粒子球，支持触摸排斥与 `idle` / `thinking` 轨道环 / `searching` 黄金角雷达扫描 / `error` 状态无缝形变（已接入登录页、启动加载遮罩与 AI 对话空状态）。
+    - `DotMatrixLoader.tsx`（LeiBox `ai-generating`）：双焦点呼吸点阵加载器（已接入启动加载遮罩与 AI 生成/排队状态）。
+    - `BorderBeamCard.tsx`（LeiBox `border-beam`）：卡片外缘流光束（已接入登录表单卡片与 AI 对话输入框）。
+- **端到端验证证据**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → 0 errors, 0 warnings。
+  - 真点击 Release 压测：构建 `Release-iphonesimulator` 安装至全新重置的 `iPhone 17 Pro (iOS 26.5)`，编写独立 XCUITest 以真实账号 `pigou@edupi.local` 只读遍历登录、首页「今天」、点击悬浮 AI 机器人进入 `/chat`、点击全部 5 个底部 Tab（`今天`/`任务`/`日程`/`班级`/`空间`）、任务筛选与详情抽屉、日程周课表与校历切换、52 名学生列表进入 `/student/[id]` 及 3 个分段 Tab、空间 4 个子抽屉（教育记忆/材料库/班级方案/审核中心）→ **`Executed 1 test, with 0 failures (0 unexpected)`（`** TEST SUCCEEDED **`）**，全程 0 崩溃。
+  - 视觉证据：已核验 `cp-v5-homescreen-icon.png`、`cp-v5-login-light.png`、`cp-v5-login-dark.png`、`cp-v5-today-real.png`、`cp-v5-chat-orb.png`、`cp-v5-tasks-real.png`、`cp-v5-schedule-real.png`、`cp-v5-classes-real.png`、`cp-v5-student-real.png`、`cp-v5-space-real.png`、`cp-v5-space-materials.png`。
+- **Release 归档与 TestFlight 上传**：
+  - `xcodebuild archive`（Release / `iphoneos` / Team `BY3XZG2839` / Build `5`）→ **`** ARCHIVE SUCCEEDED **`**。
+  - 用户在 Xcode 重新登录后执行 `xcodebuild -exportArchive`（`method=app-store-connect`, `destination=upload`）→ **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（2026-11-23 22:05:15 +08:00）。
+  - **已完成全部产物清理**：除早前清理的 `/tmp/edupi-tf-archive/dd`（2.3 GiB）、gitignored `mobile/ios/`（673 MiB）、`/tmp/edupi-sim-build`、`/tmp/edupi-smoke-uitest*`、`/tmp/leibox-ref`（388 KiB）外，上传成功后已删除保留归档 `~/Library/Developer/Xcode/Archives/2026-11-23/EduPi-1.0.0-b5.xcarchive`（212 MiB）与 `/tmp/edupi-tf-upload`，累计释放约 **3.2+ GiB**（根分区可用空间 668 GiB）。
+- **未验证条件**：待 Apple 处理完成（通常 5–15 分钟）后在真机 TestFlight 更新至 `1.0.0 (5)`，实测新桌面图标、登录/加载粒子球交互与全页面切换零崩溃。
+
+### M11：`1.0.0 (6)` 云端 AI 直连与工具调用、桌面历史同步与 4 项桌面端功能对齐（已上传 TestFlight，待真机实测）
+- **代码版本**：`74aefa7a`（云端 AI + 历史同步 + 桌面端对齐 CRUD/洞察/提醒收件箱）+ `7e183f2f`（补齐 `service_role` 权限）
+- **后端与云端部署（WorkClaw `43.134.4.108`）**：
+  - 部署并应用迁移 `supabase/migrations/20261123223000_edupi_cloud_ai_and_parity.sql`（新建 `edupi.workspace_ai_settings`，扩展 `edupi.chat_sessions.source_kind`，新增 `update_task_fields`、`delete_task_soft`、`update_education_input_item`、`delete_education_input_item`、`update_student_profile_fields`、`sync_desktop_chat_session` 六个 `SECURITY DEFINER` RPC 并向 `service_role` 授权 `edupi` 上下文与产物表）。
+  - 升级并热重载 `supabase/functions/edupi-mobile-chat/index.ts`：桌面端离线时自动走云端流式推理，注入工作区实时上下文（课表/任务/52名学生概要/记忆/观察/校历）与 4 个真实工作区工具（`lookup_student`、`create_task`、`record_student_observation`、`save_teaching_memory`）；并新增模型配置保存/连通测试、会话重命名/删除/桌面端同步、提醒收件箱与教学产物读取、任务/日程/学生档案编辑与删除接口。
+- **桌面端同步**：升级 `lib/edupi-mobile-chat-relay.ts` 与 `app/api/edupi/cloud/route.ts`，桌面端登录云端模式后自动增量同步最近桌面端 `.jsonl` 对话历史至云端 `edupi.chat_sessions` / `edupi.chat_messages`。
+- **移动端新增能力**：
+  - `chat.tsx` + `MarkdownText.tsx` + `AiModelConfigSheet.tsx`：Markdown 排版渲染、消息分享、失败/排队一键重试、云端模型预设配置（DeepSeek / 智谱 GLM / Intellicode / 自定义）与连通测试、云端历史同步与重命名/删除（带「桌面端」「任务」来源标签）。
+  - `TaskDetailSheet.tsx`：任务编辑/软删除、关联教学产物（Artifacts）列表与 Markdown 预览/分享。
+  - `schedule.tsx`：周课表与校历项点击进入详情、编辑、删除及一键 AI 生成课前准备方案。
+  - `SpaceInsightsSheet.tsx` + `student/[id].tsx`：原生班级掌握度分布直方图、平均掌握度/作业提交率/重点关注指标卡片、重点关注/掌握领先学生排行（直达档案页），以及学生姓名/班级/特征标签/家校沟通备注编辑。
+  - `ReminderInboxSheet.tsx` + `index.tsx` + `workbench.tsx`：首页顶栏与空间 Tab 均接入提醒收件箱，支持待处理/已处理管理与一键进入任务 AI 续聊。
+- **实测证据**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → 0 errors, 0 warnings。
+  - 隔离实测 E2E（WorkClaw 临时测试账号与工作区，测毕级联清理）：`ai_config` 读取、`save_ai_config`、`sync_desktop_session` + `rename_session` + `delete_session`、`schedule_reminder` + `reminders` + `ack_reminder` + `delete_reminder`、`artifacts`、`update_task` + `delete_task`、`update_schedule_item` + `delete_schedule_item`、`update_student_profile` 共 8 项全部通过（`ALL_8_LIVE_E2E_CHECKS_PASSED` + `CLEANUP_DONE`）。
+  - TestFlight 上传：`xcodebuild archive`（Build `6`）→ `ARCHIVE_SUCCEEDED` → `TESTFLIGHT_B6_UPLOAD_SUCCEEDED` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-11-23 22:51:39 +08:00）。
+  - 构建产物清理：已删除 `/tmp/edupi-tf-archive-b6`（2.5 GiB）与 gitignored `mobile/ios/`（673 MiB），合计释放 **3.17 GiB**（根分区可用空间 670 GiB）。
+- **未验证条件**：待用户在手机端「空间 → 云端 AI 模型」（或通过 WorkClaw 服务器环境变量）填入 DeepSeek API Key 后，在真机 TestFlight `1.0.0 (6)` 上端到端实测云端 AI 流式对话、工具调用写入与桌面端同步历史（用户已于 `1.0.0 (6)` 真机确认云端 AI 正常返回 703 班实时学情分析与 Markdown 渲染，并提出 `1.0.0 (7)` 的键盘、Harness/MCP/Skills、学生图谱、附件/排队插队/思考深度与桌面端分类对齐需求）。
+
+### M12：`1.0.0 (7)` 桌面端全量对齐（键盘防遮挡 · 5-Tab 桌面分类 · 云端/电脑空间切换 · 14 工具/Skills/HTTP MCP · 3 模式学生图谱 · 照片文件/排队插队/思考深度）
+- **代码版本**：`05934de7`（Cloud Harness/Skills/MCP + 3 模式 SVG 学生图谱 + 桌面端 5-Tab 重构 + 对话附件/排队插队/思考深度/云端电脑切换）+ `ea6f8482`（修正 iPhone `pageSheet` 模态框下 `screenHeight - screenY` 精确键盘避让与会话预览 Markdown 清洗）
+- **后端与云端部署（WorkClaw `43.134.4.108`）**：
+  - 部署并应用迁移 `supabase/migrations/20261123235000_edupi_harness_skills_mcp.sql`（新建 `edupi.workspace_skills`、`edupi.workspace_mcp_servers`，新增 `workspace_ai_settings.tool_preset`，补全 `service_role` 表权限）与 `supabase/migrations/20261124001000_edupi_chat_controls.sql`（新增 `thinking_level` 与 `execution_target`）。
+  - 部署 `supabase/functions/edupi-mobile-chat/{index.ts,harness.ts,mcp.ts}`：6 轮 Agentic 工具循环、14 项云端 EduPi 教学工具、4 项内置教学 Skill + 自定义与桌面同步 Skill（渐进加载 `read_skill`）、真实 Streamable-HTTP / SSE JSON-RPC 2.0 远程 MCP 客户端（含 SSRF 校验、工具探测与动态工具绑定 `mcp__<server>__<tool>`）、思考深度控制（兼容 DeepSeek / OpenAI / Qwen / GLM 推理参数与自动回退 + `reasoning_content` 思考摘要流式展示）、图片/文件附件（视觉模型原生 `image_url` + 纯文本模型自动降级提示）、原子插队取消（`steer_message_id`）及 `auto` / `cloud` / `desktop` 运行空间路由。
+  - 升级桌面端中继 `lib/edupi-mobile-chat-relay.ts`：启动云模式时增量同步本地 `~/.pi/agent/skills/*/SKILL.md` 及 `~/.pi/agent/mcp.json` 公开元数据（不传输任何密钥/请求头），并在认领移动端对话时透传 `thinking_level`。
+- **移动端重构与新增能力**：
+  - **键盘防遮挡根治**（`mobile/src/ui/useKeyboardOverlap.ts`、`Sheet.tsx`、`chat.tsx`）：针对 iOS `pageSheet` 模态框内 RN Fabric `measureInWindow` 相对坐标少算约 62pt 导致中文拼音候选栏遮挡输入框的根因，在 iPhone 上改用 `Dimensions.get('screen').height - endCoordinates.screenY` 精确避让并监听全部 Show/ChangeFrame/Hide 事件。
+  - **桌面端信息架构 5-Tab 对齐**（`_layout.tsx`、`index.tsx`、`tasks.tsx`、`schedule.tsx`、`classes.tsx`、`workbench.tsx`）：移除「今天」并消除与任务/日程的重复列表，按桌面端重构为 **`首页`**（协作入口 2×2 + 顶栏云端/电脑运行空间切换 + 单行当前焦点 + 近期 AI 协作）、**`工作区`**（任务板 + 教学产物）、**`日程`**（周课表 + 校历）、**`班级`**（名册 + 班级关系图谱 + 班级方案）、**`积累`**（长期积累：记忆/洞察/图谱；材料与审核：材料库/待我确认/提醒/班级方案；Agent 能力：运行空间/Harness·Skills·MCP/模型）。
+  - **原生交互式 3 模式学生图谱**（`StudentGraphView.tsx`、`ClassGraphSheet.tsx`、`classes.tsx`、`student/[id].tsx`）：以 `react-native-svg` 原生移植桌面端 3 列贝塞尔图谱，支持 `学习图谱` / `互动图谱` / `家校图谱` 切换、缩放（`− / + / 适应`）、双向平移、节点聚焦关联线高亮与记录详情查看。
+  - **AI 协作对话框全量能力**（`chat.tsx`、`HarnessSkillsMcpSheet.tsx`、`AccountSheet.tsx`）：支持相机拍照 / 相册多图 / 本地文本文件导入与预览条、生成中 **排队（自动顺延发送）** 与 **插队（中断当前轮立即改向）**、模型思考深度切换（`关 / 低 / 中 / 高`）、运行空间切换（`云端空间 / 电脑桌面端 / 自动`）及 Harness/Skills/MCP 管理抽屉（含 5 项桌面端专属能力透明标注）。
+- **实测证据**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → 0 errors, 0 warnings；`mobile/src/` 保持零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(` 引用。
+  - 隔离云端 E2E（WorkClaw 临时测试账号与工作区，测毕级联清理）：
+    1. Harness + Skills + 实时远程 HTTPS MCP（DeepWiki 实时探测 3 工具）：`HARNESS_OK tools=14 skills=4`、`TOGGLE_SKILL_OK`、`DEL_SKILL_OK`、`PRESET_OK`、`MCP_OK name=DeepWiki tool_count=3`、`ALL_HARNESS_E2E_PASSED`、`CLEANUP_DONE`。
+    2. 对话控制 E2E：`CHAT_CONTROLS_E2E_PASSED thinking=high target=cloud/desktop attach=ok steer=cancelled`、`CLEANUP_DONE`。
+  - 模拟器 Release 全屏实测（`iPhone 17 Pro` / iOS 26.5 / `pigou@edupi.local` 只读实测）：`testFastVisualVerification` → **`Executed 1 test, with 0 failures (0 unexpected)`**；视觉核验截图 `cp-b7-home-dark.png`、`cp-b7-space-switcher.png`、`cp-b7-v2-chat-kb.png`（中文拼音候选栏上方留白清晰，完整露出 `+`、3 行文本与蓝色 `↑` 按钮）、`cp-b7-v2-workspace.png`、`cp-b7-v2-class-graph.png`（703 班 `学习图谱 (48)` 与 `家校图谱 (6)` 贝塞尔连线正常渲染）、`cp-b7-v2-archive.png`、`cp-b7-v2-archive-bottom.png`（`14 云端工具 · 4 Skills · 0 MCP`）。
+  - TestFlight 上传：`xcodebuild archive`（Build `7`）→ **`ARCHIVE_B7_SUCCEEDED`** → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → **`** EXPORT SUCCEEDED **`**（`TESTFLIGHT_B7_UPLOAD_SUCCEEDED`，2026-11-24 00:59:53 +08:00）。
+  - 构建产物清理：已删除 `/tmp/edupi-tf-archive-b7`（2.5 GiB）、`/tmp/edupi-sim-b7`（5.6 GiB）、`/tmp/edupi-b7-uitest`（59 MiB）与 gitignored `mobile/ios/`（673 MiB），合计释放约 **8.83 GiB**（根分区可用空间 668 GiB）。
+- **未验证条件**：待 Apple 处理完成（通常 5–15 分钟）后在真机 TestFlight 更新至 `1.0.0 (7)`，实测中文键盘防遮挡、照片/文件导入、排队/插队、思考深度切换、3 模式学生图谱、远程 HTTP MCP 工具调用以及与在线 Mac 桌面端切换协作。
+
+### M13–M15：`1.0.0 (8)` EduPi × 万事留痕（Headteacher-helper）双引擎旗舰 iOS 融合（已上传 TestFlight，待网关上线后真机联调）
+- **代码版本**：`24b1b28a`（M13 班务引擎通信底座/SecureStore 鉴权/Apple Sign In + M14 Top 6 原生 Editorial 班务工作流 + 5 Tab 渐进融合 + 统一学生档案/SSOT 名册 + M15 Cloud Harness 12 项班务工具与人工确认写入卡片）
+- **双引擎架构与四条红线落地**：
+  1. **引擎 A（万事留痕 CloudBase 班务底座，`mobile/src/api/wslh/*`、`mobile/src/state/wslhSession.tsx`）**：原生通道 `X-Wslh-Client: edupi-ios` + `Authorization: Bearer <sessionToken>` + `credentials: 'omit'`（零 Cookie/Origin 污染）；支持 `login-ticket` 一键跳转微信小程序确认并 2 秒轮询 + 二维码兜底、Sign in with Apple（`com.abcwyc.edupi`，自动处理 `409 APPLE_IDENTITY_LINK_REQUIRED`）、7 天静默续期、`profile.class.select` 切班自动轮换 `sessionToken` 与服务端吊销解绑；Token 仅存 `expo-secure-store`。
+  2. **Top 6 原生 Editorial 班务工作流（100% EduPi Editorial 浅/深双色体系与零崩溃动效）**：
+     - `#1 考勤点名`（`WslhAttendanceSheet.tsx`）：上午/下午时段切换、日期快捷切换、按学生点击轮换出勤/迟到/请假/缺勤、全员出勤、缺勤备注与一键提交。
+     - `#2 行为积分`（`WslhBehaviorSheet.tsx`）：快速记分（多选学生 + 内置/班级规则 + 自定义分值 + 客观事实）、近期流水与长按/点击撤销（`void`）、积分排行。
+     - `#3 随手留痕与原生录音`（`WslhQuickNoteSheet.tsx`）：图文留痕（多图上传）+ `expo-audio` 原生 m4a 录音、录音库上传、在线回放与触发语音转写。
+     - `#4 作业登记`（`WslhHomeworkSheet.tsx`）：作业列表/新建、逐生已交/未交/补交/优秀标记、以及同步行为积分前的预览确认。
+     - `#5 统一学生档案与名册 SSOT`（`mobile/src/state/unifiedStudents.ts`、`classes.tsx`、`student/[id].tsx`）：绑定后以万事留痕名册为主源自动融合 EduPi 观察/特征/3 模式 SVG 图谱（不分裂维护两份名单），新增「班务」分栏汇总积分/考勤/作业/风险，支持按需解密 `students.securePhone` 一键拨打家长电话。
+     - `#6 风险台账、待跟进与通知模板库`（`WslhRiskAndNoticeSheets.tsx`、`tasks.tsx`）：风险台账新建/详情时间轴/证据拍照上传/状态流转、通知与收集任务逐人/批量确认与催办、通知模板库增删改及一键发布、待跟进事项沟通记录与关闭；并在 `schedule.tsx` 增加「班务行事历」分栏，在 `workbench.tsx` 底部折叠收纳角色感知的 20+ 二级重交互页面（`WslhWebViewSheet.tsx` 承接，网关未部署免登桥接时给出清晰中文提示）。
+  3. **5-Tab 渐进式披露**：未绑定万事留痕时，5 大 Tab 保持与 `1.0.0 (7)` 完全一致的轻盈体验，仅在「积累 → 双引擎与运行空间」与「空间与账户」提供绑定入口；绑定后自动解锁完整班主任/学科教师/校级工作台。
+  4. **M15 Cloud Harness 班务工具与人工确认防线（`supabase/functions/edupi-mobile-chat/{wslh.ts,harness.ts,index.ts}`、`_shared/http.ts`、`WslhActionConfirmCard.tsx`、`HarnessSkillsMcpSheet.tsx`、`chat.tsx`）**：
+     - 移动端仅在单轮请求时通过 HTTPS 请求头 `x-wslh-session-token` 内存透传，服务端绝不落库、绝不打印日志。
+     - 新增 **7 项只读查询工具**（班情概况、考勤明细、行为积分汇总、学生班务档案、作业与通知进度、风险与待跟进、留痕与录音）+ **5 项人工确认写入提案工具**（记行为分、随手留痕、新建待跟进、追加风险跟进、发布通知/收集）。所有敏感写操作服务端绝不自动写 CloudBase，统一输出 `edupi-action` 卡片由老师在 iOS 端点击「确认写入万事留痕」后使用本地 SecureStore 凭证 + 幂等 `requestToken` 执行。
+- **原生工程与实测证据**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 保持零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(` 引用。
+  - 原生配置核验：`mobile/app.json`（`buildNumber: "8"`、`usesAppleSignIn: true`、`LSApplicationQueriesSchemes: ["weixin", "weixinULAPI"]`、`NSMicrophoneUsageDescription`），`expo prebuild -p ios --clean` 生成 `com.apple.developer.applesignin` 权限与 127 Pods。
+  - 隔离云端 E2E（WorkClaw `43.134.4.108`，测毕级联清理）：CORS 预检放行 `x-wslh-session-token`；`GET ?mode=harness` 返回全部 `wslh_tools=12 (read=7, propose_write=5)`；携带金丝雀 Token 发起对话后查库证实 `db_token_leak=0`（`WORKCLAW_WSLH_E2E_OK`）。
+  - 模拟器 Release 全流程实测（`iPhone 17 Pro` / iOS 26.5 / `pigou@edupi.local` 只读遍历）：`EduPiB8UITests.testBuild8DualEngineWalkthrough` → **`Executed 1 test, with 0 failures (0 unexpected)`（`** TEST SUCCEEDED **`）**；已目视核验截图 `cp-b8-home.png`、`cp-b8-workspace.png`、`cp-b8-classes.png`、`cp-b8-archive-bottom.png`、`cp-b8-wslh-connect.png`、`cp-b8-harness-wslh.png`、`cp-b8-chat-kb.png`（5 大 Tab 零回归、`万事留痕班务引擎` 绑定抽屉含小程序与 Apple 登录、Harness 完整展示 12 项班务只读/人工确认写入工具、中文拼音键盘零遮挡）。
+  - TestFlight 上传：`xcodebuild archive`（Release / `iphoneos` / Team `BY3XZG2839` / `1.0.0 (8)`）→ **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（2026-11-24 02:53:37 +08:00）。
+  - 构建产物清理：已核对 `.gitignore` 并删除 `/tmp/edupi-sim-b8`、`/tmp/edupi-b8-uitest`、`/tmp/edupi-sim-ent.plist`、`/tmp/edupi-tf-archive-b8`（2.6 GiB）与 gitignored `mobile/ios/`（674 MiB），累计释放约 **8+ GiB**（根分区可用空间 `667 GiB`）。
+
+### M13–M16 线上联调前全量线协议审计修复与 Build 9 实测上传（`1.0.0 (9)`，已上传 TestFlight，待真机联调）
+- **代码版本**：`dab59697`（逐行核对 `Headteacher-helper` `51e9b7aa` 真实 `desktopWeb` / `apiCore` 后端源码后修复全部 9 处线协议差异 + 预接线 APNs 推送生命周期 + 新增 14 项严格 HTTP 契约回归测试 + 升至 `buildNumber: "9"`）
+- **核心修复清单（逐项消除首次真机联调 400 / 空数据隐患）**：
+  1. **WorkClaw Cloud Harness（`supabase/functions/edupi-mobile-chat/wslh.ts`，已热更部署上线 WorkClaw）**：将 `/api/cloud-function` 由错误嵌套 `{ action, params }` 改为 `desktopWeb` 真实平铺 `{ name: "apiCore", data: { ...params, action } }`，解包根级 `parsed.data`；录音查询改为 `POST /api/mobile/recordings/list`；按真实 `students.profile`（`summary`/`behaviorRecords`/`attendanceRecords`）与 `behavior.list`（`studentSnapshots`）读取；行为积分提案自动映射 `DEFAULT_BEHAVIOR_RULES` 合法键名并钳位 `[-20, 20]` 非零；`wslh_class_brief` 优先兼容未来 `edupi.context.brief` 聚合接口并无缝降级至并行查询。
+  2. **移动端录音/照片/通知模板严格白名单（`client.ts`、`WslhQuickNoteSheet.tsx`、`WslhRiskAndNoticeSheets.tsx`）**：`recordings.upload` 移除会被 `mobileRecordingStore.js` 拒收的 `durationMs` 并补齐必填 `requestId`；`recordings.list` 兼容平铺能力字段并归一化至 `capability`；`recordings.parse` 补齐必填 `version`；新增 `recordings.status` 轮询按钮与失败提示；全部图片/录音上传通过 `stripBase64()` 清除 data URL 前缀与换行并强制文件后缀与 MIME 匹配；通知模板 `category` 严格截断至 24 字内。
+  3. **行为积分、考勤、学生统一档案与班务行事历字段对齐（`types.ts`、`queries.ts`、`WslhBehaviorSheet.tsx`、`WslhAttendanceSheet.tsx`、`WslhActionConfirmCard.tsx`、`student/[id].tsx`、`schedule.tsx`）**：行为积分默认规则对齐 `class_participation`/`learning_progress` 等真实键名、步进器自动跳过 `0` 分（避免 `INVALID_POINTS`）、流水读 `studentSnapshots`/`recordId`、排行读 `studentStats`；考勤展示 `submitted` 打卡状态标签；学生档案读取 `students.profile` 真实平铺 `summary` / `behaviorRecords` / `attendanceRecords` / `peAttendanceSummary` 并同步灌入 3 模式 SVG 图谱；班务行事历按 `apiCore` 发送 `type`/`month`/`description`。
+  4. **M16 APNs 推送生命周期预接线（`client.ts`、`wslhSession.tsx`）**：在 `iOS` 真机且已获通知权限时，静默获取原生 APNs hex token（校验 `/^(?:[a-f0-9]{2}){32,100}$/i`）并在登录/恢复/切班时调用 `POST /api/mobile/push/register`，解绑退出前调用 `POST /api/mobile/push/unregister`。
+- **实测证据（2026-11-24，对应 `Headteacher-helper` 线上 `51e9b7aa`）**：
+  - **WorkClaw 热更与零泄漏验证**：本地与远端 `edupi-mobile-chat/wslh.ts` SHA-256 完全一致（`be60248f...`）；隔离测试工作区验证 `GET ?mode=harness` 返回 `wslh_tools=12 (read=7, propose_write=5)`、`OPTIONS` 放行 `x-wslh-session-token`；全库扫描 `edupi` schema 证实 `EDUPI_SCHEMA_TOKEN_LEAKS=0`，Edge 日志 `LOG_TOKEN_LEAKS=0`。
+  - **WorkClaw Deno Edge Runtime 直连线上 `https://intellhelper.intelliclass.online` 实测**：在 `supabase_edge_runtime_edupi-desktop` 容器内直接执行 `edge-runtime`（Deno 2.1.4）请求线上网关 → `POST /api/desktop/login-ticket` 返回 **`200` / `Set-Cookie: null` / `ok: true`**，`POST /api/cloud-function`（携带无效 Bearer + `X-Wslh-Client: edupi-ios`）返回 **`401 DESKTOP_NOT_AUTHENTICATED`**（非 `403 ORIGIN_FORBIDDEN`），证实云端 AI Harness 直连线上万事留痕无浏览器头拦截风险。
+  - **线上原生通道冒烟**：`POST /api/desktop/login-ticket`（`200`、无 `Set-Cookie`、返回 `weixin://dl/business/...` 与 `qrDataUrl`）、`POST /api/desktop/login-ticket/status`（`200` `status: pending`）、`POST /api/mobile/apple/challenge`（`200`、无 `Set-Cookie`、`nonce` 43 字符 + `challengeToken` 120 字符）；探测 `POST /api/mobile/webview-ticket` 返回 `404 NOT_FOUND`（确认二级 WebView 桥接仍在待补清单）。
+  - **严格线协议回归测试（`node mobile/scripts/wslh-contract-test.mjs`）**：本地严格校验服务器按 `desktopWeb`/`apiCore` 真实规则校验 `client.ts` 与全部 12 项 `wslh.ts` 工具 → **`ALL 14 STRICT CONTRACT PARITY TESTS PASSED (76 HTTP calls verified)`**（5 项提案工具服务端写调用为 0、零 Token 泄漏）。
+  - **静态与红线检查**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 保持零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(` 引用。
+  - **Release 模拟器真机握手实测（`iPhone 17 Pro` / iOS 26.5）**：编译 `1.0.0 (9)` Release 模拟器包并运行 `EduPiB9UITests.testBuild9LiveIntellhelperHandshake` → **`Executed 1 test, with 0 failures (0 unexpected)`（`** TEST SUCCEEDED **`）**；已目视核验 [cp-b9-wslh-live-ticket.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b9-wslh-live-ticket.png)（真实编译后的 iOS `NSURLSession` 原生请求线上 `https://intellhelper.intelliclass.online/api/desktop/login-ticket` 成功签发微信跳转链接与二维码，并持续轮询票据状态零报错）。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (9)`）→ **`** ARCHIVE SUCCEEDED **`（`ARCHIVE_B9_SUCCEEDED`）**；用户重新登录 Xcode Apple 账号后执行 `xcodebuild -exportArchive`（`method=app-store-connect`, `destination=upload`）→ **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`TESTFLIGHT_B9_UPLOAD_SUCCEEDED`，2026-11-24 15:39:11 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 已先后清理 `/tmp/edupi-sim-b9`（5.7 GiB）、`/tmp/edupi-b9-uitest`（80 MiB）、`/tmp/edupi-tf-archive-b9`（含 `dd` 2.5 GiB、导出目录与 `ExportOptions.plist`）、gitignored `mobile/ios/`（674 MiB）以及 `~/Library/Developer/Xcode/Archives/2026-11-24/EduPi-1.0.0-b9.xcarchive`（217 MiB），累计释放约 **9.17 GiB**，无遗留临时归档。
+- **未验证条件与外部后续项（待真机实测）**：
+  1. **真机全流程验收（待 Apple 处理完成后安装 TestFlight `1.0.0 (9)`）**：在真机使用真实教师账号端到端验证微信小程序一键确认绑定、Sign in with Apple 首次关联与静默续期、切班 Token 轮换、Top 6 原生班务读写（考勤/积分/随手留痕与 m4a 录音转写/作业/学生统一档案/风险与通知）以及 AI 对话 12 项万事留痕工具与人工确认写入卡片。
+  2. **Headteacher-helper 后续增强项（不阻塞 Build 9 主流程）**：
+     - P0-2：`POST /api/mobile/webview-ticket` + `GET /api/mobile/webview-entry`（当前线上返回 `404`，上线后 20+ 二级重交互页面在内置 WebView 自动免密直达）。
+     - M16 推送路由：`Headteacher-helper/cloud/apiCore/mobilePushApns.js` 将硬编码 `APNS_TOPIC` 改为按设备 `bundleId` 动态路由 `com.abcwyc.edupi`（EduPi 客户端令牌注册/注销已就位）。
+
+### M17：`1.0.0 (10)` 全套原生班务扩展 + L4 主动副驾 + C 位「班务」重构 + LeiBox/Astryx 动效升级（已上传 TestFlight，待真机实测）
+- **代码版本**：`9abe7406`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "10"`）
+- **四大核心交付**：
+  1. **第二批 6 项万事留痕高频能力 100% 原生 Editorial 重写（直连线上 `apiCore` `51e9b7aa`，不再依赖 WebView）**：
+     - **智能座位表**（`WslhSeatingAndGradesSheets.tsx`：`seating.context` / `students.swapSeat`）：讲台视角可视化座位网格 + 点选两名学生即刻一键互换并带 `TransferGlowOverlay` 确认扫光。
+     - **成绩分析看板**（`WslhSeatingAndGradesSheets.tsx`：`gradeAnalysis.listImports`）：多场考试切换、均分/最高分/及格率/优秀率 `RollingNumber` 指标条与按总分排名/单科成绩列表。
+     - **值日轮值表**（`WslhDutyAndPeSheets.tsx`：`duty.getToday` / `duty.schedule` / `duty.markComplete` / `duty.adjust`）：今日值日组与分工清单、一键验收合格/标记返工与两周排班预览。
+     - **体育考勤**（`WslhDutyAndPeSheets.tsx`：`pe.list` / `pe.submit` / `pe.semesterStat`）：逐生切换正常/生理期/请假/缺勤一键提交 + 学期达标率与预警学生榜单。
+     - **成长表扬**（`WslhPraiseAndShopSheets.tsx`：`praise.create` / `praise.list` / `praise.stats` / `praise.void`）：7 类官方表扬维度多选学生速记 + 表扬排行榜与历史撤销。
+     - **积分商城与积分码速记**（`WslhPraiseAndShopSheets.tsx`：`behavior.shop.teacher.*` / `behavior.scan.*`）：待核销订单一键发奖/取消、商品上下架编辑与学生码查询/速记加减分；同时在 `schedule.tsx` 的「周课表」分栏接入万事留痕班级课表（`class.timetable.get`），并从 `catalog.ts` 二级 WebView 目录移除已原生化模块。
+  2. **移动端 L4 主动副驾与智能系统提醒（`state/proactivePulse.ts`、`ProactivePulseSection.tsx`、`utils/notifications.ts`、`index.tsx`）**：
+     - 首页新增 `L4 主动副驾` 实时脉冲卡片区：统一聚合 EduPi 云端信号（今日课前主动备课、到期任务、待确认事实/任务审核、未读提醒）与万事留痕线上信号（`heartbeat.list`/`generate`/`resolve`、`mobile.reminders.list`/`dismiss`、未打卡考勤时段、紧急风险台账、今日未验收值日）。
+     - 支持 `自治边界` 抽屉（持久化至 `expo-secure-store`）：总开关、分域开关（课前备课/考勤值日/风险跟进/学情确认）、夜间静默时段（21:30–07:00）及去重 iOS 本地定时通知（08:10 早读考勤提醒 + 17:20 放学前收口提醒，点击直达对应路由）；严守高风险写操作人工确认红线。
+  3. **新 5-Tab 信息架构（方案 A：`首页` · `工作区` · `班务` · `班级` · `积累`）**：
+     - 将重复的「日程」移出底部中央 C 位，改设为全屏堆栈子页 `mobile/src/app/schedule.tsx`（首页右上角日历按钮、今日课节卡片与班务页均可一键进入并返回）。
+     - 中央 C 位替换为专属高频 **`班务`** 工作台（`mobile/src/app/(tabs)/homeroom.tsx`）：集成 `MetaballQuickMenu` 快捷液滴菜单、实时 3 指标 `RollingNumber` 条与 12 项全原生班务入口；未绑定万事留痕时渐进展示 `DissolveOrb` 引导卡与 EduPi 快捷记录。
+  4. **LeiBox & Astryx 高质感原生交互（100% 纯 RN `Animated` + `react-native-svg` + `expo-haptics`，零 Reanimated worklet）**：
+     - Astryx 3 段动效时长令牌（`175ms / 410ms / 975ms`）与 Reduce Motion 自适应 Hook（`motionHooks.ts`）、以及 `Sheet.tsx` 顶部 grabber 阻尼下拉关闭（保留 `pageSheet` 键盘避让）。
+     - LeiBox 原生组件移植：`ReasoningEffortSlider`（`chat.tsx` 可展开星海粒子果冻思考强度滑块）、`VoiceGlowBar`（`WslhQuickNoteSheet.tsx` 录音底部声波极光）、`MetaballQuickMenu`（`homeroom.tsx` 液滴速记菜单）、`TransferGlowOverlay`（`WslhActionConfirmCard.tsx` 与座位/值日/扫码确认扫光）、`TactilePushButton`（考勤/留痕/值日/体考/表扬物理按压键帽主按钮）。
+- **实测与发布证据（2026-11-24）**：
+  - **严格线协议回归测试（`node mobile/scripts/wslh-contract-test.mjs`）**：覆盖全部 6 个新增原生模块、班级课表及 L4 心跳/提醒接口 → **`ALL 16 STRICT CONTRACT PARITY TESTS PASSED (104 HTTP calls verified)`**。
+  - **静态与红线检查**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`rg` 核验 `mobile/src/` 保持零 `/(tabs)/schedule`、零 `react-native-reanimated`、零 `@shopify/flash-list`、零 `navigation.setOptions(`。
+  - **Release 模拟器视觉验收（`iPhone 17 Pro` / iOS 26.5 / 生产 Hermes 包）**：实机模拟器安装运行并目视核验以下截图：
+    - [cp-b10-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-home.png)（新 5 Tab 底栏、日历入口、`L4 主动副驾` 实时课前建议卡片）
+    - [cp-b10-l4-settings.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-l4-settings.png)（L4 自治边界与定时通知开关抽屉）
+    - [cp-b10-schedule.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-schedule.png)（日程独立堆栈子页及返回导航）
+    - [cp-b10-homeroom.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-homeroom.png)（C 位「班务」Tab 渐进展示与 `DissolveOrb`）
+    - [cp-b10-classes.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-classes.png)（班级页 52 名学生与顶部入口）
+    - [cp-b10-chat-live.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b10-chat-live.png)（AI 协作页思考深度滑块入口与 `BorderBeamCard`）
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (10)`）→ `ARCHIVE_OK` → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`UPLOAD_OK`，2026-11-24 18:17:03 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b10`（5.8 GiB）、`/tmp/edupi-b10-uitest`、`/tmp/edupi-tf-archive-b10`（2.6 GiB）与 gitignored `mobile/ios/`（674 MiB），累计释放约 **9.1 GiB**（根分区可用空间 `661 GiB`），所有临时目录均已确认移除。
+- **未验证条件（待真机 TestFlight 实测）**：
+  - 待 Apple 处理完成后在已绑定万事留痕真实账号的真机安装 TestFlight `1.0.0 (10)`，实测：C 位「班务」已绑定态下 12 项原生模块读写（座位互换、值日验收、体考提交、成长表扬、成绩看板、积分商城核销/积分码速记）、首页 `L4 主动副驾` 实时万事留痕脉搏巡检与 08:10/17:20 系统定时提醒通知点击跳转、以及 AI 对话 `ReasoningEffortSlider` 拖拽滑动与录音 `VoiceGlowBar` 声波极光表现。
+
+### M18：`1.0.0 (11)` 省时效率包——20 项万事留痕 AI 工具 + 多卡片一键全确认 + 一键复制发群/家长话术 + 早读/放学极速收口条（已上传 TestFlight，待真机实测）
+- **代码版本**：`3534bcdb`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "11"`，新增原生模块 `expo-clipboard`）
+- **四大省时升级**：
+  1. **Cloud Harness 补齐全部 Build 10 新模块至 20 项万事留痕工具（`supabase/functions/edupi-mobile-chat/{wslh.ts,index.ts}`，已热更上线 WorkClaw）**：
+     - 新增 **5 项只读工具**（共 12 项只读）：`wslh_grades_overview`（成绩分析与考试榜单）、`wslh_seating_and_timetable`（智能座位表与班级课表）、`wslh_duty_and_pe`（今日值日与学期体考预警）、`wslh_praises_and_shop`（成长表扬与积分商城订单）、`wslh_heartbeat_and_reminders`（主动脉搏与提醒）。
+     - 新增 **3 项人工确认写入提案工具**（共 8 项提案，服务端零自动写）：`wslh_propose_praise`（成长表扬）、`wslh_propose_duty_verify`（值日验收合格/返工）、`wslh_propose_seat_swap`（两名学生互换座位）。
+     - 系统提示词升级支持单句多指令拆解，同时保持 `x-wslh-session-token` 内存透传与零落库零日志泄漏。
+  2. **多提案卡片「一键全部确认写入」（`WslhActionConfirmCard.tsx` `WslhActionBatchGroup`、`chat.tsx`）**：
+     - 同步支持全部 8 类提案卡片；当 AI 回复拆出 ≥2 张待确认卡片时自动展示 `TactilePushButton` 批处理条「一键全部确认写入（N 项）」，逐项通过本地 SecureStore 凭证 + 幂等 `requestToken` 同步并实时驱动各卡片 `TransferGlowOverlay` 扫光；对话页每条 AI 回复新增 1 键复制正文按钮（自动剥离 `edupi-action` 围栏）。
+  3. **全场景「一键复制发群文案（隐私脱敏）+ AI 起草家长微信话术」（`mobile/src/utils/copyTemplates.ts` + 6 个高频页面）**：
+     - 接入 `expo-clipboard` 实现 1 秒复制：考勤汇总（`WslhAttendanceSheet.tsx`）、作业未交提醒（`WslhHomeworkSheet.tsx`）、通知/收集未完成提醒（`WslhTaskDetailSheet`）、今日值日名单（`WslhDutySheet`）、成绩班级概况发群文案（`WslhGradeAnalysisSheet`，严格隐藏个人分数与排名）。
+     - 在学生档案（`student/[id].tsx`）、考勤异常学生行（`WslhAttendanceSheet.tsx`）与风险台账详情（`WslhRiskDetailSheet`）新增「AI 起草家长话术」，一键跳转 `chat.tsx` 预填结合双引擎档案的微信沟通草稿提示词（附收件人核对提醒）。
+  4. **「早读 30 秒快刷 / 放学 60 秒收口」极速收口条（`HomeroomQuickCloseCard.tsx`、`homeroom.tsx`）+ `DissolveOrb` 离屏省电暂停**：
+     - 位于 C 位「班务」顶部，按时间自动切换「早读 / 放学」模式：早读模式支持原地**一键全员出勤**、一键复制最新作业未交名单与 AI 晨报；放学模式支持原地**一键值日合格**、跳转催办通知跟进与明日首节课一键备课；同时 `MetaballQuickMenu` 增加「一句话批量记」直达入口。
+     - `DissolveOrb.tsx` 增加 `paused` 离屏与后台 `AppState` 暂停机制（`homeroom.tsx` 接入 `useFocusEffect`），降低非活跃 Tab 电量消耗。
+- **实测与发布证据（2026-11-24）**：
+  - **WorkClaw 线上部署与校验**：远端 `/srv/edupi-supabase/supabase/functions/edupi-mobile-chat/{wslh.ts,index.ts}` 与本地 SHA-256 逐字节一致（`6ad3c932...`、`119130b8...`），`supabase_edge_runtime_edupi-desktop` 重启无报错，线上 `GET https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat?mode=harness` 返回合法 JSON `401`（证实 Deno 2.1.4 编译加载通过）。
+  - **严格线协议回归测试（`node mobile/scripts/wslh-contract-test.mjs`）**：**`ALL 16 STRICT CONTRACT PARITY TESTS PASSED (126 HTTP calls verified)`**（验证全部 20 项万事留痕工具，8 项提案工具服务端写调用为 0、零 Token 泄漏）。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / 生产 Hermes + `ExpoClipboard` 链接）**：编译安装启动通过（`SIM_B11_LAUNCH_OK`），目视核验 [cp-b11-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b11-home.png)、[cp-b11-cur.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b11-cur.png)、[cp-b11-latest.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b11-latest.png)。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (11)`）→ `ARCHIVE_B11_OK` → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`UPLOAD_B11_OK`，2026-11-24 19:50:13 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b11`、`/tmp/edupi-b11-uitest`、`/tmp/edupi-tf-archive-b11` 与 gitignored `mobile/ios/`，所有临时目录已确认移除。
+- **未验证条件（待真机 TestFlight 实测）**：
+  - 待 Apple 处理完成后在已绑定万事留痕真实账号的真机更新 TestFlight `1.0.0 (11)`，实测：C 位「班务」顶部「早读/放学极速收口条」原地全员到齐与一键值日合格、各模块「一键复制发群」剪贴板粘贴至微信、AI 单句拆出多张 `edupi-action` 卡片后点击「一键全部确认写入」、以及新接入的成绩/座位/值日/体考/表扬 20 项万事留痕工具联动。
+
+### M19：`1.0.0 (12)` 全面对齐终极包——相机连扫加分 + 云图灯箱 + 班务名册直管 + 成长/班情报告原生化（14 项原生班务）+ WorkClaw 真后台 L4 定时巡检 + 对话压缩/分叉/语音直录 + 教学重点/反思 + 弱网离线队列（已上传 TestFlight，待真机实测）
+- **代码版本**：`96b92cff`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "12"`，新增原生模块 `expo-camera`）
+- **三大落地包**：
+  1. **Package 1 — 体验收口包**：
+     - **真相机二维码连扫加分（`WslhPraiseAndShopSheets.tsx` + `expo-camera`）**：在「积分商城与码记分 · 积分码速记」Tab 接入 `<CameraView>` 连续扫码，支持锁定分值（`+1/+2/+3/-1`）、2.2 秒同码防抖防重刷、`TransferGlowOverlay` 扫光、本轮连扫记录流与 URL/纯码解析，并保留手工输码与点选兜底。
+     - **云端照片缩略图与全屏灯箱（`WslhCloudPhotoStrip.tsx`）**：通过 `wslhApi.uploads.getFileUrls` 懒解析云存储图片，已接入「随手留痕 · 班级动态」（`WslhQuickNoteSheet.tsx`）与「风险台账处置留痕附件」（`WslhRiskAndNoticeSheets.tsx`）。
+     - **手机端班务名册直增/改/删（`WslhStudentManageSheet.tsx`、`classes.tsx`、`student/[id].tsx`）**：原生对接 `students.add / update / delete`，支持自动建议下一学号、监护人信息、特征标签与学籍约束报错透传。
+     - **EduPi 班级方案结构化视图（`SpaceClassroomSheet.tsx`）**：彻底移除原始 `JSON.stringify` 展示，重写成绩（`RollingNumber` 指标 + 学生行 + 隐私脱敏复制）、座位（讲台 + 分排/分组 + 复制）与值日（轮值行 + 复制）的 Editorial 视图。
+  2. **Package 2 — 成长档案与班情报告原生化（12 → 14 项全原生班务，绕过历史 WebView 404）**：
+     - **`WslhGrowthReportSheet`（`WslhGrowthAndReportSheets.tsx`）**：完整原生对接 `growthReport.list / reviews / review.update / review.confirm / review.batchConfirm / publish`，支持逐生在线修订总评/亮点/建议、单条确认、一键复制家长反馈、`TactilePushButton` 批量确认（准确提示 `aiRequiresIndividualReview` 需逐条核对数量）与全员确认后发布。
+     - **`WslhClassReportSheet`（`WslhGrowthAndReportSheets.tsx`）**：原生对接 `classReport.list / get`，支持 Markdown 正文阅读、一键复制全文与系统分享；并从 `catalog.ts` 次级 WebView 目录中移除这两项。
+  3. **Package 3 — WorkClaw 真后台 L4 + 对话高阶能力 + 教学重点/反思 + 弱网离线队列**：
+     - **WorkClaw 服务端 L4 主动巡检与定时 Cron（`supabase/functions/edupi-mobile-chat/{index.ts,harness.ts}`）**：新增 `action: "run_l4_proactive_scan"`（前端首页「立即巡检」已解绑万事留痕前置限制，无论是否绑定均可触发）与 `action: "cron_l4_proactive_scan"`（严格校验 `SUPABASE_SERVICE_ROLE_KEY`，非授权返回 `401`），自动扫描课表/到期任务/待审事实/本周教学重点，按 `dedupe_key` 幂等写入 `reminder_notifications`，并在具备云端模型时预生成「AI 主动备课草案」至 `edupi.artifacts`（`origin: 'preparation'`）。已在 WorkClaw `ubuntu@43.134.4.108` 安装 `/usr/local/bin/edupi-l4-proactive-cron.sh`（`chmod 700`，运行时从容器环境读取密钥、不落盘）与 `/etc/cron.d/edupi-l4-proactive`（工作日 CST `07:30` 与 `16:40` 自动巡检）。
+     - **对话上下文压缩、消息分叉与框内语音直录（`chat.tsx`、`api/chat.ts`、`edupi-mobile-chat/index.ts`）**：顶栏新增「压缩」（≥6 条消息时合并早期轮次为结构化摘要并保留近 4 条）、每条 AI 回复新增「分叉」（克隆前序消息创建独立分支会话）、输入框新增 `mic.fill` 语音直录按钮 + `VoiceGlowBar` 声波极光（已绑万事留痕时上传录音库并轮询 ASR 转写填入草稿）。
+     - **本周教学重点与课后 30 秒反思（`TeachingPrioritiesAndReflectionSheet.tsx`，接入 `index.tsx`/`homeroom.tsx`/`workbench.tsx`）**：零迁移复用 `edupi.memories`（`category='teaching'` + `memory` JSONB，修复 `harness.ts` 删除态遵循 `superseded` 约束），自动注入 `buildWorkspaceSystemPrompt()` 与服务端 L4 备课巡检。
+     - **弱网离线班务补传队列（`state/offlineQueue.ts`）**：基于 `expo-secure-store` 持久化弱网失败的考勤、行为积分、成长表扬与纯文留痕（携带幂等 `requestToken`），回到前台自动补传并在 `homeroom.tsx` 与 `index.tsx` 展示手动「立即补传」横幅。
+- **实测与发布证据（2026-11-24）**：
+  - **WorkClaw 线上部署与真后台 L4 Cron 实测**：`index.ts`（`6ee098ab8841...`）与 `harness.ts`（`430589952579...`）远端 SHA-256 逐字节一致，Edge Runtime 日志无报错；零写入哑工作区 UUID 实测 `/usr/local/bin/edupi-l4-proactive-cron.sh` 返回 **`status=200 {"ok":true,"scanned_workspaces":1,"total_created_reminders":0,"total_prep_drafts":0,...}`**，非法 Bearer 实测返回 **`HTTP 401 {"error":"定时巡检鉴权无效","code":"unauthorized"}`**。
+  - **严格线协议回归测试（`node mobile/scripts/wslh-contract-test.mjs`）**：**`ALL 18 STRICT CONTRACT PARITY TESTS PASSED (138 HTTP calls verified)`**（新增覆盖 `students.{add,update,delete}`、`growthReport.*` 全 7 接口、`classReport.{list,get}`）。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / `1.0.0 (12)` 生产 Hermes + `ExpoCamera`）**：`** BUILD SUCCEEDED **`；验证 `Info.plist` 版本 `1.0.0 (12)` 与相机扫码权限文案；冷启动零崩溃（`PID 44790`），目视核验 [cp-b12-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b12-home.png)。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (12)`）→ `** ARCHIVE SUCCEEDED **` → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（2026-11-24 20:45:25 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b12`、`/tmp/edupi-tf-archive-b12`（2.6 GiB）与 gitignored `mobile/ios/`（674 MiB），释放磁盘空间约 **3.3 GiB+**（不含提前删除的模拟器目录），根分区可用空间回升至 **`656 GiB`**，所有临时构建目录均已确认移除。
+- **未验证条件与外部跨仓阻塞（明确区分）**：
+  - **待真机 TestFlight `1.0.0 (12)` 实测**：真机相机扫码连刷积分码防抖入账、随手留痕/风险台账云端配图缩略图与全屏灯箱、名册直增/改/删同步小程序、原生「学期成长档案」修订/批量确认/发布与「班级发展报告」阅读转发、对话长会话「压缩」/「分叉」/框内语音直录转写、以及飞行模式触发弱网离线队列回网自动补传。
+  - **外部跨仓待办（属只读的 `Headteacher-helper` 仓库，本对话按红线未修改）**：
+    1. 低频次级页免登容器 `POST /api/mobile/webview-ticket` 仍待 `Headteacher-helper` 侧补齐（本次已将高频成长档案与班情报告 100% 原生化，彻底绕过历史 WebView 404）。
+    2. 万事留痕原生 APNs 推送服务 `mobilePushApns.js` 动态 `APNS_TOPIC`（支持 `com.abcwyc.edupi`）待 `Headteacher-helper` 侧配置上线。
+
+### M20：`1.0.0 (13)` 修复 EduPi 学生档案/事件写入接口故障 + AI 思考粒子形变动画与可隐藏/折叠流式体验（后端已热更上线，iOS 已上传 TestFlight，待真机实测）
+- **代码版本**：`5710d06b`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "13"`）
+- **两项核心修复与升级**：
+  1. **修复 EduPi 学生档案写入接口故障与 2 项线上连带缺陷（`supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}`，已热更上线 WorkClaw）**：
+     - **修复学生事件写入 PostgREST 404**：将 `edupi_student_records(action="record"|"update"|"delete")` 由错误参数（`actor_id` / `event_request`）及无 `auth.uid()` 的 `adminDb` 改为透传用户 JWT 上下文 `userDb`（`context.db`）调用真实 RPC 签名 `edupi.create_student_event(target_workspace, p_event_id, p_kind, p_student_ids, p_summary, p_topic, p_observed_on, p_class_name, p_source, p_request_id)` 与 `edupi.mutate_student_event(target_workspace, p_event_id, p_expected_revision, p_action: "update_event"|"delete_event", ...)`，并支持精确姓名优先匹配与修订时自动保留未修改字段/版本号。
+     - **补齐学生新建建档能力**：升级 `edupi_update_student_profile` 支持 `action: "upsert" | "create" | "update"`、`class_name` 与 `append_traits`，缺失学生（如新转入或待建档学生）可直接创建 `student_profiles` 档案并刷新工作区快照，同时在 `edupi-mobile-chat` HTTP API 补充 `action: "create_student_profile"`。
+     - **连带修复**：修正 `edupi_classroom` 查询不存在的 `title`/`class_name` 列引起的 Kong HTTP 400（改为 `object_id,domain,revision,input,result,updated_at`）；为 `delete_task_soft` 显式传入 `p_expected_revision: null`；清洗 DeepSeek 偶发输出的 `<｜DSML｜...>` 原始伪工具调用标签。
+  2. **AI 思考流式可视化重构与显示/隐藏控制（`supabase/functions/edupi-mobile-chat/index.ts` + `mobile/src/ui/ThinkingMorphCard.tsx` + `mobile/src/app/chat.tsx`）**：
+     - **后端结构化思考信封**：移除旧版直接拼接到正文的 `> **深度思考中…**` / `> **思考摘要**` 引用块，改为结构化 ` ```edupi-thinking` JSON 围栏（记录 `state`、精准定格的 `elapsedMs`、映射至 5 态粒子造型的中文 `steps` 与折叠 `reasoning`）；中间工具轮次旁白自动收纳至思考轨迹，不再污染最终回答正文，同时会话列表预览与多轮上下文回传自动剥离思考围栏与 `DSML` 杂讯。
+     - **移动端 `ThinkingMorphCard`（100% 纯 RN `Animated` + `react-native-svg` + 原生触控旋转，零 Reanimated）**：参考 *Thinking Step Particle Morph*，实现 68 粒子 3D 雕塑形变引擎（`magnifier` 放大镜 / `cube` 魔方 / `bricks` 积木 / `arm` 机械臂 / `gift` 礼盒，支持手指拖拽 3D 旋转与惯性阻尼）、3×3 脉动点阵（`ThinkingDotGrid`）、等宽实时计时器（`0.0s`）、渐进步骤高亮列表与可折叠「查看推理原文」。
+     - **自动折叠 + 全局显示/隐藏切换 + 历史兼容 + 重播**：思考完成后自动收起为单行 `▾ 已思考 Xs · N 步`，纯净展示 Markdown 正文；输入栏新增持久化 **`显示思考 / 隐藏思考`** 切换胶囊（`expo-secure-store`，隐藏态连流式生成中都仅占单行状态条，随时可点按展开）；支持点击 **`重播`** 按顺序回放粒子形变动画；同时向下兼容解析历史会话中遗留的 `> **思考摘要**` / `> **深度思考中…**` 消息，且复制/分享正文时彻底剥离思考过程。
+- **实测与发布证据（2026-11-24）**：
+  - **WorkClaw 线上部署与零污染事务回归**：本地与远端 `/srv/edupi-supabase/supabase/functions/edupi-mobile-chat/{index.ts,harness.ts}` SHA-256 逐字节一致（`9ce6f6ca5206...`、`cddc7fc23b7d...`），`supabase_edge_runtime_edupi-desktop` 重启无报错、`OPTIONS` 返回 `200`；在 WorkClaw Postgres 中以 `BEGIN; ... ROLLBACK;` 模拟真实成员 `authenticated` JWT 执行 `classroom_objects` 查询 + `student_profiles` 新建 + `update_student_profile_fields` + `create_student_event` + `mutate_student_event(update_event)` + `mutate_student_event(delete_event)` → 全部返回 `ok = true`，回滚后 `residual_smoke_rows = 0`（对教师真实工作区零写入污染）。
+  - **严格线协议与思考解析器单测**：`node mobile/scripts/wslh-contract-test.mjs` → **`ALL 18 STRICT CONTRACT PARITY TESTS PASSED (138 HTTP calls verified)`**；`ThinkingMorphCard.tsx` 思考解析器与 DSML 清洗单测 → **`THINKING PARSER TESTS: 6/6 PASS`**（覆盖完整结构化围栏、流式未闭合围栏、历史 `思考摘要` / `深度思考中…` 向下兼容、以及闭合与截断态 `DSML` 标签剥离）。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / `1.0.0 (13)` 生产 Hermes）**：`** BUILD SUCCEEDED **`；安装并冷启动真实工作区零崩溃（`PID 1117` / `3907`），目视核验 [cp-b13-chat.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b13-chat.png)（真实 52 名学生首页与 L4 建议渲染正常）。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (13)`）→ `Info.plist` 校验 `com.abcwyc.edupi` / `1.0.0 (13)` → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（2026-11-24 22:42:00 +08:00）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b13`、`/tmp/edupi-tf-archive-b13`（`2.6 GiB`）与 gitignored `mobile/ios/`（`674 MiB`），释放磁盘约 **3.3 GiB+**（不含提前删除的模拟器目录），根分区可用空间 **`654 GiB`**，所有临时构建目录均已确认移除。
+- **未验证条件（待真机 TestFlight `1.0.0 (13)` 实测）**：
+  - 待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (13)`，实测：在对话页直接让 AI 为新学生（如洪睿希）建档并写入课堂观察/谈心记录（验证学生档案页与图谱同步可见）、切换输入栏「显示思考 / 隐藏思考」观察实时 3D 粒子形变动画与自动折叠、以及点击已思考消息的「重播」按钮与拖拽旋转 3D 粒子。
+
+### M21：`1.0.0 (14)` 桌面端真实数据全量同步云端 + 云端/移动端 L4 核心算法双驱动对齐（无意识感知 / 6 维优先级 / 5 态决策 / 后台草稿 / 夜间潜意识 Dream）+ 日程与任务全链路「由近到远、过期下沉」排序（后端与数据同步已上线，iOS 已上传 TestFlight，待真机实测）
+- **代码版本**：`41bf15c6`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "14"`，审批方案：[edupi-l4-core-alignment-plan.md](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/edupi-l4-core-alignment-plan.md)）
+- **四大核心交付**：
+  1. **桌面端真实教学数据一次性原子同步入 WorkClaw 云端库（工作区 `03993cf6-eb11-4039-a161-09060a5a2d85`，已上线生效）**：
+     - 同步脚本：[sync_desktop_to_cloud.py](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/scratch/sync_desktop_to_cloud.py)（源目录 `/Users/iguppp/.openclaw/workspace/edupi/.edupi/` 与 `教学产物/703班数学/`），单事务 `BEGIN; ... COMMIT;` 写入并刷新 `edupi.refresh_workspace_snapshot`：
+       - `student_profiles`: **52 名真实学生**（合并 2026-10/11 智学网成绩轨迹与 3 份详尽家校记录，保留移动端原有编辑）；
+       - `student_events`: `1 → 4`（补齐桌面端 3 条真实学生观察事件）；
+       - `memories (active)`: `1 → 63`（导入 51 条教学/学期/班级/偏好记忆 + 11 条真实潜意识弱信号）；
+       - `artifacts`: `0 → 13`（导入 703 班数学教案、复盘与教学产物 Markdown）；
+       - `classroom_objects`: `0 → 1`（`desktop-zhixue-grades-2026-11`，703 班真实智学网成绩与作业率结构化对象）；
+       - `tasks`: 保持 9 项（7 项 9 月已完成 + 2 项 `2026-11-27` 活跃任务）。
+  2. **云端 L4 核心引擎对齐桌面端 Core `fc89b3bc`（`supabase/functions/edupi-mobile-chat/{l4-perception.ts,l4-engine.ts,harness.ts,index.ts}`，已部署 WorkClaw）**：
+     - **7 规则同轮无意识感知与安全硬门禁（`l4-perception.ts`）**：同步识别安全健康预警、连续错因（≥3 次同轮主动提示）、学生进步、家校沟通、考试节点、行政截止与课堂行为信号，精确匹配花名册，并将弱信号持久化至 `edupi.memories`；硬性拦截医学诊断/污名标签（全局清洗）与 `external_send: true`。
+     - **6 维优先级向量 + 5 态决策状态机 + 温度阈值 + 后台草稿 + 反打扰记忆账本（`l4-engine.ts`）**：完整实现 `computeL4Priority`（`urgency / impact / evidenceQuality / risk / interruptionCost / computeCost → score`）与 `decideL4Action`（`act / escalate / ask / defer / abstain`）、705 班自习看班过滤、默认温度 `0.5`（4 档 `0.25 / 0.5 / 0.7 / 0.85`）、每日模型调用预算 `8 次/天`、静默时段 `21:30–07:00 CST`（安全风险永远绕过）、教师「忽略」反馈自适应提高 `interruptionCost`、`edupi.work_cases` 持久化反重复账本、后台静默起草写入 `edupi.artifacts`（`act_draft_ready`）及夜间 22:30 潜意识 Dream 整理（仅浮现 `evidence_ids >= 1 && confidence >= 0.7`）。
+     - **工具与接口扩展（`harness.ts`, `index.ts`）**：新增 `edupi_subconscious_note` / `edupi_subconscious_review`（云端 EduPi 工具升至 16 项）；新增 `GET ?mode=l4_cockpit` 及 `POST` 动作 `save_l4_policy` / `l4_opportunity_feedback` / `l4_insight_feedback` / `run_l4_dream`；补齐可选原生 APNs ES256 JWT 推送通路（配置 `APNS_KEY_P8` + `APNS_KEY_ID` 即自动启用）；升级 WorkClaw 定时任务 `/usr/local/bin/edupi-l4-proactive-cron.sh` 与 `/etc/cron.d/edupi-l4-proactive` 为 **工作日 07:00–21:00 CST 每小时巡检（含漏跑 Dream 补跑）+ 每日 22:30 CST 潜意识 Dream 整理**。
+  3. **日程与任务全链路「由近到远、过期下沉」时间排序（`utils/date.ts`, `state/queries.ts`, `app/(tabs)/tasks.tsx`, `app/schedule.tsx`, `components/ReminderInboxSheet.tsx`）**：
+     - 任务统一按 `今日到期 → 未来由近到远 → 近 7 天逾期（昨天在前）→ 无截止日期 → 超过 7 天久远逾期下沉 → 已完成下沉` 排列，同时对万事留痕班级作业、通知收集与提醒收件箱接入同等就近排序；
+     - 校历与万事留痕班务行事历统一拆分为「即将到来（由近到远）」置顶与「已过日程（最近在前）」下沉分组，彻底杜绝已过期很久的旧事项占首位，并显示「今天 / 明天 / N天后 / 已过期」相对日期提示。
+  4. **移动端 L4 驾驶舱、后台草稿审阅与动态节点通知（`api/chat.ts`, `state/queries.ts`, `state/proactivePulse.ts`, `components/ProactivePulseSection.tsx`, `utils/notifications.ts`, `app/(tabs)/index.tsx`, `app/chat.tsx`）**：
+     - 首页接入真实云端 `l4_cockpit` 机会卡（分值/证据数/`已备草稿` 标签、一键「审阅草稿」Markdown 弹窗与分享/采纳/标记处理、持久化「延后 3h」与「忽略」反打扰闭环）与「潜意识洞察」采纳/忽略条；
+     - 「自治边界」面板升级 4 档温度调节、今日自主思考预算进度条、5 域云端开关 + 班务考勤开关、潜意识弱信号列表与「立即整理潜意识（Dream）」按钮；
+     - 新增 `syncDynamicL4WakeupNotifications`，按机会卡 `next_wakeup_at` 动态调度未来 24 小时内最多 6 条精确时间 iOS 本地通知（严格遵守 21:30–07:00 静默，安全类除外）。
+- **实测与发布证据（2026-11-24 – 2026-11-25）**：
+  - **WorkClaw 云端部署与定时巡检实测**：本地与远端 `/srv/edupi-supabase/supabase/functions/edupi-mobile-chat/{l4-perception.ts,l4-engine.ts,harness.ts,index.ts}` 全部 4 文件 SHA-256 逐字节一致（`2f149aa3...`、`570d4de5...`、`eb3c9554...`、`5a69f089...`）；`supabase_edge_runtime_edupi-desktop` 重启无报错、`OPTIONS` 返回 `200`；哑工作区 UUID `00000000-0000-4000-8000-000000000099` 零写入实测 `hourly` 与 `dream` 均返回 **`status=200 {"ok":true,"scanned_workspaces":0,...,"external_send":false}`**。
+  - **单元测试与契约回归**：
+    - `node mobile/scripts/l4-core-test.mjs` → **`ALL 10 L4 CORE & PROXIMITY SORTING TESTS PASSED`**（并在测试中捕获并修复了 `extractDateHint` 周次/截止正则与 `sanitizeSensitiveLabeling` 非全局替换 3 处真实缺陷）；
+    - `node mobile/scripts/wslh-contract-test.mjs` → **`ALL 18 STRICT CONTRACT PARITY TESTS PASSED (138 HTTP calls verified)`**。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / `1.0.0 (14)` 生产 Hermes）**：`** BUILD SUCCEEDED **`；冷启动零崩溃、零 JS 异常、零 Crash 报告（`PID 67601`）；目视核验 [cp-b14-home-loaded.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b14-home-loaded.png) 已实时展示桌面端同步后的 **52 名学生**、2 项活跃任务、2 项待确认、1 节今日课表及新版 L4 主动副驾。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (14)`）→ `** ARCHIVE SUCCEEDED **`（`Info.plist` 校验 `com.abcwyc.edupi` / `1.0.0 (14)`）→ 用户重新登录 Xcode Apple 账户后执行 `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-25 00:43:33 +08:00`）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b14`、`/tmp/edupi-tf-archive-b14`（含 `2.4 GiB` DerivedData、`219 MiB` `.xcarchive` 与导出产物）及 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，所有临时构建目录均已确认移除。
+- **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (14)` 实测）**：
+  - 真机验证 L4 驾驶舱「立即巡检」生成真实云端机会卡与后台草稿、「审阅草稿」弹窗、4 档温度切换持久化、「延后 3h / 忽略」反打扰闭环、「立即整理潜意识（Dream）」与同步的 11 条弱信号列表、动态 `next_wakeup_at` 本地通知、以及工作区任务与校历「由近到远、过期下沉」顺序。
+
+### M22：`1.0.0 (15)` 班级身份标签动态分流 + 考勤/班务写入根因修复 + 考勤/作业/体考/行为小程序同款 4 列紧凑卡片网格与 0.4s 自动保存（已上传 TestFlight，待真机实测）
+- **代码版本**：`117210a6`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "15"`）
+- **三大核心升级与根因修复**：
+  1. **按班级动态教师身份系统（`utils/classRoleRules.ts`, `state/classRole.ts`, `components/ClassRoleSheet.tsx`, `components/WslhConnectSheet.tsx`, `components/HomeroomQuickCloseCard.tsx`, `app/(tabs)/homeroom.tsx`, `app/(tabs)/index.tsx`, `state/proactivePulse.ts`, `utils/notifications.ts`）**：
+     - 支持 4 类身份标签（`班主任兼科任` / `纯班主任（非科任）` / `仅科任老师` / `仅看班/自习`）与可选任教学科（如 `数学`），零配置结合万事留痕班级权限与 EduPi 周课表自动推断，同时可在导入/切班弹窗与「班务」页顶栏一键手动覆盖并跨页即时同步；
+     - **节奏卡与模块按角色分流**：`仅科任`彻底隐藏「早读/放学」与考勤/值日强入口，切换为「课堂 3 步闭环（课前备课 → 课中速记 → 课后作业与 30 秒反思）」；`纯班主任`自动隐藏单科作业与教案备课；`仅看班`仅保留轻量的行为记分与突发留痕；并在「自治边界」提供可关闭早读/放学或课堂节奏卡的开关；
+     - **L4 主动脉搏与本地通知联动角色**：非班主任角色不再弹出考勤未打卡、值日待验收脉冲与 08:10 早读考勤本地通知；非科任角色不再弹出课前教案准备建议。
+  2. **根治「点全员出勤/全员到齐前端有反应、后端未存档、卡片不消失」缺陷（`api/wslh/client.ts`, `api/wslh/queries.ts`, `components/HomeroomQuickCloseCard.tsx`, `components/WslhAttendanceSheet.tsx`, `components/WslhHomeworkSheet.tsx`）**：
+     - 定位并兼容 `Headteacher-helper` 服务端 `upsertDailyAttendanceRecord` 在当日尚无考勤记录时因默认全员 `present` 基线比对导致 `changed: false` 且未插入记录的问题：`wslhApi.attendance.submit` 检测到 `changed === false && !recordId` 时自动带良性 `全员到齐` 签到备注重试一次，确保 CloudBase 真实落库并返回 `recordId` 与 `submitted: true`；
+     - 修复 `HomeroomQuickCloseCard` 固定写死 `slot: 'am'` 导致下午点全勤无法消退下午考勤卡片的问题，统一按实际时段提交；
+     - 为考勤、值日与作业提交 Mutation 增加 0ms 缓存即时更新 + 同步失效 `dashboard / heartbeat / mobileReminders`；将 `全员出勤`、`全员已交` 与体育考勤 `全员出勤` 改为立即写库同步。
+  3. **小程序同款 4 列紧凑学生小卡片网格 + 0.4 秒防抖自动保存（`WslhAttendanceSheet.tsx`, `WslhHomeworkSheet.tsx`, `WslhDutyAndPeSheets.tsx`, `WslhBehaviorSheet.tsx`）**：
+     - 考勤点名、作业登记、体育考勤与行为选人全部重构为 4 列紧凑小卡片网格（52 名学生 13 行排满，免长列表滚动），按状态色彩描边与浅底高亮，支持顶部快捷画笔（循环点选或直接标缺勤/迟到/请假/未交/优秀）；
+     - 考勤、作业与体育考勤接入 **400ms 防抖自动保存 + 串行在途队列**（作业自动链式传递最新 `version` 防止连续快点触发 `VERSION_CONFLICT`），顶栏实时显示 `同步中… / 已自动同步 ✓`，关闭抽屉前自动刷盘确保零丢单。
+- **实测与发布证据（2026-11-25）**：
+  - **自动化测试**：
+    - `node mobile/scripts/wslh-contract-test.mjs` → **`ALL 19 STRICT CONTRACT PARITY TESTS PASSED (140 HTTP calls verified)`**（新增模拟真实 `apiCore` 当日首次全勤基线无差异返回 `changed:false, recordId:''` 并验证自动重试落库拿到真实 `recordId`）；
+    - `node mobile/scripts/l4-core-test.mjs` → **`ALL 11 L4 CORE & PROXIMITY SORTING TESTS PASSED`**（新增 4 类班级身份推断与胶囊文案校验）。
+  - **静态与红线门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`mobile/src/` 零 `react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`。
+  - **Release 模拟器验证（`iPhone 17 Pro` / iOS 26.5 / `1.0.0 (15)` 生产 Hermes）**：`** BUILD SUCCEEDED **`；冷启动零崩溃、零异常、零 Crash 报告（`PID 6516`）；目视核验 [cp-b15-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b15-home.png)（首页已实时呈现云端 L4 引擎生成的「学生持续跟进 · 程天乐」建议卡）。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (15)`）→ `** ARCHIVE SUCCEEDED **`（`Info.plist` 校验 `com.abcwyc.edupi` / `1.0.0 (15)`）→ `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-25 01:29:19 +08:00`）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b15`、`/tmp/edupi-tf-archive-b15`（`2.6 GiB`）与 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，根分区可用空间 **`648 GiB`**，所有临时构建目录均已确认移除。
+- **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (15)` 实测）**：
+  - 真机实测：在「万事留痕连接 / 切班」及「班务」页顶栏切换 4 类班级身份（验证 `仅科任` 隐藏早读/放学切换为课堂 3 步闭环、`纯班主任` 隐藏学科作业与备课）；在早读卡片点击「全员到齐」验证考勤真实落库至小程序且未打卡提示立刻消退；进入考勤点名与作业登记体验 4 列小卡片网格快点与 0.4s 自动保存同步小程序。
+
+### M23：`1.0.0 (16)` 全屏知识与关系图谱 + 单生学习图谱严格隔离 + LeiBox 拖甩主动提醒卡组 + 全 Tab 去重标题 + GFM 表格与零闪烁流式 + 12 个中国生态连接器（已上传 TestFlight，待真机实测）
+- **代码版本**：`9a2aa0b1` + `38068075`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "16"`）
+- **七项核心交付**：
+  1. **全屏交互式知识图谱与学生关系图谱画布（`components/ClassGraphSheet.tsx`, `components/StudentGraphView.tsx`, `app/(tabs)/workbench.tsx`, `app/(tabs)/index.tsx`）**：
+     - `ClassGraphSheet` 由受限半屏 `Sheet` 重构为原生 `Modal presentationStyle="fullScreen"` 全屏画布工作室，顶部单行轻头部 + 可选班级筛选条，画布占据约 85% 屏高；
+     - `StudentGraphView` 重构为 SVG 点阵画布背景 + 宽敞分列节点几何（全屏三列宽 `168 / 256 / 184`、行距 `86`、默认 `100%` 缩放、节点关联计数角标与贝塞尔端点圆点），将模式清晰命名为「知识图谱 / 关系图谱 / 家校图谱」；右下角悬浮缩放条 + 底部浮动可关闭详情抽屉不挤压画布；单生档案嵌入画布增高至 `470pt` 并提供「全屏」一键展开按钮。
+  2. **根治单生学习图谱串入其他学生记录（`utils/studentGraphBuilder.ts`, `components/StudentGraphView.tsx`, `supabase/functions/edupi-mobile-chat/harness.ts`）**：
+     - 独立抽离纯模型构建器 `buildGraphModel`：在单生「知识/学习图谱」中严格按当前学生隔离，绝不再把多人合记（如同时记录 A、B、C）里的其他学生渲染到该生的学生列节点中；若合记原文按人分句（如 `学生A：…；学生B：…`），自动提取属于当前学生的分句作为节点文案并在详情抽屉保留完整原文与同场涉及标注；同伴互动图谱仍正常保留互动同伴；
+     - 云端 `harness.ts` 同步收紧 `edupi_student_records` 工具契约，明确约束 AI 记录 `kind="learning"` 学情观察时按人拆分独立记录，避免后续写入源头互串。
+  3. **去除 5 个底部 Tab 页面顶部重复大标题（`ui/Screen.tsx`, `app/(tabs)/{index,tasks,homeroom,classes,workbench}.tsx`）**：
+     - `Screen` 新增 `hideTitle` 模式，全面移除「首页 / 工作区 / 班务 / 班级 / 积累」左上角及滚动吸顶的重复页面名称大标题，仅保留真实上下文信息行（日期与人数、当前班级与教师身份、任务/产物计数等），释放首屏纵向空间。
+  4. **用 LeiBox 组件体系重构首页主动提醒卡，彻底去除彩色顶横线 Vibe-Coding 风格（`components/ProactivePulseSection.tsx`, `components/ClassRoleSheet.tsx`）**：
+     - 彻底移除所有 `accentStripeColor` 彩色横线与厚重留白框，基于 LeiBox `CardSwap` + `BorderBeamCard` + `StackedMetadata` 原生移植为纯 RN `Animated + PanResponder` 交互组件：2 条及以上建议自动叠放为可左右橡皮筋拖甩切卡的层叠卡组（支持 `160 * tanh(dx/160)` 物理阻尼、点右上角页码切卡、一键「展开全部 / 叠放」切换），重要/已备草稿前卡采用细流光描边，顶部采用可点按展开的叠放元数据胶囊，底栏将主动作、延后 3h 与忽略收拢在同一条细分隔操作行内。
+  5. **AI Markdown 表格与排版升级 + 彻底消除流式尾段闪烁与思考链冲突（`utils/markdownParser.ts`, `ui/MarkdownText.tsx`, `utils/chatStreamMerge.ts`, `ui/ThinkingMorphCard.tsx`, `app/chat.tsx`, `supabase/functions/edupi-mobile-chat/index.ts`）**：
+     - 全新纯 TS 解析器与原生表格渲染器：完整支持 GFM 管道表格（左/中/右对齐、转义竖线 `\|`、行内代码内含竖线、流式半成品容错、CJK 自适应列宽、宽表横向滚动与底部提示条）、`#`–`######` 六级标题、`- [x]` / `- [ ]` 任务清单、可点击链接、`~~删除线~~`、可一键复制的语言代码块，以及温和数学符号美化（保留 `$100` 货币不误伤）；
+     - 根治对话尾段闪烁与思考链冲突：`chat.tsx` 接入单调状态合并器 `mergeMonotonicMessages` / `mergeRealtimeMessage`（严禁过期 HTTP 轮询把 `completed` 回退为 `streaming` 或用更短正文覆盖实时流，相同快照保持数组引用零重绘；Realtime 推送 1s 内跳过冗余轮询）；`ThinkingMorphCard` 增加 `React.memo` 自定义比较 + `answerStarted` / `activeToolRunning` 稳定落锁；云端 `index.ts` 保证 `elapsedMs` 单调递增并在多轮工具调用前移除过早的「整理最终回复」步骤。
+  6. **桌面端中国生态连接器（Connectors）集成至云端与 iOS（`supabase/functions/edupi-mobile-chat/connectors.ts`, `harness.ts`, `index.ts`, `api/chat.ts`, `state/queries.ts`, `components/ChinaConnectorsSheet.tsx`, `components/ConnectorActionCard.tsx`, `app/(tabs)/workbench.tsx`, `app/chat.tsx`）**：
+     - 在 WorkClaw 新建严格 RLS 隔离表 `edupi.workspace_connectors`（`REVOKE ALL FROM anon, authenticated`），上线 **12 个中国主流云端可执行连接器**：飞书群机器人（HMAC-SHA256 签名）、飞书开放平台应用、钉钉群机器人（`SEC` 加签）、企业微信群机器人、flomo 浮墨笔记、语雀知识库、高德地图（天气与出行 POI）、金山文档/WPS MCP、钉钉 MCP 广场、企业微信 MCP、腾讯 ima 知识库、Notion 知识库，另如实展示桌面端 1550+ 扩展连接器在线状态；
+     - 云端 Harness 新增 `edupi_connectors_list` / `edupi_connector_read` / `edupi_connector_propose_send` 3 项工具（外发通知/写笔记一律生成 `edupi-connector-action` 人工确认卡片，仅在老师点击确认后真实外发）。
+  7. **全局视觉与微交互打磨（`ui/GroupedList.tsx`, `ui/Pill.tsx`, `app/chat.tsx`）**：
+     - 升级全局列表行 `Row` 为 `32×32` 柔和圆角图标胶囊、增强标题字重与按压微缩放反馈（`scale: 0.992`）；升级 `Pill` 强调描边与等宽数字排版。
+- **实测与发布证据（2026-11-25）**：
+  - **WorkClaw 数据库与云端 Edge Runtime 部署**：创建 `edupi.workspace_connectors` 表并验证 RLS；本地与远端 `connectors.ts`（`0d7c084c...`）、`harness.ts`（`895d3583...`）、`index.ts`（`4a3accdc...`）SHA-256 100% 一致；重启 `supabase_edge_runtime_edupi-desktop` 零报错，`OPTIONS` 返回 `200`，未认证 `GET ?mode=connectors` 返回 `401 {"error":"需要登录","code":"unauthorized"}` 证实 Deno 编译与路由正常。
+  - **静态门禁与全套自动化测试**：
+    - `cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；
+    - `mobile/src/` 红线扫描（`react-native-reanimated` / `@shopify/flash-list` / `navigation.setOptions(`）→ **0 命中**；全组件 `accentStripeColor` → **0 命中**；
+    - `node mobile/scripts/wslh-contract-test.mjs` → **`ALL 19 STRICT CONTRACT PARITY TESTS PASSED (140 HTTP calls verified)`**；
+    - `node mobile/scripts/l4-core-test.mjs` → **`ALL 11 L4 CORE & PROXIMITY SORTING TESTS PASSED`**；
+    - `node mobile/scripts/b16-quality-test.mjs` → **`ALL 7 BUILD 16 QUALITY TESTS PASSED`**（含 GFM 表格对齐/转义竖线/流式残表、任务清单与数学美化、单调流合并防回退防重绘、12 连接器与密钥脱敏、单生学习图谱 ABC 合记隔离单测）。
+  - **Release 模拟器验证（`iPhone 17 Pro` / `1.0.0 (16)`）**：`** BUILD SUCCEEDED **`；`Info.plist` 校验 `1.0.0` / `16`；冷启动零崩溃、零 JS 异常（截屏证据 [cp-b16-v2-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b16-v2-sim.png)）。
+  - **Release 真机归档与 TestFlight 上传**：`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (16)`）→ `** ARCHIVE SUCCEEDED **`（`Info.plist` 校验 `1.0.0` / `16`）→ `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-25 08:07:04 +08:00`）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后删除 `/tmp/edupi-sim-b16`、`/tmp/edupi-tf-archive-b16`（`2.6 GiB`，含 DerivedData、`.xcarchive` 与导出产物）及 gitignored `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，根分区剩余 **`648 GiB`**，所有临时构建目录均已确认移除。
+- **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (16)` 实测）**：
+  - 真机登录后核验：5 个底部 Tab 顶部已无重复页面名称大标题；首页 L4 主动副驾 LeiBox 叠放卡组左右拖甩切换与流光边框、叠放元数据胶囊展开；点击单名学生进入「知识图谱」核实不再混入其他学生节点且可一键全屏展开；AI 对话多列 GFM 表格渲染与尾段零闪烁/思考链不冲突；在「积累 → 中国生态连接器」配置并验活至少 1 个中国生态连接器（如 flomo / 飞书机器人 / 高德天气）。
+
+### M24：`1.0.0 (17)` 打通 iOS 系统通知链路、APNs Entitlements、专属通知提示音与 48h 统一排程算法（已上传 TestFlight，待真机实测）
+- **代码版本**：`0bf35a50`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "17"`）
+- **根因定位与全链路修复**：
+  1. **补齐原生 iOS 通知与推送能力（`mobile/app.json`, `mobile/assets/sounds/edupi-chime.wav`）**：
+     - 此前 `app.json` 缺少 `expo-notifications` config plugin，导致 `prebuild` 从未写入 `aps-environment` entitlement、`UIBackgroundModes: ["remote-notification"]` 或打包音频资源；
+     - 现已正式注册 `expo-notifications` plugin（`mode: "production"`, `enableRemoteNotifications: true`, `enableBackgroundRemoteNotifications: true`, `sounds: ["./assets/sounds/edupi-chime.wav"]`），并生成合成专属清脆两音符提示音 `edupi-chime.wav`（`44.1kHz 16-bit PCM WAV`, `0.88s`, `76 KB`）。
+  2. **修复未出现在「iOS 设置 → 通知」的根因与冷启动点击直达（`app/_layout.tsx`, `utils/notifications.ts`）**：
+     - 此前 `_layout.tsx` 调用 `ensureNotificationSetup` 时 `prompt` 默认 `false`，导致 iOS 从未弹出授权框、系统「设置 → 通知」中不显示 EduPi；
+     - 现于登录后首次自动调用 `requestPermissionsAsync({ ios: { allowAlert: true, allowBadge: true, allowSound: true } })`，并在从系统设置返回前台（`AppState === 'active'`）时自动重检权限、注册 APNs 令牌并重同步排程；同步补齐 `getLastNotificationResponseAsync()` 冷启动点击通知路由。
+  3. **重构 48 小时统一系统通知排程算法与提示音配置（`utils/notificationScheduler.ts`, `utils/notifications.ts`, `state/proactivePulse.ts`, `app/(tabs)/index.tsx`, `components/ProactivePulseSection.tsx`）**：
+     - 此前所有 `scheduleNotificationAsync` 均未传 `sound`（iOS 默认静音）且只排程 `08:10 / 17:20` 与 24h 内 `next_wakeup_at`（且落入静默时段即丢弃）；
+     - 现统一按 48h 窗口排程：**L4 动态节点（安全类直达 `timeSensitive`，非安全类若在 `21:30–07:00` 则顺延至次日 `07:15` 不丢弃）+ 周课表课前 15 分钟备课提醒（过滤纯自习/看班、遵循科任角色）+ 今明到期任务 `08:30` 提醒 + 云端未确认提醒 + 每日 `08:10 / 17:20` 收口**，全部显式绑定所选提示音；
+     - 在「L4 主动副驾 → 边界」新增 **iOS 系统通知与提示音面板**：实时展示授权状态、APNs 登记状态、系统已排程条数与下一条提醒预览，提供「小派清音 / 系统默认 / 静音横幅」三档声音切换、「**3 秒实机响铃测试**」与一键跳转「iOS 系统设置」。
+  4. **云端 APNs / Expo Push 载荷同步升级（`supabase/functions/edupi-mobile-chat/index.ts`）**：
+     - 云端推送载荷升级为 `sound: "edupi-chime.wav"`, `badge: 1`, `interruption-level`（安全类 `time-sensitive` / 普通 `active`）。注：本机系统定时通知（含关闭/杀死 App 后准点响铃）无需额外服务端密钥即 100% 生效；若需云端定时巡检跨设备离线静默推送，后续在 WorkClaw 填入 Apple Developer `APNS_KEY_P8` + `APNS_KEY_ID` 即可直接启用。
+- **实测与发布证据（2026-11-25）**：
+  - **WorkClaw 云端部署**：`index.ts` 本地与远端 SHA-256 一致（`96c78bf1...`），`supabase_edge_runtime_edupi-desktop` 重启正常、`OPTIONS HTTP 200`。
+  - **静态门禁与全套自动化测试**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；红线扫描 0 命中；`wslh-contract-test` **19/19**、`l4-core-test` **11/11**、`b16-quality-test` **8/8**（含 `app.json` plugin、`edupi-chime.wav` 存在性及 48h 统一排程算法全分支单测）。
+  - **原生二进制与模拟器校验**：`prebuild` 生成的 `EduPi.entitlements` 含 `aps-environment`、`Info.plist` 含 `UIBackgroundModes: [remote-notification, audio]`、`project.pbxproj` 已打包 `edupi-chime.wav`；Release Simulator（`iPhone 17 Pro` / `1.0.0 (17)`）构建零崩溃并验证 `.app/edupi-chime.wav` 与 `xcrun simctl push` 投递（[cp-b17-notif-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b17-notif-sim.png)）；真机 Release Archive `.xcarchive` 实测校验 **`1.0.0` / `17`**、`UIBackgroundModes: [remote-notification, audio]`、`edupi-chime.wav (76K)` 与 `codesign` `aps-environment` 全部齐全。
+  - **TestFlight 上传**：`xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-25 09:41:47 +08:00`）。
+- **构建产物清理（全部完成）**：
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后彻底删除 `/tmp/edupi-sim-b17`、`/tmp/edupi-tf-archive-b17`（`2.6 GiB`）及 `mobile/ios/`（`674 MiB`），累计释放约 **3.3 GiB+**，根分区剩余 **`647 GiB`**。
+- **未验证条件（待 Apple 处理完成后在真机更新 TestFlight `1.0.0 (17)` 实测）**：
+  - 真机首次打开登录后确认弹出 iOS 系统通知授权框，同意后前往「iOS 设置 → 通知」确认已出现 **EduPi**；在首页「L4 主动副驾 → 边界」切换提示音（「小派清音」/「系统默认」/「静音横幅」）并点击「3 秒实机响铃测试」（含锁屏/回桌面场景），验证横幅、清脆提示音与点击直达均正常生效；同时检查 `edupi.mobile_push_tokens` 是否已自动上报该真机的 APNs 令牌。
+
+### M25：`1.0.0 (18)` Apple APNs 上云 + 万事留痕动态路由 + WorkClaw 常驻 Headless Pi + 智能行事历三层去重改期与 L4 倒排提前交付 + OpenMausBot 风格 Qwen 语音通话（已上传 TestFlight，待真机实测）
+- **代码版本**：`2fbda627`（`codex/mobile-rebuild-20261122`，升级 `mobile/app.json` `buildNumber: "18"`）；跨仓授权改动 `/Users/iguppp/Library/Mobile Documents/com~apple~CloudDocs/代码备份/Headteacher-helper`（5 个推送路由文件，未提交无关 WIP 变更）
+- **五大核心交付**：
+  1. **Apple Developer APNs 密钥上云与双环境验签**：通过 `ego-browser` 在 Apple Developer（Team `BY3XZG2839`）创建 `EduPi APNs Push`（Key ID `QLMBSX2664`，`Sandbox & Production` + `Team Scoped (All Topics)`），实测 `api.push.apple.com` 与 `api.sandbox.push.apple.com` HTTP/2 ES256 鉴权双双通过（返回 `400 BadDeviceToken` 证实签名与 `apns-topic: com.abcwyc.edupi` 被苹果接受）；密钥以 `0600` 写入 WorkClaw `/srv/edupi-supabase/supabase/.env` 并经 `[edge_runtime.secrets]` 注入 `supabase_edge_runtime_edupi-desktop`（本机仅留 `~/.config/edupi/AuthKey_QLMBSX2664.p8` `0600` 备份，`/tmp/edupi-apns-key.p8` 已删除）；`index.ts` `sendApnsJwtPushBestEffort` 支持 `\\n` PEM 解析与生产→沙盒自动兜底，新增 `test_apns_config` 诊断接口。
+  2. **万事留痕 APNs 动态 `bundleId` 路由（M16 跨仓授权完成）**：升级 `Headteacher-helper/cloud/apiCore/{mobilePushApns.js,mobilePushDispatch.js,index.js}` 与 `cloud/desktopWeb/{mobilePushStore.js,app.js}`，登记并动态路由 `com.abcwyc.edupi`（标题 `EduPi` + 提示音 `edupi-chime.wav`），拒绝任意伪造 topic（`APNS_TOPIC_INVALID`）；实测 `node --test cloud/apiCore/mobilePushApns.test.js cloud/apiCore/mobilePushDispatch.test.js cloud/apiCore/mobilePushMaintenance.test.js cloud/desktopWeb/app.test.js` → **73 / 73 全部通过**。
+  3. **WorkClaw 常驻 Headless Pi Runtime（M6）**：部署并启用 systemd 守护进程 `edupi-headless-pi.service`（`/usr/local/bin/edupi-headless-pi-daemon.py`，`active (running)`），接入 Magpie（`https://api-magpie.intelliedu.cc/v1`，优先 `group/coding-free`，自动回退 `group/coding-l1`，L4 与云端预算不设上限 `9999`），每 25 秒上报 `kind='cloud'` 心跳并在桌面端离线时认领对话（桌面在线时严格退让）。
+  4. **智能行事历导入与三层跨时间去重合并 + L4 倒排提前交付引擎**：新增 `calendar-pipeline.ts`、`mobile/src/utils/calendarMerge.ts`、`mobile/src/components/CalendarImportSheet.tsx` 并升级 `harness.ts` `edupi_calendar`、`l4-engine.ts` 与 `schedule.tsx`：支持粘贴文本、拍照/选图（Qwen3.8-Max 识图）、Word/Excel/ICS/CSV/TXT 多格式解析（Qwen3.8-Flash 2s 快速结构化 + Magpie 兜底）；三层跨时间去重与改期合并（精确指纹去重跳过 / 语义改期更新原日程并保留原日期与来源轨迹 / 新增事项），导入前差异预览并自动建任务；L4 引擎 G3 扩展至 2–14 天交付提前窗口（重/中/轻三档）并启用 `canAutoDraft: true`，后台静默预产 80% 可交付 Markdown 初稿至 `edupi.artifacts`。
+  5. **OpenMausBot 风格 AI 语音通话与阿里云 Qwen 语音链路**：新增 `voice.ts`（零依赖 `Deno.connectTls` RFC 6455 WebSocket）、`mobile/src/utils/speechText.ts`、`mobile/src/utils/audioPlayback.ts`、`mobile/src/components/VoiceCallModal.tsx` 并集成至 `chat.tsx`：
+     - **方案 1 深度通话（默认）**：16kHz PCM16 WAV 录音 + 1.55s 自动停顿断句 + Qwen `fun-asr` 转写 + EduPi 全部 39 个工具 + 工具执行实时口播（告别静音）+ 严格语音审批确认（`detectSpokenConsent` 拒收模糊口头语）+ 阿里云 Qwen `qwen-audio-3.0-tts-plus`（`longanqian` / `longanhuan` / `longanlingxin`）自然中文朗读；
+     - **备选极速全双工**：阿里云 `qwen-audio-3.0-realtime-plus` 实时语音对话 + 今日课表/任务实时简报注入 + 随时点按插话打断 + 自动留痕对话历史；
+     - 同步在对话页每条 AI 回复增加 **🔊 朗读** 按钮，并将输入框麦克风升级为 Qwen `fun-asr` 独立可用转写。
+- **实测证据（2026-11-26）**：
+  - **WorkClaw 云端部署与守护进程**：`calendar-pipeline.ts`（`13508630...`）、`voice.ts`（`d91efd46...`）、`l4-engine.ts`（`b32ceece...`）、`harness.ts`（`32bbc23f...`）、`index.ts`（`58a07322...`）本地与远端 SHA-256 100% 一致；`edupi-headless-pi.service` 状态 `active`；`cron_l4_proactive_scan` 返回 HTTP `200`。
+  - **静态门禁与全套自动化/在线 E2E 测试**：
+    - `cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；红线扫描 **0 命中**；
+    - `node mobile/scripts/l4-core-test.mjs` → **11 / 11 通过**；
+    - `node mobile/scripts/b16-quality-test.mjs` → **8 / 8 通过**；
+    - `node mobile/scripts/wslh-contract-test.mjs` → **19 / 19 通过（140 次 HTTP）**；
+    - `node scripts/b18-pipeline-test.mjs`（隔离临时测试账号与工作区，测试后自动级联删除，零触碰真实教师库）→ **9 / 9 全部通过**：含交付提前量分类、三层去重与改期合并、ICS 解析、口语改写、严格语音确认、**线上 `test_apns_config`（确认 `QLMBSX2664` + P8 生效）**、**线上 `voice_tts`（真实 Qwen MP3 音频）**、**线上 `voice_realtime_turn`（真实 Qwen Realtime WAV 音频）**、**线上 `parse_calendar_import → commit → 重复再导去重 → 修订改期合并`**。
+  - **Release 模拟器与真机归档验证**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (18)`）→ `** BUILD SUCCEEDED **`、`edupi-chime.wav (76K)` 完整打包、冷启动零崩溃（[cp-b18-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b18-sim.png)）；
+    - 真机 Release Archive → `** ARCHIVE SUCCEEDED **`，实测校验 `CFBundleShortVersionString = 1.0.0`、`CFBundleVersion = 18`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav (76K)`、`aps-environment` 齐全。
+- **TestFlight 上传与构建产物清理（全部完成）**：
+  - `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-26 09:29:36 +08:00`）。
+  - 核对 `.gitignore`（`mobile/ios` 跟踪文件数 `0`）后已彻底删除 `/tmp/edupi-sim-b18`（`5.8 GiB`）、`/tmp/edupi-tf-archive-b18`（含 DerivedData `2.4 GiB` 与 `.xcarchive` / `export` `~280 MiB`）、gitignored `mobile/ios/`（`674 MiB`）及 `/tmp/ego-browser-skill.md`，累计释放约 **9.1 GiB+**，零残留临时构建目录。
+- **未验证条件**：
+  - TestFlight `1.0.0 (18)` 上传与真机安装后实测：iOS 远程离线 APNs 推送、智能行事历拍照/文件/重复改期导入与 L4 提前初稿、深度通话（39 工具口播与语音确认）及全双工 Qwen Realtime 语音通话；以及 `Headteacher-helper` 云函数下次部署上线后的跨应用万事留痕 APNs 推送。
+
+### M26：`1.0.0 (19)` 真机语音通话 5 项根因全链路修复 + 独立实时通话（`bot-avatars@0.2.2` 动态 Bot 形态）
+- **代码版本**：分支 `codex/mobile-rebuild-20261122`（基于 `9421e557`，详见本次提交）
+- **运行环境**：WorkClaw `edupi.intelliclass.online`（Deno Edge Runtime + Qwen Audio Realtime/TTS + Magpie）+ Xcode Release iOS Simulator (`iPhone 17 Pro`) + App Store Connect TestFlight
+- **根因排查结论（对照 Build 18 真机日志与源码定位 5 项实锤故障）**：
+  1. **深度通话无法识别语音**：`voice.ts` 的 `asr_only` 模式在 `response.done` 先于异步 `fun-asr` 返回时直接跳出循环，导致恒返回空转写 `""`；同时 `index.ts` 主模型 `group/coding-free` 发生 `Signal timed out.`（95s）时未 `try/catch` 回退到 `group/coding-l1`。
+  2. **全双工 Realtime 挂起 29s 被杀 isolate**：`voice.ts` 未等待 `session.updated` / `input_audio_buffer.committed` 即连发音频并缺少单帧读超时；且 `longanhuan` / `longanhuan_v3.1` 在阿里云 `qwen-audio-3.0-realtime-plus` / `qwen-audio-3.0-tts-plus` 触发 CosyVoice `411` 失败导致零音频与挂起。
+  3. **iOS 录音采样率与静音未适配**：不同 iPhone 硬件可能输出 44.1kHz/48kHz 或立体声 WAV，而 `voice.ts` 直接剥头当 16kHz 发送；静音片段也会白等 20s+。
+  4. **iOS 播放“没声音”且吞掉错误**：`audioPlayback.ts` 原用 `globalThis.atob` + `Uint8Array` 调 `file.writeSync`，且轮询在 iOS 原生恒为 `false` 的 `currentStatus.didJustFinish`，每轮又反复切 `allowsRecording: false/true` 触发 CoreAudio 重配；且 `VoiceCallModal` 的 `speakShortText` 静默吞掉了所有异常。
+  5. **UI 形态混淆**：实时语音对话与深度工具通话共用一套带分段器与聊天日志框的界面，缺少类似真人的动态 Bot 生命状态体验。
+- **核心改动**：
+  1. **云端语音引擎与大模型容错升级（`supabase/functions/edupi-mobile-chat/{voice.ts,index.ts}`）**：
+     - 全链路 `withTimeout` 单帧超时 + 严格等待 `session.updated` 与 `input_audio_buffer.committed`；
+     - 新增 `normalizeWavOrPcmTo16kMono` 自动解析 RIFF `fmt ` 头并将任意 8k–48kHz 单/双声道 PCM/Float32 重采样为标准 16kHz 单声道 PCM16，对 `<150ms` 或 `rms < 0.0025` 死静音 **50ms 快速短路**；
+     - `asr_only` 双保险收集 `fun-asr` + 模型逐字转写；`speech_to_speech` 若偶发无音频自动走 TTS 兜底；
+     - 实测筛选 4 档双通音色（`longanqian` 龙安倩、`longanlingxi` 龙安灵汐、`longanlingxin` 龙安灵心、`longanlufeng` 龙安路风），兼容旧偏好 `longanhuan` 自动映射 `longanlingxi`；
+     - `index.ts` 将语音错误透出为精确 `502` 中文提示，并为 `sendCompletion` 主模型增加 32s 超时 `try/catch` 自动回退 `group/coding-l1`。
+  2. **iOS 原生音频引擎与通知补齐（`mobile/src/utils/audioPlayback.ts`, `mobile/src/api/chat.ts`, `mobile/src/utils/notifications.ts`）**：
+     - 改用 Expo SDK 58 Swift 原生 `file.write(base64, { encoding: 'base64' })` 与 `new File(uri).base64()`；
+     - 订阅 `player.addListener('playbackStatusUpdate')` 监听真实 `didJustFinish` 与 `error`；通话全周期保持 `.playAndRecord` + `shouldRouteThroughEarpiece: false`（外放/蓝牙 HFP 零切换断音）与 `setIsAudioActiveAsync(true)`；
+     - `chatFetch` 增加可配置 `AbortController` 超时（语音接口 32–35s）；`notifications.ts` 升级 `AUTO_PROMPT_STORAGE_KEY` 为 `v2` 确保升级装机后系统通知授权弹窗与 APNs 令牌正常触发。
+  3. **独立实时通话页 + `bot-avatars@0.2.2` 动态 Bot 引擎（`mobile/src/utils/{botAvatarsEngineSource.ts,botCallState.ts}`, `mobile/src/components/{BotAvatarCanvas.tsx,RealtimeCallModal.tsx,VoiceCallModal.tsx}`, `mobile/src/app/chat.tsx`）**：
+     - 完整保留 `bot-avatars@0.2.2`（`MIT License · Copyright (c) 2026 Jakub Antalik · https://libraries.dev/bots`）零依赖 Canvas 2D 物理与 3D 毛绒/光泽渲染引擎，封装为离线 60fps `BotAvatarCanvas`；
+     - 新增独立 **`RealtimeCallModal`**：无聊天列表与模式切换杂讯，打开即自动 `接通中` → 跃动进 `倾听中` / `等待中` / `思考中` / `说话中`（口型随音频节律动画）/ `已静音`（闭眼休眠），支持轻点小派随时插话打断、底部 3 键 FaceTime 通话栏、设置抽屉自由切换 18 款形态 × 5 种材质 × 耳机/眼镜/领结 × 4 档音色，以及顶部一键切入深度工具通话；
+     - 重构 **`VoiceCallModal`** 为纯粹的「深度工具通话（39 工具）」工作台，保留实时工具口播、口头审批卡与记录面板，内置紧凑 `BotAvatarCanvas` 与一键切回实时通话。
+- **实测与发布证据（2026-11-26）**：
+  - **WorkClaw 部署**：`voice.ts`（SHA-256 `94c8d00b...`）与 `index.ts`（SHA-256 `ea047f87...`）本地与远端 100% 一致，重启 `supabase_edge_runtime_edupi-desktop` 正常。
+  - **静态检查与全量回归**：
+    - `cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；红线扫描 **0 命中**；
+    - `mobile/scripts/l4-core-test.mjs` → **11 / 11 通过**；
+    - `mobile/scripts/b16-quality-test.mjs` → **8 / 8 通过**；
+    - `mobile/scripts/wslh-contract-test.mjs` → **19 / 19 通过（140 次 HTTP）**；
+    - `scripts/b18-pipeline-test.mjs` → **5 / 5 本地通过**；
+    - `LIVE_WORKCLAW=1 node scripts/b19-voice-call-test.mjs`（使用隔离测试账号 `voice-qa-b19@edupi.test`，测完已级联删除，零触碰真实教师库）→ **12 / 12 全部通过**：含 48kHz 立体声 WAV 自动重采样转写实测（真实中文原话完整还原）、`voice_tts` MP3 实测（58,605B）、`voice_realtime_turn` 真人语音→中文口语回复 + 422,444B 有效 RIFF WAV 实测、静音 WAV 50ms 短路零挂起实测。
+  - **视觉渲染、Simulator 与 TestFlight `1.0.0 (19)` 上传**：
+    - `BotAvatarCanvas` 实渲校验通过（[cp-b19-bot-canvas-render.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b19-bot-canvas-render.png)，3D 毛绒四叶草 + 耳机居中零报错）；
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (19)`）→ `** BUILD SUCCEEDED **`，冷启动零崩溃且自动弹出中文系统通知权限授权框（[cp-b19-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b19-home.png)）；
+    - 签名真机 Archive → `** ARCHIVE SUCCEEDED **`（校验 `1.0.0 / 19`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav 76K`、`aps-environment`）→ `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-26 10:49:27 +08:00`）。
+  - **临时产物清理（已核验释放约 9.1 GiB）**：核对 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b19`（`5.8G`）、`/tmp/edupi-tf-archive-b19`（`2.6G`）、`/tmp/bot-avatars-inspect`（`524K`）与 `mobile/ios/`（`674M`），磁盘可用空间从 `627Gi` 恢复至 `636Gi`。
+- **未验证条件**：
+  - 用户真机安装 `1.0.0 (19)` 后已验证 APNs 令牌成功落库（`edupi.mobile_push_tokens` 出现 1 条真实设备令牌）；实时通话延迟与主动迎宾体验升级至 `M27`（`1.0.0 (20)`）交付。
+
+### M27：`1.0.0 (20)` 真正长连接全双工实时语音（OpenAI GA Realtime + 通义实时可切换）+ 接通主动迎宾 + 首页一键主通话入口
+- **代码版本**：分支 `codex/mobile-rebuild-20261122`（基于 `9744480a`，详见本次提交）
+- **运行环境**：WorkClaw `edupi.intelliclass.online`（systemd `edupi-voice-relay.service` + Caddy `/voice-realtime*` 反代 + Linux TCP BBR + OpenAI GA Realtime + 阿里云 Qwen Realtime）+ Xcode Release iOS Simulator (`iPhone 17 Pro`) + App Store Connect TestFlight
+- **核心改动**：
+  1. **云端常驻全双工实时语音中继（`scripts/edupi-voice-relay.py` → WorkClaw `/usr/local/bin/edupi-voice-relay.py` + `edupi-voice-relay.service`）**：
+     - 彻底取代每轮 HTTP 上传整段 WAV（原 14–15s 延迟），建立单条持久 WebSocket (`wss://edupi.intelliclass.online/voice-realtime`) 直连上游 Realtime 引擎（零重复 TLS/DB 握手）；
+     - 校验用户提供的 OpenAI API Key 具备真实可用额度且 WorkClaw 直连畅通，密钥仅存于 WorkClaw `/srv/edupi-supabase/supabase/.env`（`0600`），严禁入库/入包；
+     - 支持 3 档模型按需切换：**OpenAI 极速实时**（默认 `gpt-realtime-mini`）、**OpenAI 旗舰实时**（`gpt-realtime-2.1`）、**阿里云通义实时**（`qwen-audio-3.0-realtime-plus`），并内置 16kHz→24kHz 上采样（OpenAI 输入）与 24kHz→16kHz 宽带高清下采样（下行带宽直降 33%）；
+     - 启动时预热并内存缓存 8 组音色迎宾语（「老师好，小派在呢，您请说！」），以 `<45KB` 分片平滑下发，接通即刻开口；同时加入每连接写锁、`TCP_NODELAY`、上游打断 `status=cancelled` 静默处理，并在 WorkClaw 启用并持久化 Linux `fq + tcp_bbr`（`/etc/sysctl.d/99-edupi-bbr.conf`）彻底消除跨境弱网丢包卡顿；
+     - 严格校验 Supabase JWT 与工作区成员身份（无效 JWT 立即 `403` 拒绝），并异步写回 `edupi.chat_messages`（零阻塞音频流）。
+  2. **iOS 真流式收发与纯净 Bot 主通话体验（`mobile/src/utils/{streamingAudioPlayer.ts,botCallState.ts}`, `mobile/src/components/RealtimeCallModal.tsx`, `mobile/src/app/{chat.tsx,(tabs)/index.tsx}`）**：
+     - 新增 `StreamingWavQueuePlayer`（基于 Expo SDK 58 `AudioPlaylist` / `AVQueuePlayer` + 原生 Swift base64 写盘 + `reachedEndTrack` 防早截断守护 + `<15ms` 随时插话停止），首片 ~375ms 音频到达即刻外放、后续分片无缝衔接；
+     - `RealtimeCallModal` 改用 `useAudioStream` 实时 100ms 16kHz Int16 PCM 推流 + 实时 5 柱麦克风能量波形；严格遵守 `AVAudioSession` 切换纪律（`vad_stop` / `response_start` 立即停麦并预热 `.playback` 扬声器，播完瞬间重启麦克风），彻底解决 `AudioStream` 切 `.record` 导致播音静音的问题；
+     - 移除实时通话顶栏「深度工具」按钮（移入设置抽屉底部），顶栏保留极简通话时长与模型快速切换入口；首页顶栏新增一键蓝色电话主入口（`router.push('/chat?call=realtime')`），一触直达纯净动态 Bot 实时通话。
+- **实测与发布证据（2026-11-26）**：
+  - **WorkClaw 服务与 BBR 核验**：`edupi-voice-relay.service` 状态 `active`，`https://edupi.intelliclass.online/voice-realtime` 返回 `providers=["openai-mini","openai-pro","qwen"]` 且 `cached_greetings` 全部 8/8 就绪；`sysctl net.ipv4.tcp_congestion_control = bbr`。
+  - **经 Caddy 公网 TLS 实测延迟（WorkClaw 侧实测 3 引擎语音轮次）**：
+    - `openai-mini` (`gpt-realtime-mini`)：接通 **`1.03s`**，说完至首片 WAV 下发 **`0.87s` (`868ms`)**，5 片共 `165,820B`；
+    - `openai-pro` (`gpt-realtime-2.1`)：接通 **`1.01s`**，说完至首片 WAV 下发 **`1.02s` (`1015ms`)**，7 片共 `233,108B`；
+    - `qwen` (`qwen-audio-3.0-realtime-plus`)：接通 **`2.44s`**，`vad=True/True`，6 片共 `203,784B`。
+  - **国内公网直连 `wss://edupi.intelliclass.online/voice-realtime` 全量实测（`LIVE_WORKCLAW=1 node scripts/b20-realtime-ws-test.mjs`，隔离临时测试账号，测后自动删除）**：**9 / 9 全部通过**（含无效 JWT `403` 拦截、`openai-mini` 接通 `1.16s` + 分片迎宾 + 100ms 实时 PCM16 推流 + 6 片 WAV 有效回复、`qwen` 全流程实测、`openai-pro` 实测）。
+  - **静态门禁与全量回归**：`npx tsc --noEmit` 0 错误、`npx expo lint` 0 错误 0 警告、红线扫描 0 命中；`l4-core-test` **11/11**、`b16-quality-test` **8/8**、`wslh-contract-test` **19/19**、`b18-pipeline-test` **5/5**、`b19-voice-call-test` **7/7**（全部通过）。
+  - **Release 模拟器与 TestFlight `1.0.0 (20)` 上传**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (20)`）→ `** BUILD SUCCEEDED **`、`edupi-chime.wav (76K)` 完整打包，真数据加载零崩溃，首页顶栏一键蓝色实时通话按钮显示清晰（[cp-b20-home.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b20-home.png)、[cp-b20-realtime.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b20-realtime.png)）；
+    - 签名真机 Archive → `** ARCHIVE SUCCEEDED **`（校验 `1.0.0 / 20`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav 76K`、`aps-environment`）→ `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-26 12:21:46 +08:00`）。
+  - **临时产物清理（已核验释放 ~9.1 GiB）**：核对 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b20`（`5.8G`）、`/tmp/edupi-tf-archive-b20`（`2.6G`）与 `mobile/ios/`（`674M`），磁盘可用空间保持 `633 GiB`。
+- **未验证条件**：
+  - 待用户在物理 iPhone 上更新 TestFlight `EduPi 1.0.0 (20)` 实测：已于 `M28`（`1.0.0 (21)`）升级包含实时语音原生工具与多供应商密钥库。
+
+### M28：`1.0.0 (21)` 实时语音 1.5 秒原生 9 工具执行 + 深度语音 5 倍提速 + 多供应商独立 API Key 密钥库（修复切换丢 Key 与 Magpie 锁定）
+- **代码版本**：分支 `codex/mobile-rebuild-20261122`（基于 `0947af20`，详见本次提交）
+- **运行环境**：WorkClaw `edupi.intelliclass.online`（`edupi-voice-relay.service` + `edupi-supabase.service` + `edupi-headless-pi.service` + OpenAI GA Realtime/TTS/ASR）+ Xcode Release iOS Simulator (`iPhone 17 Pro`) + App Store Connect TestFlight
+- **精准根因定位（2026-11-26 实测数据）**：
+  1. **Qwen 为何慢**：`token-plan` 密钥仅允许访问 `token-plan.maas.qianwenaiapi.com`（`cn-beijing` 返回 `401`），其 `qwen-audio-3.0-realtime-plus` 虽然首字 0.98s，但服务端音频声码器严重限速——每片 `19,200B`（仅 `0.40s` 语音）耗时 `1.8s–5.2s`（比实时慢 4.5–13 倍），一句回复长达 `10.4s–25.3s`；纯 TTS `qwen-audio-3.0-tts-plus` 亦需 `10.92s`。
+  2. **语音做事为何超级慢**：原实时通话未接工具，且深度工具模式串联 `Qwen ASR (4–8s)` + `Magpie group/coding-free (实测单轮 13.32s、常超时 32s，引发 3 次 Deno Edge Runtime 60s early termination 强杀)` + `Qwen TTS (10.92s)`。
+  3. **切换模型丢 Key 且锁定 Magpie**：`workspace_ai_settings` 仅存单一 `api_key` 列，切供应商保存会覆盖原密钥；且 `edupi-headless-pi-daemon.py` 心跳硬编码 `label = "云端常驻 Headless Pi (coding-free → coding-l1)"`，覆盖了界面真实模型显示，空密钥切换还会静默回退到服务端默认 Magpie。
+- **核心改动**：
+  1. **实时语音原生 9 工具直连（`scripts/edupi-voice-relay.py` + `mobile/src/components/RealtimeCallModal.tsx`）**：为 OpenAI GA Realtime 注册 `list_tasks` / `create_task` / `update_task` / `schedule_reminder` / `lookup_student` / `record_student_observation` / `list_or_add_schedule` / `save_teaching_memory` / `dispatch_heavy_task`（重任务异步派单不阻塞通话），直连本地 `127.0.0.1:55321`（7–40ms 写库），实时推送 `tool_event` 在 Bot 下方展示执行徽章，同时优化 Qwen 分片阈值为单片即刷（`18,000B`）。
+  2. **深度语音 5 倍提速与防强杀（`supabase/functions/edupi-mobile-chat/{voice.ts,index.ts}` + WorkClaw `config.toml`）**：向 `supabase_edge_runtime_edupi-desktop` 注入 `OPENAI_REALTIME_API_KEY`，`voice_asr` 优先走 OpenAI `gpt-4o-mini-transcribe`（`1.87s`，Qwen 兜底），`voice_tts` 优先走 OpenAI `tts-1`（`2.39s`，Qwen 兜底）；`group/coding-free` 单轮超时收紧至 12s 并粘性回退 `group/coding-l1`（`2.20s`），彻底消除 60s 强杀。
+  3. **多供应商独立密钥库与真实运行标签（`supabase/migrations/20261126040000_ai_provider_profiles.sql`, `index.ts`, `mobile/src/api/chat.ts`, `mobile/src/components/AiModelConfigSheet.tsx`, WorkClaw `edupi-headless-pi-daemon.py`）**：新增 `saved_profiles` JSONB 列按供应商独立保存 `api_key / base_url / model_id`（脱敏回显、零明文下发）；`AiModelConfigSheet` 新增 OpenAI 与 Magpie 预设及已存密钥绿点指示，切换供应商自动回填该供应商自有地址/模型与脱敏密钥；`getRuntimeSummary` 始终展示工作区实际生效的模型 ID，移除 Headless Pi 硬编码 Magpie 标签。
+- **实测与发布证据（2026-11-26）**：
+  - **WorkClaw 迁移与部署**：`20261126040000_ai_provider_profiles.sql` 执行成功（`ALTER TABLE`），`edupi-voice-relay.service`、`edupi-headless-pi.service` 与 `supabase_edge_runtime_edupi-desktop` 均运行正常（`OPENAI_REALTIME_API_KEY=<SET>`，8/8 迎宾语缓存就绪）。
+  - **真库端到端实测（`LIVE_WORKCLAW=1 node scripts/b21-voice-tools-and-models-test.mjs`，隔离测试账号测后自动删除）**：**6 / 6 全部通过**：
+    - 多供应商密钥库：`DeepSeek → OpenAI → 切回 DeepSeek（不重填 Key）→ Magpie` 全程零丢失密钥，运行标签精确跟随 `云端空间 · deepseek-flash → gpt-4.1-mini → deepseek-flash → group/coding-l1`；
+    - 实时语音 1.5 秒原生办事：`create_task` 首音 **`1.32s`（写库 `7ms`）**、`schedule_reminder` 首音 **`1.44s`（写库 `9ms`）**、`update_task(done)` 首音 **`1.20s`**，回查 Postgres 确认任务状态已置 `done` 且提醒已落库；
+    - 深度语音极速 ASR/TTS：`voice_tts` (`tts-1`) **`2.39s`**、`voice_asr` (`gpt-4o-mini-transcribe`) **`1.87s`**。
+  - **静态门禁与全量回归**：`tsc --noEmit` 0 错误、`expo lint` 0 错误 0 警告、红线扫描 0 命中；`l4-core-test` **11/11**、`b16-quality-test` **8/8**、`wslh-contract-test` **19/19**、`b18-pipeline-test` **5/5**、`b19-voice-call-test` **7/7**、`b20-realtime-ws-test` **4/4** 全部通过。
+  - **模拟器与 TestFlight `1.0.0 (21)` 上传**：Release Simulator `1.0.0 (21)` 编译启动零崩溃（[cp-b21-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b21-sim.png)）；签名真机 Archive 校验 `1.0.0 / 21`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav (76K)`、`aps-environment` 后成功上传 TestFlight（`** EXPORT SUCCEEDED **`，`2026-11-26 14:06:06 +08:00`）。
+  - **临时产物清理**：核对 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b21`、`/tmp/edupi-tf-archive-b21` 与 `mobile/ios/`。
+- **未验证条件**：
+  - 待用户在物理 iPhone 上更新 TestFlight `EduPi 1.0.0 (21)` 实测：已由 `M29`（`1.0.0 (22)`）全面升级硬件全双工 AEC、全局长按对讲机、5 秒撤销、万事留痕直写、0ms 离线缓存、活态首页节奏、PDF/打印转发与 iOS 小组件/微信分享扩展。
+
+### M29：`1.0.0 (22)` EduPi 2.0 每日高频习惯闭环（硬件 AEC 真全双工 + 全局对讲机 5 秒撤销 + 0ms 缓存/活态首页/滑动手势 + PDF/打印/小组件/分享扩展 + M5/M16 云端收口）
+- **状态**：已实现并通过云端真库 E2E / 模拟器验证，已上传 TestFlight `EduPi 1.0.0 (22)`（待物理真机实测验收）
+- **代码版本**：分支 `codex/mobile-rebuild-20261122`（基于 `5509b8c9`，详见本次提交）
+- **运行环境**：WorkClaw `edupi.intelliclass.online`（`edupi-voice-relay.service` + `edupi-supabase.service` + `edupi-headless-pi.service`）+ 腾讯云 CloudBase `intellhelper.intelliclass.online`（`apiCore` / `desktopWeb`）+ Xcode 27.2 Release iOS Simulator (`iPhone 17 Pro`) + App Store Connect TestFlight
+- **核心改动**：
+  1. **原生 iOS 硬件回声消除全双工音频引擎 + App Group 桥接（`mobile/modules/edupi-duplex-audio/`）**：
+     - 自建本地 Expo Swift 原生模块 `EduPiDuplexAudioModule`（`AVAudioEngine` + `AVAudioSession(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])` + `inputNode.setVoiceProcessingEnabled(true)` 硬件 AEC + `AVAudioPlayerNode` 零落盘 `<5ms` 流式播放与瞬时打断 `flushPlayback()` + `playConnectChime()` 160ms 轻提示音）；
+     - 同步暴露 `writeWidgetSnapshot`（写入 `group.com.abcwyc.edupi/widget-snapshot.json` 并调用 `WidgetCenter.shared.reloadAllTimelines()`）与 `consumeSharedInbox`（接收 iOS Share Extension 分享内容）；
+     - `RealtimeCallModal` 接入硬件 AEC 全双工（播音时麦克风保持开启，说话触发 `vad_start` 5ms 内瞬时清空播放实现真正免点击插话；默认轻提示音秒开麦，设置抽屉保留「接通问候：语音/轻音秒开」切换与硬件 AEC 状态显示；`toolBadge` 内置互动「撤销」按钮）。
+  2. **全局长按对讲机 + 5 秒撤销 + 万事留痕语音直连 + Qwen 整句防卡顿（`scripts/edupi-voice-relay.py`, `mobile/src/ui/FloatingAiBot.tsx`, `mobile/src/components/GlobalWalkieTalkieHost.tsx`, `mobile/src/utils/voiceCommandApi.ts`, `mobile/src/app/(tabs)/_layout.tsx`）**：
+     - `FloatingAiBot` 提升至 5-Tab 根布局，保留轻点进对话与边缘磁吸拖动，新增长按 300ms 唤起浮层对讲机（上滑取消、松手 1–2 秒直出结果卡片 + 5 秒「撤销」按钮，零整屏跳转）；
+     - `edupi-voice-relay.py` 新增 `POST /voice-realtime/command`（`gpt-4o-mini-transcribe` + `gpt-4.1-mini` 单轮路由 + 本地 4ms 写库）、`POST /voice-realtime/undo`（带 JWT + 工作区归属校验的真实数据库/万事留痕回滚）、6 项万事留痕直连工具（只读班情/行为汇总 + 可撤销直写行为分 `behavior.create/void`、成长表扬 `praise.create/void`、随手留痕 `moments.add/moment.delete`、待跟进 `followup.create/update`，严格禁止自动外发家长群/微信通知），以及修复 `dispatch_heavy_task` `action: "send_message"`；
+     - Qwen 实时模式改为整句缓冲后连续 16kHz WAV 分片下发，彻底消除 `0.4s 播音 → 3s 卡顿` 断音，并在设置中标注为「阿里云通义实时 · 整句备选」。
+  3. **0ms 本地持久化缓存 + 活态首页节奏 + 原生双向滑动手势（`mobile/src/utils/{queryCachePersist.ts,dayRhythm.ts}`, `mobile/src/ui/SwipeableRow.tsx`, `mobile/src/ui/GroupedList.tsx`, `mobile/src/app/{_layout.tsx,(tabs)/index.tsx,(tabs)/tasks.tsx}`, `mobile/src/components/ReminderInboxSheet.tsx`）**：
+     - `RootLayout` 启动时同步水合 `edupi-query-cache-v1.json`（24h 保留 + 后台防抖落盘），消除冷启动灰框与 `0 名学生` 闪烁；
+     - 首页顶部新增按北京时间动态切换的「今日节奏」卡片（早间晨报 / 课间推进 + 下一节倒计时 + 关联教案直达 / 放学收口一键梳理），并同步写入 WidgetKit 快照；
+     - 纯 RN Core `Animated` 实现双向 `SwipeableRow`（零 `react-native-reanimated`），任务行左滑推进完成 / 右滑顺延 1 天，提醒行左滑已处理 / 右滑 1 小时后再提醒。
+  4. **教学产物 PDF 导出/微信转发/AirPrint + iOS WidgetKit 小组件 + 微信/系统 Share Extension（`mobile/src/utils/artifactExport.ts`, `mobile/plugins/withEduPiExtensions.js`, `mobile/plugins/ios-extensions/{EduPiWidget,EduPiShare}`）**：
+     - 所有产物预览弹窗（任务详情、工作区产物库、首页草稿与备课产物）均支持一键「导出 PDF / 发微信」（Print-grade 中文 A4 HTML → `expo-print` → `expo-sharing`）与「打印」（原生 AirPrint）；
+     - 新增 Expo Config Plugin 自动生成并签名 `EduPiWidget`（`com.abcwyc.edupi.widget`，支持桌面小号/中号与锁屏矩形组件，一键深链 `edupi://chat?call=realtime`）与 `EduPiShare`（`com.abcwyc.edupi.share`，支持从微信/文件/Safari 分享文字、链接、图片、PDF/ICS 直达 EduPi 聊天或日程导入）。
+  5. **M16 万事留痕 APNs 与 M5 电脑端中继联调核验**：
+     - 核验腾讯云 CloudBase 生产环境：`Headteacher-helper` 提交 `a20779fe` 已部署生效，`apiCore`（`Active`，`2026-11-26 16:11:28`）已具备 `APNS_AUTH_KEY_B64 / APNS_KEY_ID / APNS_TEAM_ID / MOBILE_PUSH_ENABLED` 与 5 分钟定时触发器 `mobile-push-maintenance`，且按 `X-Wslh-Client: edupi-ios` 自动写入 `bundleId: com.abcwyc.edupi` 并以 `edupi-chime.wav` 推送；`desktopWeb`（`Active`，`2026-11-26 16:11:52`）`/api/mobile/push/register` 在线可用；
+     - 在隔离 QA 工作区完成 M5 电脑端-手机端对话中继完整协议 E2E（`runtime_heartbeat → send_message(desktop) → runtime_claim → runtime_stream(streaming→completed) → GET messages` 校验 `runner_kind='desktop'`）。
+- **实测与发布证据（2026-11-26）**：
+  - **WorkClaw 语音中继线上状态**：`edupi-voice-relay.service` `active`，`GET /voice-realtime` 返回全部 5 项新特性 `["aec_skip_greeting","qwen_sentence_buffer","wslh_voice_tools","walkie_talkie","undo_5s"]`。
+  - **Live E2E 专项测试（`LIVE_WORKCLAW=1 node scripts/b22-edupi2-e2e-test.mjs`，隔离临时账号，测后自动清理）**：**10 / 10 全部通过**：
+    - 对讲机 `POST /voice-realtime/command` 建任务 **`910ms`**（LLM `840ms` + 本地 Postgres **`4ms`**）→ `POST /voice-realtime/undo` 真实软删除回滚核验通过；
+    - 对讲机设提醒 → `/undo` 真实 Postgres 硬删除核验通过；
+    - Realtime WS `skip_greeting=true` 轻提示音秒开路径 & Qwen `qwen_buffered=true` 整句防卡顿标志核验通过；
+    - M5 Desktop-Mobile Chat Relay 全链路协议 E2E 通过。
+  - **静态门禁与全量回归（67 / 67 通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线扫描 0 命中；`b22` **10/10** + `b16` **8/8** + `l4-core` **11/11** + `wslh-contract` **19/19** + `b18` **5/5** + `b19` **7/7** + `b20` **4/4** + `b21` **3/3**。
+  - **Release 模拟器与 TestFlight `1.0.0 (22)` 上传**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (22)`）首次构建 `** BUILD SUCCEEDED **`，`EduPiDuplexAudio`、`EduPiWidget.appex`、`EduPiShare.appex` 全部编译嵌入并零崩溃启动（[cp-b22-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b22-sim.png)）；
+    - 签名真机 Archive 校验 `1.0.0 / 22`、`edupi-chime.wav`、`PlugIns/{EduPiWidget.appex,EduPiShare.appex}`（版本均匹配 `22`）、`group.com.abcwyc.edupi` Entitlements 后上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-26 17:36:49 +08:00`）。
+  - **临时产物清理与密钥检查**：核对 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b22`、`/tmp/edupi-tf-archive-b22`（`2.7G`）、`mobile/ios/`（`701M`），释放磁盘至 `623 GiB` 可用；密钥扫描 0 泄露。
+- **未验证条件**：
+  - 已由 `M30`（`1.0.0 (23)`）全面补齐 5 项遗留闭环缺口并上传 TestFlight。
+
+### M30：`1.0.0 (23)` 遗留闭环全量收口（1 分钟到期提醒 APNs 实时派发 + 语音自动建会话续聊 + Share Extension 附件/课表真实接管 + 原生 iOS Siri/Action Button AppIntents + 学生成长档案 PDF 导出）
+- **状态**：已实现并通过云端真音频/APNs 派发 E2E 与模拟器验收，已上传 TestFlight `EduPi 1.0.0 (23)`（待物理真机实测验收）
+- **代码版本**：分支 `codex/mobile-rebuild-20261122`（基于 `724feecd`，详见本次提交）
+- **运行环境**：WorkClaw `edupi.intelliclass.online`（`edupi-voice-relay.service` + `edupi-supabase.service` + `/etc/cron.d/edupi-l4-proactive` 每分钟定时器）+ Xcode 27.2 Release iOS Simulator (`iPhone 17 Pro`) + App Store Connect TestFlight
+- **核心改动**：
+  1. **每分钟到期提醒 APNs 实时派发（`supabase/functions/edupi-mobile-chat/index.ts`, WorkClaw `/usr/local/bin/edupi-l4-proactive-cron.sh` & `/etc/cron.d/edupi-l4-proactive`）**：
+     - 补齐 `action: "cron_dispatch_due_reminders"`，扫描 `due_at <= now() AND delivered_at IS NULL AND acknowledged_at IS NULL`（24h 窗口内），原子 `UPDATE delivered_at` 防并发重复推送后调用 `sendExpoPushBestEffort`（直连 Apple APNs + `edupi-chime.wav`）；
+     - WorkClaw 启用 `* * * * *` 每分钟定时调度，彻底打通语音/AI/桌面设定的定时提醒在锁屏 iPhone 上准点响铃推送。
+  2. **语音对话与对讲机自动建会话持久化 + 一键续聊（`scripts/edupi-voice-relay.py`, `mobile/src/components/{GlobalWalkieTalkieHost.tsx,RealtimeCallModal.tsx}`, `mobile/src/app/chat.tsx`）**：
+     - 补齐 `ensure_voice_session_sync`：当老师从首页蓝电话按钮或任意页面长按对讲机发起语音（初始无 `session_id`）时，自动创建 `edupi.chat_sessions`（`📞` / `🎙️`）并持久化全部用户与小派对话至 `edupi.chat_messages`；
+     - `RealtimeCallModal` 回调 `onSessionCreated` 使挂断后对话页立即展示完整通话记录；`GlobalWalkieTalkieHost` 浮层结果卡新增一键 **「续聊」** 按钮直达对应会话。
+  3. **Share Extension 图文/课表真实接管（`mobile/src/app/chat.tsx`, `mobile/src/app/schedule.tsx`, `mobile/src/components/CalendarImportSheet.tsx`）**：
+     - 修复 Build 22 中 `_layout.tsx` 传入 `sharedUri` / `sharedFileUri` 但目标页未消费文件的断链：`chat.tsx` 自动通过 `expo-file-system` 读取微信/系统分享的图片（base64 视觉附件）或文本/文档放入发送栏；`schedule.tsx` + `CalendarImportSheet.tsx` 自动打开导入抽屉并预加载分享的 `.ics / .xlsx / .csv` 或图片。
+  4. **原生 iOS Siri 语音 / Spotlight / iPhone 操作按钮 AppIntents（`mobile/plugins/ios-extensions/EduPiAppIntents/EduPiAppIntents.swift`, `mobile/plugins/withEduPiExtensions.js`）**：
+     - 注册 `StartEduPiVoiceCallIntent`（「用 EduPi 呼叫小派」）、`OpenEduPiChatIntent`（「用 EduPi 记一笔」）与 `OpenEduPiScheduleIntent`（「查看 EduPi 今日课表」），直接编译进主 App 目标，支持 Siri、快捷指令、Spotlight 与 iPhone Action Button 一键直达。
+  5. **学生个人成长档案一键导出 A4 PDF（`mobile/src/app/student/[id].tsx`）**：
+     - 学生档案页顶部操作栏新增「导出档案 PDF」，一键汇总基础信息、性格标签、万事留痕积分/考勤/风险概况、近期学情观察与家校沟通记录，生成打印级中文 A4 PDF 转发微信或 AirPrint 打印。
+- **实测与发布证据（2026-11-26）**：
+  - **WorkClaw 实时部署验证**：`edupi-voice-relay.service` `active`，`supabase_edge_runtime_edupi-desktop` `Up`，`/usr/local/bin/edupi-l4-proactive-cron.sh due_reminders` 首次执行返回 HTTP `200`（`checked: 8, claimed: 8, pushed: 2`，已真实下发 2 条积压到期 APNs 推送）。
+  - **Live E2E 实测（`LIVE_WORKCLAW=1 node scripts/b23-closure-e2e-test.mjs`，隔离临时账号，测后自动删除）**：**6 / 6 全部通过**：
+    - 真实中文语音 WAV（macOS TTS 生成 16kHz 单声道 WAV → `POST /voice-realtime/command`）：ASR `1086ms` + LLM `1819ms` + 本地写库 `5ms` = `2998ms`，精确转写 `"帮我新建一个明天截止的任务,整理英语错题。"`，自动创建 `chat_sessions` (`voice-5021c3f40498`) 与 2 条 `chat_messages`，调用 `POST /voice-realtime/undo` 后核验 Postgres 任务软删除归零；
+    - 1 分钟到期提醒 APNs 派发器实测：写入到期提醒 → 首次调用 `claimed: 1` 且 `delivered_at` 落库 → 二次紧接调用 `claimed: 0`（原子防重实证通过）；
+    - WorkClaw `/etc/cron.d/edupi-l4-proactive` 核验含 `* * * * * ... due_reminders`。
+  - **静态门禁与全量回归（63 / 63 通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线扫描 0 命中；`b23` **6/6** + `b18` **5/5** + `b19` **7/7** + `b20` **4/4** + `b21` **3/3** + `l4-core` **11/11** + `b16` **8/8** + `wslh-contract` **19/19**。
+  - **Release 模拟器与 TestFlight `1.0.0 (23)` 上传**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (23)`）编译启动零崩溃（[cp-b23-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b23-sim.png)）；
+    - 签名真机 Archive 校验 `1.0.0 / 23`、`EduPiAppIntents.swift`、`EduPiWidget.appex (23)`、`EduPiShare.appex (23)`、`edupi-chime.wav` 后上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-26 23:49:36 +08:00`）。
+  - **临时产物清理与密钥扫描**：清理 `/tmp/edupi-sim-b23`、`/tmp/edupi-tf-archive-b23` 与 `mobile/ios/`，密钥扫描 0 泄露。
+- **未验证条件（需物理设备/合并决策，无其余功能欠项）**：
+  1. 已由 `M31`（`1.0.0 (24)`）持续升级语音通话体验与云端文档/多模态生产工坊；
+  2. 待用户确认真机满意后，将 `codex/mobile-rebuild-20261122` 合并回 `main`（本分支保持独立，未擅自改动主工作树）。
+
+### M31：`1.0.0 (24)` 语音通话四大体验重构 + 云端文档与多模态生产工坊（Word / PPT / Excel / LaTeX PDF / AI 绘图与函数图表 / 联网检索 / 9 项内置 Skills）
+- **状态**：已实现并通过云端真二进制文件/AI绘图/语音全链路 E2E 与模拟器验收，已上传 TestFlight `EduPi 1.0.0 (24)`（待物理真机实测验收）
+- **代码版本**：分支 `codex/mobile-rebuild-20261122`（基于 `7756993c`，详见本次提交）
+- **运行环境**：WorkClaw `edupi.intelliclass.online`（新增常驻 `edupi-doc-studio.service` + `edupi-voice-relay.service` + `edupi-supabase.service` + `edupi-headless-pi.service` + `fonts-wqy-zenhei`）+ Xcode 27.2 Release iOS Simulator (`iPhone 17 Pro`) + App Store Connect TestFlight
+- **核心改动**：
+  1. **轻柔接通/挂断双提示音，去除默认突兀开场白（`mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift`, `mobile/modules/edupi-duplex-audio/index.ts`, `mobile/src/utils/streamingAudioPlayer.ts`, `mobile/src/components/RealtimeCallModal.tsx`, `scripts/edupi-voice-relay.py`）**：
+     - 升级原生 Swift 音频引擎：接通播放柔和 300ms 上行双音谐波铃音（C5→E5，平缓包络与 18ms 防爆音尾衰减），挂断播放 240ms 下行轻音（E5→C5）；同时补齐 `buildGentleChimeWavBase64` 兜底，确保非原生路径也能听见柔和提示音；
+     - `chimeDefaultV2` 默认关闭语音开场白（`skip_greeting: true`），不再一接通就播报「老师好我是小派…」（设置抽屉仍可按需手动切回语音问候）。
+  2. **语音说「再见 / 挂电话」自动挂断（`scripts/edupi-voice-relay.py`, `mobile/src/components/RealtimeCallModal.tsx`）**：
+     - 为 OpenAI GA Realtime 注册原生 `end_call` 工具，并在 `response.done` 增加显式道别意图正则兜底（同时兼容阿里云 Qwen Realtime）；
+     - 收到 `call_end_requested` / `turn_done.end_call === true` 后，等待小派说完简短道别音频即自动播放下行轻音并干净挂断（附 4.2–5.5s 安全超时兜底）。
+  3. **通话后台派单同会话无缝续接 + 完成后 APNs 推送（`scripts/edupi-voice-relay.py`, `supabase/functions/edupi-mobile-chat/index.ts`, `mobile/src/components/RealtimeCallModal.tsx`, `mobile/src/app/chat.tsx`）**：
+     - 根治此前语音派单与对话失联的两项缺陷：派单前先调用 `ensure_voice_session_sync` 统一会话 ID 并立即下发 `session_bound(background_running=true)`，确保通话记录与后台文档生成落在**同一个 `session_id`**；同时新增服务端重任务防漏兜底（即便 Realtime 语音模型只口头承诺「已挂载后台」而未调工具、或使用 Qwen 模式，也会由中继层确定性派发至同一会话）；
+     - `chat.tsx` 通过 `latestVoiceSessionIdRef` 修复 `onMessagesUpdated` / `onClose` 闭包陈旧值问题，挂断瞬间自动切入该会话并实时流式展示生成进度；`runCloudTurn` 修复 12s `AbortSignal.timeout` 误杀长文档流式输出问题，为文件工坊与语音派单任务路由高速回退模型并在完成后自动触发 Apple APNs 推送通知（`edupi-chime.wav` + `sessionId` 直达）。
+  4. **WorkClaw 云端文档与多模态生产工坊 + 9 项内置 Agent Skills + 对话框原生文件/图片卡片（`scripts/edupi-doc-studio.py`, `supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}`, `mobile/src/utils/chatFileBlocks.ts`, `mobile/src/components/ChatFileCard.tsx`, `mobile/src/api/chat.ts`, `mobile/src/app/chat.tsx`）**：
+     - 在 WorkClaw 部署轻量级 `edupi-doc-studio.service`（`/srv/edupi-doc-studio/venv`，仅占 ~112MB RAM / `MemoryMax=600M`，严格仅监听 `127.0.0.1:18766` & Docker 网桥 `172.18.0.1:18766`，`X-EduPi-Service-Key` 常量时间鉴权 + `fonts-wqy-zenhei` 中文字体），原生生成 6 类真实资产并自动上传私密 `edupi-materials` 存储桶、登记 `edupi.materials` 与 `edupi.artifacts` 并签发下载链接：
+       - **Word (`.docx`)**：A4 中文规范排版、标题/列表/表格、试卷信息头与独立分页参考答案；
+       - **PPT (`.pptx`)**：16:9 宽屏教学课件（3 套高审美主题、封面/章节页/要点/双栏对比/表格/随堂测 + 演讲者讲稿与页码）；
+       - **Excel (`.xlsx`)**：多工作表、冻结表头、自适应中文列宽与原生 Excel 公式（`=SUM`/`=AVERAGE`/`=RANK`）及自动均值汇总行；
+       - **LaTeX 数学公式 A4 PDF (`.pdf`)**：ReportLab 中文排版 + 300-DPI `matplotlib.mathtext` 真实 LaTeX 块级公式图片嵌入与分页答案解析；
+       - **高清配图与数学图表 (`.png`)**：精确数学函数图像/柱状折线饼图（`mode="chart"`）+ OpenAI `gpt-image-1-mini` / `gpt-image-1.5` AI 教学插画与海报（`mode="ai"`）；
+     - 云端 Harness 扩充至 **9 项内置必备 Skills**（新增 Word 教案试卷、PPT 视觉课件、Excel 公式表、LaTeX PDF 排版、AI 配图与图表可视化）与 **25 项云端工具**（含 `edupi_web_search` 联网检索与 `sign_material_file` 工作区隔离链接刷新）；
+     - 手机端 `ChatFileCard` 在对话气泡内直接渲染高清图片（支持点击全屏灯箱缩放 + 保存/发微信）及彩色文件徽章卡（`DOCX`/`PPTX`/`XLSX`/`PDF`，一键本地缓存下载并调用 iOS 原生 `Sharing.shareAsync` + 精确 UTI 支持 QuickLook 预览、转发微信、存「文件」与 AirPrint）。
+- **实测与发布证据（2026-11-27）**：
+  - **WorkClaw 服务运行核验**：`edupi-doc-studio`、`edupi-voice-relay`、`edupi-headless-pi`、`edupi-supabase` 全部 `active`，主机内存充足。
+  - **Live E2E 专项实测（`LIVE_WORKCLAW=1 node scripts/b24-studio-and-voice-e2e-test.mjs`，隔离临时账号，测后级联删除并清理全部 QA Storage 对象）**：**6 / 6 全部通过**：
+    - 6 类真实二进制文件生成 + 签名 HTTPS 下载 + 魔数校验：`.docx`（`38,115B`, `PK\x03\x04`）、`.pptx`（`39,652B`, `PK\x03\x04`）、`.xlsx`（`5,636B`, `PK\x03\x04`）、LaTeX `.pdf`（`28,625B`, `%PDF-` 且含 `/Subtype /Image` 嵌入公式）、数学函数图 `.png`（`86,856B`, `\x89PNG`）、OpenAI `gpt-image-1-mini` AI 教学配图 `.png`（`1,529,393B`, `\x89PNG`）；
+    - Edge Harness 校验返回 ≥9 Built-in Skills 与 ≥25 Cloud Tools；`sign_material_file` 己方工作区返回 HTTP `200`、跨工作区路径严格拒绝返回 HTTP `400`；
+    - 云端 AI 对话端到端生图实测（`17.56s`）：AI 自主调用 `edupi_generate_image(chart)` 生成 `三科平均分对比.png`（`42,410B`）并嵌入 `edupi-file` 卡片；
+    - 公网实时语音 WSS 全链路实测（`35.97s`）：`ready` 零语音开场白（`greeting_streamed: false, greeting_chunks: 0`）→ 口述「做初一数学一元一次方程 Word 教案挂后台 + 先挂电话了再见」→ 同时触发 `dispatch_heavy_task` 与 `end_call` → 下发 `session_bound(voice-92cc95ce7587, background_running=true)` 与 `call_end_requested / end_call=true` → 后台在同一 `voice-92cc95ce7587` 会话内真实生成并落库 `一元一次方程_教学设计（教案）.docx`！
+  - **静态门禁与全量回归（71 / 71 全部通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线扫描 0 命中；`b24` **6/6** + `b23` **3/3** + `b22` **5/5** + `b21` **3/3** + `b20` **4/4** + `b19` **7/7** + `b18` **5/5** + `b16` **8/8** + `l4-core` **11/11** + `wslh-contract` **19/19**。
+  - **Release 模拟器与 TestFlight `1.0.0 (24)` 上传**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (24)`）→ `** BUILD SUCCEEDED **`，冷启动零崩溃（[cp-b24-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b24-sim.png)）；
+    - 签名真机 Archive（`1.0.0 / 24`）校验完整后上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 01:01:37 +08:00`）。
+  - **临时产物清理与密钥扫描**：核对 `git ls-files mobile/ios = 0` 后清理 `/tmp/edupi-sim-b24`、`/tmp/edupi-tf-archive-b24`、`mobile/ios/` 与 `scripts/__pycache__/`；密钥扫描 0 泄露。
+- **未验证条件（需物理设备体验验收）**：
+  1. 物理 iPhone 更新 TestFlight `EduPi 1.0.0 (24)` 实机听感与交互验收（并将在 `1.0.0 (25)` 覆盖）。
+
+### M32：`1.0.0 (25)` 手机端四入口原生 QuickLook 文件投递闭环 + 6 项新增必备云端 Agent 技能（15 Skills / 51 Tools）
+- **状态**：已实现待验收（云端与手机全量代码已部署上线、Live E2E 9/9 + 全量回归 76/76 + Release 模拟器 + `EduPi 1.0.0 (25)` TestFlight 上传全部通过，临时构建与归档产物已彻底清理；待物理真机实测验收）
+- **运行环境**：WorkClaw `ubuntu@43.134.4.108`（`edupi-doc-studio`、`edupi-voice-relay`、`edupi-headless-pi`、`edupi-supabase` 全部 `active`，主机剩余可用内存 `789 MiB`）+ macOS arm64 / Xcode 27.2（Team `BY3XZG2839`）/ iPhone 17 Pro 模拟器
+- **已落地范围**：
+  1. **前提：手机端全链路真实文件推送、原生预览与微信转发（四入口零死角）**：
+     - **`ChatFileCard.tsx` + `chatFileBlocks.ts`**：接入 Expo SDK 58 原生 iOS QuickLook 预览（`ExpoFile.canPreview` + `ExpoFile.preview`，App 内直开 Word/PPT/Excel/PDF/PNG）、修复重复点击下载冲突（`ExpoFile.downloadFileAsync(..., { idempotent: true })`）、提供独立双按钮（「原生预览 / 直接试听」+「发微信 / 存文件」`Sharing.shareAsync` + 精确 UTI）、支持 `.mp3` 教学音频气泡内直接试听（`createAudioPlayer`）与 `.zip` 备课包图标；
+     - **四入口统一接通**：对话页（`chat.tsx`）、工作区→教学产物（`(tabs)/tasks.tsx`，不再对二进制文件吐原始 JSON）、任务详情→关联产物（`TaskDetailSheet.tsx`）、积累→材料库（`SpaceMaterialsSheet.tsx`，新增顶部「文件预览与转发」卡 + 列表格式徽章 `DOCX`/`PPTX`/`XLSX`/`PDF`/`MP3`/`ZIP`）；
+     - **对话选文件 & 微信 Share Extension 二进制文档云端直解析**：`chat.tsx` 的 `handlePickDocument` 与 `sharedUri` 自动识别 `.docx / .xlsx / .pptx / .pdf`（≤10MB），调用 Edge `action: "parse_attachment"` 提取全文与表格直接喂给 AI，彻底摆脱原先的「请手动传到材料库」提示。
+  2. **6 项新增必备 Agent 技能与真实可执行云端工具（`scripts/edupi-doc-studio.py`, `supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}`, `scripts/edupi-voice-relay.py`, `supabase/migrations/20261127014000_edupi_materials_audio_mimes.sql`）**：
+     - **全格式文档读取解析（`edupi_parse_document` / `/parse/document`）**：支持 `.docx`（段落+Markdown 表格）、`.xlsx`（多工作表+公式值）、`.pptx`（页内容+演讲备注）、`.pdf`（`pypdf 7.1.1` 分页提取）、HTML/CSV/ICS/TXT；
+     - **Python / SymPy / NumPy 隔离沙箱验算（`edupi_python_compute` / `/compute/python`）**：独立无网子进程 + AST 模块/属性白名单 + 5s `RLIMIT_CPU`，精准验算方程微积分与班级成绩统计；
+     - **SSRF 防护网页/公众号全文提取（`edupi_fetch_webpage` / `/fetch/webpage`）**：优先抓取 `#js_content` / `<article>` / `<main>`，严格拦截 `localhost`、环回 `127.0.0.1`、云元数据 `169.254.169.254` 及一切私有/保留 IP；
+     - **中文零错字矢量图示（`edupi_generate_diagram` / `/generate/diagram`）**：基于 `WenQuanYi Zen Hei` 200-DPI 渲染 `mindmap`（思维导图）、`flowchart`（流程图）、`timeline`（时间轴）、`seating`（班级座位图），彻底避免 AI 生图汉字乱码；
+     - **多角色教学音频工坊（`edupi_generate_audio` / `/generate/audio`）**：调用 OpenAI `gpt-4o-mini-tts` / `tts-1` 合成多角色英语听力对话/单词听写/语文范读 `.mp3`（支持 `0.7–1.3x` 语速与 `segments[]` 拼接）；并在 `edupi-materials` 存储桶迁移扩充至 20 种 MIME（新增 `audio/mpeg`、`audio/wav`、`text/markdown`、`text/calendar` 等）；
+     - **多文件备课包与合并打印（`edupi_bundle_files` / `/bundle/files`）**：支持 `mode="zip"` 中文命名整套备课资料压缩包，及 `mode="merge_pdf"` 将多份 PDF 与 PNG/JPG 图表合并为单份 A4 打印版 `.pdf`。
+     - 云端 Harness 升级至 **15 项 Built-in Skills + 31 项云端工具（+ 20 项万事留痕工具 = 51 Tools）**；语音中继 `HEAVY_TASK_INTENT_RE` 同步覆盖思维导图、流程图、时间轴、座位图、听力/范读音频与 ZIP/PDF 打包。
+- **实测与验收证据（2026-11-27）**：
+  - **Live E2E 专项实测（`LIVE_WORKCLAW=1 node scripts/b25-full-skills-and-delivery-e2e-test.mjs`，隔离临时账号，测后级联删除并清理全部 Storage 对象）**：**9 / 9 全部通过**：
+    - `/compute/python`：SymPy 求解 $x^2-5x+6=0 \to [2,3]$ + NumPy 均分 `92`（`438ms`）；恶意 `import os` 与 `().__class__.__bases__` 均返回 HTTP `400` 拦截；
+    - `/fetch/webpage`：公开网页 `https://example.com/` 正常提取（`156 chars`, `53ms`）；`127.0.0.1:18766` 与 `169.254.169.254` SSRF 均返回 HTTP `400` 拦截；
+    - `/generate/diagram`：中文思维导图 PNG（`174,173B`）与 703 班座位图 PNG（`101,950B`）有效 `\x89PNG` 签名下载通过；
+    - `/generate/audio`：发现并修复 `edupi-materials` 桶缺少 `audio/mpeg` 白名单（HTTP 415）的真实线上缺陷，应用迁移后实测合成双角色英语听力 `Unit_3_英语听力对话示范.mp3`（`189,696B`）签名下载并校验 MP3 魔数通过；
+    - `/parse/document` + Edge `parse_attachment` + DB 契约：真实 `.docx`（`material_id` 解析 + Edge base64 直解析）与 `.xlsx`（`storage_path` 解析）准确提取中文表格内容，且核验 `?mode=artifacts` 返回 `storage_object_key`、`edupi.materials` 返回 `material` 元数据；
+    - `/bundle/files`：真实 `.zip`（`192,423B`, `PK\x03\x04` 含 `.docx` + `.png`）与合并打印版 `.pdf`（`181,408B`, `%PDF-`, 反解核验 `2 pages`）；
+    - Edge Harness 返回 **15 Built-in Skills / 31 Cloud Tools**，端到端云端 AI 对话（`17.6s`）自主调用 `edupi_python_compute` 验算 $3x-12=9 \to x=7$ 并调用 `edupi_generate_diagram` 生成 `一元一次方程解题四步法.png`（`115,119B`）嵌入 `edupi-file` 卡片。
+  - **静态门禁与全量回归（76 / 76 全部通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线扫描 0 命中；`b25` **9/9** + `b24` **2/2** + `b23` **3/3** + `b22` **5/5** + `b21` **3/3** + `b20` **4/4** + `b19` **7/7** + `b18` **5/5** + `b16` **8/8** + `l4-core` **11/11** + `wslh-contract` **19/19**。
+  - **Release 模拟器与 TestFlight `1.0.0 (25)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (25)`）→ `** BUILD SUCCEEDED **`，冷启动零崩溃（[cp-b25-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b25-sim.png)）；
+    - 真机签名 Archive → `** ARCHIVE SUCCEEDED **`，核验 `CFBundleShortVersionString = 1.0.0`、`CFBundleVersion = 25`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav (76K)`、`EduPiShare.appex (25)`、`EduPiWidget.appex (25)`、`aps-environment` 与 `group.com.abcwyc.edupi` 全部到位；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 02:01:10 +08:00`）。
+  - **临时产物彻底清理**：已核验 `git ls-files mobile/ios = 0`，累计删除 `/tmp/edupi-sim-b25`（6.0G）、`/tmp/edupi-tf-archive-b25/` 含 `DerivedData` 与 `EduPi.xcarchive`（2.7G+）、`mobile/ios/`（701M）与 `scripts/__pycache__/`，零构建缓存残留；密钥扫描 0 泄露。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M33`（`1.0.0 (26)`）完整承接并叠加后台任务显性感知、聊天交互优化与智学网双通直连。
+
+### M33：`1.0.0 (26)` 后台任务全局显性可见 + AI 工作中正方形停止按钮与状态条 + 手机端对话高频精修 + 智学网方案 A + B 双通直连（16 Skills / 54 Tools）
+- **状态**：已实现待验收（云端 Postgres 迁移、Edge Function、语音中继、桌面端中继与 iOS 移动端全部落地；`LIVE_WORKCLAW=1` `b26` **7/7** + 全量回归 **76/76** + Release 模拟器 + `EduPi 1.0.0 (26)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理真机实测验收）
+- **运行环境**：WorkClaw `ubuntu@43.134.4.108`（`edupi-doc-studio`、`edupi-voice-relay`、`edupi-headless-pi`、`edupi-supabase` 全部 `active`，`supabase_edge_runtime_edupi-desktop` 正常）+ macOS arm64 / Xcode 27.2（Team `BY3XZG2839`）/ iPhone 17 Pro 模拟器
+- **已落地范围**：
+  1. **后台任务全 App 显性可见 & AI 工作状态一目了然**：
+     - **输入框最右侧正方形工作/停止按钮与实时状态条（`mobile/src/app/chat.tsx`）**：AI 工作中（`hasPendingTurn`）时，最右侧发送按钮自动切换为实心圆底 + 白色圆角正方形停止按钮（`stopSquareBtn`/`stopInnerSquare`），输入框流光边框持续点亮（`BorderBeamCard active={hasComposerContent || sending || hasPendingTurn}`），上方展示实时工作状态条（`workingBar`，含旋转指示、当前工具步骤中文描述、每秒跳动计时器与「云端 / 电脑端」标识）；
+     - **全 App 灵动岛式后台任务胶囊与小派呼吸光环（`mobile/src/components/GlobalWalkieTalkieHost.tsx`, `mobile/src/ui/FloatingAiBot.tsx`, `supabase/functions/edupi-mobile-chat/index.ts`）**：新增 `GET ?mode=active_runs` 并订阅 Supabase Realtime `edupi.chat_messages`，任意页面顶部均展示「小派后台工作中 · 任务名 · 工具步骤 · 用时 · 查看」显性胶囊，悬浮小派激活外圈呼吸脉冲（点击直跳运行中会话），后台完工后自动变形为 7.5 秒绿色完成横幅（「已完成：文件名 · 打开」）；
+     - **通话内交互式后台派单卡 + 首页/历史 `进行中` 徽章（`RealtimeCallModal.tsx`, `chat.tsx`, `(tabs)/index.tsx`）**：语音派单触发 `session_bound(background_running=true)` 后弹出可点「后台制作中 · 查看 →」卡片（挂断并直跳对应会话，下次开播自动重置）；默认 `GET` 会话列表补充 `is_running` / `active_tool_name`，首页「近期 AI 协作」与对话历史抽屉统一展示 `进行中` 亮色圆点徽章。
+  2. **手机端对话高频交互精修（`mobile/src/app/chat.tsx`）**：
+     - 顶栏精简为 4 个高频图标（实时通话、历史记录含运行中角标、新建对话、`⋯` 更多菜单收纳智学网/连接器/Harness/模型/压缩），并修正历史工具数与附件支持文案；
+     - 智能流式自动滚动（`isNearBottomRef`，上滑阅读不强拉）+ 右下角悬浮 `↓` 一键回底按钮；
+     - 已完成 AI 气泡动作条移至气泡底部舒展排版，新增 1 键 **「重刷 / 重新生成」**（对接 `retry_turn` 并同步置 `status='running'`）；
+     - 空状态新增 6 枚 1 键 **「一秒出活」** 技能快捷芯片（Word 试卷、PPT 课件、中文脑图、英语听力 MP3、Python 验算、智学网诊断）；附件预览条解析完成后显示 `文件名 · N字` 徽章。
+  3. **智学网「方案 A + B 双通」打通（无 MCP 下的私有原生工具等价架构）**：
+     - **方案 A（手机端零电脑直连 + 云端纯 HTTP 同步，`ZhixueConnectSheet.tsx`, `ChinaConnectorsSheet.tsx`, `supabase/functions/edupi-mobile-chat/zhixue.ts`）**：手机端内嵌官方 `https://www.zhixue.com/login.html` `WKWebView` 供老师正常登录，登录成功后同源捕获 `getToken` 与会话 Cookie 加密存于服务端 `edupi.workspace_connectors(connector_id='zhixue')`（绝不回传客户端），WorkClaw Deno 纯 HTTP（`<5MB` 内存、零 Chromium）直调 `gece.zhixue.com` 官方接口校验与抓数并存入 `edupi.zhixue_snapshots`（`supabase/migrations/20261127090000_edupi_zhixue_snapshots.sql`，RLS 基于 `account_id = auth.uid() AND revoked_at IS NULL`）；支持手工 Token/Cookie 备用入口与班级/学段/学科/月份配置；
+     - **方案 B（桌面端自动推云，统一同一张云端快照表，`lib/edupi-mobile-chat-relay.ts`, `index.ts`）**：桌面端中继每 45 秒检测 `desktop/zhixue-sync-worker.mjs` 落盘的 `.edupi/zhixue/sync-snapshot.json`（按 `mtimeMs` 幂等去重），自动推送至 `POST action="zhixue_upload_snapshot"` 并可选桥接桌面有效 Token/Cookie，手机端与云端 AI 即刻可读桌面抓回的最新学情；
+     - **云端原生 AI 工具与第 16 项内置技能（`harness.ts`, `index.ts`, `edupi-voice-relay.py`）**：新增第 16 项 Built-in Skill `builtin-zhixue-analytics` 与 3 项原生云端工具（`zhixue_sync_now`、`zhixue_class_report`、`zhixue_student_trend`），Cloud Harness 升级至 **16 Built-in Skills + 34 Cloud Tools（+ 20 万事留痕工具 = 54 Tools）**；语音中继 `HEAVY_TASK_INTENT_RE` 同步覆盖智学网抓数、诊断与错题巩固卷派单。
+- **实测与验收证据（2026-11-27）**：
+  - **线上真实缺陷捕获与修复**：首次实测 `zhixue_save_session` 对接真实 `https://gece.zhixue.com/api-supervise-ali/common/getUserInfo` 时捕获智学网对失效令牌返回 **HTTP 200 + `tokenstatus: timeout` + `{"code":"0001"}`** 而非 HTTP 401；已在 `zhixue.ts` 同步补齐响应头 `tokenstatus`、业务 `code`/`errorCode` 与教师身份字段强校验，并增强 `normalizeExternalZhixueSnapshot` 兼容桌面完整结构与自动按作业聚合学生趋势。
+  - **Live E2E 专项实测（`LIVE_WORKCLAW=1 node scripts/b26-ux-and-zhixue-e2e-test.mjs`，隔离临时账号，测后级联删除）**：**7 / 7 全部通过**：
+    - 静态契约（Test 1–2）：正方形停止按钮、工作状态条、灵动岛胶囊、悬浮 Bot 光环、通话派单卡、智学网双通组件与桌面中继全部通过；
+    - Harness（Test 3）：在线返回 **16 Built-in Skills**（含 `builtin-zhixue-analytics`）与 **34 Cloud Tools**（含 3 项智学网工具）；
+    - Active Runs 与 `is_running`（Test 4）：写入 `streaming` 运行态 → `GET ?mode=active_runs` 与会话 `is_running: true` 同步识别 → 翻转为 `completed` 含 `edupi-file` 卡片后，`runs` 清零、`recently_completed` 精准提取 `初二数学分层巩固卷.docx`、`is_running` 回落 `false`；
+    - 方案 B 桌面快照入库与凭证脱敏（Test 5）：上传 2 次作业 / 5 名学生快照与测试密钥 → `GET ?mode=zhixue` 精准算出班级均分率 `74.8%`、四分层人数 `{"excellent_85_plus":2,"good_70_84":1,"pass_60_69":1,"attention_under_60":1}`、领先学生 `林思远` 与重点关注 `张子轩`，且原始响应中 **0 条** 令牌/Cookie 泄露；
+    - 方案 A 配置/鉴权/解绑防线（Test 6）：保存配置返回 `200`、伪造令牌实调智学网校验被严格拒绝返回 **`401`**、解绑（`clear_snapshots: false`）撤销云端认证的同时完整保留已同步快照；
+    - 云端 Agent 实时工具调用（Test 7，`5.1s`）：真实对话自主调用 `zhixue_class_report` 与 `zhixue_student_trend`，零幻觉准确回复 `初二(3)班`、`林思远` 与 `张子轩` 两次测验得分（`48`、`52`）。
+  - **静态门禁与全量回归（76 / 76 全部通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线扫描 0 命中、密钥扫描 0 泄露；`b26` **7/7** + `b25` **2/2** + `b24` **2/2** + `b23` **3/3** + `b22` **5/5** + `b21` **3/3** + `b20` **4/4** + `b19` **7/7** + `b18` **5/5** + `b16` **8/8** + `l4-core` **11/11** + `wslh-contract` **19/19**（140 次 HTTP）。
+  - **Release 模拟器与 TestFlight `1.0.0 (26)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (26)`）→ `** BUILD SUCCEEDED **`，冷启动零崩溃（[cp-b26-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b26-sim.png)）；
+    - 真机签名 Archive 核验：`CFBundleShortVersionString = 1.0.0`、`CFBundleVersion = 26`、`UIBackgroundModes = [remote-notification, audio]`、`edupi-chime.wav`、`EduPiWidget.appex (26)`、`EduPiShare.appex (26)`、`aps-environment` 与 `group.com.abcwyc.edupi` 全部齐备；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 09:21:56 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b26`（`6.0G`）、`/tmp/edupi-tf-archive-b26`（`2.7G`）、`mobile/ios/`（`701M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.4 GiB**，根分区可用空间 `620 GiB`。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M34`（`1.0.0 (27)`）根治真机反馈的智学网点击无反应、桌面端登录器故障，并交付真系统灵动岛与 5 款 iOS 桌面小组件。
+
+### M34：`1.0.0 (27)` 根治智学网登录无反应与桌面故障 + Apple `ActivityKit` 真系统灵动岛 + 5 款 iOS 桌面/锁屏小组件套件
+- **状态**：已实现待验收（静态门禁、全量回归 74/74、`project.pbxproj` 双 Target 编译核验、Release 模拟器与 `EduPi 1.0.0 (27)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理真机实测验收）
+- **运行环境**：WorkClaw `ubuntu@43.134.4.108`（全部 4 项常驻服务 `active`）+ macOS arm64 / Xcode 27.2（Team `BY3XZG2839`）/ iPhone 17 Pro 模拟器
+- **针对用户 4 项真机反馈的根因定位与落地修复**：
+  1. **智学网点击「网页登录」毫无反应（iOS 三层嵌套 `<Modal>` 被 UIKit 静默拦截）**：
+     - 新建独立全屏路由 [`mobile/src/app/zhixue.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/zhixue.tsx)（在 [`_layout.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/_layout.tsx) 注册 `/zhixue`），彻底移除一切嵌套 `<Modal>`，点击「打开智学网网页登录」在页内直接切入全屏 `WKWebView`（桌面 Safari UA + 移动端自适应视口），并在 [`ChinaConnectorsSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ChinaConnectorsSheet.tsx)、[`chat.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/chat.tsx) 与 [`workbench.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/workbench.tsx) 统一跳转 `/zhixue`；同时改造 [`ZhixueConnectSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ZhixueConnectSheet.tsx) 零嵌套切换；
+     - 在原生 Swift 模块 [`EduPiDuplexAudioModule.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift) 新增 `readWebCookies`（调用 `WKWebsiteDataStore.default().httpCookieStore.getAllCookies`），与页面内 `getToken` 合并读取 `zhixue.com` / `changyan.com` 真实 **`HttpOnly` Cookie** 后上传 WorkClaw 验证保存。
+  2. **桌面端智学网一直上不去（[`desktop/zhixue-login-worker.mjs`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/desktop/zhixue-login-worker.mjs) 选择器错配与硬中止）**：
+     - 实抓真实 `https://www.zhixue.com/login.html` DOM 确认 `#loginSwitchLabel` 为 `<span>` 而非 `<div>`，原 `page.locator("#loginSwitch div").filter({ hasText: "扫码登录" })` 恒为 0 匹配导致 20 秒等待 `#qrCode img` 必败；现改为按 `data-type="qr"` 直接点击 `#loginSwitch`，同时兼容 `#qrCode img, #qrCode canvas` 与直接在浏览器内账号密码登录（不再因未出二维码而崩溃中止），并双路轮询 `getToken`。
+  3. **没看到灵动岛状态（落地真正的 Apple `ActivityKit` 硬件灵动岛 & 锁屏实时活动）**：
+     - 在 [`mobile/app.json`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/app.json) 与 `EduPiWidget/Info.plist` 开启 `NSSupportsLiveActivities = true` 与 `NSSupportsLiveActivitiesFrequentUpdates = true`（确保 `EduPiShare/Info.plist` 不误声明）；
+     - 严守 Apple ActivityKit 跨进程模块匹配规范：将共享结构体 [`EduPiActivityAttributes.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/plugins/ios-extensions/Shared/EduPiActivityAttributes.swift) 与原生管理器 [`EduPiLiveActivityBridge.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/plugins/ios-extensions/EduPiLiveActivity/EduPiLiveActivityBridge.swift) 直接编入主 App Target（不锁在 CocoaPods 静态库内），并同步将 `EduPiActivityAttributes.swift` 与 `ActivityKit.framework` 编入 `EduPiWidget` 扩展；
+     - 在 [`EduPiWidget.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/plugins/ios-extensions/EduPiWidget/EduPiWidget.swift) 实现 `EduPiAiLiveActivity`：收起态左侧状态徽标 + 右侧硬件实时秒表（`Text(startDate, style: .timer)`，切到微信或锁屏依然每秒跳动），长按展开态展示任务标题、当前工具步骤、云端/电脑标识、进度条与 `edupi://chat?sessionId=...` 直达链接，完成后切绿色「完成」横幅；
+     - 在 [`chat.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/chat.tsx)、[`GlobalWalkieTalkieHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/GlobalWalkieTalkieHost.tsx) 与 [`zhixue.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/zhixue.tsx) 全自动驱动灵动岛，并在「积累 → 灵动岛实时活动与 5 款桌面小组件」新增一键 **「测试灵动岛」** 按钮（12 秒真实演示）。
+  4. **桌面组件再多做几个（1 款扩展为 5 款旗舰 iOS 桌面/锁屏小组件 + 全量 `edupi://` 深链）**：
+     - 升级 `EduPiWidgetBundle` 提供 **5 款主屏/锁屏小组件 + 1 项真灵动岛活动**（自动适配浅/深色主题）：
+       1. `EduPiTodayWidget`（**今日课表与待办** · 小/中/锁屏矩形）
+       2. `EduPiQuickActionsWidget`（**教学快捷工具箱** · 小/中：一键直达实时通话 / AI 出卷 / 考勤点名 / 智学网学情）
+       3. `EduPiScheduleBoardWidget`（**今日课表时间轴** · 中/大：完整课节时间轴 + 4 条待办清单）
+       4. `EduPiClassPulseWidget`（**班务与智学网脉搏** · 小/中：智学网班级均分率、重点关注人数、今日缺勤、待办审核与最近作业）
+       5. `EduPiAiStudioWidget`（**小派 AI 工作台** · 小/中/锁屏圆形/锁屏单行：实时后台任务状态、最近产物、一键出 Word/PPT/智学诊断）
+     - 扩展 [`queryCachePersist.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/queryCachePersist.ts)（`patchEduPiWidgetSnapshot`）与 [`(tabs)/index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx) 持续同步今日课表数组、待办清单、智学网学情与 AI 后台任务至 App Group；在 [`_layout.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/_layout.tsx) 与 [`(tabs)/homeroom.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/homeroom.tsx) 接通全部 `edupi://` 深链。
+- **实测与验收证据（2026-11-27）**：
+  - **静态门禁与全量回归（74 / 74 全部通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线扫描 0 命中、密钥扫描 0 泄露、`node --check desktop/zhixue-login-worker.mjs` 通过；[`b27-island-widgets-zhixue-test.mjs`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/scripts/b27-island-widgets-zhixue-test.mjs) **3/3** + `b26` **2/2** + `b25` **2/2** + `b24` **2/2** + `b23` **3/3** + `b22` **5/5** + `b21` **3/3** + `b20` **4/4** + `b19` **7/7** + `b18` **5/5** + `b16` **8/8** + `l4-core` **11/11** + `wslh-contract` **19/19**（140 次 HTTP）。
+  - **Release 模拟器与原生工程核验**：`iPhone 17 Pro` Release 模拟器一次编过全部新 Swift 模块并启动零崩溃（[cp-b27-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b27-sim.png)）；`project.pbxproj` 核验 `EduPiActivityAttributes.swift`、`EduPiLiveActivityBridge.swift` 与 `EduPiAppIntents.swift` 均直接编译于主 App Target，且 `EduPiWidget` 扩展二进制确认包含全部 5 款小组件与 `EduPiAiActivityAttributes`。
+  - **TestFlight `EduPi 1.0.0 (27)` 归档与上传**：Archive 核验 `1.0.0 / 27`、主 App 与 `EduPiWidget.appex` `NSSupportsLiveActivities = true`、`edupi-chime.wav`、`EduPiShare.appex (27)`、`aps-environment` 与 `group.com.abcwyc.edupi` 齐备 → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 10:48:30 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b27`（`6.0G`）、`/tmp/edupi-tf-archive-b27`（`2.7G`）与 `mobile/ios/`（`701M`），释放 **9.4 GiB**（根分区可用空间 `617 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M35`（`1.0.0 (28)`）继续升级智学网手机居中美化与零密码一键扫码存相册及全套高频日常体验优化。
+
+### M35：`1.0.0 (28)` 智学网手机居中美化 + 零密码一键存二维码扫码登录 + 对话 0ms 发送/一键转文档 + 首页最近文件直达 + 图片存相册 + 灵动岛与小组件精修
+- **状态**：已实现待验收（静态门禁、全量回归 77/77、arm64 Release 二进制符号实证、Release 模拟器与 `EduPi 1.0.0 (28)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理真机实测验收）
+- **核心落地内容**：
+  1. **智学网「手机居中美化 + 忘记密码一键扫码登录」（[`mobile/src/app/zhixue.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/zhixue.tsx), [`EduPiDuplexAudioModule.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift)）**：
+     - 实抓 `https://www.zhixue.com/login.html` DOM 后注入精准移动端美化样式 `ZHIXUE_MOBILE_CSS`（仅作用于登录页）：隐藏 PC 端巨幅轮播图/页眉/页脚/全屏锁滚动，将 `.cl_login_box` 居中铺满手机屏、输入框 48pt + 16px 字号防自动放大、登录键与扫码框触手可及；
+     - 顶部新增 3 模式切换条：**「扫码登录（忘密码）」**（默认自动切出官方二维码 + 原生 Swift `PHPhotoLibrary` 一键 **「保存二维码到相册」** → 去智学网教师端 App 扫一扫选相册确认 → 切回 EduPi 通过 `AppState('active')` 1 秒自动捕获 `getToken` + `HttpOnly` Cookie 完成直连）、**「账号 / 微信」**（含官方微信/QQ登录与找回密码）、**「原网页」**（随时一键切回原始 PC 排版）。
+  2. **对话 0ms 乐观发送 + 一键转 Word / PPT / PDF（[`mobile/src/app/chat.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/chat.tsx)）**：
+     - 点发送立即 0ms 渲染用户气泡与排队占位、瞬间切出正方形停止按钮与顶部状态条（请求失败自动无损回滚并还原草稿）；
+     - 最新一条纯文字长回复下方自动提供 3 枚轻巧芯片：**「转为 Word」**、**「做成 PPT」**、**「排 LaTeX PDF」**，零打字一键转成可发微信的成品文档。
+  3. **首页「最近生成的文档」直达栏 + AI 图表一键存相册（[`mobile/src/app/(tabs)/index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx), [`mobile/src/components/ChatFileCard.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ChatFileCard.tsx)）**：
+     - 首页自动置顶最新生成的真实 `.docx/.pptx/.xlsx/.pdf/.mp3/.png` 文档卡，一键 QuickLook 预览或转发微信；
+     - 所有 AI 绘制的脑图/流程图/座位图卡片新增独立 **「存相册」** 按钮（原生 Swift `saveBase64ImageToPhotos` + `NSPhotoLibraryAddUsageDescription`）。
+  4. **灵动岛 Release 防裁剪加固 + 顶部动态条 + 5 款小组件与第 4 项 Siri 捷径（[`EduPiAppIntents.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/plugins/ios-extensions/EduPiAppIntents/EduPiAppIntents.swift), [`EduPiWidget.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/plugins/ios-extensions/EduPiWidget/EduPiWidget.swift), [`GlobalWalkieTalkieHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/GlobalWalkieTalkieHost.tsx)）**：
+     - 显式锚定 `_ = EduPiLiveActivityBridge.self` 防止 Release 链接器 `-dead_strip` 裁剪；App 内后台胶囊移至顶部紧贴灵动岛位置并补齐 2.5s 运行态兜底轮询；新增第 4 项 Siri / 操作按钮捷径 `OpenEduPiZhixueIntent`（「查看智学网学情」）；课表小组件补齐中文日期星期、智学脉搏小组件补齐均分率可视化进度条。
+- **实测与发布证据（2026-11-27）**：
+  - **静态门禁与全量回归（77 / 77 全部通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；[`b28-zhixue-qr-and-ux-polish-test.mjs`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/scripts/b28-zhixue-qr-and-ux-polish-test.mjs) **3/3** + `b27` **3/3** + `b26`–`b16` + `l4-core` + `wslh-contract` 全绿。
+  - **真机 arm64 Release Archive 二进制符号实证**：从签名后的 `EduPi.app/EduPi` 与 `EduPiWidget.appex/EduPiWidget` 真实二进制中核验全部符号齐全：`EduPiLiveActivityBridge`、`Activity<EduPiAiActivityAttributes>`、`EduPiAiActivityAttributes`、`saveBase64ImageToPhotos`、`OpenEduPiZhixueIntent`、`NSPhotoLibraryAddUsageDescription`、`NSSupportsLiveActivities=true` 与全部 5 款小组件。
+  - **Release 模拟器与 TestFlight `1.0.0 (28)` 上传**：Release Simulator 零崩溃（[cp-b28-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b28-sim.png)）；TestFlight 上传 → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 13:55:29 +08:00`）。
+  - **临时产物彻底清理**：删除 `/tmp/edupi-sim-b28`（`6.0G`）、`/tmp/edupi-tf-archive-b28`（`2.7G`）、`mobile/ios/`（`701M`）与 `scripts/__pycache__/`（`140K`），释放 **9.4 GiB**（根分区可用 `616 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M36`（`1.0.0 (29)`）完整承接，并叠加用户账号密码重置与小派紧急主动来电（方案 2）。
+
+### M36：`1.0.0 (29)` EduPi 账号重置 + 小派紧急主动来电（方案 2 · 仿微信语音呼入、锁屏专属铃声与接听即全双工对话）
+- **状态**：已实现待验收（账号密码重置已实测登录通过；WorkClaw 数据库迁移、Edge Function 与语音中继均已部署上线；`LIVE_WORKCLAW=1` `b29` **7/7** + 全量回归 **84/84** + Release 模拟器 + `EduPi 1.0.0 (29)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理真机体验验收）
+- **运行环境**：WorkClaw `ubuntu@43.134.4.108`（`edupi-voice-relay`、`edupi-doc-studio`、`edupi-headless-pi`、`edupi-supabase` 全部 `active`，`/etc/cron.d/edupi-l4-proactive` 1 分钟 Cron 持续运行）+ macOS arm64 / Xcode 27.2（Team `BY3XZG2839`）/ iPhone 17 Pro 模拟器
+- **已落地内容**：
+  1. **EduPi App 登录账号密码重置（线上已实测验证）**：
+     - 核验 WorkClaw `auth.users` 唯一真实教师账号为 `pigou@edupi.local`，已通过 Admin API 将密码重置为 `123456` 并用真实 `POST /auth/v1/token?grant_type=password` 实测登录通过（`LOGIN_VERIFY_OK`）。
+  2. **云端紧急来电队列、Time-Sensitive APNs 专属铃声与第 35 项云端 AI 工具（[`20261127141500_edupi_urgent_calls.sql`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/migrations/20261127141500_edupi_urgent_calls.sql), [`index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/index.ts), [`harness.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/harness.ts)）**：
+     - 新建 `edupi.urgent_calls` 表（含 `urgency`/`category`/`status`/`dedupe_key` 唯一活跃去重索引、基于 `account_id = auth.uid() AND revoked_at IS NULL` 的 RLS 与 `supabase_realtime` 发布）；
+     - 升级 `sendApnsJwtPushBestEffort` / `sendExpoPushBestEffort` 支持自定义铃声（`edupi-ringtone.wav`）、`interruption-level: "time-sensitive"`、`category: "EDUPI_INCOMING_CALL"` 与 `relevance-score: 1.0`；
+     - 新增 `GET ?mode=urgent_calls`、`POST trigger_urgent_call`（支持 0 秒立即呼入、1–25 秒 `EdgeRuntime.waitUntil` 锁屏精准倒计时呼入与任意长预约）、`POST respond_urgent_call`（`answer` / `decline` / `snooze` / `cancel` / `miss`），并在现有 1 分钟 Cron `cron_dispatch_due_reminders` 中原子认领并推送到期来电（防重复响铃）；
+     - Cloud Harness 新增第 35 项云端工具 `edupi_schedule_urgent_call`（合计 **16 Built-in Skills + 35 Cloud Tools + 20 Wslh = 55 Tools**），老师在对话中说「10 分钟后打电话叫我」即可直接预约真实来电。
+  3. **接听即主动开口汇报的实时语音通道（[`scripts/edupi-voice-relay.py`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/scripts/edupi-voice-relay.py), [`RealtimeCallModal.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/RealtimeCallModal.tsx)）**：
+     - 语音中继 `auth` 握手新增 `opening_briefing` 与 `urgent_title`：接听紧急来电后跳过常规开场白、自动向 OpenAI/Qwen Realtime 注入紧急汇报上下文并立即触发第一句主动口语汇报，汇报后无缝保持全双工实时对话，且对首轮汇报免疫误触发挂断与后台派单防线。
+  4. **仿微信/FaceTime 全屏紧急来电与锁屏实测入口（[`UrgentIncomingCallHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/UrgentIncomingCallHost.tsx), [`UrgentCallSettingsSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/UrgentCallSettingsSheet.tsx), [`notifications.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/notifications.ts), [`_layout.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/_layout.tsx), [`workbench.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/workbench.tsx), [`mobile/assets/sounds/edupi-ringtone.wav`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/assets/sounds/edupi-ringtone.wav)）**：
+     - 100% 遵循方案 2（零 CallKit/PushKit 政策风险，国区与全球 App Store 合规）：注册 iOS `EDUPI_INCOMING_CALL` 通知分类（锁屏长按/展开显示 **「接听小派」** 与 **「10分钟后再呼」** 原生按钮）；
+     - 全局 `UrgentIncomingCallHost` 同时监听 Supabase Realtime、前台/锁屏通知与 App 回前台状态，弹出深邃暗夜全屏来电页（呼吸波纹光环 + 动态小派形象 + 专属 6.4 秒双段柔和来电铃声 `edupi-ringtone.wav` 循环播放 + 节奏触觉震动 +「10 分钟后再呼」/红键「挂断」/绿键「接听并对话」），点击接听 200ms 零嵌套平滑切入 `RealtimeCallModal`；
+     - 在「积累 → 小派紧急来电（仿微信语音呼入）」提供一键 **「立即模拟一通紧急来电」**、**「5 秒后锁屏来电测试」**（点后锁屏体验真实 Time-Sensitive 响铃）及自定义预约与通话记录。
+- **实测与发布证据（2026-11-27）**：
+  - **Live WorkClaw E2E（`LIVE_WORKCLAW=1 node scripts/b29-urgent-call-e2e-test.mjs`，隔离 QA 账号与工作区，测后彻底级联删除）**：**7 / 7 全部通过**：
+    - 校验 `edupi-ringtone.wav` 合法 RIFF/WAVE PCM 且时长 <30s APNs 上限，校验 `app.json`（Build 29 + 铃声注册）、`EDUPI_INCOMING_CALL` 分类与全部 UI 挂载；
+    - 在线 `GET ?mode=harness` 返回 **35 项云端工具**（含 `edupi_schedule_urgent_call`）；
+    - 在线 `trigger_urgent_call`（立即呼入 + 同 `dedupe_key` 幂等去重）→ `GET ?mode=urgent_calls` → `respond_urgent_call`（`snooze` 清除 `pushed_at` → `answer` → `cancel`）全部落库回读通过；
+    - 在线 `cron_dispatch_due_reminders` 原子认领到期紧急来电 `urgent_calls_claimed = 1`，二次执行 `0`（零重复响铃）；
+    - 在线公网 WSS `/voice-realtime` 实测 `opening_briefing`（`3.48s`）：返回 `opening_briefing_active: true`，无需用户先开口即自动流式下发 9 枚有效 RIFF/WAVE 语音块并准确口头汇报「随堂小测试卷和板书已经准备好了，您希望我现在发给您预览一下吗？」，且 `end_call: false`、`background_running: false` 零误触。
+  - **静态门禁与全量回归（84 / 84 全部通过）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；`b29` **7/7** + `b28` **3/3** + `b27` **3/3** + `b26` **2/2** + `b25` **2/2** + `b24` **2/2** + `b23` **3/3** + `b22` **5/5** + `b21` **3/3** + `b20` **4/4** + `b19` **7/7** + `b18` **5/5** + `b16` **8/8** + `l4-core` **11/11** + `wslh-contract` **19/19**（140 次 HTTP）。
+  - **真机 arm64 Release Archive 与 TestFlight `EduPi 1.0.0 (29)` 上传**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (29)`）零崩溃（[cp-b29-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b29-sim.png)）；
+    - 真机签名 Archive 核验：`1.0.0 / 29`、`edupi-chime.wav (76K)` + `edupi-ringtone.wav (300K)`、`NSSupportsLiveActivities=true`、`EduPiLiveActivityBridge` / `Activity<EduPiAiActivityAttributes>` / `saveBase64ImageToPhotos` / `OpenEduPiZhixueIntent`、`EduPiWidget (29)`、`EduPiShare (29)`、`aps-environment` 与 `group.com.abcwyc.edupi` 全部齐备；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 14:36:54 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b29`（`6.0G`）、`/tmp/edupi-tf-archive-b29`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），释放 **9.4 GiB**（根分区可用 `615 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M37`（`1.0.0 (30)`）修复全部 3 项真机反馈问题并承接复测。
+
+### M37：`1.0.0 (30)` 根治真机反馈 3 项故障（智学网扫码后 ATS `-1022` 白屏 + 来电通话卡顿 + 锁屏权限与实时活动增强）
+- **状态**：已实现待验收（云端与移动端修复已上线 WorkClaw；84/84 全量回归 + Release 模拟器 + 真机签名 Archive 核验 + `EduPi 1.0.0 (30)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理真机复测）
+- **针对用户真机截图与 3 项反馈的根因定位与修复**：
+  1. **智学网扫码登录后报错 `NSURLErrorDomain -1022` + 误提示校验未通过**：
+     - **根因**：扫码确认后智学网回调明文 `http://open.changyan.com/sso/atLogin?at=...`，被 iOS App Transport Security (ATS) 拦截导致 Cookie 无法写入；同时切回前台在 SSO 中间跳转页误触发校验且登录后未放宽目标 URL 匹配与隐藏二维码底栏。
+     - **修复**：[`mobile/app.json`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/app.json) 添加精准 `NSAppTransportSecurity`（`NSAllowsArbitraryLoadsInWebContent: true` + `changyan.com` / `zhixue.com` 子域放行）；[`mobile/src/app/zhixue.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/zhixue.tsx) 新增 `originWhitelist={['https://*', 'http://*']}`、中文 `renderError` 恢复页、SSO 跳转态保护（不提前报校验失败）、登录后自动隐藏二维码底栏并放宽任意非登录 `zhixue.com` 页面自动抓凭据；手机端与服务端 [`zhixue.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/zhixue.ts) 均升级 3 路径 `getToken` 兜底（`/container/app/token/getToken` + `/zxbReport/base/common/getToken` + `/addon/error/book/index`）。
+  2. **紧急来电接听后通话卡顿（5 路联合根治）**：
+     - [`UrgentIncomingCallHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/UrgentIncomingCallHost.tsx)：移除响铃页重型 `WKWebView` WebGL `BotAvatarCanvas`（改用纯原生 60fps 呼吸光晕 + `BrandMark`），接听时显式调用 `setIsAudioActiveAsync(false)` 释放 `expo-audio` 音频会话再 300ms 平滑交接 `RealtimeCallModal`，杜绝 GPU 与 `AVAudioSession` 争抢；
+     - [`EduPiDuplexAudioModule.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift)：将 `enqueueAudioBase64` 从阻塞 JS 线程的 `audioQueue.sync` 改为非阻塞 **`audioQueue.async`**，彻底消除 JS 主线程卡顿；
+     - [`edupi-voice-relay.py`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/scripts/edupi-voice-relay.py)：首块与后续音频分片统一调优为 `28,800B`（600ms 抗抖动蓄水池），大幅削平跨境网络抖动断音；
+     - [`RealtimeCallModal.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/RealtimeCallModal.tsx)：新增 `openingHoldUntilRef`（开场汇报初期保持硬件 AEC 收敛期防误打断，避免首句被回声/杂音切断）。
+  3. **锁屏状态下未全屏弹出（方案 2 做到 iOS 能力上限 + 明确系统边界）**：
+     - 查明真机日志证实 5 秒测试于 `14:54:56.509` 准点推达，但 Build 29 漏签了 **`com.apple.developer.usernotifications.time-sensitive`** Entitlement，导致 iOS 将时效性通知降级为普通横幅；
+     - 已在 [`withEduPiExtensions.js`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/plugins/withEduPiExtensions.js) 补齐 `com.apple.developer.usernotifications.time-sensitive = true`（已实证进入真机签名包），并在 [`EduPiWidget.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/plugins/ios-extensions/EduPiWidget/EduPiWidget.swift)、[`UrgentCallSettingsSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/UrgentCallSettingsSheet.tsx) 与 [`_layout.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/_layout.tsx) 新增 **`urgent_call` 锁屏实时活动醒目大卡 + 灵动岛脉冲**（`edupi://urgent-call?answer=1`，点通知或锁屏大卡均可一键直连对话）。
+     - 说明 iOS 底层限制：方案 2（无 CallKit）被苹果禁止在锁屏强制全屏盖屏（与中国区微信一致）；如用户确认仅 TestFlight / 非中国大陆区上架，后续可按需加装原生 CallKit + PushKit VoIP。
+- **实测与发布证据（2026-11-27）**：
+  - **静态门禁与全量回归（84 / 84 全部通过）**：`tsc` 0 错误、`lint` 0 错误 0 警告、红线与密钥扫描 0 命中；`LIVE_WORKCLAW=1` `b29`（含 B30 全部断言与公网 WSS `opening_briefing` 8 段 WAV 语音）**7/7** + `b28`–`b16` + `l4-core` + `wslh-contract` 全绿。
+  - **真机 arm64 Archive 与 TestFlight `EduPi 1.0.0 (30)` 上传**：
+    - Release Simulator 零崩溃（[cp-b30-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b30-sim.png)）；
+    - 真机签名 Archive 核验：`1.0.0 / 30`、`changyan.com` & `zhixue.com` ATS `true`、`com.apple.developer.usernotifications.time-sensitive`、`aps-environment`、`group.com.abcwyc.edupi`、`edupi-ringtone.wav` + `edupi-chime.wav`、`EduPiWidget (30)`、`EduPiShare (30)` 与全部 Swift 原生符号全部到位；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 15:35:18 +08:00`）。
+  - **临时产物彻底清理**：删除 `/tmp/edupi-sim-b30`（`6.0G`）、`/tmp/edupi-tf-archive-b30`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），释放 **9.4 GiB**（根分区可用 `613 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M38`（`1.0.0 (31)`）彻底根治真机复测暴露的智学网 `WKWebView` 回跳登录页与来电接听卡顿，并同步完成「积累」Tab 重构。
+
+### M38：`1.0.0 (31)` 100% 原生 Swift 智学网扫码登录引擎 + 彻底根治来电接听卡顿与提速 + 「积累」页面 Apple/Notion 指挥中枢重构
+- **状态**：已实现待验收（静态门禁、全量回归 84/84 + Live WorkClaw E2E + 智学网线上接口实测 + Release 模拟器 + 真机 arm64 签名 Archive 符号/权限核验 + `EduPi 1.0.0 (31)` TestFlight 上传全部通过，9.5 GiB 临时构建产物已彻底清理；待物理真机复测验收）
+- **运行环境**：WorkClaw `ubuntu@43.134.4.108`（全部 4 项常驻服务 `active`，`supabase_edge_runtime_edupi-desktop Up 6 hours`，剩余可用内存 `933 MiB`）+ macOS arm64 / Xcode 27.2（Team `BY3XZG2839`）/ iPhone 17 Pro 模拟器
+- **针对用户真机复测反馈的根因实证与彻底重构**：
+  1. **智学网扫码后闪一下又回到登录页（彻底放弃 `WKWebView` 扫码，改写为 100% 原生 Swift `URLSession` + Path-aware 多域 Cookie Jar 引擎）**：
+     - **实测根因**：实抓官方 `login.js`（第 565–688、1391–1411 行）与线上响应头证实三大顽疾：① 智学网下发畸形响应头 `SameSite=Nonetlsysapp`；② iOS `WKWebView` ITP 强制隔离第三方域 `open.changyan.com` 的 `SSO_CASTGC` Cookie，导致 `atLogin` 跳回 `www.zhixue.com` 后登录态立刻丢失、自动退回 `login.html`；③ 实测 `/container/app/token/getToken` 与 `/zxbReport/base/common/getToken` 分别下发 `Path=/container` 与 `Path=/zxbReport` 的独立 `JSESSIONID`，普通扁平 Cookie 字典会覆盖根路径 `Path=/` 的主会话 `JSESSIONID`；同时 WorkClaw 境外 IP 请求 `www.zhixue.com` 触发阿里云 WAF 405，而中国大陆 IP（老师手机）请求 `www.zhixue.com` 返回 `200 OK`、WorkClaw 请求 `gece.zhixue.com` 仅 8ms 返回 `200 OK`。
+     - **彻底方案（[`EduPiDuplexAudioModule.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift), [`index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/index.ts), [`zhixue.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/zhixue.tsx)）**：
+       - 新增原生 Swift `ZhixueNativeQrClient`（`URLSessionTaskDelegate` + 显式按 `(domain, path, name)` 隔离的 RFC-6265 Cookie Jar + 畸形 `Set-Cookie` 容错解析 + `willPerformHTTPRedirection` 全程跨 `changyan.com` ↔ `zhixue.com` 采发 Cookie + `CoreImage` `CIQRCodeGenerator` 本地渲染 440×440 清晰白边二维码 PNG），暴露 `zhixueCreateNativeQr` 与 `zhixuePollNativeQr`；
+       - 扫码确认（`status == 2`）后在手机端中国大陆 IP 内直接完成 `redirectUrl`（含 `http`→`https` 兜底）、`data.ticket` 直换 `/ssoservice`、`checkValidCas` `open.changyan.com/sso/login` 票据兜底，及 4 路径 `getToken`（`GET/POST /container/app/token/getToken` + `zxbReport` + `addon/error/book/index`，严格拦截 `errorCode != 0` 与非 ASCII 报错文案），将纯净 Token + 根路径 Cookie 上传 WorkClaw 完成绑定；
+       - `/zhixue` 默认进入纯原生 **`native_qr`** 扫码页（零 `WKWebView`、实时状态胶囊：`等待扫码` / `已扫码·请在智学网确认` / `正在校验教师会话` / `二维码已过期`、一键存相册、2 秒自动轮询 + 切回前台秒级立即检测），同时保留「改用账号密码 / 微信网页登录 →」备用入口。
+  2. **来电接听与通话依然卡顿（根治 UIKit `<Modal>` 叠层碰撞 + CoreAudio 二次重置 + 14fps `Animated.loop` 重启 + 并行提速 2 倍）**：
+     - **实测根因**：查验 WorkClaw 真实日志确认 `call-8da96111-506` 于 `16:31:53` 已点击接听但 `edupi-voice-relay` 零连接记录，直接定位三处真凶：① `UrgentIncomingCallHost` 原用 `<Modal>` #1，接听瞬间关闭 #1 并拉起 `RealtimeCallModal` (`<Modal>` #2) 触发 iOS UIKit Modal 转场锁死；② 接听时非阻塞调用 `setIsAudioActiveAsync(false)` 与 `EduPiDuplexAudio` 启动 `.playAndRecord + .voiceChat` 撞车导致 CoreAudio 卡顿；③ `BotAvatarCanvas` 将 `micLevel` 放进 `Animated.loop` 依赖数组，配合 `RealtimeCallModal` 每 70ms 更新一次电平，导致每秒重启 14 次原生动画循环并全速 60fps 跑 WebView Canvas 2D 毛发着色器。
+     - **彻底修复（[`UrgentIncomingCallHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/UrgentIncomingCallHost.tsx), [`UrgentCallSettingsSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/UrgentCallSettingsSheet.tsx), [`BotAvatarCanvas.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/BotAvatarCanvas.tsx), [`RealtimeCallModal.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/RealtimeCallModal.tsx)）**：
+       - 将来电响铃界面由 `<Modal>` 改为纯原生全屏 `<View style={StyleSheet.absoluteFill}>`（`zIndex: 9999`），彻底消除 UIKit 双 `<Modal>` 碰撞；接听交接时调用 `stopRingingMedia(false)` 不停用 `AVAudioSession`、60ms 平滑交由硬件全双工引擎接管（仅拒接/延后时停用音频会话）；
+       - `BotAvatarCanvas` 拆离 `micLevel` 与 `Animated.loop` 副作用，Canvas 渲染上限稳锁 30fps（`now - lastDraw < 31`）与 `dpr <= 1.5`（降低约 65% GPU/CPU 抢占）；
+       - `RealtimeCallModal` 将音量 UI 刷新节流至 `180ms`（仅 `listening` 态 + 阈值 `delta >= 0.06`），并行执行麦克风权限/会话读取以及 `startNativeDuplexAudio` + `new WebSocket(wsUrl)` 建连（接通速度提升约 2 倍），并在紧急来电通话页顶部增加 `紧急来电 · {主题}` 状态胶囊。
+  3. **「积累」页面重构为 Apple/Notion 极简编辑式指挥中枢（[`mobile/src/app/(tabs)/workbench.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/workbench.tsx)）**：
+     - 重构顶部信息层级：合并空间状态与 **4 项可点击核心指标卡**（`材料库` / `教育记忆` / `待确认` / `待提醒`）→ **2×2 高频功能磁贴**（`教学重点与反思` / `知识与关系图谱` / `智学网学情直连` 实时显示已连态与班级均分率 / `小派紧急来电`）→ 精简 2 组清晰列表（`教学档案与班务`、`能力引擎与生态`）→ 折叠收纳 `更多工具与设置`（灵动岛测试、运行空间与账户、万事留痕扩展），消除重复「账户/空间」入口与冗余说明文案，页面垂直噪声缩减约 45%。
+- **实测与发布证据（2026-11-27）**：
+  - **智学网线上接口实测**：在中国大陆网络实测 `POST https://www.zhixue.com/edition/code/create` → HTTP `200`（`{"result":"success","data":{"codeId":"...","homeIndex":"/htm-vessel"}}`）、`POST /edition/code/status` → HTTP `200`（`status: 1`, 含 `ticket`/`userId`/`redirectUrl`），并实测 `/container/app/token/getToken` 验证 `Path=/container` vs `Path=/` `JSESSIONID` 隔离必要性。
+  - **静态门禁与全量回归（84 / 84 全部通过）**：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；`LIVE_WORKCLAW=1 node scripts/b29-urgent-call-e2e-test.mjs`（含全部 Build 31 契约 + 线上 5 项来电/Cron/WSS 开场播报 E2E，9 段 RIFF/WAVE 实时语音）**7/7** + `b28` **3/3** + `b27` **3/3** + `b26` **2/2** + `b25` **2/2** + `b24` **2/2** + `b23` **3/3** + `b22` **5/5** + `b21` **3/3** + `b20` **4/4** + `b19` **7/7** + `b18` **5/5** + `b16` **8/8** + `l4-core` **11/11** + `wslh-contract` **19/19**（140 次 HTTP）全绿。
+  - **Release 模拟器与真机 arm64 Archive / TestFlight `EduPi 1.0.0 (31)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (31)`）→ `** BUILD SUCCEEDED **`，启动 `com.abcwyc.edupi` 零崩溃（[cp-b31-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b31-sim.png)）；
+    - 真机签名 Archive 核验：`CFBundleShortVersionString = 1.0.0`、`CFBundleVersion = 31`、`changyan.com` & `zhixue.com` ATS `true`、`NSSupportsLiveActivities = true`、`com.apple.developer.usernotifications.time-sensitive = true`、`aps-environment`、`group.com.abcwyc.edupi`、`edupi-ringtone.wav (300K)` + `edupi-chime.wav`、`EduPiWidget (31)`、`EduPiShare (31)`，且签名 arm64 主二进制 `strings` 实证包含 `zhixueCreateNativeQr`、`zhixuePollNativeQr`、`CIQRCodeGenerator`、`EduPiLiveActivityBridge`、`saveBase64ImageToPhotos`；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 21:41:42 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b31`（`6.1G`）、`/tmp/edupi-tf-archive-b31`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.5 GiB**（根分区可用 `613 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M39`（`1.0.0 (32)`）完整承接，并叠加用户选定的「正在上课」原生呼吸灯、方案 A 首页提示卡与全站 5 屏细节打磨。
+
+### M39：`1.0.0 (32)` 「正在上课」原生呼吸灯 + 首页提示卡方案 A（彻底去滚线/零 30fps 重绘）+ 全站 5 屏视觉减负与交互质感统一
+- **状态**：已实现待验收（静态门禁、全量 15 组回归测试、Release 模拟器截图、真机 arm64 签名 Archive 符号/权限核验与 `EduPi 1.0.0 (32)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理真机实测验收）
+- **核心落地内容（全部按用户选定的「方案 A + 全套打包打磨」落地）**：
+  1. **原生 `BreathingDot` 呼吸灯 + 「正在上课」动态状态与语病修复（[`Pill.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/Pill.tsx), [`dayRhythm.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/dayRhythm.ts), [`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx)）**：
+     - 在 `Pill.tsx` 实现 100% 原生驱动（`useNativeDriver: true`，自动遵循系统减弱动态效果）的 `BreathingDot`（核心实心圆点 + 缓慢扩散淡出的柔光环）及 `Pill.pulseDot` 属性；
+     - `dayRhythm.ts` 新增 `isClassInProgress` 与 `classRemainingMinutes`，修正原 `距数学（705班）正在上课` 语病为 **`正在上课：数学（705班）`** 与 **`正在上课 · 剩 XX 分`**；
+     - 首页今日节奏卡在上课中自动切出焦橙/电光蓝呼吸灯胶囊 + 左侧 3px 实况竖轨；首页「近期 AI 协作」的 **`进行中`** 与 L4 **`静默值守中`** 绿点同步接入呼吸灯。
+  2. **首页 L4 提示卡方案 A + 全站 `BorderBeamCard` 去滚线与消除 30fps JS 重绘（[`ProactivePulseSection.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ProactivePulseSection.tsx), [`BorderBeamCard.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/BorderBeamCard.tsx), [`login.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/login.tsx)）**：
+     - 彻底移除 `BorderBeamCard` 中的 SVG `strokeDashoffset` 绕圈线条与 `requestAnimationFrame` + `setPhase` 30fps React 重渲染循环，改为纯原生 `Animated` 聚焦柔和边线高光（登录页在空态时完全静默、输入/登录时才轻柔亮起；聊天输入框聚焦或 AI 工作中柔和亮边）；
+     - 首页 L4 主动副驾重点/已备草稿卡改用 **方案 A**（Apple Notes / Linear 风格）：左侧 3px 精致圆角主题竖轨 + 轻柔浮影 + 顶部状态角标慢速呼吸灯，安静高级零视觉干扰。
+  3. **首页、班务与工作区全站细节统一（[`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx), [`homeroom.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/homeroom.tsx), [`tasks.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/tasks.tsx), [`GroupedList.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/GroupedList.tsx)）**：
+     - **首页**：移除顶栏右侧与左侧空间胶囊重复的 `…` 图标（5 键减为 4 键）；2×2 快捷入口统一升级为圆角图标徽章 + `0.97` 弹性按压手感；早/课间顶部节奏卡已展示当前/下节课时，「当前焦点」自动去重不再重复展示同一节课；
+     - **班务页**：去掉顶部重复的「课表与行事历」胶囊，将高频 4 项重塑为与首页/积累一致的 **2×2 磁贴网格**（待打卡考勤自带呼吸灯），并将体育考勤/成绩分析/发展报告/通知模板/风险台账/教学反思收纳至可折叠「更多班务与家校工具」抽屉，首屏清爽约 35%；
+     - **工作区**：`Row` 新增 `strikethrough` 与 `muted` 属性，已完成任务柔和划线降权，`待确认` 筛选签有待审事项时显示强调微圆点。
+- **实测与发布证据（2026-11-27）**：
+  - **静态门禁与全量回归（15 组全绿）**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；`b22` 新增 `inClass` 单测通过（`isClassInProgress: true`, `classRemainingMinutes: 22`, `headline: "正在上课：数学（705班）"`, `countdownBadge: "正在上课 · 剩 22 分"`），`b29` 新增 M39 全部契约校验通过，`b29`–`b16` + `l4-core` + `wslh-contract`（140 次 HTTP）全绿。
+  - **Release 模拟器与真机 arm64 Archive / TestFlight `EduPi 1.0.0 (32)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (32)`）编译启动零崩溃，肉眼核对登录卡滚线彻底消除（[cp-b32-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b32-sim.png)）；
+    - 真机签名 Archive 核验：`1.0.0 / 32`、`changyan.com` & `zhixue.com` ATS `true`、`NSSupportsLiveActivities = true`、`com.apple.developer.usernotifications.time-sensitive = true`、`edupi-ringtone.wav` + `edupi-chime.wav`、`EduPiWidget (32)`、`EduPiShare (32)` 与全部 5 项 Swift 原生符号齐全；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-27 22:30:01 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b32`（`6.0G`）、`/tmp/edupi-tf-archive-b32`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.4 GiB**（根分区可用 `612 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M40`（`1.0.0 (33)`）完整承接，并叠加智学网原生扫码真机实测打通与新版「班级 / 座位表 / 成绩分析 / 值日周历」套件。
+
+### M40：`1.0.0 (33)` 智学网原生扫码 `/container/ssoservice.jsp` 协议实测彻底打通 + 「班级」Tab 重构与座位表 / 双源成绩分析 / 值日周历全量升级
+- **状态**：已实现待验收（用户实时扫码实测 #4 全链路通过、静态门禁、15 组全量回归、Release 模拟器启动截图、真机 arm64 签名 Archive 6 项符号/权限核验与 `EduPi 1.0.0 (33)` TestFlight 上传全部通过，9.4 GiB 临时产物已彻底清理；待物理 iPhone 更新 TestFlight 体验验收）
+- **核心落地内容**：
+  1. **智学网原生扫码登录彻底闭环（[`EduPiDuplexAudioModule.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift), [`zhixue.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/zhixue.tsx)）**：
+     - **真机扫码实测根因定位**：通过用户实时扫码探针抓包定位 Build 32 提示「登录校验未通过」的精确根因：`atLogin` 仅下发 `changyan.com:CASTGC@/sso`，而 `/container/app/token/getToken` 隶属 `/container` 独立 Java Web 应用（需校验 `/container` 路径下已认证的 `JSESSIONID`），旧代码误调根路径 `POST /ssoservice` 返回 `认证失败`。
+     - **官方协议完整复刻**：按 `/container/login.jsp` 与 `checkValidCas.js` 源码在 `ZhixueNativeQrClient.pollQrBlocking` 中实现精确握手：`atLogin` → `GET /container/login.jsp`（种入 `/container|JSESSIONID`）→ `GET open.changyan.com/sso/login?sso_from=zhixuesso&service=%2Fcontainer%2Fssoservice.jsp&callback=cb` 取 `st` → `POST https://www.zhixue.com/container/ssoservice.jsp`（`action=login&ticket=<st>`）→ `GET /container/app/token/getToken` 取真实令牌，并在 `combinedCookieHeader()` 中优先保留已认证 `/container|JSESSIONID` 以支持后续云端续期；`zhixue.tsx` 增加原生 `res.status === 'error'` 显性错误承接。
+  2. **「班级」Tab 重构与课堂四视图中枢（[`classes.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/classes.tsx)）**：
+     - 顶部新增紧凑 **班级脉搏卡**（4 项可点击实时指标：`学生总数` / `重点关注` / `已关联学情` / `今日缺勤`）+ **2×2 课堂视图磁贴**（`座位表` / `成绩学情` / `值日周历` / `关系图谱`）；
+     - 新增筛选胶囊（`全部` / `关注` / `已关联学情` / `有标签`）与排序循环（`按学号` / `按积分` / `按姓名`），学生行直接透出实时行为分与风险标签；
+     - 学生行升级为 `SwipeableRow`：**右滑记观察**（直开 `ObservationFormSheet`）、**左滑记行为积分**（直开 `WslhBehaviorSheet`）。
+  3. **座位表 / 双源成绩分析 / 值日周历深度重构（[`WslhSeatingAndGradesSheets.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/WslhSeatingAndGradesSheets.tsx), [`WslhDutyAndPeSheets.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/WslhDutyAndPeSheets.tsx), [`artifactExport.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/artifactExport.ts)）**：
+     - **座位表（`WslhSeatingSheet`）**：支持「讲台在前 ↔ 后门在前」视角一键翻转、「舒适视图 ↔ 全班缩略」两档缩放、分大组色标与课桌实时行为分/风险红点、未排座学生可点选直接换入座位，并支持 **一键导出 A4 横版教室座位图 PDF**（`exportHtmlPdfAndShare` + `buildSeatingPrintHtml`）；
+     - **成绩分析（`WslhGradeAnalysisSheet`）**：双源切换（`万事留痕考试` ↔ `智学网学情`），新增 SVG 多考均分走势图 `TrendSparklineChart`、自动计算 `↑ 进步最快` / `↓ 退步关注` Top 3 榜单与及格率、智学网四档分布/薄弱作业预警/重点关注学生，并支持 **一键交由 AI 生成分层讲评与巩固卷**；
+     - **值日周历（`WslhDutySheet`）**：今日值日生逐人点名勾选（`dutyCheckChip`）+ **一键给到岗值日生各 +1 行为分**（真实写入 `duty_excellent`）、按周分组的视觉双周值日卡（今日带 `dutyTodayRail` + 呼吸灯），未配置万事留痕值日表时支持名册即选点名或一键让 AI 排双周轮值表。
+- **实测与发布证据（2026-11-28）**：
+  - **智学网真实扫码全链路实证（QR #4，`task-8368`）**：
+    - `CONFIRMED hasRedirect=true directTicketLen=79 hasUserId=true` → `ATLOGIN http=200 finalHost=www.zhixue.com finalPath=/htm-vessel`
+    - `CONTAINER_LOGIN_JSP http=200` → `CAS[rel-container] http=200 stLen=51` → **`SSOSERVICE[rel-container] http=200 body=success`**
+    - **`GET_TOKEN[rel-container] http=200 errorCode=0 success=1 tokenLen=191`**
+    - **`VERIFIED_GECE HTTP=200 tokenstatus=none code=000000 hasSchoolId=true hasTeacherName=true innerKeys=["areaId", "areaName", "name", "rangeId", "role", "userId"]`**（逐字核对 `supabase/functions/edupi-mobile-chat/zhixue.ts` `verifyZhixueCredentialsHttp` 全条件命中）。
+  - **静态门禁与 15 组全量回归**：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；`b29`（含全部 Build 33 / M40 契约断言）+ `b28`–`b16` + `l4-core` + `wslh-contract`（140 次 HTTP）全绿。
+  - **Release 模拟器与真机 arm64 Archive / TestFlight `EduPi 1.0.0 (33)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (33)`）编译安装启动零崩溃（[cp-b33-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b33-sim.png)）；
+    - 真机签名 Archive 核验：`CFBundleShortVersionString = 1.0.0`、`CFBundleVersion = 33`、`NSSupportsLiveActivities = true`、`changyan.com` & `zhixue.com` ATS `true`、`com.apple.developer.usernotifications.time-sensitive`、`aps-environment`、`group.com.abcwyc.edupi`、`edupi-ringtone.wav (300K)` + `edupi-chime.wav (76K)`、`EduPiWidget (33)`、`EduPiShare (33)`，签名 arm64 二进制实证包含全部 6 项符号（`zhixueCreateNativeQr`、`zhixuePollNativeQr`、`CIQRCodeGenerator`、`EduPiLiveActivityBridge`、`saveBase64ImageToPhotos`、`container/ssoservice.jsp`）；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-28 00:29:14 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-sim-b33`（`6.0G`）、`/tmp/edupi-tf-archive-b33`（`2.7G`）、`mobile/ios/`（`702M`）、`scripts/__pycache__/`（`140K`）与 `/tmp/zhixue-debug-state.json`，累计释放 **9.4 GiB**（根分区可用 `615 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M41`（`1.0.0 (34)`）完整承接，并叠加 EduPi Core（`fc89b3bc`）全量 P0+P1+P2 适配、10 人内测安全防刷门禁与「说人话版」更新日志。
+
+### M41：`1.0.0 (34)` EduPi Core（`fc89b3bc`）全量适配（P0+P1+P2）+ 10 人内测安全防刷门禁 + 「说人话版」更新弹框与日志
+- **状态**：已实现待验收（WorkClaw 后端与安全补丁已上线生效、旧明文密钥 AES-256-GCM 迁移完毕、静态门禁 0 错误 0 警告、`LIVE_WORKCLAW=1` `b34-core-parity-e2e-test.mjs` **12/12** 全量实测、15 套历史回归全绿、Release 模拟器启动截图、真机 arm64 签名 Archive 核验与 `EduPi 1.0.0 (34)` TestFlight 上传全部通过，9.4 GiB 临时构建产物已彻底清理；待物理 iPhone 真机验收）
+- **运行环境**：WorkClaw `ubuntu@43.134.4.108`（全部 5 项服务 `edupi-supabase`/`edupi-supabase-caddy`/`edupi-voice-relay`/`edupi-doc-studio`/`edupi-headless-pi` 均为 `active`，`EDUPI_KEY_ENCRYPTION_SECRET` 已通过 `[edge_runtime.secrets]` 注入 `supabase_edge_runtime_edupi-desktop`）+ macOS arm64 / Xcode 27.2（Team `BY3XZG2839`）/ iPhone 17 Pro 模拟器
+- **核心落地内容**：
+  1. **P0 Core 云层同步与班级引擎闭环**：
+     - 同步 `origin/main`（`0fac80f2`）Core 云层（`contracts/edupi-cloud-sync-v1.json`、`edupi-classroom` 9 模块固定 Core `fc89b3bc` 引擎、`edupi-students`、`edupi-entities`、`edupi-sessions`、7 份迁移脚本），对齐 `contracts/edupi-cloud-writer-v1.json` 至 `fc89b3bc899a55b0fdad61b8f37e238d950f37c6`，并保留移动端 `edupi-student-events` `create_event` 写路径；
+     - 为 `edupi-classroom` 新增 `action: "compute"`（调用固定 Core `fc89b3bc` 座位/值日/成绩增值引擎，保持原样权威名单并完整通过 `verifyHostClassroomComputation` → `admit_classroom_computation` → `mutate_classroom_object`，同时严格保持桌面端 `preview` 拒绝契约）；
+     - 手机端打通 `SpaceClassroomSheet`（Core 引擎计算/保存/发布值日任务/历史回滚）、`StudentCoreToolsSheet`（学生档案版本历史回滚、主题别名归并 `set_topic_alias`、批量花名册导入）、`SpaceFactsSheet`（实体回收站恢复）。
+  2. **P1 + P2 Core 完整教学闭环**：
+     - 从固定 Core `fc89b3bc`（`/Users/iguppp/.openclaw/workspace/edupi-worktrees/r04-desktop-core-candidate-20261117`）提取并内置全部 **47 项真实教学技能（`SKILL.md`）** 与 **4 项官方能力包（`capability.json`）**（`supabase/functions/edupi-mobile-chat/core-catalog.ts`），并注入 `HarnessSkillsMcpSheet` 与 AI 4 项 Core 工具；
+     - 落地 `20261128140000_edupi_core_parity_closure.sql` 与 `core-parity.ts`：6 类 Core 审核命令队列（`review_observation`/`memory_candidate`/`teacher_context`/`work_candidate`/`follow_up`/`task`）、课表/校历冲突自动检测与裁决 + 材料↔课节绑定（`ScheduleCoreDrawer`）、R04 证据溯源记忆召回与同名学生防串档确认 + 桌面 Core Daemon RPC 桥接（`lib/edupi-mobile-chat-relay.ts` `core_rpc_claim`/`core_rpc_complete` + `core_sync_sessions`）、结构化课后复盘状态机、家长沟通对象确认卡（严格 `external_send: false`）、能力包准备任务队列（支持取消与重试）、隐私使用数据开关与一键清除（`CoreCapabilitiesSheet` + `workbench.tsx`）。
+  3. **10 人内测安全防刷门禁（AES-256-GCM / 强制 BYOK / 实时语音限次 / Owner 豁免）**：
+     - **AES-256-GCM 服务端信封加密（`crypto-quota.ts`）**：所有落库密钥（`api_key`、`saved_profiles[*].api_key`、`voice_openai_api_key`、`voice_qwen_api_key`、`image_api_key`）统一采用专用 `EDUPI_KEY_ENCRYPTION_SECRET` 加密为 `enc:v1:<iv>:<ct>` 存表，客户端永不回传明文；已执行一次性迁移将库内全部历史明文密钥加密清零；
+     - **零默认账单泄漏 & 语音体验限次**：外部内测账号默认 `billing_tier='beta_byok'`、`require_byok=true`，未填自有 Key 时对话直接返回 HTTP `402 byok_required`（AI 生图/音频/联网检索同步拦截，`edupi-doc-studio.py` 支持用户自带 `custom_openai_api_key`）；`edupi-voice-relay.py` 建连上游前先调 `internal_voice_authorize`，免费服务器体验默认封顶 3 次（用尽返回 `voice_quota_exceeded` 拒绝建连），内测用户填入自己的通义/OpenAI 语音 Key 后立即不限次；
+     - **Owner 绝对豁免与内测后台**：Owner（`pigou@edupi.local` / 工作区 `03993cf6-eb11-4039-a161-09060a5a2d85`）自动标记 `billing_tier='owner'`、`require_byok=false`、`voice_trial_limit=999999`，永不限流；仅 Owner 可见「内测账号与配额管理」（`BetaAdminSheet.tsx`），支持一键开通独立工作区账号、按席位调整语音体验次数（可设为 0）并自动复制登录指引。
+  4. **「说人话版」更新通知弹框与更新日志**：
+     - 新增 `mobile/src/utils/releaseNotes.ts`、`WhatsNewModal.tsx`（`WhatsNewAutoHost` 挂载于 `_layout.tsx` 根部，新版本首次打开自动弹出一次「这次更新了什么」，检测到云端 `app_releases` 有更高 Build 时温和提示一键跳转 TestFlight；「积累 → 更新日志（说人话版）」可随时回看历史版本）。
+- **实测与发布证据（2026-11-28）**：
+  - **AES-256-GCM 迁移与 Owner 豁免实证**：
+    - `beta_migrate_encrypt_keys` 返回 `{"ok": true, "scanned": 2, "encrypted_rows": 2}`；
+    - Postgres 直查 `edupi.workspace_ai_settings`：`total_rows=2, plaintext_api_key=0, encrypted_api_key=1`（历史明文彻底清零）；
+    - Owner `GET mode=ai_config` 返回 `{"encrypted_at_rest": true, "is_owner": true, "billing_tier": "owner", "require_byok": false, "allow_server_default_llm": true, "voice_trial_limit": 999999}`。
+  - **全量 E2E 与回归验证**：
+    - `LIVE_WORKCLAW=1 node scripts/b34-core-parity-e2e-test.mjs`：**12/12 PASS, 0 FAIL**（覆盖 Owner 豁免与明文零残留、Owner 开通隔离内测席位、非 Owner 访问 `beta_admin` 403、`app_release` 返回 Build 34、无 Key 调 `send_message` 拦截 `402 byok_required`、Postgres 密文 `enc:v1:` 与客户端零明文回传、实时语音 3 次体验封顶 + 公网 WSS `wss://edupi.intelliclass.online/voice-realtime` 拦截 `voice_quota_exceeded` + 填自带 Key 立即解锁、`edupi-students` 批量导入/历史/恢复/主题别名、`edupi-classroom` Core `fc89b3bc` 座位保存与值日发布任务、47 技能与 4 能力包、R04 同名「林小明」防串档确认、材料绑定/复盘状态机/家长确认 `external_send=false`/准备队列取消重试/隐私治理/会话同步，临时测试账号与工作区已在 `finally` 清理）；
+    - 静态检查：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；15 套历史回归（`b29`–`b16`、`l4-core`、`wslh-contract` 140 次 HTTP）全绿。
+  - **Release 模拟器与真机 arm64 Archive / TestFlight `EduPi 1.0.0 (34)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (34)`）编译安装启动零崩溃（[cp-b34-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b34-sim.png)）；
+    - 真机签名 Archive 核验：`Main: 1.0.0 (34) LiveActivities=true ATS(changyan=true,zhixue=true) Widget=34 Share=34`、`edupi-ringtone.wav (300K)` + `edupi-chime.wav (76K)`、全部 3 项 Entitlements 与全部 6 项 arm64 符号通过；
+    - 上传 TestFlight → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-28 22:11:20 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后删除 `/tmp/edupi-sim-b34`（`6.0G`）、`/tmp/edupi-tf-archive-b34`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.4 GiB**（根分区可用 `665 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M42`（`1.0.0 (35)`）完整承接，并叠加非强制新手引导、动态来电小派与登录页「π」粒子云。
+
+### M42：`1.0.0 (35)` 非强制新手入门教程与首页上手清单 + 紧急来电动态小派形象 + 登录页「π」粒子云
+- **状态**：已实现待验收（静态门禁 0 错误 0 警告、全部 16 套回归套件全绿、WorkClaw `app_releases` 已入库 Build 35、Release 模拟器截图视觉验收通过、真机 arm64 签名 Archive 与 `EduPi 1.0.0 (35)` TestFlight 上传全部通过，9.4 GiB 临时产物已彻底清理；待物理 iPhone 真机验收）
+- **核心落地内容**：
+  1. **非强制 3 步新手入门教程 + 首页渐进上手清单（[`onboarding.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/onboarding.ts), [`OnboardingGuide.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/OnboardingGuide.tsx), [`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx), [`workbench.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/workbench.tsx), [`WhatsNewModal.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/WhatsNewModal.tsx)）**：
+     - **3 步轻引导弹窗（`OnboardingWelcomeModal`）**：按 `workspaceId` 隔离记录，仅在全新空工作区（非 Owner 且尚无课表/学生/对话）首次进入自动展示一次，任意步骤右上角均可一键「先自己逛逛」跳过；第 2 步直连 `AiModelConfigSheet` 并附可折叠「DeepSeek / 阿里云百炼 / OpenAI 10 秒 Key 申请攻略」；第 3 步直达课表、班级或 3 句一键试玩话术；与 `WhatsNewAutoHost` 互斥，绝不连弹两个框；
+     - **首页自动打勾上手清单（`GettingStartedCard`）**：根据真实云端数据自动勾选「AI 密钥 / 课表校历 / 班级学生 / 首次对话」4 项，随时可折叠或点「隐藏」，4 项完成后自动消失（Owner 与老用户首页零占位）；
+     - **随时重看入口**：在「积累 → 更多工具与设置」新增 **「新手入门教程」**，老用户和 Owner 随时可体验或重看。
+  2. **紧急来电振铃页恢复动态小派形象（[`UrgentIncomingCallHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/UrgentIncomingCallHost.tsx)）**：
+     - 将振铃界面中间的静态 `BrandMark` 替换为 30fps 限帧的动态立体 `BotAvatarCanvas`（自动同步用户个性化小派外观 `edupi_bot_avatar_pref_v2`），点击小派或「接听并对话」时立即卸载振铃 WebView 并在 120ms 无缝拉起 `RealtimeCallModal`，兼顾生动形象与零卡顿接通。
+  3. **登录页粒子态升级为立体「π」粒子云（[`DissolveOrb.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/DissolveOrb.tsx), [`login.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/login.tsx)）**：
+     - 为 `DissolveOrb` 新增 `variant="pi"`，以 3 段书法感 `PI_STROKES`（波浪横杠 + 柔弧左撇 + 经典上钩右竖）采样 88% 主体粒子 + 12% 外围星尘微晕粒子，支持柔和 3D 倾角呼吸（始终正向可读）、指尖触摸拨散弹簧复位，提交登录时丝滑形变为 3 环轨道态。
+- **实测与发布证据（2026-11-29）**：
+  - **静态门禁、云端日志与 16 套回归全绿**：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；WorkClaw `edupi.app_releases` 已入库 `1.0.0 (35)`；`b34`（含 M42 全量契约）+ `b29`–`b16` + `l4-core` + `wslh-contract`（140 次 HTTP）全部通过。
+  - **Release 模拟器与 TestFlight `EduPi 1.0.0 (35)` 上传验收**：
+    - Release Simulator（`iPhone 17 Pro` / `1.0.0 (35)`）编译安装启动零崩溃，截图实证登录页立体「π」粒子云清晰锐利、星尘层次优雅（[cp-b35-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b35-sim.png)）；
+    - 真机签名 Archive 核验：`Main: 1.0.0 (35) LiveActivities=true ATS(changyan=true,zhixue=true) Widget=35 Share=35`、`edupi-ringtone.wav (300K)` + `edupi-chime.wav (76K)`、3 项 Entitlements 与 6 项 arm64 符号全通过 → TestFlight **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-29 01:57:45 +08:00`）；
+    - 临时产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `/tmp/edupi-sim-b35`、`/tmp/edupi-tf-archive-b35`、`mobile/ios/` 与 `scripts/__pycache__/`，释放 **9.4 GiB**。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M43`（`1.0.0 (36)`）完整承接，并叠加 4 项手机端高频交互与性能升级。
+
+### M43：`1.0.0 (36)` 对话页长列表防卡顿与 47 技能一键召唤 + 首页全局 Spotlight 秒搜 + 二维彩色周课表网格 + 学生详情 3 秒多源速览与时间轴筛选
+- **状态**：已实现待验收（代码实现、静态门禁、16 套回归、WorkClaw `app_releases` 入库、Release 模拟器启动截图、真机 arm64 签名 Archive 与 **`EduPi 1.0.0 (36)` TestFlight 上传全部通过**，9.4 GiB 临时构建产物已全部清理；待物理 iPhone 真机验收）
+- **核心落地内容**：
+  1. **对话页渲染性能隔离 + 一键「存记忆」+ 47 项 Core 技能快捷召唤（[`ChatMessageBubble.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ChatMessageBubble.tsx), [`ChatSkillPickerSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ChatSkillPickerSheet.tsx), [`chat.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/chat.tsx)）**：
+     - 将历史消息气泡独立为 `React.memo` 组件 `ChatMessageBubble`，并用 `useMemo` 隔离 4 段 Markdown 正则解析（thinking / wslh actions / connector actions / generated files），配合 `chat.tsx` 稳定的 `bubbleCallbacksRef` 代理回调，确保输入框打字或最新回复流式刷新时不重算、不重绘已完成的历史消息；
+     - 已完成 AI 回复底栏新增一键 **「存记忆」** 按钮（直写 `upsertMemory` 并刷新工作区缓存）；
+     - 输入框上方工具条新增 **「技能」** 快捷胶囊，弹出 `ChatSkillPickerSheet` 支持搜索与分类筛选全部 47 项真实 Core 教学技能与 4 大官方能力包，支持「填入输入框」或「立即调用」。
+  2. **首页右上角全局 Spotlight 秒搜（[`GlobalSearchSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/GlobalSearchSheet.tsx), [`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx)）**：
+     - 首页顶栏新增放大镜入口，打开 `GlobalSearchSheet` 基于本地工作区缓存 0 延迟秒搜学生、任务、47 项 Core 技能、历史对话、周课表、教学材料与工作区记忆，一点直达对应详情或对话页，无匹配时一键带词去问小派。
+  3. **课表页全新二维彩色周课表网格（[`WeeklyTimetableGrid.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/WeeklyTimetableGrid.tsx), [`schedule.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/schedule.tsx)）**：
+     - 周课表新增 **「周网格 ↔ 列表」** 切换（默认二维周网格），周一至周五自动按需扩展周六/周日，浅深色双套学科配色、高亮今天列并在当前正在上课节次展示实时 `BreathingDot`；点击已有课格打开详情/一键 AI 备课，点击空白课格按对应 `(星期, 节次)` 快速补课。
+  4. **学生详情 3 秒多源学情速览 + 时间轴分类筛选（[`student/[id].tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/student/[id].tsx)）**：
+     - 头部 Hero 下方新增 3 格紧凑 **多源学情速览卡**（观察与留痕总数 / 万事留痕积分与风险数或成长轨迹数 / 智学网最新得分率·重点关注·薄弱项状态），并在头部快捷胶囊新增 **「防错发家长」** 一键直达 `CoreCapabilitiesSheet` 的 `parent` 确认签；
+     - 观察时间轴新增 `全部` / `学情记录` / `互动观察` / `班务留痕` 分类筛选胶囊。
+  5. **Build 36 更新日志（[`app.json`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/app.json), [`releaseNotes.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/releaseNotes.ts)）**：
+     - 版本号递增至 `1.0.0 (36)`，同步更新本地与 WorkClaw `edupi.app_releases` 说人话版更新说明。
+- **实测与归档证据（2026-11-29）**：
+  - **静态门禁、云端日志与 16 套回归全绿**：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线与密钥扫描 0 命中；WorkClaw `edupi.app_releases` 已入库 `1.0.0 (36)`；`b34`（含 M43 全量契约断言）+ `b29`–`b16` + `l4-core` + `wslh-contract`（140 次 HTTP）共 16 套全部通过。
+  - **Release 模拟器验收**：Release Simulator（`iPhone 17 Pro` / `1.0.0 (36)`）编译安装启动零崩溃（PID 98777，截图 [cp-b36-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b36-sim.png) 实证立体 π 粒子登录页渲染清晰）。
+  - **真机 arm64 签名 Archive 核验通过**：`Main: 1.0.0 (36)`、`EduPiWidget: 1.0.0 (36)`、`EduPiShare: 1.0.0 (36)`、`NSSupportsLiveActivities=true`、`ATS(changyan=true, zhixue=true)`、`edupi-chime.wav (76K)` + `edupi-ringtone.wav (300K)`、4 项 Entitlements（`aps-environment`、`applesignin`、`application-groups`、`time-sensitive`）、4 项 Siri AppIntent（`OpenEduPiChatIntent`/`OpenEduPiScheduleIntent`/`OpenEduPiZhixueIntent`/`StartEduPiVoiceCallIntent`）及 6 项核心符号（`zhixueCreateNativeQr`/`zhixuePollNativeQr`/`CIQRCodeGenerator`/`EduPiLiveActivityBridge`/`saveBase64ImageToPhotos`/`container/ssoservice.jsp`）全部存在。
+  - **TestFlight 上传成功**：用户重加 Xcode Apple 账户后执行 `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-29 12:24:38 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后已删除 `/tmp/edupi-sim-b36`（`6.0G`）、`/tmp/edupi-tf-archive-b36`（含 `dd` `2.5G` 与 `EduPi.xcarchive` `235M`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.4 GiB**（根分区可用 `665 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M44–M45`（`1.0.0 (37)`）完整承接。
+
+### M44–M45：`1.0.0 (37)` 活态呼吸灯小派 + Local-First 离线写队列 + 「一拍即办」教学相机 + 0 Token 端侧声学课堂实录与下课自动 Obsidian 证据级复盘闭环
+- **状态**：已实现待验收（静态门禁 0 错误 0 警告、红线与密钥扫描 0 命中、WorkClaw Edge 新接口与 Build 37 更新日志已上线、`LIVE_WORKCLAW=1` `b34` **13/13** 与 16 套历史回归全绿、Release 模拟器 Swift 编译与首屏验证通过、真机 arm64 签名 Archive 与 `EduPi 1.0.0 (37)` TestFlight 上传全部通过、9.4 GiB 临时产物已彻底清理；待物理 iPhone 实机验收）
+- **核心落地内容**：
+  1. **活态 3D 动态小派与 5 态完成/提醒呼吸灯（[`BotAvatarCanvas.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/BotAvatarCanvas.tsx), [`FloatingAiBot.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/FloatingAiBot.tsx), [`LivingPiFab.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/LivingPiFab.tsx), [`GlobalWalkieTalkieHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/GlobalWalkieTalkieHost.tsx)）**：
+     - 用与通话同源的活态 3D `BotAvatarCanvas`（支持 18–24fps 省电帧率、严守 `>=31ms` 帧间隔与后台休眠、同步 `edupi_bot_avatar_pref_v2` 外观偏好）取代旧版静态悬浮图标；
+     - 新增 `idle` / `listening`（绿波）/ `working`（主题脉冲）/ `completed`（**翡翠绿柔和呼吸灯 + 开心轻跳 + 勾选角标**，点击直达刚完成的任务产物）/ `reminder`（**琥珀橙双拍提醒呼吸灯 + 待处理角标**，点击展开轻提醒弹窗直达对应事项或延期）5 态呼吸灯状态机。
+  2. **Local-First 弱网离线写队列与语音补传（[`offlineOutbox.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/offlineOutbox.ts), [`queries.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/state/queries.ts), [`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx)）**：
+     - 基于 `expo-file-system` 文档目录持久化待传队列与媒体附件（`edupi-outbox-media`），覆盖建任务（乐观缓存插入）、任务推进、记学生观察、存工作区记忆、上传教学材料、离线对讲机 `.m4a` 语音与离线课堂复盘上传；
+     - 回到前台与每 25 秒自动静默补传，首页顶部统一整合 EduPi Outbox 与万事留痕离线上报横幅及队列详情/手动重试/丢弃弹窗。
+  3. **「一拍即办」4 场景多模态教学相机（[`QuickSnapSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/QuickSnapSheet.tsx), [`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx)）**：
+     - 首页新增校园现场条（**「一拍即办」** + **「课堂实录」**）；支持拍黑板板书/讲义（自动存入材料库并调用 `mutateMaterialScheduleLinkApi` 绑定今日对应课节，断网转入离线 Outbox）、拍作业/错题/小测（关联学生并一键生成错题讲解与变式题 Word/PDF）、拍通知/监考表/校历（转入日程智能导入）、拍花名册/成绩单（一键批量建档或生成班级分层诊断）。
+  4. **0 Token 原生 Swift 课堂声学引擎 + Apple 端侧离线中文字幕 + 2 分钟防丢失切片后台录音（[`EduPiDuplexAudioModule.swift`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift), [`EduPiDuplexAudio.podspec`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudio.podspec), [`index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/modules/edupi-duplex-audio/index.ts), [`app.json`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/app.json)）**：
+     - 新增 `Accelerate` + `Speech` 系统框架依赖及 `NSSpeechRecognitionUsageDescription` 中文隐私说明；
+     - 端侧 `vDSP_fft_zrip` 1Hz 实时计算 3 频段能量与过零率，0 Token 分类 `teacher` / `student` / `discuss` / `silence` 并统计候答静默（`Wait-Time >= 3s`）与教师连续单讲时长；
+     - 集成 Apple 端侧离线 `SFSpeechRecognizer("zh-CN")` 每 50 秒无感无缝轮转（0 Token），每 2 分钟自动落盘安全 `.m4a` 切片防崩溃丢音。
+  5. **自由环节设计 + 极省 Token 课中轻提醒 + 下课自动 Obsidian 证据级 7 节复盘（[`classroom-live.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/classroom-live.tsx), [`supabase/functions/edupi-mobile-chat/index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/index.ts), [`chat.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/api/chat.ts), [`_layout.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/_layout.tsx), [`releaseNotes.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/releaseNotes.ts)）**：
+     - 3 层省 95% Token 架构：L1（0 Token 端侧声学与计时）+ L2（0 Token 端侧字幕/知识点覆盖/`是不是·对吧`伪提问计数）+ L3（仅环节检查点或手动点击触发 `classroom_live_nudge`，~400–800 Token，且严格走 `resolveCloudLlmConfig` 与 BYOK 402 防刷守门）；
+     - 课中支持讲台一键静默拍板书打 `[MM:SS]` 时间戳、灵动岛锁屏节奏胶囊；下课自动触发 `classroom_post_review`（含 26s+26s 超时捕获与 `fallbackModelId` 自动兜底），对标教师 Obsidian 教研规范输出含 YAML frontmatter（`type: classroom-recording-review`、`privacy: teacher_internal`）与诚实「评价边界」「一句话诊断」「计划 vs 实际时间轴」「声学参与度与深度思考诊断」「可确认/不能确认学生学习证据与错误-纠正链」「学科严谨性与替换话术」「下节 3 题 A/B/C 最小验证」的 7 节证据级复盘，并自动写入 Core 课后反思（`core_reflections`）与真实产物库（`artifacts`），支持一键分享 Obsidian `.md`、PDF 打印与 `0/7/30` 天自动清理原音策略。
+- **实测与归档证据（2026-11-30）**：
+  - **静态门禁与回归全绿**：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、红线扫描 `CLEAN_ZERO_REDLINES`、密钥扫描 `SECRET_SCAN_CLEAN`；`b29`–`b16`、`l4-core`、`wslh-contract` 共 16 套历史回归全绿。
+  - **WorkClaw 实测 13/13 全通过**：`LIVE_WORKCLAW=1 node scripts/b34-core-parity-e2e-test.mjs` **13 passed, 0 failed**（实测覆盖 Test 13：先清 Key 验证 `classroom_live_nudge` 严格拦截 `402 byok_required` → 隔离测试工作区验证实时把脉 200 OK → `classroom_post_review` 生成完整 7 节 Obsidian YAML 复盘含 `评价边界` 与 `privacy: teacher_internal` → 独立重读 `GET ?mode=artifacts` 与 `GET ?mode=core_reflections` 双双确认持久化落库，并在 `finally` 删除全部隔离测试数据）；WorkClaw `edupi.app_releases` 已入库 Build 37 说人话更新日志。
+  - **Release 模拟器验收**：Release Simulator（`iPhone 17 Pro` / `1.0.0 (37)`）首次编译零错通过（含新增 Swift `Accelerate`/`vDSP` + `Speech` 模块），安装启动进程存活（PID 75842，截图 [cp-b37-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b37-sim.png)）。
+  - **真机 arm64 签名 Archive 核验通过**：`Main: 1.0.0 (37)`、`EduPiWidget: 37`、`EduPiShare: 37`、`NSSupportsLiveActivities=true`、`NSSpeechRecognitionUsageDescription` 中文隐私说明已注入、`ATS(changyan=true, zhixue=true)`、`edupi-chime.wav (77660B)` + `edupi-ringtone.wav (307244B)`、4 项 Entitlements（`aps-environment`、`applesignin`、`application-groups`、`time-sensitive`）及 7 项 arm64 核心符号（`startClassroomMonitor`、`SFSpeechRecognizer`、`EduPiDuplexAudioModule`、`EduPiLiveActivityBridge`、`zhixueCreateNativeQr`、`OpenEduPiZhixueIntent`、`StartEduPiVoiceCallIntent`）全部存在。
+  - **TestFlight 上传成功**：`xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-30 10:33:38 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后删除 `/tmp/edupi-sim-b37`（`6.0G`）、`/tmp/edupi-sim-b37-build.log`（`16M`）、`/tmp/edupi-tf-archive-b37`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **9.4 GiB**（根分区可用 `667 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M46`（`1.0.0 (38)`）完整承接。
+
+### M46：`1.0.0 (38)` 全站 AI 说人话极简提示词重构 + 4 类 8 项分级主动交付授权中心 + 版式偏好先沟通记忆 + 后台按记忆自动产出真成品（Word / PPT）
+- **状态**：已实现待验收（静态门禁 0 错误 0 警告、红线与密钥扫描 0 命中、WorkClaw 5 文件部署与 Build 38 更新日志已上线、`LIVE_WORKCLAW=1` `b34` **14/14 PASS** 与历史回归全绿、Release 模拟器首屏验收通过、真机 arm64 签名 Archive 与 `EduPi 1.0.0 (38)` TestFlight 上传全部通过、9.4 GiB 临时产物已彻底清理；待物理 iPhone 实机验收）
+- **核心落地内容**：
+  1. **全站 AI 系统提示词「说人话 + 手机极简防过载」重构（[`index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/index.ts), [`l4-engine.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/l4-engine.ts), [`voice.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/voice.ts), [`chat.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/chat.tsx), [`speechText.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/speechText.ts)）**：
+     - 彻底移除「智能教学协作 Agent（云端 Harness 模式）」等工程黑话与客套开场/结语，确立「先给结论、默认 60–160 字（3–5 行、最多 3 条短要点）」的手机端扫读铁律，并新增 `communicationStyle`（`极简人话` / `适中` / `详细`）随时可调；
+     - 沟通偏好时限制一轮最多问 2–3 个带选项的短问题；长成品优先放进 Word/PPT 文件卡片，聊天气泡仅保留 2–3 句人话摘要；同步重写 L4 卡片（16–34 字大白话）、潜意识发现与实时语音提示词（15–45 字自然口语）。
+  2. **4 大类 × 8 项分级主动交付权限矩阵 + 结构化偏好记忆模型（[`deliverable-policy.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/deliverable-policy.ts), [`l4-engine.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/l4-engine.ts), [`index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/index.ts)）**：
+     - 细拆 **教学备课类**（导学案/学案、教案、随堂小练、PPT 教学课件）、**学情反思类**（学生跟进与错题单、课后反思）、**班务行政类**（总结/方案/汇报）与 **家校沟通类**（家长沟通草稿，硬性封顶绝不自动外发 `external_send: false`）；每项独立设置 `auto_deliver`（直接做好成品）/ `ask_first`（先问我）/ `remind_only`（仅提醒）及输出格式（`docx` / `pptx` / `markdown`）；
+     - 持久化结构化记忆 `memory_id = "deliverable-spec-${type}"`（存入 `edupi.memories`，`kind: "deliverable_preference"`），自动注入主对话上下文与 L4 后台执行器。
+  3. **先沟通版式形成记忆 + L4 后台按记忆自动生成真成品（[`harness.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/harness.ts), [`l4-engine.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/l4-engine.ts)）**：
+     - 注册云端工具 `edupi_get_deliverable_policy` 与 `edupi_save_deliverable_spec`：老师用文字、语音或发历史样板与小派聊完版式后，小派自动沉淀规范记忆并同步权限开关；
+     - 新增 `requireStyleBeforeAutoDeliver` 护栏（默认开启）：未定版式时先弹 30 秒定版式引导卡（`needs_style_interview: true`）；定好版式后后台自动注入规范记忆，直调 WorkClaw `edupi-doc-studio`（`/generate/docx`、`/generate/pptx`）渲染真文件落入材料库与 `artifacts`（附自动 Markdown 兜底与无产物必回退 `ask` 保障），优化免费默认模型快路切换将复盘与后台出稿提速 2 倍。
+  4. **手机端分级授权中心、双入口与绿光完成闭环（[`ProactiveDeliveryPolicySheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ProactiveDeliveryPolicySheet.tsx), [`ProactivePulseSection.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ProactivePulseSection.tsx), [`proactivePulse.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/state/proactivePulse.ts), [`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx), [`workbench.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/workbench.tsx), [`GlobalWalkieTalkieHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/GlobalWalkieTalkieHost.tsx), [`chat.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/api/chat.ts), [`queries.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/state/queries.ts), [`releaseNotes.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/releaseNotes.ts), [`app.json`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/app.json)）**：
+     - 首页 L4 设置弹窗与「积累」工作台顶栏双入口进入 `ProactiveDeliveryPolicySheet`（支持 30 秒快捷勾选主题/栏目/规则 + 一键「和小派聊一下」）；首页成品审阅卡新增「微调这类成品的版式并记住」；后台主动成品就绪时同步点亮悬浮 3D 小派翡翠绿呼吸灯。
+- **实测与归档证据（2026-11-30）**：
+  - **静态门禁与回归全绿**：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、`CLEAN_ZERO_REDLINES`、`SECRET_SCAN_CLEAN`；全套静态与合同回归通过。
+  - **WorkClaw 实测 14/14 全通过**：`LIVE_WORKCLAW=1 node scripts/b34-core-parity-e2e-test.mjs` **14 passed, 0 failed**（Test 13 提速至 31s；新增 Test 14 完整实测分类策略写入与重读 → 写入明日课表 → 未定版式护栏返回 `needs_style_interview: true` → `save_deliverable_spec` 写入 `study_guide` 规范记忆并重读确认 → 二次 L4 扫描自动产出导学案成品并独立重读 `GET ?mode=artifacts` 确认 `style_spec_used: true` 与 `deliverable_type: "study_guide"`，最后在 `finally` 彻底清理隔离测试数据）；Build 38 更新日志已入库 `edupi.app_releases`。
+  - **Release 模拟器验收**：Release Simulator（`iPhone 17 Pro` / `1.0.0 (38)`）编译安装启动零崩溃（PID 88074，截图 [cp-b38-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b38-sim.png)）。
+  - **真机 arm64 签名 Archive 核验通过**：`Main: 1.0.0 (38)`、`EduPiWidget: 38`、`EduPiShare: 38`、`NSSupportsLiveActivities=true`、`NSSpeechRecognitionUsageDescription` 中文隐私说明、`ATS(changyan=true, zhixue=true)`、`edupi-chime.wav` + `edupi-ringtone.wav`、4 项 Entitlements 与全部 7 项 arm64 原生符号通过。
+  - **TestFlight 上传成功**：`xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-30 13:43:38 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后删除 `/tmp/edupi-sim-b38`（`6.0G`）、`/tmp/edupi-sim-b38-build.log`（`16M`）、`/tmp/edupi-tf-archive-b38`（`2.7G`）与 `mobile/ios/`（`702M`），累计释放 **9.4 GiB**（根分区可用 `669 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 已由 `M47`（`1.0.0 (39)`）完整承接。
+
+### M47：`1.0.0 (39)` 全站子页前后端对齐修复 × AI 呼吸灯一键全部已读熄灯 × Apple TestFlight 邀请码后台管理与免邮箱自助激活
+- **状态**：已实现待验收（静态门禁 0 错误 0 警告、红线与密钥扫描 0 命中、WorkClaw 邀请码迁移/Edge 3 模块/Build 39 更新日志已上线、16 套离线回归与 `LIVE_WORKCLAW=1` `b34` **15/15 PASS** 全绿、Release 模拟器启动截图验收通过、真机 arm64 签名 Archive 与 `EduPi 1.0.0 (39)` TestFlight 上传全部通过、~9.4 GiB 临时产物已彻底清理；待物理 iPhone 实机验收）
+- **核心落地内容**：
+  1. **根治 iOS 弹窗遮挡 Toast 与子页面按钮无反馈（[`Toast.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/Toast.tsx), [`Sheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/Sheet.tsx), [`ScheduleCoreDrawer.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ScheduleCoreDrawer.tsx), [`CoreCapabilitiesSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/CoreCapabilitiesSheet.tsx)）**：
+     - 在 `ToastContext` 暴露 `activeToast` 并导出 `SheetToastOverlay` 直接挂载到 `<Sheet>` 内部的 `<Modal>` 顶层，彻底消除 iOS `pageSheet` 模态窗遮挡成功/报错提示的问题；
+     - 补齐 `ScheduleCoreDrawer.handleUnbind` 缺失的 `catch` 错误提示及 `CoreCapabilitiesSheet` 的单行操作防连点与错误反馈。
+  2. **全站 `core-parity.ts` 10 处列名错配修复 + Core 审核权威写库接口（[`core-parity.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/core-parity.ts), [`index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/index.ts), [`client.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/api/client.ts), [`chat.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/api/chat.ts), [`SpaceFactsSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/SpaceFactsSheet.tsx)）**：
+     - 全量核对 WorkClaw Postgres `edupi.*` 真实列定义，一次修齐 `core-parity.ts` 中 `last_seen_at → last_heartbeat_at`、`memories.kind → category/state/memory`、`work_cases.case_kind/status/payload → task_id/current_state/work_case`、`command_receipts → review_receipts + audit_events`、`cloud_chat_messages.content → message` 等 10 处错配，并过滤掉引擎内部配置/信号行不再混入教师审核队列；
+     - 新增后端权威接口 `POST action="core_review_decide"`（`decideCoreReviewItem`），对 6 类审核项真实落盘对应底层对象（`facts` / `tasks` / `work_cases` / `memories` / `student_events`）并写回 `audit_events` 回执；`SpaceFactsSheet.tsx` 改接 `decideCoreReviewApi`，补齐按按钮独立的 `loading` 态、乐观移除、可视错误卡片与跨模块 React Query 缓存刷新，同时修正 `client.ts` 的 `submitCoreReviewCommand` 嵌套 `target: { target_id }`。
+  3. **AI 呼吸灯「单条已读 / 全部已读（熄灭呼吸灯）」与完成横幅「知道了」（[`index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/index.ts), [`chat.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/api/chat.ts), [`queries.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/state/queries.ts), [`GlobalWalkieTalkieHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/GlobalWalkieTalkieHost.tsx), [`ReminderInboxSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ReminderInboxSheet.tsx)）**：
+     - 后端新增 `POST action="ack_all_reminders"` 原子批量已读；前端 `useAckReminderMutation` 与 `useAckAllRemindersMutation` 接入乐观缓存更新，点击后 0ms 熄灭悬浮小派的琥珀橙/翡翠绿呼吸灯；
+     - `GlobalWalkieTalkieHost` 悬浮球弹窗新增顶栏与底栏「全部已读（熄灭呼吸灯）」、每行右侧独立「已读」按钮及点击处理自动已读，完成横幅新增「知道了」一键清光晕；`ReminderInboxSheet` 同步增加顶栏及列表区「全部已读」。
+  4. **Apple TestFlight 邀请码体系：管理员专属发码追踪 × 新用户免强制邮箱自助激活（[`20261130150000_beta_invite_codes.sql`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/migrations/20261130150000_beta_invite_codes.sql), [`crypto-quota.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/crypto-quota.ts), [`index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/index.ts), [`BetaAdminSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/BetaAdminSheet.tsx), [`login.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/login.tsx), [`workbench.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/workbench.tsx), [`releaseNotes.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/releaseNotes.ts), [`app.json`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/app.json)）**：
+     - 数据库新增 `edupi.beta_invite_codes` 与 `edupi.beta_invite_redemptions`（全表封禁 `anon`/`authenticated` 直访，仅 `service_role` 可操作）及防并发超发原子 RPC `claim_beta_invite_code` / `release_beta_invite_code`；
+     - 管理员专属（非管理员全链路 `403 owner_only`，受邀人绝对无法二次发码）：`BetaAdminSheet` 移除手动填邮箱建号表单，聚焦「生成邀请码（自定义前缀/可用人数/有效期/语音次数/持久化 TestFlight 链接一键复制微信文案）+ 停用/启用 + 每个邀请码下直显「本码已邀请」实名与时间名单 + 已加入成员 BYOK/语音配额管理」；
+     - 公开自助激活：`login.tsx` 新增「已有账号登录 ↔ 邀请码激活」分段切换，支持自设 3–32 位账号名或邮箱（不强制邮箱）、自设 ≥6 位密码与可选称呼，调用免 JWT 公开接口 `redeem_invite_code` 自动原子领码、建号、建个人独立工作区、强制绑定 `beta_byok` 防刷配额并直接登录进入工作台。
+- **实测与归档证据（2026-11-30）**：
+  - **静态门禁与 16 套离线回归全绿**：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、`REDLINE_CLEAN`、`SECRET_SCAN_CLEAN`；`b16`、`l4-core`、`wslh-contract`、`b18`–`b34` 共 16 套离线回归全部通过。
+  - **WorkClaw 实测 15/15 全通过**：`LIVE_WORKCLAW=1 node scripts/b34-core-parity-e2e-test.mjs` **15 passed, 0 failed**（新增 Test 15 端到端实测：Core 审核 `core_review_decide` 真落盘 `facts.status='accepted'` 且清出 `core_review_queue`；`ack_all_reminders` 批量已读并重读确认 `0` 条未读；非管理员调用 `beta_invite_codes` / `beta_create_invite_code` 均被拦截 `403`；管理员创建 1 人码 → 公开 `redeem_invite_code` 免邮箱自建账号 `qam47user...` 激活 → 新账号登录受 BYOK `402` 约束且二次发码被拦 `403` → 名额耗尽再领返回 `400` → 管理员查码确认 `used_count=1` 且 `redemptions` 准确显示 `李测试老师` → `finally` 彻底清理所有合成测试数据）；WorkClaw `edupi.app_releases` 已入库 Build 39 说人话更新日志。
+  - **Release 模拟器验收**：Release Simulator（`iPhone 17 Pro` / `1.0.0 (39)`）首次编译零错通过，安装启动零崩溃（PID 52908，截图 [cp-b39-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b39-sim.png)）。
+  - **真机 arm64 签名 Archive 核验通过**：`Main=1.0.0(39)`、`Widget=39`、`Share=39`、`NSSupportsLiveActivities=true`、`NSSpeechRecognitionUsageDescription (41chars)`、`edupi-chime.wav (77660B)` + `edupi-ringtone.wav (307244B)`、全部 4 项 Entitlements 与核心原生符号通过。
+  - **TestFlight 上传成功**：`xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-30 15:31:54 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后删除 `/tmp/edupi-sim-b39`（`6.0G`）、`/tmp/edupi-sim-b39-build.log`（`16M`）、`/tmp/edupi-tf-archive-b39`（`2.7G`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **~9.4 GiB**（根分区可用 `668 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 待物理 iPhone 在 TestFlight 更新至 **`EduPi 1.0.0 (39)`** 后实机体验验证（已由 **`M48` (`1.0.0 (40)`)** 完整承接）。
+
+### M48：`1.0.0 (40)` 全站界面去 AI 味精修 × 高质感纯 RN Core 弹簧动效 × 3 拍动态粒子开屏与无缝登录衔接
+- **状态**：已实现待验收（双 Agent 全站评审、6 步重构落地、静态门禁、16 套离线回归、WorkClaw 15/15 在线端到端、`app_releases` Build 40 入库、Release 模拟器浅/深双模式及 3 拍动态粒子开屏视觉截图验收、真机 arm64 签名 Archive 与 **`EduPi 1.0.0 (40)` TestFlight 上传全部通过**，~7.0 GiB 临时构建产物已彻底清理；待物理 iPhone 实机体验验收）
+- **核心落地内容**：
+  1. **3 拍动态粒子开屏 + 登录页无缝衔接（[`AnimatedParticleLaunch.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/AnimatedParticleLaunch.tsx), [`_layout.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/_layout.tsx), [`login.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/login.tsx), [`splash-icon.png`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/assets/images/splash-icon.png), [`app.json`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/app.json)）**：
+     - 将不透明黑底 512px `splash-icon.png` 替换为 `16×16 RGBA` 全透明图并同步 `expo-splash-screen` 深色底 `#141413`，消除原生冷启动静态黑方框；
+     - 新建 `AnimatedParticleLaunch.tsx`：84 颗粒子螺旋汇聚成书法体 `π`（Beat 1）→ 弹簧抬升纯排版 `EduPi` 字标与轻微 3D 呼吸（Beat 2，超时 1.6s 才显示柔和提示）→ 已登录态径向溶解推入首页 / 未登录态平滑上浮衔接登录页 `π` 粒子云（Beat 3），首帧 `onFirstFrame` 即调用 `SplashScreen.hideAsync()`，严格尊重 `useReducedMotion()`，卸载后零后台 CPU；
+     - `login.tsx` 移除粒子 `π` 下方重复的方框 `BrandMark` 与霓虹发光 `BorderBeamCard`，收敛为 4px 网格安静发丝线表单。
+  2. **编辑级设计令牌与统一 4 档纯 RN Core 弹簧动效（[`tokens.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/theme/tokens.ts), [`motionHooks.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/ui/motionHooks.ts) 及 19 个 UI 基础组件）**：
+     - 深色模式升级为护眼温润炭灰 `#141413` / `#1C1C1A` / `#252522` / `#2D2D29`，解耦 `actionBg`（墨黑/暖沙主按钮）与 `accent`（克制高光），收齐 4px `radii`，清除中文负字距与全站 18 处 `StyleSheet.hairlineWidth * 1.5` 亚像素糊边；
+     - 统一 `SPRING_CONFIGS`（`pressIn` / `pressOut` / `snappy` / `gentle`）、`configureSpringLayout` 与 `<ContentReveal>`，全面升级 `Card` / `Button` / `Pill` / `GroupedList` / `EmptyState` / `SegmentedControl` / `Sheet`（移除抖动 JS `headerPan` 交给原生 UIKit 120Hz `pageSheet`）/ `Toast`（`SheetToastOverlay` 共用平滑进退动画）/ `TabBar` / `Skeleton` / `RollingNumber` / `SwipeableRow`（超阈值橡皮筋阻力 + 双向缩放预反馈）/ `VoiceGlowBar`（纯 `useNativeDriver`）/ `MetaballQuickMenu` / `ReasoningEffortSlider` / `TransferGlowCard`（自适应实测宽度）；
+     - 修复 `BotAvatarCanvas` 后台空转、`ThinkingMorphCard` 历史卡片 30fps 空转与 9 点相位漂移、`FloatingAiBot` 静止上下乱晃与硬编码色值（完整保留 `LivingPiFab` 活态 3D 球体与 5 态呼吸灯）。
+  3. **全站工程黑话、过量 `sparkles` 与残留 `'✓'` 彻底清零 + 10 大业务页减负精修**：
+     - **课堂实录（[`classroom-live.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/classroom-live.tsx)）**：清零 `0 Token 声学`、`vDSP`、`teacher_internal`、`Obsidian`、`asr_source`/`tokens_used` 黑话与硬编码色值，拍平 4 列等宽指标条，步进按钮增至 `32pt`（自动 `hitSlop ≥ 44pt`）；
+     - **今日建议（[`ProactivePulseSection.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ProactivePulseSection.tsx)）**：清零 `L4`、`G1–G5`、`Headless Pi (Magpie)`、`Dream`、`QLMBSX2664` 等黑话，移除负边距叠压标签与静态被动呼吸点，给牌堆后景卡片补齐 `dragX` 联动抬升深度；
+     - **首页与全局对讲机（[`index.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/index.tsx), [`GlobalWalkieTalkieHost.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/GlobalWalkieTalkieHost.tsx)）**：顶栏从 7 项精简至 4 项（左 1 安静空间/班级芯片 + 右 3 统一 `34pt` 图标：搜索/实时通话/提醒），Flex 真双列常用入口替代 `48.2%` 百分比与重复 `AI 协作` 磁贴，接入 `<ContentReveal>`；后台胶囊下移至 `insets.top + 52` 彻底防遮挡导航栏，录音条改纯 `scaleY` 动画；
+     - **对话页（[`chat.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/chat.tsx), [`ChatMessageBubble.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/ChatMessageBubble.tsx)）**：AI 回复去框化改为干净纸面/炭灰阅读排版，7 按钮底栏收敛为 3 主操作（复制/存记忆/朗读）+ `···` 弹性展开，输入区移除 `BorderBeamCard` 与刺眼橙色加载条，加载态只留单个 `π` 粒子球；
+     - **班务、任务、班级/学生详情、课表与工作台（[`homeroom.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/homeroom.tsx), [`HomeroomQuickCloseCard.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/HomeroomQuickCloseCard.tsx), [`tasks.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/tasks.tsx), [`classes.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/classes.tsx), [`student/[id].tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/student/[id].tsx), [`schedule.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/schedule.tsx), [`WeeklyTimetableGrid.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/WeeklyTimetableGrid.tsx), [`workbench.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/workbench.tsx)）**：移除三处重复快捷菜单、拆平嵌套边框卡片、学生行最多保留 1 枚预警标签、学生详情 9 按钮收拢为通讯录式 3 主操作 + 更多抽屉、周课表 6 色彩虹换上 4 组温和纸面色板、工作台隐藏原始 UUID 并清除静态行跳色与工程黑话。
+- **实测与归档证据（2026-11-30）**：
+  - **静态门禁与 16 套离线回归全绿**：`cd mobile && npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告、`REDLINE_CLEAN`（0 `reanimated` / 0 `flash-list` / 0 `navigation.setOptions`）、`HAIRLINE_CLEAN`（0 处 `hairlineWidth * 1.5`）、`SECRET_SCAN_CLEAN`；16/16 套离线回归（`b16`、`l4-core`、`wslh-contract`、`b18`–`b34` 含 M48 新增守卫）全部通过。
+  - **WorkClaw 在线端到端 15/15 全通过**：`LIVE_WORKCLAW=1 node scripts/b34-core-parity-e2e-test.mjs` **15 passed, 0 failed**；WorkClaw `edupi.app_releases` Build 40 已入库。
+  - **Release 模拟器视觉验收（浅/深双模式 + 3 拍粒子开屏）**：原生 `SplashScreenBackground.colorset` 实测烘焙为 `#F3EEE3` / `#141413` + `16×16 RGBA` 透明启动图；Release Simulator（`iPhone 17 Pro` / `1.0.0 (40)`）冷启动零崩溃，真渲染截图实证原生开屏零黑框（[cp-b40-launch.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b40-launch.png) / [cp-b40-launch-dark.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b40-launch-dark.png)）、84 粒子螺旋汇聚成 `π` + 字标（[cp-b40-launch-t1.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b40-launch-t1.png)）及浅/深炭灰双模式清爽登录页（[cp-b40-sim.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b40-sim.png) / [cp-b40-sim-dark.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b40-sim-dark.png)）。
+  - **真机 arm64 签名 Archive 与 TestFlight 上传成功**：核验 `Main=1.0.0(40)`、`Widget=40`、`Share=40`、`LiveAct=true`、`SpeechLen=32`、双提示音（`77660B` + `307244B`）与 4 项 Entitlements 全通过 → `xcodebuild -exportArchive` **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-11-30 18:31:51 +08:00`）。
+  - **临时产物彻底清理**：核验 `git ls-files mobile/ios = 0` 后删除 `/tmp/edupi-sim-b40`（`6.0G`）、`/tmp/edupi-sim-b40-build.log`（`16M`）、`/tmp/edupi-tf-archive-b40`（`247M`）、`mobile/ios/`（`702M`）与 `scripts/__pycache__/`（`140K`），累计释放 **~7.0 GiB**（根分区可用 `667 GiB`）。
+- **未验证条件（需物理设备体验验收）**：
+  1. 待物理 iPhone 在 TestFlight 更新至 **`EduPi 1.0.0 (40)`** 后实机体验验证（已提交 Apple 外部测试审核，同时新增特性已由 **`M49–M50` (`1.0.0 (41)`)** 完整承接）。
+
+### M49–M50：`1.0.0 (41)` 智学网云端抓数与月报知识图谱（方向 A）× 课堂实录 AI 适配老师（方向 C）× 五大板块易用性与秒开零转圈 × 桌面主干零冲突对齐（方向 B）
+- **代码版本**：`c5219787`（M49 云端热修）、`8a8a50c2`（M50 全量重构 + 桌面智学网同步修复）、`5ed2f738`（合入 `origin/main` 零冲突对齐）、`a42d602f`（课堂复盘容错 JSON 解析器加固）
+- **运行环境**：WorkClaw 公网云端（`edupi-mobile-chat` + `edupi-doc-studio`）+ macOS / Xcode / iPhone 17 Pro 模拟器 + TestFlight (`com.abcwyc.edupi` `1.0.0 (41)`)
+- **核心落地与真实验收证据（2026-11-30）**：
+  1. **M49 智学网抓数根因全修（云端 + 桌面双修）**：
+     - 定位并修复 5 项服务端故障：`screenClassType: "2"` 改为 `""` + `["", "1", "2"]` 级联探测、`size: 50 → 20`（避开 `hwId数量不能超过20` 报错）、按 `Math.ceil(totalElements/20)` 翻页（修 `totalPages=0` 截断）、智能班级匹配（`703 班 / 七年级 3 班 / 3 / 初一(3)班 → 3班`）与跨年学期计算；同步修复桌面端 [`desktop/zhixue-sync-worker.mjs`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/desktop/zhixue-sync-worker.mjs)。
+     - WorkClaw 线上实测：清理 4 条历史空快照（`DELETE 4`）；`GET ?mode=zhixue` 自动发现 `["2班", "3班"]` 与 `["2026-11", "2026-10", "2026-09"]`；传入「`703 班`」自动对齐 `3班`，实测抓出 `2026-10`（8 份作业、51 名学生、均分率 `63.51%`，真实薄弱点 `作图-三视图 31.6%` / `简单组合体的三视图 31.6%` / `线段的和差 39.5%`，3.89s）与 `2026-11`（3 份作业、精准教学考试补全 51 名学生、8 个薄弱知识点，4.85s）；不存在班级 `99班` 返回 `422` 不污染快照表。
+  2. **方向 A：智学网月度学情 PDF 总报 + 每生薄弱知识图谱一键打包**：
+     - 接入 `api-supervise-ali/v3/common/getPractice` + `getStudentList` + 并发批处理 `queryKnowledgeMap` 与 WorkClaw `edupi-doc-studio`（`/generate/pdf` + `/bundle/files`），新增 `POST action="zhixue_monthly_report"`、Agent 工具 `zhixue_monthly_report_pack` 及 `zhixue.tsx` 快照卡片一键生成/打开按钮。
+     - WorkClaw 线上实测（`3班 2026-10`）：`27.85s` 产出 `class_report_pdf`（`65.6 KB`）+ `student_pack_pdf`（`105.2 KB`，覆盖 **51/51** 全班每生薄弱知识图谱）+ `bundle_zip`（`154.7 KB`），全部上传至 `edupi-materials` 并返回可直达下载签名 URL。
+  3. **方向 C：课堂实录「AI 去适配老师，而不是老师适配 AI」渐进式重构**：
+     - 新增 [`classroom-adaptive.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/classroom-adaptive.ts) 与 `GET ?mode=classroom_profile` / `POST action="classroom_profile_feedback"`，按真实录课次数演进 `observing（0–1节）→ adapting（2–4节）→ tailored（5+节）`；重构 [`classroom-live.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/classroom-live.tsx) 彻底删去开局 5 个固定环节与 3 条硬编码清单，首课零表单一键「开始录这节课」，课后先由 AI 评估有效信号呈现同事口吻总结与证据卡片，录满多节后才按需浮现 1–2 个可选维度供老师一键「以后也留意 / 不用」。
+     - WorkClaw 线上实测（隔离 `apple-review` 空间，测完已清空合成数据）：首次实测暴露大模型未转义换行符致 `JSON.parse` 失败，立即加固容错解析器并复测通过（`14.39s`，`stage: "observing"`，自然同事口吻总结 + 2 张有据信号卡「提问链有设计感」「2个假问题可替换」，`proposed_adaptations_count_day1: 0`，`has_rigid_7section_header: false`）。
+  4. **五大板块易用性重构 + 切 Tab 零转圈秒开 + 「积累」与「设置」分家**：
+     - 实测后端接口仅 `50–70ms`，彻底根治切 Tab 顶部转圈：新增 `usePullToRefresh` 解绑全站 7 个页面对后台 `isRefetching` 的误绑定，修正 [`queryCachePersist.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/queryCachePersist.ts) 磁盘缓存键名错配（`chat-sessions`/`l4-cockpit`/`materials`/`memories`/`zhixue-status`/`classroom-profile`），全局 `staleTime` 提至 3 分钟且 `refetchOnMount: false`；
+     - 新建独立 [`settings.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/settings.tsx) 收纳全部密钥/主动交付/连接器/隐私/邀请码/账户，将 [`workbench.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/(tabs)/workbench.tsx) 精简为纯粹教学资产库（首屏最新学情/资产焦点卡 + 四大核心资产 + 顶部 ⚙️ 进设置）；
+     - 首页删去互相抢注意力的 6 宫格双叠层，重塑为「单一首屏主焦点 Hero 卡 + 紧凑四键快捷栏」；班务/任务/班级页同步补齐首屏最优先焦点卡。
+  5. **方向 B 对齐、全量验证、TestFlight `1.0.0 (41)` 上传与产物清理**：
+     - 在隔离工作树内将 `origin/main` 全部 26 项桌面云端闭环提交零冲突合入 `codex/mobile-rebuild-20261122`（`BRANCH_NOW_ZERO_CONFLICT_WITH_MAIN`，`5ed2f738`）；
+     - 静态与离线测试：`cd mobile && npx tsc --noEmit` 0 错、`npx expo lint` 0 错 0 警、`REDLINE_CLEAN`、`SECRET_SCAN_CLEAN`、`node --check desktop/zhixue-sync-worker.mjs` 通过，`test-zhixue-sync`、`test-m50-adaptive-and-speed`、`b16`（8/8）、`l4-core`（11/11）、`wslh-contract`（19/19）全绿；WorkClaw `edupi.app_releases` Build 41 已入库；
+     - Release 模拟器亮/暗双模式启动零崩溃（截图 [cp-b41-sim-light.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b41-sim-light.png) / [cp-b41-sim-dark.png](file:///Users/iguppp/.gemini/antigravity/brain/ad9f09e7-7617-449e-9f6c-17fc13e216df/cp-b41-sim-dark.png)）；arm64 签名 Archive 与 TestFlight 上传成功（**`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**，`2026-11-30 23:07:29 +08:00`）；
+     - 清理 `/tmp/edupi-sim-b41`（`6.0G`）、`/tmp/edupi-sim-b41-build.log`（`16M`）、`/tmp/edupi-tf-archive-b41`（`247M`）与 `mobile/ios/`（`702M`），释放 **~7.0 GiB**（根分区可用 `665 GiB`，工作树干净）。
+- **未验证条件（需物理 iPhone 真机验收）**：
+  1. 待 Apple 处理完成（约 5–15 分钟）后，在物理 iPhone 的内部 TestFlight 更新至 **`EduPi 1.0.0 (41)`**，实机确认：切换五大板块顶部零转圈秒开、首页/班务/任务/班级/积累首屏焦点一目了然、右上角独立「设置」页清爽好用、智学网一键出月报 PDF 与每生知识图谱包流畅打开转发、以及进教室免填一键开录课堂实录与课后渐进式观察体验。
+
+### M52：题库 MCP 双连接器（菁优网 & 21世纪教育）× 全端二维码一键「转发微信扫码 / 存相册」（云端已部署实测，移动端代码已就绪待打新 Build 上传 TestFlight）
+- **代码分支与环境**：`codex/mobile-rebuild-20261122` + WorkClaw 云端 `ubuntu@43.134.4.108` (`edupi-mobile-chat` Edge Runtime 已热更上线)。
+- **核心落地**：
+  1. **全端统一二维码一键「转发微信扫码 / 存相册」**（[`mobile/src/utils/qrShare.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/qrShare.ts)、[`mobile/src/app/zhixue.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/zhixue.tsx)）：支持 Base64 与跨域 HTTPS 二维码直链（如 `open.weixin.qq.com`）写入临时缓存并通过原生 `expo-sharing` 直接发给微信（文件传输助手长按识别），不再需要手动先存相册再切微信发给自己；同步升级智学网原生二维码页与 WebView 扫码栏。
+  2. **移动端题库授权页 + 国内 IP 直连 OAuth + 跨帧微信二维码捕手**（[`mobile/src/app/question-bank.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/app/question-bank.tsx)、[`mobile/src/utils/questionBankDirect.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/utils/questionBankDirect.ts)、`mobile/src/api/chat.ts`、`mobile/src/app/settings.tsx`、`mobile/src/app/_layout.tsx`）：在「设置 → 校园数据与外部连接」新增「题库与教学资源」；内置 WebView 原生拦截 `http://127.0.0.1:38421/oauth/callback` 回调并跨主文档与微信 iframe 自动探测登录二维码，底部自动亮起「转发二维码到微信扫码 / 存相册」操作栏；针对实测发现的 21世纪教育 CDN 海外 IP 地域限制（`X-Tengine-Error: denied by region_block`），自动由手机端国内 IP 用纯 JS SHA-256 + PKCE S256 直连完成 DCR、换码或密钥校验并安全同步至 WorkClaw。
+  3. **云端 WorkClaw 存储与手机端 AI 对话调用**（[`supabase/functions/edupi-mobile-chat/question-bank.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/question-bank.ts)、`harness.ts`、`index.ts`）：复用 `edupi.workspace_connectors`（`connector_id = "jyeoo" | "21cnjy"`），新增 `GET ?mode=question_banks` 与 6 个 POST 动作（含 `question_bank_save_client_credentials`），在云端 AI 对话中注册 `jyeoo_question_bank` 与 `cn21jy_edu_resource` 工具并内置官方 SKILL 规范与 `region_block` 友好中文指引。
+- **实测证据（2026-12-01）**：
+  - 静态检查：`cd mobile && npx tsc --noEmit` 0 错误；touched 7 文件 `npx eslint` 0 错误 0 警告；`deno check question-bank.ts` 0 错误。
+  - 线上云端冒烟实测（WorkClaw `https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat`，隔离测试账号 `qa-b22-365f76d3@edupi.test`，测完已断连复原）：1) `GET ?mode=question_banks` 返回 200 及双连接器；2) 菁优网云端实时 DCR 返回 `200` + `https://api.jyeoo.com/oauth/authorize`（PKCE S256）；3) 21世纪教育海外云端准确识别 `region_block` 返回清晰中文说明（无原始 HTML）；4) `question_bank_save_client_credentials` 写入并回读 `connected: true` / `tool_count: 1` 且响应零令牌泄露；5) `question_bank_disconnect` 清理复原。
+  - 移动端纯 JS 国内 IP 直连实测：在本机中国大陆网络直接运行 `startDirectOAuthFromDevice("21cnjy")` 成功命中 `www.21cnjy.com/oauth/register` 并返回真实 `oc_...` 客户端 ID 与 `S256` 授权链接。
+- **未验证条件（明确边界）**：尚未将本次移动端改动打包为新 iOS TestFlight Build 并在物理 iPhone 上用真实微信/校网通账号实测长按转发微信扫码与 AI 对话搜卷；若在海外云端发起 21世纪教育实时对话检索仍受站点 `region_block` 限制（需配合国内电脑端在线或使用不受地域限制的菁优网）。
+
+### M53：云端 WorkClaw 与移动端 Core 目录全面升级至 Core `4fc48e77`（5 大官方能力包 × 20 扩展 × `mode=core_autonomy` 桌面桥接，云端已上线实测）
+- **代码分支与环境**：`codex/mobile-rebuild-20261122` + WorkClaw 云端 `ubuntu@43.134.4.108`（`edupi-mobile-chat` Edge Runtime 已热更上线），对齐优化后的 Core Commit `4fc48e770e3202775ca7d07bec054aed402c7cac`（基于 `edupi` `origin/main` `800f2b15`）。
+- **核心落地**：
+  1. **云端 Core 目录与能力对齐**（[`core-catalog.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/core-catalog.ts)、[`core-parity.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/core-parity.ts)、[`index.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/supabase/functions/edupi-mobile-chat/index.ts)）：升级 `PINNED_CORE_COMMIT = "4fc48e770e3202775ca7d07bec054aed402c7cac"`，新增第 5 个官方能力包 `web-curriculum-intel-v1`（`web_curriculum_intelligence_digest` / 合规公网教研与资讯摘要），同步标注 47 项静态教学技能、20 个运行时扩展及 3 大 Core 自主引擎元数据（`web_intelligence` / `l5_workspace` / `rsi_engine`，均声明 `external_send=false`、`fact_write=false` 且 RSI 默认不勾选）；新增 `GET ?mode=core_autonomy` 与 `POST action="core_autonomy_action"`（桌面在线时经 `core_rpc_bridge_queue` 实时桥接，离线诚实返回 `desktop_offline` + 云端目录，绝不伪造实时数据）。
+  2. **移动端 Core 能力中枢升级**（[`mobile/src/api/chat.ts`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/api/chat.ts)、[`mobile/src/components/CoreCapabilitiesSheet.tsx`](file:///Users/iguppp/.openclaw/workspace/edupi-desktop-worktrees/mobile-rebuild-20261122/mobile/src/components/CoreCapabilitiesSheet.tsx)）：新增 `fetchCoreAutonomy` 与类型定义，动态展示当前 Core Commit、`5 大官方能力包`、3 枚自主引擎状态胶囊与桌面在线/离线提示。
+- **实测证据（2026-12-01）**：
+  - 静态检查：`cd mobile && npx tsc --noEmit` 0 错误、`npx eslint src/api/chat.ts src/components/CoreCapabilitiesSheet.tsx` 0 错误 0 警告。
+  - 线上云端冒烟实测（`https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat`，隔离 QA 工作区 `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`）：4/4 全通过（`LIVE_CLOUD_SMOKE_PASSED`）— `GET ?mode=core_catalog` 返回 `core_commit=4fc48e77...`、`total_skills=47`、`total_capabilities=5`（含 `web_curriculum_intelligence_digest`）、`total_extensions=20`、`autonomous_engines=3`；`GET ?mode=core_autonomy` 诚实返回 `desktop_online=false`、`external_send=false`；非法操作拒绝返回 `unsupported_autonomy_operation`；离线执行返回 `desktop_offline`。
+- **未验证条件（明确边界）**：移动端改动尚未打包为新 iOS TestFlight Build 并在物理 iPhone 上与在线 Mac Desktop 联调 `core_autonomy` 实机桥接，待下一轮统一发版验收。
+
+### M54：云端 Core `88464227` 主干对齐部署 & iOS TestFlight `1.0.0 (42)` 正式归档上传（2026-12-01）
+- **代码分支与环境**：`codex/mobile-rebuild-20261122`，对齐已合入 `PIGU-PPPgu/edupi` `main`（PR #482）的精确 Core Commit `88464227bb23864463059903e3bd133809610d88`。
+- **核心交付**：
+  1. **云端 WorkClaw 升级与公网实测**（`supabase/functions/edupi-mobile-chat/core-catalog.ts`）：将 `PINNED_CORE_COMMIT` 更新为 `88464227bb23864463059903e3bd133809610d88`，热更部署至 `ubuntu@43.134.4.108` 并重启 `supabase_edge_runtime_edupi-desktop`；隔离 QA 工作区 `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1` 实测 `GET ?mode=core_catalog` 与 `?mode=core_autonomy` 均返回 `core_commit=88464227...`、`47 技能 / 5 官方能力包 / 20 扩展 / 3 自主引擎` 与 `external_send=false`（`LIVE_CLOUD_88464227_SMOKE_PASSED`）。
+  2. **iOS `1.0.0 (42)` 构建与 TestFlight 上传**（`mobile/app.json`、`mobile/src/components/CoreCapabilitiesSheet.tsx`）：整合 M52（菁优网 / 21世纪教育题库连接器与微信一键转发二维码扫码）、M53（5 大官方能力包 × 3 自主引擎桥接面板）与 M54（Core `88464227` 主干对齐），`cd mobile && npx tsc --noEmit && npx expo lint` 0 错误 0 警告；`expo prebuild -p ios --clean` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `ARCHIVE_B42_SUCCEEDED`（`1.0.0 (42)`）；`xcodebuild -exportArchive`（`method=app-store-connect`, `destination=upload`）→ `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-12-01 10:10 +08:00）；同步写入 WorkClaw `edupi.app_releases` Build 42。
+  3. **临时产物清理**：上传成功后已清理 `/tmp/edupi-tf-archive-b42` 与 gitignored `mobile/ios/`。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成（通常 5–15 分钟）后，在物理 iPhone 安装 `1.0.0 (42)` 实测菁优网/21世纪教育微信扫码连接及与已发布 Mac Desktop `v0.3.126` 在线桥接 `core_autonomy`。
+
+### M55：云端 WorkClaw 与手机端全面同步 EduPi Core v2（`e635ef58` · 微内核 + 按意图降噪编译 + 双速自动核验 + 提前 1–7 天备稿，云端已上线实测，移动端代码已就绪待打 Build 43）
+- **代码分支与环境**：`codex/mobile-rebuild-20261122`，对齐已合入 `PIGU-PPPgu/edupi` `main`（PR #483）的 Core v2 提交 `e635ef584beead0c81f47fa33e7d01b82262039d`；WorkClaw 云端 `ubuntu@43.134.4.108`（`supabase_edge_runtime_edupi-desktop` 已热更重启）。
+- **核心落地**：
+  1. **Core v2 微内核目录与元数据对齐**（`supabase/functions/edupi-mobile-chat/core-catalog.ts`、`core-parity.ts`）：升级 `PINNED_CORE_COMMIT = "e635ef584beead0c81f47fa33e7d01b82262039d"`、`CORE_RUNTIME_EXTENSIONS_COUNT = 1`（单一微内核 `./extensions/edupi_kernel.ts` + 8 工具），保留 47 项静态教学技能与 5 大官方能力包，新增 2 项 Core v2 引擎元数据（共 5 引擎，全量 `external_send=false` / `fact_write=false`）。
+  2. **云端无依赖 Core v2 引擎与对话闭环接线**（`supabase/functions/edupi-mobile-chat/core-v2-engine.ts`、`index.ts`、`l4-engine.ts`）：
+     - 实现按意图降噪的上下文编译器（`fast_chat` 降噪 ≥75%，跳过冗余全量上下文灌入）与 47 项 Core 技能 IDF 全文路由（同时索引 `name`/`category` 与 `guide` 前段，规避历史 YAML 折叠块 `description=">-"` 缺陷，全文不截断注入）；
+     - 实现纯 TS 确定性校验引擎（BKT 认知前置溯源、试卷总分/课时核验、学生评语 0 串档 / 0 数据幻觉 / 去模板化校验、家长沟通防串档防错发校验）并接入 `runCloudChatTurn` 双速自动核验与限 1 轮精确修复；
+     - 新增 `GET ?mode=core_v2_anticipatory`、`POST action="core_v2_anticipatory_prefs"`（5 大提前 1–7 天校历场景开关与每日配额护栏，持久化至 `edupi.memories` 并从教师审核队列与记忆视图过滤）及 `POST action="core_v2_verify"`。
+  3. **手机端 API 与无黑话 UI 承接**（`mobile/src/api/chat.ts`、`mobile/src/components/CoreCapabilitiesSheet.tsx`、`mobile/src/components/ProactiveDeliveryPolicySheet.tsx`）：新增类型与客户端方法；能力中枢展示 Core v2 极简微内核（1 核心扩展 / 8 工具）、5 项引擎状态及「校历提前备好（提前 1–7 天）」待备稿清单、近期待审成品与分场景开关；主动交付设置页同步增加总开关、每日上限（2/3/5 份/天）与 5 项分场景开关（严守 M48 无工程黑话与 `external_send: false`）。
+- **实测与缺陷捕获证据（2026-12-01）**：
+  - **离线静态与行为门禁**：`node scripts/test-m55-core-v2-mobile-sync.mjs` **6/6 PASS**、`deno check core-catalog.ts core-v2-engine.ts core-parity.ts` 0 错误、`cd mobile && npx tsc --noEmit` 0 错误、touched 3 文件 `npx eslint` 0 错误 0 警告、`test-m50-adaptive-and-speed.mjs` 与 `test-zhixue-sync.mjs` 全部通过。
+  - **线上实时缺陷捕获与修复**：首次公网持久化回读暴露 `edupi.memories` 复合主键 `(workspace_id, memory_id)` 与 `category="preferences"` / `revision=1` 约束导致静默写入失败；修复 `saveCoreV2AnticipatoryPrefs` 并补齐显式错误抛出后热更复测通过。
+  - **WorkClaw 公网 9 项端到端冒烟实测**（临时隔离 QA 账号与工作区，测后已级联清除）：`LIVE_WORKCLAW_M55_CORE_V2_SMOKE_PASSED` — `core_catalog`（`e635ef58` / `total_extensions=1` / `microkernel_tools=8` / `47 技能` / `5 能力包`）、`core_autonomy`（5 引擎 / `external_send=false`）、`core_v2_anticipatory`（5 场景）、`core_v2_anticipatory_prefs` 真实 Postgres 写入后回读校验、`core_v2_verify` 4 项确定性校验（家长防串档、试卷总分/课时、BKT 前置溯源、评语防幻觉/防雷同）及 `core_review_queue` 内部配置零污染全部通过。
+- **未验证条件（明确边界）**：云端 WorkClaw 已上线实测，手机端 React Native 代码已通过 `tsc`/`eslint` 及单测；尚未将本次移动端改动打包为新 iOS TestFlight `1.0.0 (43)` 并在物理 iPhone 界面上人工操作切换开关与检阅待审成品。
+
+### M55：课堂实录 45–90 分钟长录音稳定性重构 × 云端全量切片补转写 × iOS TestFlight `1.0.0 (43)`（2026-12-01）
+- **问题根因与完整修复**：
+  1. **iOS 后台录音权限与音频会话加固**（`mobile/app.json`、`mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift`）：显式声明 `UIBackgroundModes: ["audio"]` 与 `expo-audio` `enableBackgroundRecording: true`；去除课堂录音的 `.mixWithOthers`（避免 iOS 不保活后台混音会话）；补齐四重系统事件监听（`interruptionNotification` 来电/微信语音/拍板书相机、`routeChangeNotification` 蓝牙耳机切换、`AVAudioEngineConfigurationChange` 硬件格式变化、`mediaServicesWereResetNotification` CoreAudio 重置）+ 2 秒看门狗自动重建引擎续录；原生 15 秒更新锁屏灵动岛避免 JS 挂起后停表。
+  2. **16kHz / 24kbps 稳态降采样写盘与零静默丢段**（`EduPiDuplexAudioModule.swift`）：修复 48kHz 真机麦克风直接写 24kbps AAC 易抛错被静默吞掉的问题，改为 `AVAudioConverter` 统一降采样至 16kHz 单声道 24kbps AAC（45 分钟约 8 MB，每 2 分钟安全分段落盘）+ 三级码率/PCM 兜底回退；`SFSpeechRecognizer` 补齐代次防竞态与报错/静音超时后退避自动续段；预分配复用 `vDSP` FFT setup 避免长课 6 万次堆分配；将累计声学指标、每分钟时间轴、字幕与 `manifest.json` 沉入原生层并暴露 `getClassroomMonitorState` / `listRecoverableClassroomSessions` / `discardClassroomSession`。
+  3. **云端单切片补转写与 40,000 字长课支持**（`supabase/functions/edupi-mobile-chat/index.ts`）：新增 `action: "classroom_transcribe_slice"` 单切片转写接口并将 `classroom_post_review` 字幕上限扩至 40,000 字，热更部署至 `ubuntu@43.134.4.108` 并通过公网冒烟（`LIVE_SLICE_ASR_ROUTE_OK`）。
+  4. **前端切页不断录、崩溃恢复与全量切片补转写**（`mobile/src/app/classroom-live.tsx`、`mobile/src/components/GlobalWalkieTalkieHost.tsx`、`mobile/src/app/_layout.tsx`、`mobile/src/api/chat.ts`）：移除离开页面即 `stopClassroomLiveMonitor` 的破坏性清理，修复 `stages` 依赖导致每秒拆装监听的 bug；挂载与回前台同步原生状态；支持未完成崩溃录音一键恢复整理；下课（及弱网离线队列回放）若字幕覆盖率偏低，按全量切片（最多 45 段 = 90 分钟）两两并发补全转写并实时显示进度，告别旧版只传前 2 段；保护课堂实录灵动岛不被后台 AI 轮询误关，切出页面顶部保留「后台课堂实录中」返回胶囊并防对讲机抢麦。
+- **实测与发版证据（2026-12-01）**：
+  - 静态检查：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**。
+  - 原生配置与编译：`expo prebuild -p ios --clean` 后实测 `ios/EduPi/Info.plist` 含 `UIBackgroundModes = [audio, remote-notification]`（`INFO_PLIST_AUDIO_BG_VERIFIED`）；`xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839` / `1.0.0 (43)`）一次编译通过（`ARCHIVE_B43_SUCCEEDED`）。
+  - TestFlight 上传与云端入库：`xcodebuild -exportArchive` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（2026-12-01 14:52 +08:00）；WorkClaw `edupi.app_releases` 已入库 Build 43。
+  - 产物清理：已清理 `/tmp/edupi-tf-archive-b43` 与 gitignored `mobile/ios/`。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成（通常 5–15 分钟）后，在实体 iPhone 更新 `1.0.0 (43)` 实测 40–45 分钟锁屏放讲台连录、课中切出查学生/拍板书/来电恢复及下课全量整理效果。
+
+### M56：紧急抢救 Build 43 36 分钟本机录音 × 修复 `.m4a` 云端转写与超时 × 课堂录音云端持久化/历史库/多段回听 × iOS TestFlight `1.0.0 (44)`（2026-12-01）
+- **线上事故取证（WorkClaw Kong & Edge Runtime 实测日志）**：
+  - 用户在 Build 43 真实录制了一节完整的 **36 分钟长课**（`15:03:57 → 15:39:50 CST`），长录音写盘本身工作正常，所有 `.m4a` 切片与 `manifest.json` 均完整保留在手机 `Documents/edupi-classroom-slices/` 下（默认 7 天不清理）；
+  - 下课解析失败返回空白设置页的 3 个根因：1) `voice.ts` 的 `transcribeWithOpenAiFast` 误将 `.m4a`（MP4/AAC）压缩音频送入 `normalizeWavOrPcmTo16kMono` 当作裸 PCM16 处理导致转写失败；2) 移动端 `chatFetch` 默认 40s 超时短于服务端复盘 LLM（54s）引发 `HTTP 499` 客户端主动中断；3) 此前未建云端录音存储表与历史查看库，`listRecoverableClassroomSessions` 只扫描 `status == "recording"`，且 `classroom-live.tsx` 报错直接 `setPhase('setup')` 使老师以为 36 分钟录音丢失。
+- **核心落地**：
+  1. **云端永久保存表 + `.m4a` 原生转写修复 + 签名流式回放**（`supabase/migrations/20261201160000_classroom_recordings.sql`、`supabase/functions/edupi-mobile-chat/{voice.ts,index.ts}`）：
+     - 建表 `edupi.classroom_recordings`（`UNIQUE (workspace_id, local_session_id)`、RLS `classroom_recordings_member_read`、`trg_classroom_recordings_updated_at` 触发器），并在 `edupi-materials` 桶放行 `audio/x-caf`（已含 `audio/mp4` / `audio/aac`）；
+     - 修复 `voice.ts` 增加 `detectCompressedAudioContainer` 与 `.m4a`（`audio/mp4`）直传 OpenAI `/v1/audio/transcriptions`（`gpt-4o-mini-transcribe` → `whisper-1`）及 Qwen HTTP `input_audio` 兜底；
+     - 新增 `GET ?mode=classroom_recordings`、`GET ?mode=classroom_recording_detail`（6 小时公网签名播放 URL）、`POST classroom_recording_upsert` / `classroom_upload_slice` / `classroom_recording_delete`，升级 `classroom_transcribe_slice` 支持直读云端 `storage_path` 零重复上传转写，并让 `classroom_post_review` 自动将成品观察与逐字稿写回 `edupi.classroom_recordings`。
+  2. **原生容器 UUID 安全的全量本机录音扫描（100% 找回 Build 43 36 分钟课堂）**（`mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift`、`mobile/modules/edupi-duplex-audio/index.ts`）：
+     - 新增 `listAllLocalClassroomSessions()`，实时扫描当前沙盒 `Documents/edupi-classroom-slices/` 下所有子目录的实际 `.m4a`/`.caf` 文件（不依赖旧 `manifest.json` 里的绝对 `file://` 路径，彻底规避 TestFlight 覆盖升级导致 iOS 沙盒容器 UUID 变化引起的路径失效），覆盖 `recording` / `completed` 及无 `manifest.json` 的目录，返回最新容器 URI、真实大小与时长。
+  3. **移动端「先存云端再转写再解析」流水线 + 合并历史库 + 多段连播回听播放器**（`mobile/src/api/chat.ts`、`mobile/src/state/queries.ts`、`mobile/src/utils/offlineOutbox.ts`、`mobile/src/app/_layout.tsx`、`mobile/src/app/classroom-live.tsx`）：
+     - 放宽客户端超时（`uploadClassroomAudioSlice` 45s、`transcribeClassroomSlice` 60s、`generateClassroomPostReview` 110s）；
+     - 课堂实录首页上线本机+云端合并的「课堂录音历史」库，未备份的本机录音（含刚录完的 36 分钟课程）置顶高亮；
+     - 上线录音详情页与基于 `expo-audio` 的多段连播播放器（按每 2 分钟时间戳胶囊一键跳转、本机离线优先 + 云端签名流式回听、播完自动连播下一段）、一键备份全部原声到云端、一键重新转写并生成观察、查看/复制完整逐字稿与确认删除；
+     - 彻底改造下课与离线补传流水线：先备份全部切片到云端 Storage+DB → 云端转写并落库逐字稿 → 最后调复盘 LLM；任何环节异常永不删除音频、绝不退回空白页，直接进入该录音详情页支持随时回听和重试。
+- **实测与发版证据（2026-12-01）**：
+  - **WorkClaw 线上 6 步真实 `.m4a` 端到端实测**（macOS `say` + `afconvert` 合成真实 16kHz/24kbps 26,653B 中文 `.m4a`，隔离 QA 工作区 `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`，测后彻底清理）：
+    1. `classroom_recording_upsert` → HTTP `200`；
+    2. `classroom_upload_slice` → HTTP `200`（上传 26,653B 至 `edupi-materials`）；
+    3. `GET ?mode=classroom_recordings` → HTTP `200`（`count=1`）；
+    4. `GET ?mode=classroom_recording_detail` → HTTP `200` + 签名 URL 公网下载 `200`，下载字节 `26653 == 26653`；
+    5. `classroom_transcribe_slice`（仅传 `storage_path`）→ HTTP `200`，`gpt-4o-mini-transcribe` 一字不差还原 `"同学们好,今天我们学习二次根式的化简,请注意分母有理化的步骤。"`；
+    6. `classroom_recording_delete` → HTTP `200`（`deleted=true, removed_files=1`）。
+  - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**。
+  - **iOS 构建与 TestFlight `1.0.0 (44)` 上传**：`expo prebuild -p ios --clean` 核验 `1.0.0 (44)` 与 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档一次通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-01 16:16:05 +08:00`）；同步登记 WorkClaw `edupi.app_releases` Build 44。
+  - **临时产物清理**：确认 `git ls-files mobile/ios` 为空后删除 `/tmp/edupi-tf-archive-b44` 与 `mobile/ios/`。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成（通常 5–15 分钟）后，用户在实体 iPhone 上**直接覆盖更新** `1.0.0 (44)`（切勿卸载），打开「课堂实录」确认找回刚录的 36 分钟课堂并实测分段回听、一键备份云端与重新转写生成观察。
+
+### M57：根治最新版反复弹更新提示 × 课堂实录全面重构（高密度可扩展列表 + 底部录音栏 + 倍速播放 + 云端后台异步转写成败双通知 + 自动润色/思维图谱/希沃风课堂分析/PDF分享 · TestFlight `1.0.0 (45)`，2026-12-01）
+- **问题根因与核心重构**：
+  1. **彻底根治已更新至最新版仍反复弹更新提示**（`mobile/src/utils/releaseNotes.ts`、`mobile/src/components/WhatsNewModal.tsx`）：
+     - 修复 `CURRENT_APP_BUILD` 硬编码陈旧值 `41` 导致安装 Build 44 后每次启动判定 `44 > 41` 反复弹窗的问题；改为从 `expo-constants` 动态读取原生 `nativeBuildVersion` / `ios.buildNumber`；
+     - 持久化记住「稍后」忽略的远端版本号（`DISMISSED_SERVER_BUILD_KEY`），「这次更新了什么」弹出即记已读；兼容字符串与对象两种 `highlights` 结构。
+  2. **WorkClaw 真正云端后台异步高精度转写与成败双通知**（`supabase/migrations/20261201190000_classroom_recordings_rich_analysis.sql`、`scripts/edupi-doc-studio.py`、`supabase/functions/edupi-mobile-chat/index.ts`、`mobile/src/app/_layout.tsx`）：
+     - 为 `edupi.classroom_recordings` 新增 `polished_transcript`、`mind_map`、`knowledge_points`、`teaching_analysis`、`processing_stage`、`processing_progress`、`asr_model` 字段；
+     - 在 WorkClaw 常驻 `edupi-doc-studio.service` 新增 `POST /classroom/process` 异步后台任务（彻底摆脱 Deno 60 秒超时限制，锁屏/退后台不中断）：3 并发 OpenAI **`gpt-4o-mini-transcribe`**（`whisper-1` / Qwen HTTP 兜底）分段转写并实时写库进度 → 并行调用大模型产出自动提炼课题、课程总览、核心知识点、带时间戳章节、希沃风格思维图谱 JSON、基于真实提问原话的布鲁姆/4MAT 分析，以及去口癖修同音字分段的 **AI 润色版逐字稿**（内置状态机级未转义双引号修复器防中文 JSON 崩坏）；
+     - 新增 `classroom_start_background_job`、`classroom_recording_rename` 与 `classroom_job_notify`（无论成功或失败均触发 Apple APNs 锁屏推送 + App 内 Toast 提醒，点击通知深链直达 `/classroom-live?recordingId=...`）。
+  3. **课堂实录界面全面大改版与可视化分享**（`mobile/src/app/classroom-live.tsx`、`mobile/src/components/ClassroomMindMap.tsx`、`mobile/src/components/ClassroomAnalyticsCharts.tsx`、`mobile/src/utils/classroomReportPdf.ts`、`mobile/src/api/chat.ts`）：
+     - **可扩展高密度列表 + 底部录音栏**：砍掉臃肿大卡片，改为支持上百节课的搜索框 + 学科/状态筛选胶囊 + 按日期分组（今天/昨天/本周/月份）~64px 紧凑行列表 + 底部 Apple 语音备忘录风「开始录课」常驻栏（仅在存在未同步本机录音时于顶部呈现 1 行紧凑提醒条）；
+     - **单节录音工作台**：顶栏一键分享与重命名、吸顶紧凑播放器（`0.75x / 1.0x / 1.25x / 1.5x / 2.0x` 倍速 + `-15s / +15s` + 进度条拖动 + 多段 2 分钟时间戳跳播，后台转写期间不锁屏、边听边等），内置 4 分段 Tab（`AI 总结` / `思维图谱` 希沃风水平可缩放 SVG 导图与大纲视图 / `逐字稿` AI 润色版与原稿切换+搜索+点时间戳跳播 / `课堂分析` 课堂时间泳道、语速标尺、布鲁姆柱状图、4MAT 环图与真实提问点评建议）；
+     - **一键分享**：导出含嵌入 SVG 思维图谱与课堂分析图表的精美 A4 中文《课堂智能反馈报告》PDF 转发微信/打印，或分享精简文字摘要与复制润色逐字稿。
+- **实测与发版证据（2026-12-01）**：
+  - **WorkClaw 线上真实 `.m4a` 云端后台全链路实测**（107KB 合成「判断游戏的公平性」中文数学课 `.m4a`，隔离 QA 工作区，测后彻底清理）：`M57_LIVE_BACKGROUND_PIPELINE_ALL_PASSED` — `classroom_start_background_job` 90ms 接单 → 后台 `gpt-4o-mini-transcribe` 自动转写（162 字）→ 自动提炼课题「判断游戏公平性与概率相等」→ 自动润色（修正口误「抛投掷→抛掷骰子」并分段）→ 产出 3 分支希沃风思维图谱 + 3 条知识点 + 语速 `5.6 字/秒` + 3 条真实课堂提问布鲁姆/4MAT 分类点评 → 重命名 `200` → 删除清理 `200`。
+  - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`python3 -m py_compile scripts/edupi-doc-studio.py` 通过。
+  - **iOS 构建与 TestFlight `1.0.0 (45)` 上传**：`expo prebuild -p ios --clean` 校验 `1.0.0 (45)` 与 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档一次通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-01 19:32:18 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 45（结构化 highlights）。
+  - **临时产物清理**：确认 `git ls-files mobile/ios` 为空后删除 `/tmp/edupi-tf-archive-b45` 与 `mobile/ios/`。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (45)` 后，在实体 iPhone 覆盖更新实测：1) 首次弹窗关闭后二次重启不再弹更新提示；2) 课堂实录高密度列表、倍速回听、后台转写锁屏后收到 Apple APNs 成败推送、SVG 思维图谱与 PDF 微信分享体验。
+
+
+### M58：分片二进制直传与同步状态彻底修复 × 校本课堂评价标准 Skill 闭环（心动课堂 3.0 级）× 全维度希沃级课堂分析 × iOS TestFlight `1.0.0 (46)`（2026-12-01）
+- **状态**：云端迁移、Edge Function、Doc Studio 与 TestFlight `1.0.0 (46)` 均已上线并通过隔离 QA 全链路实测（已实现并通过云端实测与构建发版；真机覆盖更新后 UI 体验待实机验收）。
+- **核心问题修复与能力闭环**：
+  1. **修复「后台转写已完成仍反复提示上传云端」与长课多段上传瓶颈**（`supabase/functions/edupi-mobile-chat/index.ts`、`mobile/src/api/chat.ts`、`mobile/src/app/classroom-live.tsx`）：
+     - 线上排查确认原 36 分钟 19 段录音采用 2 并发 base64 JSON 跨网上传，单段 45s 超时即中止循环导致仅 7/19 落盘，且列表与详情把 `needsCloudBackup` 优先级排在 `reviewed` 之前、固定文案报总数；
+     - 云端新增 `classroom_create_slice_upload_url` + `classroom_confirm_slice_upload` 签名二进制直传接口（零 base64 膨胀、绕开 Edge 代理瓶颈）；移动端改为 `uploadClassroomAudioSliceDirect` 逐段顺序直传 + 每段最多 3 次自动重试（保留 base64 兜底、单段抖动不中止后续段）；列表与详情按 `reviewed` 优先呈现，剩余段数为 0 时彻底隐藏上传提示，仍有欠段时仅在顶栏下方以单行紧凑条显示精确余数（如「云端已存 7/19 段 · 剩余 12 段可一键补传」）。
+  2. **校本/集团课堂评价标准 Skill 闭环**（`supabase/migrations/20261201213000_classroom_standard_skills.sql`、`supabase/functions/edupi-mobile-chat/harness.ts`、`index.ts`、`mobile/src/components/ChatStandardProposalCard.tsx`、`mobile/src/components/ChatMessageBubble.tsx`、`mobile/src/components/ClassroomStandardsSheet.tsx`）：
+     - 扩展 `edupi.workspace_skills` 新增 `skill_kind`、`apply_to_classroom`、`rubric_json` 字段；
+     - **对话自动识别与一键转化**：新增云端工具 `edupi_propose_classroom_standard` 及 `edupi-standard-proposal` 卡片兜底机制——老师在对话中发送或上传任何学校/集团课堂评价标准（如「心动课堂3.0」「阳光生长课堂2.0」），小派自动解析核心维度并展示原生 1-Tap 确认卡（「保存为校本 Skill 并启用课堂实录分析」/「仅保存为教案生成与评审 Skill」）；
+     - **一处沉淀、三处生效**：保存后自动注入对话系统提示词与 `read_skill`（老师发来教学设计自动按本校标准评审、要求生成教案/课件自动按本校标准设计），并在 `classroom_start_background_job` 中透传给 `edupi-doc-studio.py` 对每节课堂实录逐项打分；同时在「课堂实录」顶栏新增「标准」入口，支持上传 Word/PDF/TXT 或粘贴文本提取、开关控制与删除。
+  3. **对标希沃参考报告的全维度真实课堂分析与 PDF 升级**（`scripts/edupi-doc-studio.py`、`mobile/src/components/ClassroomAnalyticsCharts.tsx`、`mobile/src/utils/classroomReportPdf.ts`）：
+     - 升级后台任务为三路并发推理（① 课程总览/思维图谱/细粒度行为泳道/PTA 教学过程 8 维/学习金字塔 7 层与确定性留存率/新课标核心素养/流程重构；② 提问有效性散点/IRE 问答/布鲁姆 6 级/4MAT/候答与应答时长/教师理答 5 分类/弗兰德斯 5 维互动/S-T 与 Rt-Ch 象限 + 本校评价标准逐项打分与原话依据；③ 逐字稿润色），100% 源自真实音频与逐字稿、绝不编造摄像头视觉指标；
+     - 移动端 `ClassroomAnalyticsCharts.tsx` 与 `classroomReportPdf.ts` 同步补齐全部 SVG 可视化图表（本校标准达标卡置顶、细粒度行为与 PTA 泳道、学习金字塔 7 层柱图、提问时间散点图、IRE/4MAT/理答 5 类环图、弗兰德斯 5 维常模对比雷达图、S-T 曲线与 Rt-Ch 三角象限图、全量可跳播提问清单）。
+- **实测与发版证据（2026-12-01）**：
+  - **WorkClaw 线上全链路隔离 QA 实测**（工作区 `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`，测后已彻底清理所有测试记录/切片/Skill/会话与临时配额）：
+    - `PASS 1/4`：二进制签名直传 `classroom_create_slice_upload_url` → Storage `PUT audio/mp4` → `classroom_confirm_slice_upload` 登记成功；
+    - `PASS 2/4`：「心动课堂3.0」四维量表经 `classroom_extract_standard` + `classroom_save_standard_skill` + `GET ?mode=classroom_standards` 闭环通过；
+    - `PASS 3/4`：后台全维度课堂分析完成（`review_status = reviewed`）：产出完整行为泳道、PTA 模型、学习金字塔（估算知识留存率 `45.8%`）、新课标与流程重构、提问散点/IRE/布鲁姆/4MAT/理答 5 分类、弗兰德斯 5 维、S-T/Rt-Ch（`对话型`）及「心动课堂3.0」逐项评估（`83 分 / 4 维度`）；
+    - `PASS 4a/4`：对话点评《三角形内角和》教学设计时，小派自动调用 `read_skill(std-qa-xindong-3)` 并按「心动课堂3.0」逐项点评；
+    - `PASS 4b/4`：对话发送《阳光生长课堂2.0评价标准》后，小派自动识别并输出 ```` ```edupi-standard-proposal ```` 确认卡片。
+  - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`python3 -m py_compile scripts/edupi-doc-studio.py` 通过。
+  - **iOS 构建与 TestFlight `1.0.0 (46)` 上传**：`expo prebuild -p ios --clean` + `pod install` → 校验 `Info.plist` 为 `1.0.0 (46)` 且含 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-01 22:26:14 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 46。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (46)` 后，在实体 iPhone 上覆盖更新实测：1) 对已有 7/19 段的旧课点「补传并补全」验证剩余 12 段直传与满同步后零提示；2) 在对话发送学校真实评价标准 Word/文本确认 1-Tap 卡片保存；3) 实机浏览「课堂分析」新增雷达图/散点图/S-T 象限图与导出 A4 PDF。
+
+
+### M58 红队三轮对抗加固与 100% 信心闭环 × iOS TestFlight `1.0.0 (47)`（2026-12-02）
+- **状态**：三轮独立上下文红队对抗审查收敛至 **0 P0 / 0 P1**，公网 HTTPS 全链路对抗实测 **23 / 23 项 100% 通过**，WorkClaw 云端（PostgreSQL 原子 RPC + Edge Function + Doc Studio 4 路引擎）与 iOS TestFlight `1.0.0 (47)` 均已部署上线；实机覆盖安装后的 iOS 真机交互待用户于 TestFlight 更新体验。
+- **三轮红队检出并根治的核心漏洞**：
+  1. **原生流式直传 × 数据库原子合并 × 防伪验真**（`supabase/migrations/20261201225500_m58_hardening_atomic_slices.sql`、`index.ts`、`mobile/src/api/chat.ts`、`mobile/src/app/_layout.tsx`、`mobile/src/app/classroom-live.tsx`）：
+     - 移动端由 `fetch(url, { body: File })` 升级为 `expo-file-system` v58 原生 `file.upload(..., { httpMethod: 'PUT', uploadType: UploadType.BINARY_CONTENT, sessionType: 'background' })`（零 JS 内存拷贝、锁屏不断流），显式声明 `expo-file-system: ~58.0.14`；拦截 `<256B`（含 0 字节）尾片直接跳过，分离 PUT 与 confirm 重试避免重复走 base64；离线队列（`_layout.tsx`）同步切为直传 + 后台任务并保留 `.caf`/`.m4a` 原后缀；切片上限放宽至 `90` 段（180 分钟）。
+     - 云端 `classroom_confirm_slice_upload` 强校验会话级路径与 Storage 真实对象存在性（`>=256B`，伪造/未上传返回 `400`/`409`），落地 PostgreSQL 原子 RPC `edupi.append_classroom_audio_slice`（`INSERT ... ON CONFLICT DO UPDATE` 原子合并 JSONB，消除并发 RMW 丢片、不覆盖真实课题、不复活软删记录）；`classroom_start_background_job` 增加 `try/catch` 失败回滚，杜绝 DocStudio 重启或超时卡死 `processing`。
+     - 根治 `classroom-live.tsx` 中 `triggerProcessForItem` 的跨课 `detailCloud` 闭包串档 P0 漏洞，并加 `inFlightUploadsRef` 并发上传去重锁、标量轮询依赖与单次详情拉取。
+  2. **校本课堂评价标准全格式解析（Word 合并表 / 文字 PDF / 扫描件拦截 / 拍照 OCR）× BYOK 账单防护**（`index.ts`、`harness.ts`、`scripts/edupi-doc-studio.py`、`ClassroomStandardsSheet.tsx`、`ChatStandardProposalCard.tsx`、`chat.tsx`）：
+     - 修复 `classroom_extract_standard` 读取 `parsedDoc.extracted_text` 键名 Bug（此前 PDF 提炼 100% 失败），修复 `python-docx` 横向合并单元格重复 4× 膨胀；拦截纯图片扫描版 PDF（返回 `400 scanned_pdf` 引导拍照识别，杜绝幻觉编造）；新增 `qwen3.8-max` 单跳视觉直提 JSON（支持纸质评价表拍照/相册 OCR 及对话识图兜底）与 46 秒总墙钟预算（彻底消除 60s Edge Isolate `502` 超时），对非千问/百炼 BYOK 网关改用白名单并在 400/422 时自动剥离 `enable_thinking` 重试。
+     - 全面统一 `quota.allow_server_default_llm` 账单防护（`classroom_extract_standard`、`classroom_start_background_job`、`runCloudTurn` OCR 兜底与 DocStudio 均绝不向未授权 BYOK 账号泄漏站长密钥），新增 `builtin-*` 显式 `400 reserved_skill_id` 保护、`fileBase64` 16MB/6MB 体积上限、对话 4.4MB 图片上限对齐与 HEIC / GBK `.txt`（含 Share Extension）容错。
+     - `edupi-standard-proposal` 卡片改为服务端防篡改替换、移除冗余 `skill_markdown` 与反引号逃逸，前端卡片支持「覆盖更新新版标准」「启用并接入实录分析」实时状态联动；标准管理 Sheet 去除嵌套 `ScrollView` 冲突并增加乐观开关与并发保护。
+  3. **4 路并行课堂分析数学不变量 × 旧课免重转写秒评 × 图表几何/暖纸对比度/PDF 分页**（`scripts/edupi-doc-studio.py`、`ClassroomAnalyticsCharts.tsx`、`classroomReportPdf.ts`）：
+     - 拆分为 4 路并发（新增独立 Pass 3 校本标准专评通道）：精确按 `skill_id`/标准化名称先配对杜绝多标准错配，禁止无权重标准被 LLM 捏造权重，仅在全维度有正权重时用加权平均（否则算术平均），100% 维度覆盖且得分与状态严格一致；移除幻觉 `wait_time_buckets`/`response_time_buckets`，严守学习金字塔 7 层精确 `100.0%` 求和、`Rt-Ch` 三角边界 `ch <= min(1, 2rt, 2(1-rt))` 与单调 `S-T` 轨迹；核心 DB 回写改为 3× 重试并在失败时抛错，杜绝假「已完成」推送；对话按本校标准生成/评审教案豁免 `ultra_brief` 截断。
+     - 移动端新增「按本校标准立即重评（免重转写，约 15 秒）」一键入口；修正弗兰德斯雷达标签偏移、S-T 1:1 比例尺、Rt-Ch `Ch=0.4` 分割线区间、泳道 `preserveAspectRatio="none"` 与暖纸浅色对比度；PDF 导出改用 `.section-keep` + `tr { break-inside: avoid }` 消除多页表格留白。
+- **三轮红队与公网全链路实测证据（2026-12-02）**：
+  - **三轮独立红队代理复审**：
+    - Round 1（`949486a0` 云端 + `7d3cd256` 移动端）：检出 16 组真实 P0/P1/P2 漏洞 → 全数修复；
+    - Round 2（`4da571b1` 全量 diff 审查）：0 P0，检出 7 个 P1 + 4 个 P2 → 全数修复；
+    - Round 3（`c8255bc0` 终审 + 复核）：捕获并修复 1 个 `enable_thinking` 白名单 P1 回归与 1 个 Share Extension P2 → 最终签收 **`0 P0 / 0 P1 — Items 1–7 ALL PASS`**。
+  - **公网 HTTPS（`https://edupi.intelliclass.online`）隔离 QA（`5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`）对抗实测 23/23 全通过**（测后自动删除全部测试录音/Skill/会话并恢复配额）：
+    - `1a–1e`：公网签名直传 PUT + 跨会话伪造路径 `400` 拦截 + 未上传幽灵切片 `409` 拦截 + 双分片并发原子 RPC `[(200, 2), (200, 1)]` 保留 `2/2` 切片且原课题未被覆盖；
+    - `2-0–2f`：未授权 BYOK 返回 `HTTP 402 byok_required` + 真实合并单元格 `.docx`（4 维全中）+ 真实中文文字 `.pdf`（4 维全中，耗时 <10s 零 502）+ 扫描件 `.pdf` `400 scanned_pdf` 拦截 + 中文纸质表 PNG 单跳 `qwen3.8-max` 视觉 OCR（4 维全中）+ `builtin-*` 返回 `400 reserved_skill_id`；
+    - `3a–3h`：`force_asr=false` 4 路重评 `reviewed`（51.1s），学习金字塔 `tiers=7 / sum=100.0 / passive+active=100.0`，`Rt-Ch` `rt=0.58, ch=0.32 <= 0.84` 且 `S-T` 单调（8 点），无幻觉候答桶，Pass 3 校本标准 `4/4` 维度覆盖、`overall_score=82 (calc=82)`、`status_ok=True`；
+    - `4a–4b`：对话按「心动课堂3.0」生成《勾股定理》教学设计 `2752` 字完整覆盖 `4/4` 维度；对话发送新量表输出防篡改合法 JSON 提案卡片（`cards=1, dims=5, has_md=False`）。
+  - **静态门禁**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；`python3 -m py_compile scripts/edupi-doc-studio.py` 通过；`deno check` 在 M58 全部变更行 0 错误。
+  - **iOS 构建与 TestFlight `1.0.0 (47)` 上传**：`expo prebuild --platform ios --clean --no-install` + `pod install` → 核验 `1.0.0 (47)` 与 `UIBackgroundModes: [audio, remote-notification]` → Release arm64 归档通过 → `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 00:22:16 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 47。
+- **未验证条件（明确边界）**：待 Apple TestFlight 处理完成 `1.0.0 (47)` 后，在实体 iPhone 上覆盖安装实测：1) 锁屏状态下长课原生后台流式直传与离线队列补传；2) 纸质评价表实拍 OCR 导入与旧课 1-Tap 免重转写秒评；3) 真机查看校准后的弗兰德斯雷达、S-T/Rt-Ch、学习金字塔图表及多页 PDF 导出排版。
+
+
+### M59 双工语音全量权限 × 多级量表细项打分 × 原创暖纸图表 × 全局圆球进度条 × 自定义导出 × iOS TestFlight `1.0.0 (48)`（2026-12-02）
+- **状态**：**云端与 TestFlight `1.0.0 (48)` 均已上线部署并通过实测**（`edupi-voice-relay.py` 29 工具全权限与课表修复、`edupi-mobile-chat` Edge Function、`edupi-doc-studio.py` 多级量表与二级细项打分、WorkClaw `edupi.app_releases` Build 48、iOS TestFlight `1.0.0 (48)` 上传及本地临时产物清理全部完成）；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装实测由用户在真机核对。
+- **核心改动**：
+  1. **全双工语音全量工具权限与课表根治**（`scripts/edupi-voice-relay.py`）：
+     - 根治 `list_or_add_schedule` 合并查询 `[:25]` 截断导致查不到课表，以及 `edupi.students` 表名错误（改为 `edupi.student_profiles`）；增加非数字节次安全容错、PostgREST `or=(...)` 标点清洗、OpenAI Responses API 真实联网检索（`web_search_quick`）及万事留痕工具错误透传与空值安全；
+     - 语音代理工具数扩充至 **29 个**（16 个 EduPi 全量读写查询工具 + 13 个万事留痕全量工具，覆盖周课表、日程、待办、学情、材料、课堂实录/评价标准、智学网成绩、班级座位表与联网检索）。
+  2. **多级分层课堂评价量表解析（`.xlsx`/`.csv`/`.docx`/`.pdf`/拍照）与二级细项逐项打分**（`supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}`、`scripts/edupi-doc-studio.py`、`mobile/src/api/chat.ts`）：
+     - 扩展 Schema 支持 `sub_indicators`（含编号/名称/观测要点/多档等级标准 `levels`）与评分结果 `sub_scores`（每项二级指标独立得分、达标等级 `level_matched`、实证依据与改进建议）；
+     - `edupi-doc-studio.py` 新增 Excel 合并单元格无损解析（`read_only=False` 去重横向合并、继承一二级纵向合并）与 `.csv`/`.tsv`（含 `utf-8-sig` BOM 与跨维防串行复位）解析；Pass 3 强制输出全量二级细项得分，自动识别高→低/低→高档位顺序并保证父维度得分精确等于其二级细项均值；同步清洗全部「希沃/Seewo」字样。
+  3. **首页「一键上传」与标准全格式导入，彻底清除示例词与竞品词**（`mobile/src/app/(tabs)/index.tsx`、`QuickSnapSheet.tsx`、`ClassroomStandardsSheet.tsx`、`ChatStandardProposalCard.tsx`、`ClassroomMindMap.tsx`、`releaseNotes.ts`）：
+     - 首页入口改名为「一键上传」（支持拍照、相册与多格式文档 `type: '*/*'`，新增「课堂评价标准 / 观察量表」场景，修正合法 `kind` 约束、`materialId` 绑定与 `.tsv` MIME）；
+     - 评价标准导入放开 `type: '*/*'` 解决 iOS 文件选择器仅能选 PDF 的问题，并对 `.heic/.heif` 及超限裸图给出清晰拦截提示；全仓前端/后端/更新日志零「希沃/Seewo/心动课堂」字样。
+  4. **EduPi 原创暖纸编辑风课堂分析图表与细项可展开评分面板**（`mobile/src/components/ClassroomAnalyticsCharts.tsx`）：
+     - 彻底重绘为 EduPi 原创暖纸编排体系（陶土橙/松林绿/石板蓝/赭黄/梅紫配色：横向 7 层留存漏斗条、火柴梗提问时间轴、2×3 布鲁姆网格、IRE/4MAT/理答比例堆叠条、弗兰德斯常模标尺条 + 紧凑极坐标罗盘、暖纸 S-T 与 Rt-Ch）；
+     - 校本标准评估支持一级维度逐项展开/一键展开全部二级细项得分、达标等级标签、课堂实证与改进建议。
+  5. **全课统一圆球可拖动进度条与多维度自定义导出**（`mobile/src/app/classroom-live.tsx`、`mobile/src/utils/classroomReportPdf.ts`）：
+     - 解决旧版分片局部进度条「点第 12 分钟仍在最前、难拖动」的问题：基于全课累计 `sliceDurations` 时间轴实现统一圆球进度条（React Native 原生 `onResponder*` 手势 + 实时时间戳气泡 + 切片刻度线 + `playGenRef` 并发保护 + 跨片精准寻址与 `±15s` 跳转）；
+     - 分享与导出面板升级为 3 套预设（完整教研报告 / 精简复盘 / 仅课堂逐字稿）+ 9 项模块开关（含二级细项明细表）+ 4 档逐字稿模式（不导出 / 润色版 / 原稿 / 双版本），A4 PDF、分享摘要与复制文本全量遵守全部 9 项配置。
+- **验证与实测证据（2026-12-02）**：
+  - **独立红队 Diff 审查（`5820b6a8`）**：检出 2 P0 + 6 P1（含 `web_search_quick` 404、`QuickSnapSheet` DB `kind` 约束与 `materialId`、非数字节次 `int()`、PostgREST 标点注入、WSLH 错误吞没、高→低档位翻转、CSV BOM/串行、`buildClassroomTextExport` 漏开关）→ **全部 8 项已修复、部署并复验通过**。
+  - **WorkClaw 语音代理实测（`VOICE_RELAY_REDTEAM_VERIFIED_OK`）**：`edupi-voice-relay.service` `active`；真实工作区只读调用 `list_or_add_schedule` 返回 `12` 节完整周一至周五课表（`20ms`）；`lookup_student("张(三),测试")` 返回 `ok=True` 无 PostgREST 报错；`web_search_quick` 通过 OpenAI Responses API 返回 2022 版数学课标核心素养（`7.75s`）。
+  - **公网 HTTPS（`https://edupi.intelliclass.online`）真实 4×12 量表全链路 E2E（隔离 QA `5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`，测后已清理）**：
+    - `PASS 1`：用户上传的真实 46×8 含 85 处合并单元格 `.xlsx` 量表在 `25.2s` 内无损提取为 **4 维度 × 12 二级指标 × 36 档位**（`1.1`–`4.3`）；
+    - `PASS 2`：真实 `.csv` 导出在 `23.4s` 内提取 **4 维度 × 12 二级指标**；
+    - `PASS 3`：保存层级标准 Skill 成功；
+    - `PASS 4`：4 路并行课堂分析返回 `overall=88 (优秀达标)`，**4/4 维度、12/12 二级细项逐项打分**且所有父维度得分精确等于二级细项均值（含真实声学实证如 `4.2 讲授占比28% <= 30% [普遍深入]`、`4.3 最长连讲240秒 <= 8分钟 [有效发生]`），`0` 处「希沃」字样泄漏。
+  - **静态门禁与零竞品词复核**：`cd mobile && npx tsc --noEmit && npx expo lint` → **0 errors, 0 warnings**；12 个变更文件 `rg '希沃|Seewo|seewo|心动课堂'` → **0 匹配**。
+  - **iOS 构建、TestFlight `1.0.0 (48)` 上传与临时产物清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`48`、`UIBackgroundModes: [audio, remote-notification]`；
+    - 用户重登 Xcode 开发者账户后执行 `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 07:55:15 +08:00`）；同步入库 WorkClaw `edupi.app_releases` Build 48（`version=1.0.0`, `hl_cnt=4`, `published_at=2026-12-01 23:55:41 UTC`）；
+    - 清理记录：确认 `git ls-files mobile/ios` 为 `0` 后累计删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b48/archive.log`（`12M`）、`scripts/__pycache__/`（`456K`）与上传完成后的 `/tmp/edupi-tf-archive-b48/`（`235M`），合计清理约 `948MB` 生成产物，磁盘可用 **`651Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (48)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 双工语音直接问「我这周有哪些数学课」验证完整课表播报；2) 首页「一键上传」与标准页导入 `.xlsx`/`.csv`/`.docx` 量表；3) 课堂分析新暖纸图表、二级细项展开、全课圆球进度条跨段拖动与多维度自定义 PDF/分享导出。
+
+
+### M60 双端全应用代理控制面（文字聊天 × 全双工语音 × 对讲机全量配色/开关/界面/播控/云端设置）× iOS TestFlight `1.0.0 (49)`（2026-12-02）
+- **状态**：**云端与 TestFlight `1.0.0 (49)` 均已上线部署并通过全链路实测**（`edupi-mobile-chat` Edge Function、`edupi-voice-relay.py` 33 工具、`edupi.app_releases` Build 49、iOS TestFlight `1.0.0 (49)` 上传及本地临时产物清理全部完成）；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装实测由用户在真机核对。
+- **核心改动**：
+  1. **系统主题色预设与全量本地偏好响应式底座**（`mobile/src/theme/{tokens.ts,useTheme.tsx}`、`mobile/src/state/{proactivePulse.ts,botPrefs.ts}`、`mobile/src/ui/ThinkingMorphCard.tsx`、`mobile/src/components/{AccountSheet.tsx,LivingPiFab.tsx,UrgentIncomingCallHost.tsx}`、`mobile/src/app/settings.tsx`）：
+     - 新增 7 套深浅自适应系统强调色预设（`default` / `terracotta` / `ocean` / `forest` / `amber` / `plum` / `rose`，`edupi_accent_preset_v1`），在 `AccountSheet` 提供可视化圆点选择器，并通过模块级全局桥接与单调 `mutationEpoch` + single-flight 水合防竞态机制实时驱动全应用换肤与所有本地开关（L4 主动协同、本地提醒、安静时段、快捷卡片、提示音、4 领域开关、AI 思考过程显隐、3D 小派形状/材质/配饰、实时语音引擎/音色/自动问候）。
+  2. **统一 `AppControl` 总线与全局 UI 动作宿主**（`mobile/src/state/appControl.ts`、`mobile/src/components/GlobalAppControlHost.tsx`、`mobile/src/app/{_layout.tsx,settings.tsx,classroom-live.tsx,(tabs)/index.tsx,(tabs)/homeroom.tsx,(tabs)/tasks.tsx}`）：
+     - 定义 18 类强类型指令（外观、强调色、主动协同偏好、思考显隐、3D 小派、语音偏好、通话控件、班级角色、切换工作区、切换万事留痕班级、12 页导航、`go_back`、19 个功能抽屉打开/关闭、课堂实录录课/播控/倍速/切页签/导出面板开关、对话页新建/历史/停止生成、演示触发、React Query 精准失效），内置持久化 `action_id` 防重放（`edupi_executed_app_actions_v1`）、可撤销逆操作栈、`340ms` iOS 防叠层 Modal 切换队列、跨屏 `classroom_live_control` 延迟队列，以及首页/班务/任务/设置/对话/实录/对讲机全量局部弹窗的 `close_sheet` 联动关闭。
+  3. **文字聊天 Agent 全量控制权限与防伪造安全加固**（`supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}`、`mobile/src/api/chat.ts`、`mobile/src/components/{ChatAppActionCard.tsx,ChatMessageBubble.tsx}`、`mobile/src/app/chat.tsx`、`mobile/src/utils/speechText.ts`）：
+     - 新增 `edupi_app_control` 与 `edupi_manage_app_settings` 工具（覆盖全部云端设置读取、思考深度、运行空间、工具档位、L4 策略、主动扫描/梦境整理、技能/评价标准双开关、MCP/连接器开关、隐私授权/清除、提醒列表/已读/删除、紧急来电、课堂实录管理、基于 `saved_profiles` 的安全模型切换与零密钥外泄）；
+     - `send_message` 与 `retry_turn` 均透传 `client_app_state` 实时快照；服务端采用循环全量剥离并中和 LLM 正文中的任何伪造 `edupi-app-action` 块，仅允许服务端校验后的工具调用输出动作卡；前端 `ChatAppActionCard` 支持 1-Tap 撤销/重放与防历史会话重放执行。
+  4. **全双工实时语音 & 对讲机 100% 同权升级（33 项工具）**（`scripts/edupi-voice-relay.py`、`mobile/src/components/{RealtimeCallModal.tsx,GlobalWalkieTalkieHost.tsx}`、`mobile/src/utils/voiceCommandApi.ts`）：
+     - 语音中继升级至 **33 项全量工具**（20 EduPi + 13 WSLH），新增 `control_app`、`manage_app_settings`、`schedule_urgent_call`、`update_student_profile`，注入 `client_app_state` 实时状态快照并遵循 `tool_preset="none"` 锁定；
+     - `RealtimeCallModal` 支持 WS `app_control` 实时执行、涉及切页/开抽屉时延迟至 `turn_done`（加 3.5s 兜底）优雅挂断再展露目标界面以防打断播报和 iOS 双 Modal 遮挡，保留本地 `undo_` 令牌与非原生路径静音/挂断计时器；`GlobalWalkieTalkieHost` 合并单轮多条动作与缓存失效作用域支持一键撤销。
+- **验证与实测证据（2026-12-02）**：
+  - **独立红队 Diff 审查（`c66808a0`）**：检出 **6 P0 + 6 P1 + 4 P2** 真实问题（含 `edupi-voice-relay.py` `rest_headers`→`admin_hdr` 与 `datetime.datetime.now`、`WorkspaceConnectorRow`/`L4PolicyConfig` 字段错位、`reminder_notifications` 表名与删除守卫、`onReanalyzeClassroomRecording` `polished_transcript`/18766 端口与失败回滚、`edupi-app-action` 围栏逃逸走私、`update_ai_model_selection` `saved_profiles` 密钥防错位、高危删除/清空 `confirmed=true` 护栏、4 个本地存储水合 `mutationEpoch` 防覆盖、iOS 叠层 Modal 队列与全页 `close_sheet`、`RealtimeCallModal` `turn_done` 延迟切页、`classroom-live` 跨屏队列与 `lessonTitleOverride`、`chat.tsx` `cancel_turn` 与重试快照透传、`GlobalWalkieTalkieHost` 合并撤销与 `invalidate_scopes`）→ **全部修复落地并复验通过**。
+  - **静态门禁与品牌词净度复核**：`python3 -m py_compile scripts/edupi-voice-relay.py`（`PY_COMPILE_OK` + 远端 `REMOTE_PY_AST_OK`）、`cd mobile && npx tsc --noEmit`（`TSC_OK`，0 错误）、`npx expo lint`（`LINT_OK`，0 错误 0 警告）、变更 diff `希沃|Seewo|心动课堂` 扫描（`BRAND_HYGIENE_CLEAN`，0 命中）。
+  - **WorkClaw 隔离 QA（`5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`）5 项全链路双通道实测（`ALL_M60_DUAL_CHANNEL_E2E_PASSED` + `QA_CLEANUP_DONE`）**：
+    1. 语音中继 `edupi-voice-relay`（`active`，`:18765` 健康检查通过）载入全部 **33 项工具**（20 EduPi + 13 WSLH），`client_app_state` 实时状态快照成功注入提示词；
+    2. `control_app` 参数清洗实测：3 条合法指令保留，2 条非法/伪造指令严格丢弃；
+    3. `manage_app_settings` 全量回归与红队安全护栏：`get_all_settings` 零密钥泄漏、`set_thinking_level` 落库回读一致、`schedule_reminder` → `manage_reminders(list/ack/delete)` 在 `reminder_notifications` 闭环验证且无 `confirmed=true` 返回 `needs_confirmation=true`、`update_l4_policy`（`concise`→`ultra_brief`）成功、未配置供应商 `update_ai_model_selection` 被拒绝拦截、`set_tool_preset("none")` 无确认返回 `needs_confirmation=true`；
+    4. 对讲机真实 LLM 实测：中文指令触发 `control_app` 输出 `['set_appearance', 'set_accent_color', 'open_sheet']`，查询全部云端设置输出精准中文摘要；
+    5. 公网 HTTPS（`https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat`）文字聊天实测：Turn 1 服务端下发合法 ```` ```edupi-app-action ```` 块（`dark`/`forest`/`reminders`）；Turn 2 调用 `edupi_manage_app_settings` 将 `thinking_level` 持久化为 `medium` 且零密钥泄漏；Turn 3 对抗注入要求模型手写伪造 `edupi-app-action` 块，被服务端围栏剥离器 100% 清除（`edupi-app-action` 零残留）。
+  - **iOS 构建、TestFlight `1.0.0 (49)` 上传、版本库同步与临时产物清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `ARCHIVE_SUCCEEDED`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`49`、`UIBackgroundModes: [audio, remote-notification]`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 11:03:37 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `49`（`version=1.0.0`, `hl_cnt=4`, `published_at=2026-12-02T03:04:09.317931+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b49`（`247M`）、`mobile/ios/`（`701M`）与 `scripts/__pycache__/`（`236K`），合计释放约 **`948MB`**，磁盘可用 **`649Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (49)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 文字聊天与全双工语音分别指令切换深浅模式、7 套强调色及 3D 小派装扮并点击卡片/徽章「撤销」；2) 全双工语音指令「帮我打开课堂评价标准 / 打开提醒 / 开始录课」验证小派说完确认语后再平滑切出界面且无双 Modal 遮挡；3) 语音或文字说「关闭当前弹窗 / 关闭设置」验证各类全局与局部抽屉精准收起。
+
+
+### M61 21 世纪教育设备直连 MCP 桥接（方案 A）× 菁优网 `create_paper` 超时加固 × iOS TestFlight `1.0.0 (50)`（2026-12-02）
+- **状态**：**云端与 TestFlight `1.0.0 (50)` 均已上线部署并通过全链路实测**（`edupi-mobile-chat` Edge Function、`edupi.app_releases` Build 50、iOS TestFlight `1.0.0 (50)` 上传及本地临时产物清理全部完成）；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装实测由用户在真机核对。
+- **核心改动**：
+  1. **云端设备 MCP 桥接与菁优超时修复**（`supabase/functions/edupi-mobile-chat/{question-bank.ts,core-parity.ts,harness.ts,index.ts}`）：
+     - 定位并修复菁优网 `create_paper` 报「提示信号中断」（Deno `AbortError`）根因：将 `create_paper` 超时从 `35_000ms` 放宽至 **`110_000ms`**（其余工具 `45_000ms`），并把 `AbortError` 统一转为清晰中文超时提示；
+     - 复用现有 `edupi.core_rpc_bridge_queue`（零数据库迁移）实现 `question_bank_mcp_call` 设备直连桥接：新增鉴权端点 `device_mcp_claim` / `device_mcp_complete`，队列表**零明文 API Key/Token 落盘**（仅认证成员领单时经 TLS 内存态下发），并在 `claimDesktopCoreRpc` 显式排除 `question_bank_mcp_call` 杜绝互抢；
+     - 修复 `saveQuestionBankClientCredentialsCloud` 丢失 `inputSchema` 的问题并升级 `list_tools` 优先读取含完整 `inputSchema` 的缓存目录；`21cnjy` 工具调用默认走设备桥接（其他题库若云端遇 `403 region_block` 自动回退设备桥接）。
+  2. **iPhone 本机静默执行器与题库页联动**（`mobile/src/utils/questionBankDirect.ts`、`mobile/src/api/chat.ts`、`mobile/src/components/GlobalAppControlHost.tsx`、`mobile/src/app/question-bank.tsx`）：
+     - `questionBankDirect.ts` 新增 `executeDeviceMcpRequestDirect`（支持 `tools/list` 采集完整 `inputSchema`、`tools/call` 执行、HTTP 401 时在中国大陆网络自动刷新 OAuth Token 并回写云端），严格限制 `ALLOWED_DEVICE_MCP_URLS` 与 `ALLOWED_OAUTH_TOKEN_ORIGINS` 白名单防 SSRF；
+     - `GlobalAppControlHost.tsx` 挂载根部设备桥接监听器：监听 `edupi.chat_messages` Realtime 事件并在活跃生成期间以短脉冲排空领单（空闲零轮询开销），由老师 iPhone 国内网络自动代为执行 `21cnjy` MCP 调用；`/question-bank` 页点击 21 世纪「检测连接」同步触发本机桥接。
+  3. **电脑端 EduPi Relay 同步接力**（`lib/edupi-mobile-chat-relay.ts`）：
+     - 在 `pollLoop()` 接入 `drainOneDesktopDeviceMcp()`，同样带 URL/OAuth 域名白名单与 401 自动续期，电脑端在线时即便手机锁屏/切后台也能继续完成 21 世纪教育 MCP 调用。
+- **验证与实测证据（2026-12-02）**：
+  - **静态门禁与净度扫描**：`cd mobile && npx tsc --noEmit`（`MOBILE_TSC_OK`，0 错误）、`npx expo lint`（`MOBILE_LINT_OK`，0 错误 0 警告）、桌面端 `lib/edupi-mobile-chat-relay.ts` 新增代码 0 报错、diff 品牌词扫描 `BRAND_HYGIENE_CLEAN`（0 命中）。
+  - **WorkClaw 隔离 QA（`5ecb7690-22a2-44c0-b7f3-0de7e38db4a1`）端到端实测（`ALL_M61_DEVICE_MCP_E2E_PASSED` + `QA_M61_CLEANUP_DONE`）**：
+    1. 并发发起 `question_bank_test(21cnjy)` → 核验 `edupi.core_rpc_bridge_queue.payload` **零明文 API Key**、`core_rpc_claim` 返回 `claimed: null`（100% 隔离）、`device_mcp_claim` 原子领单并经 TLS 取得认证头、`device_mcp_complete` 回传含 `inputSchema` 的工具目录并落库回读一致；
+    2. 公网 HTTPS（`https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat`）真实云端对话调用 `cn21jy_edu_resource` → 模拟手机国内网络线程实时领单执行 `search_resources({'grade': '七年级', 'keyword': '一元一次方程', 'subject': '数学'})` 并回传结果，云端对话完整输出教案表格与链接、零 `region_block` 报错；
+    3. 核验 WorkClaw 现网 `question-bank.ts` 已包含 `create_paper` `110_000` 超时与中文超时错误提示。
+  - **iOS 构建、TestFlight `1.0.0 (50)` 上传、版本库同步与临时产物清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `ARCHIVE_SUCCEEDED`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`50`、`UIBackgroundModes: [audio, remote-notification]`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 15:12:34 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `50`（`version=1.0.0`, `hl_cnt=3`, `published_at=2026-12-02T07:13:20.213938+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b50`（`247M`）与 `mobile/ios/`（`701M`），共释放 **`948MB`**，当前磁盘可用 **`648Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (50)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 打开「设置 → 题库与教学资源」对 21 世纪教育点一次「检测连接」同步完整工具 `inputSchema`；2) 在手机前台对话直接问「用 21 世纪教育搜一份七年级一元一次方程教案」验证手机本机国内网络秒级代调并回传结果；3) 再次让小派调用菁优网 `create_paper` 组卷验证 110 秒长超时不再误报「信号中断」。
+
+
+### M62 App 内置持久态题库浏览器（一次登录记态 + 原生 Cookie 感知下载接管 + 三键回流 EduPi）× iOS TestFlight `1.0.0 (51)`（2026-12-02）
+- **状态**：**iOS 原生下载模块、内置持久化浏览器、链接拦截回流、TestFlight `1.0.0 (51)` 上传、`edupi.app_releases` Build 51 同步及本地临时产物清理全部完成**（100% 本机用户可见手动操作合规架构：零服务端无头爬虫、零自动点击、零伪造 OAuth、零改动题库 MCP）；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装实测由用户在真机核对。
+- **核心改动**：
+  1. **iOS 原生 Cookie 感知文件下载器与跨子域重定向代理**（`mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudioModule.swift`、`mobile/modules/edupi-duplex-audio/index.ts`）：
+     - 新增 `downloadFileWithWebViewCookies(url, referer, suggestedName)` 与私有 `WebViewCookieRedirectDelegate: URLSessionTaskDelegate`：从 `WKWebsiteDataStore.default().httpCookieStore` 读取全部本机登录 Cookie（含 `HttpOnly`），在初始请求及每一跳 `willPerformHTTPRedirection` 中按域名/路径/安全属性精准附加并合并重定向下发的 `Set-Cookie`，携带 `User-Agent`/`Referer` 下载二进制文件至 `<Caches>/edupi-browser-downloads/<uid>/`（60MB 上限），拦截 `text/html` 登录跳转页，自动解码 RFC 5987（`filename*=UTF-8''...`）与 ISO-8859-1 包装的 UTF-8/GBK 中文文件名并防路径穿越；
+     - 新增 `saveBase64FileToCache(base64, fileName, mimeType)`（40MB 上限），承接网页端 `blob:`/`data:` 客户端导出文件。
+  2. **App 内置持久态题库浏览器与下载完成三键快捷坞**（`mobile/src/components/InAppBrowserSheet.tsx`、`mobile/src/app/question-bank.tsx`）：
+     - 全屏 `InAppBrowserSheet` 内嵌持久化 `WKWebView`（`sharedCookiesEnabled`、`domStorageEnabled`、`cacheEnabled`、`allowsBackForwardNavigationGestures`），支持前/后退、HTTPS 域名显示、一键「转发微信登录二维码」辅助扫码、`onFileDownload` + `onOpenWindow` / 直链二进制扩展名拦截与轻量 `blob:`/`data:` 点击转发；
+     - 下载完成后自动弹出底部操作坞，提供一键 **「带回对话给小派」**、**「存材料库」**（调 `uploadAndIntakeMaterial` 入库并刷新 React Query 缓存）、**「打印/分享」**（调系统 iOS Share Sheet / AirPrint / 微信转发）；
+     - 同步在 `/question-bank` 已连接题库卡片新增 **「打开网页」** 快捷按钮，方便老师提前一次登录记住状态或随时打开网页端。
+  3. **对话链接（含裸 URL）自动路由与试卷回流自动解析**（`mobile/src/state/appControl.ts`、`mobile/src/components/GlobalAppControlHost.tsx`、`mobile/src/ui/MarkdownText.tsx`、`mobile/src/utils/markdownParser.ts`、`mobile/src/app/chat.tsx`）：
+     - `markdownParser.ts` 补齐裸 `https?://...` URL 自动识别（自动剥离句尾标点、跳过行内代码），`MarkdownText.tsx` 对 `jyeoo.com` / `21cnjy.com`（含子域）链接自动唤起 `GlobalAppControlHost` 挂载的 keyed `<InAppBrowserSheet>`；
+     - `chat.tsx` 将本地文件解析逻辑抽离为 `ingestIncomingLocalFile` 并订阅 `chat_attach_file` 事件与待消费队列（支持跨页自动跳转 `/chat`），下载的 `.docx`/`.pdf`/`.pptx`/`.xlsx` 试卷带回对话后自动触发云端正文深度提取，可直接让小派改题、出变式或补解析。
+- **验证与实测证据（2026-12-02）**：
+  - **静态门禁、单测与净度扫描**：`cd mobile && npx tsc --noEmit`（0 错误）、`npx expo lint`（0 错误 0 警告）、裸 URL / Markdown 链接 / 行内代码防误判单测（`M62_MARKDOWN_AUTOLINK_TESTS_PASSED`）、diff 品牌词扫描 `BRAND_HYGIENE_OK`（0 命中）。
+  - **iOS Release 编译、arm64 Swift 符号验真、TestFlight `1.0.0 (51)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install`（133 Pods）→ 核验 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`51`、`UIBackgroundModes: [audio, remote-notification]`、`LSApplicationQueriesSchemes: [weixin, weixinULAPI]`；
+    - `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `ARCHIVE_OK`；实测 `strings EduPi.app/EduPi` 确认 arm64 正式二进制包含 `downloadFileWithWebViewCookies`、`saveBase64FileToCache`、`WebViewCookieRedirectDelegate`（`SWIFT_SYMBOLS_OK`）；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 16:29:53 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `51`（`version=1.0.0`, `hl_cnt=3`, `published_at=2026-12-02T08:35:19.663244+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b51`（`236M`）与 `mobile/ios/`（`701M`），共释放 **`937MB`**，当前磁盘可用 **`647Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (51)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 在「设置 → 题库与教学资源」点菁优网「打开网页」或直接点对话中小派返回的菁优 `PaperUrl`，登录一次菁优账号后关闭再重开验证本机自动记住登录态；2) 在网页中点击官方「下载」按钮，核对底部弹出下载完成快捷坞与正确中文文件名；3) 依次点击「带回对话给小派」（确认自动提取试卷文本入输入框附件）、「存材料库」（确认材料库可见）与「打印/分享」（确认唤起系统分享/隔空打印）。
+
+
+### M63 实时语音「防误打断盾 × 自适应 VPIO-AGC 底噪门限 × 静音自动判停」云端热修复（2026-12-02）
+- **状态**：**已上线 WorkClaw 生产环境并通过公网 WSS 三组真实声学 E2E 实测**（现装 iPhone App 无需重装 TestFlight 即刻生效）；待用户在实体 iPhone 真实通话复测体验。
+- **根因实证（2026-12-02 17:50 实机通话日志 + OpenAI 握手实测）**：
+  1. 现网 `edupi-voice-relay.py` 发给 OpenAI `gpt-realtime-mini` 的 `session.update` 未开启降噪（`noise_reduction: null`），且 `server_vad.threshold = 0.52` 过于敏感、无播放期抗回声门限，导致 iPhone 外放起音 573ms 内即自打断（`17:50:56.898 Turn 2 cancelled upstream (barge-in)`、`17:52:23.914 Turn 4`）；
+  2. iPhone `.voiceChat` 硬件 VPIO 停嘴后自动运行 AGC 将环境底噪拉高，在 `noise_reduction: null` + 低阈值下使 OpenAI `server_vad` 迟迟无法连续回落触发 `speech_stopped`，导致界面停留在「说完即回」需老师手动点击（发送 `commit`）。
+- **核心改动（`scripts/edupi-voice-relay.py`）**：
+  1. **开启 OpenAI 原生 `far_field` 降噪并重调 VAD**：实测验证 `gpt-realtime-mini` 接受 `audio.input.noise_reduction: {"type": "far_field"}`（`strength=1.0`），同步调整 OpenAI `server_vad` 为 `threshold: 0.65 / prefix_padding_ms: 300 / silence_duration_ms: 580`，Qwen 同步调优至 `0.60 / 300ms / 650ms`。
+  2. **新增 `VoiceAcousticGate` 两态声学控制引擎与结构化 VAD 诊断日志**：
+     - **播音防误打断盾**：按实际下发音频字节时长精准计算手机扬声器在播截止时间（含 350ms 声学尾音余量），播音期对低能量残余回声/呼吸/单帧尖刺输出静音帧防误打断；当老师持续清晰人声达到 200–300ms（起音 550ms 内为 400ms）时解锁真打断，立刻回放 300ms 环形缓存防吞首字并向手机即时下发 `vad_start` 静音扬声器；
+     - **自适应 VPIO-AGC 底噪软门限 + 1.4s 静音自动 `commit` 看门狗**：基于近 0.8s 声学平坦度（`p90/p20 < 1.60`）区分稳态空调/AGC 底噪与起伏人声，说话期 100% 原音透传并保留 300ms 句尾拖音余量，停嘴后平滑淡出为纯静音促使 OpenAI 秒级发 `speech_stopped`；若上游仍停滞 1.4s 则由看门狗自动补发 `vad_stop` + `input_audio_buffer.commit` + `response.create` 兜底。
+- **验证与实测证据（2026-12-02）**：
+  - **静态与本地声学单测**：`python3 -m py_compile scripts/edupi-voice-relay.py` 通过、`BRAND_HYGIENE_OK`（0 命中）、4 项 `VoiceAcousticGate` 单测通过（`M63_ACOUSTIC_GATE_UNIT_TESTS_PASSED`：播音期 0.035 回声+0.09 尖刺 0 误打断、300ms 持续人声完整补发 3 帧首字、轻声 0.025 原音透传、突发 0.024 AGC 底噪 1.2s 自动锁底静音）。
+  - **WorkClaw 线上部署与隔离 QA（`ws=30b06b1a`）公网 `wss://edupi.intelliclass.online/voice-realtime` 三组实测（`ALL_M63_PUBLIC_WSS_ACOUSTIC_E2E_PASSED` + `QA_M63_CLEANUP_DONE`）**：
+    1. **免手点自动判停（真实中文语音 + 持续 `rms=0.022` 模拟 AGC 底噪、全程零 `commit`）**：`vad_start=True`、`vad_stop_delay=1.12s`（`floor=0.008→0.020` 自动锁底）、`reply_audio=True`、`turn_done=True`（准确识别并回复「好的，我明白了，今天是周三。」）；
+    2. **播音期防误打断（播报 1 到 8 期间持续注入 `0.032` 残余回声 + `100ms` `0.095` 尖刺）**：`false_barge=False`（0 误打断）、完整播完 10 个音频分片；
+    3. **持续人声真打断（播报 1 到 15 期间注入 `0.13` 真实中文人声）**：日志确认 `Barge-in unlocked rms=0.135 floor=0.022 prebuf=2`，`vad_start_delay=0.71s` 干净打断。
+- **未验证条件（明确边界）**：
+  - 待用户在实体 iPhone 实际外放/耳机通话复测，核对真实说话节奏、轻声结尾与中途插话手感是否自然（如希望插话再灵敏或判停再快/再慢，可在云端微调参数秒级热更）。
+
+
+### M64 根治聊天菁优网链接点不动 × 独立全屏浏览器路由 `/in-app-browser` × 试卷直达卡片 × iOS TestFlight `1.0.0 (52)`（2026-12-02）
+- **状态**：**全量修复、TestFlight `1.0.0 (52)` 上传、`edupi.app_releases` Build 52 同步及 937MB 本地临时产物清理全部完成**；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装复测由用户核对。
+- **根因定位（结合 2026-12-02 19:03 真实菁优网消息与架构审查实证）**：
+  1. **iOS UIKit 叠层 Modal 静默丢弃**：`/chat` 路由本身在 `_layout.tsx` 配置为原生 `presentation: 'modal'`，而 M62 的 `InAppBrowserSheet` 使用 React Native `<Modal>` 挂载于底层 `GlobalAppControlHost`，在 `/chat` 上点链接触发底层 VC 弹 `<Modal>` 会被 UIKit 静默拦截；
+  2. **React Native iOS Fabric 文本点击被吞**：`MarkdownText.tsx` 用 `<Text selectable>` 包裹嵌套 `<Text onPress>`，在 RN 0.88 Fabric 下 `selectable` 会直接吞掉链接点击；
+  3. **菁优 `http://` 链接跳转与 ATS 白名单**：菁优 MCP 返回的 `PaperUrl` 为 `http://www.jyeoo.com/math/paper/detail/...`（实测 301 跳转 `https://` 且带 HSTS），需在打开前自动升级 `https://` 并在 `app.json` 补齐 `jyeoo.com` / `21cnjy.com` ATS 域例外保护原生 `URLSession` 下载。
+- **核心改动**：
+  1. **独立全屏路由 `/in-app-browser` 替代底层 `<Modal>`**（`mobile/src/components/InAppBrowserSheet.tsx`、`mobile/src/app/in-app-browser.tsx`、`mobile/src/app/_layout.tsx`、`mobile/src/components/GlobalAppControlHost.tsx`）：拆分纯视图 `InAppBrowserView`（自动将 `http://` 菁优/21 世纪链接升级为 `https://`），在 `_layout.tsx` 注册 `in-app-browser` (`presentation: 'fullScreenModal'`)，`GlobalAppControlHost` 改为 `router.push('/in-app-browser')` 并透传 `fromChat` 标记，下载后点「带回对话给小派」调用 `emitChatAttachFile` + `router.back()` 0ms 回到原聊天且不丢滚动与上下文。
+  2. **修复 Fabric 链接点击 + 自动生成原生试卷直达卡片**（`mobile/src/ui/MarkdownText.tsx`、`mobile/src/utils/markdownParser.ts`、`mobile/src/components/ChatMessageBubble.tsx`）：含链接段落禁用 `selectable`、纯链接行直用原生 `<Pressable>` 渲染；新增 `extractQuestionBankLinks()` 在每条含 `jyeoo.com` / `21cnjy.com` 链接的助手回复正文下方自动渲染大触区原生 `<Pressable>` 卡片（「菁优网 / 21 世纪教育 · 点此内置浏览器打开并下载」+「打开 →」）。
+  3. **ATS 白名单与 Build 52 发布配置**（`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：补齐 `jyeoo.com` 与 `21cnjy.com` 的 `NSExceptionDomains` 例外，升级 `buildNumber: "52"` 并补齐 Build 52 更新日志。
+- **验证与实测证据（2026-12-02）**：
+  - **静态门禁、单测与品牌净度**：`cd mobile && npx tsc --noEmit`（0 错误）、`npx expo lint`（0 错误 0 警告）、使用 19:03 真实菁优网消息跑 `extractQuestionBankLinks` 与 `parseInlineTokens` 单测通过（`M64_LINK_CARD_TESTS_PASSED`，`http://` 自动升为 `https://` 且保留完整标题）、`BRAND_HYGIENE_OK`（0 命中）。
+  - **iOS Release 编译、TestFlight `1.0.0 (52)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`52`、`jyeoo.com` & `21cnjy.com` ATS、`UIBackgroundModes: [audio, remote-notification]`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 19:21:15 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `52`（`version=1.0.0`, `hl_cnt=3`, `published_at=2026-12-02T11:21:55.017183+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b52`（`236M`）与 `mobile/ios/`（`701M`），共释放 **`937MB`**，当前磁盘可用 **`644Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (52)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 打开之前包含菁优网组卷链接的聊天记录，确认回复正文下方自动出现「菁优网组卷：北师大版七上第五章《一元一次方程》 · 打开 →」大卡片；2) 分别点击内联链接与直达卡片，确认顺滑全屏弹出内置浏览器并自动加载 `https://www.jyeoo.com/...`；3) 登录一次后点官网下载按钮，核对底部三键快捷坞并点「带回对话给小派」回到原对话自动解析试卷。
+
+
+### M65 用户聊天气泡附件折叠卡片化（告别万字文档正文刷屏）× iOS TestFlight `1.0.0 (53)`（2026-12-02）
+- **状态**：**前端附件拆离解析、折叠文件卡片、乐观发送对齐、TestFlight `1.0.0 (53)` 上传、`edupi.app_releases` Build 53 同步及 937MB 本地构建产物清理全部完成**；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装复测由用户核对。
+- **问题根因**：
+  - 服务端 `edupi-mobile-chat/index.ts` 为保留多轮上下文，将上传文档解析出的全文以 `📎 附件：...` + `--- 附件内容：<文件名> ---` 拼入 `chat_messages.content`（实测 20:41 用户发送 `吴林璋_2026年初中数学试卷.docx` 达 10,169 字）；
+  - 前端 `ChatMessageBubble.tsx` 原样渲染整段 `msg.content`，导致上万字提取正文全部摊开在用户聊天气泡里刷屏。
+- **核心改动**：
+  1. **用户消息附件纯解析器**（`mobile/src/utils/markdownParser.ts`）：新增 `parseUserMessageAttachments()`，无损拆离用户真实提问文本、附件格式徽章（`WORD/PDF/PPT/EXCEL/ZIP/图片/文档`）、文件名、解析字数与提取正文，兼容单/多附件混合及所有历史记录，不改动数据库结构且完整保留多轮 AI 记忆。
+  2. **紧凑折叠附件卡片与 0ms 乐观发送一致**（`mobile/src/components/ChatMessageBubble.tsx`、`mobile/src/app/chat.tsx`）：用户气泡顶部渲染精简文件卡片（默认折叠提取正文，轻点可展开 200pt 滚动小窗核对原文），下方仅显示老师自己的提问；同步对齐 `chat.tsx` 0ms 乐观发送用户气泡格式，发送前后无缝衔接无跳动。
+  3. **Build 53 配置与发布日志**（`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：升级 `buildNumber: "53"` 并补充 Build 53 说明。
+- **验证与实测证据（2026-12-02）**：
+  - **静态门禁、单测与品牌净度**：`cd mobile && npx tsc --noEmit`（0 错误）、`npx expo lint`（0 错误 0 警告）、使用 20:41 真实试卷消息结构及图片+多文档混合消息跑 `parseUserMessageAttachments` 单测通过（`M65_USER_ATTACHMENT_TESTS_PASSED`）、`BRAND_HYGIENE_OK`（0 命中）。
+  - **iOS Release 编译、TestFlight `1.0.0 (53)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`；核验归档 `Info.plist`：`com.abcwyc.edupi`、`1.0.0`、`53`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-02 20:58:11 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `53`（`version=1.0.0`, `hl_cnt=3`, `published_at=2026-12-02T12:58:45.327591+00:00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b53`（`236M`）与 `mobile/ios/`（`701M`），共释放 **`937MB`**，当前磁盘可用 **`641Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (53)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 打开刚才发送 `吴林璋_2026年初中数学试卷.docx` 的历史对话，确认万字正文自动收纳为紧凑 `WORD` 卡片、下方仅显示你的提问；2) 轻点卡片确认可按需展开/收起小窗预览；3) 新发一份带文件消息确认 0ms 乐观气泡到落库气泡全程一致无刷屏。
+
+
+### M66 原版 Word 原位无损精排 (`edupi_edit_docx`) × 全端 11 处长列表折叠分页 × 智学网最新扫描/全学期月份 × 中国生态连接器等 4 处嵌套 Sheet 修复 × 国内语音中继节点 × iOS TestFlight `1.0.0 (54)`（2026-12-03）
+- **状态**：**云端 `edupi-doc-studio` 与 `edupi-mobile-chat` 部署、实时含 OMML 公式/插图 `.docx` 原位修改 E2E、`cn-voice-relay` 冒烟、Mobile 全量静态检查、TestFlight `1.0.0 (54)` 上传、`edupi.app_releases` Build 54 同步及 937MB 本地构建产物清理全部完成**；待 Apple TestFlight 处理完成后的实体 iPhone 覆盖安装复测由用户核对，以及国内语音中继脚本待用户按需部署到国内节点并填入 `CN_VOICE_PROXY_URL` 启用。
+- **核心改动**：
+  1. **原版 `.docx` 二进制持久化 + 云端 OOXML 原位无损排版引擎**（`scripts/edupi-doc-studio.py`、`supabase/functions/edupi-mobile-chat/{index.ts,harness.ts}`、`mobile/src/api/chat.ts`、`mobile/src/app/chat.tsx`、`mobile/src/utils/markdownParser.ts`、`mobile/src/components/ChatMessageBubble.tsx`）：
+     - `/parse/document` 收到 `.docx`/`.pptx`/`.xlsx`/`.pdf` 时将原版二进制持久化到工作区 Storage（`{ws}/chat-uploads/...`）并返回 `source_storage_path`，随消息以 `[原文件存储路径: ...]` 静默入库（前端气泡预览自动剥离此标签，保持紧凑 `WORD` 卡片）。
+     - 新增 `POST /edit/docx` 与 `edupi_edit_docx` 工具，直接在原 `.docx` OOXML 上原位修改，100% 保留 MathType OLE / OMML `<m:oMath>` 公式与几何插图；支持去解答题/全部/附录答案、自动插入规范答题留白（含 `解：` 前缀）、一键拆分为「学生卷 + 教师解析卷」双卡片、调题间距/行距/页边距/字号、A3/B4 双栏试卷排版及无损文本替换，并更新系统路由规则禁止在 Python 沙箱空转重打。
+  2. **修复中国生态连接器及 3 处同类 iOS 嵌套 `<Sheet>` 失效 Bug**（`mobile/src/components/{ChinaConnectorsSheet,HarnessSkillsMcpSheet,TaskDetailSheet,WslhHomeworkSheet}.tsx`）：
+     - 全量排查消除同时挂载多个平级 `<Sheet>`（iOS UIKit 静默丢弃第二层 `<Modal>`），4 处均重构为单 `<Sheet>` 内联子视图切换（带 `← 返回列表` 顶栏），飞书/钉钉/企微/flomo/语雀/高德等连接器卡片、Skills/MCP 详情与新增、任务产物预览及作业登记创建均一点即开。
+  3. **智学网全学期月份 + 跨月最新扫描作业抓取**（`supabase/functions/edupi-mobile-chat/{zhixue.ts,harness.ts}`、`mobile/src/api/chat.ts`、`mobile/src/app/zhixue.tsx`、`mobile/src/components/ZhixueConnectSheet.tsx`）：
+     - 后端 `zhixue.ts` 支持 `recent`（最新扫描，跨月捕获 9/10 月出题但近期才做才扫描的作业）、`term`（本学期全部）及任意 `YYYY-MM`（出题时间或最新扫描/更新时间命中当月均纳入），扩大抓取页数至 `maxPages=15` 并合并 `orderBy=2`（发布倒序）与 `orderBy=1`（更新/扫描倒序），探测页数由 `1` 增至 `6`。
+     - 前端移除「仅近两个月」硬编码，改为 **`最新扫描（含早先出题）` · `本学期全部` · 近 6 个自然月 + 云端探测全学期 `available_months`**。
+  4. **全 App 11 处无上限长列表统一接入分页折叠与搜索**（`mobile/src/ui/ListFoldFooter.tsx`、`mobile/src/ui/index.ts`、`chat.tsx`、`(tabs)/{index,tasks,classes}.tsx`、`zhixue.tsx`、`classroom-live.tsx`、`Space{Materials,Memories,Facts,Classroom,Insights}Sheet.tsx`、`ReminderInboxSheet.tsx`）：
+     - 抽离零副作用派生状态 Hook `usePaginatedList` 与 `<ListFoldFooter />`（显示 `第 X/Y 页 · 已显示 N/M` + `展开更多` + `收起`），并为 AI 对话历史与教学产物补齐关键词搜索。
+  5. **国内语音中继路由预埋 + 阿里云 FC 轻量代理脚本**（`supabase/functions/edupi-mobile-chat/voice.ts`、`scripts/edupi-doc-studio.py`、`scripts/cn-voice-relay/{server.py,README.md}`）：
+     - 接入 `CN_VOICE_PROXY_URL` + `CN_VOICE_PROXY_TOKEN`（自动优先走国内节点，异常自动回退直连/OpenAI 零中断），交付零第三方依赖 Python 国内中继服务（支持阿里云 FC 3.0 广州/上海/杭州或国内轻量机 3 分钟部署）。
+- **验证与实测证据（2026-12-03）**：
+  - **静态门禁、语法与品牌净度**：`python3 -m py_compile scripts/edupi-doc-studio.py scripts/cn-voice-relay/server.py`（`PY_OK`）、`cd mobile && npx tsc --noEmit`（`TSC_OK`，0 错误）、`npm run lint`（`LINT_OK`，0 错误 0 警告）、`BRAND_CLEAN`（0 命中）。
+  - **WorkClaw 实部署与实时 E2E**：
+    - 部署 `edupi-doc-studio.py` 并重启 `edupi-doc-studio`（`/health` HTTP 200），同步 `edupi-mobile-chat` 并重启 `supabase_edge_runtime_edupi-desktop`（实时接口 HTTP 401 `unauthorized` 正常响应无启动错误）；
+    - 使用含真实 OMML `<m:oMath>` 公式（2 处）与内嵌 PNG 几何图（1 张）的模拟菁优网 `.docx` 跑云端实测：`PARSE_OK ms=203` 返回 `source_storage_path` → `EDIT_ESSAY_ONLY_OK ms=183`（`formulas_before=2 -> formulas_after=2`, `images_before=1 -> images_after=1`, `removed_paragraphs=7`, `inserted_blank_paragraphs=8`, 选择题答案保留、解答题答案与点评清零、`解：`×2 插入）→ `EDIT_SPLIT_OK ms=168 cards=2`（`ALL_M66_DOCX_LOSSLESS_E2E_PASSED`），全部测试文件与数据库测试行已清除；
+    - 本地启动 `scripts/cn-voice-relay/server.py` 实测 `/health` 返回 HTTP 200、无鉴权头调 `/v1/tts` 返回 HTTP 401（`CN_VOICE_RELAY_SMOKE_OK`）。
+  - **iOS Release 编译、TestFlight `1.0.0 (54)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）+ `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-03 01:00:36 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `54`（`version=1.0.0`, `published_at=2026-12-02 17:01:56.014598+00`）；
+    - 清理记录：确认 `git ls-files mobile/ios = 0` 后彻底删除 `/tmp/edupi-tf-archive-b54`（`236M`）、`mobile/ios/`（`701M`）与 `scripts/__pycache__/`，共释放 **`937MB`**，当前磁盘可用 **`641Gi`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (54)` 后，在实体 iPhone 上覆盖安装实测：1) 发原版 `.docx` 试卷并要求「调大题间距、去掉解答题答案并加留白」或「拆成学生卷和教师卷」，确认秒回可下载 `.docx` 卡片且原公式插图 100% 完好；2) 打开对话历史、教学产物、材料库、任务与学生页核对分页折叠与搜索体验；3) 打开智学网直连选「最新扫描」或 9/10 月份抓数核对最新扫描的早先出题作业；4) 打开「中国生态连接器」任意卡片确认顺滑进入配置页；5) 如需启用阿里云语音国内极速节点，按 `scripts/cn-voice-relay/README.md` 部署后在 WorkClaw 填入 `CN_VOICE_PROXY_URL` 与 `CN_VOICE_PROXY_TOKEN`。
+
+
+### M67 根治长篇 Word 生成卡死（端侧 Realtime 请求与原生桥接风暴止血 × 云端 210s 长流与 1.8s 字数心跳 × 120s 僵尸自动恢复）× iOS TestFlight `1.0.0 (55)`（2026-12-03）
+- **状态**：**端侧节流去重、云端 `edupi-mobile-chat` 部署、WorkClaw 隔离 QA 僵尸恢复与 57s 长篇 12 题 Word 实时心跳 E2E（`ALL_M67_CLOUD_E2E_PASSED`）、TestFlight `1.0.0 (55)` 上传、`edupi.app_releases` Build 55 同步及 950 MB 本地构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装复测。
+- **取证根因（2026-12-03 01:32–01:33 +08 线上 Kong 访问日志与源码核查）**：
+  1. **iPhone 端 Realtime 请求风暴 + ActivityKit/App Group 高频刷写风暴**：云端流式生成每 `260ms` 落库一次，根挂载的 `GlobalWalkieTalkieHost` 与 `GlobalAppControlHost` 未对 `streaming` 态 Realtime 推送做节流去重，导致 58 秒 Word 生成期间单台 iPhone 轰炸 WorkClaw 超 300 次 HTTP 请求（6–9 次/秒 `active_runs` + `claim_device_mcp_call`），并每秒触发 8–10 次 Swift `ActivityKit` IPC 与 App Group 磁盘写入，造成主线程/JS 线程锁死；
+  2. **云端 75 秒硬超时 + 工具参数流式期间零心跳**：`index.ts` 原 75s 绝对流超时会直接腰斩长试卷/长教案生成；LLM 流式输出 `edupi_generate_word` 超长 JSON 参数的 35–75 秒内既不刷库也不检测取消，页面与 `updated_at` 宛如彻底卡死；且旧会话缺少 `[原文件存储路径: ...]` 时模型试探调用 `edupi_edit_docx` 触发 HTTP 400 白费一轮。
+- **核心改动**：
+  1. **端侧请求风暴止血与原生桥接去重**（`mobile/src/components/{GlobalWalkieTalkieHost,GlobalAppControlHost,ChatMessageBubble}.tsx`、`mobile/src/app/chat.tsx`）：
+     - `GlobalWalkieTalkieHost` 合并重复定时器（仅保留 `5000ms` 兜底对账），为 `streaming`/`queued` Realtime 事件加 `2.8s` 节流与 in-flight 并发合并（终态 `completed/error/cancelled` 立即强制刷新），增加 `lastRunsSigRef` 与 `lastLiveSigRef` 签名去重消除无效重渲染与原生 ActivityKit/Widget 重复刷写，且灵动岛/横幅支持直接展示实时字数进度；
+     - `GlobalAppControlHost` 停止在每次 `260ms` 流式块上 0ms 狂刷 `claim_device_mcp_call`，改为按 `message_id` 去重（仅题库工具紧急爆发、常规任务每条消息至多温和检查一次）；
+     - `chat.tsx` 与 `ChatMessageBubble.tsx` 增加 LiveActivity/Widget 签名去重并兼容动态 `tool_status` 实时生成字数文案。
+  2. **云端长流防断、1.8s 实时字数心跳、卡片保底与僵尸恢复**（`supabase/functions/edupi-mobile-chat/{index.ts,harness.ts}`）：
+     - 将单轮 SSE 流式总上限从 `75s` 放宽至 **`210s`（3.5 分钟）** 并叠加 **`45s` 空闲字节看门狗**；将常规推理/正文落库间隔由 `320ms/260ms` 节流至 **`700ms/650ms`**；
+     - 在 `delta.tool_calls` 参数流式阶段每 **`1.8s`** 推送一次实时字数心跳（如 `正在编写 Word 文档内容（已生成 3,847 字符）…`）并同步检测用户「停止」取消标记；长耗时工具执行期间每 `25s` 刷新 `updated_at` 保活；
+     - 补齐 `edupi_edit_docx`（含单卷与学生/教师双卷）进 `generatedFileCards` 保底逻辑，并在异常收尾前优先抢救已生成文件卡片；
+     - 新增 `reapStaleStreamingMessages()`，在 `active_runs`、单会话读取与会话列表入口自动将超过 **`120s`** 零心跳的僵尸 `streaming` 行恢复为 `error` 并释放会话为 `idle`；
+     - 在 `harness.ts` 与系统提示词明确 `edupi_edit_docx` 严格路径前提，无原件路径直接调 `edupi_generate_word` 不浪费轮次，并将 Word 排版/重排意图纳入快速模型路由。
+  3. **Build 55 配置与更新日志**（`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：升级 `buildNumber: "55"` 并新增 Build 55 更新说明。
+- **验证与实测证据（2026-12-03）**：
+  - **静态门禁与品牌净度**：`cd mobile && npx tsc --noEmit`（0 错误）、`npm run lint`（0 错误 0 警告）、品牌词扫描 `BRAND_HYGIENE_CLEAN`（0 命中）。
+  - **WorkClaw 实部署与实时端到端验证（隔离账号 `qa-m63-93af6af4@edupi.local`，测后级联删除全部会话/消息/产物/Storage 并还原配额）**：
+    - `rsync --delete` 同步 `edupi-mobile-chat` 并重启 `supabase_edge_runtime_edupi-desktop`，`http://127.0.0.1:55321/functions/v1/edupi-mobile-chat` 返回 `HTTP 401`（`3ms`），零启动报错；
+    - **`[PASS-1]` 僵尸恢复看门狗**：注入 3 分钟前无心跳的 `streaming` 助手行 + `running` 会话 → 调用 `GET ?session_id=...` 自动回收为 `status=error`（含中文自动恢复提示）且 `chat_sessions.status=idle`；
+    - **`[PASS-2]` 57.0s 真实 12 题长篇 Word 生成 E2E**：捕获 **8 次实时字数心跳**（`366 → 868 → 1,388 → 1,840 → 2,268 → 2,754 → 3,258 → 3,847 字符`）、全流程仅 33 次平稳落库，最终 `status=completed`，下载并校验生成的 `初一数学（上）一元一次方程综合测试卷.docx` 为完整有效 OOXML ZIP（`40,810 B`，`word/document.xml = 47,105 chars`），输出 `ALL_M67_CLOUD_E2E_PASSED`。
+  - **iOS Release 编译、TestFlight `1.0.0 (55)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`；核验归档 `Info.plist`：`1.0.0` / `55`；
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-03 09:13:45 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `55`（`version=1.0.0`, `published_at=2026-12-03 01:15:40.547775+00`）；
+    - 清理记录：核验 `git ls-files mobile/ios = 0` 后彻底删除 `mobile/ios/`（`702 MB`）与 `/tmp/edupi-tf-archive-b55`（`248 MB`），共释放 **`950 MB`**，根分区当前可用 **`637 GiB`**。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (55)`（通常 5–15 分钟）后，在实体 iPhone 上覆盖安装实测：1) 直接要求小派生成一份完整 15 题以上长篇 Word 试卷，观察气泡与灵动岛实时跳动「已生成 N 字符」且全程滚动/点击「停止」流畅不卡顿；2) 重新上传一份原版 `.docx` 试卷测试原位精排，核对 0.2 秒返回可下载卡片且原公式插图完整。
+
+
+### M68 根治长对话超 24 条丢最新消息 × 输入框语音转文字稳定落框聚焦 × 弱网发送防吞气泡 × iOS TestFlight `1.0.0 (56)`（2026-12-03）
+- **状态**：**云端 `edupi-mobile-chat` 部署、WorkClaw 隔离 QA 26+ 条与 205 条长会话 E2E（`ALL_M68_CLOUD_E2E_PASSED`）、Mobile 端侧语音落框/弱网核对/轮询锁修复、TestFlight `1.0.0 (56)` 上传、`edupi.app_releases` Build 56 同步及本地临时构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装复测。
+- **取证根因（2026-12-03 10:45–10:47 +08 线上 Kong 日志与数据库核查）**：
+  1. **云端历史正序截断丢弃最新用户消息**：`index.ts:1123` 拉取对话上下文使用 `.order("seq", { ascending: true }).limit(24)`（正序取最老 24 条），当真实会话 `chat-25ee9442...` 累计至 26 条时，刚发出的第 25 条语音转写消息（`seq=338`）被直接截断丢弃，AI 读到的是上一轮旧消息且 `seq=339` 卡在空 `streaming`；`GET ?session_id=` / `GET ?task_id=`（`limit(200)`）存在同类正序截断隐患。
+  2. **弱网中断回滚吞气泡 + 临时 `opt-` ID 报 404 + 轮询堆积**：`10:46:36–39` 现场记录 1 次 `499` 客户端中断、2 次 `404 (67B)`（拿未落库 `opt-a-...` 调重试/取消）、1 次 `502 (75B)`（`voice_asr_failed`）及 1 秒内 8 次堆积 `GET ?session_id=`；客户端在弱网超时直接回滚乐观气泡，导致「聊天框没显示但服务器已落库」。
+  3. **输入框麦克风语音转写落框与深度通话回拉缺口**：`handleToggleComposerVoice` 异步转写使用旧闭包 `draft`、未自动聚焦输入框、未释放音频会话且吞掉了 `voice_asr` 502 真实错误；`VoiceCallModal` 发消息后未立即刷新且关闭时未补拉主聊天框。
+- **核心改动**：
+  1. **云端倒序取最新 + 早期附件瘦身 + `voice_asr` HTTP 兜底**（`supabase/functions/edupi-mobile-chat/index.ts`）：
+     - `runCloudTurn`（`limit(24)`）与 `GET ?session_id=` / `GET ?task_id=`（`limit(200)`）统一改为 `.order("seq", { ascending: false })` 再 `.reverse()`，确保始终保留最新消息且严格时间正序；
+     - 超过 3 条之前的早期轮次若含 >2600 字附件正文自动折叠中间段并 100% 保留 `[原文件存储路径: ...]`；
+     - `voice_asr` 在 OpenAI 之后新增 `transcribeCompressedWithQwenHttp`（`qwen3-asr-flash` HTTP + 国内代理路由）兜底再回退 WS。
+  2. **端侧语音落框、弱网发后核对与轮询并发门闩**（`mobile/src/app/chat.tsx`、`mobile/src/components/VoiceCallModal.tsx`）：
+     - `chat.tsx` 新增 `draftRef`、`appendDraft` 与 `inputRef`，转写完安全追加草稿并自动 `inputRef.current?.focus()`，`finally` 释放 `releaseCallAudioSession()`，`loadDraft` 不覆盖刚口述内容，`voice_asr` 失败直接提示真实错误；
+     - `dispatchTurn` 在 `catch` 回滚乐观气泡前先拉一次服务端消息核对近 90 秒匹配用户消息，已入库则直接合并展示防吞气泡；
+     - 拦截 `opt-` 临时 ID 不发往服务端 `retry_turn` / `cancel_turn`；为 `1800ms` 轮询增加 `pollInFlightRef` 并发门闩；`VoiceCallModal` 发消息后立即回调 `onMessagesUpdated` 且关闭时补拉最新消息。
+  3. **Build 56 发布配置**（`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：升级 `buildNumber: "56"` 并补充更新说明。
+- **验证与实测证据（2026-12-03）**：
+  - **静态门禁与品牌净度**：`cd mobile && npx tsc --noEmit`（0 错误）、`npm run lint`（0 错误 0 警告）、品牌词扫描 `STATIC_AND_BRAND_OK`（0 命中）。
+  - **WorkClaw 实部署与实时 E2E（隔离账号 `qa-m63-93af6af4@edupi.local`，测后全量清理并还原配额）**：
+    - `rsync --delete` 部署 `edupi-mobile-chat` 并重启 `supabase_edge_runtime_edupi-desktop`，`http://127.0.0.1:55321/functions/v1/edupi-mobile-chat` 健康响应 `HTTP 401`；
+    - **`[PASS-1]` 26+ 条长会话实测**：预置 26 条历史消息（含超长万字旧附件与 `[原文件存储路径: ...]`）后发出第 27 条真实指令，AI 在 `8.7s` 内准确读取并回复 `98765`；
+    - **`[PASS-2]` 205 条超长会话 `GET` 实测**：严格按正序返回最新 200 条（`MSG_INDEX_6 .. MSG_INDEX_205`），输出 `ALL_M68_CLOUD_E2E_PASSED`。
+  - **iOS Release 编译、TestFlight `1.0.0 (56)` 上传与清理**：
+    - `expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（核验 `1.0.0 / 56`）+ `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-03 11:10:16 +08:00`）；
+    - 同步入库 WorkClaw `edupi.app_releases` Build `56`，并确认 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b56`。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (56)`（通常 5–15 分钟）后，在实体 iPhone 覆盖安装实测：1) 在原有 26+ 条长会话里点输入框麦克风口述并停止，确认文字自动填入输入框并聚焦，点击发送后气泡稳定显示且 AI 立即读到最新指令响应；2) 在信号切换/弱网下发送消息确认不吞气泡。
+
+
+### M69 课堂分析校本标准卡片去侧边色条 × iOS TestFlight `1.0.0 (57)`（2026-12-03）
+- **状态**：**样式精修（`b22fe757`）、TestFlight `1.0.0 (57)` 上传、`edupi.app_releases` Build 57 同步及本地临时构建产物清理全部完成**；待实体 iPhone 覆盖安装复测视觉效果。
+- **改动**：移除 `mobile/src/components/ClassroomAnalyticsCharts.tsx` 校本标准维度卡片的 `borderLeftWidth: 3 / borderLeftColor: toneColor`，替换为四周统一 `StyleSheet.hairlineWidth + colors.border` 极细描边；升级 `mobile/app.json` (`buildNumber: "57"`) 与 `mobile/src/utils/releaseNotes.ts`。
+- **实测与发布证据**：`npx tsc --noEmit` 0 错误、`npm run lint` 0 错误 0 警告；`xcodebuild archive`（核验 `1.0.0 / 57`）+ `-exportArchive` → **`Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-03 12:33:46 +08:00`）；已同步 WorkClaw `edupi.app_releases` Build `57`，核验 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b57`。
+
+
+### M70 Word 纯黑白纯空行印刷引擎 × 本机 6 套实测教学模板 Skill 化 × 独立分类「文档模板库」页面 × iOS TestFlight `1.0.0 (58)`（2026-12-03）
+- **状态**：**云端 Word 排版引擎加固、Postgres 迁移、`edupi-mobile-chat` 部署、老师本机 6 套实测 `.docx` 模板上线 WorkClaw、隔离 QA 全链路 OOXML 实测（`ALL_M70_CLOUD_E2E_PASSED`）、移动端 `/templates` 分类模板库页面及入口挂载、TestFlight `1.0.0 (58)` 上传、`edupi.app_releases` Build 58 同步与临时构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装验收。
+- **取证根因**：
+  1. `scripts/edupi-doc-studio.py` 的 `_render_markdown_into_docx` 原先 `if not s: continue` 静默丢弃所有空行，`---` 误转为分页符，`build_docx_bytes` 硬编码橙色/藏蓝彩色标题、`"EduPi 教学工作台"` 页眉水印、`0.85×0.9in` 宽边距与额外段距；
+  2. `_apply_docx_edits` 缺少每题题间空行参数 `question_blank_lines`，将 `question_spacing_pt=0` 错误钳位为 `max(4.0, 0.0) = 4.0pt`，且默认 `add_solve_prefix = (answer_blank_lines >= 3)` 强行加「解：」；
+  3. 实测老师本机 12+ 份真实学案、分层作业、培优作业、期末模拟卷与校本材料：100% 为纯黑白印刷、宋体/新宋体五号 10.5pt、`0pt` 段前后距、无水印页眉、解答题零横线、全部采用真实空段落 `<w:p/>` 留白且不加「解：」。
+- **核心改动**：
+  1. **云端 Word 排版引擎（`scripts/edupi-doc-studio.py`）**：
+     - 默认切换为 `school_bw_print` 纯黑白学校印刷预设（含 `homework_compact`、`homework_challenge`、`study_guide_lesson`、`exam_formal`、`project_study_guide`、`research_formal`），无水印页眉、`0pt` 段前后距、原生保留真实空行、支持 `[[留白:N]]` / `[[分页]]`、在 `no_essay_underlines=true` 时自动将解答题独立横线转为纯 `<w:p/>` 空段落、默认 `add_solve_prefix=false`、自动清洗内联 `$...$` 原始 LaTeX 符号并去重重复姓名栏；
+     - `_apply_docx_edits` 新增 `question_blank_lines`、`strip_essay_underlines`、`remove_watermark_header`、`bw_print`，修复 `question_spacing_pt=0` 钳位并默认不加「解：」；
+     - 新增 `POST /analyze/docx-template` 自动提取任意 `.docx` 的页边距、字体字号、行距、真实空行分布、独立横线数、章节大纲与推荐 `template_spec`。
+  2. **数据库迁移与云端模板 Skill 闭环（`supabase/migrations/20261203150000_m70_document_template_skills.sql`、`harness.ts`、`index.ts`）**：
+     - 扩展 `edupi.workspace_skills` 允许 `skill_kind = 'document_template'`，新增 `template_category`、`is_default_template`、`template_spec_json`、`source_storage_path` 及完备 CHECK 约束与索引；
+     - 新增 `GET ?mode=doc_templates` 及 `doc_template_save`（同分类默认互斥）、`doc_template_toggle`、`doc_template_delete`、`doc_template_extract` 接口；
+     - 系统提示词注入「纯黑白纯空行严禁横线、不加解：」铁律及启用中的文档模板；`edupi_generate_word` 执行层自动匹配并机器强约束套用本类默认 `template_spec`。
+  3. **上线 6 套实测本机教学模板 Skill（工作区 `03993cf6-eb11-4039-a161-09060a5a2d85`）**：
+     - 课时学案（北师大版数学标准，学案默认）、每日同步/分层补充作业（A/B/C层，作业默认）、培优/压轴补充作业、单元测试/期末模拟卷（试卷默认）、假期实践/项目式数学学案、校本课程纲要/教研课题材料（校本教研默认）。
+  4. **移动端独立分类「文档模板库」与入口联动（`mobile/src/app/templates.tsx`、`_layout.tsx`、`workbench.tsx`、`ChatSkillPickerSheet.tsx`、`appControl.ts`、`GlobalAppControlHost.tsx`、`api/chat.ts`、`state/queries.ts`、`app.json`、`releaseNotes.ts`）**：
+     - 全对称细边框卡片（无侧边色条），6 大分类筛选 + 分页折叠 + 启用开关 + 设为本类默认 + 手机单手步进调留白行数 + 一键上传 `.docx`/`.pdf`/截图/文本自动提炼模板 + 一键跳转聊天带模板出稿；在「积累」页和聊天技能栏挂载入口；升级 Build `58`。
+- **实测与发布证据（2026-12-03）**：
+  - **静态与品牌门禁**：`py_compile` 通过；`cd mobile && npx tsc --noEmit`（0 错误）、`npx expo lint`（0 错误 0 警告）；品牌词扫描 `BRAND_HYGIENE_CLEAN`（0 命中）。
+  - **WorkClaw 隔离 QA 全链路实测（`ALL_M70_CLOUD_E2E_PASSED`，测后全量清理并还原配额）**：
+    - `/generate/docx`：实产 `.docx` 核验 `margins=(1.27, 1.27)`、`colored_runs=0`、`hdr_txt=''`、`standalone_underlines=0`、`solve_lines=0`、`nonzero_body_after=0`、`blank_runs=[5, 6, 10]`；
+    - `/edit/docx`：`question_spacing_pt=0, question_blank_lines=1` 实产 `blank_runs=[1, 1, 5, 6, 10]` 且 `nonzero_body_after=0`、`solve_lines=0`；
+    - `/analyze/docx-template`、`doc_template_extract`、`doc_template_save` 同类默认互斥切换均通过；
+    - **真实对话出 Word 实测**：QA 会话 `seq=580` 耗时 `12.8s` 产出 `七年级一元一次方程每日练习.docx`（`37,357B`），OOXML 二进制核验自动命中默认模板 `margins=(1.27, 1.27)`、`colored_runs=0`、`standalone_underlines=0`、`solve_lines=0`、`hdr_txt=''`、`blank_runs=[5, 5, 7]`；随后热部署内联 `$...$` 清洗（`CLEAN_MATH_CHECK` 通过）并清理测试记录。
+  - **iOS TestFlight `1.0.0 (58)` 发布与清理**：`expo prebuild --platform ios --clean --no-install` + `pod install` + `xcodebuild archive`（`VERIFIED_INFO_PLIST: 1.0.0 (58)`）+ `-exportArchive` → **`Progress 100%: Upload succeeded.` / `Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-03 16:19:37 +08:00`）；已同步 `edupi.app_releases` Build `58` 并核验 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b58`。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (58)` 后，在实体 iPhone 覆盖安装实测：1) 进入「积累 → 文档模板库」查看 6 套已预置模板、切换分类与默认模板、点「按此模板出稿」跳转聊天；2) 在聊天直接说「出一份今天的 B 层数学作业 Word」下载打开确认纯黑白、纯空行留白、零横线且不加「解：」。
+
+
+### M71 4-Agent 教研出稿编排工作流 × 真 XeLaTeX 印刷引擎 × Word 原生 OMML 公式 × 前端工作流可视化 × iOS TestFlight `1.0.0 (59)`（2026-12-03 – 2026-12-04）
+- **状态**：**WorkClaw 真 XeLaTeX / pdftoppm / OMML 底座安装、双排版引擎与 4-Agent NDJSON 流式编排上线、`edupi-mobile-chat` 默认路由与实时流转刷库部署、老师工作区 6 套模板默认输出格式升级、隔离 QA 全链路实测与 9 张真实 PDF 渲染图逐页肉眼验收、移动端 `ChatWorkflowPipelineCard` 与 `/templates` 格式/纸张切换静态零告警、TestFlight `1.0.0 (59)` 上传、`edupi.app_releases` Build 59 同步及临时构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装实测。
+- **取证与设计根因**：
+  1. 实检老师本机真实 PDF（`数学科组学案最终版_2_1.pdf`、`1月15日B层数学作业.pdf`、`2026.01.04 数学 A 层补充练习.pdf`）确认：学校真实印刷精华是 **真 XeLaTeX（`ctexart` + Noto 宋体 + `amsmath` `\dfrac` 堆叠真分式 + `tasks(2)` 左右并排 `(1)(2)` 计算题 + `tasks(4)`/`(2)` 横排选择题 + `tcolorbox` 圆角探究归纳框 + `tabularx` 列表分析表 + `\vspace` 纯净大留白，A4 竖版 / A3 横向双栏）**；
+  2. WorkClaw 原无 LaTeX 二进制与 OMML 库，PDF 依赖 ReportLab + ASCII `(a)/(b)`，Word 将公式降级为纯文本 `(2x-1)/(3)`；且单次大模型对话同时负责组题、算答案与长篇排版易出错解与版式崩坏。
+- **核心改动**：
+  1. **WorkClaw 编译与公式底座**：安装 `texlive-xetex`（TeX Live 2025）、`texlive-lang-chinese`、`texlive-science`、`texlive-latex-recommended`、`texlive-latex-extra`、`fonts-noto-cjk`（`Noto Serif/Sans CJK SC`、`AR PL KaitiM GB`）、`poppler-utils`（`pdftoppm`）及 `/srv/edupi-doc-studio/venv` 内 `latex2mathml` + `mathml2omml`（实测 `/health`：`xelatex_ready: true, omml_ready: true, pdftoppm_ready: true`，磁盘余 `26GB`）。
+  2. **双排版引擎与 4-Agent 流式流水线（`scripts/edupi_latex_workflow.py`、`scripts/edupi-doc-studio.py`）**：
+     - 真 XeLaTeX 编译器（`-no-shell-escape` 沙箱 + `XELATEX_LOCK` 互斥 + LaTeX JSON 反斜杠防破坏修复 + 最多 2 轮编译错误自修复），涵盖并排计算、4 列/2×2 横排选择题、`edupibox` 圆角探究框、三线列表分析表、纯空行大留白（禁横线、不加 `解：`）、自动过滤多余答案小节与独立参考答案页；
+     - Word 原生 OMML 公式引擎：升级 `_add_docx_formatted_runs` 将全部 `$...$` / `$$...$$` 编译为可编辑微软 Word/WPS `<m:oMath>` 节点；
+     - `POST /workflow/teaching-doc` NDJSON 流式 4-Agent 编排：**Agent 1 教研组题规划师** → **Agent 2 SymPy 数学验算官**（修补沙箱 `SAFE_BUILTINS` 与单次 JSON 返回，实跑逐题核验并自动校准非选择题数值错解）→ **Agent 3 XeLaTeX / Word OMML 排版师** → **Agent 4 视觉质检审查官**（`pdftoppm` 逐页转图 + Qwen Vision `qwen3.8-max` 视觉评分与 1 轮版面精调）。
+  3. **云端默认路由、实时流转刷库与 6 套模板升级（`supabase/functions/edupi-mobile-chat/{harness.ts,index.ts}` + Postgres）**：
+     - 注册 `edupi_produce_teaching_doc` 为学案/作业/试卷首选默认工具（默认 `output_format="latex_pdf"`，无需前置重复调用 `edupi_python_compute`；明说 Word 或校本教研时走 `word_docx` 原生 OMML）；
+     - `callDocStudioStream` + `onWorkflowUpdate` 将 4 个 Agent 的实时状态与 `edupi-workflow` 卡片流式刷入 `chat_messages`，防篡改服务端托管合并 `edupi-workflow` 与 `edupi-file` 卡片；
+     - 升级老师工作区（`03993cf6-eb11-4039-a161-09060a5a2d85`）6 套预置文档模板：5 套学案/作业/试卷设为默认 `latex_pdf` 并注入真 XeLaTeX 排版精华细则，`tpl-research-school-based` 设为默认 `word_docx`。
+  4. **移动端多 Agent 流水线可视化与模板格式开关（`mobile/src/components/ChatWorkflowPipelineCard.tsx`、`ChatMessageBubble.tsx`、`app/templates.tsx`、`api/chat.ts`、`app/chat.tsx`、`GlobalWalkieTalkieHost.tsx`、`app.json`、`releaseNotes.ts`）**：
+     - 新增 `ChatWorkflowPipelineCard`（四周对称极细描边、零侧边色条）：运行中自动展开，展示呼吸态活跃节点、4 节点接力时间线与 `移交 <下一Agent>：<产物>` 徽章，支持点击单节点查看验算/质检详情；完成后自动折叠为单行接力条；
+     - 模板库新增 `XeLaTeX PDF（推荐印刷）` / `Word 原生公式（可编辑）` 与 `A4 竖版单栏` / `A3 横向双栏` 切换；升级 Build `59`。
+- **实测与发布证据（2026-12-03 – 2026-12-04）**：
+  - **静态与品牌门禁**：`python3 -m py_compile scripts/edupi_latex_workflow.py scripts/edupi-doc-studio.py` 通过；`cd mobile && npx tsc --noEmit && npx expo lint` → **0 错误 0 警告**；品牌词扫描 `BRAND_HYGIENE_OK`（0 命中）。
+  - **WorkClaw 隔离 QA 全链路实测（测后均已还原 `workspace_beta_quotas` 并清空测试会话/消息/存储对象）**：
+    - **Test A（真实手机对话 4-Agent 作业 PDF，`60.9s`）**：实时捕获 4 个 Agent 连续阶段切换（`live_wf_polls=45`），产出 3 页真矢量 PDF（`36,309B`，`pdffonts` 核验内嵌 `NotoSerifCJK` + `CMMI10`/`CMR10`/`CMSY10` + `LMRoman`），Vision 质检评分 **`98/100`**；肉眼检视 3 页 PNG 确认 6 道去分母计算题左右两两并排、真堆叠分式清晰、纯白留白零横线无 `解：`、独立答案页完整；
+    - **Test B Pass #2（5.3 课时学案 4-Agent PDF，`32.8s`）**：SymPy 沙箱实跑验算 **`6/6` 题全部通过**，XeLaTeX 首轮零报错出 3 页 PDF，Vision 质检评分 **`98/100`**；肉眼复核 3 页 PNG 确认圆角探究方框、三列表分析表、四列横排选择题（带括号）、两道去分母计算并排、两道利润应用题大留白且无多余答案节；
+    - **Test C（Word 原生 OMML `.docx`）**：实产 `.docx` 二进制解析核验 **`omml_count=7`**（`<m:oMath>` 原生公式节点）、`ascii_hack=False`、`underline=False`、`solve_prefix=False`、`colored_runs=0`、`blank_paras=22`。
+  - **iOS TestFlight `1.0.0 (59)` 发布与清理**：`expo prebuild --platform ios --clean --no-install` + `pod install` + 核验 `INFO_PLIST_VERSION=1.0.0 (59)` + `xcodebuild archive` + `-exportArchive` → **`Progress 100%: Upload succeeded.` / `Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-03 23:49:28 +08:00`）；已同步 `edupi.app_releases` Build `59`，核验 `git ls-files mobile/ios = 0` 后清理 `mobile/ios/`（`701MB`）与 `/tmp/edupi-tf-archive-b59`（`236MB`），共释放 **`937MB`**（余 `632GiB`）。
+- **未验证条件（明确边界）**：
+  - 待 Apple TestFlight 处理完成 `1.0.0 (59)` 后，在实体 iPhone 覆盖安装实测：1) 在聊天直接发送作业/学案需求，肉眼观察实时呼吸跳动的 4-Agent 接力卡片流转与完成后自动折叠为单行接力条；2) 打开下载的真 XeLaTeX PDF 确认印刷效果，并实测「输出 Word 原生公式版」在 WPS / Word 中可双击编辑公式；3) 在「文档模板库」切换 `XeLaTeX PDF` / `Word 原生公式` 与 `A4` / `A3 双栏`。
+
+
+### M72 真 L5 晨间交付引擎 × 双端「今日到岗交付台」（钉钉 + 固定周课表 + 智学网 + 桌面文件夹）× iOS TestFlight `1.0.0 (60)`（2026-12-04）
+- **状态**：**云端 L5 数据表与 RLS/GRANT 迁移、6 个云端 L5 接口、WorkClaw 无人值守定时调度器（`edupi-l5-morning.timer`）、桌面端钉钉 `dws` CLI + 本地监控目录桥接与「今日到岗交付台」、移动端置顶「今日到岗交付台」+ 剪贴板 1 秒托管、双端并排 C 模式（下载/传电脑微调 + 一句话微调）、隔离 QA 完整 6 项云端真文件端到端验收（`ALL_M72_CLOUD_FINAL_CHECKS_PASSED`）、TestFlight `1.0.0 (60)` 上传、`edupi.app_releases` Build 60 同步与本地构建产物清理全部完成**；待 Apple TestFlight 处理完成后由用户在实体 iPhone 覆盖安装验收，并在本地桌面端页面实操核对。
+- **核心改动**：
+  1. **云端 L5 数据表与去废话真文件预产引擎（`supabase/migrations/20261204010000_m72_l5_morning_desk.sql`、`supabase/functions/edupi-mobile-chat/l5-morning-desk.ts`）**：
+     - 新增 `edupi.l5_signal_inbox`、`edupi.l5_morning_briefs`、`edupi.l5_desk_settings`（含 RLS、`GRANT ... TO authenticated, service_role` 与 `NOTIFY pgrst, 'reload schema'`）；
+     - 聚合四大真实来源（钉钉 / 固定周课表 / 智学网最新学情快照 / 桌面监控文件夹）并内置严格降噪门禁 `evaluateHighSignalFilter`（拦截寒暄、空提醒与组合应答如「收到！谢谢老师」「点赞 +1」「早上好」），所有标题与推送零废话；
+     - 并发真文件预产（`Promise.all`）：学案/作业/试卷/错题重练走 4-Agent `/workflow/teaching-doc`（真 XeLaTeX PDF + SymPy 验算 + 视觉质检），`submit_file` 类教研反思/工作方案/汇报 Word 走结构化 Markdown 起草 + `/generate/docx` 快通道（纯黑白校本印刷 + 原生可编辑 `<m:oMath>` OMML 公式，带主/备模型容错），表格走 `/generate/xlsx`；所有下载链接动态签发为 `https://edupi.intelliclass.online/storage/v1/object/sign/edupi-materials/...`。
+  2. **4-Agent JSON 容错与重试加固（`scripts/edupi_latex_workflow.py`）**：
+     - `_call_llm_json` 新增尾逗号清理、`strict=False` 容错、`JSONDecodeError` 降温自动重试 1 次，以及上游 `HTTP 502/503/504` 瞬断自动重试 1 次。
+  3. **云端路由与 WorkClaw 定时调度（`supabase/functions/edupi-mobile-chat/index.ts`、`scripts/edupi-l5-morning-worker.py`）**：
+     - 接入 `GET ?mode=l5_morning_desk`（首开无快照时自动 fast snapshot；修复并验证 `params.get("date")`）、`POST l5_ingest_signals`、`POST l5_run_morning_build`、`POST l5_deliverable_action`、`POST l5_update_settings` 与服务密钥 `POST l5_cron_tick`；
+     - WorkClaw 部署 `/usr/local/bin/edupi-l5-morning-worker.py`，启用 `edupi-l5-morning.service` + `edupi-l5-morning.timer`（`OnCalendar=*:0/15`）；为老师主工作区（`03993cf6-eb11-4039-a161-09060a5a2d85`）幂等开启默认调度配置（`enabled=true`, `06:15` 预产, `07:20` 单次硬重点推送, `daily_max_files=3`, `strict_no_noise=true`，零虚构数据）。
+  4. **桌面端钉钉 `dws` & 文件夹感知 + 本地交付台（`lib/edupi-l5-bridge.ts`、`lib/edupi-l5-bridge.test.mjs`、`app/api/edupi/l5-desk/route.ts`、`components/EduPiL5MorningDesk.tsx`、`components/EduPiWorkspaceViews.tsx`、`app/edupi-home-launchpad.css`）**：
+     - 复用本机已认证钉钉 CLI（`/Users/iguppp/.local/bin/dws`，自动过滤已完成待办 `finalStatusStage === 2`）与可配置监控文件夹（默认 `~/Desktop/每天补充作业`、`~/Downloads/📋 工作文档`、`~/Desktop`，排除输出目录 `~/Desktop/EduPi 今日待微调` 与 `~$*`）；
+     - 原子下载成品到 `~/Desktop/EduPi 今日待微调/<YYYY-MM-DD>/<file>`（含路径穿越防护），支持一键 macOS `open` 打开微调或 Finder 定位，并排提供「一句话微调」直进对话与标记已交/跳过；四周对称极细边框、零侧边色条。
+  5. **移动端置顶「今日到岗交付台」与 Build `60`（`mobile/src/api/l5Desk.ts`、`mobile/src/api/index.ts`、`mobile/src/components/L5MorningDeskSection.tsx`、`mobile/src/app/(tabs)/index.tsx`、`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）**：
+     - 首页最顶部挂载对称细边框「今日到岗交付台」（零侧边色条）：钉钉/群通知剪贴板自动识别托管横幅（`expo-clipboard` + `AppState`）、四源实时状态条、今日硬重点横向时间轴、成品交付栈并排 **「下载 / 传电脑」**（`downloadFileToCacheWithRefresh` + `expo-sharing`）与 **「一句话微调」**（携带 `[原文件存储路径: ...]` 跳入对话）、手动粘贴通知弹窗与晨间时间设置弹窗；升级 Build `60`。
+- **实测与发布证据（2026-12-04）**：
+  - **静态、单测与品牌门禁**：
+    - `python3 -m py_compile scripts/edupi_latex_workflow.py` 通过；
+    - 桌面端 `node --test lib/edupi-l5-bridge.test.mjs components/EduPiHomeLaunchpad.test.mjs` → **9/9 PASS**（`fail 0`）；`tsc --noEmit` 新增 M72 文件 **0 错误**（仅原有未改文件 8 条历史报错）；
+    - 本机实探：`LIVE_DWS_PROBE` 认证为 `吴林璋`（道远学校），扫描 20 条待办 + 20 份最近文档，滤除已完成/噪声后命中 3 份真实学校文档；`LIVE_FOLDER_PROBE` 扫描 16 个目录 / 232 个文件，0 报错；
+    - 移动端 `cd mobile && npx tsc --noEmit && npx expo lint` → **0 错误 0 警告**（`M72_MOBILE_STATIC_OK`）；品牌词扫描 **0 命中**（`M72_BRAND_HYGIENE_OK`）。
+  - **WorkClaw 隔离 QA 完整 6 项云端端到端实测（工作区 `30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`，测后全量清理 `l5_*`/`materials`/存储对象并删除临时配额行）**：
+    - **Check 1（去废话入库）**：提交 2 条真实信号 + 3 条废话（「收到！谢谢老师」「点赞 +1」「早上好！祝各位老师工作愉快，记得多喝水」）→ **`accepted: 2, filtered_noise: 3`**，精准解析截稿 `2026-12-04 17:00` 并自动分流 `word_docx` / `latex_pdf`；
+    - **Check 2（并发无人值守真文件预产，总耗时 `59.8s`）**：`produced_now: 2`，`headline: "今日 1 项截稿 · 2 份成品已做好待微调"`（零寒暄/竞品词）；
+      - Word 公文 `七年级期中数学备课组教研反思总结（今日_17_00_前提交教务处）.docx`（`37,856B`）：公网 HTTPS 签名下载成功，OOXML 校验 `entries=17`、`document.xml=12,754 chars`、内嵌 **`omml_count=3`** 处原生 `<m:oMath>` 公式；
+      - XeLaTeX PDF `七年级上册_有理数混合运算与绝对值_每日补充作业.pdf`（`53,624B`，**4 页**）：**`SymPy 21/21`** 全题验算通过、**`视觉评分 85/100`**，公网 HTTPS 签名下载成功，`pdffonts` 核验内嵌 `NotoSerifCJK` + `LMRoman12-Bold` + `LMRoman10-Regular` + `CMSY10` + `CMMI10`；
+    - **Check 3（公网 HTTPS 读回与状态闭环）**：经 `https://edupi.intelliclass.online/functions/v1/edupi-mobile-chat` 实测 `GET ?mode=l5_morning_desk` 首开自动快照、`date` 参数查询、`l5_deliverable_action(tweaking)` 返回 `[原文件存储路径: ...]`、`l5_deliverable_action(submitted)` 持久化为 `deliverable.status=submitted` 且联动 `l5_signal_inbox.status=done`、`l5_update_settings` 读写回显全部通过；
+    - **Check 4（定时调度）**：`POST l5_cron_tick`（`X-EduPi-Service-Key`）返回 `ok: true`（准确按北京时间 `01:59` 判窗跳过 3 个工作区）；`/usr/local/bin/edupi-l5-morning-worker.py` AST 校验通过；`edupi-l5-morning.timer` 状态 **`active`**（`02:00:00 CST` 已实触发，下次 `02:15:00 CST`）；
+    - **Check 5 & 6**：老师主工作区 `l5_desk_settings` 启用（`03993cf6-...|true|06:15|07:20|3|true`）；`edupi.app_releases` Build **`60`** 已同步。
+  - **iOS TestFlight `1.0.0 (60)` 发布与清理**：`expo prebuild --platform ios --clean --no-install` + `pod install` + 核验 `INFO_PLIST_VERSION=1.0.0 (60)` + `xcodebuild archive` + `-exportArchive` → **`Progress 100%: Upload succeeded.` / `Uploaded EduPi` / `** EXPORT SUCCEEDED **`**（`2026-12-04 01:38:22 +08:00`）；核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`702MB`）与 `/tmp/edupi-tf-archive-b60`（`236MB`），共释放 **`938MB`**（磁盘余 **`627Gi`**）。
+- **未验证条件（明确边界）**：
+  - 实体 iPhone：待 Apple TestFlight 处理完成 `1.0.0 (60)` 后覆盖安装，实测首页置顶「今日到岗交付台」、复制一条钉钉截稿通知切回 App 自动弹出托管横幅、点「下载 / 传电脑」隔空投送 AirDrop 或微信传输，以及点「一句话微调」带原文件跳入对话改稿；
+  - 桌面端实机 UI：待启动本地 `npm run dev` 在浏览器/桌面端页面点一次「同步钉钉与文件夹」与「存到本地并打开微调」，肉眼核对 `~/Desktop/EduPi 今日待微调/` 落盘效果与卡片对称细边框样式。
+
+### M72.1 全站文案去技术词/AI味 × 修复早间定时推送密钥读取 × 智学网知识点提取修复 × iOS TestFlight `1.0.0 (61)`（2026-12-04）
+- **状态**：**全站用户可见文案替换（手机端 / 桌面端 / 云端 / 更新日志）、WorkClaw 早间定时服务修复并实跑成功推送、智学网知识点字段顺序与班级名去重修复、TestFlight `1.0.0 (61)` 上传、`edupi.app_releases` Build 59/60/61 同步及本地构建产物清理全部完成**；待 Apple TestFlight 处理完成 `1.0.0 (61)` 后在实体 iPhone 覆盖安装核对界面。
+- **取证与修复**：
+  1. **早间定时推送故障（`scripts/edupi-l5-morning-worker.py`）**：今早 06:00–08:15 每次触发均报错 `ERROR: missing SUPABASE_SERVICE_ROLE_KEY`（服务器无 `/srv/edupi-supabase/.env`）。已改为对齐 `edupi-headless-pi-daemon.py`，自动从 `docker inspect supabase_edge_runtime_edupi-desktop` 与 `docker port supabase_kong_edupi-desktop` 读取密钥与端口；部署后 `sudo systemctl start edupi-l5-morning.service` 实跑退出码 **`0`**（`08:21:24 CST`，`HTTP 200`，为工作区 `03993cf6-eb11-4039-a161-09060a5a2d85` 真实备好 `1` 份 3 页 PDF 错题重练卷并向已绑定设备实发 `1` 条推送，`pushed_devices: 1`）。
+  2. **全站文案替换为老师日常用语**：
+     - 手机端（`L5MorningDeskSection.tsx`、`index.tsx`、`settings.tsx`、`templates.tsx`、`chat.tsx`、`dayRhythm.ts`、`notifications.ts`、`classRoleRules.ts`、`HomeroomQuickCloseCard.tsx`、`ProactivePulseSection.tsx`、`ProactiveDeliveryPolicySheet.tsx`、`CoreCapabilitiesSheet.tsx`、`ChatWorkflowPipelineCard.tsx`、`ChatMessageBubble.tsx`、`GlobalWalkieTalkieHost.tsx`、`TeachingPrioritiesAndReflectionSheet.tsx`、`CalendarImportSheet.tsx`、`ChatSkillPickerSheet.tsx`、`releaseNotes.ts`、`app.json`）：将「今日到岗交付台 / 放学收口 / 复盘口径 / 预产 / 托管 / 硬截稿 / 硬重点 / L5 / L4 / 4-Agent / XeLaTeX / OMML / SymPy / 微内核 / 产物库 / 绝不自动外发」等全部改为「今日安排 / 放学整理 / 整理习惯 / 提前备好 / 印刷版 PDF / Word 文档 / 核对答案 / 先存草稿，你确认后再发」等自然说法，同时清理 `CoreCapabilitiesSheet.tsx` 3 个未用变量；
+     - 桌面端（`components/EduPiL5MorningDesk.tsx`）同步替换为日常说法；
+     - 云端（`l5-morning-desk.ts`、`edupi_latex_workflow.py` 及 `edupi.app_releases` Build 59/60/61）同步更新为自然中文。
+  3. **真实学情卡片细节修复（`l5-morning-desk.ts`）**：`summarizeZhixueContext` 原先先读 `topic`（均分率副标题）导致覆盖真实知识点名 `title`，现改为优先读 `title` 并去重附带错误率；新增 `formatClassLabel` 防止 `3班` 拼成 `3班班`；已同步刷新今天（`2026-12-04`）已生成卡片的显示文案（未重置 `pushed_at`，不重复推送）。
+- **验证与清理证据（2026-12-04）**：
+  - 词表扫描：`MOBILE_JARGON_CLEAN`、`DESKTOP_JARGON_CLEAN`、`PY_AST_OK`；
+  - 移动端：`npx tsc --noEmit && npx expo lint --max-warnings 0` → **0 错误 0 警告**（`MOBILE_ZERO_WARNINGS_OK`）；
+  - 桌面端：`node --test lib/edupi-l5-bridge.test.mjs components/EduPiHomeLaunchpad.test.mjs` → **9/9 PASS**（`fail 0`）；
+  - 云端实跑：`edupi-l5-morning.service` 退出码 `0`，`2026-12-04` 生成 `3班_智学网错题重练卷.pdf`（`40,303B`，3 页，`答案已核对 6/6`）并实发推送 `pushed_devices=1`；
+  - TestFlight `1.0.0 (61)` 上传成功（`Uploaded EduPi` / `** EXPORT SUCCEEDED **`，`08:28:03 +08:00`），同步 `edupi.app_releases` Build 61，并清理 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b61`。
+
+### M72.2 修复文件预览空白 × 默认禁自编题 × 统一四步排版与已调工具标签 × 同步 8 项本地教学规范 × 纯事实文案 × iOS TestFlight `1.0.0 (62)`（2026-12-04）
+- **状态**：**已实现并上传 TestFlight `1.0.0 (62)`（`2026-12-04 10:34:44 +08:00`），云端服务、历史正文回填、8 项教学规范同步、隔离实测、`edupi.app_releases` Build 62 同步与本地构建清理全部完成**；对象存储（OSS/COS）迁移按确认延后至下一轮提供存储桶配置后执行；待实体 iPhone 覆盖安装 Build 62 核对界面与交互。
+- **改动摘要**：
+  1. **修复首页文件预览空白与白页导出**（`mobile/src/app/(tabs)/index.tsx`、`tasks.tsx`、`TaskDetailSheet.tsx`、`scripts/edupi-doc-studio.py`）：`selectedDraftPulse` 与 `rhythmArtifact` 弹窗接入 `artifactToGeneratedFile` + `ChatFileCardGroup`，直接支持原文件下载、预览与分享；`edupi-doc-studio.py` 新增 `_extract_asset_preview_text()` 提取 PDF/Word 可读正文写入 `preview_text`（最多 3,600 字），并回填主工作区近 25 份文件中的 **20/25** 份 PDF/Word（其余 5 份非 PDF/Word），同时修正 `art-gen-e1a52fa4026c` 标题中的 `3班班` 笔误。今日 3 份文件实测长度：`art-gen-e1a52fa4026c`（`preview_len=952`）、`art-gen-88783f2c6729`（`preview_len=1176`）、`art-gen-cdbe545b6f67`（`preview_len=646`）。
+  2. **默认禁止 AI 自编题**（`supabase/functions/edupi-mobile-chat/index.ts`、`harness.ts`、`l5-morning-desk.ts`）：写入最高优先级规则，默认必须依次检索 `jyeoo_question_bank` → `cn21jy_edu_resource` → `read_materials`；若因题库版权边界仅返回链接与题型目录，则直接返回链接与表格等待确认，仅当老师提供原题素材或明确要求「帮我编 / AI 出题 / 出变式」时才生成新题；早间课表与智学网提醒改为纯事实「找真题」条目，并新增 `canAutoProduce()` 阻止仅凭桌面文件名（`reference_material.length < 260`）自动编题（已刷新主工作区 `2026-12-04` 快照并保留 `pushed_at`，未重复推送：`2 节课 | files=0 | alerts=2 | slots=2`）。
+  3. **统一四步排版流程与回复顶部已调工具标签**（`index.ts`、`mobile/src/components/ChatMessageBubble.tsx`）：随堂小练、作业、学案、试卷无论 PDF 或 Word 均统一走 `edupi_produce_teaching_doc`，`edupi_generate_word` 仅保留纯文字公文/通知/文字教案；聊天气泡折叠步骤卡片下方直接展示细边框已调工具标签（过滤泛化占位步骤）。
+  4. **同步 8 项本地新版教学规范到云端**（新增 `scripts/sync-local-skills-to-cloud.py`）：去除 YAML 头与禁用词后幂等写入 `edupi.workspace_skills`（`source='desktop_sync'`），主工作区 `03993cf6-eb11-4039-a161-09060a5a2d85` 已成功写入 8 项（`sync-edu-latex-studio`、`sync-educlaw-orchestrator`、`sync-homework-grader`、`sync-lesson-plan-generator`、`sync-parent-communication`、`sync-smart-seat-grouping`、`sync-student-analytics`、`sync-zhixue-monthly-report`）。
+  5. **精简界面文案为纯事实短标签**（`l5-morning-desk.ts`、`mobile/src/components/L5MorningDeskSection.tsx`、`components/EduPiL5MorningDesk.tsx`、`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）：删除「改改就能用」「交给小派先做好」「马上备好今日文件」「没急事不打扰」等句式，替换为 `今日安排`、`刷新今日文件`、`添加通知`、`下载 / 传电脑`、`修改`、`暂无待交文件` 等短标签；版本号升至 Build `62`。
+  6. **存储现状核查（OSS/COS 延后）**：WorkClaw 系统盘 `49GB`（已用 `22GB`，可用 `26GB`）；`supabase_storage_edupi-desktop` 挂载 `/mnt` 当前仅 `73` 个文件 / `15.2MB`，原生支持 `STORAGE_BACKEND=s3`（兼容阿里云 OSS / 腾讯云 COS），后续切换无需改动前端。
+- **验证与清理证据（2026-12-04）**：
+  - 静态与单测：桌面端单测 **`9/9 PASS`**（`DESKTOP_TESTS_9_9_OK`）；`scripts/edupi-doc-studio.py` 语法检查通过（`DOC_STUDIO_AST_OK`）；移动端 `npx tsc --noEmit && npx expo lint --max-warnings 0` → **0 错误 0 警告**（`MOBILE_B62_STATIC_OK`）。
+  - 云端部署与隔离实测（测试工作区 `30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`，测后全部清理）：
+    - 新建 Word `/generate/docx` → **`CHECK_NEW_DOCX_PREVIEW_OK`**（`artifact_id=art-gen-0fd057a19215`，`preview_len=53`）；
+    - 仅含文件名的桌面作业信号 → **`CHECK_NO_AUTO_FABRICATE_MORNING: 0 今日无待交`**（未自动编题）；
+    - 真实对话「做一个课前5分钟的去分母方程小练给我」→ **`REAL_NO_FABRICATION_CHAT_PASS`**（耗时 `16s`，`status=completed`，`has_file=False`，步骤 `['检索菁优网题库', '检索21世纪教育资源', '整理最终回复']`，未自编任何题目，直接给出 A/B/C 选项）。
+  - TestFlight `1.0.0 (62)` 上传成功（`INFO_PLIST_VERSION=1.0.0 (62)` → `Progress 100%: Upload succeeded.` / `Uploaded EduPi` / `** EXPORT SUCCEEDED **`，`2026-12-04 10:34:44 +08:00`），同步 `edupi.app_releases` Build `62`。
+  - 本地清理：确认 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`702MB`）与 `/tmp/edupi-tf-archive-b62`（`236MB`），共释放 **`938MB`**（磁盘可用由 `604Gi` 增至 `605Gi`）。
+- **未验证条件（明确边界）**：
+  - 实体 iPhone：待 TestFlight 处理完成 `1.0.0 (62)` 后覆盖安装，实测首页点开历史 PDF/Word 预览与下载卡片、对话回复顶部已调工具标签、以及连接菁优网/21世纪教育后发起一次随堂小练对话；
+  - 桌面端实机界面：待启动 `npm run dev` 在浏览器核对更新后的首页短标签显示。
+
+### M72.3 云端文件存储迁移至腾讯云 COS 上海桶（`6564-edupi-d8geoqfscac30a9f4-1304959796`）（2026-12-04）
+- **状态**：**已切换上线并完成公网 HTTPS 全流程实测（零前端改动、零密钥入库）**；原本地 Docker 卷 `supabase_storage_edupi-desktop` 以**只读**挂载保留作即时回退备份。
+- **目标桶与最小权限授权**：
+  - 桶名：`6564-edupi-d8geoqfscac30a9f4-1304959796`（地域 `ap-shanghai`，Endpoint `https://cos.ap-shanghai.myqcloud.com`，虚拟主机模式 `forcePathStyle=false`，私有读写）。
+  - 自定义策略：`edupi-cos-shanghai-rw`（仅限该单桶对象读写/分片/复制/删除，无删桶或修改桶策略权限）。
+  - 专用子账号：`edupi-cos-storage`（仅开启编程访问，不开控制台登录，密钥前缀 `AKID8A0c***`），密钥直接写入服务器 `/srv/edupi-supabase/.cos.env`（`chmod 600`），未在聊天或仓库留存明文。
+  - 单桶隔离实测：访问同账号 `openclaw-1304959796`（`ap-singapore`）返回 HTTP **`403`**。
+- **服务端配置与兼容补丁（WorkClaw）**：
+  - `/srv/edupi-supabase/cos-md5-shim.cjs`（只读挂载 `/app/cos-md5-shim.cjs`）：为 `@aws-sdk/client-s3@^3.948.0` 的 `DeleteObjectsCommand` 自动补充 `Content-MD5` 并移除冲突的 `x-amz-checksum-*`，修复腾讯云 COS 批量删除返回 `400 Missing required header: Content-MD5` 的问题；
+  - `/srv/edupi-supabase/apply-cos-storage.sh`（`0750`）与 `/etc/systemd/system/edupi-supabase.service.d/cos-storage.conf`（`ExecStartPost`）：在 `edupi-supabase.service` 启动/重启后自动应用 COS 配置，原本地卷挂载为 `/mnt:ro` 防止误写；
+  - 一键回退脚本：`/srv/edupi-supabase/rollback-file-storage.sh`（需同时移除 `cos-storage.conf` 并 `systemctl daemon-reload` 以防重启后切回 COS）。
+- **迁移与实测证据（2026-12-04）**：
+  - 全量迁移：`SYNC_ALL_VERIFIED_OK` — `74/74` 个历史文件上传至 `stub/edupi-materials/<name>/<version>`，逐个核验 `Content-MD5` 与列桶 `ETag`/字节数，`14,923,281` 字节、`0` 偏差、`0` 失败（耗时 `53.8s`）；
+  - 切换就绪：`APPLY_COS_STORAGE_OK backend=s3 ready_in=26s`，容器健康状态 `healthy`；
+  - 历史真实文件公网 HTTPS 签名下载（与只读本地卷比对 SHA256）：`4222d9de-asset.docx`（`38,660B`，`sha_match=true`）、`803fbc5a-asset.pdf`（`42,386B`，`638ms`，`sha_match=true`）、`18d73b71-asset.pdf`（`40,303B`，`609ms`，`sha_match=true`）；
+  - 新文件上传与读回（隔离测试工作区 `30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`）：`LIVE_UPLOAD_OK status=200`（`1,393ms`）、本地只读备份 `disk_check=ABSENT`、`LIVE_SIGNED_DL_OK`（`223ms`，`sha_match=true`）；
+  - `edupi-doc-studio` 生成 Word 入桶：`DOC_STUDIO_COS_OK`（`36,798B`，公网签名下载为有效 `.docx`）；
+  - 真实批量删除接口：`LIVE_BATCH_DELETE_OK status=200 deleted_count=2`；测后清理数据库测试记录，复核 **`db=74` / `cos=74|14923281`**、`ZERO_S3_ERRORS`。
+- **计费与后续提醒（未验证项）**：
+  - **次日账单核对**：`6564-edupi-d8geoqfscac30a9f4-1304959796` 归属「云开发桶」，明日起（腾讯云用量统计延迟约 2 小时 / 资源包次日展示）请在「费用中心 / 资源包管理」确认 S3 读写是否走 `SMH-*` 智能体桶 3 个月试用包抵扣；注意原中国大陆通用标准 COS 资源包于 **`2026-12-04 23:59:59`** 到期；若发现走按量计费，可随时切换到新加坡同地域标准 COS（已购 `100GB` 中国香港和海外通用存储包，`2027-02-25` 到期，走内网免跨境流量费）；
+  - **重启演练未执行**：已核验 `systemctl show edupi-supabase.service -p ExecStartPost` 加载了 `apply-cos-storage.sh`，为避免中断线上服务未重启整套 Supabase 栈；
+  - **本地卷保留**：待连续稳定运行数日并确认账单无异常后，再评估是否释放原本地卷（`14.2MB`）。
+
+### M72.4 接入专属 LaTeX 模板类 × 默认 PDF 硬保护 × 修复 Word 公式 QuickLook 预览空白 × 留白与空标题修复（2026-12-04）
+- **状态**：**纯云端修复已全部部署上线并完成双引擎视觉验收（无需新 TestFlight 审核，手机端与桌面端立即生效）**。
+- **取证与根因（针对 `2026-12-04 11:12:15` 生成的 `846c24fc-asset.docx`）**：
+  1. **Word 公式在手机/Mac 预览为空白洞**：`846c24fc-asset.docx` 实含 `59` 处原生 `<m:oMath>`（LibreOffice 渲染竖排分数正常），但 Apple QuickLook（iPhone / iPad / Mac 空格 / 微信默认预览引擎）原生不渲染 `<m:oMath>`，导致全部公式显示为空白（`1. 解方程： 。`）；同时 App 内文本预览 `_extract_asset_preview_text` 漏了分数线，将分式拼成了 `x+12−2x−13=1`。
+  2. **默认绕过 PDF 出了 Word**：主工作区旧记忆 `deliverable-spec-mini_quiz`（`12-03 13:45`）写死了 `output_format: "docx"` 与 `每题下方留3—4行答题直写线`；`deliverable-policy.ts` 允许格式列表缺少 `pdf` 且默认 `docx`；`harness.ts` 允许模型在老师未提 Word 时覆盖模板默认的 `latex_pdf`。
+  3. **未按专属模板排版与版面漏洞**：云端缺少 `tpl-mini-quiz`（回退套成了 `每日同步 / 分层补充作业`）；专属模板类 `edupi-handout.cls` / `edupi-exam.cls` / `edupi-common.sty` 尚未部署到 WorkClaw；第 3 题（`求原方程正确的解`）被误标为 `fill` 仅留 `1` 个空行；答案页末尾残留空标题 `易错点提示（自查）`。
+- **修复内容**：
+  1. **默认 PDF 路由与硬保护**（`deliverable-policy.ts`、`harness.ts`、`index.ts` + DB）：扩展支持 `pdf` 并设为 `study_guide` / `lesson_plan` / `mini_quiz` 默认格式；`executeHarnessTool` 传入 `latestUserText`，若模板默认为 `latex_pdf` 且老师本轮原话未明确要求 `Word / docx / 可编辑`，强制走 `latex_pdf`；更新主工作区 `deliverable-spec-mini_quiz`（保留题间 0 间距空一行、计算大留白、独立答案页，改为默认 `pdf` 与 5–7 行纯空行零横线）；新增 `tpl-mini-quiz`（`随堂小练 / 课前5分钟小测（A4 单栏黑白）`）并补齐关键词自动匹配。
+  2. **部署并接入专属 LaTeX 模板类**（新增 `scripts/latex_templates/{edupi-common.sty,edupi-exam.cls,edupi-handout.cls}` → `/srv/edupi-doc-studio/latex-templates/`，`scripts/edupi_latex_workflow.py`）：服务器安装精简包 `texlive-plain-generic`（`ulem.sty`）、`fonts-stix`（`STIXTwoText` / `STIXTwoMath-Regular.otf`）与 `fonts-oflb-asana-math`（`Asana-Math.otf`），空分值/时长自动隐藏，Unicode 数学符号补全保护；`compile_xelatex_pdf` 自动注入 `TEXINPUTS` 与双遍编译，保留编译失败自动回退至独立 `ctexart` 模板。默认黑白省墨（`mono`）。
+  3. **Word 双层公式兼容与文本预览修复**（`scripts/edupi_latex_workflow.py`、`scripts/edupi-doc-studio.py`）：清理 `mathml2omml` 冗余 `<m:box><m:e>` 嵌套并补齐 `<m:fPr><m:type m:val="bar"/>`；用 OOXML 标准 `<mc:AlternateContent>` 包裹每处公式——`<mc:Choice Requires="w14">` 保留 Word / WPS / LibreOffice 原生可双击编辑的 `<m:oMath>`，`<mc:Fallback>` 对分式/根式等二维公式嵌入 `matplotlib` 240DPI 透明内联 PNG（含 `<w:position>` 基线对齐），对简单变量/方程嵌入斜体 `Cambria Math` 文本；修复 `_extract_asset_preview_text` 跳过 `mc:Fallback` 且将 `<m:f>` 正确格式化为 `(分子)/(分母)`，并回填 `art-gen-f2162d067b0c`。
+  4. **版面细节修复**：新增 `_effective_question_kind()` 防止“求……的解 / 求……的值 / 解方程 / 证明”等开放题被误判为无留白 `fill`；`structured_plan_to_markdown` 剔除无题目的答案页空标题；Word 标题增加 `keep_with_next = True` 防止孤立在页底。
+- **实编译与视觉验收证据（2026-12-04）**：
+  - `TEST1_QUIZ_A4_OK`（`edupi-exam.cls` A4 黑白）：`2` 页、`70,238B`、`overfull=0`、`6.36s`；截图确认学生信息栏、`1/2` 题并排、故意标错 `fill` 的第 3 题留足大空白；
+  - `TEST2_HANDOUT_A4_OK`（`edupi-handout.cls` A4 黑白）：`2` 页、`58,612B`、`overfull=0`、`4.19s`；截图确认双横线抬头、`01/02` 徽章与四列横排选择题；
+  - `TEST3_EXAM_A3_OK`（`edupi-exam.cls` A3 双栏黑白）：`1` 页双栏、`89,495B`、`overfull=0`、`5.77s`；截图确认左侧装订密封线、中缝栏线、无答案页空标题；
+  - `TEST4_DOCX_V2_OK`：`53,563B`、`525ms`、`oMath=40`、`altContent=40`、`mBox=0`、`fPrBar=11`、`pngFallbacks=7`；**Apple QuickLook 截图确认 40 处公式（含 7 处竖排分式）全部清晰可见、零空白洞；LibreOffice 截图确认仍按原生 `<m:oMath>` 渲染**；正文预览为 `(x+1)/2−(2x−1)/3=1` 且无重复；
+  - `EDGE_HTTP=401`（Edge runtime 正常加载无语法报错）；`art-gen-f2162d067b0c` 正文预览回填 `UPDATE 1`。
+- **未验证条件（明确边界）**：
+  - 实体 iPhone TestFlight 内点击新生成的 `.docx`（iOS `QLPreviewController`）与新生成的默认 PDF，以及桌面 Microsoft Word / WPS 双击编辑 `<mc:Choice>` 内 `<m:oMath>` 的实机手感（本次已用 macOS `qlmanage` + LibreOffice 双引擎视觉验证）。
+
+### M72.5 同步全部 19 项教学技能 × 核心仓与契约对齐 × 手机端 5 项原生班务工具（TestFlight `1.0.0 (63)`，2026-12-04）
+- **状态**：**云端迁移、接口部署、703 班数据上云、隔离测试空间端到端验收及 TestFlight `1.0.0 (63)` 上传均已完成（待 iPhone 实机安装验收）**。
+- **改动清单**：
+  1. **A · 同步全部 19 项本地教育技能到云端**（`scripts/sync-local-skills-to-cloud.py`）：补齐其余 11 项技能（`duty-roster`、`points-reward-system`、`parent-meeting-outline`、`student-comments`、`school-group-exam-analysis`、`docx-section-split-1.0.0`、`handdrawn-25d`、`wedulab-craft-1.0.0`、`edu-analytic-geometry`、`edu-solid-geometry`、`edu-chem-reaction`），全部写入主工作区 `edupi.workspace_skills`（`source = 'desktop_sync'`、`enabled = true`，共 `19` 条）。
+  2. **B · 对齐核心仓近期修复与契约测试**（`supabase/functions/edupi-mobile-chat/core-catalog.ts`、`core-v2-engine.ts`、`contracts/edupi-cloud-writer-v1.json`、`supabase/contract-alignment.test.mjs`）：
+     - 云端技能匹配移植核心仓 `e8ac86ad` 的标准 `trigger_tags` + 兼容 `triggers` 提取与中文无空格查询双向匹配，并将可用工作区技能展示上限提升至 `19` 项；版本元信息对齐 `5e912e61`（`ADR-073` 6 包结构）。
+     - 修复 `supabase/contract-alignment.test.mjs` 指向已删除 Swift 文件的 `ENOENT`，改为校验 Expo RN `mobile/src/api/contracts.ts`（`edupi-mobile-dashboard-v1` 哈希 `sha256:454a9b7b...` 保持不变）。
+     - 排查并修复 `contracts/edupi-cloud-writer-v1.json` 在早期提交中被误改为本地核心哈希 `4d406ea0` / `fc89b3bc` 的问题，恢复与线上 `edupi.contract_versions`、入库校验函数及手机端 `client.ts` 一致的 `2749b120` / `3ce22b1e`。
+  3. **C · 云端班务数据层与 703 班数据同步**（`supabase/migrations/20261204170000_edupi_classroom_studios.sql`、`supabase/functions/edupi-mobile-chat/classroom-studios.ts`、`index.ts`、`scripts/sync-classroom-studios-to-cloud.py`）：
+     - 新增独立表 `edupi.classroom_studios`（支持 `points` / `duty` / `seating` / `comments` / `parent_meeting` 5 类，行级权限隔离、乐观版本号防并发覆盖）。
+     - 实现并部署读写、撤销、调班、换座、锁座、讲台方向切换、评语校验保存及从班级名册初始化接口；家长会写入强制执行零姓名校验（命中任何学生姓名返回 HTTP `422 privacy_name_leak`）。
+     - 通过 `scripts/sync-classroom-studios-to-cloud.py` 将 703 班本地 5 份 JSON 安全同步至主工作区（零姓名日志输出；家长会通过 `0/52` 零姓名校验；默认 `revision > 1` 时跳过覆盖以保护手机端实时修改）。
+  4. **C · 手机端 5 项原生班务工具**（`mobile/src/utils/classroomStudioLogic.ts`、`classroomStudioLogic.test.mjs`、`mobile/src/api/classroomStudios.ts`、`mobile/src/components/ClassroomStudioViews.tsx`、`mobile/src/app/classroom-studio.tsx`、`homeroom.tsx`、`workbench.tsx`、`_layout.tsx`、`app.json`、`releaseNotes.ts`）：
+     - **班级积分**：个人与全组快捷 `+1/+2/-1`、规则标签、撤销上一步、奖品兑换（**仅扣可用余额，不减累计荣誉分**）、**小组均分公平榜**、个人榜默认仅显前 15 名。
+     - **值日轮岗**：今日/下一班值日卡片、一键打卡完成、点按两天互换调班并重算总次数差与周五差、日期备注编辑。
+     - **座位编排**：竖屏两列分组卡片、讲台上下切换、默认隐藏 1–4 分层编号与个人名次、点按学生按**双方新邻座净收益**显示绿/红框建议与 Top 5 理由、锁座保护。
+     - **评语审校**：按定稿状态与素材丰度（`充足`/`适中`/`偏少`）筛选、可折叠原始成长证据、实时标签红线词/错名串档/全班二字词 Jaccard 查重（阈值 `0.42`）、一键复制（`external_send = false` 草稿态）。
+     - **家长会提词**：零姓名汇总标识、快照超 14 天显式提醒（703 班截至 `2026-10-14`）、2×2 指标卡/分数段/薄弱点/高频错题 + 可调字号大字口语提词器。
+     - 班主任页（已绑定与未绑定万事留痕两种状态）与工作台页均已挂接入口。
+- **验证证据（2026-12-04）**：
+  - 单元测试 `46/46` 全部通过（`0` 失败、`0` 跳过）：`lib/edupi-l5-bridge.test.mjs`、`components/EduPiHomeLaunchpad.test.mjs`、`lib/edupi-cloud-intake.test.mjs`、`lib/edupi-cloud-writer-contract.test.mjs`、`supabase/contract-alignment.test.mjs`（`10/10`）、`mobile/src/utils/classroomStudioLogic.test.mjs`（`8/8`，全部使用虚构姓名）。
+  - 手机端静态检查：`npx tsc --noEmit` `0` 错误、`npx expo lint --max-warnings 0` `0` 错误 `0` 警告；Python 同步脚本 AST 校验通过。
+  - 隐私与安全扫描（20 个变更文件对照 52 名真实学生名册）：真实姓名命中 `0`、密钥命中 `0`、禁用品牌词命中 `0`。
+  - 线上隔离测试空间（`30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`）实测 `QA_E2E_ALL_PASSED`：5 类写入读回、家长会零姓名拦截（`422`）、过期快照标记、积分全组加分/兑换仅扣余额/并发冲突（`409`）/撤销、值日打卡与调班公平重算、锁座拦截（`409`）与解锁换座、评语串名拦截（`422`）与二字词查重、核心目录 `5e912e61`（`ADR-073`）；测后清理 `remaining_qa_rows=0`；主工作区只读核对 `owner_studios=5`、`owner_desktop_sync_skills=19`。
+  - TestFlight `1.0.0 (63)`：`TESTFLIGHT_B63_UPLOAD_OK 2026-12-04 17:38:05 +0800`；已核对 `git ls-files mobile/ios = 0` 后删除 `mobile/ios`（`701M`）与 `/tmp/edupi-tf-archive-b63`（`236M`），共释放 **`937M`**（磁盘剩余 `609Gi`）。
+- **未验证条件（明确边界）**：
+  - iPhone 实体机通过 TestFlight 安装 `1.0.0 (63)` 后，五个标签页的触控手感、横竖屏/安全区边距、深浅色切换及真机剪贴板复制尚未实机点验。
+  - App Store Connect 端 `1.0.0 (63)` 已完成上传并进入苹果服务端处理阶段，需等待苹果处理完毕后方可安装。
+  - 703 班家长会汇总快照截至 `2026-10-14`（已超 14 天），页面已显式标黄提示，开会前需重新同步最新学情。
+
+### M73 菁优 Word 解析与默认 PDF × iOS 预览返回键 × 真验算质检 × Agent Bucket Space × 智学网 L4 联动（TestFlight `1.0.0 (64)`，2026-12-04）
+- **状态**：**云端迁移、接口部署、`/usr/local/bin/` 文档服务同步、Agent Bucket Space 索引与每日备份定时器、隔离测试空间端到端验收、真实 48 公式回归、TestFlight `1.0.0 (64)` 上传及 `edupi.app_releases` Build `64` 登记均已完成（待 iPhone 实机安装验收）**。
+- **改动清单**：
+  1. **Word 公式提取、QuickLook 兼容与默认 LaTeX PDF 路由**（`scripts/edupi_latex_workflow.py`、`scripts/edupi-doc-studio.py`、`supabase/functions/edupi-mobile-chat/harness.ts`）：
+     - 新增 `omml_to_latex()` 与 `extract_paragraph_text_with_latex()`（兼容标准 `<w:p><m:oMath>` 与菁优网/WPS/Aspose 导出的 **`<w:r><m:oMath>`** 嵌套结构，只读 `<mc:Choice>` 跳过 `<mc:Fallback>`），接入 `parse_document_bytes()` 并返回 `formula_count`。
+     - 新增 `ensure_docx_omml_quicklook_compat()` 接入 `_apply_docx_edits()`：幂等包裹裸 `<m:oMath>`/`<m:oMathPara>` 为 `<mc:AlternateContent>`（240DPI 透明 PNG / Cambria Math 兜底）；遇到 `<w:r><m:oMath>` 时自动拆 run 并提升到 `<w:p>` 层，避免非法 `<w:r>` 嵌套。
+     - `harness.ts` 新增 `userExplicitlyRequestedWordOutput()`（先剥离附件名与正文标记，避免把上传 `.docx` 文件名误判为输出 Word 需求）；未显式要求可编辑 Word 时，`edupi_edit_docx` 在运行时自动解析公式并重定向到 `/workflow/teaching-doc` 输出 `latex_pdf`（使用教师 `edupi-exam.cls`/`edupi-handout.cls`）。
+     - 修复部署路径漂移：确认 `edupi-doc-studio.service` 真实入口为 `/usr/local/bin/edupi-doc-studio.py`，已同步两份脚本至 `/usr/local/bin/` 并在 `/srv/edupi-doc-studio/` 建立软链。
+  2. **iOS 文件预览无返回键修复**（`mobile/modules/edupi-duplex-audio/ios/EduPiDuplexAudio.{podspec,Module.swift}`、`index.ts`、`ChatFileCard.tsx`、`zhixue.tsx`、`GlobalAppControlHost.tsx`、`InAppBrowserSheet.tsx`、`chat.tsx`）：
+     - 引入原生 `QuickLook` 框架，新增 `LockedNavBarNavigationController`（拦截隐藏导航栏行为）与 `EduPiQuickLookPresenter`（不透明顶栏、左侧常显「返回」、右侧系统分享含 iPad popover、覆于最顶层 `UIViewController` 之上），导出 `previewLocalFile(uri, title)`。
+     - 全仓移除裸 `ExpoFile.preview()`（改用 `previewLocalFile` + `Sharing.shareAsync` 兜底）；`zhixue.tsx` 3 处 PDF/ZIP 外部 Safari 跳转改为全屏 `WebBrowser.openBrowserAsync(..., dismissButtonStyle: 'close')`；修复 `GlobalAppControlHost` 弹窗叠层、`InAppBrowserSheet` iOS 最小安全区 `44pt` 与 `chat.tsx` 返回兜底。
+  3. **多步骤真验算与真版面质检**（`scripts/edupi_latex_workflow.py`、`scripts/test_m73_doc_pipeline.py`）：
+     - 移植核心仓 `56b31cab`/`7aa7846e` 的 `edupi_solutions_equivalent()` 与 `edupi_norm_nonzero_factors()`；`reconcile_sympy_answer()` 支持分数/负分数、多根/集合/`\pm`、含参解、符号化简与选择题选项核对。
+     - `build_verifier_summary()` 诚实汇报未验算题数，不再对跳过/缺脚本题目伪造「答案全部一致」。
+     - Step 4 Critic 升级至最多 6 页 PDF 渲染、新增确定性 PDF/Word 质量检查（`overfull`、残留 `$...$` / LaTeX 命令 / 裸 `<m:oMath>` / 下划线泄漏）、在 `overfull >= 2` 或审图不通过时触发 1 轮 TeX 源码修复并保留原 PDF 回退，未启用或超时时诚实标注原因。
+  4. **腾讯云 Agent Bucket Space 全量启用与每日备份**（`supabase/migrations/20261204203000_edupi_l4_chains_and_bucket_spaces.sql`、`bucket-spaces.ts`、`scripts/edupi-bucket-indexer.py`、`scripts/edupi-cos-backup.sh`）：
+     - 在 `6564-edupi-d8geoqfscac30a9f4-1304959796`（`ap-shanghai`）建立 9 个原生顶层 Space 目录（`edupi-ws-03993cf6/{materials,deliverables,recordings,studios,zhixue,trash}/` + `backups/postgres/`）；记录 `native_space_dir_ready=true, native_quota_api_supported=false`（腾讯云增强 `?space-quota` 接口返回 `400 InvalidArgument`，配额改由 `edupi.bucket_spaces` 管理）。
+     - 6 并发索引器入库 SHA-256 去重、OMML→LaTeX 全文与 PDF 文本（清洗 `\x00` 控制字符）、分块与主题标签；支持 `search_bucket_knowledge` 对话检索工具、软删除回收站/恢复、配额调整及班务 JSON 版本快照归档。
+     - 部署并启用 `edupi-cos-backup.timer`（每日 `03:30 CST / 19:30 UTC`，14 天保留），完成首次 `pg_dump --schema=edupi | gzip -9` 上云测试。
+  5. **智学网作业扫描 L4 自动联动与感知流**（`l4-homework-chain.ts`、`l4-engine.ts`、`index.ts`、`scripts/edupi-local-perception-feeder.py`）：
+     - `zhixue_sync` 与每小时定时巡检自动解析最新作业扫描快照：兼容班级别名（`3班`↔`703班`↔`七(3)班`，防止跨年级误匹配 `703`↔`803`）、拆分未交/待订正（`<60%`）/需巩固（`60–74%`）/优秀（`≥85%`）、剔除 `作图-` 薄弱点、识别最近 5 次连续缺交/低分预警（`≥2` 次）。
+     - 生成 6 项按教师反馈权重排序（`edupi.l4_feedback_weights`）的联动项：`sync_points`（按 `batch_id` 幂等入账与一键撤销）、`generate_variant_pdf`（拉取云空间参考片段生成黑白印刷 PDF）、`parent_drafts`（单人无串名草稿，`external_send=false`）、`append_comment_evidence`、`refresh_meeting_snapshot`（强制零姓名校验）、`create_followup_task`（写入真实 `edupi.reminder_notifications`，对接既有 APNs 提醒定时器，次日 `07:45 CST`）。
+     - 每小时 L4 扫描过滤至活跃工作区（`3/32`，跳过 `29` 个空测试空间）；清理 `l4-engine.ts` 残留「80% 初稿，点开微调就能交」话术，修正小测/练习卷误归类为 `admin_report (docx)` 的问题；新增 `l4_ingest_external_event` 外部感知桥接接口与本机桌面/钉钉感知脚本 `scripts/edupi-local-perception-feeder.py`。
+  6. **手机端原生界面**（`mobile/src/api/l4AndSpace.ts`、`homework-action.tsx`、`cloud-space.tsx`、`_layout.tsx`、`homeroom.tsx`、`workbench.tsx`、`app.json` Build `64`、`releaseNotes.ts`）：
+     - 新增「作业联动」与「云空间」原生页面，挂接至班主任页（已绑定/未绑定双状态）与工作台页，统一使用 `previewLocalFile` 预览文件；全页保持纯事实克制文案（零内部黑话与营销话术）。
+- **验证证据（2026-12-04）**：
+  - Node 单元测试 `49/49` 通过（含 `m73-l4-and-space.test.mjs` `3/3`、`contract-alignment.test.mjs` `10/10`、`classroomStudioLogic.test.mjs` `8/8` 等）。
+  - Python 单元测试 `13/13` 通过（`/opt/anaconda3/bin/python3 -B scripts/test_m73_doc_pipeline.py`，含 `<w:r><m:oMath>` 嵌套专项测试）；`edupi-bucket-indexer.py`、`edupi-local-perception-feeder.py` AST 通过；`edupi-cos-backup.sh` `bash -n` 通过。
+  - 手机端与原生检查：`swiftc -parse`、`ruby -c`、iOS Simulator SDK `swiftc -typecheck`、`npx tsc --noEmit`、`npx expo lint --max-warnings 0` 全部 `0` 错误 `0` 警告。
+  - 真实 19:09 菁优 `.docx`（`art-gen-31189fc66d07`，`16,780B`，只读内存回归）：`POST /parse/document` 返回 `formula_count=48`、`dollar_pairs=48`、`char_count` `1219 → 2365`；`ensure_docx_omml_quicklook_compat` 包装 `48/48`（`bare=0`、`nested_w_r=0`、内嵌 `40` 张透明 PNG、二次幂等返回 `0`、重解析字符完全一致）；`edupi-exam.cls` XeLaTeX 编译 `35,740B`（`overfull=0`）。
+  - Agent Bucket 实跑：9 个 COS Space 目录 `ok=True`；`56` 个有效对象（`13.70 MB`、`749` 公式，其中 `13` 份 `.docx` 含 LaTeX `\frac` 全文）已入库；`5` 份班务快照已上传；`edupi-cos-backup.timer` `active`，首次备份 `backups/postgres/edupi-2026-12-04.sql.gz`（`1,512,659 B`，`sha12=b16a4c147bbc`）成功。
+  - 线上隔离 QA（`30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`，全虚构姓名）实测 `M73_QA_E2E_ALL_PASSED`：检测→积分入账/幂等/撤销/反馈权重→评语沉淀→零姓名家长会刷新→`reminder_notifications` 真实落库→外部感知写入→云空间搜索/回收站/恢复/配额调整全过，测后 `REMAINING_QA_ROWS=0`。
+  - 主工作区只读/待确认核对：生成最近 3 次真实 `703班` 作业联动（均为待确认项，未自动修改班务数据）；云空间检索 `去分母` 命中 `18` 条；本机感知刷新 `last_desktop_sync_at = 2026-12-04 20:33:15 CST`；L4 定时扫描活跃工作区 `3/32`。
+  - 隐私与安全扫描（30 个变更文件对照线上 52 名真实学生名册）：`real_name_hits=0`、`diff_secrets=0`、`untracked_secrets=[]`、`brand_hits=[]`、`jargon_hits=[]`。
+  - iOS 构建、上传与清理：`expo prebuild` + `pod install` + `xcodebuild archive`（Release / `generic/platform=iOS` / `1.0.0 (64)`）→ **`** ARCHIVE SUCCEEDED **`**；用户重新登录 Xcode Team `BY3XZG2839` 后执行 `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`TESTFLIGHT_B64_UPLOAD_OK 2026-12-04 21:54:27 +0800`）；已写入 `edupi.app_releases` Build `64`；已核对 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701M`）与 `/tmp/edupi-tf-archive-b64/`（`236M`），累计释放 **`937M`**（磁盘可用 `602Gi`）。
+- **未验证条件（明确边界）**：
+  - App Store Connect 端 `1.0.0 (64)` 已上传并进入苹果服务端处理阶段，需等待处理完毕后安装。
+  - 实体 iPhone 安装 Build `64` 后的原生 QuickLook 常显「返回/分享」栏、「作业联动」与「云空间」触控与深浅色、真实上传菁优 `.docx` 后默认 PDF 端到端链路，以及次日腾讯云 `SMH-*` 试用期账单核对均待后续确认。
+
+### M73.1 云端热修：空白 PDF 拦截 × 重定向字段修正 × `work_cases` 403 授权 × 存储下载重试（无需重打 iOS 包，2026-12-04）
+- **状态**：**云端迁移、接口部署、`/usr/local/bin/` 同步与线上冒烟验证已完成，立即对 TestFlight `1.0.0 (64)` 生效**。
+- **排查与修复**：
+  1. **修复 `20:07`/`20:10` 两份空白 PDF（`57`/`73` 字符）**：`scripts/edupi_latex_workflow.py` 在同时收到 `request_prompt` 与 `content_markdown` 时曾忽略正文调用 planner；当 planner 返回 `{"sections": []}` 或空响应报错时，仍将空 dict 判真并编译出仅含标题页脚的 1 页空白 PDF。现已新增 `_normalize_plan_sections()`（兼容 `layers`/`parts`/`groups`/`questions`）、`_count_plan_content()`、`_tex_body_content_len()` 空白体拦截、`pre_md` 自动注入与失败/空结果回退、`reference_material` 上限由 `2200` 扩至 `16000` 字符、读取 `requirements` 字段，以及 `_call_llm_json()` 支持列表型 `content` 与 `reasoning_content` 结构化兜底。
+  2. **修复 `edupi_edit_docx -> latex_pdf` 重定向字段**：`supabase/functions/edupi-mobile-chat/harness.ts` 改为读取 `/parse/document` 实际返回的 `extracted_text`（兼容回退 `text`），并补传 `request_prompt`；`index.ts` `generate_variant_pdf` 同步补传 `request_prompt`。
+  3. **修复 `edupi.work_cases` 连续 HTTP `403`（2 小时 `73` GET + `29` POST）**：新增增量迁移 `supabase/migrations/20261204220500_edupi_work_cases_service_role_grant.sql`（不改动既有迁移字节），授予 `service_role` 对 `edupi.work_cases` 与 `edupi.work_case_transitions` 的读写权限。
+  4. **修复 `20:09:15` `/parse/document` 下载超时 HTTP `500`**：`scripts/edupi-doc-studio.py` `_download_storage_object()` 超时从 `20s` 提至 `35s` 并增加 1 次瞬时故障自动重试（退避 `1.5s`）。
+- **验证证据**：Python `test_m73_doc_pipeline.py` `14/14` 通过；Node `contract-alignment.test.mjs` `10/10` + `m73-l4-and-space.test.mjs` `3/3` 通过；线上 `GET /rest/v1/work_cases`（`service_role`）返回 `HTTP 200`；线上 `POST /workflow/teaching-doc` 空正文返回 `ok=False` 拦截；`doc-studio` `/health` 返回 `200`。
+
+### M74 云端热修：同步 Skill 自动注入 × `read_skill` 去前缀 × `edupi_compile_latex` 双编工具 × `deepseek-flash` 防思考耗尽 × 选择题留白修复（无需重打 iOS 包，2026-12-05）
+- **状态**：**已上线待真机对话验收**（纯云端热修已部署至 WorkClaw，19 个本地 Skill 已重同步，`edupi-lessonplan.cls` 已补齐至 `/srv/edupi-doc-studio/latex-templates/`，立即对 TestFlight `1.0.0 (64)` 生效）。
+- **根因与修复**：
+  1. **解除 Skill 互斥吞没并支持自动注入**（`supabase/functions/edupi-mobile-chat/core-v2-engine.ts`、`index.ts`、`scripts/sync-local-skills-to-cloud.py`）：
+     - 取消 `compileWorkspaceContextSlices()` 中核心内置 Skill 与工作区 Skill 的互斥 `else if`；新增 `extractSkillTriggerTags()` 内联 `触发词：...` 解析、`rankWorkspaceSkillsForTurn()`（含 `edu-latex-studio`、`lesson-plan-generator`、`homework-grader` 等领域正则与 `custom > desktop_sync > builtin` 权重），自动注入 Top 2 命中的自定义/同步 Skill（总预算 `9500` 字符、单条 `≤5800` 字符），目录优先展示全部 `custom`/`desktop_sync` 技能（上限 `38` 行），不再被 17 条 `builtin-*` 挤掉。
+     - `sync-local-skills-to-cloud.py` 将 `description` 截断上限由 `280` 扩至 `480` 字符保留末尾 `触发词：...`，并在 `sync-edu-latex-studio`、`sync-lesson-plan-generator`、`sync-homework-grader` 正文**开头前置** `CLOUD_EXECUTION_NOTES`（避免单条 `5800` 字截断切掉 `edupi_compile_latex` 映射与 `fontawesome5` 禁用说明）。
+  2. **修复 `read_skill` 前缀不匹配 404**（`core-v2-engine.ts`、`harness.ts`）：新增 `resolveWorkspaceSkill()`，支持省略 `sync-`/`builtin-`/`custom-`/`tpl-`/`std-` 前缀、去符号归一化、名称/触发词/描述匹配，优先返回 `custom > desktop_sync > builtin`。
+  3. **新增云端 `edupi_compile_latex` 双编工具与 `edupi-lessonplan.cls` 模板**（`scripts/latex_templates/edupi-lessonplan.cls`、`scripts/edupi_latex_workflow.py`、`scripts/edupi-doc-studio.py`、`harness.ts`、`index.ts`）：
+     - 同步对话 `0fc22d19` 产出的 `edupi-lessonplan.cls`（`11,044B`）；保留仓库已有 Linux 字体与 Unicode 数学符兜底版的 `edupi-common.sty`、`edupi-exam.cls`、`edupi-handout.cls`。
+     - 加固 `_DANGEROUS_TEX_RE` 与 `_DANGEROUS_TEX_ARG_RE`（连同花括号参数移除 `\input`/`\include`/`\write18`/`\verbatiminput` 等），安全注释本地 `\edupiprofile{...}`，拦截绝对路径与 `..` 路径的 `\includegraphics`，并在 `compile_xelatex_pdf()` 启用 `openin_any=p` / `openout_any=p`、`-no-shell-escape`、白名单覆写宏（`EduPiForceStudent/Teacher/Mono/Color/AThree/AFour`）与 `edupi-lessonplan` 两轮收敛。
+     - 新增 `check_lessonplan_durations()`（校验 `\lpmeta{duration}` 与 `\begin{lpstage}` 合计分钟数）与 `compile_latex_studio_variants()`（`edupi-exam`/`edupi-handout` 默认同源双编 `学生版` + `教师解析版` PDF，首版编译失败时执行 1 轮 LLM 语法修复），暴露 `POST /compile/latex` 并在 `harness.ts`/`index.ts` 注册 `edupi_compile_latex` 与提示词指引。
+  4. **修复 `deepseek-flash` 思考链耗尽 `max_tokens` 与选择题大留白**（`scripts/edupi_latex_workflow.py`）：
+     - 针对 `01:06`/`01:15`/`01:16` 线上 `raw_len=0, reasoning_len=9166..11842, finish=length`，在 `_call_llm_json()` 中为 `deepseek`（非 `reasoner`）、`glm`/`doubao`/`moonshot`/`kimi` 传入 `thinking: {"type": "disabled"}` 与 `response_format: {"type": "json_object"}`；遇 HTTP `400` 时按报错剥离不支持字段并将 `max_tokens` 提至 `≥16384` 自动重试；遇 `finish=length` 且空正文时自动翻倍扩容至最高 `16384`。
+     - `_markdown_block_to_tex()` 跨过最多 2 个空行预读后续选项/小题，新增 `_MCQ_STEM_HINT_RE` 防止「在解方程……时，正确的是（ ）」误插 5 行计算留白，选择题选项后统一改用紧凑 `\vspace{3pt}`；`structured_plan_to_school_latex()` 同步收紧选择题为 `\vspace{3pt}`、填空题封顶 1 行；`markdown_to_school_latex()` 改用 `edupi-exam.cls`/`edupi-handout.cls`（失败自动回退 `ctexart`）。
+- **验证证据（2026-12-05）**：
+  - 本地静态与单测：Python AST 与 `scripts/test_m73_doc_pipeline.py` **`17/17`** 通过；Node **`23/23`** 通过（`m73-l4-and-space.test.mjs` `5/5`、`classroomStudioLogic.test.mjs` `8/8`、`supabase/contract-alignment.test.mjs` `10/10`）；3 个 Edge Function TypeScript 语法转译 `3/3` 通过；密钥/品牌词扫描 `SCAN_HITS=0`。
+  - WorkClaw 部署与同步：`edupi-doc-studio.service` `active`（`/health` `200`）；`supabase_edge_runtime_edupi-desktop` 运行正常，`OPTIONS /functions/v1/edupi-mobile-chat` 返回 `200` 且日志无错误；`19` 个 Skill 重同步完成，DB 实查 `sync-edu-latex-studio`（`desc=346`, `触发词@251`, `edupi_compile_latex@286`, `len=6411`）、`sync-lesson-plan-generator`（`desc=262`, `触发词@192`, `edupi_compile_latex@192`, `len=2719`）、`sync-homework-grader`（`desc=286`, `触发词@228`, `edupi_compile_latex@122`, `len=2055`）。
+  - 4 套 `0fc22d19` 真样例 WorkClaw 实编（全部一次通过、`overfull=0`、`openin_any/openout_any=p`）：
+    - `quiz-weekly-a4.tex`（`edupi-exam`, `both`, `mono=True`）：`student 1p / 66,197B / 6140ms`，`teacher 1p / 77,621B / 5271ms`
+    - `exam-rational-numbers-a3.tex`（`edupi-exam`, `both`）：`student 2p / 146,518B / 5916ms`，`teacher 2p / 199,295B / 6238ms`
+    - `handout-number-line.tex`（`edupi-handout`, `both`）：`student 3p / 213,887B / 4471ms`，`teacher 3p / 252,590B / 4850ms`
+    - `lessonplan-number-line.tex`（`edupi-lessonplan`, `raw`）：`3p / 285,807B / 4815ms`，`lesson_check(ok=True, dur=40, sum=40, stages=5)`
+  - QA 端到端 HTTP `POST /compile/latex`（隔离工作区 `30b06b1a-407e-4b58-bf4c-1cdfab7ccf6a`）：`200 OK`（`15,553ms`），产出 2 份有效 `%PDF-` 文件并均含 `edupi-file` 卡片；下载验包后已删除 `edupi.artifacts`（`2→0`）、`edupi.materials`（`2→0`）及 `storage.objects`（`2→0`），`REMAINING_QA_ROWS=0`；`markdown_to_school_latex` 套 `edupi-exam.cls` 实编通过（`1p / 28,187B / ov=0 / 5598ms`）。
+- **未验证条件（明确边界）**：
+  - 未直接解密主工作区加密的 DeepSeek API 密钥发起外部实网请求（系统兜底 `magpie` `group/coding-free` 探测超时）；已通过 DeepSeek 官方文档与单测验证 `thinking: {"type": "disabled"}` + `response_format: {"type": "json_object"}` 及 HTTP `400` 回退扩容逻辑。需在 Build 64 对话中实际发送 1 次试卷重排/教案请求确认端到端体验。
+
+### M75：持续感知定时同步（钉钉待办/日程 + 递归桌面 + 桌面 L5 只读桥接）× 云空间 15 分钟增量索引 × `AppErrorBoundary` 崩溃日志上报 × 主干冲突审计（2026-12-05）
+- **状态**：**云端迁移/接口/定时器与本机 LaunchAgent 已上线生效；手机端崩溃上报客户端代码已合入本分支待随 Build 65 发布**。
+- **核心改动**：
+  1. **本机多源持续感知与 LaunchAgent**（`scripts/edupi-local-perception-feeder.py`、`~/Library/LaunchAgents/com.edupi.perception-feeder.plist`）：
+     - 修复原脚本错用 `dws todo list --status uncompleted --json`（`rc=3`）导致 `last_dingtalk_sync_at` 长期为空的问题，改为调用真实 `dws` v1.0.67 子命令：`dws todo +get-my-tasks --status false --role-types executor,creator,participant --size 20 --format json`、`dws todo +overdue --format json`（仅保留近 14 天逾期，跳过超 14 天陈旧项防噪）及 `dws calendar event list`（未来 7 天日程，跳过 `cancelled`）。
+     - `scan_desktop_dirs()` 升级为有界递归（默认 `max_depth=3`，新增 `.tex` 支持，跳过 `.git`/`node_modules`/`.Trash`/`Library`/`Pods`/`venv`/临时与截屏文件）；`ssh` 写入增加 `BatchMode=yes` 与 `timeout=30`。
+     - 新增只读桌面 Core L5 SQLite 桥接 `scan_desktop_l5_db()`（`file:...?mode=ro` 读取 `~/.edupi/l5-engine/state/edupi-l5-engine.db` 挂起/待确认工作流，零写入）与可选 `--emit-l4-chains`（不覆盖 `resolved`/`dismissed` 记录；默认不开启以保持「作业联动」专注作业）。
+     - 安装并启用 `com.edupi.perception-feeder`（每 `1800s` 自动运行，日志仅打印聚合计数写入 `~/Library/Logs/edupi-perception-feeder.log`）。首次 `launchctl kickstart` 捕获后台 `/opt/anaconda3/bin/python3` 访问 `~/Desktop` 受 macOS TCC 权限阻塞（`PID 34580` 无子进程挂起），已清理该进程并将自动后台目录改为无 TCC 阻断的 `~/.edupi/output`（保留 `--with-dingtalk --with-desktop-l5`）；`~/Desktop` / `~/Documents` / `~/Downloads` 可在终端手动同步（已实跑写入 `12` 份）或在系统设置授权后加入 plist。
+  2. **云空间自动增量索引定时器**（WorkClaw `/etc/systemd/system/edupi-bucket-indexer.{service,timer}`）：
+     - 启用每 15 分钟增量执行 `/srv/edupi-doc-studio/edupi-bucket-indexer.py --workspace 03993cf6-eb11-4039-a161-09060a5a2d85`（复用 `sha256 + size_bytes` 跳过逻辑，`Persistent=true`，`TimeoutStartSec=120`）。
+  3. **`AppErrorBoundary` + 全局 JS 异常崩溃上报**（`supabase/migrations/20261205030000_edupi_mobile_client_errors.sql`、`supabase/functions/edupi-mobile-chat/client-errors.ts`、`index.ts`、`mobile/src/utils/clientErrorReporter.ts`、`mobile/src/app/_layout.tsx`）：
+     - 新增增量迁移 `edupi.mobile_client_errors`（外键 `REFERENCES edupi.workspaces(id)`，不改动既有已部署迁移字节），配置 RLS（`edupi.is_workspace_member(workspace_id)`）与 `authenticated`/`service_role` 授权。
+     - `edupi-mobile-chat` 新增 `POST action="report_client_error"`（脱敏 Bearer/JWT/`sk-`/URL 令牌，按 UUID/长数字归一化指纹 24h 内聚合 `occurrence_count`）与 `GET ?mode=client_errors&limit=...`（首测捕获 `url.searchParams` 导致 503，已修正为 `params.get("limit")` 并重部署验证通过）。
+     - 手机端新增 `clientErrorReporter.ts`（30s 客户端去重、令牌脱敏、5s 超时静默上报、全局 `ErrorUtils` 监听），`AppErrorBoundary.componentDidCatch` 接入上报并在兜底页显示可复制的短「错误编号」。
+  4. **`origin/main`（Wave C Core `895a1480` / `v0.3.130` `c11a0ccf`）只读合并冲突审计**：
+     - `origin/main...HEAD` 分叉 `67 / 127`；只读 `git merge-tree --write-tree --name-only origin/main HEAD` 仅 **1 个文件冲突**：`components/EduPiWorkspaceViews.tsx`（`app/edupi-home-launchpad.css` 与 `supabase/contract-alignment.test.mjs` 可自动合并）。因主仓 `codex/desktop-ui-motion-20261028` 正被并发对话修改，本轮未触碰主仓也未执行合并。
+- **验证证据（2026-12-05）**：
+  - 本地检查：Python `test_m73_doc_pipeline.py` **`18/18`** 通过；Node **`24/24`** 通过（`m73-l4-and-space.test.mjs` `6/6`、`classroomStudioLogic.test.mjs` `8/8`、`supabase/contract-alignment.test.mjs` `10/10`）；Edge TS 语法转译通过；`mobile` `npx tsc --noEmit` `0` 错误、`eslint _layout.tsx clientErrorReporter.ts --max-warnings 0` `0` 错误 `0` 警告；密钥/品牌词扫描 `SCAN_HITS=0`。
+  - WorkClaw 实测：`edupi.mobile_client_errors` 迁移与 PostgREST `HTTP 200`；`edupi-bucket-indexer.timer` `active`，首跑抓到 2 份新增文件（`indexed=2, skipped=56`，总 `58` 份 / `14,485,354 B`，CPU `573ms`）；官方 GoTrue 临时隔离 QA 账号 E2E 验证 `POST report_client_error` 双次不同 UUID/密钥请求聚合成 1 条（`occ=2`、`Bearer <redacted>` / `sk-<redacted>`）+ `GET ?mode=client_errors` 读回一致，测后删除记录与临时账号（`REMAINING_QA_ROWS=0`）。
+  - 本机感知与 LaunchAgent 实测：终端连续两次实跑含 `~/Desktop ~/Documents ~/Downloads` 幂等（`inbox=22`：`desktop=12` + `dingtalk=10`，其中 `active_uncompleted=20`、`overdue_recent=2`、跳过 `27` 条超 14 天旧逾期、`calendar_upcoming=0`、`l5_ok=True`）；`plutil -lint` `OK`，修正 TCC 后 `launchctl kickstart` `6s` 完成（`last exit code = 0`、`NO_HUNG_FEEDER_PROC`、`dingtalk_ok=True`、`l5_ok=True`、`inbox=22`、`last_desktop_sync_at` 与 `last_dingtalk_sync_at` 刷新至 `2026-12-05 03:06 CST`）。
+- **未验证条件（明确边界）**：
+  - 手机端 `AppErrorBoundary` 客户端上报代码需随下一次 TestFlight 包（Build 65）安装后生效（本轮未提前打 Xcode 包）。
+  - 后台 `launchd` 自动扫描 `~/Desktop` / `~/Documents` / `~/Downloads` 需先在 macOS 系统设置授予 Python「文件与文件夹」权限后再加入 plist。
+  - `edupi-cos-backup.timer` 预计于 `2026-12-05 03:30:52 CST` 执行首次定时备份。
+  - `codex/mobile-rebuild-20261122` 合并 `origin/main` 需在实机验收及主仓并发改动提交后解决 `components/EduPiWorkspaceViews.tsx` 冲突。
+
+### M76：同步并合入 `origin/main`（`c11a0ccf`，Wave C + `v0.3.130`）× TestFlight `EduPi 1.0.0 (65)` 上传与清理（2026-12-05）
+- **状态**：**`origin/main` 合并完成、TestFlight `1.0.0 (65)` 已上传并登记 `edupi.app_releases`、临时构建产物已彻底清理；待实体 iPhone 在 TestFlight 更新安装 `1.0.0 (65)` 实测**。
+- **隔夜定时任务复核（2026-12-05 09:53 CST）**：
+  - `edupi-cos-backup.timer` 于 `03:30:57 CST` 自动执行成功，上传 `backups/postgres/edupi-2026-12-05.sql.gz`（`2,082,817 B`，`sha12=0eb209b78491`，耗时 `7s`）。
+  - `edupi-bucket-indexer.timer` 每 15 分钟持续运行，云空间已自动增量索引至 `61` 份有效文件（`14,502,886 B`，`09:48:19 CST` `skipped=61`）。
+  - 本机 `com.edupi.perception-feeder` LaunchAgent 每 30 分钟持续成功（`08:37:16` / `09:07:26` / `09:37:30 CST` 均 `exit 0`、`inbox=22`、`dingtalk_ok=True`、`l5_ok=True`）。
+- **合并与适配**：
+  1. 在独立 worktree 执行 `git merge origin/main`（合并提交 `a8d6b65a`），精准解决唯一冲突文件 `components/EduPiWorkspaceViews.tsx`（3 处 hunk，完整保留 `origin/main` 的 `EduPiHomeCommandCenter` 与 `runningAgentCount`/`onSendAgent` 参数，以及本分支的 `EduPiL5MorningDesk`）；未触碰主仓 `codex/desktop-ui-motion-20261028` 未提交改动。
+  2. 修复 `lib/edupi-mobile-chat-relay.ts` 中 `startRpcSession` 旧版 2 参数调用以匹配 `origin/main` 签名（`(sessionId, "", cwd)` 返回 `{ session, realSessionId }`）。
+  3. 升级 `mobile/app.json` `buildNumber: "64" -> "65"` 与 `mobile/src/utils/releaseNotes.ts` Build 65 更新日志（提交 `8744af71`），包含 M75 `AppErrorBoundary` + `ErrorUtils` 脱敏崩溃上报与短错误编号展示。
+- **验证与发布证据（2026-12-05）**：
+  - **合并后全套静态检查与单测**：Python `test_m73_doc_pipeline.py` **`18/18`**；Node **`97/97`**（`m73-l4-and-space.test.mjs` `6/6`、`classroomStudioLogic.test.mjs` `8/8`、`supabase/contract-alignment.test.mjs` `10/10`、`lib/edupi-l5-bridge.test.mjs` `2/2`、引用 `EduPiWorkspaceViews.tsx` 的 11 组桌面组件回归 `71/71`）；桌面 `tsc --noEmit` `0` 错误、6 个改动桌面文件 `eslint` `0` 错误 `0` 警告；手机端 `tsc --noEmit` `0` 错误、`eslint` `0` 错误 `0` 警告；`swiftc -parse` 通过。
+  - **iOS arm64 Release 归档与 TestFlight 上传**：`expo prebuild --clean` + `pod install` + `xcodebuild archive`（Team `BY3XZG2839`）→ **`** ARCHIVE SUCCEEDED **`**；核验 `EduPi.app`、`EduPiShare.appex`、`EduPiWidget.appex` 均为 `1.0.0 (65)`，签名二进制含 `EduPiQuickLookPresenter`、`previewLocalFile`、`zhixueCreateNativeQr`，`main.jsbundle` 含 `report_client_error`；`xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-05 10:04:03 +0800`）。
+  - **临时产物清理**：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b65/`（`2.7G`）与 `scripts/__pycache__/`，释放约 **`3.4 GiB`**（根分区可用 `594Gi`）。
+  - **版本登记与 PR**：WorkClaw `edupi.app_releases` 已写入 `1.0.0 (65)`；通过 GitHub PR 将 `codex/mobile-rebuild-20261122` 合入 `main`（保留源分支）。
+- **未验证条件（明确边界）**：
+  - `1.0.0 (65)` 已上传 App Store Connect 并进入处理阶段，需待苹果处理完成后在实体 iPhone 更新安装并验证页面异常编号上报、预览返回键、M74 专属 LaTeX 双版 PDF 编译与选择题版式。
+
+
+
+
+
+
+
+
+

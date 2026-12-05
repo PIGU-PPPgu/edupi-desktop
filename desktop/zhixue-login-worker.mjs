@@ -128,24 +128,50 @@ process.on("SIGINT", () => { void stop(130); });
     try {
       const response = await page.request.post("https://www.zhixue.com/container/app/token/getToken", {
         data: {},
+        headers: { Referer: "https://www.zhixue.com/" },
         timeout: 15_000,
       });
-      return extractToken(await response.json());
+      const tok = extractToken(await response.json());
+      if (tok) return tok;
+    } catch {}
+    try {
+      const evalTok = await page.evaluate(async () => {
+        try {
+          const r = await fetch("https://www.zhixue.com/container/app/token/getToken", {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
+          return await r.json();
+        } catch {
+          return null;
+        }
+      });
+      return extractToken(evalTok);
     } catch { return ""; }
   };
   await page.goto("https://www.zhixue.com/login.html", { waitUntil: "domcontentloaded", timeout: 30_000 });
   let token = await readToken();
   if (!token) {
-    const switcher = page.locator("#loginSwitch div").filter({ hasText: "扫码登录" });
-    if (await switcher.count()) await switcher.first().click().catch(() => {});
-    const qr = page.locator("#qrCode img");
-    await qr.waitFor({ state: "visible", timeout: 20_000 });
-    await page.waitForFunction(() => {
-      const image = document.querySelector("#qrCode img");
-      return image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0;
-    }, null, { timeout: 15_000 });
-    writeFileSync(qrFile, await page.locator("#qrCode").screenshot(), { mode: 0o600 });
-    updateState({ status: "awaiting_scan", qrPath: qrFile });
+    // Fix: #loginSwitchLabel is a <span> inside #loginSwitch (not a <div>); click #loginSwitch when data-type="qr"
+    const switchEl = page.locator("#loginSwitch");
+    if (await switchEl.count()) {
+      const dtype = await switchEl.first().getAttribute("data-type").catch(() => null);
+      if (dtype === "qr") {
+        await switchEl.first().click().catch(() => {});
+      }
+    }
+    // Capture QR screenshot best-effort (supports both <img> and <canvas>); never abort if teacher uses password login
+    let qrSaved = false;
+    try {
+      const qr = page.locator("#qrCode img, #qrCode canvas").first();
+      await qr.waitFor({ state: "visible", timeout: 12_000 });
+      await page.waitForTimeout(600);
+      writeFileSync(qrFile, await page.locator("#qrCode").screenshot(), { mode: 0o600 });
+      qrSaved = true;
+    } catch {}
+    updateState({ status: "awaiting_scan", ...(qrSaved ? { qrPath: qrFile } : {}) });
     const deadline = Date.now() + 15 * 60 * 1000;
     while (Date.now() < deadline && !stopping) {
       token = await readToken();

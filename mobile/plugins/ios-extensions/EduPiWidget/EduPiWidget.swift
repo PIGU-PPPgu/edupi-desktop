@@ -1,0 +1,1153 @@
+import SwiftUI
+import WidgetKit
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
+
+private let edupiAppGroup = "group.com.abcwyc.edupi"
+
+// MARK: - Shared App Group Snapshot Models
+
+struct EduPiWidgetClassItem: Codable, Hashable {
+  let time: String
+  let title: String
+  let subtitle: String?
+  let status: String? // "done" | "current" | "upcoming"
+}
+
+struct EduPiWidgetTaskItem: Codable, Hashable {
+  let id: String?
+  let title: String
+  let dueLabel: String?
+}
+
+struct EduPiWidgetSnapshot: Codable {
+  let updatedAt: String?
+  let phaseLabel: String?
+  let className: String?
+  let nextClassTitle: String?
+  let nextClassSub: String?
+  let topTaskTitle: String?
+  let pendingTaskCount: Int?
+  let absentToday: Int?
+  let attentionCount: Int?
+  // Rich fields for 5-Widget Pro Suite (all optional for backward compatibility)
+  let todayClasses: [EduPiWidgetClassItem]?
+  let topTasks: [EduPiWidgetTaskItem]?
+  let zhixueClassName: String?
+  let zhixueAvgRate: Double?
+  let zhixueFocusCount: Int?
+  let zhixueLatestReport: String?
+  let aiRunningTitle: String?
+  let aiRunningStep: String?
+  let aiRunningSessionId: String?
+  let aiLastFileName: String?
+}
+
+struct EduPiEntry: TimelineEntry {
+  let date: Date
+  let snapshot: EduPiWidgetSnapshot
+}
+
+private func loadEduPiSnapshot() -> EduPiWidgetSnapshot {
+  let fallback = EduPiWidgetSnapshot(
+    updatedAt: nil,
+    phaseLabel: "今日节奏",
+    className: "EduPi 教学空间",
+    nextClassTitle: "打开 EduPi 查看课表",
+    nextClassSub: "轻点直达首页或实时语音",
+    topTaskTitle: "长按小派随时语音记事",
+    pendingTaskCount: 0,
+    absentToday: 0,
+    attentionCount: 0,
+    todayClasses: nil,
+    topTasks: nil,
+    zhixueClassName: nil,
+    zhixueAvgRate: nil,
+    zhixueFocusCount: nil,
+    zhixueLatestReport: nil,
+    aiRunningTitle: nil,
+    aiRunningStep: nil,
+    aiRunningSessionId: nil,
+    aiLastFileName: nil
+  )
+  guard let container = FileManager.default.containerURL(
+    forSecurityApplicationGroupIdentifier: edupiAppGroup
+  ) else {
+    return fallback
+  }
+  let fileUrl = container.appendingPathComponent("widget-snapshot.json")
+  guard let data = try? Data(contentsOf: fileUrl),
+        let decoded = try? JSONDecoder().decode(EduPiWidgetSnapshot.self, from: data) else {
+    return fallback
+  }
+  return decoded
+}
+
+struct EduPiProvider: TimelineProvider {
+  func placeholder(in context: Context) -> EduPiEntry {
+    EduPiEntry(date: Date(), snapshot: loadEduPiSnapshot())
+  }
+
+  func getSnapshot(in context: Context, completion: @escaping (EduPiEntry) -> Void) {
+    completion(EduPiEntry(date: Date(), snapshot: loadEduPiSnapshot()))
+  }
+
+  func getTimeline(in context: Context, completion: @escaping (Timeline<EduPiEntry>) -> Void) {
+    let now = Date()
+    let entry = EduPiEntry(date: now, snapshot: loadEduPiSnapshot())
+    let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
+    completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+  }
+}
+
+// MARK: - Editorial Theme Tokens
+
+private struct EduPiWidgetTheme {
+  let scheme: ColorScheme
+
+  var accent: Color {
+    scheme == .dark
+      ? Color(red: 0.36, green: 0.62, blue: 1.0) // Electric Blue (Dark #3)
+      : Color(red: 0.85, green: 0.33, blue: 0.12) // Terracotta Orange (Light #1)
+  }
+
+  var warmOrange: Color {
+    Color(red: 0.88, green: 0.38, blue: 0.16)
+  }
+
+  var success: Color {
+    Color(red: 0.13, green: 0.72, blue: 0.45)
+  }
+
+  var background: Color {
+    scheme == .dark
+      ? Color(red: 0.10, green: 0.10, blue: 0.095)
+      : Color(red: 0.97, green: 0.96, blue: 0.94)
+  }
+
+  var cardFill: Color {
+    scheme == .dark
+      ? Color(red: 0.16, green: 0.16, blue: 0.15)
+      : Color.white
+  }
+
+  var subtleBorder: Color {
+    scheme == .dark
+      ? Color.white.opacity(0.08)
+      : Color.black.opacity(0.06)
+  }
+}
+
+// MARK: - Widget 1: 今日课表与待办 (Small / Medium / Lock Screen Rectangular)
+
+struct EduPiTodayWidgetView: View {
+  @Environment(\.widgetFamily) var family
+  @Environment(\.colorScheme) var scheme
+  let entry: EduPiEntry
+
+  var body: some View {
+    let theme = EduPiWidgetTheme(scheme: scheme)
+    switch family {
+    case .accessoryRectangular:
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 4) {
+          Image(systemName: "sparkles")
+            .font(.system(size: 10, weight: .bold))
+          Text(entry.snapshot.phaseLabel ?? "EduPi")
+            .font(.caption2.bold())
+        }
+        .foregroundStyle(.secondary)
+        Text(entry.snapshot.nextClassTitle ?? "今日无排课")
+          .font(.headline)
+          .lineLimit(1)
+        Text(entry.snapshot.topTaskTitle ?? "")
+          .font(.caption)
+          .lineLimit(1)
+          .foregroundStyle(.secondary)
+      }
+      .widgetURL(URL(string: "edupi://"))
+
+    case .systemSmall:
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Text(entry.snapshot.phaseLabel ?? "今日")
+            .font(.caption2.bold())
+            .foregroundColor(theme.accent)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(theme.accent.opacity(0.14))
+            .clipShape(Capsule())
+          Spacer()
+          Image(systemName: "waveform.circle.fill")
+            .font(.system(size: 16))
+            .foregroundColor(theme.accent)
+        }
+        Spacer(minLength: 2)
+        Text(entry.snapshot.nextClassTitle ?? "今日无排课")
+          .font(.system(size: 15, weight: .bold))
+          .lineLimit(2)
+          .foregroundColor(.primary)
+        Text(entry.snapshot.nextClassSub ?? "轻点打开 EduPi")
+          .font(.caption2)
+          .lineLimit(1)
+          .foregroundColor(.secondary)
+        Divider()
+        HStack {
+          Text("待办 \(entry.snapshot.pendingTaskCount ?? 0)")
+            .font(.caption2.weight(.semibold))
+            .foregroundColor(.secondary)
+          Spacer()
+          if (entry.snapshot.absentToday ?? 0) > 0 {
+            Text("缺勤 \(entry.snapshot.absentToday ?? 0)")
+              .font(.caption2.bold())
+              .foregroundColor(theme.warmOrange)
+          }
+        }
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .edupiWidgetBackground(theme.background)
+      .widgetURL(URL(string: "edupi://"))
+
+    default:
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 8) {
+          Text(entry.snapshot.phaseLabel ?? "今日节奏")
+            .font(.caption.bold())
+            .foregroundColor(theme.accent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(theme.accent.opacity(0.14))
+            .clipShape(Capsule())
+          Text(entry.snapshot.className ?? "EduPi")
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+          Spacer()
+          Link(destination: URL(string: "edupi://chat?call=realtime")!) {
+            HStack(spacing: 4) {
+              Image(systemName: "phone.fill")
+                .font(.system(size: 11, weight: .semibold))
+              Text("呼叫小派")
+                .font(.caption2.bold())
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(theme.accent)
+            .clipShape(Capsule())
+          }
+        }
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text(entry.snapshot.nextClassTitle ?? "今日无排课")
+            .font(.system(size: 16, weight: .bold))
+            .lineLimit(1)
+          Text(entry.snapshot.nextClassSub ?? "")
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+        }
+
+        Divider()
+
+        HStack(spacing: 10) {
+          Image(systemName: "checkmark.circle")
+            .font(.system(size: 13))
+            .foregroundColor(theme.accent)
+          Text(entry.snapshot.topTaskTitle ?? "暂无待办任务")
+            .font(.caption)
+            .lineLimit(1)
+            .foregroundColor(.primary)
+          Spacer()
+          Text("\(entry.snapshot.pendingTaskCount ?? 0) 项")
+            .font(.caption2.bold())
+            .foregroundColor(.secondary)
+        }
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .edupiWidgetBackground(theme.background)
+      .widgetURL(URL(string: "edupi://"))
+    }
+  }
+}
+
+// MARK: - Widget 2: 一秒直达快捷工具箱 (Small / Medium)
+
+struct EduPiQuickActionsWidgetView: View {
+  @Environment(\.widgetFamily) var family
+  @Environment(\.colorScheme) var scheme
+  let entry: EduPiEntry
+
+  private struct ActionTile: Identifiable {
+    let id: String
+    let title: String
+    let sub: String
+    let icon: String
+    let url: String
+    let tint: Color
+  }
+
+  var body: some View {
+    let theme = EduPiWidgetTheme(scheme: scheme)
+    let tiles: [ActionTile] = [
+      ActionTile(
+        id: "call",
+        title: "实时通话",
+        sub: "秒连小派",
+        icon: "phone.fill",
+        url: "edupi://chat?call=realtime",
+        tint: theme.warmOrange
+      ),
+      ActionTile(
+        id: "chat",
+        title: "AI 出卷",
+        sub: "Word/PPT",
+        icon: "sparkles",
+        url: "edupi://chat",
+        tint: theme.accent
+      ),
+      ActionTile(
+        id: "attendance",
+        title: "考勤点名",
+        sub: "早读快刷",
+        icon: "person.badge.clock.fill",
+        url: "edupi://homeroom?open=attendance",
+        tint: theme.success
+      ),
+      ActionTile(
+        id: "zhixue",
+        title: "智学学情",
+        sub: "抓数诊断",
+        icon: "chart.bar.doc.horizontal.fill",
+        url: "edupi://zhixue",
+        tint: Color(red: 0.48, green: 0.36, blue: 0.90)
+      ),
+    ]
+
+    if family == .systemSmall {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("EduPi 捷径")
+            .font(.caption2.bold())
+            .foregroundColor(.secondary)
+          Spacer()
+          Image(systemName: "bolt.fill")
+            .font(.system(size: 11))
+            .foregroundColor(theme.accent)
+        }
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 7), GridItem(.flexible(), spacing: 7)], spacing: 7) {
+          ForEach(tiles) { tile in
+            Link(destination: URL(string: tile.url)!) {
+              VStack(spacing: 4) {
+                Image(systemName: tile.icon)
+                  .font(.system(size: 15, weight: .semibold))
+                  .foregroundColor(tile.tint)
+                Text(tile.title)
+                  .font(.system(size: 10.5, weight: .bold))
+                  .foregroundColor(.primary)
+                  .lineLimit(1)
+              }
+              .frame(maxWidth: .infinity, minHeight: 48)
+              .background(theme.cardFill)
+              .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                  .stroke(theme.subtleBorder, lineWidth: 0.5)
+              )
+            }
+          }
+        }
+      }
+      .padding(12)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .edupiWidgetBackground(theme.background)
+    } else {
+      VStack(alignment: .leading, spacing: 9) {
+        HStack {
+          Text("EduPi 教学快捷工具箱")
+            .font(.caption.bold())
+            .foregroundColor(.primary)
+          Spacer()
+          Text(entry.snapshot.className ?? "一秒直达")
+            .font(.caption2)
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+        }
+        HStack(spacing: 8) {
+          ForEach(tiles) { tile in
+            Link(destination: URL(string: tile.url)!) {
+              VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                  RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(tile.tint.opacity(0.15))
+                    .frame(width: 32, height: 32)
+                  Image(systemName: tile.icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(tile.tint)
+                }
+                Spacer(minLength: 2)
+                Text(tile.title)
+                  .font(.system(size: 12.5, weight: .bold))
+                  .foregroundColor(.primary)
+                  .lineLimit(1)
+                Text(tile.sub)
+                  .font(.system(size: 10))
+                  .foregroundColor(.secondary)
+                  .lineLimit(1)
+              }
+              .padding(9)
+              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+              .background(theme.cardFill)
+              .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                  .stroke(theme.subtleBorder, lineWidth: 0.5)
+              )
+            }
+          }
+        }
+      }
+      .padding(13)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .edupiWidgetBackground(theme.background)
+    }
+  }
+}
+
+// MARK: - Widget 3: 今日课表时间轴 & 待办清单 (Medium / Large)
+
+struct EduPiScheduleBoardWidgetView: View {
+  @Environment(\.widgetFamily) var family
+  @Environment(\.colorScheme) var scheme
+  let entry: EduPiEntry
+
+  private var chineseTodayLabel: String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "zh_CN")
+    f.dateFormat = "M月d日 EEE"
+    return f.string(from: entry.date)
+  }
+
+  var body: some View {
+    let theme = EduPiWidgetTheme(scheme: scheme)
+    let classes = Array((entry.snapshot.todayClasses ?? []).prefix(family == .systemLarge ? 5 : 3))
+    let tasks = Array((entry.snapshot.topTasks ?? []).prefix(family == .systemLarge ? 4 : 2))
+
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        HStack(spacing: 5) {
+          Image(systemName: "calendar")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundColor(theme.accent)
+          Text("今日课表 · \(chineseTodayLabel)")
+            .font(.caption.bold())
+            .foregroundColor(.primary)
+            .lineLimit(1)
+        }
+        Spacer()
+        Link(destination: URL(string: "edupi://schedule")!) {
+          Text("完整课表 →")
+            .font(.caption2.bold())
+            .foregroundColor(theme.accent)
+        }
+      }
+
+      if classes.isEmpty {
+        HStack(spacing: 8) {
+          Image(systemName: "sun.max.fill")
+            .foregroundColor(theme.warmOrange)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(entry.snapshot.nextClassTitle ?? "今日暂无排课")
+              .font(.caption.bold())
+              .foregroundColor(.primary)
+            Text(entry.snapshot.nextClassSub ?? "点此查看周课表或导入校历")
+              .font(.caption2)
+              .foregroundColor(.secondary)
+          }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.cardFill)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+      } else {
+        VStack(spacing: 5) {
+          ForEach(Array(classes.enumerated()), id: \.offset) { _, cls in
+            let isCurrent = cls.status == "current"
+            let isDone = cls.status == "done"
+            HStack(spacing: 8) {
+              Circle()
+                .fill(isCurrent ? theme.accent : (isDone ? Color.secondary.opacity(0.35) : theme.warmOrange.opacity(0.8)))
+                .frame(width: 6, height: 6)
+              Text(cls.time)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(isCurrent ? theme.accent : .secondary)
+                .frame(width: 44, alignment: .leading)
+              Text(cls.title)
+                .font(.system(size: 12.5, weight: isCurrent ? .bold : .semibold))
+                .foregroundColor(isDone ? .secondary : .primary)
+                .lineLimit(1)
+              Spacer()
+              if let sub = cls.subtitle, !sub.isEmpty {
+                Text(sub)
+                  .font(.caption2)
+                  .foregroundColor(.secondary)
+                  .lineLimit(1)
+              }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(isCurrent ? theme.accent.opacity(0.10) : theme.cardFill)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+          }
+        }
+      }
+
+      if family == .systemLarge {
+        Divider()
+        HStack {
+          Text("待办清单（\(entry.snapshot.pendingTaskCount ?? tasks.count)）")
+            .font(.caption.bold())
+            .foregroundColor(.secondary)
+          Spacer()
+          Link(destination: URL(string: "edupi://tasks")!) {
+            Text("全部任务 →")
+              .font(.caption2.bold())
+              .foregroundColor(theme.accent)
+          }
+        }
+        if tasks.isEmpty {
+          Text("今日待办已清零，轻松备课")
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .padding(.vertical, 4)
+        } else {
+          VStack(spacing: 5) {
+            ForEach(Array(tasks.enumerated()), id: \.offset) { _, t in
+              Link(destination: URL(string: "edupi://tasks")!) {
+                HStack(spacing: 7) {
+                  Image(systemName: "circle")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(theme.accent)
+                  Text(t.title)
+                    .font(.caption)
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                  Spacer()
+                  if let due = t.dueLabel, !due.isEmpty {
+                    Text(due)
+                      .font(.caption2)
+                      .foregroundColor(.secondary)
+                  }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(theme.cardFill)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+              }
+            }
+          }
+        }
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .edupiWidgetBackground(theme.background)
+    .widgetURL(URL(string: "edupi://schedule"))
+  }
+}
+
+// MARK: - Widget 4: 班务与智学网学情脉搏 (Small / Medium)
+
+struct EduPiClassPulseWidgetView: View {
+  @Environment(\.widgetFamily) var family
+  @Environment(\.colorScheme) var scheme
+  let entry: EduPiEntry
+
+  var body: some View {
+    let theme = EduPiWidgetTheme(scheme: scheme)
+    let rateText = entry.snapshot.zhixueAvgRate.map { String(format: "%.1f%%", $0) } ?? "--"
+    let focusText = entry.snapshot.zhixueFocusCount.map { "\($0)人" } ?? "未同步"
+    let clsName = entry.snapshot.zhixueClassName ?? entry.snapshot.className ?? "班级学情"
+
+    if family == .systemSmall {
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Text(clsName)
+            .font(.caption2.bold())
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+          Spacer()
+          Image(systemName: "chart.bar.fill")
+            .font(.system(size: 12))
+            .foregroundColor(theme.accent)
+        }
+        Spacer(minLength: 2)
+        Text(rateText)
+          .font(.system(size: 28, weight: .heavy, design: .rounded))
+          .foregroundColor(.primary)
+        Text(entry.snapshot.zhixueAvgRate != nil ? "智学网班级均分率" : "点此连接智学网")
+          .font(.caption2)
+          .foregroundColor(.secondary)
+        Spacer(minLength: 2)
+        HStack {
+          Text("关注 \(focusText)")
+            .font(.caption2.bold())
+            .foregroundColor(theme.warmOrange)
+          Spacer()
+          Text("缺勤 \(entry.snapshot.absentToday ?? 0)")
+            .font(.caption2)
+            .foregroundColor(.secondary)
+        }
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .edupiWidgetBackground(theme.background)
+      .widgetURL(URL(string: "edupi://zhixue"))
+    } else {
+      VStack(alignment: .leading, spacing: 9) {
+        HStack {
+          HStack(spacing: 5) {
+            Image(systemName: "chart.bar.doc.horizontal.fill")
+              .font(.system(size: 12))
+              .foregroundColor(theme.accent)
+            Text("\(clsName) · 班务与智学脉搏")
+              .font(.caption.bold())
+              .foregroundColor(.primary)
+              .lineLimit(1)
+          }
+          Spacer()
+          Link(destination: URL(string: "edupi://zhixue")!) {
+            Text("智学网 →")
+              .font(.caption2.bold())
+              .foregroundColor(theme.accent)
+          }
+        }
+
+        HStack(spacing: 8) {
+          metricBox(title: "班级均分率", value: rateText, tint: theme.accent, theme: theme)
+          metricBox(title: "重点关注", value: focusText, tint: theme.warmOrange, theme: theme)
+          metricBox(title: "今日缺勤", value: "\(entry.snapshot.absentToday ?? 0)", tint: theme.success, theme: theme)
+          metricBox(title: "待办审核", value: "\(entry.snapshot.attentionCount ?? 0)", tint: Color.purple, theme: theme)
+        }
+
+        if let rate = entry.snapshot.zhixueAvgRate {
+          ProgressView(value: min(1.0, max(0.0, rate / 100.0)))
+            .tint(theme.accent)
+        }
+
+        if let rep = entry.snapshot.zhixueLatestReport, !rep.isEmpty {
+          Text("最近作业：\(rep)")
+            .font(.caption2)
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+        } else {
+          Text("点此打开智学网网页登录或抓数，AI 自动生成分层巩固卷")
+            .font(.caption2)
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+        }
+      }
+      .padding(13)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .edupiWidgetBackground(theme.background)
+      .widgetURL(URL(string: "edupi://zhixue"))
+    }
+  }
+
+  private func metricBox(title: String, value: String, tint: Color, theme: EduPiWidgetTheme) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(value)
+        .font(.system(size: 15, weight: .heavy, design: .rounded))
+        .foregroundColor(tint)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+      Text(title)
+        .font(.system(size: 9.5, weight: .medium))
+        .foregroundColor(.secondary)
+        .lineLimit(1)
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(theme.cardFill)
+    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .stroke(theme.subtleBorder, lineWidth: 0.5)
+    )
+  }
+}
+
+// MARK: - Widget 5: 小派 AI 工作台与后台状态 (Small / Medium / Lock Screen Circular & Inline)
+
+struct EduPiAiStudioWidgetView: View {
+  @Environment(\.widgetFamily) var family
+  @Environment(\.colorScheme) var scheme
+  let entry: EduPiEntry
+
+  var body: some View {
+    let theme = EduPiWidgetTheme(scheme: scheme)
+    let isRunning = (entry.snapshot.aiRunningTitle?.isEmpty == false)
+    let targetUrl: URL = {
+      if let sid = entry.snapshot.aiRunningSessionId, !sid.isEmpty {
+        return URL(string: "edupi://chat?sessionId=\(sid)") ?? URL(string: "edupi://chat")!
+      }
+      return URL(string: "edupi://chat")!
+    }()
+
+    switch family {
+    case .accessoryCircular:
+      ZStack {
+        Circle()
+          .fill(Color.primary.opacity(0.14))
+        Image(systemName: isRunning ? "gearshape.2.fill" : "sparkles")
+          .font(.system(size: 20, weight: .bold))
+      }
+      .widgetURL(targetUrl)
+
+    case .accessoryInline:
+      Label(
+        isRunning
+          ? "小派制作中：\(entry.snapshot.aiRunningTitle ?? "任务")"
+          : "EduPi · 待办 \(entry.snapshot.pendingTaskCount ?? 0)",
+        systemImage: isRunning ? "sparkles" : "graduationcap.fill"
+      )
+      .widgetURL(targetUrl)
+
+    case .systemSmall:
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Circle()
+            .fill(isRunning ? theme.warmOrange : theme.success)
+            .frame(width: 8, height: 8)
+          Text(isRunning ? "后台制作中" : "小派待命")
+            .font(.caption2.bold())
+            .foregroundColor(isRunning ? theme.warmOrange : theme.success)
+          Spacer()
+          Image(systemName: "sparkles")
+            .font(.system(size: 13, weight: .bold))
+            .foregroundColor(theme.accent)
+        }
+        Spacer(minLength: 2)
+        if isRunning {
+          Text(entry.snapshot.aiRunningTitle ?? "后台任务")
+            .font(.system(size: 14, weight: .bold))
+            .lineLimit(2)
+          Text(entry.snapshot.aiRunningStep ?? "正在处理…")
+            .font(.caption2)
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+        } else if let file = entry.snapshot.aiLastFileName, !file.isEmpty {
+          Text("刚生成文档")
+            .font(.caption2)
+            .foregroundColor(.secondary)
+          Text(file)
+            .font(.system(size: 13.5, weight: .bold))
+            .lineLimit(2)
+        } else {
+          Text("一秒出试卷、PPT 与学情图")
+            .font(.system(size: 14, weight: .bold))
+            .lineLimit(2)
+          Text("轻点立即对话或语音派单")
+            .font(.caption2)
+            .foregroundColor(.secondary)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .edupiWidgetBackground(theme.background)
+      .widgetURL(targetUrl)
+
+    default:
+      VStack(alignment: .leading, spacing: 9) {
+        HStack {
+          Circle()
+            .fill(isRunning ? theme.warmOrange : theme.success)
+            .frame(width: 8, height: 8)
+          Text(isRunning ? "小派正在后台工作" : "小派 AI 创作工作台")
+            .font(.caption.bold())
+            .foregroundColor(.primary)
+          Spacer()
+          Link(destination: targetUrl) {
+            Text(isRunning ? "查看进度 →" : "进入对话 →")
+              .font(.caption2.bold())
+              .foregroundColor(theme.accent)
+          }
+        }
+
+        if isRunning {
+          VStack(alignment: .leading, spacing: 3) {
+            Text(entry.snapshot.aiRunningTitle ?? "后台文档生成")
+              .font(.system(size: 15, weight: .bold))
+              .lineLimit(1)
+            Text(entry.snapshot.aiRunningStep ?? "正在执行云端技能，完成后推送通知")
+              .font(.caption)
+              .foregroundColor(.secondary)
+              .lineLimit(1)
+          }
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(theme.cardFill)
+          .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        } else {
+          HStack(spacing: 8) {
+            studioChip(icon: "doc.text.fill", title: "Word 试卷", url: "edupi://chat?preset=word", tint: theme.accent, theme: theme)
+            studioChip(icon: "play.rectangle.fill", title: "PPT 课件", url: "edupi://chat?preset=ppt", tint: theme.warmOrange, theme: theme)
+            studioChip(icon: "chart.bar.fill", title: "智学诊断", url: "edupi://zhixue", tint: Color.purple, theme: theme)
+          }
+        }
+
+        if let file = entry.snapshot.aiLastFileName, !file.isEmpty, !isRunning {
+          Text("最近产物：\(file)")
+            .font(.caption2)
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+        }
+      }
+      .padding(13)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .edupiWidgetBackground(theme.background)
+      .widgetURL(targetUrl)
+    }
+  }
+
+  private func studioChip(icon: String, title: String, url: String, tint: Color, theme: EduPiWidgetTheme) -> some View {
+    Link(destination: URL(string: url)!) {
+      VStack(spacing: 5) {
+        Image(systemName: icon)
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundColor(tint)
+        Text(title)
+          .font(.system(size: 11, weight: .bold))
+          .foregroundColor(.primary)
+          .lineLimit(1)
+      }
+      .frame(maxWidth: .infinity, minHeight: 54)
+      .background(theme.cardFill)
+      .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+          .stroke(theme.subtleBorder, lineWidth: 0.5)
+      )
+    }
+  }
+}
+
+// MARK: - REAL iOS Dynamic Island & Lock Screen Live Activity (ActivityKit)
+
+#if canImport(ActivityKit)
+@available(iOS 16.2, *)
+struct EduPiAiLiveActivity: Widget {
+  private let terracotta = Color(red: 0.88, green: 0.38, blue: 0.16)
+  private let emerald = Color(red: 0.16, green: 0.78, blue: 0.50)
+  private let crimson = Color(red: 0.92, green: 0.28, blue: 0.28)
+
+  private func statusColor(_ status: String, kind: String) -> Color {
+    if kind == "urgent_call" { return crimson }
+    if status == "completed" { return emerald }
+    if status == "error" { return crimson }
+    return terracotta
+  }
+
+  private func statusSymbol(_ status: String, kind: String) -> String {
+    if kind == "urgent_call" { return "phone.arrow.down.left.fill" }
+    if status == "completed" { return "checkmark.circle.fill" }
+    if status == "error" { return "exclamationmark.triangle.fill" }
+    return "sparkles"
+  }
+
+  private func destinationUrl(for sessionId: String, kind: String) -> URL {
+    let encoded = sessionId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sessionId
+    if kind == "urgent_call" {
+      return URL(string: "edupi://urgent-call?answer=1&callId=\(encoded)") ?? URL(string: "edupi://urgent-call?answer=1")!
+    }
+    return URL(string: "edupi://chat?sessionId=\(encoded)") ?? URL(string: "edupi://chat")!
+  }
+
+  var body: some WidgetConfiguration {
+    ActivityConfiguration(for: EduPiAiActivityAttributes.self) { context in
+      // Lock Screen / Banner Live Activity
+      let kind = context.attributes.activityKind
+      let isUrgentCall = kind == "urgent_call"
+      let tint = statusColor(context.state.status, kind: kind)
+      let isDone = context.state.status == "completed"
+      let isErr = context.state.status == "error"
+      let startDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
+
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 8) {
+          ZStack {
+            Circle()
+              .fill(tint.opacity(0.24))
+              .frame(width: 30, height: 30)
+            Image(systemName: statusSymbol(context.state.status, kind: kind))
+              .font(.system(size: 13.5, weight: .bold))
+              .foregroundColor(tint)
+          }
+
+          VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+              Text(isUrgentCall ? "小派紧急来电" : (isDone ? "小派已完成" : (isErr ? "任务中断" : "小派后台工作中")))
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(tint)
+              Text(context.state.runnerLabel)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(.white.opacity(0.75))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.white.opacity(0.12))
+                .clipShape(Capsule())
+            }
+            Text(context.state.fileName ?? context.state.taskTitle)
+              .font(.system(size: 15, weight: .bold))
+              .foregroundColor(.white)
+              .lineLimit(1)
+          }
+
+          Spacer()
+
+          if isUrgentCall {
+            HStack(spacing: 4) {
+              Image(systemName: "phone.fill")
+                .font(.system(size: 11, weight: .bold))
+              Text("接听对话")
+                .font(.system(size: 11.5, weight: .bold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(emerald)
+            .clipShape(Capsule())
+          } else if isDone {
+            Text("点此打开")
+              .font(.system(size: 11, weight: .bold))
+              .foregroundColor(.black)
+              .padding(.horizontal, 9)
+              .padding(.vertical, 5)
+              .background(emerald)
+              .clipShape(Capsule())
+          } else if !isErr {
+            Text(startDate, style: .timer)
+              .font(.system(size: 14, weight: .bold, design: .monospaced))
+              .foregroundColor(.white)
+              .multilineTextAlignment(.trailing)
+              .frame(minWidth: 44, alignment: .trailing)
+          }
+        }
+
+        HStack(spacing: 8) {
+          Text(context.state.stepText)
+            .font(.system(size: 12.5))
+            .foregroundColor(.white.opacity(0.82))
+            .lineLimit(2)
+          Spacer()
+        }
+
+        if !isUrgentCall {
+          ProgressView(value: isDone ? 1.0 : context.state.progress)
+            .tint(tint)
+        }
+      }
+      .padding(14)
+      .activityBackgroundTint(isUrgentCall ? Color(red: 0.14, green: 0.08, blue: 0.09) : Color(red: 0.11, green: 0.11, blue: 0.10))
+      .activitySystemActionForegroundColor(.white)
+      .widgetURL(destinationUrl(for: context.attributes.sessionId, kind: kind))
+    } dynamicIsland: { context in
+      let kind = context.attributes.activityKind
+      let isUrgentCall = kind == "urgent_call"
+      let tint = statusColor(context.state.status, kind: kind)
+      let isDone = context.state.status == "completed"
+      let isErr = context.state.status == "error"
+      let startDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
+
+      return DynamicIsland {
+        DynamicIslandExpandedRegion(.leading) {
+          HStack(spacing: 6) {
+            Image(systemName: statusSymbol(context.state.status, kind: kind))
+              .font(.system(size: 15, weight: .bold))
+              .foregroundColor(tint)
+            Text(isUrgentCall ? "小派来电" : (isDone ? "小派已完成" : (isErr ? "执行中断" : "小派工作中")))
+              .font(.system(size: 12.5, weight: .bold))
+              .foregroundColor(.white)
+          }
+          .padding(.leading, 4)
+        }
+
+        DynamicIslandExpandedRegion(.trailing) {
+          if isUrgentCall {
+            Text("点此接听")
+              .font(.system(size: 12, weight: .bold))
+              .foregroundColor(emerald)
+              .padding(.trailing, 4)
+          } else if isDone {
+            Text("完成")
+              .font(.system(size: 12, weight: .bold))
+              .foregroundColor(emerald)
+              .padding(.trailing, 4)
+          } else if !isErr {
+            Text(startDate, style: .timer)
+              .font(.system(size: 13, weight: .bold, design: .monospaced))
+              .foregroundColor(tint)
+              .multilineTextAlignment(.trailing)
+              .frame(maxWidth: 56, alignment: .trailing)
+              .padding(.trailing, 4)
+          }
+        }
+
+        DynamicIslandExpandedRegion(.center) {
+          Text(context.state.fileName ?? context.state.taskTitle)
+            .font(.system(size: 14, weight: .bold))
+            .foregroundColor(.white)
+            .lineLimit(1)
+        }
+
+        DynamicIslandExpandedRegion(.bottom) {
+          VStack(alignment: .leading, spacing: 6) {
+            HStack {
+              Text(context.state.stepText)
+                .font(.system(size: 12))
+                .foregroundColor(.white.opacity(0.78))
+                .lineLimit(1)
+              Spacer()
+              Text(context.state.runnerLabel)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(.white.opacity(0.68))
+            }
+            if !isUrgentCall {
+              ProgressView(value: isDone ? 1.0 : context.state.progress)
+                .tint(tint)
+            }
+          }
+          .padding(.horizontal, 6)
+          .padding(.bottom, 4)
+        }
+      } compactLeading: {
+        Image(systemName: statusSymbol(context.state.status, kind: kind))
+          .font(.system(size: 13, weight: .bold))
+          .foregroundColor(tint)
+      } compactTrailing: {
+        if isUrgentCall {
+          Text("来电")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(emerald)
+        } else if isDone {
+          Text("完成")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(emerald)
+        } else if isErr {
+          Text("重试")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(crimson)
+        } else {
+          Text(startDate, style: .timer)
+            .font(.system(size: 12, weight: .bold, design: .monospaced))
+            .foregroundColor(tint)
+            .frame(maxWidth: 42, alignment: .trailing)
+        }
+      } minimal: {
+        Image(systemName: statusSymbol(context.state.status, kind: kind))
+          .font(.system(size: 12, weight: .bold))
+          .foregroundColor(tint)
+      }
+      .widgetURL(destinationUrl(for: context.attributes.sessionId, kind: kind))
+      .keylineTint(tint)
+    }
+  }
+}
+#endif
+
+// MARK: - Helpers & WidgetBundle
+
+private extension View {
+  @ViewBuilder
+  func edupiWidgetBackground(_ color: Color) -> some View {
+    if #available(iOS 17.0, *) {
+      self.containerBackground(for: .widget) {
+        color
+      }
+    } else {
+      self.background(color)
+    }
+  }
+}
+
+struct EduPiTodayWidget: Widget {
+  let kind: String = "EduPiTodayWidget"
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: EduPiProvider()) { entry in
+      EduPiTodayWidgetView(entry: entry)
+    }
+    .configurationDisplayName("今日课表与待办")
+    .description("随时掌握下一节课、待办事项，并一键发起实时语音。")
+    .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
+  }
+}
+
+struct EduPiQuickActionsWidget: Widget {
+  let kind: String = "EduPiQuickActionsWidget"
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: EduPiProvider()) { entry in
+      EduPiQuickActionsWidgetView(entry: entry)
+    }
+    .configurationDisplayName("教学快捷工具箱")
+    .description("桌面一秒直达实时通话、AI 出卷、考勤点名与智学网学情。")
+    .supportedFamilies([.systemSmall, .systemMedium])
+  }
+}
+
+struct EduPiScheduleBoardWidget: Widget {
+  let kind: String = "EduPiScheduleBoardWidget"
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: EduPiProvider()) { entry in
+      EduPiScheduleBoardWidgetView(entry: entry)
+    }
+    .configurationDisplayName("今日课表时间轴")
+    .description("完整浏览今日全部课节时间轴与待办任务清单。")
+    .supportedFamilies([.systemMedium, .systemLarge])
+  }
+}
+
+struct EduPiClassPulseWidget: Widget {
+  let kind: String = "EduPiClassPulseWidget"
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: EduPiProvider()) { entry in
+      EduPiClassPulseWidgetView(entry: entry)
+    }
+    .configurationDisplayName("班务与智学网脉搏")
+    .description("一眼查看班级均分率、重点关注人数、今日缺勤与待审核项。")
+    .supportedFamilies([.systemSmall, .systemMedium])
+  }
+}
+
+struct EduPiAiStudioWidget: Widget {
+  let kind: String = "EduPiAiStudioWidget"
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: EduPiProvider()) { entry in
+      EduPiAiStudioWidgetView(entry: entry)
+    }
+    .configurationDisplayName("小派 AI 工作台")
+    .description("查看小派后台任务进度、最近生成文档，或一键出试卷/课件。")
+    .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryInline])
+  }
+}
+
+@main
+struct EduPiWidgetBundle: WidgetBundle {
+  var body: some Widget {
+    EduPiTodayWidget()
+    EduPiQuickActionsWidget()
+    EduPiScheduleBoardWidget()
+    EduPiClassPulseWidget()
+    EduPiAiStudioWidget()
+    #if canImport(ActivityKit)
+    if #available(iOS 16.2, *) {
+      EduPiAiLiveActivity()
+    }
+    #endif
+  }
+}

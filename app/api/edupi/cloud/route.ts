@@ -3,6 +3,11 @@ import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-fo
 import { isDesktopApiRequestAllowed } from "@/lib/desktop-api-auth";
 import { EduPiCloudError, createEduPiCloudClient } from "@/lib/edupi-cloud-client";
 import type { EduPiCloudState } from "@/lib/edupi-cloud-store";
+import {
+  startMobileChatRelay,
+  stopMobileChatRelay,
+  syncDesktopHistoryToCloud,
+} from "@/lib/edupi-mobile-chat-relay";
 import { hasJsonContentType } from "@/lib/request-security";
 
 export const runtime = "nodejs";
@@ -110,6 +115,13 @@ export async function GET(request: Request) {
       state = await client.state();
       if (state.generation !== generation) workspaces = [];
     }
+    if (process.env.EDUPI_DISABLE_MOBILE_CHAT_RELAY !== "1") {
+      if (state.mode === "cloud" && publicSession(state.session).state === "signed_in" && state.workspaceId) {
+        startMobileChatRelay();
+      } else {
+        stopMobileChatRelay();
+      }
+    }
     return NextResponse.json({
       ...publicState(client, state, failure),
       workspaces,
@@ -163,7 +175,16 @@ export async function POST(request: Request) {
     }
     if (action === "sync") {
       const result = await client.flushOutbox();
-      return NextResponse.json({ ...publicState(client, await client.state()), flushed: result.flushed }, { headers });
+      const chatSync = await syncDesktopHistoryToCloud();
+      return NextResponse.json({
+        ...publicState(client, await client.state()),
+        flushed: result.flushed,
+        chatHistorySynced: chatSync.synced,
+      }, { headers });
+    }
+    if (action === "sync_chat_history") {
+      const chatSync = await syncDesktopHistoryToCloud(25);
+      return NextResponse.json({ ok: true, synced: chatSync.synced }, { headers });
     }
     if (action === "dashboard") {
       return NextResponse.json(await client.dashboard(), { headers });

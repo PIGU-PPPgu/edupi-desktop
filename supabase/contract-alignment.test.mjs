@@ -24,7 +24,7 @@ const brokerFunction = await readFile(new URL("./functions/edupi-core-broker/ind
 const runtimeFunction = await readFile(new URL("./functions/edupi-core-runtime/index.ts", import.meta.url), "utf8");
 const accountFunction = await readFile(new URL("./functions/edupi-account/index.ts", import.meta.url), "utf8");
 const materialsFunction = await readFile(new URL("./functions/edupi-materials/index.ts", import.meta.url), "utf8");
-const mobileAPI = await readFile(new URL("../ios/EduPi/EduPiRemoteAPI.swift", import.meta.url), "utf8");
+const mobileAPI = await readFile(new URL("../mobile/src/api/contracts.ts", import.meta.url), "utf8");
 const config = await readFile(new URL("./config.toml", import.meta.url), "utf8");
 
 const cloudCoreCommit = "3ce22b1e08804aa36dccf59d76a8e61b15f2c462";
@@ -218,7 +218,7 @@ test("fact spine replacement is idempotent and read paths use workspace RLS", ()
   assert.match(brokerFunction, /context\.db\s*\.from\("material_versions"\)/);
 });
 
-test("mobile dashboard is a versioned contract shared by broker, migration, and iOS", () => {
+test("mobile dashboard is a versioned contract shared by broker, migration, and Expo RN mobile app", () => {
   const schemaHash = `sha256:${crypto.createHash("sha256").update(JSON.stringify(mobileContract, null, 2) + "\n").digest("hex")}`;
   assert.equal(mobileContract.contract_id, "edupi-mobile-dashboard-v1");
   assert.equal(mobileContract.contract_version, "1.0");

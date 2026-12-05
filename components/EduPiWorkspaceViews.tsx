@@ -27,6 +27,7 @@ import { EduPiTodayWork } from "./EduPiTodayWork";
 import { EduPiSurfaceIcon } from "./EduPiSurfaceIcon";
 import { EduPiHomeLaunchpad } from "./EduPiHomeLaunchpad";
 import { EduPiHomeCommandCenter } from "./EduPiHomeCommandCenter";
+import { EduPiL5MorningDesk } from "./EduPiL5MorningDesk";
 import { EduPiWorkspaceBoard } from "./EduPiWorkspaceBoard";
 import { EduPiPlanMergeSuggestions } from "./EduPiPlanMergeSuggestions";
 import type { MaterialStagingDescriptor } from "@/lib/edupi-material-staging-client";
@@ -163,6 +164,7 @@ export function DashboardView({ data, context, kernelState, runningAgentCount, o
       onTaskDetail={onTaskDetail}
       onOpenWorkspace={() => onNavigate("workspace")}
     />
+    <EduPiL5MorningDesk onStartAgent={onStartAgent} onNavigate={onNavigate} />
     <EduPiHomeLaunchpad tasks={homeTasks} tasksAvailable={data.dataSources.tasks.status !== "unavailable"} scopeLabel={[context?.grade, context?.subject].filter(Boolean).join(" · ")} onNavigate={onNavigate} onOpenTask={onTaskDetail} />
     <div className="edupi-today-layout">
       <div className="edupi-today-main">

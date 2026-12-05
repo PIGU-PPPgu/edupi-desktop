@@ -123,6 +123,69 @@ async function mutateEvent(request: Request): Promise<Response> {
     if (error) throw new ApiError(503, "student_events_unavailable", "主题别名暂不可用");
     return json(data || { ok: true, action, alias, canonical, external_send: false });
   }
+  if (action === "create_event") {
+    if (Object.keys(body).some((key) => ![
+      "action",
+      "event_id",
+      "kind",
+      "student_ids",
+      "summary",
+      "topic",
+      "observed_on",
+      "class_name",
+      "request_id",
+    ].includes(key))) {
+      throw new ApiError(400, "invalid_request", "请求字段无效");
+    }
+    const kind = body.kind === "learning" || body.kind === "interaction" ? body.kind : null;
+    const summary = safeText(body.summary, 2000);
+    const topic = body.topic === undefined || body.topic === null ? null : safeText(body.topic, 240);
+    const className = body.class_name === undefined || body.class_name === null ? null : safeText(body.class_name, 120);
+    const observedOn = body.observed_on === undefined ? null : body.observed_on;
+    const rawIds = Array.isArray(body.student_ids) ? body.student_ids : [];
+    const studentIds = rawIds
+      .map((item) => safeText(item, 160))
+      .filter((item): item is string => Boolean(item));
+    if (!kind || !summary || studentIds.length === 0 || studentIds.length !== rawIds.length || studentIds.length > 20) {
+      throw new ApiError(400, "invalid_request", "观察记录参数无效");
+    }
+    if (!validDate(observedOn)) throw new ApiError(400, "invalid_request", "observed_on 无效");
+    const reqId = requestId(request, body);
+    const eventId = safeText(body.event_id, 240) || `ev-${crypto.randomUUID()}`;
+    const { data, error } = await db.rpc("create_student_event", {
+      target_workspace: workspaceId,
+      p_event_id: eventId,
+      p_kind: kind,
+      p_student_ids: studentIds,
+      p_summary: summary,
+      p_topic: topic,
+      p_observed_on: observedOn,
+      p_class_name: className,
+      p_source: { channel: "mobile" },
+      p_request_id: reqId,
+    });
+    if (error) {
+      const message = error.message || "";
+      if (message.includes("student_not_found")) throw new ApiError(404, "student_not_found", "所选学生不存在或不属于当前工作区");
+      if (message.includes("invalid_student_event")) throw new ApiError(400, "invalid_request", "观察记录参数无效");
+      throw new ApiError(503, "student_events_unavailable", "学生记录暂不可用");
+    }
+    const result = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : {};
+    const recordRow = result.record && typeof result.record === "object" && !Array.isArray(result.record)
+      ? result.record as Record<string, unknown>
+      : null;
+    return json({
+      ok: true,
+      operation: "student-events",
+      action,
+      request_id: reqId,
+      workspace_id: workspaceId,
+      record: recordRow ? localRecord(recordRow) : null,
+      revision: result.revision ?? 0,
+      replayed: result.replayed === true,
+      external_send: false,
+    });
+  }
   if (action !== "update_event" && action !== "delete_event") throw new ApiError(400, "invalid_request", "操作无效");
   if (Object.keys(body).some((key) => !["action", "event_id", "expected_revision", "summary", "topic", "observed_on", "request_id"].includes(key))) {
     throw new ApiError(400, "invalid_request", "请求字段无效");

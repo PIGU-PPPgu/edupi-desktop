@@ -14,6 +14,7 @@ const eslintConfig = [
       "src-tauri/resources/edupi-core/**",
       "src-tauri/resources/edupi-core-test-*/**",
       "src-tauri/target/**",
+      "mobile/**",
     ],
   },
   ...coreWebVitals,

@@ -1,0 +1,122 @@
+{
+  "expo": {
+    "name": "EduPi",
+    "slug": "edupi",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "edupi",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.abcwyc.edupi",
+      "appleTeamId": "BY3XZG2839",
+      "buildNumber": "65",
+      "usesAppleSignIn": true,
+      "supportsTablet": true,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSSupportsLiveActivities": true,
+        "NSSupportsLiveActivitiesFrequentUpdates": true,
+        "UIBackgroundModes": [
+          "audio"
+        ],
+        "CFBundleDevelopmentRegion": "zh_CN",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoadsInWebContent": true,
+          "NSExceptionDomains": {
+            "changyan.com": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true,
+              "NSTemporaryExceptionAllowsInsecureHTTPLoads": true
+            },
+            "zhixue.com": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true,
+              "NSTemporaryExceptionAllowsInsecureHTTPLoads": true
+            },
+            "jyeoo.com": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true,
+              "NSTemporaryExceptionAllowsInsecureHTTPLoads": true
+            },
+            "21cnjy.com": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true,
+              "NSTemporaryExceptionAllowsInsecureHTTPLoads": true
+            }
+          }
+        },
+        "LSApplicationQueriesSchemes": [
+          "weixin",
+          "weixinULAPI"
+        ],
+        "NSCameraUsageDescription": "EduPi 需要使用相机拍摄作业、课堂记录或教学材料。",
+        "NSPhotoLibraryUsageDescription": "EduPi 需要访问照片库以选择并上传教学材料与照片。",
+        "NSPhotoLibraryAddUsageDescription": "EduPi 需要将智学网登录二维码及 AI 生成的教学图表保存至您的相册。",
+        "NSMicrophoneUsageDescription": "EduPi 需要使用麦克风进行随手留痕语音记录与课堂录音转写。",
+        "NSSpeechRecognitionUsageDescription": "EduPi 使用本机语音识别为您提供离线课堂实时字幕与节奏分析。"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-apple-authentication",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "EduPi 需要使用麦克风进行随手留痕语音记录与课堂录音转写。",
+          "enableBackgroundRecording": true,
+          "enableBackgroundPlayback": true
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F3EEE3",
+          "dark": {
+            "backgroundColor": "#141413"
+          },
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 16
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "EduPi 需要使用相机扫描学生积分二维码及拍摄课堂记录。"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "EduPi 需要访问照片库以选择并上传教学材料与课堂照片。",
+          "cameraPermission": "EduPi 需要使用相机拍摄作业、课堂记录或教学材料。",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "mode": "production",
+          "enableRemoteNotifications": true,
+          "enableBackgroundRemoteNotifications": true,
+          "sounds": [
+            "./assets/sounds/edupi-chime.wav",
+            "./assets/sounds/edupi-ringtone.wav"
+          ]
+        }
+      ],
+      "expo-sharing",
+      "./plugins/withEduPiExtensions"
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": false
+    }
+  }
+}
