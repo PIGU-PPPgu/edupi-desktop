@@ -6,10 +6,10 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "72e0df3e365ddc8c9c7283e1a33df3caec13c0a4",
+    "core_commit": "76816f787a99532cbc17bd55e9f0c5bc7a7e8f5d",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:250939a63f78c9779ebb8c3758dd9f2208466e16f852151e4ace733fcfb02f86",
-    "runtime_component_manifest_hash": "sha256:ae749a690af9c9943fc472519f0ab26ce4a4c755343479adbcb7b692f047ddcf",
+    "component_manifest_hash": "sha256:e89a1da09fb3efc3b8d37772a8fc05dbc1d98ca2e3b8462e512e7a4ae1969301",
+    "runtime_component_manifest_hash": "sha256:c427a721267ccf4cb45f388871e3e7eafe86e49a3ef3a143a7bdfbf82ae907b2",
     "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
@@ -302,5 +302,5 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/489",
     "https://github.com/PIGU-PPPgu/edupi/pull/490"
   ],
-  "change_note": "Pins merged Core main 72e0df3e (PR #495 on top of PR #494 Wave D): Wave E multi-week affair chains (exam_arc, parent_meeting_arc, weekly_rhythm with past-anchor refresh & exact per-anchor binding), 4-tier graduated autonomy (auto_task_low_risk hard-forbidden for parent_dm_reply/parent_meeting_pack/admin_followup_table), persistent Asia/Shanghai daily/monthly Token budget circuit breaker (with openai-responses reasoning-token accounting & CJK estimation), 3-role Drafter->Verifier->Critic review, cross-teacher-isolated checkpoint replay, and approval-gated zero-PII SKILL.md crystallization with per-teacher allowlist isolation & checklist prompt cues (writer matrix 679 findings, +0 delta; both component manifests unchanged; zero new npm deps; external_send=false, fact_write=false)."
+  "change_note": "Pins merged Core main 76816f78 (PR #496, tree 68d28f45, Core Quality #47536986018 19/19 success): hosts DingTalk Stream runtime in-process inside core_runtime_daemon sharing state.admission to resolve single-writer SQLite lease conflicts with standalone dingtalk_bridge.mjs across 30s heartbeats, with isolated .env reading (anti-hijack PROTECTED_RUNTIME_ENV_KEYS, never mutates process.env), retiring-bridge cleanup tracking and fail-closed replacement refusal, in-flight LLM abort on shutdown, standalone CLI/supervisor still fail-closed, desktop_bridge_port.mjs frozen unchanged, runtime_schema_hash unchanged, writer matrix 679 findings (+0 delta), refreshed desktop (168 modules / 222 assets) and core-runtime (306 modules / 222 assets) component manifests."
 }

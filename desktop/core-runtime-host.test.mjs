@@ -180,6 +180,7 @@ test("runtime startup errors expose only bounded operational categories", () => 
   assert.equal(classifyCoreRuntimeStartupError({ code: "writer_admission_unavailable" }), "runtime_writer_unavailable");
   assert.equal(classifyCoreRuntimeStartupError({ code: "layout_mismatch" }), "runtime_root_invalid");
   assert.equal(classifyCoreRuntimeStartupError({ code: "writer_admission_root_mismatch" }), "runtime_root_invalid");
+  assert.equal(classifyCoreRuntimeStartupError({ code: "ambient_planning_store_state_invalid" }), "runtime_root_invalid");
   assert.equal(classifyCoreRuntimeStartupError({ code: "unexpected_private_detail" }), "runtime_unavailable");
   assert.equal(classifyCoreRuntimeStartupError(null), "runtime_unavailable");
 });
