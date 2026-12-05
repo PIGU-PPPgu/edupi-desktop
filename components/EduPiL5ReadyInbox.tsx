@@ -9,11 +9,17 @@ import { isTauriDesktop } from "@/lib/desktop-updater";
 import {
   emptyOfflineL5Inbox,
   L5_ARTIFACT_FILENAME_RE,
+  L5_AUTO_TASK_ALLOWED_CATEGORIES,
+  type L5AffairChain,
+  type L5AutonomyTier,
+  type L5BudgetStatus,
   type L5CopyableDraftItem,
   type L5EngineInboxSnapshot,
   type L5LearnedPreferences,
   type L5MathVerificationReport,
+  type L5MultiRoleReviewReport,
   type L5PendingApprovalItem,
+  type L5SkillProposal,
   type L5StyleMemoryItem,
   type L5TeacherStyleProfile,
   type L5TokenSummary,
@@ -44,6 +50,84 @@ const L5_FALLBACK_REASON_LABELS: Record<string, string> = {
   unsupported_custom_headers: "当前模型包含受限自定义请求头，已安全降级为本地规则兜底",
   endpoint_or_protocol_ineligible: "当前模型协议或非 HTTPS 端点不满足复用条件，已降级为本地规则兜底",
   no_configured_model_key: "未检测到可用 API 密钥，当前使用本地规则兜底",
+};
+
+const L5_AUTONOMY_TIER_LABELS: Record<L5AutonomyTier, string> = {
+  off: "关闭",
+  suggest_only: "仅建议",
+  prepare_draft: "预备草稿",
+  auto_task_low_risk: "自动建任务(低风险)",
+};
+
+const L5_AUTO_TASK_ALLOWED_SET = new Set<string>(L5_AUTO_TASK_ALLOWED_CATEGORIES);
+
+export function formatL5AutonomyTierLabel(tier: string | null | undefined): string {
+  if (!tier) return "预备草稿";
+  return L5_AUTONOMY_TIER_LABELS[tier as L5AutonomyTier] || tier;
+}
+
+export function isL5CategoryAutoTaskAllowed(category: string | null | undefined): boolean {
+  return typeof category === "string" && L5_AUTO_TASK_ALLOWED_SET.has(category);
+}
+
+export function formatL5ReviewVerdictBadge(
+  report: L5MultiRoleReviewReport | null | undefined
+): { label: string; title: string; isWarn: boolean } | null {
+  if (!report || typeof report !== "object") return null;
+  const suffix = report.repairApplied ? "·已去重" : "";
+  if (report.verdict === "block") {
+    return {
+      label: "审校拦截",
+      title: report.summary || "三角色审校发现阻断项，请复核",
+      isWarn: true,
+    };
+  }
+  if (report.verdict === "revise_suggested") {
+    return {
+      label: `建议微调${suffix}`,
+      title: report.summary || "三角色审校给出优化建议",
+      isWarn: true,
+    };
+  }
+  return {
+    label: `审校通过${suffix}`,
+    title: report.summary || "三角色审校通过",
+    isWarn: false,
+  };
+}
+
+export function formatL5ChainSummaryLine(chain: L5AffairChain | null | undefined): string | null {
+  if (!chain || typeof chain !== "object" || !chain.title) return null;
+  const progress = `${chain.completedStages}/${chain.totalStages}`;
+  if (chain.nextUpcomingStage) {
+    return `${chain.title} ${progress} · 下一步：${chain.nextUpcomingStage.label}（${chain.nextUpcomingStage.targetDate}）`;
+  }
+  return `${chain.title} ${progress} · 已完成`;
+}
+
+export function formatL5BudgetSummaryBadge(
+  budget: L5BudgetStatus | null | undefined
+): { label: string; title: string; isWarn: boolean } | null {
+  if (!budget || typeof budget !== "object") return null;
+  const dailyPct = Number.isFinite(budget.dailyUsagePct) ? Math.round(budget.dailyUsagePct) : 0;
+  const title = `日 ${budget.dailyTokensUsed.toLocaleString()}/${budget.config.dailyTokenCap.toLocaleString()} · 月 ${budget.monthlyTokensUsed.toLocaleString()}/${budget.config.monthlyTokenCap.toLocaleString()}`;
+  if (budget.budgetCircuitOpen) {
+    return { label: "预算熔断", title: `${title} · 已切换本地规则`, isWarn: true };
+  }
+  if (budget.degradedToCheap) {
+    return { label: "已降级轻量", title: `${title} · 强模型已自动降级`, isWarn: true };
+  }
+  if (dailyPct > 0) {
+    return { label: `日预算 ${dailyPct}%`, title, isWarn: dailyPct >= budget.config.degradeToCheapAtPct };
+  }
+  return null;
+}
+
+const L5_SKILL_STATUS_LABELS: Record<L5SkillProposal["status"], string> = {
+  proposed: "待审批",
+  approved: "已启用",
+  disabled: "已停用",
+  rejected: "已驳回",
 };
 
 export function formatL5ModelStatusBadge(
@@ -651,6 +735,11 @@ export function EduPiL5ReadyInbox({
   const [previewCache, setPreviewCache] = useState<Record<string, string>>({});
   const [previewLoading, setPreviewLoading] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [autonomyOpen, setAutonomyOpen] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
+  const [dailyCapInput, setDailyCapInput] = useState("");
+  const [monthlyCapInput, setMonthlyCapInput] = useState("");
   const [newPrefNote, setNewPrefNote] = useState("");
   const [copiedDraftKey, setCopiedDraftKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -712,6 +801,40 @@ export function EduPiL5ReadyInbox({
   const pending = connectedPending;
   const traces = Array.isArray(current.recentTraces) ? current.recentTraces : [];
   const latestCompleted = Array.isArray(current.recentCompleted) ? current.recentCompleted[0] : null;
+  const autonomyPolicies = Array.isArray(current.autonomyPolicies) ? current.autonomyPolicies : [];
+  const budgetStatus = current.budgetStatus ?? null;
+  const budgetBadge = formatL5BudgetSummaryBadge(budgetStatus);
+  const activeChains = Array.isArray(current.activeChains) ? current.activeChains : [];
+  const skillProposals = Array.isArray(current.skillProposals) ? current.skillProposals : [];
+  const pendingSkillCount = skillProposals.filter((p) => p.status === "proposed").length;
+
+  const postWaveEAction = async (
+    key: string,
+    body: Record<string, unknown>,
+    successText: string
+  ): Promise<boolean> => {
+    setBusyKey(key);
+    setError("");
+    try {
+      const response = await fetch("/api/edupi/l5-engine", {
+        method: "POST",
+        headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(body),
+      });
+      const result = (await response.json()) as { ok?: boolean; error?: string };
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error || "操作失败");
+      }
+      setStatusNote({ text: successText, tone: "ok" });
+      await refreshInbox();
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "操作失败");
+      return false;
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const submitDecision = async (
     item: L5PendingApprovalItem,
@@ -1054,6 +1177,36 @@ export function EduPiL5ReadyInbox({
           {styleMemoryCount > 0 ? `偏好记忆 ${styleMemoryCount}` : "偏好记忆"}{" "}
           <span aria-hidden="true">{prefsOpen ? "▴" : "▾"}</span>
         </button>
+        {autonomyPolicies.length > 0 || budgetStatus || activeChains.length > 0 ? (
+          <button
+            type="button"
+            className="edupi-l5-ready__pref-toggle"
+            aria-expanded={autonomyOpen}
+            title={budgetBadge?.title}
+            onClick={() => {
+              setAutonomyOpen((prev) => {
+                const next = !prev;
+                if (next && budgetStatus) {
+                  setDailyCapInput(String(budgetStatus.config.dailyTokenCap));
+                  setMonthlyCapInput(String(budgetStatus.config.monthlyTokenCap));
+                }
+                return next;
+              });
+            }}
+          >
+            {budgetBadge?.isWarn ? `自治与预算 · ${budgetBadge.label}` : "自治与预算"}{" "}
+            <span aria-hidden="true">{autonomyOpen ? "▴" : "▾"}</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="edupi-l5-ready__pref-toggle"
+          aria-expanded={skillsOpen}
+          onClick={() => setSkillsOpen((prev) => !prev)}
+        >
+          {pendingSkillCount > 0 ? `技能沉淀 ${pendingSkillCount}` : "技能沉淀"}{" "}
+          <span aria-hidden="true">{skillsOpen ? "▴" : "▾"}</span>
+        </button>
       </div>
 
       {prefsOpen ? (
@@ -1290,6 +1443,305 @@ export function EduPiL5ReadyInbox({
         </div>
       ) : null}
 
+      {autonomyOpen ? (
+        <div className="edupi-l5-ready__pref-drawer" aria-label="分级自治与 Token 预算">
+          {autonomyPolicies.length > 0 ? (
+            <ul className="edupi-l5-ready__pref-list">
+              {autonomyPolicies.map((pol) => {
+                const canAuto = isL5CategoryAutoTaskAllowed(pol.category);
+                return (
+                  <li key={pol.category}>
+                    <span>{formatL5DeliverableCategoryLabel(pol.category)}</span>
+                    <select
+                      aria-label={`${formatL5DeliverableCategoryLabel(pol.category)}自治档位`}
+                      value={pol.tier}
+                      disabled={Boolean(busyKey)}
+                      onChange={(event) => {
+                        const nextTier = event.target.value as L5AutonomyTier;
+                        void postWaveEAction(
+                          `auto:${pol.category}`,
+                          { action: "set_autonomy", category: pol.category, tier: nextTier },
+                          `${formatL5DeliverableCategoryLabel(pol.category)}已切换为「${formatL5AutonomyTierLabel(nextTier)}」`
+                        );
+                      }}
+                    >
+                      <option value="off">关闭</option>
+                      <option value="suggest_only">仅建议</option>
+                      <option value="prepare_draft">预备草稿</option>
+                      <option value="auto_task_low_risk" disabled={!canAuto}>
+                        {canAuto ? "自动建任务(低风险)" : "自动建任务(已禁用)"}
+                      </option>
+                    </select>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+
+          {budgetStatus ? (
+            <form
+              className="edupi-l5-ready__pref-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const daily = Number.parseInt(dailyCapInput, 10);
+                const monthly = Number.parseInt(monthlyCapInput, 10);
+                if (!Number.isSafeInteger(daily) || !Number.isSafeInteger(monthly)) {
+                  setError("请输入有效的整数 Token 上限");
+                  return;
+                }
+                void postWaveEAction(
+                  "budget:save",
+                  { action: "update_budget", dailyTokenCap: daily, monthlyTokenCap: monthly },
+                  "已更新 Token 预算上限"
+                );
+              }}
+            >
+              <div className="edupi-l5-ready__meta" style={{ width: "100%" }}>
+                <span>
+                  日 {budgetStatus.dailyTokensUsed.toLocaleString()}/
+                  {budgetStatus.config.dailyTokenCap.toLocaleString()} ({budgetStatus.dailyUsagePct}%)
+                </span>
+                <span>
+                  月 {budgetStatus.monthlyTokensUsed.toLocaleString()}/
+                  {budgetStatus.config.monthlyTokenCap.toLocaleString()} ({budgetStatus.monthlyUsagePct}%)
+                </span>
+                <span className={budgetStatus.budgetCircuitOpen ? "is-warn" : "is-ok"}>
+                  {budgetStatus.budgetCircuitOpen
+                    ? "已熔断（本地规则）"
+                    : budgetStatus.degradedToCheap
+                      ? "已降级轻量"
+                      : "正常"}
+                </span>
+              </div>
+              <input
+                type="number"
+                min={1000}
+                max={50000000}
+                aria-label="每日 Token 上限"
+                value={dailyCapInput}
+                disabled={Boolean(busyKey)}
+                onChange={(event) => setDailyCapInput(event.target.value)}
+                placeholder="日上限"
+              />
+              <input
+                type="number"
+                min={1000}
+                max={500000000}
+                aria-label="每月 Token 上限"
+                value={monthlyCapInput}
+                disabled={Boolean(busyKey)}
+                onChange={(event) => setMonthlyCapInput(event.target.value)}
+                placeholder="月上限"
+              />
+              <button
+                type="submit"
+                className="edupi-l5-ready__cycle-btn"
+                disabled={Boolean(busyKey)}
+              >
+                {busyKey === "budget:save" ? "保存中…" : "保存预算"}
+              </button>
+            </form>
+          ) : null}
+
+          {activeChains.length > 0 ? (
+            <ul className="edupi-l5-ready__pref-list" aria-label="跨周事务链">
+              {activeChains.slice(0, 6).map((ch) => (
+                <li key={ch.chainId}>
+                  <span>{formatL5ChainSummaryLine(ch)}</span>
+                  <div className="edupi-l5-ready__artifacts">
+                    {ch.nextUpcomingStage ? (
+                      <>
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void postWaveEAction(
+                              `chain:done:${ch.chainId}`,
+                              {
+                                action: "manage_chain",
+                                operation: "complete_stage",
+                                chainId: ch.chainId,
+                                stageKey: ch.nextUpcomingStage!.stageKey,
+                              },
+                              `已完成阶段「${ch.nextUpcomingStage!.label}」`
+                            )
+                          }
+                        >
+                          完成阶段
+                        </button>
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void postWaveEAction(
+                              `chain:skip:${ch.chainId}`,
+                              {
+                                action: "manage_chain",
+                                operation: "skip_stage",
+                                chainId: ch.chainId,
+                                stageKey: ch.nextUpcomingStage!.stageKey,
+                              },
+                              `已跳过阶段「${ch.nextUpcomingStage!.label}」`
+                            )
+                          }
+                        >
+                          跳过
+                        </button>
+                      </>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="edupi-l5-ready__artifact-btn"
+                      disabled={Boolean(busyKey)}
+                      onClick={() =>
+                        void postWaveEAction(
+                          `chain:sup:${ch.chainId}`,
+                          { action: "manage_chain", operation: "suppress_chain", chainId: ch.chainId },
+                          `已静默链路「${ch.title}」`
+                        )
+                      }
+                    >
+                      静默
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+
+      {skillsOpen ? (
+        <div className="edupi-l5-ready__pref-drawer" aria-label="教学技能自沉淀审批">
+          <div className="edupi-l5-ready__artifacts">
+            <button
+              type="button"
+              className="edupi-l5-ready__cycle-btn"
+              disabled={Boolean(busyKey)}
+              onClick={() =>
+                void postWaveEAction(
+                  "skill:synth",
+                  { action: "manage_skill", operation: "propose" },
+                  "已检查风格记忆并更新技能候选"
+                )
+              }
+            >
+              {busyKey === "skill:synth" ? "聚合中…" : "从记忆聚合"}
+            </button>
+            {current.skillCatalogSummary ? (
+              <span className="edupi-l5-ready__pref">
+                内置 {current.skillCatalogSummary.builtinCount} · 已启用沉淀{" "}
+                {current.skillCatalogSummary.crystallizedCount}
+              </span>
+            ) : null}
+          </div>
+
+          {skillProposals.length > 0 ? (
+            <ul className="edupi-l5-ready__pref-list">
+              {skillProposals.slice(0, 12).map((prop) => {
+                const isExpanded = expandedSkillId === prop.proposalId;
+                return (
+                  <li key={prop.proposalId} style={{ flexDirection: "column", alignItems: "stretch" }}>
+                    <div className="edupi-l5-ready__meta">
+                      <strong>{prop.title}</strong>
+                      <span className={prop.status === "approved" ? "is-ok" : undefined}>
+                        {L5_SKILL_STATUS_LABELS[prop.status]}
+                      </span>
+                      <span>
+                        {prop.category === "global"
+                          ? "通用"
+                          : formatL5DeliverableCategoryLabel(prop.category)}
+                      </span>
+                    </div>
+                    <div className="edupi-l5-ready__artifacts">
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__artifact-btn"
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          setExpandedSkillId((prev) => (prev === prop.proposalId ? null : prop.proposalId))
+                        }
+                      >
+                        {isExpanded ? "收起 SKILL.md" : "预览 SKILL.md"}
+                      </button>
+                      {prop.status === "proposed" || prop.status === "disabled" ? (
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void postWaveEAction(
+                              `skill:app:${prop.proposalId}`,
+                              { action: "manage_skill", operation: "approve", proposalId: prop.proposalId },
+                              `已批准启用技能「${prop.title}」`
+                            )
+                          }
+                        >
+                          批准启用
+                        </button>
+                      ) : null}
+                      {prop.status === "approved" ? (
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void postWaveEAction(
+                              `skill:dis:${prop.proposalId}`,
+                              { action: "manage_skill", operation: "disable", proposalId: prop.proposalId },
+                              `已停用技能「${prop.title}」`
+                            )
+                          }
+                        >
+                          停用
+                        </button>
+                      ) : null}
+                      {prop.status === "proposed" ? (
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void postWaveEAction(
+                              `skill:rej:${prop.proposalId}`,
+                              { action: "manage_skill", operation: "reject", proposalId: prop.proposalId },
+                              `已驳回候选「${prop.title}」`
+                            )
+                          }
+                        >
+                          驳回
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__artifact-btn"
+                        disabled={Boolean(busyKey)}
+                        onClick={() =>
+                          void postWaveEAction(
+                            `skill:del:${prop.proposalId}`,
+                            { action: "manage_skill", operation: "delete", proposalId: prop.proposalId },
+                            `已删除候选「${prop.title}」`
+                          )
+                        }
+                      >
+                        删除
+                      </button>
+                    </div>
+                    {isExpanded ? (
+                      <pre className="edupi-l5-ready__preview">{prop.skillMarkdown}</pre>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <small>暂无候选技能（累计 3 条风格记忆或 2 次修改重写后可聚合，需批准才生效）</small>
+          )}
+        </div>
+      ) : null}
+
       {error ? (
         <p className="edupi-proactive-hub__message" role="alert">
           {error}
@@ -1325,6 +1777,11 @@ export function EduPiL5ReadyInbox({
             const costLabel = formatL5CostLabel(payload?.tokenSummary);
             const bulletLabel = formatL5BulletSummary(payload?.studentOutlineBulletCounts);
             const mathBadge = formatL5MathVerificationBadge(payload?.mathVerification);
+            const reviewBadge = formatL5ReviewVerdictBadge(payload?.reviewReport);
+            const cardChain = Array.isArray(payload?.linkedChains)
+              ? payload.linkedChains.find((c) => c && c.status === "active") ?? null
+              : null;
+            const cardChainLine = formatL5ChainSummaryLine(cardChain);
             const appliedSkills = Array.isArray(payload?.appliedSkills)
               ? payload.appliedSkills
                   .filter((s) => s && typeof s.id === "string" && typeof s.title === "string")
@@ -1408,6 +1865,19 @@ export function EduPiL5ReadyInbox({
                       {mathBadge.label}
                     </span>
                   ) : null}
+                  {reviewBadge ? (
+                    <span
+                      className={reviewBadge.isWarn ? "is-warn" : "is-ok"}
+                      title={reviewBadge.title}
+                    >
+                      {reviewBadge.label}
+                    </span>
+                  ) : null}
+                  {payload?.autonomyMode === "suggest_only" ? <span>仅建议</span> : null}
+                  {payload?.budgetCircuitOpen ? <span className="is-warn">预算熔断</span> : null}
+                  {payload?.replayedFromRunId ? (
+                    <span title={`重放自 ${payload.replayedFromRunId}`}>重放</span>
+                  ) : null}
                   {questionBankHints.length > 0 ? (
                     <span
                       title={questionBankHints
@@ -1420,6 +1890,12 @@ export function EduPiL5ReadyInbox({
                   {bulletLabel ? <span>{bulletLabel}</span> : null}
                   {costLabel ? <span>{costLabel}</span> : null}
                 </div>
+
+                {cardChainLine ? (
+                  <div className="edupi-l5-ready__meta" aria-label="跨周事务链">
+                    <span>{cardChainLine}</span>
+                  </div>
+                ) : null}
 
                 {appliedSkills.length > 0 ? (
                   <div className="edupi-l5-ready__cats" aria-label="命中教学技能">
@@ -1574,6 +2050,20 @@ export function EduPiL5ReadyInbox({
                     type="button"
                     className="edupi-l5-ready__btn is-ghost"
                     disabled={isItemBusy}
+                    onClick={() =>
+                      void postWaveEAction(
+                        `replay:${item.runId}`,
+                        { action: "replay_run", sourceRunId: item.runId },
+                        "已基于该运行快照重放生成新草稿"
+                      )
+                    }
+                  >
+                    {busyKey === `replay:${item.runId}` ? "重放中…" : "重放"}
+                  </button>
+                  <button
+                    type="button"
+                    className="edupi-l5-ready__btn is-ghost"
+                    disabled={isItemBusy}
                     onClick={() => void submitDecision(item, "dismiss")}
                   >
                     忽略
@@ -1724,6 +2214,22 @@ export function EduPiL5ReadyInbox({
                   }
                 >
                   带入对话
+                </button>
+              ) : null}
+              {latestCompleted?.runId ? (
+                <button
+                  type="button"
+                  className="edupi-l5-ready__artifact-btn"
+                  disabled={Boolean(busyKey)}
+                  onClick={() =>
+                    void postWaveEAction(
+                      `replay:${latestCompleted.runId}`,
+                      { action: "replay_run", sourceRunId: latestCompleted.runId },
+                      "已基于最近记录重放生成新草稿"
+                    )
+                  }
+                >
+                  {busyKey === `replay:${latestCompleted.runId}` ? "重放中…" : "重放"}
                 </button>
               ) : null}
             </div>

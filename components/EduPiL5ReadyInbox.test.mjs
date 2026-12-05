@@ -11,16 +11,21 @@ const {
   countL5StyleMemoryItems,
   EduPiL5ReadyInbox,
   extractDueDateFromSummary,
+  formatL5AutonomyTierLabel,
+  formatL5BudgetSummaryBadge,
   formatL5BulletSummary,
+  formatL5ChainSummaryLine,
   formatL5CostLabel,
   formatL5DeliverableCategoryLabel,
   formatL5LearnedPreferenceLabels,
   formatL5MathVerificationBadge,
   formatL5ModelStatusBadge,
   formatL5PerceptionBadge,
+  formatL5ReviewVerdictBadge,
   formatL5StructureLabel,
   formatL5ToneLabel,
   formatSpanDurationMs,
+  isL5CategoryAutoTaskAllowed,
   isSafeReadyPackDocxPath,
   notifyUnseenL5PendingRuns,
   pollL5BackgroundNotificationsOnce,
@@ -805,4 +810,208 @@ test("Wave D: renders PPT/Excel artifact buttons, honest math verification badge
   assert.match(html, /验算通过 3\/3/);
   assert.match(html, /家长会提纲设计/);
   assert.match(html, /题库参考 1/);
+});
+
+test("Wave E: formats autonomy tier/guardrail, budget badge, chain line, critic verdict, default-collapsed drawers & replay button", () => {
+  assert.equal(formatL5AutonomyTierLabel("off"), "关闭");
+  assert.equal(formatL5AutonomyTierLabel("suggest_only"), "仅建议");
+  assert.equal(formatL5AutonomyTierLabel("prepare_draft"), "预备草稿");
+  assert.equal(formatL5AutonomyTierLabel("auto_task_low_risk"), "自动建任务(低风险)");
+
+  assert.equal(isL5CategoryAutoTaskAllowed("weekly_class_brief"), true);
+  assert.equal(isL5CategoryAutoTaskAllowed("lesson_prep"), true);
+  assert.equal(isL5CategoryAutoTaskAllowed("exam_prep_review"), true);
+  assert.equal(isL5CategoryAutoTaskAllowed("parent_dm_reply"), false);
+  assert.equal(isL5CategoryAutoTaskAllowed("parent_meeting_pack"), false);
+  assert.equal(isL5CategoryAutoTaskAllowed("admin_followup_table"), false);
+
+  assert.equal(
+    formatL5ReviewVerdictBadge({
+      roles: ["drafter", "verifier", "critic"],
+      mode: "deterministic",
+      verdict: "pass",
+      score: 100,
+      findings: [],
+      repairApplied: true,
+      repairRounds: 1,
+      summary: "ok",
+      external_send: false,
+      fact_write: false,
+    })?.label,
+    "审校通过·已去重"
+  );
+  assert.equal(
+    formatL5ReviewVerdictBadge({
+      roles: ["drafter", "verifier", "critic"],
+      mode: "deterministic",
+      verdict: "block",
+      score: 65,
+      findings: [],
+      repairApplied: false,
+      repairRounds: 0,
+      summary: "blocked",
+      external_send: false,
+      fact_write: false,
+    })?.isWarn,
+    true
+  );
+
+  const chainLine = formatL5ChainSummaryLine({
+    chainId: "c1",
+    teacherId: "t1",
+    arcType: "exam_arc",
+    title: "函数单元测验",
+    anchorDate: "2026-12-12",
+    status: "active",
+    stages: [],
+    completedStages: 1,
+    totalStages: 4,
+    nextUpcomingStage: {
+      stageKey: "post_review",
+      label: "考后讲评",
+      category: "exam_prep_review",
+      offsetDays: 2,
+      targetDate: "2026-12-14",
+      status: "pending",
+      updatedAt: "2026-12-05T00:00:00Z",
+    },
+    createdAt: "2026-12-05T00:00:00Z",
+    updatedAt: "2026-12-05T00:00:00Z",
+  });
+  assert.equal(chainLine, "函数单元测验 1/4 · 下一步：考后讲评（2026-12-14）");
+
+  const circuitBadge = formatL5BudgetSummaryBadge({
+    teacherId: "t1",
+    shanghaiDay: "2026-12-05",
+    shanghaiMonth: "2026-12",
+    config: { dailyTokenCap: 10000, monthlyTokenCap: 100000, dailyStrongCallCap: 10, degradeToCheapAtPct: 80 },
+    dailyTokensUsed: 10000,
+    dailyRemainingTokens: 0,
+    dailyUsagePct: 100,
+    monthlyTokensUsed: 10000,
+    monthlyRemainingTokens: 90000,
+    monthlyUsagePct: 10,
+    dailyStrongCallsUsed: 2,
+    dailyStrongCallsRemaining: 8,
+    dailyCostRmb: 0.05,
+    monthlyCostRmb: 0.05,
+    effectiveAction: "deterministic_local",
+    budgetCircuitOpen: true,
+    degradedToCheap: false,
+    reason: "daily_token_cap_exceeded",
+    external_send: false,
+    fact_write: false,
+  });
+  assert.equal(circuitBadge?.label, "预算熔断");
+  assert.equal(circuitBadge?.isWarn, true);
+
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        autonomyPolicies: [
+          { category: "weekly_class_brief", tier: "prepare_draft", autoTaskAllowed: true, note: "", updatedAt: null },
+        ],
+        budgetStatus: {
+          teacherId: "t1",
+          shanghaiDay: "2026-12-05",
+          shanghaiMonth: "2026-12",
+          config: { dailyTokenCap: 10000, monthlyTokenCap: 100000, dailyStrongCallCap: 10, degradeToCheapAtPct: 80 },
+          dailyTokensUsed: 10000,
+          dailyRemainingTokens: 0,
+          dailyUsagePct: 100,
+          monthlyTokensUsed: 10000,
+          monthlyRemainingTokens: 90000,
+          monthlyUsagePct: 10,
+          dailyStrongCallsUsed: 1,
+          dailyStrongCallsRemaining: 9,
+          dailyCostRmb: 0.01,
+          monthlyCostRmb: 0.01,
+          effectiveAction: "deterministic_local",
+          budgetCircuitOpen: true,
+          degradedToCheap: false,
+          reason: "daily_token_cap_exceeded",
+          external_send: false,
+          fact_write: false,
+        },
+        skillProposals: [
+          {
+            proposalId: "sp-1",
+            teacherId: "t1",
+            slug: "teacher-wk-1",
+            title: "周报精炼规范",
+            category: "weekly_class_brief",
+            description: "d",
+            skillMarkdown: "---\nname: x\n---",
+            evidenceSummary: "e",
+            sourceMemoryIds: [1],
+            sourceKind: "feedback_cluster",
+            status: "proposed",
+            activeFilePath: null,
+            piiCheckPassed: true,
+            createdAt: "2026-12-05T00:00:00Z",
+            updatedAt: "2026-12-05T00:00:00Z",
+          },
+        ],
+        pendingApprovals: [
+          {
+            ...sampleInbox().pendingApprovals[0],
+            suspendPayload: {
+              ...sampleInbox().pendingApprovals[0].suspendPayload,
+              autonomyMode: "suggest_only",
+              budgetCircuitOpen: true,
+              replayedFromRunId: "l5-run-000",
+              reviewReport: {
+                roles: ["drafter", "verifier", "critic"],
+                mode: "deterministic",
+                verdict: "revise_suggested",
+                score: 90,
+                findings: [],
+                repairApplied: false,
+                repairRounds: 0,
+                summary: "建议补充具体动作",
+                external_send: false,
+                fact_write: false,
+              },
+              linkedChains: [
+                {
+                  chainId: "c1",
+                  teacherId: "t1",
+                  arcType: "exam_arc",
+                  title: "函数单元测验",
+                  anchorDate: "2026-12-12",
+                  status: "active",
+                  stages: [],
+                  completedStages: 1,
+                  totalStages: 4,
+                  nextUpcomingStage: {
+                    stageKey: "post_review",
+                    label: "考后讲评",
+                    category: "exam_prep_review",
+                    offsetDays: 2,
+                    targetDate: "2026-12-14",
+                    status: "pending",
+                    updatedAt: "2026-12-05T00:00:00Z",
+                  },
+                  createdAt: "2026-12-05T00:00:00Z",
+                  updatedAt: "2026-12-05T00:00:00Z",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    })
+  );
+  // Both new drawers are collapsed by default!
+  assert.match(html, /自治与预算 · 预算熔断/);
+  assert.match(html, /技能沉淀 1/);
+  assert.doesNotMatch(html, /aria-label="分级自治与 Token 预算"/);
+  assert.doesNotMatch(html, /aria-label="教学技能自沉淀审批"/);
+  // Card compact 1-line badges & replay button
+  assert.match(html, />建议微调</);
+  assert.match(html, />仅建议</);
+  assert.match(html, />预算熔断</);
+  assert.match(html, />重放</);
+  assert.match(html, /函数单元测验 1\/4 · 下一步：考后讲评（2026-12-14）/);
 });

@@ -825,3 +825,192 @@ test("Wave D: serves .pptx/.xlsx with strict PK magic & OOXML MIME, sanitizes ar
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("Wave E: validates set_autonomy (hard-forbids private auto_task), update_budget, manage_chain, replay_run, manage_skill (sanitizes activeFilePath) & distill_preferences", async () => {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const parsed = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null;
+      received.push({ method: req.method, url: req.url, body: parsed });
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.method === "GET" && req.url === "/inbox") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            pendingApprovals: [],
+            recentCompleted: [],
+            recentTraces: [],
+            learnedPreferences: {
+              maxParentOutlineBullets: null,
+              suppressExamSuggestionsFridayAfternoon: false,
+              dismissedCategories: [],
+              recentFeedbackNotes: [],
+            },
+            autonomyPolicies: [
+              { category: "weekly_class_brief", tier: "auto_task_low_risk", autoTaskAllowed: true, note: "", updatedAt: null },
+              { category: "parent_dm_reply", tier: "prepare_draft", autoTaskAllowed: false, note: "", updatedAt: null },
+            ],
+            skillProposals: [
+              {
+                proposalId: "sp-1",
+                teacherId: "t1",
+                slug: "teacher-weekly-1234abcd",
+                title: "周报偏好",
+                category: "weekly_class_brief",
+                description: "d",
+                skillMarkdown: "---\nname: x\n---",
+                evidenceSummary: "e",
+                sourceMemoryIds: [1],
+                sourceKind: "feedback_cluster",
+                status: "approved",
+                activeFilePath: "/Users/secret/state/crystallized-skills/teacher-weekly-1234abcd/SKILL.md",
+                piiCheckPassed: true,
+                createdAt: "2026-12-05T00:00:00Z",
+                updatedAt: "2026-12-05T00:00:00Z",
+              },
+            ],
+            external_send: false,
+            fact_write: false,
+          })
+        );
+        return;
+      }
+      if (req.url === "/replay") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            status: "suspended",
+            replayedFromRunId: parsed.sourceRunId,
+            suspendPayload: {
+              readyPackDocxPath: "/secret/abs/rep.docx",
+              readyPackPptxPath: "/secret/abs/rep.pptx",
+              readyPackXlsxPath: "/secret/abs/rep.xlsx",
+              readyPackMarkdownPath: "/secret/abs/rep.md",
+            },
+          })
+        );
+        return;
+      }
+      if (req.url === "/skills") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            proposal: {
+              proposalId: "sp-1",
+              slug: "teacher-weekly-1234abcd",
+              status: "approved",
+              activeFilePath: "/Users/secret/host/path/SKILL.md",
+            },
+            proposals: [],
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, echo: parsed }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = "we-tok-0123456789abcdef";
+  process.env.PI_DESKTOP_API_TOKEN = "desktop-wave-e-token-0123456789abcdef";
+  const authHeaders = {
+    "x-pi-desktop-token": "desktop-wave-e-token-0123456789abcdef",
+    "content-type": "application/json",
+  };
+  const postJson = (body) =>
+    POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify(body),
+      })
+    );
+
+  try {
+    const inboxRes = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        headers: { "x-pi-desktop-token": authHeaders["x-pi-desktop-token"] },
+      })
+    );
+    assert.equal(inboxRes.status, 200);
+    const inbox = await inboxRes.json();
+    assert.equal(inbox.skillProposals[0].activeFilePath, "teacher-weekly-1234abcd/SKILL.md");
+
+    const beforeCalls = received.length;
+    for (const cat of ["parent_dm_reply", "parent_meeting_pack", "admin_followup_table"]) {
+      const r = await postJson({ action: "set_autonomy", category: cat, tier: "auto_task_low_risk" });
+      assert.equal(r.status, 400, `${cat} must be rejected at Desktop boundary`);
+    }
+    assert.equal(received.length, beforeCalls, "forbidden auto_task must NOT reach daemon");
+
+    const okAuto = await postJson({
+      action: "set_autonomy",
+      category: "weekly_class_brief",
+      tier: "auto_task_low_risk",
+    });
+    assert.equal(okAuto.status, 200);
+    assert.equal(received.at(-1).url, "/autonomy");
+
+    assert.equal((await postJson({ action: "update_budget" })).status, 400);
+    assert.equal((await postJson({ action: "update_budget", dailyTokenCap: 500 })).status, 400);
+    assert.equal(
+      (await postJson({ action: "update_budget", dailyTokenCap: 50000, monthlyTokenCap: 10000 })).status,
+      400
+    );
+    assert.equal(
+      (await postJson({ action: "update_budget", dailyTokenCap: 10000, monthlyTokenCap: 100000 })).status,
+      200
+    );
+
+    assert.equal(
+      (await postJson({ action: "manage_chain", operation: "skip_stage", chainId: "ch-1" })).status,
+      400
+    );
+    assert.equal(
+      (await postJson({ action: "manage_chain", operation: "suppress_chain", chainId: "ch-1" })).status,
+      200
+    );
+
+    const repRes = await postJson({ action: "replay_run", sourceRunId: "r-orig" });
+    assert.equal(repRes.status, 200);
+    const repBody = await repRes.json();
+    assert.equal(repBody.suspendPayload.readyPackDocxPath, "rep.docx");
+    assert.equal(repBody.suspendPayload.readyPackPptxPath, "rep.pptx");
+    assert.equal(repBody.suspendPayload.readyPackXlsxPath, "rep.xlsx");
+    assert.equal(repBody.suspendPayload.readyPackMarkdownPath, "rep.md");
+
+    assert.equal(
+      (await postJson({ action: "manage_skill", operation: "propose", category: 123 })).status,
+      400
+    );
+    assert.equal((await postJson({ action: "manage_skill", operation: "approve" })).status, 400);
+    const skRes = await postJson({ action: "manage_skill", operation: "approve", proposalId: "sp-1" });
+    assert.equal(skRes.status, 200);
+    assert.equal((await skRes.json()).proposal.activeFilePath, "teacher-weekly-1234abcd/SKILL.md");
+
+    assert.equal((await postJson({ action: "distill_preferences", cues: [] })).status, 400);
+    assert.equal(
+      (await postJson({ action: "distill_preferences", cues: ["有效偏好"], category: 42 })).status,
+      400
+    );
+    assert.equal(
+      (await postJson({ action: "distill_preferences", cues: ["周报开头先表扬全班进步"] })).status,
+      200
+    );
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

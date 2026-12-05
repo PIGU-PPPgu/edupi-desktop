@@ -21,7 +21,150 @@ export interface L5TokenSummary {
   totalTokens?: number;
   totalCostRmb?: number;
   withinBudget?: boolean;
+  budgetCircuitOpen?: boolean;
+  degradedToCheap?: boolean;
+  budgetDecisionReason?: string;
   byTier?: Record<string, L5TokenTierStats>;
+}
+
+export type L5AutonomyTier =
+  | "off"
+  | "suggest_only"
+  | "prepare_draft"
+  | "auto_task_low_risk";
+
+export const L5_AUTO_TASK_ALLOWED_CATEGORIES: readonly L5DeliverableCategory[] = [
+  "weekly_class_brief",
+  "lesson_prep",
+  "exam_prep_review",
+];
+
+export const L5_AUTO_TASK_FORBIDDEN_CATEGORIES: readonly L5DeliverableCategory[] = [
+  "parent_dm_reply",
+  "parent_meeting_pack",
+  "admin_followup_table",
+];
+
+export interface L5AutonomyPolicyRecord {
+  category: L5DeliverableCategory;
+  tier: L5AutonomyTier;
+  autoTaskAllowed: boolean;
+  note: string;
+  updatedAt: string | null;
+}
+
+export interface L5BudgetConfig {
+  dailyTokenCap: number;
+  monthlyTokenCap: number;
+  dailyStrongCallCap: number;
+  degradeToCheapAtPct: number;
+}
+
+export interface L5BudgetStatus {
+  teacherId: string;
+  shanghaiDay: string;
+  shanghaiMonth: string;
+  config: L5BudgetConfig;
+  dailyTokensUsed: number;
+  dailyRemainingTokens: number;
+  dailyUsagePct: number;
+  monthlyTokensUsed: number;
+  monthlyRemainingTokens: number;
+  monthlyUsagePct: number;
+  dailyStrongCallsUsed: number;
+  dailyStrongCallsRemaining: number;
+  dailyCostRmb: number;
+  monthlyCostRmb: number;
+  effectiveAction: "normal" | "degrade_to_cheap" | "deterministic_local";
+  budgetCircuitOpen: boolean;
+  degradedToCheap: boolean;
+  reason: string;
+  external_send: false;
+  fact_write: false;
+}
+
+export type L5ChainStageStatus =
+  | "pending"
+  | "ready"
+  | "approved"
+  | "done"
+  | "skipped"
+  | "suppressed";
+
+export interface L5ChainStage {
+  stageKey: string;
+  label: string;
+  category: L5DeliverableCategory;
+  offsetDays: number;
+  targetDate: string;
+  status: L5ChainStageStatus;
+  runId?: string | null;
+  updatedAt: string;
+}
+
+export interface L5AffairChain {
+  chainId: string;
+  teacherId: string;
+  arcType: "exam_arc" | "parent_meeting_arc" | "weekly_rhythm";
+  title: string;
+  anchorDate: string;
+  status: "active" | "completed" | "suppressed";
+  stages: L5ChainStage[];
+  completedStages: number;
+  totalStages: number;
+  nextUpcomingStage: L5ChainStage | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface L5CriticFinding {
+  severity: "info" | "warn" | "block";
+  role: "verifier" | "critic";
+  category: string;
+  message: string;
+}
+
+export interface L5MultiRoleReviewReport {
+  roles: ["drafter", "verifier", "critic"];
+  mode: "deterministic" | "cheap_llm_plus_deterministic";
+  verdict: "pass" | "revise_suggested" | "block";
+  score: number;
+  findings: L5CriticFinding[];
+  repairApplied: boolean;
+  repairRounds: number;
+  summary: string;
+  external_send: false;
+  fact_write: false;
+}
+
+export interface L5AutoTaskEligibility {
+  eligible: boolean;
+  categories: L5DeliverableCategory[];
+  undoable: true;
+  reason: string;
+  external_send: false;
+  fact_write: false;
+}
+
+export type L5SkillProposalStatus = "proposed" | "approved" | "rejected" | "disabled";
+export type L5SkillProposalScope = "global" | L5DeliverableCategory;
+
+export interface L5SkillProposal {
+  proposalId: string;
+  teacherId: string;
+  slug: string;
+  title: string;
+  category: L5SkillProposalScope;
+  description: string;
+  skillMarkdown: string;
+  evidenceSummary: string;
+  sourceMemoryIds: number[];
+  sourceKind: "feedback_cluster" | "modify_rewrites" | "main_chat_distill" | "manual";
+  status: L5SkillProposalStatus;
+  activeFilePath: string | null;
+  piiCheckPassed: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type L5DeliverableCategory =
@@ -130,7 +273,15 @@ export interface L5SuspendPayload {
   appliedStyleMemoryIds?: number[];
   revision?: number;
   parentRunId?: string | null;
+  replayedFromRunId?: string | null;
   revisionFeedback?: string | null;
+  autonomyMode?: L5AutonomyTier;
+  budgetCircuitOpen?: boolean;
+  degradedToCheap?: boolean;
+  budgetDecisionReason?: string;
+  reviewReport?: L5MultiRoleReviewReport;
+  autoTaskEligibility?: L5AutoTaskEligibility;
+  linkedChains?: L5AffairChain[];
   preparedCount: number;
   interceptedCount: number;
   readyPackDocxPath: string | null;
@@ -244,6 +395,10 @@ export interface L5EngineInboxSnapshot {
   styleMemories?: L5StyleMemoryItem[];
   skillCatalogSummary?: L5SkillCatalogSummary;
   questionBankProviders?: L5QuestionBankProviderStatus[];
+  autonomyPolicies?: L5AutonomyPolicyRecord[];
+  budgetStatus?: L5BudgetStatus;
+  activeChains?: L5AffairChain[];
+  skillProposals?: L5SkillProposal[];
   perceptionSummary?: {
     coreCalendarCount: number;
     coreStudentCount: number;
@@ -348,6 +503,12 @@ export async function fetchL5EngineInbox(options: {
         ? { styleProfile: data.styleProfile }
         : {}),
       ...(Array.isArray(data.styleMemories) ? { styleMemories: data.styleMemories } : {}),
+      ...(Array.isArray(data.autonomyPolicies) ? { autonomyPolicies: data.autonomyPolicies } : {}),
+      ...(data.budgetStatus && typeof data.budgetStatus === "object"
+        ? { budgetStatus: data.budgetStatus }
+        : {}),
+      ...(Array.isArray(data.activeChains) ? { activeChains: data.activeChains } : {}),
+      ...(Array.isArray(data.skillProposals) ? { skillProposals: data.skillProposals } : {}),
       external_send: false,
       fact_write: false,
     };
@@ -469,8 +630,20 @@ export async function fetchL5EngineArtifact(
   }
 }
 
+export type L5EnginePostPathname =
+  | "/cycle"
+  | "/approve"
+  | "/preferences"
+  | "/preferences/distill"
+  | "/perception/ingest"
+  | "/autonomy"
+  | "/budget"
+  | "/chains"
+  | "/replay"
+  | "/skills";
+
 export async function postL5EngineAction(
-  pathname: "/cycle" | "/approve" | "/preferences" | "/perception/ingest",
+  pathname: L5EnginePostPathname,
   payload: Record<string, unknown>,
   options: { signal?: AbortSignal; timeoutMs?: number; baseUrl?: string; authToken?: string } = {}
 ): Promise<{ status: number; body: Record<string, unknown> }> {
