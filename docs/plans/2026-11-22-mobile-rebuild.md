@@ -1968,6 +1968,25 @@
   - `edupi-cos-backup.timer` 预计于 `2026-12-05 03:30:52 CST` 执行首次定时备份。
   - `codex/mobile-rebuild-20261122` 合并 `origin/main` 需在实机验收及主仓并发改动提交后解决 `components/EduPiWorkspaceViews.tsx` 冲突。
 
+### M76：同步并合入 `origin/main`（`c11a0ccf`，Wave C + `v0.3.130`）× TestFlight `EduPi 1.0.0 (65)` 上传与清理（2026-12-05）
+- **状态**：**`origin/main` 合并完成、TestFlight `1.0.0 (65)` 已上传并登记 `edupi.app_releases`、临时构建产物已彻底清理；待实体 iPhone 在 TestFlight 更新安装 `1.0.0 (65)` 实测**。
+- **隔夜定时任务复核（2026-12-05 09:53 CST）**：
+  - `edupi-cos-backup.timer` 于 `03:30:57 CST` 自动执行成功，上传 `backups/postgres/edupi-2026-12-05.sql.gz`（`2,082,817 B`，`sha12=0eb209b78491`，耗时 `7s`）。
+  - `edupi-bucket-indexer.timer` 每 15 分钟持续运行，云空间已自动增量索引至 `61` 份有效文件（`14,502,886 B`，`09:48:19 CST` `skipped=61`）。
+  - 本机 `com.edupi.perception-feeder` LaunchAgent 每 30 分钟持续成功（`08:37:16` / `09:07:26` / `09:37:30 CST` 均 `exit 0`、`inbox=22`、`dingtalk_ok=True`、`l5_ok=True`）。
+- **合并与适配**：
+  1. 在独立 worktree 执行 `git merge origin/main`（合并提交 `a8d6b65a`），精准解决唯一冲突文件 `components/EduPiWorkspaceViews.tsx`（3 处 hunk，完整保留 `origin/main` 的 `EduPiHomeCommandCenter` 与 `runningAgentCount`/`onSendAgent` 参数，以及本分支的 `EduPiL5MorningDesk`）；未触碰主仓 `codex/desktop-ui-motion-20261028` 未提交改动。
+  2. 修复 `lib/edupi-mobile-chat-relay.ts` 中 `startRpcSession` 旧版 2 参数调用以匹配 `origin/main` 签名（`(sessionId, "", cwd)` 返回 `{ session, realSessionId }`）。
+  3. 升级 `mobile/app.json` `buildNumber: "64" -> "65"` 与 `mobile/src/utils/releaseNotes.ts` Build 65 更新日志（提交 `8744af71`），包含 M75 `AppErrorBoundary` + `ErrorUtils` 脱敏崩溃上报与短错误编号展示。
+- **验证与发布证据（2026-12-05）**：
+  - **合并后全套静态检查与单测**：Python `test_m73_doc_pipeline.py` **`18/18`**；Node **`97/97`**（`m73-l4-and-space.test.mjs` `6/6`、`classroomStudioLogic.test.mjs` `8/8`、`supabase/contract-alignment.test.mjs` `10/10`、`lib/edupi-l5-bridge.test.mjs` `2/2`、引用 `EduPiWorkspaceViews.tsx` 的 11 组桌面组件回归 `71/71`）；桌面 `tsc --noEmit` `0` 错误、6 个改动桌面文件 `eslint` `0` 错误 `0` 警告；手机端 `tsc --noEmit` `0` 错误、`eslint` `0` 错误 `0` 警告；`swiftc -parse` 通过。
+  - **iOS arm64 Release 归档与 TestFlight 上传**：`expo prebuild --clean` + `pod install` + `xcodebuild archive`（Team `BY3XZG2839`）→ **`** ARCHIVE SUCCEEDED **`**；核验 `EduPi.app`、`EduPiShare.appex`、`EduPiWidget.appex` 均为 `1.0.0 (65)`，签名二进制含 `EduPiQuickLookPresenter`、`previewLocalFile`、`zhixueCreateNativeQr`，`main.jsbundle` 含 `report_client_error`；`xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-05 10:04:03 +0800`）。
+  - **临时产物清理**：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b65/`（`2.7G`）与 `scripts/__pycache__/`，释放约 **`3.4 GiB`**（根分区可用 `594Gi`）。
+  - **版本登记与 PR**：WorkClaw `edupi.app_releases` 已写入 `1.0.0 (65)`；通过 GitHub PR 将 `codex/mobile-rebuild-20261122` 合入 `main`（保留源分支）。
+- **未验证条件（明确边界）**：
+  - `1.0.0 (65)` 已上传 App Store Connect 并进入处理阶段，需待苹果处理完成后在实体 iPhone 更新安装并验证页面异常编号上报、预览返回键、M74 专属 LaTeX 双版 PDF 编译与选择题版式。
+
+
 
 
 
