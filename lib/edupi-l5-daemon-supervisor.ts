@@ -19,7 +19,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { resolveL5EngineBaseUrl } from "./edupi-l5-engine-client";
+import {
+  resolveL5EngineBaseUrl,
+  type L5QuestionBankContext,
+  type L5QuestionBankProviderId,
+} from "./edupi-l5-engine-client";
+import { listQuestionBankStatuses } from "./edupi-question-bank-mcp";
 import { readRuntimeModelConfiguration } from "./edupi-runtime-model-config";
 import { isTeachingModelIneligible, MODEL_SETUP_PRESETS } from "./model-setup-presets";
 
@@ -134,6 +139,66 @@ function isSafeRegularFile(filePath: string): boolean {
     return !stat.isSymbolicLink() && stat.isFile();
   } catch {
     return false;
+  }
+}
+
+function isSafeDirectory(dirPath: string): boolean {
+  try {
+    const stat = fs.lstatSync(dirPath);
+    return !stat.isSymbolicLink() && stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveL5BuiltinSkillsDir(
+  entrypoint: string,
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const explicit = (env.EDUPI_L5_SKILLS_DIR || "").trim();
+  const coreRoot = (env.EDUPI_L5_CORE_ROOT || env.EDUPI_CORE_ROOT || "").trim();
+  const entryDir = path.dirname(path.resolve(entrypoint));
+  const candidates = [
+    ...(explicit && path.isAbsolute(explicit) ? [explicit] : []),
+    ...(coreRoot && path.isAbsolute(coreRoot) ? [path.join(coreRoot, "skills")] : []),
+    // Packaged EduPi.app: resources/server/l5-engine/bundle -> resources/edupi-core/skills
+    path.resolve(entryDir, "..", "..", "edupi-core", "skills"),
+    // Dev staged bundle: packages/l5-engine/l5_daemon_host.bundle.mjs -> skills/
+    path.resolve(entryDir, "..", "..", "skills"),
+    // Dev TS source: packages/l5-engine/src/l5_daemon_host.ts -> skills/
+    path.resolve(entryDir, "..", "..", "..", "skills"),
+  ];
+  for (const candidate of candidates) {
+    if (isSafeDirectory(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Extracts strictly public, zero-secret question-bank connector status for the
+ * read-only L5 daemon (`EDUPI_L5_QUESTION_BANK_CONTEXT_JSON`). Never emits
+ * OAuth tokens, refresh tokens, client IDs, redirect URIs, or API keys.
+ */
+export function buildSanitizedL5QuestionBankContext(
+  dataRoot?: string
+): L5QuestionBankContext | null {
+  if (!dataRoot || !path.isAbsolute(dataRoot)) return null;
+  try {
+    const statuses = listQuestionBankStatuses(dataRoot);
+    const providers = statuses
+      .filter((s) => s.id === "jyeoo" || s.id === "21cnjy")
+      .slice(0, 4)
+      .map((s) => ({
+        id: s.id as L5QuestionBankProviderId,
+        label: String(s.shortName || s.name || s.id).trim().slice(0, 48) || s.id,
+        connected: Boolean(s.connected),
+        statusText: s.connected
+          ? `已授权（${Math.max(0, Math.floor(s.toolCount || 0))} 个只读工具）`
+          : "未连接",
+      }));
+    return { providers, candidateHints: [] };
+  } catch {
+    return null;
   }
 }
 
@@ -616,6 +681,9 @@ async function spawnSupervisedDaemon(
     ...(cfg.dataRoot ? ["--data-root", cfg.dataRoot] : []),
   ];
 
+  const skillsDir = resolveL5BuiltinSkillsDir(cfg.entrypoint, env);
+  const qbContext = buildSanitizedL5QuestionBankContext(cfg.dataRoot);
+
   const childEnv: NodeJS.ProcessEnv = {
     PATH: env.PATH,
     HOME: env.HOME,
@@ -623,6 +691,9 @@ async function spawnSupervisedDaemon(
     LANG: env.LANG,
     NODE_ENV: env.NODE_ENV as NodeJS.ProcessEnv["NODE_ENV"],
     EDUPI_L5_AUTH_TOKEN: entry.authToken,
+    ...(skillsDir ? { EDUPI_L5_SKILLS_DIR: skillsDir } : {}),
+    ...(qbContext ? { EDUPI_L5_QUESTION_BANK_CONTEXT_JSON: JSON.stringify(qbContext) } : {}),
+    ...(env.EDUPI_L5_DISABLE_SYMPY === "1" ? { EDUPI_L5_DISABLE_SYMPY: "1" } : {}),
     ...modelEnv,
   };
   let hasProxyEnv = false;

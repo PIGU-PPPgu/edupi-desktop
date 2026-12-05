@@ -15,6 +15,7 @@ const {
   formatL5CostLabel,
   formatL5DeliverableCategoryLabel,
   formatL5LearnedPreferenceLabels,
+  formatL5MathVerificationBadge,
   formatL5ModelStatusBadge,
   formatL5PerceptionBadge,
   formatL5StructureLabel,
@@ -25,6 +26,7 @@ const {
   pollL5BackgroundNotificationsOnce,
   rememberNotifiedL5RunIds,
   resolveReadyPackDocxAction,
+  resolveReadyPackOfficeAction,
 } = await jiti.import("./EduPiL5ReadyInbox.tsx");
 
 function sampleInbox(overrides = {}) {
@@ -686,4 +688,121 @@ test("Wave C: formats all 6 deliverable categories, tone/structure labels, copya
   assert.match(multiHtml, />班级周报</);
   assert.match(multiHtml, /复制 · 回复 林晓雨家长/);
   assert.match(multiHtml, /复制 · 初三周报/);
+});
+
+test("Wave D: renders PPT/Excel artifact buttons, honest math verification badge, applied skills, and question-bank hint pill", () => {
+  assert.equal(
+    formatL5MathVerificationBadge({
+      ok: true,
+      mode: "skipped_no_math",
+      sympyAvailable: false,
+      checkedCount: 0,
+      verifiedCount: 0,
+      mismatchCount: 0,
+      unverifiableCount: 0,
+      items: [],
+    }),
+    null
+  );
+  const okBadge = formatL5MathVerificationBadge({
+    ok: true,
+    mode: "sympy_sandbox",
+    sympyAvailable: true,
+    sympyVersion: "1.14.0",
+    checkedCount: 4,
+    verifiedCount: 4,
+    mismatchCount: 0,
+    unverifiableCount: 0,
+    items: [],
+  });
+  assert.equal(okBadge?.isWarn, false);
+  assert.equal(okBadge?.label, "验算通过 4/4");
+  assert.match(okBadge?.title || "", /SymPy 1\.14\.0/);
+
+  const warnBadge = formatL5MathVerificationBadge({
+    ok: false,
+    mode: "pure_js_exact",
+    sympyAvailable: false,
+    checkedCount: 3,
+    verifiedCount: 2,
+    mismatchCount: 1,
+    unverifiableCount: 0,
+    items: [],
+  });
+  assert.equal(warnBadge?.isWarn, true);
+  assert.equal(warnBadge?.label, "验算待复核（异常 1）");
+
+  assert.deepEqual(
+    resolveReadyPackOfficeAction("/Users/t/state/l5-engine/ready-packs/deck.pptx", true, ".pptx"),
+    { mode: "native_open", path: "/Users/t/state/l5-engine/ready-packs/deck.pptx", fileName: "deck.pptx" }
+  );
+  assert.deepEqual(resolveReadyPackOfficeAction("sheet.xlsx", true, ".xlsx"), {
+    mode: "authenticated_download",
+    fileName: "sheet.xlsx",
+  });
+  assert.deepEqual(resolveReadyPackOfficeAction("/tmp/evil/sheet.xlsx", true, ".xlsx"), {
+    mode: "reject",
+  });
+
+  const prompt = buildL5ContinueInChatPrompt({
+    title: "考前复习包",
+    docxPath: "pack.docx",
+    pptxPath: "deck.pptx",
+    xlsxPath: "sheet.xlsx",
+    markdownPath: "pack.md",
+  });
+  assert.match(prompt, /PPT 演示稿：deck\.pptx/);
+  assert.match(prompt, /Excel 公式表：sheet\.xlsx/);
+
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      inbox: sampleInbox({
+        pendingApprovals: [
+          {
+            ...sampleInbox().pendingApprovals[0],
+            suspendPayload: {
+              ...sampleInbox().pendingApprovals[0].suspendPayload,
+              readyPackPptxPath: "deck.pptx",
+              readyPackXlsxPath: "sheet.xlsx",
+              pptxSlideCount: 6,
+              xlsxFormulaCount: 18,
+              mathVerification: {
+                ok: true,
+                mode: "sympy_sandbox",
+                sympyAvailable: true,
+                sympyVersion: "1.14.0",
+                checkedCount: 3,
+                verifiedCount: 3,
+                mismatchCount: 0,
+                unverifiableCount: 0,
+                items: [],
+              },
+              appliedSkills: [
+                {
+                  id: "05-parent-meeting-outline",
+                  title: "家长会提纲设计",
+                  source: "builtin_core",
+                  category: "parent_meeting_pack",
+                  cue: "c",
+                },
+              ],
+              questionBankHints: [
+                {
+                  providerId: "jyeoo",
+                  topic: "二次函数",
+                  title: "顶点式配方法专项",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    })
+  );
+  assert.match(html, /下载 PPT（6页）/);
+  assert.match(html, /下载 Excel（18公式）/);
+  assert.match(html, /验算通过 3\/3/);
+  assert.match(html, /家长会提纲设计/);
+  assert.match(html, /题库参考 1/);
 });

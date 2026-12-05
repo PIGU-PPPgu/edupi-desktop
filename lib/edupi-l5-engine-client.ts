@@ -65,6 +65,62 @@ export interface L5StyleMemoryItem {
   updatedAt: string;
 }
 
+export interface L5MathVerificationItem {
+  kind: string;
+  expression: string;
+  status: "verified" | "mismatch" | "unverifiable";
+  engine: "pure_js_exact" | "sympy_sandbox";
+  detail: string;
+}
+
+export interface L5MathVerificationReport {
+  ok: boolean;
+  mode: "sympy_sandbox" | "pure_js_exact" | "skipped_no_math";
+  sympyAvailable: boolean;
+  sympyVersion?: string | null;
+  checkedCount: number;
+  verifiedCount: number;
+  mismatchCount: number;
+  unverifiableCount: number;
+  items: L5MathVerificationItem[];
+}
+
+export interface L5AppliedSkill {
+  id: string;
+  title: string;
+  source: "builtin_core" | "teacher_crystallized";
+  category: string;
+  cue: string;
+}
+
+export type L5QuestionBankProviderId = "jyeoo" | "yoyoai" | "21cnjy";
+
+export interface L5QuestionBankProviderStatus {
+  id: L5QuestionBankProviderId;
+  label: string;
+  connected: boolean;
+  statusText?: string;
+}
+
+export interface L5QuestionBankHint {
+  providerId: L5QuestionBankProviderId;
+  topic: string;
+  title: string;
+  difficulty?: string;
+  sourceId?: string;
+}
+
+export interface L5QuestionBankContext {
+  providers: L5QuestionBankProviderStatus[];
+  candidateHints: L5QuestionBankHint[];
+}
+
+export interface L5SkillCatalogSummary {
+  totalCount: number;
+  builtinCount: number;
+  crystallizedCount: number;
+}
+
 export interface L5SuspendPayload {
   workflowNotice: string;
   teacherId: string;
@@ -79,7 +135,17 @@ export interface L5SuspendPayload {
   interceptedCount: number;
   readyPackDocxPath: string | null;
   readyPackMarkdownPath?: string | null;
+  readyPackPptxPath?: string | null;
+  readyPackXlsxPath?: string | null;
   docxVerified: boolean;
+  pptxVerified?: boolean;
+  xlsxVerified?: boolean;
+  pptxSlideCount?: number;
+  xlsxSheetCount?: number;
+  xlsxFormulaCount?: number;
+  mathVerification?: L5MathVerificationReport;
+  appliedSkills?: L5AppliedSkill[];
+  questionBankHints?: L5QuestionBankHint[];
   readySummary: string[];
   studentOutlineBulletCounts: Record<string, number>;
   gvrVerified: boolean;
@@ -158,7 +224,17 @@ export interface L5EngineInboxSnapshot {
       interceptedCount?: number;
       readyPackDocxPath?: string | null;
       readyPackMarkdownPath?: string | null;
+      readyPackPptxPath?: string | null;
+      readyPackXlsxPath?: string | null;
       docxVerified?: boolean;
+      pptxVerified?: boolean;
+      xlsxVerified?: boolean;
+      pptxSlideCount?: number;
+      xlsxSheetCount?: number;
+      xlsxFormulaCount?: number;
+      mathVerification?: L5MathVerificationReport;
+      appliedSkills?: L5AppliedSkill[];
+      questionBankHints?: L5QuestionBankHint[];
       interceptedItems?: Array<{ id: string; title: string; reason: string }>;
       studentOutlineBulletCounts?: Record<string, number>;
     } | null;
@@ -166,6 +242,8 @@ export interface L5EngineInboxSnapshot {
   learnedPreferences: L5LearnedPreferences;
   styleProfile?: L5TeacherStyleProfile;
   styleMemories?: L5StyleMemoryItem[];
+  skillCatalogSummary?: L5SkillCatalogSummary;
+  questionBankProviders?: L5QuestionBankProviderStatus[];
   perceptionSummary?: {
     coreCalendarCount: number;
     coreStudentCount: number;
@@ -307,7 +385,36 @@ export async function fetchL5EngineTrace(
   }
 }
 
-export const L5_ARTIFACT_FILENAME_RE = /^[\p{L}\p{N}._-]+\.(docx|md)$/u;
+export const L5_ARTIFACT_FILENAME_RE = /^[\p{L}\p{N}._-]+\.(docx|pptx|xlsx|md)$/u;
+
+export function l5ArtifactContentType(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".docx")) {
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  }
+  if (lower.endsWith(".pptx")) {
+    return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  }
+  if (lower.endsWith(".xlsx")) {
+    return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  }
+  return "text/markdown; charset=utf-8";
+}
+
+export function isZipBackedL5Artifact(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return lower.endsWith(".docx") || lower.endsWith(".pptx") || lower.endsWith(".xlsx");
+}
+
+export function hasPkZipMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04
+  );
+}
 
 export async function fetchL5EngineArtifact(
   fileName: string,
@@ -340,12 +447,16 @@ export async function fetchL5EngineArtifact(
       return { ok: false, status: res.status, error: "artifact_not_found" };
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
-    const contentType =
-      res.headers.get("content-type") ||
-      (clean.endsWith(".docx")
-        ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        : "text/markdown; charset=utf-8");
-    return { ok: true, status: 200, bytes, contentType, fileName: clean };
+    if (isZipBackedL5Artifact(clean) && !hasPkZipMagic(bytes)) {
+      return { ok: false, status: 502, error: "invalid_office_archive_magic" };
+    }
+    return {
+      ok: true,
+      status: 200,
+      bytes,
+      contentType: l5ArtifactContentType(clean),
+      fileName: clean,
+    };
   } catch (err) {
     return {
       ok: false,
