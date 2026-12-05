@@ -7,6 +7,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true, jsx: { runtime: "automatic" } });
 const {
   buildL5ContinueInChatPrompt,
+  buildL5RunCycleRequestBody,
   collectUnnotifiedL5PendingRuns,
   countL5StyleMemoryItems,
   EduPiL5ReadyInbox,
@@ -16,6 +17,7 @@ const {
   formatL5BulletSummary,
   formatL5ChainSummaryLine,
   formatL5CostLabel,
+  formatL5CycleStatusNote,
   formatL5DeliverableCategoryLabel,
   formatL5LearnedPreferenceLabels,
   formatL5MathVerificationBadge,
@@ -1026,4 +1028,63 @@ test("Wave E: formats autonomy tier/guardrail, budget badge, chain line, critic 
   assert.match(html, />预算熔断</);
   assert.match(html, />重放</);
   assert.match(html, /函数单元测验 1\/4 · 下一步：考后讲评（2026-12-14）/);
+
+  // Auto-task opt-in wiring & status note formatting (forbids private/parent/admin even if forged)
+  assert.deepEqual(buildL5RunCycleRequestBody([]), { action: "run_cycle" });
+  assert.deepEqual(
+    buildL5RunCycleRequestBody([
+      { category: "weekly_class_brief", tier: "prepare_draft" },
+      { category: "parent_dm_reply", tier: "auto_task_low_risk" },
+      { category: "parent_meeting_pack", tier: "auto_task_low_risk" },
+      { category: "admin_followup_table", tier: "auto_task_low_risk" },
+    ]),
+    { action: "run_cycle" }
+  );
+  assert.deepEqual(
+    buildL5RunCycleRequestBody([
+      { category: "weekly_class_brief", tier: "auto_task_low_risk" },
+    ]),
+    { action: "run_cycle", autoCommitLowRiskTask: true }
+  );
+  assert.deepEqual(formatL5CycleStatusNote({}), null);
+  assert.deepEqual(
+    formatL5CycleStatusNote({
+      autoCommittedTask: { taskId: "teacher-task-1", replayed: false, artifacts: [{}, {}], warnings: [] },
+    }),
+    {
+      text: "预判完成，已自动建任务（已关联 2 份成品，可撤销）",
+      tone: "ok",
+      taskId: "teacher-task-1",
+    }
+  );
+  assert.deepEqual(
+    formatL5CycleStatusNote({
+      autoCommittedTask: { taskId: "teacher-task-2", replayed: false, artifacts: [], warnings: ["missing"] },
+    }),
+    {
+      text: "预判完成，已自动建任务（可撤销）；部分成品关联失败",
+      tone: "warn",
+      taskId: "teacher-task-2",
+    }
+  );
+  assert.deepEqual(
+    formatL5CycleStatusNote({
+      autoCommittedTask: { taskId: "teacher-task-3", replayed: true, artifacts: [], warnings: [] },
+    }),
+    {
+      text: "预判完成（低风险任务已关联）",
+      tone: "ok",
+      taskId: "teacher-task-3",
+    }
+  );
+  assert.deepEqual(
+    formatL5CycleStatusNote({
+      autoCommittedTask: null,
+      autoCommittedTaskError: "云端工作区不自动创建本地 L5 任务",
+    }),
+    {
+      text: "预判完成（自动建任务失败：云端工作区不自动创建本地 L5 任务）",
+      tone: "warn",
+    }
+  );
 });

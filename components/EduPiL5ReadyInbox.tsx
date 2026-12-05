@@ -79,6 +79,68 @@ export function isL5CategoryAutoTaskAllowed(category: string | null | undefined)
   return typeof category === "string" && L5_AUTO_TASK_ALLOWED_SET.has(category);
 }
 
+export function buildL5RunCycleRequestBody(
+  policies: ReadonlyArray<{ category?: string | null; tier?: string | null }> | null | undefined
+): { action: "run_cycle"; autoCommitLowRiskTask?: true } {
+  const optedIn =
+    Array.isArray(policies) &&
+    policies.some(
+      (pol) =>
+        pol != null &&
+        isL5CategoryAutoTaskAllowed(pol.category) &&
+        pol.tier === "auto_task_low_risk"
+    );
+  return optedIn ? { action: "run_cycle", autoCommitLowRiskTask: true } : { action: "run_cycle" };
+}
+
+export function formatL5CycleStatusNote(
+  result:
+    | {
+        autoCommittedTask?: {
+          taskId?: string | null;
+          replayed?: boolean;
+          artifacts?: unknown[];
+          warnings?: unknown[];
+        } | null;
+        autoCommittedTaskError?: string | null;
+      }
+    | null
+    | undefined
+): { text: string; tone: "ok" | "warn"; taskId?: string } | null {
+  if (!result || typeof result !== "object") return null;
+  const taskId =
+    typeof result.autoCommittedTask?.taskId === "string"
+      ? result.autoCommittedTask.taskId.trim()
+      : "";
+  if (taskId) {
+    const linkedCount = Array.isArray(result.autoCommittedTask?.artifacts)
+      ? result.autoCommittedTask.artifacts.length
+      : 0;
+    const hasWarnings =
+      Array.isArray(result.autoCommittedTask?.warnings) &&
+      result.autoCommittedTask.warnings.length > 0;
+    const baseText = result.autoCommittedTask?.replayed
+      ? "预判完成（低风险任务已关联）"
+      : linkedCount > 0
+        ? `预判完成，已自动建任务（已关联 ${linkedCount} 份成品，可撤销）`
+        : "预判完成，已自动建任务（可撤销）";
+    return {
+      text: hasWarnings ? `${baseText}；部分成品关联失败` : baseText,
+      tone: hasWarnings ? "warn" : "ok",
+      taskId,
+    };
+  }
+  const errText =
+    typeof result.autoCommittedTaskError === "string" ? result.autoCommittedTaskError.trim() : "";
+  if (errText) {
+    return {
+      text: `预判完成（自动建任务失败：${errText}）`,
+      tone: "warn",
+    };
+  }
+  return null;
+}
+
 export function formatL5ReviewVerdictBadge(
   report: L5MultiRoleReviewReport | null | undefined
 ): { label: string; title: string; isWarn: boolean } | null {
@@ -981,18 +1043,36 @@ export function EduPiL5ReadyInbox({
   };
 
   const triggerCycle = async () => {
+    if (busyKey) return;
     setBusyKey("cycle");
     setError("");
     setStatusNote(null);
     try {
+      const requestBody = buildL5RunCycleRequestBody(
+        latestInboxRef.current?.autonomyPolicies ?? current.autonomyPolicies
+      );
       const response = await fetch("/api/edupi/l5-engine", {
         method: "POST",
         headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ action: "run_cycle" }),
+        body: JSON.stringify(requestBody),
       });
-      const result = (await response.json()) as { ok?: boolean; error?: string };
+      const result = (await response.json()) as {
+        ok?: boolean;
+        error?: string;
+        autoCommittedTask?: {
+          taskId?: string | null;
+          replayed?: boolean;
+          artifacts?: unknown[];
+          warnings?: unknown[];
+        } | null;
+        autoCommittedTaskError?: string | null;
+      };
       if (!response.ok || !result.ok) {
         throw new Error(result.error || "预判执行失败");
+      }
+      const cycleNote = formatL5CycleStatusNote(result);
+      if (cycleNote) {
+        setStatusNote(cycleNote);
       }
       await refreshInbox();
     } catch (cause) {
