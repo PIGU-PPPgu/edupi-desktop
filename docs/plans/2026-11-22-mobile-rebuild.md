@@ -1987,7 +1987,7 @@
   - `1.0.0 (65)` 已上传 App Store Connect 并进入处理阶段，需待苹果处理完成后在实体 iPhone 更新安装并验证页面异常编号上报、预览返回键、M74 专属 LaTeX 双版 PDF 编译与选择题版式。
 
 ### M77：全站去重 × 真页码翻页 × 排座重做 × 多教师沙箱定制与师徒提问 × AI 评语/成长档案 × 出题避重（2026-12-05）
-- **状态**：**代码已实现、本地测试与静态检查全绿、WorkClaw 数据库迁移与 Edge Function 已上线并通过 GoTrue 临时 QA 账号 6/6 E2E 实测、`EduPi 1.0.0 (66)` iOS Release 归档与签名校验通过；TestFlight 上传处于外部阻塞（Xcode `BY3XZG2839` App Store Connect 登录态需重新认证，故暂未提前写入 `edupi.app_releases`）；待用户完成 Xcode 账号重新登录后上传并在实体 iPhone 实测**。
+- **状态**：**代码已实现并经 PR #544 合入 `main`（`a40ccc53`）、本地测试与静态检查全绿、WorkClaw 数据库迁移与 Edge Function 已上线并通过 GoTrue 临时 QA 账号 6/6 E2E 实测、TestFlight `EduPi 1.0.0 (66)` 已上传并登记 `edupi.app_releases`、临时构建产物已全部清理；待苹果处理完成后在实体 iPhone 更新安装 `1.0.0 (66)` 实测**。
 - **改动清单**：
   1. **出题避开近期已练旧题**：`supabase/functions/edupi-mobile-chat/index.ts` 出题规则拆分「新作业/周测/随堂测」（先检索云空间仅做 30 天查重排除，优先菁优网/21 世纪教育取新题，禁止静默复用旧卷）与「原卷重排/讲评复习」；`harness.ts` `search_bucket_knowledge` 返回每条命中附带 `used_date`、`age_days`、`usage_status`（`already_issued_practice` | `archived_practice_doc` | `reference_library`）、`practice_warning` 与 `dedupe_guidance`。
   2. **全局真页码翻页**：重写 `mobile/src/ui/ListFoldFooter.tsx`，`usePaginatedList` 由累计展开改为真实切片 `slice(startOffset, endOffset)`，展示 `a–b / 共 N 条` + `上一页` / 可点击紧凑页码 / `下一页`，覆盖全 App 16+ 列表，清零列表「展开更多」。
@@ -2006,14 +2006,10 @@
 - **验证证据（2026-12-05）**：
   - **本地静态检查与单测**：`mobile` `npx tsc --noEmit` **`0`** 错误；22 个改动/新增文件 `npx eslint --max-warnings 0` **`0`** 错误 **`0`** 警告；Node **`29/29`** 通过（`m77-sandbox-and-studios.test.mjs` `5/5`、`m73-l4-and-space.test.mjs` `6/6`、`classroomStudioLogic.test.mjs` `8/8`、`supabase/contract-alignment.test.mjs` `10/10` 含已部署迁移字节零改动）；Python `test_m73_doc_pipeline.py` `18` 项运行（`17` 通过、`1` 项本地无 TeX 跳过）；文案黑名单与密钥扫描 `0` 命中。
   - **WorkClaw 线上部署与 GoTrue 实测**：已应用 `20261205120000_edupi_workspace_ui_config.sql` 并重启 `supabase_edge_runtime_edupi-desktop`；主工作区种子读回 `1|true|6`；通过官方 GoTrue 临时隔离 QA 账号在 QA 工作区 `30b06b1a` 实测 **6/6 通过**：① 外部工作区默认 `mentor_pair=false, limit=6`；② 自定义配置写入并重读持久化（`rev=1`）；③ 排座 `3` 列 × `4` 人迁移 `8/8` 不丢生且 `confirmed=true`；④ 师徒同步 `2` 组 → 设角色 → 打卡同步积分 `+2` → 推评语证据幂等 `2→0` → 撤销积分回退 `0`；⑤ 重置恢复 `mentor_pair=false`；⑥ 主工作区 `1|true` 未受影响。测后彻底清理临时账号与 QA 行（`REMAINING_QA_ROWS=0`）。
-  - **iOS arm64 Release 归档与签名校验**：`expo prebuild --clean` + `pod install`（34s）+ `xcodebuild archive`（Team `BY3XZG2839`）→ `ARCHIVE_SUCCEEDED`；`EduPi.app`、`EduPiShare.appex`、`EduPiWidget.appex` 均为 `1.0.0 (66)`（`237M`）；`codesign --verify --deep --strict` 通过；`main.jsbundle` 命中全部 6 项关键标识（`workspace_ui_config`、`classroom_mentor_checkin`、`classroom_comment_ai_generate`、`classroom_seating_configure_layout`、`studentTimeline.list`、`growthReport.preflight`）。
-- **暂留待上传产物登记（满足条件后删除）**：
-  - 路径：`/tmp/edupi-tf-archive-b66/EduPi.xcarchive`（`237M`）与 `/tmp/edupi-tf-archive-b66/ExportOptions.plist`。
-  - 用途：已通过严格签名校验的 `EduPi 1.0.0 (66)` Release 归档，待用户在 Xcode 重新登录 `BY3XZG2839` 后直接执行 `xcodebuild -exportArchive` 上传 TestFlight，无需重新编译。
-  - 清理条件：TestFlight 上传成功并登记 `edupi.app_releases` 后立即执行 `rm -rf /tmp/edupi-tf-archive-b66`。
-- **未验证条件与外部阻塞**：
-  - **外部阻塞**：`xcodebuild -exportArchive` 返回 `IDEDistributionErrorDomain Code=2: App Store Connect access for "BY3XZG2839" is required`（Keychain 已解锁，代理与直连重试均一致），需用户在 Xcode → Settings → Accounts 重新登录 Apple ID 后上传 `1.0.0 (66)` 并写入 `edupi.app_releases`。
-  - `classroom_comment_ai_generate` 真实大模型端到端输出质量（因未持有测试 LLM Key 的隔离 QA 账号）、万事留痕线上 `studentTimeline.list`/`growthReport.preflight` 真机联调，以及排座底部折叠框手势与 2–6 列布局均待安装 `1.0.0 (66)` 后在实体 iPhone 实测验收。
+  - **iOS arm64 Release 归档与 TestFlight 上传**：`expo prebuild --clean` + `pod install`（34s）+ `xcodebuild archive`（Team `BY3XZG2839`）→ `ARCHIVE_SUCCEEDED`；`EduPi.app`、`EduPiShare.appex`、`EduPiWidget.appex` 均为 `1.0.0 (66)`（`236M`）；`codesign --verify --deep --strict` 通过；`main.jsbundle` 命中全部 6 项关键标识（`workspace_ui_config`、`classroom_mentor_checkin`、`classroom_comment_ai_generate`、`classroom_seating_configure_layout`、`studentTimeline.list`、`growthReport.preflight`）；用户在 Xcode 重新登录 `BY3XZG2839` 后执行 `xcodebuild -exportArchive` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-05 14:15:34 +0800`，第三方预编译框架 dSYM 警告属常规无害提示）。
+  - **版本登记与临时产物清理**：WorkClaw `edupi.app_releases` 已写入 `1.0.0 (66)`；核验 `git ls-files mobile/ios = 0` 后累计删除 `mobile/ios/`（`701M`）、`scripts/__pycache__/`（`740K`）与 `/tmp/edupi-tf-archive-b66/`（含 `EduPi.xcarchive` 与导出目录），无残留临时构建产物。
+- **未验证条件（明确边界）**：
+  - `1.0.0 (66)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 安装实测：`classroom_comment_ai_generate` 真实模型评语输出质量、万事留痕线上 `studentTimeline.list` / `growthReport.preflight` 接口联调、排座底部折叠框手势与 2–6 列交互，以及自定义「每日高频」与小派全局沙箱控制。
 
 
 
