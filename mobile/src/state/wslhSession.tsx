@@ -23,6 +23,7 @@ import {
   type WslhPublicSession,
   type WslhSessionProfile,
 } from '@/api/wslh';
+import { useSession } from './session';
 
 const REFRESH_THRESHOLD_MS = 48 * 60 * 60 * 1000;
 const APNS_HEX_TOKEN_RE = /^(?:[a-f0-9]{2}){32,100}$/i;
@@ -52,6 +53,9 @@ const WslhSessionContext = createContext<WslhSessionContextValue | null>(null);
 
 export function WslhSessionProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
+  const { session } = useSession();
+  const edupiUserId = session?.user.id ?? null;
+  const prevEdupiUserIdRef = useRef<string | null>(null);
   const tokenRef = useRef<string | null>(null);
   const registeredPushTokenRef = useRef<string | null>(null);
   const [linked, setLinked] = useState(false);
@@ -75,16 +79,20 @@ export function WslhSessionProvider({ children }: { children: React.ReactNode })
     }
   }, []);
 
-  const clearLocal = useCallback(async () => {
-    tokenRef.current = null;
-    registeredPushTokenRef.current = null;
-    setLinked(false);
-    setProfile(null);
-    setAuthContext(null);
-    setError(null);
-    await clearWslhCredentials().catch(() => {});
-    queryClient.removeQueries({ queryKey: ['wslh'] });
-  }, [queryClient]);
+  const clearLocal = useCallback(
+    async (targetUserId?: string | null) => {
+      const uid = targetUserId !== undefined ? targetUserId : edupiUserId;
+      tokenRef.current = null;
+      registeredPushTokenRef.current = null;
+      setLinked(false);
+      setProfile(null);
+      setAuthContext(null);
+      setError(null);
+      await clearWslhCredentials(uid).catch(() => {});
+      queryClient.removeQueries({ queryKey: ['wslh'] });
+    },
+    [edupiUserId, queryClient],
+  );
 
   const hydrateAuthContext = useCallback(
     async (token: string) => {
@@ -118,26 +126,68 @@ export function WslhSessionProvider({ children }: { children: React.ReactNode })
       onTokenRotated: async (nextToken, nextExpiresAt, nextSession) => {
         tokenRef.current = nextToken;
         const nextProf = nextSession?.profile ?? profile;
-        await saveWslhCredentials({
-          sessionToken: nextToken,
-          sessionExpiresAt: nextExpiresAt,
-          profile: nextProf ?? null,
-        });
+        await saveWslhCredentials(
+          {
+            sessionToken: nextToken,
+            sessionExpiresAt: nextExpiresAt,
+            profile: nextProf ?? null,
+          },
+          edupiUserId,
+        );
         if (nextProf) setProfile(nextProf);
       },
       onUnauthorized: () => {
         void clearLocal();
       },
     });
-  }, [clearLocal, profile]);
+  }, [clearLocal, edupiUserId, profile]);
 
   useEffect(() => {
+    const prevUid = prevEdupiUserIdRef.current;
+    prevEdupiUserIdRef.current = edupiUserId;
+
+    // Synchronously invalidate prior tokenRef so no outgoing request uses a stale teacher's token
+    const switchedOrSignedOut = Boolean(prevUid && prevUid !== edupiUserId);
+    const staleToken = switchedOrSignedOut ? tokenRef.current : null;
+    const stalePush = switchedOrSignedOut ? registeredPushTokenRef.current : null;
+    if (switchedOrSignedOut || !edupiUserId) {
+      tokenRef.current = null;
+      registeredPushTokenRef.current = null;
+    }
+
     let active = true;
     void (async () => {
+      if (switchedOrSignedOut && prevUid) {
+        queryClient.removeQueries({ queryKey: ['wslh'] });
+        if (staleToken) {
+          void wslhApi.push.unregister(stalePush || undefined, staleToken).catch(() => {});
+        }
+        await clearWslhCredentials(prevUid).catch(() => {});
+        if (!active) return;
+        setLinked(false);
+        setProfile(null);
+        setAuthContext(null);
+        setError(null);
+      }
+
+      if (!edupiUserId) {
+        await Promise.resolve();
+        if (!active) return;
+        setLinked(false);
+        setProfile(null);
+        setAuthContext(null);
+        setError(null);
+        setRestoring(false);
+        return;
+      }
+
       try {
-        const stored = await readWslhCredentials();
+        const stored = await readWslhCredentials(edupiUserId);
         if (!active) return;
         if (!stored?.sessionToken) {
+          setLinked(false);
+          setProfile(null);
+          setAuthContext(null);
           setRestoring(false);
           return;
         }
@@ -155,11 +205,14 @@ export function WslhSessionProvider({ children }: { children: React.ReactNode })
             if (!active) return;
             tokenRef.current = refreshed.sessionToken;
             setProfile(refreshed.session.profile);
-            await saveWslhCredentials({
-              sessionToken: refreshed.sessionToken,
-              sessionExpiresAt: refreshed.sessionExpiresAt,
-              profile: refreshed.session.profile,
-            });
+            await saveWslhCredentials(
+              {
+                sessionToken: refreshed.sessionToken,
+                sessionExpiresAt: refreshed.sessionExpiresAt,
+                profile: refreshed.session.profile,
+              },
+              edupiUserId,
+            );
           } catch {
             // Fall through to verify existing token with /api/desktop/session
           }
@@ -174,7 +227,7 @@ export function WslhSessionProvider({ children }: { children: React.ReactNode })
         const sessionRes = await wslhApi.getSession(currentToken);
         if (!active) return;
         if (!sessionRes.authenticated) {
-          await clearLocal();
+          await clearLocal(edupiUserId);
           setRestoring(false);
           return;
         }
@@ -192,7 +245,7 @@ export function WslhSessionProvider({ children }: { children: React.ReactNode })
     return () => {
       active = false;
     };
-  }, [clearLocal, hydrateAuthContext]);
+  }, [clearLocal, edupiUserId, hydrateAuthContext, queryClient]);
 
   const completeLogin = useCallback(
     async (params: {
@@ -204,15 +257,18 @@ export function WslhSessionProvider({ children }: { children: React.ReactNode })
       setProfile(params.session.profile);
       setLinked(true);
       setError(null);
-      await saveWslhCredentials({
-        sessionToken: params.sessionToken,
-        sessionExpiresAt: params.sessionExpiresAt,
-        profile: params.session.profile,
-      });
+      await saveWslhCredentials(
+        {
+          sessionToken: params.sessionToken,
+          sessionExpiresAt: params.sessionExpiresAt,
+          profile: params.session.profile,
+        },
+        edupiUserId,
+      );
       await hydrateAuthContext(params.sessionToken);
       await queryClient.invalidateQueries({ queryKey: ['wslh'] });
     },
-    [hydrateAuthContext, queryClient],
+    [edupiUserId, hydrateAuthContext, queryClient],
   );
 
   const selectClass = useCallback(

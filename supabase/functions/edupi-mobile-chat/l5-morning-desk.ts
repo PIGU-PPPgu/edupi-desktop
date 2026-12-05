@@ -596,13 +596,17 @@ export async function ingestL5Signals(params: {
 // 4. Read Current Morning Brief (+ Fresh Signed Download URLs)
 // ============================================================================
 
+import { isSafeWorkspaceStorageKey } from "./security-guards.ts";
+
 export type SignUrlFn = (storagePath: string) => Promise<string | null>;
 
 export async function signStoragePathBestEffort(
   storagePath: string,
   signUrlFn?: SignUrlFn,
+  workspaceId?: string,
 ): Promise<string | null> {
   if (!storagePath || !signUrlFn) return null;
+  if (workspaceId && !isSafeWorkspaceStorageKey(workspaceId, storagePath)) return null;
   try {
     return await signUrlFn(storagePath);
   } catch {
@@ -652,7 +656,7 @@ export async function getL5MorningDeskState(params: {
     const hydratedDeliverables = await Promise.all(
       rawDeliverables.map(async (item) => ({
         ...item,
-        download_url: await signStoragePathBestEffort(item.storage_path, signUrlFn),
+        download_url: await signStoragePathBestEffort(item.storage_path, signUrlFn, workspaceId),
       })),
     );
     const src = (rawBrief.sources_json && typeof rawBrief.sources_json === "object"
@@ -1411,7 +1415,7 @@ export async function buildAndProduceL5MorningDesk(params: {
   const hydratedDeliverables = await Promise.all(
     finalDeliverables.map(async (item) => ({
       ...item,
-      download_url: await signStoragePathBestEffort(item.storage_path, signUrlFn),
+      download_url: await signStoragePathBestEffort(item.storage_path, signUrlFn, workspaceId),
     })),
   );
 
@@ -1510,7 +1514,7 @@ export async function applyL5DeliverableAction(params: {
     ok: true,
     item: {
       ...foundItem,
-      download_url: await signStoragePathBestEffort(foundItem.storage_path, signUrlFn),
+      download_url: await signStoragePathBestEffort(foundItem.storage_path, signUrlFn, workspaceId),
     },
     tweak_chat_prompt: tweakPrompt,
   };

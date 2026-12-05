@@ -42,6 +42,16 @@ import {
   type ClassroomStudioRow,
 } from "./classroom-studios.ts";
 import {
+  assertHostnameResolvesPublic,
+  checkInviteRedeemRateLimit,
+  constantTimeEqual,
+  createWorkspaceScopedSignedUrl,
+  extractClientIp,
+  isSafeWorkspaceStorageKey,
+  safePublicHttpsFetch,
+  validateSafeExternalHttpsUrl,
+} from "./security-guards.ts";
+import {
   mergeWorkspaceUiConfig,
   normalizeWorkspaceUiConfig,
 } from "./workspace-ui-config.ts";
@@ -2008,6 +2018,8 @@ async function runCloudTurn(params: {
                   audio_storage_paths: Array.isArray(rec.audio_storage_paths) ? rec.audio_storage_paths : [],
                   existing_transcript: existingTranscript,
                   force_asr: false,
+                  allow_server_asr_key: false,
+                  asr_api_key_override: null,
                   llm_cfg: {
                     base_url: cfg.baseUrl,
                     api_key: cfg.apiKey,
@@ -2664,18 +2676,14 @@ async function handleGet(request: Request): Promise<Response> {
     const queryStr = text(params.get("q"), 120) || "";
     const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
 
-    const signKey = async (storageKey: string): Promise<string | null> => {
-      try {
-        const { data: signed } = await context.adminClient.storage
-          .from("edupi-materials")
-          .createSignedUrl(storageKey, 60 * 60 * 6);
-        if (!signed?.signedUrl) return null;
-        const parsed = new URL(signed.signedUrl);
-        return `${publicBase}${parsed.pathname}${parsed.search}`;
-      } catch {
-        return null;
-      }
-    };
+    const signKey = (storageKey: string): Promise<string | null> =>
+      createWorkspaceScopedSignedUrl({
+        adminClient: context.adminClient,
+        workspaceId: context.workspaceId,
+        storagePath: storageKey,
+        expiresInSeconds: 60 * 60 * 6,
+        publicBase,
+      });
 
     const [spaceRes, rowsRes] = await Promise.all([
       context.adminDb
@@ -2778,18 +2786,14 @@ async function handleGet(request: Request): Promise<Response> {
 
   if (mode === "l5_morning_desk") {
     const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
-    const signUrlFn = async (storagePath: string): Promise<string | null> => {
-      try {
-        const { data: signed } = await context.adminClient.storage
-          .from("edupi-materials")
-          .createSignedUrl(storagePath, 60 * 60 * 12);
-        if (!signed?.signedUrl) return null;
-        const parsed = new URL(signed.signedUrl);
-        return `${publicBase}${parsed.pathname}${parsed.search}`;
-      } catch {
-        return null;
-      }
-    };
+    const signUrlFn = (storagePath: string): Promise<string | null> =>
+      createWorkspaceScopedSignedUrl({
+        adminClient: context.adminClient,
+        workspaceId: context.workspaceId,
+        storagePath,
+        expiresInSeconds: 60 * 60 * 12,
+        publicBase,
+      });
     const briefDate = text(params.get("date"), 16) || undefined;
     let state = await getL5MorningDeskState({
       adminDb: context.adminDb,
@@ -2914,21 +2918,16 @@ async function handleGet(request: Request): Promise<Response> {
       : [];
     const signedSlices = await Promise.all(
       rawPaths
-        .filter((p) => typeof p?.path === "string" && p.path.startsWith(`${context.workspaceId}/`))
+        .filter((p) => typeof p?.path === "string" && isSafeWorkspaceStorageKey(context.workspaceId, p.path))
         .sort((a, b) => Number(a.index || 0) - Number(b.index || 0))
         .map(async (p, idx) => {
-          let signedUrl: string | null = null;
-          try {
-            const { data: signed } = await context.adminClient.storage
-              .from("edupi-materials")
-              .createSignedUrl(p.path!, 60 * 60 * 6);
-            if (signed?.signedUrl) {
-              const parsed = new URL(signed.signedUrl);
-              signedUrl = `${publicBase}${parsed.pathname}${parsed.search}`;
-            }
-          } catch {
-            signedUrl = null;
-          }
+          const signedUrl = await createWorkspaceScopedSignedUrl({
+            adminClient: context.adminClient,
+            workspaceId: context.workspaceId,
+            storagePath: p.path!,
+            expiresInSeconds: 60 * 60 * 6,
+            publicBase,
+          });
           return {
             index: Number(p.index || idx + 1),
             path: p.path!,
@@ -3885,7 +3884,7 @@ async function handleServiceCronL4Scan(
   const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
   const authHeader = request.headers.get("authorization") || "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  if (!serviceRoleKey || !supabaseUrl || !token || token !== serviceRoleKey) {
+  if (!serviceRoleKey || !supabaseUrl || !constantTimeEqual(token, serviceRoleKey)) {
     throw new ApiError(401, "unauthorized", "定时巡检鉴权无效");
   }
   const adminClient = createClient(supabaseUrl, serviceRoleKey, {
@@ -3991,7 +3990,7 @@ async function handleServiceCronDispatchDueReminders(
   const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
   const authHeader = request.headers.get("authorization") || "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  if (!serviceRoleKey || !supabaseUrl || !token || token !== serviceRoleKey) {
+  if (!serviceRoleKey || !supabaseUrl || !constantTimeEqual(token, serviceRoleKey)) {
     throw new ApiError(401, "unauthorized", "到期提醒推送鉴权无效");
   }
   const adminClient = createClient(supabaseUrl, serviceRoleKey, {
@@ -4142,7 +4141,7 @@ async function handleServiceHeadlessPi(
   const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
   const authHeader = request.headers.get("authorization") || "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  if (!serviceRoleKey || !supabaseUrl || !token || token !== serviceRoleKey) {
+  if (!serviceRoleKey || !supabaseUrl || !constantTimeEqual(token, serviceRoleKey)) {
     throw new ApiError(401, "unauthorized", "Headless Pi 鉴权无效");
   }
   const adminClient = createClient(supabaseUrl, serviceRoleKey, {
@@ -4281,7 +4280,15 @@ async function handleServiceHeadlessPi(
   return json({ ok: true, runtime_id: runtimeId, claimed_count: claimedIds.length, claimed_ids: claimedIds, checked_at: nowIso });
 }
 
-async function handlePublicRedeemInviteCode(body: Record<string, unknown>): Promise<Response> {
+async function handlePublicRedeemInviteCode(
+  request: Request,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const clientIp = extractClientIp(request);
+  const rl = checkInviteRedeemRateLimit(clientIp);
+  if (!rl.allowed) {
+    throw new ApiError(429, "rate_limited", `尝试过于频繁，请 ${Math.max(1, Math.ceil(rl.retryAfterSec / 60))} 分钟后再试`);
+  }
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
   const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() || "";
   if (!serviceRoleKey || !supabaseUrl) {
@@ -4317,7 +4324,7 @@ async function handleServiceClassroomJobNotify(
   const valid = Boolean(
     serviceRoleKey &&
       supabaseUrl &&
-      ((bearerToken && bearerToken === serviceRoleKey) || (headerKey && headerKey === serviceRoleKey)),
+      (constantTimeEqual(bearerToken, serviceRoleKey) || constantTimeEqual(headerKey, serviceRoleKey)),
   );
   if (!valid) {
     throw new ApiError(401, "unauthorized", "后台任务回调鉴权无效");
@@ -4420,7 +4427,7 @@ async function handleServiceL5CronTick(
   const valid = Boolean(
     serviceRoleKey &&
       supabaseUrl &&
-      ((bearerToken && bearerToken === serviceRoleKey) || (headerKey && headerKey === serviceRoleKey)),
+      (constantTimeEqual(bearerToken, serviceRoleKey) || constantTimeEqual(headerKey, serviceRoleKey)),
   );
   if (!valid) {
     throw new ApiError(401, "unauthorized", "L5 定时调度鉴权无效");
@@ -4431,18 +4438,6 @@ async function handleServiceL5CronTick(
   });
   const adminDb = adminClient.schema("edupi");
   const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
-  const signUrlFn = async (storagePath: string): Promise<string | null> => {
-    try {
-      const { data: signed } = await adminClient.storage
-        .from("edupi-materials")
-        .createSignedUrl(storagePath, 60 * 60 * 12);
-      if (!signed?.signedUrl) return null;
-      const parsed = new URL(signed.signedUrl);
-      return `${publicBase}${parsed.pathname}${parsed.search}`;
-    } catch {
-      return null;
-    }
-  };
 
   const force = body.force === true;
   const forcePush = body.force_push === true;
@@ -4506,12 +4501,20 @@ async function handleServiceL5CronTick(
       }
 
       const cloudCfg = await resolveCloudLlmConfig(adminDb, wsId, null);
+      const wsSignUrlFn = (storagePath: string): Promise<string | null> =>
+        createWorkspaceScopedSignedUrl({
+          adminClient,
+          workspaceId: wsId,
+          storagePath,
+          expiresInSeconds: 60 * 60 * 12,
+          publicBase,
+        });
       const out = await buildAndProduceL5MorningDesk({
         adminDb,
         workspaceId: wsId,
         cloudCfg,
         visionCfg: cloudCfg?.source === "server_default" ? visionCfg : null,
-        signUrlFn,
+        signUrlFn: wsSignUrlFn,
         produceFiles: shouldProduce && Boolean(cloudCfg),
         sendPush: shouldPush,
         sendPushFn: (title, msgBody, data) => sendExpoPushBestEffort(adminDb, wsId, title, msgBody, data),
@@ -4538,7 +4541,7 @@ async function handlePost(request: Request): Promise<Response> {
   const body = await readJson(request, 12 * 1024 * 1024);
   const preAction = text(body.action, 48);
   if (preAction === "redeem_invite_code") {
-    return await handlePublicRedeemInviteCode(body);
+    return await handlePublicRedeemInviteCode(request, body);
   }
   if (preAction === "cron_l4_proactive_scan") {
     return await handleServiceCronL4Scan(request, body);
@@ -5361,8 +5364,12 @@ async function handlePost(request: Request): Promise<Response> {
       ? body.system_prompt_extra.trim().slice(0, 4000) || null
       : null;
 
-    if (!/^https?:\/\//iu.test(baseUrl)) {
-      throw new ApiError(400, "invalid_request", "API Base URL 必须以 http:// 或 https:// 开头");
+    let validatedBaseUrl: string;
+    try {
+      validatedBaseUrl = validateSafeExternalHttpsUrl(baseUrl, "API Base URL");
+      await assertHostnameResolvesPublic(new URL(validatedBaseUrl).hostname, "API Base URL");
+    } catch (urlErr) {
+      throw new ApiError(400, "invalid_request", urlErr instanceof Error ? urlErr.message : "API Base URL 格式或地址不安全");
     }
 
     const { data: existing } = await context.adminDb
@@ -5401,6 +5408,21 @@ async function handlePost(request: Request): Promise<Response> {
       (existing?.provider === provider && typeof existing.api_key === "string" && existing.api_key.trim()
         ? existing.api_key.trim()
         : null);
+    const prevTargetUrlRaw =
+      profiles[provider]?.base_url ||
+      (existing?.provider === provider && typeof existing.base_url === "string" ? existing.base_url : "") ||
+      "";
+    if (prevTargetStored && !newKey && !clearKey && prevTargetUrlRaw) {
+      try {
+        const prevOrigin = new URL(normalizeBaseUrl(prevTargetUrlRaw)).origin;
+        const nextOrigin = new URL(validatedBaseUrl).origin;
+        if (prevOrigin !== nextOrigin) {
+          throw new ApiError(400, "reenter_api_key_required", "更换 API 服务域名时请重新输入对应的 API Key");
+        }
+      } catch (originErr) {
+        if (originErr instanceof ApiError) throw originErr;
+      }
+    }
     const finalEncryptedKey = clearKey
       ? null
       : newKey
@@ -5508,34 +5530,87 @@ async function handlePost(request: Request): Promise<Response> {
       (settingsRow && settingsRow.provider === reqProvider && typeof settingsRow.api_key === "string" && settingsRow.api_key.trim()
         ? settingsRow.api_key.trim()
         : null);
+    const rawBodyApiKey = typeof body.api_key === "string" ? body.api_key.trim() : "";
+    const rawBodyBaseUrl = text(body.base_url, 320);
     const decryptedProfileKey = (await decryptSecret(storedProfileKey)) || "";
+    const usingServerDefaultKey =
+      !rawBodyApiKey &&
+      !decryptedProfileKey &&
+      Boolean(quota.allow_server_default_llm && serverDefault && reqProvider === serverDefault.provider);
+    const reusingStoredProfileKey = !rawBodyApiKey && Boolean(decryptedProfileKey);
+
     const profileKey =
       decryptedProfileKey ||
-      (quota.allow_server_default_llm && serverDefault && reqProvider === serverDefault.provider ? serverDefault.apiKey : "");
+      (usingServerDefaultKey && serverDefault ? serverDefault.apiKey : "");
 
-    const baseUrl = normalizeBaseUrl(
-      text(body.base_url, 320) || profiles[reqProvider]?.base_url || settingsRow?.base_url || serverDefault?.baseUrl || "https://api.deepseek.com",
+    const savedBaseUrl = normalizeBaseUrl(
+      profiles[reqProvider]?.base_url ||
+        (settingsRow?.provider === reqProvider ? settingsRow?.base_url : "") ||
+        serverDefault?.baseUrl ||
+        "https://api.deepseek.com",
     );
+
+    let baseUrl: string;
+    if (usingServerDefaultKey && serverDefault) {
+      const pinnedDefault = normalizeBaseUrl(serverDefault.baseUrl);
+      if (rawBodyBaseUrl && normalizeBaseUrl(rawBodyBaseUrl) !== pinnedDefault) {
+        throw new ApiError(400, "base_url_locked", "使用系统默认密钥测试时不可替换为自定义 Base URL");
+      }
+      baseUrl = pinnedDefault;
+    } else if (reusingStoredProfileKey) {
+      if (rawBodyBaseUrl && normalizeBaseUrl(rawBodyBaseUrl) !== savedBaseUrl) {
+        throw new ApiError(400, "reenter_api_key_required", "修改 API Base URL 测试时请重新填入对应的 API Key");
+      }
+      baseUrl = savedBaseUrl;
+    } else {
+      baseUrl = normalizeBaseUrl(rawBodyBaseUrl || savedBaseUrl);
+    }
+
+    if (!usingServerDefaultKey) {
+      try {
+        baseUrl = validateSafeExternalHttpsUrl(baseUrl, "API Base URL");
+      } catch (urlErr) {
+        throw new ApiError(400, "invalid_request", urlErr instanceof Error ? urlErr.message : "API Base URL 格式或地址不安全");
+      }
+    }
+
     const modelId =
       text(body.model_id, 120) || profiles[reqProvider]?.model_id || settingsRow?.model_id || serverDefault?.modelId || "deepseek-flash";
-    const apiKey = (typeof body.api_key === "string" && body.api_key.trim()) || profileKey;
+    const apiKey = rawBodyApiKey || profileKey;
     if (!apiKey) throw new ApiError(400, "missing_api_key", `尚未填写「${reqProvider}」的 API Key（内测账号需自备 Key）`);
 
     const started = Date.now();
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "User-Agent": "EduPi-Cloud-Runtime/2.0",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: modelId,
-        messages: [{ role: "user", content: "请仅回复：OK" }],
-        max_tokens: 16,
-      }),
-      signal: AbortSignal.timeout(20_000),
-    });
+    let res: Response;
+    try {
+      res = await safePublicHttpsFetch(
+        `${baseUrl}/chat/completions`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "EduPi-Cloud-Runtime/2.0",
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: modelId,
+            messages: [{ role: "user", content: "请仅回复：OK" }],
+            max_tokens: 16,
+          }),
+          signal: AbortSignal.timeout(20_000),
+        },
+        {
+          label: "模型连通测试",
+          maxRedirects: 2,
+          skipHttpsCheckForTrustedDefault: usingServerDefaultKey,
+        },
+      );
+    } catch (fetchErr) {
+      const msg = fetchErr instanceof Error ? fetchErr.message : "连通测试被拦截或超时";
+      if (msg.includes("不允许") || msg.includes("内网") || msg.includes("仅支持 HTTPS") || msg.includes("重定向")) {
+        throw new ApiError(400, "invalid_base_url", msg);
+      }
+      throw new ApiError(502, "llm_test_failed", msg.slice(0, 160));
+    }
     const latencyMs = Date.now() - started;
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
@@ -6332,6 +6407,16 @@ async function handlePost(request: Request): Promise<Response> {
       : "expo";
     if (!deviceToken || !platform) throw new ApiError(400, "invalid_request", "推送令牌参数无效");
     const nowIso = new Date().toISOString();
+    const isEnabled = body.enabled !== false;
+    if (isEnabled) {
+      // Disable any stale bindings of this physical device_token belonging to another user/workspace (prevents cross-tenant push leaks on shared devices)
+      await context.adminDb
+        .from("mobile_push_tokens")
+        .update({ enabled: false, updated_at: nowIso })
+        .eq("device_token", deviceToken)
+        .eq("enabled", true)
+        .or(`workspace_id.neq.${context.workspaceId},account_id.neq.${context.user.id}`);
+    }
     const { error } = await context.adminDb
       .from("mobile_push_tokens")
       .upsert(
@@ -6341,7 +6426,7 @@ async function handlePost(request: Request): Promise<Response> {
           device_token: deviceToken,
           platform,
           token_type: tokenType,
-          enabled: body.enabled !== false,
+          enabled: isEnabled,
           updated_at: nowIso,
         },
         { onConflict: "workspace_id,account_id,device_token" },
@@ -6405,7 +6490,7 @@ async function handlePost(request: Request): Promise<Response> {
     }
 
     const [cloudCfg, existingRes] = await Promise.all([
-      resolveCloudLlmConfig(context.adminDb, context.workspaceId),
+      resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email),
       context.adminDb
         .from("education_inputs")
         .select("input_id,payload")
@@ -6418,7 +6503,8 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(503, "llm_not_configured", "尚未配置云端解析模型，请先配置模型");
     }
 
-    const qwenApiKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
+    const allowServerVision = cloudCfg.source === "server_default";
+    const qwenApiKey = allowServerVision ? (Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "") : "";
     const qwenBaseUrl = Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() || "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1";
     const bj = getBeijingNowParts();
 
@@ -6435,7 +6521,7 @@ async function handlePost(request: Request): Promise<Response> {
         modelId: cloudCfg.modelId,
         fallbackModelId: cloudCfg.fallbackModelId,
       },
-      qwenVisionConfig: qwenApiKey
+      qwenVisionConfig: allowServerVision && qwenApiKey
         ? { baseUrl: qwenBaseUrl, apiKey: qwenApiKey, modelId: "qwen3.8-max" }
         : null,
     });
@@ -6607,37 +6693,50 @@ async function handlePost(request: Request): Promise<Response> {
       workspaceId: context.workspaceId,
       userEmail: context.user.email,
       requestedKind: body.provider === "qwen" ? "qwen" : "openai",
-      consumeQuota: false,
+      consumeQuota: true,
     });
     if (!authz.allowed) {
       throw new ApiError(402, authz.code || "voice_quota_exceeded", authz.error || "语音体验次数已用完");
     }
     const qcfgBase = resolveQwenVoiceConfig();
-    const qcfg = authz.using_custom_key && authz.effective_kind === "qwen" && authz.custom_api_key && qcfgBase
-      ? { ...qcfgBase, apiKey: authz.custom_api_key }
-      : qcfgBase;
+    const qcfg =
+      authz.using_custom_key && authz.effective_kind === "qwen" && authz.custom_api_key && qcfgBase
+        ? { ...qcfgBase, apiKey: authz.custom_api_key }
+        : authz.allow_server_fallback
+          ? qcfgBase
+          : null;
     const rawText = longText(body.text, 4_000)?.trim() || "";
     if (!rawText) throw new ApiError(400, "invalid_request", "缺少朗读文本");
     const voice = typeof body.voice === "string" ? body.voice.trim() : undefined;
     const rate = typeof body.rate === "number" ? body.rate : undefined;
     const skipRewrite = body.skip_rewrite === true;
     const preferQwen = body.provider === "qwen" || (authz.using_custom_key && authz.effective_kind === "qwen");
+    const canTryOpenAi =
+      authz.allow_server_fallback || (authz.using_custom_key && authz.effective_kind === "openai" && Boolean(authz.custom_api_key));
     try {
-      if (!preferQwen) {
+      if (!preferQwen && canTryOpenAi) {
         try {
           const fast = await synthesizeWithOpenAiFast(rawText, {
             voice,
             skipRewrite,
             apiKeyOverride: authz.using_custom_key && authz.effective_kind === "openai" ? authz.custom_api_key : null,
+            allowServerFallback: authz.allow_server_fallback,
           });
           if (fast) {
             return json({ ok: true, ...fast, external_send: false });
           }
-        } catch {
-          // Fall back cleanly to Alibaba Cloud Qwen TTS
+        } catch (oaiErr) {
+          if (!qcfg) throw oaiErr;
+          // Fall back cleanly to Alibaba Cloud Qwen TTS only when authorized (own Qwen key or server trial/owner)
         }
       }
-      if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置云端语音合成服务");
+      if (!qcfg) {
+        throw new ApiError(
+          authz.using_custom_key ? 402 : 503,
+          authz.using_custom_key ? "byok_voice_provider_mismatch" : "voice_not_configured",
+          authz.using_custom_key ? "请检查您的语音 API Key 或补填阿里云通义语音 Key" : "尚未配置云端语音合成服务",
+        );
+      }
       const result = await synthesizeQwenTtsMp3(qcfg, rawText, {
         voice,
         rate,
@@ -6651,29 +6750,37 @@ async function handlePost(request: Request): Promise<Response> {
   }
 
   if (action === "voice_asr") {
+    const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64 : "";
+    if (!audioBase64 || audioBase64.length < 100) {
+      throw new ApiError(400, "invalid_request", "录音内容为空");
+    }
     const authz = await authorizeAndConsumeVoiceCall({
       adminDb: context.adminDb,
       workspaceId: context.workspaceId,
       userEmail: context.user.email,
-      consumeQuota: false,
+      consumeQuota: true,
     });
     if (!authz.allowed) {
       throw new ApiError(402, authz.code || "voice_quota_exceeded", authz.error || "语音体验次数已用完");
     }
     const qcfgBase = resolveQwenVoiceConfig();
-    const qcfg = authz.using_custom_key && authz.effective_kind === "qwen" && authz.custom_api_key && qcfgBase
-      ? { ...qcfgBase, apiKey: authz.custom_api_key }
-      : qcfgBase;
-    const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64 : "";
-    if (!audioBase64 || audioBase64.length < 100) {
-      throw new ApiError(400, "invalid_request", "录音内容为空");
-    }
+    const qcfg =
+      authz.using_custom_key && authz.effective_kind === "qwen" && authz.custom_api_key && qcfgBase
+        ? { ...qcfgBase, apiKey: authz.custom_api_key }
+        : authz.allow_server_fallback
+          ? qcfgBase
+          : null;
+    const canTryOpenAi =
+      authz.allow_server_fallback || (authz.using_custom_key && authz.effective_kind === "openai" && Boolean(authz.custom_api_key));
+    const canTryQwen =
+      authz.allow_server_fallback || (authz.using_custom_key && authz.effective_kind === "qwen" && Boolean(authz.custom_api_key));
     try {
-      if (!(authz.using_custom_key && authz.effective_kind === "qwen")) {
+      if (canTryOpenAi && !(authz.using_custom_key && authz.effective_kind === "qwen")) {
         try {
           const fast = await transcribeWithOpenAiFast(
             audioBase64,
             authz.using_custom_key && authz.effective_kind === "openai" ? authz.custom_api_key : null,
+            { allowServerFallback: authz.allow_server_fallback },
           );
           if (fast) {
             return json({
@@ -6684,28 +6791,38 @@ async function handlePost(request: Request): Promise<Response> {
               external_send: false,
             });
           }
+        } catch (oaiErr) {
+          if (!canTryQwen) throw oaiErr;
+          // Fall back cleanly to Alibaba Cloud Qwen HTTP ASR only when authorized
+        }
+      }
+      if (canTryQwen) {
+        // Reliable HTTP ASR fallback (qwen3-asr-flash, supports WAV/M4A & CN_VOICE_PROXY_URL)
+        try {
+          const httpAsr = await transcribeCompressedWithQwenHttp(
+            audioBase64,
+            authz.using_custom_key && authz.effective_kind === "qwen" ? authz.custom_api_key : null,
+            { allowServerFallback: authz.allow_server_fallback },
+          );
+          if (httpAsr && httpAsr.transcript) {
+            return json({
+              ok: true,
+              transcript: httpAsr.transcript,
+              model: httpAsr.model,
+              external_send: false,
+            });
+          }
         } catch {
-          // Fall back cleanly to Alibaba Cloud Qwen HTTP ASR, then Qwen Realtime WS
+          // Fall back to Qwen Realtime WebSocket ASR
         }
       }
-      // Reliable HTTP ASR fallback (qwen3-asr-flash, supports WAV/M4A & CN_VOICE_PROXY_URL)
-      try {
-        const httpAsr = await transcribeCompressedWithQwenHttp(
-          audioBase64,
-          authz.using_custom_key && authz.effective_kind === "qwen" ? authz.custom_api_key : null,
+      if (!qcfg) {
+        throw new ApiError(
+          authz.using_custom_key ? 402 : 503,
+          authz.using_custom_key ? "byok_voice_provider_mismatch" : "voice_not_configured",
+          authz.using_custom_key ? "语音识别失败，请检查您填写的语音 API Key" : "尚未配置云端语音识别服务",
         );
-        if (httpAsr && httpAsr.transcript) {
-          return json({
-            ok: true,
-            transcript: httpAsr.transcript,
-            model: httpAsr.model,
-            external_send: false,
-          });
-        }
-      } catch {
-        // Fall back to Qwen Realtime WebSocket ASR
       }
-      if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置云端语音识别服务");
       const result = await runQwenRealtimeAudio(qcfg, {
         mode: "asr_only",
         audioBase64,
@@ -6735,10 +6852,19 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(402, authz.code || "voice_quota_exceeded", authz.error || "语音体验次数已用完");
     }
     const qcfgBase = resolveQwenVoiceConfig();
-    const qcfg = authz.using_custom_key && authz.effective_kind === "qwen" && authz.custom_api_key && qcfgBase
-      ? { ...qcfgBase, apiKey: authz.custom_api_key }
-      : qcfgBase;
-    if (!qcfg) throw new ApiError(503, "voice_not_configured", "尚未配置阿里云实时语音模型");
+    const qcfg =
+      authz.using_custom_key && authz.effective_kind === "qwen" && authz.custom_api_key && qcfgBase
+        ? { ...qcfgBase, apiKey: authz.custom_api_key }
+        : authz.allow_server_fallback
+          ? qcfgBase
+          : null;
+    if (!qcfg) {
+      throw new ApiError(
+        authz.using_custom_key ? 402 : 503,
+        authz.using_custom_key ? "byok_voice_provider_mismatch" : "voice_not_configured",
+        authz.using_custom_key ? "阿里云实时语音需在「模型与密钥」中填写阿里云通义 API Key" : "尚未配置阿里云实时语音模型",
+      );
+    }
     const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64 : null;
     const textInput = typeof body.text === "string" ? body.text.trim().slice(0, 1000) : null;
     const voice = typeof body.voice === "string" ? body.voice.trim() : undefined;
@@ -6893,22 +7019,19 @@ async function handlePost(request: Request): Promise<Response> {
 
   if (action === "sign_material_file") {
     const storagePath = text(body.storage_path, 400);
-    if (!storagePath || !storagePath.startsWith(`${context.workspaceId}/`) || storagePath.includes("..")) {
+    if (!storagePath || !isSafeWorkspaceStorageKey(context.workspaceId, storagePath)) {
       throw new ApiError(400, "invalid_request", "无效的文件存储路径");
     }
-    const { data, error } = await context.adminClient.storage
-      .from("edupi-materials")
-      .createSignedUrl(storagePath, 60 * 60 * 24);
-    if (error || !data?.signedUrl) {
-      throw new ApiError(503, "storage_unavailable", "文件下载链接签发失败");
-    }
     const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
-    let signedUrl = data.signedUrl;
-    try {
-      const parsed = new URL(signedUrl);
-      signedUrl = `${publicBase}${parsed.pathname}${parsed.search}`;
-    } catch {
-      // keep raw URL
+    const signedUrl = await createWorkspaceScopedSignedUrl({
+      adminClient: context.adminClient,
+      workspaceId: context.workspaceId,
+      storagePath,
+      expiresInSeconds: 60 * 60 * 24,
+      publicBase,
+    });
+    if (!signedUrl) {
+      throw new ApiError(503, "storage_unavailable", "文件下载链接签发失败");
     }
     return json({ ok: true, signed_url: signedUrl, storage_path: storagePath, external_send: false });
   }
@@ -8145,7 +8268,7 @@ async function handlePost(request: Request): Promise<Response> {
     // Only trusted local edupi-voice-relay service may request decrypted BYOK voice key!
     const svcKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
     const providedSvcKey = request.headers.get("x-edupi-service-key")?.trim() || "";
-    const isTrustedInternal = Boolean(svcKey && providedSvcKey && providedSvcKey === svcKey);
+    const isTrustedInternal = constantTimeEqual(providedSvcKey, svcKey);
     const authz = await authorizeAndConsumeVoiceCall({
       adminDb: context.adminDb,
       workspaceId: context.workspaceId,
@@ -8964,18 +9087,14 @@ async function handlePost(request: Request): Promise<Response> {
           }
         : null;
       const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
-      const signUrlFn = async (storagePath: string): Promise<string | null> => {
-        try {
-          const { data: signed } = await context.adminClient.storage
-            .from("edupi-materials")
-            .createSignedUrl(storagePath, 60 * 60 * 12);
-          if (!signed?.signedUrl) return null;
-          const parsed = new URL(signed.signedUrl);
-          return `${publicBase}${parsed.pathname}${parsed.search}`;
-        } catch {
-          return null;
-        }
-      };
+      const signUrlFn = (storagePath: string): Promise<string | null> =>
+        createWorkspaceScopedSignedUrl({
+          adminClient: context.adminClient,
+          workspaceId: context.workspaceId,
+          storagePath,
+          expiresInSeconds: 60 * 60 * 12,
+          publicBase,
+        });
       scheduleBackground(
         buildAndProduceL5MorningDesk({
           adminDb: context.adminDb,
@@ -8993,18 +9112,14 @@ async function handlePost(request: Request): Promise<Response> {
 
   if (action === "l5_run_morning_build") {
     const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
-    const signUrlFn = async (storagePath: string): Promise<string | null> => {
-      try {
-        const { data: signed } = await context.adminClient.storage
-          .from("edupi-materials")
-          .createSignedUrl(storagePath, 60 * 60 * 12);
-        if (!signed?.signedUrl) return null;
-        const parsed = new URL(signed.signedUrl);
-        return `${publicBase}${parsed.pathname}${parsed.search}`;
-      } catch {
-        return null;
-      }
-    };
+    const signUrlFn = (storagePath: string): Promise<string | null> =>
+      createWorkspaceScopedSignedUrl({
+        adminClient: context.adminClient,
+        workspaceId: context.workspaceId,
+        storagePath,
+        expiresInSeconds: 60 * 60 * 12,
+        publicBase,
+      });
     const produceFiles = body.produce_files !== false;
     const cloudCfg = produceFiles
       ? await resolveCloudLlmConfig(context.adminDb, context.workspaceId, context.user.email)
@@ -9041,18 +9156,14 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(400, "invalid_request", "缺少合法的 item_id 或 status_action");
     }
     const publicBase = (Deno.env.get("PUBLIC_SUPABASE_URL")?.trim() || "https://edupi.intelliclass.online").replace(/\/+$/u, "");
-    const signUrlFn = async (storagePath: string): Promise<string | null> => {
-      try {
-        const { data: signed } = await context.adminClient.storage
-          .from("edupi-materials")
-          .createSignedUrl(storagePath, 60 * 60 * 12);
-        if (!signed?.signedUrl) return null;
-        const parsed = new URL(signed.signedUrl);
-        return `${publicBase}${parsed.pathname}${parsed.search}`;
-      } catch {
-        return null;
-      }
-    };
+    const signUrlFn = (storagePath: string): Promise<string | null> =>
+      createWorkspaceScopedSignedUrl({
+        adminClient: context.adminClient,
+        workspaceId: context.workspaceId,
+        storagePath,
+        expiresInSeconds: 60 * 60 * 12,
+        publicBase,
+      });
     const res = await applyL5DeliverableAction({
       adminDb: context.adminDb,
       workspaceId: context.workspaceId,
@@ -9105,6 +9216,9 @@ async function handlePost(request: Request): Promise<Response> {
     const isDefault = body.is_default_template === true;
     const enabled = isDefault ? true : body.enabled !== false;
     const sourceStoragePath = text(body.source_storage_path, 300) || "";
+    if (sourceStoragePath && !isSafeWorkspaceStorageKey(context.workspaceId, sourceStoragePath)) {
+      throw new ApiError(400, "invalid_request", "无效的模板源文件路径");
+    }
 
     if (isDefault) {
       await context.adminDb
@@ -9250,6 +9364,9 @@ async function handlePost(request: Request): Promise<Response> {
 
     let docxMetrics: Record<string, unknown> | null = null;
     let sourceStoragePath = typeof body.storage_path === "string" ? body.storage_path.trim() : "";
+    if (sourceStoragePath && !isSafeWorkspaceStorageKey(context.workspaceId, sourceStoragePath)) {
+      throw new ApiError(400, "invalid_request", "无效的模板源文件路径");
+    }
 
     // 1. Direct OOXML structural analysis for .docx (100% real margins/fonts/blank-runs/outline!)
     if (lower.endsWith(".docx") && (rawFileB64.length > 16 || sourceStoragePath)) {
@@ -9586,12 +9703,6 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
     if (!llmCfg) {
       throw new ApiError(402, "byok_required", "请先在「设置 → 模型与密钥库」填入您的 API Key 后再开启云端分析");
     }
-    const voiceAuth = await authorizeAndConsumeVoiceCall({
-      adminDb: context.adminDb,
-      workspaceId: context.workspaceId,
-      userEmail: context.user.email,
-      consumeQuota: false,
-    });
 
     let query = context.adminDb
       .from("classroom_recordings")
@@ -9631,6 +9742,23 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
     const willRunAsr =
       paths.length > 0 &&
       (forceAsr || existingTranscript.trim().length < 60 || (Number(row.duration_sec || 0) >= 180 && existingTranscript.trim().length / durMin < 20));
+
+    let voiceAuth: Awaited<ReturnType<typeof authorizeAndConsumeVoiceCall>> | null = null;
+    if (willRunAsr) {
+      voiceAuth = await authorizeAndConsumeVoiceCall({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        userEmail: context.user.email,
+        consumeQuota: true,
+      });
+      if (!voiceAuth.allowed) {
+        throw new ApiError(
+          402,
+          voiceAuth.code || "voice_quota_exceeded",
+          voiceAuth.error || "云端课堂转写需自备 OpenAI 或阿里云通义语音 API Key",
+        );
+      }
+    }
 
     // Mark processing state immediately so client UI updates instantaneously
     await context.adminDb
@@ -9732,8 +9860,9 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
           force_asr: forceAsr,
           llm_cfg: resolvedPrimaryLlm,
           fallback_llm_cfg: resolvedFallbackLlm,
-          asr_api_key_override: voiceAuth.using_custom_key ? voiceAuth.custom_api_key : null,
-          asr_kind_override: voiceAuth.effective_kind || "",
+          asr_api_key_override: voiceAuth?.using_custom_key ? voiceAuth.custom_api_key : null,
+          asr_kind_override: voiceAuth?.effective_kind || "",
+          allow_server_asr_key: Boolean(willRunAsr && voiceAuth?.allow_server_fallback),
           teacher_profile: {
             stage: teacherProfile.stage,
             recorded_sessions_count: teacherProfile.recorded_sessions_count,
@@ -9781,7 +9910,7 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
 
     // Allow transcribing directly from an already-uploaded cloud slice in edupi-materials!
     if (audioBase64.length < 200 && storagePath) {
-      if (!storagePath.startsWith(`${context.workspaceId}/`) || storagePath.includes("..")) {
+      if (!isSafeWorkspaceStorageKey(context.workspaceId, storagePath)) {
         throw new ApiError(400, "invalid_request", "无效的音频存储路径");
       }
       const { data: dlBlob, error: dlErr } = await context.adminClient.storage
@@ -9810,33 +9939,42 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       adminDb: context.adminDb,
       workspaceId: context.workspaceId,
       userEmail: context.user.email,
-      consumeQuota: false,
+      consumeQuota: true,
     });
     if (!voiceAuth.allowed) {
-      throw new ApiError(402, "voice_asr_unavailable", voiceAuth.reason || "当前未配置可用的云端语音转写服务");
+      throw new ApiError(402, voiceAuth.code || "voice_asr_unavailable", voiceAuth.error || voiceAuth.reason || "当前未配置可用的云端语音转写服务");
     }
 
     let transcript = "";
     let asrSource = "none";
     let lastAsrError = "";
-    try {
-      const fast = await transcribeWithOpenAiFast(
-        audioBase64,
-        voiceAuth.using_custom_key && voiceAuth.effective_kind === "openai" ? voiceAuth.custom_api_key : null,
-        { timeoutMs: 28_000 },
-      );
-      if (fast?.transcript?.trim()) {
-        transcript = fast.transcript.trim();
-        asrSource = fast.model || "openai_whisper";
+    const canTryOpenAi =
+      voiceAuth.allow_server_fallback ||
+      (voiceAuth.using_custom_key && voiceAuth.effective_kind === "openai" && Boolean(voiceAuth.custom_api_key));
+    const canTryQwen =
+      voiceAuth.allow_server_fallback ||
+      (voiceAuth.using_custom_key && voiceAuth.effective_kind === "qwen" && Boolean(voiceAuth.custom_api_key));
+    if (canTryOpenAi) {
+      try {
+        const fast = await transcribeWithOpenAiFast(
+          audioBase64,
+          voiceAuth.using_custom_key && voiceAuth.effective_kind === "openai" ? voiceAuth.custom_api_key : null,
+          { timeoutMs: 28_000, allowServerFallback: voiceAuth.allow_server_fallback },
+        );
+        if (fast?.transcript?.trim()) {
+          transcript = fast.transcript.trim();
+          asrSource = fast.model || "openai_whisper";
+        }
+      } catch (err) {
+        lastAsrError = err instanceof Error ? err.message : String(err);
       }
-    } catch (err) {
-      lastAsrError = err instanceof Error ? err.message : String(err);
     }
-    if (!transcript) {
+    if (!transcript && canTryQwen) {
       try {
         const qHttp = await transcribeCompressedWithQwenHttp(
           audioBase64,
           voiceAuth.using_custom_key && voiceAuth.effective_kind === "qwen" ? voiceAuth.custom_api_key : null,
+          { allowServerFallback: voiceAuth.allow_server_fallback },
         );
         if (qHttp?.transcript?.trim()) {
           transcript = qHttp.transcript.trim();
@@ -9881,27 +10019,36 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
         adminDb: context.adminDb,
         workspaceId: context.workspaceId,
         userEmail: context.user.email,
-        consumeQuota: false,
+        consumeQuota: true,
       });
       if (voiceAuth.allowed) {
+        const canTryOpenAi =
+          voiceAuth.allow_server_fallback ||
+          (voiceAuth.using_custom_key && voiceAuth.effective_kind === "openai" && Boolean(voiceAuth.custom_api_key));
+        const qcfgBase = resolveQwenVoiceConfig();
+        const qcfg =
+          voiceAuth.using_custom_key && voiceAuth.effective_kind === "qwen" && voiceAuth.custom_api_key && qcfgBase
+            ? { ...qcfgBase, apiKey: voiceAuth.custom_api_key }
+            : voiceAuth.allow_server_fallback
+              ? qcfgBase
+              : null;
         const asrParts: string[] = [];
         for (const b64 of slicesB64) {
-          try {
-            const fast = await transcribeWithOpenAiFast(
-              b64,
-              voiceAuth.using_custom_key && voiceAuth.effective_kind === "openai" ? voiceAuth.custom_api_key : null,
-            );
-            if (fast?.transcript?.trim()) {
-              asrParts.push(fast.transcript.trim());
-              continue;
+          if (canTryOpenAi) {
+            try {
+              const fast = await transcribeWithOpenAiFast(
+                b64,
+                voiceAuth.using_custom_key && voiceAuth.effective_kind === "openai" ? voiceAuth.custom_api_key : null,
+                { allowServerFallback: voiceAuth.allow_server_fallback },
+              );
+              if (fast?.transcript?.trim()) {
+                asrParts.push(fast.transcript.trim());
+                continue;
+              }
+            } catch {
+              // fallback to Qwen ASR only when authorized
             }
-          } catch {
-            // fallback to Qwen ASR
           }
-          const qcfgBase = resolveQwenVoiceConfig();
-          const qcfg = voiceAuth.using_custom_key && voiceAuth.effective_kind === "qwen" && voiceAuth.custom_api_key && qcfgBase
-            ? { ...qcfgBase, apiKey: voiceAuth.custom_api_key }
-            : qcfgBase;
           if (qcfg) {
             try {
               const qRes = await runQwenRealtimeAudio(qcfg, { mode: "asr_only", audioBase64: b64 });
@@ -11607,13 +11754,14 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       let signedUrl: string | null = typeof wfRes.download_url === "string" ? wfRes.download_url : null;
       const objKey = typeof wfRes.storage_path === "string" ? wfRes.storage_path : null;
       if (objKey) {
-        const { data: sg } = await context.adminClient.storage
-          .from("edupi-materials")
-          .createSignedUrl(objKey, 60 * 60 * 12);
-        if (sg?.signedUrl) {
-          const parsed = new URL(sg.signedUrl);
-          signedUrl = `${publicBase}${parsed.pathname}${parsed.search}`;
-        }
+        const scoped = await createWorkspaceScopedSignedUrl({
+          adminClient: context.adminClient,
+          workspaceId: context.workspaceId,
+          storagePath: objKey,
+          expiresInSeconds: 60 * 60 * 12,
+          publicBase,
+        });
+        if (scoped) signedUrl = scoped;
       }
       fileCardOut = typeof wfRes.file_card === "string" ? wfRes.file_card : null;
       execResult = {
@@ -11731,6 +11879,7 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
           build_number: norm.build_number || undefined,
           os_version: norm.os_version || undefined,
         })
+        .eq("workspace_id", context.workspaceId)
         .eq("report_id", existing.report_id);
       if (uErr) {
         throw new ApiError(500, "db_error", `更新错误记录失败：${uErr.message}`);
@@ -11744,7 +11893,7 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       });
     }
 
-    const reportId = `err_${norm.fingerprint.slice(3, 11)}_${Date.now().toString(36).slice(-4)}`;
+    const reportId = `err_${norm.fingerprint.slice(3, 11)}_${crypto.randomUUID().replace(/-/gu, "").slice(0, 8)}`;
     const { error: iErr } = await context.adminDb
       .from("mobile_client_errors")
       .insert({
@@ -11836,6 +11985,9 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
   }
 
   if (action === "bucket_update_quota") {
+    if (!isOwnerIdentity(context.workspaceId, context.user.email)) {
+      throw new ApiError(403, "owner_only", "仅管理员可调整云空间容量配额");
+    }
     const quotaGb = Number(body.quota_gb);
     if (!Number.isFinite(quotaGb) || quotaGb < 1 || quotaGb > 500) {
       throw new ApiError(400, "invalid_quota", "空间配额须在 1–500 GB 之间");

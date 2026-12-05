@@ -1,4 +1,5 @@
 // Native Streamable-HTTP / JSON-RPC 2.0 Remote MCP Client for EduPi Cloud Harness
+import { safePublicHttpsFetch, validateSafeExternalHttpsUrl } from "./security-guards.ts";
 
 export interface McpToolSchema {
   name: string;
@@ -6,35 +7,8 @@ export interface McpToolSchema {
   inputSchema?: Record<string, unknown>;
 }
 
-const BLOCKED_HOST_PATTERNS = [
-  /^localhost$/iu,
-  /^127\./u,
-  /^10\./u,
-  /^192\.168\./u,
-  /^169\.254\./u,
-  /^172\.(1[6-9]|2\d|3[01])\./u,
-  /^0\./u,
-  /^\[?::1\]?$/iu,
-  /^\[?fc/iu,
-  /^\[?fd/iu,
-  /^\[?fe80/iu,
-];
-
 export function validateRemoteMcpUrl(rawUrl: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    throw new Error("MCP URL 格式无效");
-  }
-  if (parsed.protocol !== "https:") {
-    throw new Error("云端远程 MCP 仅支持 HTTPS 地址");
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (BLOCKED_HOST_PATTERNS.some((re) => re.test(host))) {
-    throw new Error("云端 MCP 地址不允许指向内网或本机地址");
-  }
-  return parsed.toString();
+  return validateSafeExternalHttpsUrl(rawUrl, "云端远程 MCP 地址");
 }
 
 async function parseMcpResponse(response: Response): Promise<Record<string, unknown>> {
@@ -85,17 +59,21 @@ async function mcpRpcCall(
     reqHeaders["mcp-session-id"] = sessionId;
   }
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: reqHeaders,
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: Date.now() + Math.floor(Math.random() * 1000),
-      method,
-      params,
-    }),
-    signal: AbortSignal.timeout(20_000),
-  });
+  const response = await safePublicHttpsFetch(
+    url,
+    {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        method,
+        params,
+      }),
+      signal: AbortSignal.timeout(20_000),
+    },
+    { label: "云端远程 MCP", maxRedirects: 3 },
+  );
 
   const nextSession = response.headers.get("mcp-session-id") || sessionId || null;
   if (!response.ok) {

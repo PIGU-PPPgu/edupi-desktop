@@ -37,8 +37,12 @@ async function getAesKey(): Promise<CryptoKey> {
   if (!cachedAesKeyPromise) {
     cachedAesKeyPromise = (async () => {
       const explicit = Deno.env.get("EDUPI_KEY_ENCRYPTION_SECRET")?.trim() || "";
-      const fallback = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "edupi-dev-fallback-secret";
-      const material = explicit || `${fallback}::edupi-aes256gcm-v1`;
+      const fallback = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+      const isCloudRuntime = Boolean(Deno.env.get("SUPABASE_URL")?.trim());
+      if (!explicit && !fallback && isCloudRuntime) {
+        throw new Error("Missing EDUPI_KEY_ENCRYPTION_SECRET / SUPABASE_SERVICE_ROLE_KEY");
+      }
+      const material = explicit || `${fallback || "edupi-local-unit-test-only"}::edupi-aes256gcm-v1`;
       const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
       return await crypto.subtle.importKey(
         "raw",
@@ -130,11 +134,14 @@ function getOwnerEmailSet(): Set<string> {
   return set;
 }
 
+export function isReservedOwnerEmail(userEmail?: string | null): boolean {
+  const em = (userEmail || "").trim().toLowerCase();
+  return Boolean(em && getOwnerEmailSet().has(em));
+}
+
 export function isOwnerIdentity(workspaceId: string, userEmail?: string | null): boolean {
   if (OWNER_WORKSPACE_IDS.has(workspaceId)) return true;
-  const em = (userEmail || "").trim().toLowerCase();
-  if (em && getOwnerEmailSet().has(em)) return true;
-  return false;
+  return isReservedOwnerEmail(userEmail);
 }
 
 function getBeijingDateIso(): string {
@@ -214,11 +221,13 @@ export async function authorizeAndConsumeVoiceCall(params: {
   billing_tier: string;
   is_owner: boolean;
   using_custom_key: boolean;
+  allow_server_fallback: boolean;
   custom_api_key: string | null;
   effective_kind: "openai" | "qwen";
   trial_remaining: number;
   voice_calls_used: number;
   voice_trial_limit: number;
+  reason?: string;
 }> {
   const { adminDb, workspaceId, userEmail } = params;
   const policy = await resolveWorkspaceQuotaPolicy(adminDb, workspaceId, userEmail);
@@ -236,13 +245,14 @@ export async function authorizeAndConsumeVoiceCall(params: {
     ? "qwen"
     : "openai";
 
-  // 1. If user provided their OWN voice key matching requested provider (or either provider) -> UNLIMITED, zero owner bill!
+  // 1. If user provided their OWN voice key matching requested provider -> UNLIMITED, ZERO server fallback!
   if (wantKind === "openai" && customOpenAiVoiceKey) {
     return {
       allowed: true,
       billing_tier: policy.billing_tier,
       is_owner: policy.is_owner,
       using_custom_key: true,
+      allow_server_fallback: policy.is_owner,
       custom_api_key: customOpenAiVoiceKey,
       effective_kind: "openai",
       trial_remaining: policy.voice_trial_remaining,
@@ -256,6 +266,7 @@ export async function authorizeAndConsumeVoiceCall(params: {
       billing_tier: policy.billing_tier,
       is_owner: policy.is_owner,
       using_custom_key: true,
+      allow_server_fallback: policy.is_owner,
       custom_api_key: customQwenVoiceKey,
       effective_kind: "qwen",
       trial_remaining: policy.voice_trial_remaining,
@@ -263,7 +274,7 @@ export async function authorizeAndConsumeVoiceCall(params: {
       voice_trial_limit: policy.voice_trial_limit,
     };
   }
-  // Cross-provider fallback if user supplied ONE custom voice key
+  // Cross-provider fallback ONLY when user supplied their own alternate voice key — NEVER fall back to server keys!
   if (!policy.is_owner && (customOpenAiVoiceKey || customQwenVoiceKey)) {
     const effKind = customOpenAiVoiceKey ? "openai" : "qwen";
     return {
@@ -271,6 +282,7 @@ export async function authorizeAndConsumeVoiceCall(params: {
       billing_tier: policy.billing_tier,
       is_owner: false,
       using_custom_key: true,
+      allow_server_fallback: false,
       custom_api_key: customOpenAiVoiceKey || customQwenVoiceKey,
       effective_kind: effKind,
       trial_remaining: policy.voice_trial_remaining,
@@ -286,6 +298,7 @@ export async function authorizeAndConsumeVoiceCall(params: {
       billing_tier: "owner",
       is_owner: true,
       using_custom_key: false,
+      allow_server_fallback: true,
       custom_api_key: null,
       effective_kind: wantKind,
       trial_remaining: 999999,
@@ -294,17 +307,21 @@ export async function authorizeAndConsumeVoiceCall(params: {
     };
   }
 
-  // 3. Beta user without own voice key: enforce strict trial cap!
+  // 3. Beta user without own voice key: enforce strict atomic trial cap!
+  const quotaExceededMsg = policy.voice_trial_limit === 0
+    ? "内测版实时语音需自备 API Key。请在「AI 模型与密钥」中填入您的 OpenAI 或阿里云通义 API Key 后即可不限次通话。"
+    : `您的内测免费实时语音体验（共 ${policy.voice_trial_limit} 次）已用完。填入您自己的 OpenAI 或阿里云通义 API Key 后即可继续不限次通话。`;
+
   if (policy.voice_trial_remaining <= 0) {
     return {
       allowed: false,
       code: "voice_quota_exceeded",
-      error: policy.voice_trial_limit === 0
-        ? "内测版实时语音需自备 API Key。请在「AI 模型与密钥」中填入您的 OpenAI 或阿里云通义 API Key 后即可不限次通话。"
-        : `您的内测免费实时语音体验（共 ${policy.voice_trial_limit} 次）已用完。填入您自己的 OpenAI 或阿里云通义 API Key 后即可继续不限次通话。`,
+      error: quotaExceededMsg,
+      reason: quotaExceededMsg,
       billing_tier: policy.billing_tier,
       is_owner: false,
       using_custom_key: false,
+      allow_server_fallback: false,
       custom_api_key: null,
       effective_kind: wantKind,
       trial_remaining: 0,
@@ -314,23 +331,58 @@ export async function authorizeAndConsumeVoiceCall(params: {
   }
 
   const today = getBeijingDateIso();
-  const nextUsed = policy.voice_calls_used + (params.consumeQuota !== false ? 1 : 0);
-  const nextToday = policy.voice_calls_today + (params.consumeQuota !== false ? 1 : 0);
+  let nextUsed = policy.voice_calls_used;
+  let nextRemaining = policy.voice_trial_remaining;
+  let effectiveLimit = policy.voice_trial_limit;
+
   if (params.consumeQuota !== false) {
-    await adminDb.from("workspace_beta_quotas").upsert(
-      {
-        workspace_id: workspaceId,
+    const { data: rpcRows, error: rpcErr } = await adminDb.rpc("consume_voice_trial_call", {
+      p_workspace_id: workspaceId,
+      p_today: today,
+      p_default_trial_limit: policy.voice_trial_limit,
+      p_default_daily_limit: policy.voice_daily_limit,
+      p_billing_tier: policy.billing_tier,
+      p_require_byok: policy.require_byok,
+    });
+    const row = Array.isArray(rpcRows) && rpcRows.length > 0 ? (rpcRows[0] as Row) : null;
+    if (rpcErr || !row) {
+      const failMsg = "语音配额核验暂不可用，请稍后重试或配置您自己的语音 API Key";
+      return {
+        allowed: false,
+        code: "voice_quota_unavailable",
+        error: failMsg,
+        reason: failMsg,
         billing_tier: policy.billing_tier,
-        require_byok: policy.require_byok,
+        is_owner: false,
+        using_custom_key: false,
+        allow_server_fallback: false,
+        custom_api_key: null,
+        effective_kind: wantKind,
+        trial_remaining: 0,
+        voice_calls_used: policy.voice_calls_used,
         voice_trial_limit: policy.voice_trial_limit,
-        voice_calls_used: nextUsed,
-        voice_daily_limit: policy.voice_daily_limit,
-        voice_calls_today: nextToday,
-        voice_today_date: today,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "workspace_id" },
-    );
+      };
+    }
+    if (row.allowed !== true) {
+      return {
+        allowed: false,
+        code: "voice_quota_exceeded",
+        error: quotaExceededMsg,
+        reason: quotaExceededMsg,
+        billing_tier: policy.billing_tier,
+        is_owner: false,
+        using_custom_key: false,
+        allow_server_fallback: false,
+        custom_api_key: null,
+        effective_kind: wantKind,
+        trial_remaining: 0,
+        voice_calls_used: Number(row.voice_calls_used ?? policy.voice_calls_used),
+        voice_trial_limit: Number(row.voice_trial_limit ?? policy.voice_trial_limit),
+      };
+    }
+    nextUsed = Number(row.voice_calls_used ?? policy.voice_calls_used + 1);
+    effectiveLimit = Number(row.voice_trial_limit ?? policy.voice_trial_limit);
+    nextRemaining = Math.max(0, Number(row.trial_remaining ?? 0));
   }
 
   return {
@@ -338,11 +390,12 @@ export async function authorizeAndConsumeVoiceCall(params: {
     billing_tier: policy.billing_tier,
     is_owner: false,
     using_custom_key: false,
+    allow_server_fallback: true,
     custom_api_key: null,
     effective_kind: wantKind,
-    trial_remaining: Math.max(0, Math.min(policy.voice_trial_limit - nextUsed, policy.voice_daily_limit - nextToday)),
+    trial_remaining: nextRemaining,
     voice_calls_used: nextUsed,
-    voice_trial_limit: policy.voice_trial_limit,
+    voice_trial_limit: effectiveLimit,
   };
 }
 
@@ -745,7 +798,7 @@ export async function createBetaInviteCodeForOwner(params: {
   let inserted: Row | null = null;
   let lastErr: string | null = null;
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const candidateCode = `${prefix}-${randomInviteSegment(4)}`;
+    const candidateCode = `${prefix}-${randomInviteSegment(4)}${randomInviteSegment(4)}`;
     const { data, error } = await params.adminDb
       .from("beta_invite_codes")
       .insert({
@@ -821,38 +874,22 @@ export async function redeemBetaInviteCode(params: {
   if (!normalized.ok) {
     return { ok: false, error: normalized.error };
   }
+  if (isReservedOwnerEmail(normalized.email)) {
+    return { ok: false, error: "该账号名或邮箱不可用于自助注册，请更换后重试" };
+  }
   const password = (params.password || "").trim();
   if (password.length < 6 || password.length > 64) {
     return { ok: false, error: "请设置 6-64 位登录密码" };
   }
   const displayName = (params.displayName || "").trim().slice(0, 40) || null;
 
-  // Pre-check code state so we return clear human-friendly diagnostics before claiming
-  const { data: existingCode } = await params.adminDb
-    .from("beta_invite_codes")
-    .select("*")
-    .eq("code", cleanCode)
-    .maybeSingle();
-  if (!existingCode) {
-    return { ok: false, error: "邀请码不存在，请核对后重新输入" };
-  }
-  if (!existingCode.is_active) {
-    return { ok: false, error: "该邀请码已被管理员停用" };
-  }
-  if (existingCode.expires_at && Date.parse(String(existingCode.expires_at)) <= Date.now()) {
-    return { ok: false, error: "该邀请码已过期，请联系管理员获取新码" };
-  }
-  if (Number(existingCode.used_count || 0) >= Number(existingCode.max_uses || 1)) {
-    return { ok: false, error: "该邀请码名额已用完，请联系管理员获取新码" };
-  }
-
-  // Atomically claim a seat in Postgres to prevent concurrent over-redemption
+  // Atomically claim a seat in Postgres with a uniform non-enumerating error message
   const { data: claimedRows, error: claimErr } = await params.adminDb.rpc("claim_beta_invite_code", {
     target_code: cleanCode,
   });
   const claimed = Array.isArray(claimedRows) && claimedRows.length > 0 ? (claimedRows[0] as Row) : null;
   if (claimErr || !claimed) {
-    return { ok: false, error: "该邀请码暂不可用或名额已满" };
+    return { ok: false, error: "邀请码无效、已过期或名额已用完，请核对后联系管理员" };
   }
 
   const releaseSlot = async () => {

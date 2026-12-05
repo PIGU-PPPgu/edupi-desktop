@@ -89,6 +89,16 @@ export function isLikelyNetworkError(err: unknown): boolean {
   );
 }
 
+export async function clearOfflineHomeroomQueue(): Promise<void> {
+  cachedQueue = [];
+  try {
+    await SecureStore.deleteItemAsync(QUEUE_KEY);
+  } catch {
+    // ignore
+  }
+  notify();
+}
+
 export async function loadOfflineHomeroomQueue(): Promise<OfflineHomeroomAction[]> {
   if (cachedQueue !== null) return cachedQueue;
   try {
