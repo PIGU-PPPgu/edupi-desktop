@@ -6,10 +6,10 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "76816f787a99532cbc17bd55e9f0c5bc7a7e8f5d",
+    "core_commit": "f2a5292663ddb5d6c5733175b4bb755062ecffac",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:e89a1da09fb3efc3b8d37772a8fc05dbc1d98ca2e3b8462e512e7a4ae1969301",
-    "runtime_component_manifest_hash": "sha256:c427a721267ccf4cb45f388871e3e7eafe86e49a3ef3a143a7bdfbf82ae907b2",
+    "component_manifest_hash": "sha256:798e5dc83634051a5259b06ebdb34f25dc80b5f7dfb99719b596a46a30e1be13",
+    "runtime_component_manifest_hash": "sha256:dec362722763b6ae1bc6263da6530fa8cb576d18b61eb7942e523adb5256a982",
     "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
@@ -302,5 +302,5 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/489",
     "https://github.com/PIGU-PPPgu/edupi/pull/490"
   ],
-  "change_note": "Pins merged Core main 76816f78 (PR #496, tree 68d28f45, Core Quality #47536986018 19/19 success): hosts DingTalk Stream runtime in-process inside core_runtime_daemon sharing state.admission to resolve single-writer SQLite lease conflicts with standalone dingtalk_bridge.mjs across 30s heartbeats, with isolated .env reading (anti-hijack PROTECTED_RUNTIME_ENV_KEYS, never mutates process.env), retiring-bridge cleanup tracking and fail-closed replacement refusal, in-flight LLM abort on shutdown, standalone CLI/supervisor still fail-closed, desktop_bridge_port.mjs frozen unchanged, runtime_schema_hash unchanged, writer matrix 679 findings (+0 delta), refreshed desktop (168 modules / 222 assets) and core-runtime (306 modules / 222 assets) component manifests."
+  "change_note": "Pins merged Core main f2a52926 (PR #497 -> 61989e21, Core Quality #47635558644; PR #498 -> f2a52926, tree 8fd9f063, Core Quality #47651481039): includes L5 env forwarding for DingTalk inbound, 6 L4/L5/RSI algorithm fixes (redacted critic excerpts, fast-mode GVR verified=false, math_verifier all_unverifiable fail-closed, BKT chronological sort & OLS paired-cohort centering, RSI honest gate_status + downward l5_weights relaxation + LIFO/structural-hash swarm_skills rollback & consent-revocation snapshot purge, G2 predicate-derived subject_ref/topic_ref), 3 eval honesty fixes, and SymPy univariate symbolic identity classification with strict unevaluated real domains, mathematical realness for casus irreducibilis cubics, and arbitrary-precision sign checks (Bug #7). desktop_bridge_port.mjs frozen unchanged, runtime_schema_hash unchanged, writer matrix 679 findings (+0 delta), refreshed desktop (168 modules / 222 assets) and core-runtime (306 modules / 222 assets) component manifests."
 }
