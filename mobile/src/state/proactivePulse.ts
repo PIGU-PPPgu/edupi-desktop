@@ -207,23 +207,108 @@ export async function updateProactivePrefsGlobal(
   return next;
 }
 
+const DISMISSED_PULSE_STORAGE_KEY = 'edupi_l4_dismissed_pulse_ids_v1';
+const DISMISSED_PULSE_TTL_MS = 14 * 86_400_000;
+const DISMISSED_PULSE_MAX = 160;
+
+interface StoredDismissedEntry {
+  id: string;
+  at: number;
+}
+
+let cachedDismissedEntries: StoredDismissedEntry[] = [];
+let cachedDismissedIds: string[] = [];
+let dismissedHydrated = false;
+const dismissedListeners = new Set<(ids: string[]) => void>();
+
+function pruneDismissedEntries(raw: unknown, nowMs = Date.now()): StoredDismissedEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const cutoff = nowMs - DISMISSED_PULSE_TTL_MS;
+  const seen = new Set<string>();
+  const out: StoredDismissedEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { id?: unknown; at?: unknown };
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const at = typeof rec.at === 'number' && Number.isFinite(rec.at) ? rec.at : nowMs;
+    if (!id || at < cutoff || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, at });
+    if (out.length >= DISMISSED_PULSE_MAX) break;
+  }
+  return out;
+}
+
+function notifyDismissedListeners() {
+  for (const fn of dismissedListeners) {
+    fn(cachedDismissedIds);
+  }
+}
+
+async function readDismissedPulseIds(): Promise<string[]> {
+  try {
+    const raw = await SecureStore.getItemAsync(DISMISSED_PULSE_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    const merged = pruneDismissedEntries([...cachedDismissedEntries, ...(Array.isArray(parsed) ? parsed : [])]);
+    cachedDismissedEntries = merged;
+    cachedDismissedIds = merged.map((e) => e.id);
+    dismissedHydrated = true;
+    notifyDismissedListeners();
+    return cachedDismissedIds;
+  } catch {
+    dismissedHydrated = true;
+    return cachedDismissedIds;
+  }
+}
+
+async function persistDismissedPulseId(id: string): Promise<void> {
+  const clean = id.trim();
+  if (!clean) return;
+  const next = pruneDismissedEntries([{ id: clean, at: Date.now() }, ...cachedDismissedEntries]);
+  cachedDismissedEntries = next;
+  cachedDismissedIds = next.map((e) => e.id);
+  notifyDismissedListeners();
+  try {
+    await SecureStore.setItemAsync(DISMISSED_PULSE_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Non-fatal in restricted environments
+  }
+}
+
+export function resetCachedDismissedPulseIds(): void {
+  cachedDismissedEntries = [];
+  cachedDismissedIds = [];
+  dismissedHydrated = false;
+  notifyDismissedListeners();
+}
+
 export function useProactivePrefs() {
   const [prefs, setPrefs] = useState<ProactiveAutonomyPrefs>(() => cachedProactivePrefs);
-  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [dismissedIds, setDismissedIds] = useState<string[]>(() => cachedDismissedIds);
 
   useEffect(() => {
     let active = true;
     const unsub = subscribeProactivePrefs((next) => {
       if (active) setPrefs(next);
     });
+    const onDismissed = (nextIds: string[]) => {
+      if (active) setDismissedIds(nextIds);
+    };
+    dismissedListeners.add(onDismissed);
     if (!proactivePrefsHydrated) {
       void readProactivePrefs().then((stored) => {
         if (active) setPrefs(stored);
       });
     }
+    if (!dismissedHydrated) {
+      void readDismissedPulseIds().then((ids) => {
+        if (active) setDismissedIds(ids);
+      });
+    }
     return () => {
       active = false;
       unsub();
+      dismissedListeners.delete(onDismissed);
     };
   }, []);
 
@@ -233,7 +318,7 @@ export function useProactivePrefs() {
   }, []);
 
   const dismissLocal = useCallback((id: string) => {
-    setDismissedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    void persistDismissedPulseId(id);
   }, []);
 
   return { prefs, updatePrefs, dismissedIds, dismissLocal };

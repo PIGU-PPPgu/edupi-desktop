@@ -208,7 +208,7 @@ def scan_desktop_dirs(
     for mtime, entry, st, (action_kind, prio, fmt), root_label in candidates[:max_items]:
         mtime_str = datetime.datetime.fromtimestamp(mtime, tz=CST_TZ).strftime("%Y-%m-%d")
         rel_hint = root_label
-        ref_hash = hashlib.sha1(f"{entry.name}:{int(mtime)}:{st.st_size}".encode()).hexdigest()[:14]
+        ref_hash = hashlib.sha1(f"{root_label}:{entry.name}".encode()).hexdigest()[:14]
         signals.append({
             "source_kind": "desktop_folder",
             "source_ref": f"desk:{ref_hash}",
@@ -1046,7 +1046,8 @@ ON CONFLICT (workspace_id, source_kind, source_ref) DO UPDATE SET
   summary = EXCLUDED.summary,
   due_date = EXCLUDED.due_date,
   priority = EXCLUDED.priority,
-  updated_at = now();
+  updated_at = now()
+WHERE edupi.l5_signal_inbox.status NOT IN ('done', 'dismissed');
 """.strip()
         )
 

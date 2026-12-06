@@ -387,7 +387,7 @@ export function collectDesktopFolderSignals(
         if (!ACTIONABLE_DOC_RE.test(baseName) && !/待交|作业|学案|试卷|教案|计划|分析/u.test(abs)) continue;
         const folderLabel = path.basename(abs);
         const fingerprint = createHash("sha1")
-          .update(`${full}:${Math.floor(st.mtimeMs / 1000)}`)
+          .update(full)
           .digest("hex")
           .slice(0, 14);
         const preview = sniffLocalTextPreview(full, ext);

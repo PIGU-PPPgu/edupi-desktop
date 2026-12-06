@@ -66,6 +66,7 @@ import {
   useSynthesizedProactivePulse,
 } from '@/state/proactivePulse';
 import {
+  useAckReminderMutation,
   useAiModelConfigQuery,
   useArtifactsQuery,
   useChatSessionsQuery,
@@ -190,6 +191,7 @@ export default function HomeScreen() {
     staleTime: 60_000,
     retry: false,
   });
+  const ackReminderMutation = useAckReminderMutation();
   const saveL4PolicyMutation = useSaveL4PolicyMutation();
   const l4OpportunityFeedbackMutation = useL4OpportunityFeedbackMutation();
   const l4InsightFeedbackMutation = useL4InsightFeedbackMutation();
@@ -757,6 +759,11 @@ export default function HomeScreen() {
         .catch(() => {});
     } else if (item.wslhReminderId) {
       void dismissMobileReminderMutation.mutateAsync(item.wslhReminderId).catch(() => {});
+    } else if (item.id.startsWith('edupi-rem:')) {
+      const reminderId = item.id.slice('edupi-rem:'.length).trim();
+      if (reminderId) {
+        void ackReminderMutation.mutateAsync({ reminderId, acknowledged: true }).catch(() => {});
+      }
     }
   };
 
@@ -1068,6 +1075,7 @@ export default function HomeScreen() {
               brief={l5DeskQuery.data?.brief ?? null}
               settings={l5DeskQuery.data?.settings ?? null}
               pendingSignalCount={l5DeskQuery.data?.pending_signals?.filter((s) => s.status === 'pending').length ?? 0}
+              pendingSignals={l5DeskQuery.data?.pending_signals ?? []}
               loading={l5DeskQuery.isLoading}
               onRefresh={async () => {
                 await Promise.all([l5DeskQuery.refetch(), artifactsQuery.refetch()]);

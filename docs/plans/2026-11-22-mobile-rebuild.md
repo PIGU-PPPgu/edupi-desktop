@@ -2100,6 +2100,28 @@
   - TestFlight `1.0.0 (67)` 已上传 App Store Connect 并进入处理阶段（通常 5–15 分钟），待处理完成后需在实体 iPhone 覆盖安装实测：① 手动记录学生观察（含同桌连续记录）、积分 3 次扣分、值日备注与师徒打卡，确认 `ReflexSuggestionCard` 弹出、家长草稿一键复制（「仅复制，不会自动发送」）及一键换座/建待办/存评语素材生效；② 退出登录与同机切换账号，确认缓存、离线队列、万事留痕凭证、小组件快照及第三方登录网页无残留。
   - 实时大模型对话在未绑定题库工作区下按新提示词分流自动 AI 拟题 + SymPy 验算的实测效果，需待外部教师（或带测试模型 Key 的隔离会话）发起真实出题对话复核。
 
+### M81：首页提醒（文件 / 消息 / 待办）已处理持久化与防复活（2026-12-07）
+- **状态**：**服务端全部改动（`l5-brief-filters.ts`、`l5-morning-desk.ts`、`index.ts`）已部署上线 WorkClaw 并通过 `11/11` 隔离 QA 端到端实测（对现有 TestFlight Build 67 即时生效）；移动端（6 文件）、桌面端（2 文件）与本地同步脚本（2 文件）已合入分支待合并 `main`；无需数据库迁移；iOS TestFlight `1.0.0 (68)` 待用户确认后再打包上传**。
+- **问题排查（主工作区 `03993cf6` 2026-12-06 线上取证）**：
+  1. `submitted`（已交）文件在移动端 `L5MorningDeskSection.tsx`、桌面端 `EduPiL5MorningDesk.tsx` 与云端 `l5-morning-desk.ts` 仅过滤 `skipped`，导致勾选后仍留在首页。
+  2. `applyL5DeliverableAction` 未重算 `headline`、`alerts_json`、`timeline_json` 与 `sources_json`（3 份 `desktop_folder` 文件均已 `skipped`，`2026-12-06` 标题仍停留在「1 项待交 · 3 份文件」）。
+  3. 首页 `alerts` 缺少 `signal_id`、后端处理接口与前端已处理按钮；时间线截止标签与 `pending_signals` 无前端清理入口；`forceRebuild: true` 会清空已处理状态并重建智学网/课表提醒。
+  4. `proactivePulse.ts` 的 `dismissedIds` 仅存于 `useState`、`L5MorningDeskSection.tsx` 的 `dismissedClipRef` 仅存于 `useRef`，重启 App 即丢失。
+  5. `(tabs)/index.tsx` 关闭 `edupi-rem:*` 主动卡片时未调用 `ack_reminder`；`ReminderInboxSheet.tsx` 默认展开全部已处理提醒。
+  6. `scripts/edupi-local-perception-feeder.py` 与 `lib/edupi-l5-bridge.ts` 将文件 `mtime` 编入 `source_ref` 哈希，且 feeder SQL 的 `ON CONFLICT DO UPDATE` 未跳过 `done`/`dismissed`，文件重新保存后反复生成新提醒。
+- **改动清单（共 14 个代码/测试文件，零 DB 迁移）**：
+  - **云端（`supabase/functions/edupi-mobile-chat/`）**：新增纯函数模块 `l5-brief-filters.ts` 与单测 `m81-reminder-dismiss.test.mjs`；改造 `l5-morning-desk.ts`（`getL5MorningDeskState` / `buildAndProduceL5MorningDesk` / `applyL5DeliverableAction` / `ingestL5Signals`），隐藏 `submitted`/`skipped`、实时重算标题与来源计数、跳过已处理信号重复写入、在 `sources_json` 持久化 `dismissed_alert_ids` / `dismissed_timeline_ids` / `dismissed_dedupe_keys`（`forceRebuild: true` 时保留）、用 FNV-1a 哈希反查旧版 `signal_id: null` 告警；新增 `applyL5AlertAction`（`alert` / `timeline`）与 `applyL5SignalAction`（单条或 `clear_all_pending`）并在 `index.ts` 注册鉴权隔离动作 `l5_alert_action` / `l5_signal_action`。
+  - **移动端（`mobile/src/`）**：`api/l5Desk.ts` 扩展类型并新增 `actOnL5Alert` / `actOnL5Signals`；`components/L5MorningDeskSection.tsx` 单击已交/跳过立即乐观隐藏（按 `workspaceId` 作用域存储并在失败时回滚）、告警行加 `✓` 已处理按钮、时间线 `deadline` 标签加 `×` 忽略按钮、「N 项待准备」胶囊可打开待处理提醒弹窗支持单条与批量清理、剪贴板忽略改存 SecureStore 短哈希（`edupi_l5_dismissed_clips_v1`，上限 24 条，不存原文）；`state/proactivePulse.ts` 将 `dismissedIds` 持久化到 SecureStore（`edupi_l4_dismissed_pulse_ids_v1`，14 天 TTL，上限 160 条）并导出 `resetCachedDismissedPulseIds()`；`utils/deviceSessionCleanup.ts` 在退出与切号时清理上述两个 key；`app/(tabs)/index.tsx` 透传 `pendingSignals` 并在关闭 `edupi-rem:*` 时调用 `ack_reminder`；`components/ReminderInboxSheet.tsx` 默认折叠已处理分组。
+  - **桌面端与本地同步**：`components/EduPiL5MorningDesk.tsx` 同步隐藏 `submitted`/`skipped` 并补齐告警「已处理」与截止标签 `×` 按钮；`app/api/edupi/l5-desk/route.ts` 代理 `alert_action` 与 `signal_action`；`scripts/edupi-local-perception-feeder.py` 改为 `hashlib.sha1(f"{root_label}:{entry.name}")` 并在 SQL `ON CONFLICT` 追加 `WHERE edupi.l5_signal_inbox.status NOT IN ('done', 'dismissed')`；`lib/edupi-l5-bridge.ts` 改为 `.update(full)`。
+- **验证证据（2026-12-07，基线 `4c160ad0`，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node **`54/54`** 通过（含 `m81-reminder-dismiss.test.mjs` `7/7`、`m80` `12/12`、`m79` `5/5`、`m77` `5/5`、`m73` `6/6`、`contract-alignment` `10/10`、`classroomStudioLogic` `8/8`、`ios-cloud-contract` `1/1`）；Python `edupi-local-perception-feeder.py` AST 校验通过、`scan_desktop_dirs` 修改内容与 `mtime`（`-120s`）后 `source_ref` 保持 `desk:872f87674a7e06` 不变、`test_m73_doc_pipeline.py` `19` 通过（`1` 跳过）；Mobile `npx tsc --noEmit` `0` 错误，6 个改动文件 `npx eslint --max-warnings 0` `0` 错误 `0` 警告；6 个桌面端/云端 TS/TSX 文件 TypeScript 语法编译通过（`TS_SYNTAX_ALL_6_OK`）。
+  - **WorkClaw 线上部署**：已上传 `l5-brief-filters.ts`（`2a8a9017...`）、`l5-morning-desk.ts`（`dd3ce340...`）、`index.ts`（`591792da...`），远端与本地 SHA-256 字节一致；重启 `supabase_edge_runtime_edupi-desktop` 后 `GET /functions/v1/edupi-mobile-chat` 返回 `HTTP 401`。
+  - **WorkClaw 隔离 QA 端到端实测（`11/11` 通过）**：① 写入 3 条信号；② 晨间构建为告警补齐 `signal_id`/`dedupe_key`；③ 预置 `ready` 文件 + 旧版 `signal_id: null` 告警 + 截止时间线可见；④ 标记 `submitted` 后 GET 立即隐藏、标题去掉「1 份文件」、信号转 `done`；⑤ 相同 `source_ref` 再次写入返回 `accepted=0` 且保持 `done`；⑥ feeder `ON CONFLICT ... WHERE` SQL 不覆盖 `done` 行；⑦ 忽略旧版 `signal_id: null` 告警通过 FNV-1a 反查标记 `sig2` 为 `done` 且 `force_rebuild: true` 后不复活；⑧ 忽略截止时间线标签后标题更新为「今日无待交」且 `force_rebuild: true` 后不复活；⑨ `l5_signal_action` `clear_all_pending` 批量清零（`updated=2`）；⑩ `ack_reminder` 持久化 `acknowledged_at`；⑪ 跨租户调用主工作区 `03993cf6` 的 `l5_alert_action` 与 `l5_signal_action` 均返回 `HTTP 403`。临时 QA 账号与数据已全量清理，主库基线完好：`QA_USERS=0 | WS=3 | SP=52 | SE=15 | CS=5 | OBJ=74 | CODES=6 | RLS=80/80`。
+- **未验证条件（明确边界）**：
+  - 移动端新按钮（告警 `✓`、截止标签 `×`、待处理提醒弹窗）、SecureStore 持久化及提醒箱默认折叠需在打包安装 TestFlight `1.0.0 (68)` 后于实体 iPhone 上复核（云端过滤与标题重算对当前 Build 67 已实时生效）。
+  - 桌面端页面交互与完整 `lib/edupi-l5-bridge.test.mjs` / 根 `tsc --noEmit` 因当前独立 worktree 未安装根 `node_modules` 未直接运行；合入 `main` 后需在主目录执行 `git pull` 以同时激活 LaunchAgent `com.edupi.perception-feeder` 的新版去重逻辑。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
 
 
 

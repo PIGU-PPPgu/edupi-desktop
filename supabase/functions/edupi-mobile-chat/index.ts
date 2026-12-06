@@ -211,7 +211,9 @@ import {
 } from "./l4-engine.ts";
 import { runSameTurnPerceptionAndContext } from "./l4-perception.ts";
 import {
+  applyL5AlertAction,
   applyL5DeliverableAction,
+  applyL5SignalAction,
   buildAndProduceL5MorningDesk,
   getL5MorningDeskState,
   ingestL5Signals,
@@ -219,6 +221,7 @@ import {
   saveL5DeskSettings,
   type L5DeliverableStatus,
   type L5SignalInput,
+  type L5SourceKind,
 } from "./l5-morning-desk.ts";
 import { discoverRemoteMcpTools, validateRemoteMcpUrl } from "./mcp.ts";
 import {
@@ -9233,6 +9236,54 @@ async function handlePost(request: Request): Promise<Response> {
     if (!res.ok) {
       throw new ApiError(404, "not_found", "未找到对应今日成品条目");
     }
+    return json({ ...res, external_send: false });
+  }
+
+  if (action === "l5_alert_action") {
+    const rawKind = text(body.target_kind, 20) || "alert";
+    const targetKind: "alert" | "timeline" = rawKind === "timeline" ? "timeline" : "alert";
+    const targetId = text(body.target_id ?? body.alert_id ?? body.timeline_id, 160);
+    if (!targetId) {
+      throw new ApiError(400, "invalid_request", "缺少合法的提醒条目 ID");
+    }
+    const rawAct = text(body.status_action, 24) || "done";
+    const statusAction: "done" | "dismissed" = rawAct === "dismissed" ? "dismissed" : "done";
+    const res = await applyL5AlertAction({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      targetKind,
+      targetId,
+      signalId: text(body.signal_id, 120) || null,
+      statusAction,
+      briefDate: text(body.brief_date, 16) || undefined,
+    });
+    return json({ ...res, external_send: false });
+  }
+
+  if (action === "l5_signal_action") {
+    const clearAllPending = body.clear_all_pending === true;
+    const signalIds = Array.isArray(body.signal_ids)
+      ? body.signal_ids.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 60)
+      : text(body.signal_id, 120)
+        ? [text(body.signal_id, 120)!]
+        : [];
+    if (!clearAllPending && signalIds.length === 0) {
+      throw new ApiError(400, "invalid_request", "请指定要处理的提醒条目");
+    }
+    const rawSource = text(body.source_kind, 32);
+    const validSources = new Set(["dingtalk", "timetable", "zhixue", "desktop_folder", "manual_clip"]);
+    const sourceKind = rawSource && validSources.has(rawSource) ? (rawSource as L5SourceKind) : null;
+    const rawAct = text(body.status_action, 24) || "done";
+    const statusAction: "done" | "dismissed" = rawAct === "dismissed" ? "dismissed" : "done";
+    const res = await applyL5SignalAction({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      signalIds,
+      clearAllPending,
+      sourceKind,
+      statusAction,
+      briefDate: text(body.brief_date, 16) || undefined,
+    });
     return json({ ...res, external_send: false });
   }
 
