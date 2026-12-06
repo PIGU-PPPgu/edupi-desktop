@@ -119,6 +119,9 @@ export interface L5ReadyDeliverable {
 
 export interface L5HighValueAlert {
   id: string;
+  signal_id?: string | null;
+  dedupe_key?: string;
+  status?: 'open' | 'done' | 'dismissed';
   source_kind: L5SourceKind;
   source_badge: string;
   urgency_tag: string;
@@ -243,6 +246,58 @@ export async function actOnL5Deliverable(
       action: 'l5_deliverable_action',
       item_id: params.itemId,
       status_action: params.statusAction,
+      ...(params.briefDate ? { brief_date: params.briefDate } : {}),
+    },
+    timeoutMs: 20_000,
+  });
+}
+
+export type L5PendingSignalItem = L5MorningDeskResponse['pending_signals'][number];
+
+export async function actOnL5Alert(
+  workspaceId: string,
+  params: {
+    targetKind?: 'alert' | 'timeline';
+    targetId: string;
+    signalId?: string | null;
+    statusAction?: 'done' | 'dismissed';
+    briefDate?: string;
+  },
+): Promise<{ ok: boolean; resolved_signal_id: string | null; headline: string | null }> {
+  return requestL5<{ ok: boolean; resolved_signal_id: string | null; headline: string | null }>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'l5_alert_action',
+      target_kind: params.targetKind || 'alert',
+      target_id: params.targetId,
+      ...(params.signalId ? { signal_id: params.signalId } : {}),
+      status_action: params.statusAction || 'done',
+      ...(params.briefDate ? { brief_date: params.briefDate } : {}),
+    },
+    timeoutMs: 20_000,
+  });
+}
+
+export async function actOnL5Signals(
+  workspaceId: string,
+  params: {
+    signalIds?: string[];
+    clearAllPending?: boolean;
+    sourceKind?: L5SourceKind;
+    statusAction?: 'done' | 'dismissed';
+    briefDate?: string;
+  },
+): Promise<{ ok: boolean; updated_count: number; headline: string | null }> {
+  return requestL5<{ ok: boolean; updated_count: number; headline: string | null }>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'l5_signal_action',
+      ...(params.signalIds ? { signal_ids: params.signalIds } : {}),
+      ...(params.clearAllPending ? { clear_all_pending: true } : {}),
+      ...(params.sourceKind ? { source_kind: params.sourceKind } : {}),
+      status_action: params.statusAction || 'done',
       ...(params.briefDate ? { brief_date: params.briefDate } : {}),
     },
     timeoutMs: 20_000,

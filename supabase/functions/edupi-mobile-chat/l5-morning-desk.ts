@@ -12,6 +12,17 @@ import {
 } from "./harness.ts";
 import { getBeijingNowParts, type CloudLlmConfigLike } from "./l4-engine.ts";
 import type { AdminDb } from "./l4-perception.ts";
+import {
+  appendUniqueStrings,
+  extractDismissedBriefState,
+  extractTimelineSignalId,
+  isHandledDeliverableStatus,
+  isHandledSignalStatus,
+  mergePreservedDeliverablesForBuild,
+  reconcileL5BriefView,
+  resolveLegacyAlertSignalId,
+  stableBriefHash,
+} from "./l5-brief-filters.ts";
 
 export type L5SourceKind = "dingtalk" | "timetable" | "zhixue" | "desktop_folder" | "manual_clip";
 export type L5ActionKind = "submit_file" | "class_prep" | "exam_review" | "followup";
@@ -88,6 +99,9 @@ export interface L5ReadyDeliverable {
 
 export interface L5HighValueAlert {
   id: string;
+  signal_id?: string | null;
+  dedupe_key?: string;
+  status?: "open" | "done" | "dismissed";
   source_kind: L5SourceKind;
   source_badge: string;
   urgency_tag: string;
@@ -563,6 +577,18 @@ export async function ingestL5Signals(params: {
       updated_at: bj.nowIso,
     };
 
+    const { data: existingSig } = await adminDb
+      .from("l5_signal_inbox")
+      .select("signal_id,status")
+      .eq("workspace_id", workspaceId)
+      .eq("source_kind", sourceKind)
+      .eq("source_ref", sourceRef)
+      .maybeSingle();
+    if (existingSig && isHandledSignalStatus(String(existingSig.status || ""))) {
+      rejectedReasons.push({ title: cleanTitle.slice(0, 40) || "(空)", reason: "already_handled" });
+      continue;
+    }
+
     const { data: upserted, error: upsErr } = await adminDb
       .from("l5_signal_inbox")
       .upsert(rowPayload, { onConflict: "workspace_id,source_kind,source_ref" })
@@ -628,7 +654,7 @@ export async function getL5MorningDeskState(params: {
   const bj = getBeijingNowParts();
   const targetDate = params.briefDate || bj.isoDate;
 
-  const [settings, briefRes, sigsRes] = await Promise.all([
+  const [settings, briefRes, sigsRes, handledSigsRes] = await Promise.all([
     readL5DeskSettings(adminDb, workspaceId),
     adminDb
       .from("l5_morning_briefs")
@@ -643,8 +669,22 @@ export async function getL5MorningDeskState(params: {
       .in("status", ["pending", "producing", "ready"])
       .order("priority", { ascending: false })
       .order("updated_at", { ascending: false })
-      .limit(24),
+      .limit(50),
+    adminDb
+      .from("l5_signal_inbox")
+      .select("signal_id")
+      .eq("workspace_id", workspaceId)
+      .in("status", ["done", "dismissed"])
+      .order("updated_at", { ascending: false })
+      .limit(200),
   ]);
+
+  const activeSignals = Array.isArray(sigsRes.data) ? (sigsRes.data as L5SignalRow[]) : [];
+  const handledSignalIds = new Set<string>(
+    (Array.isArray(handledSigsRes.data) ? handledSigsRes.data : [])
+      .map((r: { signal_id?: string }) => String(r?.signal_id || "").trim())
+      .filter(Boolean),
+  );
 
   const rawBrief = briefRes.data as Record<string, unknown> | null;
   let brief: L5MorningBrief | null = null;
@@ -653,29 +693,46 @@ export async function getL5MorningDeskState(params: {
     const rawDeliverables = Array.isArray(rawBrief.deliverables_json)
       ? (rawBrief.deliverables_json as L5ReadyDeliverable[])
       : [];
+    const rawAlerts = Array.isArray(rawBrief.alerts_json)
+      ? (rawBrief.alerts_json as L5HighValueAlert[])
+      : [];
+    const rawTimeline = Array.isArray(rawBrief.timeline_json)
+      ? (rawBrief.timeline_json as L5TimelineItem[])
+      : [];
+    const src = (rawBrief.sources_json && typeof rawBrief.sources_json === "object"
+      ? rawBrief.sources_json
+      : {}) as Record<string, unknown>;
+
+    const reconciled = reconcileL5BriefView({
+      rawDeliverables,
+      rawAlerts,
+      rawTimeline,
+      rawSources: src,
+      handledSignalIds,
+      activeSignals,
+    });
+
     const hydratedDeliverables = await Promise.all(
-      rawDeliverables.map(async (item) => ({
+      reconciled.visibleDeliverables.map(async (item) => ({
         ...item,
         download_url: await signStoragePathBestEffort(item.storage_path, signUrlFn, workspaceId),
       })),
     );
-    const src = (rawBrief.sources_json && typeof rawBrief.sources_json === "object"
-      ? rawBrief.sources_json
-      : {}) as Record<string, unknown>;
+
     brief = {
       brief_id: String(rawBrief.brief_id || ""),
       workspace_id: workspaceId,
       brief_date: String(rawBrief.brief_date || targetDate),
-      headline: String(rawBrief.headline || ""),
-      timeline: Array.isArray(rawBrief.timeline_json) ? (rawBrief.timeline_json as L5TimelineItem[]) : [],
+      headline: reconciled.headline,
+      timeline: reconciled.visibleTimeline,
       deliverables: hydratedDeliverables,
-      alerts: Array.isArray(rawBrief.alerts_json) ? (rawBrief.alerts_json as L5HighValueAlert[]) : [],
+      alerts: reconciled.visibleAlerts,
       sources: {
-        dingtalk_signals: Number(src.dingtalk_signals || 0),
+        dingtalk_signals: reconciled.dingtalkSignalsCount,
         timetable_today_slots: Number(src.timetable_today_slots || 0),
         zhixue_synced_at: typeof src.zhixue_synced_at === "string" ? src.zhixue_synced_at : null,
         zhixue_weak_count: Number(src.zhixue_weak_count || 0),
-        desktop_folder_signals: Number(src.desktop_folder_signals || 0),
+        desktop_folder_signals: reconciled.desktopFolderSignalsCount,
         last_dingtalk_sync_at: settings.last_dingtalk_sync_at,
         last_desktop_sync_at: settings.last_desktop_sync_at,
       },
@@ -688,7 +745,7 @@ export async function getL5MorningDeskState(params: {
   return {
     settings,
     brief,
-    pending_signals: Array.isArray(sigsRes.data) ? (sigsRes.data as L5SignalRow[]) : [],
+    pending_signals: activeSignals.filter((s) => !handledSignalIds.has(s.signal_id)),
   };
 }
 
@@ -811,6 +868,7 @@ export async function buildAndProduceL5MorningDesk(params: {
     zhixueRes,
     templatesRes,
     recentMsgsRes,
+    handledSigsRes,
   ] = await Promise.all([
     readL5DeskSettings(adminDb, workspaceId),
     adminDb
@@ -864,7 +922,24 @@ export async function buildAndProduceL5MorningDesk(params: {
       .eq("role", "user")
       .order("created_at", { ascending: false })
       .limit(8),
+    adminDb
+      .from("l5_signal_inbox")
+      .select("signal_id")
+      .eq("workspace_id", workspaceId)
+      .in("status", ["done", "dismissed"])
+      .order("updated_at", { ascending: false })
+      .limit(200),
   ]);
+
+  const handledSignalIds = new Set<string>(
+    (Array.isArray(handledSigsRes.data) ? handledSigsRes.data : [])
+      .map((r: { signal_id?: string }) => String(r?.signal_id || "").trim())
+      .filter(Boolean),
+  );
+  const priorDismissed = extractDismissedBriefState(existingBriefRes.data?.sources_json);
+  const dismissedAlertSet = new Set(priorDismissed.dismissedAlertIds);
+  const dismissedTimelineSet = new Set(priorDismissed.dismissedTimelineIds);
+  const dismissedDedupeSet = new Set(priorDismissed.dismissedDedupeKeys);
 
   const signals = (Array.isArray(signalsRes.data) ? signalsRes.data : []) as L5SignalRow[];
   const inputs = Array.isArray(inputsRes.data) ? inputsRes.data : [];
@@ -927,6 +1002,9 @@ export async function buildAndProduceL5MorningDesk(params: {
   }
 
   for (const sig of signals) {
+    if (isHandledSignalStatus(sig.status) || handledSignalIds.has(sig.signal_id)) continue;
+    if (dismissedDedupeSet.has(`sig:${sig.signal_id}`)) continue;
+    if (dismissedTimelineSet.has(`sig-tl-${sig.signal_id}`)) continue;
     if (sig.source_kind === "dingtalk" && !settings.sources_enabled.dingtalk) continue;
     if (sig.source_kind === "desktop_folder" && !settings.sources_enabled.desktop_folder) continue;
     const dl = diffDaysIso(sig.due_date, todayIso);
@@ -944,6 +1022,7 @@ export async function buildAndProduceL5MorningDesk(params: {
   }
 
   for (const t of tasks) {
+    if (dismissedTimelineSet.has(`task-tl-${t.task_id}`)) continue;
     const dl = diffDaysIso(t.due_date ? String(t.due_date).slice(0, 10) : null, todayIso);
     if (dl === 0) {
       timeline.push({
@@ -976,7 +1055,8 @@ export async function buildAndProduceL5MorningDesk(params: {
   for (const sig of signals) {
     if (sig.source_kind === "dingtalk" && !settings.sources_enabled.dingtalk) continue;
     if (sig.source_kind === "desktop_folder" && !settings.sources_enabled.desktop_folder) continue;
-    if (sig.status === "dismissed" || sig.status === "done") continue;
+    if (isHandledSignalStatus(sig.status) || handledSignalIds.has(sig.signal_id)) continue;
+    if (dismissedDedupeSet.has(`sig:${sig.signal_id}`)) continue;
 
     const dl = diffDaysIso(sig.due_date, todayIso);
     if (dl !== null && dl > 3) continue; // Only focus on near-term actionable deliverables (<= 3 days)
@@ -1090,10 +1170,20 @@ export async function buildAndProduceL5MorningDesk(params: {
   // -------------------------------------------------------------------------
   // C. Reconcile Existing Ready Deliverables + Produce Missing Top-N Real Files
   // -------------------------------------------------------------------------
-  const existingDeliverables: L5ReadyDeliverable[] =
-    !params.forceRebuild && Array.isArray(existingBriefRes.data?.deliverables_json)
-      ? (existingBriefRes.data.deliverables_json as L5ReadyDeliverable[])
-      : [];
+  const rawExistingDeliverables: L5ReadyDeliverable[] = Array.isArray(existingBriefRes.data?.deliverables_json)
+    ? (existingBriefRes.data.deliverables_json as L5ReadyDeliverable[])
+    : [];
+  const existingDeliverables = mergePreservedDeliverablesForBuild({
+    existingDeliverables: rawExistingDeliverables,
+    forceRebuild: params.forceRebuild === true,
+    handledSignalIds,
+  });
+  for (const d of existingDeliverables) {
+    if (isHandledDeliverableStatus(d.status)) {
+      if (d.dedupe_key) dismissedDedupeSet.add(d.dedupe_key);
+      if (d.signal_id) handledSignalIds.add(d.signal_id);
+    }
+  }
   const existingByKey = new Map<string, L5ReadyDeliverable>(
     existingDeliverables.map((d) => [d.dedupe_key, d]),
   );
@@ -1321,15 +1411,22 @@ export async function buildAndProduceL5MorningDesk(params: {
   }
 
   // -------------------------------------------------------------------------
-  // D. High-Value Alerts ONLY (Max 3 — Zero Fluff, Never Duplicate Ready Files!)
+  // D. High-Value Alerts ONLY (Max 3 — Zero Fluff, Never Duplicate Ready/Handled Items!)
   // -------------------------------------------------------------------------
   const alerts: L5HighValueAlert[] = [];
   for (const cand of candidates) {
     if (alerts.length >= 3) break;
-    if (existingByKey.has(cand.dedupe_key)) continue; // Already turned into a ready file!
+    if (existingByKey.has(cand.dedupe_key)) continue; // Already turned into a ready or handled file!
+    if (dismissedDedupeSet.has(cand.dedupe_key)) continue;
+    if (cand.signal_id && handledSignalIds.has(cand.signal_id)) continue;
+    const alertId = `l5alert-${stableKeyHash(cand.dedupe_key)}`;
+    if (dismissedAlertSet.has(alertId)) continue;
     if (cand.priority >= 80) {
       alerts.push({
-        id: `l5alert-${stableKeyHash(cand.dedupe_key)}`,
+        id: alertId,
+        signal_id: cand.signal_id,
+        dedupe_key: cand.dedupe_key,
+        status: "open",
         source_kind: cand.source_kind,
         source_badge: SOURCE_BADGES[cand.source_kind],
         urgency_tag: cand.urgency_tag,
@@ -1342,14 +1439,21 @@ export async function buildAndProduceL5MorningDesk(params: {
   }
   for (const qb of questionBankAlerts) {
     if (alerts.length >= 3) break;
-    alerts.push(qb);
+    if (dismissedAlertSet.has(qb.id)) continue;
+    alerts.push({ ...qb, status: "open" });
   }
 
   // -------------------------------------------------------------------------
   // E. Pure-Fact Minimal Headline & Persist Brief (Zero AI-Salesman Copy!)
   // -------------------------------------------------------------------------
-  const activeReady = finalDeliverables.filter((d) => d.status !== "skipped");
-  const urgentCount = timeline.filter((t) => t.kind === "deadline").length;
+  const activeReady = finalDeliverables.filter((d) => !isHandledDeliverableStatus(d.status));
+  const filteredTimeline = timeline.filter((slot) => {
+    if (dismissedTimelineSet.has(slot.id)) return false;
+    const sid = extractTimelineSignalId(slot.id);
+    if (sid && handledSignalIds.has(sid)) return false;
+    return true;
+  });
+  const urgentCount = filteredTimeline.filter((t) => t.kind === "deadline").length;
   const classCount = todayTimetableSlots.length;
   const headlineParts: string[] = [];
   if (classCount > 0) headlineParts.push(`${classCount} 节课`);
@@ -1357,14 +1461,20 @@ export async function buildAndProduceL5MorningDesk(params: {
   if (activeReady.length > 0) headlineParts.push(`${activeReady.length} 份文件`);
   const headline = headlineParts.length > 0 ? headlineParts.join(" · ") : "今日无待交";
 
+  const activeSignalsOnly = signals.filter(
+    (s) => !isHandledSignalStatus(s.status) && !handledSignalIds.has(s.signal_id),
+  );
   const sourcesSummary = {
-    dingtalk_signals: signals.filter((s) => s.source_kind === "dingtalk").length,
+    dingtalk_signals: activeSignalsOnly.filter((s) => s.source_kind === "dingtalk").length,
     timetable_today_slots: classCount,
     zhixue_synced_at: zhixue.syncedAt,
     zhixue_weak_count: zhixue.weakPoints.length,
-    desktop_folder_signals: signals.filter((s) => s.source_kind === "desktop_folder").length,
+    desktop_folder_signals: activeSignalsOnly.filter((s) => s.source_kind === "desktop_folder").length,
     last_dingtalk_sync_at: settings.last_dingtalk_sync_at,
     last_desktop_sync_at: settings.last_desktop_sync_at,
+    dismissed_alert_ids: Array.from(dismissedAlertSet).slice(0, 240),
+    dismissed_timeline_ids: Array.from(dismissedTimelineSet).slice(0, 240),
+    dismissed_dedupe_keys: Array.from(dismissedDedupeSet).slice(0, 240),
   };
 
   const briefId = `l5brief-${workspaceId.slice(0, 8)}-${todayIso}`;
@@ -1401,7 +1511,7 @@ export async function buildAndProduceL5MorningDesk(params: {
       workspace_id: workspaceId,
       brief_date: todayIso,
       headline,
-      timeline_json: timeline,
+      timeline_json: filteredTimeline,
       deliverables_json: finalDeliverables,
       alerts_json: alerts,
       sources_json: sourcesSummary,
@@ -1413,7 +1523,7 @@ export async function buildAndProduceL5MorningDesk(params: {
   );
 
   const hydratedDeliverables = await Promise.all(
-    finalDeliverables.map(async (item) => ({
+    activeReady.map(async (item) => ({
       ...item,
       download_url: await signStoragePathBestEffort(item.storage_path, signUrlFn, workspaceId),
     })),
@@ -1425,10 +1535,18 @@ export async function buildAndProduceL5MorningDesk(params: {
       workspace_id: workspaceId,
       brief_date: todayIso,
       headline,
-      timeline,
+      timeline: filteredTimeline,
       deliverables: hydratedDeliverables,
       alerts,
-      sources: sourcesSummary,
+      sources: {
+        dingtalk_signals: sourcesSummary.dingtalk_signals,
+        timetable_today_slots: sourcesSummary.timetable_today_slots,
+        zhixue_synced_at: sourcesSummary.zhixue_synced_at,
+        zhixue_weak_count: sourcesSummary.zhixue_weak_count,
+        desktop_folder_signals: sourcesSummary.desktop_folder_signals,
+        last_dingtalk_sync_at: sourcesSummary.last_dingtalk_sync_at,
+        last_desktop_sync_at: sourcesSummary.last_desktop_sync_at,
+      },
       pushed_at: pushedAt,
       generated_at: String(existingBriefRes.data?.generated_at || nowIso),
       updated_at: nowIso,
@@ -1480,17 +1598,9 @@ export async function applyL5DeliverableAction(params: {
     return { ok: false, item: null };
   }
 
-  await adminDb
-    .from("l5_morning_briefs")
-    .update({
-      deliverables_json: nextList,
-      updated_at: bj.nowIso,
-    })
-    .eq("workspace_id", workspaceId)
-    .eq("brief_date", targetDate);
-
   const foundItem = updatedItem as L5ReadyDeliverable;
-  if (foundItem.signal_id && (action === "submitted" || action === "skipped")) {
+  const isNowHandled = isHandledDeliverableStatus(action);
+  if (foundItem.signal_id && isNowHandled) {
     await adminDb
       .from("l5_signal_inbox")
       .update({
@@ -1500,6 +1610,56 @@ export async function applyL5DeliverableAction(params: {
       .eq("workspace_id", workspaceId)
       .eq("signal_id", foundItem.signal_id);
   }
+
+  const rawSources = (row.sources_json && typeof row.sources_json === "object" && !Array.isArray(row.sources_json)
+    ? { ...(row.sources_json as Record<string, unknown>) }
+    : {}) as Record<string, unknown>;
+  const prevDismissed = extractDismissedBriefState(rawSources);
+  const nextDismissedDedupe = isNowHandled
+    ? appendUniqueStrings(prevDismissed.dismissedDedupeKeys, [foundItem.dedupe_key])
+    : prevDismissed.dismissedDedupeKeys;
+  const nextDismissedAlerts = isNowHandled && foundItem.signal_id
+    ? appendUniqueStrings(prevDismissed.dismissedAlertIds, [`l5alert-${stableBriefHash(`sig:${foundItem.signal_id}`)}`])
+    : prevDismissed.dismissedAlertIds;
+  const nextDismissedTimeline = isNowHandled && foundItem.signal_id
+    ? appendUniqueStrings(prevDismissed.dismissedTimelineIds, [`sig-tl-${foundItem.signal_id}`])
+    : prevDismissed.dismissedTimelineIds;
+
+  rawSources.dismissed_dedupe_keys = nextDismissedDedupe;
+  rawSources.dismissed_alert_ids = nextDismissedAlerts;
+  rawSources.dismissed_timeline_ids = nextDismissedTimeline;
+
+  const { data: openSigs } = await adminDb
+    .from("l5_signal_inbox")
+    .select("signal_id,source_kind,status")
+    .eq("workspace_id", workspaceId)
+    .in("status", ["pending", "producing", "ready"])
+    .limit(60);
+
+  const reconciled = reconcileL5BriefView({
+    rawDeliverables: nextList,
+    rawAlerts: Array.isArray(row.alerts_json) ? (row.alerts_json as L5HighValueAlert[]) : [],
+    rawTimeline: Array.isArray(row.timeline_json) ? (row.timeline_json as L5TimelineItem[]) : [],
+    rawSources,
+    handledSignalIds: foundItem.signal_id && isNowHandled ? new Set([foundItem.signal_id]) : undefined,
+    activeSignals: Array.isArray(openSigs) ? openSigs : undefined,
+  });
+
+  rawSources.dingtalk_signals = reconciled.dingtalkSignalsCount;
+  rawSources.desktop_folder_signals = reconciled.desktopFolderSignalsCount;
+
+  await adminDb
+    .from("l5_morning_briefs")
+    .update({
+      headline: reconciled.headline,
+      deliverables_json: nextList,
+      alerts_json: reconciled.visibleAlerts,
+      timeline_json: reconciled.visibleTimeline,
+      sources_json: rawSources,
+      updated_at: bj.nowIso,
+    })
+    .eq("workspace_id", workspaceId)
+    .eq("brief_date", targetDate);
 
   const tweakPrompt = [
     `帮我改一下今天备好的《${foundItem.file_name}》：`,
@@ -1517,5 +1677,265 @@ export async function applyL5DeliverableAction(params: {
       download_url: await signStoragePathBestEffort(foundItem.storage_path, signUrlFn, workspaceId),
     },
     tweak_chat_prompt: tweakPrompt,
+  };
+}
+
+// ============================================================================
+// 7. M81: Dismiss / Complete File & Message Alerts, Timeline Deadlines & Signals
+// ============================================================================
+
+export async function applyL5AlertAction(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  targetKind: "alert" | "timeline";
+  targetId: string;
+  signalId?: string | null;
+  statusAction: "done" | "dismissed";
+  briefDate?: string;
+}): Promise<{
+  ok: boolean;
+  resolved_signal_id: string | null;
+  headline: string | null;
+}> {
+  const { adminDb, workspaceId, targetKind, targetId, statusAction } = params;
+  const bj = getBeijingNowParts();
+  const targetDate = params.briefDate || bj.isoDate;
+
+  const [briefRes, openSigsRes] = await Promise.all([
+    adminDb
+      .from("l5_morning_briefs")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .eq("brief_date", targetDate)
+      .maybeSingle(),
+    adminDb
+      .from("l5_signal_inbox")
+      .select("signal_id,source_kind,status")
+      .eq("workspace_id", workspaceId)
+      .in("status", ["pending", "producing", "ready"])
+      .limit(120),
+  ]);
+
+  const row = briefRes.data as Record<string, unknown> | null;
+  const openSigs = Array.isArray(openSigsRes.data)
+    ? (openSigsRes.data as Array<{ signal_id: string; source_kind: string; status: string }>)
+    : [];
+
+  let resolvedSignalId = String(params.signalId || "").trim() || null;
+  let matchedDedupeKey: string | null = null;
+
+  if (!resolvedSignalId && targetKind === "timeline") {
+    resolvedSignalId = extractTimelineSignalId(targetId);
+  }
+  if (row && targetKind === "alert" && Array.isArray(row.alerts_json)) {
+    const hit = (row.alerts_json as L5HighValueAlert[]).find((a) => a.id === targetId);
+    if (hit) {
+      if (!resolvedSignalId && hit.signal_id) resolvedSignalId = String(hit.signal_id).trim();
+      if (hit.dedupe_key) matchedDedupeKey = String(hit.dedupe_key).trim();
+    }
+  }
+  if (!resolvedSignalId && targetKind === "alert") {
+    resolvedSignalId = resolveLegacyAlertSignalId(targetId, openSigs);
+  }
+  if (resolvedSignalId && !matchedDedupeKey) {
+    matchedDedupeKey = `sig:${resolvedSignalId}`;
+  }
+
+  if (resolvedSignalId) {
+    await adminDb
+      .from("l5_signal_inbox")
+      .update({ status: statusAction, updated_at: bj.nowIso })
+      .eq("workspace_id", workspaceId)
+      .eq("signal_id", resolvedSignalId);
+  }
+
+  if (!row) {
+    return { ok: Boolean(resolvedSignalId), resolved_signal_id: resolvedSignalId, headline: null };
+  }
+
+  const rawSources = (row.sources_json && typeof row.sources_json === "object" && !Array.isArray(row.sources_json)
+    ? { ...(row.sources_json as Record<string, unknown>) }
+    : {}) as Record<string, unknown>;
+  const prev = extractDismissedBriefState(rawSources);
+
+  rawSources.dismissed_alert_ids = appendUniqueStrings(prev.dismissedAlertIds, [
+    targetKind === "alert" ? targetId : null,
+    resolvedSignalId ? `l5alert-${stableBriefHash(`sig:${resolvedSignalId}`)}` : null,
+  ]);
+  rawSources.dismissed_timeline_ids = appendUniqueStrings(prev.dismissedTimelineIds, [
+    targetKind === "timeline" ? targetId : null,
+    resolvedSignalId ? `sig-tl-${resolvedSignalId}` : null,
+  ]);
+  rawSources.dismissed_dedupe_keys = appendUniqueStrings(prev.dismissedDedupeKeys, [matchedDedupeKey]);
+
+  const rawDeliverables = Array.isArray(row.deliverables_json)
+    ? (row.deliverables_json as L5ReadyDeliverable[])
+    : [];
+  const nextDeliverables = resolvedSignalId
+    ? rawDeliverables.map((d) =>
+        d.signal_id === resolvedSignalId && !isHandledDeliverableStatus(d.status)
+          ? { ...d, status: (statusAction === "done" ? "submitted" : "skipped") as L5DeliverableStatus, updated_at: bj.nowIso }
+          : d,
+      )
+    : rawDeliverables;
+
+  const remainingSignals = resolvedSignalId
+    ? openSigs.filter((s) => s.signal_id !== resolvedSignalId)
+    : openSigs;
+
+  const reconciled = reconcileL5BriefView({
+    rawDeliverables: nextDeliverables,
+    rawAlerts: Array.isArray(row.alerts_json) ? (row.alerts_json as L5HighValueAlert[]) : [],
+    rawTimeline: Array.isArray(row.timeline_json) ? (row.timeline_json as L5TimelineItem[]) : [],
+    rawSources,
+    handledSignalIds: resolvedSignalId ? new Set([resolvedSignalId]) : undefined,
+    activeSignals: remainingSignals,
+  });
+
+  rawSources.dingtalk_signals = reconciled.dingtalkSignalsCount;
+  rawSources.desktop_folder_signals = reconciled.desktopFolderSignalsCount;
+
+  await adminDb
+    .from("l5_morning_briefs")
+    .update({
+      headline: reconciled.headline,
+      deliverables_json: nextDeliverables,
+      alerts_json: reconciled.visibleAlerts,
+      timeline_json: reconciled.visibleTimeline,
+      sources_json: rawSources,
+      updated_at: bj.nowIso,
+    })
+    .eq("workspace_id", workspaceId)
+    .eq("brief_date", targetDate);
+
+  return {
+    ok: true,
+    resolved_signal_id: resolvedSignalId,
+    headline: reconciled.headline,
+  };
+}
+
+export async function applyL5SignalAction(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  signalIds?: string[];
+  clearAllPending?: boolean;
+  sourceKind?: L5SourceKind | null;
+  statusAction: "done" | "dismissed";
+  briefDate?: string;
+}): Promise<{
+  ok: true;
+  updated_count: number;
+  headline: string | null;
+}> {
+  const { adminDb, workspaceId, statusAction } = params;
+  const bj = getBeijingNowParts();
+  const targetDate = params.briefDate || bj.isoDate;
+
+  let query = adminDb
+    .from("l5_signal_inbox")
+    .update({ status: statusAction, updated_at: bj.nowIso })
+    .eq("workspace_id", workspaceId)
+    .in("status", ["pending", "producing", "ready"]);
+
+  if (params.clearAllPending) {
+    if (params.sourceKind) {
+      query = query.eq("source_kind", params.sourceKind);
+    }
+  } else {
+    const cleanIds = Array.from(
+      new Set((params.signalIds || []).map((id) => String(id || "").trim()).filter(Boolean)),
+    ).slice(0, 60);
+    if (cleanIds.length === 0) {
+      return { ok: true, updated_count: 0, headline: null };
+    }
+    query = query.in("signal_id", cleanIds);
+  }
+
+  const { data: updatedRows, error: updErr } = await query.select("signal_id");
+  if (updErr) {
+    throw new Error(`更新待处理提醒失败：${updErr.message}`);
+  }
+  const touchedIds = (Array.isArray(updatedRows) ? updatedRows : [])
+    .map((r: { signal_id?: string }) => String(r?.signal_id || "").trim())
+    .filter(Boolean);
+
+  const [briefRes, openSigsRes] = await Promise.all([
+    adminDb
+      .from("l5_morning_briefs")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .eq("brief_date", targetDate)
+      .maybeSingle(),
+    adminDb
+      .from("l5_signal_inbox")
+      .select("signal_id,source_kind,status")
+      .eq("workspace_id", workspaceId)
+      .in("status", ["pending", "producing", "ready"])
+      .limit(120),
+  ]);
+
+  const row = briefRes.data as Record<string, unknown> | null;
+  if (!row) {
+    return { ok: true, updated_count: touchedIds.length, headline: null };
+  }
+
+  const touchedSet = new Set(touchedIds);
+  const rawSources = (row.sources_json && typeof row.sources_json === "object" && !Array.isArray(row.sources_json)
+    ? { ...(row.sources_json as Record<string, unknown>) }
+    : {}) as Record<string, unknown>;
+  const prev = extractDismissedBriefState(rawSources);
+
+  rawSources.dismissed_alert_ids = appendUniqueStrings(
+    prev.dismissedAlertIds,
+    touchedIds.map((sid) => `l5alert-${stableBriefHash(`sig:${sid}`)}`),
+  );
+  rawSources.dismissed_timeline_ids = appendUniqueStrings(
+    prev.dismissedTimelineIds,
+    touchedIds.map((sid) => `sig-tl-${sid}`),
+  );
+  rawSources.dismissed_dedupe_keys = appendUniqueStrings(
+    prev.dismissedDedupeKeys,
+    touchedIds.map((sid) => `sig:${sid}`),
+  );
+
+  const rawDeliverables = Array.isArray(row.deliverables_json)
+    ? (row.deliverables_json as L5ReadyDeliverable[])
+    : [];
+  const nextDeliverables = rawDeliverables.map((d) =>
+    d.signal_id && touchedSet.has(d.signal_id) && !isHandledDeliverableStatus(d.status)
+      ? { ...d, status: (statusAction === "done" ? "submitted" : "skipped") as L5DeliverableStatus, updated_at: bj.nowIso }
+      : d,
+  );
+
+  const reconciled = reconcileL5BriefView({
+    rawDeliverables: nextDeliverables,
+    rawAlerts: Array.isArray(row.alerts_json) ? (row.alerts_json as L5HighValueAlert[]) : [],
+    rawTimeline: Array.isArray(row.timeline_json) ? (row.timeline_json as L5TimelineItem[]) : [],
+    rawSources,
+    handledSignalIds: touchedSet,
+    activeSignals: Array.isArray(openSigsRes.data) ? openSigsRes.data : [],
+  });
+
+  rawSources.dingtalk_signals = reconciled.dingtalkSignalsCount;
+  rawSources.desktop_folder_signals = reconciled.desktopFolderSignalsCount;
+
+  await adminDb
+    .from("l5_morning_briefs")
+    .update({
+      headline: reconciled.headline,
+      deliverables_json: nextDeliverables,
+      alerts_json: reconciled.visibleAlerts,
+      timeline_json: reconciled.visibleTimeline,
+      sources_json: rawSources,
+      updated_at: bj.nowIso,
+    })
+    .eq("workspace_id", workspaceId)
+    .eq("brief_date", targetDate);
+
+  return {
+    ok: true,
+    updated_count: touchedIds.length,
+    headline: reconciled.headline,
   };
 }

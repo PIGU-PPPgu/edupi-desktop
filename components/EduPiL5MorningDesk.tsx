@@ -33,6 +33,8 @@ interface L5ReadyDeliverable {
 
 interface L5HighValueAlert {
   id: string;
+  signal_id?: string | null;
+  status?: "open" | "done" | "dismissed";
   source_badge: string;
   urgency_tag: string;
   title: string;
@@ -98,6 +100,9 @@ export function EduPiL5MorningDesk({
   const [clipText, setClipText] = useState("");
   const [configOpen, setConfigOpen] = useState(false);
   const [foldersDraft, setFoldersDraft] = useState("");
+  const [hiddenDeliverableIds, setHiddenDeliverableIds] = useState<string[]>([]);
+  const [hiddenAlertIds, setHiddenAlertIds] = useState<string[]>([]);
+  const [hiddenTimelineIds, setHiddenTimelineIds] = useState<string[]>([]);
   const [outputDraft, setOutputDraft] = useState("");
 
   const loadDesk = useCallback(async () => {
@@ -265,8 +270,9 @@ export function EduPiL5MorningDesk({
 
   const handleMarkStatus = async (item: L5ReadyDeliverable, statusAction: "submitted" | "skipped") => {
     setBusyAction(`st:${item.item_id}`);
+    setHiddenDeliverableIds((prev) => (prev.includes(item.item_id) ? prev : [...prev, item.item_id]));
     try {
-      await fetch("/api/edupi/l5-desk", {
+      const resp = await fetch("/api/edupi/l5-desk", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -276,7 +282,63 @@ export function EduPiL5MorningDesk({
           briefDate: data?.brief?.brief_date || "",
         }),
       });
+      if (!resp.ok) {
+        setHiddenDeliverableIds((prev) => prev.filter((id) => id !== item.item_id));
+        setNotice("更新状态失败，请重试");
+        return;
+      }
+      setNotice(statusAction === "submitted" ? "已标记为已处理" : "已忽略该文件提醒");
       await loadDesk();
+    } catch {
+      setHiddenDeliverableIds((prev) => prev.filter((id) => id !== item.item_id));
+      setNotice("更新状态失败，请重试");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDismissAlert = async (
+    targetKind: "alert" | "timeline",
+    targetId: string,
+    signalId?: string | null,
+  ) => {
+    setBusyAction(`${targetKind}:${targetId}`);
+    if (targetKind === "alert") {
+      setHiddenAlertIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+    } else {
+      setHiddenTimelineIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+    }
+    try {
+      const resp = await fetch("/api/edupi/l5-desk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "alert_action",
+          targetKind,
+          targetId,
+          signalId: signalId ?? undefined,
+          statusAction: "done",
+          briefDate: data?.brief?.brief_date || "",
+        }),
+      });
+      if (!resp.ok) {
+        if (targetKind === "alert") {
+          setHiddenAlertIds((prev) => prev.filter((id) => id !== targetId));
+        } else {
+          setHiddenTimelineIds((prev) => prev.filter((id) => id !== targetId));
+        }
+        setNotice("更新提醒失败，请重试");
+        return;
+      }
+      setNotice("已标记该提醒已处理");
+      await loadDesk();
+    } catch {
+      if (targetKind === "alert") {
+        setHiddenAlertIds((prev) => prev.filter((id) => id !== targetId));
+      } else {
+        setHiddenTimelineIds((prev) => prev.filter((id) => id !== targetId));
+      }
+      setNotice("更新提醒失败，请重试");
     } finally {
       setBusyAction(null);
     }
@@ -309,7 +371,18 @@ export function EduPiL5MorningDesk({
   };
 
   const brief = data?.brief ?? null;
-  const activeDeliverables = (brief?.deliverables ?? []).filter((d) => d.status !== "skipped");
+  const activeDeliverables = (brief?.deliverables ?? []).filter(
+    (d) =>
+      d.status !== "skipped" &&
+      d.status !== "submitted" &&
+      !hiddenDeliverableIds.includes(d.item_id),
+  );
+  const activeTimeline = (brief?.timeline ?? []).filter(
+    (slot) => !hiddenTimelineIds.includes(slot.id),
+  );
+  const activeAlerts = (brief?.alerts ?? []).filter(
+    (a) => a.status !== "done" && a.status !== "dismissed" && !hiddenAlertIds.includes(a.id),
+  );
   const dtAuth = data?.localBridge?.dingtalkAuth;
 
   return (
@@ -423,13 +496,33 @@ export function EduPiL5MorningDesk({
         </div>
       ) : null}
 
-      {(brief?.timeline?.length ?? 0) > 0 ? (
+      {activeTimeline.length > 0 ? (
         <div className="edupi-l5-timeline" aria-label="今日日程">
-          {brief!.timeline.slice(0, 8).map((slot) => (
+          {activeTimeline.slice(0, 8).map((slot) => (
             <span key={slot.id} className={`edupi-l5-pill${slot.kind === "deadline" ? " is-urgent" : ""}`}>
               <b>{slot.time_label}</b>
               <span>{slot.title}</span>
               <small>{slot.tag}</small>
+              {slot.kind === "deadline" ? (
+                <button
+                  type="button"
+                  aria-label={`标记${slot.title}已处理`}
+                  title="标记已处理"
+                  disabled={busyAction === `timeline:${slot.id}`}
+                  onClick={() => void handleDismissAlert("timeline", slot.id)}
+                  style={{
+                    marginLeft: 4,
+                    border: "none",
+                    background: "transparent",
+                    color: "inherit",
+                    cursor: "pointer",
+                    opacity: 0.7,
+                    padding: "0 2px",
+                    lineHeight: 1,
+                  }}>
+                  ×
+                </button>
+              ) : null}
             </span>
           ))}
         </div>
@@ -438,7 +531,7 @@ export function EduPiL5MorningDesk({
       {activeDeliverables.length > 0 ? (
         <div className="edupi-l5-grid">
           {activeDeliverables.map((item) => (
-            <article key={item.item_id} className={`edupi-l5-card${item.status === "submitted" ? " is-done" : ""}`}>
+            <article key={item.item_id} className="edupi-l5-card">
               <div className="edupi-l5-card__meta">
                 <span className="edupi-l5-tag">{item.source_badge} · {item.urgency_tag}</span>
                 <span className="edupi-l5-engine">{formatEngineBadge(item)}</span>
@@ -449,7 +542,6 @@ export function EduPiL5MorningDesk({
                 <span>{item.workflow_summary}</span>
                 {item.page_count ? <span>{item.page_count} 页</span> : null}
                 {item.status === "downloaded" ? <strong>已存本地</strong> : null}
-                {item.status === "submitted" ? <strong>已交</strong> : null}
               </div>
               <div className="edupi-l5-card__actions">
                 <button
@@ -469,8 +561,16 @@ export function EduPiL5MorningDesk({
                 <button
                   type="button"
                   className="edupi-l5-btn is-ghost"
-                  onClick={() => void handleMarkStatus(item, item.status === "submitted" ? "skipped" : "submitted")}>
-                  {item.status === "submitted" ? "归档" : "标为已交"}
+                  disabled={busyAction === `st:${item.item_id}`}
+                  onClick={() => void handleMarkStatus(item, "submitted")}>
+                  已处理
+                </button>
+                <button
+                  type="button"
+                  className="edupi-l5-btn is-ghost"
+                  disabled={busyAction === `st:${item.item_id}`}
+                  onClick={() => void handleMarkStatus(item, "skipped")}>
+                  忽略
                 </button>
               </div>
             </article>
@@ -478,17 +578,26 @@ export function EduPiL5MorningDesk({
         </div>
       ) : null}
 
-      {(brief?.alerts?.length ?? 0) > 0 ? (
+      {activeAlerts.length > 0 ? (
         <div className="edupi-l5-alerts">
-          {brief!.alerts.map((al) => (
+          {activeAlerts.map((al) => (
             <div key={al.id} className="edupi-l5-alert-row">
               <div>
                 <strong>{al.source_badge} · {al.urgency_tag} · {al.title}</strong>
                 <span>{al.fact}</span>
               </div>
-              <button type="button" className="edupi-l5-btn" onClick={() => onStartAgent(al.action_prompt)}>
-                {al.action_label}
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <button type="button" className="edupi-l5-btn" onClick={() => onStartAgent(al.action_prompt)}>
+                  {al.action_label}
+                </button>
+                <button
+                  type="button"
+                  className="edupi-l5-btn is-ghost"
+                  disabled={busyAction === `alert:${al.id}`}
+                  onClick={() => void handleDismissAlert("alert", al.id, al.signal_id)}>
+                  已处理
+                </button>
+              </div>
             </div>
           ))}
         </div>

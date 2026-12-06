@@ -1,4 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
+import * as SecureStore from 'expo-secure-store';
 import * as Sharing from 'expo-sharing';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -14,11 +15,15 @@ import {
 } from 'react-native';
 
 import {
+  actOnL5Alert,
   actOnL5Deliverable,
+  actOnL5Signals,
   ingestL5NoticeClip,
   type L5DeskSettings,
   type L5MorningBrief,
+  type L5PendingSignalItem,
   type L5ReadyDeliverable,
+  type L5SourceKind,
   runL5MorningBuild,
   updateL5DeskSettings,
 } from '@/api';
@@ -41,6 +46,25 @@ import type { GeneratedFileCardItem } from '@/utils/chatFileBlocks';
 const CLIP_NOTICE_RE =
   /(?:提交|上交|报送|截稿|截止|汇总|质量分析|分析报告|教学计划|总结|教案|学案|试卷|公开课|表格|交表|明天前|周五前|下班前|今日前|今晚前)/u;
 const CLIP_NOISE_RE = /(?:祝您|祝各位|早安|晚安|注意保暖|记得喝水)/u;
+const DISMISSED_CLIPS_STORAGE_KEY = 'edupi_l5_dismissed_clips_v1';
+const MAX_DISMISSED_CLIPS = 24;
+
+function hashClipNotice(raw: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `clip_${(h >>> 0).toString(36)}_${raw.length}`;
+}
+
+function formatSourceKindLabel(kind: L5SourceKind): string {
+  if (kind === 'dingtalk') return '钉钉';
+  if (kind === 'desktop_folder') return '电脑文件';
+  if (kind === 'zhixue') return '智学网';
+  if (kind === 'timetable') return '课表';
+  return '通知';
+}
 
 function formatEngineLabel(item: L5ReadyDeliverable): string {
   if (item.engine === 'xelatex' || item.file_kind === 'pdf') return '印刷版 PDF';
@@ -76,6 +100,7 @@ export function L5MorningDeskSection({
   brief,
   settings,
   pendingSignalCount,
+  pendingSignals,
   loading,
   onRefresh,
   onOpenChatWithPrompt,
@@ -84,6 +109,7 @@ export function L5MorningDeskSection({
   brief: L5MorningBrief | null;
   settings: L5DeskSettings | null;
   pendingSignalCount: number;
+  pendingSignals?: L5PendingSignalItem[];
   loading: boolean;
   onRefresh: () => Promise<void> | void;
   onOpenChatWithPrompt: (prompt: string) => void;
@@ -92,10 +118,71 @@ export function L5MorningDeskSection({
   const { showToast } = useToast();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [clipCandidate, setClipCandidate] = useState<string | null>(null);
-  const dismissedClipRef = useRef<string>('');
+  const dismissedClipHashesRef = useRef<string[]>([]);
+  const clipsLoadedRef = useRef(false);
   const [clipSheetOpen, setClipSheetOpen] = useState(false);
   const [clipDraft, setClipDraft] = useState('');
+  const [pendingSheetOpen, setPendingSheetOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [hiddenState, setHiddenState] = useState<{
+    ws: string | null;
+    deliverables: string[];
+    alerts: string[];
+    timeline: string[];
+    signals: string[];
+  }>({ ws: workspaceId, deliverables: [], alerts: [], timeline: [], signals: [] });
+
+  const hiddenDeliverableIds = hiddenState.ws === workspaceId ? hiddenState.deliverables : [];
+  const hiddenAlertIds = hiddenState.ws === workspaceId ? hiddenState.alerts : [];
+  const hiddenTimelineIds = hiddenState.ws === workspaceId ? hiddenState.timeline : [];
+  const hiddenSignalIds = hiddenState.ws === workspaceId ? hiddenState.signals : [];
+
+  const updateHiddenIds = useCallback(
+    (
+      bucket: 'deliverables' | 'alerts' | 'timeline' | 'signals',
+      updater: (prev: string[]) => string[],
+    ) => {
+      setHiddenState((prev) => {
+        const base =
+          prev.ws === workspaceId
+            ? prev
+            : { ws: workspaceId, deliverables: [], alerts: [], timeline: [], signals: [] };
+        return { ...base, [bucket]: updater(base[bucket]) };
+      });
+    },
+    [workspaceId],
+  );
+
+  const loadDismissedClipHashes = useCallback(async (): Promise<string[]> => {
+    if (clipsLoadedRef.current) return dismissedClipHashesRef.current;
+    try {
+      const raw = await SecureStore.getItemAsync(DISMISSED_CLIPS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          dismissedClipHashesRef.current = parsed
+            .filter((x): x is string => typeof x === 'string' && x.length > 0)
+            .slice(-MAX_DISMISSED_CLIPS);
+        }
+      }
+    } catch {
+      // ignore storage read error
+    } finally {
+      clipsLoadedRef.current = true;
+    }
+    return dismissedClipHashesRef.current;
+  }, []);
+
+  const rememberDismissedClip = useCallback((text: string) => {
+    const hash = hashClipNotice(text.trim());
+    const next = [
+      ...dismissedClipHashesRef.current.filter((h) => h !== hash),
+      hash,
+    ].slice(-MAX_DISMISSED_CLIPS);
+    dismissedClipHashesRef.current = next;
+    clipsLoadedRef.current = true;
+    void SecureStore.setItemAsync(DISMISSED_CLIPS_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+  }, []);
 
   const probeClipboardForNotice = useCallback(async () => {
     if (!workspaceId) return;
@@ -104,14 +191,15 @@ export function L5MorningDeskSection({
       if (!hasStr) return;
       const raw = (await Clipboard.getStringAsync()).trim();
       if (raw.length < 12 || raw.length > 2400) return;
-      if (raw === dismissedClipRef.current) return;
+      const dismissed = await loadDismissedClipHashes();
+      if (dismissed.includes(hashClipNotice(raw))) return;
       if (CLIP_NOISE_RE.test(raw) && !CLIP_NOTICE_RE.test(raw)) return;
       if (!CLIP_NOTICE_RE.test(raw)) return;
       setClipCandidate(raw);
     } catch {
       // ignore clipboard permission decline quietly
     }
-  }, [workspaceId]);
+  }, [loadDismissedClipHashes, workspaceId]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -138,7 +226,7 @@ export function L5MorningDeskSection({
         autoProduce: true,
       });
       if (fromBanner) {
-        dismissedClipRef.current = noticeText;
+        rememberDismissedClip(noticeText);
         setClipCandidate(null);
       } else {
         setClipDraft('');
@@ -241,6 +329,9 @@ export function L5MorningDeskSection({
     if (!workspaceId) return;
     triggerLightHaptic();
     setBusyKey(`st:${item.item_id}`);
+    updateHiddenIds('deliverables', (prev) =>
+      prev.includes(item.item_id) ? prev : [...prev, item.item_id],
+    );
     try {
       await actOnL5Deliverable(workspaceId, {
         itemId: item.item_id,
@@ -251,7 +342,95 @@ export function L5MorningDeskSection({
       showToast(statusAction === 'submitted' ? '已标为已交' : '已移出今日列表', 'info');
       await onRefresh();
     } catch {
+      updateHiddenIds('deliverables', (prev) => prev.filter((id) => id !== item.item_id));
+      triggerErrorHaptic();
       showToast('更新失败，请重试', 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDismissAlert = async (
+    targetKind: 'alert' | 'timeline',
+    targetId: string,
+    signalId?: string | null,
+  ) => {
+    if (!workspaceId) return;
+    triggerLightHaptic();
+    const key = `${targetKind}:${targetId}`;
+    const bucket = targetKind === 'alert' ? 'alerts' : 'timeline';
+    setBusyKey(key);
+    updateHiddenIds(bucket, (prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+    try {
+      const res = await actOnL5Alert(workspaceId, {
+        targetKind,
+        targetId,
+        signalId,
+        statusAction: 'done',
+        briefDate: brief?.brief_date,
+      });
+      const resolvedSigId = res.resolved_signal_id || signalId;
+      if (resolvedSigId) {
+        updateHiddenIds('signals', (prev) =>
+          prev.includes(resolvedSigId) ? prev : [...prev, resolvedSigId],
+        );
+      }
+      triggerSuccessHaptic();
+      showToast('已标记处理完成', 'info');
+      await onRefresh();
+    } catch {
+      updateHiddenIds(bucket, (prev) => prev.filter((id) => id !== targetId));
+      triggerErrorHaptic();
+      showToast('更新失败，请重试', 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDismissSignal = async (signalId: string) => {
+    if (!workspaceId) return;
+    triggerLightHaptic();
+    setBusyKey(`sig:${signalId}`);
+    updateHiddenIds('signals', (prev) => (prev.includes(signalId) ? prev : [...prev, signalId]));
+    try {
+      await actOnL5Signals(workspaceId, {
+        signalIds: [signalId],
+        statusAction: 'done',
+        briefDate: brief?.brief_date,
+      });
+      triggerSuccessHaptic();
+      showToast('已标为已处理', 'info');
+      await onRefresh();
+    } catch {
+      updateHiddenIds('signals', (prev) => prev.filter((id) => id !== signalId));
+      triggerErrorHaptic();
+      showToast('更新失败，请重试', 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleClearAllSignals = async () => {
+    if (!workspaceId || busyKey === 'sig:all') return;
+    const idsToHide = visiblePendingSignals.map((s) => s.signal_id);
+    if (idsToHide.length === 0) return;
+    triggerLightHaptic();
+    setBusyKey('sig:all');
+    updateHiddenIds('signals', (prev) => Array.from(new Set([...prev, ...idsToHide])));
+    try {
+      await actOnL5Signals(workspaceId, {
+        clearAllPending: true,
+        statusAction: 'done',
+        briefDate: brief?.brief_date,
+      });
+      triggerSuccessHaptic();
+      showToast('已全部标为已处理', 'info');
+      setPendingSheetOpen(false);
+      await onRefresh();
+    } catch {
+      updateHiddenIds('signals', (prev) => prev.filter((id) => !idsToHide.includes(id)));
+      triggerErrorHaptic();
+      showToast('批量处理失败，请重试', 'error');
     } finally {
       setBusyKey(null);
     }
@@ -270,9 +449,22 @@ export function L5MorningDeskSection({
     }
   };
 
-  const deliverables = (brief?.deliverables ?? []).filter((d) => d.status !== 'skipped');
-  const timeline = brief?.timeline ?? [];
-  const alerts = brief?.alerts ?? [];
+  const deliverables = (brief?.deliverables ?? []).filter(
+    (d) =>
+      d.status !== 'skipped' &&
+      d.status !== 'submitted' &&
+      !hiddenDeliverableIds.includes(d.item_id),
+  );
+  const timeline = (brief?.timeline ?? []).filter((slot) => !hiddenTimelineIds.includes(slot.id));
+  const alerts = (brief?.alerts ?? []).filter(
+    (a) => a.status !== 'done' && a.status !== 'dismissed' && !hiddenAlertIds.includes(a.id),
+  );
+  const visiblePendingSignals = (pendingSignals ?? []).filter(
+    (s) => s.status === 'pending' && !hiddenSignalIds.includes(s.signal_id),
+  );
+  const visiblePendingCount = pendingSignals
+    ? visiblePendingSignals.length
+    : Math.max(0, pendingSignalCount - hiddenSignalIds.length);
   const sources = brief?.sources;
 
   return (
@@ -312,7 +504,7 @@ export function L5MorningDeskSection({
             <Pressable
               accessibilityRole="button"
               onPress={() => {
-                dismissedClipRef.current = clipCandidate;
+                rememberDismissedClip(clipCandidate);
                 setClipCandidate(null);
               }}
               style={styles.miniDismiss}>
@@ -329,8 +521,21 @@ export function L5MorningDeskSection({
             <View style={{ flex: 1, gap: 3 }}>
               <View style={styles.kickerRow}>
                 <Pill label="今日安排" tone="accent" />
-                {pendingSignalCount > 0 ? (
-                  <Pill label={`${pendingSignalCount} 项待准备`} tone="neutral" />
+                {visiblePendingCount > 0 ? (
+                  visiblePendingSignals.length > 0 ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="查看待处理提醒"
+                      hitSlop={6}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setPendingSheetOpen(true);
+                      }}>
+                      <Pill label={`${visiblePendingCount} 项待准备`} tone="neutral" />
+                    </Pressable>
+                  ) : (
+                    <Pill label={`${visiblePendingCount} 项待准备`} tone="neutral" />
+                  )
                 ) : null}
               </View>
               <Text
@@ -427,17 +632,30 @@ export function L5MorningDeskSection({
                       borderRadius: radii.md,
                     },
                   ]}>
-                  <Text
-                    style={[
-                      typography.caption2,
-                      {
-                        color: slot.kind === 'deadline' ? colors.accent : colors.textMuted,
-                        fontWeight: '700',
-                        fontVariant: ['tabular-nums'],
-                      },
-                    ]}>
-                    {slot.time_label} · {slot.tag}
-                  </Text>
+                  <View style={styles.timelineHead}>
+                    <Text
+                      style={[
+                        typography.caption2,
+                        {
+                          color: slot.kind === 'deadline' ? colors.accent : colors.textMuted,
+                          fontWeight: '700',
+                          fontVariant: ['tabular-nums'],
+                        },
+                      ]}>
+                      {slot.time_label} · {slot.tag}
+                    </Text>
+                    {slot.kind === 'deadline' ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`标记${slot.title}已处理`}
+                        hitSlop={6}
+                        disabled={busyKey === `timeline:${slot.id}`}
+                        onPress={() => void handleDismissAlert('timeline', slot.id)}
+                        style={styles.timelineDismiss}>
+                        <SymbolIcon name="xmark" size={11} color={colors.textDim} />
+                      </Pressable>
+                    ) : null}
+                  </View>
                   <Text
                     numberOfLines={1}
                     style={[typography.caption1, { color: colors.text, fontWeight: '600', maxWidth: 150 }]}>
@@ -454,7 +672,6 @@ export function L5MorningDeskSection({
               {deliverables.map((item) => {
                 const isDlBusy = busyKey === `dl:${item.item_id}`;
                 const isTwBusy = busyKey === `tw:${item.item_id}`;
-                const isDone = item.status === 'submitted';
                 return (
                   <View
                     key={item.item_id}
@@ -464,7 +681,6 @@ export function L5MorningDeskSection({
                         backgroundColor: colors.surfaceSoft,
                         borderColor: colors.border,
                         borderRadius: radii.md,
-                        opacity: isDone ? 0.68 : 1,
                       },
                     ]}>
                     <View style={styles.fileCardHead}>
@@ -492,20 +708,16 @@ export function L5MorningDeskSection({
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={isDone ? '归档该成品' : '标为已交'}
-                          onPress={() =>
-                            void handleMarkDeliverable(item, isDone ? 'skipped' : 'submitted')
-                          }
+                          accessibilityLabel="标为已交"
+                          hitSlop={6}
+                          onPress={() => void handleMarkDeliverable(item, 'submitted')}
                           style={styles.iconAction}>
-                          <SymbolIcon
-                            name={isDone ? 'checkmark.circle.fill' : 'checkmark.circle'}
-                            size={16}
-                            color={isDone ? colors.success : colors.textMuted}
-                          />
+                          <SymbolIcon name="checkmark.circle" size={16} color={colors.textMuted} />
                         </Pressable>
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel="今日跳过"
+                          hitSlop={6}
                           onPress={() => void handleMarkDeliverable(item, 'skipped')}
                           style={styles.iconAction}>
                           <SymbolIcon name="xmark" size={13} color={colors.textDim} />
@@ -525,7 +737,6 @@ export function L5MorningDeskSection({
                       {item.workflow_summary}
                       {item.page_count ? ` · ${item.page_count} 页` : ''}
                       {item.status === 'downloaded' ? ' · 已发往本地' : ''}
-                      {isDone ? ' · 已交' : ''}
                     </Text>
 
                     {/* C-Mode Side-by-Side Actions: Download/Send to Mac + 1-Sentence Tweak */}
@@ -600,13 +811,8 @@ export function L5MorningDeskSection({
           {alerts.length > 0 ? (
             <View style={{ gap: 6 }}>
               {alerts.map((al) => (
-                <Pressable
+                <View
                   key={al.id}
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    onOpenChatWithPrompt(al.action_prompt);
-                  }}
                   style={[
                     styles.alertRow,
                     {
@@ -615,20 +821,37 @@ export function L5MorningDeskSection({
                       borderRadius: radii.sm,
                     },
                   ]}>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text
-                      numberOfLines={1}
-                      style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                      {al.source_badge} · {al.urgency_tag} · {al.title}
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      onOpenChatWithPrompt(al.action_prompt);
+                    }}
+                    style={styles.alertMain}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                        {al.source_badge} · {al.urgency_tag} · {al.title}
+                      </Text>
+                      <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                        {al.fact}
+                      </Text>
+                    </View>
+                    <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                      {al.action_label}
                     </Text>
-                    <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
-                      {al.fact}
-                    </Text>
-                  </View>
-                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                    {al.action_label}
-                  </Text>
-                </Pressable>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`标记${al.title}已处理`}
+                    hitSlop={8}
+                    disabled={busyKey === `alert:${al.id}`}
+                    onPress={() => void handleDismissAlert('alert', al.id, al.signal_id)}
+                    style={styles.iconAction}>
+                    <SymbolIcon name="checkmark.circle" size={16} color={colors.textMuted} />
+                  </Pressable>
+                </View>
               ))}
             </View>
           ) : null}
@@ -704,6 +927,88 @@ export function L5MorningDeskSection({
             disabled={!clipDraft.trim() || busyKey === 'clip'}
             onPress={() => void handleIngestNotice(clipDraft, false)}
           />
+        </View>
+      </Sheet>
+
+      {/* Pending Signals Sheet */}
+      <Sheet
+        visible={pendingSheetOpen}
+        onClose={() => setPendingSheetOpen(false)}
+        title="待处理提醒">
+        <View style={{ gap: spacing.sm }}>
+          {visiblePendingSignals.length === 0 ? (
+            <Text style={[typography.footnote, { color: colors.textMuted, paddingVertical: 12 }]}>
+              暂无待处理提醒
+            </Text>
+          ) : (
+            <>
+              <View style={styles.pendingHeader}>
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                  共 {visiblePendingSignals.length} 项文件或消息提醒
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busyKey === 'sig:all'}
+                  onPress={() => void handleClearAllSignals()}
+                  hitSlop={6}>
+                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                    {busyKey === 'sig:all' ? '处理中…' : '全部已处理'}
+                  </Text>
+                </Pressable>
+              </View>
+              <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ gap: 8 }}>
+                {visiblePendingSignals.map((sig) => (
+                  <View
+                    key={sig.signal_id}
+                    style={[
+                      styles.pendingRow,
+                      {
+                        backgroundColor: colors.surfaceSoft,
+                        borderColor: colors.border,
+                        borderRadius: radii.sm,
+                      },
+                    ]}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                        {formatSourceKindLabel(sig.source_kind)}
+                        {sig.due_date ? ` · ${sig.due_date}` : ''}
+                        {sig.due_time ? ` ${sig.due_time}` : ''}
+                      </Text>
+                      <Text
+                        numberOfLines={2}
+                        style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                        {sig.title}
+                      </Text>
+                      {sig.summary ? (
+                        <Text
+                          numberOfLines={2}
+                          style={[typography.caption2, { color: colors.textMuted }]}>
+                          {sig.summary}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`标记${sig.title}已处理`}
+                      hitSlop={6}
+                      disabled={busyKey === `sig:${sig.signal_id}`}
+                      onPress={() => void handleDismissSignal(sig.signal_id)}
+                      style={[
+                        styles.pendingDoneBtn,
+                        { borderColor: colors.border, borderRadius: radii.sm },
+                      ]}>
+                      <SymbolIcon name="checkmark.circle" size={14} color={colors.textMuted} />
+                      <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
+                        已处理
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </ScrollView>
+            </>
+          )}
         </View>
       </Sheet>
 
@@ -888,6 +1193,15 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     gap: 2,
   },
+  timelineHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  timelineDismiss: {
+    padding: 1,
+  },
   fileCard: {
     padding: 12,
     borderWidth: StyleSheet.hairlineWidth,
@@ -923,9 +1237,37 @@ const styles = StyleSheet.create({
   alertRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  alertMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  pendingHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  pendingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  pendingDoneBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
     borderWidth: StyleSheet.hairlineWidth,
   },
   footerBar: {

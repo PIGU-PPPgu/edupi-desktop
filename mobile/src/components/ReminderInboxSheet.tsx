@@ -1,6 +1,6 @@
 import * as Notifications from 'expo-notifications';
 import { type Href, useRouter } from 'expo-router';
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
@@ -34,6 +34,7 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
   const { colors, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
+  const [showHandled, setShowHandled] = useState(false);
   const remindersQuery = useRemindersQuery(visible);
   const ackMutation = useAckReminderMutation();
   const ackAllMutation = useAckAllRemindersMutation();
@@ -241,43 +242,71 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
 
           {handled.length > 0 ? (
             <View style={{ gap: spacing.xs }}>
-              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-                已处理（{handled.length}）
-              </Text>
-              {paginatedHandled.visibleItems.map((item) => (
-                <View
-                  key={item.reminder_id}
-                  style={[styles.cardRow, { borderBottomColor: colors.separator, opacity: 0.72 }]}>
-                  <Text style={[typography.subheadline, { color: colors.text }]}>{item.title}</Text>
-                  <View style={styles.actionsRow}>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => void handleToggleAck(item.reminder_id, false)}>
-                      <Text style={[typography.caption1, { color: colors.textMuted }]}>恢复待办</Text>
-                    </Pressable>
-                    <View style={{ flex: 1 }} />
-                    <Pressable
-                      accessibilityRole="button"
-                      hitSlop={8}
-                      onPress={() => void handleDelete(item.reminder_id)}>
-                      <SymbolIcon name="trash" size={13} color={colors.textDim} />
-                    </Pressable>
-                  </View>
-                </View>
-              ))}
-              <ListFoldFooter
-                visibleCount={paginatedHandled.visibleCount}
-                totalCount={paginatedHandled.totalCount}
-                initialSize={paginatedHandled.initialSize}
-                nextStep={paginatedHandled.nextStep}
-                hasMore={paginatedHandled.hasMore}
-                canCollapse={paginatedHandled.canCollapse}
-                currentPage={paginatedHandled.currentPage}
-                totalPages={paginatedHandled.totalPages}
-                unitLabel="条已处理"
-                onLoadMore={paginatedHandled.loadMore}
-                onCollapse={paginatedHandled.collapse}
-              />
+              {pending.length === 0 && !showHandled ? (
+                <Text style={[typography.footnote, { color: colors.textMuted, paddingVertical: 8 }]}>
+                  暂无待处理提醒
+                </Text>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showHandled }}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setShowHandled((prev) => !prev);
+                }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  paddingVertical: 6,
+                }}>
+                <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                  {showHandled ? `收起已处理（${handled.length}）` : `查看已处理（${handled.length}）`}
+                </Text>
+                <SymbolIcon
+                  name={showHandled ? 'chevron.up' : 'chevron.down'}
+                  size={12}
+                  color={colors.textDim}
+                />
+              </Pressable>
+              {showHandled ? (
+                <>
+                  {paginatedHandled.visibleItems.map((item) => (
+                    <View
+                      key={item.reminder_id}
+                      style={[styles.cardRow, { borderBottomColor: colors.separator, opacity: 0.72 }]}>
+                      <Text style={[typography.subheadline, { color: colors.text }]}>{item.title}</Text>
+                      <View style={styles.actionsRow}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void handleToggleAck(item.reminder_id, false)}>
+                          <Text style={[typography.caption1, { color: colors.textMuted }]}>恢复待办</Text>
+                        </Pressable>
+                        <View style={{ flex: 1 }} />
+                        <Pressable
+                          accessibilityRole="button"
+                          hitSlop={8}
+                          onPress={() => void handleDelete(item.reminder_id)}>
+                          <SymbolIcon name="trash" size={13} color={colors.textDim} />
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
+                  <ListFoldFooter
+                    visibleCount={paginatedHandled.visibleCount}
+                    totalCount={paginatedHandled.totalCount}
+                    initialSize={paginatedHandled.initialSize}
+                    nextStep={paginatedHandled.nextStep}
+                    hasMore={paginatedHandled.hasMore}
+                    canCollapse={paginatedHandled.canCollapse}
+                    currentPage={paginatedHandled.currentPage}
+                    totalPages={paginatedHandled.totalPages}
+                    unitLabel="条已处理"
+                    onLoadMore={paginatedHandled.loadMore}
+                    onCollapse={paginatedHandled.collapse}
+                  />
+                </>
+              ) : null}
             </View>
           ) : null}
         </View>

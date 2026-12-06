@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 import { registerMobilePushToken } from '@/api/chat';
 import { clearWslhCredentials } from '@/api/wslh/storage';
 import { clearOfflineHomeroomQueue } from '@/state/offlineQueue';
+import { resetCachedDismissedPulseIds } from '@/state/proactivePulse';
 import { clearAllOfflineOutboxData } from '@/utils/offlineOutbox';
 import {
   clearPersistedQueryCache,
@@ -17,6 +18,8 @@ import {
 const UNSCOPED_PREF_KEYS = [
   'edupi_teacher_class_roles_v1',
   'edupi_l4_proactive_prefs_v1',
+  'edupi_l4_dismissed_pulse_ids_v1',
+  'edupi_l5_dismissed_clips_v1',
   'edupi_bot_avatar_pref_v2',
 ] as const;
 
@@ -99,6 +102,7 @@ export async function clearDeviceSessionData(options?: { userId?: string | null 
   setPersistedQueryCacheUserId(null);
   clearPersistedQueryCache();
   resetEduPiWidgetSnapshot();
+  resetCachedDismissedPulseIds();
   clearAllOfflineOutboxData();
   purgeCachedPreviewFilesBestEffort();
 
