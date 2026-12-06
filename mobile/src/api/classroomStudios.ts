@@ -168,6 +168,63 @@ export function initClassroomStudiosFromRoster(
   });
 }
 
+export type IngestReflexLevel = 'quiet' | 'nudge' | 'action';
+export type IngestReflexSource =
+  | 'student_event'
+  | 'points'
+  | 'mentor_pair'
+  | 'duty'
+  | 'document';
+export type ReflexProposalKind =
+  | 'swap_seating_pair'
+  | 'create_followup_task'
+  | 'append_comment_evidence'
+  | 'award_points_delta';
+
+export interface ReflexSeatingSwap {
+  class_name: string;
+  src_name: string;
+  src_gi: number;
+  src_pos: number;
+  dst_name: string;
+  dst_gi: number;
+  dst_pos: number;
+  delta_balance: number;
+  reason: string;
+}
+
+export interface ReflexParentDraft {
+  student_name: string;
+  tone: 'gentle' | 'objective' | 'praise' | 'group_notice';
+  title: string;
+  body: string;
+}
+
+export interface ReflexProposal {
+  id: string;
+  kind: ReflexProposalKind;
+  label: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface IngestReflexResult {
+  ok: true;
+  level: IngestReflexLevel;
+  source: IngestReflexSource;
+  class_name?: string | null;
+  headline: string;
+  summary: string;
+  facts: string[];
+  seating_swaps?: ReflexSeatingSwap[];
+  parent_drafts?: ReflexParentDraft[];
+  talking_points?: string[];
+  proposals: ReflexProposal[];
+  chain_id?: string | null;
+  dedupe_key: string;
+  external_send: false;
+}
+
 export function mutateClassroomPoints(
   workspaceId: string,
   params: {
@@ -179,7 +236,11 @@ export function mutateClassroomPoints(
     reason: string;
     expectedRevision?: number;
   },
-): Promise<{ ok: true; studio: ClassroomStudioRecord<PointsStudioState> }> {
+): Promise<{
+  ok: true;
+  studio: ClassroomStudioRecord<PointsStudioState>;
+  reflex?: IngestReflexResult | null;
+}> {
   return requestStudio({
     method: 'POST',
     workspaceId,
@@ -247,7 +308,11 @@ export function toggleClassroomDuty(
     note?: string;
     expectedRevision?: number;
   },
-): Promise<{ ok: true; studio: ClassroomStudioRecord<DutyStudioState> }> {
+): Promise<{
+  ok: true;
+  studio: ClassroomStudioRecord<DutyStudioState>;
+  reflex?: IngestReflexResult | null;
+}> {
   return requestStudio({
     method: 'POST',
     workspaceId,
@@ -476,6 +541,7 @@ export function recordClassroomMentorCheckin(
   entry: MentorCheckinLog;
   points_synced: boolean;
   studio: ClassroomStudioRecord<MentorPairStudioState>;
+  reflex?: IngestReflexResult | null;
 }> {
   return requestStudio({
     method: 'POST',
@@ -601,6 +667,86 @@ export function saveClassroomComment(
       comment: params.comment,
       approved: params.approved,
       expected_revision: params.expectedRevision,
+    },
+  });
+}
+
+export function evaluateIngestReflex(
+  workspaceId: string,
+  params:
+    | {
+        source?: 'student_event';
+        eventId?: string | null;
+        studentIds?: string[];
+        studentNames?: string[];
+        className?: string | null;
+        kind?: string | null;
+        summary: string;
+        topic?: string | null;
+        observedOn?: string | null;
+      }
+    | {
+        source: 'document';
+        title?: string | null;
+        fileName?: string | null;
+        text: string;
+        className?: string | null;
+        sourceRef?: string | null;
+      },
+): Promise<{ ok: true; reflex: IngestReflexResult; external_send: false }> {
+  if (params.source === 'document') {
+    return requestStudio({
+      method: 'POST',
+      workspaceId,
+      timeoutMs: 12_000,
+      body: {
+        action: 'reflex_evaluate',
+        source: 'document',
+        title: params.title ?? undefined,
+        file_name: params.fileName ?? undefined,
+        text: params.text,
+        class_name: params.className ?? undefined,
+        source_ref: params.sourceRef ?? undefined,
+      },
+    });
+  }
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 12_000,
+    body: {
+      action: 'reflex_evaluate',
+      source: 'student_event',
+      event_id: params.eventId ?? undefined,
+      student_ids: params.studentIds,
+      student_names: params.studentNames,
+      class_name: params.className ?? undefined,
+      kind: params.kind ?? undefined,
+      summary: params.summary,
+      topic: params.topic ?? undefined,
+      observed_on: params.observedOn ?? undefined,
+    },
+  });
+}
+
+export function executeReflexAction(
+  workspaceId: string,
+  params: {
+    kind: ReflexProposalKind;
+    payload: Record<string, unknown>;
+    chainId?: string | null;
+    proposalId?: string | null;
+  },
+): Promise<{ ok: true; kind: string; summary: string; external_send: false }> {
+  return requestStudio({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'reflex_execute_action',
+      kind: params.kind,
+      payload: params.payload,
+      chain_id: params.chainId ?? undefined,
+      proposal_id: params.proposalId ?? undefined,
     },
   });
 }

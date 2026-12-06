@@ -15,6 +15,7 @@ import {
   type ClassroomStudiosResponse,
   type TypedStudioMap,
 } from '@/api';
+import type { IngestReflexResult } from '@/api/classroomStudios';
 import {
   CommentsStudioView,
   DutyStudioView,
@@ -23,12 +24,13 @@ import {
   SeatingStudioView,
 } from '@/components/ClassroomStudioViews';
 import { MentorPairStudioView } from '@/components/MentorPairStudioView';
+import { ReflexSuggestionCard } from '@/components/ReflexSuggestionCard';
 import { SeatingPeekDock, type SeatingDockPayload } from '@/components/SeatingPeekDock';
 import { WslhDutySheet } from '@/components/WslhDutyAndPeSheets';
 import { WslhGrowthReportSheet } from '@/components/WslhGrowthAndReportSheets';
 import { WslhShopAndScanSheet } from '@/components/WslhPraiseAndShopSheets';
 import { WslhSeatingSheet } from '@/components/WslhSeatingAndGradesSheets';
-import { useDashboardQuery } from '@/state/queries';
+import { queryKeys, useDashboardQuery } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWorkspaceUiConfig } from '@/state/workspaceUiConfig';
 import { useWslhSession } from '@/state/wslhSession';
@@ -100,6 +102,7 @@ export default function ClassroomStudioScreen() {
   const [initializing, setInitializing] = useState(false);
   const [mentorBusy, setMentorBusy] = useState(false);
   const [seatingDock, setSeatingDock] = useState<SeatingDockPayload | null>(null);
+  const [activeReflex, setActiveReflex] = useState<IngestReflexResult | null>(null);
 
   // Unified WSLH live sheet bridges (single entry point per function!)
   const [wslhShopOpen, setWslhShopOpen] = useState(false);
@@ -278,6 +281,9 @@ export default function ClassroomStudioScreen() {
       });
       handlePatchRecord(res.studio);
       if (res.points_synced) void studiosQuery.refetch();
+      if (res.reflex && res.reflex.level !== 'quiet') {
+        setActiveReflex(res.reflex);
+      }
       triggerSuccessHaptic();
       showToast(
         res.points_synced
@@ -467,6 +473,23 @@ export default function ClassroomStudioScreen() {
             })}
           </View>
 
+          {activeReflex && workspaceId ? (
+            <View style={{ marginBottom: 12 }}>
+              <ReflexSuggestionCard
+                key={activeReflex.dedupe_key}
+                workspaceId={workspaceId}
+                reflex={activeReflex}
+                onDismiss={() => setActiveReflex(null)}
+                onActionExecuted={() => {
+                  void studiosQuery.refetch();
+                  void queryClient.invalidateQueries({
+                    queryKey: queryKeys.dashboard(workspaceId),
+                  });
+                }}
+              />
+            </View>
+          ) : null}
+
           {studiosQuery.isLoading ? (
             <View style={styles.centerBox}>
               <ActivityIndicator color={colors.textMuted} />
@@ -503,6 +526,7 @@ export default function ClassroomStudioScreen() {
               record={studioMap.points}
               onUpdated={handlePatchRecord}
               onConflictRefresh={handleRefresh}
+              onReflex={setActiveReflex}
             />
           ) : activeTab === 'duty' ? (
             <DutyStudioView
@@ -510,6 +534,7 @@ export default function ClassroomStudioScreen() {
               record={studioMap.duty}
               onUpdated={handlePatchRecord}
               onConflictRefresh={handleRefresh}
+              onReflex={setActiveReflex}
             />
           ) : activeTab === 'seating' ? (
             <SeatingStudioView

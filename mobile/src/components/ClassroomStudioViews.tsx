@@ -29,6 +29,7 @@ import {
   undoClassroomPoints,
   type ClassroomStudioRecord,
 } from '@/api';
+import type { IngestReflexResult } from '@/api/classroomStudios';
 import type { SeatingDockPayload } from '@/components/SeatingPeekDock';
 import { useTheme } from '@/theme';
 import {
@@ -98,6 +99,7 @@ interface PointsViewProps {
   record?: ClassroomStudioRecord<PointsStudioState>;
   onUpdated: (next: ClassroomStudioRecord<PointsStudioState>) => void;
   onConflictRefresh: () => void;
+  onReflex?: (reflex: IngestReflexResult) => void;
 }
 
 export function PointsStudioView({
@@ -105,6 +107,7 @@ export function PointsStudioView({
   record,
   onUpdated,
   onConflictRefresh,
+  onReflex,
 }: PointsViewProps) {
   const { colors, spacing, typography, radii: radius } = useTheme();
   const { showToast } = useToast();
@@ -190,6 +193,9 @@ export function PointsStudioView({
         expectedRevision: record.revision,
       });
       onUpdated(res.studio);
+      if (res.reflex && res.reflex.level !== 'quiet') {
+        onReflex?.(res.reflex);
+      }
       triggerSuccessHaptic();
       showToast(`${target} ${delta > 0 ? `+${delta}` : delta}`, 'success');
     } catch (err) {
@@ -938,6 +944,7 @@ interface DutyViewProps {
   record?: ClassroomStudioRecord<DutyStudioState>;
   onUpdated: (next: ClassroomStudioRecord<DutyStudioState>) => void;
   onConflictRefresh: () => void;
+  onReflex?: (reflex: IngestReflexResult) => void;
 }
 
 export function DutyStudioView({
@@ -945,6 +952,7 @@ export function DutyStudioView({
   record,
   onUpdated,
   onConflictRefresh,
+  onReflex,
 }: DutyViewProps) {
   const { colors, spacing, typography, radii: radius } = useTheme();
   const { showToast } = useToast();
@@ -1007,6 +1015,9 @@ export function DutyStudioView({
         expectedRevision: record.revision,
       });
       onUpdated(res.studio);
+      if (res.reflex && res.reflex.level !== 'quiet') {
+        onReflex?.(res.reflex);
+      }
       triggerSuccessHaptic();
       showToast(done === false ? '已取消完成标记' : '值日状态已保存', 'success');
     } catch (err) {

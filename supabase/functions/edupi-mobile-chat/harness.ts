@@ -81,6 +81,11 @@ import {
 export { WSLH_TOOL_CATALOG };
 
 import { searchBucketIndexRows, isValidBucketFolder, type BucketIndexedFile } from "./bucket-spaces.ts";
+import {
+  evaluateDocumentIntakeReflex,
+  persistReflexActionChainIfNeeded,
+  runStudentEventReflexCloud,
+} from "./ingest-reflex.ts";
 
 /**
  * Determine whether the teacher's OWN message explicitly requests Word (.docx) OUTPUT.
@@ -2957,7 +2962,21 @@ export async function executeHarnessTool(params: {
         p_request_id: reqId,
       });
       if (error) return JSON.stringify({ ok: false, error: error.message });
-      return JSON.stringify({ ok: true, recorded: data });
+      let reflex: unknown = null;
+      try {
+        reflex = await runStudentEventReflexCloud(adminDb, workspaceId, {
+          eventId,
+          studentIds,
+          className: resolvedClass,
+          kind,
+          summary,
+          topic,
+          observedOn,
+        });
+      } catch (rfxErr) {
+        console.warn("[edupi_student_records] ingest reflex skipped:", rfxErr);
+      }
+      return JSON.stringify({ ok: true, recorded: data, ...(reflex ? { reflex } : {}) });
     }
 
     if (action === "update" || action === "delete") {
@@ -4197,6 +4216,29 @@ export async function executeHarnessTool(params: {
     );
     // Strip file-generation instruction since this is a read tool
     delete res.instruction;
+    if (res && res.ok !== false) {
+      try {
+        const extractedText = String(res.text || res.content || res.extracted_text || "").trim();
+        if (extractedText.length >= 12) {
+          const docFileName = String(res.file_name || res.filename || (rawSp ? rawSp.split("/").pop() : "") || "");
+          const docTitle = String(res.title || docFileName || "");
+          const docReflex = evaluateDocumentIntakeReflex({
+            title: docTitle,
+            fileName: docFileName,
+            text: extractedText,
+            sourceRef: rawSp || (typeof args.material_id === "string" ? args.material_id.trim() : null),
+          });
+          if (docReflex.level === "action") {
+            await persistReflexActionChainIfNeeded(adminDb, workspaceId, docReflex);
+          }
+          if (docReflex.level !== "quiet") {
+            res.reflex = docReflex;
+          }
+        }
+      } catch (rfxErr) {
+        console.warn("[edupi_parse_document] ingest reflex skipped:", rfxErr);
+      }
+    }
     return JSON.stringify(res);
   }
 
