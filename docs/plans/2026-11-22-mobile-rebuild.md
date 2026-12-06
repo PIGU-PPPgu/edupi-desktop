@@ -2063,7 +2063,7 @@
   - **本地静态检查与单测**：Node **`35/35`**（含新增 `m79-isolation-hardening.test.mjs` `5/5` 与 `contract-alignment.test.mjs` `10/10` 已部署迁移零改动）；Python `test_m73_doc_pipeline.py` `17` 通过 / `1` 跳过（含 `test_sandbox_ast_allows_verify_prelude`）；Mobile `npx tsc --noEmit` `0` 错误、10 个改动/新增文件 `npx eslint --max-warnings 0` `0` 错误 `0` 警告。
   - **WorkClaw 线上 13/13 红队攻防复测**：`edupi-studio` 进程降权与 `.cos.env`/`/etc/edupi-doc-studio.env`/`docker`/`sudo` 全拒绝；`edupi-studio` 下 XeLaTeX 编译正常（`5409B` PDF）；Python 沙箱 **12/12 逃逸攻击拦截、8/8 数学与统计验算通过**；`doc-studio` 绘图/配音 `allow_server_media_key=false` 返回 `400`；5 张表客户端直写返回 `401/403`、`storage_key` `CHECK` 约束生效、投毒 L5 简报 `download_url=null`、`sign_material_file` 跨租户与 `%2e%2e` 返回 `400`；SSRF 与 `test_ai_config`/`save_ai_config`（含 `beta_sponsored`）换域窃密全部 `400`；并发 4 路语音试用扣次（限额 2）精确 `2` 过 `2` 拒；用尽后 `voice_tts`（`402`）、`voice-relay /command`（`401`）与 WS 握手均在上游建连前拒绝；跨 provider 假 OpenAI 语音 Key 调 Qwen 返回 `402`（`byok_voice_provider_mismatch`）；已吊销成员调 `voice-relay` 返回 `401`；同 `device_token` 换号注册自动停用旧账号并支持 `enabled: false` 注销；`bucket_update_quota` 返回 `403`、次级工作区自动 `0,0` 试用额度；邀请码保留 owner 邮箱拦截且不存在/用尽报错完全一致；主工作区基线 `52/15/5/41/50`、`71` 存储对象、`80/80` RLS、`6` 条有效邀请码完好，临时 QA 数据清零（`REMAINING_QA_ROWS=0`），`/tmp/m79-bak` 已删除。
 - **未验证条件（明确边界）**：
-  - 服务端全部补丁已上线生效；手机端退出与同机切号清理（C5/M5）已合入代码库，需待下一次 TestFlight 打包（Build 67）并在实体 iPhone 安装切号实测生效。
+  - 服务端全部补丁已上线生效；手机端退出与同机切号清理（C5/M5）已合入代码库，并已随 **TestFlight `1.0.0 (67)`**（`2026-12-06 20:38:24 +0800`）打包上传，待 Apple 处理完成后在实体 iPhone 安装切号实测生效。
   - `workspace_connectors` / `workspace_mcp_servers` 第三方连接器凭据目前对客户端无直连权限（`REVOKE ALL`），字段级 AES-256-GCM 静态加密留作后续增量优化。
   - `edupi-bucket-indexer.service` 当前仍仅索引主工作区 `03993cf6`（功能性限制，非越权；**已在 M80 升级为 `--all-workspaces` 全工作区隔离索引**）；宿主机 `55321`/`55322` 的公网可达性依赖云厂商安全组策略。
 
@@ -2071,7 +2071,7 @@
 - **产品定位确认（2026-12-06 用户明确）**：
   - EduPi 的核心定位是每位教师私有的 **「隐形副班主任」**，替老师挡掉教学之外 80% 的班务与日常杂事（观察记录、排座、值日、积分、师徒结对、通知截止日、家长沟通、评语素材、家长会等），而不是再做一个通用聊天框或依赖校购题库的备课工具。
   - 交互原则：*该说话就说话、该交付就交付*——录入事件后立刻用算法关联历史与班务数据并递出可执行方案或草稿；外部服务（菁优网 / 21世纪教育 / 智学网 / 万事留痕）均为可选项，未绑定时不报错、不阻断，先给出诚实标注的成品。
-- **状态**：**服务端全部改动（DB 迁移、`ingest-reflex.ts`、`harness.ts`、`index.ts`、`edupi-bucket-indexer.py --all-workspaces`）已部署上线 WorkClaw 并通过 12/12 隔离 E2E 与 3/3 全工作区索引实测；移动端 `ReflexSuggestionCard` 及 4 处页面接入已通过 `tsc`/`eslint --max-warnings 0`，待下次 TestFlight 打包（Build 67，与 M79 退出/切号清理一并携带）在实体 iPhone 上实测**。
+- **状态**：**服务端全部改动（DB 迁移、`ingest-reflex.ts`、`harness.ts`、`index.ts`、`edupi-bucket-indexer.py --all-workspaces`）已部署上线 WorkClaw 并通过 12/12 隔离 E2E 与 3/3 全工作区索引实测；代码经 PR #557 合入 `main`（`e3ea142a`）；iOS TestFlight `EduPi 1.0.0 (67)`（同时携带 M79 退出/切号隔离清理与 M80 `ReflexSuggestionCard`）已归档上传、登记 WorkClaw `edupi.app_releases` 并清理 `949 MB` 本地临时构建产物；待 Apple 处理完成后在实体 iPhone 上覆盖安装验收**。
 - **改动清单**：
   1. **纯增量数据库迁移（`supabase/migrations/20261206170000_edupi_m80_ingest_reflex.sql`）**：动态更新 `edupi.l4_action_chains` 的 `trigger_kind` 约束，新增 `'ingest_reflex'`，不修改任何已部署历史迁移字节。
   2. **无额外大模型调用的确定性反射引擎（`supabase/functions/edupi-mobile-chat/ingest-reflex.ts`、`m80-ingest-reflex.test.mjs`）**：
@@ -2089,8 +2089,15 @@
   - **本地测试与静态检查**：Node **`47/47`**（含 `m80-ingest-reflex.test.mjs` `12/12`、`m79-isolation-hardening.test.mjs` `5/5`、`m77-sandbox-and-studios.test.mjs` `5/5`、`m73-l4-and-space.test.mjs` `6/6`、`contract-alignment.test.mjs` `10/10`、`classroomStudioLogic.test.mjs` `8/8`、`ios-cloud-contract.test.mjs` `1/1`）；Python `edupi-bucket-indexer.py` AST 通过 + `test_m73_doc_pipeline.py` `17` 通过 / `1` 跳过；Mobile `npx tsc --noEmit` `0` 错误，5 个改动/新增文件 `npx eslint --max-warnings 0` `0` 错误 `0` 警告。
   - **WorkClaw 全工作区索引实测**：`systemctl start edupi-bucket-indexer.service` 输出 `BUCKET_INDEX_ALL_DONE | total=3 ok=3 failed=0`（`03993cf6` `65`、`a571e8b3` `2`、`30b06b1a` `7`，合计 `74` 与 `storage.objects` 一致，跨工作区前缀越界 `0` 条）。
   - **WorkClaw 隔离 QA 端到端实测（12/12 通过，顺手捕获并修复 2 个真实库表问题：`student_events` 时间列 `recorded_at` 与 `l4_action_chains` `class_name`/`subject_name` `NOT NULL`，以及 `ObservationFormSheet` 读取 `record.id`）**：首次孤立观察返回 `quiet`；同桌 14 天第 2 次讲话返回 `action`、Top-2 换座方案（`dBal=+85.1`）、带入「主动帮同学讲题」的温和/客观家长草稿、幂等 `l4_action_chains`（`chains=1`）；一键执行 `create_followup_task`（落库 1 条）、`append_comment_evidence`（幂等 `t1=2, t2=0`）、`swap_seating_pair`（落库 `groups=[[2,1],[0,3],[4,5]]`）；积分 3 次扣分直接返回 `action`（带入正向亮点）、值日缺席备注返回 `nudge`、师徒 2 次未落实返回 `action`；通知文档提取 `2026-12-10` 与「安全承诺书、报名表」并返回 `group_notice` 草稿；跨租户调用主工作区 `03993cf6` 均返回 `HTTP 403`；主工作区基线 `workspaces=3`、`student_profiles=52`、`student_events=15`、`classroom_studios=5`、`storage.objects=74`、`RLS=80/80` 完好，临时 QA 账号与数据已全部清零（`REMAINING_QA_ROWS=0`）。
+  - **iOS TestFlight `1.0.0 (67)` 打包、上传与清理（2026-12-06 20:38 +0800）**：
+    - `mobile/app.json`（`buildNumber: "66" -> "67"`）与 `mobile/src/utils/releaseNotes.ts`（新增 Build 67 4 条更新说明与兜底版本号 `67`）；`npx tsc --noEmit` `0` 错误、`eslint --max-warnings 0` `0` 错误 `0` 警告。
+    - `npx expo prebuild --platform ios --clean --no-install` → `pod install`（CocoaPods `1.17.0`）→ `xcodebuild archive`（Xcode `27.2 / 27B52`，Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`（`237M`）。
+    - 归档校验：`com.abcwyc.edupi`、`com.abcwyc.edupi.share`、`com.abcwyc.edupi.widget` 三个 target `Info.plist` 均为 `1.0.0 (67)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,391,448` 字节）命中全部 4 项 M79/M80 关键标识（`reflex_evaluate`、`reflex_execute_action`、`resetEduPiWidgetSnapshot`、`incognito`）。
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-06 20:38:24 +0800`；第三方预编译框架 dSYM 警告属常规无害提示）。
+    - WorkClaw 登记与健康核查：`edupi.app_releases` 已写入 `67 | 1.0.0 | hl=4 | 2026-12-06 12:38:24+00`；`edupi-mobile-chat`（`HTTP 401`）、`edupi-doc-studio.service`、`edupi-voice-relay.service`、`edupi-bucket-indexer.timer` 均为 `active`。
+    - 临时产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701M`）与 `/tmp/edupi-tf-archive-b67/`（`248M`），共释放 **`949 MB`**，根分区可用空间恢复至 **`561Gi`**。
 - **未验证条件（明确边界）**：
-  - 服务端全部改动已部署生效；移动端 `ReflexSuggestionCard` 尚未打包 TestFlight（按范围未触发 Build 67），需在用户确认后打 Build 67（合并携带 M79 退出/切号清理 + M80 建议卡）并在实体 iPhone 上完成真机交互验收。
+  - TestFlight `1.0.0 (67)` 已上传 App Store Connect 并进入处理阶段（通常 5–15 分钟），待处理完成后需在实体 iPhone 覆盖安装实测：① 手动记录学生观察（含同桌连续记录）、积分 3 次扣分、值日备注与师徒打卡，确认 `ReflexSuggestionCard` 弹出、家长草稿一键复制（「仅复制，不会自动发送」）及一键换座/建待办/存评语素材生效；② 退出登录与同机切换账号，确认缓存、离线队列、万事留痕凭证、小组件快照及第三方登录网页无残留。
   - 实时大模型对话在未绑定题库工作区下按新提示词分流自动 AI 拟题 + SymPy 验算的实测效果，需待外部教师（或带测试模型 Key 的隔离会话）发起真实出题对话复核。
 
 

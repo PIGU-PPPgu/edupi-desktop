@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 66;
+  return 67;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 67,
+    version: '1.0.0',
+    date: '2026-12-06',
+    title: '「录入即思考」隐形副班主任上线，同机退出切号隔离加固与零外挂先交成品',
+    summary:
+      '随手记下学生观察、调整积分、打卡师徒或值日后，立即关联近 14 天记录与座位表给出换座建议、「先扬后抑」家长草稿和跟进待办；未绑定外部题库或学情服务时不再卡死报错，直接先交诚实标注的成品；同步加固同机退出与切换账号时的本地缓存、离线队列与凭证清理。',
+    highlights: [
+      {
+        icon: 'sparkles',
+        title: '录入即思考：轻量联想建议卡',
+        desc: '记录学生观察、积分加减、值日备注或师徒打卡后，首次普通记录静默不打扰；遇到同桌连犯、连续扣分/表扬或值日失衡时，非阻塞弹出建议卡，提供 Top-2 换座方案、3 天后复查待办、评语素材沉淀与可复制家长草稿（仅复制，不自动发送）。',
+      },
+      {
+        icon: 'doc.text.magnifyingglass',
+        title: '通知自动抓截止日，未绑题库先交成品',
+        desc: '解析学校通知自动提取截止日期与需收齐材料并备好家长群通知草稿；学校未购买菁优网或 21 世纪教育时不再空跑报错，1 句话提示可绑定后直接基于手头材料或 AI 拟题并验算先交成品（诚实标注「AI 拟题，发前请核对」）。',
+      },
+      {
+        icon: 'lock.shield',
+        title: '同机退出与切号隔离加固',
+        desc: '退出或切换账号时自动注销本机推送、清空本地缓存、离线队列、预览临时文件与小组件快照；万事留痕凭证按账号分域存储，第三方登录内置网页启用隐私会话，避免同机跨账号残留。',
+      },
+      {
+        icon: 'folder.badge.gearshape',
+        title: '全工作区云空间自动索引',
+        desc: '每位受邀新教师的独立云空间均支持自动增量索引与重复文件统计，严格按工作区隔离，互不可见。',
+      },
+    ],
+  },
   {
     build_number: 66,
     version: '1.0.0',
