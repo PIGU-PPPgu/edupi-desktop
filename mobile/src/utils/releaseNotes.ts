@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 67;
+  return 68;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 68,
+    version: '1.0.0',
+    date: '2026-12-07',
+    title: '首页文件、消息与待办提醒勾选即隐藏，重启与刷新不再重复弹出',
+    summary:
+      '全面修复首页各类提醒在勾选或标记已处理后仍停留、标题计数不更新或重启 App 后再次出现的问题；为文件/消息提醒、时间线截止标签和待处理提醒补齐一键已处理入口，并将本地忽略记录持久化存储（退出或切换账号自动清空）。',
+    highlights: [
+      {
+        icon: 'checkmark.circle',
+        title: '已处理文件与标题计数实时同步',
+        desc: '今日文件点击已交或跳过后立即从首页隐藏（请求失败自动恢复），顶部「几项待交 · 几份文件」与来源计数同步更新；强刷今日安排时保留所有已处理记录。',
+      },
+      {
+        icon: 'bell.slash',
+        title: '文件/消息提醒与截止标签一键已处理',
+        desc: '钉钉与电脑文件夹提醒行新增 ✓ 按钮、时间线截止标签新增 × 按钮；点「待准备」胶囊可展开列表单条或批量标记已处理，旧版提醒也能精准消掉不再复活。',
+      },
+      {
+        icon: 'tray',
+        title: '重启后不复活，提醒箱默认收起已处理',
+        desc: '主动提醒卡片与剪贴板群通知的忽略状态改存本地安全存储（剪贴板仅存短哈希，不存原文），退出或切换账号时自动清理；关闭普通提醒卡片同步写回云端已读，提醒箱默认折叠已处理分组。',
+      },
+    ],
+  },
   {
     build_number: 67,
     version: '1.0.0',

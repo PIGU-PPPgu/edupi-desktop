@@ -2101,7 +2101,8 @@
   - 实时大模型对话在未绑定题库工作区下按新提示词分流自动 AI 拟题 + SymPy 验算的实测效果，需待外部教师（或带测试模型 Key 的隔离会话）发起真实出题对话复核。
 
 ### M81：首页提醒（文件 / 消息 / 待办）已处理持久化与防复活（2026-12-07）
-- **状态**：**服务端全部改动（`l5-brief-filters.ts`、`l5-morning-desk.ts`、`index.ts`）已部署上线 WorkClaw 并通过 `11/11` 隔离 QA 端到端实测（对现有 TestFlight Build 67 即时生效）；移动端（6 文件）、桌面端（2 文件）与本地同步脚本（2 文件）已合入分支待合并 `main`；无需数据库迁移；iOS TestFlight `1.0.0 (68)` 待用户确认后再打包上传**。
+- **状态**：**服务端全部改动（`l5-brief-filters.ts`、`l5-morning-desk.ts`、`index.ts`）已部署上线 WorkClaw 并通过 `11/11` 隔离 QA 端到端实测；全部代码（`81e66924`）已通过 PR #561 合并至 `main`（`796105f9`）；无需数据库迁移；iOS TestFlight `EduPi 1.0.0 (68)` 已归档上传、登记 WorkClaw `edupi.app_releases` 并清理 `951 MB` 临时构建产物，待 Apple 处理完成后在实体 iPhone 上覆盖安装验收**。
+- **长期发布偏好（2026-12-07 用户明确）**：后续移动端改动验证通过后，**默认直接执行 iOS TestFlight 打包、上传、登记 `edupi.app_releases` 并清理本地构建产物**，不再单独询问确认（Windows 构建仍按 2026-11-17 规定继续暂停）。
 - **问题排查（主工作区 `03993cf6` 2026-12-06 线上取证）**：
   1. `submitted`（已交）文件在移动端 `L5MorningDeskSection.tsx`、桌面端 `EduPiL5MorningDesk.tsx` 与云端 `l5-morning-desk.ts` 仅过滤 `skipped`，导致勾选后仍留在首页。
   2. `applyL5DeliverableAction` 未重算 `headline`、`alerts_json`、`timeline_json` 与 `sources_json`（3 份 `desktop_folder` 文件均已 `skipped`，`2026-12-06` 标题仍停留在「1 项待交 · 3 份文件」）。
@@ -2117,8 +2118,15 @@
   - **本地单测与静态检查**：Node **`54/54`** 通过（含 `m81-reminder-dismiss.test.mjs` `7/7`、`m80` `12/12`、`m79` `5/5`、`m77` `5/5`、`m73` `6/6`、`contract-alignment` `10/10`、`classroomStudioLogic` `8/8`、`ios-cloud-contract` `1/1`）；Python `edupi-local-perception-feeder.py` AST 校验通过、`scan_desktop_dirs` 修改内容与 `mtime`（`-120s`）后 `source_ref` 保持 `desk:872f87674a7e06` 不变、`test_m73_doc_pipeline.py` `19` 通过（`1` 跳过）；Mobile `npx tsc --noEmit` `0` 错误，6 个改动文件 `npx eslint --max-warnings 0` `0` 错误 `0` 警告；6 个桌面端/云端 TS/TSX 文件 TypeScript 语法编译通过（`TS_SYNTAX_ALL_6_OK`）。
   - **WorkClaw 线上部署**：已上传 `l5-brief-filters.ts`（`2a8a9017...`）、`l5-morning-desk.ts`（`dd3ce340...`）、`index.ts`（`591792da...`），远端与本地 SHA-256 字节一致；重启 `supabase_edge_runtime_edupi-desktop` 后 `GET /functions/v1/edupi-mobile-chat` 返回 `HTTP 401`。
   - **WorkClaw 隔离 QA 端到端实测（`11/11` 通过）**：① 写入 3 条信号；② 晨间构建为告警补齐 `signal_id`/`dedupe_key`；③ 预置 `ready` 文件 + 旧版 `signal_id: null` 告警 + 截止时间线可见；④ 标记 `submitted` 后 GET 立即隐藏、标题去掉「1 份文件」、信号转 `done`；⑤ 相同 `source_ref` 再次写入返回 `accepted=0` 且保持 `done`；⑥ feeder `ON CONFLICT ... WHERE` SQL 不覆盖 `done` 行；⑦ 忽略旧版 `signal_id: null` 告警通过 FNV-1a 反查标记 `sig2` 为 `done` 且 `force_rebuild: true` 后不复活；⑧ 忽略截止时间线标签后标题更新为「今日无待交」且 `force_rebuild: true` 后不复活；⑨ `l5_signal_action` `clear_all_pending` 批量清零（`updated=2`）；⑩ `ack_reminder` 持久化 `acknowledged_at`；⑪ 跨租户调用主工作区 `03993cf6` 的 `l5_alert_action` 与 `l5_signal_action` 均返回 `HTTP 403`。临时 QA 账号与数据已全量清理，主库基线完好：`QA_USERS=0 | WS=3 | SP=52 | SE=15 | CS=5 | OBJ=74 | CODES=6 | RLS=80/80`。
+  - **iOS TestFlight `1.0.0 (68)` 打包、上传与清理（2026-12-07 00:37 +0800）**：
+    - `mobile/app.json`（`buildNumber: "67" -> "68"`）与 `mobile/src/utils/releaseNotes.ts`（新增 Build 68 3 条更新说明与兜底 `68`）；`npx tsc --noEmit` `0` 错误、`npx eslint --max-warnings 0 src/utils/releaseNotes.ts` `0` 错误 `0` 警告。
+    - `npx expo prebuild --platform ios --clean --no-install` → `pod install` → `xcodebuild archive`（Release / `generic/platform=iOS` / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`（`237M`）。
+    - 归档校验：`com.abcwyc.edupi`、`com.abcwyc.edupi.share`、`com.abcwyc.edupi.widget` 三个 target `Info.plist` 均为 `1.0.0 (68)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,410,573` 字节）命中全部 6 项 M81 关键标识（`l5_alert_action`、`l5_signal_action`、`edupi_l4_dismissed_pulse_ids_v1`、`edupi_l5_dismissed_clips_v1`、`clear_all_pending`、`ack_reminder`）。
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-07 00:37:44 +0800`；第三方预编译框架 dSYM 警告属常规无害提示）。
+    - WorkClaw 登记与健康核查：`edupi.app_releases` 已写入 `68 | 1.0.0 | hl=3 | 2026-12-06 16:37:44+00`；`edupi-mobile-chat`（`HTTP 401`）、`edupi-doc-studio.service`、`edupi-voice-relay.service`、`edupi-bucket-indexer.timer` 均为 `active`。
+    - 临时产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`702M`）与 `/tmp/edupi-tf-archive-b68/`（`249M`），共释放 **`951 MB`**，根分区可用空间 `563Gi`。
 - **未验证条件（明确边界）**：
-  - 移动端新按钮（告警 `✓`、截止标签 `×`、待处理提醒弹窗）、SecureStore 持久化及提醒箱默认折叠需在打包安装 TestFlight `1.0.0 (68)` 后于实体 iPhone 上复核（云端过滤与标题重算对当前 Build 67 已实时生效）。
+  - TestFlight `1.0.0 (68)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 覆盖安装复核：文件勾选/跳过立即隐藏与标题计数更新、告警 `✓` 与截止标签 `×`、待处理提醒弹窗单条/批量清理、主动提醒与剪贴板忽略在重启后不复活（切号后自动清空）、提醒箱默认折叠已处理分组。
   - 桌面端页面交互与完整 `lib/edupi-l5-bridge.test.mjs` / 根 `tsc --noEmit` 因当前独立 worktree 未安装根 `node_modules` 未直接运行；合入 `main` 后需在主目录执行 `git pull` 以同时激活 LaunchAgent `com.edupi.perception-feeder` 的新版去重逻辑。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
