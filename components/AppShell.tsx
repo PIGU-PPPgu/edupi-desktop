@@ -330,6 +330,7 @@ export function AppShell() {
     const catchUp = createDesktopCatchUpCoordinator(() => Promise.allSettled([
         fetch("/api/edupi/connectors/dingtalk/runtime", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "ensure" }) }),
         fetch("/api/edupi/preparation", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "ensure" }) }),
+        fetch("/api/edupi/l5-engine?wake=1"),
       ]));
     const refreshVisible = () => { if (document.visibilityState === "visible") catchUp.trigger(); };
     const recoverOnline = () => catchUp.trigger(true);

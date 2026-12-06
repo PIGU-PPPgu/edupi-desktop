@@ -10,6 +10,7 @@ import { confirmEduPiAmbientMessageBinding, markEduPiAmbientMessageAbandoned,
   prepareEduPiAmbientMessageBinding } from "@/lib/edupi-ambient-message-ledger";
 import { withEduPiAmbientSessionLock } from "@/lib/edupi-ambient-session-lock";
 import { resolveEduPiBridgeRoots } from "@/lib/edupi-core-snapshot";
+import { buildAmbientMessagePerceptionEvent, emitL5PerceptionEvents } from "@/lib/edupi-l5-perception-emitter";
 import { readEduPiProactivityActivation, type EduPiProactivityDomain } from "@/lib/edupi-proactivity-config";
 import { readProactivityOwnerContext } from "@/lib/edupi-proactivity-runtime";
 import { registerAndCapturePrompt, settleRegisteredPrompt } from "@/lib/edupi-registered-prompt";
@@ -153,6 +154,16 @@ export async function PATCH(request: Request) {
       const evidence = filePath ? inspectEduPiPromptSession(saved, filePath) : "unknown";
       if (evidence === "confirmed") {
         markEduPiPromptOutboxPiAccepted(sessionId, clientRequestId, options);
+        void emitL5PerceptionEvents([
+          buildAmbientMessagePerceptionEvent({
+            sessionId,
+            messageId: saved.messageId,
+            text: saved.command.message,
+            status: "applied",
+            domain: saved.bindings[0]?.domain,
+            occurredAt: saved.occurredAt,
+          }),
+        ]).catch(() => {});
         resolveIntentIfPresent(sessionId, clientRequestId, roots.dataRoot.root);
         return response("accepted");
       }
@@ -380,6 +391,16 @@ export async function POST(request: Request) {
           throw new Error("pi_prompt_persistence_unconfirmed");
         }
         markEduPiPromptOutboxPiAccepted(sessionId, clientRequestId, options);
+        void emitL5PerceptionEvents([
+          buildAmbientMessagePerceptionEvent({
+            sessionId,
+            messageId,
+            text,
+            status: "applied",
+            domain: outbox.bindings[0]?.domain,
+            occurredAt,
+          }),
+        ]).catch(() => {});
         resolveIntentIfPresent(sessionId, clientRequestId, roots.dataRoot.root);
         } finally { clearTimeout(deadline); unsubscribe(); }
       } catch {

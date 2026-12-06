@@ -5,6 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { readCloudState } from "./edupi-cloud-store";
+import {
+  computeL5PerceptionEventId,
+  extractL5DueDate,
+  redactL5PerceptionText,
+  type L5ExternalPerceptionEventInput,
+} from "./edupi-l5-perception-emitter";
 
 const execFileAsync = promisify(execFile);
 
@@ -12,12 +18,13 @@ export interface L5BridgeConfig {
   watchedFolders: string[];
   outputFolder: string;
   dingtalkEnabled: boolean;
+  feishuEnabled: boolean;
   lookbackHours: number;
   lastSyncedAt: string | null;
 }
 
 export interface L5CollectedSignal {
-  source_kind: "dingtalk" | "desktop_folder";
+  source_kind: "dingtalk" | "desktop_folder" | "feishu" | "zhixue";
   source_ref: string;
   title: string;
   summary: string;
@@ -29,11 +36,23 @@ export interface L5CollectedSignal {
   raw_context: Record<string, unknown>;
 }
 
+export interface L5CloudSignal extends Omit<L5CollectedSignal, "source_kind"> {
+  source_kind: "dingtalk" | "desktop_folder" | "zhixue" | "manual_clip";
+}
+
 export interface DingTalkAuthSnapshot {
   available: boolean;
   authenticated: boolean;
   userName: string | null;
   corpName: string | null;
+  error: string | null;
+}
+
+export interface FeishuAuthSnapshot {
+  available: boolean;
+  authenticated: boolean;
+  botAvailable: boolean;
+  userAvailable: boolean;
   error: string | null;
 }
 
@@ -76,6 +95,7 @@ export function readL5BridgeConfig(): L5BridgeConfig {
     watchedFolders: defaultWatchedFolders(),
     outputFolder: defaultOutputFolder(),
     dingtalkEnabled: true,
+    feishuEnabled: true,
     lookbackHours: 72,
     lastSyncedAt: null,
   };
@@ -92,6 +112,7 @@ export function readL5BridgeConfig(): L5BridgeConfig {
           ? raw.outputFolder.trim()
           : defaults.outputFolder,
       dingtalkEnabled: raw.dingtalkEnabled !== false,
+      feishuEnabled: raw.feishuEnabled !== false,
       lookbackHours: typeof raw.lookbackHours === "number" ? Math.min(168, Math.max(12, Math.round(raw.lookbackHours))) : 72,
       lastSyncedAt: typeof raw.lastSyncedAt === "string" ? raw.lastSyncedAt : null,
     };
@@ -111,6 +132,7 @@ export function saveL5BridgeConfig(patch: Partial<L5BridgeConfig>): L5BridgeConf
       ? { outputFolder: patch.outputFolder.trim() }
       : {}),
     ...(typeof patch.dingtalkEnabled === "boolean" ? { dingtalkEnabled: patch.dingtalkEnabled } : {}),
+    ...(typeof patch.feishuEnabled === "boolean" ? { feishuEnabled: patch.feishuEnabled } : {}),
     ...(typeof patch.lookbackHours === "number"
       ? { lookbackHours: Math.min(168, Math.max(12, Math.round(patch.lookbackHours))) }
       : {}),
@@ -320,7 +342,9 @@ function sniffLocalTextPreview(filePath: string, ext: string): string {
   return "";
 }
 
-export function collectDesktopFolderSignals(config: L5BridgeConfig): {
+export function collectDesktopFolderSignals(
+  config: Pick<L5BridgeConfig, "watchedFolders" | "outputFolder" | "lookbackHours">
+): {
   signals: L5CollectedSignal[];
   scannedFolders: number;
   scannedFiles: number;
@@ -403,6 +427,528 @@ export function collectDesktopFolderSignals(config: L5BridgeConfig): {
     signals: collected.slice(0, 12).map((x) => x.signal),
     scannedFolders,
     scannedFiles,
+  };
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function formatEpochSecondsOrMs(value: unknown): { date: string | null; time: string | null; ms: number | null } {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return formatBeijingDateTime(value > 1e11 ? value : value > 1e9 ? value * 1000 : null);
+  }
+  if (typeof value === "string" && /^\d{10,13}$/u.test(value.trim())) {
+    const num = Number(value.trim());
+    return formatBeijingDateTime(num > 1e11 ? num : num * 1000);
+  }
+  return formatBeijingDateTime(value);
+}
+
+function resolveLarkBinary(): string | null {
+  const candidates = [
+    process.env.EDUPI_LARK_BIN?.trim() || "",
+    path.join(os.homedir(), ".local", "bin", "lark-cli"),
+    "/usr/local/bin/lark-cli",
+    "/opt/homebrew/bin/lark-cli",
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    try {
+      if (fs.existsSync(bin)) return bin;
+    } catch {
+      // ignore
+    }
+  }
+  return "lark-cli";
+}
+
+async function runLarkJson(
+  args: string[],
+  options: { timeoutMs?: number; appendFormatJson?: boolean } = {}
+): Promise<Record<string, unknown> | null> {
+  const bin = resolveLarkBinary();
+  if (!bin) return null;
+  const fullArgs = options.appendFormatJson ? [...args, "--format", "json"] : args;
+  try {
+    const { stdout } = await execFileAsync(bin, fullArgs, {
+      timeout: options.timeoutMs ?? 8_500,
+      maxBuffer: 2 * 1024 * 1024,
+      env: {
+        ...process.env,
+        PATH: `${path.join(os.homedir(), ".local", "bin")}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
+      },
+    });
+    const clean = stdout.trim();
+    const s = clean.indexOf("{");
+    const e = clean.lastIndexOf("}");
+    if (s < 0 || e <= s) return null;
+    return JSON.parse(clean.slice(s, e + 1)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export async function probeFeishuAuth(): Promise<FeishuAuthSnapshot> {
+  // Note: `lark-cli auth status` natively outputs JSON and rejects `--format json`.
+  const data = await runLarkJson(["auth", "status"], { timeoutMs: 6_000, appendFormatJson: false });
+  if (!data) {
+    return {
+      available: false,
+      authenticated: false,
+      botAvailable: false,
+      userAvailable: false,
+      error: "未检测到飞书 lark-cli",
+    };
+  }
+  const identities = asPlainObject(data.identities);
+  const botAvailable = asPlainObject(identities?.bot)?.available === true;
+  const userAvailable = asPlainObject(identities?.user)?.available === true;
+  const authenticated = botAvailable || userAvailable;
+  return {
+    available: true,
+    authenticated,
+    botAvailable,
+    userAvailable,
+    error: authenticated ? null : "飞书 lark-cli 未登录（无可用 bot/user 身份）",
+  };
+}
+
+export function parseFeishuTaskPayload(payload: unknown, maxItems = 10): L5CollectedSignal[] {
+  const root = asPlainObject(payload);
+  if (!root || root.ok === false) return [];
+  const data = asPlainObject(root.data) ?? root;
+  const items = Array.isArray(data.items) ? data.items : Array.isArray(data.tasks) ? data.tasks : [];
+  const out: L5CollectedSignal[] = [];
+  for (const raw of items) {
+    const item = asPlainObject(raw);
+    if (!item) continue;
+    const completed = item.completed_at;
+    if (completed !== undefined && completed !== null && completed !== "" && completed !== "0" && completed !== 0) {
+      continue;
+    }
+    const tid = String(item.guid || item.id || item.task_id || "").trim();
+    const title = String(item.summary || item.title || "").trim();
+    if (!tid || title.length < 2 || NOISE_RE.test(title)) continue;
+    const dueObj = asPlainObject(item.due);
+    const due = formatEpochSecondsOrMs(dueObj?.timestamp ?? item.due_time);
+    const actionKind = inferActionKind(title);
+    out.push({
+      source_kind: "feishu",
+      source_ref: `lark_task:${tid.slice(0, 40)}`,
+      title: `飞书待办：${title}`.slice(0, 96),
+      summary: `来源：飞书任务${due.date ? ` · 截止 ${due.date}${due.time ? ` ${due.time}` : ""}` : ""}`,
+      due_date: due.date,
+      due_time: due.time,
+      priority: due.date ? 82 : 78,
+      action_kind: actionKind,
+      deliverable_format: inferFormat(title),
+      raw_context: { provider: "feishu", kind: "feishu_task", task_id: tid.slice(0, 40) },
+    });
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export function parseFeishuCalendarPayload(payload: unknown, maxItems = 8): L5CollectedSignal[] {
+  const root = asPlainObject(payload);
+  if (!root || root.ok === false) return [];
+  const data = asPlainObject(root.data) ?? root;
+  const items = Array.isArray(data.items) ? data.items : Array.isArray(data.events) ? data.events : [];
+  const out: L5CollectedSignal[] = [];
+  for (const raw of items) {
+    const item = asPlainObject(raw);
+    if (!item) continue;
+    const eid = String(item.event_id || item.id || "").trim();
+    const title = String(item.summary || item.title || "").trim();
+    if (!eid || !title || NOISE_RE.test(title)) continue;
+    const stObj = asPlainObject(item.start_time);
+    const dt = formatEpochSecondsOrMs(stObj?.timestamp ?? stObj?.date ?? item.start_time);
+    out.push({
+      source_kind: "feishu",
+      source_ref: `lark_cal:${eid.slice(0, 40)}`,
+      title: `飞书日程：${title}`.slice(0, 96),
+      summary: `来源：飞书日历${dt.date ? ` · ${dt.date}${dt.time ? ` ${dt.time}` : ""}` : ""}`,
+      due_date: dt.date,
+      due_time: dt.time,
+      priority: 76,
+      action_kind: inferActionKind(title),
+      deliverable_format: inferFormat(title),
+      raw_context: { provider: "feishu", kind: "feishu_calendar", event_id: eid.slice(0, 40) },
+    });
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export function parseFeishuChatMessages(
+  chatId: string,
+  chatName: string,
+  payload: unknown,
+  maxItems = 4
+): L5CollectedSignal[] {
+  const root = asPlainObject(payload);
+  if (!root || root.ok === false) return [];
+  const data = asPlainObject(root.data) ?? root;
+  const items = Array.isArray(data.items) ? data.items : Array.isArray(data.messages) ? data.messages : [];
+  const out: L5CollectedSignal[] = [];
+  for (const raw of items) {
+    const msg = asPlainObject(raw);
+    if (!msg) continue;
+    const sender = asPlainObject(msg.sender);
+    if (sender?.sender_type === "app") continue;
+    const mid = String(msg.message_id || msg.id || "").trim();
+    if (!mid) continue;
+    let bodyText = "";
+    const body = asPlainObject(msg.body);
+    if (typeof body?.content === "string") {
+      const rawContent = body.content.trim();
+      try {
+        const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+        if (typeof parsed.text === "string") bodyText = parsed.text.trim();
+      } catch {
+        bodyText = rawContent;
+      }
+    } else if (typeof msg.content === "string") {
+      bodyText = msg.content.trim();
+    }
+    bodyText = bodyText.replace(/@_user_\d+\s*/gu, "").trim();
+    if (bodyText.length < 4 || NOISE_RE.test(bodyText)) continue;
+    const created = formatEpochSecondsOrMs(msg.create_time);
+    const extractedDue = extractL5DueDate(bodyText) ?? null;
+    const label = (chatName || "飞书群").slice(0, 24);
+    out.push({
+      source_kind: "feishu",
+      source_ref: `lark_msg:${mid.slice(0, 40)}`,
+      title: `飞书群消息（${label}）：${bodyText.slice(0, 44)}`.slice(0, 96),
+      summary: bodyText.slice(0, 280),
+      due_date: extractedDue,
+      due_time: null,
+      priority: ACTIONABLE_DOC_RE.test(bodyText) ? 80 : 74,
+      action_kind: inferActionKind(bodyText),
+      deliverable_format: inferFormat(bodyText),
+      raw_context: {
+        provider: "feishu",
+        kind: "feishu_im",
+        chat_id: chatId.slice(0, 40),
+        message_id: mid.slice(0, 40),
+        created_date: created.date,
+        created_time: created.time,
+      },
+    });
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export async function collectFeishuSignals(lookbackHours = 72, maxChats = 6): Promise<{
+  auth: FeishuAuthSnapshot;
+  signals: L5CollectedSignal[];
+  scanned: { chats: number; messages: number; tasks: number; events: number };
+}> {
+  const auth = await probeFeishuAuth();
+  if (!auth.authenticated) {
+    return { auth, signals: [], scanned: { chats: 0, messages: 0, tasks: 0, events: 0 } };
+  }
+  const msgSignals: L5CollectedSignal[] = [];
+  let taskSignals: L5CollectedSignal[] = [];
+  let calSignals: L5CollectedSignal[] = [];
+  const scanned = { chats: 0, messages: 0, tasks: 0, events: 0 };
+
+  if (auth.botAvailable) {
+    const chatsRes = await runLarkJson(["im", "+chat-list", "--as", "bot"], {
+      timeoutMs: 10_000,
+      appendFormatJson: true,
+    });
+    if (chatsRes && chatsRes.ok !== false) {
+      const cdata = asPlainObject(chatsRes.data) ?? chatsRes;
+      const chatItems = Array.isArray(cdata.items)
+        ? cdata.items
+        : Array.isArray(cdata.chats)
+          ? cdata.chats
+          : [];
+      scanned.chats = chatItems.length;
+      const cutoffSec = Math.floor((Date.now() - Math.max(12, lookbackHours) * 3_600_000) / 1000);
+      for (const rawChat of chatItems.slice(0, maxChats)) {
+        const ch = asPlainObject(rawChat);
+        const cid = String(ch?.chat_id || "").trim();
+        const cname = String(ch?.name || "").trim();
+        if (!cid) continue;
+        const msgsRes = await runLarkJson(
+          [
+            "im",
+            "+chat-messages-list",
+            "--as",
+            "bot",
+            "--chat-id",
+            cid,
+            "--start-time",
+            String(cutoffSec),
+            "--order",
+            "desc",
+            "--page-size",
+            "10",
+          ],
+          { timeoutMs: 10_000, appendFormatJson: true }
+        );
+        const parsed = parseFeishuChatMessages(cid, cname, msgsRes, 4);
+        scanned.messages += parsed.length;
+        msgSignals.push(...parsed);
+      }
+    }
+  }
+
+  if (auth.userAvailable) {
+    const [tasksRes, calRes] = await Promise.all([
+      runLarkJson(["task", "+get-my-tasks"], { timeoutMs: 10_000, appendFormatJson: true }),
+      runLarkJson(["calendar", "+agenda"], { timeoutMs: 10_000, appendFormatJson: true }),
+    ]);
+    taskSignals = parseFeishuTaskPayload(tasksRes, 10);
+    calSignals = parseFeishuCalendarPayload(calRes, 8);
+    scanned.tasks = taskSignals.length;
+    scanned.events = calSignals.length;
+  }
+
+  // Reserve capacity per source (tasks 6, calendar 4, chat messages 5), then backfill up to 15
+  // prioritizing actionable tasks and upcoming calendar events so busy chats never starve them.
+  const MAX_FEISHU_SIGNALS = 15;
+  const reservedTasks = taskSignals.slice(0, 6);
+  const reservedCal = calSignals.slice(0, 4);
+  const reservedMsgs = msgSignals.slice(0, 5);
+  const leftover = [
+    ...taskSignals.slice(6),
+    ...calSignals.slice(4),
+    ...msgSignals.slice(5),
+  ];
+  const signals = [...reservedTasks, ...reservedCal, ...reservedMsgs, ...leftover].slice(0, MAX_FEISHU_SIGNALS);
+
+  return { auth, signals, scanned };
+}
+
+function readJsonNoFollow(filePath: string, maxBytes = 8 * 1024 * 1024): Record<string, unknown> | null {
+  let fd: number | null = null;
+  try {
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+    fd = fs.openSync(filePath, flags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) return null;
+    const raw = fs.readFileSync(fd, "utf8");
+    return asPlainObject(JSON.parse(raw));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * Read-only offline Zhixue cache collector (zero QR login required).
+ * Strictly emits class-level aggregates — never includes individual student names or IDs.
+ */
+export function collectZhixueCacheSignals(dataRoot?: string, maxItems = 6): {
+  signals: L5CollectedSignal[];
+  stats: { storeLoaded: boolean; insightsCount: number; snapshotLoaded: boolean };
+} {
+  const rootStr = (dataRoot || process.env.EDUPI_PROJECT_ROOT || process.env.EDUPI_DATA_ROOT || "").trim();
+  const stats = { storeLoaded: false, insightsCount: 0, snapshotLoaded: false };
+  if (!rootStr) return { signals: [], stats };
+  const root = path.resolve(rootStr);
+  const signals: L5CollectedSignal[] = [];
+
+  const store = readJsonNoFollow(path.join(root, ".edupi", "memory", "zhixue_store.json"));
+  if (store) {
+    stats.storeLoaded = true;
+    const builtAt = String(store.built_at || "");
+    const asOf = formatBeijingDateTime(builtAt).date;
+    const src = asPlainObject(store.source);
+    const cls = asPlainObject(store.class);
+    const hwr = asPlainObject(store.hw_review);
+    const clsName = String(cls?.name || "当前班级").slice(0, 24);
+    const month = String(src?.month || "").slice(0, 16);
+    const parts: string[] = [`离线缓存（免扫码）· 月份 ${month || "近期"}`];
+    if (typeof cls?.avg_score === "number" && Number.isFinite(cls.avg_score)) {
+      parts.push(`均分 ${cls.avg_score}`);
+    }
+    if (typeof cls?.submit_rate === "number" && Number.isFinite(cls.submit_rate)) {
+      const rate = cls.submit_rate;
+      const pct = rate <= 1 ? `${(rate * 100).toFixed(1)}%` : `${rate.toFixed(1)}%`;
+      let delta = "";
+      if (typeof cls.submit_rate_prev === "number" && Number.isFinite(cls.submit_rate_prev)) {
+        const diff = (rate - cls.submit_rate_prev) * (rate <= 1 && cls.submit_rate_prev <= 1 ? 100 : 1);
+        delta = `（较上月 ${diff >= 0 ? "+" : ""}${diff.toFixed(1)}pp）`;
+      }
+      parts.push(`提交率 ${pct}${delta}`);
+    }
+    if (typeof cls?.fail_count === "number" && Number.isInteger(cls.fail_count)) {
+      parts.push(`不及格 ${cls.fail_count} 人`);
+    }
+    if (typeof hwr?.gap_count === "number" && Number.isInteger(hwr.gap_count) && hwr.gap_count > 0) {
+      parts.push(`共性薄弱题 ${hwr.gap_count} 项`);
+    }
+    const refKey = createHash("sha256").update(`${month}:${builtAt}:${clsName}`).digest("hex").slice(0, 16);
+    signals.push({
+      source_kind: "zhixue",
+      source_ref: `zx_store:${refKey}`,
+      title: `智学网学情缓存：${clsName}（${month || "最近同步"}）`.slice(0, 96),
+      summary: parts.join(" · ").slice(0, 300),
+      due_date: null,
+      due_time: null,
+      priority: 77,
+      action_kind: "exam_review",
+      deliverable_format: "latex_pdf",
+      raw_context: {
+        provider: "zhixue_cache",
+        kind: "zhixue_store",
+        month,
+        built_at: builtAt,
+        as_of_date: asOf,
+        offline_cache: true,
+      },
+    });
+  }
+
+  const ins = readJsonNoFollow(path.join(root, ".edupi", "memory", "zhixue_insights.json"));
+  if (ins && Array.isArray(ins.insights)) {
+    const count = ins.insights.length;
+    stats.insightsCount = count;
+    if (count > 0 && signals.length < maxItems) {
+      const builtAt = String(ins.built_at || "");
+      const asOf = formatBeijingDateTime(builtAt).date;
+      const month = String(ins.month || "").slice(0, 16);
+      const refKey = createHash("sha256").update(`ins:${month}:${builtAt}:${count}`).digest("hex").slice(0, 16);
+      signals.push({
+        source_kind: "zhixue",
+        source_ref: `zx_insights:${refKey}`,
+        title: `智学网缓存洞察：${count} 条学情观察（${month || "最近同步"}）`.slice(0, 96),
+        summary: `来源：本地 zhixue_insights.json（免扫码离线聚合，不含明细姓名）· 共 ${count} 条待 L5 巡航结合教情处理`,
+        due_date: null,
+        due_time: null,
+        priority: 75,
+        action_kind: "exam_review",
+        deliverable_format: "latex_pdf",
+        raw_context: {
+          provider: "zhixue_cache",
+          kind: "zhixue_insights",
+          month,
+          built_at: builtAt,
+          as_of_date: asOf,
+          count,
+          offline_cache: true,
+        },
+      });
+    }
+  }
+
+  const snap = readJsonNoFollow(path.join(root, ".edupi", "zhixue", "sync-snapshot.json"));
+  if (snap && signals.length < maxItems) {
+    stats.snapshotLoaded = true;
+    const snapCfg = asPlainObject(snap.config);
+    const syncedAt = String(snap.syncedAt || snap.synced_at || snap.updatedAt || "");
+    const asOf = formatBeijingDateTime(syncedAt).date;
+    const month = String(snap.month || snapCfg?.month || "").slice(0, 16);
+    const className = String(
+      snapCfg?.className || snapCfg?.class_name || snap.className || snap.class_name || "当前班级"
+    ).slice(0, 24);
+    const reportCount = Array.isArray(snap.reports)
+      ? snap.reports.length
+      : typeof snap.reportCount === "number"
+        ? snap.reportCount
+        : undefined;
+    const studentCount = Array.isArray(snap.students)
+      ? snap.students.length
+      : typeof snap.studentCount === "number"
+        ? snap.studentCount
+        : undefined;
+    const parts = [`智学网同步快照（离线）：${className}`];
+    if (month) parts.push(`月份 ${month}`);
+    if (reportCount !== undefined) parts.push(`报告 ${reportCount} 份`);
+    if (studentCount !== undefined) parts.push(`学生 ${studentCount} 人`);
+    const refKey = createHash("sha256").update(`snap:${month}:${syncedAt}:${className}`).digest("hex").slice(0, 16);
+    signals.push({
+      source_kind: "zhixue",
+      source_ref: `zx_snap:${refKey}`,
+      title: `智学网同步快照：${className}（${month || "最近同步"}）`.slice(0, 96),
+      summary: parts.join(" · ").slice(0, 300),
+      due_date: null,
+      due_time: null,
+      priority: 74,
+      action_kind: "exam_review",
+      deliverable_format: "latex_pdf",
+      raw_context: {
+        provider: "zhixue_cache",
+        kind: "zhixue_sync_snapshot",
+        month,
+        synced_at: syncedAt,
+        as_of_date: asOf,
+        offline_cache: true,
+      },
+    });
+  }
+
+  return { signals: signals.slice(0, maxItems), stats };
+}
+
+/**
+ * Maps local signal kinds to the locked Supabase `edupi.l5_signal_inbox.source_kind` CHECK constraint
+ * (`'dingtalk' | 'timetable' | 'zhixue' | 'desktop_folder' | 'manual_clip'`).
+ */
+export function toCloudL5Signal(signal: L5CollectedSignal): L5CloudSignal {
+  if (signal.source_kind === "feishu") {
+    return {
+      ...signal,
+      source_kind: "manual_clip",
+      raw_context: {
+        ...signal.raw_context,
+        provider: "feishu",
+        original_source_kind: "feishu",
+      },
+    };
+  }
+  return {
+    ...signal,
+    source_kind: signal.source_kind,
+  };
+}
+
+export function mapL5BridgeSignalToLocalPerceptionEvent(
+  signal: L5CollectedSignal
+): L5ExternalPerceptionEventInput | null {
+  const title = redactL5PerceptionText(signal.title, 200);
+  const summary = redactL5PerceptionText(signal.summary, 600);
+  const content = redactL5PerceptionText(summary ? `${title} — ${summary}` : title, 800);
+  if (!content) return null;
+  const source: L5ExternalPerceptionEventInput["source"] =
+    signal.source_kind === "zhixue"
+      ? "zhixue_score_alert"
+      : signal.source_kind === "feishu"
+        ? "im_message"
+        : "academic_portal_notice";
+  const sender =
+    signal.source_kind === "zhixue"
+      ? "desktop:l5-desk:zhixue-cache"
+      : signal.source_kind === "feishu"
+        ? "desktop:l5-desk:feishu"
+        : signal.source_kind === "desktop_folder"
+          ? "desktop:l5-desk:desktop-folder"
+          : "desktop:l5-desk:dingtalk";
+  const dueDate = signal.due_date && /^\d{4}-\d{2}-\d{2}$/u.test(signal.due_date) ? signal.due_date : undefined;
+  const dueTime = signal.due_time && /^\d{2}:\d{2}$/u.test(signal.due_time) ? signal.due_time : undefined;
+  return {
+    eventId: computeL5PerceptionEventId("l5desk", `${signal.source_kind}:${signal.source_ref}`),
+    source,
+    sender,
+    channel: "admin_group",
+    title,
+    content,
+    ...(dueDate ? { dueDate } : {}),
+    ...(dueTime ? { dueTime } : {}),
   };
 }
 

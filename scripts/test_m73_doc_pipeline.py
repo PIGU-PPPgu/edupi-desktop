@@ -1184,6 +1184,112 @@ class TestM73DocPipeline(unittest.TestCase):
             self.assertEqual(len(l5_sigs), 1)
             self.assertEqual(l5_sigs[0]["source_ref"], "l5wf:run_abc")
 
+    def test_m75_feeder_feishu_zhixue_cache_and_local_l5_push(self):
+        import http.server
+        import json as _json
+        import tempfile
+        import threading
+
+        fp = os.path.join(SCRIPTS_DIR, "edupi-local-perception-feeder.py")
+        sp = importlib.util.spec_from_file_location("edupi_perception_feeder_ext", fp)
+        pf = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(pf)
+
+        # 1. Feishu task / calendar / chat message parsers (skip completed & app messages)
+        ft = pf.parse_feishu_task_payload({
+            "ok": True,
+            "data": {"items": [
+                {"guid": "ft1", "summary": "提交七年级期中质量分析", "due": {"timestamp": "1796572800000"}},
+                {"guid": "ft2", "summary": "已完成事项", "completed_at": "1796400000000"},
+            ]},
+        })
+        self.assertEqual(len(ft), 1)
+        self.assertEqual(ft[0]["source_kind"], "manual_clip")
+        self.assertEqual(ft[0]["raw_context"]["provider"], "feishu")
+        self.assertEqual(ft[0]["source_ref"], "lark_task:ft1")
+
+        fc = pf.parse_feishu_calendar_payload({
+            "ok": True,
+            "data": {"items": [{"event_id": "fe1", "summary": "初一数学教研会", "start_time": {"date": "2026-12-08"}}]},
+        })
+        self.assertEqual(len(fc), 1)
+        self.assertEqual(fc[0]["due_date"], "2026-12-08")
+
+        fm = pf.parse_feishu_chat_messages("oc_1", "数学组", {
+            "ok": True,
+            "data": {"items": [
+                {"message_id": "om_bot", "sender": {"sender_type": "app"}, "body": {"content": "{\"text\":\"机器人回复\"}"}},
+                {"message_id": "om_1", "sender": {"sender_type": "user"}, "create_time": "1796572800000",
+                 "body": {"content": "{\"text\":\"@_user_1 请明天下午前提交周测成绩汇总\"}"}},
+            ]},
+        })
+        self.assertEqual(len(fm), 1)
+        self.assertEqual(fm[0]["source_ref"], "lark_msg:om_1")
+        self.assertEqual(fm[0]["action_kind"], "exam_review")
+
+        # 2. Offline Zhixue cache scanner emits aggregate-only signals without student names
+        with tempfile.TemporaryDirectory() as td:
+            mem = os.path.join(td, ".edupi", "memory")
+            os.makedirs(mem)
+            with open(os.path.join(mem, "zhixue_store.json"), "w", encoding="utf-8") as f:
+                _json.dump({
+                    "built_at": "2026-11-23T17:30:00+08:00",
+                    "source": {"month": "2026-11"},
+                    "class": {"name": "七(3)班", "avg_score": 82.5, "submit_rate": 0.91, "submit_rate_prev": 0.96, "fail_count": 4},
+                    "hw_review": {"gap_count": 3},
+                }, f)
+            with open(os.path.join(mem, "zhixue_insights.json"), "w", encoding="utf-8") as f:
+                _json.dump({"built_at": "2026-11-23T17:30:00+08:00", "month": "2026-11", "insights": [{"text": "敏感学生姓名不应外泄"}]}, f)
+            ok_zx, zx_sigs, zx_stats = pf.scan_zhixue_cache(td)
+            self.assertTrue(ok_zx)
+            self.assertEqual(len(zx_sigs), 2)
+            self.assertEqual(zx_stats["insights_count"], 1)
+            for s in zx_sigs:
+                self.assertEqual(s["source_kind"], "zhixue")
+                self.assertNotIn("敏感学生姓名", s["title"] + s["summary"])
+
+            # 3. Local L5 /perception/ingest push verifies token & rejects non-loopback
+            bad_ep = os.path.join(td, "bad-ep.json")
+            with open(bad_ep, "w", encoding="utf-8") as f:
+                _json.dump({"url": "http://example.com:9999", "pid": os.getpid(), "token": "secret"}, f)
+            bad_res = pf.push_signals_to_local_l5(zx_sigs, endpoint_path=bad_ep)
+            self.assertFalse(bad_res["ok"])
+            self.assertEqual(bad_res["reason"], "non_loopback_url")
+
+            received = []
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    body = _json.loads(self.rfile.read(length).decode("utf-8"))
+                    received.append((self.path, self.headers.get("x-edupi-l5-token"), body))
+                    out = _json.dumps({"accepted": len(body.get("events", [])), "deduplicated": 0, "cruiseScheduled": True}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                def log_message(self, *args):
+                    pass
+
+            srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                good_ep = os.path.join(td, "good-ep.json")
+                with open(good_ep, "w", encoding="utf-8") as f:
+                    _json.dump({"url": f"http://127.0.0.1:{srv.server_address[1]}", "pid": os.getpid(), "token": "tok_test_123"}, f)
+                res = pf.push_signals_to_local_l5(ft + zx_sigs, endpoint_path=good_ep, trigger_cruise=True)
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["accepted"], 3)
+                self.assertEqual(len(received), 1)
+                self.assertEqual(received[0][0], "/perception/ingest")
+                self.assertEqual(received[0][1], "tok_test_123")
+                sources = [ev["source"] for ev in received[0][2]["events"]]
+                self.assertEqual(sources, ["im_message", "zhixue_score_alert", "zhixue_score_alert"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
