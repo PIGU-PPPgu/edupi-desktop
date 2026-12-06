@@ -35,12 +35,22 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 DEFAULT_OWNER_WS = "03993cf6-eb11-4039-a161-09060a5a2d85"
 DEFAULT_SSH_HOST = "ubuntu@43.134.4.108"
-DEFAULT_L5_DB = "~/.edupi/l5-engine/state/edupi-l5-engine.db"
+DEFAULT_PACKAGED_L5_DB = "~/Library/Application Support/com.abcwyc.pi-agent/l5-engine/edupi-l5-engine.db"
+DEFAULT_PACKAGED_L5_ENDPOINT = "~/Library/Application Support/com.abcwyc.pi-agent/l5-engine/daemon-endpoint.json"
+DEFAULT_LEGACY_L5_DB = "~/.edupi/l5-engine/state/edupi-l5-engine.db"
+DEFAULT_LEGACY_L5_ENDPOINT = "~/.edupi/l5-engine/state/daemon-endpoint.json"
+DEFAULT_L5_DB = DEFAULT_PACKAGED_L5_DB
+CLOUD_ALLOWED_SOURCE_KINDS = {"dingtalk", "timetable", "zhixue", "desktop_folder", "manual_clip"}
+MAX_JSON_READ_BYTES = 4 * 1024 * 1024
+MAX_LOCAL_L5_BATCH = 50
 CST_TZ = datetime.timezone(datetime.timedelta(hours=8))
 
 ALLOWED_EXTS = {".docx", ".pdf", ".xlsx", ".pptx", ".md", ".txt", ".tex"}
@@ -386,10 +396,485 @@ def scan_dingtalk(
     return dt_ok, todo_sigs + cal_sigs, todo_stats
 
 
-def scan_desktop_l5_db(db_path: str = DEFAULT_L5_DB, days: int = 7, max_items: int = 6) -> tuple[bool, list[dict[str, Any]]]:
-    """Read-only bridge inspecting local Desktop Core L5 Wave C SQLite state."""
-    p = Path(db_path).expanduser()
-    if not p.is_file():
+def resolve_l5_db_path(explicit: str | None = None) -> Path | None:
+    candidates: list[str] = []
+    if explicit and explicit.strip():
+        candidates.append(explicit.strip())
+    env_state = os.environ.get("PI_DESKTOP_STATE_DIR", "").strip()
+    if env_state:
+        candidates.append(str(Path(env_state) / "l5-engine" / "edupi-l5-engine.db"))
+    candidates.extend([DEFAULT_PACKAGED_L5_DB, DEFAULT_LEGACY_L5_DB])
+    seen: set[str] = set()
+    for raw in candidates:
+        p = Path(raw).expanduser()
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        if p.is_file() and not p.is_symlink():
+            return p
+    return None
+
+
+def resolve_l5_endpoint_path(explicit: str | None = None) -> Path | None:
+    candidates: list[str] = []
+    if explicit and explicit.strip():
+        candidates.append(explicit.strip())
+    env_ep = os.environ.get("EDUPI_L5_ENDPOINT_FILE", "").strip()
+    if env_ep:
+        candidates.append(env_ep)
+    env_state = os.environ.get("PI_DESKTOP_STATE_DIR", "").strip()
+    if env_state:
+        candidates.append(str(Path(env_state) / "l5-engine" / "daemon-endpoint.json"))
+    candidates.extend([DEFAULT_PACKAGED_L5_ENDPOINT, DEFAULT_LEGACY_L5_ENDPOINT])
+    seen: set[str] = set()
+    for raw in candidates:
+        p = Path(raw).expanduser()
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        if p.is_file() and not p.is_symlink():
+            return p
+    return None
+
+
+def _read_json_nofollow(path: Path, max_bytes: int = MAX_JSON_READ_BYTES) -> Any | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if st.st_size <= 0 or st.st_size > max_bytes:
+            return None
+        raw = os.read(fd, max_bytes + 1)
+        if len(raw) > max_bytes:
+            return None
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    finally:
+        os.close(fd)
+
+
+def resolve_lark_binary() -> str | None:
+    found = shutil.which("lark-cli")
+    if found:
+        return found
+    for cand in (Path.home() / ".local/bin/lark-cli", Path("/opt/homebrew/bin/lark-cli"), Path("/usr/local/bin/lark-cli")):
+        if cand.is_file() and os.access(str(cand), os.X_OK):
+            return str(cand)
+    return None
+
+
+def _run_cli_json(binary: str, args: list[str], timeout_s: int = 18) -> Any | None:
+    try:
+        proc = subprocess.run(
+            [binary, *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            return None
+        start = raw.find("{")
+        if start < 0:
+            return None
+        return json.loads(raw[start:])
+    except Exception:
+        return None
+
+
+def parse_feishu_task_payload(payload: Any, max_items: int = 10) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        return []
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    items = data.get("items") or data.get("tasks") or []
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("completed_at") not in (None, "", "0", 0):
+            continue
+        tid = str(item.get("guid") or item.get("id") or item.get("task_id") or "").strip()
+        title = str(item.get("summary") or item.get("title") or "").strip()
+        if not tid or not title or len(title) < 2:
+            continue
+        due_raw = item.get("due", {}).get("timestamp") if isinstance(item.get("due"), dict) else item.get("due_time")
+        due_str, _ = parse_epoch_or_iso_date(due_raw)
+        action_kind, prio = "followup", 78
+        for kw, ak, pr in ACTION_HINTS:
+            if kw in title:
+                action_kind, prio = ak, max(prio, pr)
+                break
+        out.append({
+            "source_kind": "manual_clip",
+            "source_ref": f"lark_task:{tid[:40]}",
+            "title": f"飞书待办：{title[:64]}",
+            "summary": f"来源：飞书任务{f' · 截止 {due_str}' if due_str else ''}",
+            "due_date": due_str,
+            "priority": prio,
+            "action_kind": action_kind,
+            "deliverable_format": "word_docx" if action_kind == "submit_file" else "latex_pdf",
+            "raw_context": {"provider": "feishu", "kind": "feishu_task", "task_id": tid[:40]},
+        })
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def parse_feishu_calendar_payload(payload: Any, max_items: int = 8) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        return []
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    items = data.get("items") or data.get("events") or []
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        eid = str(item.get("event_id") or item.get("id") or "").strip()
+        title = str(item.get("summary") or item.get("title") or "").strip()
+        if not eid or not title:
+            continue
+        st = item.get("start_time")
+        st_val = st.get("timestamp") or st.get("date") if isinstance(st, dict) else st
+        due_str, _ = parse_epoch_or_iso_date(st_val)
+        out.append({
+            "source_kind": "manual_clip",
+            "source_ref": f"lark_cal:{eid[:40]}",
+            "title": f"飞书日程：{title[:64]}",
+            "summary": f"来源：飞书日历{f' · {due_str}' if due_str else ''}",
+            "due_date": due_str,
+            "priority": 76,
+            "action_kind": "followup",
+            "deliverable_format": "latex_pdf",
+            "raw_context": {"provider": "feishu", "kind": "feishu_calendar", "event_id": eid[:40]},
+        })
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def parse_feishu_chat_messages(
+    chat_id: str,
+    chat_name: str,
+    payload: Any,
+    max_items: int = 4,
+) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        return []
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    items = data.get("items") or data.get("messages") or []
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for msg in items:
+        if not isinstance(msg, dict):
+            continue
+        sender = msg.get("sender") if isinstance(msg.get("sender"), dict) else {}
+        if sender.get("sender_type") == "app":
+            continue
+        mid = str(msg.get("message_id") or msg.get("id") or "").strip()
+        if not mid:
+            continue
+        body_text = ""
+        body = msg.get("body")
+        if isinstance(body, dict) and isinstance(body.get("content"), str):
+            raw_c = body["content"].strip()
+            try:
+                parsed = json.loads(raw_c)
+                if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
+                    body_text = parsed["text"].strip()
+            except Exception:
+                body_text = raw_c
+        elif isinstance(msg.get("content"), str):
+            body_text = msg["content"].strip()
+        body_text = re.sub(r"@_user_\d+\s*", "", body_text).strip()
+        if len(body_text) < 4:
+            continue
+        due_str, _ = parse_epoch_or_iso_date(msg.get("create_time"))
+        action_kind, prio = "followup", 74
+        for kw, ak, pr in ACTION_HINTS:
+            if kw in body_text:
+                action_kind, prio = ak, max(prio, pr)
+                break
+        label = (chat_name or "飞书群")[:24]
+        out.append({
+            "source_kind": "manual_clip",
+            "source_ref": f"lark_msg:{mid[:40]}",
+            "title": f"飞书群消息（{label}）：{body_text[:44]}",
+            "summary": body_text[:280],
+            "due_date": due_str,
+            "priority": prio,
+            "action_kind": action_kind,
+            "deliverable_format": "word_docx" if action_kind == "submit_file" else "latex_pdf",
+            "raw_context": {"provider": "feishu", "kind": "feishu_im", "chat_id": chat_id[:40], "message_id": mid[:40]},
+        })
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def scan_feishu(days: int = 3, max_chats: int = 6) -> tuple[bool, list[dict[str, Any]], dict[str, Any]]:
+    lark_bin = resolve_lark_binary()
+    if not lark_bin:
+        return False, [], {"lark_missing": 1}
+    auth = _run_cli_json(lark_bin, ["auth", "status"], timeout_s=10)
+    if not isinstance(auth, dict):
+        return False, [], {"auth_probe_failed": 1}
+    identities = auth.get("identities") if isinstance(auth.get("identities"), dict) else {}
+    bot_ready = bool((identities.get("bot") or {}).get("available"))
+    user_ready = bool((identities.get("user") or {}).get("available"))
+    stats: dict[str, Any] = {"bot_ready": bot_ready, "user_ready": user_ready, "chats": 0, "messages": 0, "tasks": 0, "events": 0}
+    if not bot_ready and not user_ready:
+        return False, [], stats
+
+    signals: list[dict[str, Any]] = []
+    if bot_ready:
+        chats_res = _run_cli_json(lark_bin, ["im", "+chat-list", "--as", "bot", "--format", "json"], timeout_s=15)
+        if isinstance(chats_res, dict) and chats_res.get("ok") is not False:
+            cdata = chats_res.get("data") if isinstance(chats_res.get("data"), dict) else chats_res
+            chat_items = cdata.get("items") or cdata.get("chats") or []
+            if isinstance(chat_items, list):
+                stats["chats"] = len(chat_items)
+                cutoff_ms = int((time.time() - max(1, days) * 86400) * 1000)
+                for ch in chat_items[:max_chats]:
+                    if not isinstance(ch, dict):
+                        continue
+                    cid = str(ch.get("chat_id") or "").strip()
+                    cname = str(ch.get("name") or "").strip()
+                    if not cid:
+                        continue
+                    msgs_res = _run_cli_json(
+                        lark_bin,
+                        ["im", "+chat-messages-list", "--as", "bot", "--chat-id", cid, "--start-time", str(cutoff_ms // 1000), "--order", "desc", "--page-size", "10", "--format", "json"],
+                        timeout_s=15,
+                    )
+                    parsed = parse_feishu_chat_messages(cid, cname, msgs_res, max_items=4)
+                    stats["messages"] += len(parsed)
+                    signals.extend(parsed)
+    if user_ready:
+        tasks_res = _run_cli_json(lark_bin, ["task", "+get-my-tasks", "--format", "json"], timeout_s=15)
+        task_sigs = parse_feishu_task_payload(tasks_res, max_items=10)
+        stats["tasks"] = len(task_sigs)
+        signals.extend(task_sigs)
+        cal_res = _run_cli_json(lark_bin, ["calendar", "+agenda", "--format", "json"], timeout_s=15)
+        cal_sigs = parse_feishu_calendar_payload(cal_res, max_items=8)
+        stats["events"] = len(cal_sigs)
+        signals.extend(cal_sigs)
+    return True, signals, stats
+
+
+def scan_zhixue_cache(data_root: str | None = None, max_items: int = 6) -> tuple[bool, list[dict[str, Any]], dict[str, Any]]:
+    """Read-only offline Zhixue cache scanner (no QR login required, class-level aggregates only)."""
+    root_str = (data_root or os.environ.get("EDUPI_PROJECT_ROOT") or "").strip()
+    if not root_str:
+        return False, [], {"root_unset": 1}
+    root = Path(root_str).expanduser()
+    if not root.is_dir():
+        return False, [], {"root_missing": 1}
+
+    out: list[dict[str, Any]] = []
+    stats: dict[str, Any] = {"store_loaded": False, "insights_count": 0, "snapshot_loaded": False}
+
+    store_p = root / ".edupi" / "memory" / "zhixue_store.json"
+    store = _read_json_nofollow(store_p) if store_p.is_file() else None
+    if isinstance(store, dict):
+        stats["store_loaded"] = True
+        built_at = str(store.get("built_at") or "")
+        as_of, _ = parse_epoch_or_iso_date(built_at)
+        src = store.get("source") if isinstance(store.get("source"), dict) else {}
+        cls = store.get("class") if isinstance(store.get("class"), dict) else {}
+        hwr = store.get("hw_review") if isinstance(store.get("hw_review"), dict) else {}
+        cls_name = str(cls.get("name") or "当前班级")[:24]
+        month = str(src.get("month") or "")[:16]
+        parts: list[str] = [f"离线缓存（免扫码）· 月份 {month or '近期'}"]
+        if isinstance(cls.get("avg_score"), (int, float)):
+            parts.append(f"均分 {cls['avg_score']}")
+        if isinstance(cls.get("submit_rate"), (int, float)):
+            rate = cls["submit_rate"]
+            prev = cls.get("submit_rate_prev")
+            pct = f"{round(rate * 100, 1)}%" if rate <= 1 else f"{round(rate, 1)}%"
+            delta = ""
+            if isinstance(prev, (int, float)):
+                diff = (rate - prev) * (100 if rate <= 1 and prev <= 1 else 1)
+                delta = f"（较上月 {diff:+.1f}pp）"
+            parts.append(f"提交率 {pct}{delta}")
+        if isinstance(cls.get("fail_count"), int):
+            parts.append(f"不及格 {cls['fail_count']} 人")
+        if isinstance(hwr.get("gap_count"), int) and hwr["gap_count"] > 0:
+            parts.append(f"共性薄弱题 {hwr['gap_count']} 项")
+        ref_key = hashlib.sha256(f"{month}:{built_at}:{cls_name}".encode()).hexdigest()[:16]
+        out.append({
+            "source_kind": "zhixue",
+            "source_ref": f"zx_store:{ref_key}",
+            "title": f"智学网学情缓存：{cls_name}（{month or '最近同步'}）",
+            "summary": " · ".join(parts)[:300],
+            "due_date": as_of,
+            "priority": 77,
+            "action_kind": "exam_review",
+            "deliverable_format": "latex_pdf",
+            "raw_context": {"provider": "zhixue_cache", "kind": "zhixue_store", "month": month, "built_at": built_at, "offline_cache": True},
+        })
+
+    ins_p = root / ".edupi" / "memory" / "zhixue_insights.json"
+    ins = _read_json_nofollow(ins_p) if ins_p.is_file() else None
+    if isinstance(ins, dict) and isinstance(ins.get("insights"), list):
+        items = ins["insights"]
+        stats["insights_count"] = len(items)
+        if items and len(out) < max_items:
+            built_at = str(ins.get("built_at") or "")
+            as_of, _ = parse_epoch_or_iso_date(built_at)
+            month = str(ins.get("month") or "")[:16]
+            ref_key = hashlib.sha256(f"ins:{month}:{built_at}:{len(items)}".encode()).hexdigest()[:16]
+            out.append({
+                "source_kind": "zhixue",
+                "source_ref": f"zx_insights:{ref_key}",
+                "title": f"智学网缓存洞察：{len(items)} 条学情观察（{month or '最近同步'}）",
+                "summary": f"来源：本地 zhixue_insights.json（免扫码离线聚合，不含明细姓名）· 共 {len(items)} 条待 L5 巡航结合教情处理",
+                "due_date": as_of,
+                "priority": 75,
+                "action_kind": "exam_review",
+                "deliverable_format": "latex_pdf",
+                "raw_context": {"provider": "zhixue_cache", "kind": "zhixue_insights", "count": len(items), "month": month, "built_at": built_at, "offline_cache": True},
+            })
+
+    snap_p = root / ".edupi" / "zhixue" / "sync-snapshot.json"
+    snap = _read_json_nofollow(snap_p) if snap_p.is_file() else None
+    if isinstance(snap, dict) and len(out) < max_items:
+        stats["snapshot_loaded"] = True
+        synced_at = str(snap.get("synced_at") or snap.get("syncedAt") or "")
+        as_of, _ = parse_epoch_or_iso_date(synced_at)
+        reports = snap.get("reports") if isinstance(snap.get("reports"), list) else []
+        students = snap.get("students") if isinstance(snap.get("students"), list) else []
+        ref_key = hashlib.sha256(f"snap:{synced_at}:{len(reports)}:{len(students)}".encode()).hexdigest()[:16]
+        out.append({
+            "source_kind": "zhixue",
+            "source_ref": f"zx_snap:{ref_key}",
+            "title": f"智学网作业快照：{len(reports)} 份报告 / {len(students)} 人",
+            "summary": f"来源：本地 sync-snapshot.json · 同步时间 {as_of or '未知'}",
+            "due_date": as_of,
+            "priority": 78,
+            "action_kind": "class_prep",
+            "deliverable_format": "latex_pdf",
+            "raw_context": {"provider": "zhixue_cache", "kind": "sync_snapshot", "reports": len(reports), "students": len(students), "synced_at": synced_at, "offline_cache": True},
+        })
+
+    return (stats["store_loaded"] or stats["insights_count"] > 0 or stats["snapshot_loaded"]), out[:max_items], stats
+
+
+def signal_to_local_l5_event(sig: dict[str, Any]) -> dict[str, Any] | None:
+    title = str(sig.get("title") or "").strip()
+    summary = str(sig.get("summary") or "").strip()
+    content = f"{title}\n{summary}".strip() if summary and summary != title else (title or summary)
+    if not content:
+        return None
+    raw_ctx = sig.get("raw_context") if isinstance(sig.get("raw_context"), dict) else {}
+    provider = str(raw_ctx.get("provider") or sig.get("source_kind") or "desktop")
+    sk = str(sig.get("source_kind") or "")
+    ref = str(sig.get("source_ref") or hashlib.sha256(content.encode()).hexdigest()[:16])
+    ev_hash = hashlib.sha256(f"{provider}:{ref}".encode()).hexdigest()[:24]
+    if sk == "zhixue" or provider == "zhixue_cache":
+        source = "zhixue_score_alert"
+        sender = "feeder:zhixue-cache"
+    elif provider == "feishu":
+        source = "im_message"
+        sender = "feeder:feishu"
+    elif sk == "dingtalk":
+        source = "im_message" if raw_ctx.get("kind") == "dingtalk_im" else "academic_portal_notice"
+        sender = "feeder:dingtalk-dws"
+    else:
+        source = "academic_portal_notice"
+        sender = f"feeder:{provider[:32]}"
+    event: dict[str, Any] = {
+        "eventId": f"feeder-{ev_hash}",
+        "source": source,
+        "sender": sender[:120],
+        "channel": "admin_group",
+        "title": title[:240] if title else content[:80],
+        "content": content[:2000],
+    }
+    due = sig.get("due_date")
+    if isinstance(due, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
+        event["dueDate"] = due
+    return event
+
+
+def _is_loopback_url(raw_url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(raw_url)
+        return parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1") and bool(parsed.port)
+    except Exception:
+        return False
+
+
+def push_signals_to_local_l5(
+    signals: list[dict[str, Any]],
+    endpoint_path: str | None = None,
+    trigger_cruise: bool = True,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    ep_file = resolve_l5_endpoint_path(endpoint_path)
+    if not ep_file:
+        return {"ok": False, "skipped": True, "reason": "endpoint_missing", "accepted": 0, "deduplicated": 0}
+    ep = _read_json_nofollow(ep_file, max_bytes=16 * 1024)
+    if not isinstance(ep, dict):
+        return {"ok": False, "skipped": True, "reason": "endpoint_invalid", "accepted": 0, "deduplicated": 0}
+    url = str(ep.get("url") or "").rstrip("/")
+    pid = ep.get("pid")
+    token = str(ep.get("token") or "")
+    if not _is_loopback_url(url):
+        return {"ok": False, "skipped": True, "reason": "non_loopback_url", "accepted": 0, "deduplicated": 0}
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return {"ok": False, "skipped": True, "reason": "daemon_not_alive", "accepted": 0, "deduplicated": 0}
+    events = [ev for ev in (signal_to_local_l5_event(s) for s in signals) if ev is not None]
+    if not events:
+        return {"ok": True, "skipped": True, "reason": "no_events", "accepted": 0, "deduplicated": 0}
+
+    total_accepted = 0
+    total_deduped = 0
+    cruise_scheduled = False
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["x-edupi-l5-token"] = token
+    for i in range(0, len(events), MAX_LOCAL_L5_BATCH):
+        chunk = events[i : i + MAX_LOCAL_L5_BATCH]
+        is_last = i + MAX_LOCAL_L5_BATCH >= len(events)
+        body = json.dumps({"events": chunk, "triggerCruise": bool(trigger_cruise and is_last)}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(f"{url}/perception/ingest", data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                resp_data = json.loads(resp.read().decode("utf-8"))
+                total_accepted += int(resp_data.get("accepted") or 0)
+                total_deduped += int(resp_data.get("deduplicated") or 0)
+                cruise_scheduled = cruise_scheduled or bool(resp_data.get("cruiseScheduled"))
+        except Exception as exc:
+            return {"ok": False, "skipped": False, "reason": type(exc).__name__, "accepted": total_accepted, "deduplicated": total_deduped}
+    return {
+        "ok": True,
+        "skipped": False,
+        "sent": len(events),
+        "accepted": total_accepted,
+        "deduplicated": total_deduped,
+        "cruiseScheduled": cruise_scheduled,
+    }
+
+
+def scan_desktop_l5_db(db_path: str | None = None, days: int = 7, max_items: int = 6) -> tuple[bool, list[dict[str, Any]]]:
+    """Read-only bridge inspecting local Desktop Core L5 SQLite state (auto-discovers packaged app path)."""
+    p = resolve_l5_db_path(db_path)
+    if p is None:
         return False, []
     cutoff_s = time.time() - days * 86400
     out: list[dict[str, Any]] = []
@@ -459,14 +944,21 @@ def build_l4_chain_proposal(sig: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Push local desktop/DingTalk/L5 perception signals to EduPi cloud.")
+    parser = argparse.ArgumentParser(description="Push local desktop/DingTalk/Feishu/Zhixue/L5 perception signals to local L5 & cloud.")
     parser.add_argument("--dirs", nargs="+", default=["~/Desktop", "~/Documents", "~/Downloads"])
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--max-depth", type=int, default=3)
     parser.add_argument("--overdue-days", type=int, default=14)
     parser.add_argument("--with-dingtalk", action="store_true")
+    parser.add_argument("--with-feishu", action="store_true")
+    parser.add_argument("--with-zhixue-cache", action="store_true")
+    parser.add_argument("--data-root", default="")
     parser.add_argument("--with-desktop-l5", action="store_true")
-    parser.add_argument("--l5-db", default=DEFAULT_L5_DB)
+    parser.add_argument("--l5-db", default="")
+    parser.add_argument("--push-local-l5", action="store_true")
+    parser.add_argument("--l5-endpoint", default="")
+    parser.add_argument("--no-trigger-cruise", action="store_true")
+    parser.add_argument("--local-only", action="store_true")
     parser.add_argument("--emit-l4-chains", action="store_true")
     parser.add_argument("--workspace", default=DEFAULT_OWNER_WS)
     parser.add_argument("--ssh", default=DEFAULT_SSH_HOST)
@@ -480,25 +972,55 @@ def main() -> int:
         if args.with_dingtalk
         else (False, [], {})
     )
+    fs_ok, fs_signals, fs_stats = (
+        scan_feishu(days=min(7, max(1, args.days)))
+        if args.with_feishu
+        else (False, [], {})
+    )
+    zx_ok, zx_signals, zx_stats = (
+        scan_zhixue_cache(args.data_root or None)
+        if args.with_zhixue_cache
+        else (False, [], {})
+    )
     l5_ok, l5_signals = (
-        scan_desktop_l5_db(args.l5_db, days=args.days)
+        scan_desktop_l5_db(args.l5_db or None, days=args.days)
         if args.with_desktop_l5
         else (False, [])
     )
-    all_signals = desk_signals + dt_signals + l5_signals
+    external_signals = desk_signals + dt_signals + fs_signals + zx_signals
+    all_signals = external_signals + l5_signals
     print(
         f"[{ts_now}] [PERCEPTION] desktop={len(desk_signals)} "
         f"dingtalk_ok={dt_ok} dingtalk={len(dt_signals)} dt_stats={json.dumps(dt_stats, ensure_ascii=False)} "
+        f"feishu_ok={fs_ok} feishu={len(fs_signals)} fs_stats={json.dumps(fs_stats, ensure_ascii=False)} "
+        f"zhixue_ok={zx_ok} zhixue={len(zx_signals)} zx_stats={json.dumps(zx_stats, ensure_ascii=False)} "
         f"l5_ok={l5_ok} l5={len(l5_signals)}"
     )
 
     if args.dry_run:
-        print(f"DRY_RUN_OK total={len(all_signals)}")
+        ep = resolve_l5_endpoint_path(args.l5_endpoint or None)
+        dbp = resolve_l5_db_path(args.l5_db or None)
+        print(f"DRY_RUN_OK total={len(all_signals)} external={len(external_signals)} l5_db_found={dbp is not None} l5_endpoint_found={ep is not None}")
         return 0
+
+    local_res: dict[str, Any] | None = None
+    if args.push_local_l5 or args.local_only:
+        # Never re-ingest desktop L5's own workflow snapshots back into itself
+        local_res = push_signals_to_local_l5(
+            external_signals,
+            endpoint_path=args.l5_endpoint or None,
+            trigger_cruise=not args.no_trigger_cruise,
+        )
+        print(f"[{ts_now}] [LOCAL_L5_PUSH] {json.dumps(local_res, ensure_ascii=False)}")
+
+    if args.local_only:
+        print(f"PERCEPTION_LOCAL_ONLY_OK | external={len(external_signals)}")
+        return 0 if (local_res and local_res.get("ok")) else 1
 
     stmts = ["BEGIN;"]
     for sig in all_signals:
-        sid = "sig_" + hashlib.sha1(f"{args.workspace}:{sig['source_kind']}:{sig['source_ref']}".encode()).hexdigest()[:16]
+        cloud_sk = sig["source_kind"] if sig["source_kind"] in CLOUD_ALLOWED_SOURCE_KINDS else "manual_clip"
+        sid = "sig_" + hashlib.sha1(f"{args.workspace}:{cloud_sk}:{sig['source_ref']}".encode()).hexdigest()[:16]
         due_sql = sql_s(sig["due_date"]) if sig.get("due_date") else "NULL"
         raw_j = json.dumps(sig.get("raw_context") or {}, ensure_ascii=False)
         stmts.append(
@@ -507,7 +1029,7 @@ INSERT INTO edupi.l5_signal_inbox (
   signal_id, workspace_id, source_kind, source_ref, title, summary, due_date,
   priority, action_kind, deliverable_format, raw_context_json, status, updated_at
 ) VALUES (
-  {sql_s(sid)}, {sql_s(args.workspace)}::uuid, {sql_s(sig['source_kind'])}, {sql_s(sig['source_ref'])},
+  {sql_s(sid)}, {sql_s(args.workspace)}::uuid, {sql_s(cloud_sk)}, {sql_s(sig['source_ref'])},
   {sql_dollar_text(sig['title'])}, {sql_dollar_text(sig['summary'])}, {due_sql},
   {int(sig['priority'])}, {sql_s(sig['action_kind'])}, {sql_s(sig['deliverable_format'])},
   {sql_dollar_text(raw_j)}::jsonb, 'pending', now()

@@ -1,13 +1,25 @@
 import { NextResponse } from "next/server";
+import { resolveEduPiBridgeRoots } from "@/lib/edupi-core-snapshot";
 import {
   callCloudL5MobileChat,
   collectDesktopFolderSignals,
   collectDingTalkSignals,
+  collectFeishuSignals,
+  collectZhixueCacheSignals,
   downloadDeliverableToLocal,
+  mapL5BridgeSignalToLocalPerceptionEvent,
   probeDingTalkAuth,
+  probeFeishuAuth,
   readL5BridgeConfig,
   saveL5BridgeConfig,
+  toCloudL5Signal,
 } from "@/lib/edupi-l5-bridge";
+import {
+  computeL5PerceptionEventId,
+  emitL5PerceptionEvents,
+  extractL5DueDate,
+  redactL5PerceptionText,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,8 +29,9 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const briefDate = url.searchParams.get("date") || "";
     const config = readL5BridgeConfig();
-    const [dingtalkAuth, cloudRes] = await Promise.all([
+    const [dingtalkAuth, feishuAuth, cloudRes] = await Promise.all([
       probeDingTalkAuth(),
+      probeFeishuAuth(),
       callCloudL5MobileChat({
         method: "GET",
         query: `mode=l5_morning_desk${briefDate ? `&date=${encodeURIComponent(briefDate)}` : ""}`,
@@ -36,6 +49,7 @@ export async function GET(request: Request) {
       pendingSignals: Array.isArray(cloudRes.data.pending_signals) ? cloudRes.data.pending_signals : [],
       localBridge: {
         dingtalkAuth,
+        feishuAuth,
         config,
       },
     });
@@ -55,13 +69,20 @@ export async function POST(request: Request) {
         ...(Array.isArray(body.watchedFolders) ? { watchedFolders: body.watchedFolders as string[] } : {}),
         ...(typeof body.outputFolder === "string" ? { outputFolder: body.outputFolder } : {}),
         ...(typeof body.dingtalkEnabled === "boolean" ? { dingtalkEnabled: body.dingtalkEnabled } : {}),
+        ...(typeof body.feishuEnabled === "boolean" ? { feishuEnabled: body.feishuEnabled } : {}),
       });
       return NextResponse.json({ ok: true, config: saved });
     }
 
     if (action === "sync_sources") {
       const config = readL5BridgeConfig();
-      const [dtRes, folderRes] = await Promise.all([
+      let dataRoot: string | undefined;
+      try {
+        dataRoot = resolveEduPiBridgeRoots().dataRoot.root;
+      } catch {
+        dataRoot = undefined;
+      }
+      const [dtRes, fsRes, folderRes, zxRes] = await Promise.all([
         config.dingtalkEnabled
           ? collectDingTalkSignals(config.lookbackHours)
           : Promise.resolve({
@@ -69,10 +90,23 @@ export async function POST(request: Request) {
               signals: [],
               scanned: { todos: 0, events: 0, recentDocs: 0 },
             }),
+        config.feishuEnabled
+          ? collectFeishuSignals(config.lookbackHours)
+          : Promise.resolve({
+              auth: { available: false, authenticated: false, botAvailable: false, userAvailable: false, error: "已关闭飞书同步" },
+              signals: [],
+              scanned: { chats: 0, messages: 0, tasks: 0, events: 0 },
+            }),
         Promise.resolve(collectDesktopFolderSignals(config)),
+        Promise.resolve(collectZhixueCacheSignals(dataRoot)),
       ]);
-      const allSignals = [...dtRes.signals, ...folderRes.signals];
+      const allSignals = [...dtRes.signals, ...fsRes.signals, ...folderRes.signals, ...zxRes.signals];
       saveL5BridgeConfig({ lastSyncedAt: new Date().toISOString() });
+
+      const localEvents = allSignals.map(mapL5BridgeSignalToLocalPerceptionEvent);
+      const localIngest = await emitL5PerceptionEvents(localEvents, {
+        triggerCruise: body.triggerCruise !== false,
+      });
 
       let cloudIngest: Record<string, unknown> = { ok: true, accepted: 0, filtered_noise: 0 };
       if (allSignals.length > 0) {
@@ -80,7 +114,7 @@ export async function POST(request: Request) {
           method: "POST",
           body: {
             action: "l5_ingest_signals",
-            signals: allSignals,
+            signals: allSignals.map(toCloudL5Signal),
             mark_source_synced: config.dingtalkEnabled && dtRes.auth.authenticated ? "both" : "desktop_folder",
             auto_produce: body.autoProduce === true,
           },
@@ -91,7 +125,10 @@ export async function POST(request: Request) {
       return NextResponse.json({
         ok: true,
         dingtalk: { auth: dtRes.auth, scanned: dtRes.scanned, collected: dtRes.signals.length },
+        feishu: { auth: fsRes.auth, scanned: fsRes.scanned, collected: fsRes.signals.length },
         desktopFolders: { scannedFolders: folderRes.scannedFolders, scannedFiles: folderRes.scannedFiles, collected: folderRes.signals.length },
+        zhixueCache: { stats: zxRes.stats, collected: zxRes.signals.length },
+        localIngest,
         cloudIngest,
       });
     }
@@ -115,17 +152,49 @@ export async function POST(request: Request) {
       if (!noticeText) {
         return NextResponse.json({ ok: false, error: "请粘贴钉钉或学校通知正文" }, { status: 400 });
       }
-      const res = await callCloudL5MobileChat({
-        method: "POST",
-        body: {
-          action: "l5_ingest_signals",
-          source_kind: body.sourceKind === "dingtalk" ? "dingtalk" : "manual_clip",
-          notice_text: noticeText,
-          auto_produce: true,
-        },
-        timeoutMs: 30_000,
-      });
-      return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
+      const sourceKind = body.sourceKind === "dingtalk" ? "dingtalk" : "manual_clip";
+      const safeContent = redactL5PerceptionText(noticeText, 800);
+      const dueDate = extractL5DueDate(safeContent);
+      const [localIngest, res] = await Promise.all([
+        emitL5PerceptionEvents(
+          safeContent
+            ? [
+                {
+                  eventId: computeL5PerceptionEventId("l5clip", `${sourceKind}:${safeContent}`),
+                  source: sourceKind === "dingtalk" ? "im_message" : "academic_portal_notice",
+                  sender: `desktop:l5-desk:clip:${sourceKind}`,
+                  channel: "admin_group",
+                  title: safeContent.slice(0, 80),
+                  content: safeContent,
+                  ...(dueDate ? { dueDate } : {}),
+                },
+              ]
+            : [],
+          { triggerCruise: body.triggerCruise !== false }
+        ),
+        callCloudL5MobileChat({
+          method: "POST",
+          body: {
+            action: "l5_ingest_signals",
+            source_kind: sourceKind,
+            notice_text: noticeText,
+            auto_produce: true,
+          },
+          timeoutMs: 30_000,
+        }),
+      ]);
+      if (!res.connected && localIngest.emitted > 0) {
+        return NextResponse.json({
+          ok: true,
+          localOnly: true,
+          localIngest,
+          cloudIngest: res.data,
+        });
+      }
+      return NextResponse.json(
+        { ...res.data, localIngest },
+        { status: res.status >= 400 ? res.status : 200 }
+      );
     }
 
     if (action === "download_local") {

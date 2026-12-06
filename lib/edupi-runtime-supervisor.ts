@@ -226,9 +226,31 @@ async function start(runtime: ResolvedEduPiCore, dataRoot: ResolvedEduPiDataRoot
     ? loadRuntimeOwnerControlToken(configuredStateDir, dataRoot.root, { required: ambientPlanning })
     : null;
   const recallAnswers = recallAnswersRequested && ambientPlanning && !probing && Boolean(ownerControlToken);
+  const l5ForwardEnv: Record<string, string> = {};
+  if (process.env.EDUPI_L5_DISABLE_IM_FORWARD !== "1") {
+    const explicitL5EndpointFile = process.env.EDUPI_L5_ENDPOINT_FILE?.trim();
+    if (explicitL5EndpointFile && path.isAbsolute(explicitL5EndpointFile)) {
+      l5ForwardEnv.EDUPI_L5_ENDPOINT_FILE = path.resolve(explicitL5EndpointFile);
+    } else if (configuredStateDir && path.isAbsolute(configuredStateDir)) {
+      l5ForwardEnv.EDUPI_L5_ENDPOINT_FILE = path.resolve(configuredStateDir, "l5-engine", "daemon-endpoint.json");
+    }
+    const explicitL5Url = process.env.EDUPI_L5_ENGINE_URL?.trim();
+    if (explicitL5Url) {
+      try {
+        const parsedL5Url = new URL(explicitL5Url);
+        if (parsedL5Url.protocol === "http:" && (parsedL5Url.hostname === "127.0.0.1" || parsedL5Url.hostname === "localhost" || parsedL5Url.hostname === "::1" || parsedL5Url.hostname === "[::1]")) {
+          l5ForwardEnv.EDUPI_L5_ENGINE_URL = explicitL5Url;
+          const explicitL5Token = process.env.EDUPI_L5_AUTH_TOKEN?.trim();
+          if (explicitL5Token) l5ForwardEnv.EDUPI_L5_AUTH_TOKEN = explicitL5Token;
+        }
+      } catch {
+        // Ignore malformed non-loopback L5 URL overrides
+      }
+    }
+  }
   const child = fork(bootstrap, [], {
     cwd: runtime.root, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
-    env: { PATH: process.env.PATH, LANG: process.env.LANG || "en_US.UTF-8", TZ: process.env.TZ || "Asia/Shanghai", NODE_ENV: process.env.NODE_ENV || "production", EDUPI_PROJECT_ROOT: dataRoot.root, EDUPI_HOME: path.join(dataRoot.root, ".edupi"), EDUPI_MEMORY_DIR: dataRoot.memoryDir, EDUPI_OUTPUT_DIR: dataRoot.outputDir, EDUPI_LOCK_DIR: dataRoot.lockDir, EDUPI_CORE_COMMIT: runtime.coreCommit, EDUPI_CORE_PARENT_PID: String(process.pid), ...(configuredStateDir && path.isAbsolute(configuredStateDir) ? { PI_DESKTOP_STATE_DIR: path.resolve(configuredStateDir), ...(process.env.EDUPI_L5_DISABLE_IM_FORWARD !== "1" ? { EDUPI_L5_ENDPOINT_FILE: path.resolve(configuredStateDir, "l5-engine", "daemon-endpoint.json") } : {}) } : {}), ...coreRuntimeCanaryEnvironment(process.platform, process.env) },
+    env: { PATH: process.env.PATH, LANG: process.env.LANG || "en_US.UTF-8", TZ: process.env.TZ || "Asia/Shanghai", NODE_ENV: process.env.NODE_ENV || "production", EDUPI_PROJECT_ROOT: dataRoot.root, EDUPI_HOME: path.join(dataRoot.root, ".edupi"), EDUPI_MEMORY_DIR: dataRoot.memoryDir, EDUPI_OUTPUT_DIR: dataRoot.outputDir, EDUPI_LOCK_DIR: dataRoot.lockDir, EDUPI_CORE_COMMIT: runtime.coreCommit, EDUPI_CORE_PARENT_PID: String(process.pid), ...(configuredStateDir && path.isAbsolute(configuredStateDir) ? { PI_DESKTOP_STATE_DIR: path.resolve(configuredStateDir) } : {}), ...l5ForwardEnv, ...coreRuntimeCanaryEnvironment(process.platform, process.env) },
   });
   entry.kill = () => { child.kill("SIGKILL"); };
   const modelHost = attachRuntimeModelHost(child, createRuntimeModelHost({ coreRoot: runtime.root, projectRoot: dataRoot.root,
