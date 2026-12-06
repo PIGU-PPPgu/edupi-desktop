@@ -439,7 +439,7 @@ export function findBestSeatingSwapsForStudents(
 
   // If single student with repeated classroom talk, optionally evaluate moving away from current deskmate
   let virtualPair: [string, string] | null = pairNames;
-  let movableSeats: SeatCoord[] = [];
+  const movableSeats: SeatCoord[] = [];
   if (pairNames) {
     const cA = byName.get(pairNames[0]);
     const cB = byName.get(pairNames[1]);
@@ -1871,6 +1871,7 @@ export function appendReflexEvidenceToCommentsState(
 // ---------------------------------------------------------------------------
 
 // deno-lint-ignore no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AdminDbLike = any;
 
 function stableHashHex(raw: string): string {
@@ -2014,7 +2015,7 @@ export async function runStudentEventReflexCloud(
   let resolvedNames = uniqueCleanNames(params.studentNames || []);
   let resolvedClass = String(params.className || "").trim() || null;
 
-  let resolvedIds = uniqueCleanNames(params.studentIds || []);
+  const resolvedIds = uniqueCleanNames(params.studentIds || []);
   if ((resolvedNames.length === 0 || !resolvedClass) && resolvedIds.length > 0) {
     const { data: profs } = await adminDb
       .from("student_profiles")

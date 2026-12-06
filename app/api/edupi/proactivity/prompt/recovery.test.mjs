@@ -69,6 +69,10 @@ function fixture(t, { intentStatus = "pending", marker = true, user = true, rece
     "@/lib/rpc-manager": { getRpcSession: () => { events.push("rpc"); throw new Error("unexpected replay"); } },
     "@/lib/harness/runtime": { startHarnessSession: () => { events.push("start"); throw new Error("unexpected replay"); } },
     "@/lib/edupi-runtime-supervisor": { ensureEduPiRuntime: () => { events.push("core"); throw new Error("unexpected replay"); } },
+    "@/lib/edupi-l5-perception-emitter": {
+      buildAmbientMessagePerceptionEvent: () => ({ event_id: "stub-l5-evt" }),
+      emitL5PerceptionEvents: async () => ({ ok: true, accepted: 0, deduplicated: 0 }),
+    },
   };
   const result = { exports: {} };
   new Function("require", "module", "exports", compiled)(name => modules[name] ?? {}, result, result.exports);

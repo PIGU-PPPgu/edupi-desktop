@@ -189,6 +189,10 @@ function fixture({ authorized = true, g2 = false, registrationFailure = null,
         events.push("outbox_source_withdrawn"); entry.stage = "pi_unverified_withdrawn";
       }),
     },
+    "@/lib/edupi-l5-perception-emitter": {
+      buildAmbientMessagePerceptionEvent: () => ({ event_id: "stub-l5-evt" }),
+      emitL5PerceptionEvents: async () => ({ ok: true, accepted: 0, deduplicated: 0 }),
+    },
   };
   const routeModule = { exports: {} };
   new Function("require", "module", "exports", compiled)(name => {
@@ -622,7 +626,7 @@ async function recallCancellationFixture(t, stage, corrupt = null) {
   };
   for (const name of ["@/lib/edupi-recall-config", "@/lib/edupi-proactivity-config", "@/lib/edupi-proactivity-runtime",
     "@/lib/rpc-manager", "@/lib/edupi-prompt-reconciliation", "@/lib/session-reader", "@/lib/harness/runtime",
-    "@/lib/safe-mode", "@/lib/image-attachments"]) modules[name] = {};
+    "@/lib/safe-mode", "@/lib/image-attachments", "@/lib/edupi-l5-perception-emitter"]) modules[name] = {};
   const exported = { exports: {} };
   new Function("require", "module", "exports", compiled)(name => {
     assert.ok(Object.hasOwn(modules, name), name); return modules[name];

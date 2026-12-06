@@ -222,8 +222,7 @@ export async function assertHostnameResolvesPublic(hostname: string, label = "AP
     }
     return;
   }
-  // deno-lint-ignore no-explicit-any
-  const denoObj = (globalThis as any).Deno;
+  const denoObj = (globalThis as { Deno?: { resolveDns?: (host: string, rtype: "A" | "AAAA") => Promise<string[]> } }).Deno;
   if (!denoObj || typeof denoObj.resolveDns !== "function") {
     return;
   }
