@@ -273,23 +273,33 @@ def sql_dollar_json(v: Any) -> str:
             return f"{tag}{raw}{tag}::jsonb"
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Index Agent Bucket Space objects into Postgres.")
-    parser.add_argument("--workspace", default=DEFAULT_OWNER_WS)
-    parser.add_argument("--snapshot-studios", action="store_true")
-    parser.add_argument("--force", action="store_true")
-    args = parser.parse_args()
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-    ws_id = args.workspace
+
+def list_all_workspace_ids() -> list[str]:
+    raw = psql(
+        "SELECT coalesce(json_agg(id::text ORDER BY created_at ASC), '[]'::json)::text "
+        "FROM edupi.workspaces;"
+    )
+    rows = json.loads(raw or "[]")
+    return [str(r).strip() for r in rows if _UUID_RE.match(str(r or "").strip())]
+
+
+def index_one_workspace(
+    ws_id: str,
+    cos_cfg: dict[str, str],
+    svc_key: str,
+    *,
+    snapshot_studios: bool = False,
+    force: bool = False,
+    init_shared_backups: bool = False,
+    latex_wf: Any = None,
+) -> dict[str, Any]:
+    if not _UUID_RE.match(ws_id):
+        raise ValueError(f"invalid workspace uuid: {ws_id!r}")
     space_id = workspace_space_id(ws_id)
-    cos_cfg = load_cos_env()
-    edge_env = load_edge_env()
-    svc_key = edge_env.get("SUPABASE_SERVICE_ROLE_KEY", "")
-    if not svc_key:
-        print("ERROR: missing SUPABASE_SERVICE_ROLE_KEY", file=sys.stderr)
-        return 1
 
-    # 1. Initialize native top-level COS Space directory tree
+    # 1. Initialize native top-level COS Space directory tree (strictly per-workspace prefix)
     space_dir_ok = False
     if cos_cfg.get("GLOBAL_S3_BUCKET") and cos_cfg.get("AWS_ACCESS_KEY_ID"):
         dirs = [
@@ -300,9 +310,9 @@ def main() -> int:
             f"{space_id}/studios/",
             f"{space_id}/zhixue/",
             f"{space_id}/trash/",
-            "backups/",
-            "backups/postgres/",
         ]
+        if init_shared_backups:
+            dirs.extend(["backups/", "backups/postgres/"])
         statuses = [cos_put(cos_cfg, d, b"", "application/x-directory") for d in dirs]
         space_dir_ok = all(200 <= s < 300 for s in statuses)
         print(f"[SPACE] {space_id} dirs={len(dirs)} ok={space_dir_ok}", flush=True)
@@ -337,7 +347,6 @@ def main() -> int:
     )
     existing_map = json.loads(existing_json or "{}")
 
-    latex_wf = _load_latex_wf()
     seen_sha_first_key: dict[str, str] = {}
     indexed_cnt = 0
     skipped_cnt = 0
@@ -356,12 +365,12 @@ def main() -> int:
         folder = infer_folder(key, mime, title)
         obj_id = "bfi_" + hashlib.sha1(f"{ws_id}:{key}".encode()).hexdigest()[:16]
         prev = existing_map.get(key)
-        skip = bool(not args.force and prev and prev.get("sha256") and int(prev.get("size") or 0) == size_b)
+        skip = bool(not force and prev and prev.get("sha256") and int(prev.get("size") or 0) == size_b)
         prepared_meta.append((obj, key, mime, fname, ext, title, folder, size_b, skip))
         if not skip and 0 < size_b <= 15 * 1024 * 1024:
             to_fetch.append((idx, obj, key, mime, fname, ext, title, obj_id, size_b))
 
-    print(f"[INDEX] total={len(objs)} to_fetch={len(to_fetch)} workers=6", flush=True)
+    print(f"[INDEX] ws={ws_id[:8]} total={len(objs)} to_fetch={len(to_fetch)} workers=6", flush=True)
 
     def _fetch_one(item: tuple[int, dict[str, Any], str, str, str, str, str, str, int]) -> tuple[int, str, str, int, int | None]:
         idx, _obj, key, mime, _fname, ext, _title, _obj_id, _size_b = item
@@ -456,7 +465,7 @@ ON CONFLICT (workspace_id, storage_key) DO UPDATE SET
 
     # 4. Snapshot classroom_studios JSONs into COS Space (zero names printed!)
     snap_ok_cnt = 0
-    if args.snapshot_studios and space_dir_ok:
+    if snapshot_studios and space_dir_ok:
         today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d")
         st_rows = json.loads(
             psql(
@@ -536,7 +545,64 @@ WHERE bs.workspace_id = {sql_s(ws_id)}::uuid;
         f"|| '|dups=' || duplicate_file_count || '|used=' || used_bytes || '|saved=' || dedupe_saved_bytes "
         f"FROM edupi.bucket_spaces WHERE workspace_id = {sql_s(ws_id)}::uuid;"
     )
-    print(f"BUCKET_INDEX_OK | indexed={indexed_cnt} skipped={skipped_cnt} formulas={total_formulas} studio_snaps={snap_ok_cnt} | {summary}")
+    print(f"BUCKET_INDEX_OK | ws={ws_id} | indexed={indexed_cnt} skipped={skipped_cnt} formulas={total_formulas} studio_snaps={snap_ok_cnt} | {summary}", flush=True)
+    return {
+        "workspace_id": ws_id,
+        "indexed": indexed_cnt,
+        "skipped": skipped_cnt,
+        "formulas": total_formulas,
+        "studio_snaps": snap_ok_cnt,
+        "summary": summary,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Index Agent Bucket Space objects into Postgres.")
+    parser.add_argument("--workspace", default=DEFAULT_OWNER_WS)
+    parser.add_argument("--all-workspaces", action="store_true", help="Iterate all rows in edupi.workspaces with strict isolation")
+    parser.add_argument("--snapshot-studios", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args()
+
+    cos_cfg = load_cos_env()
+    edge_env = load_edge_env()
+    svc_key = edge_env.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    if not svc_key:
+        print("ERROR: missing SUPABASE_SERVICE_ROLE_KEY", file=sys.stderr)
+        return 1
+
+    latex_wf = _load_latex_wf()
+    if args.all_workspaces:
+        ws_ids = list_all_workspace_ids()
+        ok_cnt = 0
+        fail_cnt = 0
+        for i, ws_id in enumerate(ws_ids):
+            try:
+                index_one_workspace(
+                    ws_id,
+                    cos_cfg,
+                    svc_key,
+                    snapshot_studios=args.snapshot_studios,
+                    force=args.force,
+                    init_shared_backups=(i == 0),
+                    latex_wf=latex_wf,
+                )
+                ok_cnt += 1
+            except Exception as exc:
+                fail_cnt += 1
+                print(f"BUCKET_INDEX_ERR | ws={ws_id} | err={exc}", file=sys.stderr, flush=True)
+        print(f"BUCKET_INDEX_ALL_DONE | total={len(ws_ids)} ok={ok_cnt} failed={fail_cnt}", flush=True)
+        return 0 if fail_cnt == 0 else 1
+
+    index_one_workspace(
+        args.workspace,
+        cos_cfg,
+        svc_key,
+        snapshot_studios=args.snapshot_studios,
+        force=args.force,
+        init_shared_backups=True,
+        latex_wf=latex_wf,
+    )
     return 0
 
 

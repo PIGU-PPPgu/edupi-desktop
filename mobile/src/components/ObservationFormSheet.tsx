@@ -1,12 +1,17 @@
+import { useQueryClient } from '@tanstack/react-query';
 import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type MobileStudent, type StudentEventRecord } from '@/api';
+import { evaluateIngestReflex, type IngestReflexResult } from '@/api/classroomStudios';
+import { ReflexSuggestionCard } from '@/components/ReflexSuggestionCard';
 import {
+  queryKeys,
   useCreateStudentEventMutation,
   useDashboardData,
   useUpdateStudentEventMutation,
 } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -68,6 +73,8 @@ function ObservationFormBody({
 }) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
   const { students } = useDashboardData();
 
   const createMutation = useCreateStudentEventMutation();
@@ -89,6 +96,8 @@ function ObservationFormBody({
   );
   const [observedOn, setObservedOn] = useState(() => editingEvent?.observed_on || getTodayIso());
   const [summary, setSummary] = useState(() => editingEvent?.summary || '');
+  const [savedReflex, setSavedReflex] = useState<IngestReflexResult | null>(null);
+  const [evaluatingReflex, setEvaluatingReflex] = useState(false);
 
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
@@ -109,7 +118,7 @@ function ObservationFormBody({
     );
   };
 
-  const pending = createMutation.isPending || updateMutation.isPending;
+  const pending = createMutation.isPending || updateMutation.isPending || evaluatingReflex;
   const canSubmit =
     summary.trim().length > 0 && (isEditing || selectedIds.length > 0) && !pending;
 
@@ -134,7 +143,7 @@ function ObservationFormBody({
         triggerSuccessHaptic();
         showToast('观察记录已修订并同步', 'success');
       } else {
-        await createMutation.mutateAsync({
+        const created = await createMutation.mutateAsync({
           studentIds: selectedIds,
           kind,
           summary: summary.trim(),
@@ -143,7 +152,55 @@ function ObservationFormBody({
           className: fixedStudent?.class_name || null,
         });
         triggerSuccessHaptic();
-        showToast('已记录并同步到学生档案', 'success');
+        const isOfflineQueued = Boolean(
+          (created as { offlineQueued?: boolean } | undefined)?.offlineQueued,
+        );
+        showToast(
+          isOfflineQueued ? '已暂存离线队列，联网后同步' : '已记录并同步到学生档案',
+          'success',
+        );
+        if (!isOfflineQueued && workspaceId) {
+          const pickedStudents = fixedStudent
+            ? [fixedStudent]
+            : students.filter((s) => selectedIds.includes(s.student_id));
+          const resolvedIds = pickedStudents.map((s) => s.student_id);
+          const resolvedNames = pickedStudents.map((s) => s.name).filter(Boolean);
+          const resolvedClass =
+            fixedStudent?.class_name ||
+            pickedStudents.find((s) => s.class_name)?.class_name ||
+            null;
+          const createdEventId =
+            (
+              created as
+                | { record?: { id?: string }; event?: { id?: string }; id?: string }
+                | undefined
+            )?.record?.id ||
+            (created as { event?: { id?: string }; id?: string } | undefined)?.event?.id ||
+            (created as { id?: string } | undefined)?.id ||
+            null;
+          setEvaluatingReflex(true);
+          try {
+            const rfxRes = await evaluateIngestReflex(workspaceId, {
+              source: 'student_event',
+              eventId: createdEventId,
+              studentIds: resolvedIds.length > 0 ? resolvedIds : selectedIds,
+              studentNames: resolvedNames,
+              className: resolvedClass,
+              kind,
+              summary: summary.trim(),
+              topic: topic.trim() || null,
+              observedOn: cleanDate || null,
+            });
+            if (rfxRes?.reflex && rfxRes.reflex.level !== 'quiet') {
+              setSavedReflex(rfxRes.reflex);
+              return;
+            }
+          } catch {
+            // Non-blocking: observation already saved safely
+          } finally {
+            setEvaluatingReflex(false);
+          }
+        }
       }
       onClose();
     } catch (err) {
@@ -151,6 +208,40 @@ function ObservationFormBody({
       showToast(err instanceof Error ? err.message : '保存观察记录失败', 'error');
     }
   };
+
+  if (savedReflex && workspaceId) {
+    return (
+      <View style={{ gap: spacing.md }}>
+        <ReflexSuggestionCard
+          key={savedReflex.dedupe_key}
+          workspaceId={workspaceId}
+          reflex={savedReflex}
+          onDismiss={onClose}
+          onActionExecuted={() => {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) });
+            void queryClient.invalidateQueries({ queryKey: ['classroom-studios', workspaceId] });
+          }}
+        />
+        <View style={styles.twoCol}>
+          <View style={{ flex: 1 }}>
+            <Button
+              title="再记一条"
+              variant="secondary"
+              fullWidth
+              onPress={() => {
+                setSavedReflex(null);
+                setSummary('');
+                setTopic('');
+              }}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Button title="完成" variant="primary" fullWidth onPress={onClose} />
+          </View>
+        </View>
+      </View>
+    );
+  }
 
   return (
       <View style={{ gap: spacing.lg }}>
@@ -193,7 +284,7 @@ function ObservationFormBody({
               contentContainerStyle={styles.studentChips}>
               {filteredStudents.map((stu) => {
                 const selected = selectedIds.includes(stu.student_id);
-                return (
+                  return (
                   <Pressable
                     key={stu.student_id}
                     accessibilityRole="button"

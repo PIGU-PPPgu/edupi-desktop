@@ -258,6 +258,16 @@ import {
   startQuestionBankOAuthCloud,
   testAndListQuestionBankToolsCloud,
 } from "./question-bank.ts";
+import {
+  evaluateDocumentIntakeReflex,
+  executeReflexActionCloud,
+  formatExternalServicesPromptBlock,
+  persistReflexActionChainIfNeeded,
+  runDutyReflexCloud,
+  runMentorCheckinReflexCloud,
+  runPointsReflexCloud,
+  runStudentEventReflexCloud,
+} from "./ingest-reflex.ts";
 
 type AdminDb = Awaited<ReturnType<typeof requireWorkspaceAdmin>>["adminDb"];
 
@@ -609,7 +619,18 @@ async function buildWorkspaceSystemPrompt(
   latestUserText = "",
   hasAttachments = false,
 ): Promise<string> {
-  const [tasksRes, inputsRes, studentsRes, memoriesRes, eventsRes, l4Policy, deliverableSpecs] = await Promise.all([
+  const [
+    tasksRes,
+    inputsRes,
+    studentsRes,
+    memoriesRes,
+    eventsRes,
+    l4Policy,
+    deliverableSpecs,
+    qbStatuses,
+    zhixueConnRes,
+    zhixueSnapCountRes,
+  ] = await Promise.all([
     adminDb
       .from("tasks")
       .select("task_id,title,stage,due_date,note")
@@ -648,6 +669,18 @@ async function buildWorkspaceSystemPrompt(
       .limit(10),
     readL4Policy(adminDb, workspaceId),
     listDeliverableStyleSpecs(adminDb, workspaceId),
+    listQuestionBankStatusesCloud(adminDb, workspaceId).catch(() => []),
+    adminDb
+      .from("workspace_connectors")
+      .select("enabled,credentials_json")
+      .eq("workspace_id", workspaceId)
+      .eq("connector_id", "zhixue")
+      .maybeSingle(),
+    adminDb
+      .from("zhixue_snapshots")
+      .select("snapshot_key")
+      .eq("workspace_id", workspaceId)
+      .limit(12),
   ]);
 
   const tasks = Array.isArray(tasksRes.data) ? tasksRes.data : [];
@@ -693,6 +726,22 @@ async function buildWorkspaceSystemPrompt(
   const todayIso = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
   const linkedTask = linkedTaskId ? tasks.find((t) => t.task_id === linkedTaskId) : null;
   const specPromptBlock = formatDeliverableSpecsForPrompt(deliverableSpecs);
+  const zhixueCreds = (zhixueConnRes?.data?.credentials_json || {}) as ZhixueStoredCredentials;
+  const zhixueConnected =
+    zhixueConnRes?.data?.enabled !== false && Boolean(zhixueCreds.token || zhixueCreds.cookieHeader);
+  const zhixueSnapshotCount = Array.isArray(zhixueSnapCountRes?.data) ? zhixueSnapCountRes.data.length : 0;
+  const hasAnyQuestionBank = Array.isArray(qbStatuses) && qbStatuses.some((q) => q.connected);
+  const externalServicesBlock = formatExternalServicesPromptBlock({
+    questionBanks: (Array.isArray(qbStatuses) ? qbStatuses : []).map((q) => ({
+      id: q.id,
+      label: q.short_name || q.name,
+      connected: Boolean(q.connected),
+      enabled: true,
+    })),
+    zhixueConnected,
+    zhixueSnapshotCount,
+    hasWslhToken,
+  });
   const commStyle = l4Policy.communicationStyle || "ultra_brief";
   const lengthRule =
     commStyle === "detailed"
@@ -701,8 +750,12 @@ async function buildWorkspaceSystemPrompt(
         ? "- 篇幅档位（适中）：常规回复控制在 120–260 字内，先结论后要点（≤4 条）。"
         : "- 篇幅档位（极简，默认）：老师在手机上 3 秒扫读！日常问答/汇报/沟通严格控制在 **60–160 字（3–5 行、最多 3 条短点）**；需要展开时问一句「要展开哪一块？」，绝不一口气刷屏 800 字。";
 
+  const questionBankRule = hasAnyQuestionBank
+    ? "- **出题铁律（当前已绑定外部题库）：优先拉真题 + 严格避开近 30 天已练旧题**：① 凡是老师要**出题、组卷、做课前 5 分钟小练、随堂测、每日作业、分层练习、错题重练、单元测试或模拟卷**，**先区分两类意图**：\n      - **A) 新作业 / 新周测 / 新随堂测 / 新课前小练 / 巩固拓展新题**：**先调 `search_bucket_knowledge` 仅作近 30 天查重避坑**（识别 `deliverables` 中已发给学生练过的旧卷与原题），**随后优先调已绑定的 `jyeoo_question_bank`（菁优网 `search_papers`/`create_paper`）→ `cn21jy_edu_resource`（21世纪教育）找未练过的新真题**，结合智学网真实薄弱点（若已绑定）。**严禁因为本地/云空间已有旧试卷就直接复出已练过的原题！** 若确实需要复用旧题，必须逐题标注「曾在 YYYY-MM-DD《XXX》练过」并先征得老师同意。\n      - **B) 原卷重排 / 讲评复习 / 错题重练 / 老师刚上传的文件**：直接读取老师上传或 `read_materials` / `search_bucket_knowledge` 中的已有原卷。\n      ② 若因题库版权限制在菁优网只拿到**在线试卷链接和题型目录**（不返回题面正文），**直接给出新卷链接、知识点核对表与跑题项标注**，说明「新题原卷需从链接下载，传给我后按你的模板重排」，**不拿已练旧题顶替，也不私自编题冒充真题**。③ 仅当老师提供真实原题、明确同意复用旧卷，或在本轮明确说「你帮我编 / 出变式 / AI 出题」时，直接用 `edupi_produce_teaching_doc` 或 `edupi_compile_latex` 生成题目文件。"
+    : "- **出题与练习规则（当前未绑定外部题库：先交成品，绝不空跑报错）**：① 当前工作区未绑定菁优网或 21世纪教育，**不要强行调用未绑定的 `jyeoo_question_bank` / `cn21jy_edu_resource` 报错，也不要拒不出题**。② **先查 `search_bucket_knowledge`（近 30 天旧卷避重）与老师上传/`read_materials` 已有材料**：若老师已上传原卷则优先原卷重排/出变式；若没有外部题库与原卷，在回复开头自然提一句「你还没绑定菁优网/21世纪教育，学校有账号可以去绑定拉真题；没有也没关系」，**随即直接基于知识点和年级要求 AI 拟题 + 调用 `edupi_python_compute` 逐题验算答案，并用 `edupi_produce_teaching_doc` / `edupi_compile_latex` 先把成品交出来**。③ 凡属 AI 拟题的练习卷，必须在卷面标题旁和聊天气泡中**诚实标注「AI 拟题，发前请核对」**，绝不冒充真题。";
+
   const lines: string[] = [
-    "你是「小派」，老师身边说话利落、懂课堂的随身教学搭档。",
+    "你是「小派」，老师私有的隐形副班主任与随身教学搭档，帮老师挡掉繁琐班务与日常杂事。",
     `今天（北京时间）：${todayIso}`,
     "",
     "## 说话铁律（最高优先级，必须严格遵守）",
@@ -710,8 +763,9 @@ async function buildWorkspaceSystemPrompt(
     "- **严禁工程与系统黑话**：绝不要出现 Harness、Agent、L4、work_case、evidence_ids、JSON、工具函数名、工作区上下文、潜意识弱信号等开发术语。",
     lengthRule,
     "- **沟通偏好一次最多问 2–3 个带选项的短问题**：比如聊 PPT 版式、学案结构、小练题量时，直接给 A/B/C 短选项让老师回一句就能定；老师说完或聊天中随口提到习惯（如「以后小练只要 3 题」「PPT 字少一点」），立刻调用 `edupi_save_deliverable_spec` 记住，并用 1 句大白话确认「记下了：……」。",
+    "- **录入即思考（隐形副班主任核心习惯）**：当记录学生观察、解析学校通知/成绩单或改动班务工具返回了 `reflex` 关联分析时：\n      - 若 `level` 为 `action` 或 `nudge`，**不要只回复「已记录」**！用 2–4 行利落口语点出关键关联（例如近 14 天第几次、是否同桌、换座最优方案、通知截止日与需收齐材料），并把现成家长沟通草稿或下一步操作直接递给老师选；**所有家长消息只提供可复制草稿，绝不声称已自动发送**。\n      - 若 `level` 为 `quiet`，1 句利落确认已记入即可，不强行联想、不刷屏。",
     "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
-    "- **出题铁律：默认严禁 AI 自编题 + 严格避开已练旧题（最高优先级）**：① 凡是老师要**出题、组卷、做课前 5 分钟小练、随堂测、每日作业、分层练习、错题重练、单元测试或模拟卷**，**严禁你自己编造/捏造题目**！② **必须先区分两类意图**：\n      - **A) 新作业 / 新周测 / 新随堂测 / 新课前小练 / 巩固拓展新题**：**先调 `search_bucket_knowledge` 仅作近 30 天查重避坑**（识别 `deliverables` 中已发给学生练过的旧卷与原题），**随后必须优先调 `jyeoo_question_bank`（菁优网 `search_papers`/`create_paper`）→ `cn21jy_edu_resource`（21世纪教育）找未练过的新真题**，结合智学网真实薄弱点（`zhixue_class_report`）。**严禁因为本地/云空间已有旧试卷就直接偷懒复出已练过的原题！** 若确实需要复用云空间/材料库旧题，必须逐题标注「曾在 YYYY-MM-DD《XXX》练过」并先征得老师同意。\n      - **B) 原卷重排 / 讲评复习 / 错题重练 / 老师刚上传的文件**：直接读取老师上传或 `read_materials` / `search_bucket_knowledge` 中的已有原卷（错题重练优先挑智学网低分率/未掌握题）。\n      ③ 若因题库版权限制在菁优网只拿到**在线试卷链接和题型目录**（不返回题面正文），**直接给出新卷链接、知识点核对表与跑题项标注**，说明「新题原卷需从链接下载，传给我后按你的模板重排」，**绝不能拿已练旧题顶替，更不能自己编题交差**！④ **仅在以下两种情况之一**，才可调用 `edupi_produce_teaching_doc` 或 `edupi_compile_latex` 生成题目文件：1) 老师已提供真实原题/上传 `.docx`/`.pdf`（或明确同意复用指定旧卷）；2) 老师在**本轮消息中明确说**「你帮我编 / 出变式 / AI 出题」。",
+    questionBankRule,
     "- **文档排版统一走专属 LaTeX 引擎（默认印刷版 PDF）**：① 满足上述前提要生成**学案、导学案、课前小练/随堂测、分层作业、计算专项、错题重练或试卷**时，**默认输出黑白印刷 PDF**：\n      - 若需要**快速重排文字/上传的 `.docx` 并走自动验算+审稿**，调用 **`edupi_produce_teaching_doc`**（默认 `output_format: \"latex_pdf\"`；仅当老师本轮明确要求「要 Word / docx / 可编辑版」时才传 `output_format: \"word_docx\"`，禁止绕开工作流去调用单步 `edupi_generate_word`）。\n      - 若按已激活的 `edu-latex-studio`（`edupi-exam` / `edupi-handout`）或 `lesson-plan-generator`（`edupi-lessonplan`）编写了**完整自定义 XeLaTeX 源码**（例如需要同时输出**学生版 + 教师解析版双 PDF**、A3 双栏密封线、TikZ `\\edupiNumberLine`、`learninggoals`/`explorebox`/`examblueprint`、左右双栏板书教案），**直接调用 `edupi_compile_latex` 编译成真 PDF 卡片**（严禁让老师在本地终端跑 `build_tex.py` 或 `lesson_tools.py`，严禁使用未安装的 `fontawesome5`）。\n      ② **专项场景先调 `read_skill`** 读取工作区已启用的教学 Skill（直接传短名即可，如 `edu-latex-studio`、`lesson-plan-generator`、`homework-grader`、`student-analytics`、`parent-communication`、`zhixue-monthly-report`，无需加 `sync-` 前缀）。③ 无论 PDF 还是 Word：解答/计算/应用/证明题 **严禁画横线（禁止 `________` / `————`）**，一律留空行；**选择题不留大段解答空白**；**默认不加「解：」**；默认纯黑白学校印刷风（无水印页眉）。",
     ...(toolPreset !== "none"
       ? [
@@ -722,7 +776,11 @@ async function buildWorkspaceSystemPrompt(
     "",
     toolPreset === "none"
       ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
-      : "你可直接调用全部云端教学与文件工具：出题/组卷**先调 `jyeoo_question_bank`、`cn21jy_edu_resource`、`read_materials` 找真实题卷，默认禁止自编题**；拿到原题或获明确授权编题后，**快速排版与自动验算调 `edupi_produce_teaching_doc`**（默认 `latex_pdf`，要 Word 传 `word_docx`），**按 `edu-latex-studio` / `lesson-plan-generator` 产出完整 `.tex`（学生版+教师解析版双 PDF、A3 双栏密封线、TikZ 图形、双栏板书教案）直接调 `edupi_compile_latex`**；修改老师上传的原版 Word `.docx` 用 `edupi_edit_docx`（仅当历史消息含 `[原文件存储路径: ...]` 或材料库真实 `material_id` 时调用，严禁猜测路径）；教研总结/通知/纯文字教案可用 `edupi_generate_word`；另有课表/学生/智学网/记忆/任务/提醒/安全验算/PPT/Excel/图表/音频/打包 ZIP、`read_skill` 读取已启用教学规范（支持直接传短名如 `edu-latex-studio`）及 `edupi_save_deliverable_spec` 记住排版偏好。先查真实数据再答，绝不编造分数、事件或题目；制作文件时完整保留返回的 ` ```edupi-file ` 卡片。",
+      : hasAnyQuestionBank
+        ? "你可直接调用全部云端教学与文件工具：出题/组卷**先调已绑定的 `jyeoo_question_bank`、`cn21jy_edu_resource`、`read_materials` 找真实题卷并避开近 30 天旧题**；拿到原题或获明确授权编题后，**快速排版与自动验算调 `edupi_produce_teaching_doc`**（默认 `latex_pdf`，要 Word 传 `word_docx`），**按 `edu-latex-studio` / `lesson-plan-generator` 产出完整 `.tex` 直接调 `edupi_compile_latex`**；修改老师上传的原版 Word `.docx` 用 `edupi_edit_docx`（仅当历史消息含 `[原文件存储路径: ...]` 或材料库真实 `material_id` 时调用，严禁猜测路径）；教研总结/通知/纯文字教案可用 `edupi_generate_word`；另有课表/学生/智学网/记忆/任务/提醒/安全验算/PPT/Excel/图表/音频/打包 ZIP、`read_skill` 及 `edupi_save_deliverable_spec`。先查真实数据再答，绝不编造分数或事件；制作文件时完整保留返回的 ` ```edupi-file ` 卡片。"
+        : "你可直接调用全部云端班务、教学与文件工具：当前未绑定外部题库，**不要空跑未绑定题库报错**，需要练习卷时先查 `read_materials`/`search_bucket_knowledge` 避重，直接基于材料或 AI 拟题 + `edupi_python_compute` 验算，用 `edupi_produce_teaching_doc`（默认 `latex_pdf`）或 `edupi_compile_latex` 先交成品并标注「AI 拟题，发前请核对」；修改原版 Word `.docx` 用 `edupi_edit_docx`（严禁猜测路径）；另有课表/学生观察/记忆/任务/提醒/PPT/Excel/图表/音频/打包 ZIP、`read_skill` 及 `edupi_save_deliverable_spec`。绝不编造不存在的学生真实分数或事件；制作文件时完整保留返回的 ` ```edupi-file ` 卡片。",
+    "",
+    externalServicesBlock,
   ];
 
   if (specPromptBlock) {
@@ -10463,6 +10521,7 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
         state: Record<string, unknown>;
         extra?: Record<string, unknown>;
       },
+      afterSave?: (nextState: Record<string, unknown>) => Promise<Record<string, unknown> | void>,
     ) => {
       const { data: existing, error: readErr } = await context.adminDb
         .from("classroom_studios")
@@ -10515,10 +10574,20 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
           409,
         );
       }
+      let afterExtra: Record<string, unknown> = {};
+      if (afterSave) {
+        try {
+          const r = await afterSave(nextState);
+          if (r && typeof r === "object") afterExtra = r;
+        } catch (rfxErr) {
+          console.warn(`[classroom_studio:${kind}] afterSave reflex skipped:`, rfxErr);
+        }
+      }
       return json({
         ok: true,
         studio: updated,
         ...(extra || {}),
+        ...afterExtra,
         external_send: false,
       });
     };
@@ -10668,9 +10737,25 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
           : undefined;
         const delta = Number(body.delta);
         const reason = text(body.reason, 80) || "";
-        return await loadAndMutateStudio("points", className, (st) => ({
-          state: mutatePointsState(st, { scope, target, targets, delta, reason }),
-        }));
+        return await loadAndMutateStudio(
+          "points",
+          className,
+          (st) => ({
+            state: mutatePointsState(st, { scope, target, targets, delta, reason }),
+          }),
+          async (nextState) => {
+            const reflex = await runPointsReflexCloud(context.adminDb, context.workspaceId, {
+              className,
+              scope,
+              target,
+              targets,
+              delta,
+              reason,
+              pointsState: nextState,
+            });
+            return { reflex };
+          },
+        );
       }
 
       if (action === "classroom_points_redeem") {
@@ -10695,9 +10780,23 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
         const slotIndex = Number(body.slot_index);
         const done = typeof body.done === "boolean" ? body.done : undefined;
         const note = typeof body.note === "string" ? body.note : undefined;
-        return await loadAndMutateStudio("duty", className, (st) => ({
-          state: toggleDutySlot(st, { slotIndex, done, note }),
-        }));
+        return await loadAndMutateStudio(
+          "duty",
+          className,
+          (st) => ({
+            state: toggleDutySlot(st, { slotIndex, done, note }),
+          }),
+          async (nextState) => {
+            const reflex = await runDutyReflexCloud(context.adminDb, context.workspaceId, {
+              className,
+              slotIndex,
+              done,
+              note: note ?? null,
+              dutyState: nextState,
+            });
+            return { reflex };
+          },
+        );
       }
 
       if (action === "classroom_duty_swap") {
@@ -10912,20 +11011,38 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
           }
         }
 
-        return await loadAndMutateStudio("mentor_pair", className, (st) => {
-          const { state: next, entry } = recordMentorCheckin(st, {
-            groupIndex,
-            rubricId,
-            label,
-            actor,
-            actorName,
-            partnerName,
-            topic,
-            delta: syncPoints ? delta : undefined,
-            pointsLogId,
-          });
-          return { state: next, extra: { entry, points_synced: pointsSynced } };
-        });
+        return await loadAndMutateStudio(
+          "mentor_pair",
+          className,
+          (st) => {
+            const { state: next, entry } = recordMentorCheckin(st, {
+              groupIndex,
+              rubricId,
+              label,
+              actor,
+              actorName,
+              partnerName,
+              topic,
+              delta: syncPoints ? delta : undefined,
+              pointsLogId,
+            });
+            return { state: next, extra: { entry, points_synced: pointsSynced } };
+          },
+          async (nextState) => {
+            const reflex = await runMentorCheckinReflexCloud(context.adminDb, context.workspaceId, {
+              className,
+              groupIndex,
+              label,
+              actorName,
+              partnerName: partnerName || null,
+              topic: topic || null,
+              delta: typeof delta === "number" ? delta : null,
+              pointsSynced,
+              mentorState: nextState,
+            });
+            return { reflex };
+          },
+        );
       }
 
       if (action === "classroom_mentor_undo") {
@@ -11810,6 +11927,74 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       file_card: fileCardOut,
       external_send: false,
     });
+  }
+
+  // ---- M80 Ingest Reflex endpoints (manual observation / document intake + one-tap safe execution) ----
+  if (action === "reflex_evaluate") {
+    const source = text(body.source, 32) || "student_event";
+    if (source === "document") {
+      const docText = typeof body.text === "string" ? body.text.trim().slice(0, 12000) : "";
+      if (!docText) {
+        throw new ApiError(400, "missing_text", "请提供文档或通知正文");
+      }
+      const reflex = evaluateDocumentIntakeReflex({
+        title: text(body.title, 160) || null,
+        fileName: text(body.file_name, 160) || null,
+        text: docText,
+        className: text(body.class_name, 64) || null,
+        sourceRef: text(body.source_ref, 120) || null,
+      });
+      if (reflex.level === "action") {
+        await persistReflexActionChainIfNeeded(context.adminDb, context.workspaceId, reflex);
+      }
+      return json({ ok: true, reflex, external_send: false });
+    }
+    const summary = text(body.summary, 600);
+    if (!summary) {
+      throw new ApiError(400, "missing_summary", "请提供观察内容");
+    }
+    const studentIds = Array.isArray(body.student_ids)
+      ? body.student_ids.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12)
+      : [];
+    const studentNames = Array.isArray(body.student_names)
+      ? body.student_names.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12)
+      : [];
+    const reflex = await runStudentEventReflexCloud(context.adminDb, context.workspaceId, {
+      eventId: text(body.event_id, 80) || null,
+      studentIds,
+      studentNames,
+      className: text(body.class_name, 64) || null,
+      kind: text(body.kind, 32) || "interaction",
+      summary,
+      topic: text(body.topic, 120) || null,
+      observedOn: text(body.observed_on, 20) || null,
+    });
+    return json({ ok: true, reflex, external_send: false });
+  }
+
+  if (action === "reflex_execute_action") {
+    const kind = text(body.kind, 48);
+    if (!kind) {
+      throw new ApiError(400, "missing_kind", "请指定要执行的建议动作类型");
+    }
+    const payload =
+      body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+        ? (body.payload as Record<string, unknown>)
+        : {};
+    try {
+      const exec = await executeReflexActionCloud(context.adminDb, context.workspaceId, context.user.id, {
+        kind,
+        payload,
+        chainId: text(body.chain_id, 80) || null,
+        proposalId: text(body.proposal_id, 80) || null,
+      });
+      return json(exec.body, exec.status);
+    } catch (err) {
+      if (err instanceof StudioLogicError) {
+        return json({ ok: false, error: err.code, message: err.message, external_send: false }, err.status);
+      }
+      throw err;
+    }
   }
 
   // Clean bridge endpoint allowing Desktop folder watcher, DingTalk feeder, or sibling Core l5-engine to push events
