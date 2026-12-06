@@ -108,19 +108,47 @@ export async function POST(request: Request) {
         triggerCruise: body.triggerCruise !== false,
       });
 
-      let cloudIngest: Record<string, unknown> = { ok: true, accepted: 0, filtered_noise: 0 };
+      let cloudIngest: Record<string, unknown> = { ok: true, accepted: 0, filtered_noise: 0, batches: 0 };
       if (allSignals.length > 0) {
-        const res = await callCloudL5MobileChat({
-          method: "POST",
-          body: {
-            action: "l5_ingest_signals",
-            signals: allSignals.map(toCloudL5Signal),
-            mark_source_synced: config.dingtalkEnabled && dtRes.auth.authenticated ? "both" : "desktop_folder",
-            auto_produce: body.autoProduce === true,
-          },
-          timeoutMs: 30_000,
-        });
-        cloudIngest = res.data;
+        const cloudSignals = allSignals.map(toCloudL5Signal);
+        const CLOUD_BATCH_LIMIT = 40;
+        let totalAccepted = 0;
+        let totalFiltered = 0;
+        let batches = 0;
+        let lastError: Record<string, unknown> | null = null;
+        for (let i = 0; i < cloudSignals.length; i += CLOUD_BATCH_LIMIT) {
+          const chunk = cloudSignals.slice(i, i + CLOUD_BATCH_LIMIT);
+          const isLast = i + CLOUD_BATCH_LIMIT >= cloudSignals.length;
+          const res = await callCloudL5MobileChat({
+            method: "POST",
+            body: {
+              action: "l5_ingest_signals",
+              signals: chunk,
+              mark_source_synced: config.dingtalkEnabled && dtRes.auth.authenticated ? "both" : "desktop_folder",
+              auto_produce: isLast && body.autoProduce === true,
+            },
+            timeoutMs: 30_000,
+          }).catch((err: unknown) => ({
+            connected: false,
+            workspaceId: null,
+            status: 503,
+            data: {
+              ok: false,
+              code: "cloud_transport_error",
+              error: err instanceof Error ? err.message : String(err),
+            } as Record<string, unknown>,
+          }));
+          batches += 1;
+          if (!res.connected || res.status >= 400 || res.data.ok === false) {
+            lastError = res.data;
+            break;
+          }
+          totalAccepted += typeof res.data.accepted === "number" ? res.data.accepted : 0;
+          totalFiltered += typeof res.data.filtered_noise === "number" ? res.data.filtered_noise : 0;
+        }
+        cloudIngest = lastError
+          ? { ...lastError, accepted: totalAccepted, filtered_noise: totalFiltered, batches }
+          : { ok: true, accepted: totalAccepted, filtered_noise: totalFiltered, batches };
       }
       return NextResponse.json({
         ok: true,
@@ -181,7 +209,16 @@ export async function POST(request: Request) {
             auto_produce: true,
           },
           timeoutMs: 30_000,
-        }),
+        }).catch((err: unknown) => ({
+          connected: false,
+          workspaceId: null,
+          status: 503,
+          data: {
+            ok: false,
+            code: "cloud_transport_error",
+            error: err instanceof Error ? err.message : String(err),
+          },
+        })),
       ]);
       if (!res.connected && localIngest.emitted > 0) {
         return NextResponse.json({

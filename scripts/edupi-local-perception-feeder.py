@@ -397,13 +397,14 @@ def scan_dingtalk(
 
 
 def resolve_l5_db_path(explicit: str | None = None) -> Path | None:
-    candidates: list[str] = []
+    explicit_candidates: list[str] = []
     if explicit and explicit.strip():
-        candidates.append(explicit.strip())
+        explicit_candidates.append(explicit.strip())
     env_state = os.environ.get("PI_DESKTOP_STATE_DIR", "").strip()
     if env_state:
-        candidates.append(str(Path(env_state) / "l5-engine" / "edupi-l5-engine.db"))
-    candidates.extend([DEFAULT_PACKAGED_L5_DB, DEFAULT_LEGACY_L5_DB])
+        explicit_candidates.append(str(Path(env_state) / "l5-engine" / "edupi-l5-engine.db"))
+    # Authoritative explicit selection: never silently fall back to another installed instance.
+    candidates = explicit_candidates if explicit_candidates else [DEFAULT_PACKAGED_L5_DB, DEFAULT_LEGACY_L5_DB]
     seen: set[str] = set()
     for raw in candidates:
         p = Path(raw).expanduser()
@@ -417,16 +418,17 @@ def resolve_l5_db_path(explicit: str | None = None) -> Path | None:
 
 
 def resolve_l5_endpoint_path(explicit: str | None = None) -> Path | None:
-    candidates: list[str] = []
+    explicit_candidates: list[str] = []
     if explicit and explicit.strip():
-        candidates.append(explicit.strip())
+        explicit_candidates.append(explicit.strip())
     env_ep = os.environ.get("EDUPI_L5_ENDPOINT_FILE", "").strip()
     if env_ep:
-        candidates.append(env_ep)
+        explicit_candidates.append(env_ep)
     env_state = os.environ.get("PI_DESKTOP_STATE_DIR", "").strip()
     if env_state:
-        candidates.append(str(Path(env_state) / "l5-engine" / "daemon-endpoint.json"))
-    candidates.extend([DEFAULT_PACKAGED_L5_ENDPOINT, DEFAULT_LEGACY_L5_ENDPOINT])
+        explicit_candidates.append(str(Path(env_state) / "l5-engine" / "daemon-endpoint.json"))
+    # Authoritative explicit selection: never silently fall back to the normal app's live endpoint.
+    candidates = explicit_candidates if explicit_candidates else [DEFAULT_PACKAGED_L5_ENDPOINT, DEFAULT_LEGACY_L5_ENDPOINT]
     seen: set[str] = set()
     for raw in candidates:
         p = Path(raw).expanduser()
@@ -720,11 +722,11 @@ def scan_zhixue_cache(data_root: str | None = None, max_items: int = 6) -> tuple
             "source_ref": f"zx_store:{ref_key}",
             "title": f"智学网学情缓存：{cls_name}（{month or '最近同步'}）",
             "summary": " · ".join(parts)[:300],
-            "due_date": as_of,
+            "due_date": None,
             "priority": 77,
             "action_kind": "exam_review",
             "deliverable_format": "latex_pdf",
-            "raw_context": {"provider": "zhixue_cache", "kind": "zhixue_store", "month": month, "built_at": built_at, "offline_cache": True},
+            "raw_context": {"provider": "zhixue_cache", "kind": "zhixue_store", "month": month, "built_at": built_at, "as_of_date": as_of, "offline_cache": True},
         })
 
     ins_p = root / ".edupi" / "memory" / "zhixue_insights.json"
@@ -742,11 +744,11 @@ def scan_zhixue_cache(data_root: str | None = None, max_items: int = 6) -> tuple
                 "source_ref": f"zx_insights:{ref_key}",
                 "title": f"智学网缓存洞察：{len(items)} 条学情观察（{month or '最近同步'}）",
                 "summary": f"来源：本地 zhixue_insights.json（免扫码离线聚合，不含明细姓名）· 共 {len(items)} 条待 L5 巡航结合教情处理",
-                "due_date": as_of,
+                "due_date": None,
                 "priority": 75,
                 "action_kind": "exam_review",
                 "deliverable_format": "latex_pdf",
-                "raw_context": {"provider": "zhixue_cache", "kind": "zhixue_insights", "count": len(items), "month": month, "built_at": built_at, "offline_cache": True},
+                "raw_context": {"provider": "zhixue_cache", "kind": "zhixue_insights", "count": len(items), "month": month, "built_at": built_at, "as_of_date": as_of, "offline_cache": True},
             })
 
     snap_p = root / ".edupi" / "zhixue" / "sync-snapshot.json"
@@ -766,11 +768,11 @@ def scan_zhixue_cache(data_root: str | None = None, max_items: int = 6) -> tuple
             "source_ref": f"zx_snap:{ref_key}",
             "title": f"智学网作业快照：{cls_prefix}{len(reports)} 份报告 / {len(students)} 人",
             "summary": f"来源：本地 sync-snapshot.json · 同步时间 {as_of or '未知'}",
-            "due_date": as_of,
+            "due_date": None,
             "priority": 78,
             "action_kind": "class_prep",
             "deliverable_format": "latex_pdf",
-            "raw_context": {"provider": "zhixue_cache", "kind": "sync_snapshot", "reports": len(reports), "students": len(students), "synced_at": synced_at, "offline_cache": True},
+            "raw_context": {"provider": "zhixue_cache", "kind": "sync_snapshot", "class_name": cls_name or None, "reports": len(reports), "students": len(students), "synced_at": synced_at, "as_of_date": as_of, "offline_cache": True},
         })
 
     return (stats["store_loaded"] or stats["insights_count"] > 0 or stats["snapshot_loaded"]), out[:max_items], stats
