@@ -615,15 +615,16 @@ export function parseFeishuChatMessages(
     }
     bodyText = bodyText.replace(/@_user_\d+\s*/gu, "").trim();
     if (bodyText.length < 4 || NOISE_RE.test(bodyText)) continue;
-    const dt = formatEpochSecondsOrMs(msg.create_time);
+    const created = formatEpochSecondsOrMs(msg.create_time);
+    const extractedDue = extractL5DueDate(bodyText) ?? null;
     const label = (chatName || "飞书群").slice(0, 24);
     out.push({
       source_kind: "feishu",
       source_ref: `lark_msg:${mid.slice(0, 40)}`,
       title: `飞书群消息（${label}）：${bodyText.slice(0, 44)}`.slice(0, 96),
       summary: bodyText.slice(0, 280),
-      due_date: extractL5DueDate(bodyText) ?? dt.date,
-      due_time: dt.time,
+      due_date: extractedDue,
+      due_time: null,
       priority: ACTIONABLE_DOC_RE.test(bodyText) ? 80 : 74,
       action_kind: inferActionKind(bodyText),
       deliverable_format: inferFormat(bodyText),
@@ -632,6 +633,8 @@ export function parseFeishuChatMessages(
         kind: "feishu_im",
         chat_id: chatId.slice(0, 40),
         message_id: mid.slice(0, 40),
+        created_date: created.date,
+        created_time: created.time,
       },
     });
     if (out.length >= maxItems) break;
@@ -830,12 +833,23 @@ export function collectZhixueCacheSignals(dataRoot?: string, maxItems = 6): {
   const snap = readJsonNoFollow(path.join(root, ".edupi", "zhixue", "sync-snapshot.json"));
   if (snap && signals.length < maxItems) {
     stats.snapshotLoaded = true;
+    const snapCfg = asPlainObject(snap.config);
     const syncedAt = String(snap.syncedAt || snap.synced_at || snap.updatedAt || "");
     const asOf = formatBeijingDateTime(syncedAt).date;
-    const month = String(snap.month || "").slice(0, 16);
-    const className = String(snap.className || snap.class_name || "当前班级").slice(0, 24);
-    const reportCount = typeof snap.reportCount === "number" ? snap.reportCount : undefined;
-    const studentCount = typeof snap.studentCount === "number" ? snap.studentCount : undefined;
+    const month = String(snap.month || snapCfg?.month || "").slice(0, 16);
+    const className = String(
+      snapCfg?.className || snapCfg?.class_name || snap.className || snap.class_name || "当前班级"
+    ).slice(0, 24);
+    const reportCount = Array.isArray(snap.reports)
+      ? snap.reports.length
+      : typeof snap.reportCount === "number"
+        ? snap.reportCount
+        : undefined;
+    const studentCount = Array.isArray(snap.students)
+      ? snap.students.length
+      : typeof snap.studentCount === "number"
+        ? snap.studentCount
+        : undefined;
     const parts = [`智学网同步快照（离线）：${className}`];
     if (month) parts.push(`月份 ${month}`);
     if (reportCount !== undefined) parts.push(`报告 ${reportCount} 份`);

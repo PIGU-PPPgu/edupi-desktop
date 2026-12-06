@@ -600,7 +600,9 @@ def parse_feishu_chat_messages(
         body_text = re.sub(r"@_user_\d+\s*", "", body_text).strip()
         if len(body_text) < 4:
             continue
-        due_str, _ = parse_epoch_or_iso_date(msg.get("create_time"))
+        created_str, _ = parse_epoch_or_iso_date(msg.get("create_time"))
+        m_due = re.search(r"\b(20\d{2})[-/](\d{2})[-/](\d{2})\b", body_text)
+        due_str = f"{m_due.group(1)}-{m_due.group(2)}-{m_due.group(3)}" if m_due else None
         action_kind, prio = "followup", 74
         for kw, ak, pr in ACTION_HINTS:
             if kw in body_text:
@@ -616,7 +618,7 @@ def parse_feishu_chat_messages(
             "priority": prio,
             "action_kind": action_kind,
             "deliverable_format": "word_docx" if action_kind == "submit_file" else "latex_pdf",
-            "raw_context": {"provider": "feishu", "kind": "feishu_im", "chat_id": chat_id[:40], "message_id": mid[:40]},
+            "raw_context": {"provider": "feishu", "kind": "feishu_im", "chat_id": chat_id[:40], "message_id": mid[:40], "created_date": created_str},
         })
         if len(out) >= max_items:
             break
@@ -751,15 +753,18 @@ def scan_zhixue_cache(data_root: str | None = None, max_items: int = 6) -> tuple
     snap = _read_json_nofollow(snap_p) if snap_p.is_file() else None
     if isinstance(snap, dict) and len(out) < max_items:
         stats["snapshot_loaded"] = True
+        snap_cfg = snap.get("config") if isinstance(snap.get("config"), dict) else {}
         synced_at = str(snap.get("synced_at") or snap.get("syncedAt") or "")
         as_of, _ = parse_epoch_or_iso_date(synced_at)
+        cls_name = str(snap_cfg.get("className") or snap_cfg.get("class_name") or snap.get("className") or snap.get("class_name") or "")[:24]
         reports = snap.get("reports") if isinstance(snap.get("reports"), list) else []
         students = snap.get("students") if isinstance(snap.get("students"), list) else []
-        ref_key = hashlib.sha256(f"snap:{synced_at}:{len(reports)}:{len(students)}".encode()).hexdigest()[:16]
+        ref_key = hashlib.sha256(f"snap:{cls_name}:{synced_at}:{len(reports)}:{len(students)}".encode()).hexdigest()[:16]
+        cls_prefix = f"{cls_name} · " if cls_name else ""
         out.append({
             "source_kind": "zhixue",
             "source_ref": f"zx_snap:{ref_key}",
-            "title": f"智学网作业快照：{len(reports)} 份报告 / {len(students)} 人",
+            "title": f"智学网作业快照：{cls_prefix}{len(reports)} 份报告 / {len(students)} 人",
             "summary": f"来源：本地 sync-snapshot.json · 同步时间 {as_of or '未知'}",
             "due_date": as_of,
             "priority": 78,

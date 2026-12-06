@@ -186,6 +186,8 @@ export async function POST(request: Request) {
       if (!res.connected && localIngest.emitted > 0) {
         return NextResponse.json({
           ok: true,
+          accepted: localIngest.emitted,
+          filtered_noise: 0,
           localOnly: true,
           localIngest,
           cloudIngest: res.data,
