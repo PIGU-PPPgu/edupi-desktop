@@ -651,7 +651,9 @@ export async function collectFeishuSignals(lookbackHours = 72, maxChats = 6): Pr
   if (!auth.authenticated) {
     return { auth, signals: [], scanned: { chats: 0, messages: 0, tasks: 0, events: 0 } };
   }
-  const signals: L5CollectedSignal[] = [];
+  const msgSignals: L5CollectedSignal[] = [];
+  let taskSignals: L5CollectedSignal[] = [];
+  let calSignals: L5CollectedSignal[] = [];
   const scanned = { chats: 0, messages: 0, tasks: 0, events: 0 };
 
   if (auth.botAvailable) {
@@ -692,7 +694,7 @@ export async function collectFeishuSignals(lookbackHours = 72, maxChats = 6): Pr
         );
         const parsed = parseFeishuChatMessages(cid, cname, msgsRes, 4);
         scanned.messages += parsed.length;
-        signals.push(...parsed);
+        msgSignals.push(...parsed);
       }
     }
   }
@@ -702,14 +704,26 @@ export async function collectFeishuSignals(lookbackHours = 72, maxChats = 6): Pr
       runLarkJson(["task", "+get-my-tasks"], { timeoutMs: 10_000, appendFormatJson: true }),
       runLarkJson(["calendar", "+agenda"], { timeoutMs: 10_000, appendFormatJson: true }),
     ]);
-    const taskSigs = parseFeishuTaskPayload(tasksRes, 10);
-    const calSigs = parseFeishuCalendarPayload(calRes, 8);
-    scanned.tasks = taskSigs.length;
-    scanned.events = calSigs.length;
-    signals.push(...taskSigs, ...calSigs);
+    taskSignals = parseFeishuTaskPayload(tasksRes, 10);
+    calSignals = parseFeishuCalendarPayload(calRes, 8);
+    scanned.tasks = taskSignals.length;
+    scanned.events = calSignals.length;
   }
 
-  return { auth, signals: signals.slice(0, 15), scanned };
+  // Reserve capacity per source (tasks 6, calendar 4, chat messages 5), then backfill up to 15
+  // prioritizing actionable tasks and upcoming calendar events so busy chats never starve them.
+  const MAX_FEISHU_SIGNALS = 15;
+  const reservedTasks = taskSignals.slice(0, 6);
+  const reservedCal = calSignals.slice(0, 4);
+  const reservedMsgs = msgSignals.slice(0, 5);
+  const leftover = [
+    ...taskSignals.slice(6),
+    ...calSignals.slice(4),
+    ...msgSignals.slice(5),
+  ];
+  const signals = [...reservedTasks, ...reservedCal, ...reservedMsgs, ...leftover].slice(0, MAX_FEISHU_SIGNALS);
+
+  return { auth, signals, scanned };
 }
 
 function readJsonNoFollow(filePath: string, maxBytes = 8 * 1024 * 1024): Record<string, unknown> | null {
