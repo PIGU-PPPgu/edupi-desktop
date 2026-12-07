@@ -64,6 +64,14 @@ import {
 } from "./bucket-spaces.ts";
 import { normalizeClientErrorPayload } from "./client-errors.ts";
 import {
+  commitBatchHomeroomIntakeCloud,
+  enrichBatchIntakeWithLlmFallback,
+  parseBatchHomeroomIntake,
+  type BatchDutySlotHint,
+  type BatchIntakeDraftItem,
+  type BatchRosterStudent,
+} from "./batch-intake.ts";
+import {
   appendHomeworkEvidenceToComments,
   applyHomeworkPointsBatch,
   buildHomeworkActionProposals,
@@ -215,6 +223,7 @@ import {
   applyL5DeliverableAction,
   applyL5SignalAction,
   buildAndProduceL5MorningDesk,
+  convertL5SignalToTask,
   getL5MorningDeskState,
   ingestL5Signals,
   readL5DeskSettings,
@@ -9287,6 +9296,25 @@ async function handlePost(request: Request): Promise<Response> {
     return json({ ...res, external_send: false });
   }
 
+  if (action === "l5_signal_to_task") {
+    const title = text(body.title, 120);
+    if (!title) {
+      throw new ApiError(400, "missing_title", "请提供要转入待办的标题");
+    }
+    const res = await convertL5SignalToTask({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      signalId: text(body.signal_id, 120) || null,
+      alertId: text(body.alert_id, 160) || null,
+      title,
+      dueDate: text(body.due_date, 16) || null,
+      note: typeof body.note === "string" ? body.note.trim().slice(0, 400) : null,
+      markDone: body.mark_done === true,
+      briefDate: text(body.brief_date, 16) || undefined,
+    });
+    return json(res);
+  }
+
   if (action === "l5_update_settings") {
     const saved = await saveL5DeskSettings(context.adminDb, context.workspaceId, {
       ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
@@ -12046,6 +12074,136 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       }
       throw err;
     }
+  }
+
+  // ---- M82-A Batch multi-intent homeroom intake (text / voice_asr transcript -> preview -> commit + reflex) ----
+  if (action === "batch_intake_parse") {
+    const rawText = typeof body.text === "string" ? body.text.trim().slice(0, 2000) : "";
+    if (!rawText) {
+      throw new ApiError(400, "missing_text", "请先输入或说出要记录的班务内容");
+    }
+    const defaultClassName = text(body.default_class_name, 64) || null;
+    const useLlmFallback = body.use_llm_fallback === true;
+
+    const [rosterRes, studioRes, uiCfgRes] = await Promise.all([
+      context.adminDb
+        .from("student_profiles")
+        .select("student_id,name,class_name")
+        .eq("workspace_id", context.workspaceId)
+        .is("deleted_at", null)
+        .limit(400),
+      context.adminDb
+        .from("classroom_studios")
+        .select("class_name,kind,state_json")
+        .eq("workspace_id", context.workspaceId)
+        .in("kind", ["points", "duty"])
+        .limit(40),
+      context.adminDb
+        .from("workspace_ui_config")
+        .select("config_json")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+    ]);
+
+    const roster: BatchRosterStudent[] = Array.isArray(rosterRes.data)
+      ? (rosterRes.data as BatchRosterStudent[])
+      : [];
+    const groupNamesByClass: Record<string, string[]> = {};
+    const dutySlots: BatchDutySlotHint[] = [];
+
+    for (const row of (studioRes.data || []) as Array<{
+      class_name?: string;
+      kind?: string;
+      state_json?: Record<string, unknown>;
+    }>) {
+      const cls = String(row.class_name || "").trim();
+      if (!cls || !row.state_json) continue;
+      if (row.kind === "points" && Array.isArray(row.state_json.students)) {
+        const gs = new Set<string>();
+        for (const st of row.state_json.students as Array<{ group?: string }>) {
+          const g = String(st?.group || "").trim();
+          if (g) gs.add(g);
+        }
+        if (gs.size > 0) groupNamesByClass[cls] = Array.from(gs);
+      }
+      if (row.kind === "duty" && Array.isArray(row.state_json.slots)) {
+        (row.state_json.slots as Array<{ date?: string; unit?: string; done?: boolean; note?: string }>).forEach(
+          (sl, idx) => {
+            const dt = String(sl?.date || "").trim();
+            if (/^\d{4}-\d{2}-\d{2}$/u.test(dt)) {
+              dutySlots.push({
+                class_name: cls,
+                slot_index: idx,
+                date: dt,
+                unit: typeof sl.unit === "string" ? sl.unit : undefined,
+                done: Boolean(sl.done),
+                note: typeof sl.note === "string" ? sl.note : undefined,
+              });
+            }
+          },
+        );
+      }
+    }
+
+    const uiCfg = normalizeWorkspaceUiConfig(uiCfgRes.data?.config_json);
+    const mentorEnabled = uiCfg.enabled_modules?.mentor_pair === true;
+    const todayIso = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+
+    let parsed = parseBatchHomeroomIntake({
+      text: rawText,
+      roster,
+      defaultClassName,
+      nowIso: todayIso,
+      groupNamesByClass,
+      dutySlots,
+      mentorEnabled,
+    });
+
+    if (useLlmFallback && parsed.unparsed_clauses.some((c) => c.length >= 6)) {
+      try {
+        const cloudCfg = await resolveCloudLlmConfig(
+          context.adminDb,
+          context.workspaceId,
+          context.user.email,
+        );
+        if (cloudCfg?.apiKey) {
+          parsed = await enrichBatchIntakeWithLlmFallback({
+            baseResult: parsed,
+            roster,
+            defaultClassName,
+            nowIso: todayIso,
+            cloudCfg: {
+              baseUrl: cloudCfg.baseUrl,
+              apiKey: cloudCfg.apiKey,
+              modelId: cloudCfg.modelId,
+            },
+          });
+        }
+      } catch {
+        // Keep deterministic result on optional fallback failure
+      }
+    }
+
+    const availableClasses = Array.from(
+      new Set(roster.map((s) => (s.class_name ? s.class_name.trim() : "")).filter(Boolean)),
+    );
+    return json({ ...parsed, available_classes: availableClasses });
+  }
+
+  if (action === "batch_intake_commit") {
+    if (!Array.isArray(body.items) || body.items.length === 0) {
+      throw new ApiError(400, "missing_items", "请至少勾选一条要写入的记录");
+    }
+    const items = body.items.slice(0, 20) as BatchIntakeDraftItem[];
+    const idempotencyKey = text(body.idempotency_key, 64) || null;
+    const out = await commitBatchHomeroomIntakeCloud({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      items,
+      idempotencyKey,
+    });
+    return json(out);
   }
 
   // Clean bridge endpoint allowing Desktop folder watcher, DingTalk feeder, or sibling Core l5-engine to push events

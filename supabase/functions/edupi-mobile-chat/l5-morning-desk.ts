@@ -13,6 +13,10 @@ import {
 import { getBeijingNowParts, type CloudLlmConfigLike } from "./l4-engine.ts";
 import type { AdminDb } from "./l4-perception.ts";
 import {
+  buildL5SignalActionKit,
+  type L5ActionKit,
+} from "./l5-action-kits.ts";
+import {
   appendUniqueStrings,
   extractDismissedBriefState,
   extractTimelineSignalId,
@@ -109,6 +113,7 @@ export interface L5HighValueAlert {
   fact: string;
   action_label: string;
   action_prompt: string;
+  action_kit?: L5ActionKit;
 }
 
 export interface L5DeskSettings {
@@ -648,7 +653,7 @@ export async function getL5MorningDeskState(params: {
 }): Promise<{
   settings: L5DeskSettings;
   brief: L5MorningBrief | null;
-  pending_signals: L5SignalRow[];
+  pending_signals: Array<L5SignalRow & { action_kit?: L5ActionKit }>;
 }> {
   const { adminDb, workspaceId, signUrlFn } = params;
   const bj = getBeijingNowParts();
@@ -719,6 +724,33 @@ export async function getL5MorningDeskState(params: {
       })),
     );
 
+    const signalMap = new Map<string, L5SignalRow>(
+      activeSignals.map((s) => [s.signal_id, s]),
+    );
+    const enrichedAlerts: L5HighValueAlert[] = reconciled.visibleAlerts.map((al) => {
+      const resolvedSid =
+        al.signal_id || resolveLegacyAlertSignalId(al.id, activeSignals) || null;
+      const linked = resolvedSid ? signalMap.get(resolvedSid) : undefined;
+      return {
+        ...al,
+        ...(resolvedSid && !al.signal_id ? { signal_id: resolvedSid } : {}),
+        action_kit: buildL5SignalActionKit({
+          signal_id: linked?.signal_id ?? resolvedSid,
+          source_kind: al.source_kind,
+          title: linked?.title || al.title,
+          summary: linked?.summary || al.fact,
+          due_date: linked?.due_date ?? null,
+          due_time: linked?.due_time ?? null,
+          action_kind: linked?.action_kind ?? null,
+          raw_context_json:
+            linked?.raw_context_json && typeof linked.raw_context_json === "object"
+              ? (linked.raw_context_json as Record<string, unknown>)
+              : null,
+          todayIso: bj.isoDate,
+        }),
+      };
+    });
+
     brief = {
       brief_id: String(rawBrief.brief_id || ""),
       workspace_id: workspaceId,
@@ -726,7 +758,7 @@ export async function getL5MorningDeskState(params: {
       headline: reconciled.headline,
       timeline: reconciled.visibleTimeline,
       deliverables: hydratedDeliverables,
-      alerts: reconciled.visibleAlerts,
+      alerts: enrichedAlerts,
       sources: {
         dingtalk_signals: reconciled.dingtalkSignalsCount,
         timetable_today_slots: Number(src.timetable_today_slots || 0),
@@ -742,10 +774,30 @@ export async function getL5MorningDeskState(params: {
     };
   }
 
+  const enrichedPending = activeSignals
+    .filter((s) => !handledSignalIds.has(s.signal_id))
+    .map((s) => ({
+      ...s,
+      action_kit: buildL5SignalActionKit({
+        signal_id: s.signal_id,
+        source_kind: s.source_kind,
+        title: s.title,
+        summary: s.summary,
+        due_date: s.due_date,
+        due_time: s.due_time,
+        action_kind: s.action_kind,
+        raw_context_json:
+          s.raw_context_json && typeof s.raw_context_json === "object"
+            ? (s.raw_context_json as Record<string, unknown>)
+            : null,
+        todayIso: bj.isoDate,
+      }),
+    }));
+
   return {
     settings,
     brief,
-    pending_signals: activeSignals.filter((s) => !handledSignalIds.has(s.signal_id)),
+    pending_signals: enrichedPending,
   };
 }
 
@@ -1937,5 +1989,139 @@ export async function applyL5SignalAction(params: {
     ok: true,
     updated_count: touchedIds.length,
     headline: reconciled.headline,
+  };
+}
+
+/**
+ * M82-B: Idempotently convert an L5 alert or pending signal into a workspace task,
+ * optionally marking the source alert/signal done and recomputing today's headline.
+ */
+export async function convertL5SignalToTask(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  signalId?: string | null;
+  alertId?: string | null;
+  title: string;
+  dueDate?: string | null;
+  note?: string | null;
+  markDone?: boolean;
+  briefDate?: string;
+}): Promise<{
+  ok: true;
+  task_id: string;
+  created: boolean;
+  deduped: boolean;
+  headline: string | null;
+  external_send: false;
+}> {
+  const { adminDb, workspaceId } = params;
+  const bj = getBeijingNowParts();
+  const title = String(params.title || "").trim().slice(0, 120);
+  if (!title) {
+    throw new Error("请提供待办标题");
+  }
+  const cleanSignalId = String(params.signalId || "").trim() || null;
+  const cleanAlertId = String(params.alertId || "").trim() || null;
+  const rawDue = String(params.dueDate || "").trim();
+  const dueDate = /^\d{4}-\d{2}-\d{2}$/u.test(rawDue) ? rawDue : bj.isoDate;
+  const note = String(params.note || "").trim().slice(0, 400);
+
+  let effectiveSignalId = cleanSignalId;
+  if (!effectiveSignalId && cleanAlertId) {
+    const { data: openSigs } = await adminDb
+      .from("l5_signal_inbox")
+      .select("signal_id")
+      .eq("workspace_id", workspaceId)
+      .in("status", ["pending", "producing", "ready"])
+      .limit(120);
+    if (Array.isArray(openSigs)) {
+      effectiveSignalId = resolveLegacyAlertSignalId(
+        cleanAlertId,
+        openSigs as Array<{ signal_id: string }>,
+      );
+    }
+  }
+
+  const dedupeSeed = effectiveSignalId || cleanAlertId || title;
+  const taskId = `tsk-l5-${stableBriefHash(`${workspaceId}:${dedupeSeed}`)}`;
+
+  const { data: existingTask } = await adminDb
+    .from("tasks")
+    .select("task_id")
+    .eq("workspace_id", workspaceId)
+    .eq("task_id", taskId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  let created = false;
+  let deduped = false;
+  if (existingTask) {
+    deduped = true;
+  } else {
+    const { error: insErr } = await adminDb.from("tasks").insert({
+      workspace_id: workspaceId,
+      task_id: taskId,
+      title,
+      due_date: dueDate,
+      note,
+      stage: "todo",
+      status: "planned",
+      revision: 1,
+      task: {
+        task_id: taskId,
+        title,
+        due_date: dueDate,
+        note,
+        stage: "todo",
+        source: "l5_signal_kit",
+        signal_id: effectiveSignalId,
+        alert_id: cleanAlertId,
+      },
+      external_send: false,
+    });
+    if (insErr) {
+      // Handle race condition on duplicate PK gracefully
+      if (/duplicate key|23505/iu.test(String(insErr.message || ""))) {
+        deduped = true;
+      } else {
+        throw new Error(`创建待办失败：${insErr.message}`);
+      }
+    } else {
+      created = true;
+    }
+  }
+
+  let headline: string | null = null;
+  if (params.markDone === true) {
+    if (cleanAlertId) {
+      const res = await applyL5AlertAction({
+        adminDb,
+        workspaceId,
+        targetKind: "alert",
+        targetId: cleanAlertId,
+        signalId: effectiveSignalId,
+        statusAction: "done",
+        briefDate: params.briefDate,
+      });
+      headline = res.headline;
+    } else if (effectiveSignalId) {
+      const res = await applyL5SignalAction({
+        adminDb,
+        workspaceId,
+        signalIds: [effectiveSignalId],
+        statusAction: "done",
+        briefDate: params.briefDate,
+      });
+      headline = res.headline;
+    }
+  }
+
+  return {
+    ok: true,
+    task_id: taskId,
+    created,
+    deduped,
+    headline,
+    external_send: false,
   };
 }

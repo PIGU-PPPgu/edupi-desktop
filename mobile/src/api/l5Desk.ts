@@ -117,6 +117,24 @@ export interface L5ReadyDeliverable {
   download_url?: string | null;
 }
 
+export interface L5ActionKit {
+  kind: 'school_notice' | 'file_submit' | 'class_prep' | 'exam_review' | 'overdue_followup';
+  audience: 'teacher_self' | 'parents_group' | 'students';
+  audience_label: string;
+  deadline_label: string | null;
+  is_overdue: boolean;
+  deliverables: string[];
+  checklist: string[];
+  draft_title: string | null;
+  draft_text: string | null;
+  task_preset: {
+    title: string;
+    due_date: string;
+    note: string;
+  };
+  external_send: false;
+}
+
 export interface L5HighValueAlert {
   id: string;
   signal_id?: string | null;
@@ -129,6 +147,7 @@ export interface L5HighValueAlert {
   fact: string;
   action_label: string;
   action_prompt: string;
+  action_kit?: L5ActionKit;
 }
 
 export interface L5DeskSettings {
@@ -182,6 +201,7 @@ export interface L5MorningDeskResponse {
     due_date: string | null;
     due_time: string | null;
     status: string;
+    action_kit?: L5ActionKit;
   }[];
 }
 
@@ -298,6 +318,49 @@ export async function actOnL5Signals(
       ...(params.clearAllPending ? { clear_all_pending: true } : {}),
       ...(params.sourceKind ? { source_kind: params.sourceKind } : {}),
       status_action: params.statusAction || 'done',
+      ...(params.briefDate ? { brief_date: params.briefDate } : {}),
+    },
+    timeoutMs: 20_000,
+  });
+}
+
+export async function convertL5SignalToTask(
+  workspaceId: string,
+  params: {
+    signalId?: string | null;
+    alertId?: string | null;
+    title: string;
+    dueDate?: string | null;
+    note?: string | null;
+    markDone?: boolean;
+    briefDate?: string;
+  },
+): Promise<{
+  ok: boolean;
+  task_id: string;
+  created: boolean;
+  deduped: boolean;
+  headline: string | null;
+  external_send: false;
+}> {
+  return requestL5<{
+    ok: boolean;
+    task_id: string;
+    created: boolean;
+    deduped: boolean;
+    headline: string | null;
+    external_send: false;
+  }>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'l5_signal_to_task',
+      ...(params.signalId ? { signal_id: params.signalId } : {}),
+      ...(params.alertId ? { alert_id: params.alertId } : {}),
+      title: params.title,
+      ...(params.dueDate ? { due_date: params.dueDate } : {}),
+      ...(params.note ? { note: params.note } : {}),
+      mark_done: params.markDone === true,
       ...(params.briefDate ? { brief_date: params.briefDate } : {}),
     },
     timeoutMs: 20_000,

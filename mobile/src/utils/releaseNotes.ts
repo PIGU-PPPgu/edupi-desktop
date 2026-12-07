@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 68;
+  return 69;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 69,
+    version: '1.0.0',
+    date: '2026-12-07',
+    title: '一句话/语音拆解多条班务录入上线，钉钉与文件提醒直接附带代办成品',
+    summary:
+      '首页「+ 速记」新增「一句话记多件事」，支持打字或语音一次拆成学生观察、积分、值日替班、师徒打卡与截稿待办并联动建议卡；同时为首页钉钉、电脑文件夹与智学网提醒补齐展开式代办成品（核对要点、受众区分草稿与幂等一键转待办）。',
+    highlights: [
+      {
+        icon: 'sparkles',
+        title: '一句话 / 语音同时记多件班务',
+        desc: '在首页「+ 速记」顶部进入，说或写一句口语即可毫秒级拆成观察、加减分（支持「各扣 1 分」与小组分）、值日替班、师徒打卡与截稿待办；预览卡可勾选、微调分值，跨班同名会提示先选班级绝不串档。',
+      },
+      {
+        icon: 'lightbulb',
+        title: '写入即联动换座与家长草稿建议',
+        desc: '确认写入后自动串联班务联想，遇到同桌连续讲话、连续扣分或值日缺席会立即弹出建议卡，可直接一键换座、建复查待办、存评语素材或复制草稿（仅复制，不自动发送）。',
+      },
+      {
+        icon: 'doc.text.magnifyingglass',
+        title: '钉钉与文件提醒展开即用代办成品',
+        desc: '点开首页提醒或「待准备」列表中的条目，即可查看截止/逾期标签、1–3 条核对要点与按受众区分的草稿（区分教师自办回复附言与家长群通知），支持复制草稿、幂等「转待办并完成」与按来源筛选。',
+      },
+    ],
+  },
   {
     build_number: 68,
     version: '1.0.0',

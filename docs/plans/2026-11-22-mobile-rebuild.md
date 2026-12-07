@@ -2130,6 +2130,29 @@
   - 桌面端页面交互与完整 `lib/edupi-l5-bridge.test.mjs` / 根 `tsc --noEmit` 因当前独立 worktree 未安装根 `node_modules` 未直接运行；合入 `main` 后需在主目录执行 `git pull` 以同时激活 LaunchAgent `com.edupi.perception-feeder` 的新版去重逻辑。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
+### M82（A+B）：一句话/语音多条班务拆解 × 提醒代办成品（2026-12-07）
+- **状态**：**服务端全部改动（`batch-intake.ts`、`l5-action-kits.ts`、`l5-morning-desk.ts`、`index.ts`）已部署上线 WorkClaw 并通过 `10/10` 隔离 QA 端到端实测（零数据库迁移）；iOS TestFlight `EduPi 1.0.0 (69)` 已归档校验上传、登记 WorkClaw `edupi.app_releases` 并清理 `951 MB` 临时构建产物，待 Apple 处理完成后在实体 iPhone 上覆盖安装验收**。
+- **改动清单（共 16 个文件，含版本与文档）**：
+  - **M82-A 云端（`batch-intake.ts`、`index.ts`）**：新增零模型调用的确定性中文班务分句与多意图拆解模块，支持 5 类子项（`student_event`、`points`、`duty_substitute`、`mentor_checkin`、`task`），含口语星期/时间解析、中文小数字解析、长姓名优先防前缀误命中、可选 LLM 兜底补全（严格过真实花名册二次校验）、**跨班同名强制待确认消歧与提交拦截**（绝不静默串档）、缺失值日槽位自动降级转待办；在 `index.ts` 注册鉴权隔离接口 `batch_intake_parse` 与 `batch_intake_commit`（支持 `idempotency_key` 幂等防重，写入后自动串联 M80 反射引擎返回换座/待办/评语素材/家长草稿建议，强制 `external_send: false`）。
+  - **M82-A 移动端（`mobile/src/api/batchIntake.ts`、`mobile/src/api/index.ts`、`mobile/src/components/QuickBatchIntakeSheet.tsx`、`mobile/src/app/(tabs)/index.tsx`）**：新增「一句话记多件事」弹窗（挂入首页「`+ 速记`」首位），支持打字与 16kHz WAV 原生录音转写（复用 `transcribeVoiceAsr`）、勾选/取消、积分 `−/+` 微调、跨班同名内联选班胶囊、通知草稿一键复制（标注不自动发送）、写入结果回执与内联 `ReflexSuggestionCard`。
+  - **M82-B 云端（`l5-action-kits.ts`、`l5-morning-desk.ts`、`index.ts`）**：新增确定性 `buildL5SignalActionKit`，在 `getL5MorningDeskState` 实时为每条 `alert` 与 `pending_signal` 附加 `action_kit`（实时截止/逾期天数标签、区分 `teacher_self` / `parents_group` / `students` 避免将教师自填表误写成家长群通知、1–3 条核对要点、受众专属仅复制草稿、转待办预设，`external_send: false`）；新增幂等 `convertL5SignalToTask` 并在 `index.ts` 注册 `l5_signal_to_task`（按 `workspace_id + signal_id/alert_id` 生成确定性 `tsk-l5-*` 防重复建单，支持 `mark_done: true` 同步消掉提醒并重算标题）。
+  - **M82-B 双端 UI（`mobile/src/api/l5Desk.ts`、`mobile/src/components/L5MorningDeskSection.tsx`、`components/EduPiL5MorningDesk.tsx`、`app/api/edupi/l5-desk/route.ts`）**：移动端提醒行与「待处理提醒」弹窗支持点击展开代办成品（复制草稿 / 幂等转待办并完成 / 一键已处理），弹窗顶部新增来源筛选胶囊（全部 / 钉钉 / 电脑文件 / 智学网）；`onRefresh` 联动刷新首页待办列表；桌面端同步支持展开代办成品与 `signal_to_task` 代理。
+- **验证证据（2026-12-07，基线 `a5bcfefc`，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node **`62/62`** 通过（含 `m82-batch-and-kits.test.mjs` `8/8`、`m81` `7/7`、`m80` `12/12`、`m79` `5/5`、`m77` `5/5`、`m73` `6/6`、`contract-alignment` `10/10`、`classroomStudioLogic` `8/8`、`ios-cloud-contract` `1/1`）；移动端 `npx tsc --noEmit` `0` 错误，6 个新增/改动文件及 `releaseNotes.ts` `npx eslint --max-warnings 0` `0` 错误 `0` 警告；6 个云端/桌面端 TS/TSX 文件语法编译通过（`TS_SYNTAX_M82_ALL_6_OK`）。
+  - **WorkClaw 线上部署与隔离 QA 端到端实测（`10/10` 通过，首轮捕获并修复 `buildDefaultStudioFromRoster(className, kind, seedNames)` 冷启动参数顺序 bug）**：
+    - 4 个云端文件 SHA-256 与本地字节一致：`batch-intake.ts`（`f8b4fbbb...`）、`l5-action-kits.ts`（`c8105091...`）、`l5-morning-desk.ts`（`acf31553...`）、`index.ts`（`10dc5481...`）；重启 `supabase_edge_runtime_edupi-desktop` 返回 `EDGE_HTTP=401`。
+    - 10 项全绿：① 预置 6 名学生（含跨班同名 `王伟` `703班`/`704班`）与 `duty`/`seating` 工作室；② 复合口语一次拆出 5 项（观察 ×2、积分、值日替班匹配槽位 1、安全承诺书待办含群通知草稿）；③ 未指定班级 `王伟` 解析标 `needs_disambiguation=true` 且提交被服务端拦截（`code=ambiguous_student`，`0` 写入）；④ 指定 `704班` 后仅写入 `704班` `student_id`；⑤ 提交 5 项复合批次成功（冷启动自动创建 `points` 工作室并扣分、更新明日值日备注、落库 2 条观察与 1 条待办，实时联动触发 `action` 同桌换座 `+22` + 2 版家长草稿与 `nudge` 值日补位提醒）；⑥ 同 `idempotency_key` 重放返回 `deduped=true`；⑦ `GET ?mode=l5_morning_desk` 正确区分 `parents_group`（家长群草稿）与 `teacher_self` 逾期项（补交回复附言，不含「各位家长好」）；⑧ `l5_signal_to_task` 首次 `created=true` 并标信号 `done`，二次 `deduped=true` 同 `task_id`（`count(*)=1`）；⑨ 通过 `alert_id` 转待办并 `mark_done=true` 后告警立即从 GET 消失；⑩ 跨租户调用主工作区 `03993cf6` 的 `batch_intake_parse`、`batch_intake_commit`、`l5_signal_to_task` 均返回 `HTTP 403`。测后临时数据全量清零：`QA_USERS=0 | WS=3 | SP=52 | SE=15 | CS=5 | OBJ=80 | CODES=6 | RLS=80/80`。
+  - **iOS TestFlight `1.0.0 (69)` 打包、上传与清理（2026-12-07 16:17 +0800）**：
+    - `mobile/app.json`（`buildNumber: "68" -> "69"`）与 `mobile/src/utils/releaseNotes.ts`（新增 Build 69 3 条说明与兜底 `69`）；`expo prebuild --platform ios --clean --no-install` → `pod install` → `xcodebuild archive`（Release / Team `BY3XZG2839`）→ `** ARCHIVE SUCCEEDED **`（`237M`）。
+    - 归档校验：`com.abcwyc.edupi`、`com.abcwyc.edupi.share`、`com.abcwyc.edupi.widget` 三个 target 均为 `1.0.0 (69)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,450,609` 字节）命中全部 6 项 M82 标识（`batch_intake_parse`、`batch_intake_commit`、`l5_signal_to_task`、`needs_disambiguation`、`action_kit`、`audience_label`）。
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → **`Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`**（`2026-12-07 16:17:13 +0800`）。
+    - WorkClaw 登记与健康核查：`edupi.app_releases` 已写入 `69 | 1.0.0 | hl=3 | 2026-12-07 08:17:13+00`；`edupi-mobile-chat`（`HTTP 401`）、`edupi-doc-studio.service`、`edupi-voice-relay.service`、`edupi-bucket-indexer.timer` 均为 `active`。
+    - 临时产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`702M`）与 `/tmp/edupi-tf-archive-b69/`（`249M`），共释放 **`951 MB`**，根分区可用空间 `561Gi`。
+- **未验证条件（明确边界）**：
+  - TestFlight `1.0.0 (69)` 已进入 App Store Connect 处理队列，待处理完成后需在实体 iPhone 覆盖安装复核：① 首页「`+ 速记` → 一句话记多件事」的真实麦克风录音转写、多条拆解微调与写入后 `ReflexSuggestionCard` 弹出；② 首页提醒与「待处理提醒」弹窗的展开草稿复制、来源筛选及「转待办并完成」后待办列表同步。
+  - `enrichBatchIntakeWithLlmFallback`（仅点「智能补全」且存在长未识别片段时触发）依赖真实工作区模型 Key，需在实机或带 Key 会话中按需复核。
+  - 桌面端 `EduPiL5MorningDesk.tsx` 展开代办成品 UI 与根 `tsc --noEmit` 因独立 worktree 未安装根 `node_modules` 未在本轮直接运行；Windows 构建按 2026-11-17 规定继续暂停。
+
 
 
 

@@ -45,6 +45,7 @@ import {
   ProactiveAutonomySheet,
   ProactivePulseSection,
 } from '@/components/ProactivePulseSection';
+import { QuickBatchIntakeSheet } from '@/components/QuickBatchIntakeSheet';
 import { QuickSnapSheet } from '@/components/QuickSnapSheet';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
@@ -308,6 +309,7 @@ export default function HomeScreen() {
   }, [workspaceId]);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [batchIntakeOpen, setBatchIntakeOpen] = useState(false);
   const [taskCreateOpen, setTaskCreateOpen] = useState(false);
   const [obsCreateOpen, setObsCreateOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
@@ -1078,7 +1080,7 @@ export default function HomeScreen() {
               pendingSignals={l5DeskQuery.data?.pending_signals ?? []}
               loading={l5DeskQuery.isLoading}
               onRefresh={async () => {
-                await Promise.all([l5DeskQuery.refetch(), artifactsQuery.refetch()]);
+                await Promise.all([l5DeskQuery.refetch(), artifactsQuery.refetch(), query.refetch()]);
               }}
               onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
             />
@@ -1585,6 +1587,14 @@ export default function HomeScreen() {
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
+      <QuickBatchIntakeSheet
+        visible={batchIntakeOpen}
+        workspaceId={workspaceId}
+        onClose={() => setBatchIntakeOpen(false)}
+        onCommitted={async () => {
+          await Promise.all([query.refetch(), l5DeskQuery.refetch()]);
+        }}
+      />
       <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
 
       <Sheet
@@ -1592,6 +1602,17 @@ export default function HomeScreen() {
         title="快速新建"
         onClose={() => setQuickCaptureOpen(false)}>
         <GroupedList variant="flat">
+          <Row
+            title="一句话记多件事"
+            subtitle="语音或打字一次拆成观察、积分、值日与待办"
+            icon="sparkles"
+            iconTone="accent"
+            chevron
+            onPress={() => {
+              setQuickCaptureOpen(false);
+              setBatchIntakeOpen(true);
+            }}
+          />
           {wslh.linked ? (
             <>
               <Row
