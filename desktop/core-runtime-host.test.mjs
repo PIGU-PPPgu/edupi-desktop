@@ -417,6 +417,16 @@ test("G2 without private model configuration remains inactive", async t => {
   assert.equal(lastOptions().g2Live, undefined);
   assert.equal(lastOptions().ownerMessageContinuation, undefined);
   await host.close();
+  // L4-B: Non-math teaching subjects (e.g. 语文, 英语, 物理) are accepted; administration / empty / >64 chars stay rejected
+  const zhHost = await startCoreRuntimeHost({ coreRoot: root, options: { dataRoot: root, token: "test", supervisorSessionId: "test",
+    coreCommit: "a".repeat(40), componentManifestHash: `sha256:${"b".repeat(64)}`, port: 0, ambientPlanning: true,
+    ownerControlToken: "owner-test", g2Scope: { classId: "class-1", subject: "语文", grantId: "g2-zh" } } }, channel);
+  await zhHost.close();
+  for (const badSubject of ["", "  ", "administration", " 语文", "学".repeat(65)]) {
+    await assert.rejects(startCoreRuntimeHost({ coreRoot: root, options: { dataRoot: root, token: "test", supervisorSessionId: "test",
+      coreCommit: "a".repeat(40), componentManifestHash: `sha256:${"b".repeat(64)}`, port: 0, ambientPlanning: true,
+      ownerControlToken: "owner-test", g2Scope: { classId: "class-1", subject: badSubject, grantId: "g2-bad" } } }, channel), /Invalid runtime bootstrap/);
+  }
 });
 
 test("paired Core accepts only the real isolated G2 adapter brand", { skip: !process.env.EDUPI_CORE_ROOT }, async () => {

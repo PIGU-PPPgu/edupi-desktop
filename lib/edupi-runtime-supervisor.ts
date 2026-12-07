@@ -57,8 +57,11 @@ export function g1ScopeForActivation(activation: EduPiProactivityActivation): { 
 }
 
 export function g2ScopeForActivation(activation: EduPiProactivityActivation): ReturnType<typeof g1ScopeForActivation> {
+  const subject = activation.scope?.subject;
   if (!canStartEduPiStudentFollowup() || !activation.enabled || activation.source !== "desktop_canary"
-    || activation.configurationStatus !== "ready" || activation.scope?.subject !== "数学" || !activation.grantId) return null;
+    || activation.configurationStatus !== "ready" || !activation.scope || !activation.grantId
+    || typeof subject !== "string" || !subject.length || subject.length > 64
+    || subject.trim() !== subject || subject === "administration" || /[\u0000-\u001f\u007f]/u.test(subject)) return null;
   return { ...activation.scope, grantId: activation.grantId };
 }
 

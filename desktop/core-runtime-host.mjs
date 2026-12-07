@@ -219,7 +219,7 @@ export async function startCoreRuntimeHost({ coreRoot, options }, channel = proc
     || (hasModelScope || options.g3Bindings !== undefined || options.teacherTemplates !== undefined)
       && (options.ambientPlanning !== true || typeof options.ownerControlToken !== "string" || !options.ownerControlToken.trim())
     || options.g1Scope !== undefined && !validScope(options.g1Scope)
-    || options.g2Scope !== undefined && (!validScope(options.g2Scope) || options.g2Scope.subject !== "数学")) throw new Error("Invalid runtime bootstrap.");
+    || options.g2Scope !== undefined && (!validScope(options.g2Scope) || options.g2Scope.subject.length > 64 || options.g2Scope.subject === "administration")) throw new Error("Invalid runtime bootstrap.");
   const g3Bindings = options.g3Bindings === undefined ? null : snapshotG3Bindings(options.g3Bindings);
   const teacherTemplates = options.teacherTemplates === undefined ? null : snapshotTeacherTemplates(options.teacherTemplates);
   if (options.sourceAdministrativeGoals === true && !g3Bindings?.some(binding => binding.domain === "calendar_administration"
