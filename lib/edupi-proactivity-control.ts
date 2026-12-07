@@ -117,7 +117,10 @@ export function buildStudentFollowupScopeCandidates(workspace: unknown): EduPiPr
   const value = record(workspace);
   const slots = Array.isArray(value?.timetable) ? value.timetable.slice(0, 500).map(record) : [];
   const students = Array.isArray(value?.students) ? value.students.slice(0, 500).map(record) : [];
-  return internalScopes(workspace, []).filter((item) => item.subject === "数学").slice(0, 50).map((item) => {
+  return internalScopes(workspace, [])
+    .filter((item) => item.subject !== "administration" && item.subject.length <= 64)
+    .slice(0, 50)
+    .map((item) => {
     const matchingSlots = slots.filter((slot) => slot?.kind === "class" && slot.class_id === item.classId && slot.subject === item.subject);
     const classNames = new Set(matchingSlots.map((slot) => text(slot?.class_name, 120)));
     const className = classNames.size === 1 ? [...classNames][0] : null;
