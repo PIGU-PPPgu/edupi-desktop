@@ -6,6 +6,6 @@ L4 安全门控去误杀与对抗加固（Core PR #499）：`ambient_safety_poli
 
 全学科学生跟进 G2 放开（Core PR #499 + Desktop PR #566）：解除 Desktop 3 处与 Core 1 处 `subject === "数学"` 硬编码，支持语文/英语/理化生/史地政等全学科 K-12 固定白名单词表（保持零未知词防第三方姓名泄露，拒绝空白、超长 `>64` 与保留域 `administration`，保持 `external_send=false`、`fact_write=false`）。
 
-主线功能同步：包含近期合入的 L5 晨间办公桌与移动端批量摄入/班主任周报/凭据静态加密更新（M82/M83，PR #565）。
+主线功能与安全同步：包含近期合入的 L5 晨间办公桌与移动端批量摄入/班主任周报/凭据静态加密更新（M82/M83，PR #565），并升级 `serde_json` 至 `1.0.157` 修复 `RUSTSEC-2026-0649` / `RUSTSEC-2026-0650`。
 
 固定 Core `9575dccd6a3242b453b5b335c2bf31a3560bb763`（tree `ba80c98a`，PR #499，writer matrix 679 零新增写点，`desktop_bridge_port.mjs` 与 `runtime_schema_hash` 未变更）。Windows 与 Linux 构建继续按用户要求暂停。
