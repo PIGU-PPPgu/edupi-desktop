@@ -307,6 +307,24 @@ export async function POST(request: Request) {
       return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
     }
 
+    if (action === "signal_to_task") {
+      const res = await callCloudL5MobileChat({
+        method: "POST",
+        body: {
+          action: "l5_signal_to_task",
+          signal_id: typeof body.signalId === "string" ? body.signalId : undefined,
+          alert_id: typeof body.alertId === "string" ? body.alertId : undefined,
+          title: typeof body.title === "string" ? body.title : "",
+          due_date: typeof body.dueDate === "string" ? body.dueDate : undefined,
+          note: typeof body.note === "string" ? body.note : undefined,
+          mark_done: body.markDone === true,
+          brief_date: typeof body.briefDate === "string" ? body.briefDate : undefined,
+        },
+        timeoutMs: 15_000,
+      });
+      return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
+    }
+
     return NextResponse.json({ ok: false, error: `未知操作：${action}` }, { status: 400 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -1,3 +1,4 @@
+export * from './batchIntake';
 export * from './chat';
 export * from './classroomStudios';
 export * from './client';

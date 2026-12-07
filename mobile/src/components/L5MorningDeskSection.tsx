@@ -18,7 +18,9 @@ import {
   actOnL5Alert,
   actOnL5Deliverable,
   actOnL5Signals,
+  convertL5SignalToTask,
   ingestL5NoticeClip,
+  type L5ActionKit,
   type L5DeskSettings,
   type L5MorningBrief,
   type L5PendingSignalItem,
@@ -42,6 +44,7 @@ import {
   useToast,
 } from '@/ui';
 import type { GeneratedFileCardItem } from '@/utils/chatFileBlocks';
+import { copyTextToClipboard } from '@/utils/copyTemplates';
 
 const CLIP_NOTICE_RE =
   /(?:提交|上交|报送|截稿|截止|汇总|质量分析|分析报告|教学计划|总结|教案|学案|试卷|公开课|表格|交表|明天前|周五前|下班前|今日前|今晚前)/u;
@@ -123,6 +126,11 @@ export function L5MorningDeskSection({
   const [clipSheetOpen, setClipSheetOpen] = useState(false);
   const [clipDraft, setClipDraft] = useState('');
   const [pendingSheetOpen, setPendingSheetOpen] = useState(false);
+  const [pendingSourceFilter, setPendingSourceFilter] = useState<
+    'all' | 'dingtalk' | 'desktop_folder' | 'zhixue'
+  >('all');
+  const [expandedAlertId, setExpandedAlertId] = useState<string | null>(null);
+  const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [hiddenState, setHiddenState] = useState<{
     ws: string | null;
@@ -405,6 +413,78 @@ export function L5MorningDeskSection({
       updateHiddenIds('signals', (prev) => prev.filter((id) => id !== signalId));
       triggerErrorHaptic();
       showToast('更新失败，请重试', 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCopyKitDraft = async (draft: string) => {
+    const ok = await copyTextToClipboard(draft);
+    if (ok) {
+      triggerSuccessHaptic();
+      showToast('已复制草稿（仅复制，不会自动发送）', 'success');
+    } else {
+      triggerErrorHaptic();
+      showToast('复制失败，请手动复制', 'warning');
+    }
+  };
+
+  const handleConvertKitToTask = async (params: {
+    alertId?: string;
+    signalId?: string | null;
+    fallbackTitle: string;
+    fallbackNote?: string;
+    kit?: L5ActionKit;
+    markDone: boolean;
+  }) => {
+    if (!workspaceId) return;
+    const key = `task:${params.alertId || params.signalId || params.fallbackTitle}`;
+    if (busyKey === key) return;
+    triggerLightHaptic();
+    setBusyKey(key);
+    if (params.markDone) {
+      if (params.alertId) {
+        updateHiddenIds('alerts', (prev) =>
+          prev.includes(params.alertId!) ? prev : [...prev, params.alertId!],
+        );
+      }
+      if (params.signalId) {
+        updateHiddenIds('signals', (prev) =>
+          prev.includes(params.signalId!) ? prev : [...prev, params.signalId!],
+        );
+      }
+    }
+    try {
+      const res = await convertL5SignalToTask(workspaceId, {
+        alertId: params.alertId,
+        signalId: params.signalId,
+        title: params.kit?.task_preset.title || params.fallbackTitle,
+        dueDate: params.kit?.task_preset.due_date,
+        note: params.kit?.task_preset.note || params.fallbackNote,
+        markDone: params.markDone,
+        briefDate: brief?.brief_date,
+      });
+      triggerSuccessHaptic();
+      showToast(
+        res.deduped
+          ? '该提醒已在待办中'
+          : params.markDone
+            ? '已转入待办并标为已处理'
+            : '已转入待办',
+        'success',
+      );
+      await onRefresh();
+    } catch {
+      if (params.markDone) {
+        if (params.alertId) {
+          updateHiddenIds('alerts', (prev) => prev.filter((id) => id !== params.alertId));
+        }
+        if (params.signalId) {
+          updateHiddenIds('signals', (prev) => prev.filter((id) => id !== params.signalId));
+        }
+      }
+      triggerErrorHaptic();
+      showToast('转待办失败，请重试', 'error');
     } finally {
       setBusyKey(null);
     }
@@ -810,49 +890,138 @@ export function L5MorningDeskSection({
           {/* High-Value Non-Duplicate Alerts (Max 3) */}
           {alerts.length > 0 ? (
             <View style={{ gap: 6 }}>
-              {alerts.map((al) => (
-                <View
-                  key={al.id}
-                  style={[
-                    styles.alertRow,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.border,
-                      borderRadius: radii.sm,
-                    },
-                  ]}>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      onOpenChatWithPrompt(al.action_prompt);
-                    }}
-                    style={styles.alertMain}>
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text
-                        numberOfLines={1}
-                        style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                        {al.source_badge} · {al.urgency_tag} · {al.title}
-                      </Text>
-                      <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
-                        {al.fact}
-                      </Text>
+              {alerts.map((al) => {
+                const kit = al.action_kit;
+                const expanded = expandedAlertId === al.id;
+                const taskBusy = busyKey === `task:${al.id}`;
+                return (
+                  <View
+                    key={al.id}
+                    style={[
+                      styles.alertWrap,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
+                        borderRadius: radii.sm,
+                      },
+                    ]}>
+                    <View style={styles.alertTopRow}>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          triggerLightHaptic();
+                          if (kit) {
+                            setExpandedAlertId((prev) => (prev === al.id ? null : al.id));
+                          } else {
+                            onOpenChatWithPrompt(al.action_prompt);
+                          }
+                        }}
+                        style={styles.alertMain}>
+                        <View style={{ flex: 1, gap: 2 }}>
+                          <Text
+                            numberOfLines={1}
+                            style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                            {al.source_badge} · {al.urgency_tag} · {al.title}
+                          </Text>
+                          <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                            {kit?.deadline_label ? `${kit.audience_label} · ${kit.deadline_label}` : al.fact}
+                          </Text>
+                        </View>
+                        {kit ? (
+                          <SymbolIcon
+                            name={expanded ? 'chevron.up' : 'chevron.down'}
+                            size={12}
+                            color={colors.textDim}
+                          />
+                        ) : null}
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        hitSlop={6}
+                        onPress={() => {
+                          triggerLightHaptic();
+                          onOpenChatWithPrompt(al.action_prompt);
+                        }}>
+                        <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                          {al.action_label}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`标记${al.title}已处理`}
+                        hitSlop={8}
+                        disabled={busyKey === `alert:${al.id}`}
+                        onPress={() => void handleDismissAlert('alert', al.id, al.signal_id)}
+                        style={styles.iconAction}>
+                        <SymbolIcon name="checkmark.circle" size={16} color={colors.textMuted} />
+                      </Pressable>
                     </View>
-                    <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                      {al.action_label}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`标记${al.title}已处理`}
-                    hitSlop={8}
-                    disabled={busyKey === `alert:${al.id}`}
-                    onPress={() => void handleDismissAlert('alert', al.id, al.signal_id)}
-                    style={styles.iconAction}>
-                    <SymbolIcon name="checkmark.circle" size={16} color={colors.textMuted} />
-                  </Pressable>
-                </View>
-              ))}
+                    {kit && expanded ? (
+                      <View style={[styles.kitPanel, { borderTopColor: colors.border }]}>
+                        <View style={styles.kitMetaRow}>
+                          <Pill label={kit.audience_label} tone="neutral" />
+                          {kit.deadline_label ? (
+                            <Pill label={kit.deadline_label} tone={kit.is_overdue ? 'accent' : 'neutral'} />
+                          ) : null}
+                        </View>
+                        {kit.checklist.map((step) => (
+                          <Text key={step} style={[typography.caption2, { color: colors.textMuted }]}>
+                            · {step}
+                          </Text>
+                        ))}
+                        {kit.draft_text ? (
+                          <View
+                            style={[
+                              styles.kitDraftBox,
+                              {
+                                backgroundColor: colors.surfaceSoft,
+                                borderColor: colors.border,
+                                borderRadius: radii.sm,
+                              },
+                            ]}>
+                            <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                              {kit.draft_title || '草稿（仅复制，不自动发送）'}
+                            </Text>
+                            <Text style={[typography.caption2, { color: colors.text }]}>
+                              {kit.draft_text}
+                            </Text>
+                          </View>
+                        ) : null}
+                        <View style={styles.kitBtnRow}>
+                          {kit.draft_text ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              onPress={() => void handleCopyKitDraft(kit.draft_text!)}
+                              style={[styles.kitBtn, { borderColor: colors.accentBorder, borderRadius: radii.sm }]}>
+                              <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                                复制草稿
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          <Pressable
+                            accessibilityRole="button"
+                            disabled={taskBusy}
+                            onPress={() =>
+                              void handleConvertKitToTask({
+                                alertId: al.id,
+                                signalId: al.signal_id,
+                                fallbackTitle: al.title,
+                                fallbackNote: al.fact,
+                                kit,
+                                markDone: true,
+                              })
+                            }
+                            style={[styles.kitBtn, { borderColor: colors.border, borderRadius: radii.sm }]}>
+                            <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                              {taskBusy ? '处理中…' : '转待办并完成'}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
             </View>
           ) : null}
 
@@ -944,7 +1113,7 @@ export function L5MorningDeskSection({
             <>
               <View style={styles.pendingHeader}>
                 <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                  共 {visiblePendingSignals.length} 项文件或消息提醒
+                  点条目可展开草稿与转待办
                 </Text>
                 <Pressable
                   accessibilityRole="button"
@@ -956,56 +1125,176 @@ export function L5MorningDeskSection({
                   </Text>
                 </Pressable>
               </View>
-              <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ gap: 8 }}>
-                {visiblePendingSignals.map((sig) => (
-                  <View
-                    key={sig.signal_id}
-                    style={[
-                      styles.pendingRow,
-                      {
-                        backgroundColor: colors.surfaceSoft,
-                        borderColor: colors.border,
-                        borderRadius: radii.sm,
-                      },
-                    ]}>
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text
-                        numberOfLines={1}
-                        style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
-                        {formatSourceKindLabel(sig.source_kind)}
-                        {sig.due_date ? ` · ${sig.due_date}` : ''}
-                        {sig.due_time ? ` ${sig.due_time}` : ''}
-                      </Text>
-                      <Text
-                        numberOfLines={2}
-                        style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                        {sig.title}
-                      </Text>
-                      {sig.summary ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterChipRow}>
+                {(
+                  [
+                    ['all', '全部', visiblePendingSignals.length],
+                    ['dingtalk', '钉钉', visiblePendingSignals.filter((s) => s.source_kind === 'dingtalk').length],
+                    ['desktop_folder', '电脑文件', visiblePendingSignals.filter((s) => s.source_kind === 'desktop_folder').length],
+                    ['zhixue', '智学网', visiblePendingSignals.filter((s) => s.source_kind === 'zhixue').length],
+                  ] as const
+                )
+                  .filter(([k, , cnt]) => k === 'all' || cnt > 0)
+                  .map(([k, label, cnt]) => {
+                    const active = pendingSourceFilter === k;
+                    return (
+                      <Pressable
+                        key={k}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setPendingSourceFilter(k);
+                        }}
+                        style={[
+                          styles.filterChip,
+                          {
+                            backgroundColor: active ? colors.accent : colors.surfaceSoft,
+                            borderColor: active ? colors.accent : colors.border,
+                            borderRadius: radii.pill,
+                          },
+                        ]}>
                         <Text
-                          numberOfLines={2}
-                          style={[typography.caption2, { color: colors.textMuted }]}>
-                          {sig.summary}
+                          style={[
+                            typography.caption2,
+                            {
+                              color: active ? colors.accentContrast : colors.text,
+                              fontWeight: '600',
+                              fontVariant: ['tabular-nums'],
+                            },
+                          ]}>
+                          {label} {cnt}
                         </Text>
-                      ) : null}
-                    </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`标记${sig.title}已处理`}
-                      hitSlop={6}
-                      disabled={busyKey === `sig:${sig.signal_id}`}
-                      onPress={() => void handleDismissSignal(sig.signal_id)}
-                      style={[
-                        styles.pendingDoneBtn,
-                        { borderColor: colors.border, borderRadius: radii.sm },
-                      ]}>
-                      <SymbolIcon name="checkmark.circle" size={14} color={colors.textMuted} />
-                      <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
-                        已处理
-                      </Text>
-                    </Pressable>
-                  </View>
-                ))}
+                      </Pressable>
+                    );
+                  })}
+              </ScrollView>
+              <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={{ gap: 8 }}>
+                {visiblePendingSignals
+                  .filter((s) => pendingSourceFilter === 'all' || s.source_kind === pendingSourceFilter)
+                  .map((sig) => {
+                    const kit = sig.action_kit;
+                    const expanded = expandedSignalId === sig.signal_id;
+                    const taskBusy = busyKey === `task:${sig.signal_id}`;
+                    return (
+                      <View
+                        key={sig.signal_id}
+                        style={[
+                          styles.pendingCard,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.border,
+                            borderRadius: radii.sm,
+                          },
+                        ]}>
+                        <View style={styles.pendingTopRow}>
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() => {
+                              triggerLightHaptic();
+                              setExpandedSignalId((prev) =>
+                                prev === sig.signal_id ? null : sig.signal_id,
+                              );
+                            }}
+                            style={{ flex: 1, gap: 2 }}>
+                            <Text
+                              numberOfLines={1}
+                              style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                              {formatSourceKindLabel(sig.source_kind)}
+                              {kit?.deadline_label
+                                ? ` · ${kit.deadline_label}`
+                                : sig.due_date
+                                  ? ` · ${sig.due_date}${sig.due_time ? ` ${sig.due_time}` : ''}`
+                                  : ''}
+                              {kit?.audience_label ? ` · ${kit.audience_label}` : ''}
+                            </Text>
+                            <Text
+                              numberOfLines={2}
+                              style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                              {sig.title}
+                            </Text>
+                            {sig.summary ? (
+                              <Text
+                                numberOfLines={expanded ? 4 : 1}
+                                style={[typography.caption2, { color: colors.textMuted }]}>
+                                {sig.summary}
+                              </Text>
+                            ) : null}
+                          </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`标记${sig.title}已处理`}
+                            hitSlop={6}
+                            disabled={busyKey === `sig:${sig.signal_id}`}
+                            onPress={() => void handleDismissSignal(sig.signal_id)}
+                            style={[
+                              styles.pendingDoneBtn,
+                              { borderColor: colors.border, borderRadius: radii.sm },
+                            ]}>
+                            <SymbolIcon name="checkmark.circle" size={14} color={colors.textMuted} />
+                            <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
+                              已处理
+                            </Text>
+                          </Pressable>
+                        </View>
+                        {kit && expanded ? (
+                          <View style={[styles.kitPanel, { borderTopColor: colors.border }]}>
+                            {kit.checklist.map((step) => (
+                              <Text key={step} style={[typography.caption2, { color: colors.textMuted }]}>
+                                · {step}
+                              </Text>
+                            ))}
+                            {kit.draft_text ? (
+                              <View
+                                style={[
+                                  styles.kitDraftBox,
+                                  {
+                                    backgroundColor: colors.surface,
+                                    borderColor: colors.border,
+                                    borderRadius: radii.sm,
+                                  },
+                                ]}>
+                                <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                                  {kit.draft_title || '草稿（仅复制，不自动发送）'}
+                                </Text>
+                                <Text style={[typography.caption2, { color: colors.text }]}>
+                                  {kit.draft_text}
+                                </Text>
+                              </View>
+                            ) : null}
+                            <View style={styles.kitBtnRow}>
+                              {kit.draft_text ? (
+                                <Pressable
+                                  accessibilityRole="button"
+                                  onPress={() => void handleCopyKitDraft(kit.draft_text!)}
+                                  style={[styles.kitBtn, { borderColor: colors.accentBorder, borderRadius: radii.sm }]}>
+                                  <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                                    复制草稿
+                                  </Text>
+                                </Pressable>
+                              ) : null}
+                              <Pressable
+                                accessibilityRole="button"
+                                disabled={taskBusy}
+                                onPress={() =>
+                                  void handleConvertKitToTask({
+                                    signalId: sig.signal_id,
+                                    fallbackTitle: sig.title,
+                                    fallbackNote: sig.summary,
+                                    kit,
+                                    markDone: true,
+                                  })
+                                }
+                                style={[styles.kitBtn, { borderColor: colors.border, borderRadius: radii.sm }]}>
+                                <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                                  {taskBusy ? '处理中…' : '转待办并完成'}
+                                </Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })}
               </ScrollView>
             </>
           )}
@@ -1234,19 +1523,31 @@ const styles = StyleSheet.create({
     padding: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  alertRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  alertWrap: {
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  alertTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   alertMain: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 6,
+  },
+  filterChipRow: {
+    gap: 6,
+    paddingVertical: 2,
+  },
+  filterChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   pendingHeader: {
     flexDirection: 'row',
@@ -1254,19 +1555,48 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
-  pendingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+  pendingCard: {
     paddingHorizontal: 10,
     paddingVertical: 9,
     borderWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  pendingTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   pendingDoneBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  kitPanel: {
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  kitMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  kitDraftBox: {
+    padding: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 3,
+  },
+  kitBtnRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingTop: 2,
+  },
+  kitBtn: {
+    paddingHorizontal: 10,
     paddingVertical: 5,
     borderWidth: StyleSheet.hairlineWidth,
   },

@@ -31,6 +31,24 @@ interface L5ReadyDeliverable {
   download_url?: string | null;
 }
 
+interface L5ActionKit {
+  kind: string;
+  audience: string;
+  audience_label: string;
+  deadline_label: string | null;
+  is_overdue: boolean;
+  deliverables: string[];
+  checklist: string[];
+  draft_title: string | null;
+  draft_text: string | null;
+  task_preset: {
+    title: string;
+    due_date: string;
+    note: string;
+  };
+  external_send: false;
+}
+
 interface L5HighValueAlert {
   id: string;
   signal_id?: string | null;
@@ -41,6 +59,7 @@ interface L5HighValueAlert {
   fact: string;
   action_label: string;
   action_prompt: string;
+  action_kit?: L5ActionKit;
 }
 
 interface L5DeskResponse {
@@ -103,6 +122,7 @@ export function EduPiL5MorningDesk({
   const [hiddenDeliverableIds, setHiddenDeliverableIds] = useState<string[]>([]);
   const [hiddenAlertIds, setHiddenAlertIds] = useState<string[]>([]);
   const [hiddenTimelineIds, setHiddenTimelineIds] = useState<string[]>([]);
+  const [expandedAlertId, setExpandedAlertId] = useState<string | null>(null);
   const [outputDraft, setOutputDraft] = useState("");
 
   const loadDesk = useCallback(async () => {
@@ -344,6 +364,53 @@ export function EduPiL5MorningDesk({
     }
   };
 
+  const handleAlertToTask = async (al: L5HighValueAlert, markDone: boolean) => {
+    const preset = al.action_kit?.task_preset;
+    const title = preset?.title || al.title;
+    setBusyAction(`task:${al.id}`);
+    if (markDone) {
+      setHiddenAlertIds((prev) => (prev.includes(al.id) ? prev : [...prev, al.id]));
+    }
+    try {
+      const resp = await fetch("/api/edupi/l5-desk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "signal_to_task",
+          alertId: al.id,
+          signalId: al.signal_id ?? undefined,
+          title,
+          dueDate: preset?.due_date,
+          note: preset?.note || al.fact,
+          markDone,
+          briefDate: data?.brief?.brief_date || "",
+        }),
+      });
+      if (!resp.ok) {
+        if (markDone) setHiddenAlertIds((prev) => prev.filter((id) => id !== al.id));
+        setNotice("转待办失败，请重试");
+        return;
+      }
+      const res = (await resp.json()) as { deduped?: boolean };
+      setNotice(res.deduped ? "该提醒已在待办中" : markDone ? "已转入待办并标为已处理" : "已转入待办");
+      await loadDesk();
+    } catch {
+      if (markDone) setHiddenAlertIds((prev) => prev.filter((id) => id !== al.id));
+      setNotice("转待办失败，请重试");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCopyDraft = async (draft: string) => {
+    try {
+      await navigator.clipboard.writeText(draft);
+      setNotice("已复制草稿（仅复制，不会自动发送）");
+    } catch {
+      setNotice("复制失败，请手动选中文本复制");
+    }
+  };
+
   const handleSaveConfig = async () => {
     setBusyAction("config");
     try {
@@ -580,26 +647,78 @@ export function EduPiL5MorningDesk({
 
       {activeAlerts.length > 0 ? (
         <div className="edupi-l5-alerts">
-          {activeAlerts.map((al) => (
-            <div key={al.id} className="edupi-l5-alert-row">
-              <div>
-                <strong>{al.source_badge} · {al.urgency_tag} · {al.title}</strong>
-                <span>{al.fact}</span>
+          {activeAlerts.map((al) => {
+            const kit = al.action_kit;
+            const expanded = expandedAlertId === al.id;
+            return (
+              <div key={al.id} className="edupi-l5-alert-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <div
+                    style={{ flex: 1, cursor: kit ? "pointer" : "default" }}
+                    onClick={() => {
+                      if (kit) setExpandedAlertId((prev) => (prev === al.id ? null : al.id));
+                    }}>
+                    <strong>{al.source_badge} · {al.urgency_tag} · {al.title}</strong>
+                    <span>{al.fact}</span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                    {kit ? (
+                      <button
+                        type="button"
+                        className="edupi-l5-btn is-ghost"
+                        onClick={() => setExpandedAlertId((prev) => (prev === al.id ? null : al.id))}>
+                        {expanded ? "收起草稿" : "代办成品"}
+                      </button>
+                    ) : null}
+                    <button type="button" className="edupi-l5-btn" onClick={() => onStartAgent(al.action_prompt)}>
+                      {al.action_label}
+                    </button>
+                    <button
+                      type="button"
+                      className="edupi-l5-btn is-ghost"
+                      disabled={busyAction === `alert:${al.id}`}
+                      onClick={() => void handleDismissAlert("alert", al.id, al.signal_id)}>
+                      已处理
+                    </button>
+                  </div>
+                </div>
+                {kit && expanded ? (
+                  <div style={{ paddingTop: 6, borderTop: "1px solid rgba(128,128,128,0.18)", fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 8, opacity: 0.85 }}>
+                      <span>{kit.audience_label}</span>
+                      {kit.deadline_label ? <span>· {kit.deadline_label}</span> : null}
+                      {kit.deliverables.length > 0 ? <span>· 需交：{kit.deliverables.join("、")}</span> : null}
+                    </div>
+                    {kit.checklist.length > 0 ? (
+                      <ul style={{ margin: 0, paddingLeft: 18 }}>
+                        {kit.checklist.map((step) => <li key={step}>{step}</li>)}
+                      </ul>
+                    ) : null}
+                    {kit.draft_text ? (
+                      <div style={{ padding: 8, borderRadius: 6, background: "rgba(128,128,128,0.08)" }}>
+                        <div style={{ opacity: 0.7, marginBottom: 4 }}>{kit.draft_title || "草稿（仅复制）"}</div>
+                        <div>{kit.draft_text}</div>
+                      </div>
+                    ) : null}
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {kit.draft_text ? (
+                        <button type="button" className="edupi-l5-btn" onClick={() => void handleCopyDraft(kit.draft_text!)}>
+                          复制草稿
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="edupi-l5-btn"
+                        disabled={busyAction === `task:${al.id}`}
+                        onClick={() => void handleAlertToTask(al, true)}>
+                        {busyAction === `task:${al.id}` ? "处理中…" : "转待办并完成"}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                <button type="button" className="edupi-l5-btn" onClick={() => onStartAgent(al.action_prompt)}>
-                  {al.action_label}
-                </button>
-                <button
-                  type="button"
-                  className="edupi-l5-btn is-ghost"
-                  disabled={busyAction === `alert:${al.id}`}
-                  onClick={() => void handleDismissAlert("alert", al.id, al.signal_id)}>
-                  已处理
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : null}
     </section>
