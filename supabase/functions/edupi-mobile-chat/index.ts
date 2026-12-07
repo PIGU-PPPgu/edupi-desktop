@@ -72,6 +72,10 @@ import {
   type BatchRosterStudent,
 } from "./batch-intake.ts";
 import {
+  applyWeeklyDigestActionCloud,
+  fetchWeeklyHomeroomDigestCloud,
+} from "./weekly-digest.ts";
+import {
   appendHomeworkEvidenceToComments,
   applyHomeworkPointsBatch,
   buildHomeworkActionProposals,
@@ -147,7 +151,9 @@ import {
   authorizeAndConsumeVoiceCall,
   createBetaAccountForOwner,
   createBetaInviteCodeForOwner,
+  decryptCredentialRecord,
   decryptSecret,
+  encryptCredentialRecord,
   encryptSecret,
   getLatestAppRelease,
   isEncryptedSecret,
@@ -738,7 +744,9 @@ async function buildWorkspaceSystemPrompt(
   const todayIso = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
   const linkedTask = linkedTaskId ? tasks.find((t) => t.task_id === linkedTaskId) : null;
   const specPromptBlock = formatDeliverableSpecsForPrompt(deliverableSpecs);
-  const zhixueCreds = (zhixueConnRes?.data?.credentials_json || {}) as ZhixueStoredCredentials;
+  const zhixueCreds = await decryptCredentialRecord(
+    (zhixueConnRes?.data?.credentials_json || {}) as ZhixueStoredCredentials,
+  );
   const zhixueConnected =
     zhixueConnRes?.data?.enabled !== false && Boolean(zhixueCreds.token || zhixueCreds.cookieHeader);
   const zhixueSnapshotCount = Array.isArray(zhixueSnapCountRes?.data) ? zhixueSnapCountRes.data.length : 0;
@@ -2889,6 +2897,19 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, ...state, external_send: false });
   }
 
+  if (mode === "weekly_homeroom_digest") {
+    const className = text(params.get("class_name"), 64) || null;
+    const rawOffset = Number.parseInt(String(params.get("week_offset") || "0"), 10);
+    const weekOffset = Number.isFinite(rawOffset) ? Math.max(-8, Math.min(0, rawOffset)) : 0;
+    const digest = await fetchWeeklyHomeroomDigestCloud({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      className,
+      weekOffset,
+    });
+    return json(digest);
+  }
+
   if (mode === "doc_templates") {
     const { data: rows, error: tplErr } = await context.adminDb
       .from("workspace_skills")
@@ -3033,7 +3054,9 @@ async function handleGet(request: Request): Promise<Response> {
       listZhixueSnapshots(context.adminDb, context.workspaceId, { limit: 12 }),
       getRuntimeSummary(context.adminDb, context.workspaceId),
     ]);
-    const creds = (conn?.credentials_json || {}) as ZhixueStoredCredentials;
+    const creds = await decryptCredentialRecord(
+      (conn?.credentials_json || {}) as ZhixueStoredCredentials,
+    );
     const meta = (conn?.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}) as Record<string, unknown>;
     const hasCloudAuth = Boolean(creds.token || creds.cookieHeader);
     const isConnected = hasCloudAuth && conn?.enabled !== false && conn?.last_status !== "needs_login";
@@ -3056,11 +3079,14 @@ async function handleGet(request: Request): Promise<Response> {
           await context.adminDb
             .from("workspace_connectors")
             .update({
-              credentials_json: {
-                ...creds,
-                ...(probed.schoolId && !creds.schoolId ? { schoolId: probed.schoolId } : {}),
-                ...(probed.gradeCode && !creds.gradeCode ? { gradeCode: probed.gradeCode } : {}),
-              },
+              credentials_json: await encryptCredentialRecord(
+                {
+                  ...creds,
+                  ...(probed.schoolId && !creds.schoolId ? { schoolId: probed.schoolId } : {}),
+                  ...(probed.gradeCode && !creds.gradeCode ? { gradeCode: probed.gradeCode } : {}),
+                },
+                "credentials",
+              ),
               meta_json: {
                 ...meta,
                 available_classes: probed.discoveredClasses,
@@ -4940,10 +4966,11 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("server_id", serverId)
       .maybeSingle();
 
-    let headersJson: Record<string, string> =
+    let headersJson: Record<string, string> = await decryptCredentialRecord(
       existing?.headers_json && typeof existing.headers_json === "object"
         ? (existing.headers_json as Record<string, string>)
-        : {};
+        : {},
+    );
     if (body.bearer_token && typeof body.bearer_token === "string" && body.bearer_token.trim()) {
       headersJson = { ...headersJson, Authorization: `Bearer ${body.bearer_token.trim()}` };
     } else if (body.clear_headers === true) {
@@ -4972,7 +4999,7 @@ async function handlePost(request: Request): Promise<Response> {
           name,
           transport,
           url: validatedUrl,
-          headers_json: headersJson,
+          headers_json: await encryptCredentialRecord(headersJson, "headers"),
           enabled: body.enabled !== false,
           cached_tools: discoveredTools,
           last_error: lastError,
@@ -5006,7 +5033,10 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(400, "invalid_request", "该服务不支持云端远程探测（仅 HTTP MCP 支持）");
     }
     try {
-      const tools = await discoverRemoteMcpTools(srv.url, srv.headers_json || {});
+      const plainHeaders = await decryptCredentialRecord(
+        (srv.headers_json || {}) as Record<string, string>,
+      );
+      const tools = await discoverRemoteMcpTools(srv.url, plainHeaders);
       const nowIso = new Date().toISOString();
       const { data: updated } = await context.adminDb
         .from("workspace_mcp_servers")
@@ -5075,10 +5105,11 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("connector_id", connectorId)
       .maybeSingle();
 
-    const prevCreds: Record<string, string> =
+    const prevCreds: Record<string, string> = await decryptCredentialRecord(
       existing?.credentials_json && typeof existing.credentials_json === "object"
         ? (existing.credentials_json as Record<string, string>)
-        : {};
+        : {},
+    );
     const mergedCreds: Record<string, string> = { ...prevCreds };
 
     for (const field of spec.fields) {
@@ -5140,7 +5171,7 @@ async function handlePost(request: Request): Promise<Response> {
           name: spec.name,
           transport: "http",
           url: validatedUrl,
-          headers_json: headersJson,
+          headers_json: await encryptCredentialRecord(headersJson, "headers"),
           enabled: body.enabled !== false,
           cached_tools: discoveredTools,
           last_error: lastError,
@@ -5176,7 +5207,7 @@ async function handlePost(request: Request): Promise<Response> {
           display_name: spec.name,
           category: spec.category,
           enabled: body.enabled !== false,
-          credentials_json: mergedCreds,
+          credentials_json: await encryptCredentialRecord(mergedCreds, "credentials"),
           meta_json: metaJson,
           last_status: lastStatus,
           last_error: lastError,
@@ -5196,7 +5227,10 @@ async function handlePost(request: Request): Promise<Response> {
     }
     return json({
       ok: true,
-      connector: sanitizeConnectorForClient(spec, savedRow),
+      connector: sanitizeConnectorForClient(spec, {
+        ...savedRow,
+        credentials_json: mergedCreds,
+      }),
       test_summary: typeof metaJson.summary === "string" ? metaJson.summary : null,
       external_send: body.send_test_message === true,
     });
@@ -5216,7 +5250,9 @@ async function handlePost(request: Request): Promise<Response> {
       .maybeSingle();
     if (!row) throw new ApiError(404, "not_found", "请先保存该连接器的凭证配置");
 
-    const creds = (row.credentials_json || {}) as Record<string, string>;
+    const creds = await decryptCredentialRecord(
+      (row.credentials_json || {}) as Record<string, string>,
+    );
     try {
       let summary = "连接测试成功";
       let nextMeta = (row.meta_json || {}) as Record<string, unknown>;
@@ -5333,7 +5369,10 @@ async function handlePost(request: Request): Promise<Response> {
     const content = longText(body.content, 4000) || "";
     const repo = text(body.repo, 160) || undefined;
     try {
-      const result = await sendConnectorMessage(connectorId, (row.credentials_json || {}) as Record<string, string>, {
+      const plainCreds = await decryptCredentialRecord(
+        (row.credentials_json || {}) as Record<string, string>,
+      );
+      const result = await sendConnectorMessage(connectorId, plainCreds, {
         title,
         content,
         repo,
@@ -7338,7 +7377,9 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("workspace_id", context.workspaceId)
       .eq("connector_id", "zhixue")
       .maybeSingle();
-    const prevCreds = (existing?.credentials_json || {}) as ZhixueStoredCredentials;
+    const prevCreds = await decryptCredentialRecord(
+      (existing?.credentials_json || {}) as ZhixueStoredCredentials,
+    );
     const prevMeta = (existing?.meta_json && typeof existing.meta_json === "object"
       ? existing.meta_json
       : {}) as Record<string, unknown>;
@@ -7392,7 +7433,7 @@ async function handlePost(request: Request): Promise<Response> {
         display_name: "智学网学情直连",
         category: "campus",
         enabled: true,
-        credentials_json: nextCreds,
+        credentials_json: await encryptCredentialRecord(nextCreds, "credentials"),
         meta_json: nextMeta,
         last_status: lastStatus,
         last_error: lastError,
@@ -7422,7 +7463,9 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("workspace_id", context.workspaceId)
       .eq("connector_id", "zhixue")
       .maybeSingle();
-    const prevCreds = (existing?.credentials_json || {}) as ZhixueStoredCredentials;
+    const prevCreds = await decryptCredentialRecord(
+      (existing?.credentials_json || {}) as ZhixueStoredCredentials,
+    );
     const nowIso = new Date().toISOString();
     const nextClassName = typeof body.class_name === "string"
       ? body.class_name.trim().slice(0, 120)
@@ -7451,7 +7494,7 @@ async function handlePost(request: Request): Promise<Response> {
         display_name: "智学网学情直连",
         category: "campus",
         enabled: true,
-        credentials_json: nextCreds,
+        credentials_json: await encryptCredentialRecord(nextCreds, "credentials"),
         meta_json: existing?.meta_json || {},
         last_status: existing?.last_status || "saved",
         updated_by: context.user.id,
@@ -7479,7 +7522,9 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("workspace_id", context.workspaceId)
       .eq("connector_id", "zhixue")
       .maybeSingle();
-    const creds = (conn?.credentials_json || {}) as ZhixueStoredCredentials;
+    const creds = await decryptCredentialRecord(
+      (conn?.credentials_json || {}) as ZhixueStoredCredentials,
+    );
     if (!conn || (!creds.token && !creds.cookieHeader)) {
       throw new ApiError(400, "zhixue_needs_login", "尚未授权智学网，请先在页面内登录一次智学网。");
     }
@@ -7530,16 +7575,19 @@ async function handlePost(request: Request): Promise<Response> {
       await context.adminDb
         .from("workspace_connectors")
         .update({
-          credentials_json: {
-            ...creds,
-            token: synced.refreshedToken,
-            schoolId: synced.schoolId || creds.schoolId,
-            gradeCode: synced.gradeCode || creds.gradeCode,
-            className: saved.class_name,
-            classId: saved.class_id || creds.classId,
-            subjectCode: saved.subject_code,
-            phaseCode: saved.phase_code,
-          },
+          credentials_json: await encryptCredentialRecord(
+            {
+              ...creds,
+              token: synced.refreshedToken,
+              schoolId: synced.schoolId || creds.schoolId,
+              gradeCode: synced.gradeCode || creds.gradeCode,
+              className: saved.class_name,
+              classId: saved.class_id || creds.classId,
+              subjectCode: saved.subject_code,
+              phaseCode: saved.phase_code,
+            },
+            "credentials",
+          ),
           meta_json: {
             ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
             available_classes: synced.discoveredClasses,
@@ -7577,11 +7625,14 @@ async function handlePost(request: Request): Promise<Response> {
         await context.adminDb
           .from("workspace_connectors")
           .update({
-            credentials_json: {
-              ...creds,
-              token: err.refreshedToken || creds.token,
-              schoolId: err.schoolId || creds.schoolId,
-            },
+            credentials_json: await encryptCredentialRecord(
+              {
+                ...creds,
+                token: err.refreshedToken || creds.token,
+                schoolId: err.schoolId || creds.schoolId,
+              },
+              "credentials",
+            ),
             meta_json: {
               ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
               available_classes: err.discoveredClasses,
@@ -7667,7 +7718,9 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("workspace_id", context.workspaceId)
       .eq("connector_id", "zhixue")
       .maybeSingle();
-    const prevCreds = (existing?.credentials_json || {}) as ZhixueStoredCredentials;
+    const prevCreds = await decryptCredentialRecord(
+      (existing?.credentials_json || {}) as ZhixueStoredCredentials,
+    );
     const prevMeta = (existing?.meta_json && typeof existing.meta_json === "object"
       ? existing.meta_json
       : {}) as Record<string, unknown>;
@@ -7684,16 +7737,19 @@ async function handlePost(request: Request): Promise<Response> {
         display_name: "智学网学情直连",
         category: "campus",
         enabled: true,
-        credentials_json: {
-          ...prevCreds,
-          ...(desktopToken ? { token: desktopToken } : {}),
-          ...(desktopCookies ? { cookieHeader: desktopCookies } : {}),
-          className: saved.class_name,
-          classId: saved.class_id || prevCreds.classId,
-          schoolId: saved.school_id || prevCreds.schoolId,
-          subjectCode: saved.subject_code,
-          phaseCode: saved.phase_code,
-        },
+        credentials_json: await encryptCredentialRecord(
+          {
+            ...prevCreds,
+            ...(desktopToken ? { token: desktopToken } : {}),
+            ...(desktopCookies ? { cookieHeader: desktopCookies } : {}),
+            className: saved.class_name,
+            classId: saved.class_id || prevCreds.classId,
+            schoolId: saved.school_id || prevCreds.schoolId,
+            subjectCode: saved.subject_code,
+            phaseCode: saved.phase_code,
+          },
+          "credentials",
+        ),
         meta_json: {
           ...prevMeta,
           desktop_last_synced_at: nowIso,
@@ -12204,6 +12260,33 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       idempotencyKey,
     });
     return json(out);
+  }
+
+  // ---- M83-A Weekly Homeroom Digest apply actions (idempotent tasks + comment evidence) ----
+  if (action === "weekly_digest_apply") {
+    const rawKind = text(body.action_kind, 40);
+    if (
+      rawKind !== "create_task" &&
+      rawKind !== "create_all_tasks" &&
+      rawKind !== "append_comment_evidence"
+    ) {
+      throw new ApiError(400, "invalid_action_kind", "不支持的周报操作类型");
+    }
+    const res = await applyWeeklyDigestActionCloud({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      actionKind: rawKind,
+      weekStart: text(body.week_start, 16) || null,
+      className: text(body.class_name, 64) || null,
+      tasks: Array.isArray(body.tasks)
+        ? (body.tasks as Array<{ id?: string; title: string; due_date?: string | null; note?: string | null }>)
+        : undefined,
+      evidenceItems: Array.isArray(body.evidence_items)
+        ? (body.evidence_items as Array<{ student_name: string; class_name?: string | null; bullet: string }>)
+        : undefined,
+    });
+    return json(res, res.ok === false ? 400 : 200);
   }
 
   // Clean bridge endpoint allowing Desktop folder watcher, DingTalk feeder, or sibling Core l5-engine to push events

@@ -2,6 +2,8 @@
 // Implements OAuth 2.1 + PKCE S256 + RFC 7591 Dynamic Client Registration + Streamable-HTTP MCP
 // Credentials are persisted per workspace in `edupi.workspace_connectors` (`connector_id = "jyeoo" | "21cnjy"`).
 
+import { decryptCredentialRecord, encryptCredentialRecord } from "./crypto-quota.ts";
+
 // deno-lint-ignore no-explicit-any
 type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -484,7 +486,8 @@ async function readConnectorRow(
     .eq("workspace_id", workspaceId)
     .eq("connector_id", provider)
     .maybeSingle();
-  return data as {
+  if (!data) return null;
+  const typed = data as {
     enabled?: boolean;
     credentials_json?: StoredCredentials | null;
     meta_json?: StoredMeta | null;
@@ -492,7 +495,13 @@ async function readConnectorRow(
     last_error?: string | null;
     last_tested_at?: string | null;
     updated_at?: string | null;
-  } | null;
+  };
+  return {
+    ...typed,
+    credentials_json: typed.credentials_json
+      ? await decryptCredentialRecord(typed.credentials_json)
+      : typed.credentials_json,
+  };
 }
 
 function toPublicStatus(
@@ -544,7 +553,16 @@ export async function listQuestionBankStatusesCloud(
     .in("connector_id", QUESTION_BANK_PROVIDER_IDS);
 
   const byId = new Map<string, Awaited<ReturnType<typeof readConnectorRow>>>();
-  for (const row of (data || []) as Array<Record<string, unknown>>) {
+  const decryptedRows = await Promise.all(
+    ((data || []) as Array<Record<string, unknown>>).map(async (row) => ({
+      ...row,
+      credentials_json:
+        row.credentials_json && typeof row.credentials_json === "object"
+          ? await decryptCredentialRecord(row.credentials_json as StoredCredentials)
+          : row.credentials_json,
+    })),
+  );
+  for (const row of decryptedRows) {
     if (typeof row.connector_id === "string") {
       byId.set(row.connector_id, row as Awaited<ReturnType<typeof readConnectorRow>>);
     }
@@ -593,7 +611,7 @@ export async function startQuestionBankOAuthCloud(params: {
       display_name: cfg.name,
       category: "question_bank",
       enabled: existing?.enabled ?? false,
-      credentials_json: existing?.credentials_json ?? {},
+      credentials_json: await encryptCredentialRecord(existing?.credentials_json ?? {}, "credentials"),
       meta_json: {
         ...prevMeta,
         pending_oauth: {
@@ -709,7 +727,7 @@ export async function exchangeQuestionBankOAuthCloud(params: {
       display_name: cfg.name,
       category: "question_bank",
       enabled: true,
-      credentials_json: nextCreds,
+      credentials_json: await encryptCredentialRecord(nextCreds, "credentials"),
       meta_json: {
         ...prevMeta,
         pending_oauth: null,
@@ -766,7 +784,7 @@ export async function saveQuestionBankApiKeyCloud(params: {
       display_name: cfg.name,
       category: "question_bank",
       enabled: true,
-      credentials_json: nextCreds,
+      credentials_json: await encryptCredentialRecord(nextCreds, "credentials"),
       meta_json: {
         ...prevMeta,
         pending_oauth: null,
@@ -881,7 +899,7 @@ export async function saveQuestionBankClientCredentialsCloud(params: {
       display_name: cfg.name,
       category: "question_bank",
       enabled: true,
-      credentials_json: nextCreds,
+      credentials_json: await encryptCredentialRecord(nextCreds, "credentials"),
       meta_json: {
         ...prevMeta,
         pending_oauth: null,
@@ -970,7 +988,7 @@ async function withAutoRefreshCreds<T>(params: {
     await params.adminDb
       .from("workspace_connectors")
       .update({
-        credentials_json: creds,
+        credentials_json: await encryptCredentialRecord(creds, "credentials"),
         last_error: null,
         updated_at: new Date().toISOString(),
       })
@@ -1284,7 +1302,12 @@ export async function completeDeviceMcpCallCloud(params: {
       };
       await params.adminDb
         .from("workspace_connectors")
-        .update({ credentials_json: nextCreds, last_error: null, updated_by: params.actorId, updated_at: nowIso })
+        .update({
+          credentials_json: await encryptCredentialRecord(nextCreds, "credentials"),
+          last_error: null,
+          updated_by: params.actorId,
+          updated_at: nowIso,
+        })
         .eq("workspace_id", params.workspaceId)
         .eq("connector_id", provider);
     }

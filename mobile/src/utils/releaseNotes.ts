@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 69;
+  return 70;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 70,
+    version: '1.0.0',
+    date: '2026-12-07',
+    title: '新增每周班务小结与下周行动单，连接器与 MCP 凭据升级 AES-256-GCM 静态加密',
+    summary:
+      '班务页新增「本周班务小结」随时查阅，周五至周日首页自动出现可关闭的周末小结横幅；无需等待大模型，一页汇总本周观察、积分、值日、师徒打卡、逾期任务与待办消息，支持脱敏班会要点、先扬后抑家长草稿复制、一键存入评语素材与幂等生成下周待办。',
+    highlights: [
+      {
+        icon: 'calendar.badge.clock',
+        title: '一页看清本周班务与下周行动单',
+        desc: '自动汇总最近 7 天学生观察、积分增减、值日公平度与师徒打卡，支持切换本周/上周与按班级筛选；下周行动单可单条或一键全部转为待办，重复点击自动去重。',
+      },
+      {
+        icon: 'person.2.wave.2',
+        title: '先扬后抑家长草稿与零姓名班会要点',
+        desc: '重点关注学生自动附带近 30 天正向表现与温和/客观两版草稿（仅复制，不自动发送），表扬榜与评语素材可一键追加到期末评语且不覆盖已定稿内容；班会/家长会要点强制脱敏，杜绝学生姓名露出。',
+      },
+      {
+        icon: 'lock.shield',
+        title: '连接器与 MCP 凭据静态加密存储',
+        desc: '云端题库、智学网、通知连接器与远程 MCP 服务凭据全面升级为字段级 AES-256-GCM 加密落库，客户端仅返回脱敏掩码，同时完整兼容历史连接数据。',
+      },
+    ],
+  },
   {
     build_number: 69,
     version: '1.0.0',

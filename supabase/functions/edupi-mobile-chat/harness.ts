@@ -18,6 +18,10 @@ import {
   type ParsedCalendarCandidate,
 } from "./calendar-pipeline.ts";
 import {
+  decryptCredentialRecord,
+  encryptCredentialRecord,
+} from "./crypto-quota.ts";
+import {
   getConnectorSpec,
   listWorkspaceConnectors,
   readChinaConnector,
@@ -140,7 +144,9 @@ export async function generateZhixueMonthlyReportPack(params: {
     .eq("workspace_id", workspaceId)
     .eq("connector_id", "zhixue")
     .maybeSingle();
-  const creds = (conn?.credentials_json || {}) as ZhixueStoredCredentials;
+  const creds = await decryptCredentialRecord(
+    (conn?.credentials_json || {}) as ZhixueStoredCredentials,
+  );
 
   let snaps = await listZhixueSnapshots(adminDb, workspaceId, {
     className: params.className || undefined,
@@ -1227,7 +1233,13 @@ export async function listWorkspaceMcpServers(
     .select("server_id,name,transport,url,headers_json,enabled,cached_tools,last_error,last_synced_at,source")
     .eq("workspace_id", workspaceId)
     .order("updated_at", { ascending: false });
-  return Array.isArray(data) ? (data as WorkspaceMcpServerRow[]) : [];
+  const rows = Array.isArray(data) ? (data as WorkspaceMcpServerRow[]) : [];
+  return Promise.all(
+    rows.map(async (row) => ({
+      ...row,
+      headers_json: await decryptCredentialRecord(row.headers_json || {}),
+    })),
+  );
 }
 
 function safeSlug(input: string): string {
@@ -4345,7 +4357,9 @@ export async function executeHarnessTool(params: {
       .eq("workspace_id", workspaceId)
       .eq("connector_id", "zhixue")
       .maybeSingle();
-    const creds = (conn?.credentials_json || {}) as ZhixueStoredCredentials;
+    const creds = await decryptCredentialRecord(
+      (conn?.credentials_json || {}) as ZhixueStoredCredentials,
+    );
     if (!conn || (!creds.token && !creds.cookieHeader)) {
       return JSON.stringify({
         ok: false,
@@ -4365,12 +4379,15 @@ export async function executeHarnessTool(params: {
         await adminDb
           .from("workspace_connectors")
           .update({
-            credentials_json: {
-              ...creds,
-              token: synced.refreshedToken,
-              schoolId: synced.schoolId || creds.schoolId,
-              gradeCode: synced.gradeCode || creds.gradeCode,
-            },
+            credentials_json: await encryptCredentialRecord(
+              {
+                ...creds,
+                token: synced.refreshedToken,
+                schoolId: synced.schoolId || creds.schoolId,
+                gradeCode: synced.gradeCode || creds.gradeCode,
+              },
+              "credentials",
+            ),
             meta_json: {
               ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
               available_classes: synced.discoveredClasses,
@@ -4399,14 +4416,17 @@ export async function executeHarnessTool(params: {
       await adminDb
         .from("workspace_connectors")
         .update({
-          credentials_json: {
-            ...creds,
-            token: synced.refreshedToken,
-            schoolId: synced.schoolId || creds.schoolId,
-            gradeCode: synced.gradeCode || creds.gradeCode,
-            className: saved.class_name,
-            classId: saved.class_id || creds.classId,
-          },
+          credentials_json: await encryptCredentialRecord(
+            {
+              ...creds,
+              token: synced.refreshedToken,
+              schoolId: synced.schoolId || creds.schoolId,
+              gradeCode: synced.gradeCode || creds.gradeCode,
+              className: saved.class_name,
+              classId: saved.class_id || creds.classId,
+            },
+            "credentials",
+          ),
           meta_json: {
             ...(conn.meta_json && typeof conn.meta_json === "object" ? conn.meta_json : {}),
             available_classes: synced.discoveredClasses,

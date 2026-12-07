@@ -17,6 +17,7 @@ import { HomeroomQuickCloseCard } from '@/components/HomeroomQuickCloseCard';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
 import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
+import { WeeklyDigestSheet } from '@/components/WeeklyDigestSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
@@ -40,6 +41,7 @@ import { useResolvedClassRole } from '@/state/classRole';
 import { useOfflineHomeroomQueue } from '@/state/offlineQueue';
 import { useProactivePrefs } from '@/state/proactivePulse';
 import { useDashboardData, usePullToRefresh } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useWorkspaceUiConfig } from '@/state/workspaceUiConfig';
 import { useWslhSession } from '@/state/wslhSession';
 import type { HomeroomQuickTileId } from '@/api/workspaceUiConfig';
@@ -71,8 +73,9 @@ export default function HomeroomScreen() {
   const { showToast } = useToast();
   const router = useRouter();
   const wslh = useWslhSession();
+  const { workspaceId } = useSession();
   const uiCfg = useWorkspaceUiConfig();
-  const { timetable } = useDashboardData();
+  const { query: dashboardQuery, timetable } = useDashboardData();
   const { prefs: proactivePrefs } = useProactivePrefs();
   const classRole = useResolvedClassRole({
     linked: wslh.linked,
@@ -98,6 +101,7 @@ export default function HomeroomScreen() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [roleSheetOpen, setRoleSheetOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [weeklyDigestOpen, setWeeklyDigestOpen] = useState(false);
   const [showExtraHomeroomTools, setShowExtraHomeroomTools] = useState(false);
   const [tabFocused, setTabFocused] = useState(true);
 
@@ -775,6 +779,16 @@ export default function HomeroomScreen() {
                           }}
                         />
                       ) : null}
+                      <Row
+                        title="本周班务小结"
+                        subtitle="自动汇总观察/积分/值日 · 家长草稿与下周行动单"
+                        icon="doc.text.magnifyingglass"
+                        chevron
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setWeeklyDigestOpen(true);
+                        }}
+                      />
                     </GroupedList>
                   </View>
                 ) : null}
@@ -1024,6 +1038,16 @@ export default function HomeroomScreen() {
                     }}
                   />
                 ) : null}
+                <Row
+                  title="本周班务小结"
+                  subtitle="自动汇总观察/积分/值日 · 家长草稿与下周行动单"
+                  icon="doc.text.magnifyingglass"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setWeeklyDigestOpen(true);
+                  }}
+                />
               </GroupedList>
             </View>
 
@@ -1109,6 +1133,14 @@ export default function HomeroomScreen() {
           visible={teachingNotesOpen}
           initialTab="reflections"
           onClose={() => setTeachingNotesOpen(false)}
+        />
+        <WeeklyDigestSheet
+          visible={weeklyDigestOpen}
+          workspaceId={workspaceId}
+          onClose={() => setWeeklyDigestOpen(false)}
+          onTasksChanged={async () => {
+            await dashboardQuery.refetch();
+          }}
         />
       </Screen>
     </View>
