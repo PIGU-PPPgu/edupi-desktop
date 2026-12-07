@@ -1,9 +1,11 @@
-EduPi Desktop 0.3.133，适用于 Apple Silicon Mac。
+EduPi Desktop 0.3.134，适用于 Apple Silicon Mac。
 
-多源感知链路收口（免智学扫码）：新增飞书 `lark-cli` 轮询接入（任务 6 / 日程 4 / 群消息 5 保底配额防饥饿，`create_time` 不污染 `due_date`）、智学网本地离线缓存零姓名班级聚合接入（`due_date: null`）、老师对话 `POST`/`PATCH` 双分支非阻塞回灌 L5、桌面端启动/重连/切回前台统一唤醒 `l5-engine`、严格 loopback 校验的 L5 环境变量透传与钉钉入站保护、云端 40 条分批推送与断网降级本地双写。
+L4 安全门控去误杀与对抗加固（Core PR #499）：`ambient_safety_policy.mjs` 升级为线性时间 O(n) 最长优先词尾剥离器（防 ReDoS），单字否定词（`别`/`非`/`勿`）改用严格前置白名单（自动拦截 `鉴别诊断`/`甄别多动症`/`除非`/`特别` 等非否定复合词），移除裸脱敏动词仅承认已完成体（`已脱敏`/`已删除`/`已隐藏` 等）并拦截将来时与再暴露（`将删除`/`稍后删除`/`恢复已隐藏`/`查看已屏蔽`），支持 `+86` 等国际区号手机号与分隔身份证号、括号/「在」/紧贴地址值，以及保留 `?`/`？` 终止符的疑问句/反意疑问/反问与条件句 fail-closed；新增跨轮对话安全分类 `classifyCoreSafetyConversation()`，消除历史正则粘滞（`high_risk` 与真实号码永不豁免）。
 
-L4 / L5 / RSI 算法与数学验算纠偏：修复 Multi-Role Critic 仅看计数问题（改为脱敏正文摘录）、Adaptive GVR `fast` 模式诚实返回 `verified: false`、`math_verifier` 全不可验算（`all_unverifiable`）fail-closed、BKT 时间序排序与 OLS 配对居中、Swarm RSI 诚实门控标签 / `l5_weights` 有界向下放松 / `swarm_skills` LIFO 与纯结构哈希快照回滚（允许纯 usage 指标更新并保留未改动技能指标）及撤回同意快照清理、G2 事实编译器按 `predicate` 动态推导学科与主题；并修复 SymPy 一元方程恒等式误判为无解的问题（基于未化简 AST 严格实数定义域识别 `finite`/`empty`/`identity`，保留不可约三次方程实根，任意精度符号判定避免 `float64` 下溢）。
+通知降噪、周报净化与排座成绩均衡（Core PR #499）：`perception_feed.ts` 过滤第三方广告/福利诱饵不再误判为教务紧急截止（不抑制官方校务通知）；`deliverables_and_style.ts` 拦截家长群周报公开正文泄露内部审阅/脱敏标签，并新增可直接填写的 Markdown 可执行通知核对表生成器与校验器（独立核对可复制正文截止时间与地点）；OR-Tools CP-SAT 排座新增可选均值中心化各行成绩均衡软目标（零新增硬约束，12 人 3×4 全局最优极差 `0`）。
 
-移动端与安全同步：包含 M79 多租户隔离/Python 沙箱/BYOK 配额加固与 M80 即时摄入反射引擎等主线更新。
+全学科学生跟进 G2 放开（Core PR #499 + Desktop PR #566）：解除 Desktop 3 处与 Core 1 处 `subject === "数学"` 硬编码，支持语文/英语/理化生/史地政等全学科 K-12 固定白名单词表（保持零未知词防第三方姓名泄露，拒绝空白、超长 `>64` 与保留域 `administration`，保持 `external_send=false`、`fact_write=false`）。
 
-固定 Core `f2a5292663ddb5d6c5733175b4bb755062ecffac`（tree `8fd9f063`，合并 PR #497 与 PR #498，writer matrix 679 零新增写点，`runtime_schema_hash` 未变更）。Windows 构建及验收继续按用户要求暂停。
+主线功能同步：包含近期合入的 L5 晨间办公桌与移动端批量摄入/班主任周报/凭据静态加密更新（M82/M83，PR #565）。
+
+固定 Core `9575dccd6a3242b453b5b335c2bf31a3560bb763`（tree `ba80c98a`，PR #499，writer matrix 679 零新增写点，`desktop_bridge_port.mjs` 与 `runtime_schema_hash` 未变更）。Windows 与 Linux 构建继续按用户要求暂停。
