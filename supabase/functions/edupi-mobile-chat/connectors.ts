@@ -2,6 +2,8 @@
 // Real HTTPS API / Webhook / Streamable-HTTP MCP integrations aligned with Desktop @oomol-lab/open-connector
 // Zero secrets leaked to clients or LLM prompts; external message sends always require explicit teacher confirmation.
 
+import { decryptCredentialRecord, isEncryptedSecret } from "./crypto-quota.ts";
+
 export type ConnectorCategory = "collab" | "notes" | "docs" | "campus";
 
 export interface ConnectorFieldSpec {
@@ -416,7 +418,13 @@ export async function listWorkspaceConnectors(
     )
     .eq("workspace_id", workspaceId)
     .order("updated_at", { ascending: false });
-  return Array.isArray(data) ? (data as WorkspaceConnectorRow[]) : [];
+  const rows = Array.isArray(data) ? (data as WorkspaceConnectorRow[]) : [];
+  return Promise.all(
+    rows.map(async (row) => ({
+      ...row,
+      credentials_json: await decryptCredentialRecord(row.credentials_json || {}),
+    })),
+  );
 }
 
 export function sanitizeConnectorForClient(
@@ -429,7 +437,7 @@ export function sanitizeConnectorForClient(
   for (const field of spec.fields) {
     const rawVal = typeof creds[field.key] === "string" ? creds[field.key] : "";
     if (field.secret) {
-      maskedFields[field.key] = maskSecret(rawVal);
+      maskedFields[field.key] = isEncryptedSecret(rawVal) ? "••••（已加密）" : maskSecret(rawVal);
       hasSecretFields[field.key] = rawVal.length > 0;
     } else {
       maskedFields[field.key] = rawVal;

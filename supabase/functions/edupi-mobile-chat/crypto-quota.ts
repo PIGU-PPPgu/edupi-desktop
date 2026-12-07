@@ -33,12 +33,23 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+function readRuntimeEnv(key: string): string {
+  const denoEnv = (globalThis as { Deno?: { env?: { get?: (k: string) => string | undefined } } })
+    .Deno?.env;
+  if (denoEnv && typeof denoEnv.get === "function") {
+    return (denoEnv.get(key) || "").trim();
+  }
+  const procEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+    .process?.env;
+  return (procEnv?.[key] || "").trim();
+}
+
 async function getAesKey(): Promise<CryptoKey> {
   if (!cachedAesKeyPromise) {
     cachedAesKeyPromise = (async () => {
-      const explicit = Deno.env.get("EDUPI_KEY_ENCRYPTION_SECRET")?.trim() || "";
-      const fallback = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
-      const isCloudRuntime = Boolean(Deno.env.get("SUPABASE_URL")?.trim());
+      const explicit = readRuntimeEnv("EDUPI_KEY_ENCRYPTION_SECRET");
+      const fallback = readRuntimeEnv("SUPABASE_SERVICE_ROLE_KEY");
+      const isCloudRuntime = Boolean(readRuntimeEnv("SUPABASE_URL"));
       if (!explicit && !fallback && isCloudRuntime) {
         throw new Error("Missing EDUPI_KEY_ENCRYPTION_SECRET / SUPABASE_SERVICE_ROLE_KEY");
       }
@@ -58,6 +69,155 @@ async function getAesKey(): Promise<CryptoKey> {
 
 export function isEncryptedSecret(value: string | null | undefined): boolean {
   return typeof value === "string" && value.startsWith(ENC_PREFIX);
+}
+
+const NON_SENSITIVE_CREDENTIAL_KEYS = new Set([
+  "authmode",
+  "auth_mode",
+  "expiresat",
+  "expires_at",
+  "connectedat",
+  "connected_at",
+  "updatedat",
+  "updated_at",
+  "createdat",
+  "created_at",
+  "clientid",
+  "client_id",
+  "redirecturi",
+  "redirect_uri",
+  "tokenendpoint",
+  "token_endpoint",
+  "scope",
+  "classid",
+  "class_id",
+  "classname",
+  "class_name",
+  "schoolid",
+  "school_id",
+  "gradecode",
+  "grade_code",
+  "phasecode",
+  "phase_code",
+  "subjectcode",
+  "subject_code",
+  "corpid",
+  "corp_id",
+  "agentid",
+  "agent_id",
+  "appid",
+  "app_id",
+  "provider",
+  "mode",
+  "region",
+  "baseurl",
+  "base_url",
+  "endpoint",
+  "username",
+  "user_name",
+  "account",
+  "email",
+  "label",
+  "type",
+  "host",
+  "port",
+  "repo",
+  "owner",
+  "space_id",
+  "database_id",
+  "chat_id",
+  "channel_id",
+]);
+
+const SAFE_PLAIN_HEADER_KEYS = new Set([
+  "content-type",
+  "accept",
+  "accept-language",
+  "accept-encoding",
+  "user-agent",
+  "origin",
+  "referer",
+  "cache-control",
+  "x-request-id",
+]);
+
+const SENSITIVE_CREDENTIAL_KEY_RE =
+  /(?:token|secret|cookie|password|passwd|pwd|apikey|api_key|key|auth|sign|webhook|bearer|credential|session|private|pat|jwt|ticket|mcpurl|mcp_url)/iu;
+
+export function isSensitiveCredentialKey(
+  key: string,
+  mode: "credentials" | "headers" = "credentials",
+): boolean {
+  const clean = String(key || "").trim().toLowerCase();
+  if (!clean) return false;
+  if (mode === "headers") {
+    return !SAFE_PLAIN_HEADER_KEYS.has(clean);
+  }
+  if (NON_SENSITIVE_CREDENTIAL_KEYS.has(clean)) return false;
+  return SENSITIVE_CREDENTIAL_KEY_RE.test(clean);
+}
+
+/**
+ * M83-B: Field-level AES-256-GCM encryption for workspace_connectors.credentials_json
+ * and workspace_mcp_servers.headers_json. Preserves non-secret metadata in plaintext
+ * and leaves already-encrypted `enc:v1:` strings untouched (idempotent).
+ */
+export async function encryptCredentialRecord<T extends object>(
+  raw: T | null | undefined,
+  mode: "credentials" | "headers" = "credentials",
+): Promise<T> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {} as T;
+  }
+  const out: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== "string") continue;
+    const trimmed = v.trim();
+    if (!trimmed) continue;
+    if (!isSensitiveCredentialKey(k, mode)) continue;
+    if (isEncryptedSecret(trimmed)) {
+      out[k] = trimmed;
+    } else {
+      out[k] = (await encryptSecret(trimmed)) ?? trimmed;
+    }
+  }
+  return out as T;
+}
+
+/**
+ * M83-B: Transparent field-level AES-256-GCM decryption for credentials_json / headers_json.
+ * Seamlessly supports legacy plaintext values alongside `enc:v1:` ciphertexts.
+ */
+export async function decryptCredentialRecord<T extends object>(
+  raw: T | null | undefined,
+): Promise<T> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {} as T;
+  }
+  const out: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== "string") continue;
+    if (!isEncryptedSecret(v)) continue;
+    const plain = await decryptSecret(v);
+    out[k] = plain ?? "";
+  }
+  return out as T;
+}
+
+export function hasPlaintextCredentialValues(
+  raw: object | null | undefined,
+  mode: "credentials" | "headers" = "credentials",
+): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== "string") continue;
+    const trimmed = v.trim();
+    if (!trimmed) continue;
+    if (isSensitiveCredentialKey(k, mode) && !isEncryptedSecret(trimmed)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function encryptSecret(plain: string | null | undefined): Promise<string | null> {
@@ -405,6 +565,10 @@ export async function authorizeAndConsumeVoiceCall(params: {
 export async function migratePlaintextWorkspaceKeys(adminDb: AdminDb): Promise<{
   scanned: number;
   encrypted_rows: number;
+  connectors_scanned: number;
+  connectors_encrypted: number;
+  mcp_scanned: number;
+  mcp_encrypted: number;
 }> {
   const { data } = await adminDb
     .from("workspace_ai_settings")
@@ -468,7 +632,60 @@ export async function migratePlaintextWorkspaceKeys(adminDb: AdminDb): Promise<{
       encryptedRows += 1;
     }
   }
-  return { scanned: rows.length, encrypted_rows: encryptedRows };
+  const { data: connData } = await adminDb
+    .from("workspace_connectors")
+    .select("workspace_id,connector_id,credentials_json");
+  const connRows = Array.isArray(connData) ? (connData as Row[]) : [];
+  let connectorsEncrypted = 0;
+
+  for (const c of connRows) {
+    const rawCreds = c.credentials_json && typeof c.credentials_json === "object" && !Array.isArray(c.credentials_json)
+      ? (c.credentials_json as Record<string, unknown>)
+      : null;
+    if (!rawCreds || !hasPlaintextCredentialValues(rawCreds, "credentials")) continue;
+    const encryptedCreds = await encryptCredentialRecord(rawCreds, "credentials");
+    await adminDb
+      .from("workspace_connectors")
+      .update({
+        credentials_json: encryptedCreds,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", c.workspace_id)
+      .eq("connector_id", c.connector_id);
+    connectorsEncrypted += 1;
+  }
+
+  const { data: mcpData } = await adminDb
+    .from("workspace_mcp_servers")
+    .select("workspace_id,server_id,headers_json");
+  const mcpRows = Array.isArray(mcpData) ? (mcpData as Row[]) : [];
+  let mcpEncrypted = 0;
+
+  for (const m of mcpRows) {
+    const rawHeaders = m.headers_json && typeof m.headers_json === "object" && !Array.isArray(m.headers_json)
+      ? (m.headers_json as Record<string, unknown>)
+      : null;
+    if (!rawHeaders || !hasPlaintextCredentialValues(rawHeaders, "headers")) continue;
+    const encryptedHeaders = await encryptCredentialRecord(rawHeaders, "headers");
+    await adminDb
+      .from("workspace_mcp_servers")
+      .update({
+        headers_json: encryptedHeaders,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", m.workspace_id)
+      .eq("server_id", m.server_id);
+    mcpEncrypted += 1;
+  }
+
+  return {
+    scanned: rows.length,
+    encrypted_rows: encryptedRows,
+    connectors_scanned: connRows.length,
+    connectors_encrypted: connectorsEncrypted,
+    mcp_scanned: mcpRows.length,
+    mcp_encrypted: mcpEncrypted,
+  };
 }
 
 // ============================================================================

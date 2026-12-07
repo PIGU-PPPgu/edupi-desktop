@@ -9,3 +9,4 @@ export * from './l5Desk';
 export * from './secureStorage';
 export * from './supabase';
 export * from './types';
+export * from './weeklyDigest';

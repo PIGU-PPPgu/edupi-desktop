@@ -52,6 +52,10 @@ import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
 import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
+import {
+  WeeklyDigestSheet,
+  WeeklyDigestWeekendBanner,
+} from '@/components/WeeklyDigestSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
@@ -310,6 +314,7 @@ export default function HomeScreen() {
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [batchIntakeOpen, setBatchIntakeOpen] = useState(false);
+  const [weeklyDigestOpen, setWeeklyDigestOpen] = useState(false);
   const [taskCreateOpen, setTaskCreateOpen] = useState(false);
   const [obsCreateOpen, setObsCreateOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
@@ -1084,6 +1089,10 @@ export default function HomeScreen() {
               }}
               onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
             />
+            <WeeklyDigestWeekendBanner
+              workspaceId={workspaceId}
+              onOpen={() => setWeeklyDigestOpen(true)}
+            />
             {onboardingLoaded && !onboardingState.checklistDismissed ? (
               <GettingStartedCard
                 progress={onboardingProgress}
@@ -1593,6 +1602,14 @@ export default function HomeScreen() {
         onClose={() => setBatchIntakeOpen(false)}
         onCommitted={async () => {
           await Promise.all([query.refetch(), l5DeskQuery.refetch()]);
+        }}
+      />
+      <WeeklyDigestSheet
+        visible={weeklyDigestOpen}
+        workspaceId={workspaceId}
+        onClose={() => setWeeklyDigestOpen(false)}
+        onTasksChanged={async () => {
+          await query.refetch();
         }}
       />
       <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
