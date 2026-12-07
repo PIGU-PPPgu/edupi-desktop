@@ -755,7 +755,7 @@ export function buildWeeklyHomeroomDigest(input: WeeklyDigestBuildInput): Weekly
 }
 
 // deno-lint-ignore no-explicit-any
-type AdminDbLike = any;
+type AdminDbLike = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export async function fetchWeeklyHomeroomDigestCloud(params: {
   adminDb: AdminDbLike;
