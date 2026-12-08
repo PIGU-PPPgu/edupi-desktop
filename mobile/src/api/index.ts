@@ -6,6 +6,7 @@ export * from './config';
 export * from './contracts';
 export * from './l4AndSpace';
 export * from './l5Desk';
+export * from './parentTalkBrief';
 export * from './secureStorage';
 export * from './sourceHealth';
 export * from './supabase';

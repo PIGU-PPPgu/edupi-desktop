@@ -21,7 +21,12 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
+import {
+  enqueueOfflineOutbox,
+  isLikelyNetworkErrorMessage,
+} from '@/utils/offlineOutbox';
 
 const WEEKLY_DIGEST_DISMISSED_KEY = 'edupi_weekly_digest_dismissed_week_v1';
 
@@ -132,6 +137,7 @@ export function WeeklyDigestSheet({
   const [expandedStudent, setExpandedStudent] = useState<string | null>(null);
   const [draftTone, setDraftTone] = useState<'gentle' | 'objective'>('gentle');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [addedActionIds, setAddedActionIds] = useState<string[]>([]);
   const [evidenceSavedWeek, setEvidenceSavedWeek] = useState<string | null>(null);
 
@@ -160,22 +166,56 @@ export function WeeklyDigestSheet({
     }
   };
 
+  const handleExportPdf = async () => {
+    if (!digest || exportingPdf) return;
+    triggerLightHaptic();
+    setExportingPdf(true);
+    try {
+      const scopeLabel = selectedClass || '班级';
+      await exportArtifactPdfAndShare({
+        title: `${scopeLabel}每周班务小结`,
+        subtitle: digest.week_label,
+        markdown: digest.markdown,
+      });
+      triggerSuccessHaptic();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '导出周报 PDF 失败', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const handleAddAction = async (item: WeeklyNextActionItem) => {
     if (!workspaceId || !digest || busyKey) return;
     triggerLightHaptic();
     setBusyKey(`act:${item.id}`);
+    const payload = {
+      weekStart: digest.week_start,
+      tasks: [{ id: item.id, title: item.title, due_date: item.due_date, note: item.note }],
+    };
     try {
-      const res = await applyWeeklyDigestTasksApi(workspaceId, {
-        weekStart: digest.week_start,
-        tasks: [{ id: item.id, title: item.title, due_date: item.due_date, note: item.note }],
-      });
+      const res = await applyWeeklyDigestTasksApi(workspaceId, payload);
       setAddedActionIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
       triggerSuccessHaptic();
       showToast(res.summary || '已加入待办', 'success');
       await onTasksChanged?.();
     } catch (err) {
-      triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '转待办失败', 'error');
+      if (isLikelyNetworkErrorMessage(err)) {
+        enqueueOfflineOutbox({
+          id: `wd_task:${digest.week_start}:${item.id}`,
+          workspaceId,
+          kind: 'weekly_digest_tasks',
+          label: `周报待办 · ${item.title.slice(0, 20)}`,
+          payload,
+        });
+        setAddedActionIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
+        triggerSuccessHaptic();
+        showToast('网络不稳定，已暂存本地，联网后自动补传', 'info');
+      } else {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '转待办失败', 'error');
+      }
     } finally {
       setBusyKey(null);
     }
@@ -185,17 +225,18 @@ export function WeeklyDigestSheet({
     if (!workspaceId || !digest || busyKey || digest.next_week_actions.length === 0) return;
     triggerLightHaptic();
     setBusyKey('act:all');
+    const payload = {
+      weekStart: digest.week_start,
+      all: true,
+      tasks: digest.next_week_actions.map((a) => ({
+        id: a.id,
+        title: a.title,
+        due_date: a.due_date,
+        note: a.note,
+      })),
+    };
     try {
-      const res = await applyWeeklyDigestTasksApi(workspaceId, {
-        weekStart: digest.week_start,
-        all: true,
-        tasks: digest.next_week_actions.map((a) => ({
-          id: a.id,
-          title: a.title,
-          due_date: a.due_date,
-          note: a.note,
-        })),
-      });
+      const res = await applyWeeklyDigestTasksApi(workspaceId, payload);
       setAddedActionIds((prev) =>
         Array.from(new Set([...prev, ...digest.next_week_actions.map((a) => a.id)])),
       );
@@ -203,8 +244,23 @@ export function WeeklyDigestSheet({
       showToast(res.summary || '已全部加入待办', 'success');
       await onTasksChanged?.();
     } catch (err) {
-      triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '批量转待办失败', 'error');
+      if (isLikelyNetworkErrorMessage(err)) {
+        enqueueOfflineOutbox({
+          id: `wd_all:${digest.week_start}:${selectedClass || 'all'}`,
+          workspaceId,
+          kind: 'weekly_digest_tasks',
+          label: `周报全部待办（${digest.next_week_actions.length} 项）`,
+          payload,
+        });
+        setAddedActionIds((prev) =>
+          Array.from(new Set([...prev, ...digest.next_week_actions.map((a) => a.id)])),
+        );
+        triggerSuccessHaptic();
+        showToast('网络不稳定，已暂存本地，联网后自动补传', 'info');
+      } else {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '批量转待办失败', 'error');
+      }
     } finally {
       setBusyKey(null);
     }
@@ -278,14 +334,26 @@ export function WeeklyDigestSheet({
             })}
           </View>
           {digest ? (
-            <Pressable
-              accessibilityRole="button"
-              hitSlop={6}
-              onPress={() => void copyWithToast(digest.markdown, '完整周报')}>
-              <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
-                复制周报
-              </Text>
-            </Pressable>
+            <View style={styles.weekSwitch}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={exportingPdf}
+                hitSlop={6}
+                onPress={() => void handleExportPdf()}>
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                  {exportingPdf ? '导出中…' : '导出 PDF'}
+                </Text>
+              </Pressable>
+              <Text style={[typography.caption2, { color: colors.textDim }]}>·</Text>
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={6}
+                onPress={() => void copyWithToast(digest.markdown, '完整周报')}>
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                  复制
+                </Text>
+              </Pressable>
+            </View>
           ) : null}
         </View>
 

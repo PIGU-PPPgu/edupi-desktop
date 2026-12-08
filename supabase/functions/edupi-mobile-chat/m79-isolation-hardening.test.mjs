@@ -134,11 +134,17 @@ test("M79 constantTimeEqual & invite redeem sliding-window rate limiter", () => 
   _resetInviteRateLimitForTest();
 });
 
-test("M79 structural sentinel: zero raw createSignedUrl calls remain inside edupi-mobile-chat/index.ts", () => {
-  const indexSrc = fs.readFileSync(
-    path.resolve(import.meta.dirname, "index.ts"),
-    "utf8",
-  );
-  const rawMatches = indexSrc.match(/\.createSignedUrl\s*\(/g) || [];
-  assert.equal(rawMatches.length, 0, "All createSignedUrl calls in index.ts must go through createWorkspaceScopedSignedUrl");
+test("M79 structural sentinel: zero raw createSignedUrl calls remain inside edupi-mobile-chat routes", () => {
+  for (const fname of [
+    "index.ts",
+    "routes-classroom-studios.ts",
+    "routes-connectors-mcp.ts",
+    "routes-homeroom-ops.ts",
+    "routes-l5-desk.ts",
+    "routes-zhixue-qb.ts",
+  ]) {
+    const src = fs.readFileSync(path.resolve(import.meta.dirname, fname), "utf8");
+    const rawMatches = src.match(/\.createSignedUrl\s*\(/g) || [];
+    assert.equal(rawMatches.length, 0, `All createSignedUrl calls in ${fname} must go through createWorkspaceScopedSignedUrl`);
+  }
 });

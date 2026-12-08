@@ -433,7 +433,16 @@ test("M83-B: sanitizeConnectorForClient never leaks enc:v1: ciphertext and sourc
 
   const qbSrc = fs.readFileSync(path.join(__dirname, "question-bank.ts"), "utf8");
   assert.equal(/credentials_json:\s*(nextCreds|creds)\b/.test(qbSrc), false);
-  const idxSrc = fs.readFileSync(path.join(__dirname, "index.ts"), "utf8");
-  assert.equal(/headers_json:\s*headersJson\b/.test(idxSrc), false);
-  assert.equal(/credentials_json:\s*nextCreds\b/.test(idxSrc), false);
+  for (const fname of [
+    "index.ts",
+    "routes-connectors-mcp.ts",
+    "routes-zhixue-qb.ts",
+    "routes-homeroom-ops.ts",
+    "routes-l5-desk.ts",
+    "routes-classroom-studios.ts",
+  ]) {
+    const src = fs.readFileSync(path.join(__dirname, fname), "utf8");
+    assert.equal(/headers_json:\s*headersJson\b/.test(src), false, `unencrypted headers_json in ${fname}`);
+    assert.equal(/credentials_json:\s*nextCreds\b/.test(src), false, `unencrypted credentials_json in ${fname}`);
+  }
 });

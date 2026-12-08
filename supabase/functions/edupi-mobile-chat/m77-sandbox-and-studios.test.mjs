@@ -193,12 +193,21 @@ test("applyAiGeneratedCommentDraft never overwrites approved comments unless for
 test("structural guards: dedupe prompt, practice_warning, student_events columns, and zero modal on seat tap", () => {
   const dir = path.dirname(new URL(import.meta.url).pathname);
   const harnessSrc = fs.readFileSync(path.join(dir, "harness.ts"), "utf8");
-  const indexSrc = fs.readFileSync(path.join(dir, "index.ts"), "utf8");
+  const routeSources = [
+    "index.ts",
+    "routes-classroom-studios.ts",
+    "routes-connectors-mcp.ts",
+    "routes-homeroom-ops.ts",
+    "routes-l5-desk.ts",
+    "routes-zhixue-qb.ts",
+  ]
+    .map((f) => fs.readFileSync(path.join(dir, f), "utf8"))
+    .join("\n");
   assert.match(harnessSrc, /already_issued_practice/);
   assert.match(harnessSrc, /practice_warning/);
   assert.match(harnessSrc, /customize_homeroom_tiles/);
   assert.match(harnessSrc, /toggle_sandbox_module/);
   assert.match(harnessSrc, /configure_seating_layout/);
-  assert.match(indexSrc, /select\("kind, summary, topic, observed_on, student_labels"\)/);
-  assert.doesNotMatch(indexSrc, /select\("student_name, event_type, summary, happened_at"\)/);
+  assert.match(routeSources, /select\("kind, summary, topic, observed_on, student_labels"\)/);
+  assert.doesNotMatch(routeSources, /select\("student_name, event_type, summary, happened_at"\)/);
 });

@@ -9,21 +9,34 @@ import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
 import {
+  applyWeeklyDigestTasksApi,
+  commitBatchHomeroomIntakeApi,
   createStudentEvent,
   createTask,
   getSupabaseClient,
   moveTaskStage,
+  mutateClassroomPoints,
+  recordParentTalkLogApi,
+  toggleClassroomDuty,
   uploadAndIntakeMaterial,
   upsertMemory,
+  type BatchIntakeDraftItem,
   type TaskStage,
 } from '@/api';
-import { isLikelyNetworkError } from '@/state/offlineQueue';
 import { readRecordingUriAsBase64 } from '@/utils/audioPlayback';
+import {
+  classifyOutboxReplayFailure,
+  filterOutboxByWorkspace,
+  OUTBOX_MAX_ITEMS,
+  upsertOutboxItem,
+} from '@/utils/offlineOutboxLogic';
 import { sendWalkieTalkieCommand } from '@/utils/voiceCommandApi';
+
+export { isLikelyNetworkErrorMessage } from '@/utils/offlineOutboxLogic';
 
 const OUTBOX_FILE_NAME = 'edupi-offline-outbox-v1.json';
 const OUTBOX_MEDIA_DIR = 'edupi-outbox-media';
-const MAX_OUTBOX_ITEMS = 60;
+const MAX_OUTBOX_ITEMS = OUTBOX_MAX_ITEMS;
 
 export interface ClassroomStageSnapshot {
   id: string;
@@ -174,6 +187,83 @@ export type OfflineOutboxAction =
         boardSnaps: ClassroomBoardSnap[];
         autoDeleteAudioDays: number;
       };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'batch_intake_commit';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        items: BatchIntakeDraftItem[];
+        idempotencyKey: string;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'weekly_digest_tasks';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        weekStart: string;
+        tasks: { id?: string; title: string; due_date?: string | null; note?: string | null }[];
+        all?: boolean;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'studio_points_mutate';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        className: string;
+        scope: 'student' | 'group';
+        target: string;
+        targets?: string[];
+        delta: number;
+        reason: string;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'studio_duty_toggle';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        className: string;
+        slotIndex: number;
+        done?: boolean;
+        note?: string;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'parent_talk_log';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        studentId?: string | null;
+        studentName: string;
+        className?: string | null;
+        summary: string;
+        createFollowupTask?: boolean;
+        followupDays?: number;
+        idempotencyKey: string;
+      };
     };
 
 export type ClassroomReviewUploader = (
@@ -280,8 +370,9 @@ export function enqueueOfflineOutbox(
     createdAt: Date.now(),
     retryCount: 0,
   } as OfflineOutboxAction;
-  if (cur.some((x) => x.id === full.id)) return full;
-  saveOutbox([...cur, full]);
+  const next = upsertOutboxItem(cur, full, MAX_OUTBOX_ITEMS);
+  if (next.length === cur.length && cur.some((x) => x.id === full.id)) return full;
+  saveOutbox(next);
   return full;
 }
 
@@ -357,6 +448,21 @@ async function replayOutboxItem(item: OfflineOutboxAction): Promise<void> {
       await classroomReviewUploader(item.workspaceId, item.payload);
       return;
     }
+    case 'batch_intake_commit':
+      await commitBatchHomeroomIntakeApi(item.workspaceId, item.payload);
+      return;
+    case 'weekly_digest_tasks':
+      await applyWeeklyDigestTasksApi(item.workspaceId, item.payload);
+      return;
+    case 'studio_points_mutate':
+      await mutateClassroomPoints(item.workspaceId, item.payload);
+      return;
+    case 'studio_duty_toggle':
+      await toggleClassroomDuty(item.workspaceId, item.payload);
+      return;
+    case 'parent_talk_log':
+      await recordParentTalkLogApi(item.workspaceId, item.payload);
+      return;
   }
 }
 
@@ -390,8 +496,7 @@ export async function flushOfflineOutbox(workspaceId?: string | null): Promise<{
         syncedKinds.push(item.kind);
       } catch (err) {
         const msg = err instanceof Error ? err.message : '网络暂不可用';
-        // Keep network / transient failures in outbox for automatic retry; keep up to 8 retries on other errors so teacher can inspect
-        if (isLikelyNetworkError(err) || item.retryCount < 3) {
+        if (classifyOutboxReplayFailure(err, item.retryCount) === 'keep_retry') {
           kept.push({
             ...item,
             retryCount: item.retryCount + 1,
@@ -434,18 +539,13 @@ export function clearAllOfflineOutboxData(): void {
 
 export function useOfflineOutbox(workspaceId: string | null) {
   const [items, setItems] = useState<OfflineOutboxAction[]>(() =>
-    workspaceId ? loadOfflineOutboxSync().filter((x) => x.workspaceId === workspaceId) : [],
+    filterOutboxByWorkspace(loadOfflineOutboxSync(), workspaceId),
   );
   const [syncing, setSyncing] = useState(false);
 
   useEffect(() => {
     const syncLocal = () => {
-      if (!workspaceId) {
-        setItems([]);
-        return;
-      }
-      const all = loadOfflineOutboxSync();
-      setItems(all.filter((x) => x.workspaceId === workspaceId));
+      setItems(filterOutboxByWorkspace(loadOfflineOutboxSync(), workspaceId));
     };
     syncLocal();
     listeners.add(syncLocal);

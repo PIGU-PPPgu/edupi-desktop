@@ -20,6 +20,7 @@ import { wslhApi } from '@/api/wslh';
 import { useWslhStudentProfileQuery } from '@/api/wslh/queries';
 import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import { ParentTalkBriefSheet } from '@/components/ParentTalkBriefSheet';
 import { StudentCoreToolsSheet } from '@/components/StudentCoreToolsSheet';
 import { StudentGraphView } from '@/components/StudentGraphView';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
@@ -150,6 +151,7 @@ export default function StudentDossierScreen() {
   const [coreToolsOpen, setCoreToolsOpen] = useState(false);
   const [coreRecallOpen, setCoreRecallOpen] = useState(false);
   const [coreCapTab, setCoreCapTab] = useState<'recall' | 'parent'>('recall');
+  const [parentBriefOpen, setParentBriefOpen] = useState(false);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [eventFilter, setEventFilter] = useState<'all' | 'learning' | 'interaction' | 'wslh'>('all');
 
@@ -600,16 +602,7 @@ export default function StudentDossierScreen() {
                       accessibilityRole="button"
                       onPress={() => {
                         triggerLightHaptic();
-                        router.push({
-                          pathname: '/chat',
-                          params: {
-                            prompt: buildParentDraftPrompt({
-                              studentName: displayName,
-                              className: displayClass,
-                              scenario: '近期学习状态与在校表现家校反馈',
-                            }),
-                          },
-                        } as unknown as Href);
+                        setParentBriefOpen(true);
                       }}
                       style={({ pressed }) => [
                         styles.contactActionTile,
@@ -619,9 +612,9 @@ export default function StudentDossierScreen() {
                           borderRadius: radii.md,
                         },
                       ]}>
-                      <SymbolIcon name="text.bubble" size={15} color={colors.text} />
+                      <SymbolIcon name="sparkles" size={15} color={colors.accent} />
                       <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
-                        家长话术
+                        谈话速览
                       </Text>
                     </Pressable>
                     <Pressable
@@ -1228,8 +1221,16 @@ export default function StudentDossierScreen() {
             {/* Parent Communication Tab (+ Trajectory when linked) */}
             {activeSection === 'parent' ? (
               <View style={{ gap: spacing.lg }}>
-                {hasWslh ? (
-                  <GroupedList variant="flat">
+                <GroupedList variant="flat">
+                  <Row
+                    title="家长谈话速览"
+                    subtitle="近 30 天闪光点、关注点、先扬后抑提纲与谈后记录"
+                    icon="sparkles"
+                    iconTone="accent"
+                    chevron
+                    onPress={() => setParentBriefOpen(true)}
+                  />
+                  {hasWslh ? (
                     <Row
                       title="一键联系学生家长"
                       subtitle="安全解密获取万事留痕监护人电话并调用系统拨号"
@@ -1238,8 +1239,8 @@ export default function StudentDossierScreen() {
                       chevron
                       onPress={() => void handleCallParent()}
                     />
-                  </GroupedList>
-                ) : null}
+                  ) : null}
+                </GroupedList>
 
                 {parentNotes.length > 0 ? (
                   <View>
@@ -1636,6 +1637,18 @@ export default function StudentDossierScreen() {
         initialTab={coreCapTab}
         initialQuery={`${displayName}近期学习与观察记录`}
       />
+      <ParentTalkBriefSheet
+        visible={parentBriefOpen}
+        workspaceId={workspaceId}
+        studentId={edupiStudentId || null}
+        studentName={displayName}
+        className={displayClass}
+        onClose={() => setParentBriefOpen(false)}
+        onLogged={() => {
+          void dashboardQuery.refetch();
+          if (edupiStudentId) void eventsQuery.refetch();
+        }}
+      />
 
       {/* Overflow Student Actions Drawer (Cleanly houses secondary tools) */}
       <Sheet
@@ -1643,6 +1656,17 @@ export default function StudentDossierScreen() {
         title="更多学生操作"
         onClose={() => setMoreActionsOpen(false)}>
         <GroupedList variant="flat">
+          <Row
+            title="家长谈话速览"
+            subtitle="谈前 10 秒看要点，谈后一句落库并定 7 天复查"
+            icon="sparkles"
+            iconTone="accent"
+            chevron
+            onPress={() => {
+              setMoreActionsOpen(false);
+              setTimeout(() => setParentBriefOpen(true), 160);
+            }}
+          />
           {hasWslh ? (
             <Row
               title="管理班级名册信息"

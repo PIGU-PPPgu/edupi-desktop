@@ -52,6 +52,10 @@ import {
   exportHtmlPdfAndShare,
 } from '@/utils/artifactExport';
 import {
+  enqueueOfflineOutbox,
+  isLikelyNetworkErrorMessage,
+} from '@/utils/offlineOutbox';
+import {
   buildMeetingTeleprompterSections,
   computeDutyFairness,
   computeGroupPointsRanking,
@@ -187,13 +191,14 @@ export function PointsStudioView({
   ) => {
     if (busy) return;
     setBusy(true);
+    const cleanReason = reason || (delta > 0 ? `加 ${delta} 分` : `扣 ${Math.abs(delta)} 分`);
     try {
       const res = await mutateClassroomPoints(workspaceId, {
         className: record.class_name,
         scope,
         target,
         delta,
-        reason: reason || (delta > 0 ? `加 ${delta} 分` : `扣 ${Math.abs(delta)} 分`),
+        reason: cleanReason,
         expectedRevision: record.revision,
       });
       onUpdated(res.studio);
@@ -203,7 +208,24 @@ export function PointsStudioView({
       triggerSuccessHaptic();
       showToast(`${target} ${delta > 0 ? `+${delta}` : delta}`, 'success');
     } catch (err) {
-      handleApiError(err);
+      if (isLikelyNetworkErrorMessage(err)) {
+        enqueueOfflineOutbox({
+          workspaceId,
+          kind: 'studio_points_mutate',
+          label: `积分 · ${target} ${delta > 0 ? `+${delta}` : delta}`,
+          payload: {
+            className: record.class_name,
+            scope,
+            target,
+            delta,
+            reason: cleanReason,
+          },
+        });
+        triggerSuccessHaptic();
+        showToast('网络不稳定，积分已暂存本地，联网后自动补传', 'info');
+      } else {
+        handleApiError(err);
+      }
     } finally {
       setBusy(false);
     }
@@ -1025,7 +1047,24 @@ export function DutyStudioView({
       triggerSuccessHaptic();
       showToast(done === false ? '已取消完成标记' : '值日状态已保存', 'success');
     } catch (err) {
-      handleApiError(err);
+      if (isLikelyNetworkErrorMessage(err)) {
+        enqueueOfflineOutbox({
+          id: `duty:${record.class_name}:${slotIndex}:${done === false ? '0' : '1'}`,
+          workspaceId,
+          kind: 'studio_duty_toggle',
+          label: `值日打卡 · ${record.class_name} #${slotIndex + 1}`,
+          payload: {
+            className: record.class_name,
+            slotIndex,
+            done,
+            note,
+          },
+        });
+        triggerSuccessHaptic();
+        showToast('网络不稳定，值日状态已暂存本地，联网后自动补传', 'info');
+      } else {
+        handleApiError(err);
+      }
     } finally {
       setBusy(false);
     }
