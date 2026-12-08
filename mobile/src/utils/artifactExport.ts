@@ -2,6 +2,12 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Share } from 'react-native';
 
+export {
+  buildCommentsClassPrintHtml,
+  type BuildCommentsClassPrintHtmlParams,
+  type CommentPdfStudentInput,
+} from './commentsPrintHtml';
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')

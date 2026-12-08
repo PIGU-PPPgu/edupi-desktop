@@ -183,6 +183,31 @@ export async function parseBatchHomeroomIntakeApi(
   );
 }
 
+export interface BatchIntakePhotoParseResponse extends BatchIntakeParseResponse {
+  ocr_text?: string;
+  normalized_text?: string;
+}
+
+export async function parseBatchIntakePhotoApi(
+  workspaceId: string,
+  params: {
+    imageDataUrl: string;
+    defaultClassName?: string | null;
+    hint?: string;
+  },
+): Promise<BatchIntakePhotoParseResponse> {
+  return postBatchIntake<BatchIntakePhotoParseResponse>(
+    workspaceId,
+    {
+      action: 'batch_intake_parse_photo',
+      image_data_url: params.imageDataUrl,
+      ...(params.defaultClassName ? { default_class_name: params.defaultClassName } : {}),
+      ...(params.hint ? { hint: params.hint } : {}),
+    },
+    38_000,
+  );
+}
+
 export async function commitBatchHomeroomIntakeApi(
   workspaceId: string,
   params: {

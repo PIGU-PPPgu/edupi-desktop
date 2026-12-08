@@ -7,6 +7,7 @@ export * from './contracts';
 export * from './l4AndSpace';
 export * from './l5Desk';
 export * from './secureStorage';
+export * from './sourceHealth';
 export * from './supabase';
 export * from './types';
 export * from './weeklyDigest';

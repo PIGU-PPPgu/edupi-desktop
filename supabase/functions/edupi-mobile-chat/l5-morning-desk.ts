@@ -27,6 +27,10 @@ import {
   resolveLegacyAlertSignalId,
   stableBriefHash,
 } from "./l5-brief-filters.ts";
+import {
+  fetchWorkspaceSourceHealthCloud,
+  type SourceHealthSummary,
+} from "./source-health.ts";
 
 export type L5SourceKind = "dingtalk" | "timetable" | "zhixue" | "desktop_folder" | "manual_clip";
 export type L5ActionKind = "submit_file" | "class_prep" | "exam_review" | "followup";
@@ -654,12 +658,13 @@ export async function getL5MorningDeskState(params: {
   settings: L5DeskSettings;
   brief: L5MorningBrief | null;
   pending_signals: Array<L5SignalRow & { action_kit?: L5ActionKit }>;
+  source_health: SourceHealthSummary;
 }> {
   const { adminDb, workspaceId, signUrlFn } = params;
   const bj = getBeijingNowParts();
   const targetDate = params.briefDate || bj.isoDate;
 
-  const [settings, briefRes, sigsRes, handledSigsRes] = await Promise.all([
+  const [settings, briefRes, sigsRes, handledSigsRes, sourceHealth] = await Promise.all([
     readL5DeskSettings(adminDb, workspaceId),
     adminDb
       .from("l5_morning_briefs")
@@ -682,6 +687,7 @@ export async function getL5MorningDeskState(params: {
       .in("status", ["done", "dismissed"])
       .order("updated_at", { ascending: false })
       .limit(200),
+    fetchWorkspaceSourceHealthCloud(adminDb, workspaceId, bj.nowIso),
   ]);
 
   const activeSignals = Array.isArray(sigsRes.data) ? (sigsRes.data as L5SignalRow[]) : [];
@@ -798,6 +804,7 @@ export async function getL5MorningDeskState(params: {
     settings,
     brief,
     pending_signals: enrichedPending,
+    source_health: sourceHealth,
   };
 }
 

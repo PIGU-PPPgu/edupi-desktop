@@ -1,4 +1,4 @@
-// EduPi Core fc89b3bc Full Parity Engine (Cloud-Native + Live Desktop Core RPC Bridge)
+// EduPi Core 9575dccd Full Parity Engine (Cloud-Native + Live Desktop Core RPC Bridge)
 // Implements:
 //   - R04 Evidence-Backed Memory Recall + Same-Name Student Confirmation
 //   - Core 6-Command Review Queue (`review_observation` .. `review_task`)
@@ -34,6 +34,16 @@ function asArray(v: unknown): Row[] {
 
 function asObj(v: unknown): Row {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {};
+}
+
+/**
+ * M84-B (Core 9575dccd / PR #566 parity): Multi-subject K-12 G2 student followup scope guard.
+ * Unlocks all K-12 subjects up to 64 chars while blocking non-teaching `administration`.
+ */
+export function isValidG2FollowupSubject(subject: string | null | undefined): boolean {
+  const clean = typeof subject === "string" ? subject.trim() : "";
+  if (!clean || clean.length > 64) return false;
+  return clean.toLowerCase() !== "administration";
 }
 
 export interface CoreEvidenceSpan {

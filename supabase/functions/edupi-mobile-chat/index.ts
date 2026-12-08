@@ -66,6 +66,7 @@ import { normalizeClientErrorPayload } from "./client-errors.ts";
 import {
   commitBatchHomeroomIntakeCloud,
   enrichBatchIntakeWithLlmFallback,
+  normalizePhotoOcrToIntakeText,
   parseBatchHomeroomIntake,
   type BatchDutySlotHint,
   type BatchIntakeDraftItem,
@@ -75,6 +76,10 @@ import {
   applyWeeklyDigestActionCloud,
   fetchWeeklyHomeroomDigestCloud,
 } from "./weekly-digest.ts";
+import {
+  autoClearZhixueReauthSignalsCloud,
+  fetchWorkspaceSourceHealthCloud,
+} from "./source-health.ts";
 import {
   appendHomeworkEvidenceToComments,
   applyHomeworkPointsBatch,
@@ -2908,6 +2913,14 @@ async function handleGet(request: Request): Promise<Response> {
       weekOffset,
     });
     return json(digest);
+  }
+
+  if (mode === "connector_health") {
+    const health = await fetchWorkspaceSourceHealthCloud(
+      context.adminDb,
+      context.workspaceId,
+    );
+    return json(health);
   }
 
   if (mode === "doc_templates") {
@@ -7444,6 +7457,7 @@ async function handlePost(request: Request): Promise<Response> {
       { onConflict: "workspace_id,connector_id" },
     );
     if (error) throw new ApiError(503, "zhixue_save_failed", "保存智学网连接失败");
+    await autoClearZhixueReauthSignalsCloud(context.adminDb, context.workspaceId, nowIso).catch(() => 0);
     return json({
       ok: true,
       connected: true,
@@ -7763,6 +7777,9 @@ async function handlePost(request: Request): Promise<Response> {
       },
       { onConflict: "workspace_id,connector_id" },
     );
+    if (desktopToken || prevCreds.token) {
+      await autoClearZhixueReauthSignalsCloud(context.adminDb, context.workspaceId, nowIso).catch(() => 0);
+    }
     return json({
       ok: true,
       snapshot_key: saved.snapshot_key,
@@ -12244,6 +12261,177 @@ ${rawText ? `【样本文本节选】\n${rawText.slice(0, 3200)}` : ""}`;
       new Set(roster.map((s) => (s.class_name ? s.class_name.trim() : "")).filter(Boolean)),
     );
     return json({ ...parsed, available_classes: availableClasses });
+  }
+
+  // ---- M84-C Photo/Sheet OCR -> Deterministic Batch Homeroom Intake Preview ----
+  if (action === "batch_intake_parse_photo") {
+    const rawDataUrl = typeof body.image_data_url === "string" ? body.image_data_url.trim() : "";
+    const rawB64 = typeof body.image_base64 === "string" ? body.image_base64.trim() : "";
+    const rawMime = text(body.mime_type, 40) || "image/jpeg";
+    const safeMime = /^image\/(?:jpeg|jpg|png|webp)$/iu.test(rawMime) ? rawMime.toLowerCase() : "image/jpeg";
+    const imageDataUrl = rawDataUrl
+      ? rawDataUrl
+      : rawB64
+        ? `data:${safeMime};base64,${rawB64}`
+        : "";
+
+    if (!imageDataUrl || !/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/iu.test(imageDataUrl)) {
+      throw new ApiError(400, "missing_image", "请先拍摄或选择一张清晰的作业表、成绩单或请假条图片");
+    }
+    if (imageDataUrl.length > 6_000_000) {
+      throw new ApiError(413, "image_too_large", "图片过大，请压缩或重新拍摄后再试");
+    }
+
+    // Strict BYOK / Owner policy check (never leak server vision quota to unconfigured beta accounts)
+    const cloudCfg = await resolveCloudLlmConfig(
+      context.adminDb,
+      context.workspaceId,
+      context.user.email,
+    );
+    if (!cloudCfg?.apiKey) {
+      throw new ApiError(
+        402,
+        "byok_required",
+        "请先在「设置 → AI 模型」中配置您自己的模型 API Key 后再使用拍照识别。",
+      );
+    }
+
+    const defaultClassName = text(body.default_class_name, 64) || null;
+    const hint = text(body.hint, 160) ||
+      "这是一张班主任日常记录图片（作业缺交表、小测成绩单、值日表或请假条）。请逐行准确提取学生姓名、班级、分数、缺交/表扬/请假/扣加分事实，严禁编造图片中不存在的学生姓名。";
+
+    let ocrText = "";
+    if (cloudCfg.source === "server_default") {
+      ocrText = await ocrImagesWithQwenVision([imageDataUrl], hint);
+    } else {
+      try {
+        const resp = await fetch(`${cloudCfg.baseUrl.replace(/\/+$/u, "")}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cloudCfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: cloudCfg.modelId,
+            temperature: 0.1,
+            max_tokens: 1800,
+            messages: [
+              {
+                role: "system",
+                content:
+                  "你是高精度班务图片 OCR 助手。请忠实提取图片中的学生姓名、缺交/请假/分数/扣加分与通知事实，表格按 Markdown 表格输出，严禁编造。",
+              },
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: hint },
+                  { type: "image_url", image_url: { url: imageDataUrl } },
+                ],
+              },
+            ],
+          }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (resp.ok) {
+          const j = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          ocrText = String(j?.choices?.[0]?.message?.content || "").trim().slice(0, 8000);
+        }
+      } catch {
+        ocrText = "";
+      }
+    }
+
+    if (!ocrText) {
+      throw new ApiError(
+        422,
+        "photo_ocr_empty",
+        "未能识别出图片中的清晰文字，请调整光线后重拍，或改用语音/文字输入。",
+      );
+    }
+
+    const normalizedText = normalizePhotoOcrToIntakeText(ocrText);
+    const [rosterRes, studioRes, uiCfgRes] = await Promise.all([
+      context.adminDb
+        .from("student_profiles")
+        .select("student_id,name,class_name")
+        .eq("workspace_id", context.workspaceId)
+        .is("deleted_at", null)
+        .limit(400),
+      context.adminDb
+        .from("classroom_studios")
+        .select("class_name,kind,state_json")
+        .eq("workspace_id", context.workspaceId)
+        .in("kind", ["points", "duty"])
+        .limit(40),
+      context.adminDb
+        .from("workspace_ui_config")
+        .select("config_json")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+    ]);
+
+    const roster: BatchRosterStudent[] = Array.isArray(rosterRes.data)
+      ? (rosterRes.data as BatchRosterStudent[])
+      : [];
+    const groupNamesByClass: Record<string, string[]> = {};
+    const dutySlots: BatchDutySlotHint[] = [];
+    for (const row of (studioRes.data || []) as Array<{
+      class_name?: string;
+      kind?: string;
+      state_json?: Record<string, unknown>;
+    }>) {
+      const cls = String(row.class_name || "").trim();
+      if (!cls || !row.state_json) continue;
+      if (row.kind === "points" && Array.isArray(row.state_json.students)) {
+        const gs = new Set<string>();
+        for (const st of row.state_json.students as Array<{ group?: string }>) {
+          const g = String(st?.group || "").trim();
+          if (g) gs.add(g);
+        }
+        if (gs.size > 0) groupNamesByClass[cls] = Array.from(gs);
+      }
+      if (row.kind === "duty" && Array.isArray(row.state_json.slots)) {
+        (row.state_json.slots as Array<{ date?: string; unit?: string; done?: boolean; note?: string }>).forEach(
+          (sl, idx) => {
+            const dt = String(sl?.date || "").trim();
+            if (/^\d{4}-\d{2}-\d{2}$/u.test(dt)) {
+              dutySlots.push({
+                class_name: cls,
+                slot_index: idx,
+                date: dt,
+                unit: typeof sl.unit === "string" ? sl.unit : undefined,
+                done: Boolean(sl.done),
+                note: typeof sl.note === "string" ? sl.note : undefined,
+              });
+            }
+          },
+        );
+      }
+    }
+
+    const uiCfg = normalizeWorkspaceUiConfig(uiCfgRes.data?.config_json);
+    const mentorEnabled = uiCfg.enabled_modules?.mentor_pair === true;
+    const todayIso = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+
+    const parsed = parseBatchHomeroomIntake({
+      text: normalizedText || ocrText.slice(0, 1900),
+      roster,
+      defaultClassName,
+      nowIso: todayIso,
+      groupNamesByClass,
+      dutySlots,
+      mentorEnabled,
+    });
+    const availableClasses = Array.from(
+      new Set(roster.map((s) => (s.class_name ? s.class_name.trim() : "")).filter(Boolean)),
+    );
+    return json({
+      ...parsed,
+      ocr_text: ocrText,
+      normalized_text: normalizedText,
+      available_classes: availableClasses,
+      external_send: false,
+    });
   }
 
   if (action === "batch_intake_commit") {

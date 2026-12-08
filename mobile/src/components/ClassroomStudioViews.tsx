@@ -48,6 +48,10 @@ import {
   useToast,
 } from '@/ui';
 import {
+  buildCommentsClassPrintHtml,
+  exportHtmlPdfAndShare,
+} from '@/utils/artifactExport';
+import {
   buildMeetingTeleprompterSections,
   computeDutyFairness,
   computeGroupPointsRanking,
@@ -2368,6 +2372,7 @@ export function CommentsStudioView({
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const batchCancelRef = useRef(false);
   const [busy, setBusy] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const state = record?.state_json;
   const students = useMemo(() => state?.students ?? [], [state?.students]);
@@ -2451,6 +2456,59 @@ export function CommentsStudioView({
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const runExportCommentsPdf = async (onlyApproved: boolean) => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const built = buildCommentsClassPrintHtml({
+        className: record.class_name,
+        onlyApproved,
+        students: students.map((s) => ({
+          name: s.name,
+          comment: String(s.comment || ''),
+          approved: Boolean(s.approved),
+          richness: s.richness,
+        })),
+      });
+      if (built.includedCount === 0) {
+        showToast('没有符合条件的可导出评语', 'info');
+        return;
+      }
+      await exportHtmlPdfAndShare({
+        html: built.html,
+        dialogTitle: `${record.class_name} 期末评语汇总（${built.includedCount}人）`,
+      });
+      triggerSuccessHaptic();
+      showToast(`已生成 ${built.includedCount} 人期末评语 A4 PDF`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '导出 PDF 失败', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleExportPdfTrigger = () => {
+    if (draftedCount === 0) {
+      showToast('暂无可导出的评语，请先生成或填写评语', 'info');
+      return;
+    }
+    triggerLightHaptic();
+    if (approvedCount > 0 && approvedCount < draftedCount) {
+      Alert.alert(
+        '导出全班评语 PDF',
+        `当前已定稿 ${approvedCount} 人，已起草共 ${draftedCount} 人，请选择导出范围：`,
+        [
+          { text: '取消', style: 'cancel' },
+          { text: `仅导出已定稿（${approvedCount}人）`, onPress: () => void runExportCommentsPdf(true) },
+          { text: `导出全部已起草（${draftedCount}人）`, onPress: () => void runExportCommentsPdf(false) },
+        ],
+      );
+    } else {
+      void runExportCommentsPdf(false);
     }
   };
 
@@ -2607,15 +2665,37 @@ export function CommentsStudioView({
             </Text>
           </Pressable>
         ) : (
-          <Pressable
-            disabled={busy || Boolean(aiBusyName)}
-            onPress={handleBatchAiTrigger}
-            style={[styles.inlineBtn, { backgroundColor: colors.accentSoft, borderColor: colors.accentBorder }]}>
-            <SymbolIcon name="sparkles" size={12} color={colors.accent} />
-            <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
-              批量 AI 生成
-            </Text>
-          </Pressable>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Pressable
+              disabled={exportingPdf || draftedCount === 0}
+              onPress={handleExportPdfTrigger}
+              style={[
+                styles.inlineBtn,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  opacity: draftedCount === 0 ? 0.5 : 1,
+                },
+              ]}>
+              {exportingPdf ? (
+                <ActivityIndicator size="small" color={colors.accent} />
+              ) : (
+                <SymbolIcon name="doc.richtext" size={12} color={colors.text} />
+              )}
+              <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                导出 PDF
+              </Text>
+            </Pressable>
+            <Pressable
+              disabled={busy || Boolean(aiBusyName)}
+              onPress={handleBatchAiTrigger}
+              style={[styles.inlineBtn, { backgroundColor: colors.accentSoft, borderColor: colors.accentBorder }]}>
+              <SymbolIcon name="sparkles" size={12} color={colors.accent} />
+              <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                批量 AI 生成
+              </Text>
+            </Pressable>
+          </View>
         )}
       </View>
 

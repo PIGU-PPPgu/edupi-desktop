@@ -687,7 +687,45 @@ def scan_zhixue_cache(data_root: str | None = None, max_items: int = 6) -> tuple
         return False, [], {"root_missing": 1}
 
     out: list[dict[str, Any]] = []
-    stats: dict[str, Any] = {"store_loaded": False, "insights_count": 0, "snapshot_loaded": False}
+    stats: dict[str, Any] = {
+        "store_loaded": False,
+        "insights_count": 0,
+        "snapshot_loaded": False,
+        "local_sync_status": None,
+        "local_sync_at": None,
+    }
+
+    # M84-A: Check local zhixue_sync_state.json for expired session (weekly-deduplicated alert)
+    sync_state_p = root / ".edupi" / "memory" / "zhixue_sync_state.json"
+    sync_state = _read_json_nofollow(sync_state_p) if sync_state_p.is_file() else None
+    if isinstance(sync_state, dict):
+        st_val = str(sync_state.get("status") or "").strip().lower()
+        st_at = str(sync_state.get("at") or "").strip()
+        stats["local_sync_status"] = st_val or None
+        stats["local_sync_at"] = st_at or None
+        if st_val == "needs_login":
+            now_cst = datetime.datetime.now(tz=CST_TZ)
+            iso_year, iso_week, _ = now_cst.isocalendar()
+            week_key = f"{iso_year}-W{iso_week:02d}"
+            msg = str(sync_state.get("message") or "智学网登录态已过期，请扫码续期").strip()[:160]
+            out.append({
+                "source_kind": "zhixue",
+                "source_ref": f"zx_auth_expired:{week_key}",
+                "title": "智学网登录已过期，请扫码续期",
+                "summary": f"{msg}（手机端一键扫码后即可恢复最新作业与学情同步；关闭后本周不再重复提醒）",
+                "due_date": None,
+                "priority": 88,
+                "action_kind": "followup",
+                "deliverable_format": "latex_pdf",
+                "raw_context": {
+                    "provider": "zhixue_sync_state",
+                    "reauth_kind": "zhixue",
+                    "action_route": "/zhixue",
+                    "local_sync_status": "needs_login",
+                    "local_sync_at": st_at,
+                    "weekly_dedupe": week_key,
+                },
+            })
 
     store_p = root / ".edupi" / "memory" / "zhixue_store.json"
     store = _read_json_nofollow(store_p) if store_p.is_file() else None
@@ -775,7 +813,12 @@ def scan_zhixue_cache(data_root: str | None = None, max_items: int = 6) -> tuple
             "raw_context": {"provider": "zhixue_cache", "kind": "sync_snapshot", "class_name": cls_name or None, "reports": len(reports), "students": len(students), "synced_at": synced_at, "as_of_date": as_of, "offline_cache": True},
         })
 
-    return (stats["store_loaded"] or stats["insights_count"] > 0 or stats["snapshot_loaded"]), out[:max_items], stats
+    return (
+        stats["store_loaded"]
+        or stats["insights_count"] > 0
+        or stats["snapshot_loaded"]
+        or bool(stats.get("local_sync_status"))
+    ), out[:max_items], stats
 
 
 def signal_to_local_l5_event(sig: dict[str, Any]) -> dict[str, Any] | None:
@@ -1093,6 +1136,42 @@ INSERT INTO edupi.l5_desk_settings (workspace_id, last_desktop_sync_at{', last_d
 VALUES ({sql_s(args.workspace)}::uuid, now(){', now()' if dt_ok else ''}, now())
 ON CONFLICT (workspace_id) DO UPDATE SET
   last_desktop_sync_at = now(){dt_stamp},
+  updated_at = now();
+""".strip()
+    )
+    # M84-A: Upsert zero-secret local perception heartbeat for cloud/mobile source health card
+    hb_meta = {
+        "heartbeat_at": datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "desktop_ok": True,
+        "desktop_count": len(desk_signals),
+        "dingtalk_ok": bool(dt_ok),
+        "dingtalk_count": len(dt_signals),
+        "feishu_ok": bool(fs_ok),
+        "feishu_bot_ready": bool(fs_stats.get("bot_ready")) if isinstance(fs_stats, dict) else False,
+        "feishu_user_ready": bool(fs_stats.get("user_ready")) if isinstance(fs_stats, dict) else False,
+        "zhixue_ok": bool(zx_ok),
+        "zhixue_local_status": zx_stats.get("local_sync_status") if isinstance(zx_stats, dict) else None,
+        "zhixue_local_at": zx_stats.get("local_sync_at") if isinstance(zx_stats, dict) else None,
+        "zhixue_store_loaded": bool(zx_stats.get("store_loaded")) if isinstance(zx_stats, dict) else False,
+        "zhixue_insights_count": int(zx_stats.get("insights_count") or 0) if isinstance(zx_stats, dict) else 0,
+        "l5_ok": bool(l5_ok),
+    }
+    hb_status = "warning" if hb_meta["zhixue_local_status"] == "needs_login" else "ok"
+    hb_json = json.dumps(hb_meta, ensure_ascii=False)
+    stmts.append(
+        f"""
+INSERT INTO edupi.workspace_connectors (
+  workspace_id, connector_id, display_name, category, enabled,
+  credentials_json, meta_json, last_status, last_error, last_tested_at, updated_at
+) VALUES (
+  {sql_s(args.workspace)}::uuid, 'local_perception_feeder', '电脑文件与本地感知', 'campus', true,
+  '{{}}'::jsonb, {sql_dollar_text(hb_json)}::jsonb, {sql_s(hb_status)}, NULL, now(), now()
+)
+ON CONFLICT (workspace_id, connector_id) DO UPDATE SET
+  meta_json = EXCLUDED.meta_json,
+  last_status = EXCLUDED.last_status,
+  last_error = NULL,
+  last_tested_at = now(),
   updated_at = now();
 """.strip()
     )

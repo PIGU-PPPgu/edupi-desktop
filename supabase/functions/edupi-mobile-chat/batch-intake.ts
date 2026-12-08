@@ -1831,3 +1831,91 @@ export async function commitBatchHomeroomIntakeCloud(params: {
     external_send: false,
   };
 }
+
+// ============================================================================
+// M84-C: Photo / Sheet OCR Normalization -> Deterministic Batch Intake Text
+// ============================================================================
+
+const TABLE_DIVIDER_RE = /^[\s|:-]+$/u;
+const TABLE_HEADER_CELL_RE =
+  /^(?:序号|学号|编号|姓名|学生|班级|状态|情况|作业|成绩|分数|得分|备注|扣分|加分|原因|日期|项目|签字)$/u;
+
+/**
+ * Converts Markdown tables, checklists, or handwritten photo OCR transcripts
+ * (missing-homework sheets, quiz scores, leave notes) into clean Chinese clauses
+ * consumable by deterministic `parseBatchHomeroomIntake`.
+ */
+export function normalizePhotoOcrToIntakeText(rawOcr: string): string {
+  const lines = String(rawOcr || "")
+    .replace(/\r\n/gu, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const clauses: string[] = [];
+  let activeSectionPrefix = "";
+
+  for (const rawLine of lines) {
+    if (clauses.length >= 30) break;
+    if (TABLE_DIVIDER_RE.test(rawLine)) continue;
+    if (rawLine.startsWith("```")) continue;
+
+    // Markdown heading or section cue like "未交作业名单：" / "### 703班未交作业"
+    const cleanLine = rawLine.replace(/^#+\s*/u, "").replace(/^[-*•·]\s+/u, "").trim();
+    if (!cleanLine) continue;
+
+    if (/^(?:未交|缺交|没交|迟交|补交|表扬|优秀|请假|病假|事假).{0,16}[：:]$/u.test(cleanLine)) {
+      activeSectionPrefix = cleanLine.replace(/[：:]$/u, "").trim();
+      continue;
+    }
+
+    // Markdown table row: | 张三 | 未交 | 扣1分 |  OR  | 1 | 李四 | 96 |
+    if (cleanLine.includes("|")) {
+      const cells = cleanLine
+        .replace(/^\|+|\|+$/gu, "")
+        .split("|")
+        .map((c) => c.trim())
+        .filter(Boolean);
+      if (cells.length === 0) continue;
+      if (cells.every((c) => TABLE_HEADER_CELL_RE.test(c))) continue;
+      // Drop leading numeric serial column like "1" or "01"
+      const bodyCells =
+        cells.length >= 2 && /^\d{1,3}$/u.test(cells[0]) ? cells.slice(1) : cells;
+      if (bodyCells.length === 0) continue;
+
+      // Format numeric score cleanly: | 李四 | 96 | -> "李四测验得分 96 分"
+      if (bodyCells.length === 2 && /^\d{1,3}(?:\.\d)?$/u.test(bodyCells[1])) {
+        const score = Number(bodyCells[1]);
+        if (score >= 0 && score <= 150) {
+          clauses.push(`${bodyCells[0]}本次测验得分 ${bodyCells[1]} 分`);
+          continue;
+        }
+      }
+      clauses.push(bodyCells.join(" "));
+      continue;
+    }
+
+    // Prefix-list line like "未交名单：张三、李四、王五" -> "张三、李四、王五 未交作业"
+    const colonMatch = cleanLine.match(
+      /^(未交(?:作业)?|缺交(?:作业)?|没交(?:作业)?|请假|病假|事假|表扬|优秀)(?:名单)?[：:]\s*(.+)$/u,
+    );
+    if (colonMatch) {
+      const tag = colonMatch[1].trim();
+      const body = colonMatch[2].trim();
+      if (body && !/^(?:无|暂无|无缺交|全齐)$/u.test(body)) {
+        const suffix = /^(?:未交|缺交|没交)$/u.test(tag) ? `${tag}作业` : tag;
+        clauses.push(`${body}${suffix}`);
+      }
+      continue;
+    }
+
+    if (activeSectionPrefix && cleanLine.length <= 40 && !/(?:未交|缺交|请假|表扬|扣|加|分)/u.test(cleanLine)) {
+      clauses.push(`${cleanLine}${activeSectionPrefix}`);
+      continue;
+    }
+
+    clauses.push(cleanLine);
+  }
+
+  return clauses.join("；").slice(0, 1900);
+}

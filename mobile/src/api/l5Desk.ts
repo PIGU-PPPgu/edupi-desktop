@@ -1,5 +1,6 @@
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config';
 import { EduPiApiError } from './contracts';
+import type { SourceHealthSummary } from './sourceHealth';
 import { getSupabaseClient } from './supabase';
 
 async function getAccessToken(forceRefresh = false): Promise<string> {
@@ -193,6 +194,7 @@ export interface L5MorningDeskResponse {
   ok: boolean;
   settings: L5DeskSettings;
   brief: L5MorningBrief | null;
+  source_health?: SourceHealthSummary;
   pending_signals: {
     signal_id: string;
     source_kind: L5SourceKind;
