@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 70;
+  return 71;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 71,
+    version: '1.0.0',
+    date: '2026-12-08',
+    title: '新增数据源连接健康与智学网一键续期、拍照批量录入及全班期末评语 A4 PDF 导出',
+    summary:
+      '当智学网登录态过期或本机感知超过 24 小时未上报时，首页直接弹出按周去重的续期入口并在扫码后自动消除；「一句话记多件事」新增拍照与相册选图识别批量录入（同样过花名册与同名校验）；期末评语支持一键导出全班 A4 排版 PDF；云端核心契约同步对齐 Core 9575dccd 多学科随访。',
+    highlights: [
+      {
+        icon: 'antenna.radiowaves.left.and.right',
+        title: '数据源连接健康与智学网一键续期',
+        desc: '在「积累」页新增精简数据源状态卡，智学网、菁优、21世纪教育、电脑文件夹、钉钉与飞书状态一眼看清；智学网过期时首页出现一键扫码续期条（每周最多提醒一次，扫码成功后自动消除）。',
+      },
+      {
+        icon: 'camera.viewfinder',
+        title: '拍照 / 选图识别批量录入班务',
+        desc: '在首页「+ 速记 → 一句话记多件事」新增拍照与相册入口，拍下作业登记表、小测分数单或请假条即可自动提取多条学生记录，经过真实花名册与跨班同名校验后勾选写入。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: '全班期末评语一键导出 A4 PDF',
+        desc: '评语工作台顶栏新增「导出 PDF」按钮，支持选择仅导出已定稿或全部已起草评语，自动排版为清晰 A4 汇总页，可直接打印或通过系统分享发送。',
+      },
+    ],
+  },
   {
     build_number: 70,
     version: '1.0.0',

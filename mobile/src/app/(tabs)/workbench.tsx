@@ -13,6 +13,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { fetchZhixueStatus } from '@/api';
 import { useWslhNoticesQuery, useWslhRecordingsQuery } from '@/api/wslh/queries';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
+import { SourceHealthCard } from '@/components/SourceHealthCard';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { SpaceInsightsSheet } from '@/components/SpaceInsightsSheet';
@@ -377,6 +378,9 @@ export default function ArchiveScreen() {
           ))}
         </View>
       </View>
+
+      {/* M84-A: Multi-Source Connection Health (Collapsed by default when healthy) */}
+      <SourceHealthCard workspaceId={workspaceId} />
 
       {/* 3. Compact Teaching Archives (Pure Records Only) */}
       <View style={{ gap: spacing.xs }}>

@@ -27,6 +27,7 @@ import {
   type L5ReadyDeliverable,
   type L5SourceKind,
   runL5MorningBuild,
+  type SourceHealthSummary,
   updateL5DeskSettings,
 } from '@/api';
 import { downloadFileToCacheWithRefresh } from '@/components/ChatFileCard';
@@ -50,6 +51,7 @@ const CLIP_NOTICE_RE =
   /(?:提交|上交|报送|截稿|截止|汇总|质量分析|分析报告|教学计划|总结|教案|学案|试卷|公开课|表格|交表|明天前|周五前|下班前|今日前|今晚前)/u;
 const CLIP_NOISE_RE = /(?:祝您|祝各位|早安|晚安|注意保暖|记得喝水)/u;
 const DISMISSED_CLIPS_STORAGE_KEY = 'edupi_l5_dismissed_clips_v1';
+const ZHIXUE_REAUTH_DISMISSED_KEY = 'edupi_zhixue_reauth_dismissed_week_v1';
 const MAX_DISMISSED_CLIPS = 24;
 
 function hashClipNotice(raw: string): string {
@@ -102,24 +104,41 @@ export function L5MorningDeskSection({
   workspaceId,
   brief,
   settings,
+  sourceHealth,
   pendingSignalCount,
   pendingSignals,
   loading,
   onRefresh,
   onOpenChatWithPrompt,
+  onOpenZhixue,
 }: {
   workspaceId: string | null;
   brief: L5MorningBrief | null;
   settings: L5DeskSettings | null;
+  sourceHealth?: SourceHealthSummary | null;
   pendingSignalCount: number;
   pendingSignals?: L5PendingSignalItem[];
   loading: boolean;
   onRefresh: () => Promise<void> | void;
   onOpenChatWithPrompt: (prompt: string) => void;
+  onOpenZhixue?: () => void;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [dismissedZhixueWeek, setDismissedZhixueWeek] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    SecureStore.getItemAsync(ZHIXUE_REAUTH_DISMISSED_KEY)
+      .then((val) => {
+        if (!cancelled && val) setDismissedZhixueWeek(val);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId]);
   const [clipCandidate, setClipCandidate] = useState<string | null>(null);
   const dismissedClipHashesRef = useRef<string[]>([]);
   const clipsLoadedRef = useRef(false);
@@ -746,6 +765,83 @@ export function L5MorningDeskSection({
             </ScrollView>
           ) : null}
 
+          {/* M84-A: Self-Healing Zhixue Re-Auth Strip (weekly dedupe, dismissible) */}
+          {sourceHealth?.zhixue_needs_reauth &&
+          dismissedZhixueWeek !== sourceHealth.weekly_dedupe_ref &&
+          onOpenZhixue ? (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                borderRadius: radii.sm,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: colors.warning,
+                backgroundColor: colors.surfaceSoft,
+              }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text
+                  numberOfLines={1}
+                  style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                  智学网登录已过期
+                </Text>
+                <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                  扫码一次即可恢复云端与学情同步
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  triggerLightHaptic();
+                  onOpenZhixue();
+                }}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: radii.pill,
+                  backgroundColor: colors.accent,
+                }}>
+                <Text
+                  style={[
+                    typography.caption1,
+                    { color: colors.accentContrast, fontWeight: '600' },
+                  ]}>
+                  去扫码续期
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="本周不再提醒"
+                hitSlop={6}
+                onPress={() => {
+                  triggerLightHaptic();
+                  const wk = sourceHealth.weekly_dedupe_ref;
+                  setDismissedZhixueWeek(wk);
+                  void SecureStore.setItemAsync(ZHIXUE_REAUTH_DISMISSED_KEY, wk).catch(() => {});
+                  const reauthSigs = (pendingSignals || [])
+                    .filter(
+                      (s) =>
+                        s.source_kind === 'zhixue' &&
+                        (s.title.includes('登录已过期') || s.title.includes('扫码续期')),
+                    )
+                    .map((s) => s.signal_id);
+                  if (workspaceId && reauthSigs.length > 0) {
+                    void actOnL5Signals(workspaceId, {
+                      signalIds: reauthSigs,
+                      statusAction: 'dismissed',
+                      briefDate: brief?.brief_date,
+                    }).catch(() => {});
+                  }
+                }}
+                style={styles.iconAction}>
+                <SymbolIcon name="xmark" size={12} color={colors.textDim} />
+              </Pressable>
+            </View>
+          ) : null}
+
           {/* Ready Real Files Stack — Side-by-Side C-Mode Actions */}
           {deliverables.length > 0 ? (
             <View style={{ gap: spacing.xs }}>
@@ -910,6 +1006,14 @@ export function L5MorningDeskSection({
                         accessibilityRole="button"
                         onPress={() => {
                           triggerLightHaptic();
+                          if (
+                            onOpenZhixue &&
+                            al.source_kind === 'zhixue' &&
+                            (al.title.includes('登录已过期') || al.title.includes('扫码续期'))
+                          ) {
+                            onOpenZhixue();
+                            return;
+                          }
                           if (kit) {
                             setExpandedAlertId((prev) => (prev === al.id ? null : al.id));
                           } else {

@@ -1,8 +1,8 @@
-// Auto-extracted from pinned EduPi Core v2 commit 5e912e6165c0f8b4ee73e0d55f42392c27744706
-// (PIGU-PPPgu/edupi main PR #488 ADR-073 6-package modular architecture + PR #487 canonical trigger_tags & bounded strict reads + PR #486 multivariable math verifiers + PR #483 ADR-072 Pi Microkernel)
-// Contains all 47 Core teaching skills, 5 official Core capability packages, 1 microkernel (8 tools), 6 modular packages, and 5 Core engines.
+// Auto-extracted from pinned EduPi Core v2 commit 9575dccd6a3242b453b5b335c2bf31a3560bb763
+// (PIGU-PPPgu/edupi main PR #499 L4-A/B/C/D closure + multi-subject K-12 G2 student followup + ADR-073 6-package modular architecture)
+// Contains all 47 Core teaching skills, 5 official Core capability packages, 1 core extension (8 tools), 6 modular packages, and 5 Core engines.
 
-export const PINNED_CORE_COMMIT = "5e912e6165c0f8b4ee73e0d55f42392c27744706";
+export const PINNED_CORE_COMMIT = "9575dccd6a3242b453b5b335c2bf31a3560bb763";
 export const CORE_RUNTIME_EXTENSIONS_COUNT = 1;
 
 export const CORE_V2_ARCHITECTURE = {
@@ -31,6 +31,9 @@ export const CORE_V2_ARCHITECTURE = {
   skill_protocol_mode: "full_untruncated_idf",
   canonical_trigger_tags: true,
   gvr_dual_speed: true,
+  multi_subject_g2_followup: true,
+  g2_subject_max_length: 64,
+  g2_blocked_subjects: ["administration"] as const,
   anticipatory_lead_days_range: [1, 7] as const,
   external_send: false as const,
 } as const;

@@ -21,6 +21,7 @@ const UNSCOPED_PREF_KEYS = [
   'edupi_l4_dismissed_pulse_ids_v1',
   'edupi_l5_dismissed_clips_v1',
   'edupi_weekly_digest_dismissed_week_v1',
+  'edupi_zhixue_reauth_dismissed_week_v1',
   'edupi_bot_avatar_pref_v2',
 ] as const;
 

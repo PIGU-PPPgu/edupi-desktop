@@ -6,6 +6,7 @@ import {
   useAudioRecorder,
   useAudioRecorderState,
 } from 'expo-audio';
+import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -24,6 +25,7 @@ import {
   commitBatchHomeroomIntakeApi,
   type IngestReflexResult,
   parseBatchHomeroomIntakeApi,
+  parseBatchIntakePhotoApi,
   transcribeVoiceAsr,
 } from '@/api';
 import { ReflexSuggestionCard } from '@/components/ReflexSuggestionCard';
@@ -100,6 +102,7 @@ export function QuickBatchIntakeSheet({
 
   const [inputText, setInputText] = useState('');
   const [transcribing, setTranscribing] = useState(false);
+  const [scanningPhoto, setScanningPhoto] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [items, setItems] = useState<BatchIntakeDraftItem[]>([]);
@@ -288,6 +291,63 @@ export function QuickBatchIntakeSheet({
     );
   };
 
+  const handlePickPhoto = async (source: 'camera' | 'library') => {
+    if (!workspaceId || scanningPhoto || transcribing || parsing) return;
+    triggerLightHaptic();
+    try {
+      const perm =
+        source === 'camera'
+          ? await ImagePicker.requestCameraPermissionsAsync()
+          : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        showToast(source === 'camera' ? '请先开启相机权限' : '请先开启相册权限', 'warning');
+        return;
+      }
+      const picked =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync({
+              mediaTypes: ['images'],
+              quality: 0.72,
+              base64: true,
+            })
+          : await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              quality: 0.72,
+              base64: true,
+            });
+      if (picked.canceled || !picked.assets?.[0]?.base64) return;
+      const asset = picked.assets[0];
+      const mime = asset.mimeType && /^image\/(?:jpeg|jpg|png|webp)$/i.test(asset.mimeType)
+        ? asset.mimeType
+        : 'image/jpeg';
+      const dataUrl = `data:${mime};base64,${asset.base64}`;
+      setScanningPhoto(true);
+      setCommitResults(null);
+      setReflexes([]);
+      const res = await parseBatchIntakePhotoApi(workspaceId, {
+        imageDataUrl: dataUrl,
+        defaultClassName,
+      });
+      const textOut = (res.normalized_text || res.ocr_text || '').trim();
+      if (textOut) setInputText(textOut);
+      setItems(res.items ?? []);
+      setUnparsed(res.unparsed_clauses ?? []);
+      setAvailableClasses(res.available_classes ?? []);
+      setBatchIdemKey(`bi_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`);
+      if ((res.items ?? []).length > 0) {
+        triggerSuccessHaptic();
+        showToast(`已从图片识别并拆出 ${res.items.length} 条记录，请核对后写入`, 'success');
+      } else {
+        showToast('已提取图片文字，可微调后点拆解预览', 'info');
+      }
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '图片识别失败，请重试', 'error');
+    } finally {
+      setScanningPhoto(false);
+    }
+  };
+
   const selectedItems = items.filter((it) => it.selected);
   const unresolvedCount = selectedItems.filter((it) => it.needs_disambiguation).length;
 
@@ -356,39 +416,83 @@ export function QuickBatchIntakeSheet({
             style={[typography.footnote, styles.textInput, { color: colors.text }]}
           />
           <View style={styles.inputFooter}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={isRecording ? '停止录音' : '语音录入'}
-              disabled={transcribing}
-              onPress={() => void handleToggleVoice()}
-              style={[
-                styles.voiceBtn,
-                {
-                  backgroundColor: isRecording ? colors.accent : colors.surface,
-                  borderColor: isRecording ? colors.accent : colors.border,
-                  borderRadius: radii.pill,
-                },
-              ]}>
-              {transcribing ? (
-                <ActivityIndicator size="small" color={colors.accent} />
-              ) : (
-                <SymbolIcon
-                  name={isRecording ? 'stop.fill' : 'mic.fill'}
-                  size={12}
-                  color={isRecording ? colors.accentContrast : colors.accent}
-                />
-              )}
-              <Text
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={isRecording ? '停止录音' : '语音录入'}
+                disabled={transcribing || scanningPhoto}
+                onPress={() => void handleToggleVoice()}
                 style={[
-                  typography.caption2,
+                  styles.voiceBtn,
                   {
-                    color: isRecording ? colors.accentContrast : colors.text,
-                    fontWeight: '600',
+                    backgroundColor: isRecording ? colors.accent : colors.surface,
+                    borderColor: isRecording ? colors.accent : colors.border,
+                    borderRadius: radii.pill,
                   },
                 ]}>
-                {transcribing ? '转写中…' : isRecording ? `停止 ${recordSec}s` : '语音说'}
-              </Text>
-            </Pressable>
+                {transcribing ? (
+                  <ActivityIndicator size="small" color={colors.accent} />
+                ) : (
+                  <SymbolIcon
+                    name={isRecording ? 'stop.fill' : 'mic.fill'}
+                    size={12}
+                    color={isRecording ? colors.accentContrast : colors.accent}
+                  />
+                )}
+                <Text
+                  style={[
+                    typography.caption2,
+                    {
+                      color: isRecording ? colors.accentContrast : colors.text,
+                      fontWeight: '600',
+                    },
+                  ]}>
+                  {transcribing ? '转写中…' : isRecording ? `停止 ${recordSec}s` : '语音说'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="拍照识别"
+                disabled={scanningPhoto || transcribing || isRecording}
+                onPress={() => void handlePickPhoto('camera')}
+                style={[
+                  styles.voiceBtn,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                    borderRadius: radii.pill,
+                  },
+                ]}>
+                {scanningPhoto ? (
+                  <ActivityIndicator size="small" color={colors.accent} />
+                ) : (
+                  <SymbolIcon name="camera.fill" size={12} color={colors.accent} />
+                )}
+                <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                  {scanningPhoto ? '识图中…' : '拍照'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="选图识别"
+                disabled={scanningPhoto || transcribing || isRecording}
+                onPress={() => void handlePickPhoto('library')}
+                style={[
+                  styles.voiceBtn,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                    borderRadius: radii.pill,
+                  },
+                ]}>
+                <SymbolIcon name="photo.on.rectangle" size={12} color={colors.accent} />
+                <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                  相册
+                </Text>
+              </Pressable>
+            </View>
             {inputText.trim().length > 0 ? (
               <Pressable accessibilityRole="button" hitSlop={8} onPress={resetAll}>
                 <Text style={[typography.caption2, { color: colors.textDim }]}>清空</Text>

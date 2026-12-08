@@ -1081,9 +1081,11 @@ export default function HomeScreen() {
               workspaceId={workspaceId}
               brief={l5DeskQuery.data?.brief ?? null}
               settings={l5DeskQuery.data?.settings ?? null}
+              sourceHealth={l5DeskQuery.data?.source_health ?? null}
               pendingSignalCount={l5DeskQuery.data?.pending_signals?.filter((s) => s.status === 'pending').length ?? 0}
               pendingSignals={l5DeskQuery.data?.pending_signals ?? []}
               loading={l5DeskQuery.isLoading}
+              onOpenZhixue={() => router.push('/zhixue' as Href)}
               onRefresh={async () => {
                 await Promise.all([l5DeskQuery.refetch(), artifactsQuery.refetch(), query.refetch()]);
               }}

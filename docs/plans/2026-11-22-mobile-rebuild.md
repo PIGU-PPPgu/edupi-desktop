@@ -2176,6 +2176,35 @@
   - TestFlight `1.0.0 (70)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 覆盖安装复核：① 班务页「本周班务小结」随时打开、周次/班级切换、草稿复制、追加评语素材、一键转待办与复制 Markdown；② 周五至周日首页周末横幅展示与按周关闭持久化（切号自动清空）；③ 已加密回填的智学网、菁优网、21世纪教育连接器在真实教师账号下的下次同步/题库检索。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
+### M84（A+B+C）：数据源断联自愈 × Core `9575dccd` 与桌面周报 × 拍照批量录入与评语 PDF 导出（2026-12-08）
+- **状态**：**服务端 6 个改动文件已部署上线 WorkClaw（零数据库迁移），`8/8` 隔离 QA 端到端实测与 `76/76` 本地 Node 单测全绿；iOS TestFlight `EduPi 1.0.0 (71)` 已归档校验上传、登记 `edupi.app_releases` 并清理 `950 MB` 临时构建产物，待 Apple 处理完成后在实体 iPhone 上覆盖安装验收**。
+- **改动清单（共 28 个文件，零 DB 迁移）**：
+  - **M84-A 数据源断联自愈与一键续期（`source-health.ts`、`l5-morning-desk.ts`、`index.ts`、`scripts/edupi-local-perception-feeder.py`、`scripts/edupi-zhixue-cloud-sync.py`、`mobile/src/api/sourceHealth.ts`、`mobile/src/api/l5Desk.ts`、`mobile/src/api/index.ts`、`mobile/src/components/SourceHealthCard.tsx`、`mobile/src/components/L5MorningDeskSection.tsx`、`mobile/src/app/(tabs)/index.tsx`、`mobile/src/app/(tabs)/workbench.tsx`、`mobile/src/utils/deviceSessionCleanup.ts`）**：
+    - 云端新增纯函数与聚合模块 `source-health.ts`（`isoWeekKeyFromDate` / `buildSourceHealthSummary` / `fetchWorkspaceSourceHealthCloud` / `autoClearZhixueReauthSignalsCloud`），不解密凭据即可汇总智学网、菁优、21世纪教育、电脑文件本地感知、钉钉与飞书 6 项数据源健康状态；注册 `GET ?mode=connector_health` 并在 `getL5MorningDeskState` 透出 `source_health`；手机 `/zhixue` 扫码登录或上传快照成功后自动关闭所有打开的 `zx_auth_expired:*` 告警并立即恢复 `healthy`。
+    - 升级 `scripts/edupi-local-perception-feeder.py` 读取 `.edupi/memory/zhixue_sync_state.json`（过期时按 ISO 周 `zx_auth_expired:YYYY-Www` 去重写入并兼容 M81 忽略不复活）并每轮向 `workspace_connectors` 上报无密钥 `local_perception_feeder` 心跳（含飞书 `bot_ready`/`user_ready` 状态）；新增 `scripts/edupi-zhixue-cloud-sync.py` 支持安全拉取云端最新智学网会话至本地（强制 `chmod 0600`、拒绝符号链接、全程零明文打印）。
+    - 移动端新增 `SourceHealthCard` 挂入「积累」页（健康态默认折叠为 1 行，存在异常时展开）；首页 `L5MorningDeskSection` 新增按周可关闭的「智学网登录已过期 · 去扫码续期」快捷条（持久化键 `edupi_zhixue_reauth_dismissed_week_v1` 已接入 `deviceSessionCleanup.ts` 退出/切号清理）。
+  - **M84-B 对齐 Core `9575dccd` 与桌面端每周班务小结（`core-catalog.ts`、`core-parity.ts`、`app/api/edupi/weekly-digest/route.ts`、`components/EduPiWeeklyDigestCard.tsx`、`components/EduPiWorkspaceViews.tsx`）**：
+    - 将 `core-catalog.ts` 的 `PINNED_CORE_COMMIT` 升级至 `9575dccd6a3242b453b5b335c2bf31a3560bb763` 并补入 `multi_subject_g2_followup` 元数据；`core-parity.ts` 新增 `isValidG2FollowupSubject` 与 PR `#566` 规则完全对齐（放开 1–64 字符 K-12 全学科，拦截 `administration`）。
+    - 桌面端新增 `/api/edupi/weekly-digest` 代理路由与 `EduPiWeeklyDigestCard`（挂载于 `EduPiWorkspaceViews.tsx`，支持周次与班级切换、关注学生先扬后抑草稿复制、零姓名班会要点复制、追加评语素材、幂等一键转待办与复制整页 Markdown）。
+  - **M84-C 拍照选图识别批量录入与全班评语 A4 PDF 导出（`batch-intake.ts`、`index.ts`、`mobile/src/api/batchIntake.ts`、`mobile/src/components/QuickBatchIntakeSheet.tsx`、`mobile/src/utils/commentsPrintHtml.ts`、`mobile/src/utils/artifactExport.ts`、`mobile/src/components/ClassroomStudioViews.tsx`）**：
+    - `batch-intake.ts` 新增纯函数 `normalizePhotoOcrToIntakeText`（规整 Markdown 表格、序号列、分数行与缺交/请假清单）；`index.ts` 新增 `POST batch_intake_parse_photo`（校验图片类型与体积，严格执行 BYOK `402 byok_required` 防护与 Owner 豁免，调用视觉 OCR 后经真实花名册与跨班同名消歧二次校验，`external_send: false`）；`QuickBatchIntakeSheet.tsx` 新增「拍照」与「相册」入口，识别结果直接回填预览流由老师核对后落库。
+    - 新增纯函数 `commentsPrintHtml.ts`（`buildCommentsClassPrintHtml`，A4 排版、支持「仅导出已定稿」或「全部已起草」、全字段 HTML 转义防 XSS）并由 `artifactExport.ts` 导出；`ClassroomStudioViews.tsx` 的 `CommentsStudioView` 顶栏新增一键「导出 PDF」按钮。
+  - **版本与测试**：新增 `m84-health-photo-and-pdf.test.mjs`（6 项用例）；更新 `mobile/app.json`（`buildNumber: "70" -> "71"`）与 `mobile/src/utils/releaseNotes.ts`（Build 71 3 条说明与兜底 `71`）。
+- **验证证据（2026-12-08，基线 `a9c70bb7`，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node **`76/76`** 通过、`0` 失败、`0` 跳过（含 `m84-health-photo-and-pdf.test.mjs` `6/6` + Edge/Mobile 回归 `59/59` + 契约测试 `11/11`）；移动端 `npx tsc --noEmit` `0` 错误，14 个改动/新增文件 `npx eslint --max-warnings 0` `0` 错误 `0` 警告；9 个云端/桌面端 TS/TSX 文件 `transpileModule` `0` 语法诊断；Python 2 个脚本 AST、`scan_zhixue_cache` 过期周去重信号生成与 `write_secret_json_0600`（`0600` 权限与符号链接拒绝）全部通过；`edupi-zhixue-cloud-sync.py --check-only` 实测返回 `ok=true, has_token=true, has_cookie=true`（零明文打印）。
+  - **WorkClaw 部署与隔离 QA E2E（`8/8` 通过）**：
+    - 6 个 Edge 文件 SHA-256 逐字节一致：`source-health.ts`（`79753d85...`）、`l5-morning-desk.ts`（`b44cf6c3...`）、`batch-intake.ts`（`74dd6e13...`）、`core-catalog.ts`（`1dcf66d4...`）、`core-parity.ts`（`caeb99a4...`）、`index.ts`（`3bb7997a...`）；重启后 `EDGE_HTTP=401`，`edupi-doc-studio.service` / `edupi-voice-relay.service` / `edupi-bucket-indexer.timer` 均为 `active`。
+    - 8 项实测全绿：① `GET ?mode=connector_health` 识别本地 `zhixue_local_status=needs_login` 与飞书 `partial`（`issues=1, action_route=/zhixue, external_send=false`）；② `GET ?mode=l5_morning_desk` 透出 `source_health`；③ `zhixue_upload_snapshot` 刷新后自动将 `zx_auth_expired:*` 标为 `done`、健康状态恢复 `healthy` 且新 Token 保持 `enc:v1:` 加密；④ `GET ?mode=core_catalog` 返回 `9575dccd` 与 `multi_subject_g2_followup=true`；⑤ 无效图片调 `batch_intake_parse_photo` 返回 `HTTP 400 missing_image`；⑥ 未配置 Key 的隔离 BYOK 工作区调 `batch_intake_parse_photo` 返回 `HTTP 402 byok_required`；⑦ 拍照规整文本走 `batch_intake_parse` 拆出 3 条记录（`external_send=false`）；⑧ 跨租户访问主工作区 `03993cf6` 的 `connector_health` 与 `batch_intake_parse_photo` 均返回 `HTTP 403`。临时 QA 数据全量清零，主库基线一致：`QA_USERS=0 | WS=3 | SP=55 | SE=17 | CS=5 | OBJ=93 | CODES=6 | RLS=80/80`。
+  - **iOS TestFlight `1.0.0 (71)` 打包、上传与清理（2026-12-08 23:53 +0800）**：
+    - `expo prebuild --platform ios --clean --no-install` → `pod install` → `xcodebuild archive`（Release / Team `BY3XZG2839`）→ `ARCHIVE_OK`（`237M`）。
+    - 归档校验：`com.abcwyc.edupi`、`com.abcwyc.edupi.share`、`com.abcwyc.edupi.widget` 均为 `1.0.0 (71)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,509,135` 字节）命中全部 8 项 M84 标识（ASCII：`connector_health`、`edupi_zhixue_reauth_dismissed_week_v1`、`batch_intake_parse_photo`、`buildCommentsClassPrintHtml`、`zhixue_needs_reauth`、`image_data_url`；UTF-16LE 中文：`期末评语汇总`、`去扫码续期`）。
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（`2026-12-08 23:53:15 +0800`）。
+    - `edupi.app_releases` 已登记：`71 | 1.0.0 | hl=3 | 2026-12-08 15:53:15+00`。
+    - 临时产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b71/`（`249M`）与 `scripts/__pycache__/`，释放 **`950 MB`**，根分区可用 `549Gi`。
+- **未验证条件（明确边界）**：
+  - TestFlight `1.0.0 (71)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 覆盖安装复核：① 「积累」页数据源连接状态卡与首页智学网过期一键跳 `/zhixue` 扫码续期（扫码后告警自动消失）；② 首页「`+ 速记` → 一句话记多件事」真实相机拍照/相册选图识别批量班务记录；③ 评语工作台「导出 PDF」生成并分享全班 A4 PDF。
+  - 桌面端 `EduPiWeeklyDigestCard` 页面渲染与本机 LaunchAgent `com.edupi.perception-feeder` 新版心跳逻辑需在 PR 合并后于主工作目录执行 `git pull` 生效并做页面复核；Windows 构建继续暂停。
+
 
 
 
