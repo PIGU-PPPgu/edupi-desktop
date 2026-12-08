@@ -47,6 +47,11 @@ import {
   releaseCallAudioSession,
 } from '@/utils/audioPlayback';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
+import {
+  enqueueOfflineOutbox,
+  isLikelyNetworkErrorMessage,
+  makeOutboxId,
+} from '@/utils/offlineOutbox';
 
 const PCM16_INTAKE_OPTIONS: RecordingOptions = {
   extension: '.wav',
@@ -360,10 +365,11 @@ export function QuickBatchIntakeSheet({
     }
     triggerLightHaptic();
     setCommitting(true);
+    const idemKey = batchIdemKey || makeOutboxId('bi');
     try {
       const res = await commitBatchHomeroomIntakeApi(workspaceId, {
         items,
-        idempotencyKey: batchIdemKey || undefined,
+        idempotencyKey: idemKey,
       });
       setCommitResults(res.results ?? []);
       setReflexes(res.reflexes ?? []);
@@ -376,8 +382,24 @@ export function QuickBatchIntakeSheet({
       }
       await onCommitted?.();
     } catch (err) {
-      triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '写入失败，请重试', 'error');
+      if (isLikelyNetworkErrorMessage(err)) {
+        enqueueOfflineOutbox({
+          id: `batch:${idemKey}`,
+          workspaceId,
+          kind: 'batch_intake_commit',
+          label: `批量班务（${selectedItems.length} 项）`,
+          payload: {
+            items,
+            idempotencyKey: idemKey,
+          },
+        });
+        triggerSuccessHaptic();
+        showToast('网络不稳定，已暂存本地，联网后自动补传', 'info');
+        resetAll();
+      } else {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '写入失败，请重试', 'error');
+      }
     } finally {
       setCommitting(false);
     }

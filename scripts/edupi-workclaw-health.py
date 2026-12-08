@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""
+M85-C: WorkClaw Read-Only Operations Health Inspector.
+
+Single-command diagnostic check for the EduPi WorkClaw production stack:
+- 4 host systemd services / timers (`edupi-doc-studio`, `edupi-voice-relay`, `edupi-bucket-indexer.timer`)
+- Edge runtime HTTP liveness (`EDGE_HTTP=401` on unauthenticated GET)
+- Host memory, disk usage, and Docker container memory stats
+- `edupi.workspace_connectors` health metadata (ZERO secret / credential_json values ever queried or printed)
+- 24-hour `edupi.mobile_client_errors` count
+- RLS coverage (`enabled/total` tables in `edupi` schema)
+- Latest `edupi.app_releases` iOS build metadata
+
+Strictly read-only. Never reads or prints tokens, cookies, API keys, passwords, or `credentials_json`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from typing import Any
+
+
+DEFAULT_HOST = "ubuntu@43.134.4.108"
+
+REMOTE_HEALTH_SH = r"""
+set -euo pipefail
+echo "===SERVICES==="
+for svc in edupi-doc-studio.service edupi-voice-relay.service edupi-bucket-indexer.timer; do
+  st=$(systemctl is-active "$svc" 2>/dev/null || echo inactive)
+  echo "${svc}=${st}"
+done
+edge_code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:55321/functions/v1/edupi-mobile-chat || echo 000)
+echo "edge_http=${edge_code}"
+
+echo "===RESOURCES==="
+free -m | awk '/^Mem:/ {printf "mem_total_mb=%s mem_used_mb=%s mem_avail_mb=%s\n", $2, $3, $7}'
+df -BM / | awk 'NR==2 {gsub(/M/,"",$2); gsub(/M/,"",$3); gsub(/M/,"",$4); printf "disk_total_mb=%s disk_used_mb=%s disk_avail_mb=%s disk_use_pct=%s\n", $2, $3, $4, $5}'
+docker stats --no-stream --format '{{.Name}}|{{.MemUsage}}|{{.MemPerc}}|{{.CPUPerc}}' 2>/dev/null | grep -E 'edupi|supabase_edge_runtime|supabase_db' || true
+
+echo "===CONNECTORS==="
+docker exec supabase_db_edupi-desktop psql -U postgres -d postgres -AtF '|' -c "
+  SELECT left(workspace_id::text, 8), connector_id, enabled,
+         coalesce(last_status, 'none'),
+         coalesce(to_char(last_tested_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI'), 'never'),
+         coalesce(left(regexp_replace(coalesce(last_error, ''), E'[\\r\\n|]+', ' ', 'g'), 80), '')
+  FROM edupi.workspace_connectors
+  ORDER BY connector_id, workspace_id
+  LIMIT 40;
+"
+
+echo "===METRICS==="
+docker exec supabase_db_edupi-desktop psql -U postgres -d postgres -AtF '|' -c "
+  SELECT
+    (SELECT count(*) FROM edupi.mobile_client_errors WHERE last_seen_at >= now() - interval '24 hours') AS errors_24h,
+    (SELECT count(*) FROM pg_tables WHERE schemaname = 'edupi' AND rowsecurity = true) AS rls_enabled,
+    (SELECT count(*) FROM pg_tables WHERE schemaname = 'edupi') AS rls_total,
+    (SELECT count(*) FROM edupi.workspaces) AS workspaces,
+    (SELECT count(*) FROM edupi.student_profiles WHERE deleted_at IS NULL) AS students;
+"
+
+echo "===LATEST_RELEASE==="
+docker exec supabase_db_edupi-desktop psql -U postgres -d postgres -AtF '|' -c "
+  SELECT build_number, version,
+         coalesce(to_char(published_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI'), 'unknown')
+  FROM edupi.app_releases
+  ORDER BY build_number DESC
+  LIMIT 3;
+"
+"""
+
+
+def parse_kv_line(line: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for token in line.strip().split():
+        if "=" in token:
+            k, v = token.split("=", 1)
+            out[k] = v
+    return out
+
+
+def parse_remote_output(stdout: str) -> dict[str, Any]:
+    sections: dict[str, list[str]] = {}
+    cur = ""
+    for raw in stdout.splitlines():
+        line = raw.strip()
+        if line.startswith("===") and line.endswith("==="):
+            cur = line.strip("=")
+            sections.setdefault(cur, [])
+            continue
+        if cur and line:
+            sections[cur].append(line)
+
+    services: dict[str, str] = {}
+    edge_http = 0
+    for line in sections.get("SERVICES", []):
+        if "=" in line:
+            k, v = line.split("=", 1)
+            if k == "edge_http":
+                try:
+                    edge_http = int(v)
+                except ValueError:
+                    edge_http = 0
+            else:
+                services[k] = v
+
+    resources: dict[str, Any] = {"containers": []}
+    for line in sections.get("RESOURCES", []):
+        if "|" in line:
+            parts = line.split("|")
+            if len(parts) >= 4:
+                resources["containers"].append(
+                    {
+                        "name": parts[0],
+                        "mem_usage": parts[1],
+                        "mem_pct": parts[2],
+                        "cpu_pct": parts[3],
+                    }
+                )
+        else:
+            resources.update(parse_kv_line(line))
+
+    connectors: list[dict[str, Any]] = []
+    for line in sections.get("CONNECTORS", []):
+        parts = line.split("|")
+        if len(parts) >= 6:
+            connectors.append(
+                {
+                    "workspace_prefix": parts[0],
+                    "connector_id": parts[1],
+                    "enabled": parts[2] == "t",
+                    "last_status": parts[3],
+                    "last_tested_at_cst": parts[4],
+                    "last_error": parts[5],
+                }
+            )
+
+    metrics: dict[str, int] = {}
+    metric_lines = sections.get("METRICS", [])
+    if metric_lines:
+        parts = metric_lines[0].split("|")
+        if len(parts) >= 5:
+            metrics = {
+                "errors_24h": int(parts[0]),
+                "rls_enabled": int(parts[1]),
+                "rls_total": int(parts[2]),
+                "workspaces": int(parts[3]),
+                "students": int(parts[4]),
+            }
+
+    releases: list[dict[str, Any]] = []
+    for line in sections.get("LATEST_RELEASE", []):
+        parts = line.split("|")
+        if len(parts) >= 3:
+            releases.append(
+                {
+                    "platform": "ios",
+                    "build_number": int(parts[0]) if parts[0].isdigit() else parts[0],
+                    "version": parts[1],
+                    "published_at_cst": parts[2],
+                }
+            )
+
+    all_services_ok = (
+        edge_http == 401
+        and all(v == "active" for v in services.values())
+        and bool(services)
+    )
+    rls_ok = (
+        metrics.get("rls_total", 0) > 0
+        and metrics.get("rls_enabled") == metrics.get("rls_total")
+    )
+    return {
+        "ok": all_services_ok and rls_ok,
+        "edge_http": edge_http,
+        "services": services,
+        "resources": resources,
+        "connectors": connectors,
+        "metrics": metrics,
+        "latest_releases": releases,
+    }
+
+
+def run_health_check(host: str, timeout: int = 25) -> dict[str, Any]:
+    proc = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "bash", "-s"],
+        input=REMOTE_HEALTH_SH,
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {
+            "ok": False,
+            "error": (proc.stderr or proc.stdout or f"ssh exited {proc.returncode}").strip()[:300],
+        }
+    return parse_remote_output(proc.stdout)
+
+
+def format_human_report(report: dict[str, Any]) -> str:
+    if "error" in report:
+        return f"[FAIL] WorkClaw health check error: {report['error']}"
+    status_tag = "OK" if report.get("ok") else "WARN"
+    res = report.get("resources", {})
+    m = report.get("metrics", {})
+    lines = [
+        f"[{status_tag}] WorkClaw Health Summary",
+        f"  Edge HTTP: {report.get('edge_http')} (expected 401)",
+        "  Services : "
+        + ", ".join(f"{k}={v}" for k, v in sorted(report.get("services", {}).items())),
+        f"  Memory   : {res.get('mem_used_mb', '?')}/{res.get('mem_total_mb', '?')} MB (avail {res.get('mem_avail_mb', '?')} MB)",
+        f"  Disk /   : {res.get('disk_used_mb', '?')}/{res.get('disk_total_mb', '?')} MB ({res.get('disk_use_pct', '?')} used, avail {res.get('disk_avail_mb', '?')} MB)",
+        f"  DB/RLS   : RLS={m.get('rls_enabled', '?')}/{m.get('rls_total', '?')} | workspaces={m.get('workspaces', '?')} | students={m.get('students', '?')} | client_errors_24h={m.get('errors_24h', '?')}",
+    ]
+    containers = res.get("containers", [])
+    if containers:
+        lines.append("  Containers:")
+        for c in containers:
+            lines.append(f"    - {c['name']}: {c['mem_usage']} ({c['mem_pct']}) CPU {c['cpu_pct']}")
+    connectors = report.get("connectors", [])
+    if connectors:
+        lines.append(f"  Connectors ({len(connectors)}):")
+        for c in connectors:
+            err_part = f" err={c['last_error']}" if c["last_error"] else ""
+            lines.append(
+                f"    - [{c['workspace_prefix']}] {c['connector_id']}: enabled={c['enabled']} status={c['last_status']} at={c['last_tested_at_cst']}{err_part}"
+            )
+    releases = report.get("latest_releases", [])
+    if releases:
+        top = releases[0]
+        lines.append(
+            f"  Latest Release: {top['platform']} {top['version']} ({top['build_number']}) @ {top['published_at_cst']} CST"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Read-only WorkClaw health diagnostic")
+    parser.add_argument("--host", default=DEFAULT_HOST, help="SSH target (default: ubuntu@43.134.4.108)")
+    parser.add_argument("--json", action="store_true", help="Output JSON")
+    parser.add_argument("--timeout", type=int, default=25, help="SSH timeout seconds")
+    args = parser.parse_args(argv)
+
+    report = run_health_check(args.host, timeout=args.timeout)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(format_human_report(report))
+    return 0 if report.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

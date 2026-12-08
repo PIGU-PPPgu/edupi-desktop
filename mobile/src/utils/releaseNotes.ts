@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 71;
+  return 72;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 72,
+    version: '1.0.0',
+    date: '2026-12-09',
+    title: '学生家校谈话 10 秒速览、每周班务小结一键 PDF 及弱网离线自动补传上线',
+    summary:
+      '学生档案页新增「家长谈话速览」，谈前 10 秒看清近 30 天亮点、关注点、积分与先扬后抑三步提纲，谈后记一句即可写入档案并自动建 7 天后复查待办；每周班务小结支持一键导出 A4 PDF；批量班务录入、周报待办、积分加减、值日打卡与谈话记录均支持弱网本地暂存、联网后幂等自动补传。',
+    highlights: [
+      {
+        icon: 'sparkles',
+        title: '学生家校谈话 10 秒速览与谈后一句落库',
+        desc: '在学生详情页的「家校」页签或顶部入口一键打开，无需等待即可查看近 30 天亮点、关注项、积分与智学网薄弱点，附先扬后抑三步提纲和谈前/谈后草稿（仅复制，不自动发送）；谈完记一句可直接落库并勾选自动建 7 天后复查待办。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: '每周班务小结一键导出 A4 PDF',
+        desc: '在「本周班务小结」顶栏新增「导出 PDF」按钮，可将当前周次与班级的汇总报告排成清晰 A4 文档，直接打印或分享。',
+      },
+      {
+        icon: 'icloud.and.arrow.up',
+        title: '五类班务与家校操作支持弱网暂存与自动补传',
+        desc: '在教学楼信号弱或电梯里提交批量班务、周报转待办、加减分、值日打卡或家校谈话记录时，自动暂存到本地待补传队列并在恢复联网后幂等同步，不丢失、不重复。',
+      },
+    ],
+  },
   {
     build_number: 71,
     version: '1.0.0',

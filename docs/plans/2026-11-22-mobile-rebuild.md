@@ -2205,6 +2205,29 @@
   - TestFlight `1.0.0 (71)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 覆盖安装复核：① 「积累」页数据源连接状态卡与首页智学网过期一键跳 `/zhixue` 扫码续期（扫码后告警自动消失）；② 首页「`+ 速记` → 一句话记多件事」真实相机拍照/相册选图识别批量班务记录；③ 评语工作台「导出 PDF」生成并分享全班 A4 PDF。
   - 桌面端 `EduPiWeeklyDigestCard` 页面渲染与本机 LaunchAgent `com.edupi.perception-feeder` 新版心跳逻辑需在 PR 合并后于主工作目录执行 `git pull` 生效并做页面复核；Windows 构建继续暂停。
 
+### M85（A+B+C+D）：学生家校谈话 10 秒速览与周报 PDF × 五类班务弱网离线队列 × `index.ts` 五模块瘦身拆分与只读巡检（2026-12-09）
+- **状态**：**服务端 7 个文件已部署上线 WorkClaw（零数据库迁移），`12/12` 隔离 QA 端到端实测与 `80/80` 本地 Node 单测全绿；移动端 `tsc` 与 10 个改动/新增文件 `eslint --max-warnings 0` 全部通过；iOS Release `1.0.0 (72)` Archive（`237M`）三目标版本号、严格签名与 Hermes 8 项符号全部通过（上传因 Apple `developerservices2.apple.com` 直连超时待重试）；M85-D 主目录同步、感知心跳激活与桌面开发版验收于本 PR 合并后立刻执行**。
+- **改动清单（共 24 个文件，零 DB 迁移）**：
+  - **M85-A 家校谈话 10 秒速览、谈后一句落库与周报 A4 PDF 导出（`parent-talk-brief.ts`、`routes-homeroom-ops.ts`、`mobile/src/api/parentTalkBrief.ts`、`mobile/src/api/index.ts`、`mobile/src/components/ParentTalkBriefSheet.tsx`、`mobile/src/app/student/[id].tsx`、`mobile/src/components/WeeklyDigestSheet.tsx`）**：
+    - 云端新增零模型调用的确定性聚合模块 `parent-talk-brief.ts`（`buildParentTalkBrief` / `fetchStudentParentTalkBriefCloud` / `recordParentTalkLogCloud`），汇总单名学生近 30 天（可配 7–90 天）正向亮点、待跟进/请假、积分净值（排除 `redeem` 与 `undone`）、值日次数、智学网得分率/薄弱知识点与历史家校沟通，输出「先扬后抑」三步谈话提纲与谈前邀约/谈后总结 2 版仅复制草稿（`external_send: false`）；`POST parent_talk_log` 支持按 `idempotency_key` 幂等落库 `student_events`（`topic = "家校沟通"`）并按需自动建 7 天后复查待办（`tsk-pt-*`）。
+    - 移动端新增 `ParentTalkBriefSheet` 挂载至 `student/[id].tsx`（「家校」页签首行、「更多操作」首行与未关联模式顶部入口）；`WeeklyDigestSheet.tsx` 顶栏新增一键「导出 PDF」（复用 `exportArtifactPdfAndShare` 输出 A4 排版文档）。
+  - **M85-B 五类班务与家校操作弱网离线暂存自动补传（`mobile/src/utils/offlineOutboxLogic.ts`、`mobile/src/utils/offlineOutbox.ts`、`QuickBatchIntakeSheet.tsx`、`WeeklyDigestSheet.tsx`、`ClassroomStudioViews.tsx`、`ParentTalkBriefSheet.tsx`）**：
+    - 抽离纯函数 `offlineOutboxLogic.ts`（`upsertOutboxItem` 去重与 60 条上限、`filterOutboxByWorkspace` 租户隔离、`classifyOutboxReplayFailure` 保留弱网/503/504 重试并丢弃永久 400/403/404/422 防止队列卡死）；在 `offlineOutbox.ts` 扩展 5 类幂等动作（`batch_intake_commit`、`weekly_digest_tasks`、`studio_points_mutate`、`studio_duty_toggle`、`parent_talk_log`），自动复用首页 `totalOfflinePending` 待补传条与切号清理。
+    - 批量班务提交、周报单条/全部转待办、积分加减、值日打卡与家校谈话记录在弱网异常时自动暂存本地、提示老师并待联网/回前台自动幂等补传。
+  - **M85-C `index.ts` 五大领域路由拆分与 WorkClaw 一键只读巡检（`routes-connectors-mcp.ts`、`routes-zhixue-qb.ts`、`routes-l5-desk.ts`、`routes-classroom-studios.ts`、`routes-homeroom-ops.ts`、`index.ts`、`scripts/edupi-workclaw-health.py`）**：
+    - 将 `index.ts` 从 `12,691` 行拆减 `2,782` 行至 **`9,909` 行**，按领域提取 5 个独立路由模块并保持 HTTP 路径、鉴权与 CORS 零漂移；同步扩展 `m77` / `m79` / `m83` 结构守护测试覆盖全部拆分后的路由文件。
+    - 新增只读巡检脚本 `scripts/edupi-workclaw-health.py`（支持 `--json`，一键汇总 3 个 systemd 服务、Edge 401 存活、主机/容器内存与磁盘、`workspace_connectors` 元数据、24h `mobile_client_errors`、RLS 覆盖率与最新 `app_releases`，SQL 严格不查 `credentials_json` / `headers_json` / 令牌字段）。
+  - **版本与测试**：新增 `m85-parent-offline-and-split.test.mjs`（4 项用例）；更新 `mobile/app.json`（`buildNumber: "71" -> "72"`）与 `mobile/src/utils/releaseNotes.ts`（Build 72 3 条说明与兜底 `72`）。
+- **验证证据（2026-12-09，基线 `d7bfc2fc`，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node **`80/80`** 通过、`0` 失败、`0` 跳过（含 `m85-parent-offline-and-split.test.mjs` `4/4` + 扩展后的 `m77`/`m79`/`m83` 守护测试）；移动端 `npx tsc --noEmit` `0` 错误，10 个改动/新增文件 `npx eslint --max-warnings 0` `0` 错误 `0` 警告；7 个 Edge `.ts` 文件 TypeScript `transpileModule` 与导出符号审计均为 `0` 错误；`python3 -B scripts/edupi-workclaw-health.py` 实跑返回 `[OK]`（`Edge HTTP: 401`, `RLS=80/80`, `workspaces=3 | students=55`, `client_errors_24h=1`, `Latest Release: ios 1.0.0 (71)`，零密钥查询与输出）。
+  - **WorkClaw 部署与隔离 QA E2E（`12/12` 通过）**：
+    - 7 个 Edge 文件 SHA-256 逐字节一致：`parent-talk-brief.ts`（`4a0c1df0...`）、`routes-connectors-mcp.ts`（`5ad951ef...`）、`routes-zhixue-qb.ts`（`a70f7425...`）、`routes-l5-desk.ts`（`9264edc0...`）、`routes-classroom-studios.ts`（`7ded4e74...`）、`routes-homeroom-ops.ts`（`3be11446...`）、`index.ts`（`312940a7...`）；重启 Deno v2.1.4 运行时零报错，`EDGE_HTTP=401`。
+    - 12 项实测全绿：① `GET ?mode=student_parent_brief` 精确聚合正向/关注/积分净值 `+2`/值日/智学薄弱点/历史沟通（`outline=3, drafts=2, external_send=false`）；② `POST parent_talk_log` 创建 `ev-pt-*` 互动事件与 7 天后 `tsk-pt-*` 复查待办；③ 相同 `idempotency_key` 二次重放返回 `event_deduped=true, task_created=false` 且表行数均为 `1`；④–⑩ 依次回归全部 5 个拆分路由模块（`weekly_homeroom_digest`、`connector_health`、`batch_intake_parse`、`upsert_connector` 校验 `enc:v1:` 加密 + `delete_connector`、`classroom_points_mutate` rev `1 -> 2`、`l5_update_settings`、`question_bank_test` + `GET ?mode=zhixue`）；⑪ 跨租户访问主工作区 `03993cf6` 的 `student_parent_brief` 与 `parent_talk_log` 均返回 `HTTP 403`；⑫ 清理后主库基线零残留一致：`0|3|55|17|5|93|6|80|80`。
+  - **iOS `1.0.0 (72)` Archive 校验**：`expo prebuild` + `xcodebuild archive`（Release / Team `BY3XZG2839`）→ `ARCHIVE SUCCEEDED`（`237M`）；`EduPi.app`、`EduPiShare.appex`、`EduPiWidget.appex` 均为 `1.0.0 (72)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,534,586` 字节）命中全部 6 项 ASCII 与 2 项 UTF-16LE 中文符号。
+- **未验证条件（明确边界）**：
+  - TestFlight `1.0.0 (72)` 上传在 `xcodebuild -exportArchive` 阶段因当前网络直连 `developerservices2.apple.com` 返回 504/超时（`*.apple.com` 在系统代理直连白名单内）暂未完成上传，将在本 PR 合并与 M85-D 完成后再次复试上传并在通过后登记 `edupi.app_releases`。
+  - 实体 iPhone 离线队列飞行模式/弱网现场复核与 A4 PDF 分享需待 Build 72 上传处理后在真机确认；Windows 构建按 2026-11-17 规定继续暂停。
+
 
 
 
