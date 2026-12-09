@@ -39,14 +39,18 @@ import {
   runPointsReflexCloud,
 } from "./ingest-reflex.ts";
 import { mergeWorkspaceUiConfig, normalizeWorkspaceUiConfig } from "./workspace-ui-config.ts";
+import type { CloudLlmConfigLike } from "./l4-engine.ts";
 
 type WorkspaceContext = Awaited<ReturnType<typeof requireWorkspaceAdmin>>;
 type AdminDb = WorkspaceContext["adminDb"];
 
 export interface ClassroomStudiosRouteDeps {
   text: (value: unknown, max?: number) => string | null;
-  // deno-lint-ignore no-explicit-any
-  resolveCloudLlmConfig: (adminDb: AdminDb, workspaceId: string) => Promise<any>;
+  resolveCloudLlmConfig: (
+    adminDb: AdminDb,
+    workspaceId: string,
+    userEmail?: string | null,
+  ) => Promise<CloudLlmConfigLike | null>;
 }
 
 export async function handleClassroomStudiosPost(

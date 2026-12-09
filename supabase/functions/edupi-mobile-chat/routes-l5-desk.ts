@@ -17,14 +17,18 @@ import {
   type L5SourceKind,
 } from "./l5-morning-desk.ts";
 import { createWorkspaceScopedSignedUrl } from "./security-guards.ts";
+import type { CloudLlmConfigLike } from "./l4-engine.ts";
 
 type WorkspaceContext = Awaited<ReturnType<typeof requireWorkspaceAdmin>>;
 type AdminDb = WorkspaceContext["adminDb"];
 
 export interface L5DeskRouteDeps {
   text: (value: unknown, max?: number) => string | null;
-  // deno-lint-ignore no-explicit-any
-  resolveCloudLlmConfig: (adminDb: AdminDb, workspaceId: string) => Promise<any>;
+  resolveCloudLlmConfig: (
+    adminDb: AdminDb,
+    workspaceId: string,
+    userEmail?: string | null,
+  ) => Promise<CloudLlmConfigLike | null>;
   scheduleBackground: (promise: Promise<void>) => void;
   sendExpoPushBestEffort: (
     adminDb: AdminDb,
