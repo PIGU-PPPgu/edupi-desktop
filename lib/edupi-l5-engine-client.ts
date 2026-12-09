@@ -342,6 +342,22 @@ export interface L5TraceSpan {
   error?: unknown;
 }
 
+export interface L5SelfObservationSummary {
+  windowDays: number;
+  targetDecisionDays: number;
+  targetDecisions: number;
+  activeDecisionDays: number;
+  totalDecisions: number;
+  approveCount: number;
+  modifyCount: number;
+  dismissCount: number;
+  effectiveDeflectionRate: number | null;
+  falseAlarmRate: number | null;
+  status: "insufficient_data" | "meets_dogfood_l4_bar" | "below_threshold";
+  external_send: false;
+  fact_write: false;
+}
+
 export interface L5EngineInboxSnapshot {
   ok: boolean;
   connected: boolean;
@@ -422,6 +438,7 @@ export interface L5EngineInboxSnapshot {
     teacherPreferences: number;
     styleMemories?: number;
   };
+  l4Observation?: L5SelfObservationSummary | null;
   external_send: false;
   fact_write: false;
 }

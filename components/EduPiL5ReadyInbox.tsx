@@ -19,6 +19,7 @@ import {
   type L5MathVerificationReport,
   type L5MultiRoleReviewReport,
   type L5PendingApprovalItem,
+  type L5SelfObservationSummary,
   type L5SkillProposal,
   type L5StyleMemoryItem,
   type L5TeacherStyleProfile,
@@ -218,9 +219,13 @@ export function formatL5ModelStatusBadge(
       ? L5_PROTOCOL_LABELS[modelInfo.apiProtocol] || modelInfo.apiProtocol
       : "已配置模型";
     const headerNote = modelInfo.hasCustomHeaders ? " · 含安全自定义头" : "";
+    const tierNote =
+      modelInfo.cheapModelId && modelInfo.cheapModelId !== modelInfo.strongModelId
+        ? ` · 巡航 ${modelInfo.cheapModelId}`
+        : "";
     return {
       label: modelInfo.strongModelId,
-      title: `已自动复用模型（${protoLabel}${headerNote}）`,
+      title: `已自动复用模型（${protoLabel}${tierNote}${headerNote}）`,
       isFallback: false,
     };
   }
@@ -229,6 +234,49 @@ export function formatL5ModelStatusBadge(
     label: "规则兜底",
     title: L5_FALLBACK_REASON_LABELS[reasonKey] || "当前未启用云端模型，使用本地规则兜底",
     isFallback: true,
+  };
+}
+
+export function formatL5ObservationBadge(
+  obs: L5SelfObservationSummary | null | undefined
+): { label: string; title: string; isWarn: boolean; isReady: boolean } | null {
+  if (!obs || typeof obs !== "object") return null;
+  const deflectionPct =
+    typeof obs.effectiveDeflectionRate === "number"
+      ? `${Math.round(obs.effectiveDeflectionRate * 100)}%`
+      : null;
+  const farPct =
+    typeof obs.falseAlarmRate === "number" ? `${Math.round(obs.falseAlarmRate * 100)}%` : null;
+  const detailMetrics =
+    deflectionPct !== null && farPct !== null
+      ? ` · 有效抵挡 ${deflectionPct} · 误打扰 ${farPct}`
+      : "";
+  const title = `近 ${obs.windowDays} 天实机观测：${obs.activeDecisionDays}/${obs.targetDecisionDays} 活跃日 · ${obs.totalDecisions}/${obs.targetDecisions} 次决策${detailMetrics}`;
+
+  if (obs.status === "meets_dogfood_l4_bar") {
+    return {
+      label: `L4 达标 · 抵挡 ${deflectionPct ?? "80%+"}`,
+      title,
+      isWarn: false,
+      isReady: true,
+    };
+  }
+  if (obs.status === "below_threshold") {
+    return {
+      label: `L4 待调优 · 抵挡 ${deflectionPct ?? "—"}`,
+      title,
+      isWarn: true,
+      isReady: false,
+    };
+  }
+  return {
+    label:
+      deflectionPct !== null
+        ? `L4 观测 ${obs.totalDecisions}/${obs.targetDecisions} · 抵挡 ${deflectionPct}`
+        : `L4 观测 ${obs.totalDecisions}/${obs.targetDecisions}`,
+    title,
+    isWarn: false,
+    isReady: false,
   };
 }
 
@@ -888,6 +936,7 @@ export function EduPiL5ReadyInbox({
   const toneLabel = formatL5ToneLabel(styleProfile?.tone);
   const structureLabel = formatL5StructureLabel(styleProfile?.structureStyle);
   const modelBadge = formatL5ModelStatusBadge(current.modelInfo);
+  const observationBadge = formatL5ObservationBadge(current.l4Observation);
   const perceptionBadge = formatL5PerceptionBadge(current.perceptionSummary);
   const pending = connectedPending;
   const traces = Array.isArray(current.recentTraces) ? current.recentTraces : [];
@@ -1259,6 +1308,14 @@ export function EduPiL5ReadyInbox({
               title={modelBadge.title}
             >
               {modelBadge.label}
+            </span>
+          ) : null}
+          {observationBadge ? (
+            <span
+              className={`edupi-l5-ready__pill${observationBadge.isWarn ? " is-fallback" : observationBadge.isReady ? " is-pending" : ""}`}
+              title={observationBadge.title}
+            >
+              {observationBadge.label}
             </span>
           ) : null}
           {current.quietHoursActive ? (

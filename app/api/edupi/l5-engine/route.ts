@@ -11,6 +11,7 @@ import {
   ensureEduPiL5DaemonTarget,
   resolveAutoSupervisedL5Config,
 } from "@/lib/edupi-l5-daemon-supervisor";
+import { readL5SelfObservationSummary } from "@/lib/edupi-l5-dogfood-summary";
 import {
   emptyOfflineL5Inbox,
   fetchL5EngineArtifact,
@@ -503,6 +504,9 @@ export async function GET(request: Request) {
       resolved.mode === "supervised" ? path.join(resolved.stateDir, "ready-packs") : null;
     const inbox = await fetchL5EngineInbox(clientOpts);
     const sanitizedInbox = sanitizeInboxArtifacts(inbox, allowedReadyPacksDir);
+    if (resolved.mode === "supervised") {
+      sanitizedInbox.l4Observation = readL5SelfObservationSummary({ stateDir: resolved.stateDir });
+    }
     if (Array.isArray(sanitizedInbox.skillProposals)) {
       sanitizedInbox.skillProposals = sanitizeSkillProposalsForResponse(
         sanitizedInbox.skillProposals

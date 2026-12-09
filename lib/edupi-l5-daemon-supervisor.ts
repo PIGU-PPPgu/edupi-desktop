@@ -61,6 +61,8 @@ const MAX_CUSTOM_HEADERS = 16;
 const MAX_CUSTOM_HEADER_VALUE_LEN = 2048;
 const CHEAP_MODEL_HINT_RE = /(?:^|[-/_])(l1|mini|flash|lite|nano|haiku|turbo|small|fast|air|7b|8b|14b)(?:$|[-/_])/i;
 const NON_CHAT_MODEL_RE = /(?:^|[-/_])(embed|embedding|embeddings|rerank|whisper|tts|audio|image|dall-e|moderation|transcribe|realtime)(?:$|[-/_])/i;
+const FREE_OR_RATE_LIMITED_MODEL_RE = /(?:^|[:/._-])free(?:$|[:/._-])/i;
+const MULTIMODAL_VISION_MODEL_RE = /(?:^|[-_/])(vl|vision|omni)(?:$|[-_/:.])/i;
 const ENV_VAR_NAME_RE = /^[A-Z][A-Z0-9_]{2,}$/;
 const FORWARDED_OS_AND_PROXY_ENV_KEYS = [
   // Windows & cross-platform OS runtime variables (os.homedir / os.tmpdir / TLS / child spawning)
@@ -287,6 +289,39 @@ function isChatTextModelCandidate(
   return true;
 }
 
+function selectCheapestCruiseModel(
+  pool: Array<Record<string, unknown>>
+): string | null {
+  if (pool.length === 0) return null;
+
+  // 1. Prefer explicitly positively-priced lowest-input-cost text model (never let cost=0 free/unpriced traps win)
+  const positivePriced = pool
+    .map((m) => {
+      const cost = m.cost && typeof m.cost === "object" ? (m.cost as Record<string, unknown>) : null;
+      const inputCost = Number(cost?.input);
+      return { id: String(m.id).trim(), inputCost };
+    })
+    .filter((m) => Number.isFinite(m.inputCost) && m.inputCost > 0)
+    .sort((a, b) => a.inputCost - b.inputCost);
+  if (positivePriced.length > 0) {
+    return positivePriced[0].id;
+  }
+
+  // 2. Otherwise prefer a model whose ID indicates a fast/cheap tier (l1/mini/flash/lite/small)
+  const hintMatch = pool.find((m) => CHEAP_MODEL_HINT_RE.test(String(m.id)));
+  if (hintMatch) {
+    return String(hintMatch.id).trim();
+  }
+
+  // 3. Last resort for explicitly zero-priced self-hosted/local text models (already filtered for :free / -vl)
+  const zeroPriced = pool.find((m) => {
+    const cost = m.cost && typeof m.cost === "object" ? (m.cost as Record<string, unknown>) : null;
+    const inputCost = Number(cost?.input);
+    return Number.isFinite(inputCost) && inputCost === 0;
+  });
+  return zeroPriced ? String(zeroPriced.id).trim() : null;
+}
+
 export function pickTwoTierModelsForProvider(params: {
   strongModelId: string;
   providerModels: Array<Record<string, unknown>>;
@@ -303,26 +338,32 @@ export function pickTwoTierModelsForProvider(params: {
     return { cheapModelId: strongModelId, strongModelId };
   }
 
-  // 1. Prefer explicitly priced lowest-input-cost model if pricing metadata exists
-  const priced = candidates
-    .map((m) => {
-      const cost = m.cost && typeof m.cost === "object" ? (m.cost as Record<string, unknown>) : null;
-      const inputCost = Number(cost?.input);
-      return { id: String(m.id).trim(), inputCost };
-    })
-    .filter((m) => Number.isFinite(m.inputCost) && m.inputCost >= 0)
-    .sort((a, b) => a.inputCost - b.inputCost);
-  if (priced.length > 0) {
-    return { cheapModelId: priced[0].id, strongModelId };
+  // Filter out rate-limited `:free` public routes and `-vl`/`-vision` multimodal models for
+  // structured-JSON background cruise reliability.
+  const safeCheapCandidates = candidates.filter((m) => {
+    const id = String(m.id).trim();
+    return !FREE_OR_RATE_LIMITED_MODEL_RE.test(id) && !MULTIMODAL_VISION_MODEL_RE.test(id);
+  });
+  if (safeCheapCandidates.length === 0) {
+    return { cheapModelId: strongModelId, strongModelId };
   }
 
-  // 2. Otherwise prefer a model whose ID indicates a fast/cheap tier (l1/mini/flash/lite/small)
-  const hintMatch = candidates.find((m) => CHEAP_MODEL_HINT_RE.test(String(m.id)));
-  if (hintMatch) {
-    return { cheapModelId: String(hintMatch.id).trim(), strongModelId };
+  // Prefer staying within the same routed namespace/family as strongModelId when aggregated gateways
+  // expose multiple upstreams (e.g. `group/coding-l3` -> `group/coding-l1`, not `openrouter/...`).
+  const slashIndex = strongModelId.indexOf("/");
+  if (slashIndex > 0) {
+    const namespacePrefix = strongModelId.slice(0, slashIndex + 1).toLowerCase();
+    const sameNamespace = safeCheapCandidates.filter((m) =>
+      String(m.id).trim().toLowerCase().startsWith(namespacePrefix)
+    );
+    const sameNamespacePick = selectCheapestCruiseModel(sameNamespace);
+    if (sameNamespacePick) {
+      return { cheapModelId: sameNamespacePick, strongModelId };
+    }
   }
 
-  return { cheapModelId: strongModelId, strongModelId };
+  const picked = selectCheapestCruiseModel(safeCheapCandidates);
+  return { cheapModelId: picked || strongModelId, strongModelId };
 }
 
 export function resolveAutoSupervisedL5Config(

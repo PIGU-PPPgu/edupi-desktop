@@ -2740,6 +2740,8 @@ html.dark .edupi-agent-action-toast {
 }
 
 .edupi-l5-ready__cycle-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
   height: 22px;
   padding: 0 8px;
   border: 1px solid var(--ep-border);

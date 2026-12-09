@@ -22,6 +22,7 @@ const {
   formatL5LearnedPreferenceLabels,
   formatL5MathVerificationBadge,
   formatL5ModelStatusBadge,
+  formatL5ObservationBadge,
   formatL5PerceptionBadge,
   formatL5ReviewVerdictBadge,
   formatL5StructureLabel,
@@ -238,7 +239,7 @@ test("formatL5ModelStatusBadge honestly renders reused model protocol vs fallbac
     }),
     {
       label: "claude-sonnet-4-5",
-      title: "已自动复用模型（Anthropic · 含安全自定义头）",
+      title: "已自动复用模型（Anthropic · 巡航 claude-haiku-4-5 · 含安全自定义头）",
       isFallback: false,
     }
   );
@@ -1101,4 +1102,86 @@ test("exposes 1-second quick-feedback presets and renders applied historical sty
     React.createElement(EduPiL5ReadyInbox, { open: true, inbox })
   );
   assert.ok(html.includes("已应用 2 条历史风格"), "card must surface applied style memory badge");
+});
+
+test("formatL5ObservationBadge formats all 3 L4 self-observation states and renders pill without PII", () => {
+  assert.equal(formatL5ObservationBadge(null), null);
+
+  const zero = formatL5ObservationBadge({
+    windowDays: 7,
+    targetDecisionDays: 7,
+    targetDecisions: 20,
+    activeDecisionDays: 0,
+    totalDecisions: 0,
+    approveCount: 0,
+    modifyCount: 0,
+    dismissCount: 0,
+    effectiveDeflectionRate: null,
+    falseAlarmRate: null,
+    status: "insufficient_data",
+    external_send: false,
+    fact_write: false,
+  });
+  assert.equal(zero?.label, "L4 观测 0/20");
+  assert.equal(zero?.isWarn, false);
+  assert.equal(zero?.isReady, false);
+
+  const met = formatL5ObservationBadge({
+    windowDays: 7,
+    targetDecisionDays: 7,
+    targetDecisions: 20,
+    activeDecisionDays: 7,
+    totalDecisions: 22,
+    approveCount: 18,
+    modifyCount: 2,
+    dismissCount: 2,
+    effectiveDeflectionRate: 20 / 22,
+    falseAlarmRate: 2 / 22,
+    status: "meets_dogfood_l4_bar",
+    external_send: false,
+    fact_write: false,
+  });
+  assert.equal(met?.label, "L4 达标 · 抵挡 91%");
+  assert.equal(met?.isReady, true);
+  assert.equal(met?.isWarn, false);
+
+  const below = formatL5ObservationBadge({
+    windowDays: 7,
+    targetDecisionDays: 7,
+    targetDecisions: 20,
+    activeDecisionDays: 7,
+    totalDecisions: 20,
+    approveCount: 10,
+    modifyCount: 4,
+    dismissCount: 6,
+    effectiveDeflectionRate: 0.7,
+    falseAlarmRate: 0.3,
+    status: "below_threshold",
+    external_send: false,
+    fact_write: false,
+  });
+  assert.equal(below?.label, "L4 待调优 · 抵挡 70%");
+  assert.equal(below?.isWarn, true);
+
+  const inbox = sampleInbox({
+    l4Observation: {
+      windowDays: 7,
+      targetDecisionDays: 7,
+      targetDecisions: 20,
+      activeDecisionDays: 3,
+      totalDecisions: 8,
+      approveCount: 6,
+      modifyCount: 1,
+      dismissCount: 1,
+      effectiveDeflectionRate: 7 / 8,
+      falseAlarmRate: 1 / 8,
+      status: "insufficient_data",
+      external_send: false,
+      fact_write: false,
+    },
+  });
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, { open: true, inbox })
+  );
+  assert.ok(html.includes("L4 观测 8/20 · 抵挡 88%"), "header must render compact L4 observation pill");
 });
