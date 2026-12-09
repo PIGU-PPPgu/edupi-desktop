@@ -2237,7 +2237,7 @@
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
 ### M86（A+B+C）：Realtime 频道防崩溃与智学网自愈 × 谈话速览 PDF/桌面端与离线回执 × `index.ts` 二期瘦身（2026-12-09）
-- **状态**：**服务端全部 15 个滞后与新增 Edge 文件已同步部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 39/39 `.ts` 文件 SHA-256 零漂移），`10/10` 隔离 QA 端到端实测、`83/83` 本地 Node 单测与 9 项 Python 自愈/漂移断言全绿；iOS TestFlight `EduPi 1.0.0 (73)` 已归档校验上传、登记 `edupi.app_releases` 并清理 `949 MB` 临时构建产物；主目录同步与隔离桌面开发预览于本 PR 合并后立刻执行**。
+- **状态**：**PR `#577`（合并提交 `d3272dda`）已合入 `main`；服务端全部 15 个滞后与新增 Edge 文件已同步部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 39/39 `.ts` 文件 SHA-256 一致），`10/10` 隔离 QA 端到端实测、`83/83` 本地 Node 单测与 9 项 Python 自愈/漂移断言全绿；iOS TestFlight `EduPi 1.0.0 (73)` 已归档校验上传、登记 `edupi.app_releases` 并清理 `949 MB` 临时构建产物；主目录已同步至 `d3272dda` 并通过全仓 `tsc`、隔离桌面新接口验证与最终巡检（待实体 iPhone 安装 TestFlight 73 复核）**。
 - **改动清单（零 DB 迁移）**：
   - **M86-A 稳定性、零漂移巡检与智学网自动自愈（`mobile/src/utils/realtimeChannel.ts`、`chat.tsx`、`GlobalWalkieTalkieHost.tsx`、`UrgentIncomingCallHost.tsx`、`GlobalAppControlHost.tsx`、`scripts/edupi-workclaw-health.py`、`scripts/edupi-local-perception-feeder.py`）**：
     - 针对线上 `edupi.mobile_client_errors` 真实报错 `err_09e80272_58995e26`（`cannot add postgres_changes callbacks for realtime:mobile-chat:...`），新增纯工具 `realtimeChannel.ts`（单调唯一频道名 `makeUniqueRealtimeTopic` + 安全容错清理 `safeRemoveRealtimeChannel`）并全量替换移动端 4 处 `.channel(...)` 订阅点，根治快速切换会话/重连复用旧频道触发报错页。
@@ -2261,6 +2261,10 @@
     - `xcodebuild -exportArchive -allowProvisioningUpdates` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（`2026-12-09 19:59:05 +0800`）。
     - `edupi.app_releases` 已登记：`73 | 1.0.0 | hl=3 | 2026-12-09 11:59:05+00`。
     - 临时产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b73/` 与 `scripts/__pycache__/`。
+  - **PR `#577` 合入、主目录同步与隔离桌面开发预览验收（2026-12-09 20:04 +0800）**：
+    - 合并 `origin/main`（`#576`）并保留 `m84-health-photo-and-pdf.test.mjs` 按 `contracts/edupi-core-compat.json` 动态校验（Edge 全量 64/64 通过），PR `#577` 合入 `main`（`d3272dda`）。
+    - 主目录 `<workspace>/edupi-desktop` 快进至 `d3272dda`（保留 4 项既有未跟踪项），全仓 `./node_modules/.bin/tsc --noEmit` `0` 错误；主目录运行 `edupi-workclaw-health.py --check-edge-drift` 返回 `[OK]`（`Latest Release: ios 1.0.0 (73) @ 2026-12-09 19:59 CST`、`Edge Drift: OK (all 39 *.ts SHA-256 identical)`、`RLS=80/80`、`EDGE_HTTP=401`、3 项服务 `active`）。
+    - 隔离临时数据目录启动 Next.js 开发预览（`PORT=30186`）：`GET /`（HTTP `200`，`27,081B`）、`GET /api/edupi/parent-talk-brief` 缺参校验（HTTP `400`）、`GET /api/edupi/parent-talk-brief?student_name=周宁`（HTTP `200`，`ok: true`, `cloudConnected: false`, `external_send: false`）、`POST` 空体校验（HTTP `400`）与未配对云端优雅降级（HTTP `503`）全部符合预期；停服后立即删除 `.next/` 与临时目录并核验根分区可用 `563Gi`。
 - **未验证条件（明确边界）**：
   - TestFlight `1.0.0 (73)` 已进入 App Store Connect 处理队列，待处理完成后在实体 iPhone 覆盖安装复核：① 对话页快速切会话零 Realtime 报错；② 家长谈话速览一键导出并分享 A4 PDF；③ 弱网暂存恢复联网后的自动补传提示与队列单条重试/复制。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
