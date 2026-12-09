@@ -1,15 +1,15 @@
 {
-  "version": "0.3.136",
-  "notes": "EduPi Desktop 0.3.136，适用于 Apple Silicon Mac。\n\nL4/L5 后台稳定与思考模型容错升级（Core PR #502 + #503）：根治思考型模型（GLM / Qwen / DeepSeek / OpenRouter reasoning）因输出额度偏小导致的空回复、JSON 截断与 `AGENT_STREAM_ERROR` 巡航失败；单次输出上限放宽至 8192（仍严守周期与持久化日/月预算上限），补齐 `<think>` 剥离、尾逗号/换行修复、`step-1/3a/3b` 确定性兜底；同时解除 `core_runtime_cli_live.mjs` 对 R04 召回 15 秒硬截断（支持最高 60 秒配置）。\n\n精准降噪与行政证明防误报（Core PR #502）：修复 `ambient_safety_policy.mjs` 对常规教务/体育缓免考医疗证明收缴通知触发 `diagnostic_language` 误升级的问题（对个人诊断与精神/发育疾病词保持 100% fail-closed）；新增确定性 `classifyMessageNoiseSilence` 静默过滤器，拦截家长纯致谢/周末问候与群内「收到/+1」接龙（含提问、截止日期或欺负/生病/隐私风险词绝不静默）。\n\n打破巡航停摆与激活学习飞轮（Core PR #502 + Desktop 收口）：解除单条未审批 `suspended` 备好包阻断后续全新感知事件巡航的限制（上限 3 条并发待审批）；桌面端收口 `/api/edupi/l5-workspace` 与 `/api/edupi/l5-desk` 观测/反馈信号到本地 `l5-engine` 闭环，并在「已为你备好」收件箱新增 1 秒快捷反馈标签（更口语化 / 精简到 3 条 / 去掉官腔 / 此类少打扰）与历史风格命中提示。\n\n3 类高频重活深度交付（Core PR #502）：家长会/班会 PPT 升级为 5+ 页含 45 分钟口语议程与家校协同行动清单的公开脱敏演示稿；教务跟进 Excel 升级为带自动统计已完成/未回执/完成率公式的追踪表，并配套家长群零姓名通知稿与班委截止前 2 小时催办清单；考前复习同步产出零姓名分层作业一键布置稿与讲评分钟统计表。\n\n固定 Core `ee6921464737271854f24c1442960e15d06fc16b`（tree `be0aeb25`，PR #502 + #503，`desktop_bridge_port.mjs` 与 `runtime_schema_hash` 未变更）。Windows 与 Linux 构建继续按用户要求暂停。",
-  "pub_date": "2026-12-09T13:15:50.770Z",
+  "version": "0.3.137",
+  "notes": "EduPi Desktop 0.3.137，适用于 Apple Silicon Mac。\n\n修复 L5 后台便宜模型路由误选公共 `:free` 视觉模型隐患（`lib/edupi-l5-daemon-supervisor.ts`）：`pickTwoTierModelsForProvider` 现主动屏蔽 `:free` 公共限流通道与 `-vl`/`-vision`/`-omni` 多模态视觉模型，优先匹配老师默认模型同前缀族的便宜稳定文本档（例如 `group/coding-l3 → group/coding-l1`），次选正定价（`input > 0`）低成本文本模型，彻底避免巡航被免费限流或视觉思考模型劫持。\n\n桌面端内置零 PII 7 天 L4 自用观测进度条（`lib/edupi-l5-dogfood-summary.ts` + `EduPiL5ReadyInbox`）：只读统计 `edupi_l5_decision_observations` 近 7 天活跃决策天数、累计决策数、有效抵挡率与误打扰率 FAR，在「已为你备好（L5）」顶栏以极简徽章实时呈现（同时在模型徽章悬浮提示展示双层巡航/生成路由），不读取任何学生姓名或反馈正文；并优化「预判」按钮单行不换行布局。\n\n固定全绿 Core `288ef9369676135c5596a503ad663611a73edb02`（tree `8a18c716`，PR #502 + #503 + #504，`Core Quality` CI 全绿，`desktop_bridge_port.mjs`、双组件清单哈希与 `runtime_schema_hash` 未变更）。同时包含已合入 `main` 的移动端 M86 重建更新（PR #577 / #578）。飞书桌面端联调按计划延后，Windows 与 Linux 构建继续按用户要求暂停。",
+  "pub_date": "2026-12-09T19:19:42.543Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUeTkrdyt6Q3MvM2M4VkVEaEJLUXdLUytXTmpqdGcraStnVHdyVDFnZ0x3Y1FRUkIrRTRpaURZS2ZHd1R4UkVNRm5zVE84MHBpcjZzZFkzaUgvdmhwdXlTQklhTUpKWGdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODIwNzE4CWZpbGU6RWR1UGkuYXBwLnRhci5negl2ZXJzaW9uOjAuMy4xMzYKT0srTlkwakxWSWlyeDgwbnI3NGI3ZzRhL3h2TEhzc0VlTWRJNXhhZERqTEo5Y0ZPRFZONEhJeXNYMDBhTFJ5QTR6d2VKQXYyRVF1MTV5UjZRaHF2RGc9PQo=",
-      "url": "https://api.github.com/repos/PIGU-PPPgu/edupi-desktop/releases/assets/855385825"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUeTkrdyt6Q3MvM1hLZjNNd0tSZHJSQ3hGWUZqQWRsNUM2ajYzcGNDeHlLa0I2d3RVTWZuZnM5SlJ3aTE0SkFIYmNHMGZuTU5RNld5THBvVUQzTzlJR0c0bmxoV1Q5QUFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODQyNzk1CWZpbGU6RWR1UGkuYXBwLnRhci5negl2ZXJzaW9uOjAuMy4xMzcKd0Z3QjRRSjhZZEc2MjJydmtTY3psSThnQlhiTCs5eVgxRXFNa25oblBPRk1TRXpMSWtkTVJhUnRNZnhhU0xacVJCYmRMQWtqdFg0V2tWN1BleEJhQ2c9PQo=",
+      "url": "https://api.github.com/repos/PIGU-PPPgu/edupi-desktop/releases/assets/856791505"
     },
     "darwin-aarch64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUeTkrdyt6Q3MvM2M4VkVEaEJLUXdLUytXTmpqdGcraStnVHdyVDFnZ0x3Y1FRUkIrRTRpaURZS2ZHd1R4UkVNRm5zVE84MHBpcjZzZFkzaUgvdmhwdXlTQklhTUpKWGdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODIwNzE4CWZpbGU6RWR1UGkuYXBwLnRhci5negl2ZXJzaW9uOjAuMy4xMzYKT0srTlkwakxWSWlyeDgwbnI3NGI3ZzRhL3h2TEhzc0VlTWRJNXhhZERqTEo5Y0ZPRFZONEhJeXNYMDBhTFJ5QTR6d2VKQXYyRVF1MTV5UjZRaHF2RGc9PQo=",
-      "url": "https://api.github.com/repos/PIGU-PPPgu/edupi-desktop/releases/assets/855385825"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUeTkrdyt6Q3MvM1hLZjNNd0tSZHJSQ3hGWUZqQWRsNUM2ajYzcGNDeHlLa0I2d3RVTWZuZnM5SlJ3aTE0SkFIYmNHMGZuTU5RNld5THBvVUQzTzlJR0c0bmxoV1Q5QUFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODQyNzk1CWZpbGU6RWR1UGkuYXBwLnRhci5negl2ZXJzaW9uOjAuMy4xMzcKd0Z3QjRRSjhZZEc2MjJydmtTY3psSThnQlhiTCs5eVgxRXFNa25oblBPRk1TRXpMSWtkTVJhUnRNZnhhU0xacVJCYmRMQWtqdFg0V2tWN1BleEJhQ2c9PQo=",
+      "url": "https://api.github.com/repos/PIGU-PPPgu/edupi-desktop/releases/assets/856791505"
     }
   }
 }
