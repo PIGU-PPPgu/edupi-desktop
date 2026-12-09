@@ -821,6 +821,80 @@ def scan_zhixue_cache(data_root: str | None = None, max_items: int = 6) -> tuple
     ), out[:max_items], stats
 
 
+def _parse_iso_ts(raw: Any) -> float | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    s = raw.strip().replace("Z", "+00:00")
+    try:
+        return datetime.datetime.fromisoformat(s).timestamp()
+    except Exception:
+        return None
+
+
+def should_pull_cloud_zhixue_session(
+    local_status: str | None,
+    local_at: str | None,
+    cloud_meta: dict[str, Any] | None,
+) -> tuple[bool, str]:
+    """Pure decision guard: pull cloud Zhixue session only when local needs login and cloud is fresher & healthy."""
+    if str(local_status or "").strip().lower() != "needs_login":
+        return False, "local_not_needs_login"
+    if not isinstance(cloud_meta, dict) or not cloud_meta.get("ok"):
+        return False, "cloud_unavailable"
+    if str(cloud_meta.get("status") or "").strip().lower() != "ok":
+        return False, "cloud_not_ok"
+    if not cloud_meta.get("has_token"):
+        return False, "cloud_missing_token"
+    cloud_ts = _parse_iso_ts(cloud_meta.get("last_tested_at")) or _parse_iso_ts(cloud_meta.get("updated_at"))
+    if cloud_ts is None:
+        return False, "cloud_missing_timestamp"
+    local_ts = _parse_iso_ts(local_at)
+    if local_ts is not None and cloud_ts <= local_ts:
+        return False, "cloud_not_newer"
+    return True, "cloud_newer"
+
+
+def maybe_auto_heal_zhixue_from_cloud(
+    zx_stats: dict[str, Any],
+    workspace_id: str,
+    ssh_host: str,
+) -> dict[str, Any]:
+    """When local Zhixue sync state is needs_login, safely pull a fresher cloud session (0600, zero secrets logged)."""
+    local_status = zx_stats.get("local_sync_status") if isinstance(zx_stats, dict) else None
+    local_at = zx_stats.get("local_sync_at") if isinstance(zx_stats, dict) else None
+    if str(local_status or "").strip().lower() != "needs_login":
+        return {"attempted": False, "healed": False, "reason": "local_not_needs_login"}
+    sync_script = Path(__file__).resolve().parent / "edupi-zhixue-cloud-sync.py"
+    if not sync_script.is_file():
+        return {"attempted": False, "healed": False, "reason": "sync_script_missing"}
+    try:
+        chk = subprocess.run(
+            [sys.executable, "-B", str(sync_script), "--workspace", workspace_id, "--ssh", ssh_host, "--check-only"],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        if chk.returncode != 0 or not chk.stdout.strip():
+            return {"attempted": True, "healed": False, "reason": "cloud_check_failed"}
+        cloud_meta = json.loads(chk.stdout.strip().splitlines()[-1])
+        should_pull, reason = should_pull_cloud_zhixue_session(local_status, local_at, cloud_meta)
+        if not should_pull:
+            return {"attempted": True, "healed": False, "reason": reason}
+        pull = subprocess.run(
+            [sys.executable, "-B", str(sync_script), "--workspace", workspace_id, "--ssh", ssh_host],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        if pull.returncode != 0:
+            return {"attempted": True, "healed": False, "reason": "cloud_pull_failed"}
+        return {"attempted": True, "healed": True, "reason": "pulled_0600"}
+    except Exception:
+        return {"attempted": True, "healed": False, "reason": "exception"}
+
+
 def signal_to_local_l5_event(sig: dict[str, Any]) -> dict[str, Any] | None:
     title = str(sig.get("title") or "").strip()
     summary = str(sig.get("summary") or "").strip()
@@ -1032,6 +1106,11 @@ def main() -> int:
         if args.with_zhixue_cache
         else (False, [], {})
     )
+    zx_heal: dict[str, Any] = {"attempted": False, "healed": False, "reason": "skipped"}
+    if args.with_zhixue_cache and not args.dry_run and not args.local_only:
+        zx_heal = maybe_auto_heal_zhixue_from_cloud(zx_stats, args.workspace, args.ssh)
+        if zx_heal.get("attempted"):
+            print(f"[{ts_now}] [ZHIXUE_CLOUD_HEAL] {json.dumps(zx_heal, ensure_ascii=False)}")
     l5_ok, l5_signals = (
         scan_desktop_l5_db(args.l5_db or None, days=args.days)
         if args.with_desktop_l5
@@ -1152,6 +1231,7 @@ ON CONFLICT (workspace_id) DO UPDATE SET
         "zhixue_ok": bool(zx_ok),
         "zhixue_local_status": zx_stats.get("local_sync_status") if isinstance(zx_stats, dict) else None,
         "zhixue_local_at": zx_stats.get("local_sync_at") if isinstance(zx_stats, dict) else None,
+        "zhixue_cloud_heal": zx_heal.get("reason") if isinstance(zx_heal, dict) else None,
         "zhixue_store_loaded": bool(zx_stats.get("store_loaded")) if isinstance(zx_stats, dict) else False,
         "zhixue_insights_count": int(zx_stats.get("insights_count") or 0) if isinstance(zx_stats, dict) else 0,
         "l5_ok": bool(l5_ok),

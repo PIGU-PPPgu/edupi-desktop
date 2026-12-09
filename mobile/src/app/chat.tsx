@@ -67,6 +67,7 @@ import {
   stopActiveAudioPlayback,
 } from '@/utils/audioPlayback';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
+import { makeUniqueRealtimeTopic, safeRemoveRealtimeChannel } from '@/utils/realtimeChannel';
 import { extractAppActionBlocks } from '@/components/ChatAppActionCard';
 import {
   collectAppControlSnapshot,
@@ -961,7 +962,7 @@ export default function ChatModalScreen() {
     lastRealtimeAtRef.current = 0;
     const supabase = getSupabaseClient();
     const channel = supabase
-      .channel(`mobile-chat:${workspaceId}:${activeSessionId}`)
+      .channel(makeUniqueRealtimeTopic(`mobile-chat:${workspaceId}:${activeSessionId}`))
       .on(
         'postgres_changes',
         {
@@ -980,7 +981,7 @@ export default function ChatModalScreen() {
       .subscribe();
 
     return () => {
-      void supabase.removeChannel(channel);
+      safeRemoveRealtimeChannel(supabase, channel);
     };
   }, [activeSessionId, workspaceId]);
 

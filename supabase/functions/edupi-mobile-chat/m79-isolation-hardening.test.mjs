@@ -137,10 +137,13 @@ test("M79 constantTimeEqual & invite redeem sliding-window rate limiter", () => 
 test("M79 structural sentinel: zero raw createSignedUrl calls remain inside edupi-mobile-chat routes", () => {
   for (const fname of [
     "index.ts",
+    "routes-classroom-recordings.ts",
     "routes-classroom-studios.ts",
     "routes-connectors-mcp.ts",
+    "routes-core-bucket.ts",
     "routes-homeroom-ops.ts",
     "routes-l5-desk.ts",
+    "routes-voice-templates.ts",
     "routes-zhixue-qb.ts",
   ]) {
     const src = fs.readFileSync(path.resolve(import.meta.dirname, fname), "utf8");

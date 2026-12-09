@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
 import {
   buildSourceHealthSummary,
@@ -125,8 +127,14 @@ test("M84-A: buildSourceHealthSummary flags stale desktop feeder over 24h", () =
   assert.equal(res.items.find((i) => i.id === "dingtalk")?.status, "stale");
 });
 
-test("M84-B: Core pin aligns to ee692146 and multi-subject G2 followup guard matches PR #566", () => {
-  assert.equal(PINNED_CORE_COMMIT, "ee6921464737271854f24c1442960e15d06fc16b");
+test("M84-B: Core pin aligns to edupi-core-compat.json and multi-subject G2 followup guard matches PR #566", () => {
+  const compatPath = path.resolve(
+    path.dirname(new URL(import.meta.url).pathname),
+    "../../../contracts/edupi-core-compat.json",
+  );
+  const compat = JSON.parse(fs.readFileSync(compatPath, "utf8"));
+  assert.match(PINNED_CORE_COMMIT, /^[0-9a-f]{40}$/);
+  assert.equal(PINNED_CORE_COMMIT, compat.core_runtime.core_commit);
   assert.equal(CORE_V2_ARCHITECTURE.multi_subject_g2_followup, true);
   assert.equal(isValidG2FollowupSubject("数学"), true);
   assert.equal(isValidG2FollowupSubject("英语"), true);

@@ -40,6 +40,7 @@ import {
 } from '@/api';
 import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
 import { RealtimeCallModal } from '@/components/RealtimeCallModal';
+import { makeUniqueRealtimeTopic, safeRemoveRealtimeChannel } from '@/utils/realtimeChannel';
 import { useBotPrefs } from '@/state/botPrefs';
 import { useSession } from '@/state/session';
 import {
@@ -450,7 +451,7 @@ export function UrgentIncomingCallHost() {
     if (phase !== 'ready' || !workspaceId) return;
     const supabase = getSupabaseClient();
     const channel = supabase
-      .channel(`edupi-urgent-calls-${workspaceId}`)
+      .channel(makeUniqueRealtimeTopic(`edupi-urgent-calls-${workspaceId}`))
       .on(
         'postgres_changes',
         {
@@ -474,7 +475,7 @@ export function UrgentIncomingCallHost() {
       .subscribe();
 
     return () => {
-      void supabase.removeChannel(channel);
+      safeRemoveRealtimeChannel(supabase, channel);
     };
   }, [phase, presentIncomingCall, stopRingingMedia, workspaceId]);
 

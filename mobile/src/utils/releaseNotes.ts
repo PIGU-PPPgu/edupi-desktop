@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 72;
+  return 73;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 73,
+    version: '1.0.0',
+    date: '2026-12-09',
+    title: '修复对话切会话实时通道报错，新增谈话速览 PDF 导出与离线自动补传提示',
+    summary:
+      '根治对话页快速切换会话或重连时偶发的实时通道报错，全端 4 处实时订阅全面改用独立通道标识；学生「家长谈话速览」新增一键导出 A4 PDF；弱网暂存的班务与家校记录恢复联网后自动补传并弹出清晰提示，离线队列支持单条重试与复制原文防丢。',
+    highlights: [
+      {
+        icon: 'checkmark.shield',
+        title: '根治对话页切换会话实时订阅报错',
+        desc: '修复切换会话、锁屏恢复或前台重连时复用了旧实时频道导致的偶发报错页面，对话、后台任务条、紧急来电与本机题库桥接 4 处订阅同步加固。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: '家长谈话速览一键导出 A4 PDF',
+        desc: '在学生「家长谈话速览」弹窗右上角新增「导出 PDF」，把近 30 天核心指标、三步提纲、参考草稿与历史沟通排成清晰 A4 文档，方便面谈前打印或分享。',
+      },
+      {
+        icon: 'icloud.and.arrow.up',
+        title: '离线补传成功提示与单条重试 / 复制原文',
+        desc: '弱网暂存的批量班务、周报待办、积分、值日和谈话记录在恢复联网自动补传后即时弹提示；点开首页待补传队列可针对单条记录直接重试或复制原文。',
+      },
+    ],
+  },
   {
     build_number: 72,
     version: '1.0.0',

@@ -13,6 +13,7 @@ import { EduPiStudentEvents } from "./EduPiStudentEvents";
 import { EduPiStudentFacts } from "./EduPiStudentFacts";
 import { DisclosureChevron } from "./DisclosureChevron";
 import { EduPiFamilyRecords } from "./EduPiFamilyRecords";
+import { EduPiParentTalkBriefCard } from "./EduPiParentTalkBriefCard";
 import { EduPiStudentMemoryActions } from "./EduPiStudentMemoryActions";
 import { studentDirectoryPage } from "@/lib/edupi-student-pagination";
 import type {
@@ -502,6 +503,14 @@ export function EduPiStudentWorkspace({ mode, data, context, query, selectedStud
           <aside className="edupi-student-dossier__sidebar" aria-label="基本档案">
             <section className="edupi-dossier-identity"><h2>学生档案</h2><div className="edupi-dossier-portrait"><picture><source srcSet="/dossier/default-student-avatar.webp" type="image/webp" /><img src="/dossier/default-student-avatar.png" alt="" width="280" height="220" /></picture><small>默认形象</small></div><div className="edupi-dossier-identity__status"><span>{selectedClassName || "未分班"}</span><button type="button" onClick={openStudentAgent}>AI 协作</button></div><dl><div><dt>班级</dt><dd>{selectedClassName || "未分班"}</dd></div>{context?.grade ? <div><dt>年级</dt><dd>{context.grade}</dd></div> : null}{selectedUpdatedAt ? <div><dt>档案更新</dt><dd>{shortDate(selectedUpdatedAt)}</dd></div> : null}</dl></section>
             <DossierMiniActivity entries={chartEntries} />
+            <section className="edupi-dossier-panel edupi-dossier-family">
+              <EduPiParentTalkBriefCard
+                key={`ptb:${selectedStudentId || selectedName}`}
+                studentId={typeof selected.student_id === "string" ? selected.student_id : null}
+                studentName={selectedName}
+                className={selectedClassName || null}
+              />
+            </section>
             <section className="edupi-dossier-panel edupi-dossier-family"><StudentFamilyRecords notes={parentNotes} contacts={familyContacts} /></section>
           </aside>
     </section> : null}
