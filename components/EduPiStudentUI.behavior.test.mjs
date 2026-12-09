@@ -86,7 +86,7 @@ function workspace({ selectedStudentId = null, rows = students(), query = "", gl
     "@/hooks/useModalDismiss": { useModalDismiss: () => ({ current: null }) },
     "./EduPiActionIcon": { ...placeholder("EduPiPagination"), ...placeholder("EduPiIconButton") },
   };
-  for (const component of ["EduPiRosterPreview", "EduPiStudentEvents", "EduPiStudentFacts", "DisclosureChevron", "EduPiFamilyRecords", "EduPiStudentMemoryActions", "EduPiClassDossier"]) modules[`./${component}`] = placeholder(component);
+  for (const component of ["EduPiRosterPreview", "EduPiStudentEvents", "EduPiStudentFacts", "DisclosureChevron", "EduPiFamilyRecords", "EduPiStudentMemoryActions", "EduPiClassDossier", "EduPiParentTalkBriefCard"]) modules[`./${component}`] = placeholder(component);
   const f = mount(workspaceCode, "EduPiStudentWorkspace", props, modules, globals, commit);
   f.render();
   return { ...f, get tree() { return f.tree; }, page: () => f.find(node => node.type.name === "EduPiPagination")?.props.page ?? 0, next() { f.find(node => node.type.name === "EduPiPagination").props.onNext(); f.render(); }, chooseClass(value) { f.find(node => node.type === "select").props.onChange({ target: { value } }); f.render(); } };
