@@ -2230,7 +2230,7 @@
     - `edupi.app_releases` 已登记：`72 | 1.0.0 | hl=3 | 2026-12-09 03:55:24+00`；`edupi-workclaw-health.py` 返回 `[OK]`（`Latest Release: ios 1.0.0 (72) @ 2026-12-09 11:55 CST`，3 项服务 `active`，`EDGE_HTTP=401`，`RLS=80/80`）。
     - 临时产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b72/`（`248M`）与 `scripts/__pycache__/`，释放 **`949 MB`**，根分区可用 `569Gi`。
   - **M85-D 主目录同步、感知心跳激活与桌面开发版验收（2026-12-09）**：
-    - 主目录 `/Users/iguppp/.openclaw/workspace/edupi-desktop` 快进至 PR `#571` 合并提交（`908076a5`，保留全部 4 项既有未跟踪项）；实参运行 `edupi-local-perception-feeder.py` 后，WorkClaw `workspace_connectors` 新增 `[03993cf6] local_perception_feeder` 且本机 LaunchAgent 已于 `11:26 CST` 自主完成次轮心跳上报。
+    - 主目录 `<workspace>/edupi-desktop` 快进至 PR `#571` 合并提交（`908076a5`，保留全部 4 项既有未跟踪项）；实参运行 `edupi-local-perception-feeder.py` 后，WorkClaw `workspace_connectors` 新增 `[03993cf6] local_perception_feeder` 且本机 LaunchAgent 已于 `11:26 CST` 自主完成次轮心跳上报。
     - 按锁文件补齐 `qrcode` 依赖（`git diff` 为空）后，主目录 `./node_modules/.bin/tsc --noEmit` `0` 错误；在隔离临时数据目录启动 Next.js 开发预览，`GET /api/edupi/weekly-digest`（HTTP `200`）与 `GET /`（HTTP `200`，`27,081B`）均零编译错误通过，测完立即停服并删除 `.next/` 与临时目录。
 - **未验证条件（明确边界）**：
   - TestFlight `1.0.0 (72)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 覆盖安装复核：① 学生详情页「家长谈话速览」打开、三步提纲/草稿复制与谈后一句落库并建 7 天复查待办；② 「本周班务小结」一键导出并分享 A4 PDF；③ 飞行模式/弱网下批量班务、周报转待办、积分加减、值日打卡与谈话记录暂存及恢复联网自动补传。
