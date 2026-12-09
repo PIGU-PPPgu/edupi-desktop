@@ -6,10 +6,10 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "9575dccd6a3242b453b5b335c2bf31a3560bb763",
+    "core_commit": "dc0a807e9ff29a78dc1b370babb6e3d66b9a9b22",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:8b1958c6a287bd53fc8c265ae6ef1c044ebbffa159251892d598c662a70f7747",
-    "runtime_component_manifest_hash": "sha256:ff8aa7442abb1aa4e50656cb17f4162fc10fda13380f91f0af0319c7c2f72298",
+    "component_manifest_hash": "sha256:ea7b91971dfc1af7dfb6dd124980320aa8970486db9185dbfe405dac83b64274",
+    "runtime_component_manifest_hash": "sha256:3851a2084d34e812bcc8ee8fea01d781803439542074c3f20a6a5f35788279b7",
     "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
@@ -301,7 +301,9 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/488",
     "https://github.com/PIGU-PPPgu/edupi/pull/489",
     "https://github.com/PIGU-PPPgu/edupi/pull/490",
-    "https://github.com/PIGU-PPPgu/edupi/pull/499"
+    "https://github.com/PIGU-PPPgu/edupi/pull/499",
+    "https://github.com/PIGU-PPPgu/edupi/pull/500",
+    "https://github.com/PIGU-PPPgu/edupi/pull/501"
   ],
-  "change_note": "Pins merged Core main 9575dccd (PR #499 -> 9575dccd, tree ba80c98a, Core Quality #47786427898, Codex +1): adds negation-aware linear-time clause safety gating with strict single-char prefix whitelist, completed-aspect-only redaction cues, international mobile prefix matching, trailing/parenthesized PII value detection, interrogative/rhetorical/tag-question fail-closed guards, and turn-scoped classifyCoreSafetyConversation (L4-A); adds promotional lure filtering in perception_feed, NFKC-aware weekly brief internal meta-chrome checks and deterministic actionable notice Markdown checklist tables in deliverables_and_style, and optional mean-centered CP-SAT row score balance in edupi_science_worker.py (L4-D); and extends G2 student_followup_observation_intake to multi-subject K-12 curriculum vocabulary while preserving zero-unknown-token privacy isolation (L4-B). desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), writer matrix 679 findings (+0 delta), refreshed desktop (168 modules / 222 assets) and core-runtime (306 modules / 222 assets) component manifests."
+  "change_note": "Pins merged Core main dc0a807e (Phase 1 PR #500 -> 32038741, Core Quality #48106762133, Codex +1; Phase 2 PR #501 -> dc0a807e, tree d3fea09f, Core Quality #48142016451, Codex Bravo): adds daemon-hosted DingTalk & pure-Node zero-SDK Feishu long-connection channels with channel-boundary fail-closed 1:1 owner DM authorization, per-chat LRU model history isolation, non-blocking WS ACK, rich-text post extraction, cancellable connect/outbound HTTP lifecycles, and 6-layer grant-verified owner_message -> L4 bridging; adds Bayesian Beta-Bernoulli LCB Value-of-Information (VoI) ranking backed by dedicated edupi_l5_decision_observations and anonymized Zhixue class-wide weakness/dip perception signals; extends R04 recall facet assessment to opt-in 2-5 source full matrices; and adds pure K12 9-subject teaching package contract (g1_multisubject_contract.mjs). desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), writer matrix 679 findings (+0 delta), refreshed desktop (169 modules / 222 assets) and core-runtime (309 modules / 222 assets) component manifests."
 }

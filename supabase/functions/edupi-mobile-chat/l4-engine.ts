@@ -117,6 +117,7 @@ export interface CloudLlmConfigLike {
   modelId: string;
   fallbackModelId?: string | null;
   apiKey: string;
+  source?: "workspace" | "server_default";
 }
 
 async function callL4LlmWithFallback(

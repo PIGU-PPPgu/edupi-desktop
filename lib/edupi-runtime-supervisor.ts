@@ -437,7 +437,7 @@ async function start(runtime: ResolvedEduPiCore, dataRoot: ResolvedEduPiDataRoot
       // These calls do not edit recall sources, goals or grants; later source
       // and artifact writes still use the normal invalidating Bridge paths.
       const recovery = frame.operation === "agent-computer" && frame.action === "claim"
-        || frame.operation === "connector-setup" && frame.action === "start_runtime" && frame.connector_id === "dingtalk";
+        || frame.operation === "connector-setup" && frame.action === "start_runtime" && (frame.connector_id === "dingtalk" || frame.connector_id === "feishu");
       if (kind === "call" && !recovery) invalidateEduPiRecallRoot(dataRoot.root);
       const budget = eduPiBridgeRequestBudget(request);
       const sourceRead = frame.operation === "g1-excerpt" && ["source_preview", "review_source"].includes(frame.action || "");
