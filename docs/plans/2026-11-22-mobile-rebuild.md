@@ -2205,8 +2205,8 @@
   - TestFlight `1.0.0 (71)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 覆盖安装复核：① 「积累」页数据源连接状态卡与首页智学网过期一键跳 `/zhixue` 扫码续期（扫码后告警自动消失）；② 首页「`+ 速记` → 一句话记多件事」真实相机拍照/相册选图识别批量班务记录；③ 评语工作台「导出 PDF」生成并分享全班 A4 PDF。
   - 桌面端 `EduPiWeeklyDigestCard` 页面渲染与本机 LaunchAgent `com.edupi.perception-feeder` 新版心跳逻辑需在 PR 合并后于主工作目录执行 `git pull` 生效并做页面复核；Windows 构建继续暂停。
 
-### M85（A+B+C+D）：学生家校谈话 10 秒速览与周报 PDF × 五类班务弱网离线队列 × `index.ts` 五模块瘦身拆分与只读巡检（2026-12-09）
-- **状态**：**服务端 7 个文件已部署上线 WorkClaw（零数据库迁移），`12/12` 隔离 QA 端到端实测与 `80/80` 本地 Node 单测全绿；移动端 `tsc` 与 10 个改动/新增文件 `eslint --max-warnings 0` 全部通过；iOS Release `1.0.0 (72)` Archive（`237M`）三目标版本号、严格签名与 Hermes 8 项符号全部通过（上传因 Apple `developerservices2.apple.com` 直连超时待重试）；M85-D 主目录同步、感知心跳激活与桌面开发版验收于本 PR 合并后立刻执行**。
+### M85（A+B+C+D）：学生家校谈话 10 秒速览与周报 PDF × 五类班务弱网离线队列 × `index.ts` 五模块瘦身拆分与只读巡检 × 主目录与桌面开发版验收（2026-12-09）
+- **状态**：**服务端 7 个文件已部署上线 WorkClaw（零数据库迁移），`12/12` 隔离 QA 端到端实测与 `80/80` 本地 Node 单测全绿；移动端 `tsc` 与 10 个改动/新增文件 `eslint --max-warnings 0` 全部通过；iOS TestFlight `EduPi 1.0.0 (72)` 已归档校验上传、登记 `edupi.app_releases` 并清理 `949 MB` 临时构建产物；M85-D 主目录同步、本机定时感知心跳自动上报与隔离桌面开发版验证全部完成，待 Apple 处理完成后在实体 iPhone 上覆盖安装验收**。
 - **改动清单（共 24 个文件，零 DB 迁移）**：
   - **M85-A 家校谈话 10 秒速览、谈后一句落库与周报 A4 PDF 导出（`parent-talk-brief.ts`、`routes-homeroom-ops.ts`、`mobile/src/api/parentTalkBrief.ts`、`mobile/src/api/index.ts`、`mobile/src/components/ParentTalkBriefSheet.tsx`、`mobile/src/app/student/[id].tsx`、`mobile/src/components/WeeklyDigestSheet.tsx`）**：
     - 云端新增零模型调用的确定性聚合模块 `parent-talk-brief.ts`（`buildParentTalkBrief` / `fetchStudentParentTalkBriefCloud` / `recordParentTalkLogCloud`），汇总单名学生近 30 天（可配 7–90 天）正向亮点、待跟进/请假、积分净值（排除 `redeem` 与 `undone`）、值日次数、智学网得分率/薄弱知识点与历史家校沟通，输出「先扬后抑」三步谈话提纲与谈前邀约/谈后总结 2 版仅复制草稿（`external_send: false`）；`POST parent_talk_log` 支持按 `idempotency_key` 幂等落库 `student_events`（`topic = "家校沟通"`）并按需自动建 7 天后复查待办（`tsk-pt-*`）。
@@ -2223,10 +2223,18 @@
   - **WorkClaw 部署与隔离 QA E2E（`12/12` 通过）**：
     - 7 个 Edge 文件 SHA-256 逐字节一致：`parent-talk-brief.ts`（`4a0c1df0...`）、`routes-connectors-mcp.ts`（`5ad951ef...`）、`routes-zhixue-qb.ts`（`a70f7425...`）、`routes-l5-desk.ts`（`9264edc0...`）、`routes-classroom-studios.ts`（`7ded4e74...`）、`routes-homeroom-ops.ts`（`3be11446...`）、`index.ts`（`312940a7...`）；重启 Deno v2.1.4 运行时零报错，`EDGE_HTTP=401`。
     - 12 项实测全绿：① `GET ?mode=student_parent_brief` 精确聚合正向/关注/积分净值 `+2`/值日/智学薄弱点/历史沟通（`outline=3, drafts=2, external_send=false`）；② `POST parent_talk_log` 创建 `ev-pt-*` 互动事件与 7 天后 `tsk-pt-*` 复查待办；③ 相同 `idempotency_key` 二次重放返回 `event_deduped=true, task_created=false` 且表行数均为 `1`；④–⑩ 依次回归全部 5 个拆分路由模块（`weekly_homeroom_digest`、`connector_health`、`batch_intake_parse`、`upsert_connector` 校验 `enc:v1:` 加密 + `delete_connector`、`classroom_points_mutate` rev `1 -> 2`、`l5_update_settings`、`question_bank_test` + `GET ?mode=zhixue`）；⑪ 跨租户访问主工作区 `03993cf6` 的 `student_parent_brief` 与 `parent_talk_log` 均返回 `HTTP 403`；⑫ 清理后主库基线零残留一致：`0|3|55|17|5|93|6|80|80`。
-  - **iOS `1.0.0 (72)` Archive 校验**：`expo prebuild` + `xcodebuild archive`（Release / Team `BY3XZG2839`）→ `ARCHIVE SUCCEEDED`（`237M`）；`EduPi.app`、`EduPiShare.appex`、`EduPiWidget.appex` 均为 `1.0.0 (72)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,534,586` 字节）命中全部 6 项 ASCII 与 2 项 UTF-16LE 中文符号。
+  - **iOS TestFlight `1.0.0 (72)` 打包、上传、登记与清理（2026-12-09 11:55 +0800）**：
+    - `expo prebuild --platform ios --clean` → `xcodebuild archive`（Release / Team `BY3XZG2839`）→ `ARCHIVE SUCCEEDED`（`237M`）。
+    - 归档校验：`EduPi.app`、`EduPiShare.appex`、`EduPiWidget.appex` 均为 `1.0.0 (72)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,534,586` 字节）命中全部 6 项 ASCII（`student_parent_brief`、`parent_talk_log`、`batch_intake_commit`、`weekly_digest_tasks`、`studio_points_mutate`、`studio_duty_toggle`）与 2 项 UTF-16LE 中文符号（`家长谈话速览`、`谈后记一句`）。
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（`2026-12-09 11:55:24 +0800`）。
+    - `edupi.app_releases` 已登记：`72 | 1.0.0 | hl=3 | 2026-12-09 03:55:24+00`；`edupi-workclaw-health.py` 返回 `[OK]`（`Latest Release: ios 1.0.0 (72) @ 2026-12-09 11:55 CST`，3 项服务 `active`，`EDGE_HTTP=401`，`RLS=80/80`）。
+    - 临时产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701M`）、`/tmp/edupi-tf-archive-b72/`（`248M`）与 `scripts/__pycache__/`，释放 **`949 MB`**，根分区可用 `569Gi`。
+  - **M85-D 主目录同步、感知心跳激活与桌面开发版验收（2026-12-09）**：
+    - 主目录 `/Users/iguppp/.openclaw/workspace/edupi-desktop` 快进至 PR `#571` 合并提交（`908076a5`，保留全部 4 项既有未跟踪项）；实参运行 `edupi-local-perception-feeder.py` 后，WorkClaw `workspace_connectors` 新增 `[03993cf6] local_perception_feeder` 且本机 LaunchAgent 已于 `11:26 CST` 自主完成次轮心跳上报。
+    - 按锁文件补齐 `qrcode` 依赖（`git diff` 为空）后，主目录 `./node_modules/.bin/tsc --noEmit` `0` 错误；在隔离临时数据目录启动 Next.js 开发预览，`GET /api/edupi/weekly-digest`（HTTP `200`）与 `GET /`（HTTP `200`，`27,081B`）均零编译错误通过，测完立即停服并删除 `.next/` 与临时目录。
 - **未验证条件（明确边界）**：
-  - TestFlight `1.0.0 (72)` 上传在 `xcodebuild -exportArchive` 阶段因当前网络直连 `developerservices2.apple.com` 返回 504/超时（`*.apple.com` 在系统代理直连白名单内）暂未完成上传，将在本 PR 合并与 M85-D 完成后再次复试上传并在通过后登记 `edupi.app_releases`。
-  - 实体 iPhone 离线队列飞行模式/弱网现场复核与 A4 PDF 分享需待 Build 72 上传处理后在真机确认；Windows 构建按 2026-11-17 规定继续暂停。
+  - TestFlight `1.0.0 (72)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 覆盖安装复核：① 学生详情页「家长谈话速览」打开、三步提纲/草稿复制与谈后一句落库并建 7 天复查待办；② 「本周班务小结」一键导出并分享 A4 PDF；③ 飞行模式/弱网下批量班务、周报转待办、积分加减、值日打卡与谈话记录暂存及恢复联网自动补传。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
 
 
