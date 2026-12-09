@@ -29,6 +29,7 @@ const {
   formatSpanDurationMs,
   isL5CategoryAutoTaskAllowed,
   isSafeReadyPackDocxPath,
+  L5_QUICK_FEEDBACK_PRESETS,
   notifyUnseenL5PendingRuns,
   parseStrictPositiveBudgetInt,
   pollL5BackgroundNotificationsOnce,
@@ -1087,4 +1088,17 @@ test("Wave E: formats autonomy tier/guardrail, budget badge, chain line, critic 
       tone: "warn",
     }
   );
+});
+
+test("exposes 1-second quick-feedback presets and renders applied historical style memory pill", () => {
+  assert.equal(L5_QUICK_FEEDBACK_PRESETS.length, 4);
+  assert.ok(L5_QUICK_FEEDBACK_PRESETS.some((p) => p.decision === "modify" && p.label.includes("口语")));
+  assert.ok(L5_QUICK_FEEDBACK_PRESETS.some((p) => p.decision === "dismiss" && p.label.includes("少打扰")));
+
+  const inbox = sampleInbox();
+  inbox.pendingApprovals[0].suspendPayload.appliedStyleMemoryIds = [101, 102];
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, { open: true, inbox })
+  );
+  assert.ok(html.includes("已应用 2 条历史风格"), "card must surface applied style memory badge");
 });

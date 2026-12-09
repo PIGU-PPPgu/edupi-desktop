@@ -6,10 +6,10 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "dc0a807e9ff29a78dc1b370babb6e3d66b9a9b22",
+    "core_commit": "ee6921464737271854f24c1442960e15d06fc16b",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:ea7b91971dfc1af7dfb6dd124980320aa8970486db9185dbfe405dac83b64274",
-    "runtime_component_manifest_hash": "sha256:3851a2084d34e812bcc8ee8fea01d781803439542074c3f20a6a5f35788279b7",
+    "component_manifest_hash": "sha256:debcd1ef5873febd7ddf2bc67eefab752da2160f7b1a93f5dce4367632cff522",
+    "runtime_component_manifest_hash": "sha256:2e7593ef8f13fc75e01b47b840a99ef07d3a69ffa6da3a8fc9cf27ca90fddaad",
     "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
@@ -303,7 +303,9 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/490",
     "https://github.com/PIGU-PPPgu/edupi/pull/499",
     "https://github.com/PIGU-PPPgu/edupi/pull/500",
-    "https://github.com/PIGU-PPPgu/edupi/pull/501"
+    "https://github.com/PIGU-PPPgu/edupi/pull/501",
+    "https://github.com/PIGU-PPPgu/edupi/pull/502",
+    "https://github.com/PIGU-PPPgu/edupi/pull/503"
   ],
-  "change_note": "Pins merged Core main dc0a807e (Phase 1 PR #500 -> 32038741, Core Quality #48106762133, Codex +1; Phase 2 PR #501 -> dc0a807e, tree d3fea09f, Core Quality #48142016451, Codex Bravo): adds daemon-hosted DingTalk & pure-Node zero-SDK Feishu long-connection channels with channel-boundary fail-closed 1:1 owner DM authorization, per-chat LRU model history isolation, non-blocking WS ACK, rich-text post extraction, cancellable connect/outbound HTTP lifecycles, and 6-layer grant-verified owner_message -> L4 bridging; adds Bayesian Beta-Bernoulli LCB Value-of-Information (VoI) ranking backed by dedicated edupi_l5_decision_observations and anonymized Zhixue class-wide weakness/dip perception signals; extends R04 recall facet assessment to opt-in 2-5 source full matrices; and adds pure K12 9-subject teaching package contract (g1_multisubject_contract.mjs). desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), writer matrix 679 findings (+0 delta), refreshed desktop (169 modules / 222 assets) and core-runtime (309 modules / 222 assets) component manifests."
+  "change_note": "Pins merged Core main ee692146 (PR #502 -> 66b244c2, PR #503 -> ee692146, tree be0aeb25): hardens L4/L5 thinking-model resilience (strips <think>, repairs trailing commas/control newlines, catches Mastra AGENT_STREAM_ERROR/length & OpenRouter reasoning-cut empty replies with retry + deterministic fallbacks for step-1/3a/3b, raises per-turn output cap to 8192 within cycle/persistent budgets, raises core_runtime_cli_live R04 timeout ceiling to 60s); adds fail-closed administrative exam-exemption medical certificate waiver in ambient_safety_policy and deterministic social-courtesy/group-ack-chain noise silencer in anticipatory_engine; unblocks scheduled daemon cruise on fresh perception up to 3 concurrent pending packs; and upgrades parent meeting PPTX (5+ slides with 45-min spoken agenda), admin receipt-tracking Excel formulas + zero-name notice/committee checklist drafts, and tiered exam review homework drafts. desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), refreshed desktop (169 modules / 222 assets) and core-runtime (309 modules / 222 assets) component manifests."
 }

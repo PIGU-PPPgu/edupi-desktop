@@ -789,6 +789,18 @@ export async function fetchL5InboxAuthorized(
   }
 }
 
+export const L5_QUICK_FEEDBACK_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  decision: "modify" | "dismiss";
+  feedback: string;
+}> = [
+  { id: "casual", label: "更口语化", decision: "modify", feedback: "语气更口语化、自然亲切，去掉模板套话" },
+  { id: "concise3", label: "精简到 3 条", decision: "modify", feedback: "提纲精简到3条以内，重点更聚焦" },
+  { id: "no-jargon", label: "去掉官腔", decision: "modify", feedback: "不要使用官腔词汇，直接说具体事实与可行建议" },
+  { id: "quiet-cat", label: "此类少打扰", decision: "dismiss", feedback: "此类事项暂不需要主动提醒" },
+];
+
 export function EduPiL5ReadyInbox({
   open,
   inbox,
@@ -995,7 +1007,7 @@ export function EduPiL5ReadyInbox({
           setPreviewCache({});
           const rev = result.rewrittenRun.suspendPayload?.revision;
           setStatusNote({
-            text: typeof rev === "number" && rev > 1 ? `已按意见重写为 v${rev}` : "已按意见生成新版成品",
+            text: typeof rev === "number" && rev > 1 ? `已记住偏好并重写为 v${rev}` : "已记住偏好并生成新版成品",
             tone: "ok",
           });
         } else if (result.rewriteError) {
@@ -1004,7 +1016,7 @@ export function EduPiL5ReadyInbox({
             tone: "warn",
           });
         } else {
-          setStatusNote({ text: "已记住修改偏好", tone: "ok" });
+          setStatusNote({ text: "已记住修改偏好并写入学习记忆", tone: "ok" });
         }
       } else if (decision === "approve") {
         if (result.linkedTask?.taskId) {
@@ -1014,7 +1026,7 @@ export function EduPiL5ReadyInbox({
           const baseText = result.linkedTask.replayed
             ? "已采纳（任务已关联）"
             : linkedCount > 0
-              ? `已采纳并同步任务（已关联 ${linkedCount} 份成品）`
+              ? `已采纳并写入学习记忆（已关联 ${linkedCount} 份成品）`
               : "已采纳并同步任务";
           setStatusNote({
             text: result.linkedTask.artifactWarning
@@ -1029,10 +1041,10 @@ export function EduPiL5ReadyInbox({
             tone: "warn",
           });
         } else {
-          setStatusNote({ text: "已采纳", tone: "ok" });
+          setStatusNote({ text: "已采纳并写入学习记忆", tone: "ok" });
         }
       } else {
-        setStatusNote({ text: "已忽略", tone: "ok" });
+        setStatusNote({ text: "已忽略并记入降噪反馈", tone: "ok" });
       }
       await refreshInbox();
     } catch (cause) {
@@ -2021,6 +2033,11 @@ export function EduPiL5ReadyInbox({
                       题库参考 {questionBankHints.length}
                     </span>
                   ) : null}
+                  {payload && Array.isArray(payload.appliedStyleMemoryIds) && payload.appliedStyleMemoryIds.length > 0 ? (
+                    <span className="is-ok" title="本次生成已自动命中你的历史修改偏好">
+                      {`已应用 ${payload.appliedStyleMemoryIds.length} 条历史风格`}
+                    </span>
+                  ) : null}
                   {bulletLabel ? <span>{bulletLabel}</span> : null}
                   {costLabel ? <span>{costLabel}</span> : null}
                 </div>
@@ -2213,6 +2230,19 @@ export function EduPiL5ReadyInbox({
                       void submitDecision(item, "modify", feedbackText);
                     }}
                   >
+                    <div className="edupi-l5-ready__cats" aria-label="1秒快捷反馈">
+                      {L5_QUICK_FEEDBACK_PRESETS.map((preset) => (
+                        <button
+                          key={`${item.runId}-qf-${preset.id}`}
+                          type="button"
+                          className="edupi-l5-ready__btn is-ghost"
+                          disabled={isItemBusy}
+                          onClick={() => void submitDecision(item, preset.decision, preset.feedback)}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
                     <textarea
                       aria-label="修改意见"
                       rows={2}
