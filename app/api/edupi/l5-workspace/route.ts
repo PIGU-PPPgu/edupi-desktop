@@ -5,6 +5,13 @@ import {
   callCoreAutonomyRpc,
   coreAutonomyErrorResponse,
 } from "@/lib/edupi-core-autonomy";
+import { ensureEduPiL5DaemonTarget } from "@/lib/edupi-l5-daemon-supervisor";
+import { postL5EngineAction } from "@/lib/edupi-l5-engine-client";
+import {
+  computeL5PerceptionEventId,
+  emitL5PerceptionEvents,
+  redactL5PerceptionText,
+} from "@/lib/edupi-l5-perception-emitter";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
@@ -124,6 +131,32 @@ export async function POST(request: Request) {
       if (at && at.length >= 20) payload.at = at;
 
       const result = await callCoreAutonomyRpc("l5_workspace_cycle", payload, { signal: request.signal });
+      if (observations.length > 0) {
+        const localEvents = observations
+          .map((obs) => {
+            const title = typeof obs.title === "string" ? obs.title : "";
+            const summary = typeof obs.summary === "string" ? obs.summary : "";
+            const safeContent = redactL5PerceptionText(summary || title, 800);
+            if (!safeContent) return null;
+            const domain = typeof obs.domain === "string" ? obs.domain : "workspace";
+            const topicKey = typeof obs.topic_key === "string" ? obs.topic_key : title;
+            return {
+              eventId: computeL5PerceptionEventId("l5ws", `${domain}:${topicKey}:${safeContent}`),
+              source:
+                domain === "web_intelligence"
+                  ? ("web_intel_alert" as const)
+                  : ("academic_portal_notice" as const),
+              sender: `desktop:l5-workspace:${domain}`,
+              channel: "admin_group" as const,
+              title: title.slice(0, 120),
+              content: safeContent,
+            };
+          })
+          .filter((ev): ev is NonNullable<typeof ev> => ev !== null);
+        if (localEvents.length > 0) {
+          void emitL5PerceptionEvents(localEvents, { triggerCruise: false }).catch(() => {});
+        }
+      }
       return NextResponse.json(result, { headers: AUTONOMY_NO_STORE_HEADERS });
     }
 
@@ -146,6 +179,21 @@ export async function POST(request: Request) {
       if (at && at.length >= 20) payload.at = at;
 
       const result = await callCoreAutonomyRpc("l5_workspace_feedback", payload, { signal: request.signal });
+      const rawNote = typeof payload.note === "string" ? payload.note : "";
+      if (rawNote || decision === "dismiss" || decision === "reject") {
+        const mirrorValue =
+          rawNote || `[${domain}/${topicKey}] 教师反馈：${decision === "dismiss" ? "此类建议可减少打扰" : "无需该项主动建议"}`;
+        void ensureEduPiL5DaemonTarget()
+          .then((target) => {
+            if (!target) return;
+            return postL5EngineAction(
+              "/preferences",
+              { action: "upsert", kind: "feedback_note", value: mirrorValue.slice(0, 400) },
+              { baseUrl: target.baseUrl, authToken: target.authToken }
+            );
+          })
+          .catch(() => {});
+      }
       return NextResponse.json(result, { headers: AUTONOMY_NO_STORE_HEADERS });
     }
 

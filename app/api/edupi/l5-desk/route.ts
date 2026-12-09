@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveEduPiBridgeRoots } from "@/lib/edupi-core-snapshot";
+import { ensureEduPiL5DaemonTarget } from "@/lib/edupi-l5-daemon-supervisor";
+import { postL5EngineAction } from "@/lib/edupi-l5-engine-client";
 import {
   callCloudL5MobileChat,
   collectDesktopFolderSignals,
@@ -162,17 +164,34 @@ export async function POST(request: Request) {
     }
 
     if (action === "run_build") {
-      const res = await callCloudL5MobileChat({
-        method: "POST",
-        body: {
-          action: "l5_run_morning_build",
-          produce_files: true,
-          force_rebuild: body.forceRebuild === true,
-          max_files: typeof body.maxFiles === "number" ? body.maxFiles : undefined,
-        },
-        timeoutMs: 180_000,
-      });
-      return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
+      const [res, localCycleTriggered] = await Promise.all([
+        callCloudL5MobileChat({
+          method: "POST",
+          body: {
+            action: "l5_run_morning_build",
+            produce_files: true,
+            force_rebuild: body.forceRebuild === true,
+            max_files: typeof body.maxFiles === "number" ? body.maxFiles : undefined,
+          },
+          timeoutMs: 180_000,
+        }),
+        ensureEduPiL5DaemonTarget()
+          .then(async (target) => {
+            if (!target) return false;
+            const localRes = await postL5EngineAction(
+              "/cycle",
+              { scheduled: body.forceRebuild !== true },
+              { baseUrl: target.baseUrl, authToken: target.authToken }
+            );
+            return localRes.status >= 200 && localRes.status < 300;
+          })
+          .catch(() => false),
+      ]);
+      const payload =
+        res.data && typeof res.data === "object" && !Array.isArray(res.data)
+          ? { ...res.data, localCycleTriggered }
+          : res.data;
+      return NextResponse.json(payload, { status: res.status >= 400 ? res.status : 200 });
     }
 
     if (action === "ingest_clip") {
