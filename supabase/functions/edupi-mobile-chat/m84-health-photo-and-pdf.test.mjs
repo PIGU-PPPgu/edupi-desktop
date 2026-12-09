@@ -125,8 +125,8 @@ test("M84-A: buildSourceHealthSummary flags stale desktop feeder over 24h", () =
   assert.equal(res.items.find((i) => i.id === "dingtalk")?.status, "stale");
 });
 
-test("M84-B: Core pin aligns to dc0a807e and multi-subject G2 followup guard matches PR #566", () => {
-  assert.equal(PINNED_CORE_COMMIT, "dc0a807e9ff29a78dc1b370babb6e3d66b9a9b22");
+test("M84-B: Core pin aligns to ee692146 and multi-subject G2 followup guard matches PR #566", () => {
+  assert.equal(PINNED_CORE_COMMIT, "ee6921464737271854f24c1442960e15d06fc16b");
   assert.equal(CORE_V2_ARCHITECTURE.multi_subject_g2_followup, true);
   assert.equal(isValidG2FollowupSubject("数学"), true);
   assert.equal(isValidG2FollowupSubject("英语"), true);
