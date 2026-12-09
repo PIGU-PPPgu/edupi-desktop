@@ -20,6 +20,7 @@ import {
   triggerUrgentCall,
 } from '@/api';
 import { executeDeviceMcpRequestDirect } from '@/utils/questionBankDirect';
+import { makeUniqueRealtimeTopic, safeRemoveRealtimeChannel } from '@/utils/realtimeChannel';
 import { AccountSheet } from '@/components/AccountSheet';
 import { CalendarImportSheet } from '@/components/CalendarImportSheet';
 import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
@@ -539,7 +540,7 @@ export function GlobalAppControlHost() {
     if (!workspaceId) return;
     const supabase = getSupabaseClient();
     const channel = supabase
-      .channel(`device-mcp-bridge:${workspaceId}`)
+      .channel(makeUniqueRealtimeTopic(`device-mcp-bridge:${workspaceId}`))
       .on(
         'postgres_changes',
         {
@@ -591,7 +592,7 @@ export function GlobalAppControlHost() {
       for (const t of mcpBurstTimersRef.current) clearTimeout(t);
       mcpBurstTimersRef.current = [];
       appSub.remove();
-      void supabase.removeChannel(channel);
+      safeRemoveRealtimeChannel(supabase, channel);
     };
   }, [drainPendingDeviceMcpCalls, scheduleMcpDrainBurst, workspaceId]);
 

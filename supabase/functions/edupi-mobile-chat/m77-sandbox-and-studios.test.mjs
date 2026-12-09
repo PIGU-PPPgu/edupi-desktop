@@ -195,10 +195,13 @@ test("structural guards: dedupe prompt, practice_warning, student_events columns
   const harnessSrc = fs.readFileSync(path.join(dir, "harness.ts"), "utf8");
   const routeSources = [
     "index.ts",
+    "routes-classroom-recordings.ts",
     "routes-classroom-studios.ts",
     "routes-connectors-mcp.ts",
+    "routes-core-bucket.ts",
     "routes-homeroom-ops.ts",
     "routes-l5-desk.ts",
+    "routes-voice-templates.ts",
     "routes-zhixue-qb.ts",
   ]
     .map((f) => fs.readFileSync(path.join(dir, f), "utf8"))

@@ -2236,6 +2236,35 @@
   - TestFlight `1.0.0 (72)` 已上传 App Store Connect 并进入处理阶段，待处理完成后需在实体 iPhone 覆盖安装复核：① 学生详情页「家长谈话速览」打开、三步提纲/草稿复制与谈后一句落库并建 7 天复查待办；② 「本周班务小结」一键导出并分享 A4 PDF；③ 飞行模式/弱网下批量班务、周报转待办、积分加减、值日打卡与谈话记录暂存及恢复联网自动补传。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
+### M86（A+B+C）：Realtime 频道防崩溃与智学网自愈 × 谈话速览 PDF/桌面端与离线回执 × `index.ts` 二期瘦身（2026-12-09）
+- **状态**：**服务端全部 15 个滞后与新增 Edge 文件已同步部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 39/39 `.ts` 文件 SHA-256 零漂移），`10/10` 隔离 QA 端到端实测、`83/83` 本地 Node 单测与 9 项 Python 自愈/漂移断言全绿；iOS TestFlight `EduPi 1.0.0 (73)` 已归档校验上传、登记 `edupi.app_releases` 并清理 `949 MB` 临时构建产物；主目录同步与隔离桌面开发预览于本 PR 合并后立刻执行**。
+- **改动清单（零 DB 迁移）**：
+  - **M86-A 稳定性、零漂移巡检与智学网自动自愈（`mobile/src/utils/realtimeChannel.ts`、`chat.tsx`、`GlobalWalkieTalkieHost.tsx`、`UrgentIncomingCallHost.tsx`、`GlobalAppControlHost.tsx`、`scripts/edupi-workclaw-health.py`、`scripts/edupi-local-perception-feeder.py`）**：
+    - 针对线上 `edupi.mobile_client_errors` 真实报错 `err_09e80272_58995e26`（`cannot add postgres_changes callbacks for realtime:mobile-chat:...`），新增纯工具 `realtimeChannel.ts`（单调唯一频道名 `makeUniqueRealtimeTopic` + 安全容错清理 `safeRemoveRealtimeChannel`）并全量替换移动端 4 处 `.channel(...)` 订阅点，根治快速切换会话/重连复用旧频道触发报错页。
+    - 升级 `scripts/edupi-workclaw-health.py` 新增 `--check-edge-drift` 一键核对本地与 WorkClaw 全部 `edupi-mobile-chat/*.ts` SHA-256 哈希；同步拉齐 WorkClaw 滞后的 11 个文件（含 Core `ee692146` 与 `m84-health-photo-and-pdf.test.mjs` 动态对齐 `contracts/edupi-core-compat.json`）。
+    - 升级 `scripts/edupi-local-perception-feeder.py` 新增纯判断 `should_pull_cloud_zhixue_session` 与 `maybe_auto_heal_zhixue_from_cloud`：仅在本机 `zhixue_sync_state.json` 为 `needs_login` 且云端智学网会话有效且更新时，自动调用 `edupi-zhixue-cloud-sync.py` 原子写入 `0600` 本地文件（零明文打印），并在心跳 `meta_json` 记录 `zhixue_cloud_heal` 状态。
+  - **M86-B 谈话速览 PDF、桌面端谈话卡片与离线补传回执（`mobile/src/utils/parentTalkBriefMarkdown.ts`、`ParentTalkBriefSheet.tsx`、`offlineOutboxLogic.ts`、`offlineOutbox.ts`、`mobile/src/app/(tabs)/index.tsx`、`app/api/edupi/parent-talk-brief/route.ts`、`components/EduPiParentTalkBriefCard.tsx`、`components/EduPiStudentWorkspace.tsx`）**：
+    - 新增纯函数 `buildParentTalkBriefMarkdown` 并在 `ParentTalkBriefSheet.tsx` 顶栏新增一键「导出 PDF」按钮（复用 `exportArtifactPdfAndShare` 输出 A4 打印/分享文档）。
+    - 在 `offlineOutboxLogic.ts` 新增 `formatOutboxItemCopyText`、在 `offlineOutbox.ts` 新增自动补传成功订阅 `subscribeOutboxSynced` 与单条手动重试 `retryOfflineOutboxItem`；首页 `(tabs)/index.tsx` 恢复联网自动补传后弹出清晰成功提示，队列抽屉内每条均支持「重试」「复制」「移除」。
+    - 桌面端新增 `/api/edupi/parent-talk-brief` 代理路由（`GET`/`POST`，强制 `external_send: false`）与可折叠 `EduPiParentTalkBriefCard` 挂载至 `EduPiStudentWorkspace.tsx` 侧栏，双端共享云端近 30 天速览、先扬后抑提纲、仅复制草稿与谈后一句落库。
+  - **M86-C `index.ts` 二期三大路由拆分（`routes-voice-templates.ts`、`routes-classroom-recordings.ts`、`routes-core-bucket.ts`、`index.ts`）**：
+    - 将 `index.ts` 从 `9,909` 行再抽离 `3,475` 行至 **`6,434` 行**（相对 M85 拆分前 `12,691` 行累计缩减近半），扩展 `m77`/`m79`/`m83` 结构守护测试覆盖全部 8 个拆分路由模块，并新增 `m86-realtime-brief-and-split.test.mjs`。
+  - **版本与更新说明**：更新 `mobile/app.json`（`buildNumber: "72" -> "73"`）与 `mobile/src/utils/releaseNotes.ts`（Build 73 3 条更新说明与兜底 `73`）。
+- **验证证据（2026-12-09，基线 `42b911a0`，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node **`83/83`** 通过、`0` 失败、`0` 跳过；移动端 `npx tsc --noEmit` `0` 错误，11 个改动/新增文件 `npx eslint --max-warnings 0` `0` 错误 `0` 警告；39 个 Edge `.ts` 与 2 个桌面端 TS/TSX 文件 `transpileModule` 及导出符号审计均为 `0` 错误；Python 9 项断言通过。
+  - **WorkClaw 零漂移部署与隔离 QA E2E（`10/10` 通过）**：
+    - 15 个滞后与新增 Edge 文件同步至 WorkClaw，重启 Deno v2.1.4 后 `EDGE_HTTP=401`、3 项 systemd 服务 `active`，Edge 内存降至 `195.9 MiB`（主机可用 `1,033 MB`）；`edupi-workclaw-health.py --check-edge-drift` 确认 **`all 39 *.ts SHA-256 identical`**。
+    - 10 项实测全绿：① `GET ?mode=core_catalog` 返回 `ee6921464737...`；②–④ `routes-voice-templates`（`voice_config`、`test_apns_config`、`doc_template_save`+`delete`）；⑤ `routes-classroom-recordings`（`classroom_recording_upsert`+`delete`）；⑥–⑦ `routes-core-bucket`（`core_v2_verify`、`report_client_error`）；⑧ `routes-homeroom-ops`（`student_parent_brief`+`parent_talk_log`）；⑨ 跨租户访问主工作区 `03993cf6` 三个新路由均返回 `HTTP 403`；⑩ 清理后主库基线零残留一致：`0|3|55|17|5|94|6|80|80`。
+  - **iOS TestFlight `1.0.0 (73)` 打包、上传、登记与清理（2026-12-09 19:59 +0800）**：
+    - `expo prebuild --platform ios --clean` → `xcodebuild archive`（Release / Team `BY3XZG2839`）→ `ARCHIVE SUCCEEDED`（`237M`）。
+    - 归档校验：`EduPi.app`、`EduPiShare.appex`、`EduPiWidget.appex` 均为 `1.0.0 (73)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,546,112` 字节）命中全部 5 项 ASCII（`makeUniqueRealtimeTopic`、`buildParentTalkBriefMarkdown`、`formatOutboxItemCopyText`、`retryOfflineOutboxItem`、`subscribeOutboxSynced`）与 3 项 UTF-16LE 中文符号（`已自动补传`、`已复制该条原始记录`、`先扬后抑`）。
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（`2026-12-09 19:59:05 +0800`）。
+    - `edupi.app_releases` 已登记：`73 | 1.0.0 | hl=3 | 2026-12-09 11:59:05+00`。
+    - 临时产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/` 与 `/tmp/edupi-tf-archive-b73/` 与 `scripts/__pycache__/`。
+- **未验证条件（明确边界）**：
+  - TestFlight `1.0.0 (73)` 已进入 App Store Connect 处理队列，待处理完成后在实体 iPhone 覆盖安装复核：① 对话页快速切会话零 Realtime 报错；② 家长谈话速览一键导出并分享 A4 PDF；③ 弱网暂存恢复联网后的自动补传提示与队列单条重试/复制。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
 
 
 

@@ -129,7 +129,8 @@ import {
   patchOnboardingState,
   type OnboardingState,
 } from '@/utils/onboarding';
-import { useOfflineOutbox } from '@/utils/offlineOutbox';
+import { formatOutboxItemCopyText, useOfflineOutbox } from '@/utils/offlineOutbox';
+import { copyTextToClipboard } from '@/utils/copyTemplates';
 import { syncEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
 
 function plainPreview(text: string | null | undefined): string {
@@ -154,7 +155,15 @@ export default function HomeScreen() {
   const { workspaceId, workspaceError, reloadWorkspaces } = useSession();
   const wslh = useWslhSession();
   const offlineQueue = useOfflineHomeroomQueue(wslh.linked);
-  const edupiOutbox = useOfflineOutbox(workspaceId);
+  const handleOutboxAutoSynced = useCallback(
+    (ev: { synced: number }) => {
+      if (ev.synced <= 0) return;
+      triggerSuccessHaptic();
+      showToast(`已自动补传 ${ev.synced} 条离线记录`, 'success');
+    },
+    [showToast],
+  );
+  const edupiOutbox = useOfflineOutbox(workspaceId, { onSynced: handleOutboxAutoSynced });
   const totalOfflinePending = edupiOutbox.count + (wslh.linked ? offlineQueue.count : 0);
   const {
     query,
@@ -2013,13 +2022,45 @@ export default function HomeScreen() {
                   subtitle={item.lastError ? `上次重试：${item.lastError}` : '等待联网自动同步'}
                   icon="icloud.and.arrow.up"
                   trailing={
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => edupiOutbox.removeItem(item.id)}>
-                      <Text style={[typography.caption1, { color: colors.danger, fontWeight: '600' }]}>
-                        移除
-                      </Text>
-                    </Pressable>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                      <Pressable
+                        accessibilityRole="button"
+                        hitSlop={6}
+                        onPress={() => {
+                          void edupiOutbox.retryItem(item.id).then((res) => {
+                            if (!res.ok) {
+                              showToast(res.error || '网络仍不稳定，稍后重试', 'warning');
+                            }
+                          });
+                        }}>
+                        <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                          重试
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        hitSlop={6}
+                        onPress={() => {
+                          void copyTextToClipboard(formatOutboxItemCopyText(item)).then((ok) => {
+                            if (ok) {
+                              triggerSuccessHaptic();
+                              showToast('已复制该条原始记录', 'success');
+                            }
+                          });
+                        }}>
+                        <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                          复制
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        hitSlop={6}
+                        onPress={() => edupiOutbox.removeItem(item.id)}>
+                        <Text style={[typography.caption1, { color: colors.danger, fontWeight: '600' }]}>
+                          移除
+                        </Text>
+                      </Pressable>
+                    </View>
                   }
                 />
               ))}

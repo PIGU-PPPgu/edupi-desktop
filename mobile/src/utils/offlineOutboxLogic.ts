@@ -90,3 +90,52 @@ export function classifyOutboxReplayFailure(
   }
   return currentRetryCount < maxNonNetworkRetries ? 'keep_retry' : 'drop_permanent';
 }
+
+/**
+ * Extracts a clean, human-readable text snapshot of any queued offline item
+ * so a teacher can copy the original capture if a sync stays blocked.
+ */
+export function formatOutboxItemCopyText(item: {
+  kind: string;
+  label: string;
+  payload?: Record<string, unknown>;
+}): string {
+  const p = (item.payload || {}) as Record<string, unknown>;
+  switch (item.kind) {
+    case 'parent_talk_log': {
+      const name = String(p.studentName || '').trim();
+      const cls = String(p.className || '').trim();
+      const summary = String(p.summary || '').trim();
+      return `【家校沟通】${name}${cls ? `（${cls}）` : ''}：${summary}`;
+    }
+    case 'batch_intake_commit': {
+      const items = Array.isArray(p.items) ? (p.items as Record<string, unknown>[]) : [];
+      const lines = items
+        .filter((x) => x && x.selected !== false)
+        .map((x) => `- ${String(x.title || x.source_clause || '').trim()}${x.summary ? `：${String(x.summary).trim()}` : ''}`);
+      return lines.length > 0 ? `【批量班务记录】\n${lines.join('\n')}` : item.label;
+    }
+    case 'weekly_digest_tasks': {
+      const tasks = Array.isArray(p.tasks) ? (p.tasks as Record<string, unknown>[]) : [];
+      const lines = tasks.map((t) => `- ${String(t.title || '').trim()}${t.due_date ? `（${String(t.due_date)}）` : ''}`);
+      return lines.length > 0 ? `【周报下周待办】\n${lines.join('\n')}` : item.label;
+    }
+    case 'studio_points_mutate': {
+      const delta = Number(p.delta || 0);
+      const sign = delta > 0 ? `+${delta}` : String(delta);
+      return `【班级积分】${String(p.className || '')} ${String(p.target || '')} ${sign} 分：${String(p.reason || '')}`.trim();
+    }
+    case 'studio_duty_toggle': {
+      return `【值日打卡】${String(p.className || '')} #${Number(p.slotIndex ?? 0) + 1} ${p.done === false ? '未完成' : '已完成'}${p.note ? `（${String(p.note)}）` : ''}`.trim();
+    }
+    case 'create_student_event':
+      return `【学生观察】${String(p.summary || item.label).trim()}`;
+    case 'create_task':
+      return `【待办】${String(p.title || item.label).trim()}${p.note ? `：${String(p.note).trim()}` : ''}`;
+    case 'upsert_memory':
+      return `【长期记忆】${String(p.content || item.label).trim()}`;
+    default:
+      return item.label;
+  }
+}
+

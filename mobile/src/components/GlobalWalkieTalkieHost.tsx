@@ -58,6 +58,7 @@ import { readRecordingUriAsBase64, releaseCallAudioSession } from '@/utils/audio
 import { normalizeMicLevelDb } from '@/utils/botCallState';
 import { enqueueOfflineOutbox, persistFileForOutbox } from '@/utils/offlineOutbox';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
+import { makeUniqueRealtimeTopic, safeRemoveRealtimeChannel } from '@/utils/realtimeChannel';
 import {
   sendWalkieTalkieCommand,
   undoVoiceAction,
@@ -422,7 +423,7 @@ export function GlobalWalkieTalkieHost() {
     }, 0);
     const supabase = getSupabaseClient();
     const channel = supabase
-      .channel(`global-runs:${workspaceId}`)
+      .channel(makeUniqueRealtimeTopic(`global-runs:${workspaceId}`))
       .on(
         'postgres_changes',
         {
@@ -454,7 +455,7 @@ export function GlobalWalkieTalkieHost() {
         clearTimeout(refreshThrottleTimerRef.current);
         refreshThrottleTimerRef.current = null;
       }
-      void supabase.removeChannel(channel);
+      safeRemoveRealtimeChannel(supabase, channel);
       appSub.remove();
       if (completedTimerRef.current) clearTimeout(completedTimerRef.current);
       if (completedGlowTimerRef.current) clearTimeout(completedGlowTimerRef.current);

@@ -27,12 +27,14 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
 import {
   enqueueOfflineOutbox,
   isLikelyNetworkErrorMessage,
   makeOutboxId,
 } from '@/utils/offlineOutbox';
+import { buildParentTalkBriefMarkdown } from '@/utils/parentTalkBriefMarkdown';
 
 interface ParentTalkBriefSheetProps {
   visible: boolean;
@@ -60,6 +62,7 @@ export function ParentTalkBriefSheet({
   const [summaryText, setSummaryText] = useState('');
   const [createFollowup, setCreateFollowup] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const briefQuery = useQuery({
     queryKey: [
@@ -93,6 +96,25 @@ export function ParentTalkBriefSheet({
     } else {
       triggerErrorHaptic();
       showToast('复制失败，请稍后重试', 'warning');
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (!brief || exportingPdf) return;
+    triggerLightHaptic();
+    setExportingPdf(true);
+    try {
+      await exportArtifactPdfAndShare({
+        title: `${brief.student_name} · 家长谈话速览`,
+        subtitle: `${brief.class_name || '学生档案'} · 近 ${brief.window_days} 天`,
+        markdown: buildParentTalkBriefMarkdown(brief),
+      });
+      triggerSuccessHaptic();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '导出谈话速览 PDF 失败', 'error');
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -196,7 +218,18 @@ export function ParentTalkBriefSheet({
                   {brief.student_name}
                   {brief.class_name ? ` · ${brief.class_name}` : ''}
                 </Text>
-                <Pill label={`近 ${brief.window_days} 天`} tone="neutral" />
+                <View style={styles.chipRow}>
+                  <Pill label={`近 ${brief.window_days} 天`} tone="neutral" />
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={exportingPdf}
+                    hitSlop={6}
+                    onPress={() => void handleExportPdf()}>
+                    <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                      {exportingPdf ? '导出中…' : '导出 PDF'}
+                    </Text>
+                  </Pressable>
+                </View>
               </View>
               <Text style={[typography.caption1, { color: colors.textMuted }]}>
                 {brief.headline}

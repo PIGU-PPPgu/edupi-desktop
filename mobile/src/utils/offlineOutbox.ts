@@ -32,7 +32,10 @@ import {
 } from '@/utils/offlineOutboxLogic';
 import { sendWalkieTalkieCommand } from '@/utils/voiceCommandApi';
 
-export { isLikelyNetworkErrorMessage } from '@/utils/offlineOutboxLogic';
+export {
+  formatOutboxItemCopyText,
+  isLikelyNetworkErrorMessage,
+} from '@/utils/offlineOutboxLogic';
 
 const OUTBOX_FILE_NAME = 'edupi-offline-outbox-v1.json';
 const OUTBOX_MEDIA_DIR = 'edupi-outbox-media';
@@ -277,11 +280,35 @@ export function registerClassroomReviewUploader(fn: ClassroomReviewUploader) {
 }
 
 const listeners = new Set<() => void>();
+export interface OutboxSyncedEvent {
+  workspaceId: string | null;
+  synced: number;
+  remaining: number;
+  syncedKinds: OfflineOutboxAction['kind'][];
+}
+const syncedListeners = new Set<(ev: OutboxSyncedEvent) => void>();
 let cachedItems: OfflineOutboxAction[] | null = null;
 let flushing = false;
 
 function notify() {
   listeners.forEach((fn) => fn());
+}
+
+function notifySynced(ev: OutboxSyncedEvent) {
+  syncedListeners.forEach((fn) => {
+    try {
+      fn(ev);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function subscribeOutboxSynced(listener: (ev: OutboxSyncedEvent) => void): () => void {
+  syncedListeners.add(listener);
+  return () => {
+    syncedListeners.delete(listener);
+  };
 }
 
 function getOutboxFile(): File | null {
@@ -506,13 +533,55 @@ export async function flushOfflineOutbox(workspaceId?: string | null): Promise<{
       }
     }
     saveOutbox(kept);
+    const remaining = workspaceId
+      ? kept.filter((x) => x.workspaceId === workspaceId).length
+      : kept.length;
+    if (synced > 0) {
+      notifySynced({
+        workspaceId: workspaceId ?? null,
+        synced,
+        remaining,
+        syncedKinds,
+      });
+    }
     return {
       synced,
-      remaining: workspaceId ? kept.filter((x) => x.workspaceId === workspaceId).length : kept.length,
+      remaining,
       syncedKinds,
     };
   } finally {
     flushing = false;
+  }
+}
+
+export async function retryOfflineOutboxItem(id: string): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const cur = loadOfflineOutboxSync();
+  const target = cur.find((x) => x.id === id);
+  if (!target) return { ok: true };
+  try {
+    await replayOutboxItem(target);
+    const latest = loadOfflineOutboxSync();
+    const next = latest.filter((x) => x.id !== id);
+    saveOutbox(next);
+    const remaining = next.filter((x) => x.workspaceId === target.workspaceId).length;
+    notifySynced({
+      workspaceId: target.workspaceId,
+      synced: 1,
+      remaining,
+      syncedKinds: [target.kind],
+    });
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '网络暂不可用';
+    const latest = loadOfflineOutboxSync();
+    const next = latest.map((x) =>
+      x.id === id ? { ...x, retryCount: x.retryCount + 1, lastError: msg } : x,
+    );
+    saveOutbox(next);
+    return { ok: false, error: msg };
   }
 }
 
@@ -537,11 +606,24 @@ export function clearAllOfflineOutboxData(): void {
   notify();
 }
 
-export function useOfflineOutbox(workspaceId: string | null) {
+export function useOfflineOutbox(
+  workspaceId: string | null,
+  options?: { onSynced?: (ev: OutboxSyncedEvent) => void },
+) {
   const [items, setItems] = useState<OfflineOutboxAction[]>(() =>
     filterOutboxByWorkspace(loadOfflineOutboxSync(), workspaceId),
   );
   const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    if (!options?.onSynced) return;
+    const cb = options.onSynced;
+    return subscribeOutboxSynced((ev) => {
+      if (!workspaceId || !ev.workspaceId || ev.workspaceId === workspaceId) {
+        cb(ev);
+      }
+    });
+  }, [options?.onSynced, workspaceId]);
 
   useEffect(() => {
     const syncLocal = () => {
@@ -588,6 +670,7 @@ export function useOfflineOutbox(workspaceId: string | null) {
     count: items.length,
     syncing,
     flushNow,
+    retryItem: retryOfflineOutboxItem,
     removeItem: removeOfflineOutboxItem,
   };
 }

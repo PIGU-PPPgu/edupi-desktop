@@ -17,13 +17,17 @@ Strictly read-only. Never reads or prints tokens, cookies, API keys, passwords, 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 
 DEFAULT_HOST = "ubuntu@43.134.4.108"
+DEFAULT_EDGE_DIR = Path(__file__).resolve().parent.parent / "supabase" / "functions" / "edupi-mobile-chat"
+REMOTE_EDGE_DIR = "/srv/edupi-supabase/supabase/functions/edupi-mobile-chat"
 
 REMOTE_HEALTH_SH = r"""
 set -euo pipefail
@@ -200,6 +204,56 @@ def run_health_check(host: str, timeout: int = 25) -> dict[str, Any]:
     return parse_remote_output(proc.stdout)
 
 
+def check_edge_drift(host: str, local_edge_dir: Path, timeout: int = 25) -> dict[str, Any]:
+    """Compare SHA-256 of every *.ts file in local Edge dir vs WorkClaw Edge dir (read-only)."""
+    if not local_edge_dir.is_dir():
+        return {"ok": False, "error": f"local edge dir not found: {local_edge_dir}"}
+    local_hashes: dict[str, str] = {}
+    for p in sorted(local_edge_dir.glob("*.ts")):
+        local_hashes[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+
+    proc = subprocess.run(
+        [
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+            f"cd {REMOTE_EDGE_DIR} && sha256sum *.ts",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {
+            "ok": False,
+            "error": (proc.stderr or proc.stdout or f"ssh exited {proc.returncode}").strip()[:240],
+        }
+    remote_hashes: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2:
+            remote_hashes[parts[1]] = parts[0]
+
+    mismatched: list[str] = []
+    local_only: list[str] = []
+    remote_only: list[str] = []
+    for fname in sorted(set(local_hashes) | set(remote_hashes)):
+        if fname not in remote_hashes:
+            local_only.append(fname)
+        elif fname not in local_hashes:
+            remote_only.append(fname)
+        elif local_hashes[fname] != remote_hashes[fname]:
+            mismatched.append(fname)
+
+    return {
+        "ok": not (mismatched or local_only or remote_only),
+        "checked": len(local_hashes),
+        "remote_count": len(remote_hashes),
+        "mismatched": mismatched,
+        "local_only": local_only,
+        "remote_only": remote_only,
+    }
+
+
 def format_human_report(report: dict[str, Any]) -> str:
     if "error" in report:
         return f"[FAIL] WorkClaw health check error: {report['error']}"
@@ -234,6 +288,21 @@ def format_human_report(report: dict[str, Any]) -> str:
         lines.append(
             f"  Latest Release: {top['platform']} {top['version']} ({top['build_number']}) @ {top['published_at_cst']} CST"
         )
+    drift = report.get("edge_drift")
+    if isinstance(drift, dict):
+        if drift.get("ok"):
+            lines.append(f"  Edge Drift    : OK (all {drift.get('checked', 0)} *.ts SHA-256 identical)")
+        elif "error" in drift:
+            lines.append(f"  Edge Drift    : ERROR ({drift['error']})")
+        else:
+            lines.append(
+                f"  Edge Drift    : DRIFTED (mismatched={len(drift.get('mismatched', []))}, "
+                f"local_only={len(drift.get('local_only', []))}, remote_only={len(drift.get('remote_only', []))})"
+            )
+            for tag, key in (("mismatch", "mismatched"), ("local_only", "local_only"), ("remote_only", "remote_only")):
+                items = drift.get(key) or []
+                if items:
+                    lines.append(f"    - {tag}: {', '.join(items)}")
     return "\n".join(lines)
 
 
@@ -242,9 +311,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=DEFAULT_HOST, help="SSH target (default: ubuntu@43.134.4.108)")
     parser.add_argument("--json", action="store_true", help="Output JSON")
     parser.add_argument("--timeout", type=int, default=25, help="SSH timeout seconds")
+    parser.add_argument(
+        "--check-edge-drift",
+        action="store_true",
+        help="Compare local vs WorkClaw SHA-256 for all edupi-mobile-chat/*.ts files",
+    )
+    parser.add_argument(
+        "--edge-dir",
+        default=str(DEFAULT_EDGE_DIR),
+        help="Local edupi-mobile-chat directory for --check-edge-drift",
+    )
     args = parser.parse_args(argv)
 
     report = run_health_check(args.host, timeout=args.timeout)
+    if args.check_edge_drift and "error" not in report:
+        drift = check_edge_drift(args.host, Path(args.edge_dir), timeout=args.timeout)
+        report["edge_drift"] = drift
+        if not drift.get("ok"):
+            report["ok"] = False
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
