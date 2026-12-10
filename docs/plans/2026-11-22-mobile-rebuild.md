@@ -2270,7 +2270,7 @@
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
 ### M87（A+B+C）：Agent Skill 果断执行与工具按意图裁剪 × WorkClaw 稳态自愈 × 手机端透明技能徽章（2026-12-10）
-- **状态**：**服务端全部变更（含 Core `288ef936`）已同步部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 39/39 `.ts` 文件 SHA-256 一致，Edge 容器已启用 `768 MiB` 内存上限与 `unless-stopped` 自动重启策略），`79/79` 本地 Node 单测、`8/8` Python 单测、39 个 Edge 文件语法校验与移动端 `tsc`/`eslint` 0 警告全绿；iOS `1.0.0 (74)` 已完成签名归档与包体校验（`237M`），但 TestFlight 上传因 Xcode Apple ID 登录态失效（Team `BY3XZG2839`：`Failed to Use Accounts`）记为外部阻塞，尚未上传与登记 `edupi.app_releases`**。
+- **状态**：**PR `#583`（合并提交 `4f57cbd8`）已合入 `main`；服务端全部变更（含 Core `288ef936`）已同步部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 39/39 `.ts` 文件 SHA-256 一致，Edge 容器已启用 `768 MiB` 内存上限与 `unless-stopped` 自动重启策略），`79/79` 本地 Node 单测、`8/8` Python 单测、39 个 Edge 文件语法校验、主目录全仓 `tsc` 与桌面真实 `jiti` 单测全绿；iOS TestFlight `EduPi 1.0.0 (74)` 已于 `2026-12-11 01:40:19 +0800` 上传成功、登记 `edupi.app_releases` 并清理全部临时构建产物（合计释放 `937 MB`）**。
 - **改动清单（零 DB 迁移）**：
   - **M87-A 云端与桌面端 Skill 果断执行重构（`core-v2-engine.ts`、`harness.ts`、`index.ts`、`lib/edupi-teacher-context-prompt.ts`、`lib/edupi-teacher-context-prompt.test.mjs`、`m87-skill-routing-and-pruning.test.mjs`）**：
     - 修复 `classifyMobileChatIntent` 短口语指令误落 `fast_chat` 导致全部 Skill 与上下文被裁空的问题，并接入前 2 轮上下文 `recentContextText`（上一轮发了试卷/素材，本轮回「排个版 / 拍个版 / 排一下 / 做双栏」自动路由至 `document_typeset`）。
@@ -2287,13 +2287,13 @@
   - **WorkClaw 零漂移部署、内存稳态与隔离 QA 核验**：
     - 4 个变更 Edge 文件（含 Core `288ef936`）部署并重启生效（`EDGE_HTTP=401`）；`edupi-workclaw-health.py --check-edge-drift` 返回 `[OK]`（`Edge Drift: OK (all 39 *.ts SHA-256 identical)`、`Edge Guard: mem=200.5 MiB (warn=550 MiB, limit=768 MiB, restart=unless-stopped) -> OK`、`RLS=80/80`、`client_errors_24h=0`、3 项服务 `active`）。
     - 隔离 QA 账号实测：`GET ?mode=core_catalog` 返回 `200`（`288ef9369676`）、跨租户 `POST send_message` 返回 `403`、无 BYOK 密钥新空间返回 `402 byok_required`、清理后主库零残留基线完全一致（`0|3|55|17|5|17|85|80|80`）。
-  - **iOS `1.0.0 (74)` 归档校验与局部阻塞记录**：
+  - **iOS TestFlight `1.0.0 (74)` 打包、上传、登记与清理（2026-12-11 01:40:19 +0800）**：
     - `expo prebuild --platform ios --clean` → `xcodebuild archive` → `** ARCHIVE SUCCEEDED **`（`237M`）；`EduPi.app` / `EduPiShare.appex` / `EduPiWidget.appex` 均为 `1.0.0 (74)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,549,385` 字节）命中 `activeSkills`、`skillBadgePill`、`skillBadgeRow` 与中文符号 `已按《`、`口语与错别字直达排版`、`对话卡片透明展示`。
-    - `xcodebuild -exportArchive` 报 `Failed to Use Accounts`（Xcode 中 Team `BY3XZG2839` 的 Apple ID 登录态失效），未上传亦未登记 `edupi.app_releases`。
-    - **产物清理与临时保留登记**：已核验 `git ls-files mobile/ios = 0` 并删除 `mobile/ios/`（释放 **`701 MB`**）与 `scripts/__pycache__/`，根分区可用 `570Gi`。按账本规则暂保留已验签归档 `/tmp/edupi-tf-archive-b74/`（`237 MB`，含 `EduPi-b74.xcarchive` 与 `ExportOptions.plist`），用途为刷新 Xcode Apple ID 登录后直接秒传 Build 74 免去重编译；清理条件为 Build 74 上传成功并登记 `edupi.app_releases` 后立即整目录删除。
+    - 本机重新登录 Xcode Team `BY3XZG2839` Apple ID 后复跑 `xcodebuild -exportArchive -allowProvisioningUpdates` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（`2026-12-11 01:40:19 +0800`）。
+    - `edupi.app_releases` 已登记：`74 | 1.0.0 | hl=3 | 2026-12-10 17:40:19+00`；主目录运行 `edupi-workclaw-health.py --check-edge-drift` 返回 `[OK]`（`Latest Release: ios 1.0.0 (74) @ 2026-12-11 01:40 CST`、`Edge Guard: mem=444.6 MiB (limit=768 MiB, restart=unless-stopped) -> OK`、`Edge Drift: OK (all 39 *.ts SHA-256 identical)`、`RLS=80/80`、`client_errors_24h=0`）。
+    - **产物清理**：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701 MB`）、`/tmp/edupi-tf-archive-b74/`（`236 MB`）与 `scripts/__pycache__/`，合计释放 **`937 MB`**，根分区可用 `568Gi`。
 - **未验证条件（明确边界）**：
-  - **外部阻塞（TestFlight 上传）**：待本机在 `Xcode → Settings → Accounts` 重新登录 Team `BY3XZG2839` Apple ID 后，执行 `xcodebuild -exportArchive` 上传已验签的 `1.0.0 (74)` 归档、登记 `edupi.app_releases` 并删除 `/tmp/edupi-tf-archive-b74/`。
-  - **实体 iPhone 真机复核**：待 Build 74 上传并处理完成后，需在实体 iPhone 上用真实账号实测：① 直接发「帮我拍个版 / 排个版」及上轮发文件下轮回「排一下」时模型首轮果断调用工具出成品；② 聊天气泡思考条收起与展开状态正确展示「已按《xxx》执行」徽章。
+  - **实体 iPhone 真机复核**：TestFlight `1.0.0 (74)` 已上传 App Store Connect 并进入处理队列，待处理完成后在实体 iPhone 安装复核：① 直接发「帮我拍个版 / 排个版」及上轮发文件下轮回「排一下」时模型首轮果断调用工具出成品；② 聊天气泡思考条收起与展开状态正确展示「已按《xxx》执行」徽章。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
 
