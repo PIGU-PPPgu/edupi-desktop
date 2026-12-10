@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 74;
+  return 75;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 75,
+    version: '1.0.0',
+    date: '2026-12-11',
+    title: '同轮防犹豫自动排版纠偏，成品文档卡片新增 1 键微调快捷条与模板徽章回传',
+    summary:
+      '为排版与出文档链路增加同轮防犹豫自动纠偏：只要已提供题目或上文文件，不再出现空口反问选项而直接按默认模板产出第一版成品；命中老师自定义文档模板时会同步显示模板名称徽章；对话中最新一条 PDF/Word/PPT 成品卡片下方新增 1 键微调快捷条，点一下即可改 A3 双栏、补教师解析版、换 Word 或记住版式。',
+    highlights: [
+      {
+        icon: 'rectangle.split.2x1',
+        title: '成品文档卡片 1 键微调快捷条（免再打长句）',
+        desc: '在最新一条带 PDF/Word/PPT 成品卡片的回复下方提供克制的 1 键快捷胶囊：改 A3 双栏、补教师解析版、换 Word 可编辑版、解答题多留空行或记住版式，一点直达。',
+      },
+      {
+        icon: 'bolt.fill',
+        title: '同轮防犹豫自动纠偏与二次微调口语识别',
+        desc: '已有素材时若模型试图先反问 A/B/C 选项，服务端会在同一轮自动纠偏并直接调用排版工具交件；同步支持「字再大一点」「多留两行」「补教师解析版」等连续微调口语。',
+      },
+      {
+        icon: 'sparkles',
+        title: '文档模板命中透明回传至思考徽章',
+        desc: '自动套用老师已启用的分类文档模板（如随堂小练、单元测试卷、课时学案）时，同步在思考徽章中标明已套用的模板名，结果一目了然。',
+      },
+    ],
+  },
   {
     build_number: 74,
     version: '1.0.0',

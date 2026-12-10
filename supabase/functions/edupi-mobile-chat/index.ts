@@ -113,6 +113,7 @@ import {
   buildCloudGvrRepairPrompt,
   classifyMobileChatIntent,
   compileWorkspaceContextSlices,
+  detectPrematureTypesetHesitation,
   evaluateCloudGvrTurn,
   normalizeCloudAnticipatoryPrefs,
   planCloudAnticipatoryDeliveries,
@@ -1629,6 +1630,7 @@ async function runCloudTurn(params: {
       Boolean(cfg.fallbackModelId) && originalLastUserText.includes("[语音后台派单]");
     let stickyFallbackModel: string | null = wantsFastStudioModel ? (cfg.fallbackModelId ?? null) : null;
     let gvrRepairUsed = false;
+    let toolsExecutedCount = 0;
     for (let round = 0; round < 6; round += 1) {
       if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
       const roundStartMs = Date.now();
@@ -1938,6 +1940,29 @@ async function runCloudTurn(params: {
       const requestedTools = Array.from(toolCallsByIndex.values()).filter((t) => t.name);
       if (requestedTools.length === 0) {
         const candidateAnswer = stripDsmlArtifacts(roundContent).trim();
+        if (!gvrRepairUsed && allowTools && round < 5 && toolsExecutedCount === 0 && candidateAnswer.length >= 12) {
+          const hesitationCheck = detectPrematureTypesetHesitation({
+            intent: turnIntent.intent,
+            userText: originalLastUserText,
+            recentContextText,
+            hasAttachments: imageAttachments.length > 0,
+            draftText: candidateAnswer,
+            toolsExecutedCount,
+            allowTools,
+          });
+          if (hesitationCheck.hesitated && hesitationCheck.repairPrompt) {
+            gvrRepairUsed = true;
+            pushThinkingStep("已直接按默认模板启动排版工具…", "arm");
+            await flush(
+              "streaming",
+              composeMessageContent({ state: "thinking", answerText: "" }),
+              { toolName: "edupi_produce_teaching_doc", toolStatus: "running" },
+            );
+            llmMessages.push({ role: "assistant", content: candidateAnswer });
+            llmMessages.push({ role: "user", content: hesitationCheck.repairPrompt });
+            continue;
+          }
+        }
         if (
           turnIntent.gvr_mode === "gvr_verified" &&
           !gvrRepairUsed &&
@@ -1984,6 +2009,7 @@ async function runCloudTurn(params: {
       });
 
       for (const tool of requestedTools) {
+        toolsExecutedCount += 1;
         if (tool.name === "read_skill") {
           try {
             const parsedArg = JSON.parse(tool.arguments || "{}") as Record<string, unknown>;
@@ -2209,6 +2235,7 @@ async function runCloudTurn(params: {
         }
         if (
           tool.name === "edupi_produce_teaching_doc" ||
+          tool.name === "edupi_compile_latex" ||
           tool.name.startsWith("edupi_generate_") ||
           tool.name === "edupi_bundle_files" ||
           tool.name === "edupi_edit_docx"
@@ -2222,6 +2249,7 @@ async function runCloudTurn(params: {
               markdown_card?: string;
               workflow_card?: string;
               workflow?: { workflow_id?: string };
+              applied_template?: { skill_id?: string; name?: string; category?: string };
               files?: Array<{
                 artifact_id?: string;
                 title?: string;
@@ -2229,6 +2257,11 @@ async function runCloudTurn(params: {
                 markdown_card?: string;
               }>;
             };
+            if (parsedRes.applied_template?.name) {
+              const tplLabel = `模板：${String(parsedRes.applied_template.name).trim()}`;
+              pushActiveSkillLabel(tplLabel);
+              pushThinkingStep(`套用模板 · ${String(parsedRes.applied_template.name).trim().slice(0, 28)}`, "arm");
+            }
             if (parsedRes.workflow_card) {
               liveWorkflowCard = parsedRes.workflow_card;
               generatedWorkflowCards.push({
