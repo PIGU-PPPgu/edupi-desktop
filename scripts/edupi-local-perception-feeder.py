@@ -943,17 +943,235 @@ def _is_loopback_url(raw_url: str) -> bool:
         return False
 
 
+OFFLINE_QUEUE_FILENAME = "perception-offline-queue.jsonl"
+MAX_OFFLINE_QUEUE_EVENTS = 200
+
+
+def resolve_l5_state_dir(explicit_endpoint: str | None = None) -> Path | None:
+    if explicit_endpoint and explicit_endpoint.strip():
+        p = Path(explicit_endpoint.strip()).expanduser()
+        return p.parent
+    env_ep = os.environ.get("EDUPI_L5_ENDPOINT_FILE", "").strip()
+    if env_ep:
+        return Path(env_ep).expanduser().parent
+    env_state = os.environ.get("PI_DESKTOP_STATE_DIR", "").strip()
+    if env_state:
+        return Path(env_state).expanduser() / "l5-engine"
+    for candidate in (DEFAULT_PACKAGED_L5_ENDPOINT, DEFAULT_LEGACY_L5_ENDPOINT):
+        parent = Path(candidate).expanduser().parent
+        if parent.is_dir() and not parent.is_symlink():
+            return parent
+    return None
+
+
+def _write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("short_write")
+        view = view[written:]
+
+
+def _atomic_write_queue(
+    state_dir: Path,
+    queue_path: Path,
+    prefix_payload: bytes,
+    tail_source: tuple[Path, int] | None = None,
+) -> None:
+    if state_dir.is_symlink() or not state_dir.is_dir() or queue_path.is_symlink():
+        raise OSError("unsafe_queue_target")
+    tmp_path = state_dir / f".{OFFLINE_QUEUE_FILENAME}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    wfd = os.open(str(tmp_path), wflags, 0o600)
+    try:
+        try:
+            if prefix_payload:
+                _write_all_fd(wfd, prefix_payload)
+            if tail_source is not None:
+                src_path, offset = tail_source
+                rflags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                rfd = os.open(str(src_path), rflags)
+                try:
+                    os.lseek(rfd, offset, os.SEEK_SET)
+                    while True:
+                        chunk = os.read(rfd, 512 * 1024)
+                        if not chunk:
+                            break
+                        _write_all_fd(wfd, chunk)
+                finally:
+                    os.close(rfd)
+        finally:
+            os.close(wfd)
+        os.replace(str(tmp_path), str(queue_path))
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _read_bounded_prefix_and_tail(
+    queue_path: Path,
+    max_events: int = MAX_OFFLINE_QUEUE_EVENTS,
+    max_batch_bytes: int = 1_200_000,
+) -> tuple[list[dict[str, Any]], int, int, tuple[int, int] | None]:
+    """Read a bounded FIFO prefix of offline queue events without loading huge queues into RAM."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(queue_path), flags)
+    try:
+        st = os.fstat(fd)
+        file_size = st.st_size
+        stat_sig = (st.st_size, st.st_mtime_ns)
+        read_limit = min(file_size, 2 * 1024 * 1024)
+        chunks: list[bytes] = []
+        total = 0
+        while total < read_limit:
+            chunk = os.read(fd, min(512 * 1024, read_limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        prefix_bytes = b"".join(chunks)
+    finally:
+        os.close(fd)
+
+    reached_eof = len(prefix_bytes) == file_size
+    items: list[dict[str, Any]] = []
+    pos = 0
+    consume_end = 0
+    batch_bytes = 0
+    n = len(prefix_bytes)
+    while pos < n and len(items) < max_events:
+        nl = prefix_bytes.find(b"\n", pos)
+        if nl == -1 and not reached_eof:
+            break
+        line_end = n if nl == -1 else nl
+        raw_line = prefix_bytes[pos:line_end]
+        est_bytes = len(raw_line) + 160
+        if items and batch_bytes + est_bytes > max_batch_bytes:
+            break
+        line_str = raw_line.decode("utf-8", errors="replace").strip()
+        if line_str:
+            try:
+                obj = json.loads(line_str)
+                if isinstance(obj, dict) and obj.get("content"):
+                    items.append(obj)
+                    batch_bytes += est_bytes
+            except Exception:
+                pass
+        pos = n if nl == -1 else nl + 1
+        consume_end = pos
+
+    return items, consume_end, file_size, stat_sig
+
+
+def _buffer_events_offline(state_dir: Path | None, events: list[dict[str, Any]], reason: str) -> dict[str, Any]:
+    if not events or state_dir is None:
+        return {"ok": False, "skipped": True, "reason": reason, "accepted": 0, "deduplicated": 0, "queuedOffline": 0}
+    try:
+        if state_dir.is_symlink() or not state_dir.is_dir():
+            return {"ok": False, "skipped": True, "reason": f"{reason}_unsafe_dir", "accepted": 0, "deduplicated": 0, "queuedOffline": 0}
+        queue_path = state_dir / OFFLINE_QUEUE_FILENAME
+        if queue_path.is_symlink():
+            return {"ok": False, "skipped": True, "reason": f"{reason}_unsafe_queue", "accepted": 0, "deduplicated": 0, "queuedOffline": 0}
+        existing: dict[str, dict[str, Any]] = {}
+        consume_end = 0
+        file_size = 0
+        if queue_path.is_file():
+            prev_items, consume_end, file_size, _ = _read_bounded_prefix_and_tail(queue_path)
+            for obj in prev_items:
+                eid = str(obj.get("eventId") or "").strip() or hashlib.sha256(
+                    json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                ).hexdigest()[:16]
+                existing[eid] = obj
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        added = 0
+        deduped = 0
+        new_recs: list[dict[str, Any]] = []
+        for ev in events:
+            eid = str(ev.get("eventId") or "").strip() or hashlib.sha256(
+                json.dumps(ev, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            ).hexdigest()[:16]
+            if eid in existing:
+                deduped += 1
+            else:
+                rec = dict(ev)
+                rec.setdefault("eventId", eid)
+                rec.setdefault("receivedAt", now_iso)
+                existing[eid] = rec
+                new_recs.append(rec)
+                added += 1
+        if consume_end < file_size and queue_path.is_file():
+            # Preserve existing oversized queue untouched and append new events safely
+            if new_recs:
+                append_bytes = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in new_recs).encode("utf-8")
+                aflags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+                afd = os.open(str(queue_path), aflags, 0o600)
+                try:
+                    _write_all_fd(afd, append_bytes)
+                finally:
+                    os.close(afd)
+            queue_size = len(existing)
+        else:
+            merged = list(existing.values())[-MAX_OFFLINE_QUEUE_EVENTS:]
+            payload = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in merged).encode("utf-8")
+            _atomic_write_queue(state_dir, queue_path, payload)
+            queue_size = len(merged)
+        return {
+            "ok": True,
+            "skipped": False,
+            "bufferedOffline": True,
+            "reason": f"buffered_offline:{reason}",
+            "accepted": 0,
+            "deduplicated": deduped,
+            "queuedOffline": added,
+            "queueSize": queue_size,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "skipped": True,
+            "reason": f"{reason}_buffer_err:{type(exc).__name__}",
+            "accepted": 0,
+            "deduplicated": 0,
+            "queuedOffline": 0,
+        }
+
+
+def _read_offline_queue_events(
+    state_dir: Path | None,
+) -> tuple[list[dict[str, Any]], int, int, Path | None, tuple[int, int] | None]:
+    if state_dir is None or state_dir.is_symlink() or not state_dir.is_dir():
+        return [], 0, 0, None, None
+    queue_path = state_dir / OFFLINE_QUEUE_FILENAME
+    if not queue_path.is_file() or queue_path.is_symlink():
+        return [], 0, 0, None, None
+    try:
+        items, consume_end, file_size, stat_sig = _read_bounded_prefix_and_tail(queue_path)
+        return items, consume_end, file_size, queue_path, stat_sig
+    except Exception:
+        return [], 0, 0, None, None
+
+
 def push_signals_to_local_l5(
     signals: list[dict[str, Any]],
     endpoint_path: str | None = None,
     trigger_cruise: bool = True,
     timeout_s: float = 5.0,
 ) -> dict[str, Any]:
+    events = [ev for ev in (signal_to_local_l5_event(s) for s in signals) if ev is not None]
+    state_dir = resolve_l5_state_dir(endpoint_path)
     ep_file = resolve_l5_endpoint_path(endpoint_path)
     if not ep_file:
+        if events:
+            return _buffer_events_offline(state_dir, events, "endpoint_missing")
         return {"ok": False, "skipped": True, "reason": "endpoint_missing", "accepted": 0, "deduplicated": 0}
     ep = _read_json_nofollow(ep_file, max_bytes=16 * 1024)
     if not isinstance(ep, dict):
+        if events:
+            return _buffer_events_offline(ep_file.parent, events, "endpoint_invalid")
         return {"ok": False, "skipped": True, "reason": "endpoint_invalid", "accepted": 0, "deduplicated": 0}
     url = str(ep.get("url") or "").rstrip("/")
     pid = ep.get("pid")
@@ -964,9 +1182,21 @@ def push_signals_to_local_l5(
         try:
             os.kill(pid, 0)
         except OSError:
+            if events:
+                return _buffer_events_offline(ep_file.parent, events, "daemon_not_alive")
             return {"ok": False, "skipped": True, "reason": "daemon_not_alive", "accepted": 0, "deduplicated": 0}
-    events = [ev for ev in (signal_to_local_l5_event(s) for s in signals) if ev is not None]
-    if not events:
+
+    # Merge bounded offline FIFO batch ahead of live signals so Desktop restarts never drop signals
+    queued_events, consume_end, file_size, queue_path, queue_stat_sig = _read_offline_queue_events(ep_file.parent)
+    has_tail = queue_path is not None and consume_end < file_size
+    dedup_map: dict[str, dict[str, Any]] = {}
+    for ev in [*queued_events, *events]:
+        eid = str(ev.get("eventId") or "").strip() or hashlib.sha256(
+            json.dumps(ev, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()[:16]
+        dedup_map[eid] = ev
+    combined_events = list(dedup_map.values())
+    if not combined_events:
         return {"ok": True, "skipped": True, "reason": "no_events", "accepted": 0, "deduplicated": 0}
 
     total_accepted = 0
@@ -975,9 +1205,9 @@ def push_signals_to_local_l5(
     headers = {"Content-Type": "application/json"}
     if token:
         headers["x-edupi-l5-token"] = token
-    for i in range(0, len(events), MAX_LOCAL_L5_BATCH):
-        chunk = events[i : i + MAX_LOCAL_L5_BATCH]
-        is_last = i + MAX_LOCAL_L5_BATCH >= len(events)
+    for i in range(0, len(combined_events), MAX_LOCAL_L5_BATCH):
+        chunk = combined_events[i : i + MAX_LOCAL_L5_BATCH]
+        is_last = i + MAX_LOCAL_L5_BATCH >= len(combined_events)
         body = json.dumps({"events": chunk, "triggerCruise": bool(trigger_cruise and is_last)}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(f"{url}/perception/ingest", data=body, headers=headers, method="POST")
         try:
@@ -987,11 +1217,44 @@ def push_signals_to_local_l5(
                 total_deduped += int(resp_data.get("deduplicated") or 0)
                 cruise_scheduled = cruise_scheduled or bool(resp_data.get("cruiseScheduled"))
         except Exception as exc:
-            return {"ok": False, "skipped": False, "reason": type(exc).__name__, "accepted": total_accepted, "deduplicated": total_deduped}
+            unsent = combined_events[i:]
+            queued_count = 0
+            try:
+                target_queue = queue_path or (ep_file.parent / OFFLINE_QUEUE_FILENAME)
+                payload = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in unsent).encode("utf-8")
+                _atomic_write_queue(
+                    ep_file.parent,
+                    target_queue,
+                    payload,
+                    tail_source=(queue_path, consume_end) if has_tail and queue_path is not None else None,
+                )
+                queued_count = len(unsent)
+            except Exception:
+                queued_count = 0
+            return {
+                "ok": False,
+                "skipped": False,
+                "reason": type(exc).__name__,
+                "accepted": total_accepted,
+                "deduplicated": total_deduped,
+                "queuedOffline": queued_count,
+            }
+    if queue_path is not None and not queue_path.is_symlink():
+        try:
+            if has_tail:
+                _atomic_write_queue(ep_file.parent, queue_path, b"", tail_source=(queue_path, consume_end))
+            else:
+                # Only unlink if no concurrent writer modified the queue file during ingest
+                cur_st = queue_path.stat()
+                if queue_stat_sig is None or (cur_st.st_size, cur_st.st_mtime_ns) == queue_stat_sig:
+                    queue_path.unlink(missing_ok=True)
+        except OSError:
+            pass
     return {
         "ok": True,
         "skipped": False,
-        "sent": len(events),
+        "sent": len(combined_events),
+        "drainedOffline": len(queued_events),
         "accepted": total_accepted,
         "deduplicated": total_deduped,
         "cruiseScheduled": cruise_scheduled,

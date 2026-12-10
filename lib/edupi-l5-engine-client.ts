@@ -358,6 +358,13 @@ export interface L5SelfObservationSummary {
   fact_write: false;
 }
 
+export interface L5AutonomyPromotionHint {
+  category: L5DeliverableCategory;
+  approvals: number;
+  suggestedTier: "auto_task_low_risk";
+  reason: string;
+}
+
 export interface L5EngineInboxSnapshot {
   ok: boolean;
   connected: boolean;
@@ -373,6 +380,9 @@ export interface L5EngineInboxSnapshot {
   quietHoursActive?: boolean;
   inFlight?: boolean;
   lastCycleAt?: string | null;
+  lastError?: string | null;
+  lastFailedAt?: string | null;
+  offlineQueueDrainedCount?: number;
   pendingApprovals: L5PendingApprovalItem[];
   recentCompleted: Array<{
     runId: string;
@@ -412,6 +422,7 @@ export interface L5EngineInboxSnapshot {
   skillCatalogSummary?: L5SkillCatalogSummary;
   questionBankProviders?: L5QuestionBankProviderStatus[];
   autonomyPolicies?: L5AutonomyPolicyRecord[];
+  autonomyPromotionHints?: L5AutonomyPromotionHint[];
   budgetStatus?: L5BudgetStatus;
   activeChains?: L5AffairChain[];
   skillProposals?: L5SkillProposal[];

@@ -237,6 +237,25 @@ export function formatL5ModelStatusBadge(
   };
 }
 
+export function formatL5DaemonHealthAlert(
+  inbox: Pick<L5EngineInboxSnapshot, "lastError" | "lastFailedAt"> | null | undefined
+): { text: string; title: string } | null {
+  const rawErr = typeof inbox?.lastError === "string" ? inbox.lastError.trim() : "";
+  if (!rawErr) return null;
+  const friendly = rawErr.includes("l5_token_budget_exceeded")
+    ? "上次后台预判超出单轮 Token 上限（已自动放宽并压缩上下文，可点击重试）"
+    : rawErr.includes("l5_model_http_error")
+      ? "上次后台预判调用模型端点异常（可点击重试）"
+      : rawErr.includes("l5_gvr_fail_closed")
+        ? "上次后台预判未通过防串档校验并已安全拦截"
+        : `上次后台预判异常：${rawErr.slice(0, 72)}`;
+  const atNote = inbox?.lastFailedAt ? `（${inbox.lastFailedAt.slice(0, 16).replace("T", " ")}）` : "";
+  return {
+    text: friendly,
+    title: `${rawErr}${atNote}`,
+  };
+}
+
 export function formatL5ObservationBadge(
   obs: L5SelfObservationSummary | null | undefined
 ): { label: string; title: string; isWarn: boolean; isReady: boolean } | null {
@@ -1338,6 +1357,28 @@ export function EduPiL5ReadyInbox({
         </button>
       </div>
 
+      {(() => {
+        const healthAlert = formatL5DaemonHealthAlert(current);
+        if (!healthAlert) return null;
+        return (
+          <div
+            className="edupi-l5-ready__notice is-warn"
+            role="status"
+            title={healthAlert.title}
+          >
+            <span>{healthAlert.text}</span>
+            <button
+              type="button"
+              className="edupi-l5-ready__pref-restore"
+              disabled={Boolean(busyKey)}
+              onClick={() => void triggerCycle()}
+            >
+              重新预判
+            </button>
+          </div>
+        );
+      })()}
+
       <div className="edupi-l5-ready__prefs" aria-label="已记住的偏好">
         {prefLabels.map((label) => (
           <span key={label} className="edupi-l5-ready__pref">
@@ -1658,6 +1699,30 @@ export function EduPiL5ReadyInbox({
                 );
               })}
             </ul>
+          ) : null}
+
+          {Array.isArray(current.autonomyPromotionHints) && current.autonomyPromotionHints.length > 0 ? (
+            <div className="edupi-l5-ready__pref-tags" aria-label="低风险自治升级建议">
+              {current.autonomyPromotionHints.map((hint) => (
+                <span key={`promo-${hint.category}`} className="edupi-l5-ready__pref" title={hint.reason}>
+                  {formatL5DeliverableCategoryLabel(hint.category)}已连续采纳 {hint.approvals} 次
+                  <button
+                    type="button"
+                    className="edupi-l5-ready__pref-restore"
+                    disabled={Boolean(busyKey)}
+                    onClick={() =>
+                      void postWaveEAction(
+                        `auto:promo:${hint.category}`,
+                        { action: "set_autonomy", category: hint.category, tier: "auto_task_low_risk" },
+                        `${formatL5DeliverableCategoryLabel(hint.category)}已升级为「自动建任务(低风险)」`
+                      )
+                    }
+                  >
+                    升级自动建任务
+                  </button>
+                </span>
+              ))}
+            </div>
           ) : null}
 
           {budgetStatus ? (
