@@ -45,7 +45,7 @@ const FAST_CHAT_GREETING_RE =
   /^(?:你好|您好|早安|早上好|中午好|下午好|晚上好|嗨|hi|hello|谢谢|多谢|辛苦了|好的|收到|明白|ok|行|可以|嗯+|在吗|小派)[！!。.~～？?，,\s]*$/iu;
 
 const NON_FAST_CHAT_RE =
-  /(班|学生|作业|课|卷|题|方程|函数|几何|分数|成绩|评语|家长|座位|分组|排座|换座|调座|小组|智学|教案|学案|PPT|Word|PDF|LaTeX|tex|docx|xlsx|提醒|待办|校历|计划|报告|考勤|总结|排|版|重排|版式|格式|模板|值日|轮岗|大扫除|积分|加分|扣分|加减分|表扬|留痕|批改|阅卷|通知|画图|配图|拆分|整理|导出|打印|双栏|解析|音频|听力|录音|开关|主题|颜色|设置|模式|界面|打开|关闭|查|搜|看看|汇总|表格|Skill|技能|标准|量表|小派)/iu;
+  /(班|学生|作业|课|卷|题|方程|函数|几何|分数|成绩|评语|家长|座位|分组|排座|换座|调座|小组|智学|教案|学案|PPT|Word|PDF|LaTeX|tex|docx|xlsx|提醒|待办|校历|计划|报告|考勤|总结|排|版|重排|版式|格式|模板|值日|轮岗|大扫除|积分|加分|扣分|加减分|表扬|留痕|批改|阅卷|通知|画图|配图|拆分|整理|导出|打印|双栏|解析|音频|听力|录音|开关|主题|颜色|设置|模式|界面|打开|关闭|查|搜|看看|汇总|表格|Skill|技能|标准|量表|小派|字号|字大|字小|留白|空行|横线|密封线|可编辑|记住)/iu;
 
 const RECENT_ACTIONABLE_CONTEXT_RE =
   /(\[原文件存储路径:|--- 附件内容：|edupi-file|jyeoo|菁优|21世纪|试卷|学案|导学案|教案|作业|练习|小测|小练|题目|例题|解答|计算|公式|排版|模板|双栏|学生版|教师版|成绩|智学|学生|评语|家长|值日|座位|分组|PDF|Word|PPT|Excel|\.docx|\.pdf|\.tex)/iu;
@@ -54,7 +54,7 @@ export function normalizeSpokenSkillQuery(raw: string): string {
   const base = String(raw || "").trim();
   if (!base) return "";
   const extra: string[] = [];
-  if (/(?:拍个版|排个版|排一下版|排下版|帮排个版|排排版|美排|弄好看点|规范排版|重新排一下)/iu.test(base)) {
+  if (/(?:拍个版|排个版|排一下版|排下版|帮排个版|排排版|美排|弄好看点|规范排版|重新排一下|字再大|字号调大|字大一点|留白多|多留[几两一二三四五0-9]*行|补.*教师.*版|补.*解析版|换.*word|改.*双栏|改.*a3|去掉横线|加.*密封线)/iu.test(base)) {
     extra.push("排版 重排 latex 印刷版");
   }
   if (/(?:排个班|排一下班|安排值日|卫生表)/iu.test(base)) {
@@ -126,10 +126,10 @@ export function classifyMobileChatIntent(
   }
 
   if (
-    /(排版|排个版|拍个版|排一下版|排下版|排排版|重新排|重排|美排|版式|套模板|按模板|学生版|教师版|解析版|a3\s*双栏|双栏|密封线|印刷版|打印版|转成?\s*pdf|做成\s*pdf|转\s*word|做成\s*word|改格式|整理成文档|规范排版)/iu.test(
+    /(排版|排个版|拍个版|排一下版|排下版|排排版|重新排|重排|美排|版式|套模板|按模板|学生版|教师版|解析版|a3\s*双栏|双栏|密封线|印刷版|打印版|转成?\s*pdf|做成\s*pdf|转\s*word|做成\s*word|换\s*word|可编辑版|改格式|整理成文档|规范排版|字再大|字号调大|字大一点|留白多|多留[几两一二三四五0-9]*行|去掉横线)/iu.test(
       text,
     ) ||
-    (recentHasActionableContext && /(?:排一下|弄好看|整理一下|发给学生|打印出来)/iu.test(text))
+    (recentHasActionableContext && /(?:排一下|弄好看|整理一下|发给学生|打印出来|记住这个版式|按这个版式)/iu.test(text))
   ) {
     return {
       intent: "document_typeset",
@@ -1635,6 +1635,76 @@ export function evaluateCloudGvrTurn(params: {
     verified: issues.length === 0,
     domain: intent,
     issues,
+  };
+}
+
+export interface PrematureHesitationCheck {
+  hesitated: boolean;
+  reason: string;
+  repairPrompt: string;
+}
+
+const HESITATION_CUE_RE =
+  /(?:要不要|是否需要|请问您?希望|请先确认|请确认以下|请告诉我|请选|选一个|哪种格式|什么格式|什么模板|哪种版式|需要我.*吗|要不要我|您想.*还是|你想.*还是|(?:^|\n)\s*[AＡ][\.、．:：][\s\S]{1,120}(?:\n|\s+)[BＢ][\.、．:：])/u;
+
+const CONCRETE_MATERIAL_RE =
+  /(\[原文件存储路径:|--- 附件内容：|edupi-file|(?:^|\n)\s*(?:[1-9][\.、．)）]|[（(][1-9][）)]|[一二三四五六七八九十]+、)|\$[^$]{2,}\$|解方程|化简|计算题|因式分解|已知.*求|证明|试卷|单元测试|随堂小练|导学案|学案|例题)/u;
+
+/**
+ * M88-A: Deterministic same-turn anti-hesitation guard.
+ * Catches when a model stalls with A/B/C clarifying questions instead of calling
+ * a document/typeset tool despite concrete source material being present.
+ */
+export function detectPrematureTypesetHesitation(params: {
+  intent: MobileCoreV2Intent;
+  userText: string;
+  recentContextText?: string;
+  hasAttachments?: boolean;
+  draftText: string;
+  toolsExecutedCount: number;
+  allowTools?: boolean;
+}): PrematureHesitationCheck {
+  if (params.allowTools === false || params.toolsExecutedCount > 0) {
+    return { hesitated: false, reason: "tools_already_used_or_disabled", repairPrompt: "" };
+  }
+  const draft = String(params.draftText || "").trim();
+  if (draft.length < 12 || draft.includes("```edupi-file") || draft.includes("```edupi-workflow")) {
+    return { hesitated: false, reason: "already_has_deliverable_or_short", repairPrompt: "" };
+  }
+
+  const user = String(params.userText || "").trim();
+  const recent = String(params.recentContextText || "").trim();
+  const isTypesetAction =
+    params.intent === "document_typeset" ||
+    /(?:排版|排个版|拍个版|排一下版|重排|做成\s*pdf|转成?\s*pdf|做成\s*word|改.*双栏|补.*解析版)/iu.test(user);
+  if (!isTypesetAction) {
+    return { hesitated: false, reason: "not_typeset_action", repairPrompt: "" };
+  }
+
+  // Only intercept when concrete material/context exists (never block genuine missing-content clarification!)
+  const hasConcreteMaterial =
+    Boolean(params.hasAttachments) ||
+    CONCRETE_MATERIAL_RE.test(user) ||
+    CONCRETE_MATERIAL_RE.test(recent) ||
+    user.length >= 60;
+  if (!hasConcreteMaterial) {
+    return { hesitated: false, reason: "no_concrete_material", repairPrompt: "" };
+  }
+
+  if (!HESITATION_CUE_RE.test(draft)) {
+    return { hesitated: false, reason: "no_hesitation_cue", repairPrompt: "" };
+  }
+
+  const wantsWord = /(?:word|docx|可编辑版)/iu.test(user) && !/(?:pdf|latex)/iu.test(user);
+  const targetToolHint = wantsWord
+    ? '`edupi_produce_teaching_doc(output_format="word_docx")`（或原位修改 `edupi_edit_docx`）'
+    : '`edupi_produce_teaching_doc(output_format="latex_pdf")`（若需学生版+教师解析版双编或自定义 XeLaTeX 源码则调用 `edupi_compile_latex`）';
+
+  return {
+    hesitated: true,
+    reason: "premature_typeset_hesitation",
+    repairPrompt:
+      `[系统自动纠偏] 老师已提供明确素材/上下文并要求直接排版，禁止先反问 A/B/C 或确认模板。请立刻调用 ${targetToolHint} 按已激活的 Skill 与默认模板产出第一版真实成品文件，交付卡片后再在末尾附 1 句简短微调提示。`,
   };
 }
 

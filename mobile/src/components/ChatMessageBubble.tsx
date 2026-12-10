@@ -47,6 +47,7 @@ import {
 } from '@/ui';
 import { extractFilesFromMarkdown } from '@/utils/chatFileBlocks';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
+import { buildDocQuickTweaks } from '@/utils/docQuickTweaks';
 import {
   extractQuestionBankLinks,
   parseUserMessageAttachments,
@@ -207,6 +208,12 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
       cleanAnswerMarkdown: appActRes.cleanMarkdown,
     };
   }, [msg.content, msg.role]);
+
+  const docQuickTweaks = useMemo(() => {
+    if (!isLatestMessage || msg.role !== 'assistant' || msg.status !== 'completed') return [];
+    const files = parsed?.generatedFiles ?? [];
+    return files.length > 0 ? buildDocQuickTweaks(files) : [];
+  }, [isLatestMessage, msg.role, msg.status, parsed?.generatedFiles]);
 
   if (msg.role === 'user') {
     const userAttachments = userParsed?.attachments ?? [];
@@ -503,6 +510,37 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
           ))}
           {generatedFiles.length > 0 ? (
             <ChatFileCardGroup files={generatedFiles} workspaceId={workspaceId} />
+          ) : null}
+          {!isPending && !hasPendingTurn && docQuickTweaks.length > 0 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.docTweakRow}>
+              {docQuickTweaks.map((chip) => (
+                <Pressable
+                  key={chip.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={chip.label}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    onQuickConvert(chip.prompt);
+                  }}
+                  style={({ pressed }) => [
+                    styles.docTweakChip,
+                    {
+                      backgroundColor: colors.surfaceSoft,
+                      borderColor: colors.separator,
+                      borderRadius: radii.pill,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}>
+                  <SymbolIcon name={chip.icon} size={12} color={colors.accent} />
+                  <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                    {chip.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
           ) : null}
           {standardProposals.length > 0 ? (
             <ChatStandardProposalGroup
@@ -834,6 +872,21 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 8,
     marginTop: 2,
+  },
+  docTweakRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingTop: 2,
+    paddingRight: 6,
+  },
+  docTweakChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   convertChip: {
     flexDirection: 'row',

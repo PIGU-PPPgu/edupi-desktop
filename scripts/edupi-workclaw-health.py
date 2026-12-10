@@ -77,6 +77,11 @@ docker exec supabase_db_edupi-desktop psql -U postgres -d postgres -AtF '|' -c "
 "
 """
 
+REMOTE_EDGE_SHA_SNIPPET = f"""
+echo "===EDGE_SHA256==="
+(cd {REMOTE_EDGE_DIR} && sha256sum *.ts) || true
+"""
+
 
 def parse_kv_line(line: str) -> dict[str, str]:
     out: dict[str, str] = {}
@@ -221,6 +226,12 @@ def parse_remote_output(stdout: str) -> dict[str, Any]:
                 }
             )
 
+    edge_remote_hashes: dict[str, str] = {}
+    for line in sections.get("EDGE_SHA256", []):
+        parts = line.strip().split()
+        if len(parts) >= 2:
+            edge_remote_hashes[parts[1]] = parts[0]
+
     all_services_ok = (
         edge_http == 401
         and all(v == "active" for v in services.values())
@@ -240,14 +251,45 @@ def parse_remote_output(stdout: str) -> dict[str, Any]:
         "connectors": connectors,
         "metrics": metrics,
         "latest_releases": releases,
+        **({"_remote_edge_hashes": edge_remote_hashes} if edge_remote_hashes else {}),
     }
 
 
-def run_health_check(host: str, timeout: int = 40) -> dict[str, Any]:
+def compare_edge_hashes(local_edge_dir: Path, remote_hashes: dict[str, str]) -> dict[str, Any]:
+    """Compare local edupi-mobile-chat/*.ts SHA-256 hashes against remote hash map."""
+    if not local_edge_dir.is_dir():
+        return {"ok": False, "error": f"local edge dir not found: {local_edge_dir}"}
+    local_hashes: dict[str, str] = {}
+    for p in sorted(local_edge_dir.glob("*.ts")):
+        local_hashes[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+
+    mismatched: list[str] = []
+    local_only: list[str] = []
+    remote_only: list[str] = []
+    for fname in sorted(set(local_hashes) | set(remote_hashes)):
+        if fname not in remote_hashes:
+            local_only.append(fname)
+        elif fname not in local_hashes:
+            remote_only.append(fname)
+        elif local_hashes[fname] != remote_hashes[fname]:
+            mismatched.append(fname)
+
+    return {
+        "ok": not (mismatched or local_only or remote_only),
+        "checked": len(local_hashes),
+        "remote_count": len(remote_hashes),
+        "mismatched": mismatched,
+        "local_only": local_only,
+        "remote_only": remote_only,
+    }
+
+
+def run_health_check(host: str, timeout: int = 40, include_edge_drift: bool = False) -> dict[str, Any]:
+    script = REMOTE_HEALTH_SH + (REMOTE_EDGE_SHA_SNIPPET if include_edge_drift else "")
     try:
         proc = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host, "bash", "-s"],
-            input=REMOTE_HEALTH_SH,
+            input=script,
             text=True,
             capture_output=True,
             timeout=timeout,
@@ -267,9 +309,6 @@ def check_edge_drift(host: str, local_edge_dir: Path, timeout: int = 40) -> dict
     """Compare SHA-256 of every *.ts file in local Edge dir vs WorkClaw Edge dir (read-only)."""
     if not local_edge_dir.is_dir():
         return {"ok": False, "error": f"local edge dir not found: {local_edge_dir}"}
-    local_hashes: dict[str, str] = {}
-    for p in sorted(local_edge_dir.glob("*.ts")):
-        local_hashes[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
 
     try:
         proc = subprocess.run(
@@ -295,25 +334,7 @@ def check_edge_drift(host: str, local_edge_dir: Path, timeout: int = 40) -> dict
         if len(parts) >= 2:
             remote_hashes[parts[1]] = parts[0]
 
-    mismatched: list[str] = []
-    local_only: list[str] = []
-    remote_only: list[str] = []
-    for fname in sorted(set(local_hashes) | set(remote_hashes)):
-        if fname not in remote_hashes:
-            local_only.append(fname)
-        elif fname not in local_hashes:
-            remote_only.append(fname)
-        elif local_hashes[fname] != remote_hashes[fname]:
-            mismatched.append(fname)
-
-    return {
-        "ok": not (mismatched or local_only or remote_only),
-        "checked": len(local_hashes),
-        "remote_count": len(remote_hashes),
-        "mismatched": mismatched,
-        "local_only": local_only,
-        "remote_only": remote_only,
-    }
+    return compare_edge_hashes(local_edge_dir, remote_hashes)
 
 
 def format_human_report(report: dict[str, Any]) -> str:
@@ -394,12 +415,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    report = run_health_check(args.host, timeout=args.timeout)
+    report = run_health_check(args.host, timeout=args.timeout, include_edge_drift=args.check_edge_drift)
     if args.check_edge_drift and "error" not in report:
-        drift = check_edge_drift(args.host, Path(args.edge_dir), timeout=args.timeout)
+        inline_hashes = report.pop("_remote_edge_hashes", None)
+        drift = (
+            compare_edge_hashes(Path(args.edge_dir), inline_hashes)
+            if isinstance(inline_hashes, dict) and inline_hashes
+            else check_edge_drift(args.host, Path(args.edge_dir), timeout=args.timeout)
+        )
         report["edge_drift"] = drift
         if not drift.get("ok"):
             report["ok"] = False
+    else:
+        report.pop("_remote_edge_hashes", None)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:

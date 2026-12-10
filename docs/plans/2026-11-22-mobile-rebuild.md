@@ -2296,6 +2296,30 @@
   - **实体 iPhone 真机复核**：TestFlight `1.0.0 (74)` 已上传 App Store Connect 并进入处理队列，待处理完成后在实体 iPhone 安装复核：① 直接发「帮我拍个版 / 排个版」及上轮发文件下轮回「排一下」时模型首轮果断调用工具出成品；② 聊天气泡思考条收起与展开状态正确展示「已按《xxx》执行」徽章。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
+### M88：同轮防犹豫自动纠偏 × 成品文档 1 键微调胶囊 × 单 SSH 零漂移巡检（2026-12-11）
+- **状态**：**服务端全部变更已通过压缩管道部署上线 WorkClaw（零数据库迁移，单 SSH `--check-edge-drift` 确认 39/39 `.ts` 文件 SHA-256 一致，Edge 内存 `169.0/768 MiB`、`unless-stopped` 正常），`84/84` 本地 Node 单测、39 个 Edge 文件语法校验、Python 单 SSH 漂移单测与移动端 `tsc`/`eslint` 0 警告全绿；iOS TestFlight `EduPi 1.0.0 (75)` 已于 `2026-12-11 02:23:25 +0800` 上传成功、登记 `edupi.app_releases` 并清理 `937 MB` 临时构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M88-A 同轮防犹豫纠偏、二次微调路由与模板徽章回传（`core-v2-engine.ts`、`index.ts`、`m88-hesitation-guard-and-tweaks.test.mjs`）**：
+    - 新增纯函数 `detectPrematureTypesetHesitation` 并在 `index.ts` 对话循环中接入：当老师已提供明确题目/附件/上文文档且要求排版，但模型首轮未调用任何工具反而输出 A/B/C 反问选项时，同一轮自动纠偏并触发 `edupi_produce_teaching_doc` / `edupi_compile_latex` 按默认模板交付第一版成品（真正缺素材时绝不误拦截）。
+    - 补全「字再大一点」「解答题多留两行」「补教师解析版」「换 Word 可编辑版」「记住这个版式」等连续微调口语路由与自动激活。
+    - 补齐 `edupi_compile_latex` 卡片防丢失兜底，并在 `edupi_produce_teaching_doc` / `edupi_generate_word` 命中老师分类文档模板时把 `模板：<名称>` 同步写入 `activeSkills` 徽章与思考步骤。
+  - **M88-B 手机端成品文档 1 键微调快捷条（`mobile/src/utils/docQuickTweaks.ts`、`mobile/src/components/ChatMessageBubble.tsx`）**：
+    - 新增纯函数 `buildDocQuickTweaks`，仅在对话最新一条带 PDF/Word/PPT 成品卡片的已完成回复下方渲染 1 行克制的水平快捷胶囊（PDF：改 A3 双栏 / 补教师解析版 / 换 Word 可编辑版 / 记住这个版式；Word：转黑白印刷 PDF / 补教师解析版 / 解答题多留空行 / 记住这个版式；PPT：文字再精简一版 / 补演讲者讲稿 / 记住这个风格；图片/音频不显示），点击直发免再打长句。
+  - **M88-C 单 SSH 巡检提速与版本升版（`scripts/edupi-workclaw-health.py`、`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）**：
+    - 将 `edupi-workclaw-health.py --check-edge-drift` 合并为单次 SSH 往返（内联 `===EDGE_SHA256===` 与纯函数 `compare_edge_hashes`），跨网巡检耗时与超时率同步减半。
+    - 升版至 `1.0.0 (75)` 并补充 Build 75 3 条更新说明。
+- **验证证据（2026-12-11，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node **`84/84`** 通过、`0` 失败、`0` 跳过；39 个 Edge `.ts` `transpileModule` `0` 错误；Python 单 SSH 漂移解析与比对单测通过；移动端 `npx tsc --noEmit` `0` 错误，`docQuickTweaks.ts` / `ChatMessageBubble.tsx` / `releaseNotes.ts` `eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 零漂移部署**：压缩管道部署 `core-v2-engine.ts` 与 `index.ts` 并重启 Deno（`EDGE_HTTP=401`），单 SSH `edupi-workclaw-health.py --check-edge-drift` 20 秒返回 `[OK]`（`Edge Drift: OK (all 39 *.ts SHA-256 identical)`、`Edge Guard: mem=169.0 MiB (warn=550 MiB, limit=768 MiB, restart=unless-stopped) -> OK`、`RLS=80/80`、`client_errors_24h=0`、3 项服务 `active`）。
+  - **iOS TestFlight `1.0.0 (75)` 打包、上传、登记与清理（2026-12-11 02:23:25 +0800）**：
+    - `expo prebuild --platform ios --clean` → `xcodebuild archive` → `** ARCHIVE SUCCEEDED **`；3 个目标 plist 均为 `1.0.0 (75)`；`codesign --verify --deep --strict` 通过；`main.jsbundle` 命中 `buildDocQuickTweaks`、`docTweakChip`、`docTweakRow` 及 4 项中文胶囊文案。
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（`2026-12-11 02:23:25 +0800`）。
+    - `edupi.app_releases` 已登记：`75 | 1.0.0 | hl=3 | 2026-12-10 18:23:25+00`。
+    - 产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701 MB`）、`/tmp/edupi-tf-archive-b75/`（`236 MB`）与 `scripts/__pycache__/`，释放 **`937 MB`**，根分区可用 `568Gi`。
+- **未验证条件（明确边界）**：
+  - **实体 iPhone 真机复核**：TestFlight `1.0.0 (75)` 已上传 App Store Connect 并进入处理队列，安装后真机复核：① 发出带题目素材的「拍个版 / 排个版」请求时零反问直接交 PDF 且徽章同时展示 Skill 与命中的模板名；② 最新成品卡片下方点击「改 A3 双栏 / 补教师解析版 / 换 Word 可编辑版 / 记住这个版式」1 键触发对应二次微调。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
 
 
 
