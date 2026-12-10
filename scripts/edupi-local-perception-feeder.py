@@ -858,6 +858,7 @@ def maybe_auto_heal_zhixue_from_cloud(
     zx_stats: dict[str, Any],
     workspace_id: str,
     ssh_host: str,
+    timeout_sec: int = 45,
 ) -> dict[str, Any]:
     """When local Zhixue sync state is needs_login, safely pull a fresher cloud session (0600, zero secrets logged)."""
     local_status = zx_stats.get("local_sync_status") if isinstance(zx_stats, dict) else None
@@ -872,7 +873,7 @@ def maybe_auto_heal_zhixue_from_cloud(
             [sys.executable, "-B", str(sync_script), "--workspace", workspace_id, "--ssh", ssh_host, "--check-only"],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=timeout_sec,
             check=False,
         )
         if chk.returncode != 0 or not chk.stdout.strip():
@@ -885,14 +886,16 @@ def maybe_auto_heal_zhixue_from_cloud(
             [sys.executable, "-B", str(sync_script), "--workspace", workspace_id, "--ssh", ssh_host],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=timeout_sec,
             check=False,
         )
         if pull.returncode != 0:
             return {"attempted": True, "healed": False, "reason": "cloud_pull_failed"}
         return {"attempted": True, "healed": True, "reason": "pulled_0600"}
-    except Exception:
-        return {"attempted": True, "healed": False, "reason": "exception"}
+    except subprocess.TimeoutExpired:
+        return {"attempted": True, "healed": False, "reason": "ssh_timeout"}
+    except Exception as exc:
+        return {"attempted": True, "healed": False, "reason": f"exception:{type(exc).__name__}"}
 
 
 def signal_to_local_l5_event(sig: dict[str, Any]) -> dict[str, Any] | None:
@@ -1109,6 +1112,8 @@ def main() -> int:
     zx_heal: dict[str, Any] = {"attempted": False, "healed": False, "reason": "skipped"}
     if args.with_zhixue_cache and not args.dry_run and not args.local_only:
         zx_heal = maybe_auto_heal_zhixue_from_cloud(zx_stats, args.workspace, args.ssh)
+        if zx_heal.get("healed") and isinstance(zx_stats, dict):
+            zx_stats["local_sync_status"] = "healed"
         if zx_heal.get("attempted"):
             print(f"[{ts_now}] [ZHIXUE_CLOUD_HEAL] {json.dumps(zx_heal, ensure_ascii=False)}")
     l5_ok, l5_signals = (
@@ -1263,17 +1268,29 @@ ON CONFLICT (workspace_id, connector_id) DO UPDATE SET
         f"FROM edupi.l5_signal_inbox WHERE workspace_id={sql_s(args.workspace)}::uuid;"
     )
 
-    proc = subprocess.run(
-        [
-            "ssh", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=10", "-o", "BatchMode=yes", args.ssh,
-            "docker exec -i supabase_db_edupi-desktop psql -U postgres -d postgres -v ON_ERROR_STOP=1 -At",
-        ],
-        input="\n".join(stmts) + "\n",
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=True,
-    )
+    proc: subprocess.CompletedProcess[str] | None = None
+    last_timeout_err: subprocess.TimeoutExpired | None = None
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(
+                [
+                    "ssh", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=10", "-o", "BatchMode=yes", args.ssh,
+                    "docker exec -i supabase_db_edupi-desktop psql -U postgres -d postgres -v ON_ERROR_STOP=1 -At",
+                ],
+                input="\n".join(stmts) + "\n",
+                text=True,
+                capture_output=True,
+                timeout=50,
+                check=True,
+            )
+            last_timeout_err = None
+            break
+        except subprocess.TimeoutExpired as exc:
+            last_timeout_err = exc
+            if attempt == 0:
+                time.sleep(2)
+    if proc is None:
+        raise last_timeout_err if last_timeout_err is not None else RuntimeError("ssh_push_failed")
     tail = proc.stdout.strip().splitlines()[-1]
     print(f"PERCEPTION_FEED_OK | chains_upserted={emitted_chains} | inbox|last_desktop|last_dingtalk={tail}")
     return 0

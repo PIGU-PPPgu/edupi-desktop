@@ -30,6 +30,7 @@ export interface ParsedThinkingBlock {
   elapsedMs: number;
   steps: ThinkingStepItem[];
   reasoning: string;
+  activeSkills?: string[];
   isLegacy?: boolean;
 }
 
@@ -129,12 +130,19 @@ export function extractThinkingFromMarkdown(raw: string): {
         elapsedMs?: unknown;
         steps?: { label?: unknown; shape?: unknown; status?: unknown }[];
         reasoning?: unknown;
+        activeSkills?: unknown;
       };
       const state: 'thinking' | 'complete' = parsed.state === 'complete' ? 'complete' : 'thinking';
       const elapsedMs =
         typeof parsed.elapsedMs === 'number' && Number.isFinite(parsed.elapsedMs)
           ? Math.max(0, parsed.elapsedMs)
           : 0;
+      const activeSkills = Array.isArray(parsed.activeSkills)
+        ? parsed.activeSkills
+            .map((v) => (typeof v === 'string' ? v.trim().slice(0, 32) : ''))
+            .filter(Boolean)
+            .slice(0, 3)
+        : [];
       const steps: ThinkingStepItem[] = Array.isArray(parsed.steps)
         ? parsed.steps
             .map((item, idx): ThinkingStepItem | null => {
@@ -164,6 +172,7 @@ export function extractThinkingFromMarkdown(raw: string): {
                   },
                 ],
           reasoning,
+          ...(activeSkills.length > 0 ? { activeSkills } : {}),
         },
         cleanMarkdown: rest,
       };
@@ -754,7 +763,8 @@ function areThinkingPropsEqual(
   if (
     pt.state !== nt.state ||
     pt.steps.length !== nt.steps.length ||
-    pt.reasoning.length !== nt.reasoning.length
+    pt.reasoning.length !== nt.reasoning.length ||
+    (pt.activeSkills?.join('|') ?? '') !== (nt.activeSkills?.join('|') ?? '')
   ) {
     return false;
   }
@@ -912,66 +922,94 @@ export const ThinkingMorphCard = React.memo(function ThinkingMorphCard({
       : Math.max(thinking.elapsedMs, liveClockMs);
   const formattedSec = `${(Math.max(100, displayMs) / 1000).toFixed(1)}s`;
   const currentStepLabel = visibleSteps[visibleSteps.length - 1]?.label || '深度思考中';
+  const activeSkills = Array.isArray(thinking.activeSkills)
+    ? thinking.activeSkills.filter(Boolean).slice(0, 3)
+    : [];
 
   // Collapsed sleek 1-line summary / hidden-mode bar
   if (!isExpanded) {
     return (
-      <View style={styles.collapsedRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={isActivelyThinking ? '展开思考过程' : '展开已思考步骤'}
-          onPress={() => {
-            triggerLightHaptic();
-            setManualToggle({ phase: currentPhase, expanded: true });
-          }}
-          style={({ pressed }) => [
-            styles.summaryPill,
-            {
-              backgroundColor: colors.surfaceSoft,
-              borderColor: isActivelyThinking ? colors.accent : colors.separator,
-              borderRadius: radii.md,
-              opacity: pressed ? 0.78 : 1,
-            },
-          ]}>
-          {isActivelyThinking ? (
-            <ThinkingDotGrid active color={colors.text} accentColor={colors.accent} />
-          ) : (
-            <SymbolIcon name="chevron.right" size={11} color={colors.textMuted} weight="semibold" />
-          )}
-          <Text
-            numberOfLines={1}
-            style={[
-              typography.caption1,
-              styles.tabularText,
-              { color: isActivelyThinking ? colors.text : colors.textMuted, fontWeight: '600', flexShrink: 1 },
-            ]}>
-            {isActivelyThinking
-              ? `思考中 ${formattedSec} · ${currentStepLabel}`
-              : `已思考 ${formattedSec}${thinking.steps.length > 0 ? ` · ${thinking.steps.length} 步` : ''}`}
-          </Text>
-          {isActivelyThinking ? (
-            <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
-              展开
-            </Text>
-          ) : null}
-        </Pressable>
-
-        {!isActivelyThinking ? (
+      <View style={styles.collapsedBlock}>
+        <View style={styles.collapsedRow}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="重播思考动画"
-            hitSlop={8}
-            onPress={startReplay}
+            accessibilityLabel={isActivelyThinking ? '展开思考过程' : '展开已思考步骤'}
+            onPress={() => {
+              triggerLightHaptic();
+              setManualToggle({ phase: currentPhase, expanded: true });
+            }}
             style={({ pressed }) => [
-              styles.miniIconBtn,
+              styles.summaryPill,
               {
                 backgroundColor: colors.surfaceSoft,
-                borderColor: colors.separator,
-                opacity: pressed ? 0.7 : 1,
+                borderColor: isActivelyThinking ? colors.accent : colors.separator,
+                borderRadius: radii.md,
+                opacity: pressed ? 0.78 : 1,
               },
             ]}>
-            <SymbolIcon name="arrow.counterclockwise" size={11} color={colors.textDim} />
+            {isActivelyThinking ? (
+              <ThinkingDotGrid active color={colors.text} accentColor={colors.accent} />
+            ) : (
+              <SymbolIcon name="chevron.right" size={11} color={colors.textMuted} weight="semibold" />
+            )}
+            <Text
+              numberOfLines={1}
+              style={[
+                typography.caption1,
+                styles.tabularText,
+                { color: isActivelyThinking ? colors.text : colors.textMuted, fontWeight: '600', flexShrink: 1 },
+              ]}>
+              {isActivelyThinking
+                ? `思考中 ${formattedSec} · ${currentStepLabel}`
+                : `已思考 ${formattedSec}${thinking.steps.length > 0 ? ` · ${thinking.steps.length} 步` : ''}`}
+            </Text>
+            {isActivelyThinking ? (
+              <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                展开
+              </Text>
+            ) : null}
           </Pressable>
+
+          {!isActivelyThinking ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="重播思考动画"
+              hitSlop={8}
+              onPress={startReplay}
+              style={({ pressed }) => [
+                styles.miniIconBtn,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.separator,
+                  opacity: pressed ? 0.7 : 1,
+                },
+              ]}>
+              <SymbolIcon name="arrow.counterclockwise" size={11} color={colors.textDim} />
+            </Pressable>
+          ) : null}
+        </View>
+        {activeSkills.length > 0 ? (
+          <View style={styles.skillBadgeRow}>
+            {activeSkills.map((skillName, idx) => (
+              <View
+                key={`collapsed-skill-${idx}-${skillName}`}
+                style={[
+                  styles.skillBadgePill,
+                  {
+                    backgroundColor: colors.accentSoft,
+                    borderColor: colors.separator,
+                    borderRadius: radii.sm,
+                  },
+                ]}>
+                <SymbolIcon name="sparkles" size={10} color={colors.accent} />
+                <Text
+                  numberOfLines={1}
+                  style={[typography.caption2, { color: colors.accent, fontWeight: '600', flexShrink: 1 }]}>
+                  {idx === 0 ? `已按《${skillName}》执行` : `《${skillName}》`}
+                </Text>
+              </View>
+            ))}
+          </View>
         ) : null}
       </View>
     );
@@ -1065,6 +1103,30 @@ export const ThinkingMorphCard = React.memo(function ThinkingMorphCard({
             </Pressable>
           </View>
 
+          {activeSkills.length > 0 ? (
+            <View style={styles.skillBadgeRow}>
+              {activeSkills.map((skillName, idx) => (
+                <View
+                  key={`expanded-skill-${idx}-${skillName}`}
+                  style={[
+                    styles.skillBadgePill,
+                    {
+                      backgroundColor: colors.accentSoft,
+                      borderColor: colors.separator,
+                      borderRadius: radii.sm,
+                    },
+                  ]}>
+                  <SymbolIcon name="sparkles" size={10} color={colors.accent} />
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.caption2, { color: colors.accent, fontWeight: '600', flexShrink: 1 }]}>
+                    {idx === 0 ? `已按《${skillName}》执行` : `《${skillName}》`}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
           <View style={styles.stepList}>
             {visibleSteps.map((step, idx) => {
               const isCurrent =
@@ -1141,11 +1203,29 @@ export const ThinkingMorphCard = React.memo(function ThinkingMorphCard({
 }, areThinkingPropsEqual);
 
 const styles = StyleSheet.create({
+  collapsedBlock: {
+    marginBottom: 6,
+    gap: 5,
+  },
   collapsedRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginBottom: 6,
+  },
+  skillBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 5,
+  },
+  skillBadgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: '100%',
   },
   summaryPill: {
     flexDirection: 'row',

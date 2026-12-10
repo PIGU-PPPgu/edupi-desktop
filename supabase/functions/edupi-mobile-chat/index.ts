@@ -649,7 +649,13 @@ async function buildWorkspaceSystemPrompt(
   hasWslhToken = false,
   latestUserText = "",
   hasAttachments = false,
-): Promise<string> {
+  recentContextText = "",
+): Promise<{
+  prompt: string;
+  classification: ReturnType<typeof classifyMobileChatIntent>;
+  autoInjectedSkills: Array<{ skill_id: string; name: string; source: string; score: number }>;
+  matchedCoreSkills: Array<{ id: string; name: string; score: number }>;
+}> {
   const [
     tasksRes,
     inputsRes,
@@ -795,7 +801,8 @@ async function buildWorkspaceSystemPrompt(
     "- **像办公室熟同事一样说人话**：直接讲重点和下一步动作。禁止客套开场白（严禁「好的老师！」「很高兴为您」「下面我从以下几个维度为您梳理」），禁止套话结尾（严禁「希望以上对您有帮助」「有需要随时告诉我」）。",
     "- **严禁工程与系统黑话**：绝不要出现 Harness、Agent、L4、work_case、evidence_ids、JSON、工具函数名、工作区上下文、潜意识弱信号等开发术语。",
     lengthRule,
-    "- **沟通偏好一次最多问 2–3 个带选项的短问题**：比如聊 PPT 版式、学案结构、小练题量时，直接给 A/B/C 短选项让老师回一句就能定；老师说完或聊天中随口提到习惯（如「以后小练只要 3 题」「PPT 字少一点」），立刻调用 `edupi_save_deliverable_spec` 记住，并用 1 句大白话确认「记下了：……」。",
+    "- **命中 Skill / 模板或明确动作时立刻动手，绝不先反问拖延（最高执行原则）**：① 只要本轮下方已自动激活专属教学 Skill、命中老师默认文档模板，或老师给出明确动作（如「排个版 / 拍个版 / 重排 / 换双栏 / 排值日 / 出小练」），**直接按已激活 Skill 与默认模板调用工具交出第一版成品**，严禁犹豫反问「要不要用 LaTeX」「要不要套模板」「请先选 A/B/C」；只在交出成品后的末尾附 1 句简短微调提示（如「如需改 A3 双栏或补教师解析版，回一句就行」）。② 若任务匹配下方目录里的 Skill 但未自动展开全文，**直接静默调用 `read_skill` 读取规范后立刻执行**，不要询问老师要不要调技能。",
+    "- **仅在真缺素材或老师主动商量偏好时才提问（最多 2 个短选项）**：只要本轮或前两轮已有文件、题面、文本或明确主题，一律先按默认模板交付第一版；仅当完全没给内容和素材无法开工，或老师明确在聊 PPT 版式/学案结构偏好时，才给 2 个带 A/B 选项的短问题，并在老师答复后立刻调用 `edupi_save_deliverable_spec` 记住并用 1 句大白话确认「记下了：……」。",
     "- **录入即思考（隐形副班主任核心习惯）**：当记录学生观察、解析学校通知/成绩单或改动班务工具返回了 `reflex` 关联分析时：\n      - 若 `level` 为 `action` 或 `nudge`，**不要只回复「已记录」**！用 2–4 行利落口语点出关键关联（例如近 14 天第几次、是否同桌、换座最优方案、通知截止日与需收齐材料），并把现成家长沟通草稿或下一步操作直接递给老师选；**所有家长消息只提供可复制草稿，绝不声称已自动发送**。\n      - 若 `level` 为 `quiet`，1 句利落确认已记入即可，不强行联想、不刷屏。",
     "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
     questionBankRule,
@@ -865,7 +872,7 @@ async function buildWorkspaceSystemPrompt(
     lines.push(
       "",
       "## 老师已启用的分类文档模板 Skill（出学案/作业/试卷/教案/校本材料时直接照做，不必重复沟通）",
-      "- 调用 `edupi_produce_teaching_doc`（默认真 XeLaTeX PDF）或 `edupi_generate_word` / `edupi_generate_pdf_latex` 时，优先传匹配的 `template_id` 或 `template_category`（即使省略，引擎也会自动套用本类默认模板的输出格式、纸张栏数、页边距、字号、纯黑白与留白空行数）。",
+      "- 调用 `edupi_produce_teaching_doc`（默认真 XeLaTeX PDF）或 `edupi_compile_latex` / `edupi_generate_word` 时，直接套用匹配的 `template_id` 或 `template_category`（即使省略，引擎也会自动套用本类默认模板的输出格式、纸张栏数、页边距、字号、纯黑白与留白空行数）。",
     );
     for (const tpl of activeDocTemplates.slice(0, 12)) {
       const catMeta = DOC_TEMPLATE_CATEGORIES.find((c) => c.id === tpl.template_category);
@@ -896,6 +903,7 @@ async function buildWorkspaceSystemPrompt(
 
   const compiledContext = compileWorkspaceContextSlices({
     userText: latestUserText,
+    recentContextText,
     hasAttachments,
     linkedTaskLine,
     studentCount: students.length,
@@ -950,7 +958,12 @@ async function buildWorkspaceSystemPrompt(
   if (extraPrompt) {
     lines.push("", "## 教师附加指令", extraPrompt);
   }
-  return lines.join("\n");
+  return {
+    prompt: lines.join("\n"),
+    classification: compiledContext.classification,
+    autoInjectedSkills: compiledContext.auto_injected_skills,
+    matchedCoreSkills: compiledContext.matched_core_skills,
+  };
 }
 
 async function isMessageCancelled(
@@ -1349,15 +1362,31 @@ async function runCloudTurn(params: {
     // (fixes >24-message sessions dropping the brand-new user turn!)
     const histRows = Array.isArray(rawHistRows) ? [...rawHistRows].reverse() : [];
 
-    const latestUserRow = [...histRows]
-      .reverse()
-      .find((r) => r.role === "user" && typeof r.content === "string" && r.content.trim());
+    let latestUserHistIdx = -1;
+    for (let i = histRows.length - 1; i >= 0; i -= 1) {
+      if (histRows[i].role === "user" && typeof histRows[i].content === "string" && histRows[i].content.trim()) {
+        latestUserHistIdx = i;
+        break;
+      }
+    }
+    const latestUserRow = latestUserHistIdx >= 0 ? histRows[latestUserHistIdx] : undefined;
     const latestUserTextForCompile = latestUserRow ? String(latestUserRow.content) : "";
+    const recentContextText = histRows
+      .slice(Math.max(0, (latestUserHistIdx >= 0 ? latestUserHistIdx : histRows.length) - 4), latestUserHistIdx >= 0 ? latestUserHistIdx : histRows.length)
+      .filter((r) => typeof r.content === "string" && r.content.trim())
+      .slice(-2)
+      .map((r) =>
+        r.role === "assistant"
+          ? stripThinkingEnvelope(String(r.content), false).slice(0, 420)
+          : String(r.content).slice(0, 480),
+      )
+      .join("\n")
+      .slice(0, 900);
     const rosterNames = (Array.isArray(rosterRows) ? rosterRows : [])
       .map((r: { name?: unknown }) => String(r.name || "").trim())
       .filter(Boolean);
 
-    const [baseSystemPrompt, perception] = await Promise.all([
+    const [promptBundle, perception] = await Promise.all([
       buildWorkspaceSystemPrompt(
         adminDb,
         workspaceId,
@@ -1370,6 +1399,7 @@ async function runCloudTurn(params: {
         Boolean(wslhToken),
         latestUserTextForCompile,
         imageAttachments.length > 0,
+        recentContextText,
       ),
       runSameTurnPerceptionAndContext({
         adminDb,
@@ -1379,10 +1409,8 @@ async function runCloudTurn(params: {
         messageId,
       }),
     ]);
-    const turnIntent = classifyMobileChatIntent(latestUserTextForCompile, {
-      hasAttachments: imageAttachments.length > 0,
-      hasLinkedTask: Boolean(linkedTaskId),
-    });
+    const baseSystemPrompt = promptBundle.prompt;
+    const turnIntent = promptBundle.classification;
     const clientStateSection = params.clientAppState && typeof params.clientAppState === "object"
       ? `\n\n## 当前手机 App 实时状态快照（供直接回答现状并精确执行 edupi_app_control）\n${JSON.stringify(params.clientAppState).slice(0, 1800)}`
       : "";
@@ -1397,6 +1425,9 @@ async function runCloudTurn(params: {
       enabledSkills,
       enabledMcpServers,
       hasWslhToken: Boolean(wslhToken),
+      intent: turnIntent.intent,
+      userText: latestUserTextForCompile,
+      recentContextText,
     });
 
     const llmMessages: Array<Record<string, unknown>> = [
@@ -1456,6 +1487,30 @@ async function runCloudTurn(params: {
     let thinkingFinishedAt: number | null = null;
     let lastElapsedMs = 100;
     const thinkingSteps: ThinkingStepEntry[] = [];
+    const activeSkillLabels: string[] = [];
+    const pushActiveSkillLabel = (rawLabel: string) => {
+      const clean = String(rawLabel || "")
+        .replace(/^场景\s*\d+[｜|]\s*/u, "")
+        .trim()
+        .slice(0, 32);
+      if (!clean || activeSkillLabels.includes(clean) || activeSkillLabels.length >= 3) return;
+      activeSkillLabels.push(clean);
+    };
+    for (const sk of promptBundle.autoInjectedSkills) {
+      pushActiveSkillLabel(sk.name);
+    }
+    if (activeSkillLabels.length === 0) {
+      for (const coreSk of promptBundle.matchedCoreSkills.slice(0, 1)) {
+        pushActiveSkillLabel(coreSk.name);
+      }
+    }
+    if (activeSkillLabels.length > 0) {
+      thinkingSteps.push({
+        label: `已按《${activeSkillLabels[0]}》执行`,
+        shape: "magnifier",
+        status: "done",
+      });
+    }
     const reasoningParts: string[] = [];
     const generatedFileCards: Array<{ id: string; title: string; fileName: string; markdownCard: string }> = [];
     const generatedWorkflowCards: Array<{ id: string; markdownCard: string }> = [];
@@ -1535,6 +1590,9 @@ async function runCloudTurn(params: {
         elapsedMs: monotonicElapsed,
         steps: stepsOut,
       };
+      if (activeSkillLabels.length > 0) {
+        payload.activeSkills = activeSkillLabels;
+      }
       if (mergedReasoning) {
         payload.reasoning = mergedReasoning;
       }
@@ -1566,13 +1624,9 @@ async function runCloudTurn(params: {
     };
 
     // Full 6-round agentic tool loop (matches Desktop multi-step teaching workflow!)
-    // Use fast fallback model right away for background voice dispatches or multi-tool file studio turns when available
+    // Reserve instant fallback shortcut only for background voice dispatches; keep teacher's chosen model for document/typeset quality
     const wantsFastStudioModel =
-      Boolean(cfg.fallbackModelId) &&
-      (originalLastUserText.includes("[语音后台派单]") ||
-        /(PPT|ppt|课件|教案|学案|导学案|作业|练习|题单|试卷|真题|组卷|搜卷|题库|菁优|21世纪|二一|jyeoo|21cnjy|Word|word|docx|排版|重排|学生卷|教师卷|Excel|xlsx|PDF|pdf|LaTeX|latex|生成图片|配图|柱状图|折线图|函数图|思维导图|流程图|时间轴|座位图|音频|听力|范读|MP3|mp3|打包|ZIP|zip|合并PDF|验算|解析|智学网|zhixue_|edupi_produce_teaching_doc|edupi_edit_docx|edupi_generate_|edupi_bundle_|edupi_python_|edupi_parse_)/u.test(
-          originalLastUserText,
-        ));
+      Boolean(cfg.fallbackModelId) && originalLastUserText.includes("[语音后台派单]");
     let stickyFallbackModel: string | null = wantsFastStudioModel ? (cfg.fallbackModelId ?? null) : null;
     let gvrRepairUsed = false;
     for (let round = 0; round < 6; round += 1) {
@@ -1930,6 +1984,22 @@ async function runCloudTurn(params: {
       });
 
       for (const tool of requestedTools) {
+        if (tool.name === "read_skill") {
+          try {
+            const parsedArg = JSON.parse(tool.arguments || "{}") as Record<string, unknown>;
+            const rawQ = typeof parsedArg.skill_id_or_name === "string" ? parsedArg.skill_id_or_name.trim() : "";
+            const resolved = enabledSkills.find(
+              (s) =>
+                s.skill_id.toLowerCase() === rawQ.toLowerCase() ||
+                s.skill_id.toLowerCase() === `sync-${rawQ.toLowerCase()}` ||
+                s.name.toLowerCase() === rawQ.toLowerCase(),
+            );
+            if (resolved?.name) pushActiveSkillLabel(resolved.name);
+            else if (rawQ) pushActiveSkillLabel(rawQ);
+          } catch {
+            // ignore malformed JSON args
+          }
+        }
         const stepInfo = describeToolThinkingStep(tool.name, tool.arguments);
         pushThinkingStep(stepInfo.label, stepInfo.shape);
         await flush(

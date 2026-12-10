@@ -31,7 +31,11 @@ import {
   CORE_TEACHING_SKILLS,
   findMatchingCoreSkills,
 } from "./core-catalog.ts";
-import { resolveWorkspaceSkill } from "./core-v2-engine.ts";
+import {
+  resolveWorkspaceSkill,
+  selectCloudToolsForIntent,
+  type MobileCoreV2Intent,
+} from "./core-v2-engine.ts";
 import {
   eraseCoreUsageData,
   mutateCoreReflection,
@@ -1257,6 +1261,9 @@ export function buildCloudToolsForTurn(params: {
   enabledSkills: WorkspaceSkillRow[];
   enabledMcpServers: WorkspaceMcpServerRow[];
   hasWslhToken?: boolean;
+  intent?: MobileCoreV2Intent;
+  userText?: string;
+  recentContextText?: string;
 }): {
   openAiTools: Array<Record<string, unknown>>;
   mcpBindings: Map<string, BoundMcpTool>;
@@ -1273,7 +1280,7 @@ export function buildCloudToolsForTurn(params: {
             type: "function",
             function: {
               name: "read_skill",
-              description: "按 skill_id 或技能名称读取完整的教学 Skill 操作规范（SKILL.md）。当任务匹配某个技能时先调用此工具加载完整指南。",
+              description: "按 skill_id 或技能名称读取完整的教学 Skill 操作规范（SKILL.md）。当任务匹配目录中的技能且本轮尚未自动展开正文时，直接先调用此工具加载规范并立刻执行，无需向老师二次确认。",
               parameters: {
                 type: "object",
                 properties: {
@@ -2748,6 +2755,17 @@ export function buildCloudToolsForTurn(params: {
         addedMcpCount += 1;
       }
     }
+  }
+
+  if (params.intent) {
+    const pruned = selectCloudToolsForIntent(openAiTools, {
+      intent: params.intent,
+      userText: params.userText || "",
+      recentContextText: params.recentContextText,
+      hasWslhToken: params.hasWslhToken,
+      toolPreset: params.toolPreset,
+    });
+    return { openAiTools: pruned.tools, mcpBindings };
   }
 
   return { openAiTools, mcpBindings };
