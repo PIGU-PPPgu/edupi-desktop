@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 73;
+  return 74;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 74,
+    version: '1.0.0',
+    date: '2026-12-10',
+    title: '小派技能调用更果断、口语直达排版与班务，新增「已按技能执行」透明徽章',
+    summary:
+      '全面优化小派对口语指令的理解与执行果断度：说「帮我排个版 / 拍个版 / 换双栏 / 排值日 / 排个座」等短句或接续上文发文件时，自动延续前两轮上下文并直达专属排版与班务技能，不再反复反问；对话思考条新增「已按《xxx》执行」徽章，一眼确认是否用对模板和规范。',
+    highlights: [
+      {
+        icon: 'bolt.fill',
+        title: '口语与错别字直达排版和班务技能，不再犹豫反问',
+        desc: '修复短口语指令丢失上下文与技能的问题，支持「排个版 / 拍个版 / 做双栏 / 排值日 / 排个座 / 写评语」等自然说法，命中后按默认模板先出第一版成品，末尾附一句微调选项。',
+      },
+      {
+        icon: 'sparkles',
+        title: '对话卡片透明展示「已按《xxx》执行」技能徽章',
+        desc: '当小派自动启用排版工作室、教案或班务技能时，聊天气泡思考条直接展示已生效的技能徽章，收起与展开都能一眼核对。',
+      },
+      {
+        icon: 'checkmark.shield',
+        title: '按意图精简工具与云端稳态加固',
+        desc: '按每轮任务动态聚焦最相关工具减少选错干扰，同步加固云端运行容器内存上限与异常自愈策略，长时运行更稳更流畅。',
+      },
+    ],
+  },
   {
     build_number: 73,
     version: '1.0.0',

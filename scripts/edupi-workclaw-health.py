@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -42,6 +43,7 @@ echo "edge_http=${edge_code}"
 echo "===RESOURCES==="
 free -m | awk '/^Mem:/ {printf "mem_total_mb=%s mem_used_mb=%s mem_avail_mb=%s\n", $2, $3, $7}'
 df -BM / | awk 'NR==2 {gsub(/M/,"",$2); gsub(/M/,"",$3); gsub(/M/,"",$4); printf "disk_total_mb=%s disk_used_mb=%s disk_avail_mb=%s disk_use_pct=%s\n", $2, $3, $4, $5}'
+docker inspect supabase_edge_runtime_edupi-desktop --format 'edge_mem_limit_bytes={{.HostConfig.Memory}} edge_restart_policy={{.HostConfig.RestartPolicy.Name}}' 2>/dev/null || true
 docker stats --no-stream --format '{{.Name}}|{{.MemUsage}}|{{.MemPerc}}|{{.CPUPerc}}' 2>/dev/null | grep -E 'edupi|supabase_edge_runtime|supabase_db' || true
 
 echo "===CONNECTORS==="
@@ -83,6 +85,58 @@ def parse_kv_line(line: str) -> dict[str, str]:
             k, v = token.split("=", 1)
             out[k] = v
     return out
+
+
+def parse_mem_mib(raw: str) -> float | None:
+    """Parse Docker stats MemUsage prefix (e.g. '472.5MiB / 768MiB' or '1.05GiB / 2GiB') into MiB."""
+    head = str(raw or "").split("/", 1)[0].strip()
+    m = re.match(r"^([0-9]+(?:\.[0-9]+)?)\s*(KiB|MiB|GiB|KB|MB|GB|B)$", head, re.I)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2).lower()
+    if unit in ("gib", "gb"):
+        return round(val * 1024.0, 1)
+    if unit in ("mib", "mb"):
+        return round(val, 1)
+    if unit in ("kib", "kb"):
+        return round(val / 1024.0, 2)
+    return round(val / (1024.0 * 1024.0), 3)
+
+
+def evaluate_edge_runtime_guard(resources: dict[str, Any], warn_mib: float = 550.0) -> dict[str, Any]:
+    """Evaluate Edge runtime container memory level, configured limit, and restart policy."""
+    containers = resources.get("containers") if isinstance(resources, dict) else []
+    edge_row = None
+    if isinstance(containers, list):
+        for c in containers:
+            if isinstance(c, dict) and "edge_runtime" in str(c.get("name") or ""):
+                edge_row = c
+                break
+    mem_mib = parse_mem_mib(edge_row.get("mem_usage", "")) if isinstance(edge_row, dict) else None
+    try:
+        limit_bytes = int(str(resources.get("edge_mem_limit_bytes") or "0"))
+    except ValueError:
+        limit_bytes = 0
+    limit_mib = round(limit_bytes / (1024.0 * 1024.0), 1) if limit_bytes > 0 else None
+    restart_policy = str(resources.get("edge_restart_policy") or "unknown").strip()
+
+    warnings: list[str] = []
+    if mem_mib is not None and mem_mib >= warn_mib:
+        warnings.append(f"mem_high({mem_mib:.1f}MiB>={warn_mib:.0f}MiB)")
+    if limit_mib is None:
+        warnings.append("no_mem_limit")
+    if restart_policy in ("", "no", "unknown"):
+        warnings.append(f"restart_policy={restart_policy or 'none'}")
+
+    return {
+        "status": "warn" if warnings else "ok",
+        "mem_mib": mem_mib,
+        "warn_mib": warn_mib,
+        "limit_mib": limit_mib,
+        "restart_policy": restart_policy,
+        "warnings": warnings,
+    }
 
 
 def parse_remote_output(stdout: str) -> dict[str, Any]:
@@ -176,26 +230,31 @@ def parse_remote_output(stdout: str) -> dict[str, Any]:
         metrics.get("rls_total", 0) > 0
         and metrics.get("rls_enabled") == metrics.get("rls_total")
     )
+    edge_guard = evaluate_edge_runtime_guard(resources)
     return {
         "ok": all_services_ok and rls_ok,
         "edge_http": edge_http,
         "services": services,
         "resources": resources,
+        "edge_guard": edge_guard,
         "connectors": connectors,
         "metrics": metrics,
         "latest_releases": releases,
     }
 
 
-def run_health_check(host: str, timeout: int = 25) -> dict[str, Any]:
-    proc = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "bash", "-s"],
-        input=REMOTE_HEALTH_SH,
-        text=True,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-    )
+def run_health_check(host: str, timeout: int = 40) -> dict[str, Any]:
+    try:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host, "bash", "-s"],
+            input=REMOTE_HEALTH_SH,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"ssh_timeout({timeout}s)"}
     if proc.returncode != 0:
         return {
             "ok": False,
@@ -204,7 +263,7 @@ def run_health_check(host: str, timeout: int = 25) -> dict[str, Any]:
     return parse_remote_output(proc.stdout)
 
 
-def check_edge_drift(host: str, local_edge_dir: Path, timeout: int = 25) -> dict[str, Any]:
+def check_edge_drift(host: str, local_edge_dir: Path, timeout: int = 40) -> dict[str, Any]:
     """Compare SHA-256 of every *.ts file in local Edge dir vs WorkClaw Edge dir (read-only)."""
     if not local_edge_dir.is_dir():
         return {"ok": False, "error": f"local edge dir not found: {local_edge_dir}"}
@@ -212,16 +271,19 @@ def check_edge_drift(host: str, local_edge_dir: Path, timeout: int = 25) -> dict
     for p in sorted(local_edge_dir.glob("*.ts")):
         local_hashes[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
 
-    proc = subprocess.run(
-        [
-            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
-            f"cd {REMOTE_EDGE_DIR} && sha256sum *.ts",
-        ],
-        text=True,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host,
+                f"cd {REMOTE_EDGE_DIR} && sha256sum *.ts",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"ssh_timeout({timeout}s)"}
     if proc.returncode != 0:
         return {
             "ok": False,
@@ -288,6 +350,15 @@ def format_human_report(report: dict[str, Any]) -> str:
         lines.append(
             f"  Latest Release: {top['platform']} {top['version']} ({top['build_number']}) @ {top['published_at_cst']} CST"
         )
+    guard = report.get("edge_guard")
+    if isinstance(guard, dict):
+        mem_s = f"{guard['mem_mib']:.1f} MiB" if guard.get("mem_mib") is not None else "?"
+        lim_s = f"{guard['limit_mib']:.0f} MiB" if guard.get("limit_mib") is not None else "unlimited"
+        rp = guard.get("restart_policy") or "unknown"
+        warn_tail = f" WARN[{', '.join(guard.get('warnings') or [])}]" if guard.get("warnings") else " OK"
+        lines.append(
+            f"  Edge Guard    : mem={mem_s} (warn={guard.get('warn_mib', 550):.0f} MiB, limit={lim_s}, restart={rp}) ->{warn_tail}"
+        )
     drift = report.get("edge_drift")
     if isinstance(drift, dict):
         if drift.get("ok"):
@@ -310,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Read-only WorkClaw health diagnostic")
     parser.add_argument("--host", default=DEFAULT_HOST, help="SSH target (default: ubuntu@43.134.4.108)")
     parser.add_argument("--json", action="store_true", help="Output JSON")
-    parser.add_argument("--timeout", type=int, default=25, help="SSH timeout seconds")
+    parser.add_argument("--timeout", type=int, default=40, help="SSH timeout seconds")
     parser.add_argument(
         "--check-edge-drift",
         action="store_true",

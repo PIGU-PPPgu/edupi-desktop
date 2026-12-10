@@ -14,6 +14,7 @@ const round2 = (n: number): number => Math.round(Number(n || 0) * 100) / 100;
 
 export type MobileCoreV2Intent =
   | "fast_chat"
+  | "document_typeset"
   | "stem_math"
   | "class_diagnosis"
   | "class_optimize"
@@ -43,13 +44,41 @@ const FALSE_EXTERNAL_SEND_RE =
 const FAST_CHAT_GREETING_RE =
   /^(?:你好|您好|早安|早上好|中午好|下午好|晚上好|嗨|hi|hello|谢谢|多谢|辛苦了|好的|收到|明白|ok|行|可以|嗯+|在吗|小派)[！!。.~～？?，,\s]*$/iu;
 
+const NON_FAST_CHAT_RE =
+  /(班|学生|作业|课|卷|题|方程|函数|几何|分数|成绩|评语|家长|座位|分组|排座|换座|调座|小组|智学|教案|学案|PPT|Word|PDF|LaTeX|tex|docx|xlsx|提醒|待办|校历|计划|报告|考勤|总结|排|版|重排|版式|格式|模板|值日|轮岗|大扫除|积分|加分|扣分|加减分|表扬|留痕|批改|阅卷|通知|画图|配图|拆分|整理|导出|打印|双栏|解析|音频|听力|录音|开关|主题|颜色|设置|模式|界面|打开|关闭|查|搜|看看|汇总|表格|Skill|技能|标准|量表|小派)/iu;
+
+const RECENT_ACTIONABLE_CONTEXT_RE =
+  /(\[原文件存储路径:|--- 附件内容：|edupi-file|jyeoo|菁优|21世纪|试卷|学案|导学案|教案|作业|练习|小测|小练|题目|例题|解答|计算|公式|排版|模板|双栏|学生版|教师版|成绩|智学|学生|评语|家长|值日|座位|分组|PDF|Word|PPT|Excel|\.docx|\.pdf|\.tex)/iu;
+
+export function normalizeSpokenSkillQuery(raw: string): string {
+  const base = String(raw || "").trim();
+  if (!base) return "";
+  const extra: string[] = [];
+  if (/(?:拍个版|排个版|排一下版|排下版|帮排个版|排排版|美排|弄好看点|规范排版|重新排一下)/iu.test(base)) {
+    extra.push("排版 重排 latex 印刷版");
+  }
+  if (/(?:排个班|排一下班|安排值日|卫生表)/iu.test(base)) {
+    extra.push("值日 轮岗 排班");
+  }
+  if (/(?:排个座|排一下座|调个座|换个座)/iu.test(base)) {
+    extra.push("排座 座位表 分组");
+  }
+  if (/(?:做个小练|出个小练|弄个小测|做个小测)/iu.test(base)) {
+    extra.push("随堂小练 小测 练习卷 latex");
+  }
+  return extra.length > 0 ? `${base} ${extra.join(" ")}` : base;
+}
+
 export function classifyMobileChatIntent(
   userText: string,
-  options?: { hasAttachments?: boolean; hasLinkedTask?: boolean },
+  options?: { hasAttachments?: boolean; hasLinkedTask?: boolean; recentContextText?: string },
 ): MobileIntentClassification {
   const text = String(userText || "").trim();
   const hasAttachments = Boolean(options?.hasAttachments);
   const hasLinkedTask = Boolean(options?.hasLinkedTask);
+  const recentContextText = String(options?.recentContextText || "").trim();
+  const recentHasActionableContext =
+    recentContextText.length > 0 && RECENT_ACTIONABLE_CONTEXT_RE.test(recentContextText);
 
   if (!text && !hasAttachments && !hasLinkedTask) {
     return { intent: "fast_chat", gvr_mode: "fast", slices_needed: [], max_skill_guides: 0 };
@@ -59,10 +88,7 @@ export function classifyMobileChatIntent(
     !hasAttachments &&
     !hasLinkedTask &&
     (FAST_CHAT_GREETING_RE.test(text) ||
-      (text.length <= 18 &&
-        !/(班|学生|作业|课|卷|题|方程|函数|几何|分数|成绩|评语|家长|座位|分组|排座|智学|教案|学案|PPT|Word|PDF|提醒|待办|校历|计划|报告|考勤|总结)/iu.test(
-          text,
-        )))
+      (!recentHasActionableContext && text.length <= 16 && !NON_FAST_CHAT_RE.test(text)))
   ) {
     return {
       intent: "fast_chat",
@@ -90,11 +116,25 @@ export function classifyMobileChatIntent(
     };
   }
 
-  if (/(排座|座位表|座位图|分组|学习小组|同桌|值日|轮岗|班级积分|积分兑换)/u.test(text)) {
+  if (/(排座|排个座|调座|换座|座位表|座位图|分组|学习小组|同桌|值日|排班|排个班|轮岗|大扫除|班级积分|积分兑换|加减分|加[0-9一二两三四五]+分|扣[0-9一二两三四五]+分|加分|扣分)/u.test(text)) {
     return {
       intent: "class_optimize",
       gvr_mode: "gvr_verified",
       slices_needed: ["students", "events", "memories"],
+      max_skill_guides: 2,
+    };
+  }
+
+  if (
+    /(排版|排个版|拍个版|排一下版|排下版|排排版|重新排|重排|美排|版式|套模板|按模板|学生版|教师版|解析版|a3\s*双栏|双栏|密封线|印刷版|打印版|转成?\s*pdf|做成\s*pdf|转\s*word|做成\s*word|改格式|整理成文档|规范排版)/iu.test(
+      text,
+    ) ||
+    (recentHasActionableContext && /(?:排一下|弄好看|整理一下|发给学生|打印出来)/iu.test(text))
+  ) {
+    return {
+      intent: "document_typeset",
+      gvr_mode: "fast",
+      slices_needed: ["memories", "tasks"],
       max_skill_guides: 2,
     };
   }
@@ -143,7 +183,7 @@ export function classifyMobileChatIntent(
     intent: "general_teaching",
     gvr_mode: "fast",
     slices_needed: ["timetable", "tasks", "calendar", "students", "memories", "events"],
-    max_skill_guides: 1,
+    max_skill_guides: 2,
   };
 }
 
@@ -232,7 +272,7 @@ export interface WorkspaceSkillRuntimeItem {
 const SYNC_SKILL_DOMAIN_PATTERNS: ReadonlyArray<{ slug: string; re: RegExp }> = [
   {
     slug: "edu-latex-studio",
-    re: /(?:latex|\.tex|学案|导学案|试卷|小测|小练|周测|月考|期中|期末|单元测试|随堂测|分层作业|补充作业|同步练习|练习卷|错题重练|重排|组卷|出卷|出题|学生版|教师版|解析版|a3\s*双栏|密封线|印刷版|留白)/iu,
+    re: /(?:latex|\.tex|排版|排个版|拍个版|排一下版|排下版|排排版|美排|版式|重新排|规范排版|学案|导学案|试卷|小测|小练|周测|月考|期中|期末|单元测试|随堂测|分层作业|补充作业|同步练习|练习卷|错题重练|重排|组卷|出卷|出题|学生版|教师版|解析版|a3\s*双栏|双栏|密封线|印刷版|打印版|留白|转成?\s*pdf|做成\s*pdf|套模板|按模板)/iu,
   },
   {
     slug: "lesson-plan-generator",
@@ -241,6 +281,34 @@ const SYNC_SKILL_DOMAIN_PATTERNS: ReadonlyArray<{ slug: string; re: RegExp }> = 
   {
     slug: "homework-grader",
     re: /(?:批改|阅卷|判卷|错因|补救练|改作业)/iu,
+  },
+  {
+    slug: "duty-roster",
+    re: /(?:值日|轮岗|大扫除|排班|排个班|卫生表)/iu,
+  },
+  {
+    slug: "smart-seat-grouping",
+    re: /(?:排座|排个座|座位表|座位图|换座|调座|学习小组|小组分组)/iu,
+  },
+  {
+    slug: "student-comments",
+    re: /(?:期末评语|阶段评语|操行评语|写评语|批量评语)/iu,
+  },
+  {
+    slug: "parent-meeting-outline",
+    re: /(?:家长会|家长会提纲|家长会逐字稿|家长会发言)/iu,
+  },
+  {
+    slug: "points-reward-system",
+    re: /(?:班级积分|积分榜|积分兑换|加减分|积分规则)/iu,
+  },
+  {
+    slug: "parent-communication",
+    re: /(?:家长沟通|家校沟通|微信话术|跟家长说|发给家长|家长谈话|谈话速览)/iu,
+  },
+  {
+    slug: "student-analytics",
+    re: /(?:学情分析|成绩分析|月考分析|期中分析|期末分析|成绩诊断|薄弱知识点)/iu,
   },
   {
     slug: "edu-analytic-geometry",
@@ -281,6 +349,10 @@ function stripSkillPrefix(id: string): string {
     .trim()
     .toLowerCase()
     .replace(/^(?:sync|builtin|custom|tpl|std)[-_]+/u, "");
+}
+
+function canonicalDomainSlug(id: string): string {
+  return stripSkillPrefix(id).replace(/^\d+[-_]+/u, "");
 }
 
 function skillSourceRank(source?: string): number {
@@ -328,12 +400,14 @@ export function resolveWorkspaceSkill<T extends WorkspaceSkillRuntimeItem>(
 export function rankWorkspaceSkillsForTurn<T extends WorkspaceSkillRuntimeItem>(
   skills: readonly T[],
   userText: string,
-  options?: { maxAutoInject?: number; minAutoScore?: number },
+  options?: { maxAutoInject?: number; minAutoScore?: number; recentContextText?: string },
 ): {
   autoInject: Array<{ skill: T; score: number }>;
   orderedCatalog: T[];
 } {
-  const cleanQuery = String(userText || "").trim().toLowerCase();
+  const normalizedQuery = normalizeSpokenSkillQuery(userText);
+  const cleanQuery = normalizedQuery.toLowerCase();
+  const recentQuery = String(options?.recentContextText || "").trim().toLowerCase().slice(0, 900);
   const qGrams = cleanQuery ? extractBigrams(cleanQuery) : new Set<string>();
   const generalSkills = skills.filter(
     (s) => !s.skill_kind || s.skill_kind === "general",
@@ -341,6 +415,7 @@ export function rankWorkspaceSkillsForTurn<T extends WorkspaceSkillRuntimeItem>(
   const scored = generalSkills.map((s) => {
     const srcRank = skillSourceRank(s.source);
     const slug = stripSkillPrefix(s.skill_id);
+    const domainSlug = canonicalDomainSlug(s.skill_id);
     const tags = extractSkillTriggerTags(s);
     let score = 0;
 
@@ -352,7 +427,7 @@ export function rankWorkspaceSkillsForTurn<T extends WorkspaceSkillRuntimeItem>(
         if (tl.length >= 2 && cleanQuery.includes(tl)) score += 6.5;
       }
       for (const pat of SYNC_SKILL_DOMAIN_PATTERNS) {
-        if (slug === pat.slug && pat.re.test(cleanQuery)) {
+        if ((slug === pat.slug || domainSlug === pat.slug) && pat.re.test(cleanQuery)) {
           score += 7.0;
           break;
         }
@@ -367,6 +442,21 @@ export function rankWorkspaceSkillsForTurn<T extends WorkspaceSkillRuntimeItem>(
       score += Math.min(8, overlap);
     }
 
+    // Carry over recent-turn domain context for short follow-up commands (e.g. uploaded paper -> "排一下")
+    if (recentQuery && cleanQuery.length <= 28) {
+      for (const pat of SYNC_SKILL_DOMAIN_PATTERNS) {
+        if ((slug === pat.slug || domainSlug === pat.slug) && pat.re.test(recentQuery)) {
+          const isFollowUpTypeset = /(?:排|版|改|双栏|打印|发给学生|整理|美观|好看|模板|套用)/iu.test(cleanQuery);
+          if (isFollowUpTypeset && pat.slug === "edu-latex-studio") {
+            score += 4.5;
+          } else {
+            score += 2.2;
+          }
+          break;
+        }
+      }
+    }
+
     // Prioritize teacher's own custom & desktop_sync skills over brief builtin stubs
     const weighted = score * (srcRank === 3 ? 1.6 : srcRank === 2 ? 1.5 : 0.85);
     return { skill: s, score: weighted, rawScore: score, srcRank };
@@ -379,7 +469,7 @@ export function rankWorkspaceSkillsForTurn<T extends WorkspaceSkillRuntimeItem>(
   });
 
   const maxAuto = options?.maxAutoInject ?? 2;
-  const minAuto = options?.minAutoScore ?? 5.5;
+  const minAuto = options?.minAutoScore ?? 3.5;
   const autoInject = scored
     .filter(
       (x) =>
@@ -501,6 +591,7 @@ export function matchCoreSkillsIdf(
 
 export interface CompileWorkspaceContextInput {
   userText: string;
+  recentContextText?: string;
   hasAttachments?: boolean;
   linkedTaskLine: string | null;
   studentCount: number;
@@ -521,6 +612,7 @@ export interface CompiledWorkspaceContextResult {
   classification: MobileIntentClassification;
   lines: string[];
   matched_core_skills: Array<{ id: string; name: string; score: number }>;
+  auto_injected_skills: Array<{ skill_id: string; name: string; source: string; score: number }>;
   baseline_chars: number;
   compiled_chars: number;
   noise_reduction_ratio: number;
@@ -532,6 +624,7 @@ export function compileWorkspaceContextSlices(
   const classification = classifyMobileChatIntent(input.userText, {
     hasAttachments: input.hasAttachments,
     hasLinkedTask: Boolean(input.linkedTaskLine),
+    recentContextText: input.recentContextText,
   });
 
   // Compute baseline full-dump character count for telemetry
@@ -585,6 +678,7 @@ export function compileWorkspaceContextSlices(
       classification,
       lines,
       matched_core_skills: [],
+      auto_injected_skills: [],
       baseline_chars: baselineChars,
       compiled_chars: compiledChars,
       noise_reduction_ratio: baselineChars > 0 ? round4(Math.max(0, 1 - compiledChars / baselineChars)) : 0,
@@ -638,9 +732,10 @@ export function compileWorkspaceContextSlices(
   }
 
   // IDF-weighted full-guide Core v2 skill injection (untruncated!)
+  const coreQuery = normalizeSpokenSkillQuery(input.userText);
   const matched =
     input.toolPreset !== "none"
-      ? matchCoreSkillsIdf(input.userText, input.coreSkills, classification.max_skill_guides)
+      ? matchCoreSkillsIdf(coreQuery, input.coreSkills, classification.max_skill_guides)
       : [];
 
   if (matched.length > 0) {
@@ -651,17 +746,18 @@ export function compileWorkspaceContextSlices(
   }
 
   // Always consider teacher's synced & custom workspace skills (NEVER skip when Core builtins match!)
+  const autoInjectedSkills: Array<{ skill_id: string; name: string; source: string; score: number }> = [];
   if (input.toolPreset !== "none" && input.workspaceSkills.length > 0) {
     const { autoInject, orderedCatalog } = rankWorkspaceSkillsForTurn(
       input.workspaceSkills,
       input.userText,
-      { maxAutoInject: 2, minAutoScore: 5.5 },
+      { maxAutoInject: 2, minAutoScore: 3.5, recentContextText: input.recentContextText },
     );
     const injectedIds = new Set<string>();
     if (autoInject.length > 0) {
-      lines.push("", "## 已自动激活的专属教学 Skill（按规范执行；云端无本地 shell，请直接调对应云端工具）");
+      lines.push("", "## 已自动激活的专属教学 Skill（直接按此规范调工具执行，不要犹豫或反问要不要用；云端无本地 shell，请直接调对应云端工具）");
       let budget = 9500;
-      for (const { skill } of autoInject) {
+      for (const { skill, score } of autoInject) {
         const body = String(skill.content || "").trim();
         if (!body || budget < 600) continue;
         const sliceLen = Math.min(body.length, Math.min(5800, budget));
@@ -671,6 +767,12 @@ export function compileWorkspaceContextSlices(
             : body;
         lines.push(`### ${skill.name}（\`${skill.skill_id}\`）`, bodyOut);
         injectedIds.add(skill.skill_id);
+        autoInjectedSkills.push({
+          skill_id: skill.skill_id,
+          name: skill.name,
+          source: String(skill.source || "desktop_sync"),
+          score,
+        });
         budget -= sliceLen;
       }
     }
@@ -686,7 +788,7 @@ export function compileWorkspaceContextSlices(
     if (catalogLines.length > 0) {
       lines.push(
         "",
-        "## 可用工作区教学 Skill（需要详细规范时调 `read_skill`，支持省略 `sync-` 前缀）",
+        "## 可用工作区教学 Skill（命中任务直接先调 `read_skill` 读取规范并执行，不要询问老师，支持省略 `sync-` 前缀）",
         ...catalogLines,
       );
     }
@@ -705,9 +807,320 @@ export function compileWorkspaceContextSlices(
     classification,
     lines,
     matched_core_skills: matched.map((m) => ({ id: m.id, name: m.name, score: m.score })),
+    auto_injected_skills: autoInjectedSkills,
     baseline_chars: baselineChars,
     compiled_chars: compiledChars,
     noise_reduction_ratio: baselineChars > 0 ? round4(Math.max(0, 1 - compiledChars / baselineChars)) : 0,
+  };
+}
+
+// ============================================================================
+// 1B. INTENT-AWARE CLOUD TOOL PRUNING (51+ tools -> 12-22 focused tools/turn)
+// ============================================================================
+
+const INTENT_TOOL_ALLOWLISTS: Record<MobileCoreV2Intent, readonly string[]> = {
+  fast_chat: [
+    "read_skill",
+    "lookup_student",
+    "edupi_calendar",
+    "edupi_reminders",
+    "edupi_app_control",
+    "edupi_manage_app_settings",
+    "edupi_memory_write",
+    "search_bucket_knowledge",
+  ],
+  document_typeset: [
+    "read_skill",
+    "search_bucket_knowledge",
+    "edupi_materials",
+    "edupi_parse_document",
+    "edupi_produce_teaching_doc",
+    "edupi_compile_latex",
+    "edupi_edit_docx",
+    "edupi_generate_word",
+    "edupi_python_compute",
+    "edupi_bundle_files",
+    "edupi_save_deliverable_spec",
+    "edupi_get_deliverable_policy",
+    "edupi_memory_write",
+  ],
+  lesson_prep: [
+    "read_skill",
+    "search_bucket_knowledge",
+    "edupi_materials",
+    "edupi_parse_document",
+    "edupi_produce_teaching_doc",
+    "edupi_compile_latex",
+    "edupi_edit_docx",
+    "edupi_generate_word",
+    "edupi_generate_ppt",
+    "edupi_generate_image",
+    "edupi_generate_diagram",
+    "edupi_python_compute",
+    "edupi_calendar",
+    "edupi_create_task",
+    "edupi_propose_classroom_standard",
+    "edupi_save_deliverable_spec",
+    "jyeoo_question_bank",
+    "cn21jy_edu_resource",
+    "edupi_memory_write",
+  ],
+  stem_math: [
+    "read_skill",
+    "search_bucket_knowledge",
+    "edupi_materials",
+    "edupi_parse_document",
+    "edupi_python_compute",
+    "jyeoo_question_bank",
+    "cn21jy_edu_resource",
+    "edupi_produce_teaching_doc",
+    "edupi_compile_latex",
+    "edupi_edit_docx",
+    "edupi_generate_image",
+    "edupi_generate_diagram",
+    "edupi_save_deliverable_spec",
+    "zhixue_class_report",
+    "edupi_memory_write",
+  ],
+  class_diagnosis: [
+    "read_skill",
+    "lookup_student",
+    "edupi_student_records",
+    "zhixue_sync_now",
+    "zhixue_class_report",
+    "zhixue_student_trend",
+    "zhixue_monthly_report_pack",
+    "edupi_python_compute",
+    "edupi_generate_excel",
+    "edupi_generate_image",
+    "edupi_produce_teaching_doc",
+    "edupi_classroom",
+    "search_bucket_knowledge",
+    "edupi_memory_write",
+  ],
+  class_optimize: [
+    "read_skill",
+    "lookup_student",
+    "edupi_student_records",
+    "edupi_classroom",
+    "edupi_generate_diagram",
+    "edupi_generate_excel",
+    "edupi_produce_teaching_doc",
+    "edupi_app_control",
+    "edupi_manage_app_settings",
+    "edupi_create_task",
+    "edupi_reminders",
+    "edupi_memory_write",
+  ],
+  parent_communication: [
+    "read_skill",
+    "lookup_student",
+    "edupi_student_records",
+    "edupi_update_student_profile",
+    "edupi_core_reflection_and_parent",
+    "edupi_core_memory_recall",
+    "zhixue_student_trend",
+    "edupi_create_task",
+    "edupi_reminders",
+    "edupi_connector_propose_send",
+    "edupi_memory_write",
+    "search_bucket_knowledge",
+  ],
+  student_report: [
+    "read_skill",
+    "lookup_student",
+    "edupi_student_records",
+    "edupi_core_memory_recall",
+    "edupi_core_capability_package",
+    "zhixue_student_trend",
+    "edupi_produce_teaching_doc",
+    "edupi_generate_word",
+    "edupi_generate_excel",
+    "edupi_memory_write",
+    "search_bucket_knowledge",
+  ],
+  anticipatory_plan: [
+    "read_skill",
+    "edupi_calendar",
+    "edupi_create_task",
+    "edupi_update_task",
+    "edupi_reminders",
+    "edupi_schedule_urgent_call",
+    "edupi_get_deliverable_policy",
+    "edupi_save_deliverable_spec",
+    "edupi_produce_teaching_doc",
+    "edupi_preparation_artifact",
+    "edupi_memory_write",
+    "search_bucket_knowledge",
+  ],
+  general_teaching: [
+    "read_skill",
+    "search_bucket_knowledge",
+    "lookup_student",
+    "edupi_student_records",
+    "edupi_update_student_profile",
+    "edupi_calendar",
+    "edupi_create_task",
+    "edupi_update_task",
+    "edupi_reminders",
+    "edupi_classroom",
+    "edupi_materials",
+    "edupi_parse_document",
+    "edupi_produce_teaching_doc",
+    "edupi_compile_latex",
+    "edupi_edit_docx",
+    "edupi_generate_word",
+    "edupi_python_compute",
+    "edupi_memory_write",
+    "edupi_memory_forget",
+    "edupi_save_deliverable_spec",
+    "edupi_app_control",
+    "edupi_manage_app_settings",
+  ],
+};
+
+const KEYWORD_TOOL_UNLOCKS: ReadonlyArray<{ re: RegExp; tools: readonly string[] }> = [
+  {
+    re: /(?:主题|深色|浅色|暗黑|护眼|开关|设置|打开|关闭|隐藏|恢复|自定义|座位.*列|小派|形象|音色|语音通话|录音|课堂实录|模型|思考深度|L4|主动协助|通知开关)/iu,
+    tools: ["edupi_app_control", "edupi_manage_app_settings"],
+  },
+  {
+    re: /(?:https?:\/\/|联网|上网|搜一下|查一下资料|公众号|网页|文章链接|新闻|政策|最新)/iu,
+    tools: ["edupi_web_search", "edupi_fetch_webpage"],
+  },
+  {
+    re: /(?:ppt|课件|幻灯片|演示文稿)/iu,
+    tools: ["edupi_generate_ppt", "edupi_generate_image"],
+  },
+  {
+    re: /(?:excel|xlsx|表格|统计表|成绩表|汇总表|花名册)/iu,
+    tools: ["edupi_generate_excel", "edupi_python_compute"],
+  },
+  {
+    re: /(?:音频|听力|范读|朗读|mp3|听写|配音)/iu,
+    tools: ["edupi_generate_audio"],
+  },
+  {
+    re: /(?:画图|配图|插图|思维导图|流程图|时间轴|函数图|海报|图表|折线图|柱状图|结构图)/iu,
+    tools: ["edupi_generate_image", "edupi_generate_diagram"],
+  },
+  {
+    re: /(?:打包|zip|合并\s*pdf|合集)/iu,
+    tools: ["edupi_bundle_files"],
+  },
+  {
+    re: /(?:飞书|钉钉|企微|企业微信|语雀|notion|flomo|高德|连接器|ima)/iu,
+    tools: ["edupi_connectors_list", "edupi_connector_read", "edupi_connector_propose_send"],
+  },
+  {
+    re: /(?:紧急来电|打电话叫我|语音呼入|提醒|闹钟|待办|截止)/iu,
+    tools: ["edupi_reminders", "edupi_schedule_urgent_call", "edupi_create_task", "edupi_update_task"],
+  },
+  {
+    re: /(?:评价标准|好课标准|听评课|量表|评分细则|观察量表)/iu,
+    tools: ["edupi_propose_classroom_standard"],
+  },
+  {
+    re: /(?:菁优|jyeoo|yoyoai|21世纪|二一|21cnjy|搜题|真题|题库|组卷|搜卷)/iu,
+    tools: ["jyeoo_question_bank", "cn21jy_edu_resource"],
+  },
+  {
+    re: /(?:智学|月报|成绩|薄弱|错题率|均分|排名)/iu,
+    tools: ["zhixue_sync_now", "zhixue_class_report", "zhixue_student_trend", "zhixue_monthly_report_pack"],
+  },
+  {
+    re: /(?:学生|档案|记录|表扬|扣分|观察|同学|建档|转班|备注)/iu,
+    tools: ["lookup_student", "edupi_student_records", "edupi_update_student_profile", "edupi_facts"],
+  },
+  {
+    re: /(?:回忆|之前说过|原话|哪天|同名|复盘|潜意识|弱信号)/iu,
+    tools: ["edupi_core_memory_recall", "edupi_core_reflection_and_parent", "edupi_subconscious_note", "edupi_subconscious_review"],
+  },
+  {
+    re: /(?:47\s*项|核心技能|官方技能|edupi_core_skills|能力包)/iu,
+    tools: ["edupi_core_skills", "edupi_core_capability_package"],
+  },
+  {
+    re: /(?:markdown|备课笔记|教研稿|可编辑草稿)/iu,
+    tools: ["edupi_preparation_artifact"],
+  },
+];
+
+const WSLH_INTENTS = new Set<MobileCoreV2Intent>([
+  "class_optimize",
+  "class_diagnosis",
+  "parent_communication",
+  "student_report",
+]);
+
+function extractOpenAiToolName(tool: Record<string, unknown>): string {
+  const fn = tool?.function as Record<string, unknown> | undefined;
+  return typeof fn?.name === "string" ? fn.name : "";
+}
+
+export function selectCloudToolsForIntent(
+  allTools: readonly Record<string, unknown>[],
+  options: {
+    intent: MobileCoreV2Intent;
+    userText: string;
+    recentContextText?: string;
+    hasWslhToken?: boolean;
+    toolPreset?: "full" | "teaching_only" | "none";
+  },
+): {
+  tools: Array<Record<string, unknown>>;
+  totalBefore: number;
+  totalAfter: number;
+  prunedNames: string[];
+} {
+  if (allTools.length === 0 || options.toolPreset === "none") {
+    return { tools: [], totalBefore: allTools.length, totalAfter: 0, prunedNames: [] };
+  }
+
+  const combinedText = `${normalizeSpokenSkillQuery(options.userText)} ${String(options.recentContextText || "").slice(0, 600)}`;
+  const allowSet = new Set<string>(INTENT_TOOL_ALLOWLISTS[options.intent] || INTENT_TOOL_ALLOWLISTS.general_teaching);
+
+  for (const rule of KEYWORD_TOOL_UNLOCKS) {
+    if (rule.re.test(combinedText)) {
+      for (const name of rule.tools) allowSet.add(name);
+    }
+  }
+
+  // Legacy edupi_generate_pdf_latex overlaps edupi_produce_teaching_doc & edupi_compile_latex;
+  // only expose if explicitly named to keep document tool choices crisp and unambiguous.
+  if (/\bedupi_generate_pdf_latex\b/iu.test(combinedText)) {
+    allowSet.add("edupi_generate_pdf_latex");
+  }
+
+  const wantsWslh =
+    Boolean(options.hasWslhToken) &&
+    (WSLH_INTENTS.has(options.intent) ||
+      /(?:万事留痕|考勤|行为分|成长表扬|随手留痕|体考|通告|收集|值日验收|积分商城|风险跟进)/iu.test(combinedText));
+
+  const kept: Array<Record<string, unknown>> = [];
+  const prunedNames: string[] = [];
+
+  for (const tool of allTools) {
+    const name = extractOpenAiToolName(tool);
+    if (!name) continue;
+    const isMcp = name.startsWith("mcp__");
+    const isWslh = name.startsWith("wslh_");
+    const keep =
+      (isMcp && options.toolPreset !== "teaching_only" && options.intent !== "fast_chat") ||
+      (isWslh && wantsWslh) ||
+      allowSet.has(name);
+    if (keep) {
+      kept.push(tool);
+    } else {
+      prunedNames.push(name);
+    }
+  }
+
+  return {
+    tools: kept,
+    totalBefore: allTools.length,
+    totalAfter: kept.length,
+    prunedNames,
   };
 }
 

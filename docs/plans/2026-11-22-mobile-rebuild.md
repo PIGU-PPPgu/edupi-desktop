@@ -2269,6 +2269,33 @@
   - TestFlight `1.0.0 (73)` 已进入 App Store Connect 处理队列，待处理完成后在实体 iPhone 覆盖安装复核：① 对话页快速切会话零 Realtime 报错；② 家长谈话速览一键导出并分享 A4 PDF；③ 弱网暂存恢复联网后的自动补传提示与队列单条重试/复制。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
+### M87（A+B+C）：Agent Skill 果断执行与工具按意图裁剪 × WorkClaw 稳态自愈 × 手机端透明技能徽章（2026-12-10）
+- **状态**：**服务端全部变更（含 Core `288ef936`）已同步部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 39/39 `.ts` 文件 SHA-256 一致，Edge 容器已启用 `768 MiB` 内存上限与 `unless-stopped` 自动重启策略），`79/79` 本地 Node 单测、`8/8` Python 单测、39 个 Edge 文件语法校验与移动端 `tsc`/`eslint` 0 警告全绿；iOS `1.0.0 (74)` 已完成签名归档与包体校验（`237M`），但 TestFlight 上传因 Xcode Apple ID 登录态失效（Team `BY3XZG2839`：`Failed to Use Accounts`）记为外部阻塞，尚未上传与登记 `edupi.app_releases`**。
+- **改动清单（零 DB 迁移）**：
+  - **M87-A 云端与桌面端 Skill 果断执行重构（`core-v2-engine.ts`、`harness.ts`、`index.ts`、`lib/edupi-teacher-context-prompt.ts`、`lib/edupi-teacher-context-prompt.test.mjs`、`m87-skill-routing-and-pruning.test.mjs`）**：
+    - 修复 `classifyMobileChatIntent` 短口语指令误落 `fast_chat` 导致全部 Skill 与上下文被裁空的问题，并接入前 2 轮上下文 `recentContextText`（上一轮发了试卷/素材，本轮回「排个版 / 拍个版 / 排一下 / 做双栏」自动路由至 `document_typeset`）。
+    - 新增 `normalizeSpokenSkillQuery` 与 8 项同步领域 Skill 自动触发规则（`edu-latex-studio`、`duty-roster`、`smart-seat-grouping`、`student-comments`、`parent-meeting-outline`、`points-reward-system`、`parent-communication`、`student-analytics`），自动激活门槛由 `5.5` 下调至 `3.5`。
+    - 新增 `selectCloudToolsForIntent`，每轮工具数由 51–87 个按意图精简至 12–22 个并隐藏冗余旧工具 `edupi_generate_pdf_latex`（保留关键词动态放行与全部 HTTP MCP 工具），同步改写云端与桌面端 `<edupi_skill_execution_policy>` 系统提示词为「命中 Skill/模板或明确动作直接先交第一版成品，末尾附 1 句微调提示」。
+  - **M87-B 运维稳态加固（`scripts/edupi-local-perception-feeder.py`、`scripts/edupi-workclaw-health.py`）**：
+    - 定位 LaunchAgent 下 `zhixue_cloud_heal=exception` 系 WorkClaw SSH 偶发超过 25s 短超时，将自愈与推送超时放宽至 `45s`/`50s`、区分 `ssh_timeout` 与异常类型并增加单次重试；自愈成功当轮即刷新心跳状态。
+    - `edupi-workclaw-health.py` 默认超时提至 `40s`（优雅捕获超时无 traceback），新增 `parse_mem_mib` 与 `evaluate_edge_runtime_guard` 巡检 Edge 内存水位、限额与重启策略；已在 WorkClaw 对 `supabase_edge_runtime_edupi-desktop` 生效 `docker update --memory 768m --memory-swap 1536m --restart unless-stopped`。
+  - **M87-C 手机端透明 Skill 徽章与版本升版（`mobile/src/ui/ThinkingMorphCard.tsx`、`mobile/app.json`、`mobile/src/utils/releaseNotes.ts`）**：
+    - 服务端在 `edupi-thinking` JSON 中上报向后兼容的 `activeSkills` 数组，并在首步思考记录写入 `已按《xxx》执行`（动态调用 `read_skill` 时同步追加）；手机端 `ThinkingMorphCard` 在收起与展开状态均渲染「已按《xxx》执行」徽章。
+    - 更新 `mobile/app.json`（`buildNumber: "73" -> "74"`）与 `releaseNotes.ts`（Build 74 3 条更新说明与兜底 `74`）。
+- **验证证据（2026-12-10，基线 `c5eda330`，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node **`79/79`** 通过（含 `m87-skill-routing-and-pruning.test.mjs` 16 条自然口语与错别字、多轮继承、56→14 工具裁剪与双端结构守护）；39 个 Edge `.ts` `transpileModule` `0` 错误；Python 8 项断言通过；移动端 `npx tsc --noEmit` `0` 错误，`ThinkingMorphCard.tsx` 与 `releaseNotes.ts` `eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 零漂移部署、内存稳态与隔离 QA 核验**：
+    - 4 个变更 Edge 文件（含 Core `288ef936`）部署并重启生效（`EDGE_HTTP=401`）；`edupi-workclaw-health.py --check-edge-drift` 返回 `[OK]`（`Edge Drift: OK (all 39 *.ts SHA-256 identical)`、`Edge Guard: mem=200.5 MiB (warn=550 MiB, limit=768 MiB, restart=unless-stopped) -> OK`、`RLS=80/80`、`client_errors_24h=0`、3 项服务 `active`）。
+    - 隔离 QA 账号实测：`GET ?mode=core_catalog` 返回 `200`（`288ef9369676`）、跨租户 `POST send_message` 返回 `403`、无 BYOK 密钥新空间返回 `402 byok_required`、清理后主库零残留基线完全一致（`0|3|55|17|5|17|85|80|80`）。
+  - **iOS `1.0.0 (74)` 归档校验与局部阻塞记录**：
+    - `expo prebuild --platform ios --clean` → `xcodebuild archive` → `** ARCHIVE SUCCEEDED **`（`237M`）；`EduPi.app` / `EduPiShare.appex` / `EduPiWidget.appex` 均为 `1.0.0 (74)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,549,385` 字节）命中 `activeSkills`、`skillBadgePill`、`skillBadgeRow` 与中文符号 `已按《`、`口语与错别字直达排版`、`对话卡片透明展示`。
+    - `xcodebuild -exportArchive` 报 `Failed to Use Accounts`（Xcode 中 Team `BY3XZG2839` 的 Apple ID 登录态失效），未上传亦未登记 `edupi.app_releases`。
+    - **产物清理与临时保留登记**：已核验 `git ls-files mobile/ios = 0` 并删除 `mobile/ios/`（释放 **`701 MB`**）与 `scripts/__pycache__/`，根分区可用 `570Gi`。按账本规则暂保留已验签归档 `/tmp/edupi-tf-archive-b74/`（`237 MB`，含 `EduPi-b74.xcarchive` 与 `ExportOptions.plist`），用途为刷新 Xcode Apple ID 登录后直接秒传 Build 74 免去重编译；清理条件为 Build 74 上传成功并登记 `edupi.app_releases` 后立即整目录删除。
+- **未验证条件（明确边界）**：
+  - **外部阻塞（TestFlight 上传）**：待本机在 `Xcode → Settings → Accounts` 重新登录 Team `BY3XZG2839` Apple ID 后，执行 `xcodebuild -exportArchive` 上传已验签的 `1.0.0 (74)` 归档、登记 `edupi.app_releases` 并删除 `/tmp/edupi-tf-archive-b74/`。
+  - **实体 iPhone 真机复核**：待 Build 74 上传并处理完成后，需在实体 iPhone 上用真实账号实测：① 直接发「帮我拍个版 / 排个版」及上轮发文件下轮回「排一下」时模型首轮果断调用工具出成品；② 聊天气泡思考条收起与展开状态正确展示「已按《xxx》执行」徽章。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
 
 
 
