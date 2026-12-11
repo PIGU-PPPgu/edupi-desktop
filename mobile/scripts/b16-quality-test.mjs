@@ -253,8 +253,8 @@ test('iOS notification plugin, custom edupi-chime.wav sound, and unified 48h sch
   assert.equal(notifPlanner.resolveNotificationSoundValue('default'), 'default');
   assert.equal(notifPlanner.resolveNotificationSoundValue('silent'), false);
 
-  // Plan notifications at Wed 2026-11-25 07:30 local time
-  const now = new Date(2026, 10, 25, 7, 30, 0, 0);
+  // Plan notifications at Wed 2026-11-25 07:35 local time (M89 Agent-Driven Single-Track)
+  const now = new Date(2026, 10, 25, 7, 35, 0, 0);
   const nowMs = now.getTime();
   const planned = notifPlanner.planUpcomingSystemNotifications({
     nowMs,
@@ -262,6 +262,7 @@ test('iOS notification plugin, custom edupi-chime.wav sound, and unified 48h sch
     localAlertsEnabled: true,
     quietHoursEnabled: true,
     canTeachSubject: true,
+    apnsActive: false,
     opportunities: [
       {
         work_case_id: 'wc-safety',
@@ -275,9 +276,9 @@ test('iOS notification plugin, custom edupi-chime.wav sound, and unified 48h sch
         work_case_id: 'wc-quiet',
         domain: 'g2_followup',
         state: 'act_draft_ready',
-        title: '学生持续跟进 · 程天乐',
+        title: '学生持续跟进 · 某同学',
         summary: '已备跟进提纲',
-        next_wakeup_at: new Date(2026, 10, 25, 23, 15, 0, 0).toISOString(),
+        next_wakeup_at: new Date(2026, 10, 25, 11, 15, 0, 0).toISOString(),
       },
     ],
     timetable: [
@@ -288,29 +289,43 @@ test('iOS notification plugin, custom edupi-chime.wav sound, and unified 48h sch
       { task_id: 't1', title: '整理期中错题讲义', stage: 'doing', due_date: '2026-11-25' },
     ],
     reminders: [
-      { reminder_id: 'r1', title: '家长电话回访', body: '联系家长', due_at: new Date(2026, 10, 25, 11, 0, 0, 0).toISOString(), acknowledged_at: null },
+      { reminder_id: 'rem-ai-001', title: '家长电话回访', body: '联系家长', due_at: new Date(2026, 10, 25, 11, 0, 0, 0).toISOString(), acknowledged_at: null },
+      { reminder_id: 'rem-ai-night', title: '晚间自设提醒', body: '核对作业', due_at: new Date(2026, 10, 25, 23, 15, 0, 0).toISOString(), acknowledged_at: null },
+      { reminder_id: 'rem-l4-bg', title: '云端后台主动卡片', body: '不应重复本地弹窗', due_at: new Date(2026, 10, 25, 11, 30, 0, 0).toISOString(), acknowledged_at: null },
     ],
   });
 
-  // 1) Task due today at 08:30
-  assert.ok(planned.some((p) => p.identifier === 'edupi-l4-task-t1'), 'schedules due-today task');
-  // 2) Math class at 08:50 -> fires at 08:35 (15m prior); self-study slot skipped!
-  const clsAlert = planned.find((p) => p.identifier.startsWith('edupi-l4-cls-'));
-  assert.ok(clsAlert && clsAlert.title.includes('数学'), 'schedules subject class 15m prior');
-  assert.equal(new Date(clsAlert.fireAtMs).getHours(), 8);
-  assert.equal(new Date(clsAlert.fireAtMs).getMinutes(), 35);
-  assert.ok(!planned.some((p) => p.title.includes('自习')), 'skips pure supervision self-study slot');
-  // 3) Safety bypasses quiet hours at 22:30 with timeSensitive interruptionLevel
+  // 1) Hardcoded static due-task, timetable -15m, and non-safety L4 wakeup loops are GONE!
+  assert.ok(!planned.some((p) => p.identifier === 'edupi-l4-task-t1'), 'no hardcoded 08:30 task spam');
+  assert.ok(!planned.some((p) => p.identifier.startsWith('edupi-l4-cls-')), 'no hardcoded timetable -15m spam');
+  assert.ok(!planned.some((p) => p.identifier === 'edupi-l4-dyn-wc-quiet'), 'no local 2h loop for non-safety L4 opp');
+  assert.ok(!planned.some((p) => p.identifier === 'edupi-l4-rem-rem-l4-bg'), 'background proactive reminders never double-fire locally');
+  // 2) Critical safety bypasses quiet hours at 22:30 with timeSensitive interruptionLevel
   const safetyAlert = planned.find((p) => p.identifier === 'edupi-l4-dyn-wc-safety');
   assert.ok(safetyAlert && safetyAlert.interruptionLevel === 'timeSensitive');
   assert.equal(new Date(safetyAlert.fireAtMs).getHours(), 22);
-  // 4) Non-safety 23:15 alert shifts to 07:15 next morning instead of dropping!
-  const quietShifted = planned.find((p) => p.identifier === 'edupi-l4-dyn-wc-quiet');
-  assert.ok(quietShifted, 'non-safety quiet-hour alert is shifted rather than dropped');
-  assert.equal(new Date(quietShifted.fireAtMs).getHours(), 7);
-  assert.equal(new Date(quietShifted.fireAtMs).getMinutes(), 15);
-  // 5) Server reminder at 11:00 included
-  assert.ok(planned.some((p) => p.identifier === 'edupi-l4-rem-r1'), 'schedules unacked server reminder');
+  // 3) Explicit teacher-scheduled reminder at 11:00 included when APNs is inactive; 23:15 shifts to 07:35 next day
+  assert.ok(planned.some((p) => p.identifier === 'edupi-l4-rem-rem-ai-001'), 'schedules explicit teacher reminder offline');
+  const nightShifted = planned.find((p) => p.identifier === 'edupi-l4-rem-rem-ai-night');
+  assert.ok(nightShifted, 'night explicit reminder shifts cleanly out of quiet hours');
+  assert.equal(new Date(nightShifted.fireAtMs).getHours(), 7);
+  assert.equal(new Date(nightShifted.fireAtMs).getMinutes(), 35);
+  // 4) When APNs is active, server-backed explicit reminders are NOT duplicated locally!
+  const plannedWithApns = notifPlanner.planUpcomingSystemNotifications({
+    nowMs,
+    enabled: true,
+    localAlertsEnabled: true,
+    quietHoursEnabled: true,
+    canTeachSubject: true,
+    apnsActive: true,
+    opportunities: [],
+    timetable: [],
+    tasks: [],
+    reminders: [
+      { reminder_id: 'rem-ai-001', title: '家长电话回访', body: '联系家长', due_at: new Date(2026, 10, 25, 11, 0, 0, 0).toISOString(), acknowledged_at: null },
+    ],
+  });
+  assert.equal(plannedWithApns.length, 0, 'no local duplicate when APNs is active');
 });
 
 console.log(`\nALL ${passed} BUILD 16 QUALITY TESTS PASSED!`);

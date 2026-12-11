@@ -958,7 +958,7 @@ export function ProactiveAutonomySheet({
           />
           <Row
             title="动态节点与系统通知"
-            subtitle="按课表与待办准点提醒 · 含 08:10 考勤与 17:20 放学整理"
+            subtitle="仅推送你主动预约的提醒与重要变化，默认静默不刷屏"
             trailing={
               <Switch
                 value={prefs.localAlertsEnabled}

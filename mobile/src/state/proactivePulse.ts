@@ -19,7 +19,7 @@ import type {
   WslhMobileReminderItem,
   WslhRiskItem,
 } from '@/api/wslh/types';
-import { formatPeriodLabel, getTodayIso } from '@/utils/date';
+import { getTodayIso } from '@/utils/date';
 import type { NotificationSoundMode } from '@/utils/notificationScheduler';
 
 const PREFS_STORAGE_KEY = 'edupi_l4_proactive_prefs_v1';
@@ -513,19 +513,19 @@ export function buildProactivePulse(params: {
     }
   }
 
-  // 4. Urgent / Important active risks
+  // 4. Urgent active risks ONLY (avoid nagging over old non-urgent bookmarks forever)
   if (params.wslhLinked) {
     const urgentRisk = (params.wslhRisks ?? []).find(
-      (r) => r.status !== 'closed' && (r.level === 'urgent' || r.level === 'important'),
+      (r) => r.status !== 'closed' && r.level === 'urgent',
     );
     if (urgentRisk) {
       push({
         id: `wslh-risk:${urgentRisk.id || urgentRisk._id}`,
         domain: 'risk_followup',
         source: 'wslh_live',
-        urgency: urgentRisk.level === 'urgent' ? 'high' : 'medium',
+        urgency: 'high',
         icon: 'exclamationmark.shield',
-        title: `${urgentRisk.level === 'urgent' ? '紧急风险' : '重点关注'} · ${urgentRisk.studentName || urgentRisk.title}`,
+        title: `紧急风险 · ${urgentRisk.studentName || urgentRisk.title}`,
         detail: urgentRisk.reason || urgentRisk.title,
         actionLabel: '查看台账',
         actionKind: 'open_risk',
@@ -534,60 +534,7 @@ export function buildProactivePulse(params: {
     }
   }
 
-  // 5. Today's Duty not yet marked complete (homeroom role ONLY)
-  if (
-    canManageHomeroom &&
-    params.wslhLinked &&
-    params.wslhDutyToday?.configured &&
-    !params.wslhDutyToday.todayLog
-  ) {
-    const grp = params.wslhDutyToday.todayGroup?.name || params.wslhDutyToday.todayDuty?.groupName;
-    push({
-      id: `wslh-duty:${todayIso}`,
-      domain: 'attendance_duty',
-      source: 'wslh_live',
-      urgency: 'calm',
-      icon: 'checklist',
-      title: `今日值日待验收${grp ? ` · ${grp}` : ''}`,
-      detail: '放学前核对值日卫生并一键标记合格或返工。',
-      actionLabel: '去验收',
-      actionKind: 'open_duty',
-    });
-  }
-
-  // 6. EduPi Next Lesson Proactive Prep (only when teaching a subject & not already covered by Cloud L4)
-  const nextSlot = params.todayTimetable[0];
-  if (canTeachSubject && nextSlot && !cloudHasPrep) {
-    push({
-      id: `edupi-prep:${todayIso}:${nextSlot.id}`,
-      domain: 'lesson_prep',
-      source: 'edupi',
-      urgency: 'medium',
-      icon: 'sparkles',
-      title: `课前主动准备 · ${nextSlot.subject || '今日课程'}（${formatPeriodLabel(nextSlot.period) || '下一节'}）`,
-      detail: `${nextSlot.class_name || '本班'}结合近期薄弱知识点与学情观察，可一键生成 40 分钟教案与随堂测。`,
-      actionLabel: '一键备课',
-      actionKind: 'open_chat_prompt',
-      chatPrompt: `请根据${nextSlot.class_name || '当前班级'}近期学生观察记录与薄弱点，帮我为今天${formatPeriodLabel(nextSlot.period) || ''}「${nextSlot.subject || '本节课'}」准备一份精炼的 40 分钟教案框架和 3 道分层随堂检测题（附答案）。`,
-    });
-  }
-
-  // 7. EduPi Pending Fact Spine / Task Review / Unacked Reminders
-  const totalReview = params.reviewTasks.length + params.pendingFactsCount;
-  if (totalReview > 0) {
-    push({
-      id: `edupi-review:${todayIso}`,
-      domain: 'fact_review',
-      source: 'edupi',
-      urgency: 'medium',
-      icon: 'checkmark.seal',
-      title: `${totalReview} 项教学事实与任务待确认`,
-      detail: `含 ${params.pendingFactsCount} 条候选学生观察与 ${params.reviewTasks.length} 项待审核任务。`,
-      actionLabel: '去确认',
-      actionKind: 'open_review',
-    });
-  }
-
+  // 5. Unacknowledged explicit / Agent reminders
   if (params.unackedReminders.length > 0) {
     const first = params.unackedReminders[0];
     push({
@@ -603,7 +550,8 @@ export function buildProactivePulse(params: {
     });
   }
 
-  // 8. Near-term / Due-today EduPi task (skip ancient overdue > 7 days and tasks already covered by Cloud L4)
+  // 6. Due-today EduPi task ONLY (never fabricate client-side lesson-prep/duty/fact-review boilerplate when Cloud Agent chose silence)
+  void cloudHasPrep;
   const dueTask = params.pendingTasks.find((t) => {
     if (!t.due_date || cloudTaskIds.has(t.task_id)) return false;
     return t.due_date === todayIso;

@@ -220,6 +220,12 @@ import {
   saveClassroomTeacherProfileMeta,
 } from "./classroom-adaptive.ts";
 import {
+  getProactiveBeijingParts,
+  isExplicitUserScheduledReminder,
+  isProactiveQuietWindow,
+  recordProactiveFeedbackOutcome,
+} from "./agent-proactive-engine.ts";
+import {
   applyL4InsightFeedback,
   applyL4OpportunityFeedback,
   getBeijingNowParts,
@@ -4067,7 +4073,12 @@ async function syncZhixueHomeworkChainsForWorkspace(
     }
   }
 
-  if (options?.sendPush && newlyCreatedPushes.length > 0) {
+  const zhixueQuiet = isProactiveQuietWindow(getProactiveBeijingParts(), {
+    quietHoursEnabled: true,
+    allowWeekend: false,
+    isSafety: false,
+  });
+  if (options?.sendPush && !zhixueQuiet.quiet && newlyCreatedPushes.length > 0) {
     const top = newlyCreatedPushes[0];
     await sendExpoPushBestEffort(adminDb, workspaceId, top.title, top.body, {
       route: "/homework-action",
@@ -4210,7 +4221,7 @@ async function handleServiceCronDispatchDueReminders(
 
   let query = adminDb
     .from("reminder_notifications")
-    .select("workspace_id,reminder_id,task_id,session_id,title,body,due_at")
+    .select("workspace_id,reminder_id,task_id,session_id,title,body,due_at,dedupe_key")
     .is("delivered_at", null)
     .is("acknowledged_at", null)
     .not("due_at", "is", null)
@@ -4227,6 +4238,12 @@ async function handleServiceCronDispatchDueReminders(
   }
 
   const rows = Array.isArray(dueRows) ? dueRows : [];
+  const bjNow = getProactiveBeijingParts(now.getTime());
+  const bgQuiet = isProactiveQuietWindow(bjNow, {
+    quietHoursEnabled: true,
+    allowWeekend: false,
+    isSafety: false,
+  });
   let claimed = 0;
   let pushed = 0;
   const dispatchedIds: string[] = [];
@@ -4235,6 +4252,12 @@ async function handleServiceCronDispatchDueReminders(
     const wsId = String(row.workspace_id || "");
     const remId = String(row.reminder_id || "");
     if (!wsId || !remId) continue;
+
+    // Background proactive reminders MUST obey 21:30–07:30 / weekend quiet hours;
+    // explicit teacher-scheduled reminders (ai-rem-*, task-rem:*) always fire on time!
+    if (!isExplicitUserScheduledReminder(row.dedupe_key) && bgQuiet.quiet) {
+      continue;
+    }
 
     // Atomic single-delivery claim (prevents duplicate APNs pushes on overlapping cron ticks)
     const { data: claimedRows, error: claimErr } = await adminDb
@@ -5878,12 +5901,41 @@ async function handlePost(request: Request): Promise<Response> {
     const reminderId = text(body.reminder_id, 160);
     if (!reminderId) throw new ApiError(400, "invalid_request", "缺少 reminder_id");
     const ack = body.acknowledged !== false;
-    const { error } = await context.adminDb
+    const nowIso = new Date().toISOString();
+    const { data: remRow, error } = await context.adminDb
       .from("reminder_notifications")
-      .update({ acknowledged_at: ack ? new Date().toISOString() : null })
+      .update({ acknowledged_at: ack ? nowIso : null })
       .eq("workspace_id", context.workspaceId)
-      .eq("reminder_id", reminderId);
+      .eq("reminder_id", reminderId)
+      .select("reminder_id,task_id,dedupe_key")
+      .maybeSingle();
     if (error) throw new ApiError(503, "reminder_unavailable", "更新提醒状态失败");
+    if (ack && remRow) {
+      const dedupeKey = String(remRow.dedupe_key || "");
+      const legacyCaseMatch = /^l4-v2:(l4-opp-[a-f0-9]+):/i.exec(dedupeKey);
+      const linkedCaseId = legacyCaseMatch?.[1] || null;
+      if (linkedCaseId) {
+        await context.adminDb
+          .from("work_cases")
+          .update({ current_state: "resolved", updated_at: nowIso })
+          .eq("workspace_id", context.workspaceId)
+          .eq("work_case_id", linkedCaseId);
+      } else if (remRow.task_id) {
+        await context.adminDb
+          .from("work_cases")
+          .update({ current_state: "resolved", updated_at: nowIso })
+          .eq("workspace_id", context.workspaceId)
+          .eq("task_id", remRow.task_id)
+          .like("work_case_id", "l4-opp-%");
+      }
+      await recordProactiveFeedbackOutcome({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        workCaseId: linkedCaseId,
+        topicKey: remRow.task_id ? `task:${remRow.task_id}` : null,
+        outcome: "acknowledged",
+      }).catch(() => {});
+    }
     return json({ ok: true, reminder_id: reminderId, acknowledged: ack, external_send: false });
   }
 
@@ -5894,21 +5946,54 @@ async function handlePost(request: Request): Promise<Response> {
       .update({ acknowledged_at: nowIso })
       .eq("workspace_id", context.workspaceId)
       .is("acknowledged_at", null)
-      .select("reminder_id");
+      .select("reminder_id,task_id,dedupe_key");
     if (error) throw new ApiError(503, "reminder_unavailable", "批量标记已读失败");
-    const count = Array.isArray(data) ? data.length : 0;
+    const rowsAcked = Array.isArray(data) ? data : [];
+    if (rowsAcked.length > 0) {
+      // Close any active L4/proactive work_cases that were surfaced so they don't resurface locally
+      await context.adminDb
+        .from("work_cases")
+        .update({ current_state: "resolved", updated_at: nowIso })
+        .eq("workspace_id", context.workspaceId)
+        .like("work_case_id", "l4-opp-%")
+        .in("current_state", ["act_draft_ready", "escalated", "ask"]);
+    }
+    const count = rowsAcked.length;
     return json({ ok: true, count, acknowledged_at: nowIso, external_send: false });
   }
 
   if (action === "delete_reminder") {
     const reminderId = text(body.reminder_id, 160);
     if (!reminderId) throw new ApiError(400, "invalid_request", "缺少 reminder_id");
+    const { data: existingRem } = await context.adminDb
+      .from("reminder_notifications")
+      .select("task_id,dedupe_key")
+      .eq("workspace_id", context.workspaceId)
+      .eq("reminder_id", reminderId)
+      .maybeSingle();
     const { error } = await context.adminDb
       .from("reminder_notifications")
       .delete()
       .eq("workspace_id", context.workspaceId)
       .eq("reminder_id", reminderId);
     if (error) throw new ApiError(503, "reminder_unavailable", "删除提醒失败");
+    if (existingRem) {
+      const legacyCaseMatch = /^l4-v2:(l4-opp-[a-f0-9]+):/i.exec(String(existingRem.dedupe_key || ""));
+      if (legacyCaseMatch?.[1]) {
+        await context.adminDb
+          .from("work_cases")
+          .update({ current_state: "dismissed", updated_at: new Date().toISOString() })
+          .eq("workspace_id", context.workspaceId)
+          .eq("work_case_id", legacyCaseMatch[1]);
+      }
+      await recordProactiveFeedbackOutcome({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        workCaseId: legacyCaseMatch?.[1] || null,
+        topicKey: existingRem.task_id ? `task:${existingRem.task_id}` : null,
+        outcome: "dismissed",
+      }).catch(() => {});
+    }
     return json({ ok: true, reminder_id: reminderId, deleted: true, external_send: false });
   }
 

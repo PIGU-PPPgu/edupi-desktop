@@ -46,6 +46,10 @@ import {
   setCoreUsageConsent,
 } from "./core-parity.ts";
 import {
+  recordProactiveFeedbackOutcome,
+  updateProactiveTeacherPreferences,
+} from "./agent-proactive-engine.ts";
+import {
   readL4Policy,
   saveL4Policy,
 } from "./l4-engine.ts";
@@ -1523,15 +1527,31 @@ export function buildCloudToolsForTurn(params: {
       type: "function",
       function: {
         name: "edupi_reminders",
-        description: "查看待办提醒列表或安排一条新的任务提醒。",
+        description:
+          "管理提醒与主动推送偏好：查看/安排定时提醒，或按老师要求设置免打扰对象（如某位学生/某类旧事不再重复提醒）、增删主动提醒规则。",
         parameters: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["list", "schedule"] },
+            action: {
+              type: "string",
+              enum: [
+                "list",
+                "schedule",
+                "list_rules",
+                "add_rule",
+                "remove_rule",
+                "mute_entity",
+                "unmute_entity",
+              ],
+            },
             task_id: { type: "string" },
             title: { type: "string" },
             body: { type: "string" },
             due_at: { type: "string" },
+            rule: { type: "string", description: "老师自然语言主动提醒偏好规则（如：只在有新截止任务或考试时提醒）" },
+            target: { type: "string", description: "要免打扰或恢复提醒的学生姓名或事项关键词" },
+            reason: { type: "string", description: "设置免打扰的原因" },
+            days: { type: "number", description: "可选免打扰天数（省略则长期免打扰直到恢复）" },
           },
           required: ["action"],
         },
@@ -3552,7 +3572,7 @@ export async function executeHarnessTool(params: {
     return JSON.stringify({ ok: true, materials: data || [] });
   }
 
-  // 14. Reminders
+  // 14. Reminders & Proactive Agent Self-Governance Rules
   if (name === "edupi_reminders") {
     const action = String(args.action || "list");
     if (action === "list") {
@@ -3580,6 +3600,25 @@ export async function executeHarnessTool(params: {
       });
       if (error) return JSON.stringify({ ok: false, error: error.message });
       return JSON.stringify({ ok: true, reminder_id: reminderId, title });
+    }
+    if (
+      action === "list_rules" ||
+      action === "add_rule" ||
+      action === "remove_rule" ||
+      action === "mute_entity" ||
+      action === "unmute_entity"
+    ) {
+      const op = action === "list_rules" ? "list" : action;
+      const res = await updateProactiveTeacherPreferences({
+        adminDb,
+        workspaceId,
+        op,
+        rule: typeof args.rule === "string" ? args.rule : undefined,
+        target: typeof args.target === "string" ? args.target : undefined,
+        reason: typeof args.reason === "string" ? args.reason : undefined,
+        days: typeof args.days === "number" ? args.days : null,
+      });
+      return JSON.stringify({ ...res, invalidate_scopes: ["reminders", "l4"] });
     }
   }
 
@@ -5743,7 +5782,13 @@ export async function executeHarnessTool(params: {
           .eq("workspace_id", workspaceId)
           .is("acknowledged_at", null);
         if (error) return JSON.stringify({ ok: false, error: error.message });
-        return JSON.stringify({ ok: true, acknowledged_all: true, invalidate_scopes: ["reminders"] });
+        await adminDb
+          .from("work_cases")
+          .update({ current_state: "resolved", updated_at: nowIso })
+          .eq("workspace_id", workspaceId)
+          .like("work_case_id", "l4-opp-%")
+          .in("current_state", ["act_draft_ready", "escalated", "ask"]);
+        return JSON.stringify({ ok: true, acknowledged_all: true, invalidate_scopes: ["reminders", "l4"] });
       }
       if (sub === "ack" || sub === "delete") {
         if (!qLower) return JSON.stringify({ ok: false, error: "请明确提供要操作的提醒标题或 ID" });
@@ -5756,11 +5801,11 @@ export async function executeHarnessTool(params: {
         }
         const { data: rows } = await adminDb
           .from("reminder_notifications")
-          .select("reminder_id, title")
+          .select("reminder_id, title, task_id, dedupe_key")
           .eq("workspace_id", workspaceId)
           .limit(30);
         const match = (rows || []).find(
-          (r: { reminder_id: string; title: string }) =>
+          (r: { reminder_id: string; title: string; task_id?: string | null; dedupe_key?: string | null }) =>
             r.reminder_id.toLowerCase() === qLower || (r.title || "").toLowerCase().includes(qLower),
         );
         if (!match) return JSON.stringify({ ok: false, error: `未找到提醒「${args.target_id_or_name}」` });
@@ -5779,7 +5824,22 @@ export async function executeHarnessTool(params: {
             .eq("reminder_id", match.reminder_id);
           if (error) return JSON.stringify({ ok: false, error: error.message });
         }
-        return JSON.stringify({ ok: true, sub_action: sub, reminder_id: match.reminder_id, title: match.title, invalidate_scopes: ["reminders"] });
+        const legacyCaseMatch = /^l4-v2:(l4-opp-[a-f0-9]+):/i.exec(String(match.dedupe_key || ""));
+        if (legacyCaseMatch?.[1]) {
+          await adminDb
+            .from("work_cases")
+            .update({ current_state: sub === "delete" ? "dismissed" : "resolved", updated_at: nowIso })
+            .eq("workspace_id", workspaceId)
+            .eq("work_case_id", legacyCaseMatch[1]);
+        }
+        await recordProactiveFeedbackOutcome({
+          adminDb,
+          workspaceId,
+          workCaseId: legacyCaseMatch?.[1] || null,
+          topicKey: match.task_id ? `task:${match.task_id}` : null,
+          outcome: sub === "delete" ? "dismissed" : "acknowledged",
+        }).catch(() => {});
+        return JSON.stringify({ ok: true, sub_action: sub, reminder_id: match.reminder_id, title: match.title, invalidate_scopes: ["reminders", "l4"] });
       }
       return JSON.stringify({ ok: false, error: "sub_action 仅支持 list / ack / ack_all / delete" });
     }

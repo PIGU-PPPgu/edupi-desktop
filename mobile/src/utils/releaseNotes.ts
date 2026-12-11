@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 75;
+  return 76;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 76,
+    version: '1.0.0',
+    date: '2026-12-11',
+    title: '主动提醒全面切为小派 Agent 自主决策，拔除硬编码刷屏与重复闹钟',
+    summary:
+      '彻底移除了云端按自然日换键复推、旧学生记录死循环扫描，以及手机端写死的早晚定时本地闹钟和每 2 小时重复弹窗。现在由小派自主结合近 48 小时新增变化与历史打扰记忆决定是否发声，默认保持安静，并在对话里直接支持一句设置免打扰或自定义提醒规则。',
+    highlights: [
+      {
+        icon: 'sparkles',
+        title: '小派自主判断（默认静默，只推真正新变化）',
+        desc: '云端巡检全面改为 Agent 自主决策：7 天以上旧学生记录不再反复翻炒，同一主题与同一学生在冷却期内无新证据绝不重推，且严格遵守 21:30–07:30 及周末静默。',
+      },
+      {
+        icon: 'bell.slash',
+        title: '拔除手机端早晚死闹钟与双推循环',
+        desc: '自动清理历史残留的 08:10 / 17:20 每日闹钟与 2 小时循环本地提醒，主动通知统一由云端单轨触达，手机本地仅保留安全预警与离线预约兜底。',
+      },
+      {
+        icon: 'slider.horizontal.3',
+        title: '聊天一句话管住免打扰与提醒习惯',
+        desc: '直接对小派说「别再老提醒某事/某同学」或「只在我有新截止任务和考试时提醒」，立即生效并长期记住；标已读也会同步关闭关联卡片。',
+      },
+    ],
+  },
   {
     build_number: 75,
     version: '1.0.0',
