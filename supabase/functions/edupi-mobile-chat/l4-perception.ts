@@ -432,19 +432,27 @@ export async function loadSubconsciousState(adminDb: AdminDb, workspaceId: strin
   const signals: L4SubconsciousSignal[] = [];
   const insights: L4SubconsciousInsight[] = [];
 
+  const staleSignalCutoffMs = Date.now() - 21 * 86_400_000;
   for (const row of rows) {
     const mem = row.memory && typeof row.memory === "object" ? (row.memory as Record<string, unknown>) : {};
     if (mem.kind === "subconscious_signal") {
+      const lastSeenAt = String(mem.last_seen_at || row.updated_at || "");
+      const lastSeenMs = Date.parse(lastSeenAt);
+      const signalType = String(mem.signal_type || "note");
+      // Let old non-safety weak signals naturally decay after 21 days instead of haunting forever
+      if (signalType !== "safety_alert" && Number.isFinite(lastSeenMs) && lastSeenMs < staleSignalCutoffMs) {
+        continue;
+      }
       signals.push({
         memory_id: String(row.memory_id),
         content: String(row.content || ""),
-        signal_type: String(mem.signal_type || "note"),
+        signal_type: signalType,
         related: Array.isArray(mem.related) ? mem.related.map(String) : [],
         student_names: Array.isArray(mem.student_names) ? mem.student_names.map(String) : [],
         strength: Math.max(1, Number(mem.strength || 1)),
         evidence_ids: Array.isArray(mem.evidence_ids) ? mem.evidence_ids.map(String) : [],
         first_seen_at: String(mem.first_seen_at || row.created_at || ""),
-        last_seen_at: String(mem.last_seen_at || row.updated_at || ""),
+        last_seen_at: lastSeenAt,
       });
     } else if (mem.kind === "subconscious_insight") {
       const statusRaw = String(mem.status || "brewing");

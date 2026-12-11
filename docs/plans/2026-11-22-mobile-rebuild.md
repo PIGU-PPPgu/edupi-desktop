@@ -2320,6 +2320,33 @@
   - **实体 iPhone 真机复核**：TestFlight `1.0.0 (75)` 已上传 App Store Connect 并进入处理队列，安装后真机复核：① 发出带题目素材的「拍个版 / 排个版」请求时零反问直接交 PDF 且徽章同时展示 Skill 与命中的模板名；② 最新成品卡片下方点击「改 A3 双栏 / 补教师解析版 / 换 Word 可编辑版 / 记住这个版式」1 键触发对应二次微调。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
+### M89：主动提醒全面切为 Agent 自主驱动（拔除云端跨天复推、旧学生回放与 iOS 硬编码闹钟）（2026-12-11）
+- **状态**：**服务端全部变更已通过压缩管道部署上线 WorkClaw（零数据库迁移，单 SSH `--check-edge-drift` 确认 40/40 `.ts` 文件 SHA-256 一致，Edge 内存 `202.0/768 MiB`、`unless-stopped` 正常），已清理线上残留僵尸 `work_case` 与旧 8 次日预算上限；`97/97` 本地 Node 单测（M89 7/7 + M80–M88 52/52 + B16 8/8 + L4 Core 11/11 + Wslh 19/19）、40 个 Edge 文件语法校验与移动端 `tsc`/`eslint` 0 警告全绿；iOS TestFlight `EduPi 1.0.0 (76)` 已于 `2026-12-11 23:54:17 +0800` 上传成功、登记 `edupi.app_releases` 并清理 `937 MB` 临时构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M89-A 云端 Agent 自主决策主动提醒引擎（`agent-proactive-engine.ts`）**：
+    - 新建默认静默的 `runAgentProactiveCheckinForWorkspace`：只采集近 48 小时增量外部信号、临近 5 天/近 48h 更新任务、当日 4 小时内真实授课与近 7 天新学生观察（显式剔除 7 天以上陈旧学生记录），并把过去 14 天已发推送/忽略记录与老师自定义偏好一起交给 LLM Agent，在 `stay_silent`（默认）与 `notify` 之间自主判断。
+    - 底层防刷屏护栏（只拦重复，绝不替模型乱发）：去重键改为纯证据指纹 `agent-proactive:<hash>`（永久移除按自然日重置的 `:<isoDate>`）；话题级 7 天 + 对象/学生级 5 天双层冷却（无新证据不复推）；连续忽略或划掉自动 30 天静默；全天非安全推送 ≤ 2 次且间隔 ≥ 4 小时；严格执行 21:30–07:30 及周末静默；模型不可用或预算耗尽时强制静默，绝不退回硬编码数学公式裸推。
+  - **M89-B 拔除云端 L4 硬编码刷屏与跨天复推漏洞（`l4-engine.ts`、`l4-perception.ts`、`index.ts`）**：
+    - 删去 `l4-engine.ts` 中 1150 余行硬编码 6 域候选循环、僵尸 `act_draft_ready` 短路复活、按日重置 `dedupeKey` 与夜间硬编码洞察晋升；旧工作区低日预算（如 `8`）自动修复至 `120`；旧弱信号 21 天自然衰减。
+    - `index.ts` 到期推送分发器区分老师明确预约提醒（`ai-rem-*`/`task-rem:*` 准时送达）与后台主动推送（夜间与周末静默）；智学网新报告同步补齐夜间静默；`ack_reminder` / `ack_all_reminders` / `delete_reminder` 同步关闭关联 `work_case` 并写入冷却。
+  - **M89-C 对话内自定义免打扰与提醒偏好（`harness.ts`、`core-v2-engine.ts`）**：
+    - `edupi_reminders` 新增 `list_rules` / `add_rule` / `remove_rule` / `mute_entity` / `unmute_entity`，并在 `core-v2-engine.ts` 放开「免打扰/别老/别再/静默/推送」短句路由，老师聊天即可直接屏蔽特定学生或事项并定制提醒习惯。
+  - **M89-D 拔除 iOS 硬编码本地闹钟与双推循环（`notifications.ts`、`notificationScheduler.ts`、`proactivePulse.ts`、`ProactivePulseSection.tsx`、`mobile/app.json`、`releaseNotes.ts`）**：
+    - 删去 `notifications.ts` 写死的每日 08:10（早读考勤）与 17:20（放学整理）`DAILY` 本地闹钟，并在应用启动同步时主动取消历史设备上已排程的旧闹钟与受管通知。
+    - 精简 `notificationScheduler.ts`：不再排程非安全 `l4-opp` 2 小时循环弹窗、静态课前 15 分钟模板、08:30 任务模板及与云端 APNs 重复的后台提醒；APNs 在线时跳过服务器定时提醒的本地双推。
+    - 移除 `proactivePulse.ts` 中云端静默时的客户端硬编码兜底卡片，并升版至 `1.0.0 (76)` 与补充 Build 76 更新说明。
+- **验证证据（2026-12-11，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node **`97/97`** 通过（`m89-agent-proactive.test.mjs` 7/7 + `m80`–`m88` 52/52 + `b16-quality-test.mjs` 8/8 + `l4-core-test.mjs` 11/11 + `wslh-contract-test.mjs` 19/19），`0` 失败、`0` 跳过；40 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，修改文件 `eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 零漂移部署与实测**：压缩管道部署 40 个 `.ts` 文件并重启 Deno，清理线上 1 条残留僵尸 `act_draft_ready` 与 1 条旧 `dailyModelBudget=8` 配置；真实调用 `cron_l4_proactive_scan (send_push=false)` 返回 `mode=agent_proactive_v1, decision=stay_silent, model_reason=night_quiet_hours_2130_0730, daily_budget=120, created_reminders=0, pushed_devices=0`；`cron_dispatch_due_reminders (dry_run=true)` 返回 `checked=0, pushed=0`；单 SSH `edupi-workclaw-health.py --check-edge-drift` 返回 `[OK]`（`Edge Drift: OK (all 40 *.ts SHA-256 identical)`、`Edge Guard: mem=202.0 MiB (limit=768 MiB, restart=unless-stopped) -> OK`、`RLS=80/80`、`client_errors_24h=0`）。
+  - **iOS TestFlight `1.0.0 (76)` 打包、上传、登记与清理（2026-12-11 23:54:17 +0800）**：
+    - `expo prebuild --platform ios --clean` → `xcodebuild archive` → `** ARCHIVE SUCCEEDED **`；3 个目标 plist 均为 `1.0.0 (76)`；`codesign --verify --deep --strict` 通过；`main.jsbundle`（`8,549,797` 字节）命中 `isExplicitTeacherReminderRecord`、`apnsActive` 及 Build 76 中文文案且确认旧 08:10/17:20 文案已彻底移除。
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（`2026-12-11 23:54:17 +0800`）。
+    - `edupi.app_releases` 已登记：`76 | 1.0.0 | hl=3 | 2026-12-11 15:54:17+00`。
+    - 产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`（`701 MB`）、`/tmp/edupi-tf-archive-b76/`（`236 MB`）与 `scripts/__pycache__/`，释放 **`937 MB`**，根分区可用 `560Gi`。
+- **未验证条件（明确边界）**：
+  - **实体 iPhone 真机复核**：TestFlight `1.0.0 (76)` 已上传 App Store Connect 并进入处理队列，安装打开一次后真机复核：① 手机不再在 08:10 / 17:20 或每隔 2 小时重复弹旧学生/旧任务本地通知；② 在聊天里说「以后别老提醒我关于某事」后，重启巡检或次日不再重复推送；③ 手动预约具体时间的提醒仍能准点通过 APNs 收到。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
 
 
 

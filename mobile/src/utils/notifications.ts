@@ -355,10 +355,13 @@ export async function scheduleTaskReminder(params: {
 }
 
 /**
- * Unified OS notification synchronizer:
- * 1) Daily recurring 08:10 homeroom attendance + 17:20 end-of-day wrap-up
- * 2) Dynamic 48h schedule: L4 nextWakeupAt + unacked server reminders + upcoming classes (15m prior) + due tasks
- * All alerts explicitly attach the chosen iOS sound (`edupi-chime.wav` / `default` / silent).
+ * Unified OS notification synchronizer (M89 Agent-Driven Single-Track):
+ * 1) Cancels ALL legacy hardcoded local alarms (08:10 daily attendance, 17:20 daily wrap-up,
+ *    2-hour L4 wakeup loops, static timetable -15m templates, and static 08:30 task nudges).
+ * 2) Proactive reminders are now driven solely by the Cloud Proactive Agent over APNs
+ *    (silence-by-default, topic/entity cooldowns, zero calendar-rollover repeats).
+ * 3) Local OS scheduling is reserved strictly for safety alerts and explicit teacher-requested
+ *    alarms (only when APNs token is not yet registered, preventing double-buzzes).
  */
 export async function syncAllSystemNotifications(params: {
   enabled: boolean;
@@ -387,7 +390,8 @@ export async function syncAllSystemNotifications(params: {
 
     await ensureAndroidChannel(params.soundMode);
 
-    // Clear previously managed EduPi scheduled requests (leave active 3s test alerts untouched)
+    // Purge ALL legacy hardcoded daily alarms & managed schedules on every sync
+    // (leave user-triggered 3s test alerts untouched)
     const scheduled = await Notifications.getAllScheduledNotificationsAsync();
     const toCancel = scheduled.filter(
       (item) =>
@@ -407,69 +411,22 @@ export async function syncAllSystemNotifications(params: {
     }
 
     const soundVal = resolveContentSound(params.soundMode);
-    const label = params.className ? `（${params.className}）` : '';
 
-    // 1. Daily role-aware rhythm alerts (with explicit sound!)
-    if (params.wslhLinked && params.attendanceDutyEnabled && params.canManageHomeroom) {
-      await Notifications.scheduleNotificationAsync({
-        identifier: L4_MORNING_ATTENDANCE_ID,
-        content: {
-          title: `早读考勤提醒${label}`,
-          body: '点此 10 秒完成今日上午考勤点名，并核对值日生安排。',
-          sound: soundVal,
-          interruptionLevel: 'active',
-          data: {
-            kind: 'l4_homeroom',
-            route: '/(tabs)/homeroom',
-            action: 'attendance',
-          },
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DAILY,
-          hour: 8,
-          minute: 10,
-        },
-      });
-    }
-
-    if (params.riskFollowupEnabled) {
-      await Notifications.scheduleNotificationAsync({
-        identifier: L4_AFTERNOON_WRAPUP_ID,
-        content: {
-          title: params.canManageHomeroom
-            ? `放学前班务与学情整理${label}`
-            : `今日教学与学情整理${label}`,
-          body: params.canManageHomeroom
-            ? '小派已整理今日待跟进事项、未确认通知与明日课前准备建议。'
-            : '小派已整理今日学情观察、作业跟进与下节课备课草案。',
-          sound: soundVal,
-          interruptionLevel: 'active',
-          data: {
-            kind: 'l4_wrapup',
-            route: '/(tabs)',
-          },
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DAILY,
-          hour: 17,
-          minute: 20,
-        },
-      });
-    }
-
-    // 2. Algorithmic 48h dynamic alerts (L4 wakeups + server reminders + upcoming classes + due tasks)
+    // Only plan explicit teacher-requested reminders (offline fallback when APNs isn't active)
+    // and critical safety alerts — ZERO hardcoded 08:10/17:20/class/2h-loop spam!
     const planned = planUpcomingSystemNotifications({
       nowMs: Date.now(),
       enabled: params.enabled,
       localAlertsEnabled: params.localAlertsEnabled,
       quietHoursEnabled: params.quietHoursEnabled,
       canTeachSubject: params.canTeachSubject,
+      apnsActive: Boolean(lastRegisteredApnsToken),
       opportunities: params.opportunities,
       policy: params.policy,
       timetable: params.timetable,
       tasks: params.tasks,
       reminders: params.reminders,
-      maxTotal: 18,
+      maxTotal: 12,
     });
 
     for (const item of planned) {
