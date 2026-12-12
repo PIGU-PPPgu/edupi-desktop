@@ -18,6 +18,7 @@ const {
   formatL5ChainSummaryLine,
   formatL5CostLabel,
   formatL5CycleStatusNote,
+  formatL5DaemonHealthAlert,
   formatL5DeliverableCategoryLabel,
   formatL5LearnedPreferenceLabels,
   formatL5MathVerificationBadge,
@@ -1184,4 +1185,33 @@ test("formatL5ObservationBadge formats all 3 L4 self-observation states and rend
     React.createElement(EduPiL5ReadyInbox, { open: true, inbox })
   );
   assert.ok(html.includes("L4 观测 8/20 · 抵挡 88%"), "header must render compact L4 observation pill");
+});
+
+test("EduPiL5ReadyInbox surfaces daemon lastError alert with retry button and low-risk autonomy promotion hints", () => {
+  assert.equal(formatL5DaemonHealthAlert(null), null);
+  assert.equal(formatL5DaemonHealthAlert({ lastError: null, lastFailedAt: null }), null);
+
+  const budgetAlert = formatL5DaemonHealthAlert({
+    lastError: "l5_token_budget_exceeded: used 36505 + estPrompt 5081 >= cap 40000",
+    lastFailedAt: "2026-12-10T07:56:54Z",
+  });
+  assert.ok(budgetAlert?.text.includes("单轮 Token 上限"));
+
+  const inbox = sampleInbox({
+    lastError: "l5_token_budget_exceeded: used 36505 >= cap 40000",
+    lastFailedAt: "2026-12-10T07:56:54Z",
+    autonomyPromotionHints: [
+      {
+        category: "weekly_class_brief",
+        approvals: 4,
+        suggestedTier: "auto_task_low_risk",
+        reason: "近期连续采纳 4 次且 0 次略过",
+      },
+    ],
+  });
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, { open: true, inbox })
+  );
+  assert.ok(html.includes("重新预判"), "daemon health alert must render 1-click retry button");
+  assert.ok(html.includes("单轮 Token 上限"), "daemon health alert must render friendly error text");
 });

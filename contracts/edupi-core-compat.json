@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "288ef9369676135c5596a503ad663611a73edb02",
+    "core_commit": "1023dce1ee2b55e1c16f846e5749f37aae849f9b",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:debcd1ef5873febd7ddf2bc67eefab752da2160f7b1a93f5dce4367632cff522",
     "runtime_component_manifest_hash": "sha256:2e7593ef8f13fc75e01b47b840a99ef07d3a69ffa6da3a8fc9cf27ca90fddaad",
@@ -305,7 +305,8 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/500",
     "https://github.com/PIGU-PPPgu/edupi/pull/501",
     "https://github.com/PIGU-PPPgu/edupi/pull/502",
-    "https://github.com/PIGU-PPPgu/edupi/pull/503"
+    "https://github.com/PIGU-PPPgu/edupi/pull/503",
+    "https://github.com/PIGU-PPPgu/edupi/pull/505"
   ],
-  "change_note": "Pins merged Core main 288ef936 (PR #502 -> 66b244c2, PR #503 -> 288ef936, tree 8a18c716): hardens L4/L5 thinking-model resilience (strips <think>, repairs trailing commas/control newlines, catches Mastra AGENT_STREAM_ERROR/length & OpenRouter reasoning-cut empty replies with retry + deterministic fallbacks for step-1/3a/3b, raises per-turn output cap to 8192 within cycle/persistent budgets, raises core_runtime_cli_live R04 timeout ceiling to 60s); adds fail-closed administrative exam-exemption medical certificate waiver in ambient_safety_policy and deterministic social-courtesy/group-ack-chain noise silencer in anticipatory_engine; unblocks scheduled daemon cruise on fresh perception up to 3 concurrent pending packs; and upgrades parent meeting PPTX (5+ slides with 45-min spoken agenda), admin receipt-tracking Excel formulas + zero-name notice/committee checklist drafts, and tiered exam review homework drafts. desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), refreshed desktop (169 modules / 222 assets) and core-runtime (309 modules / 222 assets) component manifests."
+  "change_note": "Pins merged Core main 1023dce1 (PR #505, tree b55c8656): ships Phase 5 five-layer deep fusion for real 51-student scale across Core L5 Engine — read-only 10-store enrichment (teacher_review_state, rhythm_plan, subject_knowledge with bilingual subject-alias canonicalization, teaching/semester notes, parent_profiles, subconscious/consciousness holds, l5-proactive-workspace-v1 suppressions) with priority-slot compact context compiler, chronological offline-queue stream draining with SQLite-persisted unconsumed checkpoint across restarts, Core preferences cold-start baseline with 4D decay retrieval, soft cycle token budget degradation + active snooze/suppression enforcement across scout/denoising/step-3 selection/parent DMs, memory-snippet numeric-evidence pre-filtering before deterministic class drafts, and persisted failure surfacing + low-risk autonomy hints. desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
 }
