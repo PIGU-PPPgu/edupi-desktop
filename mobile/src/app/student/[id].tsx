@@ -29,6 +29,7 @@ import { WslhStudentManageSheet } from '@/components/WslhStudentManageSheet';
 import {
   useDashboardData,
   useDeleteStudentEventMutation,
+  useFusedStudentGraphQuery,
   usePullToRefresh,
   useStudentEventsQuery,
   useUpdateStudentProfileMutation,
@@ -116,6 +117,10 @@ export default function StudentDossierScreen() {
     enabled: Boolean(workspaceId),
     staleTime: 5 * 60_000,
     retry: false,
+  });
+  const singleFusedGraphQuery = useFusedStudentGraphQuery({
+    studentId: routeStudentId || undefined,
+    enabled: Boolean(routeStudentId),
   });
 
   const { edupiStudent, wslhStudent } = useMemo(
@@ -1000,13 +1005,14 @@ export default function StudentDossierScreen() {
               )
             ) : null}
 
-            {/* 3-Mode SVG Student Graph (Unified EduPi + Wslh Signals) */}
+            {/* 3-Mode SVG Student Graph (Unified EduPi + Zhixue + Seating/Mentor/Duty + Wslh Signals) */}
             {activeSection === 'graph' && graphStudent ? (
               <StudentGraphView
                 events={graphEvents}
                 students={students}
                 singleStudent={graphStudent}
-                loading={eventsQuery.isLoading || wslhProfileQuery.isLoading}
+                fusedGraph={singleFusedGraphQuery.data ?? null}
+                loading={eventsQuery.isLoading || wslhProfileQuery.isLoading || singleFusedGraphQuery.isLoading}
                 onSelectEvent={(ev) => {
                   if (!ev.id.startsWith('wslh-')) {
                     setInspectingEvent(ev);

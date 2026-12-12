@@ -557,8 +557,8 @@ export function buildProactiveFactSnapshot(params: {
   policy: ProactivePolicyLike;
   tasks: Array<{ task_id: string; title?: string; stage?: string; due_date?: string | null; note?: string | null; updated_at?: string | null }>;
   educationInputs: Array<{ input_id: string; input_kind?: string; payload?: Record<string, unknown> }>;
-  studentEvents: Array<{ event_id: string; kind?: string; student_labels?: string[]; topic?: string | null; summary?: string | null; observed_on?: string | null; created_at?: string | null }>;
-  inboxSignals: Array<{ signal_id: string; source_kind?: string; title?: string | null; summary?: string | null; deadline_at?: string | null; status?: string | null; created_at?: string | null; updated_at?: string | null }>;
+  studentEvents: Array<{ event_id: string; kind?: string; student_labels?: string[]; topic?: string | null; summary?: string | null; observed_on?: string | null; recorded_at?: string | null; updated_at?: string | null }>;
+  inboxSignals: Array<{ signal_id: string; source_kind?: string; title?: string | null; summary?: string | null; due_date?: string | null; due_time?: string | null; deadline_at?: string | null; status?: string | null; created_at?: string | null; updated_at?: string | null }>;
   safetySignals: Array<{ memory_id: string; content: string; student_names: string[]; evidence_ids: string[]; last_seen_at: string }>;
   recentReminders: Array<{ reminder_id: string; title?: string | null; created_at?: string | null; acknowledged_at?: string | null; dedupe_key?: string | null }>;
   workCases: Array<{ work_case_id: string; current_state?: string; work_case?: Record<string, unknown> }>;
@@ -617,6 +617,7 @@ export function buildProactiveFactSnapshot(params: {
       }
       const topicKey = `signal:${sig.signal_id}`;
       if (closedCaseKeys.has(topicKey)) continue;
+      const dueHint = sig.deadline_at || [sig.due_date, sig.due_time].filter(Boolean).join(" ").trim() || null;
       freshItems.push({
         id: sig.signal_id,
         kind: "inbox_signal",
@@ -624,10 +625,10 @@ export function buildProactiveFactSnapshot(params: {
         domain: "g3_admin",
         title: String(sig.title || "新外部同步事项").slice(0, 80),
         summary: String(sig.summary || sig.title || "").slice(0, 140),
-        time_hint: sig.deadline_at ? `截止 ${String(sig.deadline_at).slice(0, 16)}` : "48小时内新同步",
+        time_hint: dueHint ? `截止 ${String(dueHint).slice(0, 16)}` : "48小时内新同步",
         entity_keys: [sig.signal_id],
         evidence_ids: [sig.signal_id],
-        evidence_fingerprint: stableProactiveHash(`${topicKey}|${tsStr}|${sig.deadline_at || ""}`),
+        evidence_fingerprint: stableProactiveHash(`${topicKey}|${tsStr}|${dueHint || ""}`),
         observed_or_updated_at: tsStr || bj.nowIso,
       });
     }
@@ -754,8 +755,8 @@ export function buildProactiveFactSnapshot(params: {
     for (const ev of params.studentEvents) {
       const obsMs = ev.observed_on
         ? parseIsoDateMs(ev.observed_on, 12)
-        : ev.created_at
-          ? Date.parse(ev.created_at)
+        : (ev.recorded_at || ev.updated_at)
+          ? Date.parse(String(ev.recorded_at || ev.updated_at))
           : null;
       if (obsMs === null || !Number.isFinite(obsMs) || obsMs < cutoffMs) {
         staleStudentEventsOmitted += 1;
@@ -768,7 +769,7 @@ export function buildProactiveFactSnapshot(params: {
         const cur = byStudent.get(stu) || { eventIds: [], summaries: [], latestDate: "" };
         cur.eventIds.push(String(ev.event_id));
         if (cur.summaries.length < 3) cur.summaries.push(summary);
-        const dateStr = String(ev.observed_on || ev.created_at || "").slice(0, 10);
+        const dateStr = String(ev.observed_on || ev.recorded_at || ev.updated_at || "").slice(0, 10);
         if (dateStr > cur.latestDate) cur.latestDate = dateStr;
         byStudent.set(stu, cur);
       }
@@ -1264,14 +1265,14 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
       .limit(80),
     adminDb
       .from("student_events")
-      .select("event_id,kind,student_labels,topic,summary,observed_on,created_at")
+      .select("event_id,kind,student_labels,topic,summary,observed_on,recorded_at,updated_at")
       .eq("workspace_id", workspaceId)
       .is("deleted_at", null)
       .order("observed_on", { ascending: false })
       .limit(40),
     adminDb
       .from("l5_signal_inbox")
-      .select("signal_id,source_kind,title,summary,deadline_at,status,created_at,updated_at")
+      .select("signal_id,source_kind,title,summary,due_date,due_time,status,created_at,updated_at")
       .eq("workspace_id", workspaceId)
       .eq("status", "pending")
       .order("updated_at", { ascending: false })

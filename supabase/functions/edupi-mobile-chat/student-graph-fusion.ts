@@ -1,0 +1,1590 @@
+// EduPi M90: Unified Student Knowledge Graph, Relationship Graph, Coverage Radar & Passive Capture Engine
+// Zero DB migrations: fuses live `zhixue_snapshots`, `classroom_studios` (seating/buddy/avoid/duty/points/mentor),
+// `student_profiles` (error_patterns/traits/trajectory/parent_notes), `student_events`, and `classroom_recordings`.
+// Pure fusion & extraction helpers have zero Deno-only dependencies and are 100% unit-testable in Node.
+
+import {
+  evaluateL4SafetyGate,
+  matchRosterStudentsInText,
+  sanitizeSensitiveLabeling,
+  type AdminDb,
+} from "./l4-perception.ts";
+
+export type FusedGraphSource =
+  | "zhixue"
+  | "seating"
+  | "mentor"
+  | "duty"
+  | "points"
+  | "event"
+  | "profile"
+  | "recording"
+  | "grade_import";
+
+export type KnowledgeMasteryLevel = "weak" | "developing" | "solid";
+
+export type RelationshipKind =
+  | "buddy_pair"
+  | "mentor_pair"
+  | "avoid_pair"
+  | "same_desk"
+  | "study_group"
+  | "duty_team"
+  | "peer_interaction";
+
+export interface FusedKnowledgeItem {
+  id: string;
+  student_id: string;
+  student_name: string;
+  class_name: string;
+  subject: string;
+  topic: string;
+  mastery: KnowledgeMasteryLevel;
+  score_rate: number | null;
+  summary: string;
+  date: string | null;
+  source: FusedGraphSource;
+  source_label: string;
+  raw_event_id?: string | null;
+}
+
+export interface FusedRelationshipEdge {
+  id: string;
+  student_a_id: string;
+  student_a_name: string;
+  student_b_id: string;
+  student_b_name: string;
+  class_name: string;
+  relation_kind: RelationshipKind;
+  relation_label: string;
+  tone: "supportive" | "tense" | "neutral";
+  summary: string;
+  group_label?: string | null;
+  date: string | null;
+  source: FusedGraphSource;
+  source_label: string;
+  raw_event_id?: string | null;
+}
+
+export interface FusedFamilyItem {
+  id: string;
+  student_id: string;
+  student_name: string;
+  class_name: string;
+  contact_label: string;
+  summary: string;
+  date: string | null;
+  source: "parent_note" | "event";
+}
+
+export interface StudentCoverageEntry {
+  student_id: string;
+  name: string;
+  class_name: string;
+  knowledge_count: number;
+  relation_count: number;
+  observation_count: number;
+  family_count: number;
+  avg_score_rate: number | null;
+  traits: string[];
+  last_observed_at: string | null;
+  days_since_last_observation: number | null;
+  is_quiet_blindspot: boolean;
+}
+
+export interface KnowledgeTopicSummary {
+  topic: string;
+  subject: string;
+  weak_students: string[];
+  developing_students: string[];
+  solid_students: string[];
+  avg_score_rate: number | null;
+  source_count: number;
+  peer_tutor_suggestions: Array<{ tutor: string; learner: string; reason: string }>;
+}
+
+export interface ClassCoverageRadar {
+  total_students: number;
+  knowledge_covered: number;
+  relation_covered: number;
+  observation_covered: number;
+  family_covered: number;
+  blindspot_count: number;
+  source_breakdown: Record<string, number>;
+  blindspot_students: StudentCoverageEntry[];
+}
+
+export interface FusedStudentGraphPayload {
+  generated_at: string;
+  class_filter: string;
+  single_student_id: string | null;
+  knowledge_items: FusedKnowledgeItem[];
+  relationship_edges: FusedRelationshipEdge[];
+  family_items: FusedFamilyItem[];
+  topic_summaries: KnowledgeTopicSummary[];
+  coverage_radar: ClassCoverageRadar;
+  student_summaries: StudentCoverageEntry[];
+}
+
+export interface FusionStudentInput {
+  student_id: string;
+  name: string;
+  class_name?: string | null;
+  profile?: {
+    traits?: unknown;
+    error_patterns?: unknown;
+    trajectory?: unknown;
+    parent_notes?: unknown;
+  } | null;
+}
+
+export interface FusionEventInput {
+  event_id: string;
+  kind?: string | null;
+  class_name?: string | null;
+  student_ids?: string[] | null;
+  student_labels?: string[] | null;
+  topic?: string | null;
+  canonical_topic?: string | null;
+  summary?: string | null;
+  observed_on?: string | null;
+  recorded_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface FusionZhixueSnapshotInput {
+  snapshot_key?: string;
+  class_name?: string | null;
+  subject_name?: string | null;
+  month?: string | null;
+  synced_at?: string | null;
+  students_json?: Array<{
+    studentId?: string;
+    name?: string | null;
+    averageScoreRate?: number | null;
+    records?: Array<{
+      homeworkId?: string;
+      title?: string | null;
+      deployedAt?: string | null;
+      score?: number | null;
+      scoreRate?: number | null;
+      classRank?: number | null;
+    }>;
+  }> | null;
+  weak_points_json?: Array<{
+    title?: string | null;
+    topic?: string | null;
+    avgScoreRate?: number | null;
+    errorRate?: number | null;
+    lowCount?: number;
+    sampleStudents?: string[];
+  }> | null;
+}
+
+export interface FusionStudioInput {
+  kind: string;
+  class_name?: string | null;
+  updated_at?: string | null;
+  state_json?: Record<string, unknown> | null;
+}
+
+export interface FusionRecordingInput {
+  recording_id: string;
+  lesson_title?: string | null;
+  subject?: string | null;
+  class_name?: string | null;
+  recorded_at?: string | null;
+  transcript?: string | null;
+  narrative_summary?: string | null;
+  review_markdown?: string | null;
+  knowledge_points?: unknown;
+}
+
+export interface PassiveExtractedGraphRecord {
+  event_id: string;
+  kind: "learning" | "interaction" | "family";
+  student_ids: string[];
+  student_labels: string[];
+  class_name: string;
+  topic: string;
+  summary: string;
+  observed_on: string;
+  source_kind: "chat" | "recording" | "grade_import" | "quick_note";
+  source_ref: string;
+  score?: number | null;
+  is_weakness?: boolean;
+}
+
+const SOURCE_LABELS: Record<FusedGraphSource, string> = {
+  zhixue: "智学网",
+  seating: "排座",
+  mentor: "师徒结对",
+  duty: "值日分工",
+  points: "课堂积分",
+  event: "课堂观察",
+  profile: "学生档案",
+  recording: "课堂实录",
+  grade_import: "成绩表导入",
+};
+
+const RELATION_LABELS: Record<RelationshipKind, string> = {
+  buddy_pair: "互助结对",
+  mentor_pair: "师徒结对",
+  avoid_pair: "需避让同桌",
+  same_desk: "同桌",
+  study_group: "学习小组",
+  duty_team: "值日搭档",
+  peer_interaction: "同伴互动",
+};
+
+const RELATION_PRIORITY: Record<RelationshipKind, number> = {
+  avoid_pair: 100,
+  buddy_pair: 95,
+  mentor_pair: 92,
+  peer_interaction: 85,
+  same_desk: 70,
+  study_group: 45,
+  duty_team: 35,
+};
+
+export function stableGraphHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch ^ ((i * 31) & 0xff);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+export function normalizeScorePct(raw: number | null | undefined): number | null {
+  if (raw === null || raw === undefined || !Number.isFinite(raw)) return null;
+  if (raw > 0 && raw <= 1.0001) return Math.round(raw * 100);
+  return Math.max(0, Math.min(100, Math.round(raw)));
+}
+
+export function classifyMasteryFromRate(ratePct: number | null): KnowledgeMasteryLevel {
+  if (ratePct === null) return "developing";
+  if (ratePct < 65) return "weak";
+  if (ratePct >= 85) return "solid";
+  return "developing";
+}
+
+function classifyMasteryFromText(text: string): KnowledgeMasteryLevel {
+  if (/(错|薄弱|卡壳|不会|漏|未掌握|失分|缺交|下滑|偏弱|易错|混淆)/u.test(text)) {
+    return "weak";
+  }
+  if (/(全对|掌握|熟练|举一反三|稳固|突出|优秀|进步明显|满分|答对|很稳|扎实)/u.test(text)) {
+    return "solid";
+  }
+  return "developing";
+}
+
+function inferInteractionToneFromText(text: string): "supportive" | "tense" | "neutral" {
+  if (/(合作|互助|帮|带动|分享|默契|鼓励|积极|友好|师徒|结对|讲解)/u.test(text)) return "supportive";
+  if (/(冲突|争吵|分歧|打闹|矛盾|摩擦|紧张|讲话|小话|分心|避让|干扰|走神)/u.test(text)) return "tense";
+  return "neutral";
+}
+
+function inferFamilyContactLabel(note: string): string {
+  if (/母亲|妈妈|母/u.test(note)) return "母亲";
+  if (/父亲|爸爸|父/u.test(note)) return "父亲";
+  if (/爷爷|奶奶|祖父|祖母/u.test(note)) return "祖辈";
+  if (/外公|外婆|姥姥|姥爷/u.test(note)) return "外祖辈";
+  if (/家访|面谈/u.test(note)) return "家访面谈";
+  if (/微信|群/u.test(note)) return "微信沟通";
+  if (/电话|致电/u.test(note)) return "电话沟通";
+  return "家长联系";
+}
+
+function cleanTopicTitle(raw: string | null | undefined, fallback = "综合学情"): string {
+  const s = String(raw || "")
+    .replace(/^\d{1,2}月\d{1,2}日[：:\s-]*/u, "")
+    .replace(/^【[^】]+】/u, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return (s || fallback).slice(0, 36);
+}
+
+function symmetricPairKey(a: string, b: string): string {
+  return a < b ? `${a}\0${b}` : `${b}\0${a}`;
+}
+
+function classesRoughlyMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const ca = String(a || "").trim();
+  const cb = String(b || "").trim();
+  if (!ca || !cb || ca === "ALL" || cb === "ALL") return true;
+  if (ca === cb) return true;
+  const da = ca.replace(/\D+/g, "");
+  const db = cb.replace(/\D+/g, "");
+  if (da && db && (da === db || da.endsWith(db) || db.endsWith(da))) return true;
+  return false;
+}
+
+function parseIsoDateMs(raw: string | null | undefined): number | null {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  const ms = Date.parse(s.length === 10 ? `${s}T12:00:00+08:00` : s);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Pure Multi-Source Student Knowledge & Relationship Graph Fusion Engine.
+ * Guarantees strict single-student isolation when `singleStudentId` is set.
+ */
+export function buildFusedStudentGraph(params: {
+  students: FusionStudentInput[];
+  events: FusionEventInput[];
+  zhixueSnapshots: FusionZhixueSnapshotInput[];
+  studios: FusionStudioInput[];
+  recordings?: FusionRecordingInput[];
+  classFilter?: string | null;
+  singleStudentId?: string | null;
+  nowMs?: number;
+}): FusedStudentGraphPayload {
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const classFilter = String(params.classFilter || "ALL").trim() || "ALL";
+  const singleStudentId = params.singleStudentId?.trim() || null;
+
+  const allStudents = params.students.filter((s) => s.student_id && s.name?.trim());
+  const scopedStudents = singleStudentId
+    ? allStudents.filter((s) => s.student_id === singleStudentId)
+    : classFilter === "ALL"
+      ? allStudents
+      : allStudents.filter((s) => classesRoughlyMatch(s.class_name, classFilter));
+
+  const focalStudent = singleStudentId ? scopedStudents[0] || null : null;
+  const scopedIdSet = new Set(scopedStudents.map((s) => s.student_id));
+  const studentById = new Map<string, FusionStudentInput>();
+  const studentByName = new Map<string, FusionStudentInput>();
+  for (const st of allStudents) {
+    studentById.set(st.student_id, st);
+    const nm = st.name.trim();
+    // Prefer in-scope student when duplicate names exist across classes
+    if (!studentByName.has(nm) || scopedIdSet.has(st.student_id)) {
+      studentByName.set(nm, st);
+    }
+  }
+
+  const resolveStudent = (nameOrId: string | null | undefined): FusionStudentInput | null => {
+    const key = String(nameOrId || "").trim();
+    if (!key) return null;
+    return studentById.get(key) || studentByName.get(key) || null;
+  };
+
+  const knowledgeItems: FusedKnowledgeItem[] = [];
+  const knowledgeDedupe = new Set<string>();
+  const pushKnowledge = (item: FusedKnowledgeItem) => {
+    // Strict single-student isolation: NEVER leak other students' knowledge items!
+    if (singleStudentId && item.student_id !== singleStudentId) return;
+    if (!singleStudentId && classFilter !== "ALL" && !scopedIdSet.has(item.student_id)) return;
+    const key = `${item.student_id}|${item.source}|${item.topic}|${item.date || ""}|${item.summary.slice(0, 24)}`;
+    if (knowledgeDedupe.has(key)) return;
+    knowledgeDedupe.add(key);
+    knowledgeItems.push(item);
+  };
+
+  const rawEdges: FusedRelationshipEdge[] = [];
+  const edgeBestByPairKind = new Map<string, FusedRelationshipEdge>();
+  const avoidPairSet = new Set<string>();
+
+  const pushEdge = (edge: FusedRelationshipEdge) => {
+    if (!edge.student_a_name || !edge.student_b_name || edge.student_a_name === edge.student_b_name) {
+      return;
+    }
+    if (edge.relation_kind === "avoid_pair") {
+      avoidPairSet.add(symmetricPairKey(edge.student_a_name, edge.student_b_name));
+    }
+    // Single-student mode: keep ONLY direct 1-hop edges touching focal student, anchored as student_a
+    if (singleStudentId) {
+      const aMatch = edge.student_a_id === singleStudentId;
+      const bMatch = edge.student_b_id === singleStudentId;
+      if (!aMatch && !bMatch) return;
+      if (bMatch && !aMatch) {
+        edge = {
+          ...edge,
+          student_a_id: edge.student_b_id,
+          student_a_name: edge.student_b_name,
+          student_b_id: edge.student_a_id,
+          student_b_name: edge.student_a_name,
+        };
+      }
+    } else if (classFilter !== "ALL") {
+      if (!scopedIdSet.has(edge.student_a_id) && !scopedIdSet.has(edge.student_b_id)) return;
+    }
+
+    const pKey = `${symmetricPairKey(edge.student_a_name, edge.student_b_name)}|${edge.relation_kind}`;
+    const existing = edgeBestByPairKind.get(pKey);
+    if (!existing) {
+      edgeBestByPairKind.set(pKey, edge);
+      rawEdges.push(edge);
+    } else if ((edge.date || "") > (existing.date || "")) {
+      edgeBestByPairKind.set(pKey, edge);
+      const idx = rawEdges.indexOf(existing);
+      if (idx >= 0) rawEdges[idx] = edge;
+    }
+  };
+
+  const familyItems: FusedFamilyItem[] = [];
+  const familyDedupe = new Set<string>();
+  const pushFamily = (item: FusedFamilyItem) => {
+    if (singleStudentId && item.student_id !== singleStudentId) return;
+    if (!singleStudentId && classFilter !== "ALL" && !scopedIdSet.has(item.student_id)) return;
+    const key = `${item.student_id}|${item.summary.slice(0, 32)}`;
+    if (familyDedupe.has(key)) return;
+    familyDedupe.add(key);
+    familyItems.push(item);
+  };
+
+  // Track per-student coverage & latest observation timestamp
+  const avgScoreByStudentId = new Map<string, number>();
+  const manualObsCountByStudentId = new Map<string, number>();
+  const lastObsDateByStudentId = new Map<string, string>();
+  const recordStudentObsDate = (studentId: string, dateStr: string | null | undefined, countAsManual = false) => {
+    if (countAsManual) {
+      manualObsCountByStudentId.set(studentId, (manualObsCountByStudentId.get(studentId) || 0) + 1);
+    }
+    const clean = String(dateStr || "").trim().slice(0, 10);
+    if (!clean) return;
+    const prev = lastObsDateByStudentId.get(studentId) || "";
+    if (clean > prev) lastObsDateByStudentId.set(studentId, clean);
+  };
+
+  // -------------------------------------------------------------------------
+  // Source 1: Zhixue Snapshots (Zero-effort 51+ student mastery & weak points!)
+  // -------------------------------------------------------------------------
+  const sortedZhixue = [...params.zhixueSnapshots].sort((a, b) => {
+    const aRecent = a.month === "recent" ? 1 : 0;
+    const bRecent = b.month === "recent" ? 1 : 0;
+    if (aRecent !== bRecent) return bRecent - aRecent;
+    return String(b.synced_at || "").localeCompare(String(a.synced_at || ""));
+  });
+
+  for (const snap of sortedZhixue) {
+    const subject = String(snap.subject_name || "数学").trim() || "数学";
+    const syncedDate = String(snap.synced_at || "").slice(0, 10) || null;
+    const snapStudents = Array.isArray(snap.students_json) ? snap.students_json : [];
+
+    for (const zs of snapStudents) {
+      const stu = resolveStudent(zs.name);
+      if (!stu) continue;
+      const avgPct = normalizeScorePct(zs.averageScoreRate);
+      if (avgPct !== null && !avgScoreByStudentId.has(stu.student_id)) {
+        avgScoreByStudentId.set(stu.student_id, avgPct);
+      }
+      const records = Array.isArray(zs.records) ? zs.records : [];
+      // Pick up to 3 most diagnostic homework items per student (weakest + latest strong)
+      const scoredRecs = records
+        .map((r) => ({
+          title: cleanTopicTitle(r.title, `${subject}作业`),
+          rate: normalizeScorePct(r.scoreRate),
+          date: String(r.deployedAt || syncedDate || "").slice(0, 10) || null,
+          homeworkId: String(r.homeworkId || ""),
+        }))
+        .filter((r) => r.rate !== null);
+
+      if (scoredRecs.length > 0) {
+        const weakOnes = scoredRecs.filter((r) => (r.rate ?? 100) < 70).sort((a, b) => (a.rate ?? 0) - (b.rate ?? 0)).slice(0, 2);
+        const strongOne = scoredRecs.filter((r) => (r.rate ?? 0) >= 85).sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0)).slice(0, 1);
+        const picks = [...weakOnes, ...strongOne];
+        if (picks.length === 0) picks.push(scoredRecs[0]);
+
+        for (const p of picks) {
+          const mastery = classifyMasteryFromRate(p.rate);
+          pushKnowledge({
+            id: `zx:${stu.student_id}:${stableGraphHash(`${subject}|${p.homeworkId || p.title}`).slice(0, 10)}`,
+            student_id: stu.student_id,
+            student_name: stu.name.trim(),
+            class_name: stu.class_name?.trim() || String(snap.class_name || ""),
+            subject,
+            topic: p.title,
+            mastery,
+            score_rate: p.rate,
+            summary: `${subject}「${p.title}」得分率 ${p.rate}%（${mastery === "weak" ? "薄弱待补" : mastery === "solid" ? "掌握稳固" : "巩固中"}）`,
+            date: p.date,
+            source: "zhixue",
+            source_label: SOURCE_LABELS.zhixue,
+          });
+        }
+      } else if (avgPct !== null) {
+        const mastery = classifyMasteryFromRate(avgPct);
+        pushKnowledge({
+          id: `zx-avg:${stu.student_id}:${stableGraphHash(`${subject}|${snap.month || "recent"}`).slice(0, 8)}`,
+          student_id: stu.student_id,
+          student_name: stu.name.trim(),
+          class_name: stu.class_name?.trim() || String(snap.class_name || ""),
+          subject,
+          topic: `${subject}阶段综合`,
+          mastery,
+          score_rate: avgPct,
+          summary: `智学网${subject}综合得分率 ${avgPct}%（${mastery === "weak" ? "需重点补弱" : mastery === "solid" ? "表现稳固" : "稳步巩固中"}）`,
+          date: syncedDate,
+          source: "zhixue",
+          source_label: SOURCE_LABELS.zhixue,
+        });
+      }
+    }
+
+    // Class-level weak points sample students
+    const weakPts = Array.isArray(snap.weak_points_json) ? snap.weak_points_json : [];
+    for (const wp of weakPts) {
+      const topic = cleanTopicTitle(wp.topic || wp.title, `${subject}高频易错`);
+      const rate = normalizeScorePct(wp.avgScoreRate);
+      const samples = Array.isArray(wp.sampleStudents) ? wp.sampleStudents : [];
+      for (const sName of samples) {
+        const stu = resolveStudent(sName);
+        if (!stu) continue;
+        pushKnowledge({
+          id: `zx-wp:${stu.student_id}:${stableGraphHash(`${subject}|${topic}`).slice(0, 10)}`,
+          student_id: stu.student_id,
+          student_name: stu.name.trim(),
+          class_name: stu.class_name?.trim() || String(snap.class_name || ""),
+          subject,
+          topic,
+          mastery: "weak",
+          score_rate: rate,
+          summary: `智学网高频薄弱点「${topic}」失分（班级均分率 ${rate ?? "—"}%）`,
+          date: syncedDate,
+          source: "zhixue",
+          source_label: SOURCE_LABELS.zhixue,
+        });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Source 2: Classroom Studios (Seating / Buddy / Avoid / Mentor / Duty / Points)
+  // -------------------------------------------------------------------------
+  for (const studio of params.studios) {
+    const state = studio.state_json && typeof studio.state_json === "object" ? studio.state_json : {};
+    const clsName = String(studio.class_name || state.className || "").trim();
+    const updatedDate = String(studio.updated_at || state.generatedAt || "").slice(0, 10) || null;
+
+    if (studio.kind === "seating") {
+      const seatStudents = Array.isArray(state.students)
+        ? (state.students as Array<{ name?: string }>)
+        : [];
+      const groups = Array.isArray(state.groups) ? (state.groups as Array<Array<number | null>>) : [];
+      const avoidPairs = Array.isArray(state.avoidPairs)
+        ? (state.avoidPairs as Array<{ a?: string; b?: string; active?: boolean; reason?: string }>)
+        : [];
+      const buddyPairs = Array.isArray(state.buddyPairs)
+        ? (state.buddyPairs as Array<{ a?: string; b?: string; active?: boolean; reason?: string }>)
+        : [];
+
+      // Explicit avoid pairs (highest signal for relationships!)
+      for (const rule of avoidPairs) {
+        if (!rule || rule.active === false) continue;
+        const sa = resolveStudent(rule.a);
+        const sb = resolveStudent(rule.b);
+        if (!sa || !sb || sa.student_id === sb.student_id) continue;
+        pushEdge({
+          id: `seat-avoid:${stableGraphHash(symmetricPairKey(sa.student_id, sb.student_id)).slice(0, 10)}`,
+          student_a_id: sa.student_id,
+          student_a_name: sa.name.trim(),
+          student_b_id: sb.student_id,
+          student_b_name: sb.name.trim(),
+          class_name: sa.class_name?.trim() || clsName,
+          relation_kind: "avoid_pair",
+          relation_label: RELATION_LABELS.avoid_pair,
+          tone: "tense",
+          summary: sanitizeSensitiveLabeling(rule.reason?.trim() || "排座规则：同坐易分心讲话，建议保持距离"),
+          date: updatedDate,
+          source: "seating",
+          source_label: SOURCE_LABELS.seating,
+        });
+      }
+
+      // Explicit buddy pairs
+      for (const rule of buddyPairs) {
+        if (!rule || rule.active === false) continue;
+        const sa = resolveStudent(rule.a);
+        const sb = resolveStudent(rule.b);
+        if (!sa || !sb || sa.student_id === sb.student_id) continue;
+        pushEdge({
+          id: `seat-buddy:${stableGraphHash(symmetricPairKey(sa.student_id, sb.student_id)).slice(0, 10)}`,
+          student_a_id: sa.student_id,
+          student_a_name: sa.name.trim(),
+          student_b_id: sb.student_id,
+          student_b_name: sb.name.trim(),
+          class_name: sa.class_name?.trim() || clsName,
+          relation_kind: "buddy_pair",
+          relation_label: RELATION_LABELS.buddy_pair,
+          tone: "supportive",
+          summary: sanitizeSensitiveLabeling(rule.reason?.trim() || "排座互助结对，学习上可互相带动"),
+          date: updatedDate,
+          source: "seating",
+          source_label: SOURCE_LABELS.seating,
+        });
+      }
+
+      // Same-desk & study-group edges from live seating plan
+      for (let gi = 0; gi < groups.length; gi += 1) {
+        const g = Array.isArray(groups[gi]) ? groups[gi] : [];
+        const groupLabel = `第 ${gi + 1} 组`;
+        const resolvedMembers = g
+          .map((idx, pos) => {
+            if (idx === null || idx === undefined || !seatStudents[idx]?.name) return null;
+            const st = resolveStudent(seatStudents[idx].name);
+            return st ? { st, pos } : null;
+          })
+          .filter((x): x is { st: FusionStudentInput; pos: number } => Boolean(x));
+
+        for (let i = 0; i < resolvedMembers.length; i += 1) {
+          for (let j = i + 1; j < resolvedMembers.length; j += 1) {
+            const a = resolvedMembers[i];
+            const b = resolvedMembers[j];
+            if (a.st.student_id === b.st.student_id) continue;
+            const isSameDesk = Math.floor(a.pos / 2) === Math.floor(b.pos / 2);
+            const relKind: RelationshipKind = isSameDesk ? "same_desk" : "study_group";
+            pushEdge({
+              id: `seat-${relKind}:${stableGraphHash(symmetricPairKey(a.st.student_id, b.st.student_id)).slice(0, 10)}`,
+              student_a_id: a.st.student_id,
+              student_a_name: a.st.name.trim(),
+              student_b_id: b.st.student_id,
+              student_b_name: b.st.name.trim(),
+              class_name: a.st.class_name?.trim() || clsName,
+              relation_kind: relKind,
+              relation_label: RELATION_LABELS[relKind],
+              tone: "neutral",
+              summary: isSameDesk ? `${groupLabel}同桌` : `${groupLabel}学习小组成员`,
+              group_label: groupLabel,
+              date: updatedDate,
+              source: "seating",
+              source_label: SOURCE_LABELS.seating,
+            });
+          }
+        }
+      }
+    } else if (studio.kind === "mentor_pair") {
+      const pairs = Array.isArray(state.pairs)
+        ? (state.pairs as Array<{ groupLabel?: string; mentors?: string[]; apprentices?: string[] }>)
+        : [];
+      for (const grp of pairs) {
+        const mentors = Array.isArray(grp.mentors) ? grp.mentors : [];
+        const apprentices = Array.isArray(grp.apprentices) ? grp.apprentices : [];
+        for (const mName of mentors) {
+          const sm = resolveStudent(mName);
+          if (!sm) continue;
+          for (const aName of apprentices) {
+            const sa = resolveStudent(aName);
+            if (!sa || sa.student_id === sm.student_id) continue;
+            pushEdge({
+              id: `mentor:${stableGraphHash(symmetricPairKey(sm.student_id, sa.student_id)).slice(0, 10)}`,
+              student_a_id: sm.student_id,
+              student_a_name: sm.name.trim(),
+              student_b_id: sa.student_id,
+              student_b_name: sa.name.trim(),
+              class_name: sm.class_name?.trim() || clsName,
+              relation_kind: "mentor_pair",
+              relation_label: RELATION_LABELS.mentor_pair,
+              tone: "supportive",
+              summary: `${grp.groupLabel || "师徒组"}：${sm.name.trim()}（师傅）帮扶 ${sa.name.trim()}（徒弟）`,
+              group_label: grp.groupLabel || null,
+              date: updatedDate,
+              source: "mentor",
+              source_label: SOURCE_LABELS.mentor,
+            });
+          }
+        }
+      }
+      const logs = Array.isArray(state.logs)
+        ? (state.logs as Array<{ actorName?: string; partnerName?: string; label?: string; topic?: string; date?: string }>)
+        : [];
+      for (const log of logs.slice(0, 80)) {
+        const sa = resolveStudent(log.actorName);
+        if (sa && log.topic) {
+          pushKnowledge({
+            id: `mlog:${sa.student_id}:${stableGraphHash(`${log.date}|${log.topic}|${log.label}`).slice(0, 10)}`,
+            student_id: sa.student_id,
+            student_name: sa.name.trim(),
+            class_name: sa.class_name?.trim() || clsName,
+            subject: "综合",
+            topic: cleanTopicTitle(log.topic, "师徒过关"),
+            mastery: classifyMasteryFromText(`${log.label || ""} ${log.topic || ""}`),
+            score_rate: null,
+            summary: sanitizeSensitiveLabeling(`师徒记录「${log.label || "过关"}」：${log.topic}`),
+            date: log.date || updatedDate,
+            source: "mentor",
+            source_label: SOURCE_LABELS.mentor,
+          });
+        }
+      }
+    } else if (studio.kind === "duty") {
+      const units = Array.isArray(state.units)
+        ? (state.units as Array<{ name?: string; members?: string[] }>)
+        : [];
+      for (const unit of units) {
+        const members = (Array.isArray(unit.members) ? unit.members : [])
+          .map((nm) => resolveStudent(nm))
+          .filter((x): x is FusionStudentInput => Boolean(x));
+        const uLabel = unit.name?.trim() || "值日组";
+        for (let i = 0; i < members.length; i += 1) {
+          for (let j = i + 1; j < members.length; j += 1) {
+            if (members[i].student_id === members[j].student_id) continue;
+            pushEdge({
+              id: `duty:${stableGraphHash(symmetricPairKey(members[i].student_id, members[j].student_id)).slice(0, 10)}`,
+              student_a_id: members[i].student_id,
+              student_a_name: members[i].name.trim(),
+              student_b_id: members[j].student_id,
+              student_b_name: members[j].name.trim(),
+              class_name: members[i].class_name?.trim() || clsName,
+              relation_kind: "duty_team",
+              relation_label: RELATION_LABELS.duty_team,
+              tone: "neutral",
+              summary: `${uLabel}值日搭档`,
+              group_label: uLabel,
+              date: updatedDate,
+              source: "duty",
+              source_label: SOURCE_LABELS.duty,
+            });
+          }
+        }
+      }
+    } else if (studio.kind === "points") {
+      const logs = Array.isArray(state.logs)
+        ? (state.logs as Array<{ target?: string; targets?: string[]; delta?: number; reason?: string; time?: string; kind?: string }>)
+        : [];
+      for (const log of logs.slice(0, 80)) {
+        if (log.kind === "redeem") continue;
+        const targets = Array.isArray(log.targets) && log.targets.length > 0 ? log.targets : log.target ? [log.target] : [];
+        const reason = sanitizeSensitiveLabeling(String(log.reason || "").trim());
+        if (!reason) continue;
+        const delta = Number(log.delta || 0);
+        const dateStr = String(log.time || updatedDate || "").slice(0, 10) || null;
+        for (const tName of targets.slice(0, 4)) {
+          const st = resolveStudent(tName);
+          if (!st) continue;
+          pushKnowledge({
+            id: `pts:${st.student_id}:${stableGraphHash(`${dateStr}|${delta}|${reason}`).slice(0, 10)}`,
+            student_id: st.student_id,
+            student_name: st.name.trim(),
+            class_name: st.class_name?.trim() || clsName,
+            subject: "课堂表现",
+            topic: cleanTopicTitle(reason, delta >= 0 ? "课堂亮点" : "课堂规范"),
+            mastery: delta >= 0 ? "solid" : "developing",
+            score_rate: null,
+            summary: `积分${delta >= 0 ? `+${delta}` : delta}：${reason}`,
+            date: dateStr,
+            source: "points",
+            source_label: SOURCE_LABELS.points,
+          });
+        }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Source 3: Student Profiles (error_patterns / trajectory / parent_notes)
+  // -------------------------------------------------------------------------
+  for (const st of scopedStudents) {
+    const prof = st.profile || {};
+    const clsName = st.class_name?.trim() || "";
+    const errPatterns = Array.isArray(prof.error_patterns) ? prof.error_patterns : [];
+    for (let i = 0; i < errPatterns.length; i += 1) {
+      const raw = errPatterns[i];
+      const txt =
+        typeof raw === "string"
+          ? raw.trim()
+          : raw && typeof raw === "object"
+            ? String((raw as { pattern?: string; topic?: string; note?: string }).pattern || (raw as { topic?: string }).topic || (raw as { note?: string }).note || "").trim()
+            : "";
+      if (!txt) continue;
+      pushKnowledge({
+        id: `prof-err:${st.student_id}:${i}`,
+        student_id: st.student_id,
+        student_name: st.name.trim(),
+        class_name: clsName,
+        subject: "学科易错",
+        topic: cleanTopicTitle(txt, "易错模式"),
+        mastery: "weak",
+        score_rate: null,
+        summary: sanitizeSensitiveLabeling(`档案错因：${txt}`),
+        date: null,
+        source: "profile",
+        source_label: SOURCE_LABELS.profile,
+      });
+    }
+
+    const trajectory = Array.isArray(prof.trajectory) ? prof.trajectory : [];
+    for (let i = 0; i < trajectory.length; i += 1) {
+      const tr = trajectory[i] as { date?: string; event?: string; score?: number; note?: string } | null;
+      if (!tr || typeof tr !== "object") continue;
+      const summary = [tr.event, typeof tr.score === "number" ? `${tr.score}分` : null, tr.note]
+        .filter(Boolean)
+        .join(" · ")
+        .trim();
+      if (!summary) continue;
+      const scoreRate = typeof tr.score === "number" && tr.score >= 0 && tr.score <= 100 ? Math.round(tr.score) : null;
+      pushKnowledge({
+        id: `prof-traj:${st.student_id}:${i}`,
+        student_id: st.student_id,
+        student_name: st.name.trim(),
+        class_name: clsName,
+        subject: "学业轨迹",
+        topic: cleanTopicTitle(tr.event, "学业轨迹"),
+        mastery: scoreRate !== null ? classifyMasteryFromRate(scoreRate) : classifyMasteryFromText(summary),
+        score_rate: scoreRate,
+        summary: sanitizeSensitiveLabeling(summary),
+        date: tr.date || null,
+        source: "profile",
+        source_label: SOURCE_LABELS.profile,
+      });
+    }
+
+    const parentNotes = Array.isArray(prof.parent_notes) ? prof.parent_notes : [];
+    for (let i = 0; i < parentNotes.length; i += 1) {
+      const pn = parentNotes[i] as { date?: string; note?: string } | string | null;
+      const noteText = typeof pn === "string" ? pn.trim() : String(pn?.note || "").trim();
+      const noteDate = typeof pn === "object" && pn ? pn.date || null : null;
+      if (!noteText) continue;
+      pushFamily({
+        id: `fam:${st.student_id}:${i}`,
+        student_id: st.student_id,
+        student_name: st.name.trim(),
+        class_name: clsName,
+        contact_label: inferFamilyContactLabel(noteText),
+        summary: sanitizeSensitiveLabeling(noteText),
+        date: noteDate,
+        source: "parent_note",
+      });
+      recordStudentObsDate(st.student_id, noteDate, false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Source 4: Student Events (manual observations, peer interactions, auto-captured events)
+  // -------------------------------------------------------------------------
+  for (const ev of params.events) {
+    const summary = sanitizeSensitiveLabeling(String(ev.summary || "").trim());
+    if (!summary) continue;
+    const dateStr = String(ev.observed_on || ev.recorded_at || ev.updated_at || "").slice(0, 10) || null;
+    const topic = cleanTopicTitle(ev.canonical_topic || ev.topic, ev.kind === "interaction" ? "同伴互动" : "课堂观察");
+
+    const resolvedStudents: FusionStudentInput[] = [];
+    const seenIds = new Set<string>();
+    for (const sid of Array.isArray(ev.student_ids) ? ev.student_ids : []) {
+      const s = resolveStudent(sid);
+      if (s && !seenIds.has(s.student_id)) {
+        seenIds.add(s.student_id);
+        resolvedStudents.push(s);
+      }
+    }
+    for (const lbl of Array.isArray(ev.student_labels) ? ev.student_labels : []) {
+      const s = resolveStudent(lbl);
+      if (s && !seenIds.has(s.student_id)) {
+        seenIds.add(s.student_id);
+        resolvedStudents.push(s);
+      }
+    }
+    if (resolvedStudents.length === 0) continue;
+
+    const isAutoEvent = String(ev.event_id || "").startsWith("ev-auto-");
+    const evSource: FusedGraphSource = String(ev.event_id || "").startsWith("ev-auto-rec-")
+      ? "recording"
+      : String(ev.event_id || "").startsWith("ev-auto-grd-")
+        ? "grade_import"
+        : "event";
+
+    for (const st of resolvedStudents) {
+      recordStudentObsDate(st.student_id, dateStr, !isAutoEvent || evSource === "event");
+    }
+
+    if (ev.kind === "interaction" && resolvedStudents.length >= 2) {
+      const tone = inferInteractionToneFromText(summary);
+      for (let i = 0; i < resolvedStudents.length; i += 1) {
+        for (let j = i + 1; j < resolvedStudents.length; j += 1) {
+          pushEdge({
+            id: `ev-rel:${ev.event_id}:${i}:${j}`,
+            student_a_id: resolvedStudents[i].student_id,
+            student_a_name: resolvedStudents[i].name.trim(),
+            student_b_id: resolvedStudents[j].student_id,
+            student_b_name: resolvedStudents[j].name.trim(),
+            class_name: resolvedStudents[i].class_name?.trim() || String(ev.class_name || ""),
+            relation_kind: "peer_interaction",
+            relation_label: RELATION_LABELS.peer_interaction,
+            tone,
+            summary,
+            date: dateStr,
+            source: evSource,
+            source_label: SOURCE_LABELS[evSource],
+            raw_event_id: ev.event_id,
+          });
+        }
+      }
+    } else if (ev.kind === "family") {
+      for (const st of resolvedStudents) {
+        pushFamily({
+          id: `ev-fam:${ev.event_id}:${st.student_id}`,
+          student_id: st.student_id,
+          student_name: st.name.trim(),
+          class_name: st.class_name?.trim() || String(ev.class_name || ""),
+          contact_label: inferFamilyContactLabel(summary),
+          summary,
+          date: dateStr,
+          source: "event",
+        });
+      }
+    } else {
+      for (const st of resolvedStudents) {
+        pushKnowledge({
+          id: `ev-k:${ev.event_id}:${st.student_id}`,
+          student_id: st.student_id,
+          student_name: st.name.trim(),
+          class_name: st.class_name?.trim() || String(ev.class_name || ""),
+          subject: "课堂观察",
+          topic,
+          mastery: classifyMasteryFromText(summary),
+          score_rate: null,
+          summary,
+          date: dateStr,
+          source: evSource,
+          source_label: SOURCE_LABELS[evSource],
+          raw_event_id: ev.event_id,
+        });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Source 5: Classroom Recordings (extract explicit student callouts from transcripts)
+  // -------------------------------------------------------------------------
+  const rosterNames = scopedStudents.map((s) => s.name.trim()).filter((n) => n.length >= 2);
+  for (const rec of params.recordings || []) {
+    const recText = [
+      typeof rec.narrative_summary === "string" ? rec.narrative_summary : "",
+      typeof rec.review_markdown === "string" ? rec.review_markdown.slice(0, 4000) : "",
+      typeof rec.transcript === "string" ? rec.transcript.slice(0, 12_000) : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (!recText || rosterNames.length === 0) continue;
+    const hitNames = matchRosterStudentsInText(recText, rosterNames);
+    const recDate = String(rec.recorded_at || "").slice(0, 10) || null;
+    const topic = cleanTopicTitle(rec.lesson_title, `${rec.subject || "课堂"}互动`);
+    for (const nm of hitNames) {
+      const stu = resolveStudent(nm);
+      if (!stu) continue;
+      const idx = recText.indexOf(nm);
+      const snippet = recText.slice(Math.max(0, idx - 18), Math.min(recText.length, idx + 48)).replace(/\s+/gu, " ").trim();
+      pushKnowledge({
+        id: `rec:${rec.recording_id}:${stu.student_id}`,
+        student_id: stu.student_id,
+        student_name: stu.name.trim(),
+        class_name: stu.class_name?.trim() || String(rec.class_name || ""),
+        subject: String(rec.subject || "课堂实录"),
+        topic,
+        mastery: classifyMasteryFromText(snippet),
+        score_rate: null,
+        summary: sanitizeSensitiveLabeling(`课堂实录提及：${snippet}`),
+        date: recDate,
+        source: "recording",
+        source_label: SOURCE_LABELS.recording,
+      });
+    }
+  }
+
+  // Sort relationship edges by priority (avoid/buddy/mentor/interaction/same_desk before large cliques)
+  rawEdges.sort((a, b) => {
+    const pa = RELATION_PRIORITY[a.relation_kind] ?? 10;
+    const pb = RELATION_PRIORITY[b.relation_kind] ?? 10;
+    if (pa !== pb) return pb - pa;
+    return String(b.date || "").localeCompare(String(a.date || ""));
+  });
+  const finalEdges = singleStudentId ? rawEdges.slice(0, 40) : rawEdges.slice(0, 180);
+
+  // Build Topic Mastery Summaries + Peer-Tutor Pairings (avoiding avoidPairs!)
+  const topicMap = new Map<
+    string,
+    {
+      topic: string;
+      subject: string;
+      weak: Set<string>;
+      developing: Set<string>;
+      solid: Set<string>;
+      rates: number[];
+      count: number;
+    }
+  >();
+  for (const item of knowledgeItems) {
+    const tKey = `${item.subject}|${item.topic}`;
+    const cur = topicMap.get(tKey) || {
+      topic: item.topic,
+      subject: item.subject,
+      weak: new Set<string>(),
+      developing: new Set<string>(),
+      solid: new Set<string>(),
+      rates: [],
+      count: 0,
+    };
+    cur.count += 1;
+    if (item.score_rate !== null) cur.rates.push(item.score_rate);
+    if (item.mastery === "weak") cur.weak.add(item.student_name);
+    else if (item.mastery === "solid") cur.solid.add(item.student_name);
+    else cur.developing.add(item.student_name);
+    topicMap.set(tKey, cur);
+  }
+
+  const topicSummaries: KnowledgeTopicSummary[] = Array.from(topicMap.values())
+    .map((t) => {
+      const weakArr = Array.from(t.weak);
+      const solidArr = Array.from(t.solid);
+      const suggestions: Array<{ tutor: string; learner: string; reason: string }> = [];
+      const usedTutors = new Set<string>();
+      for (const learner of weakArr.slice(0, 6)) {
+        const tutor = solidArr.find(
+          (cand) =>
+            cand !== learner &&
+            !usedTutors.has(cand) &&
+            !avoidPairSet.has(symmetricPairKey(cand, learner)),
+        );
+        if (tutor) {
+          usedTutors.add(tutor);
+          suggestions.push({
+            tutor,
+            learner,
+            reason: `「${t.topic}」${tutor}掌握稳固、${learner}待巩固，且不在避让名单`,
+          });
+        }
+        if (suggestions.length >= 4) break;
+      }
+      const avg =
+        t.rates.length > 0 ? Math.round(t.rates.reduce((a, b) => a + b, 0) / t.rates.length) : null;
+      return {
+        topic: t.topic,
+        subject: t.subject,
+        weak_students: weakArr,
+        developing_students: Array.from(t.developing),
+        solid_students: solidArr,
+        avg_score_rate: avg,
+        source_count: t.count,
+        peer_tutor_suggestions: suggestions,
+      };
+    })
+    .sort((a, b) => b.weak_students.length - a.weak_students.length || b.source_count - a.source_count)
+    .slice(0, 24);
+
+  // Build Per-Student Coverage & Blindspot Radar
+  const knowledgeCountByStudent = new Map<string, number>();
+  const sourceBreakdown: Record<string, number> = {};
+  for (const k of knowledgeItems) {
+    knowledgeCountByStudent.set(k.student_id, (knowledgeCountByStudent.get(k.student_id) || 0) + 1);
+    sourceBreakdown[k.source] = (sourceBreakdown[k.source] || 0) + 1;
+  }
+  const relationCountByStudent = new Map<string, number>();
+  for (const e of finalEdges) {
+    relationCountByStudent.set(e.student_a_id, (relationCountByStudent.get(e.student_a_id) || 0) + 1);
+    relationCountByStudent.set(e.student_b_id, (relationCountByStudent.get(e.student_b_id) || 0) + 1);
+    sourceBreakdown[e.source] = (sourceBreakdown[e.source] || 0) + 1;
+  }
+  const familyCountByStudent = new Map<string, number>();
+  for (const f of familyItems) {
+    familyCountByStudent.set(f.student_id, (familyCountByStudent.get(f.student_id) || 0) + 1);
+  }
+
+  const studentSummaries: StudentCoverageEntry[] = scopedStudents.map((st) => {
+    const kc = knowledgeCountByStudent.get(st.student_id) || 0;
+    const rc = relationCountByStudent.get(st.student_id) || 0;
+    const oc = manualObsCountByStudentId.get(st.student_id) || 0;
+    const fc = familyCountByStudent.get(st.student_id) || 0;
+    const lastObs = lastObsDateByStudentId.get(st.student_id) || null;
+    const lastMs = parseIsoDateMs(lastObs);
+    const daysSince = lastMs !== null ? Math.max(0, Math.floor((nowMs - lastMs) / 86_400_000)) : null;
+    const traits = Array.isArray(st.profile?.traits)
+      ? st.profile!.traits.map((t) => String(t).trim()).filter(Boolean).slice(0, 5)
+      : [];
+    const isBlindspot = oc === 0 || (daysSince !== null && daysSince > 30);
+    return {
+      student_id: st.student_id,
+      name: st.name.trim(),
+      class_name: st.class_name?.trim() || "",
+      knowledge_count: kc,
+      relation_count: rc,
+      observation_count: oc,
+      family_count: fc,
+      avg_score_rate: avgScoreByStudentId.get(st.student_id) ?? null,
+      traits,
+      last_observed_at: lastObs,
+      days_since_last_observation: daysSince,
+      is_quiet_blindspot: isBlindspot,
+    };
+  });
+
+  // Prioritize quiet blindspot students: zero observations first, then oldest observation, then alphabetical
+  const blindspotStudents = studentSummaries
+    .filter((s) => s.is_quiet_blindspot)
+    .sort((a, b) => {
+      if (a.observation_count !== b.observation_count) return a.observation_count - b.observation_count;
+      const da = a.days_since_last_observation ?? 9999;
+      const db = b.days_since_last_observation ?? 9999;
+      if (da !== db) return db - da;
+      return a.name.localeCompare(b.name, "zh-CN");
+    });
+
+  const coverageRadar: ClassCoverageRadar = {
+    total_students: studentSummaries.length,
+    knowledge_covered: studentSummaries.filter((s) => s.knowledge_count > 0).length,
+    relation_covered: studentSummaries.filter((s) => s.relation_count > 0).length,
+    observation_covered: studentSummaries.filter((s) => s.observation_count > 0).length,
+    family_covered: studentSummaries.filter((s) => s.family_count > 0).length,
+    blindspot_count: blindspotStudents.length,
+    source_breakdown: sourceBreakdown,
+    blindspot_students: blindspotStudents.slice(0, 30),
+  };
+
+  // Sort knowledge items: weak first, then newest date
+  knowledgeItems.sort((a, b) => {
+    const mw = (m: KnowledgeMasteryLevel) => (m === "weak" ? 0 : m === "developing" ? 1 : 2);
+    if (mw(a.mastery) !== mw(b.mastery)) return mw(a.mastery) - mw(b.mastery);
+    return String(b.date || "").localeCompare(String(a.date || ""));
+  });
+
+  return {
+    generated_at: nowIso,
+    class_filter: focalStudent ? focalStudent.class_name?.trim() || classFilter : classFilter,
+    single_student_id: singleStudentId,
+    knowledge_items: singleStudentId ? knowledgeItems.slice(0, 60) : knowledgeItems.slice(0, 260),
+    relationship_edges: finalEdges,
+    family_items: familyItems.slice(0, 120),
+    topic_summaries: topicSummaries,
+    coverage_radar: coverageRadar,
+    student_summaries: studentSummaries,
+  };
+}
+
+// ============================================================================
+// Part B: Pure Idempotent Passive Graph Extractor (Chat / Recordings / Grade Sheets)
+// ============================================================================
+
+const KNOWLEDGE_TOPIC_PATTERNS: Array<{ re: RegExp; topic: string }> = [
+  { re: /一元一次方程|解方程|移项|去分母|去括号/u, topic: "一元一次方程" },
+  { re: /二元一次方程|方程组/u, topic: "二元一次方程组" },
+  { re: /有理数|正负数|绝对值|数轴|乘方/u, topic: "有理数与数轴" },
+  { re: /整式|合并同类项|代数式|化简求值/u, topic: "整式加减" },
+  { re: /几何|角|线段|平行线|三角形|证明|辅助线/u, topic: "几何与图形" },
+  { re: /函数|坐标系|一次函数|反比例|二次函数/u, topic: "函数与图像" },
+  { re: /应用题|列方程|行程|工程|利润/u, topic: "应用题建模" },
+  { re: /计算|口算|粗心|漏负号|漏写单位|符号错/u, topic: "计算与符号规范" },
+  { re: /审题|读题|理解题意/u, topic: "审题与读题" },
+  { re: /古诗|背诵|默写|文言文|阅读理解|作文/u, topic: "语文读写背诵" },
+  { re: /单词|语法|完形|听力|阅读/u, topic: "英语听说读写" },
+];
+
+const PEER_RELATION_RE = /(同桌|互助|帮扶|带(?:着|动)|辅导|合作|搭档|一起讨论|讲话|说小话|打闹|冲突|争吵|分心|矛盾|摩擦|避让|不要坐一起)/u;
+const LEARNING_CUE_RE = /(错|弱|卡壳|不会|漏|没掌握|全对|掌握|进步|答对|举手|思考|思路清晰|满分|分|及格|不及格|优秀|作业|小测|月考|期中|期末|单元测)/u;
+
+function inferTopicFromClause(clause: string, fallbackTopic?: string): string {
+  for (const p of KNOWLEDGE_TOPIC_PATTERNS) {
+    if (p.re.test(clause)) return p.topic;
+  }
+  return cleanTopicTitle(fallbackTopic, "课堂表现");
+}
+
+/**
+ * Extracts idempotent knowledge / peer-interaction / score records from freeform teacher chat,
+ * pasted grade tables, or classroom recording transcripts without requiring any manual form.
+ */
+export function extractPassiveGraphRecordsFromText(params: {
+  text: string;
+  roster: Array<{ student_id: string; name: string; class_name?: string | null }>;
+  sourceKind: "chat" | "recording" | "grade_import" | "quick_note";
+  sourceRef: string;
+  observedOn?: string;
+  defaultTopic?: string;
+}): PassiveExtractedGraphRecord[] {
+  const raw = String(params.text || "").trim();
+  if (raw.length < 4 || params.roster.length === 0) return [];
+
+  const observedOn = (params.observedOn || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const byName = new Map(params.roster.map((s) => [s.name.trim(), s]));
+  const rosterNames = Array.from(byName.keys()).filter((n) => n.length >= 2);
+  if (rosterNames.length === 0) return [];
+
+  const segments = raw
+    .split(/[\n。！？；;]+/u)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 3)
+    .slice(0, 120);
+
+  const out: PassiveExtractedGraphRecord[] = [];
+  const seenIds = new Set<string>();
+  const prefix =
+    params.sourceKind === "recording"
+      ? "ev-auto-rec-"
+      : params.sourceKind === "grade_import"
+        ? "ev-auto-grd-"
+        : params.sourceKind === "quick_note"
+          ? "ev-auto-qn-"
+          : "ev-auto-chat-";
+
+  for (const seg of segments) {
+    const matchedNames = matchRosterStudentsInText(seg, rosterNames);
+    if (matchedNames.length === 0) continue;
+
+    const safety = evaluateL4SafetyGate({ text: seg, audience: "teacher_internal", externalSend: false });
+    if (safety.decision === "veto") continue;
+    const cleanSeg = sanitizeSensitiveLabeling(seg).slice(0, 180);
+
+    // 1. Structured score row (e.g. "测试生甲 92分" / "| 测试生甲 | 86 |" / "测试生甲: 58")
+    const scoreMatch =
+      matchedNames.length === 1
+        ? seg.match(/(?:^|[\s|｜:：,，\t])(\d{1,3}(?:\.\d)?)\s*(?:分|%|[\s|｜,，\t]|$)/u)
+        : null;
+    const parsedScore = scoreMatch ? Number.parseFloat(scoreMatch[1]) : null;
+    const validScore = parsedScore !== null && Number.isFinite(parsedScore) && parsedScore >= 0 && parsedScore <= 150 ? parsedScore : null;
+
+    if (params.sourceKind === "grade_import" && matchedNames.length === 1 && validScore !== null) {
+      const stu = byName.get(matchedNames[0])!;
+      const topic = cleanTopicTitle(params.defaultTopic, "阶段测验成绩");
+      const eid = `${prefix}${stableGraphHash(`${params.sourceRef}|${stu.student_id}|${topic}|${validScore}`).slice(0, 12)}`;
+      if (!seenIds.has(eid)) {
+        seenIds.add(eid);
+        out.push({
+          event_id: eid,
+          kind: "learning",
+          student_ids: [stu.student_id],
+          student_labels: [stu.name.trim()],
+          class_name: stu.class_name?.trim() || "",
+          topic,
+          summary: `${topic}：${validScore}分（${cleanSeg.slice(0, 90)}）`,
+          observed_on: observedOn,
+          source_kind: params.sourceKind,
+          source_ref: params.sourceRef,
+          score: validScore,
+          is_weakness: validScore < 65,
+        });
+      }
+      continue;
+    }
+
+    // 2. Peer interaction / relationship edge (2+ students + peer relationship cue)
+    if (matchedNames.length >= 2 && PEER_RELATION_RE.test(seg)) {
+      const studentsHit = matchedNames.slice(0, 4).map((n) => byName.get(n)!).filter(Boolean);
+      const sortedIds = studentsHit.map((s) => s.student_id).sort();
+      const topic = inferInteractionToneFromText(seg) === "tense" ? "同伴纪律/避让" : "同伴互助协作";
+      const eid = `${prefix}${stableGraphHash(`${params.sourceRef}|interaction|${sortedIds.join(",")}|${topic}`).slice(0, 12)}`;
+      if (!seenIds.has(eid)) {
+        seenIds.add(eid);
+        out.push({
+          event_id: eid,
+          kind: "interaction",
+          student_ids: studentsHit.map((s) => s.student_id),
+          student_labels: studentsHit.map((s) => s.name.trim()),
+          class_name: studentsHit[0]?.class_name?.trim() || "",
+          topic,
+          summary: cleanSeg,
+          observed_on: observedOn,
+          source_kind: params.sourceKind,
+          source_ref: params.sourceRef,
+        });
+      }
+      continue;
+    }
+
+    // 3. Learning / knowledge observation (explicit learning cue or quick_note)
+    if (params.sourceKind === "quick_note" || LEARNING_CUE_RE.test(seg) || KNOWLEDGE_TOPIC_PATTERNS.some((p) => p.re.test(seg))) {
+      const topic = inferTopicFromClause(seg, params.defaultTopic);
+      const isWeakness = classifyMasteryFromText(seg) === "weak";
+      for (const nm of matchedNames.slice(0, 4)) {
+        const stu = byName.get(nm);
+        if (!stu) continue;
+        const eid = `${prefix}${stableGraphHash(`${params.sourceRef}|learning|${stu.student_id}|${topic}|${cleanSeg.slice(0, 40)}`).slice(0, 12)}`;
+        if (seenIds.has(eid)) continue;
+        seenIds.add(eid);
+        out.push({
+          event_id: eid,
+          kind: "learning",
+          student_ids: [stu.student_id],
+          student_labels: [stu.name.trim()],
+          class_name: stu.class_name?.trim() || "",
+          topic,
+          summary: cleanSeg,
+          observed_on: observedOn,
+          source_kind: params.sourceKind,
+          source_ref: params.sourceRef,
+          score: validScore,
+          is_weakness: isWeakness,
+        });
+      }
+    }
+  }
+
+  return out.slice(0, 60);
+}
+
+/**
+ * Idempotently persists passive graph extractions into `edupi.student_events`
+ * (and updates `student_profiles.profile.trajectory` for grade_import rows).
+ */
+export async function persistPassiveGraphExtractions(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  records: PassiveExtractedGraphRecord[];
+}): Promise<{ inserted_events: number; updated_profiles: number }> {
+  const { adminDb, workspaceId, records } = params;
+  if (!records || records.length === 0) return { inserted_events: 0, updated_profiles: 0 };
+
+  let insertedEvents = 0;
+  let updatedProfiles = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const rec of records.slice(0, 60)) {
+    const { data, error } = await adminDb
+      .from("student_events")
+      .upsert(
+        {
+          workspace_id: workspaceId,
+          event_id: rec.event_id,
+          kind: rec.kind,
+          class_name: rec.class_name || null,
+          student_ids: rec.student_ids,
+          student_labels: rec.student_labels,
+          topic: rec.topic,
+          canonical_topic: rec.topic,
+          summary: rec.summary,
+          observed_on: rec.observed_on,
+          revision: 1,
+          external_send: false,
+          updated_at: nowIso,
+        },
+        { onConflict: "workspace_id,event_id", ignoreDuplicates: true },
+      )
+      .select("event_id")
+      .maybeSingle();
+
+    if (!error && data?.event_id) {
+      insertedEvents += 1;
+    }
+
+    // For grade sheet imports with numeric scores, also append idempotently into profile.trajectory
+    if (rec.source_kind === "grade_import" && typeof rec.score === "number" && rec.student_ids.length === 1) {
+      const sid = rec.student_ids[0];
+      const { data: stRow } = await adminDb
+        .from("student_profiles")
+        .select("student_id,profile,revision")
+        .eq("workspace_id", workspaceId)
+        .eq("student_id", sid)
+        .is("deleted_at", null)
+        .maybeSingle();
+      if (stRow) {
+        const prof = stRow.profile && typeof stRow.profile === "object" ? { ...(stRow.profile as Record<string, unknown>) } : {};
+        const traj = Array.isArray(prof.trajectory) ? [...(prof.trajectory as Array<Record<string, unknown>>)] : [];
+        const alreadyHas = traj.some(
+          (t) => String(t?.date || "") === rec.observed_on && String(t?.event || "") === rec.topic,
+        );
+        if (!alreadyHas) {
+          traj.push({ date: rec.observed_on, event: rec.topic, score: rec.score, note: "成绩表自动入图谱" });
+          prof.trajectory = traj.slice(-40);
+          prof.updated_at = nowIso;
+          await adminDb
+            .from("student_profiles")
+            .update({ profile: prof, revision: Number(stRow.revision || 0) + 1, updated_at: nowIso })
+            .eq("workspace_id", workspaceId)
+            .eq("student_id", sid);
+          updatedProfiles += 1;
+        }
+      }
+    }
+  }
+
+  return { inserted_events: insertedEvents, updated_profiles: updatedProfiles };
+}
+
+/**
+ * Loads all 5 live data sources from Supabase in parallel and builds the fused graph.
+ */
+export async function loadFusedStudentGraphFromDb(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  classFilter?: string | null;
+  singleStudentId?: string | null;
+}): Promise<FusedStudentGraphPayload> {
+  const { adminDb, workspaceId } = params;
+  const [studentsRes, eventsRes, zhixueRes, studiosRes, recordingsRes] = await Promise.all([
+    adminDb
+      .from("student_profiles")
+      .select("student_id,name,class_name,profile")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .limit(240),
+    adminDb
+      .from("student_events")
+      .select("event_id,kind,class_name,student_ids,student_labels,topic,canonical_topic,summary,observed_on,recorded_at,updated_at")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .order("observed_on", { ascending: false })
+      .limit(200),
+    adminDb
+      .from("zhixue_snapshots")
+      .select("snapshot_key,class_name,subject_name,month,synced_at,students_json,weak_points_json")
+      .eq("workspace_id", workspaceId)
+      .order("updated_at", { ascending: false })
+      .limit(6),
+    adminDb
+      .from("classroom_studios")
+      .select("kind,class_name,updated_at,state_json")
+      .eq("workspace_id", workspaceId)
+      .in("kind", ["seating", "mentor_pair", "duty", "points"])
+      .limit(20),
+    adminDb
+      .from("classroom_recordings")
+      .select("recording_id,lesson_title,subject,class_name,recorded_at,transcript,narrative_summary,review_markdown,knowledge_points")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .order("recorded_at", { ascending: false })
+      .limit(6),
+  ]);
+
+  return buildFusedStudentGraph({
+    students: Array.isArray(studentsRes.data) ? studentsRes.data : [],
+    events: Array.isArray(eventsRes.data) ? eventsRes.data : [],
+    zhixueSnapshots: Array.isArray(zhixueRes.data) ? zhixueRes.data : [],
+    studios: Array.isArray(studiosRes.data) ? studiosRes.data : [],
+    recordings: Array.isArray(recordingsRes.data) ? recordingsRes.data : [],
+    classFilter: params.classFilter,
+    singleStudentId: params.singleStudentId,
+  });
+}
+
+/**
+ * Compact query formatter for Agent tool `edupi_student_graph_query`.
+ */
+export function formatFusedGraphQueryResult(
+  graph: FusedStudentGraphPayload,
+  query: {
+    mode?: "overview" | "student" | "topic" | "blindspots" | "relationships" | "peer_tutor_pairs";
+    studentName?: string | null;
+    topicKeyword?: string | null;
+  },
+) {
+  const mode = query.mode || "overview";
+
+  if (mode === "blindspots") {
+    return {
+      ok: true,
+      mode,
+      coverage: {
+        total_students: graph.coverage_radar.total_students,
+        knowledge_covered: graph.coverage_radar.knowledge_covered,
+        relation_covered: graph.coverage_radar.relation_covered,
+        observation_covered: graph.coverage_radar.observation_covered,
+        family_covered: graph.coverage_radar.family_covered,
+        blindspot_count: graph.coverage_radar.blindspot_count,
+      },
+      quiet_blindspot_students: graph.coverage_radar.blindspot_students.slice(0, 12).map((s) => ({
+        student_id: s.student_id,
+        name: s.name,
+        class_name: s.class_name,
+        avg_score_rate: s.avg_score_rate,
+        knowledge_count: s.knowledge_count,
+        relation_count: s.relation_count,
+        observation_count: s.observation_count,
+        last_observed_at: s.last_observed_at,
+      })),
+    };
+  }
+
+  if (mode === "student" && query.studentName) {
+    const needle = query.studentName.trim();
+    const stu = graph.student_summaries.find((s) => s.name === needle || s.name.includes(needle));
+    if (!stu) return { ok: false, error: `未在图谱中找到学生「${needle}」` };
+    const kItems = graph.knowledge_items.filter((k) => k.student_id === stu.student_id).slice(0, 16);
+    const rEdges = graph.relationship_edges
+      .filter((e) => e.student_a_id === stu.student_id || e.student_b_id === stu.student_id)
+      .slice(0, 16)
+      .map((e) => ({
+        partner: e.student_a_id === stu.student_id ? e.student_b_name : e.student_a_name,
+        relation: e.relation_label,
+        tone: e.tone,
+        summary: e.summary,
+        source: e.source_label,
+      }));
+    const fItems = graph.family_items.filter((f) => f.student_id === stu.student_id).slice(0, 8);
+    return {
+      ok: true,
+      mode,
+      student: stu,
+      knowledge: kItems.map((k) => ({
+        topic: k.topic,
+        subject: k.subject,
+        mastery: k.mastery,
+        score_rate: k.score_rate,
+        summary: k.summary,
+        source: k.source_label,
+        date: k.date,
+      })),
+      relationships: rEdges,
+      family: fItems.map((f) => ({ contact: f.contact_label, summary: f.summary, date: f.date })),
+    };
+  }
+
+  if (mode === "topic" || mode === "peer_tutor_pairs") {
+    const kw = String(query.topicKeyword || "").trim().toLowerCase();
+    const matched = kw
+      ? graph.topic_summaries.filter((t) => `${t.subject} ${t.topic}`.toLowerCase().includes(kw))
+      : graph.topic_summaries.slice(0, 8);
+    return {
+      ok: true,
+      mode,
+      topics: matched.slice(0, 10),
+    };
+  }
+
+  if (mode === "relationships") {
+    const avoid = graph.relationship_edges.filter((e) => e.relation_kind === "avoid_pair").slice(0, 15);
+    const supportive = graph.relationship_edges
+      .filter((e) => e.tone === "supportive")
+      .slice(0, 15);
+    const tenseInteractions = graph.relationship_edges
+      .filter((e) => e.relation_kind === "peer_interaction" && e.tone === "tense")
+      .slice(0, 12);
+    return {
+      ok: true,
+      mode,
+      total_edges: graph.relationship_edges.length,
+      avoid_pairs: avoid.map((e) => ({ a: e.student_a_name, b: e.student_b_name, reason: e.summary })),
+      supportive_pairs: supportive.map((e) => ({
+        a: e.student_a_name,
+        b: e.student_b_name,
+        relation: e.relation_label,
+        summary: e.summary,
+      })),
+      tense_interactions: tenseInteractions.map((e) => ({
+        a: e.student_a_name,
+        b: e.student_b_name,
+        summary: e.summary,
+        date: e.date,
+      })),
+    };
+  }
+
+  return {
+    ok: true,
+    mode: "overview",
+    class_filter: graph.class_filter,
+    coverage: {
+      total_students: graph.coverage_radar.total_students,
+      knowledge_covered: graph.coverage_radar.knowledge_covered,
+      relation_covered: graph.coverage_radar.relation_covered,
+      observation_covered: graph.coverage_radar.observation_covered,
+      family_covered: graph.coverage_radar.family_covered,
+      blindspot_count: graph.coverage_radar.blindspot_count,
+      source_breakdown: graph.coverage_radar.source_breakdown,
+    },
+    top_weak_topics: graph.topic_summaries.slice(0, 6).map((t) => ({
+      topic: t.topic,
+      subject: t.subject,
+      weak_count: t.weak_students.length,
+      solid_count: t.solid_students.length,
+      avg_score_rate: t.avg_score_rate,
+      peer_tutor_suggestions: t.peer_tutor_suggestions.slice(0, 2),
+    })),
+    avoid_pairs_count: graph.relationship_edges.filter((e) => e.relation_kind === "avoid_pair").length,
+    supportive_pairs_count: graph.relationship_edges.filter((e) => e.tone === "supportive").length,
+    quiet_blindspot_sample: graph.coverage_radar.blindspot_students.slice(0, 6).map((s) => s.name),
+  };
+}

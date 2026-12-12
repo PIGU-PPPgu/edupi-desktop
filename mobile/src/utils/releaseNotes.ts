@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 76;
+  return 77;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 77,
+    version: '1.0.0',
+    date: '2026-12-13',
+    title: '全班知识与关系图谱零录入自动融合，新增安静学生补盲雷达与小派查图能力',
+    summary:
+      '打破以往图谱只依赖手动录入的限制，自动融合智学网全班作业得分与薄弱知识点、排座同桌/互助/避让、师徒结对、值日搭档、积分流水与课堂实录；支持聊天随口提、成绩表粘贴与课堂复盘无感反哺图谱，并新增全班覆盖度雷达与「15 秒给安静同学补一句」快速补盲。',
+    highlights: [
+      {
+        icon: 'point.3.connected.trianglepath.dotted',
+        title: '零录入自动融合全班知识与关系双图谱',
+        desc: '自动把智学网 50+ 人作业得分率与高频薄弱点、排座互助/避让/同桌、师徒结对与值日分工汇入双图谱，支持按来源一键筛选并查看知识点互助配对建议。',
+      },
+      {
+        icon: 'waveform.badge.plus',
+        title: '聊天、成绩表与课堂实录无感反哺图谱',
+        desc: '日常对话提及学生掌握度或同伴互动、粘贴成绩单或完成课堂录音复盘时，后台自动幂等沉淀进对应学生节点，免去填表负担。',
+      },
+      {
+        icon: 'sparkles',
+        title: '覆盖度雷达 + 15 秒给安静同学补一句 + 小派查图',
+        desc: '图谱顶部实时展示全班知识/关系/观察覆盖度，一键调出最久未记录的 5 位安静同学点选标签补盲；小派排座、结对、写评语时也会直接查询融合全班图谱。',
+      },
+    ],
+  },
   {
     build_number: 76,
     version: '1.0.0',

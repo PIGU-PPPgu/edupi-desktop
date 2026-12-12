@@ -226,6 +226,13 @@ import {
   recordProactiveFeedbackOutcome,
 } from "./agent-proactive-engine.ts";
 import {
+  extractPassiveGraphRecordsFromText,
+  loadFusedStudentGraphFromDb,
+  persistPassiveGraphExtractions,
+  stableGraphHash,
+  type PassiveExtractedGraphRecord,
+} from "./student-graph-fusion.ts";
+import {
   applyL4InsightFeedback,
   applyL4OpportunityFeedback,
   getBeijingNowParts,
@@ -1360,10 +1367,10 @@ async function runCloudTurn(params: {
         .limit(24),
       adminDb
         .from("student_profiles")
-        .select("name")
+        .select("student_id,name,class_name")
         .eq("workspace_id", workspaceId)
         .is("deleted_at", null)
-        .limit(120),
+        .limit(200),
     ]);
     // Reverse DESC->ASC so we ALWAYS keep the MOST RECENT 24 messages in chronological order
     // (fixes >24-message sessions dropping the brand-new user turn!)
@@ -1389,9 +1396,48 @@ async function runCloudTurn(params: {
       )
       .join("\n")
       .slice(0, 900);
-    const rosterNames = (Array.isArray(rosterRows) ? rosterRows : [])
-      .map((r: { name?: unknown }) => String(r.name || "").trim())
+    const typedRosterRows = (Array.isArray(rosterRows) ? rosterRows : []) as Array<{
+      student_id?: string;
+      name?: string;
+      class_name?: string | null;
+    }>;
+    const rosterNames = typedRosterRows
+      .map((r) => String(r.name || "").trim())
       .filter(Boolean);
+    const passiveRoster = typedRosterRows
+      .filter((r) => r.student_id && r.name?.trim())
+      .map((r) => ({
+        student_id: String(r.student_id),
+        name: String(r.name).trim(),
+        class_name: r.class_name ?? null,
+      }));
+
+    // M90 Part B: Best-effort passive knowledge/interaction/grade-sheet capture from teacher utterances
+    const runPassiveGraphCapture = async () => {
+      try {
+        if (!latestUserTextForCompile || passiveRoster.length === 0) return;
+        const scoreLineHits = latestUserTextForCompile
+          .split(/\n+/u)
+          .filter((ln) => /\d{1,3}(?:\.\d)?\s*(?:分|%|$|\|)/u.test(ln)).length;
+        const isGradeImport = scoreLineHits >= 3;
+        const extracted = extractPassiveGraphRecordsFromText({
+          text: latestUserTextForCompile,
+          roster: passiveRoster,
+          sourceKind: isGradeImport ? "grade_import" : "chat",
+          sourceRef: messageId,
+          observedOn: getProactiveBeijingParts().isoDate,
+        });
+        if (extracted.length > 0) {
+          await persistPassiveGraphExtractions({
+            adminDb,
+            workspaceId,
+            records: extracted,
+          });
+        }
+      } catch {
+        // Passive capture never blocks teacher conversation
+      }
+    };
 
     const [promptBundle, perception] = await Promise.all([
       buildWorkspaceSystemPrompt(
@@ -1415,6 +1461,7 @@ async function runCloudTurn(params: {
         rosterNames,
         messageId,
       }),
+      runPassiveGraphCapture(),
     ]);
     const baseSystemPrompt = promptBundle.prompt;
     const turnIntent = promptBundle.classification;
@@ -3554,6 +3601,18 @@ async function handleGet(request: Request): Promise<Response> {
       throw new ApiError(403, "owner_only", "仅管理员主账号可查看和管理邀请码");
     }
     return json(await listBetaInviteCodesForOwner(context.adminDb));
+  }
+
+  if (mode === "student_graph_fusion") {
+    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const singleStudentId = text(url.searchParams.get("student_id"), 120);
+    const fused = await loadFusedStudentGraphFromDb({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      classFilter,
+      singleStudentId,
+    });
+    return json({ ok: true, ...fused, external_send: false });
   }
 
   if (mode === "teaching_notes") {
@@ -6114,6 +6173,106 @@ async function handlePost(request: Request): Promise<Response> {
       // best effort
     }
     return json({ ok: true, student: data, external_send: false });
+  }
+
+  if (action === "graph_batch_note") {
+    const todayIso = getProactiveBeijingParts().isoDate;
+    const nowIso = new Date().toISOString();
+    const rawEntries = Array.isArray(body.entries) ? body.entries : [];
+    const rawText = longText(body.raw_text, 12_000) || "";
+    const defaultTopic = text(body.default_topic, 60) || "课堂观察补盲";
+    const sourceKind = body.source_kind === "grade_import" ? "grade_import" : "quick_note";
+
+    const recordsToPersist: PassiveExtractedGraphRecord[] = [];
+    let updatedTraits = 0;
+
+    if (rawEntries.length > 0) {
+      for (const item of rawEntries.slice(0, 20)) {
+        if (!item || typeof item !== "object") continue;
+        const obj = item as Record<string, unknown>;
+        const sid = text(obj.student_id, 120);
+        const sname = text(obj.student_name, 60);
+        const clsName = text(obj.class_name, 60) || "";
+        const tags = Array.isArray(obj.tags)
+          ? obj.tags.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 6)
+          : [];
+        const noteText = text(obj.summary, 280) || (tags.length > 0 ? `特点与表现：${tags.join("、")}` : "");
+        if (!sid || !sname || (!noteText && tags.length === 0)) continue;
+        const kind = obj.kind === "interaction" || obj.kind === "family" ? obj.kind : "learning";
+        const topic = text(obj.topic, 48) || (tags[0] || defaultTopic);
+        const eid = `ev-qn-${stableGraphHash(`${sid}|${todayIso}|${topic}|${noteText}`).slice(0, 12)}`;
+        recordsToPersist.push({
+          event_id: eid,
+          kind,
+          student_ids: [sid],
+          student_labels: [sname],
+          class_name: clsName,
+          topic,
+          summary: noteText,
+          observed_on: todayIso,
+          source_kind: "quick_note",
+          source_ref: `batch-${todayIso}`,
+        });
+
+        if (tags.length > 0) {
+          const { data: stRow } = await context.adminDb
+            .from("student_profiles")
+            .select("student_id,profile,revision")
+            .eq("workspace_id", context.workspaceId)
+            .eq("student_id", sid)
+            .is("deleted_at", null)
+            .maybeSingle();
+          if (stRow) {
+            const prof = stRow.profile && typeof stRow.profile === "object" ? { ...(stRow.profile as Record<string, unknown>) } : {};
+            const existingTraits = Array.isArray(prof.traits) ? prof.traits.map((t) => String(t).trim()).filter(Boolean) : [];
+            const merged = Array.from(new Set([...existingTraits, ...tags])).slice(0, 12);
+            if (merged.length !== existingTraits.length) {
+              prof.traits = merged;
+              prof.updated_at = nowIso;
+              await context.adminDb
+                .from("student_profiles")
+                .update({ profile: prof, revision: Number(stRow.revision || 0) + 1, updated_at: nowIso })
+                .eq("workspace_id", context.workspaceId)
+                .eq("student_id", sid);
+              updatedTraits += 1;
+            }
+          }
+        }
+      }
+    }
+
+    if (rawText) {
+      const { data: rosterRows } = await context.adminDb
+        .from("student_profiles")
+        .select("student_id,name,class_name")
+        .eq("workspace_id", context.workspaceId)
+        .is("deleted_at", null)
+        .limit(220);
+      const roster = Array.isArray(rosterRows) ? rosterRows : [];
+      const extracted = extractPassiveGraphRecordsFromText({
+        text: rawText,
+        roster,
+        sourceKind,
+        sourceRef: `manual-${stableGraphHash(rawText.slice(0, 120)).slice(0, 10)}`,
+        observedOn: todayIso,
+        defaultTopic,
+      });
+      recordsToPersist.push(...extracted);
+    }
+
+    const persisted = await persistPassiveGraphExtractions({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      records: recordsToPersist,
+    });
+    return json({
+      ok: true,
+      inserted_events: persisted.inserted_events,
+      updated_profiles: persisted.updated_profiles,
+      updated_traits: updatedTraits,
+      extracted_count: recordsToPersist.length,
+      external_send: false,
+    });
   }
 
   if (action === "update_student_profile") {

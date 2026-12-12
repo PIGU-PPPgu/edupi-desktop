@@ -24,6 +24,10 @@ import {
 import type { CloudLlmConfigLike } from "./l4-engine.ts";
 import { isSafeWorkspaceStorageKey } from "./security-guards.ts";
 import {
+  extractPassiveGraphRecordsFromText,
+  persistPassiveGraphExtractions,
+} from "./student-graph-fusion.ts";
+import {
   resolveQwenVoiceConfig,
   runQwenRealtimeAudio,
   transcribeCompressedWithQwenHttp,
@@ -1467,6 +1471,41 @@ export async function handleClassroomRecordingsPost(
       }
     }
 
+    // M90 Part B: Passively extract student knowledge & interaction evidence from classroom review/transcript
+    let graphSyncedEvents = 0;
+    try {
+      const { data: rosterRows } = await context.adminDb
+        .from("student_profiles")
+        .select("student_id,name,class_name")
+        .eq("workspace_id", context.workspaceId)
+        .is("deleted_at", null)
+        .limit(200);
+      const roster = Array.isArray(rosterRows) ? rosterRows : [];
+      if (roster.length > 0) {
+        const combinedText = [adaptive.narrative_summary, reviewMarkdown, transcript.slice(0, 12_000)]
+          .filter(Boolean)
+          .join("\n");
+        const extracted = extractPassiveGraphRecordsFromText({
+          text: combinedText,
+          roster,
+          sourceKind: "recording",
+          sourceRef: persistedRecordingId || linkedLocalSessionId || recordedIso,
+          observedOn: recordedIso.slice(0, 10),
+          defaultTopic: lessonTitle,
+        });
+        if (extracted.length > 0) {
+          const persisted = await persistPassiveGraphExtractions({
+            adminDb: context.adminDb,
+            workspaceId: context.workspaceId,
+            records: extracted,
+          });
+          graphSyncedEvents = persisted.inserted_events;
+        }
+      }
+    } catch {
+      // Passive graph sync is strictly best-effort and never blocks post-class review
+    }
+
     return json({
       ok: true,
       recording_id: persistedRecordingId,
@@ -1480,6 +1519,7 @@ export async function handleClassroomRecordingsPost(
       artifact_id: artifactId,
       asr_source: asrSource,
       transcript_chars: transcript.length,
+      graph_synced_events: graphSyncedEvents,
       tokens_used: llmData.usage?.total_tokens ?? null,
       privacy: "teacher_internal",
       external_send: false,

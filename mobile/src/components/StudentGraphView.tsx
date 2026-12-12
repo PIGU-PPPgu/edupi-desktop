@@ -11,7 +11,12 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, G, Path, Pattern, Rect } from 'react-native-svg';
 
-import { type MobileStudent, type StudentEventRecord } from '@/api';
+import {
+  type FusedStudentGraphPayload,
+  type KnowledgeMasteryLevel,
+  type MobileStudent,
+  type StudentEventRecord,
+} from '@/api';
 import { useTheme } from '@/theme';
 import {
   Card,
@@ -28,6 +33,7 @@ import {
   type GraphEdge,
   type GraphKind,
   type GraphRecordItem,
+  type GraphSourceFilter,
 } from '@/utils/studentGraphBuilder';
 
 export type { GraphKind, GraphRecordItem };
@@ -42,10 +48,26 @@ function legendFor(kind: GraphKind): [string, string, string] {
   return ['学生', '学情与掌握证据', '知识点 / 主题'];
 }
 
+function masteryLabel(m?: KnowledgeMasteryLevel): string | null {
+  if (m === 'weak') return '薄弱待补';
+  if (m === 'solid') return '掌握稳固';
+  if (m === 'developing') return '巩固中';
+  return null;
+}
+
+const SOURCE_FILTER_OPTIONS: readonly { value: GraphSourceFilter; label: string }[] = [
+  { value: 'all', label: '全部来源' },
+  { value: 'zhixue', label: '智学网' },
+  { value: 'seating_team', label: '排座与结对' },
+  { value: 'event', label: '课堂观察' },
+  { value: 'profile_recording', label: '档案与实录' },
+];
+
 interface StudentGraphViewProps {
   events: StudentEventRecord[];
   students: MobileStudent[];
   singleStudent?: MobileStudent | null;
+  fusedGraph?: FusedStudentGraphPayload | null;
   loading?: boolean;
   fullScreen?: boolean;
   initialKind?: GraphKind;
@@ -58,6 +80,7 @@ export function StudentGraphView({
   events,
   students,
   singleStudent = null,
+  fusedGraph = null,
   loading = false,
   fullScreen = false,
   initialKind = 'learning',
@@ -68,6 +91,7 @@ export function StudentGraphView({
   const { colors, isDark, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const [kind, setKind] = useState<GraphKind>(initialKind);
+  const [sourceFilter, setSourceFilter] = useState<GraphSourceFilter>('all');
   const [zoom, setZoom] = useState(fullScreen ? 1.0 : 0.92);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
@@ -75,22 +99,30 @@ export function StudentGraphView({
   const [expandedModalOpen, setExpandedModalOpen] = useState(false);
 
   const learningCount = useMemo(
-    () => buildGraphModel('learning', events, students, singleStudent).records.length,
-    [events, singleStudent, students],
+    () => buildGraphModel('learning', events, students, singleStudent, { fusedGraph, sourceFilter }).records.length,
+    [events, fusedGraph, singleStudent, sourceFilter, students],
   );
   const interactionCount = useMemo(
-    () => buildGraphModel('interaction', events, students, singleStudent).records.length,
-    [events, singleStudent, students],
+    () => buildGraphModel('interaction', events, students, singleStudent, { fusedGraph, sourceFilter }).records.length,
+    [events, fusedGraph, singleStudent, sourceFilter, students],
   );
   const familyCount = useMemo(
-    () => buildGraphModel('family', events, students, singleStudent).records.length,
-    [events, singleStudent, students],
+    () => buildGraphModel('family', events, students, singleStudent, { fusedGraph, sourceFilter }).records.length,
+    [events, fusedGraph, singleStudent, sourceFilter, students],
   );
 
   const graph = useMemo(
-    () => buildGraphModel(kind, events, students, singleStudent),
-    [events, kind, singleStudent, students],
+    () => buildGraphModel(kind, events, students, singleStudent, { fusedGraph, sourceFilter }),
+    [events, fusedGraph, kind, singleStudent, sourceFilter, students],
   );
+
+  const focusedTopicSummary = useMemo(() => {
+    if (!focusedNodeId || !focusedNodeId.startsWith('topic:') || !fusedGraph?.topic_summaries) {
+      return null;
+    }
+    const label = focusedNodeId.slice('topic:'.length);
+    return fusedGraph.topic_summaries.find((t) => t.topic === label) ?? null;
+  }, [focusedNodeId, fusedGraph]);
 
   const handleKindChange = (next: GraphKind) => {
     setKind(next);
@@ -258,6 +290,25 @@ export function StudentGraphView({
       <Text style={[typography.caption1, { color: colors.textDim }]}>
         关联 {relatedRecords.length} 条记录（点击条目展开详情）
       </Text>
+      {focusedTopicSummary && focusedTopicSummary.peer_tutor_suggestions.length > 0 ? (
+        <View
+          style={{
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            borderRadius: radii.sm + 2,
+            backgroundColor: colors.accentSoft,
+            gap: 2,
+          }}>
+          <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+            知识点互助结对建议（已避开排座避让组合）
+          </Text>
+          {focusedTopicSummary.peer_tutor_suggestions.slice(0, 2).map((s, idx) => (
+            <Text key={`${s.tutor}-${s.learner}-${idx}`} style={[typography.caption1, { color: colors.text }]}>
+              • {s.tutor}（稳固）→ 帮扶 {s.learner}（待补）
+            </Text>
+          ))}
+        </View>
+      ) : null}
       <ScrollView
         style={{ maxHeight: fullScreen ? 170 : 220 }}
         nestedScrollEnabled
@@ -286,6 +337,7 @@ export function StudentGraphView({
               <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
                 {rec.students.join('、')}
                 {rec.topic ? ` · ${rec.topic}` : ''}
+                {rec.sourceLabel ? ` · ${rec.sourceLabel}` : ''}
               </Text>
               {rec.date ? (
                 <Text style={[typography.caption1, { color: colors.textDim }]}>
@@ -305,14 +357,25 @@ export function StudentGraphView({
       <View style={styles.detailHeader}>
         <Pill
           label={
-            selectedRecord.source === 'event'
+            selectedRecord.sourceLabel ||
+            (selectedRecord.source === 'event'
               ? '观察记录'
               : selectedRecord.source === 'trajectory'
                 ? '成长轨迹'
-                : '家校备注'
+                : '家校备注')
           }
           tone="accent"
         />
+        {selectedRecord.mastery ? (
+          <Pill
+            label={
+              typeof selectedRecord.scoreRate === 'number'
+                ? `${masteryLabel(selectedRecord.mastery)} ${selectedRecord.scoreRate}%`
+                : masteryLabel(selectedRecord.mastery) || '学情'
+            }
+            tone={selectedRecord.mastery === 'weak' ? 'danger' : selectedRecord.mastery === 'solid' ? 'success' : 'neutral'}
+          />
+        ) : null}
         {selectedRecord.topic ? <Pill label={selectedRecord.topic} tone="neutral" /> : null}
         <View style={{ flex: 1 }} />
         {selectedRecord.date ? (
@@ -404,6 +467,48 @@ export function StudentGraphView({
           </Pressable>
         ) : null}
       </View>
+
+      {/* Multi-Source Filter Pills (M90 Fused Graph) */}
+      {fusedGraph && kind !== 'family' ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 6, paddingVertical: 1 }}>
+          {SOURCE_FILTER_OPTIONS.map((opt) => {
+            const active = sourceFilter === opt.value;
+            return (
+              <Pressable
+                key={opt.value}
+                accessibilityRole="button"
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setSourceFilter(opt.value);
+                  setFocusedNodeId(null);
+                  setSelectedRecordId(null);
+                }}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: radii.pill,
+                  backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: active ? colors.accent : colors.separator,
+                }}>
+                <Text
+                  style={[
+                    typography.caption2,
+                    {
+                      color: active ? colors.accent : colors.textMuted,
+                      fontWeight: active ? '700' : '500',
+                    },
+                  ]}>
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
 
       {/* Spacious Interactive 2D Graph Studio Canvas */}
       <View
@@ -842,6 +947,7 @@ export function StudentGraphView({
                 events={events}
                 students={students}
                 singleStudent={singleStudent}
+                fusedGraph={fusedGraph}
                 loading={loading}
                 fullScreen
                 initialKind={kind}

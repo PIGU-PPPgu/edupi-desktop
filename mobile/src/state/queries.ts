@@ -28,6 +28,7 @@ import {
   fetchDeletedEducationFacts,
   fetchDocumentTemplates,
   fetchEducationFacts,
+  fetchFusedStudentGraph,
   fetchHarnessState,
   fetchL4Cockpit,
   fetchMaterialsList,
@@ -48,6 +49,7 @@ import {
   setThinkingLevel,
   setToolPreset,
   submitClassroomProfileFeedback,
+  submitGraphBatchNote,
   submitL4InsightFeedback,
   submitL4OpportunityFeedback,
   testWorkspaceConnector,
@@ -66,6 +68,7 @@ import {
   upsertWorkspaceSkill,
   type ClassroomDomain,
   type ExecutionTarget,
+  type GraphBatchNoteEntry,
   type MobileCalendarItem,
   type MobileDashboardPayload,
   type MobileStudent,
@@ -905,6 +908,53 @@ export function useWorkspaceStudentEventsQuery(enabled = true) {
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
     staleTime: 180_000,
+  });
+}
+
+export function useFusedStudentGraphQuery(params?: {
+  className?: string;
+  studentId?: string;
+  enabled?: boolean;
+}) {
+  const { workspaceId, phase } = useSession();
+  const className = params?.className || 'ALL';
+  const studentId = params?.studentId || '';
+  return useQuery({
+    queryKey: ['fused-student-graph', workspaceId, className, studentId] as const,
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchFusedStudentGraph(workspaceId, {
+        className: className !== 'ALL' ? className : undefined,
+        studentId: studentId || undefined,
+      });
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && (params?.enabled ?? true),
+    staleTime: 25_000,
+  });
+}
+
+export function useGraphBatchNoteMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      entries?: GraphBatchNoteEntry[];
+      rawText?: string;
+      sourceKind?: 'quick_note' | 'grade_import';
+      defaultTopic?: string;
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return submitGraphBatchNote(workspaceId, payload);
+    },
+    onSuccess: async () => {
+      if (!workspaceId) return;
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['fused-student-graph', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.workspaceStudentEvents(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: ['student-events', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) }),
+      ]);
+    },
   });
 }
 
