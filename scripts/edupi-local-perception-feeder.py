@@ -1150,7 +1150,7 @@ def _buffer_events_offline(state_dir: Path | None, events: list[dict[str, Any]],
                         os.close(afd)
                 queue_size = len(existing)
             else:
-                merged = list(existing.values())[-MAX_OFFLINE_QUEUE_EVENTS:]
+                merged = list(existing.values())
                 payload = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in merged).encode("utf-8")
                 _atomic_write_queue(state_dir, queue_path, payload)
                 queue_size = len(merged)
