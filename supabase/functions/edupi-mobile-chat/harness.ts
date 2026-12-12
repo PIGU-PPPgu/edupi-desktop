@@ -50,6 +50,13 @@ import {
   updateProactiveTeacherPreferences,
 } from "./agent-proactive-engine.ts";
 import {
+  extractPassiveGraphRecordsFromText,
+  formatFusedGraphQueryResult,
+  loadFusedStudentGraphFromDb,
+  persistPassiveGraphExtractions,
+  stableGraphHash,
+} from "./student-graph-fusion.ts";
+import {
   readL4Policy,
   saveL4Policy,
 } from "./l4-engine.ts";
@@ -654,6 +661,7 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "jyeoo_question_bank", label: "菁优网（yoyoai）搜真题与智能组卷", scope: "cloud" },
   { name: "cn21jy_edu_resource", label: "21世纪教育课件/教案/试卷检索与下载", scope: "cloud" },
   { name: "lookup_student", label: "查询学生完整档案", scope: "cloud" },
+  { name: "edupi_student_graph_query", label: "查询全班融合知识与关系图谱、盲区学生与互助结对建议", scope: "cloud" },
   { name: "edupi_student_records", label: "读写学生学习与互动记录", scope: "cloud" },
   { name: "edupi_update_student_profile", label: "新建/修订学生档案与家校备注", scope: "cloud" },
   { name: "edupi_create_task", label: "新建教学任务", scope: "cloud" },
@@ -1521,6 +1529,39 @@ export function buildCloudToolsForTurn(params: {
         name: "edupi_materials",
         description: "查看工作区已上传的教学材料目录。",
         parameters: { type: "object", properties: {} },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "edupi_student_graph_query",
+        description:
+          "查询融合了智学网作业得分、排座同桌/互助/避让、师徒结对、值日分工、积分流水与课堂实录的全班知识图谱与关系图谱；也可排查长期无观察记录的「安静透明学生」、按知识点推荐避开冲突的互助结对，或把老师发来的成绩单/批量观察文本一键导入图谱。",
+        parameters: {
+          type: "object",
+          properties: {
+            mode: {
+              type: "string",
+              enum: [
+                "overview",
+                "student",
+                "topic",
+                "blindspots",
+                "relationships",
+                "peer_tutor_pairs",
+                "import_grades_or_notes",
+              ],
+              description:
+                "overview=全班覆盖度与薄弱主题总览；student=单名学生知识+关系+家校全貌；topic=某知识点薄弱/稳固名单；blindspots=长期未被记录的安静学生名单；relationships=避让/互助/冲突关系网络；peer_tutor_pairs=基于知识点掌握度与避让规则的帮扶配对建议；import_grades_or_notes=将成绩表或批量口述文本解析并幂等写入图谱",
+            },
+            class_name: { type: "string", description: "可选班级名（默认全部班级）" },
+            student_name: { type: "string", description: "mode=student 时的学生姓名" },
+            topic_keyword: { type: "string", description: "mode=topic 或 peer_tutor_pairs 时的知识点关键词" },
+            raw_text: { type: "string", description: "mode=import_grades_or_notes 时的原始成绩单或观察文本" },
+            default_topic: { type: "string", description: "导入时的默认考试/主题名称" },
+          },
+          required: ["mode"],
+        },
       },
     },
     {
@@ -3570,6 +3611,65 @@ export async function executeHarnessTool(params: {
       .order("updated_at", { ascending: false })
       .limit(20);
     return JSON.stringify({ ok: true, materials: data || [] });
+  }
+
+  // 13.5 Unified Student Knowledge & Relationship Graph Query + Bulk Import (M90)
+  if (name === "edupi_student_graph_query") {
+    const mode = String(args.mode || "overview") as
+      | "overview"
+      | "student"
+      | "topic"
+      | "blindspots"
+      | "relationships"
+      | "peer_tutor_pairs"
+      | "import_grades_or_notes";
+
+    if (mode === "import_grades_or_notes") {
+      const rawText = String(args.raw_text || "").trim();
+      if (!rawText) return JSON.stringify({ ok: false, error: "请提供要导入图谱的成绩表或学生观察文本" });
+      const { data: rosterRows } = await adminDb
+        .from("student_profiles")
+        .select("student_id,name,class_name")
+        .eq("workspace_id", workspaceId)
+        .is("deleted_at", null)
+        .limit(240);
+      const roster = Array.isArray(rosterRows) ? rosterRows : [];
+      const scoreLines = rawText.split(/\n+/u).filter((ln) => /\d{1,3}(?:\.\d)?\s*(?:分|%|$|\|)/u.test(ln)).length;
+      const extracted = extractPassiveGraphRecordsFromText({
+        text: rawText,
+        roster,
+        sourceKind: scoreLines >= 3 ? "grade_import" : "quick_note",
+        sourceRef: `tool-${stableGraphHash(rawText.slice(0, 120)).slice(0, 10)}`,
+        observedOn: new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10),
+        defaultTopic: typeof args.default_topic === "string" ? args.default_topic : "阶段成绩与观察",
+      });
+      const persisted = await persistPassiveGraphExtractions({
+        adminDb,
+        workspaceId,
+        records: extracted,
+      });
+      return JSON.stringify({
+        ok: true,
+        mode,
+        extracted_count: extracted.length,
+        inserted_events: persisted.inserted_events,
+        updated_profiles: persisted.updated_profiles,
+        invalidate_scopes: ["students", "events"],
+      });
+    }
+
+    const classFilter = typeof args.class_name === "string" && args.class_name.trim() ? args.class_name.trim() : "ALL";
+    const fused = await loadFusedStudentGraphFromDb({
+      adminDb,
+      workspaceId,
+      classFilter,
+    });
+    const out = formatFusedGraphQueryResult(fused, {
+      mode,
+      studentName: typeof args.student_name === "string" ? args.student_name : null,
+      topicKeyword: typeof args.topic_keyword === "string" ? args.topic_keyword : null,
+    });
+    return JSON.stringify(out);
   }
 
   // 14. Reminders & Proactive Agent Self-Governance Rules

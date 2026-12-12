@@ -502,3 +502,182 @@ export function updateBucketQuota(
     },
   });
 }
+
+// ============================================================================
+// M90: Unified Student Knowledge & Relationship Graph Fusion + Coverage Radar
+// ============================================================================
+
+export type FusedGraphSource =
+  | 'zhixue'
+  | 'seating'
+  | 'mentor'
+  | 'duty'
+  | 'points'
+  | 'event'
+  | 'profile'
+  | 'recording'
+  | 'grade_import';
+
+export type KnowledgeMasteryLevel = 'weak' | 'developing' | 'solid';
+
+export type RelationshipKind =
+  | 'buddy_pair'
+  | 'mentor_pair'
+  | 'avoid_pair'
+  | 'same_desk'
+  | 'study_group'
+  | 'duty_team'
+  | 'peer_interaction';
+
+export interface FusedKnowledgeItem {
+  id: string;
+  student_id: string;
+  student_name: string;
+  class_name: string;
+  subject: string;
+  topic: string;
+  mastery: KnowledgeMasteryLevel;
+  score_rate: number | null;
+  summary: string;
+  date: string | null;
+  source: FusedGraphSource;
+  source_label: string;
+  raw_event_id?: string | null;
+}
+
+export interface FusedRelationshipEdge {
+  id: string;
+  student_a_id: string;
+  student_a_name: string;
+  student_b_id: string;
+  student_b_name: string;
+  class_name: string;
+  relation_kind: RelationshipKind;
+  relation_label: string;
+  tone: 'supportive' | 'tense' | 'neutral';
+  summary: string;
+  group_label?: string | null;
+  date: string | null;
+  source: FusedGraphSource;
+  source_label: string;
+  raw_event_id?: string | null;
+}
+
+export interface FusedFamilyItem {
+  id: string;
+  student_id: string;
+  student_name: string;
+  class_name: string;
+  contact_label: string;
+  summary: string;
+  date: string | null;
+  source: 'parent_note' | 'event';
+}
+
+export interface StudentCoverageEntry {
+  student_id: string;
+  name: string;
+  class_name: string;
+  knowledge_count: number;
+  relation_count: number;
+  observation_count: number;
+  family_count: number;
+  avg_score_rate: number | null;
+  traits: string[];
+  last_observed_at: string | null;
+  days_since_last_observation: number | null;
+  is_quiet_blindspot: boolean;
+}
+
+export interface KnowledgeTopicSummary {
+  topic: string;
+  subject: string;
+  weak_students: string[];
+  developing_students: string[];
+  solid_students: string[];
+  avg_score_rate: number | null;
+  source_count: number;
+  peer_tutor_suggestions: { tutor: string; learner: string; reason: string }[];
+}
+
+export interface ClassCoverageRadar {
+  total_students: number;
+  knowledge_covered: number;
+  relation_covered: number;
+  observation_covered: number;
+  family_covered: number;
+  blindspot_count: number;
+  source_breakdown: Record<string, number>;
+  blindspot_students: StudentCoverageEntry[];
+}
+
+export interface FusedStudentGraphPayload {
+  ok?: boolean;
+  generated_at: string;
+  class_filter: string;
+  single_student_id: string | null;
+  knowledge_items: FusedKnowledgeItem[];
+  relationship_edges: FusedRelationshipEdge[];
+  family_items: FusedFamilyItem[];
+  topic_summaries: KnowledgeTopicSummary[];
+  coverage_radar: ClassCoverageRadar;
+  student_summaries: StudentCoverageEntry[];
+}
+
+export interface GraphBatchNoteEntry {
+  student_id: string;
+  student_name: string;
+  class_name?: string;
+  kind?: 'learning' | 'interaction' | 'family';
+  topic?: string;
+  summary?: string;
+  tags?: string[];
+}
+
+export interface GraphBatchNoteResponse {
+  ok: boolean;
+  inserted_events: number;
+  updated_profiles: number;
+  updated_traits: number;
+  extracted_count: number;
+}
+
+export function fetchFusedStudentGraph(
+  workspaceId: string,
+  params?: { className?: string; studentId?: string },
+): Promise<FusedStudentGraphPayload> {
+  const qs = new URLSearchParams({ mode: 'student_graph_fusion' });
+  if (params?.className && params.className !== 'ALL') {
+    qs.set('class_name', params.className);
+  }
+  if (params?.studentId) {
+    qs.set('student_id', params.studentId);
+  }
+  return requestMobileEdge<FusedStudentGraphPayload>({
+    method: 'GET',
+    workspaceId,
+    query: qs.toString(),
+  });
+}
+
+export function submitGraphBatchNote(
+  workspaceId: string,
+  payload: {
+    entries?: GraphBatchNoteEntry[];
+    rawText?: string;
+    sourceKind?: 'quick_note' | 'grade_import';
+    defaultTopic?: string;
+  },
+): Promise<GraphBatchNoteResponse> {
+  return requestMobileEdge<GraphBatchNoteResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'graph_batch_note',
+      ...(payload.entries && payload.entries.length > 0 ? { entries: payload.entries } : {}),
+      ...(payload.rawText?.trim() ? { raw_text: payload.rawText.trim() } : {}),
+      ...(payload.sourceKind ? { source_kind: payload.sourceKind } : {}),
+      ...(payload.defaultTopic ? { default_topic: payload.defaultTopic } : {}),
+    },
+  });
+}

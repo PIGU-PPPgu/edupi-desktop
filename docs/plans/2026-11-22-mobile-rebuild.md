@@ -2347,6 +2347,33 @@
   - **实体 iPhone 真机复核**：TestFlight `1.0.0 (76)` 已上传 App Store Connect 并进入处理队列，安装打开一次后真机复核：① 手机不再在 08:10 / 17:20 或每隔 2 小时重复弹旧学生/旧任务本地通知；② 在聊天里说「以后别老提醒我关于某事」后，重启巡检或次日不再重复推送；③ 手动预约具体时间的提醒仍能准点通过 APNs 收到。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
 
+### M90：全量学生知识与关系图谱融合 × 日常无感沉淀 × 盲区雷达与 Agent 查图（2026-12-13）
+- **状态**：**服务端全部变更已通过压缩管道部署上线 WorkClaw（零数据库迁移，单 SSH `--check-edge-drift` 确认 41/41 `.ts` 文件 SHA-256 一致，Edge 内存 `116.2/768 MiB`、`unless-stopped` 正常），线上真实 52 人班级融合覆盖率实测：知识图谱从 `1/52` 跃升至 `51/52`（`98.1%`）、关系图谱跃升至 `52/52`（`100%`，`87` 条带类型关系边）、自动产出 `36` 组避开冲突的互助结对建议并精准标出 `38` 位安静盲区同学；`105/105` 本地 Node 单测、41 个 Edge 文件语法校验与移动端 `tsc`/`eslint` 0 警告全绿；iOS TestFlight `EduPi 1.0.0 (77)` 已于 `2026-12-13 04:10:07 +0800` 上传成功、登记 `edupi.app_releases` 并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M90-A 云端全量知识与关系图谱融合引擎（`student-graph-fusion.ts`）**：
+    - 新建纯函数 `buildFusedStudentGraph` 与 `loadFusedStudentGraphFromDb`，实时融合 `zhixue_snapshots`（按花名册智能对齐班级简称如 `3班` ↔ `703班`，纳入全班作业得分率、薄弱知识点与掌握度分级）、`classroom_studios`（`seating` 的 `groups`/`buddyPairs`/`avoidPairs`、`mentor_pair` 师徒结对、`duty` 值日搭档、`points` 课堂积分流水）、`student_profiles`（`error_patterns`/`traits`/`trajectory`/`parent_notes`）、`student_events` 与 `classroom_recordings`，严格保持单生隔离（个人知识图谱零串人、关系图谱仅保留直接一跳邻接）。
+    - 自动生成每个知识点的掌握度分层汇总与避开 `avoidPairs` 的「稳固带薄弱」互助配对建议；同步计算全班覆盖度雷达（`knowledge`/`relation`/`observation`/`family` 覆盖数与零观察/超 30 天未记录的安静盲区名单）。
+    - 核验线上 7 张真表列名并一并修正 `student_events`（`recorded_at, updated_at`）、`classroom_recordings`（`narrative_summary, knowledge_points, deleted_at`）与 `l5_signal_inbox`（`due_date, due_time`）查询字段。
+  - **M90-B 日常无感反哺图谱（`index.ts`、`routes-classroom-recordings.ts`）**：
+    - 对话同轮并行运行 `extractPassiveGraphRecordsFromText` + `persistPassiveGraphExtractions`：聊天提及学生知识掌握或同伴互动、粘贴 `>=3` 行成绩表、以及课堂实录完成课后复盘时，均以确定性 `event_id` 幂等写入 `student_events`（成绩表同时追加 `profile.trajectory`），并通过安全校验拦截不当标签。
+  - **M90-C 开放小派查图工具与 15 秒补盲接口（`index.ts`、`harness.ts`、`core-v2-engine.ts`）**：
+    - 挂载 `GET mode=student_graph_fusion` 与 `POST action=graph_batch_note`（支持安静学生标签批量写入与粘贴成绩表/口述文本解析入图谱）。
+    - 开放 `edupi_student_graph_query` 工具（支持 `overview`/`student`/`topic`/`blindspots`/`relationships`/`peer_tutor_pairs`/`import_grades_or_notes`）并接入 `class_diagnosis`/`class_optimize`/`parent_communication`/`student_report`/`general_teaching` 与关键词直达路由。
+  - **M90-D 手机端融合图谱、来源筛选与安静学生 15 秒补盲雷达（`l4AndSpace.ts`、`queries.ts`、`studentGraphBuilder.ts`、`StudentGraphView.tsx`、`ClassGraphSheet.tsx`、`student/[id].tsx`、`app.json`、`releaseNotes.ts`）**：
+    - 升级 `studentGraphBuilder.ts` 融合云端多源知识与关系边并按 `raw_event_id` 去重，新增「全部来源 / 智学网 / 排座与结对 / 课堂观察 / 档案与实录」一键筛选。
+    - `StudentGraphView.tsx` 详情卡增加来源标签、掌握度与得分率徽标，点击知识点节点直接展示避开冲突的互助结对建议；`ClassGraphSheet.tsx` 顶部新增覆盖度雷达条与「15 秒给安静同学补一句 / 粘贴成绩表入图谱」弹窗；个人档案页图谱标签页直连单生融合视图；升版至 `1.0.0 (77)`。
+- **验证证据（2026-12-13，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node **`105/105`** 通过（`m90-student-graph-fusion.test.mjs` 7/7 + `m89` 7/7 + `m80`–`m88` 52/52 + `b16-quality-test.mjs` 8/8 + `l4-core-test.mjs` 11/11 + `wslh-contract-test.mjs` 19/19，含单测套计数 1）；41 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，修改文件 `eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 零漂移部署与真实覆盖率实测**：压缩管道部署 41 个 `.ts` 文件并重启 Deno，单 SSH `edupi-workclaw-health.py --check-edge-drift` 返回 `[OK]`（`Edge Drift: OK (all 41 *.ts SHA-256 identical)`、`Edge Guard: mem=116.2 MiB (limit=768 MiB, restart=unless-stopped) -> OK`、`RLS=80/80`、`client_errors_24h=0`）；线上真实 52 人班级融合实测（零姓名脱敏聚合）：`knowledge_covered=51/52`、`relation_covered=52/52`（`87` 条关系边：`avoid_pair=1`、`peer_interaction=8`、`same_desk=26`、`study_group=52`）、`topic_summaries=24`、`peer_tutor_suggestions=36`、`blindspot_count=38`。
+  - **iOS TestFlight `1.0.0 (77)` 打包、上传、登记与清理（2026-12-13 04:10:07 +0800）**：
+    - `expo prebuild --platform ios --clean` → `xcodebuild archive` → `** ARCHIVE SUCCEEDED **`；3 个目标 plist 均为 `1.0.0 (77)`；`codesign --verify --deep --strict` 通过；`main.jsbundle` 命中 `fetchFusedStudentGraph`、`submitGraphBatchNote`、`matchesSourceFilter`、`student_graph_fusion` 与 Build 77 中文文案。
+    - `xcodebuild -exportArchive -allowProvisioningUpdates` → `Progress 100%: Upload succeeded.` → `Uploaded EduPi` → `** EXPORT SUCCEEDED **`（`2026-12-13 04:10:07 +0800`）。
+    - `edupi.app_releases` 已登记：`77 | 1.0.0 | hl=3 | 2026-12-12 20:10:07+00`。
+    - 产物清理：核验 `git ls-files mobile/ios = 0` 后删除 `mobile/ios/`、`/tmp/edupi-tf-archive-b77/` 与 `scripts/__pycache__/`。
+- **未验证条件（明确边界）**：
+  - **实体 iPhone 真机复核**：TestFlight `1.0.0 (77)` 已上传 App Store Connect 并进入处理队列，安装后真机复核：① 打开全班图谱与任意学生个人图谱标签页，验证智学网 51 人知识节点、排座/避让关系边与来源筛选流畅显示；② 点击顶部「安静生补一句」点选标签或粘贴成绩表，验证保存后覆盖度计数即时刷新；③ 在聊天里问「我们班哪些安静同学很久没记了」「一元一次方程谁可以带谁」验证小派调用 `edupi_student_graph_query` 给出基于全班图谱的回答。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
 
 
 
