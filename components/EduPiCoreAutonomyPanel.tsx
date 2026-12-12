@@ -697,7 +697,7 @@ export function EduPiCoreAutonomyPanel({
 
               <div className="edupi-autonomy-subblock">
                 <div className="edupi-autonomy-list__title">
-                  <h3>本地精准算力沙箱（{coreV2?.core_commit?.slice(0, 8) || "288ef936"}）</h3>
+                  <h3>本地精准算力沙箱（{coreV2?.core_commit?.slice(0, 8) || "1023dce1"}）</h3>
                   <div className="edupi-autonomy-list__actions">
                     {coreV2?.science_sandbox && !coreV2.science_sandbox.full_office_ready && coreV2.science_sandbox.python_bin_label !== "EDUPI_PYTHON_BIN" ? (
                       <button

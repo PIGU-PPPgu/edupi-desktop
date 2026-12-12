@@ -1,8 +1,8 @@
-// Auto-extracted from pinned EduPi Core v2 commit 288ef9369676135c5596a503ad663611a73edb02
+// Auto-extracted from pinned EduPi Core v2 commit 1023dce1ee2b55e1c16f846e5749f37aae849f9b
 // (PIGU-PPPgu/edupi main PR #502 + #503: L4/L5 thinking-model resilience, noise/safety precision, pending unblock & deep deliverables)
 // Contains all 47 Core teaching skills, 5 official Core capability packages, 1 core extension (8 tools), 6 modular packages, and 5 Core engines.
 
-export const PINNED_CORE_COMMIT = "288ef9369676135c5596a503ad663611a73edb02";
+export const PINNED_CORE_COMMIT = "1023dce1ee2b55e1c16f846e5749f37aae849f9b";
 export const CORE_RUNTIME_EXTENSIONS_COUNT = 1;
 
 export const CORE_V2_ARCHITECTURE = {
