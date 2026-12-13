@@ -233,6 +233,10 @@ import {
   type PassiveExtractedGraphRecord,
 } from "./student-graph-fusion.ts";
 import {
+  analyzeAndPersistHomeworkPhotoToGraph,
+  buildStudentRemediationPrescription,
+} from "./student-remediation.ts";
+import {
   applyL4InsightFeedback,
   applyL4OpportunityFeedback,
   getBeijingNowParts,
@@ -3615,6 +3619,22 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, ...fused, external_send: false });
   }
 
+  if (mode === "student_remediation") {
+    const studentId = text(url.searchParams.get("student_id"), 120);
+    if (!studentId) throw new ApiError(400, "invalid_request", "缺少 student_id");
+    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const fused = await loadFusedStudentGraphFromDb({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      classFilter,
+    });
+    const prescription = buildStudentRemediationPrescription(fused, studentId);
+    if (!prescription) {
+      throw new ApiError(404, "student_not_found", "未在当前图谱中找到该学生");
+    }
+    return json({ ok: true, prescription, external_send: false });
+  }
+
   if (mode === "teaching_notes") {
     const { data, error } = await context.adminDb
       .from("memories")
@@ -6273,6 +6293,63 @@ async function handlePost(request: Request): Promise<Response> {
       extracted_count: recordsToPersist.length,
       external_send: false,
     });
+  }
+
+  if (action === "grade_photo_to_graph") {
+    const rawDataUrl = longText(body.image_data_url, 8_000_000) || "";
+    const rawBase64 = longText(body.image_base64, 8_000_000) || "";
+    const mimeType = text(body.mime_type, 64) || "image/jpeg";
+    const imageDataUrl = rawDataUrl.startsWith("data:image/")
+      ? rawDataUrl
+      : rawBase64
+        ? `data:${mimeType};base64,${rawBase64}`
+        : "";
+    if (!imageDataUrl) {
+      throw new ApiError(400, "invalid_request", "请提供作业图片内容");
+    }
+    const studentId = text(body.student_id, 120) || null;
+    const studentName = text(body.student_name, 60) || null;
+    const className = text(body.class_name, 60) || null;
+    const teacherNote = text(body.note, 300) || null;
+    const observedOn = getProactiveBeijingParts().isoDate;
+
+    const qwenKey = Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "";
+    const visionCfg = qwenKey
+      ? {
+          baseUrl: (
+            Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() ||
+            "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+          ).replace(/\/+$/u, ""),
+          apiKey: qwenKey,
+          modelId: Deno.env.get("QWEN_VISION_MODEL")?.trim() || "qwen3.8-max",
+        }
+      : null;
+    const cloudCfgRaw = await resolveCloudLlmConfig(
+      context.adminDb,
+      context.workspaceId,
+      context.user.email,
+    ).catch(() => null);
+    const cloudCfg = cloudCfgRaw?.apiKey
+      ? {
+          baseUrl: cloudCfgRaw.baseUrl,
+          apiKey: cloudCfgRaw.apiKey,
+          modelId: cloudCfgRaw.modelId,
+        }
+      : null;
+
+    const result = await analyzeAndPersistHomeworkPhotoToGraph({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      imageDataUrl,
+      studentId,
+      studentName,
+      className,
+      teacherNote,
+      observedOn,
+      visionCfg,
+      cloudCfg,
+    });
+    return json(result);
   }
 
   if (action === "update_student_profile") {

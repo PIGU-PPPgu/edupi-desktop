@@ -29,6 +29,8 @@ import {
   fetchDocumentTemplates,
   fetchEducationFacts,
   fetchFusedStudentGraph,
+  fetchStudentRemediation,
+  gradePhotoToGraphApi,
   fetchHarnessState,
   fetchL4Cockpit,
   fetchMaterialsList,
@@ -950,6 +952,59 @@ export function useGraphBatchNoteMutation() {
       if (!workspaceId) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['fused-student-graph', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['student-remediation', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.workspaceStudentEvents(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: ['student-events', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) }),
+      ]);
+    },
+  });
+}
+
+export function useStudentRemediationQuery(params: {
+  studentId?: string;
+  className?: string;
+  enabled?: boolean;
+}) {
+  const { workspaceId, phase } = useSession();
+  const studentId = params.studentId || '';
+  const className = params.className || 'ALL';
+  return useQuery({
+    queryKey: ['student-remediation', workspaceId, studentId, className] as const,
+    queryFn: () => {
+      if (!workspaceId || !studentId) throw new Error('缺少学生或工作区信息。');
+      return fetchStudentRemediation(workspaceId, {
+        studentId,
+        className: className !== 'ALL' ? className : undefined,
+      });
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && Boolean(studentId) && (params.enabled ?? true),
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+export function useGradePhotoToGraphMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      imageBase64?: string;
+      imageDataUrl?: string;
+      mimeType?: string;
+      studentId?: string | null;
+      studentName?: string | null;
+      className?: string | null;
+      note?: string | null;
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return gradePhotoToGraphApi(workspaceId, payload);
+    },
+    onSuccess: async () => {
+      if (!workspaceId) return;
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['fused-student-graph', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['student-remediation', workspaceId] }),
         queryClient.invalidateQueries({ queryKey: queryKeys.workspaceStudentEvents(workspaceId) }),
         queryClient.invalidateQueries({ queryKey: ['student-events', workspaceId] }),
         queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) }),

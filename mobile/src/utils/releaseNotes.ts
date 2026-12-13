@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 77;
+  return 78;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 78,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '个人学情深诊处方、一键专属巩固单 PDF 与拍作业识错直接入图谱',
+    summary:
+      '打开任意学生图谱即可查看自动汇总的薄弱知识点、安全互助人选（自动避开冲突组合）和 10 分钟巩固方案，点一下直接让小派排版出可打印的个人专属巩固单 PDF；在拍照上传作业时也可一键识错并直接写回该生知识图谱与错因档案。',
+    highlights: [
+      {
+        icon: 'doc.richtext',
+        title: '个人薄弱处方与一键专属巩固单 PDF',
+        desc: '在学生详情图谱页自动提炼近期高频失分知识点与安全互助复讲搭档，点「一键生成专属巩固单 PDF」直达小派排版可打印 10 分钟过关单。',
+      },
+      {
+        icon: 'camera.fill',
+        title: '拍照批改作业一键识错反哺知识图谱',
+        desc: '拍摄或选取学生作业照片后，点「直接识错写入学生知识图谱」即可自动抽取学科、知识点、掌握度与常见错因，幂等写入学生观察记录与错因档案。',
+      },
+      {
+        icon: 'sparkles',
+        title: '小派对话同步支持个人深诊处方查询',
+        desc: '在对话里问某位同学怎么补弱、该找谁互讲，小派可直接调取融合图谱处方并避开避让关系给出可执行辅导建议。',
+      },
+    ],
+  },
   {
     build_number: 77,
     version: '1.0.0',

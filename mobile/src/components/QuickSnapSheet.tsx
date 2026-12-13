@@ -7,11 +7,12 @@
 //   5. 课堂评价标准 / 观察量表 -> Auto-extract multi-level rubric into School Skill & Classroom Live
 
 import * as DocumentPicker from 'expo-document-picker';
+import { File as ExpoFile } from 'expo-file-system';
 import { type SFSymbol } from 'expo-symbols';
 import * as ImagePicker from 'expo-image-picker';
 import { Image } from 'expo-image';
 import { type Href, useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -23,10 +24,14 @@ import {
 
 import {
   mutateMaterialScheduleLinkApi,
+  type GradePhotoToGraphResponse,
   type MobileStudent,
   type MobileTimetableItem,
 } from '@/api';
-import { useUploadMaterialMutation } from '@/state/queries';
+import {
+  useGradePhotoToGraphMutation,
+  useUploadMaterialMutation,
+} from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
@@ -128,6 +133,7 @@ export interface QuickSnapSheetProps {
   visible: boolean;
   onClose: () => void;
   initialScene?: QuickSnapScene;
+  initialStudentId?: string | null;
   todayTimetable?: MobileTimetableItem[];
   students?: MobileStudent[];
   onOpenCalendarImport?: (photoUri: string, fileName: string) => void;
@@ -137,6 +143,7 @@ export function QuickSnapSheet({
   visible,
   onClose,
   initialScene = 'board',
+  initialStudentId = null,
   todayTimetable = [],
   students = [],
   onOpenCalendarImport,
@@ -146,8 +153,9 @@ export function QuickSnapSheet({
   const { workspaceId } = useSession();
   const router = useRouter();
   const uploadMutation = useUploadMaterialMutation();
+  const gradePhotoMutation = useGradePhotoToGraphMutation();
 
-  const [scene, setScene] = useState<QuickSnapScene>(initialScene);
+  const [sceneOverride, setSceneOverride] = useState<QuickSnapScene | null>(null);
   const [assetUri, setAssetUri] = useState<string | null>(null);
   const [assetName, setAssetName] = useState<string>('upload.jpg');
   const [assetMime, setAssetMime] = useState<string>('image/jpeg');
@@ -156,18 +164,36 @@ export function QuickSnapSheet({
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(
     todayTimetable[0]?.id ?? null,
   );
-  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [selectedStudentOverride, setSelectedStudentOverride] = useState<string | null | undefined>(
+    undefined,
+  );
   const [submitting, setSubmitting] = useState(false);
+  const [gradingToGraph, setGradingToGraph] = useState(false);
+  const [graphSnapResult, setGraphSnapResult] = useState<GradePhotoToGraphResponse | null>(null);
+
+  const scene = sceneOverride ?? initialScene;
+  const selectedStudentId =
+    selectedStudentOverride === undefined ? initialStudentId : selectedStudentOverride;
+
+  const orderedStudents = useMemo(() => {
+    if (!selectedStudentId) return students.slice(0, 20);
+    const chosen = students.find((s) => s.student_id === selectedStudentId);
+    if (!chosen) return students.slice(0, 20);
+    return [chosen, ...students.filter((s) => s.student_id !== selectedStudentId).slice(0, 19)];
+  }, [selectedStudentId, students]);
 
   const activeSpec = SNAP_SCENES.find((s) => s.id === scene) ?? SNAP_SCENES[0];
   const assetIsImage = assetUri ? isImageAsset(assetName, assetMime) : false;
 
   const resetAndClose = () => {
+    setSceneOverride(null);
+    setSelectedStudentOverride(undefined);
     setAssetUri(null);
     setAssetName('upload.jpg');
     setAssetMime('image/jpeg');
     setAssetSize(null);
     setNote('');
+    setGraphSnapResult(null);
     onClose();
   };
 
@@ -336,6 +362,54 @@ export function QuickSnapSheet({
     }
   };
 
+  const handleGradePhotoToGraph = async () => {
+    if (!assetUri || !assetIsImage) {
+      showToast('请先拍摄或选择一张清晰的作业/试卷照片', 'warning');
+      return;
+    }
+    if (
+      /\.(heic|heif)$/iu.test(assetName) ||
+      assetMime.toLowerCase().includes('heic') ||
+      assetMime.toLowerCase().includes('heif')
+    ) {
+      showToast('请使用 JPEG/PNG 照片，或点「立即拍照」获取标准格式图片', 'warning');
+      return;
+    }
+    setGradingToGraph(true);
+    setGraphSnapResult(null);
+    try {
+      const f = new ExpoFile(assetUri);
+      const b64 = await f.base64();
+      const selectedStudent = students.find((s) => s.student_id === selectedStudentId) ?? null;
+      const res = await gradePhotoMutation.mutateAsync({
+        imageBase64: b64,
+        mimeType: assetMime.startsWith('image/') ? assetMime : 'image/jpeg',
+        studentId: selectedStudent?.student_id ?? null,
+        studentName: selectedStudent?.name ?? null,
+        className: selectedStudent?.class_name ?? null,
+        note: note.trim() || null,
+      });
+      setGraphSnapResult(res);
+      triggerSuccessHaptic();
+      if (res.matched_student) {
+        showToast(
+          `已识别「${res.diagnosis.topic}」并写入 ${res.matched_student.name} 的知识图谱`,
+          'success',
+        );
+      } else {
+        showToast(
+          `已识别「${res.diagnosis.topic}」，选定关联学生后可自动写入个人图谱`,
+          'info',
+        );
+      }
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '拍照识错写入图谱失败，请重试', 'error');
+    } finally {
+      setGradingToGraph(false);
+    }
+  };
+
   const extTag = assetName.includes('.')
     ? assetName.split('.').pop()?.toUpperCase() || 'FILE'
     : 'FILE';
@@ -354,7 +428,7 @@ export function QuickSnapSheet({
                 accessibilityRole="button"
                 onPress={() => {
                   triggerLightHaptic();
-                  setScene(item.id);
+                  setSceneOverride(item.id);
                 }}
                 style={[
                   styles.sceneCard,
@@ -574,7 +648,7 @@ export function QuickSnapSheet({
               关联学生档案（可选）
             </Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {students.slice(0, 18).map((st) => {
+              {orderedStudents.map((st) => {
                 const active = selectedStudentId === st.student_id;
                 return (
                   <Pressable
@@ -582,7 +656,7 @@ export function QuickSnapSheet({
                     accessibilityRole="button"
                     onPress={() => {
                       triggerLightHaptic();
-                      setSelectedStudentId(active ? null : st.student_id);
+                      setSelectedStudentOverride(active ? null : st.student_id);
                     }}
                     style={[
                       styles.ctxPill,
@@ -624,11 +698,62 @@ export function QuickSnapSheet({
           ]}
         />
 
+        {graphSnapResult ? (
+          <Card variant="soft" padding="sm">
+            <View style={{ gap: 6 }}>
+              <View style={styles.sceneHeaderRow}>
+                <SymbolIcon name="checkmark.circle.fill" size={16} color={colors.success} />
+                <Text style={[typography.footnote, { color: colors.text, fontWeight: '700', flex: 1 }]}>
+                  {graphSnapResult.diagnosis.subject} · {graphSnapResult.diagnosis.topic}
+                </Text>
+                <Pill
+                  label={
+                    graphSnapResult.diagnosis.mastery === 'weak'
+                      ? '待巩固'
+                      : graphSnapResult.diagnosis.mastery === 'solid'
+                        ? '掌握稳固'
+                        : '巩固中'
+                  }
+                  tone={graphSnapResult.diagnosis.mastery === 'weak' ? 'accent' : 'neutral'}
+                />
+              </View>
+              <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+                {graphSnapResult.diagnosis.summary}
+              </Text>
+              {graphSnapResult.diagnosis.error_patterns.length > 0 ? (
+                <View style={styles.photoActionRow}>
+                  {graphSnapResult.diagnosis.error_patterns.map((pat) => (
+                    <Pill key={pat} label={pat} tone="neutral" />
+                  ))}
+                </View>
+              ) : null}
+              <Text style={[typography.caption2, { color: colors.accent }]}>
+                {graphSnapResult.matched_student
+                  ? `已同步至 ${graphSnapResult.matched_student.name} 图谱（新增 ${graphSnapResult.inserted_events} 条记录 / ${graphSnapResult.updated_error_patterns} 项错因）`
+                  : '未匹配到指定学生：请上方选择学生后再点一次写入图谱'}
+              </Text>
+            </View>
+          </Card>
+        ) : null}
+
+        {scene === 'homework' && assetUri && assetIsImage ? (
+          <Button
+            title={gradingToGraph ? '正在识错并写入图谱…' : '直接识错写入学生知识图谱'}
+            icon="point.3.connected.trianglepath.dotted"
+            variant="secondary"
+            loading={gradingToGraph}
+            disabled={submitting || gradingToGraph}
+            onPress={() => void handleGradePhotoToGraph()}
+            fullWidth
+            size="md"
+          />
+        ) : null}
+
         <Button
           title={submitting ? '正在处理…' : activeSpec.actionLabel}
           icon="sparkles"
           loading={submitting}
-          disabled={!assetUri || submitting}
+          disabled={!assetUri || submitting || gradingToGraph}
           onPress={() => void handleExecute()}
           fullWidth
           size="lg"

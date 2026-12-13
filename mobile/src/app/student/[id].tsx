@@ -21,6 +21,7 @@ import { useWslhStudentProfileQuery } from '@/api/wslh/queries';
 import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { ParentTalkBriefSheet } from '@/components/ParentTalkBriefSheet';
+import { QuickSnapSheet } from '@/components/QuickSnapSheet';
 import { StudentCoreToolsSheet } from '@/components/StudentCoreToolsSheet';
 import { StudentGraphView } from '@/components/StudentGraphView';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
@@ -32,6 +33,7 @@ import {
   useFusedStudentGraphQuery,
   usePullToRefresh,
   useStudentEventsQuery,
+  useStudentRemediationQuery,
   useUpdateStudentProfileMutation,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
@@ -132,6 +134,11 @@ export default function StudentDossierScreen() {
   const wslhStudentId = wslhStudent?._id || wslhStudent?.id || null;
 
   const eventsQuery = useStudentEventsQuery(edupiStudentId);
+  const remediationQuery = useStudentRemediationQuery({
+    studentId: edupiStudentId || undefined,
+    className: edupiStudent?.class_name ?? undefined,
+    enabled: Boolean(edupiStudentId),
+  });
   const wslhProfileQuery = useWslhStudentProfileQuery(wslhStudentId, Boolean(wslhStudentId));
   const deleteEventMutation = useDeleteStudentEventMutation(edupiStudentId);
   const updateProfileMutation = useUpdateStudentProfileMutation();
@@ -158,6 +165,7 @@ export default function StudentDossierScreen() {
   const [coreCapTab, setCoreCapTab] = useState<'recall' | 'parent'>('recall');
   const [parentBriefOpen, setParentBriefOpen] = useState(false);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
+  const [snapHomeworkOpen, setSnapHomeworkOpen] = useState(false);
   const [eventFilter, setEventFilter] = useState<'all' | 'learning' | 'interaction' | 'wslh'>('all');
 
   const hasWslh = Boolean(wslhStudent);
@@ -1005,28 +1013,136 @@ export default function StudentDossierScreen() {
               )
             ) : null}
 
-            {/* 3-Mode SVG Student Graph (Unified EduPi + Zhixue + Seating/Mentor/Duty + Wslh Signals) */}
+            {/* 3-Mode SVG Student Graph + M91 Personal Remediation Prescription & 1-Tap PDF */}
             {activeSection === 'graph' && graphStudent ? (
-              <StudentGraphView
-                events={graphEvents}
-                students={students}
-                singleStudent={graphStudent}
-                fusedGraph={singleFusedGraphQuery.data ?? null}
-                loading={eventsQuery.isLoading || wslhProfileQuery.isLoading || singleFusedGraphQuery.isLoading}
-                onSelectEvent={(ev) => {
-                  if (!ev.id.startsWith('wslh-')) {
-                    setInspectingEvent(ev);
-                  }
-                }}
-                onQuickAddObservation={() => {
-                  if (edupiStudent) {
-                    setEditingEvent(null);
-                    setComposeOpen(true);
-                  } else {
-                    setQuickNoteOpen(true);
-                  }
-                }}
-              />
+              <View style={{ gap: spacing.md }}>
+                {remediationQuery.data?.prescription ? (
+                  <Card variant="elevated" padding="md">
+                    <View style={{ gap: spacing.sm }}>
+                      <View style={styles.remediationHeader}>
+                        <SymbolIcon name="sparkles" size={16} color={colors.accent} />
+                        <Text
+                          style={[
+                            typography.headline,
+                            { color: colors.text, flex: 1 },
+                          ]}>
+                          个人学情深诊与巩固处方
+                        </Text>
+                        <Pill
+                          label={
+                            remediationQuery.data.prescription.urgency_level === 'high'
+                              ? '重点巩固'
+                              : remediationQuery.data.prescription.urgency_level === 'medium'
+                                ? '查漏提速'
+                                : '稳固保持'
+                          }
+                          tone={
+                            remediationQuery.data.prescription.urgency_level === 'high'
+                              ? 'accent'
+                              : 'neutral'
+                          }
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          typography.footnote,
+                          { color: colors.textMuted, lineHeight: 19 },
+                        ]}>
+                        {remediationQuery.data.prescription.diagnosis_headline}
+                      </Text>
+
+                      {remediationQuery.data.prescription.weak_topics.length > 0 ? (
+                        <View style={styles.metaRow}>
+                          {remediationQuery.data.prescription.weak_topics.slice(0, 3).map((t) => (
+                            <Pill
+                              key={`${t.subject}-${t.topic}`}
+                              label={
+                                t.score_rate !== null
+                                  ? `${t.topic} · ${Math.round(t.score_rate * 100)}%`
+                                  : t.topic
+                              }
+                              tone="accent"
+                            />
+                          ))}
+                        </View>
+                      ) : null}
+
+                      {remediationQuery.data.prescription.safe_peer_tutor ? (
+                        <View
+                          style={[
+                            styles.remediationTutorBox,
+                            {
+                              backgroundColor: colors.surfaceSoft,
+                              borderColor: colors.separator,
+                              borderRadius: radii.md,
+                            },
+                          ]}>
+                          <SymbolIcon name="person.2.fill" size={14} color={colors.accent} />
+                          <Text
+                            style={[
+                              typography.caption1,
+                              { color: colors.text, flex: 1, lineHeight: 17 },
+                            ]}>
+                            安全互助复讲推荐：{remediationQuery.data.prescription.safe_peer_tutor.tutor_name}（
+                            {remediationQuery.data.prescription.safe_peer_tutor.reason}）
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      <View style={styles.remediationActions}>
+                        <View style={{ flex: 1 }}>
+                          <Button
+                            title="一键生成专属巩固单 PDF"
+                            icon="doc.richtext"
+                            size="sm"
+                            fullWidth
+                            onPress={() => {
+                              triggerLightHaptic();
+                              router.push({
+                                pathname: '/chat',
+                                params: {
+                                  prompt: remediationQuery.data!.prescription.remediation_pdf_prompt,
+                                },
+                              } as unknown as Href);
+                            }}
+                          />
+                        </View>
+                        <Button
+                          title="拍作业入图谱"
+                          icon="camera.fill"
+                          variant="secondary"
+                          size="sm"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            setSnapHomeworkOpen(true);
+                          }}
+                        />
+                      </View>
+                    </View>
+                  </Card>
+                ) : null}
+
+                <StudentGraphView
+                  events={graphEvents}
+                  students={students}
+                  singleStudent={graphStudent}
+                  fusedGraph={singleFusedGraphQuery.data ?? null}
+                  loading={eventsQuery.isLoading || wslhProfileQuery.isLoading || singleFusedGraphQuery.isLoading}
+                  onSelectEvent={(ev) => {
+                    if (!ev.id.startsWith('wslh-')) {
+                      setInspectingEvent(ev);
+                    }
+                  }}
+                  onQuickAddObservation={() => {
+                    if (edupiStudent) {
+                      setEditingEvent(null);
+                      setComposeOpen(true);
+                    } else {
+                      setQuickNoteOpen(true);
+                    }
+                  }}
+                />
+              </View>
             ) : null}
 
             {/* Unified Observations (EduPi Events + Wslh Moments/Praises) with Timeline Filter */}
@@ -1799,6 +1915,14 @@ export default function StudentDossierScreen() {
           ) : null}
         </GroupedList>
       </Sheet>
+
+      <QuickSnapSheet
+        visible={snapHomeworkOpen}
+        onClose={() => setSnapHomeworkOpen(false)}
+        initialScene="homework"
+        initialStudentId={edupiStudentId || null}
+        students={students}
+      />
     </View>
   );
 }
@@ -1947,5 +2071,24 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 3,
+  },
+  remediationHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  remediationTutorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  remediationActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
   },
 });
