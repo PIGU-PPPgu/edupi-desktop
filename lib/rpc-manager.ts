@@ -452,6 +452,14 @@ export class AgentSessionWrapper {
     notifyRunningChange();
   }
 
+  isEduPiEducationSession(): boolean {
+    return (
+      !this.forceEmptySystemPrompt &&
+      !this.isPrivateWorkflowChild() &&
+      normalizeRpcCwd(this.cwd) === EDUPI_ROOT
+    );
+  }
+
   setForceEmptySystemPrompt(force: boolean): void {
     this.forceEmptySystemPrompt = force;
     this.toolMode.disabled = force;
@@ -787,12 +795,13 @@ export class AgentSessionWrapper {
             try {
               await this.waitForExtensionsBound();
               this.syncProjectTrust();
+              const targetEpoch = getL5SkillResourceEpoch();
               await this.inner.reload();
               if (typeof this.inner.bindExtensions !== "function") {
                 this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
               }
               this.applyForcedEmptySystemPrompt();
-              this.appliedSkillResourceEpoch = getL5SkillResourceEpoch();
+              this.appliedSkillResourceEpoch = targetEpoch;
             } catch {
               // Keep prompt flowing even if dynamic skill refresh encounters a transient issue
             }
@@ -1076,8 +1085,8 @@ export class AgentSessionWrapper {
           this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
         }
         this.applyForcedEmptySystemPrompt();
-        this.appliedSkillResourceEpoch = getL5SkillResourceEpoch();
         invalidateModelsCache();
+        this.appliedSkillResourceEpoch = getL5SkillResourceEpoch();
         return { success: true };
       }
 
