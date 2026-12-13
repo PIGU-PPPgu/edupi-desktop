@@ -1770,7 +1770,8 @@ export async function startRpcSession(
       const educationSkillPath = sessionIsEduPiDataRoot ? prepareEducationResources(EDUPI_ROOT, EDUPI_CODE_ROOT, { copySkills: !safeMode }) : undefined;
       const builtinSkillPaths = safeMode && educationSkillPath ? builtinEducationSkillPaths() : [];
       const buildResourceOptions = () => {
-        const crystallizedSkillDir = !safeMode ? resolveL5CrystallizedSkillsDir() : null;
+        const crystallizedSkillDir =
+          sessionIsEduPiDataRoot && !safeMode ? resolveL5CrystallizedSkillsDir() : null;
         const normalSkillPaths = [
           ...(educationSkillPath ? [educationSkillPath] : []),
           ...(crystallizedSkillDir ? [crystallizedSkillDir] : []),

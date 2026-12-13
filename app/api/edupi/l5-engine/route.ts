@@ -492,6 +492,63 @@ function recordLinkedArtifactsForRun(
   }
 }
 
+function buildL5AutoCommittedTaskPayload(
+  autoRunId: string,
+  sanitizedSp: Record<string, unknown>
+): {
+  clientUuid: string;
+  taskId: string;
+  title: string;
+  dueDate: string | null;
+  artifactNames: string[];
+  command: TaskBoardCommand;
+} {
+  const clientUuid = deterministicUuidForL5Run(autoRunId);
+  const taskId = `teacher-task-${clientUuid}`;
+  const summaryLines = Array.isArray(sanitizedSp.readySummary)
+    ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
+    : [];
+  const firstLine = (summaryLines[0] || "L5 低风险主动备货待办")
+    .replace(/^\[[^\]]+\]\s*/, "")
+    .trim();
+  const title = optString(firstLine, 160) || "L5 低风险主动备货待办";
+  const dueMatch = summaryLines.join(" ").match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  const dueDate = dueMatch ? sanitizeOptionalDate(dueMatch[1]) : null;
+  const artifactNames = [
+    sanitizedSp.readyPackDocxPath,
+    sanitizedSp.readyPackPptxPath,
+    sanitizedSp.readyPackXlsxPath,
+    sanitizedSp.readyPackMarkdownPath,
+  ]
+    .filter((p): p is string => typeof p === "string" && p.length > 0)
+    .map((p) => path.basename(p));
+  const note = [
+    `来源：L5 低风险自动建任务（可撤销，runId: ${autoRunId}，external_send=false）`,
+    ...(artifactNames.length > 0 ? [`已核验成品：${artifactNames.join(" / ")}`] : []),
+  ]
+    .join("\n")
+    .slice(0, 1000);
+  const task = {
+    task_id: taskId,
+    title,
+    due_date: dueDate,
+    note,
+    preparation_source: null,
+  };
+  const sourceId = `desktop-task-create-${clientUuid}`;
+  const command = {
+    command_type: "create_task",
+    source: {
+      source_id: sourceId,
+      source_kind: "teacher_message",
+      source_hash: taskBoardContentHash(task),
+      evidence_ids: [`evidence-${sourceId}`],
+    },
+    task,
+  } as TaskBoardCommand;
+  return { clientUuid, taskId, title, dueDate, artifactNames, command };
+}
+
 async function autoCommitEligibleBackgroundRuns(params: {
   request: Request;
   inbox: L5EngineInboxSnapshot;
@@ -532,51 +589,12 @@ async function autoCommitEligibleBackgroundRuns(params: {
     const sanitizedSp = item.suspendPayload as unknown as Record<string, unknown>;
     BACKGROUND_AUTO_COMMITTING_RUN_IDS.add(autoRunId);
     try {
-      const clientUuid = deterministicUuidForL5Run(autoRunId);
-      const taskId = `teacher-task-${clientUuid}`;
-      const artifactNames = [
-        sanitizedSp.readyPackDocxPath,
-        sanitizedSp.readyPackPptxPath,
-        sanitizedSp.readyPackXlsxPath,
-        sanitizedSp.readyPackMarkdownPath,
-      ]
-        .filter((p): p is string => typeof p === "string" && p.length > 0)
-        .map((p) => path.basename(p));
+      const { clientUuid, taskId, artifactNames, command } = buildL5AutoCommittedTaskPayload(
+        autoRunId,
+        sanitizedSp
+      );
 
       if (!BACKGROUND_AUTO_TASK_CREATED_RUN_IDS.has(autoRunId)) {
-        const summaryLines = Array.isArray(sanitizedSp.readySummary)
-          ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
-          : [];
-        const firstLine = (summaryLines[0] || "L5 低风险主动备货待办")
-          .replace(/^\[[^\]]+\]\s*/, "")
-          .trim();
-        const title = optString(firstLine, 160) || "L5 低风险主动备货待办";
-        const dueMatch = summaryLines.join(" ").match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-        const dueDate = dueMatch ? sanitizeOptionalDate(dueMatch[1]) : null;
-        const note = [
-          `来源：L5 后台巡航低风险自动建任务（可撤销，runId: ${autoRunId}，external_send=false）`,
-          ...(artifactNames.length > 0 ? [`已核验成品：${artifactNames.join(" / ")}`] : []),
-        ]
-          .join("\n")
-          .slice(0, 1000);
-        const task = {
-          task_id: taskId,
-          title,
-          due_date: dueDate,
-          note,
-          preparation_source: null,
-        };
-        const sourceId = `desktop-task-create-${clientUuid}`;
-        const command = {
-          command_type: "create_task",
-          source: {
-            source_id: sourceId,
-            source_kind: "teacher_message",
-            source_hash: taskBoardContentHash(task),
-            evidence_ids: [`evidence-${sourceId}`],
-          },
-          task,
-        } as TaskBoardCommand;
         await issueTaskBoardCommand(command, {
           envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
         });
@@ -1203,47 +1221,8 @@ export async function POST(request: Request) {
               cycleBody.autoCommittedTaskError = "云端工作区不自动创建本地 L5 任务";
             } else {
               const autoRunId = cycleBody.runId.trim();
-              const clientUuid = deterministicUuidForL5Run(autoRunId);
-              const taskId = `teacher-task-${clientUuid}`;
-              const summaryLines = Array.isArray(sanitizedSp.readySummary)
-                ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
-                : [];
-              const firstLine = (summaryLines[0] || "L5 低风险主动备货待办").replace(/^\[[^\]]+\]\s*/, "").trim();
-              const title = optString(firstLine, 160) || "L5 低风险主动备货待办";
-              const dueMatch = summaryLines.join(" ").match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-              const dueDate = dueMatch ? sanitizeOptionalDate(dueMatch[1]) : null;
-              const artifactNames = [
-                sanitizedSp.readyPackDocxPath,
-                sanitizedSp.readyPackPptxPath,
-                sanitizedSp.readyPackXlsxPath,
-                sanitizedSp.readyPackMarkdownPath,
-              ]
-                .filter((p): p is string => typeof p === "string" && p.length > 0)
-                .map((p) => path.basename(p));
-              const note = [
-                `来源：L5 低风险自动建任务（可撤销，runId: ${autoRunId}，external_send=false）`,
-                ...(artifactNames.length > 0 ? [`已核验成品：${artifactNames.join(" / ")}`] : []),
-              ]
-                .join("\n")
-                .slice(0, 1000);
-              const task = {
-                task_id: taskId,
-                title,
-                due_date: dueDate,
-                note,
-                preparation_source: null,
-              };
-              const sourceId = `desktop-task-create-${clientUuid}`;
-              const command = {
-                command_type: "create_task",
-                source: {
-                  source_id: sourceId,
-                  source_kind: "teacher_message",
-                  source_hash: taskBoardContentHash(task),
-                  evidence_ids: [`evidence-${sourceId}`],
-                },
-                task,
-              } as TaskBoardCommand;
+              const { clientUuid, taskId, title, dueDate, artifactNames, command } =
+                buildL5AutoCommittedTaskPayload(autoRunId, sanitizedSp);
               const cmdRes = await issueTaskBoardCommand(command, {
                 envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
               });

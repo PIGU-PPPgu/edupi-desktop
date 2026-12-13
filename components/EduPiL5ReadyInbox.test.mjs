@@ -1381,4 +1381,14 @@ test("Codex PR #593 regressions: isolates cloud routes from local L5 store, allo
       !routeSrc.includes("setInterval(() =>"),
     "SSE stream must serialize polls via chained setTimeout + inFlight guard"
   );
+  assert.ok(
+    routeSrc.includes("function buildL5AutoCommittedTaskPayload(") &&
+      (routeSrc.match(/buildL5AutoCommittedTaskPayload\(/g) || []).length >= 3,
+    "background auto-commit and run_cycle must share one canonical task payload builder"
+  );
+  const rpcSrc = fs.readFileSync(path.join(process.cwd(), "lib/rpc-manager.ts"), "utf8");
+  assert.ok(
+    rpcSrc.includes("sessionIsEduPiDataRoot && !safeMode ? resolveL5CrystallizedSkillsDir() : null"),
+    "crystallized teaching skills must be restricted to EduPi education sessions"
+  );
 });
