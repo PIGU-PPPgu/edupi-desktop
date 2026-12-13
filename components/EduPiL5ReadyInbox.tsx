@@ -1350,7 +1350,11 @@ export function EduPiL5ReadyInbox({
     }
   };
 
-  const copyDraftLocally = async (runId: string, draft: L5CopyableDraftItem, overrideText?: string) => {
+  const copyDraftLocally = async (
+    runId: string,
+    draft: L5CopyableDraftItem,
+    overrideText?: string
+  ): Promise<boolean> => {
     setError("");
     const scopedKey = `${runId}:${draft.id}`;
     const textToCopy = typeof overrideText === "string" ? overrideText : draft.text;
@@ -1361,8 +1365,10 @@ export function EduPiL5ReadyInbox({
       copyTimerRef.current = setTimeout(() => {
         setCopiedDraftKey((prev) => (prev === scopedKey ? null : prev));
       }, 2000);
+      return true;
     } catch {
       setError("复制草稿失败，请展开成品预览手动复制");
+      return false;
     }
   };
 
@@ -1370,7 +1376,8 @@ export function EduPiL5ReadyInbox({
     const scopedKey = `${runId}:${draft.id}`;
     const edited = (draftEdits[scopedKey] ?? draft.text).trim();
     if (!edited) return;
-    await copyDraftLocally(runId, draft, edited);
+    const copied = await copyDraftLocally(runId, draft, edited);
+    if (!copied) return;
     setBusyKey(`diff:${scopedKey}`);
     setError("");
     try {

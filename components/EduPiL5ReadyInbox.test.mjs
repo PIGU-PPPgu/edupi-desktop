@@ -1368,4 +1368,17 @@ test("Codex PR #593 regressions: isolates cloud routes from local L5 store, allo
       inboxSrc.includes("previewCache[historyMdFile]"),
     "history drawer must render previewCache content for selected historical completed pack"
   );
+
+  // 4. P2: Combined copy+learn stops if clipboard write fails, and SSE stream serializes polls
+  assert.ok(
+    inboxSrc.includes("const copied = await copyDraftLocally(runId, draft, edited);") &&
+      inboxSrc.includes("if (!copied) return;"),
+    "copyAndRememberDraftEdit must abort when clipboard write fails"
+  );
+  assert.ok(
+    routeSrc.includes("const scheduleNext = () =>") &&
+      routeSrc.includes("if (inFlight) return;") &&
+      !routeSrc.includes("setInterval(() =>"),
+    "SSE stream must serialize polls via chained setTimeout + inFlight guard"
+  );
 });

@@ -752,22 +752,25 @@ export async function GET(request: Request) {
     const resolved = resolveAutoSupervisedL5Config();
 
     // Lightweight SSE push stream (`GET /api/edupi/l5-engine?stream=1`):
-    // Streams sanitized inbox updates immediately on change (4s loopback check, max 55s per stream)
-    // and cleanly closes on client abort without leaking timers.
+    // Streams sanitized inbox updates immediately on change (serialized 4s loopback polling,
+    // max 55s per stream) and cleanly closes on client abort without leaking timers or publishing
+    // stale snapshots across slow background commits.
     if (url.searchParams.get("stream") === "1") {
       const encoder = new TextEncoder();
+      let cleanupRef: (() => void) | null = null;
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           let closed = false;
+          let inFlight = false;
           let lastSig = "";
-          let tickTimer: ReturnType<typeof setInterval> | null = null;
+          let tickTimer: ReturnType<typeof setTimeout> | null = null;
           let closeTimer: ReturnType<typeof setTimeout> | null = null;
 
           const cleanup = () => {
             if (closed) return;
             closed = true;
             if (tickTimer) {
-              clearInterval(tickTimer);
+              clearTimeout(tickTimer);
               tickTimer = null;
             }
             if (closeTimer) {
@@ -780,24 +783,34 @@ export async function GET(request: Request) {
               // ignore already closed
             }
           };
+          cleanupRef = cleanup;
+
+          const scheduleNext = () => {
+            if (closed || request.signal.aborted) return;
+            if (tickTimer) {
+              clearTimeout(tickTimer);
+            }
+            tickTimer = setTimeout(() => {
+              tickTimer = null;
+              void pushOnce(false);
+            }, 4000);
+          };
 
           const pushOnce = async (force = false) => {
             if (closed || request.signal.aborted) {
               cleanup();
               return;
             }
+            if (inFlight) return;
+            inFlight = true;
             try {
               const rawInbox = await fetchL5EngineInbox({
                 baseUrl: target.baseUrl,
                 authToken: target.authToken,
                 signal: request.signal,
               });
+              if (closed || request.signal.aborted) return;
               const snap = buildSanitizedInboxSnapshot(rawInbox, resolved);
-              await autoCommitEligibleBackgroundRuns({
-                request,
-                inbox: snap,
-                clientOpts: { baseUrl: target.baseUrl, authToken: target.authToken },
-              });
               const sig = computeInboxStreamSignature(snap);
               if (force || sig !== lastSig) {
                 lastSig = sig;
@@ -805,19 +818,33 @@ export async function GET(request: Request) {
               } else {
                 controller.enqueue(encoder.encode(`: keepalive\n\n`));
               }
+              await autoCommitEligibleBackgroundRuns({
+                request,
+                inbox: snap,
+                clientOpts: { baseUrl: target.baseUrl, authToken: target.authToken },
+              });
             } catch {
-              if (!closed) {
-                controller.enqueue(encoder.encode(`: poll-retry\n\n`));
+              if (!closed && !request.signal.aborted) {
+                try {
+                  controller.enqueue(encoder.encode(`: poll-retry\n\n`));
+                } catch {
+                  cleanup();
+                }
+              }
+            } finally {
+              inFlight = false;
+              if (!closed && !request.signal.aborted) {
+                scheduleNext();
               }
             }
           };
 
           request.signal.addEventListener("abort", cleanup, { once: true });
           void pushOnce(true);
-          tickTimer = setInterval(() => {
-            void pushOnce(false);
-          }, 4000);
           closeTimer = setTimeout(cleanup, 55_000);
+        },
+        cancel() {
+          cleanupRef?.();
         },
       });
 
