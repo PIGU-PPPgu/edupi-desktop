@@ -904,19 +904,34 @@ export async function ensureEduPiL5DaemonTarget(
 
 export const L5_DAEMON_ENDPOINT_FILE = "daemon-endpoint.json";
 export const L5_OFFLINE_PERCEPTION_QUEUE_FILE = "perception-offline-queue.jsonl";
+export const L5_OFFLINE_PERCEPTION_SPOOL_DIR = "perception-offline-spool";
 const NOFOLLOW_FLAG = fs.constants.O_NOFOLLOW ?? 0;
 
-export function getEduPiL5OfflineQueuePath(
+function resolveEduPiL5OfflineStateDir(
   env: Record<string, string | undefined> = process.env
 ): string | null {
   if (env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1") return null;
   const explicitState = (env.EDUPI_L5_STATE_DIR || "").trim();
   if (explicitState && path.isAbsolute(explicitState)) {
-    return path.join(path.resolve(explicitState), L5_OFFLINE_PERCEPTION_QUEUE_FILE);
+    return path.resolve(explicitState);
   }
   const stateRoot = (env.PI_DESKTOP_STATE_DIR || "").trim();
   if (!stateRoot || !path.isAbsolute(stateRoot)) return null;
-  return path.join(path.resolve(stateRoot), "l5-engine", L5_OFFLINE_PERCEPTION_QUEUE_FILE);
+  return path.join(path.resolve(stateRoot), "l5-engine");
+}
+
+export function getEduPiL5OfflineQueuePath(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const stateDir = resolveEduPiL5OfflineStateDir(env);
+  return stateDir ? path.join(stateDir, L5_OFFLINE_PERCEPTION_QUEUE_FILE) : null;
+}
+
+export function getEduPiL5OfflineSpoolDir(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const stateDir = resolveEduPiL5OfflineStateDir(env);
+  return stateDir ? path.join(stateDir, L5_OFFLINE_PERCEPTION_SPOOL_DIR) : null;
 }
 
 /**

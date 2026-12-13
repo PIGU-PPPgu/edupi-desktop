@@ -1290,6 +1290,60 @@ class TestM73DocPipeline(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+            # 4. Atomic spool-dir folding preserves concurrent Desktop writes during HTTP drain
+            spool_dir = os.path.join(td, pf.OFFLINE_SPOOL_DIRNAME)
+            os.makedirs(spool_dir, mode=0o700, exist_ok=True)
+            with open(os.path.join(spool_dir, "00000000000001-batch1.jsonl"), "w", encoding="utf-8") as f:
+                f.write(_json.dumps({"eventId": "sp-1", "source": "im_message", "content": "离线事件1"}) + "\n")
+            with open(os.path.join(spool_dir, ".tmp-inflight.jsonl"), "w", encoding="utf-8") as f:
+                f.write(_json.dumps({"eventId": "sp-tmp", "source": "im_message", "content": "未完成临时文件"}) + "\n")
+
+            spool_received = []
+            injected = {"done": False}
+
+            class SpoolHandler(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    body = _json.loads(self.rfile.read(length).decode("utf-8"))
+                    spool_received.append(body)
+                    # Simulate a concurrent Desktop TS spool write while HTTP POST is in flight
+                    if not injected["done"]:
+                        injected["done"] = True
+                        with open(os.path.join(spool_dir, "00000000000002-batch2.jsonl"), "w", encoding="utf-8") as f2:
+                            f2.write(_json.dumps({"eventId": "sp-2", "source": "academic_portal_notice", "content": "并发补写事件2"}) + "\n")
+                    out = _json.dumps({"accepted": len(body.get("events", [])), "deduplicated": 0, "cruiseScheduled": True}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                def log_message(self, *args):
+                    pass
+
+            srv2 = http.server.HTTPServer(("127.0.0.1", 0), SpoolHandler)
+            t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+            t2.start()
+            try:
+                ep2 = os.path.join(td, "spool-ep.json")
+                with open(ep2, "w", encoding="utf-8") as f:
+                    _json.dump({"url": f"http://127.0.0.1:{srv2.server_address[1]}", "pid": os.getpid(), "token": "tok_sp"}, f)
+                r1 = pf.push_signals_to_local_l5([], endpoint_path=ep2, trigger_cruise=True)
+                self.assertTrue(r1["ok"])
+                self.assertEqual([ev["eventId"] for ev in spool_received[0]["events"]], ["sp-1"])
+                # Concurrent spool file 2 and hidden dotfile MUST remain untouched on disk
+                remaining_names = sorted(os.listdir(spool_dir))
+                self.assertIn("00000000000002-batch2.jsonl", remaining_names)
+                self.assertIn(".tmp-inflight.jsonl", remaining_names)
+                self.assertNotIn("00000000000001-batch1.jsonl", remaining_names)
+
+                r2 = pf.push_signals_to_local_l5([], endpoint_path=ep2, trigger_cruise=True)
+                self.assertTrue(r2["ok"])
+                self.assertEqual([ev["eventId"] for ev in spool_received[1]["events"]], ["sp-2"])
+                self.assertNotIn("00000000000002-batch2.jsonl", os.listdir(spool_dir))
+            finally:
+                srv2.shutdown()
+                srv2.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

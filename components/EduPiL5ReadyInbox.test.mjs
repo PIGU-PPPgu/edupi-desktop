@@ -1336,8 +1336,8 @@ test("Codex PR #593 regressions: isolates cloud routes from local L5 store, allo
   }
   const deskSrc = fs.readFileSync(path.join(process.cwd(), "app/api/edupi/l5-desk/route.ts"), "utf8");
   assert.ok(
-    deskSrc.includes('scope?.mode !== "cloud"'),
-    "l5-desk route must guard local implicit feedback against cloud workspace mode"
+    deskSrc.includes('scope?.mode === "local"') && !deskSrc.includes('scope?.mode !== "cloud"'),
+    "l5-desk route must fail closed and require explicit local workspace scope before emitting feedback"
   );
 
   // 2. P2: Failed background auto-task commits must clear in-flight guard and NOT permanently mark as committed

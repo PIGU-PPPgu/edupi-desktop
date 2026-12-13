@@ -22,6 +22,7 @@ import {
   emitL5ImplicitFeedback,
   emitL5PerceptionEvents,
   extractL5DueDate,
+  mapMorningDeskActionToL5FeedbackDecision,
   redactL5PerceptionText,
 } from "@/lib/edupi-l5-perception-emitter";
 
@@ -295,10 +296,11 @@ export async function POST(request: Request) {
         timeoutMs: 15_000,
       });
       const scope = await captureEducationWriteScope(request).catch(() => null);
-      if (scope?.mode !== "cloud" && res.connected && res.status < 400) {
+      const decision = mapMorningDeskActionToL5FeedbackDecision("deliverable", statusAction);
+      if (scope?.mode === "local" && decision && res.connected && res.status < 400) {
         void emitL5ImplicitFeedback({
           source: "morning_desk",
-          decision: statusAction === "dismissed" ? "dismiss" : "approve",
+          decision,
           runId: typeof body.itemId === "string" ? `desk-deliv-${body.itemId}` : undefined,
           feedbackText:
             typeof body.feedbackText === "string" && body.feedbackText.trim()
@@ -324,10 +326,11 @@ export async function POST(request: Request) {
         timeoutMs: 15_000,
       });
       const scope = await captureEducationWriteScope(request).catch(() => null);
-      if (scope?.mode !== "cloud" && res.connected && res.status < 400) {
+      const decision = mapMorningDeskActionToL5FeedbackDecision("alert", statusAction);
+      if (scope?.mode === "local" && decision && res.connected && res.status < 400) {
         void emitL5ImplicitFeedback({
           source: "morning_desk",
-          decision: statusAction === "dismissed" ? "dismiss" : "approve",
+          decision,
           runId: typeof body.targetId === "string" ? `desk-alert-${body.targetId}` : undefined,
         }).catch(() => {});
       }
@@ -349,10 +352,11 @@ export async function POST(request: Request) {
         timeoutMs: 15_000,
       });
       const scope = await captureEducationWriteScope(request).catch(() => null);
-      if (scope?.mode !== "cloud" && res.connected && res.status < 400) {
+      const decision = mapMorningDeskActionToL5FeedbackDecision("signal", statusAction);
+      if (scope?.mode === "local" && decision && res.connected && res.status < 400) {
         void emitL5ImplicitFeedback({
           source: "morning_desk",
-          decision: statusAction === "dismissed" ? "dismiss" : "approve",
+          decision,
         }).catch(() => {});
       }
       return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });

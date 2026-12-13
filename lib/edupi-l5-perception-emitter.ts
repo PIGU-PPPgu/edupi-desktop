@@ -16,7 +16,7 @@ import path from "node:path";
 import type { ClassroomRecord, GradeInput } from "./edupi-classroom-types";
 import {
   getActiveEduPiL5DaemonTarget,
-  getEduPiL5OfflineQueuePath,
+  getEduPiL5OfflineSpoolDir,
   type ActiveL5DaemonTarget,
 } from "./edupi-l5-daemon-supervisor";
 
@@ -599,28 +599,46 @@ export function buildDingTalkAuthExpiredPerceptionEvent(params: {
 
 const OFFLINE_QUEUE_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 
+function isExistingSymlinkOrNonDir(targetPath: string): boolean {
+  try {
+    const st = fs.lstatSync(targetPath);
+    return st.isSymbolicLink() || !st.isDirectory();
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== "ENOENT";
+  }
+}
+
 /**
- * Safely appends unsent perception events to the daemon's offline JSONL queue
- * (`perception-offline-queue.jsonl`) with `O_NOFOLLOW` + mode `0o600`, so signals
- * generated before L5 daemon startup or during transient restart are never lost.
+ * Atomically spools unsent perception events as an immutable per-batch JSONL file inside
+ * `perception-offline-spool/` using `O_CREAT | O_EXCL | O_NOFOLLOW` (`0o600`) + temp-file
+ * rename. Because each batch lands in its own unique file, concurrent drains of
+ * `perception-offline-queue.jsonl` by `scripts/edupi-local-perception-feeder.py` can fold
+ * and unlink claimed spool files under `_offline_queue_lock` without ever discarding
+ * concurrent Desktop writes.
  */
 export function bufferL5PerceptionEventsOffline(
   events: ReadonlyArray<L5ExternalPerceptionEventInput>,
-  queuePath: string
+  spoolDir: string
 ): number {
-  if (!queuePath || !path.isAbsolute(queuePath) || events.length === 0) return 0;
-  const resolvedQueue = path.resolve(queuePath);
-  const dir = path.dirname(resolvedQueue);
+  if (!spoolDir || !path.isAbsolute(spoolDir) || events.length === 0) return 0;
+  const resolvedSpoolDir = path.resolve(spoolDir);
+  const parentDir = path.dirname(resolvedSpoolDir);
   let fd: number | null = null;
+  let tmpPath: string | null = null;
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const dirStat = fs.lstatSync(dir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 0;
-    try {
-      const existing = fs.lstatSync(resolvedQueue);
-      if (existing.isSymbolicLink() || !existing.isFile()) return 0;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return 0;
+    if (isExistingSymlinkOrNonDir(parentDir) || isExistingSymlinkOrNonDir(resolvedSpoolDir)) {
+      return 0;
+    }
+    fs.mkdirSync(resolvedSpoolDir, { recursive: true, mode: 0o700 });
+    const parentStat = fs.lstatSync(parentDir);
+    const dirStat = fs.lstatSync(resolvedSpoolDir);
+    if (
+      parentStat.isSymbolicLink() ||
+      !parentStat.isDirectory() ||
+      dirStat.isSymbolicLink() ||
+      !dirStat.isDirectory()
+    ) {
+      return 0;
     }
     const nowIso = new Date().toISOString();
     const lines: string[] = [];
@@ -633,14 +651,23 @@ export function bufferL5PerceptionEventsOffline(
       );
     }
     const payload = `${lines.join("\n")}\n`;
+    const stamp = String(Date.now()).padStart(14, "0");
+    const rand = crypto.randomBytes(6).toString("hex");
+    const baseName = `${stamp}-${process.pid}-${rand}.jsonl`;
+    tmpPath = path.join(resolvedSpoolDir, `.tmp-${baseName}`);
+    const finalPath = path.join(resolvedSpoolDir, baseName);
     fd = fs.openSync(
-      resolvedQueue,
-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | OFFLINE_QUEUE_NOFOLLOW,
+      tmpPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | OFFLINE_QUEUE_NOFOLLOW,
       0o600
     );
     const fstat = fs.fstatSync(fd);
     if (!fstat.isFile()) return 0;
     fs.writeSync(fd, payload, null, "utf8");
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, finalPath);
+    tmpPath = null;
     return events.length;
   } catch {
     return 0;
@@ -648,6 +675,13 @@ export function bufferL5PerceptionEventsOffline(
     if (fd !== null) {
       try {
         fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+    if (tmpPath !== null) {
+      try {
+        fs.unlinkSync(tmpPath);
       } catch {
         // ignore
       }
@@ -663,7 +697,7 @@ export async function emitL5PerceptionEvents(
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
     triggerCruise?: boolean;
-    offlineQueuePath?: string | null;
+    offlineSpoolDir?: string | null;
     bufferOffline?: boolean;
   } = {}
 ): Promise<{ emitted: number; skipped: boolean; buffered?: number }> {
@@ -678,16 +712,16 @@ export async function emitL5PerceptionEvents(
   if (events.length === 0) {
     return { emitted: 0, skipped: true };
   }
-  const resolvedQueuePath =
+  const resolvedSpoolDir =
     options.bufferOffline === false
       ? null
-      : options.offlineQueuePath !== undefined
-        ? options.offlineQueuePath
-        : getEduPiL5OfflineQueuePath(env);
+      : options.offlineSpoolDir !== undefined
+        ? options.offlineSpoolDir
+        : getEduPiL5OfflineSpoolDir(env);
 
   const tryBufferRemaining = (remaining: ReadonlyArray<L5ExternalPerceptionEventInput>): number => {
-    if (!resolvedQueuePath || remaining.length === 0) return 0;
-    return bufferL5PerceptionEventsOffline(remaining, resolvedQueuePath);
+    if (!resolvedSpoolDir || remaining.length === 0) return 0;
+    return bufferL5PerceptionEventsOffline(remaining, resolvedSpoolDir);
   };
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -794,6 +828,45 @@ export function extractExplicitChatPreferenceCues(rawText: unknown): {
   else if (/教务|帮扶表|追踪表|统计表|汇总/u.test(clean)) category = "admin_followup_table";
 
   return { category, cues: sentences.slice(0, 3) };
+}
+
+/**
+ * Maps Morning Desk cloud status actions to local L5 implicit feedback decisions.
+ * Returns `null` for neutral/non-decision actions (e.g. `downloaded`, `ready`, unknown)
+ * so explicit skips (`skipped`) and tweak requests (`tweaking`) are never misclassified
+ * as positive approvals.
+ */
+export function mapMorningDeskActionToL5FeedbackDecision(
+  kind: "deliverable" | "alert" | "signal",
+  statusAction: unknown
+): "approve" | "modify" | "dismiss" | null {
+  const normalized = typeof statusAction === "string" ? statusAction.trim().toLowerCase() : "";
+  if (!normalized) return null;
+  if (kind === "deliverable") {
+    if (normalized === "skipped" || normalized === "dismissed" || normalized === "rejected") {
+      return "dismiss";
+    }
+    if (normalized === "tweaking" || normalized === "modified") {
+      return "modify";
+    }
+    if (
+      normalized === "submitted" ||
+      normalized === "accepted" ||
+      normalized === "approved" ||
+      normalized === "done" ||
+      normalized === "used"
+    ) {
+      return "approve";
+    }
+    return null;
+  }
+  if (normalized === "dismissed" || normalized === "skipped") {
+    return "dismiss";
+  }
+  if (normalized === "done" || normalized === "accepted" || normalized === "approved") {
+    return "approve";
+  }
+  return null;
 }
 
 /**

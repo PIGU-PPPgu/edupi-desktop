@@ -950,7 +950,10 @@ def _is_loopback_url(raw_url: str) -> bool:
 
 
 OFFLINE_QUEUE_FILENAME = "perception-offline-queue.jsonl"
+OFFLINE_SPOOL_DIRNAME = "perception-offline-spool"
 MAX_OFFLINE_QUEUE_EVENTS = 200
+MAX_SPOOL_FILES_PER_PASS = 64
+MAX_SPOOL_FILE_BYTES = 1_200_000
 
 
 def resolve_l5_state_dir(explicit_endpoint: str | None = None) -> Path | None:
@@ -1175,6 +1178,90 @@ def _buffer_events_offline(state_dir: Path | None, events: list[dict[str, Any]],
         }
 
 
+def _fold_offline_spool_into_queue(state_dir: Path, queue_path: Path) -> None:
+    """Fold immutable Desktop spool files into perception-offline-queue.jsonl under _offline_queue_lock."""
+    spool_dir = state_dir / OFFLINE_SPOOL_DIRNAME
+    if spool_dir.is_symlink() or not spool_dir.is_dir() or queue_path.is_symlink():
+        return
+    cur_items: list[dict[str, Any]] = []
+    if queue_path.is_file():
+        cur_items, consume_end, file_size, _ = _read_bounded_prefix_and_tail(queue_path)
+        if consume_end < file_size or len(cur_items) >= MAX_OFFLINE_QUEUE_EVENTS:
+            # Existing queue already holds a full bounded batch; drain it first before folding more spool files.
+            return
+    remaining_slots = max(0, MAX_OFFLINE_QUEUE_EVENTS - len(cur_items))
+    try:
+        candidates = sorted(
+            (p for p in spool_dir.iterdir() if p.name.endswith(".jsonl") and not p.name.startswith(".")),
+            key=lambda p: p.name,
+        )
+    except OSError:
+        return
+
+    folded_files: list[Path] = []
+    new_items: list[dict[str, Any]] = []
+    total_bytes = 0
+    for sp in candidates:
+        if len(folded_files) >= MAX_SPOOL_FILES_PER_PASS:
+            break
+        if sp.is_symlink():
+            continue
+        try:
+            rflags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            rfd = os.open(str(sp), rflags)
+            try:
+                st = os.fstat(rfd)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if st.st_size > MAX_SPOOL_FILE_BYTES:
+                    continue
+                if folded_files and total_bytes + st.st_size > MAX_SPOOL_FILE_BYTES:
+                    break
+                chunks: list[bytes] = []
+                while True:
+                    chunk = os.read(rfd, 256 * 1024)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
+            finally:
+                os.close(rfd)
+        except OSError:
+            continue
+
+        file_items: list[dict[str, Any]] = []
+        for raw_line in raw.splitlines():
+            line_str = raw_line.decode("utf-8", errors="replace").strip()
+            if not line_str:
+                continue
+            try:
+                obj = json.loads(line_str)
+                if isinstance(obj, dict) and obj.get("content"):
+                    file_items.append(obj)
+            except Exception:
+                continue
+        if folded_files and len(new_items) + len(file_items) > remaining_slots:
+            break
+        folded_files.append(sp)
+        new_items.extend(file_items)
+        total_bytes += len(raw)
+
+    if not folded_files:
+        return
+    if new_items:
+        merged_map: dict[str, dict[str, Any]] = {}
+        for item in [*cur_items, *new_items]:
+            merged_map[_event_id_key(item)] = item
+        merged = list(merged_map.values())
+        payload = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in merged).encode("utf-8")
+        _atomic_write_queue(state_dir, queue_path, payload)
+    for sp in folded_files:
+        try:
+            sp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _read_offline_queue_events(
     state_dir: Path | None,
 ) -> tuple[list[dict[str, Any]], int, int, Path | None, tuple[int, int, int] | None]:
@@ -1183,6 +1270,7 @@ def _read_offline_queue_events(
     queue_path = state_dir / OFFLINE_QUEUE_FILENAME
     try:
         with _offline_queue_lock(state_dir):
+            _fold_offline_spool_into_queue(state_dir, queue_path)
             if not queue_path.is_file() or queue_path.is_symlink():
                 return [], 0, 0, None, None
             items, consume_end, file_size, stat_sig = _read_bounded_prefix_and_tail(queue_path)
