@@ -3,10 +3,24 @@ import { resolveSessionPath } from "@/lib/session-reader";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { startHarnessSession } from "@/lib/harness/runtime";
 import { eduPiDirectPromptGate } from "@/lib/edupi-direct-prompt-gate";
+import { callCoreAutonomyRpc } from "@/lib/edupi-core-autonomy";
 import {
   emitL5ImplicitFeedback,
   extractExplicitChatPreferenceCues,
 } from "@/lib/edupi-l5-perception-emitter";
+
+async function hasEducationChatDistillationConsent(): Promise<boolean> {
+  try {
+    const data = await callCoreAutonomyRpc("rsi_consent_read", {}, { timeoutMs: 2_000 });
+    const consent =
+      data && typeof data === "object" && data.consent && typeof data.consent === "object"
+        ? (data.consent as Record<string, unknown>)
+        : null;
+    return consent?.consented === true && consent.allow_prompt_tuning === true;
+  } catch {
+    return false;
+  }
+}
 
 function maybeDistillEducationChatPreferences(
   sessionId: string,
@@ -26,12 +40,17 @@ function maybeDistillEducationChatPreferences(
   if (!rawMsg) return;
   const extracted = extractExplicitChatPreferenceCues(rawMsg);
   if (extracted.cues.length === 0) return;
-  void emitL5ImplicitFeedback({
-    source: "chat_distill",
-    category: extracted.category,
-    runId: `chat-${sessionId}`,
-    feedbackText: extracted.cues.join("；"),
-  }).catch(() => {});
+  void hasEducationChatDistillationConsent()
+    .then((authorized) => {
+      if (!authorized) return;
+      return emitL5ImplicitFeedback({
+        source: "chat_distill",
+        category: extracted.category,
+        runId: `chat-${sessionId}`,
+        feedbackText: extracted.cues.join("；"),
+      });
+    })
+    .catch(() => {});
 }
 
 // POST /api/agent/[id] - Send a command to an existing session
