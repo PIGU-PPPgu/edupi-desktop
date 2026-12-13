@@ -202,24 +202,26 @@ export async function POST(request: Request) {
       if (sessionId) payload.session_id = sessionId;
 
       const result = await callCoreAutonomyRpc("rsi_conversation_distill", payload, { signal: request.signal });
-      const mirroredCues: string[] = [];
-      let inferredCat = "global";
-      for (const t of turns) {
-        const extracted = extractExplicitChatPreferenceCues(t.user_message);
-        if (extracted.cues.length > 0) {
-          if (inferredCat === "global" && extracted.category !== "global") {
-            inferredCat = extracted.category;
+      if (result && typeof result === "object" && result.status === "distilled") {
+        const mirroredCues: string[] = [];
+        let inferredCat = "global";
+        for (const t of turns) {
+          const extracted = extractExplicitChatPreferenceCues(t.user_message);
+          if (extracted.cues.length > 0) {
+            if (inferredCat === "global" && extracted.category !== "global") {
+              inferredCat = extracted.category;
+            }
+            mirroredCues.push(...extracted.cues);
           }
-          mirroredCues.push(...extracted.cues);
         }
-      }
-      if (mirroredCues.length > 0) {
-        void emitL5ImplicitFeedback({
-          source: "rsi_mirror",
-          category: inferredCat,
-          runId: sessionId || undefined,
-          feedbackText: mirroredCues.slice(0, 4).join("；"),
-        }).catch(() => {});
+        if (mirroredCues.length > 0) {
+          void emitL5ImplicitFeedback({
+            source: "rsi_mirror",
+            category: inferredCat,
+            runId: sessionId || undefined,
+            feedbackText: mirroredCues.slice(0, 4).join("；"),
+          }).catch(() => {});
+        }
       }
       return NextResponse.json({ ok: true, result }, { headers: AUTONOMY_NO_STORE_HEADERS });
     }
