@@ -230,6 +230,7 @@ import {
 } from "./agent-proactive-engine.ts";
 import {
   buildGraphDrivenMentorPairPlan,
+  buildZeroNameClassDiagnosisDigest,
   extractPassiveGraphRecordsFromText,
   loadFusedStudentGraphFromDb,
   persistPassiveGraphExtractions,
@@ -3621,6 +3622,22 @@ async function handleGet(request: Request): Promise<Response> {
       singleStudentId,
     });
     return json({ ok: true, ...fused, external_send: false });
+  }
+
+  if (mode === "class_zero_name_digest") {
+    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const fused = await loadFusedStudentGraphFromDb({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      classFilter,
+    });
+    const digest = buildZeroNameClassDiagnosisDigest(fused, {
+      className: classFilter !== "ALL" ? classFilter : undefined,
+    });
+    if (!digest.zero_name_verified) {
+      throw new ApiError(500, "zero_name_gate_failed", "零姓名脱敏校验未通过，已拦截输出");
+    }
+    return json({ ok: true, digest, external_send: false });
   }
 
   if (mode === "student_remediation") {
