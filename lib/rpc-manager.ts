@@ -49,6 +49,7 @@ import { createDesktopSafeBashOperations, quarantineUnmanagedOpenConnectorEnviro
 import { createEduPiTeacherContextAppendSystemPromptOverride } from "./edupi-teacher-context-prompt";
 import {
   applyL5StylePromptBlock,
+  getL5SkillResourceEpoch,
   readL5StylePromptSnippetReadOnly,
   resolveL5CrystallizedSkillsDir,
 } from "./edupi-l5-daemon-supervisor";
@@ -232,6 +233,7 @@ export class AgentSessionWrapper {
   private promptRunning = false;
   private coreCapturedPromptActive = false;
   private promptRequestId: string | null = null;
+  private appliedSkillResourceEpoch = getL5SkillResourceEpoch();
   private acceptedPromptRequestIds = new Set<string>();
   private messageEventIds = new WeakMap<object, string>();
   private extensionsBound = false;
@@ -775,11 +777,32 @@ export class AgentSessionWrapper {
         }) : null;
         const persistenceTimer = awaitUserPersistence ? setTimeout(() => finishPersistence?.(false), 20_000) : null;
         notifyRunningChange();
-        this.runPromptWithMemoryRecall(command, () => withEducationModel(this.inner, () => this.inner.prompt(command.message as string, {
-          ...(promptImages?.length ? { images: promptImages } : {}),
-          ...(streamingBehavior ? { streamingBehavior } : {}),
-          source: "rpc",
-        }))).then(async () => {
+        this.runPromptWithMemoryRecall(command, async () => {
+          if (
+            !streamingBehavior &&
+            !this.forceEmptySystemPrompt &&
+            normalizeRpcCwd(this.cwd) === EDUPI_ROOT &&
+            this.appliedSkillResourceEpoch !== getL5SkillResourceEpoch()
+          ) {
+            try {
+              await this.waitForExtensionsBound();
+              this.syncProjectTrust();
+              await this.inner.reload();
+              if (typeof this.inner.bindExtensions !== "function") {
+                this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+              }
+              this.applyForcedEmptySystemPrompt();
+              this.appliedSkillResourceEpoch = getL5SkillResourceEpoch();
+            } catch {
+              // Keep prompt flowing even if dynamic skill refresh encounters a transient issue
+            }
+          }
+          return withEducationModel(this.inner, () => this.inner.prompt(command.message as string, {
+            ...(promptImages?.length ? { images: promptImages } : {}),
+            ...(streamingBehavior ? { streamingBehavior } : {}),
+            source: "rpc",
+          }));
+        }).then(async () => {
           await this.artifactWrites;
           if (!streamingBehavior) {
             this.promptRunning = false;
@@ -1053,6 +1076,7 @@ export class AgentSessionWrapper {
           this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
         }
         this.applyForcedEmptySystemPrompt();
+        this.appliedSkillResourceEpoch = getL5SkillResourceEpoch();
         invalidateModelsCache();
         return { success: true };
       }
@@ -1494,6 +1518,7 @@ export class AgentSessionWrapper {
           },
         });
         this.applyForcedEmptySystemPrompt();
+        this.appliedSkillResourceEpoch = getL5SkillResourceEpoch();
       },
     };
   }
@@ -1735,35 +1760,43 @@ export async function startRpcSession(
       }
       const educationSkillPath = sessionIsEduPiDataRoot ? prepareEducationResources(EDUPI_ROOT, EDUPI_CODE_ROOT, { copySkills: !safeMode }) : undefined;
       const builtinSkillPaths = safeMode && educationSkillPath ? builtinEducationSkillPaths() : [];
-      const crystallizedSkillDir = !safeMode ? resolveL5CrystallizedSkillsDir() : null;
-      const normalSkillPaths = [
-        ...(educationSkillPath ? [educationSkillPath] : []),
-        ...(crystallizedSkillDir ? [crystallizedSkillDir] : []),
-      ];
-      const resourceOptions = {
-        cwd: sessionCwd,
-        agentDir,
-        // Desktop's owner-controlled broker replaces Core's in-process recall
-        // extension; its opaque capabilities cannot cross the daemon boundary.
-        additionalExtensionPaths: extensionPaths.filter(file => file !== resolve(EDUPI_CODE_ROOT, "extensions/memory.ts")),
-        extensionsOverride: (result: LoadExtensionsResult) => ({ ...result, extensions: result.extensions.filter(extension =>
-          normalizeRpcCwd(extension.resolvedPath) !== normalizeRpcCwd(resolve(EDUPI_CODE_ROOT, "extensions/memory.ts"))) }),
-        additionalSkillPaths: safeMode ? builtinSkillPaths : normalSkillPaths,
-        ...safeModeResourceOptions(safeMode, {
-          coreExtensionRoot: EDUPI_CODE_ROOT,
-          builtinSkillPaths,
-        }),
-        ...(teacherContextAppendSystemPromptOverride
-          ? { appendSystemPromptOverride: teacherContextAppendSystemPromptOverride }
-          : {}),
+      const buildResourceOptions = () => {
+        const crystallizedSkillDir = !safeMode ? resolveL5CrystallizedSkillsDir() : null;
+        const normalSkillPaths = [
+          ...(educationSkillPath ? [educationSkillPath] : []),
+          ...(crystallizedSkillDir ? [crystallizedSkillDir] : []),
+        ];
+        return {
+          cwd: sessionCwd,
+          agentDir,
+          // Desktop's owner-controlled broker replaces Core's in-process recall
+          // extension; its opaque capabilities cannot cross the daemon boundary.
+          additionalExtensionPaths: extensionPaths.filter(file => file !== resolve(EDUPI_CODE_ROOT, "extensions/memory.ts")),
+          extensionsOverride: (result: LoadExtensionsResult) => ({ ...result, extensions: result.extensions.filter(extension =>
+            normalizeRpcCwd(extension.resolvedPath) !== normalizeRpcCwd(resolve(EDUPI_CODE_ROOT, "extensions/memory.ts"))) }),
+          additionalSkillPaths: safeMode ? builtinSkillPaths : normalSkillPaths,
+          ...safeModeResourceOptions(safeMode, {
+            coreExtensionRoot: EDUPI_CODE_ROOT,
+            builtinSkillPaths,
+          }),
+          ...(teacherContextAppendSystemPromptOverride
+            ? { appendSystemPromptOverride: teacherContextAppendSystemPromptOverride }
+            : {}),
+        };
       };
+      const initialResourceOptions = buildResourceOptions();
       const services = await createAgentSessionServices({
         cwd: sessionCwd,
         agentDir,
-        resourceLoaderOptions: rpcResourceOptions(resourceOptions, toolMode, hostExtensions),
+        resourceLoaderOptions: rpcResourceOptions(initialResourceOptions, toolMode, hostExtensions),
         ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
       });
-      services.resourceLoader = createRpcResourceLoader(services.resourceLoader, { ...resourceOptions, settingsManager: services.settingsManager }, toolMode, hostExtensions);
+      services.resourceLoader = createRpcResourceLoader(
+        services.resourceLoader,
+        () => ({ ...buildResourceOptions(), settingsManager: services.settingsManager }),
+        toolMode,
+        hostExtensions,
+      );
       memoryRecall.bindSummarization(services, sessionManager);
       const defaultProvider = services.settingsManager.getDefaultProvider();
       const defaultModelId = services.settingsManager.getDefaultModel();

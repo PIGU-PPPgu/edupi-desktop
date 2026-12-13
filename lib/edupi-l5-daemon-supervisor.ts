@@ -934,6 +934,22 @@ export function getEduPiL5OfflineSpoolDir(
   return stateDir ? path.join(stateDir, L5_OFFLINE_PERCEPTION_SPOOL_DIR) : null;
 }
 
+const L5_SKILL_RESOURCE_EPOCH_GLOBAL_KEY = "__edupiL5SkillResourceEpoch";
+
+export function getL5SkillResourceEpoch(): number {
+  const g = globalThis as Record<string, unknown>;
+  return typeof g[L5_SKILL_RESOURCE_EPOCH_GLOBAL_KEY] === "number"
+    ? (g[L5_SKILL_RESOURCE_EPOCH_GLOBAL_KEY] as number)
+    : 0;
+}
+
+export function bumpL5SkillResourceEpoch(): number {
+  const g = globalThis as Record<string, unknown>;
+  const next = getL5SkillResourceEpoch() + 1;
+  g[L5_SKILL_RESOURCE_EPOCH_GLOBAL_KEY] = next;
+  return next;
+}
+
 /**
  * Resolves the teacher-approved L5 crystallized skills directory (`<stateDir>/crystallized-skills`)
  * when it is a safe non-symlink directory containing at least one approved `SKILL.md`.

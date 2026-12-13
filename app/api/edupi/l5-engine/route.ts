@@ -14,6 +14,7 @@ import {
 } from "@/lib/edupi-l5-bridge";
 import {
   buildSanitizedL5QuestionBankContext,
+  bumpL5SkillResourceEpoch,
   ensureEduPiL5DaemonTarget,
   resolveAutoSupervisedL5Config,
 } from "@/lib/edupi-l5-daemon-supervisor";
@@ -1753,6 +1754,9 @@ export async function POST(request: Request) {
         payload.proposalId = proposalId;
       }
       const result = await postL5EngineAction("/skills", payload, clientOpts);
+      if (result.status >= 200 && result.status < 300 && operation !== "propose") {
+        bumpL5SkillResourceEpoch();
+      }
       const skillBody: Record<string, unknown> = { ...result.body };
       if (skillBody.proposal !== undefined) {
         skillBody.proposal = sanitizeSingleSkillProposalForResponse(skillBody.proposal);
