@@ -62,16 +62,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ ta
       if (result.queued) {
         return NextResponse.json({ receipt: null, data: null, pendingSync: true, outboxId: result.queueEntry.id }, { status: 202 });
       }
-      void emitL5PerceptionEvents([
-        buildTaskLifecyclePerceptionEvent({
-          taskId: id,
-          action: "stage_change",
-          stage,
-          note,
-          revision: Number(body.expectedRevision) + 1,
-          cloudSynced: true,
-        }),
-      ]).catch(() => {});
+      // Strictly isolate cloud workspace task stage updates from the local L5 perception store.
       return NextResponse.json({ receipt: result.receipt, data: result.data }, { status: 200 });
     }
     const result = await issueTaskBoardCommand(command);

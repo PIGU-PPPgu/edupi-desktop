@@ -124,19 +124,7 @@ export async function POST(request: Request) {
           outboxId: result.queueEntry.id,
         }, { status: 202 });
       }
-      if (!result.replayed) {
-        void emitL5PerceptionEvents([
-          buildTaskLifecyclePerceptionEvent({
-            taskId,
-            action: "create",
-            title: task.title,
-            stage: "todo",
-            dueDate: task.due_date,
-            note: task.note,
-            cloudSynced: true,
-          }),
-        ]).catch(() => {});
-      }
+      // Strictly isolate cloud workspace task writes from the local L5 perception store.
       return NextResponse.json({
         taskId,
         replayed: result.replayed,

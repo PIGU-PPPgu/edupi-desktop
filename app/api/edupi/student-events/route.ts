@@ -79,15 +79,7 @@ export async function POST(request:Request) {
       const result = await createEduPiCloudClient().operationWithOutbox("student-events",
         { ...body, request_id: requestId }, selected.scope);
       if (result.queued) return NextResponse.json({ queued: true, status: "pending_sync", record: null }, { status: 202 });
-      void emitL5PerceptionEvents([
-        buildStudentEventPerceptionEvent({
-          eventId: String(body.event_id),
-          action: body.action as "update_event" | "delete_event",
-          topic: typeof body.topic === "string" ? body.topic : null,
-          observedOn: typeof body.observed_on === "string" ? body.observed_on : null,
-          revision: Number(body.expected_revision) + 1,
-        }),
-      ]).catch(() => {});
+      // Strictly isolate cloud workspace student events from the local L5 perception store.
       return NextResponse.json(result.result);
     }
     const localResult = await studentEventRequest(body, request.signal);

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { resolveEduPiBridgeRoots } from "@/lib/edupi-core-snapshot";
 import { ensureEduPiL5DaemonTarget } from "@/lib/edupi-l5-daemon-supervisor";
 import { postL5EngineAction } from "@/lib/edupi-l5-engine-client";
@@ -293,15 +294,18 @@ export async function POST(request: Request) {
         },
         timeoutMs: 15_000,
       });
-      void emitL5ImplicitFeedback({
-        source: "morning_desk",
-        decision: statusAction === "dismissed" ? "dismiss" : "approve",
-        runId: typeof body.itemId === "string" ? `desk-deliv-${body.itemId}` : undefined,
-        feedbackText:
-          typeof body.feedbackText === "string" && body.feedbackText.trim()
-            ? body.feedbackText.trim()
-            : undefined,
-      }).catch(() => {});
+      const scope = await captureEducationWriteScope(request).catch(() => null);
+      if (scope?.mode !== "cloud" && res.connected && res.status < 400) {
+        void emitL5ImplicitFeedback({
+          source: "morning_desk",
+          decision: statusAction === "dismissed" ? "dismiss" : "approve",
+          runId: typeof body.itemId === "string" ? `desk-deliv-${body.itemId}` : undefined,
+          feedbackText:
+            typeof body.feedbackText === "string" && body.feedbackText.trim()
+              ? body.feedbackText.trim()
+              : undefined,
+        }).catch(() => {});
+      }
       return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
     }
 
@@ -319,11 +323,14 @@ export async function POST(request: Request) {
         },
         timeoutMs: 15_000,
       });
-      void emitL5ImplicitFeedback({
-        source: "morning_desk",
-        decision: statusAction === "dismissed" ? "dismiss" : "approve",
-        runId: typeof body.targetId === "string" ? `desk-alert-${body.targetId}` : undefined,
-      }).catch(() => {});
+      const scope = await captureEducationWriteScope(request).catch(() => null);
+      if (scope?.mode !== "cloud" && res.connected && res.status < 400) {
+        void emitL5ImplicitFeedback({
+          source: "morning_desk",
+          decision: statusAction === "dismissed" ? "dismiss" : "approve",
+          runId: typeof body.targetId === "string" ? `desk-alert-${body.targetId}` : undefined,
+        }).catch(() => {});
+      }
       return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
     }
 
@@ -341,10 +348,13 @@ export async function POST(request: Request) {
         },
         timeoutMs: 15_000,
       });
-      void emitL5ImplicitFeedback({
-        source: "morning_desk",
-        decision: statusAction === "dismissed" ? "dismiss" : "approve",
-      }).catch(() => {});
+      const scope = await captureEducationWriteScope(request).catch(() => null);
+      if (scope?.mode !== "cloud" && res.connected && res.status < 400) {
+        void emitL5ImplicitFeedback({
+          source: "morning_desk",
+          decision: statusAction === "dismissed" ? "dismiss" : "approve",
+        }).catch(() => {});
+      }
       return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
     }
 

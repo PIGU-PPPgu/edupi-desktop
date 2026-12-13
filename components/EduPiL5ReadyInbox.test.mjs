@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -1307,5 +1309,59 @@ test("Phase 6: dashboard variant surfaces promotion banner, 3-slot archive CTA, 
   assert.ok(
     structuredPrompt.includes("[L5上下文 runId=l5-run-001 · category=parent_meeting_pack]"),
     `expected structured l5RunContext in prompt: ${structuredPrompt}`
+  );
+});
+
+test("Codex PR #593 regressions: isolates cloud routes from local L5 store, allows failed background task commits to retry, and renders historical preview", () => {
+  // 1. P1: Cloud branches in classroom/intake/tasks/tasks/[taskId]/student-events must NOT emit into local L5 store
+  const cloudRoutes = [
+    "app/api/edupi/classroom/route.ts",
+    "app/api/edupi/intake/route.ts",
+    "app/api/edupi/tasks/route.ts",
+    "app/api/edupi/tasks/[taskId]/route.ts",
+    "app/api/edupi/student-events/route.ts",
+  ];
+  for (const rel of cloudRoutes) {
+    const src = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
+    const cloudIdx = src.indexOf('selected.mode === "cloud"');
+    assert.ok(cloudIdx >= 0, `${rel} expected cloud scope branch`);
+    const nextLocalMarker = src.indexOf("Strictly isolate cloud workspace", cloudIdx);
+    assert.ok(nextLocalMarker > cloudIdx, `${rel} must explicitly isolate cloud workspace from local L5`);
+    const cloudSlice = src.slice(cloudIdx, nextLocalMarker);
+    assert.equal(
+      cloudSlice.includes("emitL5PerceptionEvents"),
+      false,
+      `${rel} cloud branch must NOT call emitL5PerceptionEvents`
+    );
+  }
+  const deskSrc = fs.readFileSync(path.join(process.cwd(), "app/api/edupi/l5-desk/route.ts"), "utf8");
+  assert.ok(
+    deskSrc.includes('scope?.mode !== "cloud"'),
+    "l5-desk route must guard local implicit feedback against cloud workspace mode"
+  );
+
+  // 2. P2: Failed background auto-task commits must clear in-flight guard and NOT permanently mark as committed
+  const routeSrc = fs.readFileSync(path.join(process.cwd(), "app/api/edupi/l5-engine/route.ts"), "utf8");
+  assert.ok(
+    routeSrc.includes("BACKGROUND_AUTO_COMMITTING_RUN_IDS"),
+    "l5-engine route must track in-flight background commits separately from committed runs"
+  );
+  const issueIdx = routeSrc.indexOf("await issueTaskBoardCommand(command");
+  const commitAddIdx = routeSrc.indexOf("BACKGROUND_AUTO_COMMITTED_RUN_IDS.add(autoRunId)");
+  assert.ok(
+    issueIdx > 0 && commitAddIdx > issueIdx,
+    "BACKGROUND_AUTO_COMMITTED_RUN_IDS.add must occur only AFTER issueTaskBoardCommand succeeds"
+  );
+  assert.ok(
+    routeSrc.includes("BACKGROUND_AUTO_COMMITTING_RUN_IDS.delete(autoRunId)"),
+    "finally block must release in-flight runId so transient failures can retry"
+  );
+
+  // 3. P2: History drawer must render previewCache panel for any selected historical pack
+  const inboxSrc = fs.readFileSync(path.join(process.cwd(), "components/EduPiL5ReadyInbox.tsx"), "utf8");
+  assert.ok(
+    inboxSrc.includes('aria-label="历史成品内容预览"') &&
+      inboxSrc.includes("previewCache[historyMdFile]"),
+    "history drawer must render previewCache content for selected historical completed pack"
   );
 });

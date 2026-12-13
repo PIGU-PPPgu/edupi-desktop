@@ -2908,66 +2908,80 @@ export function EduPiL5ReadyInbox({
                 const cats = Array.isArray(out?.deliverableTypes)
                   ? out!.deliverableTypes.map((c) => formatL5DeliverableCategoryLabel(c)).join(" / ")
                   : "";
+                const historyMdFile = out?.readyPackMarkdownPath
+                  ? basenameOf(out.readyPackMarkdownPath)
+                  : null;
+                const isHistoryPreviewOpen = Boolean(historyMdFile && previewFile === historyMdFile);
                 return (
-                  <div key={`hist-${rec.runId}`} className="edupi-l5-ready__history-row">
-                    <div>
-                      <strong>{cats || `备货包 ${rec.runId.slice(0, 14)}`}</strong>
-                      <small>
-                        {rec.updatedAt.slice(0, 16).replace("T", " ")} · 准备 {out?.preparedCount ?? 0} 项
-                      </small>
+                  <div key={`hist-${rec.runId}`} className="edupi-l5-ready__history-item">
+                    <div className="edupi-l5-ready__history-row">
+                      <div>
+                        <strong>{cats || `备货包 ${rec.runId.slice(0, 14)}`}</strong>
+                        <small>
+                          {rec.updatedAt.slice(0, 16).replace("T", " ")} · 准备 {out?.preparedCount ?? 0} 项
+                        </small>
+                      </div>
+                      <div className="edupi-l5-ready__artifacts">
+                        {out?.readyPackMarkdownPath ? (
+                          <button
+                            type="button"
+                            className="edupi-l5-ready__artifact-btn"
+                            aria-expanded={isHistoryPreviewOpen}
+                            onClick={() => void togglePreviewArtifact(out.readyPackMarkdownPath!)}
+                          >
+                            {isHistoryPreviewOpen ? "收起预览" : "预览"}
+                          </button>
+                        ) : null}
+                        {out?.readyPackDocxPath ? (
+                          <button
+                            type="button"
+                            className="edupi-l5-ready__artifact-btn"
+                            onClick={() => void openOrDownloadOffice(out.readyPackDocxPath!, ".docx", "Word")}
+                          >
+                            Word
+                          </button>
+                        ) : null}
+                        {out?.readyPackPptxPath ? (
+                          <button
+                            type="button"
+                            className="edupi-l5-ready__artifact-btn"
+                            onClick={() => void openOrDownloadOffice(out.readyPackPptxPath!, ".pptx", "PPT")}
+                          >
+                            PPT
+                          </button>
+                        ) : null}
+                        {out?.readyPackXlsxPath ? (
+                          <button
+                            type="button"
+                            className="edupi-l5-ready__artifact-btn"
+                            onClick={() => void openOrDownloadOffice(out.readyPackXlsxPath!, ".xlsx", "Excel")}
+                          >
+                            Excel
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void postWaveEAction(
+                              `hist-replay:${rec.runId}`,
+                              { action: "replay_run", sourceRunId: rec.runId },
+                              "已基于历史成品重放生成新草稿"
+                            )
+                          }
+                        >
+                          重放
+                        </button>
+                      </div>
                     </div>
-                    <div className="edupi-l5-ready__artifacts">
-                      {out?.readyPackMarkdownPath ? (
-                        <button
-                          type="button"
-                          className="edupi-l5-ready__artifact-btn"
-                          onClick={() => void togglePreviewArtifact(out.readyPackMarkdownPath!)}
-                        >
-                          预览
-                        </button>
-                      ) : null}
-                      {out?.readyPackDocxPath ? (
-                        <button
-                          type="button"
-                          className="edupi-l5-ready__artifact-btn"
-                          onClick={() => void openOrDownloadOffice(out.readyPackDocxPath!, ".docx", "Word")}
-                        >
-                          Word
-                        </button>
-                      ) : null}
-                      {out?.readyPackPptxPath ? (
-                        <button
-                          type="button"
-                          className="edupi-l5-ready__artifact-btn"
-                          onClick={() => void openOrDownloadOffice(out.readyPackPptxPath!, ".pptx", "PPT")}
-                        >
-                          PPT
-                        </button>
-                      ) : null}
-                      {out?.readyPackXlsxPath ? (
-                        <button
-                          type="button"
-                          className="edupi-l5-ready__artifact-btn"
-                          onClick={() => void openOrDownloadOffice(out.readyPackXlsxPath!, ".xlsx", "Excel")}
-                        >
-                          Excel
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="edupi-l5-ready__artifact-btn"
-                        disabled={Boolean(busyKey)}
-                        onClick={() =>
-                          void postWaveEAction(
-                            `hist-replay:${rec.runId}`,
-                            { action: "replay_run", sourceRunId: rec.runId },
-                            "已基于历史成品重放生成新草稿"
-                          )
-                        }
-                      >
-                        重放
-                      </button>
-                    </div>
+                    {isHistoryPreviewOpen && historyMdFile ? (
+                      <pre className="edupi-l5-ready__preview" aria-label="历史成品内容预览">
+                        {previewLoading && !previewCache[historyMdFile]
+                          ? "正在加载成品…"
+                          : previewCache[historyMdFile] || ""}
+                      </pre>
+                    ) : null}
                   </div>
                 );
               })}

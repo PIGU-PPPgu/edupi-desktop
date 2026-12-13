@@ -443,6 +443,7 @@ let lastLocalCatchupAtMs = 0;
 // Bounded in-process set preventing repeated task-board commands for background auto_task_low_risk runs.
 // `issueTaskBoardCommand` also carries deterministic `create-${clientUuid}` idempotency across restarts.
 const BACKGROUND_AUTO_COMMITTED_RUN_IDS = new Set<string>();
+const BACKGROUND_AUTO_COMMITTING_RUN_IDS = new Set<string>();
 const MAX_TRACKED_AUTO_COMMIT_RUN_IDS = 200;
 
 async function autoCommitEligibleBackgroundRuns(params: {
@@ -454,7 +455,14 @@ async function autoCommitEligibleBackgroundRuns(params: {
   const pending = Array.isArray(params.inbox.pendingApprovals) ? params.inbox.pendingApprovals : [];
   if (pending.length === 0) return;
   const eligibleItems = pending.filter((item) => {
-    if (!item?.runId || BACKGROUND_AUTO_COMMITTED_RUN_IDS.has(item.runId)) return false;
+    const runId = item?.runId?.trim();
+    if (
+      !runId ||
+      BACKGROUND_AUTO_COMMITTED_RUN_IDS.has(runId) ||
+      BACKGROUND_AUTO_COMMITTING_RUN_IDS.has(runId)
+    ) {
+      return false;
+    }
     const sp = item.suspendPayload as unknown as Record<string, unknown> | null;
     return Boolean(sp && isServerVerifiedAutoTaskEligible(sp));
   });
@@ -469,12 +477,14 @@ async function autoCommitEligibleBackgroundRuns(params: {
 
   for (const item of eligibleItems.slice(0, 3)) {
     const autoRunId = item.runId.trim();
-    const sanitizedSp = item.suspendPayload as unknown as Record<string, unknown>;
-    BACKGROUND_AUTO_COMMITTED_RUN_IDS.add(autoRunId);
-    if (BACKGROUND_AUTO_COMMITTED_RUN_IDS.size > MAX_TRACKED_AUTO_COMMIT_RUN_IDS) {
-      const oldest = BACKGROUND_AUTO_COMMITTED_RUN_IDS.values().next().value;
-      if (oldest) BACKGROUND_AUTO_COMMITTED_RUN_IDS.delete(oldest);
+    if (
+      BACKGROUND_AUTO_COMMITTED_RUN_IDS.has(autoRunId) ||
+      BACKGROUND_AUTO_COMMITTING_RUN_IDS.has(autoRunId)
+    ) {
+      continue;
     }
+    const sanitizedSp = item.suspendPayload as unknown as Record<string, unknown>;
+    BACKGROUND_AUTO_COMMITTING_RUN_IDS.add(autoRunId);
     try {
       const clientUuid = deterministicUuidForL5Run(autoRunId);
       const taskId = `teacher-task-${clientUuid}`;
@@ -522,6 +532,11 @@ async function autoCommitEligibleBackgroundRuns(params: {
       await issueTaskBoardCommand(command, {
         envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
       });
+      BACKGROUND_AUTO_COMMITTED_RUN_IDS.add(autoRunId);
+      if (BACKGROUND_AUTO_COMMITTED_RUN_IDS.size > MAX_TRACKED_AUTO_COMMIT_RUN_IDS) {
+        const oldest = BACKGROUND_AUTO_COMMITTED_RUN_IDS.values().next().value;
+        if (oldest) BACKGROUND_AUTO_COMMITTED_RUN_IDS.delete(oldest);
+      }
       if (artifactNames.length > 0) {
         await registerApprovedL5TaskArtifacts({
           taskId,
@@ -531,7 +546,9 @@ async function autoCommitEligibleBackgroundRuns(params: {
         }).catch(() => {});
       }
     } catch {
-      // Non-fatal; teacher can still manually approve from Ready Inbox
+      // Transient failure: do NOT add to BACKGROUND_AUTO_COMMITTED_RUN_IDS so next tick can retry!
+    } finally {
+      BACKGROUND_AUTO_COMMITTING_RUN_IDS.delete(autoRunId);
     }
   }
 }

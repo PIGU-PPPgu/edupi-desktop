@@ -138,16 +138,7 @@ export async function POST(request: Request) {
           throw new EduPiCloudError("material_upload_unverified", "材料二进制尚未通过云端核对。", 503);
         }
         settleStagedMaterial(material.descriptor.staging_id, "accepted_receipt");
-        void emitL5PerceptionEvents([
-          buildMaterialIntakePerceptionEvent({
-            stagingId: material.descriptor.staging_id,
-            title: material.title,
-            kind: material.materialKind,
-            subject: material.subject,
-            classId: material.classId,
-            receipt: record(receipt),
-          }),
-        ]).catch(() => {});
+        // Strictly isolate cloud workspace intake from the local L5 perception store.
         return NextResponse.json({
           receipt, queued: false, response: result,
           storageObjectKey: upload.result.object_key,
@@ -164,15 +155,7 @@ export async function POST(request: Request) {
         idempotencyKey: hash,
       }, selected.scope);
       const cloudPayload = cloudResponse(result);
-      if (!cloudPayload.queued) {
-        void emitL5PerceptionEvents(
-          buildCalendarOrTimetableIntakePerceptionEvents({
-            kind: body.kind as "calendar" | "timetable",
-            command,
-            receipt: record(cloudPayload.receipt),
-          })
-        ).catch(() => {});
-      }
+      // Strictly isolate cloud workspace calendar/timetable intake from the local L5 perception store.
       return NextResponse.json(cloudPayload);
     }
     if (body.kind === "material") {
