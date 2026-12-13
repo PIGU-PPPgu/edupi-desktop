@@ -681,3 +681,118 @@ export function submitGraphBatchNote(
     },
   });
 }
+
+// M91: Personal Learning Remediation Prescription & Homework Photo-to-Graph APIs
+
+export interface RemediationTopicItem {
+  topic: string;
+  subject: string;
+  mastery: KnowledgeMasteryLevel;
+  score_rate: number | null;
+  summary: string;
+  source_labels: string[];
+  latest_date: string | null;
+}
+
+export interface RemediationTutorOption {
+  tutor_name: string;
+  topic: string;
+  reason: string;
+  source: 'topic_match' | 'supportive_edge';
+}
+
+export interface StudentRemediationPrescription {
+  student_id: string;
+  student_name: string;
+  class_name: string;
+  generated_at: string;
+  urgency_level: 'high' | 'medium' | 'steady';
+  avg_score_rate: number | null;
+  diagnosis_headline: string;
+  weak_topics: RemediationTopicItem[];
+  developing_topics: RemediationTopicItem[];
+  solid_topics: RemediationTopicItem[];
+  safe_peer_tutor: RemediationTutorOption | null;
+  avoid_peer_names: string[];
+  remediation_steps: string[];
+  remediation_pdf_prompt: string;
+  data_coverage: {
+    knowledge_count: number;
+    relation_count: number;
+    observation_count: number;
+    family_count: number;
+  };
+}
+
+export interface StudentRemediationResponse {
+  ok: true;
+  prescription: StudentRemediationPrescription;
+  external_send: false;
+}
+
+export interface HomeworkPhotoDiagnosis {
+  subject: string;
+  topic: string;
+  mastery: KnowledgeMasteryLevel;
+  score_rate: number | null;
+  error_patterns: string[];
+  summary: string;
+  next_step_tip: string;
+  detected_student_name: string | null;
+}
+
+export interface GradePhotoToGraphResponse {
+  ok: true;
+  diagnosis: HomeworkPhotoDiagnosis;
+  matched_student: { student_id: string; name: string; class_name: string } | null;
+  inserted_events: number;
+  updated_error_patterns: number;
+  external_send: false;
+}
+
+export function fetchStudentRemediation(
+  workspaceId: string,
+  params: { studentId: string; className?: string },
+): Promise<StudentRemediationResponse> {
+  const qs = new URLSearchParams({
+    mode: 'student_remediation',
+    student_id: params.studentId,
+  });
+  if (params.className && params.className !== 'ALL') {
+    qs.set('class_name', params.className);
+  }
+  return requestMobileEdge<StudentRemediationResponse>({
+    method: 'GET',
+    workspaceId,
+    query: qs.toString(),
+  });
+}
+
+export function gradePhotoToGraphApi(
+  workspaceId: string,
+  payload: {
+    imageBase64?: string;
+    imageDataUrl?: string;
+    mimeType?: string;
+    studentId?: string | null;
+    studentName?: string | null;
+    className?: string | null;
+    note?: string | null;
+  },
+): Promise<GradePhotoToGraphResponse> {
+  return requestMobileEdge<GradePhotoToGraphResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 45_000,
+    body: {
+      action: 'grade_photo_to_graph',
+      ...(payload.imageDataUrl ? { image_data_url: payload.imageDataUrl } : {}),
+      ...(payload.imageBase64 ? { image_base64: payload.imageBase64 } : {}),
+      ...(payload.mimeType ? { mime_type: payload.mimeType } : {}),
+      ...(payload.studentId ? { student_id: payload.studentId } : {}),
+      ...(payload.studentName ? { student_name: payload.studentName } : {}),
+      ...(payload.className ? { class_name: payload.className } : {}),
+      ...(payload.note?.trim() ? { note: payload.note.trim() } : {}),
+    },
+  });
+}

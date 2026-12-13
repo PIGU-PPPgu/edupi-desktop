@@ -2383,3 +2383,21 @@
 
 
 
+
+---
+
+### M91：个人学情深诊处方 + 一键专属巩固单 PDF + 拍照批改作业自动反哺图谱（EduPi 1.0.0 Build 78，2026-12-14）
+
+- **状态**：**服务端全部变更已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 42/42 `.ts` 文件 SHA-256 一致，Edge 内存 `197.5/768 MiB`、`RLS=80/80`、`client_errors_24h=0`）；本地 `26/26` Node 单元测试、42 个 Edge `.ts` 语法校验、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (78)` 已通过三目标版本校验、严格代码签名与包内符号验证，于 `2026-12-14 02:32:38 +0800` 上传成功、登记 `edupi.app_releases` 并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M91-A 云端个人学情深诊与拍照批改入图谱引擎（`student-remediation.ts`、`index.ts`、`harness.ts`）**：
+    - 新建 `student-remediation.ts`：纯函数 `buildStudentRemediationPrescription` 从融合图谱提炼单生薄弱/巩固中/稳固知识点、紧急度分级、严格避开 `avoid_pair` 冲突关系的「安全互助复讲推荐」以及 3 步实操巩固建议，并直接组装零犹豫调用 `edupi_produce_teaching_doc`（`latex_pdf`）的《10 分钟专属巩固单》排版指令。
+    - 实现 `parseHomeworkPhotoDiagnosisJson` 与 `analyzeAndPersistHomeworkPhotoToGraph`：借助视觉大模型从作业照片提取学科、知识点、掌握度、得分率与常见错因，经安全过滤后以确定性 `event_id` 幂等写入 `student_events`，并自动合并新错因至 `student_profiles.profile.error_patterns`。
+    - 挂载 `GET mode=student_remediation` 与 `POST action=grade_photo_to_graph`；在 `edupi_student_graph_query` 中开放 `mode="remediation"` 供小派对话直接调取单生薄弱处方。
+  - **M91-B 手机端专属巩固单卡片与拍作业一键识错入图谱（`l4AndSpace.ts`、`queries.ts`、`student/[id].tsx`、`QuickSnapSheet.tsx`、`app.json`、`releaseNotes.ts`）**：
+    - 在学生详情「图谱」页顶部新增「个人学情深诊与巩固处方」卡片，展示薄弱知识点、安全互助复讲搭档，「一键生成专属巩固单 PDF」按钮直达小派排版，并附带「拍作业入图谱」快捷入口。
+    - 升级 `QuickSnapSheet.tsx` 支持 `initialStudentId` 预选，并在作业/错题场景提供「直接识错写入学生知识图谱」按钮，实时展示抽取的知识点、掌握度与常见错因标签并同步刷新全班/个人图谱；升版至 `1.0.0 (78)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node `26/26` 通过（`m91-remediation-and-snap.test.mjs`、`m90-student-graph-fusion.test.mjs`、`m89-agent-proactive.test.mjs`、`ios-cloud-contract.test.mjs`、`reminder-native-ack.test.mjs`、`material-schedule-e2-client.test.mjs`、`jev-intent-preflight.test.mjs`）；42 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：42/42 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (78)` 通过三目标 plist（`EduPi.app`/`EduPiShare.appex`/`EduPiWidget.appex`）、`codesign --verify --deep --strict` 与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

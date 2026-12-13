@@ -56,6 +56,7 @@ import {
   persistPassiveGraphExtractions,
   stableGraphHash,
 } from "./student-graph-fusion.ts";
+import { buildStudentRemediationPrescription } from "./student-remediation.ts";
 import {
   readL4Policy,
   saveL4Policy,
@@ -1545,6 +1546,7 @@ export function buildCloudToolsForTurn(params: {
               enum: [
                 "overview",
                 "student",
+                "remediation",
                 "topic",
                 "blindspots",
                 "relationships",
@@ -1552,7 +1554,7 @@ export function buildCloudToolsForTurn(params: {
                 "import_grades_or_notes",
               ],
               description:
-                "overview=全班覆盖度与薄弱主题总览；student=单名学生知识+关系+家校全貌；topic=某知识点薄弱/稳固名单；blindspots=长期未被记录的安静学生名单；relationships=避让/互助/冲突关系网络；peer_tutor_pairs=基于知识点掌握度与避让规则的帮扶配对建议；import_grades_or_notes=将成绩表或批量口述文本解析并幂等写入图谱",
+                "overview=全班覆盖度与薄弱主题总览；student=单名学生知识+关系+家校全貌；remediation=单名学生薄弱处方、安全互助人选与10分钟专属巩固单排版要点；topic=某知识点薄弱/稳固名单；blindspots=长期未被记录的安静学生名单；relationships=避让/互助/冲突关系网络；peer_tutor_pairs=基于知识点掌握度与避让规则的帮扶配对建议；import_grades_or_notes=将成绩表或批量口述文本解析并幂等写入图谱",
             },
             class_name: { type: "string", description: "可选班级名（默认全部班级）" },
             student_name: { type: "string", description: "mode=student 时的学生姓名" },
@@ -3613,11 +3615,12 @@ export async function executeHarnessTool(params: {
     return JSON.stringify({ ok: true, materials: data || [] });
   }
 
-  // 13.5 Unified Student Knowledge & Relationship Graph Query + Bulk Import (M90)
+  // 13.5 Unified Student Knowledge & Relationship Graph Query + Bulk Import (M90/M91)
   if (name === "edupi_student_graph_query") {
     const mode = String(args.mode || "overview") as
       | "overview"
       | "student"
+      | "remediation"
       | "topic"
       | "blindspots"
       | "relationships"
@@ -3664,6 +3667,17 @@ export async function executeHarnessTool(params: {
       workspaceId,
       classFilter,
     });
+    if (mode === "remediation") {
+      const needle = typeof args.student_name === "string" ? args.student_name.trim() : "";
+      const stu = needle
+        ? fused.student_summaries.find((s) => s.name === needle || s.name.includes(needle))
+        : fused.student_summaries[0];
+      if (!stu) {
+        return JSON.stringify({ ok: false, error: needle ? `未在图谱中找到学生「${needle}」` : "请提供学生姓名" });
+      }
+      const prescription = buildStudentRemediationPrescription(fused, stu.student_id);
+      return JSON.stringify({ ok: Boolean(prescription), mode, prescription });
+    }
     const out = formatFusedGraphQueryResult(fused, {
       mode,
       studentName: typeof args.student_name === "string" ? args.student_name : null,
