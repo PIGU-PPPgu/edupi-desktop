@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 79;
+  return 80;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 80,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '全班知识点热力矩阵视图、零姓名家长会诊断简报与桌面端图谱融合对齐',
+    summary:
+      '在全班图谱页面新增「热力矩阵」视图，一眼看清每个知识点的薄弱/巩固/稳固三档人数与学生名单，点姓名直达个人档案、点按钮一键生成该知识点的全班分层巩固卷；新增「零姓名家长会简报」，内置零姓名泄漏硬校验，支持一键复制发家长群或让小派扩写成家长会发言稿；同步完成桌面端图谱融合与热力契约对齐。',
+    highlights: [
+      {
+        icon: 'square.grid.3x3.fill',
+        title: '全班知识点热力矩阵视图 + 一键分层巩固卷',
+        desc: '按薄弱人数自动排序全班高频知识点，三色比例条与可点选学生标签一目了然，底部一键直达小派排版该知识点的无姓名全班分层巩固卷 PDF。',
+      },
+      {
+        icon: 'checkmark.shield.fill',
+        title: '零姓名家长会学情诊断简报（内置泄漏拦截）',
+        desc: '自动汇总班级整体态势、重点知识点分布与 3 条家校实操建议，全文经零姓名硬校验确认 0 姓名泄漏后才输出，支持一键复制发家长群或扩写发言稿。',
+      },
+      {
+        icon: 'macbook.and.iphone',
+        title: '桌面端与云端图谱融合契约同构对齐',
+        desc: '桌面端引入同源图谱热力排序与零姓名脱敏校验模块，确保手机、云端与桌面端班级学情数据保持一致。',
+      },
+    ],
+  },
   {
     build_number: 79,
     version: '1.0.0',

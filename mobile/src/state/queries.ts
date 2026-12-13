@@ -28,6 +28,7 @@ import {
   fetchDeletedEducationFacts,
   fetchDocumentTemplates,
   fetchEducationFacts,
+  fetchClassZeroNameDigest,
   fetchFusedStudentGraph,
   fetchProactiveTransparency,
   fetchStudentRemediation,
@@ -1047,6 +1048,24 @@ export function useProactiveRuleMutation() {
       if (!workspaceId) return;
       await queryClient.invalidateQueries({ queryKey: ['proactive-transparency', workspaceId] });
     },
+  });
+}
+
+export function useClassZeroNameDigestQuery(params?: {
+  className?: string;
+  enabled?: boolean;
+}) {
+  const { workspaceId, phase } = useSession();
+  const className = params?.className || 'ALL';
+  return useQuery({
+    queryKey: ['class-zero-name-digest', workspaceId, className] as const,
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchClassZeroNameDigest(workspaceId, className !== 'ALL' ? className : undefined);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && (params?.enabled ?? true),
+    staleTime: 30_000,
+    retry: false,
   });
 }
 

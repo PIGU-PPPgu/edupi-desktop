@@ -2419,3 +2419,22 @@
   - **本地单测与静态检查**：Node `29/29` 通过（新增 `m92-proactive-ui-and-mentor.test.mjs`，含冲突对硬隔离、奇数班安全挂组、百分比防误算及规则读写往返校验）；42 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：42/42 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (79)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M93：全班知识点热力矩阵视图 + 零姓名家长会学情诊断简报 + 桌面端图谱融合契约对齐（EduPi 1.0.0 Build 80，2026-12-14）
+
+- **状态**：**服务端全部变更已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 42/42 `.ts` 文件 SHA-256 一致、`RLS=80/80`、`client_errors_24h=0`）；本地 `32/32` Node 单元测试、43 个云端与桌面融合模块语法校验、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (80)` 已通过三目标版本校验、严格代码签名与包内符号验证，于 `2026-12-14 02:58:18 +0800` 上传成功、登记 `edupi.app_releases` 并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M93-A 云端零姓名班级学情诊断简报引擎（`student-graph-fusion.ts`、`index.ts`）**：
+    - 新增纯函数 `buildZeroNameClassDiagnosisDigest`：汇总班级人数、覆盖率、平均得分率、重点知识点掌握三档分布与 3 条家校协同实操建议，输出可直接发家长群的 Markdown 简报与扩写家长会发言稿提示词；内置基于 `checkZeroNameLeak` 的零姓名泄漏硬校验与防错脱敏清洗，确认 `leaked_count === 0` 方可输出。
+    - 挂载 `GET mode=class_zero_name_digest`，校验未通过直接返回 `500 zero_name_gate_failed` 拦截输出。
+  - **M93-B 手机端全班知识点热力矩阵与零姓名简报弹窗（`l4AndSpace.ts`、`queries.ts`、`ClassGraphSheet.tsx`、`app.json`、`releaseNotes.ts`）**：
+    - 在 `ClassGraphSheet.tsx` 顶部新增「连线图谱 / 热力矩阵」分段切换与「零姓名简报」入口：热力矩阵按薄弱人数降序排列全班知识点，展示三色比例热力条、可点击直达学生个人档案的三档学生标签、安全互助建议，以及「出全班分层巩固卷 (PDF)」一键直达排版按钮。
+    - 新增零姓名家长会简报弹窗，展示「零姓名校验通过（0 姓名泄漏）」标识、班级整体态势与知识点聚合分布，支持「一键复制发家长群」与「让小派扩写成家长会发言稿与演示大纲」；升版至 `1.0.0 (80)`。
+  - **M93-C 桌面端图谱融合契约同构对齐（`lib/edupi-student-graph-fusion.ts`）**：
+    - 新建零服务端依赖的同构模块 `lib/edupi-student-graph-fusion.ts`，提供与云端完全一致的类型定义、热力矩阵排序（`buildKnowledgeHeatmapRows`）、零姓名泄漏检测（`verifyZeroNameDigestSafety`）及离线脱敏简报生成（`buildDesktopZeroNameClassDigest`）。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node `32/32` 通过（新增 `m93-heatmap-and-zero-name.test.mjs`，含 52 人合成班对抗性姓名注入清洗验证与桌面/云端一致性验证）；43 个模块（42 Edge + 桌面融合库）`transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：42/42 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (80)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

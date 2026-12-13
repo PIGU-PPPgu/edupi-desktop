@@ -925,3 +925,55 @@ export function suggestGraphMentorPairsApi(
     },
   });
 }
+
+// M93: Zero-Name Class Diagnosis Digest API
+
+export interface ZeroNameTopicBand {
+  topic: string;
+  subject: string;
+  weak_count: number;
+  developing_count: number;
+  solid_count: number;
+  total_tracked: number;
+  weak_ratio_pct: number;
+  avg_score_rate: number | null;
+  home_school_tip: string;
+}
+
+export interface ZeroNameClassDiagnosisDigest {
+  class_name: string;
+  generated_at: string;
+  total_students: number;
+  knowledge_covered: number;
+  relation_covered: number;
+  avg_class_score_rate: number | null;
+  supportive_edges_count: number;
+  top_weak_topics: ZeroNameTopicBand[];
+  highlights: string[];
+  home_school_actions: string[];
+  markdown: string;
+  expand_prompt: string;
+  zero_name_verified: boolean;
+  leaked_count: number;
+}
+
+export interface ZeroNameDigestResponse {
+  ok: true;
+  digest: ZeroNameClassDiagnosisDigest;
+  external_send: false;
+}
+
+export function fetchClassZeroNameDigest(
+  workspaceId: string,
+  className?: string,
+): Promise<ZeroNameDigestResponse> {
+  const qs = new URLSearchParams({ mode: 'class_zero_name_digest' });
+  if (className && className !== 'ALL') {
+    qs.set('class_name', className);
+  }
+  return requestMobileEdge<ZeroNameDigestResponse>({
+    method: 'GET',
+    workspaceId,
+    query: qs.toString(),
+  });
+}

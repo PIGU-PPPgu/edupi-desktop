@@ -1,4 +1,5 @@
-import { useRouter } from 'expo-router';
+import * as Clipboard from 'expo-clipboard';
+import { type Href, useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -15,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type GraphBatchNoteEntry } from '@/api';
 import {
+  useClassZeroNameDigestQuery,
   useDashboardData,
   useFusedStudentGraphQuery,
   useGraphBatchNoteMutation,
@@ -23,7 +25,11 @@ import {
 import { useTheme } from '@/theme';
 import {
   Button,
+  Card,
+  EmptyState,
   Pill,
+  SegmentedControl,
+  SkeletonCard,
   SymbolIcon,
   triggerLightHaptic,
   triggerSelectionHaptic,
@@ -71,9 +77,15 @@ export function ClassGraphSheet({
   const batchNoteMutation = useGraphBatchNoteMutation();
 
   const [blindspotModalOpen, setBlindspotModalOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<'graph' | 'heatmap'>('graph');
+  const [digestModalOpen, setDigestModalOpen] = useState(false);
   const [selectedTagsByStudent, setSelectedTagsByStudent] = useState<Record<string, string[]>>({});
   const [noteByStudent, setNoteByStudent] = useState<Record<string, string>>({});
   const [bulkFreeText, setBulkFreeText] = useState('');
+  const digestQuery = useClassZeroNameDigestQuery({
+    className: selectedClass,
+    enabled: visible && digestModalOpen,
+  });
 
   const filteredStudents = useMemo(() => {
     if (selectedClass === 'ALL') return students;
@@ -103,6 +115,50 @@ export function ClassGraphSheet({
     () => (radar?.blindspot_students ?? []).slice(0, 5),
     [radar],
   );
+
+  const studentIdByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of filteredStudents) {
+      if (s.name && s.student_id) map.set(s.name.trim(), s.student_id);
+    }
+    for (const s of students) {
+      if (s.name && s.student_id && !map.has(s.name.trim())) {
+        map.set(s.name.trim(), s.student_id);
+      }
+    }
+    return map;
+  }, [filteredStudents, students]);
+
+  const sortedHeatmapTopics = useMemo(() => {
+    const topics = fusedGraph?.topic_summaries ?? [];
+    return [...topics].sort((a, b) => {
+      if (b.weak_students.length !== a.weak_students.length) {
+        return b.weak_students.length - a.weak_students.length;
+      }
+      const ra = a.avg_score_rate ?? 100;
+      const rb = b.avg_score_rate ?? 100;
+      return ra - rb;
+    });
+  }, [fusedGraph]);
+
+  const handleOpenStudentByName = (name: string) => {
+    const sid = studentIdByName.get(name.trim());
+    if (!sid) {
+      showToast(`暂未在名册中定位到「${name}」`, 'info');
+      return;
+    }
+    triggerLightHaptic();
+    onClose();
+    router.push(`/student/${encodeURIComponent(sid)}`);
+  };
+
+  const handleCopyZeroNameDigest = async () => {
+    const md = digestQuery.data?.digest?.markdown;
+    if (!md) return;
+    await Clipboard.setStringAsync(md);
+    triggerSuccessHaptic();
+    showToast('零姓名班级学情简报已复制，可直接粘贴到家长群', 'success');
+  };
 
   const toggleStudentTag = (studentId: string, tag: string) => {
     triggerSelectionHaptic();
@@ -319,20 +375,267 @@ export function ClassGraphSheet({
           </View>
         ) : null}
 
-        {/* Full-Height Interactive Fused Graph Studio */}
-        <View style={[styles.canvasHost, { paddingHorizontal: spacing.md, paddingTop: spacing.sm }]}>
-          <StudentGraphView
-            events={filteredEvents}
-            students={filteredStudents}
-            fusedGraph={fusedGraph}
-            loading={eventsQuery.isLoading && fusedGraphQuery.isLoading}
-            fullScreen
-            initialKind={initialKind}
-            onOpenStudent={(sid) => {
-              onClose();
-              router.push(`/student/${encodeURIComponent(sid)}`);
+        {/* M93 View Switcher (Graph | Heatmap Matrix) + Zero-Name Parent Digest */}
+        <View style={[styles.modeToolbar, { paddingHorizontal: spacing.md, paddingTop: spacing.xs + 2 }]}>
+          <View style={{ flex: 1 }}>
+            <SegmentedControl
+              value={viewMode}
+              onChange={(next) => {
+                triggerSelectionHaptic();
+                setViewMode(next as 'graph' | 'heatmap');
+              }}
+              options={[
+                { value: 'graph', label: '连线图谱' },
+                {
+                  value: 'heatmap',
+                  label:
+                    sortedHeatmapTopics.length > 0
+                      ? `热力矩阵 (${sortedHeatmapTopics.length})`
+                      : '热力矩阵',
+                },
+              ]}
+            />
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              setDigestModalOpen(true);
             }}
-          />
+            style={({ pressed }) => [
+              styles.digestBtn,
+              {
+                backgroundColor: colors.surfaceElevated,
+                borderColor: colors.border,
+                borderRadius: radii.md,
+                opacity: pressed ? 0.72 : 1,
+              },
+            ]}>
+            <SymbolIcon name="checkmark.shield.fill" size={13} color={colors.success} />
+            <Text style={[typography.caption2, { color: colors.text, fontWeight: '700' }]}>
+              零姓名简报
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Full-Height Interactive Fused Graph OR M93 Class Knowledge Heatmap Matrix */}
+        <View style={[styles.canvasHost, { paddingHorizontal: spacing.md, paddingTop: spacing.sm }]}>
+          {viewMode === 'graph' ? (
+            <StudentGraphView
+              events={filteredEvents}
+              students={filteredStudents}
+              fusedGraph={fusedGraph}
+              loading={eventsQuery.isLoading && fusedGraphQuery.isLoading}
+              fullScreen
+              initialKind={initialKind}
+              onOpenStudent={(sid) => {
+                onClose();
+                router.push(`/student/${encodeURIComponent(sid)}`);
+              }}
+            />
+          ) : (
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: spacing.sm, paddingBottom: 24 }}>
+              <View style={styles.heatmapLegendRow}>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: colors.danger }]} />
+                  <Text style={[typography.caption2, { color: colors.textMuted }]}>薄弱待补</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: colors.warning }]} />
+                  <Text style={[typography.caption2, { color: colors.textMuted }]}>巩固中</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: colors.success }]} />
+                  <Text style={[typography.caption2, { color: colors.textMuted }]}>掌握稳固</Text>
+                </View>
+                <View style={{ flex: 1 }} />
+                <Text style={[typography.caption2, { color: colors.textDim }]}>
+                  点击姓名直达档案
+                </Text>
+              </View>
+
+              {sortedHeatmapTopics.length === 0 ? (
+                <EmptyState
+                  icon="square.grid.3x3"
+                  title="暂无知识点热力数据"
+                  message="同步智学网作业、粘贴成绩单或拍一张错题照片写入图谱后，全班热力矩阵会自动生成。"
+                />
+              ) : (
+                sortedHeatmapTopics.map((topic) => {
+                  const weakCnt = topic.weak_students.length;
+                  const devCnt = topic.developing_students.length;
+                  const solidCnt = topic.solid_students.length;
+                  const totalCnt = Math.max(1, weakCnt + devCnt + solidCnt);
+                  const avgPct =
+                    typeof topic.avg_score_rate === 'number'
+                      ? topic.avg_score_rate <= 1
+                        ? Math.round(topic.avg_score_rate * 100)
+                        : Math.round(topic.avg_score_rate)
+                      : null;
+
+                  return (
+                    <Card key={`${topic.subject}-${topic.topic}`} variant="elevated" padding="sm">
+                      <View style={{ gap: 8 }}>
+                        <View style={styles.heatmapHeaderRow}>
+                          <Text
+                            style={[
+                              typography.callout,
+                              { color: colors.text, fontWeight: '700', flex: 1 },
+                            ]}>
+                            {topic.topic}
+                          </Text>
+                          {topic.subject ? <Pill label={topic.subject} tone="neutral" /> : null}
+                          {avgPct !== null ? (
+                            <Pill
+                              label={`均分 ${avgPct}%`}
+                              tone={avgPct < 72 ? 'accent' : 'neutral'}
+                            />
+                          ) : null}
+                        </View>
+
+                        {/* Proportional 3-Band Heatmap Bar */}
+                        <View
+                          style={[
+                            styles.heatmapBarTrack,
+                            { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                          ]}>
+                          {weakCnt > 0 ? (
+                            <View
+                              style={{
+                                flex: weakCnt / totalCnt,
+                                backgroundColor: colors.danger,
+                                height: '100%',
+                              }}
+                            />
+                          ) : null}
+                          {devCnt > 0 ? (
+                            <View
+                              style={{
+                                flex: devCnt / totalCnt,
+                                backgroundColor: colors.warning,
+                                height: '100%',
+                              }}
+                            />
+                          ) : null}
+                          {solidCnt > 0 ? (
+                            <View
+                              style={{
+                                flex: solidCnt / totalCnt,
+                                backgroundColor: colors.success,
+                                height: '100%',
+                              }}
+                            />
+                          ) : null}
+                        </View>
+
+                        <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                          待补弱 {weakCnt} 人 · 巩固中 {devCnt} 人 · 掌握稳固 {solidCnt} 人
+                        </Text>
+
+                        {weakCnt > 0 ? (
+                          <View style={{ gap: 4 }}>
+                            <Text style={[typography.caption2, { color: colors.danger, fontWeight: '700' }]}>
+                              薄弱待补（{weakCnt}）
+                            </Text>
+                            <View style={styles.tagWrap}>
+                              {topic.weak_students.slice(0, 12).map((name) => (
+                                <Pressable
+                                  key={`w-${name}`}
+                                  accessibilityRole="button"
+                                  onPress={() => handleOpenStudentByName(name)}
+                                  style={[
+                                    styles.studentChip,
+                                    {
+                                      backgroundColor: colors.accentSoft,
+                                      borderColor: colors.accent,
+                                      borderRadius: radii.pill,
+                                    },
+                                  ]}>
+                                  <Text
+                                    style={[
+                                      typography.caption2,
+                                      { color: colors.accent, fontWeight: '600' },
+                                    ]}>
+                                    {name}
+                                  </Text>
+                                </Pressable>
+                              ))}
+                            </View>
+                          </View>
+                        ) : null}
+
+                        {devCnt > 0 ? (
+                          <View style={{ gap: 4 }}>
+                            <Text style={[typography.caption2, { color: colors.warning, fontWeight: '700' }]}>
+                              巩固中（{devCnt}）
+                            </Text>
+                            <View style={styles.tagWrap}>
+                              {topic.developing_students.slice(0, 10).map((name) => (
+                                <Pressable
+                                  key={`d-${name}`}
+                                  accessibilityRole="button"
+                                  onPress={() => handleOpenStudentByName(name)}
+                                  style={[
+                                    styles.studentChip,
+                                    {
+                                      backgroundColor: colors.surfaceSoft,
+                                      borderColor: colors.border,
+                                      borderRadius: radii.pill,
+                                    },
+                                  ]}>
+                                  <Text style={[typography.caption2, { color: colors.text }]}>
+                                    {name}
+                                  </Text>
+                                </Pressable>
+                              ))}
+                            </View>
+                          </View>
+                        ) : null}
+
+                        {topic.peer_tutor_suggestions.length > 0 ? (
+                          <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                            安全互助建议：
+                            {topic.peer_tutor_suggestions
+                              .slice(0, 2)
+                              .map((p) => `${p.tutor} → ${p.learner}`)
+                              .join('；')}
+                          </Text>
+                        ) : null}
+
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            onClose();
+                            const clsTitle = selectedClass === 'ALL' ? '本班' : selectedClass;
+                            const prompt = `请直接调用 edupi_produce_teaching_doc（格式 latex_pdf）为${clsTitle}排版一份围绕「${topic.subject ? `${topic.subject}·` : ''}${topic.topic}」的 A4 分层巩固练习单（基础过关 3 题 + 巩固提升 2 题 + 拓展挑战 1 题，附简明答案与易错提醒），卷面严禁出现任何学生姓名，不要询问确认，直接生成可打印 PDF。`;
+                            router.push({
+                              pathname: '/chat',
+                              params: { prompt },
+                            } as unknown as Href);
+                          }}
+                          style={[
+                            styles.topicActionBtn,
+                            {
+                              backgroundColor: colors.surfaceSoft,
+                              borderColor: colors.separator,
+                              borderRadius: radii.md,
+                            },
+                          ]}>
+                          <SymbolIcon name="doc.richtext" size={13} color={colors.accent} />
+                          <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                            出「{topic.topic}」全班分层巩固卷 (PDF)
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </Card>
+                  );
+                })
+              )}
+            </ScrollView>
+          )}
         </View>
 
         {/* 15-Second Quiet-Student Blindspot Quick-Note & Grade Paste Modal */}
@@ -490,6 +793,143 @@ export function ClassGraphSheet({
             </ScrollView>
           </KeyboardAvoidingView>
         </Modal>
+
+        {/* M93 Zero-Name Parent Meeting Class Diagnosis Digest Modal */}
+        <Modal
+          visible={digestModalOpen}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => setDigestModalOpen(false)}>
+          <View style={[styles.root, { backgroundColor: colors.canvas, paddingTop: 14 }]}>
+            <View style={[styles.header, { borderBottomColor: colors.separator }]}>
+              <View style={styles.titleBlock}>
+                <Text style={[typography.headline, { color: colors.text }]}>
+                  零姓名家长会学情诊断简报
+                </Text>
+                <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                  班级聚合数据自动生成 · 全文经硬校验零学生姓名泄漏
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={10}
+                onPress={() => setDigestModalOpen(false)}
+                style={[styles.closePill, { backgroundColor: colors.surfaceSoft }]}>
+                <SymbolIcon name="xmark" size={14} color={colors.text} weight="semibold" />
+              </Pressable>
+            </View>
+
+            <ScrollView contentContainerStyle={{ padding: spacing.md, gap: spacing.md, paddingBottom: 32 }}>
+              {digestQuery.isLoading ? (
+                <View style={{ gap: spacing.sm }}>
+                  <SkeletonCard lines={3} />
+                  <SkeletonCard lines={4} />
+                </View>
+              ) : digestQuery.data?.digest ? (
+                <>
+                  <Card variant="soft" padding="sm">
+                    <View style={{ gap: 6 }}>
+                      <View style={styles.heatmapHeaderRow}>
+                        <SymbolIcon name="checkmark.shield.fill" size={16} color={colors.success} />
+                        <Text style={[typography.footnote, { color: colors.text, fontWeight: '700', flex: 1 }]}>
+                          {digestQuery.data.digest.class_name} · 零姓名校验通过（0 姓名泄漏）
+                        </Text>
+                      </View>
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                        班级人数 {digestQuery.data.digest.total_students} 人 · 已汇总学情{' '}
+                        {digestQuery.data.digest.knowledge_covered} 人
+                        {digestQuery.data.digest.avg_class_score_rate !== null
+                          ? ` · 近期均分率 ${digestQuery.data.digest.avg_class_score_rate}%`
+                          : ''}
+                      </Text>
+                    </View>
+                  </Card>
+
+                  <View style={{ gap: 6 }}>
+                    <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+                      一、班级整体态势
+                    </Text>
+                    {digestQuery.data.digest.highlights.map((h, idx) => (
+                      <Text
+                        key={`hl-${idx}`}
+                        style={[typography.footnote, { color: colors.text, lineHeight: 20 }]}>
+                        • {h}
+                      </Text>
+                    ))}
+                  </View>
+
+                  {digestQuery.data.digest.top_weak_topics.length > 0 ? (
+                    <View style={{ gap: 8 }}>
+                      <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+                        二、重点知识点分布（纯聚合人数）
+                      </Text>
+                      {digestQuery.data.digest.top_weak_topics.map((t) => (
+                        <Card key={`dig-${t.subject}-${t.topic}`} variant="soft" padding="sm">
+                          <View style={{ gap: 4 }}>
+                            <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                              {t.subject} · {t.topic}
+                              {t.avg_score_rate !== null ? `（班级均分 ${t.avg_score_rate}%）` : ''}
+                            </Text>
+                            <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                              掌握稳固 {t.solid_count} 人 · 巩固中 {t.developing_count} 人 · 待补弱 {t.weak_count} 人
+                            </Text>
+                            <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 17 }]}>
+                              {t.home_school_tip}
+                            </Text>
+                          </View>
+                        </Card>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  <View style={{ gap: 6 }}>
+                    <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+                      三、家校协同建议
+                    </Text>
+                    {digestQuery.data.digest.home_school_actions.map((act, idx) => (
+                      <Text
+                        key={`act-${idx}`}
+                        style={[typography.footnote, { color: colors.text, lineHeight: 20 }]}>
+                        {idx + 1}. {act}
+                      </Text>
+                    ))}
+                  </View>
+
+                  <View style={{ gap: spacing.sm, marginTop: 4 }}>
+                    <Button
+                      title="一键复制发家长群（零姓名安全版）"
+                      icon="doc.on.doc"
+                      fullWidth
+                      onPress={() => void handleCopyZeroNameDigest()}
+                    />
+                    <Button
+                      title="让小派扩写成家长会发言稿与演示大纲"
+                      icon="sparkles"
+                      variant="secondary"
+                      fullWidth
+                      onPress={() => {
+                        triggerLightHaptic();
+                        const prompt = digestQuery.data!.digest.expand_prompt;
+                        setDigestModalOpen(false);
+                        onClose();
+                        router.push({
+                          pathname: '/chat',
+                          params: { prompt },
+                        } as unknown as Href);
+                      }}
+                    />
+                  </View>
+                </>
+              ) : (
+                <EmptyState
+                  icon="doc.text"
+                  title="暂时无法生成诊断简报"
+                  message="请先刷新班级图谱或确保网络畅通后重试。"
+                />
+              )}
+            </ScrollView>
+          </View>
+        </Modal>
       </View>
     </Modal>
   );
@@ -582,5 +1022,60 @@ const styles = StyleSheet.create({
     minHeight: 88,
     fontSize: 13,
     textAlignVertical: 'top',
+  },
+  modeToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  digestBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    height: 34,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  heatmapLegendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 2,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  heatmapHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  heatmapBarTrack: {
+    flexDirection: 'row',
+    height: 8,
+    overflow: 'hidden',
+    width: '100%',
+  },
+  studentChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  topicActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: 2,
   },
 });

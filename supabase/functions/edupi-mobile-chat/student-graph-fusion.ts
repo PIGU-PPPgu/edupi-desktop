@@ -9,6 +9,7 @@ import {
   sanitizeSensitiveLabeling,
   type AdminDb,
 } from "./l4-perception.ts";
+import { checkZeroNameLeak } from "./classroom-studios.ts";
 
 export type FusedGraphSource =
   | "zhixue"
@@ -1825,4 +1826,211 @@ export function buildGraphDrivenMentorPairPlan(
     unpaired_names: stillUnpaired,
     groups: pairedGroups,
   };
+}
+
+// ============================================================================
+// M93: Zero-Name Class Diagnosis Digest for Parent Meetings & Grade Reports
+// ============================================================================
+
+export interface ZeroNameTopicBand {
+  topic: string;
+  subject: string;
+  weak_count: number;
+  developing_count: number;
+  solid_count: number;
+  total_tracked: number;
+  weak_ratio_pct: number;
+  avg_score_rate: number | null;
+  home_school_tip: string;
+}
+
+export interface ZeroNameClassDiagnosisDigest {
+  class_name: string;
+  generated_at: string;
+  total_students: number;
+  knowledge_covered: number;
+  relation_covered: number;
+  avg_class_score_rate: number | null;
+  supportive_edges_count: number;
+  top_weak_topics: ZeroNameTopicBand[];
+  highlights: string[];
+  home_school_actions: string[];
+  markdown: string;
+  expand_prompt: string;
+  zero_name_verified: boolean;
+  leaked_count: number;
+}
+
+function scrubKnownNamesFromText(text: string, knownNames: readonly string[]): string {
+  let out = text;
+  const sorted = [...knownNames]
+    .map((n) => n.trim())
+    .filter((n) => n.length >= 2)
+    .sort((a, b) => b.length - a.length);
+  for (const name of sorted) {
+    if (out.includes(name)) {
+      out = out.split(name).join("部分同学");
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure class-level aggregate diagnosis digest with hard zero-name-leak verification.
+ * Strictly strips any accidental student name before returning and verifies via `checkZeroNameLeak`.
+ */
+export function buildZeroNameClassDiagnosisDigest(
+  graph: FusedStudentGraphPayload,
+  options?: { className?: string },
+): ZeroNameClassDiagnosisDigest {
+  const knownNames = Array.from(
+    new Set(
+      graph.student_summaries
+        .map((s) => String(s.name || "").trim())
+        .filter((n) => n.length >= 2),
+    ),
+  );
+
+  const rawClassName =
+    (options?.className && options.className !== "ALL" ? options.className : "") ||
+    (graph.class_filter && graph.class_filter !== "ALL" ? graph.class_filter : "") ||
+    graph.student_summaries[0]?.class_name ||
+    "本班";
+  const className = scrubKnownNamesFromText(rawClassName, knownNames);
+
+  const totalStudents = graph.coverage_radar.total_students;
+  const knowledgeCovered = graph.coverage_radar.knowledge_covered;
+  const relationCovered = graph.coverage_radar.relation_covered;
+
+  const scoreSamples: number[] = [];
+  for (const s of graph.student_summaries) {
+    if (typeof s.avg_score_rate === "number" && Number.isFinite(s.avg_score_rate)) {
+      const pct = s.avg_score_rate <= 1 ? Math.round(s.avg_score_rate * 100) : Math.round(s.avg_score_rate);
+      scoreSamples.push(Math.min(100, Math.max(0, pct)));
+    }
+  }
+  const avgClassScoreRate =
+    scoreSamples.length > 0
+      ? Math.round(scoreSamples.reduce((a, b) => a + b, 0) / scoreSamples.length)
+      : null;
+
+  const supportiveEdgesCount = graph.relationship_edges.filter((e) => e.tone === "supportive").length;
+
+  const topWeakTopics: ZeroNameTopicBand[] = [...graph.topic_summaries]
+    .sort((a, b) => {
+      if (b.weak_students.length !== a.weak_students.length) {
+        return b.weak_students.length - a.weak_students.length;
+      }
+      const ra = a.avg_score_rate ?? 100;
+      const rb = b.avg_score_rate ?? 100;
+      return ra - rb;
+    })
+    .slice(0, 6)
+    .map((t) => {
+      const weakCount = t.weak_students.length;
+      const devCount = t.developing_students.length;
+      const solidCount = t.solid_students.length;
+      const totalTracked = weakCount + devCount + solidCount;
+      const weakRatioPct = totalTracked > 0 ? Math.round((weakCount / totalTracked) * 100) : 0;
+      const avgPct =
+        typeof t.avg_score_rate === "number" && Number.isFinite(t.avg_score_rate)
+          ? t.avg_score_rate <= 1
+            ? Math.round(t.avg_score_rate * 100)
+            : Math.round(t.avg_score_rate)
+          : null;
+      const cleanTopic = scrubKnownNamesFromText(t.topic, knownNames);
+      const cleanSubject = scrubKnownNamesFromText(t.subject || "学科", knownNames);
+      const tip =
+        weakRatioPct >= 30
+          ? `课堂将安排 10 分钟集中变式回讲，建议在家让孩子口述「${cleanTopic}」核心步骤再练 2 题。`
+          : `多数同学已基本过关，建议结合错题本对「${cleanTopic}」做 5 分钟自检抽查。`;
+      return {
+        topic: cleanTopic,
+        subject: cleanSubject,
+        weak_count: weakCount,
+        developing_count: devCount,
+        solid_count: solidCount,
+        total_tracked: totalTracked,
+        weak_ratio_pct: weakRatioPct,
+        avg_score_rate: avgPct,
+        home_school_tip: tip,
+      };
+    });
+
+  const highlights: string[] = [
+    `全班共 ${totalStudents} 名同学，已完成 ${knowledgeCovered} 人的阶段学情汇总${
+      avgClassScoreRate !== null ? `，近期整体平均得分率约 ${avgClassScoreRate}%` : ""
+    }，整体学习节奏平稳。`,
+    supportiveEdgesCount > 0
+      ? `班级已形成 ${supportiveEdgesCount} 组同桌与师徒互助联结，课间互相讲题、结对过关氛围积极。`
+      : `班级已建立小组互助与值日协同机制，后续将继续强化课后 5 分钟同伴复讲。`,
+    topWeakTopics.length > 0
+      ? `下阶段重点攻克「${topWeakTopics.slice(0, 2).map((t) => t.topic).join("、")}」等共性易错模块，课堂分层巩固与基础过关同步推进。`
+      : `近期各模块掌握较均衡，下阶段以习惯养成与稳步提速为主。`,
+  ];
+
+  const homeSchoolActions: string[] = [
+    "每天晚间固定 10 分钟「口述错题」：请孩子不看答案讲清当天 1 道易错题的审题与关键步，比盲目刷题更有效。",
+    "关注过程而非单次分数：先肯定孩子的书写规范、订正态度或按时完成，再一起看需要加强的具体知识点。",
+    "保持规律作息与独立检查习惯：完成作业后留 3 分钟自查单位、符号与漏步，逐步减少非智力因素失分。",
+  ];
+
+  const topicLines =
+    topWeakTopics.length > 0
+      ? topWeakTopics
+          .map(
+            (t, idx) =>
+              `${idx + 1}. **${t.subject} · ${t.topic}**：掌握稳固 ${t.solid_count} 人 / 巩固中 ${t.developing_count} 人 / 待补弱 ${t.weak_count} 人${
+                t.avg_score_rate !== null ? `（班级均分率约 ${t.avg_score_rate}%）` : ""
+              }\n   - 建议：${t.home_school_tip}`,
+          )
+          .join("\n")
+      : "- 近期各主要知识点表现平稳，暂无明显集中失分板块。";
+
+  const rawMarkdown = [
+    `# ${className} 阶段学情诊断简报（零姓名脱敏版）`,
+    "",
+    `> 统计范围：班级聚合数据（共 ${totalStudents} 人，全程不含任何学生姓名，可直接用于家长会展示与家长群沟通）`,
+    "",
+    "## 一、班级整体态势",
+    ...highlights.map((h) => `- ${h}`),
+    "",
+    "## 二、重点知识点掌握分布",
+    topicLines,
+    "",
+    "## 三、家校协同 3 条实操建议",
+    ...homeSchoolActions.map((a, idx) => `${idx + 1}. ${a}`),
+  ].join("\n");
+
+  const markdown = scrubKnownNamesFromText(rawMarkdown, knownNames);
+  const expandPrompt = scrubKnownNamesFromText(
+    [
+      `请基于下面这份已完成零姓名校验的【${className}】班级聚合学情简报，帮我扩写一份 5 分钟家长会口语发言稿（温和、有干货、去套话）以及 5 页演示提纲，全程严禁出现任何学生姓名：`,
+      "",
+      markdown,
+    ].join("\n"),
+    knownNames,
+  );
+
+  const draftDigest: ZeroNameClassDiagnosisDigest = {
+    class_name: className,
+    generated_at: new Date().toISOString(),
+    total_students: totalStudents,
+    knowledge_covered: knowledgeCovered,
+    relation_covered: relationCovered,
+    avg_class_score_rate: avgClassScoreRate,
+    supportive_edges_count: supportiveEdgesCount,
+    top_weak_topics: topWeakTopics,
+    highlights: highlights.map((h) => scrubKnownNamesFromText(h, knownNames)),
+    home_school_actions: homeSchoolActions.map((a) => scrubKnownNamesFromText(a, knownNames)),
+    markdown,
+    expand_prompt: expandPrompt,
+    zero_name_verified: false,
+    leaked_count: 0,
+  };
+
+  const leakCheck = checkZeroNameLeak(draftDigest, knownNames);
+  draftDigest.zero_name_verified = leakCheck.ok;
+  draftDigest.leaked_count = leakCheck.leakedCount;
+  return draftDigest;
 }
