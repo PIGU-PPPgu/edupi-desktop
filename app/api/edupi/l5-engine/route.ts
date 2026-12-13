@@ -18,7 +18,10 @@ import {
   resolveAutoSupervisedL5Config,
 } from "@/lib/edupi-l5-daemon-supervisor";
 import { readL5SelfObservationSummary } from "@/lib/edupi-l5-dogfood-summary";
-import { emitL5PerceptionEvents } from "@/lib/edupi-l5-perception-emitter";
+import {
+  drainL5OfflinePerceptionSpool,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 import {
   emptyOfflineL5Inbox,
   fetchL5EngineArtifact,
@@ -752,6 +755,13 @@ export async function GET(request: Request) {
     const resolved = resolveAutoSupervisedL5Config();
 
     // Lightweight SSE push stream (`GET /api/edupi/l5-engine?stream=1`):
+    // Recover any offline-spooled Desktop perception events whenever the daemon is live
+    // (covers cold startup, Dashboard wake, and SSE reconnects without requiring external cron).
+    void drainL5OfflinePerceptionSpool({
+      target,
+      triggerCruise: true,
+    }).catch(() => {});
+
     // Streams sanitized inbox updates immediately on change (serialized 4s loopback polling,
     // max 55s per stream) and cleanly closes on client abort without leaking timers or publishing
     // stale snapshots across slow background commits.

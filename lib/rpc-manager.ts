@@ -12,7 +12,7 @@ import { extractTextContent } from "./session-scan";
 import { cacheSessionPath, invalidateSessionListCache } from "./session-reader";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { persistExplicitStartupPreferences } from "./startup-preferences";
-import type { LoadExtensionsResult, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
+import type { ExtensionFactory, LoadExtensionsResult, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { PRODUCT_NAME } from "./branding";
 import type { AgentSessionLike, ExtensionUiContextLike, ToolInfo } from "./pi-types";
 import type { ExtensionUiRequest, ExtensionUiResponse, ExtensionWidgetItem } from "./types";
@@ -48,6 +48,7 @@ import { parseComputerUseBridgeResult, type ComputerUseBridgeResult, type Comput
 import { createDesktopSafeBashOperations, quarantineUnmanagedOpenConnectorEnvironment, redactDesktopSpawnContext } from "./desktop-shell-security";
 import { createEduPiTeacherContextAppendSystemPromptOverride } from "./edupi-teacher-context-prompt";
 import {
+  applyL5StylePromptBlock,
   readL5StylePromptSnippetReadOnly,
   resolveL5CrystallizedSkillsDir,
 } from "./edupi-l5-daemon-supervisor";
@@ -1688,7 +1689,21 @@ export async function startRpcSession(
     const toolMode: RpcToolMode = { disabled: toolNames?.length === 0,
       ...(strictToolNames ? { exactToolNames: toolNames ?? [] } : {}) };
     const memoryRecall = createEduPiMemoryRecallAccess(EDUPI_ROOT, { disabled: () => toolMode.disabled });
-    const hostExtensions = [memoryRecall.extension, createZhixueLoginGuard(), createEduPiMutationGuard()];
+    const l5StylePromptExtension: ExtensionFactory = (pi) => {
+      pi.on("before_agent_start", (event, ctx) => {
+        if (toolMode.disabled) return undefined;
+        if (normalizeRpcCwd(ctx.sessionManager.getCwd()) !== EDUPI_ROOT) return undefined;
+        const freshSnippet = readL5StylePromptSnippetReadOnly();
+        const updated = applyL5StylePromptBlock(event.systemPrompt, freshSnippet);
+        return updated !== event.systemPrompt ? { systemPrompt: updated } : undefined;
+      });
+    };
+    const hostExtensions = [
+      memoryRecall.extension,
+      createZhixueLoginGuard(),
+      createEduPiMutationGuard(),
+      l5StylePromptExtension,
+    ];
     const host: { wrapper?: AgentSessionWrapper } = {};
     const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd: sessionCwd, sessionManager, sessionStartEvent }) => {
       const explicitTools = sessionStartEvent?.reason === "fork" ? host.wrapper?.inner.getActiveToolNames() : toolNames;
@@ -1721,14 +1736,6 @@ export async function startRpcSession(
       const educationSkillPath = sessionIsEduPiDataRoot ? prepareEducationResources(EDUPI_ROOT, EDUPI_CODE_ROOT, { copySkills: !safeMode }) : undefined;
       const builtinSkillPaths = safeMode && educationSkillPath ? builtinEducationSkillPaths() : [];
       const crystallizedSkillDir = !safeMode ? resolveL5CrystallizedSkillsDir() : null;
-      const l5StyleSnippet = sessionIsEduPiDataRoot ? readL5StylePromptSnippetReadOnly() : null;
-      if (l5StyleSnippet) {
-        const baseOverride = teacherContextAppendSystemPromptOverride;
-        teacherContextAppendSystemPromptOverride = (base: string[]) => {
-          const next = baseOverride ? baseOverride(base) : base;
-          return [...next, l5StyleSnippet];
-        };
-      }
       const normalSkillPaths = [
         ...(educationSkillPath ? [educationSkillPath] : []),
         ...(crystallizedSkillDir ? [crystallizedSkillDir] : []),

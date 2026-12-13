@@ -689,6 +689,250 @@ export function bufferL5PerceptionEventsOffline(
   }
 }
 
+const DRAINING_SPOOL_DIRS = new Set<string>();
+const MAX_DRAIN_SPOOL_FILES_PER_PASS = 32;
+const MAX_DRAIN_SPOOL_FILE_BYTES = 1_200_000;
+const DEFAULT_STALE_CLAIM_MS = 120_000;
+
+/**
+ * Atomically claims and replays buffered Desktop spool files (`perception-offline-spool/*.jsonl`)
+ * into the live local L5 daemon. Each file is claimed via POSIX `renameSync` to a hidden
+ * `.claiming-*` dotfile (which Python's feeder ignores), then unlinked only after HTTP 2xx,
+ * or restored cleanly on failure so concurrent drains never lose events.
+ */
+export async function drainL5OfflinePerceptionSpool(options: {
+  env?: Record<string, string | undefined>;
+  target?: ActiveL5DaemonTarget | null;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  offlineSpoolDir?: string | null;
+  triggerCruise?: boolean;
+  maxFiles?: number;
+  staleClaimMs?: number;
+} = {}): Promise<{ drained: number; filesProcessed: number; remainingFiles: number }> {
+  const env = options.env ?? process.env;
+  if (env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1") {
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+  }
+  const spoolDir =
+    options.offlineSpoolDir !== undefined
+      ? options.offlineSpoolDir
+      : getEduPiL5OfflineSpoolDir(env);
+  if (!spoolDir || !path.isAbsolute(spoolDir)) {
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+  }
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+  }
+  const target = options.target;
+  if (!target?.baseUrl) {
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+  }
+  const resolvedSpoolDir = path.resolve(spoolDir);
+  const parentDir = path.dirname(resolvedSpoolDir);
+  try {
+    const parentStat = fs.lstatSync(parentDir);
+    const dirStat = fs.lstatSync(resolvedSpoolDir);
+    if (
+      parentStat.isSymbolicLink() ||
+      !parentStat.isDirectory() ||
+      dirStat.isSymbolicLink() ||
+      !dirStat.isDirectory()
+    ) {
+      return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+    }
+  } catch {
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+  }
+  if (DRAINING_SPOOL_DIRS.has(resolvedSpoolDir)) {
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+  }
+  DRAINING_SPOOL_DIRS.add(resolvedSpoolDir);
+  let drained = 0;
+  let filesProcessed = 0;
+  const timeoutMs = Math.max(200, Math.min(5_000, options.timeoutMs ?? DEFAULT_EMIT_TIMEOUT_MS));
+  const maxFiles = Math.max(1, Math.min(64, options.maxFiles ?? MAX_DRAIN_SPOOL_FILES_PER_PASS));
+  const staleClaimMs = Math.max(1_000, options.staleClaimMs ?? DEFAULT_STALE_CLAIM_MS);
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    ...(target.authToken ? { "x-edupi-l5-token": target.authToken } : {}),
+  };
+
+  try {
+    const entries = fs.readdirSync(resolvedSpoolDir).sort();
+    const nowMs = Date.now();
+    // Self-heal stale `.claiming-*.jsonl` files left behind by hard process termination
+    for (const name of entries) {
+      if (!name.startsWith(".claiming-") || !name.endsWith(".jsonl")) continue;
+      const stalePath = path.join(resolvedSpoolDir, name);
+      try {
+        const st = fs.lstatSync(stalePath);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        if (nowMs - st.mtimeMs >= staleClaimMs) {
+          const recoveredName = `${String(nowMs).padStart(14, "0")}-${process.pid}-${crypto.randomBytes(6).toString("hex")}.jsonl`;
+          fs.renameSync(stalePath, path.join(resolvedSpoolDir, recoveredName));
+        }
+      } catch {
+        // ignore concurrent recovery
+      }
+    }
+
+    const visibleFiles = fs
+      .readdirSync(resolvedSpoolDir)
+      .filter((name) => !name.startsWith(".") && name.endsWith(".jsonl"))
+      .sort()
+      .slice(0, maxFiles);
+
+    for (let fileIdx = 0; fileIdx < visibleFiles.length; fileIdx += 1) {
+      const name = visibleFiles[fileIdx];
+      const filePath = path.join(resolvedSpoolDir, name);
+      try {
+        const st = fs.lstatSync(filePath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_DRAIN_SPOOL_FILE_BYTES) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+
+      const claimName = `.claiming-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}-${name}`;
+      const claimingPath = path.join(resolvedSpoolDir, claimName);
+      try {
+        fs.renameSync(filePath, claimingPath);
+      } catch {
+        // Another consumer (e.g. Python feeder) already claimed or removed this file
+        continue;
+      }
+
+      const parsed: L5ExternalPerceptionEventInput[] = [];
+      let fd: number | null = null;
+      try {
+        fd = fs.openSync(claimingPath, fs.constants.O_RDONLY | OFFLINE_QUEUE_NOFOLLOW);
+        const fst = fs.fstatSync(fd);
+        if (!fst.isFile() || fst.size > MAX_DRAIN_SPOOL_FILE_BYTES) {
+          fs.closeSync(fd);
+          fd = null;
+          continue;
+        }
+        const raw = fs.readFileSync(fd, "utf8");
+        fs.closeSync(fd);
+        fd = null;
+        for (const rawLine of raw.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          try {
+            const obj = JSON.parse(line) as L5ExternalPerceptionEventInput;
+            if (obj && typeof obj === "object" && typeof obj.content === "string" && obj.content.trim()) {
+              parsed.push(obj);
+            }
+          } catch {
+            // skip malformed line
+          }
+        }
+      } catch {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          fs.renameSync(claimingPath, filePath);
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+
+      if (parsed.length === 0) {
+        try {
+          fs.unlinkSync(claimingPath);
+        } catch {
+          // ignore
+        }
+        filesProcessed += 1;
+        continue;
+      }
+
+      let sentCount = 0;
+      let failed = false;
+      const isLastFile = fileIdx === visibleFiles.length - 1;
+      for (let i = 0; i < parsed.length; i += MAX_BATCH_EVENTS) {
+        const chunk = parsed.slice(i, i + MAX_BATCH_EVENTS);
+        const isLastChunk = i + MAX_BATCH_EVENTS >= parsed.length;
+        const payload =
+          chunk.length === 1
+            ? { event: chunk[0], triggerCruise: options.triggerCruise !== false && isLastFile && isLastChunk }
+            : { events: chunk, triggerCruise: options.triggerCruise !== false && isLastFile && isLastChunk };
+        try {
+          const res = await fetchImpl(`${target.baseUrl}/perception/ingest`, {
+            method: "POST",
+            headers,
+            redirect: "error",
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(timeoutMs),
+            cache: "no-store",
+          });
+          if (res.ok) {
+            sentCount += chunk.length;
+            drained += chunk.length;
+          } else {
+            failed = true;
+            break;
+          }
+        } catch {
+          failed = true;
+          break;
+        }
+      }
+
+      if (!failed) {
+        try {
+          fs.unlinkSync(claimingPath);
+        } catch {
+          // ignore
+        }
+        filesProcessed += 1;
+      } else {
+        if (sentCount === 0) {
+          try {
+            fs.renameSync(claimingPath, filePath);
+          } catch {
+            if (bufferL5PerceptionEventsOffline(parsed, resolvedSpoolDir) > 0) {
+              try {
+                fs.unlinkSync(claimingPath);
+              } catch {
+                // ignore
+              }
+            }
+          }
+        } else {
+          const unsent = parsed.slice(sentCount);
+          if (bufferL5PerceptionEventsOffline(unsent, resolvedSpoolDir) > 0) {
+            try {
+              fs.unlinkSync(claimingPath);
+            } catch {
+              // ignore
+            }
+          }
+        }
+        break;
+      }
+    }
+
+    const remainingFiles = fs
+      .readdirSync(resolvedSpoolDir)
+      .filter((name) => !name.startsWith(".") && name.endsWith(".jsonl")).length;
+    return { drained, filesProcessed, remainingFiles };
+  } catch {
+    return { drained, filesProcessed, remainingFiles: 0 };
+  } finally {
+    DRAINING_SPOOL_DIRS.delete(resolvedSpoolDir);
+  }
+}
+
 export async function emitL5PerceptionEvents(
   rawEvents: ReadonlyArray<L5ExternalPerceptionEventInput | null | undefined>,
   options: {
@@ -775,6 +1019,16 @@ export async function emitL5PerceptionEvents(
         ? { emitted, skipped: emitted === 0 && buffered === 0, buffered }
         : { emitted, skipped: emitted === 0 };
     }
+  }
+  if (emitted > 0 && buffered === 0 && resolvedSpoolDir) {
+    await drainL5OfflinePerceptionSpool({
+      env,
+      target,
+      fetchImpl,
+      timeoutMs,
+      offlineSpoolDir: resolvedSpoolDir,
+      triggerCruise: false,
+    }).catch(() => {});
   }
   return buffered > 0
     ? { emitted, skipped: emitted === 0 && buffered === 0, buffered }

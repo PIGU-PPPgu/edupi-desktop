@@ -965,6 +965,29 @@ export function resolveL5CrystallizedSkillsDir(
   }
 }
 
+export const L5_STYLE_PROMPT_OPEN_TAG = "<edupi_l5_style_preferences>";
+export const L5_STYLE_PROMPT_CLOSE_TAG = "</edupi_l5_style_preferences>";
+const L5_STYLE_PROMPT_BLOCK_RE =
+  /\n*<edupi_l5_style_preferences>[\s\S]*?<\/edupi_l5_style_preferences>/gu;
+
+/**
+ * Replaces or removes the live L5 style preferences block in an active chat session's
+ * system prompt so edits or deletions in the L5 Preferences UI take effect on the very
+ * next turn without requiring session destruction or manual reload.
+ */
+export function applyL5StylePromptBlock(
+  systemPrompt: string,
+  freshSnippet: string | null | undefined
+): string {
+  const stripped = systemPrompt.replace(L5_STYLE_PROMPT_BLOCK_RE, "").trimEnd();
+  const cleanSnippet = typeof freshSnippet === "string" ? freshSnippet.trim() : "";
+  if (!cleanSnippet) {
+    return stripped;
+  }
+  const block = `${L5_STYLE_PROMPT_OPEN_TAG}\n${cleanSnippet}\n${L5_STYLE_PROMPT_CLOSE_TAG}`;
+  return stripped ? `${stripped}\n\n${block}` : block;
+}
+
 /**
  * Reads up to 6 concise, PII-free learned L5 style memory rules from the active local
  * L5 SQLite database in strictly read-only mode so main chat inherits teacher preferences
