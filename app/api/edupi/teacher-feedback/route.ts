@@ -6,6 +6,10 @@ import { hasJsonContentType } from "@/lib/request-security";
 import { isDesktopApiRequestAllowed } from "@/lib/desktop-api-auth";
 import { asRecord, bindFeedbackRecord, feedbackRecordForRuntime } from "@/lib/edupi-teacher-feedback-binding";
 import { ensureEduPiRuntime } from "@/lib/edupi-runtime-supervisor";
+import {
+  emitL5ImplicitFeedback,
+  extractExplicitChatPreferenceCues,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -97,6 +101,24 @@ export async function POST(request: Request) {
       process.env.EDUPI_DESKTOP_ISOLATED_CANARY === "1",
     );
     const response = await host.callOwnerControl("teacher_feedback_record", record);
+    if (response.ok === true) {
+      const noteText =
+        typeof (record as Record<string, unknown>).note === "string"
+          ? String((record as Record<string, unknown>).note)
+          : typeof (record as Record<string, unknown>).comment === "string"
+            ? String((record as Record<string, unknown>).comment)
+            : typeof (record as Record<string, unknown>).reason === "string"
+              ? String((record as Record<string, unknown>).reason)
+              : "";
+      const extracted = extractExplicitChatPreferenceCues(noteText);
+      if (extracted.cues.length > 0) {
+        void emitL5ImplicitFeedback({
+          source: "teacher_feedback",
+          category: extracted.category,
+          feedbackText: extracted.cues.join("；"),
+        }).catch(() => {});
+      }
+    }
     return NextResponse.json({ ok: response.ok === true, ready: true, result: response.result ?? null, errorCode: response.error_code ?? null, externalSend: false });
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) return jsonError("反馈内容过大", 413);

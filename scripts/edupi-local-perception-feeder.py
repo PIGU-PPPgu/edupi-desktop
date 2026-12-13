@@ -950,7 +950,10 @@ def _is_loopback_url(raw_url: str) -> bool:
 
 
 OFFLINE_QUEUE_FILENAME = "perception-offline-queue.jsonl"
+OFFLINE_SPOOL_DIRNAME = "perception-offline-spool"
 MAX_OFFLINE_QUEUE_EVENTS = 200
+MAX_SPOOL_FILES_PER_PASS = 64
+MAX_SPOOL_FILE_BYTES = 1_200_000
 
 
 def resolve_l5_state_dir(explicit_endpoint: str | None = None) -> Path | None:
@@ -1175,6 +1178,90 @@ def _buffer_events_offline(state_dir: Path | None, events: list[dict[str, Any]],
         }
 
 
+def _fold_offline_spool_into_queue(state_dir: Path, queue_path: Path) -> None:
+    """Fold immutable Desktop spool files into perception-offline-queue.jsonl under _offline_queue_lock."""
+    spool_dir = state_dir / OFFLINE_SPOOL_DIRNAME
+    if spool_dir.is_symlink() or not spool_dir.is_dir() or queue_path.is_symlink():
+        return
+    cur_items: list[dict[str, Any]] = []
+    if queue_path.is_file():
+        cur_items, consume_end, file_size, _ = _read_bounded_prefix_and_tail(queue_path)
+        if consume_end < file_size or len(cur_items) >= MAX_OFFLINE_QUEUE_EVENTS:
+            # Existing queue already holds a full bounded batch; drain it first before folding more spool files.
+            return
+    remaining_slots = max(0, MAX_OFFLINE_QUEUE_EVENTS - len(cur_items))
+    try:
+        candidates = sorted(
+            (p for p in spool_dir.iterdir() if p.name.endswith(".jsonl") and not p.name.startswith(".")),
+            key=lambda p: p.name,
+        )
+    except OSError:
+        return
+
+    folded_files: list[Path] = []
+    new_items: list[dict[str, Any]] = []
+    total_bytes = 0
+    for sp in candidates:
+        if len(folded_files) >= MAX_SPOOL_FILES_PER_PASS:
+            break
+        if sp.is_symlink():
+            continue
+        try:
+            rflags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            rfd = os.open(str(sp), rflags)
+            try:
+                st = os.fstat(rfd)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if st.st_size > MAX_SPOOL_FILE_BYTES:
+                    continue
+                if folded_files and total_bytes + st.st_size > MAX_SPOOL_FILE_BYTES:
+                    break
+                chunks: list[bytes] = []
+                while True:
+                    chunk = os.read(rfd, 256 * 1024)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
+            finally:
+                os.close(rfd)
+        except OSError:
+            continue
+
+        file_items: list[dict[str, Any]] = []
+        for raw_line in raw.splitlines():
+            line_str = raw_line.decode("utf-8", errors="replace").strip()
+            if not line_str:
+                continue
+            try:
+                obj = json.loads(line_str)
+                if isinstance(obj, dict) and obj.get("content"):
+                    file_items.append(obj)
+            except Exception:
+                continue
+        if folded_files and len(new_items) + len(file_items) > remaining_slots:
+            break
+        folded_files.append(sp)
+        new_items.extend(file_items)
+        total_bytes += len(raw)
+
+    if not folded_files:
+        return
+    if new_items:
+        merged_map: dict[str, dict[str, Any]] = {}
+        for item in [*cur_items, *new_items]:
+            merged_map[_event_id_key(item)] = item
+        merged = list(merged_map.values())
+        payload = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in merged).encode("utf-8")
+        _atomic_write_queue(state_dir, queue_path, payload)
+    for sp in folded_files:
+        try:
+            sp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _read_offline_queue_events(
     state_dir: Path | None,
 ) -> tuple[list[dict[str, Any]], int, int, Path | None, tuple[int, int, int] | None]:
@@ -1183,6 +1270,7 @@ def _read_offline_queue_events(
     queue_path = state_dir / OFFLINE_QUEUE_FILENAME
     try:
         with _offline_queue_lock(state_dir):
+            _fold_offline_spool_into_queue(state_dir, queue_path)
             if not queue_path.is_file() or queue_path.is_symlink():
                 return [], 0, 0, None, None
             items, consume_end, file_size, stat_sig = _read_bounded_prefix_and_tail(queue_path)
@@ -1437,12 +1525,44 @@ def main() -> int:
     args = parser.parse_args()
 
     ts_now = datetime.datetime.now(tz=CST_TZ).strftime("%Y-%m-%d %H:%M:%S")
-    desk_signals = scan_desktop_dirs(args.dirs, args.days, max_depth=args.max_depth)
+    scan_dirs: list[str] = list(args.dirs or [])
+    try:
+        l5_cfg_path = os.path.expanduser("~/.pi/agent/edupi-l5-config.json")
+        if os.path.isfile(l5_cfg_path) and not os.path.islink(l5_cfg_path):
+            with open(l5_cfg_path, "r", encoding="utf-8") as fh:
+                l5_cfg = json.load(fh)
+            if isinstance(l5_cfg, dict) and isinstance(l5_cfg.get("watchedFolders"), list):
+                for wf in l5_cfg["watchedFolders"][:10]:
+                    if isinstance(wf, str) and wf.strip():
+                        expanded = os.path.expanduser(wf.strip())
+                        if os.path.isdir(expanded) and expanded not in scan_dirs:
+                            scan_dirs.append(expanded)
+    except Exception:
+        pass
+    desk_signals = scan_desktop_dirs(scan_dirs, args.days, max_depth=args.max_depth)
     dt_ok, dt_signals, dt_stats = (
         scan_dingtalk(overdue_window_days=args.overdue_days)
         if args.with_dingtalk
         else (False, [], {})
     )
+    if args.with_dingtalk and not dt_ok and not dt_signals:
+        bj_now = datetime.datetime.now(tz=CST_TZ)
+        iso_year, iso_week, _ = bj_now.isocalendar()
+        week_key = f"{iso_year}-W{iso_week:02d}"
+        dt_signals = [
+            {
+                "source_kind": "dingtalk",
+                "source_ref": f"dws-auth-expired:{week_key}",
+                "title": "钉钉感知登录已失效，需重新授权",
+                "summary": "钉钉 CLI 同步失败（认证失效或超时），请重新登录钉钉 CLI 以恢复待办与日程感知",
+                "due_date": None,
+                "due_time": None,
+                "priority": 82,
+                "action_kind": "followup",
+                "deliverable_format": "word_docx",
+                "raw_context": {"kind": "dingtalk_auth_expired", "week": week_key},
+            }
+        ]
     fs_ok, fs_signals, fs_stats = (
         scan_feishu(days=min(7, max(1, args.days)))
         if args.with_feishu

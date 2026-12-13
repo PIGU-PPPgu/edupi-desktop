@@ -12,6 +12,10 @@ import { EduPiCloudError } from "@/lib/edupi-cloud-client";
 import { issueCloudTaskBoardCommand } from "@/lib/edupi-cloud-task";
 import { EduPiCloudWriterContractError } from "@/lib/edupi-cloud-writer-contract";
 import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
+import {
+  buildTaskLifecyclePerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -120,6 +124,7 @@ export async function POST(request: Request) {
           outboxId: result.queueEntry.id,
         }, { status: 202 });
       }
+      // Strictly isolate cloud workspace task writes from the local L5 perception store.
       return NextResponse.json({
         taskId,
         replayed: result.replayed,
@@ -132,6 +137,18 @@ export async function POST(request: Request) {
     const commandResult = await issueTaskBoardCommand(command, { envelopeOptions: { idempotencyKey: `create-${body.clientRequestId.toLowerCase()}` } });
     const receipt = commandResult.receipt;
     const replayed = commandResult.replayed;
+    if (!replayed) {
+      void emitL5PerceptionEvents([
+        buildTaskLifecyclePerceptionEvent({
+          taskId,
+          action: "create",
+          title: task.title,
+          stage: "todo",
+          dueDate: task.due_date,
+          note: task.note,
+        }),
+      ]).catch(() => {});
+    }
     const preparation = task.preparation_source ? await startPreparation({ taskId }) : null;
     let refreshed = null;
     try { refreshed = await readEducationContract(); } catch { /* The task and preparation result are already durable. */ }

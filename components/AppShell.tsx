@@ -61,7 +61,7 @@ import { copyText } from "@/lib/clipboard";
 import { useDesktopConnection } from "@/lib/desktop-connection";
 import { DesktopConnectionNotice } from "./DesktopConnectionNotice";
 import { createDesktopCatchUpCoordinator } from "@/lib/desktop-catch-up";
-import { isTauriDesktop, listenDesktopResumeNative, listenQuickEntryNative, setCloseQuitsNative, showMainWindowNative } from "@/lib/desktop-native";
+import { isTauriDesktop, listenDesktopResumeNative, listenQuickEntryNative, privateModelApiHeaders, setCloseQuitsNative, showMainWindowNative } from "@/lib/desktop-native";
 import { getFileName } from "@/lib/file-paths";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { PRODUCT_NAME } from "@/lib/branding";
@@ -327,11 +327,14 @@ export function AppShell() {
     if (!desktopMode) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    const catchUp = createDesktopCatchUpCoordinator(() => Promise.allSettled([
+    const catchUp = createDesktopCatchUpCoordinator(async () => {
+      const l5Headers = await privateModelApiHeaders().catch(() => undefined);
+      return Promise.allSettled([
         fetch("/api/edupi/connectors/dingtalk/runtime", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "ensure" }) }),
         fetch("/api/edupi/preparation", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "ensure" }) }),
-        fetch("/api/edupi/l5-engine?wake=1"),
-      ]));
+        fetch("/api/edupi/l5-engine?wake=1&catchup=1", l5Headers ? { headers: l5Headers } : undefined),
+      ]);
+    });
     const refreshVisible = () => { if (document.visibilityState === "visible") catchUp.trigger(); };
     const recoverOnline = () => catchUp.trigger(true);
     catchUp.trigger(true);

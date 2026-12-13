@@ -233,7 +233,27 @@ export async function collectDingTalkSignals(lookbackHours = 72): Promise<{
 }> {
   const auth = await probeDingTalkAuth();
   if (!auth.authenticated) {
-    return { auth, signals: [], scanned: { todos: 0, events: 0, recentDocs: 0 } };
+    // Emit a weekly-deduplicated auth-expired signal when dws CLI is installed so L5 surfaces re-login guidance
+    const authSignals: L5CollectedSignal[] = [];
+    if (auth.available) {
+      const bjNow = new Date(Date.now() + 8 * 3_600_000);
+      const startOfYear = new Date(Date.UTC(bjNow.getUTCFullYear(), 0, 1));
+      const weekNum = Math.ceil(((bjNow.getTime() - startOfYear.getTime()) / 86_400_000 + startOfYear.getUTCDay() + 1) / 7);
+      const weekKey = `${bjNow.getUTCFullYear()}-W${String(weekNum).padStart(2, "0")}`;
+      authSignals.push({
+        source_kind: "dingtalk",
+        source_ref: `dws-auth-expired:${weekKey}`,
+        title: "钉钉感知登录已失效，需重新授权",
+        summary: `钉钉 CLI 认证已失效（${auth.error || "令牌过期"}），请重新登录后恢复待办/日程/文档主动感知`,
+        due_date: null,
+        due_time: null,
+        priority: 82,
+        action_kind: "followup",
+        deliverable_format: "word_docx",
+        raw_context: { kind: "dingtalk_auth_expired", reason: auth.error || "token_expired", week: weekKey },
+      });
+    }
+    return { auth, signals: authSignals, scanned: { todos: 0, events: 0, recentDocs: 0 } };
   }
 
   const nowMs = Date.now();
@@ -241,19 +261,40 @@ export async function collectDingTalkSignals(lookbackHours = 72): Promise<{
   const startIso = `${bjNow.toISOString().slice(0, 10)}T00:00:00+08:00`;
   const endIso = `${new Date(nowMs + (8 + 72) * 3_600_000).toISOString().slice(0, 10)}T23:59:59+08:00`;
 
-  const [todoRes, calRes, driveRes] = await Promise.all([
-    runDwsJson(["todo", "task", "list"], 8_500),
+  const [myTasksRes, overdueRes, calRes, driveRes] = await Promise.all([
+    runDwsJson(["todo", "+get-my-tasks"], 8_500),
+    runDwsJson(["todo", "+overdue"], 8_500),
     runDwsJson(["calendar", "event", "list", "--start", startIso, "--end", endIso], 8_500),
     runDwsJson(["drive", "recent"], 8_500),
   ]);
+  const extractTodoCards = (res: Record<string, unknown> | null): Array<Record<string, unknown>> => {
+    if (!res) return [];
+    const nested = (res.result as Record<string, unknown> | undefined)?.todoCards;
+    if (Array.isArray(nested)) return nested as Array<Record<string, unknown>>;
+    if (Array.isArray(res.todoCards)) return res.todoCards as Array<Record<string, unknown>>;
+    if (Array.isArray(res.tasks)) return res.tasks as Array<Record<string, unknown>>;
+    if (Array.isArray(res.items)) return res.items as Array<Record<string, unknown>>;
+    return [];
+  };
+  let mergedTodoCards = [...extractTodoCards(myTasksRes), ...extractTodoCards(overdueRes)];
+  if (mergedTodoCards.length === 0 && !myTasksRes && !overdueRes) {
+    // Fallback for older dws versions lacking +get-my-tasks
+    const legacyTodoRes = await runDwsJson(["todo", "task", "list"], 8_500);
+    mergedTodoCards = extractTodoCards(legacyTodoRes);
+  }
+  const seenTodoIds = new Set<string>();
+  const todoCards: Array<Record<string, unknown>> = [];
+  for (const card of mergedTodoCards) {
+    const cid = String(card.taskId || card.id || card.subject || "").trim();
+    if (!cid || seenTodoIds.has(cid)) continue;
+    seenTodoIds.add(cid);
+    todoCards.push(card);
+  }
 
   const signals: L5CollectedSignal[] = [];
   const cutoffMs = nowMs - lookbackHours * 3_600_000;
 
-  // 1. DingTalk Pending Todos (strictly incomplete & non-noise!)
-  const todoCards = Array.isArray((todoRes?.result as Record<string, unknown> | undefined)?.todoCards)
-    ? ((todoRes!.result as Record<string, unknown>).todoCards as Array<Record<string, unknown>>)
-    : [];
+  // 1. DingTalk Pending & Overdue Todos (strictly incomplete & non-noise!)
   for (const card of todoCards) {
     const stage = Number(card.finalStatusStage ?? 0);
     if (stage === 2 || card.isDone === true || card.done === true) continue;

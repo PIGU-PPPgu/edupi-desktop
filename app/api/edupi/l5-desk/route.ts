@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { resolveEduPiBridgeRoots } from "@/lib/edupi-core-snapshot";
 import { ensureEduPiL5DaemonTarget } from "@/lib/edupi-l5-daemon-supervisor";
 import { postL5EngineAction } from "@/lib/edupi-l5-engine-client";
@@ -18,8 +19,10 @@ import {
 } from "@/lib/edupi-l5-bridge";
 import {
   computeL5PerceptionEventId,
+  emitL5ImplicitFeedback,
   emitL5PerceptionEvents,
   extractL5DueDate,
+  mapMorningDeskActionToL5FeedbackDecision,
   redactL5PerceptionText,
 } from "@/lib/edupi-l5-perception-emitter";
 
@@ -281,20 +284,35 @@ export async function POST(request: Request) {
     }
 
     if (action === "deliverable_action") {
+      const statusAction = typeof body.statusAction === "string" ? body.statusAction : "";
       const res = await callCloudL5MobileChat({
         method: "POST",
         body: {
           action: "l5_deliverable_action",
           item_id: body.itemId,
-          status_action: body.statusAction,
+          status_action: statusAction,
           brief_date: body.briefDate,
         },
         timeoutMs: 15_000,
       });
+      const scope = await captureEducationWriteScope(request).catch(() => null);
+      const decision = mapMorningDeskActionToL5FeedbackDecision("deliverable", statusAction);
+      if (scope?.mode === "local" && decision && res.connected && res.status < 400) {
+        void emitL5ImplicitFeedback({
+          source: "morning_desk",
+          decision,
+          runId: typeof body.itemId === "string" ? `desk-deliv-${body.itemId}` : undefined,
+          feedbackText:
+            typeof body.feedbackText === "string" && body.feedbackText.trim()
+              ? body.feedbackText.trim()
+              : undefined,
+        }).catch(() => {});
+      }
       return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
     }
 
     if (action === "alert_action") {
+      const statusAction = body.statusAction === "dismissed" ? "dismissed" : "done";
       const res = await callCloudL5MobileChat({
         method: "POST",
         body: {
@@ -302,15 +320,25 @@ export async function POST(request: Request) {
           target_kind: body.targetKind === "timeline" ? "timeline" : "alert",
           target_id: body.targetId,
           signal_id: body.signalId,
-          status_action: body.statusAction === "dismissed" ? "dismissed" : "done",
+          status_action: statusAction,
           brief_date: body.briefDate,
         },
         timeoutMs: 15_000,
       });
+      const scope = await captureEducationWriteScope(request).catch(() => null);
+      const decision = mapMorningDeskActionToL5FeedbackDecision("alert", statusAction);
+      if (scope?.mode === "local" && decision && res.connected && res.status < 400) {
+        void emitL5ImplicitFeedback({
+          source: "morning_desk",
+          decision,
+          runId: typeof body.targetId === "string" ? `desk-alert-${body.targetId}` : undefined,
+        }).catch(() => {});
+      }
       return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
     }
 
     if (action === "signal_action") {
+      const statusAction = body.statusAction === "dismissed" ? "dismissed" : "done";
       const res = await callCloudL5MobileChat({
         method: "POST",
         body: {
@@ -318,11 +346,19 @@ export async function POST(request: Request) {
           signal_ids: Array.isArray(body.signalIds) ? body.signalIds : undefined,
           clear_all_pending: body.clearAllPending === true ? true : undefined,
           source_kind: typeof body.sourceKind === "string" ? body.sourceKind : undefined,
-          status_action: body.statusAction === "dismissed" ? "dismissed" : "done",
+          status_action: statusAction,
           brief_date: body.briefDate,
         },
         timeoutMs: 15_000,
       });
+      const scope = await captureEducationWriteScope(request).catch(() => null);
+      const decision = mapMorningDeskActionToL5FeedbackDecision("signal", statusAction);
+      if (scope?.mode === "local" && decision && res.connected && res.status < 400) {
+        void emitL5ImplicitFeedback({
+          source: "morning_desk",
+          decision,
+        }).catch(() => {});
+      }
       return NextResponse.json(res.data, { status: res.status >= 400 ? res.status : 200 });
     }
 

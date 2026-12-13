@@ -42,10 +42,19 @@ export function rpcResourceOptions(base: LoaderOptions, mode: RpcToolMode, hostF
 }
 
 /** Keep separate loaders so tool-free reloads never rediscover extensions. */
-export function createRpcResourceLoader(initial: ResourceLoader, options: LoaderOptions, mode: RpcToolMode, hostFactories: ExtensionFactory[] = []): ResourceLoader {
+export function createRpcResourceLoader(
+  initial: ResourceLoader,
+  options: LoaderOptions | (() => LoaderOptions),
+  mode: RpcToolMode,
+  hostFactories: ExtensionFactory[] = [],
+): ResourceLoader {
+  const resolveOptions = (): LoaderOptions => (typeof options === "function" ? options() : options);
+  const skillPathsSignature = (opts: LoaderOptions): string =>
+    JSON.stringify(opts?.additionalSkillPaths ?? []);
   let current = initial;
   let enabled = mode.disabled ? undefined : initial;
   let disabled = mode.disabled ? initial : undefined;
+  let enabledSkillSig = mode.disabled ? null : skillPathsSignature(resolveOptions());
   return {
     getExtensions: () => current.getExtensions(),
     getSkills: () => current.getSkills(),
@@ -58,14 +67,22 @@ export function createRpcResourceLoader(initial: ResourceLoader, options: Loader
     getAppendSystemPromptSources: () => current.getAppendSystemPromptSources(),
     extendResources: (paths) => { if (!mode.disabled) current.extendResources(paths); },
     async reload(reloadOptions) {
+      const latestOptions = resolveOptions();
+      const latestSkillSig = skillPathsSignature(latestOptions);
       let next = mode.disabled ? disabled : enabled;
-      if (!next) {
+      const skillPathsChanged = !mode.disabled && enabled !== undefined && latestSkillSig !== enabledSkillSig;
+      if (!next || skillPathsChanged) {
         // A loaded SDK loader clears its extension cache on reload. Before the
-        // first enable, clear it through the restricted loader without running
-        // stale third-party factories. Later reloads reuse each mode's loader.
-        if (!mode.disabled) await disabled!.reload(reloadOptions);
-        next = new DefaultResourceLoader(rpcResourceOptions(options, mode, hostFactories));
-        if (mode.disabled) disabled = next; else enabled = next;
+        // first enable or when dynamic skill roots change, clear cached extensions
+        // through an existing loader without running stale third-party factories.
+        if (!mode.disabled && disabled) await disabled.reload(reloadOptions);
+        next = new DefaultResourceLoader(rpcResourceOptions(latestOptions, mode, hostFactories));
+        if (mode.disabled) {
+          disabled = next;
+        } else {
+          enabled = next;
+          enabledSkillSig = latestSkillSig;
+        }
       }
       await next.reload(reloadOptions);
       current = next;

@@ -7,11 +7,22 @@ import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { AUTONOMY_NO_STORE_HEADERS } from "@/lib/edupi-core-autonomy";
 import { isL5EngineApiRequestAllowed } from "@/lib/edupi-l5-api-auth";
 import {
+  collectDesktopFolderSignals,
+  collectDingTalkSignals,
+  mapL5BridgeSignalToLocalPerceptionEvent,
+  readL5BridgeConfig,
+} from "@/lib/edupi-l5-bridge";
+import {
   buildSanitizedL5QuestionBankContext,
+  bumpL5SkillResourceEpoch,
   ensureEduPiL5DaemonTarget,
   resolveAutoSupervisedL5Config,
 } from "@/lib/edupi-l5-daemon-supervisor";
 import { readL5SelfObservationSummary } from "@/lib/edupi-l5-dogfood-summary";
+import {
+  drainL5OfflinePerceptionSpool,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 import {
   emptyOfflineL5Inbox,
   fetchL5EngineArtifact,
@@ -430,6 +441,261 @@ function allowedReadyPacksDirForCurrentConfig(): string | null {
   return resolved.mode === "supervised" ? path.join(resolved.stateDir, "ready-packs") : null;
 }
 
+const LOCAL_CATCHUP_COOLDOWN_MS = 15 * 60_000;
+let lastLocalCatchupAtMs = 0;
+
+// Bounded in-process state tracking two-phase background auto_task_low_risk commits:
+// 1) Task creation (`BACKGROUND_AUTO_TASK_CREATED_RUN_IDS`, idempotent via `create-${clientUuid}`),
+// 2) Per-file artifact linking (`BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN`),
+// 3) Full completion (`BACKGROUND_AUTO_COMMITTED_RUN_IDS`, set only when BOTH task creation
+//    and all artifact links succeed with zero warnings).
+const BACKGROUND_AUTO_TASK_CREATED_RUN_IDS = new Set<string>();
+const BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN = new Map<string, Set<string>>();
+const BACKGROUND_AUTO_COMMITTED_RUN_IDS = new Set<string>();
+const BACKGROUND_AUTO_COMMITTING_RUN_IDS = new Set<string>();
+const MAX_TRACKED_AUTO_COMMIT_RUN_IDS = 200;
+
+function rememberBoundedRunId(set: Set<string>, runId: string): void {
+  set.add(runId);
+  if (set.size > MAX_TRACKED_AUTO_COMMIT_RUN_IDS) {
+    const oldest = set.values().next().value;
+    if (oldest) set.delete(oldest);
+  }
+}
+
+function recordLinkedArtifactsForRun(
+  runId: string,
+  clientUuid: string,
+  requestedNames: readonly string[],
+  linkedArtifacts: ReadonlyArray<{ relativePath: string }>
+): void {
+  if (requestedNames.length === 0 || linkedArtifacts.length === 0) return;
+  const prefix = clientUuid.replace(/[^a-f0-9]/gi, "").slice(0, 8) || "approved";
+  let set = BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.get(runId);
+  if (!set) {
+    set = new Set<string>();
+    BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.set(runId, set);
+    if (BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.size > MAX_TRACKED_AUTO_COMMIT_RUN_IDS) {
+      const oldest = BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.keys().next().value;
+      if (oldest) BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.delete(oldest);
+    }
+  }
+  for (const name of requestedNames) {
+    const uniqueName = name.startsWith(`${prefix}-`) ? name : `${prefix}-${name}`;
+    if (
+      linkedArtifacts.some(
+        (art) => art.relativePath === uniqueName || art.relativePath.endsWith(`/${uniqueName}`)
+      )
+    ) {
+      set.add(name);
+    }
+  }
+}
+
+function buildL5AutoCommittedTaskPayload(
+  autoRunId: string,
+  sanitizedSp: Record<string, unknown>
+): {
+  clientUuid: string;
+  taskId: string;
+  title: string;
+  dueDate: string | null;
+  artifactNames: string[];
+  command: TaskBoardCommand;
+} {
+  const clientUuid = deterministicUuidForL5Run(autoRunId);
+  const taskId = `teacher-task-${clientUuid}`;
+  const summaryLines = Array.isArray(sanitizedSp.readySummary)
+    ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
+    : [];
+  const firstLine = (summaryLines[0] || "L5 低风险主动备货待办")
+    .replace(/^\[[^\]]+\]\s*/, "")
+    .trim();
+  const title = optString(firstLine, 160) || "L5 低风险主动备货待办";
+  const dueMatch = summaryLines.join(" ").match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  const dueDate = dueMatch ? sanitizeOptionalDate(dueMatch[1]) : null;
+  const artifactNames = [
+    sanitizedSp.readyPackDocxPath,
+    sanitizedSp.readyPackPptxPath,
+    sanitizedSp.readyPackXlsxPath,
+    sanitizedSp.readyPackMarkdownPath,
+  ]
+    .filter((p): p is string => typeof p === "string" && p.length > 0)
+    .map((p) => path.basename(p));
+  const note = [
+    `来源：L5 低风险自动建任务（可撤销，runId: ${autoRunId}，external_send=false）`,
+    ...(artifactNames.length > 0 ? [`已核验成品：${artifactNames.join(" / ")}`] : []),
+  ]
+    .join("\n")
+    .slice(0, 1000);
+  const task = {
+    task_id: taskId,
+    title,
+    due_date: dueDate,
+    note,
+    preparation_source: null,
+  };
+  const sourceId = `desktop-task-create-${clientUuid}`;
+  const command = {
+    command_type: "create_task",
+    source: {
+      source_id: sourceId,
+      source_kind: "teacher_message",
+      source_hash: taskBoardContentHash(task),
+      evidence_ids: [`evidence-${sourceId}`],
+    },
+    task,
+  } as TaskBoardCommand;
+  return { clientUuid, taskId, title, dueDate, artifactNames, command };
+}
+
+async function autoCommitEligibleBackgroundRuns(params: {
+  request: Request;
+  inbox: L5EngineInboxSnapshot;
+  clientOpts: { baseUrl: string; authToken?: string; signal?: AbortSignal };
+}): Promise<void> {
+  if (process.env.EDUPI_L5_DISABLE_BG_AUTO_TASK === "1") return;
+  const pending = Array.isArray(params.inbox.pendingApprovals) ? params.inbox.pendingApprovals : [];
+  if (pending.length === 0) return;
+  const eligibleItems = pending.filter((item) => {
+    const runId = item?.runId?.trim();
+    if (
+      !runId ||
+      BACKGROUND_AUTO_COMMITTED_RUN_IDS.has(runId) ||
+      BACKGROUND_AUTO_COMMITTING_RUN_IDS.has(runId)
+    ) {
+      return false;
+    }
+    const sp = item.suspendPayload as unknown as Record<string, unknown> | null;
+    return Boolean(sp && isServerVerifiedAutoTaskEligible(sp));
+  });
+  if (eligibleItems.length === 0) return;
+
+  try {
+    const scope = await captureEducationWriteScope(params.request);
+    if (scope.mode !== "local") return; // Strictly local workspace only; NEVER cloud!
+  } catch {
+    return;
+  }
+
+  for (const item of eligibleItems.slice(0, 3)) {
+    const autoRunId = item.runId.trim();
+    if (
+      BACKGROUND_AUTO_COMMITTED_RUN_IDS.has(autoRunId) ||
+      BACKGROUND_AUTO_COMMITTING_RUN_IDS.has(autoRunId)
+    ) {
+      continue;
+    }
+    const sanitizedSp = item.suspendPayload as unknown as Record<string, unknown>;
+    BACKGROUND_AUTO_COMMITTING_RUN_IDS.add(autoRunId);
+    try {
+      const { clientUuid, taskId, artifactNames, command } = buildL5AutoCommittedTaskPayload(
+        autoRunId,
+        sanitizedSp
+      );
+
+      if (!BACKGROUND_AUTO_TASK_CREATED_RUN_IDS.has(autoRunId)) {
+        await issueTaskBoardCommand(command, {
+          envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
+        });
+        rememberBoundedRunId(BACKGROUND_AUTO_TASK_CREATED_RUN_IDS, autoRunId);
+      }
+
+      const alreadyLinked = BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.get(autoRunId);
+      const remainingArtifacts = alreadyLinked
+        ? artifactNames.filter((name) => !alreadyLinked.has(name))
+        : artifactNames;
+      if (remainingArtifacts.length === 0) {
+        rememberBoundedRunId(BACKGROUND_AUTO_COMMITTED_RUN_IDS, autoRunId);
+        BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.delete(autoRunId);
+        continue;
+      }
+
+      const artifactReg = await registerApprovedL5TaskArtifacts({
+        taskId,
+        clientUuid,
+        artifactNames: remainingArtifacts,
+        clientOpts: params.clientOpts,
+      });
+      recordLinkedArtifactsForRun(autoRunId, clientUuid, remainingArtifacts, artifactReg.artifacts);
+      if (artifactReg.warnings.length === 0) {
+        rememberBoundedRunId(BACKGROUND_AUTO_COMMITTED_RUN_IDS, autoRunId);
+        BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.delete(autoRunId);
+      }
+      // If any artifact returned a warning or threw, keep autoRunId out of
+      // BACKGROUND_AUTO_COMMITTED_RUN_IDS so the next inbox fetch or SSE tick retries
+      // linking the remaining deliverables against the existing deterministic taskId.
+    } catch {
+      // Transient failure: leave uncompleted phase retryable on the next tick.
+    } finally {
+      BACKGROUND_AUTO_COMMITTING_RUN_IDS.delete(autoRunId);
+    }
+  }
+}
+
+function buildSanitizedInboxSnapshot(
+  inbox: L5EngineInboxSnapshot,
+  resolved: ReturnType<typeof resolveAutoSupervisedL5Config>
+): L5EngineInboxSnapshot {
+  const allowedReadyPacksDir =
+    resolved.mode === "supervised" ? path.join(resolved.stateDir, "ready-packs") : null;
+  const sanitizedInbox = sanitizeInboxArtifacts(inbox, allowedReadyPacksDir);
+  if (resolved.mode === "supervised") {
+    sanitizedInbox.l4Observation = readL5SelfObservationSummary({ stateDir: resolved.stateDir });
+  }
+  if (Array.isArray(sanitizedInbox.skillProposals)) {
+    sanitizedInbox.skillProposals = sanitizeSkillProposalsForResponse(
+      sanitizedInbox.skillProposals
+    ) as L5EngineInboxSnapshot["skillProposals"];
+  } else if (sanitizedInbox.skillProposals !== undefined) {
+    sanitizedInbox.skillProposals = undefined;
+  }
+  return sanitizedInbox;
+}
+
+function computeInboxStreamSignature(inbox: L5EngineInboxSnapshot): string {
+  return JSON.stringify({
+    c: inbox.connected,
+    r: inbox.lastCycleRunId ?? null,
+    at: inbox.lastCycleAt ?? null,
+    err: inbox.lastError ?? null,
+    inf: Boolean(inbox.inFlight),
+    p: Array.isArray(inbox.pendingApprovals) ? inbox.pendingApprovals.map((x) => x.runId) : [],
+    sp: Array.isArray(inbox.skillProposals) ? inbox.skillProposals.map((x) => `${x.proposalId}:${x.status}`) : [],
+    sm: Array.isArray(inbox.styleMemories) ? inbox.styleMemories.length : 0,
+    ch: Array.isArray(inbox.activeChains) ? inbox.activeChains.map((x) => `${x.chainId}:${x.completedStages}`) : [],
+  });
+}
+
+function triggerDebouncedLocalPerceptionCatchup(target: { baseUrl: string; authToken?: string }): boolean {
+  if (process.env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1" || process.env.NODE_ENV === "test") {
+    return false;
+  }
+  const now = Date.now();
+  if (now - lastLocalCatchupAtMs < LOCAL_CATCHUP_COOLDOWN_MS) {
+    return false;
+  }
+  lastLocalCatchupAtMs = now;
+  void (async () => {
+    try {
+      const cfg = readL5BridgeConfig();
+      const folderSignals = collectDesktopFolderSignals(cfg).signals;
+      const dtSignals = cfg.dingtalkEnabled
+        ? (await collectDingTalkSignals(cfg.lookbackHours).catch(() => ({ signals: [] }))).signals
+        : [];
+      const events = [...folderSignals, ...dtSignals]
+        .map(mapL5BridgeSignalToLocalPerceptionEvent)
+        .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev));
+      if (events.length > 0) {
+        await emitL5PerceptionEvents(events, { target, triggerCruise: true });
+      }
+    } catch {
+      // Never propagate background catch-up errors
+    }
+  })();
+  return true;
+}
+
 export async function GET(request: Request) {
   if (!isL5EngineApiRequestAllowed(request)) {
     return NextResponse.json(
@@ -440,13 +706,19 @@ export async function GET(request: Request) {
 
   try {
     const url = new URL(request.url);
-    const target = await ensureEduPiL5DaemonTarget();
-    if (url.searchParams.get("wake") === "1") {
+    const isWake = url.searchParams.get("wake") === "1";
+    const target = await ensureEduPiL5DaemonTarget(process.env, { verifyHealth: isWake });
+    if (isWake) {
+      const catchupTriggered =
+        Boolean(target) && url.searchParams.get("catchup") === "1"
+          ? triggerDebouncedLocalPerceptionCatchup(target!)
+          : false;
       return NextResponse.json(
         {
           ok: true,
           woke: true,
           connected: Boolean(target),
+          catchupTriggered,
           external_send: false,
           fact_write: false,
         },
@@ -500,20 +772,126 @@ export async function GET(request: Request) {
     }
 
     const resolved = resolveAutoSupervisedL5Config();
-    const allowedReadyPacksDir =
-      resolved.mode === "supervised" ? path.join(resolved.stateDir, "ready-packs") : null;
+
+    // Lightweight SSE push stream (`GET /api/edupi/l5-engine?stream=1`):
+    // Recover any offline-spooled Desktop perception events whenever the daemon is live
+    // (covers cold startup, Dashboard wake, and SSE reconnects without requiring external cron).
+    void drainL5OfflinePerceptionSpool({
+      target,
+      triggerCruise: true,
+    }).catch(() => {});
+
+    // Streams sanitized inbox updates immediately on change (serialized 4s loopback polling,
+    // max 55s per stream) and cleanly closes on client abort without leaking timers or publishing
+    // stale snapshots across slow background commits.
+    if (url.searchParams.get("stream") === "1") {
+      const encoder = new TextEncoder();
+      let cleanupRef: (() => void) | null = null;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          let closed = false;
+          let inFlight = false;
+          let lastSig = "";
+          let tickTimer: ReturnType<typeof setTimeout> | null = null;
+          let closeTimer: ReturnType<typeof setTimeout> | null = null;
+
+          const cleanup = () => {
+            if (closed) return;
+            closed = true;
+            if (tickTimer) {
+              clearTimeout(tickTimer);
+              tickTimer = null;
+            }
+            if (closeTimer) {
+              clearTimeout(closeTimer);
+              closeTimer = null;
+            }
+            try {
+              controller.close();
+            } catch {
+              // ignore already closed
+            }
+          };
+          cleanupRef = cleanup;
+
+          const scheduleNext = () => {
+            if (closed || request.signal.aborted) return;
+            if (tickTimer) {
+              clearTimeout(tickTimer);
+            }
+            tickTimer = setTimeout(() => {
+              tickTimer = null;
+              void pushOnce(false);
+            }, 4000);
+          };
+
+          const pushOnce = async (force = false) => {
+            if (closed || request.signal.aborted) {
+              cleanup();
+              return;
+            }
+            if (inFlight) return;
+            inFlight = true;
+            try {
+              const rawInbox = await fetchL5EngineInbox({
+                baseUrl: target.baseUrl,
+                authToken: target.authToken,
+                signal: request.signal,
+              });
+              if (closed || request.signal.aborted) return;
+              const snap = buildSanitizedInboxSnapshot(rawInbox, resolved);
+              const sig = computeInboxStreamSignature(snap);
+              if (force || sig !== lastSig) {
+                lastSig = sig;
+                controller.enqueue(encoder.encode(`event: inbox\ndata: ${JSON.stringify(snap)}\n\n`));
+              } else {
+                controller.enqueue(encoder.encode(`: keepalive\n\n`));
+              }
+              await autoCommitEligibleBackgroundRuns({
+                request,
+                inbox: snap,
+                clientOpts: { baseUrl: target.baseUrl, authToken: target.authToken },
+              });
+            } catch {
+              if (!closed && !request.signal.aborted) {
+                try {
+                  controller.enqueue(encoder.encode(`: poll-retry\n\n`));
+                } catch {
+                  cleanup();
+                }
+              }
+            } finally {
+              inFlight = false;
+              if (!closed && !request.signal.aborted) {
+                scheduleNext();
+              }
+            }
+          };
+
+          request.signal.addEventListener("abort", cleanup, { once: true });
+          void pushOnce(true);
+          closeTimer = setTimeout(cleanup, 55_000);
+        },
+        cancel() {
+          cleanupRef?.();
+        },
+      });
+
+      const sseHeaders = new Headers(AUTONOMY_NO_STORE_HEADERS);
+      sseHeaders.set("Content-Type", "text/event-stream; charset=utf-8");
+      sseHeaders.set("Cache-Control", "no-cache, no-transform");
+      sseHeaders.set("Connection", "keep-alive");
+      sseHeaders.set("X-Accel-Buffering", "no");
+      return new NextResponse(stream, { status: 200, headers: sseHeaders });
+    }
+
     const inbox = await fetchL5EngineInbox(clientOpts);
-    const sanitizedInbox = sanitizeInboxArtifacts(inbox, allowedReadyPacksDir);
-    if (resolved.mode === "supervised") {
-      sanitizedInbox.l4Observation = readL5SelfObservationSummary({ stateDir: resolved.stateDir });
-    }
-    if (Array.isArray(sanitizedInbox.skillProposals)) {
-      sanitizedInbox.skillProposals = sanitizeSkillProposalsForResponse(
-        sanitizedInbox.skillProposals
-      ) as L5EngineInboxSnapshot["skillProposals"];
-    } else if (sanitizedInbox.skillProposals !== undefined) {
-      sanitizedInbox.skillProposals = undefined;
-    }
+    const sanitizedInbox = buildSanitizedInboxSnapshot(inbox, resolved);
+    await autoCommitEligibleBackgroundRuns({
+      request,
+      inbox: sanitizedInbox,
+      clientOpts,
+    });
     return NextResponse.json(sanitizedInbox, {
       headers: AUTONOMY_NO_STORE_HEADERS,
     });
@@ -843,50 +1221,12 @@ export async function POST(request: Request) {
               cycleBody.autoCommittedTaskError = "云端工作区不自动创建本地 L5 任务";
             } else {
               const autoRunId = cycleBody.runId.trim();
-              const clientUuid = deterministicUuidForL5Run(autoRunId);
-              const taskId = `teacher-task-${clientUuid}`;
-              const summaryLines = Array.isArray(sanitizedSp.readySummary)
-                ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
-                : [];
-              const firstLine = (summaryLines[0] || "L5 低风险主动备货待办").replace(/^\[[^\]]+\]\s*/, "").trim();
-              const title = optString(firstLine, 160) || "L5 低风险主动备货待办";
-              const dueMatch = summaryLines.join(" ").match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-              const dueDate = dueMatch ? sanitizeOptionalDate(dueMatch[1]) : null;
-              const artifactNames = [
-                sanitizedSp.readyPackDocxPath,
-                sanitizedSp.readyPackPptxPath,
-                sanitizedSp.readyPackXlsxPath,
-                sanitizedSp.readyPackMarkdownPath,
-              ]
-                .filter((p): p is string => typeof p === "string" && p.length > 0)
-                .map((p) => path.basename(p));
-              const note = [
-                `来源：L5 低风险自动建任务（可撤销，runId: ${autoRunId}，external_send=false）`,
-                ...(artifactNames.length > 0 ? [`已核验成品：${artifactNames.join(" / ")}`] : []),
-              ]
-                .join("\n")
-                .slice(0, 1000);
-              const task = {
-                task_id: taskId,
-                title,
-                due_date: dueDate,
-                note,
-                preparation_source: null,
-              };
-              const sourceId = `desktop-task-create-${clientUuid}`;
-              const command = {
-                command_type: "create_task",
-                source: {
-                  source_id: sourceId,
-                  source_kind: "teacher_message",
-                  source_hash: taskBoardContentHash(task),
-                  evidence_ids: [`evidence-${sourceId}`],
-                },
-                task,
-              } as TaskBoardCommand;
+              const { clientUuid, taskId, title, dueDate, artifactNames, command } =
+                buildL5AutoCommittedTaskPayload(autoRunId, sanitizedSp);
               const cmdRes = await issueTaskBoardCommand(command, {
                 envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
               });
+              rememberBoundedRunId(BACKGROUND_AUTO_TASK_CREATED_RUN_IDS, autoRunId);
               const artifactReg = await registerApprovedL5TaskArtifacts({
                 taskId,
                 clientUuid,
@@ -896,6 +1236,11 @@ export async function POST(request: Request) {
                 artifacts: [],
                 warnings: [regErr instanceof Error ? regErr.message : "产物关联暂不可用"],
               }));
+              recordLinkedArtifactsForRun(autoRunId, clientUuid, artifactNames, artifactReg.artifacts);
+              if (artifactReg.warnings.length === 0) {
+                rememberBoundedRunId(BACKGROUND_AUTO_COMMITTED_RUN_IDS, autoRunId);
+                BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.delete(autoRunId);
+              }
               cycleBody.autoCommittedTask = {
                 taskId,
                 title,
@@ -1388,6 +1733,9 @@ export async function POST(request: Request) {
         payload.proposalId = proposalId;
       }
       const result = await postL5EngineAction("/skills", payload, clientOpts);
+      if (result.status >= 200 && result.status < 300 && operation !== "propose") {
+        bumpL5SkillResourceEpoch();
+      }
       const skillBody: Record<string, unknown> = { ...result.body };
       if (skillBody.proposal !== undefined) {
         skillBody.proposal = sanitizeSingleSkillProposalForResponse(skillBody.proposal);
@@ -1452,6 +1800,85 @@ export async function POST(request: Request) {
         distillBody.proposals = sanitizeSkillProposalsForResponse(distillBody.proposals);
       }
       return NextResponse.json(distillBody, {
+        status: result.status,
+        headers: AUTONOMY_NO_STORE_HEADERS,
+      });
+    }
+
+    if (action === "record_implicit_feedback") {
+      const ALLOWED_IMPLICIT_SOURCES = new Set([
+        "inline_edit",
+        "chat_distill",
+        "rsi_mirror",
+        "teacher_feedback",
+        "morning_desk",
+        "continue_in_chat",
+      ]);
+      const source = optString(body.source, 40);
+      if (!source || !ALLOWED_IMPLICIT_SOURCES.has(source)) {
+        return NextResponse.json(
+          { ok: false, error: "无效的隐式反馈来源", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const rawCat =
+        typeof body.category === "string" && body.category.trim()
+          ? optString(body.category, 64)
+          : "global";
+      if (rawCat && !ALLOWED_MEMORY_SCOPES.has(rawCat)) {
+        return NextResponse.json(
+          { ok: false, error: "无效的反馈类别", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const decision = optString(body.decision, 20);
+      if (decision && !ALLOWED_DECISIONS.has(decision)) {
+        return NextResponse.json(
+          { ok: false, error: "无效的决策类型", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const runId = optString(body.runId, 120);
+      const originalText = optString(body.originalText, 4000);
+      const editedText = optString(body.editedText, 4000);
+      const feedbackText = optString(body.feedbackText, 1000);
+      const result = await postL5EngineAction(
+        "/feedback/implicit",
+        {
+          source,
+          ...(rawCat ? { category: rawCat } : {}),
+          ...(runId ? { runId } : {}),
+          ...(originalText ? { originalText } : {}),
+          ...(editedText ? { editedText } : {}),
+          ...(feedbackText ? { feedbackText } : {}),
+          ...(decision ? { decision } : {}),
+        },
+        clientOpts
+      );
+      const fbBody: Record<string, unknown> = { ...result.body };
+      if (Array.isArray(fbBody.proposals)) {
+        fbBody.proposals = sanitizeSkillProposalsForResponse(fbBody.proposals);
+      }
+      if (Array.isArray(fbBody.createdProposals)) {
+        fbBody.createdProposals = sanitizeSkillProposalsForResponse(fbBody.createdProposals);
+      }
+      return NextResponse.json(fbBody, {
+        status: result.status,
+        headers: AUTONOMY_NO_STORE_HEADERS,
+      });
+    }
+
+    if (action === "archive_stale") {
+      const maxAgeHours =
+        typeof body.maxAgeHours === "number" && Number.isFinite(body.maxAgeHours)
+          ? Math.max(0, Math.min(720, Math.round(body.maxAgeHours)))
+          : 72;
+      const result = await postL5EngineAction(
+        "/runs/archive-stale",
+        { maxAgeHours },
+        clientOpts
+      );
+      return NextResponse.json(result.body, {
         status: result.status,
         headers: AUTONOMY_NO_STORE_HEADERS,
       });

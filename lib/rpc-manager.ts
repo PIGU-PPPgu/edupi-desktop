@@ -12,7 +12,7 @@ import { extractTextContent } from "./session-scan";
 import { cacheSessionPath, invalidateSessionListCache } from "./session-reader";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { persistExplicitStartupPreferences } from "./startup-preferences";
-import type { LoadExtensionsResult, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
+import type { ExtensionFactory, LoadExtensionsResult, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { PRODUCT_NAME } from "./branding";
 import type { AgentSessionLike, ExtensionUiContextLike, ToolInfo } from "./pi-types";
 import type { ExtensionUiRequest, ExtensionUiResponse, ExtensionWidgetItem } from "./types";
@@ -47,6 +47,12 @@ import { matchingCapturedUserEntry, workflowChildPromptAllowed } from "./edupi-w
 import { parseComputerUseBridgeResult, type ComputerUseBridgeResult, type ComputerUseInput } from "./edupi-computer-use";
 import { createDesktopSafeBashOperations, quarantineUnmanagedOpenConnectorEnvironment, redactDesktopSpawnContext } from "./desktop-shell-security";
 import { createEduPiTeacherContextAppendSystemPromptOverride } from "./edupi-teacher-context-prompt";
+import {
+  applyL5StylePromptBlock,
+  getL5SkillResourceEpoch,
+  readL5StylePromptSnippetReadOnly,
+  resolveL5CrystallizedSkillsDir,
+} from "./edupi-l5-daemon-supervisor";
 import { withEducationModel } from "./edupi-model-context";
 import { ensureLoopbackModelAuth } from "./loopback-model-auth";
 import { PRESET_DEFAULT, PRESET_FULL, type PermissionMode } from "./tool-presets";
@@ -227,6 +233,7 @@ export class AgentSessionWrapper {
   private promptRunning = false;
   private coreCapturedPromptActive = false;
   private promptRequestId: string | null = null;
+  private appliedSkillResourceEpoch = getL5SkillResourceEpoch();
   private acceptedPromptRequestIds = new Set<string>();
   private messageEventIds = new WeakMap<object, string>();
   private extensionsBound = false;
@@ -770,11 +777,33 @@ export class AgentSessionWrapper {
         }) : null;
         const persistenceTimer = awaitUserPersistence ? setTimeout(() => finishPersistence?.(false), 20_000) : null;
         notifyRunningChange();
-        this.runPromptWithMemoryRecall(command, () => withEducationModel(this.inner, () => this.inner.prompt(command.message as string, {
-          ...(promptImages?.length ? { images: promptImages } : {}),
-          ...(streamingBehavior ? { streamingBehavior } : {}),
-          source: "rpc",
-        }))).then(async () => {
+        this.runPromptWithMemoryRecall(command, async () => {
+          if (
+            !streamingBehavior &&
+            !this.forceEmptySystemPrompt &&
+            normalizeRpcCwd(this.cwd) === EDUPI_ROOT &&
+            this.appliedSkillResourceEpoch !== getL5SkillResourceEpoch()
+          ) {
+            try {
+              await this.waitForExtensionsBound();
+              this.syncProjectTrust();
+              const targetEpoch = getL5SkillResourceEpoch();
+              await this.inner.reload();
+              if (typeof this.inner.bindExtensions !== "function") {
+                this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+              }
+              this.applyForcedEmptySystemPrompt();
+              this.appliedSkillResourceEpoch = targetEpoch;
+            } catch {
+              // Keep prompt flowing even if dynamic skill refresh encounters a transient issue
+            }
+          }
+          return withEducationModel(this.inner, () => this.inner.prompt(command.message as string, {
+            ...(promptImages?.length ? { images: promptImages } : {}),
+            ...(streamingBehavior ? { streamingBehavior } : {}),
+            source: "rpc",
+          }));
+        }).then(async () => {
           await this.artifactWrites;
           if (!streamingBehavior) {
             this.promptRunning = false;
@@ -1049,6 +1078,7 @@ export class AgentSessionWrapper {
         }
         this.applyForcedEmptySystemPrompt();
         invalidateModelsCache();
+        this.appliedSkillResourceEpoch = getL5SkillResourceEpoch();
         return { success: true };
       }
 
@@ -1489,6 +1519,7 @@ export class AgentSessionWrapper {
           },
         });
         this.applyForcedEmptySystemPrompt();
+        this.appliedSkillResourceEpoch = getL5SkillResourceEpoch();
       },
     };
   }
@@ -1684,7 +1715,21 @@ export async function startRpcSession(
     const toolMode: RpcToolMode = { disabled: toolNames?.length === 0,
       ...(strictToolNames ? { exactToolNames: toolNames ?? [] } : {}) };
     const memoryRecall = createEduPiMemoryRecallAccess(EDUPI_ROOT, { disabled: () => toolMode.disabled });
-    const hostExtensions = [memoryRecall.extension, createZhixueLoginGuard(), createEduPiMutationGuard()];
+    const l5StylePromptExtension: ExtensionFactory = (pi) => {
+      pi.on("before_agent_start", (event, ctx) => {
+        if (toolMode.disabled) return undefined;
+        if (normalizeRpcCwd(ctx.sessionManager.getCwd()) !== EDUPI_ROOT) return undefined;
+        const freshSnippet = readL5StylePromptSnippetReadOnly();
+        const updated = applyL5StylePromptBlock(event.systemPrompt, freshSnippet);
+        return updated !== event.systemPrompt ? { systemPrompt: updated } : undefined;
+      });
+    };
+    const hostExtensions = [
+      memoryRecall.extension,
+      createZhixueLoginGuard(),
+      createEduPiMutationGuard(),
+      l5StylePromptExtension,
+    ];
     const host: { wrapper?: AgentSessionWrapper } = {};
     const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd: sessionCwd, sessionManager, sessionStartEvent }) => {
       const explicitTools = sessionStartEvent?.reason === "fork" ? host.wrapper?.inner.getActiveToolNames() : toolNames;
@@ -1701,7 +1746,9 @@ export async function startRpcSession(
       // Gate untrusted project extensions so opening a repository does not run
       // its .pi/extensions code automatically (see lib/project-trust.ts, #236).
       const trustReloadOptions = projectTrustReloadOptions(sessionCwd, agentDir);
-      let teacherContextAppendSystemPromptOverride;
+      let teacherContextAppendSystemPromptOverride:
+        | ((base: string[]) => string[])
+        | undefined;
       try {
         teacherContextAppendSystemPromptOverride = await createEduPiTeacherContextAppendSystemPromptOverride(sessionCwd);
       } catch {
@@ -1714,30 +1761,44 @@ export async function startRpcSession(
       }
       const educationSkillPath = sessionIsEduPiDataRoot ? prepareEducationResources(EDUPI_ROOT, EDUPI_CODE_ROOT, { copySkills: !safeMode }) : undefined;
       const builtinSkillPaths = safeMode && educationSkillPath ? builtinEducationSkillPaths() : [];
-      const resourceOptions = {
-        cwd: sessionCwd,
-        agentDir,
-        // Desktop's owner-controlled broker replaces Core's in-process recall
-        // extension; its opaque capabilities cannot cross the daemon boundary.
-        additionalExtensionPaths: extensionPaths.filter(file => file !== resolve(EDUPI_CODE_ROOT, "extensions/memory.ts")),
-        extensionsOverride: (result: LoadExtensionsResult) => ({ ...result, extensions: result.extensions.filter(extension =>
-          normalizeRpcCwd(extension.resolvedPath) !== normalizeRpcCwd(resolve(EDUPI_CODE_ROOT, "extensions/memory.ts"))) }),
-        additionalSkillPaths: safeMode ? builtinSkillPaths : educationSkillPath ? [educationSkillPath] : [],
-        ...safeModeResourceOptions(safeMode, {
-          coreExtensionRoot: EDUPI_CODE_ROOT,
-          builtinSkillPaths,
-        }),
-        ...(teacherContextAppendSystemPromptOverride
-          ? { appendSystemPromptOverride: teacherContextAppendSystemPromptOverride }
-          : {}),
+      const buildResourceOptions = () => {
+        const crystallizedSkillDir =
+          sessionIsEduPiDataRoot && !safeMode ? resolveL5CrystallizedSkillsDir() : null;
+        const normalSkillPaths = [
+          ...(educationSkillPath ? [educationSkillPath] : []),
+          ...(crystallizedSkillDir ? [crystallizedSkillDir] : []),
+        ];
+        return {
+          cwd: sessionCwd,
+          agentDir,
+          // Desktop's owner-controlled broker replaces Core's in-process recall
+          // extension; its opaque capabilities cannot cross the daemon boundary.
+          additionalExtensionPaths: extensionPaths.filter(file => file !== resolve(EDUPI_CODE_ROOT, "extensions/memory.ts")),
+          extensionsOverride: (result: LoadExtensionsResult) => ({ ...result, extensions: result.extensions.filter(extension =>
+            normalizeRpcCwd(extension.resolvedPath) !== normalizeRpcCwd(resolve(EDUPI_CODE_ROOT, "extensions/memory.ts"))) }),
+          additionalSkillPaths: safeMode ? builtinSkillPaths : normalSkillPaths,
+          ...safeModeResourceOptions(safeMode, {
+            coreExtensionRoot: EDUPI_CODE_ROOT,
+            builtinSkillPaths,
+          }),
+          ...(teacherContextAppendSystemPromptOverride
+            ? { appendSystemPromptOverride: teacherContextAppendSystemPromptOverride }
+            : {}),
+        };
       };
+      const initialResourceOptions = buildResourceOptions();
       const services = await createAgentSessionServices({
         cwd: sessionCwd,
         agentDir,
-        resourceLoaderOptions: rpcResourceOptions(resourceOptions, toolMode, hostExtensions),
+        resourceLoaderOptions: rpcResourceOptions(initialResourceOptions, toolMode, hostExtensions),
         ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
       });
-      services.resourceLoader = createRpcResourceLoader(services.resourceLoader, { ...resourceOptions, settingsManager: services.settingsManager }, toolMode, hostExtensions);
+      services.resourceLoader = createRpcResourceLoader(
+        services.resourceLoader,
+        () => ({ ...buildResourceOptions(), settingsManager: services.settingsManager }),
+        toolMode,
+        hostExtensions,
+      );
       memoryRecall.bindSummarization(services, sessionManager);
       const defaultProvider = services.settingsManager.getDefaultProvider();
       const defaultModelId = services.settingsManager.getDefaultModel();

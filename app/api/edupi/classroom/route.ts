@@ -28,6 +28,7 @@ export async function POST(request: Request) {
     if (selected.mode === "cloud") {
       const client = createEduPiCloudClient();
       const result = await cloudClassroomService(body, client, selected.scope!, request.signal);
+      // Strictly isolate cloud workspace student/grade data from the local L5 perception store.
       return NextResponse.json(result, { status: result.queued === true ? 202 : 200 });
     }
     const reply = await classroomService(body, request.signal);

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -1214,4 +1216,179 @@ test("EduPiL5ReadyInbox surfaces daemon lastError alert with retry button and lo
   );
   assert.ok(html.includes("重新预判"), "daemon health alert must render 1-click retry button");
   assert.ok(html.includes("单轮 Token 上限"), "daemon health alert must render friendly error text");
+});
+
+test("Phase 6: dashboard variant surfaces promotion banner, 3-slot archive CTA, pending skill banner, chains, history & l5RunContext", () => {
+  const basePending = sampleInbox().pendingApprovals[0];
+  const inbox = sampleInbox({
+    pendingApprovals: [
+      basePending,
+      { ...basePending, runId: "l5-run-002" },
+      { ...basePending, runId: "l5-run-003" },
+    ],
+    autonomyPromotionHints: [
+      {
+        category: "weekly_class_brief",
+        approvals: 3,
+        suggestedTier: "auto_task_low_risk",
+        reason: "近期连续采纳 3 次且 0 次略过",
+      },
+    ],
+    skillProposals: [
+      {
+        proposalId: "prop-p6-1",
+        teacherId: "teacher-lin",
+        slug: "warm-parent-style",
+        title: "温和家校沟通规则",
+        category: "parent_meeting_pack",
+        description: "温和正向表达",
+        skillMarkdown: "# skill",
+        evidenceSummary: "2次编辑提炼",
+        sourceMemoryIds: [1, 2],
+        sourceKind: "feedback_cluster",
+        status: "proposed",
+        activeFilePath: null,
+        piiCheckPassed: true,
+        createdAt: "2026-12-14T00:00:00Z",
+        updatedAt: "2026-12-14T00:00:00Z",
+      },
+    ],
+    activeChains: [
+      {
+        chainId: "ch-1",
+        teacherId: "teacher-lin",
+        arcType: "exam_arc",
+        title: "高一3班 数学月考 跨周备考链",
+        anchorDate: "2026-12-20",
+        status: "active",
+        stages: [],
+        completedStages: 1,
+        totalStages: 3,
+        nextUpcomingStage: {
+          stageKey: "exam_t1_lesson",
+          label: "考前讲评课案",
+          category: "lesson_prep",
+          offsetDays: -1,
+          targetDate: "2026-12-19",
+          status: "pending",
+          updatedAt: "2026-12-14T00:00:00Z",
+        },
+        createdAt: "2026-12-14T00:00:00Z",
+        updatedAt: "2026-12-14T00:00:00Z",
+      },
+    ],
+    recentCompleted: [
+      {
+        runId: "l5-hist-001",
+        status: "success",
+        createdAt: "2026-12-10T01:00:00Z",
+        updatedAt: "2026-12-10T01:02:00Z",
+        output: {
+          preparedCount: 2,
+          deliverableTypes: ["weekly_class_brief"],
+          readyPackMarkdownPath: "/tmp/l5-engine/ready-packs/edupi-l5-ready-pack-hist.md",
+        },
+      },
+    ],
+  });
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, { open: true, variant: "dashboard", inbox })
+  );
+  assert.ok(html.includes("is-dashboard"), "dashboard variant must apply is-dashboard class");
+  assert.ok(html.includes("一键归档旧草稿"), "3-slot full must surface 1-click archive CTA");
+  assert.ok(html.includes("可升级自动建任务"), "autonomy promotion hint must surface at top level");
+  assert.ok(html.includes("审阅技能提案"), "pending skill proposal must surface top callout");
+  assert.ok(html.includes("高一3班 数学月考 跨周备考链"), "dashboard must show active chain strip");
+  assert.ok(html.includes("历史成品包 (1)"), "recentCompleted must render collapsible history drawer");
+
+  const structuredPrompt = buildL5ContinueInChatPrompt({
+    title: "家长会提纲",
+    runId: "l5-run-001",
+    category: "parent_meeting_pack",
+  });
+  assert.ok(
+    structuredPrompt.includes("[L5上下文 runId=l5-run-001 · category=parent_meeting_pack]"),
+    `expected structured l5RunContext in prompt: ${structuredPrompt}`
+  );
+});
+
+test("Codex PR #593 regressions: isolates cloud routes from local L5 store, allows failed background task commits to retry, and renders historical preview", () => {
+  // 1. P1: Cloud branches in classroom/intake/tasks/tasks/[taskId]/student-events must NOT emit into local L5 store
+  const cloudRoutes = [
+    "app/api/edupi/classroom/route.ts",
+    "app/api/edupi/intake/route.ts",
+    "app/api/edupi/tasks/route.ts",
+    "app/api/edupi/tasks/[taskId]/route.ts",
+    "app/api/edupi/student-events/route.ts",
+  ];
+  for (const rel of cloudRoutes) {
+    const src = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
+    const cloudIdx = src.indexOf('selected.mode === "cloud"');
+    assert.ok(cloudIdx >= 0, `${rel} expected cloud scope branch`);
+    const nextLocalMarker = src.indexOf("Strictly isolate cloud workspace", cloudIdx);
+    assert.ok(nextLocalMarker > cloudIdx, `${rel} must explicitly isolate cloud workspace from local L5`);
+    const cloudSlice = src.slice(cloudIdx, nextLocalMarker);
+    assert.equal(
+      cloudSlice.includes("emitL5PerceptionEvents"),
+      false,
+      `${rel} cloud branch must NOT call emitL5PerceptionEvents`
+    );
+  }
+  const deskSrc = fs.readFileSync(path.join(process.cwd(), "app/api/edupi/l5-desk/route.ts"), "utf8");
+  assert.ok(
+    deskSrc.includes('scope?.mode === "local"') && !deskSrc.includes('scope?.mode !== "cloud"'),
+    "l5-desk route must fail closed and require explicit local workspace scope before emitting feedback"
+  );
+
+  // 2. P2: Failed background auto-task commits and failed artifact links must both retry cleanly
+  const routeSrc = fs.readFileSync(path.join(process.cwd(), "app/api/edupi/l5-engine/route.ts"), "utf8");
+  assert.ok(
+    routeSrc.includes("BACKGROUND_AUTO_COMMITTING_RUN_IDS") &&
+      routeSrc.includes("BACKGROUND_AUTO_TASK_CREATED_RUN_IDS") &&
+      routeSrc.includes("BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN"),
+    "l5-engine route must track in-flight, task-created, and artifact-linked phases separately"
+  );
+  const issueIdx = routeSrc.indexOf("await issueTaskBoardCommand(command");
+  const regIdx = routeSrc.indexOf("const artifactReg = await registerApprovedL5TaskArtifacts(", issueIdx);
+  const warnCheckIdx = routeSrc.indexOf("if (artifactReg.warnings.length === 0)", regIdx);
+  const commitAddIdx = routeSrc.indexOf("rememberBoundedRunId(BACKGROUND_AUTO_COMMITTED_RUN_IDS, autoRunId)", warnCheckIdx);
+  assert.ok(
+    issueIdx > 0 && regIdx > issueIdx && warnCheckIdx > regIdx && commitAddIdx > warnCheckIdx,
+    "BACKGROUND_AUTO_COMMITTED_RUN_IDS must only be set AFTER both issueTaskBoardCommand and registerApprovedL5TaskArtifacts succeed with zero warnings"
+  );
+  assert.ok(
+    routeSrc.includes("BACKGROUND_AUTO_COMMITTING_RUN_IDS.delete(autoRunId)"),
+    "finally block must release in-flight runId so transient failures can retry"
+  );
+
+  // 3. P2: History drawer must render previewCache panel for any selected historical pack
+  const inboxSrc = fs.readFileSync(path.join(process.cwd(), "components/EduPiL5ReadyInbox.tsx"), "utf8");
+  assert.ok(
+    inboxSrc.includes('aria-label="历史成品内容预览"') &&
+      inboxSrc.includes("previewCache[historyMdFile]"),
+    "history drawer must render previewCache content for selected historical completed pack"
+  );
+
+  // 4. P2: Combined copy+learn stops if clipboard write fails, and SSE stream serializes polls
+  assert.ok(
+    inboxSrc.includes("const copied = await copyDraftLocally(runId, draft, edited);") &&
+      inboxSrc.includes("if (!copied) return;"),
+    "copyAndRememberDraftEdit must abort when clipboard write fails"
+  );
+  assert.ok(
+    routeSrc.includes("const scheduleNext = () =>") &&
+      routeSrc.includes("if (inFlight) return;") &&
+      !routeSrc.includes("setInterval(() =>"),
+    "SSE stream must serialize polls via chained setTimeout + inFlight guard"
+  );
+  assert.ok(
+    routeSrc.includes("function buildL5AutoCommittedTaskPayload(") &&
+      (routeSrc.match(/buildL5AutoCommittedTaskPayload\(/g) || []).length >= 3,
+    "background auto-commit and run_cycle must share one canonical task payload builder"
+  );
+  const rpcSrc = fs.readFileSync(path.join(process.cwd(), "lib/rpc-manager.ts"), "utf8");
+  assert.ok(
+    rpcSrc.includes("sessionIsEduPiDataRoot && !safeMode ? resolveL5CrystallizedSkillsDir() : null"),
+    "crystallized teaching skills must be restricted to EduPi education sessions"
+  );
 });

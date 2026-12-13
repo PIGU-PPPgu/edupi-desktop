@@ -28,6 +28,7 @@ import { EduPiSurfaceIcon } from "./EduPiSurfaceIcon";
 import { EduPiHomeLaunchpad } from "./EduPiHomeLaunchpad";
 import { EduPiHomeCommandCenter } from "./EduPiHomeCommandCenter";
 import { EduPiL5MorningDesk } from "./EduPiL5MorningDesk";
+import { EduPiL5ReadyInbox } from "./EduPiL5ReadyInbox";
 import { EduPiWeeklyDigestCard } from "./EduPiWeeklyDigestCard";
 import { EduPiWorkspaceBoard } from "./EduPiWorkspaceBoard";
 import { EduPiPlanMergeSuggestions } from "./EduPiPlanMergeSuggestions";
@@ -164,6 +165,17 @@ export function DashboardView({ data, context, kernelState, runningAgentCount, o
       onOpenFile={onOpenFile}
       onTaskDetail={onTaskDetail}
       onOpenWorkspace={() => onNavigate("workspace")}
+    />
+    <EduPiL5ReadyInbox
+      variant="dashboard"
+      open={true}
+      inbox={null}
+      onContinueInChat={(prompt) => onStartAgent(prompt, "replace")}
+      onOpenTask={(taskId) => {
+        const found = data.tasks.find((item) => item.id === taskId);
+        if (found) onTaskDetail(found);
+        else onNavigate("workspace");
+      }}
     />
     <EduPiL5MorningDesk onStartAgent={onStartAgent} onNavigate={onNavigate} />
     <EduPiWeeklyDigestCard />
