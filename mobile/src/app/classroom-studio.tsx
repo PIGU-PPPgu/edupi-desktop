@@ -9,10 +9,12 @@ import {
   pushClassroomMentorEvidenceToComments,
   recordClassroomMentorCheckin,
   setClassroomMentorRoles,
+  suggestGraphMentorPairsApi,
   syncClassroomMentorGroups,
   undoClassroomMentorCheckin,
   type ClassroomStudioRecord,
   type ClassroomStudiosResponse,
+  type GraphMentorPairProposal,
   type TypedStudioMap,
 } from '@/api';
 import type { IngestReflexResult } from '@/api/classroomStudios';
@@ -344,6 +346,47 @@ export default function ClassroomStudioScreen() {
     }
   };
 
+  const handlePreviewGraphMentorPairs = async (): Promise<GraphMentorPairProposal | null> => {
+    if (!workspaceId) return null;
+    try {
+      const res = await suggestGraphMentorPairsApi(workspaceId, {
+        className: activeClass || undefined,
+        apply: false,
+      });
+      triggerSuccessHaptic();
+      return res.proposal;
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '生成图谱智能结对方案失败', 'error');
+      return null;
+    }
+  };
+
+  const handleApplyGraphMentorPairs = async () => {
+    if (!workspaceId || mentorBusy) return;
+    setMentorBusy(true);
+    try {
+      const res = await suggestGraphMentorPairsApi(workspaceId, {
+        className: activeClass || undefined,
+        apply: true,
+      });
+      if (res.studio) {
+        handlePatchRecord(res.studio as ClassroomStudioRecord<MentorPairStudioState>);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['fused-student-graph', workspaceId] });
+      triggerSuccessHaptic();
+      showToast(
+        `已应用图谱智能结对（共 ${res.proposal.groups.length} 组，已避开 ${res.proposal.avoid_pairs_respected} 组冲突）`,
+        'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '应用智能结对方案失败', 'error');
+    } finally {
+      setMentorBusy(false);
+    }
+  };
+
   const hasAnyStudio = (studiosQuery.data?.studios?.length ?? 0) > 0;
 
   const wslhBridge = wslh.linked
@@ -555,6 +598,8 @@ export default function ClassroomStudioScreen() {
               onRecordCheckin={handleMentorCheckin}
               onUndoLog={handleMentorUndo}
               onPushToComments={handleMentorPushComments}
+              onPreviewGraphPairs={handlePreviewGraphMentorPairs}
+              onApplyGraphPairs={handleApplyGraphMentorPairs}
             />
           ) : activeTab === 'comments' ? (
             <CommentsStudioView

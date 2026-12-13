@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 
+import type { GraphMentorPairProposal } from '@/api';
 import type { MentorRubricItem } from '@/api/workspaceUiConfig';
 import { useTheme } from '@/theme';
 import {
@@ -44,6 +45,8 @@ interface MentorPairStudioViewProps {
   }) => Promise<void>;
   onUndoLog: (logId: string) => Promise<void>;
   onPushToComments: () => Promise<void>;
+  onPreviewGraphPairs?: () => Promise<GraphMentorPairProposal | null>;
+  onApplyGraphPairs?: () => Promise<void>;
 }
 
 function isoDaysAgo(days: number): string {
@@ -61,6 +64,8 @@ export function MentorPairStudioView({
   onRecordCheckin,
   onUndoLog,
   onPushToComments,
+  onPreviewGraphPairs,
+  onApplyGraphPairs,
 }: MentorPairStudioViewProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const pairs = useMemo(() => (Array.isArray(state?.pairs) ? state!.pairs : []), [state]);
@@ -75,6 +80,35 @@ export function MentorPairStudioView({
   const [topicNote, setTopicNote] = useState('');
   const [syncPoints, setSyncPoints] = useState(false);
   const [logFilterGroupOnly, setLogFilterGroupOnly] = useState(false);
+  const [graphProposal, setGraphProposal] = useState<GraphMentorPairProposal | null>(null);
+  const [proposalLoading, setProposalLoading] = useState(false);
+  const [showAllProposals, setShowAllProposals] = useState(false);
+
+  const handlePreviewGraphPairs = async () => {
+    if (!onPreviewGraphPairs || proposalLoading) return;
+    triggerLightHaptic();
+    setProposalLoading(true);
+    try {
+      const next = await onPreviewGraphPairs();
+      if (next) {
+        setGraphProposal(next);
+        setShowAllProposals(false);
+      }
+    } finally {
+      setProposalLoading(false);
+    }
+  };
+
+  const handleApplyGraphPairs = async () => {
+    if (!onApplyGraphPairs || proposalLoading) return;
+    setProposalLoading(true);
+    try {
+      await onApplyGraphPairs();
+      setGraphProposal(null);
+    } finally {
+      setProposalLoading(false);
+    }
+  };
 
   const activeGroup: MentorPairGroup | undefined = useMemo(
     () => pairs.find((p) => p.groupIndex === selectedGroupIdx) ?? pairs[0],
@@ -168,20 +202,120 @@ export function MentorPairStudioView({
     setTopicNote('');
   };
 
+  const renderGraphProposalCard = () => {
+    if (!graphProposal) return null;
+    const shownGroups = showAllProposals
+      ? graphProposal.groups
+      : graphProposal.groups.slice(0, 6);
+    return (
+      <Card variant="elevated" style={{ padding: spacing.md, gap: spacing.sm }}>
+        <View style={styles.rowBetween}>
+          <View style={styles.logTitleRow}>
+            <SymbolIcon name="sparkles" size={15} color={colors.accent} />
+            <Text style={[typography.headline, { color: colors.text }]}>
+              全班图谱智能师徒方案预览
+            </Text>
+          </View>
+          <Pressable onPress={() => setGraphProposal(null)} style={styles.textAction}>
+            <Text style={[typography.caption1, { color: colors.textMuted }]}>关闭</Text>
+          </Pressable>
+        </View>
+        <View style={styles.chipWrap}>
+          <Pill label={`共 ${graphProposal.groups.length} 组结对`} tone="accent" />
+          <Pill label={`已避开 ${graphProposal.avoid_pairs_respected} 组冲突组合`} tone="neutral" />
+          {graphProposal.complementary_matches > 0 ? (
+            <Pill label={`${graphProposal.complementary_matches} 组薄弱互补`} tone="neutral" />
+          ) : null}
+          {graphProposal.buddy_matches > 0 ? (
+            <Pill label={`${graphProposal.buddy_matches} 组延续互助搭档`} tone="neutral" />
+          ) : null}
+        </View>
+        {graphProposal.groups.length === 0 ? (
+          <Text style={[typography.caption1, { color: colors.textMuted }]}>
+            当前班级图谱人数不足，无法生成师徒结对方案。
+          </Text>
+        ) : (
+          <View style={{ gap: 6 }}>
+            {shownGroups.map((g) => (
+              <View
+                key={g.groupIndex}
+                style={[
+                  styles.proposalRow,
+                  {
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.separator,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                  {g.groupLabel}：师 {g.mentors.join('、')} ↔ 徒 {g.apprentices.join('、')}
+                </Text>
+                <Text style={[typography.caption2, { color: colors.textMuted }]}>{g.reason}</Text>
+              </View>
+            ))}
+            {graphProposal.groups.length > 6 ? (
+              <Pressable
+                onPress={() => setShowAllProposals((v) => !v)}
+                style={{ alignSelf: 'flex-start', paddingVertical: 2 }}>
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                  {showAllProposals
+                    ? '收起部分分组'
+                    : `展开查看全部 ${graphProposal.groups.length} 组`}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
+        <View style={styles.inlineBtns}>
+          <Button
+            title="取消"
+            variant="secondary"
+            size="sm"
+            onPress={() => setGraphProposal(null)}
+          />
+          <View style={{ flex: 1 }}>
+            <Button
+              title={proposalLoading ? '应用中…' : '一键应用此智能结对方案'}
+              icon="checkmark.circle.fill"
+              size="sm"
+              fullWidth
+              disabled={busy || proposalLoading || graphProposal.groups.length === 0}
+              onPress={() => void handleApplyGraphPairs()}
+            />
+          </View>
+        </View>
+      </Card>
+    );
+  };
+
   if (!state || pairs.length === 0) {
     return (
-      <Card style={{ padding: spacing.xl, alignItems: 'center', gap: spacing.md }}>
-        <SymbolIcon name="person.2" size={32} color={colors.accent} />
-        <Text style={[typography.headline, { color: colors.text }]}>尚未同步师徒小组</Text>
-        <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center' }]}>
-          直接复用「{className}」座位表分组，设置小师傅与小徒弟即可记录互助、提问与查作业。
-        </Text>
-        <Button
-          title={busy ? '同步中…' : '从座位表同步小组'}
-          onPress={() => void onSyncFromSeating()}
-          disabled={busy}
-        />
-      </Card>
+      <View style={{ gap: spacing.md }}>
+        {renderGraphProposalCard()}
+        <Card style={{ padding: spacing.xl, alignItems: 'center', gap: spacing.md }}>
+          <SymbolIcon name="person.2" size={32} color={colors.accent} />
+          <Text style={[typography.headline, { color: colors.text }]}>尚未同步师徒小组</Text>
+          <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center' }]}>
+            可直接按全班知识与关系图谱智能结对（自动避开冲突组合），或复用「{className}」座位表分组。
+          </Text>
+          <View style={styles.inlineBtns}>
+            {onPreviewGraphPairs ? (
+              <Button
+                title={proposalLoading ? '计算中…' : '图谱智能结对'}
+                icon="sparkles"
+                onPress={() => void handlePreviewGraphPairs()}
+                disabled={busy || proposalLoading}
+              />
+            ) : null}
+            <Button
+              title={busy ? '同步中…' : '从座位表同步小组'}
+              variant={onPreviewGraphPairs ? 'secondary' : 'primary'}
+              onPress={() => void onSyncFromSeating()}
+              disabled={busy || proposalLoading}
+            />
+          </View>
+        </Card>
+      </View>
     );
   }
 
@@ -196,6 +330,7 @@ export function MentorPairStudioView({
 
   return (
     <View style={{ gap: spacing.md }}>
+      {renderGraphProposalCard()}
       {/* Summary & Toolbar */}
       <Card style={{ padding: spacing.md, gap: spacing.sm }}>
         <View style={styles.rowBetween}>
@@ -205,10 +340,29 @@ export function MentorPairStudioView({
             </Text>
             <Text style={[typography.caption1, { color: colors.textDim }]}>
               累计 {logs.length} 条师徒记录
-              {state.syncedFromSeatingAt ? ` · 已同步座位分组` : ''}
+              {state.syncedFromSeatingAt ? ` · 已同步分组` : ''}
             </Text>
           </View>
           <View style={styles.inlineBtns}>
+            {onPreviewGraphPairs ? (
+              <Pressable
+                disabled={busy || proposalLoading}
+                onPress={() => void handlePreviewGraphPairs()}
+                style={[
+                  styles.smallBtn,
+                  {
+                    borderRadius: radii.pill,
+                    borderColor: colors.accent,
+                    backgroundColor: colors.accentSoft,
+                    opacity: busy || proposalLoading ? 0.55 : 1,
+                  },
+                ]}>
+                <SymbolIcon name="sparkles" size={12} color={colors.accent} />
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                  {proposalLoading ? '计算中…' : '图谱智能结对'}
+                </Text>
+              </Pressable>
+            ) : null}
             <Pressable
               disabled={busy}
               onPress={() => void onSyncFromSeating()}
@@ -226,12 +380,12 @@ export function MentorPairStudioView({
                 styles.smallBtn,
                 {
                   borderRadius: radii.pill,
-                  borderColor: colors.accent,
-                  backgroundColor: colors.accentSoft,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surfaceSoft,
                   opacity: busy || logs.length === 0 ? 0.5 : 1,
                 },
               ]}>
-              <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>写入评语证据</Text>
+              <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>写入评语证据</Text>
             </Pressable>
           </View>
         </View>
@@ -661,5 +815,11 @@ const styles = StyleSheet.create({
   undoBtn: {
     paddingHorizontal: 8,
     paddingVertical: 4,
+  },
+  proposalRow: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 3,
   },
 });

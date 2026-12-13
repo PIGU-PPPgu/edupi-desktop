@@ -2401,3 +2401,21 @@
   - **本地单测与静态检查**：Node `26/26` 通过（`m91-remediation-and-snap.test.mjs`、`m90-student-graph-fusion.test.mjs`、`m89-agent-proactive.test.mjs`、`ios-cloud-contract.test.mjs`、`reminder-native-ack.test.mjs`、`material-schedule-e2-client.test.mjs`、`jev-intent-preflight.test.mjs`）；42 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：42/42 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (78)` 通过三目标 plist（`EduPi.app`/`EduPiShare.appex`/`EduPiWidget.appex`）、`codesign --verify --deep --strict` 与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M92：小派主动提醒透明日记与免打扰可视化工作台 + 图谱驱动一键智能师徒结对（EduPi 1.0.0 Build 79，2026-12-14）
+
+- **状态**：**服务端全部变更已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 42/42 `.ts` 文件 SHA-256 一致、`RLS=80/80`、`client_errors_24h=0`）；本地 `29/29` Node 单元测试、42 个 Edge `.ts` 语法校验、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (79)` 已通过三目标版本校验、严格代码签名与包内符号验证，于 `2026-12-14 02:46:43 +0800` 上传成功、登记 `edupi.app_releases` 并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M92-A 云端提醒透明日记与图谱智能结对引擎（`student-graph-fusion.ts`、`student-remediation.ts`、`index.ts`）**：
+    - 挂载 `GET mode=proactive_transparency`（返回今日发声计数/上限 2 次、静默时段状态、最近 15 条小派自主巡检理由、免打扰名单、老师自定义提醒原则及生效中冷却项）与 `POST action=proactive_rule_mutate`（支持可视化增删提醒原则与屏蔽/恢复指定学生或事项）。
+    - 在 `student-graph-fusion.ts` 新增纯函数 `buildGraphDrivenMentorPairPlan`：按全班得分率与知识点掌握度拆分师傅/徒弟池，优先最大化「稳固带薄弱」知识点互补与延续既有 `buddy_pair` 关系，同时硬性保证零 `avoid_pair` / 紧张关系同组，并兼容奇数班级无冲突编组；顺带统一修复了融合图谱 `0..100` 百分制得分率在师徒匹配与个人处方中的百分比归一化逻辑。
+    - 挂载 `POST action=studio_suggest_mentor_pairs`（`apply=false` 预览方案、`apply=true` 保留原有打卡日志并落库 `classroom_studios.mentor_pair`）。
+  - **M92-B 手机端免打扰可视化工作台与一键智能结对（`l4AndSpace.ts`、`queries.ts`、`ReminderInboxSheet.tsx`、`MentorPairStudioView.tsx`、`classroom-studio.tsx`、`student/[id].tsx`、`app.json`、`releaseNotes.ts`）**：
+    - 升级 `ReminderInboxSheet.tsx` 为双标签页（「收件箱」与「静默日记与免打扰」），实时展示小派今日状态与每次巡检保持静默或发声的原因，支持输入一键屏蔽对象、点选或自定义提醒原则。
+    - 升级 `MentorPairStudioView.tsx` 与 `classroom-studio.tsx`，新增「图谱智能结对」预览卡片（展示组数、已避开冲突数、互补组数及每组匹配理由）并支持一键应用；升版至 `1.0.0 (79)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node `29/29` 通过（新增 `m92-proactive-ui-and-mentor.test.mjs`，含冲突对硬隔离、奇数班安全挂组、百分比防误算及规则读写往返校验）；42 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：42/42 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (79)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

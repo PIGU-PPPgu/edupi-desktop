@@ -796,3 +796,132 @@ export function gradePhotoToGraphApi(
     },
   });
 }
+
+// M92: Proactive Transparency Diary, Do-Not-Disturb Governance & Graph-Driven Smart Mentor Pairing
+
+export interface ProactiveMutedEntityRule {
+  target: string;
+  reason: string;
+  muted_at: string;
+  expires_at: string | null;
+}
+
+export interface ProactiveDecisionLogEntry {
+  at: string;
+  decision: 'stay_silent' | 'notify' | 'blocked_by_guardrail';
+  topic_key?: string | null;
+  title?: string | null;
+  reason: string;
+}
+
+export interface ProactiveTopicCooldownEntry {
+  topic_key: string;
+  entity_keys: string[];
+  last_notified_at: string;
+  cooldown_until: string;
+  muted_until: string | null;
+  last_title: string;
+}
+
+export interface ProactiveTransparencyResponse {
+  ok: true;
+  daily_date: string;
+  notified_today_count: number;
+  daily_max: number;
+  quiet_now: boolean;
+  quiet_hours_label: string;
+  last_checkin_at: string | null;
+  last_notified_at: string | null;
+  teacher_rules: string[];
+  muted_entities: ProactiveMutedEntityRule[];
+  recent_decisions: ProactiveDecisionLogEntry[];
+  active_cooldowns: ProactiveTopicCooldownEntry[];
+  external_send: false;
+}
+
+export interface ProactiveRuleMutateResponse {
+  ok: boolean;
+  teacher_rules?: string[];
+  muted_entities?: ProactiveMutedEntityRule[];
+  muted?: string;
+  expires_at?: string | null;
+}
+
+export interface GraphMentorPairGroupProposal {
+  groupIndex: number;
+  groupLabel: string;
+  members: string[];
+  mentors: string[];
+  apprentices: string[];
+  complementary_topics: string[];
+  reason: string;
+}
+
+export interface GraphMentorPairProposal {
+  class_name: string;
+  generated_at: string;
+  total_students: number;
+  avoid_pairs_respected: number;
+  complementary_matches: number;
+  buddy_matches: number;
+  unpaired_names: string[];
+  groups: GraphMentorPairGroupProposal[];
+}
+
+export interface SuggestMentorPairsResponse {
+  ok: true;
+  applied: boolean;
+  proposal: GraphMentorPairProposal;
+  studio?: unknown;
+  external_send: false;
+}
+
+export function fetchProactiveTransparency(
+  workspaceId: string,
+): Promise<ProactiveTransparencyResponse> {
+  return requestMobileEdge<ProactiveTransparencyResponse>({
+    method: 'GET',
+    workspaceId,
+    query: 'mode=proactive_transparency',
+  });
+}
+
+export function mutateProactiveRuleApi(
+  workspaceId: string,
+  payload: {
+    op: 'add_rule' | 'remove_rule' | 'mute_entity' | 'unmute_entity';
+    rule?: string;
+    target?: string;
+    reason?: string;
+    days?: number | null;
+  },
+): Promise<ProactiveRuleMutateResponse> {
+  return requestMobileEdge<ProactiveRuleMutateResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'proactive_rule_mutate',
+      op: payload.op,
+      ...(payload.rule ? { rule: payload.rule } : {}),
+      ...(payload.target ? { target: payload.target } : {}),
+      ...(payload.reason ? { reason: payload.reason } : {}),
+      ...(typeof payload.days === 'number' ? { days: payload.days } : {}),
+    },
+  });
+}
+
+export function suggestGraphMentorPairsApi(
+  workspaceId: string,
+  params?: { className?: string; apply?: boolean },
+): Promise<SuggestMentorPairsResponse> {
+  return requestMobileEdge<SuggestMentorPairsResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 30_000,
+    body: {
+      action: 'studio_suggest_mentor_pairs',
+      ...(params?.className ? { class_name: params.className } : {}),
+      apply: params?.apply === true,
+    },
+  });
+}

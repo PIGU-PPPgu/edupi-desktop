@@ -1588,3 +1588,241 @@ export function formatFusedGraphQueryResult(
     quiet_blindspot_sample: graph.coverage_radar.blindspot_students.slice(0, 6).map((s) => s.name),
   };
 }
+
+// ============================================================================
+// M92: Graph-Driven Conflict-Free Smart Mentor Pairing Engine
+// ============================================================================
+
+export interface GraphMentorPairGroupProposal {
+  groupIndex: number;
+  groupLabel: string;
+  members: string[];
+  mentors: string[];
+  apprentices: string[];
+  complementary_topics: string[];
+  reason: string;
+}
+
+export interface GraphMentorPairProposal {
+  class_name: string;
+  generated_at: string;
+  total_students: number;
+  avoid_pairs_respected: number;
+  complementary_matches: number;
+  buddy_matches: number;
+  unpaired_names: string[];
+  groups: GraphMentorPairGroupProposal[];
+}
+
+function makeUnorderedPairKey(a: string, b: string): string {
+  const x = a.trim();
+  const y = b.trim();
+  return x < y ? `${x}||${y}` : `${y}||${x}`;
+}
+
+/**
+ * Pure graph-driven 1-on-1 (or 1-on-2 for odd class sizes) mentor pairing planner.
+ * Guarantees ZERO `avoid_pair` / tense conflicts inside any suggested mentor group,
+ * maximizes complementary topic coverage (mentor solid vs apprentice weak/developing),
+ * and rewards existing supportive `buddy_pair` / `mentor_pair` bonds.
+ */
+export function buildGraphDrivenMentorPairPlan(
+  graph: FusedStudentGraphPayload,
+  options?: { className?: string },
+): GraphMentorPairProposal {
+  const className =
+    (options?.className && options.className !== "ALL" ? options.className : "") ||
+    (graph.class_filter && graph.class_filter !== "ALL" ? graph.class_filter : "") ||
+    graph.student_summaries[0]?.class_name ||
+    "当前班级";
+
+  const students = graph.student_summaries.filter((s) => Boolean(s.name?.trim()));
+  if (students.length < 2) {
+    return {
+      class_name: className,
+      generated_at: new Date().toISOString(),
+      total_students: students.length,
+      avoid_pairs_respected: 0,
+      complementary_matches: 0,
+      buddy_matches: 0,
+      unpaired_names: students.map((s) => s.name),
+      groups: [],
+    };
+  }
+
+  const avoidSet = new Set<string>();
+  const buddySet = new Set<string>();
+  for (const edge of graph.relationship_edges) {
+    if (!edge.student_a_name || !edge.student_b_name) continue;
+    const key = makeUnorderedPairKey(edge.student_a_name, edge.student_b_name);
+    if (edge.relation_kind === "avoid_pair" || edge.tone === "tense") {
+      avoidSet.add(key);
+    } else if (
+      edge.relation_kind === "buddy_pair" ||
+      edge.relation_kind === "mentor_pair" ||
+      edge.tone === "supportive"
+    ) {
+      buddySet.add(key);
+    }
+  }
+
+  const solidByStudent = new Map<string, Set<string>>();
+  const weakByStudent = new Map<string, Set<string>>();
+  const scoreAccumulator = new Map<string, { sum: number; count: number }>();
+
+  const toUnitRate = (v: number | null | undefined): number | null => {
+    if (typeof v !== "number" || !Number.isFinite(v)) return null;
+    if (v > 1) return Math.min(1, Math.max(0, v / 100));
+    if (v >= 0) return Math.min(1, v);
+    return null;
+  };
+
+  for (const k of graph.knowledge_items) {
+    if (k.mastery === "solid") {
+      if (!solidByStudent.has(k.student_id)) solidByStudent.set(k.student_id, new Set());
+      solidByStudent.get(k.student_id)!.add(k.topic);
+    } else {
+      if (!weakByStudent.has(k.student_id)) weakByStudent.set(k.student_id, new Set());
+      weakByStudent.get(k.student_id)!.add(k.topic);
+    }
+    const unitRate = toUnitRate(k.score_rate);
+    const inferred = unitRate ?? (k.mastery === "solid" ? 0.9 : k.mastery === "developing" ? 0.76 : 0.56);
+    const acc = scoreAccumulator.get(k.student_id) || { sum: 0, count: 0 };
+    acc.sum += inferred;
+    acc.count += 1;
+    scoreAccumulator.set(k.student_id, acc);
+  }
+
+  const ranked = students
+    .map((s) => {
+      const acc = scoreAccumulator.get(s.student_id);
+      const unitAvg = toUnitRate(s.avg_score_rate);
+      const strength =
+        unitAvg !== null
+          ? unitAvg
+          : acc && acc.count > 0
+            ? acc.sum / acc.count
+            : 0.72;
+      return {
+        student: s,
+        strength,
+        solid: solidByStudent.get(s.student_id) || new Set<string>(),
+        weak: weakByStudent.get(s.student_id) || new Set<string>(),
+      };
+    })
+    .sort((a, b) => {
+      if (b.strength !== a.strength) return b.strength - a.strength;
+      if (b.solid.size !== a.solid.size) return b.solid.size - a.solid.size;
+      return a.student.name.localeCompare(b.student.name, "zh-Hans-CN");
+    });
+
+  const mentorCount = Math.floor(ranked.length / 2);
+  const mentorPool = ranked.slice(0, mentorCount);
+  const apprenticePool = ranked.slice(mentorCount).reverse(); // weakest apprentices choose first so they get best match
+
+  const usedMentorIds = new Set<string>();
+  const pairedGroups: GraphMentorPairGroupProposal[] = [];
+  const unpaired: typeof ranked = [];
+  let avoidBlockedCount = 0;
+  let complementaryMatches = 0;
+  let buddyMatches = 0;
+
+  for (const app of apprenticePool) {
+    let bestMentor: (typeof mentorPool)[number] | null = null;
+    let bestScore = -Infinity;
+    let bestTopics: string[] = [];
+    let bestIsBuddy = false;
+
+    for (const men of mentorPool) {
+      if (usedMentorIds.has(men.student.student_id)) continue;
+      const pairKey = makeUnorderedPairKey(men.student.name, app.student.name);
+      if (avoidSet.has(pairKey)) {
+        avoidBlockedCount += 1;
+        continue;
+      }
+
+      const compTopics: string[] = [];
+      for (const topic of app.weak) {
+        if (men.solid.has(topic)) compTopics.push(topic);
+      }
+      const isBuddy = buddySet.has(pairKey);
+      const score =
+        compTopics.length * 35 +
+        (isBuddy ? 22 : 0) +
+        Math.max(0, men.strength - app.strength) * 18;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestMentor = men;
+        bestTopics = compTopics.slice(0, 3);
+        bestIsBuddy = isBuddy;
+      }
+    }
+
+    if (!bestMentor) {
+      unpaired.push(app);
+      continue;
+    }
+
+    usedMentorIds.add(bestMentor.student.student_id);
+    if (bestTopics.length > 0) complementaryMatches += 1;
+    if (bestIsBuddy) buddyMatches += 1;
+
+    const reasons: string[] = [];
+    if (bestTopics.length > 0) {
+      reasons.push(`在「${bestTopics.slice(0, 2).join("、")}」形成稳固带薄弱互补`);
+    } else if (bestMentor.strength - app.strength >= 0.08) {
+      reasons.push(
+        `学科均分阶梯匹配（${Math.round(bestMentor.strength * 100)}% 带 ${Math.round(app.strength * 100)}%）`,
+      );
+    } else {
+      reasons.push("均衡互助、同频复讲");
+    }
+    if (bestIsBuddy) reasons.push("延续既有互助搭档关系");
+
+    const idx = pairedGroups.length;
+    pairedGroups.push({
+      groupIndex: idx,
+      groupLabel: `第 ${idx + 1} 组`,
+      members: [bestMentor.student.name, app.student.name],
+      mentors: [bestMentor.student.name],
+      apprentices: [app.student.name],
+      complementary_topics: bestTopics,
+      reason: reasons.join("；"),
+    });
+  }
+
+  // Handle any extra odd student (or apprentice left over due to avoid constraints) by attaching to a conflict-free group
+  const stillUnpaired: string[] = [];
+  for (const extra of unpaired) {
+    let attached = false;
+    for (const grp of pairedGroups) {
+      if (grp.members.length >= 3) continue;
+      const conflicts = grp.members.some((m) =>
+        avoidSet.has(makeUnorderedPairKey(m, extra.student.name)),
+      );
+      if (conflicts) {
+        avoidBlockedCount += 1;
+        continue;
+      }
+      grp.members.push(extra.student.name);
+      grp.apprentices.push(extra.student.name);
+      attached = true;
+      break;
+    }
+    if (!attached) {
+      stillUnpaired.push(extra.student.name);
+    }
+  }
+
+  return {
+    class_name: className,
+    generated_at: new Date().toISOString(),
+    total_students: students.length,
+    avoid_pairs_respected: avoidSet.size,
+    complementary_matches: complementaryMatches,
+    buddy_matches: buddyMatches,
+    unpaired_names: stillUnpaired,
+    groups: pairedGroups,
+  };
+}

@@ -29,8 +29,10 @@ import {
   fetchDocumentTemplates,
   fetchEducationFacts,
   fetchFusedStudentGraph,
+  fetchProactiveTransparency,
   fetchStudentRemediation,
   gradePhotoToGraphApi,
+  mutateProactiveRuleApi,
   fetchHarnessState,
   fetchL4Cockpit,
   fetchMaterialsList,
@@ -1009,6 +1011,41 @@ export function useGradePhotoToGraphMutation() {
         queryClient.invalidateQueries({ queryKey: ['student-events', workspaceId] }),
         queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) }),
       ]);
+    },
+  });
+}
+
+export function useProactiveTransparencyQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: ['proactive-transparency', workspaceId] as const,
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchProactiveTransparency(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 20_000,
+    retry: false,
+  });
+}
+
+export function useProactiveRuleMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      op: 'add_rule' | 'remove_rule' | 'mute_entity' | 'unmute_entity';
+      rule?: string;
+      target?: string;
+      reason?: string;
+      days?: number | null;
+    }) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return mutateProactiveRuleApi(workspaceId, payload);
+    },
+    onSuccess: async () => {
+      if (!workspaceId) return;
+      await queryClient.invalidateQueries({ queryKey: ['proactive-transparency', workspaceId] });
     },
   });
 }
