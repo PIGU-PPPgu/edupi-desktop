@@ -452,14 +452,6 @@ export class AgentSessionWrapper {
     notifyRunningChange();
   }
 
-  isEduPiEducationSession(): boolean {
-    return (
-      !this.forceEmptySystemPrompt &&
-      !this.isPrivateWorkflowChild() &&
-      normalizeRpcCwd(this.cwd) === EDUPI_ROOT
-    );
-  }
-
   setForceEmptySystemPrompt(force: boolean): void {
     this.forceEmptySystemPrompt = force;
     this.toolMode.disabled = force;
