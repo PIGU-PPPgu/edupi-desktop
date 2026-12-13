@@ -1058,7 +1058,7 @@ export default function StudentDossierScreen() {
                               key={`${t.subject}-${t.topic}`}
                               label={
                                 t.score_rate !== null
-                                  ? `${t.topic} · ${Math.round(t.score_rate * 100)}%`
+                                  ? `${t.topic} · ${t.score_rate > 1 ? Math.round(t.score_rate) : Math.round(t.score_rate * 100)}%`
                                   : t.topic
                               }
                               tone="accent"

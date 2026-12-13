@@ -140,6 +140,7 @@ export function buildStudentRemediationPrescription(
   }>();
 
   for (const item of stuKnowledge) {
+    const normalizedRate = normalizeScoreRate(item.score_rate);
     const topicKey = `${item.subject || "综合"}::${item.topic.trim()}`;
     const existing = byTopic.get(topicKey);
     if (!existing) {
@@ -147,7 +148,7 @@ export function buildStudentRemediationPrescription(
         topic: item.topic.trim(),
         subject: (item.subject || "综合").trim(),
         mastery: item.mastery,
-        score_rate: item.score_rate,
+        score_rate: normalizedRate,
         summary: item.summary.trim(),
         sources: new Set([item.source_label]),
         latest_date: item.date,
@@ -159,10 +160,10 @@ export function buildStudentRemediationPrescription(
       existing.mastery = item.mastery;
     }
     if (
-      item.score_rate !== null &&
-      (existing.score_rate === null || item.score_rate < existing.score_rate)
+      normalizedRate !== null &&
+      (existing.score_rate === null || normalizedRate < existing.score_rate)
     ) {
-      existing.score_rate = item.score_rate;
+      existing.score_rate = normalizedRate;
     }
     if (item.date && (!existing.latest_date || item.date > existing.latest_date)) {
       existing.latest_date = item.date;
@@ -284,27 +285,27 @@ export function buildStudentRemediationPrescription(
     }
   }
 
+  const stuAvgRate = normalizeScoreRate(stu.avg_score_rate);
   const urgencyLevel: "high" | "medium" | "steady" =
-    weakTopics.length >= 2 || (stu.avg_score_rate !== null && stu.avg_score_rate < 0.65)
+    weakTopics.length >= 2 || (stuAvgRate !== null && stuAvgRate < 0.65)
       ? "high"
-      : weakTopics.length === 1 || (stu.avg_score_rate !== null && stu.avg_score_rate < 0.8)
+      : weakTopics.length === 1 || (stuAvgRate !== null && stuAvgRate < 0.8)
         ? "medium"
         : "steady";
 
   const focusTopics = weakTopics.length > 0 ? weakTopics : developingTopics;
-  const focusNames = focusTopics.slice(0, 3).map((t) => t.topic);
   const subjectHint = focusTopics[0]?.subject || solidTopics[0]?.subject || "学科";
 
   const diagnosisHeadline =
     weakTopics.length > 0
       ? `近期在「${weakTopics.slice(0, 2).map((t) => t.topic).join("、")}」存在失分缺口${
-          stu.avg_score_rate !== null ? `（近期均分率 ${Math.round(stu.avg_score_rate * 100)}%）` : ""
+          stuAvgRate !== null ? `（近期均分率 ${Math.round(stuAvgRate * 100)}%）` : ""
         }，建议用 10 分钟基础过关单集中复测。`
       : developingTopics.length > 0
         ? `基础掌握较稳，可在「${developingTopics[0].topic}」做少量变式提速练习。`
         : stu.knowledge_count > 0
           ? `近期各知识点掌握稳固${
-              stu.avg_score_rate !== null ? `（均分率 ${Math.round(stu.avg_score_rate * 100)}%）` : ""
+              stuAvgRate !== null ? `（均分率 ${Math.round(stuAvgRate * 100)}%）` : ""
             }，保持常规巩固或担任小组小老师复讲。`
           : `目前图谱记录还较少，建议拍一张近期作业或随堂补一句观察，系统即可自动生成精准诊断。`;
 
@@ -365,7 +366,7 @@ export function buildStudentRemediationPrescription(
     class_name: stu.class_name,
     generated_at: new Date().toISOString(),
     urgency_level: urgencyLevel,
-    avg_score_rate: stu.avg_score_rate,
+    avg_score_rate: stuAvgRate,
     diagnosis_headline: diagnosisHeadline,
     weak_topics: weakTopics,
     developing_topics: developingTopics,

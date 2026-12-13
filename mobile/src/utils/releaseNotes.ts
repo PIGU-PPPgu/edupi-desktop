@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 78;
+  return 79;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 79,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '小派主动提醒透明日记与免打扰面板，新增全班图谱一键智能师徒结对',
+    summary:
+      '打开右上角提醒收件箱可切换至「静默日记与免打扰」标签页，清晰查看小派今日发声次数、每次自主巡检为什么选择安静或提醒，并随时点选增删免打扰对象与提醒原则；在班级师徒结对工作台新增「图谱智能结对」，自动融合全班得分率、薄弱知识点与排座避让规则一键推荐互助方案。',
+    highlights: [
+      {
+        icon: 'bell.slash',
+        title: '小派主动巡检透明日记与可视化免打扰控制',
+        desc: '展示每日上限 2 次计数、静默时段状态与最近巡检理由，支持一键屏蔽指定学生或事项，也可点选预设或自定义提醒原则让小派长期遵守。',
+      },
+      {
+        icon: 'person.2.wave.2.fill',
+        title: '基于全班融合图谱的一键智能师徒结对',
+        desc: '自动识别知识点稳固与薄弱互补组合、延续既有互助搭档，同时严格避开排座避让及紧张关系组合，支持预览理由后再一键应用。',
+      },
+      {
+        icon: 'sparkles',
+        title: '云端规则变更与师徒落库实时同步图谱',
+        desc: '应用新的智能师徒方案后保留原有打卡历史，同时自动回流至全班关系图谱，形成学情与互助的持续更新。',
+      },
+    ],
+  },
   {
     build_number: 78,
     version: '1.0.0',

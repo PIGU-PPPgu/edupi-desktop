@@ -220,12 +220,16 @@ import {
   saveClassroomTeacherProfileMeta,
 } from "./classroom-adaptive.ts";
 import {
+  PROACTIVE_DAILY_MAX_NOTIFICATIONS,
   getProactiveBeijingParts,
   isExplicitUserScheduledReminder,
   isProactiveQuietWindow,
+  readProactiveAgentState,
   recordProactiveFeedbackOutcome,
+  updateProactiveTeacherPreferences,
 } from "./agent-proactive-engine.ts";
 import {
+  buildGraphDrivenMentorPairPlan,
   extractPassiveGraphRecordsFromText,
   loadFusedStudentGraphFromDb,
   persistPassiveGraphExtractions,
@@ -3635,6 +3639,35 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, prescription, external_send: false });
   }
 
+  if (mode === "proactive_transparency") {
+    const nowMs = Date.now();
+    const bj = getProactiveBeijingParts(nowMs);
+    const state = await readProactiveAgentState(context.adminDb, context.workspaceId, nowMs);
+    const activeCooldowns = Object.values(state.topic_cooldowns || {})
+      .filter((entry) => {
+        const coolActive = entry.cooldown_until && entry.cooldown_until > bj.nowIso;
+        const muteActive = entry.muted_until && entry.muted_until > bj.nowIso;
+        return Boolean(coolActive || muteActive);
+      })
+      .sort((a, b) => (b.last_notified_at || "").localeCompare(a.last_notified_at || ""))
+      .slice(0, 12);
+    return json({
+      ok: true,
+      daily_date: state.daily_date,
+      notified_today_count: state.notified_today_count,
+      daily_max: PROACTIVE_DAILY_MAX_NOTIFICATIONS,
+      quiet_now: isProactiveQuietWindow(bj),
+      quiet_hours_label: "21:30–07:30 及周末自动静默",
+      last_checkin_at: state.last_checkin_at,
+      last_notified_at: state.last_notified_at,
+      teacher_rules: state.teacher_rules,
+      muted_entities: state.muted_entities,
+      recent_decisions: state.recent_decisions.slice(0, 15),
+      active_cooldowns: activeCooldowns,
+      external_send: false,
+    });
+  }
+
   if (mode === "teaching_notes") {
     const { data, error } = await context.adminDb
       .from("memories")
@@ -6350,6 +6383,101 @@ async function handlePost(request: Request): Promise<Response> {
       cloudCfg,
     });
     return json(result);
+  }
+
+  if (action === "proactive_rule_mutate") {
+    const rawOp = text(body.op, 32);
+    const allowedOps = new Set(["add_rule", "remove_rule", "mute_entity", "unmute_entity"]);
+    if (!allowedOps.has(rawOp)) {
+      throw new ApiError(400, "invalid_request", "不支持的提醒偏好操作");
+    }
+    const out = await updateProactiveTeacherPreferences({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      op: rawOp as "add_rule" | "remove_rule" | "mute_entity" | "unmute_entity",
+      rule: text(body.rule, 180) || undefined,
+      target: text(body.target, 80) || undefined,
+      reason: text(body.reason, 140) || undefined,
+      days: typeof body.days === "number" && Number.isFinite(body.days) ? body.days : null,
+    });
+    if (!out.ok) {
+      throw new ApiError(400, "invalid_request", String(out.error || "更新提醒偏好失败"));
+    }
+    return json({ ...out, external_send: false });
+  }
+
+  if (action === "studio_suggest_mentor_pairs") {
+    const classFilter = text(body.class_name, 60) || "ALL";
+    const apply = body.apply === true;
+    const fused = await loadFusedStudentGraphFromDb({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      classFilter,
+    });
+    const proposal = buildGraphDrivenMentorPairPlan(fused, {
+      className: classFilter !== "ALL" ? classFilter : undefined,
+    });
+    if (!apply) {
+      return json({ ok: true, applied: false, proposal, external_send: false });
+    }
+    if (proposal.groups.length === 0) {
+      throw new ApiError(400, "insufficient_students", "当前班级图谱不足 2 位学生，无法生成结对方案");
+    }
+    const targetClass = proposal.class_name;
+    const { data: existingRow } = await context.adminDb
+      .from("classroom_studios")
+      .select("studio_id, revision, state_json")
+      .eq("workspace_id", context.workspaceId)
+      .eq("class_name", targetClass)
+      .eq("kind", "mentor_pair")
+      .maybeSingle();
+    const existingLogs =
+      existingRow?.state_json &&
+      typeof existingRow.state_json === "object" &&
+      Array.isArray((existingRow.state_json as Record<string, unknown>).logs)
+        ? (existingRow.state_json as Record<string, unknown>).logs
+        : [];
+    const nextState = {
+      className: targetClass,
+      version: 1,
+      syncedFromSeatingAt: new Date().toISOString(),
+      pairs: proposal.groups.map((g) => ({
+        groupIndex: g.groupIndex,
+        groupLabel: g.groupLabel,
+        members: g.members,
+        mentors: g.mentors,
+        apprentices: g.apprentices,
+      })),
+      logs: existingLogs,
+    };
+    const nextRev = existingRow ? Number(existingRow.revision || 1) + 1 : 1;
+    const studioId =
+      (existingRow?.studio_id as string | undefined) ||
+      `studio-mentor-${stableGraphHash(`${context.workspaceId}|${targetClass}`).slice(0, 10)}`;
+    const { data: saved, error: saveErr } = await context.adminDb
+      .from("classroom_studios")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          studio_id: studioId,
+          class_name: targetClass,
+          kind: "mentor_pair",
+          schema_version: 1,
+          revision: nextRev,
+          source: "graph_smart_pair",
+          snapshot_as_of: getProactiveBeijingParts().isoDate,
+          state_json: nextState,
+          updated_by: context.user.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "workspace_id,class_name,kind" },
+      )
+      .select("studio_id, class_name, kind, schema_version, revision, source, snapshot_as_of, state_json, updated_at")
+      .single();
+    if (saveErr) {
+      throw new ApiError(500, "db_error", `应用图谱智能师徒结对失败：${saveErr.message}`);
+    }
+    return json({ ok: true, applied: true, proposal, studio: saved, external_send: false });
   }
 
   if (action === "update_student_profile") {

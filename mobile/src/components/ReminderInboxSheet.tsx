@@ -1,19 +1,24 @@
 import * as Notifications from 'expo-notifications';
 import { type Href, useRouter } from 'expo-router';
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
   useAckAllRemindersMutation,
   useAckReminderMutation,
   useDeleteReminderMutation,
+  useProactiveRuleMutation,
+  useProactiveTransparencyQuery,
   useRemindersQuery,
 } from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
+  Button,
+  Card,
   EmptyState,
   ListFoldFooter,
   Pill,
+  SegmentedControl,
   Sheet,
   SkeletonCard,
   SwipeableRow,
@@ -30,12 +35,38 @@ interface ReminderInboxSheetProps {
   onClose: () => void;
 }
 
+const PRESET_PROACTIVE_RULES = [
+  '周末与节假日保持静默，不发常规提醒',
+  '只在出现新的截止任务或近期考试变动时提醒',
+  '学生常规日常表现无需推送，留待我主动查看',
+] as const;
+
+function formatDecisionTime(iso: string | null | undefined): string {
+  if (!iso) return '尚未巡检';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(5, 16).replace('T', ' ');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${mi}`;
+  } catch {
+    return iso.slice(5, 16);
+  }
+}
+
 export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps) {
-  const { colors, spacing, typography } = useTheme();
+  const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
+  const [activeTab, setActiveTab] = useState<'inbox' | 'diary'>('inbox');
   const [showHandled, setShowHandled] = useState(false);
+  const [muteInput, setMuteInput] = useState('');
+  const [ruleInput, setRuleInput] = useState('');
   const remindersQuery = useRemindersQuery(visible);
+  const transparencyQuery = useProactiveTransparencyQuery(visible && activeTab === 'diary');
+  const proactiveRuleMutation = useProactiveRuleMutation();
   const ackMutation = useAckReminderMutation();
   const ackAllMutation = useAckAllRemindersMutation();
   const deleteMutation = useDeleteReminderMutation();
@@ -110,14 +141,320 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
     }
   };
 
+  const handleAddMuteTarget = async () => {
+    const clean = muteInput.trim();
+    if (!clean) return;
+    try {
+      await proactiveRuleMutation.mutateAsync({
+        op: 'mute_entity',
+        target: clean,
+        reason: '老师在免打扰面板中手动屏蔽',
+      });
+      setMuteInput('');
+      triggerSuccessHaptic();
+      showToast(`已将「${clean}」加入免打扰名单`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '添加免打扰失败', 'error');
+    }
+  };
+
+  const handleUnmuteTarget = async (target: string) => {
+    try {
+      await proactiveRuleMutation.mutateAsync({ op: 'unmute_entity', target });
+      triggerLightHaptic();
+      showToast(`已恢复对「${target}」的关注`, 'info');
+    } catch {
+      showToast('取消免打扰失败', 'error');
+    }
+  };
+
+  const handleAddProactiveRule = async (ruleText: string) => {
+    const clean = ruleText.trim();
+    if (!clean) return;
+    try {
+      await proactiveRuleMutation.mutateAsync({ op: 'add_rule', rule: clean });
+      setRuleInput('');
+      triggerSuccessHaptic();
+      showToast('已保存提醒规则，小派巡检将严格遵守', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '保存规则失败', 'error');
+    }
+  };
+
+  const handleRemoveProactiveRule = async (ruleText: string) => {
+    try {
+      await proactiveRuleMutation.mutateAsync({ op: 'remove_rule', rule: ruleText });
+      triggerLightHaptic();
+      showToast('已移除该条提醒规则', 'info');
+    } catch {
+      showToast('移除规则失败', 'error');
+    }
+  };
+
+  const diary = transparencyQuery.data;
+
   return (
     <Sheet
       visible={visible}
-      title="提醒收件箱"
+      title="提醒与免打扰中心"
       onClose={onClose}
-      trailingLabel={pending.length > 0 ? '全部已读' : '刷新'}
-      onTrailingPress={() => (pending.length > 0 ? void handleAckAll() : void remindersQuery.refetch())}>
-      {remindersQuery.isLoading ? (
+      trailingLabel={
+        activeTab === 'diary'
+          ? '刷新'
+          : pending.length > 0
+            ? '全部已读'
+            : '刷新'
+      }
+      onTrailingPress={() => {
+        if (activeTab === 'diary') {
+          void transparencyQuery.refetch();
+        } else if (pending.length > 0) {
+          void handleAckAll();
+        } else {
+          void remindersQuery.refetch();
+        }
+      }}>
+      <View style={{ gap: spacing.md }}>
+        <SegmentedControl
+          value={activeTab}
+          onChange={(next) => {
+            triggerLightHaptic();
+            setActiveTab(next as 'inbox' | 'diary');
+          }}
+          options={[
+            { value: 'inbox', label: pending.length > 0 ? `收件箱 (${pending.length})` : '收件箱' },
+            { value: 'diary', label: '静默日记与免打扰' },
+          ]}
+        />
+
+        {activeTab === 'diary' ? (
+          transparencyQuery.isLoading ? (
+            <View style={{ gap: spacing.sm }}>
+              <SkeletonCard lines={2} />
+              <SkeletonCard lines={3} />
+            </View>
+          ) : (
+            <View style={{ gap: spacing.md }}>
+              {/* Status overview card */}
+              <Card variant="soft" padding="sm">
+                <View style={{ gap: 6 }}>
+                  <View style={styles.rowHeader}>
+                    <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                      小派主动巡检状态
+                    </Text>
+                    <Pill
+                      label={diary?.quiet_now ? '当前静默时段' : '正常低打扰巡检'}
+                      tone={diary?.quiet_now ? 'neutral' : 'accent'}
+                    />
+                  </View>
+                  <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+                    今日主动发声 {diary?.notified_today_count ?? 0} / {diary?.daily_max ?? 2} 次 ·{' '}
+                    {diary?.quiet_hours_label || '21:30–07:30 及周末自动静默'}
+                  </Text>
+                  <Text style={[typography.caption2, { color: colors.textDim }]}>
+                    最近一次自主巡检：{formatDecisionTime(diary?.last_checkin_at)}
+                  </Text>
+                </View>
+              </Card>
+
+              {/* Muted Entities Governance */}
+              <View style={{ gap: 8 }}>
+                <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+                  免打扰名单（不再重复推送对应学生或事项）
+                </Text>
+                <View style={styles.inlineInputRow}>
+                  <TextInput
+                    value={muteInput}
+                    onChangeText={setMuteInput}
+                    placeholder="输入学生姓名或事项关键词"
+                    placeholderTextColor={colors.textDim}
+                    style={[
+                      typography.footnote,
+                      styles.compactInput,
+                      {
+                        color: colors.text,
+                        backgroundColor: colors.surfaceSoft,
+                        borderColor: colors.border,
+                        borderRadius: radii.md,
+                      },
+                    ]}
+                  />
+                  <Button
+                    title="屏蔽"
+                    size="sm"
+                    disabled={!muteInput.trim() || proactiveRuleMutation.isPending}
+                    onPress={() => void handleAddMuteTarget()}
+                  />
+                </View>
+                {(diary?.muted_entities ?? []).length > 0 ? (
+                  <View style={styles.chipWrap}>
+                    {(diary?.muted_entities ?? []).map((item) => (
+                      <Pressable
+                        key={`${item.target}-${item.muted_at}`}
+                        accessibilityRole="button"
+                        onPress={() => void handleUnmuteTarget(item.target)}
+                        style={[
+                          styles.ruleChip,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.border,
+                            borderRadius: radii.pill,
+                          },
+                        ]}>
+                        <Text style={[typography.caption1, { color: colors.text }]}>
+                          {item.target}
+                        </Text>
+                        <SymbolIcon name="xmark.circle.fill" size={13} color={colors.textDim} />
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : (
+                  <Text style={[typography.caption2, { color: colors.textDim }]}>
+                    当前无手动免打扰对象，可在上方添加或在聊天中直接告诉小派。
+                  </Text>
+                )}
+              </View>
+
+              {/* Teacher Proactive Rules */}
+              <View style={{ gap: 8 }}>
+                <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+                  我的提醒原则（小派每次巡检都会优先遵循）
+                </Text>
+                <View style={styles.chipWrap}>
+                  {PRESET_PROACTIVE_RULES.map((preset) => {
+                    const already = (diary?.teacher_rules ?? []).includes(preset);
+                    return (
+                      <Pressable
+                        key={preset}
+                        accessibilityRole="button"
+                        disabled={already || proactiveRuleMutation.isPending}
+                        onPress={() => void handleAddProactiveRule(preset)}
+                        style={[
+                          styles.ruleChip,
+                          {
+                            backgroundColor: already ? colors.accentSoft : colors.surfaceSoft,
+                            borderColor: already ? colors.accent : colors.separator,
+                            borderRadius: radii.pill,
+                          },
+                        ]}>
+                        <SymbolIcon
+                          name={already ? 'checkmark' : 'plus'}
+                          size={11}
+                          color={already ? colors.accent : colors.textMuted}
+                        />
+                        <Text
+                          style={[
+                            typography.caption2,
+                            { color: already ? colors.accent : colors.textMuted },
+                          ]}>
+                          {preset}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <View style={styles.inlineInputRow}>
+                  <TextInput
+                    value={ruleInput}
+                    onChangeText={setRuleInput}
+                    placeholder="添加自定义规则（如：只提醒我高优先级作业）"
+                    placeholderTextColor={colors.textDim}
+                    style={[
+                      typography.footnote,
+                      styles.compactInput,
+                      {
+                        color: colors.text,
+                        backgroundColor: colors.surfaceSoft,
+                        borderColor: colors.border,
+                        borderRadius: radii.md,
+                      },
+                    ]}
+                  />
+                  <Button
+                    title="添加"
+                    size="sm"
+                    variant="secondary"
+                    disabled={!ruleInput.trim() || proactiveRuleMutation.isPending}
+                    onPress={() => void handleAddProactiveRule(ruleInput)}
+                  />
+                </View>
+                {(diary?.teacher_rules ?? []).length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    {(diary?.teacher_rules ?? []).map((rule) => (
+                      <View
+                        key={rule}
+                        style={[
+                          styles.ruleRow,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.separator,
+                            borderRadius: radii.md,
+                          },
+                        ]}>
+                        <Text style={[typography.caption1, { color: colors.text, flex: 1 }]}>
+                          {rule}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          hitSlop={8}
+                          onPress={() => void handleRemoveProactiveRule(rule)}>
+                          <SymbolIcon name="trash" size={13} color={colors.textDim} />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+
+              {/* Transparent Agent Decision Diary */}
+              <View style={{ gap: 8 }}>
+                <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+                  小派近期巡检透明日记（为什么保持静默 / 为什么提醒）
+                </Text>
+                {(diary?.recent_decisions ?? []).length === 0 ? (
+                  <Text style={[typography.caption2, { color: colors.textDim }]}>
+                    暂无巡检决策记录，下一次巡检后会自动显示在此处。
+                  </Text>
+                ) : (
+                  <View style={{ gap: 6 }}>
+                    {(diary?.recent_decisions ?? []).slice(0, 10).map((entry, idx) => (
+                      <View
+                        key={`${entry.at}-${idx}`}
+                        style={[
+                          styles.diaryRow,
+                          { borderBottomColor: colors.separator },
+                        ]}>
+                        <View style={styles.rowHeader}>
+                          <Pill
+                            label={
+                              entry.decision === 'notify'
+                                ? '发出提醒'
+                                : entry.decision === 'blocked_by_guardrail'
+                                  ? '冷却/静默拦截'
+                                  : '选择保持静默'
+                            }
+                            tone={entry.decision === 'notify' ? 'accent' : 'neutral'}
+                          />
+                          <Text style={[typography.caption2, { color: colors.textDim }]}>
+                            {formatDecisionTime(entry.at)}
+                          </Text>
+                        </View>
+                        {entry.title ? (
+                          <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                            {entry.title}
+                          </Text>
+                        ) : null}
+                        <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 17 }]}>
+                          {entry.reason}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
+            </View>
+          )
+        ) : remindersQuery.isLoading ? (
         <View style={{ gap: spacing.sm }}>
           <SkeletonCard lines={2} />
           <SkeletonCard lines={2} />
@@ -311,6 +648,7 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
           ) : null}
         </View>
       )}
+      </View>
     </Sheet>
   );
 }
@@ -351,5 +689,43 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  inlineInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  compactInput: {
+    flex: 1,
+    minHeight: 38,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  chipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  ruleChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  ruleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  diaryRow: {
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 4,
   },
 });
