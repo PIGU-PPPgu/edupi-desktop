@@ -1340,17 +1340,21 @@ test("Codex PR #593 regressions: isolates cloud routes from local L5 store, allo
     "l5-desk route must fail closed and require explicit local workspace scope before emitting feedback"
   );
 
-  // 2. P2: Failed background auto-task commits must clear in-flight guard and NOT permanently mark as committed
+  // 2. P2: Failed background auto-task commits and failed artifact links must both retry cleanly
   const routeSrc = fs.readFileSync(path.join(process.cwd(), "app/api/edupi/l5-engine/route.ts"), "utf8");
   assert.ok(
-    routeSrc.includes("BACKGROUND_AUTO_COMMITTING_RUN_IDS"),
-    "l5-engine route must track in-flight background commits separately from committed runs"
+    routeSrc.includes("BACKGROUND_AUTO_COMMITTING_RUN_IDS") &&
+      routeSrc.includes("BACKGROUND_AUTO_TASK_CREATED_RUN_IDS") &&
+      routeSrc.includes("BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN"),
+    "l5-engine route must track in-flight, task-created, and artifact-linked phases separately"
   );
   const issueIdx = routeSrc.indexOf("await issueTaskBoardCommand(command");
-  const commitAddIdx = routeSrc.indexOf("BACKGROUND_AUTO_COMMITTED_RUN_IDS.add(autoRunId)");
+  const regIdx = routeSrc.indexOf("const artifactReg = await registerApprovedL5TaskArtifacts(", issueIdx);
+  const warnCheckIdx = routeSrc.indexOf("if (artifactReg.warnings.length === 0)", regIdx);
+  const commitAddIdx = routeSrc.indexOf("rememberBoundedRunId(BACKGROUND_AUTO_COMMITTED_RUN_IDS, autoRunId)", warnCheckIdx);
   assert.ok(
-    issueIdx > 0 && commitAddIdx > issueIdx,
-    "BACKGROUND_AUTO_COMMITTED_RUN_IDS.add must occur only AFTER issueTaskBoardCommand succeeds"
+    issueIdx > 0 && regIdx > issueIdx && warnCheckIdx > regIdx && commitAddIdx > warnCheckIdx,
+    "BACKGROUND_AUTO_COMMITTED_RUN_IDS must only be set AFTER both issueTaskBoardCommand and registerApprovedL5TaskArtifacts succeed with zero warnings"
   );
   assert.ok(
     routeSrc.includes("BACKGROUND_AUTO_COMMITTING_RUN_IDS.delete(autoRunId)"),

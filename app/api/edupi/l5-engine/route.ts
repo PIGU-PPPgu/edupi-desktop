@@ -440,11 +440,53 @@ function allowedReadyPacksDirForCurrentConfig(): string | null {
 const LOCAL_CATCHUP_COOLDOWN_MS = 15 * 60_000;
 let lastLocalCatchupAtMs = 0;
 
-// Bounded in-process set preventing repeated task-board commands for background auto_task_low_risk runs.
-// `issueTaskBoardCommand` also carries deterministic `create-${clientUuid}` idempotency across restarts.
+// Bounded in-process state tracking two-phase background auto_task_low_risk commits:
+// 1) Task creation (`BACKGROUND_AUTO_TASK_CREATED_RUN_IDS`, idempotent via `create-${clientUuid}`),
+// 2) Per-file artifact linking (`BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN`),
+// 3) Full completion (`BACKGROUND_AUTO_COMMITTED_RUN_IDS`, set only when BOTH task creation
+//    and all artifact links succeed with zero warnings).
+const BACKGROUND_AUTO_TASK_CREATED_RUN_IDS = new Set<string>();
+const BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN = new Map<string, Set<string>>();
 const BACKGROUND_AUTO_COMMITTED_RUN_IDS = new Set<string>();
 const BACKGROUND_AUTO_COMMITTING_RUN_IDS = new Set<string>();
 const MAX_TRACKED_AUTO_COMMIT_RUN_IDS = 200;
+
+function rememberBoundedRunId(set: Set<string>, runId: string): void {
+  set.add(runId);
+  if (set.size > MAX_TRACKED_AUTO_COMMIT_RUN_IDS) {
+    const oldest = set.values().next().value;
+    if (oldest) set.delete(oldest);
+  }
+}
+
+function recordLinkedArtifactsForRun(
+  runId: string,
+  clientUuid: string,
+  requestedNames: readonly string[],
+  linkedArtifacts: ReadonlyArray<{ relativePath: string }>
+): void {
+  if (requestedNames.length === 0 || linkedArtifacts.length === 0) return;
+  const prefix = clientUuid.replace(/[^a-f0-9]/gi, "").slice(0, 8) || "approved";
+  let set = BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.get(runId);
+  if (!set) {
+    set = new Set<string>();
+    BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.set(runId, set);
+    if (BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.size > MAX_TRACKED_AUTO_COMMIT_RUN_IDS) {
+      const oldest = BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.keys().next().value;
+      if (oldest) BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.delete(oldest);
+    }
+  }
+  for (const name of requestedNames) {
+    const uniqueName = name.startsWith(`${prefix}-`) ? name : `${prefix}-${name}`;
+    if (
+      linkedArtifacts.some(
+        (art) => art.relativePath === uniqueName || art.relativePath.endsWith(`/${uniqueName}`)
+      )
+    ) {
+      set.add(name);
+    }
+  }
+}
 
 async function autoCommitEligibleBackgroundRuns(params: {
   request: Request;
@@ -470,7 +512,7 @@ async function autoCommitEligibleBackgroundRuns(params: {
 
   try {
     const scope = await captureEducationWriteScope(params.request);
-    if (scope.mode === "cloud") return; // Strictly local workspace only; NEVER cloud!
+    if (scope.mode !== "local") return; // Strictly local workspace only; NEVER cloud!
   } catch {
     return;
   }
@@ -488,15 +530,6 @@ async function autoCommitEligibleBackgroundRuns(params: {
     try {
       const clientUuid = deterministicUuidForL5Run(autoRunId);
       const taskId = `teacher-task-${clientUuid}`;
-      const summaryLines = Array.isArray(sanitizedSp.readySummary)
-        ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
-        : [];
-      const firstLine = (summaryLines[0] || "L5 低风险主动备货待办")
-        .replace(/^\[[^\]]+\]\s*/, "")
-        .trim();
-      const title = optString(firstLine, 160) || "L5 低风险主动备货待办";
-      const dueMatch = summaryLines.join(" ").match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-      const dueDate = dueMatch ? sanitizeOptionalDate(dueMatch[1]) : null;
       const artifactNames = [
         sanitizedSp.readyPackDocxPath,
         sanitizedSp.readyPackPptxPath,
@@ -505,48 +538,73 @@ async function autoCommitEligibleBackgroundRuns(params: {
       ]
         .filter((p): p is string => typeof p === "string" && p.length > 0)
         .map((p) => path.basename(p));
-      const note = [
-        `来源：L5 后台巡航低风险自动建任务（可撤销，runId: ${autoRunId}，external_send=false）`,
-        ...(artifactNames.length > 0 ? [`已核验成品：${artifactNames.join(" / ")}`] : []),
-      ]
-        .join("\n")
-        .slice(0, 1000);
-      const task = {
-        task_id: taskId,
-        title,
-        due_date: dueDate,
-        note,
-        preparation_source: null,
-      };
-      const sourceId = `desktop-task-create-${clientUuid}`;
-      const command = {
-        command_type: "create_task",
-        source: {
-          source_id: sourceId,
-          source_kind: "teacher_message",
-          source_hash: taskBoardContentHash(task),
-          evidence_ids: [`evidence-${sourceId}`],
-        },
-        task,
-      } as TaskBoardCommand;
-      await issueTaskBoardCommand(command, {
-        envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
+
+      if (!BACKGROUND_AUTO_TASK_CREATED_RUN_IDS.has(autoRunId)) {
+        const summaryLines = Array.isArray(sanitizedSp.readySummary)
+          ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
+          : [];
+        const firstLine = (summaryLines[0] || "L5 低风险主动备货待办")
+          .replace(/^\[[^\]]+\]\s*/, "")
+          .trim();
+        const title = optString(firstLine, 160) || "L5 低风险主动备货待办";
+        const dueMatch = summaryLines.join(" ").match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+        const dueDate = dueMatch ? sanitizeOptionalDate(dueMatch[1]) : null;
+        const note = [
+          `来源：L5 后台巡航低风险自动建任务（可撤销，runId: ${autoRunId}，external_send=false）`,
+          ...(artifactNames.length > 0 ? [`已核验成品：${artifactNames.join(" / ")}`] : []),
+        ]
+          .join("\n")
+          .slice(0, 1000);
+        const task = {
+          task_id: taskId,
+          title,
+          due_date: dueDate,
+          note,
+          preparation_source: null,
+        };
+        const sourceId = `desktop-task-create-${clientUuid}`;
+        const command = {
+          command_type: "create_task",
+          source: {
+            source_id: sourceId,
+            source_kind: "teacher_message",
+            source_hash: taskBoardContentHash(task),
+            evidence_ids: [`evidence-${sourceId}`],
+          },
+          task,
+        } as TaskBoardCommand;
+        await issueTaskBoardCommand(command, {
+          envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
+        });
+        rememberBoundedRunId(BACKGROUND_AUTO_TASK_CREATED_RUN_IDS, autoRunId);
+      }
+
+      const alreadyLinked = BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.get(autoRunId);
+      const remainingArtifacts = alreadyLinked
+        ? artifactNames.filter((name) => !alreadyLinked.has(name))
+        : artifactNames;
+      if (remainingArtifacts.length === 0) {
+        rememberBoundedRunId(BACKGROUND_AUTO_COMMITTED_RUN_IDS, autoRunId);
+        BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.delete(autoRunId);
+        continue;
+      }
+
+      const artifactReg = await registerApprovedL5TaskArtifacts({
+        taskId,
+        clientUuid,
+        artifactNames: remainingArtifacts,
+        clientOpts: params.clientOpts,
       });
-      BACKGROUND_AUTO_COMMITTED_RUN_IDS.add(autoRunId);
-      if (BACKGROUND_AUTO_COMMITTED_RUN_IDS.size > MAX_TRACKED_AUTO_COMMIT_RUN_IDS) {
-        const oldest = BACKGROUND_AUTO_COMMITTED_RUN_IDS.values().next().value;
-        if (oldest) BACKGROUND_AUTO_COMMITTED_RUN_IDS.delete(oldest);
+      recordLinkedArtifactsForRun(autoRunId, clientUuid, remainingArtifacts, artifactReg.artifacts);
+      if (artifactReg.warnings.length === 0) {
+        rememberBoundedRunId(BACKGROUND_AUTO_COMMITTED_RUN_IDS, autoRunId);
+        BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.delete(autoRunId);
       }
-      if (artifactNames.length > 0) {
-        await registerApprovedL5TaskArtifacts({
-          taskId,
-          clientUuid,
-          artifactNames,
-          clientOpts: params.clientOpts,
-        }).catch(() => {});
-      }
+      // If any artifact returned a warning or threw, keep autoRunId out of
+      // BACKGROUND_AUTO_COMMITTED_RUN_IDS so the next inbox fetch or SSE tick retries
+      // linking the remaining deliverables against the existing deterministic taskId.
     } catch {
-      // Transient failure: do NOT add to BACKGROUND_AUTO_COMMITTED_RUN_IDS so next tick can retry!
+      // Transient failure: leave uncompleted phase retryable on the next tick.
     } finally {
       BACKGROUND_AUTO_COMMITTING_RUN_IDS.delete(autoRunId);
     }
@@ -1151,6 +1209,7 @@ export async function POST(request: Request) {
               const cmdRes = await issueTaskBoardCommand(command, {
                 envelopeOptions: { idempotencyKey: `create-${clientUuid}` },
               });
+              rememberBoundedRunId(BACKGROUND_AUTO_TASK_CREATED_RUN_IDS, autoRunId);
               const artifactReg = await registerApprovedL5TaskArtifacts({
                 taskId,
                 clientUuid,
@@ -1160,6 +1219,11 @@ export async function POST(request: Request) {
                 artifacts: [],
                 warnings: [regErr instanceof Error ? regErr.message : "产物关联暂不可用"],
               }));
+              recordLinkedArtifactsForRun(autoRunId, clientUuid, artifactNames, artifactReg.artifacts);
+              if (artifactReg.warnings.length === 0) {
+                rememberBoundedRunId(BACKGROUND_AUTO_COMMITTED_RUN_IDS, autoRunId);
+                BACKGROUND_AUTO_LINKED_ARTIFACTS_BY_RUN.delete(autoRunId);
+              }
               cycleBody.autoCommittedTask = {
                 taskId,
                 title,
