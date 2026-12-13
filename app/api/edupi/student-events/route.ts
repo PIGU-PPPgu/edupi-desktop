@@ -4,6 +4,10 @@ import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
 import { isApiRequestAllowed, hasJsonContentType } from "@/lib/request-security";
 import { createEduPiCloudClient, EduPiCloudError } from "@/lib/edupi-cloud-client";
 import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
+import {
+  buildStudentEventPerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 import { createHash } from "node:crypto";
 
 export const dynamic="force-dynamic";
@@ -75,8 +79,27 @@ export async function POST(request:Request) {
       const result = await createEduPiCloudClient().operationWithOutbox("student-events",
         { ...body, request_id: requestId }, selected.scope);
       if (result.queued) return NextResponse.json({ queued: true, status: "pending_sync", record: null }, { status: 202 });
+      void emitL5PerceptionEvents([
+        buildStudentEventPerceptionEvent({
+          eventId: String(body.event_id),
+          action: body.action as "update_event" | "delete_event",
+          topic: typeof body.topic === "string" ? body.topic : null,
+          observedOn: typeof body.observed_on === "string" ? body.observed_on : null,
+          revision: Number(body.expected_revision) + 1,
+        }),
+      ]).catch(() => {});
       return NextResponse.json(result.result);
     }
-    return NextResponse.json(await studentEventRequest(body,request.signal));
+    const localResult = await studentEventRequest(body, request.signal);
+    void emitL5PerceptionEvents([
+      buildStudentEventPerceptionEvent({
+        eventId: String(body.event_id || ""),
+        action: body.action as "update_event" | "delete_event",
+        topic: typeof body.topic === "string" ? body.topic : null,
+        observedOn: typeof body.observed_on === "string" ? body.observed_on : null,
+        revision: Number(body.expected_revision ?? 0) + 1,
+      }),
+    ]).catch(() => {});
+    return NextResponse.json(localResult);
   } catch(error){return failure(error,400);}
 }

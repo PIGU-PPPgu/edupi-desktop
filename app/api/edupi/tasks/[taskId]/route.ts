@@ -7,6 +7,10 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 import { EduPiCloudError } from "@/lib/edupi-cloud-client";
 import { issueCloudTaskBoardCommand } from "@/lib/edupi-cloud-task";
 import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
+import {
+  buildTaskLifecyclePerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -58,12 +62,36 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ ta
       if (result.queued) {
         return NextResponse.json({ receipt: null, data: null, pendingSync: true, outboxId: result.queueEntry.id }, { status: 202 });
       }
+      void emitL5PerceptionEvents([
+        buildTaskLifecyclePerceptionEvent({
+          taskId: id,
+          action: "stage_change",
+          stage,
+          note,
+          revision: Number(body.expectedRevision) + 1,
+          cloudSynced: true,
+        }),
+      ]).catch(() => {});
       return NextResponse.json({ receipt: result.receipt, data: result.data }, { status: 200 });
     }
     const result = await issueTaskBoardCommand(command);
     let refreshed = null;
     try { refreshed = await readEducationContract(); } catch { /* The stage receipt is already durable. */ }
     const confirmed = hasCommittedTaskStage(refreshed, id, Number(body.expectedRevision) + 1, stage);
+    const matchedTask = Array.isArray(refreshed?.tasks)
+      ? refreshed.tasks.find((t) => t.id === id)
+      : undefined;
+    void emitL5PerceptionEvents([
+      buildTaskLifecyclePerceptionEvent({
+        taskId: id,
+        action: "stage_change",
+        title: matchedTask?.title ?? null,
+        stage,
+        dueDate: matchedTask?.dueDate ?? null,
+        note,
+        revision: Number(body.expectedRevision) + 1,
+      }),
+    ]).catch(() => {});
     return NextResponse.json({ receipt: result.receipt, data: confirmed ? refreshed : null, refreshPending: !confirmed }, { status: confirmed ? 200 : 202 });
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) return NextResponse.json({ error: "Task stage request is too large", code: "too_large" }, { status: 413 });

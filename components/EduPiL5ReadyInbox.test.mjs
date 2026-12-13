@@ -1215,3 +1215,97 @@ test("EduPiL5ReadyInbox surfaces daemon lastError alert with retry button and lo
   assert.ok(html.includes("重新预判"), "daemon health alert must render 1-click retry button");
   assert.ok(html.includes("单轮 Token 上限"), "daemon health alert must render friendly error text");
 });
+
+test("Phase 6: dashboard variant surfaces promotion banner, 3-slot archive CTA, pending skill banner, chains, history & l5RunContext", () => {
+  const basePending = sampleInbox().pendingApprovals[0];
+  const inbox = sampleInbox({
+    pendingApprovals: [
+      basePending,
+      { ...basePending, runId: "l5-run-002" },
+      { ...basePending, runId: "l5-run-003" },
+    ],
+    autonomyPromotionHints: [
+      {
+        category: "weekly_class_brief",
+        approvals: 3,
+        suggestedTier: "auto_task_low_risk",
+        reason: "近期连续采纳 3 次且 0 次略过",
+      },
+    ],
+    skillProposals: [
+      {
+        proposalId: "prop-p6-1",
+        teacherId: "teacher-lin",
+        slug: "warm-parent-style",
+        title: "温和家校沟通规则",
+        category: "parent_meeting_pack",
+        description: "温和正向表达",
+        skillMarkdown: "# skill",
+        evidenceSummary: "2次编辑提炼",
+        sourceMemoryIds: [1, 2],
+        sourceKind: "feedback_cluster",
+        status: "proposed",
+        activeFilePath: null,
+        piiCheckPassed: true,
+        createdAt: "2026-12-14T00:00:00Z",
+        updatedAt: "2026-12-14T00:00:00Z",
+      },
+    ],
+    activeChains: [
+      {
+        chainId: "ch-1",
+        teacherId: "teacher-lin",
+        arcType: "exam_arc",
+        title: "高一3班 数学月考 跨周备考链",
+        anchorDate: "2026-12-20",
+        status: "active",
+        stages: [],
+        completedStages: 1,
+        totalStages: 3,
+        nextUpcomingStage: {
+          stageKey: "exam_t1_lesson",
+          label: "考前讲评课案",
+          category: "lesson_prep",
+          offsetDays: -1,
+          targetDate: "2026-12-19",
+          status: "pending",
+          updatedAt: "2026-12-14T00:00:00Z",
+        },
+        createdAt: "2026-12-14T00:00:00Z",
+        updatedAt: "2026-12-14T00:00:00Z",
+      },
+    ],
+    recentCompleted: [
+      {
+        runId: "l5-hist-001",
+        status: "success",
+        createdAt: "2026-12-10T01:00:00Z",
+        updatedAt: "2026-12-10T01:02:00Z",
+        output: {
+          preparedCount: 2,
+          deliverableTypes: ["weekly_class_brief"],
+          readyPackMarkdownPath: "/tmp/l5-engine/ready-packs/edupi-l5-ready-pack-hist.md",
+        },
+      },
+    ],
+  });
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, { open: true, variant: "dashboard", inbox })
+  );
+  assert.ok(html.includes("is-dashboard"), "dashboard variant must apply is-dashboard class");
+  assert.ok(html.includes("一键归档旧草稿"), "3-slot full must surface 1-click archive CTA");
+  assert.ok(html.includes("可升级自动建任务"), "autonomy promotion hint must surface at top level");
+  assert.ok(html.includes("审阅技能提案"), "pending skill proposal must surface top callout");
+  assert.ok(html.includes("高一3班 数学月考 跨周备考链"), "dashboard must show active chain strip");
+  assert.ok(html.includes("历史成品包 (1)"), "recentCompleted must render collapsible history drawer");
+
+  const structuredPrompt = buildL5ContinueInChatPrompt({
+    title: "家长会提纲",
+    runId: "l5-run-001",
+    category: "parent_meeting_pack",
+  });
+  assert.ok(
+    structuredPrompt.includes("[L5上下文 runId=l5-run-001 · category=parent_meeting_pack]"),
+    `expected structured l5RunContext in prompt: ${structuredPrompt}`
+  );
+});

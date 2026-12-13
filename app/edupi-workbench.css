@@ -3101,6 +3101,121 @@ html.dark .edupi-agent-action-toast {
   color: var(--ep-text);
 }
 
+.edupi-l5-ready.is-dashboard {
+  padding: 14px 16px;
+  gap: 10px;
+}
+
+.edupi-l5-ready.is-dashboard .edupi-l5-ready__list {
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 10px;
+}
+
+.edupi-l5-ready__promo-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--ep-blue) 32%, var(--ep-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ep-blue) 6%, var(--ep-surface));
+  font-size: 11px;
+  color: var(--ep-text);
+}
+
+.edupi-l5-ready__promo-banner.is-warn {
+  border-color: color-mix(in srgb, var(--ep-orange) 42%, var(--ep-border));
+  background: color-mix(in srgb, var(--ep-orange) 8%, var(--ep-surface));
+}
+
+.edupi-l5-ready__promo-row {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.edupi-l5-ready__chains-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.edupi-l5-ready__draft-editor {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--ep-border-strong);
+  border-radius: 7px;
+  background: var(--ep-surface);
+}
+
+.edupi-l5-ready__draft-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.edupi-l5-ready__draft-head small {
+  color: var(--ep-muted);
+  font-size: 10px;
+}
+
+.edupi-l5-ready__draft-editor textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--ep-border);
+  border-radius: 6px;
+  background: var(--ep-surface-soft);
+  color: var(--ep-text);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.edupi-l5-ready__history {
+  border-top: 1px solid var(--ep-border);
+  padding-top: 6px;
+}
+
+.edupi-l5-ready__history-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.edupi-l5-ready__history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--ep-border);
+  border-radius: 6px;
+  background: var(--ep-surface-soft);
+  font-size: 11px;
+}
+
+.edupi-l5-ready__history-row strong {
+  display: block;
+  font-size: 11px;
+}
+
+.edupi-l5-ready__history-row small {
+  color: var(--ep-muted);
+  font-size: 9.5px;
+}
+
 .edupi-l5-ready__trace-list {
   display: grid;
   gap: 4px;

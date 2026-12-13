@@ -663,7 +663,10 @@ export async function resolveTeacherL5ModelEnv(params: {
   return { EDUPI_L5_FALLBACK_REASON: fallbackReason };
 }
 
-function fingerprintModelEnv(modelEnv: Record<string, string>): string {
+function fingerprintModelEnv(
+  modelEnv: Record<string, string>,
+  qbContext?: L5QuestionBankContext | null
+): string {
   return crypto
     .createHash("sha256")
     .update(
@@ -676,9 +679,28 @@ function fingerprintModelEnv(modelEnv: Record<string, string>): string {
         modelEnv.EDUPI_L5_STRONG_MODEL || "",
         modelEnv.EDUPI_L5_ALLOW_LOOPBACK || "",
         modelEnv.EDUPI_L5_FALLBACK_REASON || "",
+        qbContext ? JSON.stringify(qbContext) : "",
       ])
     )
     .digest("hex");
+}
+
+async function probeL5DaemonHealthy(
+  target: ActiveL5DaemonTarget,
+  timeoutMs = 1_500
+): Promise<boolean> {
+  try {
+    const res = await fetch(`${target.baseUrl}/health`, {
+      method: "GET",
+      headers: target.authToken ? { "x-edupi-l5-token": target.authToken } : undefined,
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+      cache: "no-store",
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 function stopChildProcess(child: ChildProcess | undefined): Promise<void> {
@@ -813,7 +835,8 @@ async function spawnSupervisedDaemon(
 }
 
 export async function ensureEduPiL5DaemonTarget(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  options: { verifyHealth?: boolean; healthTimeoutMs?: number } = {}
 ): Promise<ActiveL5DaemonTarget | null> {
   const resolved = resolveAutoSupervisedL5Config(env);
   if (resolved.mode === "external_url") {
@@ -829,13 +852,29 @@ export async function ensureEduPiL5DaemonTarget(
 
   const startPromise = (async (): Promise<ActiveL5DaemonTarget | null> => {
     const modelEnv = await resolveTeacherL5ModelEnv({ dataRoot: resolved.dataRoot, env });
-    const configFingerprint = fingerprintModelEnv(modelEnv);
+    const qbContext = buildSanitizedL5QuestionBankContext(resolved.dataRoot);
+    const configFingerprint = fingerprintModelEnv(modelEnv, qbContext);
     const existing = entries.get(key);
     if (existing) {
-      if (existing.configFingerprint === configFingerprint) {
-        return await existing.startup;
+      const processAlive = Boolean(
+        existing.child && existing.child.exitCode === null && !existing.child.killed
+      );
+      if (existing.configFingerprint === configFingerprint && processAlive) {
+        const currentTarget = await existing.startup;
+        if (currentTarget) {
+          if (!options.verifyHealth) {
+            return currentTarget;
+          }
+          const healthy = await probeL5DaemonHealthy(
+            currentTarget,
+            Math.max(300, Math.min(5_000, options.healthTimeoutMs ?? 1_500))
+          );
+          if (healthy) {
+            return currentTarget;
+          }
+        }
       }
-      // Model config or API key changed -> hot-restart supervised daemon cleanly
+      // Model/question-bank config changed, process exited, or health probe failed -> restart cleanly
       entries.delete(key);
       await stopChildProcess(existing.child);
     }
@@ -864,7 +903,112 @@ export async function ensureEduPiL5DaemonTarget(
 }
 
 export const L5_DAEMON_ENDPOINT_FILE = "daemon-endpoint.json";
+export const L5_OFFLINE_PERCEPTION_QUEUE_FILE = "perception-offline-queue.jsonl";
 const NOFOLLOW_FLAG = fs.constants.O_NOFOLLOW ?? 0;
+
+export function getEduPiL5OfflineQueuePath(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  if (env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1") return null;
+  const explicitState = (env.EDUPI_L5_STATE_DIR || "").trim();
+  if (explicitState && path.isAbsolute(explicitState)) {
+    return path.join(path.resolve(explicitState), L5_OFFLINE_PERCEPTION_QUEUE_FILE);
+  }
+  const stateRoot = (env.PI_DESKTOP_STATE_DIR || "").trim();
+  if (!stateRoot || !path.isAbsolute(stateRoot)) return null;
+  return path.join(path.resolve(stateRoot), "l5-engine", L5_OFFLINE_PERCEPTION_QUEUE_FILE);
+}
+
+/**
+ * Resolves the teacher-approved L5 crystallized skills directory (`<stateDir>/crystallized-skills`)
+ * when it is a safe non-symlink directory containing at least one approved `SKILL.md`.
+ */
+export function resolveL5CrystallizedSkillsDir(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const explicitState = (env.EDUPI_L5_STATE_DIR || "").trim();
+  const stateRoot = (env.PI_DESKTOP_STATE_DIR || "").trim();
+  const stateDir =
+    explicitState && path.isAbsolute(explicitState)
+      ? path.resolve(explicitState)
+      : stateRoot && path.isAbsolute(stateRoot)
+        ? path.join(path.resolve(stateRoot), "l5-engine")
+        : null;
+  if (!stateDir) return null;
+  const dir = path.join(stateDir, "crystallized-skills");
+  if (!isSafeDirectory(dir)) return null;
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const hasSkill = entries.some((entry) => {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith(".")) return false;
+      const skillFile = path.join(dir, entry.name, "SKILL.md");
+      return isSafeRegularFile(skillFile);
+    });
+    return hasSkill ? dir : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads up to 6 concise, PII-free learned L5 style memory rules from the active local
+ * L5 SQLite database in strictly read-only mode so main chat inherits teacher preferences
+ * learned in L5 without adding network latency or mutating storage.
+ */
+export function readL5StylePromptSnippetReadOnly(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  if (env.EDUPI_L5_DISABLE_STYLE_INJECT === "1") return null;
+  const explicitState = (env.EDUPI_L5_STATE_DIR || "").trim();
+  const stateRoot = (env.PI_DESKTOP_STATE_DIR || "").trim();
+  const stateDir =
+    explicitState && path.isAbsolute(explicitState)
+      ? path.resolve(explicitState)
+      : stateRoot && path.isAbsolute(stateRoot)
+        ? path.join(path.resolve(stateRoot), "l5-engine")
+        : null;
+  if (!stateDir) return null;
+  const dbPath = path.join(stateDir, "edupi-l5-engine.db");
+  if (!isSafeRegularFile(dbPath)) return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const sqlite = require("node:sqlite") as {
+      DatabaseSync: new (path: string, opts?: { readOnly?: boolean }) => {
+        prepare: (sql: string) => { all: (...args: unknown[]) => Array<Record<string, unknown>> };
+        close: () => void;
+      };
+    };
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db
+        .prepare(
+          `SELECT scope, polarity, summary
+           FROM edupi_l5_style_memories
+           ORDER BY hit_count DESC, updated_at DESC
+           LIMIT 8`
+        )
+        .all();
+      const lines = rows
+        .map((r) => {
+          const summary = typeof r.summary === "string" ? r.summary.trim() : "";
+          const scope = typeof r.scope === "string" ? r.scope.trim() : "global";
+          if (!summary || summary.length > 140) return "";
+          if (/(?:1[3-9]\d{9}|\b\d{17}[\dXx]\b|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|```|<script)/iu.test(summary)) {
+            return "";
+          }
+          return `- [${scope}] ${summary}`;
+        })
+        .filter(Boolean)
+        .slice(0, 6);
+      if (lines.length === 0) return null;
+      return `【教师长期风格偏好（来自本地 L5 脱敏记忆，仅作表达风格参考）】\n${lines.join("\n")}`;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
 
 export function getEduPiL5EndpointFilePath(
   env: Record<string, string | undefined> = process.env

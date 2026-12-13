@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { classroomService, ClassroomError } from "@/lib/edupi-classroom-server";
-import type { ClassroomRequest } from "@/lib/edupi-classroom-types";
+import type { ClassroomRecord, ClassroomRequest } from "@/lib/edupi-classroom-types";
 import { createEduPiCloudClient, EduPiCloudError } from "@/lib/edupi-cloud-client";
 import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { cloudClassroomService } from "@/lib/edupi-cloud-classroom";
@@ -28,6 +28,16 @@ export async function POST(request: Request) {
     if (selected.mode === "cloud") {
       const client = createEduPiCloudClient();
       const result = await cloudClassroomService(body, client, selected.scope!, request.signal);
+      if (
+        body.domain === "grades" &&
+        (body.action === "save" || body.action === "publish") &&
+        result.queued !== true &&
+        result.record
+      ) {
+        void emitL5PerceptionEvents(
+          buildClassroomGradesPerceptionEvents(result.record as ClassroomRecord, body.action)
+        ).catch(() => {});
+      }
       return NextResponse.json(result, { status: result.queued === true ? 202 : 200 });
     }
     const reply = await classroomService(body, request.signal);

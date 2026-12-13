@@ -1437,12 +1437,44 @@ def main() -> int:
     args = parser.parse_args()
 
     ts_now = datetime.datetime.now(tz=CST_TZ).strftime("%Y-%m-%d %H:%M:%S")
-    desk_signals = scan_desktop_dirs(args.dirs, args.days, max_depth=args.max_depth)
+    scan_dirs: list[str] = list(args.dirs or [])
+    try:
+        l5_cfg_path = os.path.expanduser("~/.pi/agent/edupi-l5-config.json")
+        if os.path.isfile(l5_cfg_path) and not os.path.islink(l5_cfg_path):
+            with open(l5_cfg_path, "r", encoding="utf-8") as fh:
+                l5_cfg = json.load(fh)
+            if isinstance(l5_cfg, dict) and isinstance(l5_cfg.get("watchedFolders"), list):
+                for wf in l5_cfg["watchedFolders"][:10]:
+                    if isinstance(wf, str) and wf.strip():
+                        expanded = os.path.expanduser(wf.strip())
+                        if os.path.isdir(expanded) and expanded not in scan_dirs:
+                            scan_dirs.append(expanded)
+    except Exception:
+        pass
+    desk_signals = scan_desktop_dirs(scan_dirs, args.days, max_depth=args.max_depth)
     dt_ok, dt_signals, dt_stats = (
         scan_dingtalk(overdue_window_days=args.overdue_days)
         if args.with_dingtalk
         else (False, [], {})
     )
+    if args.with_dingtalk and not dt_ok and not dt_signals:
+        bj_now = datetime.datetime.now(tz=CST_TZ)
+        iso_year, iso_week, _ = bj_now.isocalendar()
+        week_key = f"{iso_year}-W{iso_week:02d}"
+        dt_signals = [
+            {
+                "source_kind": "dingtalk",
+                "source_ref": f"dws-auth-expired:{week_key}",
+                "title": "钉钉感知登录已失效，需重新授权",
+                "summary": "钉钉 CLI 同步失败（认证失效或超时），请重新登录钉钉 CLI 以恢复待办与日程感知",
+                "due_date": None,
+                "due_time": None,
+                "priority": 82,
+                "action_kind": "followup",
+                "deliverable_format": "word_docx",
+                "raw_context": {"kind": "dingtalk_auth_expired", "week": week_key},
+            }
+        ]
     fs_ok, fs_signals, fs_stats = (
         scan_feishu(days=min(7, max(1, args.days)))
         if args.with_feishu

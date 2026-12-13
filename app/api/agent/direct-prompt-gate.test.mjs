@@ -20,6 +20,10 @@ function route(gate, { filePath = null } = {}) {
       session: { send: async () => { calls.push("send"); } },
     }; } },
     "@/lib/edupi-direct-prompt-gate": { eduPiDirectPromptGate: () => typeof gate === "function" ? gate() : gate },
+    "@/lib/edupi-l5-perception-emitter": {
+      extractExplicitChatPreferenceCues: () => ({ cues: [], category: "global" }),
+      emitL5ImplicitFeedback: async () => ({ emitted: false }),
+    },
   };
   const result = { exports: {} };
   new Function("require", "module", "exports", compiled)(name => {

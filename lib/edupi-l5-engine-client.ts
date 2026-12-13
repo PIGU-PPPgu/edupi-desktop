@@ -105,7 +105,7 @@ export interface L5ChainStage {
 export interface L5AffairChain {
   chainId: string;
   teacherId: string;
-  arcType: "exam_arc" | "parent_meeting_arc" | "weekly_rhythm";
+  arcType: "exam_arc" | "parent_meeting_arc" | "weekly_rhythm" | "student_risk_arc" | "admin_deadline_arc";
   title: string;
   anchorDate: string;
   status: "active" | "completed" | "suppressed";
@@ -383,6 +383,7 @@ export interface L5EngineInboxSnapshot {
   lastError?: string | null;
   lastFailedAt?: string | null;
   offlineQueueDrainedCount?: number;
+  lastCycleRunId?: string | null;
   pendingApprovals: L5PendingApprovalItem[];
   recentCompleted: Array<{
     runId: string;
@@ -423,6 +424,18 @@ export interface L5EngineInboxSnapshot {
   questionBankProviders?: L5QuestionBankProviderStatus[];
   autonomyPolicies?: L5AutonomyPolicyRecord[];
   autonomyPromotionHints?: L5AutonomyPromotionHint[];
+  predictionCalibration?: {
+    totalPredictions: number;
+    settledCount: number;
+    meanAbsError: number | null;
+    hitRatePct: number | null;
+    byCategory: Array<{
+      category: string;
+      settledCount: number;
+      meanAbsError: number;
+      hitRatePct: number;
+    }>;
+  };
   budgetStatus?: L5BudgetStatus;
   activeChains?: L5AffairChain[];
   skillProposals?: L5SkillProposal[];
@@ -445,9 +458,11 @@ export interface L5EngineInboxSnapshot {
     workflowSnapshots: number;
     threads: number;
     messages: number;
+    resources?: number;
     spans: number;
     teacherPreferences: number;
     styleMemories?: number;
+    episodicOutcomes?: number;
   };
   l4Observation?: L5SelfObservationSummary | null;
   external_send: false;
@@ -665,6 +680,8 @@ export type L5EnginePostPathname =
   | "/approve"
   | "/preferences"
   | "/preferences/distill"
+  | "/feedback/implicit"
+  | "/runs/archive-stale"
   | "/perception/ingest"
   | "/autonomy"
   | "/budget"
@@ -677,6 +694,8 @@ const ALLOWED_L5_POST_PATHNAMES = new Set<string>([
   "/approve",
   "/preferences",
   "/preferences/distill",
+  "/feedback/implicit",
+  "/runs/archive-stale",
   "/perception/ingest",
   "/autonomy",
   "/budget",

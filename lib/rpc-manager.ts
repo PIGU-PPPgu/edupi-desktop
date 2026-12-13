@@ -47,6 +47,10 @@ import { matchingCapturedUserEntry, workflowChildPromptAllowed } from "./edupi-w
 import { parseComputerUseBridgeResult, type ComputerUseBridgeResult, type ComputerUseInput } from "./edupi-computer-use";
 import { createDesktopSafeBashOperations, quarantineUnmanagedOpenConnectorEnvironment, redactDesktopSpawnContext } from "./desktop-shell-security";
 import { createEduPiTeacherContextAppendSystemPromptOverride } from "./edupi-teacher-context-prompt";
+import {
+  readL5StylePromptSnippetReadOnly,
+  resolveL5CrystallizedSkillsDir,
+} from "./edupi-l5-daemon-supervisor";
 import { withEducationModel } from "./edupi-model-context";
 import { ensureLoopbackModelAuth } from "./loopback-model-auth";
 import { PRESET_DEFAULT, PRESET_FULL, type PermissionMode } from "./tool-presets";
@@ -1701,7 +1705,9 @@ export async function startRpcSession(
       // Gate untrusted project extensions so opening a repository does not run
       // its .pi/extensions code automatically (see lib/project-trust.ts, #236).
       const trustReloadOptions = projectTrustReloadOptions(sessionCwd, agentDir);
-      let teacherContextAppendSystemPromptOverride;
+      let teacherContextAppendSystemPromptOverride:
+        | ((base: string[]) => string[])
+        | undefined;
       try {
         teacherContextAppendSystemPromptOverride = await createEduPiTeacherContextAppendSystemPromptOverride(sessionCwd);
       } catch {
@@ -1714,6 +1720,19 @@ export async function startRpcSession(
       }
       const educationSkillPath = sessionIsEduPiDataRoot ? prepareEducationResources(EDUPI_ROOT, EDUPI_CODE_ROOT, { copySkills: !safeMode }) : undefined;
       const builtinSkillPaths = safeMode && educationSkillPath ? builtinEducationSkillPaths() : [];
+      const crystallizedSkillDir = !safeMode ? resolveL5CrystallizedSkillsDir() : null;
+      const l5StyleSnippet = sessionIsEduPiDataRoot ? readL5StylePromptSnippetReadOnly() : null;
+      if (l5StyleSnippet) {
+        const baseOverride = teacherContextAppendSystemPromptOverride;
+        teacherContextAppendSystemPromptOverride = (base: string[]) => {
+          const next = baseOverride ? baseOverride(base) : base;
+          return [...next, l5StyleSnippet];
+        };
+      }
+      const normalSkillPaths = [
+        ...(educationSkillPath ? [educationSkillPath] : []),
+        ...(crystallizedSkillDir ? [crystallizedSkillDir] : []),
+      ];
       const resourceOptions = {
         cwd: sessionCwd,
         agentDir,
@@ -1722,7 +1741,7 @@ export async function startRpcSession(
         additionalExtensionPaths: extensionPaths.filter(file => file !== resolve(EDUPI_CODE_ROOT, "extensions/memory.ts")),
         extensionsOverride: (result: LoadExtensionsResult) => ({ ...result, extensions: result.extensions.filter(extension =>
           normalizeRpcCwd(extension.resolvedPath) !== normalizeRpcCwd(resolve(EDUPI_CODE_ROOT, "extensions/memory.ts"))) }),
-        additionalSkillPaths: safeMode ? builtinSkillPaths : educationSkillPath ? [educationSkillPath] : [],
+        additionalSkillPaths: safeMode ? builtinSkillPaths : normalSkillPaths,
         ...safeModeResourceOptions(safeMode, {
           coreExtensionRoot: EDUPI_CODE_ROOT,
           builtinSkillPaths,

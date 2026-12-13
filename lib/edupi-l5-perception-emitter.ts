@@ -11,9 +11,12 @@
  */
 
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { ClassroomRecord, GradeInput } from "./edupi-classroom-types";
 import {
   getActiveEduPiL5DaemonTarget,
+  getEduPiL5OfflineQueuePath,
   type ActiveL5DaemonTarget,
 } from "./edupi-l5-daemon-supervisor";
 
@@ -500,6 +503,158 @@ export function buildZhixueSyncCompletedPerceptionEvent(params: {
   };
 }
 
+export function buildTaskLifecyclePerceptionEvent(params: {
+  taskId: string;
+  action: "create" | "stage_change";
+  title?: string | null;
+  stage?: string | null;
+  dueDate?: string | null;
+  note?: string | null;
+  revision?: number;
+  cloudSynced?: boolean;
+}): L5ExternalPerceptionEventInput | null {
+  const id = String(params.taskId || "").trim();
+  if (!id) return null;
+  const stage = String(params.stage || (params.action === "create" ? "todo" : "")).trim();
+  const isDone = stage === "done";
+  const cleanTitle = redactL5PerceptionText(params.title || `任务 ${id}`, 120);
+  const cleanNote = params.note ? redactL5PerceptionText(params.note, 240) : "";
+  const dueDate =
+    params.dueDate && isValidIsoDate(params.dueDate.trim()) ? params.dueDate.trim() : undefined;
+  const parts =
+    params.action === "create"
+      ? [`教师创建待办任务《${cleanTitle}》`]
+      : [isDone ? `教师已完成待办任务《${cleanTitle}》` : `教师更新任务《${cleanTitle}》状态为 ${stage}`];
+  if (dueDate) parts.push(`截止日期：${dueDate}`);
+  if (cleanNote) parts.push(`备注：${cleanNote}`);
+  if (params.cloudSynced) parts.push("来源：云端同步工作区");
+  const dedupeKey =
+    params.action === "create"
+      ? `task-create:${id}`
+      : `task-stage:${id}:${stage}:${params.revision ?? 0}`;
+  return {
+    eventId: computeL5PerceptionEventId("task-life", dedupeKey),
+    source: "academic_portal_notice",
+    receivedAt: new Date().toISOString(),
+    sender: "desktop:task-board",
+    channel: "admin_group",
+    title: (isDone ? `任务已完成：${cleanTitle}` : `任务动态：${cleanTitle}`).slice(0, 200),
+    content: redactL5PerceptionText(parts.join("，"), 800),
+    ...(dueDate && !isDone ? { dueDate } : {}),
+    ...(isDone ? { alreadyHandled: true } : {}),
+  };
+}
+
+export function buildStudentEventPerceptionEvent(params: {
+  eventId: string;
+  action: "update_event" | "delete_event";
+  topic?: string | null;
+  observedOn?: string | null;
+  revision?: number;
+}): L5ExternalPerceptionEventInput | null {
+  const eventId = String(params.eventId || "").trim();
+  if (!eventId) return null;
+  const topic = params.topic ? redactL5PerceptionText(params.topic, 80) : "课堂/学情记录";
+  const observedOn =
+    params.observedOn && isValidIsoDate(params.observedOn.trim()) ? params.observedOn.trim() : undefined;
+  // Strictly de-identified metadata only (no free-text summary that might carry raw PII)
+  const verb = params.action === "delete_event" ? "删除" : "更新";
+  const parts = [`教师${verb}了 1 条学生成长记录`, `主题：${topic}`];
+  if (observedOn) parts.push(`日期：${observedOn}`);
+  return {
+    eventId: computeL5PerceptionEventId(
+      "stu-ev",
+      `${eventId}:${params.action}:${params.revision ?? 0}`
+    ),
+    source: "academic_portal_notice",
+    receivedAt: new Date().toISOString(),
+    sender: "desktop:student-events",
+    channel: "admin_group",
+    title: `学生成长记录${verb}：${topic}`.slice(0, 200),
+    content: redactL5PerceptionText(parts.join("，"), 400),
+  };
+}
+
+export function buildDingTalkAuthExpiredPerceptionEvent(params: {
+  reason?: string;
+  now?: Date;
+} = {}): L5ExternalPerceptionEventInput {
+  const now = params.now ?? new Date();
+  const bj = new Date(now.getTime() + 8 * 3_600_000);
+  // Deduplicate once per ISO week (YYYY-WW) so teacher gets a clean reminder without spam
+  const startOfYear = new Date(Date.UTC(bj.getUTCFullYear(), 0, 1));
+  const weekNum = Math.ceil(((bj.getTime() - startOfYear.getTime()) / 86_400_000 + startOfYear.getUTCDay() + 1) / 7);
+  const weekKey = `${bj.getUTCFullYear()}-W${String(weekNum).padStart(2, "0")}`;
+  const cleanReason = params.reason ? redactL5PerceptionText(params.reason, 120) : "登录凭据已过期";
+  return {
+    eventId: computeL5PerceptionEventId("dt-auth", weekKey),
+    source: "academic_portal_notice",
+    receivedAt: now.toISOString(),
+    sender: "desktop:dingtalk-auth",
+    channel: "admin_group",
+    title: "钉钉感知登录已失效，需重新授权",
+    content: `钉钉 CLI 同步失败（${cleanReason}），请重新运行钉钉授权登录以恢复待办、日程与文档主动感知。`,
+  };
+}
+
+const OFFLINE_QUEUE_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+
+/**
+ * Safely appends unsent perception events to the daemon's offline JSONL queue
+ * (`perception-offline-queue.jsonl`) with `O_NOFOLLOW` + mode `0o600`, so signals
+ * generated before L5 daemon startup or during transient restart are never lost.
+ */
+export function bufferL5PerceptionEventsOffline(
+  events: ReadonlyArray<L5ExternalPerceptionEventInput>,
+  queuePath: string
+): number {
+  if (!queuePath || !path.isAbsolute(queuePath) || events.length === 0) return 0;
+  const resolvedQueue = path.resolve(queuePath);
+  const dir = path.dirname(resolvedQueue);
+  let fd: number | null = null;
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dirStat = fs.lstatSync(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 0;
+    try {
+      const existing = fs.lstatSync(resolvedQueue);
+      if (existing.isSymbolicLink() || !existing.isFile()) return 0;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return 0;
+    }
+    const nowIso = new Date().toISOString();
+    const lines: string[] = [];
+    for (const ev of events) {
+      lines.push(
+        JSON.stringify({
+          ...ev,
+          receivedAt: ev.receivedAt || nowIso,
+        })
+      );
+    }
+    const payload = `${lines.join("\n")}\n`;
+    fd = fs.openSync(
+      resolvedQueue,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | OFFLINE_QUEUE_NOFOLLOW,
+      0o600
+    );
+    const fstat = fs.fstatSync(fd);
+    if (!fstat.isFile()) return 0;
+    fs.writeSync(fd, payload, null, "utf8");
+    return events.length;
+  } catch {
+    return 0;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 export async function emitL5PerceptionEvents(
   rawEvents: ReadonlyArray<L5ExternalPerceptionEventInput | null | undefined>,
   options: {
@@ -508,8 +663,10 @@ export async function emitL5PerceptionEvents(
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
     triggerCruise?: boolean;
+    offlineQueuePath?: string | null;
+    bufferOffline?: boolean;
   } = {}
-): Promise<{ emitted: number; skipped: boolean }> {
+): Promise<{ emitted: number; skipped: boolean; buffered?: number }> {
   const env = options.env ?? process.env;
   if (env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1") {
     return { emitted: 0, skipped: true };
@@ -521,9 +678,22 @@ export async function emitL5PerceptionEvents(
   if (events.length === 0) {
     return { emitted: 0, skipped: true };
   }
+  const resolvedQueuePath =
+    options.bufferOffline === false
+      ? null
+      : options.offlineQueuePath !== undefined
+        ? options.offlineQueuePath
+        : getEduPiL5OfflineQueuePath(env);
+
+  const tryBufferRemaining = (remaining: ReadonlyArray<L5ExternalPerceptionEventInput>): number => {
+    if (!resolvedQueuePath || remaining.length === 0) return 0;
+    return bufferL5PerceptionEventsOffline(remaining, resolvedQueuePath);
+  };
+
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== "function") {
-    return { emitted: 0, skipped: true };
+    const buffered = tryBufferRemaining(events);
+    return buffered > 0 ? { emitted: 0, skipped: false, buffered } : { emitted: 0, skipped: true };
   }
   const timeoutMs = Math.max(200, Math.min(5_000, options.timeoutMs ?? DEFAULT_EMIT_TIMEOUT_MS));
   const target =
@@ -531,7 +701,8 @@ export async function emitL5PerceptionEvents(
       ? options.target
       : await getActiveEduPiL5DaemonTarget(env, { awaitStartupMs: Math.min(timeoutMs, 500) });
   if (!target?.baseUrl) {
-    return { emitted: 0, skipped: true };
+    const buffered = tryBufferRemaining(events);
+    return buffered > 0 ? { emitted: 0, skipped: false, buffered } : { emitted: 0, skipped: true };
   }
 
   const headers: Record<string, string> = {
@@ -540,6 +711,7 @@ export async function emitL5PerceptionEvents(
   };
   const triggerCruise = options.triggerCruise !== false;
   let emitted = 0;
+  let buffered = 0;
 
   for (let i = 0; i < events.length; i += MAX_BATCH_EVENTS) {
     const chunk = events.slice(i, i + MAX_BATCH_EVENTS);
@@ -559,11 +731,124 @@ export async function emitL5PerceptionEvents(
       });
       if (res.ok) {
         emitted += chunk.length;
+      } else {
+        buffered += tryBufferRemaining(chunk);
       }
     } catch {
-      // Never propagate daemon connectivity errors to primary teacher routes
-      return { emitted, skipped: emitted === 0 };
+      // Never propagate daemon connectivity errors to primary teacher routes; buffer unsent tail cleanly
+      buffered += tryBufferRemaining(events.slice(i));
+      return buffered > 0
+        ? { emitted, skipped: emitted === 0 && buffered === 0, buffered }
+        : { emitted, skipped: emitted === 0 };
     }
   }
-  return { emitted, skipped: false };
+  return buffered > 0
+    ? { emitted, skipped: emitted === 0 && buffered === 0, buffered }
+    : { emitted, skipped: false };
+}
+
+const EXPLICIT_PREF_DIRECTIVE_RE =
+  /(?:以后|今后|之后|每次|记住|偏好|习惯|请不要|不要再|别再|别写|不要写|尽量|控制在|不超过|先.+再|统一用|一律)/u;
+const SENSITIVE_PII_REJECT_RE =
+  /(?:1[3-9]\d{9}|\b\d{17}[\dXx]\b|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|```|<script)/iu;
+
+/**
+ * Extracts explicit, de-identified teacher style/preference directives from main-chat
+ * prompts, RSI distill turns, or Core teacher feedback without blocking primary routes.
+ */
+export function extractExplicitChatPreferenceCues(rawText: unknown): {
+  category:
+    | "global"
+    | "parent_meeting_pack"
+    | "admin_followup_table"
+    | "exam_prep_review"
+    | "lesson_prep"
+    | "parent_dm_reply"
+    | "weekly_class_brief";
+  cues: string[];
+} {
+  const clean = redactL5PerceptionText(rawText, 600);
+  if (!clean || clean.length < 6 || SENSITIVE_PII_REJECT_RE.test(clean)) {
+    return { category: "global", cues: [] };
+  }
+  const sentences = clean
+    .split(/[。！？!?\n;；]+/u)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 6 && s.length <= 160 && EXPLICIT_PREF_DIRECTIVE_RE.test(s));
+  if (sentences.length === 0) {
+    return { category: "global", cues: [] };
+  }
+  let category:
+    | "global"
+    | "parent_meeting_pack"
+    | "admin_followup_table"
+    | "exam_prep_review"
+    | "lesson_prep"
+    | "parent_dm_reply"
+    | "weekly_class_brief" = "global";
+  if (/家长私信|一对一|回复家长|私聊家长/u.test(clean)) category = "parent_dm_reply";
+  else if (/家长会|班情简报|1v1提纲|沟通提纲/u.test(clean)) category = "parent_meeting_pack";
+  else if (/周报|家长群通知|每周总结/u.test(clean)) category = "weekly_class_brief";
+  else if (/备课|教案|学案|讲评课|板书/u.test(clean)) category = "lesson_prep";
+  else if (/考试|复习|小卷|测验|错题/u.test(clean)) category = "exam_prep_review";
+  else if (/教务|帮扶表|追踪表|统计表|汇总/u.test(clean)) category = "admin_followup_table";
+
+  return { category, cues: sentences.slice(0, 3) };
+}
+
+/**
+ * Non-blocking loopback forwarder for implicit feedback / chat preference distillation.
+ */
+export async function emitL5ImplicitFeedback(
+  payload: {
+    source:
+      | "inline_edit"
+      | "chat_distill"
+      | "rsi_mirror"
+      | "teacher_feedback"
+      | "morning_desk"
+      | "continue_in_chat";
+    category?: string;
+    runId?: string;
+    originalText?: string;
+    editedText?: string;
+    feedbackText?: string;
+    decision?: "approve" | "modify" | "dismiss";
+  },
+  options: {
+    env?: Record<string, string | undefined>;
+    target?: ActiveL5DaemonTarget | null;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  } = {}
+): Promise<{ sent: boolean }> {
+  const env = options.env ?? process.env;
+  if (env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1") {
+    return { sent: false };
+  }
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") return { sent: false };
+  const timeoutMs = Math.max(200, Math.min(5_000, options.timeoutMs ?? DEFAULT_EMIT_TIMEOUT_MS));
+  const target =
+    options.target !== undefined
+      ? options.target
+      : await getActiveEduPiL5DaemonTarget(env, { awaitStartupMs: Math.min(timeoutMs, 400) });
+  if (!target?.baseUrl) return { sent: false };
+
+  try {
+    const res = await fetchImpl(`${target.baseUrl}/feedback/implicit`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(target.authToken ? { "x-edupi-l5-token": target.authToken } : {}),
+      },
+      redirect: "error",
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+      cache: "no-store",
+    });
+    return { sent: res.ok };
+  } catch {
+    return { sent: false };
+  }
 }

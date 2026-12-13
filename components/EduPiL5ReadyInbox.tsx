@@ -3,7 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { APP_PREF_KEYS, getPrefJson, setPrefJson } from "@/lib/app-prefs";
 import { copyText } from "@/lib/clipboard";
-import { downloadUrlAsFile, openPathNative, privateModelApiHeaders } from "@/lib/desktop-native";
+import {
+  downloadUrlAsFile,
+  openPathNative,
+  privateModelApiHeaders,
+  revealItemInDirNative,
+} from "@/lib/desktop-native";
 import { desktopNotificationsEnabled, notifyDesktop } from "@/lib/desktop-notify";
 import { isTauriDesktop } from "@/lib/desktop-updater";
 import {
@@ -30,6 +35,7 @@ import {
 export interface EduPiL5ReadyInboxProps {
   open: boolean;
   inbox: L5EngineInboxSnapshot | null;
+  variant?: "popover" | "dashboard";
   onInboxChange?: (next: L5EngineInboxSnapshot) => void;
   onContinueInChat?: (prompt: string) => void;
   onOpenTask?: (taskId: string) => void;
@@ -373,11 +379,17 @@ export function buildL5ContinueInChatPrompt(input: {
   pptxPath?: string | null;
   xlsxPath?: string | null;
   markdownPath?: string | null;
+  runId?: string | null;
+  category?: string | null;
 }): string {
   const rev = typeof input.revision === "number" && input.revision > 1 ? Math.floor(input.revision) : 1;
   const lines: string[] = [
     `请基于 L5 备货成品继续处理${rev > 1 ? `（v${rev}）` : ""}：`,
   ];
+  if (input.runId && input.runId.trim()) {
+    const catPart = input.category && input.category.trim() ? ` · category=${input.category.trim()}` : "";
+    lines.push(`[L5上下文 runId=${input.runId.trim()}${catPart}]`);
+  }
   const cleanSummary = (input.summaryLines || [])
     .map((line) => (typeof line === "string" ? line.trim() : ""))
     .filter(Boolean)
@@ -871,10 +883,12 @@ export const L5_QUICK_FEEDBACK_PRESETS: ReadonlyArray<{
 export function EduPiL5ReadyInbox({
   open,
   inbox,
+  variant = "popover",
   onInboxChange,
   onContinueInChat,
   onOpenTask,
 }: EduPiL5ReadyInboxProps) {
+  const isDashboard = variant === "dashboard";
   const [localInbox, setLocalInbox] = useState<L5EngineInboxSnapshot | null>(inbox);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -895,11 +909,14 @@ export function EduPiL5ReadyInbox({
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [autonomyOpen, setAutonomyOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
   const [dailyCapInput, setDailyCapInput] = useState("");
   const [monthlyCapInput, setMonthlyCapInput] = useState("");
   const [newPrefNote, setNewPrefNote] = useState("");
   const [copiedDraftKey, setCopiedDraftKey] = useState<string | null>(null);
+  const [expandedDraftKey, setExpandedDraftKey] = useState<string | null>(null);
+  const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestInboxRef = useRef<L5EngineInboxSnapshot | null>(inbox);
 
@@ -924,6 +941,75 @@ export function EduPiL5ReadyInbox({
     if (!open || inbox) return;
     void refreshInbox();
   }, [open, inbox, refreshInbox]);
+
+  // Authorized SSE live push stream for dashboard stage (graceful fallback to 60s polling)
+  useEffect(() => {
+    if (!open || !isDashboard || typeof window === "undefined") return;
+    let disposed = false;
+    let activeController: AbortController | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connectSse = async () => {
+      if (disposed) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        reconnectTimer = setTimeout(() => void connectSse(), 15_000);
+        return;
+      }
+      activeController = new AbortController();
+      try {
+        const headers = await privateModelApiHeaders({ Accept: "text/event-stream" });
+        const resp = await fetch("/api/edupi/l5-engine?stream=1", {
+          headers,
+          cache: "no-store",
+          signal: activeController.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          reconnectTimer = setTimeout(() => {
+            if (!disposed) void refreshInbox();
+            if (!disposed) void connectSse();
+          }, 60_000);
+          return;
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        while (!disposed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() ?? "";
+          for (const frame of frames) {
+            const dataLine = frame
+              .split("\n")
+              .find((l) => l.startsWith("data:"));
+            if (!dataLine) continue;
+            try {
+              const parsed = JSON.parse(dataLine.slice(5).trim()) as L5EngineInboxSnapshot;
+              if (parsed && typeof parsed === "object" && typeof parsed.connected === "boolean") {
+                setLocalInbox(parsed);
+                onInboxChange?.(parsed);
+              }
+            } catch {
+              // ignore malformed SSE chunk
+            }
+          }
+        }
+      } catch {
+        // abort or transient network hiccup -> clean reconnect below
+      }
+      if (!disposed) {
+        reconnectTimer = setTimeout(() => void connectSse(), 5_000);
+      }
+    };
+
+    void connectSse();
+    return () => {
+      disposed = true;
+      activeController?.abort();
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+    };
+  }, [open, isDashboard, onInboxChange, refreshInbox]);
 
   const current = localInbox ?? inbox;
   useEffect(() => {
@@ -1264,11 +1350,12 @@ export function EduPiL5ReadyInbox({
     }
   };
 
-  const copyDraftLocally = async (runId: string, draft: L5CopyableDraftItem) => {
+  const copyDraftLocally = async (runId: string, draft: L5CopyableDraftItem, overrideText?: string) => {
     setError("");
     const scopedKey = `${runId}:${draft.id}`;
+    const textToCopy = typeof overrideText === "string" ? overrideText : draft.text;
     try {
-      await copyText(draft.text);
+      await copyText(textToCopy);
       setCopiedDraftKey(scopedKey);
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
@@ -1277,6 +1364,85 @@ export function EduPiL5ReadyInbox({
     } catch {
       setError("复制草稿失败，请展开成品预览手动复制");
     }
+  };
+
+  const copyAndRememberDraftEdit = async (runId: string, draft: L5CopyableDraftItem) => {
+    const scopedKey = `${runId}:${draft.id}`;
+    const edited = (draftEdits[scopedKey] ?? draft.text).trim();
+    if (!edited) return;
+    await copyDraftLocally(runId, draft, edited);
+    setBusyKey(`diff:${scopedKey}`);
+    setError("");
+    try {
+      const response = await fetch("/api/edupi/l5-engine", {
+        method: "POST",
+        headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          action: "record_implicit_feedback",
+          source: "inline_edit",
+          category: draft.category || "global",
+          runId,
+          originalText: draft.text,
+          editedText: edited,
+          decision: edited !== draft.text.trim() ? "modify" : "approve",
+        }),
+      });
+      const res = (await response.json()) as {
+        ok?: boolean;
+        storedCount?: number;
+        createdProposals?: unknown[];
+        error?: string;
+      };
+      if (!response.ok || !res.ok) {
+        throw new Error(res.error || "记住改法失败");
+      }
+      const stored = typeof res.storedCount === "number" ? res.storedCount : 0;
+      const newProps = Array.isArray(res.createdProposals) ? res.createdProposals.length : 0;
+      setStatusNote({
+        text:
+          newProps > 0
+            ? `已复制并记住改法（写入 ${stored} 条风格记忆，生成 ${newProps} 条技能提案）`
+            : stored > 0
+              ? `已复制并记住改法（新增 ${stored} 条风格记忆，后续自动应用）`
+              : "已复制草稿并记录本次采纳",
+        tone: "ok",
+      });
+      await refreshInbox();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "记住改法失败");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const revealArtifactInFinder = async (filePath: string) => {
+    setError("");
+    try {
+      await revealItemInDirNative(filePath);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "在 Finder 显示成品失败");
+    }
+  };
+
+  const emitContinueInChatTrace = (runId?: string | null, category?: string | null) => {
+    if (!runId) return;
+    void (async () => {
+      try {
+        await fetch("/api/edupi/l5-engine", {
+          method: "POST",
+          headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            action: "record_implicit_feedback",
+            source: "continue_in_chat",
+            category: category || "global",
+            runId,
+            decision: "modify",
+          }),
+        });
+      } catch {
+        // non-blocking
+      }
+    })();
   };
 
   const openOrDownloadOffice = async (
@@ -1306,7 +1472,14 @@ export function EduPiL5ReadyInbox({
   };
 
   return (
-    <section className="edupi-proactive-hub__group edupi-l5-ready" aria-label="已为你备好（L5）">
+    <section
+      className={
+        isDashboard
+          ? "edupi-page-section edupi-l5-ready is-dashboard"
+          : "edupi-proactive-hub__group edupi-l5-ready"
+      }
+      aria-label="已为你备好（L5）"
+    >
       <div className="edupi-l5-ready__head">
         <div className="edupi-l5-ready__title">
           <h3>已为你备好（L5）</h3>
@@ -1378,6 +1551,81 @@ export function EduPiL5ReadyInbox({
           </div>
         );
       })()}
+
+      {pending.length >= 3 ? (
+        <div className="edupi-l5-ready__promo-banner is-warn" role="status">
+          <span>待确认草稿已满 3 个槽位，可能阻挡后续新预判</span>
+          <button
+            type="button"
+            className="edupi-l5-ready__btn"
+            disabled={Boolean(busyKey)}
+            onClick={() =>
+              void postWaveEAction(
+                "archive-stale",
+                { action: "archive_stale", maxAgeHours: 0 },
+                "已归档旧待审草稿并释放槽位"
+              )
+            }
+          >
+            {busyKey === "archive-stale" ? "归档中…" : "一键归档旧草稿"}
+          </button>
+        </div>
+      ) : null}
+
+      {Array.isArray(current.autonomyPromotionHints) && current.autonomyPromotionHints.length > 0 ? (
+        <div className="edupi-l5-ready__promo-banner" aria-label="自治升级推荐">
+          {current.autonomyPromotionHints.slice(0, 2).map((hint) => (
+            <div key={`top-promo-${hint.category}`} className="edupi-l5-ready__promo-row" title={hint.reason}>
+              <span>
+                <strong>可升级自动建任务</strong> · {formatL5DeliverableCategoryLabel(hint.category)}已连续采纳 {hint.approvals} 次且 0 次略过
+              </span>
+              <button
+                type="button"
+                className="edupi-l5-ready__btn is-primary"
+                disabled={Boolean(busyKey)}
+                onClick={() =>
+                  void postWaveEAction(
+                    `top-promo:${hint.category}`,
+                    { action: "set_autonomy", category: hint.category, tier: "auto_task_low_risk" },
+                    `${formatL5DeliverableCategoryLabel(hint.category)}已升级为「自动建任务(低风险)」`
+                  )
+                }
+              >
+                一键升级
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {pendingSkillCount > 0 && !skillsOpen ? (
+        <div className="edupi-l5-ready__promo-banner" aria-label="待审批技能提案">
+          <span>
+            已从你的修改习惯中提炼 <strong>{pendingSkillCount}</strong> 条脱敏教学技能提案，批准后主对话与 L5 将同步生效
+          </span>
+          <button
+            type="button"
+            className="edupi-l5-ready__btn"
+            onClick={() => setSkillsOpen(true)}
+          >
+            审阅技能提案
+          </button>
+        </div>
+      ) : null}
+
+      {isDashboard && activeChains.length > 0 ? (
+        <div className="edupi-l5-ready__chains-strip" aria-label="进行中跨周事务链">
+          {activeChains.slice(0, 3).map((ch) => {
+            const line = formatL5ChainSummaryLine(ch);
+            if (!line) return null;
+            return (
+              <span key={`dash-chain-${ch.chainId}`} className="edupi-l5-ready__pref">
+                {line}
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
 
       <div className="edupi-l5-ready__prefs" aria-label="已记住的偏好">
         {prefLabels.map((label) => (
@@ -2244,27 +2492,130 @@ export function EduPiL5ReadyInbox({
                           : ""}
                       </button>
                     ) : null}
+                    {(() => {
+                      const firstLocalPath = [
+                        payload?.readyPackDocxPath,
+                        payload?.readyPackPptxPath,
+                        payload?.readyPackXlsxPath,
+                        payload?.readyPackMarkdownPath,
+                      ].find(
+                        (p): p is string =>
+                          typeof p === "string" &&
+                          p.trim().length > 0 &&
+                          isTauriDesktop() &&
+                          (isSafeReadyPackArtifactPath(p, ".docx") ||
+                            isSafeReadyPackArtifactPath(p, ".pptx") ||
+                            isSafeReadyPackArtifactPath(p, ".xlsx") ||
+                            isSafeReadyPackArtifactPath(p, ".md"))
+                      );
+                      if (!firstLocalPath) return null;
+                      return (
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          title={`在 Finder 中定位：${firstLocalPath}`}
+                          onClick={() => void revealArtifactInFinder(firstLocalPath)}
+                        >
+                          在 Finder 显示
+                        </button>
+                      );
+                    })()}
                     {copyableDrafts.map((draft, draftIdx) => {
                       const scopedKey = `${item.runId}:${draft.id}`;
                       const safeLabel = (draft.label || "草稿").trim() || "草稿";
+                      const isDraftExpanded = expandedDraftKey === scopedKey;
                       return (
                         <button
                           key={`${item.runId}-draft-${draft.id}-${draftIdx}`}
                           type="button"
-                          className="edupi-l5-ready__artifact-btn"
-                          title={`${safeLabel}（仅复制到剪贴板，绝未自动发送）`}
-                          onClick={() => void copyDraftLocally(item.runId, draft)}
+                          className={`edupi-l5-ready__artifact-btn${isDraftExpanded ? " is-active" : ""}`}
+                          aria-expanded={isDraftExpanded}
+                          title={`${safeLabel}（点击展开编辑，仅复制到剪贴板，绝未自动发送）`}
+                          onClick={() => {
+                            if (isDraftExpanded) {
+                              setExpandedDraftKey(null);
+                            } else {
+                              setExpandedDraftKey(scopedKey);
+                              setDraftEdits((prev) =>
+                                Object.hasOwn(prev, scopedKey) ? prev : { ...prev, [scopedKey]: draft.text }
+                              );
+                            }
+                          }}
                         >
                           {copiedDraftKey === scopedKey
                             ? "已复制"
-                            : copyableDrafts.length === 1
-                              ? "复制草稿"
-                              : `复制 · ${Array.from(safeLabel).slice(0, 14).join("")}`}
+                            : isDraftExpanded
+                              ? "收起草稿"
+                              : copyableDrafts.length === 1
+                                ? "复制草稿"
+                                : `复制 · ${Array.from(safeLabel).slice(0, 14).join("")}`}
                         </button>
                       );
                     })}
                   </div>
                 ) : null}
+
+                {copyableDrafts.map((draft) => {
+                  const scopedKey = `${item.runId}:${draft.id}`;
+                  if (expandedDraftKey !== scopedKey) return null;
+                  const currentText = draftEdits[scopedKey] ?? draft.text;
+                  const isEdited = currentText.trim() !== draft.text.trim();
+                  return (
+                    <div
+                      key={`editor-${scopedKey}`}
+                      className="edupi-l5-ready__draft-editor"
+                      aria-label={`编辑草稿：${draft.label}`}
+                    >
+                      <div className="edupi-l5-ready__draft-head">
+                        <strong>{draft.label}</strong>
+                        <small>{draft.recipientHint} · 绝未自动外发</small>
+                      </div>
+                      <textarea
+                        rows={4}
+                        aria-label={`草稿正文：${draft.label}`}
+                        value={currentText}
+                        disabled={Boolean(busyKey)}
+                        onChange={(event) =>
+                          setDraftEdits((prev) => ({ ...prev, [scopedKey]: event.target.value }))
+                        }
+                      />
+                      <div className="edupi-l5-ready__modify-actions">
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__btn is-primary"
+                          disabled={Boolean(busyKey) || !currentText.trim()}
+                          onClick={() => void copyAndRememberDraftEdit(item.runId, draft)}
+                        >
+                          {busyKey === `diff:${scopedKey}`
+                            ? "学习中…"
+                            : isEdited
+                              ? "复制并记住改法"
+                              : "复制并记入偏好"}
+                        </button>
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__btn"
+                          disabled={Boolean(busyKey) || !currentText.trim()}
+                          onClick={() => void copyDraftLocally(item.runId, draft, currentText)}
+                        >
+                          {copiedDraftKey === scopedKey ? "已复制" : "仅复制"}
+                        </button>
+                        {isEdited ? (
+                          <button
+                            type="button"
+                            className="edupi-l5-ready__btn is-ghost"
+                            disabled={Boolean(busyKey)}
+                            onClick={() =>
+                              setDraftEdits((prev) => ({ ...prev, [scopedKey]: draft.text }))
+                            }
+                          >
+                            还原原稿
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
 
                 {payload?.readyPackMarkdownPath &&
                 previewFile === basenameOf(payload.readyPackMarkdownPath) ? (
@@ -2301,7 +2652,8 @@ export function EduPiL5ReadyInbox({
                       type="button"
                       className="edupi-l5-ready__btn"
                       disabled={isItemBusy}
-                      onClick={() =>
+                      onClick={() => {
+                        emitContinueInChatTrace(item.runId, payload?.primaryCategory);
                         onContinueInChat(
                           buildL5ContinueInChatPrompt({
                             title: payload?.workflowNotice,
@@ -2312,9 +2664,11 @@ export function EduPiL5ReadyInbox({
                             pptxPath: payload?.readyPackPptxPath,
                             xlsxPath: payload?.readyPackXlsxPath,
                             markdownPath: payload?.readyPackMarkdownPath,
+                            runId: item.runId,
+                            category: payload?.primaryCategory ?? null,
                           })
-                        )
-                      }
+                        );
+                      }}
                     >
                       带入对话
                     </button>
@@ -2535,6 +2889,92 @@ export function EduPiL5ReadyInbox({
           ) : null}
         </div>
       )}
+
+      {Array.isArray(current.recentCompleted) && current.recentCompleted.length > 0 ? (
+        <div className="edupi-l5-ready__history">
+          <button
+            type="button"
+            className="edupi-l5-ready__trace-toggle"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((prev) => !prev)}
+          >
+            <span>历史成品包 ({current.recentCompleted.length})</span>
+            <span aria-hidden="true">{historyOpen ? "▴" : "▾"}</span>
+          </button>
+          {historyOpen ? (
+            <div className="edupi-l5-ready__history-list">
+              {current.recentCompleted.slice(0, 6).map((rec) => {
+                const out = rec.output;
+                const cats = Array.isArray(out?.deliverableTypes)
+                  ? out!.deliverableTypes.map((c) => formatL5DeliverableCategoryLabel(c)).join(" / ")
+                  : "";
+                return (
+                  <div key={`hist-${rec.runId}`} className="edupi-l5-ready__history-row">
+                    <div>
+                      <strong>{cats || `备货包 ${rec.runId.slice(0, 14)}`}</strong>
+                      <small>
+                        {rec.updatedAt.slice(0, 16).replace("T", " ")} · 准备 {out?.preparedCount ?? 0} 项
+                      </small>
+                    </div>
+                    <div className="edupi-l5-ready__artifacts">
+                      {out?.readyPackMarkdownPath ? (
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          onClick={() => void togglePreviewArtifact(out.readyPackMarkdownPath!)}
+                        >
+                          预览
+                        </button>
+                      ) : null}
+                      {out?.readyPackDocxPath ? (
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          onClick={() => void openOrDownloadOffice(out.readyPackDocxPath!, ".docx", "Word")}
+                        >
+                          Word
+                        </button>
+                      ) : null}
+                      {out?.readyPackPptxPath ? (
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          onClick={() => void openOrDownloadOffice(out.readyPackPptxPath!, ".pptx", "PPT")}
+                        >
+                          PPT
+                        </button>
+                      ) : null}
+                      {out?.readyPackXlsxPath ? (
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__artifact-btn"
+                          onClick={() => void openOrDownloadOffice(out.readyPackXlsxPath!, ".xlsx", "Excel")}
+                        >
+                          Excel
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__artifact-btn"
+                        disabled={Boolean(busyKey)}
+                        onClick={() =>
+                          void postWaveEAction(
+                            `hist-replay:${rec.runId}`,
+                            { action: "replay_run", sourceRunId: rec.runId },
+                            "已基于历史成品重放生成新草稿"
+                          )
+                        }
+                      >
+                        重放
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {traces.length > 0 ? (
         <div className="edupi-l5-ready__trace">

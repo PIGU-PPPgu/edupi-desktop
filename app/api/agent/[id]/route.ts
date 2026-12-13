@@ -3,6 +3,10 @@ import { resolveSessionPath } from "@/lib/session-reader";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { startHarnessSession } from "@/lib/harness/runtime";
 import { eduPiDirectPromptGate } from "@/lib/edupi-direct-prompt-gate";
+import {
+  emitL5ImplicitFeedback,
+  extractExplicitChatPreferenceCues,
+} from "@/lib/edupi-l5-perception-emitter";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -17,6 +21,18 @@ export async function POST(
       const gate = eduPiDirectPromptGate();
       if (gate !== "allowed") return NextResponse.json({ error: gate === "core_first_required"
         ? "主动运行期间请先停止当前回复，再发送新消息" : "Core 状态暂不可用，消息未发送" }, { status: gate === "core_first_required" ? 409 : 503 });
+      const rawMsg = typeof body.message === "string" ? body.message : typeof body.text === "string" ? body.text : "";
+      if (rawMsg) {
+        const extracted = extractExplicitChatPreferenceCues(rawMsg);
+        if (extracted.cues.length > 0) {
+          void emitL5ImplicitFeedback({
+            source: "chat_distill",
+            category: extracted.category,
+            runId: `chat-${id}`,
+            feedbackText: extracted.cues.join("；"),
+          }).catch(() => {});
+        }
+      }
     }
 
     // Fast path: already-running session
