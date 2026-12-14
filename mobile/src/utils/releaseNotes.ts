@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 80;
+  return 81;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 81,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '首页新增「课前 60 秒上场卡」与全班纵向进步/隐形滑坡趋势雷达',
+    summary:
+      '自动结合下一节课表、上节课堂实录与跨次智学网作业曲线，在进教室前一眼展示本节 Top 2 回讲知识点、3 位分层点名互动建议（安静生激活 + 进步黑马点赞 + 滑坡托底关注）及 2 分钟黑板热身方案；展开「趋势雷达」可查看全班隐形滑坡预警、进步黑马与顽固失分点，并将真实新变化同步喂给小派自主巡检。',
+    highlights: [
+      {
+        icon: 'bolt.fill',
+        title: '课前 60 秒上场卡（课表 × 图谱 × 课堂实录联动）',
+        desc: '自动识别下一节真实授课，提炼回讲重点、上节实录衔接与 3 位分层点名互动建议，支持一键生成课前 2 分钟黑板热身与当堂检测 PDF。',
+      },
+      {
+        icon: 'chart.line.uptrend.xyaxis',
+        title: '全班纵向进度雷达：揪出隐形滑坡与进步黑马',
+        desc: '跨次对比作业与测验得分率变化，重点标出仍在及格线以上但连续下滑的中等生与提分明显的黑马同学，点击姓名直达个人深诊档案。',
+      },
+      {
+        icon: 'bell.badge',
+        title: '真实趋势新变化接入小派自主巡检',
+        desc: '仅将近 7 天内的真实滑坡预警与进步突破作为新鲜信号喂给小派 Agent，严格遵守冷却与免打扰规则，做到有变化才开口、无变化保静默。',
+      },
+    ],
+  },
   {
     build_number: 80,
     version: '1.0.0',

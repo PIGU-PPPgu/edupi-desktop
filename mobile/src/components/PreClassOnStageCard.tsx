@@ -1,0 +1,445 @@
+// M94: 60-Second Pre-Class On-Stage Card (#1) + Longitudinal Class Trends Radar (#4)
+import { type Href, useRouter } from 'expo-router';
+import React, { useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { useClassTrendsAndPreClassQuery } from '@/state/queries';
+import { useTheme } from '@/theme';
+import {
+  Button,
+  Card,
+  Pill,
+  SegmentedControl,
+  SymbolIcon,
+  triggerLightHaptic,
+  triggerSelectionHaptic,
+} from '@/ui';
+
+interface PreClassOnStageCardProps {
+  className?: string;
+  onOpenChatWithPrompt: (prompt: string) => void;
+}
+
+export function PreClassOnStageCard({
+  className,
+  onOpenChatWithPrompt,
+}: PreClassOnStageCardProps) {
+  const { colors, radii, spacing, typography } = useTheme();
+  const router = useRouter();
+  const query = useClassTrendsAndPreClassQuery({ className });
+  const [radarExpanded, setRadarExpanded] = useState(false);
+  const [radarTab, setRadarTab] = useState<'slip' | 'rise' | 'stubborn'>('slip');
+
+  const data = query.data;
+  if (!data) return null;
+
+  const { preclass_brief: brief, trends } = data;
+  const hasMeaningfulContent =
+    brief.review_topics.length > 0 ||
+    brief.call_on_suggestions.length > 0 ||
+    trends.tracked_students > 0;
+  if (!hasMeaningfulContent) return null;
+
+  const slipCount = trends.silent_slippers.length;
+  const riseCount = trends.rising_stars.length;
+  const stubbornCount = trends.stubborn_topics.length;
+
+  return (
+    <Card variant="elevated" padding="md">
+      <View style={{ gap: spacing.sm }}>
+        {/* Header */}
+        <View style={styles.rowBetween}>
+          <View style={styles.titleRow}>
+            <SymbolIcon name="bolt.fill" size={15} color={colors.accent} />
+            <Text style={[typography.headline, { color: colors.text }]}>
+              课前 60 秒上场卡
+            </Text>
+          </View>
+          <View style={styles.pillRow}>
+            <Pill label={brief.slot_label} tone="accent" />
+            <Pill label={`${brief.class_name} · ${brief.subject}`} tone="neutral" />
+          </View>
+        </View>
+
+        {/* Last lesson carryover if present */}
+        {brief.last_lesson_carryover ? (
+          <View
+            style={[
+              styles.carryoverBox,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderColor: colors.separator,
+                borderRadius: radii.md,
+              },
+            ]}>
+            <SymbolIcon name="waveform" size={13} color={colors.textMuted} />
+            <Text
+              numberOfLines={2}
+              style={[typography.caption1, { color: colors.textMuted, flex: 1, lineHeight: 17 }]}>
+              上节衔接（{brief.last_lesson_carryover.title}）：{brief.last_lesson_carryover.summary}
+            </Text>
+          </View>
+        ) : null}
+
+        {/* Top 2 Review Topics */}
+        {brief.review_topics.length > 0 ? (
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+              本节回讲重点（Top {brief.review_topics.length}）
+            </Text>
+            {brief.review_topics.map((t) => (
+              <View
+                key={`${t.subject}-${t.topic}`}
+                style={[
+                  styles.topicItem,
+                  {
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: t.is_stubborn ? colors.accent : colors.separator,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <View style={styles.rowBetween}>
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.footnote, { color: colors.text, fontWeight: '700', flex: 1 }]}>
+                    {t.topic}
+                  </Text>
+                  <View style={styles.pillRow}>
+                    {t.is_stubborn ? <Pill label="反复失分" tone="accent" /> : null}
+                    {t.weak_count > 0 ? (
+                      <Pill label={`${t.weak_count}人待补`} tone="neutral" />
+                    ) : null}
+                    {t.avg_score_pct !== null ? (
+                      <Pill label={`均分${t.avg_score_pct}%`} tone="neutral" />
+                    ) : null}
+                  </View>
+                </View>
+                <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
+                  {t.tip}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {/* 3 Layered Call-on Suggestions */}
+        {brief.call_on_suggestions.length > 0 ? (
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+              本节分层互动点名建议（点击直达档案）
+            </Text>
+            <View style={{ gap: 6 }}>
+              {brief.call_on_suggestions.map((c) => (
+                <Pressable
+                  key={`${c.role}-${c.student_id}`}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    router.push(`/student/${encodeURIComponent(c.student_id)}` as Href);
+                  }}
+                  style={({ pressed }) => [
+                    styles.callOnRow,
+                    {
+                      backgroundColor: colors.surfaceSoft,
+                      borderColor: colors.separator,
+                      borderRadius: radii.md,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}>
+                  <View style={styles.rowBetween}>
+                    <View style={styles.titleRow}>
+                      <Pill
+                        label={c.role_label}
+                        tone={c.role === 'gentle_foundation' ? 'accent' : 'neutral'}
+                      />
+                      <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                        {c.name}
+                      </Text>
+                    </View>
+                    <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                      {c.question_level}
+                    </Text>
+                  </View>
+                  <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
+                    {c.reason}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
+        {/* 2-minute blackboard warmup + Action row */}
+        <View
+          style={[
+            styles.warmupBox,
+            {
+              backgroundColor: colors.accentSoft,
+              borderColor: colors.accent,
+              borderRadius: radii.md,
+            },
+          ]}>
+          <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+            {brief.warmup_title}
+          </Text>
+          <Text style={[typography.caption2, { color: colors.text, lineHeight: 17 }]}>
+            {brief.warmup_outline}
+          </Text>
+        </View>
+
+        <View style={styles.actionRow}>
+          <View style={{ flex: 1 }}>
+            <Button
+              title="一键出课前热身 PDF"
+              icon="doc.richtext"
+              size="sm"
+              fullWidth
+              onPress={() => {
+                triggerLightHaptic();
+                onOpenChatWithPrompt(brief.warmup_prompt);
+              }}
+            />
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerSelectionHaptic();
+              setRadarExpanded((v) => !v);
+            }}
+            style={({ pressed }) => [
+              styles.radarToggleBtn,
+              {
+                backgroundColor: radarExpanded ? colors.accentSoft : colors.surfaceSoft,
+                borderColor: radarExpanded ? colors.accent : colors.border,
+                borderRadius: radii.md,
+                opacity: pressed ? 0.72 : 1,
+              },
+            ]}>
+            <SymbolIcon
+              name="chart.line.uptrend.xyaxis"
+              size={13}
+              color={radarExpanded ? colors.accent : colors.text}
+            />
+            <Text
+              style={[
+                typography.caption1,
+                { color: radarExpanded ? colors.accent : colors.text, fontWeight: '600' },
+              ]}>
+              趋势雷达{slipCount + riseCount > 0 ? ` (${slipCount + riseCount})` : ''}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Expandable M94 Longitudinal Trends Radar (#4) */}
+        {radarExpanded ? (
+          <View
+            style={[
+              styles.radarPanel,
+              {
+                borderTopColor: colors.separator,
+                paddingTop: spacing.sm,
+                gap: spacing.sm,
+              },
+            ]}>
+            <Text style={[typography.caption1, { color: colors.textMuted }]}>
+              {trends.summary_line}
+            </Text>
+            <SegmentedControl
+              value={radarTab}
+              onChange={(next) => {
+                triggerSelectionHaptic();
+                setRadarTab(next as 'slip' | 'rise' | 'stubborn');
+              }}
+              options={[
+                { value: 'slip', label: `隐形滑坡 (${slipCount})` },
+                { value: 'rise', label: `进步黑马 (${riseCount})` },
+                { value: 'stubborn', label: `顽固点 (${stubbornCount})` },
+              ]}
+            />
+
+            {radarTab === 'slip' ? (
+              slipCount === 0 ? (
+                <Text style={[typography.caption2, { color: colors.textDim }]}>
+                  近期暂无连续下滑 ≥8% 的预警学生，班级整体稳健。
+                </Text>
+              ) : (
+                <View style={{ gap: 6 }}>
+                  {trends.silent_slippers.slice(0, 6).map((st) => (
+                    <Pressable
+                      key={`slip-${st.student_id}`}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push(`/student/${encodeURIComponent(st.student_id)}` as Href);
+                      }}
+                      style={[
+                        styles.trendRow,
+                        {
+                          backgroundColor: colors.surfaceSoft,
+                          borderColor: colors.separator,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      <View style={styles.rowBetween}>
+                        <View style={styles.titleRow}>
+                          <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                            {st.name}
+                          </Text>
+                          {st.is_middle_tier_hidden ? (
+                            <Pill label="隐形滑坡" tone="accent" />
+                          ) : null}
+                        </View>
+                        <Text style={[typography.caption1, { color: colors.danger, fontWeight: '700' }]}>
+                          {st.prev_avg}% → {st.recent_avg}% ({st.delta_pct}%)
+                        </Text>
+                      </View>
+                      <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
+                        {st.reason}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )
+            ) : radarTab === 'rise' ? (
+              riseCount === 0 ? (
+                <Text style={[typography.caption2, { color: colors.textDim }]}>
+                  同步 2 次以上作业后，连续提分 ≥8% 的进步黑马将自动浮现在这里。
+                </Text>
+              ) : (
+                <View style={{ gap: 6 }}>
+                  {trends.rising_stars.slice(0, 6).map((st) => (
+                    <Pressable
+                      key={`rise-${st.student_id}`}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push(`/student/${encodeURIComponent(st.student_id)}` as Href);
+                      }}
+                      style={[
+                        styles.trendRow,
+                        {
+                          backgroundColor: colors.surfaceSoft,
+                          borderColor: colors.separator,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      <View style={styles.rowBetween}>
+                        <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                          {st.name}
+                        </Text>
+                        <Text style={[typography.caption1, { color: colors.success, fontWeight: '700' }]}>
+                          {st.prev_avg}% → {st.recent_avg}% (+{st.delta_pct}%)
+                        </Text>
+                      </View>
+                      <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
+                        {st.reason}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )
+            ) : stubbornCount === 0 ? (
+              <Text style={[typography.caption2, { color: colors.textDim }]}>
+                暂无反复出现低分的顽固知识点。
+              </Text>
+            ) : (
+              <View style={{ gap: 6 }}>
+                {trends.stubborn_topics.map((tp) => (
+                  <View
+                    key={`stub-${tp.subject}-${tp.topic}`}
+                    style={[
+                      styles.trendRow,
+                      {
+                        backgroundColor: colors.surfaceSoft,
+                        borderColor: colors.separator,
+                        borderRadius: radii.md,
+                      },
+                    ]}>
+                    <View style={styles.rowBetween}>
+                      <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                        {tp.subject} · {tp.topic}
+                      </Text>
+                      <Pill label={`复现${tp.repeat_appearances}次 · ${tp.weak_count}人待补`} tone="accent" />
+                    </View>
+                    <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
+                      {tp.teaching_tip}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        ) : null}
+      </View>
+    </Card>
+  );
+}
+
+const styles = StyleSheet.create({
+  rowBetween: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
+  pillRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexWrap: 'wrap',
+  },
+  carryoverBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  topicItem: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 4,
+  },
+  callOnRow: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 3,
+  },
+  warmupBox: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 3,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  radarToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    height: 36,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  radarPanel: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  trendRow: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 4,
+  },
+});

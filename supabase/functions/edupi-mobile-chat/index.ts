@@ -241,6 +241,7 @@ import {
   analyzeAndPersistHomeworkPhotoToGraph,
   buildStudentRemediationPrescription,
 } from "./student-remediation.ts";
+import { loadClassTrendsAndPreClassFromDb } from "./class-trends-and-brief.ts";
 import {
   applyL4InsightFeedback,
   applyL4OpportunityFeedback,
@@ -3638,6 +3639,16 @@ async function handleGet(request: Request): Promise<Response> {
       throw new ApiError(500, "zero_name_gate_failed", "零姓名脱敏校验未通过，已拦截输出");
     }
     return json({ ok: true, digest, external_send: false });
+  }
+
+  if (mode === "class_trends_and_preclass") {
+    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const out = await loadClassTrendsAndPreClassFromDb({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      classFilter,
+    });
+    return json({ ok: true, ...out, external_send: false });
   }
 
   if (mode === "student_remediation") {
