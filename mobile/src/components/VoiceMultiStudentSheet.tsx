@@ -12,7 +12,7 @@ import {
   type RecordingOptions,
 } from 'expo-audio';
 import { File as ExpoFile } from 'expo-file-system';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
@@ -24,6 +24,14 @@ import {
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
+import { isLikelyNetworkErrorMessage } from '@/utils/offlineOutboxLogic';
+import {
+  deleteOfflineVoiceDraftById,
+  loadOfflineVoiceDrafts,
+  saveOfflineAudioVoiceDraft,
+  saveOfflineTextVoiceDraft,
+  type OfflineVoiceDraftItem,
+} from '@/utils/offlineVoiceDrafts';
 import {
   Button,
   Card,
@@ -88,6 +96,19 @@ export function VoiceMultiStudentSheet({
   const [committing, setCommitting] = useState(false);
   const [cards, setCards] = useState<VoiceActionCard[]>([]);
   const [unmatchedClauses, setUnmatchedClauses] = useState<string[]>([]);
+  const [offlineDrafts, setOfflineDrafts] = useState<OfflineVoiceDraftItem[]>([]);
+  const [retryingDraftId, setRetryingDraftId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!visible || !workspaceId) return;
+    let active = true;
+    void loadOfflineVoiceDrafts(workspaceId).then((list) => {
+      if (active) setOfflineDrafts(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [visible, workspaceId]);
 
   const isRecording = recorder.isRecording || recorderState.isRecording;
   const elapsedSec = Math.floor((recorderState.durationMillis || 0) / 1000);
@@ -119,6 +140,22 @@ export function VoiceMultiStudentSheet({
           setTranscript(combined);
           triggerSuccessHaptic();
           await runParse(combined);
+        } catch (asrErr) {
+          const msg = asrErr instanceof Error ? asrErr.message : String(asrErr || '网络异常');
+          if (isLikelyNetworkErrorMessage(msg)) {
+            const nextDrafts = await saveOfflineAudioVoiceDraft({
+              workspaceId,
+              sourceUri: uri,
+              existingText: transcript,
+              className: defaultClassName,
+              lastError: msg,
+            });
+            setOfflineDrafts(nextDrafts);
+            triggerLightHaptic();
+            showToast('当前无网，这段语音已安全存入离线草稿箱，恢复信号后可一键转写拆解', 'info');
+            return;
+          }
+          throw asrErr;
         } finally {
           setTranscribing(false);
         }
@@ -160,11 +197,80 @@ export function VoiceMultiStudentSheet({
         showToast(`已拆出 ${res.cards.length} 张待确认卡片，核对后一键保存`, 'success');
       }
     } catch (err) {
-      triggerErrorHaptic();
-      showToast(err instanceof Error ? err.message : '拆解口述内容失败', 'error');
+      const msg = err instanceof Error ? err.message : '拆解口述内容失败';
+      if (isLikelyNetworkErrorMessage(msg)) {
+        const nextDrafts = await saveOfflineTextVoiceDraft({
+          workspaceId,
+          text: clean,
+          className: defaultClassName,
+          lastError: msg,
+        });
+        setOfflineDrafts(nextDrafts);
+        triggerLightHaptic();
+        showToast('网络暂不可用，口述内容已存入离线草稿箱，恢复信号后一键继续拆解', 'info');
+      } else {
+        triggerErrorHaptic();
+        showToast(msg, 'error');
+      }
     } finally {
       setParsing(false);
     }
+  };
+
+  const handleSaveManualOfflineDraft = async () => {
+    const clean = transcript.trim();
+    if (!workspaceId || !clean) return;
+    const nextDrafts = await saveOfflineTextVoiceDraft({
+      workspaceId,
+      text: clean,
+      className: defaultClassName,
+    });
+    setOfflineDrafts(nextDrafts);
+    setTranscript('');
+    triggerSuccessHaptic();
+    showToast('已暂存至离线语音草稿箱', 'success');
+  };
+
+  const handleRestoreDraft = async (draft: OfflineVoiceDraftItem) => {
+    if (!workspaceId || retryingDraftId || transcribing || parsing) return;
+    setRetryingDraftId(draft.draft_id);
+    try {
+      let textToParse = draft.text.trim();
+      if (draft.kind === 'audio' && draft.audio_uri) {
+        const b64 = await new ExpoFile(draft.audio_uri).base64();
+        const asr = await transcribeVoiceAsr(workspaceId, b64);
+        const spoken = (asr.transcript || '').trim();
+        if (!spoken && !textToParse) {
+          showToast('离线录音未识别出文字，可删去重录', 'info');
+          return;
+        }
+        textToParse = textToParse && spoken ? `${textToParse}；${spoken}` : spoken || textToParse;
+      }
+      if (!textToParse) return;
+      setTranscript(textToParse);
+      const res = await parseMultiStudentVoiceApi(workspaceId, {
+        text: textToParse,
+        className: draft.class_name || defaultClassName,
+      });
+      setCards(res.cards);
+      setUnmatchedClauses(res.unmatched_clauses);
+      const remaining = await deleteOfflineVoiceDraftById(workspaceId, draft.draft_id);
+      setOfflineDrafts(remaining);
+      triggerSuccessHaptic();
+      showToast(`已从离线草稿恢复并拆出 ${res.cards.length} 张卡片`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '当前仍未恢复网络，草稿已保留', 'warning');
+    } finally {
+      setRetryingDraftId(null);
+    }
+  };
+
+  const handleDeleteDraft = async (draftId: string) => {
+    if (!workspaceId) return;
+    const remaining = await deleteOfflineVoiceDraftById(workspaceId, draftId);
+    setOfflineDrafts(remaining);
+    triggerSelectionHaptic();
   };
 
   const toggleCard = (cardId: string) => {
@@ -297,17 +403,76 @@ export function VoiceMultiStudentSheet({
               },
             ]}
           />
-          <Button
-            title={parsing ? '正在智能拆解…' : '智能拆解成待确认卡片'}
-            icon="sparkles"
-            variant="secondary"
-            size="sm"
-            loading={parsing}
-            disabled={!transcript.trim() || parsing || transcribing || isRecording}
-            onPress={() => void runParse(transcript)}
-            fullWidth
-          />
+          <View style={styles.parseActionRow}>
+            <View style={{ flex: 1 }}>
+              <Button
+                title={parsing ? '正在智能拆解…' : '智能拆解成待确认卡片'}
+                icon="sparkles"
+                variant="secondary"
+                size="sm"
+                loading={parsing}
+                disabled={!transcript.trim() || parsing || transcribing || isRecording}
+                onPress={() => void runParse(transcript)}
+                fullWidth
+              />
+            </View>
+            <Button
+              title="存草稿"
+              icon="tray.and.arrow.down"
+              variant="plain"
+              size="sm"
+              disabled={!transcript.trim() || parsing || transcribing || isRecording}
+              onPress={() => void handleSaveManualOfflineDraft()}
+            />
+          </View>
         </View>
+
+        {/* M101 (#10): Offline Voice Draft Box */}
+        {offlineDrafts.length > 0 ? (
+          <View style={{ gap: 6 }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+              离线语音草稿箱（{offlineDrafts.length} 条待恢复）
+            </Text>
+            {offlineDrafts.map((draft) => (
+              <Card key={draft.draft_id} variant="soft" padding="sm">
+                <View style={styles.draftRow}>
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <View style={styles.cardHeader}>
+                      <Pill
+                        label={draft.kind === 'audio' ? '离线录音' : '离线口述'}
+                        tone={draft.kind === 'audio' ? 'accent' : 'neutral'}
+                      />
+                      <Text style={[typography.caption2, { color: colors.textDim }]}>
+                        {draft.created_at.slice(5, 16).replace('T', ' ')}
+                      </Text>
+                    </View>
+                    <Text
+                      numberOfLines={2}
+                      style={[typography.caption1, { color: colors.textMuted, lineHeight: 17 }]}>
+                      {draft.text || '已保存离线语音片段，恢复网络后一键转写拆解'}
+                    </Text>
+                  </View>
+                  <View style={{ gap: 4 }}>
+                    <Button
+                      title={retryingDraftId === draft.draft_id ? '恢复中…' : '恢复拆解'}
+                      size="sm"
+                      variant="secondary"
+                      loading={retryingDraftId === draft.draft_id}
+                      disabled={Boolean(retryingDraftId) || transcribing || parsing}
+                      onPress={() => void handleRestoreDraft(draft)}
+                    />
+                    <Pressable
+                      hitSlop={6}
+                      onPress={() => void handleDeleteDraft(draft.draft_id)}
+                      style={{ alignItems: 'center', paddingVertical: 2 }}>
+                      <Text style={[typography.caption2, { color: colors.textDim }]}>删除</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </Card>
+            ))}
+          </View>
+        ) : null}
 
         {/* Parsed Action Cards Preview */}
         {cards.length > 0 ? (
@@ -426,6 +591,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+  },
+  parseActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  draftRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   stepBtn: {
     width: 24,

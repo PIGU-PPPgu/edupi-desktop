@@ -1058,6 +1058,8 @@ export interface ClassTrendsAndPreClassResponse {
   ok: true;
   trends: ClassLongitudinalTrendsPayload;
   preclass_brief: PreClassOnStageBrief;
+  active_temp_overrides_count?: number;
+  temp_override_summary?: string;
   external_send: false;
 }
 
@@ -1745,5 +1747,105 @@ export function fetchCrossSourceCareRadar(
     method: 'GET',
     workspaceId,
     query,
+  });
+}
+
+// ---- M101 (#9): This-Week Temporary Schedule Overrides (Auto-Reset Next Monday) ----
+
+export type TempScheduleOverrideKind = 'swap' | 'substitute' | 'cancel' | 'exam';
+
+export interface TempScheduleOverrideItem {
+  override_id: string;
+  week_start: string;
+  kind: TempScheduleOverrideKind;
+  day_of_week: number;
+  period: number;
+  target_day_of_week?: number | null;
+  target_period?: number | null;
+  subject?: string | null;
+  class_name?: string | null;
+  note?: string | null;
+  created_at: string;
+  description?: string;
+}
+
+export interface EffectiveTimetableSlot {
+  input_id: string;
+  day_of_week: number;
+  period: number;
+  subject: string;
+  class_name: string;
+  notes?: string | null;
+  override_badge?: string | null;
+  override_kind?: TempScheduleOverrideKind | null;
+  override_id?: string | null;
+  is_cancelled?: boolean;
+}
+
+export interface TempScheduleOverridesResponse {
+  ok: true;
+  week_start: string;
+  next_reset_date: string;
+  active_overrides: TempScheduleOverrideItem[];
+  effective_slots: EffectiveTimetableSlot[];
+  base_slot_count: number;
+  summary_line: string;
+  external_send: false;
+}
+
+export interface MutateTempScheduleOverrideResponse {
+  ok: true;
+  op: string;
+  week_start: string;
+  next_reset_date: string;
+  added_description?: string;
+  active_overrides: TempScheduleOverrideItem[];
+  summary_line: string;
+  external_send: false;
+}
+
+export function fetchTempScheduleOverrides(
+  workspaceId: string,
+): Promise<TempScheduleOverridesResponse> {
+  return requestMobileEdge<TempScheduleOverridesResponse>({
+    method: 'GET',
+    workspaceId,
+    query: 'mode=temp_schedule_overrides',
+  });
+}
+
+export function mutateTempScheduleOverrideApi(
+  workspaceId: string,
+  payload: {
+    op: 'parse_and_add' | 'add' | 'remove' | 'clear_week';
+    text?: string;
+    overrideId?: string;
+    kind?: TempScheduleOverrideKind;
+    dayOfWeek?: number;
+    period?: number;
+    targetDayOfWeek?: number;
+    targetPeriod?: number;
+    subject?: string;
+    className?: string;
+    note?: string;
+  },
+): Promise<MutateTempScheduleOverrideResponse> {
+  return requestMobileEdge<MutateTempScheduleOverrideResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'temp_schedule_override_mutate',
+      op: payload.op,
+      ...(payload.text ? { text: payload.text } : {}),
+      ...(payload.overrideId ? { override_id: payload.overrideId } : {}),
+      ...(payload.kind ? { kind: payload.kind } : {}),
+      ...(payload.dayOfWeek != null ? { day_of_week: payload.dayOfWeek } : {}),
+      ...(payload.period != null ? { period: payload.period } : {}),
+      ...(payload.targetDayOfWeek != null ? { target_day_of_week: payload.targetDayOfWeek } : {}),
+      ...(payload.targetPeriod != null ? { target_period: payload.targetPeriod } : {}),
+      ...(payload.subject ? { subject: payload.subject } : {}),
+      ...(payload.className ? { class_name: payload.className } : {}),
+      ...(payload.note ? { note: payload.note } : {}),
+    },
   });
 }

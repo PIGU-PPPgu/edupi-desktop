@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 87;
+  return 88;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 88,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '本周临时调课/代课下周自动复原 + 语音通话新工具全打通与断网离线草稿箱',
+    summary:
+      '日程页新增「本周临时调课」：一句话记「周三第2节和周五第4节对调」「明天第3节帮代702班数学」「周四第1节期中考试停课」，仅作用于本周、绝不改坏永久课表、下周一自动恢复，首页课前 60 秒卡与语音通话同步生效；同时全双工语音通话打通课前简报/趋势、多生语音快记、跨源关心雷达/清点卡与临时调课 4 项新工具，并支持「语音连说」在电梯/操场无网时自动保存录音与口述至离线草稿箱，恢复信号一键转写拆解。',
+    highlights: [
+      {
+        icon: 'calendar.badge.clock',
+        title: '本周临时调课/代课/考试停课，下周一自动复原',
+        desc: '支持一句话或手动指定两节对调、帮代课、考试停课，绝不改乱永久周课表，首页课前 60 秒卡自动按本周临时课表准备。',
+      },
+      {
+        icon: 'waveform.badge.mic',
+        title: '全双工语音通话全面接通近期 4 项高频工具与交付偏好',
+        desc: '语音通话里可直接问课前简报和成绩滑坡、口述多生快记、查关心雷达与收齐进度、安排本周临时调课，并遵循老师设定的默认文档格式与规矩。',
+      },
+      {
+        icon: 'tray.and.arrow.down',
+        title: '语音连说断网离线草稿箱（录音与文字双保险）',
+        desc: '校园电梯/操场无网时，已录好的语音片段和口述文字自动存入离线草稿箱，恢复信号后一键继续转写和拆解入库，不再丢记录。',
+      },
+    ],
+  },
   {
     build_number: 87,
     version: '1.0.0',

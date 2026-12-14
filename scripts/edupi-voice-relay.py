@@ -965,6 +965,49 @@ def verify_user_and_load_briefing_sync(
     except Exception:
         pass
 
+    # M101 (#9 + #10): Load teacher execution prefs + this-week temp schedule overrides into voice context
+    prefs_line = ""
+    temp_override_line = ""
+    try:
+        bj_week_start = (bj_now - datetime.timedelta(days=weekday - 1)).strftime("%Y-%m-%d")
+        sys_mems = _http_json(
+            f"{SUPABASE_LOCAL}/rest/v1/memories?select=memory_id,memory&workspace_id=eq.{urllib.parse.quote(workspace_id)}&memory_id=in.(agent-execution-prefs-v1,temp-schedule-overrides-v1)&state=eq.active&deleted_at=is.null&limit=4",
+            headers=rest_headers,
+            timeout=4.0,
+        ) or []
+        for row in sys_mems:
+            mid = str(row.get("memory_id") or "")
+            mem = row.get("memory") if isinstance(row.get("memory"), dict) else {}
+            if mid == "agent-execution-prefs-v1":
+                prefs = mem.get("prefs") if isinstance(mem.get("prefs"), dict) else mem
+                fmt = "Word (.docx)" if prefs.get("default_doc_format") == "word_docx" else "印刷级 PDF"
+                direct = "直出免反复反问" if prefs.get("direct_execute_without_clarify", True) else "先确认再出稿"
+                rules = [str(r).strip() for r in (prefs.get("custom_rules") or []) if str(r).strip()][:3]
+                prefs_line = f"【教师交付偏好】默认文档格式：{fmt}；执行方式：{direct}" + (
+                    f"；自定义规矩：{'；'.join(rules)}" if rules else ""
+                ) + "。"
+            elif mid == "temp-schedule-overrides-v1":
+                raw_ovs = mem.get("overrides") if isinstance(mem.get("overrides"), list) else []
+                active_ovs = [o for o in raw_ovs if isinstance(o, dict) and str(o.get("week_start") or "") == bj_week_start]
+                if active_ovs:
+                    wd_names = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+                    descs = []
+                    for o in active_ovs[:4]:
+                        d1 = int(o.get("day_of_week") or 1)
+                        p1 = int(o.get("period") or 1)
+                        k = str(o.get("kind") or "")
+                        if k == "swap" and o.get("target_day_of_week") and o.get("target_period"):
+                            descs.append(f"{wd_names[d1]}第{p1}节↔{wd_names[int(o['target_day_of_week'])]}第{int(o['target_period'])}节对调")
+                        elif k == "substitute":
+                            descs.append(f"{wd_names[d1]}第{p1}节代课{o.get('class_name') or ''}{o.get('subject') or ''}")
+                        elif k == "exam":
+                            descs.append(f"{wd_names[d1]}第{p1}节考试停课")
+                        else:
+                            descs.append(f"{wd_names[d1]}第{p1}节临时停课")
+                    temp_override_line = f"【本周临时调课覆写（仅本周生效，下周一自动恢复）】{'；'.join(descs)}。"
+    except Exception:
+        pass
+
     wd_zh = ["一", "二", "三", "四", "五", "六", "日"][weekday - 1]
     tmr_wd_zh = ["一", "二", "三", "四", "五", "六", "日"][tomorrow_wd - 1]
     ctx_line = f"【当前页面上下文】{screen_context.strip()[:160]}。" if screen_context and screen_context.strip() else ""
@@ -989,8 +1032,10 @@ def verify_user_and_load_briefing_sync(
             f"【当前工作区】登记学生 {student_count} 名，周课表共登记 {total_tt_count} 节课。",
             f"【今日(周{wd_zh})课表】{'、'.join(today_slots) if today_slots else '今日无登记课节'}。",
             f"【明日(周{tmr_wd_zh})课表】{'、'.join(tomorrow_slots) if tomorrow_slots else '明日无登记课节'}。",
+            temp_override_line,
             f"【近期校历】{'；'.join(upcoming_cals) if upcoming_cals else '暂无'}。",
             f"【进行中任务】{'；'.join(open_tasks) if open_tasks else '暂无'}。",
+            prefs_line,
             wslh_line,
             ctx_line,
             app_state_line,
@@ -999,7 +1044,7 @@ def verify_user_and_load_briefing_sync(
             "2. 你拥有整个 EduPi App 的完整实时控制与数据读写权限：",
             "   - **界面、开关、配色与播控直控（control_app）**：凡涉及切换深色/浅色/跟随系统、7 套系统主题色（default/terracotta/ocean/forest/amber/plum/rose）、开关主动协助/系统通知/夜间静默/首页节奏卡/提醒音/AI思考过程、更换小派 3D 形象/材质/耳机/帽子/眼镜/领结、切换语音引擎/音色、切换通话静音/字幕、设置教师班级身份、切换工作区或万事留痕班级、**打开或关闭任意页面/弹窗抽屉/返回上一页**、控制课堂实录启停录音/播放/暂停/跳转秒数/倍速/切页签/开关导出面板、或演示灵动岛/模拟来电，**立刻调用 control_app 实时执行**，绝不要推脱让老师自己点设置。",
             "   - **全部云端系统设置（manage_app_settings）**：可随时查看全部云端设置，并切换运行空间（auto/cloud/desktop）、深度思考档位、工具集预设、L4 主动策略（静默时间/沟通风格/首聊定版式/交付直出模式）、Core 预判备稿开关、启停任意 Skill/课堂评价标准（双开关）/MCP/连接器、隐私统计、提醒已读或删除、取消预约来电、课堂实录改名或免重转写重评、触发 L4 巡检/梦境整理；不可逆删除或清空操作先口头确认后再传 confirmed=true；绝不泄露任何密钥。",
-            "   - **全量教学与班务数据工具**：查整周/某天课表与校历（list_or_add_schedule）、建/改任务、设提醒、预约紧急来电（schedule_urgent_call）、查/新建/修订学生档案（lookup_student / update_student_profile）、记观察、查材料库、查课堂实录与校本评价标准、查教学记忆、查智学网学情、实时联网快搜（web_search_quick）及万事留痕全套工具，一律先调工具拿真实数据再答，绝不凭空说「查不到」或「没权限」。",
+            "   - **全量教学与班务数据工具**：查整周/某天课表与校历（list_or_add_schedule）、查课前 60 秒上台简报与成绩滑坡/进步黑马趋势（get_preclass_brief_and_trends）、一句话批量记多名学生的图谱/积分/师徒/家校动态（voice_quick_dispatch_multi_student）、查跨源班主任关心雷达与全班收齐清点卡进度（check_care_radar_and_collections）、记本周临时调课/代课/考试停课且不改原课表（manage_temp_schedule_override）、建/改任务、设提醒、预约紧急来电（schedule_urgent_call）、查/新建/修订学生档案（lookup_student / update_student_profile）、记观察、查材料库、查课堂实录与校本评价标准、查教学记忆、查智学网学情、实时联网快搜（web_search_quick）及万事留痕全套工具，一律先调工具拿真实数据再答，绝不凭空说「查不到」或「没权限」。",
             "3. 【严禁空口承诺】只要老师要求制作任何文件或深度材料——包括 Word (.docx)、PPT 课件 (.pptx)、Excel 表格 (.xlsx)、LaTeX/PDF 试卷、AI 配图/函数图/统计图、完整教案、随堂小测、长周报——你必须先真正调用 dispatch_heavy_task 工具挂载到后台（绝不能不调用工具就口头说已挂载！），调用成功后再用一句口语回复「好的，已挂载到后台制作，挂断后在对话里就能直接查看下载」。",
             "4. 绝对禁止自动对外发送家长微信/群通知/飞书/钉钉消息：如老师要求发群通知或联系家长，告知「对外通知涉及家长群发，已转入对话确认卡片请您核对后发送」或调用 dispatch_heavy_task 起草确认卡。",
             "5. 当老师明确说再见、拜拜、先挂了、挂电话、挂断、结束通话或示意本次通话结束时，立即调用 end_call 工具（如同一句话里同时交代了做文件任务，请先调 dispatch_heavy_task 再调 end_call！），然后说一句简短温暖的告别。",
@@ -1355,6 +1400,55 @@ REALTIME_OPENAI_TOOLS = [
                 "notes": {"type": "string", "description": "可选档案备注或家校沟通要点"},
             },
             "required": ["name"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_preclass_brief_and_trends",
+        "description": "获取下一节课的课前 60 秒上台简报（3 位分层点名学生、上节课遗留、热身题）以及近期纵向成绩滑坡预警、进步黑马与顽固失分点。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "class_name": {"type": "string", "description": "可选班级名，如 703班"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "voice_quick_dispatch_multi_student",
+        "description": "把老师一口气口述的多名学生表现（如谁加分、谁帮谁讲题、谁家长来电、谁哪题卡壳）自动拆成结构化记录并写入融合图谱/积分/师徒/家校备注。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "老师口述的多名学生表现原文"},
+                "class_name": {"type": "string", "description": "可选班级名"},
+                "auto_commit": {"type": "boolean", "description": "是否直接写入对应工作台，默认 true"},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "check_care_radar_and_collections",
+        "description": "查询跨源班主任关心雷达（14 天内 ≥2 类不同来源信号交叉印证需关心的学生，杜绝单条噪音）以及当前全班材料/回执收齐清点卡的未交名单进度。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "class_name": {"type": "string", "description": "可选班级名"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "manage_temp_schedule_override",
+        "description": "查询或设置仅对本周生效的临时调课、代课、考试停课覆写（绝不修改永久周课表，下周一自动恢复原课表）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["list", "parse_and_add", "clear_week"], "description": "list 查询本周临时改动，parse_and_add 按一句话新增本周临时调课/代课/停课，clear_week 清空本周改动"},
+                "text": {"type": "string", "description": "当 op=parse_and_add 时传入原话，如「周三第2节和周五第4节对调」或「明天第3节帮代702班数学」"},
+            },
+            "required": ["op"],
         },
     },
     {
@@ -3066,6 +3160,190 @@ def execute_voice_tool_sync(
                 timeout=6.0,
             )
             return {"ok": True, "created": True, "student": st_name, "invalidate_scopes": ["students"], "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "get_preclass_brief_and_trends":
+            cls_name = str(args.get("class_name") or "").strip()[:60]
+            q_cls = f"&class_name={urllib.parse.quote(cls_name)}" if cls_name else ""
+            edge_headers = {
+                "apikey": anon or svc,
+                "Authorization": f"Bearer {token}",
+                "x-edupi-workspace-id": workspace_id,
+                "Content-Type": "application/json",
+            }
+            data = _http_json(
+                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=class_trends_and_preclass{q_cls}",
+                headers=edge_headers,
+                timeout=7.0,
+            ) or {}
+            brief = data.get("preclass_brief") or {}
+            trends = data.get("trends") or {}
+            return {
+                "ok": True,
+                "preclass_brief": {
+                    "headline": brief.get("headline"),
+                    "slot_label": brief.get("slot_label"),
+                    "call_on_students": [
+                        {"name": s.get("name"), "tier": s.get("tier_label"), "tip": s.get("question_tip")}
+                        for s in (brief.get("call_on_students") or [])[:3]
+                    ],
+                    "warmup_title": brief.get("warmup_title"),
+                    "carryover": brief.get("last_lesson_carryover"),
+                },
+                "trends": {
+                    "summary_line": trends.get("summary_line"),
+                    "silent_slippers": [s.get("name") for s in (trends.get("silent_slippers") or [])[:4]],
+                    "rising_stars": [s.get("name") for s in (trends.get("rising_stars") or [])[:4]],
+                    "stubborn_topics": [t.get("topic") for t in (trends.get("stubborn_topics") or [])[:3]],
+                },
+                "active_temp_overrides_count": data.get("active_temp_overrides_count", 0),
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "voice_quick_dispatch_multi_student":
+            raw_text = str(args.get("text") or "").strip()[:1200]
+            if not raw_text:
+                return {"ok": False, "error": "缺少多生口述内容"}
+            cls_name = str(args.get("class_name") or "").strip()[:60]
+            auto_commit = bool(args.get("auto_commit", True))
+            edge_headers = {
+                "apikey": anon or svc,
+                "Authorization": f"Bearer {token}",
+                "x-edupi-workspace-id": workspace_id,
+                "Content-Type": "application/json",
+            }
+            parsed = _http_json(
+                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                headers=edge_headers,
+                body={
+                    "action": "voice_multi_student_parse",
+                    "text": raw_text,
+                    **({"class_name": cls_name} if cls_name else {}),
+                },
+                method="POST",
+                timeout=8.0,
+            ) or {}
+            cards = parsed.get("cards") if isinstance(parsed.get("cards"), list) else []
+            if not cards:
+                return {
+                    "ok": True,
+                    "matched_count": 0,
+                    "unmatched_clauses": parsed.get("unmatched_clauses") or [],
+                    "message": "暂未匹配到花名册中的学生姓名，请核对姓名后再说一遍",
+                    "ms": int((time.time() - t0) * 1000),
+                }
+            committed = None
+            if auto_commit:
+                commit_res = _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                    headers=edge_headers,
+                    body={"action": "voice_multi_student_commit", "cards": cards},
+                    method="POST",
+                    timeout=8.0,
+                ) or {}
+                committed = commit_res.get("committed")
+            return {
+                "ok": True,
+                "matched_count": len(cards),
+                "cards": [
+                    {"kind": c.get("kind_label"), "students": c.get("student_names"), "summary": c.get("summary")}
+                    for c in cards[:6]
+                ],
+                "committed": committed,
+                "invalidate_scopes": ["students", "dashboard"],
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "check_care_radar_and_collections":
+            cls_name = str(args.get("class_name") or "").strip()[:60]
+            q_cls = f"&class_name={urllib.parse.quote(cls_name)}" if cls_name else ""
+            edge_headers = {
+                "apikey": anon or svc,
+                "Authorization": f"Bearer {token}",
+                "x-edupi-workspace-id": workspace_id,
+                "Content-Type": "application/json",
+            }
+            radar_res = _http_json(
+                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=cross_source_care_radar{q_cls}",
+                headers=edge_headers,
+                timeout=7.0,
+            ) or {}
+            col_res = _http_json(
+                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=notice_collections",
+                headers=edge_headers,
+                timeout=6.0,
+            ) or {}
+            radar = radar_res.get("radar") or {}
+            checklists = col_res.get("checklists") if isinstance(col_res.get("checklists"), list) else []
+            return {
+                "ok": True,
+                "care_radar": {
+                    "summary_line": radar.get("summary_line"),
+                    "candidates": [
+                        {
+                            "name": c.get("student_name"),
+                            "urgency": c.get("urgency"),
+                            "categories": c.get("signal_categories"),
+                            "reason": c.get("reason_line"),
+                        }
+                        for c in (radar.get("candidates") or [])[:4]
+                    ],
+                },
+                "collections": [
+                    {
+                        "title": cl.get("title"),
+                        "due_date": cl.get("due_date"),
+                        "submitted": cl.get("submitted_count"),
+                        "total": cl.get("total_count"),
+                        "pending": cl.get("pending_count"),
+                    }
+                    for cl in checklists[:4]
+                ],
+                "ms": int((time.time() - t0) * 1000),
+            }
+
+        if fn_name == "manage_temp_schedule_override":
+            op = str(args.get("op") or "list").strip()
+            raw_text = str(args.get("text") or "").strip()[:400]
+            edge_headers = {
+                "apikey": anon or svc,
+                "Authorization": f"Bearer {token}",
+                "x-edupi-workspace-id": workspace_id,
+                "Content-Type": "application/json",
+            }
+            if op == "list":
+                res = _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=temp_schedule_overrides",
+                    headers=edge_headers,
+                    timeout=6.0,
+                ) or {}
+                return {
+                    "ok": True,
+                    "week_start": res.get("week_start"),
+                    "next_reset_date": res.get("next_reset_date"),
+                    "summary_line": res.get("summary_line"),
+                    "active_overrides": [o.get("description") for o in (res.get("active_overrides") or [])[:6]],
+                    "ms": int((time.time() - t0) * 1000),
+                }
+            res = _http_json(
+                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
+                headers=edge_headers,
+                body={
+                    "action": "temp_schedule_override_mutate",
+                    "op": op,
+                    **({"text": raw_text} if raw_text else {}),
+                },
+                method="POST",
+                timeout=6.0,
+            ) or {}
+            return {
+                "ok": True,
+                "op": op,
+                "added_description": res.get("added_description"),
+                "summary_line": res.get("summary_line"),
+                "next_reset_date": res.get("next_reset_date"),
+                "invalidate_scopes": ["dashboard", "schedule"],
+                "ms": int((time.time() - t0) * 1000),
+            }
 
         if fn_name == "end_call":
             reason = str(args.get("reason") or "老师结束通话").strip()[:80]

@@ -72,6 +72,15 @@ import {
   type NoticeCollectionChecklist,
 } from "./notice-and-care-radar.ts";
 import {
+  applyTempScheduleOverrides,
+  describeTempOverride,
+  getBeijingWeekStartIso,
+  loadTempScheduleOverridesFromDb,
+  normalizeOverrideRecord,
+  parseNaturalTempScheduleOverride,
+  saveTempScheduleOverridesToDb,
+} from "./temp-schedule-override.ts";
+import {
   assertHostnameResolvesPublic,
   checkInviteRedeemRateLimit,
   constantTimeEqual,
@@ -3870,6 +3879,48 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, radar, external_send: false });
   }
 
+  // ---- M101 (#9): This-Week Temporary Schedule Overrides (Auto-Reset Next Monday) ----
+  if (mode === "temp_schedule_overrides") {
+    const nowMs = Date.now();
+    const [overridesState, timetableRes] = await Promise.all([
+      loadTempScheduleOverridesFromDb(context.adminDb, context.workspaceId, nowMs),
+      context.adminDb
+        .from("education_inputs")
+        .select("input_id,input_kind,payload")
+        .eq("workspace_id", context.workspaceId)
+        .eq("input_kind", "timetable")
+        .is("deleted_at", null)
+        .limit(80),
+    ]);
+    const baseSlots = (Array.isArray(timetableRes.data) ? timetableRes.data : [])
+      .map((row) => {
+        const p = row.payload && typeof row.payload === "object" ? (row.payload as Record<string, unknown>) : {};
+        return {
+          input_id: String(row.input_id || ""),
+          day_of_week: Number(p.day_of_week) || 1,
+          period: Number(p.period) || 1,
+          subject: String(p.subject || "").trim(),
+          class_name: String(p.class_name || "").trim(),
+          notes: typeof p.notes === "string" ? p.notes : null,
+        };
+      })
+      .filter((s) => Boolean(s.input_id));
+    const applied = applyTempScheduleOverrides(baseSlots, overridesState.overrides, nowMs);
+    return json({
+      ok: true,
+      week_start: applied.week_start,
+      next_reset_date: applied.next_reset_date,
+      active_overrides: applied.active_overrides.map((ov) => ({
+        ...ov,
+        description: describeTempOverride(ov),
+      })),
+      effective_slots: applied.slots,
+      base_slot_count: baseSlots.length,
+      summary_line: applied.summary_line,
+      external_send: false,
+    });
+  }
+
   if (mode === "teaching_notes") {
     const { data, error } = await context.adminDb
       .from("memories")
@@ -7348,6 +7399,82 @@ async function handlePost(request: Request): Promise<Response> {
       ok: true,
       checklist: updated.checklist,
       changed_names: updated.changed_names,
+      external_send: false,
+    });
+  }
+
+  // ---- M101 (#9): Mutate This-Week Temporary Schedule Overrides (Zero Mutation to Permanent Timetable) ----
+  if (action === "temp_schedule_override_mutate") {
+    const op = text(body.op, 32) || "parse_and_add";
+    const nowMs = Date.now();
+    const weekStart = getBeijingWeekStartIso(nowMs);
+    const state = await loadTempScheduleOverridesFromDb(context.adminDb, context.workspaceId, nowMs);
+    let nextOverrides = [...state.overrides];
+    let addedDescription = "";
+
+    if (op === "parse_and_add") {
+      const rawText = longText(body.text, 500);
+      const parsed = parseNaturalTempScheduleOverride(rawText, nowMs);
+      if (!parsed.ok || !parsed.item) {
+        throw new ApiError(400, "invalid_override_text", parsed.error || "无法解析临时调课描述");
+      }
+      nextOverrides = [
+        ...nextOverrides.filter((o) => o.override_id !== parsed.item!.override_id),
+        parsed.item,
+      ];
+      addedDescription = parsed.summary || describeTempOverride(parsed.item);
+    } else if (op === "add") {
+      const normalized = normalizeOverrideRecord(
+        {
+          kind: body.kind,
+          week_start: weekStart,
+          day_of_week: body.day_of_week,
+          period: body.period,
+          target_day_of_week: body.target_day_of_week,
+          target_period: body.target_period,
+          subject: body.subject,
+          class_name: body.class_name,
+          note: body.note,
+          created_at: new Date(nowMs).toISOString(),
+        },
+        weekStart,
+      );
+      if (!normalized) {
+        throw new ApiError(400, "invalid_override", "请填写有效的星期、节次和调课类型");
+      }
+      nextOverrides = [
+        ...nextOverrides.filter((o) => o.override_id !== normalized.override_id),
+        normalized,
+      ];
+      addedDescription = describeTempOverride(normalized);
+    } else if (op === "remove") {
+      const targetId = text(body.override_id, 120);
+      if (!targetId) throw new ApiError(400, "invalid_request", "缺少 override_id");
+      nextOverrides = nextOverrides.filter((o) => o.override_id !== targetId);
+    } else if (op === "clear_week") {
+      nextOverrides = [];
+    } else {
+      throw new ApiError(400, "invalid_op", `不支持的操作类型：${op}`);
+    }
+
+    const saved = await saveTempScheduleOverridesToDb(
+      context.adminDb,
+      context.workspaceId,
+      nextOverrides,
+      nowMs,
+    );
+    const applied = applyTempScheduleOverrides([], saved, nowMs);
+    return json({
+      ok: true,
+      op,
+      week_start: applied.week_start,
+      next_reset_date: applied.next_reset_date,
+      added_description: addedDescription || undefined,
+      active_overrides: saved.map((ov) => ({
+        ...ov,
+        description: describeTempOverride(ov),
+      })),
+      summary_line: applied.summary_line,
       external_send: false,
     });
   }
