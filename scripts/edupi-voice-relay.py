@@ -981,10 +981,10 @@ def verify_user_and_load_briefing_sync(
             if mid == "agent-execution-prefs-v1":
                 prefs = mem.get("prefs") if isinstance(mem.get("prefs"), dict) else mem
                 fmt = "Word (.docx)" if prefs.get("default_doc_format") == "word_docx" else "印刷级 PDF"
-                direct = "直出免反复反问" if prefs.get("direct_execute_without_clarify", True) else "先确认再出稿"
-                rules = [str(r).strip() for r in (prefs.get("custom_rules") or []) if str(r).strip()][:3]
+                direct = "直出免反复反问" if prefs.get("direct_execute_without_asking", True) else "先确认再出稿"
+                note_rule = str(prefs.get("custom_execution_note") or "").strip()
                 prefs_line = f"【教师交付偏好】默认文档格式：{fmt}；执行方式：{direct}" + (
-                    f"；自定义规矩：{'；'.join(rules)}" if rules else ""
+                    f"；自定义规矩：{note_rule[:120]}" if note_rule else ""
                 ) + "。"
             elif mid == "temp-schedule-overrides-v1":
                 raw_ovs = mem.get("overrides") if isinstance(mem.get("overrides"), list) else []
@@ -1634,6 +1634,10 @@ TOOL_ZH_LABELS = {
     "wslh_create_praise": "记录成长表扬",
     "wslh_create_quick_note": "记录随手留痕",
     "wslh_create_followup": "新建待跟进",
+    "get_preclass_brief_and_trends": "查看课前简报与趋势",
+    "voice_quick_dispatch_multi_student": "语音连说多生快记",
+    "check_care_radar_and_collections": "查看关心雷达与收齐进度",
+    "manage_temp_schedule_override": "安排本周临时调课",
 }
 
 
@@ -3177,14 +3181,25 @@ def execute_voice_tool_sync(
             ) or {}
             brief = data.get("preclass_brief") or {}
             trends = data.get("trends") or {}
+            raw_calls = brief.get("call_on_suggestions") or brief.get("call_on_students") or []
+            headline = " · ".join(
+                p for p in [brief.get("class_name"), brief.get("subject"), brief.get("slot_label")] if p
+            )
             return {
                 "ok": True,
                 "preclass_brief": {
-                    "headline": brief.get("headline"),
+                    "headline": headline or brief.get("slot_label") or "下一节课前简报",
+                    "class_name": brief.get("class_name"),
+                    "subject": brief.get("subject"),
                     "slot_label": brief.get("slot_label"),
                     "call_on_students": [
-                        {"name": s.get("name"), "tier": s.get("tier_label"), "tip": s.get("question_tip")}
-                        for s in (brief.get("call_on_students") or [])[:3]
+                        {
+                            "name": s.get("name"),
+                            "tier": s.get("role_label") or s.get("tier_label"),
+                            "tip": s.get("question_level") or s.get("question_tip"),
+                            "reason": s.get("reason"),
+                        }
+                        for s in raw_calls[:3]
                     ],
                     "warmup_title": brief.get("warmup_title"),
                     "carryover": brief.get("last_lesson_carryover"),
@@ -3223,15 +3238,19 @@ def execute_voice_tool_sync(
                 timeout=8.0,
             ) or {}
             cards = parsed.get("cards") if isinstance(parsed.get("cards"), list) else []
+            unmatched = parsed.get("unmatched_clauses") if isinstance(parsed.get("unmatched_clauses"), list) else []
             if not cards:
                 return {
                     "ok": True,
                     "matched_count": 0,
-                    "unmatched_clauses": parsed.get("unmatched_clauses") or [],
+                    "unmatched_clauses": unmatched,
                     "message": "暂未匹配到花名册中的学生姓名，请核对姓名后再说一遍",
                     "ms": int((time.time() - t0) * 1000),
                 }
             committed = None
+            skipped_count = 0
+            failed_reasons = []
+            did_write = False
             if auto_commit:
                 commit_res = _http_json(
                     f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat",
@@ -3240,16 +3259,23 @@ def execute_voice_tool_sync(
                     method="POST",
                     timeout=8.0,
                 ) or {}
-                committed = commit_res.get("committed")
+                committed = commit_res.get("committed") or {}
+                skipped_count = int(commit_res.get("skipped") or 0)
+                failed_reasons = commit_res.get("failed_reasons") or []
+                total_written = sum(int(v or 0) for v in committed.values() if isinstance(v, (int, float)))
+                did_write = total_written > 0
             return {
                 "ok": True,
                 "matched_count": len(cards),
+                "unmatched_clauses": unmatched,
                 "cards": [
                     {"kind": c.get("kind_label"), "students": c.get("student_names"), "summary": c.get("summary")}
                     for c in cards[:6]
                 ],
                 "committed": committed,
-                "invalidate_scopes": ["students", "dashboard"],
+                "skipped": skipped_count,
+                **({"failed_reasons": failed_reasons[:4]} if failed_reasons else {}),
+                **({"invalidate_scopes": ["students", "dashboard"]} if did_write else {}),
                 "ms": int((time.time() - t0) * 1000),
             }
 
@@ -3262,42 +3288,61 @@ def execute_voice_tool_sync(
                 "x-edupi-workspace-id": workspace_id,
                 "Content-Type": "application/json",
             }
-            radar_res = _http_json(
-                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=cross_source_care_radar{q_cls}",
-                headers=edge_headers,
-                timeout=7.0,
-            ) or {}
-            col_res = _http_json(
-                f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=notice_collections",
-                headers=edge_headers,
-                timeout=6.0,
-            ) or {}
-            radar = radar_res.get("radar") or {}
-            checklists = col_res.get("checklists") if isinstance(col_res.get("checklists"), list) else []
+            radar = {}
+            radar_err = None
+            try:
+                radar_res = _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=cross_source_care_radar{q_cls}",
+                    headers=edge_headers,
+                    timeout=7.0,
+                ) or {}
+                radar = radar_res.get("radar") or {}
+            except Exception as exc:
+                radar_err = str(exc)[:100]
+
+            collections_raw = []
+            col_err = None
+            try:
+                col_res = _http_json(
+                    f"{SUPABASE_LOCAL}/functions/v1/edupi-mobile-chat?mode=notice_collections",
+                    headers=edge_headers,
+                    timeout=6.0,
+                ) or {}
+                collections_raw = (
+                    col_res.get("collections")
+                    if isinstance(col_res.get("collections"), list)
+                    else (col_res.get("checklists") if isinstance(col_res.get("checklists"), list) else [])
+                )
+            except Exception as exc:
+                col_err = str(exc)[:100]
+
+            raw_cards = radar.get("cards") if isinstance(radar.get("cards"), list) else (radar.get("candidates") or [])
             return {
-                "ok": True,
+                "ok": not (radar_err and col_err),
                 "care_radar": {
-                    "summary_line": radar.get("summary_line"),
+                    "summary_line": radar.get("summary_line") or (f"查询失败：{radar_err}" if radar_err else "近期无跨源多维异动"),
                     "candidates": [
                         {
-                            "name": c.get("student_name"),
-                            "urgency": c.get("urgency"),
-                            "categories": c.get("signal_categories"),
-                            "reason": c.get("reason_line"),
+                            "name": c.get("name") or c.get("student_name"),
+                            "urgency": c.get("care_level") or c.get("urgency"),
+                            "categories": c.get("signal_labels") or c.get("signal_categories"),
+                            "reason": c.get("summary_line") or c.get("reason_line"),
                         }
-                        for c in (radar.get("candidates") or [])[:4]
+                        for c in raw_cards[:4]
                     ],
                 },
                 "collections": [
                     {
                         "title": cl.get("title"),
                         "due_date": cl.get("due_date"),
-                        "submitted": cl.get("submitted_count"),
-                        "total": cl.get("total_count"),
-                        "pending": cl.get("pending_count"),
+                        "submitted": cl.get("submitted_count", 0),
+                        "total": len(cl.get("students") or []) if isinstance(cl.get("students"), list) else cl.get("total_count", 0),
+                        "pending": cl.get("pending_count", 0),
                     }
-                    for cl in checklists[:4]
+                    for cl in collections_raw[:4]
                 ],
+                **({"radar_error": radar_err} if radar_err else {}),
+                **({"collections_error": col_err} if col_err else {}),
                 "ms": int((time.time() - t0) * 1000),
             }
 
@@ -4389,6 +4434,24 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
                 read_summaries.append(f"{s0.get('name')}（{s0.get('class_name') or '在册'}）近 {len(s0.get('recent_events') or [])} 条观察记录")
             else:
                 read_summaries.append("未找到匹配学生档案")
+        elif ok and fn_name == "get_preclass_brief_and_trends":
+            pb = res.get("preclass_brief") or {}
+            cands = [str(c.get("name") or "") for c in (pb.get("call_on_students") or []) if c.get("name")]
+            read_summaries.append(
+                f"{pb.get('headline') or '课前简报'}" + (f"，建议点名：{'、'.join(cands)}" if cands else "")
+            )
+        elif ok and fn_name == "check_care_radar_and_collections":
+            cr = res.get("care_radar") or {}
+            cols = res.get("collections") or []
+            col_part = f"；清点卡 {len(cols)} 项（首项未交 {cols[0].get('pending', 0)} 人）" if cols else ""
+            read_summaries.append(f"{cr.get('summary_line') or '近期状态平稳'}{col_part}")
+        elif ok and fn_name == "manage_temp_schedule_override":
+            read_summaries.append(str(res.get("added_description") or res.get("summary_line") or "已更新本周临时调课"))
+        elif ok and fn_name == "voice_quick_dispatch_multi_student":
+            read_summaries.append(
+                f"已拆解 {res.get('matched_count', 0)} 条学生记录"
+                + (f"（跳过 {res.get('skipped', 0)} 条）" if res.get("skipped") else "")
+            )
         elif ok and fn_name == "manage_app_settings" and isinstance(res.get("ai_settings"), dict):
             ais = res.get("ai_settings") or {}
             t_lvl = ais.get("thinking_level", "off")
@@ -4738,6 +4801,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     "modalities": ["text", "audio"],
                     "instructions": instructions,
                     "voice": voice,
+                    "tools": active_realtime_tools,
+                    "tool_choice": "auto",
                     "input_audio_format": "pcm16",
                     "output_audio_format": "pcm16",
                     "turn_detection": {

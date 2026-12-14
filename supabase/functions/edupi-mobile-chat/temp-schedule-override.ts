@@ -194,6 +194,67 @@ function extractSubject(text: string): string | null {
   return null;
 }
 
+function parseWeekdayAny(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const n = Math.trunc(raw);
+    return n >= 1 && n <= 7 ? n : 1;
+  }
+  const s = String(raw || "").trim().toLowerCase();
+  if (/^[1-7]$/u.test(s)) return Number.parseInt(s, 10);
+  if (s.includes("一") || s.startsWith("mon")) return 1;
+  if (s.includes("二") || s.startsWith("tue")) return 2;
+  if (s.includes("三") || s.startsWith("wed")) return 3;
+  if (s.includes("四") || s.startsWith("thu")) return 4;
+  if (s.includes("五") || s.startsWith("fri")) return 5;
+  if (s.includes("六") || s.startsWith("sat")) return 6;
+  if (s.includes("日") || s.includes("天") || s.startsWith("sun")) return 7;
+  return 1;
+}
+
+/**
+ * Expands BOTH flat `payload.{day_of_week,period,subject,class_name}` rows AND
+ * mobile-saved nested `payload.slots[]` rows (written via `apply_core_command`).
+ */
+export function extractTimetableSlotsFromEducationRows(
+  rows: ReadonlyArray<{ input_id?: unknown; payload?: unknown }>,
+): BaseTimetableSlotLike[] {
+  const out: BaseTimetableSlotLike[] = [];
+  for (const row of rows || []) {
+    const inputId = String(row.input_id || "").trim();
+    if (!inputId) continue;
+    const p =
+      row.payload && typeof row.payload === "object" && !Array.isArray(row.payload)
+        ? (row.payload as Record<string, unknown>)
+        : {};
+    const nestedSlots = Array.isArray(p.slots) ? (p.slots as Array<Record<string, unknown>>) : null;
+    if (nestedSlots && nestedSlots.length > 0) {
+      nestedSlots.forEach((slot, idx) => {
+        if (!slot || typeof slot !== "object") return;
+        const periodNum = Number(slot.period ?? slot.lesson_no ?? 1);
+        out.push({
+          input_id: nestedSlots.length === 1 ? inputId : `${inputId}#${idx}`,
+          day_of_week: parseWeekdayAny(slot.day_of_week ?? slot.day ?? slot.weekday),
+          period: Number.isFinite(periodNum) && periodNum >= 1 ? Math.trunc(periodNum) : 1,
+          subject: String(slot.subject || "").trim(),
+          class_name: String(slot.class_name || "").trim(),
+          notes: typeof slot.notes === "string" ? slot.notes : null,
+        });
+      });
+      continue;
+    }
+    const periodNum = Number(p.period ?? p.lesson_no ?? 1);
+    out.push({
+      input_id: inputId,
+      day_of_week: parseWeekdayAny(p.day_of_week ?? p.day ?? p.weekday),
+      period: Number.isFinite(periodNum) && periodNum >= 1 ? Math.trunc(periodNum) : 1,
+      subject: String(p.subject || "").trim(),
+      class_name: String(p.class_name || "").trim(),
+      notes: typeof p.notes === "string" ? p.notes : null,
+    });
+  }
+  return out;
+}
+
 function makeOverrideId(
   weekStart: string,
   kind: TempScheduleOverrideKind,
@@ -202,6 +263,15 @@ function makeOverrideId(
   targetDay?: number | null,
   targetPeriod?: number | null,
 ): string {
+  if (kind === "swap" && targetDay && targetPeriod) {
+    // Canonical symmetric ordering so swapping A<->B and B<->A produce the SAME override_id
+    const aFirst = day < targetDay || (day === targetDay && period <= targetPeriod);
+    const d1 = aFirst ? day : targetDay;
+    const p1 = aFirst ? period : targetPeriod;
+    const d2 = aFirst ? targetDay : day;
+    const p2 = aFirst ? targetPeriod : period;
+    return `tso-${weekStart}-swap-d${d1}p${p1}-d${d2}p${p2}`;
+  }
   const tail = targetDay && targetPeriod ? `-d${targetDay}p${targetPeriod}` : "";
   return `tso-${weekStart}-${kind}-d${day}p${period}${tail}`;
 }
@@ -238,6 +308,18 @@ export function parseNaturalTempScheduleOverride(
   const { weekday } = getBeijingDateParts(nowMs);
   const weekStart = getBeijingWeekStartIso(nowMs);
   const createdAt = new Date(nowMs).toISOString();
+
+  // Guard cross-week relative day ("明天" on Sunday / "后天" on Saturday-Sunday belongs to next week)
+  if (
+    (weekday === 7 && /明天|明日|后天/u.test(clean)) ||
+    (weekday === 6 && /后天/u.test(clean))
+  ) {
+    return {
+      ok: false,
+      error: "提到的相对日期已跨入下周；「本周临时调课」仅作用于当前周，请下周一再设置或直接写明本周星期几",
+    };
+  }
+
   const hits = extractDayPeriodPairs(clean, weekday);
 
   if (hits.length === 0) {
@@ -329,7 +411,8 @@ export function normalizeOverrideRecord(
       !targetPeriod ||
       !Number.isInteger(targetPeriod) ||
       targetPeriod < 1 ||
-      targetPeriod > 12
+      targetPeriod > 12 ||
+      (day === targetDay && period === targetPeriod)
     ) {
       return null;
     }
@@ -391,10 +474,10 @@ export function applyTempScheduleOverrides(
   for (const ov of activeOverrides) {
     if (ov.kind === "swap" && ov.target_day_of_week && ov.target_period) {
       const idxA = working.findIndex(
-        (s) => s.day_of_week === ov.day_of_week && s.period === ov.period && !s.is_cancelled,
+        (s) => s.day_of_week === ov.day_of_week && s.period === ov.period,
       );
       const idxB = working.findIndex(
-        (s) => s.day_of_week === ov.target_day_of_week && s.period === ov.target_period && !s.is_cancelled,
+        (s) => s.day_of_week === ov.target_day_of_week && s.period === ov.target_period,
       );
       if (idxA >= 0 && idxB >= 0) {
         const slotA = working[idxA];
@@ -403,16 +486,16 @@ export function applyTempScheduleOverrides(
           ...slotA,
           day_of_week: ov.target_day_of_week,
           period: ov.target_period,
-          override_badge: "本周对调",
-          override_kind: "swap",
+          override_badge: slotA.is_cancelled ? slotA.override_badge : "本周对调",
+          override_kind: slotA.is_cancelled ? slotA.override_kind : "swap",
           override_id: ov.override_id,
         };
         working[idxB] = {
           ...slotB,
           day_of_week: ov.day_of_week,
           period: ov.period,
-          override_badge: "本周对调",
-          override_kind: "swap",
+          override_badge: slotB.is_cancelled ? slotB.override_badge : "本周对调",
+          override_kind: slotB.is_cancelled ? slotB.override_kind : "swap",
           override_id: ov.override_id,
         };
       } else if (idxA >= 0) {
@@ -420,8 +503,8 @@ export function applyTempScheduleOverrides(
           ...working[idxA],
           day_of_week: ov.target_day_of_week,
           period: ov.target_period,
-          override_badge: "本周调至",
-          override_kind: "swap",
+          override_badge: working[idxA].is_cancelled ? working[idxA].override_badge : "本周调至",
+          override_kind: working[idxA].is_cancelled ? working[idxA].override_kind : "swap",
           override_id: ov.override_id,
         };
       } else if (idxB >= 0) {
@@ -429,8 +512,8 @@ export function applyTempScheduleOverrides(
           ...working[idxB],
           day_of_week: ov.day_of_week,
           period: ov.period,
-          override_badge: "本周调至",
-          override_kind: "swap",
+          override_badge: working[idxB].is_cancelled ? working[idxB].override_badge : "本周调至",
+          override_kind: working[idxB].is_cancelled ? working[idxB].override_kind : "swap",
           override_id: ov.override_id,
         };
       }

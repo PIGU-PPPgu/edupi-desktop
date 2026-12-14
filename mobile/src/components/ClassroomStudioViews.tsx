@@ -1784,9 +1784,12 @@ export function SeatingStudioView({
         className: record.class_name,
         apply: true,
       });
-      if (res.studio) {
-        onUpdated(res.studio as ClassroomStudioRecord<SeatingStudioState>);
+      if (!res.applied || !res.studio) {
+        showToast('未执行换座（当前座位已均衡或受锁定条件限制）', 'info');
+        setGraphOptPreview(null);
+        return;
       }
+      onUpdated(res.studio as ClassroomStudioRecord<SeatingStudioState>);
       setGraphOptPreview(null);
       setSelected(null);
       setPreviewSwap(null);
@@ -2564,7 +2567,7 @@ export function CommentsStudioView({
   const [syncingGraph, setSyncingGraph] = useState(false);
   const [auditingAll, setAuditingAll] = useState(false);
   const [auditReport, setAuditReport] = useState<ClassCommentsAuditReport | null>(null);
-  const [auditRevision, setAuditRevision] = useState<number | null>(null);
+  const [auditRevision, setAuditRevision] = useState<string | null>(null);
 
   const state = record?.state_json;
   const students = useMemo(() => state?.students ?? [], [state?.students]);
@@ -2706,8 +2709,9 @@ export function CommentsStudioView({
     }
   };
 
+  const currentAuditKey = `${record.studio_id}:${record.revision}`;
   const visibleAuditReport =
-    auditReport && auditRevision === record.revision ? auditReport : null;
+    auditReport && auditRevision === currentAuditKey ? auditReport : null;
 
   const handleAuditAllClass = async () => {
     if (auditingAll) return;
@@ -2715,7 +2719,7 @@ export function CommentsStudioView({
     try {
       const res = await auditClassCommentsApi(workspaceId, { className: record.class_name });
       setAuditReport(res.audit);
-      setAuditRevision(record.revision);
+      setAuditRevision(currentAuditKey);
       triggerSuccessHaptic();
       showToast(
         res.audit.hard_error_count === 0 && res.audit.duplicate_pairs.length === 0
@@ -2738,7 +2742,7 @@ export function CommentsStudioView({
       // M97 (P1-5): Always fetch fresh server CSV so edits made after an earlier audit are never stale.
       const res = await auditClassCommentsApi(workspaceId, { className: record.class_name });
       setAuditReport(res.audit);
-      setAuditRevision(record.revision);
+      setAuditRevision(currentAuditKey);
       await Clipboard.setStringAsync(res.csv_text);
       triggerSuccessHaptic();
       showToast('已复制最新教务系统 CSV，可直接粘贴进表格', 'success');
@@ -2756,7 +2760,7 @@ export function CommentsStudioView({
     try {
       const res = await auditClassCommentsApi(workspaceId, { className: record.class_name });
       setAuditReport(res.audit);
-      setAuditRevision(record.revision);
+      setAuditRevision(currentAuditKey);
       await exportUtf8BomCsvAndShare({
         fileName: `${record.class_name}_期末评语_${new Date().toISOString().slice(0, 10)}.csv`,
         csvText: res.csv_text,

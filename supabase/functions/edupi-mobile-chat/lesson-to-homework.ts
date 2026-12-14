@@ -159,10 +159,19 @@ export function extractRecordingStickingPointsAndHomeworkPlan(params: {
     });
   }
 
-  // Match roster students explicitly mentioned in review or transcript
+  // Match roster students ONLY when mentioned near an actual learning/difficulty cue (NEVER neutral mentions like "擦黑板")
   const rosterNames = activeStudents.map((s) => s.name).filter((n) => n.length >= 2);
-  const matchedNames = matchRosterStudentsInText(combinedText.slice(0, 4000), rosterNames).slice(0, 8);
-  const mentionedStudents = matchedNames
+  const LEARNING_CUE_RE = /卡壳|错|不会|漏|忘|混淆|答错|订正|没理解|待巩固|薄弱|板演|提问|回答|步骤|计算|解题|方程|函数|几何/u;
+  const studentMentionSentences = combinedText.slice(0, 4000).split(/[。！？；\n]+/u).filter(Boolean);
+  const matchedNameSet = new Set<string>();
+  for (const sent of studentMentionSentences) {
+    if (!LEARNING_CUE_RE.test(sent)) continue;
+    for (const nm of matchRosterStudentsInText(sent, rosterNames)) {
+      matchedNameSet.add(nm);
+    }
+  }
+  const mentionedStudents = Array.from(matchedNameSet)
+    .slice(0, 8)
     .map((nm) => activeStudents.find((s) => s.name === nm))
     .filter((x): x is NonNullable<typeof x> => Boolean(x))
     .map((s) => ({ student_id: s.student_id, name: s.name }));
@@ -211,15 +220,10 @@ export function extractRecordingStickingPointsAndHomeworkPlan(params: {
     },
   ];
 
-  // Build idempotent graph sync records (class-level or mentioned-student level)
+  // Build idempotent graph sync records: ONLY attach personal student_ids when explicitly evidenced in learning cues;
+  // otherwise keep class-level (empty student_ids) so innocent students are NEVER falsely marked weak.
   const syncRecords: PassiveExtractedGraphRecord[] = [];
-  const targetForSync =
-    mentionedStudents.length > 0
-      ? mentionedStudents.slice(0, 6)
-      : activeStudents.filter((s) => foundation.includes(s.name)).slice(0, 6).map((s) => ({
-          student_id: s.student_id,
-          name: s.name,
-        }));
+  const targetForSync = mentionedStudents.slice(0, 6);
 
   for (const sp of stickingPoints.slice(0, 3)) {
     const stuIds = targetForSync.map((s) => s.student_id);
@@ -235,7 +239,7 @@ export function extractRecordingStickingPointsAndHomeworkPlan(params: {
       observed_on: recordedOn,
       source_kind: "recording",
       source_ref: `recording:${recording.recording_id}`,
-      is_weakness: true,
+      is_weakness: stuIds.length > 0,
     });
   }
 
@@ -243,9 +247,9 @@ export function extractRecordingStickingPointsAndHomeworkPlan(params: {
     `请按我的默认文档格式直接调用 edupi_produce_teaching_doc 为${canonicalClass}【${subject}】生成今晚《${lessonTitle} · 课后三层分层作业》，不要反问确认，直接生成文件。`,
     `本节课堂实录抓到的高频卡壳点与错因：${stickingPoints.map((p) => `「${p.topic}」(${p.misconception.slice(0, 48)})`).join("；")}`,
     `分层结构：`,
-    `- A 组（基础保底，约 ${foundation.length || 12} 人）：${tiers[0].question_plan}`,
-    `- B 组（巩固提升，约 ${consolidate.length || 24} 人）：${tiers[1].question_plan}`,
-    `- C 组（拔高拓展，约 ${extension.length || 12} 人）：${tiers[2].question_plan}`,
+    `- A 组（基础保底，${foundation.length} 人）：${tiers[0].question_plan}`,
+    `- B 组（巩固提升，${consolidate.length} 人）：${tiers[1].question_plan}`,
+    `- C 组（拔高拓展，${extension.length} 人）：${tiers[2].question_plan}`,
     `要求：卷面禁止出现任何学生姓名，解答/计算题不画横线留纯净空行。`,
   ].join("\n");
 

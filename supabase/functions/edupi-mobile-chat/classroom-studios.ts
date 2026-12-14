@@ -1457,28 +1457,34 @@ export function injectFusedGraphEvidenceIntoComments(
           };
 
     let addedForStudent = 0;
-    const pushUnique = (bucket: keyof typeof evObj, line: string, cap = 20) => {
+    const upsertTaggedLine = (bucket: keyof typeof evObj, tagPrefix: string, line: string, cap = 20) => {
       const clean = line.trim();
       if (!clean) return;
-      const prefix = clean.slice(0, Math.min(14, clean.length));
-      if (!evObj[bucket].some((ex) => ex === clean || ex.includes(prefix))) {
-        evObj[bucket].unshift(clean);
-        evObj[bucket] = evObj[bucket].slice(0, cap);
+      const exactIdx = evObj[bucket].findIndex((ex) => ex === clean);
+      if (exactIdx >= 0) return;
+      // Replace stale line carrying the same fused-graph tag prefix so updated weak/solid topics always refresh!
+      const tagIdx = evObj[bucket].findIndex((ex) => ex.startsWith(tagPrefix));
+      if (tagIdx >= 0) {
+        evObj[bucket][tagIdx] = clean;
         addedForStudent += 1;
+        return;
       }
+      evObj[bucket].unshift(clean);
+      evObj[bucket] = evObj[bucket].slice(0, cap);
+      addedForStudent += 1;
     };
 
     const solids = solidByStu.get(nm) || [];
     if (solids.length > 0) {
-      pushUnique("insights", `[融合图谱·优势] 在「${solids.slice(0, 2).join("、")}」掌握扎实稳固`);
+      upsertTaggedLine("insights", "[融合图谱·优势]", `[融合图谱·优势] 在「${solids.slice(0, 2).join("、")}」掌握扎实稳固`);
     }
     const weaks = weakByStu.get(nm) || [];
     if (weaks.length > 0) {
-      pushUnique("errorPatterns", `[融合图谱·待巩固] 下阶段可在「${weaks.slice(0, 2).join("、")}」加强步骤复盘`);
+      upsertTaggedLine("errorPatterns", "[融合图谱·待巩固]", `[融合图谱·待巩固] 下阶段可在「${weaks.slice(0, 2).join("、")}」加强步骤复盘`);
     }
     const supports = supportByStu.get(nm) || [];
     if (supports.length > 0) {
-      pushUnique("events", `[融合图谱·互助] 积极与同伴开展${supports[0]}互助`);
+      upsertTaggedLine("events", "[融合图谱·互助]", `[融合图谱·互助] 积极与同伴开展${supports[0]}互助`);
     }
     const traits = Array.isArray(gs.traits) ? gs.traits.filter(Boolean).slice(0, 3) : [];
     for (const tr of traits) {

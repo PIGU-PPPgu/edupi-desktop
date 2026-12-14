@@ -115,7 +115,14 @@ export function buildCorrectionLedgerAndReforgePlan(params: {
   const cutoff14dMs = nowMs - 14 * 86_400_000;
   const classFilter = (params.className || "").trim();
 
-  // 1. Collect correction clearances from student_events
+  // 1. Collect correction clearances from student_events (strictly scoped to current class roster)
+  const allowedStudentIds = new Set(
+    (params.fusedGraph.student_summaries || [])
+      .filter((s) =>
+        classFilter && classFilter !== "ALL" ? classesRoughlyMatch(s.class_name, classFilter) : true,
+      )
+      .map((s) => s.student_id),
+  );
   const resolvedByKey = new Map<string, string>(); // `${student_id}::${topic}` -> latest resolved date
   const resolvedRecent: Array<{ student_name: string; topic: string; resolved_on: string }> = [];
 
@@ -134,6 +141,7 @@ export function buildCorrectionLedgerAndReforgePlan(params: {
     for (let i = 0; i < sids.length; i += 1) {
       const sid = String(sids[i] || "").trim();
       if (!sid) continue;
+      if (allowedStudentIds.size > 0 && !allowedStudentIds.has(sid)) continue;
       const key = `${sid}::${topic}`;
       const prev = resolvedByKey.get(key);
       if (!prev || evDate > prev) resolvedByKey.set(key, evDate);
@@ -157,12 +165,14 @@ export function buildCorrectionLedgerAndReforgePlan(params: {
     const topic = String(k.topic || "").trim();
     if (!topic) continue;
     const key = `${k.student_id}::${topic}`;
-    const itemDate = String(k.date || todayIso).slice(0, 10);
+    // Use stable baseline date for undated legacy profile error_patterns so cleared items never resurrect next day
+    const hasExplicitDate = Boolean(k.date && /^\d{4}-\d{2}-\d{2}/u.test(String(k.date)));
+    const itemDate = hasExplicitDate ? String(k.date).slice(0, 10) : "2026-01-01";
     const resolvedDate = resolvedByKey.get(key);
     if (resolvedDate && resolvedDate >= itemDate) continue;
 
-    const itemMs = parseDateMs(itemDate, nowMs);
-    const daysPending = Math.max(0, Math.floor((nowMs - itemMs) / 86_400_000));
+    const itemMs = parseDateMs(hasExplicitDate ? itemDate : todayIso, nowMs);
+    const daysPending = hasExplicitDate ? Math.max(0, Math.floor((nowMs - itemMs) / 86_400_000)) : 5;
     const existing = itemMap.get(key);
     if (!existing || daysPending > existing.days_pending) {
       itemMap.set(key, {
@@ -299,10 +309,12 @@ export async function commitCorrectionResolutions(params: {
   awardPoints?: boolean;
   observedOn: string;
 }): Promise<{
-  ok: true;
+  ok: boolean;
   resolved_count: number;
+  failed_count?: number;
   points_awarded: number;
   resolved_names: string[];
+  error?: string;
   external_send: false;
 }> {
   const { adminDb, workspaceId, actorId, items, awardPoints, observedOn } = params;
@@ -324,11 +336,23 @@ export async function commitCorrectionResolutions(params: {
     is_weakness: false,
   }));
 
-  await persistPassiveGraphExtractions({
+  const persisted = await persistPassiveGraphExtractions({
     adminDb,
     workspaceId,
     records,
   });
+
+  if (persisted.failed_events >= records.length) {
+    return {
+      ok: false,
+      resolved_count: 0,
+      failed_count: persisted.failed_events,
+      points_awarded: 0,
+      resolved_names: [],
+      error: persisted.errors[0] || "订正过关事件写入失败",
+      external_send: false,
+    };
+  }
 
   const uniqueStudents = new Map<string, { name: string; class_name: string }>();
   for (const item of items) {
@@ -338,7 +362,7 @@ export async function commitCorrectionResolutions(params: {
   }
 
   let pointsAwarded = 0;
-  if (awardPoints) {
+  if (awardPoints && persisted.inserted_events > 0) {
     const { data: allPtRows } = await adminDb
       .from("classroom_studios")
       .select("studio_id,class_name,revision,state_json")
@@ -353,8 +377,8 @@ export async function commitCorrectionResolutions(params: {
     for (const stu of uniqueStudents.values()) {
       const matched =
         ptRows.find((r) => String(r.class_name || "").trim() === stu.class_name) ||
-        ptRows.find((r) => classesRoughlyMatch(r.class_name, stu.class_name)) ||
-        (ptRows.length === 1 ? ptRows[0] : null);
+        (stu.class_name ? ptRows.find((r) => classesRoughlyMatch(r.class_name, stu.class_name)) : null) ||
+        (!stu.class_name && ptRows.length === 1 ? ptRows[0] : null);
       if (!matched || !matched.state_json) continue;
       if (!byStudioId.has(matched.studio_id)) {
         byStudioId.set(matched.studio_id, { row: matched, names: [] });
@@ -368,13 +392,12 @@ export async function commitCorrectionResolutions(params: {
       let appliedHere = 0;
       for (const nm of names) {
         try {
-          const res = mutatePointsState(st, {
-            target: "student",
-            targetName: nm,
+          st = mutatePointsState(st, {
+            scope: "student",
+            target: nm,
             delta: 1,
             reason: "错题订正过关奖励",
           });
-          st = res.state;
           appliedHere += 1;
         } catch {
           // student not in points roster
@@ -390,7 +413,8 @@ export async function commitCorrectionResolutions(params: {
             updated_at: nowIso,
           })
           .eq("workspace_id", workspaceId)
-          .eq("studio_id", row.studio_id);
+          .eq("studio_id", row.studio_id)
+          .eq("revision", Number(row.revision || 1));
         if (!error) pointsAwarded += appliedHere;
       }
     }
@@ -398,9 +422,10 @@ export async function commitCorrectionResolutions(params: {
 
   return {
     ok: true,
-    resolved_count: items.length,
+    resolved_count: persisted.inserted_events,
+    failed_count: persisted.failed_events,
     points_awarded: pointsAwarded,
-    resolved_names: Array.from(uniqueStudents.values()).map((s) => s.name),
+    resolved_names: persisted.inserted_events > 0 ? Array.from(uniqueStudents.values()).map((s) => s.name) : [],
     external_send: false,
   };
 }
@@ -513,7 +538,26 @@ export function buildTargetedReviewClustersAndPackets(params: {
     });
   }
 
-  const clusters: ExamReviewCluster[] = rawClusters.slice(0, 4).map((rc) => {
+  // Merge overflow clusters (>4) into the last non-sprint cluster so ZERO students are ever dropped
+  while (rawClusters.length > 4) {
+    const overflowIdx = rawClusters.length - 1;
+    const overflow = rawClusters[overflowIdx];
+    const targetIdx = overflow.isSprint ? overflowIdx - 1 : overflowIdx - 1;
+    if (overflow.isSprint && overflowIdx >= 2) {
+      // Keep sprint cluster intact; merge the two smallest weak clusters before it
+      const weakLast = rawClusters.splice(overflowIdx - 1, 1)[0];
+      const weakPrev = rawClusters[overflowIdx - 2];
+      weakPrev.members = [...weakPrev.members, ...weakLast.members];
+      weakPrev.focusTopics = Array.from(new Set([...weakPrev.focusTopics, ...weakLast.focusTopics])).slice(0, 4);
+    } else {
+      rawClusters.pop();
+      const target = rawClusters[Math.max(0, targetIdx - 1)];
+      target.members = [...target.members, ...overflow.members];
+      target.focusTopics = Array.from(new Set([...target.focusTopics, ...overflow.focusTopics])).slice(0, 4);
+    }
+  }
+
+  const clusters: ExamReviewCluster[] = rawClusters.map((rc) => {
     const focusStr = rc.focusTopics.join("、") || "核心易错基础";
     const goal = rc.isSprint
       ? "巩固高分稳度，攻克中档综合变式与压轴题关键突破口"
@@ -542,7 +586,7 @@ export function buildTargetedReviewClustersAndPackets(params: {
   const personalPackets: PersonalMistakePacketSpec[] = students
     .filter((s) => (weakTopicsByStu.get(s.student_id) || []).length > 0)
     .sort((a, b) => (weakTopicsByStu.get(b.student_id)?.length || 0) - (weakTopicsByStu.get(a.student_id)?.length || 0))
-    .slice(0, 30)
+    .slice(0, 80)
     .map((s) => {
       const weaks = (weakTopicsByStu.get(s.student_id) || []).slice(0, 3);
       const cues = cuesByStu.get(s.student_id) || [];

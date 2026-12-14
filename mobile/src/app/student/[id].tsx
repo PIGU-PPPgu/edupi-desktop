@@ -120,11 +120,6 @@ export default function StudentDossierScreen() {
     staleTime: 5 * 60_000,
     retry: false,
   });
-  const singleFusedGraphQuery = useFusedStudentGraphQuery({
-    studentId: routeStudentId || undefined,
-    enabled: Boolean(routeStudentId),
-  });
-
   const { edupiStudent, wslhStudent } = useMemo(
     () => resolveStudentPair(routeStudentId, students, wslhStudents, wslh.activeClassName),
     [routeStudentId, students, wslh.activeClassName, wslhStudents],
@@ -132,6 +127,12 @@ export default function StudentDossierScreen() {
 
   const edupiStudentId = edupiStudent?.student_id ?? '';
   const wslhStudentId = wslhStudent?._id || wslhStudent?.id || null;
+
+  const singleFusedGraphQuery = useFusedStudentGraphQuery({
+    studentId: edupiStudentId || undefined,
+    className: edupiStudent?.class_name ?? undefined,
+    enabled: Boolean(edupiStudentId),
+  });
 
   const eventsQuery = useStudentEventsQuery(edupiStudentId);
   const remediationQuery = useStudentRemediationQuery({

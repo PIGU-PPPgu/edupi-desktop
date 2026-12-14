@@ -109,11 +109,14 @@ function inferDueDateFromNotice(text: string, observedOn: string): string | null
     const year = observedOn.slice(0, 4);
     return `${year}-${mdMatch[1].padStart(2, "0")}-${mdMatch[2].padStart(2, "0")}`;
   }
-  if (/今天|今日|今晚/u.test(text)) return observedOn;
-  if (/明天|明日/u.test(text)) return addDaysIso(observedOn, 1);
-  if (/后天/u.test(text)) return addDaysIso(observedOn, 2);
 
-  const wkMatch = text.match(/(本周|这周|下周)([一二三四五六日天])/u);
+  // Prefer relative date mentioned near submission / deadline verbs (e.g. "今天发放，请明天交回执单" -> tomorrow)
+  const submitClauseMatch = text.match(
+    /(?:请于?|务必|截止|前|之前)[^，。！？\n]{0,14}(今天|今日|今晚|明天|明日|后天|(?:本周|这周|下周)[一二三四五六日天])[^，。！？\n]{0,12}(?:前|之前|交|提交|上交|收齐|填|报|完成)?|(今天|今日|今晚|明天|明日|后天|(?:本周|这周|下周)[一二三四五六日天])[^，。！？\n]{0,10}(?:前|之前|交|提交|上交|收齐|截止)/u,
+  );
+  const relSource = (submitClauseMatch?.[1] || submitClauseMatch?.[2] || text).trim();
+
+  const wkMatch = relSource.match(/(本周|这周|下周)([一二三四五六日天])/u) || text.match(/(本周|这周|下周)([一二三四五六日天])/u);
   if (wkMatch) {
     const baseMs = Date.parse(`${observedOn}T12:00:00+08:00`);
     const shifted = new Date(baseMs + 8 * 3_600_000);
@@ -125,6 +128,9 @@ function inferDueDateFromNotice(text: string, observedOn: string): string | null
     else if (diff < 0) diff += 7;
     return addDaysIso(observedOn, diff);
   }
+  if (/后天/u.test(relSource)) return addDaysIso(observedOn, 2);
+  if (/明天|明日/u.test(relSource)) return addDaysIso(observedOn, 1);
+  if (/今天|今日|今晚/u.test(relSource)) return observedOn;
   return null;
 }
 
@@ -190,12 +196,32 @@ export function parseSchoolNoticeToChecklist(params: {
   const scheduleImpact = schedMatch ? schedMatch[0].trim().slice(0, 80) : null;
 
   const requestedClass = (params.defaultClassName || "").trim();
-  const alignedRoster =
-    requestedClass && requestedClass !== "ALL"
-      ? params.roster.filter((r) => classesRoughlyMatch(r.class_name, requestedClass))
-      : params.roster;
-  const activeRoster = alignedRoster.length > 0 ? alignedRoster : params.roster;
-  const canonicalClass = (activeRoster[0]?.class_name || "").trim() || requestedClass || "本班";
+  let activeRoster: Array<{ student_id: string; name: string; class_name?: string | null }> = [];
+  if (requestedClass && requestedClass !== "ALL") {
+    activeRoster = params.roster.filter((r) => classesRoughlyMatch(r.class_name, requestedClass));
+  } else {
+    // If no explicit class was passed and multiple classes exist, scope to the primary class (largest roster)
+    // so two different classes' same-name students NEVER mix into one checklist.
+    const counts = new Map<string, number>();
+    for (const r of params.roster) {
+      const c = String(r.class_name || "").trim();
+      if (c) counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    let primaryClass = "";
+    let maxCount = 0;
+    for (const [c, n] of counts.entries()) {
+      if (n > maxCount) {
+        primaryClass = c;
+        maxCount = n;
+      }
+    }
+    activeRoster =
+      counts.size > 1 && primaryClass
+        ? params.roster.filter((r) => String(r.class_name || "").trim() === primaryClass)
+        : params.roster;
+  }
+  const canonicalClass =
+    (activeRoster[0]?.class_name || "").trim() || requestedClass || "本班";
 
   const students: NoticeCollectionStudentItem[] = activeRoster.slice(0, 80).map((r) => ({
     student_id: r.student_id,
@@ -347,14 +373,17 @@ export function evaluateCrossSourceCareRadar(params: {
   const stuByName = new Map(students.map((s) => [s.name, s]));
 
   const evidenceByStu = new Map<string, Map<CareSignalCategory, CareRadarEvidencePoint[]>>();
+  const sourceRefsByStu = new Map<string, Set<string>>();
   const pushEvidence = (
     studentId: string,
     category: CareSignalCategory,
     date: string,
     summary: string,
+    evidenceSourceRef: string,
   ) => {
     if (!stuById.has(studentId)) return;
     if (!evidenceByStu.has(studentId)) evidenceByStu.set(studentId, new Map());
+    if (!sourceRefsByStu.has(studentId)) sourceRefsByStu.set(studentId, new Set());
     const catMap = evidenceByStu.get(studentId)!;
     if (!catMap.has(category)) catMap.set(category, []);
     const arr = catMap.get(category)!;
@@ -366,6 +395,7 @@ export function evaluateCrossSourceCareRadar(params: {
       category_label: CARE_CATEGORY_LABELS[category],
       summary: clean,
     });
+    sourceRefsByStu.get(studentId)!.add(evidenceSourceRef);
   };
 
   // 1. Scan recent 14d student_events across attendance, missing_homework, relation_friction, family_gap
@@ -376,28 +406,37 @@ export function evaluateCrossSourceCareRadar(params: {
     const text = `${ev.topic || ""} ${ev.summary || ""}`.trim();
     if (!text) continue;
 
+    // Strict ID-first matching: NEVER bleed across classes via student_labels when student_ids is already present
     const targetIds = new Set<string>();
-    for (const sid of ev.student_ids || []) {
-      if (stuById.has(sid)) targetIds.add(sid);
-    }
-    for (const nm of ev.student_labels || []) {
-      const s = stuByName.get(String(nm).trim());
-      if (s) targetIds.add(s.student_id);
+    const rawSids = Array.isArray(ev.student_ids) ? ev.student_ids.filter(Boolean) : [];
+    if (rawSids.length > 0) {
+      for (const sid of rawSids) {
+        if (stuById.has(sid)) targetIds.add(sid);
+      }
+    } else {
+      const evCls = String(ev.class_name || "").trim();
+      for (const nm of ev.student_labels || []) {
+        const s = stuByName.get(String(nm).trim());
+        if (s && (!evCls || classesRoughlyMatch(s.class_name, evCls))) {
+          targetIds.add(s.student_id);
+        }
+      }
     }
     if (targetIds.size === 0) continue;
 
+    const evRef = `ev:${ev.event_id || `${dt}:${text.slice(0, 24)}`}`;
     for (const sid of targetIds) {
       if (ATTENDANCE_RE.test(text)) {
-        pushEvidence(sid, "attendance", dt, ev.summary || text);
+        pushEvidence(sid, "attendance", dt, ev.summary || text, evRef);
       }
       if (MISSING_HW_RE.test(text)) {
-        pushEvidence(sid, "missing_homework", dt, ev.summary || text);
+        pushEvidence(sid, "missing_homework", dt, ev.summary || text, evRef);
       }
       if (FRICTION_RE.test(text)) {
-        pushEvidence(sid, "relation_friction", dt, ev.summary || text);
+        pushEvidence(sid, "relation_friction", dt, ev.summary || text, evRef);
       }
       if (FAMILY_GAP_RE.test(text)) {
-        pushEvidence(sid, "family_gap", dt, ev.summary || text);
+        pushEvidence(sid, "family_gap", dt, ev.summary || text, evRef);
       }
     }
   }
@@ -406,29 +445,36 @@ export function evaluateCrossSourceCareRadar(params: {
   for (const slip of params.trends?.silent_slippers || []) {
     const ms = parseEventMs(slip.latest_date, nowMs);
     if (ms < cutoffMs) continue;
-    pushEvidence(slip.student_id, "score_slip", slip.latest_date || todayIso, slip.reason);
+    pushEvidence(
+      slip.student_id,
+      "score_slip",
+      slip.latest_date || todayIso,
+      slip.reason,
+      `trend:${slip.student_id}:${slip.latest_date || todayIso}`,
+    );
   }
 
-  // 3. Fold in recent tense relationship edges within 14d
+  // 3. Fold in recent dated tense relationship edges within 14d (skip undated static avoid_pairs)
   for (const edge of params.fusedGraph.relationship_edges || []) {
     if (edge.tone !== "tense" && edge.relation_kind !== "avoid_pair") continue;
-    if (edge.date) {
-      const ms = parseEventMs(edge.date, nowMs);
-      if (ms < cutoffMs) continue;
-    }
-    const dt = edge.date || todayIso;
+    if (!edge.date) continue;
+    const ms = parseEventMs(edge.date, nowMs);
+    if (ms < cutoffMs) continue;
+    const dt = edge.date;
+    const edgeRef = `rel:${edge.edge_id || `${edge.student_a_id}:${edge.student_b_id}:${dt}`}`;
     if (stuById.has(edge.student_a_id)) {
-      pushEvidence(edge.student_a_id, "relation_friction", dt, `同伴互动偏紧张：${edge.summary || edge.relation_label}`);
+      pushEvidence(edge.student_a_id, "relation_friction", dt, `同伴互动偏紧张：${edge.summary || edge.relation_label}`, edgeRef);
     }
     if (stuById.has(edge.student_b_id)) {
-      pushEvidence(edge.student_b_id, "relation_friction", dt, `同伴互动偏紧张：${edge.summary || edge.relation_label}`);
+      pushEvidence(edge.student_b_id, "relation_friction", dt, `同伴互动偏紧张：${edge.summary || edge.relation_label}`, edgeRef);
     }
   }
 
-  // 4. Emit cards ONLY when distinct categories >= 2 (hard anti-noise rule)
+  // 4. Emit cards ONLY when BOTH distinct categories >= 2 AND distinct independent events/sources >= 2
   const cards: CareRadarStudentCard[] = [];
   for (const [sid, catMap] of evidenceByStu.entries()) {
-    if (catMap.size < 2) continue;
+    const distinctSources = sourceRefsByStu.get(sid)?.size ?? 0;
+    if (catMap.size < 2 || distinctSources < 2) continue;
     const stu = stuById.get(sid);
     if (!stu) continue;
 

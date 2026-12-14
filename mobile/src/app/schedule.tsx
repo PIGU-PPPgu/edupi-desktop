@@ -119,6 +119,28 @@ export default function ScheduleScreen() {
     staleTime: 20_000,
   });
   const activeTempOverrides = tempOverridesQuery.data?.active_overrides ?? [];
+
+  // Render THIS WEEK'S effective timetable (applying active temp overrides) on both grid & list!
+  const displayTimetable = useMemo<MobileTimetableItem[]>(() => {
+    const eff = tempOverridesQuery.data?.effective_slots;
+    if (activeTempOverrides.length === 0 || !Array.isArray(eff) || eff.length === 0) {
+      return timetable;
+    }
+    return eff.map((slot) => {
+      const badgePrefix = slot.override_badge ? `[${slot.override_badge}] ` : '';
+      const baseNote = slot.notes ? String(slot.notes) : '';
+      return {
+        id: slot.input_id,
+        day_of_week: slot.day_of_week,
+        period: slot.period,
+        subject: slot.is_cancelled
+          ? `${slot.override_badge || '停课'} · ${slot.subject || '原课'}`
+          : slot.subject,
+        class_name: slot.class_name || null,
+        notes: `${badgePrefix}${baseNote}`.trim() || null,
+      };
+    });
+  }, [activeTempOverrides.length, tempOverridesQuery.data?.effective_slots, timetable]);
   const [sharedImportFile, setSharedImportFile] = useState<{ uri: string; name: string } | null>(
     null,
   );
@@ -198,7 +220,7 @@ export default function ScheduleScreen() {
 
   const groupedTimetable = useMemo(() => {
     const groups = new Map<number, MobileTimetableItem[]>();
-    for (const slot of timetable) {
+    for (const slot of displayTimetable) {
       const dayNum = normalizeWeekdayNumber(slot.day_of_week);
       const list = groups.get(dayNum) ?? [];
       list.push(slot);
@@ -209,7 +231,7 @@ export default function ScheduleScreen() {
       label: formatWeekdayLabel(day) || `周${day}`,
       slots: groups.get(day)!,
     }));
-  }, [timetable]);
+  }, [displayTimetable]);
 
   const groupedWslhTimetable = useMemo(() => {
     const entries = wslhTimetableQuery.data?.entries;
@@ -601,7 +623,7 @@ export default function ScheduleScreen() {
 
                 {timetableView === 'grid' ? (
                   <WeeklyTimetableGrid
-                    timetable={timetable}
+                    timetable={displayTimetable}
                     onSelectSlot={setSelectedSlot}
                     onQuickAddAt={openAddSlotAt}
                   />

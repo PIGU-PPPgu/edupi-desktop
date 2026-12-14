@@ -118,21 +118,28 @@ function findRosterMatch(
       return { student: r, kind: "exact" };
     }
   }
-  // Fuzzy 1-character OCR typo tolerance (e.g. 张明元 -> 张明远)
+  // Fuzzy 1-character OCR typo tolerance (e.g. 张明元 -> 张明远); reject ambiguous ties
   let best: ScoreSheetRosterStudent | null = null;
   let bestDist = 99;
+  let tieCount = 0;
   for (const r of roster) {
     const target = String(r.name || "").trim();
     if (target.length < 2) continue;
     if (Math.abs(target.length - clean.length) > 1) continue;
     const dist = editDistance(clean, target);
     const maxAllowed = target.length >= 3 ? 1 : clean[0] === target[0] ? 1 : 0;
-    if (dist > 0 && dist <= maxAllowed && dist < bestDist) {
-      bestDist = dist;
-      best = r;
+    if (dist > 0 && dist <= maxAllowed) {
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = r;
+        tieCount = 1;
+      } else if (dist === bestDist) {
+        tieCount += 1;
+      }
     }
   }
-  return best ? { student: best, kind: "fuzzy" } : null;
+  if (!best || tieCount > 1) return null;
+  return { student: best, kind: "fuzzy" };
 }
 
 const HEADER_SKIP_RE = /^(?:序号|学号|编号|姓名|名字|学生|成绩|分数|得分|总分|排名|班级|备注|小测|测验|默写|听写)/u;
@@ -161,7 +168,9 @@ export function parseScoreSheetText(params: {
     requestedClass && requestedClass !== "ALL"
       ? params.roster.filter((s) => classesRoughlyMatch(s.class_name, requestedClass))
       : params.roster;
-  const activeRoster = alignedRoster.length > 0 ? alignedRoster : params.roster;
+  // Never cross-class fallback when an explicit class was requested and matched 0 students
+  const activeRoster =
+    requestedClass && requestedClass !== "ALL" ? alignedRoster : params.roster;
   const canonicalClass =
     (activeRoster[0]?.class_name || "").trim() || requestedClass || "本班";
 
@@ -176,7 +185,25 @@ export function parseScoreSheetText(params: {
   const seenRawNames = new Set<string>();
 
   for (let i = 0; i < lines.length; i += 1) {
-    let line = lines[i].replace(/^\d{1,3}[.、)\s]+/u, "").trim();
+    let line = lines[i];
+    // Skip Markdown table divider lines like "| --- | --- |"
+    if (/^\|?[\s:|-]+\|?$/u.test(line) && line.includes("-")) continue;
+    // Normalize Markdown table rows "| 1 | 张明远 | 88 | 漏负号 |" -> "张明远 88 漏负号"
+    if (line.includes("|")) {
+      const cells = line
+        .replace(/^\|+/u, "")
+        .replace(/\|+$/u, "")
+        .split("|")
+        .map((c) => c.trim())
+        .filter(Boolean);
+      if (cells.length >= 2) {
+        if (/^\d{1,3}$/u.test(cells[0]) && cells.length >= 3) {
+          cells.shift();
+        }
+        line = cells.join(" ");
+      }
+    }
+    line = line.replace(/^\d{1,3}[.、)\s]+/u, "").trim();
     if (!line || HEADER_SKIP_RE.test(line)) continue;
 
     // Extract Chinese name + score or absent marker
@@ -474,20 +501,39 @@ export async function commitScoreSheetToGraph(params: {
     const trajPoint = {
       date: observedOn,
       label: title,
+      event: title,
       subject,
       score: entry.score,
       max_score: maxScore,
       score_rate: scorePct,
     };
     const existingIdx = prevTraj.findIndex(
-      (t) => String(t?.date || "") === observedOn && String(t?.label || "") === title,
+      (t) =>
+        String(t?.date || "") === observedOn &&
+        (String(t?.label || "") === title || String(t?.event || "") === title),
     );
     if (existingIdx >= 0) {
       prevTraj[existingIdx] = trajPoint;
     } else {
       prevTraj.push(trajPoint);
     }
-    prof.trajectory = prevTraj.slice(-40);
+    // Remove any historical duplicate entry for the same date+title (e.g. legacy event-only duplicate)
+    const dedupedTraj: Record<string, unknown>[] = [];
+    let seenThisExam = false;
+    for (const t of prevTraj) {
+      const sameExam =
+        String(t?.date || "") === observedOn &&
+        (String(t?.label || "") === title || String(t?.event || "") === title);
+      if (sameExam) {
+        if (!seenThisExam) {
+          dedupedTraj.push(trajPoint);
+          seenThisExam = true;
+        }
+      } else {
+        dedupedTraj.push(t);
+      }
+    }
+    prof.trajectory = dedupedTraj.slice(-40);
     prof.updated_at = nowIso;
 
     const { error } = await adminDb

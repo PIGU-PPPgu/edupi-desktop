@@ -69,6 +69,11 @@ export function ClassGraphSheet({
   const { showToast } = useToast();
   const { students, classes } = useDashboardData();
   const [selectedClass, setSelectedClass] = useState<string>(initialClass);
+  const [lastInitialClass, setLastInitialClass] = useState<string>(initialClass);
+  if (initialClass !== lastInitialClass) {
+    setLastInitialClass(initialClass);
+    setSelectedClass(initialClass);
+  }
   const eventsQuery = useWorkspaceStudentEventsQuery(visible);
   const fusedGraphQuery = useFusedStudentGraphQuery({
     className: selectedClass,

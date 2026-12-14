@@ -47,6 +47,7 @@ import {
   isInternalSystemMemoryRow,
   isUserVisibleMemoryRow,
   normalizeAgentExecutionPrefs,
+  normalizeMemoryCategoryForDb,
   toGovernedMemoryItem,
 } from "./agent-memory-governance.ts";
 import {
@@ -74,6 +75,7 @@ import {
 import {
   applyTempScheduleOverrides,
   describeTempOverride,
+  extractTimetableSlotsFromEducationRows,
   getBeijingWeekStartIso,
   loadTempScheduleOverridesFromDb,
   normalizeOverrideRecord,
@@ -1412,6 +1414,13 @@ async function runCloudTurn(params: {
     }
   };
 
+  const generatedFileCards: Array<{ id: string; title: string; fileName: string; markdownCard: string }> = [];
+  let composeMessageContent: (opts: {
+    state: "thinking" | "complete";
+    answerText: string;
+    liveReasoning?: string;
+  }) => string = (opts) => stripDsmlArtifacts(opts.answerText).trim();
+
   try {
     await flush("streaming", "");
 
@@ -1632,7 +1641,6 @@ async function runCloudTurn(params: {
       });
     }
     const reasoningParts: string[] = [];
-    const generatedFileCards: Array<{ id: string; title: string; fileName: string; markdownCard: string }> = [];
     const generatedWorkflowCards: Array<{ id: string; markdownCard: string }> = [];
     let liveWorkflowCard = "";
     const standardProposalCards: Array<{ id: string; markdownCard: string }> = [];
@@ -1668,7 +1676,7 @@ async function runCloudTurn(params: {
       }
     };
 
-    const composeMessageContent = (opts: {
+    composeMessageContent = (opts: {
       state: "thinking" | "complete";
       answerText: string;
       liveReasoning?: string;
@@ -3670,8 +3678,8 @@ async function handleGet(request: Request): Promise<Response> {
   }
 
   if (mode === "student_graph_fusion") {
-    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
-    const singleStudentId = text(url.searchParams.get("student_id"), 120);
+    const classFilter = text(params.get("class_name"), 60) || "ALL";
+    const singleStudentId = text(params.get("student_id"), 120);
     const fused = await loadFusedStudentGraphFromDb({
       adminDb: context.adminDb,
       workspaceId: context.workspaceId,
@@ -3682,7 +3690,7 @@ async function handleGet(request: Request): Promise<Response> {
   }
 
   if (mode === "class_zero_name_digest") {
-    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const classFilter = text(params.get("class_name"), 60) || "ALL";
     const fused = await loadFusedStudentGraphFromDb({
       adminDb: context.adminDb,
       workspaceId: context.workspaceId,
@@ -3698,7 +3706,7 @@ async function handleGet(request: Request): Promise<Response> {
   }
 
   if (mode === "class_trends_and_preclass") {
-    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const classFilter = text(params.get("class_name"), 60) || "ALL";
     const out = await loadClassTrendsAndPreClassFromDb({
       adminDb: context.adminDb,
       workspaceId: context.workspaceId,
@@ -3708,13 +3716,14 @@ async function handleGet(request: Request): Promise<Response> {
   }
 
   if (mode === "student_remediation") {
-    const studentId = text(url.searchParams.get("student_id"), 120);
+    const studentId = text(params.get("student_id"), 120);
     if (!studentId) throw new ApiError(400, "invalid_request", "缺少 student_id");
-    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const classFilter = text(params.get("class_name"), 60) || "ALL";
     const fused = await loadFusedStudentGraphFromDb({
       adminDb: context.adminDb,
       workspaceId: context.workspaceId,
       classFilter,
+      singleStudentId: studentId,
     });
     const prescription = buildStudentRemediationPrescription(fused, studentId);
     if (!prescription) {
@@ -3727,6 +3736,7 @@ async function handleGet(request: Request): Promise<Response> {
     const nowMs = Date.now();
     const bj = getProactiveBeijingParts(nowMs);
     const state = await readProactiveAgentState(context.adminDb, context.workspaceId, nowMs);
+    const quietCheck = isProactiveQuietWindow(bj);
     const activeCooldowns = Object.values(state.topic_cooldowns || {})
       .filter((entry) => {
         const coolActive = entry.cooldown_until && entry.cooldown_until > bj.nowIso;
@@ -3740,7 +3750,8 @@ async function handleGet(request: Request): Promise<Response> {
       daily_date: state.daily_date,
       notified_today_count: state.notified_today_count,
       daily_max: PROACTIVE_DAILY_MAX_NOTIFICATIONS,
-      quiet_now: isProactiveQuietWindow(bj),
+      quiet_now: Boolean(quietCheck.quiet),
+      quiet_reason: quietCheck.reason,
       quiet_hours_label: "21:30–07:30 及周末自动静默",
       last_checkin_at: state.last_checkin_at,
       last_notified_at: state.last_notified_at,
@@ -3796,7 +3807,7 @@ async function handleGet(request: Request): Promise<Response> {
 
   // ---- M99 (#4 & #6): Correction Ledger + 7-Day Reforge + Exam Review Clusters ----
   if (mode === "correction_ledger") {
-    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const classFilter = text(params.get("class_name"), 60) || "ALL";
     const [fused, eventsRes] = await Promise.all([
       loadFusedStudentGraphFromDb({
         adminDb: context.adminDb,
@@ -3832,10 +3843,11 @@ async function handleGet(request: Request): Promise<Response> {
       .from("memories")
       .select("memory_id,content,memory,updated_at")
       .eq("workspace_id", context.workspaceId)
+      .eq("category", "class")
       .eq("state", "active")
       .is("deleted_at", null)
       .order("updated_at", { ascending: false })
-      .limit(80);
+      .limit(200);
     if (error) throw new ApiError(503, "collections_unavailable", "读取通知收齐清点卡失败");
     const collections: NoticeCollectionChecklist[] = [];
     for (const row of Array.isArray(data) ? data : []) {
@@ -3850,7 +3862,7 @@ async function handleGet(request: Request): Promise<Response> {
 
   // ---- M100 (#7): Cross-Source (>=2 Categories / 14d) Homeroom Care Radar ----
   if (mode === "cross_source_care_radar") {
-    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const classFilter = text(params.get("class_name"), 60) || "ALL";
     const [fused, trendsOut, eventsRes] = await Promise.all([
       loadFusedStudentGraphFromDb({
         adminDb: context.adminDb,
@@ -3892,19 +3904,9 @@ async function handleGet(request: Request): Promise<Response> {
         .is("deleted_at", null)
         .limit(80),
     ]);
-    const baseSlots = (Array.isArray(timetableRes.data) ? timetableRes.data : [])
-      .map((row) => {
-        const p = row.payload && typeof row.payload === "object" ? (row.payload as Record<string, unknown>) : {};
-        return {
-          input_id: String(row.input_id || ""),
-          day_of_week: Number(p.day_of_week) || 1,
-          period: Number(p.period) || 1,
-          subject: String(p.subject || "").trim(),
-          class_name: String(p.class_name || "").trim(),
-          notes: typeof p.notes === "string" ? p.notes : null,
-        };
-      })
-      .filter((s) => Boolean(s.input_id));
+    const baseSlots = extractTimetableSlotsFromEducationRows(
+      Array.isArray(timetableRes.data) ? timetableRes.data : [],
+    );
     const applied = applyTempScheduleOverrides(baseSlots, overridesState.overrides, nowMs);
     return json({
       ok: true,
@@ -6874,7 +6876,7 @@ async function handlePost(request: Request): Promise<Response> {
           {
             workspace_id: context.workspaceId,
             memory_id: AGENT_EXECUTION_PREFS_MEMORY_ID,
-            category: "preference",
+            category: "preferences",
             content: summary,
             state: "active",
             memory: {
@@ -6898,7 +6900,7 @@ async function handlePost(request: Request): Promise<Response> {
         throw new ApiError(400, "invalid_request", "请输入至少 2 个字的记忆内容");
       }
       const rawCat = text(body.category, 32) || "teaching";
-      const category = ["teaching", "preference", "class_rule"].includes(rawCat) ? rawCat : "teaching";
+      const category = normalizeMemoryCategoryForDb(rawCat);
       const pinned = body.pinned !== false;
       const memoryId = `mem_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`;
       const { data: inserted, error: insErr } = await context.adminDb
@@ -6945,7 +6947,7 @@ async function handlePost(request: Request): Promise<Response> {
         throw new ApiError(400, "invalid_request", "记忆内容不能少于 2 个字");
       }
       const rawCat = typeof body.category === "string" ? text(body.category, 32) : String(existing.category || "teaching");
-      const nextCategory = rawCat && ["teaching", "preference", "class_rule"].includes(rawCat) ? rawCat : String(existing.category || "teaching");
+      const nextCategory = normalizeMemoryCategoryForDb(rawCat || String(existing.category || "teaching"));
       const existingMem = existing.memory && typeof existing.memory === "object" && !Array.isArray(existing.memory)
         ? (existing.memory as Record<string, unknown>)
         : {};
@@ -6994,7 +6996,7 @@ async function handlePost(request: Request): Promise<Response> {
       }
       const { error: delErr } = await context.adminDb
         .from("memories")
-        .update({ state: "archived", deleted_at: nowIso, updated_at: nowIso })
+        .update({ state: "superseded", deleted_at: nowIso, updated_at: nowIso })
         .eq("workspace_id", context.workspaceId)
         .eq("memory_id", memoryId);
       if (delErr) {
@@ -7295,24 +7297,75 @@ async function handlePost(request: Request): Promise<Response> {
     });
 
     const nowIso = new Date().toISOString();
+
+    // Preserve existing submission progress if the same collection_id is re-imported
+    const { data: existingColRow } = await context.adminDb
+      .from("memories")
+      .select("memory_id,memory")
+      .eq("workspace_id", context.workspaceId)
+      .eq("memory_id", checklist.collection_id)
+      .eq("state", "active")
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (existingColRow?.memory && typeof existingColRow.memory === "object") {
+      const prevChecklist = (existingColRow.memory as Record<string, unknown>).checklist as
+        | NoticeCollectionChecklist
+        | undefined;
+      if (prevChecklist && Array.isArray(prevChecklist.students)) {
+        const prevById = new Map(prevChecklist.students.map((s) => [s.student_id, s]));
+        let submittedCount = 0;
+        for (const stu of checklist.students) {
+          const prev = prevById.get(stu.student_id);
+          if (prev?.submitted) {
+            stu.submitted = true;
+            stu.submitted_at = prev.submitted_at || nowIso;
+            submittedCount += 1;
+          }
+        }
+        checklist.submitted_count = submittedCount;
+        checklist.pending_count = checklist.students.length - submittedCount;
+        if (prevChecklist.linked_task_id) {
+          checklist.linked_task_id = prevChecklist.linked_task_id;
+        }
+      }
+    }
+
+    let linkedTaskCreated = false;
     if (createTask) {
-      const taskId = `task_col_${checklist.collection_id.slice(-10)}`;
+      const taskId = checklist.linked_task_id || `task_col_${checklist.collection_id.slice(-10)}`;
+      const taskTitle = `收齐：${checklist.title}`;
+      const taskNote = `必交材料：${checklist.required_items.join("、")}${checklist.schedule_impact ? ` · 课表影响：${checklist.schedule_impact}` : ""}`.slice(0, 300);
+      const taskStage = checklist.pending_count === 0 && checklist.students.length > 0 ? "done" : "todo";
       const { error: tErr } = await context.adminDb
         .from("tasks")
         .upsert(
           {
             workspace_id: context.workspaceId,
             task_id: taskId,
-            title: `收齐：${checklist.title}`,
-            stage: "todo",
+            title: taskTitle,
+            stage: taskStage,
             due_date: checklist.due_date,
-            note: `必交材料：${checklist.required_items.join("、")}${checklist.schedule_impact ? ` · 课表影响：${checklist.schedule_impact}` : ""}`.slice(0, 300),
+            note: taskNote,
+            task: {
+              task_id: taskId,
+              title: taskTitle,
+              stage: taskStage,
+              due_date: checklist.due_date,
+              note: taskNote,
+              source: "notice_collection",
+              collection_id: checklist.collection_id,
+              class_name: checklist.class_name,
+            },
             updated_at: nowIso,
             deleted_at: null,
           },
           { onConflict: "workspace_id,task_id" },
         );
-      if (!tErr) checklist.linked_task_id = taskId;
+      if (tErr) {
+        throw new ApiError(500, "db_error", `同步关联待办失败：${tErr.message}`);
+      }
+      checklist.linked_task_id = taskId;
+      linkedTaskCreated = true;
     }
 
     const { error: mErr } = await context.adminDb
@@ -7321,7 +7374,7 @@ async function handlePost(request: Request): Promise<Response> {
         {
           workspace_id: context.workspaceId,
           memory_id: checklist.collection_id,
-          category: "class_rule",
+          category: "class",
           content: `[通知收齐] ${checklist.title} (${checklist.class_name})`,
           state: "active",
           memory: {
@@ -7334,7 +7387,13 @@ async function handlePost(request: Request): Promise<Response> {
         { onConflict: "workspace_id,memory_id" },
       );
     if (mErr) throw new ApiError(500, "db_error", `保存收齐清点卡失败：${mErr.message}`);
-    return json({ ok: true, checklist, ocr_text: imageBase64 ? rawText.slice(0, 2000) : undefined, external_send: false });
+    return json({
+      ok: true,
+      checklist,
+      linked_task_created: linkedTaskCreated,
+      ocr_text: imageBase64 ? rawText.slice(0, 2000) : undefined,
+      external_send: false,
+    });
   }
 
   if (action === "notice_collection_toggle") {
@@ -7344,11 +7403,12 @@ async function handlePost(request: Request): Promise<Response> {
     const nowIso = new Date().toISOString();
 
     if (op === "delete") {
-      await context.adminDb
+      const { error: delErr } = await context.adminDb
         .from("memories")
-        .update({ state: "archived", deleted_at: nowIso, updated_at: nowIso })
+        .update({ state: "superseded", deleted_at: nowIso, updated_at: nowIso })
         .eq("workspace_id", context.workspaceId)
         .eq("memory_id", collectionId);
+      if (delErr) throw new ApiError(500, "db_error", `归档清点卡失败：${delErr.message}`);
       return json({ ok: true, op: "delete", collection_id: collectionId, external_send: false });
     }
 
@@ -7386,13 +7446,17 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("memory_id", collectionId);
     if (uErr) throw new ApiError(500, "db_error", `更新收齐进度失败：${uErr.message}`);
 
-    // If all submitted and linked task exists, mark linked task done automatically
-    if (updated.checklist.pending_count === 0 && updated.checklist.linked_task_id) {
-      await context.adminDb
+    // Bidirectional linked task sync: done when pending_count === 0, reopen to todo when unchecked
+    if (updated.checklist.linked_task_id) {
+      const nextStage = updated.checklist.pending_count === 0 && updated.checklist.students.length > 0 ? "done" : "todo";
+      const { error: taskSyncErr } = await context.adminDb
         .from("tasks")
-        .update({ stage: "done", updated_at: nowIso })
+        .update({ stage: nextStage, updated_at: nowIso })
         .eq("workspace_id", context.workspaceId)
         .eq("task_id", updated.checklist.linked_task_id);
+      if (taskSyncErr) {
+        console.warn("[notice_collection_toggle] linked task sync failed:", taskSyncErr.message);
+      }
     }
 
     return json({

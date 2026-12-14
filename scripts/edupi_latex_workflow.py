@@ -2117,7 +2117,7 @@ def structured_plan_to_school_latex(
                 answer_lines.append(f"\\edupisub{{{_render_inline_md_to_tex(heading)}}}")
             answer_lines.extend(sec_answer_lines)
 
-    if answer_lines:
+    if answer_lines and spec.get("include_answers", True) is not False:
         parts.append("\n\\newpage\n")
         if class_mode in ("exam", "handout"):
             parts.append("\\begin{center}{\\zihao{-3}\\sffamily\\bfseries\\color{EduPrimary}参考答案与解析}\\end{center}\\vspace{2pt}{\\color{EduRule}\\hrule height 0.6pt}\\vspace{6pt}\n")
@@ -3740,12 +3740,15 @@ def run_teaching_doc_workflow_stream(
         return
 
     # =========================================================================
-    # AGENT 2: SymPy Mathematical Verifier
+    # AGENT 2: SymPy Mathematical Verifier (honors teacher auto_verify_math pref)
     # =========================================================================
+    include_answers = body.get("include_answers") is not False
+    auto_verify_math = body.get("auto_verify_math") is not False
+    spec["include_answers"] = include_answers
     t_s2 = time.time()
     verify_detail_lines: list[str] = []
     repaired_answers = 0
-    if plan:
+    if plan and auto_verify_math:
         passed_cnt, total_chk, report = _run_sympy_batch_verify(plan, run_python_fn)
         failed_cnt = max(0, total_chk - passed_cnt)
         # Reconcile SymPy ground truth against claimed answers (scalars, fractions, multi-roots, symbolic, choices)
@@ -3791,9 +3794,9 @@ def run_teaching_doc_workflow_stream(
         stages[1].update({
             "status": "skipped",
             "elapsed_ms": int((time.time() - t_s2) * 1000),
-            "summary": "使用已有正文直接进入排版",
+            "summary": "已按教师偏好跳过自动验算" if (plan and not auto_verify_math) else "使用已有正文直接进入排版",
             "handoff_to": "排版制卷" if output_format == "latex_pdf" else "Word 排版",
-            "handoff_label": "已有正文",
+            "handoff_label": "按偏好跳过" if (plan and not auto_verify_math) else "已有正文",
         })
 
     stages[2].update({
@@ -3909,7 +3912,7 @@ def run_teaching_doc_workflow_stream(
                     "subtitle": str(plan.get("subtitle") or ""),
                     "include_exam_header": bool(plan.get("include_exam_header", True)),
                     "content_markdown": md_body,
-                    "answer_key": ans_body,
+                    "answer_key": ans_body if include_answers else "",
                     "template_spec": spec,
                 }
             else:

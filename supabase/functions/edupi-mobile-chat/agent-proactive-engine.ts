@@ -1831,7 +1831,11 @@ export async function updateProactiveTeacherPreferences(params: {
   if (op === "remove_rule") {
     const needle = String(params.rule || params.target || "").trim().toLowerCase();
     if (!needle) return { ok: false, error: "缺少要移除的规则关键词" };
-    state.teacher_rules = state.teacher_rules.filter((r) => !r.toLowerCase().includes(needle));
+    // Exact match first so removing "作业" does NOT accidentally delete "作业订正"
+    const hasExact = state.teacher_rules.some((r) => r.trim().toLowerCase() === needle);
+    state.teacher_rules = hasExact
+      ? state.teacher_rules.filter((r) => r.trim().toLowerCase() !== needle)
+      : state.teacher_rules.filter((r) => !r.toLowerCase().includes(needle));
     await saveProactiveAgentState(adminDb, workspaceId, state, nowMs);
     return { ok: true, teacher_rules: state.teacher_rules, muted_entities: state.muted_entities };
   }
@@ -1859,7 +1863,10 @@ export async function updateProactiveTeacherPreferences(params: {
   if (op === "unmute_entity") {
     const needle = String(params.target || "").trim().toLowerCase();
     if (!needle) return { ok: false, error: "缺少要恢复提醒的对象关键词" };
-    state.muted_entities = state.muted_entities.filter((m) => !m.target.toLowerCase().includes(needle));
+    const hasExact = state.muted_entities.some((m) => m.target.trim().toLowerCase() === needle);
+    state.muted_entities = hasExact
+      ? state.muted_entities.filter((m) => m.target.trim().toLowerCase() !== needle)
+      : state.muted_entities.filter((m) => !m.target.toLowerCase().includes(needle));
     await saveProactiveAgentState(adminDb, workspaceId, state, nowMs);
     return { ok: true, muted_entities: state.muted_entities };
   }

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 88;
+  return 89;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 89,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: 'Build 77–88 全量 Codex 审查 P0/P1 深度止血与数据一致性加固',
+    summary:
+      '全面修复 Codex 独立审查定位的前后端与数据库真实故障：修通 6 个核心 GET 接口的 503 崩溃并补齐失败态提示、补全学生事件/记忆偏好/通知待办的数据库必填与枚举约束、修复语音加分与订正自动 +1 分实际加 0 分问题、补齐 iOS 语音连说录音会话与离线草稿防误删、让日程网格真实按本周临时调课渲染、对齐语音中继 12 处字段与文档答案/验算开关，并消除成绩双轨迹、同名跨班串档与硬编码 80 分问题。',
+    highlights: [
+      {
+        icon: 'checkmark.shield.fill',
+        title: '6 个核心查询接口 503 修复 + 数据库写入约束全对齐',
+        desc: '修复融合图谱、个人处方、零姓名简报、课前 60 秒卡、订正账本与关心雷达的 503 故障，补齐学生事件、记忆偏好和通知待办的必填字段与合法枚举，不再假提示成功。',
+      },
+      {
+        icon: 'star.circle.fill',
+        title: '语音加分/订正奖励真入账 + iOS 录音与离线草稿防丢失',
+        desc: '修正积分写入参数与师徒去重逻辑，补齐 iOS 录音会话初始化，离线语音草稿确认入库成功后再清理，语音中继 12 处回包字段与 Qwen 工具全对齐。',
+      },
+      {
+        icon: 'calendar.badge.checkmark',
+        title: '本周临时调课真进周网格 + 同名防串档与成绩唯一轨迹',
+        desc: '日程周网格与列表直接呈现本周调课/代课/停课，展开手机端嵌套课表；消除一次录分写两条成绩轨迹、跨班同名误匹配与旧入口硬编码 80 分。',
+      },
+    ],
+  },
   {
     build_number: 88,
     version: '1.0.0',

@@ -126,6 +126,7 @@ export function ScoreSheetIntakeSheet({
 
   const toggleEntry = (entryId: string) => {
     triggerSelectionHaptic();
+    setCommittedStats(null);
     setEntries((prev) =>
       prev.map((e) => (e.entry_id === entryId ? { ...e, checked: !e.checked } : e)),
     );
@@ -134,15 +135,21 @@ export function ScoreSheetIntakeSheet({
   const updateEntryScore = (entryId: string, valStr: string) => {
     const cleaned = valStr.replace(/[^\d.]/g, '');
     const num = cleaned ? Number(cleaned) : null;
+    setCommittedStats(null);
     setEntries((prev) =>
       prev.map((e) => {
         if (e.entry_id !== entryId) return e;
         const valid = typeof num === 'number' && Number.isFinite(num);
+        const nextPct = valid ? Math.max(0, Math.min(100, Math.round((num / maxScore) * 100))) : null;
         return {
           ...e,
           absent: false,
           score: valid ? num : null,
-          score_pct: valid ? Math.max(0, Math.min(100, Math.round((num / maxScore) * 100))) : null,
+          score_pct: nextPct,
+          delta_pct:
+            nextPct !== null && typeof e.prev_avg_pct === 'number'
+              ? nextPct - e.prev_avg_pct
+              : null,
         };
       }),
     );
@@ -155,10 +162,10 @@ export function ScoreSheetIntakeSheet({
     setCommitting(true);
     try {
       const res = await commitScoreSheetApi(workspaceId, {
-        title: parsed.title,
-        subject: parsed.subject,
+        title: title.trim() || parsed.title,
+        subject: subject.trim() || parsed.subject,
         className: parsed.class_name,
-        maxScore: parsed.max_score,
+        maxScore,
         observedOn: parsed.observed_on,
         entries,
       });

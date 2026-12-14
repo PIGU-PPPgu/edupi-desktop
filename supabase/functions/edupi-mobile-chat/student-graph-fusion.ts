@@ -841,21 +841,53 @@ export function buildFusedStudentGraph(params: {
 
     const trajectory = Array.isArray(prof.trajectory) ? prof.trajectory : [];
     for (let i = 0; i < trajectory.length; i += 1) {
-      const tr = trajectory[i] as { date?: string; event?: string; score?: number; note?: string } | null;
+      const tr = trajectory[i] as {
+        date?: string;
+        event?: string;
+        label?: string;
+        subject?: string;
+        score?: number;
+        max_score?: number;
+        score_rate?: number;
+        note?: string;
+      } | null;
       if (!tr || typeof tr !== "object") continue;
-      const summary = [tr.event, typeof tr.score === "number" ? `${tr.score}分` : null, tr.note]
+      const titleLabel = String(tr.label || tr.event || "").trim();
+      const maxSc =
+        typeof tr.max_score === "number" && Number.isFinite(tr.max_score) && tr.max_score > 0
+          ? tr.max_score
+          : null;
+      const scoreText =
+        typeof tr.score === "number"
+          ? maxSc && maxSc !== 100
+            ? `${tr.score}/${maxSc}分`
+            : `${tr.score}分`
+          : null;
+      const summary = [titleLabel, scoreText, tr.note]
         .filter(Boolean)
         .join(" · ")
         .trim();
       if (!summary) continue;
-      const scoreRate = typeof tr.score === "number" && tr.score >= 0 && tr.score <= 100 ? Math.round(tr.score) : null;
+      let scoreRate: number | null = null;
+      if (typeof tr.score_rate === "number" && Number.isFinite(tr.score_rate)) {
+        scoreRate =
+          tr.score_rate > 0 && tr.score_rate <= 1
+            ? Math.round(tr.score_rate * 100)
+            : Math.max(0, Math.min(100, Math.round(tr.score_rate)));
+      } else if (typeof tr.score === "number" && Number.isFinite(tr.score)) {
+        scoreRate = maxSc
+          ? Math.max(0, Math.min(100, Math.round((tr.score / maxSc) * 100)))
+          : tr.score >= 0 && tr.score <= 100
+            ? Math.round(tr.score)
+            : null;
+      }
       pushKnowledge({
         id: `prof-traj:${st.student_id}:${i}`,
         student_id: st.student_id,
         student_name: st.name.trim(),
         class_name: clsName,
-        subject: "学业轨迹",
-        topic: cleanTopicTitle(tr.event, "学业轨迹"),
+        subject: String(tr.subject || "").trim() || "学业轨迹",
+        topic: cleanTopicTitle(titleLabel, "学业轨迹"),
         mastery: scoreRate !== null ? classifyMasteryFromRate(scoreRate) : classifyMasteryFromText(summary),
         score_rate: scoreRate,
         summary: sanitizeSensitiveLabeling(summary),
@@ -894,20 +926,26 @@ export function buildFusedStudentGraph(params: {
     const dateStr = String(ev.observed_on || ev.recorded_at || ev.updated_at || "").slice(0, 10) || null;
     const topic = cleanTopicTitle(ev.canonical_topic || ev.topic, ev.kind === "interaction" ? "同伴互动" : "课堂观察");
 
+    // Strict ID-first matching: NEVER bleed across classes via student_labels when student_ids is already present
     const resolvedStudents: FusionStudentInput[] = [];
     const seenIds = new Set<string>();
-    for (const sid of Array.isArray(ev.student_ids) ? ev.student_ids : []) {
-      const s = resolveStudent(sid);
-      if (s && !seenIds.has(s.student_id)) {
-        seenIds.add(s.student_id);
-        resolvedStudents.push(s);
+    const rawSids = Array.isArray(ev.student_ids) ? ev.student_ids.filter(Boolean) : [];
+    if (rawSids.length > 0) {
+      for (const sid of rawSids) {
+        const s = resolveStudent(sid);
+        if (s && !seenIds.has(s.student_id)) {
+          seenIds.add(s.student_id);
+          resolvedStudents.push(s);
+        }
       }
-    }
-    for (const lbl of Array.isArray(ev.student_labels) ? ev.student_labels : []) {
-      const s = resolveStudent(lbl);
-      if (s && !seenIds.has(s.student_id)) {
-        seenIds.add(s.student_id);
-        resolvedStudents.push(s);
+    } else {
+      const evCls = String(ev.class_name || "").trim();
+      for (const lbl of Array.isArray(ev.student_labels) ? ev.student_labels : []) {
+        const s = resolveStudent(lbl);
+        if (s && !seenIds.has(s.student_id) && (!evCls || classesRoughlyMatch(s.class_name, evCls))) {
+          seenIds.add(s.student_id);
+          resolvedStudents.push(s);
+        }
       }
     }
     if (resolvedStudents.length === 0) continue;
@@ -1353,22 +1391,41 @@ export async function persistPassiveGraphExtractions(params: {
   adminDb: AdminDb;
   workspaceId: string;
   records: PassiveExtractedGraphRecord[];
-}): Promise<{ inserted_events: number; updated_profiles: number }> {
+}): Promise<{
+  inserted_events: number;
+  updated_profiles: number;
+  failed_events: number;
+  errors: string[];
+}> {
   const { adminDb, workspaceId, records } = params;
-  if (!records || records.length === 0) return { inserted_events: 0, updated_profiles: 0 };
+  if (!records || records.length === 0) {
+    return { inserted_events: 0, updated_profiles: 0, failed_events: 0, errors: [] };
+  }
 
   let insertedEvents = 0;
   let updatedProfiles = 0;
+  let failedEvents = 0;
+  const errors: string[] = [];
   const nowIso = new Date().toISOString();
 
   for (const rec of records.slice(0, 60)) {
+    // Enforce real SQL CHECK constraint: edupi.student_events.kind in ('learning', 'interaction')
+    // and NOT NULL columns: recorded_at, source (jsonb object)
+    const dbKind: "learning" | "interaction" =
+      rec.kind === "interaction" || rec.kind === "family" ? "interaction" : "learning";
+    const sourcePayload: Record<string, unknown> = {
+      origin: rec.source_kind || "graph_fusion",
+      ref: rec.source_ref || rec.event_id,
+      ...(rec.kind === "family" ? { subkind: "family" } : {}),
+    };
+
     const { data, error } = await adminDb
       .from("student_events")
       .upsert(
         {
           workspace_id: workspaceId,
           event_id: rec.event_id,
-          kind: rec.kind,
+          kind: dbKind,
           class_name: rec.class_name || null,
           student_ids: rec.student_ids,
           student_labels: rec.student_labels,
@@ -1376,6 +1433,8 @@ export async function persistPassiveGraphExtractions(params: {
           canonical_topic: rec.topic,
           summary: rec.summary,
           observed_on: rec.observed_on,
+          recorded_at: nowIso,
+          source: sourcePayload,
           revision: 1,
           external_send: false,
           updated_at: nowIso,
@@ -1385,12 +1444,23 @@ export async function persistPassiveGraphExtractions(params: {
       .select("event_id")
       .maybeSingle();
 
-    if (!error && data?.event_id) {
+    if (error) {
+      failedEvents += 1;
+      errors.push(`${rec.event_id}: ${error.message || "write_failed"}`);
+    } else if (data?.event_id) {
       insertedEvents += 1;
     }
 
-    // For grade sheet imports with numeric scores, also append idempotently into profile.trajectory
-    if (rec.source_kind === "grade_import" && typeof rec.score === "number" && rec.student_ids.length === 1) {
+    // For grade sheet imports with numeric scores, append idempotently into profile.trajectory
+    // Skip when source_ref starts with "scoresheet:" or "score-sheet:" because score-sheet-intake.ts already writes the canonical trajectory entry.
+    const refStr = String(rec.source_ref || "");
+    const alreadyManagedByScoreSheet = refStr.startsWith("scoresheet:") || refStr.startsWith("score-sheet:");
+    if (
+      !alreadyManagedByScoreSheet &&
+      rec.source_kind === "grade_import" &&
+      typeof rec.score === "number" &&
+      rec.student_ids.length === 1
+    ) {
       const sid = rec.student_ids[0];
       const { data: stRow } = await adminDb
         .from("student_profiles")
@@ -1403,24 +1473,39 @@ export async function persistPassiveGraphExtractions(params: {
         const prof = stRow.profile && typeof stRow.profile === "object" ? { ...(stRow.profile as Record<string, unknown>) } : {};
         const traj = Array.isArray(prof.trajectory) ? [...(prof.trajectory as Array<Record<string, unknown>>)] : [];
         const alreadyHas = traj.some(
-          (t) => String(t?.date || "") === rec.observed_on && String(t?.event || "") === rec.topic,
+          (t) =>
+            String(t?.date || "") === rec.observed_on &&
+            (String(t?.event || "") === rec.topic || String(t?.label || "") === rec.topic),
         );
         if (!alreadyHas) {
-          traj.push({ date: rec.observed_on, event: rec.topic, score: rec.score, note: "成绩表自动入图谱" });
+          traj.push({
+            date: rec.observed_on,
+            label: rec.topic,
+            event: rec.topic,
+            score: rec.score,
+            max_score: 100,
+            score_rate: rec.score,
+            note: "成绩表自动入图谱",
+          });
           prof.trajectory = traj.slice(-40);
           prof.updated_at = nowIso;
-          await adminDb
+          const { error: pErr } = await adminDb
             .from("student_profiles")
             .update({ profile: prof, revision: Number(stRow.revision || 0) + 1, updated_at: nowIso })
             .eq("workspace_id", workspaceId)
             .eq("student_id", sid);
-          updatedProfiles += 1;
+          if (!pErr) updatedProfiles += 1;
         }
       }
     }
   }
 
-  return { inserted_events: insertedEvents, updated_profiles: updatedProfiles };
+  return {
+    inserted_events: insertedEvents,
+    updated_profiles: updatedProfiles,
+    failed_events: failedEvents,
+    errors,
+  };
 }
 
 /**

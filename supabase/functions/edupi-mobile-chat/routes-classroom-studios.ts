@@ -874,6 +874,7 @@ export async function handleClassroomStudiosPost(
           const traits = Array.isArray(ev.traits) ? ev.traits.slice(0, 6) : [];
           const events = Array.isArray(ev.events) ? ev.events.slice(0, 8) : [];
           const insights = Array.isArray(ev.insights) ? ev.insights.slice(0, 4) : [];
+          const errorPatterns = Array.isArray(ev.errorPatterns) ? ev.errorPatterns.slice(0, 4) : [];
           const trajectory = Array.isArray(ev.trajectory) ? ev.trajectory.slice(0, 4) : [];
           const strengths = Array.isArray(rec.strengths) ? rec.strengths.slice(0, 4) : [];
           const improvements = Array.isArray(rec.improvements) ? rec.improvements.slice(0, 4) : [];
@@ -881,7 +882,7 @@ export async function handleClassroomStudiosPost(
             .filter((e) => {
               if (!e.summary) return false;
               const labels = Array.isArray(e.student_labels) ? e.student_labels.map((x) => String(x || "")) : [];
-              return labels.some((l) => l.includes(name)) || String(e.summary).includes(name);
+              return labels.some((l) => l.trim() === name) || String(e.summary).includes(name);
             })
             .slice(0, 6)
             .map((e) => `${String(e.observed_on || "").slice(0, 10)} ${String(e.summary || "").slice(0, 80)}`);
@@ -895,6 +896,7 @@ export async function handleClassroomStudiosPost(
             traits.length +
             events.length +
             insights.length +
+            errorPatterns.length +
             trajectory.length +
             strengths.length +
             improvements.length +
@@ -914,6 +916,7 @@ export async function handleClassroomStudiosPost(
               traits,
               events: [...events, ...extraEv].slice(0, 10),
               insights,
+              error_patterns: errorPatterns,
               trajectory,
               points_total: ptRec ? Number(ptRec.total || 0) : null,
               mentor_pair_records: mLogs,
