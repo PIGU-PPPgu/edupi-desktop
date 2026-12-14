@@ -66,15 +66,16 @@ const TOOL_LABELS: Record<string, string> = {
   jyeoo_question_bank: '菁优网题库',
   cn21jy_edu_resource: '21世纪教育',
   zhixue_class_report: '智学网学情',
-  edupi_web_search: '联网检索',
-  edupi_fetch_webpage: '读取网页',
+  edupi_web_search: '免登录全网检索',
+  edupi_fetch_webpage: '读取公开网页',
   edupi_generate_docx: 'Word 排版',
   edupi_generate_word: 'Word 排版',
   edupi_edit_docx: '修改原 Word',
   edupi_generate_pptx: '制作 PPT',
   edupi_generate_xlsx: '生成 Excel',
-  edupi_generate_pdf_latex: 'PDF 排版',
-  edupi_produce_teaching_doc: '四步文档排版',
+  edupi_generate_pdf_latex: '印刷级 PDF 排版',
+  edupi_compile_latex: '印刷级 PDF 排版',
+  edupi_produce_teaching_doc: '排版成品文档',
   edupi_generate_image: '生成配图',
   edupi_generate_audio: '合成音频',
   edupi_generate_diagram: '绘制图示',
@@ -456,51 +457,37 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
       appActions.length > 0 ? (
         <View style={{ gap: spacing.xs }}>
           {cleanAnswerMarkdown ? <MarkdownText content={cleanAnswerMarkdown} /> : null}
-          {questionBankLinks.map((qbLink) => (
-            <Pressable
-              key={qbLink.url}
-              accessibilityRole="button"
-              accessibilityLabel={`在内置浏览器打开：${qbLink.label}`}
-              onPress={() => {
-                triggerLightHaptic();
-                openInAppBrowserGlobal(qbLink.url, qbLink.label);
-              }}
-              style={({ pressed }) => [
-                styles.qbLinkCard,
-                {
-                  backgroundColor: colors.surface,
-                  borderColor: colors.accentBorder,
-                  borderRadius: radii.md,
-                  opacity: pressed ? 0.72 : 1,
-                },
-              ]}>
-              <View
-                style={[
-                  styles.qbLinkIcon,
-                  { backgroundColor: colors.accentSoft, borderRadius: radii.sm },
-                ]}>
-                <SymbolIcon name="doc.text.fill" size={17} color={colors.accent} />
-              </View>
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text
-                  numberOfLines={2}
-                  style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-                  {qbLink.label}
-                </Text>
-                <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
-                  {qbLink.provider === 'jyeoo' ? '菁优网' : '21 世纪教育'} · 点此内置浏览器打开并下载
-                </Text>
-              </View>
-              <View
-                style={[
-                  styles.qbLinkPill,
-                  { backgroundColor: colors.accent, borderRadius: radii.pill },
-                ]}>
-                <Text style={styles.qbLinkPillText}>打开</Text>
-                <SymbolIcon name="arrow.up.right" size={11} color="#FFFFFF" weight="bold" />
-              </View>
-            </Pressable>
-          ))}
+          {questionBankLinks.length > 0 ? (
+            <View style={styles.qbRefStrip}>
+              {questionBankLinks.map((qbLink) => (
+                <Pressable
+                  key={qbLink.url}
+                  accessibilityRole="button"
+                  accessibilityLabel={`参考来源：${qbLink.label}`}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    openInAppBrowserGlobal(qbLink.url, qbLink.label);
+                  }}
+                  style={({ pressed }) => [
+                    styles.qbRefPill,
+                    {
+                      backgroundColor: colors.surfaceSoft,
+                      borderColor: colors.separator,
+                      borderRadius: radii.sm,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}>
+                  <SymbolIcon name="link" size={11} color={colors.textMuted} />
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.caption2, { color: colors.textMuted, flexShrink: 1 }]}>
+                    参考来源（{qbLink.provider === 'jyeoo' ? '菁优网' : '21世纪'}）：{qbLink.label}
+                  </Text>
+                  <SymbolIcon name="arrow.up.right" size={10} color={colors.textDim} />
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
           {appActions.map((act) => (
             <ChatAppActionCard
               key={act.action_id}
@@ -698,41 +685,58 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
         </View>
       ) : null}
 
-      {/* 1-Tap Document Export Chips below latest substantial text reply */}
+      {/* 1-Tap Document Export Chips below substantial pure-text replies (latest >=180 chars OR any earlier >=420 chars) */}
       {!isPending &&
       !hasPendingTurn &&
       msg.status === 'completed' &&
-      isLatestMessage &&
       generatedFiles.length === 0 &&
-      (cleanAnswerMarkdown || msg.content).length >= 110 ? (
+      ((isLatestMessage && (cleanAnswerMarkdown || msg.content).length >= 180) ||
+        (!isLatestMessage && (cleanAnswerMarkdown || msg.content).length >= 420)) ? (
         <View style={styles.convertChipRow}>
-          {[
-            {
-              label: '转为 Word',
-              icon: 'doc.text' as const,
-              prompt: '请把你上一条回复直接排版生成一份精美的 Word (.docx) 文档发给我。',
-            },
-            {
-              label: '做成 PPT',
-              icon: 'play.rectangle' as const,
-              prompt: '请把你上一条回复直接制作成一份 16:9 教学课件 PPT (.pptx) 发给我。',
-            },
-            {
-              label: '排 LaTeX PDF',
-              icon: 'doc.richtext' as const,
-              prompt: '请把你上一条回复排版成适合 A4 打印的 LaTeX PDF (.pdf) 发给我。',
-            },
-          ].map((item) => (
+          {(() => {
+            const excerpt = (cleanAnswerMarkdown || msg.content)
+              .replace(/[#*`>\n]+/gu, ' ')
+              .trim()
+              .slice(0, 26);
+            const targetRef = isLatestMessage
+              ? '你上一条回复'
+              : `前面关于「${excerpt}」的回复内容`;
+            return [
+              {
+                label: '转为印刷 PDF',
+                icon: 'doc.richtext' as const,
+                prompt: `请把${targetRef}直接排版生成一份适合 A4 打印的印刷版 PDF (.pdf) 成品文件发给我，正文只保留 2 句简洁摘要。`,
+              },
+              {
+                label: '转为 Word',
+                icon: 'doc.text' as const,
+                prompt: `请把${targetRef}直接排版生成一份可编辑的 Word (.docx) 成品文档发给我，正文只保留 2 句简洁摘要。`,
+              },
+              ...(isLatestMessage
+                ? [
+                    {
+                      label: '做成 PPT',
+                      icon: 'play.rectangle' as const,
+                      prompt: `请把${targetRef}直接制作成一份 16:9 教学课件 PPT (.pptx) 发给我。`,
+                    },
+                  ]
+                : []),
+            ];
+          })().map((item) => (
             <Pressable
               key={item.label}
               accessibilityRole="button"
-              onPress={() => onQuickConvert(item.prompt)}
-              style={[
+              onPress={() => {
+                triggerLightHaptic();
+                onQuickConvert(item.prompt);
+              }}
+              style={({ pressed }) => [
                 styles.convertChip,
                 {
                   backgroundColor: colors.surfaceSoft,
                   borderColor: colors.separator,
                   borderRadius: radii.pill,
+                  opacity: pressed ? 0.72 : 1,
                 },
               ]}>
               <SymbolIcon name={item.icon} size={11} color={colors.accent} />
@@ -896,31 +900,16 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  qbLinkCard: {
+  qbRefStrip: {
+    gap: 5,
+    marginTop: 2,
+  },
+  qbRefPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    marginTop: 4,
-    borderWidth: 1,
-  },
-  qbLinkIcon: {
-    width: 36,
-    height: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  qbLinkPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 10,
+    gap: 6,
+    paddingHorizontal: 9,
     paddingVertical: 6,
-  },
-  qbLinkPillText: {
-    color: '#FFFFFF',
-    fontSize: 12.5,
-    fontWeight: '700',
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

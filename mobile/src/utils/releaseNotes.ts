@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 91;
+  return 92;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 92,
+    version: '1.0.0',
+    date: '2026-12-15',
+    title: '对话交互全面重修：单行紧凑思考、防抢占滚动、极速一键切与任意长文转 PDF/Word',
+    summary:
+      '针对日常多轮对话的卡顿与干扰痛点全面重修：思考过程默认收成单行实时进度条（不再占满半屏或引起流式跳动）；上滑翻看历史消息时不再被流式输出强行拽回底部；输入框上方新增一键「极速 / 深度」切换、首推「全网找真题出卷」快捷入口、900ms 快速轮询与卡顿 45 秒一键重试；任意纯文本长回复下方均提供「转为印刷 PDF / Word」快捷按钮，外站题库链接降级为克制参考条。',
+    highlights: [
+      {
+        icon: 'text.line.first.and.arrowtriangle.forward',
+        title: '思考过程默认单行实时进度条，零跳动零遮挡',
+        desc: '流式生成时以紧凑单行条实时展示当前步骤与耗时，点「展开」才显示完整思考步骤与粒子动效，彻底释放手机屏幕阅读空间。',
+      },
+      {
+        icon: 'hand.draw.fill',
+        title: '上滑阅读零抢占，新增「新内容 ↓」轻提示',
+        desc: '追踪手指拖拽状态：只要你上滑查看前文，流式刷新立即让出控制权不再把画面拽回底部；底部胶囊静静提示新内容，点按再回底。',
+      },
+      {
+        icon: 'bolt.fill',
+        title: '一键切换「极速 / 深度」+ 900ms 提速与卡顿重试',
+        desc: '输入栏左侧一键在极速直答与深度思考间切换（旁附四档细调）；弱网兜底轮询提速至 900ms，超时 45 秒直接出现「重试」按钮。',
+      },
+      {
+        icon: 'doc.richtext.fill',
+        title: '任意长文一键转印刷 PDF/Word + 去喧宾夺主外链',
+        desc: '不仅最新一条，历史任意超过 420 字的纯文本回复均可一键转为可打印 PDF 或可编辑 Word；菁优/21世纪外链收拢为克制参考条。',
+      },
+    ],
+  },
   {
     build_number: 91,
     version: '1.0.0',

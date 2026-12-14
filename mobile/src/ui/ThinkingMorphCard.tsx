@@ -890,11 +890,9 @@ export const ThinkingMorphCard = React.memo(function ThinkingMorphCard({
 
   const manualExpandedForPhase =
     manualToggle && manualToggle.phase === currentPhase ? manualToggle.expanded : null;
-  const isExpanded =
-    replaying ||
-    (manualExpandedForPhase !== null
-      ? manualExpandedForPhase
-      : isActivelyThinking && displayMode === 'show');
+  // M105: Default to sleek 1-line progress bar during streaming & after completion so thinking NEVER
+  // eats half the screen or causes layout jumps; tapping "展开" or "重播" still opens the full stage on demand.
+  const isExpanded = replaying || manualExpandedForPhase === true;
 
   const visibleSteps = useMemo<ThinkingStepItem[]>(() => {
     if (replaying) {
@@ -926,8 +924,28 @@ export const ThinkingMorphCard = React.memo(function ThinkingMorphCard({
     ? thinking.activeSkills.filter(Boolean).slice(0, 3)
     : [];
 
-  // Collapsed sleek 1-line summary / hidden-mode bar
+  // Collapsed sleek 1-line summary / compact live progress bar
   if (!isExpanded) {
+    // When user explicitly chose "隐藏思考" and the turn is already settled with no active skill badges, keep it whisper-quiet
+    if (displayMode === 'hide' && !isActivelyThinking && activeSkills.length === 0) {
+      return (
+        <View style={styles.collapsedBlock}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="查看思考过程"
+            onPress={() => {
+              triggerLightHaptic();
+              setManualToggle({ phase: currentPhase, expanded: true });
+            }}
+            style={styles.quietSummaryBtn}>
+            <SymbolIcon name="chevron.right" size={10} color={colors.textDim} weight="semibold" />
+            <Text style={[typography.caption2, styles.tabularText, { color: colors.textDim }]}>
+              已用 {formattedSec}
+            </Text>
+          </Pressable>
+        </View>
+      );
+    }
     return (
       <View style={styles.collapsedBlock}>
         <View style={styles.collapsedRow}>
@@ -960,8 +978,8 @@ export const ThinkingMorphCard = React.memo(function ThinkingMorphCard({
                 { color: isActivelyThinking ? colors.text : colors.textMuted, fontWeight: '600', flexShrink: 1 },
               ]}>
               {isActivelyThinking
-                ? `思考中 ${formattedSec} · ${currentStepLabel}`
-                : `已思考 ${formattedSec}${thinking.steps.length > 0 ? ` · ${thinking.steps.length} 步` : ''}`}
+                ? `${currentStepLabel} · ${formattedSec}`
+                : `已用 ${formattedSec}${thinking.steps.length > 0 ? ` · ${thinking.steps.length} 步` : ''}`}
             </Text>
             {isActivelyThinking ? (
               <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
@@ -1211,6 +1229,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  quietSummaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    paddingVertical: 2,
+    paddingHorizontal: 2,
   },
   skillBadgeRow: {
     flexDirection: 'row',
