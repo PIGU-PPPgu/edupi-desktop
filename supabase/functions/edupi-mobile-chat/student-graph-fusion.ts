@@ -314,14 +314,42 @@ function symmetricPairKey(a: string, b: string): string {
   return a < b ? `${a}\0${b}` : `${b}\0${a}`;
 }
 
-function classesRoughlyMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+function extractClassGradeCode(raw: string): number | null {
+  const s = raw.trim();
+  if (/七年级|初一/u.test(s)) return 7;
+  if (/八年级|初二/u.test(s)) return 8;
+  if (/九年级|初三/u.test(s)) return 9;
+  if (/高一/u.test(s)) return 10;
+  if (/高二/u.test(s)) return 11;
+  if (/高三/u.test(s)) return 12;
+  const d = s.replace(/\D+/g, "");
+  if (d.length === 3) {
+    const first = Number(d[0]);
+    if (first >= 1 && first <= 9) return first;
+  }
+  return null;
+}
+
+export function classesRoughlyMatch(a: string | null | undefined, b: string | null | undefined): boolean {
   const ca = String(a || "").trim();
   const cb = String(b || "").trim();
   if (!ca || !cb || ca === "ALL" || cb === "ALL") return true;
   if (ca === cb) return true;
+  const ga = extractClassGradeCode(ca);
+  const gb = extractClassGradeCode(cb);
+  if (ga !== null && gb !== null && ga !== gb) return false;
   const da = ca.replace(/\D+/g, "");
   const db = cb.replace(/\D+/g, "");
-  if (da && db && (da === db || da.endsWith(db) || db.endsWith(da))) return true;
+  if (!da || !db) return false;
+  if (da === db) return true;
+  const na = Number(da);
+  const nb = Number(db);
+  if (Number.isFinite(na) && Number.isFinite(nb)) {
+    // 3-digit grade+class code (e.g. 703) matches 1-2 digit class number (e.g. 3班 / 03班)
+    // without falsely matching 13班 (13) with 3班 (3).
+    if (da.length >= 3 && db.length <= 2 && na % 100 === nb) return true;
+    if (db.length >= 3 && da.length <= 2 && nb % 100 === na) return true;
+  }
   return false;
 }
 

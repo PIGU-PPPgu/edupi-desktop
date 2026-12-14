@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 83;
+  return 84;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 84,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '深度体验修复：跨格式班级名全量对齐、全逗号语音连说精准拆解、Word 偏好真实生效与评语防乱码 CSV 分享',
+    summary:
+      '针对 M94–M96 审查发现的 5 处实战细节做全量加固：打通课表「703」、花名册「703班」与智学网「3班」跨命名对齐，首页课前 60 秒卡与趋势雷达稳定出数；升级 30 秒语音连说支持中文全逗号多生切句与连名全员加分；「默认可编辑 Word」、默认带答案与数学自动验算已穿透至底层出稿流程真实生效；修正排座缺省分归一，并升级评语 CSV 实时刷新与带 UTF-8 BOM 真文件分享。',
+    highlights: [
+      {
+        icon: 'bolt.fill',
+        title: '首页课前 60 秒卡与趋势雷达跨命名稳定对齐',
+        desc: '自动识别并打通课表「703」、名册「703班」与智学网「3班」（同时防「13班」误匹配「3班」），确保趋势雷达与下节课提醒准确命中全班学生。',
+      },
+      {
+        icon: 'mic.badge.plus',
+        title: '语音连说支持中文全逗号长句切分与连名全员加分',
+        desc: '整段口述只有逗号也能按新学生姓名精准拆成独立卡片不串人，说「甲、乙、丙默写全对加 1 分」自动全员加分并对齐班级工作台落库。',
+      },
+      {
+        icon: 'doc.on.clipboard',
+        title: '默认 Word 偏好真实生效 + 评语 CSV 实时导出无乱码',
+        desc: '自检台切「默认可编辑 Word」不再被底层改回 PDF，并同步传递默认带答案与自动验算；评语改完后点导出始终取最新内容，支持直接分享 UTF-8 BOM `.csv` 文件。',
+      },
+    ],
+  },
   {
     build_number: 83,
     version: '1.0.0',

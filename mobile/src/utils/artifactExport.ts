@@ -1,3 +1,4 @@
+import { File as ExpoFile, Paths } from 'expo-file-system';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Share } from 'react-native';
@@ -323,4 +324,35 @@ export async function printArtifactDocument(params: {
 }): Promise<void> {
   const html = buildArtifactPrintHtml(params);
   await Print.printAsync({ html });
+}
+
+/**
+ * M97 (P1-5): Writes a UTF-8 BOM CSV file into cache and shares it natively so Excel / WPS
+ * on Windows & macOS opens Chinese columns with zero mojibake.
+ */
+export async function exportUtf8BomCsvAndShare(params: {
+  fileName: string;
+  csvText: string;
+  dialogTitle?: string;
+}): Promise<{ uri?: string; shared: boolean }> {
+  const safeName =
+    params.fileName.replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '') || 'edupi_export';
+  const finalName = safeName.endsWith('.csv') ? safeName : `${safeName}.csv`;
+  const file = new ExpoFile(Paths.cache, finalName);
+  const bomPayload = params.csvText.startsWith('\uFEFF') ? params.csvText : `\uFEFF${params.csvText}`;
+  file.write(bomPayload);
+  const canShare = await Sharing.isAvailableAsync();
+  if (canShare) {
+    await Sharing.shareAsync(file.uri, {
+      mimeType: 'text/csv',
+      dialogTitle: params.dialogTitle || finalName,
+      UTI: 'public.comma-separated-values-text',
+    });
+    return { uri: file.uri, shared: true };
+  }
+  await Share.share({
+    title: params.dialogTitle || finalName,
+    message: params.csvText,
+  });
+  return { uri: file.uri, shared: true };
 }

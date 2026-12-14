@@ -934,9 +934,9 @@ export function optimizeSeatingFromFusedGraph(
     if (r && r.a && r.b && r.a !== r.b) buddySet.add(pairKey(r.a, r.b));
   }
 
-  const scoreVals = Object.values(graphSignals.scoreByName || {}).filter(
-    (v) => typeof v === "number" && Number.isFinite(v),
-  );
+  const scoreVals = Object.values(graphSignals.scoreByName || {})
+    .filter((v) => typeof v === "number" && Number.isFinite(v))
+    .map((v) => (v <= 1 ? v * 100 : v));
   const defaultScore =
     scoreVals.length > 0
       ? scoreVals.reduce((a, b) => a + b, 0) / scoreVals.length

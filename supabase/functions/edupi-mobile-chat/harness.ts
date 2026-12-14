@@ -50,6 +50,13 @@ import {
   updateProactiveTeacherPreferences,
 } from "./agent-proactive-engine.ts";
 import {
+  AGENT_EXECUTION_PREFS_MEMORY_ID,
+  appendExecutionPrefsToDocPrompt,
+  extractAgentExecutionPrefsFromRows,
+  resolveTeachingDocOutputFormat,
+  type AgentExecutionPrefs,
+} from "./agent-memory-governance.ts";
+import {
   extractPassiveGraphRecordsFromText,
   formatFusedGraphQueryResult,
   loadFusedStudentGraphFromDb,
@@ -3902,20 +3909,55 @@ export async function executeHarnessTool(params: {
           : "latex_pdf";
     const userMsgRaw = String(params.latestUserText || "");
     const userAskedForWord = userExplicitlyRequestedWordOutput(userMsgRaw);
-    let outputFormat: "latex_pdf" | "word_docx" = explicitFmt || templateDefaultFmt;
-    // Guard: when the matched template defaults to PDF (all math handouts/quizzes/homework/exams),
-    // never let a stale preference, attached `.docx` filename, or model habit silently downgrade to Word.
-    if (outputFormat === "word_docx" && templateDefaultFmt === "latex_pdf" && !userAskedForWord) {
-      console.log("[edupi_produce_teaching_doc] enforced template latex_pdf (user did not explicitly ask for Word output)");
-      outputFormat = "latex_pdf";
+
+    let savedExecPrefs: AgentExecutionPrefs | null = null;
+    try {
+      const { data: prefsRow } = await adminDb
+        .from("memories")
+        .select("memory_id,category,content,memory,updated_at")
+        .eq("workspace_id", workspaceId)
+        .eq("memory_id", AGENT_EXECUTION_PREFS_MEMORY_ID)
+        .is("deleted_at", null)
+        .maybeSingle();
+      if (prefsRow) {
+        savedExecPrefs = extractAgentExecutionPrefsFromRows([prefsRow as Record<string, unknown>]);
+      }
+    } catch {
+      // non-fatal: fall back to template defaults
     }
+
+    const fmtDecision = resolveTeachingDocOutputFormat({
+      explicitToolArg: explicitFmt,
+      templateDefaultFmt,
+      latestUserText: userMsgRaw,
+      userExplicitlyAskedWord: userAskedForWord,
+      executionPrefs: savedExecPrefs,
+    });
+    const outputFormat: "latex_pdf" | "word_docx" = fmtDecision.format;
+    if (fmtDecision.reason === "pdf_template_guard") {
+      console.log("[edupi_produce_teaching_doc] enforced template latex_pdf (user did not explicitly ask for Word output)");
+    } else if (fmtDecision.reason === "teacher_saved_word_pref") {
+      console.log("[edupi_produce_teaching_doc] honoring teacher saved default_doc_format=word_docx");
+    }
+
+    const effectiveRequestPrompt = appendExecutionPrefsToDocPrompt(
+      String(args.request_prompt || ""),
+      savedExecPrefs,
+    );
 
     const workflowPayload: Record<string, unknown> = {
       ...args,
+      request_prompt: effectiveRequestPrompt,
       workspace_id: workspaceId,
       session_id: sessionId,
       task_id: linkedTaskId,
       output_format: outputFormat,
+      ...(savedExecPrefs
+        ? {
+            include_answers: savedExecPrefs.include_answer_key_by_default,
+            auto_verify_math: savedExecPrefs.auto_verify_math,
+          }
+        : {}),
       template_spec: normalizedSpec,
       template_name: appliedTemplate?.name || "",
       template_category: resolvedCategory || "homework",
