@@ -2632,3 +2632,22 @@
 - **验证证据（2026-12-15，worktree `codex/mobile-rebuild-20261122`）**：
   - **本地与云端实测**：M89–M104 全套 16 组回归单测全绿（含新增 `scripts/m104-open-search-and-fast-chat.test.mjs`）；WorkClaw `/search/web` 实测公开检索中文 K12 真题返回完整题干与引用链接；51/51 Edge `.ts` 与 `/usr/local/bin/edupi-doc-studio.py` SHA-256 一致。
   - **TestFlight 交付**：iOS `EduPi 1.0.0 (91)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理 `mobile/ios/` 与临时归档目录；Windows 构建继续暂停。
+
+---
+
+### M105：聊天页体验全面重修（单行紧凑思考、零抢占智能滚动、一键极速切换与长文转文档）（EduPi 1.0.0 Build 92，2026-12-15）
+
+- **状态**：**纯移动端深度重修（零数据库迁移，云端沿用 M104 零漂移版本）；本地 M80/M87–M105 全部测试（含新增 `scripts/m105-chat-ui-overhaul.test.mjs`）、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (92)` 通过三目标版本校验、严格代码签名与 Hermes 符号验真后上传登记、清理本地构建产物并合入 `main`**。
+- **核心改动清单**：
+  1. **思考过程默认紧凑单行条（`mobile/src/ui/ThinkingMorphCard.tsx`）**：
+     - 取消流式生成时默认自动弹出 92×92 粒子大卡片的干扰设计，改为紧凑单行实时状态条（实时步骤 + 耗时秒表 + 可选「展开」），仅用户主动点按「展开」或「重播」时渲染完整动效；隐藏思考模式下完成后仅留极简「已用 X.Xs」入口，彻底消除流式跳动与 JS 线程粒子重绘卡顿。
+  2. **消息气泡克制去噪与任意长文一键转文档（`mobile/src/components/ChatMessageBubble.tsx`）**：
+     - 将外站题库大卡片（`questionBankLinks`）降级为低调单行参考来源条，不再以高亮主按钮诱导老师跳出应用登录下载。
+     - 扩展纯文本转文档快捷芯片：最新回复 ≥180 字或历史任意回复 ≥420 字且无成品文件时，均直接显示「转为印刷 PDF」「转为 Word」一键按钮，并统一改用平实中文标签。
+  3. **零抢占滚动、一键极速/深度切换与卡顿自救（`mobile/src/app/chat.tsx`）**：
+     - 引入 `userDraggingRef` + `userScrolledAwayRef` + `onScrollBeginDrag` / `onScrollEndDrag` / `onMomentumScrollEnd`：用户上滑翻看前文时自动滚动立即让权，流式生成期间回底按钮升级为高亮「新内容 ↓」胶囊。
+     - 输入栏上方将原需展开滑块的思考按钮升级为一键「极速 / 深度」切换胶囊（旁附四档滑块展开按钮），对话已有消息时自动收起顶部重复的「教学技能」胶囊以扩大阅读区；将「全网找真题出卷」提升至快捷制作首位并去除所有快捷词中的内部工具英文名。
+     - 兜底轮询由 `1800ms` 提速至 `900ms`（Realtime 冷却窗缩至 `750ms`），当单轮卡顿超过 `45s` 时在底部状态条直接亮出「重试」快捷操作。
+- **验证证据（2026-12-15，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：M80/M87–M105 全套测试通过（含 `scripts/m105-chat-ui-overhaul.test.mjs`）；移动端 `tsc --noEmit` 0 错误，`eslint --max-warnings 0` 0 警告。
+  - **TestFlight 交付**：iOS `EduPi 1.0.0 (92)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。

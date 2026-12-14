@@ -130,24 +130,29 @@ const WSLH_STARTER_PROMPTS = [
 
 const QUICK_SKILL_CHIPS: readonly { label: string; icon: string; prompt: string }[] = [
   {
+    label: '全网找真题出卷',
+    icon: 'globe.asia.australia.fill',
+    prompt: '请全网免登录检索近三年公开真题，验算答案后直接帮我排一份可打印 PDF 练习卷（含独立解析页）。',
+  },
+  {
     label: 'Word 试卷',
     icon: 'doc.text.fill',
-    prompt: '请用 edupi_generate_word 帮我出一份七年级数学随堂小测 Word 试卷（含班级姓名得分栏与独立分页参考答案）。',
+    prompt: '请帮我出一份七年级数学随堂小测可编辑 Word 试卷（含班级姓名得分栏与独立分页参考答案）。',
   },
   {
     label: 'PPT 课件',
     icon: 'rectangle.on.rectangle.angled',
-    prompt: '请用 edupi_generate_ppt 帮我制作一套 6 页 16:9 教学公开课 PPT 课件（含互动题与演讲者讲稿）。',
+    prompt: '请帮我制作一套 6 页 16:9 教学公开课 PPT 课件（含互动题与演讲者讲稿）。',
   },
   {
     label: '中文脑图',
     icon: 'point.3.connected.trianglepath.dotted',
-    prompt: '请用 edupi_generate_diagram 生成一张清晰的中文单元知识思维导图 PNG，方便打印发给学生。',
+    prompt: '请帮我生成一张清晰的中文单元知识思维导图 PNG，方便打印发给学生。',
   },
   {
     label: '英语听力 MP3',
     icon: 'waveform',
-    prompt: '请用 edupi_generate_audio 制作一段 0.88 倍速的男女双角色初中英语听力对话 MP3（附听力脚本和 2 道理解题）。',
+    prompt: '请帮我制作一段 0.88 倍速的男女双角色初中英语听力对话 MP3（附听力脚本和 2 道理解题）。',
   },
   {
     label: 'Python 验算',
@@ -157,7 +162,7 @@ const QUICK_SKILL_CHIPS: readonly { label: string; icon: string; prompt: string 
   {
     label: '智学网诊断',
     icon: 'chart.bar.doc.horizontal.fill',
-    prompt: '请调用 zhixue_class_report 分析最新智学网班级学情、薄弱作业与需重点关注学生，并给出分层辅导建议。',
+    prompt: '请分析最新智学网班级学情、薄弱作业与需重点关注学生，并给出分层辅导建议。',
   },
 ];
 
@@ -176,7 +181,7 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_generate_diagram: '绘制教学图表',
   edupi_generate_audio: '生成教学音频 (.mp3)',
   edupi_bundle_files: '打包/合并备课文件',
-  edupi_web_search: '联网检索资料',
+  edupi_web_search: '免登录全网检索',
   zhixue_sync_now: '同步智学网学情',
   zhixue_class_report: '分析智学网班级成绩',
   zhixue_student_trend: '追踪智学网学生趋势',
@@ -229,10 +234,10 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 const THINKING_LABEL: Record<ThinkingLevel, string> = {
-  off: '思考: 关',
-  low: '思考: 低',
-  medium: '思考: 中',
-  high: '思考: 高',
+  off: '极速直答',
+  low: '轻量思考',
+  medium: '均衡思考',
+  high: '深度思考',
 };
 
 const TARGET_LABEL: Record<ExecutionTarget, string> = {
@@ -371,6 +376,8 @@ export default function ChatModalScreen() {
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [elapsedTick, setElapsedTick] = useState(() => Date.now());
   const isNearBottomRef = useRef(true);
+  const userDraggingRef = useRef(false);
+  const userScrolledAwayRef = useRef(false);
   const [callMode, setCallMode] = useState<'closed' | 'realtime' | 'deep'>(() =>
     params.call === 'realtime' ? 'realtime' : params.call === 'deep' ? 'deep' : 'closed',
   );
@@ -989,8 +996,8 @@ export default function ChatModalScreen() {
     if (!workspaceId || !activeSessionId || !hasPendingTurn) return;
     const sessionSnap = activeSessionId;
     const interval = setInterval(() => {
-      // Skip redundant HTTP poll right after a fresh Realtime push or while a previous poll is still in flight
-      if (Date.now() - lastRealtimeAtRef.current < 1000) return;
+      // M105: Faster 900ms resilient fallback poll whenever Realtime hasn't pushed in the last 750ms
+      if (Date.now() - lastRealtimeAtRef.current < 750) return;
       if (pollInFlightRef.current) return;
       pollInFlightRef.current = true;
       const gen = pollGenRef.current;
@@ -1010,15 +1017,30 @@ export default function ChatModalScreen() {
         .finally(() => {
           pollInFlightRef.current = false;
         });
-    }, 1800);
+    }, 900);
     return () => clearInterval(interval);
   }, [activeSessionId, hasPendingTurn, workspaceId]);
 
+  const lastMessageRole = messages.length > 0 ? messages[messages.length - 1]?.role : null;
   useEffect(() => {
-    if (messages.length > 0 && isNearBottomRef.current) {
+    if (messages.length === 0) {
+      userScrolledAwayRef.current = false;
+      isNearBottomRef.current = true;
+      return;
+    }
+    if (lastMessageRole === 'user') {
+      userScrolledAwayRef.current = false;
+      isNearBottomRef.current = true;
+      const t = setTimeout(() => {
+        setShowScrollBottomBtn(false);
+        scrollRef.current?.scrollToEnd({ animated: true });
+      }, 60);
+      return () => clearTimeout(t);
+    }
+    if (isNearBottomRef.current && !userScrolledAwayRef.current && !userDraggingRef.current) {
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
     }
-  }, [messages.length]);
+  }, [lastMessageRole, messages.length]);
 
   // 1s live elapsed timer while AI is actively working on a turn
   useEffect(() => {
@@ -2067,17 +2089,36 @@ export default function ChatModalScreen() {
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
           showsVerticalScrollIndicator={false}
-          scrollEventThrottle={120}
+          scrollEventThrottle={100}
+          onScrollBeginDrag={() => {
+            userDraggingRef.current = true;
+          }}
+          onScrollEndDrag={() => {
+            userDraggingRef.current = false;
+          }}
+          onMomentumScrollEnd={() => {
+            userDraggingRef.current = false;
+          }}
           onScroll={(evt) => {
             const { contentOffset, contentSize, layoutMeasurement } = evt.nativeEvent;
             const distanceFromBottom =
               contentSize.height - (contentOffset.y + layoutMeasurement.height);
-            const nearBottom = distanceFromBottom < 96;
+            const nearBottom = distanceFromBottom < 88;
             isNearBottomRef.current = nearBottom;
+            if (nearBottom) {
+              userScrolledAwayRef.current = false;
+            } else if (userDraggingRef.current || distanceFromBottom > 120) {
+              userScrolledAwayRef.current = true;
+            }
             setShowScrollBottomBtn(!nearBottom && messages.length > 0);
           }}
           onContentSizeChange={() => {
-            if (isNearBottomRef.current && (hasPendingTurn || messages.length > 0)) {
+            if (
+              isNearBottomRef.current &&
+              !userDraggingRef.current &&
+              !userScrolledAwayRef.current &&
+              (hasPendingTurn || messages.length > 0)
+            ) {
               scrollRef.current?.scrollToEnd({ animated: false });
             }
           }}
@@ -2088,7 +2129,7 @@ export default function ChatModalScreen() {
             gap: spacing.md,
             flexGrow: 1,
           }}>
-        {/* Live Runtime Target & Harness Status Strip */}
+        {/* Live Runtime Target & Harness Status Strip (slimmed in active chats to maximize viewport) */}
         <View style={styles.statusRow}>
           <Pressable
             accessibilityRole="button"
@@ -2113,14 +2154,16 @@ export default function ChatModalScreen() {
               dot
             />
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              triggerLightHaptic();
-              setHarnessOpen(true);
-            }}>
-            <Pill label="教学技能" icon="square.grid.2x2" tone="neutral" />
-          </Pressable>
+          {messages.length === 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerLightHaptic();
+                setHarnessOpen(true);
+              }}>
+              <Pill label="教学技能" icon="square.grid.2x2" tone="neutral" />
+            </Pressable>
+          ) : null}
           {wslh.linked ? (
             <Pressable
               accessibilityRole="button"
@@ -2247,22 +2290,33 @@ export default function ChatModalScreen() {
         {showScrollBottomBtn ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="滚动到底部"
+            accessibilityLabel={hasPendingTurn ? '查看底部最新回复' : '滚动到底部'}
             onPress={() => {
               triggerLightHaptic();
+              userScrolledAwayRef.current = false;
               isNearBottomRef.current = true;
               setShowScrollBottomBtn(false);
               scrollRef.current?.scrollToEnd({ animated: true });
             }}
             style={[
-              styles.scrollBottomBtn,
+              hasPendingTurn ? styles.scrollBottomPill : styles.scrollBottomBtn,
               {
-                backgroundColor: colors.surface,
-                borderColor: colors.borderStrong,
+                backgroundColor: hasPendingTurn ? colors.accent : colors.surface,
+                borderColor: hasPendingTurn ? colors.accent : colors.borderStrong,
                 shadowColor: colors.shadowColor,
               },
             ]}>
-            <SymbolIcon name="arrow.down" size={14} color={colors.text} weight="semibold" />
+            {hasPendingTurn ? (
+              <Text style={[typography.caption2, { color: '#FFFFFF', fontWeight: '700' }]}>
+                新内容
+              </Text>
+            ) : null}
+            <SymbolIcon
+              name="arrow.down"
+              size={hasPendingTurn ? 12 : 14}
+              color={hasPendingTurn ? '#FFFFFF' : colors.text}
+              weight="semibold"
+            />
           </Pressable>
         ) : null}
       </View>
@@ -2390,52 +2444,88 @@ export default function ChatModalScreen() {
         ) : null}
 
         <View style={styles.composerMetaRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="调节模型思考强度"
-            onPress={() => {
-              triggerLightHaptic();
-              configureSpringLayout(reducedMotion, 220);
-              setThinkingSliderOpen((prev) => !prev);
-            }}
-            style={[
-              styles.metaChip,
-              {
-                backgroundColor:
-                  thinkingSliderOpen || thinkingLevel !== 'off'
-                    ? colors.accentSoft
-                    : colors.surfaceSoft,
-                borderColor:
-                  thinkingSliderOpen || thinkingLevel !== 'off' ? colors.accent : colors.border,
-              },
-            ]}>
-            <SymbolIcon
-              name="brain.head.profile"
-              size={11}
-              color={
-                thinkingSliderOpen || thinkingLevel !== 'off' ? colors.accent : colors.textMuted
+          {/* M105: 1-Tap Fast vs Deep Thinking Toggle (long-press or tap chevron for full 4-level slider) */}
+          <View style={styles.speedToggleGroup}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                thinkingLevel === 'off' || thinkingLevel === 'low'
+                  ? '当前极速直答，点按切换深度思考'
+                  : '当前深度思考，点按切换极速直答'
               }
-            />
-            <Text
+              onPress={() => {
+                triggerSelectionHaptic();
+                const isFastNow = thinkingLevel === 'off' || thinkingLevel === 'low';
+                void handleSelectThinking(isFastNow ? 'high' : 'off');
+              }}
               style={[
-                typography.caption1,
+                styles.metaChip,
                 {
-                  color:
-                    thinkingSliderOpen || thinkingLevel !== 'off' ? colors.accent : colors.textMuted,
-                  fontWeight: '600',
+                  backgroundColor:
+                    thinkingLevel === 'high' || thinkingLevel === 'medium'
+                      ? colors.accentSoft
+                      : colors.surfaceSoft,
+                  borderColor:
+                    thinkingLevel === 'high' || thinkingLevel === 'medium'
+                      ? colors.accent
+                      : colors.border,
                 },
               ]}>
-              {THINKING_LABEL[thinkingLevel]}
-            </Text>
-            <SymbolIcon
-              name={thinkingSliderOpen ? 'chevron.down' : 'chevron.up'}
-              size={9}
-              color={
-                thinkingSliderOpen || thinkingLevel !== 'off' ? colors.accent : colors.textDim
-              }
-              weight="semibold"
-            />
-          </Pressable>
+              <SymbolIcon
+                name={
+                  thinkingLevel === 'high' || thinkingLevel === 'medium'
+                    ? 'brain.head.profile'
+                    : 'bolt.fill'
+                }
+                size={11}
+                color={
+                  thinkingLevel === 'high' || thinkingLevel === 'medium'
+                    ? colors.accent
+                    : colors.textMuted
+                }
+              />
+              <Text
+                style={[
+                  typography.caption1,
+                  {
+                    color:
+                      thinkingLevel === 'high' || thinkingLevel === 'medium'
+                        ? colors.accent
+                        : colors.text,
+                    fontWeight: '600',
+                  },
+                ]}>
+                {thinkingLevel === 'off'
+                  ? '极速'
+                  : thinkingLevel === 'high'
+                    ? '深度'
+                    : THINKING_LABEL[thinkingLevel]}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="展开思考强度四档滑块"
+              hitSlop={4}
+              onPress={() => {
+                triggerLightHaptic();
+                configureSpringLayout(reducedMotion, 220);
+                setThinkingSliderOpen((prev) => !prev);
+              }}
+              style={[
+                styles.metaIconChip,
+                {
+                  backgroundColor: thinkingSliderOpen ? colors.accentSoft : colors.surfaceSoft,
+                  borderColor: thinkingSliderOpen ? colors.accent : colors.border,
+                },
+              ]}>
+              <SymbolIcon
+                name={thinkingSliderOpen ? 'chevron.down' : 'slider.horizontal.3'}
+                size={10}
+                color={thinkingSliderOpen ? colors.accent : colors.textDim}
+                weight="semibold"
+              />
+            </Pressable>
+          </View>
 
           <Pressable
             accessibilityRole="button"
@@ -2463,7 +2553,7 @@ export default function ChatModalScreen() {
                   fontWeight: '500',
                 },
               ]}>
-              {thinkingDisplayMode === 'show' ? '显示思考' : '隐藏思考'}
+              {thinkingDisplayMode === 'show' ? '思考条' : '已藏'}
             </Text>
           </Pressable>
 
@@ -2556,6 +2646,20 @@ export default function ChatModalScreen() {
               ]}>
               {pendingElapsedSec}s
             </Text>
+            {pendingElapsedSec >= 45 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="重试本轮生成"
+                hitSlop={6}
+                onPress={() => {
+                  triggerLightHaptic();
+                  stableBubbleActions.onRetry(activePendingMessage.message_id);
+                }}>
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+                  重试
+                </Text>
+              </Pressable>
+            ) : null}
             <Pill
               label={activePendingMessage.runner_kind === 'desktop' ? '电脑端' : '云端'}
               tone="neutral"
@@ -3169,6 +3273,22 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 },
     elevation: 6,
   },
+  scrollBottomPill: {
+    position: 'absolute',
+    right: 16,
+    bottom: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 6,
+  },
   workingBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3297,6 +3417,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  speedToggleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  metaIconChip: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   voiceBarWrap: {
     position: 'relative',
