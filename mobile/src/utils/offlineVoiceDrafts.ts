@@ -22,6 +22,25 @@ export const OFFLINE_VOICE_DRAFT_LIMIT = 20;
 const DRAFTS_FILE_NAME = 'edupi-offline-voice-drafts-v1.json';
 const DRAFTS_AUDIO_DIR = 'edupi-offline-voice-audio';
 
+const draftListeners = new Set<() => void>();
+
+export function subscribeOfflineVoiceDrafts(listener: () => void): () => void {
+  draftListeners.add(listener);
+  return () => {
+    draftListeners.delete(listener);
+  };
+}
+
+function notifyOfflineVoiceDraftsChanged(): void {
+  for (const listener of draftListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
 export function filterOfflineVoiceDraftsByWorkspace(
   items: OfflineVoiceDraftItem[],
   workspaceId: string,
@@ -71,6 +90,7 @@ async function readAllDraftsFromDisk(): Promise<OfflineVoiceDraftItem[]> {
 async function writeAllDraftsToDisk(items: OfflineVoiceDraftItem[]): Promise<void> {
   const file = getDraftsFile();
   file.write(JSON.stringify(items));
+  notifyOfflineVoiceDraftsChanged();
 }
 
 export async function loadOfflineVoiceDrafts(

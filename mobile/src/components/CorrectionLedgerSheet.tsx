@@ -132,7 +132,7 @@ export function CorrectionLedgerSheet({
   };
 
   return (
-    <Sheet visible={visible} onClose={onClose} title="订正消账 · 7 天回炉与考前分簇提分">
+    <Sheet visible={visible} onClose={onClose} title="订正与复习 · 回炉小测与考前分簇">
       <View style={{ gap: spacing.sm }}>
         <SegmentedControl
           value={tab}
@@ -186,7 +186,7 @@ export function CorrectionLedgerSheet({
                     <View style={styles.titleRow}>
                       <SymbolIcon name="flame.fill" size={14} color={colors.warning} />
                       <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
-                        7 天旧错回炉小测
+                        满 5 天旧错回炉小测
                       </Text>
                     </View>
                     <Pill label="艾宾浩斯防遗忘" tone="warning" />
@@ -267,15 +267,8 @@ export function CorrectionLedgerSheet({
               <View style={{ gap: 6 }}>
                 <View style={styles.rowBetween}>
                   <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
-                    待订正清单（已选 {selectedKeys.length} 项）
+                    待订正清单（共 {ledger.pending_items.length} 项 · 已选 {selectedKeys.length} 项）
                   </Text>
-                  {selectedKeys.length > 0 ? (
-                    <Pressable onPress={() => void handleResolve({ itemKeys: selectedKeys })}>
-                      <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
-                        确认消账 ({selectedKeys.length})
-                      </Text>
-                    </Pressable>
-                  ) : null}
                 </View>
                 {ledger.pending_items.slice(0, 30).map((item) => {
                   const checked = selectedKeys.includes(item.item_key);
@@ -381,7 +374,7 @@ export function CorrectionLedgerSheet({
                   message="录入作业/成绩或同步智学网后，将自动列出每位学生的近 30 天专属薄弱题单。"
                 />
               ) : (
-                filteredPackets.slice(0, 15).map((pkt) => (
+                filteredPackets.slice(0, 40).map((pkt) => (
                   <Card key={pkt.student_id} padding="sm">
                     <View style={styles.rowBetween}>
                       <View style={{ flex: 1, gap: 3 }}>

@@ -544,51 +544,49 @@ export default function ScheduleScreen() {
         />
       )}
 
-      <View style={styles.twoCol}>
-        <View style={{ flex: 1 }}>
-          <Button
-            title={
-              activeTempOverrides.length > 0
-                ? `本周临时调课 (${activeTempOverrides.length})`
-                : '本周临时调课'
-            }
-            icon="calendar.badge.clock"
-            variant={activeTempOverrides.length > 0 ? 'primary' : 'secondary'}
-            size="sm"
-            onPress={() => {
-              triggerSelectionHaptic();
-              setTempOverrideOpen(true);
-            }}
-            fullWidth
-          />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Button
-            title="冲突裁决 · 材料绑定"
-            icon="link"
-            variant="secondary"
-            size="sm"
-            onPress={() => setCoreScheduleOpen(true)}
-            fullWidth
-          />
-        </View>
-      </View>
+      {activeMode === 'timetable' ? (
+        <>
+          <View style={styles.twoCol}>
+            <View style={{ flex: 1 }}>
+              <Button
+                title={
+                  activeTempOverrides.length > 0
+                    ? `本周临时调课 (${activeTempOverrides.length})`
+                    : '本周临时调课'
+                }
+                icon="calendar.badge.clock"
+                variant={activeTempOverrides.length > 0 ? 'primary' : 'secondary'}
+                size="sm"
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setTempOverrideOpen(true);
+                }}
+                fullWidth
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Button
+                title="冲突裁决 · 材料绑定"
+                icon="link"
+                variant="secondary"
+                size="sm"
+                onPress={() => setCoreScheduleOpen(true)}
+                fullWidth
+              />
+            </View>
+          </View>
 
-      {activeMode === 'timetable' && activeTempOverrides.length > 0 ? (
-        <Pressable
-          onPress={() => {
-            triggerSelectionHaptic();
-            setTempOverrideOpen(true);
-          }}>
-          <Card variant="soft" padding="sm">
-            <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
-              本周有 {activeTempOverrides.length} 项临时调课生效（下周一 {tempOverridesQuery.data?.next_reset_date ?? ''} 自动复原）
-            </Text>
-            <Text style={[typography.caption2, { color: colors.textMuted, marginTop: 2 }]} numberOfLines={2}>
-              {activeTempOverrides.map((ov) => ov.description || `周${ov.day_of_week}第${ov.period}节`).join('；')}
-            </Text>
-          </Card>
-        </Pressable>
+          {activeTempOverrides.length > 0 ? (
+            <Card variant="soft" padding="sm">
+              <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+                本周有 {activeTempOverrides.length} 项临时调课生效（下周一 {tempOverridesQuery.data?.next_reset_date ?? ''} 自动复原）
+              </Text>
+              <Text style={[typography.caption2, { color: colors.textMuted, marginTop: 2 }]} numberOfLines={2}>
+                {activeTempOverrides.map((ov) => ov.description || `周${ov.day_of_week}第${ov.period}节`).join('；')}
+              </Text>
+            </Card>
+          ) : null}
+        </>
       ) : null}
 
       {query.isLoading && activeMode !== 'wslh' ? (
@@ -1168,11 +1166,7 @@ export default function ScheduleScreen() {
       <Sheet
         visible={Boolean(selectedSlot)}
         title="课节详情"
-        onClose={() => setSelectedSlot(null)}
-        trailingLabel="编辑"
-        onTrailingPress={() => {
-          if (selectedSlot) openEditSlot(selectedSlot);
-        }}>
+        onClose={() => setSelectedSlot(null)}>
         {selectedSlot ? (
           <View style={{ gap: spacing.lg }}>
             <Card>
@@ -1213,7 +1207,18 @@ export default function ScheduleScreen() {
                 size="lg"
               />
               <Button
-                title="编辑课节"
+                title="仅调整本周（对调 / 代课 / 停课）"
+                icon="calendar.badge.clock"
+                variant="secondary"
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setSelectedSlot(null);
+                  setTempOverrideOpen(true);
+                }}
+                fullWidth
+              />
+              <Button
+                title="修改固定周课表"
                 icon="pencil"
                 variant="secondary"
                 onPress={() => openEditSlot(selectedSlot)}
@@ -1240,11 +1245,7 @@ export default function ScheduleScreen() {
       <Sheet
         visible={Boolean(selectedCalendar)}
         title="校历详情"
-        onClose={() => setSelectedCalendar(null)}
-        trailingLabel="编辑"
-        onTrailingPress={() => {
-          if (selectedCalendar) openEditCalendar(selectedCalendar);
-        }}>
+        onClose={() => setSelectedCalendar(null)}>
         {selectedCalendar ? (
           <View style={{ gap: spacing.lg }}>
             <Card>

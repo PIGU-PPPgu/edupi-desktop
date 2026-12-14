@@ -291,7 +291,9 @@ test("Cloud index.ts, Mobile UI, app.json & releaseNotes.ts wire M96 Build 83 en
 
   const settingsTsx = fs.readFileSync(path.join(ROOT, "mobile/src/app/settings.tsx"), "utf8");
   assert.ok(settingsTsx.includes("AgentMemoryPrefSheet"));
-  assert.ok(settingsTsx.includes("小派记忆与直出执行自检台"));
+  assert.ok(
+    settingsTsx.includes("教学记忆与交付偏好") || settingsTsx.includes("小派记忆与直出执行自检台"),
+  );
 
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, "mobile/app.json"), "utf8"));
   assert.ok(Number(appJson.expo.ios.buildNumber) >= 83);

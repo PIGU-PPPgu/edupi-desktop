@@ -261,11 +261,11 @@ export default function SettingsScreen() {
               onPress={() => setDeliveryPolicyOpen(true)}
             />
             <Row
-              title="小派记忆与直出执行自检台"
+              title="教学记忆与交付偏好"
               subtitle={
                 memoryGovQuery.data
                   ? `${memoryGovQuery.data.total_memories} 条记忆 · 默认 ${memoryGovQuery.data.execution_prefs.default_doc_format === 'word_docx' ? 'Word' : 'PDF'} · ${memoryGovQuery.data.execution_prefs.direct_execute_without_asking ? '直出免反问' : '先确认选项'}`
-                  : '查看纠偏小派记忆 · 默认 PDF/Word · 直出免反问'
+                  : '管理长期教学记忆 · 默认 PDF/Word · 答案与自动验算开关'
               }
               icon="brain.head.profile"
               value={
@@ -354,7 +354,7 @@ export default function SettingsScreen() {
           <GroupedList variant="flat">
             <Row
               title="待办提醒收件箱"
-              subtitle="管理已排程提醒与系统通知声音"
+              subtitle="查看已排程提醒、免打扰时段与主动巡检决策"
               icon="bell"
               value={pendingRemindersCount > 0 ? `${pendingRemindersCount} 条` : undefined}
               chevron
@@ -407,17 +407,10 @@ export default function SettingsScreen() {
           <SectionHeader title="外观、空间与关于" />
           <GroupedList variant="flat">
             <Row
-              title="外观模式与系统主题色"
-              subtitle="切换深色 / 浅色 / 跟随系统与 7 套主题强调色（支持语音与聊天直控）"
-              icon="paintpalette"
-              value={appearanceSummary}
-              chevron
-              onPress={() => setAccountOpen(true)}
-            />
-            <Row
-              title="运行空间与账户管理"
-              subtitle={`${runtimePillLabel} · ${accountLabel || '账户设置'}`}
+              title="运行空间、账户与外观"
+              subtitle={`${runtimePillLabel} · ${accountLabel || '账户设置'} · 深浅色与 7 套强调色`}
               icon="person.crop.circle"
+              value={appearanceSummary}
               chevron
               onPress={() => setAccountOpen(true)}
             />

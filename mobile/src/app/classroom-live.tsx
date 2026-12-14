@@ -3215,6 +3215,11 @@ export default function ClassroomLiveScreen() {
                 <RecordingHomeworkSyncCard
                   workspaceId={workspaceId}
                   recordingId={selectedRecordingId || selectedMerged?.recordingId || null}
+                  quickQuizPrompt={
+                    detailNarrative
+                      ? `这是我《${detailTitle}》（${selectedMerged.className}）的课堂实录总结，请帮我直接生成下节课 3 题随堂小练 Word 试卷：\n\n${detailNarrative}`
+                      : null
+                  }
                   onOpenChatWithPrompt={(prompt) => {
                     router.push({
                       pathname: '/chat',
@@ -3222,23 +3227,6 @@ export default function ClassroomLiveScreen() {
                     } as unknown as Href);
                   }}
                 />
-
-                {detailNarrative ? (
-                  <Button
-                    title="按本节总结生成下节课 3 题小练"
-                    icon="text.bubble"
-                    variant="secondary"
-                    fullWidth
-                    onPress={() => {
-                      router.push({
-                        pathname: '/chat',
-                        params: {
-                          prompt: `这是我《${detailTitle}》（${selectedMerged.className}）的课堂实录总结，请帮我直接生成下节课 3 题随堂小练 Word 试卷：\n\n${detailNarrative}`,
-                        },
-                      } as unknown as Href);
-                    }}
-                  />
-                ) : null}
               </View>
             ) : null}
 

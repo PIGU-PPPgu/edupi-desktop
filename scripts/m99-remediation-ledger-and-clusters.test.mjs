@@ -144,10 +144,14 @@ test("M99 static wiring checks across index.ts, mobile UI, app.json & releaseNot
 
   const classesTsx = fs.readFileSync(path.join(ROOT, "mobile/src/app/(tabs)/classes.tsx"), "utf8");
   assert.ok(classesTsx.includes("CorrectionLedgerSheet"));
-  assert.ok(classesTsx.includes("订正回炉与考前分簇"));
+  assert.ok(
+    classesTsx.includes("订正与复习") || classesTsx.includes("订正回炉与考前分簇"),
+  );
 
   const sheetTsx = fs.readFileSync(path.join(ROOT, "mobile/src/components/CorrectionLedgerSheet.tsx"), "utf8");
-  assert.ok(sheetTsx.includes("7 天旧错回炉小测"));
+  assert.ok(
+    sheetTsx.includes("满 5 天旧错回炉小测") || sheetTsx.includes("7 天旧错回炉小测"),
+  );
   assert.ok(sheetTsx.includes("一人一卷"));
 
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, "mobile/app.json"), "utf8"));

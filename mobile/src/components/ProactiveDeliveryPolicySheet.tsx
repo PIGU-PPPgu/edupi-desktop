@@ -345,7 +345,7 @@ export function ProactiveDeliveryPolicySheet({
               onSavePolicy({ communicationStyle: val });
             }}
             options={[
-              { value: 'ultra_brief', label: '极简人话' },
+              { value: 'ultra_brief', label: '简洁直给' },
               { value: 'balanced', label: '适中' },
               { value: 'detailed', label: '详细' },
             ]}

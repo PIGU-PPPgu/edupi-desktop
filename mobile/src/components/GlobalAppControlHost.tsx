@@ -607,6 +607,13 @@ export function GlobalAppControlHost() {
         initialScene={quickSnapScene}
         todayTimetable={timetable}
         students={students}
+        onOpenCalendarImport={(photoUri, fileName) => {
+          closeActiveSheet('quick_snap');
+          router.push({
+            pathname: '/schedule',
+            params: { sharedFileUri: photoUri, sharedFileName: fileName },
+          } as unknown as Href);
+        }}
       />
       <GlobalSearchSheet
         visible={activeSheet === 'global_search'}

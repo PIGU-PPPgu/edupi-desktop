@@ -1,7 +1,14 @@
+import { useQuery } from '@tanstack/react-query';
+import { useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { type ArtifactRecord, type MobileTask, type TaskStage } from '@/api';
+import {
+  fetchNoticeCollections,
+  type ArtifactRecord,
+  type MobileTask,
+  type TaskStage,
+} from '@/api';
 import {
   useWslhFollowupsQuery,
   useWslhHomeworkListQuery,
@@ -12,6 +19,7 @@ import {
 import type { WslhFollowUp, WslhFollowUpMethod } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
+import { NoticeCollectionSheet } from '@/components/NoticeAndCareRadarSheets';
 import {
   nextStageActionLabel,
   nextTaskStage,
@@ -116,10 +124,18 @@ function artifactBody(item: ArtifactRecord): string {
 export default function WorkspaceBoardScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
-  const { workspaceId } = useSession();
+  const { workspaceId, phase } = useSession();
+  const { tab: routeTab } = useLocalSearchParams<{ tab?: string }>();
   const wslh = useWslhSession();
   const { query, tasks } = useDashboardData();
   const artifactsQuery = useArtifactsQuery(undefined, true);
+  const noticeCollectionsQuery = useQuery({
+    queryKey: ['notice-collections', workspaceId],
+    queryFn: () => fetchNoticeCollections(workspaceId!),
+    enabled: phase === 'ready' && Boolean(workspaceId),
+    staleTime: 20_000,
+    retry: false,
+  });
   const moveMutation = useMoveTaskStageMutation();
   const updateTaskMutation = useUpdateTaskMutation();
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -131,7 +147,24 @@ export default function WorkspaceBoardScreen() {
   const wslhFollowupsQuery = useWslhFollowupsQuery('open', wslh.linked);
   const updateFollowupMutation = useWslhUpdateFollowupMutation();
 
-  const [section, setSection] = useState<WorkspaceSection>('tasks');
+  const rawRouteTab = Array.isArray(routeTab) ? routeTab[0] : routeTab;
+  const routeDefaultSection: WorkspaceSection =
+    rawRouteTab === 'notices' || rawRouteTab === 'homeroom' || rawRouteTab === 'risks'
+      ? 'homeroom'
+      : rawRouteTab === 'artifacts' || rawRouteTab === 'files'
+        ? 'artifacts'
+        : 'tasks';
+  const [sectionOverride, setSectionOverride] = useState<{
+    routeKey: string;
+    value: WorkspaceSection;
+  } | null>(null);
+  const section: WorkspaceSection =
+    sectionOverride && sectionOverride.routeKey === (rawRouteTab ?? '')
+      ? sectionOverride.value
+      : routeDefaultSection;
+  const setSection = (next: WorkspaceSection) => {
+    setSectionOverride({ routeKey: rawRouteTab ?? '', value: next });
+  };
   const [filter, setFilter] = useState<FilterStage>('all');
   const [artifactSearch, setArtifactSearch] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -146,6 +179,8 @@ export default function WorkspaceBoardScreen() {
   const [createRiskOpen, setCreateRiskOpen] = useState(false);
   const [selectedWslhTaskId, setSelectedWslhTaskId] = useState<string | null>(null);
   const [noticeLibraryOpen, setNoticeLibraryOpen] = useState(false);
+  const [noticeCollectionOpen, setNoticeCollectionOpen] = useState(false);
+  const [selectedNoticeCollectionId, setSelectedNoticeCollectionId] = useState<string | null>(null);
 
   // Followup quick-log modal
   const [selectedFollowup, setSelectedFollowup] = useState<WslhFollowUp | null>(null);
@@ -166,6 +201,8 @@ export default function WorkspaceBoardScreen() {
         setCreateRiskOpen(false);
         setSelectedWslhTaskId(null);
         setNoticeLibraryOpen(false);
+        setNoticeCollectionOpen(false);
+        setSelectedNoticeCollectionId(null);
         setSelectedFollowup(null);
         return;
       }
@@ -174,8 +211,11 @@ export default function WorkspaceBoardScreen() {
     });
   }, []);
 
-  const activeSection: WorkspaceSection =
-    !wslh.linked && section === 'homeroom' ? 'tasks' : section;
+  const activeSection: WorkspaceSection = section;
+  const noticeCollections = useMemo(
+    () => noticeCollectionsQuery.data?.collections ?? [],
+    [noticeCollectionsQuery.data],
+  );
 
   const selectedTask = useMemo(
     () => (selectedTaskId ? tasks.find((t) => t.task_id === selectedTaskId) ?? null : null),
@@ -358,12 +398,23 @@ export default function WorkspaceBoardScreen() {
         <>
           <IconButton
             icon="plus"
-            accessibilityLabel={activeSection === 'homeroom' ? '新增风险记录' : '新建任务'}
+            accessibilityLabel={
+              activeSection === 'homeroom'
+                ? wslh.linked
+                  ? '新增风险记录'
+                  : '新建通知清点卡'
+                : '新建任务'
+            }
             variant="accent"
             size={34}
             onPress={() => {
-              if (wslh.linked && activeSection === 'homeroom') {
-                setCreateRiskOpen(true);
+              if (activeSection === 'homeroom') {
+                if (wslh.linked) {
+                  setCreateRiskOpen(true);
+                } else {
+                  setSelectedNoticeCollectionId(null);
+                  setNoticeCollectionOpen(true);
+                }
               } else {
                 setCreateOpen(true);
               }
@@ -378,26 +429,15 @@ export default function WorkspaceBoardScreen() {
           />
         </>
       }>
-      {wslh.linked ? (
-        <SegmentedControl<WorkspaceSection>
-          value={activeSection}
-          onChange={setSection}
-          options={[
-            { value: 'tasks', label: '任务与作业' },
-            { value: 'homeroom', label: '通知与风险' },
-            { value: 'artifacts', label: '教学产物' },
-          ]}
-        />
-      ) : (
-        <SegmentedControl<'tasks' | 'artifacts'>
-          value={activeSection === 'artifacts' ? 'artifacts' : 'tasks'}
-          onChange={(v) => setSection(v)}
-          options={[
-            { value: 'tasks', label: '任务板' },
-            { value: 'artifacts', label: '教学产物' },
-          ]}
-        />
-      )}
+      <SegmentedControl<WorkspaceSection>
+        value={activeSection}
+        onChange={setSection}
+        options={[
+          { value: 'tasks', label: wslh.linked ? '任务与作业' : '任务板' },
+          { value: 'homeroom', label: wslh.linked ? '通知与风险' : '通知与收集' },
+          { value: 'artifacts', label: '教学产物' },
+        ]}
+      />
 
       {activeSection === 'tasks' ? (
         <View style={{ gap: spacing.lg }}>
@@ -670,15 +710,74 @@ export default function WorkspaceBoardScreen() {
             )}
           </View>
         </View>
-      ) : activeSection === 'homeroom' && wslh.linked ? (
+      ) : activeSection === 'homeroom' ? (
         <View style={{ gap: spacing.lg }}>
-          {/* 1. Notices & Collections */}
+          {/* 0. EduPi M100 School Notice Checklists (Always visible, single source of truth) */}
           <View style={{ gap: spacing.xs }}>
             <SectionHeader
-              title="通知与收集"
-              actionLabel="通知模板库"
-              onAction={() => setNoticeLibraryOpen(true)}
+              title="学校通知收齐清点卡"
+              actionLabel="新建清点卡"
+              onAction={() => {
+                setSelectedNoticeCollectionId(null);
+                setNoticeCollectionOpen(true);
+              }}
             />
+            {noticeCollectionsQuery.isLoading ? (
+              <SkeletonCard lines={2} />
+            ) : noticeCollections.length > 0 ? (
+              <GroupedList variant="flat">
+                {noticeCollections.map((col) => {
+                  const total = col.students.length;
+                  const done = col.students.filter((s) => s.submitted).length;
+                  const pending = Math.max(0, total - done);
+                  return (
+                    <Row
+                      key={col.collection_id}
+                      title={col.title}
+                      subtitle={`${col.class_name}${col.due_date ? ` · ${col.due_date} 截止` : ''} · 已交 ${done}/${total}`}
+                      icon="checklist"
+                      iconTone={pending > 0 ? 'accent' : 'neutral'}
+                      trailing={
+                        <Pill
+                          label={pending > 0 ? `未交 ${pending}` : '已收齐'}
+                          tone={pending > 0 ? 'accent' : 'success'}
+                        />
+                      }
+                      chevron
+                      onPress={() => {
+                        setSelectedNoticeCollectionId(col.collection_id);
+                        setNoticeCollectionOpen(true);
+                      }}
+                    />
+                  );
+                })}
+              </GroupedList>
+            ) : (
+              <GroupedList variant="flat">
+                <Row
+                  title="粘贴或拍学校通知，自动拆成全班收齐清点卡"
+                  subtitle="按学生逐人勾选、语音批量消名，并一键复制催交草稿"
+                  icon="checklist"
+                  iconTone="accent"
+                  chevron
+                  onPress={() => {
+                    setSelectedNoticeCollectionId(null);
+                    setNoticeCollectionOpen(true);
+                  }}
+                />
+              </GroupedList>
+            )}
+          </View>
+
+          {wslh.linked ? (
+            <>
+              {/* 1. WSLH Notices & Collections */}
+              <View style={{ gap: spacing.xs }}>
+                <SectionHeader
+                  title="家校通知与收集（万事留痕）"
+                  actionLabel="通知模板库"
+                  onAction={() => setNoticeLibraryOpen(true)}
+                />
             {wslhTasksQuery.isLoading ? (
               <SkeletonCard lines={2} />
             ) : wslhTasks.length > 0 ? (
@@ -810,6 +909,8 @@ export default function WorkspaceBoardScreen() {
               <EmptyState icon="checkmark.circle" title="暂无待跟进事项" />
             )}
           </View>
+            </>
+          ) : null}
         </View>
       ) : artifactsQuery.isLoading ? (
         <View style={{ gap: spacing.sm }}>
@@ -880,6 +981,15 @@ export default function WorkspaceBoardScreen() {
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
       <TaskFormSheet visible={createOpen} onClose={() => setCreateOpen(false)} />
       <TaskDetailSheet task={selectedTask} onClose={() => setSelectedTaskId(null)} />
+      <NoticeCollectionSheet
+        visible={noticeCollectionOpen}
+        initialCollectionId={selectedNoticeCollectionId}
+        onClose={() => {
+          setNoticeCollectionOpen(false);
+          setSelectedNoticeCollectionId(null);
+        }}
+        defaultClassName={wslh.activeClassName || undefined}
+      />
 
       {wslh.linked ? (
         <>

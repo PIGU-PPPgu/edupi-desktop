@@ -972,7 +972,7 @@ export function ProactiveAutonomySheet({
           />
           <Row
             title="夜间免打扰时段"
-            subtitle="21:30 – 07:00 停止非安全类主动打扰"
+            subtitle="21:30 – 07:30 停止非安全类主动打扰"
             trailing={
               <Switch
                 value={effectiveQuiet}

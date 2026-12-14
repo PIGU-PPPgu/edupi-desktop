@@ -22,6 +22,7 @@ import {
 import { AccountSheet } from '@/components/AccountSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { CorrectionLedgerSheet } from '@/components/CorrectionLedgerSheet';
+import { CareRadarSheet } from '@/components/NoticeAndCareRadarSheets';
 import { ScoreSheetIntakeSheet } from '@/components/ScoreSheetIntakeSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
@@ -29,13 +30,7 @@ import { StudentCoreToolsSheet } from '@/components/StudentCoreToolsSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
-import { WslhDutySheet } from '@/components/WslhDutyAndPeSheets';
-import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
-import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
-import {
-  WslhGradeAnalysisSheet,
-  WslhSeatingSheet,
-} from '@/components/WslhSeatingAndGradesSheets';
+import { WslhGradeAnalysisSheet } from '@/components/WslhSeatingAndGradesSheets';
 import { WslhStudentManageSheet } from '@/components/WslhStudentManageSheet';
 import { usePullToRefresh } from '@/state/queries';
 import { useUnifiedStudents } from '@/state/unifiedStudents';
@@ -47,11 +42,14 @@ import {
   Card,
   COMPACT_NAV_HEIGHT,
   EmptyState,
+  GroupedList,
   IconButton,
   LargeTitleNavBar,
   ListFoldFooter,
   Pill,
+  Row,
   SearchField,
+  Sheet,
   SkeletonCard,
   SwipeableRow,
   SymbolIcon,
@@ -99,13 +97,11 @@ export default function ClassesScreen() {
   const [behaviorTargetStudentId, setBehaviorTargetStudentId] = useState<string | null>(null);
   const [obsOpen, setObsOpen] = useState(false);
   const [obsTargetStudent, setObsTargetStudent] = useState<MobileStudent | null>(null);
-  const [homeworkOpen, setHomeworkOpen] = useState(false);
-  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
-  const [seatingOpen, setSeatingOpen] = useState(false);
+  const [studyHubOpen, setStudyHubOpen] = useState(false);
+  const [careRadarOpen, setCareRadarOpen] = useState(false);
   const [gradesOpen, setGradesOpen] = useState(false);
   const [scoreIntakeOpen, setScoreIntakeOpen] = useState(false);
   const [correctionLedgerOpen, setCorrectionLedgerOpen] = useState(false);
-  const [dutyOpen, setDutyOpen] = useState(false);
   const [addStudentOpen, setAddStudentOpen] = useState(false);
   const [coreRosterImportOpen, setCoreRosterImportOpen] = useState(false);
 
@@ -245,6 +241,19 @@ export default function ClassesScreen() {
     onPress: () => void;
   }[] = [
     {
+      key: 'study_hub',
+      label: '学情中心',
+      icon: 'chart.bar.xaxis',
+      accent: true,
+      onPress: () => setStudyHubOpen(true),
+    },
+    {
+      key: 'graph',
+      label: '班级图谱',
+      icon: 'point.3.connected.trianglepath.dotted',
+      onPress: () => setGraphOpen(true),
+    },
+    {
       key: 'seating',
       label: '座位编排',
       icon: 'rectangle.grid.3x2',
@@ -254,19 +263,6 @@ export default function ClassesScreen() {
           params: { tab: 'seating', ...activeClassParam },
         } as unknown as Href);
       },
-    },
-    {
-      key: 'graph',
-      label: '关系图谱',
-      icon: 'point.3.connected.trianglepath.dotted',
-      onPress: () => setGraphOpen(true),
-    },
-    {
-      key: 'grades',
-      label: '成绩学情',
-      icon: 'chart.bar.xaxis',
-      accent: true,
-      onPress: () => setGradesOpen(true),
     },
     {
       key: 'obs',
@@ -360,14 +356,18 @@ export default function ClassesScreen() {
               accessibilityRole="button"
               onPress={() => {
                 triggerSelectionHaptic();
-                setFilterMode((m) => (m === 'unified' ? 'all' : 'unified'));
+                const targetMode: StudentFilterMode = isWslhPrimary ? 'unified' : 'tagged';
+                setFilterMode((m) => (m === targetMode ? 'all' : targetMode));
               }}
               style={styles.pulseMetricCell}>
               <Text
                 style={[
                   typography.headline,
                   {
-                    color: filterMode === 'unified' ? colors.accent : colors.text,
+                    color:
+                      filterMode === (isWslhPrimary ? 'unified' : 'tagged')
+                        ? colors.accent
+                        : colors.text,
                     fontWeight: '700',
                     fontVariant: ['tabular-nums'],
                   },
@@ -422,7 +422,7 @@ export default function ClassesScreen() {
         </View>
       </Card>
 
-      {/* 2. 4-Tile Classroom Visual Views Bar (Seating / Grades / Duty / Graph) */}
+      {/* 2. Clean 4-Tile Primary Actions (Study Hub / Class Graph / Seating / Observe) */}
       <View style={styles.viewsRow}>
         {classroomViews.map((v) => (
           <Pressable
@@ -436,69 +436,21 @@ export default function ClassesScreen() {
               styles.viewTile,
               {
                 backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                borderColor: colors.border,
+                borderColor: v.accent ? colors.accent : colors.border,
                 borderRadius: radii.md,
                 transform: [{ scale: pressed ? 0.97 : 1 }],
               },
             ]}>
-            <View style={[styles.viewTileIcon, { backgroundColor: colors.surfaceSoft }]}>
-              <SymbolIcon name={v.icon} size={15} color={colors.text} weight="medium" />
+            <View style={[styles.viewTileIcon, { backgroundColor: v.accent ? colors.accentSoft : colors.surfaceSoft }]}>
+              <SymbolIcon name={v.icon} size={15} color={v.accent ? colors.accent : colors.text} weight="medium" />
             </View>
             <Text
               numberOfLines={1}
-              style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+              style={[typography.caption1, { color: v.accent ? colors.accent : colors.text, fontWeight: '600' }]}>
               {v.label}
             </Text>
           </Pressable>
         ))}
-      </View>
-
-      {/* M98 (#1) & M99 (#4/#6): Score intake + Correction ledger / Exam clusters */}
-      <View style={styles.viewsRow}>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            triggerLightHaptic();
-            setScoreIntakeOpen(true);
-          }}
-          style={({ pressed }) => [
-            styles.viewTile,
-            {
-              flexDirection: 'row',
-              justifyContent: 'center',
-              gap: 6,
-              backgroundColor: pressed ? colors.accentSoft : colors.surface,
-              borderColor: colors.accent,
-              borderRadius: radii.md,
-            },
-          ]}>
-          <SymbolIcon name="camera.viewfinder" size={14} color={colors.accent} weight="medium" />
-          <Text numberOfLines={1} style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
-            拍照录分与讲评清单
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            triggerLightHaptic();
-            setCorrectionLedgerOpen(true);
-          }}
-          style={({ pressed }) => [
-            styles.viewTile,
-            {
-              flexDirection: 'row',
-              justifyContent: 'center',
-              gap: 6,
-              backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-              borderColor: colors.border,
-              borderRadius: radii.md,
-            },
-          ]}>
-          <SymbolIcon name="checkmark.seal" size={14} color={colors.text} weight="medium" />
-          <Text numberOfLines={1} style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
-            订正回炉与考前分簇
-          </Text>
-        </Pressable>
       </View>
 
       {/* 3. Search + Smart Filter & Sort Row */}
@@ -876,6 +828,71 @@ export default function ClassesScreen() {
           setObsTargetStudent(null);
         }}
       />
+      <Sheet
+        visible={studyHubOpen}
+        title="学情中心"
+        onClose={() => setStudyHubOpen(false)}>
+        <GroupedList variant="flat">
+          <Row
+            title="拍照录分与讲评清单"
+            subtitle="拍或粘贴纸质成绩表，核对入账并生成分段讲评与巩固卷"
+            icon="camera.viewfinder"
+            iconTone="accent"
+            chevron
+            onPress={() => {
+              setStudyHubOpen(false);
+              setScoreIntakeOpen(true);
+            }}
+          />
+          <Row
+            title="订正与复习（回炉小测 · 考前分簇）"
+            subtitle="批量订正消账、满 5 天旧错回炉与 3–4 簇考前专练/一人一卷"
+            icon="checkmark.seal"
+            iconTone="accent"
+            chevron
+            onPress={() => {
+              setStudyHubOpen(false);
+              setCorrectionLedgerOpen(true);
+            }}
+          />
+          <Row
+            title="跨源关心雷达（近 14 天）"
+            subtitle="综合请假、作业、成绩暗滑与同伴信号，支持已跟进暂缓 14 天"
+            icon="heart.text.square"
+            iconTone="neutral"
+            chevron
+            onPress={() => {
+              setStudyHubOpen(false);
+              setCareRadarOpen(true);
+            }}
+          />
+          <Row
+            title="成绩学情与历史考试"
+            subtitle="查看历次考试成绩分布与班级学情快照"
+            icon="chart.bar.xaxis"
+            chevron
+            onPress={() => {
+              setStudyHubOpen(false);
+              setGradesOpen(true);
+            }}
+          />
+          <Row
+            title="智学网学情直连"
+            subtitle="同步最新测验数据、生成月报与分层巩固卷"
+            icon="chart.bar.doc.horizontal.fill"
+            chevron
+            onPress={() => {
+              setStudyHubOpen(false);
+              router.push('/zhixue' as Href);
+            }}
+          />
+        </GroupedList>
+      </Sheet>
+      <CareRadarSheet
+        visible={careRadarOpen}
+        onClose={() => setCareRadarOpen(false)}
+        className={effectiveSelectedClass !== 'ALL' ? effectiveSelectedClass : wslh.activeClassName || undefined}
+      />
       <WslhGradeAnalysisSheet visible={gradesOpen} onClose={() => setGradesOpen(false)} />
       <ScoreSheetIntakeSheet
         visible={scoreIntakeOpen}
@@ -906,10 +923,6 @@ export default function ClassesScreen() {
               setBehaviorTargetStudentId(null);
             }}
           />
-          <WslhHomeworkSheet visible={homeworkOpen} onClose={() => setHomeworkOpen(false)} />
-          <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
-          <WslhSeatingSheet visible={seatingOpen} onClose={() => setSeatingOpen(false)} />
-          <WslhDutySheet visible={dutyOpen} onClose={() => setDutyOpen(false)} />
           <WslhStudentManageSheet
             visible={addStudentOpen}
             suggestedNextNo={nextSuggestedNo}

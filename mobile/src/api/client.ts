@@ -547,8 +547,54 @@ export async function fetchMaterialsList(workspaceId: string): Promise<MaterialR
   });
 }
 
+const INTERNAL_MEMORY_IDS = new Set([
+  'agent-execution-prefs-v1',
+  'proactive-agent-state-v1',
+  'l4-policy-v1',
+  'core-v2-anticipatory-prefs-v1',
+  'temp-schedule-overrides-v1',
+]);
+
+const INTERNAL_MEMORY_KINDS = new Set([
+  'l4_policy',
+  'subconscious_signal',
+  'deliverable_preference',
+  'core_v2_anticipatory_prefs',
+  'agent_execution_prefs',
+  'proactive_agent_state',
+  'notice_collection_checklist',
+  'temp_schedule_overrides',
+]);
+
+export function isUserVisibleMemoryRow(row: Pick<MemoryRecord, 'memory_id' | 'content'>): boolean {
+  const id = String(row.memory_id || '').trim();
+  if (!id) return false;
+  if (
+    INTERNAL_MEMORY_IDS.has(id) ||
+    id.startsWith('l4-') ||
+    id.startsWith('subconscious-') ||
+    id.startsWith('notice-collection:') ||
+    id.startsWith('temp-schedule-override:') ||
+    id.startsWith('edupi_')
+  ) {
+    return false;
+  }
+  const content = String(row.content || '').trim();
+  if (!content) return false;
+  if (content.startsWith('{') && content.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(content) as Record<string, unknown>;
+      const kind = typeof parsed?.kind === 'string' ? parsed.kind.trim() : '';
+      if (kind && INTERNAL_MEMORY_KINDS.has(kind)) return false;
+    } catch {
+      // Plain text wrapped in braces — keep visible
+    }
+  }
+  return true;
+}
+
 export async function fetchMemoriesList(workspaceId: string): Promise<MemoryRecord[]> {
-  return fetchJson<MemoryRecord[]>('/rest/v1/memories', {
+  const rows = await fetchJson<MemoryRecord[]>('/rest/v1/memories', {
     method: 'GET',
     headers: { 'Accept-Profile': 'edupi' },
     query: {
@@ -557,9 +603,10 @@ export async function fetchMemoriesList(workspaceId: string): Promise<MemoryReco
       deleted_at: 'is.null',
       state: 'eq.active',
       order: 'updated_at.desc,memory_id.asc',
-      limit: 100,
+      limit: 120,
     },
   });
+  return (Array.isArray(rows) ? rows : []).filter((row) => isUserVisibleMemoryRow(row));
 }
 
 export async function upsertMemory(

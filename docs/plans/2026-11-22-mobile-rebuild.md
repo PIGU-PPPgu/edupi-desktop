@@ -2593,3 +2593,24 @@
   - **本地回归与语义检查**：M89–M102 全部 14 组测试通过（含新增 `m102-codex-audit-p0-p1-regression.test.mjs` 5/5 覆盖严格 SQL 约束与真实 P0/P1 复现）；Python 语音中继与 LaTeX 工作流 `py_compile` 与运行时开关验证通过；51 个 Edge `.ts` 编译与语义检查通过；移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿。
   - **WorkClaw 与 TestFlight 交付**：51/51 Edge `.ts`、语音中继与文档工作流同步零漂移上线；iOS `EduPi 1.0.0 (89)` 验真上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M103：功能去重、事实源统一与 5-Tab 信息架构瘦身（EduPi 1.0.0 Build 90，2026-12-14）
+
+- **状态**：**完成 Codex 审计 B 全部跨模块去重、状态统一与 5-Tab 瘦身改造（纯客户端收整，零数据库迁移，WorkClaw 51/51 云端函数 SHA-256 零漂移复验通过）；本地 M89–M103 全套 15 组回归测试、51 个 Edge 语义检查、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (90)` 验真上传、登记 `edupi.app_releases` 并清理本地构建产物**。
+- **核心业务去重与统一事实源**：
+  1. **离线语音草稿统一纳入首页待补传计数（`offlineVoiceDrafts.ts`、`index.tsx`）**：新增 `subscribeOfflineVoiceDrafts` 变更订阅，首页 `totalOfflinePending` 与离线队列弹窗直接汇总离线语音草稿并提供一键跳转恢复入口，同时「快记」菜单顶部展示待恢复语音草稿数。
+  2. **工作区统一接管通知清点与精准深链（`tasks.tsx`、`index.tsx`、`homeroom.tsx`）**：`tasks.tsx` 支持 `?tab=tasks|notices|homeroom|artifacts` 参数，未绑定万事留痕时也常驻「通知与收集」分栏，直接展示 M100 学校通知清点卡与「新建清点卡」；修复首页与班务 5 处原本落错默认页的跳转入口。
+  3. **关心雷达完整跟进流（`NoticeAndCareRadarSheets.tsx`）**：接入 M92 `useProactiveTransparencyQuery` 与 `useProactiveRuleMutation`，每张学生关心卡新增「谈话速览」（直开 `ParentTalkBriefSheet`）与「已跟进(14天)」（写入 14 天静默规则并折叠至可恢复的「已跟进 / 暂缓提醒」区）。
+  4. **教学记忆统一过滤系统记录与合法分类（`client.ts`、`SpaceMemoriesSheet.tsx`）**：`fetchMemoriesList` 新增与云端同源的 `isUserVisibleMemoryRow` 过滤器，屏蔽所有内部配置/清点/临时调课 JSON 记录；`SpaceMemoriesSheet` 分类改为数据库合法集合（`teaching`/`class`/`preferences`/`semester`/`school`）并补齐删除操作。
+  5. **课堂实录合并出题与多处口径对齐（`RecordingHomeworkSyncCard.tsx`、`classroom-live.tsx`、`CorrectionLedgerSheet.tsx`、`ProactivePulseSection.tsx`、`ProactiveDeliveryPolicySheet.tsx`、`SpaceInsightsSheet.tsx`）**：将实录复盘尾部两处 AI 出题区合并为单一「课后巩固与练习」卡片；统一免打扰时段文案为 `21:30 – 07:30`、说话风格统一为「简洁直给」、洞察卡重点关注人数与列表使用同一阈值、订正弹层更名为「订正与复习」并对齐「满 5 天旧错回炉」及去除重复消账按钮。
+- **5-Tab 信息架构瘦身与死代码清理**：
+  - **首页（`index.tsx`、`PreClassOnStageCard.tsx`）**：快捷栏从 7 项拥挤按钮恢复为宽松 4 项（`快记`、`一键上传`、`周课表`、`考勤/智学网`）；`PreClassOnStageCard` 默认紧凑单行可展开（课中/课间自动展开）；首页接入本周临时调课 `effective_slots` 与按当前时刻选下节课；当前焦点按需条件浮出待收齐通知与关心雷达摘要；移除 2 个无入口死弹层（`ClassGraphSheet`、`WslhHomeworkSheet`）。
+  - **班级页（`classes.tsx`）**：将 2 排 6 按钮收拢为 4 项主操作（`学情中心`、`班级图谱`、`座位编排`、`记录观察`），拍照录分、订正复习、关心雷达与成绩分析统一归入「学情中心」抽屉；修复未绑定万事留痕时点击「有特征画像」误筛 `unified` 的故障；清理 4 个无入口死弹层。
+  - **班务页（`homeroom.tsx`）**：下方「班级运转」动态排除已在顶部「每日高频」展示的工具，消除同屏重复行；在班务页正式归位「学校通知收齐清点卡」与「跨源关心雷达」；清理 3 个无入口死弹层。
+  - **日程 / 学生详情 / 积累 / 设置 / 全局宿主（`schedule.tsx`、`student/[id].tsx`、`workbench.tsx`、`settings.tsx`、`GlobalAppControlHost.tsx`）**：日程调课与冲突栏仅在周课表显示，课节详情新增「仅调整本周」并去掉重复顶部编辑；学生详情无学情数据时亦独立显示「拍作业入图谱」并去重「更多操作」；积累页去重材料/智学网/设置入口、校准「待审事实」数字并清 2 个死弹层；设置页合并两个都打开账户弹窗的重复项并改用平实名称「教学记忆与交付偏好」；`GlobalAppControlHost` 补齐 `QuickSnapSheet` 的校历导入回调；删除全仓零引用的死组件 `WslhWebViewSheet.tsx`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地回归与代码检查**：M89–M103 全套 15 组回归测试全绿（含新增 `scripts/m103-dedup-and-ux-consolidation.test.mjs`）；51 个 Edge `.ts` 语义诊断 0 错；移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 0 错 0 警。
+  - **WorkClaw 与 TestFlight 交付**：WorkClaw 健康复验 51/51 Edge SHA-256 零漂移、三服务 `active`、`RLS=80/80`；iOS `EduPi 1.0.0 (90)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
