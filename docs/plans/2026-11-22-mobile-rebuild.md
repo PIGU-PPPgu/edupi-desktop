@@ -2540,3 +2540,20 @@
   - **本地单测与静态检查**：M89–M99 全部 11 组测试通过（含新增 `m99-remediation-ledger-and-clusters.test.mjs` 3/3）；49 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：49/49 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (86)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M100：学校通知长文/截图拆待办与 52 人收齐清点卡 + 跨源班主任关心雷达（EduPi 1.0.0 Build 87，2026-12-14）
+
+- **状态**：**服务端新增与改动文件已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 50/50 `.ts` 文件 SHA-256 一致、`RLS=80/80`、`client_errors_24h=0`）；本地 M89–M100 全套 12 组测试、50 个云端 `.ts` 编译、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (87)` 通过三目标版本校验、严格签名与 Hermes 包内双编码符号验真后上传登记并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M100-A 云端通知拆解清点卡与跨源关心雷达（`notice-and-care-radar.ts`、`agent-memory-governance.ts`、`index.ts`）**：
+    - 新建零依赖模块 `notice-and-care-radar.ts`：`parseSchoolNoticeToChecklist` 自动解析教务/德育长文通知（或经 `ocrImagesWithQwenVision` 识别的通知截图）中的截止日期、需上交材料/回执、涉及课表改动提醒，按跨命名对齐班级花名册生成全班收齐清点卡并自动创建关联 `edupi.tasks`；`applyNoticeCollectionToggle` 支持逐人点击打钩、一句话口述批量消名（如「张三、李四已交」）并在全员收齐时自动完结关联待办，同时生成不公开点名差生的温和群催交文案。
+    - `evaluateCrossSourceCareRadar` 聚合 14 天内学业成绩滑坡/薄弱、考勤缺勤迟到、作业未交/订正卡壳、互动与家校沟通四大维度信号，严守「≥2 类不同来源信号共同印证」防打扰规则（彻底拒绝单条偶发记录反复提醒），内置去标签化过滤并输出三步谈心提纲与零指责家长微信开场白。
+    - 将内部存储类型 `notice_collection_checklist` 与 `temp_schedule_overrides` 登记至 `agent-memory-governance.ts` 系统隔离清单，保持老师可见长期记忆清爽；挂载 `GET mode=notice_collections`、`GET mode=cross_source_care_radar` 及 `POST action=notice_collection_create`、`notice_collection_toggle`。
+  - **M100-B 手机端快捷入口与双工作台弹窗（`NoticeAndCareRadarSheets.tsx`、`l4AndSpace.ts`、`app/(tabs)/index.tsx`、`app.json`、`releaseNotes.ts`）**：
+    - 新建 `NoticeCollectionSheet`（支持拍通知截图/粘贴通知文字、52 人清点卡网格勾选、一句话批量消名与一键复制温和群催交提醒）与 `CareRadarSheet`（多源信号卡片展示、一键复制零指责家长微信开场白与三步谈心提纲），直接挂在首页「通知清点」与「关心雷达」快捷入口；升版至 `1.0.0 (87)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：M89–M100 全部 12 组测试通过（含新增 `m100-notice-collection-and-care-radar.test.mjs` 3/3，覆盖通知拆解/语音批量消名/全员完结、≥2 类跨源信号硬拦截与系统记忆隔离）；50 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：50/50 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (87)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

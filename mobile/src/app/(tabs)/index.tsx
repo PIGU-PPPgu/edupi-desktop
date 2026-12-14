@@ -53,6 +53,10 @@ import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
 import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
+import {
+  CareRadarSheet,
+  NoticeCollectionSheet,
+} from '@/components/NoticeAndCareRadarSheets';
 import { VoiceMultiStudentSheet } from '@/components/VoiceMultiStudentSheet';
 import {
   WeeklyDigestSheet,
@@ -235,6 +239,8 @@ export default function HomeScreen() {
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [quickSnapOpen, setQuickSnapOpen] = useState(false);
   const [voiceMultiOpen, setVoiceMultiOpen] = useState(false);
+  const [noticeColOpen, setNoticeColOpen] = useState(false);
+  const [careRadarOpen, setCareRadarOpen] = useState(false);
   const [outboxSheetOpen, setOutboxSheetOpen] = useState(false);
   const [aiConfigOpen, setAiConfigOpen] = useState(false);
   const [onboardingState, setOnboardingState] = useState<OnboardingState>({
@@ -1219,6 +1225,18 @@ export default function HomeScreen() {
                     onPress: () => setVoiceMultiOpen(true),
                   },
                   {
+                    key: 'notice_col',
+                    label: '通知清点',
+                    icon: 'checklist' as const,
+                    onPress: () => setNoticeColOpen(true),
+                  },
+                  {
+                    key: 'care_radar',
+                    label: '关心雷达',
+                    icon: 'heart.text.square' as const,
+                    onPress: () => setCareRadarOpen(true),
+                  },
+                  {
                     key: 'live',
                     label: '课堂实录',
                     icon: 'waveform.path.ecg' as const,
@@ -2024,6 +2042,16 @@ export default function HomeScreen() {
         visible={voiceMultiOpen}
         onClose={() => setVoiceMultiOpen(false)}
         defaultClassName={nextSlot?.class_name ?? undefined}
+      />
+      <NoticeCollectionSheet
+        visible={noticeColOpen}
+        onClose={() => setNoticeColOpen(false)}
+        defaultClassName={nextSlot?.class_name ?? undefined}
+      />
+      <CareRadarSheet
+        visible={careRadarOpen}
+        onClose={() => setCareRadarOpen(false)}
+        className={nextSlot?.class_name ?? undefined}
       />
 
       <Sheet
