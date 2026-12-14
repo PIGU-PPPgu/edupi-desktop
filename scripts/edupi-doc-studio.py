@@ -4751,7 +4751,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch_webpage_content(raw_url: str) -> dict[str, Any]:
+def fetch_webpage_content(raw_url: str, timeout: float = 12.0) -> dict[str, Any]:
     url = _assert_public_url(raw_url)
     opener = urllib.request.build_opener(_SafeRedirectHandler())
     req = urllib.request.Request(
@@ -4762,7 +4762,7 @@ def fetch_webpage_content(raw_url: str) -> dict[str, Any]:
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         },
     )
-    with opener.open(req, timeout=12.0) as resp:
+    with opener.open(req, timeout=max(2.0, min(20.0, float(timeout)))) as resp:
         final_url = resp.geturl()
         _assert_public_url(final_url)
         ctype = resp.headers.get("Content-Type") or ""
@@ -4828,6 +4828,61 @@ def fetch_webpage_content(raw_url: str) -> dict[str, Any]:
         "char_count": len(content),
         "content": content[:16_000],
     }
+
+
+_GATED_QUESTION_HOST_HINTS = (
+    "jyeoo.com",
+    "21cnjy.com",
+    "zxxk.com",
+    "xkw.com",
+    "passport.",
+    "vip.",
+)
+_GATED_PATH_HINTS = ("/login", "/signin", "/auth", "/register", "/pay", "/vip")
+_GATED_CONTENT_RE = re.compile(
+    r"(?:请先登录|登录后查看|开通\s*VIP|升级\s*VIP|立即购买|付费下载|充值下载|人机验证|安全验证|滑动验证|验证码)",
+    re.IGNORECASE,
+)
+
+
+def _clean_public_url(raw_url: str) -> str:
+    s = str(raw_url or "").strip()
+    if not s:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(s)
+        if parsed.query:
+            kept = [
+                (k, v)
+                for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+                if not k.lower().startswith("utm_")
+            ]
+            parsed = parsed._replace(query=urllib.parse.urlencode(kept))
+        return urllib.parse.urlunparse(parsed)
+    except Exception:
+        return s
+
+
+def _is_gated_question_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
+        if any(h in host for h in _GATED_QUESTION_HOST_HINTS):
+            return True
+        if any(p in path for p in _GATED_PATH_HINTS):
+            return True
+        return False
+    except Exception:
+        return True
+
+
+def _looks_like_gated_content(text: str) -> bool:
+    sample = (text or "").strip()
+    if len(sample) < 80:
+        return True
+    hits = len(_GATED_CONTENT_RE.findall(sample[:1200]))
+    return hits >= 2 or (hits >= 1 and len(sample) < 280)
 
 
 def search_open_web(
@@ -4924,7 +4979,7 @@ def search_open_web(
             for ann in c.get("annotations") or []:
                 if not isinstance(ann, dict):
                     continue
-                u = str(ann.get("url") or "").strip()
+                u = _clean_public_url(str(ann.get("url") or "").strip())
                 if not u or u in seen_urls:
                     continue
                 seen_urls.add(u)
@@ -4938,6 +4993,106 @@ def search_open_web(
         "query": clean_q,
         "summary": summary[:4500] or "未检索到直接公开结果",
         "citations": citations[:8],
+        "login_required": False,
+    }
+
+
+def search_open_k12_questions(
+    cfg: dict[str, str],
+    query: str,
+    grade: str = "",
+    subject: str = "",
+    question_type: str = "",
+    difficulty: str = "",
+    count: int = 5,
+    enrich_pages: bool = True,
+    api_key_override: str = "",
+    allow_server_key: bool = True,
+) -> dict[str, Any]:
+    """
+    M106: Multi-source zero-login open K12 question extraction pipeline.
+    1) Queries publicly accessible K12 questions & solutions via sanctioned OpenAI web_search_preview.
+    2) Cleanly separates open public URLs from login/paywall stub domains (never bypassing any gate).
+    3) Optionally enriches up to 2 publicly readable HTML pages in parallel (strict 6s timeout,
+       discarding any page with login/VIP/CAPTCHA gates) so the LLM gets verified complete stems.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    clean_q = re.sub(r"\s+", " ", str(query or "")).strip()[:260]
+    if not clean_q:
+        return {"ok": False, "error": "缺少搜题关键词或知识点"}
+    safe_count = max(1, min(10, int(count or 5)))
+    parts = [p for p in (str(grade or "").strip()[:32], str(subject or "").strip()[:32], clean_q) if p]
+    if str(question_type or "").strip():
+        parts.append(f"题型：{str(question_type).strip()[:32]}")
+    if str(difficulty or "").strip():
+        parts.append(f"难度：{str(difficulty).strip()[:24]}")
+    parts.append(f"精选 {safe_count} 道完整公开真题与解析")
+    enriched_query = " ".join(parts)
+
+    base = search_open_web(
+        cfg=cfg,
+        query=enriched_query,
+        mode="k12_questions",
+        context_size="high" if safe_count >= 5 else "medium",
+        api_key_override=api_key_override,
+        allow_server_key=allow_server_key,
+    )
+    if not base.get("ok"):
+        return base
+
+    all_cites = base.get("citations") or []
+    open_cites: list[dict[str, str]] = []
+    skipped_gated = 0
+    for c in all_cites:
+        u = str(c.get("url") or "")
+        if _is_gated_question_url(u):
+            skipped_gated += 1
+        else:
+            open_cites.append(c)
+
+    enriched_sources: list[dict[str, str]] = []
+    if enrich_pages and open_cites:
+        html_candidates = [
+            c for c in open_cites
+            if not re.search(r"\.(?:pdf|doc|docx|ppt|pptx|xls|xlsx|zip|rar|png|jpe?g)(?:\?|#|$)", c["url"], re.IGNORECASE)
+        ][:2]
+
+        def _fetch_one(cite: dict[str, str]) -> dict[str, str] | None:
+            try:
+                page = fetch_webpage_content(cite["url"], timeout=6.0)
+                if not page.get("ok"):
+                    return None
+                txt = str(page.get("content") or "").strip()
+                if _looks_like_gated_content(txt):
+                    return None
+                return {
+                    "title": str(page.get("title") or cite.get("title") or "")[:120],
+                    "url": str(page.get("url") or cite["url"])[:400],
+                    "excerpt": txt[:1400],
+                }
+            except Exception:
+                return None
+
+        if html_candidates:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for res in pool.map(_fetch_one, html_candidates):
+                    if res:
+                        enriched_sources.append(res)
+
+    return {
+        "ok": True,
+        "query": clean_q,
+        "grade": str(grade or "").strip()[:32],
+        "subject": str(subject or "").strip()[:32],
+        "question_type": str(question_type or "").strip()[:32],
+        "difficulty": str(difficulty or "").strip()[:24],
+        "requested_count": safe_count,
+        "summary": base.get("summary") or "",
+        "open_citations": open_cites[:6],
+        "citations": all_cites[:8],
+        "skipped_gated_domains": skipped_gated,
+        "enriched_sources": enriched_sources,
         "login_required": False,
     }
 
@@ -7158,6 +7313,8 @@ def make_handler(cfg: dict[str, str]):
                             "analyze_docx_template",
                             "python_compute",
                             "fetch_webpage",
+                            "search_web",
+                            "search_questions",
                             "diagram_png",
                             "audio_mp3",
                             "bundle_zip_pdf",
@@ -7285,6 +7442,23 @@ def make_handler(cfg: dict[str, str]):
                     )
                     res_search["ms"] = int((time.time() - t0) * 1000)
                     self._send_json(200, res_search)
+                    return
+
+                if path == "/search/questions":
+                    res_qs = search_open_k12_questions(
+                        cfg=cfg,
+                        query=str(body.get("query") or ""),
+                        grade=str(body.get("grade") or ""),
+                        subject=str(body.get("subject") or ""),
+                        question_type=str(body.get("question_type") or ""),
+                        difficulty=str(body.get("difficulty") or ""),
+                        count=int(body.get("count") or 5),
+                        enrich_pages=bool(body.get("enrich_pages", True)),
+                        api_key_override=str(body.get("api_key_override") or ""),
+                        allow_server_key=bool(body.get("allow_server_key", True)),
+                    )
+                    res_qs["ms"] = int((time.time() - t0) * 1000)
+                    self._send_json(200, res_qs)
                     return
 
                 if path == "/classroom/process":

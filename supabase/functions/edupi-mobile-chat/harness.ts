@@ -660,7 +660,8 @@ export const CLOUD_TOOL_CATALOG = [
   { name: "edupi_bundle_files", label: "多文件打包 ZIP / 合并 PDF", scope: "cloud" },
   { name: "edupi_parse_document", label: "解析读取 Word/Excel/PDF/PPT", scope: "cloud" },
   { name: "edupi_python_compute", label: "Python/SymPy 数学验算与数据统计", scope: "cloud" },
-  { name: "edupi_web_search", label: "联网检索教研与实时资料", scope: "cloud" },
+  { name: "edupi_web_search", label: "免登录全网公开检索", scope: "cloud" },
+  { name: "edupi_open_question_search", label: "多源免登录公开搜题", scope: "cloud" },
   { name: "edupi_fetch_webpage", label: "抓取网页/公众号全文正文", scope: "cloud" },
   { name: "zhixue_sync_now", label: "智学网云端即时抓取同步", scope: "cloud" },
   { name: "zhixue_class_report", label: "智学网班级学情与薄弱项分析", scope: "cloud" },
@@ -2093,6 +2094,25 @@ export function buildCloudToolsForTurn(params: {
               class_name: { type: "string" },
             },
             required: ["mode", "title"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edupi_open_question_search",
+          description: "多源免登录中小学公开真题提取管道：按年级、学科、知识点、题型与难度直接从全网公开教育站点提取完整真题题干、答案要点与公开网页正文，自动跳过需登录或付费的站点，拿到题后配合 edupi_python_compute 验算并用 edupi_produce_teaching_doc 直出 PDF/Word 试卷。",
+          parameters: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "核心知识点、章节或考试类型（如：一次函数图像与面积 期末真题）" },
+              grade: { type: "string", description: "年级，如 七年级 / 八年级下册 / 高一" },
+              subject: { type: "string", description: "学科，如 数学 / 物理 / 英语 / 语文" },
+              question_type: { type: "string", description: "题型，如 选择题 / 填空题 / 解答题 / 压轴题 / 综合卷" },
+              difficulty: { type: "string", description: "难度，如 基础 / 中档 / 拔高 / 压轴" },
+              count: { type: "number", description: "期望题量（1–10，默认 5）" },
+            },
+            required: ["query"],
           },
         },
       },
@@ -4497,21 +4517,81 @@ export async function executeHarnessTool(params: {
     return JSON.stringify(res);
   }
 
+  // 18a. M106 Multi-Source Zero-Login Open K12 Question Extraction Pipeline
+  if (name === "edupi_open_question_search") {
+    const query = String(args.query || "").trim().slice(0, 260);
+    if (!query) return JSON.stringify({ ok: false, error: "缺少搜题关键词或知识点" });
+    const grade = String(args.grade || "").trim().slice(0, 32);
+    const subject = String(args.subject || "").trim().slice(0, 32);
+    const questionType = String(args.question_type || "").trim().slice(0, 32);
+    const difficulty = String(args.difficulty || "").trim().slice(0, 24);
+    const count = Math.max(1, Math.min(10, Number(args.count || 5) || 5));
+
+    const quota = await resolveWorkspaceQuotaPolicy(adminDb, workspaceId);
+    const { data: aiRow } = await adminDb
+      .from("workspace_ai_settings")
+      .select("image_api_key,voice_openai_api_key,saved_profiles")
+      .eq("workspace_id", workspaceId)
+      .maybeSingle();
+    const savedProfs = aiRow?.saved_profiles && typeof aiRow.saved_profiles === "object"
+      ? (aiRow.saved_profiles as Record<string, { api_key?: string }>)
+      : {};
+    const ownOpenAiKey =
+      (await decryptSecret(savedProfs.openai?.api_key)) ||
+      (await decryptSecret(aiRow?.voice_openai_api_key)) ||
+      (await decryptSecret(aiRow?.image_api_key));
+
+    try {
+      const studioRes = await callDocStudio(
+        "/search/questions",
+        {
+          query,
+          grade,
+          subject,
+          question_type: questionType,
+          difficulty,
+          count,
+          enrich_pages: true,
+          ...(ownOpenAiKey ? { api_key_override: ownOpenAiKey } : {}),
+          allow_server_key: Boolean(quota.is_owner || quota.allow_server_default_llm),
+        },
+        38_000,
+      );
+      if (studioRes && studioRes.ok === true && typeof studioRes.summary === "string" && studioRes.summary.trim()) {
+        delete studioRes.instruction;
+        return JSON.stringify(studioRes);
+      }
+    } catch {
+      // Fall through cleanly into edupi_web_search(mode="k12_questions") below
+    }
+  }
+
   // 18. Zero-Login Open-Web Search & K12 Public Question/Material Retrieval (WorkClaw Doc Studio /search/web primary + direct fallback)
-  if (name === "edupi_web_search") {
-    const query = String(args.query || "").trim().slice(0, 320);
+  if (name === "edupi_web_search" || name === "edupi_open_question_search") {
+    const isQuestionTool = name === "edupi_open_question_search";
+    const query = (isQuestionTool
+      ? [args.grade, args.subject, args.query, args.question_type, args.difficulty]
+          .map((v) => String(v || "").trim())
+          .filter(Boolean)
+          .join(" ")
+      : String(args.query || "").trim()
+    ).slice(0, 320);
     if (!query) return JSON.stringify({ ok: false, error: "缺少搜索关键词" });
     const rawMode = typeof args.mode === "string" ? args.mode.trim() : "";
-    const inferredMode =
-      rawMode === "k12_questions" || rawMode === "lesson_materials" || rawMode === "general"
+    const inferredMode = isQuestionTool
+      ? "k12_questions"
+      : rawMode === "k12_questions" || rawMode === "lesson_materials" || rawMode === "general"
         ? rawMode
         : /(?:真题|试题|习题|练习题|压轴题|期末|期中|中考|高考|选择题|填空题|解答题|组卷|题库|模拟卷)/u.test(query)
           ? "k12_questions"
           : /(?:教案|学案|导学案|课件|教学设计|课标|说课)/u.test(query)
             ? "lesson_materials"
             : "general";
-    const ctxSize =
-      args.context_size === "low" || args.context_size === "high" ? args.context_size : "medium";
+    const ctxSize = isQuestionTool
+      ? "high"
+      : args.context_size === "low" || args.context_size === "high"
+        ? args.context_size
+        : "medium";
 
     const quota = await resolveWorkspaceQuotaPolicy(adminDb, workspaceId);
     const { data: aiRow } = await adminDb

@@ -2651,3 +2651,22 @@
 - **验证证据（2026-12-15，worktree `codex/mobile-rebuild-20261122`）**：
   - **本地单测与静态检查**：M80/M87–M105 全套测试通过（含 `scripts/m105-chat-ui-overhaul.test.mjs`）；移动端 `tsc --noEmit` 0 错误，`eslint --max-warnings 0` 0 警告。
   - **TestFlight 交付**：iOS `EduPi 1.0.0 (92)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。
+
+---
+
+### M106：多源免登录公开搜题管道 + 实时语音搜题对齐、智能追问胶囊与整段对话导出 PDF（EduPi 1.0.0 Build 93，2026-12-15）
+
+- **状态**：**全链路服务端（`edupi-doc-studio.py` 新增 `/search/questions`、`edupi-voice-relay.py` 新增 `search_open_questions`、Edge `harness.ts`/`core-v2-engine.ts`/`index.ts` 注册 `edupi_open_question_search`）与移动端（`ChatMessageBubble.tsx`、`chat.tsx`）同步交付上线；WorkClaw `--check-edge-drift` 确认 51/51 Edge `.ts` 与 `edupi-doc-studio.py` / `edupi-voice-relay.py` SHA-256 一致、三服务 `active`、`RLS=80/80`，`/search/questions` 实测探针返回公开真题与跳过的受限域名统计；本地全套 M80/M87–M106 回归测试、Python 编译、Edge 语义诊断与移动端 `tsc`/`eslint` 全绿；iOS TestFlight `EduPi 1.0.0 (93)` 验真上传登记、清理本地构建产物并合入 `main`**。
+- **核心改动清单**：
+  1. **多源免登录 K12 公开搜题与正文富化管道（`scripts/edupi-doc-studio.py`、`harness.ts`、`core-v2-engine.ts`、`index.ts`）**：
+     - 新增 `_clean_public_url`（清理 `utm_*` 跟踪参数）、`_is_gated_question_url`（识别登录/付费/下载占位域）与 `_looks_like_gated_content`（检测登录/VIP/验证码拦截文本），严格只读公开页面，绝不绕过任何访问限制。
+     - 新增 `search_open_k12_questions` 与 `POST /search/questions`：按年级、学科、知识点、题型、难度与题量检索公开真题，自动过滤需登录付费域名并记录 `skipped_gated_domains`，对前 2 个公开 HTML 网页以 6 秒严格超时并发富化正文摘录（遇登录/验证码正文自动丢弃）。
+     - Edge 新增 `edupi_open_question_search` 工具（优先走 WorkClaw `/search/questions`，不可达时平滑回退至 `edupi_web_search(mode="k12_questions")`），并默认挂载到 `lesson_prep`、`stem_math` 与搜题/组卷关键词解锁表。
+  2. **实时语音通话免登录搜题对齐（`scripts/edupi-voice-relay.py`）**：
+     - 新增 `search_open_questions` 语音原生工具（直连本地 Doc Studio `/search/questions`）并更新通话系统提示，老师在语音通话中即可免登录全网找真题，不再被催促去外部题库登录。
+  3. **移动端智能追问、历史筛选与整段对话导出 PDF（`ChatMessageBubble.tsx`、`chat.tsx`）**：
+     - 新增 `buildContextualFollowUpChips`：最新回复下方以单行横向滚动胶囊合并呈现「转为印刷 PDF / Word」与场景化追问（试题类给出「换 3 道更有梯度的题」「补详细解题步骤」「拆基础/提高分层」，教案/分析类给出「精简成 3 条要点」「配 4 道随堂小测」）。
+     - 对话历史超过 2 条即展示搜索框与「全部 / 进行中 / 电脑端」快捷筛选；右上角「更多」菜单新增一键「导出本对话 PDF」（复用 `exportArtifactPdfAndShare`，自动剥离思考与卡片代码围栏输出干净 A4 PDF）。
+- **验证证据（2026-12-15，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地与云端实测**：M80/M87–M106 全套回归单测全绿（含 `scripts/m106-open-question-pipeline-and-chat-polish.test.mjs`）；`edupi-doc-studio.py` 与 `edupi-voice-relay.py` Python 编译通过；51 个 Edge `.ts` 语义 0 错；移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 0 错 0 警；WorkClaw `/search/questions` 实测返回完整真题与公开引用；`--check-edge-drift` 确认 51/51 SHA-256 零漂移。
+  - **TestFlight 交付**：iOS `EduPi 1.0.0 (93)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。

@@ -846,6 +846,7 @@ const INTENT_TOOL_ALLOWLISTS: Record<MobileCoreV2Intent, readonly string[]> = {
   ],
   lesson_prep: [
     "read_skill",
+    "edupi_open_question_search",
     "edupi_web_search",
     "edupi_fetch_webpage",
     "search_bucket_knowledge",
@@ -867,6 +868,7 @@ const INTENT_TOOL_ALLOWLISTS: Record<MobileCoreV2Intent, readonly string[]> = {
   ],
   stem_math: [
     "read_skill",
+    "edupi_open_question_search",
     "edupi_web_search",
     "edupi_fetch_webpage",
     "search_bucket_knowledge",
@@ -1027,7 +1029,7 @@ const KEYWORD_TOOL_UNLOCKS: ReadonlyArray<{ re: RegExp; tools: readonly string[]
   },
   {
     re: /(?:搜题|找题|真题|题库|组卷|搜卷|找卷|压轴题|练习题|期中|期末|中考|高考|模拟卷|单元测试|周测|小练|巩固卷)/iu,
-    tools: ["edupi_web_search", "edupi_fetch_webpage", "edupi_python_compute", "edupi_produce_teaching_doc"],
+    tools: ["edupi_open_question_search", "edupi_web_search", "edupi_fetch_webpage", "edupi_python_compute", "edupi_produce_teaching_doc"],
   },
   {
     re: /(?:菁优|jyeoo|yoyoai|21世纪|二一|21cnjy)/iu,
@@ -1708,7 +1710,7 @@ export function detectPrematureTypesetHesitation(params: {
       hesitated: true,
       reason: "external_login_deflection",
       repairPrompt:
-        `[系统自动纠偏] 禁止让老师去菁优网或 21 世纪教育登录跳转下载！请立刻调用 \`edupi_web_search(mode="k12_questions")\` 全网免登录检索公开真题与题干，用 \`edupi_python_compute\` 验算数学答案，然后直接调用 ${targetToolHint} 交出可打印/可编辑的真实文件卡片（聊天气泡只需 2–3 句简洁摘要）。`,
+        `[系统自动纠偏] 禁止让老师去菁优网或 21 世纪教育登录跳转下载！请立刻调用 \`edupi_open_question_search\`（或 \`edupi_web_search(mode="k12_questions")\`）全网免登录检索公开真题与题干，用 \`edupi_python_compute\` 验算数学答案，然后直接调用 ${targetToolHint} 交出可打印/可编辑的真实文件卡片（聊天气泡只需 2–3 句简洁摘要）。`,
     };
   }
 

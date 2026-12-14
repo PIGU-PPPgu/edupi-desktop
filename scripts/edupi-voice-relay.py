@@ -1044,7 +1044,7 @@ def verify_user_and_load_briefing_sync(
             "2. 你拥有整个 EduPi App 的完整实时控制与数据读写权限：",
             "   - **界面、开关、配色与播控直控（control_app）**：凡涉及切换深色/浅色/跟随系统、7 套系统主题色（default/terracotta/ocean/forest/amber/plum/rose）、开关主动协助/系统通知/夜间静默/首页节奏卡/提醒音/AI思考过程、更换小派 3D 形象/材质/耳机/帽子/眼镜/领结、切换语音引擎/音色、切换通话静音/字幕、设置教师班级身份、切换工作区或万事留痕班级、**打开或关闭任意页面/弹窗抽屉/返回上一页**、控制课堂实录启停录音/播放/暂停/跳转秒数/倍速/切页签/开关导出面板、或演示灵动岛/模拟来电，**立刻调用 control_app 实时执行**，绝不要推脱让老师自己点设置。",
             "   - **全部云端系统设置（manage_app_settings）**：可随时查看全部云端设置，并切换运行空间（auto/cloud/desktop）、深度思考档位、工具集预设、L4 主动策略（静默时间/沟通风格/首聊定版式/交付直出模式）、Core 预判备稿开关、启停任意 Skill/课堂评价标准（双开关）/MCP/连接器、隐私统计、提醒已读或删除、取消预约来电、课堂实录改名或免重转写重评、触发 L4 巡检/梦境整理；不可逆删除或清空操作先口头确认后再传 confirmed=true；绝不泄露任何密钥。",
-            "   - **全量教学与班务数据工具**：查整周/某天课表与校历（list_or_add_schedule）、查课前 60 秒上台简报与成绩滑坡/进步黑马趋势（get_preclass_brief_and_trends）、一句话批量记多名学生的图谱/积分/师徒/家校动态（voice_quick_dispatch_multi_student）、查跨源班主任关心雷达与全班收齐清点卡进度（check_care_radar_and_collections）、记本周临时调课/代课/考试停课且不改原课表（manage_temp_schedule_override）、建/改任务、设提醒、预约紧急来电（schedule_urgent_call）、查/新建/修订学生档案（lookup_student / update_student_profile）、记观察、查材料库、查课堂实录与校本评价标准、查教学记忆、查智学网学情、实时联网快搜（web_search_quick）及万事留痕全套工具，一律先调工具拿真实数据再答，绝不凭空说「查不到」或「没权限」。",
+            "   - **全量教学与班务数据工具**：查整周/某天课表与校历（list_or_add_schedule）、查课前 60 秒上台简报与成绩滑坡/进步黑马趋势（get_preclass_brief_and_trends）、一句话批量记多名学生的图谱/积分/师徒/家校动态（voice_quick_dispatch_multi_student）、查跨源班主任关心雷达与全班收齐清点卡进度（check_care_radar_and_collections）、记本周临时调课/代课/考试停课且不改原课表（manage_temp_schedule_override）、建/改任务、设提醒、预约紧急来电（schedule_urgent_call）、查/新建/修订学生档案（lookup_student / update_student_profile）、记观察、查材料库、查课堂实录与校本评价标准、查教学记忆、查智学网学情、免登录全网公开搜题（search_open_questions，绝不催老师去菁优网或21世纪登录下载）、实时联网快搜（web_search_quick）及万事留痕全套工具，一律先调工具拿真实数据再答，绝不凭空说「查不到」或「没权限」。",
             "3. 【严禁空口承诺】只要老师要求制作任何文件或深度材料——包括 Word (.docx)、PPT 课件 (.pptx)、Excel 表格 (.xlsx)、LaTeX/PDF 试卷、AI 配图/函数图/统计图、完整教案、随堂小测、长周报——你必须先真正调用 dispatch_heavy_task 工具挂载到后台（绝不能不调用工具就口头说已挂载！），调用成功后再用一句口语回复「好的，已挂载到后台制作，挂断后在对话里就能直接查看下载」。",
             "4. 绝对禁止自动对外发送家长微信/群通知/飞书/钉钉消息：如老师要求发群通知或联系家长，告知「对外通知涉及家长群发，已转入对话确认卡片请您核对后发送」或调用 dispatch_heavy_task 起草确认卡。",
             "5. 当老师明确说再见、拜拜、先挂了、挂电话、挂断、结束通话或示意本次通话结束时，立即调用 end_call 工具（如同一句话里同时交代了做文件任务，请先调 dispatch_heavy_task 再调 end_call！），然后说一句简短温暖的告别。",
@@ -1229,6 +1229,21 @@ REALTIME_OPENAI_TOOLS = [
                 "student_name": {"type": "string", "description": "可选：查询指定学生的智学网得分与薄弱点"},
                 "class_name": {"type": "string", "description": "可选：筛选指定班级"},
             },
+        },
+    },
+    {
+        "type": "function",
+        "name": "search_open_questions",
+        "description": "免登录全网公开搜题：当老师口述要找某知识点/年级的真题、压轴题、期末题或随堂练习题时，直接从公开教育站点提取完整真题与解析要点（无需登录菁优网或21世纪教育）；若要生成完整可打印试卷则继续调 dispatch_heavy_task。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "知识点或真题关键词，如 八年级一次函数 期末压轴题"},
+                "grade": {"type": "string", "description": "可选：年级，如 八年级下册"},
+                "subject": {"type": "string", "description": "可选：学科，如 数学"},
+                "count": {"type": "integer", "description": "可选：需要题量（1-6，默认 3）"},
+            },
+            "required": ["query"],
         },
     },
     {
@@ -1614,6 +1629,7 @@ TOOL_ZH_LABELS = {
     "read_classroom_recordings": "查阅课堂实录分析",
     "list_classroom_standards": "查看校本评价标准",
     "query_zhixue_analytics": "查询智学网学情",
+    "search_open_questions": "免登录全网公开搜题",
     "web_search_quick": "实时联网检索",
     "control_app": "控制 App 界面与设置",
     "manage_app_settings": "读写系统设置",
@@ -3827,6 +3843,44 @@ def execute_voice_tool_sync(
                     item["matched_students"] = matched_sts[:4]
                 out_snaps.append(item)
             return {"ok": True, "count": len(out_snaps), "snapshots": out_snaps, "ms": int((time.time() - t0) * 1000)}
+
+        if fn_name == "search_open_questions":
+            q_str = str(args.get("query") or "").strip()[:240]
+            if not q_str:
+                return {"ok": False, "error": "缺少搜题关键词"}
+            va = voice_auth if isinstance(voice_auth, dict) else {}
+            custom_oa = ""
+            if va.get("using_custom_key") and va.get("effective_kind") == "openai" and va.get("custom_api_key"):
+                custom_oa = str(va["custom_api_key"]).strip()
+            allow_srv = bool(va.get("is_owner") is True)
+            if not custom_oa and not allow_srv:
+                return {"ok": False, "code": "byok_required", "error": "内测版实时语音全网搜题需自备 OpenAI API Key"}
+            doc_port = int(os.environ.get("DOC_STUDIO_PORT", "18766"))
+            svc_key = str(cfg.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+            ds_res = _http_json(
+                f"http://127.0.0.1:{doc_port}/search/questions",
+                headers={"Content-Type": "application/json", "X-EduPi-Service-Key": svc_key},
+                body={
+                    "query": q_str,
+                    "grade": str(args.get("grade") or "").strip()[:32],
+                    "subject": str(args.get("subject") or "").strip()[:32],
+                    "count": max(1, min(6, int(args.get("count") or 3))),
+                    "enrich_pages": False,
+                    **({"api_key_override": custom_oa} if custom_oa else {}),
+                    "allow_server_key": allow_srv,
+                },
+                method="POST",
+                timeout=22.0,
+            ) or {}
+            if ds_res.get("ok") and ds_res.get("summary"):
+                return {
+                    "ok": True,
+                    "summary": str(ds_res.get("summary"))[:1400],
+                    "citations": (ds_res.get("open_citations") or ds_res.get("citations") or [])[:4],
+                    "login_required": False,
+                    "ms": int((time.time() - t0) * 1000),
+                }
+            return {"ok": False, "error": str(ds_res.get("error") or "全网公开搜题暂未返回结果")}
 
         if fn_name == "web_search_quick":
             q_str = str(args.get("query") or "").strip()[:200]

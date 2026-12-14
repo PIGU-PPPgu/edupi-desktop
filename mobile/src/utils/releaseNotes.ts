@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 92;
+  return 93;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 93,
+    version: '1.0.0',
+    date: '2026-12-15',
+    title: '多源免登录公开搜题管道 + 语音搜题对齐、上下文追问胶囊与整段对话导出 PDF',
+    summary:
+      '全面升级公开找题引擎：新增专用多源免登录搜题管道（按年级/学科/题型/难度定向检索公开真题，自动过滤登录与付费站点并并发提取开放网页正文），同步打通实时语音通话免登录找题；对话页新增单行智能上下文追问胶囊（换梯度题、补步骤、拆分层、精简要点）、历史对话搜索与状态筛选，以及一键「导出本对话 PDF」。',
+    highlights: [
+      {
+        icon: 'doc.text.magnifyingglass',
+        title: '多源免登录公开搜题管道，自动跳过登录/付费页',
+        desc: '支持按年级、学科、知识点、题型与难度精准全网提取公开真题与开放网页正文，自动剔除需要登录或付费的站点，拿到即验算直出卷。',
+      },
+      {
+        icon: 'phone.badge.waveform.fill',
+        title: '实时语音通话同步支持免登录全网找题',
+        desc: '通话中口述「找三道八年级一次函数期末压轴题」即可直接检索公开真题并口头播报要点，无需跳转任何外部题库网站。',
+      },
+      {
+        icon: 'sparkles',
+        title: '回复下方单行智能追问胶囊，免打字继续精修',
+        desc: '出题后自动给出「换 3 道更有梯度的题」「补详细解题步骤」「拆基础/提高分层」，教案分析后给出「精简成 3 条要点」「配 4 道随堂小测」。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: '历史对话快速搜索筛选 + 一键导出本对话 PDF',
+        desc: '历史会话超过 2 条即开放搜索与「全部 / 进行中 / 电脑端」筛选；右上角「更多」支持一键把当前整段对话整理成 A4 PDF 打印分享。',
+      },
+    ],
+  },
   {
     build_number: 92,
     version: '1.0.0',
