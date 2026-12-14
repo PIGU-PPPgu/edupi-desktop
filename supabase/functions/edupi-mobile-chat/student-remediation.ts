@@ -565,10 +565,11 @@ export async function analyzeAndPersistHomeworkPhotoToGraph(params: {
   const diagnosis = parseHomeworkPhotoDiagnosisJson(rawModelOutput, teacherNote || undefined);
 
   // Safety gate check on diagnosis summary
-  const gate = evaluateL4SafetyGate(diagnosis.summary);
-  const safeSummary = gate.safe
-    ? diagnosis.summary
-    : `作业知识点「${diagnosis.topic}」已完成拍照记录，建议结合原题步骤面批订正。`;
+  const gate = evaluateL4SafetyGate({ text: diagnosis.summary, audience: "teacher_internal" });
+  const safeSummary =
+    gate.decision !== "veto"
+      ? diagnosis.summary
+      : `作业知识点「${diagnosis.topic}」已完成拍照记录，建议结合原题步骤面批订正。`;
   diagnosis.summary = safeSummary;
 
   // Resolve target student in workspace

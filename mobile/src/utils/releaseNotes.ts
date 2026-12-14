@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 81;
+  return 82;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 82,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '新增「30 秒语音连说多生快记」与排座工作台「融合图谱一键智能换座」',
+    summary:
+      '首页快捷栏新增「语音连说」，课间或家校通话后一口气说出多名同学的学情、加减分、师徒互助或家校沟通，自动拆出可勾选微调的待确认卡片并一键并行写入图谱、积分、师徒和档案；排座工作台新增「图谱智能换座」，在硬性守住锁定座位、前排视力与避让红线的前提下，自动拉平小组学情均分并拉近互助搭档。',
+    highlights: [
+      {
+        icon: 'mic.badge.plus',
+        title: '30 秒随口语音连说，多生自动拆解并行入库',
+        desc: '说一段自然口语即可拆出学情观察、积分加减（可点 +/- 微调）、师徒互助打卡与家校备注，勾选后一键同步全班图谱与各班务工作台。',
+      },
+      {
+        icon: 'rectangle.grid.3x2.fill',
+        title: '排座接入融合图谱：「学情均衡 + 避让红线」智能换座',
+        desc: '自动融合全班学科均分、排座避让与互助搭档关系，预览换座前后学情方差、冲突变化与具体调换名单，确认后再一键应用。',
+      },
+      {
+        icon: 'lock.shield.fill',
+        title: '锁定座位与前排视力优先零破坏',
+        desc: '换座计算严格保留所有已锁定学生位置及前排视力照顾，绝不增加避让冲突。',
+      },
+    ],
+  },
   {
     build_number: 81,
     version: '1.0.0',

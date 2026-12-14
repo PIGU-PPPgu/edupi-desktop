@@ -1,0 +1,438 @@
+// M95 (#6): 30-Second Spoken Multi-Student Dispatcher Sheet
+// Reuses EduPi Cloud ASR (useAudioRecorder + transcribeVoiceAsr) and splits one spoken note
+// into teacher-confirmable cards across Student Graph, Points, Mentor Check-in, and Parent Notes.
+
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  AudioQuality,
+  IOSOutputFormat,
+  requestRecordingPermissionsAsync,
+  useAudioRecorder,
+  useAudioRecorderState,
+  type RecordingOptions,
+} from 'expo-audio';
+import { File as ExpoFile } from 'expo-file-system';
+import React, { useState } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import {
+  commitMultiStudentVoiceApi,
+  parseMultiStudentVoiceApi,
+  transcribeVoiceAsr,
+  type VoiceActionCard,
+} from '@/api';
+import { queryKeys } from '@/state/queries';
+import { useSession } from '@/state/session';
+import { useTheme } from '@/theme';
+import {
+  Button,
+  Card,
+  Pill,
+  Sheet,
+  SymbolIcon,
+  triggerErrorHaptic,
+  triggerLightHaptic,
+  triggerSelectionHaptic,
+  triggerSuccessHaptic,
+  useToast,
+} from '@/ui';
+
+const VOICE_RECORDER_OPTIONS: RecordingOptions = {
+  extension: '.m4a',
+  sampleRate: 16000,
+  numberOfChannels: 1,
+  bitRate: 32000,
+  android: {
+    extension: '.m4a',
+    outputFormat: 'mpeg4',
+    audioEncoder: 'aac',
+    sampleRate: 16000,
+  },
+  ios: {
+    extension: '.m4a',
+    outputFormat: IOSOutputFormat.MPEG4AAC,
+    audioQuality: AudioQuality.MEDIUM,
+    sampleRate: 16000,
+    linearPCMBitDepth: 16,
+    linearPCMIsBigEndian: false,
+    linearPCMIsFloat: false,
+  },
+  web: {
+    mimeType: 'audio/webm',
+    bitsPerSecond: 32000,
+  },
+};
+
+export interface VoiceMultiStudentSheetProps {
+  visible: boolean;
+  onClose: () => void;
+  defaultClassName?: string;
+}
+
+export function VoiceMultiStudentSheet({
+  visible,
+  onClose,
+  defaultClassName,
+}: VoiceMultiStudentSheetProps) {
+  const { colors, radii, spacing, typography } = useTheme();
+  const { showToast } = useToast();
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+
+  const recorder = useAudioRecorder(VOICE_RECORDER_OPTIONS);
+  const recorderState = useAudioRecorderState(recorder, 250);
+
+  const [transcript, setTranscript] = useState('');
+  const [transcribing, setTranscribing] = useState(false);
+  const [parsing, setParsing] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [cards, setCards] = useState<VoiceActionCard[]>([]);
+  const [unmatchedClauses, setUnmatchedClauses] = useState<string[]>([]);
+
+  const isRecording = recorder.isRecording || recorderState.isRecording;
+  const elapsedSec = Math.floor((recorderState.durationMillis || 0) / 1000);
+
+  const handleClose = () => {
+    if (isRecording) {
+      void recorder.stop().catch(() => {});
+    }
+    onClose();
+  };
+
+  const handleToggleRecord = async () => {
+    if (transcribing || parsing || committing) return;
+    try {
+      if (isRecording) {
+        await recorder.stop();
+        const uri = recorder.uri;
+        if (!uri || !workspaceId) return;
+        setTranscribing(true);
+        try {
+          const b64 = await new ExpoFile(uri).base64();
+          const asr = await transcribeVoiceAsr(workspaceId, b64);
+          const spoken = (asr.transcript || '').trim();
+          if (!spoken) {
+            showToast('未识别到清晰语音，可贴近麦克风重试或直接输入文字', 'info');
+            return;
+          }
+          const combined = transcript.trim() ? `${transcript.trim()}；${spoken}` : spoken;
+          setTranscript(combined);
+          triggerSuccessHaptic();
+          await runParse(combined);
+        } finally {
+          setTranscribing(false);
+        }
+        return;
+      }
+
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        showToast('请在系统设置中允许 EduPi 使用麦克风', 'warning');
+        return;
+      }
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      triggerLightHaptic();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '录音或转写失败，请重试', 'error');
+    }
+  };
+
+  const runParse = async (rawText: string) => {
+    const clean = rawText.trim();
+    if (!clean || !workspaceId) {
+      showToast('请先语音连说或输入观察内容', 'warning');
+      return;
+    }
+    setParsing(true);
+    try {
+      const res = await parseMultiStudentVoiceApi(workspaceId, {
+        text: clean,
+        className: defaultClassName,
+      });
+      setCards(res.cards);
+      setUnmatchedClauses(res.unmatched_clauses);
+      triggerSuccessHaptic();
+      if (res.cards.length === 0) {
+        showToast('暂未匹配到班级名册里的学生姓名，请核对姓名后重试', 'info');
+      } else {
+        showToast(`已拆出 ${res.cards.length} 张待确认卡片，核对后一键保存`, 'success');
+      }
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '拆解口述内容失败', 'error');
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const toggleCard = (cardId: string) => {
+    triggerSelectionHaptic();
+    setCards((prev) =>
+      prev.map((c) => (c.card_id === cardId ? { ...c, checked: !c.checked } : c)),
+    );
+  };
+
+  const adjustCardDelta = (cardId: string, step: number) => {
+    triggerSelectionHaptic();
+    setCards((prev) =>
+      prev.map((c) => {
+        if (c.card_id !== cardId || c.kind !== 'points_delta') return c;
+        const nextDelta = Math.max(-5, Math.min(5, (c.delta ?? 1) + step));
+        const finalDelta = nextDelta === 0 ? (step > 0 ? 1 : -1) : nextDelta;
+        return {
+          ...c,
+          delta: finalDelta,
+          kind_label: finalDelta > 0 ? `积分 +${finalDelta}` : `积分 ${finalDelta}`,
+        };
+      }),
+    );
+  };
+
+  const selectedCount = cards.filter((c) => c.checked).length;
+
+  const handleCommitAll = async () => {
+    if (!workspaceId || selectedCount === 0 || committing) return;
+    setCommitting(true);
+    try {
+      const res = await commitMultiStudentVoiceApi(workspaceId, cards);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['fused-student-graph', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['class-trends-preclass', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.workspaceStudentEvents(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: ['student-events', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['classroom-studios', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) }),
+      ]);
+      const parts: string[] = [];
+      if (res.committed.graph_events > 0) parts.push(`图谱 ${res.committed.graph_events} 条`);
+      if (res.committed.points_updates > 0) parts.push(`积分 ${res.committed.points_updates} 条`);
+      if (res.committed.mentor_checkins > 0) parts.push(`师徒 ${res.committed.mentor_checkins} 条`);
+      if (res.committed.parent_notes > 0) parts.push(`家校 ${res.committed.parent_notes} 条`);
+      triggerSuccessHaptic();
+      showToast(
+        parts.length > 0 ? `已并行写入：${parts.join(' · ')}` : '所选记录已幂等同步，无重复新增',
+        'success',
+      );
+      setTranscript('');
+      setCards([]);
+      setUnmatchedClauses([]);
+      onClose();
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '批量保存失败，请重试', 'error');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  return (
+    <Sheet
+      visible={visible}
+      title="30 秒语音连说多生快记"
+      onClose={handleClose}>
+      <View style={{ gap: spacing.md }}>
+        <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+          一口气说完多名同学表现，自动拆出图谱观察、课堂积分、师徒互助与家校沟通卡片，勾选确认后并行写入对应工作台。
+        </Text>
+
+        {/* Big Tactile Voice Record Trigger */}
+        <Pressable
+          accessibilityRole="button"
+          disabled={transcribing || parsing || committing}
+          onPress={() => void handleToggleRecord()}
+          style={({ pressed }) => [
+            styles.recordBar,
+            {
+              backgroundColor: isRecording ? colors.danger : colors.accentSoft,
+              borderColor: isRecording ? colors.danger : colors.accent,
+              borderRadius: radii.lg,
+              opacity: pressed ? 0.8 : 1,
+            },
+          ]}>
+          <SymbolIcon
+            name={isRecording ? 'stop.circle.fill' : 'mic.fill'}
+            size={22}
+            color={isRecording ? '#FFFFFF' : colors.accent}
+          />
+          <View style={{ flex: 1 }}>
+            <Text
+              style={[
+                typography.callout,
+                { color: isRecording ? '#FFFFFF' : colors.accent, fontWeight: '700' },
+              ]}>
+              {isRecording
+                ? `正在录音 ${elapsedSec}s · 点击停止并自动拆解`
+                : transcribing
+                  ? '正在识别语音并拆解…'
+                  : '点击开始 30 秒语音连说'}
+            </Text>
+            <Text
+              style={[
+                typography.caption2,
+                { color: isRecording ? 'rgba(255,255,255,0.88)' : colors.textMuted },
+              ]}>
+              例：「甲妈妈电话说作业拖拉；另外乙帮丙讲通全等三角形，各加 2 分」
+            </Text>
+          </View>
+        </Pressable>
+
+        {/* Editable transcript box */}
+        <View style={{ gap: 6 }}>
+          <TextInput
+            multiline
+            value={transcript}
+            onChangeText={setTranscript}
+            placeholder="录音结果会显示在这里，也可直接粘贴或手动输入一段多生观察…"
+            placeholderTextColor={colors.textDim}
+            style={[
+              typography.footnote,
+              styles.transcriptInput,
+              {
+                color: colors.text,
+                backgroundColor: colors.surfaceSoft,
+                borderColor: colors.border,
+                borderRadius: radii.md,
+              },
+            ]}
+          />
+          <Button
+            title={parsing ? '正在智能拆解…' : '智能拆解成待确认卡片'}
+            icon="sparkles"
+            variant="secondary"
+            size="sm"
+            loading={parsing}
+            disabled={!transcript.trim() || parsing || transcribing || isRecording}
+            onPress={() => void runParse(transcript)}
+            fullWidth
+          />
+        </View>
+
+        {/* Parsed Action Cards Preview */}
+        {cards.length > 0 ? (
+          <View style={{ gap: 8 }}>
+            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+              待确认记录卡片（已选 {selectedCount} / {cards.length}）
+            </Text>
+            {cards.map((card) => (
+              <Pressable
+                key={card.card_id}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: card.checked }}
+                onPress={() => toggleCard(card.card_id)}
+                style={[
+                  styles.actionCard,
+                  {
+                    backgroundColor: card.checked ? colors.surfaceElevated : colors.surfaceSoft,
+                    borderColor: card.checked ? colors.accent : colors.separator,
+                    borderRadius: radii.md,
+                    opacity: card.checked ? 1 : 0.62,
+                  },
+                ]}>
+                <View style={styles.cardHeader}>
+                  <SymbolIcon
+                    name={card.checked ? 'checkmark.circle.fill' : 'circle'}
+                    size={17}
+                    color={card.checked ? colors.accent : colors.textDim}
+                  />
+                  <Pill
+                    label={card.kind_label}
+                    tone={card.kind === 'points_delta' || card.kind === 'mentor_checkin' ? 'accent' : 'neutral'}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.footnote, { color: colors.text, fontWeight: '700', flex: 1 }]}>
+                    {card.student_names.join('、')}
+                  </Text>
+                  {card.kind === 'points_delta' ? (
+                    <View style={styles.deltaStepper}>
+                      <Pressable
+                        hitSlop={6}
+                        onPress={() => adjustCardDelta(card.card_id, -1)}
+                        style={[styles.stepBtn, { borderColor: colors.border }]}>
+                        <Text style={[typography.caption2, { color: colors.text, fontWeight: '700' }]}>-</Text>
+                      </Pressable>
+                      <Pressable
+                        hitSlop={6}
+                        onPress={() => adjustCardDelta(card.card_id, 1)}
+                        style={[styles.stepBtn, { borderColor: colors.border }]}>
+                        <Text style={[typography.caption2, { color: colors.text, fontWeight: '700' }]}>+</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 17 }]}>
+                  {card.summary}
+                </Text>
+              </Pressable>
+            ))}
+
+            {unmatchedClauses.length > 0 ? (
+              <Card variant="soft" padding="sm">
+                <Text style={[typography.caption2, { color: colors.textDim }]}>
+                  未匹配到花名册姓名的片段（已忽略）：{unmatchedClauses.join('；')}
+                </Text>
+              </Card>
+            ) : null}
+
+            <Button
+              title={
+                committing
+                  ? '正在并行写入各工作台…'
+                  : `一键确认写入 ${selectedCount} 条记录`
+              }
+              icon="checkmark.circle.fill"
+              loading={committing}
+              disabled={selectedCount === 0 || committing}
+              onPress={() => void handleCommitAll()}
+              fullWidth
+              size="lg"
+            />
+          </View>
+        ) : null}
+      </View>
+    </Sheet>
+  );
+}
+
+const styles = StyleSheet.create({
+  recordBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    borderWidth: 1,
+  },
+  transcriptInput: {
+    minHeight: 82,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    textAlignVertical: 'top',
+  },
+  actionCard: {
+    padding: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 5,
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  deltaStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  stepBtn: {
+    width: 24,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

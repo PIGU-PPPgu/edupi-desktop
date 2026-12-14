@@ -1075,3 +1075,124 @@ export function fetchClassTrendsAndPreClass(
     query: qs.toString(),
   });
 }
+
+// M95: 30s Multi-Student Voice Dispatcher (#6) & Graph-Driven Smart Seating Optimizer (#5)
+
+export type VoiceActionCardKind =
+  | 'graph_event'
+  | 'points_delta'
+  | 'mentor_checkin'
+  | 'parent_note';
+
+export interface VoiceActionCard {
+  card_id: string;
+  kind: VoiceActionCardKind;
+  kind_label: string;
+  student_ids: string[];
+  student_names: string[];
+  class_name: string;
+  topic: string;
+  summary: string;
+  delta?: number | null;
+  actor_name?: string | null;
+  partner_name?: string | null;
+  event_kind?: 'learning' | 'interaction' | 'family';
+  is_weakness?: boolean;
+  source_clause: string;
+  checked: boolean;
+}
+
+export interface VoiceParseResponse {
+  ok: true;
+  cards: VoiceActionCard[];
+  unmatched_clauses: string[];
+  clauses_count: number;
+  observed_on: string;
+  external_send: false;
+}
+
+export interface VoiceCommitResponse {
+  ok: true;
+  committed: {
+    graph_events: number;
+    parent_notes: number;
+    points_updates: number;
+    mentor_checkins: number;
+  };
+  skipped: number;
+  external_send: false;
+}
+
+export interface SeatingGraphSwapRecord {
+  student_a: string;
+  group_a_label: string;
+  student_b: string;
+  group_b_label: string;
+  reason: string;
+}
+
+export interface SeatingGraphMetricsSnapshot {
+  balance_score: number;
+  avoid_violations: number;
+  front_missed: number;
+  academic_sd: number;
+  buddy_together: number;
+}
+
+export interface OptimizeSeatingGraphResponse {
+  ok: true;
+  applied: boolean;
+  improved: boolean;
+  swaps: SeatingGraphSwapRecord[];
+  before_metrics: SeatingGraphMetricsSnapshot;
+  after_metrics: SeatingGraphMetricsSnapshot;
+  locked_preserved: number;
+  studio?: unknown;
+  external_send: false;
+}
+
+export function parseMultiStudentVoiceApi(
+  workspaceId: string,
+  payload: { text: string; className?: string },
+): Promise<VoiceParseResponse> {
+  return requestMobileEdge<VoiceParseResponse>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'voice_multi_student_parse',
+      text: payload.text,
+      ...(payload.className ? { class_name: payload.className } : {}),
+    },
+  });
+}
+
+export function commitMultiStudentVoiceApi(
+  workspaceId: string,
+  cards: VoiceActionCard[],
+): Promise<VoiceCommitResponse> {
+  return requestMobileEdge<VoiceCommitResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 30_000,
+    body: {
+      action: 'voice_multi_student_commit',
+      cards,
+    },
+  });
+}
+
+export function optimizeSeatingFromGraphApi(
+  workspaceId: string,
+  params: { className: string; apply?: boolean },
+): Promise<OptimizeSeatingGraphResponse> {
+  return requestMobileEdge<OptimizeSeatingGraphResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 30_000,
+    body: {
+      action: 'studio_optimize_seating_from_graph',
+      class_name: params.className,
+      apply: params.apply === true,
+    },
+  });
+}
