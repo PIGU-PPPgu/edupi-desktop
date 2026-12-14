@@ -2491,3 +2491,19 @@
   - **本地单测与静态检查**：M89–M96 全套 8 组 Node 测试通过（新增 `m96-comments-audit-and-memory-gov.test.mjs` 6/6，覆盖结构化证据融合与去名防串档、错名/红线/套话/两两雷同审计、CSV 防公式注入、系统记忆隔离与提示词注入）；46 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：46/46 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (83)` 通过三目标 plist（`EduPi.app` / `EduPiShare.appex` / `EduPiWidget.appex`）、严格代码签名与 Hermes `main.jsbundle` ASCII + UTF-16LE 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M97：M94–M96 深度审查 5 项真实缺陷全量清零修复（EduPi 1.0.0 Build 84，2026-12-14）
+
+- **状态**：**服务端 7 个修复文件已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 46/46 `.ts` 文件 SHA-256 一致、`RLS=80/80`、`client_errors_24h=0`）；本地 M89–M97 全套 9 组回归单测、46 个云端 `.ts` 模块编译、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (84)` 通过三目标版本校验、严格代码签名与包内双编码符号验真后上传登记并清理本地构建产物**。
+- **修复清单（3 个 P0 + 2 个 P1，零 DB 迁移）**：
+  - **P0-1 跨格式班级名全量对齐（`student-graph-fusion.ts`、`class-trends-and-brief.ts`）**：导出并加固 `classesRoughlyMatch`（正确对齐线上真实格式 `timetable="703"`、`student_profiles/classroom_studios="703班"` 与 `zhixue_snapshots="3班"`，同时通过年级与模 100 校验杜绝 `13班` 误匹配 `3班` 及 `初一1班` 误匹配 `初二1班`）；并在 `class-trends-and-brief.ts` 对无花名册课表班（如 `702`）自动回退至主教学班，确保首页「课前 60 秒卡」与趋势雷达稳定展示。
+  - **P0-2 中文语音识别全逗号多生切句与工作台对齐落库（`voice-multi-dispatch.ts`）**：升级 `splitSpokenClauses` 为学生名感知的逗号切句（逗号后出现新学生且前句含动作时自动分句，同时保留「甲帮乙讲通全等三角形，各加 2 分」等同组接续短句）；支持「甲、乙、丙默写全对加 1 分」无「各/都」时全员加分；`commitMultiStudentVoiceActions` 改用跨格式班级名对齐查找积分与师徒工作台。
+  - **P0-3 M96 默认 Word / 答案解析 / 自动验算偏好真实执行生效（`agent-memory-governance.ts`、`harness.ts`、`index.ts`）**：新增 `resolveTeachingDocOutputFormat` 与 `appendExecutionPrefsToDocPrompt`，`edupi_produce_teaching_doc` 真正读取 `agent-execution-prefs-v1`——当老师设默认可编辑 Word 时不再被底层强改回 PDF（同时保留默认 PDF 教师上传 `.docx` 的防误降级保护），并透传参考答案、SymPy 验算与自定义规矩；`index.ts` 提示词按老师默认格式动态切换消除自相矛盾。
+  - **P1-4 排座智能换座缺省分归一化（`classroom-studios.ts`）**：修复 `optimizeSeatingFromFusedGraph` 中 `defaultScore` 未先按 `<= 1 ? v * 100 : v` 归一化的问题，避免传入 `0~1` 得分率时无成绩学生拉偏小组学情方差。
+  - **P1-5 评语质检与教务 CSV 缓存实时刷新 + UTF-8 BOM 真文件分享（`ClassroomStudioViews.tsx`、`artifactExport.ts`、`app.json`、`releaseNotes.ts`）**：质检卡片绑定 `record.revision` 自动失效旧结果，复制与分享 CSV 每次拉取最新云端内容；新增 `exportUtf8BomCsvAndShare` 支持直接分享带 `\uFEFF` BOM 的 `.csv` 文件避免 Excel 打开乱码；升版至 `1.0.0 (84)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地回归与静态检查**：M89–M97 全套 9 组 Node 测试通过（新增 `m97-audit-fixes-regression.test.mjs` 7/7 逐项锁定 5 处修复）；46 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：46/46 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (84)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

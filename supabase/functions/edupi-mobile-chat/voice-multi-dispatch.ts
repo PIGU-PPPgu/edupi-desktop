@@ -14,6 +14,7 @@ import {
   type AdminDb,
 } from "./l4-perception.ts";
 import {
+  classesRoughlyMatch,
   persistPassiveGraphExtractions,
   stableGraphHash,
   type PassiveExtractedGraphRecord,
@@ -91,16 +92,64 @@ function inferTopicFromClause(clause: string, fallback: string): string {
   return fallback;
 }
 
-function splitSpokenClauses(rawText: string): string[] {
+function stripStudentNames(text: string, names: readonly string[]): string {
+  let out = text;
+  for (const nm of names) {
+    if (nm) out = out.split(nm).join("");
+  }
+  return out.replace(/[\s，,、。！？；;：:和跟与及]/gu, "");
+}
+
+/**
+ * Splits spoken ASR paragraphs into per-event clauses.
+ * Handles Chinese ASR's common habit of separating multiple students with commas `，`
+ * while keeping continuation clauses (e.g. "张三帮李四讲通全等三角形，各加2分") intact.
+ */
+function splitSpokenClauses(rawText: string, rosterNames: readonly string[] = []): string[] {
   const normalized = String(rawText || "")
     .replace(/\r\n/gu, "\n")
     .replace(/(另外|还有|顺便|再记一下|再记|同时|接着)/gu, "；$1")
     .trim();
   if (!normalized) return [];
-  return normalized
+  const majorSegments = normalized
     .split(/[。！？；;\n]+/u)
     .map((s) => s.trim())
     .filter((s) => s.length >= 3);
+
+  if (rosterNames.length === 0) return majorSegments;
+
+  const out: string[] = [];
+  for (const seg of majorSegments) {
+    const commaParts = seg
+      .split(/[，,]+/u)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (commaParts.length <= 1) {
+      out.push(seg);
+      continue;
+    }
+
+    let current = commaParts[0];
+    let currentNames = new Set(matchRosterStudentsInText(current, rosterNames as string[]));
+
+    for (let i = 1; i < commaParts.length; i += 1) {
+      const part = commaParts[i];
+      const partNames = matchRosterStudentsInText(part, rosterNames as string[]);
+      const hasNewStudent = partNames.some((nm) => !currentNames.has(nm));
+      const currentHasPredicate = stripStudentNames(current, Array.from(currentNames)).length >= 3;
+
+      if (currentNames.size > 0 && hasNewStudent && currentHasPredicate) {
+        if (current.length >= 3) out.push(current);
+        current = part;
+        currentNames = new Set(partNames);
+      } else {
+        current = `${current}，${part}`;
+        for (const nm of partNames) currentNames.add(nm);
+      }
+    }
+    if (current.length >= 3) out.push(current);
+  }
+  return out;
 }
 
 /**
@@ -117,7 +166,17 @@ export function parseMultiStudentVoiceTranscript(params: {
   unmatched_clauses: string[];
   clauses_count: number;
 } {
-  const clauses = splitSpokenClauses(params.text);
+  const rosterByName = new Map<string, VoiceRosterItem>();
+  const rosterNames: string[] = [];
+  for (const r of params.roster || []) {
+    const nm = String(r.name || "").trim();
+    if (nm.length >= 2 && !rosterByName.has(nm)) {
+      rosterByName.set(nm, r);
+      rosterNames.push(nm);
+    }
+  }
+
+  const clauses = splitSpokenClauses(params.text, rosterNames);
   const cards: VoiceActionCard[] = [];
   const unmatchedClauses: string[] = [];
   const seenIds = new Set<string>();
@@ -129,16 +188,6 @@ export function parseMultiStudentVoiceTranscript(params: {
     seenIds.add(card.card_id);
     cards.push(card);
   };
-
-  const rosterByName = new Map<string, VoiceRosterItem>();
-  const rosterNames: string[] = [];
-  for (const r of params.roster || []) {
-    const nm = String(r.name || "").trim();
-    if (nm.length >= 2 && !rosterByName.has(nm)) {
-      rosterByName.set(nm, r);
-      rosterNames.push(nm);
-    }
-  }
 
   for (const clause of clauses) {
     const matchedNames = matchRosterStudentsInText(clause, rosterNames)
@@ -206,9 +255,13 @@ export function parseMultiStudentVoiceTranscript(params: {
       });
     }
 
-    // 3. Points delta (either per-student when "各加" or all mentioned students)
+    // 3. Points delta: apply to all matched students when "各/都/两人" OR when multiple students are listed together (non-mentor/non-parent)
     if (delta !== null) {
-      const targets = /各|都|两人|俩人/u.test(clause) ? matched.slice(0, 4) : [matched[0]];
+      const explicitMulti = /各|都|两人|俩人|三位|几人|一起|全员/u.test(clause);
+      const targets =
+        explicitMulti || (matched.length >= 2 && !isMentor && !isParent)
+          ? matched.slice(0, 6)
+          : [matched[0]];
       const topic = inferTopicFromClause(clause, delta > 0 ? "课堂表现加分" : "课堂规范提醒");
       for (const stu of targets) {
         const cid = `vc-pts-${stableGraphHash(`${params.observedOn}|${stu.student_id}|${delta}|${cleanSummary}`).slice(0, 10)}`;
@@ -415,105 +468,131 @@ export async function commitMultiStudentVoiceActions(params: {
     }
   }
 
-  // 3. Apply points updates onto classroom_studios (kind = 'points')
+  // 3. Apply points updates onto classroom_studios (kind = 'points') with cross-format class alignment (e.g. "703" <-> "703班")
   let pointsCommitted = 0;
-  for (const [cls, pCards] of pointsByClass.entries()) {
-    const { data: ptRow } = await adminDb
+  if (pointsByClass.size > 0) {
+    const { data: allPtRows } = await adminDb
       .from("classroom_studios")
-      .select("studio_id,revision,state_json")
+      .select("studio_id,class_name,revision,state_json")
       .eq("workspace_id", workspaceId)
-      .eq("class_name", cls)
       .eq("kind", "points")
-      .maybeSingle();
-    if (!ptRow || !ptRow.state_json || typeof ptRow.state_json !== "object") {
-      skipped += pCards.length;
-      continue;
-    }
-    let st = ptRow.state_json as Record<string, unknown>;
-    let appliedHere = 0;
-    for (const pc of pCards) {
-      const targetName = pc.student_names[0];
-      const delta = typeof pc.delta === "number" && Number.isFinite(pc.delta) ? Math.round(pc.delta) : 1;
-      if (!targetName || delta === 0) continue;
-      try {
-        const res = mutatePointsState(st, {
-          target: "student",
-          targetName,
-          delta,
-          reason: `语音速记 · ${pc.topic || pc.summary.slice(0, 24)}`,
-        });
-        st = res.state;
-        appliedHere += 1;
-      } catch {
-        skipped += 1;
+      .limit(24);
+    const ptRows = Array.isArray(allPtRows)
+      ? (allPtRows as Array<{ studio_id: string; class_name: string; revision?: number; state_json?: Record<string, unknown> }>)
+      : [];
+    for (const [cls, pCards] of pointsByClass.entries()) {
+      const ptRow =
+        ptRows.find((r) => String(r.class_name || "").trim() === cls) ||
+        ptRows.find((r) => classesRoughlyMatch(r.class_name, cls)) ||
+        (ptRows.length === 1 ? ptRows[0] : null);
+      if (!ptRow || !ptRow.state_json || typeof ptRow.state_json !== "object") {
+        skipped += pCards.length;
+        continue;
       }
-    }
-    if (appliedHere > 0) {
-      const { error } = await adminDb
-        .from("classroom_studios")
-        .update({
-          state_json: st,
-          revision: Number(ptRow.revision || 1) + 1,
-          updated_by: actorId,
-          updated_at: nowIso,
-        })
-        .eq("workspace_id", workspaceId)
-        .eq("studio_id", ptRow.studio_id);
-      if (!error) pointsCommitted += appliedHere;
+      let st = ptRow.state_json as Record<string, unknown>;
+      let appliedHere = 0;
+      for (const pc of pCards) {
+        const targetName = pc.student_names[0];
+        const delta = typeof pc.delta === "number" && Number.isFinite(pc.delta) ? Math.round(pc.delta) : 1;
+        if (!targetName || delta === 0) continue;
+        try {
+          const res = mutatePointsState(st, {
+            target: "student",
+            targetName,
+            delta,
+            reason: `语音速记 · ${pc.topic || pc.summary.slice(0, 24)}`,
+          });
+          st = res.state;
+          appliedHere += 1;
+        } catch {
+          skipped += 1;
+        }
+      }
+      if (appliedHere > 0) {
+        const nextRev = Number(ptRow.revision || 1) + 1;
+        const { error } = await adminDb
+          .from("classroom_studios")
+          .update({
+            state_json: st,
+            revision: nextRev,
+            updated_by: actorId,
+            updated_at: nowIso,
+          })
+          .eq("workspace_id", workspaceId)
+          .eq("studio_id", ptRow.studio_id);
+        if (!error) {
+          ptRow.state_json = st;
+          ptRow.revision = nextRev;
+          pointsCommitted += appliedHere;
+        }
+      }
     }
   }
 
-  // 4. Apply mentor check-ins onto classroom_studios (kind = 'mentor_pair')
+  // 4. Apply mentor check-ins onto classroom_studios (kind = 'mentor_pair') with cross-format class alignment
   let mentorCommitted = 0;
-  for (const [cls, mCards] of mentorByClass.entries()) {
-    const { data: mRow } = await adminDb
+  if (mentorByClass.size > 0) {
+    const { data: allMRows } = await adminDb
       .from("classroom_studios")
-      .select("studio_id,revision,state_json")
+      .select("studio_id,class_name,revision,state_json")
       .eq("workspace_id", workspaceId)
-      .eq("class_name", cls)
       .eq("kind", "mentor_pair")
-      .maybeSingle();
-    if (!mRow || !mRow.state_json || typeof mRow.state_json !== "object") continue;
-    let st = mRow.state_json as Record<string, unknown>;
-    const pairs = Array.isArray(st.pairs) ? (st.pairs as Array<{ groupIndex?: number; members?: string[] }>) : [];
-    let appliedHere = 0;
-    for (const mc of mCards) {
-      const actorName = mc.actor_name || mc.student_names[0] || "";
-      const partnerName = mc.partner_name || mc.student_names[1] || undefined;
-      if (!actorName) continue;
-      const foundGroup = pairs.find(
-        (p) => Array.isArray(p.members) && p.members.includes(actorName),
-      );
-      const groupIndex = typeof foundGroup?.groupIndex === "number" ? foundGroup.groupIndex : 0;
-      try {
-        const res = recordMentorCheckin(st, {
-          groupIndex,
-          rubricId: "help",
-          label: "互助讲题",
-          actor: "mentor",
-          actorName,
-          partnerName,
-          topic: mc.topic,
-          delta: 1,
-        });
-        st = res.state;
-        appliedHere += 1;
-      } catch {
-        // still recorded in graph_events above
+      .limit(24);
+    const mRows = Array.isArray(allMRows)
+      ? (allMRows as Array<{ studio_id: string; class_name: string; revision?: number; state_json?: Record<string, unknown> }>)
+      : [];
+    for (const [cls, mCards] of mentorByClass.entries()) {
+      const mRow =
+        mRows.find((r) => String(r.class_name || "").trim() === cls) ||
+        mRows.find((r) => classesRoughlyMatch(r.class_name, cls)) ||
+        (mRows.length === 1 ? mRows[0] : null);
+      if (!mRow || !mRow.state_json || typeof mRow.state_json !== "object") continue;
+      let st = mRow.state_json as Record<string, unknown>;
+      const pairs = Array.isArray(st.pairs) ? (st.pairs as Array<{ groupIndex?: number; members?: string[] }>) : [];
+      let appliedHere = 0;
+      for (const mc of mCards) {
+        const actorName = mc.actor_name || mc.student_names[0] || "";
+        const partnerName = mc.partner_name || mc.student_names[1] || undefined;
+        if (!actorName) continue;
+        const foundGroup = pairs.find(
+          (p) => Array.isArray(p.members) && p.members.includes(actorName),
+        );
+        const groupIndex = typeof foundGroup?.groupIndex === "number" ? foundGroup.groupIndex : 0;
+        try {
+          const res = recordMentorCheckin(st, {
+            groupIndex,
+            rubricId: "help",
+            label: "互助讲题",
+            actor: "mentor",
+            actorName,
+            partnerName,
+            topic: mc.topic,
+            delta: 1,
+          });
+          st = res.state;
+          appliedHere += 1;
+        } catch {
+          // still recorded in graph_events above
+        }
       }
-    }
-    if (appliedHere > 0) {
-      const { error } = await adminDb
-        .from("classroom_studios")
-        .update({
-          state_json: st,
-          revision: Number(mRow.revision || 1) + 1,
-          updated_by: actorId,
-          updated_at: nowIso,
-        })
-        .eq("workspace_id", workspaceId)
-        .eq("studio_id", mRow.studio_id);
-      if (!error) mentorCommitted += appliedHere;
+      if (appliedHere > 0) {
+        const nextRev = Number(mRow.revision || 1) + 1;
+        const { error } = await adminDb
+          .from("classroom_studios")
+          .update({
+            state_json: st,
+            revision: nextRev,
+            updated_by: actorId,
+            updated_at: nowIso,
+          })
+          .eq("workspace_id", workspaceId)
+          .eq("studio_id", mRow.studio_id);
+        if (!error) {
+          mRow.state_json = st;
+          mRow.revision = nextRev;
+          mentorCommitted += appliedHere;
+        }
+      }
     }
   }
 

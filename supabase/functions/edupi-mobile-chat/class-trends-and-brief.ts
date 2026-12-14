@@ -6,6 +6,7 @@
 import { sanitizeSensitiveLabeling, type AdminDb } from "./l4-perception.ts";
 import {
   buildFusedStudentGraph,
+  classesRoughlyMatch,
   type FusedStudentGraphPayload,
   type FusionEventInput,
   type FusionRecordingInput,
@@ -192,10 +193,36 @@ export function computeClassLongitudinalTrends(params: {
   const bj = getBeijingPartsLocal(nowMs);
   const classFilter = (params.classFilter || "ALL").trim();
 
-  const filteredStudents =
+  const pickPrimaryRosterClass = (list: FusionStudentInput[]): string => {
+    const counts = new Map<string, number>();
+    for (const s of list) {
+      const c = (s.class_name || "").trim();
+      if (!c) continue;
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    let best = "";
+    let bestCount = 0;
+    for (const [c, n] of counts.entries()) {
+      if (n > bestCount) {
+        best = c;
+        bestCount = n;
+      }
+    }
+    return best;
+  };
+
+  let filteredStudents =
     classFilter && classFilter !== "ALL"
-      ? params.students.filter((s) => (s.class_name || "").trim() === classFilter)
+      ? params.students.filter((s) => classesRoughlyMatch(s.class_name, classFilter))
       : params.students;
+  let effectiveClassFilter = classFilter;
+  if (classFilter && classFilter !== "ALL" && filteredStudents.length === 0 && params.students.length > 0) {
+    const fallbackCls = pickPrimaryRosterClass(params.students);
+    if (fallbackCls) {
+      effectiveClassFilter = fallbackCls;
+      filteredStudents = params.students.filter((s) => classesRoughlyMatch(s.class_name, fallbackCls));
+    }
+  }
 
   const studentByName = new Map<string, FusionStudentInput>();
   for (const s of filteredStudents) {
@@ -218,6 +245,14 @@ export function computeClassLongitudinalTrends(params: {
 
   // 1. Collect per-homework score time series from Zhixue snapshots
   for (const snap of params.zhixueSnapshots || []) {
+    if (
+      effectiveClassFilter &&
+      effectiveClassFilter !== "ALL" &&
+      snap.class_name &&
+      !classesRoughlyMatch(snap.class_name, effectiveClassFilter)
+    ) {
+      continue;
+    }
     const snapDate = normalizeIsoDate(snap.synced_at, bj.isoDate);
     const subject = String(snap.subject_name || "学科").trim() || "学科";
     for (const zs of snap.students_json || []) {
@@ -424,9 +459,8 @@ export function computeClassLongitudinalTrends(params: {
     .slice(0, 6);
 
   const resolvedClass =
-    classFilter !== "ALL"
-      ? classFilter
-      : filteredStudents[0]?.class_name || "当前班级";
+    filteredStudents[0]?.class_name?.trim() ||
+    (classFilter !== "ALL" ? classFilter : "当前班级");
 
   const summaryParts: string[] = [];
   if (silentSlippers.length > 0) summaryParts.push(`${silentSlippers.length} 位隐形滑坡预警`);
@@ -532,10 +566,20 @@ export function buildPreClassOnStageBrief(params: {
     isToday = pickedSlot ? pickedSlot.day_of_week === bj.weekday : false;
   }
 
+  const alignedTrendsClass =
+    params.trends.class_name && params.trends.class_name !== "当前班级"
+      ? params.trends.class_name
+      : "";
   const targetClass =
+    (classFilter !== "ALL" && alignedTrendsClass && classesRoughlyMatch(classFilter, alignedTrendsClass)
+      ? alignedTrendsClass
+      : "") ||
+    (pickedSlot?.class_name && alignedTrendsClass && classesRoughlyMatch(pickedSlot.class_name, alignedTrendsClass)
+      ? alignedTrendsClass
+      : "") ||
     (classFilter !== "ALL" ? classFilter : "") ||
     (pickedSlot?.class_name || "").trim() ||
-    params.trends.class_name ||
+    alignedTrendsClass ||
     params.fusedGraph.student_summaries[0]?.class_name ||
     "本班";
   const subject = (pickedSlot?.subject || "").trim() || params.fusedGraph.topic_summaries[0]?.subject || "学科";
@@ -679,7 +723,7 @@ export function buildPreClassOnStageBrief(params: {
     String(b.recorded_at || "").localeCompare(String(a.recorded_at || "")),
   );
   const matchedRec =
-    sortedRecs.find((r) => (r.class_name || "").trim() === targetClass) || sortedRecs[0] || null;
+    sortedRecs.find((r) => classesRoughlyMatch(r.class_name, targetClass)) || sortedRecs[0] || null;
   const lastLessonCarryover = matchedRec
     ? {
         title: String(matchedRec.lesson_title || "上节课堂实录").slice(0, 48),
@@ -799,20 +843,46 @@ export async function loadClassTrendsAndPreClassFromDb(params: {
     })
     .filter((s) => Boolean(s.input_id));
 
+  // Align classFilter (e.g. timetable "703") to canonical rostered class ("703班");
+  // if timetable points to an unrostered class (e.g. "702"), fall back to primary rostered class
+  // so Home's 60s card & trends radar stay populated instead of disappearing.
+  let effectiveClassFilter = classFilter;
+  if (classFilter && classFilter !== "ALL" && students.length > 0) {
+    const matchedStudents = students.filter((s) => classesRoughlyMatch(s.class_name, classFilter));
+    if (matchedStudents.length > 0) {
+      effectiveClassFilter = (matchedStudents[0].class_name || "").trim() || classFilter;
+    } else {
+      const counts = new Map<string, number>();
+      for (const s of students) {
+        const c = (s.class_name || "").trim();
+        if (c) counts.set(c, (counts.get(c) || 0) + 1);
+      }
+      let best = "";
+      let bestN = 0;
+      for (const [c, n] of counts.entries()) {
+        if (n > bestN) {
+          best = c;
+          bestN = n;
+        }
+      }
+      if (best) effectiveClassFilter = best;
+    }
+  }
+
   const fusedGraph = buildFusedStudentGraph({
     students,
     events,
     zhixueSnapshots,
     studios,
     recordings,
-    classFilter,
+    classFilter: effectiveClassFilter,
   });
 
   const trends = computeClassLongitudinalTrends({
     students,
     zhixueSnapshots,
     events,
-    classFilter,
+    classFilter: effectiveClassFilter,
     nowMs,
   });
 
@@ -821,7 +891,7 @@ export async function loadClassTrendsAndPreClassFromDb(params: {
     trends,
     timetableSlots,
     recordings,
-    classFilter,
+    classFilter: effectiveClassFilter,
     nowMs,
   });
 

@@ -171,3 +171,72 @@ export function formatAgentExecutionPrefsPromptBlock(prefs: AgentExecutionPrefs)
   }
   return lines.join("\n");
 }
+
+/**
+ * M97 (P0-3): Resolves final `edupi_produce_teaching_doc` output_format by respecting:
+ * 1) Explicit user turn override ("要Word/docx" or "要PDF/印刷版"),
+ * 2) Teacher's saved M96 AgentExecutionPrefs default format (`word_docx` vs `latex_pdf`),
+ * 3) Template default + PDF safety guard (so default-PDF teachers uploading a `.docx` don't accidentally downgrade to Word).
+ */
+export function resolveTeachingDocOutputFormat(params: {
+  explicitToolArg?: string | null;
+  templateDefaultFmt: DefaultDocFormat;
+  latestUserText?: string | null;
+  userExplicitlyAskedWord: boolean;
+  executionPrefs?: AgentExecutionPrefs | null;
+}): { format: DefaultDocFormat; reason: string } {
+  const userText = String(params.latestUserText || "");
+  const userExplicitlyAskedPdf =
+    /(?:导出|输出|生成|转成|做成|排成|给我|要|出)[^。！？\n]{0,12}(?:pdf|印刷版|打印版|latex)/iu.test(userText) ||
+    /\b(?:latex_pdf|pdf)\b/iu.test(userText);
+  const explicitArg: DefaultDocFormat | undefined =
+    params.explicitToolArg === "latex_pdf" || params.explicitToolArg === "word_docx"
+      ? params.explicitToolArg
+      : undefined;
+
+  if (params.userExplicitlyAskedWord) {
+    return { format: "word_docx", reason: "user_explicit_word" };
+  }
+  if (userExplicitlyAskedPdf) {
+    return { format: "latex_pdf", reason: "user_explicit_pdf" };
+  }
+
+  const prefs = params.executionPrefs ? normalizeAgentExecutionPrefs(params.executionPrefs) : null;
+  const teacherSavedWordDefault = Boolean(prefs && prefs.default_doc_format === "word_docx");
+  if (teacherSavedWordDefault) {
+    return { format: explicitArg || "word_docx", reason: "teacher_saved_word_pref" };
+  }
+
+  let format: DefaultDocFormat = explicitArg || params.templateDefaultFmt;
+  if (format === "word_docx" && params.templateDefaultFmt === "latex_pdf") {
+    format = "latex_pdf";
+    return { format, reason: "pdf_template_guard" };
+  }
+  return { format, reason: explicitArg ? "explicit_arg" : "template_default" };
+}
+
+/**
+ * Appends teacher's saved answer-key, math-verify & custom execution rules into the 4-Agent doc pipeline prompt.
+ */
+export function appendExecutionPrefsToDocPrompt(
+  rawPrompt: string,
+  prefs?: AgentExecutionPrefs | null,
+): string {
+  const base = String(rawPrompt || "").trim();
+  if (!prefs) return base;
+  const p = normalizeAgentExecutionPrefs(prefs);
+  const hints: string[] = [];
+  if (p.include_answer_key_by_default) {
+    hints.push("默认在文末附带参考答案与核心步骤解析（除非本轮明确要求不附答案）。");
+  } else {
+    hints.push("默认仅输出学生题面，不附参考答案（除非本轮明确要求带答案）。");
+  }
+  if (p.auto_verify_math) {
+    hints.push("涉及数学/理科计算或答案核对时，必须通过 SymPy 逐题验算确保零失误。");
+  }
+  if (p.custom_execution_note) {
+    hints.push(`老师补充直出规矩：${p.custom_execution_note}`);
+  }
+  if (hints.length === 0) return base;
+  return `${base}\n\n【教师默认执行偏好】${hints.join(" ")}`.trim();
+}
